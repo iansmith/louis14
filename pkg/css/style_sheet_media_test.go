@@ -167,3 +167,55 @@ func TestStyleSheetMediaGatesWholeSheet(t *testing.T) {
 		t.Errorf("@keyframes from a print sheet applied: color %q, want green", got)
 	}
 }
+
+// TestStyleSheetContentsMatchesMediaQueries covers
+// CSSStyleSheet::SetMediaQueries / MatchesMediaQueries
+// (core/css/css_style_sheet.cc:345-352 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) on louis14's per-owner sheet.
+func TestStyleSheetContentsMatchesMediaQueries(t *testing.T) {
+	evaluator := NewMediaQueryEvaluator(NewMediaValues(800, 600))
+	sheet := NewStyleSheetContents("a{}", nil)
+	if !sheet.MatchesMediaQueries(evaluator) {
+		t.Errorf("a sheet with no media query list must match")
+	}
+	for _, c := range []struct {
+		media string
+		want  bool
+	}{
+		{"", true},
+		{"print", false},
+		{"screen", true},
+		{"(width: 800px)", true},
+		{"(width: 801px)", false},
+		{"", true},
+	} {
+		sheet.SetMediaQueries(c.media)
+		if got := sheet.MatchesMediaQueries(evaluator); got != c.want {
+			t.Errorf("media %q matches = %v, want %v", c.media, got, c.want)
+		}
+	}
+
+	narrow := NewMediaQueryEvaluator(NewMediaValues(100, 600))
+	sheet.SetMediaQueries("(max-width: 100px)")
+	if sheet.MatchesMediaQueries(evaluator) || !sheet.MatchesMediaQueries(narrow) {
+		t.Errorf("(max-width: 100px) must match a 100px viewport and not an 800px one")
+	}
+}
+
+// ParseDocumentStylesheets is every sheet of the document;
+// ActiveDocumentStylesheets is those whose media matches.
+func TestActiveDocumentStylesheets(t *testing.T) {
+	doc, err := html.Parse(`<style>a{}</style><style media="print">b{}</style><style media="(max-width: 100px)">c{}</style>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	if got := len(ParseDocumentStylesheets(doc)); got != 3 {
+		t.Errorf("%d document sheets, want 3", got)
+	}
+	if got := len(ActiveDocumentStylesheets(doc, 800, 600)); got != 1 {
+		t.Errorf("%d active sheets at 800px, want 1", got)
+	}
+	if got := len(ActiveDocumentStylesheets(doc, 100, 600)); got != 2 {
+		t.Errorf("%d active sheets at 100px, want 2", got)
+	}
+}

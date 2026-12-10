@@ -1329,8 +1329,8 @@ func ApplyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight flo
 func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector) map[*html.Node]*Style {
 	styles := make(map[*html.Node]*Style)
 
-	// Parse all stylesheets
-	stylesheets := ParseDocumentStylesheets(doc)
+	// The active sheets: every sheet whose media attribute matches.
+	stylesheets := ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight)
 
 	// Build the document's ParserContext once — used to resolve inline
 	// `style=""` url() tokens at the same parse-time chokepoint that
@@ -1354,6 +1354,10 @@ func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, vi
 	// effective viewport size for all elements (consistent vw/vh across
 	// the document, matching Blink).
 	effW, effH := effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
+	if effW != viewportWidth || effH != viewportHeight {
+		// A sheet's media attribute sees the viewport its @media rules do.
+		stylesheets = ActiveDocumentStylesheets(doc, effW, effH)
+	}
 
 	// Recursively apply styles to all nodes
 	applyStylesToNode(doc.Root, stylesheets, styles, effW, effH, ctx, fs, doc.Timeline(), nil)
@@ -1506,10 +1510,37 @@ func findHTMLElement(node *html.Node) *html.Node {
 // returns the cached parses. Per-document caching (StyleSheetContents)
 // lets the 4-6 callers within one layout pass share a single parse;
 // see StyleSheetContents for the Blink-aligned wrapper.
+//
+// These are the document's sheets (document.styleSheets), whatever their
+// media attribute; ActiveDocumentStylesheets is the ones that apply.
 func ParseDocumentStylesheets(doc *html.Document) []*Stylesheet {
-	sheets := DocumentStyleSheetContents(doc)
+	return parsedStylesheets(DocumentStyleSheetContents(doc), nil)
+}
+
+// ActiveDocumentStylesheets returns the parsed sheets of doc that are
+// active in a viewport of the given size: those whose media query list,
+// the owner's media attribute, matches. Mirrors the active sheets
+// StyleEngine::UpdateActiveStyleSheets collects, each through
+// StyleEngine::RuleSetForSheet, which has no rule set for a sheet that
+// fails CSSStyleSheet::MatchesMediaQueries (core/css/style_engine.cc:
+// 674, :1016-1022 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A sheet that
+// is not active gives the cascade and the layout tree nothing: no rules,
+// pseudo-elements, @keyframes or @layer order.
+//
+// DocumentFontFaces and the renderers' @counter-style collection still
+// read every sheet: they are asked before a viewport is known.
+func ActiveDocumentStylesheets(doc *html.Document, viewportWidth, viewportHeight float64) []*Stylesheet {
+	return parsedStylesheets(DocumentStyleSheetContents(doc), NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight)))
+}
+
+// parsedStylesheets is the parse of each of sheets that parses, and that
+// matches its media queries when evaluator is not nil.
+func parsedStylesheets(sheets []*StyleSheetContents, evaluator *MediaQueryEvaluator) []*Stylesheet {
 	out := make([]*Stylesheet, 0, len(sheets))
 	for _, sheet := range sheets {
+		if evaluator != nil && !sheet.MatchesMediaQueries(evaluator) {
+			continue
+		}
 		parsed, err := sheet.ParsedStylesheet()
 		if err == nil {
 			out = append(out, parsed)
@@ -1566,6 +1597,8 @@ func DocumentStyleSheetContents(doc *html.Document) []*StyleSheetContents {
 	sheets := make([]*StyleSheetContents, len(doc.Stylesheets))
 	for i, source := range doc.Stylesheets {
 		if c := byOwner[source.Owner]; c != nil && styleSheetSourceMatches(c, source, doc.BaseDir) {
+			// A media change keeps the sheet and resets its queries.
+			c.SetMediaQueries(source.Media)
 			sheets[i] = c
 			continue
 		}
@@ -1574,6 +1607,7 @@ func DocumentStyleSheetContents(doc *html.Document) []*StyleSheetContents {
 		sheets[i] = NewStyleSheetContents(source.Text, ctx)
 		sheets[i].Href = source.Href
 		sheets[i].Owner = source.Owner
+		sheets[i].SetMediaQueries(source.Media)
 	}
 	doc.ParsedStylesheetsCache = sheets
 	return sheets
@@ -1593,18 +1627,19 @@ func sheetBaseDir(source html.StylesheetSource, docBaseDir string) string {
 }
 
 // styleSheetCacheMatches reports whether each cached StyleSheetContents
-// still wraps the same source (Text + Href) at the same index, and the
-// document's BaseDir hasn't shifted. Per-field equality (not pointer
+// still wraps the same source (Text + Href) at the same index under the
+// same media attribute, and the document's BaseDir hasn't shifted. Per-field equality (not pointer
 // identity) so that an HTML re-parse that produces the same sources
 // doesn't force a re-parse of the CSS.
 func styleSheetCacheMatches(cached []*StyleSheetContents, sources []html.StylesheetSource, docBaseDir string) bool {
 	return slices.EqualFunc(cached, sources, func(s *StyleSheetContents, src html.StylesheetSource) bool {
-		return s.Owner == src.Owner && styleSheetSourceMatches(s, src, docBaseDir)
+		return s.Owner == src.Owner && s.media == src.Media && styleSheetSourceMatches(s, src, docBaseDir)
 	})
 }
 
 // styleSheetSourceMatches reports whether s was built from src: the same
-// source text and href at the same base.
+// source text and href at the same base. The media attribute is not part
+// of what a sheet is built from.
 func styleSheetSourceMatches(s *StyleSheetContents, src html.StylesheetSource, docBaseDir string) bool {
 	return s.Text == src.Text && s.Href == src.Href && s.Context.baseDir() == sheetBaseDir(src, docBaseDir)
 }

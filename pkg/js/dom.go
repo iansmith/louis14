@@ -444,6 +444,15 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		if e.node.TagName == "style" || e.node.TagName == "link" {
 			return e.ctx.ownedStyleSheet(e.node)
 		}
+	case "media":
+		// HTMLStyleElement.media / HTMLLinkElement.media reflect the media
+		// content attribute (`[CEReactions, Reflect] attribute DOMString
+		// media`, core/html/html_style_element.idl, html_link_element.idl @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if e.node.TagName == "style" || e.node.TagName == "link" {
+			media, _ := e.node.GetAttribute("media")
+			return vm.ToValue(media)
+		}
 	case "addEventListener":
 		// EventTarget::addEventListener / removeEventListener
 		// (event_target.go).
@@ -1205,6 +1214,15 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			return true
 		case "textarea":
 			setTextContent(e.node, val.String())
+			return true
+		}
+		return false
+	case "media":
+		// HTMLStyleElement.media / HTMLLinkElement.media setter: reflects
+		// to the media content attribute. The element's sheet takes the new
+		// list at the next UpdateActiveStyleSheets.
+		if e.node.TagName == "style" || e.node.TagName == "link" {
+			e.setAttribute("media", val.String())
 			return true
 		}
 		return false

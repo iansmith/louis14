@@ -57,7 +57,10 @@ func isCSSStyleType(n *Node) bool {
 // Every CSS <style> owns a sheet, an empty one too (StyleElement::Process,
 // core/css/style_element.cc:163-190), so style.sheet and
 // document.styleSheets see it. Each source names its owner element
-// (StyleSheet::ownerNode). <template> subtrees are skipped: their
+// (StyleSheet::ownerNode) and carries the owner's media attribute as it is
+// now (StyleElement::CreateSheetOrModule, style_element.cc:247-272;
+// LinkStyle::NotifyFinished and ::Process, core/html/link_style.cc:103-105,
+// :330-337), so a media change reaches the sheet at the next update. <template> subtrees are skipped: their
 // content belongs to the template's unconnected content fragment
 // (HTMLTemplateElement::content), so no candidate inside one is connected.
 func (d *Document) UpdateActiveStyleSheets() {
@@ -70,12 +73,14 @@ func (d *Document) UpdateActiveStyleSheets() {
 				return
 			case "style":
 				if isCSSStyleType(n) {
-					sheets = append(sheets, StylesheetSource{Text: n.TextFromChildren(), Owner: n})
+					media, _ := n.GetAttribute("media")
+					sheets = append(sheets, StylesheetSource{Text: n.TextFromChildren(), Owner: n, Media: media})
 				}
 			case "link":
 				if n.LinkStyle != nil {
 					sheet := *n.LinkStyle
 					sheet.Owner = n
+					sheet.Media, _ = n.GetAttribute("media")
 					sheets = append(sheets, sheet)
 				}
 			}

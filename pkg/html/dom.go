@@ -224,6 +224,10 @@ type StylesheetSource struct {
 	// Owner is the <style> or <link> element the sheet belongs to (Blink's
 	// StyleSheet::ownerNode); nil for a source no element owns.
 	Owner *Node
+	// Media is the owner's media attribute (HTMLStyleElement::media(),
+	// HTMLLinkElement::Media()), the media query list the sheet applies
+	// under; empty when the owner has none.
+	Media string
 }
 
 // FrameSource identifies the document a frame owner loads: its completed
