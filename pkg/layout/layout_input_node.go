@@ -86,6 +86,10 @@ type LayoutInputNode struct {
 	hasHorizontalScrollbar, hasVerticalScrollbar       bool
 	frozenHorizontalScrollbar, frozenVerticalScrollbar bool
 
+	// layoutView is the view of this document, set on the document
+	// element's node by layoutRootInView (LayoutView); nil on other nodes.
+	layoutView *LayoutView
+
 	// intrinsicLogicalWidthsDirty is set on a box's ancestors when its
 	// overflow:auto scrollbars change, so layoutElement checks whether
 	// their inline size changed with it. Mirrors LayoutBox::
@@ -574,11 +578,16 @@ func (n *LayoutInputNode) IsFieldsetContainer() bool {
 // IsFrameSet reports whether this node is a <frameset>'s box. Mirrors
 // LayoutObject::IsFrameSet (core/layout/layout_object.h:873-876 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), true for the LayoutFrameSet
-// an HTMLFrameSetElement creates. Its style is always display: block
-// (css.AdjustStyleForHTMLElement). louis14 has no frameset layout: the box
-// is laid out as a block.
+// an HTMLFrameSetElement — an HTML-namespace frameset — creates. Its
+// style is always display: block (css.AdjustStyleForHTMLElement). louis14
+// has no frameset layout: the box is laid out as a block.
+//
+// Not checked against Blink: whether HTMLFrameSetElement::CreateLayoutObject
+// makes a LayoutFrameSet only when the style's content behaves as normal
+// (html_frame_set_element.cc is not in the local Blink copy).
 func (n *LayoutInputNode) IsFrameSet() bool {
-	return n != nil && n.DOMNode != nil && n.DOMNode.Type == html.ElementNode && n.DOMNode.TagName == "frameset"
+	return n != nil && n.DOMNode != nil && n.DOMNode.Type == html.ElementNode && n.DOMNode.TagName == "frameset" &&
+		n.DOMNode.NamespaceURI() == html.XHTMLNamespaceURI
 }
 
 // GetRenderedLegend returns the fieldset's rendered legend, or nil. The

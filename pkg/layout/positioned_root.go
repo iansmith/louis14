@@ -5,21 +5,67 @@ import (
 	"louis14/pkg/geometry"
 )
 
-// layoutRootInView lays out the document root node in a vpWidth x vpHeight
-// viewport (buildRootConstraintSpace) and places its border box in the view
-// (placeRootInView). Shared by the top-level and nested-document layouts.
-func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, vpWidth, vpHeight float64) (*LayoutResult, ConstraintSpace, PhysicalOffset) {
+// layoutRootInView lays out the document root node in ctx's viewport and
+// places its border box in the view. The LayoutView is the root's parent
+// box: the root is laid out in (buildRootConstraintSpace), and placed
+// against (placeRootInView), the view's content box — the viewport less
+// the scrollbars and scrollbar gutters the view reserves
+// (LayoutView.OverflowClipRect). The view is recorded on ctx and on root
+// for the boxes the view contains (NewOutOfFlowLayoutPart) and the view's
+// painter. When the layout shows the view needs an auto scrollbar
+// (LayoutView.updateAfterLayout), the root is laid out again inside it.
+// The returned offset is from the viewport's origin, without the root's
+// relative offset (rootRelativeOffset). isOutermostMainFrame is false for
+// a nested (iframe / object) document. Shared by the top-level and
+// nested-document layouts.
+func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFrame bool) (*LayoutResult, ConstraintSpace, PhysicalOffset) {
 	rootStyle := root.Style()
 	rootWDM := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
 	if rootStyle != nil {
 		rootWDM = NewWritingDirectionMode(rootStyle)
 	}
-	space := buildRootConstraintSpace(rootStyle, rootWDM, vpWidth, vpHeight)
-	result := layoutElement(ctx, root, space)
-	if result == nil || result.Fragment == nil {
-		return result, space, PhysicalOffset{}
+	view := newLayoutView(ctx, root, isOutermostMainFrame)
+	ctx.LayoutView, root.layoutView = view, view
+	for layouts := 1; ; layouts++ {
+		content := view.OverflowClipRect()
+		space := buildRootConstraintSpace(rootStyle, rootWDM, content.Size.Width, content.Size.Height)
+		result := layoutElement(ctx, root, space)
+		if result == nil || result.Fragment == nil {
+			return result, space, PhysicalOffset{}
+		}
+		offset := placeRootInView(rootStyle, rootWDM, content.Size.Width, content.Size.Height, result.Fragment)
+		offset = PhysicalOffset{X: content.Offset.X + offset.X, Y: content.Offset.Y + offset.Y}
+		if layouts == layoutViewMaxLayouts {
+			return result, space, offset
+		}
+		relative := rootRelativeOffset(result, space)
+		placement := PhysicalOffset{X: offset.X + relative.X, Y: offset.Y + relative.Y}
+		if !view.updateAfterLayout(layoutViewScrollableOverflow(result.Fragment, placement, rootWDM, content, root.ViewportDefiningElement())) {
+			return result, space, offset
+		}
 	}
-	return result, space, placeRootInView(rootStyle, rootWDM, vpWidth, vpHeight, result.Fragment)
+}
+
+// rootRelativeOffset is the shift of a position:relative root: the
+// LayoutView applies it when it adds the root against the initial
+// containing block, as any parent does (BoxFragmentBuilder::AddChild,
+// box_fragment_builder.cc:255-267 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). space is the root's
+// constraint space.
+func rootRelativeOffset(result *LayoutResult, space ConstraintSpace) PhysicalOffset {
+	wdm := space.WritingDirection
+	return NewConverter(wdm, PhysicalSize{}).ToPhysicalOffset(
+		ComputeRelativeOffsetForBoxFragment(result.Fragment, wdm, geomLogicalToOld(space.PercentageResolutionSize)), PhysicalSize{})
+}
+
+// layoutViewContentRect is the content box of ctx's LayoutView in the
+// viewport (LayoutView.OverflowClipRect), or the whole viewport when no
+// view was built (an algorithm run without layoutRootInView).
+func (ctx *LayoutContext) layoutViewContentRect() PhysicalRect {
+	if ctx.LayoutView == nil {
+		return PhysicalRect{Size: PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight}}
+	}
+	return ctx.LayoutView.OverflowClipRect()
 }
 
 // rootIsOutOfFlow reports whether the root is `position:absolute` /
@@ -40,7 +86,10 @@ func rootIsFloating(rootStyle *css.Style) bool {
 }
 
 // buildRootConstraintSpace builds the constraint space for the document root
-// element given the viewport size.
+// element given the size the view offers it: vpWidth x vpHeight is the
+// view's content box, the viewport less the view's scrollbars and
+// scrollbar gutters (layoutRootInView), and so is the initial containing
+// block below.
 //
 // An in-flow root is laid out as the LayoutView's block layout lays out its
 // single block child: the view is fixed at the initial containing block size
@@ -155,7 +204,7 @@ func rootOffsetInView(rootStyle *css.Style, rootWDM WritingDirectionMode, icb Lo
 }
 
 // placeRootInView returns the physical offset of the root's border box in
-// the vpWidth x vpHeight viewport after layout produced fragment: by the
+// the view's vpWidth x vpHeight content box after layout produced fragment: by the
 // IMCB math for a positioned root (resolvePositionedRootOffset), otherwise
 // at rootOffsetInView converted against the ICB — so a vertical-rl root
 // sits at the ICB's right (block-start) edge.
@@ -344,18 +393,30 @@ func resolvePositionedRootOffset(
 
 // layoutViewScrollableOverflow returns the LayoutView's scrollable
 // overflow (LayoutView::DocumentRect, layout/layout_view.cc:801-804 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the view's vpWidth x vpHeight
-// padding rect united with the overflow its root fragment, placed at
-// rootOffset, propagates — clamped to the view's scroll origin, as for any
-// scroll container, with the view in the root's writing direction rootWDM
-// (StyleResolver::PropagateStyleToViewport). The view itself is a
-// scroll container with no border, scrollbars or padding.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the view's padding rect
+// viewContent (LayoutView.OverflowClipRect) united with the overflow its root
+// fragment, placed at rootOffset, propagates — clamped to the view's
+// scroll origin, as for any scroll container, with the view in the root's
+// writing direction rootWDM (StyleResolver::PropagateStyleToViewport). The
+// view itself is a scroll container with no border or padding.
 //
-// Not ported: is_view_ — Blink's view leaves its fixed-position children
-// out (scrollable_overflow_calculator.cc @ a9f50e522efa); louis14's lie
-// inside the root fragment and count through it.
-func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset PhysicalOffset, rootWDM WritingDirectionMode, vpWidth, vpHeight float64) geometry.PhysicalRect {
-	view := geometry.PhysicalRect{Size: geometry.PhysicalSizeFromF64Round(vpWidth, vpHeight)}
+// The view's fixed-position children are not in it (Blink's is_view_):
+// louis14 keeps them in the root fragment, whose own scrollable overflow
+// leaves them out (updateScrollableOverflow).
+//
+// louis14 stand-in: viewport is the viewport-defining element, which
+// louis14 still lays out as a scroll container (Blink's is not one: its
+// overflow is the viewport's, LayoutObject::IsScrollContainer). Its
+// contents' overflow therefore stops at its own border box instead of
+// propagating to the view, so it is added here from the element's own
+// fragment — the root's, or the body's among the root's children — when
+// the view judges its auto scrollbars (layoutRootInView); nil leaves it
+// out.
+func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset PhysicalOffset, rootWDM WritingDirectionMode, viewContent PhysicalRect, viewport *LayoutInputNode) geometry.PhysicalRect {
+	view := geometry.PhysicalRect{
+		Offset: geometry.PhysicalOffsetFromF64Round(viewContent.Offset.X, viewContent.Offset.Y),
+		Size:   geometry.PhysicalSizeFromF64Round(viewContent.Size.Width, viewContent.Size.Height),
+	}
 	c := ScrollableOverflowCalculator{
 		writingDirection:   rootWDM,
 		isScrollContainer:  true,
@@ -364,6 +425,30 @@ func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset PhysicalOff
 		paddingRect:        view,
 		scrollableOverflow: view,
 	}
-	c.AddChild(root, geometry.PhysicalOffsetFromF64Round(rootOffset.X, rootOffset.Y))
+	offset := geometry.PhysicalOffsetFromF64Round(rootOffset.X, rootOffset.Y)
+	c.AddChild(root, offset)
+	if frag, fragOffset, ok := viewportDefiningFragment(root, viewport); ok && isScrollContainerBox(frag.Style, frag.Node) {
+		contents := frag.ScrollableOverflow()
+		contents.Offset = contents.Offset.Add(offset).Add(fragOffset)
+		c.addOverflow(contents, false)
+	}
 	return c.Result()
+}
+
+// viewportDefiningFragment finds the fragment of the viewport-defining
+// element viewport in the document element's fragment root, with its
+// offset in root: root itself, or the body among root's children.
+func viewportDefiningFragment(root *PhysicalFragment, viewport *LayoutInputNode) (*PhysicalFragment, geometry.PhysicalOffset, bool) {
+	if viewport == nil {
+		return nil, geometry.PhysicalOffset{}, false
+	}
+	if root.LayoutNode == viewport {
+		return root, geometry.PhysicalOffset{}, true
+	}
+	for _, child := range root.Children {
+		if child.Fragment != nil && child.Fragment.LayoutNode == viewport {
+			return child.Fragment, child.Offset, true
+		}
+	}
+	return nil, geometry.PhysicalOffset{}, false
 }

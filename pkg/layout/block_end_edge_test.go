@@ -291,7 +291,11 @@ func TestMulticolBlockSizeIncludesBlockScrollbar(t *testing.T) {
 		"column-gap", "0",
 		"overflow-x", "scroll",
 	)
+	// The multicol has a parent: a tree root with non-visible overflow is
+	// the viewport-defining element, which has no scrollbars of its own.
+	root := makeNode("html", mc)
 	styles := map[*html.Node]*css.Style{
+		root:  makeStyle("display", "block"),
 		mc:    mcStyle,
 		child: makeStyle("display", "block", "height", "200px"),
 	}
@@ -305,7 +309,7 @@ func TestMulticolBlockSizeIncludesBlockScrollbar(t *testing.T) {
 		SetAvailableSize(LogicalSize{InlineSize: 400, BlockSize: Indefinite}).
 		SetPercentageResolutionSize(LogicalSize{InlineSize: 400, BlockSize: Indefinite}).
 		Build()
-	result := NewMulticolLayoutAlgorithm(testContext(), buildTestTree(mc, styles), space).Layout()
+	result := NewMulticolLayoutAlgorithm(testContext(), buildTestTree(root, styles).children[0], space).Layout()
 	if result == nil || result.Fragment == nil {
 		t.Fatal("layout returned nil")
 	}
