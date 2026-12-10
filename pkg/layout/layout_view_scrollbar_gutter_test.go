@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 )
 
 // TestLayoutViewScrollbarGutter pins the scrollbar-gutter the viewport
@@ -195,6 +196,12 @@ func TestLayoutViewScrollbars_AutoOverflow(t *testing.T) {
 		{"body overflow-x clip, tall and wide", "body { overflow-x: clip }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, sb, 0},
 		{"body overflow-y clip, tall and wide", "body { overflow-y: clip }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, 0, sb},
 		{"root overflow-x clip, tall and wide", "html { overflow-x: clip }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, sb, 0},
+		// PR #602 review round 2, finding 2: a fixed-position box the view
+		// contains is not in the view's scrollable overflow; one contained
+		// by a transformed ancestor overflows through that ancestor.
+		// Chrome 157: 800 and 785.
+		{"root auto, fixed box past the viewport", "html { overflow: auto }", `<div style="position: fixed; top: 0; height: 3000px; width: 3000px"></div>`, 0, 0},
+		{"root auto, fixed box past the viewport in a transformed box", "html { overflow: auto }", `<div style="transform: translateX(0)"><div style="position: fixed; top: 0; height: 3000px; width: 10px"></div></div>`, sb, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -249,6 +256,38 @@ func TestLayoutViewScrollbarGutter_WritingModeFromBody(t *testing.T) {
 			}
 			if right, bottom := 800-tt.wantRight, 600-tt.wantBottom; f.X+f.Width != right || f.Y+f.Height != bottom {
 				t.Errorf("fixed box ends at (%v, %v), want (%v, %v)", f.X+f.Width, f.Y+f.Height, right, bottom)
+			}
+		})
+	}
+}
+
+// TestLayoutViewUpdateAfterLayout_ReportsOnlyAChangedContentRect pins when
+// the view asks for another layout (PR #602 review round 2, nit 4): only
+// when a new auto scrollbar changes the rect the document is laid out in.
+// A scrollbar that fills a gutter already reserved (`scrollbar-gutter:
+// stable`) or takes no space (`scrollbar-width: none`) leaves it as it is.
+// No Blink analog: Blink's relayout is driven by the box's own
+// scrollbar-change invalidation.
+func TestLayoutViewUpdateAfterLayout_ReportsOnlyAChangedContentRect(t *testing.T) {
+	tall := geometry.PhysicalRect{Size: geometry.PhysicalSizeFromF64Round(700, 3000)}
+	tests := []struct {
+		name                            string
+		scrollbarGutter, scrollbarWidth string
+		want                            bool
+	}{
+		{"no gutter", "", "", true},
+		{"stable gutter", "stable", "", false},
+		{"scrollbar-width none", "", "none", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := &LayoutView{size: PhysicalSize{Width: 800, Height: 600}, hasPropagatedOverflow: true}
+			v.style.ScrollbarGutter, v.style.ScrollbarWidth = tt.scrollbarGutter, tt.scrollbarWidth
+			if got := v.updateAfterLayout(tall); got != tt.want {
+				t.Errorf("updateAfterLayout = %v, want %v", got, tt.want)
+			}
+			if !v.hasVerticalScrollbar {
+				t.Error("the view has no vertical scrollbar for a 3000px tall document")
 			}
 		})
 	}
