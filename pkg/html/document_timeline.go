@@ -103,6 +103,21 @@ func (t *DocumentTimeline) ServiceAnimations(reason TimingUpdateReason) {
 	t.detachUnreachableAnimations()
 }
 
+// AnimationsNeedingUpdateCount mirrors
+// AnimationTimeline::AnimationsNeedingUpdateCount
+// (core/animation/animation_timeline.cc:86-98 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animations a later frame
+// will move, which leaves out the ones that are not playing.
+func (t *DocumentTimeline) AnimationsNeedingUpdateCount() int {
+	count := 0
+	for animation := range t.animationsNeedingUpdate {
+		if animation.PendingInternal() || animation.CalculateAnimationPlayState() == AnimationPlayStateRunning {
+			count++
+		}
+	}
+	return count
+}
+
 // detachUnreachableAnimations detaches the idle animations with no owning
 // element: CSS animations style cancelled, which neither style nor
 // getAnimations() can reach again. No Blink analog: AnimationTimeline::
@@ -221,13 +236,20 @@ func (d *Document) GetAnimations() []*Animation {
 // core/dom/element.cc:774-813 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 // the animations targeting the element whose effect is current or in effect,
 // in composite order. Blink filters the document's animations by target;
-// louis14's only animation objects are the element's CSS animations, so it
-// reads those.
+// louis14's only animation objects are the element's CSS transitions and
+// animations, so it reads those. A pseudo-element's animations belong to the
+// pseudo-element and are not the element's.
 func (n *Node) GetAnimations() []*Animation {
 	if n.ElementAnimations == nil {
 		return nil
 	}
 	var animations []*Animation
+	for _, running := range n.ElementAnimations.Transitions {
+		animation := &running.Animation.Animation
+		if animation.effectIsCurrentOrInEffect() {
+			animations = append(animations, animation)
+		}
+	}
 	for _, running := range n.ElementAnimations.CSSAnimations {
 		animation := &running.Animation.Animation
 		if animation.effectIsCurrentOrInEffect() {
@@ -287,33 +309,80 @@ func (d *Document) treeOrder() map[*Node]int {
 
 // hasLowerCompositeOrdering mirrors Animation::HasLowerCompositeOrdering in
 // tree order (core/animation/animation.cc:948-1040 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): CSS animations with an owning
-// element sort before other animations; two of them sort by their owning
-// elements' tree order, then by position in animation-name; the rest sort by
-// sequence number. A nil treeOrder is
-// CompareAnimationsOrdering::kPointerOrder: animations of different owning
-// elements sort in an arbitrary stable order, here by sequence number, for the
-// callers the element order does not matter to. louis14 has no CSS transition
-// or pseudo-element animation objects yet, so those branches are absent.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): CSS transitions with an owning
+// element sort before CSS animations with one, and those before other
+// animations. Two of the same class sort by their owning elements'
+// originating elements in tree order, then an element before its
+// pseudo-elements (::before before ::after); after that two CSS animations
+// sort by position in animation-name and two CSS transitions by transition
+// generation, then property name. The rest sort by sequence number. A nil
+// treeOrder is CompareAnimationsOrdering::kPointerOrder: animations of
+// different originating elements sort in an arbitrary stable order, here by
+// sequence number, for the callers the element order does not matter to.
 func hasLowerCompositeOrdering(animation1, animation2 *Animation, treeOrder map[*Node]int) bool {
 	priority1, priority2 := animationPriority(animation1), animationPriority(animation2)
 	if priority1 != priority2 {
 		return priority1 < priority2
 	}
-	if priority1 == cssAnimationPriority {
+	if priority1 != defaultPriority {
 		owningElement1, owningElement2 := animation1.owningElement, animation2.owningElement
-		if owningElement1 != owningElement2 {
+		originatingElement1, originatingElement2 := owningElement1.OriginatingElement(), owningElement2.OriginatingElement()
+		if originatingElement1 != originatingElement2 {
 			if treeOrder == nil {
 				return animation1.sequenceNumber < animation2.sequenceNumber
 			}
-			return treeOrder[owningElement1] < treeOrder[owningElement2]
+			return treeOrder[originatingElement1] < treeOrder[originatingElement2]
 		}
-		index1, index2 := animation1.cssAnimation.animationIndex, animation2.cssAnimation.animationIndex
-		if index1 != index2 {
-			return index1 < index2
+		pseudoPriority1, pseudoPriority2 := convertPseudoIDToPriority(owningElement1), convertPseudoIDToPriority(owningElement2)
+		if pseudoPriority1 != pseudoPriority2 {
+			return pseudoPriority1 < pseudoPriority2
+		}
+		if priority1 == cssAnimationPriority {
+			index1, index2 := animation1.cssAnimation.animationIndex, animation2.cssAnimation.animationIndex
+			if index1 != index2 {
+				return index1 < index2
+			}
+		} else {
+			transition1, transition2 := animation1.cssTransition, animation2.cssTransition
+			if transition1.transitionGeneration != transition2.transitionGeneration {
+				return transition1.transitionGeneration < transition2.transitionGeneration
+			}
+			if transition1.transitionProperty != transition2.transitionProperty {
+				return transition1.transitionProperty < transition2.transitionProperty
+			}
 		}
 	}
 	return animation1.sequenceNumber < animation2.sequenceNumber
+}
+
+// pseudoPriority mirrors Blink PseudoPriority (core/animation/animation.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the pseudo-elements louis14
+// has nodes for.
+type pseudoPriority int
+
+const (
+	pseudoPriorityNone pseudoPriority = iota
+	pseudoPriorityBefore
+	pseudoPriorityOther
+	pseudoPriorityAfter
+)
+
+// convertPseudoIDToPriority mirrors ConvertPseudoIdtoPriority
+// (core/animation/animation.cc:153-183 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for owningElement's pseudo id: an
+// element that is not a pseudo-element sorts first, then ::before, other
+// pseudo-elements and ::after.
+func convertPseudoIDToPriority(owningElement *Node) pseudoPriority {
+	if !owningElement.IsPseudoElement() {
+		return pseudoPriorityNone
+	}
+	switch owningElement.TagName {
+	case pseudoElementNamePrefix + "before":
+		return pseudoPriorityBefore
+	case pseudoElementNamePrefix + "after":
+		return pseudoPriorityAfter
+	}
+	return pseudoPriorityOther
 }
 
 // animationClassPriority mirrors Animation::AnimationClassPriority
@@ -328,11 +397,17 @@ const (
 
 // animationPriority mirrors AnimationPriority
 // (core/animation/animation.cc:186-206 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a CSS animation that still has
-// its owning element has kCssAnimationPriority.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a CSS transition that still has
+// its owning element has kCssTransitionPriority, a CSS animation that has
+// kCssAnimationPriority.
 func animationPriority(animation *Animation) animationClassPriority {
-	if animation.cssAnimation != nil && animation.owningElement != nil {
-		return cssAnimationPriority
+	if animation.owningElement != nil {
+		if animation.cssTransition != nil {
+			return cssTransitionPriority
+		}
+		if animation.cssAnimation != nil {
+			return cssAnimationPriority
+		}
 	}
 	return defaultPriority
 }

@@ -44,6 +44,11 @@ type LayoutTreeBuilder struct {
 	// pkg/css/counters_attachment_context.go.
 	counterCtx *css.CountersAttachmentContext
 
+	// document is the document whose style recalc this tree is built in:
+	// the pseudo-elements' CSS transitions run on its timeline. nil for a
+	// nested document, whose pseudo-elements run none.
+	document *html.Document
+
 	quoteDepth int // nesting depth for open-quote/close-quote
 
 	// quoteDepthSaved is the stack of saved depths used to implement
@@ -1124,11 +1129,26 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 
 	// Check if the pseudo-element has content using the rich parser.
 	contentValues, hasContent := pseudoStyle.GetContentValues()
-	if !hasContent || len(contentValues) == 0 {
+	if !hasContent || len(contentValues) == 0 || pseudoStyle.GetDisplay() == css.DisplayNone {
+		// No box: the element has no such pseudo-element
+		// (Element::UpdatePseudoElement).
+		node.ClearPseudoElement(pseudoType)
 		return nil
 	}
-	if pseudoStyle.GetDisplay() == css.DisplayNone {
-		return nil
+	// The pseudo-element's style recalc runs its CSS transitions. parentStyle
+	// carries the values the originating element's transitions have reached;
+	// the pseudo-element's after-change style inherits from the originating
+	// element's after-change style instead
+	// (css.UpdatePseudoElementTransitions).
+	if b.document != nil {
+		afterChangeStyle := pseudoStyle
+		if parentAfterChangeStyle := parentStyle.AfterChangeStyle(); parentAfterChangeStyle != nil {
+			afterChangeStyle = css.ComputePseudoElementStyle(
+				node, pseudoType, b.stylesheets,
+				b.viewportWidth, b.viewportHeight, parentAfterChangeStyle,
+			)
+		}
+		css.UpdatePseudoElementTransitions(b.document, node, pseudoType, pseudoStyle, afterChangeStyle, parentStyle)
 	}
 
 	// CSS Lists 3: pseudo-elements participate in the counter scope.

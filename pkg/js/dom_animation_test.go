@@ -277,3 +277,143 @@ func TestAnimationWrapperKeepsScriptProperties(t *testing.T) {
 		t.Errorf("script did not finish (data-done = %q)", got)
 	}
 }
+
+// LOU-1080: the frame lifecycle. Each animation frame ends with a style
+// recalc and then PendingAnimations::Update, which commits a pending play at
+// the timeline's current time (LocalFrameView::UpdateLifecyclePhasesInternal
+// → DocumentAnimations::UpdateAnimations → PendingAnimations::Update,
+// core/animation/pending_animations.cc:60-81 →
+// Animation::NotifyReady(timeline->CurrentTime()) @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An animation a script's style
+// change starts therefore has start time = the time of the frame the change
+// was made in, and current time 0 in that frame.
+
+// frameMs is n animation frames in milliseconds.
+func frameMs(n int) float64 {
+	return float64(n) * html.ApproximateFrameTime.Seconds() * 1000
+}
+
+func bodyAttrMs(t *testing.T, doc *html.Document, name string) float64 {
+	t.Helper()
+	v, err := strconv.ParseFloat(bodyAttr(t, doc, name), 64)
+	if err != nil {
+		t.Fatalf("%s = %q, want a number", name, bodyAttr(t, doc, name))
+	}
+	return v
+}
+
+// The style change of frame 2's callback starts the animation in frame 2:
+// when the frame ends it is ready with start time = frame 2's time and
+// current time 0, and it advances one frame per frame after that.
+func TestAnimationStartedInFrameCallbackStartsAtThatFrame(t *testing.T) {
+	doc, styles := runAnimationScript(t, `<div id="c"></div>`, `
+		var c = document.getElementById("c");
+		requestAnimationFrame(function () {});
+		requestAnimationFrame(function () { c.className = "go"; });
+		var anim = document.getAnimations()[0];
+		document.body.setAttribute("data-pending", String(anim.pending));
+		document.body.setAttribute("data-start", String(anim.startTime));
+		document.body.setAttribute("data-time", String(anim.currentTime));
+		requestAnimationFrame(function () {});
+		requestAnimationFrame(function () {});
+		document.body.setAttribute("data-later", String(anim.currentTime));
+	`)
+	if got := bodyAttr(t, doc, "data-pending"); got != "false" {
+		t.Errorf("pending after the frame of the style change = %q, want false", got)
+	}
+	if got := bodyAttrMs(t, doc, "data-start"); math.Abs(got-frameMs(2)) > 1e-6 {
+		t.Errorf("startTime = %v, want %v (the time of frame 2)", got, frameMs(2))
+	}
+	if got := bodyAttrMs(t, doc, "data-time"); got != 0 {
+		t.Errorf("currentTime in the frame of the style change = %v, want 0", got)
+	}
+	if got := bodyAttrMs(t, doc, "data-later"); math.Abs(got-frameMs(2)) > 1e-6 {
+		t.Errorf("currentTime two frames later = %v, want %v", got, frameMs(2))
+	}
+	// fade 1s linear sampled two frames in.
+	c := getElementById(doc.Root, "c")
+	opacity, _ := styles[c].Get("opacity")
+	got, err := strconv.ParseFloat(opacity, 64)
+	if want := frameMs(2) / 1000; err != nil || math.Abs(got-want) > 1e-9 {
+		t.Errorf("opacity two frames after the start = %q, want %v", opacity, want)
+	}
+}
+
+// A style change made after a frame's callback belongs to that frame: the
+// next requestAnimationFrame first finishes the current frame (style recalc,
+// pending animations), then begins the next one. The animation starts at
+// frame 1's time and is two frames in after frames 2 and 3.
+func TestStyleChangeAfterFrameCallbackStartsInThatFrame(t *testing.T) {
+	doc, _ := runAnimationScript(t, `<div id="c"></div>`, `
+		var c = document.getElementById("c");
+		requestAnimationFrame(function () {});
+		c.className = "go";
+		requestAnimationFrame(function () {});
+		requestAnimationFrame(function () {});
+		var anim = document.getAnimations()[0];
+		document.body.setAttribute("data-start", String(anim.startTime));
+		document.body.setAttribute("data-time", String(anim.currentTime));
+	`)
+	if got := bodyAttrMs(t, doc, "data-start"); math.Abs(got-frameMs(1)) > 1e-6 {
+		t.Errorf("startTime = %v, want %v (the time of frame 1)", got, frameMs(1))
+	}
+	if got := bodyAttrMs(t, doc, "data-time"); math.Abs(got-frameMs(2)) > 1e-6 {
+		t.Errorf("currentTime = %v, want %v", got, frameMs(2))
+	}
+}
+
+// An animation a forced style update creates mid-frame is play-pending, with
+// no start time and current time 0, until the frame ends; ready then resolves
+// with the start time set to the timeline's time.
+func TestScriptStartedAnimationIsPendingUntilFrameEnds(t *testing.T) {
+	doc, _ := runAnimationScript(t, `<div id="c"></div>`, `
+		var c = document.getElementById("c");
+		requestAnimationFrame(function () {});
+		c.className = "go";
+		var anim = document.getAnimations()[0];
+		document.body.setAttribute("data-pending", String(anim.pending));
+		document.body.setAttribute("data-start", String(anim.startTime));
+		document.body.setAttribute("data-time", String(anim.currentTime));
+		anim.ready.then(function () {
+			document.body.setAttribute("data-ready-start", String(anim.startTime));
+		});
+	`)
+	if got := bodyAttr(t, doc, "data-pending"); got != "true" {
+		t.Errorf("pending before the frame ends = %q, want true", got)
+	}
+	if got := bodyAttr(t, doc, "data-start"); got != "null" {
+		t.Errorf("startTime before the frame ends = %q, want null", got)
+	}
+	if got := bodyAttr(t, doc, "data-time"); got != "0" {
+		t.Errorf("currentTime before the frame ends = %q, want 0", got)
+	}
+	if got := bodyAttrMs(t, doc, "data-ready-start"); math.Abs(got-frameMs(1)) > 1e-6 {
+		t.Errorf("startTime once ready = %v, want %v", got, frameMs(1))
+	}
+}
+
+// The frame lifecycle updates style only for a document that can animate
+// (css.DocumentMayAnimate): louis14's style update is a full layout pass.
+func TestFrameLifecycleUpdatesStyleOnlyForAnimatingDocuments(t *testing.T) {
+	countUpdates := func(src string) int {
+		doc := parseHTML(t, src)
+		updates := 0
+		eng := New()
+		eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+			updates++
+			css.ApplyStylesToDocument(doc, 800, 600)
+			return nil
+		})
+		doc.Scripts = append(doc.Scripts, `requestAnimationFrame(function () {});`)
+		if err := eng.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		return updates
+	}
+	if got := countUpdates(`<style>div { color: red; }</style><body><div></div></body>`); got != 0 {
+		t.Errorf("style updates for a document without animations = %d, want 0", got)
+	}
+	if got := countUpdates(animationTestCSS + `<body><div id="c"></div></body>`); got == 0 {
+		t.Error("no style update for a document with animation rules")
+	}
+}

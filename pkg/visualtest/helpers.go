@@ -74,9 +74,6 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		// final pass below.
 		newPostScriptEngine := func() *layout.LayoutEngine {
 			e := layout.NewLayoutEngine(float64(width), float64(height))
-			// CSS Transitions: the post-script pass compares against the
-			// first pass's computed styles (before-change styles).
-			e.SetPreviousStyles(engine.ComputedStyles())
 			e.SetFontConfig(fontConfig)
 			if fetcher != nil {
 				e.SetImageFetcher(fetcher)
@@ -88,17 +85,13 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		}
 		jsEng := js.New()
 		jsEng.SetImageFetcher(fetcher)
-		jsEng.SetLayoutSnapshot(engine.ComputedStyles(), engine.NodeBoxes())
-		jsEng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
-			e := newPostScriptEngine()
-			e.Layout(doc)
-			return e.NodeBoxes()
-		})
-		if err := jsEng.Execute(doc); err != nil {
-			log.Printf("js: %v", err)
+		// The scripts, then the layout pass that picks up their DOM
+		// mutations.
+		var jsErr error
+		boxes, jsErr = jsEng.ExecuteWithLayout(doc, engine, newPostScriptEngine)
+		if jsErr != nil {
+			log.Printf("js: %v", jsErr)
 		}
-		// Second layout pass to pick up DOM mutations made by JS.
-		boxes = newPostScriptEngine().Layout(doc)
 	}
 
 	// Collect @counter-style rules from document stylesheets.

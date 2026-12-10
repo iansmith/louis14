@@ -168,9 +168,9 @@ func TestLineHeight_SyntheticRootFontMetricUnits(t *testing.T) {
 	}
 }
 
-// TestTransitionsFirstFrame_ReresolvesFont (LOU-428): a first-frame font-size
-// transition rewrites font-size after the cascade, so the element and the
-// descendants it propagates to must re-build their fonts.
+// TestTransitionsFirstFrame_ReresolvesFont (LOU-428): a font-size transition
+// rewrites font-size after the cascade, so the element and the descendants it
+// propagates to must re-build their fonts.
 func TestTransitionsFirstFrame_ReresolvesFont(t *testing.T) {
 	doc, _ := html.Parse(`<style>div { font-size: 20px; transition: font-size 1s; }</style><div><span>x</span></div>`)
 	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, fakeFontSelector{})
@@ -182,7 +182,7 @@ func TestTransitionsFirstFrame_ReresolvesFont(t *testing.T) {
 		}
 		prev[node] = c
 	}
-	ApplyTransitionsFirstFrame(doc.Root, styles, prev)
+	updateTransitionsFrom(doc, styles, prev)
 	div, span := styleByTag(t, styles, "div"), styleByTag(t, styles, "span")
 	if got := div.GetFontSize(); got != 10 {
 		t.Fatalf("div font-size = %v, want the transition's start value 10", got)

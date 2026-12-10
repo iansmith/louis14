@@ -21,7 +21,12 @@ type classListAccessor struct {
 }
 
 func (cl *classListAccessor) classes() []string {
-	attr, _ := cl.node.GetAttribute("class")
+	return nodeClasses(cl.node)
+}
+
+// nodeClasses returns the class names of node's class attribute.
+func nodeClasses(node *html.Node) []string {
+	attr, _ := node.GetAttribute("class")
 	if attr == "" {
 		return nil
 	}
