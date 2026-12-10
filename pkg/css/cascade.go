@@ -344,14 +344,11 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		if _, ok := style.Get("text-indent"); !ok {
 			style.Set("text-indent", "0")
 		}
-		// `ruby > rt` rules — when parent is a ruby element, or when parent
-		// is <rb>/<rtc> inside a ruby element (defense against parsers that
-		// do not fully implement HTML5 §8.2.6.4.7 rb auto-close).
-		rubyParent := node.Parent != nil && node.Parent.TagName == "ruby"
-		rubyGrandparent := !rubyParent && node.Parent != nil &&
-			(node.Parent.TagName == "rb" || node.Parent.TagName == "rtc") &&
-			node.Parent.Parent != nil && node.Parent.Parent.TagName == "ruby"
-		if rubyParent || rubyGrandparent {
+		// `ruby > rt` rules — a child selector, so only when the parent is
+		// a ruby element (third_party/blink/renderer/core/html/resources/
+		// html.css:1748-1752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// An <rt> inside <rb> or <rtc> does not match.
+		if node.Parent != nil && node.Parent.TagName == "ruby" {
 			if _, ok := style.Get("display"); !ok {
 				style.Set("display", "ruby-text")
 			}
@@ -368,7 +365,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 				style.Set("text-align", "start")
 			}
 		} else {
-			// Orphan <rt> (not inside <ruby>/<rb>/<rtc>) defaults to inline
+			// Orphan <rt> (not a child of <ruby>) defaults to inline
 			// per CSS Display L3 initial value. The `ruby > rt` selector is
 			// parent-scoped, so orphan rt has no UA display set and would
 			// default to block. Mirrors Blink html.css behavior.

@@ -592,6 +592,15 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	rtc := &html.Node{Type: html.ElementNode, TagName: "rtc", Parent: ruby}
 	ruby.Children = []*html.Node{rb, rt, rp, rbc, rtc}
 
+	// <rt> whose parent is <rtc> or <rb>, not <ruby>. The UA rule is the
+	// child selector `ruby > rt` (third_party/blink/renderer/core/html/
+	// resources/html.css:1748-1752 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it does not match.
+	rtInRtc := &html.Node{Type: html.ElementNode, TagName: "rt", Parent: rtc}
+	rtc.Children = []*html.Node{rtInRtc}
+	rtInRb := &html.Node{Type: html.ElementNode, TagName: "rt", Parent: rb}
+	rb.Children = []*html.Node{rtInRb}
+
 	// Standalone <rt> outside a ruby parent.
 	body := &html.Node{Type: html.ElementNode, TagName: "body"}
 	rtBare := &html.Node{Type: html.ElementNode, TagName: "rt", Parent: body}
@@ -616,6 +625,8 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 		// Standalone <rt> (parent is body, not ruby) gets no UA display
 		// (matches Blink: `ruby > rt` is parent-scoped); defaults to inline.
 		{rtBare, DisplayInline, "", ""},
+		{rtInRtc, DisplayInline, "", ""},
+		{rtInRb, DisplayInline, "", ""},
 	}
 
 	for _, c := range cases {

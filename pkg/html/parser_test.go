@@ -554,3 +554,104 @@ func TestParser_XHTMLTableNoImpliedTbody(t *testing.T) {
 		t.Errorf("got %s, want %s", got, want)
 	}
 }
+
+// TestParser_RubyImpliedEndTags asserts the tree Blink's HTML tree builder
+// produces for ruby markup with omitted end tags. In the "in body" insertion
+// mode an <rb> or <rtc> start tag generates implied end tags when a ruby
+// element is in scope, and an <rt> or <rp> start tag generates them with
+// rtc excluded — blink::HTMLTreeBuilder::ProcessStartTagForInBody,
+// third_party/blink/renderer/core/html/parser/html_tree_builder.cc:1154-1172
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The elements that have an
+// implied end tag are dd, dt, li, option, optgroup, p, rb, rp, rt and rtc
+// (HasImpliedEndTag, html_construction_site.cc:111-127 @ the same SHA).
+func TestParser_RubyImpliedEndTags(t *testing.T) {
+	cases := []struct {
+		name, markup, want string
+	}{
+		{
+			// css-ruby/ruby-base-different-size.html
+			name:   "rb and rt close an open rb and rt",
+			markup: `<p><ruby><rb class="a">X<rb>X<rt>x<rt>x</ruby></p>`,
+			want:   `body(p(ruby(rb("X") rb("X") rt("x") rt("x"))))`,
+		},
+		{
+			name:   "rp and rt close each other",
+			markup: `<ruby>a<rp>(<rt>b<rp>)</ruby>`,
+			want:   `body(ruby("a" rp("(") rt("b") rp(")")))`,
+		},
+		{
+			// rt/rp exclude rtc from the implied end tags, so they stay
+			// inside an open rtc; rb and rtc close it.
+			name:   "rt stays inside an open rtc; rb and rtc close it",
+			markup: `<ruby>a<rtc>b<rt>c<rp>d<rb>e<rtc>f</ruby>`,
+			want:   `body(ruby("a" rtc("b" rt("c") rp("d")) rb("e") rtc("f")))`,
+		},
+		{
+			name:   "p inside ruby is closed by rt",
+			markup: `<ruby><p>a<rt>b</ruby>`,
+			want:   `body(ruby(p("a") rt("b")))`,
+		},
+		{
+			name:   "li inside ruby is closed by rb",
+			markup: `<ruby><li>a<rb>b</ruby>`,
+			want:   `body(ruby(li("a") rb("b")))`,
+		},
+		{
+			// span has no implied end tag: the pop loop stops at it.
+			name:   "rt inside a span inside ruby nests in the span",
+			markup: `<ruby><span>a<rt>b<rt>c</span></ruby>`,
+			want:   `body(ruby(span("a" rt("b") rt("c"))))`,
+		},
+		{
+			name:   "no ruby in scope: nothing is closed",
+			markup: `<div><rb>a<rb>b<rt>c<rtc>d</div>`,
+			want:   `body(div(rb("a" rb("b" rt("c" rtc("d"))))))`,
+		},
+		{
+			// td is a scope marker (IsScopeMarkerTag,
+			// html_element_stack.cc:47-56), so the outer ruby is not in
+			// scope inside the cell.
+			name:   "table cell hides the ruby from scope",
+			markup: `<ruby><table><tr><td><rt>a<rt>b</table></ruby>`,
+			want:   `body(ruby(table(tbody(tr(td(rt("a" rt("b"))))))))`,
+		},
+		{
+			name:   "explicit end tags unchanged",
+			markup: `<ruby><rb>a</rb><rt>b</rt><rtc><rt>c</rt></rtc></ruby>`,
+			want:   `body(ruby(rb("a") rt("b") rtc(rt("c"))))`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := Parse(tc.markup)
+			if err != nil {
+				t.Fatal(err)
+			}
+			body := bodyOf(doc)
+			if body == nil {
+				t.Fatal("no <body> in parsed document")
+			}
+			if got := treeShape(body); got != tc.want {
+				t.Errorf("tree mismatch\n got: %s\nwant: %s", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestParser_XHTMLRubyNoImpliedEndTags: XML documents are built by
+// blink::XMLDocumentParser, not the HTML tree builder, so an <rb> inside
+// an <rb> stays nested.
+func TestParser_XHTMLRubyNoImpliedEndTags(t *testing.T) {
+	doc, err := Parse(`<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><ruby><rb>a<rb>b</rb></rb><rt>c<rt>d</rt></rt></ruby></body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := bodyOf(doc)
+	if body == nil {
+		t.Fatal("no <body>")
+	}
+	if got, want := treeShape(body), `body(ruby(rb("a" rb("b")) rt("c" rt("d"))))`; got != want {
+		t.Errorf("got %s, want %s", got, want)
+	}
+}
