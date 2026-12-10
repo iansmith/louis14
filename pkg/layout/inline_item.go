@@ -515,6 +515,21 @@ func collectInlinesRecursive(
 			rubyState.textNestingLevel--
 		}
 
+		// A ruby's last column closes before the ruby's own CloseTag, so
+		// the tag is an item of the line the ruby is on, not of the
+		// column: the ruby's inline box closes there, and what follows the
+		// ruby is outside it. Mirrors the order of
+		// blink::InlineItemsBuilderTemplate::ExitInline (core/layout/
+		// inline/inline_items_builder.cc:1653-1671 the column, :1711 the
+		// kCloseTag @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if childStyle.IsInlineRuby() {
+			closeOrStripRubyColumn(
+				data, text,
+				childRubyState.currentColumnCheckpoint,
+				childStyle, child.DOMNode,
+			)
+		}
+
 		closeOffset := text.Len()
 		data.Items = append(data.Items, &InlineItem{
 			Type:        InlineItemCloseTag,
@@ -535,17 +550,11 @@ func collectInlinesRecursive(
 			}
 		}
 
-		// CloseTag emits before the column close so the `<rt>`/`<ruby>`
-		// CloseTag belongs to the closing column (mirrors Blink
-		// `inline_items_builder.cc:1617-1628,1682-1697`, @ 4883d11fef).
-		switch {
-		case childStyle.IsInlineRuby():
-			closeOrStripRubyColumn(
-				data, text,
-				childRubyState.currentColumnCheckpoint,
-				childStyle, child.DOMNode,
-			)
-		case rubyState != nil && rubyState.hasColumn && childStyle.IsInlineRubyText():
+		// An `<rt>`'s CloseTag belongs to the column its annotation closes:
+		// the column closes after it, and the next one opens (ExitInline,
+		// inline_items_builder.cc:1711-1738 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if rubyState != nil && rubyState.hasColumn && childStyle.IsInlineRubyText() {
 			closeOrStripRubyColumn(
 				data, text,
 				rubyState.currentColumnCheckpoint,

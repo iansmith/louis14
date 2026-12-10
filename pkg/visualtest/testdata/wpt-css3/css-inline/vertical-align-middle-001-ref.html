@@ -7,7 +7,10 @@
     body { margin: 0; padding: 0; }
     /* Reference: explicit absolute positioning matching the expected output.
        Blue box: 20x60px at x=0, y=0
-       Green box (middle of 60px): 20x20px at x=20, y=20 */
+       Green box: 20x20px at x=20, y=0. `middle` puts the box's midpoint at
+       the parent's baseline plus half its x-height, which is the baseline at
+       font-size 0; the 20px box then reaches 10px above the baseline,
+       which is the top of the line, where the top-aligned blue box starts. */
     .container {
       position: relative;
       width: 200px;
@@ -24,7 +27,7 @@
     .green {
       position: absolute;
       left: 20px;
-      top: 20px;
+      top: 0;
       width: 20px;
       height: 20px;
       background: green;
