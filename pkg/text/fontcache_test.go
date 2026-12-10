@@ -17,8 +17,8 @@ func TestLookupWithPolicy_ObliqueOnly(t *testing.T) {
 	// Manually register two faces (skip the fetcher); the matcher only
 	// reads bufferEntry, not the buffer data.
 	fr.entries = []bufferEntry{
-		{Family: "test", Weight: "normal", Style: "normal", Variant: 0},
-		{Family: "test", Weight: "normal", Style: "oblique", Variant: 1},
+		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "normal", Variant: 0},
+		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "oblique", Variant: 1},
 	}
 
 	normalPath := syntheticFontPath("test", 0)
@@ -61,8 +61,8 @@ func TestLookupWithPolicy_ObliqueOnly(t *testing.T) {
 func TestLookupWithPolicy_ItalicDeclaredWins(t *testing.T) {
 	fr := NewFontRegistry()
 	fr.entries = []bufferEntry{
-		{Family: "test", Weight: "normal", Style: "italic", Variant: 1},
-		{Family: "test", Weight: "normal", Style: "oblique", Variant: 2},
+		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "italic", Variant: 1},
+		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "oblique", Variant: 2},
 	}
 	italicPath := syntheticFontPath("test", 1)
 

@@ -1,12 +1,15 @@
 package text
 
 import (
+	"crypto/sha256"
 	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 
 	"louis14/pkg/css"
+	"louis14/pkg/html"
 	stdnet "louis14/std/net"
 	"mazarin/textshape"
 )
@@ -50,6 +53,36 @@ type bufferEntry struct {
 	Variant       int32
 	Data          []byte
 	UnicodeRanges []css.UnicodeRange // nil = all codepoints
+
+	// registeredFamily is the name Data is registered under with the
+	// GlyphProvider (registeredFontFamily): Family and a hash of Data.
+	registeredFamily string
+}
+
+// path is the synthetic path of the entry's face: the path Lookup returns,
+// which FontPathToFamilyVariant maps back to the (family, variant) the
+// buffer is registered under.
+func (e *bufferEntry) path() string {
+	return syntheticFontPath(e.registeredFamily, e.Variant)
+}
+
+// registeredFontFamily returns the name a @font-face buffer of the given
+// (lowercased) family is registered under with the GlyphProvider: the
+// family and a hash of the font's bytes. The provider keys its buffers and
+// its opened fonts by (family, variant), and louis14's font, measurement
+// and typeface caches are keyed by the synthetic path made of them, so the
+// name must stand for one set of bytes: under the bare family, a rule that
+// gave the family another file (a script replacing the rule, or a later
+// document in the process) kept opening and measuring the first file.
+//
+// No Blink analog: a Blink FontFace owns its font data and the document's
+// FontFaceCache is keyed by the rule, so no name stands for bytes
+// (ScopedStyleResolver::AddFontFaceRules,
+// third_party/blink/renderer/core/css/resolver/scoped_style_resolver.cc:83-105
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func registeredFontFamily(family string, data []byte) string {
+	sum := sha256.Sum256(data)
+	return fmt.Sprintf("%s.%x", family, sum[:8])
 }
 
 // FontRegistry holds fetched @font-face font buffers and applies them to a
@@ -57,8 +90,9 @@ type bufferEntry struct {
 // [textshape.GlyphProvider.RegisterBuffer]).
 //
 // No filesystem state. Replaces the prior temp-file caching scheme: the parsed
-// buffer is the source of truth, and [Lookup] returns a synthetic path (just
-// `<family>-<Variant>.ttf`) so existing path-based call sites (FontPathToFamilyVariant,
+// buffer is the source of truth, and [Lookup] returns a synthetic path
+// (`<registered family>-<Variant>.ttf`, see registeredFontFamily) so existing
+// path-based call sites (FontPathToFamilyVariant,
 // openFont) round-trip cleanly. The synthetic path is never opened from disk —
 // the GlyphProvider's registered map intercepts the family+variant lookup first.
 //
@@ -127,34 +161,37 @@ func (fr *FontRegistry) RegisterFontFace(family, srcURL, format, weight, style s
 	verbatimStyle := normalizeStyleVerbatim(style)
 	variant := textshape.BoolsToVariant(normalizeWeight(weight) == "bold", verbatimStyle != "normal")
 
-	fr.mu.Lock()
-	fr.entries = append(fr.entries, bufferEntry{
-		Family:  strings.ToLower(family),
-		Weight:  normalizeWeight(weight),
-		Style:   verbatimStyle,
-		Variant: variant,
-		Data:    data,
-	})
-	fr.mu.Unlock()
-
-	// Use lowercase family throughout: bufferEntry.Family is already lowercased,
-	// syntheticFontPath must match what Lookup() returns (which calls
-	// syntheticFontPath(e.Family, ...) with the lowercased entry family), and
-	// RegisterBuffer must use the same case so FontPathToFamilyVariant can
-	// round-trip the path back to the provider's registered family. Consistent
-	// lowercase prevents MetricsOverrideForPath misses and OpenFont lookup
-	// failures when the caller's family name has a capital letter (e.g. "Ahem").
+	// Use the lowercase family throughout: Lookup matches entries by it, and
+	// the name the buffer is registered under is built from it, so that
+	// FontPathToFamilyVariant round-trips the entry's path back to the
+	// provider's registered family whatever case the caller's family name
+	// has (e.g. "Ahem").
 	lowerFamily := strings.ToLower(family)
-
+	entry := bufferEntry{
+		Family:           lowerFamily,
+		Weight:           normalizeWeight(weight),
+		Style:            verbatimStyle,
+		Variant:          variant,
+		Data:             data,
+		registeredFamily: registeredFontFamily(lowerFamily, data),
+	}
 	// Register the buffer with the shared GlyphProvider. Both layout-time
 	// measurement (via getLayout) and paint-time rendering (via the
 	// renderer's DrawContext, which reuses CurrentProvider) see the same
 	// `registered` map, so a single registration is enough.
-	if err := registerFontBuffer(CurrentProvider(), lowerFamily, variant, data); err != nil {
+	//
+	// Only a buffer the provider parsed becomes one of the family's faces:
+	// CSSSegmentedFontFace::GetFontData skips a face that is not IsValid
+	// (core/css/css_segmented_font_face.cc:127-129 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if err := registerFontBuffer(CurrentProvider(), entry.registeredFamily, variant, data); err != nil {
 		return "", fmt.Errorf("RegisterBuffer(%s): %w", lowerFamily, err)
 	}
+	fr.mu.Lock()
+	fr.entries = append(fr.entries, entry)
+	fr.mu.Unlock()
 
-	return syntheticFontPath(lowerFamily, variant), nil
+	return entry.path(), nil
 }
 
 // WithUserFontFaces returns fc with a new registry holding faces, fetched
@@ -166,6 +203,82 @@ func (fc FontConfig) WithUserFontFaces(faces []css.FontFaceRule, fetcher FontFet
 	fc.Registry = NewFontRegistry()
 	fc.Registry.AddUserFontFaceRules(faces, fetcher)
 	return fc
+}
+
+// DocumentFonts is a document's font configuration, kept in step with the
+// document's active style sheets: Config is base with the faces of the
+// @font-face rules of the sheets active when it is called
+// (css.DocumentFontFaces). A pipeline asks for it before each layout and
+// before painting, so a sheet a script turns on, inserts or removes changes
+// the fonts of the layout that follows. The registry is rebuilt only when
+// the rules have changed, and each source URL is fetched and decoded once
+// for the document, whether it loaded or failed.
+//
+// Blink's document has one FontFaceCache, which changes with the active
+// sheets: ScopedStyleResolver::AddFontFaceRules adds a newly active sheet's
+// faces (third_party/blink/renderer/core/css/resolver/scoped_style_resolver.cc:
+// 83-105, called from AppendActiveStyleSheets, :114-141 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and
+// StyleEngine::RemoveFontFaceRules removes those of a sheet that is no
+// longer active (core/css/style_engine.cc:1112-1125). louis14 has no such
+// incremental update; it builds a FontRegistry from the whole rule list.
+type DocumentFonts struct {
+	doc                           *html.Document
+	viewportWidth, viewportHeight float64
+	base                          FontConfig
+	fetcher                       FontFetcher
+
+	built  bool
+	faces  []css.FontFaceRule // the rules config was built from
+	config FontConfig
+	// sources holds every source the document has requested, by absolute
+	// URL: its decoded font bytes or the error of its fetch or decode.
+	sources map[string]fontSource
+}
+
+// fontSource is the outcome of loading one @font-face source.
+type fontSource struct {
+	data []byte
+	err  error
+}
+
+// NewDocumentFonts returns the font configuration of doc in a viewport of
+// the given size (the size its sheets' media are evaluated at) over base,
+// with faces fetched through fetcher. With a nil fetcher no face can load
+// and Config is base.
+func NewDocumentFonts(doc *html.Document, viewportWidth, viewportHeight float64, base FontConfig, fetcher FontFetcher) *DocumentFonts {
+	return &DocumentFonts{doc: doc, viewportWidth: viewportWidth, viewportHeight: viewportHeight, base: base, fetcher: fetcher}
+}
+
+// Config returns the font configuration for the document's sheets as they
+// are now.
+func (d *DocumentFonts) Config() FontConfig {
+	if d.fetcher == nil {
+		return d.base
+	}
+	faces := css.DocumentFontFaces(d.doc, d.viewportWidth, d.viewportHeight)
+	if !d.built || !reflect.DeepEqual(faces, d.faces) {
+		d.built, d.faces, d.config = true, faces, d.base.WithUserFontFaces(faces, d.fetchSource)
+	}
+	return d.config
+}
+
+// fetchSource is the document's FontFetcher: fetcher, with each URL's
+// decoded bytes or error kept, so that rebuilding the registry requests
+// nothing a second time.
+func (d *DocumentFonts) fetchSource(url string) ([]byte, error) {
+	source, ok := d.sources[url]
+	if !ok {
+		source.data, source.err = d.fetcher(url)
+		if source.err == nil {
+			source.data, source.err = decodeWebFont(source.data)
+		}
+		if d.sources == nil {
+			d.sources = make(map[string]fontSource)
+		}
+		d.sources[url] = source
+	}
+	return source.data, source.err
 }
 
 // AddUserFontFaceRules registers every @font-face rule's face with its
@@ -281,7 +394,7 @@ func (fr *FontRegistry) SetUnicodeRanges(path string, ranges []css.UnicodeRange)
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	for i := range fr.entries {
-		if syntheticFontPath(fr.entries[i].Family, fr.entries[i].Variant) == synthPath {
+		if fr.entries[i].path() == synthPath {
 			fr.entries[i].UnicodeRanges = ranges
 			return
 		}
@@ -302,57 +415,9 @@ func (fr *FontRegistry) LookupForCodepoint(family string, cp rune, bold, italic 
 	if cp == 0 {
 		return fr.LookupWithPolicy(family, bold, italic, synthStyle)
 	}
-	fr.mu.Lock()
-	defer fr.mu.Unlock()
-
-	lowerFamily := strings.ToLower(family)
-	targetWeight := "normal"
-	if bold {
-		targetWeight = "bold"
-	}
-
-	// Exact match — same logic as LookupWithPolicy but with coverage gate.
-	if italic {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "italic" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-	} else {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "normal" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-	}
-	// Oblique fallback (italic requested, no italic face covering cp).
-	if italic && synthStyle != css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "oblique" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-	}
-	// Family-only fallback with coverage gate.
-	if italic && synthStyle == css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style == "normal" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style != "oblique" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-		return ""
-	}
-	for _, e := range fr.entries {
-		if e.Family == lowerFamily && css.CoversCodepoint(e.UnicodeRanges, cp) {
-			return syntheticFontPath(e.Family, e.Variant)
-		}
-	}
-	return ""
+	return fr.lookupFace(family, bold, italic, synthStyle, func(e *bufferEntry) bool {
+		return css.CoversCodepoint(e.UnicodeRanges, cp)
+	}, anyFontFace)
 }
 
 // SetFontFamilyOverride stores metric overrides keyed by family name (lowercase).
@@ -442,6 +507,36 @@ func (fr *FontRegistry) LookupWithPolicy(family string, bold, italic bool, synth
 	if fr == nil {
 		return ""
 	}
+	return fr.lookupFace(family, bold, italic, synthStyle, anyFontFace, containsSpace)
+}
+
+// anyFontFace accepts every face.
+func anyFontFace(*bufferEntry) bool { return true }
+
+// containsSpace reports whether e's unicode-range contains U+0020, the
+// character Blink determines a family's primary font with
+// (FontFallbackList::PrimarySimpleFontDataWithSpace,
+// platform/fonts/font_fallback_list.h:73-83 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func containsSpace(e *bufferEntry) bool { return css.CoversCodepoint(e.UnicodeRanges, ' ') }
+
+// lookupFace is the matcher behind LookupWithPolicy and LookupForCodepoint:
+// it tries the tiers below in order over the family's faces that covers
+// accepts, and returns the path of the face the first tier with a match
+// selects (lastEqualFace, with prefers), "" if none has one.
+//
+// LookupForCodepoint gates on the character with covers. LookupWithPolicy
+// has no character: it asks for the family's primary font, the face Blink
+// finds for a space (SegmentedFontData::FontDataForCharacter from
+// FontFallbackList::DeterminePrimarySimpleFontDataCore,
+// platform/fonts/font_fallback_list.cc:88-115 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), by passing containsSpace as
+// prefers. Blink skips a family none of whose faces contains the space
+// (:110); this lookup has no coverage gate — its callers have no character
+// to gate on and a family restricted to other characters must still answer
+// — so such a family gives its last declared face, as FontDataForCharacter
+// itself falls back to faces_[0] (segmented_font_data.cc:39).
+func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle css.FontSynthesisStyleValue, covers, prefers func(*bufferEntry) bool) string {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
@@ -450,63 +545,94 @@ func (fr *FontRegistry) LookupWithPolicy(family string, bold, italic bool, synth
 	if bold {
 		targetWeight = "bold"
 	}
-
-	// Exact (family, weight, style) match. For italic requests, an explicit
-	// `font-style: italic` @font-face always wins over an oblique one
-	// regardless of policy.
-	if italic {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "italic" {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-	} else {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "normal" {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
+	styled := func(style string) func(*bufferEntry) bool {
+		return func(e *bufferEntry) bool { return e.Weight == targetWeight && e.Style == style }
 	}
 
-	// Italic requested + no italic-declared face. Consider oblique fallback
-	// unless policy forbids substitution.
-	if italic && synthStyle != css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "oblique" {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
+	var tiers []func(*bufferEntry) bool
+	switch {
+	case !italic:
+		// The exact (weight, style), then any face of the family.
+		tiers = []func(*bufferEntry) bool{styled("normal"), anyFontFace}
+	case synthStyle == css.FontSynthesisStyleObliqueOnly:
+		// An italic-declared face always wins. Without one, oblique faces
+		// stay out — the family-only tier would otherwise bring back the
+		// italic→oblique substitution the policy forbids: prefer a
+		// normal-style face, else any non-oblique one.
+		tiers = []func(*bufferEntry) bool{
+			styled("italic"),
+			func(e *bufferEntry) bool { return e.Style == "normal" },
+			func(e *bufferEntry) bool { return e.Style != "oblique" },
 		}
+	default:
+		// An italic-declared face wins over an oblique one, an oblique one
+		// over the rest of the family.
+		tiers = []func(*bufferEntry) bool{styled("italic"), styled("oblique"), anyFontFace}
 	}
-
-	// Family-only fallback: return *any* entry for this family. Under
-	// `oblique-only` we must still skip oblique entries on an italic request
-	// — otherwise the family-only fallback would silently re-enable the
-	// italic→oblique substitution we just blocked. Prefer a normal-style
-	// entry; if none, accept any non-oblique entry.
-	if italic && synthStyle == css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style == "normal" {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style != "oblique" {
-				return syntheticFontPath(e.Family, e.Variant)
-			}
-		}
-		return ""
-	}
-	for _, e := range fr.entries {
-		if e.Family == lowerFamily {
-			return syntheticFontPath(e.Family, e.Variant)
+	for _, tier := range tiers {
+		if path, ok := fr.lastEqualFace(func(e *bufferEntry) bool {
+			return e.Family == lowerFamily && covers(e) && tier(e)
+		}, prefers); ok {
+			return path
 		}
 	}
 	return ""
 }
 
+// lastEqualFace returns the path of the face a tier selects: the first
+// entry match accepts names the (weight, style) the tier settles on, and
+// the last entry match accepts with that weight and style is the face —
+// the last of them prefers accepts, when it accepts any.
+// Faces of one family that agree in weight and style are equal to this
+// matcher, and among equals the last declared wins. Blink keeps one
+// CSSSegmentedFontFace per (family, FontSelectionCapabilities)
+// (FontFaceCache::CapabilitiesSet, core/css/font_face_cache.h:72-83);
+// CSSSegmentedFontFace::GetFontData appends its faces with
+// font_faces_->ForEachReverse (core/css/css_segmented_font_face.cc:125-136)
+// and SegmentedFontData::FontDataForCharacter returns the first of them
+// that contains the character (platform/fonts/segmented_font_data.cc:
+// 33-40) — "later defined unicode-range faces override previously defined
+// ones" (css_segmented_font_face.cc:161-163). All @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//
+// Blink's buckets are keyed by the full capabilities (width, slope and
+// weight ranges) and FontSelectionAlgorithm chooses the bucket; louis14
+// keeps bold-or-not and the style keyword only, so faces that differ in
+// font-stretch or in numeric weight are equals here and the last declared
+// one wins where Blink would pick the nearest.
+//
+// fr.mu must be held.
+func (fr *FontRegistry) lastEqualFace(match, prefers func(*bufferEntry) bool) (string, bool) {
+	first := -1
+	for i := range fr.entries {
+		if match(&fr.entries[i]) {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return "", false
+	}
+	selected := &fr.entries[first]
+	var last *bufferEntry
+	for i := len(fr.entries) - 1; i >= first; i-- {
+		e := &fr.entries[i]
+		if e.Weight != selected.Weight || e.Style != selected.Style || !match(e) {
+			continue
+		}
+		if prefers(e) {
+			return e.path(), true
+		}
+		if last == nil {
+			last = e
+		}
+	}
+	return last.path(), true
+}
+
 // ApplyTo registers every buffer in this registry with the given TextLayout.
 // Idempotent — re-applying replaces any prior registration on the layout's
-// underlying provider with the same (family, variant) key.
+// underlying provider with the same (registered family, variant) key.
 func (fr *FontRegistry) ApplyTo(tl textshape.TextLayout) error {
 	if fr == nil || tl == nil {
 		return nil
@@ -514,7 +640,7 @@ func (fr *FontRegistry) ApplyTo(tl textshape.TextLayout) error {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 	for _, e := range fr.entries {
-		if err := registerFontBuffer(tl, e.Family, e.Variant, e.Data); err != nil {
+		if err := registerFontBuffer(tl, e.registeredFamily, e.Variant, e.Data); err != nil {
 			return fmt.Errorf("RegisterBuffer(%s, %d): %w", e.Family, e.Variant, err)
 		}
 	}

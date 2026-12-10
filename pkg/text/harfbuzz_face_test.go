@@ -2,12 +2,12 @@ package text
 
 import "testing"
 
-// TestHarfBuzzFace_ReRegisterReplacesVerticalData (LOU-424): re-registering
-// an @font-face under the same family and variant — the same synthetic font
-// path — replaces the vertical data with the new face's, as the
-// GlyphProvider's registered map is last-wins. Vertical data cached by path
-// would keep the first face's tables and leak them across reftests that reuse
-// a family name.
+// TestHarfBuzzFace_ReRegisterReplacesVerticalData (LOU-424): registering an
+// @font-face under a family and variant that already have another file
+// gives the vertical data of the new face, and leaves the first face its
+// own. Each file has its own synthetic font path (registeredFontFamily), so
+// vertical data cached by path cannot keep one face's tables for another
+// and leak them across reftests that reuse a family name.
 func TestHarfBuzzFace_ReRegisterReplacesVerticalData(t *testing.T) {
 	hasVerticalMetrics := func(path string) bool {
 		return fontPlatformData{fontPath: path, size: 20}.GetHarfBuzzFace().VerticalData().HasVerticalMetrics()
@@ -18,11 +18,14 @@ func TestHarfBuzzFace_ReRegisterReplacesVerticalData(t *testing.T) {
 		t.Fatal("ExTest: HasVerticalMetrics = true, want false")
 	}
 	second := registerTestFace(t, fr, "LOU424-Swap", "ChTestShortZero.woff", fetchCSSValuesResource)
-	if second != first {
-		t.Fatalf("fixture: re-registration path %q != %q", second, first)
+	if second == first {
+		t.Fatalf("re-registration with another file kept the path %q", first)
 	}
 	if !hasVerticalMetrics(second) {
 		t.Error("after re-registering ChTestShortZero: HasVerticalMetrics = false, want true")
+	}
+	if hasVerticalMetrics(first) {
+		t.Error("ExTest after ChTestShortZero was registered under its family: HasVerticalMetrics = true, want false")
 	}
 }
 

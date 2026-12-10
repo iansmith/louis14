@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // LOU-416: expected paths are literal corpus paths (relative to the
@@ -273,9 +274,9 @@ func TestFileFetchers_ShareFilesystemPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	fc, ok := buildFontConfig(doc, r, 800, 600)
-	if !ok {
-		t.Fatal("buildFontConfig found no @font-face rules")
+	fc := text.NewDocumentFonts(doc, 800, 600, text.DefaultFontConfig(), r.fetch).Config()
+	if fc.Registry == nil {
+		t.Fatal("the document's fonts hold no @font-face rule")
 	}
 	if fc.Registry.Lookup("Lou416FontFetch", false, false) == "" {
 		t.Error("@font-face src /css/css-values/resources/IcTestFullWidth.woff2 was not fetched through the resolver")
