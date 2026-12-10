@@ -673,11 +673,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				return goja.Undefined()
 			}
-			name := call.Arguments[0].String()
-			if e.node.Attributes != nil {
-				delete(e.node.Attributes, name)
-			}
-			e.attributeChanged(name)
+			e.removeAttribute(call.Arguments[0].String())
 			return goja.Undefined()
 		})
 	case "children":
@@ -707,6 +703,8 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return goja.Null()
 	case "style":
 		return newStyleProxy(vm, e.node)
+	case "dataset":
+		return newDatasetDOMStringMap(e)
 
 	// Mutation methods (Phase 1)
 	case "appendChild":
@@ -1227,7 +1225,7 @@ func (e *elementAccessor) Has(key string) bool {
 	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className", "sheet",
 		"textContent", "innerText", "innerHTML", "outerHTML", "src", "poster", "dir", "type", "value", "splitText", "data", "appendData", "insertData",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
-		"children", "childNodes", "parentElement", "parentNode", "style",
+		"children", "childNodes", "parentElement", "parentNode", "style", "dataset",
 		"appendChild", "removeChild", "insertBefore",
 		"firstChild", "lastChild", "firstElementChild", "lastElementChild",
 		"nextSibling", "previousSibling", "nextElementSibling", "previousElementSibling",
@@ -1255,6 +1253,11 @@ func (e *elementAccessor) setAttribute(name, value string) {
 		e.node.Attributes = make(map[string]string)
 	}
 	e.node.Attributes[name] = value
+	e.attributeChanged(name)
+}
+
+func (e *elementAccessor) removeAttribute(name string) {
+	delete(e.node.Attributes, name)
 	e.attributeChanged(name)
 }
 
@@ -1297,7 +1300,7 @@ func (e *elementAccessor) Keys() []string {
 		"src", "dir", "type", "value",
 		"splitText", "appendData", "insertData",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
-		"children", "childNodes", "parentElement", "parentNode", "style",
+		"children", "childNodes", "parentElement", "parentNode", "style", "dataset",
 		"appendChild", "removeChild", "insertBefore",
 		"firstChild", "lastChild", "firstElementChild", "lastElementChild",
 		"nextSibling", "previousSibling", "nextElementSibling", "previousElementSibling",
