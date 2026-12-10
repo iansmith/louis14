@@ -10,6 +10,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text/fontselection"
 	stdnet "louis14/std/net"
 	"mazarin/textshape"
 )
@@ -29,33 +30,37 @@ type MetricsOverride struct {
 	LineGap *float64 // line-gap-override ratio, or nil for native
 }
 
-// bufferEntry stores a fetched @font-face buffer keyed by (family, weight, style).
-// Lookup matches against family/weight/style; the buffer is registered with the
-// underlying [textshape.GlyphProvider] via [FontRegistry.ApplyTo] so layout-time
-// and render-time text shaping can resolve the font without filesystem I/O.
-//
-// `Style` is the @font-face's declared font-style verbatim — `"normal"`,
-// `"italic"`, or `"oblique"`. Distinguishing italic from oblique is required
-// to implement CSS Fonts 4 §6.6 `font-synthesis-style: oblique-only`, which
-// must block italic→oblique fallback at the matcher. The mazzy variant slot
-// (`Variant`) still folds italic + oblique into the same italic-variant
-// bucket because mazzy `textshape.BoolsToVariant` exposes only italic vs
-// normal; the verbatim `Style` field is louis14's distinguishing axis.
-//
-// `UnicodeRanges` holds the @font-face unicode-range descriptor ranges, nil
-// meaning "all codepoints" (CSS Fonts 3 §4.5 default). Mirrors Blink's
-// UnicodeRangeSet usage in CSSSegmentedFontFace (core/css/css_segmented_font_face.h
-// @ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+// bufferEntry is one face of a family: a fetched @font-face buffer with the
+// descriptors of the rule that declared it — Blink's FontFace with its
+// CSSFontFace. The buffer is registered with the underlying
+// [textshape.GlyphProvider] via [FontRegistry.ApplyTo] so layout-time and
+// render-time text shaping can resolve the font without filesystem I/O.
 type bufferEntry struct {
-	Family        string
-	Weight        string
-	Style         string
-	Variant       int32
-	Data          []byte
+	Family  string
+	Variant int32
+	Data    []byte
+
+	// capabilities is the face's FontFace::GetFontSelectionCapabilities
+	// (css.FontFaceRule.GetFontSelectionCapabilities): the widths, slopes
+	// and weights its font-stretch, font-style and font-weight descriptors
+	// declare. Faces of one family with equal capabilities are one of
+	// Blink's CSSSegmentedFontFace buckets (lookupFace).
+	capabilities fontselection.FontSelectionCapabilities
+
+	// oblique records a font-style descriptor of `oblique` rather than
+	// `italic`. Blink does not keep the difference (both are
+	// kItalicSlopeValue); CSS Fonts 4 §6.6 font-synthesis-style:
+	// oblique-only, which must not let an italic request take an oblique
+	// face, needs it.
+	oblique bool
+
+	// UnicodeRanges holds the unicode-range descriptor, nil meaning all
+	// codepoints: CSSFontFace::Ranges (core/css/css_font_face.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	UnicodeRanges []css.UnicodeRange // nil = all codepoints
 
 	// registeredFamily is the name Data is registered under with the
-	// GlyphProvider (registeredFontFamily): Family and a hash of Data.
+	// GlyphProvider (registeredFontFamily).
 	registeredFamily string
 }
 
@@ -66,23 +71,37 @@ func (e *bufferEntry) path() string {
 	return syntheticFontPath(e.registeredFamily, e.Variant)
 }
 
-// registeredFontFamily returns the name a @font-face buffer of the given
-// (lowercased) family is registered under with the GlyphProvider: the
-// family and a hash of the font's bytes. The provider keys its buffers and
-// its opened fonts by (family, variant), and louis14's font, measurement
-// and typeface caches are keyed by the synthetic path made of them, so the
-// name must stand for one set of bytes: under the bare family, a rule that
+// registeredFontFamily returns the name a face of the given (lowercased)
+// family is registered under with the GlyphProvider: the family and a hash
+// of what makes the face's font data — the font's bytes and the descriptors
+// applied to the data (metric overrides, font-feature-settings). The
+// provider keys its buffers and its opened fonts by (family, variant), and
+// louis14's font, measurement and typeface caches, like the registry's own
+// per-path descriptors, are keyed by the synthetic path made of them, so
+// the name must stand for one font data: under the bare family, a rule that
 // gave the family another file (a script replacing the rule, or a later
-// document in the process) kept opening and measuring the first file.
+// document in the process) kept opening and measuring the first file, and
+// two rules naming one file shared one set of overrides.
 //
-// No Blink analog: a Blink FontFace owns its font data and the document's
-// FontFaceCache is keyed by the rule, so no name stands for bytes
+// No Blink analog: a Blink FontFace owns its font data and
+// CSSFontFace::GetFontData applies its descriptors to it
+// (core/css/css_font_face.cc:149-151), and the document's FontFaceCache is
+// keyed by the rule, so no name stands for a font data
 // (ScopedStyleResolver::AddFontFaceRules,
-// third_party/blink/renderer/core/css/resolver/scoped_style_resolver.cc:83-105
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func registeredFontFamily(family string, data []byte) string {
-	sum := sha256.Sum256(data)
-	return fmt.Sprintf("%s.%x", family, sum[:8])
+// core/css/resolver/scoped_style_resolver.cc:83-105). Both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func registeredFontFamily(family string, data []byte, face css.FontFaceRule) string {
+	h := sha256.New()
+	h.Write(data)
+	for _, override := range []*float64{face.AscentOverride, face.DescentOverride, face.LineGapOverride} {
+		if override == nil {
+			fmt.Fprint(h, "|normal")
+		} else {
+			fmt.Fprintf(h, "|%v", *override)
+		}
+	}
+	fmt.Fprintf(h, "|%s", face.FeatureSettings)
+	return fmt.Sprintf("%s.%x", family, h.Sum(nil)[:8])
 }
 
 // FontRegistry holds fetched @font-face font buffers and applies them to a
@@ -126,14 +145,31 @@ func NewFontRegistry() *FontRegistry {
 	return &FontRegistry{}
 }
 
-// RegisterFontFace fetches a font from srcURL, decompresses WOFF1 if needed,
-// and stores the resulting TTF/OTF buffer under (family, weight, style).
-// Returns a synthetic path that round-trips through FontPathToFamilyVariant
-// back to (family, variant).
-func (fr *FontRegistry) RegisterFontFace(family, srcURL, format, weight, style string, fetcher FontFetcher) (string, error) {
+// metricsOverrideOf returns face's ascent-, descent- and line-gap-override
+// descriptors.
+func metricsOverrideOf(face css.FontFaceRule) MetricsOverride {
+	return MetricsOverride{Ascent: face.AscentOverride, Descent: face.DescentOverride, LineGap: face.LineGapOverride}
+}
+
+// RegisterFontFace fetches face's font from srcURL, decodes WOFF if needed,
+// and adds it to face's family with face's descriptors: its
+// FontSelectionCapabilities, unicode-range, metric overrides and
+// font-feature-settings (Blink's FontFace::Create from a StyleRuleFontFace,
+// added by FontFaceCache::Add, core/css/font_face_cache.cc:46-53 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Returns the face's synthetic
+// path, which round-trips through FontPathToFamilyVariant back to the name
+// and variant the buffer is registered under.
+func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, fetcher FontFetcher) (string, error) {
 	if fetcher == nil {
 		return "", fmt.Errorf("no font fetcher available")
 	}
+
+	// Use the lowercase family throughout: Lookup matches entries by it, and
+	// the name the buffer is registered under is built from it, so that
+	// FontPathToFamilyVariant round-trips the entry's path back to the
+	// provider's registered family whatever case the caller's family name
+	// has (e.g. "Ahem").
+	lowerFamily := strings.ToLower(face.Family)
 
 	// Record the declared family before attempting the fetch. Even if the
 	// fetch fails, the family was named by a @font-face rule and the font
@@ -144,7 +180,7 @@ func (fr *FontRegistry) RegisterFontFace(family, srcURL, format, weight, style s
 	if fr.declaredFamilies == nil {
 		fr.declaredFamilies = make(map[string]struct{})
 	}
-	fr.declaredFamilies[strings.ToLower(family)] = struct{}{}
+	fr.declaredFamilies[lowerFamily] = struct{}{}
 	fr.mu.Unlock()
 
 	// A data: src is the fetcher's to serve (stdnet.RequestResource), as
@@ -158,22 +194,19 @@ func (fr *FontRegistry) RegisterFontFace(family, srcURL, format, weight, style s
 		return "", err
 	}
 
-	verbatimStyle := normalizeStyleVerbatim(style)
-	variant := textshape.BoolsToVariant(normalizeWeight(weight) == "bold", verbatimStyle != "normal")
-
-	// Use the lowercase family throughout: Lookup matches entries by it, and
-	// the name the buffer is registered under is built from it, so that
-	// FontPathToFamilyVariant round-trips the entry's path back to the
-	// provider's registered family whatever case the caller's family name
-	// has (e.g. "Ahem").
-	lowerFamily := strings.ToLower(family)
+	capabilities := face.GetFontSelectionCapabilities()
 	entry := bufferEntry{
-		Family:           lowerFamily,
-		Weight:           normalizeWeight(weight),
-		Style:            verbatimStyle,
-		Variant:          variant,
+		Family: lowerFamily,
+		// The variant only names the buffer with the provider; which face
+		// serves a request is the capabilities' business.
+		Variant: textshape.BoolsToVariant(
+			fontselection.IsFontWeightBold(capabilities.Weight.Minimum),
+			fontselection.IsItalic(capabilities.Slope.Maximum)),
 		Data:             data,
-		registeredFamily: registeredFontFamily(lowerFamily, data),
+		capabilities:     capabilities,
+		oblique:          face.IsObliqueStyle(),
+		UnicodeRanges:    face.UnicodeRanges,
+		registeredFamily: registeredFontFamily(lowerFamily, data, face),
 	}
 	// Register the buffer with the shared GlyphProvider. Both layout-time
 	// measurement (via getLayout) and paint-time rendering (via the
@@ -184,14 +217,29 @@ func (fr *FontRegistry) RegisterFontFace(family, srcURL, format, weight, style s
 	// CSSSegmentedFontFace::GetFontData skips a face that is not IsValid
 	// (core/css/css_segmented_font_face.cc:127-129 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if err := registerFontBuffer(CurrentProvider(), entry.registeredFamily, variant, data); err != nil {
+	if err := registerFontBuffer(CurrentProvider(), entry.registeredFamily, entry.Variant, data); err != nil {
 		return "", fmt.Errorf("RegisterBuffer(%s): %w", lowerFamily, err)
 	}
+	path := entry.path()
 	fr.mu.Lock()
 	fr.entries = append(fr.entries, entry)
+	// The path stands for the font data with these descriptors applied
+	// (registeredFontFamily), so they are the path's.
+	if mo := metricsOverrideOf(face); mo.Ascent != nil || mo.Descent != nil || mo.LineGap != nil {
+		if fr.overridesByPath == nil {
+			fr.overridesByPath = make(map[string]MetricsOverride)
+		}
+		fr.overridesByPath[path] = mo
+	}
+	if settings := parseFontFeatureSettingsDescriptor(face); len(settings) > 0 {
+		if fr.featureSettingsByPath == nil {
+			fr.featureSettingsByPath = make(map[string][]textshape.FontFeature)
+		}
+		fr.featureSettingsByPath[path] = settings
+	}
 	fr.mu.Unlock()
 
-	return entry.path(), nil
+	return path, nil
 }
 
 // WithUserFontFaces returns fc with a new registry holding faces, fetched
@@ -282,40 +330,30 @@ func (d *DocumentFonts) fetchSource(url string) ([]byte, error) {
 }
 
 // AddUserFontFaceRules registers every @font-face rule's face with its
-// descriptors (unicode-range, metric overrides, font-feature-settings).
-// Mirrors StyleEngine::AddUserFontFaceRules (core/css/style_engine.cc:3612-3629
-// @ 5992657f556bcd9d207a4aca187488462f027cab), which creates a FontFace per
+// descriptors (RegisterFontFace). Mirrors StyleEngine::AddUserFontFaceRules
+// (core/css/style_engine.cc:3612-3629 @
+// 5992657f556bcd9d207a4aca187488462f027cab), which creates a FontFace per
 // rule and adds it to the FontFaceCache. A face none of whose srcs loads is logged
 // and skipped, but its metric overrides are kept by family so a local font
 // serving that family still gets them.
 func (fr *FontRegistry) AddUserFontFaceRules(faces []css.FontFaceRule, fetcher FontFetcher) {
 	for _, face := range faces {
-		mo := MetricsOverride{
-			Ascent:  face.AscentOverride,
-			Descent: face.DescentOverride,
-			LineGap: face.LineGapOverride,
-		}
 		// Try each src in order until one loads, as Blink's
 		// CSSFontFace::FontLoaded drops a failed source and loads the next
 		// (core/css/css_font_face.cc:76-91 @
 		// 5992657f556bcd9d207a4aca187488462f027cab).
-		path := ""
+		loaded := false
 		for _, src := range face.Src {
-			p, err := fr.RegisterFontFace(face.Family, src.URL.Data.Absolute, src.Format, face.Weight, face.Style, fetcher)
-			if err != nil {
+			if _, err := fr.RegisterFontFace(face, src.URL.Data.Absolute, fetcher); err != nil {
 				log.Printf("font-face: %v", err)
 				continue
 			}
-			path = p
+			loaded = true
 			break
 		}
-		if path == "" {
-			fr.SetFontFamilyOverride(face.Family, mo)
-			continue
+		if !loaded {
+			fr.SetFontFamilyOverride(face.Family, metricsOverrideOf(face))
 		}
-		fr.SetUnicodeRanges(path, face.UnicodeRanges)
-		fr.SetFontFaceOverride(path, mo)
-		fr.SetFontFeatureSettings(path, parseFontFeatureSettingsDescriptor(face))
 	}
 }
 
@@ -333,20 +371,6 @@ func parseFontFeatureSettingsDescriptor(face css.FontFaceRule) []textshape.FontF
 	return settings
 }
 
-// SetFontFeatureSettings records the parsed font-feature-settings descriptor
-// of the @font-face that registered path; an empty list is a no-op.
-func (fr *FontRegistry) SetFontFeatureSettings(path string, settings []textshape.FontFeature) {
-	if len(settings) == 0 {
-		return
-	}
-	fr.mu.Lock()
-	defer fr.mu.Unlock()
-	if fr.featureSettingsByPath == nil {
-		fr.featureSettingsByPath = make(map[string][]textshape.FontFeature)
-	}
-	fr.featureSettingsByPath[path] = settings
-}
-
 // FontFeatureSettingsForPath returns the parsed font-feature-settings
 // descriptor of the @font-face that registered path, nil for none — Blink's
 // FontFace::GetFontFeatureSettings, which CSSFontFace::GetFontData merges
@@ -362,62 +386,16 @@ func (fr *FontRegistry) FontFeatureSettingsForPath(path string) []textshape.Font
 	return fr.featureSettingsByPath[path]
 }
 
-// SetFontFaceOverride stores metric overrides for a synthetic font path.
-// Must be called after RegisterFontFace with the path it returned.
-// A zero MetricsOverride (all-nil fields) is a no-op. Mirrors the
-// MetricsOverriddenFontData factory path in Blink's SimpleFontData —
-// applying overrides at font-data creation time rather than at metric-
-// query time (simple_font_data.cc:253-257 @
-// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func (fr *FontRegistry) SetFontFaceOverride(path string, mo MetricsOverride) {
-	if mo.Ascent == nil && mo.Descent == nil && mo.LineGap == nil {
-		return
-	}
-	fr.mu.Lock()
-	if fr.overridesByPath == nil {
-		fr.overridesByPath = make(map[string]MetricsOverride)
-	}
-	fr.overridesByPath[path] = mo
-	fr.mu.Unlock()
-}
-
-// SetUnicodeRanges stores the unicode-range descriptor for a font face,
-// identified by the synthetic path returned by RegisterFontFace. A nil/empty
-// ranges slice is a no-op (nil means "all codepoints" — the default).
-// Mirrors Blink's UnicodeRangeSet stored per CSSFontFace (core/css/css_font_face.h
-// @ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func (fr *FontRegistry) SetUnicodeRanges(path string, ranges []css.UnicodeRange) {
-	if len(ranges) == 0 {
-		return
-	}
-	synthPath := path
-	fr.mu.Lock()
-	defer fr.mu.Unlock()
-	for i := range fr.entries {
-		if fr.entries[i].path() == synthPath {
-			fr.entries[i].UnicodeRanges = ranges
-			return
-		}
-	}
-}
-
-// LookupForCodepoint returns the synthetic path for a font matching the given
-// family, weight, and style that also covers the given codepoint (per the
-// unicode-range descriptor). Skips entries whose unicode-range excludes cp.
-// Falls back to LookupWithPolicy when no codepoint restriction is needed
-// (cp == 0). Mirrors Blink's CSSSegmentedFontFace::FontDataForCharacter and
-// FontFallbackIterator primary-font selection (core/css/css_segmented_font_face.cc
-// @ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func (fr *FontRegistry) LookupForCodepoint(family string, cp rune, bold, italic bool, synthStyle css.FontSynthesisStyleValue) string {
+// LookupForCodepoint returns the path of the face of family that serves
+// request and whose unicode-range contains cp, "" when the family has no
+// face or its faces for the request do not contain cp — Blink then goes on
+// to the next family (lookupFace). cp == 0 asks without a character
+// (LookupWithPolicy).
+func (fr *FontRegistry) LookupForCodepoint(family string, cp rune, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue) string {
 	if fr == nil {
 		return ""
 	}
-	if cp == 0 {
-		return fr.LookupWithPolicy(family, bold, italic, synthStyle)
-	}
-	return fr.lookupFace(family, bold, italic, synthStyle, func(e *bufferEntry) bool {
-		return css.CoversCodepoint(e.UnicodeRanges, cp)
-	}, anyFontFace)
+	return fr.lookupFace(family, request, synthStyle, cp)
 }
 
 // SetFontFamilyOverride stores metric overrides keyed by family name (lowercase).
@@ -478,40 +456,24 @@ func (fr *FontRegistry) IsDeclared(family string) bool {
 	return ok
 }
 
-// Lookup returns the synthetic path for a font matching the given family,
-// weight, and style. Returns "" if no match is found.
+// Lookup returns the path of the face of family that serves request, ""
+// if the family has no face.
 //
-// Equivalent to [LookupWithPolicy] with `synthStyle = css.FontSynthesisStyleAuto`
-// — i.e. italic↔oblique fallback is allowed per CSS Fonts 4 §6.6 default.
-func (fr *FontRegistry) Lookup(family string, bold, italic bool) string {
-	return fr.LookupWithPolicy(family, bold, italic, css.FontSynthesisStyleAuto)
+// Equivalent to [LookupWithPolicy] with `synthStyle = css.FontSynthesisStyleAuto`.
+func (fr *FontRegistry) Lookup(family string, request fontselection.FontSelectionRequest) string {
+	return fr.LookupWithPolicy(family, request, css.FontSynthesisStyleAuto)
 }
 
-// LookupWithPolicy returns the synthetic path for a font matching the given
-// family, weight, and style, respecting the CSS Fonts 4 §6.6
-// `font-synthesis-style` policy at the matcher.
-//
-//	auto         — italic↔oblique substitution allowed (matches Blink at SHA
-//	               4883d11fef4a8713e32cd582ecef6dc5457c8c3f, where
-//	               FontSelectionAlgorithm::StyleDistance treats italic/oblique
-//	               as a continuous range above kItalicThreshold).
-//	none         — same as auto for matcher purposes (none forbids 12° skew
-//	               synthesis only, not face substitution; §6.6 spec).
-//	oblique-only — italic request must NOT match an oblique-declared face;
-//	               fall through to the family's normal face (or no match).
-//	               No Blink analog at the pinned SHA — implemented per spec
-//	               directly.
-//
-// Returns "" if no match is found.
-func (fr *FontRegistry) LookupWithPolicy(family string, bold, italic bool, synthStyle css.FontSynthesisStyleValue) string {
+// LookupWithPolicy returns the path of the face of family that serves
+// request, "" if the family has no face (lookupFace). There is no
+// character: the face is the family's primary font, the one Blink finds
+// for a space.
+func (fr *FontRegistry) LookupWithPolicy(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue) string {
 	if fr == nil {
 		return ""
 	}
-	return fr.lookupFace(family, bold, italic, synthStyle, anyFontFace, containsSpace)
+	return fr.lookupFace(family, request, synthStyle, 0)
 }
-
-// anyFontFace accepts every face.
-func anyFontFace(*bufferEntry) bool { return true }
 
 // containsSpace reports whether e's unicode-range contains U+0020, the
 // character Blink determines a family's primary font with
@@ -520,114 +482,101 @@ func anyFontFace(*bufferEntry) bool { return true }
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func containsSpace(e *bufferEntry) bool { return css.CoversCodepoint(e.UnicodeRanges, ' ') }
 
-// lookupFace is the matcher behind LookupWithPolicy and LookupForCodepoint:
-// it tries the tiers below in order over the family's faces that covers
-// accepts, and returns the path of the face the first tier with a match
-// selects (lastEqualFace, with prefers), "" if none has one.
+// lookupFace is the matcher behind LookupWithPolicy and LookupForCodepoint.
+// It is Blink's way from a family name and a FontDescription to a
+// SimpleFontData, in three steps (paths under third_party/blink/renderer/,
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //
-// LookupForCodepoint gates on the character with covers. LookupWithPolicy
-// has no character: it asks for the family's primary font, the face Blink
-// finds for a space (SegmentedFontData::FontDataForCharacter from
-// FontFallbackList::DeterminePrimarySimpleFontDataCore,
-// platform/fonts/font_fallback_list.cc:88-115 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), by passing containsSpace as
-// prefers. Blink skips a family none of whose faces contains the space
-// (:110); this lookup has no coverage gate — its callers have no character
-// to gate on and a family restricted to other characters must still answer
-// — so such a family gives its last declared face, as FontDataForCharacter
-// itself falls back to faces_[0] (segmented_font_data.cc:39).
-func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle css.FontSynthesisStyleValue, covers, prefers func(*bufferEntry) bool) string {
+//  1. FontFaceCache::Get (core/css/font_face_cache.cc:203-213): the
+//     family's faces are binned by FontSelectionCapabilities
+//     (CapabilitiesSet, core/css/font_face_cache.h:72-83), and
+//     FontSelectionQueryResult::GetOrCreate (font_face_cache.cc:227-260)
+//     runs FontSelectionAlgorithm over the bins for the best one — width,
+//     then slope, then weight (fontselection.BestMatch).
+//  2. CSSSegmentedFontFace::GetFontData
+//     (core/css/css_segmented_font_face.cc:125-136) lists that bin's faces
+//     in reverse, so a later declared face comes first: "later defined
+//     unicode-range faces override previously defined ones" (:161-163).
+//  3. SegmentedFontData::FontDataForCharacter
+//     (platform/fonts/segmented_font_data.cc:33-40) takes the first of
+//     them containing the character. When none does,
+//     FontFallbackList::DeterminePrimarySimpleFontDataCore skips the
+//     family (platform/fonts/font_fallback_list.cc:110): "" here.
+//
+// cp == 0 is a lookup without a character, which Blink does not have. It
+// asks for the family's primary font, which Blink determines with a space
+// (containsSpace): the last declared face of the bin containing U+0020.
+// Its callers have no character to gate on and a family restricted to
+// other characters must still answer, so a bin without such a face gives
+// its last declared one, as FontDataForCharacter itself falls back to
+// faces_[0] (segmented_font_data.cc:39).
+//
+// Two things here have no Blink analog, both for CSS Fonts 4 §6.6
+// font-synthesis-style: oblique-only, which Blink does not implement at
+// this commit:
+//
+//   - under oblique-only, an italic request does not consider a face
+//     declared `oblique`;
+//   - a face declared `oblique` and one declared `italic` are kept in
+//     separate bins although their capabilities are equal, and of two
+//     equally good bins the one not declared oblique is taken.
+//
+// Where bins are otherwise equally good the first declared wins; Blink
+// walks a hash map there (fontselection.BestMatch).
+func (fr *FontRegistry) lookupFace(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue, cp rune) string {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
 	lowerFamily := strings.ToLower(family)
-	targetWeight := "normal"
-	if bold {
-		targetWeight = "bold"
-	}
-	styled := func(style string) func(*bufferEntry) bool {
-		return func(e *bufferEntry) bool { return e.Weight == targetWeight && e.Style == style }
-	}
+	skipOblique := synthStyle == css.FontSynthesisStyleObliqueOnly && fontselection.IsItalic(request.Slope)
 
-	var tiers []func(*bufferEntry) bool
-	switch {
-	case !italic:
-		// The exact (weight, style), then any face of the family.
-		tiers = []func(*bufferEntry) bool{styled("normal"), anyFontFace}
-	case synthStyle == css.FontSynthesisStyleObliqueOnly:
-		// An italic-declared face always wins. Without one, oblique faces
-		// stay out — the family-only tier would otherwise bring back the
-		// italic→oblique substitution the policy forbids: prefer a
-		// normal-style face, else any non-oblique one.
-		tiers = []func(*bufferEntry) bool{
-			styled("italic"),
-			func(e *bufferEntry) bool { return e.Style == "normal" },
-			func(e *bufferEntry) bool { return e.Style != "oblique" },
-		}
-	default:
-		// An italic-declared face wins over an oblique one, an oblique one
-		// over the rest of the family.
-		tiers = []func(*bufferEntry) bool{styled("italic"), styled("oblique"), anyFontFace}
-	}
-	for _, tier := range tiers {
-		if path, ok := fr.lastEqualFace(func(e *bufferEntry) bool {
-			return e.Family == lowerFamily && covers(e) && tier(e)
-		}, prefers); ok {
-			return path
-		}
-	}
-	return ""
-}
-
-// lastEqualFace returns the path of the face a tier selects: the first
-// entry match accepts names the (weight, style) the tier settles on, and
-// the last entry match accepts with that weight and style is the face —
-// the last of them prefers accepts, when it accepts any.
-// Faces of one family that agree in weight and style are equal to this
-// matcher, and among equals the last declared wins. Blink keeps one
-// CSSSegmentedFontFace per (family, FontSelectionCapabilities)
-// (FontFaceCache::CapabilitiesSet, core/css/font_face_cache.h:72-83);
-// CSSSegmentedFontFace::GetFontData appends its faces with
-// font_faces_->ForEachReverse (core/css/css_segmented_font_face.cc:125-136)
-// and SegmentedFontData::FontDataForCharacter returns the first of them
-// that contains the character (platform/fonts/segmented_font_data.cc:
-// 33-40) — "later defined unicode-range faces override previously defined
-// ones" (css_segmented_font_face.cc:161-163). All @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-//
-// Blink's buckets are keyed by the full capabilities (width, slope and
-// weight ranges) and FontSelectionAlgorithm chooses the bucket; louis14
-// keeps bold-or-not and the style keyword only, so faces that differ in
-// font-stretch or in numeric weight are equals here and the last declared
-// one wins where Blink would pick the nearest.
-//
-// fr.mu must be held.
-func (fr *FontRegistry) lastEqualFace(match, prefers func(*bufferEntry) bool) (string, bool) {
-	first := -1
-	for i := range fr.entries {
-		if match(&fr.entries[i]) {
-			first = i
+	// The candidates, one per face (faces of one bin are equal candidates,
+	// which changes neither the bounds nor the choice): faces not declared
+	// oblique first, so that BestMatch, which keeps the first of equally
+	// good candidates, prefers them.
+	var candidatesBuf [8]fontselection.FontSelectionCapabilities
+	var entriesBuf [8]int
+	candidates, entries := candidatesBuf[:0], entriesBuf[:0]
+	for _, oblique := range [2]bool{false, true} {
+		if oblique && skipOblique {
 			break
 		}
+		for i := range fr.entries {
+			if e := &fr.entries[i]; e.Family == lowerFamily && e.oblique == oblique {
+				candidates = append(candidates, e.capabilities)
+				entries = append(entries, i)
+			}
+		}
 	}
-	if first < 0 {
-		return "", false
+	best := fontselection.BestMatch(request, candidates)
+	if best < 0 {
+		return ""
 	}
-	selected := &fr.entries[first]
+	selected := &fr.entries[entries[best]]
+
 	var last *bufferEntry
-	for i := len(fr.entries) - 1; i >= first; i-- {
+	for i := len(fr.entries) - 1; i >= 0; i-- {
 		e := &fr.entries[i]
-		if e.Weight != selected.Weight || e.Style != selected.Style || !match(e) {
+		if e.Family != lowerFamily || e.capabilities != selected.capabilities || e.oblique != selected.oblique {
 			continue
 		}
-		if prefers(e) {
-			return e.path(), true
+		if cp != 0 {
+			if css.CoversCodepoint(e.UnicodeRanges, cp) {
+				return e.path()
+			}
+			continue
+		}
+		if containsSpace(e) {
+			return e.path()
 		}
 		if last == nil {
 			last = e
 		}
 	}
-	return last.path(), true
+	if last == nil {
+		return ""
+	}
+	return last.path()
 }
 
 // ApplyTo registers every buffer in this registry with the given TextLayout.
@@ -653,37 +602,4 @@ func (fr *FontRegistry) ApplyTo(tl textshape.TextLayout) error {
 // without ever opening the file.
 func syntheticFontPath(family string, variant int32) string {
 	return family + "-" + textshape.VariantToStyle(variant) + ".ttf"
-}
-
-// normalizeWeight converts CSS font-weight values to "normal" or "bold".
-func normalizeWeight(w string) string {
-	w = strings.TrimSpace(w)
-	switch w {
-	case "bold", "700", "800", "900":
-		return "bold"
-	default:
-		return "normal"
-	}
-}
-
-// normalizeStyleVerbatim canonicalizes a CSS @font-face `font-style`
-// descriptor to one of `"normal"`, `"italic"`, or `"oblique"`. Unlike the
-// shaping-time `BoolsToVariant` axis, this keeps italic and oblique
-// distinct so the matcher can implement CSS Fonts 4 §6.6
-// `font-synthesis-style: oblique-only` (block italic→oblique substitution).
-// Anything else collapses to `"normal"` (we don't yet honor angle-bearing
-// oblique declarations like `oblique 30deg`).
-func normalizeStyleVerbatim(s string) string {
-	s = strings.TrimSpace(strings.ToLower(s))
-	// Tolerate `oblique <angle>` syntax — anything starting with `oblique`
-	// is treated as `oblique` for matcher purposes.
-	if strings.HasPrefix(s, "oblique") {
-		return "oblique"
-	}
-	switch s {
-	case "italic":
-		return "italic"
-	default:
-		return "normal"
-	}
 }

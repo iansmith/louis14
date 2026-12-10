@@ -251,7 +251,7 @@ type textshapeRectDrawer interface {
 
 // paintLayerForSVGText builds a minimal PaintLayer from an SVG text
 // element's resolved style, reusing newPaintLayer's font/text-shadow
-// resolution (FontFamily, FontBold/Italic/Mono/Ahem, FontFeatures,
+// resolution (FontFamily, FontSelection, FontMono/Ahem, FontFeatures,
 // TextShadows, TextColor) instead of re-deriving it — the same
 // accessors ordinary CSS text painting uses via style.go's cascade
 // output. A synthetic layout.Box with Text set to a placeholder

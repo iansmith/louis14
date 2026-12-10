@@ -16,6 +16,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/text/csstest"
+	"louis14/pkg/text/fontselection"
 
 	"mazarin/textshape"
 )
@@ -270,6 +271,35 @@ func DefaultFontConfig() FontConfig {
 	}
 }
 
+// bundledFaceCapabilities are the four faces a bundled family has, indexed
+// by bold (bit 0) and italic (bit 1): regular, bold, italic, bold italic.
+var bundledFaceCapabilities = func() (faces [4]fontselection.FontSelectionCapabilities) {
+	for i := range faces {
+		faces[i] = fontselection.NormalCapabilities
+		if i&1 != 0 {
+			faces[i].Weight = fontselection.SingleValueRange(fontselection.BoldWeightValue)
+		}
+		if i&2 != 0 {
+			faces[i].Slope = fontselection.SingleValueRange(fontselection.ItalicSlopeValue)
+		}
+	}
+	return faces
+}()
+
+// bundledFaceFor returns which of a bundled family's four faces serves
+// request, as the bold and italic flags FontPath and resolveBuiltinFamily
+// take: the choice of FontSelectionAlgorithm (fontselection.BestMatch) among
+// regular (400), bold (700), italic and bold italic, so 600 takes the bold
+// face and 500 the regular one, as CSS font matching has it.
+//
+// no Blink analog: for a family that is not @font-face Blink hands the
+// request to the platform font manager; louis14's bundled families are
+// files, each with these four faces.
+func bundledFaceFor(request fontselection.FontSelectionRequest) (bold, italic bool) {
+	face := fontselection.BestMatch(request, bundledFaceCapabilities[:])
+	return face&1 != 0, face&2 != 0
+}
+
 // FontPath returns the font path for the given style combination.
 func (fc FontConfig) FontPath(bold, italic, mono, ahem bool) string {
 	if ahem && fc.Ahem != "" {
@@ -315,8 +345,8 @@ func (fc FontConfig) FontPath(bold, italic, mono, ahem bool) string {
 //
 // fc.FontPath is also the final safety net for non-CSS callers (bare
 // text.MeasureText with no FontConfig serif binding).
-func (fc FontConfig) FontPathForFamily(family string, bold, italic, mono, ahem bool) string {
-	return fc.FontPathForFamilyWithSynthesis(family, bold, italic, mono, ahem, true, css.FontSynthesisStyleAuto)
+func (fc FontConfig) FontPathForFamily(family string, request fontselection.FontSelectionRequest, mono, ahem bool) string {
+	return fc.FontPathForFamilyWithSynthesis(family, request, mono, ahem, true, css.FontSynthesisStyleAuto)
 }
 
 // FontPathForFamilyWithSynthesis is FontPathForFamily plus per-aspect
@@ -345,8 +375,8 @@ func (fc FontConfig) FontPathForFamily(family string, bold, italic, mono, ahem b
 // declaration that lacked the requested variant.
 //
 // Spec: https://drafts.csswg.org/css-fonts-4/#font-synthesis-weight
-func (fc FontConfig) FontPathForFamilyWithSynthesis(family string, bold, italic, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
-	return fc.determinePrimarySimpleFontData(family, bold, italic, mono, ahem, synthBold, synthStyle, 0)
+func (fc FontConfig) FontPathForFamilyWithSynthesis(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
+	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, 0)
 }
 
 // FontPathForStrut returns the font path for the "first available font" per
@@ -357,8 +387,8 @@ func (fc FontConfig) FontPathForFamilyWithSynthesis(family string, bold, italic,
 // (platform/fonts/font_fallback_list.h:73 @
 // 5992657f556bcd9d207a4aca187488462f027cab); see
 // determinePrimarySimpleFontData.
-func (fc FontConfig) FontPathForStrut(family string, bold, italic, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
-	return fc.determinePrimarySimpleFontData(family, bold, italic, mono, ahem, synthBold, synthStyle, ' ')
+func (fc FontConfig) FontPathForStrut(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
+	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, ' ')
 }
 
 // FontPathForCovering returns the font path for the first family in the list
@@ -366,8 +396,8 @@ func (fc FontConfig) FontPathForStrut(family string, bold, italic, mono, ahem, s
 // for per-run font selection in line-metric computation (InlineItemText) and
 // for the per-probe primary fonts of the font-relative units (CreateFont).
 // See determinePrimarySimpleFontData.
-func (fc FontConfig) FontPathForCovering(family string, bold, italic, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, cp rune) string {
-	return fc.determinePrimarySimpleFontData(family, bold, italic, mono, ahem, synthBold, synthStyle, cp)
+func (fc FontConfig) FontPathForCovering(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, cp rune) string {
+	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, cp)
 }
 
 // determinePrimarySimpleFontData walks the font-family list and returns the
@@ -389,23 +419,21 @@ func (fc FontConfig) FontPathForCovering(family string, bold, italic, mono, ahem
 // @font-face synchronously); per-segment FontDataForCharacter: one path
 // serves the whole lookup.
 // lookupChar 0 is a louis14-only mode with no coverage gate
-// (Registry.LookupForCodepoint delegates to LookupWithPolicy), used by paint
+// (Registry.LookupForCodepoint without a character), used by paint
 // and FontPathForFamilyWithSynthesis.
-func (fc FontConfig) determinePrimarySimpleFontData(family string, bold, italic, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, lookupChar rune) string {
+func (fc FontConfig) determinePrimarySimpleFontData(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, lookupChar rune) string {
+	bold, italic := bundledFaceFor(request)
 	suppressBold := false
 	suppressItalic := false
 	for _, fam := range ParseFontFamilyList(family) {
 		if fc.Registry != nil {
-			// LookupForCodepoint returns the matched variant's path among the
-			// family's faces covering lookupChar; when the requested
-			// weight/style isn't registered for this family, the
-			// policy-aware fallback inside it applies (for italic +
-			// oblique-only: skip oblique entries; otherwise italic↔oblique
-			// substitution is allowed). The family-only fallback there is
-			// already a form of in-family "synthesis suppression" — louis14
-			// doesn't apply a synthetic-bold stroke, so the returned regular
-			// face is rendered as-is regardless of the synthesis flag.
-			if path := fc.Registry.LookupForCodepoint(fam, lookupChar, bold, italic, synthStyle); path != "" {
+			// LookupForCodepoint returns the face FontSelectionAlgorithm
+			// picks for the request among the family's faces, when it
+			// contains lookupChar. A request the family has no exact face
+			// for is served by its nearest one — louis14 doesn't apply a
+			// synthetic-bold stroke, so that face is rendered as-is
+			// regardless of the synthesis flag.
+			if path := fc.Registry.LookupForCodepoint(fam, lookupChar, request, synthStyle); path != "" {
 				return path
 			}
 			// Family was named by @font-face but its fetch failed entirely

@@ -2763,6 +2763,12 @@ func canMergeShapingContext(a, b *InlineItem) bool {
 	if aSize != bSize || aBold != bBold || aItalic != bItalic || aMono != bMono || aAhem != bAhem {
 		return false
 	}
+	// Two styles that ask for different weights, widths or slopes can get
+	// different faces of one family (FontSelectionRequest is part of
+	// Blink's FontDescription, which is what its shaper runs are split by).
+	if a.Style.GetFontSelectionRequest() != b.Style.GetFontSelectionRequest() {
+		return false
+	}
 	aFamily, _ := a.Style.Get("font-family")
 	bFamily, _ := b.Style.Get("font-family")
 	if aFamily != bFamily {
@@ -2873,13 +2879,12 @@ func resolveFontPath(style *css.Style, fonts text.FontConfig) string {
 	if style == nil {
 		return fonts.Regular
 	}
-	bold := style.GetFontWeight() == css.FontWeightBold
-	italic := style.GetFontStyle() == css.FontStyleItalic
+	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
-	return fonts.FontPathForFamilyWithSynthesis(family, bold, italic, mono, ahem, synth.Weight, synth.Style)
+	return fonts.FontPathForFamilyWithSynthesis(family, request, mono, ahem, synth.Weight, synth.Style)
 }
 
 // resolvePrimaryFontPath returns the path of the style's primary font
@@ -2894,13 +2899,12 @@ func resolvePrimaryFontPath(style *css.Style, fonts text.FontConfig) string {
 	if style == nil {
 		return fonts.Regular
 	}
-	bold := style.GetFontWeight() == css.FontWeightBold
-	italic := style.GetFontStyle() == css.FontStyleItalic
+	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
-	return fonts.FontPathForStrut(family, bold, italic, mono, ahem, synth.Weight, synth.Style)
+	return fonts.FontPathForStrut(family, request, mono, ahem, synth.Weight, synth.Style)
 }
 
 // resolveFontPathForRun returns the font path for a text run, accounting for
@@ -2920,8 +2924,7 @@ func resolveFontPathForRun(style *css.Style, fonts text.FontConfig, textContent 
 	if style == nil {
 		return fonts.Regular
 	}
-	bold := style.GetFontWeight() == css.FontWeightBold
-	italic := style.GetFontStyle() == css.FontStyleItalic
+	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
@@ -2933,7 +2936,7 @@ func resolveFontPathForRun(style *css.Style, fonts text.FontConfig, textContent 
 	if cp == utf8.RuneError {
 		return resolveFontPath(style, fonts)
 	}
-	return fonts.FontPathForCovering(family, bold, italic, mono, ahem, synth.Weight, synth.Style, cp)
+	return fonts.FontPathForCovering(family, request, mono, ahem, synth.Weight, synth.Style, cp)
 }
 
 // measureTextWithTabs computes the inline size of text containing tab characters.

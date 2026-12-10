@@ -13,6 +13,7 @@ import (
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
 	"louis14/pkg/text"
+	"louis14/pkg/text/fontselection"
 	urlpkg "louis14/pkg/url"
 	"mazarin/textshape"
 )
@@ -188,13 +189,14 @@ type PaintLayer struct {
 	OutlineFragments []*layout.Box
 
 	// Text:
-	TextColor  css.Color
-	FontSize   float64
-	FontBold   bool
-	FontItalic bool
-	FontMono   bool
-	FontAhem   bool
-	FontFamily string
+	TextColor css.Color
+	FontSize  float64
+	// FontSelection is the weight, width and slope the text's font is
+	// selected by (css.Style.GetFontSelectionRequest).
+	FontSelection fontselection.FontSelectionRequest
+	FontMono      bool
+	FontAhem      bool
+	FontFamily    string
 	// font-synthesis-* gates (CSS Fonts 4 §6.6). When `Weight` is false the
 	// font fallback path must not pick a bold variant of a different
 	// physical family to "synthesize" weight. `Style` carries the
@@ -756,6 +758,9 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 		Position: css.PositionStatic,
 		Visible:  true,
 		Opacity:  1.0,
+		// The initial font-weight, font-stretch and font-style, for a
+		// layer without a style.
+		FontSelection: fontselection.NormalRequest,
 	}
 	s := box.Style
 	if s == nil {
@@ -1134,8 +1139,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if layer.FontSize < 0 {
 		layer.FontSize = 16
 	}
-	layer.FontBold = s.GetFontWeight() == css.FontWeightBold
-	layer.FontItalic = s.GetFontStyle() == css.FontStyleItalic
+	layer.FontSelection = s.GetFontSelectionRequest()
 	layer.FontMono = s.IsMonospaceFamily()
 	layer.FontAhem = s.IsAhemFamily()
 	synth := s.GetFontSynthesis()

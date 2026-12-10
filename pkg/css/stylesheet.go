@@ -223,6 +223,10 @@ type FontFaceRule struct {
 	Src    []FontFaceSrcValue // src url() entries in order; empty if none
 	Weight string             // font-weight value (e.g. "bold", "400", "700")
 	Style  string             // font-style value (e.g. "italic", "normal")
+	// Stretch is the font-stretch descriptor's value, "" when absent. With
+	// Weight and Style it gives the face's FontSelectionCapabilities
+	// (GetFontSelectionCapabilities).
+	Stretch string
 
 	// UnicodeRanges restricts the codepoints for which this face is active.
 	// nil/empty means the CSS Fonts 3 default (U+0-10FFFF — all codepoints).
@@ -5796,6 +5800,8 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 			ff.Weight = val
 		case "font-style":
 			ff.Style = val
+		case "font-stretch":
+			ff.Stretch = val
 		case "unicode-range":
 			ff.UnicodeRanges = parseUnicodeRanges(val)
 		case "ascent-override":

@@ -2,6 +2,7 @@ package text
 
 import (
 	"fmt"
+	"louis14/pkg/text/fontselection"
 	"reflect"
 	"testing"
 
@@ -69,9 +70,9 @@ func TestFontRegistry_AddUserFontFaceRules(t *testing.T) {
 		{Family: "LOU465-Bad", Src: src("Ahem.ttf"), Weight: "normal", Style: "normal", FeatureSettings: `"smcp" 1, "toolong" 1`},
 	}, fetchTestFont)
 
-	smcp := fr.Lookup("LOU424-Smcp", false, false)
-	plain := fr.Lookup("LOU424-Plain", false, false)
-	bad := fr.Lookup("LOU465-Bad", false, false)
+	smcp := fr.Lookup("LOU424-Smcp", fontselection.NormalRequest)
+	plain := fr.Lookup("LOU424-Plain", fontselection.NormalRequest)
+	bad := fr.Lookup("LOU465-Bad", fontselection.NormalRequest)
 	if smcp == "" || plain == "" || bad == "" {
 		t.Fatalf("faces not registered: smcp %q, plain %q, bad %q", smcp, plain, bad)
 	}
@@ -100,7 +101,7 @@ func TestRegisterFontFace_DataURLGoesThroughFetcher(t *testing.T) {
 		return fetchTestFont("Ahem.ttf")
 	}
 	fr := NewFontRegistry()
-	if _, err := fr.RegisterFontFace("LOU465-data", src, "", "normal", "normal", fetch); err != nil {
+	if _, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU465-data"}, src, fetch); err != nil {
 		t.Fatalf("RegisterFontFace: %v", err)
 	}
 	if fmt.Sprint(requested) != fmt.Sprint([]string{src}) {
@@ -126,7 +127,7 @@ func TestAddUserFontFaceRules_DescriptorEscapes(t *testing.T) {
 	}
 	fr := NewFontRegistry()
 	fr.AddUserFontFaceRules(ss.FontFaces, fetchTestFont)
-	path := fr.Lookup("LOU465-Escapes", false, false)
+	path := fr.Lookup("LOU465-Escapes", fontselection.NormalRequest)
 	if path == "" {
 		t.Fatal("face not registered")
 	}

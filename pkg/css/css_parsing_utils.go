@@ -1373,6 +1373,24 @@ func ConsumeNumber(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRan
 	return nil
 }
 
+// ConsumePercent mirrors blink::css_parsing_utils::ConsumePercent
+// (css_parsing_utils.cc:1393-1417 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// a percentage token, or a math function whose category is a percentage.
+func ConsumePercent(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRange) CSSPrimitiveValue {
+	token := stream.Peek()
+	if token.GetType() == PercentageToken {
+		if valueRange == ValueRangeNonNegative && token.NumericValue() < 0 {
+			return nil
+		}
+		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), "%", false)
+	}
+	isPercentage := func(v *CSSMathFunctionValue) bool { return v.Category() == CalcPercent }
+	if value := consumeMathFunction(stream, valueRange, true, isPercentage); value != nil {
+		return value
+	}
+	return nil
+}
+
 // ConsumeLength mirrors blink::css_parsing_utils::ConsumeLength
 // (css_parsing_utils.cc:1293-1391 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
 // for a style sheet in standards mode: a unitless number is a length only

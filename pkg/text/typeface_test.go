@@ -3,6 +3,7 @@ package text
 import (
 	"encoding/binary"
 	"fmt"
+	"louis14/pkg/css"
 	"os"
 	"reflect"
 	"sort"
@@ -166,8 +167,7 @@ func BenchmarkMeasureTextVerticalFromFont(b *testing.B) {
 		b.Fatal(err)
 	}
 	fr := NewFontRegistry()
-	path, err := fr.RegisterFontFace("LOU466-Bench", "ChTestShortZero.woff", "", "normal", "normal",
-		func(string) ([]byte, error) { return data, nil })
+	path, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU466-Bench"}, "ChTestShortZero.woff", func(string) ([]byte, error) { return data, nil })
 	if err != nil {
 		b.Fatal(err)
 	}

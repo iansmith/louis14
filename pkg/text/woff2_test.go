@@ -3,6 +3,7 @@ package text
 import (
 	"encoding/base64"
 	"fmt"
+	"louis14/pkg/css"
 	"os"
 	"testing"
 
@@ -31,7 +32,7 @@ func TestRegisterFontFace_WOFF2(t *testing.T) {
 		{"IcTestZeroWidth.woff2", 0},
 	} {
 		fr := NewFontRegistry()
-		path, err := fr.RegisterFontFace("LOU415-"+tc.file, tc.file, "woff2", "normal", "normal", fetchCSSValuesResource)
+		path, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU415-" + tc.file}, tc.file, fetchCSSValuesResource)
 		if err != nil {
 			t.Errorf("%s: RegisterFontFace: %v", tc.file, err)
 			continue
@@ -131,7 +132,7 @@ func TestRegisterFontFace_DataURL(t *testing.T) {
 		return nil, fmt.Errorf("fetcher called for %.30s", url)
 	}
 	fr := NewFontRegistry()
-	path, err := fr.RegisterFontFace("LOU424-data", src, "", "normal", "normal", stdnet.RequestResource(noFetch))
+	path, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU424-data"}, src, stdnet.RequestResource(noFetch))
 	if err != nil {
 		t.Fatalf("RegisterFontFace(data: URL): %v", err)
 	}

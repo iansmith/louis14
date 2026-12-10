@@ -23,7 +23,7 @@ import (
 func TestCSSFontSelector_IdeographicInlineSizePresence(t *testing.T) {
 	fr := NewFontRegistry()
 	for _, file := range []string{"IcTestZeroWidth.woff2", "IcTestHalfWidth.woff2"} {
-		if _, err := fr.RegisterFontFace("LOU431-"+file, file, "woff2", "normal", "normal", fetchCSSValuesResource); err != nil {
+		if _, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU431-" + file}, file, fetchCSSValuesResource); err != nil {
 			t.Fatalf("%s: RegisterFontFace: %v", file, err)
 		}
 	}
@@ -66,11 +66,10 @@ func fetchTestFont(url string) ([]byte, error) {
 func registerTestFace(t *testing.T, fr *FontRegistry, family, file string, fetch FontFetcher, ranges ...css.UnicodeRange) string {
 	t.Helper()
 	// The format hint is unused: RegisterFontFace sniffs WOFF/WOFF2/SFNT.
-	path, err := fr.RegisterFontFace(family, file, "", "normal", "normal", fetch)
+	path, err := fr.RegisterFontFace(css.FontFaceRule{Family: family, UnicodeRanges: ranges}, file, fetch)
 	if err != nil {
 		t.Fatalf("%s: RegisterFontFace(%s): %v", family, file, err)
 	}
-	fr.SetUnicodeRanges(path, ranges)
 	return path
 }
 

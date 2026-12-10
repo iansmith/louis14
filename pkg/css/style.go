@@ -3181,6 +3181,7 @@ var nonDefaultInitialValues = map[string]string{
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	"font-style":              "normal",
 	"font-weight":             "normal",
+	"font-stretch":            "normal",
 	"font-variant-ligatures":  "normal",
 	"font-variant-numeric":    "normal",
 	"font-variant-east-asian": "normal",
@@ -4364,6 +4365,17 @@ func expandFontProperty(style *Style, value string) {
 			style.Set("font-weight", parts[i])
 			i++
 		}
+	}
+	// Optional font-stretch, keywords only: ConsumeFont takes it with
+	// css_parsing_utils::ConsumeFontStretchKeywordOnly and sets the
+	// longhand to `normal` when the value has none
+	// (core/css/properties/shorthands/shorthands_custom.cc:3146-3148,
+	// :3235-3238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if i < len(parts) && IsFontStretchKeyword(parts[i]) && parts[i] != "normal" {
+		style.Set("font-stretch", parts[i])
+		i++
+	} else {
+		style.Set("font-stretch", "normal")
 	}
 	// Next should be size[/line-height]
 	if i < len(parts) {
