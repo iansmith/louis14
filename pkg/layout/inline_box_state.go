@@ -1,0 +1,592 @@
+package layout
+
+import (
+	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
+	"louis14/pkg/text"
+)
+
+// This file ports the part of Blink's inline box state stack that sizes a
+// line box and applies vertical-align:
+// third_party/blink/renderer/core/layout/inline/inline_box_state.{h,cc} @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Everything here is
+// line-relative, as in Blink: an ascent reaches toward the line-over side, a
+// descent toward the line-under side, and a positive shift moves toward
+// line-under. computeLineMetricsEx drives the stack and maps the result onto
+// the line's block-start and block-end.
+
+// PendingPositions is a box whose vertical-align waits for the size of an
+// ancestor: its items in the line, and its metrics. Mirrors
+// blink::PendingPositions (core/layout/inline/inline_box_state.h:34-39 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type PendingPositions struct {
+	fragmentStart, fragmentEnd int
+	metrics                    text.FontHeight
+	verticalAlign              css.VerticalAlign
+}
+
+// InlineBoxState is the state of one open inline box while a line's items
+// are placed. Mirrors blink::InlineBoxState (inline_box_state.h:45-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); only the fields line sizing and
+// vertical-align need are ported.
+type InlineBoxState struct {
+	// fragmentStart is the index in the line's items of the box's first
+	// item: its placeholder, when it has one.
+	fragmentStart int
+	style         *css.Style
+	// node is the element the box is for; nil for the line box and an
+	// atomic inline's state. See OnCloseTagOf.
+	node *html.Node
+	// metrics is the union of the box's own text metrics and its children's
+	// that are aligned in it (:71).
+	metrics text.FontHeight
+	// textMetrics is the box's primary font's height with the leading its
+	// line-height adds; textTop is the offset from the baseline of that
+	// font's top without the leading (:75-79).
+	textMetrics text.FontHeight
+	textTop     float64
+	// pendingDescendants are the descendants whose vertical-align needs the
+	// size of this box (:95).
+	pendingDescendants []PendingPositions
+	// needsBoxFragment: the box creates a box fragment (:98), so it has a
+	// BoxData entry. See InlineLayoutStateStack.shouldCreateBoxFragment.
+	needsBoxFragment bool
+
+	// isAtomicInline marks the state LogicalLineBuilder::PlaceAtomicInline
+	// opens around an atomic inline: it has no placeholder and no BoxData.
+	isAtomicInline bool
+}
+
+// inlineBoxData records an inline box that creates a box fragment, for
+// MetricsForTopAndBottomAlign: its placeholder's index and its style. Mirrors
+// blink::InlineLayoutStateStack::BoxData (inline_box_state.h:317-362 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose placeholder size, borders
+// and padding louis14 derives from the style where they are read
+// (boxFragmentPlaceholder).
+type inlineBoxData struct {
+	fragmentStart int
+	style         *css.Style
+}
+
+// InlineLayoutStateStack is the stack of the inline boxes open at the item
+// being placed; the line box itself is at the bottom. Mirrors
+// blink::InlineLayoutStateStack (inline_box_state.h:172-395 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type InlineLayoutStateStack struct {
+	stack       []InlineBoxState
+	boxDataList []inlineBoxData
+
+	// lineBox holds, for each item of the line in logical order, how far
+	// vertical-align has moved it from its baseline-aligned place.
+	//
+	// no Blink analog: Blink's LogicalLineItems hold each item's block
+	// offset and ApplyBaselineShift moves them in place
+	// (LogicalLineItems::MoveInBlockDirection, core/layout/inline/
+	// logical_line_item.cc:130-135 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// louis14 builds the line's items after this pass, in visual order
+	// (createLineBoxEx), so the offsets are kept here until then.
+	lineBox []float64
+
+	wdm             WritingDirectionMode
+	fonts           text.FontConfig
+	centralBaseline bool
+	// percentageBase resolves an inline box's percentage padding.
+	percentageBase float64
+}
+
+// AddItem adds an item to the line and returns its index.
+//
+// no Blink analog: stands in for LogicalLineItems::AddChild (see lineBox).
+func (s *InlineLayoutStateStack) AddItem() int {
+	s.lineBox = append(s.lineBox, 0)
+	return len(s.lineBox) - 1
+}
+
+// MoveInBlockDirection moves the items [start, end) by delta. Mirrors
+// blink::LogicalLineItems::MoveInBlockDirection (logical_line_item.cc:130-135
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) MoveInBlockDirection(delta float64, start, end int) {
+	for i := start; i < end; i++ {
+		s.lineBox[i] += delta
+	}
+}
+
+// current is the innermost open box.
+func (s *InlineLayoutStateStack) current() *InlineBoxState {
+	return &s.stack[len(s.stack)-1]
+}
+
+// fontHeight is a style's primary font's ascent and descent around the
+// line's baseline (FontMetrics::GetFontHeight).
+func (s *InlineLayoutStateStack) fontHeight(style *css.Style) text.FontHeight {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	ascent, descent := lineRelativeAscentDescent(fontSize, resolvePrimaryFontPath(style, s.fonts), s.fonts.Registry, s.centralBaseline)
+	return text.FontHeight{Ascent: ascent, Descent: descent}
+}
+
+// ComputeTextMetrics sets the box's text metrics from style: its primary
+// font's height, with the leading its line-height adds, and unites them into
+// the box's metrics. Mirrors blink::InlineBoxState::ComputeTextMetrics
+// (core/layout/inline/inline_box_state.cc:109-163 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: text-fit scaling,
+// SVG text and emphasis mark outsets (louis14 grows the line for emphasis
+// marks in createLineBoxEx).
+func (s *InlineLayoutStateStack) ComputeTextMetrics(box *InlineBoxState, style *css.Style) {
+	box.textMetrics, box.textTop = s.textMetricsOf(style)
+	box.metrics.Unite(box.textMetrics)
+}
+
+// textMetricsOf is what ComputeTextMetrics computes for a style: the text
+// metrics, and the top of the font without the leading (text_top).
+func (s *InlineLayoutStateStack) textMetricsOf(style *css.Style) (textMetrics text.FontHeight, textTop float64) {
+	textMetrics = s.fontHeight(style)
+	textTop = -textMetrics.Ascent
+	over, under := calculateLeadingSpace(style.GetLineHeight(), textMetrics.LineHeight())
+	textMetrics.AddLeading(text.FontHeight{Ascent: over, Descent: under})
+	return textMetrics, textTop
+}
+
+// TextTop is the offset from the baseline of the top of the box's font.
+// Mirrors blink::InlineBoxState::TextTop (inline_box_state.cc:266-272 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
+	if !box.textMetrics.IsEmpty() {
+		return box.textTop
+	}
+	return -s.fontHeight(box.style).Ascent
+}
+
+// OnBeginPlaceItems starts a line: the line box's state, with the strut of
+// lineStyle as its metrics, and above it the inline boxes that are still
+// open from earlier lines (entering, outermost first), each with its own
+// text metrics and a placeholder. Mirrors
+// blink::InlineLayoutStateStack::OnBeginPlaceItems (inline_box_state.cc:
+// 294-373 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); Blink keeps the stack
+// between lines, louis14 rebuilds it from the open inline boxes
+// createLineBoxEx is given. It returns the index of each entering box's
+// placeholder. Not ported: the line-height quirk and the
+// ::first-line metrics rule (:356-368).
+func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem) []int {
+	s.stack = append(s.stack[:0], InlineBoxState{style: lineStyle, metrics: text.EmptyFontHeight(), textMetrics: text.EmptyFontHeight()})
+	if lineStyle != nil {
+		// A "strut": https://drafts.csswg.org/css2/visudet.html#strut
+		s.ComputeTextMetrics(&s.stack[0], lineStyle)
+	}
+	placeholders := make([]int, len(entering))
+	for i, item := range entering {
+		// A box with no style still has its close tag on some line.
+		var style *css.Style
+		var node *html.Node
+		if item != nil {
+			style, node = item.Style, item.Node
+		}
+		box := s.OnOpenTag(style, node)
+		if style != nil {
+			s.ComputeTextMetrics(box, style)
+			s.ShouldCreateBoxFragmentForChild(box)
+		}
+		placeholders[i] = box.fragmentStart
+	}
+	return placeholders
+}
+
+// OnOpenTag opens an inline box of the given style in the innermost open
+// box, with a placeholder for its box fragment as its first item. Mirrors
+// blink::InlineLayoutStateStack::OnOpenTag (inline_box_state.cc:375-419 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink adds the placeholder only
+// for a box that creates a box fragment; louis14 finds that out as the box's
+// items are placed (shouldCreateBoxFragment), so every box has one. It makes
+// no difference to ApplyBaselineShift: a box with no box fragment has an
+// item of its content (an empty one creates a box fragment,
+// InlineItemsBuilder::ExitInline, core/layout/inline/inline_items_builder.cc:
+// 1676-1696), so its range of items is never empty either way.
+func (s *InlineLayoutStateStack) OnOpenTag(style *css.Style, node *html.Node) *InlineBoxState {
+	box := s.openBox(style)
+	box.node = node
+	box.needsBoxFragment = s.initialShouldCreateBoxFragment(style, node)
+	s.AddBoxFragmentPlaceholder(box)
+	return box
+}
+
+// OnOpenAtomicInline opens the box state of an atomic inline: no
+// placeholder, and no text metrics, since its metrics are its layout
+// result's. Mirrors the OnOpenTag overload
+// blink::LogicalLineBuilder::PlaceAtomicInline calls (inline_box_state.cc:
+// 391-419, core/layout/inline/logical_line_builder.cc:466-504 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An inline box that holds an
+// atomic inline creates a box fragment (InlineItemsBuilder::
+// AppendAtomicInline, inline_items_builder.cc:1296-1303).
+func (s *InlineLayoutStateStack) OnOpenAtomicInline(style *css.Style) *InlineBoxState {
+	if len(s.stack) > 1 {
+		s.current().needsBoxFragment = true
+	}
+	box := s.openBox(style)
+	box.isAtomicInline = true
+	return box
+}
+
+func (s *InlineLayoutStateStack) openBox(style *css.Style) *InlineBoxState {
+	s.stack = append(s.stack, InlineBoxState{
+		fragmentStart: len(s.lineBox),
+		style:         style,
+		metrics:       text.EmptyFontHeight(),
+		textMetrics:   text.EmptyFontHeight(),
+	})
+	return s.current()
+}
+
+// initialShouldCreateBoxFragment reports that an inline box of this style
+// creates a box fragment whatever it holds: it paints something of its own,
+// is a containing block or a paint layer, or may have padding or a margin.
+// Mirrors blink::LayoutInline::ComputeInitialShouldCreateBoxFragment
+// (core/layout/layout_inline.cc:179-227 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the tests createLineBoxEx
+// emits a box fragment on (inlineBoxPaintsOrContains).
+func (s *InlineLayoutStateStack) initialShouldCreateBoxFragment(style *css.Style, node *html.Node) bool {
+	if style == nil {
+		return false
+	}
+	if inlineBoxPaintsOrContains(style, node) {
+		return true
+	}
+	return hasBoxEdge(style.GetPadding()) || hasBoxEdge(style.GetMargin())
+}
+
+// hasBoxEdge reports that a margin or padding is non-zero on some side
+// (ComputedStyle::MayHaveMargin / MayHavePadding).
+func hasBoxEdge(e css.BoxEdge) bool {
+	return e.Top != 0 || e.Right != 0 || e.Bottom != 0 || e.Left != 0
+}
+
+// isTopOrBottomAligned reports that style's vertical-align is top or bottom:
+// the values that align a box to the line box, or to the nearest ancestor
+// that has one of them, instead of to its parent.
+func isTopOrBottomAligned(style *css.Style) bool {
+	if style == nil {
+		return false
+	}
+	va := style.GetVerticalAlign()
+	return va == css.VerticalAlignTop || va == css.VerticalAlignBottom
+}
+
+// ShouldCreateBoxFragmentForChild makes the parent of the just-opened box
+// child create a box fragment when the child may sit elsewhere than the
+// parent's own content: it has a margin, a vertical-align, or other text
+// metrics. Mirrors blink::InlineItemsBuilder::BoxInfo::
+// ShouldCreateBoxFragmentForChild (inline_items_builder.cc:253-277 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Blink applies when the
+// inline items are collected (:1606-1618); louis14 has no per-item flag and
+// applies it to the boxes of the line being placed.
+func (s *InlineLayoutStateStack) ShouldCreateBoxFragmentForChild(child *InlineBoxState) {
+	if len(s.stack) < 3 || child.style == nil {
+		return // The parent is the line box.
+	}
+	parent := &s.stack[len(s.stack)-2]
+	if hasBoxEdge(child.style.GetMargin()) ||
+		child.style.GetVerticalAlign() != css.VerticalAlignBaseline ||
+		child.textMetrics != parent.textMetrics {
+		parent.needsBoxFragment = true
+	}
+}
+
+// AddBoxFragmentPlaceholder adds the placeholder for the box's box
+// fragment, the first of the box's items. Mirrors
+// blink::InlineLayoutStateStack::AddBoxFragmentPlaceholder
+// (inline_box_state.cc:503-544 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+// the placeholder's rect is boxFragmentPlaceholder's.
+func (s *InlineLayoutStateStack) AddBoxFragmentPlaceholder(box *InlineBoxState) {
+	s.AddItem()
+}
+
+// boxFragmentPlaceholder is the rect AddBoxFragmentPlaceholder gives the
+// placeholder of a box of this style, before any shift: the height of its
+// font, without the leading of line-height, extended by the box's block
+// borders and padding (inline_box_state.cc:514-541 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It also returns the box's block
+// padding (BoxData::padding).
+func (s *InlineLayoutStateStack) boxFragmentPlaceholder(style *css.Style) (blockOffset, blockSize, paddingOver, paddingUnder float64) {
+	metrics := s.fontHeight(style)
+	geom := ComputeFragmentGeometry(style, s.wdm, s.percentageBase)
+	// lineToBlockSides is its own inverse.
+	borderOver, borderUnder := lineToBlockSides(s.wdm, geom.Border.BlockStart, geom.Border.BlockEnd)
+	paddingOver, paddingUnder = lineToBlockSides(s.wdm, geom.Padding.BlockStart, geom.Padding.BlockEnd)
+	blockOffset = -metrics.Ascent - (borderOver + paddingOver)
+	blockSize = metrics.LineHeight() + borderOver + borderUnder + paddingOver + paddingUnder
+	return blockOffset, blockSize, paddingOver, paddingUnder
+}
+
+// AddBoxData records a closing box that creates a box fragment. Mirrors
+// blink::InlineLayoutStateStack::AddBoxData (inline_box_state.cc:547-585 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for what
+// MetricsForTopAndBottomAlign reads.
+func (s *InlineLayoutStateStack) AddBoxData(box *InlineBoxState) {
+	s.boxDataList = append(s.boxDataList, inlineBoxData{fragmentStart: box.fragmentStart, style: box.style})
+}
+
+// OnCloseTag closes the innermost open box. Mirrors
+// blink::InlineLayoutStateStack::OnCloseTag (inline_box_state.cc:421-433 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) OnCloseTag() {
+	s.EndBoxState(len(s.stack) - 1)
+	s.stack = s.stack[:len(s.stack)-1]
+}
+
+// OnCloseTagOf closes the open inline box of node, and with it any box
+// opened inside it that is still open.
+//
+// no Blink analog: in Blink the box a close tag closes is always the
+// innermost one (OnCloseTag DCHECKs it). In louis14 a line's open and close
+// tags do not always pair: a ruby column's item result takes the ruby
+// element's close tag with it (LineBreaker.handleRuby), and a box with no
+// style has no close tag result (handleCloseTag). So a close tag is matched
+// to its box by node, and one with no open box is ignored.
+func (s *InlineLayoutStateStack) OnCloseTagOf(node *html.Node) {
+	for i := len(s.stack) - 1; i > 0; i-- {
+		if s.stack[i].node == node {
+			for len(s.stack) > i {
+				s.OnCloseTag()
+			}
+			return
+		}
+	}
+}
+
+// OnEndPlaceItems ends the line: every box still open, innermost first, and
+// then the line box, which aligns the descendants that waited for it.
+// Mirrors blink::InlineLayoutStateStack::OnEndPlaceItems
+// (inline_box_state.cc:435-457 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) OnEndPlaceItems() {
+	for i := len(s.stack) - 1; i >= 0; i-- {
+		s.EndBoxState(i)
+	}
+}
+
+// EndBoxState applies the box's vertical-align and unites its metrics into
+// its parent's, unless its position waits for an ancestor. Mirrors
+// blink::InlineLayoutStateStack::EndBoxState (inline_box_state.cc:459-479 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) EndBoxState(stackIndex int) {
+	box := &s.stack[stackIndex]
+	if s.shouldCreateBoxFragment(stackIndex) {
+		s.AddBoxData(box)
+	}
+	positionPending := s.ApplyBaselineShift(stackIndex)
+	// We are done here if there is no parent box.
+	if stackIndex == 0 {
+		return
+	}
+	// Unite the metrics to the parent box.
+	if !positionPending {
+		s.stack[stackIndex-1].metrics.Unite(box.metrics)
+	}
+}
+
+// shouldCreateBoxFragment reports that the closing box creates a box
+// fragment: its style or a child asks for one (needsBoxFragment), or it is
+// empty, with no item but its placeholder (InlineItemsBuilder::ExitInline,
+// inline_items_builder.cc:1676-1696 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The line box and an atomic
+// inline's state never do.
+func (s *InlineLayoutStateStack) shouldCreateBoxFragment(stackIndex int) bool {
+	box := &s.stack[stackIndex]
+	if stackIndex == 0 || box.isAtomicInline || box.style == nil {
+		return false
+	}
+	return box.needsBoxFragment || len(s.lineBox) == box.fragmentStart+1
+}
+
+// ApplyBaselineShift applies the vertical-align of the box at stackIndex:
+// it first aligns the descendants that waited for this box's size, then
+// moves the box and its items by its own shift, or queues the box on the
+// ancestor whose size its vertical-align needs. It reports whether the box's
+// position is pending. Mirrors
+// blink::InlineLayoutStateStack::ApplyBaselineShift (inline_box_state.cc:
+// 1141-1354 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the
+// block-in-inline line wrapper (louis14 does not build its line here), SVG
+// text's baseline-shift, text-combine boxes, text-fit scaling, and
+// -webkit-baseline-middle (no css.VerticalAlign value).
+func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPending bool) {
+	box := &s.stack[stackIndex]
+
+	// Some 'vertical-align' values require the size of their parents. Align
+	// all such descendant boxes that require the size of this box; they are
+	// queued in pendingDescendants.
+	var baselineShift float64
+	if len(box.pendingDescendants) > 0 {
+		hasTopOrBottom := false
+		for i := range box.pendingDescendants {
+			child := &box.pendingDescendants[i]
+			if child.metrics.IsEmpty() {
+				child.metrics = text.FontHeight{}
+			}
+			switch child.verticalAlign {
+			case css.VerticalAlignTextTop:
+				baselineShift = child.metrics.Ascent + s.TextTop(box)
+			case css.VerticalAlignTextBottom:
+				baselineShift = s.fontHeight(box.style).Descent - child.metrics.Descent
+			default: // top, bottom
+				hasTopOrBottom = true
+				continue
+			}
+			child.metrics.Move(baselineShift)
+			box.metrics.Unite(child.metrics)
+			s.MoveInBlockDirection(baselineShift, child.fragmentStart, child.fragmentEnd)
+		}
+		// `top` and `bottom` need to be applied after all other values are
+		// applied, because they align to the maximum metrics, but the maximum
+		// metrics may depend on other pending descendants for this box.
+		if hasTopOrBottom {
+			maxMetrics := s.MetricsForTopAndBottomAlign(box)
+			for i := range box.pendingDescendants {
+				child := &box.pendingDescendants[i]
+				switch child.verticalAlign {
+				case css.VerticalAlignTop:
+					baselineShift = child.metrics.Ascent - maxMetrics.Ascent
+				case css.VerticalAlignBottom:
+					baselineShift = maxMetrics.Descent - child.metrics.Descent
+				default: // text-top, text-bottom
+					continue
+				}
+				child.metrics.Move(baselineShift)
+				box.metrics.Unite(child.metrics)
+				s.MoveInBlockDirection(baselineShift, child.fragmentStart, child.fragmentEnd)
+			}
+		}
+		box.pendingDescendants = nil
+	}
+
+	if box.style == nil {
+		return false
+	}
+	verticalAlign := box.style.GetVerticalAlign()
+	if verticalAlign == css.VerticalAlignBaseline {
+		return false
+	}
+
+	// Check if there are any fragments to move.
+	fragmentEnd := len(s.lineBox)
+	if box.fragmentStart == fragmentEnd {
+		return false
+	}
+
+	// 'vertical-align' aligns boxes relative to themselves, to their parent
+	// boxes, or to the line box, depends on the value.
+	// If this box doesn't have a parent; i.e., this box is a line box,
+	// 'vertical-align' has no effect.
+	if stackIndex == 0 {
+		return false
+	}
+	parentBox := &s.stack[stackIndex-1]
+
+	switch verticalAlign {
+	case css.VerticalAlignSub:
+		baselineShift = parentFontSize(parentBox.style).DivInt(5).Add(layoutunit.New(1)).Float64()
+	case css.VerticalAlignSuper:
+		baselineShift = -parentFontSize(parentBox.style).DivInt(3).Add(layoutunit.New(1)).Float64()
+	case css.VerticalAlignLength:
+		// 'Percentages: refer to the 'line-height' of the element itself'.
+		// https://www.w3.org/TR/CSS22/visudet.html#propdef-vertical-align
+		baselineShift = -box.style.GetVerticalAlignOffset()
+	case css.VerticalAlignMiddle:
+		baselineShift = layoutunit.FromFloat64Round(box.metrics.Ascent - box.metrics.Descent).DivInt(2).Float64()
+		baselineShift -= layoutunit.FromFloat64Round(s.xHeight(parentBox.style) / 2).Float64()
+	case css.VerticalAlignTop, css.VerticalAlignBottom:
+		// 'top' and 'bottom' require the layout size of the nearest ancestor
+		// that has 'top' or 'bottom', or the line box if none.
+		ancestorIndex := stackIndex - 1
+		for ancestorIndex > 0 && !isTopOrBottomAligned(s.stack[ancestorIndex].style) {
+			ancestorIndex--
+		}
+		s.stack[ancestorIndex].pendingDescendants = append(s.stack[ancestorIndex].pendingDescendants,
+			PendingPositions{box.fragmentStart, fragmentEnd, box.metrics, verticalAlign})
+		return true
+	default:
+		// Other values (text-top, text-bottom) require the layout size of
+		// the parent box.
+		parentBox.pendingDescendants = append(parentBox.pendingDescendants,
+			PendingPositions{box.fragmentStart, fragmentEnd, box.metrics, verticalAlign})
+		return true
+	}
+	if !box.metrics.IsEmpty() {
+		box.metrics.Move(baselineShift)
+	}
+	s.MoveInBlockDirection(baselineShift, box.fragmentStart, fragmentEnd)
+	return false
+}
+
+// parentFontSize is a box's computed font size as a LayoutUnit
+// (ComputedStyle::ComputedFontSizeAsFixed), which sub and super shift by a
+// LayoutUnit fraction of (inline_box_state.cc:1290-1305).
+func parentFontSize(style *css.Style) layoutunit.LayoutUnit {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	return layoutunit.FromFloat64Round(fontSize)
+}
+
+// xHeight is the x-height of a style's primary font (FontMetrics::XHeight),
+// which vertical-align: middle centres a box on half of
+// (inline_box_state.cc:1322-1329).
+func (s *InlineLayoutStateStack) xHeight(style *css.Style) float64 {
+	if style != nil && style.XHeight > 0 {
+		return style.XHeight
+	}
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	return text.FontXHeightFromFont(fontSize, resolvePrimaryFontPath(style, s.fonts))
+}
+
+// MetricsForTopAndBottomAlign is the height box's top- and bottom-aligned
+// descendants are aligned to: the bounds of its "aligned subtree", the
+// descendants that are neither, extended at the far edge when a top- or
+// bottom-aligned descendant is taller. Mirrors
+// blink::InlineLayoutStateStack::MetricsForTopAndBottomAlign
+// (inline_box_state.cc:1379-1438 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *InlineLayoutStateStack) MetricsForTopAndBottomAlign(box *InlineBoxState) text.FontHeight {
+	// metrics is the bounds of "aligned subtree", that is, bounds of
+	// descendants that are not 'vertical-align: top' nor 'bottom'.
+	// https://drafts.csswg.org/css2/visudet.html#propdef-vertical-align
+	metrics := box.metrics
+
+	// BoxData contains inline boxes to be created later. Take them into
+	// account.
+	for i := range s.boxDataList {
+		boxData := &s.boxDataList[i]
+		// Except when the box has `vertical-align: top` or `bottom`.
+		if isTopOrBottomAligned(boxData.style) {
+			continue
+		}
+		// The placeholder's block offset is the top position when the
+		// baseline is at 0.
+		blockOffset, blockSize, paddingOver, paddingUnder := s.boxFragmentPlaceholder(boxData.style)
+		boxAscent := -(blockOffset + s.lineBox[boxData.fragmentStart])
+		boxMetrics := text.FontHeight{Ascent: boxAscent, Descent: blockSize - boxAscent}
+		// The top/bottom of inline boxes should not include their paddings.
+		boxMetrics.Ascent -= paddingOver
+		boxMetrics.Descent -= paddingUnder
+		// Include the line-height property. The inline box has the height
+		// of the font metrics without the line-height included.
+		over, under := calculateLeadingSpace(boxData.style.GetLineHeight(), boxMetrics.LineHeight())
+		boxMetrics.AddLeading(text.FontHeight{Ascent: over, Descent: under})
+		metrics.Unite(boxMetrics)
+	}
+
+	if metrics.IsEmpty() {
+		metrics = text.FontHeight{}
+	}
+
+	// If the height of a box that has 'vertical-align: top' or 'bottom'
+	// exceeds the height of the "aligned subtree", align the edge to the
+	// "aligned subtree" and extend the other edge.
+	maxMetrics := metrics
+	for _, child := range box.pendingDescendants {
+		if child.metrics.LineHeight() <= maxMetrics.LineHeight() {
+			continue
+		}
+		switch child.verticalAlign {
+		case css.VerticalAlignTop:
+			maxMetrics = text.FontHeight{Ascent: metrics.Ascent, Descent: child.metrics.LineHeight() - metrics.Ascent}
+		case css.VerticalAlignBottom:
+			maxMetrics = text.FontHeight{Ascent: child.metrics.LineHeight() - metrics.Descent, Descent: metrics.Descent}
+		}
+	}
+	return maxMetrics
+}

@@ -545,8 +545,15 @@ type RubyBlockPositionCalculator struct {
 // heights of every column's annotation items (:1385-1404). lineBox is
 // line_box_metrics. AnnotationBlockAxisMargins (:1389-1401, the margins of a
 // ruby-text box) is not ported.
+//
+// baselineShifts[i] is how far vertical-align has moved columns[i] toward
+// the line-under side: the em height of a base item is measured where the
+// item is (ComputeEmHeight moves it by the item's block offset,
+// ruby_utils.cc:106-107), so a column lowered by an enclosing inline box
+// reaches less far over the line's baseline.
 func (rbpc *RubyBlockPositionCalculator) PlaceLines(
 	columns []*InlineItemResultRubyColumn,
+	baselineShifts []float64,
 	lineBox rubyLineBoxMetrics,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
@@ -555,9 +562,9 @@ func (rbpc *RubyBlockPositionCalculator) PlaceLines(
 ) {
 	*rbpc = RubyBlockPositionCalculator{}
 	hasEmHeight := false
-	for _, col := range columns {
+	for i, col := range columns {
 		over, hasHeight := baseFontAscentFromSubLine(col.BaseLine, lineBox, wdm, fonts, centralBaseline)
-		rbpc.baseEmHeightOver = max(rbpc.baseEmHeightOver, over)
+		rbpc.baseEmHeightOver = max(rbpc.baseEmHeightOver, over-baselineShifts[i])
 		hasEmHeight = hasEmHeight || hasHeight
 		for _, anno := range col.AnnotationLines {
 			blockStart, blockEnd := annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
