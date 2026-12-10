@@ -663,6 +663,64 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	}
 }
 
+// TestComputeStyle_RubyTextResetsTextEmphasis: the UA sheet gives every <rt>
+// `text-emphasis: none` (third_party/blink/renderer/core/html/resources/
+// html.css:1743-1746 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the
+// emphasis marks of the text a ruby is in are not drawn on its annotations
+// (css-text-decor/text-emphasis-ruby-001.html, -002.html). The shorthand
+// resets both longhands; both are inherited, so the reset reaches the
+// annotation's descendants.
+func TestComputeStyle_RubyTextResetsTextEmphasis(t *testing.T) {
+	const emphasized = `<style>p{text-emphasis-style:circle;text-emphasis-color:red}</style>`
+	for _, tc := range []struct {
+		name, html, class    string
+		wantStyle, wantColor string
+	}{
+		{"rt in a ruby", emphasized + `<p><ruby>b<rt class="t">t</rt></ruby></p>`, "t", "none", "currentcolor"},
+		// The rule's selector is `rt`, not `ruby > rt`.
+		{"rt outside a ruby", emphasized + `<p><rt class="t">t</rt></p>`, "t", "none", "currentcolor"},
+		{"inline box in rt", emphasized + `<p><ruby>b<rt><span class="t">t</span></rt></ruby></p>`, "t", "none", "currentcolor"},
+		// A mark turned on again inside the annotation is in the
+		// annotation's colour, not the outer text-emphasis-color.
+		{"inline box in rt with its own style", emphasized + `<p><ruby>b<rt><span class="t" style="text-emphasis-style:dot">t</span></rt></ruby></p>`, "t", "dot", "currentcolor"},
+		{"author rule on rt wins", emphasized + `<style>rt{text-emphasis-style:dot;text-emphasis-color:blue}</style><p><ruby>b<rt class="t">t</rt></ruby></p>`, "t", "dot", "blue"},
+		// Only <rt> is reset: the ruby, its base, and another element made
+		// a ruby-text box inherit as usual.
+		{"ruby", emphasized + `<p><ruby class="t">b<rt>t</rt></ruby></p>`, "t", "circle", "red"},
+		{"rb", emphasized + `<p><ruby><rb class="t">b</rb><rt>t</rt></ruby></p>`, "t", "circle", "red"},
+		{"span with display: ruby-text", emphasized + `<p><ruby>b<span class="t" style="display:ruby-text">t</span></ruby></p>`, "t", "circle", "red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := html.Parse(tc.html)
+			if err != nil {
+				t.Fatalf("html.Parse: %v", err)
+			}
+			styles := ApplyStylesToDocument(doc, 800, 600)
+			var match *html.Node
+			var walk func(n *html.Node)
+			walk = func(n *html.Node) {
+				if match == nil && n.Type == html.ElementNode && n.Attributes["class"] == tc.class {
+					match = n
+				}
+				for _, c := range n.Children {
+					walk(c)
+				}
+			}
+			walk(doc.Root)
+			if match == nil {
+				t.Fatalf("no element with class %q", tc.class)
+			}
+			style := styles[match]
+			if got := style.GetTextEmphasisStyle(); got != tc.wantStyle {
+				t.Errorf("text-emphasis-style = %q, want %q", got, tc.wantStyle)
+			}
+			if got, _ := style.Get("text-emphasis-color"); got != tc.wantColor {
+				t.Errorf("text-emphasis-color = %q, want %q", got, tc.wantColor)
+			}
+		})
+	}
+}
+
 // TestGetDisplay_TwoKeywordRuby verifies that GetDisplay accepts the
 // CSS Display L3 two-keyword forms `block ruby` and `inline ruby`,
 // and that `ruby-base` (deleted in Phase 1, since modern Blink has no
