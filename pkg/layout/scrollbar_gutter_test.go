@@ -183,3 +183,76 @@ func TestScrollbarGutter_OverflowIsJudgedAgainstTheGutter(t *testing.T) {
 		})
 	}
 }
+
+// TestScrollbarGutter_AutoScrollbarsDoNotDependOnLayoutPasses pins that a
+// box's overflow:auto scrollbars come out the same however many times its
+// container lays it out. The box's content (90x200) overflows its 100px
+// height, so the vertical scrollbar appears, in the gutter already
+// reserved for it: no scrollbar edge changes and nothing is laid out again
+// (BlockNode::Layout compares scrollbars_before/after, core/layout/
+// block_node.cc:552-644). With that scrollbar the content is wider than
+// the 83px beside it, which HasHorizontalOverflow (core/paint/
+// paint_layer_scrollable_area.cc:1368-1383) only sees on the box's next
+// UpdateAfterLayout (:1021-1075 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a flex item or a table cell,
+// laid out twice, got the horizontal scrollbar and a block, float, grid
+// item or abspos box, laid out once, did not. Each must end where Blink's
+// rule settles: both scrollbars.
+func TestScrollbarGutter_AutoScrollbarsDoNotDependOnLayoutPasses(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	const box = `<div id="s" style="width: 100px; height: 100px; overflow: auto; scrollbar-gutter: stable"><div style="width: 90px; height: 200px"></div></div>`
+	for _, tc := range []struct{ name, open, close string }{
+		{"block", "", ""},
+		{"float", `<div style="float: left">`, `</div>`},
+		{"abspos", `<div style="position: absolute">`, `</div>`},
+		{"grid item", `<div style="display: grid">`, `</div>`},
+		{"flex item", `<div style="display: flex">`, `</div>`},
+		{"table cell", `<table><tr><td>`, `</td></tr></table>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><style>body { margin: 0 }</style>`+tc.open+box+tc.close)
+			s := findBoxByID(root, "s")
+			if s == nil {
+				t.Fatal("missing #s")
+			}
+			if !s.HasHorizontalScrollbar || !s.HasVerticalScrollbar {
+				t.Errorf("#s scrollbars: horizontal %v, vertical %v, want both", s.HasHorizontalScrollbar, s.HasVerticalScrollbar)
+			}
+			if want := (css.BoxEdge{Right: sb, Bottom: sb}); s.Scrollbar != want {
+				t.Errorf("#s scrollbar = %+v, want %+v", s.Scrollbar, want)
+			}
+		})
+	}
+}
+
+// TestScrollbarGutter_FragmentedContainingBlockAsksTheNode pins that the
+// containing block an out-of-flow box gets in a fragmentation context
+// (OutOfFlowLayoutPart::GetContainingBlockInfo, core/layout/
+// out_of_flow_layout_part.cc:842-899 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) reserves the scrollbars its
+// box was laid out with, not the ones its style alone suggests: a <body>
+// that defines the viewport has `overflow-y: hidden; scrollbar-gutter:
+// stable` in its style and no gutter (LayoutBox::HasScrollbarGutters,
+// core/layout/layout_box.cc:1562-1573), so its padding box is its whole
+// inline size.
+func TestScrollbarGutter_FragmentedContainingBlockAsksTheNode(t *testing.T) {
+	root := layoutRootTestHTML(t, `<!DOCTYPE html><body id="b" style="margin: 0; position: relative; overflow-y: hidden; scrollbar-gutter: stable"><div style="height: 10px"></div></body>`)
+	body := findBoxByID(root, "b")
+	if body == nil || body.LayoutNode == nil || len(body.LayoutNode.GetLayoutResults()) == 0 {
+		t.Fatal("missing body or its layout result")
+	}
+	if body.Scrollbar != (css.BoxEdge{}) {
+		t.Fatalf("body scrollbar = %+v, want none: it defines the viewport", body.Scrollbar)
+	}
+	p := &fragmentationContextOOFPart{}
+	p.containingBlockWDM = NewWritingDirectionMode(body.Style)
+	info, ok := p.GetContainingBlockInfo(LogicalOofNodeForFragmentation{
+		ContainingBlock: LogicalOofContainingBlock{Fragment: body.LayoutNode.GetLayoutResults()[0].Fragment},
+	})
+	if !ok {
+		t.Fatal("no containing block info for the body's fragment")
+	}
+	if info.size.InlineSize != body.Width {
+		t.Errorf("containing block inline size = %v, want %v (the body reserves no gutter)", info.size.InlineSize, body.Width)
+	}
+}
