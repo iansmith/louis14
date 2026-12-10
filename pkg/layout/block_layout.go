@@ -2497,17 +2497,17 @@ func (bla *BlockLayoutAlgorithm) tryLayoutNestedDocument(contentInlineSize float
 // display:none generates no fragment and stores nothing.
 //
 // After layout the box's overflow:auto scrollbars are brought up to date
-// (updateScrollbarsAfterLayout). When that changed the space its
+// (settleScrollbarsAfterLayout). When that changed the space its
 // scrollbars take (it does not where a scrollbar-gutter already reserves
 // it), or when a descendant's changed and so changed this box's inline
 // size (a shrink-to-fit box around a box that gained a scrollbar), the box
 // is laid out again with the scrollbars that appeared frozen, until they
-// stop changing. Mirrors
-// the relayout in BlockNode::Layout (block_node.cc:552-644) with
-// AddScrollbarFreeze (length_utils.cc:1969-1982, same SHA); it is skipped
-// where Blink skips it: with layout side effects disabled and when
-// resuming after a fragmentainer break. Divergence: louis14 has no measure
-// cache slot, so a measure pass does not freeze both scrollbars at once.
+// stop changing. Mirrors the relayout in BlockNode::Layout (block_node.cc:
+// 552-644) with AddScrollbarFreeze (length_utils.cc:1969-1982, same SHA);
+// it is skipped where Blink skips it: with layout side effects disabled
+// and when resuming after a fragmentainer break. Divergence: louis14 has
+// no measure cache slot, so a measure pass does not freeze both scrollbars
+// at once.
 func layoutElement(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace) *LayoutResult {
 	style := node.Style()
 	if style == nil || style.GetDisplay() == css.DisplayNone {
@@ -2528,8 +2528,7 @@ func layoutElement(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSp
 	// minimum). A row stretched further by another cell is LOU-918.
 	wdm := space.WritingDirection
 	isTableCell := space.TableSectionData != nil
-	updateScrollbarsAfterLayout(node, result, minFinalBlockSize(isTableCell, result, style, wdm), wdm)
-	after := computeScrollbarsForNode(node, style, wdm)
+	after := settleScrollbarsAfterLayout(node, result, minFinalBlockSize(isTableCell, result, style, wdm), wdm, before)
 	if before == after &&
 		(!node.intrinsicLogicalWidthsDirty || !inlineSizeChangedAfterLayout(ctx, node, style, space, result)) {
 		return result
@@ -2539,8 +2538,8 @@ func layoutElement(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSp
 		addScrollbarFreeze(before, after, wdm, node)
 		before = after
 		result = layoutAndStore(ctx, node, space)
-		updateScrollbarsAfterLayout(node, result, minFinalBlockSize(isTableCell, result, style, wdm), wdm)
-		if after = computeScrollbarsForNode(node, style, wdm); after == before {
+		after = settleScrollbarsAfterLayout(node, result, minFinalBlockSize(isTableCell, result, style, wdm), wdm, before)
+		if after == before {
 			return result
 		}
 	}

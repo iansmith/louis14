@@ -587,6 +587,45 @@ func expandBackgroundProperty(style *Style, value string) {
 	}
 }
 
+// consumeScrollbarGutter parses a scrollbar-gutter value,
+// `auto | stable && both-edges?`, into the computed flags; ok is false for
+// anything else. Mirrors ScrollbarGutter::ParseSingleValue
+// (core/css/properties/longhands/longhands_custom.cc:8938-8977) and the
+// flags StyleBuilderConverter::ConvertScrollbarGutter makes of its value
+// (core/css/resolver/style_builder_converter.cc:3792-3809 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeScrollbarGutter(value string) (gutter ScrollbarGutter, ok bool) {
+	s := newComponentStream(value)
+	if s.consumeIdent("auto") != "" {
+		return ScrollbarGutterAuto, s.atEnd()
+	}
+	for !s.atEnd() {
+		switch {
+		case gutter&ScrollbarGutterStable == 0 && s.consumeIdent("stable") != "":
+			gutter |= ScrollbarGutterStable
+		case gutter&ScrollbarGutterBothEdges == 0 && s.consumeIdent("both-edges") != "":
+			gutter |= ScrollbarGutterBothEdges
+		default:
+			return ScrollbarGutterAuto, false
+		}
+	}
+	if gutter&ScrollbarGutterStable == 0 {
+		return ScrollbarGutterAuto, false
+	}
+	return gutter, true
+}
+
+// isValidScrollbarGutterValue validates a scrollbar-gutter declaration
+// (consumeScrollbarGutter). CSS-wide keywords and var()/attr() are
+// accepted as-is.
+func isValidScrollbarGutterValue(value string) bool {
+	if isDeferredOrCSSWideValue(value) {
+		return true
+	}
+	_, ok := consumeScrollbarGutter(value)
+	return ok
+}
+
 // isValidImageOrientationValue validates an image-orientation declaration:
 // from-image | none (ImageOrientation::ParseSingleValue,
 // longhands_custom.cc:5381-5387 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).

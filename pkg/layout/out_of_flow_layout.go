@@ -917,7 +917,7 @@ func (p *fragmentationContextOOFPart) LayoutOOFsInMulticol(multicolFragments []*
 	wdm := NewWritingDirectionMode(first.Style)
 	limitedBuilder := NewBoxFragmentBuilder(wdm)
 	limitedBuilder.SetLayoutNode(first.LayoutNode)
-	availableInlineSize := NewLogicalFragment(wdm, first).InlineSize() - ComputeFragmentGeometry(first.Style, wdm).InlineBorderPadding()
+	availableInlineSize := NewLogicalFragment(wdm, first).InlineSize() - NodeFragmentGeometry(first.LayoutNode, first.Style, wdm).InlineBorderPadding()
 	columnInlineProgression := ColumnInlineProgression(first.Style, availableInlineSize)
 
 	var multicolChildren []logicalChildLink
@@ -1089,10 +1089,16 @@ func (p *fragmentationContextOOFPart) GetContainingBlockInfo(d LogicalOofNodeFor
 	// The padding box: borders contracted (out_of_flow_layout_part.cc:
 	// 864-874 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink does not
 	// subtract scrollbars here (a TODO, crbug 1079031); louis14 subtracts
-	// the style-only overflow:scroll ones, which are never non-zero: a
-	// scroll container is monolithic, so it never holds a fragmented OOF.
+	// the node's (computeScrollbarsForNode), which are none: a scroll
+	// container is monolithic, so it never holds a fragmented OOF, and the
+	// viewport-defining element, whose style still says it scrolls,
+	// reserves nothing of its own. They are computed in the containing
+	// block's own writing direction, which decides their sides, and
+	// expressed in wdm.
 	node, style, wdm := cbFragment.LayoutNode, cbFragment.Style, p.containingBlockWDM
-	border, scrollbar := ComputeBorders(node, style, wdm), ComputeScrollbarLogicalEdges(style, wdm)
+	ownWDM := NewWritingDirectionMode(style)
+	border := ComputeBorders(node, style, wdm)
+	scrollbar := ToLogicalEdges(ToPhysicalEdges(computeScrollbarsForNode(node, style, ownWDM), ownWDM), wdm)
 	return containingBlockInfo{
 		size: LogicalSize{
 			InlineSize: max(0, inlineSize-border.InlineSum()-scrollbar.InlineSum()),

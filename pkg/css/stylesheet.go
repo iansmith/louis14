@@ -5550,6 +5550,13 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 			continue
 		}
 
+		// scrollbar-gutter: auto | stable && both-edges?
+		// (ScrollbarGutter::ParseSingleValue, longhands_custom.cc:8938-8977 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if property == "scrollbar-gutter" && !isValidScrollbarGutterValue(value) {
+			continue
+		}
+
 		// object-position is a <position> without the three-value form
 		// (ObjectPosition::ParseSingleValue, longhands_custom.cc:7317 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).

@@ -12286,34 +12286,19 @@ const (
 	ScrollbarGutterBothEdges ScrollbarGutter = 0x2
 )
 
-// ScrollbarGutter returns the computed scrollbar-gutter value:
-// `auto | stable && both-edges?`. Anything else is auto. Mirrors
-// ScrollbarGutter::ParseSingleValue (core/css/properties/longhands/
-// longhands_custom.cc:8938-8977) and StyleBuilderConverter::
-// ConvertScrollbarGutter (core/css/resolver/style_builder_converter.cc:
-// 3792-3809 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no
-// parse-time validation of the property, so an invalid declaration is
-// read as auto here instead of being dropped from the cascade.
+// ScrollbarGutter returns the computed scrollbar-gutter value, the flags
+// StyleBuilderConverter::ConvertScrollbarGutter builds
+// (core/css/resolver/style_builder_converter.cc:3792-3809 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; consumeScrollbarGutter). The
+// declaration was validated when it was parsed, so only an unset or
+// unresolved value is not one of the grammar's; it is the initial auto.
 func (s *Style) ScrollbarGutter() ScrollbarGutter {
 	v, _ := s.Get("scrollbar-gutter")
-	flags := ScrollbarGutterAuto
-	for _, ident := range strings.Fields(strings.ToLower(v)) {
-		flag := ScrollbarGutterAuto
-		switch ident {
-		case "stable":
-			flag = ScrollbarGutterStable
-		case "both-edges":
-			flag = ScrollbarGutterBothEdges
-		}
-		if flag == ScrollbarGutterAuto || flags&flag != 0 {
-			return ScrollbarGutterAuto
-		}
-		flags |= flag
-	}
-	if flags&ScrollbarGutterStable == 0 {
+	if v == "" {
 		return ScrollbarGutterAuto
 	}
-	return flags
+	gutter, _ := consumeScrollbarGutter(v)
+	return gutter
 }
 
 // IsScrollbarGutterAuto / IsScrollbarGutterStable /

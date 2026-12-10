@@ -262,6 +262,41 @@ func scrollbarExistence(node *LayoutInputNode, style *css.Style) (horizontal, ve
 		exists(style.GetOverflowY(), node != nil && node.hasVerticalScrollbar)
 }
 
+// settleScrollbarsAfterLayout brings node's overflow:auto scrollbars up to
+// date for result (updateScrollbarsAfterLayout, Blink's
+// PaintLayerScrollableArea::UpdateAfterLayout) and returns the scrollbars
+// and gutters the box then reserves (BlockNode::Layout's scrollbars_after,
+// core/layout/block_node.cc:594 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). scrollbarsBefore are the ones
+// result was laid out with. No Blink analog for the second judgment below.
+//
+// A scrollbar that appears or goes inside a gutter already reserved for it
+// changes no edge, so the box is not laid out again, yet it changes the
+// client size the other axis is judged against (HasHorizontalOverflow /
+// HasVerticalOverflow). That axis is judged once more on the same result:
+// with the edges unchanged another layout would produce this result
+// again. One more judgment settles it: the gutter's scrollbar is decided
+// from the other axis's, which did not change, or the edges would have.
+//
+// Divergence from Blink: PaintLayerScrollableArea::UpdateAfterLayout
+// (core/paint/paint_layer_scrollable_area.cc:1021-1075, same SHA) runs
+// once per layout and leaves the other axis as it was until the box's next
+// layout; its auto scrollbars are not memoryless (the TODO in
+// HasHorizontalOverflow, :1369-1376, crbug.com/625300). There a box laid
+// out once ends without the scrollbar a box laid out twice gets. louis14
+// takes the state Blink reaches on that next layout, so the result does
+// not depend on how many times the container lays the box out.
+func settleScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, minFinalBlockSize float64, wdm WritingDirectionMode, scrollbarsBefore LogicalEdges) LogicalEdges {
+	style := node.Style()
+	changed := updateScrollbarsAfterLayout(node, result, minFinalBlockSize, wdm)
+	scrollbarsAfter := computeScrollbarsForNode(node, style, wdm)
+	if changed && scrollbarsAfter == scrollbarsBefore &&
+		updateScrollbarsAfterLayout(node, result, minFinalBlockSize, wdm) {
+		scrollbarsAfter = computeScrollbarsForNode(node, style, wdm)
+	}
+	return scrollbarsAfter
+}
+
 // updateScrollbarsAfterLayout decides node's overflow:auto scrollbars from
 // result's scrollable overflow and reports whether they changed. An auto
 // axis needs its scrollbar when the scroll size rounds above the box less
