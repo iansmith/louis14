@@ -959,10 +959,12 @@ func CalculateInitialFragmentGeometry(
 	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink clamps before it
 	// resolves the block size; louis14 clamps here, once the aspect-ratio
 	// transfers above have settled the inline size.
+	// The block-axis scrollbar is left whole, as in Blink: the algorithm
+	// resolves the final block size against border and padding too
+	// (ComputeBlockSizeForFragment).
 	if contentBoxInline := borderBoxInline - lengthGeom.InlineBorderPadding(); inlineScrollbar > contentBoxInline {
 		geom.Scrollbar = clampInlineScrollbar(geom.Scrollbar, max(0, contentBoxInline))
 	}
-	geom.Scrollbar = clampBlockScrollbar(geom.Scrollbar, style, wdm, space, lengthGeom, borderBoxBlock)
 
 	geom.BorderBoxSize = LogicalSize{InlineSize: borderBoxInline, BlockSize: borderBoxBlock}
 	return geom
@@ -972,64 +974,18 @@ func CalculateInitialFragmentGeometry(
 // contentBoxInlineSize, which is narrower than them: two edges (a
 // scrollbar-gutter on both) share it, a single edge takes all of it.
 // Mirrors the clamp in CalculateInitialFragmentGeometry (core/layout/
-// length_utils.cc:1715-1737 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// which keeps the border box at the size border and padding alone give it
-// (crbug.com/724255).
+// length_utils.cc:1715-1737, the two-edge split :1726-1735 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which keeps the border box at
+// the size border and padding alone give it (crbug.com/724255).
 func clampInlineScrollbar(scrollbar LogicalEdges, contentBoxInlineSize float64) LogicalEdges {
-	scrollbar.InlineStart, scrollbar.InlineEnd = clampScrollbarEdges(scrollbar.InlineStart, scrollbar.InlineEnd, contentBoxInlineSize)
-	return scrollbar
-}
-
-// clampScrollbarEdges is the two-edge clamp of CalculateInitialFragment-
-// Geometry (length_utils.cc:1726-1735 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) along one axis.
-func clampScrollbarEdges(start, end, contentBoxSize float64) (float64, float64) {
 	switch {
-	case start > 0 && end > 0:
-		start = contentBoxSize / 2
-		return start, contentBoxSize - start
-	case end > 0:
-		return 0, contentBoxSize
+	case scrollbar.InlineStart > 0 && scrollbar.InlineEnd > 0:
+		scrollbar.InlineStart = contentBoxInlineSize / 2
+		scrollbar.InlineEnd = contentBoxInlineSize - scrollbar.InlineStart
+	case scrollbar.InlineEnd > 0:
+		scrollbar.InlineEnd = contentBoxInlineSize
 	default:
-		return contentBoxSize, 0
-	}
-}
-
-// clampBlockScrollbar fits scrollbar's block edges into the content box
-// block size the box can have at most: its definite border-box block size
-// (borderBoxBlock), else its definite max block size or its min block size
-// if that is larger, less border and padding (borderPadding).
-//
-// No Blink analog: Blink leaves the block-axis scrollbar whole and lets the
-// border box be shorter than border, scrollbar and padding
-// (ComputeInitialBlockSizeForFragment resolves against border_padding,
-// length_utils.cc:1741-1742 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// louis14's layout algorithms build the fragment's block size from the
-// content size plus border, scrollbar and padding, so the scrollbar is
-// fitted here to give the same border box and the same (empty) content
-// box. The difference from Blink is the scrollbar's own thickness: a
-// scrollbar on the block-start edge (vertical-rl) of a box thinner than it
-// offsets the content by the box's thickness here, by the whole scrollbar
-// in Blink.
-func clampBlockScrollbar(scrollbar LogicalEdges, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, borderPadding FragmentGeometry, borderBoxBlock float64) LogicalEdges {
-	blockScrollbar := scrollbar.BlockStart + scrollbar.BlockEnd
-	if blockScrollbar == 0 {
-		return scrollbar
-	}
-	var contentBoxBlockSize float64
-	if borderBoxBlock != Indefinite {
-		contentBoxBlockSize = borderBoxBlock - borderPadding.BlockBorderPadding()
-	} else if space.TableSectionData != nil || space.IsContentSuggestionLayout {
-		// Measured without its block lengths: a table cell before the row
-		// sizes it, a flex item's content suggestion.
-		return scrollbar
-	} else if maxBlock, ok := ResolveMaxBlockSize(style, wdm, space, borderPadding); ok {
-		contentBoxBlockSize = max(maxBlock.Float64(), ResolveMinBlockSize(style, wdm, space, borderPadding).Float64())
-	} else {
-		return scrollbar
-	}
-	if contentBoxBlockSize < blockScrollbar {
-		scrollbar.BlockStart, scrollbar.BlockEnd = clampScrollbarEdges(scrollbar.BlockStart, scrollbar.BlockEnd, max(0, contentBoxBlockSize))
+		scrollbar.InlineStart = contentBoxInlineSize
 	}
 	return scrollbar
 }

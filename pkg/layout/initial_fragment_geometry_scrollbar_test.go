@@ -18,7 +18,7 @@ import (
 //
 // The sizes are Chrome 157's for these styles. The block-axis scrollbar is
 // not clamped: Blink resolves the block size against border_padding
-// (ComputeBlockSizeForFragment, length_utils.cc:904-931, called with
+// (ComputeBlockSizeForFragment, length_utils.cc:900-926, called with
 // BorderPadding()) and leaves the scrollbar whole, so the border box can be
 // shorter than border, scrollbar and padding.
 func TestCalculateInitialFragmentGeometry_ScrollbarDoesNotGrowTheBox(t *testing.T) {
@@ -123,7 +123,7 @@ func TestComputeBlockSizeForFragment_BlockStartScrollbarStaysWhole(t *testing.T)
 //     a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //   - min-height: min-content is the intrinsic block size, scrollbar
 //     included (ComputeMinMaxBlockSizes via ComputeBlockSizeForFragment-
-//     Internal, length_utils.cc:885-895, same SHA).
+//     Internal, length_utils.cc:884-895, same SHA).
 //   - max-height: calc(100% - 20px) against an indefinite block size is
 //     none.
 func TestComputeBlockSizeForFragment_ContentSizedBoxKeepsItsScrollbar(t *testing.T) {
