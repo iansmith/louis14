@@ -71,6 +71,9 @@ type Engine struct {
 	deadline      time.Duration
 	timers        domTimerCoordinator
 	screenshot    screenshotWait
+	// taskBudget is the wall-clock time one task may take; see
+	// defaultTaskBudget.
+	taskBudget time.Duration
 	// timeOrigin is the wall-clock time, in ms since the Unix epoch, that
 	// the loop's time 0 stands for (registerScriptClocks).
 	timeOrigin int64

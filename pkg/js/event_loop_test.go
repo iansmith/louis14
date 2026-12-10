@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
@@ -619,6 +620,178 @@ func TestTimersKeepDueOrderThroughClearAndReschedule(t *testing.T) {
 		}, 10);
 	`)
 	want := "t2@2,t3@3,i@3,t4@4,t5@5,t6@6,i@6,t8@8,t9@9,i@9"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// executeWithin runs eng.Execute(doc) and fails the test if it has not
+// returned after limit of wall-clock time.
+func executeWithin(t *testing.T, eng *Engine, doc *html.Document, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() { done <- eng.Execute(doc) }()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("Execute has not returned after %v", limit)
+		return nil
+	}
+}
+
+// LOU-1084: a task that does not return is stopped when it has used its
+// wall-clock budget, and reported. The clocks script reads do not move inside
+// a task, so a script that waits for one spins forever; so does any endless
+// loop. The page is given up: no later task runs.
+func TestTaskThatDoesNotReturnIsStoppedAndReported(t *testing.T) {
+	const spin = `var start = Date.now(); while (Date.now() - start < 20) {}`
+	for _, tc := range []struct {
+		name    string
+		scripts []string
+	}{
+		{"a script", []string{spin}},
+		{"a timer", []string{`setTimeout(function () { ` + spin + ` }, 0);`}},
+		{"a frame callback", []string{`requestAnimationFrame(function () { ` + spin + ` });`}},
+		{"a load listener", []string{`addEventListener("load", function () { ` + spin + ` });`}},
+		{"microtasks", []string{`(function again() { Promise.resolve().then(again); })();`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, tc.scripts...)
+			doc.Scripts = append(doc.Scripts, `setTimeout(function () { document.body.setAttribute("data-later", "ran"); }, 100);`)
+			eng := New()
+			eng.taskBudget = 50 * time.Millisecond
+			err := executeWithin(t, eng, doc, 5*time.Second)
+			if err == nil || !strings.Contains(err.Error(), "did not return") {
+				t.Errorf("Execute error = %v, want one saying the task did not return", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "" {
+				t.Errorf("a task ran after the page was given up (data-later = %q)", got)
+			}
+		})
+	}
+}
+
+// LOU-1084: a task that returns within its budget is not disturbed, and the
+// engine runs the next document as usual after one that was given up.
+func TestTaskBudgetLeavesOtherTasksAlone(t *testing.T) {
+	eng := New()
+	eng.taskBudget = 50 * time.Millisecond
+	spinning := parseHTML(t, `<html><body></body></html>`)
+	spinning.Scripts = append(spinning.Scripts, `while (true) {}`)
+	if err := executeWithin(t, eng, spinning, 5*time.Second); err == nil {
+		t.Fatal("the endless loop was not reported")
+	}
+	doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+		var sum = 0;
+		for (var i = 0; i < 1000; i++) sum += i;
+		setTimeout(function () {
+			document.body.setAttribute("data-sum", String(sum));
+			takeScreenshot();
+		}, 5000);
+	`)
+	if err := executeWithin(t, eng, doc, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := bodyAttr(t, doc, "data-sum"); got != "499500" {
+		t.Errorf("data-sum = %q, want 499500", got)
+	}
+}
+
+// LOU-1084: an uncaught exception in a timer or a frame callback is reported
+// like one in a script: Execute returns the first.
+func TestUncaughtExceptionInTimerOrFrameCallbackIsReported(t *testing.T) {
+	for name, script := range map[string]string{
+		"timer":          `setTimeout(function () { throw new Error("in the callback"); }, 0);`,
+		"frame callback": `requestAnimationFrame(function () { throw new Error("in the callback"); });`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, script)
+			if err := New().Execute(doc); err == nil || !strings.Contains(err.Error(), "in the callback") {
+				t.Errorf("Execute error = %v, want the callback's exception", err)
+			}
+		})
+	}
+}
+
+// LOU-1084: a document has one time origin. A second Execute goes on from
+// the document's time (PR #607), so Date.now() must not fall back to the
+// wall clock of the second run: virtual time ran ahead of it in the first.
+func TestSecondExecuteKeepsTheTimeOrigin(t *testing.T) {
+	doc := parseHTML(t, `<html><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+		document.documentElement.classList.add("reftest-wait");
+		var runs = document.body.getAttribute("data-runs") || "";
+		runs += performance.timeOrigin + " " + Date.now() + " ";
+		setTimeout(function () {
+			document.body.setAttribute("data-runs", runs + Date.now() + " ");
+			takeScreenshot();
+		}, 5000);
+	`)
+	eng := New()
+	for run := 0; run < 2; run++ {
+		if err := eng.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var origin1, start1, end1, origin2, start2, end2 float64
+	if _, err := fmt.Sscan(bodyAttr(t, doc, "data-runs"), &origin1, &start1, &end1, &origin2, &start2, &end2); err != nil {
+		t.Fatalf("data-runs = %q: %v", bodyAttr(t, doc, "data-runs"), err)
+	}
+	if origin2 != origin1 {
+		t.Errorf("performance.timeOrigin changed between runs: %v, then %v", origin1, origin2)
+	}
+	if end1-start1 != 5000 || end2-start2 != 5000 {
+		t.Errorf("a 5 s timer took %v and %v ms of Date.now()", end1-start1, end2-start2)
+	}
+	if start2 < end1 {
+		t.Errorf("Date.now() went back from %v to %v at the second run", end1, start2)
+	}
+}
+
+// LOU-1084: the Date script sees has the shape of the built-in constructor
+// (https://tc39.es/ecma262/#sec-properties-of-the-date-constructor): length
+// 7, name "Date", non-enumerable now / parse / UTC, and a prototype that is
+// not writable, enumerable or configurable.
+func TestDateConstructorHasTheBuiltInsShape(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		function flags(name) {
+			var d = Object.getOwnPropertyDescriptor(Date, name);
+			return name + ":" + (d.writable ? "w" : "-") + (d.enumerable ? "e" : "-") + (d.configurable ? "c" : "-");
+		}
+		document.body.setAttribute("data-shape", [
+			Date.length, Date.name, "[" + Object.keys(Date).join(" ") + "]",
+			flags("now"), flags("parse"), flags("UTC"), flags("prototype"), flags("length"), flags("name"),
+			typeof Date.now(), Date.parse("1970-01-01T00:00:01Z"), Date.prototype.constructor === Date
+		].join(","));
+	`)
+	want := "7,Date,[],now:w-c,parse:w-c,UTC:w-c,prototype:---,length:--c,name:--c,number,1000,true"
+	if got := bodyAttr(t, doc, "data-shape"); got != want {
+		t.Errorf("Date = %q, want %q", got, want)
+	}
+}
+
+// LOU-1084: DOMContentLoaded is dispatched at the document when the parser
+// is done, after the last script and before the load event; it bubbles, so
+// a window listener hears it too. Blink dispatches it synchronously from
+// Document::FinishedParsing (core/dom/document.cc:7921-7940 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), before any timer a script set.
+func TestDOMContentLoadedFollowsTheScripts(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		document.addEventListener("DOMContentLoaded", function (e) {
+			note("document " + e.type + " " + e.bubbles + " " + (e.target === document));
+		});
+		window.addEventListener("DOMContentLoaded", function () { note("window"); });
+		window.addEventListener("load", function () { note("load"); });
+		setTimeout(function () { note("timeout"); }, 0);
+		note("script 1");
+	`, `note("script 2");`)
+	want := "script 1,script 2,document DOMContentLoaded true true,window,timeout,load"
 	if got := bodyAttr(t, doc, "data-log"); got != want {
 		t.Errorf("order = %q, want %q", got, want)
 	}
