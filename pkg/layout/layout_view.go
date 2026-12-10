@@ -229,35 +229,48 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 
 // updateAfterLayout gives the view the auto scrollbars the document's
 // scrollableOverflow needs — the view's scrollable overflow for the layout
-// just done (layoutViewScrollableOverflow) — and reports whether one was
-// added, in which case the document is laid out again inside it. An auto
-// scrollbar is needed when the scroll size rounds above the client size
+// just done (layoutViewScrollableOverflow) — and reports whether the rect
+// the document is laid out in changed, in which case the document is laid
+// out again. An auto scrollbar is needed when the scroll size rounds above
+// the view's size less the other axis's scrollbar, if the view has one: a
+// gutter reserved for a scrollbar that is not there is not taken off
 // (PaintLayerScrollableArea::ComputeScrollbarExistence with
 // HasHorizontalOverflow / HasVerticalOverflow, core/paint/
 // paint_layer_scrollable_area.cc:1732-1849, :1368-1390 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, run for the LayoutView from
-// UpdateAfterLayout, :1021-1075). The overflow already holds the client
-// rect, measured with the scrollbars the view has.
+// UpdateAfterLayout, :1021-1075).
 //
 // Scrollbars are only added: once the document is laid out inside a
-// scrollbar, it stays, as Blink's do during the relayout they cause.
-// Another layout is asked for only when the rect the document is laid out
-// in changed: a scrollbar that fills a gutter already reserved, or is as
-// thick as `scrollbar-width: none`, moves nothing.
+// scrollbar, it stays, as Blink's do during the relayout they cause. A
+// scrollbar that fills a gutter already reserved, or is as thick as
+// `scrollbar-width: none`, moves nothing and asks for no layout.
+//
+// Not ported: HasHorizontalOverflow's client_width hack for a vertical
+// scrollbar added in the same relayout (:1377-1378), which Blink's later
+// layouts undo; this judgment is memoryless.
 //
 // louis14 limit: no vertical scrollbar is judged for an auto-height view
 // (heightIsAuto): its height is a placeholder the target does not have, and
 // a target as tall as the document scrolls nowhere vertically.
 func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect) bool {
 	before := v.OverflowClipRect()
-	client := before.Size
-	if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
-		math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(client.Width) {
-		v.hasHorizontalScrollbar = true
-	}
-	if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto &&
-		math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(client.Height) {
-		v.hasVerticalScrollbar = true
+	// A scrollbar that changes the content box means a relayout, and the next
+	// call judges the new overflow. One that lands in a gutter already
+	// reserved changes nothing in layout, so the same overflow is judged
+	// again here against the client size it has just shrunk.
+	for added := true; added && v.OverflowClipRect() == before; {
+		added = false
+		scrollbars := v.ComputeScrollbars(ExcludeScrollbarGutter)
+		clientWidth := v.size.Width - scrollbars.Left - scrollbars.Right
+		clientHeight := v.size.Height - scrollbars.Top - scrollbars.Bottom
+		if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
+			math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(clientWidth) {
+			v.hasHorizontalScrollbar, added = true, true
+		}
+		if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto &&
+			math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(clientHeight) {
+			v.hasVerticalScrollbar, added = true, true
+		}
 	}
 	return v.OverflowClipRect() != before
 }
