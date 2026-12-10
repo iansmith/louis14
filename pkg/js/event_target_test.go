@@ -8,9 +8,11 @@ import (
 
 // runEventLog runs script in an empty page and returns the window global
 // `log`, an array of strings the script's listeners push, joined by spaces.
+// The page waits for its screenshot (reftest-wait), so the harness
+// dispatches TestRendered at it.
 func runEventLog(t *testing.T, script string) string {
 	t.Helper()
-	doc := parseHTML(t, `<!DOCTYPE html><body></body>`)
+	doc := parseHTML(t, `<!DOCTYPE html><html class="reftest-wait"><body></body></html>`)
 	eng := New()
 	doc.Scripts = append(doc.Scripts, "var log = [];\n"+script)
 	if err := eng.Execute(doc); err != nil {

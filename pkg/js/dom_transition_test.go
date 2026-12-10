@@ -57,6 +57,7 @@ func runLayoutScripts(t *testing.T, css, root, body string, scripts ...string) (
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
+	failOnStepsError(t, doc)
 	return doc, layoutPass()
 }
 
@@ -65,38 +66,40 @@ func runLayoutScripts(t *testing.T, css, root, body string, scripts ...string) (
 // (CSSTransitionData::ConvertToTiming, css_transition_data.cc:24-30). It
 // becomes ready when the frame ends and then follows the frames.
 func TestStyleChangeStartsCSSTransition(t *testing.T) {
-	doc, final := runLayoutScript(t, ``, `<div id="t">x</div>`, `
-		var t = document.getElementById("t");
-		if (t.getAnimations().length !== 0) throw new Error("a transition before the style change");
-		t.className = "on";
-		var anims = t.getAnimations();
-		if (anims.length !== 1) throw new Error("getAnimations().length = " + anims.length);
-		var tr = anims[0];
-		if (tr.transitionProperty !== "color") throw new Error("transitionProperty = " + tr.transitionProperty);
-		if (document.getAnimations()[0] !== tr) throw new Error("document.getAnimations() does not list the transition");
-		if (!tr.pending) throw new Error("a new transition is not pending");
-		if (tr.effect.target !== t) throw new Error("effect.target is not the element");
-		var timing = tr.effect.getTiming();
-		if (timing.duration !== 1000) throw new Error("duration = " + timing.duration);
-		if (timing.fill !== "backwards") throw new Error("fill = " + timing.fill);
-		tr.ready.then(function () {
+	doc, final := runLayoutScript(t, ``, `<div id="t">x</div>`, frameSteps+`
+		steps(async function () {
+			var t = document.getElementById("t");
+			if (t.getAnimations().length !== 0) throw new Error("a transition before the style change");
+			t.className = "on";
+			var anims = t.getAnimations();
+			if (anims.length !== 1) throw new Error("getAnimations().length = " + anims.length);
+			var tr = anims[0];
+			if (tr.transitionProperty !== "color") throw new Error("transitionProperty = " + tr.transitionProperty);
+			if (document.getAnimations()[0] !== tr) throw new Error("document.getAnimations() does not list the transition");
+			if (!tr.pending) throw new Error("a new transition is not pending");
+			if (tr.effect.target !== t) throw new Error("effect.target is not the element");
+			var timing = tr.effect.getTiming();
+			if (timing.duration !== 1000) throw new Error("duration = " + timing.duration);
+			if (timing.fill !== "backwards") throw new Error("fill = " + timing.fill);
+			await tr.ready;
 			document.body.setAttribute("data-start", String(tr.startTime));
-			requestAnimationFrame(function () {});
-			requestAnimationFrame(function () {});
-			requestAnimationFrame(function () {});
+			await nextFrame();
+			await nextFrame();
+			await nextFrame();
 			document.body.setAttribute("data-time", String(tr.currentTime));
 		});
 	`)
 	if got := bodyAttr(t, doc, "data-start"); got != "0" {
 		t.Errorf("startTime once ready = %q, want 0", got)
 	}
-	if got := bodyAttrMs(t, doc, "data-time"); math.Abs(got-frameMs(3)) > 1e-6 {
+	if got := bodyAttrFloat(t, doc, "data-time"); math.Abs(got-frameMs(3)) > 1e-6 {
 		t.Errorf("currentTime after three frames = %v, want %v", got, frameMs(3))
 	}
-	// rgb(0,0,0) -> rgb(200,0,0), linear, three frames (50ms) into 1s.
+	// rgb(0,0,0) -> rgb(200,0,0), linear. The screenshot is two frames after
+	// the script is done in frame 3: five frames (83ms) into 1s.
 	target := getElementById(doc.Root, "t")
-	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(10, 0, 0)" {
-		t.Errorf("color three frames in = %q, want rgb(10, 0, 0)", got)
+	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(17, 0, 0)" {
+		t.Errorf("color five frames in = %q, want rgb(17, 0, 0)", got)
 	}
 }
 
@@ -138,23 +141,26 @@ func TestTransitionEndFiresWhenTransitionFinishesNaturally(t *testing.T) {
 // to the part of the duration the first had covered
 // (https://drafts.csswg.org/css-transitions-1/#reversing).
 func TestTransitionRunStartAndCancelEvents(t *testing.T) {
-	doc, _ := runLayoutScript(t, ``, `<div id="t">x</div>`, `
-		var t = document.getElementById("t");
-		var log = [];
-		["transitionrun", "transitionstart", "transitionend", "transitioncancel"].forEach(function (type) {
-			t.addEventListener(type, function (e) { log.push(e.type); });
+	doc, _ := runLayoutScript(t, ``, `<div id="t">x</div>`, frameSteps+`
+		steps(async function () {
+			var t = document.getElementById("t");
+			var log = [];
+			["transitionrun", "transitionstart", "transitionend", "transitioncancel"].forEach(function (type) {
+				t.addEventListener(type, function (e) { log.push(e.type); });
+			});
+			t.offsetTop;
+			t.className = "on";
+			await nextFrame();
+			await nextFrame();
+			var first = t.getAnimations()[0];
+			t.className = "";
+			await nextFrame();
+			await nextTask();
+			var second = t.getAnimations()[0];
+			document.body.setAttribute("data-log", log.join(","));
+			document.body.setAttribute("data-replaced", String(first !== second && first.playState === "idle"));
+			document.body.setAttribute("data-duration", String(second.effect.getTiming().duration));
 		});
-		t.offsetTop;
-		t.className = "on";
-		requestAnimationFrame(function () {});
-		requestAnimationFrame(function () {});
-		var first = t.getAnimations()[0];
-		t.className = "";
-		requestAnimationFrame(function () {});
-		var second = t.getAnimations()[0];
-		document.body.setAttribute("data-log", log.join(","));
-		document.body.setAttribute("data-replaced", String(first !== second && first.playState === "idle"));
-		document.body.setAttribute("data-duration", String(second.effect.getTiming().duration));
 	`)
 	if got, want := bodyAttr(t, doc, "data-log"), "transitionrun,transitionstart,transitioncancel,transitionrun,transitionstart"; got != want {
 		t.Errorf("events = %q, want %q", got, want)
@@ -162,7 +168,7 @@ func TestTransitionRunStartAndCancelEvents(t *testing.T) {
 	if got := bodyAttr(t, doc, "data-replaced"); got != "true" {
 		t.Errorf("the reversed style change did not replace the transition (data-replaced = %q)", got)
 	}
-	if got := bodyAttrMs(t, doc, "data-duration"); math.Abs(got-frameMs(2)) > 1e-6 {
+	if got := bodyAttrFloat(t, doc, "data-duration"); math.Abs(got-frameMs(2)) > 1e-6 {
 		t.Errorf("duration of the reversing transition = %v, want %v", got, frameMs(2))
 	}
 }
@@ -183,6 +189,8 @@ func TestPseudoElementTransition(t *testing.T) {
 		if (tr.effect.pseudoElement !== "::before") throw new Error("effect.pseudoElement = " + tr.effect.pseudoElement);
 		if (p.getAnimations().length !== 0) throw new Error("the element lists its pseudo-element's transition");
 		tr.ready.then(function () {
+			// Paused: the two frames before the screenshot do not move it.
+			tr.pause();
 			tr.currentTime = tr.effect.getTiming().duration / 2;
 			document.body.setAttribute("data-seeked", String(tr.currentTime));
 		});
@@ -230,10 +238,12 @@ func TestPseudoElementTransitionEvent(t *testing.T) {
 	}
 }
 
-// After the last task, animation frames keep coming only while the root
-// element has the reftest-wait class and a frame can still change something:
-// an animation is playing. The wait is bounded.
+// After the load event the wait for the screenshot takes two frames
+// (LOU-1082: wptrunner's wait_paints). Beyond them, animation frames keep
+// coming only while the root element has the reftest-wait class and a frame
+// can still change something: an animation is playing. The wait is bounded.
 func TestAnimationFramesWhileWaiting(t *testing.T) {
+	timeoutFrames := int(eventLoopTimeout / html.ApproximateFrameTime)
 	startTransition := `
 		var t = document.getElementById("t");
 		t.offsetTop;
@@ -242,15 +252,15 @@ func TestAnimationFramesWhileWaiting(t *testing.T) {
 		name, root, body, script string
 		minFrames, maxFrames     int
 	}{
-		{"not waiting", ``, `<div id="t">x</div>`, startTransition, 0, 0},
-		{"waiting with nothing animating", ` class="reftest-wait"`, `<div id="t">x</div>`, `document.body.offsetTop;`, 0, 0},
+		{"not waiting", ``, `<div id="t">x</div>`, startTransition, 2, 2},
+		{"waiting with nothing animating", ` class="reftest-wait"`, `<div id="t">x</div>`, `document.body.offsetTop;`, 2, 2},
 		// A 1s transition: the frames until it ends.
 		{"waiting for a transition", ` class="reftest-wait"`, `<div id="t">x</div>`, startTransition, 60, 61},
 		// A paused transition moves no further once its pause is committed.
 		{"waiting with a paused transition", ` class="reftest-wait"`, `<div id="t">x</div>`,
-			startTransition + ` t.getAnimations()[0].pause();`, 0, 1},
+			startTransition + ` t.getAnimations()[0].pause();`, 2, 2},
 		{"waiting on an animation that never ends", ` class="reftest-wait"`, `<div id="forever">x</div>`,
-			`document.body.offsetTop;`, maxAnimationFrames, maxAnimationFrames},
+			`document.body.offsetTop;`, timeoutFrames, timeoutFrames},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, _ := runLayoutScript(t, tc.root, tc.body, tc.script)
@@ -273,20 +283,13 @@ func TestTransitionFromScriptInsertedStyleSheetStartsInItsFrame(t *testing.T) {
 		var sheet = document.createElement("style");
 		sheet.textContent = "#u { color: rgb(0, 0, 0); transition: color 1s linear; } #u.on { color: rgb(200, 0, 0); }";
 		document.body.appendChild(sheet);
-		requestAnimationFrame(function () {
-			u.className = "on";
-			requestAnimationFrame(function () {
-				requestAnimationFrame(function () {
-					requestAnimationFrame(function () {});
-				});
-			});
-		});
+		requestAnimationFrame(function () { u.className = "on"; });
 	`)
-	// The transition starts in the frame the class changes in, three frames
-	// before the last one: 200 * 3/60.
+	// The transition starts in the frame the class changes in, frame 1, one
+	// frame before the screenshot's: 200 * 1/60.
 	target := getElementById(doc.Root, "u")
-	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(10, 0, 0)" {
-		t.Errorf("color = %q, want rgb(10, 0, 0)", got)
+	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(3, 0, 0)" {
+		t.Errorf("color = %q, want rgb(3, 0, 0)", got)
 	}
 }
 
@@ -323,23 +326,22 @@ func TestPseudoElementTransitionOfInheritedPropertyIsKept(t *testing.T) {
 		#d { color: rgb(0, 0, 0); }
 		#d.on { color: rgb(200, 0, 0); }
 		#d::before { content: "x"; }
-	</style>`, ``, `<div id="d">y</div>`, `
-		var d = document.getElementById("d");
-		function pseudoTransition() {
-			return document.getAnimations().filter(function (a) { return a.effect.pseudoElement === "::before"; })[0];
-		}
-		d.offsetTop;
-		d.className = "on";
-		var first = pseudoTransition();
-		requestAnimationFrame(function () {
-			requestAnimationFrame(function () {
-				requestAnimationFrame(function () {
-					var later = pseudoTransition();
-					document.body.setAttribute("data-same", String(first !== undefined && first === later));
-					document.body.setAttribute("data-state", first ? first.playState : "none");
-					document.body.setAttribute("data-count", String(document.getAnimations().length));
-				});
-			});
+	</style>`, ``, `<div id="d">y</div>`, frameSteps+`
+		steps(async function () {
+			var d = document.getElementById("d");
+			function pseudoTransition() {
+				return document.getAnimations().filter(function (a) { return a.effect.pseudoElement === "::before"; })[0];
+			}
+			d.offsetTop;
+			d.className = "on";
+			var first = pseudoTransition();
+			await nextFrame();
+			await nextFrame();
+			await nextFrame();
+			var later = pseudoTransition();
+			document.body.setAttribute("data-same", String(first !== undefined && first === later));
+			document.body.setAttribute("data-state", first ? first.playState : "none");
+			document.body.setAttribute("data-count", String(document.getAnimations().length));
 		});
 	`)
 	if got := bodyAttr(t, doc, "data-same"); got != "true" {
@@ -354,9 +356,8 @@ func TestPseudoElementTransitionOfInheritedPropertyIsKept(t *testing.T) {
 }
 
 // PR #596 review, finding 6: the events of one animation frame are delivered
-// before a frame a listener asks for runs. louis14's requestAnimationFrame
-// runs its frame synchronously; Blink runs the callback after the frame's
-// events (ScriptedAnimationController::ServiceScriptedAnimations,
+// before the frame callback a listener asks for runs
+// (ScriptedAnimationController::ServiceScriptedAnimations,
 // core/dom/scripted_animation_controller.cc:176-181 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFrameEventsAreDeliveredBeforeAFrameAListenerRequests(t *testing.T) {
@@ -365,13 +366,14 @@ func TestFrameEventsAreDeliveredBeforeAFrameAListenerRequests(t *testing.T) {
 		var log = [];
 		t.addEventListener("transitionrun", function () {
 			log.push("run");
-			requestAnimationFrame(function () { log.push("frame"); });
+			requestAnimationFrame(function () {
+				log.push("frame");
+				document.body.setAttribute("data-log", log.join(","));
+			});
 		});
 		t.addEventListener("transitionstart", function () { log.push("start"); });
 		t.offsetTop;
 		t.className = "on";
-		requestAnimationFrame(function () {});
-		document.body.setAttribute("data-log", log.join(","));
 	`)
 	if got, want := bodyAttr(t, doc, "data-log"), "run,start,frame"; got != want {
 		t.Errorf("order = %q, want %q", got, want)
@@ -423,23 +425,26 @@ func TestTransitionOfDisposedPseudoElementHasNoTarget(t *testing.T) {
 // core/dom/scripted_animation_controller.cc:176-181 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFrameRequestedByListenerWaitsForTheFramesEvents(t *testing.T) {
-	doc, _ := runLayoutScripts(t, twoTransitionsCSS, ``, `<div id="two">x</div>`, `
-		var el = document.getElementById("two");
-		var log = [];
-		el.addEventListener("transitionend", function (e) {
-			log.push("L1 " + e.propertyName);
-			requestAnimationFrame(function () { log.push("frame"); });
-			log.push("L1 done " + e.propertyName);
+	doc, _ := runLayoutScripts(t, twoTransitionsCSS, ``, `<div id="two">x</div>`, frameSteps+`
+		steps(async function () {
+			var el = document.getElementById("two");
+			var log = [];
+			el.addEventListener("transitionend", function (e) {
+				log.push("L1 " + e.propertyName);
+				requestAnimationFrame(function () { log.push("frame"); });
+				log.push("L1 done " + e.propertyName);
+			});
+			document.addEventListener("transitionend", function (e) { log.push("L2 " + e.propertyName); });
+			el.offsetTop;
+			el.className = "on";
+			var transitions = el.getAnimations();
+			document.body.setAttribute("data-count", String(transitions.length));
+			await nextFrame();
+			transitions.forEach(function (tr) { tr.currentTime = 999; });
+			await nextFrame();
+			await nextTask();
+			document.body.setAttribute("data-log", log.join(","));
 		});
-		document.addEventListener("transitionend", function (e) { log.push("L2 " + e.propertyName); });
-		el.offsetTop;
-		el.className = "on";
-		var transitions = el.getAnimations();
-		requestAnimationFrame(function () {});
-		transitions.forEach(function (tr) { tr.currentTime = 999; });
-		requestAnimationFrame(function () {});
-		document.body.setAttribute("data-count", String(transitions.length));
-		document.body.setAttribute("data-log", log.join(","));
 	`)
 	if got := bodyAttr(t, doc, "data-count"); got != "2" {
 		t.Fatalf("%s transitions started, want 2", got)
@@ -457,14 +462,13 @@ const twoTransitionsCSS = `<style>
 </style>`
 
 // endTwoTransitionsNextFrame is script that starts #two's transitions and
-// seeks them past their end, so the next frame dispatches their
-// transitionend events; `el` is the element and `log` an empty array.
+// seeks them to just before their end, so the next frame, frame 1, dispatches
+// their transitionend events; `el` is the element and `log` an empty array.
 const endTwoTransitionsNextFrame = `
 	var el = document.getElementById("two");
 	var log = [];
 	el.offsetTop;
 	el.className = "on";
-	requestAnimationFrame(function () {});
 	el.getAnimations().forEach(function (tr) { tr.currentTime = 999; });
 `
 
@@ -487,15 +491,18 @@ func TestFrameRequestedByFrameCallbackIsTheNextFrame(t *testing.T) {
 		requestAnimationFrame(function (time) {
 			times.outer = time;
 			log.push("outer");
-			requestAnimationFrame(function (time) { times.done = time; log.push("done"); });
+			requestAnimationFrame(function (time) {
+				times.done = time;
+				log.push("done");
+				document.body.setAttribute("data-log", log.join(","));
+				document.body.setAttribute("data-same-frame", String(times.listener === times.outer));
+				document.body.setAttribute("data-next-frame", String(times.done > times.outer));
+			});
 			log.push("outer end");
 		});
 		log.push("script");
-		document.body.setAttribute("data-log", log.join(","));
-		document.body.setAttribute("data-same-frame", String(times.listener === times.outer));
-		document.body.setAttribute("data-next-frame", String(times.done > times.outer));
 	`)
-	if got, want := bodyAttr(t, doc, "data-log"), "event,outer,outer end,listener,done,script"; got != want {
+	if got, want := bodyAttr(t, doc, "data-log"), "script,event,outer,outer end,listener,done"; got != want {
 		t.Errorf("order = %q, want %q", got, want)
 	}
 	if got := bodyAttr(t, doc, "data-same-frame"); got != "true" {
@@ -525,17 +532,19 @@ func TestCancelAnimationFrameCancelsAWaitingCallback(t *testing.T) {
 		});
 		var id = requestAnimationFrame(function () {
 			log.push("frame");
-			requestAnimationFrame(function () {});
+			requestAnimationFrame(function () {
+				document.body.setAttribute("data-log", log.join(","));
+				document.body.setAttribute("data-ids", [id, requestAnimationFrame(function () {})].join(","));
+			});
 		});
-		document.body.setAttribute("data-log", log.join(","));
-		document.body.setAttribute("data-ids", [id, requestAnimationFrame(function () {})].join(","));
 	`)
 	if got, want := bodyAttr(t, doc, "data-log"), "frame,first,last"; got != want {
 		t.Errorf("callbacks run = %q, want %q", got, want)
 	}
-	// The script's first callback had id 1 (endTwoTransitionsNextFrame) and
-	// this one 2, whatever the frames it started registered: five more.
-	if got, want := bodyAttr(t, doc, "data-ids"), "2,8"; got != want {
+	// The script's callback has id 1. Ids count every callback registered,
+	// cancelled or not: the wait for the screenshot's first (2), the
+	// listener's four (3-6), frame 1's two (7, and the wait's second, 8).
+	if got, want := bodyAttr(t, doc, "data-ids"), "1,9"; got != want {
 		t.Errorf("ids = %q, want %q", got, want)
 	}
 }
@@ -560,7 +569,6 @@ func TestUnfinishedFrameLeavesNoCallbackBehind(t *testing.T) {
 			requestAnimationFrame(function () { document.body.setAttribute("data-stale", "ran"); });
 			goPanic();
 		});
-		requestAnimationFrame(function () {});
 	`)
 	panicked := func() (panicked bool) {
 		defer func() { panicked = recover() != nil }()
@@ -570,9 +578,7 @@ func TestUnfinishedFrameLeavesNoCallbackBehind(t *testing.T) {
 	if !panicked {
 		t.Fatal("the frame that dispatches transitionend did not panic")
 	}
-	if _, err := eng.vm.RunString(`requestAnimationFrame(function () {});`); err != nil {
-		t.Fatal(err)
-	}
+	eng.runAnimationFrame()
 	if got := bodyAttr(t, doc, "data-stale"); got != "" {
 		t.Errorf("a callback of the unfinished frame ran in a later one")
 	}

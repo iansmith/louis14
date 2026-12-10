@@ -58,17 +58,18 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 		return fmt.Errorf("parse error: %w", err)
 	}
 
-	// Build font config with any @font-face rules from the document.
-	fontConfig := text.DefaultFontConfig()
+	// The document's fonts: the @font-face rules of its active sheets, as
+	// they stand at each layout and at paint. Without a base path there is
+	// nowhere to fetch a face from.
+	var fontFetcher text.FontFetcher
 	if basePath != "" {
-		if fc, ok := buildFontConfig(doc, resolver, float64(width), float64(height)); ok {
-			fontConfig = fc
-		}
+		fontFetcher = resolver.fetch
 	}
+	fonts := text.NewDocumentFonts(doc, float64(width), float64(height), text.DefaultFontConfig(), fontFetcher)
 
 	// Layout
 	engine := layout.NewLayoutEngine(float64(width), float64(height))
-	engine.SetFontConfig(fontConfig)
+	engine.SetFontConfig(fonts.Config())
 	engine.SetHideScrollbars(settings.HideScrollbars)
 
 	// Set up image fetcher if base path is provided
@@ -88,7 +89,7 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 		// final pass below.
 		newPostScriptEngine := func() *layout.LayoutEngine {
 			e := layout.NewLayoutEngine(float64(width), float64(height))
-			e.SetFontConfig(fontConfig)
+			e.SetFontConfig(fonts.Config())
 			e.SetHideScrollbars(settings.HideScrollbars)
 			if fetcher != nil {
 				e.SetImageFetcher(fetcher)
@@ -114,7 +115,7 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 
 	// Render
 	renderer := render.NewRenderer(width, height)
-	renderer.SetFonts(fontConfig)
+	renderer.SetFonts(fonts.Config())
 	if fetcher != nil {
 		renderer.SetImageFetcher(fetcher)
 	}
@@ -170,17 +171,6 @@ func createFileCSSFetcher(resolver wptResourceResolver) html.CSSFetcher {
 		data, err := resolver.readFile(uri)
 		return string(data), err
 	}
-}
-
-// buildFontConfig processes the @font-face rules of the document's
-// stylesheets that are active in a viewport of the given size and returns an
-// updated FontConfig with a registry, or false if there are no web fonts.
-func buildFontConfig(doc *html.Document, resolver wptResourceResolver, viewportWidth, viewportHeight float64) (text.FontConfig, bool) {
-	faces := css.DocumentFontFaces(doc, viewportWidth, viewportHeight)
-	if len(faces) == 0 {
-		return text.FontConfig{}, false
-	}
-	return text.DefaultFontConfig().WithUserFontFaces(faces, resolver.fetch), true
 }
 
 // createFileDocumentFetcher creates a DocumentFetcher that loads HTML

@@ -390,7 +390,7 @@ type Document struct {
 
 	// AnimationClock is the document's animation time source, read by
 	// document.timeline and by CSS animation sampling and advanced by the
-	// requestAnimationFrame shim in pkg/js. Mirrors Blink
+	// script engine's event loop in pkg/js. Mirrors Blink
 	// Document::GetAnimationClock / animation_clock_
 	// (core/dom/document.h:1693, :3088 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520). The zero value reads time 0.
@@ -413,12 +413,22 @@ type Document struct {
 	HasListenerType func(eventType string) bool
 
 	// animationFrameEvents is the queue EnqueueAnimationFrameEvent fills.
-	animationFrameEvents []*TransitionEvent
+	animationFrameEvents []AnimationFrameEvent
 
 	// transitionGeneration mirrors DocumentAnimations::transition_generation_
 	// (core/animation/document_animations.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); see TransitionGeneration.
 	transitionGeneration uint64
+}
+
+// AnimationFrameEvent is an event waiting for its animation frame: a
+// TransitionEvent or an AnimationEvent. Blink queues Event objects
+// (Document::EnqueueAnimationFrameEvent(Event*)).
+type AnimationFrameEvent interface {
+	// EventType is the event's type, such as "transitionend".
+	EventType() string
+	// EventTarget is the element the event is dispatched at.
+	EventTarget() *Node
 }
 
 // TransitionEvent is a CSS transition event waiting for its frame: its type
@@ -438,10 +448,35 @@ type TransitionEvent struct {
 	PseudoElement string
 }
 
+// EventType and EventTarget make a TransitionEvent an AnimationFrameEvent.
+func (e *TransitionEvent) EventType() string  { return e.Type }
+func (e *TransitionEvent) EventTarget() *Node { return e.Target }
+
+// AnimationEvent is a CSS animation event waiting for its frame: its type
+// (animationstart, animationiteration, animationend, animationcancel) and
+// the AnimationEvent interface's attributes. Mirrors Blink AnimationEvent
+// (core/events/animation_event.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// https://drafts.csswg.org/css-animations-1/#interface-animationevent.
+type AnimationEvent struct {
+	Type string
+	// Target is the element the event is dispatched at: the originating
+	// element for a pseudo-element's animation.
+	Target *Node
+	// AnimationName, ElapsedTime (seconds) and PseudoElement are the
+	// attributes animationName, elapsedTime and pseudoElement.
+	AnimationName string
+	ElapsedTime   AnimationTimeDelta
+	PseudoElement string
+}
+
+// EventType and EventTarget make an AnimationEvent an AnimationFrameEvent.
+func (e *AnimationEvent) EventType() string  { return e.Type }
+func (e *AnimationEvent) EventTarget() *Node { return e.Target }
+
 // EnqueueAnimationFrameEvent mirrors Document::EnqueueAnimationFrameEvent
 // (core/dom/document.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): event is
 // dispatched in the next animation frame, before the frame's callbacks.
-func (d *Document) EnqueueAnimationFrameEvent(event *TransitionEvent) {
+func (d *Document) EnqueueAnimationFrameEvent(event AnimationFrameEvent) {
 	d.animationFrameEvents = append(d.animationFrameEvents, event)
 }
 
@@ -449,7 +484,7 @@ func (d *Document) EnqueueAnimationFrameEvent(event *TransitionEvent) {
 // order and empties the queue, as ScriptedAnimationController::DispatchEvents
 // takes event_queue_ (core/dom/scripted_animation_controller.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (d *Document) TakeAnimationFrameEvents() []*TransitionEvent {
+func (d *Document) TakeAnimationFrameEvents() []AnimationFrameEvent {
 	events := d.animationFrameEvents
 	d.animationFrameEvents = nil
 	return events
