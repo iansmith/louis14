@@ -30,9 +30,9 @@ type Louis14Renderer struct {
 }
 
 // SetJSEngine configures a JavaScript engine for DOM manipulation.
-// When set, the renderer performs a two-pass render: first pass renders
-// the initial state, then JS executes and mutates the DOM, then a
-// second layout+render pass produces the final output.
+// When set, a document with scripts is laid out, its scripts run against
+// that layout and mutate the DOM, and the layout pass that follows them is
+// the one rendered.
 func (r *Louis14Renderer) SetJSEngine(engine *js.Engine) {
 	r.jsEngine = engine
 }
@@ -110,7 +110,7 @@ func (r *Louis14Renderer) RenderAutoHeight(htmlContent string, width int) (*imag
 	}
 
 	// Register @font-face web fonts
-	fonts := r.registerWebFonts(doc, viewportWidth, viewportHeight)
+	fonts := r.documentFonts(doc, viewportWidth, viewportHeight)
 
 	// Collect @counter-style rules
 	counterStyles := css.DocumentCounterStyles(doc, viewportWidth, viewportHeight)
@@ -118,7 +118,7 @@ func (r *Louis14Renderer) RenderAutoHeight(htmlContent string, width int) (*imag
 	// Create image at the measured height and render
 	target := image.NewRGBA(image.Rect(0, 0, width, int(contentHeight+0.5)))
 	renderer := r.newRenderer(target)
-	renderer.SetFonts(fonts)
+	renderer.SetFonts(fonts.Config())
 	if imageFetcher != nil {
 		renderer.SetImageFetcher(imageFetcher)
 	}
@@ -226,27 +226,22 @@ func (r *Louis14Renderer) buildFetchers() (html.CSSFetcher, images.ImageFetcher)
 	return cssFetcher, imageFetcher
 }
 
-// registerWebFonts takes the @font-face rules of the document's stylesheets
-// that are active in a viewport of the given size and fetches/caches the
-// font files. Returns an updated FontConfig with the registry.
-func (r *Louis14Renderer) registerWebFonts(doc *html.Document, viewportWidth, viewportHeight float64) text.FontConfig {
-	fc := r.fonts
-	if r.fetcher == nil {
-		return fc
+// documentFonts returns doc's font configuration in a viewport of the given
+// size: the renderer's fonts with the faces of the @font-face rules of the
+// document's active stylesheets, fetched through the renderer's fetcher
+// (none without one).
+func (r *Louis14Renderer) documentFonts(doc *html.Document, viewportWidth, viewportHeight float64) *text.DocumentFonts {
+	var fontFetcher text.FontFetcher
+	if r.fetcher != nil {
+		fontFetcher = stdnet.RequestResource(func(uri string) ([]byte, error) {
+			body, _, err := r.fetcher.Fetch(uri)
+			if err != nil {
+				return nil, err
+			}
+			return body, nil
+		})
 	}
-
-	faces := css.DocumentFontFaces(doc, viewportWidth, viewportHeight)
-	if len(faces) == 0 {
-		return fc
-	}
-	fontFetcher := stdnet.RequestResource(func(uri string) ([]byte, error) {
-		body, _, err := r.fetcher.Fetch(uri)
-		if err != nil {
-			return nil, err
-		}
-		return body, nil
-	})
-	return fc.WithUserFontFaces(faces, fontFetcher)
+	return text.NewDocumentFonts(doc, viewportWidth, viewportHeight, r.fonts, fontFetcher)
 }
 
 // Render parses the HTML content, performs layout, and renders onto the target image.
@@ -270,39 +265,27 @@ func (r *Louis14Renderer) Render(htmlContent string, target *image.RGBA) error {
 	layoutEngine := newEngine()
 	boxes := layoutEngine.Layout(doc)
 
-	// Register @font-face web fonts
-	fonts := r.registerWebFonts(doc, viewportWidth, viewportHeight)
-
-	// Collect @counter-style rules
-	counterStyles := css.DocumentCounterStyles(doc, viewportWidth, viewportHeight)
-
-	// Render onto target image
-	renderer := r.newRenderer(target)
-	renderer.SetFonts(fonts)
-	if imageFetcher != nil {
-		renderer.SetImageFetcher(imageFetcher)
-	}
-	if len(counterStyles) > 0 {
-		renderer.SetCounterStyles(counterStyles)
-	}
-	renderer.Render(boxes)
-
-	// Execute JavaScript if engine is configured
-	if r.jsEngine != nil && js.HasScriptWork(doc) {
-		// Second pass: re-layout and re-render with JS modifications.
-		boxes2 := r.executeScripts(doc, layoutEngine, newEngine, imageFetcher)
-
-		renderer2 := render.NewRendererForImage(target)
-		renderer2.SetFonts(fonts)
+	// paint renders boxes onto the target image with the @font-face and
+	// @counter-style rules of the sheets active when it is called.
+	fonts := r.documentFonts(doc, viewportWidth, viewportHeight)
+	paint := func(renderer *render.Renderer, boxes []*layout.Box) {
+		renderer.SetFonts(fonts.Config())
 		if imageFetcher != nil {
-			renderer2.SetImageFetcher(imageFetcher)
+			renderer.SetImageFetcher(imageFetcher)
 		}
-		if len(counterStyles) > 0 {
-			renderer2.SetCounterStyles(counterStyles)
+		if counterStyles := css.DocumentCounterStyles(doc, viewportWidth, viewportHeight); len(counterStyles) > 0 {
+			renderer.SetCounterStyles(counterStyles)
 		}
-		renderer2.Render(boxes2)
+		renderer.Render(boxes)
 	}
 
+	// With scripts to run, the layout pass that follows them is the one
+	// painted: a paint of the first pass would be painted over whole.
+	if r.jsEngine != nil && js.HasScriptWork(doc) {
+		paint(render.NewRendererForImage(target), r.executeScripts(doc, layoutEngine, newEngine, imageFetcher))
+		return nil
+	}
+	paint(r.newRenderer(target), boxes)
 	return nil
 }
 
@@ -319,11 +302,11 @@ func (r *Louis14Renderer) RenderWithDC(htmlContent string, dc textshape.DrawCont
 
 	boxes := newLayoutEngine(viewportW, viewportH, imageFetcher).Layout(doc)
 
-	fonts := r.registerWebFonts(doc, viewportW, viewportH)
+	fonts := r.documentFonts(doc, viewportW, viewportH)
 	counterStyles := css.DocumentCounterStyles(doc, viewportW, viewportH)
 
 	renderer := r.newRendererForDC(dc)
-	renderer.SetFonts(fonts)
+	renderer.SetFonts(fonts.Config())
 	if imageFetcher != nil {
 		renderer.SetImageFetcher(imageFetcher)
 	}
