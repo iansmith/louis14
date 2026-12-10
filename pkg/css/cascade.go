@@ -723,7 +723,34 @@ func cascadeOrderLess(a, b *Rule, layerA, layerB int) bool {
 // never match here: they need the ancestors' computed styles, which only
 // the document cascade has.
 func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext) *Style {
-	return computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, nil, nil, nil, nil)
+	return computeStyle(node, stylesheets, frameViewport(viewportWidth, viewportHeight), ctx, nil, nil, nil, nil)
+}
+
+// styleViewport is the two viewport sizes style resolution reads. Blink
+// keeps them apart: media queries see the frame's size, root scrollbars
+// included (MediaValues::CalculateViewportWidth / CalculateViewportHeight →
+// LocalFrameView::ViewportSizeForMediaQueries,
+// third_party/blink/renderer/core/css/media_values.cc:109-121,
+// core/frame/local_frame_view.cc:962-976 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and viewport units resolve
+// against that size less the root's unconditional scrollbars
+// (LayoutView::SmallViewportSizeForViewportUnits →
+// SubtractUnconditionalScrollbarsFromViewportUnits,
+// core/layout/layout_view.cc:937-956).
+type styleViewport struct {
+	// width and height are the frame's size: what @media rules and
+	// @import media query lists are evaluated against, as a sheet's media
+	// attribute is (ActiveDocumentStylesheets).
+	width, height float64
+	// unitsWidth and unitsHeight are what vw / vh / vmin / vmax resolve
+	// against (Style.ViewportWidth / ViewportHeight).
+	unitsWidth, unitsHeight float64
+}
+
+// frameViewport is the styleViewport of a frame of the given size with no
+// scrollbar taken from its viewport units.
+func frameViewport(width, height float64) styleViewport {
+	return styleViewport{width: width, height: height, unitsWidth: width, unitsHeight: height}
 }
 
 // computeStyle is ComputeStyle with the document's timeline and the
@@ -738,7 +765,7 @@ func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 // style keeps it as scopeFrame), nil for a probe. styles holds the
 // ancestors' computed styles, against which @container rules are matched;
 // nil for a probe, which then matches none.
-func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext, timeline *html.DocumentTimeline, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style) *Style {
+func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleViewport, ctx *ParserContext, timeline *html.DocumentTimeline, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style) *Style {
 	finalStyle := NewStyle()
 
 	// Phase 17: Apply user agent (default browser) styles first
@@ -761,7 +788,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	allRules := make([]Rule, 0)
 
 	for _, stylesheet := range stylesheets {
-		matches := findMatchingRules(node, stylesheet, viewportWidth, viewportHeight, frame, styles)
+		matches := findMatchingRules(node, stylesheet, viewport.width, viewport.height, frame, styles)
 		allRules = append(allRules, matches...)
 	}
 
@@ -943,8 +970,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	// viewport-relative length endpoints against this style (Blink's
 	// StyleResolverState::CssToLengthConversionData carries the viewport
 	// size throughout style resolution, animation sampling included).
-	finalStyle.ViewportWidth = viewportWidth
-	finalStyle.ViewportHeight = viewportHeight
+	finalStyle.ViewportWidth = viewport.unitsWidth
+	finalStyle.ViewportHeight = viewport.unitsHeight
 
 	// CSS Animations §4: apply in-effect @keyframes values. The animation
 	// cascade origin sits below author and user-agent !important (CSS
@@ -1356,10 +1383,14 @@ func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, vi
 	// width to make the decision; the final pass uses the resulting
 	// effective viewport size for all elements (consistent vw/vh across
 	// the document, matching Blink).
-	effW, effH := effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
+	//
+	// Only the units see the reduced size: @media rules, like the sheets'
+	// media above, are evaluated against the frame's size (styleViewport).
+	viewport := frameViewport(viewportWidth, viewportHeight)
+	viewport.unitsWidth, viewport.unitsHeight = effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
 
 	// Recursively apply styles to all nodes
-	applyStylesToNode(doc.Root, stylesheets, styles, effW, effH, ctx, fs, doc.Timeline(), nil)
+	applyStylesToNode(doc.Root, stylesheets, styles, viewport, ctx, fs, doc.Timeline(), nil)
 
 	// Propagate the owning document's BaseDir onto every Style — see
 	// the Style.BaseDir doc for the parse-time URL resolution it feeds.
@@ -3443,10 +3474,10 @@ func isPxLiteral(val string) bool {
 // frame is the parent element's styleScopeFrame (nil at the root); node's
 // own frame chains to it (Blink creates a StyleScopeFrame per element in
 // style recalc).
-func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewportWidth, viewportHeight float64, ctx *ParserContext, fs FontSelector, timeline *html.DocumentTimeline, frame *styleScopeFrame) {
+func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewport styleViewport, ctx *ParserContext, fs FontSelector, timeline *html.DocumentTimeline, frame *styleScopeFrame) {
 	if node.Type == html.ElementNode && node.TagName != "document" {
 		frame = newStyleScopeFrame(node, frame)
-		style := computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, timeline, styles[node.Parent], frame, styles)
+		style := computeStyle(node, stylesheets, viewport, ctx, timeline, styles[node.Parent], frame, styles)
 		style.fontSelector = fs
 		style.scopeFrame = frame
 		resolveInheritValues(node, style, styles)
@@ -3521,11 +3552,11 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		firstElem := firstElementChild(node)
 		if firstElem != nil && firstElem.TagName != "html" {
 			syntheticRootStyle := NewStyle()
-			syntheticRootStyle.ViewportWidth = viewportWidth
-			syntheticRootStyle.ViewportHeight = viewportHeight
+			syntheticRootStyle.ViewportWidth = viewport.unitsWidth
+			syntheticRootStyle.ViewportHeight = viewport.unitsHeight
 			// First element child matches :root — compute its style to capture
 			// :root rules, then extract inheritable properties for doc.Root.
-			rootChildStyle := ComputeStyle(firstElem, stylesheets, viewportWidth, viewportHeight, ctx)
+			rootChildStyle := computeStyle(firstElem, stylesheets, viewport, ctx, nil, nil, nil, nil)
 			rootChildStyle.fontSelector = fs
 			// Copy computed, not declared, values: resolve font-size against the
 			// initial 16px (doc.Root has no style yet) and line-height to a
@@ -3566,7 +3597,7 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 
 	// Always traverse children (parent is already computed, so top-down order is maintained)
 	for _, child := range node.Children {
-		applyStylesToNode(child, stylesheets, styles, viewportWidth, viewportHeight, ctx, fs, timeline, frame)
+		applyStylesToNode(child, stylesheets, styles, viewport, ctx, fs, timeline, frame)
 	}
 }
 
