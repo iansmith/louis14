@@ -33,10 +33,11 @@ func elementShape(n *Node) string {
 // whichever of the three the markup leaves out, at the latest at end of
 // file. The expected trees are Chrome 157's (--dump-dom).
 //
-// Not here: non-whitespace text in the head, which Chrome moves to an
-// implied body in an HTML document (<head><title>x</title>Hello) and
-// leaves in the head of an XML one. The parser cannot tell the two apart
-// yet, and keeps the text in the head (LOU-1088).
+// Not here: non-whitespace text in a head opened by a <head> tag, which
+// Chrome moves to an implied body in an HTML document
+// (<head><title>x</title>Hello) and leaves in the head of an XML one. The
+// parser cannot tell the two apart yet, and keeps that text in the head
+// (LOU-1088). Text in an implied head does close it.
 func TestHTMLTreeBuilder_ImpliedHtmlHeadBody(t *testing.T) {
 	tests := []struct {
 		name, src, want string
@@ -59,6 +60,8 @@ func TestHTMLTreeBuilder_ImpliedHtmlHeadBody(t *testing.T) {
 		{"body content after html", `<!doctype html><html><p>x`, `document[html[head body[p["x"]]]]`},
 		{"body tag after html", `<!doctype html><html><body><p>x`, `document[html[head body[p["x"]]]]`},
 		{"head content, then body content", `<!doctype html><meta charset=utf-8><div>x</div>`, `document[html[head[meta] body[div["x"]]]]`},
+		{"text after head content, no head tag", "<!doctype html>\n<title>x</title>\n<link rel=help href=x>\nHello <b>b</b>", `document[html[head[title["x"] link] body["Hello" b["b"]]]]`},
+		{"text after a style, no head tag", `<!doctype html><style>a{}</style>Hello`, `document[html[head[style["a{}"]] body["Hello"]]]`},
 		{"body tag in head", `<!doctype html><head><title>x</title><body class=b>y`, `document[html[head[title["x"]] body["y"]]]`},
 		{"body content in head", `<!doctype html><html><head><title>x</title><div>d</div><style>a{}</style>`,
 			`document[html[head[title["x"]] body[div["d"] style["a{}"]]]]`},
