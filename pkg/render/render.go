@@ -708,7 +708,12 @@ func (r *Renderer) paintBoxes(boxes []*layout.Box) {
 			r.view = newViewPainter(r, box, layer)
 		}
 		r.clipTree = newClipTreeBuilder(layer)
+		exitViewClip := func() {}
+		if i == 0 {
+			exitViewClip = r.view.enterOverflowClip(r)
+		}
 		r.paintLayer(layer)
+		exitViewClip()
 	}
 }
 
@@ -820,6 +825,7 @@ func (r *Renderer) paintLayerContents(layer *PaintLayer) {
 	defer func() { r.paintingLayer = outerLayer }()
 	if outer, ok := r.enterFrameView(layer); ok {
 		defer func() { r.view = outer }()
+		defer r.view.enterOverflowClip(r)()
 	}
 	defer r.exitClipNodes(r.enterLocalBorderBoxClip(layer))
 	// visibility:hidden suppresses only the layer's own content

@@ -1,6 +1,8 @@
 package render
 
 import (
+	"image"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/layout"
@@ -30,9 +32,16 @@ type ViewPainter struct {
 	transferringBody *layout.LayoutInputNode
 	// style is the view's propagated background.
 	style css.ViewportStyle
+	// viewRect is the view in document space: the canvas, the embedder's
+	// viewport rect, or a nested document's frame viewport.
+	viewRect geometry.PhysicalRect
 	// backgroundRect is the view's background rect in document space
-	// (ViewPainter::BackgroundRect, view_painter.cc:454-459): the canvas,
-	// the embedder's viewport rect, or a nested document's frame viewport.
+	// (ViewPainter::BackgroundRect, view_painter.cc:454-459): the view's
+	// overflow clip rect (LayoutView::BackgroundRect, see newViewPainter),
+	// viewRect less the scrollbar gutters the view reserves
+	// (LayoutView::OverflowClipRectInternal → ExcludeScrollbars,
+	// layout/layout_view.cc:613-639 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; layout.LayoutViewScrollbars).
 	backgroundRect geometry.PhysicalRect
 }
 
@@ -68,12 +77,56 @@ func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *Vi
 	} else if r.embeddedViewport.W > 0 && r.embeddedViewport.H > 0 {
 		rect = toLayoutRect(0, 0, r.embeddedViewport.W, r.embeddedViewport.H)
 	}
+	scrollbars := layout.LayoutViewScrollbars(root, rootBox.Parent == nil)
 	return &ViewPainter{
 		rootLayer:        rootLayer,
 		transferringBody: body,
 		style:            css.PropagateStyleToViewport(rootBox.Style, bodyStyle),
-		backgroundRect:   rect,
+		viewRect:         rect,
+		backgroundRect: rect.Contract(toLayoutStrut(css.BoxEdge{
+			Top: scrollbars.Top, Right: scrollbars.Right, Bottom: scrollbars.Bottom, Left: scrollbars.Left,
+		})),
 	}
+}
+
+// enterOverflowClip starts painting the view's contents: everything the
+// document paints, the view background and fixed-position boxes included,
+// is clipped to the view's overflow clip rect, which leaves out the
+// scrollbar gutters (LayoutView::OverflowClipRectInternal, layout/
+// layout_view.cc:613-639 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
+// gutters themselves show the document's background color and no
+// background image — in Chrome the color under the frame's contents
+// (LocalFrameView::DocumentBackgroundColor, handed to the compositor);
+// Chrome 157 paints `linear-gradient(lime, lime) blue` on a root with
+// `scrollbar-gutter: stable both-edges` lime between the gutters and blue
+// in them. A view without gutters clips nothing here: its clip is the
+// paint target's bounds or the frame's content clip. Returns the function
+// that ends the clip.
+func (v *ViewPainter) enterOverflowClip(r *Renderer) (exit func()) {
+	if v == nil || v.backgroundRect == v.viewRect {
+		return func() {}
+	}
+	view, clip := geometry.ToPixelSnappedRect(v.viewRect), geometry.ToPixelSnappedRect(v.backgroundRect)
+	r.dc.Push()
+	if v.style.BackgroundColor.A > 0 {
+		// The gutters are on one axis (the block-direction scrollbar's), so
+		// the strips do not overlap.
+		for _, gutter := range []image.Rectangle{
+			image.Rect(view.Min.X, view.Min.Y, clip.Min.X, view.Max.Y), // left
+			image.Rect(clip.Max.X, view.Min.Y, view.Max.X, view.Max.Y), // right
+			image.Rect(view.Min.X, view.Min.Y, view.Max.X, clip.Min.Y), // top
+			image.Rect(view.Min.X, clip.Max.Y, view.Max.X, view.Max.Y), // bottom
+		} {
+			if !gutter.Empty() {
+				r.dc.DrawRectangle(float64(gutter.Min.X), float64(gutter.Min.Y), float64(gutter.Dx()), float64(gutter.Dy()))
+			}
+		}
+		r.setColor(v.style.BackgroundColor)
+		r.dc.Fill()
+	}
+	r.dc.DrawRectangle(float64(clip.Min.X), float64(clip.Min.Y), float64(clip.Dx()), float64(clip.Dy()))
+	r.dc.Clip()
+	return r.dc.Pop
 }
 
 // backgroundTransfersToView reports whether layer's box leaves its

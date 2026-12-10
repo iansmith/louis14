@@ -37,3 +37,22 @@ func TestScrollbarGutter_ViewportGutterShowsCanvasAndClipsContent(t *testing.T) 
 	}
 	assertPixel(t, img, 8, 90, blue, "the canvas fills the gutter down the page")
 }
+
+// TestScrollbarGutter_ViewportGutterHasNoBackgroundImage pins that the
+// canvas's background image stops at the gutter while its color fills it:
+// the view paints its background in its overflow clip rect
+// (ViewPainter::BackgroundRect, core/paint/view_painter.cc:454-459 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the gutter shows the
+// document's background color. Chrome 157, `linear-gradient(lime, lime)
+// blue` on a root with `scrollbar-gutter: stable both-edges`: lime from 15
+// to 785, blue in both gutters; a 100px no-repeat image starts at 15.
+func TestScrollbarGutter_ViewportGutterHasNoBackgroundImage(t *testing.T) {
+	img := render.RenderPage(t, `<!doctype html><html style="margin:0;scrollbar-gutter:stable both-edges;`+
+		`background:linear-gradient(lime,lime) no-repeat 0 0 / 50px 50px blue"><body style="margin:0"></body></html>`, 200, 100)
+	blue, lime := color.RGBA{0, 0, 255, 255}, color.RGBA{0, 255, 0, 255}
+	assertPixel(t, img, 8, 20, blue, "the left gutter shows the background color, not the image")
+	assertPixel(t, img, 17, 20, lime, "the image starts at the root's border box, the gutter's inner edge")
+	assertPixel(t, img, 66, 20, lime, "the image is 50px wide")
+	assertPixel(t, img, 67, 20, blue, "the color shows beside the image")
+	assertPixel(t, img, 190, 20, blue, "the right gutter shows the background color")
+}

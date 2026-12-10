@@ -30,6 +30,12 @@ type LayoutContext struct {
 	ViewportWidth  float64
 	ViewportHeight float64
 
+	// LayoutViewScrollbars are the scrollbar gutters the LayoutView
+	// reserves inside the viewport (LayoutViewScrollbars); layoutRootInView
+	// sets them. The viewport less these is the view's content box
+	// (layoutViewContentRect).
+	LayoutViewScrollbars PhysicalEdges
+
 	// BaseDir is the document's base, the analog of Document::BaseURL
 	// (third_party/blink/renderer/core/dom/document.cc:5083 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520); ApplyStylesToDocument
