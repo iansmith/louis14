@@ -1,6 +1,7 @@
 package js
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"sort"
@@ -387,6 +388,7 @@ func (e *Engine) enqueueMicrotask(fn func()) {
 // unless a script is already running, in which case they run when that
 // script returns.
 func (e *Engine) runInScript(fn func()) {
+	defer e.guardTask()()
 	step, _ := goja.AssertFunction(e.vm.ToValue(func(goja.FunctionCall) goja.Value {
 		fn()
 		return goja.Undefined()
@@ -475,7 +477,9 @@ func (e *Engine) registerFrameCallback(callback func(frameTime float64)) int64 {
 func (e *Engine) requestAnimationFrame(callback goja.Callable) int64 {
 	return e.registerFrameCallback(func(frameTime float64) {
 		e.needsLayoutTreeUpdate = true
-		callback(goja.Undefined(), e.vm.ToValue(frameTime)) //nolint:errcheck
+		if _, err := callback(goja.Undefined(), e.vm.ToValue(frameTime)); err != nil {
+			e.reportException(fmt.Errorf("requestAnimationFrame callback: %w", err))
+		}
 	})
 }
 
@@ -520,6 +524,10 @@ func (e *Engine) cancelAnimationFrame(id int64) {
 // A frame that does not finish (a panic unwinds through it) takes its
 // callbacks with it: none is left for a later frame.
 func (e *Engine) runAnimationFrame() {
+	if e.watchdog.gaveUp {
+		return
+	}
+	defer e.guardTask()()
 	finished := false
 	defer func() {
 		e.callbacksToInvoke = nil

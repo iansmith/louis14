@@ -71,11 +71,15 @@ type Engine struct {
 	deadline      time.Duration
 	timers        domTimerCoordinator
 	screenshot    screenshotWait
-	// taskBudget is the wall-clock time one task may take; see
-	// defaultTaskBudget.
+	// taskBudget is the wall-clock time one task may take, and watchdog
+	// what enforces it (guardTask). firstErr is the first uncaught exception
+	// of the document Execute runs (reportException).
 	taskBudget time.Duration
+	watchdog   taskWatchdog
+	firstErr   error
 	// timeOrigin is the wall-clock time, in ms since the Unix epoch, that
-	// the loop's time 0 stands for (registerScriptClocks).
+	// the loop's time 0 stands for: the document's html.Document.TimeOrigin
+	// (registerScriptClocks).
 	timeOrigin int64
 
 	// doc is the document most recently passed to Execute, retained so
@@ -157,6 +161,7 @@ func New() *Engine {
 	vm.Set("clearTimeout", clearTimer)
 	vm.Set("clearInterval", clearTimer)
 
+	e.taskBudget = defaultTaskBudget
 	e.registerScriptClocks()
 
 	// WPT reftest helpers. Tests load these via external
@@ -251,6 +256,11 @@ func (e *Engine) registerScriptClocks() {
 // virtualDate is a function that replaces the Date constructor by one whose
 // current time is its argument's result: Date.now(), `new Date()` and Date()
 // read it; everything else is the built-in Date, with the same prototype.
+// The replacement has the built-in's own properties with their attributes
+// (https://tc39.es/ecma262/#sec-properties-of-the-date-constructor): length
+// 7, name "Date", non-enumerable now / parse / UTC and a prototype that is
+// not writable. Its source text (Function.prototype.toString) is not the
+// built-in's.
 var virtualDate = goja.MustCompile("virtualDate", `(function (now) {
   var NativeDate = Date;
   function VirtualDate() {
@@ -258,11 +268,17 @@ var virtualDate = goja.MustCompile("virtualDate", `(function (now) {
     var args = arguments.length === 0 ? [now()] : Array.prototype.slice.call(arguments);
     return Reflect.construct(NativeDate, args, new.target);
   }
-  VirtualDate.prototype = NativeDate.prototype;
+  function method(name, value) {
+    Object.defineProperty(VirtualDate, name, {value: value, writable: true, enumerable: false, configurable: true});
+  }
+  method("now", function now_() { return now(); });
+  Object.defineProperty(VirtualDate.now, "name", {value: "now", configurable: true});
+  method("parse", NativeDate.parse);
+  method("UTC", NativeDate.UTC);
+  Object.defineProperty(VirtualDate, "length", {value: 7, configurable: true});
+  Object.defineProperty(VirtualDate, "name", {value: "Date", configurable: true});
+  Object.defineProperty(VirtualDate, "prototype", {value: NativeDate.prototype, writable: false});
   NativeDate.prototype.constructor = VirtualDate;
-  VirtualDate.now = now;
-  VirtualDate.parse = NativeDate.parse;
-  VirtualDate.UTC = NativeDate.UTC;
   Date = VirtualDate;
 })`, false)
 
@@ -421,7 +437,13 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// with nothing of an earlier document, and the animation clock follows
 	// it between frames.
 	clock := &doc.AnimationClock
+	if doc.TimeOrigin == 0 {
+		doc.TimeOrigin = time.Now().UnixMilli()
+	}
 	e.resetEventLoop(clock.CurrentTime())
+	// A page given up for a task that did not return keeps its script
+	// stopped until Execute returns (guardTask).
+	defer e.vm.ClearInterrupt()
 	clock.SetTickClock(func() time.Duration { return e.now })
 	clock.SetAllowedToDynamicallyUpdateTime(true)
 	defer clock.SetAllowedToDynamicallyUpdateTime(false)
@@ -430,22 +452,15 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// started become ready at timeline time 0.
 	e.updateAnimations()
 
-	// An uncaught exception is reported and the page goes on: the scripts
-	// after it, the load event and the event loop still run (HTML "report
-	// an exception", https://html.spec.whatwg.org/#report-an-exception).
-	// Execute returns the first one when the page is done.
-	var firstErr error
-	report := func(err error) {
-		if firstErr == nil {
-			firstErr = err
-		}
-	}
-
 	// Each step below is a task of the page's load. They run at time 0, in
 	// the frame the first layout pass was: each ends with the rendering
-	// update (updateAllLifecyclePhases).
+	// update (updateAllLifecyclePhases). An uncaught exception is reported
+	// and the page goes on (reportException).
 	runLoadTask := func(step func() error) {
-		report(e.runTask(step))
+		if e.watchdog.gaveUp {
+			return
+		}
+		e.reportException(e.runTask(step))
 		e.updateAllLifecyclePhases()
 	}
 
@@ -455,6 +470,19 @@ func (e *Engine) Execute(doc *html.Document) error {
 			if _, err := e.vm.RunString(script); err != nil {
 				return fmt.Errorf("script %d: %w", i, err)
 			}
+			return nil
+		})
+	}
+	// The parser is done: DOMContentLoaded is dispatched at the document
+	// and bubbles to the window, before any timer runs. Mirrors
+	// Document::FinishedParsing, which dispatches it synchronously
+	// (core/dom/document.cc:7921-7940 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no listener the event
+	// cannot be observed, and the task, with its rendering update, is
+	// skipped.
+	if ctx.hasListenerType(eventTypeDOMContentLoaded) {
+		runLoadTask(func() error {
+			ctx.dispatchEvent(doc.Root, eventTypeDOMContentLoaded, true)
 			return nil
 		})
 	}
@@ -513,7 +541,21 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The caller's last layout pass paints what the loop left.
 	e.updateAllLifecyclePhases()
 
-	return firstErr
+	return e.firstErr
+}
+
+// eventTypeDOMContentLoaded mirrors event_type_names::kDOMContentLoaded.
+const eventTypeDOMContentLoaded = "DOMContentLoaded"
+
+// reportException records an uncaught exception of the page; nil is none.
+// The page goes on (HTML "report an exception",
+// https://html.spec.whatwg.org/#report-an-exception): Execute returns the
+// first one when the page is done, for the caller to log. An exception a
+// listener of a dispatched event throws is not reported (fireEventListeners).
+func (e *Engine) reportException(err error) {
+	if e.firstErr == nil {
+		e.firstErr = err
+	}
 }
 
 // fireTestRendered dispatches the reftest harness's "TestRendered" event:

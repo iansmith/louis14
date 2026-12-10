@@ -2,6 +2,8 @@ package js
 
 import (
 	"container/heap"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
 	"time"
@@ -40,7 +42,9 @@ func (e *Engine) resetEventLoop(documentTime time.Duration) {
 	e.now = documentTime
 	e.lastFrameTime = documentTime
 	e.deadline = documentTime + eventLoopTimeout
-	e.timeOrigin = time.Now().UnixMilli() - documentTime.Milliseconds()
+	e.timeOrigin = e.doc.TimeOrigin
+	e.firstErr = nil
+	e.watchdog = taskWatchdog{}
 	e.tasks = nil
 	e.frameCallbacks = nil
 	e.callbacksToInvoke = nil
@@ -54,6 +58,10 @@ func (e *Engine) resetEventLoop(documentTime time.Duration) {
 // and the wait for the screenshot sees what it did to the root element.
 // Script has run, so style needs an update.
 func (e *Engine) runTask(step func() error) error {
+	if e.watchdog.gaveUp {
+		return nil
+	}
+	defer e.guardTask()()
 	e.doc.AnimationClock.NotifyTaskStart()
 	e.needsLayoutTreeUpdate = true
 	err := step()
@@ -68,7 +76,7 @@ func (e *Engine) runTask(step func() error) error {
 // the frame, and the tasks a frame posted (an image's load event) run before
 // anything later.
 func (e *Engine) runEventLoop() {
-	for !e.screenshot.ready {
+	for !e.screenshot.ready && !e.watchdog.gaveUp {
 		if len(e.tasks) > 0 {
 			_ = e.runTask(func() error { return nil })
 			continue
@@ -290,16 +298,20 @@ func (e *Engine) fireTimer(timer *domTimer) {
 	} else {
 		e.timers.removeByID(timer.id)
 	}
-	_ = e.runTask(func() error {
+	e.reportException(e.runTask(func() error {
+		var err error
 		if fn, ok := goja.AssertFunction(timer.handler); ok {
-			_, err := fn(goja.Undefined(), timer.arguments...)
-			return err
+			_, err = fn(goja.Undefined(), timer.arguments...)
+		} else {
+			// A handler that is not a function is a string of script
+			// (ScheduledAction).
+			_, err = e.vm.RunString(timer.handler.String())
 		}
-		// A handler that is not a function is a string of script
-		// (ScheduledAction).
-		_, err := e.vm.RunString(timer.handler.String())
-		return err
-	})
+		if err != nil {
+			return fmt.Errorf("timer: %w", err)
+		}
+		return nil
+	}))
 	e.timers.timerNestingLevel = 0
 }
 
@@ -383,4 +395,69 @@ func (e *Engine) observeRootElement() {
 	}
 	e.screenshot.rootAttributes = maps.Clone(root.Attributes)
 	e.waitPaints()
+}
+
+// defaultTaskBudget is the wall-clock time a task may take before the page
+// is given up. Measured over 44 reftest sections at 0911f8dc, four at a
+// time (2026-12-10): the slowest task took 2.1 s (the blur that
+// filter-effects/support/simulate-backdrop-blur.js computes in script), the
+// next 1.4 s (the same script), every other one under 0.2 s. Ten seconds is
+// about five times the slowest, and a test and its reference that both
+// overrun still end inside the reftest runner's 30 s for one test.
+const defaultTaskBudget = 10 * time.Second
+
+// errTaskDidNotReturn is what a task stopped by the watchdog is interrupted
+// with.
+var errTaskDidNotReturn = errors.New("the task did not return and was stopped")
+
+// taskWatchdog stops a task that does not return. The clocks script reads
+// stand still inside a task (registerScriptClocks), as they do under Blink's
+// virtual time, where they move only when the scheduler runs out of
+// immediate work or has starved delayed tasks for a number of tasks
+// (AutoAdvancingVirtualTimeDomain::MaybeFastForwardToWakeUp, ::DidProcessTask,
+// platform/scheduler/common/auto_advancing_virtual_time_domain.cc:51-65,
+// :119-130; ProcessTimeOverrideCoordinator::CurrentTime / CurrentTicks,
+// platform/scheduler/common/process_time_override_coordinator.cc:140-156 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a script that waits for the
+// clock in a loop never ends there either. No Blink analog for the watchdog:
+// it is the harness's timeout for a page that stops responding.
+type taskWatchdog struct {
+	// armed is true while a task is guarded: the tasks and script steps
+	// inside it are covered by its watchdog.
+	armed bool
+	// gaveUp is true once a task used up its budget. The runtime stays
+	// interrupted, so no script of the page runs again, and no further task
+	// or frame is started.
+	gaveUp bool
+}
+
+// guardTask arms the watchdog for the task that begins and returns the
+// function that ends the guard, to be called when the task returns. A task
+// that takes longer than Engine.taskBudget of wall-clock time is interrupted
+// (goja.Runtime.Interrupt stops the script at its next instruction) and the
+// page is given up: the exception is reported and nothing of the page runs
+// after it. The budget covers the whole task, the layout its script forces
+// included.
+func (e *Engine) guardTask() (done func()) {
+	if e.watchdog.armed || e.watchdog.gaveUp {
+		return func() {}
+	}
+	e.watchdog.armed = true
+	budget := e.taskBudget
+	fired := make(chan struct{})
+	timer := time.AfterFunc(budget, func() {
+		e.vm.Interrupt(errTaskDidNotReturn)
+		close(fired)
+	})
+	return func() {
+		e.watchdog.armed = false
+		if timer.Stop() {
+			return
+		}
+		// The timer fired, or is firing: once it has interrupted the
+		// runtime, the interrupt stays for the rest of Execute.
+		<-fired
+		e.watchdog.gaveUp = true
+		e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", errTaskDidNotReturn, budget))
+	}
 }
