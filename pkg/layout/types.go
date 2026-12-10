@@ -126,6 +126,12 @@ type Box struct {
 	ScrollOffset        html.ScrollOffset
 	MinimumScrollOffset html.ScrollOffset
 	MaximumScrollOffset html.ScrollOffset
+	// HasHorizontalScrollbar / HasVerticalScrollbar report which scrollbars
+	// a scroll container has (PaintLayerScrollableArea::
+	// HasHorizontalScrollbar / HasVerticalScrollbar; scrollbarExistence).
+	// Scrollbar also holds the scrollbar-gutter reservation, which is
+	// empty where no scrollbar exists. False for other boxes.
+	HasHorizontalScrollbar, HasVerticalScrollbar bool
 	// ScrollSize is a scroll container's PhysicalBoxFragment::ScrollSize:
 	// PaintLayerScrollableArea::ScrollWidth/ScrollHeight, the size of the
 	// overflow rect (paint_layer_scrollable_area.cc:884-890 @

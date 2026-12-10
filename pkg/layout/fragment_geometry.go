@@ -93,21 +93,13 @@ func ComputeFragmentGeometry(style *css.Style, wdm WritingDirectionMode, percent
 	}
 }
 
-// ComputeScrollbarLogicalEdges returns the classic-scrollbar reservation as
-// logical edges for the given element's writing-direction. Per CSS Overflow §3
-// scrollbars sit between the inner border edge and the outer padding edge.
-//
-// The horizontal scrollbar (overflow-x) is always placed on the physical
-// bottom edge; the vertical scrollbar (overflow-y) is placed on the physical
-// right edge by default, or on the physical left edge when the vertical
-// scrollbar belongs on the left per Blink's ShouldPlaceVerticalScrollbarOnLeft
-// (RTL horizontal-tb, or vertical-rl).
+// ComputeScrollbarLogicalEdges is computeScrollbarsForNode for a caller
+// that has only the style: the overflow:scroll scrollbars and the
+// scrollbar-gutter reservation, as logical edges in wdm, the box's writing
+// direction. It misses the node's overflow:auto scrollbars and cannot tell
+// the viewport-defining element.
 func ComputeScrollbarLogicalEdges(style *css.Style, wdm WritingDirectionMode) LogicalEdges {
-	if style == nil {
-		return LogicalEdges{}
-	}
-	return scrollbarLogicalEdges(classicScrollbarWidth(style),
-		reservesClassicScrollbar(style.GetOverflowX()), reservesClassicScrollbar(style.GetOverflowY()), wdm)
+	return computeScrollbarsForNode(nil, style, wdm)
 }
 
 // NodeFragmentGeometry is ComputeFragmentGeometry for node's box, with
@@ -159,49 +151,19 @@ func ComputePadding(node *LayoutInputNode, style *css.Style, wdm WritingDirectio
 	return ToLogicalEdges(physicalEdges(p), wdm)
 }
 
-// computeScrollbarsForNode is node's scrollbars: the overflow:scroll ones,
-// plus the overflow:auto ones node's last layout found it needs
-// (ComputeScrollbarsForNonAnonymous → LayoutBox::ComputeScrollbarsInternal,
-// core/layout/length_utils.cc:1543-1549, core/layout/layout_box.cc:
-// 1577-1630 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which read the
-// box's PaintLayerScrollableArea).
+// computeScrollbarsForNode is node's scrollbars and scrollbar gutters
+// (computeScrollbarsInternal) as logical edges in wdm, the box's writing
+// direction. Mirrors ComputeScrollbarsForNonAnonymous →
+// LayoutBox::ComputeLogicalScrollbars (core/layout/length_utils.cc:
+// 1543-1549, core/layout/layout_box.h:697-705 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): none unless the style makes
+// a scroll container or has a scrollbar-gutter. node may be nil
+// (ComputeScrollbarLogicalEdges).
 func computeScrollbarsForNode(node *LayoutInputNode, style *css.Style, wdm WritingDirectionMode) LogicalEdges {
-	if style == nil {
+	if style == nil || (!style.IsScrollContainer() && style.IsScrollbarGutterAuto()) {
 		return LogicalEdges{}
 	}
-	return scrollbarLogicalEdges(classicScrollbarWidth(style),
-		node.hasHorizontalScrollbar || reservesClassicScrollbar(style.GetOverflowX()),
-		node.hasVerticalScrollbar || reservesClassicScrollbar(style.GetOverflowY()), wdm)
-}
-
-// scrollbarLogicalEdges places a horizontal scrollbar on the physical
-// bottom and a vertical one on the right, or the left when
-// placeVerticalScrollbarOnLeft, each width wide.
-func scrollbarLogicalEdges(width float64, horizontal, vertical bool, wdm WritingDirectionMode) LogicalEdges {
-	if width == 0 {
-		return LogicalEdges{}
-	}
-	var phys PhysicalEdges
-	if horizontal {
-		phys.Bottom = width
-	}
-	if vertical {
-		if placeVerticalScrollbarOnLeft(wdm) {
-			phys.Left = width
-		} else {
-			phys.Right = width
-		}
-	}
-	return ToLogicalEdges(phys, wdm)
-}
-
-// reservesClassicScrollbar reports whether the overflow value reserves
-// a classic-scrollbar gutter. Per CSS Overflow, only "scroll" unconditionally
-// reserves; "auto" reserves only when content actually overflows (which we
-// cannot determine before layout and therefore treat as non-reserving here,
-// matching Blink's pre-layout assumption for non-auto-reserved gutters).
-func reservesClassicScrollbar(overflow css.OverflowType) bool {
-	return overflow == css.OverflowScroll
+	return ToLogicalEdges(computeScrollbarsInternal(node, style, wdm, IncludeScrollbarGutter), wdm)
 }
 
 // classicScrollbarWidth returns the per-edge width of the classic scrollbar.

@@ -199,9 +199,10 @@ func ScrolledContentOffset(offset html.ScrollOffset) (dx, dy float64) {
 }
 
 // applyScrollableArea records fragment's scroll state on box — the
-// element's requested scroll offset clamped to the scroll range, and the
-// range itself (the scrollbar painter positions the thumb from them) — and
-// returns the scrolled content offset. Zero for a non-scroll-container.
+// element's requested scroll offset clamped to the scroll range, the range
+// itself (the scrollbar painter positions the thumb from them) and which
+// scrollbars exist — and returns the scrolled content offset. Zero for a
+// non-scroll-container, which has no scrollbars.
 func applyScrollableArea(fragment *PhysicalFragment, box *Box) (dx, dy float64) {
 	area := NewPaintLayerScrollableArea(fragment)
 	if area == nil {
@@ -211,6 +212,7 @@ func applyScrollableArea(fragment *PhysicalFragment, box *Box) (dx, dy float64) 
 	if fragment.Node != nil {
 		requested = fragment.Node.ScrollOffset
 	}
+	box.HasHorizontalScrollbar, box.HasVerticalScrollbar = scrollbarExistence(fragment.LayoutNode, fragment.Style)
 	return area.applyTo(box, requested)
 }
 
@@ -242,13 +244,68 @@ func (b *Box) ScrollPosition() html.ScrollOffset {
 	}
 }
 
+// scrollbarExistence reports which scrollbars the box has: an
+// overflow:scroll axis always has its scrollbar, an overflow:auto axis
+// when node's last layout found it needed (updateScrollbarsAfterLayout),
+// any other axis never. The pair is PaintLayerScrollableArea::
+// HasHorizontalScrollbar / HasVerticalScrollbar as
+// ComputeScrollbarExistence leaves them (core/paint/
+// paint_layer_scrollable_area.cc:1732-1849 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): kAlwaysOn for scroll,
+// kAlwaysOff for hidden, clip and visible, overflow-dependent for auto. A
+// nil node (a style-only caller) has no auto scrollbars.
+func scrollbarExistence(node *LayoutInputNode, style *css.Style) (horizontal, vertical bool) {
+	exists := func(overflow css.OverflowType, autoScrollbar bool) bool {
+		return overflow == css.OverflowScroll || (overflow == css.OverflowAuto && autoScrollbar)
+	}
+	return exists(style.GetOverflowX(), node != nil && node.hasHorizontalScrollbar),
+		exists(style.GetOverflowY(), node != nil && node.hasVerticalScrollbar)
+}
+
+// settleScrollbarsAfterLayout brings node's overflow:auto scrollbars up to
+// date for result (updateScrollbarsAfterLayout, Blink's
+// PaintLayerScrollableArea::UpdateAfterLayout) and returns the scrollbars
+// and gutters the box then reserves (BlockNode::Layout's scrollbars_after,
+// core/layout/block_node.cc:594 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). scrollbarsBefore are the ones
+// result was laid out with. No Blink analog for the second judgment below.
+//
+// A scrollbar that appears or goes inside a gutter already reserved for it
+// changes no edge, so the box is not laid out again, yet it changes the
+// client size the other axis is judged against (HasHorizontalOverflow /
+// HasVerticalOverflow). That axis is judged once more on the same result:
+// with the edges unchanged another layout would produce this result
+// again. One more judgment settles it: the gutter's scrollbar is decided
+// from the other axis's, which did not change, or the edges would have.
+//
+// Divergence from Blink: PaintLayerScrollableArea::UpdateAfterLayout
+// (core/paint/paint_layer_scrollable_area.cc:1021-1075, same SHA) runs
+// once per layout and leaves the other axis as it was until the box's next
+// layout; its auto scrollbars are not memoryless (the TODO in
+// HasHorizontalOverflow, :1369-1376, crbug.com/625300). There a box laid
+// out once ends without the scrollbar a box laid out twice gets. louis14
+// takes the state Blink reaches on that next layout, so the result does
+// not depend on how many times the container lays the box out.
+func settleScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, minFinalBlockSize float64, wdm WritingDirectionMode, scrollbarsBefore LogicalEdges) LogicalEdges {
+	style := node.Style()
+	changed := updateScrollbarsAfterLayout(node, result, minFinalBlockSize, wdm)
+	scrollbarsAfter := computeScrollbarsForNode(node, style, wdm)
+	if changed && scrollbarsAfter == scrollbarsBefore &&
+		updateScrollbarsAfterLayout(node, result, minFinalBlockSize, wdm) {
+		scrollbarsAfter = computeScrollbarsForNode(node, style, wdm)
+	}
+	return scrollbarsAfter
+}
+
 // updateScrollbarsAfterLayout decides node's overflow:auto scrollbars from
 // result's scrollable overflow and reports whether they changed. An auto
-// axis needs its scrollbar when the scroll size rounds above the client
-// size and the scrollport has extent in the other axis; when both axes are
-// auto and the overflow fits the scrollport with the scrollbars included,
-// neither is needed. A frozen scrollbar keeps its state. A change marks the
-// ancestors' intrinsic inline sizes dirty for their relayout check.
+// axis needs its scrollbar when the scroll size rounds above the box less
+// its border and the other axis's existing scrollbar — an empty
+// scrollbar-gutter counts as room — and the scrollport has extent in the
+// other axis; when both axes are auto and the overflow fits the scrollport
+// with the scrollbars included, neither is needed. A frozen scrollbar
+// keeps its state. A change marks the ancestors' intrinsic inline sizes
+// dirty for their relayout check.
 // minFinalBlockSize is a lower bound on the box's final border-box block
 // size when it is larger than the one laid out here (0 otherwise).
 // Mirrors PaintLayerScrollableArea::UpdateAfterLayout /
@@ -260,8 +317,11 @@ func (b *Box) ScrollPosition() html.ScrollOffset {
 // its NeedsRelayout flag has no setter at that SHA, so it never applies.
 func updateScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, minFinalBlockSize float64, wdm WritingDirectionMode) bool {
 	style := node.Style()
-	if result == nil || result.Status != LayoutResultSuccess || style == nil ||
-		classicScrollbarWidth(style) == 0 {
+	if result == nil || result.Status != LayoutResultSuccess || style == nil {
+		return false
+	}
+	thickness := classicScrollbarWidth(style)
+	if thickness == 0 {
 		return false
 	}
 	autoX, autoY := style.GetOverflowX() == css.OverflowAuto, style.GetOverflowY() == css.OverflowAuto
@@ -281,30 +341,39 @@ func updateScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, mi
 			a.clientHeight += grow
 		}
 	}
-	needsHorizontal, needsVertical := node.hasHorizontalScrollbar, node.hasVerticalScrollbar
-	overflowX, overflowY := a.computeScrollableSize()
-	// The scrollport with the scrollbars (VisibleContentRect(
+	// The scrollport with the scrollbars and gutters (LayoutContentRect(
 	// kIncludeScrollbars)): an auto scrollbar is not added while the box
 	// shows none of its contents in the other axis.
 	_, scrollbar := a.borderScrollbarOutsets()
 	portWidth := a.clientWidth + scrollbar.Left + scrollbar.Right
 	portHeight := a.clientHeight + scrollbar.Top + scrollbar.Bottom
+	// HasHorizontalOverflow / HasVerticalOverflow: the scroll size against
+	// the scrollport less the other axis's scrollbar, if it exists.
+	needsHorizontal, needsVertical := scrollbarExistence(node, style)
+	clientWidth, clientHeight := portWidth, portHeight
+	if needsVertical {
+		clientWidth -= thickness
+	}
+	if needsHorizontal {
+		clientHeight -= thickness
+	}
+	scrollWidth, scrollHeight := a.overflowRect.Size.WidthF64(), a.overflowRect.Size.HeightF64()
 	if autoX {
-		needsHorizontal = overflowX > 0 && portHeight > 0
+		needsHorizontal = math.Round(scrollWidth) > math.Round(clientWidth) && portHeight > 0
 	}
 	if autoY {
-		needsVertical = overflowY > 0 && portWidth > 0
+		needsVertical = math.Round(scrollHeight) > math.Round(clientHeight) && portWidth > 0
 	}
 	frozenH, frozenV := node.frozenHorizontalScrollbar, node.frozenVerticalScrollbar
 	if autoX && autoY && !frozenH && !frozenV && (needsHorizontal || needsVertical) &&
-		a.overflowRect.Size.WidthF64() <= portWidth && a.overflowRect.Size.HeightF64() <= portHeight {
+		scrollWidth <= portWidth && scrollHeight <= portHeight {
 		needsHorizontal, needsVertical = false, false
 	}
 	changed := false
-	if !frozenH && needsHorizontal != node.hasHorizontalScrollbar {
+	if autoX && !frozenH && needsHorizontal != node.hasHorizontalScrollbar {
 		node.hasHorizontalScrollbar, changed = needsHorizontal, true
 	}
-	if !frozenV && needsVertical != node.hasVerticalScrollbar {
+	if autoY && !frozenV && needsVertical != node.hasVerticalScrollbar {
 		node.hasVerticalScrollbar, changed = needsVertical, true
 	}
 	if changed {
