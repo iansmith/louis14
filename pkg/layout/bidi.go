@@ -928,6 +928,9 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 		return
 	}
 
+	for i := range results {
+		results[i].logicalIndex = i
+	}
 	for lvl := maxLevel; lvl >= minOdd; lvl-- {
 		for i := 0; i < len(results); {
 			if results[i].Item.BidiLevel >= lvl {
@@ -944,6 +947,35 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 			}
 		}
 	}
+}
+
+// logicalOrder returns the indices of a line's item results in logical
+// order: results[order[0]] is the line's first item. ReorderLineVisual
+// records each result's logical place before it reorders a line; a line it
+// left alone is already in logical order.
+//
+// no Blink analog: Blink places a line's items in logical order and reorders
+// the placed items afterwards (LogicalLineBuilder::CreateLine's BidiReorder,
+// core/layout/inline/logical_line_builder.cc:183-186 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 reorders the item
+// results first, so the inline box state stack, which needs each box's open
+// tag before its content and close tag, walks them through this.
+func logicalOrder(results []InlineItemResult) []int {
+	order := make([]int, len(results))
+	seen := make([]bool, len(results))
+	for i := range results {
+		li := results[i].logicalIndex
+		if li < 0 || li >= len(results) || seen[li] {
+			// Not a reordered line.
+			for j := range order {
+				order[j] = j
+			}
+			return order
+		}
+		seen[li] = true
+		order[li] = i
+	}
+	return order
 }
 
 // runeIndexByByte maps each byte offset of text (and len(text)) to the index

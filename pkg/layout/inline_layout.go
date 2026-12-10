@@ -625,10 +625,16 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 
 	// openInlineStack tracks inline spans opened on prior lines that are
 	// still open at the start of the current line. Passed into createLineBoxEx
-	// so spans that wrap multiple lines emit a fragment per line, and updated
-	// from the residual returned after each line. Mirrors Blink's persistent
-	// InlineLayoutStateStack across NGInlineLayoutAlgorithm iterations.
+	// so spans that wrap multiple lines emit a fragment per line. Mirrors
+	// Blink's persistent InlineLayoutStateStack across
+	// NGInlineLayoutAlgorithm iterations: its box states see every open and
+	// close tag item in logical order. Here the stack follows the items
+	// between one line's start and the next (advanceOpenInlineStack), so it
+	// is right whatever became of the line between: reordered for bidi,
+	// skipped as an empty line box, or broken again below a float.
+	// openInlineStackEnd is the item index the stack is current to.
 	openInlineStack := rebuildOpenInlineStack(itemsData.Items[:lb.currentItemIndex])
+	openInlineStackEnd := lb.currentItemIndex
 
 	// lineStartBlockOffset is where the line being laid out started, before
 	// any float pushed it down (Blink's child BFC block-offset, vs the line
@@ -649,6 +655,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// (item index alone is insufficient when a text item spans multiple lines).
 		lineStartIdx := lb.currentItemIndex
 		lineStartTextOffset := lb.currentTextOffset
+		if lineStartIdx < openInlineStackEnd {
+			openInlineStack = rebuildOpenInlineStack(itemsData.Items[:lineStartIdx])
+		} else {
+			openInlineStack = advanceOpenInlineStack(openInlineStack, itemsData.Items[openInlineStackEnd:lineStartIdx])
+		}
+		openInlineStackEnd = lineStartIdx
 		// A line that breaks before takes the floats placed with it along:
 		// they are re-encountered when the line is laid out again in the
 		// next fragmentainer. In Blink they belong to the discarded line,
@@ -1096,16 +1108,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// CSS Pseudo 4 §3.2.1: the ::first-line generated box "behaves similar to
 		// that of an inline-level element" (the WPT first-line-line-height
 		// reftests model it as a `<span class="fl">` inside an unchanged block).
-		// So the first line's STRUT — the anonymous root inline box, sized by
-		// computeLineMetricsEx's parentStyle — keeps the BLOCK's font and
-		// line-height; the ::first-line styles ride on the line's text items via
-		// their per-result EffectiveStyle (set by applyFirstLineStyles), which
-		// grow the line when the first-line font/line-height is TALLER than the
-		// block (test 001) but never shrink it below the block strut when it is
-		// SHORTER (test 002). Merging ::first-line line-height into the strut
-		// here would wrongly collapse the first line to the smaller height.
-		// Mirrors Blink keeping the block-flow strut (bla.style) while the
-		// first-line ComputedStyle applies to the inline content.
+		// createLineBoxEx gives the first line's root inline box the
+		// ::first-line style, so the line's strut and what is aligned to it
+		// take the first line's font; the strut stays the BLOCK's when
+		// ::first-line has the smaller line-height, so that it grows the line
+		// (test 001) but never shrinks it (test 002). See
+		// InlineLayoutStateStack.OnBeginPlaceItems. The line's text items
+		// carry the ::first-line styles via their per-result EffectiveStyle
+		// (set by applyFirstLineStyles).
 		var firstLineBgStyle *css.Style
 		if isFirstLineForBox {
 			firstLineBgStyle = bla.node.FirstLineStyle
@@ -1130,10 +1140,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				truncator = NewLineTruncator(lineStyle, opportunity, line.BaseDirection, fonts)
 			}
 		}
-		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, residualStack, lineOOFCandidates := createLineBoxEx(
+		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
 			itemsData, &line, effectiveWDM, lineVisualInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator,
 		)
-		openInlineStack = residualStack
 		// no Blink analog for the line box type: a zero-height line stands
 		// in for PhysicalLineBoxFragment::IsEmptyLineBox.
 		isEmptyLineBox := lineHeight == 0
@@ -1598,20 +1607,17 @@ func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*
 	c := &inlineItems{data: itemsData, baseDir: baseDir, isPlaintext: isPlaintext}
 	c.positionedInlineMap, c.atomicInlineContainers = BuildPositionedInlineMap(itemsData.Items)
 	var open []*InlineItem
+	openEnd := 0
 	for i, item := range itemsData.Items {
-		switch item.Type {
-		case InlineItemOpenTag:
-			open = append(open, item)
-		case InlineItemCloseTag:
-			if n := len(open); n > 0 {
-				open = open[:n-1]
-			}
-		case InlineItemBlockInInline:
-			if c.blockInInline == nil {
-				c.blockInInline = map[*LayoutInputNode]blockInInlineItem{}
-			}
-			c.blockInInline[item.LayoutNode] = blockInInlineItem{index: i, openInlineStack: slices.Clone(open)}
+		if item.Type != InlineItemBlockInInline {
+			continue
 		}
+		open = advanceOpenInlineStack(open, itemsData.Items[openEnd:i])
+		openEnd = i
+		if c.blockInInline == nil {
+			c.blockInInline = map[*LayoutInputNode]blockInInlineItem{}
+		}
+		c.blockInInline[item.LayoutNode] = blockInInlineItem{index: i, openInlineStack: slices.Clone(open)}
 	}
 	bla.inlineItemsCache = c
 	return itemsData, baseDir, isPlaintext
@@ -1761,18 +1767,35 @@ func inlineItemIndex(items []*InlineItem, typ InlineItemType, node *LayoutInputN
 // InlineLayoutAlgorithm, inline/inline_layout_algorithm.cc:300 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func rebuildOpenInlineStack(items []*InlineItem) []*InlineItem {
-	var stack []*InlineItem
+	return advanceOpenInlineStack(nil, items)
+}
+
+// advanceOpenInlineStack returns open, the inline boxes open before items
+// (outermost first), as they are after items: each open tag opens a box in
+// the innermost one, and each close tag closes its box and any box still
+// open inside it. It is rebuildOpenInlineStack continued from where a line
+// started.
+//
+// no Blink analog: Blink's InlineLayoutStateStack lasts from line to line and
+// is given every tag as its line is built (OnOpenTag, OnCloseTag); louis14
+// builds a stack for each line (computeLineMetricsEx), from these. A close
+// tag is matched to its box by node for the reason
+// InlineLayoutStateStack.OnCloseTagOf gives.
+func advanceOpenInlineStack(open, items []*InlineItem) []*InlineItem {
 	for _, item := range items {
 		switch item.Type {
 		case InlineItemOpenTag:
-			stack = append(stack, item)
+			open = append(open, item)
 		case InlineItemCloseTag:
-			if n := len(stack); n > 0 {
-				stack = stack[:n-1]
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i].Node == item.Node {
+					open = open[:i]
+					break
+				}
 			}
 		}
 	}
-	return stack
+	return open
 }
 
 // createInlineBreakToken returns the break token for breaking before the
@@ -2131,19 +2154,31 @@ func applyFirstLineStyles(line *LineInfo, firstLineStyle, containerStyle *css.St
 		// the merge clones + re-resolves font metrics on each call.
 		merged map[*css.Style]*css.Style
 	}
+	// pushFrame opens the frame of an inline box. vertical-align is not
+	// inherited, so the ::first-line's value never reaches an inline box on
+	// the line: the box's first-line style takes from its parent's only what
+	// it inherits, and its text takes the box's
+	// (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
+	// layout_object.cc:4384-4407 and :4324-4328 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So it is blocked for every
+	// inline box, as if declared. The other non-inherited ::first-line
+	// properties (background, text-decoration, opacity) are still merged
+	// into the boxes' styles: louis14 paints and propagates those from them.
 	pushFrame := func(stack []frame, style *css.Style) []frame {
 		top := stack[len(stack)-1]
 		blocked := top.blocked
-		if declared := firstLineDeclaredProps(style, top.style, firstLineStyle); len(declared) > 0 {
+		declared := firstLineDeclaredProps(style, top.style, firstLineStyle)
+		if len(declared) > 0 || !blocked["vertical-align"] {
 			// Copy-on-extend: frames share the parent's blocked map unless
 			// this element adds to it (the map doubles as a merge-cache key).
-			blocked = make(map[string]bool, len(top.blocked)+len(declared))
+			blocked = make(map[string]bool, len(top.blocked)+len(declared)+1)
 			for p := range top.blocked {
 				blocked[p] = true
 			}
 			for p := range declared {
 				blocked[p] = true
 			}
+			blocked["vertical-align"] = true
 		}
 		return append(stack, frame{style: style, blocked: blocked})
 	}
@@ -2233,6 +2268,19 @@ func hasVisibleInlinePaint(style *css.Style) bool {
 	return style.GetOutlineWidth() > 0
 }
 
+// inlineBoxPaintsOrContains reports that an inline box gets a box fragment
+// on each of its lines whatever it holds: it has something of its own to
+// paint, is the containing block of positioned descendants, or has a
+// self-painting layer. These are the tests of
+// LayoutInline::ComputeInitialShouldCreateBoxFragment
+// (core/layout/layout_inline.cc:179-227 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that louis14 emits an inline box
+// fragment on; padding and margins alone do not get one.
+func inlineBoxPaintsOrContains(style *css.Style, node *html.Node) bool {
+	return hasVisibleInlinePaint(style) || inlineEstablishesContainingBlock(style) ||
+		IsInlinePaintGroup(style, node)
+}
+
 // lineIsSidewaysResolved reports whether every text/atomic run on the line has
 // an effective text-orientation of "sideways". collectTextNode rewrites
 // text-orientation for all-vertical-script runs so their downstream metrics
@@ -2267,7 +2315,7 @@ func createLineBox(
 	availableInline float64,
 	fonts text.FontConfig,
 ) (*PhysicalFragment, float64, float64) {
-	frag, h, a, _, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil)
+	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil)
 	return frag, h, a
 }
 
@@ -2277,9 +2325,8 @@ func createLineBox(
 //
 // enteringSpanStack carries inline spans that were opened on prior lines and
 // remain open at the start of this line — mirrors Blink's
-// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm iterations.
-// The returned residualSpanStack is the subset still open at end-of-line, to
-// be passed as enteringSpanStack for the next line. CSS 2.1 §9.2.1.1 / §10.8.1:
+// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm iterations;
+// the caller keeps it (advanceOpenInlineStack). CSS 2.1 §9.2.1.1 / §10.8.1:
 // each line a span appears on produces its own fragment (first-line gets
 // inline-start border/padding, last-line gets inline-end, middle lines get
 // neither), and positioned inlines need a fragment per line so descendant
@@ -2298,9 +2345,19 @@ func createLineBoxEx(
 	isFirstLine bool,
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers,
 	truncator *LineTruncator,
-) (*PhysicalFragment, float64, float64, float64, []*InlineItem, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, residualSpanStack, oofCandidates)
+) (*PhysicalFragment, float64, float64, float64, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, oofCandidates)
 	// Step 1: Compute line height from font metrics of all items.
-	maxAscent, maxDescent := computeLineMetricsEx(line, wdm, fonts, centralBaseline, parentStyle, itemsData.TextContent)
+	//
+	// The line's style is the block's, or its ::first-line style on the
+	// first line (blink::LineInfo::LineStyle, which
+	// InlineLayoutStateStack::OnBeginPlaceItems gives the line box,
+	// core/layout/inline/inline_box_state.cc:301,337-340 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	lineStyle := parentStyle
+	if firstLineStyle != nil {
+		lineStyle = mergeFirstLineStyle(parentStyle, firstLineStyle, fonts)
+	}
+	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, parentStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
 	// The line box before annotations grow it: Blink's line_box_metrics,
 	// which ruby lines are placed against and the atomic inlines of a ruby
 	// base are aligned in (see rubyLineBoxMetrics).
@@ -2322,13 +2379,21 @@ func createLineBoxEx(
 	var rbpc RubyBlockPositionCalculator
 	if len(line.RubyColumns) > 0 {
 		var activeRubyColumns []*InlineItemResultRubyColumn
+		// Each column's vertical-align shift toward the line-under side,
+		// which is the block-start in flipped lines.
+		var columnShifts []float64
 		for i := range line.Results {
 			if line.Results[i].RubyColumn != nil {
 				activeRubyColumns = append(activeRubyColumns, line.Results[i].RubyColumn)
+				shift := baselineShifts.result(i)
+				if wdm.IsFlippedLines() {
+					shift = -shift
+				}
+				columnShifts = append(columnShifts, shift)
 			}
 		}
 		if len(activeRubyColumns) > 0 {
-			rbpc.PlaceLines(activeRubyColumns, rubyLineBox, wdm, fonts, centralBaseline, itemsData.TextContent)
+			rbpc.PlaceLines(activeRubyColumns, columnShifts, rubyLineBox, wdm, fonts, centralBaseline, itemsData.TextContent)
 			// AnnotationMetrics returns (ascent, 0): the descent half is
 			// a Phase 11 stub (`ruby-position: under` not yet supported)
 			// and intentionally ignored here.
@@ -2536,11 +2601,13 @@ func createLineBoxEx(
 	// first line carries IS border/padding, the last line carries IE border/
 	// padding, and middle lines carry neither. Span state entering this line
 	// comes from enteringSpanStack (spans opened on prior lines, still open).
-	// Any span still in the stack at end-of-line becomes the residual returned
-	// to the caller — its fragment on this line is emitted with
-	// isLastFragment=false (no IE edges). Mirrors Blink's InlineLayoutStateStack
-	// persistence across NGInlineLayoutAlgorithm iterations.
-	var residualSpanStack []*InlineItem
+	// Any span still in the stack at end-of-line has its fragment on this
+	// line emitted with isLastFragment=false (no IE edges). Mirrors Blink's
+	// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm
+	// iterations. This pass walks the line in visual order, where a
+	// reordered box's close tag can come before its open tag, so it does not
+	// say which boxes the next line starts in: the caller's
+	// advanceOpenInlineStack does.
 	// pendingBg buffers the inline box fragments produced by emit below so
 	// each is added to the line box at its OpenTag's position in item order
 	// (the positioning loop flushes them). The line box paints in insertion
@@ -2576,15 +2643,17 @@ func createLineBoxEx(
 		type spanEntry struct {
 			// itemIndex is the line.Results index the span's fragment is
 			// added at; -1 for a span entering from a prior line.
-			itemIndex        int
-			item             *InlineItem
-			style            *css.Style
-			node             *html.Node
-			borderStart      float64
-			isFirstFragment  bool
-			isLastFragment   bool
-			cumulativeVAOffs float64 // sum of vertical-align: <length> from this span + all open ancestor spans
-			openSeq          int     // monotonically increasing push order: ancestor-before-descendant, earlier-sibling-first
+			itemIndex       int
+			item            *InlineItem
+			style           *css.Style
+			node            *html.Node
+			borderStart     float64
+			isFirstFragment bool
+			isLastFragment  bool
+			// baselineShift is how far vertical-align moves the span's box
+			// fragment from the baseline (lineBaselineShifts).
+			baselineShift float64
+			openSeq       int // monotonically increasing push order: ancestor-before-descendant, earlier-sibling-first
 			// cumulativeRelativeOffset is this span's relative offset plus
 			// all open ancestor spans' (ApplyRelativePositioning).
 			cumulativeRelativeOffset LogicalOffset
@@ -2596,13 +2665,12 @@ func createLineBoxEx(
 		// always an ancestor or earlier sibling of a higher one.
 		openSeqCounter := 0
 		// pushSpan opens span inside the innermost open span, accumulating
-		// the vertical-align length and relative offsets.
+		// the relative offsets.
 		pushSpan := func(span spanEntry) {
 			var parent spanEntry
 			if n := len(spanStack); n > 0 {
 				parent = spanStack[n-1]
 			}
-			span.cumulativeVAOffs = parent.cumulativeVAOffs + span.style.GetVerticalAlignOffset()
 			span.cumulativeRelativeOffset = parent.cumulativeRelativeOffset.Add(
 				ComputeRelativeOffsetForInline(wdm, relativeAvailableSize, span.style))
 			span.openSeq = openSeqCounter
@@ -2624,8 +2692,7 @@ func createLineBoxEx(
 			// built from. Mirrors LayoutInline::ComputeInitialShouldCreateBoxFragment
 			// (layout_inline.cc:211-216 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 			// whose first term is HasSelfPaintingLayer().
-			if !(hasVisibleInlinePaint(span.style) || inlineEstablishesContainingBlock(span.style) ||
-				IsInlinePaintGroup(span.style, span.node)) {
+			if !inlineBoxPaintsOrContains(span.style, span.node) {
 				return
 			}
 			// Padding resolves against the containing block's inline size,
@@ -2669,8 +2736,18 @@ func createLineBoxEx(
 			// anchored at maxAscent − spanAscent (Blink
 			// InlineBoxState::ComputeTextMetrics, inline_box_state.cc:105-132 @
 			// 4883d11fef); the line box is anchored at line top.
+			//
+			// A box that vertical-align applies to, or that an ancestor's
+			// moves, is always its font box, as every inline box is in
+			// Blink (its placeholder,
+			// InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+			// inline_box_state.cc:503-544 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a band the height of
+			// the line has no baseline to be aligned by. That holds when the
+			// shift comes out as zero too.
 			_, spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
-			spanFontBox := spanTextHeight >= lineHeight
+			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 ||
+				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
 			spanContentBlock := lineHeight
 			if spanFontBox {
 				spanContentBlock = spanTextHeight
@@ -2714,16 +2791,15 @@ func createLineBoxEx(
 			// (blockPos = maxAscent − ascent), so band and glyph font boxes
 			// coincide.
 			//
-			// CSS 2.1 §10.8.1: vertical-align: <length> on an inline element
-			// shifts the inline box (including its background) up by the
-			// offset, matching the shift applied to its text children. Use
-			// the cumulative offset so nested spans stack correctly.
+			// CSS 2.1 §10.8.1: vertical-align moves the inline box (including
+			// its background) with its content: its placeholder is the first
+			// of the items InlineLayoutStateStack::ApplyBaselineShift moves.
 			//
 			// Anchor: a font box sits on the baseline (maxAscent − spanAscent);
 			// a line box fills the line from its top.
-			spanBlockOffset := -blockOverhang - span.cumulativeVAOffs
+			spanBlockOffset := -blockOverhang
 			if spanFontBox {
-				spanBlockOffset += maxAscent - spanAscent
+				spanBlockOffset += maxAscent - spanAscent + span.baselineShift
 			}
 			pendingBg = append(pendingBg, pendingBgFrag{
 				frag: bgFrag,
@@ -2744,7 +2820,7 @@ func createLineBoxEx(
 		// Pre-populate with spans opened on prior lines. These enter the line
 		// at the content-area start (alignOffset) with no inline-start
 		// border/padding (they are non-first-line fragments).
-		for _, item := range enteringSpanStack {
+		for k, item := range enteringSpanStack {
 			if item == nil || item.Style == nil {
 				continue
 			}
@@ -2756,6 +2832,7 @@ func createLineBoxEx(
 				borderStart:     alignOffset,
 				isFirstFragment: false,
 				isLastFragment:  false,
+				baselineShift:   baselineShifts.enteringBox(k),
 			})
 		}
 
@@ -2778,6 +2855,7 @@ func createLineBoxEx(
 						borderStart:     trackPos + r.Margins.InlineStart,
 						isFirstFragment: true,
 						isLastFragment:  false, // set by its CloseTag
+						baselineShift:   baselineShifts.result(i),
 					})
 				}
 			case InlineItemCloseTag:
@@ -2798,11 +2876,9 @@ func createLineBoxEx(
 			trackPos += r.InlineSize
 		}
 
-		// Emit synthetic fragments for spans still open at end-of-line and
-		// record them as the residual for the next line's enteringSpanStack.
+		// Emit synthetic fragments for spans still open at end-of-line.
 		for _, span := range spanStack {
 			emit(span, trackPos)
-			residualSpanStack = append(residualSpanStack, span.item)
 		}
 
 		// Flush order: item index, then open order (lowest openSeq first,
@@ -2824,32 +2900,10 @@ func createLineBoxEx(
 		}
 	}
 
-	// Position each item within the line.
+	// Position each item within the line: on the line's baseline (maxAscent
+	// from the line's block-start), moved by its vertical-align shift
+	// (baselineShifts, from computeLineMetricsEx).
 	//
-	// CSS 2.1 §10.8.1 aligned-subtree semantics: each inline box with
-	// vertical-align:top/bottom roots an independent "aligned subtree" that is
-	// baseline-aligned internally, then shifted so the subtree's top (bottom)
-	// aligns with the line-top (line-bottom). For text children inside such a
-	// subtree, the effective block-offset is not the line-level baseline-align
-	// offset — it is the subtree-root's ascent minus the text's ascent (for
-	// top-aligned; symmetric for bottom). This mirrors Blink's
-	// InlineBoxState::ApplyBaselineShift (inline_box_state.cc).
-	type vaFrame struct {
-		vAlign   css.VerticalAlign
-		rootAsc  float64 // subtree root inline-box ascent (font-asc + half-leading)
-		rootDesc float64
-	}
-	var vaStack []vaFrame
-	// CSS 2.1 §10.8.1: vertical-align: <length> on an inline element raises
-	// its inline box (background + descendant text) by the offset within the
-	// parent's line. Only applies when the element is encountered as an
-	// OpenTag in the inline flow — when the element IS the inline formatting
-	// context root (e.g. a flex item span carrying its own text), its
-	// vertical-align does not affect its own content (CSS Flexbox §4 — flex
-	// items do not honor vertical-align). Tracked as a sum so nested spans
-	// with length offsets accumulate.
-	var vaLengthOffset float64
-	var vaLengthStack []float64
 	// relativeOffset is the sum of the relative offsets of the inline boxes
 	// open at the current item: every line item inside an inline box moves
 	// by that box's relative offset, so items in nested boxes move by the
@@ -2860,31 +2914,17 @@ func createLineBoxEx(
 	var relativeOffset LogicalOffset
 	var relativeOffsetStack []LogicalOffset
 	pushInlineBox := func(style *css.Style) {
-		off := style.GetVerticalAlignOffset()
-		vaLengthStack = append(vaLengthStack, off)
-		vaLengthOffset += off
 		relativeOffsetStack = append(relativeOffsetStack, relativeOffset)
 		relativeOffset = relativeOffset.Add(ComputeRelativeOffsetForInline(wdm, relativeAvailableSize, style))
 	}
-	// Pre-populate with spans opened on prior lines so their length and
-	// relative offsets continue to affect this line's descendant fragments.
+	// Pre-populate with spans opened on prior lines so their relative
+	// offsets continue to affect this line's descendant fragments.
 	for _, item := range enteringSpanStack {
 		if item == nil || item.Style == nil {
-			vaLengthStack = append(vaLengthStack, 0)
 			relativeOffsetStack = append(relativeOffsetStack, relativeOffset)
 			continue
 		}
 		pushInlineBox(item.Style)
-	}
-	// inlineBoxAsDesc computes an inline box's ascent/descent contribution the
-	// same way computeLineMetricsEx does for an OpenTag: font ascent/descent
-	// plus half-leading from line-height. Used to derive subtree-root metrics.
-	inlineBoxAsDesc := func(style *css.Style) (asc, desc float64) {
-		if style == nil {
-			return 0, 0
-		}
-		fs, _, _, _, _ := fontPropsFromStyle(style)
-		return leadingAscentDescent(fs, resolvePrimaryFontPath(style, fonts), style.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
 	}
 	inlinePos := alignOffset
 	for i := range line.Results {
@@ -2898,28 +2938,12 @@ func createLineBoxEx(
 		switch r.Item.Type {
 		case InlineItemOpenTag:
 			if rStyle != nil {
-				va := rStyle.GetVerticalAlign()
-				if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-					a, d := inlineBoxAsDesc(rStyle)
-					vaStack = append(vaStack, vaFrame{vAlign: va, rootAsc: a, rootDesc: d})
-				}
-				// Push the span's length and relative offsets onto the
-				// cumulative stacks so descendant text/atomic-inline
-				// fragments inherit the shift.
+				// Push the span's relative offset onto the cumulative stack
+				// so descendant text/atomic-inline fragments inherit it.
 				pushInlineBox(rStyle)
 			}
 		case InlineItemCloseTag:
 			if rStyle != nil {
-				va := rStyle.GetVerticalAlign()
-				if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-					if n := len(vaStack); n > 0 {
-						vaStack = vaStack[:n-1]
-					}
-				}
-				if n := len(vaLengthStack); n > 0 {
-					vaLengthOffset -= vaLengthStack[n-1]
-					vaLengthStack = vaLengthStack[:n-1]
-				}
 				if n := len(relativeOffsetStack); n > 0 {
 					relativeOffset = relativeOffsetStack[n-1]
 					relativeOffsetStack = relativeOffsetStack[:n-1]
@@ -2951,51 +2975,14 @@ func createLineBoxEx(
 			// the underlying font data directly.
 			fontSize, ascent, textHeight := textFragmentMetrics(rStyle, fonts, wdm, centralBaseline)
 
-			// Default: baseline-align the text fragment so its baseline sits
-			// at the line's maxAscent.
-			blockPos := maxAscent - ascent
-
-			// CSS 2.1 §10.8.1: if this text is inside a vertical-align:top or
-			// bottom aligned subtree, shift the fragment so the subtree's
-			// line-over (line-under) edge lines up with the line box's, while
-			// preserving baseline-alignment internally to the subtree root.
-			// Innermost enclosing subtree wins. For text whose direct parent
-			// carries vertical-align:top/bottom but has no enclosing OpenTag
-			// (degenerate collection), fall back to the parent's own metrics.
-			effectiveVA := css.VerticalAlignBaseline
-			var rootAsc, rootDesc float64
-			if n := len(vaStack); n > 0 {
-				f := vaStack[n-1]
-				effectiveVA = f.vAlign
-				rootAsc, rootDesc = f.rootAsc, f.rootDesc
-			} else if rStyle != nil {
-				va := rStyle.GetVerticalAlign()
-				if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-					effectiveVA = va
-					rootAsc, rootDesc = inlineBoxAsDesc(rStyle)
-				}
-			}
-			// top / bottom align to the line box's line-over / line-under
-			// edge (ApplyPendingPositions,
-			// core/layout/inline/inline_box_state.cc:1185-1209 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), mapped to block sides.
-			atBlockStart, atBlockEnd := lineToBlockSides(wdm, effectiveVA == css.VerticalAlignTop, effectiveVA == css.VerticalAlignBottom)
-			switch {
-			case atBlockStart:
-				blockPos = rootAsc - ascent
-			case atBlockEnd:
-				blockPos = lineHeight - rootDesc - ascent
-			}
-
-			// CSS 2.1 §10.8.1: vertical-align: <length> on an enclosing inline
-			// span raises descendant text by the (cumulative) length offset.
-			// Sourced from vaLengthOffset (only spans opened in the inline flow
-			// contribute), so flex items / block containers whose own
-			// vertical-align is on the formatting-context root do not shift
-			// their own content. Mirrors Blink's InlineBoxState::ApplyBaselineShift.
-			if vaLengthOffset != 0 {
-				blockPos -= vaLengthOffset
-			}
+			// The text fragment's baseline sits at the line's maxAscent
+			// (LogicalLineBuilder places it at its box's text_top,
+			// logical_line_builder.cc:210-240 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), moved with its box
+			// by the vertical-align of the inline boxes it is in. The block
+			// container's own vertical-align is not one of them: the line box
+			// is not aligned (CSS 2.1 §10.8.1; a flex item or table cell).
+			blockPos := maxAscent - ascent + baselineShifts.result(i)
 
 			// Use parent element as Node so the renderer can access styles.
 			parentNode := r.Item.Node
@@ -3108,10 +3095,13 @@ func createLineBoxEx(
 				// leading, and share one baseline
 				// (RubyBlockPositionCalculator.PlaceLines).
 				annotationBlockTop := annotationBlockStart(maxAscent, rbpc.baseEmHeightOver, rbpc.rubyLineHeight(), lineHeight, wdm)
+				// The inline boxes the column is in move its base by their
+				// vertical-align; the annotation is on the line's ruby line,
+				// which PlaceLines put past every column's moved base.
 				emitRubyColumnFragments(
 					r.RubyColumn,
 					inlinePos,
-					maxAscent, // base baseline
+					maxAscent+baselineShifts.result(i), // base baseline
 					annotationBlockTop,
 					rbpc.rubyLineBlockStart,
 					lineHeight,
@@ -3145,21 +3135,14 @@ func createLineBoxEx(
 			if r.LayoutResult != nil {
 				childLogical := NewLogicalFragment(wdm, r.LayoutResult.Fragment)
 				blockSize := childLogical.BlockSize()
-				blockPos := atomicInlineLineTop(r, blockSize, lineHeight, maxAscent, wdm, centralBaseline)
-				// CSS 2.1 §10.8.1: vertical-align: <length> shifts the atomic
-				// inline up (positive) or down (negative) by its own offset
-				// plus any cumulative offset from enclosing inline spans.
-				// Mirrors Blink's InlineBoxState::ApplyBaselineShift.
-				totalLengthOffset := vaLengthOffset
-				if r.Item.Style != nil {
-					totalLengthOffset += r.Item.Style.GetVerticalAlignOffset()
-				}
-				if totalLengthOffset != 0 {
-					blockPos -= totalLengthOffset
-				}
-				if blockPos < 0 {
-					blockPos = 0
-				}
+				// The atomic inline's baseline sits at the line's maxAscent
+				// (blink::LogicalLineBuilder::PlaceLayoutResult's line_top =
+				// margins.line_over - metrics.ascent, logical_line_builder.cc:
+				// 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), moved by
+				// its own vertical-align and that of the inline boxes it is in
+				// (InlineLayoutStateStack::ApplyBaselineShift). CSS 2.1 §10.8.1.
+				ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+				blockPos := maxAscent - ascent + baselineShifts.result(i)
 				// Atomic inlines composite inside the paint group of their
 				// nearest enclosing group inline, like text runs and floats.
 				// On a ::first-line with group opacity, the synthetic first-line
@@ -3232,20 +3215,24 @@ func createLineBoxEx(
 	}
 
 	result := lineBuilder.Build()
-	return result.Fragment, lineHeight, maxAscent, alignOffset, residualSpanStack, lineOOFCandidates
+	return result.Fragment, lineHeight, maxAscent, alignOffset, lineOOFCandidates
 }
 
-// atomicInlineLineTop is the block offset in the line of an atomic inline's
-// border box, before any vertical-align length shift: the line-over or
-// line-under edge for vertical-align top / bottom, the line's middle for
-// middle, and otherwise its baseline on the line's (maxAscent from the
-// line's block-start). The baseline case is blink::LogicalLineBuilder::
+// atomicInlineLineTop is the block offset of an atomic inline's border box in
+// a ruby sub-line's line box, before any vertical-align length shift: the
+// line-over or line-under edge for vertical-align top / bottom, the line's
+// middle for middle, and otherwise its baseline on the line's (maxAscent from
+// the line's block-start). The baseline case is blink::LogicalLineBuilder::
 // PlaceLayoutResult's line_top = margins.line_over - metrics.ascent
 // (third_party/blink/renderer/core/layout/inline/logical_line_builder.cc:
-// 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the others are the
-// box's vertical-align applied by blink::InlineLayoutStateStack::
-// ApplyBaselineShift (inline_box_state.cc:1141-1354 @ same SHA). CSS 2.1
-// §10.8.1.
+// 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). CSS 2.1 §10.8.1.
+//
+// no Blink analog for the rest: Blink applies an atomic inline's
+// vertical-align in a ruby base as anywhere else
+// (InlineLayoutStateStack::ApplyBaselineShift, which createLineBoxEx's own
+// items go through). The ruby sub-line emitter does not run the box state
+// stack yet (css-ruby decision log S25), so it aligns the atomic inlines of
+// a ruby base or annotation with this.
 func atomicInlineLineTop(r *InlineItemResult, blockSize, lineHeight, maxAscent float64, wdm WritingDirectionMode, centralBaseline bool) float64 {
 	va := css.VerticalAlignBaseline
 	if r.Item.Style != nil {
@@ -3393,275 +3380,308 @@ func textFragmentMetrics(style *css.Style, fonts text.FontConfig, wdm WritingDir
 	return fontSize, ascent, ascent + descent
 }
 
-// computeLineMetrics is the backward-compatible wrapper that uses wdm.UsesCentralBaseline().
-func computeLineMetrics(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig) (maxAscent, maxDescent float64) {
-	return computeLineMetricsEx(line, wdm, fonts, wdm.UsesCentralBaseline(), nil, "")
+// lineBaselineShifts is how far vertical-align moves a line's items in the
+// block direction, toward the block-end, from where they sit on the line's
+// baseline: results by line.Results index, and entering by the index of an
+// inline box that is open from an earlier line, for its box fragment.
+type lineBaselineShifts struct {
+	results, entering []float64
 }
 
-// computeLineMetricsEx computes the maximum ascent and descent across all
-// items in a line. The line box height = maxAscent + maxDescent, and all
-// text is baseline-aligned at maxAscent from the line box top.
+// result is the shift of line.Results[i].
+func (s lineBaselineShifts) result(i int) float64 {
+	if i < len(s.results) {
+		return s.results[i]
+	}
+	return 0
+}
+
+// enteringBox is the shift of the box fragment of the i-th inline box open
+// from an earlier line.
+func (s lineBaselineShifts) enteringBox(i int) float64 {
+	if i < len(s.entering) {
+		return s.entering[i]
+	}
+	return 0
+}
+
+// computeLineMetricsEx places a line's items in the block direction: it
+// returns the line box's extent from its baseline toward the block-start
+// (maxAscent) and the block-end (maxDescent), and how far vertical-align
+// moves each item from the baseline (shifts). The line box height is
+// maxAscent + maxDescent.
 //
-// CSS 2.1 §10.8: line box height is determined by the tallest inline box.
-// Even empty inline elements (open/close tag with no text) still contribute
-// their font's line metrics (CSS 2.1 §9.4.2).
+// It is the block-direction half of blink::LogicalLineBuilder::CreateLine
+// (third_party/blink/renderer/core/layout/inline/logical_line_builder.cc:
+// 61-198 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the item results are
+// handled in logical order (HandleItemResults, :200-352) against the stack
+// of open inline boxes (InlineLayoutStateStack), each box's metrics are
+// united into its parent's when it closes, moved by its vertical-align, and
+// the line box's metrics are what is left at the bottom of the stack
+// (OnEndPlaceItems). CSS 2.1 §10.8.
 //
-// parentStyle is the block container's style, used to establish the root
-// inline box ("strut") per CSS 2.1 §10.8.1.
+// lineStyle is the root inline box's style, whose "strut" (CSS 2.1 §10.8.1)
+// is the line's minimum: the block container's style (parentStyle), or its
+// ::first-line style on the first line (InlineLayoutStateStack.
+// OnBeginPlaceItems). enteringSpanStack are the inline boxes still open from
+// earlier lines, outermost first. percentageBase resolves an inline box's
+// percentage padding.
 //
 // textContent is InlineItemsData.TextContent; it is used to identify the first
 // codepoint of each InlineItemText run so that @font-face unicode-range
 // coverage is respected when selecting the font for line-height computation.
 // An empty string disables coverage-aware resolution (safe fallback).
-func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, parentStyle *css.Style, textContent string) (maxAscent, maxDescent float64) {
-	var maxTopBottom float64 // tallest vertical-align:top/bottom element
-
-	// CSS 2.1 §10.8.1: "the minimum height consists of a minimum height
-	// above the baseline and a minimum height below it, exactly as if each
-	// line box starts with a zero-width inline box with the element's font
-	// and line height properties." This is the "strut".
-	if parentStyle != nil {
-		fontSize, _, _, _, _ := fontPropsFromStyle(parentStyle)
-		// CSS 2.1 §10.8.1: half-leading is allowed to be negative when
-		// line-height < ascent+descent. Mirror Blink (font_height.cc::AddLeading
-		// has no clamp): let strut ascent/descent go negative so a taller atomic
-		// inline (canvas, replaced) wins cleanly via the per-side max() below
-		// instead of leaking residual sub-pixel descent into the line box.
-		maxAscent, maxDescent = leadingAscentDescent(fontSize, resolvePrimaryFontPath(parentStyle, fonts), parentStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
+func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle, parentStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
+	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
+	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, parentStyle, enteringSpanStack)
+	// resultItems[i] is the index in the line's items of line.Results[i],
+	// or -1 for a result that adds none.
+	resultItems := make([]int, len(line.Results))
+	for i := range resultItems {
+		resultItems[i] = -1
 	}
-	// uniteAtomicInline joins an atomic inline's box into the line's
-	// metrics: its baseline metrics with its block margins
-	// (blink::LogicalLineBuilder::PlaceLayoutResult's box->metrics.Unite,
-	// core/layout/inline/logical_line_builder.cc:506-528 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), or, for vertical-align
-	// top / bottom, its margin box height.
-	uniteAtomicInline := func(r *InlineItemResult) {
-		if r.LayoutResult == nil {
-			return
-		}
-		childLogical := NewLogicalFragment(wdm, r.LayoutResult.Fragment)
-		blockSize := childLogical.BlockSize()
 
-		// CSS 2.1 §10.8.1: vertical-align:top/bottom elements don't
-		// participate in baseline alignment. They contribute to line
-		// height but not to maxAscent/maxDescent directly.
-		va := css.VerticalAlignBaseline
-		if r.Item.Style != nil {
-			va = r.Item.Style.GetVerticalAlign()
+	// lineRelative is a FontHeight from extents measured toward the line's
+	// block-start and block-end; lineToBlock is its own inverse.
+	lineRelative := func(blockStart, blockEnd float64) text.FontHeight {
+		over, under := wdm.lineToBlock(blockStart, blockEnd)
+		return text.FontHeight{Ascent: over, Descent: under}
+	}
+	// textResultMetrics is the height a text result gives its box. CSS
+	// Pseudo 4 §3.2.1: font-size and line-height are first-line allowed, so
+	// rStyle is the result's effective style: a first-line item contributes
+	// the overridden metrics.
+	textResultMetrics := func(r *InlineItemResult, rStyle *css.Style) text.FontHeight {
+		fontSize, _, _, _, _ := fontPropsFromStyle(rStyle)
+		// The box's text metrics are the primary font's, with the
+		// line-height's leading (InlineBoxState::ComputeTextMetrics,
+		// core/layout/inline/inline_box_state.cc:109-163 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). CSS 2.1 §10.8.1:
+		// a negative half-leading (line-height < font height) is valid.
+		primaryPath := resolvePrimaryFontPath(rStyle, fonts)
+		ascent, descent := blockAscentDescent(fontSize, primaryPath, fonts.Registry, wdm, centralBaseline)
+		if rStyle != nil {
+			ascent, descent = leadingAscentDescent(fontSize, primaryPath, rStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
 		}
-		if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-			// Track the tallest top/bottom-aligned element separately.
-			// CSS 2.1 §10.8.1: The margin-box height of top/bottom-aligned
-			// inline-blocks determines the minimum line-box height.
-			outerBlockSize := blockSize + r.Margins.BlockStart + r.Margins.BlockEnd
-			if outerBlockSize > maxTopBottom {
-				maxTopBottom = outerBlockSize
+		// Under line-height: normal, each font the run is drawn in joins
+		// with its own line-spacing leading (AccumulateUsedFonts,
+		// :248-264, called per text item by LogicalLineBuilder,
+		// logical_line_builder.cc:239-240). louis14 draws a run in one
+		// font, chosen by its first character's coverage.
+		if rStyle == nil || rStyle.IsLineHeightNormal() {
+			if usedPath := resolveFontPathForRun(rStyle, fonts, textContent, r.TextStart, r.TextEnd); usedPath != primaryPath {
+				ua, ud := leadingAscentDescent(fontSize, usedPath, text.FontHeightFromFont(fontSize, usedPath, fonts.Registry), fonts.Registry, wdm, centralBaseline)
+				ascent, descent = max(ascent, ua), max(descent, ud)
 			}
-			return
 		}
+		return lineRelative(ascent, descent)
+	}
 
+	// atomicInlineMetrics is an atomic inline's box around its baseline,
+	// with its block margins: blink::LogicalBoxFragment::BaselineMetrics, as
+	// LogicalLineBuilder::PlaceLayoutResult unites it into the atomic
+	// inline's box state (logical_line_builder.cc:506-528 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	atomicInlineMetrics := func(r *InlineItemResult) (text.FontHeight, bool) {
+		if r.LayoutResult == nil {
+			return text.FontHeight{}, false
+		}
+		blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
 		ascent, aligned := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
 		switch {
+		case isTopOrBottomAligned(r.Item.Style):
+			// CSS 2.1 §10.8.1: a top/bottom-aligned box is aligned by its
+			// margin box.
+			return lineRelative(r.Margins.BlockStart+ascent, blockSize-ascent+r.Margins.BlockEnd), true
 		case aligned:
 			// CSS 2.1 §10.8.1: block-direction margins contribute to
 			// the line box height. margin-block-start adds to the ascent
 			// (above the baseline) and margin-block-end adds to the descent.
-			totalAscent := r.Margins.BlockStart + ascent
-			descent := math.Max(0, blockSize-ascent+r.Margins.BlockEnd)
-			maxAscent = math.Max(maxAscent, totalAscent)
-			maxDescent = math.Max(maxDescent, descent)
+			return lineRelative(r.Margins.BlockStart+ascent, math.Max(0, blockSize-ascent+r.Margins.BlockEnd)), true
 		case centralBaseline:
-			maxAscent = math.Max(maxAscent, ascent)
-			maxDescent = math.Max(maxDescent, blockSize-ascent)
+			return lineRelative(ascent, blockSize-ascent), true
+		case r.Item.Style == nil || r.Item.Style.GetVerticalAlign() == css.VerticalAlignBaseline:
+			// A box that is not baseline-aligned sits on the baseline and
+			// adds nothing below it.
+			return lineRelative(ascent, math.Inf(-1)), true
 		default:
-			maxAscent = math.Max(maxAscent, ascent)
+			return lineRelative(ascent, 0), true
 		}
 	}
 
-	// CSS 2.1 §10.8.1: Elements with vertical-align: top/bottom "do not
-	// affect the calculation of the baseline." Track nesting depth so that
-	// children of top/bottom-aligned inline boxes are also excluded.
-	var topBottomDepth int
-
-	// rubyBaseDepth counts the ruby columns whose base line is being
-	// handled. uniteTopBottomAligned joins the height of a top/bottom-aligned
-	// inline box or text run into the line's, except in a ruby base.
+	// handleRubyBase unites the item results of a ruby column's base line
+	// into the box that is open where the column starts: Blink handles them
+	// by re-entering the line's own HandleItemResults
+	// (blink::LogicalLineBuilder::PlaceRubyColumn,
+	// core/layout/inline/logical_line_builder.cc:598-600 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So the base's inline
+	// boxes, text and atomic inlines join the line box as any others do
+	// (HandleOpenTag :355-370, the text branch of HandleItemResults
+	// :210-240, PlaceLayoutResult :506-528), and so does a ruby nested in
+	// the base (:289-291). The annotation lines are lines of their own and
+	// do not.
 	//
-	// no Blink analog for the exception: Blink aligns such an item in a ruby
-	// base to the line box edge like any other (the base's results are
-	// ordinary results of the line, see the InlineItemOpenRubyColumn case).
-	// louis14's ruby sub-line emitter still puts base text on the baseline,
-	// and RubyBlockPositionCalculator.PlaceLines grows the line from the
-	// baseline by the base's em height, so counting the item here as well
-	// would make room for it twice. It adds nothing to the line until the
-	// emitter aligns it (css-ruby decision log S25). An atomic inline with
-	// its own vertical-align: top / bottom is aligned by the emitter
-	// (rubyBaseAtomicInlineBlockOffset) and is counted, in uniteAtomicInline.
-	var rubyBaseDepth int
-	uniteTopBottomAligned := func(height float64) {
-		if rubyBaseDepth == 0 {
-			maxTopBottom = max(maxTopBottom, height)
-		}
-	}
-
-	// handleItemResult unites one item result's metrics into the line's.
-	var handleItemResult func(r *InlineItemResult)
-	handleItemResult = func(r *InlineItemResult) {
-		// CSS Pseudo 4 §3.2.1: font-size and line-height are first-line
-		// allowed; use the per-result effective style so first-line items
-		// contribute the overridden metrics (e.g. larger font_size grows
-		// the line's ascent/descent), and shared InlineItems on later lines
-		// stay at their original metrics.
-		rStyle := r.EffectiveStyle()
-		switch r.Item.Type {
-		case InlineItemCloseTag:
-			if rStyle != nil {
-				va := rStyle.GetVerticalAlign()
-				if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
+	// no Blink analog for what it leaves out: Blink opens the base's inline
+	// boxes on the line's stack, so their vertical-align applies as
+	// anywhere else. louis14's ruby sub-line emitter still puts the base's
+	// text and inline boxes on the baseline, and
+	// RubyBlockPositionCalculator.PlaceLines grows the line from the
+	// baseline by the base's em height. So here a base inline box is not
+	// shifted, and a top/bottom-aligned inline box or text run of a base
+	// adds nothing to the line until the emitter aligns it (css-ruby
+	// decision log S25). An atomic inline with its own vertical-align: top
+	// / bottom is aligned by the emitter (rubyBaseAtomicInlineBlockOffset),
+	// to the line box, so it waits for the line box here.
+	var handleRubyBase func(base []InlineItemResult)
+	handleRubyBase = func(base []InlineItemResult) {
+		var topBottomDepth int
+		for j := range base {
+			r := &base[j]
+			if r.Item == nil {
+				continue
+			}
+			rStyle := r.EffectiveStyle()
+			switch r.Item.Type {
+			case InlineItemOpenTag:
+				if rStyle == nil {
+					continue
+				}
+				if isTopOrBottomAligned(rStyle) {
+					topBottomDepth++
+				}
+				if topBottomDepth == 0 {
+					metrics, _ := states.textMetricsOf(rStyle)
+					states.current().metrics.Unite(metrics)
+				}
+			case InlineItemCloseTag:
+				if isTopOrBottomAligned(rStyle) {
 					topBottomDepth--
 				}
+			case InlineItemText:
+				if r.TextEnd > r.TextStart && topBottomDepth == 0 && !isTopOrBottomAligned(rStyle) {
+					states.current().metrics.Unite(textResultMetrics(r, rStyle))
+				}
+			case InlineItemControl:
+				if rStyle != nil {
+					metrics, _ := states.textMetricsOf(rStyle)
+					states.current().metrics.Unite(metrics)
+				}
+			case InlineItemAtomicInline:
+				metrics, ok := atomicInlineMetrics(r)
+				switch {
+				case !ok:
+				case isTopOrBottomAligned(r.Item.Style):
+					n := len(states.lineBox)
+					states.stack[0].pendingDescendants = append(states.stack[0].pendingDescendants,
+						PendingPositions{n, n, metrics, r.Item.Style.GetVerticalAlign()})
+				default:
+					states.current().metrics.Unite(metrics)
+				}
+			case InlineItemOpenRubyColumn:
+				if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
+					handleRubyBase(r.RubyColumn.BaseLine.Results)
+				}
 			}
+		}
+	}
 
+	for _, i := range logicalOrder(line.Results) {
+		r := &line.Results[i]
+		rStyle := r.EffectiveStyle()
+		switch r.Item.Type {
 		case InlineItemOpenTag:
-			// Empty inline boxes (e.g. <span></span>) have no InlineItemText but
-			// their box's metrics still count toward the line box height
-			// (CSS 2.1 §10.8).
-			if rStyle == nil {
-				return
-			}
-			va := rStyle.GetVerticalAlign()
-			if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-				topBottomDepth++
-			}
-			fontSize, _, _, _, _ := fontPropsFromStyle(rStyle)
-			// CSS 2.1 §10.8.1: distribute half-leading from line-height.
-			// Negative half-leading (when line-height < font-size) is valid
-			// and reduces the inline box's ascent/descent contribution.
 			// An inline box's metrics, even an empty one's, are its primary
 			// font's (LogicalLineBuilder::HandleOpenTag →
 			// InlineBoxState::ComputeTextMetrics, core/layout/inline/
-			// logical_line_builder.cc:355-370, inline_box_state.cc:116-131 @
+			// logical_line_builder.cc:355-370, inline_box_state.cc:109-163 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			ascent, descent := leadingAscentDescent(fontSize, resolvePrimaryFontPath(rStyle, fonts), rStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
-			// CSS 2.1 §10.8.1: Inside a vertical-align: top/bottom subtree,
-			// contribute to maxTopBottom instead of baseline calculation.
-			if topBottomDepth > 0 || va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-				uniteTopBottomAligned(ascent + descent)
-				return
+			box := states.OnOpenTag(rStyle, r.Item.Node)
+			resultItems[i] = box.fragmentStart
+			if rStyle != nil {
+				states.ComputeTextMetrics(box, rStyle)
+				states.ShouldCreateBoxFragmentForChild(box)
 			}
-			if ascent > maxAscent {
-				maxAscent = ascent
-			}
-			if descent > maxDescent {
-				maxDescent = descent
-			}
+
+		case InlineItemCloseTag:
+			states.OnCloseTagOf(r.Item.Node)
 
 		case InlineItemText:
 			if r.TextEnd <= r.TextStart {
-				return
+				continue
 			}
-			// Check if this text is inside a vertical-align: top/bottom subtree,
-			// or if its own style specifies top/bottom alignment.
-			isInTopBottom := topBottomDepth > 0
-			if !isInTopBottom && rStyle != nil {
-				va := rStyle.GetVerticalAlign()
-				isInTopBottom = va == css.VerticalAlignTop || va == css.VerticalAlignBottom
-			}
-			fontSize, _, _, _, _ := fontPropsFromStyle(rStyle)
-			// The box's text metrics are the primary font's, with the
-			// line-height's leading (InlineBoxState::ComputeTextMetrics,
-			// core/layout/inline/inline_box_state.cc:116-160 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). CSS 2.1 §10.8.1:
-			// a negative half-leading (line-height < font height) is valid.
-			primaryPath := resolvePrimaryFontPath(rStyle, fonts)
-			ascent, descent := blockAscentDescent(fontSize, primaryPath, fonts.Registry, wdm, centralBaseline)
-			if rStyle != nil {
-				ascent, descent = leadingAscentDescent(fontSize, primaryPath, rStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
-			}
-			// Under line-height: normal, each font the run is drawn in joins
-			// with its own line-spacing leading (AccumulateUsedFonts,
-			// :248-264, called per text item by LogicalLineBuilder,
-			// logical_line_builder.cc:239-240). louis14 draws a run in one
-			// font, chosen by its first character's coverage.
-			if rStyle == nil || rStyle.IsLineHeightNormal() {
-				if usedPath := resolveFontPathForRun(rStyle, fonts, textContent, r.TextStart, r.TextEnd); usedPath != primaryPath {
-					ua, ud := leadingAscentDescent(fontSize, usedPath, text.FontHeightFromFont(fontSize, usedPath, fonts.Registry), fonts.Registry, wdm, centralBaseline)
-					ascent, descent = max(ascent, ua), max(descent, ud)
-				}
-			}
-			if isInTopBottom {
-				uniteTopBottomAligned(ascent + descent)
-				return
-			}
-			if ascent > maxAscent {
-				maxAscent = ascent
-			}
-			if descent > maxDescent {
-				maxDescent = descent
-			}
+			states.current().metrics.Unite(textResultMetrics(r, rStyle))
+			resultItems[i] = states.AddItem()
 
 		case InlineItemControl:
-			// A control item (forced line break) counts its box's metrics, so a
-			// blank line in white-space: pre content has a text line's height
-			// (CSS 2.1 §10.8).
-			if rStyle == nil {
-				return
-			}
-			fontSize, _, _, _, _ := fontPropsFromStyle(rStyle)
 			// A forced break adds no metrics of its own in Blink
 			// (LogicalLineBuilder::HandleControlItem, logical_line_builder.cc:
 			// 429-438): it sits in its box, whose metrics are its primary
-			// font's.
-			ascent, descent := leadingAscentDescent(fontSize, resolvePrimaryFontPath(rStyle, fonts), rStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
-			if ascent > maxAscent {
-				maxAscent = ascent
+			// font's. So a blank line in white-space: pre content has a
+			// text line's height (CSS 2.1 §10.8).
+			if rStyle != nil {
+				metrics, _ := states.textMetricsOf(rStyle)
+				states.current().metrics.Unite(metrics)
 			}
-			if descent > maxDescent {
-				maxDescent = descent
-			}
+			resultItems[i] = states.AddItem()
 
 		case InlineItemAtomicInline:
-			uniteAtomicInline(r)
+			// blink::LogicalLineBuilder::PlaceAtomicInline
+			// (logical_line_builder.cc:466-504): the atomic inline is a box
+			// of its own, so that its vertical-align applies to it.
+			metrics, ok := atomicInlineMetrics(r)
+			if !ok {
+				continue
+			}
+			box := states.OnOpenAtomicInline(r.Item.Style)
+			box.metrics.Unite(metrics)
+			resultItems[i] = states.AddItem()
+			states.OnCloseTag()
 
 		case InlineItemOpenRubyColumn:
-			// The base line's item results are items of this line, in the
-			// box that is open where the column starts: Blink handles them
-			// by re-entering the line's own HandleItemResults
-			// (blink::LogicalLineBuilder::PlaceRubyColumn,
-			// core/layout/inline/logical_line_builder.cc:598-600 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So the base's
-			// inline boxes, text and atomic inlines join the line box as any
-			// others do (HandleOpenTag :355-370, the text branch of
-			// HandleItemResults :210-240, PlaceLayoutResult :506-528), and so
-			// does a ruby nested in the base (:289-291). The annotation lines
-			// are lines of their own and do not. louis14 leaves out the
-			// base's top/bottom-aligned boxes and text for now
-			// (uniteTopBottomAligned).
+			// The column is one item of the line: the box it is in moves
+			// its base and annotation together.
+			resultItems[i] = states.AddItem()
 			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
-				base := r.RubyColumn.BaseLine.Results
-				rubyBaseDepth++
-				for j := range base {
-					if base[j].Item != nil {
-						handleItemResult(&base[j])
-					}
-				}
-				rubyBaseDepth--
+				handleRubyBase(r.RubyColumn.BaseLine.Results)
 			}
 		}
 	}
-	for i := range line.Results {
-		handleItemResult(&line.Results[i])
-	}
+	states.OnEndPlaceItems()
 
-	// CSS 2.1 §10.8.1: After computing baseline-based line height, ensure
-	// the line is tall enough to contain top/bottom-aligned elements.
-	baselineHeight := maxAscent + maxDescent
-	if maxTopBottom > baselineHeight {
-		// Expand the line box symmetrically by increasing maxDescent.
-		maxDescent += maxTopBottom - baselineHeight
-	}
+	// A side nothing reaches is empty: no extent.
+	root := states.stack[0].metrics
+	maxAscent, maxDescent = wdm.lineToBlock(finiteOrZero(root.Ascent), finiteOrZero(root.Descent))
 
-	return
+	// A shift is toward line-under, which is the block-start in flipped
+	// lines.
+	toBlockEnd := 1.0
+	if wdm.IsFlippedLines() {
+		toBlockEnd = -1
+	}
+	blockShift := func(item int) float64 {
+		if item < 0 {
+			return 0
+		}
+		return toBlockEnd * states.lineBox[item]
+	}
+	shifts.results = make([]float64, len(resultItems))
+	for i, item := range resultItems {
+		shifts.results[i] = blockShift(item)
+	}
+	shifts.entering = make([]float64, len(enteringPlaceholders))
+	for i, item := range enteringPlaceholders {
+		shifts.entering[i] = blockShift(item)
+	}
+	return maxAscent, maxDescent, shifts
+}
+
+// finiteOrZero is v, or 0 for the negative infinity of an empty FontHeight
+// side.
+func finiteOrZero(v float64) float64 {
+	if math.IsInf(v, -1) {
+		return 0
+	}
+	return v
 }
 
 // countJustifyOpportunities counts the inter-word boundaries on a line that

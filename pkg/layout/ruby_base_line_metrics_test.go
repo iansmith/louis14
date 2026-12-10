@@ -77,7 +77,7 @@ func TestRubyBaseLine_JoinsLineMetrics(t *testing.T) {
 // `vertical-align: top` or `bottom`, or inside a box that is, is still put on
 // the line's baseline by the ruby sub-line emitter, and the base's em height
 // is measured from that baseline to place the annotation. So such items must
-// not also grow the line box as line-box-aligned content (maxTopBottom in
+// not also grow the line box as line-box-aligned content (handleRubyBase in
 // computeLineMetricsEx): the line would hold both the baseline-aligned box
 // and room for an aligned one. Until the emitter and
 // RubyBlockPositionCalculator.PlaceLines place them against the line box
@@ -87,7 +87,12 @@ func TestRubyBaseLine_JoinsLineMetrics(t *testing.T) {
 // Chrome 157 aligns them: each annotated case is 40px tall with #a at y 8 and
 // #m at y 11 (top) or 27 (bottom); the one without an annotation is 32px tall
 // with #m at y 3. An atomic inline with its own vertical-align: top is
-// already placed that way (last case, Chrome's rects).
+// already placed that way, and so is a whole ruby in a top- or bottom-aligned
+// inline box: the box's vertical-align moves the column
+// (InlineLayoutStateStack::ApplyBaselineShift), and the annotation goes on
+// the em height of the base where it then is (ComputeEmHeight,
+// ruby_utils.cc:82-108 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Those
+// cases have Chrome's rects.
 func TestRubyBaseLine_TopBottomAlignedIsNotCountedTwice(t *testing.T) {
 	m := rubyIB("m", 10, 10, "")
 	big := `<span id="a" style="font-size:32px">X</span>`
@@ -98,8 +103,10 @@ func TestRubyBaseLine_TopBottomAlignedIsNotCountedTwice(t *testing.T) {
 	}{
 		{"top-aligned span in the base", `<ruby><span id="a" style="font-size:32px;vertical-align:top">X</span><rt>x</rt></ruby>` + m, standIn},
 		{"bottom-aligned span in the base", `<ruby><span id="a" style="font-size:32px;vertical-align:bottom">X</span><rt>x</rt></ruby>` + m, standIn},
-		{"ruby in a top-aligned span", `<span style="vertical-align:top"><ruby>` + big + `<rt>x</rt></ruby></span>` + m, standIn},
-		{"ruby in a bottom-aligned span", `<span style="vertical-align:bottom"><ruby>` + big + `<rt>x</rt></ruby></span>` + m, standIn},
+		{"ruby in a top-aligned span", `<span style="vertical-align:top"><ruby>` + big + `<rt>x</rt></ruby></span>` + m,
+			map[string]fragRect{"c": {0, 0, 400, 40}, "a": {0, 8, 32, 32}, "m": {32, 11, 10, 10}}},
+		{"ruby in a bottom-aligned span", `<span style="vertical-align:bottom"><ruby>` + big + `<rt>x</rt></ruby></span>` + m,
+			map[string]fragRect{"c": {0, 0, 400, 40}, "a": {0, 8, 32, 32}, "m": {32, 27, 10, 10}}},
 		{"top-aligned span, no annotation", `<ruby><span id="a" style="font-size:32px;vertical-align:top">X</span></ruby>` + m,
 			map[string]fragRect{"c": {0, 0, 400, 29}, "a": {0, 0, 32, 32}, "m": {32, 16, 10, 10}}},
 		{"top-aligned atomic inline", `<ruby>` + rubyIB("a", 10, 32, "vertical-align:top") + `<rt>x</rt></ruby>` + m,
