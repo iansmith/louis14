@@ -50,6 +50,12 @@ import (
 //     number or a color, as if it were registered with that syntax. Blink
 //     starts no transition for an unregistered custom property unless
 //     transition-behavior allows a discrete one (:2578-2580, :2651-2657).
+//   - A custom property carried down to a descendant
+//     (propagateInheritedTransitionValue) reaches the descendant's longhands
+//     that hold var(), which substitute when read, but not a shorthand that
+//     holds var(): that one was expanded in the cascade
+//     (resolvePendingSubstitutions) and keeps the after-change value. Blink
+//     computes the descendant's style from the ancestor's animated style.
 //   - The cascade stores the `transition` shorthand unexpanded (as it did
 //     before this port), so the transition list is read from the longhands
 //     when transition-property is set and from the shorthand otherwise; a
