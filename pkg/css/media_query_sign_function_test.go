@@ -2,24 +2,15 @@ package css
 
 import "testing"
 
-// TestMediaQuerySignFunction is the Phase-0 RED specification for LOU-227:
-// WPT mediaqueries/mq-calc-sign-function-001..005. Each target wraps a calc()
-// containing sign() inside a media feature, exercised either through the
-// range syntax (`width > calc(...)`, `aspect-ratio > <ratio>`) or the
-// colon form (`grid: calc(...)`), at the WPT default 800x600 viewport with
-// the initial 16px root font size (1rem = 16px in MQ context per CSS Values 4
-// §10 / Media Queries 4 §1.3).
-//
-// All cases fail on current code:
-//   - 001-004 use range syntax, which parseFeatureNode does not parse → the
-//     whole `width > calc(...)` becomes a bare unknown Feature → Unknown.
-//   - 005 reaches the grid arm but the value is the raw calc() string, never
-//     evaluated → grid != "0" → False; the test wants True.
-//
-// Mirrors Blink's MediaQueryExpComparison range parsing
-// (CSSMathExpressionNode::ParseMathFunction kSign arm) in
-// third_party/blink/renderer/core/css/css_math_expression_node.cc and
-// media_query_parser.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+// TestMediaQuerySignFunction covers WPT
+// mediaqueries/mq-calc-sign-function-001..005 (LOU-227). Each wraps a
+// calc() containing sign() inside a media feature, through the range syntax
+// (`width > calc(...)`, `aspect-ratio > <ratio>`) or the colon form
+// (`grid: calc(...)`), at the WPT default 800x600 viewport with the initial
+// 16px font size (1rem = 16px in a media query, Media Queries 4 §1.3).
+// The value is a math function MediaQueryExpValue::Consume takes by its
+// type (third_party/blink/renderer/core/css/media_query_exp.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // sign(0)=0, sign(>0)=+1, sign(<0)=-1 (CSS Values 4 §10.7.3 sign()).
 func TestMediaQuerySignFunction(t *testing.T) {
@@ -28,28 +19,28 @@ func TestMediaQuerySignFunction(t *testing.T) {
 	cases := []struct {
 		name string
 		mq   string
-		want MediaQueryResult
+		want KleeneValue
 	}{
 		// 001: width > calc(1px * (1 + sign(16px - 1rem)))
 		// sign(16-16)=0 → 1px*(1+0)=1px → 800 > 1 → True.
 		{
 			name: "001 width > calc with sign(0) → True",
 			mq:   "@media (width > calc(1px * (1 + sign(16px - 1rem))))",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// 002: width > calc(-1px * sign(15px - 1rem))
 		// sign(15-16)=-1 → -1px*-1=1px → 800 > 1 → True.
 		{
 			name: "002 width > calc with sign(<0) → True",
 			mq:   "@media (width > calc(-1px * sign(15px - 1rem)))",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// 003: screen and (aspect-ratio > calc(sign(17px-1rem)*59) / calc(79*sign(17px-1rem)))
 		// sign(17-16)=+1 → 59/79. 800/600 = 4/3 ≈ 1.333 > 0.747 → True.
 		{
 			name: "003 aspect-ratio > calc-ratio with sign(>0) → True",
 			mq:   "@media screen and (aspect-ratio > calc(sign(17px - 1rem) * 59) / calc(79 * sign(17px - 1rem)))",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// 004: resolution > calc(-1dppx * sign(17px - 1rem))
 		// sign(17-16)=+1 → -1dppx*1 = -1dppx. Our resolution (96dpi = 1dppx)
@@ -57,14 +48,14 @@ func TestMediaQuerySignFunction(t *testing.T) {
 		{
 			name: "004 resolution > calc(negative dppx) → True",
 			mq:   "@media (resolution > calc(-1dppx * sign(17px - 1rem)))",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// 005: grid: calc(2 * sign(16px - 1rem))
 		// sign(16-16)=0 → 2*0=0 → grid: 0 → True (bitmap display has 0 grid bits).
 		{
 			name: "005 grid: calc evaluating to 0 → True",
 			mq:   "@media (grid: calc(2 * sign(16px - 1rem)))",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// 006 (already passing — regression guard): grid: calc(2 * sign(17px-1rem))
 		// sign(17-16)=+1 → 2*1=2 → grid: 2 → False (must NOT match; test wants
@@ -72,17 +63,14 @@ func TestMediaQuerySignFunction(t *testing.T) {
 		{
 			name: "006 grid: calc evaluating to non-zero → False",
 			mq:   "@media (grid: calc(2 * sign(17px - 1rem)))",
-			want: MediaQueryFalse,
+			want: KleeneFalse,
 		},
 	}
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mq := parseMediaQuery(c.mq[len("@media"):])
-			got := EvaluateMediaQuery(mq, vw, vh)
-			if got != c.want {
-				t.Fatalf("EvaluateMediaQuery(%q) = %v, want %v",
-					c.mq, got, c.want)
+			if got := evalMediaQueryText(t, c.mq[len("@media"):], vw, vh); got != c.want {
+				t.Fatalf("%s evaluates to %v, want %v", c.mq, got, c.want)
 			}
 		})
 	}

@@ -49,7 +49,7 @@ func replaceTreeCountingFunctions(v string, index, count int) string {
 			b.WriteString(v[i : end+1])
 			i = end + 1
 			continue
-		case (c == 's' || c == 'S') && (i == 0 || !isIdentContinue(v[i-1])):
+		case (c == 's' || c == 'S') && (i == 0 || !isNameCodePoint(v[i-1])):
 			if n, value, ok := matchTreeCountingFunction(v[i:], index, count); ok {
 				b.WriteString(strconv.Itoa(value))
 				i += n
