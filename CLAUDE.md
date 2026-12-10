@@ -36,11 +36,21 @@ GOTOOLCHAIN=go1.26.2 /opt/homebrew/bin/go <command>
 
 ## Blink as canonical reference
 
-The louis14 codebase is modeled on Blink's LayoutNG. When starting work on a new area — coding **or** planning — the first step is to look at what Blink/Chromium does: types, algorithms, abstractions. Mirror their type names, algorithm structure, and constraint-passing patterns; don't invent parallel vocabulary for a concept Blink already names. A plan written without a Blink survey is not an acceptable plan for this codebase.
+The louis14 codebase is modeled on Blink's LayoutNG. When starting work on a new area — coding **or** planning — the first step is to look at what Blink/Chromium does: types, algorithms, abstractions. Mirror their type and function names (see *Port naming* below), algorithm structure, and constraint-passing patterns; don't invent parallel vocabulary for a concept Blink already names. A plan written without a Blink survey is not an acceptable plan for this codebase.
 
 **The Blink survey is per work item, not a one-time chapter at the top of the plan.** Every numbered work item in a plan doc must independently cite the Blink type, algorithm, or file it mirrors, or explicitly note `no Blink analog: <reason>` if the item is genuinely louis14-specific. An upfront-only survey lets piecemeal items drift from Blink even when the plan's introduction looks aligned. Citations are SHA-pinned per the citation discipline below.
 
 When porting a Blink primitive, place it in the louis14 package that mirrors Blink's *source location*, not wherever a phase brief literally says. E.g. `platform/geometry/layout_unit.h` → `pkg/geometry/layoutunit`; `core/layout/geometry/physical_rect.h` → `pkg/geometry`. Blink's factoring is load-bearing.
+
+### Port naming and in-code Blink references
+
+louis14 is in effect a Go port of Blink: keep Blink's names as well as its algorithms, so any piece of louis14 can be found by grepping Chromium.
+
+- **Use Blink's type and function names**, or a close derivative (Go casing, an unexported form, a receiver in place of the class): `DatasetDOMStringMap` → `datasetDOMStringMap`, `ConvertPropertyNameToAttributeName` → `convertPropertyNameToAttributeName`. Use the Blink name even when a local name reads better. If Go forces a different name (a clash), the comment names the Blink symbol.
+- **Ported code should say where it came from.** Each ported type, and each function that ports a Blink function, carries a comment with the qualified Blink symbol and its source file under `third_party/blink/renderer/`, e.g. `// Port of DatasetDOMStringMap::SetItem (core/dom/dataset_dom_string_map.cc:180 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).` Small methods of a cited type need no comment of their own. Add `:line` when it helps find a branch inside a function.
+- **Pin the SHA**, as plan docs do (below): in the comment, or once per file in a `Vetted against Chromium @ <SHA>` line that covers the file's comments. The SHA records the revision ported from; re-pin only when re-porting.
+- A type or algorithm where a reader would expect a Blink counterpart, and there is none, says `no Blink analog: <reason>`.
+- **Scope:** code written or ported in the current ticket. Don't rewrite existing comments only to conform, and renaming an existing symbol to its Blink name is a structural change (universal §4) — raise it, don't do it in passing.
 
 ### Blink citation discipline
 
