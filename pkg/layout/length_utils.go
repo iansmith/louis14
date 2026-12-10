@@ -8,6 +8,44 @@ import (
 	"louis14/pkg/geometry/layoutunit"
 )
 
+// ComputeBlockSizeForFragment returns the border-box block size of a box
+// whose content is intrinsicContentBlockSize tall, and the block size of
+// the content box that leaves. The box's own block lengths size the border
+// box against border and padding alone, so a box shorter than its
+// block-axis scrollbar is not grown by it: the scrollbar stays whole, the
+// content box is empty, and the border box is smaller than border,
+// scrollbar and padding together.
+//
+// Mirrors blink::ComputeBlockSizeForFragment (core/layout/length_utils.cc:
+// 900-926 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) as BlockLayout-
+// Algorithm::FinishLayout calls it, with BorderPadding() and an intrinsic
+// size that includes border, scrollbar and padding: the size resolution of
+// ComputeBlockSizeForFragmentInternal (:805-896: ResolveMainBlockLength
+// :876-878, ComputeMinMaxBlockSizes :884-887, ClampSizeToMinAndMax :895).
+// The declared block size is the one CalculateInitialFragmentGeometry
+// resolved (geom.BorderBoxSize.BlockSize). Not here, decided by the caller
+// first: a fixed block size (:909-916), a table cell (:918-919), a
+// restricted table-cell child (:817-821).
+func ComputeBlockSizeForFragment(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, intrinsicContentBlockSize float64) (borderBoxBlockSize, contentBlockSize float64) {
+	borderPadding := geom.borderPadding()
+	blockScrollbar := geom.BlockScrollbarSum()
+	// The sizes below are border-box sizes less border and padding: the
+	// content box together with the scrollbar.
+	intrinsicSize := intrinsicContentBlockSize + blockScrollbar
+	size := intrinsicSize
+	if geom.BorderBoxSize.BlockSize != Indefinite {
+		size = max(0, geom.BorderBoxSize.BlockSize-borderPadding.BlockBorderPadding())
+	}
+	// CSS 2.1 §10.7: max first, then min, so min wins over a smaller max
+	// (MinMaxSizes::ClampSizeToMinAndMax). The intrinsic keywords are the
+	// intrinsic size.
+	if maxSize, ok := ResolveMaxBlockSizeWithIntrinsic(style, wdm, space, borderPadding, intrinsicSize); ok {
+		size = min(size, maxSize)
+	}
+	size = max(size, ResolveMinBlockSizeWithIntrinsic(style, wdm, space, borderPadding, intrinsicSize))
+	return size + borderPadding.BlockBorderPadding(), max(0, size-blockScrollbar)
+}
+
 // CalculateChildAvailableSize returns the content-box size a box offers its
 // children as available size: its border-box size shrunk by border,
 // scrollbar and padding (an Indefinite block-size stays Indefinite). An

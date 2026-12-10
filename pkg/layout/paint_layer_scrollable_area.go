@@ -332,23 +332,29 @@ func updateScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, mi
 	if a == nil {
 		return false
 	}
+	// The scrollport with the scrollbars and gutters: the border box less
+	// its border, not below zero (LayoutContentRect(kIncludeScrollbars),
+	// paint_layer_scrollable_area.cc:653-667 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An auto scrollbar is not
+	// added while the box shows none of its contents in the other axis.
+	border, _ := a.borderScrollbarOutsets()
+	size := result.Fragment.Size
+	portWidth := max(0, size.WidthF64()-border.Left-border.Right)
+	portHeight := max(0, size.HeightF64()-border.Top-border.Bottom)
 	// A box whose block size will grow after this layout (a table cell the
 	// table stretches to at least its content) is judged at that size.
 	if grow := minFinalBlockSize - NewLogicalFragment(wdm, result.Fragment).BlockSize(); grow > 0 {
 		if wdm.IsVertical() {
-			a.clientWidth += grow
+			portWidth += grow
 		} else {
-			a.clientHeight += grow
+			portHeight += grow
 		}
 	}
-	// The scrollport with the scrollbars and gutters (LayoutContentRect(
-	// kIncludeScrollbars)): an auto scrollbar is not added while the box
-	// shows none of its contents in the other axis.
-	_, scrollbar := a.borderScrollbarOutsets()
-	portWidth := a.clientWidth + scrollbar.Left + scrollbar.Right
-	portHeight := a.clientHeight + scrollbar.Top + scrollbar.Bottom
 	// HasHorizontalOverflow / HasVerticalOverflow: the scroll size against
-	// the scrollport less the other axis's scrollbar, if it exists.
+	// the scrollport less the other axis's scrollbar, if it exists. The
+	// scrollbar's whole thickness is taken off, without a floor: in a box
+	// narrower than a vertical scrollbar the client width is negative, and
+	// the horizontal scrollbar appears with the vertical one.
 	needsHorizontal, needsVertical := scrollbarExistence(node, style)
 	clientWidth, clientHeight := portWidth, portHeight
 	if needsVertical {

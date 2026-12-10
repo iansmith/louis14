@@ -1639,13 +1639,19 @@ func (b *BoxFragmentBuilder) Build() *LayoutResult {
 	// BorderScrollbarPadding start edge is.) For boxes without
 	// borders/padding (line boxes, anonymous boxes), boxData is nil and
 	// physSize is already the content size.
+	//
+	// A block-axis scrollbar thicker than the box is whole (ComputeBlock-
+	// SizeForFragment), so the box inside it has a negative size: a
+	// flipped block-start scrollbar (vertical-rl's right) then starts the
+	// content its whole thickness from the border, outside the box, as
+	// Blink's unclamped BorderScrollbarPadding start edge does.
 	convSize := physSize
 	var gutterLeft, gutterTop float64
 	if b.boxData != nil {
 		bd := b.boxData
-		w := physSize.Width - bd.Border.Left - bd.Border.Right - bd.Padding.Left - bd.Padding.Right - bd.Scrollbar.Left - bd.Scrollbar.Right
-		h := physSize.Height - bd.Border.Top - bd.Border.Bottom - bd.Padding.Top - bd.Padding.Bottom - bd.Scrollbar.Top - bd.Scrollbar.Bottom
-		convSize = PhysicalSize{Width: max(0, w), Height: max(0, h)}
+		w := max(0, physSize.Width-bd.Border.Left-bd.Border.Right-bd.Padding.Left-bd.Padding.Right) - bd.Scrollbar.Left - bd.Scrollbar.Right
+		h := max(0, physSize.Height-bd.Border.Top-bd.Border.Bottom-bd.Padding.Top-bd.Padding.Bottom) - bd.Scrollbar.Top - bd.Scrollbar.Bottom
+		convSize = PhysicalSize{Width: w, Height: h}
 		gutterLeft, gutterTop = bd.Scrollbar.Left, bd.Scrollbar.Top
 	}
 	conv := NewConverter(b.wdm, convSize)

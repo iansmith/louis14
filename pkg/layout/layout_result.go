@@ -875,11 +875,21 @@ func (lf LogicalFragment) BlockSize() float64 {
 // Blink LogicalBoxFragment::BlockEndScrollableOverflow
 // (logical_box_fragment.cc:86-91 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (lf LogicalFragment) BlockEndScrollableOverflow() float64 {
+	_, end := lf.BlockScrollableOverflow()
+	return end
+}
+
+// BlockScrollableOverflow returns the block-start and block-end edges of the
+// fragment's scrollable overflow, measured from the fragment's block-start
+// edge in this wrapper's writing direction: the block offset and block end
+// offset of blink::PhysicalBoxFragment::ScrollableOverflow() converted to a
+// LogicalRect (WritingModeConverter::ToLogical).
+func (lf LogicalFragment) BlockScrollableOverflow() (start, end float64) {
 	overflow := lf.fragment.ScrollableOverflow()
 	size := geomSizeToOld(overflow.Size)
 	conv := NewConverter(lf.wdm, geomSizeToOld(lf.fragment.Size))
 	offset := conv.ToLogicalOffset(PhysicalOffset{X: overflow.Offset.LeftF64(), Y: overflow.Offset.TopF64()}, size)
-	return offset.BlockOffset + ToLogicalSize(size, lf.wdm.WM).BlockSize
+	return offset.BlockOffset, offset.BlockOffset + ToLogicalSize(size, lf.wdm.WM).BlockSize
 }
 
 // MarginStrut tracks pending margins for CSS 2.1 §8.3.1 margin collapsing.

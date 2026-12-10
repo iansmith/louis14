@@ -62,6 +62,16 @@ func (fg FragmentGeometry) BlockScrollbarSum() float64 {
 	return fg.Scrollbar.BlockStart + fg.Scrollbar.BlockEnd
 }
 
+// borderPadding is fg without its scrollbars: the border and padding a
+// box's own lengths resolve against (Blink's border_padding, as against
+// border_scrollbar_padding; CalculateInitialFragmentGeometry,
+// core/layout/length_utils.cc:1699-1700 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (fg FragmentGeometry) borderPadding() FragmentGeometry {
+	fg.Scrollbar = LogicalEdges{}
+	return fg
+}
+
 // ClearBorderScrollbarPaddingBlockStart drops the block-start edge, for a
 // fragment that does not carry it. Mirrors Blink's BoxFragmentBuilder::
 // ClearBorderScrollbarPaddingBlockStart (box_fragment_builder.h:307-312 @
@@ -712,6 +722,13 @@ func CalculateInitialFragmentGeometry(
 	}
 
 	geom := NodeFragmentGeometry(node, style, wdm, pctBase)
+	// lengthGeom resolves the box's own lengths: against border and padding
+	// alone, as Blink passes border_padding to ComputeInlineSizeForFragment
+	// (CalculateInitialFragmentGeometry, length_utils.cc:1710-1713 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The inline scrollbar takes
+	// its room out of the content box afterwards.
+	lengthGeom := geom.borderPadding()
+	inlineScrollbar := geom.InlineScrollbarSum()
 
 	// Lazy cache for content-based MinMaxSizes — used by min/max-inline-size
 	// intrinsic keyword resolution (which must bypass the explicit-inline-size
@@ -751,8 +768,8 @@ func CalculateInitialFragmentGeometry(
 		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
 		contentSize := ResolveFitContentInlineSize(inlineVal, style, minMax, cbInline)
 		borderBoxInline = contentSize + geom.InlineBorderPadding()
-	} else if explicitInline, ok := ResolveInlineSize(style, wdm, space, geom); ok {
-		borderBoxInline = explicitInline.Float64() + geom.InlineBorderPadding()
+	} else if explicitInline, ok := ResolveInlineSize(style, wdm, space, lengthGeom); ok {
+		borderBoxInline = explicitInline.Float64() + lengthGeom.InlineBorderPadding()
 	} else if space.IsOrthogonalWritingModeRoot && !needsShrinkToFit(style) {
 		// §7.3: block-level orthogonal auto inline-size fills available space
 		// minus inline margins. Constrained by min/max inline-size.
@@ -794,10 +811,11 @@ func CalculateInitialFragmentGeometry(
 
 	// Apply min/max inline constraints (content-box comparison).
 	// CSS 2.1 §10.4: Apply max first, then min. This ensures min wins when min > max.
-	contentInline := borderBoxInline - geom.InlineBorderPadding()
-	if contentInline < 0 {
-		contentInline = 0
-	}
+	// contentInline is the content box less the inline scrollbar. The
+	// border box is never narrower than border and padding, so
+	// contentInline goes down to -inlineScrollbar: a box too narrow for
+	// its scrollbar, which the clamp below then fits.
+	contentInline := max(borderBoxInline-geom.InlineBorderPadding(), -inlineScrollbar)
 
 	// Resolve max-inline-size first (so min can override it).
 	maxInlineProp := "max-width"
@@ -828,8 +846,8 @@ func CalculateInitialFragmentGeometry(
 		if contentInline > maxInline {
 			contentInline = maxInline
 		}
-	} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, geom); ok {
-		mi := maxInline.Float64()
+	} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, lengthGeom); ok {
+		mi := maxInline.Float64() - inlineScrollbar
 		if contentInline > mi {
 			contentInline = mi
 		}
@@ -840,7 +858,7 @@ func CalculateInitialFragmentGeometry(
 	if wdm.IsVertical() {
 		minInlineProp = "min-height"
 	}
-	minInline := ResolveMinInlineSize(style, wdm, space, geom).Float64()
+	minInline := ResolveMinInlineSize(style, wdm, space, lengthGeom).Float64() - inlineScrollbar
 	if minInlineVal, ok := style.Get(minInlineProp); ok && IsIntrinsicKeyword(minInlineVal) {
 		// Intrinsic keyword min/max constraints must see the element's
 		// CONTENT intrinsic sizes (its children's contributions), not the
@@ -872,8 +890,11 @@ func CalculateInitialFragmentGeometry(
 	// effectively mean "auto" for block-level layout — the element sizes to its
 	// content. We detect them here and leave borderBoxBlock = Indefinite so that
 	// the layout algorithm determines the block-size from content.
+	// Like the inline size it is resolved against border and padding alone
+	// (ComputeInitialBlockSizeForFragment's border_padding, length_utils.cc:
+	// 1741-1742 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	blockVal := logicalBlockSizeValue(style, wdm)
-	borderBoxBlock := resolveInitialBorderBoxBlockSize(style, wdm, space, geom, blockVal)
+	borderBoxBlock := resolveInitialBorderBoxBlockSize(style, wdm, space, lengthGeom, blockVal)
 
 	// CSS Box Sizing 4 §5.1: aspect-ratio — when one dimension is definite
 	// and the other is auto, compute the auto dimension from the ratio.
@@ -931,10 +952,42 @@ func CalculateInitialFragmentGeometry(
 		}
 	}
 
-	borderBoxBlock = clampDefiniteBorderBoxBlock(style, wdm, space, geom, borderBoxBlock)
+	borderBoxBlock = clampDefiniteBorderBoxBlock(style, wdm, space, lengthGeom, borderBoxBlock)
+
+	// An inline size too small for the inline scrollbar keeps its size; the
+	// scrollbar is clamped into the content box (length_utils.cc:1715-1737
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink clamps before it
+	// resolves the block size; louis14 clamps here, once the aspect-ratio
+	// transfers above have settled the inline size.
+	// The block-axis scrollbar is left whole, as in Blink: the algorithm
+	// resolves the final block size against border and padding too
+	// (ComputeBlockSizeForFragment).
+	if contentBoxInline := borderBoxInline - lengthGeom.InlineBorderPadding(); inlineScrollbar > contentBoxInline {
+		geom.Scrollbar = clampInlineScrollbar(geom.Scrollbar, max(0, contentBoxInline))
+	}
 
 	geom.BorderBoxSize = LogicalSize{InlineSize: borderBoxInline, BlockSize: borderBoxBlock}
 	return geom
+}
+
+// clampInlineScrollbar fits scrollbar's inline edges into a content box of
+// contentBoxInlineSize, which is narrower than them: two edges (a
+// scrollbar-gutter on both) share it, a single edge takes all of it.
+// Mirrors the clamp in CalculateInitialFragmentGeometry (core/layout/
+// length_utils.cc:1715-1737, the two-edge split :1726-1735 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which keeps the border box at
+// the size border and padding alone give it (crbug.com/724255).
+func clampInlineScrollbar(scrollbar LogicalEdges, contentBoxInlineSize float64) LogicalEdges {
+	switch {
+	case scrollbar.InlineStart > 0 && scrollbar.InlineEnd > 0:
+		scrollbar.InlineStart = contentBoxInlineSize / 2
+		scrollbar.InlineEnd = contentBoxInlineSize - scrollbar.InlineStart
+	case scrollbar.InlineEnd > 0:
+		scrollbar.InlineEnd = contentBoxInlineSize
+	default:
+		scrollbar.InlineStart = contentBoxInlineSize
+	}
+	return scrollbar
 }
 
 // mayTransferAspectRatioToInline reports whether an auto inline-size takes
