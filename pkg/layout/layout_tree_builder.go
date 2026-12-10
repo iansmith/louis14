@@ -1104,6 +1104,14 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 	return result
 }
 
+// pseudoElementHasBox reports whether a ::before or ::after with this style
+// exists: it has content and is not display: none
+// (Element::UpdatePseudoElement).
+func pseudoElementHasBox(pseudoStyle *css.Style) bool {
+	contentValues, hasContent := pseudoStyle.GetContentValues()
+	return hasContent && len(contentValues) > 0 && pseudoStyle.GetDisplay() != css.DisplayNone
+}
+
 // createPseudoElement creates a LayoutInputNode for a ::before or ::after
 // pseudo-element if the element has matching CSS rules with content.
 // Returns nil if no pseudo-element should be generated.
@@ -1128,8 +1136,8 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	)
 
 	// Check if the pseudo-element has content using the rich parser.
-	contentValues, hasContent := pseudoStyle.GetContentValues()
-	if !hasContent || len(contentValues) == 0 || pseudoStyle.GetDisplay() == css.DisplayNone {
+	contentValues, _ := pseudoStyle.GetContentValues()
+	if !pseudoElementHasBox(pseudoStyle) {
 		// No box: the element has no such pseudo-element
 		// (Element::UpdatePseudoElement).
 		node.ClearPseudoElement(pseudoType)
@@ -2323,35 +2331,209 @@ func (b *LayoutTreeBuilder) applyImplicitListItemStep(node *html.Node, style *cs
 	b.counterCtx.UpdateCounterValue(node, "list-item", css.CounterIncrementType, step)
 }
 
-// isListOwnerElement reports whether n is an <ol>, <ul> or <menu> that
-// generates a box, whose items form their own list (ListItemOrdinal::
-// IsListOwner, html/list_item_ordinal.cc:21-36 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; ListOwnerMustHaveCSSBox is
-// stable). Style containment, which Blink also counts as a list owner, is
-// handled by the callers' containment checks.
-func (b *LayoutTreeBuilder) isListOwnerElement(n *html.Node) bool {
+// isListElement reports whether n is an <ol>, <ul> or <menu>, the elements
+// ListItemOrdinal::IsListOwner asks about (html/list_item_ordinal.cc:28-30 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isListElement(n *html.Node) bool {
 	switch n.TagName {
 	case "ol", "ul", "menu":
-		st := b.styles[n]
-		if st == nil {
-			return false
-		}
-		d := st.GetDisplay()
-		return d != css.DisplayNone && d != css.DisplayContents
+		return true
 	}
 	return false
 }
 
+// isListOwnerElement reports whether n is an <ol>, <ul> or <menu> that
+// generates a box, whose items form their own list (ListItemOrdinal::
+// IsListOwner, html/list_item_ordinal.cc:20-35 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; ListOwnerMustHaveCSSBox is
+// stable). Style containment, which Blink also counts as a list owner, is
+// handled by the callers' containment checks.
+func (b *LayoutTreeBuilder) isListOwnerElement(n *html.Node) bool {
+	if !isListElement(n) {
+		return false
+	}
+	st := b.styles[n]
+	if st == nil {
+		return false
+	}
+	d := st.GetDisplay()
+	return d != css.DisplayNone && d != css.DisplayContents
+}
+
+// enclosingList is ListItemOrdinal::EnclosingList (html/list_item_ordinal.cc:
+// 84-115 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with
+// CSSListCounterAccounting off (experimental, platform/
+// runtime_enabled_features.json5:1779): the nearest ancestor that is a list
+// owner — a list element with a box or an element with style containment
+// (IsListOwner, :20-35) — and, when there is none, the item's parent, which
+// "acts as our list for purposes of determining what other list items
+// should be numbered as part of the same list".
+func (b *LayoutTreeBuilder) enclosingList(item *html.Node) *html.Node {
+	var firstNode *html.Node
+	for parent := item.Parent; parent != nil; parent = parent.Parent {
+		if b.isListOwnerElement(parent) {
+			return parent
+		}
+		if st := b.styles[parent]; st != nil && st.ShouldApplyStyleContainment() {
+			return parent
+		}
+		if firstNode == nil {
+			firstNode = parent
+		}
+	}
+	return firstNode
+}
+
 // listItemOrdinal returns the list-item counter value for a marker.
-// Prefers the counter context when list-item has been explicitly established
-// (e.g. counter-reset: reversed(list-item) or counter-reset: list-item N);
-// falls back to DOM-sibling counting otherwise, so normal lists without an
-// explicit counter-reset still work.
+//
+// Blink numbers markers with ListItemOrdinal, which walks the DOM, and keeps
+// the counters context for counter(list-item). louis14 numbers them from the
+// counters context when list-item is in scope there (established by the
+// list's counter-reset, e.g. reversed(list-item) or list-item N), and by
+// counting DOM siblings otherwise. The two agree while the counter's scope
+// is the item's enclosing list. They part for a display: contents list with
+// no list owner above it: it resets no counter (EnterObject skips it) yet
+// EnclosingList still returns it, as the item's parent, so that case takes
+// ListItemOrdinal's own path.
 func (b *LayoutTreeBuilder) listItemOrdinal(node *html.Node) int {
+	if list := b.enclosingList(node); list != nil && isListElement(list) && !b.isListOwnerElement(list) {
+		return b.calcListItemOrdinalValue(list, node)
+	}
 	if b.counterCtx.IsCounterInScope(node, "list-item") {
 		return b.counterCtx.GetCounterValues(node, "list-item", true)[0]
 	}
 	return b.getListItemCounterValue(node)
+}
+
+// calcListItemOrdinalValue is ListItemOrdinal::CalcValue (html/
+// list_item_ordinal.cc:225-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// for an item whose enclosing list is its parent, a display: contents list,
+// with CSSListCounterAccounting and CSSCounterResetReversed off (both
+// experimental, platform/runtime_enabled_features.json5:1779, :1632):
+//   - the first item takes the list's initial counter, which only an <ol>
+//     has (HTMLOListElement::InitialCounter and IsReversed, html/
+//     html_olist_element.h:42-47, :56-61): its start, else the number of
+//     its items when reversed, else 1;
+//   - every later item takes the previous item's value plus its step, 1 or
+//     -1 when the list is reversed, or its own counter-increment;
+//   - an item with counter-set takes that value (CounterDirectives::
+//     CombinedValue, core/style/counter_directives.h:113-125), which is
+//     also how <li value> arrives (pkg/css maps it to counter-set).
+//
+// The values run from the first item to this one instead of recursing
+// through PreviousListItem (:147-196), whose previous item of the same list
+// is here the previous sibling that is a list item, the list's own
+// ::before and ::after included.
+func (b *LayoutTreeBuilder) calcListItemOrdinalValue(list, item *html.Node) int {
+	step, value := 1, 0
+	if list.TagName == "ol" {
+		_, reversed := list.GetAttribute("reversed")
+		initial, hasStart := 1, false
+		if start, ok := list.GetAttribute("start"); ok {
+			if n, err := strconv.Atoi(start); err == nil {
+				initial, hasStart = n, true
+			}
+		}
+		if reversed && !hasStart {
+			initial = b.initialCounterForReversedOrderedList(list)
+		}
+		// The first item's base is one step before the initial counter
+		// (CalcValue, :283-286).
+		if reversed {
+			step, value = -1, initial+1
+		} else {
+			value = initial - 1
+		}
+	}
+	for _, child := range b.listItemTraversalChildren(list) {
+		if !child.style.IsListItemDisplay() {
+			continue
+		}
+		if set, ok := counterSetValue(child.style, "list-item"); ok {
+			value = set
+		} else {
+			itemStep := step
+			if increment, ok := counterIncrementValue(child.style, "list-item"); ok {
+				itemStep = increment
+			}
+			// base::saturated_cast<int>(base_value + value_step), :289.
+			value = max(math.MinInt32, min(math.MaxInt32, value+itemStep))
+		}
+		if child.is(item) {
+			break
+		}
+	}
+	return value
+}
+
+// initialCounterForReversedOrderedList is ListItemOrdinal::
+// InitialCounterForReversedOrderedList (html/list_item_ordinal.cc:357-366 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with CSSListCounterAccounting
+// off: the number of list items NextListItem (:118-142) finds below the
+// list, at any depth, a list owner skipped with all it holds.
+func (b *LayoutTreeBuilder) initialCounterForReversedOrderedList(list *html.Node) int {
+	count := 0
+	var visit func(parent *html.Node)
+	visit = func(parent *html.Node) {
+		for _, child := range b.listItemTraversalChildren(parent) {
+			if child.node != nil && (b.isListOwnerElement(child.node) || child.style.ShouldApplyStyleContainment()) {
+				continue
+			}
+			if child.style.IsListItemDisplay() {
+				count++
+			}
+			if child.node != nil {
+				visit(child.node)
+			}
+		}
+	}
+	visit(list)
+	return count
+}
+
+// listItemTraversalChild is one child of an element in the order
+// LayoutTreeBuilderTraversal walks them: an element (node set), or the
+// element's own ::before or ::after (pseudo set).
+type listItemTraversalChild struct {
+	node   *html.Node
+	parent *html.Node
+	pseudo string
+	style  *css.Style
+}
+
+// is reports whether the child is the list item the builder numbers: the
+// element itself, or the synthetic node createPseudoElement makes for the
+// parent's pseudo-element.
+func (c listItemTraversalChild) is(item *html.Node) bool {
+	if c.node != nil {
+		return c.node == item
+	}
+	return item.Parent == c.parent && item.TagName == "::"+c.pseudo
+}
+
+// listItemTraversalChildren returns parent's ::before, its element children
+// and its ::after, leaving out those with no style or display: none, which
+// have no box and so no ordinal (ListItemOrdinal::Get, html/
+// list_item_ordinal.cc:66-74 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listItemTraversalChild {
+	parentStyle := b.styles[parent]
+	var children []listItemTraversalChild
+	addPseudo := func(pseudo string) {
+		if style := b.computePseudoStyleForScan(parent, parentStyle, pseudo); style != nil && pseudoElementHasBox(style) {
+			children = append(children, listItemTraversalChild{parent: parent, pseudo: pseudo, style: style})
+		}
+	}
+	addPseudo("before")
+	for _, child := range parent.Children {
+		if child.Type != html.ElementNode {
+			continue
+		}
+		if style := b.styles[child]; style != nil && style.GetDisplay() != css.DisplayNone {
+			children = append(children, listItemTraversalChild{node: child, parent: parent, style: style})
+		}
+	}
+	addPseudo("after")
+	return children
 }
 
 // counterStyleRules lazily indexes the document's @counter-style rules by
