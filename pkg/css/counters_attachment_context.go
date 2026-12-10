@@ -602,24 +602,29 @@ func (c *CountersAttachmentContext) GetCounterValues(node *html.Node, name strin
 	return values
 }
 
-// calculateCounterValue mirrors Blink CalculateCounterValue:
-//
-//	if IsSetOrReset(type) -> return new value;
-//	else                   -> int32-saturated add (current + value).
-//
-// Phase 1 implements increment / set only; the reset path runs through
-// CreateCounter, not this helper.
+// calculateCounterValue mirrors Blink CalculateCounterValue
+// (core/css/counters_attachment_context.cc:102-111 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a set or a reset replaces the
+// value; an increment is added, unless the sum leaves the range of a C++ int,
+// in which case the increment is ignored and the counter keeps its value
+// (base::CheckAdd(...).ValueOrDefault(counter_current_value)).
 func calculateCounterValue(kind CounterType, value, current int) int {
 	if kind.IsSetOrReset() {
 		return value
 	}
-	return saturatingAddInt32(current, value)
+	if sum := current + value; sum >= math.MinInt32 && sum <= math.MaxInt32 {
+		return sum
+	}
+	return current
 }
 
-// saturatingAddInt32 returns current+value clamped to int32 range.
-// CSS Lists §overflow requires saturation (Blink uses base::CheckAdd).
-// Phase 2 widens this to also clamp set / reset deltas; Phase 1 only
-// applies it to increment.
+// saturatingAddInt32 returns current+value clamped to the int32 range: the
+// sum of the directives one element declares for one counter, which Blink
+// clamps (CounterDirectives::AddIncrementValue, base::ClampAdd, and
+// CounterDirectives::CombinedValue, base::saturated_cast,
+// core/style/counter_directives.h:92-94, :113-125 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Applying an increment to a
+// counter is calculateCounterValue, which does not clamp.
 func saturatingAddInt32(current, value int) int {
 	const minI32 = -1 << 31
 	const maxI32 = (1 << 31) - 1
