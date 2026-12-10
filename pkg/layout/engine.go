@@ -172,14 +172,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// paint/paint_property_tree_builder.cc:3556 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The view's box carries
 	// the scroll state for the scroll bindings (NodeBoxes).
-	viewBox := &Box{Node: doc.Root, Width: le.viewport.width, Height: le.viewport.height}
-	viewContent := ctx.layoutViewContentRect()
-	// The viewport-defining element still scrolls its own contents in
-	// louis14, so they are not the view's to scroll (nil viewport).
-	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(IncludeScrollbarGutter),
-		layoutViewScrollableOverflow(ctx.LayoutView, result.Fragment, rootOffset, rootRelative, rootWDM, nil))
-	scrollDX, scrollDY := view.applyTo(viewBox, doc.Root.ScrollOffset)
-	ctx.LayoutView.scrollBox = viewBox
+	scrollDX, scrollDY := ctx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelative, rootWDM)
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
 	// A fixed-position box the view contains is the view's child, not the
 	// root's: it is not in the view's scrolling contents and does not move
@@ -198,10 +191,10 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// into the viewport. Mirrors Blink's StickyPositionScrollingConstraints
 	// computation, applied post-layout because absolute positions are not known
 	// until the full box tree is built.
-	applyStickyOffsets(rootBox, viewContent)
+	applyStickyOffsets(rootBox, ctx.layoutViewContentRect())
 	le.lastStyles = computedStyles
 	le.lastNodeBoxes = buildNodeBoxIndex([]*Box{rootBox})
-	le.lastNodeBoxes[doc.Root] = viewBox
+	le.lastNodeBoxes[doc.Root] = ctx.LayoutView.ScrollBox()
 
 	return []*Box{rootBox}
 }
@@ -412,10 +405,14 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		FrameViewCannotHaveScrollbars: scrollbarsOff,
 	}
 
-	result, _, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
+	result, rootSpace, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
 	if result == nil || result.Fragment == nil {
 		return nil
 	}
+	// louis14 never scrolls a frame's view, but the view has a scroll
+	// range, and where in it the unscrolled document sits is where its
+	// scrollbar thumbs are.
+	nestedCtx.LayoutView.updateScrollBox(doc.Root, html.ScrollOffset{}, result.Fragment, rootOffset, rootRelativeOffset(result, rootSpace), rootSpace.WritingDirection)
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, nestedCtx.SVGRoots)
 
 	return &NestedDocumentResult{

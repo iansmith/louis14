@@ -96,8 +96,8 @@ func (a *PaintLayerScrollableArea) setScrollableOverflow(overflow geometry.Physi
 
 // newLayoutViewScrollableArea returns the LayoutView's scrollable area: a
 // client rect of viewContent's size (the view has no border; scrollbars
-// are the gutters it reserves, and louis14 paints no viewport scrollbars)
-// over the view's scrollable overflow — louis14's
+// are the scrollbars and gutters it reserves) over the view's scrollable
+// overflow — louis14's
 // stand-in for UpdateScrollDimensions on the view's own fragment
 // (paint_layer_scrollable_area.cc:940-954 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose ScrollableOverflowRect

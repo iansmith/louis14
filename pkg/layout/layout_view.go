@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/html"
 )
 
 // ScrollbarMode mirrors mojom::blink::ScrollbarMode, the three answers of
@@ -55,8 +56,8 @@ type LayoutView struct {
 	// found needed.
 	hasHorizontalScrollbar, hasVerticalScrollbar bool
 	// scrollBox is the view's box, which carries its scroll offset and
-	// range (LayoutEngine.Layout builds it; NodeBoxes keys it by the
-	// Document node); nil for a frame's view, which louis14 never scrolls.
+	// range (updateScrollBox; NodeBoxes keys the top-level view's by the
+	// Document node).
 	scrollBox *Box
 }
 
@@ -208,8 +209,25 @@ func (v *LayoutView) WritingDirection() WritingDirectionMode {
 	return NewWritingDirectionMode(style)
 }
 
+// updateScrollBox builds the view's box for the layout just done — the
+// root's fragment at rootOffset, plus rootRelative when relatively
+// positioned, laid out in rootWDM — with the scroll range of the view's
+// scrollable area and the requested scroll offset clamped to it, and
+// returns the scrolled content offset. document is the Document node, the
+// LayoutView's node.
+//
+// The viewport-defining element still scrolls its own contents in louis14,
+// so they are not the view's to scroll (layoutViewScrollableOverflow's nil
+// viewport).
+func (v *LayoutView) updateScrollBox(document *html.Node, requested html.ScrollOffset, root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode) (dx, dy float64) {
+	v.scrollBox = &Box{Node: document, Width: v.size.Width, Height: v.size.Height}
+	area := newLayoutViewScrollableArea(v.OverflowClipRect(), v.ComputeScrollbars(IncludeScrollbarGutter),
+		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM, nil))
+	return area.applyTo(v.scrollBox, requested)
+}
+
 // ScrollBox returns the box that carries the view's scroll offset and
-// range, nil when the view is not scrolled (a frame's view).
+// range.
 func (v *LayoutView) ScrollBox() *Box {
 	return v.scrollBox
 }
