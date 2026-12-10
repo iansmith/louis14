@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -417,5 +418,206 @@ func TestTaskPostedInAFrameRunsAfterIt(t *testing.T) {
 	`, pngDataURL(t, 3, 2)))
 	if want := "frame;load;"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// PR #607 review 1: an uncaught exception is reported and the event loop
+// goes on (HTML "report an exception"). The scripts after the one that
+// threw still run, and so do the timers and frame callbacks the page had
+// registered; Execute returns the first error once the page is done.
+func TestUncaughtExceptionDoesNotStopTheEventLoop(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		scripts []string
+		wantErr string
+	}{
+		{"a script", []string{
+			`setTimeout(function () { document.body.setAttribute("data-timer", "ran"); }, 0);
+			 requestAnimationFrame(function () { document.body.setAttribute("data-frame", "ran"); });`,
+			`undefinedFunction();`,
+			`document.body.setAttribute("data-later", "ran");`,
+		}, "script 1"},
+		{"window.onload", []string{
+			`onload = function () {
+				setTimeout(function () { document.body.setAttribute("data-timer", "ran"); }, 0);
+				requestAnimationFrame(function () { document.body.setAttribute("data-frame", "ran"); });
+				document.body.setAttribute("data-later", "ran");
+				throw new Error("in onload");
+			};`,
+		}, "onload"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<html><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, tc.scripts...)
+			err := New().Execute(doc)
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Errorf("Execute error = %v, want one naming %q", err, tc.wantErr)
+			}
+			for _, name := range []string{"data-timer", "data-frame", "data-later"} {
+				if got := bodyAttr(t, doc, name); got != "ran" {
+					t.Errorf("%s = %q, want \"ran\"", name, got)
+				}
+			}
+		})
+	}
+}
+
+// PR #607 review 2: an animation style removes before any frame sampled it
+// dispatches no event. Its event delegate starts in the idle phase
+// (CSSAnimations::AnimationEventDelegate's previous_phase = Timing::kPhaseNone,
+// core/animation/css/css_animations.h:501-509 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the cancellation is no phase
+// change.
+func TestAnimationRemovedBeforeItsFirstFrameDispatchesNoEvent(t *testing.T) {
+	doc, _ := runAnimationScript(t, `<div id="c"></div>`, `
+		var c = document.getElementById("c");
+		var log = [];
+		["animationstart", "animationiteration", "animationend", "animationcancel"].forEach(function (type) {
+			c.addEventListener(type, function (e) { log.push(e.type + "@" + e.elapsedTime); });
+		});
+		c.className = "go";
+		document.getAnimations();
+		c.className = "";
+		document.getAnimations();
+		requestAnimationFrame(function () {
+			requestAnimationFrame(function () {
+				document.body.setAttribute("data-log", "[" + log.join(",") + "]");
+			});
+		});
+	`)
+	if got := bodyAttr(t, doc, "data-log"); got != "[]" {
+		t.Errorf("events = %q, want none", got)
+	}
+}
+
+// PR #607 review 3: the timeout of setTimeout is a WebIDL long
+// (`optional long timeout = 0`; DOMTimer::setTimeout takes an int,
+// core/scheduler/dom_timer.cc:170-174 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a fraction is truncated, NaN and
+// the infinities are 0, and a value beyond 32 bits wraps (2^31 to a negative
+// number, which is 0; 1e30 to 2^30 ms, twelve days). performance.now() is
+// the loop's time (review 5).
+func TestTimerDelayIsAWebIDLLong(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		setTimeout(note, 1e30, "1e30");
+		setTimeout(note, 2147483648, "2^31");
+		setTimeout(note, Infinity, "Infinity");
+		setTimeout(function () { note("1.9@" + performance.now()); }, 1.9);
+		setTimeout(note, -5, "-5");
+		setTimeout(note, NaN, "NaN");
+		setTimeout(function () { note("'7'@" + performance.now()); takeScreenshot(); }, "7");
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "2^31,Infinity,-5,NaN,1.9@1,'7'@7"; got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// PR #607 review 4: the first timer of a chain that gets the 4 ms minimum is
+// the seventh. A timer set outside a timer has nesting level 1 (the level of
+// the timer that is firing, 0, incremented), each timer a timer sets one
+// more, and the clamp applies above kSpecCompliantMaxTimerNestingLevel = 6
+// (core/scheduler/dom_timer.cc:56-62, :301, :311-314, :323-328 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTimerNestingClampStartsAtTheSeventhTimer(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var times = [];
+		function chain(n) {
+			setTimeout(function () {
+				times.push(performance.now());
+				if (n > 1) return chain(n - 1);
+				document.body.setAttribute("data-times", times.join(","));
+				takeScreenshot();
+			}, 0);
+		}
+		chain(9);
+	`)
+	if got, want := bodyAttr(t, doc, "data-times"), "0,0,0,0,0,0,4,8,12"; got != want {
+		t.Errorf("times = %q, want %q", got, want)
+	}
+}
+
+// PR #607 review 5: the clocks script reads follow the event loop's time:
+// Date.now(), new Date() and performance.now() advance with a timer's delay,
+// not with the wall clock, and a frame callback's timestamp is
+// performance.now(). Date keeps the rest of its behaviour.
+func TestScriptClocksFollowTheEventLoopsTime(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var date0 = Date.now(), perf0 = performance.now(), new0 = new Date().getTime();
+		setTimeout(function () {
+			document.body.setAttribute("data-elapsed",
+				[Date.now() - date0, performance.now() - perf0, new Date().getTime() - new0].join(","));
+			document.body.setAttribute("data-date", [
+				new Date(2020, 0, 2).getFullYear(), typeof Date(), new Date() instanceof Date,
+				Date.UTC(1970, 0, 1), new Date(5).getTime(), Date.prototype.constructor === Date,
+				Math.abs(performance.timeOrigin + performance.now() - Date.now()) < 1
+			].join(","));
+			requestAnimationFrame(function (time) {
+				document.body.setAttribute("data-frame", String(time === performance.now()));
+				takeScreenshot();
+			});
+		}, 250);
+	`)
+	if got, want := bodyAttr(t, doc, "data-elapsed"), "250,250,250"; got != want {
+		t.Errorf("elapsed (Date.now, performance.now, new Date) = %q, want %q", got, want)
+	}
+	if got, want := bodyAttr(t, doc, "data-date"), "2020,string,true,0,5,true,true"; got != want {
+		t.Errorf("Date behaviour = %q, want %q", got, want)
+	}
+	if got := bodyAttr(t, doc, "data-frame"); got != "true" {
+		t.Errorf("frame timestamp === performance.now(): %q, want true", got)
+	}
+}
+
+// PR #607 review 6: a second Execute for the same document goes on from the
+// document's time: its frames come after the first run's.
+func TestSecondExecuteContinuesTheDocumentsTime(t *testing.T) {
+	doc := parseHTML(t, `<html><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+		requestAnimationFrame(function (first) {
+			requestAnimationFrame(function (second) {
+				document.body.setAttribute("data-times", first + " " + second);
+			});
+		});
+	`)
+	eng := New()
+	for run, want := range [][2]float64{{frameMs(1), frameMs(2)}, {frameMs(3), frameMs(4)}} {
+		if err := eng.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		var first, second float64
+		if _, err := fmt.Sscan(bodyAttr(t, doc, "data-times"), &first, &second); err != nil {
+			t.Fatalf("run %d: data-times = %q: %v", run, bodyAttr(t, doc, "data-times"), err)
+		}
+		if math.Abs(first-want[0]) > 1e-6 || math.Abs(second-want[1]) > 1e-6 {
+			t.Errorf("run %d: frame times = %v, %v, want %v, %v", run, first, second, want[0], want[1])
+		}
+	}
+}
+
+// PR #607 review 7: timers stay in due order through clearing and through an
+// interval's rescheduling, whatever the order they were set in.
+func TestTimersKeepDueOrderThroughClearAndReschedule(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var log = [];
+		function note(what) { log.push(what + "@" + performance.now()); }
+		var ids = [];
+		[9, 3, 7, 1, 5, 8, 2, 6, 4].forEach(function (ms) { ids[ms] = setTimeout(note, ms, "t" + ms); });
+		var ticks = 0;
+		var interval = setInterval(function () {
+			note("i");
+			if (++ticks === 3) clearInterval(interval);
+		}, 3);
+		clearTimeout(ids[7]);
+		clearTimeout(ids[1]);
+		setTimeout(function () {
+			document.body.setAttribute("data-log", log.join(","));
+			takeScreenshot();
+		}, 10);
+	`)
+	want := "t2@2,t3@3,i@3,t4@4,t5@5,t6@6,i@6,t8@8,t9@9,i@9"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("order = %q, want %q", got, want)
 	}
 }
