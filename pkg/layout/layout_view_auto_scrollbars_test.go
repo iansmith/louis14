@@ -223,3 +223,36 @@ func TestLayoutViewAutoScrollbars_AutoHeightViewHasNoVerticalOne(t *testing.T) {
 		t.Errorf("fixed box ends at (%v, %v), want (800, 10000)", f.X+f.Width, f.Y+f.Height)
 	}
 }
+
+// With the hide-scrollbars setting no scrollbar exists, whatever the
+// overflow, and a stable gutter is still reserved. Chrome 157 with
+// --hide-scrollbars (the flag cmd/l14open's Chrome references are captured
+// with): a tall document and html { overflow: scroll } keep the 800x600
+// viewport; html { scrollbar-gutter: stable } leaves 800 less the gutter.
+func TestLayoutViewHideScrollbars(t *testing.T) {
+	const sb = 17.0
+	tests := []struct {
+		name, css, content string
+		wantRight          float64
+	}{
+		{"tall", ``, `<div style="height: 3000px"></div>`, 800},
+		{"tall and wide", ``, `<div style="height: 3000px; width: 3000px"></div>`, 800},
+		{"overflow: scroll", `html { overflow: scroll }`, ``, 800},
+		{"stable gutter", `html { scrollbar-gutter: stable }`, `<div style="height: 3000px"></div>`, 800 - sb},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := html.Parse(`<!doctype html><style>html, body { margin: 0 } ` + tt.css + `</style>` + tt.content +
+				`<div id="f" style="position: fixed; right: 0; bottom: 0; width: 1px; height: 1px"></div>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := NewLayoutEngine(800, 600)
+			engine.SetHideScrollbars(true)
+			root := engine.Layout(doc)[0]
+			if f := findBoxByID(root, "f"); f.X+f.Width != tt.wantRight || f.Y+f.Height != 600 {
+				t.Errorf("fixed box ends at (%v, %v), want (%v, 600)", f.X+f.Width, f.Y+f.Height, tt.wantRight)
+			}
+		})
+	}
+}

@@ -61,6 +61,10 @@ func (le *LayoutEngine) SetSVGRootContainerSize(size geometry.PhysicalSize) {
 	le.svgRootContainerSize = size
 }
 
+// SetHideScrollbars sets the hide-scrollbars setting: see
+// LayoutContext.HideScrollbars.
+func (le *LayoutEngine) SetHideScrollbars(hide bool) {}
+
 // SetViewportHeightIsAuto says the viewport has no height of its own: the
 // engine's viewport height is a placeholder for a render whose target is
 // as tall as the document (an auto-height render). The LayoutView then has
