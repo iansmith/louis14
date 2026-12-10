@@ -169,7 +169,9 @@ func TestLayoutViewScrollbars_PropagatedOverflowScroll(t *testing.T) {
 // Chrome 157 (15px scrollbar, 800px wide): each vertical row below lays
 // the content out 785 wide; the wide-child row keeps 800 and lifts a
 // `bottom: 0` fixed box by 15; a vertical scrollbar that makes a 790px
-// child overflow brings the horizontal one too.
+// child overflow brings the horizontal one too; `overflow-x: clip` on the
+// body or the root with a tall and wide child gives the vertical scrollbar
+// only, `overflow-y: clip` on the body the horizontal one only.
 func TestLayoutViewScrollbars_AutoOverflow(t *testing.T) {
 	sb := classicScrollbarWidth(&css.Style{})
 	const vw, vh = 800.0, 600.0
@@ -186,6 +188,13 @@ func TestLayoutViewScrollbars_AutoOverflow(t *testing.T) {
 		{"root auto, the vertical scrollbar makes the content too wide", "html { overflow: auto }", `<div id="c" style="height: 3000px; width: 790px"></div>`, sb, sb},
 		{"root auto, nothing overflows", "html { overflow: auto }", `<div id="c" style="height: 100px"></div>`, 0, 0},
 		{"root overflow-y auto with overflow-x hidden, tall and wide", "html { overflow-x: hidden; overflow-y: auto }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, sb, 0},
+		// `clip` on one axis leaves the other visible, which the viewport
+		// takes as auto (style_resolver.cc:3599-3611): css-overflow/
+		// overflow-body-propagation-007 and -008 against their `overflow:
+		// hidden auto` / `auto hidden` references.
+		{"body overflow-x clip, tall and wide", "body { overflow-x: clip }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, sb, 0},
+		{"body overflow-y clip, tall and wide", "body { overflow-y: clip }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, 0, sb},
+		{"root overflow-x clip, tall and wide", "html { overflow-x: clip }", `<div id="c" style="height: 3000px; width: 3000px"></div>`, sb, 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
