@@ -106,9 +106,33 @@ func (a *ResolvedAnimation) EndTime() html.AnimationTimeDelta {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *ResolvedAnimation) Attach(owner *html.Animation) {
 	if a.effectState == nil {
-		a.effectState = &effectState{}
+		a.effectState = newEffectState(nil)
 	}
 	a.owner = owner
+}
+
+// newEffectState is the state of a new effect with the given event delegate,
+// nil for none. Its calculated phase is the idle one, as
+// Timing::CalculatedTiming's is (`Phase phase = Phase::kPhaseNone`,
+// core/animation/timing.h:193-195 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): AnimationPhase keeps the order
+// of Timing::Phase, whose zero value is kPhaseBefore, so the idle phase is
+// set here, the one place an effectState is made.
+func newEffectState(eventDelegate *animationEventDelegate) *effectState {
+	return &effectState{eventDelegate: eventDelegate, calculatedPhase: PhaseNone}
+}
+
+// newAnimationEventDelegate mirrors the AnimationEventDelegate constructor
+// (core/animation/css/css_animations.h:501-509 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): previous_phase defaults to
+// Timing::kPhaseNone and previous_iteration to none.
+func newAnimationEventDelegate(animationTarget *html.Node, name string, document *html.Document) *animationEventDelegate {
+	return &animationEventDelegate{
+		animationTarget: animationTarget,
+		name:            name,
+		previousPhase:   PhaseNone,
+		document:        document,
+	}
 }
 
 // SetCancelTime mirrors AnimationEffect::SetCancelTime
@@ -1354,11 +1378,7 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 		} else {
 			// The new animation's effect gets its event delegate
 			// (css_animations.cc:2379-2385).
-			a.effectState = &effectState{eventDelegate: &animationEventDelegate{
-				animationTarget: node,
-				name:            a.Name,
-				document:        timeline.GetDocument(),
-			}}
+			a.effectState = newEffectState(newAnimationEventDelegate(node, a.Name, timeline.GetDocument()))
 			animation := html.NewCSSAnimation(timeline, a, node, i, a.Name)
 			animation.Animation.Play()
 			if a.Paused {

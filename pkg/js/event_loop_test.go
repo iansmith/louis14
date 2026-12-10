@@ -493,14 +493,16 @@ func TestAnimationRemovedBeforeItsFirstFrameDispatchesNoEvent(t *testing.T) {
 // PR #607 review 3: the timeout of setTimeout is a WebIDL long
 // (`optional long timeout = 0`; DOMTimer::setTimeout takes an int,
 // core/scheduler/dom_timer.cc:170-174 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a fraction is truncated, NaN and
-// the infinities are 0, and a value beyond 32 bits wraps (2^31 to a negative
-// number, which is 0; 1e30 to 2^30 ms, twelve days). performance.now() is
-// the loop's time (review 5).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is ECMAScript ToInt32: a
+// fraction is truncated, NaN and the infinities are 0, and a value beyond 32
+// bits wraps. 2^31 wraps to a negative number, which is 0; 2^32 + 5000 to
+// 5000; the double 1e30 is a multiple of 2^32, so it is 0 too (`1e30 | 0`).
+// performance.now() is the loop's time (review 5).
 func TestTimerDelayIsAWebIDLLong(t *testing.T) {
 	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
 		var log = [];
 		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		setTimeout(note, 4294967296 + 5000, "2^32+5000");
 		setTimeout(note, 1e30, "1e30");
 		setTimeout(note, 2147483648, "2^31");
 		setTimeout(note, Infinity, "Infinity");
@@ -509,7 +511,7 @@ func TestTimerDelayIsAWebIDLLong(t *testing.T) {
 		setTimeout(note, NaN, "NaN");
 		setTimeout(function () { note("'7'@" + performance.now()); takeScreenshot(); }, "7");
 	`)
-	if got, want := bodyAttr(t, doc, "data-log"), "2^31,Infinity,-5,NaN,1.9@1,'7'@7"; got != want {
+	if got, want := bodyAttr(t, doc, "data-log"), "1e30,2^31,Infinity,-5,NaN,1.9@1,'7'@7"; got != want {
 		t.Errorf("order = %q, want %q", got, want)
 	}
 }

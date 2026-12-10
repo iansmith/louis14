@@ -1,6 +1,7 @@
 package js
 
 import (
+	"container/heap"
 	"maps"
 	"slices"
 	"time"
@@ -24,17 +25,22 @@ import (
 
 // eventLoopTimeout is the time after which the event loop gives up on a
 // document that is still waiting: the ten seconds wptrunner gives a reftest
-// before it reports a timeout.
+// before it reports a timeout. Engine.deadline is the loop's time it
+// ends at.
 const eventLoopTimeout = 10 * time.Second
 
 // resetEventLoop starts the event loop anew for the document Execute is about
-// to run: time 0, the first layout pass as the latest frame, and no timer,
-// frame callback or posted task of an earlier document. A document's timers
+// to run: the document's time (0 for a new document; a document Execute ran
+// for before goes on from where its animation clock is), the first layout
+// pass as the latest frame, and no timer, frame callback or posted task of an
+// earlier document. A document's timers
 // and frame callbacks count their ids from 1 (DOMTimerCoordinator and
 // FrameRequestCallbackCollection belong to the document).
-func (e *Engine) resetEventLoop() {
-	e.now = 0
-	e.lastFrameTime = 0
+func (e *Engine) resetEventLoop(documentTime time.Duration) {
+	e.now = documentTime
+	e.lastFrameTime = documentTime
+	e.deadline = documentTime + eventLoopTimeout
+	e.timeOrigin = time.Now().UnixMilli() - documentTime.Milliseconds()
 	e.tasks = nil
 	e.frameCallbacks = nil
 	e.callbacksToInvoke = nil
@@ -82,7 +88,7 @@ func (e *Engine) runEventLoop() {
 		} else if !isFrame {
 			return
 		}
-		if next > eventLoopTimeout {
+		if next > e.deadline {
 			return
 		}
 		e.now = next
@@ -130,9 +136,11 @@ type domTimer struct {
 	// id is the timeout id (timeout_id_).
 	id int64
 	// due is the time the timer fires at, and sequence the order it was
-	// queued in among the timers due at the same time.
-	due      time.Duration
-	sequence int64
+	// queued in among the timers due at the same time. heapIndex is its
+	// place in the coordinator's queue, -1 while it is not queued.
+	due       time.Duration
+	sequence  int64
+	heapIndex int
 	// repeatInterval is the interval of a setInterval timer; isInterval is
 	// false for a setTimeout one (TimerBase::RepeatInterval).
 	repeatInterval time.Duration
@@ -148,18 +156,49 @@ type domTimer struct {
 // domTimerCoordinator holds a document's timers. Mirrors DOMTimerCoordinator
 // (core/scheduler/dom_timer.cc:98-153 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the timers by id, the id counter
-// and the nesting level of the timer that is firing.
+// and the nesting level of the timer that is firing. queue stands in for the
+// task runner's delayed task queue: the scheduled timers, first due first.
 type domTimerCoordinator struct {
 	timers            map[int64]*domTimer
+	queue             timerQueue
 	lastTimeoutID     int64
 	lastSequence      int64
 	timerNestingLevel int
 }
 
+// timerQueue is a heap of timers by due time, then by the order they were
+// scheduled in (container/heap).
+type timerQueue []*domTimer
+
+func (q timerQueue) Len() int { return len(q) }
+func (q timerQueue) Less(i, j int) bool {
+	if q[i].due != q[j].due {
+		return q[i].due < q[j].due
+	}
+	return q[i].sequence < q[j].sequence
+}
+func (q timerQueue) Swap(i, j int) {
+	q[i], q[j] = q[j], q[i]
+	q[i].heapIndex, q[j].heapIndex = i, j
+}
+func (q *timerQueue) Push(x any) {
+	timer := x.(*domTimer)
+	timer.heapIndex = len(*q)
+	*q = append(*q, timer)
+}
+func (q *timerQueue) Pop() any {
+	old := *q
+	timer := old[len(old)-1]
+	old[len(old)-1] = nil
+	*q = old[:len(old)-1]
+	timer.heapIndex = -1
+	return timer
+}
+
 // install mirrors DOMTimerCoordinator::Install: the timer gets the next id.
 func (c *domTimerCoordinator) install(timer *domTimer) {
 	c.lastTimeoutID++
-	timer.id = c.lastTimeoutID
+	timer.id, timer.heapIndex = c.lastTimeoutID, -1
 	if c.timers == nil {
 		c.timers = make(map[int64]*domTimer)
 	}
@@ -167,28 +206,38 @@ func (c *domTimerCoordinator) install(timer *domTimer) {
 }
 
 // schedule makes timer due after delay from now, behind the timers already
-// due at that time.
+// due at that time. The sum cannot overflow: a delay is a 32-bit number of
+// milliseconds (toWebIDLLong) and the loop's time ends at its deadline.
 func (c *domTimerCoordinator) schedule(timer *domTimer, now, delay time.Duration) {
 	c.lastSequence++
 	timer.due, timer.sequence = now+delay, c.lastSequence
+	if timer.heapIndex >= 0 {
+		heap.Fix(&c.queue, timer.heapIndex)
+	} else {
+		heap.Push(&c.queue, timer)
+	}
 }
 
 // removeByID mirrors DOMTimer::RemoveByID
 // (core/scheduler/dom_timer.cc:281-290 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *domTimerCoordinator) removeByID(id int64) {
+	timer := c.timers[id]
+	if timer == nil {
+		return
+	}
 	delete(c.timers, id)
+	if timer.heapIndex >= 0 {
+		heap.Remove(&c.queue, timer.heapIndex)
+	}
 }
 
 // next returns the timer that fires first, or nil when there is none.
 func (c *domTimerCoordinator) next() *domTimer {
-	var first *domTimer
-	for timer := range maps.Values(c.timers) {
-		if first == nil || timer.due < first.due || (timer.due == first.due && timer.sequence < first.sequence) {
-			first = timer
-		}
+	if len(c.queue) == 0 {
+		return nil
 	}
-	return first
+	return c.queue[0]
 }
 
 // setTimer is setTimeout (singleShot) and setInterval: handler runs as a task

@@ -68,8 +68,12 @@ type Engine struct {
 	// latest animation frame, the timers and the wait for the screenshot.
 	now           time.Duration
 	lastFrameTime time.Duration
+	deadline      time.Duration
 	timers        domTimerCoordinator
 	screenshot    screenshotWait
+	// timeOrigin is the wall-clock time, in ms since the Unix epoch, that
+	// the loop's time 0 stands for (registerScriptClocks).
+	timeOrigin int64
 
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
@@ -133,21 +137,24 @@ func New() *Engine {
 			if len(call.Arguments) > 2 {
 				args = slices.Clone(call.Arguments[2:])
 			}
-			timeout := call.Argument(1).ToFloat()
-			if math.IsNaN(timeout) {
-				timeout = 0
-			}
-			return vm.ToValue(e.setTimer(call.Argument(0), time.Duration(timeout*float64(time.Millisecond)), singleShot, args))
+			// `optional long timeout = 0`: DOMTimer::setTimeout and
+			// setInterval take an int of milliseconds
+			// (core/scheduler/dom_timer.cc:170-174, :224-228 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			timeout := time.Duration(toWebIDLLong(call.Argument(1))) * time.Millisecond
+			return vm.ToValue(e.setTimer(call.Argument(0), timeout, singleShot, args))
 		}
 	}
 	vm.Set("setTimeout", timerFn(true))
 	vm.Set("setInterval", timerFn(false))
 	clearTimer := func(call goja.FunctionCall) goja.Value {
-		e.timers.removeByID(call.Argument(0).ToInteger())
+		e.timers.removeByID(int64(toWebIDLLong(call.Argument(0))))
 		return goja.Undefined()
 	}
 	vm.Set("clearTimeout", clearTimer)
 	vm.Set("clearInterval", clearTimer)
+
+	e.registerScriptClocks()
 
 	// WPT reftest helpers. Tests load these via external
 	// <script src="/common/rendering-utils.js">,
@@ -192,6 +199,69 @@ function waitForCompositorReady() {
   return Promise.resolve();
 }
 `, false)
+
+// toWebIDLLong converts v to a WebIDL long, which is ECMAScript ToInt32: NaN
+// and the infinities are 0, a fraction is truncated, and the result is taken
+// modulo 2^32 into the signed 32-bit range
+// (https://webidl.spec.whatwg.org/#abstract-opdef-converttoint).
+func toWebIDLLong(v goja.Value) int32 {
+	f := v.ToFloat()
+	if math.IsNaN(f) || math.IsInf(f, 0) {
+		return 0
+	}
+	return int32(uint32(int64(math.Mod(math.Trunc(f), 1<<32))))
+}
+
+// registerScriptClocks makes the clocks script reads follow the event loop's
+// time instead of the wall clock: performance.now() is the loop's time in
+// ms, performance.timeOrigin the wall-clock time its zero stands for, and
+// Date.now() and `new Date()` their sum. A timer's delay then passes for
+// script as it passes for the animations.
+//
+// Blink's virtual time does the same: AutoAdvancingVirtualTimeDomain
+// overrides base::Time::Now and base::TimeTicks::Now for the process
+// (platform/scheduler/common/auto_advancing_virtual_time_domain.cc:15-31 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Date and
+// Performance::now (core/timing/performance.cc:1318-1320) read. louis14 does
+// not coarsen the time as Performance::now does (ClampTimeResolution).
+func (e *Engine) registerScriptClocks() {
+	e.timeOrigin = time.Now().UnixMilli()
+	performance := e.vm.NewObject()
+	_ = performance.Set("now", func() float64 { return frameTimeMs(e.now) })
+	_ = performance.DefineAccessorProperty("timeOrigin", e.vm.ToValue(func() float64 {
+		return float64(e.timeOrigin)
+	}), nil, goja.FLAG_FALSE, goja.FLAG_TRUE)
+	e.vm.Set("performance", performance)
+
+	install, err := e.vm.RunProgram(virtualDate)
+	if err != nil {
+		panic(fmt.Errorf("virtual Date: %w", err))
+	}
+	installFn, _ := goja.AssertFunction(install)
+	if _, err := installFn(goja.Undefined(), e.vm.ToValue(func() float64 {
+		return float64(e.timeOrigin + e.now.Milliseconds())
+	})); err != nil {
+		panic(fmt.Errorf("virtual Date: %w", err))
+	}
+}
+
+// virtualDate is a function that replaces the Date constructor by one whose
+// current time is its argument's result: Date.now(), `new Date()` and Date()
+// read it; everything else is the built-in Date, with the same prototype.
+var virtualDate = goja.MustCompile("virtualDate", `(function (now) {
+  var NativeDate = Date;
+  function VirtualDate() {
+    if (!new.target) return new NativeDate(now()).toString();
+    var args = arguments.length === 0 ? [now()] : Array.prototype.slice.call(arguments);
+    return Reflect.construct(NativeDate, args, new.target);
+  }
+  VirtualDate.prototype = NativeDate.prototype;
+  NativeDate.prototype.constructor = VirtualDate;
+  VirtualDate.now = now;
+  VirtualDate.parse = NativeDate.parse;
+  VirtualDate.UTC = NativeDate.UTC;
+  Date = VirtualDate;
+})`, false)
 
 // frameTimeMs converts an AnimationClock time to the milliseconds that
 // DOMHighResTimeStamp and CSSNumberish timeline times use.
@@ -303,8 +373,8 @@ func bodyOnloadHandler(doc *html.Document) string {
 }
 
 // Execute runs all scripts from the document against the DOM.
-// Scripts are executed in order. Any JS errors are returned but
-// callers may choose to log and continue rather than fail.
+// Scripts are executed in order. An uncaught error does not stop the page:
+// the first one is returned when the page is done, for the caller to log.
 // After all scripts run, any onload handler registered on the global
 // scope (window.onload = ... or just onload = ...) is called.
 // Then <body onload="..."> attribute is fired, and finally any
@@ -344,10 +414,11 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Transitions queue an event only when a listener for it exists.
 	doc.HasListenerType = ctx.hasListenerType
 	defer func() { doc.HasListenerType = nil }()
-	// The event loop starts at time 0 with nothing of an earlier document,
-	// and the animation clock follows it between frames.
-	e.resetEventLoop()
+	// The event loop starts at the document's time, 0 for a new document,
+	// with nothing of an earlier document, and the animation clock follows
+	// it between frames.
 	clock := &doc.AnimationClock
+	e.resetEventLoop(clock.CurrentTime())
 	clock.SetTickClock(func() time.Duration { return e.now })
 	clock.SetAllowedToDynamicallyUpdateTime(true)
 	defer clock.SetAllowedToDynamicallyUpdateTime(false)
@@ -356,29 +427,39 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// started become ready at timeline time 0.
 	e.updateAnimations()
 
+	// An uncaught exception is reported and the page goes on: the scripts
+	// after it, the load event and the event loop still run (HTML "report
+	// an exception", https://html.spec.whatwg.org/#report-an-exception).
+	// Execute returns the first one when the page is done.
+	var firstErr error
+	report := func(err error) {
+		if firstErr == nil {
+			firstErr = err
+		}
+	}
+
 	// Each step below is a task of the page's load. They run at time 0, in
 	// the frame the first layout pass was: each ends with the rendering
 	// update (updateAllLifecyclePhases).
-	runLoadTask := func(step func() error) error {
-		err := e.runTask(step)
+	runLoadTask := func(step func() error) {
+		report(e.runTask(step))
 		e.updateAllLifecyclePhases()
-		return err
 	}
 
 	// Execute each script in document order.
 	for i, script := range doc.Scripts {
-		if err := runLoadTask(func() error {
-			_, err := e.vm.RunString(script)
-			return err
-		}); err != nil {
-			return fmt.Errorf("script %d: %w", i, err)
-		}
+		runLoadTask(func() error {
+			if _, err := e.vm.RunString(script); err != nil {
+				return fmt.Errorf("script %d: %w", i, err)
+			}
+			return nil
+		})
 	}
 	// The timers the scripts set with no delay were queued before the load
 	// event's task.
 	e.runReadyTimers()
 	// The document's images finish loading before the window load event.
-	_ = runLoadTask(func() error {
+	runLoadTask(func() error {
 		e.startParsedImageLoads(ctx)
 		return nil
 	})
@@ -386,25 +467,25 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The window load event: window.onload, then the <body onload="...">
 	// attribute (per HTML, an event handler for the Window's load event;
 	// many WPT tests use this form directly), then load listeners.
-	if err := runLoadTask(func() error {
+	// A handler that throws does not keep the others from running.
+	runLoadTask(func() error {
+		var err error
 		if onloadVal := e.vm.Get("onload"); onloadVal != nil &&
 			!goja.IsUndefined(onloadVal) && !goja.IsNull(onloadVal) {
 			if fn, ok := goja.AssertFunction(onloadVal); ok {
-				if _, err := fn(goja.Undefined()); err != nil {
-					return fmt.Errorf("onload: %w", err)
+				if _, onloadErr := fn(goja.Undefined()); onloadErr != nil {
+					err = fmt.Errorf("onload: %w", onloadErr)
 				}
 			}
 		}
 		if onloadAttr := bodyOnloadHandler(doc); onloadAttr != "" {
-			if _, err := e.vm.RunString(onloadAttr); err != nil {
-				return fmt.Errorf("body onload: %w", err)
+			if _, onloadErr := e.vm.RunString(onloadAttr); onloadErr != nil && err == nil {
+				err = fmt.Errorf("body onload: %w", onloadErr)
 			}
 		}
 		ctx.fireDocumentLoadListeners()
-		return nil
-	}); err != nil {
 		return err
-	}
+	})
 
 	// Dispatch the other elements' load events (an iframe's: it has
 	// already loaded, the first layout pass fetched the content) to their
@@ -413,7 +494,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// core/html/html_frame_owner_element.cc:606-608 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <img>'s load comes
 	// from its ImageLoader instead.
-	_ = runLoadTask(func() error {
+	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
 			if node != doc.Root && node.TagName != "img" && ctx.hasEventListeners(node, "load") {
 				ctx.dispatchEvent(node, "load", false)
@@ -429,7 +510,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The caller's last layout pass paints what the loop left.
 	e.updateAllLifecyclePhases()
 
-	return nil
+	return firstErr
 }
 
 // fireTestRendered dispatches the reftest harness's "TestRendered" event:
