@@ -3,6 +3,8 @@ package layout
 import (
 	"strings"
 	"testing"
+
+	"louis14/pkg/html"
 )
 
 // The counter properties of a display: contents element do nothing: the
@@ -114,6 +116,20 @@ func TestListItemsOfADisplayContentsList(t *testing.T) {
 		// increment (core/style/counter_directives.h:113-125).
 		{"counter-set overrides the increment", `<div><ol` + contents + `><li>a</li><li style="counter-set: list-item 7; counter-increment: list-item 2">b</li><li>c</li></ol></div>`,
 			"::marker", []string{"1.", "7.", "8."}},
+		// An item's step is its counter-increment plus its own
+		// counter-reset (value_step = directives.CombinedValue(),
+		// html/list_item_ordinal.cc:238-240; core/style/
+		// counter_directives.h:113-125); a counter-reset alone changes
+		// nothing, reversed() with no integer adds 0, and counter-set still
+		// wins.
+		{"counter-reset on the item adds to its increment", `<div><ol` + contents + `><li>a</li><li style="counter-reset: list-item 5; counter-increment: list-item 2">b</li><li>c</li></ol></div>`,
+			"::marker", []string{"1.", "8.", "9."}},
+		{"counter-reset alone on the item", `<div><ol` + contents + `><li>a</li><li style="counter-reset: list-item 5">b</li><li>c</li></ol></div>`,
+			"::marker", []string{"1.", "2.", "3."}},
+		{"reversed() with no integer on the item", `<div><ol` + contents + `><li>a</li><li style="counter-reset: reversed(list-item); counter-increment: list-item 2">b</li><li>c</li></ol></div>`,
+			"::marker", []string{"1.", "3.", "4."}},
+		{"counter-set on the item beats its counter-reset", `<div><ol` + contents + `><li>a</li><li style="counter-reset: list-item 5; counter-set: list-item 20">b</li><li>c</li></ol></div>`,
+			"::marker", []string{"1.", "20.", "21."}},
 		{"items are the children with a list-item box", `<div><ol` + contents + `><li>a</li><li style="display: none">h</li><div style="display: list-item; list-style: decimal">d</div><li>c</li></ol></div>`,
 			"::marker", []string{"1.", "2.", "3."}},
 		{"list-item pseudo-elements of the list", `<style>.r::before { display: list-item; content: "before" } .r::after { display: list-item; content: "after" }</style><div><ol class="r"` + contents + `><li>x</li></ol></div>`,
@@ -134,6 +150,47 @@ func TestListItemsOfADisplayContentsList(t *testing.T) {
 			fl := layoutFallbackHTML(t, `<!DOCTYPE html>`+tc.src, nil)
 			if got := pseudoTexts(fl.root, tc.pseudo); strings.Join(got, " ") != strings.Join(tc.want, " ") {
 				t.Errorf("%s texts %v, want %v", tc.pseudo, got, tc.want)
+			}
+		})
+	}
+}
+
+// The ordinals of a display: contents list are calculated once for the
+// list, not once per marker: Blink keeps each item's value
+// (ListItemOrdinal::Value returns value_ unless it needs an update,
+// html/list_item_ordinal.cc:273-279 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and a reversed list's item count
+// (HTMLOListElement::InitialCounterForReversed and initial_counter_for_reversed_,
+// html/html_olist_element.h:68-76; RecalculateInitialCounterForReversed,
+// html_olist_element.cc:158-164). The work is bounded by counting the walks
+// over an element's children (listItemTraversalChildren): one for the list,
+// plus, for a reversed list, one per element below it for the item count.
+func TestListItemOrdinalsOfADisplayContentsListAreCalculatedOnce(t *testing.T) {
+	const items = 200
+	for _, tc := range []struct {
+		name           string
+		attributes     string
+		item           string
+		first, last    int
+		wantTraversals int
+	}{
+		{"counting up", ``, `<li>x</li>`, 1, items, 1},
+		{"reversed", ` reversed`, `<li>x</li>`, items, 1, 2 + items},
+		{"reversed, with elements in the items", ` reversed`, `<li><span><b>x</b></span></li>`, items, 1, 2 + 3*items},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><div><ol id="list"`+tc.attributes+` style="display: contents">`+strings.Repeat(tc.item, items)+`</ol></div>`, nil)
+			list := findDOMElement(fl.doc.Root, func(n *html.Node) bool { id, _ := n.GetAttribute("id"); return id == "list" })
+			builder := &LayoutTreeBuilder{styles: fl.styles}
+			var ordinals []int
+			for _, item := range list.Children {
+				ordinals = append(ordinals, builder.listItemOrdinal(item))
+			}
+			if len(ordinals) != items || ordinals[0] != tc.first || ordinals[items-1] != tc.last {
+				t.Errorf("%d ordinals, first %d, last %d; want %d, %d, %d", len(ordinals), ordinals[0], ordinals[len(ordinals)-1], items, tc.first, tc.last)
+			}
+			if builder.listItemTraversals != tc.wantTraversals {
+				t.Errorf("%d walks over an element's children for %d markers, want %d", builder.listItemTraversals, items, tc.wantTraversals)
 			}
 		})
 	}

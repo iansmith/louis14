@@ -30,6 +30,10 @@ type LayoutTreeBuilder struct {
 	// ::marker content resolution (counterStyleRules).
 	counterStyleMap map[string]css.CounterStyleRule
 
+	// listItemTraversals counts the calls of listItemTraversalChildren, so
+	// a test can bound the work of numbering a display: contents list.
+	listItemTraversals int
+
 	// fontConfig resolves font-family → font path for measuring the scaled
 	// initial-letter font (CSS Inline Layout 3 §7.5.1). Zero-value is safe:
 	// initial-letter sizing falls back to the cap-unit heuristic when no
@@ -2516,6 +2520,7 @@ func (c listItemTraversalChild) is(item *html.Node) bool {
 // have no box and so no ordinal (ListItemOrdinal::Get, html/
 // list_item_ordinal.cc:66-74 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listItemTraversalChild {
+	b.listItemTraversals++
 	parentStyle := b.styles[parent]
 	var children []listItemTraversalChild
 	addPseudo := func(pseudo string) {
