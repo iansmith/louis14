@@ -163,25 +163,16 @@ func emitRubyColumnFragments(
 	}
 }
 
-// countSubLineSpaces counts ASCII space characters in text items of a
-// sub-LineInfo: the justification opportunities ApplyJustification spreads
-// a ruby line's ruby-align space over. Mirrors the opportunity-counting in
-// countJustifyOpportunities (inline_layout.go) but for sub-lines.
-func countSubLineSpaces(line *LineInfo, textContent string) int {
-	if line == nil {
-		return 0
-	}
-	n := 0
-	for _, r := range line.Results {
-		if r.Item == nil || r.Item.Type != InlineItemText {
-			continue
-		}
-		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
-			continue
-		}
-		n += strings.Count(textContent[r.TextStart:r.TextEnd], " ")
-	}
-	return n
+// isCombinedText reports whether text in style is text-combine-upright text
+// in a vertical line: CSS Writing Modes 3 §9.1, the text is set horizontally
+// in the space of one character. The ruby sub-line emitter gives it its
+// inline space and no fragment, and the ruby em-height helpers give it no
+// block extent.
+//
+// no Blink analog: Blink wraps combined text in a LayoutTextCombine, an
+// atomic inline, so the line it sits on never sees its characters.
+func isCombinedText(style *css.Style, wdm WritingDirectionMode) bool {
+	return style != nil && wdm.IsVertical() && style.GetTextCombineUpright()
 }
 
 // openSubLineBox tracks an inline box (<rb>/<rbc>/<span>…) opened inside a
@@ -379,10 +370,10 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 // emitTextItem emits the fragment(s) for one InlineItemText result and returns
 // the advanced inline cursor.
 func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) float64 {
-	// CSS Writing Modes 3 §9.1.1: text-combine-upright: all in a vertical mode
-	// occupies inline space (already in the column width) but emits no fragment
-	// here — full tcy rendering is a later phase.
-	if e.wdm.IsVertical() && r.Item.Style != nil && r.Item.Style.GetTextCombineUpright() {
+	// Combined text occupies inline space (already in the column width) but
+	// emits no fragment here — full tcy rendering is a later phase.
+	// ApplyJustification leaves its spaces out for the same reason.
+	if isCombinedText(r.Item.Style, e.wdm) {
 		return inlinePos + r.InlineSize
 	}
 	content := e.textContent[r.TextStart:r.TextEnd]
@@ -428,48 +419,69 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 // emitJustifiedText emits one text run split at spaces, expanding each space by
 // justifyExpansion (ruby-align space-between/space-around). Mirrors the
 // justify-expansion path in createLineBoxEx applied to ruby sub-lines.
+//
+// The run keeps the width the column was sized from: the pieces and spaces
+// are placed at the offsets their text has within the unexpanded run and
+// together span r.InlineSize, so the run grows by its expansion and nothing
+// else. Blink likewise adds the expansion to the item's shape result and
+// inline size and shapes nothing again (blink::JustifyResults,
+// third_party/blink/renderer/core/layout/inline/justification_utils.cc:
+// 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
 func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, inlinePos, blockPos, fontSize, textHeight float64, parentNode *html.Node) float64 {
-	fontPath := resolveFontPath(r.Item.Style, e.fonts)
-	letterSpacing := r.Item.Style.GetLetterSpacing()
-	wordSpacing := r.Item.Style.GetWordSpacing()
-	features := text.GetFontFeatures(r.Item.Style)
-	spaceWidth := measureTextContent(" ", fontSize, fontPath, features, letterSpacing, 0, false)
-	for i, piece := range strings.Split(content, " ") {
-		if i > 0 {
-			expandedSpace := spaceWidth + e.justifyExpansion + wordSpacing
-			e.add(&PhysicalFragment{
-				Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-					InlineSize: expandedSpace,
-					BlockSize:  textHeight,
-				}, e.wdm.WM)),
-				Type:             FragmentText,
-				TextContent:      " ",
-				BidiLevel:        r.Item.BidiLevel,
-				Node:             parentNode,
-				Style:            r.Item.Style,
-				WritingDirection: e.wdm,
-			}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, expandedSpace)
-			inlinePos += expandedSpace
+	style := r.Item.Style
+	fontPath := resolveFontPath(style, e.fonts)
+	letterSpacing := style.GetLetterSpacing()
+	wordSpacing := style.GetWordSpacing()
+	features := text.GetFontFeatures(style)
+	vertical := isVerticalMeasurement(style, e.wdm)
+	// offsetAt is where byte k of content starts in the unexpanded run: the
+	// advance of the text before it, measured as the line breaker measured
+	// the run, plus the letter spacing that follows that text.
+	offsetAt := func(k int) float64 {
+		if k <= 0 {
+			return 0
 		}
-		if len(piece) == 0 {
-			continue
+		if k >= len(content) {
+			return r.InlineSize
 		}
-		pieceWidth := measureTextContent(piece, fontSize, fontPath, features, letterSpacing, 0, false)
+		before := measureTextContent(content[:k], fontSize, fontPath, features, letterSpacing, wordSpacing, vertical)
+		return min(before+letterSpacing, r.InlineSize)
+	}
+	// pos is the unexpanded offset of the next fragment, expanded the
+	// expansion of the spaces emitted so far. emit adds content up to byte
+	// end as one fragment.
+	pos, expanded := 0.0, 0.0
+	emit := func(fragmentText string, end int, expansion float64) {
+		next := offsetAt(end)
+		size := next - pos + expansion
 		e.add(&PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-				InlineSize: pieceWidth,
+				InlineSize: size,
 				BlockSize:  textHeight,
 			}, e.wdm.WM)),
 			Type:             FragmentText,
-			TextContent:      piece,
+			TextContent:      fragmentText,
 			BidiLevel:        r.Item.BidiLevel,
 			Node:             parentNode,
-			Style:            r.Item.Style,
+			Style:            style,
 			WritingDirection: e.wdm,
-		}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, pieceWidth)
-		inlinePos += pieceWidth
+		}, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos}, r.Item, size)
+		pos, expanded = next, expanded+expansion
 	}
-	return inlinePos
+	for start := 0; start < len(content); {
+		space := strings.IndexByte(content[start:], ' ')
+		if space < 0 {
+			emit(content[start:], len(content), 0)
+			break
+		}
+		space += start
+		if space > start {
+			emit(content[start:space], space, 0)
+		}
+		emit(" ", space+1, e.justifyExpansion)
+		start = space + 1
+	}
+	return inlinePos + r.InlineSize + expanded
 }
 
 // emitInlineBox pops the innermost open box and, if it paints or establishes a

@@ -221,7 +221,7 @@ func TestRubyBaseLine_RubyAlignReadsOnlyTheRuby(t *testing.T) {
 // grows by its expansion only: the text of a justified item takes the width
 // the column was sized from, so what follows it stays in place. Blink adds
 // the expansion to the item's shape result and inline size (JustifyResults,
-// third_party/blink/renderer/core/layout/inline/justification_utils.cc @
+// third_party/blink/renderer/core/layout/inline/justification_utils.cc:115-178 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); it does not measure the text
 // again. With the initial ruby-align the line is inset equally on both
 // sides, so the marks before and after the text are equally far from the

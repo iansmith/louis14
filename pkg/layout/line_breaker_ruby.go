@@ -7,40 +7,6 @@ import "louis14/pkg/css"
 //
 // Vetted against Chromium main @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 
-// rubyBaseLineStyle returns the line style of a ruby column's base line: the
-// style its ruby-align is read from. Blink uses the line breaker's current
-// style where the column opens, the ruby's
-// (`base_line.OverrideLineStyle(*current_style_)`,
-// blink::LineBreaker::AddRubyColumnResult, third_party/blink/renderer/core/
-// layout/inline/line_breaker.cc:3583 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which the column-open item
-// carries.
-//
-// no Blink analog for the second step: when the ruby's ruby-align is the
-// initial value, the style of the first inline box in the base (an <rb>)
-// that sets another one is used instead. Blink ignores ruby-align on <rb>;
-// css-ruby/ruby-align-001a.html, which Chrome fails, expects it to count.
-func rubyBaseLineStyle(columnOpenItem *InlineItem, baseLine *LineInfo) *css.Style {
-	var rubyStyle *css.Style
-	if columnOpenItem != nil {
-		rubyStyle = columnOpenItem.Style
-	}
-	if rubyStyle != nil && rubyStyle.GetRubyAlign() != css.RubyAlignSpaceAround {
-		return rubyStyle
-	}
-	if baseLine != nil {
-		for _, r := range baseLine.Results {
-			if r.Item == nil || r.Item.Type != InlineItemOpenTag || r.Item.Style == nil {
-				continue
-			}
-			if r.Item.Style.GetRubyAlign() != css.RubyAlignSpaceAround {
-				return r.Item.Style
-			}
-		}
-	}
-	return rubyStyle
-}
-
 // CreateSubLineInfo runs line breaking over a sub-range of items in
 // LineBreakerMaxContent mode and returns a freshly-built LineInfo for
 // that range. Used by handleRuby to build the base and annotation
@@ -124,10 +90,12 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// (OverrideLineStyle, SetIsRubyBase / SetIsRubyText, UpdateTextAlign,
 	// line_breaker.cc:3582-3598 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the ruby's style for the
-	// base line, and for an annotation line the style of the ruby-text box
+	// base line (`*current_style_` where the column opens, :3583, which the
+	// column-open item carries; an <rb> or other box inside the base is not
+	// consulted), and for an annotation line the style of the ruby-text box
 	// (`annotation_object.Style()`), which its placeholder item carries.
 	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd)
-	baseLine.LineStyle = rubyBaseLineStyle(item, baseLine)
+	baseLine.LineStyle = item.Style
 	baseLine.IsRubyBase = true
 	baseLine.TextAlign = baseLine.GetTextAlign()
 

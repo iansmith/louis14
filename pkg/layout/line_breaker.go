@@ -592,6 +592,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	// columns or sub-line role flags from the previous line.
 	line.IsRubyBase = false
 	line.IsRubyText = false
+	line.LineStyle = nil
 	line.RubyColumns = line.RubyColumns[:0]
 	lb.position = 0
 

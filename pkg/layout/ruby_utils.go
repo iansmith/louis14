@@ -75,7 +75,7 @@ func baseFontAscentFromSubLine(
 		// LayoutResult=nil atomic inline in computeLineMetricsEx at
 		// core/layout/inline/inline_layout_algorithm.cc @
 		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		if wdm.IsVertical() && r.Item.Style.GetTextCombineUpright() {
+		if isCombinedText(r.Item.Style, wdm) {
 			continue
 		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
@@ -146,7 +146,7 @@ func annotationEmHeightFromSubLine(
 		// atomic inline (zero). Mirrors the zero contribution of
 		// LayoutResult=nil atomic inlines in ruby_utils.cc ComputeEmHeight @
 		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		if wdm.IsVertical() && r.Item.Style.GetTextCombineUpright() {
+		if isCombinedText(r.Item.Style, wdm) {
 			continue
 		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
@@ -327,7 +327,7 @@ func emphasisMarkAscentFromLine(
 		}
 		// Same text-combine-upright carve-out as the sibling annotation
 		// helpers above: a combined unit contributes no block-axis ascent.
-		if wdm.IsVertical() && style.GetTextCombineUpright() {
+		if isCombinedText(style, wdm) {
 			continue
 		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(style)
@@ -387,15 +387,19 @@ const (
 //
 // Blink writes the expansion into the line's shape results (JustifyResults);
 // louis14 returns it per opportunity for the sub-line emitter to apply. The
-// opportunities are the line's ASCII spaces (countSubLineSpaces): Blink's
-// ShapeResultSpacing also counts the gaps between CJK ideographs, and leaves
-// out trailing spaces (EndOffsetForJustify), which louis14 does not.
+// opportunities are the line's ASCII spaces (countJustifyOpportunities):
+// Blink's ShapeResultSpacing also counts the gaps between CJK ideographs, and
+// leaves out trailing spaces (EndOffsetForJustify), which louis14 does not.
+// Combined text (isCombinedText) is left out: the sub-line emitter, which
+// reads wdm the same way, does not expand its spaces.
 func ApplyJustification(space float64, target JustificationTarget, line *LineInfo, textContent string, wdm WritingDirectionMode) (inset, expansion float64, ok bool) {
 	if space <= 0 {
 		return 0, 0, false
 	}
 	isRuby := target == JustificationTargetRubyText || target == JustificationTargetRubyBase
-	count := countSubLineSpaces(line, textContent)
+	count := countJustifyOpportunities(line, textContent, func(r *InlineItemResult) bool {
+		return isCombinedText(r.Item.Style, wdm)
+	})
 	if count == 0 {
 		if isRuby {
 			return space / 2, 0, true
