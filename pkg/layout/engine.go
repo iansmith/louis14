@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -27,6 +28,9 @@ type LayoutEngine struct {
 
 	// viewportHeightIsAuto: see SetViewportHeightIsAuto.
 	viewportHeightIsAuto bool
+
+	// hideScrollbars: see SetHideScrollbars.
+	hideScrollbars bool
 }
 
 type viewport struct {
@@ -58,6 +62,13 @@ func (le *LayoutEngine) SetDocumentFetcher(fetcher DocumentFetcher) {
 // svg_image.cc:462-466 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (le *LayoutEngine) SetSVGRootContainerSize(size geometry.PhysicalSize) {
 	le.svgRootContainerSize = size
+}
+
+// SetHideScrollbars sets the page's hide-scrollbars setting
+// (WebSettings::SetHideScrollbars, Chrome's --hide-scrollbars): see
+// LayoutContext.HideScrollbars.
+func (le *LayoutEngine) SetHideScrollbars(hide bool) {
+	le.hideScrollbars = hide
 }
 
 // SetViewportHeightIsAuto says the viewport has no height of its own: the
@@ -122,6 +133,9 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 
 		SVGRootContainerSize: le.svgRootContainerSize,
 		ViewportHeightIsAuto: le.viewportHeightIsAuto,
+		HideScrollbars:       le.hideScrollbars,
+		// SVG Images never see scrollbars (IsolatedSVGDocumentHost).
+		FrameViewCannotHaveScrollbars: !le.svgRootContainerSize.IsEmpty(),
 	}
 
 	// Phase 3: Find the root element (skip document-level wrapper nodes).
@@ -158,20 +172,16 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// paint/paint_property_tree_builder.cc:3556 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The view's box carries
 	// the scroll state for the scroll bindings (NodeBoxes).
-	viewBox := &Box{Node: doc.Root, Width: le.viewport.width, Height: le.viewport.height}
-	viewContent := ctx.layoutViewContentRect()
-	// The viewport-defining element still scrolls its own contents in
-	// louis14, so they are not the view's to scroll (nil viewport).
-	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(),
-		layoutViewScrollableOverflow(result.Fragment, rootPlacement, rootWDM, viewContent, nil))
-	scrollDX, scrollDY := view.applyTo(viewBox, doc.Root.ScrollOffset)
+	scrollDX, scrollDY := ctx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelative, rootWDM)
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
-	if (scrollDX != 0 || scrollDY != 0) && !layoutRoot.IsFixedContainer() {
-		// A fixed-position box the view contains is not in its scrolling
-		// contents (louis14 hangs it off the root fragment).
+	// A fixed-position box the view contains is the view's child, not the
+	// root's: it is not in the view's scrolling contents and does not move
+	// with a relatively positioned root (louis14 hangs it off the root
+	// fragment, so both shifts are taken back).
+	if dx, dy := scrollDX-rootRelative.X, scrollDY-rootRelative.Y; (dx != 0 || dy != 0) && !layoutRoot.IsFixedContainer() {
 		for _, child := range rootBox.Children {
 			if child.Position == css.PositionFixed {
-				shiftBox(child, scrollDX, scrollDY)
+				shiftBox(child, dx, dy)
 			}
 		}
 	}
@@ -181,10 +191,10 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// into the viewport. Mirrors Blink's StickyPositionScrollingConstraints
 	// computation, applied post-layout because absolute positions are not known
 	// until the full box tree is built.
-	applyStickyOffsets(rootBox, viewContent)
+	applyStickyOffsets(rootBox, ctx.layoutViewContentRect())
 	le.lastStyles = computedStyles
 	le.lastNodeBoxes = buildNodeBoxIndex([]*Box{rootBox})
-	le.lastNodeBoxes[doc.Root] = viewBox
+	le.lastNodeBoxes[doc.Root] = ctx.LayoutView.ScrollBox()
 
 	return []*Box{rootBox}
 }
@@ -279,6 +289,30 @@ func frameOwnerSource(ctx *LayoutContext, owner *html.Node) (src html.FrameSourc
 	return html.FrameSource{URL: uri}, true
 }
 
+// frameOwnerScrollbarsOff reports whether owner, a frame owner element,
+// turns its frame's scrollbars off: an <iframe> or <frame> whose
+// `scrolling` attribute is "no", "off" or "noscroll", ASCII
+// case-insensitively (HTML Rendering, "The page",
+// https://html.spec.whatwg.org/multipage/rendering.html#the-page).
+// Mirrors FrameOwner::ScrollbarMode() == kAlwaysOff, which
+// LayoutView::CalculateScrollbarModes reads (core/layout/layout_view.cc:
+// 702-707 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink sets it in
+// HTMLFrameElementBase::ParseAttribute; html_frame_element_base.cc is not
+// in the local Blink copy, so the three values are the specification's,
+// and "no" is checked against Chrome 157.
+func frameOwnerScrollbarsOff(owner *html.Node) bool {
+	if owner == nil || (owner.TagName != "iframe" && owner.TagName != "frame") {
+		return false
+	}
+	scrolling, _ := owner.GetAttribute("scrolling")
+	for _, off := range []string{"no", "off", "noscroll"} {
+		if strings.EqualFold(scrolling, off) {
+			return true
+		}
+	}
+	return false
+}
+
 // openFrameOwnerURL returns owner's content document, loading it only when
 // owner has none yet or its source (frameOwnerSource) changed since the
 // load. Blink loads the content frame when the owner is inserted into the
@@ -335,7 +369,10 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 // used (Document::CompleteURL, document.cc:7553 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so the fetchers stay
 // document-agnostic. Returns the root layout result, or nil if layout fails.
-func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHeight float64) *NestedDocumentResult {
+//
+// scrollbarsOff is set when the frame's owner element turns the frame's
+// scrollbars off (frameOwnerScrollbarsOff).
+func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHeight float64, scrollbarsOff bool) *NestedDocumentResult {
 	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, ctx.ImageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
 
 	rootElement := findRootElement(doc.Root)
@@ -363,12 +400,19 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		ImageFetcher:    ctx.ImageFetcher,
 		DocumentFetcher: ctx.DocumentFetcher,
 		FontConfig:      ctx.FontConfig,
+
+		HideScrollbars:                ctx.HideScrollbars,
+		FrameViewCannotHaveScrollbars: scrollbarsOff,
 	}
 
-	result, _, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
+	result, rootSpace, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
 	if result == nil || result.Fragment == nil {
 		return nil
 	}
+	// louis14 never scrolls a frame's view, but the view has a scroll
+	// range, and where in it the unscrolled document sits is where its
+	// scrollbar thumbs are.
+	nestedCtx.LayoutView.updateScrollBox(doc.Root, html.ScrollOffset{}, result.Fragment, rootOffset, rootRelativeOffset(result, rootSpace), rootSpace.WritingDirection)
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, nestedCtx.SVGRoots)
 
 	return &NestedDocumentResult{

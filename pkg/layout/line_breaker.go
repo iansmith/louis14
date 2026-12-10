@@ -149,6 +149,13 @@ type LineInfo struct {
 	// text-align) and text-align-last: justify at computedStyle level.
 	TextAlignLastJustify bool
 
+	// HangWidth is the inline size of the white space hanging at the end
+	// of the line: blink::LineInfo::HangWidth (inline/line_info.h:162 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), set by finishLine
+	// (computeTrailingSpaceWidth). The line box is narrower by it
+	// (createLineBoxEx).
+	HangWidth float64
+
 	// LineStyle is the style a ruby base or ruby text line is aligned with:
 	// blink::LineInfo::line_style_ as LineBreaker::AddRubyColumnResult
 	// overrides it (third_party/blink/renderer/core/layout/inline/
@@ -588,6 +595,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	line.HasForcedBreak = false
 	line.HasContent = false
 	line.IsLastLine = false
+	line.HangWidth = 0
 	line.TextAlignLastJustify = false
 	line.IsBlockInInline = false
 	line.BaseDirection = lb.space.WritingDirection.Dir
@@ -1020,17 +1028,7 @@ func (lb *LineBreaker) breakTextAtPreviousOpportunity(line *LineInfo, i int) boo
 // letter- and word-spacing included), keeps the breaker's position in
 // step, and resumes the next line at end.
 func (lb *LineBreaker) truncateTextResult(r *InlineItemResult, end int) {
-	measureStyle := lb.measuringStyle(r.Item)
-	isVertical := lb.isVerticalMeasurement(r.Item.Style)
-	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-	fontPath := resolveFontPath(measureStyle, lb.fonts)
-	features := text.GetFontFeatures(measureStyle)
-	letterSpacing, wordSpacing := 0.0, 0.0
-	if measureStyle != nil {
-		letterSpacing = measureStyle.GetLetterSpacing()
-		wordSpacing = measureStyle.GetWordSpacing()
-	}
-	w := measureTextContent(lb.itemsData.TextContent[r.TextStart:end], fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+	w := lb.measureResultText(r, lb.itemsData.TextContent[r.TextStart:end])
 	lb.position -= r.InlineSize - w
 	r.TextEnd = end
 	r.InlineSize = w
@@ -2205,17 +2203,7 @@ func (lb *LineBreaker) trailingCollapsibleSpaceWidth(line *LineInfo) float64 {
 		if !isCSSCollapsibleSpace(last) || cssPreservesWhitespace(r.Item.Style) {
 			return 0
 		}
-		measureStyle := lb.measuringStyle(r.Item)
-		fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-		fontPath := resolveFontPath(measureStyle, lb.fonts)
-		features := text.GetFontFeatures(measureStyle)
-		letterSpacing, wordSpacing := 0.0, 0.0
-		if measureStyle != nil {
-			letterSpacing = measureStyle.GetLetterSpacing()
-			wordSpacing = measureStyle.GetWordSpacing()
-		}
-		isVertical := lb.isVerticalMeasurement(r.Item.Style)
-		return r.InlineSize - measureTextContent(content[:len(content)-size], fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+		return r.InlineSize - lb.measureResultText(r, content[:len(content)-size])
 	}
 	return 0
 }
@@ -2391,6 +2379,109 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 	if lb.currentItemIndex >= len(lb.itemsData.Items) {
 		line.IsLastLine = true
 	}
+
+	// LineInfo::UpdateTextAlign's hang width (inline/line_info.cc:273-285
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Layout only: the
+	// intrinsic size passes build no line boxes.
+	if lb.mode == LineBreakerContent {
+		line.HangWidth = lb.computeTrailingSpaceWidth(line)
+	}
+}
+
+// isHangingSpace reports whether r hangs at the end of a line: a space or
+// another space separator (line_info.cc's IsHangingSpace, :17-19 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the other space separators are
+// the Zs characters but U+0020 and U+00A0, CSS Text 3 §4.1.2). louis14
+// stand-in: a tab too. Blink's tab is a control item, which hangs whole;
+// louis14 keeps tabs in the text.
+func isHangingSpace(r rune) bool {
+	return r == ' ' || r == '\t' || (r != '\u00A0' && unicode.Is(unicode.Zs, r))
+}
+
+// computeTrailingSpaceWidth returns the inline size of the white space that
+// hangs at the end of line. Mirrors LineInfo::ComputeTrailingSpaceWidth
+// (inline/line_info.cc:287-407 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// walking the results backwards:
+//
+//   - results opaque to white-space collapsing (tags, floats, out-of-flow
+//     boxes) are passed over; a control item or a text result that is all
+//     spaces hangs whole and the walk goes on; a text result that ends in
+//     spaces hangs by them and ends the walk; anything else ends it.
+//   - collapsible white space always hangs (louis14's finishLine has
+//     already taken the collapsible spaces off the line; what is left is the
+//     other space separators).
+//   - preserved white space on a wrapping line (pre-wrap) hangs; at the
+//     end of the last line or before a forced break it hangs conditionally,
+//     by the part of it that overflows the line only.
+//   - preserved white space that does not wrap (pre) and break-spaces do
+//     not hang.
+//
+// It reads the line and changes nothing in it. The justification end
+// offset Blink computes alongside is not ported.
+func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) float64 {
+	trailingSpacesWidth := 0.0
+	for i := len(line.Results) - 1; i >= 0; i-- {
+		r := &line.Results[i]
+		trailingItemWidth, willContinue := 0.0, false
+		switch r.Item.Type {
+		case InlineItemOpenTag, InlineItemCloseTag, InlineItemFloat, InlineItemOutOfFlow:
+			continue
+		case InlineItemControl:
+			trailingItemWidth, willContinue = r.InlineSize, true
+		case InlineItemText:
+			if r.TextEnd <= r.TextStart {
+				continue
+			}
+			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
+			switch trimmed := strings.TrimRightFunc(content, isHangingSpace); {
+			case len(trimmed) == len(content):
+			case trimmed == "":
+				trailingItemWidth, willContinue = r.InlineSize, true
+			default:
+				trailingItemWidth = min(max(r.InlineSize-lb.measureResultText(r, trimmed), 0), r.InlineSize)
+			}
+		}
+		if trailingItemWidth != 0 {
+			switch r.Item.Style.GetWhiteSpace() {
+			case css.WhiteSpacePreWrap:
+				if trailingSpacesWidth == 0 && (line.HasForcedBreak || line.IsLastLine) {
+					actualHangWidth := max(min(trailingItemWidth, line.Width-lb.availableWidth), 0)
+					if actualHangWidth != trailingItemWidth {
+						willContinue = false
+					}
+					trailingSpacesWidth += actualHangWidth
+				} else {
+					trailingSpacesWidth += trailingItemWidth
+				}
+			case css.WhiteSpacePre, css.WhiteSpaceBreakSpaces:
+				willContinue = false
+			default:
+				trailingSpacesWidth += trailingItemWidth
+			}
+		}
+		if !willContinue {
+			break
+		}
+	}
+	return trailingSpacesWidth
+}
+
+// measureResultText measures content, a part of text result r's text, in
+// the result's measuring style: soft hyphens stripped, letter- and
+// word-spacing included. Tabs are measured as glyphs, not to their tab
+// stops, as in every result the line breaker has broken.
+func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) float64 {
+	measureStyle := lb.measuringStyle(r.Item)
+	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
+	fontPath := resolveFontPath(measureStyle, lb.fonts)
+	features := text.GetFontFeatures(measureStyle)
+	letterSpacing, wordSpacing := 0.0, 0.0
+	if measureStyle != nil {
+		letterSpacing = measureStyle.GetLetterSpacing()
+		wordSpacing = measureStyle.GetWordSpacing()
+	}
+	isVertical := lb.isVerticalMeasurement(r.Item.Style)
+	return measureTextContent(content, fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
 }
 
 // rewindTrailingOpenTags removes the open tags at the end of line, moving

@@ -96,8 +96,8 @@ func (a *PaintLayerScrollableArea) setScrollableOverflow(overflow geometry.Physi
 
 // newLayoutViewScrollableArea returns the LayoutView's scrollable area: a
 // client rect of viewContent's size (the view has no border; scrollbars
-// are the gutters it reserves, and louis14 paints no viewport scrollbars)
-// over the view's scrollable overflow — louis14's
+// are the scrollbars and gutters it reserves) over the view's scrollable
+// overflow — louis14's
 // stand-in for UpdateScrollDimensions on the view's own fragment
 // (paint_layer_scrollable_area.cc:940-954 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose ScrollableOverflowRect
@@ -282,16 +282,25 @@ func canHaveOverflowScrollbars(node *LayoutInputNode) bool {
 // its overflow: the early exit of PaintLayerScrollableArea::
 // ComputeScrollbarExistence (core/paint/paint_layer_scrollable_area.cc:
 // 1738-1747 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) —
-// !CanHaveOverflowScrollbars, IsFieldset() or IsFrameSet(); a fieldset's
-// anonymous content box scrolls for it. The exit's other terms are not
-// node properties here: scrollbar-width: none is classicScrollbarWidth's
-// zero, and louis14 has neither a visual viewport nor a hide-scrollbars
-// setting. IsFieldsetContainer is narrower than Blink's IsFieldset(): a
+// !CanHaveOverflowScrollbars, the hide-scrollbars setting, IsFieldset() or
+// IsFrameSet(); a fieldset's anonymous content box scrolls for it. The
+// exit's other terms are not node properties here: scrollbar-width: none
+// is classicScrollbarWidth's zero, and louis14 has no visual viewport.
+// IsFieldsetContainer is narrower than Blink's IsFieldset(): a
 // fieldset whose display louis14 does not lay out as a fieldset container
 // (inline, table and table parts; IsFieldsetContainerElement) keeps its
 // scrollbars.
 func neverHasScrollbars(node *LayoutInputNode) bool {
-	return node.IsFieldsetContainer() || node.IsFrameSet() || !canHaveOverflowScrollbars(node)
+	return node.IsFieldsetContainer() || node.IsFrameSet() || !canHaveOverflowScrollbars(node) || hideScrollbars(node)
+}
+
+// hideScrollbars reports whether the page node is in has the
+// hide-scrollbars setting (LayoutContext.HideScrollbars; Blink's
+// GetFrame()->GetSettings()->GetHideScrollbars()), read off the view of
+// node's document. False for a node outside a document being laid out.
+func hideScrollbars(node *LayoutInputNode) bool {
+	view := node.DocumentElement().LayoutView()
+	return view != nil && view.hideScrollbars
 }
 
 // settleScrollbarsAfterLayout brings node's overflow:auto scrollbars up to

@@ -77,9 +77,10 @@ func TestViewportScrollbars_FixedBackgroundOfABox(t *testing.T) {
 // TestViewportScrollbars_StripsDoNotOverlap pins that the corner between
 // the viewport's vertical and horizontal scrollbar strips is filled once
 // (PR #602 review, finding 6): a translucent canvas color is as dark in
-// the corner as in either strip.
+// the corner as in either strip. The scrollbars over the strips are
+// transparent (scrollbar-color), so the strips themselves show.
 func TestViewportScrollbars_StripsDoNotOverlap(t *testing.T) {
-	img := render.RenderPage(t, `<!doctype html><html style="margin:0;overflow:scroll;background:rgba(0,0,255,0.5)"><body style="margin:0"></body></html>`, 200, 100)
+	img := render.RenderPage(t, `<!doctype html><html style="margin:0;overflow:scroll;scrollbar-color:transparent transparent;background:rgba(0,0,255,0.5)"><body style="margin:0"></body></html>`, 200, 100)
 	right, bottom, corner := img.RGBAAt(190, 40), img.RGBAAt(100, 90), img.RGBAAt(190, 90)
 	if right != bottom || corner != right {
 		t.Errorf("right strip %v, bottom strip %v, corner %v; want all three the same", right, bottom, corner)

@@ -3196,9 +3196,23 @@ func createLineBoxEx(
 	// extent, inline/inline_layout_algorithm.cc:380, :622 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the text-align offset
 	// moves the line box, not its children (:479-486): the children are
-	// placed relative to the line's content start, and the caller adds
-	// alignOffset to the line box's offset.
+	// placed relative to the line box's start, and the caller adds
+	// lineOffset to the line box's offset.
 	inlineSize := max(inlinePos-alignOffset, 0)
+	// Hanging white space is outside the line box: the box is narrower by
+	// it, and in an RTL line, where it hangs off the line-left edge, the
+	// box starts after it (InlineLayoutAlgorithm::CreateLine, :378-387,
+	// with AdjustLineOffsetForHanging, :304-311, same SHA). The hang does
+	// not move the line: text-align still places the line by its whole
+	// width (Blink's LineInfo::WidthForAlignment is not ported).
+	lineOffset := alignOffset
+	if line.HangWidth != 0 {
+		inlineSize = max(inlineSize-line.HangWidth, 0)
+		if line.BaseDirection == DirectionRTL {
+			lineOffset += line.HangWidth
+		}
+		lineBuilder.SetHangInlineSize(line.HangWidth)
+	}
 	if truncator != nil {
 		inlineSize = truncator.TruncateLine(inlineSize, &lineBox, LineBoxPlacement{
 			LineOffsetForTextAlign: alignOffset,
@@ -3210,12 +3224,12 @@ func createLineBoxEx(
 	}
 	lineBuilder.SetInlineSize(inlineSize)
 	for _, c := range lineBox {
-		c.Offset.InlineOffset -= alignOffset
+		c.Offset.InlineOffset -= lineOffset
 		lineBuilder.AddChildWithRelativeOffset(c.Fragment, c.Offset, c.RelativeOffset)
 	}
 
 	result := lineBuilder.Build()
-	return result.Fragment, lineHeight, maxAscent, alignOffset, lineOOFCandidates
+	return result.Fragment, lineHeight, maxAscent, lineOffset, lineOOFCandidates
 }
 
 // atomicInlineLineTop is the block offset of an atomic inline's border box in

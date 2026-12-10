@@ -1106,15 +1106,17 @@ func runVisualTest(t *testing.T, tc visualTestCase) {
 	tmpDir := t.TempDir()
 	actualPath := filepath.Join(tmpDir, "actual.png")
 
-	// Render HTML to PNG
-	var err error
+	// Render HTML to PNG, under the settings the reference was captured
+	// with.
+	htmlContent := tc.htmlContent
 	if tc.htmlFile != "" {
-		err = visualtest.RenderHTMLFile(tc.htmlFile, actualPath, tc.width, tc.height)
-	} else {
-		err = visualtest.RenderHTMLToFile(tc.htmlContent, actualPath, tc.width, tc.height)
+		data, err := os.ReadFile(tc.htmlFile)
+		if err != nil {
+			t.Fatalf("failed to read HTML file: %v", err)
+		}
+		htmlContent = string(data)
 	}
-
-	if err != nil {
+	if err := visualtest.RenderHTMLToFileWithSettings(htmlContent, actualPath, tc.width, tc.height, "", chromeReferenceSettings); err != nil {
 		t.Fatalf("failed to render HTML: %v", err)
 	}
 

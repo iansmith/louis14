@@ -3160,18 +3160,12 @@ func backgroundClipRadiiForClip(layer *PaintLayer, rect layout.PhysicalRect, cli
 // body retains its own scrollbar. When the root itself has non-visible overflow,
 // the root — not the body — is the viewport-propagating element, and the body
 // keeps its own scrollbar.
-// paintScrollbars paints the classic scrollbar widget (track + thumb) of
-// each scrollbar a scroll container has, in the space layout reserved for
-// it (box.ComputeScrollbars, CSS Overflow §3); the vertical bar is on the
+// paintScrollbars paints the scrollbars a scroll container box has
+// (paintScrollbarWidgets), in the space layout reserved for them
+// (box.ComputeScrollbars, CSS Overflow §3); the vertical bar is on the
 // physical right by default or the physical left for horizontal RTL
 // (ShouldPlaceVerticalScrollbarOnLeft), the horizontal bar on the physical
-// bottom. The vertical bar spans the full padding-box height and owns
-// the corner; the horizontal bar fills the remaining width beside it.
-//
-// scrollbar-color maps the thumb and track colours (CSS Scrollbars 1); auto
-// uses the engine's default classic colours. The thumb is half the track,
-// matching the louis14 classic-scrollbar reference geometry, placed along it
-// by the scroll position (thumbPosition).
+// bottom.
 //
 // Blink analog: ScrollableAreaPainter::PaintScrollbar /
 // ScrollbarThemeAura::PaintThumb+PaintTrackBackground
@@ -3192,8 +3186,8 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 	// Skip boxes that do not own their scrollbar widget:
 	//   - The root <html> and a viewport-defining <body> propagate their
 	//     overflow to the viewport (CSS Overflow §3.3); the viewport — not the
-	//     element box — owns that scrollbar, and louis14 does not paint
-	//     viewport scrollbars. IsViewportDefiningBody encodes the propagation
+	//     element box — owns that scrollbar, and the view paints it
+	//     (ViewPainter.paintScrollbars). IsViewportDefiningBody encodes the propagation
 	//     rule (root overflow visible + no containment + first body in DOM),
 	//     so a body kept non-propagating by root containment still paints its
 	//     own scrollbar (overflow-body-propagation-011).
@@ -3211,43 +3205,81 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 		}
 	}
 
-	vWidth := sb.Right
-	vOnLeft := false
-	if sb.Left > 0 {
-		vWidth = sb.Left
-		vOnLeft = true
+	// Padding-box geometry: the gutter sits between the inner border edge
+	// and the padding edge. Overflow controls are clipped to the border
+	// box: a scrollbar thicker than its box shows only the part inside it
+	// (FragmentPaintPropertyTreeBuilder::NeedsOverflowControlsClip /
+	// UpdateOverflowControlsClip, core/paint/paint_property_tree_builder.cc:
+	// 2799-2859 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	r.paintScrollbarWidgets(scrollbarWidgets{
+		paddingBox: layout.PhysicalRect{
+			Offset: layout.PhysicalOffset{X: box.X + box.Border.Left, Y: box.Y + box.Border.Top},
+			Size: layout.PhysicalSize{
+				Width:  box.Width - box.Border.Left - box.Border.Right,
+				Height: box.Height - box.Border.Top - box.Border.Bottom,
+			},
+		},
+		clip: layout.PhysicalRect{
+			Offset: layout.PhysicalOffset{X: box.X, Y: box.Y},
+			Size:   layout.PhysicalSize{Width: box.Width, Height: box.Height},
+		},
+		scrollbars: layout.PhysicalEdges{Top: sb.Top, Right: sb.Right, Bottom: sb.Bottom, Left: sb.Left},
+		colors:     box.Style.GetScrollbarColor(),
+		scroll:     box,
+	})
+}
+
+// scrollbarWidgets is what paintScrollbarWidgets paints: the scrollbars of
+// one scroll container, a box or the LayoutView.
+type scrollbarWidgets struct {
+	// paddingBox is the scroll container's padding box, the scrollbars
+	// along its edges; clip is the rect they are clipped to.
+	paddingBox, clip layout.PhysicalRect
+	// scrollbars is the thickness of each scrollbar that exists, on its
+	// side (ComputeScrollbars with ExcludeScrollbarGutter): the vertical
+	// one at Right or Left, the horizontal one at Bottom.
+	scrollbars layout.PhysicalEdges
+	// colors is the container's scrollbar-color.
+	colors css.ScrollbarColorValue
+	// scroll carries the container's scroll offset and range; nil when it
+	// is not scrolled.
+	scroll *layout.Box
+}
+
+// paintScrollbarWidgets paints the classic scrollbar widget (track + thumb)
+// of each scrollbar in w: the vertical bar spans the padding box's height
+// and owns the corner, the horizontal bar fills the remaining width beside
+// it. scrollbar-color maps the thumb and track colours (CSS Scrollbars 1);
+// auto uses the engine's default classic colours. The thumb is half the
+// track, placed along it by the scroll position (thumbPosition).
+func (r *Renderer) paintScrollbarWidgets(w scrollbarWidgets) {
+	vWidth, vOnLeft := w.scrollbars.Right, false
+	if w.scrollbars.Left > 0 {
+		vWidth, vOnLeft = w.scrollbars.Left, true
 	}
-	hHeight := sb.Bottom
+	hHeight := w.scrollbars.Bottom
 
 	// Resolve track/thumb colours. scrollbar-color: <thumb> <track>.
-	scv := box.Style.GetScrollbarColor()
 	trackColor := css.Color{R: 200, G: 200, B: 200, A: 1}
 	thumbColor := css.Color{R: 160, G: 160, B: 160, A: 1}
-	if !scv.IsAuto {
-		thumbColor = scv.Thumb
-		trackColor = scv.Track
+	if !w.colors.IsAuto {
+		thumbColor = w.colors.Thumb
+		trackColor = w.colors.Track
+	}
+	var offset, minimum, maximum html.ScrollOffset
+	if w.scroll != nil {
+		offset, minimum, maximum = w.scroll.ScrollOffset, w.scroll.MinimumScrollOffset, w.scroll.MaximumScrollOffset
 	}
 
-	// Padding-box geometry: the gutter sits between the inner border edge
-	// and the padding edge.
-	px := box.X + box.Border.Left
-	py := box.Y + box.Border.Top
-	pw := box.Width - box.Border.Left - box.Border.Right
-	ph := box.Height - box.Border.Top - box.Border.Bottom
-
-	// Overflow controls are clipped to the border box: a scrollbar thicker
-	// than its box shows only the part inside it (FragmentPaintProperty-
-	// TreeBuilder::NeedsOverflowControlsClip / UpdateOverflowControlsClip,
-	// core/paint/paint_property_tree_builder.cc:2799-2859 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	fill := func(x, y, w, h float64, c css.Color) {
-		x0, y0 := max(x, box.X), max(y, box.Y)
-		w, h = min(x+w, box.X+box.Width)-x0, min(y+h, box.Y+box.Height)-y0
-		x, y = x0, y0
-		if w <= 0 || h <= 0 {
+	px, py := w.paddingBox.Offset.X, w.paddingBox.Offset.Y
+	pw, ph := w.paddingBox.Size.Width, w.paddingBox.Size.Height
+	fill := func(x, y, width, height float64, c css.Color) {
+		x0, y0 := max(x, w.clip.Offset.X), max(y, w.clip.Offset.Y)
+		width, height = min(x+width, w.clip.Offset.X+w.clip.Size.Width)-x0, min(y+height, w.clip.Offset.Y+w.clip.Size.Height)-y0
+		if width <= 0 || height <= 0 {
 			return
 		}
-		sx, sy, sw, sh := pixelSnap(x, y, w, h)
+		sx, sy, sw, sh := pixelSnap(x0, y0, width, height)
 		r.setColor(c)
 		r.dc.DrawRectangle(sx, sy, sw, sh)
 		r.dc.Fill()
@@ -3260,7 +3292,7 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 			vx = px
 		}
 		fill(vx, py, vWidth, ph, trackColor)
-		fill(vx, py+thumbPosition(ph, box.ScrollOffset.Y, box.MinimumScrollOffset.Y, box.MaximumScrollOffset.Y), vWidth, ph*0.5, thumbColor)
+		fill(vx, py+thumbPosition(ph, offset.Y, minimum.Y, maximum.Y), vWidth, ph*0.5, thumbColor)
 	}
 	// Horizontal bar: remaining width beside the vertical bar.
 	if hHeight > 0 {
@@ -3271,7 +3303,7 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 		hw := pw - vWidth
 		hy := py + ph - hHeight
 		fill(hx, hy, hw, hHeight, trackColor)
-		fill(hx+thumbPosition(hw, box.ScrollOffset.X, box.MinimumScrollOffset.X, box.MaximumScrollOffset.X), hy, hw*0.5, hHeight, thumbColor)
+		fill(hx+thumbPosition(hw, offset.X, minimum.X, maximum.X), hy, hw*0.5, hHeight, thumbColor)
 	}
 }
 

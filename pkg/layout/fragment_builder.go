@@ -292,6 +292,18 @@ type BoxFragmentBuilder struct {
 	// kFragmentLineBox, inline/physical_line_box_fragment.cc:41-46 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	fragmentType FragmentType
+
+	// hangInlineSize is the inline size of the white space hanging off a
+	// line box: LineBoxFragmentBuilder::hang_inline_size_
+	// (inline/line_box_fragment_builder.h:58-60, :117 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	hangInlineSize float64
+}
+
+// SetHangInlineSize records the inline size of the white space hanging off
+// this line box (LineBoxFragmentBuilder::SetHangInlineSize).
+func (b *BoxFragmentBuilder) SetHangInlineSize(v float64) {
+	b.hangInlineSize = v
 }
 
 // SetConstraintSpace records the space the fragment is laid out in. Mirrors
@@ -1667,6 +1679,7 @@ func (b *BoxFragmentBuilder) Build() *LayoutResult {
 
 	fragment := &PhysicalFragment{
 		Type:                       b.fragmentType,
+		HasHanging:                 b.hangInlineSize != 0,
 		Size:                       oldSizeToGeom(physSize),
 		Children:                   physChildren,
 		WritingDirection:           b.wdm,

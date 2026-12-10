@@ -58,6 +58,26 @@ type LayoutContext struct {
 	// the context. Empty outside an SVG image.
 	SVGRootContainerSize geometry.PhysicalSize
 
+	// HideScrollbars is Blink's Settings::GetHideScrollbars, a setting of
+	// the page and so of every document in it: no scrollable area, the
+	// view's included, has scrollbars (PaintLayerScrollableArea::
+	// ComputeScrollbarExistence, core/paint/paint_layer_scrollable_area.cc:
+	// 1738-1747 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Gutters are
+	// not scrollbars: `scrollbar-gutter: stable` still reserves one. The
+	// LayoutView carries it to the document's boxes (hideScrollbars).
+	HideScrollbars bool
+
+	// FrameViewCannotHaveScrollbars is the negation of Blink's
+	// LocalFrameView::CanHaveScrollbars for the document being laid out:
+	// set for a frame whose owner element has scrolling="no"
+	// (LocalFrameView's constructor, core/frame/local_frame_view.cc:311-315
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; frameOwnerScrollbarsOff)
+	// and for an SVG image's document (IsolatedSVGDocumentHost,
+	// core/svg/graphics/isolated_svg_document_host.cc:144-146, same SHA).
+	// The LayoutView then has no scrollbars
+	// (LayoutView.calculateScrollbarModes).
+	FrameViewCannotHaveScrollbars bool
+
 	// ViewportHeightIsAuto is set when ViewportHeight is a placeholder: the
 	// render's target is as tall as the document, so the viewport has no
 	// height of its own (LayoutEngine.SetViewportHeightIsAuto). Read by

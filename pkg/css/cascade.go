@@ -2824,7 +2824,9 @@ func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*
 //	  overflow: hidden }
 //	svg:not(:root) { overflow-clip-margin: content-box; }
 //
-// SVG tag names are lower-cased by the parser (foreignobject).
+// Its `svg:root` sizing rule is applySVGPresentationalAttributes', below
+// the width and height attributes it loses to. SVG tag names are
+// lower-cased by the parser (foreignobject).
 func applySVGUserAgentStyles(node *html.Node, style *Style) {
 	switch node.TagName {
 	case "svg":
@@ -4176,6 +4178,19 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		}
 		if _, exists := style.Get(attr); !exists {
 			style.Set(attr, cssLen)
+		}
+	}
+
+	// svg.css's `svg:root { width: 100%; height: 100% }` (core/css/svg.css:
+	// 56-59 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the document
+	// element of an SVG document fills the view. A UA rule, it loses to the
+	// width and height attributes above and to any author declaration, so
+	// it fills in what neither set.
+	if node.TagName == "svg" && node.NamespaceURI() == html.SVGNamespaceURI && isRootElement(node) {
+		for _, prop := range []string{"width", "height"} {
+			if _, exists := style.Get(prop); !exists {
+				style.Set(prop, "100%")
+			}
 		}
 	}
 }

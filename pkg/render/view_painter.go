@@ -22,6 +22,9 @@ import (
 // nested (iframe) document's root layer switches the renderer to its own
 // view while it paints (enterFrameView).
 type ViewPainter struct {
+	// layoutView is the view layout built for the document; nil when the
+	// boxes were not laid out by a LayoutView.
+	layoutView *layout.LayoutView
 	// rootLayer is the paint layer of the document element; its box is
 	// the view's positioning box (BoxBackgroundPaintContext::
 	// positioning_box_ = RootBox()).
@@ -30,7 +33,8 @@ type ViewPainter struct {
 	// background transfers to the view (BackgroundTransfersToView), else
 	// nil. Resolved once per paint: drawBackground asks for every box.
 	transferringBody *layout.LayoutInputNode
-	// style is the view's propagated background.
+	// style is the viewport's propagated style: its background and its
+	// scrollbars' colours.
 	style css.ViewportStyle
 	// viewRect is the view as this renderer paints it, in document space:
 	// the canvas, the embedder's viewport rect, or a nested document's
@@ -82,11 +86,13 @@ func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *Vi
 	// viewport, a target wider than a meta viewport width), and the
 	// document is painted across all of it.
 	backgroundRect := rect
-	if view := root.LayoutView(); view != nil {
-		sb := view.ComputeScrollbars()
+	view := root.LayoutView()
+	if view != nil {
+		sb := view.ComputeScrollbars(layout.IncludeScrollbarGutter)
 		backgroundRect = rect.Contract(toLayoutStrut(css.BoxEdge{Top: sb.Top, Right: sb.Right, Bottom: sb.Bottom, Left: sb.Left}))
 	}
 	return &ViewPainter{
+		layoutView:       view,
 		rootLayer:        rootLayer,
 		transferringBody: body,
 		style:            layout.PropagateStyleToViewport(root),
@@ -105,9 +111,12 @@ func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *Vi
 // color under the frame's contents (LocalFrameView::DocumentBackgroundColor,
 // handed to the compositor); Chrome 157 paints `linear-gradient(lime, lime)
 // blue` on a root with `scrollbar-gutter: stable both-edges` lime between
-// the gutters and blue in them. louis14 paints no viewport scrollbar over
-// its strip. A view that reserves nothing clips nothing here: its clip is
-// the paint target's bounds or the frame's content clip. Returns the
+// the gutters and blue in them. The view's scrollbars are painted over
+// the strips of the scrollbars it has (paintScrollbars), outside the clip
+// and outside the root element's effects: Chrome 157 paints the same
+// scrollbar over compositing/root-element-filter's inverted root as over
+// its reference. A view that reserves nothing clips nothing here: its clip
+// is the paint target's bounds or the frame's content clip. Returns the
 // function that ends the clip.
 func (v *ViewPainter) enterOverflowClip(r *Renderer) (exit func()) {
 	if v == nil {
@@ -135,9 +144,44 @@ func (v *ViewPainter) enterOverflowClip(r *Renderer) (exit func()) {
 		r.setColor(v.style.BackgroundColor)
 		r.dc.Fill()
 	}
+	v.paintScrollbars(r)
 	r.dc.DrawRectangle(float64(clip.Min.X), float64(clip.Min.Y), float64(clip.Dx()), float64(clip.Dy()))
 	r.dc.Clip()
 	return r.dc.Pop
+}
+
+// paintScrollbars paints the scrollbars the view has along the edges of
+// the view rect, with the widget a box's scrollbars use
+// (paintScrollbarWidgets): the LayoutView's scrollable area paints its
+// overflow controls like any scroll container's (ScrollableAreaPainter::
+// PaintOverflowControls; scrollable_area_painter.cc is not in the local
+// Blink copy, so no line is cited). A gutter reserved for a scrollbar the
+// view does not have is not a scrollbar (PaintLayerScrollableArea::
+// RectForVerticalScrollbar / RectForHorizontalScrollbar, core/paint/
+// paint_layer_scrollable_area.cc:1488-1527 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The colours are the document
+// element's scrollbar-color, which propagates to the viewport
+// (ViewportStyle.ScrollbarColor), and the thumb follows the view's scroll
+// offset.
+func (v *ViewPainter) paintScrollbars(r *Renderer) {
+	if v.layoutView == nil {
+		return
+	}
+	sb := v.layoutView.ComputeScrollbars(layout.ExcludeScrollbarGutter)
+	if sb == (layout.PhysicalEdges{}) {
+		return
+	}
+	rect := layout.PhysicalRect{
+		Offset: layout.PhysicalOffset{X: v.viewRect.Offset.LeftF64(), Y: v.viewRect.Offset.TopF64()},
+		Size:   layout.PhysicalSize{Width: v.viewRect.Size.WidthF64(), Height: v.viewRect.Size.HeightF64()},
+	}
+	r.paintScrollbarWidgets(scrollbarWidgets{
+		paddingBox: rect,
+		clip:       rect,
+		scrollbars: sb,
+		colors:     v.style.ScrollbarColor,
+		scroll:     v.layoutView.ScrollBox(),
+	})
 }
 
 // backgroundTransfersToView reports whether layer's box leaves its

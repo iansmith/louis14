@@ -1872,7 +1872,7 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 					cellMin, cellMax = explicitBB, explicitBB
 				} else {
 					content := computeContentMinMaxSizes(tla.ctx, cell.node, childSpace)
-					cellMin = content.MinContent + ComputeFragmentGeometry(cell.style, childWDM).InlineBorderPadding()
+					cellMin = content.MinContent + NodeFragmentGeometry(cell.node, cell.style, childWDM).InlineBorderPadding()
 					cellMax = max(cellMin, explicitBB)
 				}
 				// (colConstrained for this column was set in the pre-pass above.)
@@ -1906,7 +1906,7 @@ func (tla *TableLayoutAlgorithm) computeColumnConstraints(rows []tableRow, numCo
 					} else {
 						mm := ComputeMinMaxSizes(tla.ctx, cell.node, childSpace)
 						// Convert content-box to border-box for column sizing.
-						cellBP := ComputeFragmentGeometry(cell.style, childWDM).InlineBorderPadding()
+						cellBP := NodeFragmentGeometry(cell.node, cell.style, childWDM).InlineBorderPadding()
 						cellMin = mm.MinContent + cellBP
 						cellMax = mm.MaxContent + cellBP
 					}

@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/html"
 )
 
 // ScrollbarMode mirrors mojom::blink::ScrollbarMode, the three answers of
@@ -44,20 +45,20 @@ type LayoutView struct {
 	// PlaceRTLScrollbarsOnLeftSideInMainFrame setting), else the body's
 	// direction.
 	placeVerticalScrollbarOnLeft bool
+	// hideScrollbars is the page's hide-scrollbars setting
+	// (LayoutContext.HideScrollbars).
+	hideScrollbars bool
 	// horizontalMode and verticalMode are the scrollbar modes
 	// (calculateScrollbarModes).
 	horizontalMode, verticalMode ScrollbarMode
-	// hasPropagatedOverflow says whether a ScrollbarModeAuto scrollbar may
-	// appear when the document overflows: louis14 models it only when the
-	// viewport-defining element's overflow is not visible on both axes. A
-	// viewport whose overflow is auto on both axes because nothing set it
-	// (visible propagates as auto, style_resolver.cc:3599-3611) gets no
-	// scrollbar for a document that overflows it; Blink gives it one.
-	hasPropagatedOverflow bool
 	// hasHorizontalScrollbar and hasVerticalScrollbar are the view's
 	// scrollbars: the always-on ones, and the auto ones updateAfterLayout
 	// found needed.
 	hasHorizontalScrollbar, hasVerticalScrollbar bool
+	// scrollBox is the view's box, which carries its scroll offset and
+	// range (updateScrollBox; NodeBoxes keys the top-level view's by the
+	// Document node).
+	scrollBox *Box
 }
 
 // LayoutView returns the view of the document n is the document element
@@ -88,9 +89,10 @@ func PropagateStyleToViewport(root *LayoutInputNode) css.ViewportStyle {
 // object) document.
 func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFrame bool) *LayoutView {
 	v := &LayoutView{
-		size:         PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight},
-		heightIsAuto: ctx.ViewportHeightIsAuto,
-		style:        PropagateStyleToViewport(root),
+		size:           PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight},
+		heightIsAuto:   ctx.ViewportHeightIsAuto,
+		hideScrollbars: ctx.HideScrollbars,
+		style:          PropagateStyleToViewport(root),
 	}
 	if !isOutermostMainFrame {
 		if body := root.FirstBodyElement(); body != nil && body.Style() != nil {
@@ -98,34 +100,36 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 		}
 	}
 	v.calculateScrollbarModes(ctx, root)
-	v.hasHorizontalScrollbar = v.horizontalMode == ScrollbarModeAlwaysOn
-	v.hasVerticalScrollbar = v.verticalMode == ScrollbarModeAlwaysOn
+	v.hasHorizontalScrollbar = v.horizontalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
+	v.hasVerticalScrollbar = v.verticalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
 	return v
 }
 
-// calculateScrollbarModes sets the view's scrollbar modes from the
-// viewport-defining element's overflow: always off for hidden and clip,
-// always on for scroll, else auto. Mirrors LayoutView::
-// CalculateScrollbarModes (core/layout/layout_view.cc:650-780 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the overflow is read at
-// :724-757 and mapped at :759-777). A root <svg> embedded through an SVG
-// image keeps both modes auto whatever its overflow (:741-746).
+// calculateScrollbarModes sets the view's scrollbar modes: always off for
+// a frame view that cannot have scrollbars, else from the viewport-defining
+// element's overflow — always off for hidden and clip, always on for
+// scroll, else auto, which is what `visible` is to the viewport
+// (StyleResolver::PropagateStyleToViewport, style_resolver.cc:3599-3611).
+// Mirrors LayoutView::CalculateScrollbarModes (core/layout/layout_view.cc:
+// 650-780 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the frame owner's
+// scrolling="no" (:702-707) and LocalFrameView::CanHaveScrollbars
+// (:717-722) are ctx.FrameViewCannotHaveScrollbars; the overflow is read
+// at :724-757 and mapped at :759-777.
 //
-// Not ported: the frame owner's scrolling="no" (:702-707), a frameset body
-// (:710-715; louis14's parser does not make the frameset the body),
-// LocalFrameView::CanHaveScrollbars (:717-722), the
-// IgnoreMainFrameOverflowHiddenQuirk setting (:761-766), and a root <svg>
-// embedded through a frame (:748-754): louis14 parses every nested document
-// as HTML, so its document element is never an <svg>.
+// Not ported: a frameset body (:710-715; louis14's parser does not make
+// the frameset the body), the IgnoreMainFrameOverflowHiddenQuirk setting
+// (:761-766), and the root <svg> exits (:741-754): an SVG image's frame
+// view cannot have scrollbars at all, so the first is never reached, and
+// louis14 parses every nested document as HTML, so a frame's document
+// element is never an <svg>.
 func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInputNode) {
+	if ctx.FrameViewCannotHaveScrollbars {
+		v.horizontalMode, v.verticalMode = ScrollbarModeAlwaysOff, ScrollbarModeAlwaysOff
+		return
+	}
 	v.horizontalMode, v.verticalMode = ScrollbarModeAuto, ScrollbarModeAuto
 	viewport := root.ViewportDefiningElement()
 	if viewport == nil || viewport.Style() == nil {
-		return
-	}
-	// LayoutSVGRoot::IsEmbeddedThroughSVGImage: the document element <svg>
-	// of an SVG image's document (ComputeReplacedSize tests the same).
-	if !ctx.SVGRootContainerSize.IsEmpty() && IsInlineSVG(viewport) && viewport.IsDocumentElement() {
 		return
 	}
 	mode := func(overflow css.OverflowType) ScrollbarMode {
@@ -140,25 +144,23 @@ func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInp
 	style := viewport.Style()
 	v.horizontalMode = mode(style.GetOverflowX())
 	v.verticalMode = mode(style.GetOverflowY())
-	v.hasPropagatedOverflow = !style.IsOverflowVisibleAlongBothAxes()
 }
 
-// ComputeScrollbars returns the scrollbars and scrollbar gutters the view
-// reserves inside the viewport, computed as for any box from the
-// viewport's style (LayoutBox::ComputeScrollbarsInternal, core/layout/
-// layout_box.cc:1577-1630 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each
-// scrollbar the view has on its side, and the gutter the document
-// element's scrollbar-gutter asks for. The view is not the
-// viewport-defining element, so a stable gutter is always reserved
+// ComputeScrollbars returns what the view reserves inside the viewport,
+// computed as for any box from the viewport's style (LayoutBox::
+// ComputeScrollbarsInternal, core/layout/layout_box.cc:1577-1630 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each scrollbar the view has
+// on its side and, with IncludeScrollbarGutter, the gutter the document
+// element's scrollbar-gutter asks for; with ExcludeScrollbarGutter only
+// the scrollbars that exist, which is what the view paints. The view is
+// not the viewport-defining element, so a stable gutter is always reserved
 // (HasScrollbarGutters, :1551-1575): for the vertical scrollbar in a
 // horizontal writing mode, the horizontal one in a vertical writing mode.
 // The scrollbars are as thick as the document element's scrollbar-width
 // makes them (style_resolver.cc:3650-3651).
-//
-// Not ported: painting the viewport's scrollbars — the reserved strips
-// show the canvas.
-func (v *LayoutView) ComputeScrollbars() PhysicalEdges {
-	if v == nil || (v.style.ScrollbarGutter == "" && !v.hasHorizontalScrollbar && !v.hasVerticalScrollbar) {
+func (v *LayoutView) ComputeScrollbars(includeScrollbarGutter ShouldIncludeScrollbarGutter) PhysicalEdges {
+	if v == nil || !v.hasHorizontalScrollbar && !v.hasVerticalScrollbar &&
+		(v.style.ScrollbarGutter == "" || includeScrollbarGutter == ExcludeScrollbarGutter) {
 		return PhysicalEdges{}
 	}
 	// The view as a box: a scrollbar that exists is an `overflow: scroll`
@@ -178,22 +180,56 @@ func (v *LayoutView) ComputeScrollbars() PhysicalEdges {
 	if v.style.ScrollbarWidth != "" {
 		boxStyle.Set("scrollbar-width", v.style.ScrollbarWidth)
 	}
-	// The viewport's writing mode is the propagated one, the body's when
-	// it propagates (style_resolver.cc:3437-3445); the direction only
+	// The gutter goes by the view's writing mode; the direction only
 	// chooses the vertical scrollbar's side (placeVerticalScrollbarOnLeft).
-	if v.style.WritingMode != "" {
-		boxStyle.Set("writing-mode", v.style.WritingMode)
-	}
-	wdm := WritingDirectionMode{WM: NewWritingDirectionMode(boxStyle).WM, Dir: DirectionLTR}
+	wdm := WritingDirectionMode{WM: v.WritingDirection().WM, Dir: DirectionLTR}
 	if v.placeVerticalScrollbarOnLeft {
 		wdm.Dir = DirectionRTL
 	}
-	scrollbars := computeScrollbarsInternal(nil, boxStyle, wdm, IncludeScrollbarGutter)
+	scrollbars := computeScrollbarsInternal(nil, boxStyle, wdm, includeScrollbarGutter)
 	if v.heightIsAuto {
 		// The bottom edge is the placeholder height's, not the target's.
 		scrollbars.Bottom = 0
 	}
 	return scrollbars
+}
+
+// WritingDirection returns the view's writing direction: the writing mode
+// and direction propagated to the viewport, the body's when it propagates
+// and else the document element's (StyleResolver::PropagateStyleToViewport,
+// style_resolver.cc:3437-3445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (v *LayoutView) WritingDirection() WritingDirectionMode {
+	style := css.NewStyle()
+	if v.style.WritingMode != "" {
+		style.Set("writing-mode", v.style.WritingMode)
+	}
+	if v.style.Direction != "" {
+		style.Set("direction", v.style.Direction)
+	}
+	return NewWritingDirectionMode(style)
+}
+
+// updateScrollBox builds the view's box for the layout just done — the
+// root's fragment at rootOffset, plus rootRelative when relatively
+// positioned, laid out in rootWDM — with the scroll range of the view's
+// scrollable area and the requested scroll offset clamped to it, and
+// returns the scrolled content offset. document is the Document node, the
+// LayoutView's node.
+//
+// The viewport-defining element still scrolls its own contents in louis14,
+// so they are not the view's to scroll (layoutViewScrollableOverflow's nil
+// viewport).
+func (v *LayoutView) updateScrollBox(document *html.Node, requested html.ScrollOffset, root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode) (dx, dy float64) {
+	v.scrollBox = &Box{Node: document, Width: v.size.Width, Height: v.size.Height}
+	area := newLayoutViewScrollableArea(v.OverflowClipRect(), v.ComputeScrollbars(IncludeScrollbarGutter),
+		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM, nil))
+	return area.applyTo(v.scrollBox, requested)
+}
+
+// ScrollBox returns the box that carries the view's scroll offset and
+// range.
+func (v *LayoutView) ScrollBox() *Box {
+	return v.scrollBox
 }
 
 // Size returns the viewport's size, scrollbars included.
@@ -214,7 +250,7 @@ func (v *LayoutView) Size() PhysicalSize {
 // containing block the orthogonal-flow fallback reads stays the whole
 // viewport (LayoutView::InitialContainingBlockSize, layout_view.cc:380-383).
 func (v *LayoutView) OverflowClipRect() PhysicalRect {
-	sb := v.ComputeScrollbars()
+	sb := v.ComputeScrollbars(IncludeScrollbarGutter)
 	return PhysicalRect{
 		Offset: PhysicalOffset{X: sb.Left, Y: sb.Top},
 		Size: PhysicalSize{
@@ -226,40 +262,57 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 
 // updateAfterLayout gives the view the auto scrollbars the document's
 // scrollableOverflow needs — the view's scrollable overflow for the layout
-// just done (layoutViewScrollableOverflow) — and reports whether one was
-// added, in which case the document is laid out again inside it. An auto
-// scrollbar is needed when the scroll size rounds above the client size
+// just done (layoutViewScrollableOverflow) — and reports whether the rect
+// the document is laid out in changed, in which case the document is laid
+// out again. An auto scrollbar is needed when the scroll size rounds above
+// the view's size less the other axis's scrollbar, if the view has one: a
+// gutter reserved for a scrollbar that is not there is not taken off
 // (PaintLayerScrollableArea::ComputeScrollbarExistence with
 // HasHorizontalOverflow / HasVerticalOverflow, core/paint/
 // paint_layer_scrollable_area.cc:1732-1849, :1368-1390 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, run for the LayoutView from
-// UpdateAfterLayout, :1021-1075). The overflow already holds the client
-// rect, measured with the scrollbars the view has.
+// UpdateAfterLayout, :1021-1075). None is added along an axis the view has
+// no size across: nothing of the document is visible there
+// (VisibleContentRect(kIncludeScrollbars), :1836-1848).
 //
 // Scrollbars are only added: once the document is laid out inside a
-// scrollbar, it stays, as Blink's do during the relayout they cause.
-// Another layout is asked for only when the rect the document is laid out
-// in changed: a scrollbar that fills a gutter already reserved, or is as
-// thick as `scrollbar-width: none`, moves nothing.
+// scrollbar, it stays, as Blink's do during the relayout they cause. A
+// scrollbar that fills a gutter already reserved, or is as thick as
+// `scrollbar-width: none`, moves nothing and asks for no layout.
 //
-// louis14 limits: nothing is judged for a viewport-defining element whose
-// overflow is visible on both axes (hasPropagatedOverflow), and no vertical
-// scrollbar is judged for an auto-height view (heightIsAuto): its height is
-// a placeholder the target does not have, and a target as tall as the
-// document scrolls nowhere vertically.
+// Not ported: HasHorizontalOverflow's client_width hack for a vertical
+// scrollbar added in the same relayout (:1377-1378), which Blink's later
+// layouts undo; this judgment is memoryless.
+//
+// None is added under the hide-scrollbars setting (ComputeScrollbarExistence's
+// first exit, :1738-1747), which newLayoutView applies to the always-on
+// ones.
+//
+// louis14 limit: no vertical scrollbar is judged for an auto-height view
+// (heightIsAuto): its height is a placeholder the target does not have, and
+// a target as tall as the document scrolls nowhere vertically.
 func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect) bool {
-	if !v.hasPropagatedOverflow {
+	if v.hideScrollbars {
 		return false
 	}
 	before := v.OverflowClipRect()
-	client := before.Size
-	if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
-		math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(client.Width) {
-		v.hasHorizontalScrollbar = true
-	}
-	if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto &&
-		math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(client.Height) {
-		v.hasVerticalScrollbar = true
+	// A scrollbar that changes the content box means a relayout, and the next
+	// call judges the new overflow. One that lands in a gutter already
+	// reserved changes nothing in layout, so the same overflow is judged
+	// again here against the client size it has just shrunk.
+	for added := true; added && v.OverflowClipRect() == before; {
+		added = false
+		scrollbars := v.ComputeScrollbars(ExcludeScrollbarGutter)
+		clientWidth := v.size.Width - scrollbars.Left - scrollbars.Right
+		clientHeight := v.size.Height - scrollbars.Top - scrollbars.Bottom
+		if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar && v.size.Height != 0 &&
+			math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(clientWidth) {
+			v.hasHorizontalScrollbar, added = true, true
+		}
+		if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto && v.size.Width != 0 &&
+			math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(clientHeight) {
+			v.hasVerticalScrollbar, added = true, true
+		}
 	}
 	return v.OverflowClipRect() != before
 }

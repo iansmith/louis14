@@ -3,6 +3,7 @@ package layout
 import (
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/html"
 )
 
@@ -61,8 +62,11 @@ func TestLayoutViewScrollTranslatesDocument(t *testing.T) {
 	if want := (html.ScrollOffset{X: 272}); view.ScrollOffset != want {
 		t.Errorf("view ScrollOffset = %+v, want %+v (x clamped to 1072-800, y to 0)", view.ScrollOffset, want)
 	}
-	if view.ScrollSize.Width != 1072 || view.ScrollSize.Height != 600 {
-		t.Errorf("view ScrollSize = %+v, want 1072x600", view.ScrollSize)
+	// The document overflows the view horizontally, so the view has a
+	// horizontal scrollbar and is that much shorter (Chrome 157:
+	// scrollHeight == clientHeight == innerHeight - 15).
+	if wantHeight := 600 - classicScrollbarWidth(&css.Style{}); view.ScrollSize.Width != 1072 || view.ScrollSize.Height != wantHeight {
+		t.Errorf("view ScrollSize = %+v, want 1072x%v", view.ScrollSize, wantHeight)
 	}
 	if got := rects["wide"]; got.x != -272 || got.y != 0 {
 		t.Errorf("#wide at (%v,%v), want (-272,0)", got.x, got.y)

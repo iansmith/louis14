@@ -63,7 +63,7 @@ func TestLayoutNestedDocument_LineHeightFontMetricUnitsUseCascadeFont(t *testing
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	res := layoutNestedDocument(ctx, doc, 300, 150)
+	res := layoutNestedDocument(ctx, doc, 300, 150, false)
 	if res == nil || res.Result == nil || res.Result.Fragment == nil {
 		t.Fatal("layoutNestedDocument returned no fragment")
 	}

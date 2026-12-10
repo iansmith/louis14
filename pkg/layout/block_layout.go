@@ -2475,7 +2475,7 @@ func (bla *BlockLayoutAlgorithm) tryLayoutNestedDocument(contentInlineSize float
 		BlockSize:  max(0, geom.BorderBoxSize.BlockSize-geom.BlockBorderPadding()),
 	}, wdm.WM)
 
-	nested := layoutNestedDocument(bla.ctx, doc, physSize.Width, physSize.Height)
+	nested := layoutNestedDocument(bla.ctx, doc, physSize.Width, physSize.Height, frameOwnerScrollbarsOff(bla.node.DOMNode))
 	if nested == nil {
 		return nil
 	}
