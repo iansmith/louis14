@@ -1,11 +1,13 @@
 package js
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
@@ -621,5 +623,467 @@ func TestTimersKeepDueOrderThroughClearAndReschedule(t *testing.T) {
 	want := "t2@2,t3@3,i@3,t4@4,t5@5,t6@6,i@6,t8@8,t9@9,i@9"
 	if got := bodyAttr(t, doc, "data-log"); got != want {
 		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// executeWithin runs eng.Execute(doc) and fails the test if it has not
+// returned after limit of wall-clock time.
+func executeWithin(t *testing.T, eng *Engine, doc *html.Document, limit time.Duration) error {
+	t.Helper()
+	done := make(chan error, 1)
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				done <- fmt.Errorf("Execute panicked: %v", r)
+			}
+		}()
+		done <- eng.Execute(doc)
+	}()
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(limit):
+		t.Fatalf("Execute has not returned after %v", limit)
+		return nil
+	}
+}
+
+// LOU-1084: a task that does not return is stopped when it has used its
+// wall-clock budget, and reported. The clocks script reads do not move inside
+// a task, so a script that waits for one spins forever; so does any endless
+// loop. The page is given up: no later task runs.
+func TestTaskThatDoesNotReturnIsStoppedAndReported(t *testing.T) {
+	const spin = `var start = Date.now(); while (Date.now() - start < 20) {}`
+	for _, tc := range []struct {
+		name    string
+		scripts []string
+	}{
+		{"a script", []string{spin}},
+		{"a timer", []string{`setTimeout(function () { ` + spin + ` }, 0);`}},
+		{"a frame callback", []string{`requestAnimationFrame(function () { ` + spin + ` });`}},
+		{"a load listener", []string{`addEventListener("load", function () { ` + spin + ` });`}},
+		{"microtasks", []string{`(function again() { Promise.resolve().then(again); })();`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, tc.scripts...)
+			doc.Scripts = append(doc.Scripts, `setTimeout(function () { document.body.setAttribute("data-later", "ran"); }, 100);`)
+			eng := New()
+			eng.taskBudget = 50 * time.Millisecond
+			err := executeWithin(t, eng, doc, 5*time.Second)
+			if err == nil || !strings.Contains(err.Error(), "did not return") {
+				t.Errorf("Execute error = %v, want one saying the task did not return", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "" {
+				t.Errorf("a task ran after the page was given up (data-later = %q)", got)
+			}
+		})
+	}
+}
+
+// LOU-1084: a task that returns within its budget is not disturbed, and the
+// engine runs the next document as usual after one that was given up.
+func TestTaskBudgetLeavesOtherTasksAlone(t *testing.T) {
+	eng := New()
+	eng.taskBudget = 50 * time.Millisecond
+	spinning := parseHTML(t, `<html><body></body></html>`)
+	spinning.Scripts = append(spinning.Scripts, `while (true) {}`)
+	if err := executeWithin(t, eng, spinning, 5*time.Second); err == nil {
+		t.Fatal("the endless loop was not reported")
+	}
+	// The healthy document gets a budget no stall of the machine uses up.
+	eng.taskBudget = time.Minute
+	doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+		var sum = 0;
+		for (var i = 0; i < 1000; i++) sum += i;
+		setTimeout(function () {
+			document.body.setAttribute("data-sum", String(sum));
+			takeScreenshot();
+		}, 5000);
+	`)
+	if err := executeWithin(t, eng, doc, 5*time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if got := bodyAttr(t, doc, "data-sum"); got != "499500" {
+		t.Errorf("data-sum = %q, want 499500", got)
+	}
+}
+
+// LOU-1084: an uncaught exception in a timer or a frame callback is reported
+// like one in a script: Execute returns the first.
+func TestUncaughtExceptionInTimerOrFrameCallbackIsReported(t *testing.T) {
+	for name, script := range map[string]string{
+		"timer":          `setTimeout(function () { throw new Error("in the callback"); }, 0);`,
+		"frame callback": `requestAnimationFrame(function () { throw new Error("in the callback"); });`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, script)
+			if err := New().Execute(doc); err == nil || !strings.Contains(err.Error(), "in the callback") {
+				t.Errorf("Execute error = %v, want the callback's exception", err)
+			}
+		})
+	}
+}
+
+// LOU-1084: a document has one time origin. A second Execute goes on from
+// the document's time (PR #607), so Date.now() must not fall back to the
+// wall clock of the second run: virtual time ran ahead of it in the first.
+func TestSecondExecuteKeepsTheTimeOrigin(t *testing.T) {
+	doc := parseHTML(t, `<html><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+		document.documentElement.classList.add("reftest-wait");
+		var runs = document.body.getAttribute("data-runs") || "";
+		runs += performance.timeOrigin + " " + Date.now() + " ";
+		setTimeout(function () {
+			document.body.setAttribute("data-runs", runs + Date.now() + " ");
+			takeScreenshot();
+		}, 5000);
+	`)
+	eng := New()
+	for run := 0; run < 2; run++ {
+		if err := eng.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var origin1, start1, end1, origin2, start2, end2 float64
+	if _, err := fmt.Sscan(bodyAttr(t, doc, "data-runs"), &origin1, &start1, &end1, &origin2, &start2, &end2); err != nil {
+		t.Fatalf("data-runs = %q: %v", bodyAttr(t, doc, "data-runs"), err)
+	}
+	if origin2 != origin1 {
+		t.Errorf("performance.timeOrigin changed between runs: %v, then %v", origin1, origin2)
+	}
+	if end1-start1 != 5000 || end2-start2 != 5000 {
+		t.Errorf("a 5 s timer took %v and %v ms of Date.now()", end1-start1, end2-start2)
+	}
+	if start2 < end1 {
+		t.Errorf("Date.now() went back from %v to %v at the second run", end1, start2)
+	}
+}
+
+// LOU-1084: the Date script sees has the shape of the built-in constructor
+// (https://tc39.es/ecma262/#sec-properties-of-the-date-constructor): length
+// 7, name "Date", non-enumerable now / parse / UTC, and a prototype that is
+// not writable, enumerable or configurable.
+func TestDateConstructorHasTheBuiltInsShape(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		function flags(name) {
+			var d = Object.getOwnPropertyDescriptor(Date, name);
+			return name + ":" + (d.writable ? "w" : "-") + (d.enumerable ? "e" : "-") + (d.configurable ? "c" : "-");
+		}
+		document.body.setAttribute("data-shape", [
+			Date.length, Date.name, "[" + Object.keys(Date).join(" ") + "]",
+			flags("now"), flags("parse"), flags("UTC"), flags("prototype"), flags("length"), flags("name"),
+			typeof Date.now(), Date.parse("1970-01-01T00:00:01Z"), Date.prototype.constructor === Date
+		].join(","));
+	`)
+	want := "7,Date,[],now:w-c,parse:w-c,UTC:w-c,prototype:---,length:--c,name:--c,number,1000,true"
+	if got := bodyAttr(t, doc, "data-shape"); got != want {
+		t.Errorf("Date = %q, want %q", got, want)
+	}
+}
+
+// LOU-1084: DOMContentLoaded is dispatched at the document when the parser
+// is done, after the last script and before the load event; it bubbles, so
+// a window listener hears it too. Blink dispatches it synchronously from
+// Document::FinishedParsing (core/dom/document.cc:7921-7940 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), before any timer a script set.
+func TestDOMContentLoadedFollowsTheScripts(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		document.addEventListener("DOMContentLoaded", function (e) {
+			note("document " + e.type + " " + e.bubbles + " " + (e.target === document));
+		});
+		window.addEventListener("DOMContentLoaded", function () { note("window"); });
+		window.addEventListener("load", function () { note("load"); });
+		setTimeout(function () { note("timeout"); }, 0);
+		note("script 1");
+	`, `note("script 2");`)
+	want := "script 1,script 2,document DOMContentLoaded true true,window,timeout,load"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// PR #609 review, finding 1: once a task has used up its budget the page
+// stays given up. goja clears its interrupt when the interrupted call
+// returns, so a second endless callback of the same task used to spin for
+// ever, and script that came later in the task still ran.
+func TestPageGivenUpStaysGivenUp(t *testing.T) {
+	const forever = `function () { while (true) {} }`
+	const later = `function () { document.body.setAttribute("data-later", "ran"); }`
+	for _, tc := range []struct {
+		name   string
+		body   string
+		script string
+	}{
+		{"two load listeners", `<body>`, `addEventListener("load", ` + forever + `); addEventListener("load", ` + forever + `);`},
+		{"two frame callbacks", `<body>`, `requestAnimationFrame(` + forever + `); requestAnimationFrame(` + forever + `);`},
+		{"onload, body onload and a load listener", `<body onload="while (true) {}">`,
+			`window.onload = ` + forever + `; addEventListener("load", ` + forever + `);`},
+		{"a listener after the endless one", `<body>`, `addEventListener("load", ` + forever + `); addEventListener("load", ` + later + `);`},
+		{"a frame callback after the endless one", `<body>`, `requestAnimationFrame(` + forever + `); requestAnimationFrame(` + later + `);`},
+		{"a microtask of the endless task", `<body>`, `addEventListener("load", function () { Promise.resolve().then(` + later + `); while (true) {} });`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait">`+tc.body+`</body></html>`)
+			doc.Scripts = append(doc.Scripts, tc.script)
+			eng := New()
+			eng.taskBudget = 100 * time.Millisecond
+			err := executeWithin(t, eng, doc, 5*time.Second)
+			if !errors.Is(err, ErrTaskDidNotReturn) {
+				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "" {
+				t.Errorf("script ran after the page was given up (data-later = %q)", got)
+			}
+		})
+	}
+}
+
+// PR #609 review, finding 5: the watchdog's interrupt can land in script that
+// was entered through a goja call that panics instead of returning an error
+// (a value's toString, a getter). It is the task's error, not a crash.
+func TestInterruptInAToStringOrAGetterIsTheTasksError(t *testing.T) {
+	for name, script := range map[string]string{
+		"timer handler's toString": `setTimeout({ toString: function () { while (true) {} } }, 0);`,
+		"onload getter":            `Object.defineProperty(window, "onload", { get: function () { while (true) {} }, configurable: true });`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, script)
+			eng := New()
+			eng.taskBudget = 100 * time.Millisecond
+			if err := executeWithin(t, eng, doc, 5*time.Second); !errors.Is(err, ErrTaskDidNotReturn) {
+				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+			}
+		})
+	}
+}
+
+// PR #609 review, finding 3: the harness sets the task budget.
+func TestSetTaskBudget(t *testing.T) {
+	doc := parseHTML(t, `<html><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `while (true) {}`)
+	eng := New()
+	eng.SetTaskBudget(100 * time.Millisecond)
+	if err := executeWithin(t, eng, doc, 5*time.Second); !errors.Is(err, ErrTaskDidNotReturn) {
+		t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+	}
+}
+
+// PR #609 review, finding 4: the window is a step of its own in an event's
+// path, after the document: its capture listeners run first and its other
+// listeners last, with the window as currentTarget, and stopPropagation at
+// the document keeps the event from it (EventDispatcher::
+// DispatchEventAtCapturing, ::DispatchEventAtBubbling,
+// core/dom/events/event_dispatcher.cc:296-308, :371-374;
+// WindowEventContext::HandleLocalEvents, core/dom/events/
+// window_event_context.cc:60-73 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// The load event is dispatched at the window with the document as its
+// target, and no document listener sees it (LocalDOMWindow::DispatchLoadEvent,
+// core/frame/local_dom_window.cc:2308-2320; WindowEventContext's
+// constructor, window_event_context.cc:39-58).
+func TestWindowIsAStepOfTheEventPath(t *testing.T) {
+	const prelude = `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		function where(e) { return e.currentTarget === window ? "window" : e.currentTarget === document ? "document" : "other"; }
+	`
+	for _, tc := range []struct {
+		name   string
+		script string
+		want   string
+	}{
+		{"order and currentTarget", `
+			function both(e) { note("both@" + where(e)); }
+			addEventListener("DOMContentLoaded", function (e) { note("bubble@" + where(e) + " " + e.eventPhase); });
+			addEventListener("DOMContentLoaded", both);
+			document.addEventListener("DOMContentLoaded", function (e) { note("target@" + where(e) + " " + e.eventPhase); });
+			document.addEventListener("DOMContentLoaded", both);
+			addEventListener("DOMContentLoaded", function (e) { note("capture@" + where(e) + " " + e.eventPhase); }, true);
+		`, "capture@window 1,target@document 2,both@document,bubble@window 3,both@window"},
+		{"stopPropagation at the document", `
+			addEventListener("DOMContentLoaded", function () { note("window"); });
+			document.addEventListener("DOMContentLoaded", function (e) { note("document"); e.stopPropagation(); });
+		`, "document"},
+		{"stopPropagation at the window's capture", `
+			addEventListener("DOMContentLoaded", function (e) { note("capture"); e.stopPropagation(); }, true);
+			document.addEventListener("DOMContentLoaded", function () { note("document"); });
+		`, "capture"},
+		{"load", `
+			document.addEventListener("load", function () { note("document listener"); });
+			addEventListener("load", function (e) { note("load@" + where(e) + " target " + (e.target === document)); });
+		`, "load@window target true"},
+		{"removeEventListener is per target", `
+			function f(e) { note("f@" + where(e)); }
+			addEventListener("DOMContentLoaded", f);
+			document.addEventListener("DOMContentLoaded", f);
+			removeEventListener("DOMContentLoaded", f);
+		`, "f@document"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, _ := runLayoutScripts(t, ``, ``, ``, prelude+tc.script)
+			if got := bodyAttr(t, doc, "data-log"); got != tc.want {
+				t.Errorf("log = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	// An element's bubbling event reaches the window too: TestRendered, at
+	// the root of a document that waits.
+	t.Run("an element's event reaches the window", func(t *testing.T) {
+		doc, _ := runLayoutScripts(t, ``, waiting, ``, prelude+`
+			addEventListener("TestRendered", function (e) {
+				note("TestRendered@" + where(e) + " " + (e.target === document.documentElement));
+				document.documentElement.classList.remove("reftest-wait");
+			});
+		`)
+		if got, want := bodyAttr(t, doc, "data-log"), "TestRendered@window true"; got != want {
+			t.Errorf("log = %q, want %q", got, want)
+		}
+	})
+}
+
+// PR #609 review, finding 7: document.readyState is "loading" while the
+// scripts run, "interactive" once the parser is done and "complete" before
+// the load event, with a readystatechange event at the document at each
+// change (Document::SetReadyState, core/dom/document.cc:1815-1854;
+// kInteractive at the end of parsing, HTMLDocumentParser::
+// PrepareToStopParsing, core/html/parser/html_document_parser.cc:550-552;
+// kComplete before the load event, Document::CheckCompletedInternal,
+// document.cc:4374-4375 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDocumentReadyState(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		var log = [];
+		function note(what) { log.push(what + ":" + document.readyState); document.body.setAttribute("data-log", log.join(",")); }
+		document.addEventListener("readystatechange", function (e) { note("change " + e.bubbles); });
+		document.addEventListener("DOMContentLoaded", function () { note("DOMContentLoaded"); });
+		addEventListener("load", function () { note("load"); });
+		setTimeout(function () { note("timeout"); }, 0);
+		note("script 1");
+	`, `note("script 2");`)
+	want := "script 1:loading,script 2:loading,change false:interactive,DOMContentLoaded:interactive,timeout:interactive,change false:complete,load:complete"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// The idiom that decides between waiting for DOMContentLoaded and running at
+// once takes the waiting branch while the document loads, and runs once.
+func TestReadyStateIdiomWaitsForDOMContentLoaded(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		var runs = 0;
+		function init() { runs++; document.body.setAttribute("data-init", runs + " " + document.readyState); }
+		if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", init); else init();
+	`)
+	if got := bodyAttr(t, doc, "data-init"); got != "1 interactive" {
+		t.Errorf("data-init = %q, want %q", got, "1 interactive")
+	}
+}
+
+// An exception thrown in script that was entered through a goja call with no
+// error result (a timer handler's toString, the onload getter) is the task's
+// error, like the watchdog's interrupt there: reported, and the page goes on.
+func TestExceptionInAToStringOrAGetterIsTheTasksError(t *testing.T) {
+	for name, script := range map[string]string{
+		"timer handler's toString": `setTimeout({ toString: function () { throw new Error("thrown in there"); } }, 0);`,
+		"onload getter":            `Object.defineProperty(window, "onload", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
+		// Read when the parser is done, listener or not (review round 2).
+		"document.readyState getter": `Object.defineProperty(document, "readyState", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, script, `setTimeout(function () { document.body.setAttribute("data-later", "ran"); }, 10);`)
+			err := executeWithin(t, New(), doc, 5*time.Second)
+			if err == nil || !strings.Contains(err.Error(), "thrown in there") || strings.Contains(err.Error(), "panicked") {
+				t.Errorf("Execute error = %v, want the thrown exception", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "ran" {
+				t.Errorf("the page did not go on (data-later = %q)", got)
+			}
+		})
+	}
+}
+
+// A frame's animation events and a ready promise's reactions are entries
+// into script too: after the first endless one, none of the others runs.
+func TestPageGivenUpInAnAnimationFrameStaysGivenUp(t *testing.T) {
+	const forever = `function () { while (true) {} }`
+	for name, script := range map[string]string{
+		"animation events": `
+			var target = document.getElementById("target");
+			target.addEventListener("animationstart", ` + forever + `);
+			document.addEventListener("animationstart", ` + forever + `);
+			addEventListener("animationstart", ` + forever + `);`,
+		"ready promise reactions": `
+			var animation = document.getAnimations()[0];
+			animation.ready.then(` + forever + `);
+			animation.ready.then(` + forever + `);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><style>@keyframes fade { to { opacity: 0; } } #target { animation: fade 1s; }</style><body><div id="target"></div></body></html>`)
+			layoutPass := func() *layout.LayoutEngine {
+				e := layout.NewLayoutEngine(800, 600)
+				e.Layout(doc)
+				return e
+			}
+			first := layoutPass()
+			eng := New()
+			eng.SetTaskBudget(100 * time.Millisecond)
+			eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+			eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
+			doc.Scripts = append(doc.Scripts, script)
+			if err := executeWithin(t, eng, doc, 5*time.Second); !errors.Is(err, ErrTaskDidNotReturn) {
+				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+			}
+		})
+	}
+}
+
+// PR #609 review round 2: once the page is given up, nothing enters its
+// script again — not the next handler of the same task (window.onload after
+// a readystatechange listener), and not an accessor the engine reads or
+// writes between handlers (window.onload's getter, a setter on the event
+// object, document.readyState). goja clears the interrupt when the
+// interrupted call returns, so each of them would otherwise run with the
+// watchdog spent.
+func TestNothingEntersScriptAfterThePageIsGivenUp(t *testing.T) {
+	const forever = `function () { while (true) {} }`
+	const later = `function () { document.body.setAttribute("data-later", "ran"); }`
+	const completeForever = `document.addEventListener("readystatechange", function () { if (document.readyState === "complete") while (true) {} });`
+	for _, tc := range []struct {
+		name   string
+		script string
+	}{
+		{"window.onload after a readystatechange listener", completeForever + `window.onload = ` + forever + `;`},
+		{"window.onload does not run", completeForever + `window.onload = ` + later + `;`},
+		{"window.onload's getter", completeForever + `Object.defineProperty(window, "onload", { get: ` + forever + `, configurable: true });`},
+		{"a setter on the event object", `addEventListener("load", function (event) {
+			Object.defineProperty(event, "currentTarget", { set: ` + forever + `, configurable: true });
+			Object.defineProperty(event, "eventPhase", { set: ` + forever + `, configurable: true });
+			while (true) {}
+		}, true);`},
+		{"a setter on a dispatched event's object", `document.addEventListener("DOMContentLoaded", function (event) {
+			Object.defineProperty(event, "currentTarget", { set: ` + forever + `, configurable: true });
+			Object.defineProperty(event, "eventPhase", { set: ` + forever + `, configurable: true });
+			while (true) {}
+		});`},
+		{"document.readyState's accessor", `Object.defineProperty(document, "readyState", { get: ` + forever + `, set: ` + forever + `, configurable: true }); while (true) {}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, tc.script)
+			eng := New()
+			eng.taskBudget = 100 * time.Millisecond
+			err := executeWithin(t, eng, doc, 5*time.Second)
+			if !errors.Is(err, ErrTaskDidNotReturn) {
+				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "" {
+				t.Errorf("script ran after the page was given up (data-later = %q)", got)
+			}
+		})
 	}
 }

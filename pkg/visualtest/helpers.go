@@ -1,11 +1,13 @@
 package visualtest
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -16,6 +18,10 @@ import (
 	"louis14/pkg/text"
 	stdnet "louis14/std/net"
 )
+
+// scriptTaskBudget is the wall-clock budget of one script task
+// (js.Engine.SetTaskBudget); 0 keeps the engine's default.
+var scriptTaskBudget time.Duration
 
 // RenderHTMLToFile renders HTML content to a PNG file
 func RenderHTMLToFile(htmlContent string, outputPath string, width, height int) error {
@@ -86,10 +92,19 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		}
 		jsEng := js.New()
 		jsEng.SetImageFetcher(fetcher)
+		if scriptTaskBudget > 0 {
+			jsEng.SetTaskBudget(scriptTaskBudget)
+		}
 		// The scripts, then the layout pass that picks up their DOM
 		// mutations.
 		var jsErr error
 		boxes, jsErr = jsEng.ExecuteWithLayout(doc, engine, newPostScriptEngine)
+		if errors.Is(jsErr, js.ErrTaskDidNotReturn) {
+			// The page was given up: under wptrunner the test is a
+			// TIMEOUT. What it left is not rendered and compared, or a
+			// test and a reference stopped at the same point would match.
+			return fmt.Errorf("js: %w", jsErr)
+		}
 		if jsErr != nil {
 			log.Printf("js: %v", jsErr)
 		}
