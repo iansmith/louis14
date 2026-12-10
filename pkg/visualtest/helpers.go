@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -16,6 +17,10 @@ import (
 	"louis14/pkg/text"
 	stdnet "louis14/std/net"
 )
+
+// scriptTaskBudget is the wall-clock budget of one script task
+// (js.Engine.SetTaskBudget); 0 keeps the engine's default.
+var scriptTaskBudget time.Duration
 
 // RenderHTMLToFile renders HTML content to a PNG file
 func RenderHTMLToFile(htmlContent string, outputPath string, width, height int) error {

@@ -406,9 +406,9 @@ func (e *Engine) observeRootElement() {
 // overrun still end inside the reftest runner's 30 s for one test.
 const defaultTaskBudget = 10 * time.Second
 
-// errTaskDidNotReturn is what a task stopped by the watchdog is interrupted
-// with.
-var errTaskDidNotReturn = errors.New("the task did not return and was stopped")
+// ErrTaskDidNotReturn is what a task stopped by the watchdog is interrupted
+// with; Execute's error wraps it when the page was given up.
+var ErrTaskDidNotReturn = errors.New("the task did not return and was stopped")
 
 // taskWatchdog stops a task that does not return. The clocks script reads
 // stand still inside a task (registerScriptClocks), as they do under Blink's
@@ -446,7 +446,7 @@ func (e *Engine) guardTask() (done func()) {
 	budget := e.taskBudget
 	fired := make(chan struct{})
 	timer := time.AfterFunc(budget, func() {
-		e.vm.Interrupt(errTaskDidNotReturn)
+		e.vm.Interrupt(ErrTaskDidNotReturn)
 		close(fired)
 	})
 	return func() {
@@ -458,6 +458,9 @@ func (e *Engine) guardTask() (done func()) {
 		// runtime, the interrupt stays for the rest of Execute.
 		<-fired
 		e.watchdog.gaveUp = true
-		e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", errTaskDidNotReturn, budget))
+		e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", ErrTaskDidNotReturn, budget))
 	}
 }
+
+// SetTaskBudget is a stub until the implementation commit.
+func (e *Engine) SetTaskBudget(time.Duration) {}
