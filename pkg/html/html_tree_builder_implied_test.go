@@ -154,9 +154,9 @@ func TestHTMLTreeBuilder_HtmlAndBodyTagsInForeignContent(t *testing.T) {
 			`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body><div><body class="inner"><p>x</p></body></div></body></html>`,
 			`document(html(head(title("t")) body(div(body(p("x"))))))`},
 		{"body in foreignObject", `<!doctype html><body><svg><foreignObject><body style="background:red" class=inner><p>x</p></body></foreignObject></svg>`,
-			`document(html(head body(svg(foreignObject(body(p("x")))))))`},
+			`document(html(head body(svg(foreignobject(body(p("x")))))))`},
 		{"html in foreignObject", `<!doctype html><body><svg><foreignObject><html xmlns="http://www.w3.org/1999/xhtml" lang=fr><p>x</p></html></foreignObject></svg>`,
-			`document(html(head body(svg(foreignObject(html(p("x")))))))`},
+			`document(html(head body(svg(foreignobject(html(p("x")))))))`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package html
 
 import (
 	"fmt"
+	gohtml "html"
 	"net/url"
 	"strings"
 )
@@ -176,6 +177,24 @@ func (p *Parser) Parse() (*Document, error) {
 
 			insertElement(node, parent)
 
+			if p.isTextOnlyElement(node, token.SelfClosing) {
+				// <title> is RCDATA and <noscript>, scripting being on,
+				// raw text: the content up to the end tag is the element's
+				// text, never markup, and the element is never pushed
+				// (HTMLTreeBuilder::ProcessGenericRCDATAStartTag and
+				// ProcessGenericRawTextStartTag, html_tree_builder.cc:
+				// 2964-2978; the title and noscript cases at :2935-2945
+				// and :1087-1093 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). RCDATA has
+				// character references; raw text does not.
+				content := p.tokenizer.ReadRawUntil(token.TagName)
+				if token.TagName == "title" {
+					content = gohtml.UnescapeString(content)
+				}
+				node.AppendTextWithRaw(content, content)
+				continue
+			}
+
 			if token.TagName == "style" {
 				// <style> is a raw-text element (HTML §13.2.6.4.4 "in
 				// head": generic raw text element parsing algorithm): its
@@ -241,8 +260,14 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 
 			// Check if this is a self-closing/void element
-			// In XHTML, any element can be self-closing with /> syntax
-			if !p.isSelfClosing(token.TagName) && !token.SelfClosing {
+			// In XHTML, any element can be self-closing with /> syntax.
+			// HTML has no such syntax: the flag is ignored on a non-void
+			// element (HTML §13.2.5.40, non-void-html-element-start-tag-
+			// with-trailing-solidus). louis14 honours it for every tag,
+			// not knowing which of the two a document is, except on the
+			// html, head and body of a document without an XML prolog,
+			// which the insertion modes need open.
+			if !p.isSelfClosing(token.TagName) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
 				// Push onto stack to become new parent
 				p.push(node)
 			}
@@ -290,7 +315,7 @@ func (p *Parser) Parse() (*Document, error) {
 				// (css-color/t425-hsla-basic-a.xht has prose in its head).
 				// An implied head is HTML's alone, and text closes it.
 				// LOU-1088.
-				if !p.xmlDocument && strings.TrimSpace(text) != "" && (p.headIsImplied || !p.inHeadMode()) {
+				if !p.xmlDocument && !p.fragmentMode && !isHTMLSpaceOnly(text) && (p.headIsImplied || !p.inHeadMode()) {
 					p.defaultsBeforeInBody()
 					parent = p.currentParent()
 				}
@@ -322,11 +347,83 @@ func (p *Parser) Parse() (*Document, error) {
 // parentForStartTag returns the element node is inserted under: the current
 // node, after the html, head and body its start tag implies have been made.
 // nil when the start tag makes no element. An XML document implies nothing.
+//
+// Nor does a fragment: its tree builder starts in the insertion mode of the
+// context element (HTMLTreeBuilder's fragment constructor →
+// ResetInsertionModeAppropriately, html_tree_builder.cc:383-417,
+// :1949-2005 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where html, head
+// and body tags make no element (InsertHTMLHtmlStartTagInBody,
+// html_construction_site.cc:624-632; the body and head cases of
+// ProcessStartTagForInBody, :795-805, :1177-1185). ParseFragment is given
+// no context element: every fragment is parsed as "in body".
 func (p *Parser) parentForStartTag(node *Node) *Node {
-	if p.xmlDocument {
+	switch {
+	case p.xmlDocument:
+		return p.currentParent()
+	case p.fragmentMode:
+		if isHTMLHeadOrBodyTag(node.TagName) && !p.repeatedTagIsAnElement() {
+			return nil
+		}
 		return p.currentParent()
 	}
 	return p.processStartTagBeforeInBody(node)
+}
+
+// isHTMLHeadOrBodyTag reports the three tags whose elements the tree
+// builder makes once.
+func isHTMLHeadOrBodyTag(tag string) bool {
+	return tag == "html" || tag == "head" || tag == "body"
+}
+
+// repeatedTagIsAnElement reports whether an html, head or body start tag
+// met "in body" is inserted like any other element instead of being
+// merged or dropped: in an XML document, and under a foreign (SVG or
+// MathML) element, <foreignObject> content included.
+//
+// The second is not Blink's rule for an HTML document: there the tags
+// break out of foreign content, or are met in an integration point, and
+// merge (Chrome 157 merges <svg><foreignObject><body class=…> onto the
+// document's body). It is XML's, and XHTML and SVG documents reach this
+// parser as bytes without their MIME type (LOU-1088): a nested
+// <foreignObject><body xmlns=…> is real markup there and common in tests.
+func (p *Parser) repeatedTagIsAnElement() bool {
+	if p.isXML {
+		return true
+	}
+	for _, n := range p.stack {
+		if n.Type == ElementNode && n.NamespaceURI() != XHTMLNamespaceURI {
+			return true
+		}
+	}
+	return false
+}
+
+// staysOpenWhenSelfClosing reports whether node is the html, head or body
+// of a document that is not XML: see the push in Parse.
+func (p *Parser) staysOpenWhenSelfClosing(node *Node) bool {
+	return !p.isXML && !p.xmlDocument &&
+		(node == p.htmlElement || node == p.headElement || node == p.bodyElement)
+}
+
+// isTextOnlyElement reports whether node, just inserted, takes everything
+// up to its end tag as text: an HTML <title> or <noscript> outside an XML
+// document. selfClosing is the start tag's flag, which an XHTML document
+// without a prolog uses for an empty element.
+func (p *Parser) isTextOnlyElement(node *Node, selfClosing bool) bool {
+	return (node.TagName == "title" || node.TagName == "noscript") &&
+		!selfClosing && !p.isXML && node.NamespaceURI() == XHTMLNamespaceURI
+}
+
+// isHTMLSpaceOnly reports whether s is HTML whitespace throughout (space,
+// tab, LF, FF, CR): what the tree builder's SkipLeadingWhitespace and
+// TakeLeadingWhitespace take. A no-break space is not.
+func isHTMLSpaceOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isHTMLSpace(s[i]) {
+			return false
+		}
+	}
+	return true
 }
 
 // processStartTagBeforeInBody runs node's start tag through the insertion
@@ -349,7 +446,7 @@ func (p *Parser) parentForStartTag(node *Node) *Node {
 // Past those, "in body" and every later mode: a repeated html or body tag
 // adds its attributes to the element (ProcessHtmlStartTagForInBody
 // :1708-1715; ProcessStartTagForInBody :795-805) and a head tag is ignored
-// (:1177-1185).
+// (:1177-1185), unless repeatedTagIsAnElement.
 //
 // louis14 keeps no mode state (see insertionMode): the mode is which of
 // html, head and body exist and which one is the current node.
@@ -399,21 +496,22 @@ func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
 			return p.htmlElement
 		case tag == "head":
 			return nil
-		case isHeadElement(tag):
+		case isHeadElement(tag) && tag != "noscript": // :1445-1461
 			return p.headElement
 		}
 		p.defaultForAfterHead()
 	}
-	switch tag {
-	case "html":
+	if !isHTMLHeadOrBodyTag(tag) || p.repeatedTagIsAnElement() {
+		return p.currentParent()
+	}
+	switch {
+	case tag == "html":
 		mergeAttributesIntoElement(node.Attributes, p.htmlElement)
 		return nil
-	case "body":
-		if p.bodyElement != nil {
-			mergeAttributesIntoElement(node.Attributes, p.bodyElement)
-			return nil
-		}
-	case "head":
+	case tag == "body" && p.bodyElement != nil:
+		mergeAttributesIntoElement(node.Attributes, p.bodyElement)
+		return nil
+	case tag == "head":
 		return nil
 	}
 	return p.currentParent()
@@ -683,7 +781,8 @@ func isTableStructureTag(tag string) bool {
 
 // Scope markers, html_element_stack.cc:94-136 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b (HTML namespace only). The
-// document root (stack[0]) stands in for html when no <html> is open.
+// parse root (stack[0]) stands in for html where none is open: in a
+// fragment and in an XML document.
 func isTableScopeMarker(n *Node) bool {
 	return n.NamespaceURI() == XHTMLNamespaceURI &&
 		(n.TagName == "html" || n.TagName == "table" || n.TagName == "template")
@@ -1152,13 +1251,9 @@ func ParseWithScriptFetcher(htmlContent string, cssFetcher CSSFetcher, scriptFet
 // Unlike Parse, <script> tags become DOM nodes instead of being extracted
 // into Document.Scripts (<style> is a DOM node in both modes).
 //
-// The full-document parser auto-wraps bare text and body-level elements in
-// synthetic <html><body>…</body></html> per HTML5 §12.2.6.4. For fragments
-// produced by element.innerHTML= (HTML5 §13.4 "Fragment parsing algorithm"),
-// those wrappers must not appear in the result — the fragment's content
-// becomes direct children of the context element. Strip a single top-level
-// synthetic <html> wrapper and return the body's children instead (plus any
-// head children, flattened, so script/style survive innerHTML round-trips).
+// A fragment has no html, head or body of its own (HTML §13.4 "Parsing
+// HTML fragments"): its nodes are the direct children of the parse root,
+// leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.fragmentMode = true
@@ -1167,21 +1262,7 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 		return nil, err
 	}
 	rootChildren := doc.Root.Children
-	// Unwrap the synthetic <html> → <head>? + <body> created by the document
-	// parser. Per the fragment parsing algorithm, innerHTML content sits
-	// directly inside the context element with no html/body shell.
-	if len(rootChildren) == 1 && rootChildren[0].Type == ElementNode && rootChildren[0].TagName == "html" {
-		var flat []*Node
-		for _, c := range rootChildren[0].Children {
-			if c.Type == ElementNode && (c.TagName == "head" || c.TagName == "body") {
-				flat = append(flat, c.Children...)
-			} else {
-				flat = append(flat, c)
-			}
-		}
-		rootChildren = flat
-	}
-	// Detach from any synthetic parent so adopters own the nodes outright.
+	// Detach from the parse root so adopters own the nodes outright.
 	children := make([]*Node, len(rootChildren))
 	copy(children, rootChildren)
 	for _, child := range children {
