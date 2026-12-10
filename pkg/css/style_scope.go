@@ -330,8 +330,8 @@ func parseScopeRule(ruleStr string, ss *Stylesheet) []Rule {
 	if !ok {
 		return nil
 	}
-	prelude := strings.TrimSpace(ruleStr[:bracePos])
-	scope, ok := consumeStyleScope(prelude[len("@scope"):])
+	_, prelude := consumeAtKeyword(ruleStr[:bracePos])
+	scope, ok := consumeStyleScope(prelude)
 	if !ok {
 		return nil
 	}

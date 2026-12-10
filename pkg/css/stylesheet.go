@@ -569,12 +569,12 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 		// inner `& { ... }` unexpanded and the cascade silently loses the
 		// override. @scope's body is a scope, not the parent rule
 		// (expandScopeRule).
-		selLower := strings.ToLower(sel)
-		if selLower == "@scope" || hasAtKeyword(selLower, "@scope") {
+		selID := atRuleID(sel)
+		if selID == CSSAtRuleScope {
 			result.WriteString(expandScopeRule(sel, body, parentSelector))
 			continue
 		}
-		if slices.ContainsFunc(groupingAtRules, func(kw string) bool { return strings.HasPrefix(selLower, kw) }) {
+		if slices.Contains(groupingAtRules, selID) {
 			if parentSelector != "" {
 				// Nested at-rule inside a selector: lift and wrap the parent
 				// selector inside the at-rule, e.g.
@@ -620,7 +620,7 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 		}
 
 		// Skip other at-rules (@keyframes, @font-face, @layer, etc.) — pass through
-		if strings.HasPrefix(selLower, "@") {
+		if strings.HasPrefix(sel, "@") {
 			result.WriteString(part)
 			result.WriteByte('\n')
 			continue
@@ -722,12 +722,12 @@ func anchorScopeBody(segments []bodySegment) []bodySegment {
 // nesting type through @starting-style (css_parser_impl.cc:904 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); add it here when louis14
 // parses @starting-style's style rules.
-var groupingAtRules = []string{"@media", "@supports", "@container", "@layer"}
+var groupingAtRules = []CSSAtRuleID{CSSAtRuleMedia, CSSAtRuleSupports, CSSAtRuleContainer, CSSAtRuleLayer}
 
 // isGroupingRule reports whether an at-rule (with its block) is one of
 // groupingAtRules.
 func isGroupingRule(rule string) bool {
-	return slices.ContainsFunc(groupingAtRules, func(kw string) bool { return hasAtKeyword(rule, kw) })
+	return slices.Contains(groupingAtRules, atRuleID(rule))
 }
 
 // nestScopePrelude resolves an @scope prelude's <scope-start> against the
@@ -736,8 +736,8 @@ func isGroupingRule(rule string) bool {
 // the scope, so it is left as written; so is a prelude with no
 // <scope-start>.
 func nestScopePrelude(prelude, parentSelector string) string {
-	rest := strings.TrimSpace(prelude[len("@scope"):])
-	start, after, ok := consumeBalancedParens(rest)
+	_, rest := consumeAtKeyword(prelude)
+	start, after, ok := consumeBalancedParens(strings.TrimSpace(rest))
 	if !ok {
 		return prelude
 	}
@@ -1119,16 +1119,16 @@ func (stylesheet *Stylesheet) parseFlatRule(ctx *ParserContext, ruleStr string, 
 // callsite.
 func dispatchAtRuleIntoStylesheet(ruleStr string, ss *Stylesheet) []Rule {
 	trimmed := strings.TrimSpace(ruleStr)
-	switch {
-	case strings.HasPrefix(trimmed, "@media"):
+	switch atRuleID(trimmed) {
+	case CSSAtRuleMedia:
 		return parseMediaRule(ruleStr, ss)
-	case strings.HasPrefix(trimmed, "@supports"):
+	case CSSAtRuleSupports:
 		return parseSupportsRule(ruleStr, ss)
-	case strings.HasPrefix(trimmed, "@container"):
+	case CSSAtRuleContainer:
 		return parseContainerRule(ruleStr, ss)
-	case hasAtKeyword(trimmed, "@scope"):
+	case CSSAtRuleScope:
 		return parseScopeRule(ruleStr, ss)
-	case strings.HasPrefix(trimmed, "@layer"):
+	case CSSAtRuleLayer:
 		var existing []string
 		if ss != nil {
 			existing = ss.LayerOrder
@@ -1149,7 +1149,7 @@ func dispatchAtRuleIntoStylesheet(ruleStr string, ss *Stylesheet) []Rule {
 			}
 		}
 		return layerRules
-	case strings.HasPrefix(trimmed, "@font-face"):
+	case CSSAtRuleFontFace:
 		// ss == nil indicates the at-rule is inside a statically-false
 		// conditional body — discard per CSS Conditional 3 §2.5.
 		if ss == nil {
@@ -1159,7 +1159,7 @@ func dispatchAtRuleIntoStylesheet(ruleStr string, ss *Stylesheet) []Rule {
 			ss.FontFaces = append(ss.FontFaces, *ff)
 		}
 		return nil
-	case strings.HasPrefix(trimmed, "@keyframes"), strings.HasPrefix(trimmed, "@-webkit-keyframes"):
+	case CSSAtRuleKeyframes, CSSAtRuleWebkitKeyframes:
 		if ss == nil {
 			return nil
 		}
@@ -1171,7 +1171,7 @@ func dispatchAtRuleIntoStylesheet(ruleStr string, ss *Stylesheet) []Rule {
 			ss.Keyframes[name] = frames
 		}
 		return nil
-	case strings.HasPrefix(trimmed, "@counter-style"):
+	case CSSAtRuleCounterStyle:
 		if ss == nil {
 			return nil
 		}
@@ -1180,7 +1180,7 @@ func dispatchAtRuleIntoStylesheet(ruleStr string, ss *Stylesheet) []Rule {
 			ss.CounterStyles = append(ss.CounterStyles, cs)
 		}
 		return nil
-	case strings.HasPrefix(trimmed, "@font-feature-values"):
+	case CSSAtRuleFontFeatureValues:
 		// CSS Fonts 4 §11.4. Dispatched only at top level / inside
 		// conditional bodies — ss == nil means we're inside a
 		// statically-false condition and should drop.
@@ -1542,9 +1542,10 @@ func parseMediaRule(ruleStr string, ss *Stylesheet) []Rule {
 	// branch below. Empty list (bare `@media {`) falls back to a single
 	// default-True MediaQuery so the inner rules remain emitted.
 	mediaStr := strings.TrimSpace(ruleStr[:bracePos])
-	mediaQueries := parseMediaQueryList(strings.TrimSpace(strings.TrimPrefix(mediaStr, "@media")))
+	_, prelude := consumeAtKeyword(mediaStr)
+	mediaQueries := parseMediaQueryList(prelude)
 	if len(mediaQueries) == 0 {
-		mediaQueries = []*MediaQuery{parseMediaQuery(mediaStr)}
+		mediaQueries = []*MediaQuery{parseMediaQuery(prelude)}
 	}
 
 	// Extract inner CSS (between outermost { and })
@@ -1703,7 +1704,7 @@ func parseLayerRule(ruleStr string, existingLayerOrder []string, ss *Stylesheet)
 	layerNames := make([]string, 0)
 
 	// Remove "@layer" prefix
-	rest := strings.TrimPrefix(trimmed, "@layer")
+	_, rest := consumeAtKeyword(trimmed)
 	rest = strings.TrimSpace(rest)
 
 	// Statement form: no block, ending in ";" or at EOF
@@ -1711,7 +1712,7 @@ func parseLayerRule(ruleStr string, existingLayerOrder []string, ss *Stylesheet)
 	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 	// e.g. "@layer reset, base;" or "@layer utilities".
 	if ruleKindOf(trimmed) == ruleKindLayerStatement {
-		nameList := statementAtRulePrelude(trimmed, "@layer")
+		nameList := statementAtRulePrelude(trimmed)
 		// Parse comma-separated names
 		for _, name := range strings.Split(nameList, ",") {
 			name = strings.TrimSpace(name)
@@ -1754,10 +1755,10 @@ func parseLayerRule(ruleStr string, existingLayerOrder []string, ss *Stylesheet)
 			// rules that we stamp with the current LayerName; @font-face /
 			// @keyframes / @counter-style mutate ss in place.
 			var nested []Rule
-			switch {
-			case strings.HasPrefix(innerTrimmed, "@media"):
+			switch atRuleID(innerTrimmed) {
+			case CSSAtRuleMedia:
 				nested = parseMediaRule(innerRuleStr, ss)
-			case strings.HasPrefix(innerTrimmed, "@supports"):
+			case CSSAtRuleSupports:
 				nested = parseSupportsRule(innerRuleStr, ss)
 			default:
 				// Capture pre-dispatch FFV count so we can tag any
@@ -1805,7 +1806,7 @@ func parseLayerRule(ruleStr string, existingLayerOrder []string, ss *Stylesheet)
 // parseContainerQuery parses a container query string like "@container sidebar (min-width: 200px)"
 func parseContainerQuery(queryStr string) *ContainerQuery {
 	// Remove @container prefix
-	queryStr = strings.TrimPrefix(queryStr, "@container")
+	_, queryStr = consumeAtKeyword(queryStr)
 	queryStr = strings.TrimSpace(queryStr)
 
 	cq := &ContainerQuery{
@@ -2249,7 +2250,8 @@ func parseSupportsRule(ruleStr string, ss *Stylesheet) []Rule {
 		return nil
 	}
 
-	conditionStr := strings.TrimSpace(ruleStr[len("@supports"):braceIdx])
+	_, conditionStr := consumeAtKeyword(ruleStr[:braceIdx])
+	conditionStr = strings.TrimSpace(conditionStr)
 	innerCSS := ruleStr[braceIdx+1 : innerEnd]
 
 	if !evaluateSupportsCondition(conditionStr) {
@@ -6855,14 +6857,9 @@ func parseUnicodeRanges(val string) []UnicodeRange {
 // parseKeyframesRule parses a @keyframes or @-webkit-keyframes rule.
 // Returns the animation name and a slice of KeyframeRule stops.
 func parseKeyframesRule(ruleStr string) (string, []KeyframeRule) {
-	rest := strings.TrimSpace(ruleStr)
-	// Strip the at-rule prefix (@keyframes or @-webkit-keyframes)
-	for _, prefix := range []string{"@-webkit-keyframes", "@keyframes"} {
-		if strings.HasPrefix(rest, prefix) {
-			rest = strings.TrimSpace(rest[len(prefix):])
-			break
-		}
-	}
+	// Strip the at-keyword (@keyframes or @-webkit-keyframes).
+	_, rest := consumeAtKeyword(ruleStr)
+	rest = strings.TrimSpace(rest)
 
 	// Find the opening brace — name is everything before it
 	bracePos, innerEnd, ok := blockBounds(rest)
@@ -6911,7 +6908,8 @@ func parseCounterStyleRule(ruleStr string) CounterStyleRule {
 	if !ok {
 		return CounterStyleRule{}
 	}
-	nameStr := strings.TrimSpace(ruleStr[len("@counter-style"):bracePos])
+	_, nameStr := consumeAtKeyword(ruleStr[:bracePos])
+	nameStr = strings.TrimSpace(nameStr)
 	body := ruleStr[bracePos+1 : innerEnd]
 
 	rule := CounterStyleRule{

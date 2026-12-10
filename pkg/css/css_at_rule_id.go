@@ -1,5 +1,10 @@
 package css
 
+import (
+	"slices"
+	"strings"
+)
+
 // CSSAtRuleID identifies an at-rule by name. Mirrors Blink's CSSAtRuleID
 // (core/css/parser/css_at_rule_id.h:17-72 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), in its order.
@@ -116,14 +121,45 @@ var atRuleEntries = []atRuleEntry{
 	{"view-transition", CSSAtRuleViewTransition},
 }
 
-// CssAtRuleID is the id of the at-rule named name (without its `@`).
+// CssAtRuleID is the id of the at-rule named name (without its `@`): the
+// name is matched whole, ASCII case-insensitively. Mirrors CssAtRuleID
+// (css_at_rule_id.cc:118-138 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func CssAtRuleID(name string) CSSAtRuleID {
-	return CSSAtRuleInvalid
+	// Every entry is lower-case ASCII, so comparing it with the lowered name
+	// is CodeUnitCompareIgnoringAsciiCase.
+	name = asciiToLower(name)
+	i, found := slices.BinarySearchFunc(atRuleEntries, name, func(entry atRuleEntry, target string) int {
+		return strings.Compare(entry.name, target)
+	})
+	if !found {
+		return CSSAtRuleInvalid
+	}
+	return atRuleEntries[i].id
 }
 
 // consumeAtKeyword reads the at-keyword token that text starts with (after
 // any leading whitespace), returning the at-rule's id and the text after
-// the token.
+// the token: the prelude and block. Text that starts with no at-keyword is
+// returned whole with CSSAtRuleInvalid. This is the lookup
+// CSSParserImpl::ConsumeAtRule makes on the at-keyword token's value
+// (css_parser_impl.cc:814-817 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func consumeAtKeyword(text string) (CSSAtRuleID, string) {
-	return CSSAtRuleInvalid, text
+	start := 0
+	for start < len(text) && isCSSWhitespace(text[start]) {
+		start++
+	}
+	if start == len(text) || text[start] != '@' {
+		return CSSAtRuleInvalid, text
+	}
+	end := start + 1
+	for end < len(text) && isIdentContinue(text[end]) {
+		end++
+	}
+	return CssAtRuleID(text[start+1 : end]), text[end:]
+}
+
+// atRuleID is the id of the at-rule that text starts with.
+func atRuleID(text string) CSSAtRuleID {
+	id, _ := consumeAtKeyword(text)
+	return id
 }

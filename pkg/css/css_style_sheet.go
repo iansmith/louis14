@@ -43,29 +43,25 @@ const (
 )
 
 func ruleKindOf(text string) ruleKind {
-	switch {
-	case hasAtKeyword(text, "@import"):
+	switch atRuleID(text) {
+	case CSSAtRuleImport:
 		return ruleKindImport
-	case hasAtKeyword(text, "@namespace"):
+	case CSSAtRuleNamespace:
 		return ruleKindNamespace
-	case hasAtKeyword(text, "@layer") && indexTopLevel(text, '{') < 0:
-		return ruleKindLayerStatement
+	case CSSAtRuleLayer:
+		if indexTopLevel(text, '{') < 0 {
+			return ruleKindLayerStatement
+		}
 	}
 	return ruleKindOther
 }
 
-// hasAtKeyword reports whether text starts with the at-keyword kw, matched
-// as the parser matches at-rules (case-sensitively).
-func hasAtKeyword(text, kw string) bool {
-	return len(text) > len(kw) && strings.HasPrefix(text, kw) && !isIdentContinue(text[len(kw)])
-}
-
 // insertableAtRules are the at-rules CSSParser::ParseRule turns into a rule
 // louis14 parses; another at-keyword is no rule.
-var insertableAtRules = []string{
-	"@import", "@namespace", "@layer", "@media", "@supports", "@container",
-	"@font-face", "@keyframes", "@-webkit-keyframes", "@counter-style",
-	"@font-feature-values", "@property", "@page", "@scope", "@starting-style",
+var insertableAtRules = []CSSAtRuleID{
+	CSSAtRuleImport, CSSAtRuleNamespace, CSSAtRuleLayer, CSSAtRuleMedia, CSSAtRuleSupports, CSSAtRuleContainer,
+	CSSAtRuleFontFace, CSSAtRuleKeyframes, CSSAtRuleWebkitKeyframes, CSSAtRuleCounterStyle,
+	CSSAtRuleFontFeatureValues, CSSAtRuleProperty, CSSAtRulePage, CSSAtRuleScope, CSSAtRuleStartingStyle,
 }
 
 // ensureRules builds the CSSOM rule list from the parse, once.
@@ -205,7 +201,7 @@ func (s *StyleSheetContents) parseOneRule(rule string) (string, bool) {
 // style rule whose selector list is all valid selectors.
 func isValidTopLevelRule(text string) bool {
 	if strings.HasPrefix(text, "@") {
-		if !slices.ContainsFunc(insertableAtRules, func(kw string) bool { return hasAtKeyword(text, kw) }) {
+		if !slices.Contains(insertableAtRules, atRuleID(text)) {
 			return false
 		}
 		switch ruleKindOf(text) {
@@ -213,7 +209,7 @@ func isValidTopLevelRule(text string) bool {
 			_, _, ok := consumeNamespaceRule(text)
 			return ok
 		case ruleKindImport:
-			_, _, ok := consumeStringOrURI(statementAtRulePrelude(text, "@import"))
+			_, _, ok := consumeStringOrURI(statementAtRulePrelude(text))
 			return ok
 		}
 		return true

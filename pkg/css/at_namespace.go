@@ -9,13 +9,10 @@ import "strings"
 // CSSParserImpl::ConsumeNamespaceRule (core/css/parser/css_parser_impl.cc:
 // 1209-1230 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func consumeNamespaceRule(ruleText string) (prefix, uri string, ok bool) {
-	const keyword = "@namespace"
-	trimmed := strings.TrimSpace(ruleText)
-	if !strings.HasPrefix(trimmed, keyword) ||
-		(len(trimmed) > len(keyword) && isIdentContinue(trimmed[len(keyword)])) {
+	if atRuleID(ruleText) != CSSAtRuleNamespace {
 		return "", "", false // a different at-keyword, e.g. @namespaces
 	}
-	prelude := statementAtRulePrelude(trimmed, keyword)
+	prelude := statementAtRulePrelude(ruleText)
 	// Optional <namespace-prefix> ident. `url(` is a URL/function token,
 	// not an ident.
 	n := 0
