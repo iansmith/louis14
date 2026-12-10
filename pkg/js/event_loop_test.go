@@ -1039,3 +1039,49 @@ func TestPageGivenUpInAnAnimationFrameStaysGivenUp(t *testing.T) {
 		})
 	}
 }
+
+// PR #609 review round 2: once the page is given up, nothing enters its
+// script again — not the next handler of the same task (window.onload after
+// a readystatechange listener), and not an accessor the engine reads or
+// writes between handlers (window.onload's getter, a setter on the event
+// object, document.readyState). goja clears the interrupt when the
+// interrupted call returns, so each of them would otherwise run with the
+// watchdog spent.
+func TestNothingEntersScriptAfterThePageIsGivenUp(t *testing.T) {
+	const forever = `function () { while (true) {} }`
+	const later = `function () { document.body.setAttribute("data-later", "ran"); }`
+	const completeForever = `document.addEventListener("readystatechange", function () { if (document.readyState === "complete") while (true) {} });`
+	for _, tc := range []struct {
+		name   string
+		script string
+	}{
+		{"window.onload after a readystatechange listener", completeForever + `window.onload = ` + forever + `;`},
+		{"window.onload does not run", completeForever + `window.onload = ` + later + `;`},
+		{"window.onload's getter", completeForever + `Object.defineProperty(window, "onload", { get: ` + forever + `, configurable: true });`},
+		{"a setter on the event object", `addEventListener("load", function (event) {
+			Object.defineProperty(event, "currentTarget", { set: ` + forever + `, configurable: true });
+			Object.defineProperty(event, "eventPhase", { set: ` + forever + `, configurable: true });
+			while (true) {}
+		}, true);`},
+		{"a setter on a dispatched event's object", `document.addEventListener("DOMContentLoaded", function (event) {
+			Object.defineProperty(event, "currentTarget", { set: ` + forever + `, configurable: true });
+			Object.defineProperty(event, "eventPhase", { set: ` + forever + `, configurable: true });
+			while (true) {}
+		});`},
+		{"document.readyState's accessor", `Object.defineProperty(document, "readyState", { get: ` + forever + `, set: ` + forever + `, configurable: true }); while (true) {}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, tc.script)
+			eng := New()
+			eng.taskBudget = 100 * time.Millisecond
+			err := executeWithin(t, eng, doc, 5*time.Second)
+			if !errors.Is(err, ErrTaskDidNotReturn) {
+				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "" {
+				t.Errorf("script ran after the page was given up (data-later = %q)", got)
+			}
+		})
+	}
+}
