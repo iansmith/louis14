@@ -138,6 +138,11 @@ func TestApplyBaselineShift(t *testing.T) {
 		{"top-zero-shift-bg", `<div style="line-height:40px">x<span id="a" style="vertical-align:top;background:lime">X</span></div>`, map[string]fragRect{"c": {0, 0, 400, 40}, "a": {16, 12, 16, 16}}},
 		{"len-zero-shift-bg", `<div style="line-height:40px">x<span id="a" style="vertical-align:0px;background:lime">X</span></div>`, map[string]fragRect{"c": {0, 0, 400, 40}, "a": {16, 12, 16, 16}}},
 		{"bottom-zero-shift-bg", `<div style="line-height:40px">x<span id="a" style="vertical-align:bottom;background:lime">X</span></div>`, map[string]fragRect{"c": {0, 0, 400, 40}, "a": {16, 12, 16, 16}}},
+		{"fl-va-super-span", `<style>.g1::first-line{vertical-align:super}</style><div class="g1">x<span id="a">a</span>` + baselineMarker + `<br><span id="b">b</span></div>`, map[string]fragRect{"c": {0, 0, 400, 32}, "a": {16, 0, 16, 16}, "m": {32, 3, 10, 10}, "b": {0, 16, 16, 16}}},
+		{"fl-va-super-big-span", `<style>.g2::first-line{vertical-align:super;font-size:32px}</style><div class="g2">x<span id="a">a</span>` + baselineMarker + `<br><span id="b">b</span></div>`, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {32, 0, 32, 32}, "m": {64, 16, 10, 10}, "b": {0, 32, 16, 16}}},
+		{"fl-va-top-ib", `<style>.g3::first-line{vertical-align:top}</style><div class="g3">x<span id="a" style="display:inline-block;width:10px;height:30px;"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 33}, "a": {16, 0, 10, 30}, "m": {26, 20, 10, 10}}},
+		{"fl-va-len-nested", `<style>.g4::first-line{vertical-align:10px}</style><div class="g4">x<span><span id="a">a</span></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 16}, "a": {16, 0, 16, 16}, "m": {32, 3, 10, 10}}},
+		{"fl-va-super-own-sub", `<style>.g5::first-line{vertical-align:super}</style><div class="g5">x<span id="a" style="vertical-align:sub">a</span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 20.1875}, "a": {16, 4.1875, 16, 16}, "m": {32, 3, 10, 10}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			expectRubyRects(t, tc.body, tc.want)
