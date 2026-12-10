@@ -2402,7 +2402,7 @@ func createLineBoxEx(
 	if justifyActive {
 		slack := availableInline - line.Width
 		if slack > 0 {
-			gaps := countJustifyOpportunities(line, itemsData)
+			gaps := countJustifyOpportunities(line, itemsData.TextContent, nil)
 			if gaps > 0 {
 				justifyExpansion = slack / float64(gaps)
 			}
@@ -3117,7 +3117,6 @@ func createLineBoxEx(
 					lineHeight,
 					maxAscent,
 					itemsData.TextContent,
-					r.RubyColumn.RubyAlign,
 					wdm, fonts, centralBaseline,
 					&lineBox,
 					subLineAtomicInlines{
@@ -3646,18 +3645,27 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 // expansion. Mirrors Blink's CountJustificationOpportunities helper in
 // third_party/blink/renderer/core/layout/inline/justification_utils.cc
 // (@ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func countJustifyOpportunities(line *LineInfo, itemsData *InlineItemsData) int {
+//
+// skip, when not nil, names the text items whose spaces the caller's emitter
+// does not expand; they are left out so that every counted space takes its
+// share.
+func countJustifyOpportunities(line *LineInfo, textContent string, skip func(*InlineItemResult) bool) int {
+	if line == nil {
+		return 0
+	}
 	n := 0
 	for i := range line.Results {
 		r := &line.Results[i]
-		if r.Item.Type != InlineItemText {
+		if r.Item == nil || r.Item.Type != InlineItemText {
 			continue
 		}
-		if r.TextEnd <= r.TextStart || r.TextEnd > len(itemsData.TextContent) {
+		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
 			continue
 		}
-		content := itemsData.TextContent[r.TextStart:r.TextEnd]
-		n += strings.Count(content, " ")
+		if skip != nil && skip(r) {
+			continue
+		}
+		n += strings.Count(textContent[r.TextStart:r.TextEnd], " ")
 	}
 	return n
 }

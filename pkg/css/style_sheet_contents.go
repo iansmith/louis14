@@ -40,6 +40,14 @@ type StyleSheetContents struct {
 	// (StyleSheet::ownerNode), or nil.
 	Owner *html.Node
 
+	// media is the owner's media attribute and mediaQueries the list it
+	// parses to: CSSStyleSheet::media_queries_ (core/css/css_style_sheet.h:311
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In Blink the list lives
+	// on the CSSStyleSheet, one per owner, over shared StyleSheetContents;
+	// louis14's StyleSheetContents is per owner, so it holds both.
+	media        string
+	mediaQueries *MediaQuerySet
+
 	mu       sync.Mutex
 	parsed   *Stylesheet
 	parseErr error
@@ -51,6 +59,44 @@ type StyleSheetContents struct {
 // deferred to the first ParsedStylesheet call.
 func NewStyleSheetContents(text string, ctx *ParserContext) *StyleSheetContents {
 	return &StyleSheetContents{Text: text, Context: ctx}
+}
+
+// SetMediaQueries mirrors CSSStyleSheet::SetMediaQueries
+// (core/css/css_style_sheet.h:168-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the list
+// MediaQuerySet::Create makes of the owner's media attribute
+// (core/css/media_list.cc:67-74): an empty attribute is an empty list,
+// which matches. The sheet's rules are not re-parsed: "A media change is
+// not a reason to re-process the stylesheet" (LinkStyle::Process,
+// core/html/link_style.cc:330-337).
+func (s *StyleSheetContents) SetMediaQueries(media string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.mediaQueries != nil && s.media == media {
+		return
+	}
+	s.media, s.mediaQueries = media, ParseMediaQuerySet(media)
+}
+
+// hasMedia reports whether media is the media attribute value the sheet's
+// queries were set from.
+func (s *StyleSheetContents) hasMedia(media string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.media == media
+}
+
+// MatchesMediaQueries mirrors CSSStyleSheet::MatchesMediaQueries
+// (core/css/css_style_sheet.cc:345-352): whether the sheet's media query
+// list matches. A sheet with no list matches.
+func (s *StyleSheetContents) MatchesMediaQueries(evaluator *MediaQueryEvaluator) bool {
+	s.mu.Lock()
+	mediaQueries := s.mediaQueries
+	s.mu.Unlock()
+	if mediaQueries == nil {
+		return true
+	}
+	return evaluator.Eval(mediaQueries)
 }
 
 // ParsedStylesheet returns the parsed Stylesheet, parsing on first call and

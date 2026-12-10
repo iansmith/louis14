@@ -22,22 +22,8 @@ type LayoutEngine struct {
 	lastStyles    map[*html.Node]*css.Style
 	lastNodeBoxes map[*html.Node]*Box
 
-	// prevStyles holds the computed styles of the PREVIOUS layout pass
-	// (before script-driven DOM mutation) — the "before-change styles" CSS
-	// Transitions compare against. Set by the render pipelines on the
-	// second (post-script) pass via SetPreviousStyles; nil on a first
-	// pass, in which case no transitions start. See
-	// css.ApplyTransitionsFirstFrame for the Blink citations.
-	prevStyles map[*html.Node]*css.Style
-
 	// svgRootContainerSize: see SetSVGRootContainerSize.
 	svgRootContainerSize geometry.PhysicalSize
-}
-
-// SetPreviousStyles supplies the previous pass's computed styles so the
-// next Layout call can start CSS transitions (first-frame semantics).
-func (le *LayoutEngine) SetPreviousStyles(styles map[*html.Node]*css.Style) {
-	le.prevStyles = styles
 }
 
 type viewport struct {
@@ -101,17 +87,13 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 		fontConfig = text.DefaultFontConfig()
 	}
 	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, le.imageFetcher, text.NewCSSFontSelector(fontConfig))
-	// CSS Transitions (first-frame): when this is a post-script re-layout,
-	// compare against the previous pass's styles and override transitioned
-	// properties with their value at local time 0. Runs AFTER logical-
-	// property resolution — prevStyles came from a pass that already
-	// resolved logical keys to physical, so both maps must be physical-
-	// keyed for the per-property diff (and resolution must not clobber a
-	// transitioned value). ApplyTransitionsFirstFrame re-builds the font of
-	// every style it rewrites; the text-decoration insets the cascade already
-	// recorded are then re-resolved against the transitioned values.
-	if le.prevStyles != nil {
-		css.ApplyTransitionsFirstFrame(doc.Root, computedStyles, le.prevStyles)
+	// CSS Transitions: each element's transitions are updated from the
+	// style its previous recalc stored on it, and the running transitions'
+	// values are written over the new styles (css.UpdateTransitions). The
+	// update re-builds the font of every style it rewrites; the
+	// text-decoration insets the cascade already recorded are then
+	// re-resolved against the transitioned values.
+	if css.UpdateTransitions(doc, computedStyles) {
 		recomputeTextDecorationInsets(computedStyles)
 	}
 
@@ -136,13 +118,14 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 
 	// Phase 4: Build the layout tree from the DOM.
 	// Parse stylesheets for pseudo-element generation (::before, ::after).
-	stylesheets := css.ParseDocumentStylesheets(doc)
+	stylesheets := css.ActiveDocumentStylesheets(doc, le.viewport.width, le.viewport.height)
 	treeBuilder := &LayoutTreeBuilder{
 		styles:         computedStyles,
 		stylesheets:    stylesheets,
 		viewportWidth:  le.viewport.width,
 		viewportHeight: le.viewport.height,
 		fontConfig:     fontConfig,
+		document:       doc,
 	}
 	layoutRoot := treeBuilder.BuildLayoutTree(rootElement)
 
@@ -349,7 +332,7 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		return nil
 	}
 
-	stylesheets := css.ParseDocumentStylesheets(doc)
+	stylesheets := css.ActiveDocumentStylesheets(doc, vpWidth, vpHeight)
 	treeBuilder := &LayoutTreeBuilder{
 		styles:         computedStyles,
 		stylesheets:    stylesheets,
@@ -842,7 +825,7 @@ func bidiMirror(r rune) rune {
 }
 
 // recomputeTextDecorationInsets re-resolves the text-decoration-inset of every
-// AppliedTextDecoration after ApplyTransitionsFirstFrame has rewritten
+// AppliedTextDecoration after css.UpdateTransitions has rewritten
 // properties post-cascade: the cascade recorded each inset
 // (ResolveAppliedTextDecorations) from the after-change font and inset, and a
 // transitioned font-size or text-decoration-inset changes it. Iterates the

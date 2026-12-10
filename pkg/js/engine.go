@@ -39,6 +39,22 @@ type Engine struct {
 	// requested offset is stored and read back unclamped).
 	updateLayout func() map[*html.Node]*layout.Box
 
+	// ctx is the DOM context of the document most recently passed to
+	// Execute: the frame lifecycle updates style and layout through it.
+	ctx *domContext
+
+	// needsLayoutTreeUpdate is true when script has run since the frame
+	// lifecycle last updated style, so the next lifecycle update must
+	// (updateAllLifecyclePhases). It stands in for
+	// Document::NeedsLayoutTreeUpdate (core/dom/document.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads the style dirty
+	// bits louis14 does not have.
+	needsLayoutTreeUpdate bool
+
+	// frameEvents is what is left to deliver of the events of the animation
+	// frame in progress (deliverAnimationFrameEvents).
+	frameEvents []*html.TransitionEvent
+
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
 	// running (e.g. from a test, without the caller needing to thread the
@@ -75,32 +91,17 @@ func New() *Engine {
 	vm.Set("window", vm.GlobalObject())
 
 	// requestAnimationFrame: louis14 has no frame loop, so each call runs
-	// its callback immediately as its own animation frame. Tests use nested
-	// rAF calls to wait for "next frame"; those run synchronously in the
-	// same task. Each frame first advances the document's AnimationClock by
-	// one html.ApproximateFrameTime (Blink kApproximateFrameTime,
-	// core/animation/animation_clock.cc:40), then passes the frame time in
-	// ms as the callback's DOMHighResTimeStamp, as
-	// ScriptedAnimationController::ExecuteFrameCallbacks passes
-	// current_frame_time_ms_ (core/dom/scripted_animation_controller.cc:
-	// 176-181), both @ d4ecdfed88f962439247c2ad36b8fe47805b1520. Before
-	// Execute has a document, the timestamp is 0 and no clock advances.
+	// its callback immediately as its own animation frame
+	// (runAnimationFrame). Tests use nested rAF calls to wait for "next
+	// frame"; those run synchronously in the same task. Before Execute has a
+	// document, the frame's timestamp is 0 and no clock advances.
 	var rafID int64
 	vm.Set("requestAnimationFrame", func(call goja.FunctionCall) goja.Value {
 		rafID++
 		if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
-			var frameTime float64
-			if e.doc != nil {
-				clock := &e.doc.AnimationClock
-				clock.UpdateTime(clock.CurrentTime() + html.ApproximateFrameTime)
-				frameTime = frameTimeMs(clock.CurrentTime())
-			}
-			// The frame: animations are serviced at the new time, the
-			// callback runs, and the frame's pending animations become
-			// ready (dom_animation.go).
-			e.serviceAnimations()
-			fn(goja.Undefined(), vm.ToValue(frameTime)) //nolint:errcheck
-			e.updateAnimations()
+			e.runAnimationFrame(fn)
+			// The script that asked for the frame runs on.
+			e.needsLayoutTreeUpdate = true
 		}
 		return vm.ToValue(rafID)
 	})
@@ -260,6 +261,27 @@ func (e *Engine) SetLayoutUpdater(update func() map[*html.Node]*layout.Box) {
 	e.updateLayout = update
 }
 
+// ExecuteWithLayout runs doc's scripts (Execute) for a render pipeline that
+// has run its first layout pass, first, and returns the boxes of the layout
+// pass that follows the scripts. newLayoutEngine builds the engine of every
+// later pass, configured as first was: the layouts script forces, the style
+// and layout update each animation frame ends with
+// (updateAllLifecyclePhases) and the final pass. Every pipeline that runs
+// script goes through here, so that each one runs the frame lifecycle: a
+// pipeline with no layout updater never recalculates style while script
+// runs, and its animations and transitions do not start until the final
+// pass. The error is Execute's; the boxes are valid either way.
+func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngine, newLayoutEngine func() *layout.LayoutEngine) ([]*layout.Box, error) {
+	e.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+	e.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+		le := newLayoutEngine()
+		le.Layout(doc)
+		return le.NodeBoxes()
+	})
+	err := e.Execute(doc)
+	return newLayoutEngine().Layout(doc), err
+}
+
 // HasScriptWork reports whether Execute has anything to run for doc: its
 // scripts, or a <body onload="..."> handler, which fires on the window's
 // load event even in a document with no <script> (HTML §8.1.8.2 body
@@ -292,6 +314,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Give the DOM context a reference to the engine so element proxies
 	// can set event handlers and start image requests.
 	ctx.engine = e
+	e.ctx = ctx
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
 	// Script mutations of <style>/<link> elements (insert, remove, text
@@ -316,17 +339,21 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Animations notify a finished state in a microtask.
 	doc.EnqueueMicrotask = e.enqueueMicrotask
 	defer func() { doc.EnqueueMicrotask = nil }()
+	// Transitions queue an event only when a listener for it exists.
+	doc.HasListenerType = ctx.hasListenerType
+	defer func() { doc.HasListenerType = nil }()
 	// The caller's first layout pass was frame 0: the animations its style
 	// started become ready at timeline time 0.
 	e.updateAnimations()
 
 	// Each step below is a task; tasks it posts (image load/error events)
-	// run after it, and then the rendering is updated: the animations the
-	// task left pending become ready.
+	// run after it, and then the rendering is updated: the frame the task
+	// ran in ends (updateAllLifecyclePhases).
 	runTask := func(step func() error) error {
+		e.needsLayoutTreeUpdate = true
 		err := step()
 		e.runPostedTasks()
-		e.updateAnimations()
+		e.updateAllLifecyclePhases()
 		return err
 	}
 
@@ -395,6 +422,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 		}
 		return nil
 	})
+
+	// The tasks are done; frames keep coming while the document waits.
+	e.runAnimationFramesWhileWaiting()
 
 	return nil
 }
