@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/text/fontselection"
 )
 
 // TestLookupWithPolicy_ObliqueOnly verifies the CSS Fonts 4 §6.6
@@ -17,8 +18,8 @@ func TestLookupWithPolicy_ObliqueOnly(t *testing.T) {
 	// Manually register two faces (skip the fetcher); the matcher only
 	// reads bufferEntry, not the buffer data.
 	fr.entries = []bufferEntry{
-		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "normal", Variant: 0},
-		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "oblique", Variant: 1},
+		{Family: "test", registeredFamily: "test", capabilities: fontselection.NormalCapabilities, Variant: 0},
+		{Family: "test", registeredFamily: "test", capabilities: italicCapabilities, oblique: true, Variant: 1},
 	}
 
 	normalPath := syntheticFontPath("test", 0)
@@ -46,7 +47,7 @@ func TestLookupWithPolicy_ObliqueOnly(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := fr.LookupWithPolicy("test", false, tc.italic, tc.policy)
+			got := fr.LookupWithPolicy("test", slopeRequest(tc.italic), tc.policy)
 			if got != tc.want {
 				t.Errorf("italic=%v policy=%v: got %q, want %q",
 					tc.italic, tc.policy, got, tc.want)
@@ -61,8 +62,8 @@ func TestLookupWithPolicy_ObliqueOnly(t *testing.T) {
 func TestLookupWithPolicy_ItalicDeclaredWins(t *testing.T) {
 	fr := NewFontRegistry()
 	fr.entries = []bufferEntry{
-		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "italic", Variant: 1},
-		{Family: "test", registeredFamily: "test", Weight: "normal", Style: "oblique", Variant: 2},
+		{Family: "test", registeredFamily: "test", capabilities: italicCapabilities, Variant: 1},
+		{Family: "test", registeredFamily: "test", capabilities: italicCapabilities, oblique: true, Variant: 2},
 	}
 	italicPath := syntheticFontPath("test", 1)
 
@@ -71,7 +72,7 @@ func TestLookupWithPolicy_ItalicDeclaredWins(t *testing.T) {
 		css.FontSynthesisStyleNone,
 		css.FontSynthesisStyleObliqueOnly,
 	} {
-		got := fr.LookupWithPolicy("test", false, true, policy)
+		got := fr.LookupWithPolicy("test", slopeRequest(true), policy)
 		if got != italicPath {
 			t.Errorf("policy=%v: italic-declared face must win; got %q want %q",
 				policy, got, italicPath)
@@ -79,25 +80,20 @@ func TestLookupWithPolicy_ItalicDeclaredWins(t *testing.T) {
 	}
 }
 
-// TestNormalizeStyleVerbatim verifies italic / oblique remain distinct
-// while `oblique <angle>` collapses to `oblique`.
-func TestNormalizeStyleVerbatim(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"normal", "normal"},
-		{"italic", "italic"},
-		{"oblique", "oblique"},
-		{"oblique 30deg", "oblique"},
-		{"ITALIC", "italic"},
-		{"Oblique", "oblique"},
-		{"", "normal"},
-		{"garbage", "normal"},
+// italicCapabilities is the capabilities of a face whose font-style
+// descriptor is `italic` or `oblique`: both are kItalicSlopeValue.
+var italicCapabilities = func() fontselection.FontSelectionCapabilities {
+	c := fontselection.NormalCapabilities
+	c.Slope = fontselection.SingleValueRange(fontselection.ItalicSlopeValue)
+	return c
+}()
+
+// slopeRequest returns the request of a normal-width, normal-weight font,
+// italic or upright.
+func slopeRequest(italic bool) fontselection.FontSelectionRequest {
+	request := fontselection.NormalRequest
+	if italic {
+		request.Slope = fontselection.ItalicSlopeValue
 	}
-	for _, tc := range cases {
-		if got := normalizeStyleVerbatim(tc.in); got != tc.want {
-			t.Errorf("normalizeStyleVerbatim(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
+	return request
 }

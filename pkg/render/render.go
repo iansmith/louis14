@@ -5006,7 +5006,7 @@ func resolveFontFeatureSettingsDescriptor(existing, descriptor []textshape.FontF
 // one font-selection rule every layer-based paint path shares.
 func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
 	return r.fonts.FontPathForFamilyWithSynthesis(
-		layer.FontFamily, layer.FontBold, layer.FontItalic,
+		layer.FontFamily, layer.FontSelection,
 		layer.FontMono, layer.FontAhem,
 		layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 }

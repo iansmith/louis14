@@ -1,6 +1,9 @@
 package text
 
-import "testing"
+import (
+	"louis14/pkg/css"
+	"testing"
+)
 
 // TestHarfBuzzFace_ReRegisterReplacesVerticalData (LOU-424): registering an
 // @font-face under a family and variant that already have another file
@@ -41,9 +44,11 @@ func TestHarfBuzzFace_ReRegisterReplacesVerticalData(t *testing.T) {
 // the old 1em stand-in.
 func TestHarfBuzzFace_VerticalDataIgnoresAscentOverride(t *testing.T) {
 	fr := NewFontRegistry()
-	p := registerTestFace(t, fr, "LOU424-Override", "LiberationSerif-Regular.ttf", fetchTestFont)
 	ascent := 1.5
-	fr.SetFontFaceOverride(p, MetricsOverride{Ascent: &ascent})
+	p, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU424-Override", AscentOverride: &ascent}, "LiberationSerif-Regular.ttf", fetchTestFont)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// The native height fallback at 20px: 18 + 4 = 22 (hhea 1825/-443 at
 	// upem 2048, TestAscentDescentWithHacks_HeightFallback).
 	const want = 22.0

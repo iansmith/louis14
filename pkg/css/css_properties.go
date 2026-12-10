@@ -102,6 +102,7 @@ var cssProperties = append([]cssProperty{
 	{"font-size", true, nil},                     // :1491
 	{"font-weight", true, nil},                   // :1689
 	{"font-style", true, nil},                    // :1561
+	{"font-stretch", true, nil},                  // :1534
 	{"font-variant", true, nil},                  // :9658 Blink shorthand; louis14 stores one value
 	{"font-feature-settings", true, nil},         // :1766
 	{"font-optical-sizing", true, nil},           // :1451

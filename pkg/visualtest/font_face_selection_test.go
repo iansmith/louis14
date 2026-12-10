@@ -11,7 +11,7 @@ import (
 // first, then slope, then weight (FontFaceCache::FontSelectionQueryResult::
 // GetOrCreate, core/css/font_face_cache.cc:227-260;
 // FontSelectionAlgorithm::IsBetterMatchForRequest,
-// platform/fonts/font_selection_algorithm.cc:132-158 @
+// platform/fonts/font_selection_algorithm.cc:137-159 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — not by declaration order.
 //
 // Each case declares the family twice, once as Ahem and once as another
@@ -26,6 +26,7 @@ func TestRenderHTMLToFileWithBase_FontFaceSelection(t *testing.T) {
 		wantAhem     bool
 		bodyStyle    string
 		fontShortcut string // replaces the p's `font` shorthand value
+		longhands    bool   // the p uses font longhands, not the shorthand
 	}{
 		// css-fonts/font-stretch-12: semi-condensed takes the narrower face
 		// before the normal one is looked at.
@@ -52,9 +53,11 @@ func TestRenderHTMLToFileWithBase_FontFaceSelection(t *testing.T) {
 		{name: "descriptor range written backwards",
 			first: ahem + `; font-stretch: 90% 50%`, last: other + `; font-stretch: normal`,
 			style: `font-stretch: 80%`, wantAhem: true},
+		// The p sets its font with longhands: the font shorthand would
+		// reset the inherited font-stretch (the case after next).
 		{name: "font-stretch is inherited",
 			first: ahem + `; font-stretch: condensed`, last: other + `; font-stretch: normal`,
-			bodyStyle: `font-stretch: condensed`, wantAhem: true},
+			bodyStyle: `font-stretch: condensed`, longhands: true, wantAhem: true},
 		{name: "font shorthand sets font-stretch",
 			first: ahem + `; font-stretch: condensed`, last: other + `; font-stretch: normal`,
 			fontShortcut: `condensed 40px/1 %s`, wantAhem: true},
@@ -82,13 +85,16 @@ func TestRenderHTMLToFileWithBase_FontFaceSelection(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			family := "Selection" + strings.NewReplacer(" ", "", ",", "", "-", "").Replace(c.name)
-			font := `40px/1 ` + family
-			if c.fontShortcut != "" {
-				font = fmt.Sprintf(c.fontShortcut, family)
+			font := `font: 40px/1 ` + family
+			switch {
+			case c.fontShortcut != "":
+				font = `font: ` + fmt.Sprintf(c.fontShortcut, family)
+			case c.longhands:
+				font = `font-size: 40px; line-height: 1; font-family: ` + family
 			}
 			page := `<!DOCTYPE html><style>@font-face { font-family: ` + family + `; ` + c.first + ` } ` +
 				`@font-face { font-family: ` + family + `; ` + c.last + ` } ` +
-				`html, body, p { margin: 0 } body { ` + c.bodyStyle + ` } p { font: ` + font + `; ` + c.style + ` }</style><p>X</p>`
+				`html, body, p { margin: 0 } body { ` + c.bodyStyle + ` } p { ` + font + `; ` + c.style + ` }</style><p>X</p>`
 			if got := isAhemX(renderWithBase(t, dir, 100, 100, page)); got != c.wantAhem {
 				t.Errorf("X painted as Ahem's square: %v, want %v", got, c.wantAhem)
 			}

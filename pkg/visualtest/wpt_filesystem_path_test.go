@@ -2,6 +2,7 @@ package visualtest
 
 import (
 	"bytes"
+	"louis14/pkg/text/fontselection"
 	"os"
 	"path/filepath"
 	"testing"
@@ -278,7 +279,7 @@ func TestFileFetchers_ShareFilesystemPath(t *testing.T) {
 	if fc.Registry == nil {
 		t.Fatal("the document's fonts hold no @font-face rule")
 	}
-	if fc.Registry.Lookup("Lou416FontFetch", false, false) == "" {
+	if fc.Registry.Lookup("Lou416FontFetch", fontselection.NormalRequest) == "" {
 		t.Error("@font-face src /css/css-values/resources/IcTestFullWidth.woff2 was not fetched through the resolver")
 	}
 }

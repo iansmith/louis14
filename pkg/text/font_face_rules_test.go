@@ -2,6 +2,7 @@ package text
 
 import (
 	"fmt"
+	"louis14/pkg/text/fontselection"
 	"strings"
 	"testing"
 
@@ -30,7 +31,7 @@ func TestFontRegistry_AddUserFontFaceRules_SrcFallback(t *testing.T) {
 	}
 	fr := NewFontRegistry()
 	fr.AddUserFontFaceRules(ss.FontFaces, fetch)
-	if got := fr.Lookup("LOU456-Fallback", false, false); got == "" {
+	if got := fr.Lookup("LOU456-Fallback", fontselection.NormalRequest); got == "" {
 		t.Fatal("face not registered: the second src should load when the first fails")
 	}
 }
@@ -40,7 +41,7 @@ func TestFontRegistry_AddUserFontFaceRules_SrcFallback(t *testing.T) {
 func TestRegisterFontFace_DataURLErrorOmitsPayload(t *testing.T) {
 	payload := strings.Repeat("!", 4096) // not base64: DecodeDataURL fails
 	fr := NewFontRegistry()
-	_, err := fr.RegisterFontFace("LOU456-bad", "data:font/woff2;base64,"+payload, "woff2", "normal", "normal", stdnet.RequestResource(fetchTestFont))
+	_, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU456-bad"}, "data:font/woff2;base64,"+payload, stdnet.RequestResource(fetchTestFont))
 	if err == nil {
 		t.Fatal("RegisterFontFace of a garbage data: font succeeded")
 	}

@@ -1,6 +1,7 @@
 package text
 
 import (
+	"louis14/pkg/text/fontselection"
 	"os"
 	"testing"
 
@@ -39,7 +40,7 @@ func TestRegisterFontFaceIdentifiesFaceByBytes(t *testing.T) {
 	register := func(t *testing.T, family, url string) string {
 		t.Helper()
 		registry := NewFontRegistry()
-		path, err := registry.RegisterFontFace(family, url, "", "normal", "normal", fetcher)
+		path, err := registry.RegisterFontFace(css.FontFaceRule{Family: family}, url, fetcher)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -68,15 +69,13 @@ func TestRegisterFontFaceIdentifiesFaceByBytes(t *testing.T) {
 	}
 }
 
-// Among a family's faces with the same weight and style, the one declared
-// last wins, and among those whose unicode-range covers the character the
-// last of them: CSSSegmentedFontFace::GetFontData takes the faces of equal
-// capabilities in reverse order ("later defined unicode-range faces
-// override previously defined ones", core/css/css_segmented_font_face.cc:
-// 125-136, :161-163 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14
-// tells faces apart by family, bold-or-not and style only, so faces that
-// differ in a descriptor it does not match on (font-stretch, the numeric
-// weights) are such equals.
+// Among a family's faces with the same width, slope and weight
+// capabilities, the one declared last wins, and among those whose
+// unicode-range covers the character the last of them:
+// CSSSegmentedFontFace::GetFontData takes the faces of equal capabilities
+// in reverse order ("later defined unicode-range faces override previously
+// defined ones", core/css/css_segmented_font_face.cc:125-136, :161-163 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestLookupLastDeclaredOfEqualFacesWins(t *testing.T) {
 	ahem, err := os.ReadFile(DefaultFontConfig().Ahem)
 	if err != nil {
@@ -92,9 +91,9 @@ func TestLookupLastDeclaredOfEqualFacesWins(t *testing.T) {
 		}
 		return other, nil
 	}
-	register := func(t *testing.T, registry *FontRegistry, family, url string) string {
+	register := func(t *testing.T, registry *FontRegistry, family, url string, ranges ...css.UnicodeRange) string {
 		t.Helper()
-		path, err := registry.RegisterFontFace(family, url, "", "normal", "normal", fetcher)
+		path, err := registry.RegisterFontFace(css.FontFaceRule{Family: family, UnicodeRanges: ranges}, url, fetcher)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -105,10 +104,10 @@ func TestLookupLastDeclaredOfEqualFacesWins(t *testing.T) {
 		registry := NewFontRegistry()
 		register(t, registry, "EqualFaces", order[0])
 		last := register(t, registry, "EqualFaces", order[1])
-		if got := registry.Lookup("EqualFaces", false, false); got != last {
+		if got := registry.Lookup("EqualFaces", fontselection.NormalRequest); got != last {
 			t.Errorf("%s then %s: Lookup gives %q, want the last declared %q", order[0], order[1], got, last)
 		}
-		if got := registry.LookupForCodepoint("EqualFaces", 'X', false, false, css.FontSynthesisStyleAuto); got != last {
+		if got := registry.LookupForCodepoint("EqualFaces", 'X', fontselection.NormalRequest, css.FontSynthesisStyleAuto); got != last {
 			t.Errorf("%s then %s: LookupForCodepoint gives %q, want the last declared %q", order[0], order[1], got, last)
 		}
 	}
@@ -117,12 +116,11 @@ func TestLookupLastDeclaredOfEqualFacesWins(t *testing.T) {
 	// for every other character.
 	registry := NewFontRegistry()
 	first := register(t, registry, "EqualFaces", "ahem.ttf")
-	last := register(t, registry, "EqualFaces", "other.ttf")
-	registry.SetUnicodeRanges(last, []css.UnicodeRange{{From: 'A', To: 'A'}})
-	if got := registry.LookupForCodepoint("EqualFaces", 'A', false, false, css.FontSynthesisStyleAuto); got != last {
+	last := register(t, registry, "EqualFaces", "other.ttf", css.UnicodeRange{From: 'A', To: 'A'})
+	if got := registry.LookupForCodepoint("EqualFaces", 'A', fontselection.NormalRequest, css.FontSynthesisStyleAuto); got != last {
 		t.Errorf("character in the last face's range: %q, want the last declared %q", got, last)
 	}
-	if got := registry.LookupForCodepoint("EqualFaces", 'X', false, false, css.FontSynthesisStyleAuto); got != first {
+	if got := registry.LookupForCodepoint("EqualFaces", 'X', fontselection.NormalRequest, css.FontSynthesisStyleAuto); got != first {
 		t.Errorf("character outside the last face's range: %q, want the first declared %q", got, first)
 	}
 }
@@ -144,20 +142,20 @@ func TestLookupSkipsFaceThatDidNotParse(t *testing.T) {
 		return []byte("this is not a font file"), nil
 	}
 	registry := NewFontRegistry()
-	valid, err := registry.RegisterFontFace("UnparsedLast", "ahem.ttf", "", "normal", "normal", fetcher)
+	valid, err := registry.RegisterFontFace(css.FontFaceRule{Family: "UnparsedLast"}, "ahem.ttf", fetcher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if path, err := registry.RegisterFontFace("UnparsedLast", "garbage.ttf", "", "normal", "normal", fetcher); err == nil {
+	if path, err := registry.RegisterFontFace(css.FontFaceRule{Family: "UnparsedLast"}, "garbage.ttf", fetcher); err == nil {
 		t.Fatalf("registering bytes that are not a font succeeded with path %q", path)
 	}
-	if got := registry.Lookup("UnparsedLast", false, false); got != valid {
+	if got := registry.Lookup("UnparsedLast", fontselection.NormalRequest); got != valid {
 		t.Errorf("Lookup gives %q, want the valid face %q", got, valid)
 	}
-	if got := registry.LookupForCodepoint("UnparsedLast", 'X', false, false, css.FontSynthesisStyleAuto); got != valid {
+	if got := registry.LookupForCodepoint("UnparsedLast", 'X', fontselection.NormalRequest, css.FontSynthesisStyleAuto); got != valid {
 		t.Errorf("LookupForCodepoint gives %q, want the valid face %q", got, valid)
 	}
-	if m := openFont(registry.Lookup("UnparsedLast", false, false), 40); m.FontID < 0 {
+	if m := openFont(registry.Lookup("UnparsedLast", fontselection.NormalRequest), 40); m.FontID < 0 {
 		t.Errorf("the family's font does not open (FontID %d)", m.FontID)
 	}
 }
@@ -186,23 +184,23 @@ func TestLookupWithoutCharacterIsPrimaryFont(t *testing.T) {
 		return other, nil
 	}
 	registry := NewFontRegistry()
-	whole, err := registry.RegisterFontFace("PrimaryFace", "ahem.ttf", "", "normal", "normal", fetcher)
+	whole, err := registry.RegisterFontFace(css.FontFaceRule{Family: "PrimaryFace"}, "ahem.ttf", fetcher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	onlyA, err := registry.RegisterFontFace("PrimaryFace", "other.ttf", "", "normal", "normal", fetcher)
+	onlyARanges := []css.UnicodeRange{{From: 'A', To: 'A'}}
+	onlyA, err := registry.RegisterFontFace(css.FontFaceRule{Family: "PrimaryFace", UnicodeRanges: onlyARanges}, "other.ttf", fetcher)
 	if err != nil {
 		t.Fatal(err)
 	}
-	registry.SetUnicodeRanges(onlyA, []css.UnicodeRange{{From: 'A', To: 'A'}})
 
-	if got := registry.Lookup("PrimaryFace", false, false); got != whole {
+	if got := registry.Lookup("PrimaryFace", fontselection.NormalRequest); got != whole {
 		t.Errorf("Lookup gives %q, want the face containing a space %q", got, whole)
 	}
-	if got := registry.LookupForCodepoint("PrimaryFace", 0, false, false, css.FontSynthesisStyleAuto); got != whole {
+	if got := registry.LookupForCodepoint("PrimaryFace", 0, fontselection.NormalRequest, css.FontSynthesisStyleAuto); got != whole {
 		t.Errorf("LookupForCodepoint without a character gives %q, want %q", got, whole)
 	}
-	if got := registry.LookupForCodepoint("PrimaryFace", 'A', false, false, css.FontSynthesisStyleAuto); got != onlyA {
+	if got := registry.LookupForCodepoint("PrimaryFace", 'A', fontselection.NormalRequest, css.FontSynthesisStyleAuto); got != onlyA {
 		t.Errorf("LookupForCodepoint for A gives %q, want the later face for A %q", got, onlyA)
 	}
 
@@ -210,14 +208,13 @@ func TestLookupWithoutCharacterIsPrimaryFont(t *testing.T) {
 	// gate, so the family still answers, with its last declared face.
 	registry = NewFontRegistry()
 	for _, url := range []string{"ahem.ttf", "other.ttf"} {
-		path, err := registry.RegisterFontFace("NoSpaceFace", url, "", "normal", "normal", fetcher)
+		path, err := registry.RegisterFontFace(css.FontFaceRule{Family: "NoSpaceFace", UnicodeRanges: onlyARanges}, url, fetcher)
 		if err != nil {
 			t.Fatal(err)
 		}
-		registry.SetUnicodeRanges(path, []css.UnicodeRange{{From: 'A', To: 'A'}})
 		onlyA = path
 	}
-	if got := registry.Lookup("NoSpaceFace", false, false); got != onlyA {
+	if got := registry.Lookup("NoSpaceFace", fontselection.NormalRequest); got != onlyA {
 		t.Errorf("no face contains a space: Lookup gives %q, want the last declared %q", got, onlyA)
 	}
 }
