@@ -28,8 +28,18 @@ func TestCssAtRuleID(t *testing.T) {
 		// Only ASCII letters fold: U+0130 (İ) and U+212A (K) are not i and k.
 		{"medİa", CSSAtRuleInvalid},
 		{"Keyframes", CSSAtRuleInvalid},
-		// Flag-gated at-rules that are off (CSSCustomMedia, CSSMixins, ...).
+		// Flag-gated at-rules (kFlaggedAtRuleEntries, css_at_rule_id.cc:84-101):
+		// CSSFunctions is stable, so @function has an id; CSSCustomMedia
+		// (test), CSSMixins and RouteMatching (experimental) are off.
+		{"function", CSSAtRuleFunction},
+		{"FUNCTION", CSSAtRuleFunction},
 		{"custom-media", CSSAtRuleInvalid},
+		{"mixin", CSSAtRuleInvalid},
+		{"apply", CSSAtRuleInvalid},
+		{"contents", CSSAtRuleInvalid},
+		{"result", CSSAtRuleInvalid},
+		{"route", CSSAtRuleInvalid},
+		{"navigation", CSSAtRuleInvalid},
 	} {
 		if got := CssAtRuleID(tc.name); got != tc.want {
 			t.Errorf("CssAtRuleID(%q) = %v, want %v", tc.name, got, tc.want)
