@@ -3483,8 +3483,9 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// children of top/bottom-aligned inline boxes are also excluded.
 	var topBottomDepth int
 
-	for i := range line.Results {
-		r := &line.Results[i]
+	// handleItemResult unites one item result's metrics into the line's.
+	var handleItemResult func(r *InlineItemResult)
+	handleItemResult = func(r *InlineItemResult) {
 		// CSS Pseudo 4 §3.2.1: font-size and line-height are first-line
 		// allowed; use the per-result effective style so first-line items
 		// contribute the overridden metrics (e.g. larger font_size grows
@@ -3505,7 +3506,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// their box's metrics still count toward the line box height
 			// (CSS 2.1 §10.8).
 			if rStyle == nil {
-				continue
+				return
 			}
 			va := rStyle.GetVerticalAlign()
 			if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
@@ -3527,7 +3528,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				if h := ascent + descent; h > maxTopBottom {
 					maxTopBottom = h
 				}
-				continue
+				return
 			}
 			if ascent > maxAscent {
 				maxAscent = ascent
@@ -3538,7 +3539,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 
 		case InlineItemText:
 			if r.TextEnd <= r.TextStart {
-				continue
+				return
 			}
 			// Check if this text is inside a vertical-align: top/bottom subtree,
 			// or if its own style specifies top/bottom alignment.
@@ -3573,7 +3574,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				if h := ascent + descent; h > maxTopBottom {
 					maxTopBottom = h
 				}
-				continue
+				return
 			}
 			if ascent > maxAscent {
 				maxAscent = ascent
@@ -3587,7 +3588,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// blank line in white-space: pre content has a text line's height
 			// (CSS 2.1 §10.8).
 			if rStyle == nil {
-				continue
+				return
 			}
 			fontSize, _, _, _, _ := fontPropsFromStyle(rStyle)
 			// A forced break adds no metrics of its own in Blink
@@ -3606,24 +3607,29 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			uniteAtomicInline(r)
 
 		case InlineItemOpenRubyColumn:
-			// The base line's item results are items of this line: Blink
-			// handles them with the line's own HandleItemResults
+			// The base line's item results are items of this line, in the
+			// box that is open where the column starts: Blink handles them
+			// by re-entering the line's own HandleItemResults
 			// (blink::LogicalLineBuilder::PlaceRubyColumn,
 			// core/layout/inline/logical_line_builder.cc:598-600 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so an atomic inline
-			// in the base unites its metrics into the line as any other does
-			// (PlaceLayoutResult, :506-528). louis14 unites only the base's
-			// atomic inlines here so far; its inline boxes and text are not
-			// walked (css-ruby decision log S15).
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So the base's
+			// inline boxes, text and atomic inlines join the line box as any
+			// others do (HandleOpenTag :355-370, the text branch of
+			// HandleItemResults :210-240, PlaceLayoutResult :506-528), and so
+			// does a ruby nested in the base (:289-291). The annotation lines
+			// are lines of their own and do not.
 			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
 				base := r.RubyColumn.BaseLine.Results
 				for j := range base {
-					if base[j].Item != nil && base[j].Item.Type == InlineItemAtomicInline {
-						uniteAtomicInline(&base[j])
+					if base[j].Item != nil {
+						handleItemResult(&base[j])
 					}
 				}
 			}
 		}
+	}
+	for i := range line.Results {
+		handleItemResult(&line.Results[i])
 	}
 
 	// CSS 2.1 §10.8.1: After computing baseline-based line height, ensure
