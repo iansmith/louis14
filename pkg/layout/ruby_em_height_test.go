@@ -30,7 +30,7 @@ func TestBaseFontAscentFromSubLine_EmHeight(t *testing.T) {
 		s.Set("font-size", "16px")
 		s.UpdateFont(text.NewCSSFontSelector(fc))
 		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}}}}
-		if got := baseFontAscentFromSubLine(line, NewWritingDirectionMode(s), fc, false); got != tc.want {
+		if got, _ := baseFontAscentFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, false); got != tc.want {
 			t.Errorf("%s 16px: base em-height ascent = %v, want %v", tc.family, got, tc.want)
 		}
 	}
@@ -59,7 +59,7 @@ func TestBaseFontAscentFromSubLine_CentralEmHeight(t *testing.T) {
 		s.Set("writing-mode", "vertical-rl")
 		s.UpdateFont(text.NewCSSFontSelector(fc))
 		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}}}}
-		if got := baseFontAscentFromSubLine(line, NewWritingDirectionMode(s), fc, true); got != tc.want {
+		if got, _ := baseFontAscentFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, true); got != tc.want {
 			t.Errorf("%s 16px central: base em-height ascent = %v, want %v", tc.family, got, tc.want)
 		}
 	}

@@ -9,14 +9,14 @@ import (
 // baseFontAscentFromSubLine returns the maximum natural font ascent across
 // all text items in a sub-line, EXCLUDING the line-height half-leading.
 //
-// Sister to `computeLineMetricsEx` in `inline_layout.go`: same first four
-// arg positions, drops the strut `parentStyle` because the strut doesn't
-// apply to ruby sub-lines.
+// Sister to `computeLineMetricsEx` in `inline_layout.go`; drops the strut
+// `parentStyle` because the strut doesn't apply to ruby sub-lines.
 //
 // Mirrors Blink's `ComputeLogicalLineEmHeight(base_line_items,
-// BaseIndexList())` used at `core/layout/inline/ruby_utils.cc:981 @
-// 574216cbb0c2b86a39c1d41ad85b2891a050b44c` — the base-font reference
-// against which ruby annotation block-axis position is measured.
+// BaseIndexList())` used at `core/layout/inline/ruby_utils.cc:1137-1138 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b` for one column's base items —
+// the base-font reference against which ruby annotation block-axis position
+// is measured. RubyBlockPositionCalculator.PlaceLines unites the columns.
 //
 // Unlike `computeLineMetricsEx`, this does NOT include line-height
 // leading. That distinction is load-bearing for ruby annotation Y under
@@ -26,16 +26,21 @@ import (
 // pre-LOU-161 `+= annoAsc` line-growth pattern to pin annotations at
 // line-box top. See LOU-161 findings.md "Ruby annotation Y-positioning
 // bug" section.
+//
+// lineBox is the line box the base's atomic inlines are aligned in. hasHeight
+// reports whether any item has an em height at all, which is what
+// PlaceLines' `!em_height.LineHeight()` asks (ruby_utils.cc:1139 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func baseFontAscentFromSubLine(
 	line *LineInfo,
+	lineBox rubyLineBoxMetrics,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
-) float64 {
+) (maxAscent float64, hasHeight bool) {
 	if line == nil {
-		return 0
+		return 0, false
 	}
-	var maxAscent float64
 	for i := range line.Results {
 		r := &line.Results[i]
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
@@ -44,12 +49,16 @@ func baseFontAscentFromSubLine(
 			// ruby_utils.cc:955-975, :1137-1138 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); annotations sit on
 			// its line-over side, which is the block-end in flipped lines.
-			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, centralBaseline); ok {
+			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, rubyBaseAtomicInlineBlockOffset(r, lineBox, wdm, centralBaseline)); ok {
 				over := blockStart
 				if wdm.IsFlippedLines() {
 					over = blockEnd
 				}
+				// United into a zero FontHeight, so a side that ends short
+				// of the baseline counts as zero (`FontHeight height;`,
+				// ruby_utils.cc:956; platform/fonts/font_height.h:18).
 				maxAscent = max(maxAscent, over)
+				hasHeight = hasHeight || blockStart+blockEnd != 0
 			}
 			continue
 		}
@@ -79,8 +88,11 @@ func baseFontAscentFromSubLine(
 		if asc > maxAscent {
 			maxAscent = asc
 		}
+		// A text item's em height is its font's normalized ascent and
+		// descent, which are zero only at font-size 0.
+		hasHeight = hasHeight || fontSize > 0
 	}
-	return maxAscent
+	return maxAscent, hasHeight
 }
 
 // annotationEmHeightFromSubLine returns the largest em height of the text
@@ -111,8 +123,13 @@ func annotationEmHeightFromSubLine(
 		r := &line.Results[i]
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
 			// atomicInlineEmHeight is measured toward the block edges, as
-			// this function's result is used (see sidewaysVLR below).
-			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, centralBaseline); ok {
+			// this function's result is used (see sidewaysVLR below). The
+			// heights are united into a zero FontHeight, so a side that ends
+			// short of the baseline counts as zero (`FontHeight height;` in
+			// ComputeLogicalLineEmHeight, ruby_utils.cc:956 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; FontHeight() is zero,
+			// not Empty(), platform/fonts/font_height.h:18-25).
+			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, rubyAnnotationAtomicInlineBlockOffset(r, wdm, centralBaseline)); ok {
 				ascent, descent = max(ascent, blockStart), max(descent, blockEnd)
 			}
 			continue
@@ -144,21 +161,22 @@ func annotationEmHeightFromSubLine(
 	return ascent, descent
 }
 
-// atomicInlineEmHeight is ComputeEmHeight's height for an atomic inline
-// (third_party/blink/renderer/core/layout/inline/ruby_utils.cc:109-128 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the extent of its scrollable
-// overflow on each side of the line's baseline, with the box sitting on its
-// baseline. Blink reads the box's block offset in the line, which is
-// -BaselineMetrics().ascent plus the line-over margin
-// (LogicalLineBuilder::PlaceLayoutResult, logical_line_builder.cc:506-528),
-// so the margins do not count. The extents are measured toward the line's
-// block-start and block-end. ok is false for a box with no inline size,
-// which Blink skips, and for one that was not laid out.
+// atomicInlineEmHeight is blink::ComputeEmHeight's height for an atomic
+// inline (third_party/blink/renderer/core/layout/inline/ruby_utils.cc:109-128
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the extent of its scrollable
+// overflow on each side of the baseline of its line, `FontHeight(
+// -overflow.offset.block_offset - line_item.BlockOffset(),
+// overflow.BlockEndOffset() + line_item.BlockOffset())` (:125-127).
+// blockOffset is that BlockOffset(): the offset of the box's border box from
+// the baseline, which placeAtomicInline places it at. The extents are
+// measured toward the line's block-start and block-end, and either can be
+// negative. ok is false for a box with no inline size, which Blink skips,
+// and for one that was not laid out.
 //
 // Blink converts the overflow rect in the box's own writing mode
 // (ToLineWritingMode(style.GetWritingMode())); louis14 converts it in the
 // line's, which differs only for an orthogonal atomic inline.
-func atomicInlineEmHeight(r *InlineItemResult, wdm WritingDirectionMode, centralBaseline bool) (blockStart, blockEnd float64, ok bool) {
+func atomicInlineEmHeight(r *InlineItemResult, wdm WritingDirectionMode, blockOffset float64) (blockStart, blockEnd float64, ok bool) {
 	if r.LayoutResult == nil || r.LayoutResult.Fragment == nil {
 		return 0, 0, false
 	}
@@ -166,9 +184,71 @@ func atomicInlineEmHeight(r *InlineItemResult, wdm WritingDirectionMode, central
 	if frag.InlineSize() == 0 {
 		return 0, 0, false
 	}
-	ascent, _ := atomicInlineAscent(r, frag.BlockSize(), wdm, centralBaseline)
 	overflowStart, overflowEnd := frag.BlockScrollableOverflow()
-	return ascent - overflowStart, overflowEnd - ascent, true
+	return -overflowStart - blockOffset, overflowEnd + blockOffset, true
+}
+
+// rubyLineBoxMetrics is the line box of the line a ruby column is on, before
+// annotations grow it: blink::InlineLayoutAlgorithm::CreateLine's
+// line_box_metrics, the root inline box's metrics
+// (third_party/blink/renderer/core/layout/inline/inline_layout_algorithm.cc:
+// 402 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink's is a FontHeight
+// around the baseline in line-relative terms; louis14 keeps its line metrics
+// toward the block-start (ascent) and block-end (descent), which are the
+// other way round in flipped lines.
+type rubyLineBoxMetrics struct {
+	ascent, descent float64
+}
+
+// overSide is the line box's extent on its line-over side: the block-end in
+// flipped lines (vertical-lr), else the block-start.
+func (m rubyLineBoxMetrics) overSide(wdm WritingDirectionMode) float64 {
+	if wdm.IsFlippedLines() {
+		return m.descent
+	}
+	return m.ascent
+}
+
+// rubyBaseAtomicInlineBlockOffset is the block offset from the line's
+// baseline of the border box of r, an atomic inline of a ruby base line:
+// blink::LogicalLineItem::BlockOffset() once the line is built, which is
+// line_top = margins.line_over - metrics.ascent
+// (blink::LogicalLineBuilder::PlaceLayoutResult,
+// third_party/blink/renderer/core/layout/inline/logical_line_builder.cc:
+// 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) moved by the box's
+// vertical-align (blink::InlineLayoutStateStack::ApplyBaselineShift,
+// inline_box_state.cc:1141-1354). The box is aligned in lineBox as
+// createLineBoxEx aligns an atomic inline in its line, and like one is kept
+// below the line box's block-start. Both the box's placement and its em
+// height read this, so the annotation sits on the box where it is.
+func rubyBaseAtomicInlineBlockOffset(r *InlineItemResult, lineBox rubyLineBoxMetrics, wdm WritingDirectionMode, centralBaseline bool) float64 {
+	if r.LayoutResult == nil || r.LayoutResult.Fragment == nil {
+		return 0
+	}
+	blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
+	top := atomicInlineLineTop(r, blockSize, lineBox.ascent+lineBox.descent, lineBox.ascent, wdm, centralBaseline)
+	if r.Item.Style != nil {
+		top -= r.Item.Style.GetVerticalAlignOffset()
+	}
+	return max(top, 0) - lineBox.ascent
+}
+
+// rubyAnnotationAtomicInlineBlockOffset is rubyBaseAtomicInlineBlockOffset
+// for an atomic inline of a ruby annotation line. An annotation line is its
+// own line in Blink; louis14 keeps only its baseline, so the box sits on that
+// baseline whatever its vertical-align keyword, shifted by a vertical-align
+// length.
+func rubyAnnotationAtomicInlineBlockOffset(r *InlineItemResult, wdm WritingDirectionMode, centralBaseline bool) float64 {
+	if r.LayoutResult == nil || r.LayoutResult.Fragment == nil {
+		return 0
+	}
+	blockSize := NewLogicalFragment(wdm, r.LayoutResult.Fragment).BlockSize()
+	ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+	offset := -ascent
+	if r.Item.Style != nil {
+		offset -= r.Item.Style.GetVerticalAlignOffset()
+	}
+	return offset
 }
 
 // computeEmHeight is ComputeEmHeight's height for one text item drawn in
@@ -269,69 +349,83 @@ func emphasisMarkAscentFromLine(
 	return needed
 }
 
-// RubyBlockPositionCalculator stacks annotation sub-lines above/below
-// the base baseline of a ruby column on a line. Phase 2 supports the
-// single-level case only — at most one annotation per column, all
-// annotations on the "over" side (above the base). The full
-// multi-level RubyLevel path model (`[1,-1]`, `[-2]`, ...) is Phase 11.
-//
-// Mirrors Blink's `RubyBlockPositionCalculator` in
-// `core/layout/inline/ruby_utils.{h,cc}` (header `:128-244`, impls
-// `:775-1037` @ 4883d11fef).
+// RubyBlockPositionCalculator places the ruby annotation lines of a line in
+// the block direction. It ports blink::RubyBlockPositionCalculator
+// (third_party/blink/renderer/core/layout/inline/ruby_utils.h and
+// ruby_utils.cc:980-1404 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for one
+// ruby line on the over side: every annotation of the line is at the first
+// over level. Under annotations and deeper levels (GroupLines' RubyLevel
+// partition) are not ported.
 type RubyBlockPositionCalculator struct {
-	// annotationAscent is the maximum block-axis height contributed
-	// by any annotation sub-line on the line. Computed by PlaceLines;
-	// returned by AnnotationMetrics so the outer line's height grows
-	// to contain all annotations (mirrors
-	// inline_layout_algorithm.cc:396-418 SetAnnotationBlockStartAdjustment).
-	annotationAscent float64
+	// baseEmHeightOver is how far the base items of the line's ruby columns
+	// reach past the baseline on the line-over side: em_height.ascent in
+	// PlaceLines (ruby_utils.cc:1137-1142).
+	baseEmHeightOver float64
+	// rubyLineBlockStart and rubyLineBlockEnd are the ruby line's metrics
+	// (RubyLine::metrics_, UpdateMetrics, ruby_utils.cc:1385-1404): the em
+	// heights of all the line's annotation items united around their shared
+	// baseline, as extents toward the block-start and the block-end.
+	rubyLineBlockStart, rubyLineBlockEnd float64
 }
 
-// PlaceLines computes the block-axis offset of each annotation
-// sub-line relative to the base baseline, given the outer line's
-// font config and writing-direction context. Phase 2: all annotations
-// stack ABOVE the base (default `ruby-position: over`); the
-// per-annotation offset is the negative of the annotation's own
-// height (sub-line ascent + descent), so the annotation sits with
-// its baseline above the base baseline by its descent and its top
-// extends further by its ascent.
+// PlaceLines computes where the over annotations of the ruby columns on a
+// line go: on the em height of the columns' base items, sharing one baseline.
+// It ports the over half of blink::RubyBlockPositionCalculator::PlaceLines
+// (ruby_utils.cc:1132-1154 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //
-// The maximum annotation height across the line is recorded for
-// AnnotationMetrics so the outer line can grow its ascent
-// accordingly.
+//	FontHeight em_height = ComputeLogicalLineEmHeight(
+//	    base_line_items, (**first_over_iterator).BaseIndexList());
+//	if (!em_height.LineHeight()) em_height = line_box_metrics;
+//	LayoutUnit offset = -em_height.ascent;
+//	FontHeight metrics = ruby_line->UpdateMetrics();
+//	offset -= metrics.descent;  // the ruby line's baseline
+//	offset -= metrics.ascent;
+//	annotation_metrics_.ascent = -offset;
 //
-// Phase 11 will replace `columns` with a `RubyLevel` partition built
-// from Blink's GroupLines pre-pass; for Phase 2 we always treat the
-// whole line as one over-level group.
+// BaseIndexList holds the base items of every column of the level
+// (MaybeRecordBaseIndexes, :1374-1383), and UpdateMetrics unites the em
+// heights of every column's annotation items (:1385-1404). lineBox is
+// line_box_metrics. AnnotationBlockAxisMargins (:1389-1401, the margins of a
+// ruby-text box) is not ported.
 func (rbpc *RubyBlockPositionCalculator) PlaceLines(
 	columns []*InlineItemResultRubyColumn,
+	lineBox rubyLineBoxMetrics,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
 	textContent string,
 ) {
-	var maxAnno float64
+	*rbpc = RubyBlockPositionCalculator{}
+	hasEmHeight := false
 	for _, col := range columns {
+		over, hasHeight := baseFontAscentFromSubLine(col.BaseLine, lineBox, wdm, fonts, centralBaseline)
+		rbpc.baseEmHeightOver = max(rbpc.baseEmHeightOver, over)
+		hasEmHeight = hasEmHeight || hasHeight
 		for _, anno := range col.AnnotationLines {
-			a, d := annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
-			if h := a + d; h > maxAnno {
-				maxAnno = h
-			}
+			blockStart, blockEnd := annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
+			rbpc.rubyLineBlockStart = max(rbpc.rubyLineBlockStart, blockStart)
+			rbpc.rubyLineBlockEnd = max(rbpc.rubyLineBlockEnd, blockEnd)
 		}
 	}
-	rbpc.annotationAscent = maxAnno
+	if !hasEmHeight {
+		rbpc.baseEmHeightOver = lineBox.overSide(wdm)
+	}
 }
 
-// AnnotationMetrics returns the additional ascent (above the base
-// baseline) and descent (below) that the line box needs to contain
-// all annotations on the line. Phase 2 always returns the over-side
-// contribution as ascent and zero descent — `ruby-position: under`
-// support is Phase 11.
-//
-// Mirrors Blink's `AnnotationMetrics` accessor on
-// `RubyBlockPositionCalculator`.
+// AnnotationMetrics returns how far the line's annotations reach past the
+// base baseline: on the line-over side (ascent) the base's em height and the
+// ruby line above it, blink::RubyBlockPositionCalculator::AnnotationMetrics
+// (annotation_metrics_.ascent = -offset, ruby_utils.cc:1153 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). descent is always zero: under
+// annotations are not ported.
 func (rbpc *RubyBlockPositionCalculator) AnnotationMetrics() (ascent, descent float64) {
-	return rbpc.annotationAscent, 0
+	return rbpc.baseEmHeightOver + rbpc.rubyLineHeight(), 0
+}
+
+// rubyLineHeight is the block size of the line's ruby line
+// (metrics.ascent + metrics.descent in PlaceLines).
+func (rbpc *RubyBlockPositionCalculator) rubyLineHeight() float64 {
+	return rbpc.rubyLineBlockStart + rbpc.rubyLineBlockEnd
 }
 
 // UpdateRubyColumnInlinePositions resolves each ruby column's

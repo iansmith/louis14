@@ -2298,6 +2298,10 @@ func createLineBoxEx(
 ) (*PhysicalFragment, float64, float64, float64, []*InlineItem, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, residualSpanStack, oofCandidates)
 	// Step 1: Compute line height from font metrics of all items.
 	maxAscent, maxDescent := computeLineMetricsEx(line, wdm, fonts, centralBaseline, parentStyle, itemsData.TextContent)
+	// The line box before annotations grow it: Blink's line_box_metrics,
+	// which ruby lines are placed against and the atomic inlines of a ruby
+	// base are aligned in (see rubyLineBoxMetrics).
+	rubyLineBox := rubyLineBoxMetrics{ascent: maxAscent, descent: maxDescent}
 	var lineOOFCandidates []OutOfFlowCandidate
 
 	// CSS Ruby Phase 2: grow the line's ascent to contain ruby
@@ -2321,37 +2325,26 @@ func createLineBoxEx(
 			}
 		}
 		if len(activeRubyColumns) > 0 {
-			rbpc.PlaceLines(activeRubyColumns, wdm, fonts, centralBaseline, itemsData.TextContent)
+			rbpc.PlaceLines(activeRubyColumns, rubyLineBox, wdm, fonts, centralBaseline, itemsData.TextContent)
 			// AnnotationMetrics returns (ascent, 0): the descent half is
 			// a Phase 11 stub (`ruby-position: under` not yet supported)
 			// and intentionally ignored here.
 			annoAsc, _ := rbpc.AnnotationMetrics()
 
 			// Mirror Blink's `ComputeAnnotationOverflow` at
-			// `core/layout/inline/ruby_utils.cc:705-826 @
-			// 574216cbb0c2b86a39c1d41ad85b2891a050b44c`: the annotation
-			// occupies existing half-leading first; the line grows only
-			// by the amount the annotation overflows the line-over side.
+			// `core/layout/inline/ruby_utils.cc:748-810 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
+			// occupy existing half-leading first; the line grows only
+			// by the amount they overflow the line-over side.
 			// Under tall line-heights, the annotation fits inside the
 			// natural leading and the line does not grow at all.
 			//
-			// Concretely: needed = max base-font-ascent across columns +
-			// annotation height; if needed exceeds the line-over side, grow
-			// it by the deficit (growLineOverSide: maxAscent, or maxDescent
-			// in vertical-lr). The pre-LOU-161 pattern was unconditional
-			// `maxAscent += annoAsc`, which over-inflated under tall
-			// line-heights — the Bug A half of the ruby-annotation-Y
-			// diagnosis. Per-line max (not per-column) is intentional
-			// here: the line metrics are line-wide. The per-column
-			// equivalent at the paint site below is distinct and must
-			// stay distinct — see the note there.
-			var baseFontAsc float64
-			for _, col := range activeRubyColumns {
-				if a := baseFontAscentFromSubLine(col.BaseLine, wdm, fonts, centralBaseline); a > baseFontAsc {
-					baseFontAsc = a
-				}
-			}
-			growLineOverSide(baseFontAsc+annoAsc, wdm, &maxAscent, &maxDescent)
+			// annoAsc is measured from the baseline: the em height of the
+			// base items of all the line's ruby columns plus the ruby line
+			// above it (PlaceLines). If it exceeds the line-over side, grow
+			// that side by the deficit (growLineOverSide: maxAscent, or
+			// maxDescent in vertical-lr).
+			growLineOverSide(annoAsc, wdm, &maxAscent, &maxDescent)
 		}
 	}
 
@@ -3106,28 +3099,18 @@ func createLineBoxEx(
 			// annotation contribution on the line-over side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				// Mirror Blink at `core/layout/inline/ruby_utils.cc:981 @
-				// 574216cbb0c2b86a39c1d41ad85b2891a050b44c` —
-				// annotation Y is measured from the base **font** ascent
-				// (no line-height leading), not the base sub-line ascent.
-				// Using sub-line ascent (the Bug B half of the LOU-161
-				// diagnosis) pins annotations at line-box top under tall
-				// line-heights because the half-leading double-counts
-				// with maxAscent's growth.
-				//
-				// Per-column (not per-line) base-font ascent: distinct
-				// from the max-across-columns computation in Step 1
-				// above. Step 1 wants the line-wide max because
-				// `maxAscent` is line-wide; this step wants the
-				// individual column's font ascent because each column
-				// places its own annotation. Don't dedupe.
-				baseFontAsc := baseFontAscentFromSubLine(r.RubyColumn.BaseLine, wdm, fonts, centralBaseline)
-				annotationBlockTop := annotationBlockStart(maxAscent, baseFontAsc, rbpc.annotationAscent, lineHeight, wdm)
+				// The line's annotations are one ruby line: they sit on
+				// the em height of the base items of all the line's ruby
+				// columns, measured from the baseline without line-height
+				// leading, and share one baseline
+				// (RubyBlockPositionCalculator.PlaceLines).
+				annotationBlockTop := annotationBlockStart(maxAscent, rbpc.baseEmHeightOver, rbpc.rubyLineHeight(), lineHeight, wdm)
 				emitRubyColumnFragments(
 					r.RubyColumn,
 					inlinePos,
 					maxAscent, // base baseline
 					annotationBlockTop,
+					rbpc.rubyLineBlockStart,
 					lineHeight,
 					maxAscent,
 					itemsData.TextContent,
@@ -3135,6 +3118,7 @@ func createLineBoxEx(
 					wdm, fonts, centralBaseline,
 					&lineBox,
 					subLineAtomicInlines{
+						lineBox:               rubyLineBox,
 						relativeAvailableSize: relativeAvailableSize,
 						containers:            atomicInlineContainers,
 						oofCandidates:         &lineOOFCandidates,
