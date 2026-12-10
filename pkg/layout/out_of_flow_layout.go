@@ -160,15 +160,17 @@ func NewOutOfFlowLayoutPart(ctx *LayoutContext, builder *BoxFragmentBuilder, spa
 		},
 	}
 	if space.IsRootElement {
-		// InitialContainingBlockFixedSize (:531-540): the viewport, with no
-		// border or padding. Its origin is the LayoutView's, outside the
-		// root's border, scrollbar and padding — the root's own
-		// candidates are offset in its content box, so the ICB origin lies
-		// at minus those edges there — and, for an in-flow root, outside
-		// the root's margin too: the view places it at rootOffsetInView. A
-		// positioned root is placed by the IMCB math, its margin not
-		// counted here.
-		p.containingBlockSize = ToLogicalSize(PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight}, space.WritingDirection.WM)
+		// InitialContainingBlockFixedSize (:531-540) shrunk by the view's
+		// border_scrollbar (:599-611), as the view's own padding box is for
+		// absolute candidates: the viewport less the view's scrollbars and
+		// scrollbar gutters (layoutViewContentRect), with no border or
+		// padding. Its origin is the view's content box's, outside the
+		// root's border, scrollbar and padding — the root's own candidates
+		// are offset in its content box, so that origin lies at minus those
+		// edges there — and, for an in-flow root, outside the root's margin
+		// too: the view places it at rootOffsetInView. A positioned root is
+		// placed by the IMCB math, its margin not counted here.
+		p.containingBlockSize = ToLogicalSize(ctx.layoutViewContentRect().Size, space.WritingDirection.WM)
 		p.containingBlockPadding = LogicalEdges{}
 		rootEdges := builder.BorderScrollbarPadding()
 		var inView LogicalOffset

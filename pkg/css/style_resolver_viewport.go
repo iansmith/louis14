@@ -2,10 +2,24 @@ package css
 
 // ViewportStyle is the part of the LayoutView's ComputedStyle that
 // StyleResolver::PropagateStyleToViewport fills from the document element
-// and body: louis14 ports its background block only (writing mode,
-// direction and overflow propagate through their own paths). Read by the
-// view painter (pkg/render/view_painter.go).
+// and body: louis14 ports the writing mode of its writing-mode and
+// direction block, its background block and the scrollbar-gutter and
+// scrollbar-width of its "Misc" block. The viewport's overflow is not here: its only reader,
+// LayoutView::CalculateScrollbarModes, takes it from the viewport-defining
+// element (layout.LayoutView). Read by the view painter
+// (pkg/render/view_painter.go) and by layout.LayoutView.
 type ViewportStyle struct {
+	// WritingMode is the propagated `writing-mode` value, "" when not
+	// set: the body's when it propagates, else the document element's
+	// (style_resolver.cc:3437-3445). The direction propagated with it is
+	// not kept: louis14's only reader of the view's direction, the side of
+	// its vertical scrollbar, takes the body's as Blink does (LayoutView::
+	// ShouldPlaceBlockDirectionScrollbarOnLogicalLeft).
+	WritingMode string
+	// ScrollbarGutter and ScrollbarWidth are the document element's
+	// `scrollbar-gutter` and `scrollbar-width` values, "" when not set
+	// (style_resolver.cc:3648-3651).
+	ScrollbarGutter, ScrollbarWidth string
 	// BackgroundColor is the propagated used background-color
 	// (VisitedDependentColor(background-color)).
 	BackgroundColor Color
@@ -45,22 +59,37 @@ func (s *Style) UsedBackgroundColor() Color {
 	return Color{}
 }
 
-// PropagateStyleToViewport computes the viewport's background from the
-// document element's style and the first body's style. bodyStyle is nil
-// when body propagation is stopped (StyleResolver::
+// PropagateStyleToViewport computes the viewport's style from the document
+// element's style and the first body's style. bodyStyle is nil when body
+// propagation is stopped or there is no body (StyleResolver::
 // ShouldStopBodyPropagation, ported as layout.ShouldStopBodyPropagation
-// because it reads the layout objects). Mirrors the background block of
-// StyleResolver::PropagateStyleToViewport (core/css/resolver/
-// style_resolver.cc:3416-3499 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-// the root's background, or the body's when the root has none (:3447-3454);
-// every propagated layer clips to the border box (:3474-3477) and a
-// `scroll` attachment becomes `local` (:3479-3485).
+// because it reads the layout objects; layout.PropagateStyleToViewport
+// resolves it). Mirrors StyleResolver::PropagateStyleToViewport
+// (core/css/resolver/style_resolver.cc:3416-3651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the writing mode from the
+// body, else the root (:3437-3445); the root's background, or the
+// body's when the root has none (:3447-3454), every propagated layer
+// clipped to the border box (:3474-3477) and a `scroll` attachment made
+// `local` (:3479-3485); scrollbar-gutter and scrollbar-width from the root
+// (:3648-3651).
 func PropagateStyleToViewport(documentElementStyle, bodyStyle *Style) ViewportStyle {
+	var vs ViewportStyle
+	writingModeStyle := documentElementStyle
+	if bodyStyle != nil {
+		writingModeStyle = bodyStyle
+	}
+	if writingModeStyle != nil {
+		vs.WritingMode, _ = writingModeStyle.Get("writing-mode")
+	}
+	if documentElementStyle != nil {
+		vs.ScrollbarGutter, _ = documentElementStyle.Get("scrollbar-gutter")
+		vs.ScrollbarWidth, _ = documentElementStyle.Get("scrollbar-width")
+	}
+
 	backgroundStyle := documentElementStyle
 	if bodyStyle != nil && !backgroundStyle.HasBackground() {
 		backgroundStyle = bodyStyle
 	}
-	var vs ViewportStyle
 	if backgroundStyle == nil {
 		return vs
 	}
