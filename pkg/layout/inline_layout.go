@@ -3483,6 +3483,27 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	// children of top/bottom-aligned inline boxes are also excluded.
 	var topBottomDepth int
 
+	// rubyBaseDepth counts the ruby columns whose base line is being
+	// handled. uniteTopBottomAligned joins the height of a top/bottom-aligned
+	// inline box or text run into the line's, except in a ruby base.
+	//
+	// no Blink analog for the exception: Blink aligns such an item in a ruby
+	// base to the line box edge like any other (the base's results are
+	// ordinary results of the line, see the InlineItemOpenRubyColumn case).
+	// louis14's ruby sub-line emitter still puts base text on the baseline,
+	// and RubyBlockPositionCalculator.PlaceLines grows the line from the
+	// baseline by the base's em height, so counting the item here as well
+	// would make room for it twice. It adds nothing to the line until the
+	// emitter aligns it (css-ruby decision log S25). An atomic inline with
+	// its own vertical-align: top / bottom is aligned by the emitter
+	// (rubyBaseAtomicInlineBlockOffset) and is counted, in uniteAtomicInline.
+	var rubyBaseDepth int
+	uniteTopBottomAligned := func(height float64) {
+		if rubyBaseDepth == 0 {
+			maxTopBottom = max(maxTopBottom, height)
+		}
+	}
+
 	// handleItemResult unites one item result's metrics into the line's.
 	var handleItemResult func(r *InlineItemResult)
 	handleItemResult = func(r *InlineItemResult) {
@@ -3525,9 +3546,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// CSS 2.1 §10.8.1: Inside a vertical-align: top/bottom subtree,
 			// contribute to maxTopBottom instead of baseline calculation.
 			if topBottomDepth > 0 || va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-				if h := ascent + descent; h > maxTopBottom {
-					maxTopBottom = h
-				}
+				uniteTopBottomAligned(ascent + descent)
 				return
 			}
 			if ascent > maxAscent {
@@ -3571,9 +3590,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				}
 			}
 			if isInTopBottom {
-				if h := ascent + descent; h > maxTopBottom {
-					maxTopBottom = h
-				}
+				uniteTopBottomAligned(ascent + descent)
 				return
 			}
 			if ascent > maxAscent {
@@ -3617,14 +3634,18 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			// others do (HandleOpenTag :355-370, the text branch of
 			// HandleItemResults :210-240, PlaceLayoutResult :506-528), and so
 			// does a ruby nested in the base (:289-291). The annotation lines
-			// are lines of their own and do not.
+			// are lines of their own and do not. louis14 leaves out the
+			// base's top/bottom-aligned boxes and text for now
+			// (uniteTopBottomAligned).
 			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
 				base := r.RubyColumn.BaseLine.Results
+				rubyBaseDepth++
 				for j := range base {
 					if base[j].Item != nil {
 						handleItemResult(&base[j])
 					}
 				}
+				rubyBaseDepth--
 			}
 		}
 	}
