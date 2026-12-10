@@ -564,23 +564,18 @@ func TestSVGLengthAttrToCSS(t *testing.T) {
 	}
 }
 
-// TestComputeStyle_RubyUADisplays verifies the Phase 1 ruby UA stylesheet
-// mirrors Blink html.css exactly (vetted at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f):
+// TestComputeStyle_RubyUADisplays verifies the ruby UA rules mirror Blink's
+// html.css (third_party/blink/renderer/core/html/resources/html.css @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //
-//   - <ruby>            → display: ruby (inline-level)
-//   - <ruby><rt>        → display: ruby-text, font-size: 50%, text-align: start
-//   - <rt> outside ruby → no UA display (defaults to block)
-//   - <rb>, <rbc>, <rtc> → NO UA display override (plain inline boxes;
-//     EDisplay in modern Blink has no kRubyBase / kRubyBaseContainer /
-//     kRubyTextContainer).
-//   - <rp>              → display: none unconditionally (html.css:972-975
-//     flat element-only rule, not parent-scoped).
-//
-// rb is hidden in HTML because <span>/<em>/<strong>/etc. default to
-// display:inline; <rb>/<rbc>/<rtc> are not in louis14's inline tag list
-// either, so they fall through to the default `block` display. That
-// matches Blink (no UA rule for these tags).
+//   - <ruby>             → display: ruby (:1739-1741)
+//   - <ruby><rt>         → display: ruby-text, font-size: 50%, text-align:
+//     start (`ruby > rt`, :1748-1752)
+//   - <rt> elsewhere     → no UA display: the initial value, inline
+//   - <rb>, <rbc>, <rtc> → no UA rule at all: inline (Blink's EDisplay has
+//     no kRubyBase / kRubyBaseContainer / kRubyTextContainer)
+//   - <rp>               → display: none whatever its parent (the flat
+//     hidden-elements rule, :983-986)
 func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	// Build a ruby tree by hand: <ruby><rb>base</rb><rt>anno</rt><rp>(</rp></ruby>
 	// plus a standalone <rt> outside any ruby, plus <rbc>/<rtc>.
@@ -605,8 +600,8 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	// display (third_party/blink/renderer/core/html/resources/html.css @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b has none), so it is inline
 	// whatever it contains; its children are inlinified instead
-	// (blink::StyleAdjuster::AdjustComputedStyle,
-	// core/css/resolver/style_adjuster.cc:788-806).
+	// (blink::StyleAdjuster::AdjustStyleForDisplay,
+	// core/css/resolver/style_adjuster.cc:789-806 @ same SHA).
 	ruby2 := &html.Node{Type: html.ElementNode, TagName: "ruby"}
 	rbWithDiv := &html.Node{Type: html.ElementNode, TagName: "rb", Parent: ruby2}
 	rbWithDiv.Children = []*html.Node{{Type: html.ElementNode, TagName: "div", Parent: rbWithDiv}}
@@ -630,10 +625,9 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 		{ruby, DisplayRuby, "", ""},
 		{rt, DisplayRubyText, "50%", "start"},
 		{rp, DisplayNone, "", ""},
-		// rb / rbc / rtc default to inline (CSS Display L3 initial value).
-		// When inside <ruby>, box-fixup rules in normalizeRubySubtrees apply,
-		// but those are layout-time, not UA stylesheet. Mirrors Blink html.css
-		// `rb,rbc,rtc{display:inline}` @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+		// rb / rbc / rtc take the initial display, inline: html.css has no
+		// rule for them. Inside a ruby, layout.normalizeRubySubtrees
+		// inlinifies their contents at layout-tree time.
 		{rb, DisplayInline, "", ""},
 		{rbc, DisplayInline, "", ""},
 		{rtc, DisplayInline, "", ""},
