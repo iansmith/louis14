@@ -416,8 +416,8 @@ func (ctx *domContext) unwrapNode(val goja.Value) *html.Node {
 type elementAccessor struct {
 	ctx  *domContext
 	node *html.Node
-	// dataset is the element's DOMStringMap once script has asked for it
-	// (datasetProxy).
+	// dataset is the element's blink::DatasetDOMStringMap once script has
+	// asked for it (datasetMap; blink::NodeRareData::Dataset).
 	dataset goja.Value
 }
 
@@ -710,7 +710,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		if e.node.Type != html.ElementNode {
 			return goja.Undefined()
 		}
-		return e.datasetProxy()
+		return e.datasetMap()
 
 	// Mutation methods (Phase 1)
 	case "appendChild":
@@ -1264,6 +1264,9 @@ func (e *elementAccessor) setAttribute(name, value string) {
 	e.attributeChanged(name)
 }
 
+// removeAttribute is blink::Element::removeAttribute
+// (third_party/blink/renderer/core/dom/element.cc, RemoveAttributeHinted
+// :13726 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) removeAttribute(name string) {
 	delete(e.node.Attributes, name)
 	e.attributeChanged(name)
