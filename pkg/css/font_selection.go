@@ -1,0 +1,254 @@
+package css
+
+import (
+	"strings"
+
+	"louis14/pkg/text/fontselection"
+)
+
+// Blink files cited in this file, all under third_party/blink/renderer/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+//
+//	core/css/resolver/style_builder_converter.cc (ConvertFont*)
+//	core/css/properties/css_parsing_utils.cc     (ConsumeFont*)
+//	core/css/font_face.cc                        (GetFontSelectionCapabilities)
+//	platform/fonts/font_description.cc           (GetFontSelectionRequest)
+
+// GetFontSelectionRequest returns the weight, width and slope s asks its
+// font for: Blink's FontDescription::GetFontSelectionRequest
+// (font_description.cc:201-203), whose three values FontBuilder sets from
+// the computed font-weight, font-stretch and font-style.
+func (s *Style) GetFontSelectionRequest() fontselection.FontSelectionRequest {
+	request := fontselection.NormalRequest
+	if v, ok := s.Get("font-weight"); ok {
+		request.Weight = convertFontWeight(v)
+	}
+	if v, ok := s.Get("font-stretch"); ok {
+		request.Width = convertFontStretch(v)
+	}
+	if v, ok := s.Get("font-style"); ok {
+		request.Slope = convertFontStyle(v)
+	}
+	return request
+}
+
+// convertFontWeight is StyleBuilderConverterBase::ConvertFontWeight
+// (style_builder_converter.cc:1154-1186): a number clamped to [1, 1000],
+// `normal` 400, `bold` 700. The clamp is what a math function is held to;
+// a literal outside the range is not a value (consumeFontWeightNumber). A
+// value ConsumeFontWeight would not have accepted as a property
+// (css_parsing_utils.cc:6579-6635) is the initial value, normal.
+//
+// Not ported: `bolder` and `lighter` (FontDescription::BolderWeight /
+// LighterWeight, font_description.cc:161-191). They are relative to the
+// parent's weight, which a computed-style getter does not have; they are
+// 400 here, as Style.GetFontWeight has always read them.
+func convertFontWeight(value string) fontselection.FontSelectionValue {
+	if asciiToLower(strings.TrimSpace(value)) == "bold" {
+		return fontselection.BoldWeightValue
+	}
+	if numbers, ok := consumeOneOrTwo(value, consumeFontWeightNumber); ok && len(numbers) == 1 {
+		return fontselection.NewFontSelectionValue(min(max(numbers[0], 1), 1000))
+	}
+	return fontselection.NormalWeightValue
+}
+
+// consumeFontWeightNumber is the number of ConsumeFontWeight
+// (css_parsing_utils.cc:6602-6615, the same for the property and the
+// @font-face descriptor): a number token in [1, 1000], or a math function
+// that is a number, whatever it computes to.
+func consumeFontWeightNumber(stream *CSSParserTokenStream) (float64, bool) {
+	if token := stream.Peek(); token.GetType() == NumberToken && (token.NumericValue() < 1 || token.NumericValue() > 1000) {
+		return 0, false
+	}
+	return primitiveValueIfKnown(ConsumeNumber(stream, ValueRangeNonNegative))
+}
+
+// consumeFontStretchPercent is the percentage of ConsumeFontStretch
+// (css_parsing_utils.cc:6557-6559): a <percentage [0,∞]>.
+func consumeFontStretchPercent(stream *CSSParserTokenStream) (float64, bool) {
+	return primitiveValueIfKnown(ConsumePercent(stream, ValueRangeNonNegative))
+}
+
+// primitiveValueIfKnown returns value's number; false for no value (nil)
+// and for one that needs a length resolver, which a font-weight or
+// font-stretch value never does.
+func primitiveValueIfKnown(value CSSPrimitiveValue) (float64, bool) {
+	if value == nil {
+		return 0, false
+	}
+	return value.GetValueIfKnown()
+}
+
+// consumeOneOrTwo reads value as one or two values of consume's kind and
+// nothing else. ConsumeFontWeight and ConsumeFontStretch share this shape
+// (css_parsing_utils.cc:6548-6577, :6579-6635): one value, and in an
+// @font-face rule optionally a second, the end of a range. The property's
+// callers take len(values) == 1 only.
+func consumeOneOrTwo(value string, consume func(*CSSParserTokenStream) (float64, bool)) (values []float64, ok bool) {
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	for !stream.AtEnd() {
+		v, ok := consume(stream)
+		if !ok || len(values) == 2 {
+			return nil, false
+		}
+		values = append(values, v)
+	}
+	return values, len(values) > 0
+}
+
+// fontStretchKeyword is StyleBuilderConverter::ConvertFontStretchKeyword
+// (style_builder_converter.cc:1042-1071).
+func fontStretchKeyword(value string) (fontselection.FontSelectionValue, bool) {
+	switch value {
+	case "ultra-condensed":
+		return fontselection.UltraCondensedWidthValue, true
+	case "extra-condensed":
+		return fontselection.ExtraCondensedWidthValue, true
+	case "condensed":
+		return fontselection.CondensedWidthValue, true
+	case "semi-condensed":
+		return fontselection.SemiCondensedWidthValue, true
+	case "normal":
+		return fontselection.NormalWidthValue, true
+	case "semi-expanded":
+		return fontselection.SemiExpandedWidthValue, true
+	case "expanded":
+		return fontselection.ExpandedWidthValue, true
+	case "extra-expanded":
+		return fontselection.ExtraExpandedWidthValue, true
+	case "ultra-expanded":
+		return fontselection.UltraExpandedWidthValue, true
+	}
+	return 0, false
+}
+
+// IsFontStretchKeyword reports whether value is one of the font-stretch
+// keywords, the only font-stretch values the font shorthand takes
+// (css_parsing_utils::ConsumeFontStretchKeywordOnly,
+// css_parsing_utils.cc:6532-6546).
+func IsFontStretchKeyword(value string) bool {
+	_, ok := fontStretchKeyword(asciiToLower(value))
+	return ok
+}
+
+// convertFontStretch is StyleBuilderConverterBase::ConvertFontStretch
+// (style_builder_converter.cc:1073-1094): a percentage, or a keyword's
+// width. A value ConsumeFontStretch would not have accepted as a property
+// (css_parsing_utils.cc:6548-6577) is the initial value, normal.
+func convertFontStretch(value string) fontselection.FontSelectionValue {
+	if width, ok := fontStretchKeyword(asciiToLower(strings.TrimSpace(value))); ok {
+		return width
+	}
+	if percents, ok := consumeOneOrTwo(value, consumeFontStretchPercent); ok && len(percents) == 1 {
+		return fontselection.NewFontSelectionValue(percents[0])
+	}
+	return fontselection.NormalWidthValue
+}
+
+// obliqueAngles parses the angles after `oblique`, each within ±90deg
+// (css_parsing_utils::IsAngleWithinLimits, css_parsing_utils.cc:6452-6461).
+// ok is false when a field is not such an angle.
+func obliqueAngles(fields []string) (degrees []float64, ok bool) {
+	for _, f := range fields {
+		d, isAngle := parseAngleValue(f)
+		if !isAngle || d < -90 || d > 90 {
+			return nil, false
+		}
+		degrees = append(degrees, d)
+	}
+	return degrees, true
+}
+
+// convertFontStyle is StyleBuilderConverterBase::ConvertFontStyle
+// (style_builder_converter.cc:1103-1145): `normal` 0, `italic` and
+// `oblique` kItalicSlopeValue, `oblique <angle>` the angle. A value
+// ConsumeFontStyle would not have accepted as a property
+// (css_parsing_utils.cc:6473-6530) is the initial value, normal.
+func convertFontStyle(value string) fontselection.FontSelectionValue {
+	fields := strings.Fields(asciiToLower(value))
+	switch {
+	case len(fields) == 1 && (fields[0] == "italic" || fields[0] == "oblique"):
+		return fontselection.ItalicSlopeValue
+	case len(fields) == 2 && fields[0] == "oblique":
+		if degrees, ok := obliqueAngles(fields[1:]); ok {
+			return fontselection.NewFontSelectionValue(degrees[0])
+		}
+	}
+	return fontselection.NormalSlopeValue
+}
+
+// orderedRange returns the range between two values, swapped when they
+// decrease: "User agents must swap the computed value of the startpoint and
+// endpoint of the range in order to forbid decreasing ranges"
+// (CSS Fonts 4 §11.1, quoted at font_face.cc:746-748).
+func orderedRange(from, to float64) fontselection.FontSelectionRange {
+	if to < from {
+		from, to = to, from
+	}
+	return fontselection.FontSelectionRange{
+		Minimum: fontselection.NewFontSelectionValue(from),
+		Maximum: fontselection.NewFontSelectionValue(to),
+	}
+}
+
+// GetFontSelectionCapabilities returns the width, slope and weight ranges
+// the rule's font-stretch, font-style and font-weight descriptors declare:
+// Blink's FontFace::GetFontSelectionCapabilities (font_face.cc:667-933).
+// A descriptor that is absent, `auto`, or not a value its @font-face
+// grammar accepts (ConsumeFontStretch, ConsumeFontStyle, ConsumeFontWeight
+// in kCSSFontFaceRuleMode, css_parsing_utils.cc:6473-6635 — Blink drops
+// such a descriptor when parsing) leaves its axis normal.
+func (ff *FontFaceRule) GetFontSelectionCapabilities() fontselection.FontSelectionCapabilities {
+	capabilities := fontselection.NormalCapabilities
+
+	// font-stretch (font_face.cc:677-775): a keyword, a percentage, or two
+	// percentages.
+	if width, ok := fontStretchKeyword(asciiToLower(strings.TrimSpace(ff.Stretch))); ok {
+		capabilities.Width = fontselection.SingleValueRange(width)
+	} else if percents, ok := consumeOneOrTwo(ff.Stretch, consumeFontStretchPercent); ok {
+		capabilities.Width = orderedRange(percents[0], percents[len(percents)-1])
+	}
+
+	// font-style (font_face.cc:777-859): `italic` and a bare `oblique` are
+	// both kItalicSlopeValue; `oblique` with one or two angles is that
+	// angle or range.
+	if fields := strings.Fields(asciiToLower(ff.Style)); len(fields) > 0 {
+		switch {
+		case len(fields) == 1 && (fields[0] == "italic" || fields[0] == "oblique"):
+			capabilities.Slope = fontselection.SingleValueRange(fontselection.ItalicSlopeValue)
+		case fields[0] == "oblique" && len(fields) <= 3:
+			if degrees, ok := obliqueAngles(fields[1:]); ok {
+				capabilities.Slope = orderedRange(degrees[0], degrees[len(degrees)-1])
+			}
+		}
+	}
+
+	// font-weight (font_face.cc:861-930): `normal`, `bold`, a number, or
+	// two numbers. A start below 1 or an end above 1000, which only a math
+	// function can compute to, makes the whole face normal (:891-897,
+	// :921-923).
+	if asciiToLower(strings.TrimSpace(ff.Weight)) == "bold" {
+		capabilities.Weight = fontselection.SingleValueRange(fontselection.BoldWeightValue)
+	} else if weights, ok := consumeOneOrTwo(ff.Weight, consumeFontWeightNumber); ok {
+		from, to := weights[0], weights[len(weights)-1]
+		if from < 1 || to > 1000 {
+			return fontselection.NormalCapabilities
+		}
+		capabilities.Weight = orderedRange(from, to)
+	}
+
+	return capabilities
+}
+
+// IsObliqueStyle reports whether the rule's font-style descriptor is
+// `oblique` (with or without angles) rather than `italic` or `normal`.
+// Blink does not keep the difference — both keywords are kItalicSlopeValue
+// (font_face.cc:784-791) — but CSS Fonts 4 §6.6 font-synthesis-style:
+// oblique-only needs it, and louis14 implements that value
+// (text.FontRegistry).
+func (ff *FontFaceRule) IsObliqueStyle() bool {
+	fields := strings.Fields(asciiToLower(ff.Style))
+	return len(fields) > 0 && fields[0] == "oblique"
+}

@@ -24,6 +24,12 @@ type domContext struct {
 	cache  map[*html.Node]goja.Value
 	engine *Engine // back-reference to register onload callbacks; may be nil
 
+	// window is the Window as an event target: the key of the window's
+	// listeners in eventListeners. It is a node of no tree; Blink's
+	// LocalDOMWindow is an EventTarget that is not a Node, and it follows
+	// the document in an event's path (dispatchEventWithInit).
+	window *html.Node
+
 	// documentProxies / windowProxies cache nested-document and
 	// content-window proxies so repeated contentDocument / contentWindow
 	// reads are ===.
@@ -42,9 +48,8 @@ type domContext struct {
 
 	// eventListeners holds each node's addEventListener registrations by
 	// event type (Blink's EventTargetData listener map); the document's
-	// are keyed by the Document node, and window shares them. Louis14 is a
-	// static one-shot renderer, so only events the engine dispatches after
-	// script execution (WPT's "TestRendered", the window load) ever fire.
+	// are keyed by the Document node and the window's by window. Only the
+	// events the engine dispatches ever fire.
 	eventListeners map[*html.Node]map[string][]*registeredEventListener
 
 	// sheetWrappers / ruleWrappers keep one CSSOM wrapper per sheet and per
@@ -106,6 +111,8 @@ func newDOMContext(vm *goja.Runtime, doc *html.Document) *domContext {
 		doc:   doc,
 		cache: make(map[*html.Node]goja.Value),
 
+		window: &html.Node{TagName: "#window"},
+
 		documentProxies: make(map[*html.Document]goja.Value),
 		windowProxies:   make(map[*html.Document]goja.Value),
 	}
@@ -131,15 +138,18 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	})
 
 	// window.addEventListener / bare addEventListener (window IS the global
-	// object) share the document listener table — in the one-shot rendering
-	// model, window "load" and document listeners fire at the same point
-	// (after scripts, before the only screenshot).
-	if addFn := docObj.Get("addEventListener"); addFn != nil {
-		vm.Set("addEventListener", addFn)
-	}
-	if rmFn := docObj.Get("removeEventListener"); rmFn != nil {
-		vm.Set("removeEventListener", rmFn)
-	}
+	// object): the window's own listeners.
+	vm.Set("addEventListener", func(call goja.FunctionCall) goja.Value {
+		ctx.addEventListener(ctx.window, call)
+		return goja.Undefined()
+	})
+	vm.Set("removeEventListener", func(call goja.FunctionCall) goja.Value {
+		ctx.removeEventListener(ctx.window, call)
+		return goja.Undefined()
+	})
+
+	// document.readyState (setReadyState).
+	docObj.Set("readyState", readyStateLoading)
 
 	// Phase 2: querySelector/querySelectorAll on document
 	registerQuerySelectors(ctx, docObj, doc.Root)

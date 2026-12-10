@@ -2204,7 +2204,7 @@ func seedHighlightInheritance(finalStyle, highlightParent *Style, parentStyles [
 		return
 	}
 	parent := parentStyles[0]
-	for _, prop := range []string{"font-size", "font-family", "font-weight", "font-style", "color-scheme"} {
+	for _, prop := range []string{"font-size", "font-family", "font-weight", "font-style", "font-stretch", "color-scheme"} {
 		if val, ok := parent.Get(prop); ok {
 			finalStyle.Set(prop, val)
 		}

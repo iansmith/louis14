@@ -58,6 +58,10 @@ type InlineItemResult struct {
 	Item *InlineItem
 	// ItemIndex is the index into InlineItemsData.Items.
 	ItemIndex int
+	// logicalIndex is the result's place in its line before ReorderLineVisual
+	// put the line in visual order; zero on a line that was not reordered.
+	// See logicalOrder.
+	logicalIndex int
 	// TextStart and TextEnd are the portion of text used (may be a
 	// sub-range of the InlineItem if broken mid-item).
 	TextStart int
@@ -1903,6 +1907,21 @@ func (lb *LineBreaker) handleControl(item *InlineItem, line *LineInfo) {
 	})
 	lb.currentItemIndex++
 	lb.currentTextOffset = item.EndOffset
+
+	// Include following close tags: an inline box that ends right after the
+	// break ends on this line, with its inline-end margin, border and
+	// padding, and is not open on the next. Mirrors
+	// LineBreaker::HandleForcedLineBreak (inline/line_breaker.cc:2912-2930 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which also skips empty text
+	// items there.
+	for items := lb.itemsData.Items; lb.currentItemIndex < len(items); lb.currentItemIndex++ {
+		next := items[lb.currentItemIndex]
+		if next.Type == InlineItemCloseTag {
+			lb.handleCloseTag(next, line)
+		} else if next.Type != InlineItemText || next.EndOffset > next.StartOffset {
+			break
+		}
+	}
 }
 
 // brNeedsClearancePastFragmentainer reports whether item is a <br> whose
@@ -2835,6 +2854,12 @@ func canMergeShapingContext(a, b *InlineItem) bool {
 	if aSize != bSize || aBold != bBold || aItalic != bItalic || aMono != bMono || aAhem != bAhem {
 		return false
 	}
+	// Two styles that ask for different weights, widths or slopes can get
+	// different faces of one family (FontSelectionRequest is part of
+	// Blink's FontDescription, which is what its shaper runs are split by).
+	if a.Style.GetFontSelectionRequest() != b.Style.GetFontSelectionRequest() {
+		return false
+	}
 	aFamily, _ := a.Style.Get("font-family")
 	bFamily, _ := b.Style.Get("font-family")
 	if aFamily != bFamily {
@@ -2945,13 +2970,12 @@ func resolveFontPath(style *css.Style, fonts text.FontConfig) string {
 	if style == nil {
 		return fonts.Regular
 	}
-	bold := style.GetFontWeight() == css.FontWeightBold
-	italic := style.GetFontStyle() == css.FontStyleItalic
+	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
-	return fonts.FontPathForFamilyWithSynthesis(family, bold, italic, mono, ahem, synth.Weight, synth.Style)
+	return fonts.FontPathForFamilyWithSynthesis(family, request, mono, ahem, synth.Weight, synth.Style)
 }
 
 // resolvePrimaryFontPath returns the path of the style's primary font
@@ -2966,13 +2990,12 @@ func resolvePrimaryFontPath(style *css.Style, fonts text.FontConfig) string {
 	if style == nil {
 		return fonts.Regular
 	}
-	bold := style.GetFontWeight() == css.FontWeightBold
-	italic := style.GetFontStyle() == css.FontStyleItalic
+	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
-	return fonts.FontPathForStrut(family, bold, italic, mono, ahem, synth.Weight, synth.Style)
+	return fonts.FontPathForStrut(family, request, mono, ahem, synth.Weight, synth.Style)
 }
 
 // resolveFontPathForRun returns the font path for a text run, accounting for
@@ -2992,8 +3015,7 @@ func resolveFontPathForRun(style *css.Style, fonts text.FontConfig, textContent 
 	if style == nil {
 		return fonts.Regular
 	}
-	bold := style.GetFontWeight() == css.FontWeightBold
-	italic := style.GetFontStyle() == css.FontStyleItalic
+	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
@@ -3005,7 +3027,7 @@ func resolveFontPathForRun(style *css.Style, fonts text.FontConfig, textContent 
 	if cp == utf8.RuneError {
 		return resolveFontPath(style, fonts)
 	}
-	return fonts.FontPathForCovering(family, bold, italic, mono, ahem, synth.Weight, synth.Style, cp)
+	return fonts.FontPathForCovering(family, request, mono, ahem, synth.Weight, synth.Style, cp)
 }
 
 // measureTextWithTabs computes the inline size of text containing tab characters.

@@ -2,6 +2,7 @@ package text
 
 import (
 	"errors"
+	"louis14/pkg/text/fontselection"
 	"testing"
 
 	"louis14/pkg/css"
@@ -21,15 +22,15 @@ func TestFontConfig_DeterminePrimarySimpleFontData(t *testing.T) {
 	fr := NewFontRegistry()
 	square := registerTestFace(t, fr, "LOU423-Square", "Ahem.ttf", fetchTestFont, css.UnicodeRange{From: 0x21, To: 0x7F})
 	ex := registerTestFace(t, fr, "LOU423-Ex", "ExTest.woff", fetchCSSValuesResource)
-	if _, err := fr.RegisterFontFace("LOU423-Failed", "missing.woff", "woff", "normal", "normal", func(string) ([]byte, error) {
+	if _, err := fr.RegisterFontFace(css.FontFaceRule{Family: "LOU423-Failed"}, "missing.woff", func(string) ([]byte, error) {
 		return nil, errors.New("no such font")
 	}); err == nil {
 		t.Fatal("fixture: the failing fetch must fail")
 	}
 	fc := configWithRegistry(fr)
 	noRegistry := DefaultFontConfig()
-	serif := noRegistry.FontPathForFamily("serif", false, false, false, false)
-	boldSerif := noRegistry.FontPathForFamily("serif", true, false, false, false)
+	serif := noRegistry.FontPathForFamily("serif", fontselection.NormalRequest, false, false)
+	boldSerif := noRegistry.FontPathForFamily("serif", weightRequest(true), false, false)
 	if serif == boldSerif {
 		t.Fatalf("fixture: bold and regular serif must differ (%s)", serif)
 	}
@@ -41,15 +42,15 @@ func TestFontConfig_DeterminePrimarySimpleFontData(t *testing.T) {
 	}
 	covering := func(name string, cp rune) walker {
 		return walker{"FontPathForCovering(" + name + ")", func(fc FontConfig, family string, bold bool) string {
-			return fc.FontPathForCovering(family, bold, false, false, false, false, auto, cp)
+			return fc.FontPathForCovering(family, weightRequest(bold), false, false, false, auto, cp)
 		}}
 	}
 	var (
 		withSynthesis = walker{"FontPathForFamilyWithSynthesis", func(fc FontConfig, family string, bold bool) string {
-			return fc.FontPathForFamilyWithSynthesis(family, bold, false, false, false, false, auto)
+			return fc.FontPathForFamilyWithSynthesis(family, weightRequest(bold), false, false, false, auto)
 		}}
 		strut = walker{"FontPathForStrut", func(fc FontConfig, family string, bold bool) string {
-			return fc.FontPathForStrut(family, bold, false, false, false, false, auto)
+			return fc.FontPathForStrut(family, weightRequest(bold), false, false, false, auto)
 		}}
 		covering0     = covering("0", 0)
 		coveringA     = covering("'A'", 'A')
@@ -79,4 +80,14 @@ func TestFontConfig_DeterminePrimarySimpleFontData(t *testing.T) {
 			}
 		}
 	}
+}
+
+// weightRequest returns the request of a normal-width upright font, bold
+// or of normal weight.
+func weightRequest(bold bool) fontselection.FontSelectionRequest {
+	request := fontselection.NormalRequest
+	if bold {
+		request.Weight = fontselection.BoldWeightValue
+	}
+	return request
 }

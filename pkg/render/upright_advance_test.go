@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"louis14/pkg/text/fontselection"
 	"os"
 	"testing"
 
@@ -23,8 +24,8 @@ import (
 func TestUprightVerticalRuneAdvance_MatchesLayout(t *testing.T) {
 	const size = 20.0
 	r := NewRendererForImage(image.NewRGBA(image.Rect(0, 0, 10, 10)))
-	layer := &PaintLayer{FontFamily: "serif", FontSize: size, IsVerticalText: true}
-	fontPath := r.fonts.FontPathForFamilyWithSynthesis(layer.FontFamily, false, false, false, false,
+	layer := &PaintLayer{FontFamily: "serif", FontSize: size, FontSelection: fontselection.NormalRequest, IsVerticalText: true}
+	fontPath := r.fonts.FontPathForFamilyWithSynthesis(layer.FontFamily, layer.FontSelection, false, false,
 		layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 	// Liberation Serif's height fallback at 20px: hhea 1825/-443 at upem
 	// 2048 → 18 + 4 (pkg/text TestAscentDescentWithHacks_HeightFallback).
@@ -102,10 +103,9 @@ func TestDrawLineRelativeTextDecoration_LengthIsUprightAdvance(t *testing.T) {
 // rune's advance up to 1/64px paints 5 x 20.109375 = 100.546875.
 func TestUprightVerticalAdvance_PaintSumMatchesLayout(t *testing.T) {
 	const size = 80.4
-	fontPath, err := text.NewFontRegistry().RegisterFontFace("LOU466-PaintSum", "ChTestShortZero.woff", "", "normal", "normal",
-		func(url string) ([]byte, error) {
-			return os.ReadFile("../visualtest/testdata/wpt-css3/css-values/resources/" + url)
-		})
+	fontPath, err := text.NewFontRegistry().RegisterFontFace(css.FontFaceRule{Family: "LOU466-PaintSum"}, "ChTestShortZero.woff", func(url string) ([]byte, error) {
+		return os.ReadFile("../visualtest/testdata/wpt-css3/css-values/resources/" + url)
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

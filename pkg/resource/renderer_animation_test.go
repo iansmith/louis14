@@ -52,3 +52,34 @@ frames(28);
 		t.Errorf("#b (transition) painted %v, want about rgb(0, 0, 120)", c)
 	}
 }
+
+// LOU-1089: a document with no script is painted when a scripted one is, two
+// animation frames after it loaded (wptrunner's wait_paints): a CSS animation
+// that plays in it is two frames in, like the same animation in a document
+// that happens to have a script.
+func TestRenderSamplesScriptlessAnimationTwoFramesAfterLoad(t *testing.T) {
+	const style = `<!DOCTYPE html>
+<style>
+html, body { margin: 0; }
+@keyframes redden { from { background-color: rgb(0, 0, 0); } to { background-color: rgb(240, 0, 0); } }
+#a { width: 100px; height: 100px; animation: redden 1s linear; }
+</style>
+<div id="a"></div>`
+	for _, tc := range []struct{ name, page string }{
+		{"no script", style},
+		{"a script", style + `<script>document.body.offsetTop;</script>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			renderer := NewLouis14Renderer(nil)
+			renderer.SetJSEngine(js.New())
+			target := image.NewRGBA(image.Rect(0, 0, 200, 200))
+			if err := renderer.Render(tc.page, target); err != nil {
+				t.Fatal(err)
+			}
+			// Two frames of 1/60 s into 1s, linear: 240 * 2/60.
+			if c := target.RGBAAt(50, 50); c.R != 8 || c.G != 0 || c.B != 0 {
+				t.Errorf("#a painted %v, want rgb(8, 0, 0)", c)
+			}
+		})
+	}
+}

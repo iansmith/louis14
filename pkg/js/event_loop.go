@@ -2,8 +2,11 @@ package js
 
 import (
 	"container/heap"
+	"errors"
+	"fmt"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"louis14/pkg/html"
@@ -40,7 +43,9 @@ func (e *Engine) resetEventLoop(documentTime time.Duration) {
 	e.now = documentTime
 	e.lastFrameTime = documentTime
 	e.deadline = documentTime + eventLoopTimeout
-	e.timeOrigin = time.Now().UnixMilli() - documentTime.Milliseconds()
+	e.timeOrigin = e.doc.TimeOrigin
+	e.firstErr = nil
+	e.watchdog = &taskWatchdog{}
 	e.tasks = nil
 	e.frameCallbacks = nil
 	e.callbacksToInvoke = nil
@@ -53,10 +58,28 @@ func (e *Engine) resetEventLoop(documentTime time.Duration) {
 // began, the tasks step posts (image load and error events) run after it,
 // and the wait for the screenshot sees what it did to the root element.
 // Script has run, so style needs an update.
-func (e *Engine) runTask(step func() error) error {
+func (e *Engine) runTask(step func() error) (err error) {
+	if e.givenUp() {
+		return nil
+	}
+	defer e.guardTask()()
+	// Script entered through a goja call that has no error result (a
+	// value's toString, a getter) unwinds with a panic when it is
+	// interrupted or throws. It is the task's error.
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+		case *goja.InterruptedError:
+			err = r
+		case *goja.Exception:
+			err = r
+		default:
+			panic(r)
+		}
+	}()
 	e.doc.AnimationClock.NotifyTaskStart()
 	e.needsLayoutTreeUpdate = true
-	err := step()
+	err = step()
 	e.runPostedTasks()
 	e.observeRootElement()
 	return err
@@ -68,7 +91,7 @@ func (e *Engine) runTask(step func() error) error {
 // the frame, and the tasks a frame posted (an image's load event) run before
 // anything later.
 func (e *Engine) runEventLoop() {
-	for !e.screenshot.ready {
+	for !e.screenshot.ready && !e.givenUp() {
 		if len(e.tasks) > 0 {
 			_ = e.runTask(func() error { return nil })
 			continue
@@ -290,16 +313,20 @@ func (e *Engine) fireTimer(timer *domTimer) {
 	} else {
 		e.timers.removeByID(timer.id)
 	}
-	_ = e.runTask(func() error {
+	e.reportException(e.runTask(func() error {
+		var err error
 		if fn, ok := goja.AssertFunction(timer.handler); ok {
-			_, err := fn(goja.Undefined(), timer.arguments...)
-			return err
+			_, err = e.callFunction(fn, goja.Undefined(), timer.arguments...)
+		} else {
+			// A handler that is not a function is a string of script
+			// (ScheduledAction).
+			_, err = e.runString(timer.handler.String())
 		}
-		// A handler that is not a function is a string of script
-		// (ScheduledAction).
-		_, err := e.vm.RunString(timer.handler.String())
-		return err
-	})
+		if err != nil {
+			return fmt.Errorf("timer: %w", err)
+		}
+		return nil
+	}))
 	e.timers.timerNestingLevel = 0
 }
 
@@ -383,4 +410,116 @@ func (e *Engine) observeRootElement() {
 	}
 	e.screenshot.rootAttributes = maps.Clone(root.Attributes)
 	e.waitPaints()
+}
+
+// defaultTaskBudget is the wall-clock time a task may take before the page
+// is given up (SetTaskBudget changes it). What is charged to a task is all
+// the time between its start and its end: its script, the layout its script
+// forces, the tasks it posts and, for an animation frame, the frame's style
+// and layout pass. Measured over 44 reftest sections at 0911f8dc, four at a
+// time (2026-12-10): the slowest task took 2.1 s (the blur that
+// filter-effects/support/simulate-backdrop-blur.js computes in script), the
+// next 1.4 s (the same script), every other one under 0.2 s. Thirty seconds
+// leaves that task room under the race detector or a loaded machine, and is
+// as long as the reftest runner gives one test (perReftestTimeout): a task
+// that takes longer is a TIMEOUT there too.
+const defaultTaskBudget = 30 * time.Second
+
+// SetTaskBudget sets the wall-clock time one task may take before the page
+// is given up; see defaultTaskBudget.
+func (e *Engine) SetTaskBudget(budget time.Duration) {
+	e.taskBudget = budget
+}
+
+// ErrTaskDidNotReturn is what a task stopped by the watchdog is interrupted
+// with; Execute's error wraps it when the page was given up.
+var ErrTaskDidNotReturn = errors.New("the task did not return and was stopped")
+
+// taskWatchdog stops a task that does not return. The clocks script reads
+// stand still inside a task (registerScriptClocks), as they do under Blink's
+// virtual time, where they move only when the scheduler runs out of
+// immediate work or has starved delayed tasks for a number of tasks
+// (AutoAdvancingVirtualTimeDomain::MaybeFastForwardToWakeUp, ::DidProcessTask,
+// platform/scheduler/common/auto_advancing_virtual_time_domain.cc:51-65,
+// :119-130; ProcessTimeOverrideCoordinator::CurrentTime / CurrentTicks,
+// platform/scheduler/common/process_time_override_coordinator.cc:140-156 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a script that waits for the
+// clock in a loop never ends there either. No Blink analog for the watchdog:
+// it is the harness's timeout for a page that stops responding.
+type taskWatchdog struct {
+	// armed is true while a task is guarded: the tasks and script steps
+	// inside it are covered by its watchdog.
+	armed bool
+	// expired is set, by the timer's goroutine, when a task has used up its
+	// budget: the page is given up for the rest of Execute (givenUp).
+	expired atomic.Bool
+	// reported is true once the page's error says so.
+	reported bool
+}
+
+// guardTask arms the watchdog for the task that begins and returns the
+// function that ends the guard, to be called when the task returns. A task
+// that takes longer than Engine.taskBudget of wall-clock time is interrupted
+// (goja.Runtime.Interrupt stops the script at its next instruction) and the
+// page is given up: the error is reported and no script of the page is
+// entered after it (givenUp).
+func (e *Engine) guardTask() (done func()) {
+	watchdog := e.watchdog
+	if watchdog.armed || watchdog.expired.Load() {
+		return func() {}
+	}
+	watchdog.armed = true
+	budget := e.taskBudget
+	fired := make(chan struct{})
+	timer := time.AfterFunc(budget, func() {
+		watchdog.expired.Store(true)
+		e.vm.Interrupt(ErrTaskDidNotReturn)
+		close(fired)
+	})
+	return func() {
+		watchdog.armed = false
+		if !timer.Stop() {
+			// The timer fired, or is firing.
+			<-fired
+		}
+		if watchdog.expired.Load() && !watchdog.reported {
+			watchdog.reported = true
+			e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", ErrTaskDidNotReturn, budget))
+		}
+	}
+}
+
+// givenUp reports whether the page was given up: a task used up its budget.
+// Every entry into the page's script asks first, and none is made after. The
+// interrupt that stopped the task does not do that by itself: goja clears it
+// when the interrupted call returns to Go (Runtime.leaveAbrupt), so the next
+// callback of the same task would run, and never return if it is endless
+// too. The interrupt is issued again here, so that an entry made without
+// asking is stopped at its first instruction; Execute clears it when it
+// returns.
+func (e *Engine) givenUp() bool {
+	if !e.watchdog.expired.Load() {
+		return false
+	}
+	e.vm.Interrupt(ErrTaskDidNotReturn)
+	return true
+}
+
+// callFunction calls fn, a function of the page's script, unless the page
+// was given up. It and runString are how the engine enters the page's
+// script: each asks givenUp first, so no caller can forget to.
+func (e *Engine) callFunction(fn goja.Callable, this goja.Value, args ...goja.Value) (goja.Value, error) {
+	if e.givenUp() {
+		return goja.Undefined(), nil
+	}
+	return fn(this, args...)
+}
+
+// runString runs source as script of the page, unless the page was given
+// up (see callFunction).
+func (e *Engine) runString(source string) (goja.Value, error) {
+	if e.givenUp() {
+		return goja.Undefined(), nil
+	}
+	return e.vm.RunString(source)
 }

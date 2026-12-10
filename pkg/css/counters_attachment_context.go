@@ -255,13 +255,19 @@ func (c *CountersAttachmentContext) EnterObject(node *html.Node, style *Style, m
 	}
 	c.enterCounter++
 	c.enterOrder[node] = c.enterCounter
-	// Record display:contents so ancestry lookups can skip this node
-	// (Blink LayoutTreeBuilderTraversal::LayoutParent). We read the
-	// computed `display` value rather than depending on
-	// DisplayType enum constants so this package stays free of
-	// LayoutType imports.
-	if disp, ok := style.Get("display"); ok && strings.EqualFold(strings.TrimSpace(disp), "contents") {
+	// A display:contents element has no LayoutObject, and Blink enters
+	// only an element that has one (Element::AttachLayoutTree,
+	// core/dom/element.cc:4699-4701 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its counter properties and
+	// its style containment do nothing. The same holds for a
+	// display:contents ::before or ::after, whose box has a style that
+	// keeps only what is inherited and the content
+	// (PseudoElement::AdjustedLayoutStyle, core/dom/pseudo_element.cc:
+	// 422-441). The node is recorded so ancestry lookups can skip it
+	// (Blink LayoutTreeBuilderTraversal::LayoutParent).
+	if style.GetDisplay() == DisplayContents {
 		c.displayContents[node] = true
+		return
 	}
 	directives := c.parseCounterDirectives(node, style)
 	for _, d := range directives {
@@ -305,7 +311,8 @@ func ownListCounter(node *html.Node, directives []CounterDirective) string {
 // appear later in document order, which never happens in a pre-order
 // traversal.
 func (c *CountersAttachmentContext) LeaveObject(node *html.Node, style *Style) {
-	if node == nil || style == nil {
+	if node == nil || style == nil || style.GetDisplay() == DisplayContents {
+		// EnterObject did nothing for a display:contents element.
 		return
 	}
 	directives := c.parseCounterDirectives(node, style)
@@ -602,24 +609,29 @@ func (c *CountersAttachmentContext) GetCounterValues(node *html.Node, name strin
 	return values
 }
 
-// calculateCounterValue mirrors Blink CalculateCounterValue:
-//
-//	if IsSetOrReset(type) -> return new value;
-//	else                   -> int32-saturated add (current + value).
-//
-// Phase 1 implements increment / set only; the reset path runs through
-// CreateCounter, not this helper.
+// calculateCounterValue mirrors Blink CalculateCounterValue
+// (core/css/counters_attachment_context.cc:102-111 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a set or a reset replaces the
+// value; an increment is added, unless the sum leaves the range of a C++ int,
+// in which case the increment is ignored and the counter keeps its value
+// (base::CheckAdd(...).ValueOrDefault(counter_current_value)).
 func calculateCounterValue(kind CounterType, value, current int) int {
 	if kind.IsSetOrReset() {
 		return value
 	}
-	return saturatingAddInt32(current, value)
+	if sum := current + value; sum >= math.MinInt32 && sum <= math.MaxInt32 {
+		return sum
+	}
+	return current
 }
 
-// saturatingAddInt32 returns current+value clamped to int32 range.
-// CSS Lists §overflow requires saturation (Blink uses base::CheckAdd).
-// Phase 2 widens this to also clamp set / reset deltas; Phase 1 only
-// applies it to increment.
+// saturatingAddInt32 returns current+value clamped to the int32 range: the
+// sum of the directives one element declares for one counter, which Blink
+// clamps (CounterDirectives::AddIncrementValue, base::ClampAdd, and
+// CounterDirectives::CombinedValue, base::saturated_cast,
+// core/style/counter_directives.h:92-94, :113-125 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Applying an increment to a
+// counter is calculateCounterValue, which does not clamp.
 func saturatingAddInt32(current, value int) int {
 	const minI32 = -1 << 31
 	const maxI32 = (1 << 31) - 1

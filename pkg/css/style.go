@@ -3181,6 +3181,7 @@ var nonDefaultInitialValues = map[string]string{
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	"font-style":              "normal",
 	"font-weight":             "normal",
+	"font-stretch":            "normal",
 	"font-variant-ligatures":  "normal",
 	"font-variant-numeric":    "normal",
 	"font-variant-east-asian": "normal",
@@ -4364,6 +4365,17 @@ func expandFontProperty(style *Style, value string) {
 			style.Set("font-weight", parts[i])
 			i++
 		}
+	}
+	// Optional font-stretch, keywords only: ConsumeFont takes it with
+	// css_parsing_utils::ConsumeFontStretchKeywordOnly and sets the
+	// longhand to `normal` when the value has none
+	// (core/css/properties/shorthands/shorthands_custom.cc:3146-3148,
+	// :3235-3238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if i < len(parts) && IsFontStretchKeyword(parts[i]) && parts[i] != "normal" {
+		style.Set("font-stretch", parts[i])
+		i++
+	} else {
+		style.Set("font-stretch", "normal")
 	}
 	// Next should be size[/line-height]
 	if i < len(parts) {
@@ -7836,31 +7848,47 @@ func (s *Style) HasAnyContainment() bool {
 	return v != "none" && v != ""
 }
 
-// VerticalAlign represents the vertical-align property value
+// VerticalAlign represents the vertical-align property value. Mirrors
+// blink::EVerticalAlign (core/style/computed_style_constants.h:238-249 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); -webkit-baseline-middle is not
+// supported.
 type VerticalAlign string
 
 const (
-	VerticalAlignBaseline VerticalAlign = "baseline"
-	VerticalAlignTop      VerticalAlign = "top"
-	VerticalAlignMiddle   VerticalAlign = "middle"
-	VerticalAlignBottom   VerticalAlign = "bottom"
+	VerticalAlignBaseline   VerticalAlign = "baseline"
+	VerticalAlignSub        VerticalAlign = "sub"
+	VerticalAlignSuper      VerticalAlign = "super"
+	VerticalAlignTextTop    VerticalAlign = "text-top"
+	VerticalAlignTextBottom VerticalAlign = "text-bottom"
+	VerticalAlignTop        VerticalAlign = "top"
+	VerticalAlignMiddle     VerticalAlign = "middle"
+	VerticalAlignBottom     VerticalAlign = "bottom"
+	// VerticalAlignLength is a <length> or <percentage> (EVerticalAlign::
+	// kLength); GetVerticalAlignOffset gives the offset.
+	VerticalAlignLength VerticalAlign = "length"
 )
 
-// GetVerticalAlign returns the vertical-align keyword value (default: baseline).
-// For length values, returns VerticalAlignBaseline; use GetVerticalAlignOffset for the offset.
+// GetVerticalAlign returns the vertical-align value (default: baseline).
+// A length or percentage is VerticalAlignLength; use GetVerticalAlignOffset
+// for the offset.
 func (s *Style) GetVerticalAlign() VerticalAlign {
-	if align, ok := s.Get("vertical-align"); ok {
-		switch align {
-		case "top":
-			return VerticalAlignTop
-		case "middle":
-			return VerticalAlignMiddle
-		case "bottom":
-			return VerticalAlignBottom
-		default:
-			// Length value — keyword is baseline, offset comes from GetVerticalAlignOffset
-			return VerticalAlignBaseline
-		}
+	align, ok := s.Get("vertical-align")
+	if !ok {
+		return VerticalAlignBaseline
+	}
+	switch va := VerticalAlign(align); va {
+	case VerticalAlignBaseline, VerticalAlignSub, VerticalAlignSuper, VerticalAlignTextTop,
+		VerticalAlignTextBottom, VerticalAlignTop, VerticalAlignMiddle, VerticalAlignBottom:
+		return va
+	}
+	if IsMathFunction(align) {
+		return VerticalAlignLength
+	}
+	if _, ok := ParsePercentage(align); ok {
+		return VerticalAlignLength
+	}
+	if _, ok := s.GetLengthForVal(align); ok {
+		return VerticalAlignLength
 	}
 	return VerticalAlignBaseline
 }

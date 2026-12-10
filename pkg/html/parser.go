@@ -2,6 +2,7 @@ package html
 
 import (
 	"fmt"
+	gohtml "html"
 	"net/url"
 	"strings"
 )
@@ -32,6 +33,17 @@ type Parser struct {
 	// builds one: its elements are exactly the parsed ones, with no implied
 	// html/head/body. louis14 uses it for SVG documents (ParseSVGDocument).
 	xmlDocument bool
+	// htmlElement, headElement and bodyElement are the document's html, head
+	// and body once the tree builder has made them, from a tag or implied
+	// (HTMLConstructionSite's open_elements_.HtmlElement(), head_ and
+	// open_elements_.BodyElement()). Which of them exist, and which is the
+	// current node, is the early insertion mode: see
+	// processStartTagBeforeInBody.
+	htmlElement, headElement, bodyElement *Node
+	// textClosesHead is set when headElement came from defaultForBeforeHead
+	// or from a self-closed <head/>, rather than from a <head> tag that
+	// left it open: see the text case in Parse.
+	textClosesHead bool
 }
 
 func NewParser(html string) *Parser {
@@ -124,7 +136,9 @@ func (p *Parser) Parse() (*Document, error) {
 							Parent:  node,
 						})
 					}
-					insertElement(node, p.currentParent())
+					if parent := p.parentForStartTag(node); parent != nil {
+						insertElement(node, parent)
+					}
 					continue
 				}
 			}
@@ -154,68 +168,36 @@ func (p *Parser) Parse() (*Document, error) {
 				Children:   make([]*Node, 0),
 			}
 
-			// Add to current parent (top of stack)
-			parent := p.currentParent()
-
-			// HTML5 §13.2.6.4.7 "in body" insertion mode: a second <body> start
-			// tag is a parse error and is ignored as an element (attributes are
-			// merged into the existing body, but that's not load-bearing for
-			// layout). Skip creating a new element if a body is already on the
-			// stack — important when content before <body> (e.g. <p>text</p>)
-			// triggered an implicit body, and an explicit <body> follows.
-			if token.TagName == "body" {
-				alreadyHaveBody := false
-				for _, n := range p.stack {
-					if n.TagName == "body" {
-						alreadyHaveBody = true
-						break
-					}
-				}
-				if alreadyHaveBody {
-					continue
-				}
-			}
-
-			// HTML5 §12.2.6.4: Ensure proper html > body structure.
-			// Block-level content and <body> tags must be inside <body>.
-			// This applies both at document root AND inside <html> (after </head>).
-			if p.xmlDocument {
-				// No implied html/head/body in an XML document.
-			} else if parent.TagName == "document" {
-				if token.TagName == "body" {
-					p.ensureHTML()
-					parent = p.currentParent()
-					if parent.TagName == "body" {
-						continue // already have body on stack
-					}
-				} else if token.TagName == "html" {
-					p.adoptOrphanedChildren(node)
-					parent = p.currentParent()
-				} else if !isHeadElement(token.TagName) {
-					// HTML5 §12.2.6.4: Any body-content element (block or inline)
-					// at the document root must be placed in an implicit <body>.
-					p.ensureBody()
-					parent = p.currentParent()
-				}
-			} else if parent.TagName == "html" && token.TagName != "head" && token.TagName != "body" {
-				// Content inside <html> but outside <body>/<head>:
-				// create implicit <body> (HTML5 §12.2.6.4.7).
-				if token.TagName == "head" {
-					// <head> goes directly into <html>, no body needed.
-				} else if p.isBlockElement(token.TagName) || !isHeadElement(token.TagName) {
-					p.ensureBody()
-					parent = p.currentParent()
-				}
-			} else if parent.TagName == "head" && !isHeadElement(token.TagName) {
-				// HTML5 "in head" insertion mode: a non-head-content element
-				// (e.g. <div> immediately after </style> with no </head>) closes
-				// <head> implicitly and transitions to body content.
-				p.closeTag("head")
-				p.ensureBody()
-				parent = p.currentParent()
+			// The element's parent: the current node, once html, head and
+			// body are in place for it. nil for a start tag that makes no
+			// element (a repeated html, head or body).
+			parent := p.parentForStartTag(node)
+			if parent == nil {
+				continue
 			}
 
 			insertElement(node, parent)
+			if node == p.headElement && token.SelfClosing {
+				p.textClosesHead = true
+			}
+
+			if p.isTextOnlyElement(node, token.SelfClosing) {
+				// <title> is RCDATA and <noscript>, scripting being on,
+				// raw text: the content up to the end tag is the element's
+				// text, never markup, and the element is never pushed
+				// (HTMLTreeBuilder::ProcessGenericRCDATAStartTag and
+				// ProcessGenericRawTextStartTag, html_tree_builder.cc:
+				// 2964-2978; the title and noscript cases at :2935-2945
+				// and :1087-1093 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). RCDATA has
+				// character references; raw text does not.
+				content := p.tokenizer.ReadRawUntil(token.TagName)
+				if token.TagName == "title" {
+					content = gohtml.UnescapeString(content)
+				}
+				node.AppendTextWithRaw(content, content)
+				continue
+			}
 
 			if token.TagName == "style" {
 				// <style> is a raw-text element (HTML §13.2.6.4.4 "in
@@ -282,8 +264,14 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 
 			// Check if this is a self-closing/void element
-			// In XHTML, any element can be self-closing with /> syntax
-			if !p.isSelfClosing(token.TagName) && !token.SelfClosing {
+			// In XHTML, any element can be self-closing with /> syntax.
+			// HTML has no such syntax: the flag is ignored on a non-void
+			// element (HTML §13.2.5.40, non-void-html-element-start-tag-
+			// with-trailing-solidus). louis14 honours it for every tag,
+			// not knowing which of the two a document is, except on the
+			// html, head and body of a document without an XML prolog,
+			// which the insertion modes need open.
+			if !p.isSelfClosing(token.TagName) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
 				// Push onto stack to become new parent
 				p.push(node)
 			}
@@ -315,13 +303,34 @@ func (p *Parser) Parse() (*Document, error) {
 				}
 			}
 			if text != "" {
-				// HTML5 §12.2.6.4: bare non-whitespace text outside <body> must be
-				// placed in an implicit <body>. This applies both at document root
-				// (no <html>/<body>) and inside <html> after </head> (no explicit
-				// <body>). HTML5 "after head" insertion mode treats a non-whitespace
-				// character as an implicit <body> start tag.
-				if !p.xmlDocument && (parent.TagName == "document" || parent.TagName == "html") && strings.TrimSpace(text) != "" {
-					p.ensureBody()
+				// Non-whitespace characters before the body imply it, and
+				// whatever is missing before it (HTMLTreeBuilder::
+				// ProcessCharacterBuffer's kInitialMode..kAfterHeadMode
+				// cases, html_tree_builder.cc:2620-2666 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Whitespace stays
+				// where it is met; Blink drops it before the head.
+				//
+				// Not ported: text met in a head that a <head> tag left open
+				// stays in it, where kInHeadMode (:2645-2655) closes the
+				// head and implies the body. An XHTML document served as
+				// application/xhtml+xml keeps such text in its head
+				// (Blink's XML parser implies nothing), and this parser is
+				// not told the MIME type: it sees the same bytes either way
+				// (css-color/t425-hsla-basic-a.xht has prose in its head).
+				// An implied head is HTML's alone, and text closes it, as
+				// it does a self-closed <head/>, which no XML document
+				// leaves open. LOU-1088.
+				//
+				// A document with an XML prolog implies no body for text:
+				// the text is the html element's child, after the head an
+				// earlier tag implied, and a <body> tag that follows is
+				// the body.
+				if !p.xmlDocument && !p.fragmentMode && !isHTMLSpaceOnly(text) && (p.textClosesHead || !p.inHeadMode()) {
+					if !p.isXML {
+						p.defaultsBeforeInBody()
+					} else if p.inHeadMode() {
+						p.defaultForInHead()
+					}
 					parent = p.currentParent()
 				}
 				// Always store rawText so that CSS white-space:pre-wrap can restore
@@ -339,15 +348,9 @@ func (p *Parser) Parse() (*Document, error) {
 		}
 	}
 
-	// HTML5 §13.2.6 / CSS Backgrounds 3 §2.11.2: the html element is
-	// always implicit. When a document contains only head-level content
-	// (title, link, style) with no body content to trigger ensureBody,
-	// no implicit <html> is created during parsing. Synthesize one here
-	// so CSS rules targeting `html { ... }` (e.g. body-less canvas
-	// backgrounds) can apply to a real root element.
 	if !p.fragmentMode {
 		if !p.xmlDocument {
-			p.ensureFinalHTML()
+			p.processEndOfFile()
 		}
 		p.doc.UpdateActiveStyleSheets()
 	}
@@ -355,52 +358,295 @@ func (p *Parser) Parse() (*Document, error) {
 	return p.doc, nil
 }
 
-// ensureFinalHTML synthesizes an implicit <html> at document close when
-// no html element exists in doc.Root, moving all head-level orphans
-// (title, link, style, etc.) into a <head> under it. Mirrors the
-// "after html" insertion-mode fallback in HTML5 §13.2.6.
-func (p *Parser) ensureFinalHTML() {
-	root := p.doc.Root
-	if root == nil {
-		return
+// parentForStartTag returns the element node is inserted under: the current
+// node, after the html, head and body its start tag implies have been made.
+// nil when the start tag makes no element. An XML document implies nothing.
+//
+// Nor does a fragment: its tree builder starts in the insertion mode of the
+// context element (HTMLTreeBuilder's fragment constructor →
+// ResetInsertionModeAppropriately, html_tree_builder.cc:383-417,
+// :1949-2005 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where html, head
+// and body tags make no element (InsertHTMLHtmlStartTagInBody,
+// html_construction_site.cc:624-632; the body and head cases of
+// ProcessStartTagForInBody, :795-805, :1177-1185). ParseFragment is given
+// no context element: every fragment is parsed as "in body".
+func (p *Parser) parentForStartTag(node *Node) *Node {
+	switch {
+	case p.xmlDocument:
+		return p.currentParent()
+	case p.fragmentMode:
+		if isHTMLHeadOrBodyTag(node.TagName) && !p.repeatedTagIsAnElement() {
+			return nil
+		}
+		return p.currentParent()
 	}
-	for _, child := range root.Children {
-		if child.Type == ElementNode && child.TagName == "html" {
-			return // already present
+	return p.processStartTagBeforeInBody(node)
+}
+
+// isHTMLHeadOrBodyTag reports the three tags whose elements the tree
+// builder makes once.
+func isHTMLHeadOrBodyTag(tag string) bool {
+	return tag == "html" || tag == "head" || tag == "body"
+}
+
+// repeatedTagIsAnElement reports whether an html, head or body start tag
+// met "in body" is inserted like any other element instead of being
+// merged or dropped: in an XML document, and under a foreign (SVG or
+// MathML) element, <foreignObject> content included.
+//
+// The second is not Blink's rule for an HTML document: there the tags
+// break out of foreign content, or are met in an integration point, and
+// merge (Chrome 157 merges <svg><foreignObject><body class=…> onto the
+// document's body). It is XML's, and XHTML and SVG documents reach this
+// parser as bytes without their MIME type (LOU-1088): a nested
+// <foreignObject><body xmlns=…> is real markup there and common in tests.
+func (p *Parser) repeatedTagIsAnElement() bool {
+	if p.isXML {
+		return true
+	}
+	for _, n := range p.stack {
+		if n.Type == ElementNode && n.NamespaceURI() != XHTMLNamespaceURI {
+			return true
 		}
 	}
-	htmlNode := &Node{
+	return false
+}
+
+// staysOpenWhenSelfClosing reports whether node is the html, head or body
+// of a document that is not XML: see the push in Parse.
+func (p *Parser) staysOpenWhenSelfClosing(node *Node) bool {
+	return !p.isXML && !p.xmlDocument &&
+		(node == p.htmlElement || node == p.headElement || node == p.bodyElement)
+}
+
+// isTextOnlyElement reports whether node, just inserted, takes everything
+// up to its end tag as text: an HTML <title> or <noscript> outside an XML
+// document. selfClosing is the start tag's flag, which an XHTML document
+// without a prolog uses for an empty element.
+func (p *Parser) isTextOnlyElement(node *Node, selfClosing bool) bool {
+	return (node.TagName == "title" || node.TagName == "noscript") &&
+		!selfClosing && !p.isXML && node.NamespaceURI() == XHTMLNamespaceURI
+}
+
+// isHTMLSpaceOnly reports whether s is HTML whitespace throughout (space,
+// tab, LF, FF, CR): what the tree builder's SkipLeadingWhitespace and
+// TakeLeadingWhitespace take. A no-break space is not.
+func isHTMLSpaceOnly(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if !isHTMLSpace(s[i]) {
+			return false
+		}
+	}
+	return true
+}
+
+// processStartTagBeforeInBody runs node's start tag through the insertion
+// modes that come before "in body" and returns the element node is inserted
+// under, or nil when the tag makes no element. It mirrors the kInitialMode
+// to kAfterHeadMode cases of HTMLTreeBuilder::ProcessStartTag
+// (core/html/parser/html_tree_builder.cc:1396-1475 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), each of which falls through to
+// the next after its DefaultFor…:
+//
+//   - before html (:1403-1411): an html tag is the document element; any
+//     other implies one.
+//   - before head (:1412-1424): a head tag is the head; any other implies
+//     one. A second html tag adds its attributes to the first.
+//   - in head (:1425-1430, ProcessStartTagForInHead :2914-2962): head
+//     content goes in; a head tag is ignored; any other closes the head.
+//   - after head (:1431-1469): a body tag is the body; head content goes
+//     back into the head; a head tag is ignored; any other implies a body.
+//
+// Past those, "in body" and every later mode: a repeated html or body tag
+// adds its attributes to the element (ProcessHtmlStartTagForInBody
+// :1708-1715; ProcessStartTagForInBody :795-805) and a head tag is ignored
+// (:1177-1185), unless repeatedTagIsAnElement.
+//
+// louis14 keeps no mode state (see insertionMode): the mode is which of
+// html, head and body exist and which one is the current node.
+//
+// Not ported: <frameset> after the head (:1442-1445) implies a body here,
+// as it did; whitespace is kept where Blink drops it before the head; and
+// the template checks (HasTemplateInHTMLScope).
+func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
+	tag := node.TagName
+	if p.htmlElement == nil { // kInitialMode, kBeforeHTMLMode
+		if tag == "html" {
+			p.htmlElement = node
+			return p.doc.Root
+		}
+		p.defaultForBeforeHTML()
+	}
+	if p.inBeforeHeadMode() {
+		switch tag {
+		case "html":
+			mergeAttributesIntoElement(node.Attributes, p.htmlElement)
+			return nil
+		case "head":
+			p.headElement = node
+			return p.htmlElement
+		}
+		p.defaultForBeforeHead()
+	}
+	if p.inHeadMode() {
+		switch {
+		case tag == "html":
+			mergeAttributesIntoElement(node.Attributes, p.htmlElement)
+			return nil
+		case tag == "head":
+			return nil
+		case isHeadElement(tag):
+			return p.headElement
+		}
+		p.defaultForInHead()
+	}
+	if p.inAfterHeadMode() {
+		switch {
+		case tag == "html":
+			mergeAttributesIntoElement(node.Attributes, p.htmlElement)
+			return nil
+		case tag == "body":
+			p.bodyElement = node
+			return p.htmlElement
+		case tag == "head":
+			return nil
+		case isHeadElement(tag) && tag != "noscript": // :1445-1461
+			return p.headElement
+		}
+		p.defaultForAfterHead()
+	}
+	if !isHTMLHeadOrBodyTag(tag) || p.repeatedTagIsAnElement() {
+		return p.currentParent()
+	}
+	switch {
+	case tag == "html":
+		mergeAttributesIntoElement(node.Attributes, p.htmlElement)
+		return nil
+	case tag == "body" && p.bodyElement != nil:
+		mergeAttributesIntoElement(node.Attributes, p.bodyElement)
+		return nil
+	case tag == "head":
+		return nil
+	}
+	return p.currentParent()
+}
+
+// defaultsBeforeInBody leaves the tree builder "in body" for
+// non-whitespace characters: every DefaultFor… from the current mode on, as
+// ProcessCharacterBuffer falls through them.
+func (p *Parser) defaultsBeforeInBody() {
+	if p.htmlElement == nil {
+		p.defaultForBeforeHTML()
+	}
+	if p.inBeforeHeadMode() {
+		p.defaultForBeforeHead()
+	}
+	if p.inHeadMode() {
+		p.defaultForInHead()
+	}
+	if p.inAfterHeadMode() {
+		p.defaultForAfterHead()
+	}
+}
+
+// inBeforeHeadMode, inHeadMode and inAfterHeadMode report the insertion
+// mode (kBeforeHeadMode, kInHeadMode, kAfterHeadMode) from the open
+// elements: the html element is the current node before the head exists
+// and again between the head and the body, and the head is the current
+// node in between. The body, once made, is never popped.
+func (p *Parser) inBeforeHeadMode() bool {
+	return p.headElement == nil && p.currentParent() == p.htmlElement
+}
+
+func (p *Parser) inHeadMode() bool {
+	return p.currentParent() == p.headElement
+}
+
+func (p *Parser) inAfterHeadMode() bool {
+	return p.headElement != nil && p.bodyElement == nil && p.currentParent() == p.htmlElement
+}
+
+// processEndOfFile implies the html, head and body the document ends
+// without: HTMLTreeBuilder::ProcessEndOfFile's fall-through from
+// kInitialMode to kAfterHeadMode (html_tree_builder.cc:2781-2798 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Elements still open are
+// closed first, as the in-head-noscript and text modes pop theirs
+// (:2812-2815, :2841-2855).
+func (p *Parser) processEndOfFile() {
+	if p.htmlElement == nil {
+		p.defaultForBeforeHTML()
+	}
+	if p.headElement == nil {
+		p.popUntilHTMLElement()
+		p.defaultForBeforeHead()
+	}
+	if p.bodyElement == nil {
+		p.popUntilHTMLElement()
+		p.defaultForAfterHead()
+	}
+}
+
+// popUntilHTMLElement pops the open elements above the html element,
+// leaving it the current node.
+func (p *Parser) popUntilHTMLElement() {
+	for len(p.stack) > 1 && p.currentParent() != p.htmlElement {
+		p.pop()
+	}
+}
+
+// defaultForBeforeHTML implies the html element: HTMLTreeBuilder::
+// DefaultForBeforeHTML (html_tree_builder.cc:2871-2875 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *Parser) defaultForBeforeHTML() {
+	p.htmlElement = p.insertImpliedElement("html", p.doc.Root)
+}
+
+// defaultForBeforeHead implies the head: HTMLTreeBuilder::
+// DefaultForBeforeHead (html_tree_builder.cc:2877-2880, same SHA).
+func (p *Parser) defaultForBeforeHead() {
+	p.headElement = p.insertImpliedElement("head", p.htmlElement)
+	p.textClosesHead = true
+}
+
+// defaultForInHead closes the head, the current node: HTMLTreeBuilder::
+// DefaultForInHead (html_tree_builder.cc:2882-2885, same SHA).
+func (p *Parser) defaultForInHead() {
+	p.pop()
+}
+
+// defaultForAfterHead implies the body: HTMLTreeBuilder::
+// DefaultForAfterHead (html_tree_builder.cc:2892-2896, same SHA).
+func (p *Parser) defaultForAfterHead() {
+	p.bodyElement = p.insertImpliedElement("body", p.htmlElement)
+}
+
+// insertImpliedElement appends a new, attribute-less tag element to parent
+// and makes it the current node.
+func (p *Parser) insertImpliedElement(tag string, parent *Node) *Node {
+	node := &Node{
 		Type:       ElementNode,
-		TagName:    "html",
+		TagName:    tag,
 		Attributes: map[string]string{},
 		Children:   make([]*Node, 0),
 	}
-	p.moveOrphanedHeadElements(root, htmlNode)
-	// Move any remaining non-head children into an implicit <body>.
-	var bodyChildren []*Node
-	var remaining []*Node
-	for _, child := range root.Children {
-		if child.Type == ElementNode && isHeadElement(child.TagName) {
-			remaining = append(remaining, child)
-			continue
+	parent.AddChild(node)
+	p.push(node)
+	return node
+}
+
+// mergeAttributesIntoElement gives element the attributes it does not have
+// yet: HTMLConstructionSite::MergeAttributesFromTokenIntoElement
+// (core/html/parser/html_construction_site.cc:605-622 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func mergeAttributesIntoElement(attributes map[string]string, element *Node) {
+	for name, value := range attributes {
+		if _, has := element.Attributes[name]; !has {
+			if element.Attributes == nil {
+				element.Attributes = map[string]string{}
+			}
+			element.Attributes[name] = value
 		}
-		bodyChildren = append(bodyChildren, child)
 	}
-	if len(bodyChildren) > 0 {
-		bodyNode := &Node{
-			Type:       ElementNode,
-			TagName:    "body",
-			Attributes: map[string]string{},
-			Children:   make([]*Node, 0),
-		}
-		for _, c := range bodyChildren {
-			c.Parent = bodyNode
-			bodyNode.Children = append(bodyNode.Children, c)
-		}
-		htmlNode.AddChild(bodyNode)
-	}
-	htmlNode.Parent = root
-	root.Children = append(remaining, htmlNode)
 }
 
 // currentParent returns the current parent node (top of stack)
@@ -437,128 +683,14 @@ func (p *Parser) isSelfClosing(tagName string) bool {
 	return selfClosingTags[tagName]
 }
 
-// ensureBody creates implicit <html> and <body> elements if they are not
-// already on the parser stack. Called when bare text or non-structural
-// elements appear as direct children of the document root (e.g., text after
-// <!DOCTYPE html> without explicit <html>/<body> tags — HTML5 §8.2.6.4).
-// ensureHTML creates an implicit <html> element at the document root if one
-// doesn't already exist on the parser stack. Moves orphaned head-level elements
-// (meta, title, link) from document.Root into an implicit <head> inside <html>.
-func (p *Parser) ensureHTML() {
-	for _, node := range p.stack {
-		if node.TagName == "html" {
-			return // <html> already on stack
-		}
-	}
-	htmlNode := &Node{
-		Type:       ElementNode,
-		TagName:    "html",
-		Attributes: map[string]string{},
-		Children:   make([]*Node, 0),
-	}
-	docRoot := p.currentParent()
-	// Move orphaned head-level elements into <html>/<head>.
-	p.moveOrphanedHeadElements(docRoot, htmlNode)
-	docRoot.AddChild(htmlNode)
-	p.push(htmlNode)
-}
-
-// ensureBody creates implicit <html> and <body> elements at the document root
-// if they don't already exist on the parser stack. Used when block-level content
-// appears at the document root without explicit <html>/<body> tags.
-func (p *Parser) ensureBody() {
-	// First ensure <html> exists.
-	p.ensureHTML()
-	// Check if <body> is already on the stack.
-	for _, node := range p.stack {
-		if node.TagName == "body" {
-			return
-		}
-	}
-	// Create implicit <body> inside <html>.
-	bodyNode := &Node{
-		Type:       ElementNode,
-		TagName:    "body",
-		Attributes: map[string]string{},
-		Children:   make([]*Node, 0),
-	}
-	p.currentParent().AddChild(bodyNode)
-	p.push(bodyNode)
-}
-
-// moveOrphanedHeadElements moves meta, title, link, and other head-level
-// elements from the document root into an implicit <head> inside the html node.
-func (p *Parser) moveOrphanedHeadElements(docRoot, htmlNode *Node) {
-	var headElements []*Node
-	var remaining []*Node
-	for _, child := range docRoot.Children {
-		if child.Type == ElementNode && isHeadElement(child.TagName) {
-			headElements = append(headElements, child)
-		} else {
-			remaining = append(remaining, child)
-		}
-	}
-	if len(headElements) > 0 {
-		headNode := &Node{
-			Type:       ElementNode,
-			TagName:    "head",
-			Attributes: map[string]string{},
-			Children:   make([]*Node, 0),
-		}
-		for _, el := range headElements {
-			el.Parent = headNode
-			headNode.Children = append(headNode.Children, el)
-		}
-		htmlNode.AddChild(headNode)
-		docRoot.Children = remaining
-	}
-}
-
-// adoptOrphanedChildren moves orphaned children from document.Root into an
-// explicit <html> element. Called when an explicit <html> tag is encountered
-// after head-level elements were already added to document.Root.
-func (p *Parser) adoptOrphanedChildren(htmlNode *Node) {
-	docRoot := p.currentParent()
-	if docRoot.TagName != "document" {
-		return
-	}
-	for _, child := range docRoot.Children {
-		if child.Type == ElementNode && isHeadElement(child.TagName) {
-			// Find or create <head> inside htmlNode
-			var headNode *Node
-			for _, hc := range htmlNode.Children {
-				if hc.TagName == "head" {
-					headNode = hc
-					break
-				}
-			}
-			if headNode == nil {
-				headNode = &Node{
-					Type:       ElementNode,
-					TagName:    "head",
-					Attributes: map[string]string{},
-					Children:   make([]*Node, 0),
-				}
-				htmlNode.AddChild(headNode)
-			}
-			child.Parent = headNode
-			headNode.Children = append(headNode.Children, child)
-		}
-	}
-	// Remove adopted children from document root
-	var remaining []*Node
-	for _, child := range docRoot.Children {
-		if child.Type != ElementNode || !isHeadElement(child.TagName) {
-			remaining = append(remaining, child)
-		}
-	}
-	docRoot.Children = remaining
-}
-
-// isHeadElement returns true for elements that belong in <head>.
+// isHeadElement reports whether a tagName start tag is head content: one
+// HTMLTreeBuilder::ProcessStartTagForInHead inserts (html_tree_builder.cc:
+// 2914-2962 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink's list also
+// has basefont, bgsound, noframes and template, which louis14's tree
+// builder does not treat as head content.
 func isHeadElement(tagName string) bool {
 	switch tagName {
-	case "meta", "title", "link", "base", "noscript", "style":
+	case "meta", "title", "link", "base", "noscript", "style", "script":
 		return true
 	}
 	return false
@@ -663,7 +795,8 @@ func isTableStructureTag(tag string) bool {
 
 // Scope markers, html_element_stack.cc:94-136 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b (HTML namespace only). The
-// document root (stack[0]) stands in for html when no <html> is open.
+// parse root (stack[0]) stands in for html where none is open: in a
+// fragment and in an XML document.
 func isTableScopeMarker(n *Node) bool {
 	return n.NamespaceURI() == XHTMLNamespaceURI &&
 		(n.TagName == "html" || n.TagName == "table" || n.TagName == "template")
@@ -1132,13 +1265,9 @@ func ParseWithScriptFetcher(htmlContent string, cssFetcher CSSFetcher, scriptFet
 // Unlike Parse, <script> tags become DOM nodes instead of being extracted
 // into Document.Scripts (<style> is a DOM node in both modes).
 //
-// The full-document parser auto-wraps bare text and body-level elements in
-// synthetic <html><body>…</body></html> per HTML5 §12.2.6.4. For fragments
-// produced by element.innerHTML= (HTML5 §13.4 "Fragment parsing algorithm"),
-// those wrappers must not appear in the result — the fragment's content
-// becomes direct children of the context element. Strip a single top-level
-// synthetic <html> wrapper and return the body's children instead (plus any
-// head children, flattened, so script/style survive innerHTML round-trips).
+// A fragment has no html, head or body of its own (HTML §13.4 "Parsing
+// HTML fragments"): its nodes are the direct children of the parse root,
+// leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.fragmentMode = true
@@ -1147,21 +1276,7 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 		return nil, err
 	}
 	rootChildren := doc.Root.Children
-	// Unwrap the synthetic <html> → <head>? + <body> created by the document
-	// parser. Per the fragment parsing algorithm, innerHTML content sits
-	// directly inside the context element with no html/body shell.
-	if len(rootChildren) == 1 && rootChildren[0].Type == ElementNode && rootChildren[0].TagName == "html" {
-		var flat []*Node
-		for _, c := range rootChildren[0].Children {
-			if c.Type == ElementNode && (c.TagName == "head" || c.TagName == "body") {
-				flat = append(flat, c.Children...)
-			} else {
-				flat = append(flat, c)
-			}
-		}
-		rootChildren = flat
-	}
-	// Detach from any synthetic parent so adopters own the nodes outright.
+	// Detach from the parse root so adopters own the nodes outright.
 	children := make([]*Node, len(rootChildren))
 	copy(children, rootChildren)
 	for _, child := range children {
@@ -1255,9 +1370,9 @@ func stripCDATA(s string) string {
 // data-block <script> and the generic element path) use it, as Blink routes
 // each start-tag element through HTMLConstructionSite::InsertHTMLElement or
 // InsertForeignElement (core/html/parser/html_construction_site.cc:1059,
-// :1127 @ d4ecdfed88f962439247c2ad36b8fe47805b1520). The synthesized
-// html/head/body nodes and the reparenting moves bypass it and keep the
-// unset (XHTML) namespace.
+// :1127 @ d4ecdfed88f962439247c2ad36b8fe47805b1520). The implied
+// html/head/body nodes (insertImpliedElement) bypass it and keep the unset
+// (XHTML) namespace.
 func insertElement(node, parent *Node) {
 	if ns := namespaceForInsertedElement(node.TagName, parent); ns != XHTMLNamespaceURI {
 		node.namespaceURI = ns

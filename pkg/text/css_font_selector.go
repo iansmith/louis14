@@ -48,8 +48,7 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	fc := fs.fc
 	specifiedSize := s.GetFontSize()
 	family, _ := s.Get("font-family")
-	bold := s.GetFontWeight() == css.FontWeightBold
-	italic := s.GetFontStyle() == css.FontStyleItalic
+	request := s.GetFontSelectionRequest()
 	mono := s.IsMonospaceFamily()
 	ahem := s.IsAhemFamily()
 	synth := s.GetFontSynthesis()
@@ -59,7 +58,7 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	// PrimaryFontWithCjkWater() (U+6C34), platform/fonts/font.h:231/:237/:243
 	// @ 5992657f556bcd9d207a4aca187488462f027cab.
 	primaryFontFor := func(lookupChar rune) string {
-		return fc.FontPathForCovering(family, bold, italic, mono, ahem, synth.Weight, synth.Style, lookupChar)
+		return fc.FontPathForCovering(family, request, mono, ahem, synth.Weight, synth.Style, lookupChar)
 	}
 	spacePath, zeroPath, icPath := primaryFontFor(kSpace), primaryFontFor(kDigitZero), primaryFontFor(kCjkWater)
 

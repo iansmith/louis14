@@ -396,6 +396,14 @@ type Document struct {
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520). The zero value reads time 0.
 	AnimationClock AnimationClock
 
+	// TimeOrigin is the wall-clock time, in ms since the Unix epoch, that
+	// the document's time 0 stands for: performance.timeOrigin. The script
+	// engine sets it once, when it first runs the document; 0 until then.
+	// Mirrors Performance::time_origin_, fixed when the window's Performance
+	// is made (Performance::timeOrigin, core/timing/performance.cc:349-356 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	TimeOrigin int64
+
 	// timeline is the document's default animation timeline; see Timeline.
 	timeline *DocumentTimeline
 
@@ -902,12 +910,12 @@ func serializeNode(sb *strings.Builder, n *Node) {
 // serialize unescaped. Mirrors MarkupFormatter::EntityMaskForText
 // (core/editing/serializers/markup_formatter.cc:394-426 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which returns
-// kEntityMaskInCdata for these parents. Blink's scripting-enabled
-// <noscript> case is omitted: louis14's parser tokenizes <noscript>
-// content as markup rather than raw text.
+// kEntityMaskInCdata for these parents, <noscript> among them when
+// scripting is enabled: the parser reads its content as raw text
+// (Parser.isTextOnlyElement).
 func isRawTextSerializationParent(tag string) bool {
 	switch tag {
-	case "script", "style", "xmp", "iframe", "plaintext", "noembed", "noframes":
+	case "script", "style", "xmp", "iframe", "plaintext", "noembed", "noframes", "noscript":
 		return true
 	}
 	return false

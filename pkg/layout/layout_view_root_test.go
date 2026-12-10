@@ -12,6 +12,7 @@ package layout
 // iframe) on 2026-11-01.
 
 import (
+	"louis14/pkg/text/fontselection"
 	"os"
 	"testing"
 
@@ -40,7 +41,7 @@ func layoutWithFontFace(t *testing.T, faceCSS, family, page string) (tb, rb *Box
 		t.Fatal(err)
 	}
 	fc := text.DefaultFontConfig().WithUserFontFaces(ss.FontFaces, func(url string) ([]byte, error) { return os.ReadFile("../../fonts/" + url) })
-	if fc.Registry.Lookup(family, false, false) == "" {
+	if fc.Registry.Lookup(family, fontselection.NormalRequest) == "" {
 		t.Fatalf("@font-face %s did not load", family)
 	}
 	doc, err := html.Parse(page)

@@ -1,6 +1,7 @@
 package text
 
 import (
+	"louis14/pkg/text/fontselection"
 	"os"
 	"path/filepath"
 	"testing"
@@ -32,7 +33,7 @@ func TestDocumentFontsFollowsActiveSheets(t *testing.T) {
 	})
 	registered := func() bool {
 		registry := fonts.Config().Registry
-		return registry != nil && registry.Lookup("DocumentFontsFace", false, false) != ""
+		return registry != nil && registry.Lookup("DocumentFontsFace", fontselection.NormalRequest) != ""
 	}
 	setMedia := func(media string) {
 		doc.Stylesheets[0].Owner.Attributes["media"] = media
