@@ -44,6 +44,9 @@ type LayoutView struct {
 	// PlaceRTLScrollbarsOnLeftSideInMainFrame setting), else the body's
 	// direction.
 	placeVerticalScrollbarOnLeft bool
+	// hideScrollbars is the page's hide-scrollbars setting
+	// (LayoutContext.HideScrollbars).
+	hideScrollbars bool
 	// horizontalMode and verticalMode are the scrollbar modes
 	// (calculateScrollbarModes).
 	horizontalMode, verticalMode ScrollbarMode
@@ -85,9 +88,10 @@ func PropagateStyleToViewport(root *LayoutInputNode) css.ViewportStyle {
 // object) document.
 func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFrame bool) *LayoutView {
 	v := &LayoutView{
-		size:         PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight},
-		heightIsAuto: ctx.ViewportHeightIsAuto,
-		style:        PropagateStyleToViewport(root),
+		size:           PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight},
+		heightIsAuto:   ctx.ViewportHeightIsAuto,
+		hideScrollbars: ctx.HideScrollbars,
+		style:          PropagateStyleToViewport(root),
 	}
 	if !isOutermostMainFrame {
 		if body := root.FirstBodyElement(); body != nil && body.Style() != nil {
@@ -95,8 +99,8 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 		}
 	}
 	v.calculateScrollbarModes(ctx, root)
-	v.hasHorizontalScrollbar = v.horizontalMode == ScrollbarModeAlwaysOn
-	v.hasVerticalScrollbar = v.verticalMode == ScrollbarModeAlwaysOn
+	v.hasHorizontalScrollbar = v.horizontalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
+	v.hasVerticalScrollbar = v.verticalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
 	return v
 }
 
@@ -249,10 +253,17 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 // scrollbar added in the same relayout (:1377-1378), which Blink's later
 // layouts undo; this judgment is memoryless.
 //
+// None is added under the hide-scrollbars setting (ComputeScrollbarExistence's
+// first exit, :1738-1747), which newLayoutView applies to the always-on
+// ones.
+//
 // louis14 limit: no vertical scrollbar is judged for an auto-height view
 // (heightIsAuto): its height is a placeholder the target does not have, and
 // a target as tall as the document scrolls nowhere vertically.
 func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect) bool {
+	if v.hideScrollbars {
+		return false
+	}
 	before := v.OverflowClipRect()
 	// A scrollbar that changes the content box means a relayout, and the next
 	// call judges the new overflow. One that lands in a gutter already

@@ -22,12 +22,25 @@ func RenderHTMLToFile(htmlContent string, outputPath string, width, height int) 
 	return RenderHTMLToFileWithBase(htmlContent, outputPath, width, height, "")
 }
 
-// RenderHTMLToFileWithBase renders HTML content to a PNG file. basePath is
-// the directory of the document; when set, every subresource the document
-// references (stylesheets, scripts, @font-face sources, images, nested
-// documents, external SVG) is loaded from the WPT corpus through one
-// wptResourceResolver for that directory.
+// Settings are the page settings a render runs with (blink::Settings).
+type Settings struct {
+	// HideScrollbars: no scroll container, the viewport included, has
+	// scrollbars (Settings::GetHideScrollbars; Chrome's --hide-scrollbars).
+	HideScrollbars bool
+}
+
+// RenderHTMLToFileWithBase renders HTML content to a PNG file with the
+// default Settings: see RenderHTMLToFileWithSettings.
 func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, height int, basePath string) error {
+	return RenderHTMLToFileWithSettings(htmlContent, outputPath, width, height, basePath, Settings{})
+}
+
+// RenderHTMLToFileWithSettings renders HTML content to a PNG file. basePath
+// is the directory of the document; when set, every subresource the
+// document references (stylesheets, scripts, @font-face sources, images,
+// nested documents, external SVG) is loaded from the WPT corpus through one
+// wptResourceResolver for that directory.
+func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, height int, basePath string, settings Settings) error {
 	var doc *html.Document
 	var err error
 
@@ -56,6 +69,7 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 	// Layout
 	engine := layout.NewLayoutEngine(float64(width), float64(height))
 	engine.SetFontConfig(fontConfig)
+	engine.SetHideScrollbars(settings.HideScrollbars)
 
 	// Set up image fetcher if base path is provided
 	var fetcher images.ImageFetcher
@@ -75,6 +89,7 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		newPostScriptEngine := func() *layout.LayoutEngine {
 			e := layout.NewLayoutEngine(float64(width), float64(height))
 			e.SetFontConfig(fontConfig)
+			e.SetHideScrollbars(settings.HideScrollbars)
 			if fetcher != nil {
 				e.SetImageFetcher(fetcher)
 			}

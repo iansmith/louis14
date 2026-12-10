@@ -96,6 +96,11 @@ func chromeCapturePage(html, baseDir string) string {
 	return head.String() + rest
 }
 
+// chromeReferenceSettings are the page settings captureChromeReference's
+// Chrome runs with, for louis14 to render the same page under:
+// --hide-scrollbars.
+var chromeReferenceSettings = visualtest.Settings{HideScrollbars: true}
+
 // captureChromeReference screenshots tc in headless Chrome at 1x scale and
 // tc's viewport, writing tc.referenceFile.
 func captureChromeReference(t *testing.T, tc visualTestCase) error {

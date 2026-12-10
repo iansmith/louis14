@@ -28,6 +28,9 @@ type LayoutEngine struct {
 
 	// viewportHeightIsAuto: see SetViewportHeightIsAuto.
 	viewportHeightIsAuto bool
+
+	// hideScrollbars: see SetHideScrollbars.
+	hideScrollbars bool
 }
 
 type viewport struct {
@@ -61,9 +64,12 @@ func (le *LayoutEngine) SetSVGRootContainerSize(size geometry.PhysicalSize) {
 	le.svgRootContainerSize = size
 }
 
-// SetHideScrollbars sets the hide-scrollbars setting: see
+// SetHideScrollbars sets the page's hide-scrollbars setting
+// (WebSettings::SetHideScrollbars, Chrome's --hide-scrollbars): see
 // LayoutContext.HideScrollbars.
-func (le *LayoutEngine) SetHideScrollbars(hide bool) {}
+func (le *LayoutEngine) SetHideScrollbars(hide bool) {
+	le.hideScrollbars = hide
+}
 
 // SetViewportHeightIsAuto says the viewport has no height of its own: the
 // engine's viewport height is a placeholder for a render whose target is
@@ -127,6 +133,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 
 		SVGRootContainerSize: le.svgRootContainerSize,
 		ViewportHeightIsAuto: le.viewportHeightIsAuto,
+		HideScrollbars:       le.hideScrollbars,
 		// SVG Images never see scrollbars (IsolatedSVGDocumentHost).
 		FrameViewCannotHaveScrollbars: !le.svgRootContainerSize.IsEmpty(),
 	}
@@ -401,6 +408,7 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		DocumentFetcher: ctx.DocumentFetcher,
 		FontConfig:      ctx.FontConfig,
 
+		HideScrollbars:                ctx.HideScrollbars,
 		FrameViewCannotHaveScrollbars: scrollbarsOff,
 	}
 
