@@ -3,6 +3,8 @@ package layout
 import (
 	"math"
 
+	"louis14/pkg/css"
+
 	"louis14/pkg/text"
 )
 
@@ -347,6 +349,158 @@ func emphasisMarkAscentFromLine(
 		}
 	}
 	return needed
+}
+
+// JustificationTarget is blink::JustificationTarget
+// (third_party/blink/renderer/core/layout/inline/justification_utils.h:17-22
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): what a line is being justified
+// as. kSvgText is not ported.
+type JustificationTarget int
+
+const (
+	// JustificationTargetNormal justifies the line edge to edge.
+	JustificationTargetNormal JustificationTarget = iota
+	// JustificationTargetRubyBase justifies a ruby base line, inset on each
+	// side.
+	JustificationTargetRubyBase
+	// JustificationTargetRubyText justifies a ruby annotation line, inset on
+	// each side by at most one ruby-text em.
+	JustificationTargetRubyText
+)
+
+// ApplyJustification computes how the justification opportunities of a ruby
+// line share space: the inset on each side of the line and the expansion of
+// each opportunity. It ports blink::ApplyJustificationInternal
+// (third_party/blink/renderer/core/layout/inline/justification_utils.cc:
+// 237-311 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false where
+// Blink returns nullopt: nothing to justify, so the caller aligns the line
+// another way.
+//
+//   - With no opportunity a ruby line is centred (`return space / 2`,
+//     :282-287); a normal one is not justified.
+//   - A ruby line is inset by half the expansion of one opportunity on each
+//     side, `inset = space / (count + 1)` (:290-294); a ruby text line by no
+//     more than a full-width ruby character on each side, `std::min(
+//     LayoutUnit(2 * line_info.LineStyle().FontSize()), inset)` (:295-299).
+//     The opportunities share `space - inset` (:300), and half the inset is
+//     returned (:309).
+//
+// Blink writes the expansion into the line's shape results (JustifyResults);
+// louis14 returns it per opportunity for the sub-line emitter to apply. The
+// opportunities are the line's ASCII spaces (countSubLineSpaces): Blink's
+// ShapeResultSpacing also counts the gaps between CJK ideographs, and leaves
+// out trailing spaces (EndOffsetForJustify), which louis14 does not.
+func ApplyJustification(space float64, target JustificationTarget, line *LineInfo, textContent string) (inset, expansion float64, ok bool) {
+	if space <= 0 {
+		return 0, 0, false
+	}
+	isRuby := target == JustificationTargetRubyText || target == JustificationTargetRubyBase
+	count := countSubLineSpaces(line, textContent)
+	if count == 0 {
+		if isRuby {
+			return space / 2, 0, true
+		}
+		return 0, 0, false
+	}
+	var fullInset float64
+	if isRuby {
+		fullInset = space / float64(count+1)
+		if target == JustificationTargetRubyText && line.LineStyle != nil {
+			fullInset = min(2*line.LineStyle.GetFontSize(), fullInset)
+		}
+	}
+	return fullInset / 2, (space - fullInset) / float64(count), true
+}
+
+// ApplyRubyAlign aligns a ruby base or ruby text line narrower than
+// availableLineSize: it returns the space to leave on the line's left and
+// right and the expansion of each of its justification opportunities. It
+// ports blink::ApplyRubyAlign (third_party/blink/renderer/core/layout/
+// inline/ruby_utils.cc:629-718 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// The ruby-align is the line style's and the text-align the line's
+// (LineInfo.GetTextAlign): `start` and `center` place the line whole;
+// `space-between` justifies it edge to edge; `space-around`, the initial
+// value, justifies it with an inset if its text-align is justify, and else
+// follows text-align. onStartEdge and onEndEdge say the line is at that edge
+// of a justified outer line, where the inset moves to the other side
+// (https://drafts.csswg.org/css-ruby/#line-edge).
+func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line *LineInfo, textContent string) (lineLeft, lineRight, expansion float64) {
+	space := availableLineSize - line.Width
+	if space <= 0 {
+		return 0, 0, 0
+	}
+	rubyAlign := css.RubyAlignSpaceAround
+	if line.LineStyle != nil {
+		rubyAlign = line.LineStyle.GetRubyAlign()
+	}
+	textAlign := line.TextAlign
+	isLTR := line.BaseDirection != DirectionRTL
+	switch rubyAlign {
+	case css.RubyAlignSpaceAround:
+		// We respect the text-align value if ruby-align is the initial value.
+	case css.RubyAlignSpaceBetween:
+		onStartEdge, onEndEdge = true, true
+		textAlign = "justify"
+	case css.RubyAlignStart:
+		if isLTR {
+			return 0, space, 0
+		}
+		return space, 0, 0
+	case css.RubyAlignCenter:
+		return space / 2, space / 2, 0
+	}
+
+	// Handle `space-around` and `space-between`.
+	if textAlign == "justify" {
+		var target JustificationTarget
+		switch {
+		case onStartEdge && onEndEdge:
+			// Switch to `space-between` if this needs to align both edges.
+			target = JustificationTargetNormal
+		case line.IsRubyBase:
+			target = JustificationTargetRubyBase
+		default:
+			target = JustificationTargetRubyText
+		}
+		if inset, expansion, ok := ApplyJustification(space, target, line, textContent); ok {
+			switch {
+			case onStartEdge && !onEndEdge:
+				return 0, inset * 2, expansion
+			case !onStartEdge && onEndEdge:
+				return inset * 2, 0, expansion
+			}
+			return inset, inset, expansion
+		}
+		switch {
+		case onStartEdge && !onEndEdge:
+			return 0, space, 0
+		case !onStartEdge && onEndEdge:
+			return space, 0, 0
+		}
+		return space / 2, space / 2, 0
+	}
+
+	switch textAlign {
+	case "start":
+		textAlign = "left"
+		if !isLTR {
+			textAlign = "right"
+		}
+	case "end":
+		textAlign = "right"
+		if !isLTR {
+			textAlign = "left"
+		}
+	}
+	switch textAlign {
+	case "left", "-webkit-left":
+		return 0, space, 0
+	case "right", "-webkit-right":
+		return space, 0, 0
+	case "center", "-webkit-center":
+		return space / 2, space / 2, 0
+	}
+	return 0, 0, 0
 }
 
 // RubyBlockPositionCalculator places the ruby annotation lines of a line in

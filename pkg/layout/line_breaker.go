@@ -145,6 +145,15 @@ type LineInfo struct {
 	// text-align) and text-align-last: justify at computedStyle level.
 	TextAlignLastJustify bool
 
+	// LineStyle is the style a ruby base or ruby text line is aligned with:
+	// blink::LineInfo::line_style_ as LineBreaker::AddRubyColumnResult
+	// overrides it (third_party/blink/renderer/core/layout/inline/
+	// line_breaker.cc:3583, :3596 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the ruby's style for a base
+	// line and the ruby-text box's own for an annotation line. Set by
+	// handleRuby; nil on any other line, whose alignment comes from the
+	// block's style in inline layout.
+	LineStyle *css.Style
 	// IsRubyBase is true if this LineInfo is the sub-line of a ruby
 	// column's base. Set by LineBreaker.CreateSubLineInfo when building
 	// the column payload in handleRuby. Mirrors Blink's
@@ -164,6 +173,46 @@ type LineInfo struct {
 	// this line, in order. Consumed by UpdateRubyColumnInlinePositions
 	// + RubyBlockPositionCalculator during inline layout.
 	RubyColumns []*InlineItemResultRubyColumn
+}
+
+// GetTextAlign is blink::LineInfo::GetTextAlign for a ruby line
+// (third_party/blink/renderer/core/layout/inline/line_info.cc:109-125 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a ruby base is justified, and
+// so is ruby text whose ruby-align is space-between, or space-around with a
+// text-align of start (the initial value) or justify; otherwise the line
+// style's text-align applies. A ruby line is one whole line, so that is the
+// last-line value (ComputedStyle::GetTextAlign(is_last_line),
+// core/style/computed_style.cc:1824-1855): text-align-last, or for `auto`
+// text-align with justify falling back to start. handleRuby stores the
+// result in TextAlign, as LineInfo::UpdateTextAlign does (line_info.cc:
+// 275-276). Lines that are not ruby lines get TextAlign from the block's
+// style in inline layout and do not call this.
+func (line *LineInfo) GetTextAlign() string {
+	if line.IsRubyBase {
+		return "justify"
+	}
+	textAlign, textAlignLast := "start", "auto"
+	rubyAlign := css.RubyAlignSpaceAround
+	if line.LineStyle != nil {
+		if ta, ok := line.LineStyle.Get("text-align"); ok {
+			textAlign = ta
+		}
+		textAlignLast = line.LineStyle.GetTextAlignLast()
+		rubyAlign = line.LineStyle.GetRubyAlign()
+	}
+	if line.IsRubyText {
+		if (rubyAlign == css.RubyAlignSpaceAround && (textAlign == "start" || textAlign == "justify")) ||
+			rubyAlign == css.RubyAlignSpaceBetween {
+			return "justify"
+		}
+	}
+	switch {
+	case textAlignLast != "auto":
+		return textAlignLast
+	case textAlign == "justify":
+		return "start"
+	}
+	return textAlign
 }
 
 // LineBreaker consumes an InlineItemsData and produces lines one at a time.

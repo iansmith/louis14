@@ -134,6 +134,7 @@ var cssProperties = append([]cssProperty{
 	{"text-emphasis-color", true, nil},           // :7830
 	{"text-emphasis-style", true, nil},           // :7865
 	{"text-emphasis-position", true, nil},        // :7851
+	{"ruby-align", true, nil},                    // :7761
 	{"letter-spacing", true, nil},                // :4181
 	{"word-spacing", true, nil},                  // :8150
 	{"white-space", true, nil},                   // :8021 Blink shorthand; louis14 stores one value

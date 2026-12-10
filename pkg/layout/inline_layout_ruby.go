@@ -91,10 +91,8 @@ func surfaceSubLineOOFCandidates(
 // sub-LineBreaker (CreateSubLineInfo) shares the same backing buffer,
 // so item TextStart/TextEnd offsets index directly into it.
 //
-// `rubyAlign` is the computed ruby-align value from the enclosing <ruby>
-// element, used to distribute the shorter sub-line within the column slot.
-// Mirrors Blink's ApplyRubyAlign at
-// core/layout/inline/ruby_utils.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+// A sub-line narrower than the column is aligned in it by ApplyRubyAlign,
+// each with its own line style.
 //
 // Phase 2 supports the single-level case (`ruby-position: over` only).
 // Mirrors Blink's inline_layout_algorithm.cc:396-418 column placement
@@ -110,57 +108,37 @@ func emitRubyColumnFragments(
 	lineHeight float64,
 	maxAscent float64,
 	textContent string,
-	rubyAlign css.RubyAlign,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
 	lineBox *LogicalLineItems,
 	atomicInlines subLineAtomicInlines,
 ) {
-	// Base sub-line: apply ruby-align distribution when the base is the
-	// narrower side of the column (annotation is wider).
-	//
-	// CSS Ruby 1 §7: ruby-align distributes the shorter of the two sub-lines
-	// within the column's InlineSize. Mirrors Blink's ApplyRubyAlign path
-	// in ruby_utils.cc @ 4883d11fef.
+	// The base line is aligned in the column by its ruby-align
+	// (blink::LogicalLineBuilder::PlaceRubyColumn, third_party/blink/
+	// renderer/core/layout/inline/logical_line_builder.cc:582-585 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 never treats it as
+	// on a line edge: PlaceRubyColumn sets on_start_edge / on_end_edge only
+	// for a justified outer line (:556-580), which is not ported.
 	if column.BaseLine != nil {
-		baseOffset, baseExpansion := rubyAlignSubLineOffset(
-			column.BaseLine.Width, column.InlineSize,
-			countSubLineSpaces(column.BaseLine, textContent),
-			rubyAlign,
-		)
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent)
 		emitSubLineTextFragments(
-			column.BaseLine, columnInlineOffset+baseOffset, baseBlockBaseline,
+			column.BaseLine, columnInlineOffset+lineLeft, baseBlockBaseline,
 			baseBlockBaseline, baseBlockBaseline-maxAscent, lineHeight,
-			textContent, baseExpansion, wdm, fonts, centralBaseline, lineBox, true, atomicInlines,
+			textContent, expansion, wdm, fonts, centralBaseline, lineBox, true, atomicInlines,
 		)
 	}
 
-	// Annotation sub-lines: apply ruby-align distribution when the annotation
-	// is the narrower side (base is wider), otherwise fall back to center (the
-	// historical Phase 2 default).
-	//
-	// Per CSS Ruby 1 §7, the annotation gets the same alignment treatment as
-	// the base — both the shorter side and the longer side participate.
-	// Phase 2 default: when annotation is narrower, apply ruby-align;
-	// when annotation is wider or equal, it already fills the column so no
-	// offset is added. This mirrors Blink's behavior for the common case.
 	for _, anno := range column.AnnotationLines {
 		if anno == nil {
 			continue
 		}
-		// Annotation distribution: apply ruby-align when annotation is narrower;
-		// use a fixed center fallback when annotation == column (i.e. it IS the
-		// wider side), as Blink does for the non-text annotation case.
-		var annoInlineOffset float64
-		if anno.Width < column.InlineSize {
-			offset, _ := rubyAlignSubLineOffset(
-				anno.Width, column.InlineSize, 0, rubyAlign,
-			)
-			annoInlineOffset = columnInlineOffset + offset
-		} else {
-			annoInlineOffset = columnInlineOffset
-		}
+		// Each annotation line is aligned in the column by its own style
+		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
+		// logical_line_builder.cc:643-649, :667-668 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), never on a line edge.
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, textContent)
+		annoInlineOffset := columnInlineOffset + lineLeft
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,
 		// ruby_utils.cc:1385-1404 @
@@ -180,58 +158,14 @@ func emitRubyColumnFragments(
 		emitSubLineTextFragments(
 			anno, annoInlineOffset, annoTextBaseline,
 			annoBaseline, 0, 0,
-			textContent, 0, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
+			textContent, expansion, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
 		)
 	}
 }
 
-// rubyAlignSubLineOffset computes the inline start offset and per-space
-// justification expansion for a sub-line of width `lineWidth` within a
-// column slot of size `slotWidth`, according to the given ruby-align value.
-//
-// Returns (startOffset, spaceExpansion) where:
-//   - startOffset is added to columnInlineOffset before the first fragment.
-//   - spaceExpansion is the per-space-character expansion for space-between/
-//     space-around (0 if no expansion is needed).
-//
-// CSS Ruby 1 §7 — https://drafts.csswg.org/css-ruby-1/#ruby-align-property.
-// Mirrors Blink's ruby-align justification in ApplyRubyAlign at
-// core/layout/inline/ruby_utils.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func rubyAlignSubLineOffset(lineWidth, slotWidth float64, spaceCount int, align css.RubyAlign) (startOffset, spaceExpansion float64) {
-	slack := slotWidth - lineWidth
-	if slack <= 0 {
-		return 0, 0
-	}
-	switch align {
-	case css.RubyAlignStart:
-		return 0, 0
-	case css.RubyAlignCenter:
-		return slack / 2, 0
-	case css.RubyAlignSpaceBetween:
-		if spaceCount > 0 {
-			// Distribute all slack across space characters (text-align-last:
-			// justify semantics); no edge padding.
-			return 0, slack / float64(spaceCount)
-		}
-		// No spaces — fall back to centering (same as Blink for space-between
-		// when there are no expansion points).
-		return slack / 2, 0
-	default: // space-around
-		if spaceCount > 0 {
-			// Space-around: half-space at each edge + full-space between.
-			// n gaps (spaces) + 2 half-edges = n+1 units total.
-			// Each space gets 1 unit, each edge gets 0.5 unit.
-			unit := slack / float64(spaceCount+1)
-			return unit / 2, unit
-		}
-		// No spaces — center the content.
-		return slack / 2, 0
-	}
-}
-
 // countSubLineSpaces counts ASCII space characters in text items of a
-// sub-LineInfo. Used to compute ruby-align space-between/space-around
-// expansion points. Mirrors the opportunity-counting in
+// sub-LineInfo: the justification opportunities ApplyJustification spreads
+// a ruby line's ruby-align space over. Mirrors the opportunity-counting in
 // countJustifyOpportunities (inline_layout.go) but for sub-lines.
 func countSubLineSpaces(line *LineInfo, textContent string) int {
 	if line == nil {
