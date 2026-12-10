@@ -100,3 +100,58 @@ func TestLayoutViewScrollbarGutter_VerticalRoot(t *testing.T) {
 		t.Errorf("#ab (right: 0) ends at x %v, want 800", got)
 	}
 }
+
+// TestLayoutViewScrollbars_PropagatedOverflowScroll pins the scrollbars the
+// viewport reserves for a propagated `overflow: scroll`: the viewport takes
+// the overflow of the viewport-defining element (StyleResolver::
+// PropagateStyleToViewport, core/css/resolver/style_resolver.cc:3521-3611 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), an always-on scrollbar per
+// `scroll` axis, and reserves it like any box (LayoutBox::
+// ComputeScrollbarsInternal, core/layout/layout_box.cc:1577-1630, same
+// SHA). The root element and the boxes the view contains live inside.
+//
+// Chrome 157 (15px scrollbar, 800px wide): `html { overflow: scroll }`
+// puts the root at 0..785 and a `right: 0; bottom: 0` fixed or absolute
+// box 15px above the viewport's bottom; `overflow-y: scroll` reserves only
+// the right; a body's `overflow: scroll` under a visible root does the
+// same as the root's, and nothing under a hidden root; `scrollbar-width:
+// thin` on the root thins the viewport's scrollbars; an rtl root keeps the
+// vertical scrollbar on the right.
+func TestLayoutViewScrollbars_PropagatedOverflowScroll(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	const vw, vh = 800.0, 600.0
+	tests := []struct {
+		name, rootStyle, bodyStyle string
+		wantRight, wantBottom      float64 // the viewport's scrollbars
+	}{
+		{"root scroll", "overflow: scroll", "", sb, sb},
+		{"root overflow-y scroll", "overflow-y: scroll", "", sb, 0},
+		{"root overflow-x scroll", "overflow-x: scroll", "", 0, sb},
+		{"body scroll under a visible root", "", "overflow: scroll", sb, sb},
+		{"body scroll under a hidden root", "overflow: hidden", "overflow: scroll", 0, 0},
+		{"root scroll, thin", "overflow: scroll; scrollbar-width: thin", "", 10, 10},
+		{"root scroll, rtl", "overflow: scroll; direction: rtl", "", sb, sb},
+		{"root auto", "overflow: auto", "", 0, 0},
+		{"root hidden", "overflow: hidden", "", 0, 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!doctype html><html style="margin: 0; `+tt.rootStyle+`"><body style="margin: 0; `+tt.bodyStyle+`">
+<div id="f" style="position: fixed; right: 0; bottom: 0; width: 10px; height: 10px"></div>
+<div id="a" style="position: absolute; right: 0; bottom: 0; width: 10px; height: 10px"></div>`)
+			right, bottom := vw-tt.wantRight, vh-tt.wantBottom
+			if root.X != 0 || root.Width != right {
+				t.Errorf("root element spans %v..%v, want 0..%v", root.X, root.X+root.Width, right)
+			}
+			for _, id := range []string{"f", "a"} {
+				b := findBoxByID(root, id)
+				if b == nil {
+					t.Fatalf("missing #%s", id)
+				}
+				if b.X+b.Width != right || b.Y+b.Height != bottom {
+					t.Errorf("#%s ends at (%v, %v), want (%v, %v)", id, b.X+b.Width, b.Y+b.Height, right, bottom)
+				}
+			}
+		})
+	}
+}
