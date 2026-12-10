@@ -378,9 +378,14 @@ func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngin
 // HasScriptWork reports whether Execute has anything to run for doc: its
 // scripts, or a <body onload="..."> handler, which fires on the window's
 // load event even in a document with no <script> (HTML §8.1.8.2 body
-// element event handlers).
+// element event handlers), or the animation frames an animation that plays
+// needs. The screenshot is taken two frames after the load event whether or
+// not the document has script (waitLoad), and only a playing animation makes
+// that moment differ from the first layout pass, so a document with neither
+// skips Execute.
 func HasScriptWork(doc *html.Document) bool {
-	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != ""
+	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != "" ||
+		doc.Timeline().AnimationsNeedingUpdateCount() > 0
 }
 
 // bodyOnloadHandler returns the source of the <body onload="..."> event
