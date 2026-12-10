@@ -51,7 +51,7 @@ func TestCounterPropertiesOfDisplayContentsElementsDoNothing(t *testing.T) {
 }
 
 // A display: contents <ol>, <ul> or <menu> makes no box, so it is not a list
-// owner (ListItemOrdinal::IsListOwner, html/list_item_ordinal.cc:20-35 @
+// owner (ListItemOrdinal::IsListOwner, html/list_item_ordinal.cc:21-36 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; ListOwnerMustHaveCSSBox is
 // stable). Marker numbers come from ListItemOrdinal, not from the counters
 // context:
@@ -59,7 +59,7 @@ func TestCounterPropertiesOfDisplayContentsElementsDoNothing(t *testing.T) {
 //     (EnclosingList, :84-115) and continue its numbering, and the
 //     display: contents list's start and reversed do nothing;
 //   - with no list owner above, EnclosingList falls back to the item's
-//     parent. When that is the display: contents list, CalcValue (:225-290)
+//     parent. When that is the display: contents list, CalcValue (:207-271)
 //     still reads its start and reversed (HTMLOListElement::InitialCounter,
 //     html/html_olist_element.h:42-47) and numbers its items among
 //     themselves.
@@ -96,7 +96,7 @@ func TestListItemsOfADisplayContentsList(t *testing.T) {
 			"::marker", []string{"10.", "9."}},
 		// The reversed count takes every list item below the list that is
 		// not in a list owner (InitialCounterForReversedOrderedList walks
-		// NextListItem, :357-366, :118-142): the deep one counts, though it
+		// NextListItem, :359-369, :118-145): the deep one counts, though it
 		// numbers in its own parent (it shows no marker here).
 		{"reversed counts deep items", `<style>.li { display: list-item; list-style: none }</style><div><ol reversed` + contents + `><li>x<div><div class="li">deep</div></div></li><li>y</li></ol></div>`,
 			"::marker", []string{"3.", "2."}},
@@ -130,6 +130,8 @@ func TestListItemsOfADisplayContentsList(t *testing.T) {
 			"::marker", []string{"1.", "3.", "4."}},
 		{"counter-set on the item beats its counter-reset", `<div><ol` + contents + `><li>a</li><li style="counter-reset: list-item 5; counter-set: list-item 20">b</li><li>c</li></ol></div>`,
 			"::marker", []string{"1.", "20.", "21."}},
+		{"a counter-reset of another counter on the item", `<div><ol` + contents + `><li>a</li><li style="counter-reset: foo 5; counter-increment: list-item 2">b</li><li>c</li></ol></div>`,
+			"::marker", []string{"1.", "3.", "4."}},
 		{"items are the children with a list-item box", `<div><ol` + contents + `><li>a</li><li style="display: none">h</li><div style="display: list-item; list-style: decimal">d</div><li>c</li></ol></div>`,
 			"::marker", []string{"1.", "2.", "3."}},
 		{"list-item pseudo-elements of the list", `<style>.r::before { display: list-item; content: "before" } .r::after { display: list-item; content: "after" }</style><div><ol class="r"` + contents + `><li>x</li></ol></div>`,

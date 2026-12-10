@@ -30,6 +30,11 @@ type LayoutTreeBuilder struct {
 	// ::marker content resolution (counterStyleRules).
 	counterStyleMap map[string]css.CounterStyleRule
 
+	// listItemOrdinals holds, for each display: contents list whose items
+	// calcListItemOrdinalValue numbers, the ordinals of all its items,
+	// calculated when the first one is asked for.
+	listItemOrdinals map[*html.Node]listItemOrdinals
+
 	// listItemTraversals counts the calls of listItemTraversalChildren, so
 	// a test can bound the work of numbering a display: contents list.
 	listItemTraversals int
@@ -1994,6 +1999,34 @@ func tokenizeCounterIncrement(raw string) []counterNameValue {
 	return out
 }
 
+// reversedCounterName returns the counter name inside a reversed(<name>)
+// token of counter-reset, or the token itself.
+func reversedCounterName(tok string) string {
+	if strings.HasPrefix(strings.ToLower(tok), "reversed(") && strings.HasSuffix(tok, ")") {
+		return strings.TrimSpace(tok[len("reversed(") : len(tok)-1])
+	}
+	return tok
+}
+
+// counterResetValue returns the integer counter-reset gives counter name in
+// st, and whether it names the counter: 0 when no integer follows the name,
+// which for reversed(name) is CounterDirectives::ResetValueInt64().value_or(0)
+// (core/style/counter_directives.h:113-125 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func counterResetValue(st *css.Style, name string) (int, bool) {
+	raw, ok := st.Get("counter-reset")
+	if !ok {
+		return 0, false
+	}
+	// Like counter-set: names, each with an optional integer, default 0.
+	for _, tok := range tokenizeCounterSet(raw) {
+		if reversedCounterName(tok.name) == name {
+			return tok.value, true
+		}
+	}
+	return 0, false
+}
+
 // tokenizeCounterResets parses a counter-reset value string and returns
 // the counter names (stripping reversed() wrappers). Default value 0 is
 // ignored — only the names matter for scope detection.
@@ -2005,12 +2038,7 @@ func tokenizeCounterResets(raw string) []string {
 	parts := strings.Fields(raw)
 	var out []string
 	for i := 0; i < len(parts); i++ {
-		tok := parts[i]
-		// Strip reversed() wrapper.
-		lower := strings.ToLower(tok)
-		if strings.HasPrefix(lower, "reversed(") && strings.HasSuffix(tok, ")") {
-			tok = strings.TrimSpace(tok[len("reversed(") : len(tok)-1])
-		}
+		tok := reversedCounterName(parts[i])
 		// Skip integer tokens.
 		if _, err := strconv.Atoi(tok); err == nil {
 			continue
@@ -2336,7 +2364,7 @@ func (b *LayoutTreeBuilder) applyImplicitListItemStep(node *html.Node, style *cs
 }
 
 // isListElement reports whether n is an <ol>, <ul> or <menu>, the elements
-// ListItemOrdinal::IsListOwner asks about (html/list_item_ordinal.cc:28-30 @
+// ListItemOrdinal::IsListOwner asks about (html/list_item_ordinal.cc:29-31 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isListElement(n *html.Node) bool {
 	switch n.TagName {
@@ -2348,7 +2376,7 @@ func isListElement(n *html.Node) bool {
 
 // isListOwnerElement reports whether n is an <ol>, <ul> or <menu> that
 // generates a box, whose items form their own list (ListItemOrdinal::
-// IsListOwner, html/list_item_ordinal.cc:20-35 @
+// IsListOwner, html/list_item_ordinal.cc:21-36 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; ListOwnerMustHaveCSSBox is
 // stable). Style containment, which Blink also counts as a list owner, is
 // handled by the callers' containment checks.
@@ -2369,7 +2397,7 @@ func (b *LayoutTreeBuilder) isListOwnerElement(n *html.Node) bool {
 // CSSListCounterAccounting off (experimental, platform/
 // runtime_enabled_features.json5:1779): the nearest ancestor that is a list
 // owner — a list element with a box or an element with style containment
-// (IsListOwner, :20-35) — and, when there is none, the item's parent, which
+// (IsListOwner, :21-36) — and, when there is none, the item's parent, which
 // "acts as our list for purposes of determining what other list items
 // should be numbered as part of the same list".
 func (b *LayoutTreeBuilder) enclosingList(item *html.Node) *html.Node {
@@ -2409,26 +2437,62 @@ func (b *LayoutTreeBuilder) listItemOrdinal(node *html.Node) int {
 	return b.getListItemCounterValue(node)
 }
 
-// calcListItemOrdinalValue is ListItemOrdinal::CalcValue (html/
-// list_item_ordinal.cc:225-290 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
-// for an item whose enclosing list is its parent, a display: contents list,
-// with CSSListCounterAccounting and CSSCounterResetReversed off (both
+// listItemOrdinals are the ordinals of one list's items: by element, and by
+// pseudo-element name ("before", "after") for the list's own ::before and
+// ::after.
+type listItemOrdinals struct {
+	elements map[*html.Node]int
+	pseudos  map[string]int
+}
+
+// calcListItemOrdinalValue is ListItemOrdinal::Value (html/
+// list_item_ordinal.cc:273-279 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// for an item whose enclosing list is its parent, a display: contents list:
+// the value CalcValue gave it, kept. Blink keeps it in the item's
+// ListItemOrdinal (value_) and a reversed list's item count in the <ol>
+// (HTMLOListElement::initial_counter_for_reversed_, html/
+// html_olist_element.h:68-76); here both live for the build, per list, and
+// the first item asked for calculates them all.
+func (b *LayoutTreeBuilder) calcListItemOrdinalValue(list, item *html.Node) int {
+	ordinals, ok := b.listItemOrdinals[list]
+	if !ok {
+		ordinals = b.calcListItemOrdinals(list)
+		if b.listItemOrdinals == nil {
+			b.listItemOrdinals = make(map[*html.Node]listItemOrdinals)
+		}
+		b.listItemOrdinals[list] = ordinals
+	}
+	if value, ok := ordinals.elements[item]; ok {
+		return value
+	}
+	// The synthetic node createPseudoElement makes for the list's ::before
+	// or ::after.
+	return ordinals.pseudos[strings.TrimPrefix(item.TagName, "::")]
+}
+
+// calcListItemOrdinals is ListItemOrdinal::CalcValue (html/
+// list_item_ordinal.cc:207-271 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// for every item of a display: contents list that is its items' enclosing
+// list, with CSSListCounterAccounting and CSSCounterResetReversed off (both
 // experimental, platform/runtime_enabled_features.json5:1779, :1632):
 //   - the first item takes the list's initial counter, which only an <ol>
 //     has (HTMLOListElement::InitialCounter and IsReversed, html/
 //     html_olist_element.h:42-47, :56-61): its start, else the number of
-//     its items when reversed, else 1;
-//   - every later item takes the previous item's value plus its step, 1 or
-//     -1 when the list is reversed, or its own counter-increment;
-//   - an item with counter-set takes that value (CounterDirectives::
-//     CombinedValue, core/style/counter_directives.h:113-125), which is
-//     also how <li value> arrives (pkg/css maps it to counter-set).
+//     its items when reversed, else 1 (:265-268);
+//   - every later item takes the previous item's value plus its step
+//     (:263-264, :270): 1, or -1 when the list is reversed (:232), or the
+//     item's own counter-increment plus its counter-reset
+//     (value_step = directives.CombinedValue(), :238-240);
+//   - an item with counter-set takes that value (:235-237;
+//     CounterDirectives::CombinedValue, core/style/
+//     counter_directives.h:113-125), which is also how <li value> arrives
+//     (pkg/css maps it to counter-set).
 //
-// The values run from the first item to this one instead of recursing
-// through PreviousListItem (:147-196), whose previous item of the same list
+// The values run from the first item to the last instead of recursing
+// through PreviousListItem (:148-191), whose previous item of the same list
 // is here the previous sibling that is a list item, the list's own
 // ::before and ::after included.
-func (b *LayoutTreeBuilder) calcListItemOrdinalValue(list, item *html.Node) int {
+func (b *LayoutTreeBuilder) calcListItemOrdinals(list *html.Node) listItemOrdinals {
 	step, value := 1, 0
 	if list.TagName == "ol" {
 		_, reversed := list.GetAttribute("reversed")
@@ -2441,14 +2505,16 @@ func (b *LayoutTreeBuilder) calcListItemOrdinalValue(list, item *html.Node) int 
 		if reversed && !hasStart {
 			initial = b.initialCounterForReversedOrderedList(list)
 		}
-		// The first item's base is one step before the initial counter
-		// (CalcValue, :283-286).
+		// The first item's base is one step before the initial counter.
 		if reversed {
 			step, value = -1, initial+1
 		} else {
 			value = initial - 1
 		}
 	}
+	// base::saturated_cast<int> of an int64 sum (:270; CombinedValue).
+	saturate := func(sum int) int { return max(math.MinInt32, min(math.MaxInt32, sum)) }
+	ordinals := listItemOrdinals{elements: make(map[*html.Node]int), pseudos: make(map[string]int)}
 	for _, child := range b.listItemTraversalChildren(list) {
 		if !child.style.IsListItemDisplay() {
 			continue
@@ -2458,22 +2524,24 @@ func (b *LayoutTreeBuilder) calcListItemOrdinalValue(list, item *html.Node) int 
 		} else {
 			itemStep := step
 			if increment, ok := counterIncrementValue(child.style, "list-item"); ok {
-				itemStep = increment
+				reset, _ := counterResetValue(child.style, "list-item")
+				itemStep = saturate(reset + increment)
 			}
-			// base::saturated_cast<int>(base_value + value_step), :289.
-			value = max(math.MinInt32, min(math.MaxInt32, value+itemStep))
+			value = saturate(value + itemStep)
 		}
-		if child.is(item) {
-			break
+		if child.node != nil {
+			ordinals.elements[child.node] = value
+		} else {
+			ordinals.pseudos[child.pseudo] = value
 		}
 	}
-	return value
+	return ordinals
 }
 
 // initialCounterForReversedOrderedList is ListItemOrdinal::
-// InitialCounterForReversedOrderedList (html/list_item_ordinal.cc:357-366 @
+// InitialCounterForReversedOrderedList (html/list_item_ordinal.cc:359-369 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with CSSListCounterAccounting
-// off: the number of list items NextListItem (:118-142) finds below the
+// off: the number of list items NextListItem (:118-145) finds below the
 // list, at any depth, a list owner skipped with all it holds.
 func (b *LayoutTreeBuilder) initialCounterForReversedOrderedList(list *html.Node) int {
 	count := 0
@@ -2500,19 +2568,8 @@ func (b *LayoutTreeBuilder) initialCounterForReversedOrderedList(list *html.Node
 // element's own ::before or ::after (pseudo set).
 type listItemTraversalChild struct {
 	node   *html.Node
-	parent *html.Node
 	pseudo string
 	style  *css.Style
-}
-
-// is reports whether the child is the list item the builder numbers: the
-// element itself, or the synthetic node createPseudoElement makes for the
-// parent's pseudo-element.
-func (c listItemTraversalChild) is(item *html.Node) bool {
-	if c.node != nil {
-		return c.node == item
-	}
-	return item.Parent == c.parent && item.TagName == "::"+c.pseudo
 }
 
 // listItemTraversalChildren returns parent's ::before, its element children
@@ -2525,7 +2582,7 @@ func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listI
 	var children []listItemTraversalChild
 	addPseudo := func(pseudo string) {
 		if style := b.computePseudoStyleForScan(parent, parentStyle, pseudo); style != nil && pseudoElementHasBox(style) {
-			children = append(children, listItemTraversalChild{parent: parent, pseudo: pseudo, style: style})
+			children = append(children, listItemTraversalChild{pseudo: pseudo, style: style})
 		}
 	}
 	addPseudo("before")
@@ -2534,7 +2591,7 @@ func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listI
 			continue
 		}
 		if style := b.styles[child]; style != nil && style.GetDisplay() != css.DisplayNone {
-			children = append(children, listItemTraversalChild{node: child, parent: parent, style: style})
+			children = append(children, listItemTraversalChild{node: child, style: style})
 		}
 	}
 	addPseudo("after")
