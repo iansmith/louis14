@@ -84,6 +84,43 @@ func TestLayoutViewAutoScrollbars_AnyOverflowingDocument(t *testing.T) {
 	}
 }
 
+// TestLayoutViewAutoScrollbars_OverflowIsJudgedAgainstTheScrollbarsNotTheGutters
+// pins what the document must exceed to get an auto scrollbar: the view's
+// size less the other axis's scrollbar when the view has one — a gutter
+// reserved for a scrollbar the view does not have is not taken off
+// (PaintLayerScrollableArea::HasHorizontalOverflow / HasVerticalOverflow,
+// core/paint/paint_layer_scrollable_area.cc:1368-1390 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b: LayoutContentRect(
+// kIncludeScrollbars) less VerticalScrollbarWidth / HorizontalScrollbarHeight).
+//
+// Chrome 157 (800 wide, 15px): with `scrollbar-gutter: stable` a 795px box
+// gets no horizontal scrollbar and an 805px one does; next to a tall box,
+// which puts the vertical scrollbar in the gutter, 795px does. With
+// `stable both-edges` an absolute box reaching 20px past the content box
+// gets none and one reaching 40px past does.
+func TestLayoutViewAutoScrollbars_OverflowIsJudgedAgainstTheScrollbarsNotTheGutters(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	tests := []struct {
+		name, css, content string
+		wantBottom         float64 // the viewport's horizontal scrollbar
+	}{
+		{"stable, 795px box", "html { scrollbar-gutter: stable }", `<div style="height: 10px; width: 795px"></div>`, 0},
+		{"stable, 805px box", "html { scrollbar-gutter: stable }", `<div style="height: 10px; width: 805px"></div>`, sb},
+		{"stable, tall 795px box", "html { scrollbar-gutter: stable }", `<div style="height: 3000px; width: 795px"></div>`, sb},
+		{"both-edges, absolute box 20px past the content box", "html { scrollbar-gutter: stable both-edges }", `<div style="position: absolute; left: -20px; right: -20px; top: 10px; height: 20px"></div>`, 0},
+		{"both-edges, absolute box 40px past the content box", "html { scrollbar-gutter: stable both-edges }", `<div style="position: absolute; left: -20px; right: -40px; top: 10px; height: 20px"></div>`, sb},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!doctype html><style>html, body { margin: 0 } `+tt.css+`</style>`+tt.content+
+				`<div id="f" style="position: fixed; right: 0; bottom: 0; width: 10px; height: 10px"></div>`)
+			if f := findBoxByID(root, "f"); f.X+f.Width != 800-sb || f.Y+f.Height != 600-tt.wantBottom {
+				t.Errorf("fixed box ends at (%v, %v), want (%v, %v)", f.X+f.Width, f.Y+f.Height, 800-sb, 600-tt.wantBottom)
+			}
+		})
+	}
+}
+
 // TestLayoutViewAutoScrollbars_NestedDocument pins the same for a frame's
 // document, whose viewport is the frame's content box: a tall document in
 // a 300x200 iframe is laid out 300 less the scrollbar wide, a short one
