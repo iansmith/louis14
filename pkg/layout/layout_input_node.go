@@ -571,6 +571,16 @@ func (n *LayoutInputNode) IsFieldsetContainer() bool {
 	return n != nil && n.isFieldsetContainer
 }
 
+// IsFrameSet reports whether this node is a <frameset>'s box. Mirrors
+// LayoutObject::IsFrameSet (core/layout/layout_object.h:873-876 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), true for the LayoutFrameSet
+// an HTMLFrameSetElement creates. Its style is always display: block
+// (css.AdjustStyleForHTMLElement). louis14 has no frameset layout: the box
+// is laid out as a block.
+func (n *LayoutInputNode) IsFrameSet() bool {
+	return n != nil && n.DOMNode != nil && n.DOMNode.Type == html.ElementNode && n.DOMNode.TagName == "frameset"
+}
+
 // GetRenderedLegend returns the fieldset's rendered legend, or nil. The
 // rendered legend is always the first child (LayoutFieldset::AddChild).
 // Mirrors BlockNode::GetRenderedLegend (block_node.cc:1190-1195 @

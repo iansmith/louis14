@@ -253,8 +253,13 @@ func (b *Box) ScrollPosition() html.ScrollOffset {
 // paint_layer_scrollable_area.cc:1732-1849 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): kAlwaysOn for scroll,
 // kAlwaysOff for hidden, clip and visible, overflow-dependent for auto. A
-// nil node (a style-only caller) has no auto scrollbars.
+// fieldset container and a frameset have none (IsFieldset() ||
+// IsFrameSet(), :1741): a fieldset's anonymous content box scrolls for it.
+// A nil node (a style-only caller) has no auto scrollbars.
 func scrollbarExistence(node *LayoutInputNode, style *css.Style) (horizontal, vertical bool) {
+	if node.IsFieldsetContainer() || node.IsFrameSet() {
+		return false, false
+	}
 	exists := func(overflow css.OverflowType, autoScrollbar bool) bool {
 		return overflow == css.OverflowScroll || (overflow == css.OverflowAuto && autoScrollbar)
 	}
