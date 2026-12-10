@@ -13,10 +13,10 @@ import (
 // core/animation/animation_effect.cc, plus the steps() evaluator from
 // ui/gfx/animation/keyframe/timing_function.cc.
 //
-// louis14 renders a single frame. A CSS animation's local time is 0 unless a
-// style recalc started it after requestAnimationFrame frames advanced the
-// document's AnimationClock, in which case it is the clock's time (see
-// calculateAnimationUpdate). At local time 0 the animation's state is derived
+// louis14 renders a single frame. A CSS animation's local time is the current
+// time of its CSSAnimation on the document timeline (see
+// calculateAnimationUpdate), 0 until a frame makes the animation ready. At
+// local time 0 the animation's state is derived
 // purely from animation-delay (a negative delay pushes the animation into the
 // active or after phase — this is exactly how the in-scope "frozen" tests are
 // authored).
@@ -41,6 +41,20 @@ const (
 	FillBoth
 )
 
+// String returns the animation-fill-mode keyword, which is also the
+// FillMode IDL enum value.
+func (f FillMode) String() string {
+	switch f {
+	case FillForwards:
+		return "forwards"
+	case FillBackwards:
+		return "backwards"
+	case FillBoth:
+		return "both"
+	}
+	return "none"
+}
+
 // PlaybackDirection mirrors the CSS animation-direction values.
 type PlaybackDirection int
 
@@ -50,6 +64,20 @@ const (
 	DirAlternate
 	DirAlternateReverse
 )
+
+// String returns the animation-direction keyword, which is also the
+// PlaybackDirection IDL enum value.
+func (d PlaybackDirection) String() string {
+	switch d {
+	case DirReverse:
+		return "reverse"
+	case DirAlternate:
+		return "alternate"
+	case DirAlternateReverse:
+		return "alternate-reverse"
+	}
+	return "normal"
+}
 
 // StepPosition mirrors gfx StepsTimingFunction::StepPosition.
 type StepPosition int
@@ -199,13 +227,30 @@ type Timing struct {
 }
 
 // activeDuration returns the active duration of the animation: the iteration
-// duration multiplied by the iteration count (mirrors Blink's
-// CalculateActiveDuration). Infinite count -> infinite duration.
+// duration multiplied by the iteration count, 0 when either is 0 (an
+// infinite count of a zero duration included) and otherwise infinite for an
+// infinite count. Mirrors the active duration
+// AnimationEffect::EnsureNormalizedTiming computes with
+// TimingCalculations::MultiplyZeroAlwaysGivesZero
+// (core/animation/animation_effect.cc:105-108, timing_calculations.cc:69-80 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t Timing) activeDuration() float64 {
+	if t.IterationDuration == 0 || t.IterationCount == 0 {
+		return 0
+	}
 	if math.IsInf(t.IterationCount, 1) || t.IterationCount < 0 {
 		return math.Inf(1)
 	}
 	return t.IterationDuration * t.IterationCount
+}
+
+// EndTime returns the effect's end time: start delay + active duration (+ the
+// end delay, which CSS animations and transitions never set), not below 0.
+// Mirrors NormalizedTiming::end_time as AnimationEffect::EnsureNormalizedTiming
+// computes it (core/animation/animation_effect.cc:105-115 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (t Timing) EndTime() float64 {
+	return math.Max(t.StartDelay+t.activeDuration(), 0)
 }
 
 // ComputePhase mirrors Blink TimingCalculations::CalculatePhase. localTime is

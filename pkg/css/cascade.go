@@ -751,19 +751,19 @@ func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	return computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, nil, nil, nil, nil)
 }
 
-// computeStyle is ComputeStyle with the document's AnimationClock and the
+// computeStyle is ComputeStyle with the document's timeline and the
 // parent element's computed style (nil for the root or a probe), whose custom
-// properties pending substitutions resolve against. A non-nil clock makes
+// properties pending substitutions resolve against. A non-nil timeline makes
 // this a style recalc of node: its running CSS animations are
 // updated (calculateAnimationUpdate) and sampled at their timeline local
-// times. A nil clock samples every animation at local time 0 and leaves the
+// times. A nil timeline samples every animation at local time 0 and leaves the
 // records alone, for probes that are not the element's style recalc.
 //
 // frame is node's styleScopeFrame during the document's cascade pass (the
 // style keeps it as scopeFrame), nil for a probe. styles holds the
 // ancestors' computed styles, against which @container rules are matched;
 // nil for a probe, which then matches none.
-func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext, clock *html.AnimationClock, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style) *Style {
+func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext, timeline *html.DocumentTimeline, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style) *Style {
 	finalStyle := NewStyle()
 
 	// Phase 17: Apply user agent (default browser) styles first
@@ -977,20 +977,20 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	// importantProps. animation-name
 	// and the other animation-* longhands have already been resolved (via rule
 	// declarations / inline style) into finalStyle by this point. With a
-	// clock, calculateAnimationUpdate supplies each animation's timeline local
+	// timeline, calculateAnimationUpdate supplies each animation's local
 	// time; without one every animation samples at 0, as ApplyAnimations does.
 	anims := resolveAnimations(finalStyle, collectKeyframesMaps(stylesheets))
 	var localTimes []float64
 	baseDisplayNone := finalStyle.GetDisplay() == DisplayNone
-	if clock != nil {
-		anims, localTimes = calculateAnimationUpdate(node, anims, clock, baseDisplayNone)
+	if timeline != nil {
+		anims, localTimes = calculateAnimationUpdate(node, anims, timeline, baseDisplayNone)
 	}
-	applyCSSAnimations(finalStyle, anims, importantProps, localTimes)
+	applyCSSAnimations(finalStyle, parent, anims, importantProps, localTimes)
 	if len(anims) > 0 {
 		// A var() shorthand in a keyframe leaves pending longhands.
 		resolvePendingSubstitutions(finalStyle, parent)
 	}
-	if clock != nil {
+	if timeline != nil {
 		recordDisplayedStyle(node, baseDisplayNone, finalStyle.GetDisplay() == DisplayNone)
 	}
 
@@ -1375,7 +1375,7 @@ func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, vi
 	effW, effH := effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
 
 	// Recursively apply styles to all nodes
-	applyStylesToNode(doc.Root, stylesheets, styles, effW, effH, ctx, fs, &doc.AnimationClock, nil)
+	applyStylesToNode(doc.Root, stylesheets, styles, effW, effH, ctx, fs, doc.Timeline(), nil)
 
 	// Propagate the owning document's BaseDir onto every Style — see
 	// the Style.BaseDir doc for the parse-time URL resolution it feeds.
@@ -2042,7 +2042,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
 	if anims := resolveAnimations(finalStyle, collectKeyframesMaps(stylesheets)); len(anims) > 0 {
-		applyCSSAnimations(finalStyle, anims, importantProps, nil)
+		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
 		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}
 
@@ -3403,10 +3403,10 @@ func isPxLiteral(val string) bool {
 // frame is the parent element's styleScopeFrame (nil at the root); node's
 // own frame chains to it (Blink creates a StyleScopeFrame per element in
 // style recalc).
-func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewportWidth, viewportHeight float64, ctx *ParserContext, fs FontSelector, clock *html.AnimationClock, frame *styleScopeFrame) {
+func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewportWidth, viewportHeight float64, ctx *ParserContext, fs FontSelector, timeline *html.DocumentTimeline, frame *styleScopeFrame) {
 	if node.Type == html.ElementNode && node.TagName != "document" {
 		frame = newStyleScopeFrame(node, frame)
-		style := computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, clock, styles[node.Parent], frame, styles)
+		style := computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, timeline, styles[node.Parent], frame, styles)
 		style.fontSelector = fs
 		style.scopeFrame = frame
 		resolveInheritValues(node, style, styles)
@@ -3526,7 +3526,7 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 
 	// Always traverse children (parent is already computed, so top-down order is maintained)
 	for _, child := range node.Children {
-		applyStylesToNode(child, stylesheets, styles, viewportWidth, viewportHeight, ctx, fs, clock, frame)
+		applyStylesToNode(child, stylesheets, styles, viewportWidth, viewportHeight, ctx, fs, timeline, frame)
 	}
 }
 

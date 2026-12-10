@@ -95,7 +95,12 @@ func New() *Engine {
 				clock.UpdateTime(clock.CurrentTime() + html.ApproximateFrameTime)
 				frameTime = frameTimeMs(clock.CurrentTime())
 			}
+			// The frame: animations are serviced at the new time, the
+			// callback runs, and the frame's pending animations become
+			// ready (dom_animation.go).
+			e.serviceAnimations()
 			fn(goja.Undefined(), vm.ToValue(frameTime)) //nolint:errcheck
+			e.updateAnimations()
 		}
 		return vm.ToValue(rafID)
 	})
@@ -308,11 +313,20 @@ func (e *Engine) Execute(doc *html.Document) error {
 	e.registerImageConstructor(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 
+	// Animations notify a finished state in a microtask.
+	doc.EnqueueMicrotask = e.enqueueMicrotask
+	defer func() { doc.EnqueueMicrotask = nil }()
+	// The caller's first layout pass was frame 0: the animations its style
+	// started become ready at timeline time 0.
+	e.updateAnimations()
+
 	// Each step below is a task; tasks it posts (image load/error events)
-	// run after it.
+	// run after it, and then the rendering is updated: the animations the
+	// task left pending become ready.
 	runTask := func(step func() error) error {
 		err := step()
 		e.runPostedTasks()
+		e.updateAnimations()
 		return err
 	}
 

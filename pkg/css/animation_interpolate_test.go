@@ -3,6 +3,8 @@ package css
 import (
 	"reflect"
 	"testing"
+
+	"louis14/pkg/html"
 )
 
 // Phase 0 red tests for LOU-241 (transform interpolation) and LOU-242
@@ -200,5 +202,163 @@ func TestKeyframeDisplay_NonConvertibleKeywordFlipsAtMidpoint(t *testing.T) {
 	}
 	if got := sampleKeyframes(t, "display", "none", "ruby", 0.5, nil); got != "ruby" {
 		t.Errorf("display none->ruby @0.5 = %q, want \"ruby\"", got)
+	}
+}
+
+// --- LOU-1079: var() in a keyframe value ------------------------------------
+//
+// A keyframe value holding var() is resolved against the element's style each
+// time the effect is sampled, so a custom property that changes while the
+// animation runs changes the animated value. Mirrors Blink
+// CSSInterpolationType::MaybeConvertSingleInternal
+// (core/animation/css_interpolation_type.cc:259-267 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which passes an unparsed
+// declaration through CSSInterpolationEnvironment::Resolve before converting
+// it.
+
+func TestKeyframeVar_ResolvesAgainstElementStyle(t *testing.T) {
+	from, to := "scaleX(var(--scale)) rotate(0deg)", "scaleX(var(--scale)) rotate(180deg)"
+	for _, tc := range []struct {
+		scale    string
+		progress float64
+		want     string
+	}{
+		{"1", 0.5, "scaleX(1) rotate(90deg)"},
+		{"-1", 0.5, "scaleX(-1) rotate(90deg)"},
+		{"-1", 0, "scaleX(-1) rotate(0deg)"},
+		{"-1", 1, "scaleX(-1) rotate(180deg)"},
+	} {
+		base := NewStyle()
+		base.Set("--scale", tc.scale)
+		got := sampleKeyframes(t, "transform", from, to, tc.progress, base)
+		if containsVarFunction(got) {
+			t.Errorf("--scale=%s progress=%v: var() left in %q", tc.scale, tc.progress, got)
+			continue
+		}
+		assertTransformsEqual(t, got, tc.want)
+	}
+}
+
+// A var() with no value and no fallback makes the keyframe value invalid at
+// computed-value time; it then behaves as `unset`, which a keyframe resolves
+// to the underlying value (StyleCascade::Resolve returns CSSUnsetValue for
+// it).
+func TestKeyframeVar_InvalidAtComputedValueTimeIsUnderlying(t *testing.T) {
+	base := NewStyle()
+	base.Set("opacity", "0.25")
+	got := sampleKeyframes(t, "opacity", "var(--missing)", "var(--missing)", 0.5, base)
+	if got != "0.25" {
+		t.Errorf("opacity = %q, want the underlying 0.25", got)
+	}
+}
+
+// A keyframe's var() reads the element's custom properties, inherited ones
+// included, in the style pass that samples the animation
+// (CSSInterpolationType::MaybeConvertSingleInternal,
+// core/animation/css_interpolation_type.cc:259-267 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationKeyframeVarReadsInheritedCustomProperty(t *testing.T) {
+	doc, err := html.Parse(`<html><style>
+@keyframes spin {
+  0% { transform: scaleX(var(--scale)) rotate(0deg); }
+  100% { transform: scaleX(var(--scale)) rotate(180deg); }
+}
+html { --scale: 1; }
+html.tweaked { --scale: -1; }
+div { animation: spin 1000000s cubic-bezier(0, 1, 1, 0) -500000s; }
+</style><body><div></div></body></html>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	target := timelineTarget(t, doc)
+	var root *html.Node
+	for n := target; n != nil; n = n.Parent {
+		if n.Type == html.ElementNode && n.TagName == "html" {
+			root = n
+		}
+	}
+	if root == nil {
+		t.Fatal("no <html> element")
+	}
+	s := ApplyStylesToDocument(doc, 800, 600)[target]
+	got, _ := s.Get("transform")
+	assertTransformsEqual(t, got, "scaleX(1) rotate(90deg)")
+
+	root.Attributes["class"] = "tweaked"
+	s = ApplyStylesToDocument(doc, 800, 600)[target]
+	got, _ = s.Get("transform")
+	assertTransformsEqual(t, got, "scaleX(-1) rotate(90deg)")
+}
+
+// styleOfSoleDiv parses src and returns the style of its one <div>.
+func styleOfSoleDiv(t *testing.T, src string) *Style {
+	t.Helper()
+	doc, err := html.Parse(src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return ApplyStylesToDocument(doc, 800, 600)[timelineTarget(t, doc)]
+}
+
+// A keyframe that animates a custom property and reads it through var() sees
+// the animated value: the custom property's interpolation is applied before
+// the var() in an animated standard property is substituted. Mirrors Blink
+// StyleCascade::ResolveVarInto, which runs LookupAndApply on the referenced
+// custom property, whose winning cascade entry is the interpolation
+// (StyleCascade::LookupAndApplyInterpolation;
+// core/css/resolver/style_cascade.cc:1737-1800, :940-969, :999-1022 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationKeyframeVarReadsAnimatedCustomProperty(t *testing.T) {
+	s := styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --c: rgb(0, 0, 255); color: var(--c); } }
+div { --c: rgb(255, 0, 0); color: black; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, want := s.GetColor(), (Color{R: 0, G: 0, B: 255, A: 1}); got != want {
+		t.Errorf("color = %+v, want %+v (the animated --c)", got, want)
+	}
+
+	// With no underlying --a the reference still resolves: the keyframe's
+	// own --a is in the cascade.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --a: 10px; width: var(--a); } }
+div { width: 50px; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, _ := s.Get("width"); got != "10px" {
+		t.Errorf("width = %q, want 10px (the animated --a)", got)
+	}
+
+	// The reference reaches the animated property through a second animated
+	// custom property, whatever the order they are applied in.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --a: var(--b); --b: 30px; width: var(--a); } }
+div { --b: 5px; width: 50px; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, _ := s.Get("width"); got != "30px" {
+		t.Errorf("width = %q, want 30px (--a reads the animated --b)", got)
+	}
+
+	// An author !important custom property outranks the animation, and
+	// var() reads the winner.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --a: 10px; width: var(--a); } }
+div { --a: 70px !important; width: 50px; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, _ := s.Get("width"); got != "70px" {
+		t.Errorf("width = %q, want 70px (the !important --a)", got)
+	}
+}
+
+// A var() whose custom properties form a cycle is invalid at computed-value
+// time, so the keyframe value is `unset`, not the literal var() text
+// (StyleCascade::ResolveVarInto's CascadeResolver::DetectCycle,
+// style_cascade.cc:1789-1797 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestKeyframeVar_CycleIsUnderlying(t *testing.T) {
+	base := NewStyle()
+	base.Set("--a", "var(--b)")
+	base.Set("--b", "var(--a)")
+	base.Set("opacity", "0.25")
+	got := sampleKeyframes(t, "opacity", "var(--a)", "var(--a)", 0.5, base)
+	if got != "0.25" {
+		t.Errorf("opacity = %q, want the underlying 0.25", got)
 	}
 }
