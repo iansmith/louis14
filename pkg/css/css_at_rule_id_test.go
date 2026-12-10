@@ -77,8 +77,10 @@ func TestAtRuleNamesMatchCaseInsensitively(t *testing.T) {
 		{`@MEDIA (min-width: 5000px) { .t { color: red } }`, "green"},
 		{`@Supports (color: red) { .t { color: blue } }`, "blue"},
 		{`@SUPPORTS (colour: red) { .t { color: red } }`, "green"},
-		{`@LAYER a { .t { color: blue } }`, "blue"},
-		{`@Layer a, b; @layer b { .t { color: blue } } @LAYER a { .t { color: red } }`, "blue"},
+		// An important declaration in a layer beats the unlayered base, and
+		// among layers the first declared wins: the statement orders b first.
+		{`@LAYER a { .t { color: blue !important } }`, "blue"},
+		{`@Layer b, a; @LAYER a { .t { color: red !important } } @layer b { .t { color: blue !important } }`, "blue"},
 		{`@SCOPE (.r) { .t { color: blue } }`, "blue"},
 		{`@Scope (.none) { .t { color: red } }`, "green"},
 		{`@CONTAINER (min-width: 5000px) { .t { color: red } }`, "green"},
@@ -91,7 +93,7 @@ func TestAtRuleNamesMatchCaseInsensitively(t *testing.T) {
 		// with its block.
 		{`@mediax all { .t { color: red } }`, "green"},
 		{`@supportsx (color: red) { .t { color: red } }`, "green"},
-		{`@layers a { .t { color: red } }`, "green"},
+		{`@layers a { .t { color: red !important } }`, "green"},
 	} {
 		t.Run(tc.css, func(t *testing.T) {
 			styles := cascadeHTML(t, `<style>.t { color: green } `+tc.css+`</style>
