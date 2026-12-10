@@ -142,6 +142,10 @@ func (p *Parser) Parse() (*Document, error) {
 			// insert implied <tbody>/<tr>/<colgroup> (Blink HTMLTreeBuilder).
 			p.processStartTagForTable(token.TagName)
 
+			// Ruby: <rb>/<rtc>/<rt>/<rp> close the open ruby elements
+			// before them (Blink HTMLTreeBuilder).
+			p.processStartTagForRuby(token.TagName)
+
 			// Create new element node
 			node := &Node{
 				Type:       ElementNode,
@@ -780,8 +784,7 @@ func (p *Parser) processStartTagForTable(tag string) {
 	// (HTMLTreeBuilder::ProcessToken → ProcessTokenInForeignContent). The
 	// loop below only pops or inserts HTML elements, so this holds for
 	// every reprocess iteration.
-	if cur := p.currentParent(); cur.Type == ElementNode && cur.NamespaceURI() != XHTMLNamespaceURI &&
-		shouldProcessTokenInForeignContent(tag, cur) {
+	if p.processTokenInForeignContent(tag) {
 		return
 	}
 	for {
@@ -871,6 +874,124 @@ func (p *Parser) processStartTagForInTable(tag string) bool {
 		return true
 	}
 	return false
+}
+
+// processTokenInForeignContent reports whether the start tag tag is handled
+// by the foreign-content rules instead of the insertion modes: the current
+// node is a non-HTML element and
+// blink::HTMLTreeBuilder::ShouldProcessTokenInForeignContent holds
+// (third_party/blink/renderer/core/html/parser/html_tree_builder.cc:2994-3023
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the test
+// blink::HTMLTreeBuilder::ConstructTree makes before ProcessToken (:469-472).
+func (p *Parser) processTokenInForeignContent(tag string) bool {
+	cur := p.currentParent()
+	return cur.Type == ElementNode && cur.NamespaceURI() != XHTMLNamespaceURI &&
+		shouldProcessTokenInForeignContent(tag, cur)
+}
+
+// processStartTagForRuby ports the rb/rtc and rt/rp cases of
+// blink::HTMLTreeBuilder::ProcessStartTagForInBody
+// (third_party/blink/renderer/core/html/parser/html_tree_builder.cc:1154-1172
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): when a ruby element is in
+// scope, <rb> and <rtc> generate implied end tags, and <rt> and <rp>
+// generate them with rtc excluded, so they stay inside an open <rtc>. The
+// caller then inserts the element (InsertHTMLElement). The ParseError calls
+// are not modelled: louis14 reports no parse errors.
+//
+// XML documents are built by blink::XMLDocumentParser, not the HTML tree
+// builder, and tokens in foreign content bypass the insertion modes; neither
+// reaches this rule.
+func (p *Parser) processStartTagForRuby(tag string) {
+	var excludeRTC bool
+	switch tag {
+	case "rb", "rtc":
+	case "rt", "rp":
+		excludeRTC = true
+	default:
+		return
+	}
+	if p.isXML || p.processTokenInForeignContent(tag) || !p.inScope("ruby") {
+		return
+	}
+	if excludeRTC {
+		p.generateImpliedEndTagsWithExclusion("rtc")
+	} else {
+		p.generateImpliedEndTags()
+	}
+}
+
+// hasImpliedEndTag ports blink's static HasImpliedEndTag
+// (third_party/blink/renderer/core/html/parser/html_construction_site.cc:111-127
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the HTML elements whose end
+// tag "generate implied end tags" supplies.
+func hasImpliedEndTag(n *Node) bool {
+	if n.Type != ElementNode {
+		return false
+	}
+	switch n.TagName {
+	case "dd", "dt", "li", "option", "optgroup", "p", "rb", "rp", "rt", "rtc":
+		return n.NamespaceURI() == XHTMLNamespaceURI
+	}
+	return false
+}
+
+// generateImpliedEndTags ports
+// blink::HTMLConstructionSite::GenerateImpliedEndTags
+// (third_party/blink/renderer/core/html/parser/html_construction_site.cc:1547-1550
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *Parser) generateImpliedEndTags() {
+	for hasImpliedEndTag(p.currentParent()) {
+		p.pop()
+	}
+}
+
+// generateImpliedEndTagsWithExclusion ports
+// blink::HTMLConstructionSite::GenerateImpliedEndTagsWithExclusion
+// (third_party/blink/renderer/core/html/parser/html_construction_site.cc:1540-1545
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): as generateImpliedEndTags,
+// but stops at a current node that is the HTML element named name.
+func (p *Parser) generateImpliedEndTagsWithExclusion(name string) {
+	for cur := p.currentParent(); hasImpliedEndTag(cur) && cur.TagName != name; cur = p.currentParent() {
+		p.pop()
+	}
+}
+
+// isScopeMarker ports blink's IsScopeMarker
+// (third_party/blink/renderer/core/html/parser/html_element_stack.cc:76-82
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the boundary of "has an
+// element in scope": IsScopeMarkerTag (:47-56) for HTML elements and
+// IsScopeMarkerNonHTML (:63-74) for MathML mi/mo/mn/ms/mtext/annotation-xml
+// and SVG foreignObject/desc/title. The document-fragment case is not
+// modelled: louis14 has no fragment stack item. Tag names arrive lowercased
+// from the tokenizer, so SVG's foreignObject is "foreignobject".
+func isScopeMarker(n *Node) bool {
+	switch n.NamespaceURI() {
+	case XHTMLNamespaceURI:
+		switch n.TagName {
+		case "caption", "applet", "html", "marquee", "object", "table", "td", "template", "th", "select":
+			return true
+		}
+	case MathMLNamespaceURI:
+		return isMathMLTextIntegrationPoint(n) || n.TagName == "annotation-xml"
+	case SVGNamespaceURI:
+		switch n.TagName {
+		case "foreignobject", "desc", "title":
+			return true
+		}
+	}
+	return false
+}
+
+// inScope ports blink::HTMLElementStack::InScope
+// (third_party/blink/renderer/core/html/parser/html_element_stack.cc:476-478
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): whether an HTML element
+// named tag is open with no scope marker above it. InScopeCommon (:419-431)
+// matches HTML-namespace elements only; louis14's inScopeCommon matches by
+// name alone because closeTag also uses it for foreign end tags, so the
+// namespace is checked here.
+func (p *Parser) inScope(tag string) bool {
+	i := p.inScopeCommon(isScopeMarker, tag)
+	return i >= 0 && p.stack[i].NamespaceURI() == XHTMLNamespaceURI
 }
 
 // autoCloseP closes an open <p> element if one is on the stack
