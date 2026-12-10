@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/html"
 )
 
 // TestScrollbarExistence_FramesetHasNoScrollbars pins that a <frameset>
@@ -63,6 +64,81 @@ func TestScrollbarExistence_FieldsetContainerHasNoScrollbars(t *testing.T) {
 			if !content.HasVerticalScrollbar || content.Scrollbar.Right != sb {
 				t.Errorf("fieldset content box: vertical scrollbar %v, reserved %+v; want a %vpx scrollbar",
 					content.HasVerticalScrollbar, content.Scrollbar, sb)
+			}
+		})
+	}
+}
+
+// TestUpdateScrollbarsAfterLayout_FramesetRecordsNoAutoScrollbar pins that
+// an overflowing `overflow: auto` frameset records no scrollbar on its
+// node: PaintLayerScrollableArea::UpdateAfterLayout takes both answers
+// from ComputeScrollbarExistence, which gives a frameset none before it
+// looks at the overflow (core/paint/paint_layer_scrollable_area.cc:
+// 1021-1075, :1738-1747 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A
+// recorded scrollbar would mark the ancestors' intrinsic inline sizes
+// dirty for nothing.
+func TestUpdateScrollbarsAfterLayout_FramesetRecordsNoAutoScrollbar(t *testing.T) {
+	root := layoutRootTestHTML(t, `<!doctype html><frameset id="f" style="overflow:auto; height:50px"><frameset style="height:200px"></frameset></frameset>`)
+	f := findBoxByID(root, "f")
+	if f == nil {
+		t.Fatal("missing frameset box")
+	}
+	if n := f.LayoutNode; n.hasHorizontalScrollbar || n.hasVerticalScrollbar {
+		t.Errorf("frameset node records scrollbars: horizontal %v, vertical %v; want none", n.hasHorizontalScrollbar, n.hasVerticalScrollbar)
+	}
+}
+
+// TestIsFrameSet_HTMLElementOnly pins that only an HTML <frameset> is a
+// frameset box: Blink's LayoutFrameSet is created by HTMLFrameSetElement,
+// so an element named frameset in another namespace is an ordinary box
+// that keeps its scrollbars.
+func TestIsFrameSet_HTMLElementOnly(t *testing.T) {
+	htmlFrameset := &html.Node{Type: html.ElementNode, TagName: "frameset"}
+	svgFrameset := &html.Node{Type: html.ElementNode, TagName: "frameset"}
+	svgFrameset.SetNamespaceURI(html.SVGNamespaceURI)
+	if !(&LayoutInputNode{DOMNode: htmlFrameset}).IsFrameSet() {
+		t.Error("an HTML <frameset> is not a frameset box")
+	}
+	if (&LayoutInputNode{DOMNode: svgFrameset}).IsFrameSet() {
+		t.Error("an SVG-namespace <frameset> is a frameset box, want an ordinary box")
+	}
+}
+
+// TestScrollbarExistence_ViewportDefiningElementHasNoScrollbars pins that
+// the element whose overflow propagates to the viewport has no scrollbars
+// of its own: CanHaveOverflowScrollbars (core/paint/
+// paint_layer_scrollable_area.cc:1409-1411, tested first in
+// ComputeScrollbarExistence, :1738-1747 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The viewport-defining element
+// is the root when its overflow is not visible, else the body
+// (Document::ViewportDefiningElement); a body under a root with
+// non-visible overflow is an ordinary scroll container.
+func TestScrollbarExistence_ViewportDefiningElementHasNoScrollbars(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	tests := []struct {
+		name, rootStyle, bodyStyle string
+		wantBody                   css.BoxEdge
+	}{
+		{"root scroll", "overflow: scroll", "", css.BoxEdge{}},
+		{"root auto, overflowing", "overflow: auto", "", css.BoxEdge{}},
+		{"body scroll under a visible root", "", "overflow: scroll", css.BoxEdge{}},
+		{"body auto under a visible root, overflowing", "", "overflow: auto; height: 50px", css.BoxEdge{}},
+		{"body scroll under a hidden root", "overflow: hidden", "overflow: scroll", css.BoxEdge{Right: sb, Bottom: sb}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!doctype html><html style="`+tt.rootStyle+`"><body id="b" style="margin: 0; `+tt.bodyStyle+`">
+<div style="width: 2000px; height: 2000px"></div>`)
+			body := findBoxByID(root, "b")
+			if body == nil {
+				t.Fatal("missing body box")
+			}
+			if root.Scrollbar != (css.BoxEdge{}) || root.HasHorizontalScrollbar || root.HasVerticalScrollbar {
+				t.Errorf("root element scrollbars: horizontal %v, vertical %v, reserved %+v; want none",
+					root.HasHorizontalScrollbar, root.HasVerticalScrollbar, root.Scrollbar)
+			}
+			if body.Scrollbar != tt.wantBody {
+				t.Errorf("body reserves %+v for scrollbars, want %+v", body.Scrollbar, tt.wantBody)
 			}
 		})
 	}
