@@ -1336,7 +1336,9 @@ func ApplyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight flo
 func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector) map[*html.Node]*Style {
 	styles := make(map[*html.Node]*Style)
 
-	// The active sheets: every sheet whose media attribute matches.
+	// The active sheets: every sheet whose media attribute matches the
+	// frame's size, root scrollbars included, whatever viewport the units
+	// below resolve against (ActiveDocumentStylesheets).
 	stylesheets := ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight)
 
 	// Build the document's ParserContext once — used to resolve inline
@@ -1361,10 +1363,6 @@ func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, vi
 	// effective viewport size for all elements (consistent vw/vh across
 	// the document, matching Blink).
 	effW, effH := effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
-	if effW != viewportWidth || effH != viewportHeight {
-		// A sheet's media attribute sees the viewport its @media rules do.
-		stylesheets = ActiveDocumentStylesheets(doc, effW, effH)
-	}
 
 	// Recursively apply styles to all nodes
 	applyStylesToNode(doc.Root, stylesheets, styles, effW, effH, ctx, fs, doc.Timeline(), nil)
@@ -1531,11 +1529,16 @@ func ParseDocumentStylesheets(doc *html.Document) []*Stylesheet {
 // StyleEngine::RuleSetForSheet, which has no rule set for a sheet that
 // fails CSSStyleSheet::MatchesMediaQueries (core/css/style_engine.cc:
 // 674, :1016-1022 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A sheet that
-// is not active gives the cascade and the layout tree nothing: no rules,
-// pseudo-elements, @keyframes or @layer order.
+// is not active gives the document nothing: no rules, pseudo-elements,
+// @keyframes, @layer order, font faces or counter styles
+// (ScopedStyleResolver::AppendActiveStyleSheets skips a sheet with no rule
+// set, core/css/resolver/scoped_style_resolver.cc:114-141).
 //
-// DocumentFontFaces and the renderers' @counter-style collection still
-// read every sheet: they are asked before a viewport is known.
+// The viewport is the frame's size, root scrollbars included: the size
+// MediaValues::CalculateViewportWidth / CalculateViewportHeight read from
+// LocalFrameView::ViewportSizeForMediaQueries (core/css/media_values.cc:
+// 109-121, core/frame/local_frame_view.cc:962-976). Every caller passes
+// that one size, so a sheet is active for all of them or for none.
 func ActiveDocumentStylesheets(doc *html.Document, viewportWidth, viewportHeight float64) []*Stylesheet {
 	return parsedStylesheets(DocumentStyleSheetContents(doc), NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight)))
 }
@@ -1556,16 +1559,33 @@ func parsedStylesheets(sheets []*StyleSheetContents, evaluator *MediaQueryEvalua
 	return out
 }
 
-// DocumentFontFaces returns every @font-face rule in doc's stylesheets, in
-// order: the rules a document's StyleEngine::AddUserFontFaceRules registers
-// (core/css/style_engine.cc:3612-3629 @
-// 5992657f556bcd9d207a4aca187488462f027cab).
-func DocumentFontFaces(doc *html.Document) []FontFaceRule {
+// DocumentFontFaces returns every @font-face rule in doc's active
+// stylesheets (ActiveDocumentStylesheets) in a viewport of the given size,
+// in order: the rules a document's StyleEngine::AddUserFontFaceRules
+// registers (core/css/style_engine.cc:3612-3629 @
+// 5992657f556bcd9d207a4aca187488462f027cab), and
+// ScopedStyleResolver::AddFontFaceRules for each active author sheet
+// (core/css/resolver/scoped_style_resolver.cc:83-105, :140 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func DocumentFontFaces(doc *html.Document, viewportWidth, viewportHeight float64) []FontFaceRule {
 	var faces []FontFaceRule
-	for _, sheet := range ParseDocumentStylesheets(doc) {
+	for _, sheet := range ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight) {
 		faces = append(faces, sheet.FontFaces...)
 	}
 	return faces
+}
+
+// DocumentCounterStyles returns every @counter-style rule in doc's active
+// stylesheets in a viewport of the given size, in order: the rules
+// ScopedStyleResolver::AddCounterStyleRules takes from each active author
+// sheet (core/css/resolver/scoped_style_resolver.cc:107-112, :141 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func DocumentCounterStyles(doc *html.Document, viewportWidth, viewportHeight float64) []CounterStyleRule {
+	var rules []CounterStyleRule
+	for _, sheet := range ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight) {
+		rules = append(rules, sheet.CounterStyles...)
+	}
+	return rules
 }
 
 // DocumentStyleSheetContents returns doc's author sheets in tree order (the
@@ -1640,7 +1660,7 @@ func sheetBaseDir(source html.StylesheetSource, docBaseDir string) string {
 // doesn't force a re-parse of the CSS.
 func styleSheetCacheMatches(cached []*StyleSheetContents, sources []html.StylesheetSource, docBaseDir string) bool {
 	return slices.EqualFunc(cached, sources, func(s *StyleSheetContents, src html.StylesheetSource) bool {
-		return s.Owner == src.Owner && s.media == src.Media && styleSheetSourceMatches(s, src, docBaseDir)
+		return s.Owner == src.Owner && s.hasMedia(src.Media) && styleSheetSourceMatches(s, src, docBaseDir)
 	})
 }
 

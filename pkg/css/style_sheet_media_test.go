@@ -259,10 +259,41 @@ func TestStyleSheetMediaSeesFrameSize(t *testing.T) {
 // viewport of the given size.
 func activeFontFaceFamilies(doc *html.Document, viewportWidth, viewportHeight float64) string {
 	var families []string
-	for _, face := range DocumentFontFaces(doc) {
+	for _, face := range DocumentFontFaces(doc, viewportWidth, viewportHeight) {
 		families = append(families, face.Family)
 	}
 	return strings.Join(families, " ")
+}
+
+// activeCounterStyleNames is the names of the counter styles doc defines in
+// a viewport of the given size.
+func activeCounterStyleNames(doc *html.Document, viewportWidth, viewportHeight float64) string {
+	var names []string
+	for _, rule := range DocumentCounterStyles(doc, viewportWidth, viewportHeight) {
+		names = append(names, rule.Name)
+	}
+	return strings.Join(names, " ")
+}
+
+// A sheet that is not active defines no counter style
+// (ScopedStyleResolver::AppendActiveStyleSheets,
+// core/css/resolver/scoped_style_resolver.cc:114-141 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, adds the counter style rules
+// only of a sheet that has a rule set).
+func TestDocumentCounterStylesReadsActiveSheets(t *testing.T) {
+	doc, err := html.Parse(`<style>@counter-style a { system: cyclic; symbols: "A" }</style>
+		<style media="print">@counter-style b { system: cyclic; symbols: "B" }</style>
+		<style media="not all">@counter-style c { system: cyclic; symbols: "C" }</style>
+		<style media="(max-width: 100px)">@counter-style d { system: cyclic; symbols: "D" }</style>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	if got := activeCounterStyleNames(doc, 800, 600); got != "a" {
+		t.Errorf("counter styles at 800px: %q, want %q", got, "a")
+	}
+	if got := activeCounterStyleNames(doc, 100, 600); got != "a d" {
+		t.Errorf("counter styles at 100px: %q, want %q", got, "a d")
+	}
 }
 
 // A sheet that is not active registers no @font-face rule: the font faces

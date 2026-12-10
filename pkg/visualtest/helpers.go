@@ -48,7 +48,7 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 	// Build font config with any @font-face rules from the document.
 	fontConfig := text.DefaultFontConfig()
 	if basePath != "" {
-		if fc, ok := buildFontConfig(doc, resolver); ok {
+		if fc, ok := buildFontConfig(doc, resolver, float64(width), float64(height)); ok {
 			fontConfig = fc
 		}
 	}
@@ -94,12 +94,8 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		}
 	}
 
-	// Collect @counter-style rules from document stylesheets.
-	parsedStylesheets := css.ParseDocumentStylesheets(doc)
-	var counterStyles []css.CounterStyleRule
-	for _, stylesheet := range parsedStylesheets {
-		counterStyles = append(counterStyles, stylesheet.CounterStyles...)
-	}
+	// The @counter-style rules of the document's active stylesheets.
+	counterStyles := css.DocumentCounterStyles(doc, float64(width), float64(height))
 
 	// Render
 	renderer := render.NewRenderer(width, height)
@@ -117,7 +113,7 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 	// by the JS execution above (document.createRange/getSelection/
 	// addRange); nil when the test's script never touched it, in which
 	// case drawText's selection check no-ops immediately.
-	renderer.SetSelectionContext(doc.Selection, parsedStylesheets, float64(width), float64(height))
+	renderer.SetSelectionContext(doc.Selection, css.ActiveDocumentStylesheets(doc, float64(width), float64(height)), float64(width), float64(height))
 	// LOU-705: the focused element decides whether the caret at a collapsed
 	// selection paints (FrameCaret::ShouldShowCaret).
 	renderer.SetFocusedElement(doc.FocusedElement)
@@ -161,10 +157,11 @@ func createFileCSSFetcher(resolver wptResourceResolver) html.CSSFetcher {
 	}
 }
 
-// buildFontConfig processes @font-face rules from the document and returns an
+// buildFontConfig processes the @font-face rules of the document's
+// stylesheets that are active in a viewport of the given size and returns an
 // updated FontConfig with a registry, or false if there are no web fonts.
-func buildFontConfig(doc *html.Document, resolver wptResourceResolver) (text.FontConfig, bool) {
-	faces := css.DocumentFontFaces(doc)
+func buildFontConfig(doc *html.Document, resolver wptResourceResolver, viewportWidth, viewportHeight float64) (text.FontConfig, bool) {
+	faces := css.DocumentFontFaces(doc, viewportWidth, viewportHeight)
 	if len(faces) == 0 {
 		return text.FontConfig{}, false
 	}

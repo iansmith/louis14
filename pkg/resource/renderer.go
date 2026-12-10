@@ -108,10 +108,10 @@ func (r *Louis14Renderer) RenderAutoHeight(htmlContent string, width int) (*imag
 	}
 
 	// Register @font-face web fonts
-	fonts := r.registerWebFonts(doc)
+	fonts := r.registerWebFonts(doc, viewportWidth, viewportHeight)
 
 	// Collect @counter-style rules
-	counterStyles := collectCounterStyles(doc)
+	counterStyles := css.DocumentCounterStyles(doc, viewportWidth, viewportHeight)
 
 	// Create image at the measured height and render
 	target := image.NewRGBA(image.Rect(0, 0, width, int(contentHeight+0.5)))
@@ -224,15 +224,16 @@ func (r *Louis14Renderer) buildFetchers() (html.CSSFetcher, images.ImageFetcher)
 	return cssFetcher, imageFetcher
 }
 
-// registerWebFonts parses @font-face rules from document stylesheets and
-// fetches/caches the font files. Returns an updated FontConfig with the registry.
-func (r *Louis14Renderer) registerWebFonts(doc *html.Document) text.FontConfig {
+// registerWebFonts takes the @font-face rules of the document's stylesheets
+// that are active in a viewport of the given size and fetches/caches the
+// font files. Returns an updated FontConfig with the registry.
+func (r *Louis14Renderer) registerWebFonts(doc *html.Document, viewportWidth, viewportHeight float64) text.FontConfig {
 	fc := r.fonts
 	if r.fetcher == nil {
 		return fc
 	}
 
-	faces := css.DocumentFontFaces(doc)
+	faces := css.DocumentFontFaces(doc, viewportWidth, viewportHeight)
 	if len(faces) == 0 {
 		return fc
 	}
@@ -268,10 +269,10 @@ func (r *Louis14Renderer) Render(htmlContent string, target *image.RGBA) error {
 	boxes := layoutEngine.Layout(doc)
 
 	// Register @font-face web fonts
-	fonts := r.registerWebFonts(doc)
+	fonts := r.registerWebFonts(doc, viewportWidth, viewportHeight)
 
 	// Collect @counter-style rules
-	counterStyles := collectCounterStyles(doc)
+	counterStyles := css.DocumentCounterStyles(doc, viewportWidth, viewportHeight)
 
 	// Render onto target image
 	renderer := r.newRenderer(target)
@@ -316,8 +317,8 @@ func (r *Louis14Renderer) RenderWithDC(htmlContent string, dc textshape.DrawCont
 
 	boxes := newLayoutEngine(viewportW, viewportH, imageFetcher).Layout(doc)
 
-	fonts := r.registerWebFonts(doc)
-	counterStyles := collectCounterStyles(doc)
+	fonts := r.registerWebFonts(doc, viewportW, viewportH)
+	counterStyles := css.DocumentCounterStyles(doc, viewportW, viewportH)
 
 	renderer := r.newRendererForDC(dc)
 	renderer.SetFonts(fonts)
@@ -333,13 +334,4 @@ func (r *Louis14Renderer) RenderWithDC(htmlContent string, dc textshape.DrawCont
 	renderer.RenderEmbedded(boxes, viewportW, viewportH)
 
 	return nil
-}
-
-// collectCounterStyles extracts all @counter-style rules from a document's stylesheets.
-func collectCounterStyles(doc *html.Document) []css.CounterStyleRule {
-	var rules []css.CounterStyleRule
-	for _, stylesheet := range css.ParseDocumentStylesheets(doc) {
-		rules = append(rules, stylesheet.CounterStyles...)
-	}
-	return rules
 }

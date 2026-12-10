@@ -78,6 +78,14 @@ func (s *StyleSheetContents) SetMediaQueries(media string) {
 	s.media, s.mediaQueries = media, ParseMediaQuerySet(media)
 }
 
+// hasMedia reports whether media is the media attribute value the sheet's
+// queries were set from.
+func (s *StyleSheetContents) hasMedia(media string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.media == media
+}
+
 // MatchesMediaQueries mirrors CSSStyleSheet::MatchesMediaQueries
 // (core/css/css_style_sheet.cc:345-352): whether the sheet's media query
 // list matches. A sheet with no list matches.
