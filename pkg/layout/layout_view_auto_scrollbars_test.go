@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 )
 
@@ -388,6 +389,38 @@ func TestHideScrollbars_ContentSizedScrollContainers(t *testing.T) {
 			engine.SetHideScrollbars(true)
 			if s := findBoxByID(engine.Layout(doc)[0], "s"); s.Width != 50 || s.Height != 50 {
 				t.Errorf("box is %vx%v, want 50x50", s.Width, s.Height)
+			}
+		})
+	}
+}
+
+// TestLayoutViewAutoScrollbars_NoneAcrossAnEmptyView pins that a view with
+// no height gets no horizontal auto scrollbar and one with no width no
+// vertical one, whatever overflows: "don't add auto scrollbars if the box
+// contents aren't visible" (PaintLayerScrollableArea::
+// ComputeScrollbarExistence, core/paint/paint_layer_scrollable_area.cc:
+// 1836-1848 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+// VisibleContentRect(kIncludeScrollbars).height() / .width()). This is a
+// `height: 0` or `width: 0` iframe.
+func TestLayoutViewAutoScrollbars_NoneAcrossAnEmptyView(t *testing.T) {
+	overflow := geometry.PhysicalRect{Size: geometry.PhysicalSizeFromF64Round(3000, 3000)}
+	tests := []struct {
+		name                         string
+		size                         PhysicalSize
+		wantHorizontal, wantVertical bool
+	}{
+		{"no height", PhysicalSize{Width: 300}, false, true},
+		{"no width", PhysicalSize{Height: 200}, true, false},
+		{"neither", PhysicalSize{}, false, false},
+		{"both", PhysicalSize{Width: 300, Height: 200}, true, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := &LayoutView{size: tt.size}
+			v.updateAfterLayout(overflow)
+			if v.hasHorizontalScrollbar != tt.wantHorizontal || v.hasVerticalScrollbar != tt.wantVertical {
+				t.Errorf("scrollbars: horizontal %v, vertical %v; want %v, %v",
+					v.hasHorizontalScrollbar, v.hasVerticalScrollbar, tt.wantHorizontal, tt.wantVertical)
 			}
 		})
 	}
