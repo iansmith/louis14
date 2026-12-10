@@ -3,10 +3,12 @@ package text
 import (
 	"fmt"
 	"log"
+	"reflect"
 	"strings"
 	"sync"
 
 	"louis14/pkg/css"
+	"louis14/pkg/html"
 	stdnet "louis14/std/net"
 	"mazarin/textshape"
 )
@@ -166,6 +168,54 @@ func (fc FontConfig) WithUserFontFaces(faces []css.FontFaceRule, fetcher FontFet
 	fc.Registry = NewFontRegistry()
 	fc.Registry.AddUserFontFaceRules(faces, fetcher)
 	return fc
+}
+
+// DocumentFonts is a document's font configuration, kept in step with the
+// document's active style sheets: Config is base with the faces of the
+// @font-face rules of the sheets active when it is called
+// (css.DocumentFontFaces). A pipeline asks for it before each layout and
+// before painting, so a sheet a script turns on, inserts or removes changes
+// the fonts of the layout that follows. The faces are fetched again only
+// when the rules have changed.
+//
+// Blink's document has one FontFaceCache, which changes with the active
+// sheets: ScopedStyleResolver::AddFontFaceRules adds a newly active sheet's
+// faces (third_party/blink/renderer/core/css/resolver/scoped_style_resolver.cc:
+// 83-105, called from AppendActiveStyleSheets, :114-141 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and
+// StyleEngine::RemoveFontFaceRules removes those of a sheet that is no
+// longer active (core/css/style_engine.cc:1112-1125). louis14 has no such
+// incremental update; it builds a FontRegistry from the whole rule list.
+type DocumentFonts struct {
+	doc                           *html.Document
+	viewportWidth, viewportHeight float64
+	base                          FontConfig
+	fetcher                       FontFetcher
+
+	built  bool
+	faces  []css.FontFaceRule // the rules config was built from
+	config FontConfig
+}
+
+// NewDocumentFonts returns the font configuration of doc in a viewport of
+// the given size (the size its sheets' media are evaluated at) over base,
+// with faces fetched through fetcher. With a nil fetcher no face can load
+// and Config is base.
+func NewDocumentFonts(doc *html.Document, viewportWidth, viewportHeight float64, base FontConfig, fetcher FontFetcher) *DocumentFonts {
+	return &DocumentFonts{doc: doc, viewportWidth: viewportWidth, viewportHeight: viewportHeight, base: base, fetcher: fetcher}
+}
+
+// Config returns the font configuration for the document's sheets as they
+// are now.
+func (d *DocumentFonts) Config() FontConfig {
+	if d.fetcher == nil {
+		return d.base
+	}
+	faces := css.DocumentFontFaces(d.doc, d.viewportWidth, d.viewportHeight)
+	if !d.built || !reflect.DeepEqual(faces, d.faces) {
+		d.built, d.faces, d.config = true, faces, d.base.WithUserFontFaces(faces, d.fetcher)
+	}
+	return d.config
 }
 
 // AddUserFontFaceRules registers every @font-face rule's face with its

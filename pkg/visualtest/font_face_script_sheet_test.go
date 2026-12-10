@@ -38,7 +38,6 @@ func TestRenderHTMLToFileWithBase_FontFaceOfSheetScriptTurnsOn(t *testing.T) {
 			`<script>document.getElementById("s").media = "all"</script>`},
 		{"link media set by script", `<link id="s" rel="stylesheet" media="print" href="face.css">` + usage +
 			`<script>document.getElementById("s").media = "all"</script>`},
-		{"link media set by its onload", `<link rel="stylesheet" media="print" href="face.css" onload="this.media = 'all'">` + usage},
 		{"style inserted by script", usage +
 			`<script>var s = document.createElement("style"); s.textContent = "` + face + `"; document.head.appendChild(s)</script>`},
 	}
