@@ -451,8 +451,9 @@ func (e *Engine) updateAllLifecyclePhases() {
 // kApproximateFrameTime, core/animation/animation_clock.cc:40 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), the animations are serviced at
 // the new time, the animation frame events they queued are dispatched,
-// callback (nil for none) runs with the frame time in ms as its
-// DOMHighResTimeStamp, and the frame's lifecycle update follows. Mirrors
+// callback (nil for none) and then the callbacks the events' listeners
+// requested run with the frame time in ms as their DOMHighResTimeStamp, and
+// the frame's lifecycle update follows. Mirrors
 // PageAnimator::ServiceScriptedAnimations
 // (core/page/page_animator.cc:66-112 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
@@ -462,10 +463,20 @@ func (e *Engine) updateAllLifecyclePhases() {
 // (core/dom/scripted_animation_controller.cc:127-181 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the lifecycle update is the rest
 // of the frame.
+//
+// A call made while a frame's events are being dispatched (a listener called
+// requestAnimationFrame) starts no frame: callback joins the callbacks of
+// the frame in progress, which run when every event has reached all of its
+// listeners. FrameRequestCallbackCollection::ExecuteFrameCallbacks runs the
+// callbacks registered before it starts, those the frame's own events
+// registered included
+// (core/dom/frame_request_callback_collection.cc:67-70 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *Engine) runAnimationFrame(callback goja.Callable) {
-	// A listener of the frame in progress asked for this frame: the rest of
-	// that frame's events come first (deliverAnimationFrameEvents).
-	e.deliverAnimationFrameEvents()
+	if e.dispatchingFrameEvents {
+		e.frameCallbacks = append(e.frameCallbacks, callback)
+		return
+	}
 	// What ran before the frame ran in the current frame: that frame ends
 	// (its style changes start their animations at its time) before the
 	// clock advances.
@@ -478,7 +489,15 @@ func (e *Engine) runAnimationFrame(callback goja.Callable) {
 	}
 	e.serviceAnimations()
 	e.dispatchAnimationFrameEvents()
+	// The callback that asked for the frame was registered before the
+	// frame's events ran, so it comes first. A callback may itself call
+	// requestAnimationFrame, which runs a later frame at once.
+	callbacks := e.frameCallbacks
+	e.frameCallbacks = nil
 	if callback != nil {
+		callbacks = append([]goja.Callable{callback}, callbacks...)
+	}
+	for _, callback := range callbacks {
 		e.needsLayoutTreeUpdate = true
 		callback(goja.Undefined(), e.vm.ToValue(frameTime)) //nolint:errcheck
 	}
@@ -486,36 +505,21 @@ func (e *Engine) runAnimationFrame(callback goja.Callable) {
 }
 
 // dispatchAnimationFrameEvents dispatches the events queued for this
-// animation frame, the transition events, in queue order. Mirrors
+// animation frame, the transition events, in queue order; an event queued
+// while they are dispatched waits for the next frame. Mirrors
 // ScriptedAnimationController::DispatchEvents
 // (core/dom/scripted_animation_controller.cc:127-174 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A TransitionEvent bubbles and
+// carries propertyName, elapsedTime in seconds and pseudoElement
+// (core/events/transition_event.idl @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *Engine) dispatchAnimationFrameEvents() {
 	if e.doc == nil || e.ctx == nil {
 		return
 	}
-	e.frameEvents = append(e.frameEvents, e.doc.TakeAnimationFrameEvents()...)
-	e.deliverAnimationFrameEvents()
-}
-
-// deliverAnimationFrameEvents dispatches what is left of the events of the
-// animation frame being delivered (Engine.frameEvents). A TransitionEvent
-// bubbles and carries propertyName, elapsedTime in seconds and pseudoElement
-// (core/events/transition_event.idl @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-//
-// The events stay on the engine while they are delivered because a listener
-// can call requestAnimationFrame, which here runs a whole frame before it
-// returns: that frame delivers the events still waiting before it begins
-// (runAnimationFrame), so the page sees one frame's events before anything
-// of a later frame. Blink runs such a callback after the frame's events, in
-// the same frame (ScriptedAnimationController::ServiceScriptedAnimations,
-// core/dom/scripted_animation_controller.cc:176-181 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (e *Engine) deliverAnimationFrameEvents() {
-	for len(e.frameEvents) > 0 {
-		event := e.frameEvents[0]
-		e.frameEvents = e.frameEvents[1:]
+	e.dispatchingFrameEvents = true
+	defer func() { e.dispatchingFrameEvents = false }()
+	for _, event := range e.doc.TakeAnimationFrameEvents() {
 		e.needsLayoutTreeUpdate = true
 		e.runInScript(func() {
 			e.ctx.dispatchEventWithInit(event.Target, event.Type, true, func(obj *goja.Object) {

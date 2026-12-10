@@ -179,8 +179,10 @@ type Style struct {
 	// computed_style.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 	// CSSAnimations::EnsureAfterChangeStyleIfNecessary reads to tell whether
 	// a property that does not inherit by default can carry an ancestor's
-	// animated value. Shared by reference across Clone(); never mutated
-	// post-cascade.
+	// animated value. Keyed by the physical longhand once a logical
+	// declaration is mapped to it (resolveDirectionAwareProperties). Shared
+	// by reference across Clone() and never mutated: a change replaces the
+	// map (setExplicitInheritance).
 	explicitInheritance map[string]bool
 
 	// activeInterpolationsForAnimations is the set of properties the

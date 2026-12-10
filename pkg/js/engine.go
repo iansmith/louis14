@@ -51,9 +51,16 @@ type Engine struct {
 	// bits louis14 does not have.
 	needsLayoutTreeUpdate bool
 
-	// frameEvents is what is left to deliver of the events of the animation
-	// frame in progress (deliverAnimationFrameEvents).
-	frameEvents []*html.TransitionEvent
+	// dispatchingFrameEvents is true while the events of an animation frame
+	// are being dispatched (dispatchAnimationFrameEvents); frameCallbacks are
+	// the callbacks their listeners passed to requestAnimationFrame, which
+	// run in that frame after its events. Mirrors
+	// FrameRequestCallbackCollection::frame_callbacks_
+	// (core/dom/frame_request_callback_collection.cc:67-70 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 keeps only for
+	// that case: any other requestAnimationFrame runs its frame at once.
+	dispatchingFrameEvents bool
+	frameCallbacks         []goja.Callable
 
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
@@ -93,8 +100,11 @@ func New() *Engine {
 	// requestAnimationFrame: louis14 has no frame loop, so each call runs
 	// its callback immediately as its own animation frame
 	// (runAnimationFrame). Tests use nested rAF calls to wait for "next
-	// frame"; those run synchronously in the same task. Before Execute has a
-	// document, the frame's timestamp is 0 and no clock advances.
+	// frame"; those run synchronously in the same task. The exception is a
+	// call from a listener of an animation frame's events: that callback
+	// runs with the frame's other callbacks, once its events are dispatched.
+	// Before Execute has a document, the frame's timestamp is 0 and no clock
+	// advances.
 	var rafID int64
 	vm.Set("requestAnimationFrame", func(call goja.FunctionCall) goja.Value {
 		rafID++

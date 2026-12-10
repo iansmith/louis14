@@ -749,7 +749,9 @@ func TestTransitionValueInheritedThroughLogicalProperty(t *testing.T) {
 }
 
 // LOU-1081 (b): a custom property inherits by default, so a descendant that
-// does not declare it follows an ancestor's transition of it.
+// does not declare it follows an ancestor's transition of it. (That --x
+// transitions at all, unregistered, is louis14's: see the differences from
+// Blink in transition.go. The test pins the inheritance.)
 func TestCustomPropertyTransitionValueInherited(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="custom"><div id="inner"></div></div>`)
 	parent, child := nodeWithID(f.doc.Root, "custom"), nodeWithID(f.doc.Root, "inner")
