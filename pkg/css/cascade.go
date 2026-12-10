@@ -311,78 +311,72 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		}
 	}
 
-	// Ruby UA stylesheet. Mirrors Blink html.css:1701-1720 exactly
-	// (vetted at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). In
-	// modern Blink only `ruby` and `rt` have ruby-specific UA display
-	// values; `rb`, `rbc`, and `rtc` receive NO display override and
-	// remain plain inline boxes (Blink's EDisplay has no kRubyBase /
-	// kRubyBaseContainer / kRubyTextContainer). `rp` is hidden by the
-	// separate flat element-only rule at html.css:972-975
-	// (base, basefont, datalist, head, link, meta, noembed, noframes,
-	// param, rp, script, style, template, title { display: none }),
-	// not by a parent-scoped `ruby > rp` selector — so rp is hidden
-	// regardless of parent.
+	// Ruby UA stylesheet. Mirrors Blink's html.css
+	// (third_party/blink/renderer/core/html/resources/html.css:1733-1752 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 	//
-	// The rt UA rule has two layers in Blink: the unconditional `rt {
-	// line-height: normal; text-emphasis: none }` applies always, while
-	// `ruby > rt { display: ruby-text; font-size: 50%; text-align: start }`
-	// only applies when rt's parent is a ruby box.
+	//   ruby, rt { text-indent: 0 }                                  :1735-1737
+	//   ruby { display: ruby }                                       :1739-1741
+	//   rt { line-height: normal; text-emphasis: none }              :1743-1746
+	//   ruby > rt { display: ruby-text; font-size: 50%;
+	//               text-align: start }                              :1748-1752
+	//
+	// Only `ruby` and `ruby > rt` get a ruby display. No rule names rb, rbc
+	// or rtc (Blink's EDisplay has no kRubyBase / kRubyBaseContainer /
+	// kRubyTextContainer), so they take the initial display, inline,
+	// whatever they contain: they are not in knownHTMLElements, and the
+	// unknown-element default above stamps it. A block or form control
+	// inside one is inlinified instead (blink::StyleAdjuster::
+	// AdjustStyleForDisplay, core/css/resolver/style_adjuster.cc:789-806;
+	// louis14: layout.normalizeRubySubtrees). `rp` is hidden by the flat
+	// hidden-elements rule (`base, basefont, datalist, head, link, meta,
+	// noembed, noframes, param, rp, script, style, template, title
+	// { display: none }`, :983-986), whatever its parent.
 	switch node.TagName {
 	case "ruby":
 		if _, ok := style.Get("display"); !ok {
 			style.Set("display", "ruby")
 		}
-		// html.css:1701-1704 — `ruby, rt { text-indent: 0 }`.
 		if _, ok := style.Get("text-indent"); !ok {
 			style.Set("text-indent", "0")
 		}
 	case "rt":
-		// Unconditional rt rules.
+		// The unconditional rt rules.
 		if _, ok := style.Get("line-height"); !ok {
 			style.Set("line-height", "normal")
 		}
 		if _, ok := style.Get("text-indent"); !ok {
 			style.Set("text-indent", "0")
 		}
-		// `ruby > rt` rules — a child selector, so only when the parent is
-		// a ruby element (third_party/blink/renderer/core/html/resources/
-		// html.css:1748-1752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		// An <rt> inside <rb> or <rtc> does not match.
+		// `text-emphasis: none` is the shorthand: it sets
+		// text-emphasis-style to none and text-emphasis-color to its
+		// initial value, currentcolor (css_properties.json5:10137, :7830,
+		// :7865 @ same SHA).
+		if _, ok := style.Get("text-emphasis-style"); !ok {
+			style.Set("text-emphasis-style", "none")
+		}
+		if _, ok := style.Get("text-emphasis-color"); !ok {
+			style.Set("text-emphasis-color", "currentcolor")
+		}
+		// The `ruby > rt` rules: a child selector, so only when the parent
+		// is a ruby element. An <rt> inside <rb> or <rtc> does not match.
 		if node.Parent != nil && node.Parent.TagName == "ruby" {
 			if _, ok := style.Get("display"); !ok {
 				style.Set("display", "ruby-text")
 			}
 			if _, ok := style.Get("font-size"); !ok {
-				// Blink uses 50%, not 0.5em — ruby-rt-fontsize-001
-				// expects exactly half the parent's font-size after
-				// inheritance, which 50% guarantees and 0.5em does
-				// not (`em` resolves against the inherited size
-				// before this UA rule, but `%` does the same and is
-				// the spec-exact value Blink ships).
+				// 50%, not 0.5em, as Blink ships it (ruby-rt-fontsize-001).
 				style.Set("font-size", "50%")
 			}
 			if _, ok := style.Get("text-align"); !ok {
 				style.Set("text-align", "start")
 			}
 		} else {
-			// Orphan <rt> (not a child of <ruby>) defaults to inline
-			// per CSS Display L3 initial value. The `ruby > rt` selector is
-			// parent-scoped, so orphan rt has no UA display set and would
-			// default to block. Mirrors Blink html.css behavior.
+			// An <rt> that is not a ruby's child has no UA display and
+			// takes the initial value, inline.
 			stampInitialDisplay(style)
 		}
-	case "rb", "rbc", "rtc":
-		// No UA rule gives these a display (third_party/blink/renderer/core/
-		// html/resources/html.css @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
-		// has none: only `ruby` and `ruby > rt` get one, :1739-1752), so they
-		// take the initial value, inline, whatever they contain. A block or
-		// form control inside one is inlinified instead
-		// (blink::StyleAdjuster::AdjustComputedStyle, core/css/resolver/
-		// style_adjuster.cc:788-806; louis14: normalizeRubySubtrees).
-		stampInitialDisplay(style)
 	case "rp":
-		// Hidden unconditionally per Blink html.css:972-975 (the flat
-		// element-only display:none rule). Not parent-scoped.
 		style.Set("display", "none")
 	}
 
@@ -2830,7 +2824,7 @@ func stampInitialDisplay(style *Style) {
 // a custom/unknown element (including the synthetic hooks WPT reference
 // pages use), or one html.css leaves at the initial display (bdo :1812, bdi
 // :1808, ins :1523, del/strike :1564, tt :1539, big :1556, nobr :1578; data,
-// font, acronym, picture in no rule; core/html/resources/html.css @
+// font, acronym, picture, rb, rbc, rtc in no rule; core/html/resources/html.css @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — takes inline rather than
 // louis14's block fallback (LOU-846). Synthetic "::marker"/"first-letter"
 // style nodes are handled by their own UA branches before this is consulted.
@@ -2856,8 +2850,6 @@ var knownHTMLElements = map[string]bool{
 	"template": true, "textarea": true, "tfoot": true, "th": true,
 	"thead": true, "time": true, "title": true, "tr": true, "track": true, "u": true, "ul": true, "var": true, "video": true,
 	"wbr": true, "xmp": true,
-	// Legacy ruby containers louis14 still recognizes.
-	"rb": true, "rbc": true, "rtc": true,
 	// Obsolete-but-known HTML elements: these must NOT fall into the
 	// unknown-element inline default — e.g. <center> is block and <dir>
 	// gets list margins from the UA branch above. (font, big, strike, nobr
