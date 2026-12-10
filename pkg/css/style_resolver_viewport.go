@@ -3,8 +3,8 @@ package css
 // ViewportStyle is the part of the LayoutView's ComputedStyle that
 // StyleResolver::PropagateStyleToViewport fills from the document element
 // and body: louis14 ports the writing mode of its writing-mode and
-// direction block, its background block and the scrollbar-gutter and
-// scrollbar-width of its "Misc" block. The viewport's overflow is not here: its only reader,
+// direction block, its background block and the scrollbar-gutter,
+// scrollbar-width and scrollbar-color of its "Misc" block. The viewport's overflow is not here: its only reader,
 // LayoutView::CalculateScrollbarModes, takes it from the viewport-defining
 // element (layout.LayoutView). Read by the view painter
 // (pkg/render/view_painter.go) and by layout.LayoutView.
@@ -20,6 +20,10 @@ type ViewportStyle struct {
 	// `scrollbar-gutter` and `scrollbar-width` values, "" when not set
 	// (style_resolver.cc:3648-3651).
 	ScrollbarGutter, ScrollbarWidth string
+	// ScrollbarColor is the document element's `scrollbar-color`
+	// (style_resolver.cc:3652-3653): the colours of the viewport's
+	// scrollbars.
+	ScrollbarColor ScrollbarColorValue
 	// BackgroundColor is the propagated used background-color
 	// (VisitedDependentColor(background-color)).
 	BackgroundColor Color
@@ -70,10 +74,10 @@ func (s *Style) UsedBackgroundColor() Color {
 // body, else the root (:3437-3445); the root's background, or the
 // body's when the root has none (:3447-3454), every propagated layer
 // clipped to the border box (:3474-3477) and a `scroll` attachment made
-// `local` (:3479-3485); scrollbar-gutter and scrollbar-width from the root
-// (:3648-3651).
+// `local` (:3479-3485); scrollbar-gutter, scrollbar-width and
+// scrollbar-color from the root (:3648-3653).
 func PropagateStyleToViewport(documentElementStyle, bodyStyle *Style) ViewportStyle {
-	var vs ViewportStyle
+	vs := ViewportStyle{ScrollbarColor: ScrollbarColorValue{IsAuto: true}}
 	writingModeStyle := documentElementStyle
 	if bodyStyle != nil {
 		writingModeStyle = bodyStyle
@@ -84,6 +88,7 @@ func PropagateStyleToViewport(documentElementStyle, bodyStyle *Style) ViewportSt
 	if documentElementStyle != nil {
 		vs.ScrollbarGutter, _ = documentElementStyle.Get("scrollbar-gutter")
 		vs.ScrollbarWidth, _ = documentElementStyle.Get("scrollbar-width")
+		vs.ScrollbarColor = documentElementStyle.GetScrollbarColor()
 	}
 
 	backgroundStyle := documentElementStyle

@@ -165,9 +165,10 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	viewContent := ctx.layoutViewContentRect()
 	// The viewport-defining element still scrolls its own contents in
 	// louis14, so they are not the view's to scroll (nil viewport).
-	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(),
+	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(IncludeScrollbarGutter),
 		layoutViewScrollableOverflow(result.Fragment, rootOffset, rootRelative, rootWDM, viewContent, nil))
 	scrollDX, scrollDY := view.applyTo(viewBox, doc.Root.ScrollOffset)
+	ctx.LayoutView.scrollBox = viewBox
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
 	// A fixed-position box the view contains is the view's child, not the
 	// root's: it is not in the view's scrolling contents and does not move

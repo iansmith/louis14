@@ -51,6 +51,10 @@ type LayoutView struct {
 	// scrollbars: the always-on ones, and the auto ones updateAfterLayout
 	// found needed.
 	hasHorizontalScrollbar, hasVerticalScrollbar bool
+	// scrollBox is the view's box, which carries its scroll offset and
+	// range (LayoutEngine.Layout builds it; NodeBoxes keys it by the
+	// Document node); nil for a frame's view, which louis14 never scrolls.
+	scrollBox *Box
 }
 
 // LayoutView returns the view of the document n is the document element
@@ -137,22 +141,21 @@ func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInp
 	v.verticalMode = mode(style.GetOverflowY())
 }
 
-// ComputeScrollbars returns the scrollbars and scrollbar gutters the view
-// reserves inside the viewport, computed as for any box from the
-// viewport's style (LayoutBox::ComputeScrollbarsInternal, core/layout/
-// layout_box.cc:1577-1630 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each
-// scrollbar the view has on its side, and the gutter the document
-// element's scrollbar-gutter asks for. The view is not the
-// viewport-defining element, so a stable gutter is always reserved
+// ComputeScrollbars returns what the view reserves inside the viewport,
+// computed as for any box from the viewport's style (LayoutBox::
+// ComputeScrollbarsInternal, core/layout/layout_box.cc:1577-1630 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each scrollbar the view has
+// on its side and, with IncludeScrollbarGutter, the gutter the document
+// element's scrollbar-gutter asks for; with ExcludeScrollbarGutter only
+// the scrollbars that exist, which is what the view paints. The view is
+// not the viewport-defining element, so a stable gutter is always reserved
 // (HasScrollbarGutters, :1551-1575): for the vertical scrollbar in a
 // horizontal writing mode, the horizontal one in a vertical writing mode.
 // The scrollbars are as thick as the document element's scrollbar-width
 // makes them (style_resolver.cc:3650-3651).
-//
-// Not ported: painting the viewport's scrollbars — the reserved strips
-// show the canvas.
-func (v *LayoutView) ComputeScrollbars() PhysicalEdges {
-	if v == nil || (v.style.ScrollbarGutter == "" && !v.hasHorizontalScrollbar && !v.hasVerticalScrollbar) {
+func (v *LayoutView) ComputeScrollbars(includeScrollbarGutter ShouldIncludeScrollbarGutter) PhysicalEdges {
+	if v == nil || !v.hasHorizontalScrollbar && !v.hasVerticalScrollbar &&
+		(v.style.ScrollbarGutter == "" || includeScrollbarGutter == ExcludeScrollbarGutter) {
 		return PhysicalEdges{}
 	}
 	// The view as a box: a scrollbar that exists is an `overflow: scroll`
@@ -182,12 +185,18 @@ func (v *LayoutView) ComputeScrollbars() PhysicalEdges {
 	if v.placeVerticalScrollbarOnLeft {
 		wdm.Dir = DirectionRTL
 	}
-	scrollbars := computeScrollbarsInternal(nil, boxStyle, wdm, IncludeScrollbarGutter)
+	scrollbars := computeScrollbarsInternal(nil, boxStyle, wdm, includeScrollbarGutter)
 	if v.heightIsAuto {
 		// The bottom edge is the placeholder height's, not the target's.
 		scrollbars.Bottom = 0
 	}
 	return scrollbars
+}
+
+// ScrollBox returns the box that carries the view's scroll offset and
+// range, nil when the view is not scrolled (a frame's view).
+func (v *LayoutView) ScrollBox() *Box {
+	return v.scrollBox
 }
 
 // Size returns the viewport's size, scrollbars included.
@@ -208,7 +217,7 @@ func (v *LayoutView) Size() PhysicalSize {
 // containing block the orthogonal-flow fallback reads stays the whole
 // viewport (LayoutView::InitialContainingBlockSize, layout_view.cc:380-383).
 func (v *LayoutView) OverflowClipRect() PhysicalRect {
-	sb := v.ComputeScrollbars()
+	sb := v.ComputeScrollbars(IncludeScrollbarGutter)
 	return PhysicalRect{
 		Offset: PhysicalOffset{X: sb.Left, Y: sb.Top},
 		Size: PhysicalSize{
