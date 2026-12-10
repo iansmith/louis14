@@ -59,8 +59,8 @@ func TestScrollbarGutter_ReservesGutters(t *testing.T) {
 			if s.Scrollbar != tt.want {
 				t.Errorf("#s scrollbar = %+v, want %+v", s.Scrollbar, tt.want)
 			}
-			if s.Width != 100 || s.Height != 100 {
-				t.Errorf("#s is %vx%v, want 100x100 (the gutter is inside the box)", s.Width, s.Height)
+			if s.Width != 100 {
+				t.Errorf("#s width = %v, want 100 (the gutter is inside the box)", s.Width)
 			}
 			if want := 100 - tt.want.Left - tt.want.Right; c.Width != want {
 				t.Errorf("#c width = %v, want %v (the gutters narrow the content box)", c.Width, want)

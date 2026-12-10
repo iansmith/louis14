@@ -1,5 +1,7 @@
 package layout
 
+import "louis14/pkg/css"
+
 // The per-box layout results of Blink's LayoutBox (layout_box.h:475-512,
 // :605-635; layout_box.cc:2658-2820 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), kept on louis14's
@@ -91,4 +93,134 @@ func (n *LayoutInputNode) PhysicalFragments() []*PhysicalFragment {
 		fragments[i] = r.Fragment
 	}
 	return fragments
+}
+
+// The scrollbar geometry of LayoutBox (core/layout/layout_box.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as functions of the node and
+// its style.
+
+// ScrollbarOrientation mirrors Blink's ScrollbarOrientation
+// (core/scroll/scroll_types.h:144 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ScrollbarOrientation int
+
+const (
+	HorizontalScrollbar ScrollbarOrientation = iota
+	VerticalScrollbar
+)
+
+// ShouldIncludeScrollbarGutter mirrors Blink's enum of the same name
+// (core/layout/layout_box.h:73-76 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ShouldIncludeScrollbarGutter int
+
+const (
+	ExcludeScrollbarGutter ShouldIncludeScrollbarGutter = iota
+	IncludeScrollbarGutter
+)
+
+// hasScrollbarGutters reports whether the box reserves a scrollbar-gutter
+// for the scrollbar of the given orientation: its scrollbar-gutter is
+// stable, the scrollbar is its block-direction one (the vertical scrollbar
+// in a horizontal writing mode, the horizontal one in a vertical writing
+// mode), the overflow along it is auto, scroll or hidden, and the box is
+// not the viewport-defining element, whose gutter is the viewport's.
+// Mirrors LayoutBox::HasScrollbarGutters (core/layout/layout_box.cc:
+// 1551-1575 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has
+// classic scrollbars only, so UsesOverlayScrollbars is never true; a nil
+// node (a style-only caller) is not the viewport-defining element.
+func hasScrollbarGutters(node *LayoutInputNode, style *css.Style, wdm WritingDirectionMode, orientation ScrollbarOrientation) bool {
+	if style.IsScrollbarGutterAuto() {
+		return false
+	}
+	overflow, isBlockDirectionScrollbar := style.GetOverflowX(), wdm.IsVertical()
+	if orientation == VerticalScrollbar {
+		overflow, isBlockDirectionScrollbar = style.GetOverflowY(), wdm.IsHorizontal()
+	}
+	return isBlockDirectionScrollbar &&
+		(overflow == css.OverflowAuto || overflow == css.OverflowScroll || overflow == css.OverflowHidden) &&
+		(node == nil || node != node.ViewportDefiningElement())
+}
+
+// computeScrollbarsInternal is the box's scrollbars as physical edges: each
+// scrollbar that exists (scrollbarExistence) on its side, and, with
+// includeScrollbarGutter, the gutters scrollbar-gutter reserves instead —
+// on the scrollbar's side and, for both-edges, the opposite one — whether
+// or not the scrollbar exists. The horizontal scrollbar is on the bottom;
+// the vertical one on the right, or the left per
+// placeVerticalScrollbarOnLeft. wdm is the box's own writing direction.
+// Mirrors LayoutBox::ComputeScrollbarsInternal (core/layout/layout_box.cc:
+// 1577-1630 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a gutter is as
+// thick as the scrollbar would be (HypotheticalScrollbarThickness,
+// layout_box.cc:449-466). Not ported: kClampToContentBox, which only
+// OriginAdjustmentForScrollbars passes.
+func computeScrollbarsInternal(node *LayoutInputNode, style *css.Style, wdm WritingDirectionMode, includeScrollbarGutter ShouldIncludeScrollbarGutter) PhysicalEdges {
+	var scrollbars PhysicalEdges
+	thickness := classicScrollbarWidth(style)
+	if thickness == 0 {
+		return scrollbars
+	}
+	hasHorizontal, hasVertical := scrollbarExistence(node, style)
+	includeGutter := includeScrollbarGutter == IncludeScrollbarGutter
+
+	if includeGutter && hasScrollbarGutters(node, style, wdm, VerticalScrollbar) {
+		if placeVerticalScrollbarOnLeft(wdm) {
+			scrollbars.Left = thickness
+			if style.IsScrollbarGutterBothEdges() {
+				scrollbars.Right = thickness
+			}
+		} else {
+			scrollbars.Right = thickness
+			if style.IsScrollbarGutterBothEdges() {
+				scrollbars.Left = thickness
+			}
+		}
+	} else if hasVertical {
+		if placeVerticalScrollbarOnLeft(wdm) {
+			scrollbars.Left = thickness
+		} else {
+			scrollbars.Right = thickness
+		}
+	}
+
+	if includeGutter && hasScrollbarGutters(node, style, wdm, HorizontalScrollbar) {
+		scrollbars.Bottom = thickness
+		if style.IsScrollbarGutterBothEdges() {
+			scrollbars.Top = thickness
+		}
+	} else if hasHorizontal {
+		scrollbars.Bottom = thickness
+	}
+	return scrollbars
+}
+
+// ShouldPlaceVerticalScrollbarOnLeft mirrors LayoutBox::
+// ShouldPlaceVerticalScrollbarOnLeft (core/layout/layout_box.h:734-737 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; placeVerticalScrollbarOnLeft).
+func (b *Box) ShouldPlaceVerticalScrollbarOnLeft() bool {
+	return b.Style != nil && placeVerticalScrollbarOnLeft(NewWritingDirectionMode(b.Style))
+}
+
+// ComputeScrollbars is the box's scrollbars as laid out: with
+// IncludeScrollbarGutter everything reserved between its border and
+// padding (Scrollbar), with ExcludeScrollbarGutter only the scrollbars
+// that exist, each on its side. Mirrors LayoutBox::ComputeScrollbarsInternal
+// (core/layout/layout_box.cc:1577-1630 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) read back from the box.
+func (b *Box) ComputeScrollbars(includeScrollbarGutter ShouldIncludeScrollbarGutter) css.BoxEdge {
+	if includeScrollbarGutter == IncludeScrollbarGutter {
+		return b.Scrollbar
+	}
+	var scrollbars css.BoxEdge
+	if b.HasVerticalScrollbar {
+		if b.ShouldPlaceVerticalScrollbarOnLeft() {
+			scrollbars.Left = b.Scrollbar.Left
+		} else {
+			scrollbars.Right = b.Scrollbar.Right
+		}
+	}
+	if b.HasHorizontalScrollbar {
+		scrollbars.Bottom = b.Scrollbar.Bottom
+	}
+	return scrollbars
 }

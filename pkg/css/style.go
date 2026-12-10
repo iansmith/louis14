@@ -12275,17 +12275,61 @@ func (s *Style) GetScrollbarColor() ScrollbarColorValue {
 	return ScrollbarColorValue{IsAuto: true}
 }
 
-// GetScrollbarGutter returns the scrollbar-gutter value (default: "auto").
-func (s *Style) GetScrollbarGutter() string {
-	v, ok := s.Get("scrollbar-gutter")
-	if !ok {
-		return "auto"
+// ScrollbarGutter is the computed scrollbar-gutter value as flags. Mirrors
+// Blink's ScrollbarGutter (core/style/computed_style_constants.h:521-526 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ScrollbarGutter uint8
+
+const (
+	ScrollbarGutterAuto      ScrollbarGutter = 0x0
+	ScrollbarGutterStable    ScrollbarGutter = 0x1
+	ScrollbarGutterBothEdges ScrollbarGutter = 0x2
+)
+
+// ScrollbarGutter returns the computed scrollbar-gutter value:
+// `auto | stable && both-edges?`. Anything else is auto. Mirrors
+// ScrollbarGutter::ParseSingleValue (core/css/properties/longhands/
+// longhands_custom.cc:8938-8977) and StyleBuilderConverter::
+// ConvertScrollbarGutter (core/css/resolver/style_builder_converter.cc:
+// 3792-3809 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no
+// parse-time validation of the property, so an invalid declaration is
+// read as auto here instead of being dropped from the cascade.
+func (s *Style) ScrollbarGutter() ScrollbarGutter {
+	v, _ := s.Get("scrollbar-gutter")
+	flags := ScrollbarGutterAuto
+	for _, ident := range strings.Fields(strings.ToLower(v)) {
+		flag := ScrollbarGutterAuto
+		switch ident {
+		case "stable":
+			flag = ScrollbarGutterStable
+		case "both-edges":
+			flag = ScrollbarGutterBothEdges
+		}
+		if flag == ScrollbarGutterAuto || flags&flag != 0 {
+			return ScrollbarGutterAuto
+		}
+		flags |= flag
 	}
-	v = strings.TrimSpace(strings.ToLower(v))
-	if v == "" {
-		return "auto"
+	if flags&ScrollbarGutterStable == 0 {
+		return ScrollbarGutterAuto
 	}
-	return v
+	return flags
+}
+
+// IsScrollbarGutterAuto / IsScrollbarGutterStable /
+// IsScrollbarGutterBothEdges mirror the ComputedStyle predicates
+// (core/style/computed_style.h:762-770 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) IsScrollbarGutterAuto() bool {
+	return s.ScrollbarGutter() == ScrollbarGutterAuto
+}
+
+func (s *Style) IsScrollbarGutterStable() bool {
+	return s.ScrollbarGutter()&ScrollbarGutterStable != 0
+}
+
+func (s *Style) IsScrollbarGutterBothEdges() bool {
+	return s.ScrollbarGutter()&ScrollbarGutterBothEdges != 0
 }
 
 // GetScrollbarWidth returns the scrollbar-width keyword (default: "auto").

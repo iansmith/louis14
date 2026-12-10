@@ -887,13 +887,17 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 			clipW = box.Width + edgeLeft + edgeRight
 			clipH = box.Height + edgeTop + edgeBottom
 		default:
-			// Overflow clip defaults to the padding box minus the scrollbar gutter.
-			// Per CSS Overflow §3, overflow:scroll/auto clips to the scrollable viewport,
-			// which excludes the scrollbar reservation.
-			padX = box.X + box.Border.Left + box.Scrollbar.Left
-			padY = box.Y + box.Border.Top + box.Scrollbar.Top
-			clipW = box.Width - box.Border.Left - box.Border.Right - box.Scrollbar.Left - box.Scrollbar.Right
-			clipH = box.Height - box.Border.Top - box.Border.Bottom - box.Scrollbar.Top - box.Scrollbar.Bottom
+			// Overflow clip defaults to the padding box minus the
+			// scrollbars that exist. The gutters scrollbar-gutter adds
+			// do not occlude the content underneath, so they are not
+			// clipped out (ExcludeScrollbars with kExcludeScrollbarGutter
+			// in LayoutBox::OverflowClipRect, layout_box.cc:2410-2416 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			sb := box.ComputeScrollbars(layout.ExcludeScrollbarGutter)
+			padX = box.X + box.Border.Left + sb.Left
+			padY = box.Y + box.Border.Top + sb.Top
+			clipW = box.Width - box.Border.Left - box.Border.Right - sb.Left - sb.Right
+			clipH = box.Height - box.Border.Top - box.Border.Bottom - sb.Top - sb.Bottom
 		}
 		if clipW < 0 {
 			clipW = 0
