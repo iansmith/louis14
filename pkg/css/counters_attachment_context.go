@@ -255,13 +255,19 @@ func (c *CountersAttachmentContext) EnterObject(node *html.Node, style *Style, m
 	}
 	c.enterCounter++
 	c.enterOrder[node] = c.enterCounter
-	// Record display:contents so ancestry lookups can skip this node
-	// (Blink LayoutTreeBuilderTraversal::LayoutParent). We read the
-	// computed `display` value rather than depending on
-	// DisplayType enum constants so this package stays free of
-	// LayoutType imports.
-	if disp, ok := style.Get("display"); ok && strings.EqualFold(strings.TrimSpace(disp), "contents") {
+	// A display:contents element has no LayoutObject, and Blink enters
+	// only an element that has one (Element::AttachLayoutTree,
+	// core/dom/element.cc:4699-4701 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its counter properties and
+	// its style containment do nothing. The same holds for a
+	// display:contents ::before or ::after, whose box has a style that
+	// keeps only what is inherited and the content
+	// (PseudoElement::AdjustedLayoutStyle, core/dom/pseudo_element.cc:
+	// 422-441). The node is recorded so ancestry lookups can skip it
+	// (Blink LayoutTreeBuilderTraversal::LayoutParent).
+	if style.GetDisplay() == DisplayContents {
 		c.displayContents[node] = true
+		return
 	}
 	directives := c.parseCounterDirectives(node, style)
 	for _, d := range directives {
@@ -305,7 +311,8 @@ func ownListCounter(node *html.Node, directives []CounterDirective) string {
 // appear later in document order, which never happens in a pre-order
 // traversal.
 func (c *CountersAttachmentContext) LeaveObject(node *html.Node, style *Style) {
-	if node == nil || style == nil {
+	if node == nil || style == nil || style.GetDisplay() == DisplayContents {
+		// EnterObject did nothing for a display:contents element.
 		return
 	}
 	directives := c.parseCounterDirectives(node, style)

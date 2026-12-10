@@ -603,9 +603,9 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 	contentsStyle := b.styles[contents]
 	var out []*LayoutInputNode
 
-	// Enter the contents element's counter scope before expanding so any
-	// counter-reset / counter-increment it declares is visible to its
-	// pseudo-elements' content() reads. The scope is left after expansion.
+	// Make the contents element known to the counter context, which skips
+	// it when it looks for a counter's layout parent. Its own counter
+	// properties do nothing: it has no box (EnterObject).
 	if contentsStyle != nil {
 		b.counterCtx.EnterObject(contents, contentsStyle, nil)
 		defer b.counterCtx.LeaveObject(contents, contentsStyle)
