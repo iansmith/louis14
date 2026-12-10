@@ -400,9 +400,9 @@ func resolvePositionedRootOffset(
 // writing direction rootWDM (StyleResolver::PropagateStyleToViewport). The
 // view itself is a scroll container with no border or padding.
 //
-// Not ported: is_view_ — Blink's view leaves its fixed-position children
-// out (scrollable_overflow_calculator.cc @ a9f50e522efa); louis14's lie
-// inside the root fragment and count through it.
+// The view's fixed-position children are not in it (Blink's is_view_):
+// louis14 keeps them in the root fragment, whose own scrollable overflow
+// leaves them out (updateScrollableOverflow).
 //
 // louis14 stand-in: viewport is the viewport-defining element, which
 // louis14 still lays out as a scroll container (Blink's is not one: its

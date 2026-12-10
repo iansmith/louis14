@@ -58,6 +58,12 @@ type LayoutContext struct {
 	// the context. Empty outside an SVG image.
 	SVGRootContainerSize geometry.PhysicalSize
 
+	// ViewportHeightIsAuto is set when ViewportHeight is a placeholder: the
+	// render's target is as tall as the document, so the viewport has no
+	// height of its own (LayoutEngine.SetViewportHeightIsAuto). Read by
+	// the LayoutView. No Blink analog.
+	ViewportHeightIsAuto bool
+
 	// DocumentFetcher for loading nested documents (iframe, object).
 	DocumentFetcher DocumentFetcher
 

@@ -29,6 +29,12 @@ type LayoutView struct {
 	// size is the viewport: the frame view's size, scrollbars included
 	// (LayoutView::InitialContainingBlockSize, layout_view.cc:380-383).
 	size PhysicalSize
+	// heightIsAuto is set when size.Height is a placeholder: the render's
+	// target is as tall as the document (LayoutContext.
+	// ViewportHeightIsAuto). Such a view has no bottom edge, so it
+	// reserves nothing there (ComputeScrollbars), and the document never
+	// overflows it vertically (updateAfterLayout). No Blink analog.
+	heightIsAuto bool
 	// style is the viewport's propagated style
 	// (StyleResolver::PropagateStyleToViewport).
 	style css.ViewportStyle
@@ -82,8 +88,9 @@ func PropagateStyleToViewport(root *LayoutInputNode) css.ViewportStyle {
 // object) document.
 func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFrame bool) *LayoutView {
 	v := &LayoutView{
-		size:  PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight},
-		style: PropagateStyleToViewport(root),
+		size:         PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight},
+		heightIsAuto: ctx.ViewportHeightIsAuto,
+		style:        PropagateStyleToViewport(root),
 	}
 	if !isOutermostMainFrame {
 		if body := root.FirstBodyElement(); body != nil && body.Style() != nil {
@@ -181,7 +188,12 @@ func (v *LayoutView) ComputeScrollbars() PhysicalEdges {
 	if v.placeVerticalScrollbarOnLeft {
 		wdm.Dir = DirectionRTL
 	}
-	return computeScrollbarsInternal(nil, boxStyle, wdm, IncludeScrollbarGutter)
+	scrollbars := computeScrollbarsInternal(nil, boxStyle, wdm, IncludeScrollbarGutter)
+	if v.heightIsAuto {
+		// The bottom edge is the placeholder height's, not the target's.
+		scrollbars.Bottom = 0
+	}
+	return scrollbars
 }
 
 // Size returns the viewport's size, scrollbars included.
@@ -226,23 +238,30 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 //
 // Scrollbars are only added: once the document is laid out inside a
 // scrollbar, it stays, as Blink's do during the relayout they cause.
-// louis14 judges nothing for a viewport-defining element whose overflow is
-// visible on both axes (hasPropagatedOverflow).
+// Another layout is asked for only when the rect the document is laid out
+// in changed: a scrollbar that fills a gutter already reserved, or is as
+// thick as `scrollbar-width: none`, moves nothing.
+//
+// louis14 limits: nothing is judged for a viewport-defining element whose
+// overflow is visible on both axes (hasPropagatedOverflow), and no vertical
+// scrollbar is judged for an auto-height view (heightIsAuto): its height is
+// a placeholder the target does not have, and a target as tall as the
+// document scrolls nowhere vertically.
 func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect) bool {
 	if !v.hasPropagatedOverflow {
 		return false
 	}
-	client := v.OverflowClipRect().Size
-	changed := false
+	before := v.OverflowClipRect()
+	client := before.Size
 	if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
 		math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(client.Width) {
-		v.hasHorizontalScrollbar, changed = true, true
+		v.hasHorizontalScrollbar = true
 	}
-	if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar &&
+	if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto &&
 		math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(client.Height) {
-		v.hasVerticalScrollbar, changed = true, true
+		v.hasVerticalScrollbar = true
 	}
-	return changed
+	return v.OverflowClipRect() != before
 }
 
 // layoutViewMaxLayouts bounds the layouts of one document while the view's

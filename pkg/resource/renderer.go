@@ -91,7 +91,9 @@ func (r *Louis14Renderer) RenderAutoHeight(htmlContent string, width int) (*imag
 
 	// Layout pass to measure content height
 	newEngine := func() *layout.LayoutEngine {
-		return newLayoutEngine(viewportWidth, viewportHeight, imageFetcher)
+		le := newLayoutEngine(viewportWidth, viewportHeight, imageFetcher)
+		le.SetViewportHeightIsAuto(true)
+		return le
 	}
 	layoutEngine := newEngine()
 	boxes := layoutEngine.Layout(doc)

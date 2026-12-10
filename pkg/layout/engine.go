@@ -24,6 +24,9 @@ type LayoutEngine struct {
 
 	// svgRootContainerSize: see SetSVGRootContainerSize.
 	svgRootContainerSize geometry.PhysicalSize
+
+	// viewportHeightIsAuto: see SetViewportHeightIsAuto.
+	viewportHeightIsAuto bool
 }
 
 type viewport struct {
@@ -55,6 +58,16 @@ func (le *LayoutEngine) SetDocumentFetcher(fetcher DocumentFetcher) {
 // svg_image.cc:462-466 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (le *LayoutEngine) SetSVGRootContainerSize(size geometry.PhysicalSize) {
 	le.svgRootContainerSize = size
+}
+
+// SetViewportHeightIsAuto says the viewport has no height of its own: the
+// engine's viewport height is a placeholder for a render whose target is
+// as tall as the document (an auto-height render). The LayoutView then has
+// no bottom edge to reserve a scrollbar at and nothing to scroll
+// vertically (LayoutContext.ViewportHeightIsAuto). No Blink analog: a
+// frame view always has a size.
+func (le *LayoutEngine) SetViewportHeightIsAuto(auto bool) {
+	le.viewportHeightIsAuto = auto
 }
 
 // SetFontConfig sets the font configuration for text measurement during layout.
@@ -108,6 +121,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 		ComputedStyles:  computedStyles,
 
 		SVGRootContainerSize: le.svgRootContainerSize,
+		ViewportHeightIsAuto: le.viewportHeightIsAuto,
 	}
 
 	// Phase 3: Find the root element (skip document-level wrapper nodes).

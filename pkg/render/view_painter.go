@@ -32,18 +32,19 @@ type ViewPainter struct {
 	transferringBody *layout.LayoutInputNode
 	// style is the view's propagated background.
 	style css.ViewportStyle
-	// viewRect is the part of the view this renderer paints, in document
-	// space: the canvas, the embedder's viewport rect, or a nested
-	// document's frame viewport. It can be smaller than the viewport
-	// layout used: an auto-height render lays out in a tall viewport and
-	// paints a target as tall as the content.
+	// viewRect is the view as this renderer paints it, in document space:
+	// the canvas, the embedder's viewport rect, or a nested document's
+	// frame viewport. It can be larger than the viewport layout used: an
+	// auto-height render paints a target as tall as the document.
 	viewRect geometry.PhysicalRect
 	// backgroundRect is the view's background rect in document space
 	// (ViewPainter::BackgroundRect, view_painter.cc:454-459): the view's
 	// overflow clip rect (LayoutView::BackgroundRect, see newViewPainter)
-	// — the viewport layout used less the scrollbars and scrollbar gutters
-	// the view reserves in it (layout.LayoutView.OverflowClipRect) — as far
-	// as viewRect shows it.
+	// — viewRect less the scrollbars and scrollbar gutters the view
+	// reserves (LayoutView::OverflowClipRectInternal → ExcludeScrollbars,
+	// layout/layout_view.cc:613-639 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; layout.LayoutView.
+	// ComputeScrollbars).
 	backgroundRect geometry.PhysicalRect
 }
 
@@ -75,13 +76,15 @@ func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *Vi
 	} else if r.embeddedViewport.W > 0 && r.embeddedViewport.H > 0 {
 		rect = toLayoutRect(0, 0, r.embeddedViewport.W, r.embeddedViewport.H)
 	}
-	// The overflow clip rect sits in the viewport layout used, whose
-	// origin is rect's.
+	// The scrollbars and gutters the view reserves, taken off the rect
+	// this renderer paints: the target can be larger than the viewport
+	// layout used (an auto-height render taller than its placeholder
+	// viewport, a target wider than a meta viewport width), and the
+	// document is painted across all of it.
 	backgroundRect := rect
 	if view := root.LayoutView(); view != nil {
-		clip := view.OverflowClipRect()
-		backgroundRect = rect.Intersect(toLayoutRect(
-			rect.Offset.LeftF64()+clip.Offset.X, rect.Offset.TopF64()+clip.Offset.Y, clip.Size.Width, clip.Size.Height))
+		sb := view.ComputeScrollbars()
+		backgroundRect = rect.Contract(toLayoutStrut(css.BoxEdge{Top: sb.Top, Right: sb.Right, Bottom: sb.Bottom, Left: sb.Left}))
 	}
 	return &ViewPainter{
 		rootLayer:        rootLayer,
