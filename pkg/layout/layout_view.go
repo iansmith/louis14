@@ -271,7 +271,9 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 // HasHorizontalOverflow / HasVerticalOverflow, core/paint/
 // paint_layer_scrollable_area.cc:1732-1849, :1368-1390 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, run for the LayoutView from
-// UpdateAfterLayout, :1021-1075).
+// UpdateAfterLayout, :1021-1075). None is added along an axis the view has
+// no size across: nothing of the document is visible there
+// (VisibleContentRect(kIncludeScrollbars), :1836-1848).
 //
 // Scrollbars are only added: once the document is laid out inside a
 // scrollbar, it stays, as Blink's do during the relayout they cause. A
@@ -303,11 +305,11 @@ func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect)
 		scrollbars := v.ComputeScrollbars(ExcludeScrollbarGutter)
 		clientWidth := v.size.Width - scrollbars.Left - scrollbars.Right
 		clientHeight := v.size.Height - scrollbars.Top - scrollbars.Bottom
-		if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
+		if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar && v.size.Height != 0 &&
 			math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(clientWidth) {
 			v.hasHorizontalScrollbar, added = true, true
 		}
-		if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto &&
+		if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar && !v.heightIsAuto && v.size.Width != 0 &&
 			math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(clientHeight) {
 			v.hasVerticalScrollbar, added = true, true
 		}
