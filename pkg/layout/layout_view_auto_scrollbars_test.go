@@ -1,0 +1,188 @@
+package layout
+
+import (
+	"strings"
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+)
+
+// TestLayoutViewAutoScrollbars_AnyOverflowingDocument pins the viewport's
+// auto scrollbars for documents that set no overflow at all (LOU-1083):
+// `visible` on the viewport-defining element propagates to the viewport as
+// `auto` (StyleResolver::PropagateStyleToViewport, core/css/resolver/
+// style_resolver.cc:3599-3611 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// so the view gets a scrollbar on each axis the document overflows it on
+// (PaintLayerScrollableArea::ComputeScrollbarExistence, core/paint/
+// paint_layer_scrollable_area.cc:1732-1849, same SHA) and the document is
+// laid out inside it.
+//
+// Every row is Chrome 157's answer (headless, 800px wide, 15px scrollbars):
+// `width: 100%` 785 and a `right: 0` fixed box ending at 785 for a vertical
+// scrollbar, a `bottom: 0` fixed box lifted by 15 for a horizontal one.
+// Overflow above or left of the view's scroll origin, a fixed-position box
+// the view contains, and anything clipped by an `overflow: hidden` box
+// scroll nothing.
+func TestLayoutViewAutoScrollbars_AnyOverflowingDocument(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	const vw, vh = 800.0, 600.0
+	tests := []struct {
+		name, css, content    string
+		wantRight, wantBottom float64 // the viewport's scrollbars
+		skipWidth             bool    // #p's width does not show the scrollbar (vertical mode, negative width)
+	}{
+		{"tall", "", `<div style="height: 3000px"></div>`, sb, 0, false},
+		{"wide", "", `<div style="height: 100px; width: 3000px"></div>`, 0, sb, false},
+		{"tall and wide", "", `<div style="height: 3000px; width: 3000px"></div>`, sb, sb, false},
+		{"tall, and too wide once the vertical scrollbar is there", "", `<div style="height: 100px; width: 790px"></div><div style="height: 3000px"></div>`, sb, sb, false},
+		{"nothing overflows", "", `<div style="height: 100px"></div>`, 0, 0, false},
+		{"tall and wide under a hidden root", "html { overflow: hidden }", `<div style="height: 3000px; width: 3000px"></div>`, 0, 0, false},
+		{"tall under a hidden body", "body { overflow: hidden }", `<div style="height: 3000px"></div>`, 0, 0, false},
+		{"tall content clipped by a hidden box", "", `<div style="height: 100px; overflow: hidden"><div style="height: 3000px"></div></div>`, 0, 0, false},
+		{"tall float", "", `<div style="float: left; height: 3000px; width: 10px"></div>`, sb, 0, false},
+
+		{"vertical-rl root", "html { writing-mode: vertical-rl }", `<div style="width: 3000px; height: 100px"></div>`, 0, sb, true},
+		{"vertical-rl body", "body { writing-mode: vertical-rl }", `<div style="width: 3000px; height: 100px"></div>`, 0, sb, true},
+		{"vertical-lr root", "html { writing-mode: vertical-lr }", `<div style="width: 3000px; height: 100px"></div>`, 0, sb, true},
+
+		{"absolute box below the viewport", "", `<div style="height: 100px"></div><div style="position: absolute; top: 580px; height: 100px; width: 10px"></div>`, sb, 0, false},
+		{"absolute box above and left of the viewport", "", `<div style="height: 100px"></div><div style="position: absolute; top: -580px; left: -500px; height: 100px; width: 10px"></div>`, 0, 0, false},
+		{"negative margin-right", "", `<div style="height: 100px; margin-right: -100px"></div>`, 0, sb, false},
+		{"negative margin-left and margin-top", "", `<div style="height: 100px; margin-left: -100px; margin-top: -50px"></div>`, 0, 0, false},
+		{"translated below the viewport", "", `<div style="height: 100px; transform: translateY(550px)"></div>`, sb, 0, false},
+		{"translated past the right edge", "", `<div style="height: 100px; transform: translateX(100px)"></div>`, 0, sb, false},
+		{"translated past the left edge", "", `<div style="height: 100px; transform: translateX(-900px)"></div>`, 0, 0, false},
+		{"relatively positioned root, shifted down", "html { position: relative; top: 550px }", `<div style="height: 100px"></div>`, sb, 0, false},
+		{"relatively positioned root, shifted right", "html { position: relative; left: 100px }", `<div style="height: 100px"></div>`, 0, sb, false},
+
+		{"root margin-bottom", "html { margin-bottom: 3000px }", `<div style="height: 100px"></div>`, sb, 0, false},
+		{"root margin-right", "html { margin-right: 3000px }", `<div style="height: 100px"></div>`, 0, sb, true},
+		{"body margin-bottom", "body { margin-bottom: 3000px }", `<div style="height: 100px"></div>`, sb, 0, false},
+		{"root padding-bottom", "html { padding-bottom: 3000px }", `<div style="height: 100px"></div>`, sb, 0, false},
+
+		// The fixed-position boxes the view contains are not in its
+		// scrollable overflow, wherever they sit in the tree; one a
+		// transformed ancestor contains overflows through that ancestor.
+		{"fixed box past the viewport", "", `<div style="position: fixed; top: 0; height: 3000px; width: 3000px"></div>`, 0, 0, false},
+		{"fixed box nested in a box that does not contain it", "", `<div><div style="position: fixed; top: 0; height: 3000px; width: 10px"></div></div>`, 0, 0, false},
+		{"fixed box nested in a relatively positioned hidden box", "", `<div style="position: relative; overflow: hidden; height: 50px"><div style="position: fixed; top: 0; height: 3000px; width: 3000px"></div></div>`, 0, 0, false},
+		{"fixed box contained by a transformed box", "", `<div style="transform: translateX(0)"><div style="position: fixed; top: 0; height: 3000px; width: 10px"></div></div>`, sb, 0, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!doctype html><style>html, body { margin: 0 } `+tt.css+`</style>`+tt.content+
+				`<div id="p" style="width: 100%; height: 1px"></div><div id="f" style="position: fixed; right: 0; bottom: 0; width: 10px; height: 10px"></div>`)
+			right, bottom := vw-tt.wantRight, vh-tt.wantBottom
+			if p := findBoxByID(root, "p"); !tt.skipWidth && p.Width != right {
+				t.Errorf("width: 100%% is %v, want %v", p.Width, right)
+			}
+			if f := findBoxByID(root, "f"); f.X+f.Width != right || f.Y+f.Height != bottom {
+				t.Errorf("fixed box ends at (%v, %v), want (%v, %v)", f.X+f.Width, f.Y+f.Height, right, bottom)
+			}
+		})
+	}
+}
+
+// TestLayoutViewAutoScrollbars_NestedDocument pins the same for a frame's
+// document, whose viewport is the frame's content box: a tall document in
+// a 300x200 iframe is laid out 300 less the scrollbar wide, a short one
+// 300, and `scrolling="no"` on the iframe turns the frame's scrollbars off
+// (LayoutView::CalculateScrollbarModes reads FrameOwner::ScrollbarMode,
+// core/layout/layout_view.cc:702-707 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 157: 285, 300, 300.
+func TestLayoutViewAutoScrollbars_NestedDocument(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	inner := func(height string) string {
+		return `<!doctype html><style>html, body { margin: 0 }</style><div style='height: ` + height + `'></div><div id='p' style='width: 100%; height: 1px'></div>`
+	}
+	tests := []struct {
+		name, attrs, height string
+		want                float64
+	}{
+		{"tall", "", "3000px", 300 - sb},
+		{"short", "", "50px", 300},
+		{"tall, scrolling=no", `scrolling="no"`, "3000px", 300},
+		{"tall, scrolling=NO", `scrolling="NO"`, "3000px", 300},
+		{"tall, scrolling=yes", `scrolling="yes"`, "3000px", 300 - sb},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := html.Parse(`<!doctype html><style>html, body { margin: 0 } iframe { border: 0; width: 300px; height: 200px; display: block }</style>` +
+				`<iframe id="i" ` + tt.attrs + ` srcdoc="` + inner(tt.height) + `"></iframe>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := NewLayoutEngine(800, 600)
+			engine.Layout(doc)
+			owner := elementByID(doc.Root, "i")
+			if owner == nil || owner.NestedDocument == nil {
+				t.Fatal("the iframe has no content document")
+			}
+			p := engine.NodeBoxes()[elementByID(owner.NestedDocument.Root, "p")]
+			if p == nil {
+				t.Fatal("missing #p in the content document")
+			}
+			if p.Width != tt.want {
+				t.Errorf("width: 100%% in the frame is %v, want %v", p.Width, tt.want)
+			}
+		})
+	}
+}
+
+// TestLayoutViewAutoScrollbars_RelayoutDoesNotCountTwice pins that the
+// layouts the view's auto scrollbars cause (layoutRootInView lays the root
+// out again inside each new scrollbar) leave counters, list ordinals and
+// generated content as one layout would: they belong to the layout tree,
+// which is built once. No Blink analog for the test itself: Blink's
+// counters live on LayoutCounter nodes of the layout tree too.
+func TestLayoutViewAutoScrollbars_RelayoutDoesNotCountTwice(t *testing.T) {
+	const page = `<!doctype html><style>
+		html, body { margin: 0 }
+		body { counter-reset: c }
+		.i { counter-increment: c }
+		.i::before { content: counter(c) "-" counters(c, ".") }
+		.tall { height: 3000px; width: 790px }
+	</style><body>
+		<div class="i"></div><div class="i"></div>
+		<ol><li>a</li><li>b</li><li>c</li></ol>
+		<div class="i"></div>
+		<div class="tall"></div>
+		<div id="p" style="width: 100%; height: 1px"></div>
+	</body>`
+	sb := classicScrollbarWidth(&css.Style{})
+	fl := layoutFallbackHTML(t, page, nil)
+	// Both scrollbars: the 790px box overflows once the vertical one is
+	// there, so the root was laid out three times.
+	if p := findBoxByID(fl.root, "p"); p.Width != 800-sb {
+		t.Fatalf("width: 100%% is %v, want %v: the view has no vertical scrollbar", p.Width, 800-sb)
+	}
+	if got, want := strings.Join(pseudoTexts(fl.root, "::before"), " "), "1-1 2-2 3-3"; got != want {
+		t.Errorf("::before texts %q, want %q", got, want)
+	}
+	if got, want := strings.Join(pseudoTexts(fl.root, "::marker"), " "), "1. 2. 3."; got != want {
+		t.Errorf("::marker texts %q, want %q", got, want)
+	}
+}
+
+// TestLayoutViewAutoScrollbars_AutoHeightViewHasNoVerticalOne pins that a
+// view whose height is a placeholder (LayoutEngine.SetViewportHeightIsAuto,
+// an auto-height render) still judges no vertical auto scrollbar: the
+// target is as tall as the document. It does get the horizontal one, which
+// reserves nothing at the placeholder's bottom edge.
+func TestLayoutViewAutoScrollbars_AutoHeightViewHasNoVerticalOne(t *testing.T) {
+	doc, err := html.Parse(`<!doctype html><style>html, body { margin: 0 }</style><div style="height: 12000px; width: 3000px"></div>` +
+		`<div id="p" style="width: 100%; height: 1px"></div><div id="f" style="position: fixed; right: 0; bottom: 0; width: 10px; height: 10px"></div>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := NewLayoutEngine(800, 10000)
+	engine.SetViewportHeightIsAuto(true)
+	root := engine.Layout(doc)[0]
+	if p := findBoxByID(root, "p"); p.Width != 800 {
+		t.Errorf("width: 100%% is %v, want 800", p.Width)
+	}
+	if f := findBoxByID(root, "f"); f.X+f.Width != 800 || f.Y+f.Height != 10000 {
+		t.Errorf("fixed box ends at (%v, %v), want (800, 10000)", f.X+f.Width, f.Y+f.Height)
+	}
+}
