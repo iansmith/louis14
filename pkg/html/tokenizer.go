@@ -309,23 +309,32 @@ func (t *Tokenizer) skipTo(target byte) error {
 	return nil
 }
 
-// ReadRawUntil reads raw content until the closing end tag is found (e.g., </script>).
-// This is used for raw text elements like <script> and <style> where '<' does not
-// start a new tag.
+// ReadRawUntil reads the content of a raw text or RCDATA element (<script>,
+// <style>, <title>, <noscript>), where '<' starts no tag, up to its end tag,
+// and consumes the end tag: `</endTag` in any case, followed by white
+// space, `/` or `>`, through the next `>`. That is the tokenizer's
+// "appropriate end tag" (HTML §13.2.5.11-13.2.5.17; HTMLTokenizer's RCDATA
+// / RAWTEXT / script-data end tag name states, core/html/parser/
+// html_tokenizer.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b — the file
+// is not in louis14's Blink cache): `</titlex>` is content, `</title >`
+// and `</title foo>` end the element. Without an end tag the content runs
+// to the end of the input.
 func (t *Tokenizer) ReadRawUntil(endTag string) string {
-	needle := "</" + endTag + ">"
-	needleLower := strings.ToLower(needle)
+	needle := "</" + endTag
 	start := t.pos
-	for t.pos+len(needle) <= len(t.input) {
-		// Case-insensitive match for the end tag
-		if strings.ToLower(t.input[t.pos:t.pos+len(needle)]) == needleLower {
-			content := t.input[start:t.pos]
-			t.pos += len(needle) // skip past </endTag>
-			return content
+	for ; t.pos+len(needle) < len(t.input); t.pos++ {
+		after := t.pos + len(needle)
+		if c := t.input[after]; !strings.EqualFold(t.input[t.pos:after], needle) || !isHTMLSpace(c) && c != '/' && c != '>' {
+			continue
 		}
-		t.pos++
+		content := t.input[start:t.pos]
+		if end := strings.IndexByte(t.input[after:], '>'); end >= 0 {
+			t.pos = after + end + 1
+		} else {
+			t.pos = len(t.input)
+		}
+		return content
 	}
-	// No closing tag found — consume everything remaining
 	content := t.input[start:]
 	t.pos = len(t.input)
 	return content

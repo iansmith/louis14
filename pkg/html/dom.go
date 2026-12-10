@@ -910,12 +910,12 @@ func serializeNode(sb *strings.Builder, n *Node) {
 // serialize unescaped. Mirrors MarkupFormatter::EntityMaskForText
 // (core/editing/serializers/markup_formatter.cc:394-426 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which returns
-// kEntityMaskInCdata for these parents. Blink's scripting-enabled
-// <noscript> case is omitted: louis14's parser tokenizes <noscript>
-// content as markup rather than raw text.
+// kEntityMaskInCdata for these parents, <noscript> among them when
+// scripting is enabled: the parser reads its content as raw text
+// (Parser.isTextOnlyElement).
 func isRawTextSerializationParent(tag string) bool {
 	switch tag {
-	case "script", "style", "xmp", "iframe", "plaintext", "noembed", "noframes":
+	case "script", "style", "xmp", "iframe", "plaintext", "noembed", "noframes", "noscript":
 		return true
 	}
 	return false

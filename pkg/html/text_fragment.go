@@ -158,7 +158,10 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 // ENTIRE subtree must be excluded from FindTextFragmentMatches's search
 // corpus — mirrors Blink's TextIterator, which by default only visits
 // nodes that have an associated LayoutObject; head/style/script/title/
-// meta/link/base never get one (UA `display: none`), so their text
+// meta/link/base never get one (UA `display: none`), nor does noscript,
+// scripting being on (HTMLNoScriptElement::LayoutObjectIsNeeded, which no
+// author `display` overrides; here it is the same overridable UA default
+// as the others), so their text
 // content (e.g. a <title>'s words, or raw CSS/JS source inside <style>/
 // <script>) is never "page text" a `:~:text=` directive could be
 // referring to. Regression-tested by
@@ -176,7 +179,7 @@ func collectTextRuns(root *Node) (runs []textRun, corpus string) {
 // pkg/html would cycle.
 func NonRenderedTextContainerTag(tag string) bool {
 	switch tag {
-	case "head", "style", "script", "meta", "title", "link", "base":
+	case "head", "style", "script", "meta", "title", "link", "base", "noscript":
 		return true
 	}
 	return false

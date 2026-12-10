@@ -203,9 +203,10 @@ func registerDocumentProperties(ctx *domContext, docObj *goja.Object, doc *html.
 	if bodyNode != nil {
 		docObj.Set("body", ctx.elementProxy(bodyNode))
 	} else {
-		// No <body> element (e.g. flat HTML without implicit <html><body>).
-		// Use a stub object so scripts that access document.body.offsetTop
-		// (a common layout-flush idiom) don't throw a TypeError.
+		// No <body> element: an XML document without one (the HTML tree
+		// builder always implies a body). Use a stub object so scripts
+		// that access document.body.offsetTop (a common layout-flush
+		// idiom) don't throw a TypeError.
 		stub := ctx.vm.NewObject()
 		for _, prop := range []string{"offsetTop", "offsetLeft", "offsetWidth", "offsetHeight"} {
 			_ = stub.Set(prop, 0)
