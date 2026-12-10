@@ -406,7 +406,7 @@ func (e *Engine) runInScript(fn func()) {
 //
 // louis14 has no frame loop of its own. Execute ends a frame after every
 // task; a frame (runAnimationFrame) ends the current one before it begins and
-// ends itself after its callback, so a style change belongs to the frame it
+// ends itself after its callbacks, so a style change belongs to the frame it
 // was made in.
 //
 // Blink recalculates only dirty style (Document::NeedsLayoutTreeUpdate).
@@ -446,14 +446,90 @@ func (e *Engine) updateAllLifecyclePhases() {
 	e.updateAnimations()
 }
 
+// frameCallback is a callback passed to requestAnimationFrame. Mirrors
+// blink::FrameCallback (core/dom/frame_request_callback_collection.h:22-49 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its id and whether it was
+// cancelled after its frame began to run its callbacks.
+type frameCallback struct {
+	id        int64
+	callback  goja.Callable
+	cancelled bool
+}
+
+// requestAnimationFrame registers callback for the next animation frame and
+// returns its id. Mirrors
+// FrameRequestCallbackCollection::RegisterFrameCallback
+// (core/dom/frame_request_callback_collection.cc:17-31 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// louis14 has no frame loop, so a call made outside an animation frame runs
+// frames then and there until no callback waits (runAnimationFrames): script
+// that asks for a frame has had it, and the frames its callbacks asked for,
+// when the call returns. A call made inside a frame only registers, as in
+// Blink: from a listener of the frame's events the callback runs in that
+// frame, from one of the frame's callbacks in the next one
+// (executeFrameCallbacks). Before Execute has a document the frame's
+// timestamp is 0 and no clock advances.
+func (e *Engine) requestAnimationFrame(callback goja.Callable) int64 {
+	e.nextCallbackID++
+	id := e.nextCallbackID
+	e.frameCallbacks = append(e.frameCallbacks, &frameCallback{id: id, callback: callback})
+	if !e.inAnimationFrame {
+		e.runAnimationFrames()
+		// The script that asked for the frame runs on.
+		e.needsLayoutTreeUpdate = true
+	}
+	return id
+}
+
+// cancelAnimationFrame cancels the callback with the given id if it has not
+// run: one waiting for its frame is removed, one the frame in progress has
+// not reached yet is skipped. Mirrors
+// FrameRequestCallbackCollection::CancelFrameCallback
+// (core/dom/frame_request_callback_collection.cc:33-57 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) cancelAnimationFrame(id int64) {
+	for i, callback := range e.frameCallbacks {
+		if callback.id == id {
+			e.frameCallbacks = slices.Delete(e.frameCallbacks, i, i+1)
+			return
+		}
+	}
+	for _, callback := range e.callbacksToInvoke {
+		if callback.id == id {
+			callback.cancelled = true
+			return
+		}
+	}
+}
+
+// maxAnimationFrames bounds the frames louis14 runs where a browser's frame
+// loop would run them (runAnimationFrames, runAnimationFramesWhileWaiting):
+// ten seconds of frames, the time wptrunner gives a reftest before it
+// reports a timeout.
+const maxAnimationFrames = 600
+
+// runAnimationFrames runs animation frames until no callback waits for one,
+// and gives up on a chain of callbacks that never ends (each asks for the
+// next frame) after maxAnimationFrames. No Blink analog: it stands in for
+// the browser's frame loop.
+func (e *Engine) runAnimationFrames() {
+	for frame := 0; len(e.frameCallbacks) > 0; frame++ {
+		if frame == maxAnimationFrames {
+			e.frameCallbacks = nil
+			return
+		}
+		e.runAnimationFrame()
+	}
+}
+
 // runAnimationFrame runs one animation frame: the current frame ends, the
 // clock advances by one html.ApproximateFrameTime (Blink
 // kApproximateFrameTime, core/animation/animation_clock.cc:40 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), the animations are serviced at
-// the new time, the animation frame events they queued are dispatched,
-// callback (nil for none) and then the callbacks the events' listeners
-// requested run with the frame time in ms as their DOMHighResTimeStamp, and
-// the frame's lifecycle update follows. Mirrors
+// the new time, the animation frame events they queued are dispatched, the
+// waiting frame callbacks run with the frame time in ms as their
+// DOMHighResTimeStamp, and the frame's lifecycle update follows. Mirrors
 // PageAnimator::ServiceScriptedAnimations
 // (core/page/page_animator.cc:66-112 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
@@ -464,19 +540,18 @@ func (e *Engine) updateAllLifecyclePhases() {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the lifecycle update is the rest
 // of the frame.
 //
-// A call made while a frame's events are being dispatched (a listener called
-// requestAnimationFrame) starts no frame: callback joins the callbacks of
-// the frame in progress, which run when every event has reached all of its
-// listeners. FrameRequestCallbackCollection::ExecuteFrameCallbacks runs the
-// callbacks registered before it starts, those the frame's own events
-// registered included
-// (core/dom/frame_request_callback_collection.cc:67-70 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (e *Engine) runAnimationFrame(callback goja.Callable) {
-	if e.dispatchingFrameEvents {
-		e.frameCallbacks = append(e.frameCallbacks, callback)
-		return
-	}
+// A frame that does not finish (a panic unwinds through it) takes its
+// callbacks with it: none is left for a later frame.
+func (e *Engine) runAnimationFrame() {
+	e.inAnimationFrame = true
+	finished := false
+	defer func() {
+		e.inAnimationFrame = false
+		e.callbacksToInvoke = nil
+		if !finished {
+			e.frameCallbacks = nil
+		}
+	}()
 	// What ran before the frame ran in the current frame: that frame ends
 	// (its style changes start their animations at its time) before the
 	// clock advances.
@@ -489,19 +564,30 @@ func (e *Engine) runAnimationFrame(callback goja.Callable) {
 	}
 	e.serviceAnimations()
 	e.dispatchAnimationFrameEvents()
-	// The callback that asked for the frame was registered before the
-	// frame's events ran, so it comes first. A callback may itself call
-	// requestAnimationFrame, which runs a later frame at once.
-	callbacks := e.frameCallbacks
-	e.frameCallbacks = nil
-	if callback != nil {
-		callbacks = append([]goja.Callable{callback}, callbacks...)
-	}
-	for _, callback := range callbacks {
-		e.needsLayoutTreeUpdate = true
-		callback(goja.Undefined(), e.vm.ToValue(frameTime)) //nolint:errcheck
-	}
+	e.executeFrameCallbacks(frameTime)
 	e.updateAllLifecyclePhases()
+	finished = true
+}
+
+// executeFrameCallbacks runs the callbacks registered before it starts, the
+// ones the frame's events registered included, with the frame's time. A
+// callback registered while they run waits for the next frame, and one
+// cancelled before its turn is skipped. Mirrors
+// FrameRequestCallbackCollection::ExecuteFrameCallbacks
+// (core/dom/frame_request_callback_collection.cc:59-99 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) executeFrameCallbacks(frameTime float64) {
+	// Callbacks registered from this point on are considered only for the
+	// "next" frame, not this one.
+	e.callbacksToInvoke, e.frameCallbacks = e.frameCallbacks, nil
+	for _, callback := range e.callbacksToInvoke {
+		if callback.cancelled {
+			continue
+		}
+		e.needsLayoutTreeUpdate = true
+		callback.callback(goja.Undefined(), e.vm.ToValue(frameTime)) //nolint:errcheck
+	}
+	e.callbacksToInvoke = nil
 }
 
 // dispatchAnimationFrameEvents dispatches the events queued for this
@@ -517,8 +603,6 @@ func (e *Engine) dispatchAnimationFrameEvents() {
 	if e.doc == nil || e.ctx == nil {
 		return
 	}
-	e.dispatchingFrameEvents = true
-	defer func() { e.dispatchingFrameEvents = false }()
 	for _, event := range e.doc.TakeAnimationFrameEvents() {
 		e.needsLayoutTreeUpdate = true
 		e.runInScript(func() {
@@ -530,10 +614,6 @@ func (e *Engine) dispatchAnimationFrameEvents() {
 		})
 	}
 }
-
-// maxFramesWhileWaiting bounds runAnimationFramesWhileWaiting: ten seconds of
-// frames, the time wptrunner gives a reftest before it reports a timeout.
-const maxFramesWhileWaiting = 600
 
 // runAnimationFramesWhileWaiting keeps animation frames coming after the last
 // task while the document waits for its screenshot: the root element has the
@@ -547,14 +627,18 @@ func (e *Engine) runAnimationFramesWhileWaiting() {
 	if root == nil {
 		return
 	}
-	for frame := 0; frame < maxFramesWhileWaiting; frame++ {
-		if !slices.Contains(nodeClasses(root), "reftest-wait") {
-			return
+	for frame := 0; frame < maxAnimationFrames; frame++ {
+		// A callback one of these frames registered has its frame whether
+		// or not the document still waits.
+		if len(e.frameCallbacks) == 0 {
+			if !slices.Contains(nodeClasses(root), "reftest-wait") {
+				return
+			}
+			if e.doc.Timeline().AnimationsNeedingUpdateCount() == 0 && !e.doc.HasAnimationFrameEvents() {
+				return
+			}
 		}
-		if e.doc.Timeline().AnimationsNeedingUpdateCount() == 0 && !e.doc.HasAnimationFrameEvents() {
-			return
-		}
-		e.runAnimationFrame(nil)
+		e.runAnimationFrame()
 	}
 }
 

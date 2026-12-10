@@ -1010,7 +1010,7 @@ func recordCascadedProps(style *Style) {
 	props := make(map[string]bool, len(style.Properties))
 	var explicitInheritance map[string]bool
 	for prop, val := range style.Properties {
-		if strings.TrimSpace(val) == "inherit" {
+		if kw, _ := cssWideKeyword(val); kw == "inherit" {
 			if explicitInheritance == nil {
 				explicitInheritance = make(map[string]bool)
 			}

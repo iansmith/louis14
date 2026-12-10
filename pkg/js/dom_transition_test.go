@@ -250,7 +250,7 @@ func TestAnimationFramesWhileWaiting(t *testing.T) {
 		{"waiting with a paused transition", ` class="reftest-wait"`, `<div id="t">x</div>`,
 			startTransition + ` t.getAnimations()[0].pause();`, 0, 1},
 		{"waiting on an animation that never ends", ` class="reftest-wait"`, `<div id="forever">x</div>`,
-			`document.body.offsetTop;`, maxFramesWhileWaiting, maxFramesWhileWaiting},
+			`document.body.offsetTop;`, maxAnimationFrames, maxAnimationFrames},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, _ := runLayoutScript(t, tc.root, tc.body, tc.script)
@@ -523,11 +523,20 @@ func TestCancelAnimationFrameCancelsAWaitingCallback(t *testing.T) {
 			later = requestAnimationFrame(function () { log.push("cancelled by a callback"); });
 			requestAnimationFrame(function () { log.push("last"); });
 		});
-		requestAnimationFrame(function () { log.push("frame"); });
+		var id = requestAnimationFrame(function () {
+			log.push("frame");
+			requestAnimationFrame(function () {});
+		});
 		document.body.setAttribute("data-log", log.join(","));
+		document.body.setAttribute("data-ids", [id, requestAnimationFrame(function () {})].join(","));
 	`)
 	if got, want := bodyAttr(t, doc, "data-log"), "frame,first,last"; got != want {
 		t.Errorf("callbacks run = %q, want %q", got, want)
+	}
+	// The script's first callback had id 1 (endTwoTransitionsNextFrame) and
+	// this one 2, whatever the frames it started registered: five more.
+	if got, want := bodyAttr(t, doc, "data-ids"), "2,8"; got != want {
+		t.Errorf("ids = %q, want %q", got, want)
 	}
 }
 
