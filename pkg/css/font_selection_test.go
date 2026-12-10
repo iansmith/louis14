@@ -199,6 +199,9 @@ func TestFontSelectionNumbersAreCSSNumbers(t *testing.T) {
 		{"font-stretch", "75% 80%", fontselection.NormalRequest},
 		{"font-stretch", "7.5e1%", width(75)},
 		{"font-stretch", "calc(50% + 25%)", width(75)},
+		{"font-style", "oblique Infdeg", fontselection.NormalRequest},
+		{"font-style", "oblique 1_0deg", fontselection.NormalRequest},
+		{"font-style", "oblique 0x10deg", fontselection.NormalRequest},
 	} {
 		s := NewStyle()
 		s.Set(c.prop, c.value)
