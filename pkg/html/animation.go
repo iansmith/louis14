@@ -18,22 +18,37 @@ import (
 const ApproximateFrameTime = time.Second / 60
 
 // AnimationClock is the document's animation time source. Mirrors Blink
-// AnimationClock (core/animation/animation_clock.h:46 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520), with time measured from the
+// AnimationClock (core/animation/animation_clock.h:46-102 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with time measured from the
 // timeline's zero (document load) instead of as base::TimeTicks. The zero
 // value reads time 0.
 //
-// louis14 has no frame loop: the synchronous requestAnimationFrame shim in
-// pkg/js advances the clock by ApproximateFrameTime per frame callback.
+// The script engine sets the clock from the frame time in every animation
+// frame (UpdateTime). Between frames it lets the clock follow its tick clock,
+// the engine's time, one task at a time (SetAllowedToDynamicallyUpdateTime,
+// NotifyTaskStart).
 type AnimationClock struct {
 	time time.Duration
+
+	// canDynamicallyUpdateTime and clock: see
+	// SetAllowedToDynamicallyUpdateTime (can_dynamically_update_time_,
+	// clock_).
+	canDynamicallyUpdateTime bool
+	clock                    func() time.Duration
+
+	// currentlyRunningTask and taskForWhichTimeWasCalculated: see
+	// NotifyTaskStart (currently_running_task_, a static in Blink, and
+	// task_for_which_time_was_calculated_).
+	currentlyRunningTask          uint
+	taskForWhichTimeWasCalculated uint
 }
 
 // UpdateTime moves the clock to t. A t earlier than the current time is
 // ignored, so the clock is monotonic. Mirrors Blink AnimationClock::UpdateTime
 // (core/animation/animation_clock.cc:45-53 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *AnimationClock) UpdateTime(t time.Duration) {
+	c.taskForWhichTimeWasCalculated = c.currentlyRunningTask
 	if t < c.time {
 		return
 	}
@@ -41,10 +56,56 @@ func (c *AnimationClock) UpdateTime(t time.Duration) {
 }
 
 // CurrentTime returns the clock's time since the timeline's zero. Mirrors
-// Blink AnimationClock::CurrentTime (core/animation/animation_clock.h:60 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+// Blink AnimationClock::CurrentTime (core/animation/animation_clock.cc:55-88
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): within a rendering lifecycle
+// the time does not change; outside one the clock advances itself, once per
+// task, to the time the most recent frame would have had.
 func (c *AnimationClock) CurrentTime() time.Duration {
+	if !c.canDynamicallyUpdateTime || c.clock == nil {
+		return c.time
+	}
+	// Time never moves forward inside a single task, or one long-running
+	// script could see several times from document.timeline.currentTime.
+	if c.taskForWhichTimeWasCalculated == c.currentlyRunningTask {
+		return c.time
+	}
+	currentTime := c.clock()
+	newTime := c.time
+	if c.time < currentTime {
+		// Predict what the most recent frame timestamp would have been.
+		frameShift := (currentTime - c.time) % ApproximateFrameTime
+		newTime = currentTime - frameShift
+	}
+	c.UpdateTime(newTime)
 	return c.time
+}
+
+// SetAllowedToDynamicallyUpdateTime says whether the clock may advance
+// itself from its tick clock: false inside a rendering lifecycle, whose
+// frame time is the clock's time throughout, true outside one, where "we
+// allow the AnimationClock to dynamically adjust its time to look like it is
+// being updated by the rendering lifecycles that never happened". Mirrors
+// AnimationClock::SetAllowedToDynamicallyUpdateTime
+// (core/animation/animation_clock.h:62-79 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *AnimationClock) SetAllowedToDynamicallyUpdateTime(canDynamicallyUpdateTime bool) {
+	c.canDynamicallyUpdateTime = canDynamicallyUpdateTime
+}
+
+// NotifyTaskStart tells the clock a new task begins: the first read of the
+// time in it may advance the clock. Mirrors AnimationClock::NotifyTaskStart
+// (core/animation/animation_clock.h:81-86 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *AnimationClock) NotifyTaskStart() {
+	c.currentlyRunningTask++
+}
+
+// SetTickClock gives the clock the time source it advances itself from,
+// which reads the time since the timeline's zero. Mirrors
+// AnimationClock::clock_, a base::TickClock (the default one in Blink; the
+// script engine's virtual time here).
+func (c *AnimationClock) SetTickClock(clock func() time.Duration) {
+	c.clock = clock
 }
 
 // ElementAnimations is an element's animation state. Mirrors Blink
@@ -268,6 +329,11 @@ type AnimationEffect interface {
 	// calls with the animation's current time: the effect notifies its event
 	// delegate of its phase. inheritedTime is unresolved when isIdle.
 	UpdateInheritedTime(inheritedTime AnimationTimeDelta, isIdle bool, reason TimingUpdateReason)
+	// SetCancelTime mirrors AnimationEffect::SetCancelTime
+	// (core/animation/animation_effect.h:131-133 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animation's current
+	// time when it was cancelled, the elapsed time of its cancel event.
+	SetCancelTime(cancelTime AnimationTimeDelta)
 	// EndTime is NormalizedTiming().end_time, which Animation::EffectEnd
 	// returns (animation.cc:488-491).
 	EndTime() AnimationTimeDelta
@@ -1106,6 +1172,7 @@ func (a *Animation) Update(reason TimingUpdateReason) bool {
 // https://www.w3.org/TR/web-animations-1/#canceling-an-animation-section.
 // louis14 does not dispatch the AnimationPlaybackEvent `cancel`.
 func (a *Animation) Cancel() {
+	currentTimeBeforeCancel, _ := a.CurrentTimeInternal()
 	if a.CalculateAnimationPlayState() != AnimationPlayStateIdle {
 		a.ResetPendingTasks()
 
@@ -1125,6 +1192,11 @@ func (a *Animation) Cancel() {
 	a.startTime = optionalAnimationTime{}
 
 	a.SetOutdated()
+
+	// Force dispatch of canceled event.
+	if a.content != nil {
+		a.content.SetCancelTime(currentTimeBeforeCancel)
+	}
 	a.Update(TimingUpdateOnDemand)
 }
 

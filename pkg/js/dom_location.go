@@ -34,10 +34,8 @@ import (
 //
 // Setting EITHER .hash or .href synchronously invokes
 // Engine.OnFragmentDirective (when the new fragment contains a `:~:`
-// marker) — louis14's one-shot rendering model already runs scripts,
-// rAF callbacks, and the TestRendered dispatch synchronously (see
-// engine.go's Execute), so a direct synchronous call is correct and
-// sufficient; no navigation/event-loop machinery is built beyond that.
+// marker): louis14 has no navigation, so the setter calls the hook itself
+// instead of queuing a fragment navigation.
 
 // locationAccessor implements goja.DynamicObject for window.location /
 // document.location (the same object is exposed under both names, mirroring
