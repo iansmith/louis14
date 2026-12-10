@@ -328,3 +328,34 @@ func TestLayoutViewAutoScrollbars_ScrollOriginIsThePropagatedDirections(t *testi
 		})
 	}
 }
+
+// TestLayoutStyleForElement pins the style the document element is laid
+// out with: the body's writing mode and direction, when they propagate to
+// the viewport (HTMLHtmlElement::LayoutStyleForElement, core/html/
+// html_html_element.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a
+// body wider than the viewport overflows the way it runs and the view
+// scrolls to it.
+//
+// Chrome 157 (800x600): `body { direction: rtl; width: 3000px }` and a
+// `writing-mode: vertical-rl` body holding a 3000px box both put the body
+// at -2200..800 and give the view a horizontal scrollbar; with the
+// propagation stopped by `contain: paint` on the body, the rtl body stays
+// at 0..3000.
+func TestLayoutStyleForElement(t *testing.T) {
+	tests := []struct {
+		name, css, content string
+		wantX              float64 // the body's left edge
+	}{
+		{"wide rtl body", "body { direction: rtl; width: 3000px; height: 10px }", "", -2200},
+		{"vertical-rl body", "body { writing-mode: vertical-rl }", `<div style="width: 3000px; height: 100px"></div>`, -2200},
+		{"wide rtl body that does not propagate", "body { direction: rtl; width: 3000px; height: 10px; contain: paint }", "", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!doctype html><style>html, body { margin: 0 } `+tt.css+`</style><body id="b">`+tt.content)
+			if b := findBoxByID(root, "b"); b.X != tt.wantX || b.Width != 3000 {
+				t.Errorf("body spans %v..%v, want %v..%v", b.X, b.X+b.Width, tt.wantX, tt.wantX+3000)
+			}
+		})
+	}
+}
