@@ -30,9 +30,9 @@ type Louis14Renderer struct {
 }
 
 // SetJSEngine configures a JavaScript engine for DOM manipulation.
-// When set, the renderer performs a two-pass render: first pass renders
-// the initial state, then JS executes and mutates the DOM, then a
-// second layout+render pass produces the final output.
+// When set, a document with scripts is laid out, its scripts run against
+// that layout and mutate the DOM, and the layout pass that follows them is
+// the one rendered.
 func (r *Louis14Renderer) SetJSEngine(engine *js.Engine) {
 	r.jsEngine = engine
 }
@@ -276,14 +276,14 @@ func (r *Louis14Renderer) Render(htmlContent string, target *image.RGBA) error {
 		}
 		renderer.Render(boxes)
 	}
-	paint(r.newRenderer(target), boxes)
 
-	// Execute JavaScript if engine is configured
+	// With scripts to run, the layout pass that follows them is the one
+	// painted: a paint of the first pass would be painted over whole.
 	if r.jsEngine != nil && js.HasScriptWork(doc) {
-		// Second pass: re-layout and re-render with JS modifications.
 		paint(render.NewRendererForImage(target), r.executeScripts(doc, layoutEngine, newEngine, imageFetcher))
+		return nil
 	}
-
+	paint(r.newRenderer(target), boxes)
 	return nil
 }
 

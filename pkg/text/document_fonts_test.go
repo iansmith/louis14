@@ -53,6 +53,11 @@ func TestDocumentFontsFollowsActiveSheets(t *testing.T) {
 	if registered() {
 		t.Errorf("media=print again: the face is still registered")
 	}
+	// A source the document has already requested is not requested again.
+	setMedia("all")
+	if !registered() || fetches != 1 {
+		t.Errorf("media=all again: face registered=%v after %d fetches, want the face and still 1 fetch", registered(), fetches)
+	}
 
 	// With no fetcher no face can load: the configuration is the base.
 	setMedia("all")

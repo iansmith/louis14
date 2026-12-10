@@ -364,8 +364,8 @@ func (fc FontConfig) FontPathForCovering(family string, bold, italic, mono, ahem
 // font that lacks the probe glyph is selected, as in Blink, and handled
 // downstream (simpleFontData.ZeroInlineSize, IdeographicAdvanceWidth);
 // IsLoadingFallback (:125; louis14 loads
-// @font-face synchronously); per-segment FontDataForCharacter, because faces
-// with the same family and variant collide on one syntheticFontPath.
+// @font-face synchronously); per-segment FontDataForCharacter: one path
+// serves the whole lookup.
 // lookupChar 0 is a louis14-only mode with no coverage gate
 // (Registry.LookupForCodepoint delegates to LookupWithPolicy), used by paint
 // and FontPathForFamilyWithSynthesis.
