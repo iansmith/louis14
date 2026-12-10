@@ -39,6 +39,9 @@ type Parser struct {
 	// current node, is the early insertion mode: see
 	// processStartTagBeforeInBody.
 	htmlElement, headElement, bodyElement *Node
+	// headIsImplied is set when headElement came from defaultForBeforeHead
+	// rather than a <head> tag.
+	headIsImplied bool
 }
 
 func NewParser(html string) *Parser {
@@ -278,15 +281,16 @@ func (p *Parser) Parse() (*Document, error) {
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Whitespace stays
 				// where it is met; Blink drops it before the head.
 				//
-				// Not ported: text met IN the head stays in it, where
-				// kInHeadMode (:2645-2655) closes the head and implies the
-				// body. An XHTML document served as application/xhtml+xml
-				// keeps such text in its head (Blink's XML parser implies
-				// nothing), and this parser is not told the MIME type: it
-				// sees the same bytes either way
+				// Not ported: text met in a head that a <head> tag opened
+				// stays in it, where kInHeadMode (:2645-2655) closes the
+				// head and implies the body. An XHTML document served as
+				// application/xhtml+xml keeps such text in its head
+				// (Blink's XML parser implies nothing), and this parser is
+				// not told the MIME type: it sees the same bytes either way
 				// (css-color/t425-hsla-basic-a.xht has prose in its head).
+				// An implied head is HTML's alone, and text closes it.
 				// LOU-1088.
-				if !p.xmlDocument && strings.TrimSpace(text) != "" && !p.inHeadMode() {
+				if !p.xmlDocument && strings.TrimSpace(text) != "" && (p.headIsImplied || !p.inHeadMode()) {
 					p.defaultsBeforeInBody()
 					parent = p.currentParent()
 				}
@@ -489,6 +493,7 @@ func (p *Parser) defaultForBeforeHTML() {
 // DefaultForBeforeHead (html_tree_builder.cc:2877-2880, same SHA).
 func (p *Parser) defaultForBeforeHead() {
 	p.headElement = p.insertImpliedElement("head", p.htmlElement)
+	p.headIsImplied = true
 }
 
 // defaultForInHead closes the head, the current node: HTMLTreeBuilder::
