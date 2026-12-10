@@ -37,6 +37,9 @@ type domContext struct {
 	// updateLayout is Engine.updateLayout; may be nil.
 	updateLayout func() map[*html.Node]*layout.Box
 
+	// animationWrappers keeps one JS wrapper per Animation (dom_animation.go).
+	animationWrappers map[*html.Animation]goja.Value
+
 	// eventListeners holds each node's addEventListener registrations by
 	// event type (Blink's EventTargetData listener map); the document's
 	// are keyed by the Document node, and window shares them. Louis14 is a
@@ -146,6 +149,8 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 
 	// document.timeline (LOU-432).
 	registerDocumentTimeline(vm, docObj, doc)
+	// document.getAnimations() (dom_animation.go).
+	registerDocumentGetAnimations(ctx, docObj, doc)
 
 	// document.createRange / new Range() / getSelection() / activeElement /
 	// execCommand("selectAll") (LOU-344, LOU-354). bodyNode is recomputed
@@ -989,6 +994,16 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			return goja.Undefined()
 		})
 
+	case "getAnimations":
+		// Element.getAnimations(): update style, then the animations
+		// targeting the element in composite order. Mirrors Blink
+		// Element::getAnimations (core/dom/element.cc:774-813 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return vm.ToValue(func(goja.FunctionCall) goja.Value {
+			e.ctx.updateStyleAndLayoutTree()
+			return e.ctx.animationArray(e.node.GetAnimations())
+		})
+
 	case "animate":
 		// Element.animate(keyframes, options) — Web Animations API
 		// (https://drafts.csswg.org/web-animations-1/#dom-animatable-animate).
@@ -1242,7 +1257,7 @@ func (e *elementAccessor) Has(key string) bool {
 		"focus", "blur",
 		"scrollLeft", "scrollTop", "scrollTo", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
-		"animate", "addEventListener", "removeEventListener":
+		"animate", "getAnimations", "addEventListener", "removeEventListener":
 		return true
 	}
 	return false
@@ -1311,7 +1326,7 @@ func (e *elementAccessor) Keys() []string {
 		"contentDocument", "contentWindow",
 		"focus", "blur",
 		"getBoundingClientRect", "getClientRects",
-		"animate", "addEventListener", "removeEventListener",
+		"animate", "getAnimations", "addEventListener", "removeEventListener",
 	}
 }
 

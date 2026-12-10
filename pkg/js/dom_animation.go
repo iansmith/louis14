@@ -1,0 +1,322 @@
+package js
+
+import (
+	"math"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+
+	"github.com/dop251/goja"
+)
+
+// Web Animations bindings for the animations style resolution creates: the
+// Animation interface (https://drafts.csswg.org/web-animations-1/#animation)
+// over html.Animation, and getAnimations() on Document and Element. All Blink
+// citations are @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//
+// Element.animate() does not go through here yet: its animations are not on
+// the document timeline (see animationAccessor in dom.go).
+
+// registerDocumentGetAnimations defines document.getAnimations(): update
+// style, then the document's animations in composite order. Mirrors Blink
+// Document::getAnimations → DocumentAnimations::getAnimations
+// (core/animation/document_animations.cc:277-291).
+func registerDocumentGetAnimations(ctx *domContext, docObj *goja.Object, doc *html.Document) {
+	_ = docObj.Set("getAnimations", func(goja.FunctionCall) goja.Value {
+		ctx.updateStyleAndLayoutTree()
+		return ctx.animationArray(doc.GetAnimations())
+	})
+}
+
+// updateStyleAndLayoutTree brings style up to date before a binding reads
+// the animations style creates. Mirrors Document::UpdateStyleAndLayoutTree;
+// louis14's only style update is a full layout pass (Engine.updateLayout).
+func (ctx *domContext) updateStyleAndLayoutTree() {
+	if ctx.updateLayout != nil {
+		ctx.updateLayout()
+	}
+}
+
+// animationArray returns animations as a JS array of Animation wrappers.
+func (ctx *domContext) animationArray(animations []*html.Animation) goja.Value {
+	items := make([]interface{}, len(animations))
+	for i, animation := range animations {
+		items[i] = ctx.animationWrapper(animation)
+	}
+	return ctx.vm.NewArray(items...)
+}
+
+// animationWrapper returns the JS wrapper of animation, the same object each
+// time.
+func (ctx *domContext) animationWrapper(animation *html.Animation) goja.Value {
+	if v, ok := ctx.animationWrappers[animation]; ok {
+		return v
+	}
+	if ctx.animationWrappers == nil {
+		ctx.animationWrappers = make(map[*html.Animation]goja.Value)
+	}
+	w := &animationWrapper{ctx: ctx, animation: animation}
+	v := ctx.vm.NewDynamicObject(w)
+	w.self = v
+	ctx.animationWrappers[animation] = v
+	return v
+}
+
+// animationWrapper is the JS wrapper of an html.Animation: the Animation
+// interface, plus CSSAnimation.animationName for a CSS animation.
+type animationWrapper struct {
+	ctx       *domContext
+	animation *html.Animation
+	self      goja.Value
+
+	// ready and finished are the JS promises of the animation's current
+	// ready and finished promises; nil until script reads them, and again
+	// after the Animation resets the promise.
+	ready, finished goja.Value
+}
+
+// animationWrapperKeys lists the wrapper's enumerable members.
+var animationWrapperKeys = []string{
+	"currentTime", "startTime", "playState", "pending", "ready", "finished",
+	"effect", "play", "pause", "finish", "cancel",
+}
+
+func (w *animationWrapper) Get(key string) goja.Value {
+	vm := w.ctx.vm
+	a := w.animation
+	switch key {
+	case "currentTime":
+		// Animation::currentTime (animation.cc:693-720): milliseconds, null
+		// when unresolved.
+		t, ok := a.CurrentTimeInternal()
+		if !ok {
+			return goja.Null()
+		}
+		return vm.ToValue(t.InMillisecondsF())
+	case "startTime":
+		t, ok := a.StartTimeInternal()
+		if !ok {
+			return goja.Null()
+		}
+		return vm.ToValue(t.InMillisecondsF())
+	case "playState":
+		w.flushStyles()
+		return vm.ToValue(a.CalculateAnimationPlayState().String())
+	case "pending":
+		w.flushStyles()
+		return vm.ToValue(a.PendingInternal())
+	case "ready":
+		if w.ready == nil {
+			w.ready = w.promise(a.Ready(), func() { w.ready = nil })
+		}
+		return w.ready
+	case "finished":
+		if w.finished == nil {
+			w.finished = w.promise(a.Finished(), func() { w.finished = nil })
+		}
+		return w.finished
+	case "effect":
+		return w.effect()
+	case "animationName":
+		if cssAnimation := a.AsCSSAnimation(); cssAnimation != nil {
+			return vm.ToValue(cssAnimation.AnimationName())
+		}
+	case "play":
+		return vm.ToValue(func(goja.FunctionCall) goja.Value {
+			if cssAnimation := a.AsCSSAnimation(); cssAnimation != nil {
+				cssAnimation.Play()
+			} else {
+				a.Play()
+			}
+			return goja.Undefined()
+		})
+	case "pause":
+		return vm.ToValue(func(goja.FunctionCall) goja.Value {
+			if cssAnimation := a.AsCSSAnimation(); cssAnimation != nil {
+				cssAnimation.Pause()
+			} else {
+				a.Pause()
+			}
+			return goja.Undefined()
+		})
+	case "finish":
+		return vm.ToValue(func(goja.FunctionCall) goja.Value {
+			if err := a.Finish(); err != nil {
+				w.ctx.throwNamedError("InvalidStateError", err.Error())
+			}
+			return goja.Undefined()
+		})
+	case "cancel":
+		return vm.ToValue(func(goja.FunctionCall) goja.Value {
+			a.Cancel()
+			return goja.Undefined()
+		})
+	}
+	return goja.Undefined()
+}
+
+func (w *animationWrapper) Set(key string, val goja.Value) bool {
+	if key != "currentTime" {
+		return false
+	}
+	// Animation::setCurrentTime (animation.cc:593-638). A null leaves an
+	// unresolved current time alone and throws for a resolved one.
+	if goja.IsNull(val) || goja.IsUndefined(val) {
+		if _, ok := w.animation.CurrentTimeInternal(); ok {
+			panic(w.ctx.vm.NewTypeError("currentTime may not be changed from resolved to unresolved"))
+		}
+		return true
+	}
+	w.animation.SetCurrentTime(html.AnimationTimeDeltaFromMilliseconds(val.ToFloat()))
+	return true
+}
+
+func (w *animationWrapper) Has(key string) bool {
+	if key == "animationName" {
+		return w.animation.AsCSSAnimation() != nil
+	}
+	for _, k := range animationWrapperKeys {
+		if k == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (w *animationWrapper) Delete(string) bool { return false }
+
+func (w *animationWrapper) Keys() []string { return animationWrapperKeys }
+
+// flushStyles mirrors CSSAnimation::FlushStyles (css/css_animation.cc:
+// 109-115): playState and pending of a CSS animation read style-driven state,
+// so style is updated first.
+func (w *animationWrapper) flushStyles() {
+	if w.animation.AsCSSAnimation() != nil {
+		w.ctx.updateStyleAndLayoutTree()
+	}
+}
+
+// promise returns a JS promise that follows p, the animation's current ready
+// or finished promise: already settled when p is, otherwise settled when p
+// settles. When the Animation resets p, forget runs so the next read builds
+// the new promise. Mirrors ScriptPromiseProperty::Promise.
+func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja.Value {
+	vm := w.ctx.vm
+	promise, resolve, reject := vm.NewPromise()
+	settle := func() {
+		switch p.GetState() {
+		case html.AnimationPromiseResolved:
+			resolve(w.self)
+		case html.AnimationPromiseRejected:
+			reject(w.ctx.namedError("AbortError", "The user aborted a request."))
+		}
+	}
+	settle()
+	p.Bind(settle, settle, forget)
+	return vm.ToValue(promise)
+}
+
+// effect returns the animation's effect: its target and getTiming(), the
+// EffectTiming dictionary of the specified timing
+// (https://drafts.csswg.org/web-animations-1/#dictdef-effecttiming; Blink
+// Timing::ConvertToEffectTiming, core/animation/timing.cc). Times are in
+// milliseconds.
+func (w *animationWrapper) effect() goja.Value {
+	resolved, ok := w.animation.Effect().(*css.ResolvedAnimation)
+	if !ok {
+		return goja.Null()
+	}
+	vm := w.ctx.vm
+	obj := vm.NewObject()
+	if target := w.animation.OwningElement(); target != nil {
+		_ = obj.Set("target", w.ctx.elementProxy(target))
+	} else {
+		_ = obj.Set("target", goja.Null())
+	}
+	_ = obj.Set("getTiming", func(goja.FunctionCall) goja.Value {
+		timing := resolved.Timing
+		t := vm.NewObject()
+		_ = t.Set("delay", timing.StartDelay*1000)
+		_ = t.Set("endDelay", 0)
+		_ = t.Set("fill", timing.Fill.String())
+		_ = t.Set("iterationStart", 0)
+		if math.IsInf(timing.IterationCount, 1) {
+			_ = t.Set("iterations", math.Inf(1))
+		} else {
+			_ = t.Set("iterations", timing.IterationCount)
+		}
+		_ = t.Set("duration", timing.IterationDuration*1000)
+		_ = t.Set("direction", timing.Direction.String())
+		return t
+	})
+	return obj
+}
+
+// namedError builds an Error object with the given name, the shape of a
+// DOMException.
+func (ctx *domContext) namedError(name, message string) goja.Value {
+	ex, err := ctx.vm.New(ctx.vm.Get("Error"), ctx.vm.ToValue(message))
+	if err != nil {
+		return ctx.vm.ToValue(message)
+	}
+	_ = ex.Set("name", name)
+	return ex
+}
+
+// throwNamedError throws namedError(name, message).
+func (ctx *domContext) throwNamedError(name, message string) {
+	panic(ctx.namedError(name, message))
+}
+
+// enqueueMicrotask queues fn on the runtime's promise job queue, so it runs
+// when the current script (or the engine's current step) finishes. It is the
+// document's html.Document.EnqueueMicrotask.
+func (e *Engine) enqueueMicrotask(fn func()) {
+	promise, resolve, _ := e.vm.NewPromise()
+	then, _ := goja.AssertFunction(e.vm.ToValue(promise).ToObject(e.vm).Get("then"))
+	_, _ = then(e.vm.ToValue(promise), e.vm.ToValue(func(goja.FunctionCall) goja.Value {
+		fn()
+		return goja.Undefined()
+	}))
+	resolve(goja.Undefined())
+}
+
+// runInScript runs fn as one script step: promise jobs fn queues (resolved
+// ready and finished promises, finish notifications) run when it returns,
+// unless a script is already running, in which case they run when that
+// script returns.
+func (e *Engine) runInScript(fn func()) {
+	step, _ := goja.AssertFunction(e.vm.ToValue(func(goja.FunctionCall) goja.Value {
+		fn()
+		return goja.Undefined()
+	}))
+	_, _ = step(goja.Undefined())
+}
+
+// updateAnimations is the animation part of the end of a frame's lifecycle
+// update: the document's pending animations become ready at the timeline's
+// current time. Mirrors DocumentAnimations::UpdateAnimations →
+// PendingAnimations::Update (core/animation/document_animations.cc,
+// pending_animations.cc:62). louis14 has no frame loop; Execute runs it for
+// frame 0 (layout pass 1), after every task and after every
+// requestAnimationFrame callback.
+func (e *Engine) updateAnimations() {
+	if e.doc == nil {
+		return
+	}
+	e.runInScript(e.doc.Timeline().GetPendingAnimations().Update)
+}
+
+// serviceAnimations is the start of an animation frame: every animation's
+// finished state is brought up to the new timeline time. Mirrors
+// DocumentAnimations::UpdateAnimationTimingForAnimationFrame →
+// AnimationTimeline::ServiceAnimations(kTimingUpdateForAnimationFrame)
+// (core/animation/document_animations.cc, animation_timeline.cc:118).
+func (e *Engine) serviceAnimations() {
+	if e.doc == nil {
+		return
+	}
+	e.runInScript(func() {
+		e.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+	})
+}

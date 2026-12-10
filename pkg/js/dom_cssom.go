@@ -134,12 +134,7 @@ func (ctx *domContext) throwDOMException(err error) {
 	if !errors.As(err, &me) {
 		panic(ctx.vm.NewGoError(err))
 	}
-	ex, newErr := ctx.vm.New(ctx.vm.Get("Error"), ctx.vm.ToValue(me.Message))
-	if newErr != nil {
-		panic(ctx.vm.NewGoError(err))
-	}
-	ex.Set("name", me.Name)
-	panic(ex)
+	ctx.throwNamedError(me.Name, me.Message)
 }
 
 // newIndexedList builds a fixed list of items in the liveList shape

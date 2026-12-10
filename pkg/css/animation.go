@@ -1,6 +1,7 @@
 package css
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strconv"
@@ -20,10 +21,11 @@ import (
 //   - IdleTriggerAllowsVisualEffect: the fill-mode visibility gate (handled by
 //     Timing.Resolve().InEffect).
 //
-// louis14 renders one frame. An animation's local time is 0 unless it was
-// started by a style recalc after requestAnimationFrame frames advanced the
-// document's AnimationClock (calculateAnimationUpdate); then it is the clock's
-// time. With local time 0 the effective state is derived purely from
+// louis14 renders one frame. In a style recalc an animation's local time is
+// the current time of its CSSAnimation on the document timeline
+// (calculateAnimationUpdate): 0 while its play is pending, then the time
+// since the frame that made it ready. A probe with no timeline samples at 0.
+// With local time 0 the effective state is derived purely from
 // animation-delay. This file applies the in-effect keyframe declarations to
 // computed style; the cascade ordering (animation origin sits below author
 // !important) is enforced by the caller via the importantProps map.
@@ -58,6 +60,28 @@ type ResolvedAnimation struct {
 	// is_paused (core/animation/css/css_animations.cc:1885 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
 	Paused bool
+}
+
+// EndTime, IsCurrent and IsInEffect make a ResolvedAnimation the content of
+// its CSSAnimation (html.AnimationEffect): the model and specified timing
+// Blink keeps in the animation's KeyframeEffect
+// (core/animation/keyframe_effect.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; louis14's KeyframeEffect type
+// names the model). Blink reads the calculated timing cached by
+// AnimationEffect::UpdateInheritedTime; here it is calculated at
+// inheritedTime.
+func (a *ResolvedAnimation) EndTime() html.AnimationTimeDelta {
+	return html.AnimationTimeDelta(a.Timing.EndTime())
+}
+
+// IsCurrent mirrors AnimationEffect::IsCurrent.
+func (a *ResolvedAnimation) IsCurrent(inheritedTime html.AnimationTimeDelta) bool {
+	return a.Timing.Resolve(inheritedTime.InSecondsF()).IsCurrent()
+}
+
+// IsInEffect mirrors AnimationEffect::IsInEffect.
+func (a *ResolvedAnimation) IsInEffect(inheritedTime html.AnimationTimeDelta) bool {
+	return a.Timing.Resolve(inheritedTime.InSecondsF()).InEffect
 }
 
 // BuildKeyframeEffect normalizes a slice of raw KeyframeRule stops into a
@@ -258,6 +282,23 @@ func ResolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64, base *Sty
 				if !ok {
 					continue
 				}
+			}
+			// var() and env() in a keyframe value are substituted against
+			// the element's style each time the effect is sampled, so a
+			// custom property that changes while the animation runs changes
+			// the animated value. A reference that fails makes the value
+			// invalid at computed-value time, which is `unset`. Mirrors
+			// Blink CSSInterpolationType::MaybeConvertSingleInternal
+			// (core/animation/css_interpolation_type.cc:259-267 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which passes an
+			// unparsed declaration through
+			// CSSInterpolationEnvironment::Resolve (StyleCascade::Resolve).
+			if base != nil {
+				resolved, failed := base.substituteVarAndEnv(v)
+				if failed {
+					resolved = "unset"
+				}
+				v = resolved
 			}
 			// CSS-wide keywords in a keyframe value (`initial`, `inherit`,
 			// `unset`, `revert`, `revert-layer`) resolve against the
@@ -722,19 +763,22 @@ func getOr(style *Style, prop, def string) string {
 // samples through calculateAnimationUpdate, which can give an animation the
 // document timeline's time.
 func ApplyAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule, importantProps map[string]bool) {
-	applyCSSAnimations(style, resolveAnimations(style, keyframesMaps), importantProps, nil)
+	applyCSSAnimations(style, nil, resolveAnimations(style, keyframesMaps), importantProps, nil)
 }
 
 // applyCSSAnimations writes the in-effect keyframe values of anims into style.
 // localTimes[i] is anims[i]'s local time in seconds; nil means 0 for every
-// animation.
-func applyCSSAnimations(style *Style, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64) {
+// animation. parent is the style the element inherits from (nil for none): a
+// keyframe value's var() reads the element's custom properties, its own over
+// those it inherits, which style does not hold yet (substitutionLookup).
+func applyCSSAnimations(style, parent *Style, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64) {
 	if len(anims) == 0 {
 		return
 	}
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style)
+	maps.Copy(base.Properties, substitutionLookup(style, parent).Properties)
 	for i, a := range anims {
 		var localTime float64
 		if localTimes != nil {
@@ -801,24 +845,38 @@ func underlyingAnimationStyle(style *Style) *Style {
 }
 
 // calculateAnimationUpdate reconciles node's running CSS animations with
-// anims, the animations its new style names, and returns each animation's
-// local time in seconds. Mirrors Blink CSSAnimations::CalculateAnimationUpdate
-// (core/animation/css/css_animations.cc:1808), which matches each name in the
-// animation-name list against running_animations_ by name and name_index
-// (:1877-1883) and starts the unmatched ones (update.StartAnimation, :2035),
-// and MaybeApplyPendingUpdate (:2279), which plays the started animation,
-// pauses it when paused (:2404) and records it (:2412); all @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520. Running animations no longer
-// listed are dropped, as Blink cancels them (update.CancelAnimation,
-// :2050-2053).
+// anims, the animations its new style names, and returns the animations to
+// apply with each one's inherited time in seconds. Mirrors Blink
+// CSSAnimations::CalculateAnimationUpdate
+// (core/animation/css/css_animations.cc:1808-2066) together with the part of
+// CSSAnimations::MaybeApplyPendingUpdate that applies its result
+// (:2322-2420), all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Blink applies
+// the update after the element's style is resolved, and nothing in between
+// reads the animations, so louis14 does both here.
 //
-// A matched animation keeps its record. A new one gets a resolved start time
-// of timeline zero only when the clock has advanced past 0 and it is not
-// paused; otherwise it is held at local time 0, as Blink starts a new
-// animation at inherited time 0 (CSSAnimationProxy::CalculateInheritedTime,
-// :325-327). Animations created by a pipeline's clock-0 style pass therefore
-// stay at local time 0 for every later pass (ticket scope; Blink would let
-// them advance once frames run).
+// Each name in the animation-name list is matched against the running
+// animations by name and name_index (:1877-1883, :1907-1919):
+//
+//   - A matched animation keeps its CSSAnimation. A change of
+//     animation-play-state pauses or unpauses it, unless script has taken
+//     over its play state (:1921-1953, :2322-2337). Its content becomes the
+//     new model and specified timing (:2344-2349). Its inherited time is
+//     CSSAnimationProxy::CalculateInheritedTime (:204-327): unresolved for an
+//     idle (cancelled) animation, which then has no effect, otherwise
+//     Animation::UnlimitedCurrentTime.
+//   - An unmatched name starts a new CSSAnimation on the document timeline:
+//     play(), then pause() when animation-play-state is paused (:2382-2420).
+//     Its inherited time is 0 (:325-327).
+//
+// Running animations no longer listed are cancelled (:2050-2053,
+// :2362-2374).
+//
+// Deviation kept from LOU-432: louis14 has no style recalc at the end of a
+// frame, so an animation a script's style change starts is first seen by a
+// later recalc. When that recalc runs with the clock past 0 and the animation
+// is not paused, its pending play is committed with ready time 0 (start time
+// = timeline zero), so its current time is the clock's time; Blink would have
+// started it in the frame after the style change.
 //
 // The animation-name list is walked only when baseDisplayNone (the new
 // style's display before animations) is false or the element was displayed
@@ -827,42 +885,100 @@ func underlyingAnimationStyle(style *Style) *Style {
 // old_style->Display() != EDisplay::kNone)` (:1864-1866); otherwise every
 // running animation is cancelled and none starts. An element inside a
 // display:none subtree runs none either (CSS Animations 1 §2: display:none
-// terminates the animations of the element and its descendants). The
-// returned animations are the ones to apply: anims, or nil when none runs.
-func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, clock *html.AnimationClock, baseDisplayNone bool) ([]ResolvedAnimation, []float64) {
-	if len(anims) == 0 || !parentHasDisplayedStyle(node) || (baseDisplayNone && !node.HasDisplayedStyle) {
-		node.ElementAnimations = nil
-		return nil, nil
-	}
+// terminates the animations of the element and its descendants).
+func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeline *html.DocumentTimeline, baseDisplayNone bool) ([]ResolvedAnimation, []float64) {
 	var running []html.RunningAnimation
 	if node.ElementAnimations != nil {
 		running = node.ElementAnimations.CSSAnimations
 	}
-	now := clock.CurrentTime()
-	localTimes := make([]float64, len(anims))
+	if len(anims) == 0 || !parentHasDisplayedStyle(node) || (baseDisplayNone && !node.HasDisplayedStyle) {
+		cancelRunningAnimations(running)
+		node.ElementAnimations = nil
+		return nil, nil
+	}
+	matched := make([]bool, len(running))
+	applied := make([]ResolvedAnimation, 0, len(anims))
+	localTimes := make([]float64, 0, len(anims))
 	updated := make([]html.RunningAnimation, 0, len(anims))
 	nameCounts := make(map[string]int)
-	for i, a := range anims {
+	for i := range anims {
+		a := &anims[i]
 		nameIndex := nameCounts[a.Name]
 		nameCounts[a.Name]++
-		rec := html.RunningAnimation{
-			Name:              a.Name,
-			NameIndex:         nameIndex,
-			StartTimeResolved: now > 0 && !a.Paused,
-		}
-		for _, r := range running {
-			if r.Name == a.Name && r.NameIndex == nameIndex {
-				rec = r
+		var existing *html.RunningAnimation
+		for j := range running {
+			if running[j].Name == a.Name && running[j].NameIndex == nameIndex {
+				existing = &running[j]
+				matched[j] = true
 				break
 			}
 		}
-		if rec.StartTimeResolved {
-			localTimes[i] = now.Seconds()
+		rec := html.RunningAnimation{Name: a.Name, NameIndex: nameIndex, Paused: a.Paused}
+		if existing != nil {
+			animation := existing.Animation
+			animation.SetAnimationIndex(i)
+			if a.Paused != existing.Paused && !animation.GetIgnoreCSSPlayState() {
+				// update.ToggleAnimationIndexPaused, applied as
+				// MaybeApplyPendingUpdate does.
+				if animation.Paused() {
+					animation.Unpause()
+				} else {
+					animation.Animation.Pause()
+				}
+				animation.ResetIgnoreCSSPlayState()
+			}
+			animation.SetEffect(a)
+			animation.Update(html.TimingUpdateOnDemand)
+			rec.Animation = animation
+		} else {
+			animation := html.NewCSSAnimation(timeline, a, node, i, a.Name)
+			animation.Animation.Play()
+			if a.Paused {
+				animation.Animation.Pause()
+			}
+			animation.ResetIgnoreCSSPlayState()
+			animation.Update(html.TimingUpdateOnDemand)
+			if timeline.CurrentTime() > 0 && !a.Paused {
+				animation.NotifyReady(0)
+			}
+			rec.Animation = animation
 		}
 		updated = append(updated, rec)
+		if rec.Animation.CalculateAnimationPlayState() == html.AnimationPlayStateIdle {
+			// A cancelled CSS animation does not become active again due to
+			// an animation update.
+			continue
+		}
+		inheritedTime, _ := rec.Animation.UnlimitedCurrentTime()
+		applied = append(applied, *a)
+		localTimes = append(localTimes, inheritedTime.InSecondsF())
+	}
+	for j := range running {
+		if !matched[j] {
+			cancelRunningAnimation(&running[j])
+		}
 	}
 	node.ElementAnimations = &html.ElementAnimations{CSSAnimations: updated}
-	return anims, localTimes
+	return applied, localTimes
+}
+
+// cancelRunningAnimations cancels every animation in running.
+func cancelRunningAnimations(running []html.RunningAnimation) {
+	for i := range running {
+		cancelRunningAnimation(&running[i])
+	}
+}
+
+// cancelRunningAnimation cancels a CSS animation its element's style no
+// longer names, as CSSAnimations::MaybeApplyPendingUpdate does for
+// update.CancelledAnimationIndices (css_animations.cc:2362-2374 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animation loses its owning
+// element and is cancelled.
+func cancelRunningAnimation(running *html.RunningAnimation) {
+	animation := running.Animation
+	animation.ClearOwningElement()
+	animation.Cancel()
+	animation.Update(html.TimingUpdateOnDemand)
 }
 
 // recordDisplayedStyle sets node.HasDisplayedStyle after a style recalc from
@@ -874,7 +990,8 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, clock 
 // an animation that interpolates display away from none keeps running.
 func recordDisplayedStyle(node *html.Node, baseDisplayNone, displayNone bool) {
 	node.HasDisplayedStyle = !displayNone && parentHasDisplayedStyle(node)
-	if !node.HasDisplayedStyle && baseDisplayNone {
+	if !node.HasDisplayedStyle && baseDisplayNone && node.ElementAnimations != nil {
+		cancelRunningAnimations(node.ElementAnimations.CSSAnimations)
 		node.ElementAnimations = nil
 	}
 }
