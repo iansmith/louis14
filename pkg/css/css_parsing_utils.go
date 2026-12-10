@@ -1191,3 +1191,226 @@ func consumeGridTemplateShorthand(s *componentStream) (rows, columns, areas stri
 	}
 	return "", "", "", false
 }
+
+// The consumers below read a CSSParserTokenStream, as Blink's do. The
+// consumers above read louis14's older componentStream of token strings;
+// where both exist for one Blink function, the token-stream one has
+// Blink's exported name.
+
+// AtIdent mirrors blink::css_parsing_utils::AtIdent
+// (third_party/blink/renderer/core/css/properties/css_parsing_utils.h:1039-1042
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func AtIdent(token CSSParserToken, ident string) bool {
+	return token.GetType() == IdentToken && strings.EqualFold(token.Value(), ident)
+}
+
+// ConsumeIfIdent mirrors blink::css_parsing_utils::ConsumeIfIdent
+// (css_parsing_utils.h:1044-1050 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeIfIdent(stream *CSSParserTokenStream, ident string) bool {
+	if !AtIdent(stream.Peek(), ident) {
+		return false
+	}
+	stream.ConsumeIncludingWhitespace()
+	return true
+}
+
+// AtDelimiter mirrors blink::css_parsing_utils::AtDelimiter
+// (css_parsing_utils.h:1052-1054 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func AtDelimiter(token CSSParserToken, c byte) bool {
+	return token.GetType() == DelimiterToken && token.Delimiter() == c
+}
+
+// ConsumeIfDelimiter mirrors blink::css_parsing_utils::ConsumeIfDelimiter
+// (css_parsing_utils.h:1056-1062 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeIfDelimiter(stream *CSSParserTokenStream, c byte) bool {
+	if !AtDelimiter(stream.Peek(), c) {
+		return false
+	}
+	stream.ConsumeIncludingWhitespace()
+	return true
+}
+
+// ConsumeCommaIncludingWhitespace mirrors
+// blink::css_parsing_utils::ConsumeCommaIncludingWhitespace
+// (css_parsing_utils.cc:1029-1036 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeCommaIncludingWhitespace(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != CommaToken {
+		return false
+	}
+	stream.ConsumeIncludingWhitespace()
+	return true
+}
+
+// ConsumeSlashIncludingWhitespace mirrors
+// blink::css_parsing_utils::ConsumeSlashIncludingWhitespace
+// (css_parsing_utils.cc:1038-1045 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeSlashIncludingWhitespace(stream *CSSParserTokenStream) bool {
+	if !AtDelimiter(stream.Peek(), '/') {
+		return false
+	}
+	stream.ConsumeIncludingWhitespace()
+	return true
+}
+
+// isTokenAllowedForAnyValue mirrors
+// blink::css_parsing_utils::IsTokenAllowedForAnyValue
+// (css_parsing_utils.cc:921-934 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// https://drafts.csswg.org/css-syntax/#typedef-any-value.
+func isTokenAllowedForAnyValue(token CSSParserToken) bool {
+	switch token.GetType() {
+	case BadStringToken, EOFToken, BadUrlToken:
+		return false
+	case RightParenthesisToken, RightBracketToken, RightBraceToken:
+		return token.GetBlockType() == BlockEnd
+	}
+	return true
+}
+
+// consumeAnyComponentValue mirrors
+// blink::css_parsing_utils::ConsumeAnyComponentValue
+// (css_parsing_utils.cc:1064-1076 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeAnyComponentValue(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetBlockType() == BlockStart {
+		guard := NewRestoringBlockGuard(stream)
+		defer guard.Close()
+		ConsumeAnyValue(stream)
+		return guard.Release()
+	}
+	if isTokenAllowedForAnyValue(stream.Peek()) {
+		stream.Consume()
+		return true
+	}
+	return false
+}
+
+// ConsumeAnyValue mirrors blink::css_parsing_utils::ConsumeAnyValue
+// (css_parsing_utils.cc:1080-1086 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeAnyValue(stream *CSSParserTokenStream) {
+	for !stream.AtEnd() {
+		if !consumeAnyComponentValue(stream) {
+			return
+		}
+	}
+}
+
+// consumeMathFunction is blink::css_parsing_utils::MathFunctionParser
+// (css_parsing_utils.cc:1096-1152 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// with accept deciding what its caller does with Value(): the math
+// function at the head of the stream when accept takes it, consumed with
+// the whitespace after it. Otherwise nil, with the stream where it was
+// (MathFunctionParser's destructor rewinding). allowPercent is the
+// parser's Flag::AllowPercent, which MathFunctionParser has by default.
+func consumeMathFunction(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRange, allowPercent bool, accept func(*CSSMathFunctionValue) bool) *CSSMathFunctionValue {
+	if stream.Peek().GetType() != FunctionToken {
+		return nil
+	}
+	savepoint := stream.Save()
+	parser := mathFunctionParser{stream: stream, allowPercent: allowPercent}
+	expression, ok := parser.parseMathFunction()
+	value := &CSSMathFunctionValue{text: parser.text.String(), expression: expression, valueRange: valueRange}
+	if !ok || !accept(value) {
+		stream.Restore(savepoint)
+		return nil
+	}
+	stream.ConsumeWhitespace()
+	return value
+}
+
+// ConsumeInteger mirrors blink::css_parsing_utils::ConsumeInteger /
+// ConsumeIntegerInternal (css_parsing_utils.cc:1154-1207 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). minimumValue is
+// -math.MaxFloat64, 0 or 1.
+func ConsumeInteger(stream *CSSParserTokenStream, minimumValue float64) CSSPrimitiveValue {
+	token := stream.Peek()
+	if token.GetType() == NumberToken {
+		if token.GetNumericValueType() == NumberValueType || token.NumericValue() < minimumValue {
+			return nil
+		}
+		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), "", true)
+	}
+	valueRange := ValueRangeInteger
+	switch minimumValue {
+	case 0:
+		valueRange = ValueRangeNonNegativeInteger
+	case 1:
+		valueRange = ValueRangePositiveInteger
+	}
+	if value := consumeMathFunction(stream, valueRange, true, (*CSSMathFunctionValue).IsNumber); value != nil {
+		return value
+	}
+	return nil
+}
+
+// ConsumeNumber mirrors blink::css_parsing_utils::ConsumeNumber
+// (css_parsing_utils.cc:1261-1283 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeNumber(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRange) CSSPrimitiveValue {
+	token := stream.Peek()
+	if token.GetType() == NumberToken {
+		if valueRange == ValueRangeNonNegative && token.NumericValue() < 0 {
+			return nil
+		}
+		isInteger := token.GetNumericValueType() == IntegerValueType
+		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), "", isInteger)
+	}
+	if value := consumeMathFunction(stream, valueRange, true, (*CSSMathFunctionValue).IsNumber); value != nil {
+		return value
+	}
+	return nil
+}
+
+// ConsumeLength mirrors blink::css_parsing_utils::ConsumeLength
+// (css_parsing_utils.cc:1293-1391 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// for a style sheet in standards mode: a unitless number is a length only
+// when it is 0 (ShouldAcceptUnitlessLength). The length units are the ones
+// louis14 resolves (unitTypeToUnitCategory).
+func ConsumeLength(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRange) CSSPrimitiveValue {
+	token := stream.Peek()
+	switch token.GetType() {
+	case DimensionToken:
+		if unitTypeToUnitCategory(token.Unit()) != UnitCategoryLength {
+			return nil
+		}
+		if valueRange == ValueRangeNonNegative && token.NumericValue() < 0 {
+			return nil
+		}
+		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), token.Unit(), false)
+	case NumberToken:
+		if token.NumericValue() != 0 {
+			return nil
+		}
+		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), "px", false)
+	}
+	if value := consumeMathFunction(stream, valueRange, true, (*CSSMathFunctionValue).IsLength); value != nil {
+		return value
+	}
+	return nil
+}
+
+// ConsumeResolution mirrors blink::css_parsing_utils::ConsumeResolution
+// (css_parsing_utils.cc:1629-1656 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ConsumeResolution(stream *CSSParserTokenStream) CSSPrimitiveValue {
+	if token := stream.Peek(); token.GetType() == DimensionToken {
+		// "The allowed range of <resolution> values always excludes
+		// negative values",
+		// https://www.w3.org/TR/css-values-4/#resolution-value
+		if unitTypeToUnitCategory(token.Unit()) != UnitCategoryResolution || token.NumericValue() < 0 {
+			return nil
+		}
+		return newCSSNumericLiteralValue(stream.ConsumeIncludingWhitespace().NumericValue(), token.Unit(), false)
+	}
+	if value := consumeMathFunction(stream, ValueRangeNonNegative, false, (*CSSMathFunctionValue).IsResolution); value != nil {
+		return value
+	}
+	return nil
+}
+
+// ConsumeIdent mirrors blink::css_parsing_utils::ConsumeIdent
+// (css_parsing_utils.cc:1690-1695 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// The identifier is its ASCII-lower-cased name where Blink has a
+// CSSValueID; ok is false when the next token is not an identifier.
+func ConsumeIdent(stream *CSSParserTokenStream) (id string, ok bool) {
+	if stream.Peek().GetType() != IdentToken {
+		return "", false
+	}
+	return asciiToLower(stream.ConsumeIncludingWhitespace().Value()), true
+}

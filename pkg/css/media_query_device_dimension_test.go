@@ -2,37 +2,22 @@ package css
 
 import "testing"
 
-// TestMediaDeviceDimensionEvaluation covers the legacy device-* media features
-// (device-width / device-height and their min-/max- variants) required by CSS
-// Media Queries 4 §4.1 and WPT mediaqueries/mq-invalid-media-type-006.html.
-//
-// Per the deprecated device-* features, louis14 approximates the output device
-// dimensions with the viewport dimensions (see the comment at the device-* case
-// in evaluateMediaFeature). The feature must therefore COMPARE the requested
-// length against the (approximated) device dimension, exactly like width/height
-// do — not return a blanket True.
-//
-// Bug: the device-* case returned MediaQueryTrue unconditionally, so
-//
-//	`@media screen and (min-width: 480px) and (device-width: 768px)`
-//
-// matched at the 800x600 reftest viewport and painted #invalid2 red, even
-// though device-width:768px should be False (800 != 768).
-//
-// These tests are Phase-0 RED: they fail on the blanket-True code and turn
-// green once device-* features compare against the viewport approximation.
-//
-// Mirrors Blink's MediaQueryEvaluator::EvalDeviceWidth / EvalDeviceHeight in
-// third_party/blink/renderer/core/css/media_query_evaluator.cc @
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f, which compares the requested length
-// against the actual device dimension rather than always matching.
+// TestMediaDeviceDimensionEvaluation covers the device-width /
+// device-height features and their min- / max- forms (Media Queries 4
+// §4.1, WPT mediaqueries/mq-invalid-media-type-006.html):
+// DeviceWidthMediaFeatureEval and DeviceHeightMediaFeatureEval compare the
+// length with the device's size
+// (third_party/blink/renderer/core/css/media_query_evaluator.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no screen apart
+// from the viewport, so NewMediaValues gives the device the viewport's
+// size.
 func TestMediaDeviceDimensionEvaluation(t *testing.T) {
 	const vw, vh = 800.0, 600.0
 
 	cases := []struct {
 		name string
 		mq   string
-		want MediaQueryResult
+		want KleeneValue
 	}{
 		// The exact failing query from mq-invalid-media-type-006 (#invalid2).
 		// device-width:768px against an 800px viewport → 800 != 768 → False,
@@ -40,46 +25,44 @@ func TestMediaDeviceDimensionEvaluation(t *testing.T) {
 		{
 			name: "screen and (min-width:480px) and (device-width:768px) → False at 800px",
 			mq:   "@media screen and (min-width: 480px) and (device-width: 768px)",
-			want: MediaQueryFalse,
+			want: KleeneFalse,
 		},
 		// device-width matching the viewport approximation → True.
 		{
 			name: "(device-width:800px) → True at 800px",
 			mq:   "@media (device-width: 800px)",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// min-device-width below the viewport → True.
 		{
 			name: "(min-device-width:480px) → True at 800px",
 			mq:   "@media (min-device-width: 480px)",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// min-device-width above the viewport → False.
 		{
 			name: "(min-device-width:1000px) → False at 800px",
 			mq:   "@media (min-device-width: 1000px)",
-			want: MediaQueryFalse,
+			want: KleeneFalse,
 		},
 		// max-device-height at/above the viewport height → True.
 		{
 			name: "(max-device-height:600px) → True at 600px",
 			mq:   "@media (max-device-height: 600px)",
-			want: MediaQueryTrue,
+			want: KleeneTrue,
 		},
 		// device-height not equal to viewport height → False.
 		{
 			name: "(device-height:768px) → False at 600px",
 			mq:   "@media (device-height: 768px)",
-			want: MediaQueryFalse,
+			want: KleeneFalse,
 		},
 	}
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			list := parseMediaQueryList(tc.mq[len("@media"):])
-			got := EvaluateMediaQueryList(list, vw, vh)
-			if got != tc.want {
-				t.Errorf("EvaluateMediaQueryList(%q) = %v, want %v", tc.mq, got, tc.want)
+			if got := evalMediaQueryText(t, tc.mq[len("@media"):], vw, vh); got != tc.want {
+				t.Errorf("%s evaluates to %v, want %v", tc.mq, got, tc.want)
 			}
 		})
 	}

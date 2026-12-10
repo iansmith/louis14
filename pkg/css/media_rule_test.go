@@ -132,6 +132,8 @@ func TestMediaRule(t *testing.T) {
 		{"resolution calc", "@media (resolution >= calc(2x - 96dpi))", true},
 		{"resolution calc above", "@media (resolution >= calc(3x - 96dpi))", false},
 		{"resolution negative", "@media (min-resolution: -1dppx)", false},
+		{"a percentage in a resolution calc", "@media (resolution >= calc(sign(50%) * 1dpi))", false},
+		{"a percentage in a resolution calc, negated", "@media not (resolution >= calc(sign(50%) * 1dpi))", false},
 		{"a number for a resolution", "@media (resolution: 1)", false},
 		{"device pixel ratio", "@media (-webkit-device-pixel-ratio: 1)", true},
 		{"device pixel ratio above", "@media (-webkit-min-device-pixel-ratio: 1.5)", false},
