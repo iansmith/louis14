@@ -3,6 +3,8 @@ package layout
 import (
 	"strings"
 	"testing"
+
+	"louis14/pkg/html"
 )
 
 // A <style> or <link> sheet whose media attribute does not match generates
@@ -29,5 +31,23 @@ func TestStyleSheetMediaAttributeGatesPseudoElements(t *testing.T) {
 				t.Errorf("::before texts %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+// The tree builder and the cascade read the same active list: a sheet whose
+// media matches the frame (root scrollbar included, as
+// LocalFrameView::ViewportSizeForMediaQueries reports it,
+// core/frame/local_frame_view.cc:962-976 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) both generates its
+// pseudo-elements and styles its elements.
+func TestStyleSheetMediaAttributeSameViewportInCascadeAndTree(t *testing.T) {
+	fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>html { overflow: scroll }</style>
+		<style media="(min-width: 800px)">p::before { content: "X" } p { color: green }</style><p>a</p>`, nil)
+	if got := pseudoTexts(fl.root, "::before"); strings.Join(got, " ") != "X" {
+		t.Errorf("::before texts %v, want [X]", got)
+	}
+	p := findDOMElement(fl.doc.Root, func(n *html.Node) bool { return n.TagName == "p" })
+	if got, _ := fl.styles[p].Get("color"); got != "green" {
+		t.Errorf("p color %q, want green", got)
 	}
 }

@@ -1,6 +1,7 @@
 package css
 
 import (
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -217,5 +218,70 @@ func TestActiveDocumentStylesheets(t *testing.T) {
 	}
 	if got := len(ActiveDocumentStylesheets(doc, 100, 600)); got != 2 {
 		t.Errorf("%d active sheets at 100px, want 2", got)
+	}
+}
+
+// A sheet's media attribute is evaluated against the frame's size, root
+// scrollbars included, at every consumer of the active list:
+// MediaValues::CalculateViewportWidth reads
+// LocalFrameView::ViewportSizeForMediaQueries, the layout size
+// (third_party/blink/renderer/core/css/media_values.cc:109-114,
+// core/frame/local_frame_view.cc:962-976 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+// LocalFrameView::PropagateFrameRects keeps at the frame's Size()
+// (local_frame_view.cc:3995-3998). So the 17px a root scrollbar takes from
+// an 800px frame does not stop (min-width: 800px) matching, and whether a
+// sheet is active does not depend on what that sheet does to the root's
+// overflow.
+func TestStyleSheetMediaSeesFrameSize(t *testing.T) {
+	styles := cascadeHTML(t, `<style>html { overflow: scroll }</style>
+		<style media="(min-width: 800px)">#t { color: green }</style><p id="t">x</p>`, nil)
+	if got := colorOf(t, styles, "t"); got != "green" {
+		t.Errorf("root scrollbar, media=(min-width: 800px) in an 800px frame: color %q, want green", got)
+	}
+
+	// The first sheet matches the frame and turns the root scrollbar on;
+	// the second would match only the frame less the scrollbar.
+	styles = cascadeHTML(t, `<html id="root"><style media="(min-width: 800px)">html { overflow: scroll } #t { color: green }</style>
+		<style media="(max-width: 799px)">#t { background-color: red }</style><p id="t">x</p>`, nil)
+	if got := colorOf(t, styles, "t"); got != "green" {
+		t.Errorf("sheet that turns the root scrollbar on: color %q, want green", got)
+	}
+	if got := backgroundOf(t, styles, "t"); got != "" {
+		t.Errorf("media=(max-width: 799px) in an 800px frame applied: background-color %q, want none", got)
+	}
+	if got := styleByID(t, styles, "root").GetOverflowY(); got != OverflowScroll {
+		t.Errorf("root overflow-y %v, want scroll", got)
+	}
+}
+
+// activeFontFaceFamilies is the families of the faces doc registers in a
+// viewport of the given size.
+func activeFontFaceFamilies(doc *html.Document, viewportWidth, viewportHeight float64) string {
+	var families []string
+	for _, face := range DocumentFontFaces(doc) {
+		families = append(families, face.Family)
+	}
+	return strings.Join(families, " ")
+}
+
+// A sheet that is not active registers no @font-face rule: the font faces
+// are those of the active sheets' rule sets (StyleEngine::RuleSetForSheet,
+// core/css/style_engine.cc:1016-1022 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, returns no rule set for a
+// sheet whose media does not match).
+func TestDocumentFontFacesReadsActiveSheets(t *testing.T) {
+	doc, err := html.Parse(`<style>@font-face { font-family: a; src: url(a.ttf) }</style>
+		<style media="print">@font-face { font-family: b; src: url(b.ttf) }</style>
+		<style media="not all">@font-face { font-family: c; src: url(c.ttf) }</style>
+		<style media="(max-width: 100px)">@font-face { font-family: d; src: url(d.ttf) }</style>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	if got := activeFontFaceFamilies(doc, 800, 600); got != "a" {
+		t.Errorf("faces at 800px: %q, want %q", got, "a")
+	}
+	if got := activeFontFaceFamilies(doc, 100, 600); got != "a d" {
+		t.Errorf("faces at 100px: %q, want %q", got, "a d")
 	}
 }
