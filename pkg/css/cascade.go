@@ -371,33 +371,14 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 			// default to block. Mirrors Blink html.css behavior.
 			stampInitialDisplay(style)
 		}
-	case "rb":
-		// CSS Ruby 1 §2 — <rb> participates in ruby inline flow as a plain
-		// inline box. When inside <ruby>, set display: inline only if the
-		// element has only inline/text content; otherwise the layout-time
-		// inlinification in normalizeRubySubtrees handles box-fixup. When
-		// orphan (not in <ruby>), set display: inline per CSS Display L3
-		// initial value. Mirrors Blink html.css `rb { display: ruby-base; }`
-		// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		if _, ok := style.Get("display"); !ok {
-			if node.Parent != nil && node.Parent.TagName == "ruby" {
-				// Inside <ruby>: only set inline if no block content.
-				// If block content, leave unset for layout-time inlinification.
-				if rubyBaseHasOnlyInlineContent(node) {
-					style.Set("display", "inline")
-				}
-			} else {
-				// Orphan <rb> (not inside <ruby>): default to inline.
-				style.Set("display", "inline")
-			}
-		}
-	case "rbc", "rtc":
-		// Ruby base container and ruby text container default to inline per
-		// CSS Display L3 initial value. When inside <ruby>, this inline
-		// default is overridden by layout-time box-fixup in
-		// normalizeRubySubtrees, which handles the ruby-specific display
-		// behavior. Mirrors Blink html.css `rb,rbc,rtc{display:inline}`.
-		// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+	case "rb", "rbc", "rtc":
+		// No UA rule gives these a display (third_party/blink/renderer/core/
+		// html/resources/html.css @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+		// has none: only `ruby` and `ruby > rt` get one, :1739-1752), so they
+		// take the initial value, inline, whatever they contain. A block or
+		// form control inside one is inlinified instead
+		// (blink::StyleAdjuster::AdjustComputedStyle, core/css/resolver/
+		// style_adjuster.cc:788-806; louis14: normalizeRubySubtrees).
 		stampInitialDisplay(style)
 	case "rp":
 		// Hidden unconditionally per Blink html.css:972-975 (the flat
@@ -4282,52 +4263,6 @@ func fontSizeFromHTMLSize(size string) string {
 		return "xxx-large"
 	}
 	return ""
-}
-
-// rubyBaseHasOnlyInlineContent reports whether a <rb> DOM element has only
-// simple text/inline content (no block-level descendants at any depth, and
-// no form controls or other elements that may get non-standard display values).
-// Used to gate the `rb { display: inline }` UA rule.
-//
-// We conservatively return false if ANY descendant is a block tag or form
-// control, since those may have computed display values that require the
-// inline-block containment that the old <rb> behavior provided.
-func rubyBaseHasOnlyInlineContent(node *html.Node) bool {
-	return rbOnlyInlineRecursive(node)
-}
-
-func rbOnlyInlineRecursive(node *html.Node) bool {
-	nonInlineTags := map[string]bool{
-		// Block-level elements
-		"div": true, "p": true, "h1": true, "h2": true, "h3": true,
-		"h4": true, "h5": true, "h6": true, "section": true, "article": true,
-		"aside": true, "header": true, "footer": true, "main": true,
-		"nav": true, "ul": true, "ol": true, "li": true, "table": true,
-		"form": true, "fieldset": true, "blockquote": true, "pre": true,
-		"hr": true, "figure": true, "figcaption": true, "details": true,
-		"summary": true, "dialog": true, "address": true, "dl": true,
-		"dt": true, "dd": true,
-		// Form controls that may have arbitrary display values from CSS
-		"input": true, "button": true, "select": true, "textarea": true,
-	}
-	for _, c := range node.Children {
-		if c.Type != html.ElementNode {
-			continue
-		}
-		if nonInlineTags[c.TagName] {
-			return false
-		}
-		// Don't recurse into <rt>/<rp> — they are annotation elements, not
-		// part of the base content. Their descendants (e.g. <div> inside <rt>)
-		// don't affect whether the base has block content.
-		if c.TagName == "rt" || c.TagName == "rp" {
-			continue
-		}
-		if !rbOnlyInlineRecursive(c) {
-			return false
-		}
-	}
-	return true
 }
 
 // absolutizeLineHeight rewrites style's line-height to its computed length in
