@@ -39,7 +39,7 @@ func TestMediaQueryKleene(t *testing.T) {
 	const vw, vh = 800.0, 600.0
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mq := parseMediaQuery(c.mq)
+			mq := parseMediaQuery(c.mq[len("@media"):])
 			got := EvaluateMediaQuery(mq, vw, vh)
 			if got != c.want {
 				t.Fatalf("EvaluateMediaQuery(%q) = %d, want %d (parsed: restrictor=%d type=%q conds=%+v)",
@@ -70,7 +70,7 @@ func TestMediaQueryFeatureKleene(t *testing.T) {
 	const vw, vh = 800.0, 600.0
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mq := parseMediaQuery(c.mq)
+			mq := parseMediaQuery(c.mq[len("@media"):])
 			got := EvaluateMediaQuery(mq, vw, vh)
 			if got != c.want {
 				t.Fatalf("EvaluateMediaQuery(%q) = %d, want %d (parsed: restrictor=%d type=%q conds=%+v)",

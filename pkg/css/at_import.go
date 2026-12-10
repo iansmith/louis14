@@ -43,7 +43,7 @@ func parseImportURL(rule string) string {
 // resolution moved from HTML-parse time to CSS-parse time so the
 // imported sheet's URL identity survives.
 func parseImport(rule string) (url, mediaList string) {
-	url, suffix, ok := consumeStringOrURI(statementAtRulePrelude(rule, "@import"))
+	url, suffix, ok := consumeStringOrURI(statementAtRulePrelude(rule))
 	if !ok {
 		return "", ""
 	}
@@ -52,12 +52,11 @@ func parseImport(rule string) (url, mediaList string) {
 
 // statementAtRulePrelude strips the at-keyword (e.g. "@import") and the
 // terminating `;` from a body-less at-rule, returning the trimmed prelude.
-func statementAtRulePrelude(rule, keyword string) string {
-	rule = strings.TrimSpace(rule)
-	rule = strings.TrimSuffix(rule, ";")
-	rule = strings.TrimSpace(rule)
-	rule = strings.TrimPrefix(rule, keyword)
-	return strings.TrimSpace(rule)
+func statementAtRulePrelude(rule string) string {
+	_, prelude := consumeAtKeyword(rule)
+	prelude = strings.TrimSpace(prelude)
+	prelude = strings.TrimSuffix(prelude, ";")
+	return strings.TrimSpace(prelude)
 }
 
 // consumeStringOrURI consumes a leading url() or quoted string from s
@@ -198,7 +197,7 @@ func resolveAtImport(ctx *ParserContext, atImportRule string, dst *Stylesheet) {
 
 	// To extract the supports condition, re-read the conditional suffix
 	// (everything after the URL) that parseImport stripped.
-	_, suffix, _ := consumeStringOrURI(statementAtRulePrelude(atImportRule, "@import"))
+	_, suffix, _ := consumeStringOrURI(statementAtRulePrelude(atImportRule))
 	_, supportsCondition := stripImportConditionPrefixesWithSupports(suffix)
 
 	// Evaluate the supports condition. If false, skip this @import.

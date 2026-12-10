@@ -28,11 +28,11 @@ import (
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func parseFontFeatureValuesRule(ruleStr string) *FontFeatureValuesRule {
 	trimmed := strings.TrimSpace(ruleStr)
-	if !strings.HasPrefix(trimmed, "@font-feature-values") {
+	id, body := consumeAtKeyword(trimmed)
+	if id != CSSAtRuleFontFeatureValues {
 		return nil
 	}
-	// Strip the at-rule keyword.
-	body := strings.TrimSpace(trimmed[len("@font-feature-values"):])
+	body = strings.TrimSpace(body)
 	// Split the prelude (family list) from the block at the first `{`
 	// outside strings (blockBounds).
 	openPos, closePos, ok := blockBounds(body)
@@ -65,7 +65,7 @@ func parseFontFeatureValuesRule(ruleStr string) *FontFeatureValuesRule {
 		}
 		// The at-keyword is the name right after `@` (`@ swash` is no
 		// at-keyword); a prelude makes it no feature block.
-		atName := strings.ToLower(strings.TrimRight(inner[1:blockStart], " \t\n\r\f"))
+		atName := strings.TrimRight(inner[1:blockStart], " \t\n\r\f")
 		blockBody := inner[blockStart+1 : blockEnd]
 
 		// Parse the name → indexes map.
@@ -73,23 +73,23 @@ func parseFontFeatureValuesRule(ruleStr string) *FontFeatureValuesRule {
 		if len(entries) == 0 {
 			continue
 		}
-		switch atName {
-		case "stylistic":
+		switch CssAtRuleID(atName) {
+		case CSSAtRuleStylistic:
 			ensureMap(&rule.Stylistic)
 			mergeFeatureMap(rule.Stylistic, entries, 1)
-		case "styleset":
+		case CSSAtRuleStyleset:
 			ensureMap(&rule.Styleset)
 			mergeFeatureMap(rule.Styleset, entries, 0)
-		case "character-variant":
+		case CSSAtRuleCharacterVariant:
 			ensureMap(&rule.CharacterVariant)
 			mergeFeatureMap(rule.CharacterVariant, entries, 2)
-		case "swash":
+		case CSSAtRuleSwash:
 			ensureMap(&rule.Swash)
 			mergeFeatureMap(rule.Swash, entries, 1)
-		case "ornaments":
+		case CSSAtRuleOrnaments:
 			ensureMap(&rule.Ornaments)
 			mergeFeatureMap(rule.Ornaments, entries, 1)
-		case "annotation":
+		case CSSAtRuleAnnotation:
 			ensureMap(&rule.Annotation)
 			mergeFeatureMap(rule.Annotation, entries, 1)
 		}
