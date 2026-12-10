@@ -43,6 +43,8 @@ const transitionUpdateCSS = `<style>
 .sized.on { width: 0px; margin-left: 0px; }
 #logical { inline-size: inherit; margin-inline-start: inherit; }
 #overridden { width: inherit; inline-size: 0px; margin-left: inherit; margin-inline-start: 0px; }
+#upper { width: INHERIT; }
+#logical-upper { inline-size: INHERIT; }
 #custom { --x: 100px; transition: --x 1s steps(2, start); }
 #custom.on { --x: 0px; }
 @keyframes vanish { from { display: none; } to { display: none; } }
@@ -759,4 +761,24 @@ func TestCustomPropertyTransitionValueInherited(t *testing.T) {
 	styles := f.recalc()
 	wantProperty(t, styles[parent], "--x", "50px")
 	wantProperty(t, styles[child], "--x", "50px")
+}
+
+// PR #600 review 4: a CSS-wide keyword is ASCII case-insensitive, so
+// `width: INHERIT` is recorded as an explicit inheritance like
+// `inline-size: INHERIT`, whose mapping onto width already compares that way.
+// Only the record is checked: the cascade itself resolves `inherit` by exact
+// spelling (resolveInheritKeywords), so neither child's width is the
+// parent's yet.
+func TestExplicitInheritanceIsCaseInsensitive(t *testing.T) {
+	f := newTransitionFixture(t, `<div class="sized"><div id="upper"></div><div id="logical-upper"></div></div>`)
+	styles := f.recalc()
+	for _, id := range []string{"upper", "logical-upper"} {
+		style := styles[nodeWithID(f.doc.Root, id)]
+		if !style.explicitInheritance["width"] {
+			t.Errorf("#%s: width is not recorded as explicitly inherited", id)
+		}
+		if style.CascadedProps["width"] {
+			t.Errorf("#%s: width is recorded as a declared value", id)
+		}
+	}
 }
