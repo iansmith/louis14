@@ -231,6 +231,10 @@ func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubb
 	// After dispatch the event has no current target and phase NONE
 	// (EventDispatcher::DispatchEventPostProcess).
 	defer func() {
+		// A listener may have given the event object setters.
+		if ctx.givenUp() {
+			return
+		}
 		_ = ev.obj.Set("currentTarget", goja.Null())
 		_ = ev.obj.Set("eventPhase", 0)
 	}()
@@ -275,7 +279,9 @@ func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubb
 // EventTarget::FireEventListeners (event_target.cc:1002-1080).
 func (ctx *domContext) fireEventListeners(node *html.Node, typ string, ev *domEvent, phase int, capture bool) {
 	listeners := ctx.eventListeners[node][typ]
-	if len(listeners) == 0 {
+	// Setting currentTarget and eventPhase runs setters an earlier listener
+	// may have given the event object.
+	if len(listeners) == 0 || ctx.givenUp() {
 		return
 	}
 	current := ctx.eventTargetValue(node)
@@ -285,7 +291,7 @@ func (ctx *domContext) fireEventListeners(node *html.Node, typ string, ev *domEv
 		if l.removed || l.capture != capture {
 			continue
 		}
-		if ev.stoppedNow || (ctx.engine != nil && ctx.engine.givenUp()) {
+		if ev.stoppedNow || ctx.givenUp() {
 			break
 		}
 		if l.once {
@@ -293,6 +299,11 @@ func (ctx *domContext) fireEventListeners(node *html.Node, typ string, ev *domEv
 		}
 		_, _ = l.fn(current, ev.obj)
 	}
+}
+
+// givenUp is Engine.givenUp for a context that may have no engine.
+func (ctx *domContext) givenUp() bool {
+	return ctx.engine != nil && ctx.engine.givenUp()
 }
 
 // eventTypeLoad mirrors event_type_names::kLoad.

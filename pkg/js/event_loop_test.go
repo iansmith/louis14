@@ -990,6 +990,8 @@ func TestExceptionInAToStringOrAGetterIsTheTasksError(t *testing.T) {
 	for name, script := range map[string]string{
 		"timer handler's toString": `setTimeout({ toString: function () { throw new Error("thrown in there"); } }, 0);`,
 		"onload getter":            `Object.defineProperty(window, "onload", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
+		// Read when the parser is done, listener or not (review round 2).
+		"document.readyState getter": `Object.defineProperty(document, "readyState", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			doc := parseHTML(t, `<html><body></body></html>`)

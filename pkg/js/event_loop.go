@@ -316,11 +316,11 @@ func (e *Engine) fireTimer(timer *domTimer) {
 	e.reportException(e.runTask(func() error {
 		var err error
 		if fn, ok := goja.AssertFunction(timer.handler); ok {
-			_, err = fn(goja.Undefined(), timer.arguments...)
+			_, err = e.callFunction(fn, goja.Undefined(), timer.arguments...)
 		} else {
 			// A handler that is not a function is a string of script
 			// (ScheduledAction).
-			_, err = e.vm.RunString(timer.handler.String())
+			_, err = e.runString(timer.handler.String())
 		}
 		if err != nil {
 			return fmt.Errorf("timer: %w", err)
@@ -503,4 +503,23 @@ func (e *Engine) givenUp() bool {
 	}
 	e.vm.Interrupt(ErrTaskDidNotReturn)
 	return true
+}
+
+// callFunction calls fn, a function of the page's script, unless the page
+// was given up. It and runString are how the engine enters the page's
+// script: each asks givenUp first, so no caller can forget to.
+func (e *Engine) callFunction(fn goja.Callable, this goja.Value, args ...goja.Value) (goja.Value, error) {
+	if e.givenUp() {
+		return goja.Undefined(), nil
+	}
+	return fn(this, args...)
+}
+
+// runString runs source as script of the page, unless the page was given
+// up (see callFunction).
+func (e *Engine) runString(source string) (goja.Value, error) {
+	if e.givenUp() {
+		return goja.Undefined(), nil
+	}
+	return e.vm.RunString(source)
 }

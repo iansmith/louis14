@@ -379,7 +379,7 @@ func (e *Engine) enqueueMicrotask(fn func()) {
 	}
 	promise, resolve, _ := e.vm.NewPromise()
 	then, _ := goja.AssertFunction(e.vm.ToValue(promise).ToObject(e.vm).Get("then"))
-	_, _ = then(e.vm.ToValue(promise), e.vm.ToValue(func(goja.FunctionCall) goja.Value {
+	_, _ = e.callFunction(then, e.vm.ToValue(promise), e.vm.ToValue(func(goja.FunctionCall) goja.Value {
 		fn()
 		return goja.Undefined()
 	}))
@@ -399,7 +399,7 @@ func (e *Engine) runInScript(fn func()) {
 		fn()
 		return goja.Undefined()
 	}))
-	_, _ = step(goja.Undefined())
+	_, _ = e.callFunction(step, goja.Undefined())
 }
 
 // updateAllLifecyclePhases ends the current animation frame: style and layout
@@ -486,7 +486,7 @@ func (e *Engine) requestAnimationFrame(callback goja.Callable) int64 {
 			return
 		}
 		e.needsLayoutTreeUpdate = true
-		if _, err := callback(goja.Undefined(), e.vm.ToValue(frameTime)); err != nil {
+		if _, err := e.callFunction(callback, goja.Undefined(), e.vm.ToValue(frameTime)); err != nil {
 			e.reportException(fmt.Errorf("requestAnimationFrame callback: %w", err))
 		}
 	})

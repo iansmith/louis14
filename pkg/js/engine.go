@@ -469,7 +469,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Execute each script in document order.
 	for i, script := range doc.Scripts {
 		runLoadTask(func() error {
-			if _, err := e.vm.RunString(script); err != nil {
+			if _, err := e.runString(script); err != nil {
 				return fmt.Errorf("script %d: %w", i, err)
 			}
 			return nil
@@ -482,8 +482,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// timer runs. Mirrors Document::FinishedParsing, which dispatches it
 	// synchronously (core/dom/document.cc:7921-7940 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no listener neither
-	// event can be observed, and the task, with its rendering update, is
-	// skipped.
+	// event can be observed, and the task's rendering update is skipped;
+	// it is still a task, since reading document.readyState can enter
+	// script (an accessor the page defined).
 	parserDone := func() error {
 		ctx.setReadyState(readyStateInteractive)
 		ctx.dispatchEvent(doc.Root, eventTypeDOMContentLoaded, true)
@@ -492,7 +493,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	if ctx.hasListenerType(eventTypeDOMContentLoaded) || ctx.hasListenerType(eventTypeReadystatechange) {
 		runLoadTask(parserDone)
 	} else {
-		_ = parserDone()
+		e.reportException(e.runTask(parserDone))
 	}
 	// The timers the scripts set with no delay were queued before the load
 	// event's task.
@@ -512,16 +513,16 @@ func (e *Engine) Execute(doc *html.Document) error {
 	runLoadTask(func() error {
 		ctx.setReadyState(readyStateComplete)
 		var err error
-		if onloadVal := e.vm.Get("onload"); onloadVal != nil &&
-			!goja.IsUndefined(onloadVal) && !goja.IsNull(onloadVal) {
-			if fn, ok := goja.AssertFunction(onloadVal); ok {
-				if _, onloadErr := fn(goja.Undefined()); onloadErr != nil {
+		// Reading window.onload runs a getter the page may have defined.
+		if !e.givenUp() {
+			if fn, ok := goja.AssertFunction(e.vm.Get("onload")); ok {
+				if _, onloadErr := e.callFunction(fn, goja.Undefined()); onloadErr != nil {
 					err = fmt.Errorf("onload: %w", onloadErr)
 				}
 			}
 		}
-		if onloadAttr := bodyOnloadHandler(doc); onloadAttr != "" && !e.givenUp() {
-			if _, onloadErr := e.vm.RunString(onloadAttr); onloadErr != nil && err == nil {
+		if onloadAttr := bodyOnloadHandler(doc); onloadAttr != "" {
+			if _, onloadErr := e.runString(onloadAttr); onloadErr != nil && err == nil {
 				err = fmt.Errorf("body onload: %w", onloadErr)
 			}
 		}
