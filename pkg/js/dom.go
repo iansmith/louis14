@@ -416,6 +416,9 @@ func (ctx *domContext) unwrapNode(val goja.Value) *html.Node {
 type elementAccessor struct {
 	ctx  *domContext
 	node *html.Node
+	// dataset is the element's DOMStringMap once script has asked for it
+	// (datasetProxy).
+	dataset goja.Value
 }
 
 func (e *elementAccessor) Get(key string) goja.Value {
@@ -673,11 +676,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				return goja.Undefined()
 			}
-			name := call.Arguments[0].String()
-			if e.node.Attributes != nil {
-				delete(e.node.Attributes, name)
-			}
-			e.attributeChanged(name)
+			e.removeAttribute(call.Arguments[0].String())
 			return goja.Undefined()
 		})
 	case "children":
@@ -707,6 +706,11 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return goja.Null()
 	case "style":
 		return newStyleProxy(vm, e.node)
+	case "dataset":
+		if e.node.Type != html.ElementNode {
+			return goja.Undefined()
+		}
+		return e.datasetProxy()
 
 	// Mutation methods (Phase 1)
 	case "appendChild":
@@ -1224,6 +1228,8 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 
 func (e *elementAccessor) Has(key string) bool {
 	switch key {
+	case "dataset":
+		return e.node.Type == html.ElementNode
 	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className", "sheet",
 		"textContent", "innerText", "innerHTML", "outerHTML", "src", "poster", "dir", "type", "value", "splitText", "data", "appendData", "insertData",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
@@ -1255,6 +1261,11 @@ func (e *elementAccessor) setAttribute(name, value string) {
 		e.node.Attributes = make(map[string]string)
 	}
 	e.node.Attributes[name] = value
+	e.attributeChanged(name)
+}
+
+func (e *elementAccessor) removeAttribute(name string) {
+	delete(e.node.Attributes, name)
 	e.attributeChanged(name)
 }
 
@@ -1291,7 +1302,7 @@ func (e *elementAccessor) Delete(key string) bool {
 }
 
 func (e *elementAccessor) Keys() []string {
-	return []string{
+	keys := []string{
 		"tagName", "nodeName", "nodeType", "nodeValue", "data", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML",
 		"src", "dir", "type", "value",
@@ -1313,6 +1324,10 @@ func (e *elementAccessor) Keys() []string {
 		"getBoundingClientRect", "getClientRects",
 		"animate", "addEventListener", "removeEventListener",
 	}
+	if e.node.Type == html.ElementNode {
+		keys = append(keys, "dataset")
+	}
+	return keys
 }
 
 // getTextContent returns the concatenated text content of a node and its descendants.

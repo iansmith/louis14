@@ -30,7 +30,6 @@ css-ruby/rbc-rtc-basic-001.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-on
 css-ruby/rt-display-001.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-align-space-around.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-annotation-pairing-001.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
-css-ruby/ruby-autohide-002.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-base-container-abs.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-bidi-002.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-bidi-003.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
