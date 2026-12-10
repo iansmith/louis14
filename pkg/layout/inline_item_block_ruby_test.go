@@ -122,3 +122,38 @@ func TestCollectInlines_RubyCloseTagFollowsLastColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestAdvanceOpenInlineStack: the inline boxes open after a run of items.
+// A close tag closes its own box, by node, and any box still open inside
+// it: the items of a ruby can leave an open tag without its close tag (see
+// InlineLayoutStateStack.OnCloseTagOf), and that box must not stay open
+// past its parent.
+func TestAdvanceOpenInlineStack(t *testing.T) {
+	a, b, c := makeNode("span"), makeNode("span"), makeNode("span")
+	tag := func(typ InlineItemType, n *html.Node) *InlineItem { return &InlineItem{Type: typ, Node: n} }
+	openA, openB, openC := tag(InlineItemOpenTag, a), tag(InlineItemOpenTag, b), tag(InlineItemOpenTag, c)
+	closeA, closeB := tag(InlineItemCloseTag, a), tag(InlineItemCloseTag, b)
+	for _, tc := range []struct {
+		name        string
+		open, items []*InlineItem
+		want        []*InlineItem
+	}{
+		{"open tags nest", nil, []*InlineItem{openA, openB}, []*InlineItem{openA, openB}},
+		{"a close tag closes the innermost box", nil, []*InlineItem{openA, openB, closeB}, []*InlineItem{openA}},
+		{"continues from the boxes already open", []*InlineItem{openA}, []*InlineItem{openB, closeB, closeA, openC}, []*InlineItem{openC}},
+		{"a close tag closes the boxes left open inside its box", nil, []*InlineItem{openA, openB, closeA}, nil},
+		{"a close tag with no open box is ignored", []*InlineItem{openA}, []*InlineItem{closeB}, []*InlineItem{openA}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := advanceOpenInlineStack(tc.open, tc.items)
+			if len(got) != len(tc.want) {
+				t.Fatalf("got %d open boxes, want %d", len(got), len(tc.want))
+			}
+			for i := range got {
+				if got[i] != tc.want[i] {
+					t.Errorf("open box %d: got %p, want %p", i, got[i], tc.want[i])
+				}
+			}
+		})
+	}
+}

@@ -163,19 +163,33 @@ func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
 // text metrics and a placeholder. Mirrors
 // blink::InlineLayoutStateStack::OnBeginPlaceItems (inline_box_state.cc:
 // 294-373 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); Blink keeps the stack
-// between lines, louis14 rebuilds it from the open inline boxes
-// createLineBoxEx is given. It returns the index of each entering box's
-// placeholder. Not ported: the line-height quirk and the
-// ::first-line metrics rule (:356-368).
-func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem) []int {
+// between lines, louis14 rebuilds it from the boxes open where the line
+// starts (advanceOpenInlineStack). It returns the index of each entering
+// box's placeholder. Not ported: the line-height quirk.
+//
+// lineStyle is the line's style (LineInfo::LineStyle): the block's, or its
+// ::first-line style on the first line; nodeStyle is the block's own. The
+// line box takes lineStyle, so a child's sub, super, middle, text-top and
+// text-bottom are measured in the first line's font. Its strut is
+// lineStyle's too, unless ::first-line has the smaller computed line-height:
+// then it is the block's, since a ::first-line box behaves like an inline
+// box in the block and cannot make its line shorter (:356-368, the
+// FirstLineTextMetrics rule).
+func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle, nodeStyle *css.Style, entering []*InlineItem) []int {
 	s.stack = append(s.stack[:0], InlineBoxState{style: lineStyle, metrics: text.EmptyFontHeight(), textMetrics: text.EmptyFontHeight()})
 	if lineStyle != nil {
 		// A "strut": https://drafts.csswg.org/css2/visudet.html#strut
-		s.ComputeTextMetrics(&s.stack[0], lineStyle)
+		lineBox := &s.stack[0]
+		s.ComputeTextMetrics(lineBox, lineStyle)
+		if nodeStyle != nil && nodeStyle != lineStyle && nodeStyle.GetLineHeight() > lineStyle.GetLineHeight() {
+			lineBox.textMetrics, _ = s.textMetricsOf(nodeStyle)
+			lineBox.metrics = lineBox.textMetrics
+		}
 	}
 	placeholders := make([]int, len(entering))
 	for i, item := range entering {
-		// A box with no style still has its close tag on some line.
+		// A box with no style has no tag on any line (LineBreaker.
+		// handleOpenTag); it closes with its parent (OnCloseTagOf).
 		var style *css.Style
 		var node *html.Node
 		if item != nil {
@@ -336,11 +350,16 @@ func (s *InlineLayoutStateStack) OnCloseTag() {
 // opened inside it that is still open.
 //
 // no Blink analog: in Blink the box a close tag closes is always the
-// innermost one (OnCloseTag DCHECKs it). In louis14 a line's open and close
-// tags do not always pair: a ruby column's item result takes the ruby
-// element's close tag with it (LineBreaker.handleRuby), and a box with no
-// style has no close tag result (handleCloseTag). So a close tag is matched
-// to its box by node, and one with no open box is ignored.
+// innermost one (OnCloseTag DCHECKs it). In louis14 an open tag can be left
+// without its close tag: the trailing ruby column that `</rt>` opens is
+// removed when nothing fills it, with any close tag inside it
+// (closeOrStripRubyColumn; that of a ruby-text-container, say), where Blink
+// keeps a column that holds one (InlineItemsBuilder::ExitInline,
+// core/layout/inline/inline_items_builder.cc:1658-1667 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). And a box with no style has
+// neither tag on the line (LineBreaker.handleOpenTag / handleCloseTag) but
+// can be open where a line starts. So a close tag is matched to its box by
+// node, and one with no open box is ignored.
 func (s *InlineLayoutStateStack) OnCloseTagOf(node *html.Node) {
 	for i := len(s.stack) - 1; i > 0; i-- {
 		if s.stack[i].node == node {

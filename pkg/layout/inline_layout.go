@@ -625,10 +625,16 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 
 	// openInlineStack tracks inline spans opened on prior lines that are
 	// still open at the start of the current line. Passed into createLineBoxEx
-	// so spans that wrap multiple lines emit a fragment per line, and updated
-	// from the residual returned after each line. Mirrors Blink's persistent
-	// InlineLayoutStateStack across NGInlineLayoutAlgorithm iterations.
+	// so spans that wrap multiple lines emit a fragment per line. Mirrors
+	// Blink's persistent InlineLayoutStateStack across
+	// NGInlineLayoutAlgorithm iterations: its box states see every open and
+	// close tag item in logical order. Here the stack follows the items
+	// between one line's start and the next (advanceOpenInlineStack), so it
+	// is right whatever became of the line between: reordered for bidi,
+	// skipped as an empty line box, or broken again below a float.
+	// openInlineStackEnd is the item index the stack is current to.
 	openInlineStack := rebuildOpenInlineStack(itemsData.Items[:lb.currentItemIndex])
+	openInlineStackEnd := lb.currentItemIndex
 
 	// lineStartBlockOffset is where the line being laid out started, before
 	// any float pushed it down (Blink's child BFC block-offset, vs the line
@@ -649,6 +655,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// (item index alone is insufficient when a text item spans multiple lines).
 		lineStartIdx := lb.currentItemIndex
 		lineStartTextOffset := lb.currentTextOffset
+		if lineStartIdx < openInlineStackEnd {
+			openInlineStack = rebuildOpenInlineStack(itemsData.Items[:lineStartIdx])
+		} else {
+			openInlineStack = advanceOpenInlineStack(openInlineStack, itemsData.Items[openInlineStackEnd:lineStartIdx])
+		}
+		openInlineStackEnd = lineStartIdx
 		// A line that breaks before takes the floats placed with it along:
 		// they are re-encountered when the line is laid out again in the
 		// next fragmentainer. In Blink they belong to the discarded line,
@@ -1096,16 +1108,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// CSS Pseudo 4 §3.2.1: the ::first-line generated box "behaves similar to
 		// that of an inline-level element" (the WPT first-line-line-height
 		// reftests model it as a `<span class="fl">` inside an unchanged block).
-		// So the first line's STRUT — the anonymous root inline box, sized by
-		// computeLineMetricsEx's parentStyle — keeps the BLOCK's font and
-		// line-height; the ::first-line styles ride on the line's text items via
-		// their per-result EffectiveStyle (set by applyFirstLineStyles), which
-		// grow the line when the first-line font/line-height is TALLER than the
-		// block (test 001) but never shrink it below the block strut when it is
-		// SHORTER (test 002). Merging ::first-line line-height into the strut
-		// here would wrongly collapse the first line to the smaller height.
-		// Mirrors Blink keeping the block-flow strut (bla.style) while the
-		// first-line ComputedStyle applies to the inline content.
+		// createLineBoxEx gives the first line's root inline box the
+		// ::first-line style, so the line's strut and what is aligned to it
+		// take the first line's font; the strut stays the BLOCK's when
+		// ::first-line has the smaller line-height, so that it grows the line
+		// (test 001) but never shrinks it (test 002). See
+		// InlineLayoutStateStack.OnBeginPlaceItems. The line's text items
+		// carry the ::first-line styles via their per-result EffectiveStyle
+		// (set by applyFirstLineStyles).
 		var firstLineBgStyle *css.Style
 		if isFirstLineForBox {
 			firstLineBgStyle = bla.node.FirstLineStyle
@@ -1130,10 +1140,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				truncator = NewLineTruncator(lineStyle, opportunity, line.BaseDirection, fonts)
 			}
 		}
-		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, residualStack, lineOOFCandidates := createLineBoxEx(
+		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
 			itemsData, &line, effectiveWDM, lineVisualInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator,
 		)
-		openInlineStack = residualStack
 		// no Blink analog for the line box type: a zero-height line stands
 		// in for PhysicalLineBoxFragment::IsEmptyLineBox.
 		isEmptyLineBox := lineHeight == 0
@@ -1761,18 +1770,35 @@ func inlineItemIndex(items []*InlineItem, typ InlineItemType, node *LayoutInputN
 // InlineLayoutAlgorithm, inline/inline_layout_algorithm.cc:300 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func rebuildOpenInlineStack(items []*InlineItem) []*InlineItem {
-	var stack []*InlineItem
+	return advanceOpenInlineStack(nil, items)
+}
+
+// advanceOpenInlineStack returns open, the inline boxes open before items
+// (outermost first), as they are after items: each open tag opens a box in
+// the innermost one, and each close tag closes its box and any box still
+// open inside it. It is rebuildOpenInlineStack continued from where a line
+// started.
+//
+// no Blink analog: Blink's InlineLayoutStateStack lasts from line to line and
+// is given every tag as its line is built (OnOpenTag, OnCloseTag); louis14
+// builds a stack for each line (computeLineMetricsEx), from these. A close
+// tag is matched to its box by node for the reason
+// InlineLayoutStateStack.OnCloseTagOf gives.
+func advanceOpenInlineStack(open, items []*InlineItem) []*InlineItem {
 	for _, item := range items {
 		switch item.Type {
 		case InlineItemOpenTag:
-			stack = append(stack, item)
+			open = append(open, item)
 		case InlineItemCloseTag:
-			if n := len(stack); n > 0 {
-				stack = stack[:n-1]
+			for i := len(open) - 1; i >= 0; i-- {
+				if open[i].Node == item.Node {
+					open = open[:i]
+					break
+				}
 			}
 		}
 	}
-	return stack
+	return open
 }
 
 // createInlineBreakToken returns the break token for breaking before the
@@ -2280,7 +2306,7 @@ func createLineBox(
 	availableInline float64,
 	fonts text.FontConfig,
 ) (*PhysicalFragment, float64, float64) {
-	frag, h, a, _, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil)
+	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil)
 	return frag, h, a
 }
 
@@ -2290,9 +2316,8 @@ func createLineBox(
 //
 // enteringSpanStack carries inline spans that were opened on prior lines and
 // remain open at the start of this line — mirrors Blink's
-// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm iterations.
-// The returned residualSpanStack is the subset still open at end-of-line, to
-// be passed as enteringSpanStack for the next line. CSS 2.1 §9.2.1.1 / §10.8.1:
+// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm iterations;
+// the caller keeps it (advanceOpenInlineStack). CSS 2.1 §9.2.1.1 / §10.8.1:
 // each line a span appears on produces its own fragment (first-line gets
 // inline-start border/padding, last-line gets inline-end, middle lines get
 // neither), and positioned inlines need a fragment per line so descendant
@@ -2311,9 +2336,19 @@ func createLineBoxEx(
 	isFirstLine bool,
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers,
 	truncator *LineTruncator,
-) (*PhysicalFragment, float64, float64, float64, []*InlineItem, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, residualSpanStack, oofCandidates)
+) (*PhysicalFragment, float64, float64, float64, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, oofCandidates)
 	// Step 1: Compute line height from font metrics of all items.
-	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, parentStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
+	//
+	// The line's style is the block's, or its ::first-line style on the
+	// first line (blink::LineInfo::LineStyle, which
+	// InlineLayoutStateStack::OnBeginPlaceItems gives the line box,
+	// core/layout/inline/inline_box_state.cc:301,337-340 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	lineStyle := parentStyle
+	if firstLineStyle != nil {
+		lineStyle = mergeFirstLineStyle(parentStyle, firstLineStyle, fonts)
+	}
+	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, parentStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
 	// The line box before annotations grow it: Blink's line_box_metrics,
 	// which ruby lines are placed against and the atomic inlines of a ruby
 	// base are aligned in (see rubyLineBoxMetrics).
@@ -2557,11 +2592,13 @@ func createLineBoxEx(
 	// first line carries IS border/padding, the last line carries IE border/
 	// padding, and middle lines carry neither. Span state entering this line
 	// comes from enteringSpanStack (spans opened on prior lines, still open).
-	// Any span still in the stack at end-of-line becomes the residual returned
-	// to the caller — its fragment on this line is emitted with
-	// isLastFragment=false (no IE edges). Mirrors Blink's InlineLayoutStateStack
-	// persistence across NGInlineLayoutAlgorithm iterations.
-	var residualSpanStack []*InlineItem
+	// Any span still in the stack at end-of-line has its fragment on this
+	// line emitted with isLastFragment=false (no IE edges). Mirrors Blink's
+	// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm
+	// iterations. This pass walks the line in visual order, where a
+	// reordered box's close tag can come before its open tag, so it does not
+	// say which boxes the next line starts in: the caller's
+	// advanceOpenInlineStack does.
 	// pendingBg buffers the inline box fragments produced by emit below so
 	// each is added to the line box at its OpenTag's position in item order
 	// (the positioning loop flushes them). The line box paints in insertion
@@ -2691,14 +2728,17 @@ func createLineBoxEx(
 			// InlineBoxState::ComputeTextMetrics, inline_box_state.cc:105-132 @
 			// 4883d11fef); the line box is anchored at line top.
 			//
-			// A box that vertical-align moves is always its font box, as
-			// every inline box is in Blink (its placeholder,
+			// A box that vertical-align applies to, or that an ancestor's
+			// moves, is always its font box, as every inline box is in
+			// Blink (its placeholder,
 			// InlineLayoutStateStack::AddBoxFragmentPlaceholder,
 			// inline_box_state.cc:503-544 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a band the height of
-			// the line has no baseline to move from.
+			// the line has no baseline to be aligned by. That holds when the
+			// shift comes out as zero too.
 			_, spanAscent, spanTextHeight := textFragmentMetrics(span.style, fonts, wdm, centralBaseline)
-			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0
+			spanFontBox := spanTextHeight >= lineHeight || span.baselineShift != 0 ||
+				span.style.GetVerticalAlign() != css.VerticalAlignBaseline
 			spanContentBlock := lineHeight
 			if spanFontBox {
 				spanContentBlock = spanTextHeight
@@ -2827,11 +2867,9 @@ func createLineBoxEx(
 			trackPos += r.InlineSize
 		}
 
-		// Emit synthetic fragments for spans still open at end-of-line and
-		// record them as the residual for the next line's enteringSpanStack.
+		// Emit synthetic fragments for spans still open at end-of-line.
 		for _, span := range spanStack {
 			emit(span, trackPos)
-			residualSpanStack = append(residualSpanStack, span.item)
 		}
 
 		// Flush order: item index, then open order (lowest openSeq first,
@@ -3168,7 +3206,7 @@ func createLineBoxEx(
 	}
 
 	result := lineBuilder.Build()
-	return result.Fragment, lineHeight, maxAscent, alignOffset, residualSpanStack, lineOOFCandidates
+	return result.Fragment, lineHeight, maxAscent, alignOffset, lineOOFCandidates
 }
 
 // atomicInlineLineTop is the block offset of an atomic inline's border box in
@@ -3373,18 +3411,20 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // the line box's metrics are what is left at the bottom of the stack
 // (OnEndPlaceItems). CSS 2.1 §10.8.
 //
-// parentStyle is the block container's style: the root inline box, whose
-// "strut" (CSS 2.1 §10.8.1) is the line's minimum. enteringSpanStack are the
-// inline boxes still open from earlier lines, outermost first.
-// percentageBase resolves an inline box's percentage padding.
+// lineStyle is the root inline box's style, whose "strut" (CSS 2.1 §10.8.1)
+// is the line's minimum: the block container's style (parentStyle), or its
+// ::first-line style on the first line (InlineLayoutStateStack.
+// OnBeginPlaceItems). enteringSpanStack are the inline boxes still open from
+// earlier lines, outermost first. percentageBase resolves an inline box's
+// percentage padding.
 //
 // textContent is InlineItemsData.TextContent; it is used to identify the first
 // codepoint of each InlineItemText run so that @font-face unicode-range
 // coverage is respected when selecting the font for line-height computation.
 // An empty string disables coverage-aware resolution (safe fallback).
-func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, parentStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
+func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle, parentStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
-	enteringPlaceholders := states.OnBeginPlaceItems(parentStyle, enteringSpanStack)
+	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, parentStyle, enteringSpanStack)
 	// resultItems[i] is the index in the line's items of line.Results[i],
 	// or -1 for a result that adds none.
 	resultItems := make([]int, len(line.Results))
