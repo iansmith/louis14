@@ -179,13 +179,9 @@ func (v *LayoutView) ComputeScrollbars(includeScrollbarGutter ShouldIncludeScrol
 	if v.style.ScrollbarWidth != "" {
 		boxStyle.Set("scrollbar-width", v.style.ScrollbarWidth)
 	}
-	// The viewport's writing mode is the propagated one, the body's when
-	// it propagates (style_resolver.cc:3437-3445); the direction only
+	// The gutter goes by the view's writing mode; the direction only
 	// chooses the vertical scrollbar's side (placeVerticalScrollbarOnLeft).
-	if v.style.WritingMode != "" {
-		boxStyle.Set("writing-mode", v.style.WritingMode)
-	}
-	wdm := WritingDirectionMode{WM: NewWritingDirectionMode(boxStyle).WM, Dir: DirectionLTR}
+	wdm := WritingDirectionMode{WM: v.WritingDirection().WM, Dir: DirectionLTR}
 	if v.placeVerticalScrollbarOnLeft {
 		wdm.Dir = DirectionRTL
 	}
@@ -195,6 +191,21 @@ func (v *LayoutView) ComputeScrollbars(includeScrollbarGutter ShouldIncludeScrol
 		scrollbars.Bottom = 0
 	}
 	return scrollbars
+}
+
+// WritingDirection returns the view's writing direction: the writing mode
+// and direction propagated to the viewport, the body's when it propagates
+// and else the document element's (StyleResolver::PropagateStyleToViewport,
+// style_resolver.cc:3437-3445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (v *LayoutView) WritingDirection() WritingDirectionMode {
+	style := css.NewStyle()
+	if v.style.WritingMode != "" {
+		style.Set("writing-mode", v.style.WritingMode)
+	}
+	if v.style.Direction != "" {
+		style.Set("direction", v.style.Direction)
+	}
+	return NewWritingDirectionMode(style)
 }
 
 // ScrollBox returns the box that carries the view's scroll offset and

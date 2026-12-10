@@ -177,7 +177,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// The viewport-defining element still scrolls its own contents in
 	// louis14, so they are not the view's to scroll (nil viewport).
 	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(IncludeScrollbarGutter),
-		layoutViewScrollableOverflow(result.Fragment, rootOffset, rootRelative, rootWDM, viewContent, nil))
+		layoutViewScrollableOverflow(ctx.LayoutView, result.Fragment, rootOffset, rootRelative, rootWDM, nil))
 	scrollDX, scrollDY := view.applyTo(viewBox, doc.Root.ScrollOffset)
 	ctx.LayoutView.scrollBox = viewBox
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)

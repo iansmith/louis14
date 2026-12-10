@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"cmp"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
@@ -19,13 +21,11 @@ import (
 // a nested (iframe / object) document. Shared by the top-level and
 // nested-document layouts.
 func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFrame bool) (*LayoutResult, ConstraintSpace, PhysicalOffset) {
-	rootStyle := root.Style()
-	rootWDM := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
-	if rootStyle != nil {
-		rootWDM = NewWritingDirectionMode(rootStyle)
-	}
 	view := newLayoutView(ctx, root, isOutermostMainFrame)
 	ctx.LayoutView, root.layoutView = view, view
+	root.style = layoutStyleForElement(root.style, view)
+	rootStyle := root.Style()
+	rootWDM := NewWritingDirectionMode(rootStyle)
 	for layouts := 1; ; layouts++ {
 		content := view.OverflowClipRect()
 		space := buildRootConstraintSpace(rootStyle, rootWDM, content.Size.Width, content.Size.Height)
@@ -38,10 +38,34 @@ func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMain
 		if layouts == layoutViewMaxLayouts {
 			return result, space, offset
 		}
-		if !view.updateAfterLayout(layoutViewScrollableOverflow(result.Fragment, offset, rootRelativeOffset(result, space), rootWDM, content, root.ViewportDefiningElement())) {
+		if !view.updateAfterLayout(layoutViewScrollableOverflow(view, result.Fragment, offset, rootRelativeOffset(result, space), rootWDM, root.ViewportDefiningElement())) {
 			return result, space, offset
 		}
 	}
+}
+
+// layoutStyleForElement returns the style the document element is laid out
+// with: its computed style, with the writing mode and direction propagated
+// to the viewport view when they differ — the body's, unless propagation
+// is stopped, so the root box and the view it sits in run the way the body
+// does. Mirrors HTMLHtmlElement::LayoutStyleForElement with
+// NeedsLayoutStylePropagation and CreateLayoutStyle (core/html/
+// html_html_element.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the
+// file is not in louis14's Blink cache, so no line numbers). The computed
+// style the cascade keeps is not changed. Not ported: CreateLayoutStyle's
+// UpdateFontOrientation.
+func layoutStyleForElement(style *css.Style, view *LayoutView) *css.Style {
+	if style == nil {
+		return nil
+	}
+	propagated := view.WritingDirection()
+	if NewWritingDirectionMode(style) == propagated {
+		return style
+	}
+	layoutStyle := style.Clone()
+	layoutStyle.Set("writing-mode", cmp.Or(view.style.WritingMode, "horizontal-tb"))
+	layoutStyle.Set("direction", cmp.Or(view.style.Direction, "ltr"))
+	return layoutStyle
 }
 
 // rootRelativeOffset is the shift of a position:relative root: the
@@ -392,12 +416,13 @@ func resolvePositionedRootOffset(
 // layoutViewScrollableOverflow returns the LayoutView's scrollable
 // overflow (LayoutView::DocumentRect, layout/layout_view.cc:801-804 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the view's padding rect
-// viewContent (LayoutView.OverflowClipRect) united with the overflow its root
-// fragment propagates and with the view's inflow bounds — both clamped to
-// the view's scroll origin, as for any scroll container, with the view in
-// the root's writing direction rootWDM. The view itself is a scroll
-// container with no border or padding. The root sits at rootOffset, plus
-// rootRelative when relatively positioned.
+// (LayoutView.OverflowClipRect) united with the overflow its root fragment
+// propagates and with the view's inflow bounds — both clamped to the
+// view's scroll origin, as for any scroll container, which the view's own
+// writing direction sets (LayoutView.WritingDirection). The view itself is
+// a scroll container with no border or padding. The root, laid out in
+// rootWDM, sits at rootOffset, plus rootRelative when relatively
+// positioned.
 //
 // The inflow bounds are the margin box of the view's in-flow child, the
 // root, at its offset without relative positioning: a scroll container's
@@ -423,16 +448,18 @@ func resolvePositionedRootOffset(
 // fragment — the root's, or the body's among the root's children — when
 // the view judges its auto scrollbars (layoutRootInView); nil leaves it
 // out.
-func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode, viewContent PhysicalRect, viewport *LayoutInputNode) geometry.PhysicalRect {
+func layoutViewScrollableOverflow(layoutView *LayoutView, root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode, viewport *LayoutInputNode) geometry.PhysicalRect {
+	viewContent := layoutView.OverflowClipRect()
+	viewWDM := layoutView.WritingDirection()
 	view := geometry.PhysicalRect{
 		Offset: geometry.PhysicalOffsetFromF64Round(viewContent.Offset.X, viewContent.Offset.Y),
 		Size:   geometry.PhysicalSizeFromF64Round(viewContent.Size.Width, viewContent.Size.Height),
 	}
 	c := ScrollableOverflowCalculator{
-		writingDirection:   rootWDM,
+		writingDirection:   viewWDM,
 		isScrollContainer:  true,
-		hasLeftOverflow:    hasLeftOverflow(rootWDM),
-		hasTopOverflow:     hasTopOverflow(rootWDM),
+		hasLeftOverflow:    hasLeftOverflow(viewWDM),
+		hasTopOverflow:     hasTopOverflow(viewWDM),
 		paddingRect:        view,
 		scrollableOverflow: view,
 	}
