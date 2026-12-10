@@ -277,7 +277,7 @@ func TestMediaRuleMathFunctions(t *testing.T) {
 		{"sign of zero as a width", "@media (min-width: sign(0))", true},
 
 		// A number token is clamped to the float range
-		// (CSSParserToken::CSSParserToken, css_parser_token.cc:36-46).
+		// (CSSParserToken::CSSParserToken, css_parser_token.cc:32-46).
 		{"huge literal min-width", "@media (min-width: 1e999px)", false},
 		{"huge calc min-width", "@media (min-width: calc(1e999px))", false},
 		{"huge calc max-width", "@media (max-width: calc(1e999px))", true},

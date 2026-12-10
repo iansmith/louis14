@@ -16,7 +16,7 @@ func consumeNamespaceRule(ruleText string) (prefix, uri string, ok bool) {
 	// Optional <namespace-prefix> ident. `url(` is a URL/function token,
 	// not an ident.
 	n := 0
-	for n < len(prelude) && isIdentContinue(prelude[n]) {
+	for n < len(prelude) && isNameCodePoint(prelude[n]) {
 		n++
 	}
 	if n > 0 && !strings.HasPrefix(prelude[n:], "(") {

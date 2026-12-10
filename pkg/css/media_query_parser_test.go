@@ -153,7 +153,7 @@ func TestParseMediaQuerySet(t *testing.T) {
 		{"(min-width >= 100px)", "(min-width >= 100px)"},
 		{"(orientation > portrait)", "(orientation > portrait)"},
 		{"(1/2 < aspect-ratio <= 2/1)", "(1 / 2 < aspect-ratio <= 2 / 1)"},
-		{"(resolution >= calc(2x - 96dpi))", "(resolution >= calc(2dppx - 1dppx))"},
+		{"(resolution >= calc(2x - 96dpi))", "(resolution >= calc(2x - 96dpi))"},
 		{"(color > 2)", "(color > 2)"},
 	}
 	for _, c := range cases {

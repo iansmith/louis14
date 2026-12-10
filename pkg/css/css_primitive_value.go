@@ -104,10 +104,13 @@ func absoluteLengthUnitPx(unit string) (float64, bool) {
 	return 0, false
 }
 
-// unitTypeToUnitCategory mirrors CSSPrimitiveValue::UnitTypeToUnitCategory
-// for a dimension's lower-cased unit name. A length unit is one louis14
-// can resolve; the units Blink knows and louis14 does not (rex, rch, ric,
-// rcap, the angle, time and frequency units) are UnitCategoryOther.
+// unitTypeToUnitCategory is the category of a dimension's lower-cased unit
+// name: CSSPrimitiveValue::IsLength(UnitType) and IsResolution(UnitType)
+// (css_primitive_value.h) as one switch. A length unit is one louis14 can
+// resolve, absolute or relative; the units Blink knows and louis14 does not
+// (rex, rch, ric, rcap, the angle, time and frequency units) are
+// UnitCategoryOther. Blink's own UnitTypeToUnitCategory differs: a relative
+// length is kUOther there.
 func unitTypeToUnitCategory(unit string) CSSPrimitiveValueUnitCategory {
 	if _, ok := resolutionUnits[unit]; ok {
 		return UnitCategoryResolution

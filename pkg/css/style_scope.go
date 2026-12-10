@@ -149,7 +149,7 @@ func containsScopePseudo(sel string) bool {
 			return false
 		}
 		end := i + j + len(":scope")
-		if end == len(sel) || !isIdentContinue(sel[end]) {
+		if end == len(sel) || !isNameCodePoint(sel[end]) {
 			return true
 		}
 		i = end

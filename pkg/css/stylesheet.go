@@ -1340,7 +1340,7 @@ func namesPseudoElementAt(sel string, i int) bool {
 	}
 	for _, name := range legacyPseudoElements {
 		end := i + 1 + len(name)
-		if end <= len(sel) && strings.EqualFold(sel[i+1:end], name) && (end == len(sel) || !isIdentContinue(sel[end])) {
+		if end <= len(sel) && strings.EqualFold(sel[i+1:end], name) && (end == len(sel) || !isNameCodePoint(sel[end])) {
 			return true
 		}
 	}
@@ -1351,7 +1351,7 @@ func namesPseudoElementAt(sel string, i int) bool {
 // sel[open], or "" if the `(` does not follow `:name`.
 func functionNameBefore(sel string, open int) string {
 	start := open
-	for start > 0 && isIdentContinue(sel[start-1]) {
+	for start > 0 && isNameCodePoint(sel[start-1]) {
 		start--
 	}
 	if start == open || start == 0 || sel[start-1] != ':' {
@@ -1579,7 +1579,7 @@ func identSequenceLen(s string) int {
 	} else if !startsAt(0) {
 		return 0
 	}
-	return identEnd(s, 0, func(b byte) bool { return !isIdentContinue(b) })
+	return identEnd(s, 0, func(b byte) bool { return !isNameCodePoint(b) })
 }
 
 // consumeCascadeLayerName consumes a layer name from the start of s: ident
@@ -4126,7 +4126,7 @@ func unescapeCSSKeepingURLs(s string, keepURLs, keepStrings bool) string {
 			i = end + 1
 			continue
 		}
-		if keepURLs && (s[i] == 'u' || s[i] == 'U') && (i == 0 || !isIdentContinue(s[i-1])) {
+		if keepURLs && (s[i] == 'u' || s[i] == 'U') && (i == 0 || !isNameCodePoint(s[i-1])) {
 			if _, n, ok := consumeURLSpan(s[i:]); ok {
 				result.WriteString(s[i : i+n])
 				i += n
@@ -4153,7 +4153,7 @@ func unescapeCSSKeepingURLs(s string, keepURLs, keepStrings bool) string {
 // part of the ident instead of becoming syntax.
 func writeIdentCodePoint(b *strings.Builder, r rune) {
 	switch {
-	case r >= 0x80 || isIdentContinue(byte(r)):
+	case r >= 0x80 || isNameCodePoint(byte(r)):
 		b.WriteRune(r)
 	case r <= 0x1f || r == 0x7f:
 		fmt.Fprintf(b, "\\%x ", r)

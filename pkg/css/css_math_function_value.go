@@ -5,23 +5,21 @@ import "math"
 // CSSMathFunctionValue is blink::CSSMathFunctionValue
 // (third_party/blink/renderer/core/css/css_math_function_value.h,
 // css_math_function_value.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-// a math function used as a numeric value.
-//
-// Blink holds the expression tree (CSSMathExpressionNode) and evaluates
-// it; louis14 holds the expression's text and evaluates it with
-// EvalMathFunction, its string-based calc evaluator. The category and
-// whether the value is known come from the parse (mathFunctionParser).
+// a math function used as a numeric value. It holds the function's
+// expression tree and the range its result is clamped to.
 type CSSMathFunctionValue struct {
-	// text is the function in the form EvalMathFunction reads.
-	text       string
-	expression mathExpression
+	expression CSSMathExpressionNode
 	valueRange CSSPrimitiveValueRange
+	// text is the function as written. no Blink analog: Blink serializes
+	// the expression tree (CSSMathExpressionNode::CustomCSSText); louis14
+	// keeps the source.
+	text string
 }
 
 // Category mirrors CSSMathFunctionValue::Category
 // (css_math_function_value.h).
 func (v *CSSMathFunctionValue) Category() CalculationResultCategory {
-	return v.expression.category
+	return v.expression.Category()
 }
 
 // IsNumber mirrors CSSMathFunctionValue::IsNumber (css_math_function_value.h).
@@ -64,22 +62,45 @@ func roundHalfTowardsPositiveInfinity(value float64) float64 {
 	return math.Floor(value + 0.5)
 }
 
+// clampDouble mirrors CSSValueClampingUtils::ClampDouble
+// (core/css/css_value_clamping_utils.cc): NaN is zero and an infinity is
+// the largest double of its sign.
+func clampDouble(value float64) float64 {
+	if math.IsNaN(value) {
+		return 0
+	}
+	return math.Max(-math.MaxFloat64, math.Min(math.MaxFloat64, value))
+}
+
 // GetValueIfKnown mirrors CSSMathFunctionValue::GetValueIfKnown
 // (css_math_function_value.cc:137-143).
 func (v *CSSMathFunctionValue) GetValueIfKnown() (float64, bool) {
-	if !v.expression.known {
+	value, ok := v.expression.GetValueIfKnown()
+	if !ok {
 		return 0, false
 	}
-	return v.ComputeValueInCanonicalUnit(calcContext{}), true
+	return v.clampToPermittedRange(clampDouble(value)), true
+}
+
+// IsResolvableBeforeLayout reports whether the expression has a value in
+// its canonical unit given a length resolver: no operand, at any depth, is
+// a mix of a length and a percentage. Blink's
+// CSSPrimitiveValue::IsResolvableBeforeLayout (css_primitive_value.cc:
+// 128-136) looks at the top category only, and
+// CSSMathFunctionValue::ComputeValueInCanonicalUnit DCHECKs the rest
+// (css_math_function_value.cc:126-135); louis14 checks all of it, so that
+// its callers can refuse the value instead.
+func (v *CSSMathFunctionValue) IsResolvableBeforeLayout() bool {
+	_, ok := v.expression.ComputeValueInCanonicalUnit(calcContext{})
+	return ok
 }
 
 // ComputeValueInCanonicalUnit mirrors
 // CSSMathFunctionValue::ComputeValueInCanonicalUnit
-// (css_math_function_value.cc:126-135). An expression louis14's evaluator
-// cannot compute (a division by zero) is 0, where Blink has an infinity
-// or NaN.
+// (css_math_function_value.cc:126-135). The value must be
+// IsResolvableBeforeLayout; one that is not computes as zero.
 func (v *CSSMathFunctionValue) ComputeValueInCanonicalUnit(lengthResolver calcContext) float64 {
-	value, _ := EvalMathFunction(v.text, lengthResolver)
+	value, _ := v.expression.ComputeValueInCanonicalUnit(lengthResolver)
 	return v.clampToPermittedRange(value)
 }
 

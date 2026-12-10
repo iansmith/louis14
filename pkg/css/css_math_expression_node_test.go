@@ -2,14 +2,15 @@ package css
 
 import (
 	"math"
+	"strings"
 	"testing"
 )
 
 // TestMathFunctionCategory covers the type of a math function: the rules
 // of CSSMathExpressionNode's DetermineCategory and
 // DetermineComparisonCategory (css_math_expression_node.cc:1570-1629 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) as mathFunctionParser applies
-// them. ok is false for what is no valid expression.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) as CSSMathExpressionNodeParser
+// applies them. ok is false for what is no valid expression.
 func TestMathFunctionCategory(t *testing.T) {
 	cases := []struct {
 		input    string
@@ -30,7 +31,9 @@ func TestMathFunctionCategory(t *testing.T) {
 		{"calc(2x - 96dpi)", CalcResolution, true, true},
 		{"calc(1dppx * 2)", CalcResolution, true, true},
 		{"calc(50%)", CalcPercent, true, true},
-		{"calc(50% + 1px)", CalcLengthFunction, true, true},
+		// A mix of a length and a percentage has no canonical unit, so no
+		// known value (HasCanonicalUnit, css_math_expression_node.cc:3196-3201).
+		{"calc(50% + 1px)", CalcLengthFunction, false, true},
 		{"CALC( 1px )", CalcLength, true, true},
 		{"min(1px, 2px)", CalcLength, true, true},
 		{"max(1, 2, 3)", CalcNumber, true, true},
@@ -61,17 +64,201 @@ func TestMathFunctionCategory(t *testing.T) {
 		{"var(--x)", 0, false, false},
 	}
 	for _, c := range cases {
-		parser := mathFunctionParser{stream: NewCSSParserTokenStream(c.input), allowPercent: true}
-		expression, ok := parser.parseMathFunction()
-		if ok != c.ok || (ok && (expression.category != c.category || expression.known != c.known)) {
-			t.Errorf("%s: category %d, known %v, ok %v; want category %d, known %v, ok %v",
-				c.input, expression.category, expression.known, ok, c.category, c.known, c.ok)
+		value := consumeMathFunctionForTest(c.input, true)
+		ok := value != nil
+		if ok != c.ok {
+			t.Errorf("%s: ok %v, want %v", c.input, ok, c.ok)
+			continue
+		}
+		if !ok {
+			continue
+		}
+		if _, known := value.GetValueIfKnown(); value.Category() != c.category || known != c.known {
+			t.Errorf("%s: category %d, known %v; want category %d, known %v",
+				c.input, value.Category(), known, c.category, c.known)
 		}
 	}
 
-	parser := mathFunctionParser{stream: NewCSSParserTokenStream("calc(50% + 1px)")}
-	if _, ok := parser.parseMathFunction(); ok {
+	if consumeMathFunctionForTest("calc(50% + 1px)", false) != nil {
 		t.Errorf("a percentage must not parse without the AllowPercent flag")
+	}
+}
+
+// consumeMathFunctionForTest is the math function input is, or nil when it
+// is none.
+func consumeMathFunctionForTest(input string, allowPercent bool) *CSSMathFunctionValue {
+	return consumeMathFunction(NewCSSParserTokenStream(input), ValueRangeAll, allowPercent,
+		func(*CSSMathFunctionValue) bool { return true })
+}
+
+// TestEvaluateOperator covers CSSMathExpressionOperation::EvaluateOperator
+// (css_math_expression_node.cc:3675-3844 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEvaluateOperator(t *testing.T) {
+	negativeZero := math.Copysign(0, -1)
+	inf := math.Inf(1)
+	cases := []struct {
+		name     string
+		op       CSSMathOperator
+		operands []float64
+		want     float64
+	}{
+		{"add", CSSMathOperatorAdd, []float64{1, 2}, 3},
+		{"subtract", CSSMathOperatorSubtract, []float64{1, 2}, -1},
+		{"multiply", CSSMathOperatorMultiply, []float64{3, 2}, 6},
+		{"divide", CSSMathOperatorDivide, []float64{3, 2}, 1.5},
+		{"divide by zero", CSSMathOperatorDivide, []float64{3, 0}, inf},
+		{"divide negative by zero", CSSMathOperatorDivide, []float64{-3, 0}, -inf},
+		{"invert", CSSMathOperatorInvert, []float64{4}, 0.25},
+		{"invert zero", CSSMathOperatorInvert, []float64{0}, inf},
+		{"invert negative zero", CSSMathOperatorInvert, []float64{negativeZero}, -inf},
+		{"infinity minus infinity", CSSMathOperatorSubtract, []float64{inf, inf}, math.NaN()},
+		{"zero times infinity", CSSMathOperatorMultiply, []float64{0, inf}, math.NaN()},
+		{"min", CSSMathOperatorMin, []float64{3, 1, 2}, 1},
+		{"min of one", CSSMathOperatorMin, []float64{3}, 3},
+		{"min of zeros", CSSMathOperatorMin, []float64{0, negativeZero}, negativeZero},
+		{"min of zeros, reversed", CSSMathOperatorMin, []float64{negativeZero, 0}, negativeZero},
+		{"max", CSSMathOperatorMax, []float64{3, 1, 5}, 5},
+		{"max of zeros", CSSMathOperatorMax, []float64{negativeZero, 0}, 0},
+		{"max of zeros, reversed", CSSMathOperatorMax, []float64{0, negativeZero}, 0},
+		{"max with infinity", CSSMathOperatorMax, []float64{1, inf}, inf},
+		{"clamp inside", CSSMathOperatorClamp, []float64{1, 5, 9}, 5},
+		{"clamp below", CSSMathOperatorClamp, []float64{1, 0, 9}, 1},
+		{"clamp above", CSSMathOperatorClamp, []float64{1, 20, 9}, 9},
+		// The lower bound wins when the bounds cross.
+		{"clamp, crossed bounds", CSSMathOperatorClamp, []float64{9, 5, 1}, 9},
+		{"clamp of zeros", CSSMathOperatorClamp, []float64{negativeZero, 0, negativeZero}, negativeZero},
+		{"abs", CSSMathOperatorAbs, []float64{-2.5}, 2.5},
+		{"abs of negative zero", CSSMathOperatorAbs, []float64{negativeZero}, 0},
+		{"abs of -infinity", CSSMathOperatorAbs, []float64{-inf}, inf},
+		{"sign of positive", CSSMathOperatorSign, []float64{2.5}, 1},
+		{"sign of negative", CSSMathOperatorSign, []float64{-2.5}, -1},
+		{"sign of zero", CSSMathOperatorSign, []float64{0}, 0},
+		{"sign of negative zero", CSSMathOperatorSign, []float64{negativeZero}, negativeZero},
+		{"sign of infinity", CSSMathOperatorSign, []float64{-inf}, -1},
+		// A NaN operand makes any operation NaN.
+		{"NaN in add", CSSMathOperatorAdd, []float64{1, math.NaN()}, math.NaN()},
+		{"NaN in min", CSSMathOperatorMin, []float64{1, math.NaN(), 0}, math.NaN()},
+		{"NaN in max", CSSMathOperatorMax, []float64{math.NaN(), 1}, math.NaN()},
+		{"NaN in clamp", CSSMathOperatorClamp, []float64{0, 1, math.NaN()}, math.NaN()},
+		{"NaN in sign", CSSMathOperatorSign, []float64{math.NaN()}, math.NaN()},
+		{"NaN in abs", CSSMathOperatorAbs, []float64{math.NaN()}, math.NaN()},
+	}
+	for _, c := range cases {
+		got := evaluateOperator(c.operands, c.op)
+		same := got == c.want && math.Signbit(got) == math.Signbit(c.want)
+		if math.IsNaN(c.want) {
+			same = math.IsNaN(got)
+		}
+		if !same {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// TestMathExpressionTree covers the tree the parser builds: which
+// operations CSSMathExpressionOperation::CreateArithmeticOperationSimplified
+// folds into a literal (css_math_expression_node.cc:2357-2458), a division
+// becoming a multiplication by the inverse (CreateArithmeticOperation,
+// :1838-1875; CreateInvertFunction, :2267-2296), and the depth limit.
+func TestMathExpressionTree(t *testing.T) {
+	// shape is the expression as nested operations, a literal as its number
+	// and unit.
+	var shape func(node CSSMathExpressionNode) string
+	shape = func(node CSSMathExpressionNode) string {
+		switch n := node.(type) {
+		case *CSSMathExpressionNumericLiteral:
+			return n.value.CssText()
+		case *CSSMathExpressionOperation:
+			name := map[CSSMathOperator]string{
+				CSSMathOperatorAdd: "add", CSSMathOperatorSubtract: "subtract",
+				CSSMathOperatorMultiply: "multiply", CSSMathOperatorInvert: "invert",
+				CSSMathOperatorMin: "min", CSSMathOperatorMax: "max", CSSMathOperatorClamp: "clamp",
+				CSSMathOperatorAbs: "abs", CSSMathOperatorSign: "sign",
+			}[n.operator]
+			text := name + "("
+			for i, operand := range n.operands {
+				if i > 0 {
+					text += ", "
+				}
+				text += shape(operand)
+			}
+			return text + ")"
+		}
+		return "?"
+	}
+	cases := []struct {
+		input, want string
+	}{
+		// Two numbers fold.
+		{"calc(1 + 2)", "3"},
+		{"calc(3 / 2)", "1.5"},
+		{"calc(2 * 3 + 4)", "10"},
+		{"calc(2 * (3 + 4))", "14"},
+		// The same unit folds; two absolute lengths fold to px, two
+		// resolutions to dppx.
+		{"calc(1px + 2px)", "3px"},
+		{"calc(1em + 2em)", "3em"},
+		{"calc(1in + 4px)", "100px"},
+		{"calc(2x - 96dpi)", "1dppx"},
+		{"calc(10% + 5%)", "15%"},
+		// A number folds into the literal it multiplies or divides.
+		{"calc(2 * 3px)", "6px"},
+		{"calc(3em * 2)", "6em"},
+		{"calc(10px / 4)", "2.5px"},
+		// What does not fold is an operation.
+		{"calc(1px + 1em)", "add(1px, 1em)"},
+		{"calc(1em - 1vw)", "subtract(1em, 1vw)"},
+		{"calc(1px + 50%)", "add(1px, 50%)"},
+		{"calc((1px + 1em) * 2)", "multiply(add(1px, 1em), 2)"},
+		// A division is a multiplication by the inverse; the inverse of a
+		// non-zero number is a number.
+		{"calc((1px + 1em) / 4)", "multiply(add(1px, 1em), 0.25)"},
+		{"calc((1px + 1em) / sign(1em))", "multiply(add(1px, 1em), invert(sign(1em)))"},
+		{"calc(1 / sign(1em))", "invert(sign(1em))"},
+		{"calc(2 / sign(1em))", "multiply(2, invert(sign(1em)))"},
+		// A nested calc() and parentheses are their expression.
+		{"calc(calc(1px + 1em))", "add(1px, 1em)"},
+		{"calc(((1em)))", "1em"},
+		// Comparison and sign-related functions; one operand is itself.
+		{"min(1px, 1em)", "min(1px, 1em)"},
+		{"max(1px, 1em, 1vw)", "max(1px, 1em, 1vw)"},
+		{"min(1em)", "1em"},
+		{"clamp(1px, 1em, 10px)", "clamp(1px, 1em, 10px)"},
+		{"abs(1em - 20px)", "abs(subtract(1em, 20px))"},
+		{"sign(1em - 20px)", "sign(subtract(1em, 20px))"},
+		{"calc(1px * sign(1em))", "multiply(1px, sign(1em))"},
+	}
+	for _, c := range cases {
+		value := consumeMathFunctionForTest(c.input, true)
+		if value == nil {
+			t.Errorf("%s: no value, want %s", c.input, c.want)
+			continue
+		}
+		if got := shape(value.expression); got != c.want {
+			t.Errorf("%s: %s, want %s", c.input, got, c.want)
+		}
+	}
+
+	// An expression is at most kMaxExpressionDepth deep, nested or flat.
+	nested := func(depth int) string {
+		return "calc(" + strings.Repeat("(", depth) + "1em" + strings.Repeat(")", depth) + ")"
+	}
+	flat := func(operations int) string {
+		return "calc(1em" + strings.Repeat(" + 1vw - 1em", operations/2) + ")"
+	}
+	for _, c := range []struct {
+		name, input string
+		ok          bool
+	}{
+		{"nested, at the limit", nested(kMaxExpressionDepth - 1), true},
+		{"nested, over the limit", nested(kMaxExpressionDepth), false},
+		{"flat, at the limit", flat(kMaxExpressionDepth - 2), true},
+		{"flat, over the limit", flat(kMaxExpressionDepth + 2), false},
+	} {
+		if ok := consumeMathFunctionForTest(c.input, true) != nil; ok != c.ok {
+			t.Errorf("%s: ok %v, want %v", c.name, ok, c.ok)
+		}
 	}
 }
 
@@ -188,6 +375,11 @@ func TestConsumePrimitiveValues(t *testing.T) {
 		{length, "1cqmin", true, 6},
 		{length, "1cqmax", true, 8},
 		{length, "calc(1cqmin + 1cqmax)", true, 14},
+		// A relative length keeps an infinity.
+		{length, "calc(infinity * 1em)", true, math.Inf(1)},
+		{length, "calc(-infinity * 1vw)", true, math.Inf(-1)},
+		{length, "calc(NaN * 1em)", true, 0},
+		{length, "calc(1em / 0)", true, math.Inf(1)},
 	}
 	for _, c := range cases {
 		stream := NewCSSParserTokenStream(c.input + " next")

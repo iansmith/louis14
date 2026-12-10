@@ -1,6 +1,7 @@
 package css
 
 import (
+	"math"
 	"strconv"
 	"strings"
 )
@@ -57,7 +58,9 @@ func isNameStartCodePoint(c byte) bool {
 	return (c|0x20 >= 'a' && c|0x20 <= 'z') || c == '_' || c >= 0x80
 }
 
-// isNameCodePoint mirrors IsNameCodePoint (css_parser_idioms.h).
+// isNameCodePoint mirrors IsNameCodePoint (css_parser_idioms.h): a byte
+// that can be inside an ident-token — a letter, a digit, a hyphen, an
+// underscore, or any byte of a non-ASCII code point.
 func isNameCodePoint(c byte) bool {
 	return isNameStartCodePoint(c) || isASCIIDigit(c) || c == '-'
 }
@@ -319,8 +322,11 @@ func (t *CSSTokenizer) consumeNumericToken() CSSParserToken {
 		}
 	}
 	// The text is a valid number by construction; an exponent out of range
-	// gives ±Inf or 0, as strtod does.
+	// gives ±Inf or 0, as strtod does. The token clamps the value to the
+	// range of a float (CSSParserToken::CSSParserToken,
+	// css_parser_token.cc:32-46).
 	value, _ := strconv.ParseFloat(strings.TrimPrefix(t.input[t.offset:t.offset+n], "+"), 64)
+	value = math.Max(-math.MaxFloat32, math.Min(math.MaxFloat32, value))
 	t.offset += n
 
 	tok := t.token(NumberToken)

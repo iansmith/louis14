@@ -267,6 +267,19 @@ func (v MediaQueryExpValue) CssText() string {
 	return ""
 }
 
+// isResolvableBeforeLayout reports whether value can be computed with a
+// length resolver alone: it is no math function with an operand that mixes
+// a length and a percentage (CSSMathFunctionValue.IsResolvableBeforeLayout).
+// no Blink analog: MediaQueryExpValue::Consume takes such a value, and
+// evaluating it trips DCHECK(optional_value.has_value()) in
+// CSSMathFunctionValue::ComputeValueInCanonicalUnit
+// (css_math_function_value.cc:126-135). louis14 refuses the value, which
+// makes the feature a <general-enclosed>: unknown, not a made-up number.
+func isResolvableBeforeLayout(value CSSPrimitiveValue) bool {
+	mathFunction, isMathFunction := value.(*CSSMathFunctionValue)
+	return !isMathFunction || mathFunction.IsResolvableBeforeLayout()
+}
+
 // consumeMediaQueryExpValue mirrors MediaQueryExpValue::Consume
 // (media_query_exp.cc:491-600): the value of mediaFeature (lower-case) at
 // the head of the stream. ok is false when there is no value the feature
@@ -292,6 +305,9 @@ func consumeMediaQueryExpValue(mediaFeature string, stream *CSSParserTokenStream
 		}
 		return MediaQueryExpValue{}, false
 	}
+	if !isResolvableBeforeLayout(value) {
+		return MediaQueryExpValue{}, false
+	}
 
 	// Now we have |value| as a number, length or resolution. Create value
 	// for media query expression that must have 1 or more values.
@@ -303,7 +319,7 @@ func consumeMediaQueryExpValue(mediaFeature string, stream *CSSParserTokenStream
 			return mediaQueryExpValueFromRatio(value, newCSSNumericLiteralValue(1, "", false)), true
 		}
 		denominator := ConsumeNumber(stream, ValueRangeNonNegative)
-		if denominator == nil {
+		if denominator == nil || !isResolvableBeforeLayout(denominator) {
 			return MediaQueryExpValue{}, false
 		}
 		if valueIfKnownIs(value, 0) && valueIfKnownIs(denominator, 0) {

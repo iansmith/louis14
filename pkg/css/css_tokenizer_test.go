@@ -180,7 +180,7 @@ func TestCSSTokenizer(t *testing.T) {
 }
 
 // A numeric token's value is clamped to the range of a float
-// (CSSParserToken::CSSParserToken, css_parser_token.cc:36-46 @
+// (CSSParserToken::CSSParserToken, css_parser_token.cc:32-46 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a number too large for a
 // double is the largest float, not an infinity.
 func TestCSSTokenizerClampsNumbers(t *testing.T) {

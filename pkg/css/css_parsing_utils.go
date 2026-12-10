@@ -1046,7 +1046,7 @@ func parseGridTemplateAreasColumnNames(row string) []string {
 				continue
 			}
 			flush(i)
-		case c >= 0x80 || isIdentContinue(c):
+		case c >= 0x80 || isNameCodePoint(c):
 			if inDots() {
 				flush(i)
 			}
@@ -1201,7 +1201,7 @@ func consumeGridTemplateShorthand(s *componentStream) (rows, columns, areas stri
 // (third_party/blink/renderer/core/css/properties/css_parsing_utils.h:1039-1042
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func AtIdent(token CSSParserToken, ident string) bool {
-	return token.GetType() == IdentToken && strings.EqualFold(token.Value(), ident)
+	return token.GetType() == IdentToken && asciiToLower(token.Value()) == asciiToLower(ident)
 }
 
 // ConsumeIfIdent mirrors blink::css_parsing_utils::ConsumeIfIdent
@@ -1301,14 +1301,29 @@ func ConsumeAnyValue(stream *CSSParserTokenStream) {
 // (MathFunctionParser's destructor rewinding). allowPercent is the
 // parser's Flag::AllowPercent, which MathFunctionParser has by default.
 func consumeMathFunction(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRange, allowPercent bool, accept func(*CSSMathFunctionValue) bool) *CSSMathFunctionValue {
-	if stream.Peek().GetType() != FunctionToken {
+	token := stream.Peek()
+	if token.GetType() != FunctionToken {
 		return nil
 	}
 	savepoint := stream.Save()
-	parser := mathFunctionParser{stream: stream, allowPercent: allowPercent}
-	expression, ok := parser.parseMathFunction()
-	value := &CSSMathFunctionValue{text: parser.text.String(), expression: expression, valueRange: valueRange}
-	if !ok || !accept(value) {
+	start := stream.LookAheadOffset()
+	var expression CSSMathExpressionNode
+	func() {
+		guard := NewBlockGuard(stream)
+		defer guard.Close()
+		stream.ConsumeWhitespace()
+		expression = parseMathFunction(asciiToLower(token.Value()), stream, allowPercent)
+	}()
+	if expression == nil {
+		stream.Restore(savepoint)
+		return nil
+	}
+	value := &CSSMathFunctionValue{
+		expression: expression,
+		valueRange: valueRange,
+		text:       stream.StringRangeAt(start, stream.Offset()-start),
+	}
+	if !accept(value) {
 		stream.Restore(savepoint)
 		return nil
 	}
