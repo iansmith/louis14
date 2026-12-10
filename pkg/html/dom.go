@@ -134,6 +134,21 @@ type Node struct {
 	// SHA). Maintained by style resolution in pkg/css; CloneNode does not
 	// copy it.
 	HasDisplayedStyle bool
+
+	// ComputedStyle is the style the element's latest document style recalc
+	// computed, kept while the element is displayed: the old style the next
+	// recalc starts CSS transitions from. Mirrors Blink
+	// Element::GetComputedStyle(), read as old_style by
+	// CSSAnimations::CalculateTransitionUpdate
+	// (core/animation/css/css_animations.cc:1737, :2954-2960 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Typed any to keep pkg/html
+	// from importing pkg/css; the concrete type is *css.Style. Maintained by
+	// style resolution in pkg/css; CloneNode does not copy it.
+	ComputedStyle any
+
+	// pseudoElements holds the element's pseudo-elements by pseudo id; see
+	// GetPseudoElement.
+	pseudoElements map[string]*Node
 }
 
 // Namespace URIs an element can carry (HTML §2.1.3 "Namespaces"). Mirror
@@ -202,6 +217,9 @@ const (
 	// (CollectChildrenAndRemoveFromOldParent, core/dom/container_node.cc:
 	// 168-184 @ the same SHA).
 	DocumentFragmentNode
+	// PseudoElementNode is a pseudo-element of its Parent, the originating
+	// element; see Node.GetPseudoElement.
+	PseudoElementNode
 )
 
 // StylesheetSource is one CSS source attached to a Document: either an
@@ -386,7 +404,71 @@ type Document struct {
 	// state through it (Animation.ScheduleAsyncFinish). Mirrors
 	// ExecutionContext::GetAgent()->event_loop()->EnqueueMicrotask.
 	EnqueueMicrotask func(fn func())
+
+	// HasListenerType reports whether the document has an event listener for
+	// eventType on any target; nil when no script engine runs the document,
+	// which is none. CSS transitions queue an event only when it is true.
+	// Mirrors Document::HasListenerType (core/dom/document.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	HasListenerType func(eventType string) bool
+
+	// animationFrameEvents is the queue EnqueueAnimationFrameEvent fills.
+	animationFrameEvents []*TransitionEvent
+
+	// transitionGeneration mirrors DocumentAnimations::transition_generation_
+	// (core/animation/document_animations.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); see TransitionGeneration.
+	transitionGeneration uint64
 }
+
+// TransitionEvent is a CSS transition event waiting for its frame: its type
+// (transitionrun, transitionstart, transitionend, transitioncancel) and the
+// TransitionEvent interface's attributes. Mirrors Blink TransitionEvent
+// (core/events/transition_event.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// https://drafts.csswg.org/css-transitions-1/#interface-transitionevent.
+type TransitionEvent struct {
+	Type string
+	// Target is the element the event is dispatched at: the originating
+	// element for a pseudo-element's transition.
+	Target *Node
+	// PropertyName, ElapsedTime (seconds) and PseudoElement are the
+	// attributes propertyName, elapsedTime and pseudoElement.
+	PropertyName  string
+	ElapsedTime   AnimationTimeDelta
+	PseudoElement string
+}
+
+// EnqueueAnimationFrameEvent mirrors Document::EnqueueAnimationFrameEvent
+// (core/dom/document.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): event is
+// dispatched in the next animation frame, before the frame's callbacks.
+func (d *Document) EnqueueAnimationFrameEvent(event *TransitionEvent) {
+	d.animationFrameEvents = append(d.animationFrameEvents, event)
+}
+
+// TakeAnimationFrameEvents returns the queued animation frame events in queue
+// order and empties the queue, as ScriptedAnimationController::DispatchEvents
+// takes event_queue_ (core/dom/scripted_animation_controller.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *Document) TakeAnimationFrameEvents() []*TransitionEvent {
+	events := d.animationFrameEvents
+	d.animationFrameEvents = nil
+	return events
+}
+
+// HasAnimationFrameEvents reports whether an animation frame event is queued.
+func (d *Document) HasAnimationFrameEvents() bool { return len(d.animationFrameEvents) > 0 }
+
+// TransitionGeneration mirrors DocumentAnimations::TransitionGeneration()
+// (core/animation/document_animations.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the generation the transitions
+// a style change starts are created with.
+func (d *Document) TransitionGeneration() uint64 { return d.transitionGeneration }
+
+// IncrementTransitionGeneration mirrors
+// DocumentAnimations::IncrementTrasitionGeneration()
+// (core/animation/document_animations.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *Document) IncrementTransitionGeneration() { d.transitionGeneration++ }
 
 // Range is a simplified DOM Range: a pair of boundary points
 // (startContainer, startOffset) / (endContainer, endOffset). Mirrors

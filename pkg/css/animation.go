@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -72,6 +73,17 @@ type ResolvedAnimation struct {
 // inheritedTime.
 func (a *ResolvedAnimation) EndTime() html.AnimationTimeDelta {
 	return html.AnimationTimeDelta(a.Timing.EndTime())
+}
+
+// Attach and UpdateInheritedTime complete html.AnimationEffect. A CSS
+// animation's effect keeps no owner and has no event delegate yet: louis14
+// does not dispatch animation events (CSSAnimations::AnimationEventDelegate,
+// core/animation/css/css_animations.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *ResolvedAnimation) Attach(*html.Animation) {}
+
+// UpdateInheritedTime: see Attach.
+func (a *ResolvedAnimation) UpdateInheritedTime(html.AnimationTimeDelta, bool, html.TimingUpdateReason) {
 }
 
 // IsCurrent mirrors AnimationEffect::IsCurrent
@@ -982,6 +994,10 @@ func applyCSSAnimations(style, parent *Style, anims []ResolvedAnimation, importa
 				}
 				style.Set(lp, lv)
 				style.setCascadePosition(lp, cascadeRankAnimation)
+				if style.activeInterpolationsForAnimations == nil {
+					style.activeInterpolationsForAnimations = make(map[string]bool)
+				}
+				style.activeInterpolationsForAnimations[lp] = true
 			}
 		}
 	}
@@ -1034,17 +1050,12 @@ func underlyingAnimationStyle(style *Style) *Style {
 //     Animation::UnlimitedCurrentTime.
 //   - An unmatched name starts a new CSSAnimation on the document timeline:
 //     play(), then pause() when animation-play-state is paused (:2382-2420).
-//     Its inherited time is 0 (:325-327).
+//     Its inherited time is 0 (:325-327), and stays 0 while the play is
+//     pending: the frame's PendingAnimations::Update gives the animation its
+//     start time.
 //
 // Running animations no longer listed are cancelled (:2050-2053,
 // :2362-2374).
-//
-// Deviation kept from LOU-432: louis14 has no style recalc at the end of a
-// frame, so an animation a script's style change starts is first seen by a
-// later recalc. When that recalc runs with the clock past 0 and the animation
-// is not paused, its pending play is committed with ready time 0 (start time
-// = timeline zero), so its current time is the clock's time; Blink would have
-// started it in the frame after the style change.
 //
 // The animation-name list is walked only when baseDisplayNone (the new
 // style's display before animations) is false or the element was displayed
@@ -1061,7 +1072,7 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 	}
 	if len(anims) == 0 || !parentHasDisplayedStyle(node) || (baseDisplayNone && !node.HasDisplayedStyle) {
 		cancelRunningAnimations(running)
-		node.ElementAnimations = nil
+		setRunningAnimations(node, nil)
 		return nil, nil
 	}
 	matched := make([]bool, len(running))
@@ -1122,9 +1133,6 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 			}
 			animation.ResetIgnoreCSSPlayState()
 			animation.Update(html.TimingUpdateOnDemand)
-			if timeline.CurrentTime() > 0 && !a.Paused {
-				animation.NotifyReady(0)
-			}
 			rec.Animation = animation
 		}
 		updated = append(updated, rec)
@@ -1142,8 +1150,24 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 			cancelRunningAnimation(&running[j])
 		}
 	}
-	node.ElementAnimations = &html.ElementAnimations{CSSAnimations: updated}
+	setRunningAnimations(node, updated)
 	return applied, localTimes
+}
+
+// setRunningAnimations makes running node's CSS animations
+// (CSSAnimations::running_animations_), leaving its transitions alone. An
+// element with neither keeps no ElementAnimations.
+func setRunningAnimations(node *html.Node, running []html.RunningAnimation) {
+	if node.ElementAnimations == nil {
+		if len(running) == 0 {
+			return
+		}
+		node.ElementAnimations = &html.ElementAnimations{}
+	}
+	node.ElementAnimations.CSSAnimations = running
+	if len(running) == 0 && len(node.ElementAnimations.Transitions) == 0 {
+		node.ElementAnimations = nil
+	}
 }
 
 // cancelRunningAnimations cancels every animation in running.
@@ -1192,6 +1216,61 @@ func parentHasDisplayedStyle(node *html.Node) bool {
 		return true
 	}
 	return p.HasDisplayedStyle
+}
+
+// DocumentMayAnimate reports whether a style recalc of doc can start, update
+// or end an animation or a transition: the document timeline has an
+// animation, or an author stylesheet or a style attribute declares an
+// animation or transition property or holds @keyframes.
+//
+// No Blink analog: Blink recalculates the style its dirty bits mark at every
+// frame (Document::NeedsLayoutTreeUpdate). louis14 has no dirty bits, so the
+// script engine's frame lifecycle uses this to skip a style update no
+// animation can observe.
+func DocumentMayAnimate(doc *html.Document) bool {
+	if len(doc.Timeline().GetAnimations()) > 0 {
+		return true
+	}
+	for _, sheet := range ParseDocumentStylesheets(doc) {
+		if len(sheet.Keyframes) > 0 {
+			return true
+		}
+		for i := range sheet.Rules {
+			if d := sheet.Rules[i].DeclarationResult; d != nil && declaresAnimationProperty(d.Declarations) {
+				return true
+			}
+		}
+	}
+	return styleAttributeMayAnimate(doc.Root)
+}
+
+// isAnimationPropertyName reports whether name is an animation or transition
+// property, a shorthand, a longhand or a prefixed alias of one.
+func isAnimationPropertyName(name string) bool {
+	return strings.Contains(name, "animation") || strings.Contains(name, "transition")
+}
+
+// declaresAnimationProperty reports whether a declaration block declares an
+// animation or transition property.
+func declaresAnimationProperty(declarations map[string]string) bool {
+	for name := range declarations {
+		if isAnimationPropertyName(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// styleAttributeMayAnimate reports whether the style attribute of n or of one
+// of its descendants names an animation or transition property.
+func styleAttributeMayAnimate(n *html.Node) bool {
+	if n == nil {
+		return false
+	}
+	if style, ok := n.GetAttribute("style"); ok && isAnimationPropertyName(strings.ToLower(style)) {
+		return true
+	}
+	return slices.ContainsFunc(n.Children, styleAttributeMayAnimate)
 }
 
 // collectKeyframesMaps returns the @keyframes maps from a set of stylesheets,

@@ -1003,17 +1003,24 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 
 // recordCascadedProps snapshots the longhand names the element's own cascade
 // set into style.CascadedProps (see that field's doc comment for consumer
-// semantics and the Blink citation). Must run BEFORE parent values are copied
-// into Properties by inheritance.
+// semantics and the Blink citation), and the ones it set to `inherit` into
+// style.explicitInheritance. Must run BEFORE parent values are copied into
+// Properties by inheritance.
 func recordCascadedProps(style *Style) {
 	props := make(map[string]bool, len(style.Properties))
+	var explicitInheritance map[string]bool
 	for prop, val := range style.Properties {
 		if strings.TrimSpace(val) == "inherit" {
+			if explicitInheritance == nil {
+				explicitInheritance = make(map[string]bool)
+			}
+			explicitInheritance[prop] = true
 			continue
 		}
 		props[prop] = true
 	}
 	style.CascadedProps = props
+	style.explicitInheritance = explicitInheritance
 }
 
 // collectFontFeatureValues flattens all @font-feature-values rules across
