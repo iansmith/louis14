@@ -3,6 +3,8 @@ package text
 import (
 	"os"
 	"testing"
+
+	"louis14/pkg/css"
 )
 
 // A registered face is identified by its bytes, not by its family name: two
@@ -63,5 +65,64 @@ func TestRegisterFontFaceIdentifiesFaceByBytes(t *testing.T) {
 		if got := width(firstPath); got != want[order[0]] {
 			t.Errorf("%s after %s was registered under the same family: X is %vpx wide, want %v", order[0], order[1], got, want[order[0]])
 		}
+	}
+}
+
+// Among a family's faces with the same weight and style, the one declared
+// last wins, and among those whose unicode-range covers the character the
+// last of them: CSSSegmentedFontFace::GetFontData takes the faces of equal
+// capabilities in reverse order ("later defined unicode-range faces
+// override previously defined ones", core/css/css_segmented_font_face.cc:
+// 125-137, :160-162 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14
+// tells faces apart by family, bold-or-not and style only, so faces that
+// differ in a descriptor it does not match on (font-stretch, the numeric
+// weights) are such equals.
+func TestLookupLastDeclaredOfEqualFacesWins(t *testing.T) {
+	ahem, err := os.ReadFile(DefaultFontConfig().Ahem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.ReadFile(DefaultFontConfig().Bold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := func(url string) ([]byte, error) {
+		if url == "ahem.ttf" {
+			return ahem, nil
+		}
+		return other, nil
+	}
+	register := func(t *testing.T, registry *FontRegistry, family, url string) string {
+		t.Helper()
+		path, err := registry.RegisterFontFace(family, url, "", "normal", "normal", fetcher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+
+	for _, order := range [][2]string{{"ahem.ttf", "other.ttf"}, {"other.ttf", "ahem.ttf"}} {
+		registry := NewFontRegistry()
+		register(t, registry, "EqualFaces", order[0])
+		last := register(t, registry, "EqualFaces", order[1])
+		if got := registry.Lookup("EqualFaces", false, false); got != last {
+			t.Errorf("%s then %s: Lookup gives %q, want the last declared %q", order[0], order[1], got, last)
+		}
+		if got := registry.LookupForCodepoint("EqualFaces", 'X', false, false, css.FontSynthesisStyleAuto); got != last {
+			t.Errorf("%s then %s: LookupForCodepoint gives %q, want the last declared %q", order[0], order[1], got, last)
+		}
+	}
+
+	// The last declared face covers only "A": it wins for "A", the first
+	// for every other character.
+	registry := NewFontRegistry()
+	first := register(t, registry, "EqualFaces", "ahem.ttf")
+	last := register(t, registry, "EqualFaces", "other.ttf")
+	registry.SetUnicodeRanges(last, []css.UnicodeRange{{From: 'A', To: 'A'}})
+	if got := registry.LookupForCodepoint("EqualFaces", 'A', false, false, css.FontSynthesisStyleAuto); got != last {
+		t.Errorf("character in the last face's range: %q, want the last declared %q", got, last)
+	}
+	if got := registry.LookupForCodepoint("EqualFaces", 'X', false, false, css.FontSynthesisStyleAuto); got != first {
+		t.Errorf("character outside the last face's range: %q, want the first declared %q", got, first)
 	}
 }
