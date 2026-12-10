@@ -601,6 +601,21 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	rtInRb := &html.Node{Type: html.ElementNode, TagName: "rt", Parent: rb}
 	rb.Children = []*html.Node{rtInRb}
 
+	// <rb> with a block or a form control inside. No UA rule gives rb a
+	// display (third_party/blink/renderer/core/html/resources/html.css @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b has none), so it is inline
+	// whatever it contains; its children are inlinified instead
+	// (blink::StyleAdjuster::AdjustComputedStyle,
+	// core/css/resolver/style_adjuster.cc:788-806).
+	ruby2 := &html.Node{Type: html.ElementNode, TagName: "ruby"}
+	rbWithDiv := &html.Node{Type: html.ElementNode, TagName: "rb", Parent: ruby2}
+	rbWithDiv.Children = []*html.Node{{Type: html.ElementNode, TagName: "div", Parent: rbWithDiv}}
+	rbWithInput := &html.Node{Type: html.ElementNode, TagName: "rb", Parent: ruby2}
+	span := &html.Node{Type: html.ElementNode, TagName: "span", Parent: rbWithInput}
+	span.Children = []*html.Node{{Type: html.ElementNode, TagName: "input", Parent: span}}
+	rbWithInput.Children = []*html.Node{span}
+	ruby2.Children = []*html.Node{rbWithDiv, rbWithInput}
+
 	// Standalone <rt> outside a ruby parent.
 	body := &html.Node{Type: html.ElementNode, TagName: "body"}
 	rtBare := &html.Node{Type: html.ElementNode, TagName: "rt", Parent: body}
@@ -627,6 +642,8 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 		{rtBare, DisplayInline, "", ""},
 		{rtInRtc, DisplayInline, "", ""},
 		{rtInRb, DisplayInline, "", ""},
+		{rbWithDiv, DisplayInline, "", ""},
+		{rbWithInput, DisplayInline, "", ""},
 	}
 
 	for _, c := range cases {
