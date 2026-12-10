@@ -251,8 +251,10 @@ func TestScriptCancelledAnimationIgnoresPlayState(t *testing.T) {
 }
 
 // The Animation wrapper is an ordinary object for properties it does not
-// define (event handler attributes, id, expandos), and effect is the same
-// object on every read ([SameObject] in the Animation IDL).
+// define (event handler attributes, id, expandos; core/animation/
+// animation.idl:60-64 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and effect
+// is the same object on every read (Animation::effect() returns the
+// animation's one effect).
 func TestAnimationWrapperKeepsScriptProperties(t *testing.T) {
 	doc, _ := runAnimationScript(t, `<div id="b"></div>`, `
 		var anim = document.getAnimations()[0];

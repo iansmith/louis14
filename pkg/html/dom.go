@@ -460,6 +460,10 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	if d == nil || removed == nil {
 		return
 	}
+	// The callers detach a subtree in ways that do not all go through
+	// Node.RemoveChild (innerHTML, replaceChildren), so the removal steps
+	// of the subtree's elements run here as well.
+	removed.removedFrom()
 	if d.FocusedElement != nil && removed.Contains(d.FocusedElement) {
 		d.SetFocusedElement(nil)
 	}
@@ -619,6 +623,7 @@ func (n *Node) RemoveChild(child *Node) *Node {
 		if c == child {
 			n.Children = append(n.Children[:i], n.Children[i+1:]...)
 			child.Parent = nil
+			child.removedFrom()
 			return child
 		}
 	}

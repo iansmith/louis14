@@ -2,6 +2,8 @@ package js
 
 import (
 	"math"
+	"slices"
+	"sort"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -20,7 +22,8 @@ import (
 // registerDocumentGetAnimations defines document.getAnimations(): update
 // style, then the document's animations in composite order. Mirrors Blink
 // Document::getAnimations → DocumentAnimations::getAnimations
-// (core/animation/document_animations.cc:277-291).
+// (core/animation/document_animations.cc:277-291 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func registerDocumentGetAnimations(ctx *domContext, docObj *goja.Object, doc *html.Document) {
 	_ = docObj.Set("getAnimations", func(goja.FunctionCall) goja.Value {
 		ctx.updateStyleAndLayoutTree()
@@ -28,9 +31,10 @@ func registerDocumentGetAnimations(ctx *domContext, docObj *goja.Object, doc *ht
 	})
 }
 
-// updateStyleAndLayoutTree brings style up to date before a binding reads
-// the animations style creates. Mirrors Document::UpdateStyleAndLayoutTree;
-// louis14's only style update is a full layout pass (Engine.updateLayout).
+// updateStyleAndLayoutTree brings style up to date before a binding reads the
+// animations style creates. Mirrors Document::UpdateStyleAndLayoutTree
+// (core/dom/document.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14's only style update is a full layout
+// pass (Engine.updateLayout).
 func (ctx *domContext) updateStyleAndLayoutTree() {
 	if ctx.updateLayout != nil {
 		ctx.updateLayout()
@@ -73,17 +77,60 @@ type animationWrapper struct {
 	// ready and finished promises; nil until script reads them, and again
 	// after the Animation resets the promise.
 	ready, finished goja.Value
+
+	// effectObject is the effect attribute's value once script has read it:
+	// Animation::effect() returns the animation's one effect, so script
+	// gets the same object each time.
+	effectObject goja.Value
+
+	// properties holds what script stored on the wrapper under names the
+	// wrapper does not define: the event handler attributes (onfinish,
+	// oncancel, onremove), id and expandos. louis14 dispatches no animation
+	// playback events, so a handler is kept but never called.
+	properties map[string]goja.Value
 }
 
-// animationWrapperKeys lists the wrapper's enumerable members.
+// animationWrapperKeys lists the members the wrapper defines.
 var animationWrapperKeys = []string{
 	"currentTime", "startTime", "playState", "pending", "ready", "finished",
 	"effect", "play", "pause", "finish", "cancel",
 }
 
+// storedAttributeDefault returns the initial value of an Animation attribute
+// the wrapper only stores for script (core/animation/animation.idl:60-64 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): id is "" and an event handler
+// attribute is null until set. ok is false for any other name.
+func (w *animationWrapper) storedAttributeDefault(key string) (v goja.Value, ok bool) {
+	switch key {
+	case "id":
+		return w.ctx.vm.ToValue(""), true
+	case "onfinish", "oncancel", "onremove":
+		return goja.Null(), true
+	}
+	return nil, false
+}
+
+// definesKey reports whether key is a member the wrapper computes, as
+// opposed to one it stores for script.
+func (w *animationWrapper) definesKey(key string) bool {
+	if key == "animationName" {
+		return w.animation.AsCSSAnimation() != nil
+	}
+	return slices.Contains(animationWrapperKeys, key)
+}
+
 func (w *animationWrapper) Get(key string) goja.Value {
 	vm := w.ctx.vm
 	a := w.animation
+	if !w.definesKey(key) {
+		if v, ok := w.properties[key]; ok {
+			return v
+		}
+		if v, ok := w.storedAttributeDefault(key); ok {
+			return v
+		}
+		return goja.Undefined()
+	}
 	switch key {
 	case "currentTime":
 		// Animation::currentTime (animation.cc:693-720): milliseconds, null
@@ -116,7 +163,10 @@ func (w *animationWrapper) Get(key string) goja.Value {
 		}
 		return w.finished
 	case "effect":
-		return w.effect()
+		if w.effectObject == nil {
+			w.effectObject = w.effect()
+		}
+		return w.effectObject
 	case "animationName":
 		if cssAnimation := a.AsCSSAnimation(); cssAnimation != nil {
 			return vm.ToValue(cssAnimation.AnimationName())
@@ -156,7 +206,15 @@ func (w *animationWrapper) Get(key string) goja.Value {
 }
 
 func (w *animationWrapper) Set(key string, val goja.Value) bool {
+	if !w.definesKey(key) {
+		if w.properties == nil {
+			w.properties = make(map[string]goja.Value)
+		}
+		w.properties[key] = val
+		return true
+	}
 	if key != "currentTime" {
+		// The other members the wrapper defines are read-only here.
 		return false
 	}
 	// Animation::setCurrentTime (animation.cc:593-638). A null leaves an
@@ -172,24 +230,39 @@ func (w *animationWrapper) Set(key string, val goja.Value) bool {
 }
 
 func (w *animationWrapper) Has(key string) bool {
-	if key == "animationName" {
-		return w.animation.AsCSSAnimation() != nil
+	if w.definesKey(key) {
+		return true
 	}
-	for _, k := range animationWrapperKeys {
-		if k == key {
-			return true
-		}
+	if _, ok := w.properties[key]; ok {
+		return true
 	}
-	return false
+	_, ok := w.storedAttributeDefault(key)
+	return ok
 }
 
-func (w *animationWrapper) Delete(string) bool { return false }
+// Delete removes a property script stored; the members the wrapper defines
+// stay.
+func (w *animationWrapper) Delete(key string) bool {
+	if w.definesKey(key) {
+		return false
+	}
+	delete(w.properties, key)
+	return true
+}
 
-func (w *animationWrapper) Keys() []string { return animationWrapperKeys }
+func (w *animationWrapper) Keys() []string {
+	keys := slices.Clone(animationWrapperKeys)
+	for key := range w.properties {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys[len(animationWrapperKeys):])
+	return keys
+}
 
-// flushStyles mirrors CSSAnimation::FlushStyles (css/css_animation.cc:
-// 109-115): playState and pending of a CSS animation read style-driven state,
-// so style is updated first.
+// flushStyles mirrors CSSAnimation::FlushStyles
+// (core/animation/css/css_animation.cc:109-115 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): playState and pending of a CSS
+// animation read style-driven state, so style is updated first.
 func (w *animationWrapper) flushStyles() {
 	if w.animation.AsCSSAnimation() != nil {
 		w.ctx.updateStyleAndLayoutTree()
@@ -199,7 +272,9 @@ func (w *animationWrapper) flushStyles() {
 // promise returns a JS promise that follows p, the animation's current ready
 // or finished promise: already settled when p is, otherwise settled when p
 // settles. When the Animation resets p, forget runs so the next read builds
-// the new promise. Mirrors ScriptPromiseProperty::Promise.
+// the new promise. Mirrors ScriptPromiseProperty::Promise
+// (bindings/core/v8/script_promise_property.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja.Value {
 	vm := w.ctx.vm
 	promise, resolve, reject := vm.NewPromise()
@@ -219,11 +294,10 @@ func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja
 // effect returns the animation's effect: its target and getTiming(), the
 // EffectTiming dictionary of the specified timing
 // (https://drafts.csswg.org/web-animations-1/#dictdef-effecttiming; Blink
-// Timing::ConvertToEffectTiming, core/animation/timing.cc). Times are in
-// milliseconds.
+// Timing::ConvertToEffectTiming, core/animation/timing.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Times are in milliseconds.
 func (w *animationWrapper) effect() goja.Value {
-	resolved, ok := w.animation.Effect().(*css.ResolvedAnimation)
-	if !ok {
+	if _, ok := w.animation.Effect().(*css.ResolvedAnimation); !ok {
 		return goja.Null()
 	}
 	vm := w.ctx.vm
@@ -234,8 +308,14 @@ func (w *animationWrapper) effect() goja.Value {
 		_ = obj.Set("target", goja.Null())
 	}
 	_ = obj.Set("getTiming", func(goja.FunctionCall) goja.Value {
-		timing := resolved.Timing
+		// Style replaces the animation's content on each recalc, so the
+		// specified timing is read from the current one.
 		t := vm.NewObject()
+		resolved, ok := w.animation.Effect().(*css.ResolvedAnimation)
+		if !ok {
+			return t
+		}
+		timing := resolved.Timing
 		_ = t.Set("delay", timing.StartDelay*1000)
 		_ = t.Set("endDelay", 0)
 		_ = t.Set("fill", timing.Fill.String())
@@ -296,10 +376,12 @@ func (e *Engine) runInScript(fn func()) {
 // updateAnimations is the animation part of the end of a frame's lifecycle
 // update: the document's pending animations become ready at the timeline's
 // current time. Mirrors DocumentAnimations::UpdateAnimations →
-// PendingAnimations::Update (core/animation/document_animations.cc,
-// pending_animations.cc:62). louis14 has no frame loop; Execute runs it for
-// frame 0 (layout pass 1), after every task and after every
-// requestAnimationFrame callback.
+// PendingAnimations::Update (core/animation/document_animations.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// core/animation/pending_animations.cc:62 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no frame loop;
+// Execute runs it for frame 0 (layout pass 1), after every task and after
+// every requestAnimationFrame callback.
 func (e *Engine) updateAnimations() {
 	if e.doc == nil {
 		return
@@ -311,7 +393,10 @@ func (e *Engine) updateAnimations() {
 // finished state is brought up to the new timeline time. Mirrors
 // DocumentAnimations::UpdateAnimationTimingForAnimationFrame →
 // AnimationTimeline::ServiceAnimations(kTimingUpdateForAnimationFrame)
-// (core/animation/document_animations.cc, animation_timeline.cc:118).
+// (core/animation/document_animations.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// core/animation/animation_timeline.cc:118 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *Engine) serviceAnimations() {
 	if e.doc == nil {
 		return

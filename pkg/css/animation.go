@@ -74,12 +74,14 @@ func (a *ResolvedAnimation) EndTime() html.AnimationTimeDelta {
 	return html.AnimationTimeDelta(a.Timing.EndTime())
 }
 
-// IsCurrent mirrors AnimationEffect::IsCurrent.
+// IsCurrent mirrors AnimationEffect::IsCurrent
+// (core/animation/animation_effect.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *ResolvedAnimation) IsCurrent(inheritedTime html.AnimationTimeDelta) bool {
 	return a.Timing.Resolve(inheritedTime.InSecondsF()).IsCurrent()
 }
 
-// IsInEffect mirrors AnimationEffect::IsInEffect.
+// IsInEffect mirrors AnimationEffect::IsInEffect
+// (core/animation/animation_effect.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *ResolvedAnimation) IsInEffect(inheritedTime html.AnimationTimeDelta) bool {
 	return a.Timing.Resolve(inheritedTime.InSecondsF()).InEffect
 }
@@ -241,134 +243,290 @@ var nonAnimatableProps = map[string]bool{
 // base is the element's underlying computed style (used to fill neutral
 // synthesized keyframes).
 func ResolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64, base *Style) map[string]string {
+	env := newCSSInterpolationEnvironment(base, nil)
+	env.addInterpolations(eff, simpleProgress, nil)
+	return env.resolveKeyframeStyle(eff, simpleProgress)
+}
+
+// cssInterpolationEnvironment is what a keyframe value is resolved against
+// while an element's animations are sampled. Mirrors Blink
+// CSSInterpolationEnvironment (core/animation/css_interpolation_environment.h
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) together with the part of the
+// StyleCascade it resolves through: the custom-property interpolations in
+// the cascade (StyleCascade::interpolations_) and the cycle detection of
+// CascadeResolver.
+type cssInterpolationEnvironment struct {
+	// base is the underlying (un-animated) style a neutral keyframe and a
+	// CSS-wide keyword read; nil for an effect sampled with no element.
+	base *Style
+	// variables holds the custom properties var() substitutes from: the
+	// element's own over those it inherits, then each animated one once its
+	// interpolation is applied. nil when base is nil.
+	variables *Style
+	// interpolations maps an animated custom property to the sample that
+	// animates it: the last one added, as a later effect in the effect
+	// stack replaces an earlier one for the same property
+	// (EffectStack::ActiveInterpolations).
+	interpolations map[string]keyframeSample
+	// applied has an entry for each custom property whose interpolation has
+	// been applied (CascadePriority::IsAlreadyApplied); the entry is true
+	// when the interpolation gave variables a value.
+	applied map[string]bool
+	// resolving is the custom properties whose interpolation is being
+	// resolved, for cycle detection (CascadeResolver::DetectCycle).
+	resolving map[string]bool
+}
+
+// keyframeSample is a keyframe effect at a simple iteration progress.
+type keyframeSample struct {
+	effect   *KeyframeEffect
+	progress float64
+}
+
+// newCSSInterpolationEnvironment returns the environment of an element whose
+// underlying style is base and whose custom properties are variables; nil
+// variables means base's own.
+func newCSSInterpolationEnvironment(base, variables *Style) *cssInterpolationEnvironment {
+	env := &cssInterpolationEnvironment{base: base, variables: variables}
+	if base != nil && variables == nil {
+		env.variables = NewStyle()
+		for p, v := range base.Properties {
+			if strings.HasPrefix(p, "--") {
+				env.variables.Properties[p] = v
+			}
+		}
+	}
+	return env
+}
+
+// addInterpolations enters the custom properties eff animates into the
+// cascade, at simpleProgress. A property in importantProps is left out: an
+// !important declaration outranks the animation origin, so var() reads it.
+// Mirrors the custom-property entries StyleCascade::ApplyInterpolationMap
+// gives the animation priority (core/css/resolver/style_cascade.cc:859-892 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (env *cssInterpolationEnvironment) addInterpolations(eff *KeyframeEffect, simpleProgress float64, importantProps map[string]bool) {
+	if eff == nil || env.variables == nil {
+		return
+	}
+	for prop := range eff.Properties {
+		if !strings.HasPrefix(prop, "--") || nonAnimatableProps[prop] || importantProps[prop] {
+			continue
+		}
+		if env.interpolations == nil {
+			env.interpolations = make(map[string]keyframeSample)
+		}
+		env.interpolations[prop] = keyframeSample{effect: eff, progress: simpleProgress}
+	}
+}
+
+// lookupAndApply applies the interpolation of the custom property name, if it
+// has one that is not applied yet, so that variables holds its animated value.
+// Mirrors StyleCascade::LookupAndApply → LookupAndApplyInterpolation
+// (core/css/resolver/style_cascade.cc:940-969 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :999-1022 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (env *cssInterpolationEnvironment) lookupAndApply(name string) {
+	sample, ok := env.interpolations[name]
+	if !ok {
+		return
+	}
+	if _, done := env.applied[name]; done {
+		return
+	}
+	if env.applied == nil {
+		env.applied = make(map[string]bool)
+		env.resolving = make(map[string]bool)
+	}
+	env.applied[name] = false
+	env.resolving[name] = true
+	value, ok := env.interpolate(sample.effect, name, sample.progress)
+	delete(env.resolving, name)
+	if !ok {
+		return
+	}
+	if _, wide := cssWideKeyword(value); wide {
+		// Invalid at computed-value time with no underlying value: the
+		// guaranteed-invalid value.
+		value = ""
+	}
+	env.variables.Properties[name] = value
+	env.applied[name] = true
+}
+
+// resolve substitutes the var() and env() references of the keyframe value v
+// against the element's custom properties, applying the interpolation of each
+// animated custom property it references first, so the value read is the
+// animated one. A reference that fails, is left unresolved (a cycle among the
+// element's custom properties) or closes a cycle of animated custom properties
+// makes the value invalid at computed-value time, which is `unset`. The value
+// is resolved each time the effect is sampled, so a custom property that
+// changes while the animation runs changes the animated value. Mirrors
+// CSSInterpolationType::MaybeConvertSingleInternal passing an unparsed
+// declaration through CSSInterpolationEnvironment::Resolve
+// (core/animation/css_interpolation_type.cc:259-267 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// core/animation/css_interpolation_environment.cc:14-25 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) → StyleCascade::Resolve →
+// StyleCascade::ResolveVarInto, which runs LookupAndApply on the referenced
+// property unless CascadeResolver::DetectCycle finds it being resolved
+// (core/css/resolver/style_cascade.cc:1737-1800 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func (env *cssInterpolationEnvironment) resolve(v string) string {
+	if env.variables == nil {
+		return v
+	}
+	inCycle := false
+	if containsVarFunction(v) {
+		for name := range env.interpolations {
+			if !varReferencesName(v, name) {
+				continue
+			}
+			if env.resolving[name] {
+				inCycle = true
+				continue
+			}
+			env.lookupAndApply(name)
+		}
+	}
+	resolved, failed := env.variables.substituteVarAndEnv(v)
+	if inCycle || failed || containsVarFunction(resolved) {
+		return "unset"
+	}
+	return resolved
+}
+
+// resolveKeyframeStyle is ResolveKeyframeStyle in this environment. The
+// interpolations of the animated custom properties are applied first, then
+// the standard properties are sampled, so every var() in an animated
+// standard property reads the animated custom properties. Blink's
+// StyleCascade::LookupAndApply (core/css/resolver/style_cascade.cc:940-957 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) reaches them on demand; applying them
+// all first also covers a reference that goes through a custom property that
+// is not animated. A custom property eff animates is returned only when eff's
+// interpolation is the one in the cascade.
+func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64) map[string]string {
 	out := make(map[string]string)
 	if eff == nil || len(eff.Keyframes) == 0 {
 		return out
 	}
-	// Clamp progress into [0,1].
-	if simpleProgress < 0 {
-		simpleProgress = 0
+	for name := range env.interpolations {
+		env.lookupAndApply(name)
 	}
-	if simpleProgress > 1 {
-		simpleProgress = 1
-	}
-
 	for prop := range eff.Properties {
 		// CSS Animations §3 / Web Animations: a @keyframes declaration for a
 		// non-animatable property (e.g. `contain`) is ignored.
 		if nonAnimatableProps[prop] {
 			continue
 		}
-		// Build the per-property keyframe list: offset -> value, using the base
-		// (underlying) value for any keyframe (including synthesized
-		// boundaries) that does not declare this property.
-		type pkf struct {
-			offset float64
-			value  string
-			easing TimingFunction
-		}
-		var list []pkf
-		for _, kf := range eff.Keyframes {
-			v, ok := kf.Declarations[prop]
-			if !ok {
-				// Neutral value: the underlying computed value. Required for
-				// synthesized from/to (e.g. @keyframes bg { 50%{...} }).
-				if base != nil {
-					if bv, bok := base.Get(prop); bok {
-						v = bv
-						ok = true
-					}
-				}
-				if !ok {
-					continue
-				}
+		if sample, animated := env.interpolations[prop]; animated {
+			if sample.effect == eff && env.applied[prop] {
+				out[prop] = env.variables.Properties[prop]
 			}
-			// var() and env() in a keyframe value are substituted against
-			// the element's style each time the effect is sampled, so a
-			// custom property that changes while the animation runs changes
-			// the animated value. A reference that fails makes the value
-			// invalid at computed-value time, which is `unset`. Mirrors
-			// Blink CSSInterpolationType::MaybeConvertSingleInternal
-			// (core/animation/css_interpolation_type.cc:259-267 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which passes an
-			// unparsed declaration through
-			// CSSInterpolationEnvironment::Resolve (StyleCascade::Resolve).
-			if base != nil {
-				resolved, failed := base.substituteVarAndEnv(v)
-				if failed {
-					resolved = "unset"
-				}
-				v = resolved
-			}
-			// CSS-wide keywords in a keyframe value (`initial`, `inherit`,
-			// `unset`, `revert`, `revert-layer`) resolve against the
-			// underlying cascaded value when the effect is sampled (Web
-			// Animations §3.4.3 / CSS Animations §2.2). For the animation
-			// origin, the underlying value is the value cascaded BEFORE
-			// animations applied — which is exactly `base`. We substitute
-			// here so subsequent interpolation works on real values.
-			//
-			// `revert-layer` in a keyframe rolls back to the value the
-			// property would have without the keyframe's own (animation)
-			// origin, which for the simple cases below is also base.
-			// Mirrors Blink CSSToStyleMap::MapAnimationFromTo +
-			// StyleResolver::ApplyAnimation behavior at SHA
-			// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-			if _, wide := cssWideKeyword(v); wide && base != nil {
-				if bv, bok := base.Get(prop); bok {
-					v = bv
-				}
-			}
-			list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing})
-		}
-		if len(list) == 0 {
 			continue
 		}
-		sort.Slice(list, func(i, j int) bool { return list[i].offset < list[j].offset })
-
-		// Below the first / above the last keyframe: clamp to the endpoint.
-		if simpleProgress <= list[0].offset {
-			out[prop] = list[0].value
-			continue
-		}
-		if simpleProgress >= list[len(list)-1].offset {
-			out[prop] = list[len(list)-1].value
-			continue
-		}
-		// Find the bracketing pair [lo, hi] with lo.offset <= p <= hi.offset.
-		for i := 0; i+1 < len(list); i++ {
-			lo, hi := list[i], list[i+1]
-			if simpleProgress < lo.offset || simpleProgress > hi.offset {
-				continue
-			}
-			if hi.offset == lo.offset {
-				out[prop] = hi.value
-				break
-			}
-			// Exactly on a keyframe offset: take that keyframe's value.
-			if simpleProgress == lo.offset {
-				out[prop] = lo.value
-				break
-			}
-			if simpleProgress == hi.offset {
-				out[prop] = hi.value
-				break
-			}
-			// Within the segment: easing maps the local fraction, then
-			// interpolate. The segment easing is the keyframe k_i's easing
-			// (CSS Animations §3: animation-timing-function on a keyframe
-			// applies to the segment starting at that keyframe).
-			localFraction := (simpleProgress - lo.offset) / (hi.offset - lo.offset)
-			easing := lo.easing
-			if easing == nil {
-				easing = LinearTimingFunction{}
-			}
-			eased := easing.Evaluate(localFraction, limitRight)
-			out[prop] = interpolateValue(prop, lo.value, hi.value, eased, base)
-			break
+		if value, ok := env.interpolate(eff, prop, simpleProgress); ok {
+			out[prop] = value
 		}
 	}
 	return out
+}
+
+// interpolate returns the value of prop in eff at simpleProgress, false when
+// no keyframe yields one.
+func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop string, simpleProgress float64) (string, bool) {
+	base := env.base
+	// Clamp progress into [0,1].
+	simpleProgress = math.Max(0, math.Min(simpleProgress, 1))
+
+	// Build the per-property keyframe list: offset -> value, using the base
+	// (underlying) value for any keyframe (including synthesized
+	// boundaries) that does not declare this property.
+	type pkf struct {
+		offset float64
+		value  string
+		easing TimingFunction
+	}
+	var list []pkf
+	for _, kf := range eff.Keyframes {
+		v, ok := kf.Declarations[prop]
+		if !ok {
+			// Neutral value: the underlying computed value. Required for
+			// synthesized from/to (e.g. @keyframes bg { 50%{...} }).
+			if base != nil {
+				if bv, bok := base.Get(prop); bok {
+					v = bv
+					ok = true
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
+		v = env.resolve(v)
+		// CSS-wide keywords in a keyframe value (`initial`, `inherit`,
+		// `unset`, `revert`, `revert-layer`) resolve against the
+		// underlying cascaded value when the effect is sampled (Web
+		// Animations §3.4.3 / CSS Animations §2.2). For the animation
+		// origin, the underlying value is the value cascaded BEFORE
+		// animations applied — which is exactly `base`. We substitute
+		// here so subsequent interpolation works on real values.
+		//
+		// `revert-layer` in a keyframe rolls back to the value the
+		// property would have without the keyframe's own (animation)
+		// origin, which for the simple cases below is also base.
+		// Mirrors Blink CSSToStyleMap::MapAnimationFromTo +
+		// StyleResolver::ApplyAnimation behavior at SHA
+		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+		if _, wide := cssWideKeyword(v); wide && base != nil {
+			if bv, bok := base.Get(prop); bok {
+				v = bv
+			}
+		}
+		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing})
+	}
+	if len(list) == 0 {
+		return "", false
+	}
+	sort.Slice(list, func(i, j int) bool { return list[i].offset < list[j].offset })
+
+	// Below the first / above the last keyframe: clamp to the endpoint.
+	if simpleProgress <= list[0].offset {
+		return list[0].value, true
+	}
+	if simpleProgress >= list[len(list)-1].offset {
+		return list[len(list)-1].value, true
+	}
+	// Find the bracketing pair [lo, hi] with lo.offset <= p <= hi.offset.
+	for i := 0; i+1 < len(list); i++ {
+		lo, hi := list[i], list[i+1]
+		if simpleProgress < lo.offset || simpleProgress > hi.offset {
+			continue
+		}
+		if hi.offset == lo.offset {
+			return hi.value, true
+		}
+		// Exactly on a keyframe offset: take that keyframe's value.
+		if simpleProgress == lo.offset {
+			return lo.value, true
+		}
+		if simpleProgress == hi.offset {
+			return hi.value, true
+		}
+		// Within the segment: easing maps the local fraction, then
+		// interpolate. The segment easing is the keyframe k_i's easing
+		// (CSS Animations §3: animation-timing-function on a keyframe
+		// applies to the segment starting at that keyframe).
+		localFraction := (simpleProgress - lo.offset) / (hi.offset - lo.offset)
+		easing := lo.easing
+		if easing == nil {
+			easing = LinearTimingFunction{}
+		}
+		eased := easing.Evaluate(localFraction, limitRight)
+		return interpolateValue(prop, lo.value, hi.value, eased, base), true
+	}
+	return "", false
 }
 
 // offsetOrSelf returns the keyframe's offset (helper to keep ResolveKeyframeStyle
@@ -778,7 +936,14 @@ func applyCSSAnimations(style, parent *Style, anims []ResolvedAnimation, importa
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style)
-	maps.Copy(base.Properties, substitutionLookup(style, parent).Properties)
+	variables := substitutionLookup(style, parent)
+	maps.Copy(base.Properties, variables.Properties)
+	env := newCSSInterpolationEnvironment(base, variables)
+	// CSS Animations selects keyframes by the SIMPLE iteration progress and
+	// applies each keyframe segment's own easing within the segment (the
+	// animation-timing-function is the default per-keyframe easing), so a
+	// sample is the effect at rt.SimpleProgress.
+	var samples []keyframeSample
 	for i, a := range anims {
 		var localTime float64
 		if localTimes != nil {
@@ -794,12 +959,14 @@ func applyCSSAnimations(style, parent *Style, anims []ResolvedAnimation, importa
 		if !rt.InEffect {
 			continue
 		}
-		// CSS Animations selects keyframes by the SIMPLE iteration progress and
-		// applies each keyframe segment's own easing within the segment (the
-		// animation-timing-function is the default per-keyframe easing). So we
-		// pass rt.SimpleProgress for keyframe bracketing; ResolveKeyframeStyle
-		// applies the segment easing to the within-segment fraction.
-		values := ResolveKeyframeStyle(a.Effect, rt.SimpleProgress, base)
+		// Every in-effect animation's custom properties enter the cascade
+		// before any value is sampled: a var() reads the animated value
+		// whichever animation animates it.
+		env.addInterpolations(a.Effect, rt.SimpleProgress, importantProps)
+		samples = append(samples, keyframeSample{effect: a.Effect, progress: rt.SimpleProgress})
+	}
+	for _, sample := range samples {
+		values := env.resolveKeyframeStyle(sample.effect, sample.progress)
 		for prop, val := range values {
 			if importantProps != nil && importantProps[prop] {
 				continue
@@ -848,11 +1015,12 @@ func underlyingAnimationStyle(style *Style) *Style {
 // anims, the animations its new style names, and returns the animations to
 // apply with each one's inherited time in seconds. Mirrors Blink
 // CSSAnimations::CalculateAnimationUpdate
-// (core/animation/css/css_animations.cc:1808-2066) together with the part of
-// CSSAnimations::MaybeApplyPendingUpdate that applies its result
-// (:2322-2420), all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Blink applies
-// the update after the element's style is resolved, and nothing in between
-// reads the animations, so louis14 does both here.
+// (core/animation/css/css_animations.cc:1808-2066 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) together with the part of
+// CSSAnimations::MaybeApplyPendingUpdate that applies its result (:2322-2420),
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Blink applies the update
+// after the element's style is resolved, and nothing in between reads the
+// animations, so louis14 does both here.
 //
 // Each name in the animation-name list is matched against the running
 // animations by name and name_index (:1877-1883, :1907-1919):
@@ -917,9 +1085,25 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 		if existing != nil {
 			animation := existing.Animation
 			animation.SetAnimationIndex(i)
+			// Explicit calls to web-animation play controls override changes
+			// to play state via the animation-play-state style: the pause
+			// state is toggled only when the new animation-play-state
+			// differs from the animation's play state and no sticky state
+			// blocks the change (css_animations.cc:1939-1967). An idle
+			// (cancelled) animation is never toggled.
+			togglePauseState := false
 			if a.Paused != existing.Paused && !animation.GetIgnoreCSSPlayState() {
+				switch animation.CalculateAnimationPlayState() {
+				case html.AnimationPlayStateIdle:
+				case html.AnimationPlayStatePaused:
+					togglePauseState = !a.Paused
+				case html.AnimationPlayStateRunning, html.AnimationPlayStateFinished:
+					togglePauseState = a.Paused
+				}
+			}
+			if togglePauseState {
 				// update.ToggleAnimationIndexPaused, applied as
-				// MaybeApplyPendingUpdate does.
+				// MaybeApplyPendingUpdate does (:2316-2331).
 				if animation.Paused() {
 					animation.Unpause()
 				} else {
@@ -969,9 +1153,10 @@ func cancelRunningAnimations(running []html.RunningAnimation) {
 	}
 }
 
-// cancelRunningAnimation cancels a CSS animation its element's style no
-// longer names, as CSSAnimations::MaybeApplyPendingUpdate does for
-// update.CancelledAnimationIndices (css_animations.cc:2362-2374 @
+// cancelRunningAnimation cancels a CSS animation its element's style no longer
+// names, as CSSAnimations::MaybeApplyPendingUpdate does for
+// update.CancelledAnimationIndices
+// (core/animation/css/css_animations.cc:2362-2374 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animation loses its owning
 // element and is cancelled.
 func cancelRunningAnimation(running *html.RunningAnimation) {
@@ -991,7 +1176,7 @@ func cancelRunningAnimation(running *html.RunningAnimation) {
 func recordDisplayedStyle(node *html.Node, baseDisplayNone, displayNone bool) {
 	node.HasDisplayedStyle = !displayNone && parentHasDisplayedStyle(node)
 	if !node.HasDisplayedStyle && baseDisplayNone && node.ElementAnimations != nil {
-		cancelRunningAnimations(node.ElementAnimations.CSSAnimations)
+		node.ElementAnimations.Cancel()
 		node.ElementAnimations = nil
 	}
 }

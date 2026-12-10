@@ -407,7 +407,7 @@ func TestCSSAnimationPlayStateTogglesAnimation(t *testing.T) {
 // animation-play-state does not revive it: CalculateAnimationUpdate toggles
 // the pause state by the animation's play state — idle: never; paused: only
 // to resume; running or finished: only to pause
-// (css_animations.cc:1936-1967 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// (css_animations.cc:1939-1967 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestCSSAnimationCancelledByScriptIgnoresPlayState(t *testing.T) {
 	doc, err := html.Parse(timelineTestCSS + `<div id="target" class="go"></div>`)
 	if err != nil {

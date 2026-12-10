@@ -58,6 +58,39 @@ type ElementAnimations struct {
 	CSSAnimations []RunningAnimation
 }
 
+// Cancel cancels the element's CSS animations and forgets them, so a later
+// style recalc that names them starts new ones. Mirrors Blink
+// CSSAnimations::Cancel (core/animation/css/css_animations.cc:3311-3331 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), reached as
+// element_animations->CssAnimations().Cancel().
+func (e *ElementAnimations) Cancel() {
+	for i := range e.CSSAnimations {
+		animation := e.CSSAnimations[i].Animation
+		animation.Cancel()
+		animation.Update(TimingUpdateOnDemand)
+	}
+	e.CSSAnimations = nil
+}
+
+// removedFrom runs when n is removed from its parent, for n and each of its
+// descendants: the element's stored style is dropped and its CSS animations
+// are cancelled. Mirrors the parts of Blink Element::RemovedFrom louis14 has
+// state for — SetComputedStyle(nullptr) and
+// element_animations->CssAnimations().Cancel()
+// (core/dom/element.cc:4420-4428, :4515-4521 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — which
+// ContainerNode::NotifyNodeRemoved calls on every node of the removed
+// subtree.
+func (n *Node) removedFrom() {
+	n.HasDisplayedStyle = false
+	if n.ElementAnimations != nil {
+		n.ElementAnimations.Cancel()
+	}
+	for _, c := range n.Children {
+		c.removedFrom()
+	}
+}
+
 // RunningAnimation is one CSS animation that style resolution has started on
 // an element. Mirrors Blink CSSAnimations::RunningAnimation
 // (core/animation/css/css_animations.h:164 @
@@ -90,19 +123,26 @@ type RunningAnimation struct {
 type AnimationTimeDelta float64
 
 // AnimationTimeDeltaFromMilliseconds mirrors Blink
-// ANIMATION_TIME_DELTA_FROM_MILLISECONDS (animation_time_delta.h:48).
+// ANIMATION_TIME_DELTA_FROM_MILLISECONDS
+// (core/animation/animation_time_delta.h:48 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func AnimationTimeDeltaFromMilliseconds(ms float64) AnimationTimeDelta {
 	return AnimationTimeDelta(ms / 1000)
 }
 
-// InSecondsF mirrors AnimationTimeDelta::InSecondsF (animation_time_delta.h:54).
+// InSecondsF mirrors AnimationTimeDelta::InSecondsF
+// (core/animation/animation_time_delta.h:54 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (d AnimationTimeDelta) InSecondsF() float64 { return float64(d) }
 
 // InMillisecondsF mirrors AnimationTimeDelta::InMillisecondsF
-// (animation_time_delta.h:55).
+// (core/animation/animation_time_delta.h:55 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (d AnimationTimeDelta) InMillisecondsF() float64 { return float64(d) * 1000 }
 
-// IsInf mirrors AnimationTimeDelta::is_inf (animation_time_delta.h:62).
+// IsInf mirrors AnimationTimeDelta::is_inf
+// (core/animation/animation_time_delta.h:62 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (d AnimationTimeDelta) IsInf() bool { return math.IsInf(float64(d), 0) }
 
 // timeTolerance mirrors Blink TimingCalculations::TimeTolerance: one
@@ -112,18 +152,23 @@ const timeTolerance AnimationTimeDelta = 0.000001
 
 // greaterThanOrEqualToWithinTimeTolerance mirrors Blink
 // TimingCalculations::GreaterThanOrEqualToWithinTimeTolerance
-// (timing_calculations.cc:58-62).
+// (core/animation/timing_calculations.cc:58-62 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func greaterThanOrEqualToWithinTimeTolerance(a, b AnimationTimeDelta) bool {
 	return a >= b-timeTolerance
 }
 
-// optionalAnimationTime is Blink's std::optional<AnimationTimeDelta>: an
-// animation time that may be unresolved.
+// optionalAnimationTime is Blink's std::optional<AnimationTimeDelta>, the type
+// of Animation::start_time_ and Animation::hold_time_
+// (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an animation time that may be
+// unresolved.
 type optionalAnimationTime struct {
 	value    AnimationTimeDelta
 	resolved bool
 }
 
+// resolvedAnimationTime returns the resolved optionalAnimationTime t. No Blink
+// analog: std::optional converts implicitly.
 func resolvedAnimationTime(t AnimationTimeDelta) optionalAnimationTime {
 	return optionalAnimationTime{value: t, resolved: true}
 }
@@ -147,7 +192,8 @@ type AnimationEffect interface {
 }
 
 // AnimationPlayState is an Animation's play state. Mirrors Blink
-// V8AnimationPlayState::Enum.
+// V8AnimationPlayState::Enum, generated from the AnimationPlayState enum of
+// core/animation/animation.idl @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 type AnimationPlayState int
 
 const (
@@ -157,7 +203,9 @@ const (
 	AnimationPlayStateFinished
 )
 
-// String returns the AnimationPlayState IDL enum value.
+// String returns the AnimationPlayState IDL enum value, as Blink
+// V8AnimationPlayState::AsString does (core/animation/animation.idl @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s AnimationPlayState) String() string {
 	switch s {
 	case AnimationPlayStateRunning:
@@ -184,24 +232,29 @@ const (
 
 // AnimationPromise is an Animation's ready or finished promise: a promise
 // property that can be reset to a new pending promise. Mirrors Blink
-// Animation::AnimationPromise, a ScriptPromiseProperty (animation.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The script binding that hands
-// the promise to JS observes it through Bind.
+// Animation::AnimationPromise, a ScriptPromiseProperty
+// (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
+// script binding that hands the promise to JS observes it through Bind.
 type AnimationPromise struct {
 	state                        AnimationPromiseState
 	onResolve, onReject, onReset func()
 }
 
-// Bind sets the callbacks the script binding runs when the promise settles
-// or is reset to a new pending promise.
+// Bind sets the callbacks the script binding runs when the promise settles or
+// is reset to a new pending promise. No Blink analog: ScriptPromiseProperty
+// (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) owns the V8 promise
+// itself; pkg/html cannot import the script engine, so pkg/js builds the JS
+// promise and observes this one.
 func (p *AnimationPromise) Bind(onResolve, onReject, onReset func()) {
 	p.onResolve, p.onReject, p.onReset = onResolve, onReject, onReset
 }
 
-// GetState mirrors ScriptPromiseProperty::GetState.
+// GetState mirrors ScriptPromiseProperty::GetState
+// (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *AnimationPromise) GetState() AnimationPromiseState { return p.state }
 
-// Resolve mirrors ScriptPromiseProperty::Resolve. A promise that is not
+// Resolve mirrors ScriptPromiseProperty::Resolve
+// (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A promise that is not
 // pending is left alone.
 func (p *AnimationPromise) Resolve() {
 	if p.state != AnimationPromisePending {
@@ -213,9 +266,10 @@ func (p *AnimationPromise) Resolve() {
 	}
 }
 
-// Reject mirrors ScriptPromiseProperty::Reject (with an AbortError, the only
-// reason an Animation rejects with). A promise that is not pending is left
-// alone.
+// Reject mirrors ScriptPromiseProperty::Reject
+// (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with an AbortError,
+// the only reason an Animation rejects with. A promise that is not pending is
+// left alone.
 func (p *AnimationPromise) Reject() {
 	if p.state != AnimationPromisePending {
 		return
@@ -226,8 +280,9 @@ func (p *AnimationPromise) Reject() {
 	}
 }
 
-// Reset mirrors ScriptPromiseProperty::Reset: the property becomes a new
-// pending promise.
+// Reset mirrors ScriptPromiseProperty::Reset
+// (bindings/core/v8/script_promise_property.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the property becomes a
+// new pending promise.
 func (p *AnimationPromise) Reset() {
 	p.state = AnimationPromisePending
 	if p.onReset != nil {
@@ -236,7 +291,7 @@ func (p *AnimationPromise) Reset() {
 }
 
 // animationUpdateType mirrors Blink Animation::UpdateType: whether a
-// finished-state update follows a seek (animation.h @
+// finished-state update follows a seek (core/animation/animation.h @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type animationUpdateType int
 
@@ -245,7 +300,8 @@ const (
 	updateTypeDiscontinuous
 )
 
-// animationNotificationType mirrors Blink Animation::NotificationType.
+// animationNotificationType mirrors Blink Animation::NotificationType
+// (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type animationNotificationType int
 
 const (
@@ -263,13 +319,14 @@ const (
 	TimingUpdateForAnimationFrame
 )
 
-// Animation is a Web Animations animation: the playback state of an effect
-// on a timeline. Mirrors Blink Animation (core/animation/animation.h,
-// animation.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); every method
-// names the Blink method it ports. louis14 has no compositor, scroll
-// timelines, playback-rate changes or animation triggers, so the branches
-// for those are left out: the timeline is always the document's (active and
-// monotonically increasing) and the playback rate is always 1.
+// Animation is a Web Animations animation: the playback state of an effect on
+// a timeline. Mirrors Blink Animation (core/animation/animation.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, core/animation/animation.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); every method names the Blink
+// method it ports. louis14 has no compositor, scroll timelines, playback-rate
+// changes or animation triggers, so the branches for those are left out: the
+// timeline is always the document's (active and monotonically increasing) and
+// the playback rate is always 1.
 type Animation struct {
 	timeline *DocumentTimeline
 	content  AnimationEffect
@@ -290,6 +347,13 @@ type Animation struct {
 	hasQueuedMicrotask          bool
 	outdated                    bool
 	committedFinishNotification bool
+	// inactive mirrors Animation::inactive_: the animation was idle or
+	// finished at its last animation-frame update and needs no further
+	// servicing until it is played or seeked again.
+	inactive bool
+	// attached is true while the animation is in its timeline's animations
+	// (AnimationTimeline::animations_).
+	attached bool
 
 	// owningElement mirrors Animation::OwningElement(): the element whose
 	// style created a CSS animation, nil once the animation is cancelled by
@@ -304,42 +368,51 @@ type Animation struct {
 // nextSequenceNumber mirrors Blink NextSequenceNumber (animation.cc:148).
 var nextSequenceNumber uint
 
-// initAnimation mirrors the Animation constructor (animation.cc:411-475):
-// the animation takes the next sequence number and attaches to timeline.
+// initAnimation mirrors the Animation constructor
+// (core/animation/animation.cc:411-475 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animation takes the next
+// sequence number and attaches to timeline.
 func (a *Animation) initAnimation(timeline *DocumentTimeline, content AnimationEffect) {
 	nextSequenceNumber++
 	a.timeline = timeline
 	a.content = content
 	a.playbackRate = 1
 	a.sequenceNumber = nextSequenceNumber
-	a.outdated = true
+	a.inactive = true
 	if timeline != nil {
 		timeline.AnimationAttached(a)
 	}
 }
 
-// AsCSSAnimation mirrors DynamicTo<CSSAnimation>(animation).
+// AsCSSAnimation mirrors Blink DynamicTo<CSSAnimation>(animation)
+// (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) AsCSSAnimation() *CSSAnimation { return a.cssAnimation }
 
-// Effect mirrors Animation::effect().
+// Effect mirrors Animation::effect() (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) Effect() AnimationEffect { return a.content }
 
 // SetEffect replaces the animation's content with an effect of the same
 // animation, as CSSAnimations::MaybeApplyPendingUpdate updates a running
-// animation's model and specified timing in place (css_animations.cc:
-// 2344-2349) and then runs Animation::Update.
+// animation's model and specified timing in place
+// (core/animation/css/css_animations.cc:2344-2349 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and then runs Animation::Update.
 func (a *Animation) SetEffect(content AnimationEffect) {
 	a.content = content
 	a.SetOutdated()
 }
 
-// OwningElement mirrors Animation::OwningElement().
+// OwningElement mirrors Animation::OwningElement(), which CSSAnimation
+// overrides (core/animation/animation.h, core/animation/css/css_animation.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) OwningElement() *Node { return a.owningElement }
 
-// ClearOwningElement mirrors Animation::ClearOwningElement().
+// ClearOwningElement mirrors Animation::ClearOwningElement(), which
+// CSSAnimation overrides (core/animation/animation.h:131,
+// core/animation/css/css_animation.h:29 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) ClearOwningElement() { a.owningElement = nil }
 
-// EffectEnd mirrors Animation::EffectEnd (animation.cc:488-491).
+// EffectEnd mirrors Animation::EffectEnd (core/animation/animation.cc:488-491
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) EffectEnd() AnimationTimeDelta {
 	if a.content == nil {
 		return 0
@@ -347,8 +420,9 @@ func (a *Animation) EffectEnd() AnimationTimeDelta {
 	return a.content.EndTime()
 }
 
-// Limited mirrors Animation::Limited (animation.cc:493-502) at the
-// animation's current time, for the playback rate 1.
+// Limited mirrors Animation::Limited (core/animation/animation.cc:493-502 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) at the animation's current time,
+// for the playback rate 1.
 func (a *Animation) Limited() bool {
 	currentTime, ok := a.CurrentTimeInternal()
 	if !ok {
@@ -358,7 +432,8 @@ func (a *Animation) Limited() bool {
 }
 
 // SetCurrentTime mirrors Animation::setCurrentTime with a resolved time
-// (animation.cc:593-638).
+// (core/animation/animation.cc:593-638 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) SetCurrentTime(newCurrentTime AnimationTimeDelta) {
 	a.SetCurrentTimeInternal(newCurrentTime)
 
@@ -378,7 +453,9 @@ func (a *Animation) SetCurrentTime(newCurrentTime AnimationTimeDelta) {
 }
 
 // SetCurrentTimeInternal mirrors Animation::SetCurrentTimeInternal
-// (animation.cc:643-665), "silently setting the current time".
+// (core/animation/animation.cc:643-665 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), "silently setting the current
+// time".
 func (a *Animation) SetCurrentTimeInternal(newCurrentTime AnimationTimeDelta) {
 	previousStartTime, previousHoldTime := a.startTime, a.holdTime
 
@@ -403,13 +480,15 @@ func (a *Animation) SetCurrentTimeInternal(newCurrentTime AnimationTimeDelta) {
 	}
 }
 
-// StartTimeInternal mirrors Animation::StartTimeInternal() (animation.h:293).
+// StartTimeInternal mirrors Animation::StartTimeInternal()
+// (core/animation/animation.h:293 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) StartTimeInternal() (AnimationTimeDelta, bool) {
 	return a.startTime.value, a.startTime.resolved
 }
 
 // CurrentTimeInternal mirrors Animation::CurrentTimeInternal
-// (animation.cc:722-724).
+// (core/animation/animation.cc:722-724 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) CurrentTimeInternal() (AnimationTimeDelta, bool) {
 	if a.holdTime.resolved {
 		return a.holdTime.value, true
@@ -419,7 +498,8 @@ func (a *Animation) CurrentTimeInternal() (AnimationTimeDelta, bool) {
 }
 
 // UnlimitedCurrentTime mirrors Animation::UnlimitedCurrentTime
-// (animation.cc:726-731).
+// (core/animation/animation.cc:726-731 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) UnlimitedCurrentTime() (AnimationTimeDelta, bool) {
 	if a.CalculateAnimationPlayState() == AnimationPlayStatePaused || !a.startTime.resolved {
 		return a.CurrentTimeInternal()
@@ -428,7 +508,9 @@ func (a *Animation) UnlimitedCurrentTime() (AnimationTimeDelta, bool) {
 	return t.value, t.resolved
 }
 
-// NotifyReady mirrors Animation::NotifyReady (animation.cc:1088-1106).
+// NotifyReady mirrors Animation::NotifyReady
+// (core/animation/animation.cc:1088-1106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) NotifyReady(readyTime AnimationTimeDelta) {
 	if a.pendingPlay {
 		a.CommitPendingPlay(readyTime)
@@ -438,10 +520,11 @@ func (a *Animation) NotifyReady(readyTime AnimationTimeDelta) {
 }
 
 // CommitPendingPlay mirrors Animation::CommitPendingPlay
-// (animation.cc:1111-1167), the pending play task of
-// https://www.w3.org/TR/web-animations-1/#playing-an-animation-section.
-// Branch B (a pending playback rate) does not arise: louis14 never changes
-// the playback rate.
+// (core/animation/animation.cc:1111-1167 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the pending play task of
+// https://www.w3.org/TR/web-animations-1/#playing-an-animation-section. Branch
+// B (a pending playback rate) does not arise: louis14 never changes the
+// playback rate.
 func (a *Animation) CommitPendingPlay(readyTime AnimationTimeDelta) {
 	a.pendingPlay = false
 
@@ -469,7 +552,8 @@ func (a *Animation) CommitPendingPlay(readyTime AnimationTimeDelta) {
 }
 
 // CommitPendingPause mirrors Animation::CommitPendingPause
-// (animation.cc:1172-1200), the pending pause task of
+// (core/animation/animation.cc:1172-1200 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the pending pause task of
 // https://www.w3.org/TR/web-animations-1/#pausing-an-animation-section.
 func (a *Animation) CommitPendingPause(readyTime AnimationTimeDelta) {
 	a.pendingPause = false
@@ -494,7 +578,8 @@ func (a *Animation) CommitPendingPause(readyTime AnimationTimeDelta) {
 }
 
 // CalculateStartTime mirrors Animation::CalculateStartTime
-// (animation.cc:1339-1350).
+// (core/animation/animation.cc:1339-1350 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) CalculateStartTime(currentTime AnimationTimeDelta) optionalAnimationTime {
 	if a.timeline == nil {
 		return optionalAnimationTime{}
@@ -503,7 +588,8 @@ func (a *Animation) CalculateStartTime(currentTime AnimationTimeDelta) optionalA
 }
 
 // CalculateCurrentTime mirrors Animation::CalculateCurrentTime
-// (animation.cc:1352-1362).
+// (core/animation/animation.cc:1352-1362 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) CalculateCurrentTime() optionalAnimationTime {
 	if !a.startTime.resolved || a.timeline == nil {
 		return optionalAnimationTime{}
@@ -512,7 +598,8 @@ func (a *Animation) CalculateCurrentTime() optionalAnimationTime {
 }
 
 // CalculateAnimationPlayState mirrors Animation::CalculateAnimationPlayState
-// (animation.cc:1582-1611).
+// (core/animation/animation.cc:1582-1611 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) CalculateAnimationPlayState() AnimationPlayState {
 	// 1. The current time and the start time are unresolved and there is no
 	//    pending task: idle.
@@ -533,16 +620,20 @@ func (a *Animation) CalculateAnimationPlayState() AnimationPlayState {
 	return AnimationPlayStateRunning
 }
 
-// PendingInternal mirrors Animation::PendingInternal (animation.cc:1613-1615).
+// PendingInternal mirrors Animation::PendingInternal
+// (core/animation/animation.cc:1613-1615 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) PendingInternal() bool { return a.pendingPause || a.pendingPlay }
 
-// Paused mirrors Animation::Paused() (animation.h).
+// Paused mirrors Animation::Paused() (core/animation/animation.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) Paused() bool {
 	return a.CalculateAnimationPlayState() == AnimationPlayStatePaused
 }
 
 // ResetPendingTasks mirrors Animation::ResetPendingTasks
-// (animation.cc:1622-1643).
+// (core/animation/animation.cc:1622-1643 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) ResetPendingTasks() {
 	if !a.PendingInternal() {
 		return
@@ -556,7 +647,9 @@ func (a *Animation) ResetPendingTasks() {
 	}
 }
 
-// Pause mirrors Animation::pause → PauseInternal (animation.cc:1650-1740).
+// Pause mirrors Animation::pause → PauseInternal
+// (core/animation/animation.cc:1650-1740 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) Pause() {
 	if a.pendingPause || a.CalculateAnimationPlayState() == AnimationPlayStatePaused {
 		return
@@ -581,8 +674,9 @@ func (a *Animation) Pause() {
 	a.UpdateFinishedState(updateTypeContinuous, notificationTypeAsync)
 }
 
-// Unpause mirrors Animation::Unpause (animation.cc:1744-1754): the document
-// timeline is monotonic, so auto-rewind is disabled.
+// Unpause mirrors Animation::Unpause (core/animation/animation.cc:1744-1754 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the document timeline is
+// monotonic, so auto-rewind is disabled.
 func (a *Animation) Unpause() {
 	if a.CalculateAnimationPlayState() != AnimationPlayStatePaused {
 		return
@@ -590,13 +684,16 @@ func (a *Animation) Unpause() {
 	a.playInternal(false)
 }
 
-// Play mirrors Animation::play (animation.cc:1759-1764): PlayInternal with
-// auto-rewind enabled.
+// Play mirrors Animation::play (core/animation/animation.cc:1759-1764 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): PlayInternal with auto-rewind
+// enabled.
 func (a *Animation) Play() { a.playInternal(true) }
 
-// playInternal mirrors Animation::PlayInternal (animation.cc:1769-1956),
-// https://www.w3.org/TR/web-animations-1/#playing-an-animation-section, for
-// a monotonic timeline and the playback rate 1. autoRewind is
+// playInternal mirrors Animation::PlayInternal
+// (core/animation/animation.cc:1769-1956 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// https://www.w3.org/TR/web-animations-1/#playing-an-animation-section, for a
+// monotonic timeline and the playback rate 1. autoRewind is
 // AutoRewind::kEnabled.
 func (a *Animation) playInternal(autoRewind bool) {
 	// 1-3.
@@ -638,6 +735,7 @@ func (a *Animation) playInternal(autoRewind bool) {
 	// 11. Schedule a task to run as soon as animation is ready.
 	a.pendingPlay = true
 
+	a.inactive = false
 	a.committedFinishNotification = false
 	a.SetOutdated()
 	a.addToPendingAnimations()
@@ -650,7 +748,8 @@ func (a *Animation) playInternal(autoRewind bool) {
 // finish Animation with an infinite target effect end."
 var ErrFinishInfiniteEffect = errors.New("Cannot finish Animation with an infinite target effect end.")
 
-// Finish mirrors Animation::finish (animation.cc:2005-2049),
+// Finish mirrors Animation::finish (core/animation/animation.cc:2005-2049 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // https://www.w3.org/TR/web-animations-1/#finishing-an-animation-section.
 func (a *Animation) Finish() error {
 	if a.EffectEnd().IsInf() {
@@ -684,7 +783,8 @@ func (a *Animation) Finish() error {
 }
 
 // UpdateFinishedState mirrors Animation::UpdateFinishedState
-// (animation.cc:2051-2155),
+// (core/animation/animation.cc:2051-2155 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // https://www.w3.org/TR/web-animations-1/#updating-the-finished-state.
 func (a *Animation) UpdateFinishedState(updateType animationUpdateType, notificationType animationNotificationType) {
 	didSeek := updateType == updateTypeDiscontinuous
@@ -734,6 +834,7 @@ func (a *Animation) UpdateFinishedState(updateType animationUpdateType, notifica
 	} else {
 		// 6. If not finished but the current finished promise is already
 		//    resolved, create a new promise.
+		a.inactive = false
 		a.pendingFinishNotification = false
 		a.committedFinishNotification = false
 		if a.finishedPromise != nil && a.finishedPromise.GetState() == AnimationPromiseResolved {
@@ -743,10 +844,11 @@ func (a *Animation) UpdateFinishedState(updateType animationUpdateType, notifica
 }
 
 // ScheduleAsyncFinish mirrors Animation::ScheduleAsyncFinish
-// (animation.cc:2157-2171): the finished promise resolves in a microtask,
-// because an animation can be in the finished state only temporarily.
-// Without a microtask queue (no script engine) the notification is committed
-// directly: nothing can observe the difference.
+// (core/animation/animation.cc:2157-2171 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the finished promise resolves in
+// a microtask, because an animation can be in the finished state only
+// temporarily. Without a microtask queue (no script engine) the notification
+// is committed directly: nothing can observe the difference.
 func (a *Animation) ScheduleAsyncFinish() {
 	a.pendingFinishNotification = true
 	if a.hasQueuedMicrotask {
@@ -762,7 +864,8 @@ func (a *Animation) ScheduleAsyncFinish() {
 }
 
 // AsyncFinishMicrotask mirrors Animation::AsyncFinishMicrotask
-// (animation.cc:2173-2188).
+// (core/animation/animation.cc:2173-2188 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) AsyncFinishMicrotask() {
 	// Resolve the finished promise only if the animation is still in a
 	// pending finished state.
@@ -777,8 +880,9 @@ func (a *Animation) AsyncFinishMicrotask() {
 }
 
 // CommitFinishNotification mirrors Animation::CommitFinishNotification
-// (animation.cc:2190-2210), the finished notification steps. louis14 does
-// not dispatch the AnimationPlaybackEvent `finish` (step 3).
+// (core/animation/animation.cc:2190-2210 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the finished notification steps.
+// louis14 does not dispatch the AnimationPlaybackEvent `finish` (step 3).
 func (a *Animation) CommitFinishNotification() {
 	if a.committedFinishNotification {
 		return
@@ -798,8 +902,9 @@ func (a *Animation) CommitFinishNotification() {
 	a.committedFinishNotification = true
 }
 
-// Finished mirrors Animation::finished (animation.cc:2291-2308): the
-// finished promise, created on first use.
+// Finished mirrors Animation::finished (core/animation/animation.cc:2291-2308
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the finished promise, created
+// on first use.
 func (a *Animation) Finished() *AnimationPromise {
 	if a.finishedPromise == nil {
 		a.finishedPromise = &AnimationPromise{}
@@ -812,8 +917,9 @@ func (a *Animation) Finished() *AnimationPromise {
 	return a.finishedPromise
 }
 
-// Ready mirrors Animation::ready (animation.cc:2310-2325): the ready
-// promise, created on first use.
+// Ready mirrors Animation::ready (core/animation/animation.cc:2310-2325 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the ready promise, created on
+// first use.
 func (a *Animation) Ready() *AnimationPromise {
 	isPending := a.PendingInternal()
 	if a.readyPromise == nil {
@@ -826,28 +932,57 @@ func (a *Animation) Ready() *AnimationPromise {
 }
 
 // rejectAndResetPromise mirrors Animation::RejectAndResetPromise
-// (animation.cc:3639-3643).
+// (core/animation/animation.cc:3639-3643 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) rejectAndResetPromise(p *AnimationPromise) {
 	p.Reject()
 	p.Reset()
 }
 
-// SetOutdated mirrors Animation::SetOutdated (animation.cc:2467-2473).
-func (a *Animation) SetOutdated() { a.outdated = true }
+// SetOutdated mirrors Animation::SetOutdated
+// (core/animation/animation.cc:2467-2473 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the animation joins the
+// animations its timeline services.
+func (a *Animation) SetOutdated() {
+	if a.outdated {
+		return
+	}
+	a.outdated = true
+	if a.timeline != nil {
+		a.timeline.SetOutdatedAnimation(a)
+	}
+}
 
-// Update mirrors Animation::Update (animation.cc:3228-3287): bring the
-// finished state up to date for an animation frame. louis14 samples the
-// effect from the animation's current time during style resolution instead
-// of caching it in content_->UpdateInheritedTime.
-func (a *Animation) Update(reason TimingUpdateReason) {
+// Update mirrors Animation::Update (core/animation/animation.cc:3228-3287 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): bring the finished state up to
+// date for an animation frame, and report whether the animation needs
+// servicing in later frames. louis14 samples the effect from the animation's
+// current time during style resolution instead of caching it in
+// content_->UpdateInheritedTime.
+//
+// Blink returns `!inactive_ || TimeToEffectChange()`. An inactive animation is
+// idle or finished: an idle one has no start time and a finished one has a
+// hold time, and Animation::TimeToEffectChange is unresolved for both
+// (core/animation/animation.cc:3320-3324 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the result is !inactive.
+func (a *Animation) Update(reason TimingUpdateReason) bool {
 	a.outdated = false
 	idle := a.CalculateAnimationPlayState() == AnimationPlayStateIdle
 	if !idle && reason == TimingUpdateForAnimationFrame {
 		a.UpdateFinishedState(updateTypeContinuous, notificationTypeAsync)
 	}
+	if idle || a.CalculateAnimationPlayState() == AnimationPlayStateFinished {
+		// The document timeline is monotonically increasing: an idle or
+		// finished animation stays so until script acts on it.
+		if reason == TimingUpdateForAnimationFrame {
+			a.inactive = true
+		}
+	}
+	return !a.inactive
 }
 
-// Cancel mirrors Animation::cancel (animation.cc:3346-3392),
+// Cancel mirrors Animation::cancel (core/animation/animation.cc:3346-3392 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // https://www.w3.org/TR/web-animations-1/#canceling-an-animation-section.
 // louis14 does not dispatch the AnimationPlaybackEvent `cancel`.
 func (a *Animation) Cancel() {
@@ -875,16 +1010,20 @@ func (a *Animation) Cancel() {
 
 // addToPendingAnimations is the part of Animation::SetCompositorPending
 // louis14 has: the animation joins the document's pending animations
-// (document_->GetPendingAnimations().Add(this), animation.cc:2805), which
-// make it ready at the next frame.
+// (document_->GetPendingAnimations().Add(this),
+// core/animation/animation.cc:2805 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which make it ready at the next
+// frame.
 func (a *Animation) addToPendingAnimations() {
 	if a.timeline != nil {
 		a.timeline.pendingAnimations.Add(a)
 	}
 }
 
-// CSSAnimation is the Animation of a CSS animation. Mirrors Blink
-// CSSAnimation (core/animation/css/css_animation.h, css_animation.cc @
+// CSSAnimation is the Animation of a CSS animation. Mirrors Blink CSSAnimation
+// (core/animation/css/css_animation.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// core/animation/css/css_animation.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type CSSAnimation struct {
 	Animation
@@ -901,7 +1040,9 @@ type CSSAnimation struct {
 }
 
 // NewCSSAnimation mirrors the CSSAnimation constructor
-// (css_animation.cc:15-27): the owning element is the effect's target.
+// (core/animation/css/css_animation.cc:15-27 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the owning element is the
+// effect's target.
 func NewCSSAnimation(timeline *DocumentTimeline, content AnimationEffect, owningElement *Node, animationIndex int, animationName string) *CSSAnimation {
 	c := &CSSAnimation{animationIndex: animationIndex, animationName: animationName}
 	c.cssAnimation = c
@@ -910,27 +1051,33 @@ func NewCSSAnimation(timeline *DocumentTimeline, content AnimationEffect, owning
 	return c
 }
 
-// AnimationName mirrors CSSAnimation::animationName().
+// AnimationName mirrors CSSAnimation::animationName()
+// (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *CSSAnimation) AnimationName() string { return c.animationName }
 
-// SetAnimationIndex mirrors CSSAnimation::SetAnimationIndex().
+// SetAnimationIndex mirrors CSSAnimation::SetAnimationIndex()
+// (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *CSSAnimation) SetAnimationIndex(i int) { c.animationIndex = i }
 
-// Pause mirrors CSSAnimation::pause (css_animation.cc:45-50): a script's
-// pause() makes the animation ignore animation-play-state.
+// Pause mirrors CSSAnimation::pause (core/animation/css/css_animation.cc:45-50
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a script's pause() makes the
+// animation ignore animation-play-state.
 func (c *CSSAnimation) Pause() {
 	c.Animation.Pause()
 	c.ignoreCSSPlayState = true
 }
 
-// Play mirrors CSSAnimation::play (css_animation.cc:52-57).
+// Play mirrors CSSAnimation::play (core/animation/css/css_animation.cc:52-57 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *CSSAnimation) Play() {
 	c.Animation.Play()
 	c.ignoreCSSPlayState = true
 }
 
-// GetIgnoreCSSPlayState mirrors CSSAnimation::GetIgnoreCSSPlayState().
+// GetIgnoreCSSPlayState mirrors CSSAnimation::GetIgnoreCSSPlayState()
+// (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *CSSAnimation) GetIgnoreCSSPlayState() bool { return c.ignoreCSSPlayState }
 
-// ResetIgnoreCSSPlayState mirrors CSSAnimation::ResetIgnoreCSSPlayState().
+// ResetIgnoreCSSPlayState mirrors CSSAnimation::ResetIgnoreCSSPlayState()
+// (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *CSSAnimation) ResetIgnoreCSSPlayState() { c.ignoreCSSPlayState = false }

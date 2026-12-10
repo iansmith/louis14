@@ -227,9 +227,17 @@ type Timing struct {
 }
 
 // activeDuration returns the active duration of the animation: the iteration
-// duration multiplied by the iteration count (mirrors Blink's
-// CalculateActiveDuration). Infinite count -> infinite duration.
+// duration multiplied by the iteration count, 0 when either is 0 (an
+// infinite count of a zero duration included) and otherwise infinite for an
+// infinite count. Mirrors the active duration
+// AnimationEffect::EnsureNormalizedTiming computes with
+// TimingCalculations::MultiplyZeroAlwaysGivesZero
+// (core/animation/animation_effect.cc:105-108, timing_calculations.cc:69-80 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t Timing) activeDuration() float64 {
+	if t.IterationDuration == 0 || t.IterationCount == 0 {
+		return 0
+	}
 	if math.IsInf(t.IterationCount, 1) || t.IterationCount < 0 {
 		return math.Inf(1)
 	}
