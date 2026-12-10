@@ -390,7 +390,7 @@ const (
 // opportunities are the line's ASCII spaces (countSubLineSpaces): Blink's
 // ShapeResultSpacing also counts the gaps between CJK ideographs, and leaves
 // out trailing spaces (EndOffsetForJustify), which louis14 does not.
-func ApplyJustification(space float64, target JustificationTarget, line *LineInfo, textContent string) (inset, expansion float64, ok bool) {
+func ApplyJustification(space float64, target JustificationTarget, line *LineInfo, textContent string, wdm WritingDirectionMode) (inset, expansion float64, ok bool) {
 	if space <= 0 {
 		return 0, 0, false
 	}
@@ -424,7 +424,7 @@ func ApplyJustification(space float64, target JustificationTarget, line *LineInf
 // follows text-align. onStartEdge and onEndEdge say the line is at that edge
 // of a justified outer line, where the inset moves to the other side
 // (https://drafts.csswg.org/css-ruby/#line-edge).
-func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line *LineInfo, textContent string) (lineLeft, lineRight, expansion float64) {
+func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line *LineInfo, textContent string, wdm WritingDirectionMode) (lineLeft, lineRight, expansion float64) {
 	space := availableLineSize - line.Width
 	if space <= 0 {
 		return 0, 0, 0
@@ -462,7 +462,7 @@ func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line
 		default:
 			target = JustificationTargetRubyText
 		}
-		if inset, expansion, ok := ApplyJustification(space, target, line, textContent); ok {
+		if inset, expansion, ok := ApplyJustification(space, target, line, textContent, wdm); ok {
 			switch {
 			case onStartEdge && !onEndEdge:
 				return 0, inset * 2, expansion

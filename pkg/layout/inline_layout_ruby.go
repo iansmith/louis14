@@ -121,7 +121,7 @@ func emitRubyColumnFragments(
 	// on a line edge: PlaceRubyColumn sets on_start_edge / on_end_edge only
 	// for a justified outer line (:556-580), which is not ported.
 	if column.BaseLine != nil {
-		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent)
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent, wdm)
 		emitSubLineTextFragments(
 			column.BaseLine, columnInlineOffset+lineLeft, baseBlockBaseline,
 			baseBlockBaseline, baseBlockBaseline-maxAscent, lineHeight,
@@ -137,7 +137,7 @@ func emitRubyColumnFragments(
 		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
 		// logical_line_builder.cc:643-649, :667-668 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), never on a line edge.
-		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, textContent)
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, textContent, wdm)
 		annoInlineOffset := columnInlineOffset + lineLeft
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,

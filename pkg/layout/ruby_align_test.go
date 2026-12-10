@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"math"
 	"testing"
 
 	"louis14/pkg/css"
@@ -69,6 +70,18 @@ func TestRubyAnnotationLine_RubyAlign(t *testing.T) {
 		// stops an inherited text-align reaching the annotation.
 		{"inherited text-align center", `<div style="text-align:center;width:160px">` +
 			rubyAlignColumn("", "", base, rubyAlignMarks) + `</div>`, spaceAround},
+		// ruby-align inherited from further up, and reset: `initial` is
+		// space-around, not the parent's value; `unset` inherits.
+		{"inherited from an ancestor", `<div style="ruby-align:center">` +
+			rubyAlignColumn("", "", base, rubyAlignMarks) + `</div>`, at(49, 75, 101)},
+		{"unset on rt under center", `<div style="ruby-align:center">` +
+			rubyAlignColumn("", "ruby-align:unset", base, rubyAlignMarks) + `</div>`, at(49, 75, 101)},
+		{"initial on rt under center", `<div style="ruby-align:center">` +
+			rubyAlignColumn("", "ruby-align:initial", base, rubyAlignMarks) + `</div>`, spaceAround},
+		{"initial on ruby under center", `<div style="ruby-align:center">` +
+			rubyAlignColumn("ruby-align:initial", "", base, rubyAlignMarks) + `</div>`, spaceAround},
+		{"all: initial on rt under center", `<div style="ruby-align:center"><ruby>` + base +
+			`<rt style="all:initial;display:ruby-text;font:16px/1 Ahem">` + rubyAlignMarks + `</rt></ruby></div>`, spaceAround},
 	} {
 		t.Run(tc.name, func(t *testing.T) { expectRubyRects(t, tc.body, tc.want) })
 	}
@@ -164,9 +177,124 @@ func TestApplyRubyAlign_LineEdges(t *testing.T) {
 		{"start, rtl", line("start", DirectionRTL), false, false, 100, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			left, right, expands := ApplyRubyAlign(160, tc.onStart, tc.onEnd, tc.line, textContent)
+			left, right, expands := ApplyRubyAlign(160, tc.onStart, tc.onEnd, tc.line, textContent, WritingDirectionMode{})
 			if left != tc.left || right != tc.right || expands != tc.expands {
 				t.Errorf("got (%v, %v, %v), want (%v, %v, %v)", left, right, expands, tc.left, tc.right, tc.expands)
+			}
+		})
+	}
+}
+
+// TestRubyBaseLine_RubyAlignReadsOnlyTheRuby: the base line's ruby-align is
+// the ruby's, whatever inline boxes the base holds: Blink overrides the base
+// line's style with the line breaker's current style where the column opens
+// (`base_line.OverrideLineStyle(*current_style_)`,
+// blink::LineBreaker::AddRubyColumnResult, third_party/blink/renderer/core/
+// layout/inline/line_breaker.cc:3583 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A ruby-align on an <rb> or a
+// <span> in the base does nothing; css-ruby/ruby-align-001a.html, which
+// expects it to, fails in Chrome.
+//
+// The base is 36px in a 160px column: space-around insets it 124 / 4 on each
+// side and the space takes 62; center puts it at 62. Measured in Chrome 157.
+func TestRubyBaseLine_RubyAlignReadsOnlyTheRuby(t *testing.T) {
+	base := rubyIB("p", 10, 10, "") + " " + rubyIB("q", 10, 10, "")
+	rt := `<rt>` + rubyIB("", 160, 10, "") + `</rt>`
+	spaceAround := map[string]fragRect{"p": {31, 13, 10, 10}, "q": {119, 13, 10, 10}}
+	center := map[string]fragRect{"p": {62, 13, 10, 10}, "q": {88, 13, 10, 10}}
+	for _, tc := range []struct {
+		name, body string
+		want       map[string]fragRect
+	}{
+		{"start on rb", `<ruby><rb style="ruby-align:start">` + base + `</rb>` + rt + `</ruby>`, spaceAround},
+		{"start on a span", `<ruby><span style="ruby-align:start">` + base + `</span>` + rt + `</ruby>`, spaceAround},
+		{"start on rb, center inherited by the ruby", `<div style="ruby-align:center"><ruby><rb style="ruby-align:start">` +
+			base + `</rb>` + rt + `</ruby></div>`, center},
+		{"space-around on rb, center inherited by the ruby", `<div style="ruby-align:center"><ruby><rb style="ruby-align:space-around">` +
+			base + `</rb>` + rt + `</ruby></div>`, center},
+	} {
+		t.Run(tc.name, func(t *testing.T) { expectRubyRects(t, tc.body, tc.want) })
+	}
+}
+
+// TestRubyAnnotationLine_JustifiedTextKeepsItsWidth: a justified ruby line
+// grows by its expansion only: the text of a justified item takes the width
+// the column was sized from, so what follows it stays in place. Blink adds
+// the expansion to the item's shape result and inline size (JustifyResults,
+// third_party/blink/renderer/core/layout/inline/justification_utils.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); it does not measure the text
+// again. With the initial ruby-align the line is inset equally on both
+// sides, so the marks before and after the text are equally far from the
+// column's edges.
+func TestRubyAnnotationLine_JustifiedTextKeepsItsWidth(t *testing.T) {
+	marks := func(text string) string { return rubyIB("p", 10, 10, "") + text + rubyIB("q", 10, 10, "") }
+	for _, tc := range []struct {
+		name, body string
+		// start and end give a rect's extent in the inline direction.
+		start, end func(fragRect) float64
+	}{
+		// The spacing between a word and the space after it is part of the
+		// item's width.
+		{"letter-spacing", `<ruby>` + rubyIB("", 160, 20, "") +
+			`<rt style="font-size:16px;letter-spacing:4px">` + marks("X X X") + `</rt></ruby>`,
+			func(r fragRect) float64 { return r.x }, func(r fragRect) float64 { return r.x + r.w }},
+		// Upright text in a vertical line advances by its vertical advances.
+		{"upright vertical text", `<div style="writing-mode:vertical-rl;text-orientation:upright;height:300px"><ruby>` +
+			rubyIB("", 20, 160, "") + `<rt style="font:16px sans-serif">` + marks("ii ii ii") + `</rt></ruby></div>`,
+			func(r fragRect) float64 { return r.y }, func(r fragRect) float64 { return r.y + r.h }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := rubyPageRects(t, tc.body)
+			if len(r["p"]) != 1 || len(r["q"]) != 1 {
+				t.Fatalf("want one box each for #p and #q, got %v and %v", r["p"], r["q"])
+			}
+			before, after := tc.start(r["p"][0]), 160-tc.end(r["q"][0])
+			if before <= 0 || math.Abs(before-after) > 1e-6 {
+				t.Errorf("inset before the line %v, after it %v: want them equal and positive", before, after)
+			}
+		})
+	}
+}
+
+// TestApplyJustification_SkipsCombinedText: the spaces inside
+// text-combine-upright text in a vertical line are not justification
+// opportunities of the line. In Blink the combined text is an atomic inline
+// (LayoutTextCombine) whose text is not the line's; in louis14 it is a text
+// item the ruby line emitter does not expand, so counting its spaces would
+// leave the line one expansion short.
+//
+// The line is "a ", combined "1 2", " b": two opportunities. As ruby text
+// with 90px to share it is inset 90 / 3 (under the 32px cap), half on each
+// side, and each opportunity takes 30.
+func TestApplyJustification_SkipsCombinedText(t *testing.T) {
+	const textContent = "a 1 2 b"
+	style := css.NewStyle()
+	style.Set("font-size", "16px")
+	style.Set("writing-mode", "vertical-rl")
+	combined := css.NewStyle()
+	combined.Set("text-combine-upright", "all")
+	textItem := func(s *css.Style, start, end int) InlineItemResult {
+		return InlineItemResult{Item: &InlineItem{Type: InlineItemText, Style: s}, TextStart: start, TextEnd: end}
+	}
+	line := &LineInfo{
+		Results:    []InlineItemResult{textItem(style, 0, 2), textItem(combined, 2, 5), textItem(style, 5, 7)},
+		LineStyle:  style,
+		IsRubyText: true,
+	}
+	for _, tc := range []struct {
+		name             string
+		wdm              WritingDirectionMode
+		inset, expansion float64
+	}{
+		{"vertical", NewWritingDirectionMode(style), 15, 30},
+		// In a horizontal line text-combine-upright does nothing and the
+		// space in "1 2" is a third opportunity.
+		{"horizontal", NewWritingDirectionMode(css.NewStyle()), 11.25, 22.5},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			inset, expansion, ok := ApplyJustification(90, JustificationTargetRubyText, line, textContent, tc.wdm)
+			if !ok || inset != tc.inset || expansion != tc.expansion {
+				t.Errorf("got (%v, %v, %v), want (%v, %v, true)", inset, expansion, ok, tc.inset, tc.expansion)
 			}
 		})
 	}
