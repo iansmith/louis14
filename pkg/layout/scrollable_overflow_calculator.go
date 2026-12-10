@@ -24,8 +24,7 @@ import (
 //   - is_view_ on the calculator itself: louis14 builds no view fragment.
 //     The view's fixed-position children are left out where louis14 keeps
 //     them, in the document element's fragment (updateScrollableOverflow).
-//   - IsOverscrollAreaParent (scrolls_all_directions_), line-box hanging
-//     (AdjustOverflowForHanging; louis14 has no hanging-punctuation),
+//   - IsOverscrollAreaParent (scrolls_all_directions_),
 //     LayoutTextCombine, IsHiddenForPaint, ::view-transition children,
 //     AddTableSelfRect (collapsed borders), and the out-of-flow clip clamp
 //     under block fragmentation (scrollable_overflow_calculator.cc:302-333
@@ -100,20 +99,54 @@ func (c *ScrollableOverflowCalculator) AddChild(child *PhysicalFragment, offset 
 // addLineBoxItems adds a line box placed at offset: its own rect (not
 // adjusted for the scroll origin), then each run in it — text by its rect,
 // boxes by their propagated overflow — at its position in this fragment.
-// Mirrors ScrollableOverflowCalculator::AddItemsInternal
+// On a line with hanging white space, text and inline boxes (not atomic
+// inlines) end where the line's rect does. Mirrors
+// ScrollableOverflowCalculator::AddItemsInternal
 // (scrollable_overflow_calculator.cc:126-182 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose items carry container-
 // relative offsets with relative positioning applied.
 func (c *ScrollableOverflowCalculator) addLineBoxItems(line *PhysicalFragment, offset geometry.PhysicalOffset) {
-	if lineRect := (geometry.PhysicalRect{Offset: offset, Size: line.Size}); !lineRect.IsEmpty() {
+	lineRect := geometry.PhysicalRect{Offset: offset, Size: line.Size}
+	if !lineRect.IsEmpty() {
 		c.scrollableOverflow = c.scrollableOverflow.UniteEvenIfEmpty(lineRect)
 	}
 	for _, item := range line.Children {
-		if item.Fragment == nil {
+		child := item.Fragment
+		if child == nil {
 			continue
 		}
-		c.AddChild(item.Fragment, offset.Add(item.Offset))
+		childOffset := offset.Add(item.Offset)
+		switch {
+		case !line.HasHanging:
+			c.AddChild(child, childOffset)
+		case child.Type == FragmentText:
+			c.addOverflow(c.adjustOverflowForHanging(lineRect, geometry.PhysicalRect{Offset: childOffset, Size: child.Size}), false)
+		case child.IsInlineBox():
+			overflow := c.scrollableOverflowForPropagation(child)
+			overflow.Offset = overflow.Offset.Add(childOffset)
+			c.addOverflow(c.adjustOverflowForHanging(lineRect, overflow), false)
+		default:
+			c.AddChild(child, childOffset)
+		}
 	}
+}
+
+// adjustOverflowForHanging ends overflow, a text or inline box's on a line
+// with hanging white space, at the edges of the line's rect along the
+// inline axis. Mirrors ScrollableOverflowCalculator::
+// AdjustOverflowForHanging (scrollable_overflow_calculator.cc:196-212 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *ScrollableOverflowCalculator) adjustOverflowForHanging(lineRect, overflow geometry.PhysicalRect) geometry.PhysicalRect {
+	if c.writingDirection.IsHorizontal() {
+		left := layoutunit.Max(overflow.Offset.Left, lineRect.Offset.Left)
+		right := layoutunit.Min(overflow.Right(), lineRect.Right())
+		overflow.Offset.Left, overflow.Size.Width = left, right.Sub(left)
+	} else {
+		top := layoutunit.Max(overflow.Offset.Top, lineRect.Offset.Top)
+		bottom := layoutunit.Min(overflow.Bottom(), lineRect.Bottom())
+		overflow.Offset.Top, overflow.Size.Height = top, bottom.Sub(top)
+	}
+	return overflow
 }
 
 // addOverflow unites a child's overflow, first clamped to the scroll origin

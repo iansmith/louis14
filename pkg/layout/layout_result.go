@@ -684,6 +684,12 @@ type PhysicalFragment struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	IsHiddenForPaint bool
 
+	// HasHanging is set on a line box that white space hangs off:
+	// PhysicalLineBoxFragment::HasHanging (has_hanging_ =
+	// hang_inline_size_ != 0, inline/physical_line_box_fragment.cc:51 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	HasHanging bool
+
 	// IsEllipsis marks the text fragment of a text-overflow ellipsis.
 	// Mirrors Blink's FragmentItem::IsEllipsis (StyleVariant
 	// kStandardEllipsis / kFirstLineEllipsis).

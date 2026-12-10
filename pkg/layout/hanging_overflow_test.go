@@ -18,7 +18,8 @@ import (
 //
 // Chrome 157 (800x600): `white-space: pre-wrap` text ending in 300 spaces,
 // with more text after them, right-aligned, inside an inline box, or
-// tab-separated gets no horizontal scrollbar; `white-space: pre` (no
+// tab-separated, or in an rtl body (where it hangs to the left, the side
+// the view scrolls to) gets no horizontal scrollbar; `white-space: pre` (no
 // wrapping, so no hanging) does, and so does an unbreakable word wider than
 // the viewport followed by spaces — the word is not clamped.
 func TestScrollableOverflow_HangingSpacesDoNotScroll(t *testing.T) {
@@ -26,9 +27,11 @@ func TestScrollableOverflow_HangingSpacesDoNotScroll(t *testing.T) {
 	spaces := strings.Repeat(" ", 300)
 	word := strings.Repeat("W", 100)
 	tests := []struct {
-		name, style, text string
+		name, style, text string  // style is the text block's; "rtl body" rows also set the body's direction
 		wantBottom        float64 // the viewport's horizontal scrollbar
 	}{
+		{"rtl body, pre-wrap, trailing spaces", "white-space: pre-wrap", "xx" + spaces, 0},
+		{"rtl body, pre-wrap, a long word then spaces", "white-space: pre-wrap", word + "   ", sb},
 		{"pre-wrap, trailing spaces", "white-space: pre-wrap", "xx" + spaces, 0},
 		{"pre-wrap, spaces then a word", "white-space: pre-wrap", "xx" + spaces + "yy", 0},
 		{"pre-wrap, right-aligned", "white-space: pre-wrap; text-align: right", "xx" + spaces, 0},
@@ -40,7 +43,11 @@ func TestScrollableOverflow_HangingSpacesDoNotScroll(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			root := layoutRootTestHTML(t, `<!doctype html><style>html, body { margin: 0 }</style><div style="font: 20px/1 monospace; `+tt.style+`">`+tt.text+
+			rtl := ""
+			if strings.HasPrefix(tt.name, "rtl body") {
+				rtl = ` body { direction: rtl }`
+			}
+			root := layoutRootTestHTML(t, `<!doctype html><style>html, body { margin: 0 }`+rtl+`</style><div style="font: 20px/1 monospace; `+tt.style+`">`+tt.text+
 				`</div><div id="f" style="position: fixed; right: 0; bottom: 0; width: 10px; height: 10px"></div>`)
 			if f := findBoxByID(root, "f"); f.Y+f.Height != 600-tt.wantBottom {
 				t.Errorf("fixed box ends at %v, want %v", f.Y+f.Height, 600-tt.wantBottom)
