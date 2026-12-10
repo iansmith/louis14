@@ -57,9 +57,11 @@ func TestButtonBaselineContentBoxEdge(t *testing.T) {
 		{"percentage padding", "padding:10%", 5 + 20},
 		{"asymmetric padding", "padding:0 0 7px 0", 5 + 7},
 		{"overflow hidden", "padding:0; overflow:hidden", 5},
-		// The 20px border-box height leaves no content once the borders
-		// and the horizontal scrollbar are taken, so the box is
-		// 10 + scrollbar tall; endInset < 0 asks for border + scrollbar.
+		// The 20px border-box height has no room for the horizontal
+		// scrollbar between the borders: the box stays 20px tall and its
+		// content box is empty at its block-start edge (content_size is
+		// clamped at zero, logical_box_fragment.cc:74-76). endInset < 0
+		// asks for that edge, 5px below the border-box top.
 		{"scrollbar", "padding:0; overflow-x:scroll; overflow-y:hidden; height:20px; width:40px", -1},
 		// An orthogonal button has no baseline in the line's writing mode
 		// and still synthesizes off its content box.
@@ -70,7 +72,10 @@ func TestButtonBaselineContentBoxEdge(t *testing.T) {
 			b, baseline := layoutBaselineCase(t, `<button id=b style="`+base+`; `+tc.style+`">b</button>`, nil)
 			endInset := tc.endInset
 			if endInset < 0 {
-				endInset = 5 + (b.Height - 10)
+				if b.Height != 20 {
+					t.Errorf("%s: button is %v tall, want 20", tc.name, b.Height)
+				}
+				endInset = b.Height - 5
 			}
 			if got := b.Y + b.Height - endInset; got != baseline {
 				t.Errorf("%s: content-box end at %v, baseline at %v (button %s)", tc.name, got, baseline, boxDims(b))

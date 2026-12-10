@@ -3229,7 +3229,15 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 	pw := box.Width - box.Border.Left - box.Border.Right
 	ph := box.Height - box.Border.Top - box.Border.Bottom
 
+	// Overflow controls are clipped to the border box: a scrollbar thicker
+	// than its box shows only the part inside it (FragmentPaintProperty-
+	// TreeBuilder::NeedsOverflowControlsClip / UpdateOverflowControlsClip,
+	// core/paint/paint_property_tree_builder.cc:2799-2859 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	fill := func(x, y, w, h float64, c css.Color) {
+		x0, y0 := max(x, box.X), max(y, box.Y)
+		w, h = min(x+w, box.X+box.Width)-x0, min(y+h, box.Y+box.Height)-y0
+		x, y = x0, y0
 		if w <= 0 || h <= 0 {
 			return
 		}

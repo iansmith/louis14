@@ -147,7 +147,10 @@ func atomicInlineAscent(r *InlineItemResult, blockSize float64, wdm WritingDirec
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the block-end margin edge by
 // default (CSS 2.1 §10.8.1), the content box for a <button>
 // (InlineBlockBaselineEdge, set by HTMLButtonElement::AdjustStyle). The
-// content box is the fragment's resolved border, scrollbar and padding in.
+// content box is the fragment's resolved border, scrollbar and padding in,
+// and empty at its line-over edge when they are larger than the box (a
+// block-axis scrollbar thicker than it): content_size is clamped at zero
+// (:74-76).
 // With a central baseline the box is centred instead; louis14 centres the
 // border box for the margin-box edge (Blink centres the margin box). An
 // alphabetic synthesized baseline puts the box on the line-over side
@@ -161,8 +164,8 @@ func synthesizedInlineBaseline(r *InlineItemResult, blockSize float64, wdm Writi
 	if !central && wdm.IsFlippedLines() {
 		switch edge {
 		case "content-box":
-			start, _ := contentBoxBlockInsets(r, wdm)
-			return start
+			start, end := contentBoxBlockInsets(r, wdm)
+			return min(start, blockSize-end)
 		case "border-box":
 			return 0
 		}
@@ -172,9 +175,9 @@ func synthesizedInlineBaseline(r *InlineItemResult, blockSize float64, wdm Writi
 	case "content-box":
 		start, end := contentBoxBlockInsets(r, wdm)
 		if central {
-			return start + (blockSize-start-end)/2
+			return start + max(0, blockSize-start-end)/2
 		}
-		return blockSize - end
+		return max(start, blockSize-end)
 	case "border-box":
 		if central {
 			return blockSize / 2

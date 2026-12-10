@@ -1911,7 +1911,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// fragmentation_utils.cc:527-545, :773-779 @ a9f50e522efa).
 	shouldBreakInside := bla.containerBuilder.ShouldBreakInside()
 	var finish FinishFragmentationResult
-	var finalBlockSize float64
+	// finalBlockSize is the content box's block size; fragmentBlockSize the
+	// border box's, which is finalBlockSize plus border, scrollbar and
+	// padding unless a branch below sets it.
+	var finalBlockSize, fragmentBlockSize float64
+	hasFragmentBlockSize := false
 	if InvolvedInBlockFragmentation(bla.space) {
 		// In a fragmentation context, or resuming after a break inside
 		// (InvolvedInBlockFragmentation, block_layout_algorithm.cc:1479 @
@@ -1984,26 +1988,18 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		finalBlockSize = intrinsicBlockSize
 		clearBlockEndIfExcluded(shouldBreakInside, bla.containerBuilder.HasInflowChildBreakInside())
 	} else {
-		finalBlockSize = intrinsicBlockSize
-		if hasExplicitBlock {
-			finalBlockSize = explicitBlockSize
-		}
-
-		// Apply min/max block-size constraints per CSS 2.1 §10.7.
-		// Order matters: max-height is applied first (step 2), then min-height (step 3).
-		// When min-height > max-height, min-height wins because step 3 overrides step 2.
-		// Intrinsic keywords (min-content / max-content / fit-content) resolve
-		// against intrinsicBlockSize — the natural content height we just computed.
-		minBlock := ResolveMinBlockSizeWithIntrinsic(bla.style, wdm, bla.space, geom, intrinsicBlockSize)
-		if maxBlock, hasMax := ResolveMaxBlockSizeWithIntrinsic(bla.style, wdm, bla.space, geom, intrinsicBlockSize); hasMax {
-			if finalBlockSize > maxBlock {
-				finalBlockSize = maxBlock
-			}
-		}
-		if finalBlockSize < minBlock {
-			finalBlockSize = minBlock
-		}
+		// The declared block size, else the content's, clamped by min and
+		// max: resolved against border and padding, so the border box may
+		// be smaller than border, scrollbar and padding (BlockLayout-
+		// Algorithm::FinishLayout's ComputeBlockSizeForFragment with
+		// BorderPadding(), block_layout_algorithm.cc:1403-1406 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		fragmentBlockSize, finalBlockSize = ComputeBlockSizeForFragment(bla.style, wdm, bla.space, geom, intrinsicBlockSize)
+		hasFragmentBlockSize = true
 		clearBlockEndIfExcluded(shouldBreakInside, bla.containerBuilder.HasInflowChildBreakInside())
+	}
+	if !hasFragmentBlockSize {
+		fragmentBlockSize = finalBlockSize + geom.BlockBorderPadding()
 	}
 	didBreakSelf := finish.DidBreakSelf
 	selfBreakShortage := finish.SpaceShortage
@@ -2011,7 +2007,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// Set the fragment size.
 	bla.containerBuilder.SetSize(LogicalSize{
 		InlineSize: contentInlineSize + geom.InlineBorderPadding(),
-		BlockSize:  finalBlockSize + geom.BlockBorderPadding(),
+		BlockSize:  fragmentBlockSize,
 	})
 
 	bla.containerBuilder.SetIntrinsicBlockSize(intrinsicBlockSize)
@@ -2142,7 +2138,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A replaced element is not
 	// laid out by Blink's block algorithm and never self-collapses.
 	result.IsSelfCollapsing = !bla.space.IsNewFormattingContext && !bla.space.BreakToken.IsBreakInside() &&
-		!bla.node.IsReplaced() && firstNonEmptyChild && finalBlockSize+geom.BlockBorderPadding() == 0 &&
+		!bla.node.IsReplaced() && firstNonEmptyChild && fragmentBlockSize == 0 &&
 		!bla.containerBuilder.FoundColumnSpanner()
 
 	// The outgoing break token, built from the builder's break state
