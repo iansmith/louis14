@@ -41,13 +41,13 @@ type LayoutView struct {
 	// horizontalMode and verticalMode are the scrollbar modes
 	// (calculateScrollbarModes).
 	horizontalMode, verticalMode ScrollbarMode
-	// autoHorizontal and autoVertical say whether a ScrollbarModeAuto
-	// scrollbar may appear when the document overflows: louis14 models it
-	// only where the viewport-defining element's overflow is `auto`. A
-	// viewport whose overflow is auto because nothing set it (visible
-	// propagates as auto, style_resolver.cc:3599-3611) gets no scrollbar
-	// for a document that overflows it; Blink gives it one.
-	autoHorizontal, autoVertical bool
+	// hasPropagatedOverflow says whether a ScrollbarModeAuto scrollbar may
+	// appear when the document overflows: louis14 models it only when the
+	// viewport-defining element's overflow is not visible on both axes. A
+	// viewport whose overflow is auto on both axes because nothing set it
+	// (visible propagates as auto, style_resolver.cc:3599-3611) gets no
+	// scrollbar for a document that overflows it; Blink gives it one.
+	hasPropagatedOverflow bool
 	// hasHorizontalScrollbar and hasVerticalScrollbar are the view's
 	// scrollbars: the always-on ones, and the auto ones updateAfterLayout
 	// found needed.
@@ -121,18 +121,19 @@ func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInp
 	if !ctx.SVGRootContainerSize.IsEmpty() && IsInlineSVG(viewport) && viewport.IsDocumentElement() {
 		return
 	}
-	mode := func(overflow css.OverflowType) (m ScrollbarMode, explicitAuto bool) {
+	mode := func(overflow css.OverflowType) ScrollbarMode {
 		switch overflow {
 		case css.OverflowHidden, css.OverflowClip:
-			return ScrollbarModeAlwaysOff, false
+			return ScrollbarModeAlwaysOff
 		case css.OverflowScroll:
-			return ScrollbarModeAlwaysOn, false
+			return ScrollbarModeAlwaysOn
 		}
-		return ScrollbarModeAuto, overflow == css.OverflowAuto
+		return ScrollbarModeAuto
 	}
 	style := viewport.Style()
-	v.horizontalMode, v.autoHorizontal = mode(style.GetOverflowX())
-	v.verticalMode, v.autoVertical = mode(style.GetOverflowY())
+	v.horizontalMode = mode(style.GetOverflowX())
+	v.verticalMode = mode(style.GetOverflowY())
+	v.hasPropagatedOverflow = !style.IsOverflowVisibleAlongBothAxes()
 }
 
 // ComputeScrollbars returns the scrollbars and scrollbar gutters the view
@@ -225,16 +226,19 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 //
 // Scrollbars are only added: once the document is laid out inside a
 // scrollbar, it stays, as Blink's do during the relayout they cause.
-// louis14 judges only the axes where the viewport-defining element's
-// overflow is `auto` (autoHorizontal / autoVertical).
+// louis14 judges nothing for a viewport-defining element whose overflow is
+// visible on both axes (hasPropagatedOverflow).
 func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect) bool {
+	if !v.hasPropagatedOverflow {
+		return false
+	}
 	client := v.OverflowClipRect().Size
 	changed := false
-	if v.horizontalMode == ScrollbarModeAuto && v.autoHorizontal && !v.hasHorizontalScrollbar &&
+	if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
 		math.Round(scrollableOverflow.Size.WidthF64()) > math.Round(client.Width) {
 		v.hasHorizontalScrollbar, changed = true, true
 	}
-	if v.verticalMode == ScrollbarModeAuto && v.autoVertical && !v.hasVerticalScrollbar &&
+	if v.verticalMode == ScrollbarModeAuto && !v.hasVerticalScrollbar &&
 		math.Round(scrollableOverflow.Size.HeightF64()) > math.Round(client.Height) {
 		v.hasVerticalScrollbar, changed = true, true
 	}
