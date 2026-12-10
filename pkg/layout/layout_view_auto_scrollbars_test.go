@@ -286,3 +286,45 @@ func TestHideScrollbars_ScrollContainers(t *testing.T) {
 		})
 	}
 }
+
+// TestLayoutViewAutoScrollbars_ScrollOriginIsThePropagatedDirections pins
+// which way the view scrolls from: by the direction propagated to the
+// viewport, the body's when it propagates and else the document element's
+// (StyleResolver::PropagateStyleToViewport, core/css/resolver/
+// style_resolver.cc:3437-3445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+// direction_style = body_style ? body_style : document_element_style).
+// Overflow on the far side of that origin scrolls nothing.
+//
+// Chrome 157 (800x600): under `body { direction: rtl }` a 3000px box (it
+// overflows leftward) and an absolute box at left: -900px get a horizontal
+// scrollbar and one at left: 900px gets none; `html { direction: rtl }`
+// alone does the same; `html { direction: rtl } body { direction: ltr }`
+// scrolls rightward again.
+func TestLayoutViewAutoScrollbars_ScrollOriginIsThePropagatedDirections(t *testing.T) {
+	sb := classicScrollbarWidth(&css.Style{})
+	const wide = `<div style="width: 3000px; height: 10px"></div>`
+	abs := func(left string) string {
+		return `<div style="position: absolute; left: ` + left + `; top: 0; width: 10px; height: 10px"></div>`
+	}
+	tests := []struct {
+		name, css, content string
+		wantBottom         float64 // the viewport's horizontal scrollbar
+	}{
+		{"rtl body, wide box", "body { direction: rtl }", wide, sb},
+		{"rtl body, absolute box right of the viewport", "body { direction: rtl }", abs("900px"), 0},
+		{"rtl body, absolute box left of the viewport", "body { direction: rtl }", abs("-900px"), sb},
+		{"rtl root, wide box", "html { direction: rtl }", wide, sb},
+		{"rtl root, absolute box right of the viewport", "html { direction: rtl }", abs("900px"), 0},
+		{"rtl root and ltr body, wide box", "html { direction: rtl } body { direction: ltr }", wide, sb},
+		{"rtl root and ltr body, absolute box right of the viewport", "html { direction: rtl } body { direction: ltr }", abs("900px"), sb},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!doctype html><style>html, body { margin: 0 } `+tt.css+`</style>`+tt.content+
+				`<div id="f" style="position: fixed; right: 0; bottom: 0; width: 10px; height: 10px"></div>`)
+			if f := findBoxByID(root, "f"); f.X+f.Width != 800 || f.Y+f.Height != 600-tt.wantBottom {
+				t.Errorf("fixed box ends at (%v, %v), want (800, %v)", f.X+f.Width, f.Y+f.Height, 600-tt.wantBottom)
+			}
+		})
+	}
+}
