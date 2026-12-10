@@ -7,40 +7,6 @@ import "louis14/pkg/css"
 //
 // Vetted against Chromium main @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 
-// resolveRubyAlign returns the effective ruby-align for a ruby column.
-//
-// CSS Ruby 1 §7: ruby-align is an inherited property. It may be set on
-// the <ruby> element (carried by columnOpenItem.Style) or on the <rb>
-// child (visible as OpenTag items in the base sub-line). The column-open
-// item's style takes priority; if it carries the initial value
-// (space-around), we scan the base sub-line for an OpenTag whose style
-// has an explicit ruby-align.
-//
-// Mirrors the lookup Blink performs in ApplyRubyAlign
-// (core/layout/inline/ruby_utils.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func resolveRubyAlign(columnOpenItem *InlineItem, baseLine *LineInfo) css.RubyAlign {
-	if columnOpenItem != nil && columnOpenItem.Style != nil {
-		ra := columnOpenItem.Style.GetRubyAlign()
-		if ra != css.RubyAlignSpaceAround {
-			return ra
-		}
-	}
-	// Column-open item has the initial value — check base sub-line items
-	// for a <rb> element carrying an explicit ruby-align.
-	if baseLine != nil {
-		for _, r := range baseLine.Results {
-			if r.Item == nil || r.Item.Type != InlineItemOpenTag || r.Item.Style == nil {
-				continue
-			}
-			ra := r.Item.Style.GetRubyAlign()
-			if ra != css.RubyAlignSpaceAround {
-				return ra
-			}
-		}
-	}
-	return css.RubyAlignSpaceAround
-}
-
 // CreateSubLineInfo runs line breaking over a sub-range of items in
 // LineBreakerMaxContent mode and returns a freshly-built LineInfo for
 // that range. Used by handleRuby to build the base and annotation
@@ -118,13 +84,27 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// Build the base sub-LineInfo over (column-open, base-end).
 	// The leading InlineItemRubyLinePlaceholder is silently skipped
 	// by the sub-LineBreaker (no dispatch case = no-op + advance).
+	//
+	// Each sub-line takes its line style and text-align as
+	// blink::LineBreaker::AddRubyColumnResult gives them
+	// (OverrideLineStyle, SetIsRubyBase / SetIsRubyText, UpdateTextAlign,
+	// line_breaker.cc:3582-3598 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the ruby's style for the
+	// base line (`*current_style_` where the column opens, :3583, which the
+	// column-open item carries; an <rb> or other box inside the base is not
+	// consulted), and for an annotation line the style of the ruby-text box
+	// (`annotation_object.Style()`), which its placeholder item carries.
 	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd)
+	baseLine.LineStyle = item.Style
 	baseLine.IsRubyBase = true
+	baseLine.TextAlign = baseLine.GetTextAlign()
 
 	var annotationLines []*LineInfo
 	if idx.HasAnnotation() {
 		annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd)
+		annoLine.LineStyle = lb.itemsData.Items[idx.AnnotationStart].Style
 		annoLine.IsRubyText = true
+		annoLine.TextAlign = annoLine.GetTextAlign()
 		annotationLines = append(annotationLines, annoLine)
 	}
 
@@ -158,21 +138,11 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 		return true
 	}
 
-	// Resolve ruby-align: check the column-open item style (the <ruby>
-	// element) first, then scan the base sub-line items for a <rb> element
-	// that carries an explicit ruby-align. CSS Ruby §7: the property is
-	// inherited, so it may live on <ruby> or on the <rb> child directly.
-	//
-	// Mirrors Blink's ApplyRubyAlign lookup path in ruby_utils.cc
-	// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	rubyAlign := resolveRubyAlign(item, baseLine)
-
 	column := &InlineItemResultRubyColumn{
 		BaseLine:        baseLine,
 		AnnotationLines: annotationLines,
 		StartIndex:      lb.currentItemIndex,
 		InlineSize:      rubySize,
-		RubyAlign:       rubyAlign,
 	}
 
 	line.Results = append(line.Results, InlineItemResult{

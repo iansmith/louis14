@@ -91,10 +91,8 @@ func surfaceSubLineOOFCandidates(
 // sub-LineBreaker (CreateSubLineInfo) shares the same backing buffer,
 // so item TextStart/TextEnd offsets index directly into it.
 //
-// `rubyAlign` is the computed ruby-align value from the enclosing <ruby>
-// element, used to distribute the shorter sub-line within the column slot.
-// Mirrors Blink's ApplyRubyAlign at
-// core/layout/inline/ruby_utils.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+// A sub-line narrower than the column is aligned in it by ApplyRubyAlign,
+// each with its own line style.
 //
 // Phase 2 supports the single-level case (`ruby-position: over` only).
 // Mirrors Blink's inline_layout_algorithm.cc:396-418 column placement
@@ -110,57 +108,37 @@ func emitRubyColumnFragments(
 	lineHeight float64,
 	maxAscent float64,
 	textContent string,
-	rubyAlign css.RubyAlign,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
 	lineBox *LogicalLineItems,
 	atomicInlines subLineAtomicInlines,
 ) {
-	// Base sub-line: apply ruby-align distribution when the base is the
-	// narrower side of the column (annotation is wider).
-	//
-	// CSS Ruby 1 §7: ruby-align distributes the shorter of the two sub-lines
-	// within the column's InlineSize. Mirrors Blink's ApplyRubyAlign path
-	// in ruby_utils.cc @ 4883d11fef.
+	// The base line is aligned in the column by its ruby-align
+	// (blink::LogicalLineBuilder::PlaceRubyColumn, third_party/blink/
+	// renderer/core/layout/inline/logical_line_builder.cc:582-585 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 never treats it as
+	// on a line edge: PlaceRubyColumn sets on_start_edge / on_end_edge only
+	// for a justified outer line (:556-580), which is not ported.
 	if column.BaseLine != nil {
-		baseOffset, baseExpansion := rubyAlignSubLineOffset(
-			column.BaseLine.Width, column.InlineSize,
-			countSubLineSpaces(column.BaseLine, textContent),
-			rubyAlign,
-		)
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent, wdm)
 		emitSubLineTextFragments(
-			column.BaseLine, columnInlineOffset+baseOffset, baseBlockBaseline,
+			column.BaseLine, columnInlineOffset+lineLeft, baseBlockBaseline,
 			baseBlockBaseline, baseBlockBaseline-maxAscent, lineHeight,
-			textContent, baseExpansion, wdm, fonts, centralBaseline, lineBox, true, atomicInlines,
+			textContent, expansion, wdm, fonts, centralBaseline, lineBox, true, atomicInlines,
 		)
 	}
 
-	// Annotation sub-lines: apply ruby-align distribution when the annotation
-	// is the narrower side (base is wider), otherwise fall back to center (the
-	// historical Phase 2 default).
-	//
-	// Per CSS Ruby 1 §7, the annotation gets the same alignment treatment as
-	// the base — both the shorter side and the longer side participate.
-	// Phase 2 default: when annotation is narrower, apply ruby-align;
-	// when annotation is wider or equal, it already fills the column so no
-	// offset is added. This mirrors Blink's behavior for the common case.
 	for _, anno := range column.AnnotationLines {
 		if anno == nil {
 			continue
 		}
-		// Annotation distribution: apply ruby-align when annotation is narrower;
-		// use a fixed center fallback when annotation == column (i.e. it IS the
-		// wider side), as Blink does for the non-text annotation case.
-		var annoInlineOffset float64
-		if anno.Width < column.InlineSize {
-			offset, _ := rubyAlignSubLineOffset(
-				anno.Width, column.InlineSize, 0, rubyAlign,
-			)
-			annoInlineOffset = columnInlineOffset + offset
-		} else {
-			annoInlineOffset = columnInlineOffset
-		}
+		// Each annotation line is aligned in the column by its own style
+		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
+		// logical_line_builder.cc:643-649, :667-668 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), never on a line edge.
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, textContent, wdm)
+		annoInlineOffset := columnInlineOffset + lineLeft
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,
 		// ruby_utils.cc:1385-1404 @
@@ -180,74 +158,21 @@ func emitRubyColumnFragments(
 		emitSubLineTextFragments(
 			anno, annoInlineOffset, annoTextBaseline,
 			annoBaseline, 0, 0,
-			textContent, 0, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
+			textContent, expansion, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
 		)
 	}
 }
 
-// rubyAlignSubLineOffset computes the inline start offset and per-space
-// justification expansion for a sub-line of width `lineWidth` within a
-// column slot of size `slotWidth`, according to the given ruby-align value.
+// isCombinedText reports whether text in style is text-combine-upright text
+// in a vertical line: CSS Writing Modes 3 §9.1, the text is set horizontally
+// in the space of one character. The ruby sub-line emitter gives it its
+// inline space and no fragment, and the ruby em-height helpers give it no
+// block extent.
 //
-// Returns (startOffset, spaceExpansion) where:
-//   - startOffset is added to columnInlineOffset before the first fragment.
-//   - spaceExpansion is the per-space-character expansion for space-between/
-//     space-around (0 if no expansion is needed).
-//
-// CSS Ruby 1 §7 — https://drafts.csswg.org/css-ruby-1/#ruby-align-property.
-// Mirrors Blink's ruby-align justification in ApplyRubyAlign at
-// core/layout/inline/ruby_utils.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func rubyAlignSubLineOffset(lineWidth, slotWidth float64, spaceCount int, align css.RubyAlign) (startOffset, spaceExpansion float64) {
-	slack := slotWidth - lineWidth
-	if slack <= 0 {
-		return 0, 0
-	}
-	switch align {
-	case css.RubyAlignStart:
-		return 0, 0
-	case css.RubyAlignCenter:
-		return slack / 2, 0
-	case css.RubyAlignSpaceBetween:
-		if spaceCount > 0 {
-			// Distribute all slack across space characters (text-align-last:
-			// justify semantics); no edge padding.
-			return 0, slack / float64(spaceCount)
-		}
-		// No spaces — fall back to centering (same as Blink for space-between
-		// when there are no expansion points).
-		return slack / 2, 0
-	default: // space-around
-		if spaceCount > 0 {
-			// Space-around: half-space at each edge + full-space between.
-			// n gaps (spaces) + 2 half-edges = n+1 units total.
-			// Each space gets 1 unit, each edge gets 0.5 unit.
-			unit := slack / float64(spaceCount+1)
-			return unit / 2, unit
-		}
-		// No spaces — center the content.
-		return slack / 2, 0
-	}
-}
-
-// countSubLineSpaces counts ASCII space characters in text items of a
-// sub-LineInfo. Used to compute ruby-align space-between/space-around
-// expansion points. Mirrors the opportunity-counting in
-// countJustifyOpportunities (inline_layout.go) but for sub-lines.
-func countSubLineSpaces(line *LineInfo, textContent string) int {
-	if line == nil {
-		return 0
-	}
-	n := 0
-	for _, r := range line.Results {
-		if r.Item == nil || r.Item.Type != InlineItemText {
-			continue
-		}
-		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
-			continue
-		}
-		n += strings.Count(textContent[r.TextStart:r.TextEnd], " ")
-	}
-	return n
+// no Blink analog: Blink wraps combined text in a LayoutTextCombine, an
+// atomic inline, so the line it sits on never sees its characters.
+func isCombinedText(style *css.Style, wdm WritingDirectionMode) bool {
+	return style != nil && wdm.IsVertical() && style.GetTextCombineUpright()
 }
 
 // openSubLineBox tracks an inline box (<rb>/<rbc>/<span>…) opened inside a
@@ -445,10 +370,10 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 // emitTextItem emits the fragment(s) for one InlineItemText result and returns
 // the advanced inline cursor.
 func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) float64 {
-	// CSS Writing Modes 3 §9.1.1: text-combine-upright: all in a vertical mode
-	// occupies inline space (already in the column width) but emits no fragment
-	// here — full tcy rendering is a later phase.
-	if e.wdm.IsVertical() && r.Item.Style != nil && r.Item.Style.GetTextCombineUpright() {
+	// Combined text occupies inline space (already in the column width) but
+	// emits no fragment here — full tcy rendering is a later phase.
+	// ApplyJustification leaves its spaces out for the same reason.
+	if isCombinedText(r.Item.Style, e.wdm) {
 		return inlinePos + r.InlineSize
 	}
 	content := e.textContent[r.TextStart:r.TextEnd]
@@ -494,48 +419,69 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 // emitJustifiedText emits one text run split at spaces, expanding each space by
 // justifyExpansion (ruby-align space-between/space-around). Mirrors the
 // justify-expansion path in createLineBoxEx applied to ruby sub-lines.
+//
+// The run keeps the width the column was sized from: the pieces and spaces
+// are placed at the offsets their text has within the unexpanded run and
+// together span r.InlineSize, so the run grows by its expansion and nothing
+// else. Blink likewise adds the expansion to the item's shape result and
+// inline size and shapes nothing again (blink::JustifyResults,
+// third_party/blink/renderer/core/layout/inline/justification_utils.cc:
+// 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
 func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, inlinePos, blockPos, fontSize, textHeight float64, parentNode *html.Node) float64 {
-	fontPath := resolveFontPath(r.Item.Style, e.fonts)
-	letterSpacing := r.Item.Style.GetLetterSpacing()
-	wordSpacing := r.Item.Style.GetWordSpacing()
-	features := text.GetFontFeatures(r.Item.Style)
-	spaceWidth := measureTextContent(" ", fontSize, fontPath, features, letterSpacing, 0, false)
-	for i, piece := range strings.Split(content, " ") {
-		if i > 0 {
-			expandedSpace := spaceWidth + e.justifyExpansion + wordSpacing
-			e.add(&PhysicalFragment{
-				Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-					InlineSize: expandedSpace,
-					BlockSize:  textHeight,
-				}, e.wdm.WM)),
-				Type:             FragmentText,
-				TextContent:      " ",
-				BidiLevel:        r.Item.BidiLevel,
-				Node:             parentNode,
-				Style:            r.Item.Style,
-				WritingDirection: e.wdm,
-			}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, expandedSpace)
-			inlinePos += expandedSpace
+	style := r.Item.Style
+	fontPath := resolveFontPath(style, e.fonts)
+	letterSpacing := style.GetLetterSpacing()
+	wordSpacing := style.GetWordSpacing()
+	features := text.GetFontFeatures(style)
+	vertical := isVerticalMeasurement(style, e.wdm)
+	// offsetAt is where byte k of content starts in the unexpanded run: the
+	// advance of the text before it, measured as the line breaker measured
+	// the run, plus the letter spacing that follows that text.
+	offsetAt := func(k int) float64 {
+		if k <= 0 {
+			return 0
 		}
-		if len(piece) == 0 {
-			continue
+		if k >= len(content) {
+			return r.InlineSize
 		}
-		pieceWidth := measureTextContent(piece, fontSize, fontPath, features, letterSpacing, 0, false)
+		before := measureTextContent(content[:k], fontSize, fontPath, features, letterSpacing, wordSpacing, vertical)
+		return min(before+letterSpacing, r.InlineSize)
+	}
+	// pos is the unexpanded offset of the next fragment, expanded the
+	// expansion of the spaces emitted so far. emit adds content up to byte
+	// end as one fragment.
+	pos, expanded := 0.0, 0.0
+	emit := func(fragmentText string, end int, expansion float64) {
+		next := offsetAt(end)
+		size := next - pos + expansion
 		e.add(&PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-				InlineSize: pieceWidth,
+				InlineSize: size,
 				BlockSize:  textHeight,
 			}, e.wdm.WM)),
 			Type:             FragmentText,
-			TextContent:      piece,
+			TextContent:      fragmentText,
 			BidiLevel:        r.Item.BidiLevel,
 			Node:             parentNode,
-			Style:            r.Item.Style,
+			Style:            style,
 			WritingDirection: e.wdm,
-		}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, pieceWidth)
-		inlinePos += pieceWidth
+		}, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos}, r.Item, size)
+		pos, expanded = next, expanded+expansion
 	}
-	return inlinePos
+	for start := 0; start < len(content); {
+		space := strings.IndexByte(content[start:], ' ')
+		if space < 0 {
+			emit(content[start:], len(content), 0)
+			break
+		}
+		space += start
+		if space > start {
+			emit(content[start:space], space, 0)
+		}
+		emit(" ", space+1, e.justifyExpansion)
+		start = space + 1
+	}
+	return inlinePos + r.InlineSize + expanded
 }
 
 // emitInlineBox pops the innermost open box and, if it paints or establishes a

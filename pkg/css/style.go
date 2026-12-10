@@ -3134,6 +3134,12 @@ var nonDefaultInitialValues = map[string]string{
 	// text-indent, letter-/word-spacing, text-transform, white-space, etc.
 	// Tracked separately; entries are added here as each is exercised.)
 	"text-align": "start",
+	// CSS Ruby 1 §4.3: initial value of `ruby-align` is `space-around`
+	// (css_properties.json5:7761 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+	// inherited, default_value "space-around"). It is inherited, so without
+	// this entry `ruby-align: initial` and `all: initial` keep the parent's
+	// value.
+	"ruby-align": "space-around",
 	// CSS Fonts 4 §2.5: initial value of `font-size` is `medium` (16px).
 	// `font-size` IS inherited, so without this entry `font-size: initial`
 	// re-inherits the parent's size. Mirrors FontBuilder::InitialSize =
