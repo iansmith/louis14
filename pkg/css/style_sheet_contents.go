@@ -41,7 +41,7 @@ type StyleSheetContents struct {
 	Owner *html.Node
 
 	// media is the owner's media attribute and mediaQueries the list it
-	// parses to: CSSStyleSheet::media_queries_ (core/css/css_style_sheet.h
+	// parses to: CSSStyleSheet::media_queries_ (core/css/css_style_sheet.h:311
 	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In Blink the list lives
 	// on the CSSStyleSheet, one per owner, over shared StyleSheetContents;
 	// louis14's StyleSheetContents is per owner, so it holds both.
@@ -62,8 +62,9 @@ func NewStyleSheetContents(text string, ctx *ParserContext) *StyleSheetContents 
 }
 
 // SetMediaQueries mirrors CSSStyleSheet::SetMediaQueries
-// (core/css/css_style_sheet.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
-// with the list MediaQuerySet::Create makes of the owner's media attribute
+// (core/css/css_style_sheet.h:168-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the list
+// MediaQuerySet::Create makes of the owner's media attribute
 // (core/css/media_list.cc:67-74): an empty attribute is an empty list,
 // which matches. The sheet's rules are not re-parsed: "A media change is
 // not a reason to re-process the stylesheet" (LinkStyle::Process,
