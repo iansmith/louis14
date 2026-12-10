@@ -175,17 +175,21 @@ func (fr *FontRegistry) RegisterFontFace(family, srcURL, format, weight, style s
 		Data:             data,
 		registeredFamily: registeredFontFamily(lowerFamily, data),
 	}
-	fr.mu.Lock()
-	fr.entries = append(fr.entries, entry)
-	fr.mu.Unlock()
-
 	// Register the buffer with the shared GlyphProvider. Both layout-time
 	// measurement (via getLayout) and paint-time rendering (via the
 	// renderer's DrawContext, which reuses CurrentProvider) see the same
 	// `registered` map, so a single registration is enough.
+	//
+	// Only a buffer the provider parsed becomes one of the family's faces:
+	// CSSSegmentedFontFace::GetFontData skips a face that is not IsValid
+	// (core/css/css_segmented_font_face.cc:127-129 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if err := registerFontBuffer(CurrentProvider(), entry.registeredFamily, variant, data); err != nil {
 		return "", fmt.Errorf("RegisterBuffer(%s): %w", lowerFamily, err)
 	}
+	fr.mu.Lock()
+	fr.entries = append(fr.entries, entry)
+	fr.mu.Unlock()
 
 	return entry.path(), nil
 }
@@ -413,7 +417,7 @@ func (fr *FontRegistry) LookupForCodepoint(family string, cp rune, bold, italic 
 	}
 	return fr.lookupFace(family, bold, italic, synthStyle, func(e *bufferEntry) bool {
 		return css.CoversCodepoint(e.UnicodeRanges, cp)
-	})
+	}, anyFontFace)
 }
 
 // SetFontFamilyOverride stores metric overrides keyed by family name (lowercase).
@@ -503,17 +507,36 @@ func (fr *FontRegistry) LookupWithPolicy(family string, bold, italic bool, synth
 	if fr == nil {
 		return ""
 	}
-	return fr.lookupFace(family, bold, italic, synthStyle, anyFontFace)
+	return fr.lookupFace(family, bold, italic, synthStyle, anyFontFace, containsSpace)
 }
 
 // anyFontFace accepts every face.
 func anyFontFace(*bufferEntry) bool { return true }
 
+// containsSpace reports whether e's unicode-range contains U+0020, the
+// character Blink determines a family's primary font with
+// (FontFallbackList::PrimarySimpleFontDataWithSpace,
+// platform/fonts/font_fallback_list.h:73-83 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func containsSpace(e *bufferEntry) bool { return css.CoversCodepoint(e.UnicodeRanges, ' ') }
+
 // lookupFace is the matcher behind LookupWithPolicy and LookupForCodepoint:
 // it tries the tiers below in order over the family's faces that covers
 // accepts, and returns the path of the face the first tier with a match
-// selects, "" if none has one.
-func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle css.FontSynthesisStyleValue, covers func(*bufferEntry) bool) string {
+// selects (lastEqualFace, with prefers), "" if none has one.
+//
+// LookupForCodepoint gates on the character with covers. LookupWithPolicy
+// has no character: it asks for the family's primary font, the face Blink
+// finds for a space (SegmentedFontData::FontDataForCharacter from
+// FontFallbackList::DeterminePrimarySimpleFontDataCore,
+// platform/fonts/font_fallback_list.cc:88-115 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), by passing containsSpace as
+// prefers. Blink skips a family none of whose faces contains the space
+// (:110); this lookup has no coverage gate — its callers have no character
+// to gate on and a family restricted to other characters must still answer
+// — so such a family gives its last declared face, as FontDataForCharacter
+// itself falls back to faces_[0] (segmented_font_data.cc:39).
+func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle css.FontSynthesisStyleValue, covers, prefers func(*bufferEntry) bool) string {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
@@ -549,7 +572,7 @@ func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle 
 	for _, tier := range tiers {
 		if path, ok := fr.lastEqualFace(func(e *bufferEntry) bool {
 			return e.Family == lowerFamily && covers(e) && tier(e)
-		}); ok {
+		}, prefers); ok {
 			return path
 		}
 	}
@@ -558,7 +581,8 @@ func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle 
 
 // lastEqualFace returns the path of the face a tier selects: the first
 // entry match accepts names the (weight, style) the tier settles on, and
-// the last entry match accepts with that weight and style is the face.
+// the last entry match accepts with that weight and style is the face —
+// the last of them prefers accepts, when it accepts any.
 // Faces of one family that agree in weight and style are equal to this
 // matcher, and among equals the last declared wins. Blink keeps one
 // CSSSegmentedFontFace per (family, FontSelectionCapabilities)
@@ -578,7 +602,7 @@ func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle 
 // one wins where Blink would pick the nearest.
 //
 // fr.mu must be held.
-func (fr *FontRegistry) lastEqualFace(match func(*bufferEntry) bool) (string, bool) {
+func (fr *FontRegistry) lastEqualFace(match, prefers func(*bufferEntry) bool) (string, bool) {
 	first := -1
 	for i := range fr.entries {
 		if match(&fr.entries[i]) {
@@ -590,13 +614,20 @@ func (fr *FontRegistry) lastEqualFace(match func(*bufferEntry) bool) (string, bo
 		return "", false
 	}
 	selected := &fr.entries[first]
-	for i := len(fr.entries) - 1; i > first; i-- {
+	var last *bufferEntry
+	for i := len(fr.entries) - 1; i >= first; i-- {
 		e := &fr.entries[i]
-		if e.Weight == selected.Weight && e.Style == selected.Style && match(e) {
+		if e.Weight != selected.Weight || e.Style != selected.Style || !match(e) {
+			continue
+		}
+		if prefers(e) {
 			return e.path(), true
 		}
+		if last == nil {
+			last = e
+		}
 	}
-	return selected.path(), true
+	return last.path(), true
 }
 
 // ApplyTo registers every buffer in this registry with the given TextLayout.

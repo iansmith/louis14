@@ -3,6 +3,7 @@ package text
 import (
 	"encoding/binary"
 	"fmt"
+	"log"
 	"math"
 	"os"
 	"path/filepath"
@@ -183,8 +184,23 @@ func FontPathToFamilyVariant(fontPath string) (string, int32) {
 	return family, variant
 }
 
+// fontSlotsExhaustedMessage is what the error of
+// textshape.DirectGlyphProvider.OpenFont contains when every one of its
+// textshape.MaxFonts slots is taken; the provider exports no error value
+// for it (TestOpenFontReportsExhaustedSlots holds the two together). A font
+// opened for layout keeps its slot for the life of the process, and each
+// registered @font-face file takes its own (registeredFontFamily).
+//
+// no Blink analog: Blink's font cache has no fixed number of slots.
+const fontSlotsExhaustedMessage = "no free font slots"
+
+// fontSlotsExhaustedOnce limits the report of exhausted slots to one per
+// process: every font opened after the first failure fails the same way.
+var fontSlotsExhaustedOnce sync.Once
+
 // openFont returns the FontMetrics for the given path+size, opening it if needed.
-// Returns zero FontMetrics with FontID=-1 on error.
+// Returns zero FontMetrics with FontID=-1 on error; running out of the
+// provider's font slots is logged, once.
 func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
 	size := int32(math.Round(fontSize))
 	key := fontIDKey{path: fontPath, size: size}
@@ -200,6 +216,12 @@ func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
 		Size:    size,
 	})
 	if err != nil {
+		if strings.Contains(err.Error(), fontSlotsExhaustedMessage) {
+			fontSlotsExhaustedOnce.Do(func() {
+				log.Printf("text: the font provider has no free font slots (textshape.MaxFonts = %d): family %q (%s) at %dpx and every font opened after it in this process is measured with estimated advances and not painted",
+					textshape.MaxFonts, family, fontPath, size)
+			})
+		}
 		return textshape.FontMetrics{FontID: -1}
 	}
 	fontIDCache[key] = metrics
