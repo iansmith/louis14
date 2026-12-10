@@ -410,3 +410,43 @@ func TestTransitionOfDisposedPseudoElementHasNoTarget(t *testing.T) {
 		t.Errorf("the script did not finish (data-done = %q)", got)
 	}
 }
+
+// LOU-1081 (c): a frame an event listener requests runs once the events of
+// the frame in progress have all been delivered, each to all of its
+// listeners: the first event's remaining listeners (here one on the
+// document, reached by bubbling) and the rest of the requesting listener do
+// not run after a later event
+// (ScriptedAnimationController::ServiceScriptedAnimations dispatches every
+// event, then executes the frame callbacks,
+// core/dom/scripted_animation_controller.cc:176-181 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameRequestedByListenerWaitsForTheFramesEvents(t *testing.T) {
+	doc, _ := runLayoutScripts(t, `<style>
+		#two { color: rgb(0, 0, 0); opacity: 0; transition: color 1s linear, opacity 1s linear; }
+		#two.on { color: rgb(200, 0, 0); opacity: 1; }
+	</style>`, ``, `<div id="two">x</div>`, `
+		var el = document.getElementById("two");
+		var log = [];
+		el.addEventListener("transitionend", function (e) {
+			log.push("L1 " + e.propertyName);
+			requestAnimationFrame(function () { log.push("frame"); });
+			log.push("L1 done " + e.propertyName);
+		});
+		document.addEventListener("transitionend", function (e) { log.push("L2 " + e.propertyName); });
+		el.offsetTop;
+		el.className = "on";
+		var transitions = el.getAnimations();
+		requestAnimationFrame(function () {});
+		transitions.forEach(function (tr) { tr.currentTime = 999; });
+		requestAnimationFrame(function () {});
+		document.body.setAttribute("data-count", String(transitions.length));
+		document.body.setAttribute("data-log", log.join(","));
+	`)
+	if got := bodyAttr(t, doc, "data-count"); got != "2" {
+		t.Fatalf("%s transitions started, want 2", got)
+	}
+	want := "L1 color,L1 done color,L2 color,L1 opacity,L1 done opacity,L2 opacity,frame,frame"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}

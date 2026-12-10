@@ -39,6 +39,12 @@ const transitionUpdateCSS = `<style>
 #lparent { margin-left: 100px; transition: margin-left 1s steps(2, start); }
 #lparent.on { margin-left: 0px; }
 #lchild { margin-inline-start: 0px; }
+.sized { width: 100px; margin-left: 100px; transition: width 1s steps(2, start), margin-left 1s steps(2, start); }
+.sized.on { width: 0px; margin-left: 0px; }
+#logical { inline-size: inherit; margin-inline-start: inherit; }
+#overridden { width: inherit; inline-size: 0px; margin-left: inherit; margin-inline-start: 0px; }
+#custom { --x: 100px; transition: --x 1s steps(2, start); }
+#custom.on { --x: 0px; }
 @keyframes vanish { from { display: none; } to { display: none; } }
 #t.vanish { animation: vanish 1s; }
 </style>`
@@ -718,4 +724,37 @@ func TestDisplayNoneAnimationDoesNotCancelItself(t *testing.T) {
 	if got := f.recalc()[f.target].GetDisplay(); got != DisplayBlock {
 		t.Errorf("display after the animation ended = %q, want block", got)
 	}
+}
+
+// LOU-1081 (a): a child that inherits a property through a logical longhand
+// (`inline-size: inherit`) inherits its physical longhand explicitly, and
+// follows the parent's transition of it. A logical declaration that wins over
+// an earlier `inherit` of the physical longhand ends the inheritance.
+// (ComputedStyle::HasExplicitInheritance, read by
+// CSSAnimations::EnsureAfterChangeStyleIfNecessary,
+// core/animation/css/css_animations.cc:3240-3245 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.)
+func TestTransitionValueInheritedThroughLogicalProperty(t *testing.T) {
+	f := newTransitionFixture(t, `<div id="sized" class="sized"><div id="logical"></div><div id="overridden"></div></div>`)
+	parent := nodeWithID(f.doc.Root, "sized")
+	logical, overridden := nodeWithID(f.doc.Root, "logical"), nodeWithID(f.doc.Root, "overridden")
+	parent.Attributes["class"] = "sized on"
+	styles := f.recalc()
+	for _, property := range []string{"width", "margin-left"} {
+		// steps(2, start): half-way at once.
+		wantProperty(t, styles[parent], property, "50px")
+		wantProperty(t, styles[logical], property, "50px")
+		wantProperty(t, styles[overridden], property, "0px")
+	}
+}
+
+// LOU-1081 (b): a custom property inherits by default, so a descendant that
+// does not declare it follows an ancestor's transition of it.
+func TestCustomPropertyTransitionValueInherited(t *testing.T) {
+	f := newTransitionFixture(t, `<div id="custom"><div id="inner"></div></div>`)
+	parent, child := nodeWithID(f.doc.Root, "custom"), nodeWithID(f.doc.Root, "inner")
+	parent.Attributes["class"] = "on"
+	styles := f.recalc()
+	wantProperty(t, styles[parent], "--x", "50px")
+	wantProperty(t, styles[child], "--x", "50px")
 }
