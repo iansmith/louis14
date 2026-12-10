@@ -357,8 +357,6 @@ pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-inline-001-ref.html	no-upstream		
 pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-inline-001.html	no-upstream		fe2a3593cf072d6a55270142ba94d18d5a4528a4	
 pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-overhang-ref.html	no-upstream		09b3d4608a77546739bee3b9cd4a5862057a6c03	
 pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-overhang.html	no-upstream		5c8cfd1685427b32dcc08e12c45a257f6aa7fbec	
-pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-rp-hidden-001-ref.html	no-upstream		676e310a32e6472ea3d6101f4b86754cf3ca9511	
-pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-rp-hidden-001.html	no-upstream		7b8d545e2722e23fb080027b46d048afee7a80bf	
 pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-rt-fontsize-001-ref.html	no-upstream		ad6d7a5e522e2419ffccf222d8469a97c91a2a1a	
 pkg/visualtest/testdata/wpt-css3/css-ruby/ruby-rt-fontsize-001.html	no-upstream		3db8e1131aa7c7704da50e2d0bfe5e32f4baa662	
 pkg/visualtest/testdata/wpt-css3/css-scrollbars/scrollbar-color-auto-001-ref.html	no-upstream		05efeee55851aa5cfa2eb3af7fc9128c6c8dcc1d	
