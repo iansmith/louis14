@@ -13551,6 +13551,14 @@ func (s *Style) ResolveAppliedTextDecorations(parent *Style, node *html.Node) {
 //     lets an ancestor's decoration reach its alt text. Its display is
 //     remapped to inline-block only after this runs (AdjustHostStyle).
 //   - out-of-flow boxes (float != none, position: absolute|fixed)
+//   - ruby-text boxes (`builder.Display() == EDisplay::kRubyText`): a ruby
+//     annotation is not decorated by the line its base is on.
+//
+// Mirrors blink::StopPropagateTextDecorations (third_party/blink/renderer/
+// core/css/resolver/style_adjuster.cc:384-390 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which AdjustComputedStyle
+// consults to clear the base text decoration data (:1278-1284). Its media
+// UA shadow boundary case has no louis14 counterpart.
 //
 // display:contents is handled separately by ResolveAppliedTextDecorations
 // (it is NOT a boundary — it keeps the parent vector intact).
@@ -13568,7 +13576,7 @@ func isPropagationBoundary(s *Style, node *html.Node) bool {
 	if s.IsFloating() {
 		return true
 	}
-	return false
+	return s.GetDisplay() == DisplayRubyText
 }
 
 // UsedColorSchemeDark returns true if the element's color-scheme property
