@@ -27,6 +27,11 @@ type DocumentTimeline struct {
 	pendingAnimations PendingAnimations
 }
 
+// GetDocument mirrors AnimationTimeline::GetDocument
+// (core/animation/animation_timeline.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (t *DocumentTimeline) GetDocument() *Document { return t.document }
+
 // CurrentTime mirrors AnimationTimeline::CurrentTime for a DocumentTimeline:
 // document->GetAnimationClock().CurrentTime()
 // (core/animation/document_timeline.cc:170 @

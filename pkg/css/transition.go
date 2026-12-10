@@ -256,6 +256,11 @@ func (e *TransitionEffect) UpdateInheritedTime(inheritedTime html.AnimationTimeD
 	}
 }
 
+// SetCancelTime completes html.AnimationEffect. A transition's cancel event
+// takes its elapsed time from the effect's last calculated local time
+// instead (transitionEventDelegate.onEventCondition).
+func (e *TransitionEffect) SetCancelTime(html.AnimationTimeDelta) {}
+
 // EndTime mirrors NormalizedTiming().end_time (html.AnimationEffect).
 func (e *TransitionEffect) EndTime() html.AnimationTimeDelta {
 	return html.AnimationTimeDelta(e.Timing.EndTime())

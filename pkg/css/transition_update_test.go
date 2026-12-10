@@ -461,9 +461,19 @@ func TestTransitionValueInheritedByDescendants(t *testing.T) {
 func eventLog(doc *html.Document) string {
 	var log []string
 	for _, event := range doc.TakeAnimationFrameEvents() {
-		log = append(log, event.Type)
+		log = append(log, event.EventType())
 	}
 	return strings.Join(log, ",")
+}
+
+// takeTransitionEvents takes the document's queued animation frame events,
+// which the test expects to be transition events.
+func takeTransitionEvents(doc *html.Document) []*html.TransitionEvent {
+	var events []*html.TransitionEvent
+	for _, event := range doc.TakeAnimationFrameEvents() {
+		events = append(events, event.(*html.TransitionEvent))
+	}
+	return events
 }
 
 // The transition events of a transition's life, in the frames they belong
@@ -498,7 +508,7 @@ func TestTransitionEventsFollowPhases(t *testing.T) {
 		t.Errorf("events while active = %q, want none", got)
 	}
 	f.frames(1)
-	events := f.doc.TakeAnimationFrameEvents()
+	events := takeTransitionEvents(f.doc)
 	if len(events) != 1 || events[0].Type != "transitionend" {
 		t.Fatalf("events at the end = %v, want one transitionend", events)
 	}
@@ -519,7 +529,7 @@ func TestTransitionCancelEvent(t *testing.T) {
 		t.Errorf("events with only a transitioncancel listener = %q, want none", got)
 	}
 	f.restyle("none")
-	events := f.doc.TakeAnimationFrameEvents()
+	events := takeTransitionEvents(f.doc)
 	if len(events) != 1 || events[0].Type != "transitioncancel" {
 		t.Fatalf("events at the cancel = %v, want one transitioncancel", events)
 	}
@@ -532,7 +542,7 @@ func TestTransitionCancelEvent(t *testing.T) {
 	f.restyle("on")
 	animation := f.wantRunning("color").Animation
 	f.frames(62)
-	f.doc.TakeAnimationFrameEvents()
+	takeTransitionEvents(f.doc)
 	animation.Cancel()
 	animation.Update(html.TimingUpdateOnDemand)
 	if got := eventLog(f.doc); got != "" {
@@ -554,7 +564,7 @@ func TestTransitionEventElapsedTimeWithNegativeDelay(t *testing.T) {
 		},
 	}
 	effect.UpdateInheritedTime(0, false, html.TimingUpdateForAnimationFrame)
-	events := doc.TakeAnimationFrameEvents()
+	events := takeTransitionEvents(doc)
 	if len(events) != 2 || events[0].Type != "transitionrun" || events[1].Type != "transitionstart" {
 		t.Fatalf("events = %v, want transitionrun, transitionstart", events)
 	}
@@ -566,7 +576,7 @@ func TestTransitionEventElapsedTimeWithNegativeDelay(t *testing.T) {
 	// Seeking back before the start: the transition ends at its start.
 	effect.Timing.StartDelay = 1
 	effect.UpdateInheritedTime(0, false, html.TimingUpdateForAnimationFrame)
-	events = doc.TakeAnimationFrameEvents()
+	events = takeTransitionEvents(doc)
 	if len(events) != 1 || events[0].Type != "transitionend" || events[0].ElapsedTime != 0 {
 		t.Errorf("events seeking back into the delay = %v, want transitionend at 0", events)
 	}
@@ -618,7 +628,7 @@ func TestPseudoElementTransitions(t *testing.T) {
 	doc.Timeline().GetPendingAnimations().Update()
 	doc.AnimationClock.UpdateTime(30 * html.ApproximateFrameTime)
 	doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
-	events := doc.TakeAnimationFrameEvents()
+	events := takeTransitionEvents(doc)
 	if len(events) != 2 || events[0].Type != "transitionrun" {
 		t.Fatalf("events = %v, want transitionrun, transitionstart", events)
 	}

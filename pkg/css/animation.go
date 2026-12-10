@@ -22,12 +22,11 @@ import (
 //   - IdleTriggerAllowsVisualEffect: the fill-mode visibility gate (handled by
 //     Timing.Resolve().InEffect).
 //
-// louis14 renders one frame. In a style recalc an animation's local time is
-// the current time of its CSSAnimation on the document timeline
-// (calculateAnimationUpdate): 0 while its play is pending, then the time
-// since the frame that made it ready. A probe with no timeline samples at 0.
-// With local time 0 the effective state is derived purely from
-// animation-delay. This file applies the in-effect keyframe declarations to
+// In a style recalc an animation's local time is the current time of its
+// CSSAnimation on the document timeline (calculateAnimationUpdate): 0 while
+// its play is pending, then the time since the frame that made it ready. A
+// probe with no timeline samples at 0. With local time 0 the effective state
+// is derived purely from animation-delay. This file applies the in-effect keyframe declarations to
 // computed style; the cascade ordering (animation origin sits below author
 // !important) is enforced by the caller via the importantProps map.
 
@@ -61,6 +60,33 @@ type ResolvedAnimation struct {
 	// is_paused (core/animation/css/css_animations.cc:1885 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
 	Paused bool
+
+	// effectState is what the effect keeps while its animation lives. Each
+	// style recalc resolves the animation anew, and the new
+	// ResolvedAnimation takes over the old one's state
+	// (calculateAnimationUpdate): Blink updates the model and timing of the
+	// one KeyframeEffect instead (CSSAnimations::MaybeApplyPendingUpdate,
+	// core/animation/css/css_animations.cc:2333-2360 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	*effectState
+}
+
+// effectState is the state of a CSS animation's KeyframeEffect that is not
+// its model or specified timing.
+type effectState struct {
+	// owner mirrors AnimationEffect::owner_, the effect's animation.
+	owner *html.Animation
+	// eventDelegate mirrors AnimationEffect::event_delegate_.
+	eventDelegate *animationEventDelegate
+	// calculatedPhase and calculatedIteration mirror the phase and
+	// current_iteration of AnimationEffect::calculated_, as of the last
+	// UpdateInheritedTime; hasCalculatedIteration is false for an
+	// unresolved current iteration.
+	calculatedPhase        AnimationPhase
+	calculatedIteration    float64
+	hasCalculatedIteration bool
+	// cancelTime mirrors AnimationEffect::cancel_time_.
+	cancelTime float64
 }
 
 // EndTime, IsCurrent and IsInEffect make a ResolvedAnimation the content of
@@ -75,15 +101,210 @@ func (a *ResolvedAnimation) EndTime() html.AnimationTimeDelta {
 	return html.AnimationTimeDelta(a.Timing.EndTime())
 }
 
-// Attach and UpdateInheritedTime complete html.AnimationEffect. A CSS
-// animation's effect keeps no owner and has no event delegate yet: louis14
-// does not dispatch animation events (CSSAnimations::AnimationEventDelegate,
-// core/animation/css/css_animations.h @
+// Attach mirrors AnimationEffect::Attach
+// (core/animation/animation_effect.h:136-139 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (a *ResolvedAnimation) Attach(*html.Animation) {}
+func (a *ResolvedAnimation) Attach(owner *html.Animation) {
+	if a.effectState == nil {
+		a.effectState = &effectState{}
+	}
+	a.owner = owner
+}
 
-// UpdateInheritedTime: see Attach.
-func (a *ResolvedAnimation) UpdateInheritedTime(html.AnimationTimeDelta, bool, html.TimingUpdateReason) {
+// SetCancelTime mirrors AnimationEffect::SetCancelTime
+// (core/animation/animation_effect.h:131-133 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *ResolvedAnimation) SetCancelTime(cancelTime html.AnimationTimeDelta) {
+	if a.effectState != nil {
+		a.cancelTime = cancelTime.InSecondsF()
+	}
+}
+
+// UpdateInheritedTime mirrors AnimationEffect::UpdateInheritedTime
+// (core/animation/animation_effect.cc:321-380 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the effect's phase and current
+// iteration are calculated at inheritedTime, and the event delegate hears of
+// them when the effect was cancelled and in every animation frame the
+// animation may dispatch events in.
+func (a *ResolvedAnimation) UpdateInheritedTime(inheritedTime html.AnimationTimeDelta, isIdle bool, reason html.TimingUpdateReason) {
+	if a.effectState == nil {
+		return
+	}
+	phase := PhaseNone
+	var iteration float64
+	var hasIteration bool
+	if !isIdle {
+		resolved := a.Timing.Resolve(inheritedTime.InSecondsF())
+		phase = resolved.Phase
+		// The current iteration is unresolved with the active time, which
+		// is when the effect is not in effect.
+		iteration, hasIteration = resolved.CurrentIteration, resolved.InEffect
+	}
+	// If the animation was canceled, we need to fire the event condition
+	// before updating the calculated timing so that the cancellation time
+	// can be determined.
+	wasCanceled := phase != a.calculatedPhase && phase == PhaseNone
+	if wasCanceled && a.eventDelegate != nil {
+		a.eventDelegate.onEventCondition(a, phase, iteration, hasIteration)
+	}
+	a.calculatedPhase, a.calculatedIteration, a.hasCalculatedIteration = phase, iteration, hasIteration
+	// Test for events even if timing didn't need an update as the animation
+	// may have gained a start time.
+	if reason == html.TimingUpdateForAnimationFrame && (a.owner == nil || a.owner.IsEventDispatchAllowed()) {
+		if a.eventDelegate != nil {
+			a.eventDelegate.onEventCondition(a, phase, iteration, hasIteration)
+		}
+	}
+}
+
+// The types of the events a CSS animation dispatches
+// (event_type_names::kAnimationstart and its siblings).
+const (
+	eventTypeAnimationStart     = "animationstart"
+	eventTypeAnimationIteration = "animationiteration"
+	eventTypeAnimationEnd       = "animationend"
+	eventTypeAnimationCancel    = "animationcancel"
+)
+
+// animationEventDelegate queues a CSS animation's events as its effect
+// changes phase and iteration. Mirrors CSSAnimations::AnimationEventDelegate
+// (core/animation/css/css_animations.h,
+// core/animation/css/css_animations.cc:3475-3583 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type animationEventDelegate struct {
+	// animationTarget is the animation's owning element, a pseudo-element
+	// node for a pseudo-element's animation (animation_target_).
+	animationTarget *html.Node
+	// name is the animation-name (name_).
+	name                 string
+	previousPhase        AnimationPhase
+	previousIteration    float64
+	hasPreviousIteration bool
+	document             *html.Document
+}
+
+// intervalStart mirrors IntervalStart
+// (core/animation/css/css_animations.cc:729-738 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the elapsed time at the start of
+// the active interval, which a negative delay moves into it.
+func intervalStart(timing Timing) float64 {
+	startDelay := timing.StartDelay
+	// This fixes a problem where start_delay could be -0.
+	if startDelay != 0 {
+		startDelay = -startDelay
+	}
+	return math.Max(math.Min(startDelay, timing.activeDuration()), 0)
+}
+
+// intervalEnd mirrors IntervalEnd
+// (core/animation/css/css_animations.cc:740-749 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the elapsed time at the end of
+// the active interval. A CSS animation has no end delay.
+func intervalEnd(timing Timing) float64 {
+	activeDuration := timing.activeDuration()
+	targetEffectEnd := math.Max(timing.StartDelay+activeDuration, 0)
+	return math.Max(math.Min(targetEffectEnd-timing.StartDelay, activeDuration), 0)
+}
+
+// iterationElapsedTime mirrors IterationElapsedTime
+// (core/animation/css/css_animations.cc:751-761 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the elapsed time at the
+// iteration boundary between previousIteration and currentIteration. A CSS
+// animation's iteration start is 0.
+func iterationElapsedTime(timing Timing, previousIteration, currentIteration float64) float64 {
+	iterationBoundary := currentIteration
+	if previousIteration > currentIteration {
+		iterationBoundary = currentIteration + 1
+	}
+	return timing.IterationDuration * iterationBoundary
+}
+
+// maybeDispatch mirrors CSSAnimations::AnimationEventDelegate::MaybeDispatch
+// (core/animation/css/css_animations.cc:3479-3503 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the event is queued for the next
+// animation frame when the document has a listener for it. It targets the
+// animation target's originating element
+// (EventPath::EventTargetRespectingTargetRules) and names the pseudo-element.
+func (d *animationEventDelegate) maybeDispatch(eventType string, elapsedTime float64) {
+	if d.document == nil || d.document.HasListenerType == nil || !d.document.HasListenerType(eventType) {
+		return
+	}
+	target := d.animationTarget.OriginatingElement()
+	if target == nil {
+		// Only a disposed pseudo-element has no event target: there is no
+		// originating element to listen to the event.
+		return
+	}
+	d.document.EnqueueAnimationFrameEvent(&html.AnimationEvent{
+		Type:          eventType,
+		Target:        target,
+		AnimationName: d.name,
+		ElapsedTime:   html.AnimationTimeDelta(elapsedTime),
+		PseudoElement: d.animationTarget.PseudoElementNameForEvents(),
+	})
+}
+
+// onEventCondition mirrors
+// CSSAnimations::AnimationEventDelegate::OnEventCondition
+// (core/animation/css/css_animations.cc:3510-3583 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); see
+// http://drafts.csswg.org/css-animations-2/#event-dispatch. louis14 plays
+// every animation forwards, but a seek can move one back, so the backward
+// branches are ported too.
+func (d *animationEventDelegate) onEventCondition(effect *ResolvedAnimation, currentPhase AnimationPhase, currentIteration float64, hasCurrentIteration bool) {
+	timing := effect.Timing
+
+	// When multiple events are dispatched for a single phase transition, the
+	// animationstart event is to be dispatched before the animationend
+	// event.
+
+	// The following phase transitions trigger an animationstart event:
+	//   idle or before --> active or after
+	//   after --> active or before
+	phaseChange := d.previousPhase != currentPhase
+	wasIdleOrBefore := d.previousPhase == PhaseNone || d.previousPhase == PhaseBefore
+	isActiveOrAfter := currentPhase == PhaseActive || currentPhase == PhaseAfter
+	isActiveOrBefore := currentPhase == PhaseActive || currentPhase == PhaseBefore
+	wasAfter := d.previousPhase == PhaseAfter
+	if phaseChange && ((wasIdleOrBefore && isActiveOrAfter) || (wasAfter && isActiveOrBefore)) {
+		elapsedTime := intervalStart(timing)
+		if wasAfter {
+			elapsedTime = intervalEnd(timing)
+		}
+		d.maybeDispatch(eventTypeAnimationStart, elapsedTime)
+	}
+
+	// The following phase transitions trigger an animationend event:
+	//   idle, before or active--> after
+	//   active or after--> before
+	wasActiveOrAfter := d.previousPhase == PhaseActive || d.previousPhase == PhaseAfter
+	isAfter := currentPhase == PhaseAfter
+	isBefore := currentPhase == PhaseBefore
+	if phaseChange && (isAfter || (wasActiveOrAfter && isBefore)) {
+		elapsedTime := intervalStart(timing)
+		if isAfter {
+			elapsedTime = intervalEnd(timing)
+		}
+		d.maybeDispatch(eventTypeAnimationEnd, elapsedTime)
+	}
+
+	// The following phase transitions trigger an animationcancel event:
+	//   not idle and not after --> idle
+	if phaseChange && currentPhase == PhaseNone && d.previousPhase != PhaseAfter {
+		d.maybeDispatch(eventTypeAnimationCancel, effect.cancelTime)
+	}
+
+	if !phaseChange && currentPhase == PhaseActive &&
+		(d.hasPreviousIteration != hasCurrentIteration || d.previousIteration != currentIteration) {
+		// We fire only a single event for all iterations that terminate
+		// between a single pair of samples. See http://crbug.com/275263. For
+		// compatibility with the existing implementation, this event uses
+		// the elapsedTime for the first iteration in question.
+		d.maybeDispatch(eventTypeAnimationIteration, iterationElapsedTime(timing, d.previousIteration, currentIteration))
+	}
+
+	d.previousIteration, d.hasPreviousIteration = currentIteration, hasCurrentIteration
+	d.previousPhase = currentPhase
 }
 
 // IsCurrent mirrors AnimationEffect::IsCurrent
@@ -1122,10 +1343,22 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 				}
 				animation.ResetIgnoreCSSPlayState()
 			}
+			// The animation keeps its effect: only the model and the
+			// specified timing are new.
+			if previous, ok := animation.Effect().(*ResolvedAnimation); ok {
+				a.effectState = previous.effectState
+			}
 			animation.SetEffect(a)
 			animation.Update(html.TimingUpdateOnDemand)
 			rec.Animation = animation
 		} else {
+			// The new animation's effect gets its event delegate
+			// (css_animations.cc:2379-2385).
+			a.effectState = &effectState{eventDelegate: &animationEventDelegate{
+				animationTarget: node,
+				name:            a.Name,
+				document:        timeline.GetDocument(),
+			}}
 			animation := html.NewCSSAnimation(timeline, a, node, i, a.Name)
 			animation.Animation.Play()
 			if a.Paused {

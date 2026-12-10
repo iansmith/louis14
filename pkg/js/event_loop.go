@@ -1,0 +1,337 @@
+package js
+
+import (
+	"maps"
+	"slices"
+	"time"
+
+	"louis14/pkg/html"
+
+	"github.com/dop251/goja"
+)
+
+// The event loop. Script runs as tasks in virtual time: a task takes no time,
+// and time passes only when the loop has nothing to run, up to the next thing
+// that is due (runEventLoop). What can be due is a timer (DOMTimer) or an
+// animation frame, which Blink produces at most once per vsync and only when
+// something asked for one; here the vsyncs are html.ApproximateFrameTime
+// apart. The loop ends when wptrunner would take the screenshot
+// (screenshotWait).
+//
+// No Blink analog for the loop as a whole: it stands in for the renderer's
+// main-thread scheduler and the compositor's BeginMainFrame, with their real
+// time replaced by a deterministic one.
+
+// eventLoopTimeout is the time after which the event loop gives up on a
+// document that is still waiting: the ten seconds wptrunner gives a reftest
+// before it reports a timeout.
+const eventLoopTimeout = 10 * time.Second
+
+// resetEventLoop starts the event loop anew for the document Execute is about
+// to run: time 0, the first layout pass as the latest frame, and no timer,
+// frame callback or posted task of an earlier document. A document's timers
+// and frame callbacks count their ids from 1 (DOMTimerCoordinator and
+// FrameRequestCallbackCollection belong to the document).
+func (e *Engine) resetEventLoop() {
+	e.now = 0
+	e.lastFrameTime = 0
+	e.tasks = nil
+	e.frameCallbacks = nil
+	e.callbacksToInvoke = nil
+	e.nextCallbackID = 0
+	e.timers = domTimerCoordinator{}
+	e.screenshot = screenshotWait{}
+}
+
+// runTask runs step as one task: the animation clock learns that a new task
+// began, the tasks step posts (image load and error events) run after it,
+// and the wait for the screenshot sees what it did to the root element.
+// Script has run, so style needs an update.
+func (e *Engine) runTask(step func() error) error {
+	e.doc.AnimationClock.NotifyTaskStart()
+	e.needsLayoutTreeUpdate = true
+	err := step()
+	e.runPostedTasks()
+	e.observeRootElement()
+	return err
+}
+
+// runEventLoop runs the timers and animation frames that are due, in time
+// order, until the screenshot is ready, nothing is left to wait for, or
+// eventLoopTimeout has passed. A timer due at a frame's time fires before
+// the frame, and the tasks a frame posted (an image's load event) run before
+// anything later.
+func (e *Engine) runEventLoop() {
+	for !e.screenshot.ready {
+		if len(e.tasks) > 0 {
+			_ = e.runTask(func() error { return nil })
+			continue
+		}
+		timer := e.timers.next()
+		if timer != nil && timer.due <= e.now {
+			e.fireTimer(timer)
+			continue
+		}
+		// Nothing is due now: time passes.
+		next, isFrame := time.Duration(0), false
+		if e.frameNeeded() {
+			next, isFrame = e.nextFrameTime(), true
+		}
+		if timer != nil && (!isFrame || timer.due <= next) {
+			next, isFrame = timer.due, false
+		} else if !isFrame {
+			return
+		}
+		if next > eventLoopTimeout {
+			return
+		}
+		e.now = next
+		if isFrame {
+			e.runAnimationFrame()
+		}
+	}
+}
+
+// frameNeeded reports whether something waits for an animation frame: a
+// frame callback, an animation frame event, an animation that plays, or a
+// style change script made in a task. Blink schedules a frame for each
+// (ScriptedAnimationController::ScheduleAnimationIfNeeded,
+// core/dom/scripted_animation_controller.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Document::ScheduleLayoutTreeUpdate;
+// DocumentTimeline's timing wake-up).
+func (e *Engine) frameNeeded() bool {
+	return len(e.frameCallbacks) > 0 || e.needsLayoutTreeUpdate ||
+		e.doc.HasAnimationFrameEvents() || e.doc.Timeline().AnimationsNeedingUpdateCount() > 0
+}
+
+// nextFrameTime is the time of the next animation frame: the first vsync at
+// or after the loop's time that no frame has run at.
+func (e *Engine) nextFrameTime() time.Duration {
+	frame := (e.now + html.ApproximateFrameTime - 1) / html.ApproximateFrameTime * html.ApproximateFrameTime
+	if frame <= e.lastFrameTime {
+		frame += html.ApproximateFrameTime
+	}
+	return frame
+}
+
+// Timer nesting. Mirrors kSpecCompliantMaxTimerNestingLevel and
+// kMinimumInterval (core/scheduler/dom_timer.cc:56-62 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): "a timeout less than 4ms is
+// increased to 4ms when the nesting level is greater than 5", counted from 1
+// here as in Blink.
+const (
+	maxTimerNestingLevel = 6
+	minimumTimerInterval = 4 * time.Millisecond
+)
+
+// domTimer is a timer set with setTimeout or setInterval. Mirrors DOMTimer
+// (core/scheduler/dom_timer.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type domTimer struct {
+	// id is the timeout id (timeout_id_).
+	id int64
+	// due is the time the timer fires at, and sequence the order it was
+	// queued in among the timers due at the same time.
+	due      time.Duration
+	sequence int64
+	// repeatInterval is the interval of a setInterval timer; isInterval is
+	// false for a setTimeout one (TimerBase::RepeatInterval).
+	repeatInterval time.Duration
+	isInterval     bool
+	// nestingLevel mirrors nesting_level_.
+	nestingLevel int
+	// handler and arguments are the ScheduledAction: a function with its
+	// arguments, or a string of script.
+	handler   goja.Value
+	arguments []goja.Value
+}
+
+// domTimerCoordinator holds a document's timers. Mirrors DOMTimerCoordinator
+// (core/scheduler/dom_timer.cc:98-153 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the timers by id, the id counter
+// and the nesting level of the timer that is firing.
+type domTimerCoordinator struct {
+	timers            map[int64]*domTimer
+	lastTimeoutID     int64
+	lastSequence      int64
+	timerNestingLevel int
+}
+
+// install mirrors DOMTimerCoordinator::Install: the timer gets the next id.
+func (c *domTimerCoordinator) install(timer *domTimer) {
+	c.lastTimeoutID++
+	timer.id = c.lastTimeoutID
+	if c.timers == nil {
+		c.timers = make(map[int64]*domTimer)
+	}
+	c.timers[timer.id] = timer
+}
+
+// schedule makes timer due after delay from now, behind the timers already
+// due at that time.
+func (c *domTimerCoordinator) schedule(timer *domTimer, now, delay time.Duration) {
+	c.lastSequence++
+	timer.due, timer.sequence = now+delay, c.lastSequence
+}
+
+// removeByID mirrors DOMTimer::RemoveByID
+// (core/scheduler/dom_timer.cc:281-290 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *domTimerCoordinator) removeByID(id int64) {
+	delete(c.timers, id)
+}
+
+// next returns the timer that fires first, or nil when there is none.
+func (c *domTimerCoordinator) next() *domTimer {
+	var first *domTimer
+	for timer := range maps.Values(c.timers) {
+		if first == nil || timer.due < first.due || (timer.due == first.due && timer.sequence < first.sequence) {
+			first = timer
+		}
+	}
+	return first
+}
+
+// setTimer is setTimeout (singleShot) and setInterval: handler runs as a task
+// of its own once timeout has passed, and again every timeout for an
+// interval. It returns the timer's id. Mirrors DOMTimer::setTimeout /
+// setInterval and the DOMTimer constructor
+// (core/scheduler/dom_timer.cc:170-271, :292-359 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which follows the timer
+// initialization steps of
+// https://html.spec.whatwg.org/multipage/timers-and-user-prompts.html.
+func (e *Engine) setTimer(handler goja.Value, timeout time.Duration, singleShot bool, arguments []goja.Value) int64 {
+	// Step 9: the timer's nesting level is the one of the timer that is
+	// firing, if any.
+	timer := &domTimer{nestingLevel: e.timers.timerNestingLevel, handler: handler, arguments: arguments}
+	e.timers.install(timer)
+	// Step 10.
+	timeout = max(timeout, 0)
+	// Steps 12 and 13: "The implementation increments the nesting level
+	// before using it to adjust timeout, contrary to what the spec
+	// requires crbug.com/1108877".
+	timer.nestingLevel++
+	// Step 11.
+	if timer.nestingLevel > maxTimerNestingLevel && timeout < minimumTimerInterval {
+		timeout = minimumTimerInterval
+	}
+	if !singleShot {
+		// "Clamping up to 1ms for historical reasons crbug.com/402694."
+		timeout = max(timeout, time.Millisecond)
+		timer.repeatInterval, timer.isInterval = timeout, true
+	}
+	e.timers.schedule(timer, e.now, timeout)
+	return timer.id
+}
+
+// fireTimer runs a timer's handler as a task. Mirrors DOMTimer::Fired
+// (core/scheduler/dom_timer.cc:398-473 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the timers the handler sets
+// nest one level deeper; an interval is due again one interval later, with
+// its interval raised to the minimum once it is nested deeply enough; a
+// timeout is gone before its handler runs.
+func (e *Engine) fireTimer(timer *domTimer) {
+	e.timers.timerNestingLevel = timer.nestingLevel
+	if timer.isInterval {
+		// Steps 12 and 13, then step 11.
+		timer.nestingLevel++
+		if timer.nestingLevel == maxTimerNestingLevel+1 && timer.repeatInterval < minimumTimerInterval {
+			timer.repeatInterval = minimumTimerInterval
+		}
+		e.timers.schedule(timer, timer.due, timer.repeatInterval)
+	} else {
+		e.timers.removeByID(timer.id)
+	}
+	_ = e.runTask(func() error {
+		if fn, ok := goja.AssertFunction(timer.handler); ok {
+			_, err := fn(goja.Undefined(), timer.arguments...)
+			return err
+		}
+		// A handler that is not a function is a string of script
+		// (ScheduledAction).
+		_, err := e.vm.RunString(timer.handler.String())
+		return err
+	})
+	e.timers.timerNestingLevel = 0
+}
+
+// runReadyTimers fires the timers that are due at the loop's time, and the
+// ones those set for the same time.
+func (e *Engine) runReadyTimers() {
+	for timer := e.timers.next(); timer != nil && timer.due <= e.now; timer = e.timers.next() {
+		e.fireTimer(timer)
+	}
+}
+
+// reftestWaitClass is the class a reftest's root element carries while the
+// test is not ready for its screenshot.
+const reftestWaitClass = "reftest-wait"
+
+// screenshotWait is the state of the wait for the moment the screenshot is
+// taken. It mirrors the script wptrunner injects into a reftest once the
+// page has loaded, tools/wptrunner/wptrunner/executors/test-wait.js in
+// web-platform-tests/wpt (read from master on 2026-12-10): no Blink analog,
+// it is the harness.
+type screenshotWait struct {
+	// ready is true once the screenshot may be taken: the event loop ends.
+	ready bool
+	// observing is true once TestRendered was dispatched: test-wait.js then
+	// observes the root element's attributes (its `observer`), and
+	// rootAttributes is what they were when last looked at.
+	observing      bool
+	rootAttributes map[string]string
+}
+
+// waitLoad mirrors wait_load, which test-wait.js runs at the load event: it
+// waits for document.fonts.ready, which louis14's fonts are already, and
+// then for two paints.
+func (e *Engine) waitLoad() {
+	e.waitPaints()
+}
+
+// waitPaints mirrors wait_paints: two animation frames, then
+// screenshotIfReady.
+func (e *Engine) waitPaints() {
+	e.registerFrameCallback(func(float64) {
+		e.registerFrameCallback(func(float64) {
+			e.screenshotIfReady()
+		})
+	})
+}
+
+// screenshotIfReady mirrors screenshot_if_ready. A root element with the
+// reftest-wait class keeps the document waiting: the first time, TestRendered
+// is dispatched at it and its attributes are observed from then on, each
+// change starting another waitPaints. Without the class the screenshot is
+// taken.
+func (e *Engine) screenshotIfReady() {
+	root := documentElement(e.doc)
+	if root != nil && slices.Contains(nodeClasses(root), reftestWaitClass) {
+		if !e.screenshot.observing {
+			e.screenshot.observing = true
+			e.screenshot.rootAttributes = maps.Clone(root.Attributes)
+			e.needsLayoutTreeUpdate = true
+			fireTestRendered(e.ctx)
+			e.observeRootElement()
+		}
+		return
+	}
+	e.screenshot.observing = false
+	e.screenshot.ready = true
+}
+
+// observeRootElement stands in for test-wait.js's MutationObserver on the
+// root element's attributes, whose callback is wait_paints. louis14 has no
+// MutationObserver: the engine calls this after every piece of script it
+// runs, and a change of the attributes since the last call counts as one
+// mutation record.
+func (e *Engine) observeRootElement() {
+	if !e.screenshot.observing {
+		return
+	}
+	root := documentElement(e.doc)
+	if root == nil || maps.Equal(root.Attributes, e.screenshot.rootAttributes) {
+		return
+	}
+	e.screenshot.rootAttributes = maps.Clone(root.Attributes)
+	e.waitPaints()
+}

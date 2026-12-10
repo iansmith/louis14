@@ -2,6 +2,8 @@ package js
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"time"
 
 	"louis14/pkg/css"
@@ -62,10 +64,12 @@ type Engine struct {
 	callbacksToInvoke []*frameCallback
 	nextCallbackID    int64
 
-	// inAnimationFrame is true while an animation frame runs
-	// (runAnimationFrame): a callback registered then waits for the frame's
-	// own turn instead of starting frames (requestAnimationFrame).
-	inAnimationFrame bool
+	// The event loop's state (event_loop.go): its time, the time of its
+	// latest animation frame, the timers and the wait for the screenshot.
+	now           time.Duration
+	lastFrameTime time.Duration
+	timers        domTimerCoordinator
+	screenshot    screenshotWait
 
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
@@ -118,40 +122,32 @@ func New() *Engine {
 		return goja.Undefined()
 	})
 
-	// setTimeout(fn, ms, args…) and setInterval(fn, ms, args…): in a static
-	// reftest engine we have no real event loop, so we execute the callback
-	// synchronously on the same task. WPT reftests use setTimeout to defer
-	// past the first restyle (the "wait one tick after onload" idiom in the
-	// :placeholder-shown / :required / :read-write type-change tests).
-	// Executing it inline produces the same final DOM state the post-tick
-	// callback would have reached, and the visualtest harness captures the
-	// final state regardless of when the script settles. Mirrors the same
-	// synchronous-execution shape we use for requestAnimationFrame above.
-	var timerID int64
-	timerFn := func(call goja.FunctionCall) goja.Value {
-		timerID++
-		if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
-			args := make([]goja.Value, 0)
-			// Skip arg 0 (the callback) and arg 1 (the delay); pass through
-			// the rest verbatim per WHATWG HTML "setTimeout(handler, timeout,
-			// ...arguments)".
-			for i := 2; i < len(call.Arguments); i++ {
-				args = append(args, call.Arguments[i])
+	// setTimeout / setInterval / clearTimeout / clearInterval: the timer is
+	// a task of the event loop (Engine.setTimer). clearTimeout and
+	// clearInterval share one id space (DOMTimer::clearTimeout,
+	// clearInterval → RemoveByID).
+	timerFn := func(singleShot bool) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			// The arguments outlive the call, whose slice goja reuses.
+			var args []goja.Value
+			if len(call.Arguments) > 2 {
+				args = slices.Clone(call.Arguments[2:])
 			}
-			fn(goja.Undefined(), args...) //nolint:errcheck
+			timeout := call.Argument(1).ToFloat()
+			if math.IsNaN(timeout) {
+				timeout = 0
+			}
+			return vm.ToValue(e.setTimer(call.Argument(0), time.Duration(timeout*float64(time.Millisecond)), singleShot, args))
 		}
-		return vm.ToValue(timerID)
 	}
-	vm.Set("setTimeout", timerFn)
-	vm.Set("setInterval", timerFn)
-	// clearTimeout / clearInterval: no-op — by the time JS could cancel, the
-	// timer has already fired synchronously.
-	vm.Set("clearTimeout", func(call goja.FunctionCall) goja.Value {
+	vm.Set("setTimeout", timerFn(true))
+	vm.Set("setInterval", timerFn(false))
+	clearTimer := func(call goja.FunctionCall) goja.Value {
+		e.timers.removeByID(call.Argument(0).ToInteger())
 		return goja.Undefined()
-	})
-	vm.Set("clearInterval", func(call goja.FunctionCall) goja.Value {
-		return goja.Undefined()
-	})
+	}
+	vm.Set("clearTimeout", clearTimer)
+	vm.Set("clearInterval", clearTimer)
 
 	// WPT reftest helpers. Tests load these via external
 	// <script src="/common/rendering-utils.js">,
@@ -173,11 +169,9 @@ func New() *Engine {
 // https://github.com/web-platform-tests/wpt/blob/master/common/rendering-utils.js
 // and /common/reftest-wait.js):
 //   - waitForAtLeastOneFrame returns a Promise that resolves after two
-//     requestAnimationFrame ticks. Our rAF runs synchronously, so the
-//     resolve fires in the same task and goja drains the .then job on
-//     RunProgram return.
+//     requestAnimationFrame ticks.
 //   - takeScreenshot removes the root's reftest-wait class, as upstream
-//     does; louis14 captures after JS finishes regardless.
+//     does; the event loop ends two frames later (screenshotIfReady).
 //   - waitForCompositorReady (upstream in /web-animations/testcommon.js)
 //     resolves once the compositor has committed a frame; louis14 has no
 //     compositor, so an immediately-resolving promise is the faithful
@@ -350,32 +344,41 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Transitions queue an event only when a listener for it exists.
 	doc.HasListenerType = ctx.hasListenerType
 	defer func() { doc.HasListenerType = nil }()
+	// The event loop starts at time 0 with nothing of an earlier document,
+	// and the animation clock follows it between frames.
+	e.resetEventLoop()
+	clock := &doc.AnimationClock
+	clock.SetTickClock(func() time.Duration { return e.now })
+	clock.SetAllowedToDynamicallyUpdateTime(true)
+	defer clock.SetAllowedToDynamicallyUpdateTime(false)
+
 	// The caller's first layout pass was frame 0: the animations its style
 	// started become ready at timeline time 0.
 	e.updateAnimations()
 
-	// Each step below is a task; tasks it posts (image load/error events)
-	// run after it, and then the rendering is updated: the frame the task
-	// ran in ends (updateAllLifecyclePhases).
-	runTask := func(step func() error) error {
-		e.needsLayoutTreeUpdate = true
-		err := step()
-		e.runPostedTasks()
+	// Each step below is a task of the page's load. They run at time 0, in
+	// the frame the first layout pass was: each ends with the rendering
+	// update (updateAllLifecyclePhases).
+	runLoadTask := func(step func() error) error {
+		err := e.runTask(step)
 		e.updateAllLifecyclePhases()
 		return err
 	}
 
 	// Execute each script in document order.
 	for i, script := range doc.Scripts {
-		if err := runTask(func() error {
+		if err := runLoadTask(func() error {
 			_, err := e.vm.RunString(script)
 			return err
 		}); err != nil {
 			return fmt.Errorf("script %d: %w", i, err)
 		}
 	}
+	// The timers the scripts set with no delay were queued before the load
+	// event's task.
+	e.runReadyTimers()
 	// The document's images finish loading before the window load event.
-	_ = runTask(func() error {
+	_ = runLoadTask(func() error {
 		e.startParsedImageLoads(ctx)
 		return nil
 	})
@@ -383,7 +386,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The window load event: window.onload, then the <body onload="...">
 	// attribute (per HTML, an event handler for the Window's load event;
 	// many WPT tests use this form directly), then load listeners.
-	if err := runTask(func() error {
+	if err := runLoadTask(func() error {
 		if onloadVal := e.vm.Get("onload"); onloadVal != nil &&
 			!goja.IsUndefined(onloadVal) && !goja.IsNull(onloadVal) {
 			if fn, ok := goja.AssertFunction(onloadVal); ok {
@@ -403,18 +406,6 @@ func (e *Engine) Execute(doc *html.Document) error {
 		return err
 	}
 
-	// WPT reftest-wait protocol (/common/reftest-wait.js): after the page
-	// has rendered, the harness dispatches "TestRendered" on the document;
-	// tests mutate styles in the handler and then clear the reftest-wait
-	// class. Louis14 renders once after Execute returns, so dispatching
-	// synchronously here is the faithful equivalent — the mutations land
-	// before the only screenshot. It follows the window load event and the
-	// image events the scripts' loads posted (browser event order).
-	_ = runTask(func() error {
-		fireTestRendered(ctx)
-		return nil
-	})
-
 	// Dispatch the other elements' load events (an iframe's: it has
 	// already loaded, the first layout pass fetched the content) to their
 	// onload handlers and load listeners, in the order the elements first
@@ -422,7 +413,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// core/html/html_frame_owner_element.cc:606-608 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <img>'s load comes
 	// from its ImageLoader instead.
-	_ = runTask(func() error {
+	_ = runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
 			if node != doc.Root && node.TagName != "img" && ctx.hasEventListeners(node, "load") {
 				ctx.dispatchEvent(node, "load", false)
@@ -431,8 +422,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 		return nil
 	})
 
-	// The tasks are done; frames keep coming while the document waits.
-	e.runAnimationFramesWhileWaiting()
+	// The page has loaded: the wait for the screenshot begins, and the
+	// event loop runs the page's timers and animation frames until it ends.
+	e.waitLoad()
+	e.runEventLoop()
+	// The caller's last layout pass paints what the loop left.
+	e.updateAllLifecyclePhases()
 
 	return nil
 }

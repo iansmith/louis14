@@ -24,11 +24,38 @@ import (
 const waiting = ` class="reftest-wait"`
 
 // bodyAttrFloat reads a numeric attribute script left on <body>.
+// frameSteps is the script of a test that walks through animation frames.
+// steps(run) keeps the document waiting for its screenshot until the async
+// function run is done; in it, "await nextFrame()" continues among the next
+// animation frame's callbacks, before that frame's lifecycle update, and
+// "await nextTask()" in a task of its own, after the frame in progress.
+const frameSteps = `
+	function nextFrame() { return new Promise(function (resolve) { requestAnimationFrame(resolve); }); }
+	function nextTask() { return new Promise(function (resolve) { setTimeout(resolve, 0); }); }
+	function steps(run) {
+		var root = document.documentElement;
+		root.classList.add("reftest-wait");
+		run().catch(function (e) {
+			document.body.setAttribute("data-steps-error", String(e));
+		}).then(function () { root.classList.remove("reftest-wait"); });
+	}
+`
+
+// failOnStepsError fails the test when the function a script gave to steps
+// threw.
+func failOnStepsError(t *testing.T, doc *html.Document) {
+	t.Helper()
+	if body := findElement(doc.Root, "body"); body != nil && body.Attributes["data-steps-error"] != "" {
+		t.Fatalf("steps: %s", body.Attributes["data-steps-error"])
+	}
+}
+
+// bodyAttrFloat is the number the script left in <body>'s attribute name.
 func bodyAttrFloat(t *testing.T, doc *html.Document, name string) float64 {
 	t.Helper()
 	v, err := strconv.ParseFloat(bodyAttr(t, doc, name), 64)
 	if err != nil {
-		t.Fatalf("%s = %q: %v", name, bodyAttr(t, doc, name), err)
+		t.Fatalf("%s = %q, want a number", name, bodyAttr(t, doc, name))
 	}
 	return v
 }
@@ -357,16 +384,38 @@ func TestCSSAnimationCancelEvent(t *testing.T) {
 		a.addEventListener("animationend", function () { document.body.setAttribute("data-end", "fired"); });
 		setTimeout(function () { a.className = "off"; }, 1000);
 	`)
-	// 1000 ms is frame 60 to within a nanosecond, so the animation had run
-	// 59 or 60 frames when the timer removed it.
+	// The timer's style change takes effect in the next frame's style
+	// update, as a style change schedules a frame in Blink: frame 61, since
+	// 1000 ms is just after frame 60.
 	var name string
 	var elapsed float64
 	if got := bodyAttr(t, doc, "data-cancel"); got == "" {
 		t.Fatal("no animationcancel")
-	} else if n, _ := fmt.Sscan(got, &name, &elapsed); n != 2 || name != "move" || elapsed < frameMs(59)/1000-1e-6 || elapsed > 1.000001 {
-		t.Errorf("animationcancel = %q, want move and about 1 s", got)
+	} else if n, _ := fmt.Sscan(got, &name, &elapsed); n != 2 || name != "move" || math.Abs(elapsed-frameMs(61)/1000) > 1e-6 {
+		t.Errorf("animationcancel = %q, want move and %v s (frame 61)", got, frameMs(61)/1000)
 	}
 	if got := bodyAttr(t, doc, "data-end"); got != "" {
 		t.Error("a cancelled animation dispatched animationend")
+	}
+}
+
+// A task posted from an animation frame, here the load event of an image a
+// frame callback starts loading, runs after that frame: the frame was not
+// part of a task that could run it.
+func TestTaskPostedInAFrameRunsAfterIt(t *testing.T) {
+	got := runImageScript(t, New(), fmt.Sprintf(`
+		document.documentElement.classList.add("reftest-wait");
+		requestAnimationFrame(function () {
+			var img = new Image();
+			img.onload = function () {
+				log("load");
+				document.documentElement.classList.remove("reftest-wait");
+			};
+			img.src = %q;
+			log("frame");
+		});
+	`, pngDataURL(t, 3, 2)))
+	if want := "frame;load;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
 	}
 }

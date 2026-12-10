@@ -286,11 +286,11 @@ func TestAnimationFrameEventQueue(t *testing.T) {
 	if !d.HasAnimationFrameEvents() {
 		t.Error("queued events are not reported")
 	}
-	events := d.TakeAnimationFrameEvents()
+	events := takeTransitionEvents(d.Document)
 	if len(events) != 2 || events[0].Type != "transitionrun" || events[1].Type != "transitionstart" {
 		t.Errorf("taken events = %v", events)
 	}
-	if d.HasAnimationFrameEvents() || len(d.TakeAnimationFrameEvents()) != 0 {
+	if d.HasAnimationFrameEvents() || len(takeTransitionEvents(d.Document)) != 0 {
 		t.Error("the queue is not empty after it was taken")
 	}
 	if d.TransitionGeneration() != 0 {
@@ -318,4 +318,14 @@ func TestForgetComputedStyles(t *testing.T) {
 	}
 	wantPlayState(t, &transition.Animation, AnimationPlayStateRunning)
 	(&Document{}).ForgetComputedStyles() // no root: nothing to do
+}
+
+// takeTransitionEvents takes the document's queued animation frame events,
+// which the test expects to be transition events.
+func takeTransitionEvents(doc *Document) []*TransitionEvent {
+	var events []*TransitionEvent
+	for _, event := range doc.TakeAnimationFrameEvents() {
+		events = append(events, event.(*TransitionEvent))
+	}
+	return events
 }

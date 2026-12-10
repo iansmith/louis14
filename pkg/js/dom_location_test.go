@@ -52,10 +52,8 @@ func TestLocationHrefFragmentOnlyGetSet(t *testing.T) {
 // assigning EITHER location.hash or location.href synchronously invokes the
 // fragment-directive matching hook (Checkpoint 2/3's consumer) when the new
 // fragment contains a `:~:text=` directive. None of the 14 target tests
-// depend on async/event-loop timing (Engine.Execute already runs scripts,
-// rAF callbacks, and the TestRendered dispatch all synchronously — see
-// engine.go's Execute), so a direct synchronous call into the hook on
-// assignment is correct and sufficient.
+// depend on when the navigation happens, so a direct synchronous call into
+// the hook on assignment is correct and sufficient.
 func TestLocationHashAssignmentTriggersFragmentDirectiveHook(t *testing.T) {
 	doc := parseHTML(t, `<p>match me</p>`)
 	engine := New()
