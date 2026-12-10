@@ -160,3 +160,74 @@ func TestFontStretchPropertyAndDescriptor(t *testing.T) {
 		}
 	}
 }
+
+// Numbers and percentages are CSS's, not Go's: `7_00`, hexadecimal floats
+// and `Inf` are not CSS numbers, and a math function is one
+// (css_parsing_utils::ConsumeNumber / ConsumePercent, which
+// ConsumeFontWeight and ConsumeFontStretch read their values with,
+// third_party/blink/renderer/core/css/properties/css_parsing_utils.cc:
+// 6548-6635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontSelectionNumbersAreCSSNumbers(t *testing.T) {
+	weight := func(w float64) fontselection.FontSelectionRequest {
+		return fontselection.FontSelectionRequest{Weight: selectionValue(w), Width: selectionValue(100)}
+	}
+	width := func(w float64) fontselection.FontSelectionRequest {
+		return fontselection.FontSelectionRequest{Weight: selectionValue(400), Width: selectionValue(w)}
+	}
+	for _, c := range []struct {
+		prop, value string
+		want        fontselection.FontSelectionRequest
+	}{
+		{"font-weight", "7_00", fontselection.NormalRequest},
+		{"font-weight", "0x1p9", fontselection.NormalRequest},
+		{"font-weight", "Inf", fontselection.NormalRequest},
+		{"font-weight", "700px", fontselection.NormalRequest},
+		{"font-weight", "700 800", fontselection.NormalRequest},
+		{"font-weight", "+700", weight(700)},
+		{"font-weight", "7e2", weight(700)},
+		{"font-weight", " 650.5 ", weight(650.5)},
+		{"font-weight", "calc(300 + 400)", weight(700)},
+		// ConvertFontWeight clamps what a math function computes
+		// (style_builder_converter.cc:1162-1163); a literal out of range
+		// is not a value at all.
+		{"font-weight", "calc(5000)", weight(1000)},
+		{"font-weight", "calc(0)", weight(1)},
+		{"font-stretch", "Inf%", fontselection.NormalRequest},
+		{"font-stretch", "7_5%", fontselection.NormalRequest},
+		{"font-stretch", "0x1p6%", fontselection.NormalRequest},
+		{"font-stretch", "75", fontselection.NormalRequest},
+		{"font-stretch", "75% 80%", fontselection.NormalRequest},
+		{"font-stretch", "7.5e1%", width(75)},
+		{"font-stretch", "calc(50% + 25%)", width(75)},
+	} {
+		s := NewStyle()
+		s.Set(c.prop, c.value)
+		if got := s.GetFontSelectionRequest(); got != c.want {
+			t.Errorf("%s: %s: %+v, want %+v", c.prop, c.value, got, c.want)
+		}
+	}
+
+	normal := fontselection.NormalCapabilities
+	for _, c := range []struct {
+		name string
+		rule FontFaceRule
+		want fontselection.FontSelectionCapabilities
+	}{
+		{"weight 7_00", FontFaceRule{Weight: "7_00"}, normal},
+		{"weight range with a Go-only number", FontFaceRule{Weight: "300 0x1p9"}, normal},
+		{"stretch Inf%", FontFaceRule{Stretch: "Inf%"}, normal},
+		{"stretch range ending in Inf%", FontFaceRule{Stretch: "50% Inf%"}, normal},
+		{"three weights", FontFaceRule{Weight: "300 400 500"}, normal},
+		{"weight range of math functions", FontFaceRule{Weight: "calc(300 + 100) calc(2 * 300)"},
+			fontselection.FontSelectionCapabilities{Width: normal.Width, Slope: normal.Slope, Weight: selectionRange(400, 600)}},
+		// FontFace::GetFontSelectionCapabilities has no capabilities for a
+		// computed weight outside [1, 1000] (font_face.cc:861-930).
+		{"weight math function out of range", FontFaceRule{Weight: "calc(5000)"}, normal},
+		{"stretch math function", FontFaceRule{Stretch: "calc(2 * 60%)"},
+			fontselection.FontSelectionCapabilities{Width: selectionRange(120, 120), Slope: normal.Slope, Weight: normal.Weight}},
+	} {
+		if got := c.rule.GetFontSelectionCapabilities(); got != c.want {
+			t.Errorf("@font-face %s: %+v, want %+v", c.name, got, c.want)
+		}
+	}
+}
