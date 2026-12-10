@@ -36,7 +36,23 @@ func baseFontAscentFromSubLine(
 		return 0
 	}
 	var maxAscent float64
-	for _, r := range line.Results {
+	for i := range line.Results {
+		r := &line.Results[i]
+		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
+			// The base's em height includes its atomic inlines
+			// (ComputeLogicalLineEmHeight over the base line items,
+			// ruby_utils.cc:955-975, :1137-1138 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); annotations sit on
+			// its line-over side, which is the block-end in flipped lines.
+			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, centralBaseline); ok {
+				over := blockStart
+				if wdm.IsFlippedLines() {
+					over = blockEnd
+				}
+				maxAscent = max(maxAscent, over)
+			}
+			continue
+		}
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
@@ -91,7 +107,16 @@ func annotationEmHeightFromSubLine(
 		return 0, 0
 	}
 	sidewaysVLR := wdm.IsFlippedLines() && !centralBaseline
-	for _, r := range line.Results {
+	for i := range line.Results {
+		r := &line.Results[i]
+		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
+			// atomicInlineEmHeight is measured toward the block edges, as
+			// this function's result is used (see sidewaysVLR below).
+			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, centralBaseline); ok {
+				ascent, descent = max(ascent, blockStart), max(descent, blockEnd)
+			}
+			continue
+		}
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
@@ -117,6 +142,33 @@ func annotationEmHeightFromSubLine(
 		ascent, descent = max(ascent, a), max(descent, d)
 	}
 	return ascent, descent
+}
+
+// atomicInlineEmHeight is ComputeEmHeight's height for an atomic inline
+// (third_party/blink/renderer/core/layout/inline/ruby_utils.cc:109-128 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the extent of its scrollable
+// overflow on each side of the line's baseline, with the box sitting on its
+// baseline. Blink reads the box's block offset in the line, which is
+// -BaselineMetrics().ascent plus the line-over margin
+// (LogicalLineBuilder::PlaceLayoutResult, logical_line_builder.cc:506-528),
+// so the margins do not count. The extents are measured toward the line's
+// block-start and block-end. ok is false for a box with no inline size,
+// which Blink skips, and for one that was not laid out.
+//
+// Blink converts the overflow rect in the box's own writing mode
+// (ToLineWritingMode(style.GetWritingMode())); louis14 converts it in the
+// line's, which differs only for an orthogonal atomic inline.
+func atomicInlineEmHeight(r *InlineItemResult, wdm WritingDirectionMode, centralBaseline bool) (blockStart, blockEnd float64, ok bool) {
+	if r.LayoutResult == nil || r.LayoutResult.Fragment == nil {
+		return 0, 0, false
+	}
+	frag := NewLogicalFragment(wdm, r.LayoutResult.Fragment)
+	if frag.InlineSize() == 0 {
+		return 0, 0, false
+	}
+	ascent, _ := atomicInlineAscent(r, frag.BlockSize(), wdm, centralBaseline)
+	overflowStart, overflowEnd := frag.BlockScrollableOverflow()
+	return ascent - overflowStart, overflowEnd - ascent, true
 }
 
 // computeEmHeight is ComputeEmHeight's height for one text item drawn in

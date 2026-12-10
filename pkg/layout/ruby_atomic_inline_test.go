@@ -121,3 +121,26 @@ func TestRubyLine_AtomicInlinePropagatesOutOfFlow(t *testing.T) {
 		})
 	}
 }
+
+// TestRubyAnnotationLine_AtomicInlineOverflow: the em height of an atomic
+// inline is taken from its scrollable overflow, not its border box
+// (ComputeEmHeight, ruby_utils.cc:116-127 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The annotation is a 40x10
+// inline-block whose 30px-tall child overflows it by 20px: 10 above its
+// baseline (its bottom edge) and 20 below. The annotation line is therefore
+// 30 tall above the base's em height (13), so the line is 43 above the
+// baseline and 3 below, with the inline-block at its top.
+func TestRubyAnnotationLine_AtomicInlineOverflow(t *testing.T) {
+	c, a := rubyAtomicRects(t, `x<ruby>ab<rt>`+
+		`<span id="a" style="display:inline-block;width:40px;height:10px"><div style="height:30px"></div></span>`+
+		`</rt></ruby>`)
+	if len(a) != 1 {
+		t.Fatalf("#a: want 1 box, got %d (%v)", len(a), a)
+	}
+	if want := (fragRect{16, 0, 40, 10}); a[0] != want {
+		t.Errorf("#a: got %+v, want %+v", a[0], want)
+	}
+	if want := (fragRect{0, 0, 400, 46}); c != want {
+		t.Errorf("#c: got %+v, want %+v", c, want)
+	}
+}

@@ -3134,6 +3134,11 @@ func createLineBoxEx(
 					r.RubyColumn.RubyAlign,
 					wdm, fonts, centralBaseline,
 					&lineBox,
+					subLineAtomicInlines{
+						relativeAvailableSize: relativeAvailableSize,
+						containers:            atomicInlineContainers,
+						oofCandidates:         &lineOOFCandidates,
+					},
 				)
 			}
 			inlinePos += r.InlineSize
@@ -3154,43 +3159,7 @@ func createLineBoxEx(
 			if r.LayoutResult != nil {
 				childLogical := NewLogicalFragment(wdm, r.LayoutResult.Fragment)
 				blockSize := childLogical.BlockSize()
-				var blockPos float64
-
-				// CSS 2.1 §10.8.1: vertical-align determines block-direction
-				// positioning within the line box.
-				va := css.VerticalAlignBaseline
-				if r.Item.Style != nil {
-					va = r.Item.Style.GetVerticalAlign()
-				}
-
-				// top / bottom align to the line-over / line-under edge,
-				// mapped to block sides as for text above.
-				atBlockStart, atBlockEnd := lineToBlockSides(wdm, va == css.VerticalAlignTop, va == css.VerticalAlignBottom)
-				switch {
-				case atBlockStart:
-					// CSS 2.1 §10.8.1: align the margin box's block-start edge
-					// with the line box's (line-over, or line-under in
-					// vertical-lr). The border box starts after the block-start margin.
-					blockPos = r.Margins.BlockStart
-				case atBlockEnd:
-					// CSS 2.1 §10.8.1: align the margin box's block-end edge with
-					// the line box's (line-under, or line-over in vertical-lr).
-					blockPos = lineHeight - blockSize - r.Margins.BlockEnd
-					if blockPos < 0 {
-						blockPos = 0
-					}
-				case va == css.VerticalAlignMiddle:
-					// CSS 2.1 §10.8.1: Center the margin-box vertically within the
-					// line box. Mirrors the lineHeight-relative pattern used by
-					// VerticalAlignBottom above (same WPT line-construction).
-					marginBoxSize := blockSize + r.Margins.BlockStart + r.Margins.BlockEnd
-					blockPos = (lineHeight-marginBoxSize)/2 + r.Margins.BlockStart
-				default:
-					// CSS 2.1 §10.8.1: the atomic inline's baseline sits at the
-					// line's maxAscent.
-					ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
-					blockPos = maxAscent - ascent
-				}
+				blockPos := atomicInlineLineTop(r, blockSize, lineHeight, maxAscent, wdm, centralBaseline)
 				// CSS 2.1 §10.8.1: vertical-align: <length> shifts the atomic
 				// inline up (positive) or down (negative) by its own offset
 				// plus any cumulative offset from enclosing inline spans.
@@ -3225,29 +3194,9 @@ func createLineBoxEx(
 					RelativeOffset: atomicRelativeOffset,
 					InlineSize:     r.InlineSize,
 				})
-				// Propagate OOF candidates from atomic inline's subtree.
-				// These are abs/fixed children of the inline-block that need to
-				// reach the nearest positioned ancestor (or the root) for layout,
-				// shifted by the atomic inline's offset, border+padding and
-				// relative offset. Mirrors Blink's line box builder propagating
-				// the atomic inline's result (PropagateOOFPositionedInfo,
-				// fragment_builder.cc:762 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 keeps the
-				// line builder's forced-LTR coordinates out of it.
-				if len(r.LayoutResult.PropagatedOOFCandidates) > 0 && r.Item.Style != nil {
-					childGeom := ComputeFragmentGeometry(r.Item.Style, wdm)
-					inlineBP := childGeom.Border.InlineStart + childGeom.Padding.InlineStart
-					blockBP := childGeom.Border.BlockStart + childGeom.Padding.BlockStart
-					for _, cand := range r.LayoutResult.PropagatedOOFCandidates {
-						adj := cand
-						if adj.InlineContainer == nil {
-							adj.InlineContainer = atomicInlineContainers[r.Item].For(adj)
-						}
-						adj.StaticPosition.Offset.InlineOffset += inlinePos + inlineBP + atomicRelativeOffset.InlineOffset
-						adj.StaticPosition.Offset.BlockOffset += blockPos + blockBP + atomicRelativeOffset.BlockOffset
-						lineOOFCandidates = append(lineOOFCandidates, adj)
-					}
-				}
+				propagateAtomicInlineOOFCandidates(r, wdm,
+					LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}.Add(atomicRelativeOffset),
+					atomicInlineContainers, &lineOOFCandidates)
 			}
 			// Advance past content + trailing margin, skip default advance.
 			// For RTL items, InlineStart is the trailing (physical-right) gap.
@@ -3298,6 +3247,71 @@ func createLineBoxEx(
 
 	result := lineBuilder.Build()
 	return result.Fragment, lineHeight, maxAscent, alignOffset, residualSpanStack, lineOOFCandidates
+}
+
+// atomicInlineLineTop is the block offset in the line of an atomic inline's
+// border box, before any vertical-align length shift: the line-over or
+// line-under edge for vertical-align top / bottom, the line's middle for
+// middle, and otherwise its baseline on the line's (maxAscent from the
+// line's block-start). The baseline case is blink::LogicalLineBuilder::
+// PlaceLayoutResult's line_top = margins.line_over - metrics.ascent
+// (third_party/blink/renderer/core/layout/inline/logical_line_builder.cc:
+// 506-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the others are the
+// box's vertical-align applied by blink::InlineLayoutStateStack::
+// ApplyBaselineShift (inline_box_state.cc:1141-1354 @ same SHA). CSS 2.1
+// §10.8.1.
+func atomicInlineLineTop(r *InlineItemResult, blockSize, lineHeight, maxAscent float64, wdm WritingDirectionMode, centralBaseline bool) float64 {
+	va := css.VerticalAlignBaseline
+	if r.Item.Style != nil {
+		va = r.Item.Style.GetVerticalAlign()
+	}
+	// top / bottom align to the line-over / line-under edge, mapped to
+	// block sides as for text.
+	atBlockStart, atBlockEnd := lineToBlockSides(wdm, va == css.VerticalAlignTop, va == css.VerticalAlignBottom)
+	switch {
+	case atBlockStart:
+		// The margin box's block-start edge on the line box's; the border
+		// box starts after the block-start margin.
+		return r.Margins.BlockStart
+	case atBlockEnd:
+		// The margin box's block-end edge on the line box's.
+		return max(lineHeight-blockSize-r.Margins.BlockEnd, 0)
+	case va == css.VerticalAlignMiddle:
+		// The margin box centred in the line box.
+		marginBoxSize := blockSize + r.Margins.BlockStart + r.Margins.BlockEnd
+		return (lineHeight-marginBoxSize)/2 + r.Margins.BlockStart
+	default:
+		// The atomic inline's baseline sits at the line's maxAscent.
+		ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+		return maxAscent - ascent
+	}
+}
+
+// propagateAtomicInlineOOFCandidates appends to out the out-of-flow
+// descendants an atomic inline's layout left for an ancestor: abs/fixed
+// children of the inline-block that need to reach the nearest positioned
+// ancestor (or the root), shifted by offset (the atomic inline's offset in
+// the line, relative offset included) and its border + padding. Mirrors
+// Blink's line box builder propagating the atomic inline's result
+// (blink::FragmentBuilder::PropagateOOFPositionedInfo,
+// third_party/blink/renderer/core/layout/fragment_builder.cc:762 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 keeps the line
+// builder's forced-LTR coordinates out of it.
+func propagateAtomicInlineOOFCandidates(r *InlineItemResult, wdm WritingDirectionMode, offset LogicalOffset, containers map[*InlineItem]AtomicInlineContainers, out *[]OutOfFlowCandidate) {
+	if len(r.LayoutResult.PropagatedOOFCandidates) == 0 || r.Item.Style == nil {
+		return
+	}
+	childGeom := ComputeFragmentGeometry(r.Item.Style, wdm)
+	offset.InlineOffset += childGeom.Border.InlineStart + childGeom.Padding.InlineStart
+	offset.BlockOffset += childGeom.Border.BlockStart + childGeom.Padding.BlockStart
+	for _, cand := range r.LayoutResult.PropagatedOOFCandidates {
+		adj := cand
+		if adj.InlineContainer == nil {
+			adj.InlineContainer = containers[r.Item].For(adj)
+		}
+		adj.StaticPosition.Offset = adj.StaticPosition.Offset.Add(offset)
+		*out = append(*out, adj)
+	}
 }
 
 // lineRelativeAscentDescent returns a font's ascent and descent measured from
@@ -3429,6 +3443,55 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		// instead of leaking residual sub-pixel descent into the line box.
 		maxAscent, maxDescent = leadingAscentDescent(fontSize, resolvePrimaryFontPath(parentStyle, fonts), parentStyle.GetLineHeight(), fonts.Registry, wdm, centralBaseline)
 	}
+	// uniteAtomicInline joins an atomic inline's box into the line's
+	// metrics: its baseline metrics with its block margins
+	// (blink::LogicalLineBuilder::PlaceLayoutResult's box->metrics.Unite,
+	// core/layout/inline/logical_line_builder.cc:506-528 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), or, for vertical-align
+	// top / bottom, its margin box height.
+	uniteAtomicInline := func(r *InlineItemResult) {
+		if r.LayoutResult == nil {
+			return
+		}
+		childLogical := NewLogicalFragment(wdm, r.LayoutResult.Fragment)
+		blockSize := childLogical.BlockSize()
+
+		// CSS 2.1 §10.8.1: vertical-align:top/bottom elements don't
+		// participate in baseline alignment. They contribute to line
+		// height but not to maxAscent/maxDescent directly.
+		va := css.VerticalAlignBaseline
+		if r.Item.Style != nil {
+			va = r.Item.Style.GetVerticalAlign()
+		}
+		if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
+			// Track the tallest top/bottom-aligned element separately.
+			// CSS 2.1 §10.8.1: The margin-box height of top/bottom-aligned
+			// inline-blocks determines the minimum line-box height.
+			outerBlockSize := blockSize + r.Margins.BlockStart + r.Margins.BlockEnd
+			if outerBlockSize > maxTopBottom {
+				maxTopBottom = outerBlockSize
+			}
+			return
+		}
+
+		ascent, aligned := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
+		switch {
+		case aligned:
+			// CSS 2.1 §10.8.1: block-direction margins contribute to
+			// the line box height. margin-block-start adds to the ascent
+			// (above the baseline) and margin-block-end adds to the descent.
+			totalAscent := r.Margins.BlockStart + ascent
+			descent := math.Max(0, blockSize-ascent+r.Margins.BlockEnd)
+			maxAscent = math.Max(maxAscent, totalAscent)
+			maxDescent = math.Max(maxDescent, descent)
+		case centralBaseline:
+			maxAscent = math.Max(maxAscent, ascent)
+			maxDescent = math.Max(maxDescent, blockSize-ascent)
+		default:
+			maxAscent = math.Max(maxAscent, ascent)
+		}
+	}
+
 	// CSS 2.1 §10.8.1: Elements with vertical-align: top/bottom "do not
 	// affect the calculation of the baseline." Track nesting depth so that
 	// children of top/bottom-aligned inline boxes are also excluded.
@@ -3554,43 +3617,24 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			}
 
 		case InlineItemAtomicInline:
-			if r.LayoutResult != nil {
-				childLogical := NewLogicalFragment(wdm, r.LayoutResult.Fragment)
-				blockSize := childLogical.BlockSize()
+			uniteAtomicInline(r)
 
-				// CSS 2.1 §10.8.1: vertical-align:top/bottom elements don't
-				// participate in baseline alignment. They contribute to line
-				// height but not to maxAscent/maxDescent directly.
-				va := css.VerticalAlignBaseline
-				if r.Item.Style != nil {
-					va = r.Item.Style.GetVerticalAlign()
-				}
-				if va == css.VerticalAlignTop || va == css.VerticalAlignBottom {
-					// Track the tallest top/bottom-aligned element separately.
-					// CSS 2.1 §10.8.1: The margin-box height of top/bottom-aligned
-					// inline-blocks determines the minimum line-box height.
-					outerBlockSize := blockSize + r.Margins.BlockStart + r.Margins.BlockEnd
-					if outerBlockSize > maxTopBottom {
-						maxTopBottom = outerBlockSize
+		case InlineItemOpenRubyColumn:
+			// The base line's item results are items of this line: Blink
+			// handles them with the line's own HandleItemResults
+			// (blink::LogicalLineBuilder::PlaceRubyColumn,
+			// core/layout/inline/logical_line_builder.cc:598-600 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so an atomic inline
+			// in the base unites its metrics into the line as any other does
+			// (PlaceLayoutResult, :506-528). louis14 unites only the base's
+			// atomic inlines here so far; its inline boxes and text are not
+			// walked (css-ruby decision log S15).
+			if r.RubyColumn != nil && r.RubyColumn.BaseLine != nil {
+				base := r.RubyColumn.BaseLine.Results
+				for j := range base {
+					if base[j].Item != nil && base[j].Item.Type == InlineItemAtomicInline {
+						uniteAtomicInline(&base[j])
 					}
-					continue
-				}
-
-				ascent, aligned := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
-				switch {
-				case aligned:
-					// CSS 2.1 §10.8.1: block-direction margins contribute to
-					// the line box height. margin-block-start adds to the ascent
-					// (above the baseline) and margin-block-end adds to the descent.
-					totalAscent := r.Margins.BlockStart + ascent
-					descent := math.Max(0, blockSize-ascent+r.Margins.BlockEnd)
-					maxAscent = math.Max(maxAscent, totalAscent)
-					maxDescent = math.Max(maxDescent, descent)
-				case centralBaseline:
-					maxAscent = math.Max(maxAscent, ascent)
-					maxDescent = math.Max(maxDescent, blockSize-ascent)
-				default:
-					maxAscent = math.Max(maxAscent, ascent)
 				}
 			}
 		}

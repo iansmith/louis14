@@ -110,6 +110,7 @@ func emitRubyColumnFragments(
 	fonts text.FontConfig,
 	centralBaseline bool,
 	lineBox *LogicalLineItems,
+	atomicInlines subLineAtomicInlines,
 ) {
 	// Base sub-line: apply ruby-align distribution when the base is the
 	// narrower side of the column (annotation is wider).
@@ -126,7 +127,7 @@ func emitRubyColumnFragments(
 		emitSubLineTextFragments(
 			column.BaseLine, columnInlineOffset+baseOffset, baseBlockBaseline,
 			baseBlockBaseline-maxAscent, lineHeight,
-			textContent, baseExpansion, wdm, fonts, centralBaseline, lineBox, true,
+			textContent, baseExpansion, wdm, fonts, centralBaseline, lineBox, true, atomicInlines,
 		)
 	}
 
@@ -171,7 +172,7 @@ func emitRubyColumnFragments(
 		emitSubLineTextFragments(
 			anno, annoInlineOffset, annoBaseline,
 			0, 0,
-			textContent, 0, wdm, fonts, centralBaseline, lineBox, false,
+			textContent, 0, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
 		)
 	}
 }
@@ -270,6 +271,20 @@ type subLineEmitter struct {
 	// PlaceRubyColumn, inline/logical_line_builder.cc:598-616 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	isBaseLine bool
+	// atomicInlines is what placeAtomicInline needs from the line.
+	atomicInlines subLineAtomicInlines
+}
+
+// subLineAtomicInlines is the line's context for placing the atomic inlines
+// of a ruby column's base and annotation lines: the percentage basis of
+// their relative offsets, the inline containers of their out-of-flow
+// descendants (BuildPositionedInlineMap), and the line's list of propagated
+// out-of-flow candidates. no Blink analog: Blink's LogicalLineBuilder holds
+// these as its constraint space and line box.
+type subLineAtomicInlines struct {
+	relativeAvailableSize LogicalSize
+	containers            map[*InlineItem]AtomicInlineContainers
+	oofCandidates         *[]OutOfFlowCandidate
 }
 
 // add adds a fragment to the line box. Base text carries its item so the
@@ -295,6 +310,7 @@ func (e subLineEmitter) add(frag *PhysicalFragment, offset LogicalOffset, item *
 // vertical-align stack, no first-letter / first-line styling, no decorating-box
 // metadata. Inline box fragments carry geometry only — backgrounds/borders are
 // not painted here yet (the remaining half of the former Phase 5 TODO).
+// Atomic inlines are placed by placeAtomicInline.
 func emitSubLineTextFragments(
 	subLine *LineInfo,
 	inlineOrigin float64,
@@ -308,6 +324,7 @@ func emitSubLineTextFragments(
 	centralBaseline bool,
 	lineBox *LogicalLineItems,
 	isBaseLine bool,
+	atomicInlines subLineAtomicInlines,
 ) {
 	e := subLineEmitter{
 		textContent:      textContent,
@@ -320,13 +337,17 @@ func emitSubLineTextFragments(
 		centralBaseline:  centralBaseline,
 		lineBox:          lineBox,
 		isBaseLine:       isBaseLine,
+		atomicInlines:    atomicInlines,
 	}
 	inlinePos := inlineOrigin
 	var boxStack []openSubLineBox
-	for _, r := range subLine.Results {
+	for i := range subLine.Results {
+		r := subLine.Results[i]
 		switch r.Item.Type {
 		case InlineItemText:
 			inlinePos = e.emitTextItem(r, inlinePos)
+		case InlineItemAtomicInline:
+			inlinePos = e.placeAtomicInline(&subLine.Results[i], inlinePos)
 		case InlineItemOpenTag:
 			// Record the inline start; the close tag spans to the cursor.
 			boxStack = append(boxStack, openSubLineBox{
@@ -337,7 +358,7 @@ func emitSubLineTextFragments(
 		case InlineItemRubyLinePlaceholder, InlineItemCloseRubyColumn:
 			// Zero-width markers — no glyph contribution, no advance.
 		default:
-			// Nested ruby columns / atomic inlines / floats / OOFs inside ruby
+			// Nested ruby columns / floats / OOFs inside ruby
 			// columns aren't rendered here yet (plan-css-ruby Phase 11/13,
 			// Blink ruby_utils.{h,cc} @ 4883d11fef), but their inline size is
 			// already in the column width, so advance the cursor to keep later
@@ -346,6 +367,67 @@ func emitSubLineTextFragments(
 			inlinePos += r.InlineSize
 		}
 	}
+}
+
+// placeAtomicInline places the atomic inline r of a ruby base or annotation
+// line at inlinePos and returns the inline cursor past it and its margins.
+// Ports blink::LogicalLineBuilder::PlaceAtomicInline and PlaceLayoutResult
+// (third_party/blink/renderer/core/layout/inline/logical_line_builder.cc:
+// 466-528 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Blink reaches
+// for a base line from PlaceRubyColumn's HandleItemResults (:598-600) and
+// for an annotation line from PlaceRubyAnnotation's CreateLine (:665-666).
+//
+// A base line's items are items of the line, so the box is aligned in the
+// line as createLineBoxEx aligns one (atomicInlineLineTop). An annotation
+// line is its own line in Blink; louis14 keeps only its baseline, so the box
+// sits on that baseline whatever its vertical-align keyword. The box's
+// metrics reach the line through computeLineMetricsEx (base) and
+// annotationEmHeightFromSubLine (annotation).
+//
+// Not carried here, as for the text of these lines: the vertical-align
+// length and relative offsets of enclosing inline boxes, the ::first-line
+// paint group, and bidi reordering.
+func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64) float64 {
+	// Ruby lines are placed in logical order (they are not bidi-reordered),
+	// so the inline-start margin always leads.
+	inlinePos += r.Margins.InlineStart
+	if r.LayoutResult != nil {
+		blockSize := NewLogicalFragment(e.wdm, r.LayoutResult.Fragment).BlockSize()
+		var blockPos float64
+		if e.isBaseLine {
+			// boxBand is the line: its top is the line's block-start and
+			// its height the line height.
+			blockPos = e.boxBandTop + atomicInlineLineTop(r, blockSize, e.boxBandHeight, e.blockBaseline-e.boxBandTop, e.wdm, e.centralBaseline)
+		} else {
+			ascent, _ := atomicInlineAscent(r, blockSize, e.wdm, e.centralBaseline)
+			blockPos = e.blockBaseline - ascent
+		}
+		var relativeOffset LogicalOffset
+		if r.Item.Style != nil {
+			blockPos -= r.Item.Style.GetVerticalAlignOffset()
+			relativeOffset = ComputeRelativeOffsetForInline(e.wdm, e.atomicInlines.relativeAvailableSize, r.Item.Style)
+		}
+		if e.isBaseLine {
+			blockPos = max(blockPos, 0) // as createLineBoxEx clamps a line item
+		}
+		r.LayoutResult.Fragment.PaintGroup = r.Item.EnclosingPaintGroup
+		offset := LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}
+		item := r.Item
+		if !e.isBaseLine {
+			item = nil // see add
+		}
+		e.lineBox.AddChild(LogicalLineItem{
+			Fragment:       r.LayoutResult.Fragment,
+			InlineItem:     item,
+			LayoutResult:   r.LayoutResult,
+			Offset:         offset,
+			RelativeOffset: relativeOffset,
+			InlineSize:     r.InlineSize,
+		})
+		propagateAtomicInlineOOFCandidates(r, e.wdm, offset.Add(relativeOffset),
+			e.atomicInlines.containers, e.atomicInlines.oofCandidates)
+	}
+	return inlinePos + r.InlineSize + r.Margins.InlineEnd
 }
 
 // emitTextItem emits the fragment(s) for one InlineItemText result and returns
