@@ -9,9 +9,9 @@ import (
 // element has no box, and Element::AttachLayoutTree enters the counters
 // context only for an element that has a LayoutObject (core/dom/element.cc:
 // 4699-4701, :4723-4725; CountersAttachmentContext::EnterObject(const
-// LayoutObject&), core/css/counters_attachment_context.cc:207-235 @
+// LayoutObject&), core/css/counters_attachment_context.cc:207-256 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its style containment pushes no
-// boundary either, since EnterObject is what pushes it (:236-240). A
+// boundary either, since EnterObject is what pushes it (:250-255). A
 // display: contents ::before or ::after gets a box whose style keeps only
 // what is inherited and the content (PseudoElement::AdjustedLayoutStyle,
 // core/dom/pseudo_element.cc:422-441), so its counter properties are gone
