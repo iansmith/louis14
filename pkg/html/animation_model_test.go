@@ -21,6 +21,7 @@ type testEffect struct{ end AnimationTimeDelta }
 
 func (e testEffect) Attach(*Animation)                                                {}
 func (e testEffect) UpdateInheritedTime(AnimationTimeDelta, bool, TimingUpdateReason) {}
+func (e testEffect) SetCancelTime(AnimationTimeDelta)                                 {}
 func (e testEffect) EndTime() AnimationTimeDelta                                      { return e.end }
 func (e testEffect) IsCurrent(t AnimationTimeDelta) bool {
 	return t < e.end

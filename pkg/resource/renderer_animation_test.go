@@ -9,13 +9,15 @@ import (
 
 // PR #596 review, finding 1: the renderer's pipeline runs the frame
 // lifecycle. A CSS animation and a CSS transition that script starts, then
-// lets run for 30 animation frames, are painted half-way through their 1s:
+// lets run for 30 animation frames (28, and the two between the removal of
+// reftest-wait and the screenshot), are painted half-way through their 1s:
 // each frame's style update needs the pipeline's layout
 // (LocalFrameView::UpdateAllLifecyclePhases,
 // core/frame/local_frame_view.cc:2409-2451 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestRenderRunsScriptStartedAnimationsOverFrames(t *testing.T) {
 	const page = `<!DOCTYPE html>
+<html class="reftest-wait">
 <style>
 html, body { margin: 0; }
 @keyframes redden { from { background-color: rgb(0, 0, 0); } to { background-color: rgb(240, 0, 0); } }
@@ -29,10 +31,11 @@ html, body { margin: 0; }
 <script>
 function frames(n) {
   if (n > 0) requestAnimationFrame(function () { frames(n - 1); });
+  else document.documentElement.classList.remove("reftest-wait");
 }
 document.getElementById("a").className = "go";
 document.getElementById("b").className = "on";
-frames(30);
+frames(28);
 </script>`
 	renderer := NewLouis14Renderer(nil)
 	renderer.SetJSEngine(js.New())

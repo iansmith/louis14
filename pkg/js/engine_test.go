@@ -207,9 +207,10 @@ func TestChildren(t *testing.T) {
 func TestWaitForAtLeastOneFrameResolvesAndRunsMutation(t *testing.T) {
 	// Mirrors the WPT pattern from
 	// svg-empty-container-with-filter-content-added.html: wait for one frame,
-	// then mutate the DOM. Because rAF runs synchronously and goja drains the
-	// promise job queue on RunString return, the .then callback must execute
-	// before Execute() returns — verified by reading the mutated DOM after.
+	// then mutate the DOM. The frame runs in Execute's event loop, and goja
+	// drains the promise job queue when the frame callback returns, so the
+	// .then callback must execute before Execute() returns — verified by
+	// reading the mutated DOM after.
 	doc := parseHTML(t, `<div id="target"></div>`)
 	engine := New()
 	doc.Scripts = append(doc.Scripts, `
@@ -315,7 +316,7 @@ func TestVendoredWaitForAnimationFramesResolvesAndRunsMutation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	doc := parseHTML(t, `<div id="target"></div>`)
+	doc := parseHTML(t, `<html class="reftest-wait"><body><div id="target"></div></body></html>`)
 	engine := New()
 	engine.vm.SetMaxCallStackSize(2000)
 	doc.Scripts = append(doc.Scripts, string(common), `
@@ -326,6 +327,7 @@ func TestVendoredWaitForAnimationFramesResolvesAndRunsMutation(t *testing.T) {
 			target.classList.add('a');
 			await waitForAnimationFrames(2, () => n++);
 			target.classList.add('b');
+			document.documentElement.classList.remove("reftest-wait");
 		};
 	`)
 	if err := engine.Execute(doc); err != nil {
@@ -338,7 +340,8 @@ func TestVendoredWaitForAnimationFramesResolvesAndRunsMutation(t *testing.T) {
 	if got := engine.vm.Get("n").ToInteger(); got != 2 {
 		t.Errorf("onFrame ran %d times, want 2", got)
 	}
-	if got, want := doc.AnimationClock.CurrentTime(), 3*html.ApproximateFrameTime; got != want {
+	// Three frames, and the two before the screenshot.
+	if got, want := doc.AnimationClock.CurrentTime(), 5*html.ApproximateFrameTime; got != want {
 		t.Errorf("clock after Execute = %v, want %v", got, want)
 	}
 }
