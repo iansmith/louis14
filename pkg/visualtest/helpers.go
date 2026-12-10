@@ -1,6 +1,7 @@
 package visualtest
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -91,10 +92,19 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		}
 		jsEng := js.New()
 		jsEng.SetImageFetcher(fetcher)
+		if scriptTaskBudget > 0 {
+			jsEng.SetTaskBudget(scriptTaskBudget)
+		}
 		// The scripts, then the layout pass that picks up their DOM
 		// mutations.
 		var jsErr error
 		boxes, jsErr = jsEng.ExecuteWithLayout(doc, engine, newPostScriptEngine)
+		if errors.Is(jsErr, js.ErrTaskDidNotReturn) {
+			// The page was given up: under wptrunner the test is a
+			// TIMEOUT. What it left is not rendered and compared, or a
+			// test and a reference stopped at the same point would match.
+			return fmt.Errorf("js: %w", jsErr)
+		}
 		if jsErr != nil {
 			log.Printf("js: %v", jsErr)
 		}

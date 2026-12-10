@@ -950,9 +950,10 @@ func TestWindowIsAStepOfTheEventPath(t *testing.T) {
 // scripts run, "interactive" once the parser is done and "complete" before
 // the load event, with a readystatechange event at the document at each
 // change (Document::SetReadyState, core/dom/document.cc:1815-1854;
-// kInteractive at the end of parsing, core/html/parser/
-// html_document_parser.cc:552; kComplete before the load event, document.cc:
-// 4375 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// kInteractive at the end of parsing, HTMLDocumentParser::
+// PrepareToStopParsing, core/html/parser/html_document_parser.cc:550-552;
+// kComplete before the load event, Document::CheckCompletedInternal,
+// document.cc:4374-4375 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestDocumentReadyState(t *testing.T) {
 	doc, _ := runLayoutScripts(t, ``, ``, ``, `
 		var log = [];
@@ -979,5 +980,62 @@ func TestReadyStateIdiomWaitsForDOMContentLoaded(t *testing.T) {
 	`)
 	if got := bodyAttr(t, doc, "data-init"); got != "1 interactive" {
 		t.Errorf("data-init = %q, want %q", got, "1 interactive")
+	}
+}
+
+// An exception thrown in script that was entered through a goja call with no
+// error result (a timer handler's toString, the onload getter) is the task's
+// error, like the watchdog's interrupt there: reported, and the page goes on.
+func TestExceptionInAToStringOrAGetterIsTheTasksError(t *testing.T) {
+	for name, script := range map[string]string{
+		"timer handler's toString": `setTimeout({ toString: function () { throw new Error("thrown in there"); } }, 0);`,
+		"onload getter":            `Object.defineProperty(window, "onload", { get: function () { throw new Error("thrown in there"); }, configurable: true });`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html><body></body></html>`)
+			doc.Scripts = append(doc.Scripts, script, `setTimeout(function () { document.body.setAttribute("data-later", "ran"); }, 10);`)
+			err := executeWithin(t, New(), doc, 5*time.Second)
+			if err == nil || !strings.Contains(err.Error(), "thrown in there") || strings.Contains(err.Error(), "panicked") {
+				t.Errorf("Execute error = %v, want the thrown exception", err)
+			}
+			if got := bodyAttr(t, doc, "data-later"); got != "ran" {
+				t.Errorf("the page did not go on (data-later = %q)", got)
+			}
+		})
+	}
+}
+
+// A frame's animation events and a ready promise's reactions are entries
+// into script too: after the first endless one, none of the others runs.
+func TestPageGivenUpInAnAnimationFrameStaysGivenUp(t *testing.T) {
+	const forever = `function () { while (true) {} }`
+	for name, script := range map[string]string{
+		"animation events": `
+			var target = document.getElementById("target");
+			target.addEventListener("animationstart", ` + forever + `);
+			document.addEventListener("animationstart", ` + forever + `);
+			addEventListener("animationstart", ` + forever + `);`,
+		"ready promise reactions": `
+			var animation = document.getAnimations()[0];
+			animation.ready.then(` + forever + `);
+			animation.ready.then(` + forever + `);`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			doc := parseHTML(t, `<html class="reftest-wait"><style>@keyframes fade { to { opacity: 0; } } #target { animation: fade 1s; }</style><body><div id="target"></div></body></html>`)
+			layoutPass := func() *layout.LayoutEngine {
+				e := layout.NewLayoutEngine(800, 600)
+				e.Layout(doc)
+				return e
+			}
+			first := layoutPass()
+			eng := New()
+			eng.SetTaskBudget(100 * time.Millisecond)
+			eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+			eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
+			doc.Scripts = append(doc.Scripts, script)
+			if err := executeWithin(t, eng, doc, 5*time.Second); !errors.Is(err, ErrTaskDidNotReturn) {
+				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
+			}
+		})
 	}
 }

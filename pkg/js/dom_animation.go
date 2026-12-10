@@ -374,6 +374,9 @@ func (ctx *domContext) throwNamedError(name, message string) {
 // when the current script (or the engine's current step) finishes. It is the
 // document's html.Document.EnqueueMicrotask.
 func (e *Engine) enqueueMicrotask(fn func()) {
+	if e.givenUp() {
+		return
+	}
 	promise, resolve, _ := e.vm.NewPromise()
 	then, _ := goja.AssertFunction(e.vm.ToValue(promise).ToObject(e.vm).Get("then"))
 	_, _ = then(e.vm.ToValue(promise), e.vm.ToValue(func(goja.FunctionCall) goja.Value {
@@ -388,6 +391,9 @@ func (e *Engine) enqueueMicrotask(fn func()) {
 // unless a script is already running, in which case they run when that
 // script returns.
 func (e *Engine) runInScript(fn func()) {
+	if e.givenUp() {
+		return
+	}
 	defer e.guardTask()()
 	step, _ := goja.AssertFunction(e.vm.ToValue(func(goja.FunctionCall) goja.Value {
 		fn()
@@ -476,6 +482,9 @@ func (e *Engine) registerFrameCallback(callback func(frameTime float64)) int64 {
 // requestAnimationFrame is window.requestAnimationFrame(callback).
 func (e *Engine) requestAnimationFrame(callback goja.Callable) int64 {
 	return e.registerFrameCallback(func(frameTime float64) {
+		if e.givenUp() {
+			return
+		}
 		e.needsLayoutTreeUpdate = true
 		if _, err := callback(goja.Undefined(), e.vm.ToValue(frameTime)); err != nil {
 			e.reportException(fmt.Errorf("requestAnimationFrame callback: %w", err))
@@ -524,7 +533,7 @@ func (e *Engine) cancelAnimationFrame(id int64) {
 // A frame that does not finish (a panic unwinds through it) takes its
 // callbacks with it: none is left for a later frame.
 func (e *Engine) runAnimationFrame() {
-	if e.watchdog.gaveUp {
+	if e.givenUp() {
 		return
 	}
 	defer e.guardTask()()

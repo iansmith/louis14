@@ -158,10 +158,13 @@ func (ctx *domContext) removeRegisteredListener(target *html.Node, typ string, m
 	}
 }
 
-// eventTargetValue is the JS object for node: the document object for the
-// Document node, else node's proxy.
+// eventTargetValue is the JS object for node: the global object for the
+// window, the document object for the Document node, else node's proxy.
 func (ctx *domContext) eventTargetValue(node *html.Node) goja.Value {
-	if node == ctx.doc.Root {
+	switch node {
+	case ctx.window:
+		return ctx.vm.GlobalObject()
+	case ctx.doc.Root:
 		return ctx.vm.Get("document")
 	}
 	return ctx.elementProxy(node)
@@ -193,14 +196,13 @@ func (ctx *domContext) newDOMEvent(typ string, bubbles bool, target goja.Value) 
 }
 
 // dispatchEvent dispatches a typ event at target along its ancestor path
-// to the document: capture listeners from the top down to the target, the
-// target's listeners, then, if the event bubbles, bubble listeners back up;
-// stopPropagation ends the dispatch after the current node. Mirrors
-// EventDispatcher::Dispatch / DispatchEventAtCapturing /
+// to the document and the window: capture listeners from the top down to the
+// target, the target's listeners, then, if the event bubbles, bubble
+// listeners back up; stopPropagation ends the dispatch after the current
+// step. Mirrors EventDispatcher::Dispatch / DispatchEventAtCapturing /
 // DispatchEventAtBubbling (core/dom/events/event_dispatcher.cc:181-370 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Event handler attributes run
-// as entries of their target's list. The window step of the path is not
-// part of it: louis14's window shares the document's listeners.
+// as entries of their target's list.
 func (ctx *domContext) dispatchEvent(target *html.Node, typ string, bubbles bool) {
 	ctx.dispatchEventWithInit(target, typ, bubbles, nil)
 }
@@ -208,11 +210,20 @@ func (ctx *domContext) dispatchEvent(target *html.Node, typ string, bubbles bool
 // dispatchEventWithInit is dispatchEvent for an event of an interface with
 // attributes of its own: init, when not nil, sets them on the event object
 // before the dispatch.
+//
+// The window is the last step of the path of an event whose path reaches
+// the document, unless the event is a load event (WindowEventContext's
+// constructor, core/dom/events/window_event_context.cc:39-58 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its capture listeners run
+// first and its other listeners last (WindowEventContext::
+// HandleLocalEvents, :60-73, called at event_dispatcher.cc:305-308 and
+// :371-374).
 func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubbles bool, init func(event *goja.Object)) {
 	var path []*html.Node
 	for n := target; n != nil; n = n.Parent {
 		path = append(path, n)
 	}
+	throughWindow := typ != eventTypeLoad && path[len(path)-1] == ctx.doc.Root
 	ev := ctx.newDOMEvent(typ, bubbles, ctx.eventTargetValue(target))
 	if init != nil {
 		init(ev.obj)
@@ -223,6 +234,12 @@ func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubb
 		_ = ev.obj.Set("currentTarget", goja.Null())
 		_ = ev.obj.Set("eventPhase", 0)
 	}()
+	if throughWindow {
+		ctx.fireEventListeners(ctx.window, typ, ev, eventPhaseCapturing, true)
+		if ev.stopped {
+			return
+		}
+	}
 	for i := len(path) - 1; i >= 0; i-- {
 		phase := eventPhaseCapturing
 		if path[i] == target {
@@ -245,6 +262,9 @@ func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubb
 			return
 		}
 	}
+	if bubbles && throughWindow {
+		ctx.fireEventListeners(ctx.window, typ, ev, eventPhaseBubbling, false)
+	}
 }
 
 // fireEventListeners calls node's typ listeners whose capture flag is
@@ -265,7 +285,7 @@ func (ctx *domContext) fireEventListeners(node *html.Node, typ string, ev *domEv
 		if l.removed || l.capture != capture {
 			continue
 		}
-		if ev.stoppedNow {
+		if ev.stoppedNow || (ctx.engine != nil && ctx.engine.givenUp()) {
 			break
 		}
 		if l.once {
@@ -275,11 +295,37 @@ func (ctx *domContext) fireEventListeners(node *html.Node, typ string, ev *domEv
 	}
 }
 
-// fireDocumentLoadListeners fires the window load event at the listeners
-// registered on the document and window, which share one table in
-// louis14: capture listeners, then the others, as at a target.
-func (ctx *domContext) fireDocumentLoadListeners() {
-	ev := ctx.newDOMEvent("load", false, ctx.eventTargetValue(ctx.doc.Root))
-	ctx.fireEventListeners(ctx.doc.Root, "load", ev, eventPhaseAtTarget, true)
-	ctx.fireEventListeners(ctx.doc.Root, "load", ev, eventPhaseAtTarget, false)
+// eventTypeLoad mirrors event_type_names::kLoad.
+const eventTypeLoad = "load"
+
+// dispatchWindowLoadEvent dispatches the load event at the window, with the
+// document as its target: capture listeners, then the others, as at a
+// target. No document listener sees it. Mirrors
+// LocalDOMWindow::DispatchLoadEvent (core/frame/local_dom_window.cc:
+// 2308-2320 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which calls
+// DispatchEvent(load_event, document()).
+func (ctx *domContext) dispatchWindowLoadEvent() {
+	ev := ctx.newDOMEvent(eventTypeLoad, false, ctx.eventTargetValue(ctx.doc.Root))
+	ctx.fireEventListeners(ctx.window, eventTypeLoad, ev, eventPhaseAtTarget, true)
+	ctx.fireEventListeners(ctx.window, eventTypeLoad, ev, eventPhaseAtTarget, false)
+}
+
+// The values of document.readyState (V8DocumentReadyState).
+const (
+	readyStateLoading     = "loading"
+	readyStateInteractive = "interactive"
+	readyStateComplete    = "complete"
+)
+
+// setReadyState sets document.readyState and, when it changes, dispatches
+// readystatechange at the document. Mirrors Document::SetReadyState
+// (core/dom/document.cc:1815-1854 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) setReadyState(state string) {
+	document := ctx.vm.Get("document").ToObject(ctx.vm)
+	if document.Get("readyState").String() == state {
+		return
+	}
+	_ = document.Set("readyState", state)
+	ctx.dispatchEvent(ctx.doc.Root, eventTypeReadystatechange, false)
 }

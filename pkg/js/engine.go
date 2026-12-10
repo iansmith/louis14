@@ -71,11 +71,12 @@ type Engine struct {
 	deadline      time.Duration
 	timers        domTimerCoordinator
 	screenshot    screenshotWait
-	// taskBudget is the wall-clock time one task may take, and watchdog
-	// what enforces it (guardTask). firstErr is the first uncaught exception
-	// of the document Execute runs (reportException).
+	// taskBudget is the wall-clock time one task may take (SetTaskBudget),
+	// and watchdog what enforces it for the document Execute runs
+	// (guardTask, givenUp). firstErr is that document's first uncaught
+	// exception (reportException).
 	taskBudget time.Duration
-	watchdog   taskWatchdog
+	watchdog   *taskWatchdog
 	firstErr   error
 	// timeOrigin is the wall-clock time, in ms since the Unix epoch, that
 	// the loop's time 0 stands for: the document's html.Document.TimeOrigin
@@ -162,6 +163,7 @@ func New() *Engine {
 	vm.Set("clearInterval", clearTimer)
 
 	e.taskBudget = defaultTaskBudget
+	e.watchdog = &taskWatchdog{}
 	e.registerScriptClocks()
 
 	// WPT reftest helpers. Tests load these via external
@@ -442,7 +444,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	}
 	e.resetEventLoop(clock.CurrentTime())
 	// A page given up for a task that did not return keeps its script
-	// stopped until Execute returns (guardTask).
+	// stopped until Execute returns (givenUp).
 	defer e.vm.ClearInterrupt()
 	clock.SetTickClock(func() time.Duration { return e.now })
 	clock.SetAllowedToDynamicallyUpdateTime(true)
@@ -457,7 +459,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// update (updateAllLifecyclePhases). An uncaught exception is reported
 	// and the page goes on (reportException).
 	runLoadTask := func(step func() error) {
-		if e.watchdog.gaveUp {
+		if e.givenUp() {
 			return
 		}
 		e.reportException(e.runTask(step))
@@ -473,18 +475,24 @@ func (e *Engine) Execute(doc *html.Document) error {
 			return nil
 		})
 	}
-	// The parser is done: DOMContentLoaded is dispatched at the document
-	// and bubbles to the window, before any timer runs. Mirrors
-	// Document::FinishedParsing, which dispatches it synchronously
-	// (core/dom/document.cc:7921-7940 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no listener the event
-	// cannot be observed, and the task, with its rendering update, is
+	// The parser is done: the document is interactive
+	// (HTMLDocumentParser::PrepareToStopParsing,
+	// core/html/parser/html_document_parser.cc:550-552), and DOMContentLoaded
+	// is dispatched at the document and bubbles to the window, before any
+	// timer runs. Mirrors Document::FinishedParsing, which dispatches it
+	// synchronously (core/dom/document.cc:7921-7940 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no listener neither
+	// event can be observed, and the task, with its rendering update, is
 	// skipped.
-	if ctx.hasListenerType(eventTypeDOMContentLoaded) {
-		runLoadTask(func() error {
-			ctx.dispatchEvent(doc.Root, eventTypeDOMContentLoaded, true)
-			return nil
-		})
+	parserDone := func() error {
+		ctx.setReadyState(readyStateInteractive)
+		ctx.dispatchEvent(doc.Root, eventTypeDOMContentLoaded, true)
+		return nil
+	}
+	if ctx.hasListenerType(eventTypeDOMContentLoaded) || ctx.hasListenerType(eventTypeReadystatechange) {
+		runLoadTask(parserDone)
+	} else {
+		_ = parserDone()
 	}
 	// The timers the scripts set with no delay were queued before the load
 	// event's task.
@@ -495,11 +503,14 @@ func (e *Engine) Execute(doc *html.Document) error {
 		return nil
 	})
 
-	// The window load event: window.onload, then the <body onload="...">
-	// attribute (per HTML, an event handler for the Window's load event;
-	// many WPT tests use this form directly), then load listeners.
-	// A handler that throws does not keep the others from running.
+	// The document is complete (Document::CheckCompletedInternal,
+	// document.cc:4374-4375), then the window load event: window.onload, then the <body
+	// onload="..."> attribute (per HTML, an event handler for the Window's
+	// load event; many WPT tests use this form directly), then load
+	// listeners. A handler that throws does not keep the others from
+	// running.
 	runLoadTask(func() error {
+		ctx.setReadyState(readyStateComplete)
 		var err error
 		if onloadVal := e.vm.Get("onload"); onloadVal != nil &&
 			!goja.IsUndefined(onloadVal) && !goja.IsNull(onloadVal) {
@@ -509,12 +520,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 				}
 			}
 		}
-		if onloadAttr := bodyOnloadHandler(doc); onloadAttr != "" {
+		if onloadAttr := bodyOnloadHandler(doc); onloadAttr != "" && !e.givenUp() {
 			if _, onloadErr := e.vm.RunString(onloadAttr); onloadErr != nil && err == nil {
 				err = fmt.Errorf("body onload: %w", onloadErr)
 			}
 		}
-		ctx.fireDocumentLoadListeners()
+		ctx.dispatchWindowLoadEvent()
 		return err
 	})
 
@@ -527,7 +538,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// from its ImageLoader instead.
 	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
-			if node != doc.Root && node.TagName != "img" && ctx.hasEventListeners(node, "load") {
+			if node != doc.Root && node != ctx.window && node.TagName != "img" && ctx.hasEventListeners(node, eventTypeLoad) {
 				ctx.dispatchEvent(node, "load", false)
 			}
 		}
@@ -544,8 +555,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 	return e.firstErr
 }
 
-// eventTypeDOMContentLoaded mirrors event_type_names::kDOMContentLoaded.
-const eventTypeDOMContentLoaded = "DOMContentLoaded"
+// eventTypeDOMContentLoaded and eventTypeReadystatechange mirror
+// event_type_names::kDOMContentLoaded and ::kReadystatechange.
+const (
+	eventTypeDOMContentLoaded = "DOMContentLoaded"
+	eventTypeReadystatechange = "readystatechange"
+)
 
 // reportException records an uncaught exception of the page; nil is none.
 // The page goes on (HTML "report an exception",

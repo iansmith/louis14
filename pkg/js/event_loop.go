@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	"louis14/pkg/html"
@@ -44,7 +45,7 @@ func (e *Engine) resetEventLoop(documentTime time.Duration) {
 	e.deadline = documentTime + eventLoopTimeout
 	e.timeOrigin = e.doc.TimeOrigin
 	e.firstErr = nil
-	e.watchdog = taskWatchdog{}
+	e.watchdog = &taskWatchdog{}
 	e.tasks = nil
 	e.frameCallbacks = nil
 	e.callbacksToInvoke = nil
@@ -57,14 +58,28 @@ func (e *Engine) resetEventLoop(documentTime time.Duration) {
 // began, the tasks step posts (image load and error events) run after it,
 // and the wait for the screenshot sees what it did to the root element.
 // Script has run, so style needs an update.
-func (e *Engine) runTask(step func() error) error {
-	if e.watchdog.gaveUp {
+func (e *Engine) runTask(step func() error) (err error) {
+	if e.givenUp() {
 		return nil
 	}
 	defer e.guardTask()()
+	// Script entered through a goja call that has no error result (a
+	// value's toString, a getter) unwinds with a panic when it is
+	// interrupted or throws. It is the task's error.
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+		case *goja.InterruptedError:
+			err = r
+		case *goja.Exception:
+			err = r
+		default:
+			panic(r)
+		}
+	}()
 	e.doc.AnimationClock.NotifyTaskStart()
 	e.needsLayoutTreeUpdate = true
-	err := step()
+	err = step()
 	e.runPostedTasks()
 	e.observeRootElement()
 	return err
@@ -76,7 +91,7 @@ func (e *Engine) runTask(step func() error) error {
 // the frame, and the tasks a frame posted (an image's load event) run before
 // anything later.
 func (e *Engine) runEventLoop() {
-	for !e.screenshot.ready && !e.watchdog.gaveUp {
+	for !e.screenshot.ready && !e.givenUp() {
 		if len(e.tasks) > 0 {
 			_ = e.runTask(func() error { return nil })
 			continue
@@ -398,13 +413,23 @@ func (e *Engine) observeRootElement() {
 }
 
 // defaultTaskBudget is the wall-clock time a task may take before the page
-// is given up. Measured over 44 reftest sections at 0911f8dc, four at a
+// is given up (SetTaskBudget changes it). What is charged to a task is all
+// the time between its start and its end: its script, the layout its script
+// forces, the tasks it posts and, for an animation frame, the frame's style
+// and layout pass. Measured over 44 reftest sections at 0911f8dc, four at a
 // time (2026-12-10): the slowest task took 2.1 s (the blur that
 // filter-effects/support/simulate-backdrop-blur.js computes in script), the
-// next 1.4 s (the same script), every other one under 0.2 s. Ten seconds is
-// about five times the slowest, and a test and its reference that both
-// overrun still end inside the reftest runner's 30 s for one test.
-const defaultTaskBudget = 10 * time.Second
+// next 1.4 s (the same script), every other one under 0.2 s. Thirty seconds
+// leaves that task room under the race detector or a loaded machine, and is
+// as long as the reftest runner gives one test (perReftestTimeout): a task
+// that takes longer is a TIMEOUT there too.
+const defaultTaskBudget = 30 * time.Second
+
+// SetTaskBudget sets the wall-clock time one task may take before the page
+// is given up; see defaultTaskBudget.
+func (e *Engine) SetTaskBudget(budget time.Duration) {
+	e.taskBudget = budget
+}
 
 // ErrTaskDidNotReturn is what a task stopped by the watchdog is interrupted
 // with; Execute's error wraps it when the page was given up.
@@ -425,42 +450,57 @@ type taskWatchdog struct {
 	// armed is true while a task is guarded: the tasks and script steps
 	// inside it are covered by its watchdog.
 	armed bool
-	// gaveUp is true once a task used up its budget. The runtime stays
-	// interrupted, so no script of the page runs again, and no further task
-	// or frame is started.
-	gaveUp bool
+	// expired is set, by the timer's goroutine, when a task has used up its
+	// budget: the page is given up for the rest of Execute (givenUp).
+	expired atomic.Bool
+	// reported is true once the page's error says so.
+	reported bool
 }
 
 // guardTask arms the watchdog for the task that begins and returns the
 // function that ends the guard, to be called when the task returns. A task
 // that takes longer than Engine.taskBudget of wall-clock time is interrupted
 // (goja.Runtime.Interrupt stops the script at its next instruction) and the
-// page is given up: the exception is reported and nothing of the page runs
-// after it. The budget covers the whole task, the layout its script forces
-// included.
+// page is given up: the error is reported and no script of the page is
+// entered after it (givenUp).
 func (e *Engine) guardTask() (done func()) {
-	if e.watchdog.armed || e.watchdog.gaveUp {
+	watchdog := e.watchdog
+	if watchdog.armed || watchdog.expired.Load() {
 		return func() {}
 	}
-	e.watchdog.armed = true
+	watchdog.armed = true
 	budget := e.taskBudget
 	fired := make(chan struct{})
 	timer := time.AfterFunc(budget, func() {
+		watchdog.expired.Store(true)
 		e.vm.Interrupt(ErrTaskDidNotReturn)
 		close(fired)
 	})
 	return func() {
-		e.watchdog.armed = false
-		if timer.Stop() {
-			return
+		watchdog.armed = false
+		if !timer.Stop() {
+			// The timer fired, or is firing.
+			<-fired
 		}
-		// The timer fired, or is firing: once it has interrupted the
-		// runtime, the interrupt stays for the rest of Execute.
-		<-fired
-		e.watchdog.gaveUp = true
-		e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", ErrTaskDidNotReturn, budget))
+		if watchdog.expired.Load() && !watchdog.reported {
+			watchdog.reported = true
+			e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", ErrTaskDidNotReturn, budget))
+		}
 	}
 }
 
-// SetTaskBudget is a stub until the implementation commit.
-func (e *Engine) SetTaskBudget(time.Duration) {}
+// givenUp reports whether the page was given up: a task used up its budget.
+// Every entry into the page's script asks first, and none is made after. The
+// interrupt that stopped the task does not do that by itself: goja clears it
+// when the interrupted call returns to Go (Runtime.leaveAbrupt), so the next
+// callback of the same task would run, and never return if it is endless
+// too. The interrupt is issued again here, so that an entry made without
+// asking is stopped at its first instruction; Execute clears it when it
+// returns.
+func (e *Engine) givenUp() bool {
+	if !e.watchdog.expired.Load() {
+		return false
+	}
+	e.vm.Interrupt(ErrTaskDidNotReturn)
+	return true
+}
