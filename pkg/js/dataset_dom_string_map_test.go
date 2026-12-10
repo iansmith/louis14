@@ -86,3 +86,84 @@ func TestDatasetDrivesInsertion(t *testing.T) {
 		if (p.childNodes[2].textContent !== " ") throw new Error("inserted text: " + JSON.stringify(p.childNodes[2].textContent));
 	`)
 }
+
+// A name with no data-* attribute is not intercepted by the named getter, so
+// the lookup continues on the prototype chain.
+func TestDatasetGetFallsBackToPrototype(t *testing.T) {
+	runDatasetScript(t, `<div id="el" data-foo="x"></div>`, `
+		var d = document.getElementById("el").dataset;
+		if (typeof d.hasOwnProperty !== "function") throw new Error("hasOwnProperty: " + typeof d.hasOwnProperty);
+		if (d.hasOwnProperty("foo") !== true) throw new Error("hasOwnProperty('foo') is not true");
+		if (d.hasOwnProperty("bar") !== false) throw new Error("hasOwnProperty('bar') is not false");
+		if (typeof ("" + d) !== "string") throw new Error("string conversion failed");
+		if (d.bar !== undefined) throw new Error("bar: " + d.bar);
+	`)
+}
+
+// A DeleteItem that removes nothing is "not intercepted": the delete
+// succeeds, so strict-mode code does not throw.
+func TestDatasetDeleteMissingInStrictMode(t *testing.T) {
+	runDatasetScript(t, `<div id="el" data-keep="k"></div>`, `
+		"use strict";
+		var el = document.getElementById("el");
+		if (delete el.dataset.missing !== true) throw new Error("delete of a missing name is not true");
+		if (delete el.dataset["in-valid"] !== true) throw new Error("delete of an invalid name is not true");
+		if (el.dataset.keep !== "k") throw new Error("keep: " + el.dataset.keep);
+	`)
+}
+
+// SetItem goes through Element::setAttribute, which throws
+// InvalidCharacterError for a name that is not a valid attribute local name.
+func TestDatasetSetItemInvalidAttributeName(t *testing.T) {
+	runDatasetScript(t, `<div id="el"></div>`, `
+		var el = document.getElementById("el");
+		var bad = ["a b", "a=b", "a>b", "a/b", "a\tb"];
+		for (var i = 0; i < bad.length; i++) {
+			var name = "";
+			try { el.dataset[bad[i]] = "x"; } catch (e) { name = e.name; }
+			if (name !== "InvalidCharacterError") throw new Error(JSON.stringify(bad[i]) + " threw " + JSON.stringify(name));
+			if (el.hasAttribute("data-" + bad[i])) throw new Error("wrote attribute data-" + bad[i]);
+		}
+		el.dataset["ok.name_1"] = "v";
+		if (el.getAttribute("data-ok.name_1") !== "v") throw new Error("valid name not written");
+	`)
+}
+
+// Only attributes IsValidAttributeName accepts (no ASCII uppercase after
+// "data-") back a dataset property.
+func TestDatasetIgnoresUppercaseAttributeNames(t *testing.T) {
+	runDatasetScript(t, `<div id="el"></div>`, `
+		var el = document.getElementById("el");
+		el.setAttribute("data-fooBar", "up");
+		if (el.dataset.fooBar !== undefined) throw new Error("fooBar from data-fooBar: " + el.dataset.fooBar);
+		if ("fooBar" in el.dataset) throw new Error("'fooBar' in dataset with only data-fooBar");
+		el.setAttribute("data-foo-bar", "low");
+		for (var i = 0; i < 20; i++) {
+			if (el.dataset.fooBar !== "low") throw new Error("fooBar: " + el.dataset.fooBar);
+		}
+		if (Object.keys(el.dataset).join("|") !== "fooBar") throw new Error("keys: " + Object.keys(el.dataset).join("|"));
+	`)
+}
+
+// dataset is an Element member: a Text node has none.
+func TestDatasetNotOnTextNodes(t *testing.T) {
+	runDatasetScript(t, `<div id="el" data-a="1">text</div>`, `
+		var text = document.getElementById("el").firstChild;
+		if (text.nodeType !== 3) throw new Error("nodeType: " + text.nodeType);
+		if (text.dataset !== undefined) throw new Error("text.dataset: " + typeof text.dataset);
+		if ("dataset" in text) throw new Error("'dataset' in text");
+		if (Object.keys(text).indexOf("dataset") !== -1) throw new Error("dataset in Object.keys(text)");
+		var el = document.getElementById("el");
+		if (!("dataset" in el)) throw new Error("'dataset' in element is false");
+		if (Object.keys(el).indexOf("dataset") === -1) throw new Error("dataset not in Object.keys(element)");
+	`)
+}
+
+// HTMLElement.dataset is [SameObject].
+func TestDatasetSameObject(t *testing.T) {
+	runDatasetScript(t, `<div id="el"></div><div id="other"></div>`, `
+		var el = document.getElementById("el");
+		if (el.dataset !== el.dataset) throw new Error("el.dataset !== el.dataset");
+		if (el.dataset === document.getElementById("other").dataset) throw new Error("two elements share a dataset");
+	`)
+}
