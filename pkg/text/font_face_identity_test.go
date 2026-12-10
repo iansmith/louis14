@@ -126,3 +126,98 @@ func TestLookupLastDeclaredOfEqualFacesWins(t *testing.T) {
 		t.Errorf("character outside the last face's range: %q, want the first declared %q", got, first)
 	}
 }
+
+// A face whose source is fetched but is not a font is not one of the
+// family's faces: CSSSegmentedFontFace::GetFontData skips a face that is
+// not IsValid (core/css/css_segmented_font_face.cc:127-129 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Declared last, it must not
+// win over the valid face before it.
+func TestLookupSkipsFaceThatDidNotParse(t *testing.T) {
+	ahem, err := os.ReadFile(DefaultFontConfig().Ahem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := func(url string) ([]byte, error) {
+		if url == "ahem.ttf" {
+			return ahem, nil
+		}
+		return []byte("this is not a font file"), nil
+	}
+	registry := NewFontRegistry()
+	valid, err := registry.RegisterFontFace("UnparsedLast", "ahem.ttf", "", "normal", "normal", fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if path, err := registry.RegisterFontFace("UnparsedLast", "garbage.ttf", "", "normal", "normal", fetcher); err == nil {
+		t.Fatalf("registering bytes that are not a font succeeded with path %q", path)
+	}
+	if got := registry.Lookup("UnparsedLast", false, false); got != valid {
+		t.Errorf("Lookup gives %q, want the valid face %q", got, valid)
+	}
+	if got := registry.LookupForCodepoint("UnparsedLast", 'X', false, false, css.FontSynthesisStyleAuto); got != valid {
+		t.Errorf("LookupForCodepoint gives %q, want the valid face %q", got, valid)
+	}
+	if m := openFont(registry.Lookup("UnparsedLast", false, false), 40); m.FontID < 0 {
+		t.Errorf("the family's font does not open (FontID %d)", m.FontID)
+	}
+}
+
+// A lookup without a character asks for the family's primary font, which
+// Blink determines with a space (FontFallbackList::
+// PrimarySimpleFontDataWithSpace, platform/fonts/font_fallback_list.h:73-83
+// → DeterminePrimarySimpleFontDataCore → SegmentedFontData::
+// FontDataForCharacter, font_fallback_list.cc:88-115,
+// segmented_font_data.cc:33-40 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// the last declared face whose unicode-range contains U+0020. A later face
+// restricted to other characters is not it.
+func TestLookupWithoutCharacterIsPrimaryFont(t *testing.T) {
+	ahem, err := os.ReadFile(DefaultFontConfig().Ahem)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other, err := os.ReadFile(DefaultFontConfig().Bold)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fetcher := func(url string) ([]byte, error) {
+		if url == "ahem.ttf" {
+			return ahem, nil
+		}
+		return other, nil
+	}
+	registry := NewFontRegistry()
+	whole, err := registry.RegisterFontFace("PrimaryFace", "ahem.ttf", "", "normal", "normal", fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	onlyA, err := registry.RegisterFontFace("PrimaryFace", "other.ttf", "", "normal", "normal", fetcher)
+	if err != nil {
+		t.Fatal(err)
+	}
+	registry.SetUnicodeRanges(onlyA, []css.UnicodeRange{{From: 'A', To: 'A'}})
+
+	if got := registry.Lookup("PrimaryFace", false, false); got != whole {
+		t.Errorf("Lookup gives %q, want the face containing a space %q", got, whole)
+	}
+	if got := registry.LookupForCodepoint("PrimaryFace", 0, false, false, css.FontSynthesisStyleAuto); got != whole {
+		t.Errorf("LookupForCodepoint without a character gives %q, want %q", got, whole)
+	}
+	if got := registry.LookupForCodepoint("PrimaryFace", 'A', false, false, css.FontSynthesisStyleAuto); got != onlyA {
+		t.Errorf("LookupForCodepoint for A gives %q, want the later face for A %q", got, onlyA)
+	}
+
+	// No face of the family contains a space: this lookup has no coverage
+	// gate, so the family still answers, with its last declared face.
+	registry = NewFontRegistry()
+	for _, url := range []string{"ahem.ttf", "other.ttf"} {
+		path, err := registry.RegisterFontFace("NoSpaceFace", url, "", "normal", "normal", fetcher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		registry.SetUnicodeRanges(path, []css.UnicodeRange{{From: 'A', To: 'A'}})
+		onlyA = path
+	}
+	if got := registry.Lookup("NoSpaceFace", false, false); got != onlyA {
+		t.Errorf("no face contains a space: Lookup gives %q, want the last declared %q", got, onlyA)
+	}
+}
