@@ -38,9 +38,7 @@ func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMain
 		if layouts == layoutViewMaxLayouts {
 			return result, space, offset
 		}
-		relative := rootRelativeOffset(result, space)
-		placement := PhysicalOffset{X: offset.X + relative.X, Y: offset.Y + relative.Y}
-		if !view.updateAfterLayout(layoutViewScrollableOverflow(result.Fragment, placement, rootWDM, content, root.ViewportDefiningElement())) {
+		if !view.updateAfterLayout(layoutViewScrollableOverflow(result.Fragment, offset, rootRelativeOffset(result, space), rootWDM, content, root.ViewportDefiningElement())) {
 			return result, space, offset
 		}
 	}
@@ -395,10 +393,23 @@ func resolvePositionedRootOffset(
 // overflow (LayoutView::DocumentRect, layout/layout_view.cc:801-804 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the view's padding rect
 // viewContent (LayoutView.OverflowClipRect) united with the overflow its root
-// fragment, placed at rootOffset, propagates — clamped to the view's
-// scroll origin, as for any scroll container, with the view in the root's
-// writing direction rootWDM (StyleResolver::PropagateStyleToViewport). The
-// view itself is a scroll container with no border or padding.
+// fragment propagates and with the view's inflow bounds — both clamped to
+// the view's scroll origin, as for any scroll container, with the view in
+// the root's writing direction rootWDM. The view itself is a scroll
+// container with no border or padding. The root sits at rootOffset, plus
+// rootRelative when relatively positioned.
+//
+// The inflow bounds are the margin box of the view's in-flow child, the
+// root, at its offset without relative positioning: a scroll container's
+// in-flow children extend its scrollable overflow by their margins
+// (BoxFragmentBuilder::AddChild, box_fragment_builder.cc:283-369, and
+// ScrollableOverflowCalculator::Result, scrollable_overflow_calculator.cc:
+// 103-120, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A negative
+// margin on the side the view scrolls towards shrinks the bounds by at most
+// the root's size; one on the other side counts as zero (:319-346).
+// louis14 ports inflow bounds for the view only: every other scroll
+// container's overflow still ends at its children's border boxes
+// (ScrollableOverflowCalculator's type doc).
 //
 // The view's fixed-position children are not in it (Blink's is_view_):
 // louis14 keeps them in the root fragment, whose own scrollable overflow
@@ -412,7 +423,7 @@ func resolvePositionedRootOffset(
 // fragment — the root's, or the body's among the root's children — when
 // the view judges its auto scrollbars (layoutRootInView); nil leaves it
 // out.
-func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset PhysicalOffset, rootWDM WritingDirectionMode, viewContent PhysicalRect, viewport *LayoutInputNode) geometry.PhysicalRect {
+func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode, viewContent PhysicalRect, viewport *LayoutInputNode) geometry.PhysicalRect {
 	view := geometry.PhysicalRect{
 		Offset: geometry.PhysicalOffsetFromF64Round(viewContent.Offset.X, viewContent.Offset.Y),
 		Size:   geometry.PhysicalSizeFromF64Round(viewContent.Size.Width, viewContent.Size.Height),
@@ -425,12 +436,32 @@ func layoutViewScrollableOverflow(root *PhysicalFragment, rootOffset PhysicalOff
 		paddingRect:        view,
 		scrollableOverflow: view,
 	}
-	offset := geometry.PhysicalOffsetFromF64Round(rootOffset.X, rootOffset.Y)
+	offset := geometry.PhysicalOffsetFromF64Round(rootOffset.X+rootRelative.X, rootOffset.Y+rootRelative.Y)
 	c.AddChild(root, offset)
 	if frag, fragOffset, ok := viewportDefiningFragment(root, viewport); ok && isScrollContainerBox(frag.Style, frag.Node) {
 		contents := frag.ScrollableOverflow()
 		contents.Offset = contents.Offset.Add(offset).Add(fragOffset)
 		c.addOverflow(contents, false)
+	}
+	if !rootIsOutOfFlow(root.Style) {
+		inlineSize := ToLogicalSize(viewContent.Size, rootWDM.WM).InlineSize
+		margins := ToPhysicalEdges(ResolveMargins(root.Style, rootWDM, inlineSize), rootWDM)
+		width, height := root.Size.WidthF64(), root.Size.HeightF64()
+		if c.hasLeftOverflow {
+			margins.Left, margins.Right = max(margins.Left, -width), max(margins.Right, 0)
+		} else {
+			margins.Left, margins.Right = max(margins.Left, 0), max(margins.Right, -width)
+		}
+		if c.hasTopOverflow {
+			margins.Top, margins.Bottom = max(margins.Top, -height), max(margins.Bottom, 0)
+		} else {
+			margins.Top, margins.Bottom = max(margins.Top, 0), max(margins.Bottom, -height)
+		}
+		inflowBounds := geometry.PhysicalRect{
+			Offset: geometry.PhysicalOffsetFromF64Round(rootOffset.X-margins.Left, rootOffset.Y-margins.Top),
+			Size:   geometry.PhysicalSizeFromF64Round(width+margins.Left+margins.Right, height+margins.Top+margins.Bottom),
+		}
+		c.scrollableOverflow = c.scrollableOverflow.UniteEvenIfEmpty(c.adjustOverflowForScrollOrigin(inflowBounds))
 	}
 	return c.Result()
 }

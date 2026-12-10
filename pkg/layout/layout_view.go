@@ -47,13 +47,6 @@ type LayoutView struct {
 	// horizontalMode and verticalMode are the scrollbar modes
 	// (calculateScrollbarModes).
 	horizontalMode, verticalMode ScrollbarMode
-	// hasPropagatedOverflow says whether a ScrollbarModeAuto scrollbar may
-	// appear when the document overflows: louis14 models it only when the
-	// viewport-defining element's overflow is not visible on both axes. A
-	// viewport whose overflow is auto on both axes because nothing set it
-	// (visible propagates as auto, style_resolver.cc:3599-3611) gets no
-	// scrollbar for a document that overflows it; Blink gives it one.
-	hasPropagatedOverflow bool
 	// hasHorizontalScrollbar and hasVerticalScrollbar are the view's
 	// scrollbars: the always-on ones, and the auto ones updateAfterLayout
 	// found needed.
@@ -103,29 +96,31 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 	return v
 }
 
-// calculateScrollbarModes sets the view's scrollbar modes from the
-// viewport-defining element's overflow: always off for hidden and clip,
-// always on for scroll, else auto. Mirrors LayoutView::
-// CalculateScrollbarModes (core/layout/layout_view.cc:650-780 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the overflow is read at
-// :724-757 and mapped at :759-777). A root <svg> embedded through an SVG
-// image keeps both modes auto whatever its overflow (:741-746).
+// calculateScrollbarModes sets the view's scrollbar modes: always off for
+// a frame view that cannot have scrollbars, else from the viewport-defining
+// element's overflow — always off for hidden and clip, always on for
+// scroll, else auto, which is what `visible` is to the viewport
+// (StyleResolver::PropagateStyleToViewport, style_resolver.cc:3599-3611).
+// Mirrors LayoutView::CalculateScrollbarModes (core/layout/layout_view.cc:
+// 650-780 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the frame owner's
+// scrolling="no" (:702-707) and LocalFrameView::CanHaveScrollbars
+// (:717-722) are ctx.FrameViewCannotHaveScrollbars; the overflow is read
+// at :724-757 and mapped at :759-777.
 //
-// Not ported: the frame owner's scrolling="no" (:702-707), a frameset body
-// (:710-715; louis14's parser does not make the frameset the body),
-// LocalFrameView::CanHaveScrollbars (:717-722), the
-// IgnoreMainFrameOverflowHiddenQuirk setting (:761-766), and a root <svg>
-// embedded through a frame (:748-754): louis14 parses every nested document
-// as HTML, so its document element is never an <svg>.
+// Not ported: a frameset body (:710-715; louis14's parser does not make
+// the frameset the body), the IgnoreMainFrameOverflowHiddenQuirk setting
+// (:761-766), and the root <svg> exits (:741-754): an SVG image's frame
+// view cannot have scrollbars at all, so the first is never reached, and
+// louis14 parses every nested document as HTML, so a frame's document
+// element is never an <svg>.
 func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInputNode) {
+	if ctx.FrameViewCannotHaveScrollbars {
+		v.horizontalMode, v.verticalMode = ScrollbarModeAlwaysOff, ScrollbarModeAlwaysOff
+		return
+	}
 	v.horizontalMode, v.verticalMode = ScrollbarModeAuto, ScrollbarModeAuto
 	viewport := root.ViewportDefiningElement()
 	if viewport == nil || viewport.Style() == nil {
-		return
-	}
-	// LayoutSVGRoot::IsEmbeddedThroughSVGImage: the document element <svg>
-	// of an SVG image's document (ComputeReplacedSize tests the same).
-	if !ctx.SVGRootContainerSize.IsEmpty() && IsInlineSVG(viewport) && viewport.IsDocumentElement() {
 		return
 	}
 	mode := func(overflow css.OverflowType) ScrollbarMode {
@@ -140,7 +135,6 @@ func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInp
 	style := viewport.Style()
 	v.horizontalMode = mode(style.GetOverflowX())
 	v.verticalMode = mode(style.GetOverflowY())
-	v.hasPropagatedOverflow = !style.IsOverflowVisibleAlongBothAxes()
 }
 
 // ComputeScrollbars returns the scrollbars and scrollbar gutters the view
@@ -242,15 +236,10 @@ func (v *LayoutView) OverflowClipRect() PhysicalRect {
 // in changed: a scrollbar that fills a gutter already reserved, or is as
 // thick as `scrollbar-width: none`, moves nothing.
 //
-// louis14 limits: nothing is judged for a viewport-defining element whose
-// overflow is visible on both axes (hasPropagatedOverflow), and no vertical
-// scrollbar is judged for an auto-height view (heightIsAuto): its height is
-// a placeholder the target does not have, and a target as tall as the
-// document scrolls nowhere vertically.
+// louis14 limit: no vertical scrollbar is judged for an auto-height view
+// (heightIsAuto): its height is a placeholder the target does not have, and
+// a target as tall as the document scrolls nowhere vertically.
 func (v *LayoutView) updateAfterLayout(scrollableOverflow geometry.PhysicalRect) bool {
-	if !v.hasPropagatedOverflow {
-		return false
-	}
 	before := v.OverflowClipRect()
 	client := before.Size
 	if v.horizontalMode == ScrollbarModeAuto && !v.hasHorizontalScrollbar &&
