@@ -301,3 +301,21 @@ func TestAnimationFrameEventQueue(t *testing.T) {
 		t.Error("IncrementTransitionGeneration did not advance the generation")
 	}
 }
+
+// ForgetComputedStyles drops every stored style, the pseudo-elements'
+// included, and leaves the animations alone.
+func TestForgetComputedStyles(t *testing.T) {
+	d := newModelDocument()
+	before := d.div.EnsurePseudoElement("before")
+	transition := d.transitionOn(d.div, "opacity", 1)
+	d.Root.ComputedStyle, d.div.ComputedStyle, before.ComputedStyle = "root", "div", "before"
+	d.ForgetComputedStyles()
+	if d.Root.ComputedStyle != nil || d.div.ComputedStyle != nil || before.ComputedStyle != nil {
+		t.Error("a stored style survived ForgetComputedStyles")
+	}
+	if d.div.GetPseudoElement("before") != before {
+		t.Error("ForgetComputedStyles removed the pseudo-element")
+	}
+	wantPlayState(t, &transition.Animation, AnimationPlayStateRunning)
+	(&Document{}).ForgetComputedStyles() // no root: nothing to do
+}

@@ -51,6 +51,10 @@ type Engine struct {
 	// bits louis14 does not have.
 	needsLayoutTreeUpdate bool
 
+	// frameEvents is what is left to deliver of the events of the animation
+	// frame in progress (deliverAnimationFrameEvents).
+	frameEvents []*html.TransitionEvent
+
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
 	// running (e.g. from a test, without the caller needing to thread the
@@ -255,6 +259,27 @@ func (e *Engine) SetLayoutSnapshot(styles map[*html.Node]*css.Style, boxes map[*
 // current DOM and returns its node→box index (see Engine.updateLayout).
 func (e *Engine) SetLayoutUpdater(update func() map[*html.Node]*layout.Box) {
 	e.updateLayout = update
+}
+
+// ExecuteWithLayout runs doc's scripts (Execute) for a render pipeline that
+// has run its first layout pass, first, and returns the boxes of the layout
+// pass that follows the scripts. newLayoutEngine builds the engine of every
+// later pass, configured as first was: the layouts script forces, the style
+// and layout update each animation frame ends with
+// (updateAllLifecyclePhases) and the final pass. Every pipeline that runs
+// script goes through here, so that each one runs the frame lifecycle: a
+// pipeline with no layout updater never recalculates style while script
+// runs, and its animations and transitions do not start until the final
+// pass. The error is Execute's; the boxes are valid either way.
+func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngine, newLayoutEngine func() *layout.LayoutEngine) ([]*layout.Box, error) {
+	e.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+	e.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+		le := newLayoutEngine()
+		le.Layout(doc)
+		return le.NodeBoxes()
+	})
+	err := e.Execute(doc)
+	return newLayoutEngine().Layout(doc), err
 }
 
 // HasScriptWork reports whether Execute has anything to run for doc: its

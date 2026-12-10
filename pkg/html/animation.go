@@ -96,12 +96,20 @@ func (e *ElementAnimations) Cancel() {
 		animation.Cancel()
 		animation.Update(TimingUpdateOnDemand)
 	}
+	e.CSSAnimations = nil
+	e.CancelTransitions()
+}
+
+// CancelTransitions cancels the element's CSS transitions and forgets them:
+// the transition part of CSSAnimations::Cancel
+// (core/animation/css/css_animations.cc:3311-3331 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *ElementAnimations) CancelTransitions() {
 	for _, property := range e.TransitionProperties() {
 		animation := e.Transitions[property].Animation
 		animation.Cancel()
 		animation.Update(TimingUpdateOnDemand)
 	}
-	e.CSSAnimations = nil
 	e.Transitions = nil
 }
 
@@ -137,6 +145,28 @@ func (n *Node) removedFrom() {
 	n.ClearPseudoElements()
 	for _, c := range n.Children {
 		c.removedFrom()
+	}
+}
+
+// ForgetComputedStyles drops the style every element and pseudo-element of
+// the document stored at its latest style recalc (Node.ComputedStyle), so
+// that the next recalc treats each as styled for the first time and starts
+// no transition. For a caller that skipped a style recalc script made
+// necessary: the stored styles no longer describe the previous frame. No
+// Blink analog: Blink never skips one.
+func (d *Document) ForgetComputedStyles() {
+	var forget func(n *Node)
+	forget = func(n *Node) {
+		n.ComputedStyle = nil
+		for _, pseudo := range n.pseudoElements {
+			pseudo.ComputedStyle = nil
+		}
+		for _, c := range n.Children {
+			forget(c)
+		}
+	}
+	if d.Root != nil {
+		forget(d.Root)
 	}
 }
 

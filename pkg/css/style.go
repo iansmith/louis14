@@ -163,6 +163,26 @@ type Style struct {
 	// transitions only, whose before-change style is built from it.
 	baseComputedStyle *Style
 
+	// afterChangeStyle is the style as it was before a style recalc wrote any
+	// transition's value over it, the element's own or one inherited from an
+	// ancestor; nil when it wrote none. It is the style a pseudo-element's
+	// after-change style inherits from (AfterChangeStyle). Mirrors
+	// TransitionUpdateState::after_change_style
+	// (core/animation/css/css_animations.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	afterChangeStyle *Style
+
+	// explicitInheritance is the set of properties whose cascaded value on
+	// this element is the `inherit` keyword: the complement of CascadedProps
+	// among the element's declarations, recorded with it. The per-property
+	// form of ComputedStyle::HasExplicitInheritance() (core/style/
+	// computed_style.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+	// CSSAnimations::EnsureAfterChangeStyleIfNecessary reads to tell whether
+	// a property that does not inherit by default can carry an ancestor's
+	// animated value. Shared by reference across Clone(); never mutated
+	// post-cascade.
+	explicitInheritance map[string]bool
+
 	// activeInterpolationsForAnimations is the set of properties the
 	// element's CSS animations set in this style. Mirrors the keys of
 	// CSSAnimationUpdate::ActiveInterpolationsForAnimations()
@@ -345,6 +365,11 @@ func (s *Style) baseComputedStyleOrThis() *Style {
 	return s
 }
 
+// AfterChangeStyle returns the style as it was before this style recalc
+// wrote transition values over it, or nil when it wrote none and the style
+// is its own after-change style. See the afterChangeStyle field.
+func (s *Style) AfterChangeStyle() *Style { return s.afterChangeStyle }
+
 // HasCurrentOpacityAnimation reports a current or in-effect animation of
 // opacity (ComputedStyle::HasCurrentOpacityAnimation).
 func (s *Style) HasCurrentOpacityAnimation() bool {
@@ -383,7 +408,8 @@ func (s *Style) Clone() *Style {
 		dst.AppliedTextDecorations = make([]AppliedTextDecoration, len(s.AppliedTextDecorations))
 		copy(dst.AppliedTextDecorations, s.AppliedTextDecorations)
 	}
-	dst.CascadedProps = s.CascadedProps       // shared by reference; never mutated post-cascade
+	dst.CascadedProps = s.CascadedProps // shared by reference; never mutated post-cascade
+	dst.explicitInheritance = s.explicitInheritance
 	dst.UAShadowHostData = s.UAShadowHostData // shared by reference; never mutated after AdjustHostStyle
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
 	dst.originalDisplay = s.originalDisplay

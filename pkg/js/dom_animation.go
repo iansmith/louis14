@@ -321,7 +321,10 @@ func (w *animationWrapper) effect() goja.Value {
 	_ = obj.Set("target", goja.Null())
 	_ = obj.Set("pseudoElement", goja.Null())
 	if target := w.animation.OwningElement(); target != nil {
-		_ = obj.Set("target", w.ctx.elementProxy(target.OriginatingElement()))
+		// A pseudo-element that was disposed of has no originating element.
+		if originating := target.OriginatingElement(); originating != nil {
+			_ = obj.Set("target", w.ctx.elementProxy(originating))
+		}
 		if target.IsPseudoElement() {
 			_ = obj.Set("pseudoElement", target.PseudoElementNameForEvents())
 		}
@@ -410,14 +413,34 @@ func (e *Engine) runInScript(fn func()) {
 // louis14 has no dirty bits and its style update is a full layout pass, so
 // the pass runs only when script has run since the last one
 // (needsLayoutTreeUpdate) and only for a document a style recalc can start,
-// update or end an animation in (css.DocumentMayAnimate); otherwise it
-// changes nothing a later pass does not compute again.
+// update or end an animation in (css.DocumentMayAnimate). The gate is a
+// louis14 optimisation with no Blink analog. What keeps it from showing:
+//
+//   - It reads the style sheets as script left them
+//     (Document::UpdateActiveStyleSheets runs first), so a transition or
+//     animation a script-inserted sheet declares opens it.
+//   - A skipped update cannot start, update or end an animation: the
+//     document declares none and its timeline has none.
+//   - A skipped update leaves the styles the elements stored
+//     (html.Node.ComputedStyle) behind the DOM, so they are forgotten
+//     (Document.ForgetComputedStyles): the next update stores new ones and
+//     starts no transition from a value committed frames earlier.
+//
+// One difference remains. After a skipped frame, the frame that first makes
+// the document able to animate starts no transition for a value that same
+// frame also changed; Blink starts one from the value the skipped frame
+// committed.
 func (e *Engine) updateAllLifecyclePhases() {
 	if e.doc == nil {
 		return
 	}
-	if e.needsLayoutTreeUpdate && e.ctx != nil && css.DocumentMayAnimate(e.doc) {
-		e.ctx.updateStyleAndLayoutTree()
+	if e.needsLayoutTreeUpdate && e.ctx != nil {
+		e.doc.UpdateActiveStyleSheets()
+		if css.DocumentMayAnimate(e.doc) {
+			e.ctx.updateStyleAndLayoutTree()
+		} else {
+			e.doc.ForgetComputedStyles()
+		}
 	}
 	e.needsLayoutTreeUpdate = false
 	e.updateAnimations()
@@ -440,6 +463,9 @@ func (e *Engine) updateAllLifecyclePhases() {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the lifecycle update is the rest
 // of the frame.
 func (e *Engine) runAnimationFrame(callback goja.Callable) {
+	// A listener of the frame in progress asked for this frame: the rest of
+	// that frame's events come first (deliverAnimationFrameEvents).
+	e.deliverAnimationFrameEvents()
 	// What ran before the frame ran in the current frame: that frame ends
 	// (its style changes start their animations at its time) before the
 	// clock advances.
@@ -463,20 +489,34 @@ func (e *Engine) runAnimationFrame(callback goja.Callable) {
 // animation frame, the transition events, in queue order. Mirrors
 // ScriptedAnimationController::DispatchEvents
 // (core/dom/scripted_animation_controller.cc:127-174 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A TransitionEvent bubbles and
-// carries propertyName, elapsedTime in seconds and pseudoElement
-// (core/events/transition_event.idl @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *Engine) dispatchAnimationFrameEvents() {
 	if e.doc == nil || e.ctx == nil {
 		return
 	}
-	events := e.doc.TakeAnimationFrameEvents()
-	if len(events) == 0 {
-		return
-	}
-	e.needsLayoutTreeUpdate = true
-	for _, event := range events {
+	e.frameEvents = append(e.frameEvents, e.doc.TakeAnimationFrameEvents()...)
+	e.deliverAnimationFrameEvents()
+}
+
+// deliverAnimationFrameEvents dispatches what is left of the events of the
+// animation frame being delivered (Engine.frameEvents). A TransitionEvent
+// bubbles and carries propertyName, elapsedTime in seconds and pseudoElement
+// (core/events/transition_event.idl @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// The events stay on the engine while they are delivered because a listener
+// can call requestAnimationFrame, which here runs a whole frame before it
+// returns: that frame delivers the events still waiting before it begins
+// (runAnimationFrame), so the page sees one frame's events before anything
+// of a later frame. Blink runs such a callback after the frame's events, in
+// the same frame (ScriptedAnimationController::ServiceScriptedAnimations,
+// core/dom/scripted_animation_controller.cc:176-181 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) deliverAnimationFrameEvents() {
+	for len(e.frameEvents) > 0 {
+		event := e.frameEvents[0]
+		e.frameEvents = e.frameEvents[1:]
+		e.needsLayoutTreeUpdate = true
 		e.runInScript(func() {
 			e.ctx.dispatchEventWithInit(event.Target, event.Type, true, func(obj *goja.Object) {
 				_ = obj.Set("propertyName", event.PropertyName)

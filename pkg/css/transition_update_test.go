@@ -39,8 +39,8 @@ const transitionUpdateCSS = `<style>
 #lparent { margin-left: 100px; transition: margin-left 1s steps(2, start); }
 #lparent.on { margin-left: 0px; }
 #lchild { margin-inline-start: 0px; }
-@keyframes appear { 0% { display: none; } 100% { display: block; } }
-#t.reappear { opacity: 1; transition-property: opacity; display: none; animation: appear 1s; }
+@keyframes vanish { from { display: none; } to { display: none; } }
+#t.vanish { animation: vanish 1s; }
 </style>`
 
 // transitionFixture is a document whose element #t the tests restyle, with
@@ -581,7 +581,8 @@ func TestPseudoElementTransitions(t *testing.T) {
 	}
 	parentStyle := NewStyle()
 
-	UpdatePseudoElementTransitions(doc, originating, "before", pseudoStyle("0"), parentStyle)
+	first := pseudoStyle("0")
+	UpdatePseudoElementTransitions(doc, originating, "before", first, first, parentStyle)
 	pseudo := originating.GetPseudoElement("before")
 	if pseudo == nil {
 		t.Fatal("no ::before pseudo-element node")
@@ -590,7 +591,8 @@ func TestPseudoElementTransitions(t *testing.T) {
 		t.Fatal("a transition on the pseudo-element's first style")
 	}
 
-	UpdatePseudoElementTransitions(doc, originating, "before", pseudoStyle("1"), parentStyle)
+	second := pseudoStyle("1")
+	UpdatePseudoElementTransitions(doc, originating, "before", second, second, parentStyle)
 	transition := running(pseudo, "opacity")
 	if transition == nil {
 		t.Fatal("no transition on ::before")
@@ -616,7 +618,7 @@ func TestPseudoElementTransitions(t *testing.T) {
 		t.Errorf("event target/pseudoElement = %v / %q, want the originating element / ::before", events[0].Target, events[0].PseudoElement)
 	}
 	style := pseudoStyle("1")
-	UpdatePseudoElementTransitions(doc, originating, "before", style, parentStyle)
+	UpdatePseudoElementTransitions(doc, originating, "before", style, style, parentStyle)
 	wantOpacity(t, style, 0.5)
 
 	originating.ClearPseudoElement("before")
@@ -676,26 +678,44 @@ func TestTransitionValueNotCarriedToDeclaringChild(t *testing.T) {
 	wantProperty(t, styles[child], "margin-left", "0px")
 }
 
-// PR #596 review, finding 7: an element whose animation animates display
-// from none keeps that animation when it also has a transition in flight:
-// the frame its animated display is none in cancels its transitions, not its
-// CSS animations, and the element is displayed once the animation says so.
-func TestDisplayAnimationSurvivesTransitionCancel(t *testing.T) {
+// PR #596 review, finding 7: an animation that sets display: none on an
+// element whose base display is not none does not cancel itself, nor the
+// element's transitions; only a base display of none cancels them
+// (Element::RecalcOwnStyle, core/dom/element.cc:5614-5626 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b: "an animation shouldn't cancel
+// itself in this case"). The element is displayed again when the animation
+// ends.
+//
+// The finding's own scenario, an element whose base display is none, is
+// cancelled by the animation update before the transitions are looked at
+// (recordDisplayedStyle), as Blink cancels it; TestTransitionCancelledByDisplayNone
+// pins that.
+func TestDisplayNoneAnimationDoesNotCancelItself(t *testing.T) {
 	f := newTransitionFixture(t, `<div id="t"></div>`)
 	f.restyle("opaque")
 	f.frames(3)
-	f.wantRunning("opacity")
-	f.restyle("opaque reappear")
+	transition := f.wantRunning("opacity").Animation
+	f.restyle("opaque vanish")
 	if f.target.ElementAnimations == nil || len(f.target.ElementAnimations.CSSAnimations) != 1 {
 		t.Fatal("the recalc that started the display animation did not leave it on the element")
 	}
 	animation := f.target.ElementAnimations.CSSAnimations[0].Animation
+	if got := transition.CalculateAnimationPlayState(); got != html.AnimationPlayStateRunning {
+		t.Errorf("the opacity transition is %v, want running", got)
+	}
 	f.frames(3)
 	style := f.recalc()[f.target]
+	if len(f.target.ElementAnimations.CSSAnimations) != 1 || f.target.ElementAnimations.CSSAnimations[0].Animation != animation {
+		t.Error("the display animation was replaced")
+	}
 	if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStateRunning {
 		t.Errorf("the display animation is %v, want running", got)
 	}
-	if got := style.GetDisplay(); got != DisplayBlock {
-		t.Errorf("display three frames into the animation = %q, want block", got)
+	if got := style.GetDisplay(); got != DisplayNone {
+		t.Errorf("display while the animation runs = %q, want none", got)
+	}
+	f.frames(60)
+	if got := f.recalc()[f.target].GetDisplay(); got != DisplayBlock {
+		t.Errorf("display after the animation ended = %q, want block", got)
 	}
 }

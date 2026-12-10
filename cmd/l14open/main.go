@@ -61,8 +61,12 @@ func main() {
 	// Create a filesystem fetcher that resolves relative paths against the input file
 	fetcher := images.NewFilesystemFetcher(inputFile)
 
-	layoutEngine := layout.NewLayoutEngine(viewportWidth, viewportHeight)
-	layoutEngine.SetImageFetcher(fetcher)
+	newLayoutEngine := func() *layout.LayoutEngine {
+		le := layout.NewLayoutEngine(viewportWidth, viewportHeight)
+		le.SetImageFetcher(fetcher)
+		return le
+	}
+	layoutEngine := newLayoutEngine()
 	boxes := layoutEngine.Layout(doc)
 
 	renderer := render.NewRenderer(int(viewportWidth), int(viewportHeight))
@@ -73,14 +77,11 @@ func main() {
 	if js.HasScriptWork(doc) {
 		engine := js.New()
 		engine.SetImageFetcher(fetcher)
-		engine.SetLayoutSnapshot(layoutEngine.ComputedStyles(), layoutEngine.NodeBoxes())
-		if err := engine.Execute(doc); err != nil {
+		// Re-layout and re-render with JS modifications
+		boxes2, err := engine.ExecuteWithLayout(doc, layoutEngine, newLayoutEngine)
+		if err != nil {
 			log.Printf("js: %v", err)
 		}
-		// Re-layout and re-render with JS modifications
-		layoutEngine2 := layout.NewLayoutEngine(viewportWidth, viewportHeight)
-		layoutEngine2.SetImageFetcher(fetcher)
-		boxes2 := layoutEngine2.Layout(doc)
 		renderer = render.NewRenderer(int(viewportWidth), int(viewportHeight))
 		renderer.SetImageFetcher(fetcher)
 		renderer.Render(boxes2)

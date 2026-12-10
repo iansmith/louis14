@@ -1135,9 +1135,20 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 		node.ClearPseudoElement(pseudoType)
 		return nil
 	}
-	// The pseudo-element's style recalc runs its CSS transitions.
+	// The pseudo-element's style recalc runs its CSS transitions. parentStyle
+	// carries the values the originating element's transitions have reached;
+	// the pseudo-element's after-change style inherits from the originating
+	// element's after-change style instead
+	// (css.UpdatePseudoElementTransitions).
 	if b.document != nil {
-		css.UpdatePseudoElementTransitions(b.document, node, pseudoType, pseudoStyle, parentStyle)
+		afterChangeStyle := pseudoStyle
+		if parentAfterChangeStyle := parentStyle.AfterChangeStyle(); parentAfterChangeStyle != nil {
+			afterChangeStyle = css.ComputePseudoElementStyle(
+				node, pseudoType, b.stylesheets,
+				b.viewportWidth, b.viewportHeight, parentAfterChangeStyle,
+			)
+		}
+		css.UpdatePseudoElementTransitions(b.document, node, pseudoType, pseudoStyle, afterChangeStyle, parentStyle)
 	}
 
 	// CSS Lists 3: pseudo-elements participate in the counter scope.
