@@ -17,8 +17,13 @@ type datasetDOMStringMap struct {
 	element *elementAccessor
 }
 
-func newDatasetDOMStringMap(e *elementAccessor) goja.Value {
-	return e.ctx.vm.NewDynamicObject(&datasetDOMStringMap{element: e})
+// datasetProxy returns e's dataset, one object per element
+// (HTMLElement.dataset is [SameObject]).
+func (e *elementAccessor) datasetProxy() goja.Value {
+	if e.dataset == nil {
+		e.dataset = e.ctx.vm.NewDynamicObject(&datasetDOMStringMap{element: e})
+	}
+	return e.dataset
 }
 
 const dataAttributePrefix = "data-"
@@ -112,24 +117,37 @@ func convertPropertyNameToAttributeName(name string) string {
 	return b.String()
 }
 
+// isValidAttributeLocalName mirrors Document::IsValidAttributeLocalName
+// (core/dom/document.cc:7377-7383, ParseAttributeLocalName :572-585 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): at least one character, and no
+// ASCII whitespace, NUL, "/", "=" or ">".
+func isValidAttributeLocalName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, "\t\n\f\r \x00/=>")
+}
+
 // matchingAttribute returns the name of the attribute that name selects
 // (DatasetDOMStringMap::item / Contains, dataset_dom_string_map.cc:161-178).
+// Blink matches against every attribute, but an HTML element's attribute
+// names are ASCII-lowercased when set (Element::LowercaseIfNecessary), which
+// louis14's setAttribute does not do; the IsValidAttributeName filter keeps
+// an attribute with uppercase after "data-" from backing a property, as
+// GetNames already does, and leaves at most one attribute per name.
 func (d *datasetDOMStringMap) matchingAttribute(name string) (string, bool) {
 	for attr := range d.element.node.Attributes {
-		if propertyNameMatchesAttributeName(name, attr) {
+		if isValidAttributeName(attr) && propertyNameMatchesAttributeName(name, attr) {
 			return attr, true
 		}
 	}
 	return "", false
 }
 
-// Get is DatasetDOMStringMap::item; a name with no attribute is undefined
-// (the named property getter is not "supported" for it).
+// Get is DatasetDOMStringMap::item. A name with no attribute is not
+// intercepted: nil sends the lookup on to the prototype chain.
 func (d *datasetDOMStringMap) Get(key string) goja.Value {
 	if attr, ok := d.matchingAttribute(key); ok {
 		return d.element.ctx.vm.ToValue(d.element.node.Attributes[attr])
 	}
-	return goja.Undefined()
+	return nil
 }
 
 // Set is DatasetDOMStringMap::SetItem (dataset_dom_string_map.cc:180-192).
@@ -140,7 +158,16 @@ func (d *datasetDOMStringMap) Set(key string, val goja.Value) bool {
 			Message: "'" + key + "' is not a valid property name.",
 		})
 	}
-	d.element.setAttribute(convertPropertyNameToAttributeName(key), val.String())
+	// Element::setAttribute's check (SetAttributeHinted,
+	// core/dom/element.cc:13535-13541).
+	attr := convertPropertyNameToAttributeName(key)
+	if !isValidAttributeLocalName(attr) {
+		d.element.ctx.throwDOMException(&css.RuleMutationError{
+			Name:    "InvalidCharacterError",
+			Message: "'" + attr + "' is not a valid attribute name.",
+		})
+	}
+	d.element.setAttribute(attr, val.String())
 	return true
 }
 
@@ -151,16 +178,15 @@ func (d *datasetDOMStringMap) Has(key string) bool {
 }
 
 // Delete is DatasetDOMStringMap::DeleteItem
-// (dataset_dom_string_map.cc:194-203).
+// (dataset_dom_string_map.cc:194-203). A DeleteItem that removes nothing is
+// not intercepted, and the ordinary delete of an absent property succeeds.
 func (d *datasetDOMStringMap) Delete(key string) bool {
-	if !isValidPropertyName(key) {
-		return false
+	if isValidPropertyName(key) {
+		attr := convertPropertyNameToAttributeName(key)
+		if _, ok := d.element.node.Attributes[attr]; ok {
+			d.element.removeAttribute(attr)
+		}
 	}
-	attr := convertPropertyNameToAttributeName(key)
-	if _, ok := d.element.node.Attributes[attr]; !ok {
-		return false
-	}
-	d.element.removeAttribute(attr)
 	return true
 }
 
