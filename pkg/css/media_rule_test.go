@@ -243,3 +243,99 @@ func TestMediaRuleNested(t *testing.T) {
 		})
 	}
 }
+
+// TestMediaRuleMathFunctions pins @media rules whose feature value is a
+// math function, as Blink evaluates the CSSMathExpressionNode tree
+// (third_party/blink/renderer/core/css/css_math_expression_node.cc,
+// CSSMathExpressionOperation::EvaluateOperator @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): 800x600 viewport, device
+// pixel ratio 1, 8 bits per colour component.
+func TestMediaRuleMathFunctions(t *testing.T) {
+	cases := []struct {
+		name   string
+		atRule string
+		want   bool
+	}{
+		// Number-typed comparison and sign-related functions.
+		{"max of numbers", "@media (color: max(8, 1))", true},
+		{"min of numbers", "@media (color: min(8, 9))", true},
+		{"clamp of numbers", "@media (color: clamp(1, 8, 9))", true},
+		{"clamp of numbers, upper bound wins", "@media (color: clamp(1, 20, 8))", true},
+		{"max of numbers, no match", "@media (color: max(8, 9))", false},
+		{"max as a pixel ratio, too high", "@media (-webkit-min-device-pixel-ratio: max(2, 3))", false},
+		{"min as a pixel ratio", "@media (-webkit-min-device-pixel-ratio: min(1, 3))", true},
+		{"abs of a number, too high", "@media (min-color: abs(-9))", false},
+		{"abs of a number", "@media (min-color: abs(-8))", true},
+		{"abs inside calc, too wide", "@media (min-width: calc(abs(-900) * 1px))", false},
+		{"abs inside calc", "@media (min-width: calc(abs(-800) * 1px))", true},
+		{"sign inside calc", "@media (width: calc(sign(-3) * -800px))", true},
+		{"sign of numbers", "@media (min-color: calc(sign(5) * 9))", false},
+		// (width: <number>) is valid only for 0; sign(-3) is -1, so the
+		// feature is a <general-enclosed>, which is unknown.
+		{"sign as a width is not a length", "@media (width: sign(-3))", false},
+		{"sign as a width is not a length, negated", "@media not (width: sign(-3))", false},
+		{"sign of zero as a width", "@media (min-width: sign(0))", true},
+
+		// A number token is clamped to the float range
+		// (CSSParserToken::CSSParserToken, css_parser_token.cc:36-46).
+		{"huge literal min-width", "@media (min-width: 1e999px)", false},
+		{"huge calc min-width", "@media (min-width: calc(1e999px))", false},
+		{"huge calc max-width", "@media (max-width: calc(1e999px))", true},
+		{"huge calc number", "@media (min-color: calc(1e999))", false},
+		{"huge negative calc min-width", "@media (min-width: calc(-1e999px + 1px))", true},
+
+		// The calc keywords (CSSMathExpressionNodeParser::ParseValue).
+		{"infinity max-width", "@media (max-width: calc(infinity * 1px))", true},
+		{"infinity min-width", "@media (min-width: calc(infinity * 1px))", false},
+		{"-infinity min-width", "@media (min-width: calc(-infinity * 1px))", true},
+		{"infinity, upper case", "@media (max-width: calc(INFINITY * 1px))", true},
+		// NaN is censored to zero (CSSMathFunctionValue::ClampToPermittedRange).
+		{"NaN min-width", "@media (min-width: calc(NaN * 1px))", true},
+		{"NaN width", "@media (width: calc(nan * 1px))", false},
+		// pi + 5 rounds to 8.
+		{"pi", "@media (color: calc(pi + 5))", true},
+		{"e", "@media (color: calc(e + 5))", true},
+
+		// An invalid calculation inside sign() is no value.
+		{"sign of length squared", "@media (min-width: calc(sign(1px * 1px) * 1px))", false},
+		{"sign of length squared, negated", "@media not (min-width: calc(sign(1px * 1px) * 1px))", false},
+		{"sign of length plus number", "@media (color: sign(1px + 1))", false},
+		{"sign of length plus number, negated", "@media not (color: sign(1px + 1))", false},
+		{"abs of length plus number, negated", "@media not (min-width: abs(1px + 1))", false},
+
+		// Container query length units resolve against the viewport outside
+		// a container.
+		{"cqmin", "@media (height: 100cqmin)", true},
+		{"cqmin is not the width", "@media (width: 100cqmin)", false},
+		{"cqmax", "@media (width: 100cqmax)", true},
+		{"cqmax is not the height", "@media (height: 100cqmax)", false},
+		{"cqmax inside calc", "@media (width: calc(50cqmax + 400px))", true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := mediaRuleApplies(t, c.atRule); got != c.want {
+				t.Errorf("%s { ... } applies = %v, want %v", c.atRule, got, c.want)
+			}
+		})
+	}
+}
+
+// A math function whose value needs a percentage basis (a sub-expression
+// mixing a length and a percentage) cannot be a media feature value: there
+// is no layout to resolve it against. no Blink analog: Blink DCHECKs that
+// the expression has a canonical value
+// (CSSMathFunctionValue::ComputeValueInCanonicalUnit,
+// css_math_function_value.cc:126-135 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 makes the feature a
+// <general-enclosed>, which is unknown, rather than give it a made-up value.
+func TestMediaRuleMathFunctionNeedingLayout(t *testing.T) {
+	for _, text := range []string{
+		"(color: sign(1px + 50%))",
+		"(min-width: calc(sign(1px + 50%) * 1px))",
+		"(min-color: abs(sign(1px + 50%)))",
+	} {
+		if got := evalMediaQueryText(t, text, 800, 600); got != KleeneUnknown {
+			t.Errorf("%s = %v, want unknown", text, got)
+		}
+	}
+}

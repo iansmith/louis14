@@ -144,3 +144,31 @@ func TestCSSParserTokenStream(t *testing.T) {
 		}
 	})
 }
+
+// AtIdent compares ASCII case-insensitively (EqualIgnoringASCIICase,
+// css_parsing_utils.h:1039-1042 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the Kelvin sign and the long
+// s, which Unicode case folding makes equal to k and s, are other
+// identifiers.
+func TestAtIdent(t *testing.T) {
+	cases := []struct {
+		input, ident string
+		want         bool
+	}{
+		{"and", "and", true},
+		{"AND", "and", true},
+		{"aNd", "and", true},
+		{"andy", "and", false},
+		{"an", "and", false},
+		{"K", "k", false},
+		{"ſcreen", "screen", false},
+		{"SCREEN", "screen", true},
+		{"and(", "and", false},
+		{"'and'", "and", false},
+	}
+	for _, c := range cases {
+		if got := AtIdent(NewCSSParserTokenStream(c.input).Peek(), c.ident); got != c.want {
+			t.Errorf("AtIdent(%q, %q) = %v, want %v", c.input, c.ident, got, c.want)
+		}
+	}
+}

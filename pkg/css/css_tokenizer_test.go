@@ -2,6 +2,7 @@ package css
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"testing"
 )
@@ -174,6 +175,33 @@ func TestCSSTokenizer(t *testing.T) {
 	for _, c := range cases {
 		if got := tokenize(c.input); got != c.want {
 			t.Errorf("tokens of %q:\n got %s\nwant %s", c.input, got, c.want)
+		}
+	}
+}
+
+// A numeric token's value is clamped to the range of a float
+// (CSSParserToken::CSSParserToken, css_parser_token.cc:36-46 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a number too large for a
+// double is the largest float, not an infinity.
+func TestCSSTokenizerClampsNumbers(t *testing.T) {
+	cases := []struct {
+		input string
+		want  float64
+	}{
+		{"1e999", math.MaxFloat32},
+		{"-1e999", -math.MaxFloat32},
+		{"1e999px", math.MaxFloat32},
+		{"-1e999px", -math.MaxFloat32},
+		{"1e999%", math.MaxFloat32},
+		{"1e39", math.MaxFloat32},
+		{"1e38", 1e38},
+		{"-1e38", -1e38},
+		{"1e-999", 0},
+	}
+	for _, c := range cases {
+		token := NewCSSTokenizer(c.input).TokenizeSingle()
+		if got := token.NumericValue(); got != c.want {
+			t.Errorf("%s: numeric value %v, want %v", c.input, got, c.want)
 		}
 	}
 }
