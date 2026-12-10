@@ -62,6 +62,29 @@ func (n *LayoutInputNode) FirstBodyElement() *LayoutInputNode {
 	return root.layoutObjectFor(body)
 }
 
+// ViewportDefiningElement returns the layout object of the element whose
+// overflow propagates to the viewport: the first <body> when the <html>
+// document element has visible overflow and containment applies to
+// neither, else the document element; nil when n is outside the document's
+// layout tree. Mirrors Document::ViewportDefiningElement
+// (core/dom/document.cc:4147-4180 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *LayoutInputNode) ViewportDefiningElement() *LayoutInputNode {
+	root := n.DocumentElement()
+	if root == nil {
+		return nil
+	}
+	rootStyle := root.Style()
+	if rootStyle == nil || !rootStyle.IsOverflowVisibleAlongBothAxes() {
+		return root
+	}
+	body := root.FirstBodyElement()
+	if body == nil || ShouldStopBodyPropagation(root) || ShouldStopBodyPropagation(body) {
+		return root
+	}
+	return body
+}
+
 // layoutObjectFor returns the node in n's subtree whose DOM node is dom.
 func (n *LayoutInputNode) layoutObjectFor(dom *html.Node) *LayoutInputNode {
 	if n.DOMNode == dom {

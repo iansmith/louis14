@@ -373,6 +373,15 @@ type Document struct {
 	// (core/dom/document.h:1693, :3088 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520). The zero value reads time 0.
 	AnimationClock AnimationClock
+
+	// timeline is the document's default animation timeline; see Timeline.
+	timeline *DocumentTimeline
+
+	// EnqueueMicrotask queues fn on the script engine's microtask queue; nil
+	// when no script engine runs the document. Animations notify a finished
+	// state through it (Animation.ScheduleAsyncFinish). Mirrors
+	// ExecutionContext::GetAgent()->event_loop()->EnqueueMicrotask.
+	EnqueueMicrotask func(fn func())
 }
 
 // Range is a simplified DOM Range: a pair of boundary points
@@ -451,6 +460,10 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	if d == nil || removed == nil {
 		return
 	}
+	// The callers detach a subtree in ways that do not all go through
+	// Node.RemoveChild (innerHTML, replaceChildren), so the removal steps
+	// of the subtree's elements run here as well.
+	removed.removedFrom()
 	if d.FocusedElement != nil && removed.Contains(d.FocusedElement) {
 		d.SetFocusedElement(nil)
 	}
@@ -610,6 +623,7 @@ func (n *Node) RemoveChild(child *Node) *Node {
 		if c == child {
 			n.Children = append(n.Children[:i], n.Children[i+1:]...)
 			child.Parent = nil
+			child.removedFrom()
 			return child
 		}
 	}

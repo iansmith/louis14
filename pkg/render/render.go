@@ -713,57 +713,23 @@ func (r *Renderer) paintBoxes(boxes []*layout.Box) {
 }
 
 // IsViewportDefiningBody reports whether the given box is the BODY element
-// whose `overflow` property propagates to the viewport per CSS Overflow 3 §3.3
-// ("Overflow viewport propagation").
-//
-// Mirrors Blink's `Document::ViewportDefiningElement()` at chromium
-// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f
-// (third_party/blink/renderer/core/dom/document.h). Blink consults this lazily
-// at consumer sites (`LayoutView::CalculateScrollbarModes`,
-// `ViewPainter::PaintRootElementGroup`); louis14 mirrors that pattern by
-// querying it at paint-layer construction.
-//
-// The body's overflow propagates iff:
-//  1. The box's parent is the root element (i.e. <html>).
-//  2. The root element's overflow is `visible` on both axes (else root keeps
-//     its own overflow on the viewport per spec rule 1).
-//  3. Neither root nor body has any form of CSS containment (per CSS Contain
-//     1/2 §3 — containment disables canvas-machinery propagation).
-//  4. The box's DOM node is the FIRST body element in the root's DOM-children
-//     (per HTML spec's `Document.body`). The first DOM body is the ONLY
-//     candidate — if that body has `display: none` and therefore generates no
-//     box, propagation is disabled entirely (the second body does NOT inherit
-//     candidacy). Mirrors Blink's `Document::body()` → `ViewportDefiningElement`
-//     fallback path.
+// whose `overflow` property propagates to the viewport per CSS Overflow 3
+// §3.3 ("Overflow viewport propagation"): the document's viewport-defining
+// element (layout.LayoutInputNode.ViewportDefiningElement, Blink's
+// Document::ViewportDefiningElement) when that is the body and not the
+// root. Blink consults it lazily at consumer sites
+// (`LayoutView::CalculateScrollbarModes`, `ViewPainter::
+// PaintRootElementGroup`); louis14 mirrors that pattern by querying it at
+// paint-layer construction.
 //
 // When this returns true, callers should treat the body's own `overflow` as
 // `visible` (no body-local clip) — the actual overflow is owned by the
 // viewport instead.
 func IsViewportDefiningBody(box *layout.Box) bool {
-	if box == nil || box.Node == nil || box.Node.TagName != "body" {
+	if box == nil || box.Node == nil || box.Node.TagName != "body" || box.LayoutNode == nil {
 		return false
 	}
-	parent := box.Parent
-	if parent == nil || parent.Node == nil || parent.Node.TagName != "html" {
-		return false
-	}
-	// Spec rule 1: root must have overflow:visible on both axes for body to
-	// be the viewport-defining element. If root has non-visible overflow, the
-	// root is itself the viewport-defining element.
-	if parent.Style != nil {
-		if parent.Style.GetOverflowX() != css.OverflowVisible ||
-			parent.Style.GetOverflowY() != css.OverflowVisible {
-			return false
-		}
-	}
-	// CSS Contain 1/2 §3: containment on root or body suppresses propagation.
-	if layout.ShouldStopBodyPropagation(parent.LayoutNode) || layout.ShouldStopBodyPropagation(box.LayoutNode) {
-		return false
-	}
-	// Per HTML spec, `Document.body` is the FIRST body element in DOM order
-	// among the root's children — regardless of display, so a display:none
-	// first body (no layout object) disables propagation entirely.
-	return box.LayoutNode != nil && box.LayoutNode == box.LayoutNode.FirstBodyElement()
+	return box.LayoutNode == box.LayoutNode.ViewportDefiningElement()
 }
 
 // clampColor clamps RGBA values to [0,255] and returns a color.RGBA.
@@ -3188,12 +3154,12 @@ func backgroundClipRadiiForClip(layer *PaintLayer, rect layout.PhysicalRect, cli
 // body retains its own scrollbar. When the root itself has non-visible overflow,
 // the root — not the body — is the viewport-propagating element, and the body
 // keeps its own scrollbar.
-// paintScrollbars paints the classic scrollbar widget (track + thumb) into
-// the reserved gutter of a scroll container. Layout reserves the gutter as
-// box.Scrollbar insets (ComputeScrollbarLogicalEdges, CSS Overflow §3); the
-// vertical bar is on the physical right by default or the physical left for
-// horizontal RTL (placeVerticalScrollbarOnLeft), the horizontal bar on the
-// physical bottom. The vertical bar spans the full padding-box height and owns
+// paintScrollbars paints the classic scrollbar widget (track + thumb) of
+// each scrollbar a scroll container has, in the space layout reserved for
+// it (box.ComputeScrollbars, CSS Overflow §3); the vertical bar is on the
+// physical right by default or the physical left for horizontal RTL
+// (ShouldPlaceVerticalScrollbarOnLeft), the horizontal bar on the physical
+// bottom. The vertical bar spans the full padding-box height and owns
 // the corner; the horizontal bar fills the remaining width beside it.
 //
 // scrollbar-color maps the thumb and track colours (CSS Scrollbars 1); auto
@@ -3209,9 +3175,13 @@ func (r *Renderer) paintScrollbars(layer *PaintLayer) {
 	if box == nil || box.Style == nil {
 		return
 	}
-	sb := box.Scrollbar
-	if sb.Right <= 0 && sb.Left <= 0 && sb.Bottom <= 0 && sb.Top <= 0 {
-		return // no reserved classic-scrollbar gutter (the common case)
+	// Only the scrollbars that exist: a scrollbar-gutter reserved for a
+	// scrollbar the box does not have stays empty (RectForVerticalScrollbar
+	// / RectForHorizontalScrollbar, paint_layer_scrollable_area.cc:
+	// 1488-1527 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	sb := box.ComputeScrollbars(layout.ExcludeScrollbarGutter)
+	if sb.Right <= 0 && sb.Left <= 0 && sb.Bottom <= 0 {
+		return // no scrollbar (the common case)
 	}
 	// Skip boxes that do not own their scrollbar widget:
 	//   - The root <html> and a viewport-defining <body> propagate their
@@ -3499,12 +3469,13 @@ func (r *Renderer) fillLayerClipPath(layer *PaintLayer, rect layout.PhysicalRect
 // AdjustRectForScrolledContent (box_fragment_painter.cc:2321-2343 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it clips the context to the
 // overflow clip rect (LayoutBox::OverflowClipRect, layout_box.cc:2364-2416:
-// the padding box minus the scrollbars) and returns the paint rect of the
+// the padding box minus the scrollbars, not their empty gutters) and
+// returns the paint rect of the
 // scrolled contents with the borders at its ends — offset by the floored
 // −ScrollPosition and sized to ScrollSize plus the borders snapped to
 // whole pixels (ComputeSnappedBorders, box_painter_base.cc:1340-1345).
 func (r *Renderer) adjustRectForScrolledContent(box *layout.Box, rect layout.PhysicalRect) layout.PhysicalRect {
-	b, sb := box.Border, box.Scrollbar
+	b, sb := box.Border, box.ComputeScrollbars(layout.ExcludeScrollbarGutter)
 	x, y, w, h := backgroundClipRectForClip(box, rect, css.BackgroundClipPaddingBox)
 	r.dc.DrawRectangle(x+sb.Left, y+sb.Top, w-sb.Left-sb.Right, h-sb.Top-sb.Bottom)
 	r.dc.Clip()

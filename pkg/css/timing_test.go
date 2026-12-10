@@ -143,3 +143,29 @@ func TestStepsTimingFunctionEvaluate(t *testing.T) {
 		}
 	}
 }
+
+// LOU-1079: an iteration duration of 0 makes the active duration 0 even with
+// an infinite iteration count (TimingCalculations::MultiplyZeroAlwaysGivesZero
+// in AnimationEffect::EnsureNormalizedTiming,
+// core/animation/animation_effect.cc:105-115, timing_calculations.cc:69-80 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so `animation: k 0s infinite`
+// ends at 0 and is in its after phase at once.
+func TestTimingZeroDurationInfiniteIterationsEndsAtZero(t *testing.T) {
+	timing := Timing{IterationDuration: 0, IterationCount: math.Inf(1), TimingFunction: LinearTimingFunction{}}
+	if got := timing.EndTime(); got != 0 {
+		t.Errorf("EndTime = %v, want 0", got)
+	}
+	if rt := timing.Resolve(0); rt.Phase != PhaseAfter {
+		t.Errorf("phase at local time 0 = %v, want PhaseAfter", rt.Phase)
+	}
+	// A positive duration is still infinite.
+	timing.IterationDuration = 1
+	if got := timing.EndTime(); !math.IsInf(got, 1) {
+		t.Errorf("EndTime with a 1s duration = %v, want +Inf", got)
+	}
+	// Zero iterations of a positive duration is 0 as well.
+	timing.IterationCount = 0
+	if got := timing.EndTime(); got != 0 {
+		t.Errorf("EndTime with 0 iterations = %v, want 0", got)
+	}
+}

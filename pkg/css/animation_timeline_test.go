@@ -112,9 +112,11 @@ func TestCSSAnimationStartedAfterFramesSamplesTimelineTime(t *testing.T) {
 }
 
 func TestCSSAnimationPresentAtLoadHeldAtZero(t *testing.T) {
-	// A ticket-scope divergence from Blink, not Blink behaviour: an
-	// animation already running at the clock-0 style pass stays at local
-	// time 0, keeping the established t=0 model for load-time animations.
+	// An animation the clock-0 style pass starts is play-pending, held at
+	// 0, until a frame makes it ready (PendingAnimations::Update); no frame
+	// boundary runs here, so it stays at local time 0 however far the clock
+	// moves. The script engine runs the frame boundaries
+	// (TestCSSAnimationPendingAtLoadAdvancesOnceReady has one).
 	s := restyleAfterFrames(t, "go", "go", 3)
 	if got := opacityOf(t, s); got != 0 {
 		t.Errorf("opacity = %v, want 0", got)
@@ -278,5 +280,156 @@ func TestCSSAnimationNamedWhileStayingHiddenDoesNotStart(t *testing.T) {
 	s := restyleAfterFrames(t, "", "hidden-animate", 3)
 	if got, _ := s.Get("display"); got != "none" {
 		t.Errorf("display = %q, want \"none\"", got)
+	}
+}
+
+// LOU-1079: style resolution's CSS animations are CSSAnimation objects on the
+// document timeline (CSSAnimations::MaybeApplyPendingUpdate,
+// css_animations.cc:2382-2420 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+
+// soleAnimation returns the document's one animation.
+func soleAnimation(t *testing.T, doc *html.Document) *html.Animation {
+	t.Helper()
+	animations := doc.GetAnimations()
+	if len(animations) != 1 {
+		t.Fatalf("document has %d animations, want 1", len(animations))
+	}
+	return animations[0]
+}
+
+func TestCSSAnimationPendingAtLoadAdvancesOnceReady(t *testing.T) {
+	doc, err := html.Parse(timelineTestCSS + `<div id="target" class="go"></div>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	target := timelineTarget(t, doc)
+	ApplyStylesToDocument(doc, 800, 600)
+
+	animation := soleAnimation(t, doc)
+	cssAnimation := animation.AsCSSAnimation()
+	if cssAnimation == nil || cssAnimation.AnimationName() != "fade" {
+		t.Fatalf("the animation is not the CSSAnimation \"fade\"")
+	}
+	if animation.OwningElement() != target {
+		t.Error("owning element is not the target")
+	}
+	if !animation.PendingInternal() {
+		t.Error("a new animation is not play-pending")
+	}
+
+	// Frame 0 makes it ready at timeline time 0; three frames later its
+	// current time is the clock's.
+	doc.Timeline().GetPendingAnimations().Update()
+	if start, ok := animation.StartTimeInternal(); !ok || start != 0 {
+		t.Errorf("start time = %v (resolved %v), want 0", start, ok)
+	}
+	doc.AnimationClock.UpdateTime(3 * html.ApproximateFrameTime)
+	s := ApplyStylesToDocument(doc, 800, 600)[target]
+	want := (3 * html.ApproximateFrameTime).Seconds()
+	if got := opacityOf(t, s); math.Abs(got-want) > 1e-9 {
+		t.Errorf("opacity = %v, want %v", got, want)
+	}
+	if soleAnimation(t, doc) != animation {
+		t.Error("a later style pass replaced the running animation")
+	}
+}
+
+func TestCSSAnimationCancelledWhenNameIsDropped(t *testing.T) {
+	doc, err := html.Parse(timelineTestCSS + `<div id="target" class="go"></div>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	target := timelineTarget(t, doc)
+	ApplyStylesToDocument(doc, 800, 600)
+	animation := soleAnimation(t, doc)
+
+	target.Attributes["class"] = ""
+	ApplyStylesToDocument(doc, 800, 600)
+	if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStateIdle {
+		t.Errorf("play state = %v after the name is dropped, want idle", got)
+	}
+	if animation.OwningElement() != nil {
+		t.Error("a cancelled CSS animation keeps its owning element")
+	}
+	if n := len(doc.GetAnimations()); n != 0 {
+		t.Errorf("document has %d animations after the cancel, want 0", n)
+	}
+}
+
+// animation-play-state pauses and resumes the running animation
+// (css_animations.cc:1921-1953, :2322-2337), until script takes over the
+// play state (CSSAnimation::pause, css/css_animation.cc).
+func TestCSSAnimationPlayStateTogglesAnimation(t *testing.T) {
+	doc, err := html.Parse(timelineTestCSS + `<div id="target" class="go"></div>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	target := timelineTarget(t, doc)
+	ApplyStylesToDocument(doc, 800, 600)
+	animation := soleAnimation(t, doc)
+	frame := func() {
+		doc.Timeline().GetPendingAnimations().Update()
+		doc.AnimationClock.UpdateTime(doc.AnimationClock.CurrentTime() + html.ApproximateFrameTime)
+	}
+	frame()
+
+	target.Attributes["class"] = "held"
+	ApplyStylesToDocument(doc, 800, 600)
+	if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStatePaused {
+		t.Fatalf("play state = %v with animation-play-state: paused, want paused", got)
+	}
+	frame()
+	frame()
+	s := ApplyStylesToDocument(doc, 800, 600)[target]
+	held := html.ApproximateFrameTime.Seconds()
+	if got := opacityOf(t, s); math.Abs(got-held) > 1e-9 {
+		t.Errorf("opacity while paused = %v, want %v", got, held)
+	}
+
+	target.Attributes["class"] = "go"
+	ApplyStylesToDocument(doc, 800, 600)
+	if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStateRunning {
+		t.Errorf("play state = %v with animation-play-state: running, want running", got)
+	}
+
+	// Script pauses: the style's `running` no longer resumes it.
+	animation.AsCSSAnimation().Pause()
+	target.Attributes["class"] = "held"
+	ApplyStylesToDocument(doc, 800, 600)
+	target.Attributes["class"] = "go"
+	ApplyStylesToDocument(doc, 800, 600)
+	if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStatePaused {
+		t.Errorf("play state = %v after a script pause, want paused", got)
+	}
+}
+
+// A CSS animation script cancelled is idle, and a change of
+// animation-play-state does not revive it: CalculateAnimationUpdate toggles
+// the pause state by the animation's play state — idle: never; paused: only
+// to resume; running or finished: only to pause
+// (css_animations.cc:1939-1967 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationCancelledByScriptIgnoresPlayState(t *testing.T) {
+	doc, err := html.Parse(timelineTestCSS + `<div id="target" class="go"></div>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	target := timelineTarget(t, doc)
+	ApplyStylesToDocument(doc, 800, 600)
+	animation := soleAnimation(t, doc)
+	doc.Timeline().GetPendingAnimations().Update()
+
+	animation.Cancel()
+	for _, class := range []string{"held", "go", "held"} {
+		target.Attributes["class"] = class
+		s := ApplyStylesToDocument(doc, 800, 600)[target]
+		if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStateIdle {
+			t.Fatalf("class %q: play state = %v, want idle", class, got)
+		}
+		if got := opacityOf(t, s); got != 1 {
+			t.Errorf("class %q: opacity = %v, want 1 (a cancelled animation has no effect)", class, got)
+		}
+	}
+	if n := len(doc.GetAnimations()); n != 0 {
+		t.Errorf("document has %d animations, want 0", n)
 	}
 }

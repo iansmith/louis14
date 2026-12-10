@@ -197,8 +197,12 @@ func computePositionedRootIMCB(
 	autoInlineStart, autoInlineEnd, autoBlockStart, autoBlockEnd :=
 		PhysicalAutoMarginsToLogical(rawMargin, wdm)
 
-	// Root's border + padding. Root is its own child → parallel WDM.
+	// Root's border + padding. Root is its own child → parallel WDM. The
+	// root reserves no scrollbar-gutter of its own: it is the
+	// viewport-defining element, or its overflow is visible
+	// (hasScrollbarGutters).
 	rootGeom := ComputeFragmentGeometry(rootStyle, wdm)
+	rootGeom.Scrollbar = ToLogicalEdges(computeScrollbarsInternal(nil, rootStyle, wdm, ExcludeScrollbarGutter), wdm)
 	rootBPInline := rootGeom.InlineBorderPadding()
 	rootBPBlock := rootGeom.BlockBorderPadding()
 
