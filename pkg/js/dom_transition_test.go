@@ -34,7 +34,14 @@ const transitionTestCSS = `<style>
 // document.body attributes.
 func runLayoutScript(t *testing.T, root, body, script string) (*html.Document, *layout.LayoutEngine) {
 	t.Helper()
-	doc := parseHTML(t, `<html`+root+`>`+transitionTestCSS+`<body>`+body+`</body></html>`)
+	return runLayoutScripts(t, transitionTestCSS, root, body, script)
+}
+
+// runLayoutScripts is runLayoutScript for a document with its own style
+// sheet, css, and any number of scripts, each a task of its own.
+func runLayoutScripts(t *testing.T, css, root, body string, scripts ...string) (*html.Document, *layout.LayoutEngine) {
+	t.Helper()
+	doc := parseHTML(t, `<html`+root+`>`+css+`<body>`+body+`</body></html>`)
 	layoutPass := func() *layout.LayoutEngine {
 		e := layout.NewLayoutEngine(800, 600)
 		e.Layout(doc)
@@ -44,7 +51,7 @@ func runLayoutScript(t *testing.T, root, body, script string) (*html.Document, *
 	eng := New()
 	eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
 	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
-	doc.Scripts = append(doc.Scripts, script)
+	doc.Scripts = append(doc.Scripts, scripts...)
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
@@ -250,5 +257,156 @@ func TestAnimationFramesWhileWaiting(t *testing.T) {
 				t.Errorf("%d frames ran after the script, want %d to %d", frames, tc.minFrames, tc.maxFrames)
 			}
 		})
+	}
+}
+
+// PR #596 review, finding 2: a transition that exists only in a style sheet
+// script inserted is seen by the frame lifecycle, so the style change the
+// next frame makes starts its transition in that frame
+// (Document::UpdateStyleAndLayoutTree → StyleEngine::UpdateActiveStyleSheets,
+// core/css/style_engine.cc:674, runs before any style is read).
+func TestTransitionFromScriptInsertedStyleSheetStartsInItsFrame(t *testing.T) {
+	doc, final := runLayoutScripts(t, ``, ``, `<div id="u">x</div>`, `
+		var u = document.getElementById("u");
+		var sheet = document.createElement("style");
+		sheet.textContent = "#u { color: rgb(0, 0, 0); transition: color 1s linear; } #u.on { color: rgb(200, 0, 0); }";
+		document.body.appendChild(sheet);
+		requestAnimationFrame(function () {
+			u.className = "on";
+			requestAnimationFrame(function () {
+				requestAnimationFrame(function () {
+					requestAnimationFrame(function () {});
+				});
+			});
+		});
+	`)
+	// The transition starts in the frame the class changes in, three frames
+	// before the last one: 200 * 3/60.
+	target := getElementById(doc.Root, "u")
+	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(10, 0, 0)" {
+		t.Errorf("color = %q, want rgb(10, 0, 0)", got)
+	}
+}
+
+// PR #596 review, finding 3: a value changed in a task that ended while the
+// document could not animate is committed by that task's frame. A later task
+// that only adds a transition for the property starts none: the value did
+// not change in its frame.
+func TestValueCommittedBeforeTransitionWasDeclaredDoesNotTransition(t *testing.T) {
+	doc, final := runLayoutScripts(t, `<style>#s { position: relative; left: 0px; }</style>`, ``, `<div id="s">x</div>`,
+		`document.getElementById("s").style.left = "100px";`,
+		`document.getElementById("s").style.transition = "left 1s linear";`,
+		`document.body.setAttribute("data-count", String(document.getAnimations().length));`,
+	)
+	if got := bodyAttr(t, doc, "data-count"); got != "0" {
+		t.Errorf("document.getAnimations().length = %q, want 0", got)
+	}
+	target := getElementById(doc.Root, "s")
+	if got, _ := final.ComputedStyles()[target].Get("left"); got != "100px" {
+		t.Errorf("left = %q, want 100px", got)
+	}
+}
+
+// PR #596 review, finding 4: a pseudo-element with its own transition of an
+// inherited property keeps that transition while its originating element
+// transitions the same property. Its after-change style inherits from the
+// originating element's after-change style, not from the value the
+// originating element's transition has reached
+// (CSSAnimations::EnsureAfterChangeStyleIfNecessary,
+// core/animation/css/css_animations.cc:3235-3290 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestPseudoElementTransitionOfInheritedPropertyIsKept(t *testing.T) {
+	doc, _ := runLayoutScripts(t, `<style>
+		*, *::before { transition: color 1s linear; }
+		#d { color: rgb(0, 0, 0); }
+		#d.on { color: rgb(200, 0, 0); }
+		#d::before { content: "x"; }
+	</style>`, ``, `<div id="d">y</div>`, `
+		var d = document.getElementById("d");
+		function pseudoTransition() {
+			return document.getAnimations().filter(function (a) { return a.effect.pseudoElement === "::before"; })[0];
+		}
+		d.offsetTop;
+		d.className = "on";
+		var first = pseudoTransition();
+		requestAnimationFrame(function () {
+			requestAnimationFrame(function () {
+				requestAnimationFrame(function () {
+					var later = pseudoTransition();
+					document.body.setAttribute("data-same", String(first !== undefined && first === later));
+					document.body.setAttribute("data-state", first ? first.playState : "none");
+					document.body.setAttribute("data-count", String(document.getAnimations().length));
+				});
+			});
+		});
+	`)
+	if got := bodyAttr(t, doc, "data-same"); got != "true" {
+		t.Errorf("the ::before transition was replaced while its originating element transitioned (same = %q)", got)
+	}
+	if got := bodyAttr(t, doc, "data-state"); got != "running" {
+		t.Errorf("the first ::before transition is %q, want running", got)
+	}
+	if got := bodyAttr(t, doc, "data-count"); got != "2" {
+		t.Errorf("document.getAnimations().length = %q, want 2", got)
+	}
+}
+
+// PR #596 review, finding 6: the events of one animation frame are delivered
+// before a frame a listener asks for runs. louis14's requestAnimationFrame
+// runs its frame synchronously; Blink runs the callback after the frame's
+// events (ScriptedAnimationController::ServiceScriptedAnimations,
+// core/dom/scripted_animation_controller.cc:176-181 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameEventsAreDeliveredBeforeAFrameAListenerRequests(t *testing.T) {
+	doc, _ := runLayoutScript(t, ``, `<div id="t">x</div>`, `
+		var t = document.getElementById("t");
+		var log = [];
+		t.addEventListener("transitionrun", function () {
+			log.push("run");
+			requestAnimationFrame(function () { log.push("frame"); });
+		});
+		t.addEventListener("transitionstart", function () { log.push("start"); });
+		t.offsetTop;
+		t.className = "on";
+		requestAnimationFrame(function () {});
+		document.body.setAttribute("data-log", log.join(","));
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "run,start,frame"; got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// PR #596 review, finding 8: a transition script kept after its
+// pseudo-element is gone has no target, and dispatches no event at one.
+func TestTransitionOfDisposedPseudoElementHasNoTarget(t *testing.T) {
+	doc, _ := runLayoutScripts(t, transitionTestCSS+`<style>#p.gone::before { content: none; }</style>`, ``, `<div id="p"></div>`, `
+		var p = document.getElementById("p");
+		document.addEventListener("transitionrun", function () {
+			document.body.setAttribute("data-run", "fired");
+		});
+		p.offsetTop;
+		p.className = "on";
+		var tr = document.getAnimations()[0];
+		document.body.removeAttribute("data-run");
+		p.className = "gone";
+		p.offsetTop;
+		document.body.setAttribute("data-state", tr.playState);
+		document.body.setAttribute("data-target", String(tr.effect.target === null));
+		tr.play();
+		requestAnimationFrame(function () {});
+		requestAnimationFrame(function () {});
+		document.body.setAttribute("data-done", "yes");
+	`)
+	if got := bodyAttr(t, doc, "data-state"); got != "idle" {
+		t.Errorf("the transition of the removed pseudo-element is %q, want idle", got)
+	}
+	if got := bodyAttr(t, doc, "data-target"); got != "true" {
+		t.Errorf("effect.target === null is %q, want true", got)
+	}
+	if got := bodyAttr(t, doc, "data-run"); got != "" {
+		t.Errorf("an event was dispatched for a transition with no target (data-run = %q)", got)
+	}
+	if got := bodyAttr(t, doc, "data-done"); got != "yes" {
+		t.Errorf("the script did not finish (data-done = %q)", got)
 	}
 }

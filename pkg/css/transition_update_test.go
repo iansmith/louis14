@@ -36,6 +36,11 @@ const transitionUpdateCSS = `<style>
 #parent.on { background-color: rgb(0, 200, 0); }
 #child { background-color: inherit; }
 #stranger { }
+#lparent { margin-left: 100px; transition: margin-left 1s steps(2, start); }
+#lparent.on { margin-left: 0px; }
+#lchild { margin-inline-start: 0px; }
+@keyframes appear { 0% { display: none; } 100% { display: block; } }
+#t.reappear { opacity: 1; transition-property: opacity; display: none; animation: appear 1s; }
 </style>`
 
 // transitionFixture is a document whose element #t the tests restyle, with
@@ -653,5 +658,44 @@ func TestResolveTransitions(t *testing.T) {
 	}
 	if resolveTransitions(NewStyle()) != nil {
 		t.Error("a style with no transition has a transition list")
+	}
+}
+
+// PR #596 review, finding 5: a transition's value reaches a descendant only
+// through inheritance. A property that does not inherit by default is not
+// carried to a child whose own declaration happens to compute to the
+// parent's after-change value, here a logical margin-inline-start that
+// resolves to the same margin-left.
+func TestTransitionValueNotCarriedToDeclaringChild(t *testing.T) {
+	f := newTransitionFixture(t, `<div id="lparent"><div id="lchild"></div></div>`)
+	parent, child := nodeWithID(f.doc.Root, "lparent"), nodeWithID(f.doc.Root, "lchild")
+	parent.Attributes["class"] = "on"
+	styles := f.recalc()
+	// steps(2, start): half-way at once.
+	wantProperty(t, styles[parent], "margin-left", "50px")
+	wantProperty(t, styles[child], "margin-left", "0px")
+}
+
+// PR #596 review, finding 7: an element whose animation animates display
+// from none keeps that animation when it also has a transition in flight:
+// the frame its animated display is none in cancels its transitions, not its
+// CSS animations, and the element is displayed once the animation says so.
+func TestDisplayAnimationSurvivesTransitionCancel(t *testing.T) {
+	f := newTransitionFixture(t, `<div id="t"></div>`)
+	f.restyle("opaque")
+	f.frames(3)
+	f.wantRunning("opacity")
+	f.restyle("opaque reappear")
+	if f.target.ElementAnimations == nil || len(f.target.ElementAnimations.CSSAnimations) != 1 {
+		t.Fatal("the recalc that started the display animation did not leave it on the element")
+	}
+	animation := f.target.ElementAnimations.CSSAnimations[0].Animation
+	f.frames(3)
+	style := f.recalc()[f.target]
+	if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStateRunning {
+		t.Errorf("the display animation is %v, want running", got)
+	}
+	if got := style.GetDisplay(); got != DisplayBlock {
+		t.Errorf("display three frames into the animation = %q, want block", got)
 	}
 }
