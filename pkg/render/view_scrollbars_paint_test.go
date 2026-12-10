@@ -137,3 +137,19 @@ func TestViewportScrollbars_NestedDocument(t *testing.T) {
 	assertPixel(t, img, 90, 70, scrollbarTrack, "the frame's vertical scrollbar's track")
 	assertPixel(t, img, 110, 40, white, "outside the frame")
 }
+
+// TestViewportScrollbars_NestedDocumentThumbIsAtTheScrollPosition pins the
+// thumb of a frame's view where the frame's document starts scrolled to:
+// an rtl document that overflows to the left starts at the right end of its
+// scroll range, so the horizontal thumb is at the right of its track
+// (Scrollbar::CurrentPos is the offset from the minimum,
+// ScrollbarTheme::ThumbPosition, scroll/scrollbar_theme.cc:195-208 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 157: a 300px frame
+// around a 900px-wide rtl document has its thumb at the right.
+func TestViewportScrollbars_NestedDocumentThumbIsAtTheScrollPosition(t *testing.T) {
+	img := render.RenderPage(t, `<!doctype html><html style="margin:0"><body style="margin:0">`+
+		`<iframe style="border:0;display:block;width:100px;height:80px" srcdoc="<!doctype html><html dir='rtl' style='margin:0;background:lime'><body style='margin:0'><div style='width:400px;height:10px'></div></body></html>"></iframe>`+
+		`</body></html>`, 200, 100)
+	assertPixel(t, img, 10, 72, scrollbarTrack, "the track left of the thumb")
+	assertPixel(t, img, 90, 72, scrollbarThumb, "the thumb at the right end of the track")
+}
