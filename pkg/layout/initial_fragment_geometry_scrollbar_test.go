@@ -13,7 +13,7 @@ import (
 // content box instead. Blink resolves the inline and block sizes with
 // border_padding and clamps the inline scrollbar into the content box,
 // sharing it between two gutters (CalculateInitialFragmentGeometry,
-// core/layout/length_utils.cc:1695-1745, the clamp :1714-1737 @
+// core/layout/length_utils.cc:1695-1745, the clamp :1715-1737 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; crbug.com/724255).
 //
 // The sizes are Chrome 157's for these styles. The block-axis scrollbar
