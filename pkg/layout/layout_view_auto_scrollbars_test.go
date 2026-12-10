@@ -256,3 +256,33 @@ func TestLayoutViewHideScrollbars(t *testing.T) {
 		})
 	}
 }
+
+// The hide-scrollbars setting is every scrollable area's, not only the
+// view's (PaintLayerScrollableArea::ComputeScrollbarExistence). Chrome 157
+// with --hide-scrollbars: a 100px overflow: scroll box has a 100px client
+// width, and one with a stable gutter 100 less the gutter.
+func TestHideScrollbars_ScrollContainers(t *testing.T) {
+	const sb = 17.0
+	tests := []struct {
+		name, style string
+		want        float64
+	}{
+		{"overflow: scroll", `overflow: scroll`, 100},
+		{"overflow: auto, overflowing", `overflow: auto`, 100},
+		{"stable gutter", `overflow: auto; scrollbar-gutter: stable`, 100 - sb},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := html.Parse(`<!doctype html><div style="width: 100px; height: 100px; ` + tt.style + `">` +
+				`<div id="c" style="height: 300px"></div></div>`)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := NewLayoutEngine(800, 600)
+			engine.SetHideScrollbars(true)
+			if c := findBoxByID(engine.Layout(doc)[0], "c"); c.Width != tt.want {
+				t.Errorf("content is %v wide, want %v", c.Width, tt.want)
+			}
+		})
+	}
+}
