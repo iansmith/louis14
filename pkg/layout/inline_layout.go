@@ -1607,20 +1607,17 @@ func (bla *BlockLayoutAlgorithm) prepareInlineItems(wdm WritingDirectionMode) (*
 	c := &inlineItems{data: itemsData, baseDir: baseDir, isPlaintext: isPlaintext}
 	c.positionedInlineMap, c.atomicInlineContainers = BuildPositionedInlineMap(itemsData.Items)
 	var open []*InlineItem
+	openEnd := 0
 	for i, item := range itemsData.Items {
-		switch item.Type {
-		case InlineItemOpenTag:
-			open = append(open, item)
-		case InlineItemCloseTag:
-			if n := len(open); n > 0 {
-				open = open[:n-1]
-			}
-		case InlineItemBlockInInline:
-			if c.blockInInline == nil {
-				c.blockInInline = map[*LayoutInputNode]blockInInlineItem{}
-			}
-			c.blockInInline[item.LayoutNode] = blockInInlineItem{index: i, openInlineStack: slices.Clone(open)}
+		if item.Type != InlineItemBlockInInline {
+			continue
 		}
+		open = advanceOpenInlineStack(open, itemsData.Items[openEnd:i])
+		openEnd = i
+		if c.blockInInline == nil {
+			c.blockInInline = map[*LayoutInputNode]blockInInlineItem{}
+		}
+		c.blockInInline[item.LayoutNode] = blockInInlineItem{index: i, openInlineStack: slices.Clone(open)}
 	}
 	bla.inlineItemsCache = c
 	return itemsData, baseDir, isPlaintext
@@ -2157,19 +2154,31 @@ func applyFirstLineStyles(line *LineInfo, firstLineStyle, containerStyle *css.St
 		// the merge clones + re-resolves font metrics on each call.
 		merged map[*css.Style]*css.Style
 	}
+	// pushFrame opens the frame of an inline box. vertical-align is not
+	// inherited, so the ::first-line's value never reaches an inline box on
+	// the line: the box's first-line style takes from its parent's only what
+	// it inherits, and its text takes the box's
+	// (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
+	// layout_object.cc:4384-4407 and :4324-4328 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So it is blocked for every
+	// inline box, as if declared. The other non-inherited ::first-line
+	// properties (background, text-decoration, opacity) are still merged
+	// into the boxes' styles: louis14 paints and propagates those from them.
 	pushFrame := func(stack []frame, style *css.Style) []frame {
 		top := stack[len(stack)-1]
 		blocked := top.blocked
-		if declared := firstLineDeclaredProps(style, top.style, firstLineStyle); len(declared) > 0 {
+		declared := firstLineDeclaredProps(style, top.style, firstLineStyle)
+		if len(declared) > 0 || !blocked["vertical-align"] {
 			// Copy-on-extend: frames share the parent's blocked map unless
 			// this element adds to it (the map doubles as a merge-cache key).
-			blocked = make(map[string]bool, len(top.blocked)+len(declared))
+			blocked = make(map[string]bool, len(top.blocked)+len(declared)+1)
 			for p := range top.blocked {
 				blocked[p] = true
 			}
 			for p := range declared {
 				blocked[p] = true
 			}
+			blocked["vertical-align"] = true
 		}
 		return append(stack, frame{style: style, blocked: blocked})
 	}
