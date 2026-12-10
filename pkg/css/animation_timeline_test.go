@@ -402,3 +402,34 @@ func TestCSSAnimationPlayStateTogglesAnimation(t *testing.T) {
 		t.Errorf("play state = %v after a script pause, want paused", got)
 	}
 }
+
+// A CSS animation script cancelled is idle, and a change of
+// animation-play-state does not revive it: CalculateAnimationUpdate toggles
+// the pause state by the animation's play state — idle: never; paused: only
+// to resume; running or finished: only to pause
+// (css_animations.cc:1936-1967 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationCancelledByScriptIgnoresPlayState(t *testing.T) {
+	doc, err := html.Parse(timelineTestCSS + `<div id="target" class="go"></div>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	target := timelineTarget(t, doc)
+	ApplyStylesToDocument(doc, 800, 600)
+	animation := soleAnimation(t, doc)
+	doc.Timeline().GetPendingAnimations().Update()
+
+	animation.Cancel()
+	for _, class := range []string{"held", "go", "held"} {
+		target.Attributes["class"] = class
+		s := ApplyStylesToDocument(doc, 800, 600)[target]
+		if got := animation.CalculateAnimationPlayState(); got != html.AnimationPlayStateIdle {
+			t.Fatalf("class %q: play state = %v, want idle", class, got)
+		}
+		if got := opacityOf(t, s); got != 1 {
+			t.Errorf("class %q: opacity = %v, want 1 (a cancelled animation has no effect)", class, got)
+		}
+	}
+	if n := len(doc.GetAnimations()); n != 0 {
+		t.Errorf("document has %d animations, want 0", n)
+	}
+}

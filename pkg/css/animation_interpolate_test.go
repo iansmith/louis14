@@ -289,3 +289,76 @@ div { animation: spin 1000000s cubic-bezier(0, 1, 1, 0) -500000s; }
 	got, _ = s.Get("transform")
 	assertTransformsEqual(t, got, "scaleX(-1) rotate(90deg)")
 }
+
+// styleOfSoleDiv parses src and returns the style of its one <div>.
+func styleOfSoleDiv(t *testing.T, src string) *Style {
+	t.Helper()
+	doc, err := html.Parse(src)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	return ApplyStylesToDocument(doc, 800, 600)[timelineTarget(t, doc)]
+}
+
+// A keyframe that animates a custom property and reads it through var() sees
+// the animated value: the custom property's interpolation is applied before
+// the var() in an animated standard property is substituted. Mirrors Blink
+// StyleCascade::ResolveVarInto, which runs LookupAndApply on the referenced
+// custom property, whose winning cascade entry is the interpolation
+// (StyleCascade::LookupAndApplyInterpolation;
+// core/css/resolver/style_cascade.cc:1737-1800, :940-969, :999-1022 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationKeyframeVarReadsAnimatedCustomProperty(t *testing.T) {
+	s := styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --c: rgb(0, 0, 255); color: var(--c); } }
+div { --c: rgb(255, 0, 0); color: black; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, want := s.GetColor(), (Color{R: 0, G: 0, B: 255, A: 1}); got != want {
+		t.Errorf("color = %+v, want %+v (the animated --c)", got, want)
+	}
+
+	// With no underlying --a the reference still resolves: the keyframe's
+	// own --a is in the cascade.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --a: 10px; width: var(--a); } }
+div { width: 50px; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, _ := s.Get("width"); got != "10px" {
+		t.Errorf("width = %q, want 10px (the animated --a)", got)
+	}
+
+	// The reference reaches the animated property through a second animated
+	// custom property, whatever the order they are applied in.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --a: var(--b); --b: 30px; width: var(--a); } }
+div { --b: 5px; width: 50px; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, _ := s.Get("width"); got != "30px" {
+		t.Errorf("width = %q, want 30px (--a reads the animated --b)", got)
+	}
+
+	// An author !important custom property outranks the animation, and
+	// var() reads the winner.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from, to { --a: 10px; width: var(--a); } }
+div { --a: 70px !important; width: 50px; animation: k 10s -5s linear; }
+</style><div></div>`)
+	if got, _ := s.Get("width"); got != "70px" {
+		t.Errorf("width = %q, want 70px (the !important --a)", got)
+	}
+}
+
+// A var() whose custom properties form a cycle is invalid at computed-value
+// time, so the keyframe value is `unset`, not the literal var() text
+// (StyleCascade::ResolveVarInto's CascadeResolver::DetectCycle,
+// style_cascade.cc:1789-1797 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestKeyframeVar_CycleIsUnderlying(t *testing.T) {
+	base := NewStyle()
+	base.Set("--a", "var(--b)")
+	base.Set("--b", "var(--a)")
+	base.Set("opacity", "0.25")
+	got := sampleKeyframes(t, "opacity", "var(--a)", "var(--a)", 0.5, base)
+	if got != "0.25" {
+		t.Errorf("opacity = %q, want the underlying 0.25", got)
+	}
+}

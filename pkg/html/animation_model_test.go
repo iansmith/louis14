@@ -336,3 +336,121 @@ func TestDocumentGetAnimationsCompositeOrder(t *testing.T) {
 		t.Errorf("GetAnimations after cancel and removal returned %d animations, want only \"a\"", len(got))
 	}
 }
+
+// runningOn gives n a running CSS animation recorded in its
+// ElementAnimations, as style resolution does.
+func (d *modelDocument) runningOn(n *Node, name string) *CSSAnimation {
+	a := NewCSSAnimation(d.Timeline(), testEffect{end: 10}, n, 0, name)
+	a.Animation.Play()
+	n.ElementAnimations = &ElementAnimations{CSSAnimations: []RunningAnimation{{Name: name, Animation: a}}}
+	return a
+}
+
+// Removing an element from the document cancels its CSS animations and those
+// of its descendants, and forgets them, so re-inserting it starts new ones.
+// Mirrors Element::RemovedFrom → CSSAnimations::Cancel
+// (core/dom/element.cc:4515-4521, core/animation/css/css_animations.cc:
+// 3311-3331 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestRemovedElementCancelsCSSAnimations(t *testing.T) {
+	for _, remove := range []struct {
+		name string
+		fn   func(d *modelDocument)
+	}{
+		{"NotifyNodeDetached", func(d *modelDocument) { d.NotifyNodeDetached(d.div) }},
+		{"RemoveChild", func(d *modelDocument) { d.Root.RemoveChild(d.div) }},
+	} {
+		d := newModelDocument()
+		child := &Node{Type: ElementNode, TagName: "span", Parent: d.div}
+		d.div.Children = []*Node{child}
+		onDiv := d.runningOn(d.div, "a")
+		onChild := d.runningOn(child, "b")
+		d.frame(1)
+
+		remove.fn(d)
+		for _, a := range []*CSSAnimation{onDiv, onChild} {
+			if got := a.CalculateAnimationPlayState(); got != AnimationPlayStateIdle {
+				t.Errorf("%s: animation %q play state = %v, want idle", remove.name, a.AnimationName(), got)
+			}
+		}
+		for _, n := range []*Node{d.div, child} {
+			if n.ElementAnimations != nil && len(n.ElementAnimations.CSSAnimations) != 0 {
+				t.Errorf("%s: <%s> keeps %d running animations", remove.name, n.TagName, len(n.ElementAnimations.CSSAnimations))
+			}
+			if got := n.GetAnimations(); len(got) != 0 {
+				t.Errorf("%s: <%s>.GetAnimations() returns %d animations, want 0", remove.name, n.TagName, len(got))
+			}
+		}
+	}
+}
+
+// The timeline does not keep an animation nothing can reach: an idle
+// animation without an owning element (a CSS animation style cancelled) is
+// detached when animations are serviced, where Blink's weak
+// AnimationTimeline::animations_ lets it be collected. Playing it again
+// attaches it again (Animation::SetOutdated →
+// AnimationTimeline::SetOutdatedAnimation, animation.cc:2467-2473,
+// animation_timeline.cc:183-190 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestServiceAnimationsDetachesUnreachableAnimations(t *testing.T) {
+	d := newModelDocument()
+	kept := d.playing("kept", 0)
+	dropped := d.playing("dropped", 1)
+	d.frame(1)
+
+	dropped.ClearOwningElement()
+	dropped.Animation.Cancel()
+	d.frame(2)
+	attached := d.Timeline().GetAnimations()
+	if len(attached) != 1 || attached[0] != &kept.Animation {
+		t.Fatalf("timeline keeps %d animations after the frame, want only \"kept\"", len(attached))
+	}
+
+	dropped.Animation.Play()
+	if got := len(d.Timeline().GetAnimations()); got != 2 {
+		t.Fatalf("timeline has %d animations after play(), want 2", got)
+	}
+	d.frame(3)
+	d.frame(5)
+	wantCurrentTime(t, &dropped.Animation, 2)
+}
+
+// Servicing a timeline with no animations does nothing, and one with
+// animations on several elements needs no tree walk: a document with no root
+// is serviced without a panic. Blink sorts by pointer order there
+// (CompareAnimations, animation_timeline.cc:45-52).
+func TestServiceAnimationsNeedsNoTree(t *testing.T) {
+	d := newModelDocument()
+	d.frame(1)
+
+	second := &Node{Type: ElementNode, TagName: "p", Parent: d.Root}
+	d.Root.Children = append(d.Root.Children, second)
+	a := d.playing("a", 0)
+	b := NewCSSAnimation(d.Timeline(), testEffect{end: 10}, second, 0, "b")
+	b.Animation.Play()
+	d.Root = nil
+	d.frame(2)
+	d.frame(4)
+	wantCurrentTime(t, &a.Animation, 2)
+	wantCurrentTime(t, &b.Animation, 2)
+}
+
+// A finished animation stops being serviced and is serviced again once it is
+// replayed (Animation::Update returning false erases it from
+// AnimationTimeline::animations_needing_update_, animation.cc:3228-3287,
+// animation_timeline.cc:141-144).
+func TestFinishedAnimationIsServicedAgainAfterPlay(t *testing.T) {
+	d := newModelDocument()
+	a := &d.playing("a", 0).Animation
+	d.frame(0)
+	d.frame(20)
+	wantPlayState(t, a, AnimationPlayStateFinished)
+	d.frame(21)
+
+	a.Play()
+	finished := a.Finished()
+	d.frame(22)
+	d.frame(40)
+	wantPlayState(t, a, AnimationPlayStateFinished)
+	if finished.GetState() != AnimationPromiseResolved {
+		t.Errorf("finished state = %v after the replay ran out, want resolved", finished.GetState())
+	}
+}

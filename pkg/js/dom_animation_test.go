@@ -203,3 +203,75 @@ func TestGetAnimationsSeesScriptStartedAnimation(t *testing.T) {
 		t.Errorf("opacity after cancel() = %q, want no animated value", got)
 	}
 }
+
+// Removing an element cancels its CSS animations; inserting it again starts
+// new ones (Element::RemovedFrom → CSSAnimations::Cancel,
+// core/dom/element.cc:4515-4521 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestRemovedElementHasNoAnimations(t *testing.T) {
+	doc, _ := runAnimationScript(t, `<div id="b"></div>`, `
+		var b = document.getElementById("b");
+		var old = b.getAnimations()[0];
+		requestAnimationFrame(function () {
+			requestAnimationFrame(function () {
+				b.remove();
+				if (b.getAnimations().length !== 0) throw new Error("a removed element lists " + b.getAnimations().length + " animations");
+				if (document.getAnimations().length !== 0) throw new Error("the document lists a removed element's animation");
+				if (old.playState !== "idle") throw new Error("playState after removal = " + old.playState);
+				document.body.appendChild(b);
+				var fresh = b.getAnimations();
+				if (fresh.length !== 1) throw new Error("re-inserted element lists " + fresh.length + " animations");
+				if (fresh[0] === old) throw new Error("re-insertion resumed the cancelled animation");
+				document.body.setAttribute("data-done", "yes");
+			});
+		});
+	`)
+	if got := bodyAttr(t, doc, "data-done"); got != "yes" {
+		t.Errorf("script did not finish (data-done = %q)", got)
+	}
+}
+
+// A CSS animation script cancelled stays cancelled when
+// animation-play-state changes.
+func TestScriptCancelledAnimationIgnoresPlayState(t *testing.T) {
+	doc, _ := runAnimationScript(t, `<div id="b"></div>`, `
+		var b = document.getElementById("b");
+		var anim = b.getAnimations()[0];
+		anim.cancel();
+		b.style.animationPlayState = "paused";
+		if (b.getAnimations().length !== 0) throw new Error("paused: the cancelled animation is listed");
+		if (anim.playState !== "idle") throw new Error("paused: playState = " + anim.playState);
+		b.style.animationPlayState = "running";
+		if (b.getAnimations().length !== 0) throw new Error("running: the cancelled animation is listed");
+		if (anim.playState !== "idle") throw new Error("running: playState = " + anim.playState);
+		document.body.setAttribute("data-done", "yes");
+	`)
+	if got := bodyAttr(t, doc, "data-done"); got != "yes" {
+		t.Errorf("script did not finish (data-done = %q)", got)
+	}
+}
+
+// The Animation wrapper is an ordinary object for properties it does not
+// define (event handler attributes, id, expandos), and effect is the same
+// object on every read ([SameObject] in the Animation IDL).
+func TestAnimationWrapperKeepsScriptProperties(t *testing.T) {
+	doc, _ := runAnimationScript(t, `<div id="b"></div>`, `
+		var anim = document.getAnimations()[0];
+		var handler = function () {};
+		anim.onfinish = handler;
+		anim.oncancel = handler;
+		anim.id = "mine";
+		anim.custom = 7;
+		if (anim.onfinish !== handler) throw new Error("onfinish was not stored");
+		if (anim.oncancel !== handler) throw new Error("oncancel was not stored");
+		if (anim.id !== "mine") throw new Error("id = " + anim.id);
+		if (anim.custom !== 7) throw new Error("expando = " + anim.custom);
+		if (document.getAnimations()[0].id !== "mine") throw new Error("id is not kept on the wrapper");
+		if (anim.effect !== anim.effect) throw new Error("effect is a new object on each read");
+		delete anim.custom;
+		if ("custom" in anim) throw new Error("expando survived delete");
+		document.body.setAttribute("data-done", "yes");
+	`)
+	if got := bodyAttr(t, doc, "data-done"); got != "yes" {
+		t.Errorf("script did not finish (data-done = %q)", got)
+	}
+}
