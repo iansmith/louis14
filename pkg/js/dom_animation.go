@@ -373,15 +373,43 @@ func (e *Engine) runInScript(fn func()) {
 	_, _ = step(goja.Undefined())
 }
 
-// updateAnimations is the animation part of the end of a frame's lifecycle
-// update: the document's pending animations become ready at the timeline's
-// current time. Mirrors DocumentAnimations::UpdateAnimations →
-// PendingAnimations::Update (core/animation/document_animations.cc @
+// updateAllLifecyclePhases ends the current animation frame: style and layout
+// are brought up to date, which starts the animations the frame's style
+// changes name, and the document's pending animations then become ready at
+// the timeline's current time. Mirrors LocalFrameView::UpdateAllLifecyclePhases
+// → UpdateLifecyclePhasesInternal, which runs
+// RunStyleAndLayoutLifecyclePhases and then, in RunPaintLifecyclePhase,
+// DocumentAnimations::UpdateAnimations
+// (core/frame/local_frame_view.cc:2409-2451, :2913-2964 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// louis14 has no frame loop. Execute ends a frame after every task, and
+// requestAnimationFrame ends the current frame before it begins the next one
+// and again after its callback, so a style change belongs to the frame it was
+// made in.
+//
+// Blink recalculates only dirty style (Document::NeedsLayoutTreeUpdate).
+// louis14 has no dirty bits and its style update is a full layout pass, so
+// the pass runs only for a document a style recalc can start, update or end
+// an animation in (css.DocumentMayAnimate); for any other document it changes
+// nothing a later pass does not compute again.
+func (e *Engine) updateAllLifecyclePhases() {
+	if e.doc == nil {
+		return
+	}
+	if e.ctx != nil && css.DocumentMayAnimate(e.doc) {
+		e.ctx.updateStyleAndLayoutTree()
+	}
+	e.updateAnimations()
+}
+
+// updateAnimations makes the document's pending animations ready at the
+// timeline's current time. Mirrors DocumentAnimations::UpdateAnimations →
+// PendingAnimations::Update (core/animation/document_animations.cc:224-234 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // core/animation/pending_animations.cc:62 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no frame loop;
-// Execute runs it for frame 0 (layout pass 1), after every task and after
-// every requestAnimationFrame callback.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Execute runs it alone for frame
+// 0, whose style and layout the caller's first layout pass computed.
 func (e *Engine) updateAnimations() {
 	if e.doc == nil {
 		return

@@ -391,3 +391,29 @@ func TestScriptStartedAnimationIsPendingUntilFrameEnds(t *testing.T) {
 		t.Errorf("startTime once ready = %v, want %v", got, frameMs(1))
 	}
 }
+
+// The frame lifecycle updates style only for a document that can animate
+// (css.DocumentMayAnimate): louis14's style update is a full layout pass.
+func TestFrameLifecycleUpdatesStyleOnlyForAnimatingDocuments(t *testing.T) {
+	countUpdates := func(src string) int {
+		doc := parseHTML(t, src)
+		updates := 0
+		eng := New()
+		eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+			updates++
+			css.ApplyStylesToDocument(doc, 800, 600)
+			return nil
+		})
+		doc.Scripts = append(doc.Scripts, `requestAnimationFrame(function () {});`)
+		if err := eng.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		return updates
+	}
+	if got := countUpdates(`<style>div { color: red; }</style><body><div></div></body>`); got != 0 {
+		t.Errorf("style updates for a document without animations = %d, want 0", got)
+	}
+	if got := countUpdates(animationTestCSS + `<body><div id="c"></div></body>`); got == 0 {
+		t.Error("no style update for a document with animation rules")
+	}
+}

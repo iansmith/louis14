@@ -469,3 +469,45 @@ func TestCSSAnimationCancelledByScriptIgnoresPlayState(t *testing.T) {
 		t.Errorf("document has %d animations, want 0", n)
 	}
 }
+
+// DocumentMayAnimate gates the script engine's per-frame style update: true
+// for a document whose style can start an animation or a transition.
+func TestDocumentMayAnimate(t *testing.T) {
+	cases := []struct {
+		name string
+		src  string
+		want bool
+	}{
+		{"no animation or transition", `<style>div { color: red; }</style><div></div>`, false},
+		{"animation shorthand in a rule", `<style>.go { animation: fade 1s; }</style><div></div>`, true},
+		{"animation longhand in a rule", `<style>.go { animation-name: fade; }</style><div></div>`, true},
+		{"@keyframes alone", `<style>@keyframes fade { to { opacity: 0; } }</style><div></div>`, true},
+		{"transition shorthand in a rule", `<style>div { transition: color 1s; }</style><div></div>`, true},
+		{"transition longhand in a conditional rule", `<style>@media all { div { transition-duration: 1s; } }</style><div></div>`, true},
+		{"transition in a style attribute", `<div style="transition: color 1s"></div>`, true},
+		{"animation in a style attribute", `<div><p style="ANIMATION: fade 1s"></p></div>`, true},
+	}
+	for _, c := range cases {
+		doc, err := html.Parse(c.src)
+		if err != nil {
+			t.Fatalf("%s: parse: %v", c.name, err)
+		}
+		if got := DocumentMayAnimate(doc); got != c.want {
+			t.Errorf("%s: DocumentMayAnimate = %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+func TestDocumentMayAnimateWithTimelineAnimation(t *testing.T) {
+	// An animation on the timeline keeps the document animating after the
+	// style that started it is gone.
+	doc, err := html.Parse(`<style>@keyframes fade { to { opacity: 0; } } div { animation: fade 1s; }</style><div></div>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	ApplyStylesToDocument(doc, 800, 600)
+	doc.Stylesheets = nil
+	if !DocumentMayAnimate(doc) {
+		t.Error("DocumentMayAnimate = false with an animation on the timeline")
+	}
+}
