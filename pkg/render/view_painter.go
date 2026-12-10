@@ -32,16 +32,18 @@ type ViewPainter struct {
 	transferringBody *layout.LayoutInputNode
 	// style is the view's propagated background.
 	style css.ViewportStyle
-	// viewRect is the view in document space: the canvas, the embedder's
-	// viewport rect, or a nested document's frame viewport.
+	// viewRect is the part of the view this renderer paints, in document
+	// space: the canvas, the embedder's viewport rect, or a nested
+	// document's frame viewport. It can be smaller than the viewport
+	// layout used: an auto-height render lays out in a tall viewport and
+	// paints a target as tall as the content.
 	viewRect geometry.PhysicalRect
 	// backgroundRect is the view's background rect in document space
 	// (ViewPainter::BackgroundRect, view_painter.cc:454-459): the view's
-	// overflow clip rect (LayoutView::BackgroundRect, see newViewPainter),
-	// viewRect less the scrollbar gutters the view reserves
-	// (LayoutView::OverflowClipRectInternal → ExcludeScrollbars,
-	// layout/layout_view.cc:613-639 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; layout.LayoutViewScrollbars).
+	// overflow clip rect (LayoutView::BackgroundRect, see newViewPainter)
+	// — the viewport layout used less the scrollbars and scrollbar gutters
+	// the view reserves in it (layout.LayoutView.OverflowClipRect) — as far
+	// as viewRect shows it.
 	backgroundRect geometry.PhysicalRect
 }
 
@@ -56,10 +58,6 @@ func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *Vi
 		return nil
 	}
 	body := root.FirstBodyElement()
-	var bodyStyle *css.Style
-	if !layout.ShouldStopBodyPropagation(root) && !layout.ShouldStopBodyPropagation(body) {
-		bodyStyle = body.Style()
-	}
 	if !body.BackgroundTransfersToView() {
 		body = nil
 	}
@@ -77,45 +75,55 @@ func newViewPainter(r *Renderer, rootBox *layout.Box, rootLayer *PaintLayer) *Vi
 	} else if r.embeddedViewport.W > 0 && r.embeddedViewport.H > 0 {
 		rect = toLayoutRect(0, 0, r.embeddedViewport.W, r.embeddedViewport.H)
 	}
-	scrollbars := layout.LayoutViewScrollbars(root, rootBox.Parent == nil)
+	// The overflow clip rect sits in the viewport layout used, whose
+	// origin is rect's.
+	backgroundRect := rect
+	if view := root.LayoutView(); view != nil {
+		clip := view.OverflowClipRect()
+		backgroundRect = rect.Intersect(toLayoutRect(
+			rect.Offset.LeftF64()+clip.Offset.X, rect.Offset.TopF64()+clip.Offset.Y, clip.Size.Width, clip.Size.Height))
+	}
 	return &ViewPainter{
 		rootLayer:        rootLayer,
 		transferringBody: body,
-		style:            css.PropagateStyleToViewport(rootBox.Style, bodyStyle),
+		style:            layout.PropagateStyleToViewport(root),
 		viewRect:         rect,
-		backgroundRect: rect.Contract(toLayoutStrut(css.BoxEdge{
-			Top: scrollbars.Top, Right: scrollbars.Right, Bottom: scrollbars.Bottom, Left: scrollbars.Left,
-		})),
+		backgroundRect:   backgroundRect,
 	}
 }
 
 // enterOverflowClip starts painting the view's contents: everything the
 // document paints, the view background and fixed-position boxes included,
-// is clipped to the view's overflow clip rect, which leaves out the
-// scrollbar gutters (LayoutView::OverflowClipRectInternal, layout/
-// layout_view.cc:613-639 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
-// gutters themselves show the document's background color and no
-// background image — in Chrome the color under the frame's contents
-// (LocalFrameView::DocumentBackgroundColor, handed to the compositor);
-// Chrome 157 paints `linear-gradient(lime, lime) blue` on a root with
-// `scrollbar-gutter: stable both-edges` lime between the gutters and blue
-// in them. A view without gutters clips nothing here: its clip is the
-// paint target's bounds or the frame's content clip. Returns the function
-// that ends the clip.
+// is clipped to the view's overflow clip rect, which leaves out the view's
+// scrollbars and scrollbar gutters (LayoutView::OverflowClipRectInternal,
+// layout/layout_view.cc:613-639 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Those strips show the
+// document's background color and no background image — in Chrome the
+// color under the frame's contents (LocalFrameView::DocumentBackgroundColor,
+// handed to the compositor); Chrome 157 paints `linear-gradient(lime, lime)
+// blue` on a root with `scrollbar-gutter: stable both-edges` lime between
+// the gutters and blue in them. louis14 paints no viewport scrollbar over
+// its strip. A view that reserves nothing clips nothing here: its clip is
+// the paint target's bounds or the frame's content clip. Returns the
+// function that ends the clip.
 func (v *ViewPainter) enterOverflowClip(r *Renderer) (exit func()) {
-	if v == nil || v.backgroundRect == v.viewRect {
+	if v == nil {
 		return func() {}
 	}
 	view, clip := geometry.ToPixelSnappedRect(v.viewRect), geometry.ToPixelSnappedRect(v.backgroundRect)
+	if clip == view {
+		return func() {}
+	}
 	r.dc.Push()
 	if v.style.BackgroundColor.A > 0 {
-		// The gutters are on one axis (the block-direction scrollbar's), so
-		// the strips do not overlap.
+		// The strips around the clip rect: left and right span the view's
+		// height and own the corners, top and bottom span the clip's width,
+		// so none overlaps another.
 		for _, gutter := range []image.Rectangle{
 			image.Rect(view.Min.X, view.Min.Y, clip.Min.X, view.Max.Y), // left
 			image.Rect(clip.Max.X, view.Min.Y, view.Max.X, view.Max.Y), // right
-			image.Rect(view.Min.X, view.Min.Y, view.Max.X, clip.Min.Y), // top
-			image.Rect(view.Min.X, clip.Max.Y, view.Max.X, view.Max.Y), // bottom
+			image.Rect(clip.Min.X, view.Min.Y, clip.Max.X, clip.Min.Y), // top
+			image.Rect(clip.Min.X, clip.Max.Y, clip.Max.X, view.Max.Y), // bottom
 		} {
 			if !gutter.Empty() {
 				r.dc.DrawRectangle(float64(gutter.Min.X), float64(gutter.Min.Y), float64(gutter.Dx()), float64(gutter.Dy()))

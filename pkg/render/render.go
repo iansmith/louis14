@@ -3534,11 +3534,16 @@ func backgroundPaintRect(rect layout.PhysicalRect) geometry.PhysicalRect {
 //
 // louis14's has_background_fixed_to_viewport_ (HasBackgroundFixedToViewport,
 // :342-364: no transformed ancestor) is the transform-depth rule CSS
-// Transforms 1 §6 states. The fixed positioning area is the target viewport
-// (FixedAttachmentPositioningArea, :366-389).
+// Transforms 1 §6 states. The fixed positioning area is the view's
+// background rect, its overflow clip rect, as for the view's own fixed
+// backgrounds (FixedAttachmentPositioningArea, :366-389); the target's
+// bounds when there is no view.
 func (r *Renderer) newBoxBackgroundPaintContext(layer *PaintLayer) *BoxBackgroundPaintContext {
 	ctx := &BoxBackgroundPaintContext{
 		fixedAttachmentPositioningArea: geometry.PhysicalRectFromRect(r.target.Bounds()),
+	}
+	if r.view != nil {
+		ctx.fixedAttachmentPositioningArea = r.view.backgroundRect
 	}
 	box := layer.Box
 	ctx.hasBackgroundFixedToViewport = r.transformDepth == 0

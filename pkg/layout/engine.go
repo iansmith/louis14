@@ -134,12 +134,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	result, rootSpace, rootOffset := layoutRootInView(ctx, layoutRoot, true)
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, ctx.SVGRoots)
 	rootWDM := rootSpace.WritingDirection
-	// A position:relative root is shifted by the LayoutView when it adds the
-	// root against the initial containing block, as any parent does
-	// (BoxFragmentBuilder::AddChild, box_fragment_builder.cc:255-267 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	rootRelative := NewConverter(rootWDM, PhysicalSize{}).ToPhysicalOffset(
-		ComputeRelativeOffsetForBoxFragment(result.Fragment, rootWDM, geomLogicalToOld(rootSpace.PercentageResolutionSize)), PhysicalSize{})
+	rootRelative := rootRelativeOffset(result, rootSpace)
 	rootPlacement := PhysicalOffset{X: rootOffset.X + rootRelative.X, Y: rootOffset.Y + rootRelative.Y}
 	// The LayoutView scrolls the document: its scrollable area clamps the
 	// requested viewport scroll offset (kept on the Document node, the
@@ -151,8 +146,10 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// the scroll state for the scroll bindings (NodeBoxes).
 	viewBox := &Box{Node: doc.Root, Width: le.viewport.width, Height: le.viewport.height}
 	viewContent := ctx.layoutViewContentRect()
-	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutViewScrollbars,
-		layoutViewScrollableOverflow(result.Fragment, rootPlacement, rootWDM, viewContent))
+	// The viewport-defining element still scrolls its own contents in
+	// louis14, so they are not the view's to scroll (nil viewport).
+	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(),
+		layoutViewScrollableOverflow(result.Fragment, rootPlacement, rootWDM, viewContent, nil))
 	scrollDX, scrollDY := view.applyTo(viewBox, doc.Root.ScrollOffset)
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
 	if (scrollDX != 0 || scrollDY != 0) && !layoutRoot.IsFixedContainer() {

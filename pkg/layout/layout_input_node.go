@@ -86,6 +86,10 @@ type LayoutInputNode struct {
 	hasHorizontalScrollbar, hasVerticalScrollbar       bool
 	frozenHorizontalScrollbar, frozenVerticalScrollbar bool
 
+	// layoutView is the view of this document, set on the document
+	// element's node by layoutRootInView (LayoutView); nil on other nodes.
+	layoutView *LayoutView
+
 	// intrinsicLogicalWidthsDirty is set on a box's ancestors when its
 	// overflow:auto scrollbars change, so layoutElement checks whether
 	// their inline size changed with it. Mirrors LayoutBox::
