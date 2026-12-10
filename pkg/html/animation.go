@@ -3,6 +3,7 @@ package html
 import (
 	"errors"
 	"math"
+	"sort"
 	"time"
 )
 
@@ -56,10 +57,36 @@ type ElementAnimations struct {
 	// (core/animation/css/css_animations.h:278 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
 	CSSAnimations []RunningAnimation
+
+	// Transitions is the element's running CSS transitions by property name.
+	// Mirrors Blink CSSAnimations::transitions_, a TransitionMap keyed by
+	// PropertyHandle (core/animation/css/css_animations.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	Transitions map[string]*RunningTransition
 }
 
-// Cancel cancels the element's CSS animations and forgets them, so a later
-// style recalc that names them starts new ones. Mirrors Blink
+// RunningTransition is one CSS transition that style resolution has started
+// on an element. Mirrors Blink CSSAnimations::RunningTransition
+// (core/animation/css/css_animations.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink keeps from, to and
+// reversing_adjusted_start_value as ComputedStyle pointers and reads only the
+// transition's property from them; louis14 keeps that property's computed
+// value.
+type RunningTransition struct {
+	// Animation mirrors RunningTransition::animation.
+	Animation *CSSTransition
+	// From and To are the property's computed value in the before-change and
+	// after-change styles the transition started between.
+	From, To string
+	// ReversingAdjustedStartValue and ReversingShorteningFactor mirror the
+	// fields of the same names
+	// (https://drafts.csswg.org/css-transitions-1/#reversing).
+	ReversingAdjustedStartValue string
+	ReversingShorteningFactor   float64
+}
+
+// Cancel cancels the element's CSS animations and transitions and forgets
+// them, so a later style recalc starts new ones. Mirrors Blink
 // CSSAnimations::Cancel (core/animation/css/css_animations.cc:3311-3331 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), reached as
 // element_animations->CssAnimations().Cancel().
@@ -69,23 +96,45 @@ func (e *ElementAnimations) Cancel() {
 		animation.Cancel()
 		animation.Update(TimingUpdateOnDemand)
 	}
+	for _, property := range e.TransitionProperties() {
+		animation := e.Transitions[property].Animation
+		animation.Cancel()
+		animation.Update(TimingUpdateOnDemand)
+	}
 	e.CSSAnimations = nil
+	e.Transitions = nil
+}
+
+// TransitionProperties returns the property names of the element's running
+// transitions in name order. No Blink analog: Blink iterates transitions_
+// directly; a Go map has no stable order, and the order shows in the order of
+// the events and the style writes a loop over the transitions makes.
+func (e *ElementAnimations) TransitionProperties() []string {
+	properties := make([]string, 0, len(e.Transitions))
+	for property := range e.Transitions {
+		properties = append(properties, property)
+	}
+	sort.Strings(properties)
+	return properties
 }
 
 // removedFrom runs when n is removed from its parent, for n and each of its
-// descendants: the element's stored style is dropped and its CSS animations
-// are cancelled. Mirrors the parts of Blink Element::RemovedFrom louis14 has
-// state for — SetComputedStyle(nullptr) and
-// element_animations->CssAnimations().Cancel()
-// (core/dom/element.cc:4420-4428, :4515-4521 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — which
-// ContainerNode::NotifyNodeRemoved calls on every node of the removed
+// descendants: the element's stored style is dropped, its CSS animations and
+// transitions are cancelled and its pseudo-elements go the same way. Mirrors
+// the parts of Blink Element::RemovedFrom louis14 has state for —
+// SetComputedStyle(nullptr), element_animations->CssAnimations().Cancel() and
+// the pseudo-elements' disposal (core/dom/element.cc:4420-4428, :4515-4521 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; PseudoElement::Dispose,
+// core/dom/pseudo_element.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) —
+// which ContainerNode::NotifyNodeRemoved calls on every node of the removed
 // subtree.
 func (n *Node) removedFrom() {
 	n.HasDisplayedStyle = false
+	n.ComputedStyle = nil
 	if n.ElementAnimations != nil {
 		n.ElementAnimations.Cancel()
 	}
+	n.ClearPseudoElements()
 	for _, c := range n.Children {
 		c.removedFrom()
 	}
@@ -180,6 +229,15 @@ func resolvedAnimationTime(t AnimationTimeDelta) optionalAnimationTime {
 // the calculated timing after UpdateInheritedTime, louis14 calculates it from
 // the animation's current time on each call.
 type AnimationEffect interface {
+	// Attach mirrors AnimationEffect::Attach(AnimationEffectOwner*): the
+	// effect becomes owner's content.
+	Attach(owner *Animation)
+	// UpdateInheritedTime mirrors AnimationEffect::UpdateInheritedTime
+	// (core/animation/animation_effect.cc:321-380 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Animation::Update
+	// calls with the animation's current time: the effect notifies its event
+	// delegate of its phase. inheritedTime is unresolved when isIdle.
+	UpdateInheritedTime(inheritedTime AnimationTimeDelta, isIdle bool, reason TimingUpdateReason)
 	// EndTime is NormalizedTiming().end_time, which Animation::EffectEnd
 	// returns (animation.cc:488-491).
 	EndTime() AnimationTimeDelta
@@ -363,6 +421,9 @@ type Animation struct {
 	// cssAnimation is the CSSAnimation this Animation is the base of, nil
 	// for any other kind (Blink DynamicTo<CSSAnimation>).
 	cssAnimation *CSSAnimation
+	// cssTransition is the CSSTransition this Animation is the base of, nil
+	// for any other kind (Blink DynamicTo<CSSTransition>).
+	cssTransition *CSSTransition
 }
 
 // nextSequenceNumber mirrors Blink NextSequenceNumber (animation.cc:148).
@@ -379,6 +440,9 @@ func (a *Animation) initAnimation(timeline *DocumentTimeline, content AnimationE
 	a.playbackRate = 1
 	a.sequenceNumber = nextSequenceNumber
 	a.inactive = true
+	if content != nil {
+		content.Attach(a)
+	}
 	if timeline != nil {
 		timeline.AnimationAttached(a)
 	}
@@ -387,6 +451,21 @@ func (a *Animation) initAnimation(timeline *DocumentTimeline, content AnimationE
 // AsCSSAnimation mirrors Blink DynamicTo<CSSAnimation>(animation)
 // (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) AsCSSAnimation() *CSSAnimation { return a.cssAnimation }
+
+// AsCSSTransition mirrors Blink DynamicTo<CSSTransition>(animation)
+// (core/animation/css/css_transition.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *Animation) AsCSSTransition() *CSSTransition { return a.cssTransition }
+
+// Inactive mirrors Animation::Inactive() (core/animation/animation.h:214 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *Animation) Inactive() bool { return a.inactive }
+
+// IsEventDispatchAllowed mirrors Animation::IsEventDispatchAllowed
+// (core/animation/animation.cc:3316-3318 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *Animation) IsEventDispatchAllowed() bool {
+	return a.Paused() || a.startTime.resolved
+}
 
 // Effect mirrors Animation::effect() (core/animation/animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *Animation) Effect() AnimationEffect { return a.content }
@@ -398,6 +477,9 @@ func (a *Animation) Effect() AnimationEffect { return a.content }
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and then runs Animation::Update.
 func (a *Animation) SetEffect(content AnimationEffect) {
 	a.content = content
+	if content != nil {
+		content.Attach(a)
+	}
 	a.SetOutdated()
 }
 
@@ -956,9 +1038,10 @@ func (a *Animation) SetOutdated() {
 // Update mirrors Animation::Update (core/animation/animation.cc:3228-3287 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): bring the finished state up to
 // date for an animation frame, and report whether the animation needs
-// servicing in later frames. louis14 samples the effect from the animation's
-// current time during style resolution instead of caching it in
-// content_->UpdateInheritedTime.
+// servicing in later frames. content_->UpdateInheritedTime lets the effect
+// notify its event delegate; louis14 samples the effect's values from the
+// animation's current time during style resolution instead of caching them
+// there.
 //
 // Blink returns `!inactive_ || TimeToEffectChange()`. An inactive animation is
 // idle or finished: an idle one has no start time and a finished one has a
@@ -970,6 +1053,13 @@ func (a *Animation) Update(reason TimingUpdateReason) bool {
 	idle := a.CalculateAnimationPlayState() == AnimationPlayStateIdle
 	if !idle && reason == TimingUpdateForAnimationFrame {
 		a.UpdateFinishedState(updateTypeContinuous, notificationTypeAsync)
+	}
+	if a.content != nil {
+		var inheritedTime AnimationTimeDelta
+		if !idle {
+			inheritedTime, _ = a.CurrentTimeInternal()
+		}
+		a.content.UpdateInheritedTime(inheritedTime, idle, reason)
 	}
 	if idle || a.CalculateAnimationPlayState() == AnimationPlayStateFinished {
 		// The document timeline is monotonically increasing: an idle or
@@ -1081,3 +1171,41 @@ func (c *CSSAnimation) GetIgnoreCSSPlayState() bool { return c.ignoreCSSPlayStat
 // ResetIgnoreCSSPlayState mirrors CSSAnimation::ResetIgnoreCSSPlayState()
 // (core/animation/css/css_animation.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *CSSAnimation) ResetIgnoreCSSPlayState() { c.ignoreCSSPlayState = false }
+
+// CSSTransition is the Animation of a CSS transition. Mirrors Blink
+// CSSTransition (core/animation/css/css_transition.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// core/animation/css/css_transition.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type CSSTransition struct {
+	Animation
+
+	// transitionProperty is the property the transition animates
+	// (transition_property_).
+	transitionProperty string
+	// transitionGeneration is the document's transition generation when the
+	// transition started (transition_generation_): transitions one style
+	// change event starts share it.
+	transitionGeneration uint64
+}
+
+// NewCSSTransition mirrors the CSSTransition constructor
+// (core/animation/css/css_transition.cc:13-24 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the owning element is the
+// effect's target, a pseudo-element node for a pseudo-element's transition.
+func NewCSSTransition(timeline *DocumentTimeline, content AnimationEffect, owningElement *Node, transitionGeneration uint64, transitionProperty string) *CSSTransition {
+	c := &CSSTransition{transitionProperty: transitionProperty, transitionGeneration: transitionGeneration}
+	c.cssTransition = c
+	c.owningElement = owningElement
+	c.initAnimation(timeline, content)
+	return c
+}
+
+// TransitionProperty mirrors CSSTransition::transitionProperty()
+// (core/animation/css/css_transition.cc:26-28 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *CSSTransition) TransitionProperty() string { return c.transitionProperty }
+
+// TransitionGeneration mirrors CSSTransition::TransitionGeneration()
+// (core/animation/css/css_transition.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *CSSTransition) TransitionGeneration() uint64 { return c.transitionGeneration }

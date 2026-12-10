@@ -155,6 +155,22 @@ type Style struct {
 	// Shared by reference across Clone(); never mutated post-cascade.
 	CascadedProps map[string]bool
 
+	// baseComputedStyle is the style as it was before a style recalc wrote
+	// its running transitions' values over it, nil when it wrote none.
+	// Mirrors ComputedStyle::GetBaseComputedStyle()
+	// (core/style/computed_style.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 keeps it for
+	// transitions only, whose before-change style is built from it.
+	baseComputedStyle *Style
+
+	// activeInterpolationsForAnimations is the set of properties the
+	// element's CSS animations set in this style. Mirrors the keys of
+	// CSSAnimationUpdate::ActiveInterpolationsForAnimations()
+	// (core/animation/css/css_animation_update.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which keep a transition of
+	// the same property from starting.
+	activeInterpolationsForAnimations map[string]bool
+
 	// cascadePositions is the cascade position each direction-aware
 	// property was last set at, and cascadeSeq the order counter it draws
 	// from (setCascadePosition), for resolveDirectionAwareProperties.
@@ -318,6 +334,15 @@ func (s *Style) CloneInFlowFragment() *Style {
 	c.Set("position", "static")
 	c.currentAnimations = 0
 	return c
+}
+
+// baseComputedStyleOrThis mirrors ComputedStyle::GetBaseComputedStyleOrThis()
+// (core/style/computed_style.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) baseComputedStyleOrThis() *Style {
+	if s.baseComputedStyle != nil {
+		return s.baseComputedStyle
+	}
+	return s
 }
 
 // HasCurrentOpacityAnimation reports a current or in-effect animation of

@@ -112,6 +112,20 @@ func (ctx *domContext) hasEventListeners(target *html.Node, typ string) bool {
 	return len(ctx.eventListeners[target][typ]) > 0
 }
 
+// hasListenerType reports whether any target has a typ listener or handler:
+// the document's html.Document.HasListenerType. Mirrors
+// Document::HasListenerType (core/dom/document.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose flags
+// Document::AddListenerTypeIfNeeded sets when a listener is added.
+func (ctx *domContext) hasListenerType(typ string) bool {
+	for _, target := range ctx.listenerTargets {
+		if ctx.hasEventListeners(target, typ) {
+			return true
+		}
+	}
+	return false
+}
+
 // removeEventListener removes the registration of call's (type, callback)
 // with the same capture flag. Mirrors EventTarget::removeEventListener
 // (event_target.cc:728-770).
@@ -188,11 +202,21 @@ func (ctx *domContext) newDOMEvent(typ string, bubbles bool, target goja.Value) 
 // as entries of their target's list. The window step of the path is not
 // part of it: louis14's window shares the document's listeners.
 func (ctx *domContext) dispatchEvent(target *html.Node, typ string, bubbles bool) {
+	ctx.dispatchEventWithInit(target, typ, bubbles, nil)
+}
+
+// dispatchEventWithInit is dispatchEvent for an event of an interface with
+// attributes of its own: init, when not nil, sets them on the event object
+// before the dispatch.
+func (ctx *domContext) dispatchEventWithInit(target *html.Node, typ string, bubbles bool, init func(event *goja.Object)) {
 	var path []*html.Node
 	for n := target; n != nil; n = n.Parent {
 		path = append(path, n)
 	}
 	ev := ctx.newDOMEvent(typ, bubbles, ctx.eventTargetValue(target))
+	if init != nil {
+		init(ev.obj)
+	}
 	// After dispatch the event has no current target and phase NONE
 	// (EventDispatcher::DispatchEventPostProcess).
 	defer func() {

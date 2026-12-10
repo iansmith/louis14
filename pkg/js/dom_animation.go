@@ -67,7 +67,8 @@ func (ctx *domContext) animationWrapper(animation *html.Animation) goja.Value {
 }
 
 // animationWrapper is the JS wrapper of an html.Animation: the Animation
-// interface, plus CSSAnimation.animationName for a CSS animation.
+// interface, plus CSSAnimation.animationName for a CSS animation and
+// CSSTransition.transitionProperty for a CSS transition.
 type animationWrapper struct {
 	ctx       *domContext
 	animation *html.Animation
@@ -113,8 +114,11 @@ func (w *animationWrapper) storedAttributeDefault(key string) (v goja.Value, ok 
 // definesKey reports whether key is a member the wrapper computes, as
 // opposed to one it stores for script.
 func (w *animationWrapper) definesKey(key string) bool {
-	if key == "animationName" {
+	switch key {
+	case "animationName":
 		return w.animation.AsCSSAnimation() != nil
+	case "transitionProperty":
+		return w.animation.AsCSSTransition() != nil
 	}
 	return slices.Contains(animationWrapperKeys, key)
 }
@@ -170,6 +174,10 @@ func (w *animationWrapper) Get(key string) goja.Value {
 	case "animationName":
 		if cssAnimation := a.AsCSSAnimation(); cssAnimation != nil {
 			return vm.ToValue(cssAnimation.AnimationName())
+		}
+	case "transitionProperty":
+		if cssTransition := a.AsCSSTransition(); cssTransition != nil {
+			return vm.ToValue(cssTransition.TransitionProperty())
 		}
 	case "play":
 		return vm.ToValue(func(goja.FunctionCall) goja.Value {
@@ -284,38 +292,48 @@ func (w *animationWrapper) promise(p *html.AnimationPromise, forget func()) goja
 			resolve(w.self)
 		case html.AnimationPromiseRejected:
 			reject(w.ctx.namedError("AbortError", "The user aborted a request."))
+		default:
+			return
 		}
+		// The promise's reactions are script that can change style.
+		w.ctx.engine.needsLayoutTreeUpdate = true
 	}
 	settle()
 	p.Bind(settle, settle, forget)
 	return vm.ToValue(promise)
 }
 
-// effect returns the animation's effect: its target and getTiming(), the
-// EffectTiming dictionary of the specified timing
+// effect returns the animation's effect: its target and pseudoElement, and
+// getTiming(), the EffectTiming dictionary of the specified timing
 // (https://drafts.csswg.org/web-animations-1/#dictdef-effecttiming; Blink
 // Timing::ConvertToEffectTiming, core/animation/timing.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Times are in milliseconds.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Times are in milliseconds. A
+// pseudo-element's animation targets the originating element and names the
+// pseudo-element's selector (KeyframeEffect::target / pseudoElement,
+// core/animation/keyframe_effect.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (w *animationWrapper) effect() goja.Value {
-	if _, ok := w.animation.Effect().(*css.ResolvedAnimation); !ok {
+	if _, ok := css.SpecifiedTiming(w.animation.Effect()); !ok {
 		return goja.Null()
 	}
 	vm := w.ctx.vm
 	obj := vm.NewObject()
+	_ = obj.Set("target", goja.Null())
+	_ = obj.Set("pseudoElement", goja.Null())
 	if target := w.animation.OwningElement(); target != nil {
-		_ = obj.Set("target", w.ctx.elementProxy(target))
-	} else {
-		_ = obj.Set("target", goja.Null())
+		_ = obj.Set("target", w.ctx.elementProxy(target.OriginatingElement()))
+		if target.IsPseudoElement() {
+			_ = obj.Set("pseudoElement", target.PseudoElementNameForEvents())
+		}
 	}
 	_ = obj.Set("getTiming", func(goja.FunctionCall) goja.Value {
 		// Style replaces the animation's content on each recalc, so the
 		// specified timing is read from the current one.
 		t := vm.NewObject()
-		resolved, ok := w.animation.Effect().(*css.ResolvedAnimation)
+		timing, ok := css.SpecifiedTiming(w.animation.Effect())
 		if !ok {
 			return t
 		}
-		timing := resolved.Timing
 		_ = t.Set("delay", timing.StartDelay*1000)
 		_ = t.Set("endDelay", 0)
 		_ = t.Set("fill", timing.Fill.String())
@@ -374,33 +392,126 @@ func (e *Engine) runInScript(fn func()) {
 }
 
 // updateAllLifecyclePhases ends the current animation frame: style and layout
-// are brought up to date, which starts the animations the frame's style
-// changes name, and the document's pending animations then become ready at
-// the timeline's current time. Mirrors LocalFrameView::UpdateAllLifecyclePhases
-// → UpdateLifecyclePhasesInternal, which runs
-// RunStyleAndLayoutLifecyclePhases and then, in RunPaintLifecyclePhase,
-// DocumentAnimations::UpdateAnimations
+// are brought up to date, which starts the animations and transitions the
+// frame's style changes name, and the document's pending animations then
+// become ready at the timeline's current time. Mirrors
+// LocalFrameView::UpdateAllLifecyclePhases → UpdateLifecyclePhasesInternal,
+// which runs RunStyleAndLayoutLifecyclePhases and then, in
+// RunPaintLifecyclePhase, DocumentAnimations::UpdateAnimations
 // (core/frame/local_frame_view.cc:2409-2451, :2913-2964 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// louis14 has no frame loop. Execute ends a frame after every task, and
-// requestAnimationFrame ends the current frame before it begins the next one
-// and again after its callback, so a style change belongs to the frame it was
-// made in.
+// louis14 has no frame loop of its own. Execute ends a frame after every
+// task; a frame (runAnimationFrame) ends the current one before it begins and
+// ends itself after its callback, so a style change belongs to the frame it
+// was made in.
 //
 // Blink recalculates only dirty style (Document::NeedsLayoutTreeUpdate).
 // louis14 has no dirty bits and its style update is a full layout pass, so
-// the pass runs only for a document a style recalc can start, update or end
-// an animation in (css.DocumentMayAnimate); for any other document it changes
-// nothing a later pass does not compute again.
+// the pass runs only when script has run since the last one
+// (needsLayoutTreeUpdate) and only for a document a style recalc can start,
+// update or end an animation in (css.DocumentMayAnimate); otherwise it
+// changes nothing a later pass does not compute again.
 func (e *Engine) updateAllLifecyclePhases() {
 	if e.doc == nil {
 		return
 	}
-	if e.ctx != nil && css.DocumentMayAnimate(e.doc) {
+	if e.needsLayoutTreeUpdate && e.ctx != nil && css.DocumentMayAnimate(e.doc) {
 		e.ctx.updateStyleAndLayoutTree()
 	}
+	e.needsLayoutTreeUpdate = false
 	e.updateAnimations()
+}
+
+// runAnimationFrame runs one animation frame: the current frame ends, the
+// clock advances by one html.ApproximateFrameTime (Blink
+// kApproximateFrameTime, core/animation/animation_clock.cc:40 @
+// d4ecdfed88f962439247c2ad36b8fe47805b1520), the animations are serviced at
+// the new time, the animation frame events they queued are dispatched,
+// callback (nil for none) runs with the frame time in ms as its
+// DOMHighResTimeStamp, and the frame's lifecycle update follows. Mirrors
+// PageAnimator::ServiceScriptedAnimations
+// (core/page/page_animator.cc:66-112 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// DocumentAnimations::UpdateAnimationTimingForAnimationFrame, then
+// ScriptedAnimationController::ServiceScriptedAnimations, which dispatches
+// the queued events before it executes the frame callbacks
+// (core/dom/scripted_animation_controller.cc:127-181 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the lifecycle update is the rest
+// of the frame.
+func (e *Engine) runAnimationFrame(callback goja.Callable) {
+	// What ran before the frame ran in the current frame: that frame ends
+	// (its style changes start their animations at its time) before the
+	// clock advances.
+	e.updateAllLifecyclePhases()
+	var frameTime float64
+	if e.doc != nil {
+		clock := &e.doc.AnimationClock
+		clock.UpdateTime(clock.CurrentTime() + html.ApproximateFrameTime)
+		frameTime = frameTimeMs(clock.CurrentTime())
+	}
+	e.serviceAnimations()
+	e.dispatchAnimationFrameEvents()
+	if callback != nil {
+		e.needsLayoutTreeUpdate = true
+		callback(goja.Undefined(), e.vm.ToValue(frameTime)) //nolint:errcheck
+	}
+	e.updateAllLifecyclePhases()
+}
+
+// dispatchAnimationFrameEvents dispatches the events queued for this
+// animation frame, the transition events, in queue order. Mirrors
+// ScriptedAnimationController::DispatchEvents
+// (core/dom/scripted_animation_controller.cc:127-174 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A TransitionEvent bubbles and
+// carries propertyName, elapsedTime in seconds and pseudoElement
+// (core/events/transition_event.idl @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) dispatchAnimationFrameEvents() {
+	if e.doc == nil || e.ctx == nil {
+		return
+	}
+	events := e.doc.TakeAnimationFrameEvents()
+	if len(events) == 0 {
+		return
+	}
+	e.needsLayoutTreeUpdate = true
+	for _, event := range events {
+		e.runInScript(func() {
+			e.ctx.dispatchEventWithInit(event.Target, event.Type, true, func(obj *goja.Object) {
+				_ = obj.Set("propertyName", event.PropertyName)
+				_ = obj.Set("elapsedTime", event.ElapsedTime.InSecondsF())
+				_ = obj.Set("pseudoElement", event.PseudoElement)
+			})
+		})
+	}
+}
+
+// maxFramesWhileWaiting bounds runAnimationFramesWhileWaiting: ten seconds of
+// frames, the time wptrunner gives a reftest before it reports a timeout.
+const maxFramesWhileWaiting = 600
+
+// runAnimationFramesWhileWaiting keeps animation frames coming after the last
+// task while the document waits for its screenshot: the root element has the
+// reftest-wait class (/common/reftest-wait.js) and a later frame can still
+// change something, because an animation is playing or an event is queued. A
+// browser produces frames until the test removes the class; a test that
+// waits for a transition to end removes it from a transitionend listener.
+// No Blink analog: it stands in for the browser's frame loop.
+func (e *Engine) runAnimationFramesWhileWaiting() {
+	root := documentElement(e.doc)
+	if root == nil {
+		return
+	}
+	for frame := 0; frame < maxFramesWhileWaiting; frame++ {
+		if !slices.Contains(nodeClasses(root), "reftest-wait") {
+			return
+		}
+		if e.doc.Timeline().AnimationsNeedingUpdateCount() == 0 && !e.doc.HasAnimationFrameEvents() {
+			return
+		}
+		e.runAnimationFrame(nil)
+	}
 }
 
 // updateAnimations makes the document's pending animations ready at the

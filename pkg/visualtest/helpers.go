@@ -74,9 +74,6 @@ func RenderHTMLToFileWithBase(htmlContent string, outputPath string, width, heig
 		// final pass below.
 		newPostScriptEngine := func() *layout.LayoutEngine {
 			e := layout.NewLayoutEngine(float64(width), float64(height))
-			// CSS Transitions: the post-script pass compares against the
-			// first pass's computed styles (before-change styles).
-			e.SetPreviousStyles(engine.ComputedStyles())
 			e.SetFontConfig(fontConfig)
 			if fetcher != nil {
 				e.SetImageFetcher(fetcher)

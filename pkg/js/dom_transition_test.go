@@ -23,6 +23,8 @@ const transitionTestCSS = `<style>
 #p::before { content: ""; display: block; width: 100px; height: 10px;
   transform: scaleX(0); transition: transform 100s linear; }
 #p.on::before { transform: scaleX(1); }
+@keyframes pulse { to { opacity: 0.5; } }
+#forever { animation: pulse 1s infinite; }
 </style>`
 
 // runLayoutScript runs script against body (after transitionTestCSS) the way
@@ -193,5 +195,60 @@ func TestPseudoElementTransition(t *testing.T) {
 	}
 	if transform != "scaleX(0.5)" {
 		t.Errorf("::before transform at the midpoint = %q, want scaleX(0.5)", transform)
+	}
+}
+
+// A pseudo-element's transition events are dispatched at the originating
+// element, bubble, and name the pseudo-element
+// (CSSAnimations::TransitionEventDelegate::EnqueueEvent,
+// css_animations.cc:3674-3688).
+func TestPseudoElementTransitionEvent(t *testing.T) {
+	doc, _ := runLayoutScript(t, ` class="reftest-wait"`, `<div id="p"></div>`, `
+		var p = document.getElementById("p");
+		document.addEventListener("transitionend", function (e) {
+			document.body.setAttribute("data-end", e.pseudoElement + " " + e.propertyName + " " + (e.target === p));
+			document.documentElement.classList.remove("reftest-wait");
+		});
+		p.offsetTop;
+		p.className = "on";
+		var tr = document.getAnimations()[0];
+		tr.ready.then(function () {
+			tr.currentTime = tr.effect.getTiming().duration - 1;
+		});
+	`)
+	if got, want := bodyAttr(t, doc, "data-end"), "::before transform true"; got != want {
+		t.Errorf("transitionend = %q, want %q", got, want)
+	}
+}
+
+// After the last task, animation frames keep coming only while the root
+// element has the reftest-wait class and a frame can still change something:
+// an animation is playing. The wait is bounded.
+func TestAnimationFramesWhileWaiting(t *testing.T) {
+	startTransition := `
+		var t = document.getElementById("t");
+		t.offsetTop;
+		t.className = "on";`
+	for _, tc := range []struct {
+		name, root, body, script string
+		minFrames, maxFrames     int
+	}{
+		{"not waiting", ``, `<div id="t">x</div>`, startTransition, 0, 0},
+		{"waiting with nothing animating", ` class="reftest-wait"`, `<div id="t">x</div>`, `document.body.offsetTop;`, 0, 0},
+		// A 1s transition: the frames until it ends.
+		{"waiting for a transition", ` class="reftest-wait"`, `<div id="t">x</div>`, startTransition, 60, 61},
+		// A paused transition moves no further once its pause is committed.
+		{"waiting with a paused transition", ` class="reftest-wait"`, `<div id="t">x</div>`,
+			startTransition + ` t.getAnimations()[0].pause();`, 0, 1},
+		{"waiting on an animation that never ends", ` class="reftest-wait"`, `<div id="forever">x</div>`,
+			`document.body.offsetTop;`, maxFramesWhileWaiting, maxFramesWhileWaiting},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, _ := runLayoutScript(t, tc.root, tc.body, tc.script)
+			frames := int(doc.AnimationClock.CurrentTime() / html.ApproximateFrameTime)
+			if frames < tc.minFrames || frames > tc.maxFrames {
+				t.Errorf("%d frames ran after the script, want %d to %d", frames, tc.minFrames, tc.maxFrames)
+			}
+		})
 	}
 }

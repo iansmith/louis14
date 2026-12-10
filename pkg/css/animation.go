@@ -75,6 +75,17 @@ func (a *ResolvedAnimation) EndTime() html.AnimationTimeDelta {
 	return html.AnimationTimeDelta(a.Timing.EndTime())
 }
 
+// Attach and UpdateInheritedTime complete html.AnimationEffect. A CSS
+// animation's effect keeps no owner and has no event delegate yet: louis14
+// does not dispatch animation events (CSSAnimations::AnimationEventDelegate,
+// core/animation/css/css_animations.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (a *ResolvedAnimation) Attach(*html.Animation) {}
+
+// UpdateInheritedTime: see Attach.
+func (a *ResolvedAnimation) UpdateInheritedTime(html.AnimationTimeDelta, bool, html.TimingUpdateReason) {
+}
+
 // IsCurrent mirrors AnimationEffect::IsCurrent
 // (core/animation/animation_effect.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (a *ResolvedAnimation) IsCurrent(inheritedTime html.AnimationTimeDelta) bool {
@@ -983,6 +994,10 @@ func applyCSSAnimations(style, parent *Style, anims []ResolvedAnimation, importa
 				}
 				style.Set(lp, lv)
 				style.setCascadePosition(lp, cascadeRankAnimation)
+				if style.activeInterpolationsForAnimations == nil {
+					style.activeInterpolationsForAnimations = make(map[string]bool)
+				}
+				style.activeInterpolationsForAnimations[lp] = true
 			}
 		}
 	}
@@ -1057,7 +1072,7 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 	}
 	if len(anims) == 0 || !parentHasDisplayedStyle(node) || (baseDisplayNone && !node.HasDisplayedStyle) {
 		cancelRunningAnimations(running)
-		node.ElementAnimations = nil
+		setRunningAnimations(node, nil)
 		return nil, nil
 	}
 	matched := make([]bool, len(running))
@@ -1135,8 +1150,24 @@ func calculateAnimationUpdate(node *html.Node, anims []ResolvedAnimation, timeli
 			cancelRunningAnimation(&running[j])
 		}
 	}
-	node.ElementAnimations = &html.ElementAnimations{CSSAnimations: updated}
+	setRunningAnimations(node, updated)
 	return applied, localTimes
+}
+
+// setRunningAnimations makes running node's CSS animations
+// (CSSAnimations::running_animations_), leaving its transitions alone. An
+// element with neither keeps no ElementAnimations.
+func setRunningAnimations(node *html.Node, running []html.RunningAnimation) {
+	if node.ElementAnimations == nil {
+		if len(running) == 0 {
+			return
+		}
+		node.ElementAnimations = &html.ElementAnimations{}
+	}
+	node.ElementAnimations.CSSAnimations = running
+	if len(running) == 0 && len(node.ElementAnimations.Transitions) == 0 {
+		node.ElementAnimations = nil
+	}
 }
 
 // cancelRunningAnimations cancels every animation in running.

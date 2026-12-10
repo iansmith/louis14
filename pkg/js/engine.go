@@ -43,6 +43,14 @@ type Engine struct {
 	// Execute: the frame lifecycle updates style and layout through it.
 	ctx *domContext
 
+	// needsLayoutTreeUpdate is true when script has run since the frame
+	// lifecycle last updated style, so the next lifecycle update must
+	// (updateAllLifecyclePhases). It stands in for
+	// Document::NeedsLayoutTreeUpdate (core/dom/document.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads the style dirty
+	// bits louis14 does not have.
+	needsLayoutTreeUpdate bool
+
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
 	// running (e.g. from a test, without the caller needing to thread the
@@ -79,36 +87,17 @@ func New() *Engine {
 	vm.Set("window", vm.GlobalObject())
 
 	// requestAnimationFrame: louis14 has no frame loop, so each call runs
-	// its callback immediately as its own animation frame. Tests use nested
-	// rAF calls to wait for "next frame"; those run synchronously in the
-	// same task. Each frame first advances the document's AnimationClock by
-	// one html.ApproximateFrameTime (Blink kApproximateFrameTime,
-	// core/animation/animation_clock.cc:40), then passes the frame time in
-	// ms as the callback's DOMHighResTimeStamp, as
-	// ScriptedAnimationController::ExecuteFrameCallbacks passes
-	// current_frame_time_ms_ (core/dom/scripted_animation_controller.cc:
-	// 176-181), both @ d4ecdfed88f962439247c2ad36b8fe47805b1520. Before
-	// Execute has a document, the timestamp is 0 and no clock advances.
+	// its callback immediately as its own animation frame
+	// (runAnimationFrame). Tests use nested rAF calls to wait for "next
+	// frame"; those run synchronously in the same task. Before Execute has a
+	// document, the frame's timestamp is 0 and no clock advances.
 	var rafID int64
 	vm.Set("requestAnimationFrame", func(call goja.FunctionCall) goja.Value {
 		rafID++
 		if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
-			// The script that asked for the frame ran in the current frame:
-			// that frame ends (its style changes start their animations at
-			// its time) before the clock advances to the next one.
-			e.updateAllLifecyclePhases()
-			var frameTime float64
-			if e.doc != nil {
-				clock := &e.doc.AnimationClock
-				clock.UpdateTime(clock.CurrentTime() + html.ApproximateFrameTime)
-				frameTime = frameTimeMs(clock.CurrentTime())
-			}
-			// The frame: animations are serviced at the new time, the
-			// callback runs, and the frame's lifecycle update follows
-			// (dom_animation.go).
-			e.serviceAnimations()
-			fn(goja.Undefined(), vm.ToValue(frameTime)) //nolint:errcheck
-			e.updateAllLifecyclePhases()
+			e.runAnimationFrame(fn)
+			// The script that asked for the frame runs on.
+			e.needsLayoutTreeUpdate = true
 		}
 		return vm.ToValue(rafID)
 	})
@@ -325,6 +314,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// Animations notify a finished state in a microtask.
 	doc.EnqueueMicrotask = e.enqueueMicrotask
 	defer func() { doc.EnqueueMicrotask = nil }()
+	// Transitions queue an event only when a listener for it exists.
+	doc.HasListenerType = ctx.hasListenerType
+	defer func() { doc.HasListenerType = nil }()
 	// The caller's first layout pass was frame 0: the animations its style
 	// started become ready at timeline time 0.
 	e.updateAnimations()
@@ -333,6 +325,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// run after it, and then the rendering is updated: the frame the task
 	// ran in ends (updateAllLifecyclePhases).
 	runTask := func(step func() error) error {
+		e.needsLayoutTreeUpdate = true
 		err := step()
 		e.runPostedTasks()
 		e.updateAllLifecyclePhases()
@@ -404,6 +397,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 		}
 		return nil
 	})
+
+	// The tasks are done; frames keep coming while the document waits.
+	e.runAnimationFramesWhileWaiting()
 
 	return nil
 }

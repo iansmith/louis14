@@ -6,15 +6,34 @@ import (
 	"louis14/pkg/html"
 )
 
-// LOU-359 Category F — CSS Transitions, first-frame semantics. louis14 paints
-// exactly one frame after script execution, so a transition's contribution is
-// its value at local time 0: during the delay the before-change value shows;
-// with steps(N, start) the first jump has already happened (transformed
-// progress 1/N); with a continuous easing f(0)=0 the before-change value
-// shows. Mirrors Blink CSSAnimations::CalculateTransitionUpdate /
-// CalculateTransitionUpdateForStandardProperty (core/animation/css/
-// css_animations.cc:2806-2954 @ Chromium
-// 906a32d8634edf17db094507908f439bd9b52de5): a transition starts when the
+// documentOf returns a document whose root holds root, for a hand-built tree.
+func documentOf(root *html.Node) *html.Document {
+	doc := html.NewDocument()
+	root.Parent = doc.Root
+	doc.Root.Children = append(doc.Root.Children, root)
+	return doc
+}
+
+// updateTransitionsFrom runs the transitions of a style recalc of doc that
+// computed styles, with prev as the styles the previous recalc stored on the
+// elements (html.Node.ComputedStyle): the old styles the transitions start
+// from.
+func updateTransitionsFrom(doc *html.Document, styles, prev map[*html.Node]*Style) {
+	for n, style := range prev {
+		n.ComputedStyle = style
+	}
+	UpdateTransitions(doc, styles)
+}
+
+// LOU-359 Category F — CSS Transitions, the frame a transition starts in. A
+// new transition is play-pending at local time 0, so its contribution is its
+// value there: during the delay the before-change value shows; with
+// steps(N, start) the first jump has already happened (transformed progress
+// 1/N); with a continuous easing f(0)=0 the before-change value shows.
+// Mirrors Blink CSSAnimations::CalculateTransitionUpdate /
+// CalculateTransitionUpdateForPropertyHandle (core/animation/css/
+// css_animations.cc:2541-2804, :2954-3064 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a transition starts when the
 // before- and after-change computed values differ for a property in
 // transition-property with a nonzero combined duration, and the running
 // effect samples the timing function at the current time.
@@ -22,7 +41,7 @@ import (
 // WPT: css-pseudo/first-line-inherited-with-transition.html — black -> lime
 // under `transition: background-color 1000s steps(2, start)` must paint the
 // half-way blend rgb(0, 128, 0) (the reference's `green`).
-func TestApplyTransitionsFirstFrame(t *testing.T) {
+func TestTransitionsInTheFrameTheyStart(t *testing.T) {
 	mk := func(props map[string]string) *Style {
 		s := NewStyle()
 		for k, v := range props {
@@ -40,7 +59,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 			map[string]string{"background-color": "black"},
 			map[string]string{"background-color": "lime",
 				"transition": "background-color 1000s steps(2, start)"})
-		ApplyTransitionsFirstFrame(n, styles, prev)
+		updateTransitionsFrom(documentOf(n), styles, prev)
 		if got := styles[n].Properties["background-color"]; got != "rgb(0, 128, 0)" {
 			t.Errorf("background-color = %q, want %q", got, "rgb(0, 128, 0)")
 		}
@@ -51,7 +70,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 			map[string]string{"background-color": "black"},
 			map[string]string{"background-color": "lime",
 				"transition": "background-color 1000s linear"})
-		ApplyTransitionsFirstFrame(n, styles, prev)
+		updateTransitionsFrom(documentOf(n), styles, prev)
 		if got := styles[n].Properties["background-color"]; got != "black" {
 			t.Errorf("background-color = %q, want before-change black", got)
 		}
@@ -62,7 +81,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 			map[string]string{"background-color": "black"},
 			map[string]string{"background-color": "lime",
 				"transition": "background-color 1000s steps(2, start) 500s"})
-		ApplyTransitionsFirstFrame(n, styles, prev)
+		updateTransitionsFrom(documentOf(n), styles, prev)
 		if got := styles[n].Properties["background-color"]; got != "black" {
 			t.Errorf("background-color = %q, want before-change black (delay phase)", got)
 		}
@@ -73,7 +92,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 			map[string]string{"background-color": "black"},
 			map[string]string{"background-color": "lime",
 				"transition": "color 1000s steps(2, start)"})
-		ApplyTransitionsFirstFrame(n, styles, prev)
+		updateTransitionsFrom(documentOf(n), styles, prev)
 		if got := styles[n].Properties["background-color"]; got != "lime" {
 			t.Errorf("background-color = %q, want after-change lime (not in transition-property)", got)
 		}
@@ -84,7 +103,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 		styles := map[*html.Node]*Style{n: mk(map[string]string{
 			"background-color": "lime",
 			"transition":       "background-color 1000s steps(2, start)"})}
-		ApplyTransitionsFirstFrame(n, styles, map[*html.Node]*Style{})
+		updateTransitionsFrom(documentOf(n), styles, map[*html.Node]*Style{})
 		if got := styles[n].Properties["background-color"]; got != "lime" {
 			t.Errorf("background-color = %q, want lime", got)
 		}
@@ -97,7 +116,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 				"transition-property":        "opacity",
 				"transition-duration":        "100s",
 				"transition-timing-function": "steps(4, start)"})
-		ApplyTransitionsFirstFrame(n, styles, prev)
+		updateTransitionsFrom(documentOf(n), styles, prev)
 		if got := styles[n].Properties["opacity"]; got != "0.25" {
 			t.Errorf("opacity = %q, want 0.25 (first of 4 steps)", got)
 		}
@@ -121,7 +140,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 		leafNew.CascadedProps = map[string]bool{}
 		styles := map[*html.Node]*Style{parent: parentNew, mid: midNew, leaf: leafNew}
 		prev := map[*html.Node]*Style{parent: mk(map[string]string{"color": "lime"})}
-		ApplyTransitionsFirstFrame(parent, styles, prev)
+		updateTransitionsFrom(documentOf(parent), styles, prev)
 		if got := midNew.Properties["color"]; got != "rgb(0, 128, 0)" {
 			t.Errorf("nil-CascadedProps mid color = %q, want propagated %q", got, "rgb(0, 128, 0)")
 		}
@@ -141,7 +160,7 @@ func TestApplyTransitionsFirstFrame(t *testing.T) {
 		styles := map[*html.Node]*Style{parent: parentNew, child: childNew}
 		prev := map[*html.Node]*Style{parent: mk(map[string]string{"color": "lime"})}
 		// old lime -> new black, steps(2,start) => halfway rgb(0, 128, 0)
-		ApplyTransitionsFirstFrame(parent, styles, prev)
+		updateTransitionsFrom(documentOf(parent), styles, prev)
 		if got := parentNew.Properties["color"]; got != "rgb(0, 128, 0)" {
 			t.Fatalf("parent color = %q, want %q", got, "rgb(0, 128, 0)")
 		}
