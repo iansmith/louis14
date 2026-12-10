@@ -1,0 +1,372 @@
+package js
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/layout"
+)
+
+// LOU-1082: script runs in an event loop in virtual time. Timers are tasks
+// that fire at their due time (DOMTimer, core/scheduler/dom_timer.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); animation frames come between
+// tasks, one per html.ApproximateFrameTime while something needs one
+// (PageAnimator::ServiceScriptedAnimations, core/page/page_animator.cc:66-112);
+// the loop ends at the moment wptrunner takes the screenshot
+// (tools/wptrunner/wptrunner/executors/test-wait.js): two frames after the
+// load event, or two frames after the root element loses `reftest-wait`.
+
+// waiting is the root element attribute that keeps the event loop running
+// until script removes the class (takeScreenshot()).
+const waiting = ` class="reftest-wait"`
+
+// bodyAttrFloat reads a numeric attribute script left on <body>.
+func bodyAttrFloat(t *testing.T, doc *html.Document, name string) float64 {
+	t.Helper()
+	v, err := strconv.ParseFloat(bodyAttr(t, doc, name), 64)
+	if err != nil {
+		t.Fatalf("%s = %q: %v", name, bodyAttr(t, doc, name), err)
+	}
+	return v
+}
+
+// A timer's callback is a task of its own: it runs after the task that set
+// it, and a requestAnimationFrame callback runs in a later frame still.
+func TestTimerAndFrameCallbacksRunAfterTheCurrentTask(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		var log = [];
+		function record() { document.body.setAttribute("data-log", log.join(",")); }
+		requestAnimationFrame(function () { log.push("frame"); record(); });
+		setTimeout(function () { log.push("timeout"); record(); }, 0);
+		Promise.resolve().then(function () { log.push("microtask"); record(); });
+		log.push("script");
+		record();
+	`, `log.push("second script"); record();`)
+	if got, want := bodyAttr(t, doc, "data-log"), "script,microtask,second script,timeout,frame"; got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// Timers fire in the order of their due times, equal times in the order they
+// were set; clearTimeout removes one; a timer's arguments reach its callback
+// (DOMTimer::setTimeout, DOMTimerCoordinator).
+func TestTimersFireInDueOrder(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		setTimeout(function () { note("30"); takeScreenshot(); }, 30);
+		setTimeout(note, 20, "20a");
+		var cancelled = setTimeout(note, 15, "cancelled");
+		setTimeout(note, 20, "20b");
+		setTimeout(note, 10, "10");
+		setTimeout("note('code')", 5);
+		clearTimeout(cancelled);
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "code,10,20a,20b,30"; got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// setInterval repeats until clearInterval, one interval apart, and the
+// document timeline's time follows the timers: outside a frame it reads the
+// time of the latest frame there would have been
+// (AnimationClock::CurrentTime, core/animation/animation_clock.cc:55-88).
+func TestIntervalRepeatsAndTimePasses(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var times = [];
+		var id = setInterval(function () {
+			times.push(document.timeline.currentTime);
+			if (times.length === 3) {
+				clearInterval(id);
+				document.body.setAttribute("data-first", String(times[0]));
+				document.body.setAttribute("data-third", String(times[2]));
+				setTimeout(takeScreenshot, 100);
+			}
+		}, 100);
+		setTimeout(function () { document.body.setAttribute("data-count", String(times.length)); }, 450);
+	`)
+	// 100 ms is frame 6 and 300 ms frame 18; a frame's time is a whole
+	// number of nanoseconds, so compare with a tolerance.
+	if got := bodyAttrFloat(t, doc, "data-first"); math.Abs(got-frameMs(6)) > 0.001 {
+		t.Errorf("timeline time in the first callback = %v ms, want %v", got, frameMs(6))
+	}
+	if got := bodyAttrFloat(t, doc, "data-third"); math.Abs(got-frameMs(18)) > 0.001 {
+		t.Errorf("timeline time in the third callback = %v ms, want %v", got, frameMs(18))
+	}
+	if got := bodyAttr(t, doc, "data-count"); got != "" {
+		t.Errorf("a timer due after the screenshot ran (count %s)", got)
+	}
+}
+
+// A nested timer is clamped to 4 ms once its nesting level passes the
+// limit (DOMTimer::DOMTimer step 11, kMinimumInterval,
+// core/scheduler/dom_timer.cc:56-62, :325-328): of fifteen chained
+// zero-delay timers the first six fire at time 0 and the other nine 4 ms
+// apart, the last at 36 ms.
+func TestNestedTimersAreClamped(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var fired = 0;
+		(function next() {
+			if (fired === 15) {
+				document.body.setAttribute("data-time", String(document.timeline.currentTime));
+				requestAnimationFrame(function (time) {
+					document.body.setAttribute("data-next-frame", String(time));
+					takeScreenshot();
+				});
+				return;
+			}
+			fired++;
+			setTimeout(next, 0);
+		})();
+	`)
+	// 36 ms is after frame 2 (33.3 ms) and before frame 3 (50 ms).
+	if got := bodyAttrFloat(t, doc, "data-time"); math.Abs(got-frameMs(2)) > 0.001 {
+		t.Errorf("timeline time after fifteen nested timers = %v ms, want %v", got, frameMs(2))
+	}
+	if got := bodyAttrFloat(t, doc, "data-next-frame"); math.Abs(got-frameMs(3)) > 0.001 {
+		t.Errorf("the frame after them = %v ms, want %v", got, frameMs(3))
+	}
+}
+
+// A CSS animation moves on while script waits for a timer: frames keep
+// coming while an animation plays.
+func TestAnimationTimePassesWhileATimerWaits(t *testing.T) {
+	doc, _ := runLayoutScripts(t, `<style>
+		@keyframes move { from { margin-left: 0px; } to { margin-left: 100px; } }
+		#a { animation: move 2s linear; }
+	</style>`, waiting, `<div id="a">x</div>`, `
+		setTimeout(function () {
+			document.body.setAttribute("data-time", String(document.getElementById("a").getAnimations()[0].currentTime));
+			takeScreenshot();
+		}, 500);
+	`)
+	// The animation started in frame 0 and the last frame before 500 ms is
+	// frame 29 or 30 (500 ms is frame 30 to within a nanosecond).
+	if got := bodyAttrFloat(t, doc, "data-time"); got < frameMs(29)-0.001 || got > 500.001 {
+		t.Errorf("animation currentTime after a 500 ms timer = %v ms, want about 500", got)
+	}
+}
+
+// PR #600 round 2, finding 1: script that polls with requestAnimationFrame
+// for something a later task sets sees it in its next frame.
+func TestFramePollSeesALaterTask(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var loaded = false, polls = 0;
+		window.onload = function () { loaded = true; };
+		(function poll() {
+			polls++;
+			document.body.setAttribute("data-polls", String(polls));
+			if (loaded) {
+				document.documentElement.classList.remove("reftest-wait");
+			} else {
+				requestAnimationFrame(poll);
+			}
+		})();
+	`)
+	if got := bodyAttr(t, doc, "data-polls"); got != "2" {
+		t.Errorf("poll ran %s times, want 2 (once before load, once in the next frame)", got)
+	}
+	if root := documentElement(doc); root.Attributes["class"] != "" {
+		t.Errorf("the document still waits: class=%q", root.Attributes["class"])
+	}
+}
+
+// PR #600 round 2, finding 2: the same poll written with promises. The
+// guard keeps the loop finite where frames run inside the microtask
+// checkpoint.
+func TestAwaitedFramePollSeesALaterTask(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var loaded = false;
+		window.onload = function () { loaded = true; };
+		(async function () {
+			var frames = 0;
+			while (!loaded && frames < 2000) {
+				await new Promise(function (resolve) { requestAnimationFrame(resolve); });
+				frames++;
+			}
+			document.body.setAttribute("data-frames", String(frames));
+			takeScreenshot();
+		})();
+	`)
+	if got := bodyAttr(t, doc, "data-frames"); got != "1" {
+		t.Errorf("waited %s frames for load, want 1", got)
+	}
+}
+
+// PR #600 round 2, finding 3: an engine that runs a second document starts
+// it with nothing left of the first: no frame callback, no timer.
+func TestExecuteStartsWithNothingOfThePreviousDocument(t *testing.T) {
+	eng := New()
+	run := func(markup string, scripts ...string) *html.Document {
+		doc := parseHTML(t, markup)
+		layoutPass := func() *layout.LayoutEngine {
+			e := layout.NewLayoutEngine(800, 600)
+			e.Layout(doc)
+			return e
+		}
+		first := layoutPass()
+		eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+		eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
+		doc.Scripts = append(doc.Scripts, scripts...)
+		if err := eng.Execute(doc); err != nil {
+			t.Fatal(err)
+		}
+		return doc
+	}
+	// The first document never stops waiting: its frame callback and its
+	// interval are still registered when its ten seconds are over.
+	run(`<html class="reftest-wait">`+transitionTestCSS+`<body><div id="t">x</div></body></html>`, `
+		var t = document.getElementById("t");
+		t.addEventListener("transitionend", function () {
+			(function loop() {
+				document.body.setAttribute("data-frame-of-first", "ran");
+				requestAnimationFrame(loop);
+			})();
+			setInterval(function () { document.body.setAttribute("data-timer-of-first", "ran"); }, 50);
+		});
+		t.offsetTop;
+		t.className = "on";
+	`)
+	second := run(`<html class="reftest-wait"><body></body></html>`, `
+		requestAnimationFrame(function () {
+			setTimeout(takeScreenshot, 200);
+		});
+	`)
+	for _, name := range []string{"data-frame-of-first", "data-timer-of-first"} {
+		if got := bodyAttr(t, second, name); got != "" {
+			t.Errorf("%s: a callback of the first document ran in the second", name)
+		}
+	}
+}
+
+// wptrunner waits for the load event and two animation frames, then
+// dispatches TestRendered if the root element has `reftest-wait`
+// (test-wait.js: wait_load → wait_paints → screenshot_if_ready).
+func TestTestRenderedFollowsTwoFramesAfterLoad(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var log = [];
+		window.addEventListener("load", function () { log.push("load@" + document.timeline.currentTime); });
+		requestAnimationFrame(function () { log.push("frame"); });
+		document.addEventListener("TestRendered", function () {
+			log.push("TestRendered");
+			document.body.setAttribute("data-log", log.join(","));
+			document.body.setAttribute("data-time", String(document.timeline.currentTime));
+			takeScreenshot();
+		});
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "load@0,frame,TestRendered"; got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+	if got := bodyAttrFloat(t, doc, "data-time"); math.Abs(got-frameMs(2)) > 0.001 {
+		t.Errorf("TestRendered at %v ms, want frame 2 (%v)", got, frameMs(2))
+	}
+}
+
+// Once `reftest-wait` is gone wptrunner waits two more frames and takes the
+// screenshot (test-wait.js: the MutationObserver calls wait_paints). What
+// those frames and the time up to them run is in the picture; what is due
+// later is not.
+func TestScreenshotTwoFramesAfterReftestWaitIsRemoved(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, waiting, ``, `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		document.addEventListener("TestRendered", function () {
+			requestAnimationFrame(function () {
+				note("frame 1");
+				requestAnimationFrame(function () {
+					note("frame 2");
+					requestAnimationFrame(function () { note("frame 3"); });
+				});
+			});
+			setTimeout(note, 20, "20 ms");
+			setTimeout(note, 100, "100 ms");
+			takeScreenshot();
+		});
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "frame 1,20 ms,frame 2"; got != want {
+		t.Errorf("ran = %q, want %q", got, want)
+	}
+}
+
+// A document that never waits is done two frames after its load event.
+func TestScreenshotTwoFramesAfterLoad(t *testing.T) {
+	doc, _ := runLayoutScripts(t, ``, ``, ``, `
+		var log = [];
+		function note(what) { log.push(what); document.body.setAttribute("data-log", log.join(",")); }
+		window.addEventListener("load", function () {
+			requestAnimationFrame(function () {
+				note("frame 1");
+				requestAnimationFrame(function () {
+					note("frame 2");
+					requestAnimationFrame(function () { note("frame 3"); });
+				});
+			});
+			setTimeout(note, 0, "0 ms");
+			setTimeout(note, 1000, "1000 ms");
+		});
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "0 ms,frame 1,frame 2"; got != want {
+		t.Errorf("ran = %q, want %q", got, want)
+	}
+}
+
+// LOU-1082: a CSS animation dispatches animationstart, animationiteration
+// and animationend as its effect changes phase and iteration
+// (CSSAnimations::AnimationEventDelegate::OnEventCondition,
+// core/animation/css/css_animations.cc:3510-3583 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), each with the animation's name
+// and the elapsed time (AnimationEvent, core/events/animation_event.idl).
+func TestCSSAnimationEvents(t *testing.T) {
+	doc, _ := runLayoutScripts(t, `<style>
+		@keyframes move { from { margin-left: 0px; } to { margin-left: 100px; } }
+		#a { animation: move 100ms linear 2; }
+	</style>`, waiting, `<div id="a">x</div>`, `
+		var log = [];
+		function note(e) {
+			log.push(e.type + " " + e.animationName + " " + e.elapsedTime + (e.target.id === "a" ? "" : " wrong target"));
+			document.body.setAttribute("data-log", log.join(","));
+		}
+		// The events bubble: the document hears them.
+		document.addEventListener("animationstart", note);
+		document.addEventListener("animationiteration", note);
+		document.addEventListener("animationend", function (e) { note(e); takeScreenshot(); });
+	`)
+	want := "animationstart move 0,animationiteration move 0.1,animationend move 0.2"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("events = %q, want %q", got, want)
+	}
+}
+
+// An animation that style removes while it plays is cancelled:
+// animationcancel, with the time it had run (OnEventCondition: "not idle and
+// not after --> idle").
+func TestCSSAnimationCancelEvent(t *testing.T) {
+	doc, _ := runLayoutScripts(t, `<style>
+		@keyframes move { from { margin-left: 0px; } to { margin-left: 100px; } }
+		#a { animation: move 10s linear; }
+		#a.off { animation: none; }
+	</style>`, waiting, `<div id="a">x</div>`, `
+		var a = document.getElementById("a");
+		a.addEventListener("animationcancel", function (e) {
+			document.body.setAttribute("data-cancel", e.animationName + " " + e.elapsedTime);
+			takeScreenshot();
+		});
+		a.addEventListener("animationend", function () { document.body.setAttribute("data-end", "fired"); });
+		setTimeout(function () { a.className = "off"; }, 1000);
+	`)
+	// 1000 ms is frame 60 to within a nanosecond, so the animation had run
+	// 59 or 60 frames when the timer removed it.
+	var name string
+	var elapsed float64
+	if got := bodyAttr(t, doc, "data-cancel"); got == "" {
+		t.Fatal("no animationcancel")
+	} else if n, _ := fmt.Sscan(got, &name, &elapsed); n != 2 || name != "move" || elapsed < frameMs(59)/1000-1e-6 || elapsed > 1.000001 {
+		t.Errorf("animationcancel = %q, want move and about 1 s", got)
+	}
+	if got := bodyAttr(t, doc, "data-end"); got != "" {
+		t.Error("a cancelled animation dispatched animationend")
+	}
+}

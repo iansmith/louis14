@@ -782,3 +782,50 @@ func TestExplicitInheritanceIsCaseInsensitive(t *testing.T) {
 		}
 	}
 }
+
+// LOU-1082: a CSS animation's events, in the frames they belong to:
+// animationstart in the first frame the animation is active in,
+// animationiteration in the first frame of each later iteration and
+// animationend in the frame it reaches its end; animationcancel when style
+// removes it before that (CSSAnimations::AnimationEventDelegate::
+// OnEventCondition, core/animation/css/css_animations.cc:3510-3583 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAnimationEventsFollowPhases(t *testing.T) {
+	const animationCSS = `<style>
+		@keyframes move { from { margin-left: 0px; } to { margin-left: 100px; } }
+		#a { animation: move 1s linear 2; }
+		#a.off { animation: none; }
+	</style>`
+	f := newTransitionFixture(t, animationCSS+`<div id="a"></div>`)
+	f.doc.HasListenerType = func(string) bool { return true }
+	steps := []struct {
+		frames int
+		want   string
+	}{
+		{1, "animationstart"},
+		{58, ""},
+		// Frame 60 is the first of the second iteration.
+		{2, "animationiteration"},
+		{58, ""},
+		{2, "animationend"},
+		{10, ""},
+	}
+	for _, step := range steps {
+		f.frames(step.frames)
+		if got := eventLog(f.doc); got != step.want {
+			t.Errorf("after %d more frames: events %q, want %q", step.frames, got, step.want)
+		}
+	}
+
+	f = newTransitionFixture(t, animationCSS+`<div id="a"></div>`)
+	f.doc.HasListenerType = func(string) bool { return true }
+	f.frames(10)
+	if got := eventLog(f.doc); got != "animationstart" {
+		t.Fatalf("events %q, want animationstart", got)
+	}
+	nodeWithID(f.doc.Root, "a").Attributes["class"] = "off"
+	f.frames(1)
+	if got := eventLog(f.doc); got != "animationcancel" {
+		t.Errorf("after style removed the animation: events %q, want animationcancel", got)
+	}
+}
