@@ -31,20 +31,25 @@ func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMain
 	return result, space, PhysicalOffset{X: content.Offset.X + offset.X, Y: content.Offset.Y + offset.Y}
 }
 
-// LayoutViewScrollbars returns the scrollbar gutters reserved by the
-// LayoutView of the document whose document element is root; layout and
-// the view's painter both read it. isOutermostMainFrame is false for a
-// nested (iframe / object) document. They are the gutters of a box whose
-// style is the viewport's, as StyleResolver::PropagateStyleToViewport
+// LayoutViewScrollbars returns the scrollbars and scrollbar gutters
+// reserved by the LayoutView of the document whose document element is
+// root; layout and the view's painter both read it. isOutermostMainFrame is
+// false for a nested (iframe / object) document. They are those of a box
+// whose style is the viewport's, as StyleResolver::PropagateStyleToViewport
 // fills it (core/css/resolver/style_resolver.cc:3521-3651 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — scrollbar-gutter and
-// scrollbar-width from the document element (:3648-3651), an overflow
-// that is never visible (:3599-3611), and the root's writing mode —
-// computed as for any box (LayoutBox::ComputeScrollbarsInternal,
-// core/layout/layout_box.cc:1577-1630, same SHA). The view is not the viewport-defining element, so
-// a stable gutter is always reserved (HasScrollbarGutters, :1551-1575):
-// for the vertical scrollbar in a horizontal writing mode, the horizontal
-// one in a vertical writing mode.
+// scrollbar-width from the document element (:3648-3651), the overflow of
+// the viewport-defining element, never visible (:3521-3611), and the
+// root's writing mode — computed as for any box
+// (LayoutBox::ComputeScrollbarsInternal, core/layout/layout_box.cc:
+// 1577-1630, same SHA):
+//
+//   - An `overflow: scroll` axis has an always-on scrollbar
+//     (layoutViewAlwaysOnScrollbars).
+//   - The view is not the viewport-defining element, so a stable gutter is
+//     always reserved (HasScrollbarGutters, :1551-1575): for the vertical
+//     scrollbar in a horizontal writing mode, the horizontal one in a
+//     vertical writing mode.
 //
 // The vertical scrollbar is on the right for the outermost main frame
 // whatever the root's direction, and follows the body's direction in a
@@ -52,16 +57,27 @@ func layoutRootInView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMain
 // core/layout/layout_view.cc:299-316, same SHA; louis14 has no
 // PlaceRTLScrollbarsOnLeftSideInMainFrame setting).
 //
-// Not ported: the viewport's own scrollbars (a propagated overflow: scroll,
-// or an overflowing document) — louis14 paints none, so the propagated
-// overflow is taken as auto and only the gutters are reserved.
+// Not ported: the viewport's `auto` scrollbars, which depend on whether
+// the document overflows the viewport, and painting the viewport's
+// scrollbars — the reserved strips show the canvas.
 func LayoutViewScrollbars(root *LayoutInputNode, isOutermostMainFrame bool) PhysicalEdges {
 	rootStyle := root.Style()
-	if rootStyle == nil || rootStyle.IsScrollbarGutterAuto() {
+	if rootStyle == nil {
+		return PhysicalEdges{}
+	}
+	horizontalOn, verticalOn := layoutViewAlwaysOnScrollbars(root)
+	if rootStyle.IsScrollbarGutterAuto() && !horizontalOn && !verticalOn {
 		return PhysicalEdges{}
 	}
 	viewStyle := css.NewStyle()
-	viewStyle.Set("overflow", "auto")
+	overflowKeyword := func(alwaysOn bool) string {
+		if alwaysOn {
+			return "scroll"
+		}
+		return "auto"
+	}
+	viewStyle.Set("overflow-x", overflowKeyword(horizontalOn))
+	viewStyle.Set("overflow-y", overflowKeyword(verticalOn))
 	for _, property := range []string{"scrollbar-gutter", "scrollbar-width"} {
 		if v, ok := rootStyle.Get(property); ok {
 			viewStyle.Set(property, v)
@@ -76,6 +92,24 @@ func LayoutViewScrollbars(root *LayoutInputNode, isOutermostMainFrame bool) Phys
 		}
 	}
 	return computeScrollbarsInternal(nil, viewStyle, viewWDM, IncludeScrollbarGutter)
+}
+
+// layoutViewAlwaysOnScrollbars reports which of the view's scrollbars are
+// always on: those of the axes where the viewport-defining element's
+// overflow is scroll. Mirrors the kAlwaysOn half of LayoutView::
+// CalculateScrollbarModes (core/layout/layout_view.cc:650-780 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; overflow read from
+// Document::ViewportDefiningElement at :724-757, kAlwaysOn at :774-777).
+// Not ported: the frame owner's scrolling="no" (:702-707), a frameset
+// body (:710-715; louis14's parser does not make the frameset the body)
+// and LocalFrameView::CanHaveScrollbars (:717-722).
+func layoutViewAlwaysOnScrollbars(root *LayoutInputNode) (horizontal, vertical bool) {
+	viewport := root.ViewportDefiningElement()
+	if viewport == nil || viewport.Style() == nil {
+		return false, false
+	}
+	style := viewport.Style()
+	return style.GetOverflowX() == css.OverflowScroll, style.GetOverflowY() == css.OverflowScroll
 }
 
 // layoutViewContentRect is the LayoutView's content box in the viewport:
