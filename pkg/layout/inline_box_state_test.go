@@ -106,6 +106,74 @@ func TestApplyBaselineShift(t *testing.T) {
 </span><span id="b">b</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 48}, "b": {0, 32, 16, 16}, "m": {16, 35, 10, 10}}},
 		{"td-top-root", `<table cellspacing="0" cellpadding="0"><tr><td style="vertical-align:top"><span id="a">x</span><span id="i" style="display:inline-block;width:10px;height:40px"></span>` + baselineMarker + `</td></tr></table>`, map[string]fragRect{"c": {0, 0, 400, 43}, "a": {0, 27, 16, 16}, "i": {16, 0, 10, 40}, "m": {26, 30, 10, 10}}},
 		{"neg-margin-ib", `x<span id="a" style="display:inline-block;width:10px;height:20px;margin-top:-30px"></span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 16}, "a": {16, -7, 10, 20}, "m": {26, 3, 10, 10}}},
+		{"bidi-bdo-big", `x <bdo dir="rtl" id="a" style="font-size:32px">ab</bdo> y<br><span id="b">b</span>`, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {32, 0, 64, 32}, "b": {0, 32, 16, 16}}},
+		{"bidi-bdo-span-big", `x <bdo dir="rtl">a<span id="a" style="font-size:32px">bc</span>d</bdo> y<br><span id="b">b</span>`, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {48, 0, 64, 32}, "b": {0, 32, 16, 16}}},
+		{"bidi-rtl-block", `<div dir="rtl"><bdo dir="rtl">a</bdo> <bdo dir="rtl" id="a" style="font-size:32px">bc</bdo> <bdo dir="rtl">d</bdo><br><span id="b">e</span></div>`, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {304, 0, 64, 32}, "b": {384, 32, 16, 16}}},
+		{"bidi-bdo-shift", `x <bdo dir="rtl" id="a" style="vertical-align:10px">ab</bdo> y<br><span id="b">b</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 42}, "a": {32, 0, 32, 16}, "b": {0, 26, 16, 16}, "m": {16, 29, 10, 10}}},
+		{"bidi-bdo-wraps", `x <bdo dir="rtl" style="font-size:32px"><span id="a">ab</span><br><span id="b">c</span></bdo><br><span id="d">d</span>`, map[string]fragRect{"c": {0, 0, 400, 80}, "a": {32, 0, 64, 32}, "b": {0, 32, 32, 32}, "d": {0, 64, 16, 16}}},
+		{"ruby-lh-next-lines", `<span style="line-height:40px"><ruby>a<rt>b</rt></ruby></span><br><span id="a">b</span><br><span id="b">c</span>`, map[string]fragRect{"c": {0, 0, 400, 72}, "a": {0, 40, 16, 16}, "b": {0, 56, 16, 16}}},
+		{"ruby-shift-next-lines", `<span style="vertical-align:10px"><ruby>a<rt>b</rt></ruby></span><br><span id="a">b</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 50}, "a": {0, 34, 16, 16}, "m": {16, 37, 10, 10}}},
+		{"ruby-nort-lh-next-lines", `<span style="line-height:40px"><ruby>a</ruby></span><br><span id="a">b</span><br><span id="b">c</span>`, map[string]fragRect{"c": {0, 0, 400, 72}, "a": {0, 40, 16, 16}, "b": {0, 56, 16, 16}}},
+		{"ruby-big-next-line", `<ruby style="font-size:32px">a<rt>b</rt></ruby><br><span id="a">b</span>`, map[string]fragRect{"c": {0, 0, 400, 64}, "a": {0, 48, 16, 16}}},
+		{"ruby-wraps-open", `<span style="font-size:32px"><ruby>a<rt>b</rt></ruby><br><span id="a">b</span></span><br><span id="b">c</span>`, map[string]fragRect{"c": {0, 0, 400, 96}, "a": {0, 48, 32, 32}, "b": {0, 80, 16, 16}}},
+		{"after-ruby-sub", `x<ruby style="font-size:32px">a<rt>b</rt></ruby><span id="a" style="vertical-align:sub">X</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 49.1875}, "a": {48, 33.1875, 16, 16}, "m": {64, 32, 10, 10}}},
+		{"after-ruby-nort-sub", `x<ruby style="font-size:32px">a</ruby><span id="a" style="vertical-align:sub">X</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 33.1875}, "a": {48, 17.1875, 16, 16}, "m": {64, 16, 10, 10}}},
+		{"after-ruby-texttop", `x<ruby style="font-size:32px">a<rt>b</rt></ruby><span id="a" style="display:inline-block;width:10px;height:10px;vertical-align:text-top"></span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {48, 29, 10, 10}, "m": {58, 32, 10, 10}}},
+		{"after-ruby-shifted", `x<ruby style="vertical-align:10px">a<rt>b</rt></ruby><span id="a">y</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 34}, "a": {32, 18, 16, 16}, "m": {48, 21, 10, 10}}},
+		{"after-ruby-two-cols", `x<ruby style="font-size:32px">a<rt>b</rt>c<rt>d</rt></ruby><span id="a" style="vertical-align:super">X</span>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {80, 22.671875, 16, 16}, "m": {96, 32, 10, 10}}},
+		{"ruby-shifted-self", `x<ruby id="a" style="vertical-align:10px;background:lime">a<rt>b</rt></ruby>` + baselineMarker, map[string]fragRect{"c": {0, 0, 400, 34}, "a": {16, 8, 16, 16}, "m": {32, 21, 10, 10}}},
+		{"clear-br-in-span", `<div style="float:left;width:50px;height:50px"></div><span>a<br style="clear:both"></span><span id="a">b</span>`, map[string]fragRect{"a": {50, 16, 16, 16}}},
+		{"clear-br-attr-in-font", `<div style="float:left;width:50px;height:50px"></div><font>a<br clear="all"></font><span id="a">b</span>`, map[string]fragRect{"a": {50, 16, 16, 16}}},
+		{"clear-br-nested", `<div style="float:left;width:50px;height:50px"></div><span><b>a<br style="clear:both"></b></span><span id="a">b</span>`, map[string]fragRect{"a": {50, 16, 16, 16}}},
+		{"clear-br-plain", `<div style="float:left;width:50px;height:50px"></div>a<br style="clear:both"><span id="a">b</span>`, map[string]fragRect{"c": {0, 0, 400, 66}, "a": {0, 50, 16, 16}}},
+		{"clear-br-last-in-block", `<div><div style="float:left;width:50px;height:50px"></div><span>a<br style="clear:both"></span></div><span id="a">b</span>`, map[string]fragRect{"a": {50, 16, 16, 16}}},
+		{"fl-super", `<style>.fl::first-line{font-size:32px}</style><div class="fl">x<span id="a" style="display:inline-block;width:10px;height:10px;vertical-align:super"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 32}, "a": {32, 4.34375, 10, 10}, "m": {42, 16, 10, 10}}},
+		{"fl-sub", `<style>.fl::first-line{font-size:32px}</style><div class="fl">x<span id="a" style="display:inline-block;width:10px;height:10px;vertical-align:sub"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 33.390625}, "a": {32, 23.390625, 10, 10}, "m": {42, 16, 10, 10}}},
+		{"fl-strut-only", `<style>.fl::first-line{font-size:32px}</style><div class="fl"><span id="a" style="display:inline-block;width:10px;height:10px;"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 32}, "a": {0, 16, 10, 10}, "m": {10, 16, 10, 10}}},
+		{"fl-strut-next-line", `<style>.fl::first-line{font-size:32px}</style><div class="fl"><span id="a" style="display:inline-block;width:10px;height:10px;"></span><br><span id="b" style="display:inline-block;width:10px;height:10px;"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 48}, "a": {0, 16, 10, 10}, "b": {0, 35, 10, 10}, "m": {10, 35, 10, 10}}},
+		{"fl-middle", `<style>.fl::first-line{font-size:32px}</style><div class="fl">x<span id="a" style="display:inline-block;width:10px;height:10px;vertical-align:middle"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 32}, "a": {32, 8.203125, 10, 10}, "m": {42, 16, 10, 10}}},
+		{"fl-texttop", `<style>.fl::first-line{font-size:32px}</style><div class="fl">x<span id="a" style="display:inline-block;width:10px;height:10px;vertical-align:text-top"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 32}, "a": {32, 0, 10, 10}, "m": {42, 16, 10, 10}}},
+		{"fl-textbottom", `<style>.fl::first-line{font-size:32px}</style><div class="fl">x<span id="a" style="display:inline-block;width:10px;height:10px;vertical-align:text-bottom"></span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 32}, "a": {32, 22, 10, 10}, "m": {42, 16, 10, 10}}},
+		{"fl-second-line", `<style>.fl::first-line{font-size:32px}</style><div class="fl">x<br>y<span id="a" style="vertical-align:super">X</span>` + baselineMarker + `</div>`, map[string]fragRect{"c": {0, 0, 400, 54.328125}, "a": {16, 32, 16, 16}, "m": {32, 41.328125, 10, 10}}},
+		{"top-zero-shift-bg", `<div style="line-height:40px">x<span id="a" style="vertical-align:top;background:lime">X</span></div>`, map[string]fragRect{"c": {0, 0, 400, 40}, "a": {16, 12, 16, 16}}},
+		{"len-zero-shift-bg", `<div style="line-height:40px">x<span id="a" style="vertical-align:0px;background:lime">X</span></div>`, map[string]fragRect{"c": {0, 0, 400, 40}, "a": {16, 12, 16, 16}}},
+		{"bottom-zero-shift-bg", `<div style="line-height:40px">x<span id="a" style="vertical-align:bottom;background:lime">X</span></div>`, map[string]fragRect{"c": {0, 0, 400, 40}, "a": {16, 12, 16, 16}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectRubyRects(t, tc.body, tc.want)
+		})
+	}
+}
+
+// TestOnBeginPlaceItems_FirstLineWithSmallerLineHeight: the line box of a
+// first line has the ::first-line style, but when ::first-line has the
+// smaller computed line-height its strut is the block's: a ::first-line box
+// behaves like an inline box in the block and cannot make its line shorter.
+// blink::InlineLayoutStateStack::OnBeginPlaceItems, the FirstLineTextMetrics
+// rule (core/layout/inline/inline_box_state.cc:356-368 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which WPT
+// css-pseudo/first-line-line-height-002 is about.
+//
+// The expected rects follow from that rule, not from a Chrome measurement:
+// Chrome 157.0.8103.52 predates it (its first line here is the 8px strut,
+// 6 above and 2 below). The block is `font: 16px/1 Ahem` with an 8px
+// ::first-line, so the strut stays 13 above and 3 below, while super is a
+// third of the first line's 8px font plus one (3.65625) and the first line's
+// text top is 6 above the baseline.
+func TestOnBeginPlaceItems_FirstLineWithSmallerLineHeight(t *testing.T) {
+	fs := func(body string) string {
+		return `<style>.fs::first-line{font-size:8px}</style><div class="fs">` + body + `</div>`
+	}
+	for _, tc := range []struct {
+		name, body string
+		want       map[string]fragRect
+	}{
+		{"strut", fs(rubyIB("a", 10, 10, "") + baselineMarker),
+			map[string]fragRect{"c": {0, 0, 400, 16}, "a": {0, 3, 10, 10}, "m": {10, 3, 10, 10}}},
+		{"super", fs(`x` + rubyIB("a", 10, 10, "vertical-align:super") + baselineMarker),
+			map[string]fragRect{"c": {0, 0, 400, 16.65625}, "a": {8, 0, 10, 10}, "m": {18, 3.65625, 10, 10}}},
+		{"text-top", fs(`x` + rubyIB("a", 10, 10, "vertical-align:text-top") + baselineMarker),
+			map[string]fragRect{"c": {0, 0, 400, 17}, "a": {8, 7, 10, 10}, "m": {18, 3, 10, 10}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			expectRubyRects(t, tc.body, tc.want)

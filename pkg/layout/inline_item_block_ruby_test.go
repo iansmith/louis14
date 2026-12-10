@@ -73,3 +73,52 @@ func TestCollectInlines_BlockRubyEmitsRubyColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestCollectInlines_RubyCloseTagFollowsLastColumn: a ruby's own CloseTag
+// comes after its last column closes, so it is an item of the line the ruby
+// is on and not of a column: the ruby's inline box closes there, and what
+// follows the ruby is outside it. A trailing column that `</rt>` reopened
+// and nothing filled is removed first. Mirrors
+// blink::InlineItemsBuilderTemplate::ExitInline (core/layout/inline/
+// inline_items_builder.cc:1653-1671 the column, :1711 the kCloseTag @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCollectInlines_RubyCloseTagFollowsLastColumn(t *testing.T) {
+	for _, withAnnotation := range []bool{true, false} {
+		a := &html.Node{Type: html.TextNode, Text: "a"}
+		b := &html.Node{Type: html.TextNode, Text: "b"}
+		rt := makeNode("rt", b)
+		ruby := makeNode("ruby", a)
+		styles := map[*html.Node]*css.Style{
+			a: makeStyle("display", "inline"),
+		}
+		if withAnnotation {
+			ruby = makeNode("ruby", a, rt)
+			styles[rt] = makeStyle("display", "ruby-text")
+			styles[b] = makeStyle("display", "inline")
+		}
+		styles[ruby] = makeStyle("display", "ruby")
+		div := makeNode("div", ruby)
+		styles[div] = makeStyle("display", "block")
+
+		data := CollectInlines(buildTestTree(div, styles))
+		openColumns, rubyClose := 0, -1
+		for i, item := range data.Items {
+			switch item.Type {
+			case InlineItemOpenRubyColumn:
+				openColumns++
+			case InlineItemCloseRubyColumn:
+				openColumns--
+			case InlineItemCloseTag:
+				if item.Node == ruby {
+					rubyClose = i
+					if openColumns != 0 {
+						t.Errorf("annotation=%v: the ruby's CloseTag is item %d, inside a ruby column", withAnnotation, i)
+					}
+				}
+			}
+		}
+		if rubyClose != len(data.Items)-1 {
+			t.Errorf("annotation=%v: the ruby's CloseTag is item %d of %d, want the last", withAnnotation, rubyClose, len(data.Items))
+		}
+	}
+}
