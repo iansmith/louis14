@@ -1227,6 +1227,13 @@ func parentHasDisplayedStyle(node *html.Node) bool {
 // frame (Document::NeedsLayoutTreeUpdate). louis14 has no dirty bits, so the
 // script engine's frame lifecycle uses this to skip a style update no
 // animation can observe.
+//
+// It reads every sheet of the document, not only the active ones
+// (ActiveDocumentStylesheets): the frame lifecycle that asks has no viewport
+// to evaluate a sheet's media against, and the answer already counts
+// declarations under an @media rule that does not match. A declaration in
+// a sheet or rule that does not apply costs a style update that starts
+// nothing; it never skips one that is needed.
 func DocumentMayAnimate(doc *html.Document) bool {
 	if len(doc.Timeline().GetAnimations()) > 0 {
 		return true

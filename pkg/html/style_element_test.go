@@ -153,3 +153,37 @@ func TestEmptyStyleElementHasASheet(t *testing.T) {
 		}
 	}
 }
+
+// Each style sheet source carries its owner's media attribute as it is
+// when the active sheets are collected (StyleElement::CreateSheetOrModule,
+// core/css/style_element.cc:247-272; LinkStyle::Process,
+// core/html/link_style.cc:330-337 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestUpdateActiveStyleSheetsCarriesMedia(t *testing.T) {
+	doc, err := Parse(`<style>a{}</style>` +
+		`<style media="print">b{}</style>` +
+		`<link rel="stylesheet" media="(min-width: 1px)" href="data:text/css,c%7B%7D">` +
+		`<link rel="stylesheet" href="data:text/css,d%7B%7D">`)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	media := func() []string {
+		var out []string
+		for _, sheet := range doc.Stylesheets {
+			out = append(out, sheet.Media)
+		}
+		return out
+	}
+	want := []string{"", "print", "(min-width: 1px)", ""}
+	if got := media(); !slices.Equal(got, want) {
+		t.Fatalf("media of the sheets = %q, want %q", got, want)
+	}
+
+	doc.Stylesheets[1].Owner.Attributes["media"] = "screen"
+	delete(doc.Stylesheets[2].Owner.Attributes, "media")
+	doc.UpdateActiveStyleSheets()
+	want = []string{"", "screen", "", ""}
+	if got := media(); !slices.Equal(got, want) {
+		t.Errorf("media of the sheets after the change = %q, want %q", got, want)
+	}
+}

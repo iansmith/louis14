@@ -73,7 +73,7 @@ func RenderDocument(t testing.TB, doc *html.Document, w, h int, opts ...RenderOp
 	if c.imageFetcher != nil {
 		engine.SetImageFetcher(c.imageFetcher)
 	}
-	fonts, hasFaces := pageFontConfig(t, doc)
+	fonts, hasFaces := pageFontConfig(t, doc, float64(w), float64(h))
 	if hasFaces {
 		engine.SetFontConfig(fonts)
 	}
@@ -91,7 +91,7 @@ func RenderDocument(t testing.TB, doc *html.Document, w, h int, opts ...RenderOp
 		r.SetExternalSVGFetcher(c.externalSVGFetcher)
 	}
 	if c.withEditingState {
-		r.SetSelectionContext(doc.Selection, css.ParseDocumentStylesheets(doc), float64(w), float64(h))
+		r.SetSelectionContext(doc.Selection, css.ActiveDocumentStylesheets(doc, float64(w), float64(h)), float64(w), float64(h))
 		r.SetFocusedElement(doc.FocusedElement)
 	}
 	r.Render(boxes)
@@ -103,9 +103,9 @@ func RenderDocument(t testing.TB, doc *html.Document, w, h int, opts ...RenderOp
 // document's faces. A face none of whose sources loads fails t, so a test
 // never silently draws in a fallback face. ok is false when doc declares no
 // faces.
-func pageFontConfig(t testing.TB, doc *html.Document) (fc text.FontConfig, ok bool) {
+func pageFontConfig(t testing.TB, doc *html.Document, viewportWidth, viewportHeight float64) (fc text.FontConfig, ok bool) {
 	t.Helper()
-	faces := css.DocumentFontFaces(doc)
+	faces := css.DocumentFontFaces(doc, viewportWidth, viewportHeight)
 	if len(faces) == 0 {
 		return fc, false
 	}

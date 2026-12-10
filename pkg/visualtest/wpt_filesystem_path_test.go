@@ -273,7 +273,7 @@ func TestFileFetchers_ShareFilesystemPath(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	fc, ok := buildFontConfig(doc, r)
+	fc, ok := buildFontConfig(doc, r, 800, 600)
 	if !ok {
 		t.Fatal("buildFontConfig found no @font-face rules")
 	}

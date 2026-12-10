@@ -118,7 +118,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 
 	// Phase 4: Build the layout tree from the DOM.
 	// Parse stylesheets for pseudo-element generation (::before, ::after).
-	stylesheets := css.ParseDocumentStylesheets(doc)
+	stylesheets := css.ActiveDocumentStylesheets(doc, le.viewport.width, le.viewport.height)
 	treeBuilder := &LayoutTreeBuilder{
 		styles:         computedStyles,
 		stylesheets:    stylesheets,
@@ -331,7 +331,7 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		return nil
 	}
 
-	stylesheets := css.ParseDocumentStylesheets(doc)
+	stylesheets := css.ActiveDocumentStylesheets(doc, vpWidth, vpHeight)
 	treeBuilder := &LayoutTreeBuilder{
 		styles:         computedStyles,
 		stylesheets:    stylesheets,
