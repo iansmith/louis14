@@ -58,6 +58,10 @@ type InlineItemResult struct {
 	Item *InlineItem
 	// ItemIndex is the index into InlineItemsData.Items.
 	ItemIndex int
+	// logicalIndex is the result's place in its line before ReorderLineVisual
+	// put the line in visual order; zero on a line that was not reordered.
+	// See logicalOrder.
+	logicalIndex int
 	// TextStart and TextEnd are the portion of text used (may be a
 	// sub-range of the InlineItem if broken mid-item).
 	TextStart int
@@ -1905,6 +1909,21 @@ func (lb *LineBreaker) handleControl(item *InlineItem, line *LineInfo) {
 	})
 	lb.currentItemIndex++
 	lb.currentTextOffset = item.EndOffset
+
+	// Include following close tags: an inline box that ends right after the
+	// break ends on this line, with its inline-end margin, border and
+	// padding, and is not open on the next. Mirrors
+	// LineBreaker::HandleForcedLineBreak (inline/line_breaker.cc:2912-2930 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which also skips empty text
+	// items there.
+	for items := lb.itemsData.Items; lb.currentItemIndex < len(items); lb.currentItemIndex++ {
+		next := items[lb.currentItemIndex]
+		if next.Type == InlineItemCloseTag {
+			lb.handleCloseTag(next, line)
+		} else if next.Type != InlineItemText || next.EndOffset > next.StartOffset {
+			break
+		}
+	}
 }
 
 // brNeedsClearancePastFragmentainer reports whether item is a <br> whose

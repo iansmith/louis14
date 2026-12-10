@@ -3,10 +3,15 @@
 <head>
   <title>CSS Reftest Reference: vertical-align pixel length</title>
   <style>
+  /* The raised span's inline box (its 40px line-height around its
+     baseline) moves up 10px and the line box grows to hold it: the line is
+     50px tall, the base text sits 10px lower in it than in a 40px line, and
+     the raised text is where the base text would be in a 40px line. */
   .line {
     font-family: Ahem;
     font-size: 16px;
     line-height: 40px;
+    padding-top: 10px;
     background: lime;
     width: 64px;
   }
