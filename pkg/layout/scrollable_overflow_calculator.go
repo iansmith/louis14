@@ -21,8 +21,9 @@ import (
 //     box_fragment_builder.cc:283-369 @ a9f50e522efa): a scroll
 //     container's in-flow children plus its end padding do not extend
 //     the overflow, so Result takes no inflow bounds.
-//   - is_view_ (fixed-position children of the LayoutView): louis14 builds
-//     no view fragment.
+//   - is_view_ on the calculator itself: louis14 builds no view fragment.
+//     The view's fixed-position children are left out where louis14 keeps
+//     them, in the document element's fragment (updateScrollableOverflow).
 //   - IsOverscrollAreaParent (scrolls_all_directions_), line-box hanging
 //     (AdjustOverflowForHanging; louis14 has no hanging-punctuation),
 //     LayoutTextCombine, IsHiddenForPaint, ::view-transition children,
@@ -303,8 +304,20 @@ func (f *PhysicalFragment) updateScrollableOverflow() {
 	}
 	calculator := NewScrollableOverflowCalculator(f.LayoutNode, !f.IsFragmentainerBox(), borders, scrollbar, f.Size, f.WritingDirection)
 	contentOrigin := geometry.PhysicalOffsetFromF64Round(borders.Left+padding.Left, borders.Top+padding.Top)
+	// The fixed-position boxes the LayoutView contains are its children in
+	// Blink, and the view's calculator leaves them out: they do not scroll
+	// with the document (is_view_, set at scrollable_overflow_calculator.cc:
+	// 83 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and tested in AddChild,
+	// scrollable_overflow_calculator.h — the header is not in the local
+	// Blink copy, so the line is not cited). louis14 keeps them in the
+	// document element's fragment, unless that element contains them
+	// itself.
+	skipFixed := f.LayoutNode.IsDocumentElement() && !f.LayoutNode.IsFixedContainer()
 	for _, child := range f.Children {
 		if child.Fragment == nil {
+			continue
+		}
+		if skipFixed && child.Fragment.Style != nil && child.Fragment.Style.GetPosition() == css.PositionFixed {
 			continue
 		}
 		calculator.AddChild(child.Fragment, contentOrigin.Add(child.Offset))

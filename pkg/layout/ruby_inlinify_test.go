@@ -60,3 +60,47 @@ func TestRubyInlinifiesRecursivelyThroughInlines(t *testing.T) {
 		})
 	}
 }
+
+// TestRubyBaseWithBlockIsInlineBox: through the real cascade, an <rb> that
+// holds a block or a form control is an inline box, and the block inside it
+// an inline-block. No UA rule gives rb a display (third_party/blink/renderer/
+// core/html/resources/html.css @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+// only `ruby` and `ruby > rt` get one, :1739-1752), so it takes the initial
+// value whatever it contains, and the ruby inlinifies through it
+// (StyleAdjuster::AdjustStyleForDisplay, css/resolver/style_adjuster.cc:
+// 789-806 @ same SHA).
+func TestRubyBaseWithBlockIsInlineBox(t *testing.T) {
+	doc, err := html.Parse(`<!DOCTYPE html><body><ruby>` +
+		`<rb id="rb1"><div id="div">a</div></rb>` +
+		`<rb id="rb2"><span><input id="input"></span></rb>` +
+		`<rt>x</rt></ruby>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	tree := buildTestTree(doc.Root, css.ApplyStylesToDocument(doc, 800, 600))
+	got := map[string]css.DisplayType{}
+	var walk func(n *LayoutInputNode)
+	walk = func(n *LayoutInputNode) {
+		if n.DOMNode != nil && n.DOMNode.Type == html.ElementNode {
+			if id, ok := n.DOMNode.GetAttribute("id"); ok {
+				got[id] = n.Style().GetDisplay()
+			}
+		}
+		for _, c := range n.Children() {
+			walk(c)
+		}
+	}
+	walk(tree)
+	for id, want := range map[string]css.DisplayType{
+		"rb1":   css.DisplayInline,
+		"div":   css.DisplayInlineBlock,
+		"rb2":   css.DisplayInline,
+		"input": css.DisplayInlineBlock,
+	} {
+		if d, ok := got[id]; !ok {
+			t.Errorf("#%s: not in the layout tree", id)
+		} else if d != want {
+			t.Errorf("#%s: display = %q, want %q", id, d, want)
+		}
+	}
+}

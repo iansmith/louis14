@@ -127,8 +127,9 @@ const (
 // not the viewport-defining element, whose gutter is the viewport's.
 // Mirrors LayoutBox::HasScrollbarGutters (core/layout/layout_box.cc:
 // 1551-1575 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has
-// classic scrollbars only, so UsesOverlayScrollbars is never true; a nil
-// node (a style-only caller) is not the viewport-defining element.
+// classic scrollbars only, so UsesOverlayScrollbars is never true; the
+// viewport-defining element test is canHaveOverflowScrollbars, the same
+// expression in Blink.
 func hasScrollbarGutters(node *LayoutInputNode, style *css.Style, wdm WritingDirectionMode, orientation ScrollbarOrientation) bool {
 	if style.IsScrollbarGutterAuto() {
 		return false
@@ -139,7 +140,7 @@ func hasScrollbarGutters(node *LayoutInputNode, style *css.Style, wdm WritingDir
 	}
 	return isBlockDirectionScrollbar &&
 		(overflow == css.OverflowAuto || overflow == css.OverflowScroll || overflow == css.OverflowHidden) &&
-		(node == nil || node != node.ViewportDefiningElement())
+		canHaveOverflowScrollbars(node)
 }
 
 // computeScrollbarsInternal is the box's scrollbars as physical edges: each

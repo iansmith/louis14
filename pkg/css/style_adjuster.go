@@ -185,7 +185,7 @@ func AdjustStyleForHTMLElement(element *html.Node, style *Style) {
 // Writing Modes 4 §3.1; not for pseudo-elements, element == nil). Not ported: SetIsFlexOrGridOrCustomItem and
 // SetIsInsideDisplayIgnoringFloatingChildren (louis14 reads the parent's
 // display at layout time instead), the input-file / canvas-subtree
-// exceptions, and inlinification (:788-806), which louis14 still applies
+// exceptions, and inlinification (:789-806), which louis14 still applies
 // on the layout tree (layout.normalizeRubySubtrees).
 func AdjustStyleForDisplay(element *html.Node, style, layoutParentStyle *Style) {
 	if layoutParentStyle != nil && layoutParentStyle.BlockifiesChildren() {

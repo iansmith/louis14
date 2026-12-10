@@ -95,15 +95,16 @@ func (a *PaintLayerScrollableArea) setScrollableOverflow(overflow geometry.Physi
 }
 
 // newLayoutViewScrollableArea returns the LayoutView's scrollable area: a
-// viewport of width x height (the view has no border, and louis14 paints
-// no viewport scrollbars) over the view's scrollable overflow — louis14's
+// client rect of viewContent's size (the view has no border; scrollbars
+// are the gutters it reserves, and louis14 paints no viewport scrollbars)
+// over the view's scrollable overflow — louis14's
 // stand-in for UpdateScrollDimensions on the view's own fragment
 // (paint_layer_scrollable_area.cc:940-954 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose ScrollableOverflowRect
 // is LayoutView::DocumentRect (layout/layout_view.cc:801-804).
-func newLayoutViewScrollableArea(width, height float64, overflow geometry.PhysicalRect) *PaintLayerScrollableArea {
-	a := &PaintLayerScrollableArea{clientWidth: width, clientHeight: height}
-	a.setScrollableOverflow(overflow, PhysicalEdges{}, PhysicalEdges{})
+func newLayoutViewScrollableArea(viewContent PhysicalRect, scrollbars PhysicalEdges, overflow geometry.PhysicalRect) *PaintLayerScrollableArea {
+	a := &PaintLayerScrollableArea{clientWidth: viewContent.Size.Width, clientHeight: viewContent.Size.Height}
+	a.setScrollableOverflow(overflow, PhysicalEdges{}, scrollbars)
 	return a
 }
 
@@ -252,19 +253,45 @@ func (b *Box) ScrollPosition() html.ScrollOffset {
 // ComputeScrollbarExistence leaves them (core/paint/
 // paint_layer_scrollable_area.cc:1732-1849 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): kAlwaysOn for scroll,
-// kAlwaysOff for hidden, clip and visible, overflow-dependent for auto. A
-// fieldset container and a frameset have none (IsFieldset() ||
-// IsFrameSet(), :1741): a fieldset's anonymous content box scrolls for it.
-// A nil node (a style-only caller) has no auto scrollbars.
+// kAlwaysOff for hidden, clip and visible, overflow-dependent for auto; none
+// for a box that never has scrollbars (neverHasScrollbars). A nil node (a
+// style-only caller) has no auto scrollbars.
 func scrollbarExistence(node *LayoutInputNode, style *css.Style) (horizontal, vertical bool) {
-	if node.IsFieldsetContainer() || node.IsFrameSet() {
-		return false, false
-	}
 	exists := func(overflow css.OverflowType, autoScrollbar bool) bool {
 		return overflow == css.OverflowScroll || (overflow == css.OverflowAuto && autoScrollbar)
 	}
-	return exists(style.GetOverflowX(), node != nil && node.hasHorizontalScrollbar),
-		exists(style.GetOverflowY(), node != nil && node.hasVerticalScrollbar)
+	horizontal = exists(style.GetOverflowX(), node != nil && node.hasHorizontalScrollbar)
+	vertical = exists(style.GetOverflowY(), node != nil && node.hasVerticalScrollbar)
+	if (horizontal || vertical) && neverHasScrollbars(node) {
+		return false, false
+	}
+	return horizontal, vertical
+}
+
+// canHaveOverflowScrollbars reports whether node's box may have scrollbars
+// for its overflow: not when it is the viewport-defining element, whose
+// overflow — and so whose scrollbars — are the viewport's. Mirrors
+// CanHaveOverflowScrollbars (core/paint/paint_layer_scrollable_area.cc:
+// 1409-1411 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A nil node (a
+// style-only caller) is not the viewport-defining element.
+func canHaveOverflowScrollbars(node *LayoutInputNode) bool {
+	return node == nil || node != node.ViewportDefiningElement()
+}
+
+// neverHasScrollbars reports whether node's box has no scrollbars whatever
+// its overflow: the early exit of PaintLayerScrollableArea::
+// ComputeScrollbarExistence (core/paint/paint_layer_scrollable_area.cc:
+// 1738-1747 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) —
+// !CanHaveOverflowScrollbars, IsFieldset() or IsFrameSet(); a fieldset's
+// anonymous content box scrolls for it. The exit's other terms are not
+// node properties here: scrollbar-width: none is classicScrollbarWidth's
+// zero, and louis14 has neither a visual viewport nor a hide-scrollbars
+// setting. IsFieldsetContainer is narrower than Blink's IsFieldset(): a
+// fieldset whose display louis14 does not lay out as a fieldset container
+// (inline, table and table parts; IsFieldsetContainerElement) keeps its
+// scrollbars.
+func neverHasScrollbars(node *LayoutInputNode) bool {
+	return node.IsFieldsetContainer() || node.IsFrameSet() || !canHaveOverflowScrollbars(node)
 }
 
 // settleScrollbarsAfterLayout brings node's overflow:auto scrollbars up to
@@ -320,6 +347,8 @@ func settleScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, mi
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). HasHorizontalOverflow's
 // allowance for a vertical scrollbar added during a relayout is omitted:
 // its NeedsRelayout flag has no setter at that SHA, so it never applies.
+// A box that never has scrollbars (neverHasScrollbars) records none:
+// ComputeScrollbarExistence answers for it before reading the overflow.
 func updateScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, minFinalBlockSize float64, wdm WritingDirectionMode) bool {
 	style := node.Style()
 	if result == nil || result.Status != LayoutResultSuccess || style == nil {
@@ -330,7 +359,7 @@ func updateScrollbarsAfterLayout(node *LayoutInputNode, result *LayoutResult, mi
 		return false
 	}
 	autoX, autoY := style.GetOverflowX() == css.OverflowAuto, style.GetOverflowY() == css.OverflowAuto
-	if !autoX && !autoY {
+	if (!autoX && !autoY) || neverHasScrollbars(node) {
 		return false
 	}
 	a := NewPaintLayerScrollableArea(result.Fragment)

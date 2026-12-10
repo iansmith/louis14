@@ -24,6 +24,9 @@ type LayoutEngine struct {
 
 	// svgRootContainerSize: see SetSVGRootContainerSize.
 	svgRootContainerSize geometry.PhysicalSize
+
+	// viewportHeightIsAuto: see SetViewportHeightIsAuto.
+	viewportHeightIsAuto bool
 }
 
 type viewport struct {
@@ -55,6 +58,16 @@ func (le *LayoutEngine) SetDocumentFetcher(fetcher DocumentFetcher) {
 // svg_image.cc:462-466 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (le *LayoutEngine) SetSVGRootContainerSize(size geometry.PhysicalSize) {
 	le.svgRootContainerSize = size
+}
+
+// SetViewportHeightIsAuto says the viewport has no height of its own: the
+// engine's viewport height is a placeholder for a render whose target is
+// as tall as the document (an auto-height render). The LayoutView then has
+// no bottom edge to reserve a scrollbar at and nothing to scroll
+// vertically (LayoutContext.ViewportHeightIsAuto). No Blink analog: a
+// frame view always has a size.
+func (le *LayoutEngine) SetViewportHeightIsAuto(auto bool) {
+	le.viewportHeightIsAuto = auto
 }
 
 // SetFontConfig sets the font configuration for text measurement during layout.
@@ -108,6 +121,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 		ComputedStyles:  computedStyles,
 
 		SVGRootContainerSize: le.svgRootContainerSize,
+		ViewportHeightIsAuto: le.viewportHeightIsAuto,
 	}
 
 	// Phase 3: Find the root element (skip document-level wrapper nodes).
@@ -131,15 +145,10 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 
 	// Phases 5-7: Lay the root out in the view, then convert the fragment
 	// tree to the box tree with the root at its place in the view.
-	result, rootSpace, rootOffset := layoutRootInView(ctx, layoutRoot, le.viewport.width, le.viewport.height)
+	result, rootSpace, rootOffset := layoutRootInView(ctx, layoutRoot, true)
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, ctx.SVGRoots)
 	rootWDM := rootSpace.WritingDirection
-	// A position:relative root is shifted by the LayoutView when it adds the
-	// root against the initial containing block, as any parent does
-	// (BoxFragmentBuilder::AddChild, box_fragment_builder.cc:255-267 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	rootRelative := NewConverter(rootWDM, PhysicalSize{}).ToPhysicalOffset(
-		ComputeRelativeOffsetForBoxFragment(result.Fragment, rootWDM, geomLogicalToOld(rootSpace.PercentageResolutionSize)), PhysicalSize{})
+	rootRelative := rootRelativeOffset(result, rootSpace)
 	rootPlacement := PhysicalOffset{X: rootOffset.X + rootRelative.X, Y: rootOffset.Y + rootRelative.Y}
 	// The LayoutView scrolls the document: its scrollable area clamps the
 	// requested viewport scroll offset (kept on the Document node, the
@@ -150,8 +159,11 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The view's box carries
 	// the scroll state for the scroll bindings (NodeBoxes).
 	viewBox := &Box{Node: doc.Root, Width: le.viewport.width, Height: le.viewport.height}
-	view := newLayoutViewScrollableArea(le.viewport.width, le.viewport.height,
-		layoutViewScrollableOverflow(result.Fragment, rootPlacement, rootWDM, le.viewport.width, le.viewport.height))
+	viewContent := ctx.layoutViewContentRect()
+	// The viewport-defining element still scrolls its own contents in
+	// louis14, so they are not the view's to scroll (nil viewport).
+	view := newLayoutViewScrollableArea(viewContent, ctx.LayoutView.ComputeScrollbars(),
+		layoutViewScrollableOverflow(result.Fragment, rootPlacement, rootWDM, viewContent, nil))
 	scrollDX, scrollDY := view.applyTo(viewBox, doc.Root.ScrollOffset)
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
 	if (scrollDX != 0 || scrollDY != 0) && !layoutRoot.IsFixedContainer() {
@@ -169,7 +181,7 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// into the viewport. Mirrors Blink's StickyPositionScrollingConstraints
 	// computation, applied post-layout because absolute positions are not known
 	// until the full box tree is built.
-	applyStickyOffsets(rootBox, le.viewport.width, le.viewport.height)
+	applyStickyOffsets(rootBox, viewContent)
 	le.lastStyles = computedStyles
 	le.lastNodeBoxes = buildNodeBoxIndex([]*Box{rootBox})
 	le.lastNodeBoxes[doc.Root] = viewBox
@@ -353,7 +365,7 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		FontConfig:      ctx.FontConfig,
 	}
 
-	result, _, rootOffset := layoutRootInView(nestedCtx, layoutRoot, vpWidth, vpHeight)
+	result, _, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
 	if result == nil || result.Fragment == nil {
 		return nil
 	}
@@ -698,17 +710,18 @@ func shiftBox(box *Box, dx, dy float64) {
 
 // applyStickyOffsets walks the box tree and applies sticky positioning offsets
 // for a static (scroll=0) renderer. The scroll container is the nearest
-// overflow:auto/scroll ancestor, or the viewport if none exists.
+// overflow:auto/scroll ancestor, or the viewport's content box viewContent
+// (layoutViewContentRect) if none exists.
 //
 // This mirrors Blink's paint-time sticky offset application from
 // PaintLayer::ApplyTransform (paint_layer.cc), adapted for post-layout box-tree
 // traversal in louis14's static rendering model.
-func applyStickyOffsets(box *Box, viewportWidth, viewportHeight float64) {
+func applyStickyOffsets(box *Box, viewContent PhysicalRect) {
 	applyStickyOffsetsWithScrollport(box, stickyScrollport{
-		x:      0,
-		y:      0,
-		width:  viewportWidth,
-		height: viewportHeight,
+		x:      viewContent.Offset.X,
+		y:      viewContent.Offset.Y,
+		width:  viewContent.Size.Width,
+		height: viewContent.Size.Height,
 	})
 }
 

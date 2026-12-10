@@ -51,3 +51,21 @@ func TestStyleSheetMediaAttributeSameViewportInCascadeAndTree(t *testing.T) {
 		t.Errorf("p color %q, want green", got)
 	}
 }
+
+// An @media rule is evaluated against one size, the frame's, by the cascade
+// and by the tree builder: a rule that matches both generates its
+// pseudo-elements and styles its elements
+// (LocalFrameView::ViewportSizeForMediaQueries,
+// core/frame/local_frame_view.cc:962-976 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestMediaRuleSameViewportInCascadeAndTree(t *testing.T) {
+	fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>html { overflow: scroll }
+		@media (min-width: 800px) { p::before { content: "X" } p { color: green } }</style><p>a</p>`, nil)
+	if got := pseudoTexts(fl.root, "::before"); strings.Join(got, " ") != "X" {
+		t.Errorf("::before texts %v, want [X]", got)
+	}
+	p := findDOMElement(fl.doc.Root, func(n *html.Node) bool { return n.TagName == "p" })
+	if got, _ := fl.styles[p].Get("color"); got != "green" {
+		t.Errorf("p color %q, want green", got)
+	}
+}

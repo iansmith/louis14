@@ -30,6 +30,11 @@ type LayoutContext struct {
 	ViewportWidth  float64
 	ViewportHeight float64
 
+	// LayoutView is the view of the document being laid out;
+	// layoutRootInView sets it. Nil when an algorithm runs without it
+	// (layoutViewContentRect then answers with the whole viewport).
+	LayoutView *LayoutView
+
 	// BaseDir is the document's base, the analog of Document::BaseURL
 	// (third_party/blink/renderer/core/dom/document.cc:5083 @
 	// d4ecdfed88f962439247c2ad36b8fe47805b1520); ApplyStylesToDocument
@@ -52,6 +57,12 @@ type LayoutContext struct {
 	// LayoutSVGRoot; louis14 rebuilds layout objects per pass, so it rides on
 	// the context. Empty outside an SVG image.
 	SVGRootContainerSize geometry.PhysicalSize
+
+	// ViewportHeightIsAuto is set when ViewportHeight is a placeholder: the
+	// render's target is as tall as the document, so the viewport has no
+	// height of its own (LayoutEngine.SetViewportHeightIsAuto). Read by
+	// the LayoutView. No Blink analog.
+	ViewportHeightIsAuto bool
 
 	// DocumentFetcher for loading nested documents (iframe, object).
 	DocumentFetcher DocumentFetcher
