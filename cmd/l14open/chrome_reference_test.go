@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"louis14/pkg/text"
+	"louis14/pkg/text/fontselection"
 	"louis14/pkg/visualtest"
 )
 
@@ -64,14 +65,17 @@ func fontFaceStyle() string {
 		for _, bold := range []bool{false, true} {
 			for _, italic := range []bool{false, true} {
 				weight, style := "normal", "normal"
+				request := fontselection.NormalRequest
 				if bold {
 					weight = "bold"
+					request.Weight = fontselection.BoldWeightValue
 				}
 				if italic {
 					style = "italic"
+					request.Slope = fontselection.ItalicSlopeValue
 				}
 				fmt.Fprintf(&b, "@font-face{font-family:%q;font-weight:%s;font-style:%s;src:url(%q)}\n",
-					name, weight, style, fileURL(fc.FontPathForFamily(name, bold, italic, false, false)))
+					name, weight, style, fileURL(fc.FontPathForFamily(name, request, false, false)))
 			}
 		}
 	}
