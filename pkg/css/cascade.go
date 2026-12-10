@@ -311,78 +311,72 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		}
 	}
 
-	// Ruby UA stylesheet. Mirrors Blink html.css:1701-1720 exactly
-	// (vetted at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). In
-	// modern Blink only `ruby` and `rt` have ruby-specific UA display
-	// values; `rb`, `rbc`, and `rtc` receive NO display override and
-	// remain plain inline boxes (Blink's EDisplay has no kRubyBase /
-	// kRubyBaseContainer / kRubyTextContainer). `rp` is hidden by the
-	// separate flat element-only rule at html.css:972-975
-	// (base, basefont, datalist, head, link, meta, noembed, noframes,
-	// param, rp, script, style, template, title { display: none }),
-	// not by a parent-scoped `ruby > rp` selector — so rp is hidden
-	// regardless of parent.
+	// Ruby UA stylesheet. Mirrors Blink's html.css
+	// (third_party/blink/renderer/core/html/resources/html.css:1733-1752 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 	//
-	// The rt UA rule has two layers in Blink: the unconditional `rt {
-	// line-height: normal; text-emphasis: none }` applies always, while
-	// `ruby > rt { display: ruby-text; font-size: 50%; text-align: start }`
-	// only applies when rt's parent is a ruby box.
+	//   ruby, rt { text-indent: 0 }                                  :1735-1737
+	//   ruby { display: ruby }                                       :1739-1741
+	//   rt { line-height: normal; text-emphasis: none }              :1743-1746
+	//   ruby > rt { display: ruby-text; font-size: 50%;
+	//               text-align: start }                              :1748-1752
+	//
+	// Only `ruby` and `ruby > rt` get a ruby display. No rule names rb, rbc
+	// or rtc (Blink's EDisplay has no kRubyBase / kRubyBaseContainer /
+	// kRubyTextContainer), so they take the initial display, inline,
+	// whatever they contain: they are not in knownHTMLElements, and the
+	// unknown-element default above stamps it. A block or form control
+	// inside one is inlinified instead (blink::StyleAdjuster::
+	// AdjustStyleForDisplay, core/css/resolver/style_adjuster.cc:789-806;
+	// louis14: layout.normalizeRubySubtrees). `rp` is hidden by the flat
+	// hidden-elements rule (`base, basefont, datalist, head, link, meta,
+	// noembed, noframes, param, rp, script, style, template, title
+	// { display: none }`, :983-986), whatever its parent.
 	switch node.TagName {
 	case "ruby":
 		if _, ok := style.Get("display"); !ok {
 			style.Set("display", "ruby")
 		}
-		// html.css:1701-1704 — `ruby, rt { text-indent: 0 }`.
 		if _, ok := style.Get("text-indent"); !ok {
 			style.Set("text-indent", "0")
 		}
 	case "rt":
-		// Unconditional rt rules.
+		// The unconditional rt rules.
 		if _, ok := style.Get("line-height"); !ok {
 			style.Set("line-height", "normal")
 		}
 		if _, ok := style.Get("text-indent"); !ok {
 			style.Set("text-indent", "0")
 		}
-		// `ruby > rt` rules — a child selector, so only when the parent is
-		// a ruby element (third_party/blink/renderer/core/html/resources/
-		// html.css:1748-1752 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		// An <rt> inside <rb> or <rtc> does not match.
+		// `text-emphasis: none` is the shorthand: it sets
+		// text-emphasis-style to none and text-emphasis-color to its
+		// initial value, currentcolor (css_properties.json5:10137, :7830,
+		// :7865 @ same SHA).
+		if _, ok := style.Get("text-emphasis-style"); !ok {
+			style.Set("text-emphasis-style", "none")
+		}
+		if _, ok := style.Get("text-emphasis-color"); !ok {
+			style.Set("text-emphasis-color", "currentcolor")
+		}
+		// The `ruby > rt` rules: a child selector, so only when the parent
+		// is a ruby element. An <rt> inside <rb> or <rtc> does not match.
 		if node.Parent != nil && node.Parent.TagName == "ruby" {
 			if _, ok := style.Get("display"); !ok {
 				style.Set("display", "ruby-text")
 			}
 			if _, ok := style.Get("font-size"); !ok {
-				// Blink uses 50%, not 0.5em — ruby-rt-fontsize-001
-				// expects exactly half the parent's font-size after
-				// inheritance, which 50% guarantees and 0.5em does
-				// not (`em` resolves against the inherited size
-				// before this UA rule, but `%` does the same and is
-				// the spec-exact value Blink ships).
+				// 50%, not 0.5em, as Blink ships it (ruby-rt-fontsize-001).
 				style.Set("font-size", "50%")
 			}
 			if _, ok := style.Get("text-align"); !ok {
 				style.Set("text-align", "start")
 			}
 		} else {
-			// Orphan <rt> (not a child of <ruby>) defaults to inline
-			// per CSS Display L3 initial value. The `ruby > rt` selector is
-			// parent-scoped, so orphan rt has no UA display set and would
-			// default to block. Mirrors Blink html.css behavior.
+			// An <rt> that is not a ruby's child has no UA display and
+			// takes the initial value, inline.
 			stampInitialDisplay(style)
 		}
-	case "rb", "rbc", "rtc":
-		// No UA rule gives these a display (third_party/blink/renderer/core/
-		// html/resources/html.css @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
-		// has none: only `ruby` and `ruby > rt` get one, :1739-1752), so they
-		// take the initial value, inline, whatever they contain. A block or
-		// form control inside one is inlinified instead
-		// (blink::StyleAdjuster::AdjustComputedStyle, core/css/resolver/
-		// style_adjuster.cc:788-806; louis14: normalizeRubySubtrees).
-		stampInitialDisplay(style)
 	case "rp":
-		// Hidden unconditionally per Blink html.css:972-975 (the flat
-		// element-only display:none rule). Not parent-scoped.
 		style.Set("display", "none")
 	}
 
@@ -729,7 +723,34 @@ func cascadeOrderLess(a, b *Rule, layerA, layerB int) bool {
 // never match here: they need the ancestors' computed styles, which only
 // the document cascade has.
 func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext) *Style {
-	return computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, nil, nil, nil, nil)
+	return computeStyle(node, stylesheets, frameViewport(viewportWidth, viewportHeight), ctx, nil, nil, nil, nil)
+}
+
+// styleViewport is the two viewport sizes style resolution reads. Blink
+// keeps them apart: media queries see the frame's size, root scrollbars
+// included (MediaValues::CalculateViewportWidth / CalculateViewportHeight →
+// LocalFrameView::ViewportSizeForMediaQueries,
+// third_party/blink/renderer/core/css/media_values.cc:109-121,
+// core/frame/local_frame_view.cc:962-976 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and viewport units resolve
+// against that size less the root's unconditional scrollbars
+// (LayoutView::SmallViewportSizeForViewportUnits →
+// SubtractUnconditionalScrollbarsFromViewportUnits,
+// core/layout/layout_view.cc:937-956).
+type styleViewport struct {
+	// width and height are the frame's size: what @media rules and
+	// @import media query lists are evaluated against, as a sheet's media
+	// attribute is (ActiveDocumentStylesheets).
+	width, height float64
+	// unitsWidth and unitsHeight are what vw / vh / vmin / vmax resolve
+	// against (Style.ViewportWidth / ViewportHeight).
+	unitsWidth, unitsHeight float64
+}
+
+// frameViewport is the styleViewport of a frame of the given size with no
+// scrollbar taken from its viewport units.
+func frameViewport(width, height float64) styleViewport {
+	return styleViewport{width: width, height: height, unitsWidth: width, unitsHeight: height}
 }
 
 // computeStyle is ComputeStyle with the document's timeline and the
@@ -744,7 +765,7 @@ func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 // style keeps it as scopeFrame), nil for a probe. styles holds the
 // ancestors' computed styles, against which @container rules are matched;
 // nil for a probe, which then matches none.
-func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext, timeline *html.DocumentTimeline, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style) *Style {
+func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleViewport, ctx *ParserContext, timeline *html.DocumentTimeline, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style) *Style {
 	finalStyle := NewStyle()
 
 	// Phase 17: Apply user agent (default browser) styles first
@@ -767,7 +788,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	allRules := make([]Rule, 0)
 
 	for _, stylesheet := range stylesheets {
-		matches := findMatchingRules(node, stylesheet, viewportWidth, viewportHeight, frame, styles)
+		matches := findMatchingRules(node, stylesheet, viewport.width, viewport.height, frame, styles)
 		allRules = append(allRules, matches...)
 	}
 
@@ -949,8 +970,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, vie
 	// viewport-relative length endpoints against this style (Blink's
 	// StyleResolverState::CssToLengthConversionData carries the viewport
 	// size throughout style resolution, animation sampling included).
-	finalStyle.ViewportWidth = viewportWidth
-	finalStyle.ViewportHeight = viewportHeight
+	finalStyle.ViewportWidth = viewport.unitsWidth
+	finalStyle.ViewportHeight = viewport.unitsHeight
 
 	// CSS Animations §4: apply in-effect @keyframes values. The animation
 	// cascade origin sits below author and user-agent !important (CSS
@@ -1010,7 +1031,7 @@ func recordCascadedProps(style *Style) {
 	props := make(map[string]bool, len(style.Properties))
 	var explicitInheritance map[string]bool
 	for prop, val := range style.Properties {
-		if strings.TrimSpace(val) == "inherit" {
+		if kw, _ := cssWideKeyword(val); kw == "inherit" {
 			if explicitInheritance == nil {
 				explicitInheritance = make(map[string]bool)
 			}
@@ -1362,10 +1383,14 @@ func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, vi
 	// width to make the decision; the final pass uses the resulting
 	// effective viewport size for all elements (consistent vw/vh across
 	// the document, matching Blink).
-	effW, effH := effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
+	//
+	// Only the units see the reduced size: @media rules, like the sheets'
+	// media above, are evaluated against the frame's size (styleViewport).
+	viewport := frameViewport(viewportWidth, viewportHeight)
+	viewport.unitsWidth, viewport.unitsHeight = effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
 
 	// Recursively apply styles to all nodes
-	applyStylesToNode(doc.Root, stylesheets, styles, effW, effH, ctx, fs, doc.Timeline(), nil)
+	applyStylesToNode(doc.Root, stylesheets, styles, viewport, ctx, fs, doc.Timeline(), nil)
 
 	// Propagate the owning document's BaseDir onto every Style — see
 	// the Style.BaseDir doc for the parse-time URL resolution it feeds.
@@ -2830,7 +2855,7 @@ func stampInitialDisplay(style *Style) {
 // a custom/unknown element (including the synthetic hooks WPT reference
 // pages use), or one html.css leaves at the initial display (bdo :1812, bdi
 // :1808, ins :1523, del/strike :1564, tt :1539, big :1556, nobr :1578; data,
-// font, acronym, picture in no rule; core/html/resources/html.css @
+// font, acronym, picture, rb, rbc, rtc in no rule; core/html/resources/html.css @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) — takes inline rather than
 // louis14's block fallback (LOU-846). Synthetic "::marker"/"first-letter"
 // style nodes are handled by their own UA branches before this is consulted.
@@ -2856,8 +2881,6 @@ var knownHTMLElements = map[string]bool{
 	"template": true, "textarea": true, "tfoot": true, "th": true,
 	"thead": true, "time": true, "title": true, "tr": true, "track": true, "u": true, "ul": true, "var": true, "video": true,
 	"wbr": true, "xmp": true,
-	// Legacy ruby containers louis14 still recognizes.
-	"rb": true, "rbc": true, "rtc": true,
 	// Obsolete-but-known HTML elements: these must NOT fall into the
 	// unknown-element inline default — e.g. <center> is block and <dir>
 	// gets list margins from the UA branch above. (font, big, strike, nobr
@@ -3146,9 +3169,10 @@ func physicalLonghandFor(logical, wm string, rtl bool) string {
 // physical longhand where it cascaded (StyleCascade resolving
 // direction-aware properties @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // `initial` and `unset` (these longhands are not inherited) give the
-// physical longhand its initial value; `inherit` is carried onto it, and
-// the result reports that, for applyStylesToNode to resolve
-// (resolveInheritKeywords). The storage keys are dropped.
+// physical longhand its initial value; `inherit` is carried onto it (and
+// recorded as the physical longhand's explicit inheritance), and the result
+// reports that, for applyStylesToNode to resolve (resolveInheritKeywords).
+// The storage keys are dropped.
 func resolveDirectionAwareProperties(style *Style) (carriedInherit bool) {
 	var wm, dir string
 	for key := range style.Properties {
@@ -3168,7 +3192,11 @@ func resolveDirectionAwareProperties(style *Style) (carriedInherit bool) {
 		if _, set := style.Properties[physical]; set && !style.cascadePositions[key].after(style.cascadePositions[physical]) {
 			continue
 		}
-		switch kw, _ := cssWideKeyword(value); kw {
+		kw, _ := cssWideKeyword(value)
+		// The logical declaration is now the physical longhand's cascaded
+		// value: so is whether that value is an explicit `inherit`.
+		style.setExplicitInheritance(physical, kw == "inherit")
+		switch kw {
 		case "initial", "unset":
 			if init, ok := nonDefaultInitialValues[physical]; ok {
 				style.Set(physical, init)
@@ -3446,10 +3474,10 @@ func isPxLiteral(val string) bool {
 // frame is the parent element's styleScopeFrame (nil at the root); node's
 // own frame chains to it (Blink creates a StyleScopeFrame per element in
 // style recalc).
-func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewportWidth, viewportHeight float64, ctx *ParserContext, fs FontSelector, timeline *html.DocumentTimeline, frame *styleScopeFrame) {
+func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewport styleViewport, ctx *ParserContext, fs FontSelector, timeline *html.DocumentTimeline, frame *styleScopeFrame) {
 	if node.Type == html.ElementNode && node.TagName != "document" {
 		frame = newStyleScopeFrame(node, frame)
-		style := computeStyle(node, stylesheets, viewportWidth, viewportHeight, ctx, timeline, styles[node.Parent], frame, styles)
+		style := computeStyle(node, stylesheets, viewport, ctx, timeline, styles[node.Parent], frame, styles)
 		style.fontSelector = fs
 		style.scopeFrame = frame
 		resolveInheritValues(node, style, styles)
@@ -3524,11 +3552,11 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		firstElem := firstElementChild(node)
 		if firstElem != nil && firstElem.TagName != "html" {
 			syntheticRootStyle := NewStyle()
-			syntheticRootStyle.ViewportWidth = viewportWidth
-			syntheticRootStyle.ViewportHeight = viewportHeight
+			syntheticRootStyle.ViewportWidth = viewport.unitsWidth
+			syntheticRootStyle.ViewportHeight = viewport.unitsHeight
 			// First element child matches :root — compute its style to capture
 			// :root rules, then extract inheritable properties for doc.Root.
-			rootChildStyle := ComputeStyle(firstElem, stylesheets, viewportWidth, viewportHeight, ctx)
+			rootChildStyle := computeStyle(firstElem, stylesheets, viewport, ctx, nil, nil, nil, nil)
 			rootChildStyle.fontSelector = fs
 			// Copy computed, not declared, values: resolve font-size against the
 			// initial 16px (doc.Root has no style yet) and line-height to a
@@ -3569,7 +3597,7 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 
 	// Always traverse children (parent is already computed, so top-down order is maintained)
 	for _, child := range node.Children {
-		applyStylesToNode(child, stylesheets, styles, viewportWidth, viewportHeight, ctx, fs, timeline, frame)
+		applyStylesToNode(child, stylesheets, styles, viewport, ctx, fs, timeline, frame)
 	}
 }
 

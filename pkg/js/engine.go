@@ -51,9 +51,21 @@ type Engine struct {
 	// bits louis14 does not have.
 	needsLayoutTreeUpdate bool
 
-	// frameEvents is what is left to deliver of the events of the animation
-	// frame in progress (deliverAnimationFrameEvents).
-	frameEvents []*html.TransitionEvent
+	// frameCallbacks are the requestAnimationFrame callbacks waiting for
+	// their frame, callbacksToInvoke the ones the frame in progress is
+	// running, and nextCallbackID the last id handed out. Mirror
+	// FrameRequestCallbackCollection::frame_callbacks_, callbacks_to_invoke_
+	// and next_callback_id_
+	// (core/dom/frame_request_callback_collection.h:93-97 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	frameCallbacks    []*frameCallback
+	callbacksToInvoke []*frameCallback
+	nextCallbackID    int64
+
+	// inAnimationFrame is true while an animation frame runs
+	// (runAnimationFrame): a callback registered then waits for the frame's
+	// own turn instead of starting frames (requestAnimationFrame).
+	inAnimationFrame bool
 
 	// doc is the document most recently passed to Execute, retained so
 	// CurrentSelection() can read doc.Selection after scripts finish
@@ -90,23 +102,19 @@ func New() *Engine {
 	// `window.onload`, `window.document`, etc. work as expected.
 	vm.Set("window", vm.GlobalObject())
 
-	// requestAnimationFrame: louis14 has no frame loop, so each call runs
-	// its callback immediately as its own animation frame
-	// (runAnimationFrame). Tests use nested rAF calls to wait for "next
-	// frame"; those run synchronously in the same task. Before Execute has a
-	// document, the frame's timestamp is 0 and no clock advances.
-	var rafID int64
+	// requestAnimationFrame and cancelAnimationFrame: see
+	// Engine.requestAnimationFrame for when the frame runs. A first argument
+	// that is not a function registers nothing (Blink throws a TypeError).
 	vm.Set("requestAnimationFrame", func(call goja.FunctionCall) goja.Value {
-		rafID++
-		if fn, ok := goja.AssertFunction(call.Argument(0)); ok {
-			e.runAnimationFrame(fn)
-			// The script that asked for the frame runs on.
-			e.needsLayoutTreeUpdate = true
+		fn, ok := goja.AssertFunction(call.Argument(0))
+		if !ok {
+			e.nextCallbackID++
+			return vm.ToValue(e.nextCallbackID)
 		}
-		return vm.ToValue(rafID)
+		return vm.ToValue(e.requestAnimationFrame(fn))
 	})
-	// cancelAnimationFrame: no-op in test env (rAF has already fired synchronously).
 	vm.Set("cancelAnimationFrame", func(call goja.FunctionCall) goja.Value {
+		e.cancelAnimationFrame(call.Argument(0).ToInteger())
 		return goja.Undefined()
 	})
 

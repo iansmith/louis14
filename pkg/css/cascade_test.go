@@ -564,23 +564,18 @@ func TestSVGLengthAttrToCSS(t *testing.T) {
 	}
 }
 
-// TestComputeStyle_RubyUADisplays verifies the Phase 1 ruby UA stylesheet
-// mirrors Blink html.css exactly (vetted at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f):
+// TestComputeStyle_RubyUADisplays verifies the ruby UA rules mirror Blink's
+// html.css (third_party/blink/renderer/core/html/resources/html.css @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //
-//   - <ruby>            → display: ruby (inline-level)
-//   - <ruby><rt>        → display: ruby-text, font-size: 50%, text-align: start
-//   - <rt> outside ruby → no UA display (defaults to block)
-//   - <rb>, <rbc>, <rtc> → NO UA display override (plain inline boxes;
-//     EDisplay in modern Blink has no kRubyBase / kRubyBaseContainer /
-//     kRubyTextContainer).
-//   - <rp>              → display: none unconditionally (html.css:972-975
-//     flat element-only rule, not parent-scoped).
-//
-// rb is hidden in HTML because <span>/<em>/<strong>/etc. default to
-// display:inline; <rb>/<rbc>/<rtc> are not in louis14's inline tag list
-// either, so they fall through to the default `block` display. That
-// matches Blink (no UA rule for these tags).
+//   - <ruby>             → display: ruby (:1739-1741)
+//   - <ruby><rt>         → display: ruby-text, font-size: 50%, text-align:
+//     start (`ruby > rt`, :1748-1752)
+//   - <rt> elsewhere     → no UA display: the initial value, inline
+//   - <rb>, <rbc>, <rtc> → no UA rule at all: inline (Blink's EDisplay has
+//     no kRubyBase / kRubyBaseContainer / kRubyTextContainer)
+//   - <rp>               → display: none whatever its parent (the flat
+//     hidden-elements rule, :983-986)
 func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	// Build a ruby tree by hand: <ruby><rb>base</rb><rt>anno</rt><rp>(</rp></ruby>
 	// plus a standalone <rt> outside any ruby, plus <rbc>/<rtc>.
@@ -605,8 +600,8 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 	// display (third_party/blink/renderer/core/html/resources/html.css @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b has none), so it is inline
 	// whatever it contains; its children are inlinified instead
-	// (blink::StyleAdjuster::AdjustComputedStyle,
-	// core/css/resolver/style_adjuster.cc:788-806).
+	// (blink::StyleAdjuster::AdjustStyleForDisplay,
+	// core/css/resolver/style_adjuster.cc:789-806 @ same SHA).
 	ruby2 := &html.Node{Type: html.ElementNode, TagName: "ruby"}
 	rbWithDiv := &html.Node{Type: html.ElementNode, TagName: "rb", Parent: ruby2}
 	rbWithDiv.Children = []*html.Node{{Type: html.ElementNode, TagName: "div", Parent: rbWithDiv}}
@@ -630,10 +625,9 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 		{ruby, DisplayRuby, "", ""},
 		{rt, DisplayRubyText, "50%", "start"},
 		{rp, DisplayNone, "", ""},
-		// rb / rbc / rtc default to inline (CSS Display L3 initial value).
-		// When inside <ruby>, box-fixup rules in normalizeRubySubtrees apply,
-		// but those are layout-time, not UA stylesheet. Mirrors Blink html.css
-		// `rb,rbc,rtc{display:inline}` @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+		// rb / rbc / rtc take the initial display, inline: html.css has no
+		// rule for them. Inside a ruby, layout.normalizeRubySubtrees
+		// inlinifies their contents at layout-tree time.
 		{rb, DisplayInline, "", ""},
 		{rbc, DisplayInline, "", ""},
 		{rtc, DisplayInline, "", ""},
@@ -660,6 +654,64 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 		if gotTA != c.wantTAlig {
 			t.Errorf("<%s>: text-align = %q, want %q", c.node.TagName, gotTA, c.wantTAlig)
 		}
+	}
+}
+
+// TestComputeStyle_RubyTextResetsTextEmphasis: the UA sheet gives every <rt>
+// `text-emphasis: none` (third_party/blink/renderer/core/html/resources/
+// html.css:1743-1746 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the
+// emphasis marks of the text a ruby is in are not drawn on its annotations
+// (css-text-decor/text-emphasis-ruby-001.html, -002.html). The shorthand
+// resets both longhands; both are inherited, so the reset reaches the
+// annotation's descendants.
+func TestComputeStyle_RubyTextResetsTextEmphasis(t *testing.T) {
+	const emphasized = `<style>p{text-emphasis-style:circle;text-emphasis-color:red}</style>`
+	for _, tc := range []struct {
+		name, html, class    string
+		wantStyle, wantColor string
+	}{
+		{"rt in a ruby", emphasized + `<p><ruby>b<rt class="t">t</rt></ruby></p>`, "t", "none", "currentcolor"},
+		// The rule's selector is `rt`, not `ruby > rt`.
+		{"rt outside a ruby", emphasized + `<p><rt class="t">t</rt></p>`, "t", "none", "currentcolor"},
+		{"inline box in rt", emphasized + `<p><ruby>b<rt><span class="t">t</span></rt></ruby></p>`, "t", "none", "currentcolor"},
+		// A mark turned on again inside the annotation is in the
+		// annotation's colour, not the outer text-emphasis-color.
+		{"inline box in rt with its own style", emphasized + `<p><ruby>b<rt><span class="t" style="text-emphasis-style:dot">t</span></rt></ruby></p>`, "t", "dot", "currentcolor"},
+		{"author rule on rt wins", emphasized + `<style>rt{text-emphasis-style:dot;text-emphasis-color:blue}</style><p><ruby>b<rt class="t">t</rt></ruby></p>`, "t", "dot", "blue"},
+		// Only <rt> is reset: the ruby, its base, and another element made
+		// a ruby-text box inherit as usual.
+		{"ruby", emphasized + `<p><ruby class="t">b<rt>t</rt></ruby></p>`, "t", "circle", "red"},
+		{"rb", emphasized + `<p><ruby><rb class="t">b</rb><rt>t</rt></ruby></p>`, "t", "circle", "red"},
+		{"span with display: ruby-text", emphasized + `<p><ruby>b<span class="t" style="display:ruby-text">t</span></ruby></p>`, "t", "circle", "red"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, err := html.Parse(tc.html)
+			if err != nil {
+				t.Fatalf("html.Parse: %v", err)
+			}
+			styles := ApplyStylesToDocument(doc, 800, 600)
+			var match *html.Node
+			var walk func(n *html.Node)
+			walk = func(n *html.Node) {
+				if match == nil && n.Type == html.ElementNode && n.Attributes["class"] == tc.class {
+					match = n
+				}
+				for _, c := range n.Children {
+					walk(c)
+				}
+			}
+			walk(doc.Root)
+			if match == nil {
+				t.Fatalf("no element with class %q", tc.class)
+			}
+			style := styles[match]
+			if got := style.GetTextEmphasisStyle(); got != tc.wantStyle {
+				t.Errorf("text-emphasis-style = %q, want %q", got, tc.wantStyle)
+			}
+			if got, _ := style.Get("text-emphasis-color"); got != tc.wantColor {
+				t.Errorf("text-emphasis-color = %q, want %q", got, tc.wantColor)
+			}
+		})
 	}
 }
 
@@ -916,6 +968,60 @@ func TestAppliedTextDecorations_PropagationBoundaries(t *testing.T) {
 			findTag:  "div",
 			findAttr: "inner",
 			wantLen:  2,
+		},
+		// A ruby-text box stops propagation
+		// (`builder.Display() == EDisplay::kRubyText`,
+		// StopPropagateTextDecorations, third_party/blink/renderer/core/css/
+		// resolver/style_adjuster.cc:384-390 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an underline on the
+		// paragraph is drawn under the ruby bases, not under the annotations
+		// (css-text-decor/ruby-text-decoration-01.html).
+		{
+			name:    "ruby text resets parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><ruby>b<rt>t</rt></ruby></p>`,
+			findTag: "rt",
+			wantLen: 0,
+		},
+		{
+			name:     "display: ruby-text on another element resets parent decoration",
+			html:     `<style>p{text-decoration:underline}.t{display:ruby-text}</style><p><ruby>b<span class="t">t</span></ruby></p>`,
+			findTag:  "span",
+			findAttr: "t",
+			wantLen:  0,
+		},
+		{
+			name:     "inline box inside ruby text gets none of the outer decoration",
+			html:     `<style>p{text-decoration:underline}</style><p><ruby>b<rt><span class="t">t</span></rt></ruby></p>`,
+			findTag:  "span",
+			findAttr: "t",
+			wantLen:  0,
+		},
+		{
+			name:    "ruby text keeps its own decoration",
+			html:    `<style>p{text-decoration:underline}rt{text-decoration:overline}</style><p><ruby>b<rt>t</rt></ruby></p>`,
+			findTag: "rt",
+			wantLen: 1,
+		},
+		// The ruby and its base are ordinary inline boxes.
+		{
+			name:    "ruby inherits parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><ruby>b<rt>t</rt></ruby></p>`,
+			findTag: "ruby",
+			wantLen: 1,
+		},
+		{
+			name:    "ruby base inherits parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><ruby><rb>b</rb><rt>t</rt></ruby></p>`,
+			findTag: "rb",
+			wantLen: 1,
+		},
+		// An rt whose parent is not a ruby is not a ruby-text box (UA sheet:
+		// `ruby > rt { display: ruby-text }`).
+		{
+			name:    "rt outside a ruby inherits parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><rt>t</rt></p>`,
+			findTag: "rt",
+			wantLen: 1,
 		},
 	}
 	for _, c := range cases {
