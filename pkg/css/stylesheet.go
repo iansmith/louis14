@@ -1689,6 +1689,82 @@ func parseContainerRule(ruleStr string, ss *Stylesheet) []Rule {
 	return rules
 }
 
+// identSequenceLen is the length of the ident token at the start of s, or 0
+// when s starts none: CSS Syntax 3 §4.3.9 (would start an ident sequence),
+// then §4.3.11 (consume an ident sequence).
+func identSequenceLen(s string) int {
+	// An ident-start code point or a valid escape.
+	startsAt := func(i int) bool {
+		if i >= len(s) {
+			return false
+		}
+		c := s[i]
+		return c == '_' || c >= 0x80 || (c|0x20 >= 'a' && c|0x20 <= 'z') || escapeLen(s, i) > 0
+	}
+	if len(s) > 1 && s[0] == '-' {
+		if s[1] != '-' && !startsAt(1) {
+			return 0
+		}
+	} else if !startsAt(0) {
+		return 0
+	}
+	return identEnd(s, 0, func(b byte) bool { return !isIdentContinue(b) })
+}
+
+// consumeCascadeLayerName consumes a layer name from the start of s: ident
+// tokens joined by `.`, with no whitespace around the `.`. It returns the
+// name and the rest of s after the name's trailing whitespace; name is ""
+// and rest is s when s starts with no ident. Mirrors ConsumeCascadeLayerName
+// (css_parser_impl.cc:128-155 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeCascadeLayerName(s string) (name, rest string) {
+	end := identSequenceLen(s)
+	if end == 0 {
+		return "", s
+	}
+	for end < len(s) && s[end] == '.' {
+		n := identSequenceLen(s[end+1:])
+		if n == 0 {
+			break
+		}
+		end += 1 + n
+	}
+	return s[:end], strings.TrimLeft(s[end:], cssWhitespace)
+}
+
+// consumeLayerRulePrelude consumes the prelude of the @layer rule text: a
+// comma-separated list of layer names. statement is whether the rule has no
+// block. ok is false when the rule is no rule: its prelude is not such a
+// list, a statement names no layer, or a block names more than one. Mirrors
+// the prelude half of CSSParserImpl::ConsumeLayerRule
+// (css_parser_impl.cc:2252-2318 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeLayerRulePrelude(rule string) (names []string, statement, ok bool) {
+	_, prelude := consumeAtKeyword(rule)
+	if bracePos := indexTopLevel(prelude, '{'); bracePos >= 0 {
+		prelude = prelude[:bracePos]
+	} else {
+		statement = true
+		prelude = statementAtRulePrelude(rule)
+	}
+	rest := strings.TrimLeft(prelude, cssWhitespace)
+	for rest != "" {
+		if len(names) > 0 {
+			if rest[0] != ',' {
+				return nil, statement, false
+			}
+			rest = strings.TrimLeft(rest[1:], cssWhitespace)
+		}
+		var name string
+		if name, rest = consumeCascadeLayerName(rest); name == "" {
+			return nil, statement, false
+		}
+		names = append(names, name)
+	}
+	if statement {
+		return names, true, len(names) > 0
+	}
+	return names, false, len(names) <= 1
+}
+
 // parseLayerRule parses an @layer rule. Two forms:
 //   - Statement form: "@layer reset, base;" — declares layer order, no rules
 //   - Block form: "@layer base { selector { ... } }" — rules belonging to a layer
@@ -1707,21 +1783,19 @@ func parseLayerRule(ruleStr string, existingLayerOrder []string, ss *Stylesheet)
 	_, rest := consumeAtKeyword(trimmed)
 	rest = strings.TrimSpace(rest)
 
+	// An invalid prelude makes the whole rule no rule.
+	names, statement, ok := consumeLayerRulePrelude(trimmed)
+	if !ok {
+		return rules, layerNames
+	}
+
 	// Statement form: no block, ending in ";" or at EOF
 	// (ConsumeEndOfPreludeForAtRuleWithoutBlock, css_parser_impl.cc:797-807
 	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-	// e.g. "@layer reset, base;" or "@layer utilities".
-	if ruleKindOf(trimmed) == ruleKindLayerStatement {
-		nameList := statementAtRulePrelude(trimmed)
-		// Parse comma-separated names
-		for _, name := range strings.Split(nameList, ",") {
-			name = strings.TrimSpace(name)
-			if name != "" {
-				layerNames = append(layerNames, name)
-			}
-		}
-		// Statement form has no CSS rules; just returns layer names for ordering
-		return rules, layerNames
+	// e.g. "@layer reset, base;" or "@layer utilities". It has no CSS
+	// rules; its names are for ordering.
+	if statement {
+		return rules, names
 	}
 
 	// Block form: "@layer name { ... }" or "@layer { ... }" (anonymous)
@@ -1730,8 +1804,11 @@ func parseLayerRule(ruleStr string, existingLayerOrder []string, ss *Stylesheet)
 		return rules, layerNames
 	}
 
-	// Extract layer name (may be empty for anonymous layer)
-	layerName := strings.TrimSpace(rest[:bracePos])
+	// The layer name (none for an anonymous layer)
+	layerName := ""
+	if len(names) == 1 {
+		layerName = names[0]
+	}
 
 	// CSS Cascade 5 §6.2: each anonymous `@layer { ... }` block is its own
 	// distinct cascade layer, not merged with other anonymous blocks or
@@ -1878,8 +1955,6 @@ func isRestrictorOrLogicalOperator(ident string) bool {
 }
 
 func parseMediaQuery(mediaStr string) *MediaQuery {
-	// Remove @media prefix
-	mediaStr = strings.TrimPrefix(mediaStr, "@media")
 	mediaStr = strings.TrimSpace(mediaStr)
 
 	mq := &MediaQuery{

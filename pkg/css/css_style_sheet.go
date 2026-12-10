@@ -197,19 +197,24 @@ func (s *StyleSheetContents) parseOneRule(rule string) (string, bool) {
 
 // isValidTopLevelRule reports whether text parses as a rule Blink keeps in
 // the sheet's rule list: an at-rule louis14 parses (a valid @namespace,
-// an @import with a URI: ConsumeImportRule's null rule has none), or a
-// style rule whose selector list is all valid selectors.
+// an @import with a URI: ConsumeImportRule's null rule has none, an
+// @layer with a valid name list: consumeLayerRulePrelude), or a style
+// rule whose selector list is all valid selectors.
 func isValidTopLevelRule(text string) bool {
 	if strings.HasPrefix(text, "@") {
-		if !slices.Contains(insertableAtRules, atRuleID(text)) {
+		id := atRuleID(text)
+		if !slices.Contains(insertableAtRules, id) {
 			return false
 		}
-		switch ruleKindOf(text) {
-		case ruleKindNamespace:
+		switch id {
+		case CSSAtRuleNamespace:
 			_, _, ok := consumeNamespaceRule(text)
 			return ok
-		case ruleKindImport:
+		case CSSAtRuleImport:
 			_, _, ok := consumeStringOrURI(statementAtRulePrelude(text))
+			return ok
+		case CSSAtRuleLayer:
+			_, _, ok := consumeLayerRulePrelude(text)
 			return ok
 		}
 		return true

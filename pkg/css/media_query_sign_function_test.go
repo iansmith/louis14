@@ -78,7 +78,7 @@ func TestMediaQuerySignFunction(t *testing.T) {
 
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mq := parseMediaQuery(c.mq)
+			mq := parseMediaQuery(c.mq[len("@media"):])
 			got := EvaluateMediaQuery(mq, vw, vh)
 			if got != c.want {
 				t.Fatalf("EvaluateMediaQuery(%q) = %v, want %v",

@@ -74,9 +74,13 @@ type atRuleEntry struct {
 
 // atRuleEntries are the at-rules, sorted by name for binary search. Mirrors
 // kAtRuleEntries (css_at_rule_id.cc:29-71 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The flag-gated at-rules of
-// kFlaggedAtRuleEntries (:84-101: apply, contents, custom-media, function,
-// mixin, navigation, result, route) are all off, so they have no entry.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the entries of
+// kFlaggedAtRuleEntries (:84-101) whose flag is stable at that SHA
+// (platform/runtime_enabled_features.json5): function (CSSFunctions).
+// The others have no entry: custom-media (CSSCustomMedia: test), apply,
+// contents, mixin, result (CSSMixins: experimental), navigation and route
+// (RouteMatching: experimental). louis14 does not parse @function yet, so
+// the rule is dropped as an unknown at-rule is.
 var atRuleEntries = []atRuleEntry{
 	{"-webkit-keyframes", CSSAtRuleWebkitKeyframes},
 	{"annotation", CSSAtRuleAnnotation},
@@ -92,6 +96,7 @@ var atRuleEntries = []atRuleEntry{
 	{"font-face", CSSAtRuleFontFace},
 	{"font-feature-values", CSSAtRuleFontFeatureValues},
 	{"font-palette-values", CSSAtRuleFontPaletteValues},
+	{"function", CSSAtRuleFunction},
 	{"import", CSSAtRuleImport},
 	{"keyframes", CSSAtRuleKeyframes},
 	{"layer", CSSAtRuleLayer},
