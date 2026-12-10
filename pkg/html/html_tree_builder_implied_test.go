@@ -242,3 +242,85 @@ func TestHTMLTreeBuilder_NoBreakSpaceIsNotWhitespace(t *testing.T) {
 		t.Errorf("body does not start with the no-break space: %s", treeShape(body))
 	}
 }
+
+// TestHTMLTreeBuilder_AppropriateEndTag pins what ends the text of a
+// <title>, <noscript>, <style> or <script>: `</name` in any case followed by
+// white space, `/` or `>`, up to the next `>` — the tokenizer's "appropriate
+// end tag" (HTMLTokenizer's RCDATA / RAWTEXT / script-data end tag name
+// states, core/html/parser/html_tokenizer.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the file is not in louis14's
+// Blink cache). A longer name does not end it. Every tree is Chrome 157's.
+func TestHTMLTreeBuilder_AppropriateEndTag(t *testing.T) {
+	tests := []struct{ name, src, want string }{
+		{"space", `<!doctype html><title>a</title ><p>x`, `document(html(head(title("a")) body(p("x"))))`},
+		{"newline", "<!doctype html><title>a</title\n><p>x", `document(html(head(title("a")) body(p("x"))))`},
+		{"attribute", `<!doctype html><title>a</title foo="b"><p>x`, `document(html(head(title("a")) body(p("x"))))`},
+		{"solidus", `<!doctype html><title>a</title/><p>x`, `document(html(head(title("a")) body(p("x"))))`},
+		{"upper case and tab", "<!doctype html><title>a</TITLE\t><p>x", `document(html(head(title("a")) body(p("x"))))`},
+		{"a longer name is text", `<!doctype html><title>a</titlex><p>x</title>y`, `document(html(head(title("a</titlex><p>x")) body("y")))`},
+		{"noscript in the head", `<!doctype html><head><noscript>n</noscript ><p>x`, `document(html(head(noscript("n")) body(p("x"))))`},
+		{"noscript in the body", `<!doctype html><body><noscript>n</noscript foo><p>x`, `document(html(head body(noscript("n") p("x"))))`},
+		{"style", `<!doctype html><style>p{}</style ><p>x`, `document(html(head(style("p{}")) body(p("x"))))`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := Parse(tt.src)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := treeShape(doc.Root); got != tt.want {
+				t.Errorf("tree\n got %s\nwant %s", got, tt.want)
+			}
+		})
+	}
+	t.Run("fragment", func(t *testing.T) {
+		nodes, err := ParseFragment(`<title>a</title ><p>x</p>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		root := &Node{Type: ElementNode, TagName: "fragment", Children: nodes}
+		if got, want := treeShape(root), `fragment(title("a") p("x"))`; got != want {
+			t.Errorf("tree %s, want %s", got, want)
+		}
+	})
+}
+
+// TestHTMLTreeBuilder_SelfClosedHeadDoesNotKeepText pins the text after a
+// self-closed <head/>: the tag's self-closing flag is ignored, so the head
+// is open, and non-white-space characters close it and imply the body as
+// they do for any head (HTMLTreeBuilder::ProcessCharacterBuffer's
+// kInHeadMode case, html_tree_builder.cc:2645-2655 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 keeps text in a head
+// only when a <head> tag left it open for more (LOU-1088). Chrome 157's
+// trees.
+func TestHTMLTreeBuilder_SelfClosedHeadDoesNotKeepText(t *testing.T) {
+	tests := []struct{ src, want string }{
+		{`<!doctype html><html><head/>prose<p>x</p>`, `document(html(head body("prose" p("x"))))`},
+		{`<!doctype html><html><head/>  <title>t</title>prose<p>x</p>`, `document(html(head(title("t")) body("prose" p("x"))))`},
+	}
+	for _, tt := range tests {
+		doc, err := Parse(tt.src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := treeShape(doc.Root); got != tt.want {
+			t.Errorf("%s\n got %s\nwant %s", tt.src, got, tt.want)
+		}
+	}
+}
+
+// TestHTMLTreeBuilder_XMLPrologTextImpliesNoBody pins text between the head
+// content and the <body> tag of a document with an XML prolog: it is the
+// html element's child and the <body> tag is the body, not an element
+// nested in an implied one. Blink's XML parser implies nothing (Chrome 157,
+// as application/xhtml+xml: html(title "prose" body("b"))); louis14 still
+// implies the head such a document leaves out.
+func TestHTMLTreeBuilder_XMLPrologTextImpliesNoBody(t *testing.T) {
+	doc, err := Parse(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><title>t</title>prose<body>b</body></html>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := treeShape(doc.Root), `document(html(head(title("t")) "prose" body("b")))`; got != want {
+		t.Errorf("tree\n got %s\nwant %s", got, want)
+	}
+}
