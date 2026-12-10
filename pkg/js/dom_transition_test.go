@@ -4,6 +4,8 @@ import (
 	"math"
 	"testing"
 
+	"github.com/dop251/goja"
+
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
 )
@@ -248,7 +250,7 @@ func TestAnimationFramesWhileWaiting(t *testing.T) {
 		{"waiting with a paused transition", ` class="reftest-wait"`, `<div id="t">x</div>`,
 			startTransition + ` t.getAnimations()[0].pause();`, 0, 1},
 		{"waiting on an animation that never ends", ` class="reftest-wait"`, `<div id="forever">x</div>`,
-			`document.body.offsetTop;`, maxFramesWhileWaiting, maxFramesWhileWaiting},
+			`document.body.offsetTop;`, maxAnimationFrames, maxAnimationFrames},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			doc, _ := runLayoutScript(t, tc.root, tc.body, tc.script)
@@ -408,5 +410,170 @@ func TestTransitionOfDisposedPseudoElementHasNoTarget(t *testing.T) {
 	}
 	if got := bodyAttr(t, doc, "data-done"); got != "yes" {
 		t.Errorf("the script did not finish (data-done = %q)", got)
+	}
+}
+
+// LOU-1081 (c): a frame an event listener requests runs once the events of
+// the frame in progress have all been delivered, each to all of its
+// listeners: the first event's remaining listeners (here one on the
+// document, reached by bubbling) and the rest of the requesting listener do
+// not run after a later event
+// (ScriptedAnimationController::ServiceScriptedAnimations dispatches every
+// event, then executes the frame callbacks,
+// core/dom/scripted_animation_controller.cc:176-181 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameRequestedByListenerWaitsForTheFramesEvents(t *testing.T) {
+	doc, _ := runLayoutScripts(t, twoTransitionsCSS, ``, `<div id="two">x</div>`, `
+		var el = document.getElementById("two");
+		var log = [];
+		el.addEventListener("transitionend", function (e) {
+			log.push("L1 " + e.propertyName);
+			requestAnimationFrame(function () { log.push("frame"); });
+			log.push("L1 done " + e.propertyName);
+		});
+		document.addEventListener("transitionend", function (e) { log.push("L2 " + e.propertyName); });
+		el.offsetTop;
+		el.className = "on";
+		var transitions = el.getAnimations();
+		requestAnimationFrame(function () {});
+		transitions.forEach(function (tr) { tr.currentTime = 999; });
+		requestAnimationFrame(function () {});
+		document.body.setAttribute("data-count", String(transitions.length));
+		document.body.setAttribute("data-log", log.join(","));
+	`)
+	if got := bodyAttr(t, doc, "data-count"); got != "2" {
+		t.Fatalf("%s transitions started, want 2", got)
+	}
+	want := "L1 color,L1 done color,L2 color,L1 opacity,L1 done opacity,L2 opacity,frame,frame"
+	if got := bodyAttr(t, doc, "data-log"); got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+}
+
+// twoTransitionsCSS styles #two with two transitions that end together.
+const twoTransitionsCSS = `<style>
+	#two { color: rgb(0, 0, 0); opacity: 0; transition: color 1s linear, opacity 1s linear; }
+	#two.on { color: rgb(200, 0, 0); opacity: 1; }
+</style>`
+
+// endTwoTransitionsNextFrame is script that starts #two's transitions and
+// seeks them past their end, so the next frame dispatches their
+// transitionend events; `el` is the element and `log` an empty array.
+const endTwoTransitionsNextFrame = `
+	var el = document.getElementById("two");
+	var log = [];
+	el.offsetTop;
+	el.className = "on";
+	requestAnimationFrame(function () {});
+	el.getAnimations().forEach(function (tr) { tr.currentTime = 999; });
+`
+
+// PR #600 review 1: a frame callback that calls requestAnimationFrame asks
+// for the next frame. The callbacks the frame's event listeners registered
+// still belong to the frame in progress, and run in it, with its timestamp,
+// before the next frame begins
+// (FrameRequestCallbackCollection::ExecuteFrameCallbacks swaps the list out:
+// "Callbacks registered from this point on are considered only for the
+// 'next' frame", core/dom/frame_request_callback_collection.cc:67-70 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFrameRequestedByFrameCallbackIsTheNextFrame(t *testing.T) {
+	doc, _ := runLayoutScripts(t, twoTransitionsCSS, ``, `<div id="two">x</div>`, endTwoTransitionsNextFrame+`
+		var times = {};
+		el.addEventListener("transitionend", function (e) {
+			if (e.propertyName !== "color") return;
+			log.push("event");
+			requestAnimationFrame(function (time) { times.listener = time; log.push("listener"); });
+		});
+		requestAnimationFrame(function (time) {
+			times.outer = time;
+			log.push("outer");
+			requestAnimationFrame(function (time) { times.done = time; log.push("done"); });
+			log.push("outer end");
+		});
+		log.push("script");
+		document.body.setAttribute("data-log", log.join(","));
+		document.body.setAttribute("data-same-frame", String(times.listener === times.outer));
+		document.body.setAttribute("data-next-frame", String(times.done > times.outer));
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "event,outer,outer end,listener,done,script"; got != want {
+		t.Errorf("order = %q, want %q", got, want)
+	}
+	if got := bodyAttr(t, doc, "data-same-frame"); got != "true" {
+		t.Errorf("the listener's callback ran with the frame's timestamp: %s, want true", got)
+	}
+	if got := bodyAttr(t, doc, "data-next-frame"); got != "true" {
+		t.Errorf("the nested callback ran with a later timestamp: %s, want true", got)
+	}
+}
+
+// PR #600 review 2: cancelAnimationFrame removes a callback that has not run
+// yet: one waiting for its frame's events to finish, and one a callback of
+// the same frame cancels before its turn
+// (FrameRequestCallbackCollection::CancelFrameCallback,
+// core/dom/frame_request_callback_collection.cc:33-57 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCancelAnimationFrameCancelsAWaitingCallback(t *testing.T) {
+	doc, _ := runLayoutScripts(t, twoTransitionsCSS, ``, `<div id="two">x</div>`, endTwoTransitionsNextFrame+`
+		el.addEventListener("transitionend", function (e) {
+			if (e.propertyName !== "color") return;
+			var cancelled = requestAnimationFrame(function () { log.push("cancelled by the listener"); });
+			cancelAnimationFrame(cancelled);
+			var later;
+			requestAnimationFrame(function () { log.push("first"); cancelAnimationFrame(later); });
+			later = requestAnimationFrame(function () { log.push("cancelled by a callback"); });
+			requestAnimationFrame(function () { log.push("last"); });
+		});
+		var id = requestAnimationFrame(function () {
+			log.push("frame");
+			requestAnimationFrame(function () {});
+		});
+		document.body.setAttribute("data-log", log.join(","));
+		document.body.setAttribute("data-ids", [id, requestAnimationFrame(function () {})].join(","));
+	`)
+	if got, want := bodyAttr(t, doc, "data-log"), "frame,first,last"; got != want {
+		t.Errorf("callbacks run = %q, want %q", got, want)
+	}
+	// The script's first callback had id 1 (endTwoTransitionsNextFrame) and
+	// this one 2, whatever the frames it started registered: five more.
+	if got, want := bodyAttr(t, doc, "data-ids"), "2,8"; got != want {
+		t.Errorf("ids = %q, want %q", got, want)
+	}
+}
+
+// PR #600 review 3: a frame that does not finish (a Go panic unwinds through
+// the dispatch of its events) leaves no callback behind for a later frame to
+// run.
+func TestUnfinishedFrameLeavesNoCallbackBehind(t *testing.T) {
+	doc := parseHTML(t, `<html>`+twoTransitionsCSS+`<body><div id="two">x</div></body></html>`)
+	layoutPass := func() *layout.LayoutEngine {
+		e := layout.NewLayoutEngine(800, 600)
+		e.Layout(doc)
+		return e
+	}
+	first := layoutPass()
+	eng := New()
+	eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
+	_ = eng.vm.Set("goPanic", func(goja.FunctionCall) goja.Value { panic("unwinding through the frame") })
+	doc.Scripts = append(doc.Scripts, endTwoTransitionsNextFrame+`
+		el.addEventListener("transitionend", function () {
+			requestAnimationFrame(function () { document.body.setAttribute("data-stale", "ran"); });
+			goPanic();
+		});
+		requestAnimationFrame(function () {});
+	`)
+	panicked := func() (panicked bool) {
+		defer func() { panicked = recover() != nil }()
+		_ = eng.Execute(doc)
+		return false
+	}()
+	if !panicked {
+		t.Fatal("the frame that dispatches transitionend did not panic")
+	}
+	if _, err := eng.vm.RunString(`requestAnimationFrame(function () {});`); err != nil {
+		t.Fatal(err)
+	}
+	if got := bodyAttr(t, doc, "data-stale"); got != "" {
+		t.Errorf("a callback of the unfinished frame ran in a later one")
 	}
 }

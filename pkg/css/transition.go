@@ -1,6 +1,7 @@
 package css
 
 import (
+	"maps"
 	"math"
 	"sort"
 	"strings"
@@ -44,6 +45,17 @@ import (
 //     PropertiesForTransitionAll list, and no custom property.
 //   - transition-behavior is not ported: a pair that does not interpolate
 //     never transitions.
+//   - There are no registered custom properties (@property), and a custom
+//     property transitions when its two values interpolate as a length, a
+//     number or a color, as if it were registered with that syntax. Blink
+//     starts no transition for an unregistered custom property unless
+//     transition-behavior allows a discrete one (:2578-2580, :2651-2657).
+//   - A custom property carried down to a descendant
+//     (propagateInheritedTransitionValue) reaches the descendant's longhands
+//     that hold var(), which substitute when read, but not a shorthand that
+//     holds var(): that one was expanded in the cascade
+//     (resolvePendingSubstitutions) and keeps the after-change value. Blink
+//     computes the descendant's style from the ancestor's animated style.
 //   - The cascade stores the `transition` shorthand unexpanded (as it did
 //     before this port), so the transition list is read from the longhands
 //     when transition-property is set and from the shorthand otherwise; a
@@ -953,12 +965,33 @@ func UpdatePseudoElementTransitions(doc *html.Document, originating *html.Node, 
 	pseudo.ComputedStyle = style
 }
 
+// setExplicitInheritance records whether prop's cascaded value on the
+// element is an explicit `inherit` (Style.explicitInheritance; Blink
+// ComputedStyle::HasExplicitInheritance, core/style/computed_style.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The set is shared with the
+// style's clones, so a change replaces it.
+func (s *Style) setExplicitInheritance(prop string, inherit bool) {
+	if s.explicitInheritance[prop] == inherit {
+		return
+	}
+	explicitInheritance := make(map[string]bool, len(s.explicitInheritance)+1)
+	maps.Copy(explicitInheritance, s.explicitInheritance)
+	if inherit {
+		explicitInheritance[prop] = true
+	} else {
+		delete(explicitInheritance, prop)
+	}
+	s.explicitInheritance = explicitInheritance
+}
+
 // propagateInheritedTransitionValue rewrites a property's inherited
 // after-change value with the transitioned value on the descendants that
 // inherit it and still carry the inherited after-change value. A descendant
 // inherits prop when its cascaded value is an explicit `inherit`
-// (Style.explicitInheritance) or, for a property that inherits by default,
-// when it has no cascaded declaration for it (Style.CascadedProps). Any other
+// (Style.explicitInheritance) or, for a property that inherits by default (a
+// custom property included, as in the cascade: louis14 has no registered
+// `inherits: false` property), when it has no cascaded declaration for it
+// (Style.CascadedProps). Any other
 // descendant ends the walk for its subtree, exactly like real inheritance: a
 // property that does not inherit by default goes no further than the chain
 // of explicit `inherit`s, however equal a descendant's own value happens to
@@ -966,9 +999,8 @@ func UpdatePseudoElementTransitions(doc *html.Document, originating *html.Node, 
 // place: `!is_inherited && !HasExplicitInheritance()`,
 // core/animation/css/css_animations.cc:3240-3245, :3275-3280).
 //
-// An `inherit` given through a logical property is recorded under the
-// logical name, so its physical longhand is not carried: the value then
-// jumps at the end of the ancestor's transition instead of following it.
+// An `inherit` given through a logical longhand counts for the physical
+// longhand it maps to (resolveDirectionAwareProperties).
 //
 // No Blink analog for the walk: Blink's children inherit from the parent's
 // animated style in their own cascade.
@@ -978,7 +1010,7 @@ func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, s
 	}
 	if s := styles[n]; s != nil {
 		if !s.explicitInheritance[prop] {
-			if !inheritableProperties[prop] {
+			if !inheritableProperties[prop] && !strings.HasPrefix(prop, "--") {
 				return
 			}
 			// nil CascadedProps means the declaration record was not

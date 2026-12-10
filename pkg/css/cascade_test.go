@@ -917,6 +917,60 @@ func TestAppliedTextDecorations_PropagationBoundaries(t *testing.T) {
 			findAttr: "inner",
 			wantLen:  2,
 		},
+		// A ruby-text box stops propagation
+		// (`builder.Display() == EDisplay::kRubyText`,
+		// StopPropagateTextDecorations, third_party/blink/renderer/core/css/
+		// resolver/style_adjuster.cc:384-390 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an underline on the
+		// paragraph is drawn under the ruby bases, not under the annotations
+		// (css-text-decor/ruby-text-decoration-01.html).
+		{
+			name:    "ruby text resets parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><ruby>b<rt>t</rt></ruby></p>`,
+			findTag: "rt",
+			wantLen: 0,
+		},
+		{
+			name:     "display: ruby-text on another element resets parent decoration",
+			html:     `<style>p{text-decoration:underline}.t{display:ruby-text}</style><p><ruby>b<span class="t">t</span></ruby></p>`,
+			findTag:  "span",
+			findAttr: "t",
+			wantLen:  0,
+		},
+		{
+			name:     "inline box inside ruby text gets none of the outer decoration",
+			html:     `<style>p{text-decoration:underline}</style><p><ruby>b<rt><span class="t">t</span></rt></ruby></p>`,
+			findTag:  "span",
+			findAttr: "t",
+			wantLen:  0,
+		},
+		{
+			name:    "ruby text keeps its own decoration",
+			html:    `<style>p{text-decoration:underline}rt{text-decoration:overline}</style><p><ruby>b<rt>t</rt></ruby></p>`,
+			findTag: "rt",
+			wantLen: 1,
+		},
+		// The ruby and its base are ordinary inline boxes.
+		{
+			name:    "ruby inherits parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><ruby>b<rt>t</rt></ruby></p>`,
+			findTag: "ruby",
+			wantLen: 1,
+		},
+		{
+			name:    "ruby base inherits parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><ruby><rb>b</rb><rt>t</rt></ruby></p>`,
+			findTag: "rb",
+			wantLen: 1,
+		},
+		// An rt whose parent is not a ruby is not a ruby-text box (UA sheet:
+		// `ruby > rt { display: ruby-text }`).
+		{
+			name:    "rt outside a ruby inherits parent decoration",
+			html:    `<style>p{text-decoration:underline}</style><p><rt>t</rt></p>`,
+			findTag: "rt",
+			wantLen: 1,
+		},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

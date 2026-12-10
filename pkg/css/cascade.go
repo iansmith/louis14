@@ -1010,7 +1010,7 @@ func recordCascadedProps(style *Style) {
 	props := make(map[string]bool, len(style.Properties))
 	var explicitInheritance map[string]bool
 	for prop, val := range style.Properties {
-		if strings.TrimSpace(val) == "inherit" {
+		if kw, _ := cssWideKeyword(val); kw == "inherit" {
 			if explicitInheritance == nil {
 				explicitInheritance = make(map[string]bool)
 			}
@@ -3146,9 +3146,10 @@ func physicalLonghandFor(logical, wm string, rtl bool) string {
 // physical longhand where it cascaded (StyleCascade resolving
 // direction-aware properties @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // `initial` and `unset` (these longhands are not inherited) give the
-// physical longhand its initial value; `inherit` is carried onto it, and
-// the result reports that, for applyStylesToNode to resolve
-// (resolveInheritKeywords). The storage keys are dropped.
+// physical longhand its initial value; `inherit` is carried onto it (and
+// recorded as the physical longhand's explicit inheritance), and the result
+// reports that, for applyStylesToNode to resolve (resolveInheritKeywords).
+// The storage keys are dropped.
 func resolveDirectionAwareProperties(style *Style) (carriedInherit bool) {
 	var wm, dir string
 	for key := range style.Properties {
@@ -3168,7 +3169,11 @@ func resolveDirectionAwareProperties(style *Style) (carriedInherit bool) {
 		if _, set := style.Properties[physical]; set && !style.cascadePositions[key].after(style.cascadePositions[physical]) {
 			continue
 		}
-		switch kw, _ := cssWideKeyword(value); kw {
+		kw, _ := cssWideKeyword(value)
+		// The logical declaration is now the physical longhand's cascaded
+		// value: so is whether that value is an explicit `inherit`.
+		style.setExplicitInheritance(physical, kw == "inherit")
+		switch kw {
 		case "initial", "unset":
 			if init, ok := nonDefaultInitialValues[physical]; ok {
 				style.Set(physical, init)
