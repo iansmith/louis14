@@ -108,26 +108,15 @@ type Rule struct {
 	// Important and Order. A selector list's rules share one block, as
 	// Blink's one rule for the list does.
 	*DeclarationResult
-	// MediaQueries are the queries of the @media rules the rule is in,
-	// outermost first: it applies only when all of them match, as
-	// RuleSet::AddChildRules adds an @media's child rules only when its
-	// query matches, at each level (rule_set.cc:999-1004 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An @media's
-	// comma-separated query list is one copy of the rule per query.
-	MediaQueries   []*MediaQuery
+	// MediaQueries are the media query lists the rule is gated by,
+	// outermost first: one per @media rule it is in, and one per
+	// `@import ... <media-query-list>` that brought it into the sheet. It
+	// applies only when all of them match, as RuleSet::AddChildRules adds
+	// an @media's child rules only when its queries match, at each level
+	// (rule_set.cc:999-1004 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	MediaQueries   []*MediaQuerySet
 	ContainerQuery *ContainerQuery // Optional @container query wrapper
 	LayerName      string          // @layer name (empty = unlayered)
-
-	// ImportMediaQueries carries the comma-separated media-query-list from a
-	// conditional `@import url(...) <media-query-list>;` that brought this
-	// rule into the importing sheet. Nil/empty when the rule was not imported
-	// or the @import had no media-query suffix. Multiple entries combine
-	// with OR (CSS Cascade 4 §3.1 "conditional import"); each entry uses
-	// Kleene 3-valued AND internally. The list is evaluated at apply time
-	// AND-combined with rule.MediaQueries (the `@media` wrappers, if any),
-	// mirroring Blink's `CSSImportRule::ApplyRule` chained media check at
-	// third_party/blink/renderer/core/css/css_import_rule.cc @ 4883d11f.
-	ImportMediaQueries []*MediaQuery
 
 	// SourceRuleIndex is the index of the sheet's top-level rule this rule
 	// was parsed from (Stylesheet.RuleTexts): the rule CSSRuleList shows,
@@ -154,73 +143,6 @@ func (r *Rule) cascadeProximity() uint32 {
 		return unscopedProximity
 	}
 	return r.proximity
-}
-
-// MediaQueryResult mirrors Blink's KleeneValue
-// (third_party/blink/renderer/core/css/kleene_value.h @ 4883d11f). A media
-// query evaluates to one of three states: true, false, or unknown.
-// Per CSS Media Queries 4 §3.1, an unknown result does NOT apply (treated
-// like false at the rule-activation level), but `not unknown` stays
-// unknown — distinct from `not false → true`.
-type MediaQueryResult int
-
-const (
-	MediaQueryFalse   MediaQueryResult = iota // Definitely does not match.
-	MediaQueryTrue                            // Definitely matches.
-	MediaQueryUnknown                         // Unknown feature / parse failure — does not apply.
-)
-
-// MediaQueryRestrictor mirrors Blink's MediaQuery::RestrictorType
-// (third_party/blink/renderer/core/css/media_query.h @ 4883d11f).
-type MediaQueryRestrictor int
-
-const (
-	MediaRestrictorNone MediaQueryRestrictor = iota
-	MediaRestrictorNot
-	MediaRestrictorOnly
-)
-
-// ConditionKind classifies a node in the recursive media-condition tree.
-// Mirrors Blink's MediaCondition::ConditionType in
-// third_party/blink/renderer/core/css/media_condition.h @ 4883d11f.
-type ConditionKind int
-
-const (
-	// ConditionFeature is a leaf node: a single parenthesized media feature
-	// like `(min-width: 768px)` or `(color)`.
-	ConditionFeature ConditionKind = iota
-	// ConditionNot negates a single child condition: `(not (...))`.
-	ConditionNot
-	// ConditionAnd combines children with Kleene AND: `(A) and (B)`.
-	ConditionAnd
-	// ConditionOr combines children with Kleene OR: `(A) or (B)`.
-	ConditionOr
-)
-
-// ConditionNode is a node in the recursive media-condition tree. Leaf nodes
-// (ConditionFeature) carry Feature+Value; interior nodes (Not/And/Or) carry
-// Children. Mirrors Blink's MediaCondition recursive struct in
-// third_party/blink/renderer/core/css/media_condition.h @ 4883d11f.
-type ConditionNode struct {
-	Kind     ConditionKind
-	Feature  string          // ConditionFeature: "min-width", "color", "monochrome", …
-	Value    string          // ConditionFeature: "768px", "landscape", "" (boolean)
-	Op       string          // ConditionFeature (range syntax): ">", ">=", "<", "<=", "=" (empty = no operator)
-	Children []ConditionNode // ConditionNot (1 child), ConditionAnd/Or (≥2 children)
-}
-
-// Phase 22: MediaQuery represents a @media rule condition.
-// MediaType holds the bare type identifier exactly as parsed (e.g. "screen",
-// "print", "all", or an unknown identifier like "unknown"). Negation and
-// "only" handling are kept separate in Restrictor — do NOT pre-collapse a
-// negated query into a different type, because that loses the 3-valued
-// semantics needed for unknown features. Empty MediaType means no type was
-// given (e.g. `@media (min-width: 500px)` or `@media not (unknown)`).
-type MediaQuery struct {
-	Restrictor MediaQueryRestrictor // "not" / "only" / none
-	MediaType  string               // "screen", "print", "all", "" (no type given), or an unknown ident
-	Conditions []ConditionNode      // parsed media-condition tree nodes (AND-combined at top level)
-	Invalid    bool                 // true if query is invalid (e.g., reserved keyword in type slot, leftover media-type). Invalid queries are treated as dropped (never match, not flippable by `not`). Mirrors Blink's ConsumeQuery returning nullptr.
 }
 
 // ContainerQuery represents a @container rule condition
@@ -1418,7 +1340,7 @@ func namesPseudoElementAt(sel string, i int) bool {
 	}
 	for _, name := range legacyPseudoElements {
 		end := i + 1 + len(name)
-		if end <= len(sel) && strings.EqualFold(sel[i+1:end], name) && (end == len(sel) || !isIdentContinue(sel[end])) {
+		if end <= len(sel) && strings.EqualFold(sel[i+1:end], name) && (end == len(sel) || !isNameCodePoint(sel[end])) {
 			return true
 		}
 	}
@@ -1429,7 +1351,7 @@ func namesPseudoElementAt(sel string, i int) bool {
 // sel[open], or "" if the `(` does not follow `:name`.
 func functionNameBefore(sel string, open int) string {
 	start := open
-	for start > 0 && isIdentContinue(sel[start-1]) {
+	for start > 0 && isNameCodePoint(sel[start-1]) {
 		start--
 	}
 	if start == open || start == 0 || sel[start-1] != ':' {
@@ -1536,17 +1458,12 @@ func parseMediaRule(ruleStr string, ss *Stylesheet) []Rule {
 		return rules
 	}
 
-	// Extract media query string: @media (conditions). Parse as a comma-
-	// separated media-query-list so each branch becomes one MediaQuery; OR
-	// semantics across branches are realized by duplicating inner rules per
-	// branch below. Empty list (bare `@media {`) falls back to a single
-	// default-True MediaQuery so the inner rules remain emitted.
-	mediaStr := strings.TrimSpace(ruleStr[:bracePos])
-	_, prelude := consumeAtKeyword(mediaStr)
-	mediaQueries := parseMediaQueryList(prelude)
-	if len(mediaQueries) == 0 {
-		mediaQueries = []*MediaQuery{parseMediaQuery(prelude)}
-	}
+	// The prelude is a media query list, parsed as
+	// CSSParserImpl::ConsumeMediaRule parses it, with
+	// MediaQueryParser::ParseMediaQuerySet (css_parser_impl.cc:1365, :1403
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	_, prelude := consumeAtKeyword(strings.TrimSpace(ruleStr[:bracePos]))
+	mediaQueries := ParseMediaQuerySet(prelude)
 
 	// Extract inner CSS (between outermost { and })
 	innerCSS := ruleStr[bracePos+1 : innerEnd]
@@ -1560,7 +1477,7 @@ func parseMediaRule(ruleStr string, ss *Stylesheet) []Rule {
 	// font. Required by at-media-content-002/003/004 and the matching
 	// at-supports tests.
 	mediaSinkLive := ss
-	if ss != nil && !anyMediaQueryStaticallyTruthy(mediaQueries) {
+	if ss != nil && !mediaQuerySetMayMatch(mediaQueries) {
 		mediaSinkLive = nil
 	}
 
@@ -1568,90 +1485,44 @@ func parseMediaRule(ruleStr string, ss *Stylesheet) []Rule {
 	// disables nested @font-face / @keyframes registration.
 	inner := parseConditionalBody(innerCSS, mediaSinkLive)
 	// Every rule the body yields, a nested @media's included, is gated by
-	// this @media too. For a comma-separated media-query-list, emit one
-	// copy per branch: Kleene OR is realized by per-branch evaluation at
-	// apply time.
-	for _, mq := range mediaQueries {
-		for _, rule := range inner {
-			rule.MediaQueries = prependMediaQueries([]*MediaQuery{mq}, rule.MediaQueries)
-			rules = append(rules, rule)
-		}
+	// this @media too.
+	for _, rule := range inner {
+		rule.MediaQueries = prependMediaQueries(mediaQueries, rule.MediaQueries)
+		rules = append(rules, rule)
 	}
 
 	return rules
 }
 
-// prependMediaQueries is outer followed by inner, in a new slice: an
-// enclosing rule's media queries put before a rule's own, so the copies of
-// a rule do not share a backing array.
-func prependMediaQueries(outer, inner []*MediaQuery) []*MediaQuery {
-	return append(append(make([]*MediaQuery, 0, len(outer)+len(inner)), outer...), inner...)
+// prependMediaQueries returns the gating lists of a rule inside a
+// conditional rule: the outer rule's list, then the rule's own.
+func prependMediaQueries(outer *MediaQuerySet, inner []*MediaQuerySet) []*MediaQuerySet {
+	return append(append(make([]*MediaQuerySet, 0, 1+len(inner)), outer), inner...)
 }
 
-// anyMediaQueryStaticallyTruthy reports whether at least one query in the
-// comma-separated media-query-list could possibly evaluate to true under any
-// representative viewport. Used at parse time to decide whether nested
-// side-effect at-rules (@font-face / @keyframes / @counter-style) should
-// register on the stylesheet — a `@media not all { ... }` body is statically
-// false and its registrations must be discarded per CSS Conditional 3 §2.5.
+// mediaQuerySetMayMatch reports whether the list could match in some
+// viewport: whether a query in it is not false whatever the viewport is.
+// parseMediaRule asks it before registering the @font-face, @keyframes
+// and @counter-style rules of an @media body on the sheet, so that
+// `@media not all { @font-face { ... } }` installs no font (CSS
+// Conditional 3 §2.5).
 //
-// Static knowledge:
-//   - Unknown media-type (e.g. `tty`, `aural`) → always false; `not tty` →
-//     always true.
-//   - `not all` → always false; bare `all` → always true.
-//   - `screen` is what louis14 renders as, so `screen` → true,
-//     `not screen` → false.
-//
-// For any query that includes media-feature conditions whose truth depends
-// on viewport (`(min-width: 768px)`, `(prefers-color-scheme: dark)`, …) we
-// conservatively return true here so the side-effect at-rule registers; the
-// rule's own viewport-time evaluation still gates style-rule application.
-// Mirrors Blink's MediaQueryEvaluator pre-pass at parse time in
-// CSSParserImpl::ConsumeMediaRule (third_party/blink/renderer/core/css/
-// parser/css_parser_impl.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-func anyMediaQueryStaticallyTruthy(list []*MediaQuery) bool {
-	if len(list) == 0 {
+// no Blink analog: louis14 registers those rules while parsing, before a
+// viewport exists. What is known then is the media type louis14 renders
+// for, so a query of a matching type with a condition may match.
+func mediaQuerySetMayMatch(querySet *MediaQuerySet) bool {
+	queries := querySet.QueryVector()
+	if len(queries) == 0 {
 		return true
 	}
-	for _, mq := range list {
-		if mq == nil {
+	evaluator := NewMediaQueryEvaluator(defaultMediaValues())
+	for _, query := range queries {
+		if query.ExpNode() != nil && evaluator.MediaTypeMatch(query.MediaType()) {
+			// The condition is not evaluated: it may depend on the
+			// viewport, and a wrong "false" here would drop a font.
 			return true
 		}
-		// Invalid queries are treated as dropped (ConsumeQuery returning nullptr),
-		// never matching. Skip them via continue, never contributing to truthy.
-		if mq.Invalid {
-			continue
-		}
-		// Type-level static truth: `all` / `screen` / empty match; other
-		// known types (`print`, `tty`, …) don't match a screen renderer.
-		typeMatches := false
-		switch mq.MediaType {
-		case "", "all", "screen":
-			typeMatches = true
-		}
-		// `not` flips the type-level result. `only` doesn't change it.
-		switch mq.Restrictor {
-		case MediaRestrictorNot:
-			if typeMatches && len(mq.Conditions) == 0 {
-				// `not all`, `not screen` — statically false.
-				continue
-			}
-			if !typeMatches {
-				// `not print` on a screen renderer — statically true.
-				return true
-			}
-			// `not screen and (min-width: 800px)` — feature-dependent;
-			// conservatively treat as potentially-true so the body's
-			// side-effect at-rules register. Apply-time evaluation still
-			// gates style rules.
-			return true
-		default:
-			if !typeMatches {
-				continue
-			}
-			// `all`, `screen`, or `screen and (...)`. Type matches; if
-			// feature-list is empty, definitely true; otherwise potentially
-			// true (depends on viewport).
+		if evaluator.EvalQuery(query) == KleeneTrue {
 			return true
 		}
 	}
@@ -1708,7 +1579,7 @@ func identSequenceLen(s string) int {
 	} else if !startsAt(0) {
 		return 0
 	}
-	return identEnd(s, 0, func(b byte) bool { return !isIdentContinue(b) })
+	return identEnd(s, 0, func(b byte) bool { return !isNameCodePoint(b) })
 }
 
 // consumeCascadeLayerName consumes a layer name from the start of s: ident
@@ -1925,379 +1796,6 @@ func parseContainerQuery(queryStr string) *ContainerQuery {
 	}
 
 	return cq
-}
-
-// Phase 22: parseMediaQuery parses a media query string like
-// "@media screen and (min-width: 768px)". Mirrors
-// third_party/blink/renderer/core/css/parser/media_query_parser.cc @ 4883d11f
-// in that the restrictor ("not" / "only") is kept separate from the media
-// type identifier. Unrecognized identifiers are preserved verbatim — they
-// are NOT silently rewritten to "all" or "none". The negation is applied at
-// evaluation time via applyMediaRestrictor() so that unknown features
-// remain unknown (Kleene 3-valued logic).
-//
-// Media conditions are parsed into a recursive ConditionNode tree that
-// supports not/and/or nesting per CSS Media Queries 4 §3.1 (Blink:
-// MediaCondition recursive struct, media_query_parser.cc @ 4883d11f).
-
-// isRestrictorOrLogicalOperator returns true if the lowercase identifier
-// is a CSS reserved keyword: "not", "and", "or", "only", "layer".
-// These keywords cannot appear in the media-type slot of a media query
-// (CSS Media Queries 4 §2.3). Mirrors Blink's MediaQueryParser::IsRestrictorOrLogicalOperator
-// @ third_party/blink/renderer/core/css/parser/media_query_parser.cc @ 4883d11f.
-// This is the single source of truth for reserved-keyword enumeration (CLAUDE.md §5).
-func isRestrictorOrLogicalOperator(ident string) bool {
-	switch ident {
-	case "not", "and", "or", "only", "layer":
-		return true
-	}
-	return false
-}
-
-func parseMediaQuery(mediaStr string) *MediaQuery {
-	mediaStr = strings.TrimSpace(mediaStr)
-
-	mq := &MediaQuery{
-		Restrictor: MediaRestrictorNone,
-		Conditions: make([]ConditionNode, 0),
-	}
-
-	// Handle "not" and "only" modifiers at the query level.
-	// "not" before a media type (e.g. `not screen`) is query-level not.
-	// "not" before a `(` (e.g. `not (monochrome)`) is also query-level not
-	// and the remainder is a condition list, NOT a media type.
-	if strings.HasPrefix(mediaStr, "not ") {
-		mq.Restrictor = MediaRestrictorNot
-		mediaStr = strings.TrimSpace(mediaStr[4:])
-	} else if strings.HasPrefix(mediaStr, "only ") {
-		mq.Restrictor = MediaRestrictorOnly
-		mediaStr = strings.TrimSpace(mediaStr[5:])
-	}
-
-	// If the remaining string starts with an identifier (not a "("), parse it
-	// as the media type identifier. The identifier is preserved as-is so the
-	// evaluator can recognize unknown types and apply 3-valued logic.
-	// HOWEVER, if the identifier is a reserved keyword (not/and/or/only/layer),
-	// reject it per CSS Media Queries 4 §2.3 (mirrors Blink's ConsumeType
-	// returning nullptr for reserved keywords).
-	attemptedMediaType := false
-	if mediaStr != "" && mediaStr[0] != '(' {
-		attemptedMediaType = true
-		end := 0
-		for end < len(mediaStr) {
-			ch := mediaStr[end]
-			if ch == ' ' || ch == ',' || ch == '\t' || ch == '\n' {
-				break
-			}
-			end++
-		}
-		candidate := strings.ToLower(mediaStr[:end])
-		if isRestrictorOrLogicalOperator(candidate) {
-			// Reserved keyword in type slot → invalid immediately. Mirrors Blink's
-			// ConsumeType returning nullptr: the query is dropped regardless of whether
-			// conditions follow (e.g. `@media and (min-width: 1px)` must not match).
-			mq.Invalid = true
-		} else {
-			mq.MediaType = candidate
-		}
-		// If candidate was a reserved keyword, mq.MediaType stays empty (null-equivalent).
-		mediaStr = strings.TrimSpace(mediaStr[end:])
-	}
-
-	// Remove leading "and" keyword (after a media type: `screen and (...)`)
-	mediaStr = strings.TrimPrefix(mediaStr, "and")
-	mediaStr = strings.TrimSpace(mediaStr)
-
-	// Parse the condition expression into a recursive ConditionNode tree.
-	// Top-level conditions separated by " and " become a list of ConditionAnd
-	// children; each condition is parsed recursively to handle not/or nesting.
-	// Per CSS Media Queries 4 §2.3, each condition must start with "(" or "not".
-	// A bare identifier (e.g., "screen" appearing after a condition) indicates
-	// a leftover media-type and makes the query invalid (WI-4: test 006).
-	conditionStrs := splitMediaConditions(mediaStr)
-	for _, condStr := range conditionStrs {
-		condStr = strings.TrimSpace(condStr)
-		if condStr == "" {
-			continue
-		}
-		// Bare identifiers (not starting with "(" or "not ") are invalid.
-		if !strings.HasPrefix(condStr, "(") && !strings.HasPrefix(condStr, "not ") {
-			mq.Invalid = true
-			continue
-		}
-		// Also invalid: a fragment starting with "(" but with leftover non-operator tokens
-		// after the closing paren (e.g., "(min-width: 480px) screen"). stripOuterParens
-		// detects when parens don't wrap. If they don't wrap, check if the remainder
-		// is a valid operator (or/and/not) or bare tokens (invalid).
-		if strings.HasPrefix(condStr, "(") {
-			stripped := stripOuterParens(condStr)
-			if stripped == condStr {
-				// Outer parens don't wrap. Check what comes after the first balanced paren.
-				depth := 0
-				var afterParens string
-				for i := 0; i < len(condStr); i++ {
-					if condStr[i] == '(' {
-						depth++
-					} else if condStr[i] == ')' {
-						depth--
-						if depth == 0 {
-							afterParens = strings.TrimSpace(condStr[i+1:])
-							break
-						}
-					}
-				}
-				// Leftover tokens that are NOT operators (or, and, not) are invalid.
-				// Use hasLeadingKeyword (case-insensitive) so "OR"/"AND"/"NOT" are accepted.
-				if afterParens != "" && !hasLeadingKeyword(afterParens, "or") && !hasLeadingKeyword(afterParens, "and") && !hasLeadingKeyword(afterParens, "not") {
-					mq.Invalid = true
-					continue
-				}
-			}
-		}
-		node := parseConditionNode(condStr)
-		mq.Conditions = append(mq.Conditions, node)
-	}
-
-	// If we attempted to parse a media type (mediaStr started with identifier) but found
-	// no valid type (either rejected as reserved keyword, or was empty), combined with
-	// no conditions, the query is invalid. This handles:
-	// - `@media and`, `@media or`, `@media not`, `@media only`, `@media layer` (bare keywords)
-	// - `@media not and`, `@media only or`, etc. (restrictor + keyword)
-	// HOWEVER, a truly empty query like `@media` (no type, no conditions) is valid (matches "all").
-	// We distinguish by checking attemptedMediaType: if true, we tried to parse a type and
-	// rejected it (or found empty). If false and mq.MediaType == "", it means mediaStr
-	// started with "(" or was empty, so the query is valid (either has conditions or is empty).
-	if attemptedMediaType && mq.MediaType == "" && len(mq.Conditions) == 0 {
-		mq.Invalid = true
-	}
-
-	return mq
-}
-
-// parseConditionNode parses a single media condition expression (with its
-// outer parentheses still present) into a ConditionNode tree.
-//
-// Grammar (CSS Media Queries 4 §3.1, simplified):
-//
-//	condition         = not-condition | in-parens *( 'or' in-parens )
-//	                  | in-parens *( 'and' in-parens )
-//	not-condition     = 'not' in-parens
-//	in-parens         = '(' condition ')' | '(' media-feature ')'
-//	media-feature     = ident [ ':' value ]
-//
-// Mirrors Blink's MediaQueryParser::ConsumeCondition at
-// third_party/blink/renderer/core/css/parser/media_query_parser.cc @ 4883d11f.
-func parseConditionNode(s string) ConditionNode {
-	s = strings.TrimSpace(s)
-
-	// not-condition: starts with "not " (CSS MQ4 always uses a space before the
-	// parenthesized argument, e.g. `not (monochrome)`).
-	if strings.HasPrefix(s, "not ") {
-		rest := strings.TrimSpace(s[4:])
-		child := parseConditionNode(rest)
-		return ConditionNode{Kind: ConditionNot, Children: []ConditionNode{child}}
-	}
-
-	// in-parens wrapper: strip balanced outer parens, then check for
-	// not/or/and inside, or fall through to feature parsing.
-	if strings.HasPrefix(s, "(") {
-		inner := stripOuterParens(s)
-		inner = strings.TrimSpace(inner)
-
-		// Inner starts with "not " → Not node
-		if strings.HasPrefix(inner, "not ") {
-			child := parseConditionNode(inner)
-			return child
-		}
-
-		// Look for " or " at paren depth 0 inside the parens.
-		orParts := splitAtDepthZero(inner, " or ")
-		if len(orParts) > 1 {
-			children := make([]ConditionNode, 0, len(orParts))
-			for _, p := range orParts {
-				children = append(children, parseConditionNode(strings.TrimSpace(p)))
-			}
-			return ConditionNode{Kind: ConditionOr, Children: children}
-		}
-
-		// Look for " and " at paren depth 0 inside the parens.
-		andParts := splitAtDepthZero(inner, " and ")
-		if len(andParts) > 1 {
-			children := make([]ConditionNode, 0, len(andParts))
-			for _, p := range andParts {
-				children = append(children, parseConditionNode(strings.TrimSpace(p)))
-			}
-			return ConditionNode{Kind: ConditionAnd, Children: children}
-		}
-
-		// No combinators — the inner content is a media feature.
-		return parseFeatureNode(inner)
-	}
-
-	// Look for " or " at paren depth 0 (outer-paren-free or/and forms).
-	orParts := splitAtDepthZero(s, " or ")
-	if len(orParts) > 1 {
-		children := make([]ConditionNode, 0, len(orParts))
-		for _, p := range orParts {
-			children = append(children, parseConditionNode(strings.TrimSpace(p)))
-		}
-		return ConditionNode{Kind: ConditionOr, Children: children}
-	}
-
-	andParts := splitAtDepthZero(s, " and ")
-	if len(andParts) > 1 {
-		children := make([]ConditionNode, 0, len(andParts))
-		for _, p := range andParts {
-			children = append(children, parseConditionNode(strings.TrimSpace(p)))
-		}
-		return ConditionNode{Kind: ConditionAnd, Children: children}
-	}
-
-	// Bare identifier or feature without parens — treat as unknown.
-	return ConditionNode{Kind: ConditionFeature, Feature: s}
-}
-
-// stripOuterParens removes the outermost balanced pair of parentheses from s
-// if and only if they wrap the entire string. Returns s unchanged otherwise.
-// E.g. "(foo)" → "foo", "(a) or (b)" → "(a) or (b)" (not wrapped).
-func stripOuterParens(s string) string {
-	if len(s) < 2 || s[0] != '(' {
-		return s
-	}
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				// The opening paren closes here.
-				if i == len(s)-1 {
-					// It wraps the entire string.
-					return s[1:i]
-				}
-				// It closes before the end — not a wrapping paren.
-				return s
-			}
-		}
-	}
-	return s
-}
-
-// splitAtDepthZero splits s by the literal separator sep at parenthesis depth
-// 0. Returns a single-element slice if sep is not found at depth 0.
-func splitAtDepthZero(s, sep string) []string {
-	var parts []string
-	depth := 0
-	start := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		}
-		if depth == 0 && i+len(sep) <= len(s) && strings.EqualFold(s[i:i+len(sep)], sep) {
-			parts = append(parts, s[start:i])
-			start = i + len(sep)
-			i += len(sep) - 1
-		}
-	}
-	parts = append(parts, s[start:])
-	return parts
-}
-
-// parseFeatureNode parses a bare feature expression (without outer parens)
-// like "min-width: 768px" or "color" into a ConditionFeature node.
-func parseFeatureNode(s string) ConditionNode {
-	s = strings.TrimSpace(s)
-
-	// Check for range syntax operators at depth 0 (>, <, >=, <=, =).
-	// These must appear at paren depth 0 to avoid conflicts with calc() contents.
-	depth := 0
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case '>', '<', '=':
-			if depth == 0 {
-				// Found a potential range operator at depth 0.
-				// Match >=, <=, or single >, <, =.
-				var op string
-				var opEnd int
-				if i+1 < len(s) && s[i+1] == '=' {
-					op = s[i : i+2]
-					opEnd = i + 2
-				} else {
-					op = s[i : i+1]
-					opEnd = i + 1
-				}
-				// Extract feature name (before op) and value (after op).
-				feature := strings.TrimSpace(s[:i])
-				value := strings.TrimSpace(s[opEnd:])
-				if feature != "" && value != "" {
-					return ConditionNode{
-						Kind:    ConditionFeature,
-						Feature: feature,
-						Op:      op,
-						Value:   value,
-					}
-				}
-			}
-		}
-	}
-
-	// Legacy colon-based syntax: `feature: value`.
-	parts := strings.SplitN(s, ":", 2)
-	if len(parts) == 2 {
-		return ConditionNode{
-			Kind:    ConditionFeature,
-			Feature: strings.TrimSpace(parts[0]),
-			Value:   strings.TrimSpace(parts[1]),
-		}
-	}
-
-	// Feature name only (no value or operator).
-	return ConditionNode{
-		Kind:    ConditionFeature,
-		Feature: s,
-	}
-}
-
-// parseMediaQueryList parses a comma-separated media-query-list
-// (CSS Media Queries 4 §2.1) into one *MediaQuery per branch, split at
-// top-level commas as Blink's `MediaQueryParser::ParseMediaQuerySet` splits
-// its comma-OR branches
-// (third_party/blink/renderer/core/css/parser/media_query_parser.cc @
-// 4883d11f). Used by
-// the conditional `@import url(...) <media-query-list>` form. Whitespace-only
-// or empty input returns an empty slice. Each branch is parsed with
-// parseMediaQuery so that unknown features/types preserve Kleene 3-valued
-// semantics at evaluation time.
-func parseMediaQueryList(s string) []*MediaQuery {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return nil
-	}
-	branches := SplitTopLevelCommas(s)
-	out := make([]*MediaQuery, 0, len(branches))
-	for _, branch := range branches {
-		branch = strings.TrimSpace(branch)
-		if branch == "" {
-			continue
-		}
-		out = append(out, parseMediaQuery(branch))
-	}
-	return out
-}
-
-// splitMediaConditions splits a media query condition string by " and " at
-// paren depth 0. Delegates to splitAtDepthZero.
-func splitMediaConditions(s string) []string {
-	return splitAtDepthZero(s, " and ")
 }
 
 // parseSupportsRule parses an @supports rule and returns the inner rules if
@@ -4511,562 +4009,24 @@ func normalizeAttrName(name string) string {
 	return name
 }
 
-// Phase 22: EvaluateMediaQuery returns the 3-valued result of evaluating a
-// media query for the given viewport. Mirrors Blink's
-// MediaQueryEvaluator::Eval() in
-// third_party/blink/renderer/core/css/media_query_evaluator.cc @ 4883d11f.
-//
-// Per CSS Media Queries 4, media TYPES are 2-valued (a known type matches
-// or fails; an unknown type fails), but media FEATURES are 3-valued: an
-// unknown feature evaluates to Unknown. The `not` restrictor uses Kleene
-// logic — `not unknown == unknown` — so unknown queries do not become
-// true under negation. Callers must explicitly check
-// `result == MediaQueryTrue` to decide whether a rule applies; an Unknown
-// or False result both mean "do not apply".
-func EvaluateMediaQuery(mq *MediaQuery, viewportWidth, viewportHeight float64) MediaQueryResult {
-	if mq == nil {
-		// No media query = always matches
-		return MediaQueryTrue
-	}
-
-	// Invalid queries are treated as dropped (ConsumeQuery returning nullptr),
-	// never matching and not flippable by `not`. Return MediaQueryFalse regardless
-	// of restrictor.
-	if mq.Invalid {
-		return MediaQueryFalse
-	}
-
-	// Type-level match (Blink's MediaTypeMatch): empty string and "all"
-	// always match; otherwise we accept "screen" because we render to a
-	// screen-style raster. Unknown types fail at this gate — they are not
-	// 3-valued; they're just false.
-	typeResult := MediaQueryFalse
-	switch mq.MediaType {
-	case "", "all", "screen":
-		typeResult = MediaQueryTrue
-	}
-	if typeResult == MediaQueryFalse {
-		return applyMediaRestrictor(mq.Restrictor, MediaQueryFalse)
-	}
-
-	// Combine all feature conditions with AND, using Kleene logic.
-	// AND-identity is True; True∧X = X; False short-circuits to False;
-	// Unknown ∧ True = Unknown; Unknown ∧ Unknown = Unknown.
-	exprResult := MediaQueryTrue
-	for _, cond := range mq.Conditions {
-		condResult := evaluateMediaCondition(cond, viewportWidth, viewportHeight)
-		exprResult = mediaAnd(exprResult, condResult)
-		if exprResult == MediaQueryFalse {
-			break // false absorbs in AND
-		}
-	}
-
-	return applyMediaRestrictor(mq.Restrictor, exprResult)
-}
-
-// EvaluateMediaQueryList returns the Kleene 3-valued result of evaluating a
-// comma-separated media-query-list (CSS Media Queries 4 §2.1), used by the
-// conditional `@import url(...) <media-query-list>` form (CSS Cascade 4 §3.1).
-// The branches are combined with OR using Kleene logic — True absorbs;
-// otherwise Unknown propagates. An empty/nil list means "no condition" and
-// evaluates to True (the unconditional @import case). Mirrors Blink's
-// `MediaQuerySet::HasMediaQueries` + `MediaQueryEvaluator::Eval` over each
-// branch at third_party/blink/renderer/core/css/media_query_set.cc and
-// media_query_evaluator.cc @ 4883d11f.
-func EvaluateMediaQueryList(list []*MediaQuery, viewportWidth, viewportHeight float64) MediaQueryResult {
-	if len(list) == 0 {
-		return MediaQueryTrue
-	}
-	result := MediaQueryFalse
-	for _, mq := range list {
-		r := EvaluateMediaQuery(mq, viewportWidth, viewportHeight)
-		result = mediaOr(result, r)
-		if result == MediaQueryTrue {
-			return MediaQueryTrue // True absorbs in OR.
-		}
-	}
-	return result
-}
-
-// RuleMediaApplies returns whether a rule's combined media gating evaluates
-// to definitely-true at the given viewport. Combines the @import-level
-// media-query-list (OR-of-MQs) AND-with each enclosing @media's query,
-// mirroring Blink's `CSSImportRule::ApplyRule` chained check at
-// third_party/blink/renderer/core/css/css_import_rule.cc @ 4883d11f.
-// Per CSS Media Queries 4 §3.1, the result is Kleene 3-valued and only a
-// definitely-True result causes the rule to apply.
+// RuleMediaApplies reports whether every media query list gating the rule
+// matches in a viewport of the given size: the lists of the @media rules
+// the rule is in and of the @import rules that brought it in. A list
+// matches when one of its queries is true; unknown is not true
+// (MediaQueryEvaluator::Eval(const MediaQuerySet&),
+// media_query_evaluator.cc:181-197 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func RuleMediaApplies(rule *Rule, viewportWidth, viewportHeight float64) bool {
-	result := EvaluateMediaQueryList(rule.ImportMediaQueries, viewportWidth, viewportHeight)
-	for _, mq := range rule.MediaQueries {
-		if result == MediaQueryFalse {
-			break // False absorbs in AND.
-		}
-		result = mediaAnd(result, EvaluateMediaQuery(mq, viewportWidth, viewportHeight))
+	if len(rule.MediaQueries) == 0 {
+		return true
 	}
-	return result == MediaQueryTrue
-}
-
-// applyMediaRestrictor mirrors Blink's ApplyRestrictor() in
-// third_party/blink/renderer/core/css/media_query_evaluator.cc @ 4883d11f.
-// The "not" restrictor swaps True↔False but leaves Unknown unchanged.
-// "only" is parsed for compatibility with older user agents but has no
-// effect on evaluation.
-func applyMediaRestrictor(r MediaQueryRestrictor, v MediaQueryResult) MediaQueryResult {
-	if r != MediaRestrictorNot {
-		return v
-	}
-	switch v {
-	case MediaQueryTrue:
-		return MediaQueryFalse
-	case MediaQueryFalse:
-		return MediaQueryTrue
-	}
-	return MediaQueryUnknown
-}
-
-// mediaOr is Kleene OR: T∨X=T, F∨X=X, U∨U=U, U∨F=U.
-func mediaOr(a, b MediaQueryResult) MediaQueryResult {
-	if a == MediaQueryTrue || b == MediaQueryTrue {
-		return MediaQueryTrue
-	}
-	if a == MediaQueryUnknown || b == MediaQueryUnknown {
-		return MediaQueryUnknown
-	}
-	return MediaQueryFalse
-}
-
-// mediaAnd is Kleene AND: F∧X=F, T∧X=X, U∧U=U, U∧T=U, U∧F=F.
-func mediaAnd(a, b MediaQueryResult) MediaQueryResult {
-	if a == MediaQueryFalse || b == MediaQueryFalse {
-		return MediaQueryFalse
-	}
-	if a == MediaQueryUnknown || b == MediaQueryUnknown {
-		return MediaQueryUnknown
-	}
-	return MediaQueryTrue
-}
-
-// Phase 22: evaluateMediaCondition evaluates a ConditionNode (leaf feature or
-// recursive Not/And/Or) into a Kleene 3-valued result. For leaf nodes it
-// dispatches per-feature evaluation. For interior nodes it recurses and
-// combines with the matching Kleene operation. Mirrors Blink's
-// MediaQueryEvaluator::Eval(MediaCondition) recursive dispatch at
-// third_party/blink/renderer/core/css/media_query_evaluator.cc @ 4883d11f.
-func evaluateMediaCondition(cond ConditionNode, viewportWidth, viewportHeight float64) MediaQueryResult {
-	// Recursive interior nodes.
-	switch cond.Kind {
-	case ConditionNot:
-		if len(cond.Children) == 0 {
-			return MediaQueryUnknown
-		}
-		inner := evaluateMediaCondition(cond.Children[0], viewportWidth, viewportHeight)
-		return applyMediaRestrictor(MediaRestrictorNot, inner)
-	case ConditionAnd:
-		result := MediaQueryTrue
-		for _, child := range cond.Children {
-			result = mediaAnd(result, evaluateMediaCondition(child, viewportWidth, viewportHeight))
-			if result == MediaQueryFalse {
-				break
-			}
-		}
-		return result
-	case ConditionOr:
-		result := MediaQueryFalse
-		for _, child := range cond.Children {
-			result = mediaOr(result, evaluateMediaCondition(child, viewportWidth, viewportHeight))
-			if result == MediaQueryTrue {
-				break
-			}
-		}
-		return result
-	}
-
-	// ConditionFeature: evaluate the leaf feature.
-	feature := strings.TrimSpace(strings.ToLower(cond.Feature))
-	value := strings.TrimSpace(strings.ToLower(cond.Value))
-
-	boolToResult := func(b bool) MediaQueryResult {
-		if b {
-			return MediaQueryTrue
-		}
-		return MediaQueryFalse
-	}
-
-	// Handle non-numeric media features
-	switch feature {
-	case "prefers-color-scheme":
-		// We render static PNGs in light mode
-		return boolToResult(value == "light")
-	case "prefers-reduced-motion":
-		// Static renderer — no motion, default is no-preference
-		return boolToResult(value == "no-preference")
-	case "prefers-reduced-transparency":
-		return boolToResult(value == "no-preference" || value == "")
-	case "prefers-contrast":
-		return boolToResult(value == "no-preference" || value == "")
-
-	// Forced colors — no forced colors in desktop static renderer
-	case "forced-colors":
-		return boolToResult(value == "none")
-	case "inverted-colors":
-		return boolToResult(value == "none")
-
-	// Interaction media features — desktop defaults (fine pointer/mouse, hover capable)
-	case "pointer":
-		// Desktop has a fine pointer (mouse); coarse = touch = false; none = false
-		return boolToResult(value == "fine" || value == "")
-	case "any-pointer":
-		// Desktop has fine pointer; also accept "none" as secondary device
-		return boolToResult(value == "fine" || value == "")
-	case "hover":
-		// Desktop supports hover
-		return boolToResult(value == "hover" || value == "")
-	case "any-hover":
-		// Desktop supports hover
-		return boolToResult(value == "hover" || value == "")
-
-	// Orientation — based on viewport aspect ratio (800×600 = landscape)
-	case "orientation":
-		if viewportWidth >= viewportHeight {
-			return boolToResult(value == "landscape")
-		}
-		return boolToResult(value == "portrait")
-
-	// Display mode — we render as a standard browser
-	case "display-mode":
-		return boolToResult(value == "browser" || value == "")
-
-	// Scripting — we don't execute JS but claim "none" so sites don't show JS-only fallback
-	case "scripting":
-		return boolToResult(value == "none" || value == "")
-
-	// Color media features
-	case "color":
-		// boolean feature: true if it has color (our renderer supports color)
-		// value is empty for boolean test, or a number for min-color etc.
-		return MediaQueryTrue
-	case "color-index":
-		// We don't use an indexed color palette
-		return boolToResult(value == "0" || value == "")
-	case "monochrome":
-		// Our renderer is a colour display (0 bits per pixel of monochrome).
-		// Boolean `(monochrome)` asks "is this device monochrome?" → False.
-		// `(monochrome: 0)` asks "does the device have 0 monochrome bits?" → True.
-		// Mirrors Blink's EvalMonochrome in media_query_evaluator.cc @ 4883d11f.
-		if value == "" {
-			return MediaQueryFalse // boolean: not a monochrome device
-		}
-		return boolToResult(value == "0") // numeric: we have 0 monochrome bits
-
-		// Resolution — always match for static renderer, but parse the value
-	// to ensure calc() and resolution units are recognized.
-	case "resolution", "min-resolution", "max-resolution":
-		if cond.Op != "" {
-			// Range syntax: resolution > calc(...) etc.
-			// Parse the value to ensure it evaluates without error.
-			// We always return True in the static renderer (96dpi ≈ 1dppx is the baseline).
-			if IsMathFunction(cond.Value) {
-				_, ok := EvalMathFunction(cond.Value, initialConversionData())
-				if !ok {
-					return MediaQueryUnknown
-				}
-			} else {
-				_, ok := ParseLengthFull(cond.Value, initialFontSize, 0, 0)
-				if !ok {
-					return MediaQueryUnknown
-				}
-			}
-		}
-		return MediaQueryTrue
-
-	// Legacy device dimension features — approximate as viewport and compare.
-	// Mirrors Blink's MediaQueryEvaluator::EvalDeviceWidth / EvalDeviceHeight at
-	// third_party/blink/renderer/core/css/media_query_evaluator.cc @ 4883d11f.
-	// Rather than always matching, we strip the "device-" prefix and re-dispatch
-	// through the width/height comparison logic, which handles both range-operator
-	// syntax and legacy min/max prefixes, plus Unknown semantics for non-px units.
-	case "device-width", "device-height",
-		"min-device-width", "min-device-height",
-		"max-device-width", "max-device-height":
-		viewportFeature := cond
-		viewportFeature.Feature = strings.Replace(feature, "device-", "", 1)
-		return evaluateMediaCondition(viewportFeature, viewportWidth, viewportHeight)
-
-	// color-gamut — Media Queries 4 §4.8. louis14 renders sRGB output, so
-	// `srgb` matches and the wider gamuts (`p3`, `rec2020`) do not. Returning
-	// definite True/False (not Unknown) is required so that the `not (color-
-	// gamut: X)` branch in the `(X), not (X)` OR pattern (mq-gamut-001/002/
-	// 004) flips cleanly under Kleene `not`. Mirrors Blink's
-	// MediaQueryEvaluator::EvalColorGamut at
-	// third_party/blink/renderer/core/css/media_query_evaluator.cc @ 4883d11f.
-	case "color-gamut":
-		switch value {
-		case "", "srgb":
-			return MediaQueryTrue
-		case "p3", "rec2020":
-			return MediaQueryFalse
-		}
-		return MediaQueryUnknown
-
-	// dynamic-range — report standard
-	case "dynamic-range":
-		return boolToResult(value == "standard" || value == "")
-
-	// video-dynamic-range
-	case "video-dynamic-range":
-		return boolToResult(value == "standard" || value == "")
-
-	// overflow-block, overflow-inline
-	case "overflow-block":
-		return boolToResult(value == "scroll" || value == "optional-paged" || value == "")
-	case "overflow-inline":
-		return boolToResult(value == "scroll" || value == "")
-
-	// update — we render to a static image (none update)
-	case "update":
-		return boolToResult(value == "none" || value == "")
-
-		// grid — not a grid device (bitmap display)
-	case "grid":
-		// If the value is a calc() expression, evaluate it numerically.
-		// Otherwise, compare the string form against "0".
-		if IsMathFunction(cond.Value) {
-			numVal, ok := EvalMathFunction(cond.Value, initialConversionData())
-			if !ok {
-				return MediaQueryUnknown
-			}
-			// grid matches when the value evaluates to 0.
-			return boolToResult(numVal == 0)
-		}
-		return boolToResult(value == "0" || value == "")
-
-		// aspect-ratio / device-aspect-ratio — Media Queries 4 §4.6/§4.7.
-	// louis14 treats device-aspect-ratio identically to aspect-ratio because
-	// the static renderer has no device pixel concept distinct from the
-	// viewport. Comparison uses cross-multiplication (vw*den vs vh*num) to
-	// avoid float drift and to handle 0/0 correctly: per the spec note in
-	// aspect-ratio-004 / device-aspect-ratio-002, `0/0` is the "infinity"
-	// special case where both sides of `min`/`max` collapse to 0 OP 0 and
-	// always match. Mirrors Blink's CompareAspectRatioValue + EvalAspectRatio
-	// at third_party/blink/renderer/core/css/media_query_evaluator.cc @
-	// 4883d11f.
-	case "aspect-ratio", "min-aspect-ratio", "max-aspect-ratio",
-		"device-aspect-ratio", "min-device-aspect-ratio", "max-device-aspect-ratio":
-		if viewportHeight <= 0 {
-			return MediaQueryUnknown
-		}
-		num, den, ok := parseRatio(cond.Value)
-		if !ok {
-			return MediaQueryUnknown
-		}
-		vwDen := viewportWidth * den
-		vhNum := viewportHeight * num
-		// If Op is set (range syntax), use the operator for comparison.
-		if cond.Op != "" {
-			switch cond.Op {
-			case ">":
-				return boolToResult(vwDen > vhNum)
-			case ">=":
-				return boolToResult(vwDen >= vhNum)
-			case "<":
-				return boolToResult(vwDen < vhNum)
-			case "<=":
-				return boolToResult(vwDen <= vhNum)
-			case "=":
-				return boolToResult(vwDen == vhNum)
-			default:
-				return MediaQueryUnknown
-			}
-		}
-		// Legacy colon-based syntax (min/max prefixes).
-		switch feature {
-		case "min-aspect-ratio", "min-device-aspect-ratio":
-			return boolToResult(vwDen >= vhNum)
-		case "max-aspect-ratio", "max-device-aspect-ratio":
-			return boolToResult(vwDen <= vhNum)
-		case "aspect-ratio", "device-aspect-ratio":
-			return boolToResult(vwDen == vhNum)
-		}
-
-	case "min-width", "max-width", "min-height", "max-height", "width", "height":
-		numVal, unit := parseMediaLength(cond.Value)
-		if unit != "px" {
-			// Unparseable dimension — treat as Unknown so 3-valued logic
-			// preserves the "don't apply" semantics without flipping under `not`.
-			return MediaQueryUnknown
-		}
-		// If Op is set (range syntax), use the operator for comparison.
-		if cond.Op != "" {
-			var viewport float64
-			if feature == "width" || feature == "min-width" || feature == "max-width" {
-				viewport = viewportWidth
-			} else {
-				viewport = viewportHeight
-			}
-			switch cond.Op {
-			case ">":
-				return boolToResult(viewport > numVal)
-			case ">=":
-				return boolToResult(viewport >= numVal)
-			case "<":
-				return boolToResult(viewport < numVal)
-			case "<=":
-				return boolToResult(viewport <= numVal)
-			case "=":
-				return boolToResult(viewport == numVal)
-			default:
-				return MediaQueryUnknown
-			}
-		}
-		// Legacy colon-based syntax (min/max prefixes).
-		switch feature {
-		case "min-width":
-			return boolToResult(viewportWidth >= numVal)
-		case "max-width":
-			return boolToResult(viewportWidth <= numVal)
-		case "min-height":
-			return boolToResult(viewportHeight >= numVal)
-		case "max-height":
-			return boolToResult(viewportHeight <= numVal)
-		case "width":
-			return boolToResult(viewportWidth == numVal)
-		case "height":
-			return boolToResult(viewportHeight == numVal)
+	evaluator := NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight))
+	for _, querySet := range rule.MediaQueries {
+		if !evaluator.Eval(querySet) {
+			return false
 		}
 	}
-
-	// Unknown feature (e.g. `(unknown)` in at-media-002). Per CSS Media
-	// Queries 4 §3.1, this is the 3-valued Unknown state, distinct from
-	// False — important so that `not (unknown)` stays Unknown rather than
-	// flipping to True.
-	return MediaQueryUnknown
-}
-
-// parseRatio parses a <ratio> per CSS Values 4 §4.5.6 / Media Queries 4 §4.6:
-// either `<number> / <number>` or a bare `<number>` (denominator defaults to
-// 1). Whitespace around the slash is allowed. Each operand may be a calc()
-// expression. Returns numerator, denominator, ok. Negative values are rejected.
-// The degenerate `0/0` case is rewritten to `1/0` per the aspect-ratio-004 /
-// device-aspect-ratio-002 / -004 spec note — "0/0 is converted into 1/0"
-// (infinity) — so that cross-multiplication in the aspect-ratio comparison
-// yields the spec-mandated min=never / max=always behavior. Mirrors Blink's
-// CSSRatioValue parse + MediaQueryExpValue::Ratio() at
-// third_party/blink/renderer/core/css/parser/media_query_parser.cc @
-// 4883d11f.
-func parseRatio(val string) (num, den float64, ok bool) {
-	val = strings.TrimSpace(val)
-
-	// Find the top-level "/" at depth 0 (not inside parens).
-	depth := 0
-	slashPos := -1
-	for i := 0; i < len(val); i++ {
-		switch val[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-		case '/':
-			if depth == 0 {
-				slashPos = i
-				break
-			}
-		}
-		if slashPos >= 0 {
-			break
-		}
-	}
-
-	numStr := val
-	denStr := "1"
-	if slashPos >= 0 {
-		numStr = strings.TrimSpace(val[:slashPos])
-		denStr = strings.TrimSpace(val[slashPos+1:])
-	}
-
-	// Parse numerator (may be calc()).
-	ctx := initialConversionData()
-	if IsMathFunction(numStr) {
-		n, ok := EvalMathFunction(numStr, ctx)
-		if !ok || n < 0 {
-			return 0, 0, false
-		}
-		num = n
-	} else {
-		n, err := strconv.ParseFloat(numStr, 64)
-		if err != nil || n < 0 {
-			return 0, 0, false
-		}
-		num = n
-	}
-
-	// Parse denominator (may be calc()).
-	if IsMathFunction(denStr) {
-		d, ok := EvalMathFunction(denStr, ctx)
-		if !ok || d < 0 {
-			return 0, 0, false
-		}
-		den = d
-	} else {
-		d, err := strconv.ParseFloat(denStr, 64)
-		if err != nil || d < 0 {
-			return 0, 0, false
-		}
-		den = d
-	}
-
-	// "0/0" → "1/0" (infinity) per Media Queries 4 spec note.
-	if num == 0 && den == 0 {
-		num = 1
-	}
-	return num, den, true
-}
-
-// Phase 22: parseMediaLength parses a length value and returns value and unit
-func parseMediaLength(val string) (float64, string) {
-	val = strings.TrimSpace(val)
-
-	// Math functions resolve against the initial style, not an element's.
-	if IsMathFunction(val) {
-		if result, ok := EvalMathFunction(val, initialConversionData()); ok {
-			return result, "px"
-		}
-	}
-
-	// Handle rem units (1rem = 16px for media queries per CSS spec)
-	if strings.HasSuffix(val, "rem") {
-		numStr := strings.TrimSuffix(val, "rem")
-		var num float64
-		if _, err := fmt.Sscanf(numStr, "%f", &num); err == nil {
-			return num * initialFontSize, "px"
-		}
-	}
-
-	// Handle em units (1em = 16px for media queries — initial font size)
-	if strings.HasSuffix(val, "em") {
-		numStr := strings.TrimSuffix(val, "em")
-		var num float64
-		if _, err := fmt.Sscanf(numStr, "%f", &num); err == nil {
-			return num * initialFontSize, "px"
-		}
-	}
-
-	// Check for px suffix
-	if strings.HasSuffix(val, "px") {
-		numStr := strings.TrimSuffix(val, "px")
-		if num, err := fmt.Sscanf(numStr, "%f", new(float64)); err == nil && num == 1 {
-			var value float64
-			fmt.Sscanf(numStr, "%f", &value)
-			return value, "px"
-		}
-	}
-
-	// Try to parse as plain number (assume px)
-	var value float64
-	if _, err := fmt.Sscanf(val, "%f", &value); err == nil {
-		return value, "px"
-	}
-
-	return 0, ""
+	return true
 }
 
 // splitDeclarationParts splits a declaration block by semicolons,
@@ -5166,7 +4126,7 @@ func unescapeCSSKeepingURLs(s string, keepURLs, keepStrings bool) string {
 			i = end + 1
 			continue
 		}
-		if keepURLs && (s[i] == 'u' || s[i] == 'U') && (i == 0 || !isIdentContinue(s[i-1])) {
+		if keepURLs && (s[i] == 'u' || s[i] == 'U') && (i == 0 || !isNameCodePoint(s[i-1])) {
 			if _, n, ok := consumeURLSpan(s[i:]); ok {
 				result.WriteString(s[i : i+n])
 				i += n
@@ -5193,7 +4153,7 @@ func unescapeCSSKeepingURLs(s string, keepURLs, keepStrings bool) string {
 // part of the ident instead of becoming syntax.
 func writeIdentCodePoint(b *strings.Builder, r rune) {
 	switch {
-	case r >= 0x80 || isIdentContinue(byte(r)):
+	case r >= 0x80 || isNameCodePoint(byte(r)):
 		b.WriteRune(r)
 	case r <= 0x1f || r == 0x7f:
 		fmt.Fprintf(b, "\\%x ", r)

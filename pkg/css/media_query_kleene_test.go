@@ -2,10 +2,10 @@ package css
 
 import "testing"
 
-// TestMediaQueryKleene covers the 3-valued (True / False / Unknown) semantics
-// of @media query evaluation per CSS Media Queries 4 §3.1, mirroring Blink's
-// MediaQueryEvaluator::Eval() + ApplyRestrictor() in
-// third_party/blink/renderer/core/css/media_query_evaluator.cc @ 4883d11f.
+// TestMediaQueryKleene covers the three-valued (true / false / unknown)
+// value of a media query: MediaQueryEvaluator::Eval(const MediaQuery&) with
+// ApplyRestrictor (third_party/blink/renderer/core/css/media_query_evaluator.cc
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // These cases drive the WPT at-media-001 / 002 / 003 reftests in
 // pkg/visualtest/testdata/wpt-css3/css-conditional/.
@@ -13,37 +13,34 @@ func TestMediaQueryKleene(t *testing.T) {
 	cases := []struct {
 		name string
 		mq   string
-		want MediaQueryResult
+		want KleeneValue
 	}{
 		// at-media-001 cases
-		{"@media all", "@media all", MediaQueryTrue},
-		{"@media not unknown", "@media not unknown", MediaQueryTrue},
+		{"@media all", "@media all", KleeneTrue},
+		{"@media not unknown", "@media not unknown", KleeneTrue},
 
 		// at-media-002 cases
-		{"@media not all", "@media not all", MediaQueryFalse},
-		{"@media unknown", "@media unknown", MediaQueryFalse},
-		{"@media (unknown)", "@media (unknown)", MediaQueryUnknown},
-		{"@media not (unknown)", "@media not (unknown)", MediaQueryUnknown},
+		{"@media not all", "@media not all", KleeneFalse},
+		{"@media unknown", "@media unknown", KleeneFalse},
+		{"@media (unknown)", "@media (unknown)", KleeneUnknown},
+		{"@media not (unknown)", "@media not (unknown)", KleeneUnknown},
 
 		// at-media-003 sanity: empty @media (just `@media { ... }`) matches.
-		{"@media (empty)", "@media", MediaQueryTrue},
+		{"@media (empty)", "@media", KleeneTrue},
 
 		// Misc supported types
-		{"@media screen", "@media screen", MediaQueryTrue},
-		{"@media print", "@media print", MediaQueryFalse},
-		{"@media not print", "@media not print", MediaQueryTrue},
-		{"@media not screen", "@media not screen", MediaQueryFalse},
-		{"@media only screen", "@media only screen", MediaQueryTrue},
+		{"@media screen", "@media screen", KleeneTrue},
+		{"@media print", "@media print", KleeneFalse},
+		{"@media not print", "@media not print", KleeneTrue},
+		{"@media not screen", "@media not screen", KleeneFalse},
+		{"@media only screen", "@media only screen", KleeneTrue},
 	}
 
 	const vw, vh = 800.0, 600.0
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mq := parseMediaQuery(c.mq[len("@media"):])
-			got := EvaluateMediaQuery(mq, vw, vh)
-			if got != c.want {
-				t.Fatalf("EvaluateMediaQuery(%q) = %d, want %d (parsed: restrictor=%d type=%q conds=%+v)",
-					c.mq, got, c.want, mq.Restrictor, mq.MediaType, mq.Conditions)
+			if got := evalMediaQueryText(t, c.mq[len("@media"):], vw, vh); got != c.want {
+				t.Fatalf("%s evaluates to %v, want %v", c.mq, got, c.want)
 			}
 		})
 	}
@@ -55,26 +52,23 @@ func TestMediaQueryFeatureKleene(t *testing.T) {
 	cases := []struct {
 		name string
 		mq   string
-		want MediaQueryResult
+		want KleeneValue
 	}{
 		// True ∧ Unknown = Unknown
-		{"screen and (min-width:1px) and (unknown)", "@media screen and (min-width:1px) and (unknown)", MediaQueryUnknown},
+		{"screen and (min-width:1px) and (unknown)", "@media screen and (min-width:1px) and (unknown)", KleeneUnknown},
 		// False ∧ Unknown = False (False absorbs)
-		{"screen and (min-width:99999px) and (unknown)", "@media screen and (min-width:99999px) and (unknown)", MediaQueryFalse},
+		{"screen and (min-width:99999px) and (unknown)", "@media screen and (min-width:99999px) and (unknown)", KleeneFalse},
 		// True ∧ True = True
-		{"screen and (min-width:1px)", "@media screen and (min-width:1px)", MediaQueryTrue},
+		{"screen and (min-width:1px)", "@media screen and (min-width:1px)", KleeneTrue},
 		// not (True ∧ Unknown) = not Unknown = Unknown
-		{"not screen and (min-width:1px) and (unknown)", "@media not screen and (min-width:1px) and (unknown)", MediaQueryUnknown},
+		{"not screen and (min-width:1px) and (unknown)", "@media not screen and (min-width:1px) and (unknown)", KleeneUnknown},
 	}
 
 	const vw, vh = 800.0, 600.0
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			mq := parseMediaQuery(c.mq[len("@media"):])
-			got := EvaluateMediaQuery(mq, vw, vh)
-			if got != c.want {
-				t.Fatalf("EvaluateMediaQuery(%q) = %d, want %d (parsed: restrictor=%d type=%q conds=%+v)",
-					c.mq, got, c.want, mq.Restrictor, mq.MediaType, mq.Conditions)
+			if got := evalMediaQueryText(t, c.mq[len("@media"):], vw, vh); got != c.want {
+				t.Fatalf("%s evaluates to %v, want %v", c.mq, got, c.want)
 			}
 		})
 	}

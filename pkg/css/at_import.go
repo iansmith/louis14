@@ -36,7 +36,7 @@ func parseImportURL(rule string) string {
 // grammar is `<url> <layer-prefix>? <supports-condition>? <media-query-list>?`
 // — louis14 strips `layer` / `layer(...)` / `supports(...)` from the
 // returned mediaList so that only the media-query-list portion reaches
-// parseMediaQueryList. layer/supports semantics are out of scope here
+// ParseMediaQuerySet. layer/supports semantics are out of scope here
 // (handled separately; see Rule.LayerName for layer plumbing).
 //
 // Relocated from pkg/html/parser.go in Phase 6 of LOU-138 — @import
@@ -221,18 +221,17 @@ func resolveAtImport(ctx *ParserContext, atImportRule string, dst *Stylesheet) {
 	if err != nil || imported == nil {
 		return
 	}
-	// Tag each imported rule with the @import-level media-query-list
-	// (CSS Cascade 4 §3.1 "conditional import"). Evaluation happens at
-	// apply time via RuleMediaApplies, AND-combined with any inner
-	// @media wrapper the rule already carries. Mirrors Blink's
-	// `CSSImportRule::ApplyRule` chained media check at
-	// third_party/blink/renderer/core/css/css_import_rule.cc @ 4883d11f.
-	importMQs := parseMediaQueryList(mediaListStr)
-	if len(importMQs) > 0 {
+	// Gate each imported rule by the @import's media query list
+	// (CSS Cascade 4 §3.1 "conditional import"), outside any @media or
+	// nested @import list the rule already carries. The list is parsed as
+	// CSSParserImpl::ConsumeImportRule parses it, with
+	// MediaQueryParser::ParseMediaQuerySet (css_parser_impl.cc:1185 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); RuleMediaApplies evaluates
+	// it when rules are matched. An @import with no media queries gates
+	// nothing.
+	if importMedia := ParseMediaQuerySet(mediaListStr); len(importMedia.QueryVector()) > 0 {
 		for i := range imported.Rules {
-			// Prepend so that nested @import media-query-lists from
-			// inside the imported sheet stay closest to the rule.
-			imported.Rules[i].ImportMediaQueries = prependMediaQueries(importMQs, imported.Rules[i].ImportMediaQueries)
+			imported.Rules[i].MediaQueries = prependMediaQueries(importMedia, imported.Rules[i].MediaQueries)
 		}
 	}
 	dst.Rules = append(dst.Rules, imported.Rules...)

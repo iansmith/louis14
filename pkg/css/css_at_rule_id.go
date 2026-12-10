@@ -145,7 +145,8 @@ func CssAtRuleID(name string) CSSAtRuleID {
 // consumeAtKeyword reads the at-keyword token that text starts with (after
 // any leading whitespace), returning the at-rule's id and the text after
 // the token: the prelude and block. Text that starts with no at-keyword is
-// returned whole with CSSAtRuleInvalid. This is the lookup
+// returned whole with CSSAtRuleInvalid. The token is the tokenizer's, so an
+// escape in the name counts (`@\6d edia` is @media). This is the lookup
 // CSSParserImpl::ConsumeAtRule makes on the at-keyword token's value
 // (css_parser_impl.cc:814-817 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func consumeAtKeyword(text string) (CSSAtRuleID, string) {
@@ -156,11 +157,12 @@ func consumeAtKeyword(text string) (CSSAtRuleID, string) {
 	if start == len(text) || text[start] != '@' {
 		return CSSAtRuleInvalid, text
 	}
-	end := start + 1
-	for end < len(text) && isIdentContinue(text[end]) {
-		end++
+	tokenizer := CSSTokenizer{input: text[start:]}
+	token := tokenizer.TokenizeSingle()
+	if token.GetType() != AtKeywordToken {
+		return CSSAtRuleInvalid, text
 	}
-	return CssAtRuleID(text[start+1 : end]), text[end:]
+	return CssAtRuleID(token.Value()), text[start+tokenizer.Offset():]
 }
 
 // atRuleID is the id of the at-rule that text starts with.

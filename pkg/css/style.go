@@ -663,26 +663,17 @@ func (s *Style) resolveVarsWithStatus(value string) (string, bool) {
 		// trailing guard is the load-bearing one for tests 14/53/54/55.
 		var sb strings.Builder
 		sb.WriteString(value[:idx])
-		if resolved != "" && idx > 0 && isIdentContinue(value[idx-1]) {
+		if resolved != "" && idx > 0 && isNameCodePoint(value[idx-1]) {
 			sb.WriteByte(' ')
 		}
 		sb.WriteString(resolved)
-		if resolved != "" && end+1 < len(value) && isIdentContinue(value[end+1]) {
+		if resolved != "" && end+1 < len(value) && isNameCodePoint(value[end+1]) {
 			sb.WriteByte(' ')
 		}
 		sb.WriteString(value[end+1:])
 		value = sb.String()
 	}
 	return value, iacvt
-}
-
-// isIdentContinue reports whether b is a byte that can appear inside a CSS
-// ident-token (letter, digit, hyphen, underscore, or any non-ASCII leading
-// byte). Used by var() substitution to preserve token boundaries when
-// concatenating the resolved value with surrounding source text.
-func isIdentContinue(b byte) bool {
-	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') ||
-		(b >= '0' && b <= '9') || b == '-' || b == '_' || b >= 0x80
 }
 
 // resolveEnvValue replaces env(variable-name) and env(variable-name, fallback)
@@ -1253,8 +1244,8 @@ var viewportLengthUnits = func() []viewportLengthUnit {
 			units = append(units, viewportLengthUnit{n, size})
 		}
 	}
-	add(vmin, "dvmin", "svmin", "lvmin", "vmin")
-	add(vmax, "dvmax", "svmax", "lvmax", "vmax")
+	add(vmin, "dvmin", "svmin", "lvmin", "vmin", "cqmin")
+	add(vmax, "dvmax", "svmax", "lvmax", "vmax", "cqmax")
 	add(inline, "dvi", "svi", "lvi", "vi")
 	add(block, "dvb", "svb", "lvb", "vb")
 	add(width, "dvw", "svw", "lvw", "vw", "cqw", "cqi")
