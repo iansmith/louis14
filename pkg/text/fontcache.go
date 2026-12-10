@@ -411,57 +411,9 @@ func (fr *FontRegistry) LookupForCodepoint(family string, cp rune, bold, italic 
 	if cp == 0 {
 		return fr.LookupWithPolicy(family, bold, italic, synthStyle)
 	}
-	fr.mu.Lock()
-	defer fr.mu.Unlock()
-
-	lowerFamily := strings.ToLower(family)
-	targetWeight := "normal"
-	if bold {
-		targetWeight = "bold"
-	}
-
-	// Exact match — same logic as LookupWithPolicy but with coverage gate.
-	if italic {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "italic" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return e.path()
-			}
-		}
-	} else {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "normal" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return e.path()
-			}
-		}
-	}
-	// Oblique fallback (italic requested, no italic face covering cp).
-	if italic && synthStyle != css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "oblique" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return e.path()
-			}
-		}
-	}
-	// Family-only fallback with coverage gate.
-	if italic && synthStyle == css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style == "normal" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return e.path()
-			}
-		}
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style != "oblique" && css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return e.path()
-			}
-		}
-		return ""
-	}
-	for _, e := range fr.entries {
-		if e.Family == lowerFamily && css.CoversCodepoint(e.UnicodeRanges, cp) {
-			return e.path()
-		}
-	}
-	return ""
+	return fr.lookupFace(family, bold, italic, synthStyle, func(e *bufferEntry) bool {
+		return css.CoversCodepoint(e.UnicodeRanges, cp)
+	})
 }
 
 // SetFontFamilyOverride stores metric overrides keyed by family name (lowercase).
@@ -551,6 +503,17 @@ func (fr *FontRegistry) LookupWithPolicy(family string, bold, italic bool, synth
 	if fr == nil {
 		return ""
 	}
+	return fr.lookupFace(family, bold, italic, synthStyle, anyFontFace)
+}
+
+// anyFontFace accepts every face.
+func anyFontFace(*bufferEntry) bool { return true }
+
+// lookupFace is the matcher behind LookupWithPolicy and LookupForCodepoint:
+// it tries the tiers below in order over the family's faces that covers
+// accepts, and returns the path of the face the first tier with a match
+// selects, "" if none has one.
+func (fr *FontRegistry) lookupFace(family string, bold, italic bool, synthStyle css.FontSynthesisStyleValue, covers func(*bufferEntry) bool) string {
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
@@ -559,58 +522,81 @@ func (fr *FontRegistry) LookupWithPolicy(family string, bold, italic bool, synth
 	if bold {
 		targetWeight = "bold"
 	}
-
-	// Exact (family, weight, style) match. For italic requests, an explicit
-	// `font-style: italic` @font-face always wins over an oblique one
-	// regardless of policy.
-	if italic {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "italic" {
-				return e.path()
-			}
-		}
-	} else {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "normal" {
-				return e.path()
-			}
-		}
+	styled := func(style string) func(*bufferEntry) bool {
+		return func(e *bufferEntry) bool { return e.Weight == targetWeight && e.Style == style }
 	}
 
-	// Italic requested + no italic-declared face. Consider oblique fallback
-	// unless policy forbids substitution.
-	if italic && synthStyle != css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Weight == targetWeight && e.Style == "oblique" {
-				return e.path()
-			}
+	var tiers []func(*bufferEntry) bool
+	switch {
+	case !italic:
+		// The exact (weight, style), then any face of the family.
+		tiers = []func(*bufferEntry) bool{styled("normal"), anyFontFace}
+	case synthStyle == css.FontSynthesisStyleObliqueOnly:
+		// An italic-declared face always wins. Without one, oblique faces
+		// stay out — the family-only tier would otherwise bring back the
+		// italic→oblique substitution the policy forbids: prefer a
+		// normal-style face, else any non-oblique one.
+		tiers = []func(*bufferEntry) bool{
+			styled("italic"),
+			func(e *bufferEntry) bool { return e.Style == "normal" },
+			func(e *bufferEntry) bool { return e.Style != "oblique" },
 		}
+	default:
+		// An italic-declared face wins over an oblique one, an oblique one
+		// over the rest of the family.
+		tiers = []func(*bufferEntry) bool{styled("italic"), styled("oblique"), anyFontFace}
 	}
-
-	// Family-only fallback: return *any* entry for this family. Under
-	// `oblique-only` we must still skip oblique entries on an italic request
-	// — otherwise the family-only fallback would silently re-enable the
-	// italic→oblique substitution we just blocked. Prefer a normal-style
-	// entry; if none, accept any non-oblique entry.
-	if italic && synthStyle == css.FontSynthesisStyleObliqueOnly {
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style == "normal" {
-				return e.path()
-			}
-		}
-		for _, e := range fr.entries {
-			if e.Family == lowerFamily && e.Style != "oblique" {
-				return e.path()
-			}
-		}
-		return ""
-	}
-	for _, e := range fr.entries {
-		if e.Family == lowerFamily {
-			return e.path()
+	for _, tier := range tiers {
+		if path, ok := fr.lastEqualFace(func(e *bufferEntry) bool {
+			return e.Family == lowerFamily && covers(e) && tier(e)
+		}); ok {
+			return path
 		}
 	}
 	return ""
+}
+
+// lastEqualFace returns the path of the face a tier selects: the first
+// entry match accepts names the (weight, style) the tier settles on, and
+// the last entry match accepts with that weight and style is the face.
+// Faces of one family that agree in weight and style are equal to this
+// matcher, and among equals the last declared wins. Blink keeps one
+// CSSSegmentedFontFace per (family, FontSelectionCapabilities)
+// (FontFaceCache::CapabilitiesSet, core/css/font_face_cache.h:72-83);
+// CSSSegmentedFontFace::GetFontData appends its faces with
+// font_faces_->ForEachReverse (core/css/css_segmented_font_face.cc:125-136)
+// and SegmentedFontData::FontDataForCharacter returns the first of them
+// that contains the character (platform/fonts/segmented_font_data.cc:
+// 33-40) — "later defined unicode-range faces override previously defined
+// ones" (css_segmented_font_face.cc:161-163). All @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//
+// Blink's buckets are keyed by the full capabilities (width, slope and
+// weight ranges) and FontSelectionAlgorithm chooses the bucket; louis14
+// keeps bold-or-not and the style keyword only, so faces that differ in
+// font-stretch or in numeric weight are equals here and the last declared
+// one wins where Blink would pick the nearest.
+//
+// fr.mu must be held.
+func (fr *FontRegistry) lastEqualFace(match func(*bufferEntry) bool) (string, bool) {
+	first := -1
+	for i := range fr.entries {
+		if match(&fr.entries[i]) {
+			first = i
+			break
+		}
+	}
+	if first < 0 {
+		return "", false
+	}
+	selected := &fr.entries[first]
+	for i := len(fr.entries) - 1; i > first; i-- {
+		e := &fr.entries[i]
+		if e.Weight == selected.Weight && e.Style == selected.Style && match(e) {
+			return e.path(), true
+		}
+	}
+	return selected.path(), true
 }
 
 // ApplyTo registers every buffer in this registry with the given TextLayout.

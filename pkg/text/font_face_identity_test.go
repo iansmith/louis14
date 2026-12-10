@@ -73,7 +73,7 @@ func TestRegisterFontFaceIdentifiesFaceByBytes(t *testing.T) {
 // last of them: CSSSegmentedFontFace::GetFontData takes the faces of equal
 // capabilities in reverse order ("later defined unicode-range faces
 // override previously defined ones", core/css/css_segmented_font_face.cc:
-// 125-137, :160-162 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14
+// 125-136, :161-163 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14
 // tells faces apart by family, bold-or-not and style only, so faces that
 // differ in a descriptor it does not match on (font-stretch, the numeric
 // weights) are such equals.
