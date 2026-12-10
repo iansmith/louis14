@@ -359,3 +359,36 @@ func TestLayoutStyleForElement(t *testing.T) {
 		})
 	}
 }
+
+// TestHideScrollbars_ContentSizedScrollContainers pins the hide-scrollbars
+// setting on boxes sized from their contents, whose sizing reads the box's
+// scrollbars before the box is laid out: with the setting on, an
+// `overflow: scroll` table cell, grid item or inline-block around a 50x50
+// box is 50x50 (PaintLayerScrollableArea::ComputeScrollbarExistence's
+// first exit, core/paint/paint_layer_scrollable_area.cc:1738-1747 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, makes the box's scrollbars
+// zero wherever they are read). Chrome 157 --hide-scrollbars: 50x50 each
+// (65x65 without it).
+func TestHideScrollbars_ContentSizedScrollContainers(t *testing.T) {
+	const content = `<div style="width: 50px; height: 50px"></div>`
+	tests := []struct{ name, html string }{
+		{"table cell", `<table cellspacing="0" cellpadding="0"><tr><td id="s" style="overflow: scroll; padding: 0">` + content + `</td></tr></table>`},
+		{"grid item", `<div style="display: grid; width: max-content"><div id="s" style="overflow: scroll">` + content + `</div></div>`},
+		{"inline-block", `<span id="s" style="display: inline-block; overflow: scroll">` + content + `</span>`},
+		{"float", `<div id="s" style="float: left; overflow: scroll">` + content + `</div>`},
+		{"flex item", `<div style="display: flex"><div id="s" style="overflow: scroll">` + content + `</div></div>`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			doc, err := html.Parse(`<!doctype html>` + tt.html)
+			if err != nil {
+				t.Fatal(err)
+			}
+			engine := NewLayoutEngine(800, 600)
+			engine.SetHideScrollbars(true)
+			if s := findBoxByID(engine.Layout(doc)[0], "s"); s.Width != 50 || s.Height != 50 {
+				t.Errorf("box is %vx%v, want 50x50", s.Width, s.Height)
+			}
+		})
+	}
+}
