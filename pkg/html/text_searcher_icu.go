@@ -1,12 +1,13 @@
 package html
 
 import (
-	"strings"
 	"sync"
+	"unicode"
 	"unicode/utf8"
 
 	"golang.org/x/text/language"
 	"golang.org/x/text/search"
+	"golang.org/x/text/unicode/norm"
 )
 
 // text_searcher_icu.go ports the text search Blink runs under find-in-page
@@ -18,18 +19,18 @@ import (
 //     for a case-insensitive search (SetCaseSensitivity, :253). At primary
 //     strength characters that differ only by case, accent or width are
 //     equal, and so are U+0020 and U+00A0.
-//   - FoldQuoteMarksAndSoftHyphens, platform/text/unicode_utilities.cc:44-69,
-//     which FindBuffer applies to the pattern (find_buffer.cc:416) and to
-//     the text it searches (find_buffer.cc:468).
+//   - The kana check (IsCorrectKanaMatch, :237), which keeps apart kana
+//     letters that primary strength equates.
 //
 // The collation search is golang.org/x/text/search, the Go counterpart of
-// ICU's usearch. Blink keeps these in core/editing and platform/text;
-// louis14 has no package for either, so they sit beside their one caller,
-// the text-fragment finder in text_fragment.go.
+// ICU's usearch. Blink keeps this in core/editing/iterators and its helpers
+// in platform/text (see unicode_utilities.go); louis14 has no package for
+// either, so they sit beside their one caller, the text-fragment finder in
+// text_fragment.go.
 //
-// Not ported: case-sensitive search (no caller), the kana-variant check
-// (IsCorrectKanaMatch) and ICU's whole-word break iterator (text_fragment.go
-// keeps its own word-boundary check, see isWordBoundary).
+// Not ported: case-sensitive search and the whole-word option (no caller;
+// text_fragment.go does its own word-boundary check, as Blink's
+// TextFragmentFinder does).
 
 // MatchResultICU mirrors Blink's MatchResultIcu: where a match starts in the
 // searched text and how long it is, in bytes. The length is the matched
@@ -46,110 +47,109 @@ var primaryStrengthMatcher = sync.OnceValue(func() *search.Matcher {
 	return search.New(language.Und, search.Loose)
 })
 
+// lowerCase lower-cases the non-ASCII runes of s. x/text's collation tables
+// are Unicode 6.2 (CLDR 23): letters added since then get a weight of their
+// own per code point, so their upper and lower case would not match as they
+// do in ICU. Lower-casing both the text and the pattern with the standard
+// library's current tables first makes such pairs the same code point.
+// ASCII is left alone: the tables already equate its case.
+func lowerCase(s string) mappedText {
+	return mapRunes(s, func(r rune) rune {
+		if r < utf8.RuneSelf {
+			return r
+		}
+		return unicode.ToLower(r)
+	})
+}
+
 // TextSearcherICU mirrors Blink's TextSearcherIcu for the case-insensitive
 // search: set a pattern and a text, then take matches in order.
 type TextSearcherICU struct {
 	pattern *search.Pattern
-	text    string
-	offset  int
+	// normalizedSearchText mirrors Blink's normalized_search_text_: the
+	// pattern in NFC, kept only when it has kana letters.
+	normalizedSearchText []rune
+	// source is the text as SetText received it; every offset this type
+	// takes or returns is a byte offset in it.
+	source string
+	text   mappedText // source lower-cased, see lowerCase
+	offset int        // next search position, in text.text
 }
 
-// SetPattern mirrors TextSearcherIcu::SetPattern. An empty pattern matches
-// nothing (Blink DCHECKs that the pattern is not empty).
+// SetPattern mirrors TextSearcherIcu::SetPattern(const StringView&,
+// FindOptions) (text_searcher_icu.cc:160-169). A pattern with nothing to
+// compare (empty, or made only of characters collation ignores) matches
+// nothing: Blink DCHECKs against the first and discards the zero-length
+// matches ICU returns for the second (:212). x/text instead matches such a
+// pattern against any ignorable character, which is how it is recognised
+// here.
 func (s *TextSearcherICU) SetPattern(pattern string) {
 	s.pattern = nil
-	if pattern != "" {
-		s.pattern = primaryStrengthMatcher().CompileString(pattern)
+	s.normalizedSearchText = nil
+	compiled := primaryStrengthMatcher().CompileString(lowerCase(pattern).text)
+	if start, _ := compiled.IndexString("\x00"); start >= 0 {
+		return
+	}
+	s.pattern = compiled
+	if containsKanaLetters(pattern) {
+		s.normalizedSearchText = []rune(norm.NFC.String(pattern))
 	}
 }
 
 // SetText mirrors TextSearcherIcu::SetText; like usearch_setText it moves
 // the search back to the start of the text.
 func (s *TextSearcherICU) SetText(text string) {
-	s.text = text
+	s.source = text
+	s.text = lowerCase(text)
 	s.offset = 0
 }
 
 // SetOffset mirrors TextSearcherIcu::SetOffset: the next match starts at or
 // after this byte offset, which must be on a rune boundary.
 func (s *TextSearcherICU) SetOffset(offset int) {
-	s.offset = offset
+	s.offset = s.text.mappedOffset(offset)
 }
 
-// NextMatchResult mirrors TextSearcherIcu::NextMatchResultInternal: the next
-// match at or after the current offset, after which the search continues
-// from the end of that match. A zero-length match counts as no match, as in
-// Blink.
+// NextMatchResult mirrors TextSearcherIcu::NextMatchResult
+// (text_searcher_icu.cc:185-192): the next match that should not be skipped.
 func (s *TextSearcherICU) NextMatchResult() (MatchResultICU, bool) {
-	if s.pattern == nil || s.offset >= len(s.text) {
+	for {
+		result, ok := s.nextMatchResultInternal()
+		if !ok || !s.shouldSkipCurrentMatch(result) {
+			return result, ok
+		}
+	}
+}
+
+// nextMatchResultInternal mirrors TextSearcherIcu::NextMatchResultInternal
+// (text_searcher_icu.cc:194-216): the next match at or after the current
+// offset, after which the search continues from the end of that match. A
+// zero-length match counts as no match, as in Blink.
+func (s *TextSearcherICU) nextMatchResultInternal() (MatchResultICU, bool) {
+	if s.pattern == nil || s.offset >= len(s.text.text) {
 		return MatchResultICU{}, false
 	}
-	start, end := s.pattern.IndexString(s.text[s.offset:])
+	start, end := s.pattern.IndexString(s.text.text[s.offset:])
 	if start < 0 || end == start {
 		return MatchResultICU{}, false
 	}
-	result := MatchResultICU{Start: s.offset + start, Length: end - start}
+	sourceStart := s.text.originOffset(s.offset + start)
+	result := MatchResultICU{Start: sourceStart, Length: s.text.originOffset(s.offset+end) - sourceStart}
 	s.offset += end
 	return result, true
 }
 
-// foldQuoteMarkOrSoftHyphen mirrors Blink's FoldQuoteMarkOrSoftHyphen
-// (platform/text/unicode_utilities.cc:44-63): quote marks become their ASCII
-// forms and a soft hyphen becomes U+0000, which collation ignores, so its
-// presence or absence does not affect a comparison.
-func foldQuoteMarkOrSoftHyphen(r rune) rune {
-	switch r {
-	case 0x05F4, 0x201C, 0x201D: // Hebrew gershayim, left and right double quotation marks
-		return '"'
-	case 0x05F3, 0x2018, 0x2019: // Hebrew geresh, left and right single quotation marks
-		return 0x27
-	case 0x00AD: // soft hyphen
-		return 0
-	}
-	return r
+// shouldSkipCurrentMatch mirrors TextSearcherIcu::ShouldSkipCurrentMatch
+// (text_searcher_icu.cc:218-235) without its whole-word option, which has no
+// caller here.
+func (s *TextSearcherICU) shouldSkipCurrentMatch(result MatchResultICU) bool {
+	return s.normalizedSearchText != nil && !s.isCorrectKanaMatch(result)
 }
 
-// foldedText is a string after FoldQuoteMarksAndSoftHyphens, with the way
-// back to the original. Blink folds UTF-16 in place, one code unit for one;
-// in UTF-8 a fold changes the byte length, so origin maps each byte offset
-// of text to the byte offset it came from. A nil origin means the fold
-// changed nothing.
-type foldedText struct {
-	text   string
-	origin []int
-}
-
-// originOffset converts a byte offset in the folded text, on a rune
-// boundary, to the byte offset in the original string.
-func (f foldedText) originOffset(offset int) int {
-	if f.origin == nil {
-		return offset
-	}
-	return f.origin[offset]
-}
-
-// foldQuoteMarksAndSoftHyphens mirrors Blink's FoldQuoteMarksAndSoftHyphens
-// (platform/text/unicode_utilities.cc:65-69).
-func foldQuoteMarksAndSoftHyphens(s string) foldedText {
-	first := strings.IndexFunc(s, func(r rune) bool { return foldQuoteMarkOrSoftHyphen(r) != r })
-	if first < 0 {
-		return foldedText{text: s}
-	}
-	var b strings.Builder
-	b.Grow(len(s))
-	origin := make([]int, 0, len(s)+1)
-	for i := 0; i < len(s); {
-		r, size := utf8.DecodeRuneInString(s[i:])
-		before := b.Len()
-		if folded := foldQuoteMarkOrSoftHyphen(r); folded != r {
-			b.WriteRune(folded)
-		} else {
-			b.WriteString(s[i : i+size])
-		}
-		for range b.Len() - before {
-			origin = append(origin, i)
-		}
-		i += size
-	}
-	return foldedText{text: b.String(), origin: append(origin, len(s))}
+// isCorrectKanaMatch mirrors TextSearcherIcu::IsCorrectKanaMatch
+// (text_searcher_icu.cc:237-243). Primary strength equates kana letters
+// that differ in size or in voiced sound marks; this keeps them apart.
+func (s *TextSearcherICU) isCorrectKanaMatch(result MatchResultICU) bool {
+	normalizedMatch := []rune(norm.NFC.String(s.source[result.Start : result.Start+result.Length]))
+	return checkOnlyKanaLettersInStrings(s.normalizedSearchText, normalizedMatch)
 }

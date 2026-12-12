@@ -201,17 +201,24 @@ func NonRenderedTextContainerTag(tag string) bool {
 // A candidate that fails the word-boundary check is rejected and the search
 // goes on from the END of that candidate, as Blink's does
 // (TextFragmentFinder::OnFindMatchInRangeComplete,
-// text_fragment_finder.cc:156, `search_range->SetStart(match.EndPosition())`
+// text_fragment_finder.cc:157, `search_range->SetStart(match.EndPosition())`
 // @ Chromium a9f50e52), which is where the searcher already stands.
 //
 // The comparison itself is Blink's: TextSearcherICU searches at primary
 // collation strength (see text_searcher_icu.go), so the match can be longer
 // or shorter in bytes than the pattern and its end comes from the searcher.
 // The searcher's text is already folded by foldQuoteMarksAndSoftHyphens and
-// the pattern is folded here. The word-boundary check runs on that folded
-// text; Blink's IsWordBounded (text_fragment_finder.cc:33) reads the
-// unfolded text of the node, which gives the same answer because the fold
-// only swaps one non-word character for another.
+// the pattern is folded here.
+//
+// Two differences from Blink remain, both older than this port:
+//   - The word-boundary check is isWordBoundary's letter/digit test on the
+//     whole folded text. Blink's IsWordBounded (text_fragment_finder.cc:34)
+//     asks ICU's word iterator about the text of the match's own node, so
+//     it does not break a word at a soft hyphen or a combining mark, and it
+//     treats a node edge as a word boundary.
+//   - The searched text is the DOM text, where whitespace is not collapsed.
+//     Blink's FindBuffer searches the collapsed layout text, so there a
+//     directive's space also matches a line break in the source.
 func findWordBounded(searcher *TextSearcherICU, fromByte int, pattern string) (start, end int, ok bool) {
 	searcher.SetPattern(foldQuoteMarksAndSoftHyphens(pattern).text)
 	searcher.SetOffset(fromByte)
@@ -221,7 +228,7 @@ func findWordBounded(searcher *TextSearcherICU, fromByte int, pattern string) (s
 			return 0, 0, false
 		}
 		start, end = match.Start, match.Start+match.Length
-		if isWordBoundary(searcher.text, start) && isWordBoundary(searcher.text, end) {
+		if isWordBoundary(searcher.source, start) && isWordBoundary(searcher.source, end) {
 			return start, end, true
 		}
 	}

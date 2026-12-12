@@ -16,6 +16,19 @@ const (
 	rightDouble  = string(rune(0x201D))
 	rightSingle  = string(rune(0x2019))
 	gershayim    = string(rune(0x05F4))
+	combAcute    = string(rune(0x0301))
+
+	cherokeeUpper = string(rune(0x13A3)) // CHEROKEE LETTER TSA
+	cherokeeLower = string(rune(0xAB73)) // CHEROKEE SMALL LETTER TSA, added in Unicode 8
+	mtavruliAn    = string(rune(0x1C90)) // GEORGIAN MTAVRULI CAPITAL LETTER AN, added in Unicode 11
+	georgianAn    = string(rune(0x10D0)) // GEORGIAN LETTER AN
+
+	hiraganaKa      = string(rune(0x304B))
+	hiraganaGa      = string(rune(0x304C))
+	katakanaKa      = string(rune(0x30AB))
+	hiraganaTu      = string(rune(0x3064))
+	hiraganaSmallTu = string(rune(0x3063))
+	combVoiced      = string(rune(0x3099))
 )
 
 func allMatches(text, pattern string) []MatchResultICU {
@@ -50,6 +63,18 @@ func TestTextSearcherICU_PrimaryStrength(t *testing.T) {
 		{"different letters", "abc", "abd", nil},
 		{"successive matches do not overlap", "aaaa", "aa", []MatchResultICU{{0, 2}, {2, 2}}},
 		{"empty pattern", "abc", "", nil},
+		// A pattern collation sees nothing in matches nothing (ICU gives
+		// zero-length matches, which Blink discards, :212).
+		{"empty pattern, text with an ignorable", "ab" + softHyphen + "c", "", nil},
+		{"pattern of a soft hyphen only", "ab" + softHyphen + "c", softHyphen, nil},
+		{"pattern of three soft hyphens", "ab" + softHyphen + "c", softHyphen + softHyphen + softHyphen, nil},
+		{"pattern of a combining mark only", "re" + combAcute + "sume", combAcute, nil},
+		// Case pairs newer than x/text's Unicode 6.2 collation tables.
+		{"Cherokee case", "x " + cherokeeUpper + " y", cherokeeLower, []MatchResultICU{{2, 3}}},
+		{"Georgian Mtavruli case", "x " + mtavruliAn + " y", georgianAn, []MatchResultICU{{2, 3}}},
+		// A lower-cased rune of another byte length (U+0130 is two bytes,
+		// "i" is one): offsets are still the text's own.
+		{"offsets after a length-changing lower-case", string(rune(0x0130)) + " abc", "ABC", []MatchResultICU{{3, 3}}},
 		{"empty text", "", "abc", nil},
 	}
 	for _, tc := range cases {
@@ -80,27 +105,42 @@ func TestTextSearcherICU_SetOffset(t *testing.T) {
 	}
 }
 
-// TestFoldQuoteMarksAndSoftHyphens pins the fold table
-// (platform/text/unicode_utilities.cc:44-63 @ Chromium a9f50e52) and the
-// way back to original byte offsets.
-func TestFoldQuoteMarksAndSoftHyphens(t *testing.T) {
-	unchanged := foldQuoteMarksAndSoftHyphens("plain 'text'")
-	if unchanged.text != "plain 'text'" || unchanged.origin != nil || unchanged.originOffset(5) != 5 {
-		t.Errorf("text with nothing to fold = %+v, want it unchanged with a nil origin", unchanged)
+// TestTextSearcherICU_KanaMatch pins IsCorrectKanaMatch
+// (text_searcher_icu.cc:237-243, CheckOnlyKanaLettersInStrings,
+// unicode_utilities.cc:371-404 @ Chromium a9f50e52): primary strength
+// equates kana letters that differ in voiced sound marks or in size, and
+// Blink rejects those matches. Hiragana against katakana still matches.
+func TestTextSearcherICU_KanaMatch(t *testing.T) {
+	cases := []struct {
+		name, text, pattern string
+		want                []MatchResultICU
+	}{
+		{"same letter", "x " + hiraganaKa + " y", hiraganaKa, []MatchResultICU{{2, 3}}},
+		{"hiragana against katakana", "x " + katakanaKa + " y", hiraganaKa, []MatchResultICU{{2, 3}}},
+		{"voiced against unvoiced", "x " + hiraganaGa + " y", hiraganaKa, nil},
+		{"unvoiced against voiced", "x " + hiraganaKa + " y", hiraganaGa, nil},
+		{"small against full size", "x " + hiraganaSmallTu + " y", hiraganaTu, nil},
+		{"combining voiced mark against precomposed", "x " + hiraganaGa + " y", hiraganaKa + combVoiced, []MatchResultICU{{2, 3}}},
+		{"skips a wrong variant and finds the right one", hiraganaGa + " " + hiraganaKa, hiraganaKa, []MatchResultICU{{4, 3}}},
 	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allMatches(tc.text, tc.pattern); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("matches of %q in %q = %v, want %v", tc.pattern, tc.text, got, tc.want)
+			}
+		})
+	}
+}
 
-	original := "a" + leftDouble + "b" + rightDouble + softHyphen + rightSingle + gershayim + "c"
-	folded := foldQuoteMarksAndSoftHyphens(original)
-	if want := "a\"b\"\x00'\"c"; folded.text != want {
-		t.Fatalf("folded text = %q, want %q", folded.text, want)
-	}
-	// One entry per folded byte and one for the end; each is where that
-	// rune starts in the original.
-	want := []int{0, 1, 4, 5, 8, 10, 13, 15, 16}
-	if !reflect.DeepEqual(folded.origin, want) {
-		t.Errorf("origin = %v, want %v", folded.origin, want)
-	}
-	if got := folded.originOffset(len(folded.text)); got != len(original) {
-		t.Errorf("origin of the end = %d, want %d", got, len(original))
+// TestTextSearcherICU_SetOffsetAfterLengthChange: SetOffset takes an offset
+// in the text as given, also when lower-casing moved the bytes after it.
+func TestTextSearcherICU_SetOffsetAfterLengthChange(t *testing.T) {
+	text := string(rune(0x0130)) + " me me"
+	var s TextSearcherICU
+	s.SetPattern("me")
+	s.SetText(text)
+	s.SetOffset(len(text) - 2)
+	if m, ok := s.NextMatchResult(); !ok || m != (MatchResultICU{len(text) - 2, 2}) {
+		t.Errorf("got %v, %v; want {%d 2}, true", m, ok, len(text)-2)
 	}
 }

@@ -365,7 +365,7 @@ func TestFindTextFragmentMatches_RangeEndUsesMatchedLength(t *testing.T) {
 
 // TestFindTextFragmentMatches_RejectedCandidateResumesAtItsEnd: when a
 // candidate is not word-bounded Blink searches on from the candidate's end
-// (TextFragmentFinder::OnFindMatchInRangeComplete, text_fragment_finder.cc:156
+// (TextFragmentFinder::OnFindMatchInRangeComplete, text_fragment_finder.cc:157
 // @ Chromium a9f50e52), so an occurrence that overlaps the rejected one is
 // not found. "a a" first matches at "ba a", which starts inside a word;
 // what is left after it, " a", holds no match.
