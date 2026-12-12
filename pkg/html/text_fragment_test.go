@@ -279,3 +279,83 @@ func TestFindTextFragmentMatches_WordBoundaryAllowsPunctuationAdjacency(t *testi
 		t.Errorf("match offsets = [%d,%d), want [%d,%d)", matches[0].StartOffset, matches[0].EndOffset, idx, idx+len(want))
 	}
 }
+
+// TestFindTextFragmentMatches_SpaceMatchesNoBreakSpace is LOU-1090's
+// regression test (css-pseudo/target-text-007.html: directive
+// `text=PASS%20`, page text `PASS&nbsp;`). Blink searches at ICU primary
+// collation strength (TextSearcherIcu::SetCaseSensitivity,
+// core/editing/iterators/text_searcher_icu.cc:253 @ Chromium a9f50e52),
+// where U+0020 and U+00A0 are equal.
+func TestFindTextFragmentMatches_SpaceMatchesNoBreakSpace(t *testing.T) {
+	page := "PASS\u00a0"
+	matches := FindTextFragmentMatches(buildPara(page), []TextFragmentSelector{{Start: "PASS "}})
+	if len(matches) != 1 {
+		t.Fatalf("got %d matches, want 1", len(matches))
+	}
+	if matches[0].StartOffset != 0 || matches[0].EndOffset != len(page) {
+		t.Errorf("match offsets = [%d,%d), want [0,%d)", matches[0].StartOffset, matches[0].EndOffset, len(page))
+	}
+}
+
+// TestFindTextFragmentMatches_PrimaryStrengthIgnoresAccents: at primary
+// strength letters that differ only by accent are equal, as in Chrome's
+// find-in-page. The match covers the page's bytes, not the pattern's.
+func TestFindTextFragmentMatches_PrimaryStrengthIgnoresAccents(t *testing.T) {
+	p := buildPara("my r\u00e9sum\u00e9 here")
+	matches := FindTextFragmentMatches(p, []TextFragmentSelector{{Start: "resume"}})
+	if len(matches) != 1 {
+		t.Fatalf("got %d matches, want 1", len(matches))
+	}
+	wantStart := len("my ")
+	wantEnd := wantStart + len("r\u00e9sum\u00e9")
+	if matches[0].StartOffset != wantStart || matches[0].EndOffset != wantEnd {
+		t.Errorf("match offsets = [%d,%d), want [%d,%d)", matches[0].StartOffset, matches[0].EndOffset, wantStart, wantEnd)
+	}
+}
+
+// TestFindTextFragmentMatches_FoldsQuoteMarks: Blink folds curly and Hebrew
+// quote marks to their ASCII forms in both the pattern (find_buffer.cc:416)
+// and the page text (find_buffer.cc:468, both @ Chromium a9f50e52) before
+// searching; FoldQuoteMarkOrSoftHyphen (platform/text/unicode_utilities.cc:44)
+// lists the marks. The match is reported in the page's own byte offsets.
+func TestFindTextFragmentMatches_FoldsQuoteMarks(t *testing.T) {
+	cases := []struct {
+		name, page, pattern, matched string
+	}{
+		{"curly double in page", "say \u201chi\u201d now", `"hi"`, "\u201chi\u201d"},
+		{"curly double in pattern", `say "hi" now`, "\u201chi\u201d", `"hi"`},
+		{"curly single in page", "say it\u2019s now", "it's", "it\u2019s"},
+		{"curly single in pattern", "say it's now", "it\u2019s", "it's"},
+		{"left single in page", "say \u2018hi' now", "'hi'", "\u2018hi'"},
+		{"Hebrew gershayim in page", "say \u05f4hi\u05f4 now", `"hi"`, "\u05f4hi\u05f4"},
+		{"Hebrew geresh in pattern", "say 'hi' now", "\u05f3hi\u05f3", "'hi'"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			matches := FindTextFragmentMatches(buildPara(tc.page), []TextFragmentSelector{{Start: tc.pattern}})
+			if len(matches) != 1 {
+				t.Fatalf("got %d matches, want 1", len(matches))
+			}
+			wantStart := len("say ")
+			wantEnd := wantStart + len(tc.matched)
+			if matches[0].StartOffset != wantStart || matches[0].EndOffset != wantEnd {
+				t.Errorf("match offsets = [%d,%d), want [%d,%d)", matches[0].StartOffset, matches[0].EndOffset, wantStart, wantEnd)
+			}
+		})
+	}
+}
+
+// TestFindTextFragmentMatches_RangeEndUsesMatchedLength: the end of a
+// range match is the end of what the page text matched, which can be longer
+// than the pattern (a no-break space is two bytes).
+func TestFindTextFragmentMatches_RangeEndUsesMatchedLength(t *testing.T) {
+	p := buildPara("one two\u00a0three four")
+	matches := FindTextFragmentMatches(p, []TextFragmentSelector{{Start: "one", End: "two three"}})
+	if len(matches) != 1 {
+		t.Fatalf("got %d matches, want 1", len(matches))
+	}
+	want := len("one two\u00a0three")
+	if matches[0].StartOffset != 0 || matches[0].EndOffset != want {
+		t.Errorf("match offsets = [%d,%d), want [0,%d)", matches[0].StartOffset, matches[0].EndOffset, want)
+	}
+}
