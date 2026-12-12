@@ -1,22 +1,28 @@
 #!/usr/bin/env python3
 """wpt-inventory.py — the WPT work queue: every failing reftest with Chrome's and Edge's result.
 
-usage: wpt-inventory.py <baseline-dir> <wptfyi-dir> <out.json> [<previous inventory.json>]
+usage: wpt-inventory.py [--label L] <sweep-dir> <wptfyi-dir> <out.json> [<previous inventory.json>]
 
-<baseline-dir> holds <section>-base-fails.txt (wpt-sweep.sh), css2 included, and may hold the
-matching -out.txt files. <wptfyi-dir> is the wpt.fyi cache (see wptfyi.py). Tests listed in
-pkg/visualtest/expected_failures.txt (XFAIL) are included and re-checked.
+<sweep-dir> holds <section>-<label>-fails.txt (wpt-sweep.sh), css2 included, and may hold the
+matching -out.txt files. The label defaults to "base", the one scratch/baseline-<sha>
+directories use. <wptfyi-dir> is the wpt.fyi cache (see wptfyi.py).
 
 Disposition: Chrome or Edge fails the test → skip-chrome-fails; otherwise todo. A previous
 inventory's ticketed:<LOU-N> and fixed:<PR> dispositions are carried over. The work is done
-when no test is todo.
+when no test is todo or ticketed.
+
+Tests listed in pkg/visualtest/expected_failures.txt (XFAIL) are included, and the manifest is
+audited: an entry is reported when Chrome and Edge now pass the test, when wpt.fyi has no
+result for it, or when the sweep never ran it (which needs the -out.txt files).
 """
+import argparse
 import glob
 import json
 import os
 import sys
 
 import wptfyi
+import wptsweep
 
 AREA = {
     section: area
@@ -37,6 +43,14 @@ XFAIL_MANIFEST = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "..", "pkg", "visualtest", "expected_failures.txt")
 
 
+# What is wrong with a manifest entry: a wptfyi.verdict() other than chrome-fails, or never-ran.
+XFAIL_PROBLEMS = {
+    "chrome-passes": "Chrome and Edge pass it: remove the entry and fix the test",
+    "unknown": "no wpt.fyi result: check that the test still exists upstream",
+    "never-ran": "the sweep never ran it: no such reftest in the corpus",
+}
+
+
 def read_xfail(path):
     """The manifest's test paths (<section>/<test>), in file order."""
     if not os.path.exists(path):
@@ -45,26 +59,40 @@ def read_xfail(path):
         return [line.split()[0] for line in f if line.strip() and not line.lstrip().startswith("#")]
 
 
-def read_lines(path):
-    with open(path) as f:
-        return [line.strip() for line in f if line.strip()]
+def audit_xfail(xfail, fyi, sweep, label):
+    """Return [(manifest entry, XFAIL_PROBLEMS key)] for the entries that need attention."""
+    problems = []
+    results = {}  # section → what the sweep ran, or None without the sweep's output
+    for entry in xfail:
+        sec, test = entry.split("/", 1)
+        if sec not in results:
+            results[sec] = wptsweep.read_results(sweep, sec, label)
+        if results[sec] is not None and wptsweep.subtest(sec, test) not in results[sec]:
+            problems.append((entry, "never-ran"))
+        verdict = wptfyi.verdict(wptfyi.load(fyi, sec).get(wptfyi.wpt_path(sec, test)))
+        if verdict != "chrome-fails":
+            problems.append((entry, verdict))
+    return problems
 
 
-def build(base, fyi, prev_inventory, xfail):
+def build(base, fyi, prev_inventory, xfail, label="base"):
     """Return the inventory for the sweep in `base`; `prev_inventory` may be None."""
     prev_inventory = prev_inventory or {"sections": {}, "tests": []}
     prev_sections = prev_inventory["sections"]
     prev = {(r["section"], r["test"]): r for r in prev_inventory["tests"]}
 
     tests, sections = [], {}
-    for fails_file in sorted(glob.glob(os.path.join(base, "*-base-fails.txt"))):
-        sec = os.path.basename(fails_file)[: -len("-base-fails.txt")]
-        out_file = fails_file.replace("-fails.txt", "-out.txt")
-        out_txt = open(out_file).read() if os.path.exists(out_file) else ""
-        npass = out_txt.count("    --- PASS")
-        louis = {t: "FAIL" for t in read_lines(fails_file)}
+    suffix = os.path.basename(wptsweep.sweep_file(base, "", label, "fails"))
+    for fails_file in sorted(glob.glob(os.path.join(base, "*" + suffix))):
+        sec = os.path.basename(fails_file)[: -len(suffix)]
+        fails = wptsweep.read_fails(base, sec, label)
+        if fails is None:
+            sys.exit(f"wpt-inventory: the sweep of {sec} failed to set up; {fails_file} is not a fail list")
+        ran = wptsweep.read_results(base, sec, label)
+        npass = sum(status == "PASS" for status in (ran or {}).values())
+        louis = {t: "FAIL" for t in fails}
         louis.update({x.split("/", 1)[1]: "XFAIL" for x in xfail if x.split("/", 1)[0] == sec})
-        if not out_txt and sec in prev_sections:
+        if ran is None and sec in prev_sections:
             # Derived baseline (fail lists only): section size is unchanged, so
             # pass = previous total - current fails (XFAIL included).
             npass = prev_sections[sec]["pass"] + prev_sections[sec]["fail"] - len(louis)
@@ -99,31 +127,43 @@ def build(base, fyi, prev_inventory, xfail):
 
     order = sorted(sections, key=lambda s: (-sections[s]["todo"],
                    -(sections[s]["fail"] / max(1, sections[s]["fail"] + sections[s]["pass"]))))
-    return {"baseline": base, "wptfyi": fyi, "sections": sections, "priority": order, "tests": tests}
+    audit = [{"test": entry, "problem": kind} for entry, kind in audit_xfail(xfail, fyi, base, label)]
+    return {"baseline": base, "wptfyi": fyi, "sections": sections, "priority": order, "tests": tests,
+            "xfail_audit": audit}
 
 
 def report(inventory):
     sections = inventory["sections"]
     tp = sum(s["pass"] for s in sections.values())
     tf = sum(s["fail"] for s in sections.values())
+    ticketed = sum(t["louis14"] != "PASS" and t["disposition"].startswith("ticketed") for t in inventory["tests"])
     print(f"pass={tp} fail={tf} rate={100*tp/max(1,tp+tf):.1f}% "
-          f"todo={sum(s['todo'] for s in sections.values())} skip={sum(s['skip'] for s in sections.values())}")
+          f"todo={sum(s['todo'] for s in sections.values())} ticketed={ticketed} "
+          f"skip={sum(s['skip'] for s in sections.values())}")
     for s in inventory["priority"]:
         v = sections[s]
         if v["fail"]:
             print(f"{s:22} {v['area']:24} pass={v['pass']:4} fail={v['fail']:4} todo={v['todo']:4} skip={v['skip']:4}")
+    if inventory["xfail_audit"]:
+        print(f"expected_failures.txt: {len(inventory['xfail_audit'])} entries need attention")
+        for p in inventory["xfail_audit"]:
+            print(f"  {p['test']}: {XFAIL_PROBLEMS[p['problem']]}")
 
 
 def main(argv):
-    if len(argv) not in (3, 4):
-        sys.exit(__doc__)
-    base, fyi, out = argv[:3]
+    parser = argparse.ArgumentParser(usage=__doc__)
+    parser.add_argument("--label", default="base")
+    parser.add_argument("sweep_dir")
+    parser.add_argument("wptfyi_dir")
+    parser.add_argument("out")
+    parser.add_argument("previous", nargs="?")
+    args = parser.parse_args(argv)
     prev = None
-    if len(argv) == 4 and os.path.exists(argv[3]):
-        with open(argv[3]) as f:
+    if args.previous and os.path.exists(args.previous):
+        with open(args.previous) as f:
             prev = json.load(f)
-    inventory = build(base, fyi, prev, read_xfail(XFAIL_MANIFEST))
-    with open(out, "w") as f:
+    inventory = build(args.sweep_dir, args.wptfyi_dir, prev, read_xfail(XFAIL_MANIFEST), args.label)
+    with open(args.out, "w") as f:
         json.dump(inventory, f, indent=1)
     report(inventory)
 

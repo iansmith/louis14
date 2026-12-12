@@ -57,3 +57,5 @@ Thumbs.db
 cmd/l14open/l14open
 cmd/l14show/l14show
 
+
+__pycache__/

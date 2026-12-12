@@ -16,6 +16,7 @@ sys.path.insert(0, HERE)
 sys.dont_write_bytecode = True
 
 import wptfyi  # noqa: E402
+import wptsweep  # noqa: E402
 
 
 def load_script(name):
@@ -26,7 +27,7 @@ def load_script(name):
 
 
 inventory = load_script("wpt-inventory")
-gate = None  # loaded by the Gate tests
+gate = load_script("wpt-gate")
 
 FYI_PASS, FYI_FAIL = "P", "F"  # wpt.fyi status codes
 
@@ -77,10 +78,10 @@ class XfailAudit(unittest.TestCase):
             "not-a-reftest.html": (FYI_FAIL, FYI_FAIL),
         })
         write(os.path.join(self.sweep, "css-ruby-base-fails.txt"), "")
-        write(os.path.join(self.sweep, "css-ruby-base-out.txt"),
-              "    reftest_runner_test.go:298: XFAIL: css-ruby/blink-fails.html — reason\n"
-              "    reftest_runner_test.go:298: XFAIL: css-ruby/blink-passes.html — reason\n"
-              "    reftest_runner_test.go:298: XFAIL: css-ruby/gone-upstream.html — reason\n")
+        # An expected failure the sweep ran is reported as a passing subtest.
+        write_lines(os.path.join(self.sweep, "css-ruby-base-out.txt"),
+                    [f"    --- PASS: TestWPTCSS3Reftests/css-ruby/{t} (0.01s)"
+                     for t in ("blink-fails.html", "blink-passes.html", "gone-upstream.html")])
 
     def audit(self, entries):
         return dict(inventory.audit_xfail(entries, self.fyi, self.sweep, "base"))
@@ -90,11 +91,11 @@ class XfailAudit(unittest.TestCase):
 
     def test_entry_blink_now_passes_is_stale(self):
         self.assertEqual(self.audit(["css-ruby/blink-passes.html"]),
-                         {"css-ruby/blink-passes.html": "blink-passes"})
+                         {"css-ruby/blink-passes.html": "chrome-passes"})
 
     def test_entry_without_a_wptfyi_result(self):
         self.assertEqual(self.audit(["css-ruby/gone-upstream.html"]),
-                         {"css-ruby/gone-upstream.html": "no-wptfyi-result"})
+                         {"css-ruby/gone-upstream.html": "unknown"})
 
     def test_entry_the_sweep_never_ran(self):
         # The file is not a reftest (or does not exist), so the runner never looks the entry up.
@@ -102,7 +103,7 @@ class XfailAudit(unittest.TestCase):
                          {"css-ruby/not-a-reftest.html": "never-ran"})
 
     def test_every_problem_kind_has_a_message(self):
-        for kind in ("blink-passes", "no-wptfyi-result", "never-ran"):
+        for kind in ("chrome-passes", "unknown", "never-ran"):
             self.assertTrue(inventory.XFAIL_PROBLEMS[kind])
 
     def test_never_ran_needs_the_sweep_output(self):
@@ -110,23 +111,24 @@ class XfailAudit(unittest.TestCase):
         os.remove(os.path.join(self.sweep, "css-ruby-base-out.txt"))
         self.assertEqual(self.audit(["css-ruby/not-a-reftest.html"]), {})
 
+    def test_inventory_refuses_a_sweep_that_failed_to_set_up(self):
+        write_lines(os.path.join(self.sweep, "css-ruby-base-fails.txt"), ["SETUP-FAILED"])
+        with self.assertRaises(SystemExit):
+            inventory.build(self.sweep, self.fyi, None, [], "base")
+
     def test_inventory_reads_a_sweep_by_label_and_carries_the_audit(self):
         write(os.path.join(self.sweep, "css-ruby-full1-fails.txt"), "red.html\n")
-        write(os.path.join(self.sweep, "css-ruby-full1-out.txt"),
-              "    --- PASS: a\n    --- FAIL: b\n    x.go:1: XFAIL: css-ruby/blink-passes.html — reason\n")
+        write_lines(os.path.join(self.sweep, "css-ruby-full1-out.txt"),
+                    ["    --- PASS: TestWPTCSS3Reftests/css-ruby/blink-passes.html (0.01s)",
+                     "    --- FAIL: TestWPTCSS3Reftests/css-ruby/red.html (0.01s)"])
         inv = inventory.build(self.sweep, self.fyi, None, ["css-ruby/blink-passes.html"], "full1")
         self.assertEqual(inv["sections"]["css-ruby"]["pass"], 1)
         self.assertEqual([t["test"] for t in inv["tests"]], ["blink-passes.html", "red.html"])
-        self.assertEqual(inv["xfail_audit"], [{"test": "css-ruby/blink-passes.html", "problem": "blink-passes"}])
+        self.assertEqual(inv["xfail_audit"], [{"test": "css-ruby/blink-passes.html", "problem": "chrome-passes"}])
 
 
 class Gate(unittest.TestCase):
     """wpt-gate.py against a throwaway repository, with the sweep replaced by a stub."""
-
-    @classmethod
-    def setUpClass(cls):
-        global gate
-        gate = load_script("wpt-gate")
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -158,26 +160,26 @@ class Gate(unittest.TestCase):
                               capture_output=True, text=True).stdout.strip()
 
     def base_list(self, section, tests):
-        write_lines(os.path.join(self.baseline, f"{section}-base-fails.txt"), tests)
+        write_lines(wptsweep.sweep_file(self.baseline, section, "base", "fails"), tests)
 
     def sweep(self, tree, section, label, outdir, only=""):
         """Stands in for wpt-sweep.sh: same arguments, same two output files."""
         self.sweeps.append((tree, section, only))
-        if label == "base":
-            failed = self.base_fails
-        else:
-            # wpt-sweep.sh compares any other label with the base list in the same directory.
-            self.assertTrue(os.path.exists(os.path.join(outdir, f"{section}-base-fails.txt")))
-            failed = self.head_fails
-            if only:
-                failed = [t for t in self.fails_alone if gate.run_only(section, t) == only]
-        write_lines(os.path.join(outdir, f"{section}-{label}-fails.txt"), sorted(failed))
-        write_lines(os.path.join(outdir, f"{section}-{label}-out.txt"),
-                    [f"    --- FAIL: {t}" for t in failed] or ["    --- PASS: x"])
+        failed = self.base_fails if label == "base" else self.head_fails
+        passed = ["passing.html"]
+        if only:
+            ran = [t for t in failed if gate.run_only(section, t) == only]
+            failed = [t for t in ran if t in self.fails_alone]
+            passed = [t for t in ran if t not in self.fails_alone]
+        write_lines(wptsweep.sweep_file(outdir, section, label, "fails"), sorted(failed))
+        write_lines(wptsweep.sweep_file(outdir, section, label, "out"),
+                    [f"    --- {status}: {wptsweep.subtest(section, t)} (0.01s)"
+                     for status, tests in (("FAIL", failed), ("PASS", passed)) for t in tests
+                     if t != "SETUP-FAILED"])
 
     def run_gate(self, sections=("css-ruby",), base_tree=None):
         buf = io.StringIO()
-        with contextlib.redirect_stdout(buf):
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
             code = gate.gate(self.root, list(sections), fyi_dir=self.fyi, out_dir=self.out,
                              base_tree=base_tree, sweep=self.sweep)
         return code, buf.getvalue()
@@ -202,6 +204,15 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("css-ruby/sub/c.html", report)
         self.assertIn((self.root, "css-ruby", gate.run_only("css-ruby", "sub/c.html")), self.sweeps)
+
+    def test_a_burst_of_new_failures_is_not_rerun(self):
+        self.base_list("css-ruby", ["a.html"])
+        self.head_fails = ["a.html", "b.html", "sub/c.html"]
+        limit, gate.MAX_RERUNS = gate.MAX_RERUNS, 1
+        self.addCleanup(setattr, gate, "MAX_RERUNS", limit)
+        code, report = self.run_gate()
+        self.assertEqual(code, 1, report)
+        self.assertEqual(len(self.sweeps), 2, "the section sweep and one rerun")
 
     def test_new_failure_that_passes_alone_is_reported_as_flaky(self):
         self.base_list("css-ruby", ["a.html"])
@@ -250,7 +261,7 @@ class Gate(unittest.TestCase):
         code, report = self.run_gate(base_tree=base_tree)
         self.assertEqual(code, 0, report)
         self.assertEqual(self.sweeps[0], (base_tree, "css-ruby", ""))
-        self.assertTrue(os.path.exists(os.path.join(self.baseline, "css-ruby-base-fails.txt")))
+        self.assertEqual(wptsweep.read_fails(self.baseline, "css-ruby", "base"), {"a.html"})
 
     def test_head_sweep_that_failed_to_set_up_is_an_error(self):
         self.base_list("css-ruby", ["a.html"])
@@ -260,7 +271,13 @@ class Gate(unittest.TestCase):
 
 
 class GateHelpers(unittest.TestCase):
-    setUpClass = Gate.setUpClass
+    def test_a_rerun_that_selects_nothing_does_not_count_as_passing(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        results = os.path.join(tmp.name, "out")
+        write_lines(wptsweep.sweep_file(results, "css-ruby", "alone1", "fails"), [])
+        write_lines(wptsweep.sweep_file(results, "css-ruby", "alone1", "out"), ["testing: warning: no tests to run"])
+        self.assertFalse(gate.passes_alone("tree", "css-ruby", "a.html", "alone1", results, lambda *a: None))
 
     def test_run_only_anchors_each_path_element(self):
         self.assertEqual(gate.run_only("css-grid", "alignment/a-1.html"), r"^alignment$/^a\-1\.html$")

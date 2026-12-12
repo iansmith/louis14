@@ -1,15 +1,17 @@
 #!/bin/bash
 # wpt-sweep.sh — run one WPT reftest section and record which tests fail.
 #
-# usage: wpt-sweep.sh <tree> <section> <label> <outdir>
+# usage: wpt-sweep.sh <tree> <section> <label> <outdir> [<only>]
 #   <tree>     a checkout prepared with .claude/setup-worktree.sh
 #   <section>  a directory under pkg/visualtest/testdata/wpt-css3, or css2 for the CSS2 suite
 #   <outdir>   absolute path (the script changes into <tree>)
 #   Writes <outdir>/<section>-<label>-{out,fails}.txt and prints the counts. A label other
 #   than "base" is also compared with <outdir>/<section>-base-fails.txt.
-#   Run it through wpt-sweep-gate.sh so sweeps do not pile up on the machine.
+#   <only>     run just the tests this `go test -run` suffix selects inside the section, e.g.
+#              '^alignment$/^grid-baseline-001\.html$' (wpt-gate.py reruns a test alone this way)
+#   Run a whole section through wpt-sweep-gate.sh so sweeps do not pile up on the machine.
 set -u
-WT="$1"; SEC="$2"; LABEL="$3"; OUTDIR="$4"
+WT="$1"; SEC="$2"; LABEL="$3"; OUTDIR="$4"; ONLY="${5:-}"
 mkdir -p "$OUTDIR"
 cd "$WT" || exit 2
 OUT="$OUTDIR/$SEC-$LABEL-out.txt"; FAILS="$OUTDIR/$SEC-$LABEL-fails.txt"
@@ -17,8 +19,9 @@ OUT="$OUTDIR/$SEC-$LABEL-out.txt"; FAILS="$OUTDIR/$SEC-$LABEL-fails.txt"
 if [ "$SEC" = css2 ]; then
   RUN='TestWPTReftests$'; STRIP='s/.*--- FAIL: //; s/ (.*//'; TIMEOUT=3600s
 else
-  RUN="TestWPTCSS3Reftests/^$SEC\$/"; STRIP="s/.*$SEC\///; s/ (.*//"; TIMEOUT=1800s
+  RUN="TestWPTCSS3Reftests/^$SEC\$"; STRIP="s/.*$SEC\///; s/ (.*//"; TIMEOUT=1800s
 fi
+RUN="$RUN${ONLY:+/$ONLY}"
 GOTOOLCHAIN=go1.26.2 /opt/homebrew/bin/go test ./pkg/visualtest -run "$RUN" -v -count=1 -timeout "$TIMEOUT" > "$OUT" 2>&1
 echo "EXIT=$? HEAD=$(git rev-parse --short HEAD)"
 if grep -q "\[setup failed\]\|\[build failed\]" "$OUT"; then
