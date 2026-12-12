@@ -58,7 +58,7 @@ def read_xfail(path):
     if not os.path.exists(path):
         return []
     with open(path) as f:
-        return [line.split()[0] for line in f if line.strip() and not line.lstrip().startswith("#")]
+        return wptsweep.parse_xfail(f.read())
 
 
 def audit_xfail(xfail, fyi, sweep, label):
@@ -131,7 +131,13 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
         if (sec, test) in current or sec not in sections:
             continue
         ran = ran_in[sec]
-        if ran is not None and ran.get(wptsweep.subtest(sec, test)) != "PASS" and p["louis14"] != "PASS":
+        if p["louis14"] == "PASS":
+            not_passing = False
+        elif ran is None:  # fail lists only: no news about a row that was not passing
+            not_passing = p["louis14"] == "NOT-PASSING"
+        else:
+            not_passing = ran.get(wptsweep.subtest(sec, test)) != "PASS"
+        if not_passing:
             p = dict(p, louis14="NOT-PASSING")
         else:
             p = dict(p, louis14="PASS")

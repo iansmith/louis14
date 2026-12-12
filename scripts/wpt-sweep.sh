@@ -42,9 +42,11 @@ if grep -q "\[setup failed\]\|\[build failed\]" "$OUT"; then invalid "setup or b
 if ! grep -q "^--- \(PASS\|FAIL\): TestWPT" "$OUT"; then invalid "the test run did not finish"; fi
 grep -- "    --- FAIL" "$OUT" | sed "$STRIP" | sort > "$FAILS.new"
 PASSN=$(grep -c -- "    --- PASS" "$OUT"); FAILN=$(wc -l < "$FAILS.new" | tr -d ' ')
-# A section may hold no reftest at all; a selector that matches nothing, or a section that
-# is not in the corpus, is a mistake.
-if [ $((PASSN + FAILN)) -eq 0 ] && { [ -n "$ONLY" ] || [ ! -d "$DIR" ]; }; then rm "$FAILS.new"; invalid "no test ran"; fi
+# A section may hold no reftest at all; a selector that matches nothing, a section that is
+# not in the corpus, or a suite that failed before its first test, is not a result.
+if [ $((PASSN + FAILN)) -eq 0 ] && { [ -n "$ONLY" ] || [ ! -d "$DIR" ] || grep -q "^--- FAIL: TestWPT" "$OUT"; }; then
+  rm "$FAILS.new"; invalid "no test ran"
+fi
 mv "$FAILS.new" "$FAILS"
 echo "$SEC $LABEL: pass=$PASSN fail=$FAILN"
 BASE="$OUTDIR/$SEC-base-fails.txt"

@@ -29,6 +29,11 @@ def fail_line(section, subtest_name):
     return subtest_name if section == "css2" else subtest_name.removeprefix(f"{CSS3_SUITE}{section}/")
 
 
+def parse_xfail(text):
+    """The test paths (<section>/<test>) of an expected_failures.txt, in file order."""
+    return [line.split()[0] for line in text.splitlines() if line.strip() and not line.lstrip().startswith("#")]
+
+
 def sweep_file(directory, section, label, kind):
     return os.path.join(directory, f"{section}-{label}-{kind}.txt")
 
@@ -44,11 +49,14 @@ def read_fails(directory, section, label):
 
 
 def read_results(directory, section, label):
-    """{Go subtest name: "PASS" | "FAIL" | "SKIP" | "XFAIL"} for every test the sweep ran, or
-    None when the directory holds no output for the section (a baseline of fail lists only).
+    """{Go subtest name: "PASS" | "FAIL" | "SKIP" | "XFAIL" | "XPASS"} for every test the sweep
+    ran, or None when the directory holds no usable output for the section: none at all (a
+    baseline of fail lists only), or output that disagrees with the fail list (a derived
+    baseline, whose fail list was edited by hand and is the truth).
 
-    XFAIL is a test listed in expected_failures.txt that failed as expected: the runner prints
-    PASS for it and logs `XFAIL: <path>`.
+    A test listed in expected_failures.txt is XFAIL when it failed as expected (the runner
+    prints PASS for it and logs `XFAIL: <path>`) and XPASS when it passed (the runner prints
+    FAIL, logs `UNEXPECTED PASS: "<path>"`, and the test is in the fail list).
     """
     path = sweep_file(directory, section, label, "out")
     if not os.path.exists(path):
@@ -56,7 +64,13 @@ def read_results(directory, section, label):
     with open(path) as f:
         text = f.read()
     results = {name: status for status, name in re.findall(r"^    --- (PASS|FAIL|SKIP): (\S+)", text, re.M)}
+    # Only the CSS3 suite reads the manifest.
     for path in re.findall(r"XFAIL(?: \(timeout\))?: (\S+) — ", text):
         if results.get(CSS3_SUITE + path) == "PASS":
             results[CSS3_SUITE + path] = "XFAIL"
-    return results
+    for path in re.findall(r'UNEXPECTED PASS: "([^"]+)"', text):
+        if results.get(CSS3_SUITE + path) == "FAIL":
+            results[CSS3_SUITE + path] = "XPASS"
+    fails = read_fails(directory, section, label)
+    failed = {fail_line(section, name) for name, status in results.items() if status in ("FAIL", "XPASS")}
+    return None if fails is not None and fails != failed else results

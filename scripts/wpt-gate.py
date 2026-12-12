@@ -121,7 +121,8 @@ def sweep_base(base_tree, base, baseline, missing, sweep):
 
 # How a test's result changed between the merge-base and the branch. A result is PASS, FAIL,
 # SKIP, XFAIL (failed, and listed in expected_failures.txt), None (did not run), or UNKNOWN: a
-# baseline of fail lists only says nothing about a test it does not list.
+# baseline of fail lists only says nothing about a test it does not list. XPASS on the branch
+# (listed, but passes) is "unlist" whatever the merge-base had.
 UNKNOWN = "unknown"
 CHANGES = {  # (merge-base, branch): what it is
     ("PASS", "FAIL"): "new",
@@ -139,7 +140,8 @@ CHANGES = {  # (merge-base, branch): what it is
     ("FAIL", None): "unrun_failing",
 }
 # The changes that are listed without failing the gate, in report order. The others can fail
-# it: "new" and "new_expected" are judged against Chrome, "unrun_passing" is a regression.
+# it: "new" and "new_expected" are judged against Chrome, "unrun_passing" is a regression, and
+# "unlist" leaves go test red until the entry is removed.
 NOTES = {
     "fixed": "FIXED (FAIL->PASS)",
     "expected": "NOW AN EXPECTED FAILURE (was failing)",
@@ -149,7 +151,25 @@ NOTES = {
 }
 
 
-def compare(tree, sections, baseline, out_dir, sweep):
+def base_results(tree, base_sha, baseline, section):
+    """The merge-base's results for the section, from the baseline, and the result of a test
+    they do not mention: None (it did not run), or UNKNOWN when only the fail list is usable."""
+    results = wptsweep.read_results(baseline, section, "base")
+    if results is not None:
+        return results, None
+    print("  note: the baseline has no usable test output for this section, so it is judged by its "
+          "fail list alone: a test that stopped running or became an expected failure goes unnoticed")
+    was = {wptsweep.subtest(section, t) for t in wptsweep.read_fails(baseline, section, "base")}
+    try:
+        manifest = git(tree, "show", f"{base_sha}:pkg/visualtest/expected_failures.txt")
+    except GateError:
+        manifest = ""
+    listed = {wptsweep.CSS3_SUITE + path for path in wptsweep.parse_xfail(manifest)
+              if path.startswith(section + "/")}
+    return {**{name: "XFAIL" for name in listed}, **{name: "FAIL" for name in was}}, UNKNOWN
+
+
+def compare(tree, sections, base_sha, baseline, out_dir, sweep):
     """Sweep each section on the branch; return {change: [(section, fail-list entry)]}."""
     changes = collections.defaultdict(list)
     for section in sections:
@@ -160,15 +180,11 @@ def compare(tree, sections, baseline, out_dir, sweep):
         if now is None or head is None:
             raise sweep_failed(out_dir, section, "head")
         was = wptsweep.read_fails(baseline, section, "base")
-        base = wptsweep.read_results(baseline, section, "base")
         print(f"{section}: failing {len(was)} at the merge-base, {len(now)} on the branch")
-        if base is None:
-            print("  note: the baseline holds this section's fail list only, so a test that stopped "
-                  "running or became an expected failure goes unnoticed")
-            failing = {wptsweep.subtest(section, t) for t in was}
-            base = {name: "FAIL" if name in failing else UNKNOWN for name in failing | set(head)}
+        base, unmentioned = base_results(tree, base_sha, baseline, section)
         for name in sorted(set(base) | set(head)):
-            change = CHANGES.get((base.get(name), head.get(name)))
+            at_head = head.get(name)
+            change = "unlist" if at_head == "XPASS" else CHANGES.get((base.get(name, unmentioned), at_head))
             if change:
                 changes[change].append((section, wptsweep.fail_line(section, name)))
     return changes
@@ -201,10 +217,12 @@ def judge(tree, changes, fyi_dir, out_dir, sweep):
         regressions += kind == "REGRESSION"
         flaky += kind == "FLAKY"
         print(f"  {kind:11} {display(section, t)}: {VERDICT_TEXT[verdict]}; {why}")
-    for section, t in changes["unrun_passing"]:
-        regressions += 1
-        print(f"  {'REGRESSION':11} {display(section, t)}: passed at the merge-base, did not run "
-              "on the branch (skipped or removed)")
+    for change, kind, why in (
+            ("unrun_passing", "REGRESSION", "passed at the merge-base, did not run on the branch (skipped or removed)"),
+            ("unlist", "UNLIST", "passes, but is listed in expected_failures.txt: remove the entry")):
+        for section, t in changes[change]:
+            regressions += 1
+            print(f"  {kind:11} {display(section, t)}: {why}")
     return regressions, flaky
 
 
@@ -238,18 +256,18 @@ def _gate(tree, sections, fyi_dir, out_dir, base_tree, sweep):
     missing = [s for s in sections if wptsweep.read_fails(baseline, s, "base") is None]
     if missing:
         sweep_base(base_tree, base, baseline, missing, sweep)
-    changes = compare(tree, sections, baseline, out_dir, sweep)
+    changes = compare(tree, sections, base, baseline, out_dir, sweep)
     for change, title in NOTES.items():
         if changes[change]:
             print(f"{title}: {len(changes[change])}")
             for section, t in changes[change]:
                 print(f"  {display(section, t)}")
-    lost = sum(len(changes[c]) for c in ("new", "new_expected", "unrun_passing"))
-    if lost:
-        print(f"NO LONGER PASSING: {lost}")
-    regressions, flaky = judge(tree, changes, fyi_dir, out_dir, sweep)
-    if regressions:
-        print(f"RESULT: FAIL, {regressions} regression(s)" + (f" and {flaky} flaky" if flaky else ""))
+    judged = sum(len(changes[c]) for c in ("new", "new_expected", "unrun_passing", "unlist"))
+    if judged:
+        print(f"TO RESOLVE BEFORE MERGING, UNLESS ALLOWED: {judged}")
+    blocking, flaky = judge(tree, changes, fyi_dir, out_dir, sweep)
+    if blocking:
+        print(f"RESULT: FAIL, {blocking} to resolve" + (f" and {flaky} flaky" if flaky else ""))
         return 1
     if flaky:
         print(f"RESULT: UNSTABLE, {flaky} new failure(s) pass alone; check the load and sweep again")
