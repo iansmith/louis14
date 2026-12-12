@@ -8,8 +8,9 @@ matching -out.txt files. The label defaults to "base", the one scratch/baseline-
 directories use. <wptfyi-dir> is the wpt.fyi cache (see wptfyi.py).
 
 Disposition: Chrome or Edge fails the test → skip-chrome-fails; otherwise todo. A previous
-inventory's ticketed:<LOU-N> and fixed:<PR> dispositions are carried over. The work is done
-when no test is todo or ticketed.
+inventory's ticketed:<LOU-N> is carried over while the test fails, and its fixed:<PR> once the
+test passes. The work is done when no test is todo or ticketed. The sweep must cover every
+section of the previous inventory.
 
 Tests listed in pkg/visualtest/expected_failures.txt (XFAIL) are included, and the manifest is
 audited: an entry is reported when Chrome and Edge now pass the test, when wpt.fyi has no
@@ -104,7 +105,7 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
             chrome, edge = result or (None, None)
             disp = "skip-chrome-fails" if wptfyi.blink_fails(result) else "todo"
             p = prev.get((sec, t))
-            if p and p["disposition"].split(":")[0] in ("ticketed", "fixed") and disp == "todo":
+            if p and p["disposition"].startswith("ticketed") and disp == "todo":
                 disp = p["disposition"]
             if disp == "skip-chrome-fails":
                 skip += 1
@@ -116,10 +117,16 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
         sections[sec] = {"pass": npass, "fail": len(louis), "todo": todo, "skip": skip,
                          "area": AREA.get(sec, "?")}
 
+    uncovered = sorted(set(prev_sections) - set(sections))
+    if uncovered:
+        sys.exit(f"wpt-inventory: {base} has no {label} sweep of {' '.join(uncovered)}, which the "
+                 "previous inventory covers; an inventory needs the full corpus (take a retired "
+                 "section out of the previous inventory by hand)")
+
     # Carry forward tests that no longer fail: keep their fixed:<PR>, else mark fixed:unattributed.
     current = {(t["section"], t["test"]) for t in tests}
     for key, p in prev.items():
-        if key not in current and key[0] in sections:
+        if key not in current:
             p = dict(p, louis14="PASS")
             if not p["disposition"].startswith(("fixed", "false-pass")):
                 p["disposition"] = "fixed:unattributed"

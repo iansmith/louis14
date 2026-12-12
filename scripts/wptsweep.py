@@ -10,6 +10,7 @@ import os
 import re
 
 CSS2_SUITE = "TestWPTReftests/"
+SETUP_FAILED = "SETUP-FAILED"  # the whole fail list of a sweep that ran nothing (wpt-sweep.sh)
 
 
 def test_path(section, fail_line):
@@ -20,6 +21,11 @@ def test_path(section, fail_line):
 def subtest(section, fail_line):
     """A fail-list entry's Go subtest name, as `go test -v` prints it."""
     return fail_line if section == "css2" else f"TestWPTCSS3Reftests/{section}/{fail_line}"
+
+
+def fail_line(section, subtest_name):
+    """The fail-list entry of a Go subtest name; the inverse of subtest()."""
+    return subtest_name if section == "css2" else subtest_name.removeprefix(f"TestWPTCSS3Reftests/{section}/")
 
 
 def sweep_file(directory, section, label, kind):
@@ -33,7 +39,7 @@ def read_fails(directory, section, label):
         return None
     with open(path) as f:
         fails = {line.strip() for line in f if line.strip()}
-    return None if "SETUP-FAILED" in fails else fails
+    return None if SETUP_FAILED in fails else fails
 
 
 def read_results(directory, section, label):

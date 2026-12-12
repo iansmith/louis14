@@ -15,7 +15,8 @@
 set -u
 MAX_SLOTS="${MAX_SLOTS:-2}"
 MAX_LOAD="${MAX_LOAD:-25}"
-LOCKDIR="${TMPDIR:-/tmp}/louis14-sweep-slots"
+# A fixed path, not $TMPDIR: shells with different TMPDIRs must share the slots.
+LOCKDIR=/tmp/louis14-sweep-slots
 mkdir -p "$LOCKDIR"
 
 SYSCTL=/usr/sbin/sysctl

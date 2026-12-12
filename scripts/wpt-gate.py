@@ -16,11 +16,14 @@ usage: wpt-gate.py [--base-tree DIR] [--wptfyi DIR] [--out DIR] <tree> <section>
 
 Exit status:
   0  no new failure, or only on tests Chrome or Edge fails (listed: say why in the PR)
-  1  a new failure on a test Chrome passes or wpt.fyi does not list, which also fails alone
+  1  a new failure on a test Chrome passes or wpt.fyi does not list, which also fails alone;
+     or a test that passed at the merge-base and did not run on the branch
   3  a new failure that passes alone: load or flakiness, so the sweep cannot be trusted
   2  usage or setup error
 """
 import argparse
+import collections
+import contextlib
 import glob
 import os
 import re
@@ -62,6 +65,15 @@ def run_sweep(tree, section, label, outdir, only=""):
     subprocess.run(cmd, stdout=subprocess.DEVNULL)
 
 
+def sweep_fresh(sweep, tree, section, label, outdir, only=""):
+    """Sweep, first removing what an earlier run left under the label: a sweep that never
+    starts must not pass for a result."""
+    for kind in ("fails", "out"):
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(wptsweep.sweep_file(outdir, section, label, kind))
+    sweep(tree, section, label, outdir, only)
+
+
 def run_only(section, fail_line):
     """The `go test -run` suffix that selects one fail-list entry (wpt-sweep.sh <only>)."""
     return "/".join(f"^{re.escape(part)}$" for part in wptsweep.test_path(section, fail_line).split("/"))
@@ -89,31 +101,51 @@ def sweep_base(base_tree, base, baseline, missing, sweep):
             f.write(f"Section sweeps at {base}, made on demand by wpt-gate.py. Not a full corpus.\n")
     for section in missing:
         print(f"wpt-gate: sweeping {section} at the merge-base", file=sys.stderr)
-        sweep(base_tree, section, "base", baseline)
+        sweep_fresh(sweep, base_tree, section, "base", baseline)
         if wptsweep.read_fails(baseline, section, "base") is None:
             out = wptsweep.sweep_file(baseline, section, "base", "out")
             raise GateError(f"the base sweep of {section} failed; see {out}")
 
 
+# What changed between the merge-base and the branch, as (section, fail-list entry) pairs.
+Diff = collections.namedtuple("Diff", [
+    "new",            # failing now, not failing before
+    "fixed",          # failing before, passing now
+    "unrun_passing",  # passing before, not run now (skipped or removed): a regression
+    "unrun_failing",  # failing before, not run now
+])
+
+
 def compare(tree, sections, baseline, out_dir, sweep):
-    """Sweep each section on the branch; return its (section, test) new failures and fixes."""
-    new, fixed = [], []
+    """Sweep each section on the branch and compare it with the baseline."""
+    diff = Diff([], [], [], [])
     for section in sections:
         print(f"wpt-gate: sweeping {section}", file=sys.stderr)
-        sweep(tree, section, "head", out_dir)
+        sweep_fresh(sweep, tree, section, "head", out_dir)
         was = wptsweep.read_fails(baseline, section, "base")
         now = wptsweep.read_fails(out_dir, section, "head")
-        if now is None:
+        ran = wptsweep.read_results(out_dir, section, "head")
+        if now is None or ran is None:
             out = wptsweep.sweep_file(out_dir, section, "head", "out")
             raise GateError(f"the sweep of {section} failed; see {out}")
         print(f"{section}: failing {len(was)} at the merge-base, {len(now)} on the branch")
-        fixed += [(section, t) for t in sorted(was - now)]
-        new += [(section, t) for t in sorted(now - was)]
-    return new, fixed
+        for t in sorted(was - now):
+            passes = ran.get(wptsweep.subtest(section, t)) == "PASS"
+            (diff.fixed if passes else diff.unrun_failing).append((section, t))
+        diff.new.extend((section, t) for t in sorted(now - was))
+        ran_at_base = wptsweep.read_results(baseline, section, "base")
+        if ran_at_base is None:
+            print(f"  note: no test output for {section} in the baseline, so a test that "
+                  "stopped running goes unnoticed")
+            continue
+        diff.unrun_passing.extend((section, wptsweep.fail_line(section, name))
+                         for name, status in sorted(ran_at_base.items())
+                         if status == "PASS" and ran.get(name) not in ("PASS", "FAIL"))
+    return diff
 
 
 def passes_alone(tree, section, fail_line, label, out_dir, sweep):
-    sweep(tree, section, label, out_dir, run_only(section, fail_line))
+    sweep_fresh(sweep, tree, section, label, out_dir, run_only(section, fail_line))
     results = wptsweep.read_results(out_dir, section, label) or {}
     return results.get(wptsweep.subtest(section, fail_line)) == "PASS"
 
@@ -169,14 +201,18 @@ def _gate(tree, sections, fyi_dir, out_dir, base_tree, sweep):
     missing = [s for s in sections if wptsweep.read_fails(baseline, s, "base") is None]
     if missing:
         sweep_base(base_tree, base, baseline, missing, sweep)
-    new, fixed = compare(tree, sections, baseline, out_dir, sweep)
-    if fixed:
-        print(f"FIXED (FAIL->PASS): {len(fixed)}")
-        for section, t in fixed:
-            print(f"  {display(section, t)}")
-    if new:
-        print(f"NEW FAILURES (PASS->FAIL): {len(new)}")
-    regressions, flaky = judge(tree, new, fyi_dir, out_dir, sweep)
+    diff = compare(tree, sections, baseline, out_dir, sweep)
+    for title, tests in (("FIXED (FAIL->PASS)", diff.fixed),
+                         ("NO LONGER RUN, was failing", diff.unrun_failing),
+                         ("REGRESSION, NO LONGER RUN (was passing; skipped or removed)", diff.unrun_passing)):
+        if tests:
+            print(f"{title}: {len(tests)}")
+            for section, t in tests:
+                print(f"  {display(section, t)}")
+    if diff.new:
+        print(f"NEW FAILURES (PASS->FAIL): {len(diff.new)}")
+    regressions, flaky = judge(tree, diff.new, fyi_dir, out_dir, sweep)
+    regressions += len(diff.unrun_passing)
     if regressions:
         print(f"RESULT: FAIL, {regressions} regression(s)" + (f" and {flaky} flaky" if flaky else ""))
         return 1
