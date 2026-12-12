@@ -48,13 +48,6 @@ func (f mappedText) originOffset(offset int) int {
 	return f.origin[offset]
 }
 
-// atOriginBoundary reports whether a byte offset in the mapped text, on a
-// rune boundary, is where a rune of the original starts or ends, rather
-// than inside what one rune became.
-func (f mappedText) atOriginBoundary(offset int) bool {
-	return f.origin == nil || offset == 0 || f.origin[offset-1] != f.origin[offset]
-}
-
 // mappedOffset is the inverse of originOffset: a byte offset in the original
 // string, on a rune boundary, to the byte offset in the mapped text.
 func (f mappedText) mappedOffset(offset int) int {

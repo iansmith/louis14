@@ -59,6 +59,41 @@ const (
 	hangulTrailCount    = 28
 )
 
+// Conjoining jamo classes (UAX #29, Hangul_Syllable_Type L, V and T).
+func isHangulLead(r rune) bool {
+	return (r >= 0x1100 && r <= 0x115F) || (r >= 0xA960 && r <= 0xA97C)
+}
+
+func isHangulVowel(r rune) bool {
+	return (r >= 0x1160 && r <= 0x11A7) || (r >= 0xD7B0 && r <= 0xD7C6)
+}
+
+func isHangulTrail(r rune) bool {
+	return (r >= 0x11A8 && r <= 0x11FF) || (r >= 0xD7CB && r <= 0xD7FB)
+}
+
+// splitsHangulSyllable reports whether a byte offset in text, on a rune
+// boundary, falls inside a Hangul syllable. text is prepared text, where
+// every syllable is conjoining jamo, so the grapheme rules for jamo decide
+// (UAX #29 GB6-GB8): no break between a lead and a lead or vowel, between a
+// vowel and a vowel or trail, or between two trails.
+func splitsHangulSyllable(text string, offset int) bool {
+	if offset <= 0 || offset >= len(text) {
+		return false
+	}
+	before, _ := utf8.DecodeLastRuneInString(text[:offset])
+	after, _ := utf8.DecodeRuneInString(text[offset:])
+	switch {
+	case isHangulLead(before):
+		return isHangulLead(after) || isHangulVowel(after)
+	case isHangulVowel(before):
+		return isHangulVowel(after) || isHangulTrail(after)
+	case isHangulTrail(before):
+		return isHangulTrail(after)
+	}
+	return false
+}
+
 // prepareForCollation rewrites s so that x/text's collation search gives the
 // answers ICU's does. It makes up for two defects of x/text, and Blink has
 // no counterpart:
@@ -68,7 +103,8 @@ const (
 //     its other case as it does in ICU. Every non-ASCII letter is replaced
 //     by the smallest letter of its simple case-fold orbit, from the
 //     standard library's current tables, so that fold-equivalent letters
-//     become one code point. Only letters: the orbit of the Greek iota also
+//     become one code point (a pair newer than those tables still does not
+//     match). Only letters: the orbit of the Greek iota also
 //     holds a combining mark (U+0345), which collation must go on ignoring.
 //     ASCII is left alone: the tables already equate its case.
 //   - Its search drops the weights of most precomposed Hangul syllables
@@ -171,9 +207,11 @@ func (s *TextSearcherICU) NextMatchResult() (MatchResultICU, bool) {
 // offset, after which the search continues from the end of that match. A
 // zero-length match counts as no match, as in Blink.
 //
-// A match must start and end between runes of the source. One that covers
-// only part of what a rune became (some of the jamo of a Hangul syllable)
-// is not a match, and the search goes on from the next rune of the source.
+// A match that starts or ends inside a Hangul syllable is not a match
+// (ICU's search likewise keeps matches on character boundaries); the search
+// goes on one rune after its start. Since a syllable of the source is jamo in
+// the prepared text, this also keeps every match between runes of the
+// source.
 func (s *TextSearcherICU) nextMatchResultInternal() (MatchResultICU, bool) {
 	text := s.text.text
 	for s.pattern != nil && s.offset < len(text) {
@@ -182,13 +220,13 @@ func (s *TextSearcherICU) nextMatchResultInternal() (MatchResultICU, bool) {
 			break
 		}
 		start, end = s.offset+start, s.offset+end
-		if s.text.atOriginBoundary(start) && s.text.atOriginBoundary(end) {
+		if !splitsHangulSyllable(text, start) && !splitsHangulSyllable(text, end) {
 			sourceStart := s.text.originOffset(start)
 			s.offset = end
 			return MatchResultICU{Start: sourceStart, Length: s.text.originOffset(end) - sourceStart}, true
 		}
-		for s.offset = start + 1; s.offset < len(text) && !s.text.atOriginBoundary(s.offset); s.offset++ {
-		}
+		_, size := utf8.DecodeRuneInString(text[start:])
+		s.offset = start + size
 	}
 	return MatchResultICU{}, false
 }

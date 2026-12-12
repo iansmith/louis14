@@ -176,6 +176,19 @@ func TestTextSearcherICU_Hangul(t *testing.T) {
 		{"a syllable against one with a final added", "x" + string(rune(0xAC01)) + "y", string(rune(0xAC00)), nil},
 		{"a lead jamo against a syllable", string(rune(0xAC00)), string(rune(0x1100)), nil},
 		{"found after a partial candidate", " " + string(rune(0xAC01)) + " " + string(rune(0xAC00)), string(rune(0xAC00)), []MatchResultICU{{5, 3}}},
+		// The same when the text spells the syllable in jamo.
+		{"a syllable against jamo with a final added", "x" + string([]rune{0x1100, 0x1161, 0x11A8}) + "y", string(rune(0xAC00)), nil},
+		{"a lead jamo against lead and vowel jamo", string([]rune{0x1100, 0x1161}), string(rune(0x1100)), nil},
+		{"a syllable against itself with a trailing jamo", string([]rune{0xAC00, 0x11A8}), string(rune(0xAC00)), nil},
+		{"a lone lead jamo", "x " + string(rune(0x1100)) + " y", string(rune(0x1100)), []MatchResultICU{{2, 3}}},
+		{"a vowel jamo against a syllable", string(rune(0xAC00)), string(rune(0x1161)), nil},
+		{"a syllable after another lead", string([]rune{0x1100, 0xAC00}), string(rune(0xAC00)), nil},
+		{"a syllable before another vowel", string([]rune{0xAC00, 0x1161}), string(rune(0xAC00)), nil},
+		{"a syllable with a final before another trail", string([]rune{0xAC01, 0x11A8}), string(rune(0xAC01)), nil},
+		{"extended jamo: lead before a syllable", string([]rune{0xA960, 0xAC00}), string(rune(0xAC00)), nil},
+		{"extended jamo: vowel and trail after a syllable", string([]rune{0xAC00, 0xD7B0, 0xD7CB}), string(rune(0xAC00)), nil},
+		// A candidate rejected at its end; the match after it is found.
+		{"found after a candidate that starts at a two-byte rune", eAcute + string(rune(0xAC01)) + " " + eAcute + string(rune(0xAC00)), eAcute + string(rune(0xAC00)), []MatchResultICU{{6, 5}}},
 		{"jamo pattern against a precomposed syllable", hangulIss + hangulDa, decomposedIss + hangulDa, []MatchResultICU{{0, 6}}},
 		{"precomposed pattern against jamo", decomposedIss + hangulDa, hangulIss + hangulDa, []MatchResultICU{{0, 12}}},
 	}
