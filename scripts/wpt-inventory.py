@@ -9,8 +9,9 @@ directories use. <wptfyi-dir> is the wpt.fyi cache (see wptfyi.py).
 
 Disposition: Chrome or Edge fails the test → skip-chrome-fails; otherwise todo. A previous
 inventory's ticketed:<LOU-N> is carried over while the test fails, and its fixed:<PR> once the
-test passes. The work is done when no test is todo or ticketed. The sweep must cover every
-section of the previous inventory.
+test passes. A previously failing test that the sweep did not see pass (skipped, removed, or
+run as an expected failure) keeps its disposition and is marked NOT-PASSING. The work is done when no test is todo or ticketed. The
+sweep must cover every section of the previous inventory.
 
 Tests listed in pkg/visualtest/expected_failures.txt (XFAIL) are included, and the manifest is
 audited: an entry is reported when Chrome and Edge now pass the test, when wpt.fyi has no
@@ -82,14 +83,14 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
     prev_sections = prev_inventory["sections"]
     prev = {(r["section"], r["test"]): r for r in prev_inventory["tests"]}
 
-    tests, sections = [], {}
+    tests, sections, ran_in = [], {}, {}
     suffix = os.path.basename(wptsweep.sweep_file(base, "", label, "fails"))
     for fails_file in sorted(glob.glob(os.path.join(base, "*" + suffix))):
         sec = os.path.basename(fails_file)[: -len(suffix)]
         fails = wptsweep.read_fails(base, sec, label)
         if fails is None:
             sys.exit(f"wpt-inventory: the sweep of {sec} failed to set up; {fails_file} is not a fail list")
-        ran = wptsweep.read_results(base, sec, label)
+        ran = ran_in[sec] = wptsweep.read_results(base, sec, label)
         npass = sum(status == "PASS" for status in (ran or {}).values())
         louis = {t: "FAIL" for t in fails}
         louis.update({x.split("/", 1)[1]: "XFAIL" for x in xfail if x.split("/", 1)[0] == sec})
@@ -124,13 +125,19 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
                  "section out of the previous inventory by hand)")
 
     # Carry forward tests that no longer fail: keep their fixed:<PR>, else mark fixed:unattributed.
+    # A test the sweep did not see pass is not fixed. Rows of a section no longer swept are dropped.
     current = {(t["section"], t["test"]) for t in tests}
-    for key, p in prev.items():
-        if key not in current:
+    for (sec, test), p in prev.items():
+        if (sec, test) in current or sec not in sections:
+            continue
+        ran = ran_in[sec]
+        if ran is not None and ran.get(wptsweep.subtest(sec, test)) != "PASS" and p["louis14"] != "PASS":
+            p = dict(p, louis14="NOT-PASSING")
+        else:
             p = dict(p, louis14="PASS")
             if not p["disposition"].startswith(("fixed", "false-pass")):
                 p["disposition"] = "fixed:unattributed"
-            tests.append(p)
+        tests.append(p)
 
     order = sorted(sections, key=lambda s: (-sections[s]["todo"],
                    -(sections[s]["fail"] / max(1, sections[s]["fail"] + sections[s]["pass"]))))
@@ -151,6 +158,12 @@ def report(inventory):
         v = sections[s]
         if v["fail"]:
             print(f"{s:22} {v['area']:24} pass={v['pass']:4} fail={v['fail']:4} todo={v['todo']:4} skip={v['skip']:4}")
+    not_passing = [t for t in inventory["tests"] if t["louis14"] == "NOT-PASSING"]
+    if not_passing:
+        print("not failing, but not seen passing either (skipped, removed, or an expected failure "
+              f"when the sweep ran); disposition kept: {len(not_passing)}")
+        for t in not_passing:
+            print(f"  {t['section']}/{t['test']}: {t['disposition']}")
     if inventory["xfail_audit"]:
         print(f"expected_failures.txt: {len(inventory['xfail_audit'])} entries need attention")
         for p in inventory["xfail_audit"]:
@@ -166,7 +179,9 @@ def main(argv):
     parser.add_argument("previous", nargs="?")
     args = parser.parse_args(argv)
     prev = None
-    if args.previous and os.path.exists(args.previous):
+    if args.previous:
+        if not os.path.exists(args.previous):
+            sys.exit(f"wpt-inventory: no previous inventory at {args.previous}")
         with open(args.previous) as f:
             prev = json.load(f)
     inventory = build(args.sweep_dir, args.wptfyi_dir, prev, read_xfail(XFAIL_MANIFEST), args.label)

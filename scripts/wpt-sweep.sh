@@ -14,29 +14,38 @@
 set -u
 WT="$1"; SEC="$2"; LABEL="$3"; OUTDIR="$4"; ONLY="${5:-}"
 mkdir -p "$OUTDIR" && OUTDIR="$(cd "$OUTDIR" && pwd)" || exit 2
-cd "$WT" || exit 2
 OUT="$OUTDIR/$SEC-$LABEL-out.txt"; FAILS="$OUTDIR/$SEC-$LABEL-fails.txt"
-invalid() { echo "$SEC $LABEL: SWEEP FAILED: $1 — results invalid (see $OUT)"; echo "SETUP-FAILED" > "$FAILS"; exit 4; }
+# Until the run gives a result the fail list says there is none, so a sweep that is
+# interrupted or cannot start does not leave an earlier run's list looking current.
+echo "SETUP-FAILED" > "$FAILS"; : > "$OUT"
+invalid() { echo "$SEC $LABEL: SWEEP FAILED: $1 — results invalid (see $OUT)" | tee -a "$OUT"; exit 4; }
+cd "$WT" || invalid "no tree at $WT"
 # Without the gitignored fonts about half the text-bearing tests fail (the same check as
 # .claude/setup-worktree.sh).
 FONTS=$(find -L fonts -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
-if [ "$FONTS" -lt 150 ]; then : > "$OUT"; invalid "only $FONTS fonts in $WT/fonts; run .claude/setup-worktree.sh"; fi
+if [ "$FONTS" -lt 150 ]; then invalid "only $FONTS fonts in $WT/fonts; run .claude/setup-worktree.sh"; fi
 # A fail-list line is the test's path inside the section; a CSS2 line is the full subtest name.
 if [ "$SEC" = css2 ]; then
+  DIR=pkg/visualtest/testdata/wpt-css2
   RUN='TestWPTReftests$'; STRIP='s/.*--- FAIL: //; s/ (.*//'; TIMEOUT=3600s
 else
+  DIR="pkg/visualtest/testdata/wpt-css3/$SEC"
   RUN="TestWPTCSS3Reftests/^$SEC\$"; STRIP="s/.*$SEC\///; s/ (.*//"; TIMEOUT=1800s
 fi
 RUN="$RUN${ONLY:+/$ONLY}"
-GOTOOLCHAIN=go1.26.2 /opt/homebrew/bin/go test ./pkg/visualtest -run "$RUN" -v -count=1 -timeout "$TIMEOUT" > "$OUT" 2>&1
+# WPT_SWEEP_GO replaces the go command in this script's own tests.
+GOTOOLCHAIN=go1.26.2 "${WPT_SWEEP_GO:-/opt/homebrew/bin/go}" test ./pkg/visualtest -run "$RUN" -v -count=1 -timeout "$TIMEOUT" > "$OUT" 2>&1
 echo "EXIT=$? HEAD=$(git rev-parse --short HEAD)"
 if grep -q "\[setup failed\]\|\[build failed\]" "$OUT"; then invalid "setup or build failed"; fi
 # go test prints the suite's own result line only when the test binary ran to the end; a
 # timeout or a crash prints none, and must not read as a sweep with no failures.
 if ! grep -q "^--- \(PASS\|FAIL\): TestWPT" "$OUT"; then invalid "the test run did not finish"; fi
-grep -- "    --- FAIL" "$OUT" | sed "$STRIP" | sort > "$FAILS"
-PASSN=$(grep -c -- "    --- PASS" "$OUT"); FAILN=$(wc -l < "$FAILS" | tr -d ' ')
-if [ $((PASSN + FAILN)) -eq 0 ]; then invalid "no test ran"; fi
+grep -- "    --- FAIL" "$OUT" | sed "$STRIP" | sort > "$FAILS.new"
+PASSN=$(grep -c -- "    --- PASS" "$OUT"); FAILN=$(wc -l < "$FAILS.new" | tr -d ' ')
+# A section may hold no reftest at all; a selector that matches nothing, or a section that
+# is not in the corpus, is a mistake.
+if [ $((PASSN + FAILN)) -eq 0 ] && { [ -n "$ONLY" ] || [ ! -d "$DIR" ]; }; then rm "$FAILS.new"; invalid "no test ran"; fi
+mv "$FAILS.new" "$FAILS"
 echo "$SEC $LABEL: pass=$PASSN fail=$FAILN"
 BASE="$OUTDIR/$SEC-base-fails.txt"
 if [ "$LABEL" != base ]; then

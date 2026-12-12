@@ -10,6 +10,7 @@ import os
 import re
 
 CSS2_SUITE = "TestWPTReftests/"
+CSS3_SUITE = "TestWPTCSS3Reftests/"
 SETUP_FAILED = "SETUP-FAILED"  # the whole fail list of a sweep that ran nothing (wpt-sweep.sh)
 
 
@@ -20,12 +21,12 @@ def test_path(section, fail_line):
 
 def subtest(section, fail_line):
     """A fail-list entry's Go subtest name, as `go test -v` prints it."""
-    return fail_line if section == "css2" else f"TestWPTCSS3Reftests/{section}/{fail_line}"
+    return fail_line if section == "css2" else f"{CSS3_SUITE}{section}/{fail_line}"
 
 
 def fail_line(section, subtest_name):
     """The fail-list entry of a Go subtest name; the inverse of subtest()."""
-    return subtest_name if section == "css2" else subtest_name.removeprefix(f"TestWPTCSS3Reftests/{section}/")
+    return subtest_name if section == "css2" else subtest_name.removeprefix(f"{CSS3_SUITE}{section}/")
 
 
 def sweep_file(directory, section, label, kind):
@@ -43,10 +44,19 @@ def read_fails(directory, section, label):
 
 
 def read_results(directory, section, label):
-    """{Go subtest name: "PASS" | "FAIL" | "SKIP"} for every test the sweep ran, or None
-    when the directory holds no output for the section (a baseline of fail lists only)."""
+    """{Go subtest name: "PASS" | "FAIL" | "SKIP" | "XFAIL"} for every test the sweep ran, or
+    None when the directory holds no output for the section (a baseline of fail lists only).
+
+    XFAIL is a test listed in expected_failures.txt that failed as expected: the runner prints
+    PASS for it and logs `XFAIL: <path>`.
+    """
     path = sweep_file(directory, section, label, "out")
     if not os.path.exists(path):
         return None
     with open(path) as f:
-        return {name: status for status, name in re.findall(r"^    --- (PASS|FAIL|SKIP): (\S+)", f.read(), re.M)}
+        text = f.read()
+    results = {name: status for status, name in re.findall(r"^    --- (PASS|FAIL|SKIP): (\S+)", text, re.M)}
+    for path in re.findall(r"XFAIL(?: \(timeout\))?: (\S+) — ", text):
+        if results.get(CSS3_SUITE + path) == "PASS":
+            results[CSS3_SUITE + path] = "XFAIL"
+    return results
