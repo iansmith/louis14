@@ -47,18 +47,63 @@ var primaryStrengthMatcher = sync.OnceValue(func() *search.Matcher {
 	return search.New(language.Und, search.Loose)
 })
 
-// lowerCase lower-cases the non-ASCII runes of s. x/text's collation tables
-// are Unicode 6.2 (CLDR 23): letters added since then get a weight of their
-// own per code point, so their upper and lower case would not match as they
-// do in ICU. Lower-casing both the text and the pattern with the standard
-// library's current tables first makes such pairs the same code point.
-// ASCII is left alone: the tables already equate its case.
-func lowerCase(s string) mappedText {
-	return mapRunes(s, func(r rune) rune {
+// Hangul syllable decomposition constants (The Unicode Standard, 3.12
+// Conjoining Jamo Behavior).
+const (
+	hangulSyllableBase  = 0xAC00
+	hangulSyllableCount = 11172
+	hangulLeadBase      = 0x1100
+	hangulVowelBase     = 0x1161
+	hangulTrailBase     = 0x11A7
+	hangulVowelCount    = 21
+	hangulTrailCount    = 28
+)
+
+// prepareForCollation rewrites s so that x/text's collation search gives the
+// answers ICU's does. It makes up for two defects of x/text, and Blink has
+// no counterpart:
+//
+//   - Its collation tables are Unicode 6.2 (CLDR 23). A letter added since
+//     then gets a weight of its own per code point, so it would not match
+//     its other case as it does in ICU. Every non-ASCII letter is replaced
+//     by the smallest letter of its simple case-fold orbit, from the
+//     standard library's current tables, so that fold-equivalent letters
+//     become one code point. Only letters: the orbit of the Greek iota also
+//     holds a combining mark (U+0345), which collation must go on ignoring.
+//     ASCII is left alone: the tables already equate its case.
+//   - Its search drops the weights of most precomposed Hangul syllables
+//     (doubled initials, compound vowels, compound finals), which then match
+//     the wrong syllables or nothing. Each syllable is replaced by its
+//     conjoining jamo, which the search handles.
+//
+// Still open: a character added since Unicode 6.2 has a weight of its own,
+// so apart from case it equals nothing else. One that collation should
+// ignore (the bidi isolates U+2066-U+2069, newer combining marks) blocks a
+// match that spans it, and one that should equal an older character (a
+// newer script's digit zero against "0") does not.
+func prepareForCollation(s string) mappedText {
+	return mapRunes(s, func(dst []rune, r rune) []rune {
 		if r < utf8.RuneSelf {
-			return r
+			return append(dst, r)
 		}
-		return unicode.ToLower(r)
+		if index := r - hangulSyllableBase; index >= 0 && index < hangulSyllableCount {
+			dst = append(dst,
+				hangulLeadBase+index/(hangulVowelCount*hangulTrailCount),
+				hangulVowelBase+index%(hangulVowelCount*hangulTrailCount)/hangulTrailCount)
+			if trail := index % hangulTrailCount; trail != 0 {
+				dst = append(dst, hangulTrailBase+trail)
+			}
+			return dst
+		}
+		folded := r
+		if unicode.IsLetter(r) {
+			for next := unicode.SimpleFold(r); next != r; next = unicode.SimpleFold(next) {
+				if unicode.IsLetter(next) {
+					folded = min(folded, next)
+				}
+			}
+		}
+		return append(dst, folded)
 	})
 }
 
@@ -72,7 +117,7 @@ type TextSearcherICU struct {
 	// source is the text as SetText received it; every offset this type
 	// takes or returns is a byte offset in it.
 	source string
-	text   mappedText // source lower-cased, see lowerCase
+	text   mappedText // source after prepareForCollation
 	offset int        // next search position, in text.text
 }
 
@@ -86,7 +131,7 @@ type TextSearcherICU struct {
 func (s *TextSearcherICU) SetPattern(pattern string) {
 	s.pattern = nil
 	s.normalizedSearchText = nil
-	compiled := primaryStrengthMatcher().CompileString(lowerCase(pattern).text)
+	compiled := primaryStrengthMatcher().CompileString(prepareForCollation(pattern).text)
 	if start, _ := compiled.IndexString("\x00"); start >= 0 {
 		return
 	}
@@ -100,7 +145,7 @@ func (s *TextSearcherICU) SetPattern(pattern string) {
 // the search back to the start of the text.
 func (s *TextSearcherICU) SetText(text string) {
 	s.source = text
-	s.text = lowerCase(text)
+	s.text = prepareForCollation(text)
 	s.offset = 0
 }
 
@@ -125,18 +170,27 @@ func (s *TextSearcherICU) NextMatchResult() (MatchResultICU, bool) {
 // (text_searcher_icu.cc:194-216): the next match at or after the current
 // offset, after which the search continues from the end of that match. A
 // zero-length match counts as no match, as in Blink.
+//
+// A match must start and end between runes of the source. One that covers
+// only part of what a rune became (some of the jamo of a Hangul syllable)
+// is not a match, and the search goes on from the next rune of the source.
 func (s *TextSearcherICU) nextMatchResultInternal() (MatchResultICU, bool) {
-	if s.pattern == nil || s.offset >= len(s.text.text) {
-		return MatchResultICU{}, false
+	text := s.text.text
+	for s.pattern != nil && s.offset < len(text) {
+		start, end := s.pattern.IndexString(text[s.offset:])
+		if start < 0 || end == start {
+			break
+		}
+		start, end = s.offset+start, s.offset+end
+		if s.text.atOriginBoundary(start) && s.text.atOriginBoundary(end) {
+			sourceStart := s.text.originOffset(start)
+			s.offset = end
+			return MatchResultICU{Start: sourceStart, Length: s.text.originOffset(end) - sourceStart}, true
+		}
+		for s.offset = start + 1; s.offset < len(text) && !s.text.atOriginBoundary(s.offset); s.offset++ {
+		}
 	}
-	start, end := s.pattern.IndexString(s.text.text[s.offset:])
-	if start < 0 || end == start {
-		return MatchResultICU{}, false
-	}
-	sourceStart := s.text.originOffset(s.offset + start)
-	result := MatchResultICU{Start: sourceStart, Length: s.text.originOffset(s.offset+end) - sourceStart}
-	s.offset += end
-	return result, true
+	return MatchResultICU{}, false
 }
 
 // shouldSkipCurrentMatch mirrors TextSearcherIcu::ShouldSkipCurrentMatch

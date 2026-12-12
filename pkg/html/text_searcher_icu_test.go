@@ -3,6 +3,7 @@ package html
 import (
 	"reflect"
 	"testing"
+	"unicode"
 )
 
 // Runes written by code point so the source stays ASCII and the page text
@@ -29,6 +30,16 @@ const (
 	hiraganaTu      = string(rune(0x3064))
 	hiraganaSmallTu = string(rune(0x3063))
 	combVoiced      = string(rune(0x3099))
+
+	kelvinSign = string(rune(0x212A))
+	hangulTtae = string(rune(0xB54C)) // doubled initial, compound vowel
+	hangulGae  = string(rune(0xAC1C))
+	hangulGe   = string(rune(0xAC8C))
+	hangulGeu  = string(rune(0xADF8))
+	hangulGan  = string(rune(0xAC04))
+	hangulIss  = string(rune(0xC788)) // compound final
+	hangulI    = string(rune(0xC774))
+	hangulDa   = string(rune(0xB2E4))
 )
 
 func allMatches(text, pattern string) []MatchResultICU {
@@ -72,9 +83,10 @@ func TestTextSearcherICU_PrimaryStrength(t *testing.T) {
 		// Case pairs newer than x/text's Unicode 6.2 collation tables.
 		{"Cherokee case", "x " + cherokeeUpper + " y", cherokeeLower, []MatchResultICU{{2, 3}}},
 		{"Georgian Mtavruli case", "x " + mtavruliAn + " y", georgianAn, []MatchResultICU{{2, 3}}},
-		// A lower-cased rune of another byte length (U+0130 is two bytes,
-		// "i" is one): offsets are still the text's own.
-		{"offsets after a length-changing lower-case", string(rune(0x0130)) + " abc", "ABC", []MatchResultICU{{3, 3}}},
+		{"case fold with no upper or lower pair", "x " + string(rune(0x1C80)) + " y", string(rune(0x0432)), []MatchResultICU{{2, 3}}}, // CYRILLIC SMALL LETTER ROUNDED VE (Unicode 9) against VE
+		// The Kelvin sign (three bytes) is prepared as "K" (one byte):
+		// offsets are still the text's own.
+		{"offsets after a length-changing preparation", kelvinSign + " abc", "ABC", []MatchResultICU{{4, 3}}},
 		{"empty text", "", "abc", nil},
 	}
 	for _, tc := range cases {
@@ -133,9 +145,10 @@ func TestTextSearcherICU_KanaMatch(t *testing.T) {
 }
 
 // TestTextSearcherICU_SetOffsetAfterLengthChange: SetOffset takes an offset
-// in the text as given, also when lower-casing moved the bytes after it.
+// in the text as given, also when preparing the text moved the bytes after
+// it.
 func TestTextSearcherICU_SetOffsetAfterLengthChange(t *testing.T) {
-	text := string(rune(0x0130)) + " me me"
+	text := kelvinSign + " " + hangulTtae + " me me"
 	var s TextSearcherICU
 	s.SetPattern("me")
 	s.SetText(text)
@@ -143,4 +156,70 @@ func TestTextSearcherICU_SetOffsetAfterLengthChange(t *testing.T) {
 	if m, ok := s.NextMatchResult(); !ok || m != (MatchResultICU{len(text) - 2, 2}) {
 		t.Errorf("got %v, %v; want {%d 2}, true", m, ok, len(text)-2)
 	}
+}
+
+// TestTextSearcherICU_Hangul: x/text's search mishandles most precomposed
+// Hangul syllables; prepareForCollation hands it conjoining jamo instead.
+// Offsets and lengths are those of the text as given.
+func TestTextSearcherICU_Hangul(t *testing.T) {
+	decomposedIss := string([]rune{0x110B, 0x1175, 0x11BB}) // the jamo of hangulIss
+	cases := []struct {
+		name, text, pattern string
+		want                []MatchResultICU
+	}{
+		{"doubled initial and compound vowel", hangulGeu + " " + hangulTtae + " " + hangulGan, hangulTtae, []MatchResultICU{{4, 3}}},
+		{"different vowels", hangulGe, hangulGae, nil},
+		{"compound final against none", hangulIss + hangulDa, hangulI + hangulDa, nil},
+		{"a syllable in between is not skipped", hangulGeu + hangulTtae + hangulGan, hangulGeu + hangulGan, nil},
+		// Part of a syllable is not a match: U+AC00 is the lead and vowel
+		// of U+AC01, and U+1100 is its lead.
+		{"a syllable against one with a final added", "x" + string(rune(0xAC01)) + "y", string(rune(0xAC00)), nil},
+		{"a lead jamo against a syllable", string(rune(0xAC00)), string(rune(0x1100)), nil},
+		{"found after a partial candidate", " " + string(rune(0xAC01)) + " " + string(rune(0xAC00)), string(rune(0xAC00)), []MatchResultICU{{5, 3}}},
+		{"jamo pattern against a precomposed syllable", hangulIss + hangulDa, decomposedIss + hangulDa, []MatchResultICU{{0, 6}}},
+		{"precomposed pattern against jamo", decomposedIss + hangulDa, hangulIss + hangulDa, []MatchResultICU{{0, 12}}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := allMatches(tc.text, tc.pattern); !reflect.DeepEqual(got, tc.want) {
+				t.Errorf("matches of %q in %q = %v, want %v", tc.pattern, tc.text, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestTextSearcherICU_EveryLetterAndDigitMatchesItself sweeps every letter
+// and number in Unicode: each must be found, whole, in a text that holds
+// it, unless collation ignores it. It is how a script that x/text's search
+// loses (as it lost Hangul) would show up; it does not check what a
+// character equals besides itself.
+func TestTextSearcherICU_EveryLetterAndDigitMatchesItself(t *testing.T) {
+	var s TextSearcherICU
+	var failed []rune
+	ignored := 0
+	for r := rune(0x80); r <= unicode.MaxRune; r++ {
+		if !unicode.IsLetter(r) && !unicode.IsNumber(r) {
+			continue
+		}
+		s.SetPattern(string(r))
+		if s.pattern == nil {
+			ignored++
+			continue
+		}
+		// The fillers are punctuation, which no letter or number equals.
+		s.SetText("- " + string(r) + " -")
+		m, ok := s.NextMatchResult()
+		if !ok || m != (MatchResultICU{2, len(string(r))}) {
+			failed = append(failed, r)
+		}
+	}
+	if len(failed) > 0 {
+		t.Errorf("%d letters or numbers do not match themselves, first ones: %U", len(failed), failed[:min(len(failed), 30)])
+	}
+	// Extenders and modifier signs with no primary weight (the Arabic
+	// tatweel, for one). A jump in this count means a script went missing.
+	if ignored > 40 {
+		t.Errorf("%d letters or numbers are treated as ignorable, want at most 40", ignored)
+	}
+	t.Logf("%d ignorable", ignored)
 }

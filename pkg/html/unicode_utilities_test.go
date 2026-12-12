@@ -41,26 +41,34 @@ func TestFoldQuoteMarksAndSoftHyphens(t *testing.T) {
 }
 
 // TestMapRunes_OriginOnlyWhenBytesMove: a mapping that keeps every rune's
-// byte length needs no offset map, and one that changes a length part-way
-// maps the bytes before it to themselves.
+// byte length needs no offset map; one that changes a length part-way maps
+// the bytes before it to themselves, and every byte of a rune that became
+// several to that rune's start.
 func TestMapRunes_OriginOnlyWhenBytesMove(t *testing.T) {
-	upper := func(r rune) rune {
+	upper := func(dst []rune, r rune) []rune {
 		if r >= 'a' && r <= 'z' {
-			return r - 'a' + 'A'
+			r += 'A' - 'a'
 		}
-		return r
+		return append(dst, r)
 	}
 	if got := mapRunes("abc "+eAcute, upper); got.text != "ABC "+eAcute || got.origin != nil {
 		t.Errorf("same-length mapping = %+v, want ABC + accent with a nil origin", got)
 	}
-	// U+0130 (two bytes) lower-cases to "i" (one byte).
-	got := mapRunes("ab"+string(rune(0x0130))+"c", func(r rune) rune {
-		if r == 0x0130 {
-			return 'i'
+	// The two-byte accented letter becomes "e" (one byte) and "x" becomes
+	// "xyz" (three).
+	got := mapRunes("ab"+eAcute+"xc", func(dst []rune, r rune) []rune {
+		switch r {
+		case 0x00E9:
+			return append(dst, 'e')
+		case 'x':
+			return append(dst, 'x', 'y', 'z')
 		}
-		return r
+		return append(dst, r)
 	})
-	if want := []int{0, 1, 2, 4, 5}; got.text != "abic" || !reflect.DeepEqual(got.origin, want) {
-		t.Errorf("length-changing mapping = %+v, want abic with origin %v", got, want)
+	if want := []int{0, 1, 2, 4, 4, 4, 5, 6}; got.text != "abexyzc" || !reflect.DeepEqual(got.origin, want) {
+		t.Errorf("length-changing mapping = %+v, want abexyzc with origin %v", got, want)
+	}
+	if at := got.mappedOffset(5); at != 6 {
+		t.Errorf("mappedOffset(5) = %d, want 6 (the c)", at)
 	}
 }

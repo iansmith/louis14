@@ -27,24 +27,32 @@ func foldQuoteMarkOrSoftHyphen(r rune) rune {
 	return r
 }
 
-// mappedText is a string after a rune-for-rune mapping (the quote fold
-// below, or the searcher's lower-casing), with the way back to the
-// original. Blink maps UTF-16 in place, one code unit for one; in
-// UTF-8 a mapping can change the byte length, so origin maps each byte
-// offset of text to the byte offset it came from. A nil origin means no
-// offset moved.
+// mappedText is a string after a mapping of its runes (the quote fold
+// below, or the searcher's prepareForCollation), with the way back to the
+// original. Blink maps UTF-16 in place, one code unit for one; here a
+// mapping can change the byte length or turn one rune into several, so
+// origin maps each byte offset of text to the byte offset of the rune it
+// came from. A nil origin means every offset is its own.
 type mappedText struct {
 	text   string
 	origin []int
 }
 
 // originOffset converts a byte offset in the mapped text, on a rune
-// boundary, to the byte offset in the original string.
+// boundary, to the byte offset in the original string. An offset inside
+// what one original rune mapped to gives that rune's start.
 func (f mappedText) originOffset(offset int) int {
 	if f.origin == nil {
 		return offset
 	}
 	return f.origin[offset]
+}
+
+// atOriginBoundary reports whether a byte offset in the mapped text, on a
+// rune boundary, is where a rune of the original starts or ends, rather
+// than inside what one rune became.
+func (f mappedText) atOriginBoundary(offset int) bool {
+	return f.origin == nil || offset == 0 || f.origin[offset-1] != f.origin[offset]
 }
 
 // mappedOffset is the inverse of originOffset: a byte offset in the original
@@ -56,10 +64,17 @@ func (f mappedText) mappedOffset(offset int) int {
 	return sort.SearchInts(f.origin, offset)
 }
 
+// runeMapping appends what r maps to (one rune or several) to dst.
+type runeMapping func(dst []rune, r rune) []rune
+
 // mapRunes applies mapping to every rune of s. The offset map is built only
-// from the first rune whose mapping changes its byte length.
-func mapRunes(s string, mapping func(rune) rune) mappedText {
-	first := strings.IndexFunc(s, func(r rune) bool { return mapping(r) != r })
+// from the first rune that changes its byte length or becomes several.
+func mapRunes(s string, mapping runeMapping) mappedText {
+	var scratch [4]rune
+	first := strings.IndexFunc(s, func(r rune) bool {
+		mapped := mapping(scratch[:0], r)
+		return len(mapped) != 1 || mapped[0] != r
+	})
 	if first < 0 {
 		return mappedText{text: s}
 	}
@@ -70,13 +85,17 @@ func mapRunes(s string, mapping func(rune) rune) mappedText {
 	for i := first; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		before := b.Len()
-		if mapped := mapping(r); mapped != r {
-			b.WriteRune(mapped)
-		} else {
+		mapped := mapping(scratch[:0], r)
+		if len(mapped) == 1 && mapped[0] == r {
+			// Copied as bytes, so invalid UTF-8 stays what it was.
 			b.WriteString(s[i : i+size])
+		} else {
+			for _, m := range mapped {
+				b.WriteRune(m)
+			}
 		}
 		written := b.Len() - before
-		if origin == nil && written != size {
+		if origin == nil && (written != size || len(mapped) > 1) {
 			// Nothing moved before this rune: offsets so far are their own.
 			origin = make([]int, before, len(s)+1)
 			for j := range origin {
@@ -99,7 +118,9 @@ func mapRunes(s string, mapping func(rune) rune) mappedText {
 // foldQuoteMarksAndSoftHyphens mirrors Blink's FoldQuoteMarksAndSoftHyphens
 // (unicode_utilities.cc:65-69).
 func foldQuoteMarksAndSoftHyphens(s string) mappedText {
-	return mapRunes(s, foldQuoteMarkOrSoftHyphen)
+	return mapRunes(s, func(dst []rune, r rune) []rune {
+		return append(dst, foldQuoteMarkOrSoftHyphen(r))
+	})
 }
 
 // isKanaLetter mirrors Blink's IsKanaLetter (unicode_utilities.cc:147-163).
