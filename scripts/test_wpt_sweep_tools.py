@@ -52,6 +52,11 @@ def xfail_line(section, test):
     return f"    x_test.go:1: XFAIL: {section}/{test} — reason"
 
 
+def unexpected_pass_line(section, test):
+    """The runner's error for a listed test that passes; it then reports the test as FAIL."""
+    return f'    x_test.go:1: UNEXPECTED PASS: "{section}/{test}" is listed in expected_failures.txt but now passes'
+
+
 def write_fyi(fyi_dir, section, results):
     """results: {test path inside the section: (chrome status, edge status)}."""
     rows = [{"test": wptfyi.wpt_path(section, test),
@@ -154,6 +159,12 @@ class XfailAudit(unittest.TestCase):
         self.assertEqual({t["test"]: (t["louis14"], t["disposition"]) for t in inv["tests"]},
                          {"skipped.html": ("NOT-PASSING", "ticketed:LOU-7"), "passes.html": ("PASS", "fixed:unattributed")})
 
+    def test_a_not_passing_row_survives_a_sweep_of_fail_lists_only(self):
+        os.remove(os.path.join(self.sweep, "css-ruby-base-out.txt"))
+        prev = self.previous({"skipped.html": ("NOT-PASSING", "ticketed:LOU-7")})
+        inv = inventory.build(self.sweep, self.fyi, prev, [], "base")
+        self.assertEqual([(t["louis14"], t["disposition"]) for t in inv["tests"]], [("NOT-PASSING", "ticketed:LOU-7")])
+
     def test_rows_of_a_section_no_longer_swept_are_dropped(self):
         prev = self.previous({})
         prev["tests"].append({"section": "css-retired", "test": "r.html", "louis14": "FAIL", "disposition": "todo"})
@@ -188,7 +199,10 @@ class Gate(unittest.TestCase):
         self.root = os.path.realpath(os.path.join(self.tmp.name, "repo"))
         os.makedirs(self.root)
         self.git("init", "-q", "-b", "master")
-        self.git("commit", "-q", "--allow-empty", "-m", "base")
+        write(os.path.join(self.root, "pkg", "visualtest", "expected_failures.txt"),
+              "# comment\ncss-ruby/listed.html\treason\n")
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "base")
         self.base = self.git("rev-parse", "HEAD")
         self.git("update-ref", "refs/remotes/origin/master", self.base)
         self.git("checkout", "-q", "-b", "fix/thing")
@@ -200,11 +214,13 @@ class Gate(unittest.TestCase):
         })
         self.baseline = os.path.join(self.root, "scratch", "baseline-" + self.base[:8])
         self.out = os.path.join(self.root, "scratch", "gate-out")
-        self.tests = ["a.html", "b.html", "sub/c.html", "blink-fails.html", "local-only.html"]
+        self.tests = ["a.html", "b.html", "sub/c.html", "blink-fails.html", "local-only.html", "listed.html"]
+        self.base_xfails = ["listed.html"]  # the merge-base's expected_failures.txt
         self.base_fails = ["a.html"]  # what a sweep of the merge-base tree finds
         self.head_fails = ["a.html"]  # what a sweep of the branch finds
         self.head_skips = []
-        self.head_xfails = []  # tests the branch lists in expected_failures.txt
+        self.head_xfails = ["listed.html"]  # tests the branch lists in expected_failures.txt
+        self.head_unexpected_passes = []  # listed tests that pass: the runner fails them
         self.head_added = []  # tests the branch adds to the corpus
         self.fails_alone = set()
         self.sweeps = []
@@ -218,16 +234,18 @@ class Gate(unittest.TestCase):
     def base_list(self, section, tests):
         """Leave a base sweep of the section in the baseline directory."""
         self.base_fails = tests
-        self.write_sweep(self.baseline, section, "base", self.tests, tests)
+        self.write_sweep(self.baseline, section, "base", self.tests, tests, xfailed=self.base_xfails)
 
-    def write_sweep(self, outdir, section, label, ran, failed, skipped=(), xfailed=()):
+    def write_sweep(self, outdir, section, label, ran, failed, skipped=(), xfailed=(), unexpected=()):
         """The two files wpt-sweep.sh writes."""
+        failed = list(failed) + [t for t in unexpected if t in ran]
         write_lines(wptsweep.sweep_file(outdir, section, label, "fails"), sorted(failed))
         if wptsweep.SETUP_FAILED in failed:
             return
         status = {t: "FAIL" if t in failed else "SKIP" if t in skipped else "PASS" for t in ran}
         write_lines(wptsweep.sweep_file(outdir, section, label, "out"),
-                    [xfail_line(section, t) for t in ran if t in xfailed]
+                    [xfail_line(section, t) for t in ran if t in xfailed and t not in failed]
+                    + [unexpected_pass_line(section, t) for t in ran if t in unexpected]
                     + [result_line(section, t, st) for t, st in status.items()])
 
     def sweep(self, tree, section, label, outdir, only=""):
@@ -235,13 +253,14 @@ class Gate(unittest.TestCase):
         self.sweeps.append((tree, section, only))
         head_tests = self.tests + self.head_added
         if label == "base":
-            self.write_sweep(outdir, section, label, self.tests, self.base_fails)
+            self.write_sweep(outdir, section, label, self.tests, self.base_fails, xfailed=self.base_xfails)
         elif only:
             ran = [t for t in head_tests if gate.run_only(section, t) == only]
             self.write_sweep(outdir, section, label, ran, [t for t in ran if t in self.fails_alone],
                              xfailed=self.head_xfails)
         else:
-            self.write_sweep(outdir, section, label, head_tests, self.head_fails, self.head_skips, self.head_xfails)
+            self.write_sweep(outdir, section, label, head_tests, self.head_fails, self.head_skips,
+                             self.head_xfails, self.head_unexpected_passes)
 
     def run_gate(self, sections=("css-ruby",), base_tree=None):
         buf = io.StringIO()
@@ -289,21 +308,21 @@ class Gate(unittest.TestCase):
     def test_a_passing_test_moved_to_the_expected_failures_is_a_regression(self):
         # The runner reports an expected failure as PASS and leaves it out of the fail list.
         self.base_list("css-ruby", ["a.html"])
-        self.head_xfails = ["b.html"]
+        self.head_xfails.append("b.html")
         code, report = self.run_gate()
         self.assertEqual(code, 1, report)
         self.assertIn("css-ruby/b.html", report)
 
     def test_an_expected_failure_blink_also_fails_is_allowed(self):
         self.base_list("css-ruby", ["a.html"])
-        self.head_xfails = ["blink-fails.html"]
+        self.head_xfails.append("blink-fails.html")
         code, report = self.run_gate()
         self.assertEqual(code, 0, report)
         self.assertIn("css-ruby/blink-fails.html", report)
 
     def test_a_failing_test_moved_to_the_expected_failures_is_not_fixed(self):
         self.base_list("css-ruby", ["a.html", "b.html"])
-        self.head_xfails = ["b.html"]
+        self.head_xfails.append("b.html")
         code, report = self.run_gate()
         self.assertEqual(code, 0, report)
         self.assertNotIn("FIXED", report)
@@ -317,6 +336,39 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("css-ruby/sub/c.html", report)
         self.assertIn("FIXED (FAIL->PASS): 2", report)
+
+    def test_a_listed_test_that_now_passes_fails_the_gate(self):
+        # go test is red until the entry is removed from expected_failures.txt.
+        self.base_list("css-ruby", ["a.html"])
+        self.head_unexpected_passes = ["listed.html"]
+        code, report = self.run_gate()
+        self.assertEqual(code, 1, report)
+        self.assertIn("css-ruby/listed.html", report)
+        self.assertEqual(len(self.sweeps), 1, "nothing to rerun")
+
+    def test_an_entry_removed_from_the_expected_failures_is_not_a_regression(self):
+        self.base_list("css-ruby", ["a.html"])
+        self.head_xfails = []
+        self.head_fails = ["a.html", "listed.html"]
+        code, report = self.run_gate()
+        self.assertEqual(code, 0, report)
+        self.assertIn("css-ruby/listed.html", report)
+
+    def test_the_same_against_a_baseline_of_fail_lists_only(self):
+        # The merge-base's manifest says the test was an expected failure there.
+        write_lines(wptsweep.sweep_file(self.baseline, "css-ruby", "base", "fails"), ["a.html"])
+        self.head_xfails = []
+        self.head_fails = ["a.html", "listed.html"]
+        code, report = self.run_gate()
+        self.assertEqual(code, 0, report)
+
+    def test_a_baseline_whose_fail_list_was_edited_is_judged_by_the_fail_list(self):
+        # A derived baseline: the output is an older sweep's, the fail list is the truth.
+        self.base_list("css-ruby", ["a.html"])
+        write_lines(wptsweep.sweep_file(self.baseline, "css-ruby", "base", "fails"), ["a.html", "b.html"])
+        self.head_fails = ["a.html", "b.html"]
+        code, report = self.run_gate()
+        self.assertEqual(code, 0, report)
 
     def test_results_left_by_an_earlier_run_are_not_reused(self):
         self.base_list("css-ruby", ["a.html"])
@@ -446,6 +498,10 @@ class SweepScript(unittest.TestCase):
 
     def test_a_section_without_reftests_is_a_valid_empty_sweep(self):
         self.assertEqual(self.sweep("css-empty", ["--- PASS: TestWPTCSS3Reftests (0.01s)"]), (0, []))
+
+    def test_a_suite_that_failed_before_any_test_is_invalid(self):
+        self.assertEqual(self.sweep("css-empty", ["--- FAIL: TestWPTCSS3Reftests (0.01s)"]),
+                         (4, [wptsweep.SETUP_FAILED]))
 
     def test_a_section_that_does_not_exist_is_invalid(self):
         self.assertEqual(self.sweep("css-typo", ["--- PASS: TestWPTCSS3Reftests (0.01s)"]),
