@@ -14,6 +14,10 @@
 # (Chrome 149.0.7827.115 = Blink, Firefox 151.0.4 = Gecko, 2026-06-14).
 # Re-verify against a current wpt.fyi run before adding/removing entries.
 #
+# Re-verified 2026-12-12 against wpt.fyi run 4889934486568960 (Chrome
+# 156.0.8078.80, rev 93d221d6c7, 2026-11-02): Chrome still fails every entry
+# below, except the three marker-content tests, which no longer exist upstream.
+#
 # Format: <relpath-under-testdata-root>	<reason>.  Blank lines and #-comments ignored.
 #
 # --- css-ruby: Gecko-only ruby box-fixup / anonymous-ruby / annotation features
@@ -45,7 +49,6 @@ css-ruby/ruby-inlinize-blocks-004.html	Blink fails, Gecko passes @ f01d00b696 (G
 css-ruby/ruby-inlinize-blocks-005.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-intra-level-whitespace-003.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-intrinsic-isize-001.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
-css-ruby/ruby-intrinsic-isize-002.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-intrinsic-isize-003.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-justification-002.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
 css-ruby/ruby-lang-specific-style-001.html	Blink fails, Gecko passes @ f01d00b696 (Gecko-only ruby behavior)
@@ -87,15 +90,14 @@ css-pseudo/marker-content-007.tentative.html	Blink-faithful failure: Chrome 148 
 css-pseudo/marker-content-009.tentative.html	Blink-faithful failure: Chrome 148 FAILED @ wpt.fyi run 5113433111658496; test deleted upstream 2026-03-26 (wpt a4be91f2f7) with the layout.css.marker.restricted pref (LOU-358)
 css-pseudo/marker-content-011.tentative.html	Blink-faithful failure: Chrome 148 FAILED @ wpt.fyi run 5113433111658496; test deleted upstream 2026-03-26 (wpt a4be91f2f7) with the layout.css.marker.restricted pref (LOU-358)
 
-# --- css-pseudo: ::first-letter punctuation/digraph text selection cases
+# --- css-pseudo: ::first-letter digraph case
 #     Chrome 152.0.7923.0 (wpt.fyi master run 6255051919327232) and Edge
-#     151.0.4119.1 (master label run) both FAIL these two tests; Firefox
+#     151.0.4119.1 (master label run) both FAIL this test; Firefox
 #     154.0a1 (run 5087173069242368) passes. louis14 matches Blink's
-#     FirstLetterPseudoElement text-selection rules (FirstLetterLength
-#     punctuation handling / no digraph-aware first-letter). Verified via
-#     wpt.fyi search API with pinned master run IDs, 2026-07-01. See LOU-359.
+#     FirstLetterPseudoElement rules (no digraph-aware first-letter).
+#     Verified via wpt.fyi search API with pinned master run IDs,
+#     2026-07-01. See LOU-359.
 css-pseudo/first-letter-digraph.html	Blink-faithful failure: digraph-aware ::first-letter is Gecko-only; Chrome 152.0.7923.0 (run 6255051919327232) and Edge 151.0.4119.1 both FAIL @ wpt.fyi (LOU-359)
-css-pseudo/first-letter-punctuation-and-space.html	Blink-faithful failure: ::first-letter punctuation-and-space selection; Chrome 152.0.7923.0 (run 6255051919327232) and Edge 151.0.4119.1 both FAIL @ wpt.fyi (LOU-359)
 
 # --- css-multicol: max-content sizing with non-auto column-width.
 #     multicol-width-005 case 1 encodes the Mozilla interpretation ("'column-
