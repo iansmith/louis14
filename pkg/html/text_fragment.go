@@ -185,49 +185,46 @@ func NonRenderedTextContainerTag(tag string) bool {
 	return false
 }
 
-// findCaseInsensitive returns the byte index of the first WORD-BOUNDED
-// occurrence of substr in corpus starting at-or-after fromByte, comparing
-// case-insensitively, or -1 if not found. Mirrors Blink's
-// FindOptions().SetCaseInsensitive(true) (confirmed against live Blink
-// source, text_fragment_finder.cc — see text_fragment.go's file doc
-// comment for the verification trail) PLUS the word-boundary requirement
-// also confirmed in that file: every FindMatchInRange call in
+// findWordBounded returns the byte span [start, end) of the first
+// WORD-BOUNDED match of pattern in text at or after fromByte. Mirrors
+// Blink's FindOptions().SetCaseInsensitive(true) (text_fragment_finder.cc)
+// plus its word-boundary requirement: every FindMatchInRange call in
 // TextFragmentFinder::FindTextStart passes word_start_bounded=true, and
 // word_end_bounded computes to `!selector_.End().empty() ||
-// selector_.Suffix().empty()` — which is unconditionally true for every
-// LOU-349 target test (none use the suffix qualifier this port omits, see
-// TextFragmentSelector's doc comment), so both boundaries are always
-// required here. Without this, target-text-003.html's `text=me` directive
-// matched the "me" inside "seg-me-nts" (a substring of the page's own
-// "...two segments..." sentence) before ever reaching the real "me" in
-// "match me" — isWordBoundary's doc comment has the regression-test
-// citation.
+// selector_.Suffix().empty()`, which is always true here (the suffix
+// qualifier is not ported, see TextFragmentSelector's doc comment), so both
+// boundaries are always required. Without this, target-text-003.html's
+// `text=me` directive matched the "me" inside "segments" before ever
+// reaching the real "me" in "match me"; isWordBoundary's doc comment has
+// the regression-test citation.
 //
-// A match candidate that fails the word-boundary check is rejected and the
-// search resumes from candidate+1 (NOT candidate+len(substr) — an
-// overlapping word-bounded occurrence starting one byte later must still
-// be reachable, though no LOU-349 target test currently exercises that
-// edge case).
+// A candidate that fails the word-boundary check is rejected and the search
+// goes on from the END of that candidate, as Blink's does
+// (TextFragmentFinder::OnFindMatchInRangeComplete,
+// text_fragment_finder.cc:156, `search_range->SetStart(match.EndPosition())`
+// @ Chromium a9f50e52), which is where the searcher already stands.
 //
-// Whitespace is NOT collapsed/normalized before comparison — the
-// documented fallback for the (unverified this session) whitespace-
-// handling question, sufficient for every LOU-349 target test's
-// single-space-separated phrases.
-func findCaseInsensitive(corpus string, fromByte int, substr string) int {
-	lowerCorpus := strings.ToLower(corpus)
-	lowerSubstr := strings.ToLower(substr)
-	for searchFrom := fromByte; searchFrom <= len(lowerCorpus); {
-		idx := strings.Index(lowerCorpus[searchFrom:], lowerSubstr)
-		if idx < 0 {
-			return -1
+// The comparison itself is Blink's: TextSearcherICU searches at primary
+// collation strength (see text_searcher_icu.go), so the match can be longer
+// or shorter in bytes than the pattern and its end comes from the searcher.
+// The searcher's text is already folded by foldQuoteMarksAndSoftHyphens and
+// the pattern is folded here. The word-boundary check runs on that folded
+// text; Blink's IsWordBounded (text_fragment_finder.cc:33) reads the
+// unfolded text of the node, which gives the same answer because the fold
+// only swaps one non-word character for another.
+func findWordBounded(searcher *TextSearcherICU, fromByte int, pattern string) (start, end int, ok bool) {
+	searcher.SetPattern(foldQuoteMarksAndSoftHyphens(pattern).text)
+	searcher.SetOffset(fromByte)
+	for {
+		match, found := searcher.NextMatchResult()
+		if !found {
+			return 0, 0, false
 		}
-		candidate := searchFrom + idx
-		if isWordBoundary(corpus, candidate) && isWordBoundary(corpus, candidate+len(substr)) {
-			return candidate
+		start, end = match.Start, match.Start+match.Length
+		if isWordBoundary(searcher.text, start) && isWordBoundary(searcher.text, end) {
+			return start, end, true
 		}
-		searchFrom = candidate + 1
 	}
-	return -1
 }
 
 // isWordBoundary reports whether byte offset pos in s is a word boundary:
@@ -235,7 +232,7 @@ func findCaseInsensitive(corpus string, fromByte int, substr string) int {
 // before and after are not BOTH "word" runes (letters, digits, or
 // underscore — mirrors Blink's WTF::IsWordBoundary helper's general
 // shape, gated on the verified word_start_bounded/word_end_bounded=true
-// requirement documented on findCaseInsensitive above; full Unicode
+// requirement documented on findWordBounded above; full Unicode
 // word-segmentation (UAX #29) is not replicated, but every LOU-349 target
 // test's match boundaries fall on plain ASCII space/punctuation, where
 // this simpler letter/digit/underscore check agrees with UAX #29).
@@ -282,21 +279,25 @@ func isWordRune(r rune) bool {
 // directive fails to resolve.
 func FindTextFragmentMatches(root *Node, selectors []TextFragmentSelector) []*Range {
 	runs, corpus := collectTextRuns(root)
+	// Blink's FindBuffer folds the text it searches and each pattern
+	// (find_buffer.cc:468 and :416 @ Chromium a9f50e52).
+	buffer := foldQuoteMarksAndSoftHyphens(corpus)
+	var searcher TextSearcherICU
+	searcher.SetText(buffer.text)
 	var ranges []*Range
 	for _, sel := range selectors {
-		matchStart := findCaseInsensitive(corpus, 0, sel.Start)
-		if matchStart < 0 {
+		matchStart, matchEnd, ok := findWordBounded(&searcher, 0, sel.Start)
+		if !ok {
 			continue
 		}
-		matchEnd := matchStart + len(sel.Start)
 		if sel.IsRange() {
-			endStart := findCaseInsensitive(corpus, matchEnd, sel.End)
-			if endStart < 0 {
+			_, endEnd, ok := findWordBounded(&searcher, matchEnd, sel.End)
+			if !ok {
 				continue
 			}
-			matchEnd = endStart + len(sel.End)
+			matchEnd = endEnd
 		}
-		ranges = append(ranges, rangesForCorpusSpan(runs, matchStart, matchEnd)...)
+		ranges = append(ranges, rangesForCorpusSpan(runs, buffer.originOffset(matchStart), buffer.originOffset(matchEnd))...)
 	}
 	return ranges
 }

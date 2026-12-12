@@ -239,7 +239,7 @@ func TestFindTextFragmentMatches_SkipsNonRenderedSubtrees(t *testing.T) {
 // (seg-ME-nts) — a directive `text=me` must skip that mid-word occurrence
 // and match the real, word-bounded "me" later in the document. Verified
 // against live Blink source (text_fragment_finder.cc, see
-// findCaseInsensitive's doc comment): every FindMatchInRange call passes
+// findWordBounded's doc comment): every FindMatchInRange call passes
 // word_start_bounded=true, and word_end_bounded is unconditionally true
 // for every LOU-349 target test (none use the suffix qualifier).
 func TestFindTextFragmentMatches_WordBoundaryRequired(t *testing.T) {
@@ -313,12 +313,13 @@ func TestFindTextFragmentMatches_PrimaryStrengthIgnoresAccents(t *testing.T) {
 	}
 }
 
-// TestFindTextFragmentMatches_FoldsQuoteMarks: Blink folds curly and Hebrew
-// quote marks to their ASCII forms in both the pattern (find_buffer.cc:416)
-// and the page text (find_buffer.cc:468, both @ Chromium a9f50e52) before
-// searching; FoldQuoteMarkOrSoftHyphen (platform/text/unicode_utilities.cc:44)
-// lists the marks. The match is reported in the page's own byte offsets.
-func TestFindTextFragmentMatches_FoldsQuoteMarks(t *testing.T) {
+// TestFindTextFragmentMatches_FoldsQuoteMarksAndSoftHyphens: Blink folds
+// curly and Hebrew quote marks to their ASCII forms, and a soft hyphen to an
+// ignorable character, in both the pattern (find_buffer.cc:416) and the page
+// text (find_buffer.cc:468, both @ Chromium a9f50e52) before searching;
+// FoldQuoteMarkOrSoftHyphen (platform/text/unicode_utilities.cc:44) lists
+// them. The match is reported in the page's own byte offsets.
+func TestFindTextFragmentMatches_FoldsQuoteMarksAndSoftHyphens(t *testing.T) {
 	cases := []struct {
 		name, page, pattern, matched string
 	}{
@@ -329,6 +330,8 @@ func TestFindTextFragmentMatches_FoldsQuoteMarks(t *testing.T) {
 		{"left single in page", "say \u2018hi' now", "'hi'", "\u2018hi'"},
 		{"Hebrew gershayim in page", "say \u05f4hi\u05f4 now", `"hi"`, "\u05f4hi\u05f4"},
 		{"Hebrew geresh in pattern", "say 'hi' now", "\u05f3hi\u05f3", "'hi'"},
+		{"soft hyphen in page", "say co\u00adoperate now", "cooperate", "co\u00adoperate"},
+		{"soft hyphen in pattern", "say cooperate now", "co\u00adoperate", "cooperate"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -357,5 +360,18 @@ func TestFindTextFragmentMatches_RangeEndUsesMatchedLength(t *testing.T) {
 	want := len("one two\u00a0three")
 	if matches[0].StartOffset != 0 || matches[0].EndOffset != want {
 		t.Errorf("match offsets = [%d,%d), want [0,%d)", matches[0].StartOffset, matches[0].EndOffset, want)
+	}
+}
+
+// TestFindTextFragmentMatches_RejectedCandidateResumesAtItsEnd: when a
+// candidate is not word-bounded Blink searches on from the candidate's end
+// (TextFragmentFinder::OnFindMatchInRangeComplete, text_fragment_finder.cc:156
+// @ Chromium a9f50e52), so an occurrence that overlaps the rejected one is
+// not found. "a a" first matches at "ba a", which starts inside a word;
+// what is left after it, " a", holds no match.
+func TestFindTextFragmentMatches_RejectedCandidateResumesAtItsEnd(t *testing.T) {
+	matches := FindTextFragmentMatches(buildPara("ba a a"), []TextFragmentSelector{{Start: "a a"}})
+	if len(matches) != 0 {
+		t.Errorf("got %d matches ([%d,%d)), want none", len(matches), matches[0].StartOffset, matches[0].EndOffset)
 	}
 }
