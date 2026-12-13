@@ -880,3 +880,45 @@ func TestSelectionRectCrossAxis_UnitesTextAndLineBox(t *testing.T) {
 		}
 	}
 }
+
+// highlightPartDecorations recolors the originating decorations with the
+// part's color, gives a layer decoration with no color yet the fragment's
+// originating color, and points every layer decoration at the fragment's
+// style, which the painters read the direction from.
+func TestHighlightPartDecorations(t *testing.T) {
+	red := css.Color{R: 255, A: 1}
+	lime := css.Color{G: 255, A: 1}
+	blue := css.Color{B: 255, A: 1}
+	fuchsia := css.Color{R: 255, B: 255, A: 1}
+	decorating, pseudo, fragment := css.NewStyle(), css.NewStyle(), css.NewStyle()
+
+	got := highlightPartDecorations(
+		[]css.AppliedTextDecoration{{Lines: css.TextDecorationLineUnderline, Color: blue, HasColor: true, SourceStyle: decorating}},
+		[]css.AppliedTextDecoration{
+			{Lines: css.TextDecorationLineLineThrough, SourceStyle: pseudo},
+			{Lines: css.TextDecorationLineOverline, Color: fuchsia, HasColor: true, SourceStyle: pseudo},
+		},
+		red, lime, fragment)
+
+	want := []struct {
+		lines  css.TextDecorationLine
+		color  css.Color
+		source *css.Style
+	}{
+		{css.TextDecorationLineUnderline, lime, decorating},
+		{css.TextDecorationLineLineThrough, red, fragment},
+		{css.TextDecorationLineOverline, fuchsia, fragment},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d decorations, want %d", len(got), len(want))
+	}
+	for i, w := range want {
+		if got[i].Lines != w.lines || got[i].Color != w.color || !got[i].HasColor || got[i].SourceStyle != w.source {
+			t.Errorf("decoration %d = {lines %v, color %v, hasColor %v, source %p}, want {%v, %v, true, %p}",
+				i, got[i].Lines, got[i].Color, got[i].HasColor, got[i].SourceStyle, w.lines, w.color, w.source)
+		}
+	}
+	if got := highlightPartDecorations(nil, nil, red, lime, fragment); got != nil {
+		t.Errorf("no decorations: got %v, want nil", got)
+	}
+}

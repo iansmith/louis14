@@ -888,7 +888,7 @@ func bidiMirror(r rune) rune {
 // applies interpolations inside the cascade, before the decoration is built.
 //
 // Each AppliedTextDecoration entry carries a SourceStyle pointer (set in
-// computeOwnTextDecorationContribution) so we can re-resolve even on
+// OwnTextDecorationContribution) so we can re-resolve even on
 // descendant styles that only hold an inherited copy of the vector — without
 // needing to walk the DOM tree or track originating nodes separately.
 func recomputeTextDecorationInsets(styles map[*html.Node]*css.Style) {

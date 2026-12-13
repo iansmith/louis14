@@ -4719,30 +4719,13 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				r.dc.DrawRectangle(r.selectionBackgroundRect(box, &segBox, seg, fontID, layer, crossOrigin, crossExtent))
 				r.dc.Fill()
 			}
-			if seg.textColor != nil || seg.decorationColor != nil {
-				// ::selection { text-decoration-color: ... } alone (no
-				// `color`) must still recolor the decoration — fall back
-				// to the segment's own current TextColor so
-				// setLayerColorOverride applies decorationColor without
-				// also overriding the (unauthored) text color.
-				textColor := segLayer.TextColor
-				if seg.textColor != nil {
-					textColor = *seg.textColor
-				}
-				r.setLayerColorOverride(&segLayer, textColor, seg.decorationColor)
+			originatingColor := segLayer.TextColor
+			if seg.textColor != nil {
+				segLayer.TextColor = *seg.textColor
 			}
-			if seg.hasOwnDecoration {
-				applySelectionOwnDecoration(&segLayer, seg.decorationLine)
-				// The newly-introduced decoration must paint in
-				// ::selection's own color (set above when textColor !=
-				// nil; when ::selection set decoration but not color,
-				// TextDecorationColor already defaults to currentColor
-				// via paint_layer.go's normal resolution, which is
-				// correct since GetTextDecorationColor's own currentColor
-				// fallback resolves against the (possibly UA-default)
-				// ::selection color computed by ComputePseudoElementStyle
-				// — see resolveSelectionPseudoStyle).
-			}
+			segLayer.TextDecorationColor = segLayer.TextColor
+			segLayer.AppliedTextDecorations = highlightPartDecorations(
+				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
 			if seg.hasOwnTextShadow {
 				// LOU-349: a highlight pseudo-element's OWN text-shadow
 				// (target-text-shadow-horizontal/-vertical.html) PAINTS
@@ -5191,52 +5174,40 @@ func uprightVerticalAdvances(layer *PaintLayer, str string, fontPath string) []f
 	return advances
 }
 
-// setLayerColorOverride applies a ::selection color override to a segment
-// layer: TextColor always overrides to textColor; TextDecorationColor
-// overrides to decorationColor (falling back to textColor, i.e.
-// currentColor semantics, when decorationColor is nil); and EVERY
-// AppliedTextDecorations entry is recolored to that resolved decoration
-// color — not just entries with HasColor == false (currentColor at the
-// originating element). Per CSS Pseudo-4 §highlight-painting: "The
-// element's own text decorations... are thus drawn in the pseudo-element's
-// own color when that is not currentColor, regardless of their ORIGINAL
-// COLOR OR FILL SPECIFICATIONS" (selection-originating-decoration-color.html
-// quotes this verbatim — its <main> has an EXPLICIT
-// `text-decoration: 0.125em black solid line-through` (HasColor == true,
-// not currentColor), and the test still asserts the selected portion's
-// strikethrough recolors to ::selection's green). decorationColor here is
-// always a concrete resolved RGB by the time this function runs (never
-// literally "currentColor"), so the spec's "when that is not currentColor"
-// carve-out is already satisfied — always recoloring is correct.
-func (r *Renderer) setLayerColorOverride(layer *PaintLayer, textColor css.Color, decorationColor *css.Color) {
-	layer.TextColor = textColor
-	if decorationColor != nil {
-		layer.TextDecorationColor = *decorationColor
-	} else {
-		layer.TextDecorationColor = textColor
+// highlightPartDecorations is the decorations of a highlighted part of a
+// text fragment, in paint order: the originating element's, in the part's
+// current color whatever their own, then each active highlight layer's own
+// (HighlightPainter::PaintDecorationsExceptLineThrough and
+// PaintDecorationsOnlyLineThrough, core/paint/highlight_painter.cc:
+// 1141-1255 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, where
+// SetHighlightOverrideColor(part.style.current_color) recolors the
+// originating ones; TextDecorationInfo::LineColor,
+// core/paint/text_decoration_info.cc:408-423). A layer's decoration with
+// no color yet takes originatingColor, the fragment's own text color: the
+// color chain below it reached the originating element
+// (HighlightStyleUtils::ResolveColorsFromPreviousLayer,
+// core/highlight/highlight_style_utils.cc:544-577). A layer's decoration
+// decorates the fragment itself, so its SourceStyle, which gives the
+// painters the decorating box's direction, is fragmentStyle: a highlight
+// pseudo style inherits its direction from the parent highlight style,
+// not from the originating element.
+func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, originatingColor, partColor css.Color, fragmentStyle *css.Style) []css.AppliedTextDecoration {
+	if len(originating)+len(layers) == 0 {
+		return nil
 	}
-	if len(layer.AppliedTextDecorations) > 0 {
-		decorations := make([]css.AppliedTextDecoration, len(layer.AppliedTextDecorations))
-		copy(decorations, layer.AppliedTextDecorations)
-		for i := range decorations {
-			decorations[i].Color = layer.TextDecorationColor
-			decorations[i].HasColor = true
+	decorations := make([]css.AppliedTextDecoration, 0, len(originating)+len(layers))
+	for _, td := range originating {
+		td.Color, td.HasColor = partColor, true
+		decorations = append(decorations, td)
+	}
+	for _, td := range layers {
+		if !td.HasColor {
+			td.Color, td.HasColor = originatingColor, true
 		}
-		layer.AppliedTextDecorations = decorations
+		td.SourceStyle = fragmentStyle
+		decorations = append(decorations, td)
 	}
-}
-
-// applySelectionOwnDecoration sets layer.TextDecoration to ::selection's
-// own text-decoration-line (active-selection-014.html: `div::selection {
-// text-decoration: underline }` on a div with no decoration of its own).
-// Only takes effect via the legacy single-decoration field — the
-// AppliedTextDecorations vector is reserved for decorations the
-// ORIGINATING element's cascade produced (recolored, not introduced, by
-// setLayerColorOverride above); a ::selection-introduced decoration has no
-// originating-element source to carry decorating-box continuity metadata
-// for, so the simpler legacy field is the correct mechanism here.
-func applySelectionOwnDecoration(layer *PaintLayer, line css.TextDecoration) {
-	layer.TextDecoration = line
+	return decorations
 }
 
 // drawTextSegment is drawText's original single-color paint body —
@@ -6526,9 +6497,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 		// unrounded fractional ascent (e.g. font-size: 300%) lands the
 		// 1px-thick rect straddling a pixel boundary, which the
 		// antialiased rasterizer spreads across two rows instead of one —
-		// a 1px-too-tall underline vs. the WPT reference
-		// (active-selection-014.html, LOU-344: ::selection's own
-		// text-decoration takes this legacy path).
+		// a 1px-too-tall underline.
 		centerY = math.Round(box.Y + ascent + layer.TextUnderlineOffset)
 		rectTop = centerY // already Blink's paint_underline_offset (rect TOP)
 		wavyOffset = doubleOffsetFromThickness(thickness)
