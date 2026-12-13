@@ -61,6 +61,9 @@ func IsRootEditableElement(node *Node) bool {
 // does not check focusability.
 func (d *Document) FocusElement(element *Node, suppressFocusVisible, updateSelection bool) {
 	d.SetFocusedElement(element)
+	if element == nil || d.FocusedElement != element {
+		return // SetFocusedElement refused it
+	}
 	element.FocusVisibleSuppressed = suppressFocusVisible
 	if updateSelection {
 		d.UpdateSelectionOnFocus(element)

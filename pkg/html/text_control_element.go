@@ -61,7 +61,11 @@ func IsTextControl(node *Node) bool {
 //     (SetSelectionRange, :600-636).
 //
 // An element that is not a text control is only focused: SetSelectionRange
-// returns before touching the selection (:579-580).
+// returns before touching the selection (:579-580). A control that cannot
+// take focus is left alone: Element::Focus returns for a node that is not
+// connected or not focusable (core/dom/element.cc:8305, :8369), and
+// SetSelectionRange only caches the range of an unfocused control
+// (:593-598).
 //
 // louis14 has no inner editor element. A <textarea>'s text children are
 // laid out as its content, so the range covers the control's children; an
@@ -69,12 +73,26 @@ func IsTextControl(node *Node) bool {
 // render their value. The cached range itself (selectionStart and
 // selectionEnd) and the select event are not ported.
 func (d *Document) SelectTextControl(control *Node) {
-	d.FocusElement(control, false, false)
-	if !IsTextControl(control) {
+	if !d.isConnected(control) || !isFocusableFormControl(control) {
 		return
 	}
-	d.Selection = &Range{StartContainer: control, StartOffset: 0, EndContainer: control, EndOffset: len(control.Children)}
+	d.FocusElement(control, false, false)
+	if d.FocusedElement != control || !IsTextControl(control) {
+		return
+	}
+	d.Selection = &Range{StartContainer: control, StartOffset: 0, EndContainer: control,
+		EndOffset: len(control.Children), TextControl: control}
 }
 
-// RemoveChildren stub for the RED commit (LOU-1117 review round 1).
-func (d *Document) RemoveChildren(node *Node) { node.Children = nil }
+// isFocusableFormControl reports whether a form control can take focus: it
+// is not disabled (HTMLFormControlElement::SupportsFocus,
+// core/html/forms/html_form_control_element.cc:344-347 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and, for an <input>, not in
+// the Hidden state, which has no box (IsFocusable needs a layout object).
+// A disabled ancestor <fieldset> is not considered.
+func isFocusableFormControl(control *Node) bool {
+	if _, disabled := control.GetAttribute("disabled"); disabled {
+		return false
+	}
+	return control.TagName != "input" || InputTypeName(control) != "hidden"
+}

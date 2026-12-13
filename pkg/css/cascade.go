@@ -209,8 +209,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	// display:none after JS sets `type=hidden` so the visible input box
 	// disappears.
 	if node.TagName == "input" {
-		if t, ok := node.GetAttribute("type"); ok &&
-			strings.EqualFold(strings.TrimSpace(t), "hidden") {
+		if html.InputTypeName(node) == "hidden" {
 			style.Set("display", "none")
 		}
 	}
@@ -388,11 +387,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		if _, ok := style.Get("display"); !ok {
 			style.Set("display", "inline-block")
 		}
-		inputType, _ := node.GetAttribute("type")
-		if inputType == "" {
-			inputType = "text"
-		}
-		switch inputType {
+		switch html.InputTypeName(node) {
 		case "checkbox", "radio":
 			// Do NOT inject explicit width/height for checkbox/radio. Their
 			// 13×13 default is intrinsic (see pkg/layout/intrinsic_sizing.go),

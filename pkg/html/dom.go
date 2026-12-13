@@ -524,7 +524,14 @@ type Range struct {
 	EndContainer   *Node
 	EndOffset      int
 
-	// TextControl: stub for the RED commit (LOU-1117 review round 1).
+	// TextControl is the text control whose inner editor holds the range,
+	// or nil for a range in the document's tree. louis14 has no inner
+	// editor element: a range select() makes covers the control's own
+	// children instead, and this field records that it stands for a
+	// position in the control's UA shadow tree, which the Selection API
+	// reports at the host (DomSelection::ShadowAdjustedNode,
+	// core/editing/dom_selection.cc:906-934 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	TextControl *Node
 }
 
@@ -627,6 +634,24 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 		}
 		adjustRangeForRemoval(r, removed, parent, idx)
 	}
+}
+
+// RemoveChildren removes all of node's children. Mirrors
+// ContainerNode::RemoveChildren (core/dom/container_node.cc:1105-1125 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose
+// Document::NodeChildrenWillBeRemoved (core/dom/document.cc:6319-6338)
+// moves every live-range boundary inside node to (node, 0). Running each
+// child's removal steps (NotifyNodeDetached) last child first, while the
+// children are still attached, gives that result: each child is the last
+// one when its turn comes.
+func (d *Document) RemoveChildren(node *Node) {
+	for i := len(node.Children) - 1; i >= 0; i-- {
+		d.NotifyNodeDetached(node.Children[i])
+	}
+	for _, c := range node.Children {
+		c.Parent = nil
+	}
+	node.Children = nil
 }
 
 // adjustRangeForRemoval applies the DOM §4.2.3 boundary-point adjustments

@@ -1120,4 +1120,3 @@ func TestHighlightNameEscapedParen(t *testing.T) {
 		t.Errorf(`::highlight(a\)) pseudo-element = %q, want highlight(a\))`, pe)
 	}
 }
-

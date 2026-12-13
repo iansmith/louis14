@@ -1133,14 +1133,14 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	}
 	switch key {
 	case "textContent":
-		setTextContent(e.node, val.String())
+		setTextContent(e.ctx.doc, e.node, val.String())
 		return true
 	case "innerText":
 		// See the getter comment above. Assigning innerText replaces all
 		// children with a single text node containing the assigned value,
 		// matching the simple "td.innerText = 'X'" pattern that WPT
 		// dynamic-DOM reftests use to populate cells.
-		setTextContent(e.node, val.String())
+		setTextContent(e.ctx.doc, e.node, val.String())
 		return true
 	case "className":
 		if e.node.Attributes == nil {
@@ -1223,7 +1223,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			e.node.Attributes["value"] = val.String()
 			return true
 		case "textarea":
-			setTextContent(e.node, val.String())
+			setTextContent(e.ctx.doc, e.node, val.String())
 			return true
 		}
 		return false
@@ -1414,8 +1414,8 @@ func getTextContent(node *html.Node) string {
 }
 
 // setTextContent replaces all children with a single text node.
-func setTextContent(node *html.Node, text string) {
-	node.Children = nil
+func setTextContent(doc *html.Document, node *html.Node, text string) {
+	doc.RemoveChildren(node)
 	if text != "" {
 		node.AppendText(text)
 	}
