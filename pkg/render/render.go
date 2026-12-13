@@ -4629,15 +4629,28 @@ func sidewaysUnderlineGoesRight(layer *PaintLayer) bool {
 	return layer.IsSidewaysLR
 }
 
-// drawText paints a text fragment, splitting it into pre-selection /
-// selected / post-selection segments when the LOU-344 selection context
-// (Renderer.SetSelectionContext) has an active Range overlapping this
-// fragment's originating text node. Each segment recurses into
-// drawTextSegment with its own (possibly color-overridden) shallow-copied
-// Box+PaintLayer — see selection_paint.go's computeSelectionSegments for
-// the split computation and pkg/render/selection_paint.go's file doc
-// comment for why this happens at paint time rather than via pkg/layout
-// plumbing.
+// textShadowMode is TextPainter::ShadowMode (core/paint/text_painter.h:91 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): what one drawTextSegment call
+// paints of a text run.
+type textShadowMode int
+
+const (
+	bothShadowsAndTextProper textShadowMode = iota
+	shadowsOnly
+	textProperOnly
+)
+
+// drawText paints a text fragment as TextFragmentPainter::Paint does
+// (core/paint/text_fragment_painter.cc:736-776 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no highlight over it
+// (kNoHighlights) it is one drawTextSegment. Otherwise (kOverlay; see
+// selection_paint.go's computeSelectionSegments for the parts) the
+// originating shadow is painted for the whole fragment
+// (HighlightPainter::PaintOriginatingShadow), then the highlight overlays
+// (HighlightPainter::PaintHighlightOverlays, core/paint/
+// highlight_painter.cc:847-996): each layer's backgrounds and then its own
+// shadows, bottom layer first, and last each part's decorations and text
+// proper, clipped to the part.
 func (r *Renderer) drawText(layer *PaintLayer) {
 	box := layer.Box
 	if box == nil {
@@ -4645,8 +4658,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	}
 
 	segs := r.computeSelectionSegments(box, box.Text)
-	if len(segs) == 1 && !segs[0].selected {
-		r.drawTextSegment(layer)
+	if len(segs) == 1 && !segs[0].highlighted() {
+		r.drawTextSegment(layer, bothShadowsAndTextProper)
 		return
 	}
 
@@ -4671,111 +4684,132 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		}
 	}
 	starts[len(segs)] = layer.decorationInlineSize()
-	for i, seg := range segs {
-		segBox := *box
-		segBox.Text = box.Text[seg.start:seg.end]
-		prefixAdvance := starts[i]
-		// stretch is this segment's own stretch of the fragment's inline
-		// size, the last one reaching the fragment's end: what paints
-		// across the inline size (decorations) paints each stretch once.
-		stretch := starts[i+1] - prefixAdvance
-		// The prefix advance offsets this segment along the ADVANCE axis:
-		// physical X for horizontal text, physical Y for vertical text
-		// (drawTextSegment's own IsVerticalText branch advances box.Y by
-		// layer.FontSize per character, render.go:6918-6932; its sideways
-		// branches likewise treat box.Y as the advance origin — see
-		// CHECKPOINT_STATUS.md/LOU-347's Blink-divergence note for why
-		// drawTextSegment, not Blink's HighlightPainter, is this fix's
-		// reference pattern). box.Height (not box.Width) carries the
-		// advance-axis extent under any vertical writing mode, per
-		// pkg/layout/writing_mode_converter.go's ToPhysicalSize. The box
-		// keeps its size, so the glyph buffers it sizes still hold the
-		// glyphs' tails.
-		if layer.IsVerticalText {
-			segBox.Y = box.Y + prefixAdvance
-		} else {
-			segBox.X = box.X + prefixAdvance
-		}
 
-		// selectionRectCrossAxis: Blink's selection rect, the text
-		// fragment united with its line box in the block direction. Cross
-		// axis = Y/Height for horizontal text, X/Width for vertical text
-		// (box.Width, not box.Height, carries the cross/block-progression
-		// extent under any vertical writing mode — see this loop's
-		// segBox.Y/segBox.X dispatch above).
-		crossOrigin, crossExtent := selectionRectCrossAxis(box, layer.IsVerticalText)
-		segLayer := *layer
-		segLayer.Box = &segBox
-		segLayer.segmentInlineSize, segLayer.hasSegmentInlineSize = stretch, true
-		segLayer.AppliedTextDecorations = rebaseDecoratingBoxes(layer.AppliedTextDecorations, prefixAdvance)
-		if seg.selected {
-			// Background rect behind the selected glyphs, painted BEFORE
-			// the recursive drawTextSegment call so glyphs/decorations
-			// land on top — same paint order as a normal element
-			// background-then-foreground (drawBackground runs in
-			// PhaseBackground, text in PhaseForeground).
-			if seg.backgroundColor != nil && seg.backgroundColor.A > 0 {
-				r.setColor(*seg.backgroundColor)
-				r.dc.DrawRectangle(r.selectionBackgroundRect(box, &segBox, seg, fontID, layer, crossOrigin, crossExtent))
+	if len(layer.TextShadows) > 0 {
+		r.drawTextSegment(layer, shadowsOnly)
+	}
+
+	// selectionRectCrossAxis: Blink's selection rect, the text fragment
+	// united with its line box in the block direction. Cross axis =
+	// Y/Height for horizontal text, X/Width for vertical text (box.Width,
+	// not box.Height, carries the cross/block-progression extent under any
+	// vertical writing mode).
+	crossOrigin, crossExtent := selectionRectCrossAxis(box, layer.IsVerticalText)
+	layerCount := 0
+	for _, seg := range segs {
+		for _, pl := range seg.layers {
+			layerCount = max(layerCount, pl.index+1)
+		}
+	}
+	for index := range layerCount {
+		// Parts merge where the layer paints them alike, so a
+		// half-transparent background has no seam and a shadow run is not
+		// cut (MergedHighlightPart, highlight_painter.cc:234-272).
+		forEachMergedHighlightPart(segs, index,
+			func(a, b *highlightPartLayer) bool {
+				return a.background != nil && b.background != nil && *a.background == *b.background
+			},
+			func(first, last int, pl *highlightPartLayer) {
+				if pl.background == nil || pl.background.A == 0 {
+					return
+				}
+				// Only the ::selection rect reaches a selected soft line
+				// break (ComputeBackgroundRectForSelection,
+				// highlight_painter.cc:836-845).
+				widen := pl.id.kind == "selection" && (segs[first].selectsSoftLineBreak || segs[last].selectsSoftLineBreak)
+				run := fragmentRangeLayer(layer, segs, starts, first, last)
+				r.setColor(*pl.background)
+				r.dc.DrawRectangle(r.selectionBackgroundRect(box, run.Box, widen, fontID, layer, crossOrigin, crossExtent))
 				r.dc.Fill()
-			}
+			})
+		forEachMergedHighlightPart(segs, index,
+			func(a, b *highlightPartLayer) bool { return slices.Equal(a.textShadows, b.textShadows) },
+			func(first, last int, pl *highlightPartLayer) {
+				if len(pl.textShadows) == 0 {
+					return
+				}
+				run := fragmentRangeLayer(layer, segs, starts, first, last)
+				run.TextShadows = pl.textShadows
+				r.drawTextSegment(&run, shadowsOnly)
+			})
+	}
+
+	for i, seg := range segs {
+		// The part's stretch of the fragment's inline size, the last one
+		// reaching the fragment's end: what paints across the inline size
+		// (decorations) paints each stretch once. The box keeps its size,
+		// so the glyph buffers it sizes still hold the glyphs' tails.
+		segLayer := fragmentRangeLayer(layer, segs, starts, i, i)
+		if seg.highlighted() {
 			originatingColor := segLayer.TextColor
-			if seg.textColor != nil {
-				segLayer.TextColor = *seg.textColor
+			if seg.foreground != nil {
+				segLayer.TextColor = *seg.foreground
 			}
 			segLayer.TextDecorationColor = segLayer.TextColor
 			segLayer.AppliedTextDecorations = highlightPartDecorations(
 				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
-			if seg.hasOwnTextShadow {
-				// LOU-349: a highlight pseudo-element's OWN text-shadow
-				// (target-text-shadow-horizontal/-vertical.html) PAINTS
-				// ALONGSIDE the originating element's own shadows, rather
-				// than replacing them — confirmed against
-				// target-text-shadow-horizontal-ref.html, whose reference
-				// <span> declares text-shadow as a TWO-shadow comma-list
-				// where the second shadow is byte-identical to the
-				// originating <p>'s own text-shadow value, and the test's
-				// own meta[name=assert] states "::target-text with a
-				// shadow is painted, INCLUDING originating element
-				// shadows". Put the highlight's own shadow(s) at the FRONT
-				// of the merged slice (drawTextShadows iterates len()-1
-				// down to 0, so index 0 paints LAST/on-top) so it ends up
-				// topmost, matching CSS's "first-specified shadow is on
-				// top" layering rule (https://drafts.csswg.org/css-text-decor-4/#text-shadow-property)
-				// applied to the reference's declared order (highlight
-				// shadow first in the comma-list, origin shadow second —
-				// i.e. highlight on top). Verified empirically: swapping
-				// this order does NOT change target-text-shadow-horizontal's
-				// reftest result (its fuzzy tolerance masks the visual
-				// difference), so this comment — not a reftest — is the
-				// source of truth for why this order was chosen; don't
-				// "fix" it based on a plausible-sounding but unverified
-				// re-read (a CodeRabbit review on this PR proposed exactly
-				// that swap; verified against the CSS spec and rejected).
-				// seg.textShadows may be nil/empty
-				// (`text-shadow: none` on the highlight) — appending
-				// nothing to segLayer.TextShadows in that case correctly
-				// leaves only the originating shadows, which IS the
-				// "highlight explicitly clears its own shadow but doesn't
-				// suppress the origin's" interpretation consistent with
-				// this additive model (no LOU-349 target test exercises
-				// `text-shadow: none` on a highlight pseudo, so this
-				// specific sub-case is inferred from the additive model
-				// rather than directly verified).
-				segLayer.TextShadows = append(append([]css.TextShadow{}, seg.textShadows...), segLayer.TextShadows...)
-			}
 		}
-		// Clip this segment's glyph/decoration paint to its own ADVANCE-axis
+		// Clip this part's glyph/decoration paint to its own ADVANCE-axis
 		// span (LOU-348) — see segmentClipRect's doc comment for the full
 		// Blink-mirroring rationale.
 		clipMinX, clipMinY, clipMaxX, clipMaxY := segmentClipRect(
-			segBox, stretch, crossOrigin, crossExtent, segLayer.TextShadows,
+			*segLayer.Box, segLayer.segmentInlineSize, crossOrigin, crossExtent,
 			layer.IsVerticalText, layer.FontSize, i == 0, i == len(segs)-1)
 		r.dc.Push()
 		r.dc.DrawRectangle(clipMinX, clipMinY, clipMaxX-clipMinX, clipMaxY-clipMinY)
 		r.dc.Clip()
-		r.drawTextSegment(&segLayer)
+		r.drawTextSegment(&segLayer, textProperOnly)
 		r.dc.Pop()
+	}
+}
+
+// fragmentRangeLayer is layer cut down to the segments first..last of its
+// fragment: their text, placed at their advance from the fragment start
+// along the ADVANCE axis — physical X for horizontal text, physical Y for
+// vertical text (box.Height, not box.Width, carries the advance-axis extent
+// under any vertical writing mode, per pkg/layout/
+// writing_mode_converter.go's ToPhysicalSize).
+func fragmentRangeLayer(layer *PaintLayer, segs []selectionSegment, starts []float64, first, last int) PaintLayer {
+	rangeBox := *layer.Box
+	rangeBox.Text = layer.Box.Text[segs[first].start:segs[last].end]
+	if layer.IsVerticalText {
+		rangeBox.Y += starts[first]
+	} else {
+		rangeBox.X += starts[first]
+	}
+	rangeLayer := *layer
+	rangeLayer.Box = &rangeBox
+	rangeLayer.segmentInlineSize, rangeLayer.hasSegmentInlineSize = starts[last+1]-starts[first], true
+	rangeLayer.AppliedTextDecorations = rebaseDecoratingBoxes(layer.AppliedTextDecorations, starts[first])
+	return rangeLayer
+}
+
+// forEachMergedHighlightPart calls paint for each maximal run of adjacent
+// segments first..last over which the highlight layer at index is active
+// and same holds between neighbours, with the layer's entry in the run's
+// first segment (MergedHighlightPart::Merge and Take, core/paint/
+// highlight_painter.cc:234-272 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func forEachMergedHighlightPart(segs []selectionSegment, index int, same func(a, b *highlightPartLayer) bool, paint func(first, last int, pl *highlightPartLayer)) {
+	var merged *highlightPartLayer
+	first := 0
+	for i := range segs {
+		var next *highlightPartLayer
+		for k := range segs[i].layers {
+			if segs[i].layers[k].index == index {
+				next = &segs[i].layers[k]
+				break
+			}
+		}
+		if merged != nil && (next == nil || !same(merged, next)) {
+			paint(first, i-1, merged)
+			merged = nil
+		}
+		if merged == nil && next != nil {
+			merged, first = next, i
+		}
+	}
+	if merged != nil {
+		paint(first, len(segs)-1, merged)
 	}
 }
 
@@ -4795,9 +4829,10 @@ func rebaseDecoratingBoxes(tds []css.AppliedTextDecoration, advance float64) []c
 	return rebased
 }
 
-// selectionBackgroundRect is the pixel-snapped ::selection background rect
-// of a selected segment whose box is segBox, cut from the fragment box.
-func (r *Renderer) selectionBackgroundRect(box, segBox *layout.Box, seg selectionSegment, fontID int32, layer *PaintLayer, crossOrigin, crossExtent float64) (sx, sy, sw, sh float64) {
+// selectionBackgroundRect is the pixel-snapped highlight background rect
+// of the run of segments whose box is segBox, cut from the fragment box,
+// widened for a selected soft line break when selectsSoftLineBreak.
+func (r *Renderer) selectionBackgroundRect(box, segBox *layout.Box, selectsSoftLineBreak bool, fontID int32, layer *PaintLayer, crossOrigin, crossExtent float64) (sx, sy, sw, sh float64) {
 	// measureSegmentAdvance (not the plain measureTextStr) mirrors
 	// drawTextSegment's own per-character advance loop under
 	// letter-spacing/word-spacing — plain string measurement ignores
@@ -4835,7 +4870,7 @@ func (r *Renderer) selectionBackgroundRect(box, segBox *layout.Box, seg selectio
 	if layer.IsVerticalText {
 		advanceOrigin = segBox.Y
 	}
-	if seg.selectsSoftLineBreak {
+	if selectsSoftLineBreak {
 		advanceOrigin, advanceExtent = r.widenForSoftLineBreak(box, fontID, advanceOrigin, advanceExtent)
 	}
 	if layer.IsVerticalText {
@@ -4888,8 +4923,7 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // between them where one's trailing letter- or word-spacing lies;
 // crossOrigin/crossExtent are the cross-axis origin/extent
 // (selectionRectCrossAxis's result, shared with the highlight
-// fill rect); shadows is the segment's own resolved text-shadow list (nil
-// if none); isFirst/isLast mark the first/last segment of the fragment.
+// fill rect); isFirst/isLast mark the first/last segment of the fragment.
 //
 // The CROSS axis is deliberately left unclipped (padded a full fontSize
 // past crossOrigin/crossExtent) rather than clipping tightly to it: Blink's
@@ -4908,33 +4942,21 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // comfortably covers any realistic glyph overshoot without the precision a
 // real ink-overflow rect would give.
 //
-// text-shadow (CSS Text Decor 4 §text-shadow-property) has no bound
-// relative to the glyph box on EITHER axis — an author can offset a shadow
-// arbitrarily far in any direction (highlight-painting-currentcolor-004's
-// `0 4em` vertical offset, target-text-shadow-horizontal's `0.25em 0.25em`
-// diagonal offset are both real target tests). shadowPad is this segment's
-// own required margin so its shadows are never clipped, REGARDLESS of
-// whether this segment sits at the fragment's outer edge or between two
-// other segments — a shadow is its own explicit paint geometry the author
-// specified, not glyph ink that might bleed into a neighbor, so unlike the
-// glyph-overhang case below it always gets full room on every side.
-// Confirmed empirically: without this, highlight-painting-currentcolor-
-// 004/-004a/-004b and target-text-shadow-horizontal regressed from PASS to
-// FAIL (their shadows landed outside a smaller, outer-edge-only pad and
-// were clipped away).
+// A part's clip holds no shadow: shadows are painted before the parts,
+// unclipped (HighlightPainter::PaintOriginatingShadow and each layer's
+// shadow pass in PaintHighlightOverlays, core/paint/highlight_painter.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // The ADVANCE axis is ALSO padded outward at the fragment's own outer
-// edges (isFirst's leading edge, isLast's trailing edge) even with no
-// text-shadow — Blink's ClipToPartRect does the same ("expanded slightly
+// edges (isFirst's leading edge, isLast's trailing edge) — Blink's ClipToPartRect does the same ("expanded slightly
 // at the far left or right end of a fragment"), since a glyph's natural
 // overhang at the very start/end of the WHOLE fragment has no adjacent
 // segment to bleed into, so there is nothing to protect against by
 // clipping it. Confirmed empirically: without this widening, the
 // unselected "∫∫" run's own trailing glyph's top-hook overhang (past
 // the last segment's end) was clipped away. INTERIOR
-// boundaries stay tight at shadowPad (0 when this segment has no shadow) —
-// that boundary is exactly where this bug's cross-segment glyph-ink bleed
-// happens and must stay clipped absent a shadow's own wider requirement.
+// boundaries stay tight — that boundary is exactly where this bug's
+// cross-segment glyph-ink bleed happens and must stay clipped.
 //
 // The advance-axis origin/extent used below is segBox.X/stretch — the
 // SAME raw (non-pixel-snapped) values drawTextStr positions this segment's
@@ -4959,10 +4981,9 @@ func (r *Renderer) widenForSoftLineBreak(box *layout.Box, fontID int32, origin, 
 // to clipRect.Max.X=45, dropping pixel 45 itself). Rounding the min corner
 // down and the max corner up guarantees the integer clip rect always
 // CONTAINS the intended fractional span, never truncates into it.
-func segmentClipRect(segBox layout.Box, stretch, crossOrigin, crossExtent float64, shadows []css.TextShadow, isVerticalText bool, fontSize float64, isFirst, isLast bool) (minX, minY, maxX, maxY float64) {
-	shadowPad := maxTextShadowExtent(shadows)
-	pad := max(fontSize, shadowPad)
-	advStart, advEnd := shadowPad, shadowPad
+func segmentClipRect(segBox layout.Box, stretch, crossOrigin, crossExtent float64, isVerticalText bool, fontSize float64, isFirst, isLast bool) (minX, minY, maxX, maxY float64) {
+	pad := fontSize
+	var advStart, advEnd float64
 	if isFirst {
 		advStart = pad * 4
 	}
@@ -4976,21 +4997,6 @@ func segmentClipRect(segBox layout.Box, stretch, crossOrigin, crossExtent float6
 		clipX, clipY, clipW, clipH = segBox.X-advStart, crossOrigin-pad, stretch+advStart+advEnd, crossExtent+2*pad
 	}
 	return math.Floor(clipX), math.Floor(clipY), math.Ceil(clipX + clipW), math.Ceil(clipY + clipH)
-}
-
-// maxTextShadowExtent returns the largest absolute reach (offset magnitude
-// plus blur) of any shadow in shadows, along either axis — the minimum
-// symmetric padding a clip rect needs on every side to avoid cutting off a
-// text-shadow painted alongside this segment's glyphs (LOU-348's
-// drawText segment-clip; see that call site's doc comment). Returns 0 for
-// an empty/nil slice, so callers fall back to their own non-shadow default
-// padding unchanged.
-func maxTextShadowExtent(shadows []css.TextShadow) float64 {
-	var extent float64
-	for _, s := range shadows {
-		extent = max(extent, math.Abs(s.OffsetX)+s.Blur, math.Abs(s.OffsetY)+s.Blur)
-	}
-	return extent
 }
 
 // fontIDForLayer opens (or reuses, via the font cache) the font this
@@ -5210,15 +5216,16 @@ func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, o
 	return decorations
 }
 
-// drawTextSegment is drawText's original single-color paint body —
-// renamed so drawText (above) can wrap it with ::selection segment
-// splitting without duplicating the ~550 lines of sideways/vertical/
-// decoration/shadow/small-caps/tab/letter-spacing dispatch logic below.
-// Every pre-LOU-344 call path is unchanged; the only difference is the
-// caller now always goes through drawText's segment loop (a no-split
-// fragment is just a single unselected segment, byte-identical to the
-// original whole-fragment paint).
-func (r *Renderer) drawTextSegment(layer *PaintLayer) {
+// drawTextSegment paints one run of text in one colour: its shadows, its
+// decorations and its glyphs, across the sideways / vertical / small-caps /
+// tab / letter-spacing dispatch below. mode picks the shadows, the text
+// proper (decorations and glyphs), or both (TextPainter::Paint's
+// ShadowMode). Shadows paint first, below the run's own under- and
+// overlines (TextFragmentPainter::Paint's paint_shadows_first,
+// core/paint/text_fragment_painter.cc:739-746 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only horizontal text paints
+// shadows.
+func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	box := layer.Box
 
 	// Apply CSS text-transform.
@@ -5236,6 +5243,14 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer) {
 
 	metrics := r.dc.GetFontMetrics(fontID)
 	ascent := float64(metrics.Ascent) / 64.0
+
+	horizontal := !layer.IsSidewaysRL && !layer.IsSidewaysLR && !layer.IsVerticalText
+	if mode != textProperOnly && horizontal && len(layer.TextShadows) > 0 {
+		r.drawTextShadows(layer, text, box, fontID, ascent)
+	}
+	if mode == shadowsOnly {
+		return
+	}
 
 	// Sideways text: CSS Writing Modes §7.3.
 	// sideways-rl / sideways-lr treat the entire line as horizontal text
@@ -5689,11 +5704,6 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer) {
 	r.drawTextDecoration(layer, text, box, fontID, ascent, false)
 	// Restore the text color after drawTextDecoration mutates the color state.
 	r.setColor(layer.TextColor)
-
-	// Draw text shadows (behind actual text).
-	if len(layer.TextShadows) > 0 {
-		r.drawTextShadows(layer, text, box, fontID, ascent)
-	}
 
 	// CSS font-variant-caps: small-caps / all-small-caps. When the active
 	// face carries native `smcp`/`c2sc` glyphs (emitted as feature tags in

@@ -429,39 +429,16 @@ func (r *Renderer) findOriginatingTextNode(parent *html.Node, fragmentText strin
 }
 
 // selectionSegment describes one paint segment of a split text run: a
-// [start,end) byte range of the original fragment text, plus the resolved
-// color overrides to use for that segment (nil overrides mean "use the
-// layer's existing values unchanged" — the pre-/post-selection segments).
+// [start,end) byte range of the original fragment text and how the
+// highlight layers active over it paint it. It is Blink's HighlightPart
+// (core/paint/highlight_overlay.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); an unselected segment is a
+// part of type kOriginating.
 type selectionSegment struct {
-	start, end      int
-	selected        bool
-	backgroundColor *css.Color // nil = no background rect painted
-	textColor       *css.Color // nil = use layer.TextColor
+	start, end int
 
-	// decorations: the active highlight layers' own text decorations,
-	// bottom layer first, each in its layer's resolved
-	// text-decoration-color (HighlightPart::decorations without the
-	// originating entry, core/paint/highlight_overlay.h @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with HasColor unset
-	// takes the fragment's originating color: no layer up to its own
-	// sets a color.
-	decorations []css.AppliedTextDecoration
-
-	// hasOwnTextShadow + textShadows: a highlight pseudo-element's OWN
-	// text-shadow (LOU-349's target-text-shadow-horizontal/-vertical.html:
-	// `p::target-text { text-shadow: ... }`, distinct from the originating
-	// <p>'s own text-shadow). No LOU-344 ::selection target test exercises
-	// text-shadow override (confirmed via grep — none of the
-	// active-selection-*/selection-*.html tests set text-shadow on
-	// ::selection), so this is net-new rather than a pre-existing gap.
-	// hasOwnTextShadow is false when the highlight pseudo declared no
-	// text-shadow of its own, in which case the segment keeps the
-	// originating layer's existing TextShadows untouched.
-	// textShadows may be a non-nil EMPTY slice (the highlight explicitly
-	// sets `text-shadow: none`), which must still overwrite — not skip
-	// overwriting — the originating layer's shadows.
-	hasOwnTextShadow bool
-	textShadows      []css.TextShadow
+	// highlightPartStyle is zero where no highlight layer is active.
+	highlightPartStyle
 
 	// selectsSoftLineBreak: this segment holds the fragment's logical end
 	// and the selection continues past the soft line break after it, so
@@ -471,33 +448,55 @@ type selectionSegment struct {
 	selectsSoftLineBreak bool
 }
 
-// highlightColors bundles every override resolveHighlightColors extracts
-// from a highlight pseudo-element's resolved style — grouped into a struct
-// (rather than 6+ positional returns) once LOU-349 added textShadows/
-// hasOwnTextShadow alongside LOU-344's original color fields.
+// highlighted reports whether a highlight layer is active over the segment.
+func (seg selectionSegment) highlighted() bool { return len(seg.layers) > 0 }
+
+// highlightPartLayer is one highlight layer active over a part: its
+// HighlightBackground and HighlightTextShadow (core/paint/
+// highlight_overlay.h, same SHA), with the colors already resolved against
+// the layers below it in this part.
+type highlightPartLayer struct {
+	id highlightLayerName
+	// index is the layer's place in the fragment's overlay stack, bottom
+	// layer first (HighlightBackground::layer_index), set by
+	// highlightSegmentsFromLayers.
+	index       int
+	background  *css.Color       // nil = none
+	textShadows []css.TextShadow // the layer's own text-shadow
+}
+
+// highlightPartStyle is how the highlight layers active over a part paint
+// it.
+type highlightPartStyle struct {
+	// foreground: HighlightPart::style's current color, the topmost
+	// layer color; nil = the fragment's own layer.TextColor.
+	foreground *css.Color
+
+	// decorations: the active highlight layers' own text decorations,
+	// bottom layer first, each in its layer's resolved
+	// text-decoration-color (HighlightPart::decorations without the
+	// originating entry). One with HasColor unset takes the fragment's
+	// originating color: no layer up to its own sets a color.
+	decorations []css.AppliedTextDecoration
+
+	// layers: the active highlight layers, bottom layer first, with what
+	// each paints beneath the text (HighlightPart::backgrounds and
+	// ::text_shadows).
+	layers []highlightPartLayer
+}
+
+// highlightColors is the colors one highlight pseudo-element's style sets.
 type highlightColors struct {
-	background *css.Color // nil = no background rect painted
-	foreground *css.Color // nil = use layer.TextColor
-	// decorations: see selectionSegment.decorations.
-	decorations      []css.AppliedTextDecoration
-	hasOwnTextShadow bool
-	textShadows      []css.TextShadow
+	background *css.Color // nil = none
+	foreground *css.Color // nil = the layer below's
 	// backgroundIsCurrentColor: background-color is the currentColor
 	// keyword, resolved against the layer's current color in
 	// highlightLayerStackColors.
 	backgroundIsCurrentColor bool
 }
 
-// resolveHighlightColors reads the color/background-color/
-// text-shadow overrides a highlight pseudo-element's resolved style
-// introduces, in the shape computeSelectionSegments's segment construction
-// consumes directly. Factored out of computeSelectionSegments when
-// LOU-349 needed the identical extraction for ::target-text's resolved
-// style (CLAUDE.md §4: 2+ near-identical paths are dedupe-in-scope) —
-// pseudoStyle may be either a ::selection or ::target-text
-// ComputePseudoElementStyle result; the property names consulted (color,
-// background-color, text-shadow) are
-// identical for both per CSS Pseudo-4's shared valid_for_highlight set.
+// resolveHighlightColors reads the color and background-color a highlight
+// pseudo-element's resolved style sets.
 func resolveHighlightColors(pseudoStyle *css.Style) highlightColors {
 	if pseudoStyle == nil {
 		return highlightColors{}
@@ -518,24 +517,6 @@ func resolveHighlightColors(pseudoStyle *css.Style) highlightColors {
 		if c, ok := css.ParseColor(cv); ok {
 			hc.foreground = &c
 		}
-	}
-	// LOU-349: target-text-shadow-horizontal/-vertical.html's
-	// `p::target-text { text-shadow: ... }` introduces its OWN shadow set
-	// on the highlighted segment. hasOwnTextShadow is keyed off whether the
-	// "text-shadow" property is present at all on pseudoStyle (Get's ok
-	// return), NOT off len(textShadows) > 0 — an explicit `text-shadow:
-	// none` is present-but-empty and must still override (clear) the
-	// originating layer's shadows, not be mistaken for "highlight didn't
-	// touch text-shadow at all". The actual shadow LIST is deliberately
-	// NOT parsed here — hc.textShadows is left nil; the sole caller
-	// (highlightLayerStackColors) parses it exactly once, with the
-	// correctly-resolved currentColor for this layer, avoiding a
-	// wasted/incorrect first parse against pseudoStyle.GetColor() here
-	// that would immediately be discarded once a real foreground resolves
-	// (LOU-354: an earlier version of this function called GetTextShadow()
-	// eagerly and the caller re-parsed it anyway in the common case).
-	if _, ok := pseudoStyle.Get("text-shadow"); ok {
-		hc.hasOwnTextShadow = true
 	}
 	return hc
 }
@@ -567,7 +548,7 @@ type highlightLayer struct {
 // (LOU-344) on top. Returns a single unhighlighted segment spanning the
 // whole text when no layer is configured or none overlaps this fragment;
 // the common fast-path callers should check via
-// len(segs) == 1 && !segs[0].selected to skip the splitting machinery
+// len(segs) == 1 && !segs[0].highlighted() to skip the splitting machinery
 // entirely.
 func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) []selectionSegment {
 	whole := []selectionSegment{{start: 0, end: len(text)}}
@@ -804,10 +785,12 @@ func (r *Renderer) highlightSegmentsFromLayers(originating *html.Node, text stri
 		start, end := boundaries[i], boundaries[i+1]
 		mid := start // any point strictly inside [start,end) identifies which spans cover it; start works since spans are half-open
 		var active []highlightLayerName
-		for _, layer := range layers {
+		var activeIndex []int
+		for li, layer := range layers {
 			for _, span := range layer.spans {
 				if mid >= span.start && mid < span.end {
 					active = append(active, layer.id)
+					activeIndex = append(activeIndex, li)
 					break
 				}
 			}
@@ -816,71 +799,51 @@ func (r *Renderer) highlightSegmentsFromLayers(originating *html.Node, text stri
 			segs = append(segs, selectionSegment{start: start, end: end})
 			continue
 		}
-		hc := r.highlightLayerStackColors(originating, active)
-		segs = append(segs, selectionSegment{
-			start: start, end: end, selected: true,
-			backgroundColor: hc.background, textColor: hc.foreground, decorations: hc.decorations,
-			hasOwnTextShadow: hc.hasOwnTextShadow, textShadows: hc.textShadows,
-		})
+		part := r.highlightLayerStackColors(originating, active)
+		for k := range part.layers {
+			part.layers[k].index = activeIndex[k]
+		}
+		segs = append(segs, selectionSegment{start: start, end: end, highlightPartStyle: part})
 	}
 	return segs
 }
 
-// highlightLayerStackColors resolves the paint colors for a sub-segment
-// given its bottom-to-top active layer stack (CSS Pseudo-4
-// §highlight-overlay-stack), mirroring Blink's HighlightPainter::
-// ResolveColorsFromPreviousLayer (third_party/blink/renderer/core/paint/
-// highlight_painter.h @ blob 96737c206898cbd27aed2cbeb07c455a3fa3d2dd):
-// paint the stack from the originating element upward, and for any layer
-// whose color/background-color is unset or currentColor/transparent, copy
-// the layer immediately below's ALREADY-resolved value — not the
-// originating element's value directly. Generalizes LOU-349's old
-// 2-layer-only carve-out (selection sees through to target-text) to
-// however many layers (custom highlights + target-text + selection,
-// LOU-354) are active.
+// highlightLayerStackColors resolves how a part is painted given its
+// bottom-to-top active layer stack (CSS Pseudo-4 §highlight-overlay-stack),
+// as HighlightOverlay::ComputeParts does for one part
+// (core/paint/highlight_overlay.cc:690-715 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): each layer's colors resolve
+// against the layer below (HighlightStyleUtils::
+// ResolveColorsFromPreviousLayer, core/highlight/highlight_style_utils.cc:
+// 544-577), the part takes the topmost resolved color, and every layer
+// keeps its own background, shadows and decoration.
 //
-// The base of the stack (the originating element, "below" the bottom-most
-// highlight layer) is intentionally represented as the ZERO highlightColors
-// value — nil foreground/background, NOT the originating
-// element's own resolved color. A nil field is drawText's existing "use
-// this segment's per-FRAGMENT layer.TextColor
-// unchanged" signal (render.go: `if seg.textColor != nil ...`), which
-// already correctly varies per fragment (e.g. active-selection-025.html's
-// ::first-letter fragment vs. the rest of the text, two different
-// layer.TextColor values from the SAME originating <div> node). Resolving
-// a single originating.Style.GetColor() here instead would collapse that
-// per-fragment variation to one flat value — confirmed via regression: an
-// earlier version of this function did exactly that and broke
-// active-selection-025/027.html (::selection with no author `color`,
-// deferring through an unset/broken paired-cascade to the per-fragment
-// originating color, not one node-wide color).
-func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []highlightLayerName) highlightColors {
-	var resolved highlightColors // zero value: the originating element, nil-signaling "defer to the fragment's own layer colors"
-
+// The base of the stack, the originating element, is a nil foreground, NOT
+// the originating element's own resolved color: nil is drawText's "use
+// this fragment's layer.TextColor" signal, which varies per fragment
+// (active-selection-025.html's ::first-letter fragment and the rest of the
+// text have two colors from the same originating <div>).
+func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []highlightLayerName) highlightPartStyle {
+	var part highlightPartStyle
 	for _, id := range stack {
 		style := r.resolveLayerPseudoStyle(originating, id)
 		hc := resolveHighlightColors(style)
-		isCurrentColor := style != nil && isCurrentColorKeyword(style)
-		if hc.foreground == nil || isCurrentColor {
-			hc.foreground = resolved.foreground
+		if hc.foreground != nil && !isCurrentColorKeyword(style) {
+			part.foreground = hc.foreground
 		}
+		layer := highlightPartLayer{id: id, background: hc.background}
 		if hc.backgroundIsCurrentColor {
 			// HighlightBackgroundColor → ResolveColor(current_layer_color):
 			// currentColor is this layer's resolved current color, or the
 			// originating element's color when no layer has one
-			// (core/highlight/highlight_style_utils.cc:255-271, 341-381 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			hc.background = r.layerCurrentColor(originating, hc.foreground)
-		} else if hc.background == nil || hc.background.A == 0 {
-			hc.background = resolved.background
+			// (core/highlight/highlight_style_utils.cc:255-271, 341-381).
+			layer.background = r.layerCurrentColor(originating, part.foreground)
 		}
-		hc.decorations = resolved.decorations
 		if style != nil {
 			// A highlight pseudo's applied decorations are its own alone
 			// (StyleAdjuster::AdjustComputedStyle clears the base
 			// decoration data for highlights, core/css/resolver/
-			// style_adjuster.cc:1277-1284 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its color is the
+			// style_adjuster.cc:1277-1284). Its color is the
 			// layer's text-decoration-color, a currentcolor one being the
 			// layer's color (HighlightStyleUtils::MaybeResolveColor,
 			// core/highlight/highlight_style_utils.cc:300-313;
@@ -890,53 +853,24 @@ func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []hig
 			// color, filled in by highlightPartDecorations.
 			if td, ok := style.OwnTextDecorationContribution(); ok {
 				if _, ok := style.GetTextDecorationColor(); !ok {
-					if td.HasColor = hc.foreground != nil; td.HasColor {
-						td.Color = *hc.foreground
+					if td.HasColor = part.foreground != nil; td.HasColor {
+						td.Color = *part.foreground
 					}
 				}
-				hc.decorations = append(resolved.decorations, td)
+				part.decorations = append(part.decorations, td)
+			}
+			// The layer's own text-shadow, a currentcolor shadow taking
+			// the layer's current color
+			// (HighlightTextShadow::current_color,
+			// highlight_overlay.cc:712-714;
+			// highlight-painting-currentcolor-004.html).
+			if _, ok := style.Get("text-shadow"); ok {
+				layer.textShadows = style.GetTextShadowWithCurrentColor(*r.layerCurrentColor(originating, part.foreground))
 			}
 		}
-		if !hc.hasOwnTextShadow {
-			hc.hasOwnTextShadow = resolved.hasOwnTextShadow
-			hc.textShadows = resolved.textShadows
-		} else if style != nil {
-			// A layer's OWN text-shadow may itself use currentColor
-			// (highlight-painting-currentcolor-004/-004a.html:
-			// `p::selection { text-shadow: 0 2em red, 0 4em currentColor }`),
-			// which must resolve against THIS layer's own now-resolved
-			// foreground (same-element currentColor resolution, CSS Color 4
-			// §4.4) — not the layer below's, and not pseudoStyle's own
-			// unresolved GetColor() (which defaults an unresolvable
-			// "currentcolor" chain to black). Parsed exactly ONCE here
-			// (resolveHighlightColors deliberately leaves hc.textShadows
-			// unparsed for this reason — see that function's doc comment)
-			// with whichever currentColor this layer ultimately resolved
-			// to: its own hc.foreground when set, else the layer-below's
-			// (falling through the same way foreground does).
-			// hc.foreground already carries resolved.foreground when this
-			// layer's own color is unset/currentColor (above).
-			fg := r.layerCurrentColor(originating, hc.foreground)
-			// Prepend this layer's OWN shadows onto resolved.textShadows
-			// (the layer(s) below's already-resolved shadows) rather than
-			// replacing them outright — per CSS Text Decor 4's
-			// "first-specified shadow is on top" rule (the same rule
-			// render.go's drawText already applies when merging in the
-			// ORIGINATING element's own shadow), this layer's shadow is the
-			// topmost/most-recently-resolved so it goes FIRST. Previously
-			// this assignment discarded resolved.textShadows outright,
-			// silently dropping a lower highlight layer's own shadow
-			// whenever a HIGHER layer (e.g. ::selection) also declared one
-			// — highlight-painting-shadows-horizontal/-vertical.html's
-			// 3-way originating+target-text+selection overlap needs all
-			// three composited, not just the topmost (LOU-355; confirmed
-			// during LOU-347's investigation).
-			ownShadows := style.GetTextShadowWithCurrentColor(*fg)
-			hc.textShadows = append(append([]css.TextShadow{}, ownShadows...), resolved.textShadows...)
-		}
-		resolved = hc
+		part.layers = append(part.layers, layer)
 	}
-	return resolved
+	return part
 }
 
 // layerCurrentColor returns a highlight layer's concrete current color: fg
