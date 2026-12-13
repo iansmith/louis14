@@ -13143,7 +13143,9 @@ type AppliedTextDecoration struct {
 	// the vector — and by pkg/render. The pointer is stable; the transition
 	// step rewrites the same object. Shallow-copied when
 	// AppliedTextDecorations vectors are cloned, so every copy points back to
-	// the same source style.
+	// the same source style. A highlight layer's entry, built at paint time
+	// (render.highlightPartDecorations), carries the text fragment's style
+	// instead, read for its direction only.
 	SourceStyle *Style
 
 	// Decorating-box fragment-continuity metadata (LOU-149 Phase 4). Mirrors

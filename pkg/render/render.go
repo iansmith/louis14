@@ -4725,7 +4725,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 			}
 			segLayer.TextDecorationColor = segLayer.TextColor
 			segLayer.AppliedTextDecorations = highlightPartDecorations(
-				segLayer.AppliedTextDecorations, originatingColor, segLayer.TextColor, seg.decorations)
+				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
 			if seg.hasOwnTextShadow {
 				// LOU-349: a highlight pseudo-element's OWN text-shadow
 				// (target-text-shadow-horizontal/-vertical.html) PAINTS
@@ -5186,8 +5186,12 @@ func uprightVerticalAdvances(layer *PaintLayer, str string, fontPath string) []f
 // no color yet takes originatingColor, the fragment's own text color: the
 // color chain below it reached the originating element
 // (HighlightStyleUtils::ResolveColorsFromPreviousLayer,
-// core/highlight/highlight_style_utils.cc:544-577).
-func highlightPartDecorations(originating []css.AppliedTextDecoration, originatingColor, partColor css.Color, layers []css.AppliedTextDecoration) []css.AppliedTextDecoration {
+// core/highlight/highlight_style_utils.cc:544-577). A layer's decoration
+// decorates the fragment itself, so its SourceStyle, which gives the
+// painters the decorating box's direction, is fragmentStyle: a highlight
+// pseudo style inherits its direction from the parent highlight style,
+// not from the originating element.
+func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, originatingColor, partColor css.Color, fragmentStyle *css.Style) []css.AppliedTextDecoration {
 	if len(originating)+len(layers) == 0 {
 		return nil
 	}
@@ -5200,6 +5204,7 @@ func highlightPartDecorations(originating []css.AppliedTextDecoration, originati
 		if !td.HasColor {
 			td.Color, td.HasColor = originatingColor, true
 		}
+		td.SourceStyle = fragmentStyle
 		decorations = append(decorations, td)
 	}
 	return decorations
