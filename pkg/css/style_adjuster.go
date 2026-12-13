@@ -247,6 +247,59 @@ func IsVerticalWritingMode(s *Style) bool {
 	return false
 }
 
+// IsHorizontalTypographicMode reports whether s sets its text in a
+// horizontal typographic mode: horizontal-tb and the two sideways modes.
+// Mirrors blink::IsHorizontalTypographicMode (platform/text/writing_mode.h:97
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func IsHorizontalTypographicMode(s *Style) bool {
+	switch wm, _ := s.Get("writing-mode"); wm {
+	case "vertical-rl", "vertical-lr":
+		return false
+	}
+	return true
+}
+
+// AdjustStyleForTextCombine turns style, an anonymous inline-block style
+// inherited from combined text's, into the style of the box that holds the
+// text: as wide as the font is high and one em high, in a horizontal line.
+// fontHeight is the height of the style's primary font, its ascent plus its
+// descent (ComputedStyleBuilder::FontHeight). Mirrors
+// StyleAdjuster::AdjustStyleForTextCombine (core/css/resolver/
+// style_adjuster.cc:423-442 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func AdjustStyleForTextCombine(style *Style, fontHeight float64) {
+	width, oneEm := formatPx(fontHeight), formatPx(style.GetFontSize())
+	style.Set("contain-intrinsic-width", width)
+	style.Set("contain-intrinsic-height", oneEm)
+	style.Set("height", oneEm)
+	style.Set("line-height", oneEm)
+	style.Set("max-height", oneEm)
+	style.Set("max-width", width)
+	style.Set("min-height", oneEm)
+	style.Set("min-width", width)
+	style.Set("width", width)
+	AdjustStyleForCombinedText(style)
+}
+
+// AdjustStyleForCombinedText resets, on the style of combined text, what a
+// composition set as one glyph does not take from its characters: it is set
+// horizontally and centred, with no spacing, indent, decoration or emphasis
+// mark of its own. Mirrors StyleAdjuster::AdjustStyleForCombinedText
+// (core/css/resolver/style_adjuster.cc:444-466 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func AdjustStyleForCombinedText(style *Style) {
+	style.Set("text-combine-upright", "none")
+	style.Set("letter-spacing", "0px")
+	style.Set("text-align", "center")
+	style.Set("text-decoration-line", "none")
+	style.Set("text-emphasis-style", "none")
+	style.Set("vertical-align", "middle")
+	style.Set("word-break", "keep-all")
+	style.Set("word-spacing", "0px")
+	style.Set("writing-mode", "horizontal-tb")
+	style.AppliedTextDecorations = nil
+	style.Set("text-indent", "0px")
+}
+
 func setDisplay(s *Style, d DisplayType) {
 	if s.GetDisplay() != d {
 		s.Set("display", string(d))

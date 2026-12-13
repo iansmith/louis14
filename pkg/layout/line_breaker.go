@@ -318,6 +318,11 @@ func shouldAutoWrap(style *css.Style) bool {
 // louis14 rewinds by item index, so the sequence is computed once over the
 // items rather than tracked as the breaker goes.
 func (lb *LineBreaker) autoWrapAfterItem(i int) bool {
+	if lb.itemsData.IsTextCombine {
+		// Combine text should not cause line break (disallow_auto_wrap_,
+		// :527-528).
+		return false
+	}
 	if lb.autoWrapAfter == nil {
 		items := lb.itemsData.Items
 		lb.autoWrapAfter = make([]bool, len(items))
