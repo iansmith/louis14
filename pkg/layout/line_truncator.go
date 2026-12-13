@@ -3,8 +3,6 @@ package layout
 import (
 	"sort"
 
-	"github.com/go-text/typesetting/segmenter"
-
 	"louis14/pkg/css"
 	"louis14/pkg/text"
 )
@@ -263,7 +261,7 @@ func (t *LineTruncator) TruncateChild(spaceForChild float64, isFirstChild bool, 
 		return isFirstChild, nil
 	}
 
-	clusters := graphemeClusterEnds(child.Fragment.TextContent)
+	clusters := text.GraphemeClusterEnds(child.Fragment.TextContent)
 	offsetToFit := t.OffsetToFit(child, clusters, spaceForChild, p.WritingDirection)
 	if offsetToFit == 0 || offsetToFit == len(clusters) {
 		if !isFirstChild {
@@ -331,17 +329,3 @@ func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n i
 // offsetToFitEpsilon absorbs float error when comparing a measured width
 // with the space for it.
 const offsetToFitEpsilon = 1.0 / 128
-
-// graphemeClusterEnds returns the byte offset just past each grapheme
-// cluster of s.
-func graphemeClusterEnds(s string) []int {
-	var seg segmenter.Segmenter
-	seg.InitWithString(s)
-	var ends []int
-	end := 0
-	for it := seg.GraphemeIterator(); it.Next(); {
-		end += len(string(it.Grapheme().Text))
-		ends = append(ends, end)
-	}
-	return ends
-}

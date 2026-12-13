@@ -310,3 +310,30 @@ func TestQuotesForDefaultBasicPair(t *testing.T) {
 		}
 	}
 }
+
+// TestFirstLetterLength_ExtendedGraphemeCluster: the letter of ::first-letter
+// is one extended grapheme cluster, so a conjunct, a flag or a joined emoji
+// is not split. blink::FirstLetterPseudoElement::FirstLetterLength takes the
+// letter with LengthOfGraphemeCluster (core/dom/first_letter_pseudo_element.cc:
+// 143, platform/text/character_break_iterator.cc:201-223 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), ICU's character break iterator:
+// Unicode Standard Annex 29 rules GB9c (consonant, linker, consonant), GB11
+// (emoji joined by ZWJ) and GB12/GB13 (regional indicator pairs). WPT
+// css-pseudo/first-letter-hi-001 and -002, selectors/first-letter-flag-001.
+func TestFirstLetterLength_ExtendedGraphemeCluster(t *testing.T) {
+	for _, tc := range []struct{ name, text, want string }{
+		{"Devanagari conjunct", "\u0938\u094d\u0925\u0932\u094b\u0902", "\u0938\u094d\u0925"},
+		{"Devanagari conjunct with a vowel sign", "\u0915\u094d\u0932\u093e\u0938", "\u0915\u094d\u0932\u093e"},
+		{"Devanagari conjunct of three consonants", "\u0937\u094d\u0915\u094d\u0930\u0938", "\u0937\u094d\u0915\u094d\u0930"},
+		{"regional indicator pair", "\U0001f1eb\U0001f1f7x", "\U0001f1eb\U0001f1f7"},
+		{"emoji joined by ZWJ", "\U0001f468\u200d\U0001f469x", "\U0001f468\u200d\U0001f469"},
+		{"base and combining mark", "e\u0301x", "e\u0301"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skipped, length, _ := firstLetterLength(tc.text, firstLetterPunctNotSeen, false)
+			if got := tc.text[skipped : skipped+length]; got != tc.want {
+				t.Errorf("first letter of %+q = %+q, want %+q", tc.text, got, tc.want)
+			}
+		})
+	}
+}
