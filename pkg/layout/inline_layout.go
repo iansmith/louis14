@@ -1105,15 +1105,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// relative_utils.cc:100-124 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 		// as for a block-in-inline (adoptBlockInInlineResult).
 		relativeAvailableSize := bla.containerBuilder.ChildAvailableSize()
-		// CSS Pseudo 4 §3.2.1: the ::first-line generated box "behaves similar to
-		// that of an inline-level element" (the WPT first-line-line-height
-		// reftests model it as a `<span class="fl">` inside an unchanged block).
 		// createLineBoxEx gives the first line's root inline box the
 		// ::first-line style, so the line's strut and what is aligned to it
-		// take the first line's font; the strut stays the BLOCK's when
-		// ::first-line has the smaller line-height, so that it grows the line
-		// (test 001) but never shrinks it (test 002). See
-		// InlineLayoutStateStack.OnBeginPlaceItems. The line's text items
+		// take the first line's font and line-height: a larger one grows the
+		// line (WPT first-line-line-height-001) and a smaller one shrinks it
+		// (-002, whose reference gives the first line a block of its own).
+		// See InlineLayoutStateStack.OnBeginPlaceItems. The line's text items
 		// carry the ::first-line styles via their per-result EffectiveStyle
 		// (set by applyFirstLineStyles).
 		var firstLineBgStyle *css.Style
@@ -2357,7 +2354,7 @@ func createLineBoxEx(
 	if firstLineStyle != nil {
 		lineStyle = mergeFirstLineStyle(parentStyle, firstLineStyle, fonts)
 	}
-	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, parentStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
+	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
 	// The line box before annotations grow it: Blink's line_box_metrics,
 	// which ruby lines are placed against and the atomic inlines of a ruby
 	// base are aligned in (see rubyLineBoxMetrics).
@@ -3435,19 +3432,19 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // (OnEndPlaceItems). CSS 2.1 §10.8.
 //
 // lineStyle is the root inline box's style, whose "strut" (CSS 2.1 §10.8.1)
-// is the line's minimum: the block container's style (parentStyle), or its
-// ::first-line style on the first line (InlineLayoutStateStack.
-// OnBeginPlaceItems). enteringSpanStack are the inline boxes still open from
-// earlier lines, outermost first. percentageBase resolves an inline box's
-// percentage padding.
+// is the line's minimum: the block container's style, or its ::first-line
+// style on the first line (InlineLayoutStateStack.OnBeginPlaceItems).
+// enteringSpanStack are the inline boxes still open from earlier lines,
+// outermost first. percentageBase resolves an inline box's percentage
+// padding.
 //
 // textContent is InlineItemsData.TextContent; it is used to identify the first
 // codepoint of each InlineItemText run so that @font-face unicode-range
 // coverage is respected when selecting the font for line-height computation.
 // An empty string disables coverage-aware resolution (safe fallback).
-func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle, parentStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
+func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
-	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, parentStyle, enteringSpanStack)
+	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack)
 	// resultItems[i] is the index in the line's items of line.Results[i],
 	// or -1 for a result that adds none.
 	resultItems := make([]int, len(line.Results))
