@@ -185,3 +185,39 @@ func TestFocusPlacesCaretInRootEditable(t *testing.T) {
 			sel.StartContainer, sel.StartOffset, sel.EndContainer, sel.EndOffset)
 	}
 }
+
+// TestSelectOnTextControls: HTMLTextAreaElement.select() and
+// HTMLInputElement.select() (html_text_area_element.idl:57,
+// html_input_element.idl:88 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// select the control's text and focus it. Other elements have no select().
+func TestSelectOnTextControls(t *testing.T) {
+	doc := parseHTML(t, `<body><textarea id="ta">Selected</textarea><input id="in" value="x"><div id="d">d</div></body>`)
+	engine := New()
+	doc.Scripts = append(doc.Scripts, `
+		var ta = document.getElementById("ta");
+		if (typeof document.getElementById("d").select !== "undefined") {
+			throw new Error("a <div> has a select() method");
+		}
+		if (typeof document.getElementById("in").select !== "function") {
+			throw new Error("an <input> has no select() method");
+		}
+		if (ta.select() !== undefined) {
+			throw new Error("select() returned a value");
+		}
+		if (document.activeElement !== ta) {
+			throw new Error("select() did not focus the textarea");
+		}
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	ta := getElementById(doc.Root, "ta")
+	sel := engine.CurrentSelection()
+	if sel == nil {
+		t.Fatal("no selection after select()")
+	}
+	if sel.StartContainer != ta || sel.StartOffset != 0 || sel.EndContainer != ta || sel.EndOffset != len(ta.Children) {
+		t.Errorf("selection = (%v,%d)-(%v,%d), want the textarea's contents",
+			sel.StartContainer, sel.StartOffset, sel.EndContainer, sel.EndOffset)
+	}
+}
