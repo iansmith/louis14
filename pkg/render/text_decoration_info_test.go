@@ -183,3 +183,24 @@ func TestIsKanaOrHangulLocale(t *testing.T) {
 		}
 	}
 }
+
+// Adjacent fragments of one decorating box meet at a single pixel edge: a
+// fragment's interior end and the next fragment's interior start both snap
+// up to the pixel boundary at or after their shared fractional joint, so
+// the joint pixel is painted by exactly one fragment, fully, as Chrome's
+// whole-pixel joints are (glyph advances rounded without subpixel
+// positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No Blink analog for the snap
+// itself: it stands in for the rounded advances (LOU-662).
+func TestDecorationFragmentsMeetAtOnePixelEdge(t *testing.T) {
+	td := css.AppliedTextDecoration{HasDecoratingBox: true}
+	first := &layout.Box{X: 10}
+	second := &layout.Box{X: 15.4}
+	td.IsFirstFragment, td.IsLastFragment = true, false
+	_, firstEnd, _ := clampDecorationBounds(10, 30, td, first, 5.4)
+	td.IsFirstFragment, td.IsLastFragment = false, true
+	secondStart, _, _ := clampDecorationBounds(10, 30, td, second, 14.6)
+	if firstEnd != 16 || secondStart != 16 {
+		t.Errorf("joint at 15.4: first fragment ends at %v, second starts at %v; want both 16", firstEnd, secondStart)
+	}
+}
