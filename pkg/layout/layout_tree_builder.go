@@ -3056,26 +3056,6 @@ func isFirstLetterNewline(r rune) bool {
 	return r == '\n' || r == '\r'
 }
 
-// firstLetterGraphemeLen returns the byte length of the grapheme cluster
-// starting at text[0]: one base rune followed by zero or more combining marks
-// (Unicode category M*). This is the minimal cluster definition used by
-// Blink's LengthOfGraphemeCluster for the ::first-letter algorithm — enough
-// to keep base + combining marks together in tests like first-letter-004.
-func firstLetterGraphemeLen(text string) int {
-	if len(text) == 0 {
-		return 0
-	}
-	_, n := utf8.DecodeRuneInString(text)
-	for n < len(text) {
-		r, sz := utf8.DecodeRuneInString(text[n:])
-		if !unicode.IsMark(r) {
-			break
-		}
-		n += sz
-	}
-	return n
-}
-
 // firstLetterLength returns the byte position and length of the leading
 // typographic letter unit in text per CSS Pseudo-4 §3.2 and updates the
 // cross-text-node punctuation state. The unit is: optional leading whitespace,
@@ -3105,10 +3085,12 @@ func firstLetterGraphemeLen(text string) int {
 //     all whitespace; the walker should continue without recording anything.
 //
 // Mirrors Blink's FirstLetterPseudoElement::FirstLetterLength at Chromium
-// 4883d11fef.
-func firstLetterLength(text string, state firstLetterPunctuationState, preserveBreaks bool) (skipped, length int, newState firstLetterPunctuationState) {
+// 4883d11fef. Each punctuation character and the letter is one extended
+// grapheme cluster (LengthOfGraphemeCluster, first_letter_pseudo_element.cc:
+// 120, :143, :153 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func firstLetterLength(s string, state firstLetterPunctuationState, preserveBreaks bool) (skipped, length int, newState firstLetterPunctuationState) {
 	newState = state
-	textLen := len(text)
+	textLen := len(s)
 	if textLen == 0 {
 		return 0, 0, newState
 	}
@@ -3119,7 +3101,7 @@ func firstLetterLength(text string, state firstLetterPunctuationState, preserveB
 	// intervening spaces break the first-letter unit (Blink kSeen semantics).
 	if newState == firstLetterPunctNotSeen {
 		for pos < textLen {
-			r, sz := utf8.DecodeRuneInString(text[pos:])
+			r, sz := utf8.DecodeRuneInString(s[pos:])
 			if !isFirstLetterSpace(r, preserveBreaks) {
 				break
 			}
@@ -3136,11 +3118,11 @@ func firstLetterLength(text string, state firstLetterPunctuationState, preserveB
 	// Accumulate leading punctuation grapheme clusters.
 	punctStart := pos
 	for pos < textLen {
-		r, _ := utf8.DecodeRuneInString(text[pos:])
+		r, _ := utf8.DecodeRuneInString(s[pos:])
 		if !isFirstLetterPunctuation(r) {
 			break
 		}
-		pos += firstLetterGraphemeLen(text[pos:])
+		pos += text.LengthOfGraphemeCluster(s, pos)
 	}
 
 	if pos == textLen {
@@ -3159,21 +3141,21 @@ func firstLetterLength(text string, state firstLetterPunctuationState, preserveB
 	// text nodes (kDisallow). If the next char is a space or newline, the
 	// first-letter unit is broken.
 	newState = firstLetterPunctDisallow
-	r, _ := utf8.DecodeRuneInString(text[pos:])
+	r, _ := utf8.DecodeRuneInString(s[pos:])
 	if isFirstLetterSpace(r, preserveBreaks) || isFirstLetterNewline(r) {
 		return 0, 0, newState
 	}
 
 	// Consume one grapheme cluster as the letter.
-	pos += firstLetterGraphemeLen(text[pos:])
+	pos += text.LengthOfGraphemeCluster(s, pos)
 
 	// Consume trailing punctuation grapheme clusters within this text node.
 	for pos < textLen {
-		r, _ := utf8.DecodeRuneInString(text[pos:])
+		r, _ := utf8.DecodeRuneInString(s[pos:])
 		if !isFirstLetterPunctuation(r) {
 			break
 		}
-		pos += firstLetterGraphemeLen(text[pos:])
+		pos += text.LengthOfGraphemeCluster(s, pos)
 	}
 
 	return skipped, pos - skipped, newState

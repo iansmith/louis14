@@ -3,11 +3,10 @@ package render
 import (
 	"math"
 
-	"github.com/go-text/typesetting/segmenter"
-
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
+	"louis14/pkg/text"
 )
 
 // caretShape is the shape a caret paints in. Mirrors Blink's CaretShape
@@ -192,11 +191,13 @@ func (r *Renderer) caretAtTextOffset(t *html.Node, offset int) *frameCaret {
 		// box's first character, else 1ch.
 		inlineSize = 0
 		if local < len(logical) {
-			inlineSize = r.measureSegmentVisualWidth(firstGrapheme(logical[local:]), fontID, layer)
+			// The character is a grapheme cluster (LengthOfGraphemeCluster
+			// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66).
+			inlineSize = r.measureSegmentVisualWidth(logical[local:local+text.LengthOfGraphemeCluster(logical, local)], fontID, layer)
 		} else if next := nextTextBoxInLine(tb); next != nil {
 			nextLayer := newPaintLayer(next)
 			if nextFont := r.fontIDForLayer(nextLayer); nextFont >= 0 {
-				inlineSize = r.measureSegmentVisualWidth(firstGrapheme(next.Text), nextFont, nextLayer)
+				inlineSize = r.measureSegmentVisualWidth(next.Text[:text.LengthOfGraphemeCluster(next.Text, 0)], nextFont, nextLayer)
 			}
 			blockStart, blockSize = caretBlockExtent(next, vertical)
 		}
@@ -399,18 +400,6 @@ func collectTextBoxesForNode(b *layout.Box, t *html.Node, out *[]*layout.Box) {
 	for _, c := range b.Children {
 		collectTextBoxesForNode(c, t, out)
 	}
-}
-
-// firstGrapheme returns s's first grapheme cluster (LengthOfGraphemeCluster
-// in ComputeCharacterWidthAtOffset, caret_rect.cc:58-66).
-func firstGrapheme(s string) string {
-	var seg segmenter.Segmenter
-	seg.InitWithString(s)
-	it := seg.GraphemeIterator()
-	if !it.Next() {
-		return s
-	}
-	return string(it.Grapheme().Text)
 }
 
 // isFlippedLinesWritingMode mirrors blink::IsFlippedLinesWritingMode
