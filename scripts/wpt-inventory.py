@@ -48,8 +48,8 @@ XFAIL_MANIFEST = os.path.join(
 # What is wrong with a manifest entry: a wptfyi.verdict() other than chrome-fails, or never-ran.
 XFAIL_PROBLEMS = {
     "chrome-passes": "Chrome and Edge pass it: remove the entry and fix the test",
-    "unknown": "no wpt.fyi result: check that the test still exists upstream, or add its "
-               "section's move to wptfyi.MOVED_UPSTREAM",
+    "unknown": "no wpt.fyi result: check that the test still exists upstream, or that "
+               "wptfyi.MOVED_UPSTREAM covers its move to another section",
     "never-ran": "the sweep never ran it: no such reftest in the corpus",
 }
 
@@ -189,7 +189,10 @@ def main(argv):
             sys.exit(f"wpt-inventory: no previous inventory at {args.previous}")
         with open(args.previous) as f:
             prev = json.load(f)
-    inventory = build(args.sweep_dir, args.wptfyi_dir, prev, read_xfail(XFAIL_MANIFEST), args.label)
+    try:
+        inventory = build(args.sweep_dir, args.wptfyi_dir, prev, read_xfail(XFAIL_MANIFEST), args.label)
+    except wptfyi.CacheError as e:
+        sys.exit(f"wpt-inventory: {e}")
     with open(args.out, "w") as f:
         json.dump(inventory, f, indent=1)
     report(inventory)

@@ -4,12 +4,11 @@ The cache is a directory with one <section>.json per section (CSS2.json for css2
 response of
   https://wpt.fyi/api/search?run_ids=<chrome-stable>,<edge-stable>&q=/css/<section>/
 It also needs a file for every section MOVED_UPSTREAM names, which the corpus may not have;
-lookup() exits without one.
+check() tells whether it has them.
 """
 import functools
 import json
 import os
-import sys
 
 import wptsweep
 
@@ -27,12 +26,26 @@ def wpt_path(section, fail_line):
     return f"/css/{cache_name(section)}/{wptsweep.test_path(section, fail_line)}"
 
 
-# Sections upstream moved tests out of after the corpus was imported, and the section they
-# went to; a moved test keeps its path inside the section. wpt.fyi knows it by the new path.
+# Sections upstream moved tests out of after the corpus was imported: the section they went to,
+# and what the file names of the moved tests have in common. A moved test keeps its path inside
+# the section, and wpt.fyi knows it by the new path.
 MOVED_UPSTREAM = {
-    "css-ui": "css-overflow",  # the text-overflow tests: wpt d90036ed5d, 2026-08-28
-    "css-backgrounds": "css-borders",  # the border tests: wpt ba2d44ace3, 2026-11-14
+    "css-ui": ("css-overflow", "text-overflow"),  # wpt d90036ed5d, 2026-08-28
+    "css-backgrounds": ("css-borders", "border"),  # wpt ba2d44ace3, 2026-11-14
 }
+
+
+class CacheError(Exception):
+    """The cache lacks the file of a section MOVED_UPSTREAM names."""
+
+
+def check(fyi_dir, sections):
+    """Raise CacheError unless the cache can answer lookup() for every one of the sections."""
+    for section in sections:
+        moved_to, _ = MOVED_UPSTREAM.get(section, (None, None))
+        if moved_to and not os.path.exists(_cache_file(fyi_dir, moved_to)):
+            raise CacheError(f"{fyi_dir} has no {cache_name(moved_to)}.json, the section upstream "
+                             f"moved tests of {section} to; fetch it like the other sections")
 
 
 def _status(legacy):
@@ -60,15 +73,14 @@ def load(fyi_dir, section):
 def lookup(fyi_dir, section, fail_line):
     """Return (wpt.fyi path, load() value) for a fail-list entry; the value is None without a row.
 
-    A test with no row in its own section is looked up in the section upstream moved it to.
+    A test upstream moved (MOVED_UPSTREAM) that has no row in its own section takes the row of
+    the section it went to. Raises CacheError when the cache has no file for that section.
     """
     path = wpt_path(section, fail_line)
     result = load(fyi_dir, section).get(path)
-    moved_to = MOVED_UPSTREAM.get(section)
-    if result is None and moved_to:
-        if not os.path.exists(_cache_file(fyi_dir, moved_to)):
-            sys.exit(f"wptfyi: {fyi_dir} has no {cache_name(moved_to)}.json, the section upstream "
-                     f"moved tests of {section} to; fetch it like the other sections")
+    moved_to, name_part = MOVED_UPSTREAM.get(section, (None, None))
+    if result is None and moved_to and name_part in os.path.basename(path):
+        check(fyi_dir, [section])
         moved_path = wpt_path(moved_to, fail_line)
         moved = load(fyi_dir, moved_to).get(moved_path)
         if moved is not None:
