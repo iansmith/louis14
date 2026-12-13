@@ -145,20 +145,7 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemText:
 			xStart := trackX
 			xEnd := trackX + r.InlineSize
-			idx := len(lineFrags)
 			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd})
-
-			if xStart < lineContentMinX {
-				lineContentMinX = xStart
-			}
-			if xEnd > lineContentMaxX {
-				lineContentMaxX = xEnd
-			}
-			if firstLineTextIdx < 0 {
-				firstLineTextIdx = idx
-			}
-			lastLineTextIdx = idx
-
 			trackX += r.InlineSize
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
@@ -189,6 +176,20 @@ func computeDecoratingBoxMetadataPerLine(
 	// OpenTag or after its CloseTag, and the parent chain is order-independent.
 	contribCache := map[*html.Node][]*onLineDecorator{}
 	for fragIdx, lf := range lineFrags {
+		// A zero-width fragment (a collapsed space) continues a decorated
+		// run but is never its edge: Blink finds a run's edges only among
+		// fragments with inline size (HasSameDecorationAtIndexOnLine,
+		// core/paint/text_decoration_info.cc:87-97 @
+		// 63d5917cdfd02239b178d242f23a04cdb751de11).
+		if lf.xEnd <= lf.x {
+			continue
+		}
+		lineContentMinX = math.Min(lineContentMinX, lf.x)
+		lineContentMaxX = math.Max(lineContentMaxX, lf.xEnd)
+		if firstLineTextIdx < 0 {
+			firstLineTextIdx = fragIdx
+		}
+		lastLineTextIdx = fragIdx
 		if len(appliedDecorationsOf(lf.item)) == 0 {
 			continue
 		}
@@ -244,7 +245,7 @@ func computeDecoratingBoxMetadataPerLine(
 		// multi-line decorating box.
 		externalIsFragmented := firstLineTextIdx != lastLineTextIdx
 		isMultiLineExternal := !isFirstLine || !line.IsLastLine
-		shouldStampExternal := externalIsFragmented || isMultiLineExternal
+		shouldStampExternal := firstLineTextIdx >= 0 && (externalIsFragmented || isMultiLineExternal)
 
 		// fragX is this text fragment's line-local start; subtracting from
 		// the decorator's origin gives an offset that the painter can apply
@@ -291,7 +292,7 @@ func computeDecoratingBoxMetadataPerLine(
 			// always stamp, even for a single fragment on a single line,
 			// since clone semantics differ from the LOU-142 fallback path).
 			fragmented := d.firstIdx != d.lastIdx || d.continuedFromPriorLine || !d.closedOnLine || d.isClone
-			if !fragmented {
+			if !d.firstSeen || !fragmented { // !firstSeen: only zero-width fragments, no extent
 				continue
 			}
 			vecIdx := nEntries - 1 - i
