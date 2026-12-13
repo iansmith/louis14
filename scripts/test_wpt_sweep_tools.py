@@ -84,26 +84,37 @@ class WptFyi(unittest.TestCase):
         # Upstream moved the text-overflow tests from css-ui to css-overflow; the corpus keeps
         # them in css-ui, and wpt.fyi has their results under css-overflow only.
         with tempfile.TemporaryDirectory() as fyi:
-            write_fyi(fyi, "css-ui", {"stayed.html": (FYI_PASS, FYI_PASS)})
-            write_fyi(fyi, "css-overflow", {"moved.html": (FYI_PASS, FYI_FAIL),
-                                            "stayed.html": (FYI_FAIL, FYI_FAIL)})
-            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "moved.html"),
-                             ("/css/css-overflow/moved.html", ["PASS", "FAIL:F"]))
+            write_fyi(fyi, "css-ui", {"text-overflow-stayed.html": (FYI_PASS, FYI_PASS)})
+            write_fyi(fyi, "css-overflow", {"text-overflow-moved.html": (FYI_PASS, FYI_FAIL),
+                                            "text-overflow-stayed.html": (FYI_FAIL, FYI_FAIL),
+                                            "clip-001.html": (FYI_FAIL, FYI_FAIL)})
+            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-moved.html"),
+                             ("/css/css-overflow/text-overflow-moved.html", ["PASS", "FAIL:F"]))
             # A result in the test's own section wins over a same-named test elsewhere.
-            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "stayed.html"),
-                             ("/css/css-ui/stayed.html", ["PASS", "PASS"]))
-            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "local.html"), ("/css/css-ui/local.html", None))
+            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-stayed.html"),
+                             ("/css/css-ui/text-overflow-stayed.html", ["PASS", "PASS"]))
+            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-local.html"),
+                             ("/css/css-ui/text-overflow-local.html", None))
+            # Only the tests upstream moved are followed: a test of our own that shares its
+            # name with an unrelated css-overflow test has no Chrome result.
+            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "clip-001.html"), ("/css/css-ui/clip-001.html", None))
             # Only the listed moves are followed.
-            self.assertEqual(wptfyi.lookup(fyi, "css-overflow", "stayed.html")[0], "/css/css-overflow/stayed.html")
-            self.assertEqual(wptfyi.lookup(fyi, "css-grid", "moved.html"), ("/css/css-grid/moved.html", None))
+            self.assertEqual(wptfyi.lookup(fyi, "css-overflow", "text-overflow-stayed.html")[0],
+                             "/css/css-overflow/text-overflow-stayed.html")
+            self.assertEqual(wptfyi.lookup(fyi, "css-grid", "text-overflow-moved.html"),
+                             ("/css/css-grid/text-overflow-moved.html", None))
 
     def test_a_cache_without_the_section_tests_moved_to_is_an_error(self):
         # Without css-overflow.json every moved test would read as having no Chrome result.
         with tempfile.TemporaryDirectory() as fyi:
-            write_fyi(fyi, "css-ui", {"stayed.html": (FYI_PASS, FYI_PASS)})
-            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "stayed.html")[1], ["PASS", "PASS"])
-            with self.assertRaises(SystemExit):
-                wptfyi.lookup(fyi, "css-ui", "moved.html")
+            write_fyi(fyi, "css-ui", {"text-overflow-stayed.html": (FYI_PASS, FYI_PASS)})
+            with self.assertRaises(wptfyi.CacheError):
+                wptfyi.check(fyi, ["css-grid", "css-ui"])
+            with self.assertRaises(wptfyi.CacheError):
+                wptfyi.lookup(fyi, "css-ui", "text-overflow-moved.html")
+            wptfyi.check(fyi, ["css-grid"])
+            write_fyi(fyi, "css-overflow", {})
+            wptfyi.check(fyi, ["css-grid", "css-ui"])
 
 
 class XfailAudit(unittest.TestCase):
@@ -153,15 +164,25 @@ class XfailAudit(unittest.TestCase):
 
     def test_a_test_upstream_moved_takes_the_result_of_its_new_section(self):
         write_fyi(self.fyi, "css-ui", {})
-        write_fyi(self.fyi, "css-overflow", {"moved-fails.html": (FYI_FAIL, FYI_FAIL),
-                                             "moved-passes.html": (FYI_PASS, FYI_PASS)})
-        write_lines(os.path.join(self.sweep, "css-ui-base-fails.txt"), ["moved-fails.html", "moved-passes.html"])
+        write_fyi(self.fyi, "css-overflow", {"text-overflow-fails.html": (FYI_FAIL, FYI_FAIL),
+                                             "text-overflow-passes.html": (FYI_PASS, FYI_PASS)})
+        write_lines(os.path.join(self.sweep, "css-ui-base-fails.txt"),
+                    ["text-overflow-fails.html", "text-overflow-passes.html"])
         inv = inventory.build(self.sweep, self.fyi, None, [], "base")
         self.assertEqual({t["test"]: (t["wpt_path"], t["chrome"], t["disposition"])
                           for t in inv["tests"] if t["section"] == "css-ui"},
-                         {"moved-fails.html": ("/css/css-overflow/moved-fails.html", "FAIL:F", "skip-chrome-fails"),
-                          "moved-passes.html": ("/css/css-overflow/moved-passes.html", "PASS", "todo")})
-        self.assertEqual(self.audit(["css-ui/moved-fails.html"]), {})
+                         {"text-overflow-fails.html":
+                              ("/css/css-overflow/text-overflow-fails.html", "FAIL:F", "skip-chrome-fails"),
+                          "text-overflow-passes.html":
+                              ("/css/css-overflow/text-overflow-passes.html", "PASS", "todo")})
+        self.assertEqual(self.audit(["css-ui/text-overflow-fails.html"]), {})
+
+    def test_inventory_refuses_a_cache_without_the_section_tests_moved_to(self):
+        write_fyi(self.fyi, "css-ui", {})
+        write_lines(os.path.join(self.sweep, "css-ui-base-fails.txt"), ["text-overflow-fails.html"])
+        with self.assertRaises(SystemExit) as exit_:
+            inventory.main([self.sweep, self.fyi, os.path.join(self.tmp.name, "out.json")])
+        self.assertIn("css-overflow.json", str(exit_.exception.code))
 
     def test_inventory_refuses_a_sweep_that_failed_to_set_up(self):
         write_lines(os.path.join(self.sweep, "css-ruby-base-fails.txt"), [wptsweep.SETUP_FAILED])
@@ -447,15 +468,27 @@ class Gate(unittest.TestCase):
         self.assertIn("css-ruby/blink-fails.html", report)
         self.assertEqual(len(self.sweeps), 1, "a test Blink fails is not rerun")
 
-    def test_new_failure_blink_fails_in_the_section_upstream_moved_it_to(self):
-        moved, wptfyi.MOVED_UPSTREAM = wptfyi.MOVED_UPSTREAM, {"css-ruby": "css-overflow"}
+    def moved_upstream(self, moves):
+        moved, wptfyi.MOVED_UPSTREAM = wptfyi.MOVED_UPSTREAM, moves
         self.addCleanup(setattr, wptfyi, "MOVED_UPSTREAM", moved)
+
+    def test_new_failure_blink_fails_in_the_section_upstream_moved_it_to(self):
+        self.moved_upstream({"css-ruby": ("css-overflow", "local")})
         write_fyi(self.fyi, "css-overflow", {"local-only.html": (FYI_FAIL, FYI_FAIL)})
         self.base_list("css-ruby", ["a.html"])
         self.head_fails = ["a.html", "local-only.html"]
         code, report = self.run_gate()
         self.assertEqual(code, 0, report)
         self.assertEqual(len(self.sweeps), 1, "a test Blink fails is not rerun")
+
+    def test_a_cache_without_the_section_tests_moved_to_is_a_setup_error(self):
+        # Found before any sweep runs, and not reported as a regression.
+        self.moved_upstream({"css-ruby": ("css-overflow", "local")})
+        self.head_fails = ["a.html", "local-only.html"]
+        code, report = self.run_gate()
+        self.assertEqual(code, 2, report)
+        self.assertIn("css-overflow.json", report)
+        self.assertEqual(self.sweeps, [])
 
     def test_new_failure_unknown_to_wptfyi_fails_the_gate(self):
         self.base_list("css-ruby", ["a.html"])
