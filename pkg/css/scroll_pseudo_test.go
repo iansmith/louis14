@@ -105,3 +105,20 @@ func TestComputePseudoElementStyle_ScrollButtonOfDescendants(t *testing.T) {
 		}
 	}
 }
+
+// scroll-marker-group takes none, before or after; another value is not a
+// declaration, and leaves an earlier one standing
+// (core/css/css_properties.json5:5469-5482 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestScrollMarkerGroupDeclarationIsValidated(t *testing.T) {
+	sheet, err := ParseStylesheet(`div { scroll-marker-group: after; scroll-marker-group: bogus; scroll-marker-group: before after }`, nil)
+	if err != nil {
+		t.Fatalf("ParseStylesheet: %v", err)
+	}
+	if len(sheet.Rules) != 1 {
+		t.Fatalf("got %d rules, want 1", len(sheet.Rules))
+	}
+	if got := sheet.Rules[0].Declarations["scroll-marker-group"]; got != "after" {
+		t.Errorf("scroll-marker-group = %q, want the valid declaration's after", got)
+	}
+}

@@ -74,3 +74,50 @@ div::scroll-marker-group { background: purple; height: 20px; width: 100px; displ
 		t.Errorf("bands = %v, want %v", got, want)
 	}
 }
+
+// `section ::scroll-button(*)`, with a descendant combinator before the
+// pseudo-element, gives the section's descendants their buttons.
+func TestScrollButtonRuleForDescendants(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>
+div { height: 20px; width: 100px; background: orange }
+section ::scroll-button(up) { background: green; border: none; content: ""; height: 20px; width: 100px; display: flex }
+</style><section><div></div></section>`, 400, 200)
+	orange, green := color.RGBA{255, 165, 0, 255}, color.RGBA{0, 128, 0, 255}
+	if got, want := bandColors(img, 2), []color.RGBA{orange, green}; !slices.Equal(got, want) {
+		t.Errorf("bands = %v, want %v", got, want)
+	}
+}
+
+// A button's box is not inside its originating element's: an absolutely
+// positioned one is not clipped by the element, nor painted in its stacking
+// context (LayoutTreeBuilderTraversal::ParentLayoutObject, core/dom/
+// layout_tree_builder_traversal.cc:81-106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the button (z-index 0)
+// is under the blue box (z-index 1), though its element (z-index 2) is over
+// it.
+func TestScrollButtonIsOutsideItsElementsStackingContext(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>
+p { position: absolute; z-index: 1; top: 48px; left: 8px; margin: 0; height: 20px; width: 100px; background: blue }
+div { overflow: hidden; position: relative; z-index: 2; height: 20px; width: 100px; background: orange }
+div::scroll-button(up) { position: absolute; z-index: 0; top: 48px; left: 8px; background: green; border: none; content: ""; height: 40px; width: 100px }
+</style><p></p><div></div>`, 400, 200)
+	orange, green, white, blue := color.RGBA{255, 165, 0, 255}, color.RGBA{0, 128, 0, 255}, color.RGBA{255, 255, 255, 255}, color.RGBA{0, 0, 255, 255}
+	if got, want := bandColors(img, 4), []color.RGBA{orange, white, blue, green}; !slices.Equal(got, want) {
+		t.Errorf("bands = %v, want %v", got, want)
+	}
+}
+
+// The UA padding of a button is logical: 1px in the block axis and 6px in
+// the inline axis (core/css/scroll_button.css:16-17, same SHA), so a button
+// of a vertical element is padded 6px above and below.
+func TestScrollButtonUAPaddingFollowsTheWritingMode(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>
+body { margin: 0 }
+div { writing-mode: vertical-rl; height: 10px; width: 10px }
+div::scroll-button(up) { content: ""; border: none; background: green; display: block; width: auto; height: auto; box-sizing: content-box }
+</style><div></div>`, 400, 200)
+	green := pixelBounds(img, func(c color.RGBA) bool { return c == color.RGBA{0, 128, 0, 255} })
+	if green.Dx() != 2 || green.Dy() != 12 {
+		t.Errorf("empty button: %dx%d of padding, want 2x12 (1px inline-axis sides, 6px above and below)", green.Dx(), green.Dy())
+	}
+}
