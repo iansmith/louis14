@@ -1288,10 +1288,12 @@ func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style *css.
 	}
 	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(node.Parent, b.styles))
 	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
+	// Its node's parent is its box's, as for a ::scroll-button()
+	// (createPseudoElement).
 	pseudoNode := &html.Node{
 		Type:    html.ElementNode,
 		TagName: "::" + css.PseudoElementScrollMarkerGroup,
-		Parent:  node,
+		Parent:  node.Parent,
 	}
 	b.styles[pseudoNode] = pseudoStyle
 	return &LayoutInputNode{DOMNode: pseudoNode, style: pseudoStyle}
@@ -1372,7 +1374,10 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// (keeping list-item-ness, so a floated `display: list-item`
 	// ::before/::after still generates its own ::marker below), flex / grid
 	// items blockify, and math values compute to flow values.
-	// A ::scroll-button()'s box is a sibling of its originating element's.
+	// A ::scroll-button()'s box is a sibling of its originating element's:
+	// its layout parent is the element's, and so is the parent of its
+	// node, which stands for its box's place in the tree (the counter
+	// scopes, and the stacking context and perspective it paints in).
 	layoutParent := node
 	if css.IsScrollButtonPseudoElement(pseudoType) {
 		layoutParent = node.Parent
@@ -1384,7 +1389,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 		Type:    html.ElementNode,
 		TagName: "::" + pseudoType,
 	}
-	pseudoNode.Parent = node
+	pseudoNode.Parent = layoutParent
 
 	// Store the pseudo style in the styles map so it's accessible.
 	b.styles[pseudoNode] = pseudoStyle

@@ -17,14 +17,19 @@ import (
 // PseudoElementScrollMarkerGroup is the ::scroll-marker-group pseudo-element.
 const PseudoElementScrollMarkerGroup = "scroll-marker-group"
 
+// The four ::scroll-button() pseudo-elements.
+const (
+	scrollButtonBlockStart  = "scroll-button-block-start"
+	scrollButtonInlineStart = "scroll-button-inline-start"
+	scrollButtonInlineEnd   = "scroll-button-inline-end"
+	scrollButtonBlockEnd    = "scroll-button-block-end"
+)
+
 // ScrollButtonPseudoElements is the four ::scroll-button() pseudo-elements,
 // in the order of their boxes (kBoxTreeOrder, core/dom/
 // layout_tree_builder_traversal.cc:530-535, same SHA).
 var ScrollButtonPseudoElements = [...]string{
-	"scroll-button-block-start",
-	"scroll-button-inline-start",
-	"scroll-button-inline-end",
-	"scroll-button-block-end",
+	scrollButtonBlockStart, scrollButtonInlineStart, scrollButtonInlineEnd, scrollButtonBlockEnd,
 }
 
 // scrollButtonSelectorPrefix starts Selector.PseudoElement for a
@@ -80,8 +85,14 @@ func hasValidScrollButtonArguments(sel string) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func scrollButtonForArgument(arg string, originating *Style) string {
 	switch arg {
-	case "block-start", "block-end", "inline-start", "inline-end":
-		return "scroll-button-" + arg
+	case "block-start":
+		return scrollButtonBlockStart
+	case "inline-start":
+		return scrollButtonInlineStart
+	case "inline-end":
+		return scrollButtonInlineEnd
+	case "block-end":
+		return scrollButtonBlockEnd
 	}
 	writingMode, rtl := "", false
 	if originating != nil {
@@ -97,13 +108,13 @@ func scrollButtonForArgument(arg string, originating *Style) string {
 	}
 	switch inlineStart, inlineEnd, blockStart, _ := physicalSidesFor(writingMode, rtl); side {
 	case blockStart:
-		return "scroll-button-block-start"
+		return scrollButtonBlockStart
 	case inlineStart:
-		return "scroll-button-inline-start"
+		return scrollButtonInlineStart
 	case inlineEnd:
-		return "scroll-button-inline-end"
+		return scrollButtonInlineEnd
 	}
-	return "scroll-button-block-end"
+	return scrollButtonBlockEnd
 }
 
 // IsScrollButtonPseudoElement reports whether pseudoElement is one of
@@ -131,16 +142,27 @@ func HasScrollButtonRules(stylesheets []*Stylesheet) bool {
 // (ComputedStyle::HasPseudoElementStyle(kPseudoIdScrollButton) in
 // ComputedStyle::CanGeneratePseudoElement, core/style/
 // computed_style.h:2543-2548 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A rule with a descendant combinator before the pseudo-element matches
+// node when its selector matches an ancestor, as in
+// computePseudoElementStyle.
 func HasScrollButtonStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
 	for _, sheet := range stylesheets {
 		for i := range sheet.Rules {
 			rule := &sheet.Rules[i]
-			if !strings.HasPrefix(rule.Selector.PseudoElement, scrollButtonSelectorPrefix) ||
-				!RuleMediaApplies(rule, viewportWidth, viewportHeight) {
+			pseudo, ofDescendants := strings.CutPrefix(rule.Selector.PseudoElement, descendantPseudoElementPrefix)
+			if !strings.HasPrefix(pseudo, scrollButtonSelectorPrefix) || !RuleMediaApplies(rule, viewportWidth, viewportHeight) {
 				continue
 			}
-			if _, ok := matchRule(node, rule, nil); ok {
-				return true
+			if !ofDescendants {
+				if _, ok := matchRule(node, rule, nil); ok {
+					return true
+				}
+				continue
+			}
+			for ancestor := node.Parent; ancestor != nil; ancestor = ancestor.Parent {
+				if _, ok := matchRule(ancestor, rule, nil); ok {
+					return true
+				}
 			}
 		}
 	}
@@ -172,7 +194,15 @@ func applyScrollButtonUAStyle(style *Style) {
 	for _, side := range physicalSides {
 		style.Set("margin-"+side, "0")
 	}
-	setFormPadding(style, "1px", "6px", "1px", "6px")
+	// padding-block: 1px; padding-inline: 6px, in the writing mode the
+	// button inherits. One an author rule gives the button itself does
+	// not move them (LOU-1116).
+	writingMode, _ := style.Get("writing-mode")
+	inlineStart, inlineEnd, blockStart, blockEnd := physicalSidesFor(writingMode, style.GetDirection() == DirectionRTL)
+	style.Set("padding-"+blockStart, "1px")
+	style.Set("padding-"+blockEnd, "1px")
+	style.Set("padding-"+inlineStart, "6px")
+	style.Set("padding-"+inlineEnd, "6px")
 	setFormBorder(style, "2px", "solid", "buttonborder")
 	for _, decl := range scrollButtonUADeclarations {
 		style.Set(decl[0], decl[1])
@@ -235,4 +265,15 @@ func (s *Style) ScrollMarkerGroupPosition() string {
 		return v
 	}
 	return ""
+}
+
+// isValidScrollMarkerGroupValue validates a scroll-marker-group
+// declaration: none | before | after
+// (core/css/css_properties.json5:5469-5482, same SHA).
+func isValidScrollMarkerGroupValue(value string) bool {
+	if isDeferredOrCSSWideValue(value) {
+		return true
+	}
+	s := newComponentStream(value)
+	return s.consumeIdent("none", "before", "after") != "" && s.atEnd()
 }

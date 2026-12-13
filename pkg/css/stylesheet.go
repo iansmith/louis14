@@ -3471,6 +3471,12 @@ var pseudoElementTokens = []struct {
 	{":first-line", "first-line"},
 }
 
+// descendantPseudoElementPrefix starts Selector.PseudoElement when a
+// descendant combinator comes before the pseudo-element (`.a ::before`):
+// the rule styles the pseudo-element of the descendants of what the
+// selector matches.
+const descendantPseudoElementPrefix = "descendant:"
+
 func parseSelector(selectorStr string) Selector {
 	selectorStr = trimCSSSpace(selectorStr)
 
@@ -3546,7 +3552,7 @@ func parseSelector(selectorStr string) Selector {
 	// but record it somehow (we'll use a convention: if PseudoElement starts with "descendant:",
 	// it means the element must be a descendant of the selector match)
 	if pseudoElementForDescendants && pseudoElement != "" {
-		pseudoElement = "descendant:" + pseudoElement
+		pseudoElement = descendantPseudoElementPrefix + pseudoElement
 	}
 
 	// Per CSS Selectors Level 3 §6.6, a bare pseudo-element like "::marker" is
@@ -4604,6 +4610,13 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		// (ImageOrientation::ParseSingleValue, longhands_custom.cc:5381-5387 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if property == "image-orientation" && !isValidImageOrientationValue(value) {
+			continue
+		}
+
+		// scroll-marker-group: none | before | after
+		// (css_properties.json5:5469-5482 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if property == "scroll-marker-group" && !isValidScrollMarkerGroupValue(value) {
 			continue
 		}
 

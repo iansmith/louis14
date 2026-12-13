@@ -1819,8 +1819,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 			rulePseudo := rule.Selector.PseudoElement
 
 			// Handle "descendant:" prefix - these pseudo-elements apply to descendants only
-			if strings.HasPrefix(rulePseudo, "descendant:") {
-				actualPseudo := strings.TrimPrefix(rulePseudo, "descendant:")
+			if actualPseudo, ok := strings.CutPrefix(rulePseudo, descendantPseudoElementPrefix); ok {
 				if pseudoElementRuleMatches(actualPseudo, pseudoElement, originating) {
 					// For descendant pseudo-elements, check if the node is a descendant of a matching element
 					// (not the matching element itself)
@@ -2652,7 +2651,7 @@ func HasPseudoElementRules(node *html.Node, pseudoElement string, stylesheets []
 			pseudo := rule.Selector.PseudoElement
 			if pseudo != pseudoElement {
 				// Also check for "descendant:" prefixed pseudo-elements.
-				if !strings.HasPrefix(pseudo, "descendant:") || strings.TrimPrefix(pseudo, "descendant:") != pseudoElement {
+				if actual, ok := strings.CutPrefix(pseudo, descendantPseudoElementPrefix); !ok || actual != pseudoElement {
 					continue
 				}
 			}
