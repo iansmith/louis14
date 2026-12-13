@@ -163,6 +163,7 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	registerDocumentTimeline(vm, docObj, doc)
 	// document.getAnimations() (dom_animation.go).
 	registerDocumentGetAnimations(ctx, docObj, doc)
+	registerDocumentFonts(ctx, docObj)
 
 	// document.createRange / new Range() / getSelection() / activeElement /
 	// execCommand("selectAll") (LOU-344, LOU-354). bodyNode is recomputed
