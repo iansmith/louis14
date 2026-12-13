@@ -2073,6 +2073,20 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		delete(finalStyle.Properties, "color")
 	}
 
+	// Likewise text-shadow: a highlight style with no highlight parent is
+	// seeded from the initial style, not the originating element's
+	// (StyleResolver::InitStyle clones the highlight parent's style,
+	// core/css/resolver/style_resolver.cc:1527-1540 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so neither the shadow
+	// inherited above nor the one a CSS-wide keyword would resolve to is the
+	// highlight's. The originating shadow is painted as such, below every
+	// highlight (pkg/render's drawText).
+	if isHighlight && highlightParent == nil {
+		if v, _ := finalStyle.Get("text-shadow"); !highlightAuthorProps["text-shadow"] || isCSSWideKeyword(v) {
+			delete(finalStyle.Properties, "text-shadow")
+		}
+	}
+
 	// Resolve pending substitutions against the inheritance parent's custom
 	// properties, before the CSS-wide keywords they may yield.
 	pendingParent := highlightParent

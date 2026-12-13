@@ -12,6 +12,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
+	"slices"
 	"testing"
 )
 
@@ -514,6 +515,19 @@ func TestResolveTargetTextPseudoStyle_ChildRulesLayerOverInheritedParent(t *test
 	}
 }
 
+// partLayer returns layers' entry for the highlight layer of the given
+// kind and name.
+func partLayer(t *testing.T, layers []highlightPartLayer, kind, name string) *highlightPartLayer {
+	t.Helper()
+	for i := range layers {
+		if layers[i].id.kind == kind && layers[i].id.name == name {
+			return &layers[i]
+		}
+	}
+	t.Fatalf("no %s %q layer in %+v", kind, name, layers)
+	return nil
+}
+
 // TestHighlightLayerStackColors_BottomLayerTextShadowCurrentColorUsesOriginatingColor
 // covers a CodeRabbit-flagged gap (LOU-354 PR #150), reproducing
 // highlight-painting-currentcolor-004.html's exact ::selection rule
@@ -529,11 +543,10 @@ func TestResolveTargetTextPseudoStyle_ChildRulesLayerOverInheritedParent(t *test
 // default pair over it (see that function's doc comment) — the literal
 // "currentColor" string survives onto pseudoStyle, ParseColor can't parse
 // the keyword, and resolveHighlightColors' hc.foreground genuinely stays
-// nil. With nothing below ::selection in the stack (resolved.foreground
-// nil too, the zero-value base), highlightLayerStackColors' text-shadow
-// `fg == nil` fallback must NOT hardcode black — it must use the
-// originating element's own resolved color (Blink's layer 0 in the
-// highlight-overlay-stack always has a concrete color).
+// nil. With nothing below ::selection in the stack (the part's foreground
+// nil too), the layer's currentcolor shadow must NOT be hardcoded black —
+// it must use the originating element's own resolved color (Blink's layer
+// 0 in the highlight-overlay-stack always has a concrete color).
 func TestHighlightLayerStackColors_BottomLayerTextShadowCurrentColorUsesOriginatingColor(t *testing.T) {
 	stylesheet, err := css.ParseStylesheet(`
 		div { color: blue; }
@@ -560,29 +573,26 @@ func TestHighlightLayerStackColors_BottomLayerTextShadowCurrentColorUsesOriginat
 	}
 
 	hc := r.highlightLayerStackColors(div, []highlightLayerName{{kind: "selection"}})
-	if !hc.hasOwnTextShadow || len(hc.textShadows) != 1 {
-		t.Fatalf("hc.textShadows = %+v, want exactly 1 shadow", hc.textShadows)
+	shadows := partLayer(t, hc.layers, "selection", "").textShadows
+	if len(shadows) != 1 {
+		t.Fatalf("::selection shadows = %+v, want exactly 1 shadow", shadows)
 	}
-	gotColor := hc.textShadows[0].Color
+	gotColor := shadows[0].Color
 	wantColor := divStyle.GetColor() // originating div's own resolved `color: blue`
 	if gotColor != wantColor {
 		t.Errorf("bottom-layer text-shadow currentColor resolved to %+v, want the originating element's own color %+v (not hardcoded black)", gotColor, wantColor)
 	}
 }
 
-// TestHighlightLayerStackColors_MergesShadowsAcrossLayers closes LOU-355:
-// when TWO layers in the stack each declare their OWN text-shadow (here, a
-// custom ::highlight(foo) below ::selection — mirrors highlight-painting-
-// shadows-horizontal.html's 3-way originating/target-text/selection
-// overlap, minus the originating shadow which render.go's drawText merges
-// in separately via its own append), highlightLayerStackColors must
-// COMPOSITE both layers' shadows, not let the topmost layer's own
-// text-shadow declaration silently replace the layer(s) below's already-
-// resolved shadows. Per CSS Text Decor 4's "first-specified shadow is on
-// top" rule (already applied by render.go's own originating-shadow merge),
-// the topmost active layer's shadow must end up FIRST (on top) in the
-// merged list, with the lower layer's shadow(s) following.
-func TestHighlightLayerStackColors_MergesShadowsAcrossLayers(t *testing.T) {
+// TestHighlightLayerStackColors_EachLayerKeepsItsOwnShadows: when two
+// layers in the stack each declare a text-shadow (a custom ::highlight(foo)
+// below ::selection, as in highlight-painting-shadows-horizontal.html),
+// each layer keeps its own, for drawText to paint in that layer's pass over
+// the layer's background (HighlightPart::text_shadows, one
+// HighlightTextShadow per layer, core/paint/highlight_overlay.cc:712-714 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A higher layer's text-shadow
+// does not replace a lower one's (LOU-355).
+func TestHighlightLayerStackColors_EachLayerKeepsItsOwnShadows(t *testing.T) {
 	stylesheet, err := css.ParseStylesheet(`
 		div::highlight(foo) { text-shadow: 1px 1px blue; }
 		div::selection { text-shadow: 2px 2px green; }
@@ -611,16 +621,13 @@ func TestHighlightLayerStackColors_MergesShadowsAcrossLayers(t *testing.T) {
 		{kind: "custom", name: "foo"},
 		{kind: "selection"},
 	})
-	if !hc.hasOwnTextShadow || len(hc.textShadows) != 2 {
-		t.Fatalf("hc.textShadows = %+v, want exactly 2 shadows (both layers'), not the topmost layer overwriting the one below", hc.textShadows)
-	}
 	blue := css.Color{R: 0, G: 0, B: 255, A: 1}
 	green := css.Color{R: 0, G: 128, B: 0, A: 1}
-	if hc.textShadows[0].Color != green {
-		t.Errorf("hc.textShadows[0] (topmost, painted last/on top) = %+v, want selection's green", hc.textShadows[0])
+	if got := partLayer(t, hc.layers, "custom", "foo").textShadows; len(got) != 1 || got[0].Color != blue {
+		t.Errorf("::highlight(foo) shadows = %+v, want its own blue one", got)
 	}
-	if hc.textShadows[1].Color != blue {
-		t.Errorf("hc.textShadows[1] (layer below) = %+v, want ::highlight(foo)'s blue", hc.textShadows[1])
+	if got := partLayer(t, hc.layers, "selection", "").textShadows; len(got) != 1 || got[0].Color != green {
+		t.Errorf("::selection shadows = %+v, want its own green one", got)
 	}
 }
 
@@ -667,8 +674,8 @@ func TestHighlightLayerStackColors_CustomHighlightBackgroundOnlyDefersForeground
 
 	hc := r.highlightLayerStackColors(div, []highlightLayerName{{kind: "custom", name: "foo"}})
 	yellow := css.Color{R: 255, G: 255, B: 0, A: 1}
-	if hc.background == nil || *hc.background != yellow {
-		t.Fatalf("hc.background = %+v, want authored yellow", hc.background)
+	if bg := partLayer(t, hc.layers, "custom", "foo").background; bg == nil || *bg != yellow {
+		t.Fatalf("::highlight(foo) background = %+v, want authored yellow", bg)
 	}
 	if hc.foreground != nil {
 		t.Errorf("hc.foreground = %+v, want nil (defer to the fragment's own color) — the originating element's non-author color must not leak onto a background-only ::highlight() style", *hc.foreground)
@@ -694,9 +701,8 @@ func TestHighlightLayerStackColors_CustomHighlightBackgroundOnlyDefersForeground
 //
 // ranges: target-text covers [0,10) ("match text"), selection covers
 // [5,15) (" text here") — [0,5) is target-text-only, [5,10) is the overlap
-// (selection sits above target-text in the highlight-overlay-stack and
-// wins outright since it sets its own concrete, non-transparent
-// background-color), [10,15) is selection-only.
+// (selection sits above target-text in the highlight-overlay-stack, so
+// its background paints over target-text's), [10,15) is selection-only.
 func TestComputeSelectionSegments_PartialNonCoextensiveOverlap(t *testing.T) {
 	stylesheet, err := css.ParseStylesheet(`
 		p::selection { background-color: cyan; }
@@ -737,66 +743,27 @@ func TestComputeSelectionSegments_PartialNonCoextensiveOverlap(t *testing.T) {
 	yellow := css.Color{R: 255, G: 255, B: 0, A: 1}
 	cyan := css.Color{R: 0, G: 255, B: 255, A: 1}
 
-	targetTextOnly := find(0, 5)
-	if targetTextOnly.backgroundColor == nil || *targetTextOnly.backgroundColor != yellow {
-		t.Errorf("[0,5) (target-text-only) background = %+v, want target-text's yellow", targetTextOnly.backgroundColor)
-	}
-	overlap := find(5, 10)
-	if overlap.backgroundColor == nil || *overlap.backgroundColor != cyan {
-		t.Errorf("[5,10) (overlap) background = %+v, want selection's cyan (selection sits above target-text)", overlap.backgroundColor)
-	}
-	selectionOnly := find(10, 15)
-	if selectionOnly.backgroundColor == nil || *selectionOnly.backgroundColor != cyan {
-		t.Errorf("[10,15) (selection-only) background = %+v, want selection's cyan", selectionOnly.backgroundColor)
-	}
-}
-
-// TestMaxTextShadowExtent covers LOU-348's drawText segment-clip padding:
-// maxTextShadowExtent must return the largest offset+blur reach on either
-// axis so a segment's paint clip never cuts off a text-shadow (CSS Text
-// Decor 4 §text-shadow-property offsets are unbounded relative to the
-// glyph box — highlight-painting-currentcolor-004's `text-shadow: 0 2em
-// red, 0 4em currentColor` and target-text-shadow-horizontal's `0.25em
-// 0.25em` diagonal offset are both real target tests that regressed to
-// FAIL during LOU-348 development before this padding was added).
-func TestMaxTextShadowExtent(t *testing.T) {
-	tests := []struct {
-		name    string
-		shadows []css.TextShadow
-		want    float64
-	}{
-		{name: "nil", shadows: nil, want: 0},
-		{name: "empty", shadows: []css.TextShadow{}, want: 0},
-		{
-			name:    "single shadow, offset only",
-			shadows: []css.TextShadow{{OffsetX: 3, OffsetY: 4}},
-			want:    4,
-		},
-		{
-			name:    "negative offsets use magnitude",
-			shadows: []css.TextShadow{{OffsetX: -10, OffsetY: -2}},
-			want:    10,
-		},
-		{
-			name:    "blur adds to the offset reach",
-			shadows: []css.TextShadow{{OffsetX: 5, OffsetY: 0, Blur: 3}},
-			want:    8,
-		},
-		{
-			name: "largest of multiple shadows wins",
-			shadows: []css.TextShadow{
-				{OffsetX: 1, OffsetY: 1},
-				{OffsetX: 0, OffsetY: 64, Blur: 3}, // e.g. `0 4em` at 16px font
-			},
-			want: 67,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			if got := maxTextShadowExtent(tt.shadows); got != tt.want {
-				t.Errorf("maxTextShadowExtent(%+v) = %v, want %v", tt.shadows, got, tt.want)
+	// backgrounds: the segment's layer backgrounds, bottom layer first.
+	backgrounds := func(seg *selectionSegment) []css.Color {
+		var got []css.Color
+		for i, pl := range seg.layers {
+			if i > 0 && pl.index <= seg.layers[i-1].index {
+				t.Errorf("[%d,%d) layers are not bottom layer first: %+v", seg.start, seg.end, seg.layers)
 			}
-		})
+			if pl.background != nil {
+				got = append(got, *pl.background)
+			}
+		}
+		return got
+	}
+	if got := backgrounds(find(0, 5)); !slices.Equal(got, []css.Color{yellow}) {
+		t.Errorf("[0,5) (target-text-only) backgrounds = %+v, want target-text's yellow", got)
+	}
+	if got := backgrounds(find(5, 10)); !slices.Equal(got, []css.Color{yellow, cyan}) {
+		t.Errorf("[5,10) (overlap) backgrounds = %+v, want target-text's yellow below selection's cyan", got)
+	}
+	if got := backgrounds(find(10, 15)); !slices.Equal(got, []css.Color{cyan}) {
+		t.Errorf("[10,15) (selection-only) backgrounds = %+v, want selection's cyan", got)
 	}
 }
 
@@ -839,14 +806,14 @@ func TestHighlightLayerStackColors_BackgroundCurrentColorUsesLayerColor(t *testi
 		{kind: "custom", name: "b"},
 		{kind: "selection"},
 	})
-	if hc.background == nil || *hc.background != lime {
-		t.Errorf("selection over ::highlight(b): background = %v, want the layer's current color lime", hc.background)
+	if bg := partLayer(t, hc.layers, "selection", "").background; bg == nil || *bg != lime {
+		t.Errorf("selection over ::highlight(b): background = %v, want the layer's current color lime", bg)
 	}
 
 	black := divStyle.GetColor()
 	hc = r.highlightLayerStackColors(div, []highlightLayerName{{kind: "selection"}})
-	if hc.background == nil || *hc.background != black {
-		t.Errorf("selection alone: background = %v, want the originating color %v", hc.background, black)
+	if bg := partLayer(t, hc.layers, "selection", "").background; bg == nil || *bg != black {
+		t.Errorf("selection alone: background = %v, want the originating color %v", bg, black)
 	}
 }
 
