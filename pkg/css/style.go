@@ -7044,8 +7044,9 @@ func convertShadow(s string, ctx calcContext, currentColor Color, insetAndSpread
 	return shadow
 }
 
-// tokenizeRespectingParens splits a string by whitespace but keeps
-// parenthesized groups (like calc(), rgba()) together as single tokens.
+// tokenizeRespectingParens splits a string by CSS whitespace but keeps
+// parenthesized groups (like calc(), rgba()) together as single tokens. A
+// group's closing parenthesis ends its token, so `rgb(0,0,0)1px` is two.
 func tokenizeRespectingParens(s string) []string {
 	var tokens []string
 	depth := 0
@@ -7056,11 +7057,7 @@ func tokenizeRespectingParens(s string) []string {
 		case ch == '(':
 			depth++
 			if start == -1 {
-				// Find the start of this token (function name before the paren)
 				start = i
-				for start > 0 && s[start-1] != ' ' {
-					start--
-				}
 			}
 		case ch == ')':
 			depth--
@@ -7068,7 +7065,7 @@ func tokenizeRespectingParens(s string) []string {
 				tokens = append(tokens, s[start:i+1])
 				start = -1
 			}
-		case ch == ' ' || ch == '\t':
+		case isCSSWhitespace(ch):
 			if depth > 0 {
 				continue // Inside parens, skip whitespace
 			}

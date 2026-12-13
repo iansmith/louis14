@@ -9,7 +9,8 @@ import (
 // is one ParseSingleShadow (css_parsing_utils::ConsumeShadow,
 // core/css/properties/css_parsing_utils.cc:5979-6052 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a color function keeps its
-// commas, whichever syntax it uses, and an omitted color is currentcolor.
+// commas, whichever syntax it uses, an omitted color is currentcolor, and
+// any CSS whitespace separates a shadow's components.
 func TestGetTextShadow_List(t *testing.T) {
 	red := Color{R: 255, A: 1}
 	blue := Color{B: 255, A: 1}
@@ -22,6 +23,7 @@ func TestGetTextShadow_List(t *testing.T) {
 		{"rgba(0, 128, 0, 0.5) 3px 4px 5px", []TextShadow{{OffsetX: 3, OffsetY: 4, Blur: 5, Color: halfGreen}}},
 		{"3px 4px rgb(0 128 0 / 0.5)", []TextShadow{{OffsetX: 3, OffsetY: 4, Color: halfGreen}}},
 		{"1px 2px", []TextShadow{{OffsetX: 1, OffsetY: 2, Color: red}}},
+		{"1px\n2px\rblue,\n3px\f4px", []TextShadow{{OffsetX: 1, OffsetY: 2, Color: blue}, {OffsetX: 3, OffsetY: 4, Color: red}}},
 		{"1px 2px currentcolor, 3px 4px blue", []TextShadow{{OffsetX: 1, OffsetY: 2, Color: red}, {OffsetX: 3, OffsetY: 4, Color: blue}}},
 	} {
 		s := ahemStyle20()
