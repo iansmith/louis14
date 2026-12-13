@@ -1,6 +1,19 @@
 package layout
 
-import "testing"
+import (
+	"testing"
+
+	"louis14/pkg/css"
+)
+
+// effectiveDecorations returns the decorations b paints: its per-fragment
+// override, else its style's.
+func effectiveDecorations(b *Box) []css.AppliedTextDecoration {
+	if b.AppliedTextDecorations != nil {
+		return b.AppliedTextDecorations
+	}
+	return b.Style.GetAppliedTextDecorations()
+}
 
 // Every fragment of a decorating box on a line is stamped from the box's
 // whole extent on that line: the first fragment is its inline-start edge,
@@ -24,10 +37,7 @@ func TestDecoratingBoxStampsEveryFragmentFromTheWholeLine(t *testing.T) {
 	start := boxes[0].X
 	end := boxes[2].X + boxes[2].Width
 	for i, b := range boxes {
-		tds := b.AppliedTextDecorations // the fragment's override, else its style's
-		if tds == nil {
-			tds = b.Style.GetAppliedTextDecorations()
-		}
+		tds := effectiveDecorations(b)
 		td := tds[len(tds)-1]
 		want := td
 		want.HasDecoratingBox = true
@@ -37,5 +47,34 @@ func TestDecoratingBoxStampsEveryFragmentFromTheWholeLine(t *testing.T) {
 		if td != want {
 			t.Errorf("fragment %d %q:\n got %+v\nwant %+v", i, b.Text, td, want)
 		}
+	}
+}
+
+// A zero-width text fragment, such as the collapsed space after </u>, is
+// not an edge of a decorating box: the fragment before it is the box's last.
+// Blink lets zero-sized fragments continue a decorated run without ending
+// it, and finds a run's edges only among fragments with inline size
+// (ContinuesDecoratedRun and HasSameDecorationAtIndexOnLine,
+// core/paint/text_decoration_info.cc:67-97 @
+// 63d5917cdfd02239b178d242f23a04cdb751de11).
+func TestZeroWidthFragmentIsNotADecoratingBoxEdge(t *testing.T) {
+	fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div style="font:10px/1 Ahem; width:400px; text-decoration:overline; text-decoration-inset:-5px">
+  <u style="padding:0 10px">aa</u>
+</div></body>`, nil)
+	var aa *Box
+	for _, b := range collectTextBoxes(fl.root, nil) {
+		if b.Text == "aa" {
+			aa = b
+		}
+	}
+	if aa == nil {
+		t.Fatal("no text box for aa")
+	}
+	td := effectiveDecorations(aa)[0] // the block's overline
+	if !td.IsFirstFragment || !td.IsLastFragment {
+		t.Errorf("aa: first=%v last=%v, want both true", td.IsFirstFragment, td.IsLastFragment)
+	}
+	if td.HasDecoratingBox && (td.DecoratingBoxOffsetX != 0 || td.DecoratingBoxWidth != aa.Width) {
+		t.Errorf("aa: decorating box offset %v width %v, want 0 %v", td.DecoratingBoxOffsetX, td.DecoratingBoxWidth, aa.Width)
 	}
 }
