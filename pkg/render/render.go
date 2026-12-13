@@ -4877,7 +4877,7 @@ func fragmentRangeLayer(layer *PaintLayer, segs []selectionSegment, starts []flo
 	rangeLayer := *layer
 	rangeLayer.Box = &rangeBox
 	rangeLayer.segmentInlineSize, rangeLayer.hasSegmentInlineSize = starts[last+1]-starts[first], true
-	rangeLayer.AppliedTextDecorations = rebaseDecoratingBoxes(layer.AppliedTextDecorations, starts[first])
+	rangeLayer.AppliedTextDecorations = rebaseDecoratingBoxes(layer.AppliedTextDecorations, starts[first], first > 0, last < len(segs)-1)
 	return rangeLayer
 }
 
@@ -4912,15 +4912,20 @@ func forEachMergedHighlightPart(segs []selectionSegment, index int, same func(a,
 
 // rebaseDecoratingBoxes returns tds with each decorating box's offset
 // measured from a fragment start advance further along, as a selection
-// segment's box starts: the boxes stay where the fragment put them.
-func rebaseDecoratingBoxes(tds []css.AppliedTextDecoration, advance float64) []css.AppliedTextDecoration {
-	if advance == 0 || !slices.ContainsFunc(tds, func(td css.AppliedTextDecoration) bool { return td.HasDecoratingBox }) {
+// segment's box starts: the boxes stay where the fragment put them. A range
+// cut from inside the fragment on its left (cutLeft) or right (cutRight) is
+// joined there to the part beside it, so both parts snap the cut to the same
+// pixel edge (clampDecorationBounds).
+func rebaseDecoratingBoxes(tds []css.AppliedTextDecoration, advance float64, cutLeft, cutRight bool) []css.AppliedTextDecoration {
+	if (advance == 0 && !cutLeft && !cutRight) || !slices.ContainsFunc(tds, func(td css.AppliedTextDecoration) bool { return td.HasDecoratingBox }) {
 		return tds
 	}
 	rebased := slices.Clone(tds)
 	for i := range rebased {
 		if rebased[i].HasDecoratingBox {
 			rebased[i].DecoratingBoxOffsetX -= advance
+			rebased[i].JoinedAtLeft = rebased[i].JoinedAtLeft || cutLeft
+			rebased[i].JoinedAtRight = rebased[i].JoinedAtRight || cutRight
 		}
 	}
 	return rebased

@@ -219,8 +219,14 @@ func computeDecoratingBoxMetadataPerLine(
 		}
 	}
 
-	inDecorator := func(j int, d *onLineDecorator) bool {
-		return j >= 0 && slices.Contains(decoratorsOf(lineFrags[j].item.Node, allDecorators, contribCache), d)
+	// joins reports whether fragment j (a touching neighbour, -1 for none)
+	// paints the same decorating box: d, or for d == nil the block's
+	// decorations, which every decorated fragment on the line carries.
+	joins := func(j int, d *onLineDecorator) bool {
+		if j < 0 || len(appliedDecorationsOf(lineFrags[j].item)) == 0 {
+			return false
+		}
+		return d == nil || slices.Contains(decoratorsOf(lineFrags[j].item.Node, allDecorators, contribCache), d)
 	}
 
 	// Pass 2: stamp each fragment from the completed extents.
@@ -268,33 +274,36 @@ func computeDecoratingBoxMetadataPerLine(
 		// absolute placement.
 		fragX := lf.x
 
+		// stamp writes decorating box d's per-fragment metadata onto td (d
+		// nil for the block's decorations): the box's extent [originX, endX)
+		// on the line measured from this fragment, whether this is the box's
+		// first and last fragment, and whether its touching neighbours join
+		// it. Under box-decoration-break: clone every fragment is its own
+		// first and last.
+		joinedLeft, joinedRight := joins(lf.left, nil), joins(lf.right, nil)
+		stamp := func(td *css.AppliedTextDecoration, originX, endX float64, isFirst, isLast bool, d *onLineDecorator) {
+			td.HasDecoratingBox = true
+			td.DecoratingBoxOffsetX = originX - fragX
+			td.DecoratingBoxWidth = endX - originX
+			td.IsFirstFragment = isFirst || td.IsClone
+			td.IsLastFragment = isLast || td.IsClone
+			td.JoinedAtLeft, td.JoinedAtRight = joinedLeft, joinedRight
+			if d != nil {
+				td.JoinedAtLeft, td.JoinedAtRight = joins(lf.left, d), joins(lf.right, d)
+			}
+		}
+
 		k := len(inlineContribInnerFirst)
 		nEntries := len(vec)
 		// External (block / above-IFC) contributor entries [0..N-K-1].
 		if shouldStampExternal {
 			for i := range nEntries - k {
-				stamped[i].HasDecoratingBox = true
-				stamped[i].DecoratingBoxOffsetX = lineContentMinX - fragX
-				stamped[i].DecoratingBoxWidth = lineContentMaxX - lineContentMinX
-				// IsFirstFragment is true only on the first-line + first-frag
-				// of the multi-line decorating box. IsLastFragment is true
-				// only on the last-line + last-frag. Interior fragments
-				// (middle line, or middle-of-line on first/last line) get
-				// neither — the painter then skips the inset trim/extend at
-				// those edges.
-				//
-				// box-decoration-break: clone overrides — every fragment is
-				// its own logical edge, so IsFirstFragment and IsLastFragment
-				// are both true on every fragment.
-				if stamped[i].IsClone {
-					stamped[i].IsFirstFragment = true
-					stamped[i].IsLastFragment = true
-				} else {
-					stamped[i].IsFirstFragment = isFirstLine && fragIdx == firstLineTextIdx
-					stamped[i].IsLastFragment = line.IsLastLine && fragIdx == lastLineTextIdx
-				}
-				stamped[i].JoinedAtLeft = lf.left >= 0
-				stamped[i].JoinedAtRight = lf.right >= 0
+				// The box's first fragment is the first line's first sized
+				// fragment, its last the last line's last; interior
+				// fragments (a middle line, or mid-line) are neither, so the
+				// painter neither trims nor extends there.
+				stamp(&stamped[i], lineContentMinX, lineContentMaxX,
+					isFirstLine && fragIdx == firstLineTextIdx, line.IsLastLine && fragIdx == lastLineTextIdx, nil)
 				stampedAny = true
 			}
 		}
@@ -312,19 +321,8 @@ func computeDecoratingBoxMetadataPerLine(
 			if !d.firstSeen || !fragmented { // !firstSeen: only zero-width fragments, no extent
 				continue
 			}
-			vecIdx := nEntries - 1 - i
-			stamped[vecIdx].HasDecoratingBox = true
-			stamped[vecIdx].DecoratingBoxOffsetX = d.originX - fragX
-			stamped[vecIdx].DecoratingBoxWidth = d.endX - d.originX
-			if d.isClone {
-				stamped[vecIdx].IsFirstFragment = true
-				stamped[vecIdx].IsLastFragment = true
-			} else {
-				stamped[vecIdx].IsFirstFragment = !d.continuedFromPriorLine && fragIdx == d.firstIdx
-				stamped[vecIdx].IsLastFragment = d.closedOnLine && fragIdx == d.lastIdx
-			}
-			stamped[vecIdx].JoinedAtLeft = inDecorator(lf.left, d)
-			stamped[vecIdx].JoinedAtRight = inDecorator(lf.right, d)
+			stamp(&stamped[nEntries-1-i], d.originX, d.endX,
+				!d.continuedFromPriorLine && fragIdx == d.firstIdx, d.closedOnLine && fragIdx == d.lastIdx, d)
 			stampedAny = true
 		}
 
