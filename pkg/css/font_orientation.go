@@ -37,9 +37,7 @@ func IsVerticalNonCjkUpright(o FontOrientation) bool {
 // (IsHorizontalTypographicMode, platform/text/writing_mode.h:97 @ the same
 // SHA). sideways-right is text-orientation's legacy alias of sideways.
 func (s *Style) ComputeFontOrientation() FontOrientation {
-	switch wm, _ := s.Get("writing-mode"); wm {
-	case "vertical-rl", "vertical-lr":
-	default:
+	if IsHorizontalTypographicMode(s) {
 		return FontOrientationHorizontal
 	}
 	switch to, _ := s.Get("text-orientation"); to {

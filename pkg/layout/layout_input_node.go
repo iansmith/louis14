@@ -104,6 +104,11 @@ type LayoutInputNode struct {
 	// isAnonymous is true for generated anonymous boxes (CSS 2.1 §9.2.1.1).
 	isAnonymous bool
 
+	// isTextCombine is true for the anonymous inline-block that holds
+	// text-combine-upright: all text (Blink's LayoutTextCombine). See
+	// LayoutTreeBuilder.wrapCombinedText.
+	isTextCombine bool
+
 	// isFieldsetContainer is true for a <fieldset> laid out as a fieldset
 	// container: its children are the rendered legend (if any) followed by
 	// the anonymous fieldset content box. Set by buildFieldsetChildren.
@@ -444,6 +449,12 @@ func (n *LayoutInputNode) IsFloatingOrOutOfFlowPositioned() bool {
 		return false
 	}
 	return style.IsFloating() || style.HasOutOfFlowPosition()
+}
+
+// IsTextCombine reports whether n is the anonymous box of combined text.
+// Mirrors LayoutObject::IsLayoutTextCombine.
+func (n *LayoutInputNode) IsTextCombine() bool {
+	return n != nil && n.isTextCombine
 }
 
 // IsText returns true for text nodes.

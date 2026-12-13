@@ -214,6 +214,13 @@ type InlineItemsData struct {
 	// may have different base levels.
 	ParagraphLevels []int
 
+	// IsTextCombine is true for the items of a box of combined text
+	// (LayoutInputNode.IsTextCombine): its text is one line, so a forced
+	// break in it is set as a space and the line breaker never wraps it.
+	// Mirrors InlineItemsBuilder's is_text_combine_ (core/layout/inline/
+	// inline_items_builder.cc:37 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	IsTextCombine bool
+
 	// opaqueToCollapsing holds, in ascending order, the TextContent byte
 	// offsets of the bidi controls injectBidiControlChars wrote while the
 	// items were collected: Blink's kOpaqueToCollapsing AppendOpaque items,
@@ -227,7 +234,7 @@ type InlineItemsData struct {
 //
 // This is Phase 1a of Blink's inline pre-layout pipeline.
 func CollectInlines(node *LayoutInputNode) *InlineItemsData {
-	data := &InlineItemsData{ContainerStyle: node.Style()}
+	data := &InlineItemsData{ContainerStyle: node.Style(), IsTextCombine: node.IsTextCombine()}
 	var b strings.Builder
 	collectInlinesRecursive(node, data, &b, true, nil)
 	data.opaqueToCollapsing = nil // collection-only
@@ -327,15 +334,18 @@ func collectInlinesRecursive(
 			if rubyForcedBreakSuppressed(rubyState) {
 				continue
 			}
-			brOffset := text.Len()
-			text.WriteRune('\n')
-			data.Items = append(data.Items, &InlineItem{
-				Type:        InlineItemControl,
-				StartOffset: brOffset,
-				EndOffset:   text.Len(),
-				Node:        child.DOMNode,
-				Style:       childStyle,
-			})
+			br := &InlineItem{Type: InlineItemControl, StartOffset: text.Len(), Node: child.DOMNode, Style: childStyle}
+			if data.IsTextCombine {
+				// Combined text ignores a forced break: the <br> is set
+				// as a space of the box's text (inline_items_builder.cc:
+				// 834-836 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				br.Type, br.Style = InlineItemText, node.Style()
+				text.WriteByte(' ')
+			} else {
+				text.WriteByte('\n')
+			}
+			br.EndOffset = text.Len()
+			data.Items = append(data.Items, br)
 			continue
 		}
 
@@ -693,11 +703,6 @@ func isAllVerticalScript(content string) bool {
 	return sawVerticalScript
 }
 
-// collectTextNode adds a text node's content to the inline items,
-// performing CSS white-space collapsing.
-// rubyState is non-nil when this text node is inside a `<ruby>`;
-// preserved `\n` forced breaks are rewritten to spaces while inside a
-// `<rt>` (rubyForcedBreakSuppressed).
 // applyCollectionTextTransform applies measurable text-transform values at
 // collection time via the shared css.ApplyMeasurableTextTransform mapping.
 func applyCollectionTextTransform(content string, style *css.Style) string {
@@ -707,6 +712,16 @@ func applyCollectionTextTransform(content string, style *css.Style) string {
 	return css.ApplyMeasurableTextTransform(content, style.GetTextTransform())
 }
 
+// forcedBreaksToSpaces rewrites the newlines of text whose forced breaks are
+// suppressed to spaces.
+var forcedBreaksToSpaces = strings.NewReplacer("\n", " ", "\r", " ")
+
+// collectTextNode adds a text node's content to the inline items,
+// performing CSS white-space collapsing.
+// rubyState is non-nil when this text node is inside a `<ruby>`;
+// preserved `\n` forced breaks are rewritten to spaces while inside a ruby
+// column (rubyForcedBreakSuppressed) or a box of combined text
+// (InlineItemsData.IsTextCombine).
 func collectTextNode(
 	node *html.Node,
 	parentStyle *css.Style,
@@ -749,11 +764,11 @@ func collectTextNode(
 	// (`kDisableForcedBreakInRubyColumn` gate, @ 4883d11fef). The
 	// RawText override (for `white-space: pre`/`pre-wrap`) is applied
 	// at its use site below.
-	suppressRubyBreaks := rubyForcedBreakSuppressed(rubyState) &&
-		strings.ContainsAny(content, "\n\r")
-	if suppressRubyBreaks {
-		content = strings.ReplaceAll(content, "\n", " ")
-		content = strings.ReplaceAll(content, "\r", " ")
+	// Combined text does not preserve a newline either (:389-391, :679-685,
+	// :1102-1106 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	suppressForcedBreaks := data.IsTextCombine || rubyForcedBreakSuppressed(rubyState)
+	if suppressForcedBreaks {
+		content = forcedBreaksToSpaces.Replace(content)
 	}
 
 	// CSS Writing Modes §5.1 interop: for scripts natively written vertically
@@ -804,10 +819,8 @@ func collectTextNode(
 		preservedContent := content
 		if node.RawText != "" {
 			preservedContent = node.RawText
-			if rubyForcedBreakSuppressed(rubyState) &&
-				strings.ContainsAny(preservedContent, "\n\r") {
-				preservedContent = strings.ReplaceAll(preservedContent, "\n", " ")
-				preservedContent = strings.ReplaceAll(preservedContent, "\r", " ")
+			if suppressForcedBreaks {
+				preservedContent = forcedBreaksToSpaces.Replace(preservedContent)
 			}
 		}
 		preservedContent = applyCollectionTextTransform(preservedContent, parentStyle)
