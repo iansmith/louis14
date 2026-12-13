@@ -1877,6 +1877,19 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	isCustomHighlight := strings.HasPrefix(pseudoElement, "highlight(")
 	isHighlight := isSelection || isTargetText || isCustomHighlight
 
+	// A highlight style with no highlight parent is seeded from the initial
+	// style, not the originating element's (StyleResolver::InitStyle clones
+	// the highlight parent's style, core/css/resolver/style_resolver.cc:
+	// 1527-1540 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the
+	// text-shadow inherited above is not the highlight's. Dropped before
+	// any rule applies, it is not what `revert` or `revert-layer` rolls
+	// back to either. The originating shadow is painted as such, below
+	// every highlight (pkg/render's drawText).
+	rootHighlight := isHighlight && highlightParent == nil
+	if rootHighlight {
+		delete(finalStyle.Properties, "text-shadow")
+	}
+
 	// For ::marker and the highlight pseudos: track which properties were
 	// explicitly set by author rules (as opposed to inherited from the
 	// originating element). This lets applyMarkerCascade /
@@ -2073,16 +2086,12 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		delete(finalStyle.Properties, "color")
 	}
 
-	// Likewise text-shadow: a highlight style with no highlight parent is
-	// seeded from the initial style, not the originating element's
-	// (StyleResolver::InitStyle clones the highlight parent's style,
-	// core/css/resolver/style_resolver.cc:1527-1540 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so neither the shadow
-	// inherited above nor the one a CSS-wide keyword would resolve to is the
-	// highlight's. The originating shadow is painted as such, below every
-	// highlight (pkg/render's drawText).
-	if isHighlight && highlightParent == nil {
-		if v, _ := finalStyle.Get("text-shadow"); !highlightAuthorProps["text-shadow"] || isCSSWideKeyword(v) {
+	// A CSS-wide keyword left on a root highlight's text-shadow would
+	// resolve against the originating element; with no highlight parent it
+	// is the initial value.
+	if rootHighlight {
+		v, _ := finalStyle.Get("text-shadow")
+		if _, wide := cssWideKeyword(v); wide {
 			delete(finalStyle.Properties, "text-shadow")
 		}
 	}
