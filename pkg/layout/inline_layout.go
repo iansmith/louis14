@@ -2464,7 +2464,7 @@ func createLineBoxEx(
 	if justifyActive {
 		slack := availableInline - line.Width
 		if slack > 0 {
-			gaps := countJustifyOpportunities(line, itemsData.TextContent, nil)
+			gaps := countJustifyOpportunities(line, itemsData.TextContent)
 			if gaps > 0 {
 				justifyExpansion = slack / float64(gaps)
 			}
@@ -3638,6 +3638,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				continue
 			}
 			box := states.OnOpenAtomicInline(r.Item.Style)
+			box.isTextCombine = r.Item.LayoutNode.IsTextCombine()
 			box.metrics.Unite(metrics)
 			resultItems[i] = states.AddItem()
 			states.OnCloseTag()
@@ -3697,11 +3698,7 @@ func finiteOrZero(v float64) float64 {
 // expansion. Mirrors Blink's CountJustificationOpportunities helper in
 // third_party/blink/renderer/core/layout/inline/justification_utils.cc
 // (@ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-//
-// skip, when not nil, names the text items whose spaces the caller's emitter
-// does not expand; they are left out so that every counted space takes its
-// share.
-func countJustifyOpportunities(line *LineInfo, textContent string, skip func(*InlineItemResult) bool) int {
+func countJustifyOpportunities(line *LineInfo, textContent string) int {
 	if line == nil {
 		return 0
 	}
@@ -3712,9 +3709,6 @@ func countJustifyOpportunities(line *LineInfo, textContent string, skip func(*In
 			continue
 		}
 		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
-			continue
-		}
-		if skip != nil && skip(r) {
 			continue
 		}
 		n += strings.Count(textContent[r.TextStart:r.TextEnd], " ")

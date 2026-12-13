@@ -177,7 +177,7 @@ func TestApplyRubyAlign_LineEdges(t *testing.T) {
 		{"start, rtl", line("start", DirectionRTL), false, false, 100, 0, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			left, right, expands := ApplyRubyAlign(160, tc.onStart, tc.onEnd, tc.line, textContent, WritingDirectionMode{})
+			left, right, expands := ApplyRubyAlign(160, tc.onStart, tc.onEnd, tc.line, textContent)
 			if left != tc.left || right != tc.right || expands != tc.expands {
 				t.Errorf("got (%v, %v, %v), want (%v, %v, %v)", left, right, expands, tc.left, tc.right, tc.expands)
 			}
@@ -251,50 +251,6 @@ func TestRubyAnnotationLine_JustifiedTextKeepsItsWidth(t *testing.T) {
 			before, after := tc.start(r["p"][0]), 160-tc.end(r["q"][0])
 			if before <= 0 || math.Abs(before-after) > 1e-6 {
 				t.Errorf("inset before the line %v, after it %v: want them equal and positive", before, after)
-			}
-		})
-	}
-}
-
-// TestApplyJustification_SkipsCombinedText: the spaces inside
-// text-combine-upright text in a vertical line are not justification
-// opportunities of the line. In Blink the combined text is an atomic inline
-// (LayoutTextCombine) whose text is not the line's; in louis14 it is a text
-// item the ruby line emitter does not expand, so counting its spaces would
-// leave the line one expansion short.
-//
-// The line is "a ", combined "1 2", " b": two opportunities. As ruby text
-// with 90px to share it is inset 90 / 3 (under the 32px cap), half on each
-// side, and each opportunity takes 30.
-func TestApplyJustification_SkipsCombinedText(t *testing.T) {
-	const textContent = "a 1 2 b"
-	style := css.NewStyle()
-	style.Set("font-size", "16px")
-	style.Set("writing-mode", "vertical-rl")
-	combined := css.NewStyle()
-	combined.Set("text-combine-upright", "all")
-	textItem := func(s *css.Style, start, end int) InlineItemResult {
-		return InlineItemResult{Item: &InlineItem{Type: InlineItemText, Style: s}, TextStart: start, TextEnd: end}
-	}
-	line := &LineInfo{
-		Results:    []InlineItemResult{textItem(style, 0, 2), textItem(combined, 2, 5), textItem(style, 5, 7)},
-		LineStyle:  style,
-		IsRubyText: true,
-	}
-	for _, tc := range []struct {
-		name             string
-		wdm              WritingDirectionMode
-		inset, expansion float64
-	}{
-		{"vertical", NewWritingDirectionMode(style), 15, 30},
-		// In a horizontal line text-combine-upright does nothing and the
-		// space in "1 2" is a third opportunity.
-		{"horizontal", NewWritingDirectionMode(css.NewStyle()), 11.25, 22.5},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			inset, expansion, ok := ApplyJustification(90, JustificationTargetRubyText, line, textContent, tc.wdm)
-			if !ok || inset != tc.inset || expansion != tc.expansion {
-				t.Errorf("got (%v, %v, %v), want (%v, %v, true)", inset, expansion, ok, tc.inset, tc.expansion)
 			}
 		})
 	}

@@ -56,6 +56,9 @@ type InlineBoxState struct {
 	// isAtomicInline marks the state LogicalLineBuilder::PlaceAtomicInline
 	// opens around an atomic inline: it has no placeholder and no BoxData.
 	isAtomicInline bool
+	// isTextCombine marks an atomic inline's state whose box holds combined
+	// text (LayoutInputNode.IsTextCombine).
+	isTextCombine bool
 }
 
 // inlineBoxData records an inline box that creates a box fragment, for
@@ -420,8 +423,8 @@ func (s *InlineLayoutStateStack) shouldCreateBoxFragment(stackIndex int) bool {
 // blink::InlineLayoutStateStack::ApplyBaselineShift (inline_box_state.cc:
 // 1141-1354 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the
 // block-in-inline line wrapper (louis14 does not build its line here), SVG
-// text's baseline-shift, text-combine boxes, text-fit scaling, and
-// -webkit-baseline-middle (no css.VerticalAlign value).
+// text's baseline-shift, text-fit scaling, and -webkit-baseline-middle (no
+// css.VerticalAlign value).
 func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPending bool) {
 	box := &s.stack[stackIndex]
 
@@ -477,6 +480,14 @@ func (s *InlineLayoutStateStack) ApplyBaselineShift(stackIndex int) (positionPen
 	}
 	verticalAlign := box.style.GetVerticalAlign()
 	if verticalAlign == css.VerticalAlignBaseline {
+		return false
+	}
+
+	if box.isTextCombine {
+		// Text content in text-combine-upright:all is layout in horizontally,
+		// so we don't need to move text combine box (:1219-1225): its
+		// style's vertical-align: middle (css.AdjustStyleForCombinedText)
+		// does not move it on the line.
 		return false
 	}
 

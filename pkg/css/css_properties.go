@@ -132,6 +132,7 @@ var cssProperties = append([]cssProperty{
 	{"text-overflow", false, nil},                // :6371
 	{"text-shadow", true, nil},                   // :6385
 	{"text-wrap", true, nil},                     // :8045 Blink shorthand; louis14 stores one value
+	{"text-combine-upright", true, nil},          // :6213
 	{"text-emphasis-color", true, nil},           // :7830
 	{"text-emphasis-style", true, nil},           // :7865
 	{"text-emphasis-position", true, nil},        // :7851

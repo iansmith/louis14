@@ -121,7 +121,7 @@ func emitRubyColumnFragments(
 	// on a line edge: PlaceRubyColumn sets on_start_edge / on_end_edge only
 	// for a justified outer line (:556-580), which is not ported.
 	if column.BaseLine != nil {
-		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent, wdm)
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent)
 		emitSubLineTextFragments(
 			column.BaseLine, columnInlineOffset+lineLeft, baseBlockBaseline,
 			baseBlockBaseline, baseBlockBaseline-maxAscent, lineHeight,
@@ -137,7 +137,7 @@ func emitRubyColumnFragments(
 		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
 		// logical_line_builder.cc:643-649, :667-668 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), never on a line edge.
-		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, textContent, wdm)
+		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, textContent)
 		annoInlineOffset := columnInlineOffset + lineLeft
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,
@@ -161,18 +161,6 @@ func emitRubyColumnFragments(
 			textContent, expansion, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
 		)
 	}
-}
-
-// isCombinedText reports whether text in style is text-combine-upright text
-// in a vertical line: CSS Writing Modes 3 §9.1, the text is set horizontally
-// in the space of one character. The ruby sub-line emitter gives it its
-// inline space and no fragment, and the ruby em-height helpers give it no
-// block extent.
-//
-// no Blink analog: Blink wraps combined text in a LayoutTextCombine, an
-// atomic inline, so the line it sits on never sees its characters.
-func isCombinedText(style *css.Style, wdm WritingDirectionMode) bool {
-	return style != nil && wdm.IsVertical() && style.GetTextCombineUpright()
 }
 
 // openSubLineBox tracks an inline box (<rb>/<rbc>/<span>…) opened inside a
@@ -370,12 +358,6 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 // emitTextItem emits the fragment(s) for one InlineItemText result and returns
 // the advanced inline cursor.
 func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) float64 {
-	// Combined text occupies inline space (already in the column width) but
-	// emits no fragment here — full tcy rendering is a later phase.
-	// ApplyJustification leaves its spaces out for the same reason.
-	if isCombinedText(r.Item.Style, e.wdm) {
-		return inlinePos + r.InlineSize
-	}
 	content := e.textContent[r.TextStart:r.TextEnd]
 	if len(content) == 0 {
 		return inlinePos + r.InlineSize

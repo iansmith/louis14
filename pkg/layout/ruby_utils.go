@@ -67,17 +67,6 @@ func baseFontAscentFromSubLine(
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
-		// CSS Writing Modes 3 §9.1.1: text-combine-upright: all in a vertical
-		// writing mode renders the combined text as a 1em upright unit. It
-		// behaves like an orthogonal atomic inline from the ruby block-axis
-		// perspective — it does not contribute to the base font ascent used
-		// to place over-side annotations. Mirrors the zero contribution of a
-		// LayoutResult=nil atomic inline in computeLineMetricsEx at
-		// core/layout/inline/inline_layout_algorithm.cc @
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		if isCombinedText(r.Item.Style, wdm) {
-			continue
-		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
 		// CSS Fonts 4 §6.1: base font ascent for annotation placement uses the
 		// native (non-overridden) ascent. The override grows the line box's
@@ -137,16 +126,6 @@ func annotationEmHeightFromSubLine(
 			continue
 		}
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
-			continue
-		}
-		// CSS Writing Modes 3 §9.1.1: text-combine-upright: all in a vertical
-		// writing mode renders as an orthogonal 1em upright unit. It does not
-		// contribute to the annotation em-height used for over-side block
-		// positioning; its block contribution is like a nil LayoutResult
-		// atomic inline (zero). Mirrors the zero contribution of
-		// LayoutResult=nil atomic inlines in ruby_utils.cc ComputeEmHeight @
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		if isCombinedText(r.Item.Style, wdm) {
 			continue
 		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
@@ -325,11 +304,6 @@ func emphasisMarkAscentFromLine(
 		if style == nil || style.GetTextEmphasisMark(isHorizontal) == "" {
 			continue
 		}
-		// Same text-combine-upright carve-out as the sibling annotation
-		// helpers above: a combined unit contributes no block-axis ascent.
-		if isCombinedText(style, wdm) {
-			continue
-		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(style)
 		markFontSize := EmphasisMarkFontSize(fontSize)
 		fontPath := resolveFontPath(style, fonts)
@@ -390,16 +364,12 @@ const (
 // opportunities are the line's ASCII spaces (countJustifyOpportunities):
 // Blink's ShapeResultSpacing also counts the gaps between CJK ideographs, and
 // leaves out trailing spaces (EndOffsetForJustify), which louis14 does not.
-// Combined text (isCombinedText) is left out: the sub-line emitter, which
-// reads wdm the same way, does not expand its spaces.
-func ApplyJustification(space float64, target JustificationTarget, line *LineInfo, textContent string, wdm WritingDirectionMode) (inset, expansion float64, ok bool) {
+func ApplyJustification(space float64, target JustificationTarget, line *LineInfo, textContent string) (inset, expansion float64, ok bool) {
 	if space <= 0 {
 		return 0, 0, false
 	}
 	isRuby := target == JustificationTargetRubyText || target == JustificationTargetRubyBase
-	count := countJustifyOpportunities(line, textContent, func(r *InlineItemResult) bool {
-		return isCombinedText(r.Item.Style, wdm)
-	})
+	count := countJustifyOpportunities(line, textContent)
 	if count == 0 {
 		if isRuby {
 			return space / 2, 0, true
@@ -428,7 +398,7 @@ func ApplyJustification(space float64, target JustificationTarget, line *LineInf
 // follows text-align. onStartEdge and onEndEdge say the line is at that edge
 // of a justified outer line, where the inset moves to the other side
 // (https://drafts.csswg.org/css-ruby/#line-edge).
-func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line *LineInfo, textContent string, wdm WritingDirectionMode) (lineLeft, lineRight, expansion float64) {
+func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line *LineInfo, textContent string) (lineLeft, lineRight, expansion float64) {
 	space := availableLineSize - line.Width
 	if space <= 0 {
 		return 0, 0, 0
@@ -466,7 +436,7 @@ func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line
 		default:
 			target = JustificationTargetRubyText
 		}
-		if inset, expansion, ok := ApplyJustification(space, target, line, textContent, wdm); ok {
+		if inset, expansion, ok := ApplyJustification(space, target, line, textContent); ok {
 			switch {
 			case onStartEdge && !onEndEdge:
 				return 0, inset * 2, expansion
