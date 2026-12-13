@@ -81,9 +81,118 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 	tree := b.buildNode(root)
 	b.normalizeTableSubtrees(tree)
 	b.normalizeRubySubtrees(tree, false)
+	b.wrapCombinedText(tree)
 	assignDOMIndices(tree)
 	linkLayoutParents(tree)
 	return tree
+}
+
+// wrapCombinedText puts each run of text-combine-upright: all text in the
+// subtree of node in an anonymous inline-block, the box Blink calls a
+// LayoutTextCombine: the vertical line the text sits on places one atomic
+// inline, and the text is set horizontally inside it (CSS Writing Modes 3
+// §9.1). Consecutive text children share one box, and the text takes the
+// box's style. Mirrors LayoutObject::AddChild (core/layout/
+// layout_object.cc:722-751) and LayoutTextCombine::CreateAnonymous
+// (core/layout/layout_text_combine.cc:31-44 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Blink wraps as each LayoutText is added; louis14 builds children slices
+// bottom-up, so it wraps in one walk once the tree is built, which also
+// reaches the text of pseudo-elements and ::first-letter. Text that is only
+// collapsible white space is left unwrapped: Blink creates no layout object
+// for most of it (Text::TextLayoutObjectIsNeeded, core/dom/text.cc:294-323),
+// and louis14, which keeps it until white space is collapsed, cannot tell
+// here which of it Blink keeps.
+//
+// Not ported: fitting text wider than the box into it, with a compressed
+// font or a horizontal scale (InlineNode::AdjustFontForTextCombineUprightAll,
+// core/layout/inline/inline_node.cc:2414-2460), and the box's own
+// decorations and emphasis marks (TextCombinePainter, core/paint/
+// text_combine_painter.cc).
+func (b *LayoutTreeBuilder) wrapCombinedText(node *LayoutInputNode) {
+	// An outside ::marker hangs off its list item, not among its children.
+	if marker := node.ListMarkerBlockNodeIfListItem(); marker != nil {
+		b.wrapCombinedText(marker)
+	}
+	if node.style == nil || node.isTextCombine || css.IsHorizontalTypographicMode(node.style) {
+		for _, child := range node.children {
+			b.wrapCombinedText(child)
+		}
+		return
+	}
+	// children is node's new list of children, nil until one is wrapped.
+	var combine *LayoutInputNode
+	var children []*LayoutInputNode
+	for i, child := range node.children {
+		switch {
+		case !shouldBeTextCombineChild(node.style, child):
+			b.wrapCombinedText(child)
+			combine = nil
+		case combine != nil:
+			combine.addCombinedText(child)
+			continue
+		case !child.IsText() || !isCSSWhitespaceOnly(child.DOMNode.Text):
+			if children == nil {
+				children = append(make([]*LayoutInputNode, 0, len(node.children)), node.children[:i]...)
+			}
+			combine = b.createAnonymousTextCombine(child.style)
+			combine.addCombinedText(child)
+			child = combine
+		}
+		if children != nil {
+			children = append(children, child)
+		}
+	}
+	if children != nil {
+		node.children = children
+	}
+}
+
+// addCombinedText puts child, text of the run n holds, in the box n. Text
+// takes the box's style (LayoutObject::AddChild, layout_object.cc:726-729 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a <br> or <wbr>, an element
+// here, keeps its inline style.
+func (n *LayoutInputNode) addCombinedText(child *LayoutInputNode) {
+	if child.IsText() {
+		child.style = n.style
+	}
+	n.children = append(n.children, child)
+}
+
+// shouldBeTextCombineChild reports whether child, a child of a box of
+// parentStyle in a vertical typographic mode, is text a LayoutTextCombine
+// holds: text-combine-upright: all text in a vertical typographic mode
+// itself. Mirrors LayoutTextCombine::ShouldBeParentOf (core/layout/
+// layout_text_combine.h:142-149 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+// wrapCombinedText makes the parent's half of the test in
+// LayoutObject::AddChild (layout_object.cc:730). A <br> and a <wbr> are
+// LayoutTexts in Blink and elements here; they are text of the run too, and
+// CollectInlines sets them as Blink does inside the box.
+func shouldBeTextCombineChild(parentStyle *css.Style, child *LayoutInputNode) bool {
+	if !child.IsText() && (child.DOMNode == nil || !isLineBreakElement(child.DOMNode)) {
+		return false
+	}
+	return child.style != nil && child.style.GetTextCombineUpright() &&
+		(child.style == parentStyle || !css.IsHorizontalTypographicMode(child.style))
+}
+
+// createAnonymousTextCombine returns the anonymous box for combined text of
+// textStyle. Mirrors LayoutTextCombine::CreateAnonymous
+// (layout_text_combine.cc:31-44 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *LayoutTreeBuilder) createAnonymousTextCombine(textStyle *css.Style) *LayoutInputNode {
+	style := css.CreateAnonymousStyleWithDisplay(textStyle, string(css.DisplayInlineBlock))
+	fontSize, _, _, _, _ := fontPropsFromStyle(textStyle)
+	fontPath := resolvePrimaryFontPath(textStyle, b.fontConfig)
+	ascent, descent := lineRelativeAscentDescent(fontSize, fontPath, b.fontConfig.Registry, false)
+	css.AdjustStyleForTextCombine(style, ascent+descent)
+	return &LayoutInputNode{style: style, isAnonymous: true, isTextCombine: true}
+}
+
+// isLineBreakElement reports whether node is a <br> or a <wbr>: elements
+// here, LayoutTexts in Blink (LayoutBR, LayoutWordBreak).
+func isLineBreakElement(node *html.Node) bool {
+	return node.TagName == "br" || node.TagName == "wbr"
 }
 
 // linkLayoutParents sets every node's parent link once the tree's children
@@ -276,8 +385,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	// CreateLayoutObject (core/html/html_br_element.cc:64-68) and
 	// HTMLWBRElement::CreateLayoutObject (html_wbr_element.cc:41-43 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if style != nil && (node.TagName == "br" || node.TagName == "wbr") &&
-		style.GetDisplay() != css.DisplayInline {
+	if style != nil && isLineBreakElement(node) && style.GetDisplay() != css.DisplayInline {
 		style = style.Clone()
 		style.Set("display", string(css.DisplayInline))
 	}
@@ -701,8 +809,9 @@ func createTextLayoutObjectForDisplayContents(textNode *html.Node, contentsStyle
 
 // joinsTextRun reports whether a non-text child of a flex or grid
 // container joins the surrounding run of text in one anonymous block item:
-// a <br> (Blink's LayoutBR is a LayoutText subclass) or an anonymous inline
-// box such as the display:contents text wrapper. Every other element child
+// a <br> (Blink's LayoutBR is a LayoutText subclass), an anonymous inline
+// box such as the display:contents text wrapper, or the box of combined text
+// (wrapCombinedText), which Blink creates inside that block. Every other element child
 // was blockified by css.AdjustStyleForDisplay. Mirrors Blink's
 // LayoutBlock::AddChild, which puts any inline child of a block with block
 // children into the preceding anonymous block flow or a new one
@@ -710,6 +819,9 @@ func createTextLayoutObjectForDisplayContents(textNode *html.Node, contentsStyle
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func joinsTextRun(child *LayoutInputNode) bool {
 	if child.DOMNode != nil && child.DOMNode.TagName == "br" {
+		return true
+	}
+	if child.IsTextCombine() {
 		return true
 	}
 	return child.IsAnonymous() && child.Style() != nil && child.Style().GetDisplay() == css.DisplayInline
