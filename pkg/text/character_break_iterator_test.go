@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"strings"
 	"testing"
 )
@@ -46,6 +47,27 @@ func TestLengthOfGraphemeCluster(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := LengthOfGraphemeCluster(tc.text, tc.offset); got != tc.want {
 				t.Errorf("LengthOfGraphemeCluster(%+q, %d) = %d, want %d", tc.text, tc.offset, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestGraphemeClusterEnds: the end of each cluster, in bytes of the text as
+// given, also past an invalid byte (which the segmenter reads as U+FFFD).
+func TestGraphemeClusterEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		text string
+		want []int
+	}{
+		{"empty", "", nil},
+		{"ASCII", "ab", []int{1, 2}},
+		{"mark and conjunct", "e\u0301\u0938\u094d\u0925x", []int{3, 12, 13}},
+		{"invalid byte", "a\xffb", []int{1, 2, 3}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := GraphemeClusterEnds(tc.text); !slices.Equal(got, tc.want) {
+				t.Errorf("GraphemeClusterEnds(%+q) = %v, want %v", tc.text, got, tc.want)
 			}
 		})
 	}

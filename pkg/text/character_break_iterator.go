@@ -20,10 +20,12 @@ const graphemeClusterWindow = 64
 // break iterator for the boundary following offset; here the go-text
 // segmenter finds it.
 //
-// offset must be where a cluster starts. The segmenter starts there, so the
-// rules that look back (a regional indicator pair, a ZWJ sequence, a
-// conjunct) see nothing before it, where Blink's iterator has the whole
-// string.
+// The segmenter starts at offset, so the rules that look back (a regional
+// indicator pair, a ZWJ sequence, a conjunct) see nothing before it, where
+// Blink's iterator has the whole string. The result is Blink's when offset
+// is where a cluster starts, and also after white space (::first-letter
+// skips it rune by rune and may stop before a combining mark): none of
+// those rules can start on white space.
 func LengthOfGraphemeCluster(text string, offset int) int {
 	rest := text[offset:]
 	if len(rest) <= 1 {
@@ -52,16 +54,36 @@ func LengthOfGraphemeCluster(text string, offset int) int {
 		if !it.Next() {
 			return len(rest)
 		}
-		// The cluster in bytes of rest, not of the segmenter's runes: it
-		// reads an invalid byte as U+FFFD, which is longer.
-		length := 0
-		for range it.Grapheme().Text {
-			_, size := utf8.DecodeRuneInString(rest[length:])
-			length += size
-		}
+		length := lengthOfRunes(rest, len(it.Grapheme().Text))
 		// A cluster that fills a cut-off prefix may go on past the cut.
 		if length < len(prefix) || len(prefix) == len(rest) {
 			return length
 		}
 	}
+}
+
+// GraphemeClusterEnds returns the byte offset just past each extended
+// grapheme cluster of s.
+func GraphemeClusterEnds(s string) []int {
+	var seg segmenter.Segmenter
+	seg.InitWithString(s)
+	var ends []int
+	end := 0
+	for it := seg.GraphemeIterator(); it.Next(); {
+		end += lengthOfRunes(s[end:], len(it.Grapheme().Text))
+		ends = append(ends, end)
+	}
+	return ends
+}
+
+// lengthOfRunes is the length in bytes of the first n runes of s. It is how
+// a cluster the segmenter gives as runes is measured in the source: the
+// segmenter reads an invalid byte as U+FFFD, which is longer than the byte.
+func lengthOfRunes(s string, n int) int {
+	length := 0
+	for ; n > 0; n-- {
+		_, size := utf8.DecodeRuneInString(s[length:])
+		length += size
+	}
+	return length
 }
