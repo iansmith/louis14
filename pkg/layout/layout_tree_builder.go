@@ -58,6 +58,11 @@ type LayoutTreeBuilder struct {
 	// nested document, whose pseudo-elements run none.
 	document *html.Document
 
+	// hasScrollButtonRules: some rule names a ::scroll-button(), so an
+	// element may have buttons and is asked (css.HasScrollButtonStyle).
+	// Set by BuildLayoutTree.
+	hasScrollButtonRules bool
+
 	quoteDepth int // nesting depth for open-quote/close-quote
 
 	// quoteDepthSaved is the stack of saved depths used to implement
@@ -78,6 +83,7 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 	if b.counterCtx == nil {
 		b.counterCtx = css.NewCountersAttachmentContext()
 	}
+	b.hasScrollButtonRules = css.HasScrollButtonRules(b.stylesheets)
 	tree := b.buildNode(root)
 	b.normalizeTableSubtrees(tree)
 	b.normalizeRubySubtrees(tree, false)
@@ -543,7 +549,7 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 				rawChildren = append(rawChildren, b.expandContentsChildren(child, style)...)
 				continue
 			}
-			rawChildren = append(rawChildren, b.buildNode(child))
+			rawChildren = b.appendElementWithSiblingPseudoElements(rawChildren, child, childStyle)
 
 		default:
 			// Skip comment nodes, doctype, etc.
@@ -754,7 +760,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 				out = append(out, b.expandContentsChildren(child, layoutParentStyle)...)
 				continue
 			}
-			out = append(out, b.buildNode(child))
+			out = b.appendElementWithSiblingPseudoElements(out, child, childStyle)
 		default:
 			// Skip comment nodes, doctype, etc.
 			continue
@@ -1225,17 +1231,86 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 	return result
 }
 
-// pseudoElementHasBox reports whether a ::before or ::after with this style
-// exists: it has content and is not display: none
-// (Element::UpdatePseudoElement).
+// appendElementWithSiblingPseudoElements appends to nodes the layout node
+// of the boxed element child and those of its ::scroll-marker-group and
+// ::scroll-button() pseudo-elements, whose boxes are siblings of the
+// element's: the group when scroll-marker-group is `before`, the element,
+// its buttons, and the group when `after` (NextLayoutSiblingInBoxTreeOrder
+// and its kBoxTreeOrder, core/dom/layout_tree_builder_traversal.cc:500-576;
+// their parent is the element's layout parent,
+// LayoutTreeBuilderTraversal::ParentLayoutObject, :81-106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The root element's are its
+// children instead and are not built (LOU-1116), nor are those of a
+// display: contents element.
+func (b *LayoutTreeBuilder) appendElementWithSiblingPseudoElements(nodes []*LayoutInputNode, child *html.Node, childStyle *css.Style) []*LayoutInputNode {
+	// A group needs a scroll container (ComputedStyle::
+	// CanGeneratePseudoElement, core/style/computed_style.h:2537-2542).
+	groupPosition := ""
+	if childStyle.IsScrollContainer() {
+		groupPosition = childStyle.ScrollMarkerGroupPosition()
+	}
+	if groupPosition == "before" {
+		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle))
+	}
+	nodes = append(nodes, b.buildNode(child))
+	if b.hasScrollButtonRules && css.HasScrollButtonStyle(child, b.stylesheets, b.viewportWidth, b.viewportHeight) {
+		for _, button := range css.ScrollButtonPseudoElements {
+			nodes = append(nodes, unboxPseudoIfContents(b.createPseudoElement(child, childStyle, button))...)
+		}
+	}
+	if groupPosition == "after" {
+		nodes = appendNode(nodes, b.createScrollMarkerGroup(child, childStyle))
+	}
+	return nodes
+}
+
+// appendNode appends node to nodes unless it is nil.
+func appendNode(nodes []*LayoutInputNode, node *LayoutInputNode) []*LayoutInputNode {
+	if node == nil {
+		return nodes
+	}
+	return append(nodes, node)
+}
+
+// createScrollMarkerGroup creates the layout node of node's
+// ::scroll-marker-group, or nil when it is display: none
+// (PseudoElementLayoutObjectIsNeeded, core/dom/pseudo_element.cc:826-866 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It holds the ::scroll-marker
+// boxes of the scroller's content, which louis14 does not build (LOU-1116),
+// so it is empty.
+func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style *css.Style) *LayoutInputNode {
+	pseudoStyle := css.ComputePseudoElementStyle(
+		node, css.PseudoElementScrollMarkerGroup, b.stylesheets,
+		b.viewportWidth, b.viewportHeight, style,
+	)
+	if pseudoStyle.GetDisplay() == css.DisplayNone {
+		return nil
+	}
+	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(node.Parent, b.styles))
+	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
+	pseudoNode := &html.Node{
+		Type:    html.ElementNode,
+		TagName: "::" + css.PseudoElementScrollMarkerGroup,
+		Parent:  node,
+	}
+	b.styles[pseudoNode] = pseudoStyle
+	return &LayoutInputNode{DOMNode: pseudoNode, style: pseudoStyle}
+}
+
+// pseudoElementHasBox reports whether a ::before, ::after or
+// ::scroll-button() with this style exists: it has content and is not
+// display: none (Element::UpdatePseudoElement; PseudoElementLayoutObjectIsNeeded,
+// core/dom/pseudo_element.cc:826-866 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func pseudoElementHasBox(pseudoStyle *css.Style) bool {
 	contentValues, hasContent := pseudoStyle.GetContentValues()
 	return hasContent && len(contentValues) > 0 && pseudoStyle.GetDisplay() != css.DisplayNone
 }
 
-// createPseudoElement creates a LayoutInputNode for a ::before or ::after
-// pseudo-element if the element has matching CSS rules with content.
-// Returns nil if no pseudo-element should be generated.
+// createPseudoElement creates a LayoutInputNode for a ::before, ::after or
+// ::scroll-button() pseudo-element (one of css.ScrollButtonPseudoElements)
+// if the element has matching CSS rules with content. Returns nil if no
+// pseudo-element should be generated.
 //
 // Handles CSS 2.1 §12.2 content values: text strings, url() images,
 // counter(), attr(), open-quote/close-quote. Also implements CSS 2.1 §9.7
@@ -1297,7 +1372,12 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// (keeping list-item-ness, so a floated `display: list-item`
 	// ::before/::after still generates its own ::marker below), flex / grid
 	// items blockify, and math values compute to flow values.
-	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(node, b.styles))
+	// A ::scroll-button()'s box is a sibling of its originating element's.
+	layoutParent := node
+	if css.IsScrollButtonPseudoElement(pseudoType) {
+		layoutParent = node.Parent
+	}
+	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(layoutParent, b.styles))
 
 	// Create a synthetic DOM node for the pseudo-element.
 	pseudoNode := &html.Node{

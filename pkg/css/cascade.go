@@ -1792,8 +1792,18 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		}
 	}
 
+	if IsScrollButtonPseudoElement(pseudoElement) {
+		applyScrollButtonUAStyle(finalStyle)
+	}
+
 	// Collect all matching rules for this pseudo-element
 	allRules := make([]Rule, 0)
+	// The originating element's style, which a ::scroll-button() rule's
+	// argument is read against.
+	var originating *Style
+	if len(parentStyles) > 0 {
+		originating = parentStyles[0]
+	}
 
 	for _, stylesheet := range stylesheets {
 		for _, rule := range stylesheet.Rules {
@@ -1811,7 +1821,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 			// Handle "descendant:" prefix - these pseudo-elements apply to descendants only
 			if strings.HasPrefix(rulePseudo, "descendant:") {
 				actualPseudo := strings.TrimPrefix(rulePseudo, "descendant:")
-				if actualPseudo == pseudoElement {
+				if pseudoElementRuleMatches(actualPseudo, pseudoElement, originating) {
 					// For descendant pseudo-elements, check if the node is a descendant of a matching element
 					// (not the matching element itself)
 					ancestor, ancestorFrame := node.Parent, frame.ancestorFrame(node.Parent)
@@ -1829,7 +1839,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 						}
 					}
 				}
-			} else if rulePseudo == pseudoElement {
+			} else if pseudoElementRuleMatches(rulePseudo, pseudoElement, originating) {
 				// Direct pseudo-element match
 				if matched, ok := matchRule(node, &rule, frame); ok {
 					allRules = append(allRules, matched)
