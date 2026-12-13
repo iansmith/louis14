@@ -126,6 +126,40 @@ func TestSelectionPseudoStyle_DoesNotInheritOriginatingColor(t *testing.T) {
 	}
 }
 
+// A highlight pseudo's style is seeded from its highlight parent's style,
+// never from the originating element's (StyleResolver::InitStyle,
+// core/css/resolver/style_resolver.cc:1527-1540 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the originating element's
+// inherited text-shadow is not the highlight's: the highlight has a
+// text-shadow only where a highlight rule in its chain sets one. The
+// originating shadow is painted once, as the originating shadow, below the
+// highlight's background.
+func TestHighlightPseudoStyle_DoesNotInheritOriginatingTextShadow(t *testing.T) {
+	stylesheet, err := ParseStylesheet(`
+		div { text-shadow: 5px 0 blue; }
+		div::selection { background-color: yellow; }
+		div::highlight(own) { text-shadow: 1px 0 lime; }
+		div::target-text { all: unset; }
+	`, nil)
+	if err != nil {
+		t.Fatalf("ParseStylesheet: %v", err)
+	}
+	stylesheets := []*Stylesheet{stylesheet}
+	node := &html.Node{Type: html.ElementNode, TagName: "div"}
+	originatingStyle := ComputeStyle(node, stylesheets, 800, 600, nil)
+
+	for _, pseudo := range []string{"selection", "target-text", "highlight(none)"} {
+		style := ComputePseudoElementStyle(node, pseudo, stylesheets, 800, 600, originatingStyle)
+		if shadow, ok := style.Get("text-shadow"); ok {
+			t.Errorf("::%s text-shadow = %q, want none: it is the originating element's", pseudo, shadow)
+		}
+	}
+	own := ComputePseudoElementStyle(node, "highlight(own)", stylesheets, 800, 600, originatingStyle)
+	if shadow, _ := own.Get("text-shadow"); shadow != "1px 0 lime" {
+		t.Errorf("::highlight(own) text-shadow = %q, want its own 1px 0 lime", shadow)
+	}
+}
+
 // TestSelectionPseudoStyle_ResolvesLightDark closes LOU-356
 // (highlight-styling-004.html): `light-dark()` must be resolved for
 // highlight-pseudo properties using the ORIGINATING element's own used

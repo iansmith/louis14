@@ -23,10 +23,10 @@ type renderPageConfig struct {
 	withEditingState   bool
 }
 
-// WithEditingState passes the document's selection and focused element to
-// the renderer, with the document's stylesheets for ::selection rules, as
-// the reftest harness does (visualtest.helpers), so ::selection and the caret
-// paint.
+// WithEditingState passes the document's selection, ::target-text ranges,
+// custom highlights and focused element to the renderer, with the document's
+// stylesheets for the highlight pseudo-element rules, as the reftest harness
+// does (visualtest.helpers), so the highlights and the caret paint.
 func WithEditingState() RenderOption {
 	return func(c *renderPageConfig) { c.withEditingState = true }
 }
@@ -92,6 +92,8 @@ func RenderDocument(t testing.TB, doc *html.Document, w, h int, opts ...RenderOp
 	}
 	if c.withEditingState {
 		r.SetSelectionContext(doc.Selection, css.ActiveDocumentStylesheets(doc, float64(w), float64(h)), float64(w), float64(h))
+		r.SetTargetTextRanges(doc.TargetTextRanges)
+		r.SetCustomHighlights(doc.CustomHighlights, doc.CustomHighlightOrder)
 		r.SetFocusedElement(doc.FocusedElement)
 	}
 	r.Render(boxes)

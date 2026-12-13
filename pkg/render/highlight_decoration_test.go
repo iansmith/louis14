@@ -4,9 +4,6 @@ import (
 	"image"
 	"image/color"
 	"testing"
-
-	"louis14/pkg/html"
-	"louis14/pkg/render"
 )
 
 var highlightFuchsia = color.RGBA{255, 0, 255, 255}
@@ -18,15 +15,10 @@ var highlightFuchsia = color.RGBA{255, 0, 255, 255}
 // text decorations paint there; they are 2px thick.
 func highlightDecorationColumn(t *testing.T, divRules, selectionRules string) map[color.RGBA]int {
 	t.Helper()
-	doc := render.ParsePage(t, `<!DOCTYPE html><style>
-	body { margin: 0 }
-	div { margin-top: 10px; font: 20px/20px Ahem; color: red; `+divRules+` }
+	img := highlightOverlayPage(t, `
+	div { margin-top: 10px; color: red; `+divRules+` }
 	div::selection { `+selectionRules+` }
-	div, div::selection { text-decoration-thickness: 2px; text-decoration-skip-ink: none }
-</style><div id="d">X X</div>`)
-	text := doc.Root.ElementByID("d").Children[0]
-	doc.Selection = &html.Range{StartContainer: text, StartOffset: 0, EndContainer: text, EndOffset: 3}
-	img, _ := render.RenderDocument(t, doc, 80, 40, render.WithEditingState())
+	div, div::selection { text-decoration-thickness: 2px; text-decoration-skip-ink: none }`, "X X", 0, 3, 0)
 	return columnColors(img, 30, 0, 40)
 }
 
