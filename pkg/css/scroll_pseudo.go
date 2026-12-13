@@ -142,27 +142,14 @@ func HasScrollButtonRules(stylesheets []*Stylesheet) bool {
 // (ComputedStyle::HasPseudoElementStyle(kPseudoIdScrollButton) in
 // ComputedStyle::CanGeneratePseudoElement, core/style/
 // computed_style.h:2543-2548 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// A rule with a descendant combinator before the pseudo-element matches
-// node when its selector matches an ancestor, as in
-// computePseudoElementStyle.
 func HasScrollButtonStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
 	for _, sheet := range stylesheets {
 		for i := range sheet.Rules {
 			rule := &sheet.Rules[i]
 			pseudo, ofDescendants := strings.CutPrefix(rule.Selector.PseudoElement, descendantPseudoElementPrefix)
-			if !strings.HasPrefix(pseudo, scrollButtonSelectorPrefix) || !RuleMediaApplies(rule, viewportWidth, viewportHeight) {
-				continue
-			}
-			if !ofDescendants {
-				if _, ok := matchRule(node, rule, nil); ok {
-					return true
-				}
-				continue
-			}
-			for ancestor := node.Parent; ancestor != nil; ancestor = ancestor.Parent {
-				if _, ok := matchRule(ancestor, rule, nil); ok {
-					return true
-				}
+			if strings.HasPrefix(pseudo, scrollButtonSelectorPrefix) &&
+				pseudoElementRuleApplies(node, rule, ofDescendants, viewportWidth, viewportHeight) {
+				return true
 			}
 		}
 	}
@@ -194,9 +181,10 @@ func applyScrollButtonUAStyle(style *Style) {
 	for _, side := range physicalSides {
 		style.Set("margin-"+side, "0")
 	}
-	// padding-block: 1px; padding-inline: 6px, in the writing mode the
-	// button inherits. One an author rule gives the button itself does
-	// not move them (LOU-1116).
+	// padding-block: 1px; padding-inline: 6px, placed by the writing mode
+	// and direction the button inherits. A writing-mode or direction that
+	// an author rule sets on the button itself does not move the padding
+	// (LOU-1116).
 	writingMode, _ := style.Get("writing-mode")
 	inlineStart, inlineEnd, blockStart, blockEnd := physicalSidesFor(writingMode, style.GetDirection() == DirectionRTL)
 	style.Set("padding-"+blockStart, "1px")

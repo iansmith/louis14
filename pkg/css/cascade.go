@@ -2647,31 +2647,32 @@ func HasFirstLineRules(node *html.Node, stylesheets []*Stylesheet, viewportWidth
 // pseudo-element match the given node.
 func HasPseudoElementRules(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
 	for _, stylesheet := range stylesheets {
-		for _, rule := range stylesheet.Rules {
-			pseudo := rule.Selector.PseudoElement
-			if pseudo != pseudoElement {
-				// Also check for "descendant:" prefixed pseudo-elements.
-				if actual, ok := strings.CutPrefix(pseudo, descendantPseudoElementPrefix); !ok || actual != pseudoElement {
-					continue
-				}
+		for i := range stylesheet.Rules {
+			rule := &stylesheet.Rules[i]
+			pseudo, ofDescendants := strings.CutPrefix(rule.Selector.PseudoElement, descendantPseudoElementPrefix)
+			if pseudo == pseudoElement && pseudoElementRuleApplies(node, rule, ofDescendants, viewportWidth, viewportHeight) {
+				return true
 			}
-			if !RuleMediaApplies(&rule, viewportWidth, viewportHeight) {
-				continue
-			}
-			if pseudo == pseudoElement {
-				if _, ok := matchRule(node, &rule, nil); ok {
-					return true
-				}
-			} else {
-				// Descendant pseudo-element: check if node is a descendant.
-				ancestor := node.Parent
-				for ancestor != nil {
-					if _, ok := matchRule(ancestor, &rule, nil); ok {
-						return true
-					}
-					ancestor = ancestor.Parent
-				}
-			}
+		}
+	}
+	return false
+}
+
+// pseudoElementRuleApplies reports whether rule, a pseudo-element rule
+// whose media query is checked here, has a selector that matches node: node
+// itself, or one of its ancestors when a descendant combinator comes before
+// the pseudo-element (ofDescendants; descendantPseudoElementPrefix).
+func pseudoElementRuleApplies(node *html.Node, rule *Rule, ofDescendants bool, viewportWidth, viewportHeight float64) bool {
+	if !RuleMediaApplies(rule, viewportWidth, viewportHeight) {
+		return false
+	}
+	if !ofDescendants {
+		_, ok := matchRule(node, rule, nil)
+		return ok
+	}
+	for ancestor := node.Parent; ancestor != nil; ancestor = ancestor.Parent {
+		if _, ok := matchRule(ancestor, rule, nil); ok {
+			return true
 		}
 	}
 	return false
