@@ -201,7 +201,7 @@ def judge(tree, changes, fyi_dir, out_dir, sweep):
     regressions = flaky = reruns = 0
     new = [(s, t, False) for s, t in changes["new"]] + [(s, t, True) for s, t in changes["new_expected"]]
     for section, t, expected in new:
-        verdict = wptfyi.verdict(wptfyi.load(fyi_dir, section).get(wptfyi.wpt_path(section, t)))
+        verdict = wptfyi.verdict(wptfyi.lookup(fyi_dir, section, t)[1])
         if verdict == "chrome-fails":
             kind, why = "allowed", "say why in the PR"
         elif expected:  # rerun alone it would be an expected failure again
