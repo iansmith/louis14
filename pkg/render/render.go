@@ -6727,8 +6727,11 @@ func applySkipSpacesTrim(start, end, skipStart, skipEnd float64, hasDecoratingBo
 
 // clampDecorationBounds clamps the painting extent to the fragment's physical
 // boundary for the HasDecoratingBox case. Both sides of an interior joint
+// (JoinedAtLeft / JoinedAtRight: the neighbouring fragment touches this one)
 // snap up to the same whole pixel, so the joint pixel is painted once, fully,
-// by the earlier fragment: neither double-covered nor left as a seam. The
+// by the earlier fragment: neither double-covered nor left as a seam. An
+// interior edge beside a gap (padding, margin, border) stays where the
+// fragment ends, as Chrome paints nothing in the gap. The
 // snap is a louis14 stand-in (no Blink analog): Blink paints each fragment's stretch
 // from its unsnapped origin (TextDecorationInfo local_origin_ / width_,
 // text_decoration_info.cc:125-145 @
@@ -6759,10 +6762,16 @@ func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextD
 			first, last = last, first
 		}
 		if !first && box.X > xStart {
-			xStart = math.Ceil(box.X)
+			xStart = box.X
+			if td.JoinedAtLeft {
+				xStart = math.Ceil(box.X)
+			}
 		}
 		if !last && box.X+inlineSize < xEnd {
-			xEnd = math.Min(math.Ceil(box.X+inlineSize), xEnd)
+			xEnd = box.X + inlineSize
+			if td.JoinedAtRight {
+				xEnd = math.Min(math.Ceil(xEnd), logicalEnd)
+			}
 		}
 		if xEnd <= xStart {
 			return xStart, xEnd, true

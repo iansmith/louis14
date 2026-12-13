@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -82,6 +83,10 @@ func computeDecoratingBoxMetadataPerLine(
 		item *InlineItem
 		x    float64
 		xEnd float64
+		// left, right: the sized fragments physically beside this one that
+		// touch it (end where it starts, start where it ends), -1 where none
+		// does. Only at such a joint does the painter snap to a whole pixel.
+		left, right int
 	}
 
 	// allDecorators owns every decorator created on this line (continuing
@@ -145,7 +150,7 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemText:
 			xStart := trackX
 			xEnd := trackX + r.InlineSize
-			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd})
+			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1})
 			trackX += r.InlineSize
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
@@ -175,6 +180,7 @@ func computeDecoratingBoxMetadataPerLine(
 	// line.Results walk above: ReorderLineVisual can move RTL text before its
 	// OpenTag or after its CloseTag, and the parent chain is order-independent.
 	contribCache := map[*html.Node][]*onLineDecorator{}
+	prevSized := -1
 	for fragIdx, lf := range lineFrags {
 		// A zero-width fragment (a collapsed space) continues a decorated
 		// run but is never its edge: Blink finds a run's edges only among
@@ -184,6 +190,11 @@ func computeDecoratingBoxMetadataPerLine(
 		if lf.xEnd <= lf.x {
 			continue
 		}
+		if prevSized >= 0 && lineFrags[prevSized].xEnd == lf.x {
+			lineFrags[fragIdx].left = prevSized
+			lineFrags[prevSized].right = fragIdx
+		}
+		prevSized = fragIdx
 		lineContentMinX = math.Min(lineContentMinX, lf.x)
 		lineContentMaxX = math.Max(lineContentMaxX, lf.xEnd)
 		if firstLineTextIdx < 0 {
@@ -206,6 +217,10 @@ func computeDecoratingBoxMetadataPerLine(
 			}
 			d.lastIdx = fragIdx
 		}
+	}
+
+	inDecorator := func(j int, d *onLineDecorator) bool {
+		return j >= 0 && slices.Contains(decoratorsOf(lineFrags[j].item.Node, allDecorators, contribCache), d)
 	}
 
 	// Pass 2: stamp each fragment from the completed extents.
@@ -278,6 +293,8 @@ func computeDecoratingBoxMetadataPerLine(
 					stamped[i].IsFirstFragment = isFirstLine && fragIdx == firstLineTextIdx
 					stamped[i].IsLastFragment = line.IsLastLine && fragIdx == lastLineTextIdx
 				}
+				stamped[i].JoinedAtLeft = lf.left >= 0
+				stamped[i].JoinedAtRight = lf.right >= 0
 				stampedAny = true
 			}
 		}
@@ -306,6 +323,8 @@ func computeDecoratingBoxMetadataPerLine(
 				stamped[vecIdx].IsFirstFragment = !d.continuedFromPriorLine && fragIdx == d.firstIdx
 				stamped[vecIdx].IsLastFragment = d.closedOnLine && fragIdx == d.lastIdx
 			}
+			stamped[vecIdx].JoinedAtLeft = inDecorator(lf.left, d)
+			stamped[vecIdx].JoinedAtRight = inDecorator(lf.right, d)
 			stampedAny = true
 		}
 
