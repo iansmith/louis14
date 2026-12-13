@@ -353,9 +353,22 @@ func (e *Engine) SetLayoutSnapshot(styles map[*html.Node]*css.Style, boxes map[*
 // SetLayoutUpdater installs the function that re-runs layout on the
 // current DOM and returns its node→box index (see Engine.updateLayout).
 // getComputedStyle reads the styles of the pass only when update also hands
-// them over with SetLayoutSnapshot, as ExecuteWithLayout's does.
+// them over with SetLayoutSnapshot, as setLayoutPasses' does.
 func (e *Engine) SetLayoutUpdater(update func() map[*html.Node]*layout.Box) {
 	e.updateLayout = update
+}
+
+// setLayoutPasses backs script's style and layout reads with first, the pass
+// already run, and from then on with the pass layoutPass runs each time
+// script forces one: its node→box index and, for getComputedStyle, its
+// styles.
+func (e *Engine) setLayoutPasses(first *layout.LayoutEngine, layoutPass func() *layout.LayoutEngine) {
+	e.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
+	e.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+		le := layoutPass()
+		e.SetLayoutSnapshot(le.ComputedStyles(), le.NodeBoxes())
+		return e.layoutBoxes
+	})
 }
 
 // ExecuteWithLayout runs doc's scripts (Execute) for a render pipeline that
@@ -369,12 +382,10 @@ func (e *Engine) SetLayoutUpdater(update func() map[*html.Node]*layout.Box) {
 // runs, and its animations and transitions do not start until the final
 // pass. The error is Execute's; the boxes are valid either way.
 func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngine, newLayoutEngine func() *layout.LayoutEngine) ([]*layout.Box, error) {
-	e.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
-	e.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+	e.setLayoutPasses(first, func() *layout.LayoutEngine {
 		le := newLayoutEngine()
 		le.Layout(doc)
-		e.SetLayoutSnapshot(le.ComputedStyles(), le.NodeBoxes())
-		return e.layoutBoxes
+		return le
 	})
 	err := e.Execute(doc)
 	return newLayoutEngine().Layout(doc), err
