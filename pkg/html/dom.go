@@ -654,11 +654,26 @@ func (d *Document) RemoveChildren(node *Node) {
 	node.Children = nil
 }
 
+// SetTextContent replaces all of node's children with one text node holding
+// text, or with nothing when text is empty (DOM "string replace all", as
+// Node::setTextContent does for an element).
+func (d *Document) SetTextContent(node *Node, text string) {
+	d.RemoveChildren(node)
+	if text != "" {
+		node.AppendText(text)
+	}
+}
+
 // adjustRangeForRemoval applies the DOM §4.2.3 boundary-point adjustments
 // for the removal of `removed` (child idx of parent) to one live Range.
 func adjustRangeForRemoval(r *Range, removed, parent *Node, idx int) {
 	if r == nil {
 		return
+	}
+	if r.TextControl != nil && removed.Contains(r.TextControl) {
+		// The range leaves the control with it: it is no longer in the
+		// control's inner editor.
+		r.TextControl = nil
 	}
 	if r.StartContainer != nil && removed.Contains(r.StartContainer) {
 		r.StartContainer = parent

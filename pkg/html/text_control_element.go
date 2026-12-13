@@ -97,5 +97,19 @@ func isFocusableFormControl(control *Node) bool {
 	return control.TagName != "input" || InputTypeName(control) != "hidden"
 }
 
-// SetTextAreaValue stub for the RED commit (LOU-1117 review round 2).
-func (d *Document) SetTextAreaValue(textarea *Node, value string) {}
+// SetTextAreaValue replaces a <textarea>'s text with value. Mirrors
+// HTMLTextAreaElement::setValueForBinding, whose SetValueCommon with
+// kSetSelectionToEnd ends in SetSelectionRange(end, end)
+// (core/html/forms/html_text_area_element.cc:547-560, 627-630 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a focused control gets the
+// caret at the end of the new value; an unfocused one only caches it
+// (text_control_element.cc:593-598). louis14 keeps the value as the
+// textarea's children, as it has no inner editor; the dirty flag and the
+// cached range are not ported.
+func (d *Document) SetTextAreaValue(textarea *Node, value string) {
+	d.SetTextContent(textarea, value)
+	if d.FocusedElement == textarea {
+		end := len(textarea.Children)
+		d.Selection = &Range{StartContainer: textarea, StartOffset: end, EndContainer: textarea, EndOffset: end, TextControl: textarea}
+	}
+}
