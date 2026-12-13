@@ -190,17 +190,29 @@ func TestIsKanaOrHangulLocale(t *testing.T) {
 // the joint pixel is painted by exactly one fragment, fully, as Chrome's
 // whole-pixel joints are (glyph advances rounded without subpixel
 // positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No Blink analog for the snap
-// itself: it stands in for the rounded advances (LOU-662).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An interior edge with a gap
+// beside it (padding, margin, border, an atomic inline) is no joint and
+// stays where the fragment ends. No Blink analog for the snap itself: it
+// stands in for the rounded advances (LOU-662).
 func TestDecorationFragmentsMeetAtOnePixelEdge(t *testing.T) {
 	td := css.AppliedTextDecoration{HasDecoratingBox: true}
 	first := &layout.Box{X: 10}
 	second := &layout.Box{X: 15.4}
-	td.IsFirstFragment, td.IsLastFragment = true, false
+	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight = true, false, true
 	_, firstEnd, _ := clampDecorationBounds(10, 30, td, first, 5.4)
-	td.IsFirstFragment, td.IsLastFragment = false, true
+	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight, td.JoinedAtLeft = false, true, false, true
 	secondStart, _, _ := clampDecorationBounds(10, 30, td, second, 14.6)
 	if firstEnd != 16 || secondStart != 16 {
 		t.Errorf("joint at 15.4: first fragment ends at %v, second starts at %v; want both 16", firstEnd, secondStart)
+	}
+
+	// The same fragments with 10px of padding between them: no joint.
+	gapped := &layout.Box{X: 25.4}
+	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight, td.JoinedAtLeft = true, false, false, false
+	_, firstEnd, _ = clampDecorationBounds(10, 40, td, first, 5.4)
+	td.IsFirstFragment, td.IsLastFragment = false, true
+	gappedStart, _, _ := clampDecorationBounds(10, 40, td, gapped, 14.6)
+	if firstEnd != 15.4 || gappedStart != 25.4 {
+		t.Errorf("gap 15.4-25.4: first fragment ends at %v, second starts at %v; want 15.4 and 25.4", firstEnd, gappedStart)
 	}
 }

@@ -44,6 +44,7 @@ func TestDecoratingBoxStampsEveryFragmentFromTheWholeLine(t *testing.T) {
 		want.DecoratingBoxOffsetX = start - b.X
 		want.DecoratingBoxWidth = end - start
 		want.IsFirstFragment, want.IsLastFragment = i == 0, i == 2
+		want.JoinedAtLeft, want.JoinedAtRight = i > 0, i < 2
 		if td != want {
 			t.Errorf("fragment %d %q:\n got %+v\nwant %+v", i, b.Text, td, want)
 		}
@@ -76,5 +77,29 @@ func TestZeroWidthFragmentIsNotADecoratingBoxEdge(t *testing.T) {
 	}
 	if td.HasDecoratingBox && (td.DecoratingBoxOffsetX != 0 || td.DecoratingBoxWidth != aa.Width) {
 		t.Errorf("aa: decorating box offset %v width %v, want 0 %v", td.DecoratingBoxOffsetX, td.DecoratingBoxWidth, aa.Width)
+	}
+}
+
+// A fragment is joined to its neighbour only where the neighbour starts at
+// its end: padding between two fragments of a decorating box leaves both
+// sides of the gap unjoined.
+func TestDecoratingBoxFragmentsJoinOnlyWhereTheyTouch(t *testing.T) {
+	fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div style="font:10px/1 Ahem; width:400px"><u>aa<span style="padding-left:10px">b</span>cc</u></div></body>`, nil)
+	want := map[string][2]bool{"aa": {false, false}, "b": {false, true}, "cc": {true, false}}
+	seen := 0
+	for _, b := range collectTextBoxes(fl.root, nil) {
+		w, ok := want[b.Text]
+		if !ok {
+			continue
+		}
+		seen++
+		tds := effectiveDecorations(b)
+		td := tds[len(tds)-1]
+		if td.JoinedAtLeft != w[0] || td.JoinedAtRight != w[1] {
+			t.Errorf("%q: joined left=%v right=%v, want %v %v", b.Text, td.JoinedAtLeft, td.JoinedAtRight, w[0], w[1])
+		}
+	}
+	if seen != 3 {
+		t.Fatalf("found %d of the 3 fragments aa, b, cc", seen)
 	}
 }
