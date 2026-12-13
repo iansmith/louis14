@@ -27,13 +27,14 @@ type Engine struct {
 	tasks []*postedTask
 
 	// Layout snapshot from the most recent layout pass, used to back
-	// getComputedStyle. Set via SetLayoutSnapshot before Execute.
+	// getComputedStyle. Set via SetLayoutSnapshot before Execute, and again
+	// by a layout updater that has one (ExecuteWithLayout's).
 	layoutStyles map[*html.Node]*css.Style
 	layoutBoxes  map[*html.Node]*layout.Box
 
 	// updateLayout lays the document out again and returns the node→box
 	// index, for the bindings that read or write layout state mid-script
-	// (Element.scrollLeft/scrollTop). Mirrors Document::
+	// (Element.scrollLeft/scrollTop, offsetWidth, getComputedStyle). Mirrors Document::
 	// UpdateStyleAndLayoutForNode, which Element::scrollLeft/setScrollLeft
 	// call first (dom/element.cc:2724-2760, 2811-2866 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set via SetLayoutUpdater
@@ -342,7 +343,8 @@ func (e *Engine) CurrentSelection() *html.Range {
 
 // SetLayoutSnapshot stores the computed-style map and node→box index from the
 // most recent layout pass so that getComputedStyle can return real values.
-// Callers should invoke this after layout completes but before Execute.
+// Callers invoke this after layout completes and before Execute; a layout
+// updater invokes it again for each pass it runs.
 func (e *Engine) SetLayoutSnapshot(styles map[*html.Node]*css.Style, boxes map[*html.Node]*layout.Box) {
 	e.layoutStyles = styles
 	e.layoutBoxes = boxes
@@ -350,6 +352,8 @@ func (e *Engine) SetLayoutSnapshot(styles map[*html.Node]*css.Style, boxes map[*
 
 // SetLayoutUpdater installs the function that re-runs layout on the
 // current DOM and returns its node→box index (see Engine.updateLayout).
+// getComputedStyle reads the styles of the pass only when update also hands
+// them over with SetLayoutSnapshot, as ExecuteWithLayout's does.
 func (e *Engine) SetLayoutUpdater(update func() map[*html.Node]*layout.Box) {
 	e.updateLayout = update
 }
@@ -369,7 +373,8 @@ func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngin
 	e.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
 		le := newLayoutEngine()
 		le.Layout(doc)
-		return le.NodeBoxes()
+		e.SetLayoutSnapshot(le.ComputedStyles(), le.NodeBoxes())
+		return e.layoutBoxes
 	})
 	err := e.Execute(doc)
 	return newLayoutEngine().Layout(doc), err
@@ -427,7 +432,9 @@ func (e *Engine) Execute(doc *html.Document) error {
 	if update := e.updateLayout; update != nil {
 		ctx.updateLayout = func() map[*html.Node]*layout.Box {
 			doc.UpdateActiveStyleSheets()
-			return update()
+			boxes := update()
+			ctx.layoutStyles, ctx.layoutBoxes = e.layoutStyles, boxes
+			return boxes
 		}
 	}
 

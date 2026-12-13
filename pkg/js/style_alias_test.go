@@ -34,13 +34,12 @@ func TestStyleAliasesAreTheirTarget(t *testing.T) {
 
 // getComputedStyle resolves an alias too (CSSComputedStyleDeclaration::
 // getPropertyValue's CssPropertyID, css_computed_style_declaration.cc:
-// 492-495 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Checked on the
-// accessor: runWithLayout's engine has no style resolver.
+// 492-495 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestComputedStyleAliasIsItsTarget(t *testing.T) {
 	n := &html.Node{}
 	s := css.NewStyle()
 	s.Set("row-gap", "4px")
-	c := &computedStyleAccessor{node: n, styles: map[*html.Node]*css.Style{n: s}}
+	c := &computedStyleAccessor{node: n, ctx: &domContext{layoutStyles: map[*html.Node]*css.Style{n: s}}}
 	if got := c.resolve("grid-row-gap"); got != "4px" {
 		t.Errorf("grid-row-gap resolved to %q, want 4px (row-gap's)", got)
 	}

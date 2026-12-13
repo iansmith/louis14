@@ -36,11 +36,13 @@ type domContext struct {
 	documentProxies map[*html.Document]goja.Value
 	windowProxies   map[*html.Document]goja.Value
 
-	// Layout snapshot for backing getComputedStyle. May be nil if the caller
-	// did not populate layout state (e.g. pure DOM-manipulation tests).
+	// Layout snapshot for backing getComputedStyle: the engine's, as of the
+	// last updateLayout. May be nil if the caller did not populate layout
+	// state (e.g. pure DOM-manipulation tests).
 	layoutStyles map[*html.Node]*css.Style
 	layoutBoxes  map[*html.Node]*layout.Box
-	// updateLayout is Engine.updateLayout; may be nil.
+	// updateLayout is Engine.updateLayout, after which it takes the
+	// engine's layout snapshot again; may be nil.
 	updateLayout func() map[*html.Node]*layout.Box
 
 	// animationWrappers keeps one JS wrapper per Animation (dom_animation.go).
@@ -184,8 +186,8 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	// globals on the window object (e.g., <div id="flex"> → window.flex).
 	registerNamedElements(ctx, doc.Root)
 
-	// getComputedStyle returns a CSSStyleDeclaration proxy backed by the
-	// layout snapshot (node→computed style + node→principal Box). For
+	// getComputedStyle returns a live CSSStyleDeclaration proxy backed by
+	// the layout snapshot (node→computed style + node→principal Box). For
 	// layout-dependent properties (width, height, margin-*, padding-*,
 	// border-*-width), the used value is read from the Box and formatted
 	// as "Npx". Everything else falls back to the cascade Properties map.
@@ -194,12 +196,7 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 		if len(call.Arguments) > 0 {
 			node = ctx.unwrapNode(call.Arguments[0])
 		}
-		return vm.NewDynamicObject(&computedStyleAccessor{
-			vm:     vm,
-			node:   node,
-			styles: ctx.layoutStyles,
-			boxes:  ctx.layoutBoxes,
-		})
+		return vm.NewDynamicObject(&computedStyleAccessor{vm: vm, ctx: ctx, node: node})
 	})
 
 	// forceLayout: WPT tests call this as a layout-flush idiom. No-op for us.
