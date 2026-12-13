@@ -343,8 +343,6 @@ pkg/visualtest/testdata/wpt-css3/css-pseudo/first-line-color-001-ref.html	no-ups
 pkg/visualtest/testdata/wpt-css3/css-pseudo/first-line-color-001.html	no-upstream		a8abf1997d6b095df34297879e9822ea60ab508c	
 pkg/visualtest/testdata/wpt-css3/css-pseudo/first-line-color-002-ref.html	no-upstream		06592a112a42613f889a1e18345c860fe9f32027	
 pkg/visualtest/testdata/wpt-css3/css-pseudo/first-line-color-002.html	no-upstream		73c20e694cdd53aaf161274530ee7a8c2ee3db8c	
-pkg/visualtest/testdata/wpt-css3/css-pseudo/first-line-line-height-003-ref.html	no-upstream		6935d3d97c1cdf1818c722cbf519b656f6cf9765	
-pkg/visualtest/testdata/wpt-css3/css-pseudo/first-line-line-height-003.html	no-upstream		7ae7fe20168bec6032f7e2b101367d8d301361df	
 pkg/visualtest/testdata/wpt-css3/css-pseudo/focus-visible-001-ref.html	no-upstream		f1b1e2165f4cb8c207f94fb5d34b06b294cda7c5	
 pkg/visualtest/testdata/wpt-css3/css-pseudo/focus-visible-001.html	no-upstream		cf2b8c0f9f068fe9d58712d40c0fdc5e6740fead	
 pkg/visualtest/testdata/wpt-css3/css-pseudo/marker-content-007-ref.html	no-upstream		8cec2799c2e0218e2e0c796ee4589b64d732cb39	

@@ -168,23 +168,20 @@ func (s *InlineLayoutStateStack) TextTop(box *InlineBoxState) float64 {
 // box's placeholder. Not ported: the line-height quirk.
 //
 // lineStyle is the line's style (LineInfo::LineStyle): the block's, or its
-// ::first-line style on the first line; nodeStyle is the block's own. The
-// line box takes lineStyle, so a child's sub, super, middle, text-top and
-// text-bottom are measured in the first line's font. Its strut is
-// lineStyle's too, unless ::first-line has the smaller computed line-height:
-// then it is the block's, since a ::first-line box behaves like an inline
-// box in the block and cannot make its line shorter (:356-368, the
-// FirstLineTextMetrics rule).
-func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle, nodeStyle *css.Style, entering []*InlineItem) []int {
+// ::first-line style on the first line. The line box takes lineStyle, so a
+// child's sub, super, middle, text-top and text-bottom are measured in the
+// first line's font. Its strut is lineStyle's too (:355), also when
+// ::first-line has the smaller computed line-height, so a first line can be
+// shorter than the block's other lines.
+// Not ported: the FirstLineTextMetrics rule (:356-368), which kept the
+// block's strut then. Its runtime flag is off since Chromium
+// d726ab7f7fc2dec8eb3d2ba3bfbff767c61952f5: CSS Pseudo 4 was changed to
+// what Blink did before the flag, and WebKit does.
+func (s *InlineLayoutStateStack) OnBeginPlaceItems(lineStyle *css.Style, entering []*InlineItem) []int {
 	s.stack = append(s.stack[:0], InlineBoxState{style: lineStyle, metrics: text.EmptyFontHeight(), textMetrics: text.EmptyFontHeight()})
 	if lineStyle != nil {
 		// A "strut": https://drafts.csswg.org/css2/visudet.html#strut
-		lineBox := &s.stack[0]
-		s.ComputeTextMetrics(lineBox, lineStyle)
-		if nodeStyle != nil && nodeStyle != lineStyle && nodeStyle.GetLineHeight() > lineStyle.GetLineHeight() {
-			lineBox.textMetrics, _ = s.textMetricsOf(nodeStyle)
-			lineBox.metrics = lineBox.textMetrics
-		}
+		s.ComputeTextMetrics(&s.stack[0], lineStyle)
 	}
 	placeholders := make([]int, len(entering))
 	for i, item := range entering {

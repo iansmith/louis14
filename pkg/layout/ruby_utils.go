@@ -12,7 +12,7 @@ import (
 // all text items in a sub-line, EXCLUDING the line-height half-leading.
 //
 // Sister to `computeLineMetricsEx` in `inline_layout.go`; drops the strut
-// `parentStyle` because the strut doesn't apply to ruby sub-lines.
+// (`lineStyle`) because the strut doesn't apply to ruby sub-lines.
 //
 // Mirrors Blink's `ComputeLogicalLineEmHeight(base_line_items,
 // BaseIndexList())` used at `core/layout/inline/ruby_utils.cc:1137-1138 @

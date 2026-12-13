@@ -1895,10 +1895,10 @@ func (lb *LineBreaker) handleControl(item *InlineItem, line *LineInfo) {
 		return
 	}
 	line.HasForcedBreak = true
-	// Include the control item in Results so that computeLineMetricsEx can
-	// use its style (parent element's font) to compute the strut for blank
-	// lines. CSS 2.1 §10.8: a line box starts with a zero-width strut whose
-	// metrics match the block container's font and line-height.
+	// The control item is a line item of its own (computeLineMetricsEx adds
+	// it to the box it sits in, without metrics: the box's strut gives a
+	// blank line its height, CSS 2.1 §10.8), and the trailing-space and
+	// out-of-flow-only checks read it.
 	line.Results = append(line.Results, InlineItemResult{
 		Item:      item,
 		ItemIndex: lb.currentItemIndex,
