@@ -3572,11 +3572,6 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 				if r.TextEnd > r.TextStart && topBottomDepth == 0 && !isTopOrBottomAligned(rStyle) {
 					states.current().metrics.Unite(textResultMetrics(r, rStyle))
 				}
-			case InlineItemControl:
-				if rStyle != nil {
-					metrics, _ := states.textMetricsOf(rStyle)
-					states.current().metrics.Unite(metrics)
-				}
 			case InlineItemAtomicInline:
 				metrics, ok := atomicInlineMetrics(r)
 				switch {
@@ -3624,15 +3619,14 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			resultItems[i] = states.AddItem()
 
 		case InlineItemControl:
-			// A forced break adds no metrics of its own in Blink
-			// (LogicalLineBuilder::HandleControlItem, logical_line_builder.cc:
-			// 429-438): it sits in its box, whose metrics are its primary
-			// font's. So a blank line in white-space: pre content has a
-			// text line's height (CSS 2.1 §10.8).
-			if rStyle != nil {
-				metrics, _ := states.textMetricsOf(rStyle)
-				states.current().metrics.Unite(metrics)
-			}
+			// A forced break adds no metrics of its own
+			// (LogicalLineBuilder::PlaceControlItem, logical_line_builder.cc:
+			// 404-445 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; only the
+			// line-height quirk, not ported, measures one): it sits in its
+			// box, whose metrics are its primary font's
+			// (ComputeTextMetrics). So a blank line in white-space: pre
+			// content has a text line's height (CSS 2.1 §10.8), and a first
+			// line that ends in <br> has its ::first-line strut's.
 			resultItems[i] = states.AddItem()
 
 		case InlineItemAtomicInline:

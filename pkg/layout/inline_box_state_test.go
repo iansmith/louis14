@@ -181,6 +181,11 @@ func TestOnBeginPlaceItems_FirstLineWithSmallerLineHeight(t *testing.T) {
 			map[string]fragRect{"c": {0, 0, 400, 15.65625}, "a": {8, 0, 10, 10}, "m": {18, 3.65625, 10, 10}}},
 		{"text-top", fs(`x` + rubyIB("a", 10, 10, "vertical-align:text-top") + baselineMarker),
 			map[string]fragRect{"c": {0, 0, 400, 14}, "a": {8, 4, 10, 10}, "m": {18, 0, 10, 10}}},
+		// A forced break adds no metrics of its own (LogicalLineBuilder::
+		// PlaceControlItem, logical_line_builder.cc:404-445 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the first line is
+		// the 8px strut and the second the block's 16px.
+		{"forced-break", fs(`x<br>y`), map[string]fragRect{"c": {0, 0, 400, 24}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			expectRubyRects(t, tc.body, tc.want)
