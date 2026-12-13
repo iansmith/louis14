@@ -6486,89 +6486,28 @@ type TextShadow struct {
 
 // GetTextShadow parses the text-shadow property and returns a slice of
 // shadows. Syntax: [<color>? <offset-x> <offset-y> <blur>? <color>?], ...
-// A `currentcolor` shadow color resolves against this style's OWN `color`
-// (s.GetColor()) — the normal same-element currentColor resolution CSS
-// Color 4 §4.4 describes for any property. Callers that need `currentcolor`
-// resolved against a DIFFERENT color (e.g. one already resolved through an
-// inheritance/fallthrough chain this style's own `color` doesn't capture)
-// should call GetTextShadowWithCurrentColor directly instead.
 func (s *Style) GetTextShadow() []TextShadow {
 	return s.GetTextShadowWithCurrentColor(s.GetColor())
 }
 
-// GetTextShadowWithCurrentColor parses the text-shadow property like
-// GetTextShadow, but resolves a `currentcolor` shadow color against the
-// EXPLICITLY supplied currentColor rather than this style's own `color`.
-// Without this, a `text-shadow` layer using the literal "currentcolor"
-// keyword would go through ParseColor (via the bare GetTextShadow path),
-// which can't parse the keyword and silently defaults the shadow color to
-// black instead of resolving it.
+// GetTextShadowWithCurrentColor is GetTextShadow with a shadow's
+// currentcolor, the keyword or an omitted color, resolved against the
+// supplied currentColor rather than this style's own `color`: a highlight
+// pseudo-element's current color can come from the layer below it. The
+// list converts as box-shadow's does, without inset or spread
+// (css_parsing_utils::ConsumeShadow with AllowInsetAndSpread::kForbid,
+// core/css/properties/css_parsing_utils.cc:5979-6052 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetTextShadowWithCurrentColor(currentColor Color) []TextShadow {
-	val, ok := s.Get("text-shadow")
-	if !ok || val == "none" || val == "" {
-		return nil
-	}
 	var shadows []TextShadow
-	for _, layer := range strings.Split(val, ",") {
-		layer = strings.TrimSpace(layer)
-		if layer == "" {
-			continue
+	for _, shadow := range s.convertShadowList("text-shadow", currentColor, forbidInsetAndSpread) {
+		color := shadow.Color
+		if shadow.UseCurrentColor {
+			color = currentColor
 		}
-		shadow := parseTextShadowLayer(layer, s.cssToLengthConversionData(), currentColor)
-		if shadow != nil {
-			shadows = append(shadows, *shadow)
-		}
+		shadows = append(shadows, TextShadow{OffsetX: shadow.OffsetX, OffsetY: shadow.OffsetY, Blur: shadow.Blur, Color: color})
 	}
 	return shadows
-}
-
-// parseTextShadowLayer parses one text-shadow layer: [color?] <x> <y> [blur?] [color?]
-func parseTextShadowLayer(s string, ctx calcContext, currentColor Color) *TextShadow {
-	fields := strings.Fields(s)
-	var lengths []float64
-	var shadowColor *Color
-	for i := 0; i < len(fields); {
-		// Try to parse as a length
-		if l, ok := parseLengthFullWithCh(fields[i], ctx); ok {
-			lengths = append(lengths, l)
-			i++
-			continue
-		}
-		// Try to parse as a color (may span multiple tokens for rgba/hsl)
-		// Try combining increasing numbers of tokens
-		parsed := false
-		for n := 4; n >= 1; n-- {
-			if i+n > len(fields) {
-				continue
-			}
-			candidate := strings.Join(fields[i:i+n], " ")
-			if c, ok := ParseColorWithCurrentColor(candidate, currentColor); ok {
-				shadowColor = &c
-				i += n
-				parsed = true
-				break
-			}
-		}
-		if !parsed {
-			i++
-		}
-	}
-	if len(lengths) < 2 {
-		return nil
-	}
-	sh := &TextShadow{
-		OffsetX: lengths[0],
-		OffsetY: lengths[1],
-	}
-	if len(lengths) >= 3 {
-		sh.Blur = lengths[2]
-	}
-	if shadowColor != nil {
-		sh.Color = *shadowColor
-	} else {
-		sh.Color = Color{R: 0, G: 0, B: 0, A: 1.0}
-	}
-	return sh
 }
 
 // GetTextUnderlineOffset returns the text-underline-offset value in pixels.
@@ -6991,37 +6930,45 @@ type BoxShadow struct {
 
 // GetBoxShadow parses and returns box-shadow values
 func (s *Style) GetBoxShadow() []BoxShadow {
-	shadowStr, ok := s.Get("box-shadow")
-	if !ok || shadowStr == "none" {
+	return s.convertShadowList("box-shadow", s.GetColor(), allowInsetAndSpread)
+}
+
+// convertShadowList converts a shadow list property, box-shadow or
+// text-shadow: `none`, or shadows separated by top-level commas, each one
+// convertShadow (css_parsing_utils::ConsumeShadow,
+// core/css/properties/css_parsing_utils.cc:5979-5988 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// StyleBuilderConverter::ConvertShadowList). A list that names `none`
+// beside a shadow is invalid.
+func (s *Style) convertShadowList(property string, currentColor Color, insetAndSpread insetAndSpreadMode) []BoxShadow {
+	val, ok := s.Get(property)
+	if !ok || val == "" {
 		return nil
 	}
-
-	// Split by comma for multiple shadows, respecting parentheses in rgba() etc.
-	parts := SplitTopLevelCommas(shadowStr)
-
-	// CSS spec: box-shadow accepts either "none" OR a comma-separated list of shadows.
-	// Mixing "none" with other values is invalid — reject the entire declaration.
-	for _, part := range parts {
-		if strings.TrimSpace(part) == "none" {
-			return nil
-		}
+	parts := SplitTopLevelCommas(val)
+	if slices.Contains(parts, "none") {
+		return nil
 	}
-
 	ctx := s.cssToLengthConversionData()
-	currentColor := s.GetColor()
-	shadows := make([]BoxShadow, 0)
+	var shadows []BoxShadow
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		shadow := convertShadow(part, ctx, currentColor)
-		if shadow != nil {
+		if shadow := convertShadow(part, ctx, currentColor, insetAndSpread); shadow != nil {
 			shadows = append(shadows, *shadow)
 		}
 	}
-
 	return shadows
 }
 
-// convertShadow parses a single box-shadow value and resolves its lengths
+// insetAndSpreadMode says whether a shadow may carry the inset keyword and a
+// spread length: box-shadow's may, text-shadow's may not.
+type insetAndSpreadMode bool
+
+const (
+	allowInsetAndSpread  insetAndSpreadMode = true
+	forbidInsetAndSpread insetAndSpreadMode = false
+)
+
+// convertShadow parses a single shadow value and resolves its lengths
 // with the element's conversion data (em, rem, vw, ch, calc). A color that
 // references currentColor inside a color function (color-mix() etc.) is
 // resolved against currentColor; a bare currentcolor or omitted color stays
@@ -7031,7 +6978,11 @@ func (s *Style) GetBoxShadow() []BoxShadow {
 // blur and spread against the CSSToLengthConversionData.
 // CSS syntax: [inset?] [<color>]? <offset-x> <offset-y> [<blur>]? [<spread>]? [<color>]? [inset?]
 // The color and inset keyword can appear at either the start or end.
-func convertShadow(s string, ctx calcContext, currentColor Color) *BoxShadow {
+// insetAndSpread is ParseSingleShadow's AllowInsetAndSpread
+// (core/css/properties/css_parsing_utils.cc:5990-6052, same SHA): forbidden
+// for text-shadow, where either makes the shadow invalid. Both offsets are
+// required.
+func convertShadow(s string, ctx calcContext, currentColor Color, insetAndSpread insetAndSpreadMode) *BoxShadow {
 	s = strings.TrimSpace(s)
 	// Tokenize respecting parenthesized groups like calc(), rgba(), etc.
 	tokens := tokenizeRespectingParens(s)
@@ -7051,6 +7002,9 @@ func convertShadow(s string, ctx calcContext, currentColor Color) *BoxShadow {
 	var colorTokens []string
 	for _, tok := range tokens {
 		if tok == "inset" {
+			if insetAndSpread == forbidInsetAndSpread {
+				return nil
+			}
 			shadow.Inset = true
 			continue
 		}
@@ -7062,9 +7016,10 @@ func convertShadow(s string, ctx calcContext, currentColor Color) *BoxShadow {
 	}
 
 	// Parse lengths: offset-x, offset-y, [blur], [spread]
-	if len(lengths) >= 2 {
-		shadow.OffsetX, shadow.OffsetY = lengths[0], lengths[1]
+	if len(lengths) < 2 || (len(lengths) > 3 && insetAndSpread == forbidInsetAndSpread) {
+		return nil
 	}
+	shadow.OffsetX, shadow.OffsetY = lengths[0], lengths[1]
 	if len(lengths) >= 3 {
 		shadow.Blur = lengths[2]
 		if shadow.Blur < 0 {
@@ -7089,8 +7044,9 @@ func convertShadow(s string, ctx calcContext, currentColor Color) *BoxShadow {
 	return shadow
 }
 
-// tokenizeRespectingParens splits a string by whitespace but keeps
-// parenthesized groups (like calc(), rgba()) together as single tokens.
+// tokenizeRespectingParens splits a string by CSS whitespace but keeps
+// parenthesized groups (like calc(), rgba()) together as single tokens. A
+// group's closing parenthesis ends its token, so `rgb(0,0,0)1px` is two.
 func tokenizeRespectingParens(s string) []string {
 	var tokens []string
 	depth := 0
@@ -7101,11 +7057,7 @@ func tokenizeRespectingParens(s string) []string {
 		case ch == '(':
 			depth++
 			if start == -1 {
-				// Find the start of this token (function name before the paren)
 				start = i
-				for start > 0 && s[start-1] != ' ' {
-					start--
-				}
 			}
 		case ch == ')':
 			depth--
@@ -7113,7 +7065,7 @@ func tokenizeRespectingParens(s string) []string {
 				tokens = append(tokens, s[start:i+1])
 				start = -1
 			}
-		case ch == ' ' || ch == '\t':
+		case isCSSWhitespace(ch):
 			if depth > 0 {
 				continue // Inside parens, skip whitespace
 			}
