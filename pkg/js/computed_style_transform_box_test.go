@@ -16,13 +16,14 @@ import (
 func TestComputedStyle_TransformBox(t *testing.T) {
 	n := &html.Node{}
 	unset := css.NewStyle()
-	c := &computedStyleAccessor{node: n, styles: map[*html.Node]*css.Style{n: unset}}
+	styles := map[*html.Node]*css.Style{n: unset}
+	c := &computedStyleAccessor{node: n, ctx: &domContext{layoutStyles: styles}}
 	if got := c.resolve("transform-box"); got != "view-box" {
 		t.Errorf("unset transform-box resolved to %q, want view-box", got)
 	}
 	set := css.NewStyle()
 	set.Set("transform-box", "fill-box")
-	c.styles[n] = set
+	styles[n] = set
 	if got := c.resolve("transform-box"); got != "fill-box" {
 		t.Errorf("transform-box: fill-box resolved to %q, want fill-box", got)
 	}

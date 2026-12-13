@@ -20,11 +20,13 @@ import (
 //     and formatted as "Npx".
 //   - For all other properties, the resolved string is read from the cascade
 //     style map (css.Style.Properties), or "" if absent.
+//
+// The declaration is live: each read first brings style and layout up to
+// date (updateStyleAndLayout) and then reads ctx's layout snapshot.
 type computedStyleAccessor struct {
-	vm     *goja.Runtime
-	node   *html.Node
-	styles map[*html.Node]*css.Style
-	boxes  map[*html.Node]*layout.Box
+	vm   *goja.Runtime
+	ctx  *domContext
+	node *html.Node
 }
 
 // kebab-case CSS properties whose getComputedStyle value must be the used
@@ -68,6 +70,7 @@ func (c *computedStyleAccessor) Get(key string) goja.Value {
 			return c.vm.ToValue("")
 		})
 	case "length":
+		c.updateStyleAndLayout()
 		if style := c.style(); style != nil {
 			return c.vm.ToValue(len(style.Properties))
 		}
@@ -94,6 +97,7 @@ func (c *computedStyleAccessor) Delete(key string) bool {
 }
 
 func (c *computedStyleAccessor) Keys() []string {
+	c.updateStyleAndLayout()
 	style := c.style()
 	if style == nil {
 		return nil
@@ -105,18 +109,31 @@ func (c *computedStyleAccessor) Keys() []string {
 	return keys
 }
 
+// updateStyleAndLayout brings style and layout up to date before a read.
+// Mirrors CSSComputedStyleDeclaration::UpdateStyleAndLayoutTreeIfNeeded and
+// UpdateStyleAndLayoutIfNeeded, which GetPropertyCSSValue calls first
+// (core/css/css_computed_style_declaration.cc:260-358 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink lays out only for a
+// layout-dependent property; louis14's only style update is a full layout
+// pass (domContext.updateStyleAndLayoutTree).
+func (c *computedStyleAccessor) updateStyleAndLayout() {
+	if c.node != nil {
+		c.ctx.updateStyleAndLayoutTree()
+	}
+}
+
 func (c *computedStyleAccessor) style() *css.Style {
-	if c.node == nil || c.styles == nil {
+	if c.node == nil {
 		return nil
 	}
-	return c.styles[c.node]
+	return c.ctx.layoutStyles[c.node]
 }
 
 func (c *computedStyleAccessor) box() *layout.Box {
-	if c.node == nil || c.boxes == nil {
+	if c.node == nil {
 		return nil
 	}
-	return c.boxes[c.node]
+	return c.ctx.layoutBoxes[c.node]
 }
 
 // cssValueFromComputedStyle serializes a longhand from the computed style,
@@ -134,6 +151,7 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 // longhands in cssValueFromComputedStyle serialize the computed style;
 // everything else comes from the cascade Properties map.
 func (c *computedStyleAccessor) resolve(prop string) string {
+	c.updateStyleAndLayout()
 	prop = css.ResolveCSSPropertyID(prop) // CSSComputedStyleDeclaration::getPropertyValue's CssPropertyID
 	if _, isLayoutDep := layoutUsedValueProps[prop]; isLayoutDep {
 		if box := c.box(); box != nil {

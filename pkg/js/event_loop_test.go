@@ -238,8 +238,7 @@ func TestExecuteStartsWithNothingOfThePreviousDocument(t *testing.T) {
 			return e
 		}
 		first := layoutPass()
-		eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
-		eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
+		eng.setLayoutPasses(first, layoutPass)
 		doc.Scripts = append(doc.Scripts, scripts...)
 		if err := eng.Execute(doc); err != nil {
 			t.Fatal(err)
@@ -1032,8 +1031,7 @@ func TestPageGivenUpInAnAnimationFrameStaysGivenUp(t *testing.T) {
 			first := layoutPass()
 			eng := New()
 			eng.SetTaskBudget(100 * time.Millisecond)
-			eng.SetLayoutSnapshot(first.ComputedStyles(), first.NodeBoxes())
-			eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box { return layoutPass().NodeBoxes() })
+			eng.setLayoutPasses(first, layoutPass)
 			doc.Scripts = append(doc.Scripts, script)
 			if err := executeWithin(t, eng, doc, 5*time.Second); !errors.Is(err, ErrTaskDidNotReturn) {
 				t.Errorf("Execute error = %v, want ErrTaskDidNotReturn", err)
