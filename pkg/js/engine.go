@@ -569,6 +569,10 @@ func (e *Engine) Execute(doc *html.Document) error {
 		return nil
 	})
 
+	// The load event has finished, so the layout that followed it signals
+	// document.fonts.ready.
+	ctx.fonts.signalReady(runLoadTask)
+
 	// The page has loaded: the wait for the screenshot begins, and the
 	// event loop runs the page's timers and animation frames until it ends.
 	e.waitLoad()

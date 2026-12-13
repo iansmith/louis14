@@ -45,6 +45,9 @@ type domContext struct {
 	// engine's layout snapshot again; may be nil.
 	updateLayout func() map[*html.Node]*layout.Box
 
+	// fonts is document.fonts (font_face_set.go).
+	fonts *fontFaceSet
+
 	// animationWrappers keeps one JS wrapper per Animation (dom_animation.go).
 	animationWrappers map[*html.Animation]goja.Value
 

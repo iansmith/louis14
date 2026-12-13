@@ -358,8 +358,8 @@ type screenshotWait struct {
 }
 
 // waitLoad mirrors wait_load, which test-wait.js runs at the load event: it
-// waits for document.fonts.ready, which louis14's fonts are already, and
-// then for two paints.
+// waits for document.fonts.ready, signaled in the task before this
+// (fontFaceSet.signalReady), and then for two paints.
 func (e *Engine) waitLoad() {
 	e.waitPaints()
 }
