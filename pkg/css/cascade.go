@@ -4591,7 +4591,7 @@ func applyFocusVisibleUserAgentStyles(node *html.Node, style *Style) {
 	style.Set("outline-width", "1px")
 	style.Set("outline-color", "-webkit-focus-ring-color")
 	if node.TagName == "input" {
-		if t, _ := node.GetAttribute("type"); strings.EqualFold(t, "checkbox") || strings.EqualFold(t, "radio") {
+		if t := html.InputTypeName(node); t == "checkbox" || t == "radio" {
 			style.Set("outline-offset", "2px")
 		}
 	}
@@ -4603,8 +4603,7 @@ func applyFocusVisibleUserAgentStyles(node *html.Node, style *Style) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func unicodeBidiForDirAuto(node *html.Node) string {
 	if node.TagName == "input" {
-		t, _ := node.GetAttribute("type")
-		switch asciiToLower(t) {
+		switch html.InputTypeName(node) {
 		case "search", "tel", "url", "email":
 			return "plaintext"
 		}

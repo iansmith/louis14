@@ -538,22 +538,14 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// HTMLInputElement.type / HTMLButtonElement.type IDL attribute
 		// reflects the `type` content attribute. For <input>, an invalid or
 		// missing keyword is normalized to "text" per HTML "the input element"
-		// spec; for <button> the missing default is "submit". Mirrors Blink
-		// core/html/forms/html_input_element.cc::type @ 4883d11fef4a.
-		typeAttr, _ := e.node.GetAttribute("type")
-		typeAttr = strings.ToLower(strings.TrimSpace(typeAttr))
+		// spec (html.InputTypeName); for <button> the missing default is
+		// "submit".
 		switch e.node.TagName {
 		case "input":
-			switch typeAttr {
-			case "text", "search", "url", "tel", "email", "password", "number",
-				"date", "datetime-local", "month", "time", "week",
-				"hidden", "submit", "image", "reset", "button",
-				"checkbox", "radio", "file", "color", "range":
-				return vm.ToValue(typeAttr)
-			}
-			return vm.ToValue("text")
+			return vm.ToValue(html.InputTypeName(e.node))
 		case "button":
-			switch typeAttr {
+			typeAttr, _ := e.node.GetAttribute("type")
+			switch typeAttr = strings.ToLower(strings.TrimSpace(typeAttr)); typeAttr {
 			case "submit", "reset", "button", "menu":
 				return vm.ToValue(typeAttr)
 			}
@@ -989,22 +981,29 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// focusable by calling .focus() on it.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			if e.ctx.doc != nil {
-				e.ctx.doc.SetFocusedElement(e.node)
-				// FocusOptions.focusVisible: false forces :focus-visible off
-				// for this focus (FocusOptions, core/dom/focus_options.idl;
-				// read by SelectorChecker::MatchesFocusVisiblePseudoClass,
-				// core/css/selector_checker.cc:3846-3852 @
+				// FocusOptions.focusVisible (core/dom/focus_options.idl @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				e.node.FocusVisibleSuppressed = false
+				suppressFocusVisible := false
 				if arg := call.Argument(0); !goja.IsUndefined(arg) && !goja.IsNull(arg) {
 					if v := arg.ToObject(vm).Get("focusVisible"); v != nil && !goja.IsUndefined(v) && !v.ToBoolean() {
-						e.node.FocusVisibleSuppressed = true
+						suppressFocusVisible = true
 					}
 				}
-				// Element::Focus then places the selection
-				// (Element::UpdateSelectionOnFocus, core/dom/element.cc:
-				// 8559-8600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				e.ctx.doc.UpdateSelectionOnFocus(e.node)
+				e.ctx.doc.FocusElement(e.node, suppressFocusVisible, true)
+			}
+			return goja.Undefined()
+		})
+	case "select":
+		// HTMLInputElement.select() and HTMLTextAreaElement.select()
+		// (html_input_element.idl:88, html_text_area_element.idl:57 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), both
+		// TextControlElement::select.
+		if !hasSelectMethod(e.node) {
+			return goja.Undefined()
+		}
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			if e.ctx.doc != nil {
+				e.ctx.doc.SelectTextControl(e.node)
 			}
 			return goja.Undefined()
 		})
@@ -1274,6 +1273,8 @@ func (e *elementAccessor) Has(key string) bool {
 	switch key {
 	case "dataset":
 		return e.node.Type == html.ElementNode
+	case "select":
+		return hasSelectMethod(e.node)
 	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className", "sheet",
 		"textContent", "innerText", "innerHTML", "outerHTML", "src", "poster", "dir", "type", "value", "splitText", "data", "appendData", "insertData",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
@@ -1374,7 +1375,17 @@ func (e *elementAccessor) Keys() []string {
 	if e.node.Type == html.ElementNode {
 		keys = append(keys, "dataset")
 	}
+	if hasSelectMethod(e.node) {
+		keys = append(keys, "select")
+	}
 	return keys
+}
+
+// hasSelectMethod reports whether node's interface has select(): the two
+// TextControlElement interfaces, HTMLInputElement (whatever its type) and
+// HTMLTextAreaElement.
+func hasSelectMethod(node *html.Node) bool {
+	return node.Type == html.ElementNode && (node.TagName == "input" || node.TagName == "textarea")
 }
 
 // getTextContent returns the concatenated text content of a node and its descendants.

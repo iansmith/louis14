@@ -1,8 +1,6 @@
 package layout
 
 import (
-	"strings"
-
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout/svg"
@@ -362,8 +360,7 @@ func (n *LayoutInputNode) IsButtonOrInputButton() bool {
 	case "button":
 		return true
 	case "input":
-		t, _ := n.DOMNode.GetAttribute("type")
-		switch strings.ToLower(t) {
+		switch html.InputTypeName(n.DOMNode) {
 		case "button", "submit", "reset", "image":
 			return true
 		}
