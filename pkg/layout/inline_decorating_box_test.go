@@ -82,24 +82,31 @@ func TestZeroWidthFragmentIsNotADecoratingBoxEdge(t *testing.T) {
 
 // A fragment is joined to its neighbour only where the neighbour starts at
 // its end: padding between two fragments of a decorating box leaves both
-// sides of the gap unjoined.
+// sides of the gap unjoined. The rule is the same whether the decorating box
+// is an inline box or the block.
 func TestDecoratingBoxFragmentsJoinOnlyWhereTheyTouch(t *testing.T) {
-	fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div style="font:10px/1 Ahem; width:400px"><u>aa<span style="padding-left:10px">b</span>cc</u></div></body>`, nil)
-	want := map[string][2]bool{"aa": {false, false}, "b": {false, true}, "cc": {true, false}}
-	seen := 0
-	for _, b := range collectTextBoxes(fl.root, nil) {
-		w, ok := want[b.Text]
-		if !ok {
-			continue
-		}
-		seen++
-		tds := effectiveDecorations(b)
-		td := tds[len(tds)-1]
-		if td.JoinedAtLeft != w[0] || td.JoinedAtRight != w[1] {
-			t.Errorf("%q: joined left=%v right=%v, want %v %v", b.Text, td.JoinedAtLeft, td.JoinedAtRight, w[0], w[1])
-		}
-	}
-	if seen != 3 {
-		t.Fatalf("found %d of the 3 fragments aa, b, cc", seen)
+	for _, tc := range []struct{ name, html string }{
+		{"inline <u>", `<div style="font:10px/1 Ahem; width:400px"><u>aa<span style="padding-left:10px">b</span>cc</u></div>`},
+		{"block underline", `<div style="font:10px/1 Ahem; width:400px; text-decoration:underline">aa<span style="padding-left:10px">b</span>cc</div>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+tc.html+`</body>`, nil)
+			want := map[string][2]bool{"aa": {false, false}, "b": {false, true}, "cc": {true, false}}
+			seen := 0
+			for _, b := range collectTextBoxes(fl.root, nil) {
+				w, ok := want[b.Text]
+				if !ok {
+					continue
+				}
+				seen++
+				td := effectiveDecorations(b)[0] // each case applies one decoration
+				if td.JoinedAtLeft != w[0] || td.JoinedAtRight != w[1] {
+					t.Errorf("%q: joined left=%v right=%v, want %v %v", b.Text, td.JoinedAtLeft, td.JoinedAtRight, w[0], w[1])
+				}
+			}
+			if seen != 3 {
+				t.Fatalf("found %d of the 3 fragments aa, b, cc", seen)
+			}
+		})
 	}
 }
