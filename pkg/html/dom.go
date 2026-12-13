@@ -523,6 +523,9 @@ type Range struct {
 	StartOffset    int
 	EndContainer   *Node
 	EndOffset      int
+
+	// TextControl: stub for the RED commit (LOU-1117 review round 1).
+	TextControl *Node
 }
 
 // UTF16OffsetToByteOffset converts a Range UTF-16 code-unit offset (this

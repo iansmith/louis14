@@ -566,6 +566,8 @@ func TestFormStatePseudos(t *testing.T) {
 		{"input required", mkInput(map[string]string{"required": ""}), true, false},
 		{"input type=hidden required (not eligible)", mkInput(map[string]string{"type": "hidden", "required": ""}), false, false},
 		{"input type=submit required (not eligible)", mkInput(map[string]string{"type": "submit", "required": ""}), false, false},
+		// The type keyword is not trimmed: " hidden " is the Text state.
+		{"input type=' hidden ' required", mkInput(map[string]string{"type": " hidden ", "required": ""}), true, false},
 		{"select required", &html.Node{Type: html.ElementNode, TagName: "select", Attributes: map[string]string{"required": ""}}, true, false},
 		{"textarea no required", &html.Node{Type: html.ElementNode, TagName: "textarea"}, false, true},
 		{"div not a form control", &html.Node{Type: html.ElementNode, TagName: "div"}, false, false},
@@ -592,6 +594,8 @@ func TestFormStatePseudos(t *testing.T) {
 		{"input disabled", mkInput(map[string]string{"disabled": ""}), false},
 		{"input type=button", mkInput(map[string]string{"type": "button"}), false},
 		{"input type=checkbox", mkInput(map[string]string{"type": "checkbox"}), false},
+		{"input type=DATE", mkInput(map[string]string{"type": "DATE"}), true},
+		{"input type=bogus", mkInput(map[string]string{"type": "bogus"}), true},
 		{"textarea editable", &html.Node{Type: html.ElementNode, TagName: "textarea"}, true},
 		{"textarea readonly", &html.Node{Type: html.ElementNode, TagName: "textarea", Attributes: map[string]string{"readonly": ""}}, false},
 		{"div without contenteditable", &html.Node{Type: html.ElementNode, TagName: "div"}, false},
@@ -609,6 +613,24 @@ func TestFormStatePseudos(t *testing.T) {
 		})
 	}
 
+	// :checked matches a checked <input> only in the Checkbox and Radio
+	// Button states (HTMLInputElement::ShouldAppearChecked →
+	// InputType::IsCheckable, core/html/forms/html_input_element.cc @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a missing type is the Text
+	// state, and the keyword is ASCII case-insensitive.
+	for _, tc := range []struct {
+		typ  string
+		want bool
+	}{{"checkbox", true}, {"RADIO", true}, {"CheckBox", true}, {"", false}, {"text", false}, {"bogus", false}} {
+		attrs := map[string]string{"checked": ""}
+		if tc.typ != "" {
+			attrs["type"] = tc.typ
+		}
+		if got := matchesPseudoClass(mkInput(attrs), "checked", matchContext{}); got != tc.want {
+			t.Errorf("<input type=%q checked>:checked = %v, want %v", tc.typ, got, tc.want)
+		}
+	}
+
 	// :placeholder-shown
 	psCases := []struct {
 		name string
@@ -621,6 +643,9 @@ func TestFormStatePseudos(t *testing.T) {
 		{"input no placeholder", mkInput(nil), false},
 		{"input type=hidden with placeholder", mkInput(map[string]string{"type": "hidden", "placeholder": "x"}), false},
 		{"input type=checkbox with placeholder", mkInput(map[string]string{"type": "checkbox", "placeholder": "x"}), false},
+		// An unknown type is the Text state, which shows a placeholder.
+		{"input type=bogus with placeholder", mkInput(map[string]string{"type": "bogus", "placeholder": "x"}), true},
+		{"input type=EMAIL with placeholder", mkInput(map[string]string{"type": "EMAIL", "placeholder": "x"}), true},
 	}
 	for _, tc := range psCases {
 		t.Run("placeholder-shown/"+tc.name, func(t *testing.T) {
@@ -1095,3 +1120,4 @@ func TestHighlightNameEscapedParen(t *testing.T) {
 		t.Errorf(`::highlight(a\)) pseudo-element = %q, want highlight(a\))`, pe)
 	}
 }
+

@@ -75,3 +75,6 @@ func (d *Document) SelectTextControl(control *Node) {
 	}
 	d.Selection = &Range{StartContainer: control, StartOffset: 0, EndContainer: control, EndOffset: len(control.Children)}
 }
+
+// RemoveChildren stub for the RED commit (LOU-1117 review round 1).
+func (d *Document) RemoveChildren(node *Node) { node.Children = nil }

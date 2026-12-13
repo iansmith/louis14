@@ -207,6 +207,15 @@ func TestSelectOnTextControls(t *testing.T) {
 		if (document.activeElement !== ta) {
 			throw new Error("select() did not focus the textarea");
 		}
+		// The selection is in the textarea's inner editor, a UA shadow tree:
+		// getRangeAt reports it at the host, collapsed in the host's parent
+		// (DomSelection::CreateRangeFromSelectionEditor, ShadowAdjustedNode
+		// and ShadowAdjustedOffset, core/editing/dom_selection.cc:692-711,
+		// 906-934 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		var r = getSelection().getRangeAt(0);
+		if (r.startContainer !== document.body || r.startOffset !== 0 || !r.collapsed) {
+			throw new Error("getRangeAt(0) after select() = (" + r.startContainer.nodeName + ", " + r.startOffset + "), collapsed " + r.collapsed);
+		}
 	`)
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
@@ -219,5 +228,58 @@ func TestSelectOnTextControls(t *testing.T) {
 	if sel.StartContainer != ta || sel.StartOffset != 0 || sel.EndContainer != ta || sel.EndOffset != len(ta.Children) {
 		t.Errorf("selection = (%v,%d)-(%v,%d), want the textarea's contents",
 			sel.StartContainer, sel.StartOffset, sel.EndContainer, sel.EndOffset)
+	}
+}
+
+// TestSelectOnInputs: select() focuses an <input> of any type; only a text
+// field takes the selection (TextControlElement::SetSelectionRange returns
+// early otherwise, core/html/forms/text_control_element.cc:579-580 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSelectOnInputs(t *testing.T) {
+	doc := parseHTML(t, `<body><p id="p">para</p><input id="in" value="x"><input id="box" type="checkbox"></body>`)
+	engine := New()
+	doc.Scripts = append(doc.Scripts, `
+		getSelection().selectAllChildren(document.getElementById("p"));
+		var box = document.getElementById("box");
+		box.select();
+		if (document.activeElement !== box) {
+			throw new Error("select() did not focus the checkbox");
+		}
+		if (getSelection().getRangeAt(0).startContainer !== document.getElementById("p")) {
+			throw new Error("select() on a checkbox moved the selection");
+		}
+		var input = document.getElementById("in");
+		input.select();
+		if (document.activeElement !== input) {
+			throw new Error("select() did not focus the text field");
+		}
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	in := getElementById(doc.Root, "in")
+	if sel := engine.CurrentSelection(); sel == nil || sel.TextControl != in {
+		t.Errorf("selection after input.select() = %+v, want one in the text field", sel)
+	}
+}
+
+// TestSettingATextareaValueMovesTheSelectionOut: setting value replaces the
+// textarea's text, so a selection in the removed text collapses at
+// (textarea, 0) instead of keeping offsets past its new children.
+func TestSettingATextareaValueMovesTheSelectionOut(t *testing.T) {
+	doc := parseHTML(t, `<body><textarea id="ta">Selected</textarea></body>`)
+	engine := New()
+	doc.Scripts = append(doc.Scripts, `
+		var ta = document.getElementById("ta");
+		ta.select();
+		ta.value = "";
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	ta := getElementById(doc.Root, "ta")
+	sel := engine.CurrentSelection()
+	if sel == nil || sel.StartContainer != ta || sel.StartOffset != 0 || sel.EndContainer != ta || sel.EndOffset != 0 {
+		t.Errorf("selection = %+v, want collapsed at (textarea, 0)", sel)
 	}
 }

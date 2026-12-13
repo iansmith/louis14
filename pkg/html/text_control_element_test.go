@@ -44,7 +44,10 @@ func TestSelectTextControl(t *testing.T) {
 	if doc.FocusedElement != ta {
 		t.Fatalf("focused element after select() = %v, want the textarea", doc.FocusedElement)
 	}
-	want := Range{StartContainer: ta, StartOffset: 0, EndContainer: ta, EndOffset: len(ta.Children)}
+	// The range is in the control's inner editor, a UA shadow tree;
+	// TextControl records the host so the Selection API can report it at
+	// the host, as Blink's DomSelection does.
+	want := Range{StartContainer: ta, StartOffset: 0, EndContainer: ta, EndOffset: len(ta.Children), TextControl: ta}
 	if doc.Selection == nil || *doc.Selection != want {
 		t.Fatalf("selection after select() = %+v, want the textarea's contents %+v", doc.Selection, want)
 	}
@@ -63,5 +66,80 @@ func TestSelectTextControl(t *testing.T) {
 	}
 	if doc.Selection != kept {
 		t.Errorf("select() on a checkbox changed the selection to %+v", doc.Selection)
+	}
+}
+
+// TestSelectTextControlNotFocusable: select() on a text control that cannot
+// take focus changes neither focus nor the selection. Element::Focus returns
+// for a node that is not connected or not focusable (core/dom/element.cc:
+// 8305 and :8369 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a
+// disabled form control is not focusable (HTMLFormControlElement::
+// SupportsFocus, core/html/forms/html_form_control_element.cc:344-347).
+// SetSelectionRange then only caches the range for an unfocused control
+// (text_control_element.cc:593-598).
+func TestSelectTextControlNotFocusable(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=ed contenteditable>edit</div>`+
+		`<textarea id=disabled disabled>a</textarea><input id=hidden type=hidden value=h>`)
+	ed := doc.Root.ElementByID("ed")
+	detached := &Node{Type: ElementNode, TagName: "textarea"}
+	detached.AppendText("x")
+	for _, control := range []*Node{doc.Root.ElementByID("disabled"), doc.Root.ElementByID("hidden"), detached} {
+		doc.FocusElement(ed, false, true)
+		before := *doc.Selection
+		doc.SelectTextControl(control)
+		if doc.FocusedElement != ed {
+			t.Errorf("select() on <%s> moved focus to %v", control.TagName, doc.FocusedElement)
+		}
+		if *doc.Selection != before {
+			t.Errorf("select() on <%s> changed the selection to %+v", control.TagName, *doc.Selection)
+		}
+	}
+}
+
+// TestFocusElementIgnoresWhatItCannotFocus: FocusElement on a node
+// SetFocusedElement refuses (a text node) leaves its state and the
+// selection alone.
+func TestFocusElementIgnoresWhatItCannotFocus(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=root contenteditable>text</div>`)
+	text := doc.Root.ElementByID("root").Children[0]
+	doc.FocusElement(text, true, true)
+	if doc.FocusedElement != nil || text.FocusVisibleSuppressed || doc.Selection != nil {
+		t.Errorf("FocusElement(text node): focused %v, suppressed %v, selection %+v",
+			doc.FocusedElement, text.FocusVisibleSuppressed, doc.Selection)
+	}
+	doc.FocusElement(nil, true, true) // must not panic
+}
+
+// TestRemoveChildren: removing all of a node's children detaches them and
+// moves every live-range boundary inside the node to (node, 0). Mirrors
+// ContainerNode::RemoveChildren → Document::NodeChildrenWillBeRemoved →
+// Range::NodeChildrenWillBeRemoved (core/dom/container_node.cc:1105-1125,
+// core/dom/document.cc:6319-6338 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestRemoveChildren(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=d>a<b>bb</b>c</div><p id=p>p</p>`)
+	d := doc.Root.ElementByID("d")
+	p := doc.Root.ElementByID("p")
+	b := d.Children[1]
+	doc.Selection = &Range{StartContainer: b.Children[0], StartOffset: 1, EndContainer: d, EndOffset: 3}
+	other := &Range{StartContainer: d, StartOffset: 2, EndContainer: p, EndOffset: 1}
+	doc.LiveRanges = append(doc.LiveRanges, other)
+	children := d.Children
+
+	doc.RemoveChildren(d)
+
+	if len(d.Children) != 0 {
+		t.Fatalf("d still has %d children", len(d.Children))
+	}
+	for _, c := range children {
+		if c.Parent != nil {
+			t.Errorf("removed child %v keeps its parent", c)
+		}
+	}
+	if want := (Range{StartContainer: d, EndContainer: d}); *doc.Selection != want {
+		t.Errorf("selection = %+v, want collapsed at (d, 0)", *doc.Selection)
+	}
+	if want := (Range{StartContainer: d, EndContainer: p, EndOffset: 1}); *other != want {
+		t.Errorf("live range = %+v, want (d, 0)-(p, 1)", *other)
 	}
 }
