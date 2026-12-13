@@ -117,13 +117,7 @@ func (e *elementAccessor) insertBeforeFn() func(call goja.FunctionCall) goja.Val
 
 // setInnerHTML parses the HTML string and replaces the node's children.
 func (e *elementAccessor) setInnerHTML(htmlStr string) {
-	// Blur focus if any existing child contains the focused element — those
-	// children are about to be detached.
-	for _, c := range e.node.Children {
-		e.ctx.doc.NotifyNodeDetached(c)
-	}
-	// Clear existing children
-	e.node.Children = nil
+	e.ctx.doc.RemoveChildren(e.node)
 
 	if htmlStr == "" {
 		return
@@ -241,12 +235,7 @@ func (e *elementAccessor) replaceChildrenFn() func(call goja.FunctionCall) goja.
 		// cleared (Node::replaceChildren, core/dom/node.cc:1314 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		nodes := e.ctx.convertNodeUnionsIntoNodes(call.Arguments)
-		for _, c := range e.node.Children {
-			// Blur focus if this about-to-be-removed child contains it.
-			e.ctx.doc.NotifyNodeDetached(c)
-			c.Parent = nil
-		}
-		e.node.Children = nil
+		e.ctx.doc.RemoveChildren(e.node)
 		insertNodesBefore(e.node, nodes, nil)
 		return goja.Undefined()
 	}

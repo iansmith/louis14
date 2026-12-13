@@ -209,8 +209,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	// display:none after JS sets `type=hidden` so the visible input box
 	// disappears.
 	if node.TagName == "input" {
-		if t, ok := node.GetAttribute("type"); ok &&
-			strings.EqualFold(strings.TrimSpace(t), "hidden") {
+		if html.InputTypeName(node) == "hidden" {
 			style.Set("display", "none")
 		}
 	}
@@ -388,11 +387,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		if _, ok := style.Get("display"); !ok {
 			style.Set("display", "inline-block")
 		}
-		inputType, _ := node.GetAttribute("type")
-		if inputType == "" {
-			inputType = "text"
-		}
-		switch inputType {
+		switch html.InputTypeName(node) {
 		case "checkbox", "radio":
 			// Do NOT inject explicit width/height for checkbox/radio. Their
 			// 13×13 default is intrinsic (see pkg/layout/intrinsic_sizing.go),
@@ -4591,7 +4586,7 @@ func applyFocusVisibleUserAgentStyles(node *html.Node, style *Style) {
 	style.Set("outline-width", "1px")
 	style.Set("outline-color", "-webkit-focus-ring-color")
 	if node.TagName == "input" {
-		if t, _ := node.GetAttribute("type"); strings.EqualFold(t, "checkbox") || strings.EqualFold(t, "radio") {
+		if t := html.InputTypeName(node); t == "checkbox" || t == "radio" {
 			style.Set("outline-offset", "2px")
 		}
 	}
@@ -4603,8 +4598,7 @@ func applyFocusVisibleUserAgentStyles(node *html.Node, style *Style) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func unicodeBidiForDirAuto(node *html.Node) string {
 	if node.TagName == "input" {
-		t, _ := node.GetAttribute("type")
-		switch asciiToLower(t) {
+		switch html.InputTypeName(node) {
 		case "search", "tel", "url", "email":
 			return "plaintext"
 		}

@@ -1,0 +1,115 @@
+package html
+
+import "strings"
+
+// InputTypeName returns the state of an <input>'s type attribute as its
+// keyword. A missing or unknown value is the Text state. Mirrors
+// InputType::NormalizeTypeName (core/html/forms/input_type.cc:133-186 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which lower-cases the value's
+// ASCII letters and does not trim it.
+func InputTypeName(input *Node) string {
+	typeAttr, _ := input.GetAttribute("type")
+	for i := 0; i < len(typeAttr); i++ {
+		if typeAttr[i] >= 0x80 {
+			return "text" // no keyword has one; ToLower would fold some to ASCII
+		}
+	}
+	switch name := strings.ToLower(typeAttr); name {
+	case "button", "checkbox", "color", "date", "datetime-local", "email",
+		"file", "hidden", "image", "month", "number", "password", "radio",
+		"range", "reset", "search", "submit", "tel", "time", "url", "week":
+		return name
+	}
+	return "text"
+}
+
+// IsTextControl reports whether node is an element with a text entry area:
+// a <textarea>, or an <input> whose type is a text field. Mirrors
+// Element::IsTextControl, which HTMLTextAreaElement overrides to true
+// (html_text_area_element.h:138) and HTMLInputElement to IsTextField()
+// (html_input_element.h:432), that is InputType::IsTextFieldInputType
+// (core/html/forms/input_type.h:162-169 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func IsTextControl(node *Node) bool {
+	if node == nil || node.Type != ElementNode {
+		return false
+	}
+	switch node.TagName {
+	case "textarea":
+		return true
+	case "input":
+		switch InputTypeName(node) {
+		case "email", "password", "search", "tel", "url", "text", "number":
+			return true
+		}
+	}
+	return false
+}
+
+// SelectTextControl selects all the text of a text control and focuses it.
+// Mirrors TextControlElement::select (core/html/forms/
+// text_control_element.cc:345-353 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+//
+//   - setSelectionRangeForBinding(0, max) on a control that is not focused
+//     only caches the range (SetSelectionRange, :575-598);
+//   - Focus with SelectionBehaviorOnFocus::kNone focuses the control and
+//     leaves the selection alone (Element::UpdateSelectionOnFocus,
+//     core/dom/element.cc:8559-8564), with default FocusOptions;
+//   - RestoreCachedSelection (:870-874) then makes the cached range, clamped
+//     to the value, the frame's selection inside the inner editor
+//     (SetSelectionRange, :600-636).
+//
+// An element that is not a text control is only focused: SetSelectionRange
+// returns before touching the selection (:579-580). A control that cannot
+// take focus is left alone: Element::Focus returns for a node that is not
+// connected or not focusable (core/dom/element.cc:8305, :8369), and
+// SetSelectionRange only caches the range of an unfocused control
+// (:593-598).
+//
+// louis14 has no inner editor element. A <textarea>'s text children are
+// laid out as its content, so the range covers the control's children; an
+// <input> has none, which leaves its range collapsed until text fields
+// render their value. The cached range itself (selectionStart and
+// selectionEnd) and the select event are not ported.
+func (d *Document) SelectTextControl(control *Node) {
+	if !d.isConnected(control) || !isFocusableFormControl(control) {
+		return
+	}
+	d.FocusElement(control, false, false)
+	if d.FocusedElement != control || !IsTextControl(control) {
+		return
+	}
+	d.Selection = &Range{StartContainer: control, StartOffset: 0, EndContainer: control,
+		EndOffset: len(control.Children), TextControl: control}
+}
+
+// isFocusableFormControl reports whether a form control can take focus: it
+// is not disabled (HTMLFormControlElement::SupportsFocus,
+// core/html/forms/html_form_control_element.cc:344-347 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and, for an <input>, not in
+// the Hidden state, which has no box (IsFocusable needs a layout object).
+// A disabled ancestor <fieldset> is not considered.
+func isFocusableFormControl(control *Node) bool {
+	if _, disabled := control.GetAttribute("disabled"); disabled {
+		return false
+	}
+	return control.TagName != "input" || InputTypeName(control) != "hidden"
+}
+
+// SetTextAreaValue replaces a <textarea>'s text with value. Mirrors
+// HTMLTextAreaElement::setValueForBinding, whose SetValueCommon with
+// kSetSelectionToEnd ends in SetSelectionRange(end, end)
+// (core/html/forms/html_text_area_element.cc:547-560, 627-630 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a focused control gets the
+// caret at the end of the new value; an unfocused one only caches it
+// (text_control_element.cc:593-598). louis14 keeps the value as the
+// textarea's children, as it has no inner editor; the dirty flag and the
+// cached range are not ported.
+func (d *Document) SetTextAreaValue(textarea *Node, value string) {
+	d.SetTextContent(textarea, value)
+	if d.FocusedElement == textarea {
+		end := len(textarea.Children)
+		d.Selection = &Range{StartContainer: textarea, StartOffset: end, EndContainer: textarea, EndOffset: end, TextControl: textarea}
+	}
+}

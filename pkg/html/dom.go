@@ -523,6 +523,16 @@ type Range struct {
 	StartOffset    int
 	EndContainer   *Node
 	EndOffset      int
+
+	// TextControl is the text control whose inner editor holds the range,
+	// or nil for a range in the document's tree. louis14 has no inner
+	// editor element: a range select() makes covers the control's own
+	// children instead, and this field records that it stands for a
+	// position in the control's UA shadow tree, which the Selection API
+	// reports at the host (DomSelection::ShadowAdjustedNode,
+	// core/editing/dom_selection.cc:906-934 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	TextControl *Node
 }
 
 // UTF16OffsetToByteOffset converts a Range UTF-16 code-unit offset (this
@@ -626,11 +636,44 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	}
 }
 
+// RemoveChildren removes all of node's children. Mirrors
+// ContainerNode::RemoveChildren (core/dom/container_node.cc:1105-1125 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose
+// Document::NodeChildrenWillBeRemoved (core/dom/document.cc:6319-6338)
+// moves every live-range boundary inside node to (node, 0). Running each
+// child's removal steps (NotifyNodeDetached) last child first, while the
+// children are still attached, gives that result: each child is the last
+// one when its turn comes.
+func (d *Document) RemoveChildren(node *Node) {
+	for i := len(node.Children) - 1; i >= 0; i-- {
+		d.NotifyNodeDetached(node.Children[i])
+	}
+	for _, c := range node.Children {
+		c.Parent = nil
+	}
+	node.Children = nil
+}
+
+// SetTextContent replaces all of node's children with one text node holding
+// text, or with nothing when text is empty (DOM "string replace all", as
+// Node::setTextContent does for an element).
+func (d *Document) SetTextContent(node *Node, text string) {
+	d.RemoveChildren(node)
+	if text != "" {
+		node.AppendText(text)
+	}
+}
+
 // adjustRangeForRemoval applies the DOM §4.2.3 boundary-point adjustments
 // for the removal of `removed` (child idx of parent) to one live Range.
 func adjustRangeForRemoval(r *Range, removed, parent *Node, idx int) {
 	if r == nil {
 		return
+	}
+	if r.TextControl != nil && removed.Contains(r.TextControl) {
+		// The range leaves the control with it: it is no longer in the
+		// control's inner editor.
+		r.TextControl = nil
 	}
 	if r.StartContainer != nil && removed.Contains(r.StartContainer) {
 		r.StartContainer = parent

@@ -50,6 +50,26 @@ func IsRootEditableElement(node *Node) bool {
 	return node != nil && node.Type == ElementNode && RootEditableElementOf(node) == node
 }
 
+// FocusElement makes element the document's focused element. Mirrors
+// Element::Focus(const FocusParams&) (core/dom/element.cc:8304 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): Document::SetFocusedElement,
+// then Element::UpdateSelectionOnFocus, which updateSelection false skips as
+// SelectionBehaviorOnFocus::kNone does. suppressFocusVisible is
+// FocusOptions.focusVisible: false, which keeps :focus-visible from matching
+// for this focus (SelectorChecker::MatchesFocusVisiblePseudoClass,
+// core/css/selector_checker.cc:3846-3852). Any element is accepted: louis14
+// does not check focusability.
+func (d *Document) FocusElement(element *Node, suppressFocusVisible, updateSelection bool) {
+	d.SetFocusedElement(element)
+	if element == nil || d.FocusedElement != element {
+		return // SetFocusedElement refused it
+	}
+	element.FocusVisibleSuppressed = suppressFocusVisible
+	if updateSelection {
+		d.UpdateSelectionOnFocus(element)
+	}
+}
+
 // UpdateSelectionOnFocus places the selection for an element that has just
 // been focused: a root editable element gets a caret at its first position,
 // unless the selection is already in it. Mirrors Blink's

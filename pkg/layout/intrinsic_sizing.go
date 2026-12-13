@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
+	"louis14/pkg/html"
 	"louis14/pkg/images"
 	urlpkg "louis14/pkg/url"
 )
@@ -78,8 +79,7 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		// is 167×48 (minus 2×1px border + 2×2px padding).
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 167, Height: 48})
 	case "input":
-		inputType, _ := node.DOMNode.GetAttribute("type")
-		if inputType == "checkbox" || inputType == "radio" {
+		if inputType := html.InputTypeName(node.DOMNode); inputType == "checkbox" || inputType == "radio" {
 			return MakeFixedNaturalSizingInfo(geometry.SizeF{Width: 13, Height: 13})
 		}
 		// Text input default: ~173×19 border-box per UA stylesheet; content-box

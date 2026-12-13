@@ -1394,8 +1394,8 @@ func isCheckableElement(node *html.Node) bool {
 	if node.TagName != "input" {
 		return false
 	}
-	inputType, _ := node.GetAttribute("type")
-	return inputType == "checkbox" || inputType == "radio" || inputType == ""
+	inputType := html.InputTypeName(node)
+	return inputType == "checkbox" || inputType == "radio"
 }
 
 func hasAttribute(node *html.Node, name string) bool {
@@ -1416,8 +1416,7 @@ func canBeRequired(node *html.Node) bool {
 	case "input":
 		// Per HTML "the input element": required does NOT apply to type=
 		// hidden, range, color, submit, image, reset, button.
-		inputType, _ := node.GetAttribute("type")
-		switch strings.ToLower(strings.TrimSpace(inputType)) {
+		switch html.InputTypeName(node) {
 		case "hidden", "range", "color", "submit", "image", "reset", "button":
 			return false
 		}
@@ -1438,23 +1437,9 @@ func canBeRequired(node *html.Node) bool {
 // default). JS-driven mutation of the value flips via the engine's existing
 // attribute path.
 func matchesPlaceholderShown(node *html.Node) bool {
-	switch node.TagName {
-	case "input":
-		// Only text-like types accept a placeholder. Per HTML "the input
-		// element", `placeholder` applies to: text, search, url, tel, email,
-		// password, number. Other types (hidden, checkbox, radio, file,
-		// submit, image, reset, button, range, color, date, time, etc.) do
-		// not show a placeholder.
-		inputType, _ := node.GetAttribute("type")
-		switch strings.ToLower(strings.TrimSpace(inputType)) {
-		case "", "text", "search", "url", "tel", "email", "password", "number":
-			// accepts placeholder
-		default:
-			return false
-		}
-	case "textarea":
-		// <textarea> always accepts placeholder.
-	default:
+	// Only text controls (a <textarea>, or an <input> whose type is a text
+	// field) show a placeholder (TextFieldInputType::SupportsPlaceholder).
+	if !html.IsTextControl(node) {
 		return false
 	}
 	placeholder, ok := node.GetAttribute("placeholder")
@@ -1488,9 +1473,8 @@ func matchesReadWrite(node *html.Node) bool {
 	switch node.TagName {
 	case "input":
 		// Only text-editable input types are :read-write.
-		inputType, _ := node.GetAttribute("type")
-		switch strings.ToLower(strings.TrimSpace(inputType)) {
-		case "", "text", "search", "url", "tel", "email", "password",
+		switch html.InputTypeName(node) {
+		case "text", "search", "url", "tel", "email", "password",
 			"number", "date", "datetime-local", "month", "time", "week":
 			// editable types
 		default:

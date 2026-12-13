@@ -182,10 +182,7 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 
 			// Step "empty newParent" (DOM "replace all": removed children
 			// become parentless), then detach it from wherever it lives.
-			for _, c := range newParent.Children {
-				c.Parent = nil
-			}
-			newParent.Children = nil
+			ra.ctx.doc.RemoveChildren(newParent)
 			if newParent.Parent != nil {
 				newParent.Parent.RemoveChild(newParent)
 			}
@@ -280,6 +277,19 @@ func (sa *selectionAccessor) Get(key string) goja.Value {
 				int(call.Arguments[0].ToInteger()) != 0 ||
 				sa.ctx.doc.Selection == nil {
 				panic(vm.NewTypeError("Failed to execute 'getRangeAt' on 'Selection': index is not in range"))
+			}
+			if host := sa.ctx.doc.Selection.TextControl; host != nil && host.Parent != nil {
+				// A selection in a text control's inner editor is reported
+				// at the host: both ends become (host's parent, host's
+				// index) (DomSelection::CreateRangeFromSelectionEditor with
+				// ShadowAdjustedNode / ShadowAdjustedOffset,
+				// core/editing/dom_selection.cc:692-711, 906-934 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The range is a
+				// copy: changing it does not reach the control.
+				at := host.IndexInParent()
+				return vm.NewDynamicObject(&rangeAccessor{ctx: sa.ctx, r: &html.Range{
+					StartContainer: host.Parent, StartOffset: at, EndContainer: host.Parent, EndOffset: at,
+				}})
 			}
 			return vm.NewDynamicObject(&rangeAccessor{ctx: sa.ctx, r: sa.ctx.doc.Selection})
 		})
