@@ -48,7 +48,8 @@ XFAIL_MANIFEST = os.path.join(
 # What is wrong with a manifest entry: a wptfyi.verdict() other than chrome-fails, or never-ran.
 XFAIL_PROBLEMS = {
     "chrome-passes": "Chrome and Edge pass it: remove the entry and fix the test",
-    "unknown": "no wpt.fyi result: check that the test still exists upstream",
+    "unknown": "no wpt.fyi result: check that the test still exists upstream, or that "
+               "wptfyi.MOVED_UPSTREAM covers its move to another section",
     "never-ran": "the sweep never ran it: no such reftest in the corpus",
 }
 
@@ -71,7 +72,7 @@ def audit_xfail(xfail, fyi, sweep, label):
             results[sec] = wptsweep.read_results(sweep, sec, label)
         if results[sec] is not None and wptsweep.subtest(sec, test) not in results[sec]:
             problems.append((entry, "never-ran"))
-        verdict = wptfyi.verdict(wptfyi.load(fyi, sec).get(wptfyi.wpt_path(sec, test)))
+        verdict = wptfyi.verdict(wptfyi.lookup(fyi, sec, test)[1])
         if verdict != "chrome-fails":
             problems.append((entry, verdict))
     return problems
@@ -98,11 +99,9 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
             # Derived baseline (fail lists only): section size is unchanged, so
             # pass = previous total - current fails (XFAIL included).
             npass = prev_sections[sec]["pass"] + prev_sections[sec]["fail"] - len(louis)
-        results = wptfyi.load(fyi, sec)
         todo = skip = 0
         for t in sorted(louis):
-            path = wptfyi.wpt_path(sec, t)
-            result = results.get(path)
+            path, result = wptfyi.lookup(fyi, sec, t)
             chrome, edge = result or (None, None)
             disp = "skip-chrome-fails" if wptfyi.blink_fails(result) else "todo"
             p = prev.get((sec, t))
@@ -190,7 +189,10 @@ def main(argv):
             sys.exit(f"wpt-inventory: no previous inventory at {args.previous}")
         with open(args.previous) as f:
             prev = json.load(f)
-    inventory = build(args.sweep_dir, args.wptfyi_dir, prev, read_xfail(XFAIL_MANIFEST), args.label)
+    try:
+        inventory = build(args.sweep_dir, args.wptfyi_dir, prev, read_xfail(XFAIL_MANIFEST), args.label)
+    except wptfyi.CacheError as e:
+        sys.exit(f"wpt-inventory: {e}")
     with open(args.out, "w") as f:
         json.dump(inventory, f, indent=1)
     report(inventory)

@@ -201,7 +201,7 @@ def judge(tree, changes, fyi_dir, out_dir, sweep):
     regressions = flaky = reruns = 0
     new = [(s, t, False) for s, t in changes["new"]] + [(s, t, True) for s, t in changes["new_expected"]]
     for section, t, expected in new:
-        verdict = wptfyi.verdict(wptfyi.load(fyi_dir, section).get(wptfyi.wpt_path(section, t)))
+        verdict = wptfyi.verdict(wptfyi.lookup(fyi_dir, section, t)[1])
         if verdict == "chrome-fails":
             kind, why = "allowed", "say why in the PR"
         elif expected:  # rerun alone it would be an expected failure again
@@ -231,7 +231,7 @@ def gate(tree, sections, fyi_dir=None, out_dir=None, base_tree=None, sweep=run_s
     try:
         return _gate(os.path.realpath(tree), sections, fyi_dir, out_dir,
                      base_tree and os.path.realpath(base_tree), sweep)
-    except GateError as e:
+    except (GateError, wptfyi.CacheError) as e:
         print(f"wpt-gate: {e}")
         return 2
 
@@ -252,6 +252,7 @@ def _gate(tree, sections, fyi_dir, out_dir, base_tree, sweep):
     dirty = " + uncommitted changes" if git(tree, "status", "--porcelain", "--untracked-files=no") else ""
     print(f"wpt-gate: {branch} @ {head[:8]}{dirty}, merge-base {base[:8]}")
     print(f"  baseline {baseline}\n  sweep    {out_dir}\n  wpt.fyi  {fyi_dir}")
+    wptfyi.check(fyi_dir, sections)
 
     missing = [s for s in sections if wptsweep.read_fails(baseline, s, "base") is None]
     if missing:
