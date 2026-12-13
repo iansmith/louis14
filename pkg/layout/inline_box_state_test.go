@@ -151,20 +151,22 @@ func TestApplyBaselineShift(t *testing.T) {
 }
 
 // TestOnBeginPlaceItems_FirstLineWithSmallerLineHeight: the line box of a
-// first line has the ::first-line style, but when ::first-line has the
-// smaller computed line-height its strut is the block's: a ::first-line box
-// behaves like an inline box in the block and cannot make its line shorter.
-// blink::InlineLayoutStateStack::OnBeginPlaceItems, the FirstLineTextMetrics
-// rule (core/layout/inline/inline_box_state.cc:356-368 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which WPT
-// css-pseudo/first-line-line-height-002 is about.
+// first line has the ::first-line style and its strut, also when
+// ::first-line has the smaller computed line-height: the first line is then
+// shorter than the block's own lines.
+// blink::InlineLayoutStateStack::OnBeginPlaceItems computes the strut from
+// the line style alone (core/layout/inline/inline_box_state.cc:355 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The FirstLineTextMetrics rule
+// below it (:356-368), which kept the block's strut, is behind a runtime
+// flag that Chromium turned off in
+// d726ab7f7fc2dec8eb3d2ba3bfbff767c61952f5 to follow the spec; the same
+// change rewrote the reference of WPT css-pseudo/first-line-line-height-002.
 //
-// The expected rects follow from that rule, not from a Chrome measurement:
-// Chrome 157.0.8103.52 predates it (its first line here is the 8px strut,
-// 6 above and 2 below). The block is `font: 16px/1 Ahem` with an 8px
-// ::first-line, so the strut stays 13 above and 3 below, while super is a
-// third of the first line's 8px font plus one (3.65625) and the first line's
-// text top is 6 above the baseline.
+// The block is `font: 16px/1 Ahem` with an 8px ::first-line, so the strut is
+// 6 above and 2 below (what Chrome 157.0.8103.52, which predates the flag,
+// measures), super is a third of the first line's 8px font plus one
+// (3.65625) and the first line's text top is 6 above the baseline. The 10px
+// marker sits on the baseline, so the line is never less than 10 above.
 func TestOnBeginPlaceItems_FirstLineWithSmallerLineHeight(t *testing.T) {
 	fs := func(body string) string {
 		return `<style>.fs::first-line{font-size:8px}</style><div class="fs">` + body + `</div>`
@@ -174,11 +176,11 @@ func TestOnBeginPlaceItems_FirstLineWithSmallerLineHeight(t *testing.T) {
 		want       map[string]fragRect
 	}{
 		{"strut", fs(rubyIB("a", 10, 10, "") + baselineMarker),
-			map[string]fragRect{"c": {0, 0, 400, 16}, "a": {0, 3, 10, 10}, "m": {10, 3, 10, 10}}},
+			map[string]fragRect{"c": {0, 0, 400, 12}, "a": {0, 0, 10, 10}, "m": {10, 0, 10, 10}}},
 		{"super", fs(`x` + rubyIB("a", 10, 10, "vertical-align:super") + baselineMarker),
-			map[string]fragRect{"c": {0, 0, 400, 16.65625}, "a": {8, 0, 10, 10}, "m": {18, 3.65625, 10, 10}}},
+			map[string]fragRect{"c": {0, 0, 400, 15.65625}, "a": {8, 0, 10, 10}, "m": {18, 3.65625, 10, 10}}},
 		{"text-top", fs(`x` + rubyIB("a", 10, 10, "vertical-align:text-top") + baselineMarker),
-			map[string]fragRect{"c": {0, 0, 400, 17}, "a": {8, 7, 10, 10}, "m": {18, 3, 10, 10}}},
+			map[string]fragRect{"c": {0, 0, 400, 14}, "a": {8, 4, 10, 10}, "m": {18, 0, 10, 10}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			expectRubyRects(t, tc.body, tc.want)
