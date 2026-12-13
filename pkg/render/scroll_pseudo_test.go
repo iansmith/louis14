@@ -1,0 +1,76 @@
+package render_test
+
+import (
+	"image"
+	"image/color"
+	"slices"
+	"strings"
+	"testing"
+
+	"louis14/pkg/render"
+)
+
+// bandColors reads the color at the middle of each of n 100×20 bands
+// stacked from (8, 8).
+func bandColors(img *image.RGBA, n int) []color.RGBA {
+	bands := make([]color.RGBA, n)
+	for i := range bands {
+		bands[i] = img.RGBAAt(58, 18+20*i)
+	}
+	return bands
+}
+
+// The boxes of ::scroll-button() and ::scroll-marker-group are siblings of
+// their originating element's box: the group before it when
+// scroll-marker-group is `before`, then the element, its buttons
+// (block-start, inline-start, inline-end, block-end), and the group when
+// `after` (NextLayoutSiblingInBoxTreeOrder, core/dom/
+// layout_tree_builder_traversal.cc:500-576 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is the page of
+// css-pseudo/relative-box-order-of-pseudo-elements.html.
+func TestScrollButtonAndMarkerGroupBoxOrder(t *testing.T) {
+	const page = `<!DOCTYPE html><style>
+div { overflow: auto; scroll-marker-group: GROUP }
+div::before { background: red; content: ""; height: 20px; width: 100px; display: flex }
+div > li { background: orange; height: 20px; width: 100px; display: flex }
+div::after { background: yellow; content: ""; height: 20px; width: 100px; display: flex }
+div::scroll-button(up) { background: green; border: none; content: ""; height: 20px; width: 100px; display: flex }
+div::scroll-button(right) { content: ""; border: none; background: blue; height: 20px; width: 100px; display: flex }
+div::scroll-marker-group { background: purple; height: 20px; width: 100px; display: flex }
+</style><div><li></li></div>`
+	var (
+		red    = color.RGBA{255, 0, 0, 255}
+		orange = color.RGBA{255, 165, 0, 255}
+		yellow = color.RGBA{255, 255, 0, 255}
+		green  = color.RGBA{0, 128, 0, 255}
+		blue   = color.RGBA{0, 0, 255, 255}
+		purple = color.RGBA{128, 0, 128, 255}
+		white  = color.RGBA{255, 255, 255, 255}
+	)
+	for group, want := range map[string][]color.RGBA{
+		"after":  {red, orange, yellow, green, blue, purple, white},
+		"before": {purple, red, orange, yellow, green, blue, white},
+		"none":   {red, orange, yellow, green, blue, white, white},
+	} {
+		img := render.RenderPage(t, strings.Replace(page, "GROUP", group, 1), 400, 200)
+		if got := bandColors(img, len(want)); !slices.Equal(got, want) {
+			t.Errorf("scroll-marker-group: %s: bands = %v, want %v", group, got, want)
+		}
+	}
+}
+
+// A button with no content has no box, and a ::scroll-marker-group needs a
+// scroll container (PseudoElementLayoutObjectIsNeeded, core/dom/
+// pseudo_element.cc:826-866; ComputedStyle::CanGeneratePseudoElement,
+// core/style/computed_style.h:2516-2556, same SHA).
+func TestScrollButtonAndMarkerGroupNeedContentAndScroller(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>
+div { scroll-marker-group: after; height: 20px; width: 100px; background: orange }
+div::scroll-button(up) { background: green; border: none; height: 20px; width: 100px; display: flex }
+div::scroll-marker-group { background: purple; height: 20px; width: 100px; display: flex }
+</style><div></div>`, 400, 200)
+	orange, white := color.RGBA{255, 165, 0, 255}, color.RGBA{255, 255, 255, 255}
+	if got, want := bandColors(img, 3), []color.RGBA{orange, white, white}; !slices.Equal(got, want) {
+		t.Errorf("bands = %v, want %v", got, want)
+	}
+}
