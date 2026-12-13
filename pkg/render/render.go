@@ -6726,15 +6726,16 @@ func applySkipSpacesTrim(start, end, skipStart, skipEnd float64, hasDecoratingBo
 }
 
 // clampDecorationBounds clamps the painting extent to the fragment's physical
-// boundary for the HasDecoratingBox case. Interior edges are ceil'd to prevent
-// sub-pixel double-coverage at adjacent fragment joints. The ceil is a
-// louis14 stand-in (no Blink analog): Blink paints each fragment's stretch
+// boundary for the HasDecoratingBox case. Both sides of an interior joint
+// snap up to the same whole pixel, so the joint pixel is painted once, fully,
+// by the earlier fragment: neither double-covered nor left as a seam. The
+// snap is a louis14 stand-in (no Blink analog): Blink paints each fragment's stretch
 // from its unsnapped origin (TextDecorationInfo local_origin_ / width_,
 // text_decoration_info.cc:125-145 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose joints land on whole
 // pixels when advances are rounded (SkiaTextMetrics without subpixel
 // positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71).
-// Dropping it waits on that text-metrics port (LOU-654 finding).
+// Dropping it waits on that text-metrics port (LOU-662).
 //
 // The inline-start edge (physical left for LTR, physical right for RTL) is NOT
 // clamped on the first fragment, and the inline-end edge (physical right for
@@ -6761,7 +6762,7 @@ func clampDecorationBounds(logicalStart, logicalEnd float64, td css.AppliedTextD
 			xStart = math.Ceil(box.X)
 		}
 		if !last && box.X+inlineSize < xEnd {
-			xEnd = box.X + inlineSize
+			xEnd = math.Min(math.Ceil(box.X+inlineSize), xEnd)
 		}
 		if xEnd <= xStart {
 			return xStart, xEnd, true
@@ -6852,17 +6853,7 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	// paint-time measurement would leak sub-pixel drift between adjacent
 	// fragments.
 	//
-	// Interior left edge: ceil to the next integer pixel boundary. When
-	// adjacent fragments share a sub-pixel boundary (e.g. xEnd=467.5 for
-	// fragment N, xStart=467.5 for fragment N+1), the sharp-pixel rasterizer
-	// gives non-zero coverage to pixel 467 for BOTH rects. Ceiling the
-	// interior left edge prevents the later-painted fragment from overwriting
-	// a child element's decoration that was painted on top of the earlier
-	// fragment's decoration at that same pixel. The previous fragment's right
-	// edge already covers the pixel (its coverage is clamped at box.X +
-	// inlineSize ≤ xEnd_ceil), so no visual gap is introduced. Blink avoids
-	// this entirely by painting each decorating box's line in one rect rather
-	// than per fragment; ceil is the louis14-specific equivalent.
+	// Interior edges snap to whole pixels; see clampDecorationBounds.
 	xStart, xEnd, skip := clampDecorationBounds(logicalStart, logicalEnd, td, box, inlineSize)
 	if skip {
 		return

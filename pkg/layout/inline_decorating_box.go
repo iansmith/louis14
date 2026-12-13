@@ -176,49 +176,23 @@ func computeDecoratingBoxMetadataPerLine(
 		}
 	}
 
-	// Cache the innermost-first ancestor-decorator chain per text-source
-	// Node. Bidi-split fragments from the same text node share the same
-	// chain — avoid re-walking item.Node.Parent for every visual fragment.
+	// Pass 1: accumulate every on-line decorator's extent and first/last
+	// fragment over the whole line before any fragment is stamped — a
+	// fragment's flags and decorating-box width depend on fragments after it,
+	// as Blink resolves a fragment's insets from the whole decorated run
+	// around it (TextDecorationInfo::ComputeDecoratedRunMetrics,
+	// core/paint/text_decoration_info.cc:298-332 @
+	// 63d5917cdfd02239b178d242f23a04cdb751de11).
 	//
-	// This walk also updates each inline decorator's originX/endX/firstIdx/lastIdx
-	// via the ancestor chain, replacing the former stack-based accumulation in the
-	// line.Results loop above. For RTL text, ReorderLineVisual reverses
-	// line.Results so Text items may appear before or after their enclosing
-	// element's Open/CloseTags — the stack-based update would miss fragments
-	// inside a decorator whose OpenTag hadn't been processed yet or whose
-	// CloseTag was already processed. The ancestry walk here is order-independent:
-	// whichever visual position the text occupies, its parent chain always
-	// correctly identifies its enclosing decorators.
+	// A fragment's decorators come from its node's ancestor chain, not the
+	// line.Results walk above: ReorderLineVisual can move RTL text before its
+	// OpenTag or after its CloseTag, and the parent chain is order-independent.
 	contribCache := map[*html.Node][]*onLineDecorator{}
-
-	out := map[*InlineItem][]css.AppliedTextDecoration{}
 	for fragIdx, lf := range lineFrags {
-		item := lf.item
-		if item.Style == nil {
+		if len(appliedDecorationsOf(lf.item)) == 0 {
 			continue
 		}
-		vec := item.Style.GetAppliedTextDecorations()
-		if len(vec) == 0 {
-			continue
-		}
-
-		inlineContribInnerFirst, cached := contribCache[item.Node]
-		if !cached {
-			for n := item.Node; n != nil; n = n.Parent {
-				for _, d := range allDecorators {
-					if d.node == n {
-						inlineContribInnerFirst = append(inlineContribInnerFirst, d)
-						break
-					}
-				}
-			}
-			contribCache[item.Node] = inlineContribInnerFirst
-		}
-
-		// Update each ancestor inline decorator's extent with this fragment's
-		// x-range. Uses the cached parent-chain result so no second ancestry
-		// traversal is needed.
-		for _, d := range inlineContribInnerFirst {
+		for _, d := range decoratorsOf(lf.item.Node, allDecorators, contribCache) {
 			if lf.x < d.originX {
 				d.originX = lf.x
 			}
@@ -231,6 +205,17 @@ func computeDecoratingBoxMetadataPerLine(
 			}
 			d.lastIdx = fragIdx
 		}
+	}
+
+	// Pass 2: stamp each fragment from the completed extents.
+	out := map[*InlineItem][]css.AppliedTextDecoration{}
+	for fragIdx, lf := range lineFrags {
+		item := lf.item
+		vec := appliedDecorationsOf(item)
+		if len(vec) == 0 {
+			continue
+		}
+		inlineContribInnerFirst := decoratorsOf(item.Node, allDecorators, contribCache)
 
 		stamped := make([]css.AppliedTextDecoration, len(vec))
 		copy(stamped, vec)
@@ -330,4 +315,33 @@ func computeDecoratingBoxMetadataPerLine(
 	}
 
 	return out
+}
+
+// appliedDecorationsOf returns the decorations item's style applies, nil
+// when it has no style. Both passes skip the fragments it returns none for.
+func appliedDecorationsOf(item *InlineItem) []css.AppliedTextDecoration {
+	if item.Style == nil {
+		return nil
+	}
+	return item.Style.GetAppliedTextDecorations()
+}
+
+// decoratorsOf returns the on-line decorators enclosing node, innermost
+// first, caching the chain per node: bidi-split fragments of one text node
+// share it.
+func decoratorsOf(node *html.Node, all []*onLineDecorator, cache map[*html.Node][]*onLineDecorator) []*onLineDecorator {
+	if chain, ok := cache[node]; ok {
+		return chain
+	}
+	var chain []*onLineDecorator
+	for n := node; n != nil; n = n.Parent {
+		for _, d := range all {
+			if d.node == n {
+				chain = append(chain, d)
+				break
+			}
+		}
+	}
+	cache[node] = chain
+	return chain
 }
