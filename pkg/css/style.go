@@ -13170,7 +13170,7 @@ type AppliedTextDecoration struct {
 	// its own logical edge for inset trimming — text-decoration-inset
 	// applies at BOTH ends of every fragment, not just the outer
 	// decorating-box edges. Set at cascade time
-	// (computeOwnTextDecorationContribution) and consulted by the layout-
+	// (OwnTextDecorationContribution) and consulted by the layout-
 	// side multi-fragment stamper to keep IsFirstFragment / IsLastFragment
 	// both true on every fragment of a clone decoration. Mirrors
 	// Blink's BoxDecorationData::SidesToInclude returning "all sides" on
@@ -13443,7 +13443,7 @@ func (s *Style) GetTextCombineUpright() bool {
 	return strings.TrimSpace(strings.ToLower(val)) == "all"
 }
 
-// computeOwnTextDecorationContribution returns the element's own contribution
+// OwnTextDecorationContribution returns the element's own contribution
 // to its AppliedTextDecorations vector — i.e. the `AppliedTextDecoration` that
 // would be *appended* to the parent's resolved vector, if any. Returns false
 // if `text-decoration-line` is none/empty (the element contributes nothing).
@@ -13451,7 +13451,7 @@ func (s *Style) GetTextCombineUpright() bool {
 // Mirrors Blink's style-builder behavior described in the Phase 1 vetting log:
 // "When a box that 'establishes' a text decoration is encountered, the style
 // builder appends a new AppliedTextDecoration to the inherited vector."
-func (s *Style) computeOwnTextDecorationContribution() (AppliedTextDecoration, bool) {
+func (s *Style) OwnTextDecorationContribution() (AppliedTextDecoration, bool) {
 	line := s.GetTextDecorationLine()
 	if line.IsNone() {
 		return AppliedTextDecoration{}, false
@@ -13552,7 +13552,7 @@ func (s *Style) ResolveAppliedTextDecorations(parent *Style, node *html.Node) {
 		inherited = nil
 	}
 
-	own, hasOwn := s.computeOwnTextDecorationContribution()
+	own, hasOwn := s.OwnTextDecorationContribution()
 	if !hasOwn {
 		// Element contributes nothing — vector is exactly the (post-reset) parent's.
 		if len(inherited) == 0 {

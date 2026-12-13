@@ -437,20 +437,15 @@ type selectionSegment struct {
 	selected        bool
 	backgroundColor *css.Color // nil = no background rect painted
 	textColor       *css.Color // nil = use layer.TextColor
-	decorationColor *css.Color // nil = use layer.TextDecorationColor
 
-	// hasOwnDecoration + decorationLine: ::selection's OWN
-	// text-decoration (e.g. active-selection-014.html's
-	// `div::selection { text-decoration: underline }`, where the
-	// ORIGINATING div has no decoration at all — the underline exists
-	// purely because ::selection introduces it). Mirrors the legacy
-	// single-decoration layer.TextDecoration field's type/semantics
-	// (paint_layer.go's s.GetTextDecoration()). hasOwnDecoration is
-	// false when ::selection declared no text-decoration-line of its
-	// own, in which case the segment keeps the originating layer's
-	// existing TextDecoration/AppliedTextDecorations untouched.
-	hasOwnDecoration bool
-	decorationLine   css.TextDecoration
+	// decorations: the active highlight layers' own text decorations,
+	// bottom layer first, each in its layer's resolved
+	// text-decoration-color (HighlightPart::decorations without the
+	// originating entry, core/paint/highlight_overlay.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with HasColor unset
+	// takes the fragment's originating color: no layer up to its own
+	// sets a color.
+	decorations []css.AppliedTextDecoration
 
 	// hasOwnTextShadow + textShadows: a highlight pseudo-element's OWN
 	// text-shadow (LOU-349's target-text-shadow-horizontal/-vertical.html:
@@ -461,8 +456,7 @@ type selectionSegment struct {
 	// ::selection), so this is net-new rather than a pre-existing gap.
 	// hasOwnTextShadow is false when the highlight pseudo declared no
 	// text-shadow of its own, in which case the segment keeps the
-	// originating layer's existing TextShadows untouched — same
-	// "introduces vs. inherits" shape as hasOwnDecoration above.
+	// originating layer's existing TextShadows untouched.
 	// textShadows may be a non-nil EMPTY slice (the highlight explicitly
 	// sets `text-shadow: none`), which must still overwrite — not skip
 	// overwriting — the originating layer's shadows.
@@ -480,22 +474,21 @@ type selectionSegment struct {
 // highlightColors bundles every override resolveHighlightColors extracts
 // from a highlight pseudo-element's resolved style — grouped into a struct
 // (rather than 6+ positional returns) once LOU-349 added textShadows/
-// hasOwnTextShadow alongside LOU-344's original color/decoration fields.
+// hasOwnTextShadow alongside LOU-344's original color fields.
 type highlightColors struct {
-	background           *css.Color // nil = no background rect painted
-	foreground           *css.Color // nil = use layer.TextColor
-	decoration           *css.Color // nil = use layer.TextDecorationColor
-	hasOwnDecorationLine bool
-	decorationLine       css.TextDecoration
-	hasOwnTextShadow     bool
-	textShadows          []css.TextShadow
+	background *css.Color // nil = no background rect painted
+	foreground *css.Color // nil = use layer.TextColor
+	// decorations: see selectionSegment.decorations.
+	decorations      []css.AppliedTextDecoration
+	hasOwnTextShadow bool
+	textShadows      []css.TextShadow
 	// backgroundIsCurrentColor: background-color is the currentColor
 	// keyword, resolved against the layer's current color in
 	// highlightLayerStackColors.
 	backgroundIsCurrentColor bool
 }
 
-// resolveHighlightColors reads the color/background-color/text-decoration*/
+// resolveHighlightColors reads the color/background-color/
 // text-shadow overrides a highlight pseudo-element's resolved style
 // introduces, in the shape computeSelectionSegments's segment construction
 // consumes directly. Factored out of computeSelectionSegments when
@@ -503,7 +496,7 @@ type highlightColors struct {
 // style (CLAUDE.md §4: 2+ near-identical paths are dedupe-in-scope) —
 // pseudoStyle may be either a ::selection or ::target-text
 // ComputePseudoElementStyle result; the property names consulted (color,
-// background-color, text-decoration-color/-line, text-shadow) are
+// background-color, text-shadow) are
 // identical for both per CSS Pseudo-4's shared valid_for_highlight set.
 func resolveHighlightColors(pseudoStyle *css.Style) highlightColors {
 	if pseudoStyle == nil {
@@ -526,40 +519,9 @@ func resolveHighlightColors(pseudoStyle *css.Style) highlightColors {
 			hc.foreground = &c
 		}
 	}
-	if dc, hasDC := pseudoStyle.GetTextDecorationColor(); hasDC {
-		hc.decoration = &dc
-	} else {
-		hc.decoration = hc.foreground
-	}
-	// CSS Pseudo-4 §highlight-painting: a highlight pseudo-element's OWN
-	// text-decoration introduces a NEW decoration on the highlighted
-	// segment even when the originating element has none
-	// (active-selection-014.html). Use GetTextDecorationLine (reads the
-	// "text-decoration-line" longhand, which the cascade DOES populate via
-	// shorthand expansion) rather than the legacy GetTextDecoration (reads
-	// the bare "text-decoration" shorthand key directly, which
-	// applyDeclarationWithVisitedFilter expands away rather than storing
-	// verbatim — confirmed empirically: a `text-decoration: underline`
-	// rule leaves style.Get("text-decoration-line") == "underline" but
-	// style.Get("text-decoration") == ("", false)). Mapped down to the
-	// legacy single-value TextDecoration enum since that's
-	// layer.TextDecoration's field type and every LOU-344/LOU-349 target
-	// test using this path sets exactly one line value.
-	if line := pseudoStyle.GetTextDecorationLine(); !line.IsNone() {
-		switch {
-		case line.Has(css.TextDecorationLineUnderline):
-			hc.decorationLine = css.TextDecorationUnderline
-		case line.Has(css.TextDecorationLineOverline):
-			hc.decorationLine = css.TextDecorationOverline
-		case line.Has(css.TextDecorationLineLineThrough):
-			hc.decorationLine = css.TextDecorationLineThrough
-		}
-		hc.hasOwnDecorationLine = hc.decorationLine != ""
-	}
 	// LOU-349: target-text-shadow-horizontal/-vertical.html's
 	// `p::target-text { text-shadow: ... }` introduces its OWN shadow set
-	// on the highlighted segment, same "introduces vs. inherits" shape as
-	// decoration above. hasOwnTextShadow is keyed off whether the
+	// on the highlighted segment. hasOwnTextShadow is keyed off whether the
 	// "text-shadow" property is present at all on pseudoStyle (Get's ok
 	// return), NOT off len(textShadows) > 0 — an explicit `text-shadow:
 	// none` is present-but-empty and must still override (clear) the
@@ -857,8 +819,7 @@ func (r *Renderer) highlightSegmentsFromLayers(originating *html.Node, text stri
 		hc := r.highlightLayerStackColors(originating, active)
 		segs = append(segs, selectionSegment{
 			start: start, end: end, selected: true,
-			backgroundColor: hc.background, textColor: hc.foreground, decorationColor: hc.decoration,
-			hasOwnDecoration: hc.hasOwnDecorationLine, decorationLine: hc.decorationLine,
+			backgroundColor: hc.background, textColor: hc.foreground, decorations: hc.decorations,
 			hasOwnTextShadow: hc.hasOwnTextShadow, textShadows: hc.textShadows,
 		})
 	}
@@ -880,9 +841,9 @@ func (r *Renderer) highlightSegmentsFromLayers(originating *html.Node, text stri
 //
 // The base of the stack (the originating element, "below" the bottom-most
 // highlight layer) is intentionally represented as the ZERO highlightColors
-// value — nil foreground/decoration/background, NOT the originating
+// value — nil foreground/background, NOT the originating
 // element's own resolved color. A nil field is drawText's existing "use
-// this segment's per-FRAGMENT layer.TextColor/TextDecorationColor
+// this segment's per-FRAGMENT layer.TextColor
 // unchanged" signal (render.go: `if seg.textColor != nil ...`), which
 // already correctly varies per fragment (e.g. active-selection-025.html's
 // ::first-letter fragment vs. the rest of the text, two different
@@ -903,13 +864,6 @@ func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []hig
 		if hc.foreground == nil || isCurrentColor {
 			hc.foreground = resolved.foreground
 		}
-		if hc.decoration == nil {
-			if hc.foreground != nil {
-				hc.decoration = hc.foreground
-			} else {
-				hc.decoration = resolved.decoration
-			}
-		}
 		if hc.backgroundIsCurrentColor {
 			// HighlightBackgroundColor → ResolveColor(current_layer_color):
 			// currentColor is this layer's resolved current color, or the
@@ -920,9 +874,28 @@ func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []hig
 		} else if hc.background == nil || hc.background.A == 0 {
 			hc.background = resolved.background
 		}
-		if !hc.hasOwnDecorationLine {
-			hc.hasOwnDecorationLine = resolved.hasOwnDecorationLine
-			hc.decorationLine = resolved.decorationLine
+		hc.decorations = resolved.decorations
+		if style != nil {
+			// A highlight pseudo's applied decorations are its own alone
+			// (StyleAdjuster::AdjustComputedStyle clears the base
+			// decoration data for highlights, core/css/resolver/
+			// style_adjuster.cc:1277-1284 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its color is the
+			// layer's text-decoration-color, a currentcolor one being the
+			// layer's color (HighlightStyleUtils::MaybeResolveColor,
+			// core/highlight/highlight_style_utils.cc:300-313;
+			// HighlightDecoration::highlight_override_color,
+			// core/paint/highlight_overlay.cc:704-708), which with no
+			// color set up to this layer is the fragment's originating
+			// color, filled in by highlightPartDecorations.
+			if td, ok := style.OwnTextDecorationContribution(); ok {
+				if _, ok := style.GetTextDecorationColor(); !ok {
+					if td.HasColor = hc.foreground != nil; td.HasColor {
+						td.Color = *hc.foreground
+					}
+				}
+				hc.decorations = append(resolved.decorations, td)
+			}
 		}
 		if !hc.hasOwnTextShadow {
 			hc.hasOwnTextShadow = resolved.hasOwnTextShadow
@@ -940,7 +913,7 @@ func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []hig
 			// unparsed for this reason — see that function's doc comment)
 			// with whichever currentColor this layer ultimately resolved
 			// to: its own hc.foreground when set, else the layer-below's
-			// (falling through the same way foreground/decoration do).
+			// (falling through the same way foreground does).
 			// hc.foreground already carries resolved.foreground when this
 			// layer's own color is unset/currentColor (above).
 			fg := r.layerCurrentColor(originating, hc.foreground)
