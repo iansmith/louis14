@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -82,6 +83,10 @@ func computeDecoratingBoxMetadataPerLine(
 		item *InlineItem
 		x    float64
 		xEnd float64
+		// left, right: the sized fragments physically beside this one that
+		// touch it (end where it starts, start where it ends), -1 where none
+		// does. Only at such a joint does the painter snap to a whole pixel.
+		left, right int
 	}
 
 	// allDecorators owns every decorator created on this line (continuing
@@ -145,20 +150,7 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemText:
 			xStart := trackX
 			xEnd := trackX + r.InlineSize
-			idx := len(lineFrags)
-			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd})
-
-			if xStart < lineContentMinX {
-				lineContentMinX = xStart
-			}
-			if xEnd > lineContentMaxX {
-				lineContentMaxX = xEnd
-			}
-			if firstLineTextIdx < 0 {
-				firstLineTextIdx = idx
-			}
-			lastLineTextIdx = idx
-
+			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1})
 			trackX += r.InlineSize
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
@@ -176,49 +168,43 @@ func computeDecoratingBoxMetadataPerLine(
 		}
 	}
 
-	// Cache the innermost-first ancestor-decorator chain per text-source
-	// Node. Bidi-split fragments from the same text node share the same
-	// chain — avoid re-walking item.Node.Parent for every visual fragment.
+	// Pass 1: accumulate every on-line decorator's extent and first/last
+	// fragment over the whole line before any fragment is stamped — a
+	// fragment's flags and decorating-box width depend on fragments after it,
+	// as Blink resolves a fragment's insets from the whole decorated run
+	// around it (TextDecorationInfo::ComputeDecoratedRunMetrics,
+	// core/paint/text_decoration_info.cc:298-332 @
+	// 63d5917cdfd02239b178d242f23a04cdb751de11).
 	//
-	// This walk also updates each inline decorator's originX/endX/firstIdx/lastIdx
-	// via the ancestor chain, replacing the former stack-based accumulation in the
-	// line.Results loop above. For RTL text, ReorderLineVisual reverses
-	// line.Results so Text items may appear before or after their enclosing
-	// element's Open/CloseTags — the stack-based update would miss fragments
-	// inside a decorator whose OpenTag hadn't been processed yet or whose
-	// CloseTag was already processed. The ancestry walk here is order-independent:
-	// whichever visual position the text occupies, its parent chain always
-	// correctly identifies its enclosing decorators.
+	// A fragment's decorators come from its node's ancestor chain, not the
+	// line.Results walk above: ReorderLineVisual can move RTL text before its
+	// OpenTag or after its CloseTag, and the parent chain is order-independent.
 	contribCache := map[*html.Node][]*onLineDecorator{}
-
-	out := map[*InlineItem][]css.AppliedTextDecoration{}
+	prevSized := -1
 	for fragIdx, lf := range lineFrags {
-		item := lf.item
-		if item.Style == nil {
+		// A zero-width fragment (a collapsed space) continues a decorated
+		// run but is never its edge: Blink finds a run's edges only among
+		// fragments with inline size (HasSameDecorationAtIndexOnLine,
+		// core/paint/text_decoration_info.cc:87-97 @
+		// 63d5917cdfd02239b178d242f23a04cdb751de11).
+		if lf.xEnd <= lf.x {
 			continue
 		}
-		vec := item.Style.GetAppliedTextDecorations()
-		if len(vec) == 0 {
+		if prevSized >= 0 && lineFrags[prevSized].xEnd == lf.x {
+			lineFrags[fragIdx].left = prevSized
+			lineFrags[prevSized].right = fragIdx
+		}
+		prevSized = fragIdx
+		lineContentMinX = math.Min(lineContentMinX, lf.x)
+		lineContentMaxX = math.Max(lineContentMaxX, lf.xEnd)
+		if firstLineTextIdx < 0 {
+			firstLineTextIdx = fragIdx
+		}
+		lastLineTextIdx = fragIdx
+		if len(appliedDecorationsOf(lf.item)) == 0 {
 			continue
 		}
-
-		inlineContribInnerFirst, cached := contribCache[item.Node]
-		if !cached {
-			for n := item.Node; n != nil; n = n.Parent {
-				for _, d := range allDecorators {
-					if d.node == n {
-						inlineContribInnerFirst = append(inlineContribInnerFirst, d)
-						break
-					}
-				}
-			}
-			contribCache[item.Node] = inlineContribInnerFirst
-		}
-
-		// Update each ancestor inline decorator's extent with this fragment's
-		// x-range. Uses the cached parent-chain result so no second ancestry
-		// traversal is needed.
-		for _, d := range inlineContribInnerFirst {
+		for _, d := range decoratorsOf(lf.item.Node, allDecorators, contribCache) {
 			if lf.x < d.originX {
 				d.originX = lf.x
 			}
@@ -231,6 +217,27 @@ func computeDecoratingBoxMetadataPerLine(
 			}
 			d.lastIdx = fragIdx
 		}
+	}
+
+	// joins reports whether fragment j (a touching neighbour, -1 for none)
+	// paints the same decorating box: d, or for d == nil the block's
+	// decorations, which every decorated fragment on the line carries.
+	joins := func(j int, d *onLineDecorator) bool {
+		if j < 0 || len(appliedDecorationsOf(lineFrags[j].item)) == 0 {
+			return false
+		}
+		return d == nil || slices.Contains(decoratorsOf(lineFrags[j].item.Node, allDecorators, contribCache), d)
+	}
+
+	// Pass 2: stamp each fragment from the completed extents.
+	out := map[*InlineItem][]css.AppliedTextDecoration{}
+	for fragIdx, lf := range lineFrags {
+		item := lf.item
+		vec := appliedDecorationsOf(item)
+		if len(vec) == 0 {
+			continue
+		}
+		inlineContribInnerFirst := decoratorsOf(item.Node, allDecorators, contribCache)
 
 		stamped := make([]css.AppliedTextDecoration, len(vec))
 		copy(stamped, vec)
@@ -259,7 +266,7 @@ func computeDecoratingBoxMetadataPerLine(
 		// multi-line decorating box.
 		externalIsFragmented := firstLineTextIdx != lastLineTextIdx
 		isMultiLineExternal := !isFirstLine || !line.IsLastLine
-		shouldStampExternal := externalIsFragmented || isMultiLineExternal
+		shouldStampExternal := firstLineTextIdx >= 0 && (externalIsFragmented || isMultiLineExternal)
 
 		// fragX is this text fragment's line-local start; subtracting from
 		// the decorator's origin gives an offset that the painter can apply
@@ -267,31 +274,36 @@ func computeDecoratingBoxMetadataPerLine(
 		// absolute placement.
 		fragX := lf.x
 
+		// stamp writes decorating box d's per-fragment metadata onto td (d
+		// nil for the block's decorations): the box's extent [originX, endX)
+		// on the line measured from this fragment, whether this is the box's
+		// first and last fragment, and whether its touching neighbours join
+		// it. Under box-decoration-break: clone every fragment is its own
+		// first and last.
+		joinedLeft, joinedRight := joins(lf.left, nil), joins(lf.right, nil)
+		stamp := func(td *css.AppliedTextDecoration, originX, endX float64, isFirst, isLast bool, d *onLineDecorator) {
+			td.HasDecoratingBox = true
+			td.DecoratingBoxOffsetX = originX - fragX
+			td.DecoratingBoxWidth = endX - originX
+			td.IsFirstFragment = isFirst || td.IsClone
+			td.IsLastFragment = isLast || td.IsClone
+			td.JoinedAtLeft, td.JoinedAtRight = joinedLeft, joinedRight
+			if d != nil {
+				td.JoinedAtLeft, td.JoinedAtRight = joins(lf.left, d), joins(lf.right, d)
+			}
+		}
+
 		k := len(inlineContribInnerFirst)
 		nEntries := len(vec)
 		// External (block / above-IFC) contributor entries [0..N-K-1].
 		if shouldStampExternal {
 			for i := range nEntries - k {
-				stamped[i].HasDecoratingBox = true
-				stamped[i].DecoratingBoxOffsetX = lineContentMinX - fragX
-				stamped[i].DecoratingBoxWidth = lineContentMaxX - lineContentMinX
-				// IsFirstFragment is true only on the first-line + first-frag
-				// of the multi-line decorating box. IsLastFragment is true
-				// only on the last-line + last-frag. Interior fragments
-				// (middle line, or middle-of-line on first/last line) get
-				// neither — the painter then skips the inset trim/extend at
-				// those edges.
-				//
-				// box-decoration-break: clone overrides — every fragment is
-				// its own logical edge, so IsFirstFragment and IsLastFragment
-				// are both true on every fragment.
-				if stamped[i].IsClone {
-					stamped[i].IsFirstFragment = true
-					stamped[i].IsLastFragment = true
-				} else {
-					stamped[i].IsFirstFragment = isFirstLine && fragIdx == firstLineTextIdx
-					stamped[i].IsLastFragment = line.IsLastLine && fragIdx == lastLineTextIdx
-				}
+				// The box's first fragment is the first line's first sized
+				// fragment, its last the last line's last; interior
+				// fragments (a middle line, or mid-line) are neither, so the
+				// painter neither trims nor extends there.
+				stamp(&stamped[i], lineContentMinX, lineContentMaxX,
+					isFirstLine && fragIdx == firstLineTextIdx, line.IsLastLine && fragIdx == lastLineTextIdx, nil)
 				stampedAny = true
 			}
 		}
@@ -306,20 +318,11 @@ func computeDecoratingBoxMetadataPerLine(
 			// always stamp, even for a single fragment on a single line,
 			// since clone semantics differ from the LOU-142 fallback path).
 			fragmented := d.firstIdx != d.lastIdx || d.continuedFromPriorLine || !d.closedOnLine || d.isClone
-			if !fragmented {
+			if !d.firstSeen || !fragmented { // !firstSeen: only zero-width fragments, no extent
 				continue
 			}
-			vecIdx := nEntries - 1 - i
-			stamped[vecIdx].HasDecoratingBox = true
-			stamped[vecIdx].DecoratingBoxOffsetX = d.originX - fragX
-			stamped[vecIdx].DecoratingBoxWidth = d.endX - d.originX
-			if d.isClone {
-				stamped[vecIdx].IsFirstFragment = true
-				stamped[vecIdx].IsLastFragment = true
-			} else {
-				stamped[vecIdx].IsFirstFragment = !d.continuedFromPriorLine && fragIdx == d.firstIdx
-				stamped[vecIdx].IsLastFragment = d.closedOnLine && fragIdx == d.lastIdx
-			}
+			stamp(&stamped[nEntries-1-i], d.originX, d.endX,
+				!d.continuedFromPriorLine && fragIdx == d.firstIdx, d.closedOnLine && fragIdx == d.lastIdx, d)
 			stampedAny = true
 		}
 
@@ -330,4 +333,33 @@ func computeDecoratingBoxMetadataPerLine(
 	}
 
 	return out
+}
+
+// appliedDecorationsOf returns the decorations item's style applies, nil
+// when it has no style. Both passes skip the fragments it returns none for.
+func appliedDecorationsOf(item *InlineItem) []css.AppliedTextDecoration {
+	if item.Style == nil {
+		return nil
+	}
+	return item.Style.GetAppliedTextDecorations()
+}
+
+// decoratorsOf returns the on-line decorators enclosing node, innermost
+// first, caching the chain per node: bidi-split fragments of one text node
+// share it.
+func decoratorsOf(node *html.Node, all []*onLineDecorator, cache map[*html.Node][]*onLineDecorator) []*onLineDecorator {
+	if chain, ok := cache[node]; ok {
+		return chain
+	}
+	var chain []*onLineDecorator
+	for n := node; n != nil; n = n.Parent {
+		for _, d := range all {
+			if d.node == n {
+				chain = append(chain, d)
+				break
+			}
+		}
+	}
+	cache[node] = chain
+	return chain
 }

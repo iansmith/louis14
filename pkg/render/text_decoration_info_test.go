@@ -183,3 +183,66 @@ func TestIsKanaOrHangulLocale(t *testing.T) {
 		}
 	}
 }
+
+// Adjacent fragments of one decorating box meet at a single pixel edge: a
+// fragment's interior end and the next fragment's interior start both snap
+// up to the pixel boundary at or after their shared fractional joint, so
+// the joint pixel is painted by exactly one fragment, fully, as Chrome's
+// whole-pixel joints are (glyph advances rounded without subpixel
+// positioning, platform/fonts/skia/skia_text_metrics.cc:32-33, 57-71 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An interior edge with a gap
+// beside it (padding, margin, border, an atomic inline) is no joint and
+// stays where the fragment ends. No Blink analog for the snap itself: it
+// stands in for the rounded advances (LOU-662).
+func TestDecorationFragmentsMeetAtOnePixelEdge(t *testing.T) {
+	td := css.AppliedTextDecoration{HasDecoratingBox: true}
+	first := &layout.Box{X: 10}
+	second := &layout.Box{X: 15.4}
+	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight = true, false, true
+	_, firstEnd, _ := clampDecorationBounds(10, 30, td, first, 5.4)
+	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight, td.JoinedAtLeft = false, true, false, true
+	secondStart, _, _ := clampDecorationBounds(10, 30, td, second, 14.6)
+	if firstEnd != 16 || secondStart != 16 {
+		t.Errorf("joint at 15.4: first fragment ends at %v, second starts at %v; want both 16", firstEnd, secondStart)
+	}
+
+	// The same fragments with 10px of padding between them: no joint.
+	gapped := &layout.Box{X: 25.4}
+	td.IsFirstFragment, td.IsLastFragment, td.JoinedAtRight, td.JoinedAtLeft = true, false, false, false
+	_, firstEnd, _ = clampDecorationBounds(10, 40, td, first, 5.4)
+	td.IsFirstFragment, td.IsLastFragment = false, true
+	gappedStart, _, _ := clampDecorationBounds(10, 40, td, gapped, 14.6)
+	if firstEnd != 15.4 || gappedStart != 25.4 {
+		t.Errorf("gap 15.4-25.4: first fragment ends at %v, second starts at %v; want 15.4 and 25.4", firstEnd, gappedStart)
+	}
+}
+
+// A highlight that cuts a decorated fragment paints each part as its own
+// range, and a cut inside the fragment is a joint: the parts on both sides of
+// it snap to the same pixel edge, as whole fragments that touch do, so the
+// decoration neither seams nor double-paints at the cut. The fragment's own
+// edges keep the joints layout stamped.
+func TestFragmentRangeCutsAreJoints(t *testing.T) {
+	layer := &PaintLayer{
+		Box: &layout.Box{X: 10, Text: "aabbcc"},
+		AppliedTextDecorations: []css.AppliedTextDecoration{{
+			HasDecoratingBox: true, DecoratingBoxWidth: 60,
+		}},
+	}
+	segs := []selectionSegment{{start: 0, end: 2}, {start: 2, end: 4}, {start: 4, end: 6}}
+	starts := []float64{0, 20.4, 40.4, 60}
+	for _, tc := range []struct {
+		first, last int
+		left, right bool
+	}{
+		{0, 0, false, true},  // the fragment's own left edge, cut on the right
+		{1, 1, true, true},   // cut on both sides
+		{2, 2, true, false},  // cut on the left, the fragment's own right edge
+		{0, 2, false, false}, // the whole fragment
+	} {
+		td := fragmentRangeLayer(layer, segs, starts, tc.first, tc.last).AppliedTextDecorations[0]
+		if td.JoinedAtLeft != tc.left || td.JoinedAtRight != tc.right {
+			t.Errorf("segments %d..%d: joined left=%v right=%v, want %v %v", tc.first, tc.last, td.JoinedAtLeft, td.JoinedAtRight, tc.left, tc.right)
+		}
+	}
+}

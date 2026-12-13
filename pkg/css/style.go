@@ -13118,6 +13118,8 @@ type AppliedTextDecoration struct {
 	DecoratingBoxWidth   float64 // total inline-content width across all fragments of this decorating box on this row
 	IsFirstFragment      bool    // source-order first fragment of the decorating box on this line (matches layout.Box.IsFirstFragment)
 	IsLastFragment       bool    // source-order last fragment of the decorating box on this line (matches layout.Box.IsLastFragment)
+	JoinedAtLeft         bool    // the decorating box's fragment physically left of this one on the line ends where this one starts
+	JoinedAtRight        bool    // the decorating box's fragment physically right of this one on the line starts where this one ends
 
 	// IsClone caches whether the originating decoration-establishing element
 	// resolved `box-decoration-break: clone`. With clone, every fragment is
