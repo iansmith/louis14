@@ -3,23 +3,20 @@ package js
 import (
 	"testing"
 
-	"louis14/pkg/html"
 	"louis14/pkg/layout"
 )
 
-// runWithLayout runs script against doc with a layout updater that lays the
-// document out again on each call, as the reftest harness does.
+// runWithLayout runs script as a render pipeline does: a first layout pass,
+// then the scripts through ExecuteWithLayout, which lays the document out
+// again whenever script forces it.
 func runWithLayout(t *testing.T, page, script string) {
 	t.Helper()
 	doc := parseHTML(t, page)
-	eng := New()
-	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
-		e := layout.NewLayoutEngine(800, 600)
-		e.Layout(doc)
-		return e.NodeBoxes()
-	})
+	newEngine := func() *layout.LayoutEngine { return layout.NewLayoutEngine(800, 600) }
+	first := newEngine()
+	first.Layout(doc)
 	doc.Scripts = append(doc.Scripts, script)
-	if err := eng.Execute(doc); err != nil {
+	if _, err := New().ExecuteWithLayout(doc, first, newEngine); err != nil {
 		t.Fatal(err)
 	}
 }
