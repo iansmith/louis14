@@ -87,3 +87,54 @@ func TestTextCombineUprightBoxStaysOnTheBaseline(t *testing.T) {
 			inkBounds(got), inkBounds(want))
 	}
 }
+
+// TestTextCombineUprightStaysOnOneLine: combined text is one line however
+// wide it is: a space is not a break opportunity in it, a preserved newline
+// and a <br> are set as spaces. Mirrors LineBreaker's disallow_auto_wrap_
+// (core/layout/inline/line_breaker.cc:527-528) and InlineItemsBuilder
+// (inline_items_builder.cc:389-391, :679-685, :834-836, :1102-1106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Three 52px Ahem characters do
+// not fit the 52px box; were they broken, the second line would paint below
+// the box.
+func TestTextCombineUprightStaysOnOneLine(t *testing.T) {
+	page := func(combined string) string {
+		return textCombineRubyPage(`<span style="text-combine-upright: all">` + combined + `</span>`)
+	}
+	want := render.RenderPage(t, page("X X"), 400, 300)
+	if ink := inkBounds(want); ink.Dy() != 52 {
+		t.Fatalf("combined \"X X\" paints %dpx high in %v, want the one 52px line", ink.Dy(), ink)
+	}
+	for _, tc := range []struct{ name, combined string }{
+		{"preserved newline", "<span style=\"white-space: pre\">X\nX</span>"},
+		{"br", "X<br>X"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := render.RenderPage(t, page(tc.combined), 400, 300)
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Errorf("paints in %v; want it to paint as \"X X\" does, in %v", inkBounds(got), inkBounds(want))
+			}
+		})
+	}
+}
+
+// TestTextCombineUprightBoxStaysOnTheRubyBaseline: in a ruby base too, the
+// box of combined text sits on the baseline, beside a larger character, as
+// the horizontal inline-block does. With text-orientation: sideways the
+// line's baseline is alphabetic, off the line's middle.
+func TestTextCombineUprightBoxStaysOnTheRubyBaseline(t *testing.T) {
+	for _, orientation := range []string{"mixed", "sideways"} {
+		t.Run(orientation, func(t *testing.T) {
+			ruby := func(spanStyle string) string {
+				return textCombineRubyPage(`<div style="text-orientation: ` + orientation +
+					`"><ruby><rb><span style="font-size: 2em">X</span><span style="` + spanStyle +
+					`">X</span></rb><rt>X</rt></ruby></div>`)
+			}
+			got := render.RenderPage(t, ruby("text-combine-upright: all"), 400, 300)
+			want := render.RenderPage(t, ruby("writing-mode: horizontal-tb"), 400, 300)
+			if !bytes.Equal(got.Pix, want.Pix) {
+				t.Errorf("combined text paints in %v, its horizontal-box reference in %v; the two must be identical",
+					inkBounds(got), inkBounds(want))
+			}
+		})
+	}
+}

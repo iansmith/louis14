@@ -104,6 +104,15 @@ func TestCombinedTextRuns(t *testing.T) {
 			[]*html.Node{makeTextNode("1"), makeNode("b", makeTextNode("2")), makeTextNode("3")}, []string{"combine(1)", "inline", "combine(1)"}},
 		{"white space after text joins its box", []string{"writing-mode", "vertical-rl"}, combine,
 			[]*html.Node{makeTextNode("1"), makeTextNode(" ")}, []string{"combine(2)"}},
+		// A <br> is a LayoutText in Blink: it joins the box, where it is set
+		// as a space (inline_items_builder.cc:834-836), and so does a <wbr>
+		// (:613-618).
+		{"a br joins the run", []string{"writing-mode", "vertical-rl"}, combine,
+			[]*html.Node{makeTextNode("1"), makeNode("br"), makeTextNode("2")}, []string{"combine(3)"}},
+		{"a wbr joins the run", []string{"writing-mode", "vertical-rl"}, combine,
+			[]*html.Node{makeTextNode("1"), makeNode("wbr"), makeTextNode("2")}, []string{"combine(3)"}},
+		{"a br starts a run", []string{"writing-mode", "vertical-rl"}, combine,
+			[]*html.Node{makeNode("br"), makeTextNode("2")}, []string{"combine(2)"}},
 		{"white space alone is not boxed", []string{"writing-mode", "vertical-rl"}, combine,
 			[]*html.Node{makeTextNode(" \n")}, []string{"text"}},
 		{"horizontal-tb", nil, combine, []*html.Node{makeTextNode("12")}, []string{"text"}},
@@ -127,6 +136,48 @@ func TestCombinedTextRuns(t *testing.T) {
 			}
 			if !slices.Equal(got, tc.want) {
 				t.Errorf("span's children = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestCombinedTextInFlexAndGridContainers: the direct text of a vertical flex
+// or grid container is wrapped in an anonymous block item, and its combined
+// text is boxed inside that item; the box is not an item itself. In Blink the
+// text goes into the anonymous block (LayoutBlock::AddChild, core/layout/
+// layout_block.cc:210-227) and the LayoutTextCombine is made as it is added
+// there (LayoutObject::AddChild, layout_object.cc:730-751 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCombinedTextInFlexAndGridContainers(t *testing.T) {
+	for _, tc := range []struct {
+		display string
+		items   func(*LayoutInputNode, *css.Style) []*LayoutInputNode
+	}{
+		{"flex", buildFlexChildren},
+		{"grid", buildGridChildren},
+	} {
+		t.Run(tc.display, func(t *testing.T) {
+			item := makeNode("i", makeTextNode("x"))
+			container := makeNode("div", makeTextNode("12"), item, makeTextNode("34"))
+			props := []string{"writing-mode", "vertical-rl", "text-combine-upright", "all"}
+			tree := buildTestTree(container, map[*html.Node]*css.Style{
+				container: makeStyle(append([]string{"display", tc.display}, props...)...),
+				item:      makeStyle(append([]string{"display", "block"}, props...)...),
+			})
+			items := tc.items(tree, tree.Style())
+			if len(items) != 3 {
+				t.Fatalf("got %d items, want 3: the text before the element, the element, the text after it", len(items))
+			}
+			for _, i := range []int{0, 2} {
+				run := items[i]
+				if !run.IsAnonymous() || run.Style().GetDisplay() != css.DisplayBlock {
+					t.Errorf("item %d: anonymous=%v display=%q, want an anonymous block holding the text",
+						i, run.IsAnonymous(), run.Style().GetDisplay())
+					continue
+				}
+				if len(run.Children()) != 1 || !isTextCombineBox(run.Children()[0]) {
+					t.Errorf("item %d must hold the one box of its combined text", i)
+				}
 			}
 		})
 	}
