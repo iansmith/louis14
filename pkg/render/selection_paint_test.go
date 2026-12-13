@@ -729,7 +729,7 @@ func TestComputeSelectionSegments_PartialNonCoextensiveOverlap(t *testing.T) {
 		targetTextRanges:     []*html.Range{{StartContainer: tn, StartOffset: 0, EndContainer: tn, EndOffset: 10}},
 	}
 
-	segs := r.computeSelectionSegments(box, tn.Text)
+	segs, _ := r.computeSelectionSegments(box, tn.Text)
 
 	find := func(start, end int) *selectionSegment {
 		for i := range segs {
@@ -887,5 +887,54 @@ func TestHighlightPartDecorations(t *testing.T) {
 	}
 	if got := highlightPartDecorations(nil, nil, red, lime, fragment); got != nil {
 		t.Errorf("no decorations: got %v, want nil", got)
+	}
+}
+
+// TestComputeSelectionSegments_SelectionOnly: selectionOnly is the marker
+// half of HighlightPainter::ComputePaintCase's kFastSelection
+// (core/paint/highlight_painter.cc:660-706 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The selection must be over
+// the fragment, and the fragment's text node must carry no ::target-text or
+// ::highlight() range anywhere: Blink's target_ and custom_ are the node's
+// markers, so one outside the fragment still means overlay painting.
+func TestComputeSelectionSegments_SelectionOnly(t *testing.T) {
+	const text = "match text here" // two fragments: "match text" and " here"
+	rng := func(tn *html.Node, start, end int) *html.Range {
+		return &html.Range{StartContainer: tn, StartOffset: start, EndContainer: tn, EndOffset: end}
+	}
+	for _, tc := range []struct {
+		name      string
+		selection [2]int
+		target    *[2]int // a ::target-text range, if any
+		custom    *[2]int // a ::highlight(h) range, if any
+		want      bool
+	}{
+		{name: "selection alone", selection: [2]int{0, 5}, want: true},
+		{name: "selection in the other fragment", selection: [2]int{10, 15}, want: false},
+		{name: "target-text over the selection", selection: [2]int{0, 5}, target: &[2]int{2, 8}, want: false},
+		{name: "target-text in the other fragment", selection: [2]int{0, 5}, target: &[2]int{11, 15}, want: false},
+		{name: "custom highlight in the other fragment", selection: [2]int{0, 5}, custom: &[2]int{11, 15}, want: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := &html.Node{Type: html.ElementNode, TagName: "p"}
+			tn := textNode(text)
+			p.Children = []*html.Node{tn}
+			tn.Parent = p
+			box := &layout.Box{Node: p, Text: text[:10]}
+			r := &Renderer{
+				nodeBoxIndex:   map[*html.Node]*layout.Box{p: box},
+				selectionRange: rng(tn, tc.selection[0], tc.selection[1]),
+			}
+			if tc.target != nil {
+				r.targetTextRanges = []*html.Range{rng(tn, tc.target[0], tc.target[1])}
+			}
+			if tc.custom != nil {
+				r.customHighlights = map[string][]*html.Range{"h": {rng(tn, tc.custom[0], tc.custom[1])}}
+				r.customHighlightOrder = []string{"h"}
+			}
+			if _, got := r.computeSelectionSegments(box, box.Text); got != tc.want {
+				t.Errorf("selectionOnly = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

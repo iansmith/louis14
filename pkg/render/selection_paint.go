@@ -24,6 +24,7 @@ package render
 // (no bidi reordering across fragment boundaries within one node).
 
 import (
+	"slices"
 	"sort"
 	"strings"
 
@@ -550,17 +551,24 @@ type highlightLayer struct {
 // the common fast-path callers should check via
 // len(segs) == 1 && !segs[0].highlighted() to skip the splitting machinery
 // entirely.
-func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) []selectionSegment {
+//
+// selectionOnly reports that the selection is over the fragment and its
+// text node carries no ::highlight() or ::target-text range anywhere, even
+// outside the fragment: the marker half of HighlightPainter::
+// ComputePaintCase's kFastSelection (core/paint/highlight_painter.cc:
+// 660-706 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, whose target_ and
+// custom_ are the node's markers, not the fragment's).
+func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) (segs []selectionSegment, selectionOnly bool) {
 	whole := []selectionSegment{{start: 0, end: len(text)}}
 	if box == nil || box.Node == nil || text == "" {
-		return whole
+		return whole, false
 	}
 	if r.selectionRange == nil && len(r.targetTextRanges) == 0 && len(r.customHighlights) == 0 {
-		return whole
+		return whole, false
 	}
 	textNode, fragStart, fragEnd := r.findOriginatingTextNode(box.Node, text)
 	if textNode == nil {
-		return whole
+		return whole, false
 	}
 
 	var layers []highlightLayer
@@ -578,6 +586,7 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) []sele
 	breakSelected := false
 	if r.selectionRange != nil {
 		if selStart, selEnd, ok := selectionOverlapForTextNode(r.selectionRange, textNode, fragStart, fragEnd); ok {
+			selectionOnly = len(layers) == 0 && !r.textNodeHasHighlightMarkers(textNode)
 			layers = append(layers, highlightLayer{id: highlightLayerName{kind: "selection"}, spans: []highlightSpan{{start: selStart, end: selEnd}}})
 			// The selection reaches the fragment's logical end: its text
 			// end for LTR, its visual-order start for RTL.
@@ -586,10 +595,10 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) []sele
 		}
 	}
 	if len(layers) == 0 {
-		return whole
+		return whole, false
 	}
 
-	segs := r.highlightSegmentsFromLayers(box.Node, text, layers)
+	segs = r.highlightSegmentsFromLayers(box.Node, text, layers)
 	if breakSelected {
 		// The segment holding the fragment's logical end.
 		if rtl {
@@ -598,7 +607,27 @@ func (r *Renderer) computeSelectionSegments(box *layout.Box, text string) []sele
 			segs[len(segs)-1].selectsSoftLineBreak = true
 		}
 	}
-	return segs
+	return segs, selectionOnly
+}
+
+// textNodeHasHighlightMarkers reports whether a ::highlight() or
+// ::target-text range reaches node's text at all.
+func (r *Renderer) textNodeHasHighlightMarkers(node *html.Node) bool {
+	reaches := func(ranges []*html.Range) bool {
+		return slices.ContainsFunc(ranges, func(rng *html.Range) bool {
+			_, _, ok := selectionOverlapForTextNode(rng, node, 0, len(node.Text))
+			return ok
+		})
+	}
+	if reaches(r.targetTextRanges) {
+		return true
+	}
+	for _, ranges := range r.customHighlights {
+		if reaches(ranges) {
+			return true
+		}
+	}
+	return false
 }
 
 // selectsSoftLineBreak reports whether the selection covers the soft line

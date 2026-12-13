@@ -2656,12 +2656,22 @@ func (r *Renderer) textInkOverflowRect(layer *PaintLayer) geometry.PhysicalRect 
 			ink = ink.Unite(geometry.PhysicalRectEnclosingRect(geometry.NewRectF(box.X, lo, box.Width, hi-lo)))
 		}
 	}
-	var top, right, bottom, left float64
-	for _, sh := range layer.TextShadows {
-		top, right, bottom, left = maxShadowRectOutsets(top, right, bottom, left, sh.Blur, 0, sh.OffsetX, sh.OffsetY)
-	}
+	top, right, bottom, left := textShadowOutsets(layer.TextShadows)
 	return ink.ExpandEdges(layoutunit.FromFloat64Ceil(top), layoutunit.FromFloat64Ceil(right),
 		layoutunit.FromFloat64Ceil(bottom), layoutunit.FromFloat64Ceil(left))
+}
+
+// textShadowOutsets is how far a text-shadow list reaches past the rect it
+// shadows, on each side: the largest of its shadows' ShadowData::RectOutsets
+// (see maxShadowRectOutsets; a text shadow has no spread). It is what
+// ShadowList::AdjustRectForShadow grows a rect by, as TextPainter::
+// PaintSelectedText does (core/paint/text_painter.cc:433-508 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func textShadowOutsets(shadows []css.TextShadow) (top, right, bottom, left float64) {
+	for _, sh := range shadows {
+		top, right, bottom, left = maxShadowRectOutsets(top, right, bottom, left, sh.Blur, 0, sh.OffsetX, sh.OffsetY)
+	}
+	return top, right, bottom, left
 }
 
 // decorationInlineSize is the inline size this layer's text decorations
