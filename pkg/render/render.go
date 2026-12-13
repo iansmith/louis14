@@ -4641,11 +4641,12 @@ const (
 )
 
 // drawText paints a text fragment as TextFragmentPainter::Paint does
-// (core/paint/text_fragment_painter.cc:736-776 @
+// (core/paint/text_fragment_painter.cc:736-806 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no highlight over it
-// (kNoHighlights) it is one drawTextSegment. Otherwise (kOverlay; see
-// selection_paint.go's computeSelectionSegments for the parts) the
-// originating shadow is painted for the whole fragment
+// (kNoHighlights) it is one drawTextSegment. With only a selection and no
+// decorations (kFastSelection) it is drawFastSelection. Otherwise
+// (kOverlay; see selection_paint.go's computeSelectionSegments for the
+// parts) the originating shadow is painted for the whole fragment
 // (HighlightPainter::PaintOriginatingShadow), then the highlight overlays
 // (HighlightPainter::PaintHighlightOverlays, core/paint/
 // highlight_painter.cc:847-996): each layer's backgrounds and then its own
@@ -4657,7 +4658,7 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		return
 	}
 
-	segs := r.computeSelectionSegments(box, box.Text)
+	segs, selectionOnly := r.computeSelectionSegments(box, box.Text)
 	if len(segs) == 1 && !segs[0].highlighted() {
 		r.drawTextSegment(layer, bothShadowsAndTextProper)
 		return
@@ -4685,6 +4686,9 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	}
 	starts[len(segs)] = layer.decorationInlineSize()
 
+	// The originating shadows, below everything else in both cases
+	// (PaintOriginatingShadow; the first step of
+	// PaintSuppressingTextProperWhereSelected).
 	if len(layer.TextShadows) > 0 {
 		r.drawTextSegment(layer, shadowsOnly)
 	}
@@ -4695,6 +4699,10 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 	// not box.Height, carries the cross/block-progression extent under any
 	// vertical writing mode).
 	crossOrigin, crossExtent := selectionRectCrossAxis(box, layer.IsVerticalText)
+	if selected := fastSelectionSegment(layer, segs, selectionOnly); selected >= 0 {
+		r.drawFastSelection(layer, segs, starts, selected, fontID, crossOrigin, crossExtent)
+		return
+	}
 	layerCount := 0
 	for _, seg := range segs {
 		for _, pl := range seg.layers {
@@ -4718,9 +4726,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 				// highlight_painter.cc:836-845).
 				widen := pl.id.kind == "selection" && (segs[first].selectsSoftLineBreak || segs[last].selectsSoftLineBreak)
 				run := fragmentRangeLayer(layer, segs, starts, first, last)
-				r.setColor(*pl.background)
-				r.dc.DrawRectangle(r.selectionBackgroundRect(box, run.Box, widen, fontID, layer, crossOrigin, crossExtent))
-				r.dc.Fill()
+				x, y, w, h := r.selectionRect(box, run.Box, widen, fontID, layer, crossOrigin, crossExtent)
+				r.fillHighlightBackground(*pl.background, x, y, w, h)
 			})
 		forEachMergedHighlightPart(segs, index,
 			func(a, b *highlightPartLayer) bool { return slices.Equal(a.textShadows, b.textShadows) },
@@ -4761,6 +4768,96 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		r.drawTextSegment(&segLayer, textProperOnly)
 		r.dc.Pop()
 	}
+}
+
+// fastSelectionSegment returns the index of the selected segment when the
+// fragment is painted by the fast selection path, or -1: only the selection
+// is over the fragment's text (selectionOnly, from
+// computeSelectionSegments), and neither the originating style nor
+// ::selection has applied text decorations (HighlightPainter::
+// ComputePaintCase's kFastSelection, core/paint/highlight_painter.cc:
+// 660-706 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no
+// spelling or grammar markers.
+func fastSelectionSegment(layer *PaintLayer, segs []selectionSegment, selectionOnly bool) int {
+	if !selectionOnly || layer.hasTextDecoration() {
+		return -1
+	}
+	selected := slices.IndexFunc(segs, selectionSegment.highlighted)
+	if selected < 0 || len(segs[selected].decorations) > 0 {
+		return -1
+	}
+	return selected
+}
+
+// drawFastSelection paints a text fragment whose only highlight is the
+// selection over segs[selected], after its originating shadows, as
+// TextFragmentPainter::Paint does for kFastSelection
+// (core/paint/text_fragment_painter.cc:764-803 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+//
+//  1. the unselected text, whole (SelectionPaintState::
+//     PaintSuppressingTextProperWhereSelected, core/paint/
+//     highlight_painter.cc:374-401);
+//  2. the selection background over it (PaintSelectionBackground,
+//     :342-356), so a glyph of the unselected text reaching into the
+//     selection shows through a translucent background;
+//  3. the selected text (TextPainter::PaintSelectedText, core/paint/
+//     text_painter.cc:433-508): in the selection's style when it is the
+//     whole fragment or the selection rect holds all the fragment's ink;
+//     otherwise the selection's shadows clipped to the rect grown by them,
+//     then the text in the originating style outside the rect and in the
+//     selection's style inside it.
+//
+// The fragment's ink is textInkOverflowRect, which has no glyph bounds.
+func (r *Renderer) drawFastSelection(layer *PaintLayer, segs []selectionSegment, starts []float64, selected int, fontID int32, crossOrigin, crossExtent float64) {
+	last := len(segs) - 1
+	if selected > 0 {
+		before := fragmentRangeLayer(layer, segs, starts, 0, selected-1)
+		r.drawTextSegment(&before, textProperOnly)
+	}
+	if selected < last {
+		after := fragmentRangeLayer(layer, segs, starts, selected+1, last)
+		r.drawTextSegment(&after, textProperOnly)
+	}
+
+	seg := &segs[selected]
+	// Painted in the originating style.
+	originating := fragmentRangeLayer(layer, segs, starts, selected, selected)
+	x, y, w, h := r.selectionRect(layer.Box, originating.Box, seg.selectsSoftLineBreak, fontID, layer, crossOrigin, crossExtent)
+	// The selection is the fragment's only highlight layer.
+	selection := &seg.layers[0]
+	if selection.background != nil && selection.background.A != 0 {
+		r.fillHighlightBackground(*selection.background, x, y, w, h)
+	}
+
+	// Painted in the selection's style.
+	styled := originating
+	if seg.foreground != nil {
+		styled.TextColor = *seg.foreground
+	}
+	styled.TextShadows = selection.textShadows
+
+	holdsInk := geometry.PhysicalRectEnclosingRect(geometry.NewRectF(pixelSnap(x, y, w, h)).Outset(1)).Contains(r.textInkOverflowRect(layer))
+	if holdsInk || len(segs) == 1 {
+		r.drawTextSegment(&styled, bothShadowsAndTextProper)
+		return
+	}
+	if len(styled.TextShadows) > 0 {
+		// ShadowList::AdjustRectForShadow.
+		top, right, bottom, left := textShadowOutsets(styled.TextShadows)
+		r.dc.Push()
+		r.clip(x-left, y-top, w+left+right, h+top+bottom)
+		r.drawTextSegment(&styled, shadowsOnly)
+		r.dc.Pop()
+	}
+	r.dc.Push()
+	r.clipOut(x, y, w, h)
+	r.drawTextSegment(&originating, textProperOnly)
+	r.dc.Pop()
+	r.dc.Push()
+	r.clip(x, y, w, h)
+	r.drawTextSegment(&styled, textProperOnly)
+	r.dc.Pop()
 }
 
 // fragmentRangeLayer is layer cut down to the segments first..last of its
@@ -4829,10 +4926,25 @@ func rebaseDecoratingBoxes(tds []css.AppliedTextDecoration, advance float64) []c
 	return rebased
 }
 
-// selectionBackgroundRect is the pixel-snapped highlight background rect
-// of the run of segments whose box is segBox, cut from the fragment box,
-// widened for a selected soft line break when selectsSoftLineBreak.
-func (r *Renderer) selectionBackgroundRect(box, segBox *layout.Box, selectsSoftLineBreak bool, fontID int32, layer *PaintLayer, crossOrigin, crossExtent float64) (sx, sy, sw, sh float64) {
+// fillHighlightBackground fills a highlight's background over the rect
+// (x, y, w, h), pixel-snapped (HighlightPainter::PaintHighlightBackground,
+// core/paint/highlight_painter.cc:998-1020 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is snapped like
+// drawBackground's element-background rect, so it lands on the same pixel
+// grid as an equivalent real background-color box: without this, sub-pixel
+// rounding differences between this rect and the WPT reference's actual
+// `background-color` <div> box left a 1px red fringe on two edges
+// (active-selection-012).
+func (r *Renderer) fillHighlightBackground(c css.Color, x, y, w, h float64) {
+	r.setColor(c)
+	r.dc.DrawRectangle(pixelSnap(x, y, w, h))
+	r.dc.Fill()
+}
+
+// selectionRect is the highlight rect of the run of segments whose box is
+// segBox, cut from the fragment box, widened for a selected soft line break
+// when selectsSoftLineBreak, not pixel-snapped.
+func (r *Renderer) selectionRect(box, segBox *layout.Box, selectsSoftLineBreak bool, fontID int32, layer *PaintLayer, crossOrigin, crossExtent float64) (x, y, w, h float64) {
 	// measureSegmentAdvance (not the plain measureTextStr) mirrors
 	// drawTextSegment's own per-character advance loop under
 	// letter-spacing/word-spacing — plain string measurement ignores
@@ -4851,14 +4963,6 @@ func (r *Renderer) selectionBackgroundRect(box, segBox *layout.Box, selectsSoftL
 	} else {
 		segWidth = r.measureSegmentVisualWidth(segBox.Text, fontID, layer)
 	}
-	// Pixel-snap exactly like drawBackground's element-background rect
-	// (pixelSnap, used throughout render.go for backgrounds/borders) so
-	// the per-segment rect lands on the same pixel grid as an
-	// equivalent real background-color box — without this, sub-pixel
-	// rounding differences between this rect and the WPT reference's
-	// actual `background-color` <div> box left a 1px red fringe on two
-	// edges (active-selection-012).
-	//
 	// Under a vertical writing mode the segment's measured advance-axis
 	// extent (segWidth, despite the horizontal-sounding name — it's the
 	// segment's length along whichever axis is "inline" here) becomes
@@ -4874,11 +4978,9 @@ func (r *Renderer) selectionBackgroundRect(box, segBox *layout.Box, selectsSoftL
 		advanceOrigin, advanceExtent = r.widenForSoftLineBreak(box, fontID, advanceOrigin, advanceExtent)
 	}
 	if layer.IsVerticalText {
-		sx, sy, sw, sh = pixelSnap(crossOrigin, advanceOrigin, crossExtent, advanceExtent)
-	} else {
-		sx, sy, sw, sh = pixelSnap(advanceOrigin, crossOrigin, advanceExtent, crossExtent)
+		return crossOrigin, advanceOrigin, crossExtent, advanceExtent
 	}
-	return sx, sy, sw, sh
+	return advanceOrigin, crossOrigin, advanceExtent, crossExtent
 }
 
 // widenForSoftLineBreak widens a selected segment's background extent

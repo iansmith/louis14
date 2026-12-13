@@ -33,6 +33,13 @@ func (r *Renderer) clipOutContouredRect(rr FloatRoundedRect) {
 	r.clipContouredRect(rr, textshape.ClipOpDifference, graphics.AntiAliased)
 }
 
+// clip clips to the rect (x, y, w, h) without anti-aliasing
+// (GraphicsContext::Clip(const gfx::RectF&), graphics_context.h:378).
+func (r *Renderer) clip(x, y, w, h float64) {
+	r.dc.DrawRectangle(x, y, w, h)
+	clipPath(r.dc, graphics.NotAntiAliased, textshape.ClipOpIntersect)
+}
+
 // clipOut removes the rect (x, y, w, h) from the clip without
 // anti-aliasing (GraphicsContext::ClipOut, graphics_context.h:382-387).
 func (r *Renderer) clipOut(x, y, w, h float64) {
