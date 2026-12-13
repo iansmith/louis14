@@ -143,3 +143,44 @@ func TestRemoveChildren(t *testing.T) {
 		t.Errorf("live range = %+v, want (d, 0)-(p, 1)", *other)
 	}
 }
+
+// TestRemovingATextControlEndsItsSelection: once the control leaves the
+// tree the selection is no longer in its inner editor, so the range stops
+// naming it.
+func TestRemovingATextControlEndsItsSelection(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=w><textarea id=ta>abc</textarea></div>`)
+	w := doc.Root.ElementByID("w")
+	doc.SelectTextControl(doc.Root.ElementByID("ta"))
+	doc.NotifyNodeDetached(w)
+	if doc.Selection.TextControl != nil {
+		t.Errorf("selection after removing the control's ancestor = %+v, still in the control", *doc.Selection)
+	}
+}
+
+// TestSetTextAreaValue: setting a <textarea>'s value replaces its text and,
+// when it is focused, puts the caret at the end of the new value
+// (HTMLTextAreaElement::setValueForBinding → SetValueCommon with
+// kSetSelectionToEnd → SetSelectionRange(end, end),
+// core/html/forms/html_text_area_element.cc:547-560, 627-630 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An unfocused control only
+// caches that range, so the selection elsewhere stays.
+func TestSetTextAreaValue(t *testing.T) {
+	doc := editingTestDoc(t, `<p id=p>p</p><textarea id=ta>Selected</textarea>`)
+	ta := doc.Root.ElementByID("ta")
+	p := doc.Root.ElementByID("p")
+
+	elsewhere := &Range{StartContainer: p, EndContainer: p, EndOffset: 1}
+	doc.Selection = elsewhere
+	doc.SetTextAreaValue(ta, "new")
+	if doc.Selection != elsewhere || ta.TextFromChildren() != "new" {
+		t.Errorf("unfocused: selection %+v, text %q", doc.Selection, ta.TextFromChildren())
+	}
+
+	doc.SelectTextControl(ta)
+	doc.SetTextAreaValue(ta, "hello")
+	end := len(ta.Children)
+	want := Range{StartContainer: ta, StartOffset: end, EndContainer: ta, EndOffset: end, TextControl: ta}
+	if ta.TextFromChildren() != "hello" || doc.Selection == nil || *doc.Selection != want {
+		t.Errorf("focused: text %q, selection %+v, want the caret at the end %+v", ta.TextFromChildren(), doc.Selection, want)
+	}
+}

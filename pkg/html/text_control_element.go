@@ -96,3 +96,6 @@ func isFocusableFormControl(control *Node) bool {
 	}
 	return control.TagName != "input" || InputTypeName(control) != "hidden"
 }
+
+// SetTextAreaValue stub for the RED commit (LOU-1117 review round 2).
+func (d *Document) SetTextAreaValue(textarea *Node, value string) {}
