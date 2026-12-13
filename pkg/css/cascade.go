@@ -1792,8 +1792,18 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		}
 	}
 
+	if IsScrollButtonPseudoElement(pseudoElement) {
+		applyScrollButtonUAStyle(finalStyle)
+	}
+
 	// Collect all matching rules for this pseudo-element
 	allRules := make([]Rule, 0)
+	// The originating element's style, which a ::scroll-button() rule's
+	// argument is read against.
+	var originating *Style
+	if len(parentStyles) > 0 {
+		originating = parentStyles[0]
+	}
 
 	for _, stylesheet := range stylesheets {
 		for _, rule := range stylesheet.Rules {
@@ -1809,9 +1819,8 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 			rulePseudo := rule.Selector.PseudoElement
 
 			// Handle "descendant:" prefix - these pseudo-elements apply to descendants only
-			if strings.HasPrefix(rulePseudo, "descendant:") {
-				actualPseudo := strings.TrimPrefix(rulePseudo, "descendant:")
-				if actualPseudo == pseudoElement {
+			if actualPseudo, ok := strings.CutPrefix(rulePseudo, descendantPseudoElementPrefix); ok {
+				if pseudoElementRuleMatches(actualPseudo, pseudoElement, originating) {
 					// For descendant pseudo-elements, check if the node is a descendant of a matching element
 					// (not the matching element itself)
 					ancestor, ancestorFrame := node.Parent, frame.ancestorFrame(node.Parent)
@@ -1829,7 +1838,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 						}
 					}
 				}
-			} else if rulePseudo == pseudoElement {
+			} else if pseudoElementRuleMatches(rulePseudo, pseudoElement, originating) {
 				// Direct pseudo-element match
 				if matched, ok := matchRule(node, &rule, frame); ok {
 					allRules = append(allRules, matched)
@@ -2638,31 +2647,32 @@ func HasFirstLineRules(node *html.Node, stylesheets []*Stylesheet, viewportWidth
 // pseudo-element match the given node.
 func HasPseudoElementRules(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
 	for _, stylesheet := range stylesheets {
-		for _, rule := range stylesheet.Rules {
-			pseudo := rule.Selector.PseudoElement
-			if pseudo != pseudoElement {
-				// Also check for "descendant:" prefixed pseudo-elements.
-				if !strings.HasPrefix(pseudo, "descendant:") || strings.TrimPrefix(pseudo, "descendant:") != pseudoElement {
-					continue
-				}
+		for i := range stylesheet.Rules {
+			rule := &stylesheet.Rules[i]
+			pseudo, ofDescendants := strings.CutPrefix(rule.Selector.PseudoElement, descendantPseudoElementPrefix)
+			if pseudo == pseudoElement && pseudoElementRuleApplies(node, rule, ofDescendants, viewportWidth, viewportHeight) {
+				return true
 			}
-			if !RuleMediaApplies(&rule, viewportWidth, viewportHeight) {
-				continue
-			}
-			if pseudo == pseudoElement {
-				if _, ok := matchRule(node, &rule, nil); ok {
-					return true
-				}
-			} else {
-				// Descendant pseudo-element: check if node is a descendant.
-				ancestor := node.Parent
-				for ancestor != nil {
-					if _, ok := matchRule(ancestor, &rule, nil); ok {
-						return true
-					}
-					ancestor = ancestor.Parent
-				}
-			}
+		}
+	}
+	return false
+}
+
+// pseudoElementRuleApplies reports whether rule, a pseudo-element rule
+// whose media query is checked here, has a selector that matches node: node
+// itself, or one of its ancestors when a descendant combinator comes before
+// the pseudo-element (ofDescendants; descendantPseudoElementPrefix).
+func pseudoElementRuleApplies(node *html.Node, rule *Rule, ofDescendants bool, viewportWidth, viewportHeight float64) bool {
+	if !RuleMediaApplies(rule, viewportWidth, viewportHeight) {
+		return false
+	}
+	if !ofDescendants {
+		_, ok := matchRule(node, rule, nil)
+		return ok
+	}
+	for ancestor := node.Parent; ancestor != nil; ancestor = ancestor.Parent {
+		if _, ok := matchRule(ancestor, rule, nil); ok {
+			return true
 		}
 	}
 	return false

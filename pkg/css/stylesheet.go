@@ -1299,7 +1299,7 @@ func isValidSelector(s string) bool {
 	if _, inHas := scanPseudoElements(s); inHas {
 		return false
 	}
-	return true
+	return hasValidScrollButtonArguments(s)
 }
 
 // legacyPseudoElements are the pseudo-elements a single colon also names
@@ -3450,6 +3450,7 @@ var pseudoElementTokens = []struct {
 	{"::target-text", "target-text"},
 	{"::spelling-error", "spelling-error"},
 	{"::grammar-error", "grammar-error"},
+	{"::scroll-marker-group", PseudoElementScrollMarkerGroup},
 	// Vendor-prefixed scrollbar pseudo-elements (CSS Scrollbars §color-compat).
 	// louis14 paints no scrollbar pseudo-elements, so recording a non-empty
 	// PseudoElement makes FindMatchingRules skip the rule from the normal
@@ -3469,6 +3470,12 @@ var pseudoElementTokens = []struct {
 	{":first-letter", "first-letter"},
 	{":first-line", "first-line"},
 }
+
+// descendantPseudoElementPrefix starts Selector.PseudoElement when a
+// descendant combinator comes before the pseudo-element (`.a ::before`):
+// the rule styles the pseudo-element of the descendants of what the
+// selector matches.
+const descendantPseudoElementPrefix = "descendant:"
 
 func parseSelector(selectorStr string) Selector {
 	selectorStr = trimCSSSpace(selectorStr)
@@ -3506,31 +3513,46 @@ func parseSelector(selectorStr string) Selector {
 	// `::highlight(NAME)` — CSS Custom Highlight API. The functional notation
 	// holds the highlight registry key; extract the whole `::highlight(name)`
 	// token and store the pseudo-element as "highlight(name)" so distinct
-	// highlight names produce distinct PseudoElement values. Only applied when
-	// no other pseudo-element was extracted above.
-	if pseudoElement == "" {
-		const hlTok = "::highlight("
-		if idx := findTopLevelPseudoElement(selectorStr, hlTok); idx >= 0 {
-			// Its `)` is the first in the argument outside every block,
-			// string and escape.
-			start := idx + len(hlTok)
-			if n := indexTopLevel(selectorStr[start:], ')'); n >= 0 {
-				end := start + n
-				name := trimCSSSpace(selectorStr[start:end])
-				pseudoElement = "highlight(" + name + ")"
-				if idx > 0 && selectorStr[idx-1] == ' ' {
-					pseudoElementForDescendants = true
-				}
-				selectorStr = selectorStr[:idx] + selectorStr[end+1:]
-				selectorStr = trimCSSSpace(selectorStr)
-			}
+	// highlight names produce distinct PseudoElement values.
+	// `::scroll-button(ARG)` likewise becomes "scroll-button(arg)", the
+	// argument lower-cased: it is a keyword (isScrollButtonArgument). Only
+	// applied when no other pseudo-element was extracted above.
+	for _, name := range [...]string{"highlight(", scrollButtonSelectorPrefix} {
+		if pseudoElement != "" {
+			break
 		}
+		tok := "::" + name
+		if !strings.Contains(selectorStr, tok) {
+			continue
+		}
+		idx := findTopLevelPseudoElement(selectorStr, tok)
+		if idx < 0 {
+			continue
+		}
+		// Its `)` is the first in the argument outside every block,
+		// string and escape.
+		start := idx + len(tok)
+		n := indexTopLevel(selectorStr[start:], ')')
+		if n < 0 {
+			continue
+		}
+		end := start + n
+		arg := trimCSSSpace(selectorStr[start:end])
+		if name == scrollButtonSelectorPrefix {
+			arg = strings.ToLower(arg)
+		}
+		pseudoElement = name + arg + ")"
+		if idx > 0 && selectorStr[idx-1] == ' ' {
+			pseudoElementForDescendants = true
+		}
+		selectorStr = selectorStr[:idx] + selectorStr[end+1:]
+		selectorStr = trimCSSSpace(selectorStr)
 	}
 	// If pseudo-element is for descendants only, clear it from direct matching
 	// but record it somehow (we'll use a convention: if PseudoElement starts with "descendant:",
 	// it means the element must be a descendant of the selector match)
 	if pseudoElementForDescendants && pseudoElement != "" {
-		pseudoElement = "descendant:" + pseudoElement
+		pseudoElement = descendantPseudoElementPrefix + pseudoElement
 	}
 
 	// Per CSS Selectors Level 3 §6.6, a bare pseudo-element like "::marker" is
@@ -4588,6 +4610,13 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		// (ImageOrientation::ParseSingleValue, longhands_custom.cc:5381-5387 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if property == "image-orientation" && !isValidImageOrientationValue(value) {
+			continue
+		}
+
+		// scroll-marker-group: none | before | after
+		// (css_properties.json5:5469-5482 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if property == "scroll-marker-group" && !isValidScrollMarkerGroupValue(value) {
 			continue
 		}
 

@@ -249,6 +249,7 @@ var cssProperties = append([]cssProperty{
 	{"object-position", false, nil},              // :4619
 	{"object-view-box", false, nil},              // :4633
 	{"scrollbar-color", true, nil},               // :5485
+	{"scroll-marker-group", false, nil},          // :5469
 	{"scrollbar-gutter", false, nil},             // :5501
 	{"scrollbar-width", false, nil},              // :5518
 	{"box-decoration-break", false, nil},         // :2901
