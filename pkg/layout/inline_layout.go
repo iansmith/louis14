@@ -3245,10 +3245,7 @@ func createLineBoxEx(
 // stack yet (css-ruby decision log S25), so it aligns the atomic inlines of
 // a ruby base or annotation with this.
 func atomicInlineLineTop(r *InlineItemResult, blockSize, lineHeight, maxAscent float64, wdm WritingDirectionMode, centralBaseline bool) float64 {
-	va := css.VerticalAlignBaseline
-	if r.Item.Style != nil {
-		va = r.Item.Style.GetVerticalAlign()
-	}
+	va := atomicInlineVerticalAlign(r.Item)
 	// top / bottom align to the line-over / line-under edge, mapped to
 	// block sides as for text.
 	atBlockStart, atBlockEnd := lineToBlockSides(wdm, va == css.VerticalAlignTop, va == css.VerticalAlignBottom)
@@ -3269,6 +3266,20 @@ func atomicInlineLineTop(r *InlineItemResult, blockSize, lineHeight, maxAscent f
 		ascent, _ := atomicInlineAscent(r, blockSize, wdm, centralBaseline)
 		return maxAscent - ascent
 	}
+}
+
+// atomicInlineVerticalAlign is the vertical-align that places an atomic
+// inline on its line: its style's, except for the box of combined text,
+// which the `middle` of its style (css.AdjustStyleForCombinedText) does not
+// move. Mirrors the LayoutTextCombine test of
+// InlineLayoutStateStack::ApplyBaselineShift (core/layout/inline/
+// inline_box_state.cc:1219-1225 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// for the atomic inlines louis14 does not place through the box state stack.
+func atomicInlineVerticalAlign(item *InlineItem) css.VerticalAlign {
+	if item.Style == nil || item.LayoutNode.IsTextCombine() {
+		return css.VerticalAlignBaseline
+	}
+	return item.Style.GetVerticalAlign()
 }
 
 // propagateAtomicInlineOOFCandidates appends to out the out-of-flow
@@ -3511,7 +3522,7 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 			return lineRelative(r.Margins.BlockStart+ascent, math.Max(0, blockSize-ascent+r.Margins.BlockEnd)), true
 		case centralBaseline:
 			return lineRelative(ascent, blockSize-ascent), true
-		case r.Item.Style == nil || r.Item.Style.GetVerticalAlign() == css.VerticalAlignBaseline:
+		case atomicInlineVerticalAlign(r.Item) == css.VerticalAlignBaseline:
 			// A box that is not baseline-aligned sits on the baseline and
 			// adds nothing below it.
 			return lineRelative(ascent, math.Inf(-1)), true
