@@ -60,6 +60,10 @@ Line numbers alone become noise within ~6 months. SHA-pinned citations make stal
 - When citing a symbol, include both `file:line` AND the SHA in the reference.
 - When picking up a plan that's older than ~3 months, vet citations against current Blink HEAD before relying on them.
 
+## Rebasing your own branch (overrides universal §3)
+
+`git push --force-with-lease=<branch>:<pre-rebase SHA> origin <branch>` is allowed for a branch the current session owns, after rebasing it onto the integration branch. Never rebase a worktree a sweep or gate is compiling from, and never push to another session's branch. The `catch-up` skill relies on this.
+
 ## Ticket notes
 
 The ticket notes directory (universal §8) is `~/.claude/ticket-LOU-<N>/`.
