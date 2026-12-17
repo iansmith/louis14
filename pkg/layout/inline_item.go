@@ -222,11 +222,25 @@ type InlineItemsData struct {
 	IsTextCombine bool
 
 	// opaqueToCollapsing holds, in ascending order, the TextContent byte
-	// offsets of the bidi controls injectBidiControlChars wrote while the
+	// offsets of the bidi controls the builder wrote (appendOpaque) while the
 	// items were collected: Blink's kOpaqueToCollapsing AppendOpaque items,
 	// which whitespace collapsing looks past (lastCollapsibleSpace). Valid
 	// only during collection; StripBidiControls removes the controls.
 	opaqueToCollapsing []int
+
+	// bidiContext is the stack of open bidi contexts: Blink's
+	// InlineItemsBuilder bidi_context_ (core/layout/inline/
+	// inline_items_builder.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// Valid only during collection.
+	bidiContext []bidiContext
+}
+
+// bidiContext is one open bidi embedding, override or isolate: the control
+// that opened it, the one that closes it, and the box that owns it (nil for
+// the block container). Mirrors Blink's InlineItemsBuilder::BidiContext.
+type bidiContext struct {
+	node        *LayoutInputNode
+	enter, exit rune
 }
 
 // CollectInlines performs a depth-first scan of the layout subtree rooted at
@@ -236,8 +250,11 @@ type InlineItemsData struct {
 func CollectInlines(node *LayoutInputNode) *InlineItemsData {
 	data := &InlineItemsData{ContainerStyle: node.Style(), IsTextCombine: node.IsTextCombine()}
 	var b strings.Builder
+	data.enterBlock(&b, node.Style())
 	collectInlinesRecursive(node, data, &b, true, nil)
+	data.exitBidiContext(&b, nil) // Blink's ExitBlock: Exit(nullptr)
 	data.opaqueToCollapsing = nil // collection-only
+	data.bidiContext = nil
 	data.TextContent = b.String()
 	annotatePaintGroups(data)
 	return data
@@ -334,18 +351,16 @@ func collectInlinesRecursive(
 			if rubyForcedBreakSuppressed(rubyState) {
 				continue
 			}
-			br := &InlineItem{Type: InlineItemControl, StartOffset: text.Len(), Node: child.DOMNode, Style: childStyle}
-			if data.IsTextCombine {
-				// Combined text ignores a forced break: the <br> is set
-				// as a space of the box's text (inline_items_builder.cc:
-				// 834-836 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				br.Type, br.Style = InlineItemText, node.Style()
-				text.WriteByte(' ')
-			} else {
-				text.WriteByte('\n')
+			if !data.IsTextCombine {
+				data.appendForcedBreak(text, child.DOMNode, childStyle)
+				continue
 			}
-			br.EndOffset = text.Len()
-			data.Items = append(data.Items, br)
+			// Combined text ignores a forced break: the <br> is set as a
+			// space of the box's text (inline_items_builder.cc:834-836 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			start := text.Len()
+			text.WriteByte(' ')
+			data.Items = append(data.Items, &InlineItem{Type: InlineItemText, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: node.Style()})
 			continue
 		}
 
@@ -440,10 +455,10 @@ func collectInlinesRecursive(
 
 		// CSS Writing Modes §2.2: Inject Unicode bidi control characters
 		// for elements with unicode-bidi set. This follows Blink's approach
-		// in InlineItemsBuilder::InsertBidiOverride/InsertBidiIsolate:
-		// control chars are inserted into TextContent so the UAX#9 algorithm
-		// (run by ResolveBidiLevels) handles embedding/isolation correctly.
-		injectBidiControlChars(childStyle, data, text, true /* isOpen */)
+		// in InlineItemsBuilder::EnterInline: control chars are inserted
+		// into TextContent so the UAX#9 algorithm (run by
+		// ResolveBidiLevels) handles embedding/isolation correctly.
+		data.enterInline(text, child, childStyle)
 
 		// CSS Ruby — when entering a `<rt>` inside an enclosing
 		// `<ruby>`, emit an annotation sub-line placeholder BEFORE the
@@ -575,8 +590,8 @@ func collectInlinesRecursive(
 			)
 		}
 
-		// Inject closing bidi control characters.
-		injectBidiControlChars(childStyle, data, text, false /* isOpen */)
+		// Close the bidi contexts the element opened.
+		data.exitBidiContext(text, child)
 
 		continue
 	}
@@ -843,16 +858,7 @@ func collectTextNode(
 						Style:       parentStyle,
 					})
 				}
-				// Emit control item for the forced break.
-				brOffset := text.Len()
-				text.WriteRune('\n')
-				data.Items = append(data.Items, &InlineItem{
-					Type:        InlineItemControl,
-					StartOffset: brOffset,
-					EndOffset:   text.Len(),
-					Node:        node,
-					Style:       parentStyle,
-				})
+				data.appendForcedBreak(text, node, parentStyle)
 				startOffset = text.Len()
 			} else if len(seg) > 0 {
 				// Segment after the last newline (or entire content if no newline).
@@ -888,16 +894,7 @@ func collectTextNode(
 						Style:       parentStyle,
 					})
 				}
-				// Emit control item for forced break.
-				brOffset := text.Len()
-				text.WriteRune('\n')
-				data.Items = append(data.Items, &InlineItem{
-					Type:        InlineItemControl,
-					StartOffset: brOffset,
-					EndOffset:   text.Len(),
-					Node:        node,
-					Style:       parentStyle,
-				})
+				data.appendForcedBreak(text, node, parentStyle)
 				startOffset = text.Len()
 				prevSpace = false
 				continue
@@ -928,170 +925,109 @@ func collectTextNode(
 	}
 }
 
-// injectBidiControlChars writes Unicode bidi control characters into the text
-// buffer for an element with CSS unicode-bidi set. This implements the same
-// logic as Blink's InlineItemsBuilder::InsertBidiOverride and InsertBidiIsolate.
+// bidiControls returns the controls that open and close a box's bidi
+// contexts for its unicode-bidi and direction, outermost first, per the CSS
+// Writing Modes §2.4 injection table (Blink's EnterInline, core/layout/
+// inline/inline_items_builder.cc:1546-1585 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //
-// At the opening tag, directional embedding/override/isolate characters are
-// written. At the closing tag, the corresponding terminator (PDF or PDI) is
-// written. The existing ResolveBidiLevels (UAX#9 algorithm) then processes
-// these characters to compute correct bidi levels for all inline items.
+//	unicode-bidi      ltr        rtl        close
+//	embed             LRE        RLE        PDF
+//	isolate           LRI        RLI        PDI
+//	bidi-override     LRO        RLO        PDF
+//	isolate-override  LRI+LRO    RLI+RLO    PDF+PDI
+//	plaintext         FSI        FSI        PDI
 //
-// Control character mapping per CSS Writing Modes §2.2:
-//
-//	unicode-bidi    direction  open            close
-//	embed           ltr        LRE (U+202A)    PDF (U+202C)
-//	embed           rtl        RLE (U+202B)    PDF (U+202C)
-//	isolate         ltr        LRI (U+2066)    PDI (U+2069)
-//	isolate         rtl        RLI (U+2067)    PDI (U+2069)
-//	bidi-override   ltr        LRO (U+202D)    PDF (U+202C)
-//	bidi-override   rtl        RLO (U+202E)    PDF (U+202C)
-//	isolate-override ltr       LRI + LRO       PDF + PDI
-//	isolate-override rtl       RLI + RLO       PDF + PDI
-//	plaintext        —         FSI (U+2068)    PDI (U+2069)
-func injectBidiControlChars(style *css.Style, data *InlineItemsData, text *strings.Builder, isOpen bool) {
+// isolate-override opens with LRI/RLI where Blink opens with FSI.
+func bidiControls(style *css.Style) []bidiContext {
+	v, _ := style.Get("unicode-bidi")
+	switch v {
+	case "", "normal":
+		return nil
+	case "plaintext":
+		return []bidiContext{{enter: '\u2068', exit: '\u2069'}} // FSI … PDI
+	}
+	rtl := style.GetDirection() == css.DirectionRTL
+	pick := func(ltr, r rune) rune {
+		if rtl {
+			return r
+		}
+		return ltr
+	}
+	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'} // LRO/RLO … PDF
+	isolate := bidiContext{enter: pick('\u2066', '\u2067'), exit: '\u2069'}  // LRI/RLI … PDI
+	switch v {
+	case "embed":
+		return []bidiContext{{enter: pick('\u202A', '\u202B'), exit: '\u202C'}} // LRE/RLE … PDF
+	case "isolate":
+		return []bidiContext{isolate}
+	case "bidi-override":
+		return []bidiContext{override}
+	case "isolate-override":
+		return []bidiContext{isolate, override}
+	}
+	return nil
+}
+
+// enterInline opens the bidi contexts of an inline box (Blink's
+// InlineItemsBuilder::EnterInline).
+func (data *InlineItemsData) enterInline(text *strings.Builder, node *LayoutInputNode, style *css.Style) {
 	if style == nil {
 		return
 	}
-	bidiVal, hasBidi := style.Get("unicode-bidi")
-	if !hasBidi || bidiVal == "" || bidiVal == "normal" {
-		return
-	}
-
-	dir := style.GetDirection()
-	isRTL := dir == css.DirectionRTL
-
-	if isOpen {
-		switch bidiVal {
-		case "embed":
-			if isRTL {
-				data.appendOpaque(text, '\u202B') // RLE
-			} else {
-				data.appendOpaque(text, '\u202A') // LRE
-			}
-		case "isolate":
-			if isRTL {
-				data.appendOpaque(text, '\u2067') // RLI
-			} else {
-				data.appendOpaque(text, '\u2066') // LRI
-			}
-		case "bidi-override":
-			if isRTL {
-				data.appendOpaque(text, '\u202E') // RLO
-			} else {
-				data.appendOpaque(text, '\u202D') // LRO
-			}
-		case "isolate-override":
-			if isRTL {
-				data.appendOpaque(text, '\u2067') // RLI
-				data.appendOpaque(text, '\u202E') // RLO
-			} else {
-				data.appendOpaque(text, '\u2066') // LRI
-				data.appendOpaque(text, '\u202D') // LRO
-			}
-		case "plaintext":
-			data.appendOpaque(text, '\u2068') // FSI
-		}
-	} else {
-		// Close tag: emit terminator(s).
-		switch bidiVal {
-		case "embed", "bidi-override":
-			data.appendOpaque(text, '\u202C') // PDF
-		case "isolate":
-			data.appendOpaque(text, '\u2069') // PDI
-		case "isolate-override":
-			data.appendOpaque(text, '\u202C') // PDF
-			data.appendOpaque(text, '\u2069') // PDI
-		case "plaintext":
-			data.appendOpaque(text, '\u2069') // PDI
-		}
+	for _, c := range bidiControls(style) {
+		data.enterBidiContext(text, node, c.enter, c.exit)
 	}
 }
 
-// injectBlockBidiControls prepends/appends Unicode bidi control characters
-// for a block container's own unicode-bidi property. This implements the
-// block-level counterpart to the inline-level injectBidiControlChars.
-//
-// CSS Writing Modes §2.2 specifies that when a block container has
-// unicode-bidi set to bidi-override, isolate-override, or plaintext,
-// it should affect the bidi resolution of its inline content by injecting
-// the corresponding control characters around the block's text content.
-//
-// For block containers, embed and isolate do NOT inject control characters
-// into the block's own inline content. These values only affect how the
-// block interacts with surrounding inline content (which is not applicable
-// for block-level elements). Only bidi-override, isolate-override, and
-// plaintext cause injection at the block level.
-//
-// This mirrors Blink's InlineItemsBuilder which checks the block container's
-// own unicode-bidi/direction before processing child inline items.
-func injectBlockBidiControls(style *css.Style, data *InlineItemsData) {
+// enterBlock opens the block container's own bidi context. Only an override
+// needs one: the block's direction is the paragraph level, and embed,
+// isolate and plaintext are handled there (Blink's
+// InlineItemsBuilder::EnterBlock, inline_items_builder.cc:1492-1535 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (data *InlineItemsData) enterBlock(text *strings.Builder, style *css.Style) {
 	if style == nil {
 		return
 	}
-	bidiVal, hasBidi := style.Get("unicode-bidi")
-	if !hasBidi || bidiVal == "" || bidiVal == "normal" {
-		return
+	if v, _ := style.Get("unicode-bidi"); v == "bidi-override" || v == "isolate-override" {
+		controls := bidiControls(style)
+		override := controls[len(controls)-1] // LRO/RLO … PDF
+		data.enterBidiContext(text, nil, override.enter, override.exit)
 	}
+}
 
-	dir := style.GetDirection()
-	isRTL := dir == css.DirectionRTL
+// enterBidiContext writes enter and pushes its context (Blink's
+// InlineItemsBuilder::EnterBidiContext, inline_items_builder.cc:1471-1479).
+func (data *InlineItemsData) enterBidiContext(text *strings.Builder, node *LayoutInputNode, enter, exit rune) {
+	data.appendOpaque(text, enter)
+	data.bidiContext = append(data.bidiContext, bidiContext{node: node, enter: enter, exit: exit})
+}
 
-	// Determine opening and closing control characters.
-	// Only bidi-override, isolate-override, and plaintext are relevant
-	// for block containers. embed and isolate on blocks don't inject
-	// controls into the block's own inline content.
-	var openChars, closeChars []rune
-	switch bidiVal {
-	case "bidi-override":
-		if isRTL {
-			openChars = []rune{'\u202E'} // RLO
-		} else {
-			openChars = []rune{'\u202D'} // LRO
-		}
-		closeChars = []rune{'\u202C'} // PDF
-	case "isolate-override":
-		if isRTL {
-			openChars = []rune{'\u2067', '\u202E'} // RLI + RLO
-		} else {
-			openChars = []rune{'\u2066', '\u202D'} // LRI + LRO
-		}
-		closeChars = []rune{'\u202C', '\u2069'} // PDF + PDI
-	default:
-		// embed, isolate, normal, and plaintext do not inject control
-		// characters at block level. For plaintext specifically, the
-		// block itself is the paragraph — wrapping its content in FSI/PDI
-		// would defeat UAX#9 P2/P3 first-strong-character detection
-		// (the isolate would hide the strong character from P2/P3).
-		// ResolveBidiLevelsPlaintext handles auto-direction per paragraph
-		// directly on the unwrapped content, matching Blink's call of ICU
-		// with UBIDI_DEFAULT_LTR on each paragraph.
-		return
+// exitBidiContext closes the contexts node opened (Blink's
+// InlineItemsBuilder::Exit, inline_items_builder.cc:1744-1749).
+func (data *InlineItemsData) exitBidiContext(text *strings.Builder, node *LayoutInputNode) {
+	for n := len(data.bidiContext); n > 0 && data.bidiContext[n-1].node == node; n-- {
+		data.appendOpaque(text, data.bidiContext[n-1].exit)
+		data.bidiContext = data.bidiContext[:n-1]
 	}
+}
 
-	if len(openChars) == 0 {
-		return
+// appendForcedBreak appends a forced line break. A forced break is a UAX#9
+// paragraph separator, which ends every embedding, so the open bidi
+// contexts are closed before it and reopened after it
+// (InlineItemsBuilder::AppendForcedBreak, inline_items_builder.cc:1180-1216
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// https://drafts.csswg.org/css-writing-modes-3/#bidi-embedding-breaks).
+func (data *InlineItemsData) appendForcedBreak(text *strings.Builder, node *html.Node, style *css.Style) {
+	for i := len(data.bidiContext) - 1; i >= 0; i-- {
+		data.appendOpaque(text, data.bidiContext[i].exit)
 	}
-
-	// Build the prefix string and compute its byte length.
-	var prefix string
-	for _, r := range openChars {
-		prefix += string(r)
+	start := text.Len()
+	text.WriteByte('\n')
+	data.Items = append(data.Items, &InlineItem{Type: InlineItemControl, StartOffset: start, EndOffset: text.Len(), Node: node, Style: style})
+	for _, c := range data.bidiContext {
+		data.appendOpaque(text, c.enter)
 	}
-	var suffix string
-	for _, r := range closeChars {
-		suffix += string(r)
-	}
-	prefixLen := len(prefix)
-
-	// Shift all existing item offsets by the prefix length.
-	for _, item := range data.Items {
-		item.StartOffset += prefixLen
-		item.EndOffset += prefixLen
-	}
-
-	// Prepend prefix and append suffix to TextContent.
-	data.TextContent = prefix + data.TextContent + suffix
 }
 
 // IsReplacedElement returns true for elements that are replaced

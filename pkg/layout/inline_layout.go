@@ -1676,19 +1676,6 @@ func (bla *BlockLayoutAlgorithm) collectInlineItems(wdm WritingDirectionMode) (*
 	// text flows through the normal inline pipeline via the ::marker inline
 	// element child created in LayoutTreeBuilder.createMarkerPseudoElement.
 
-	// Phase 1b: Block-level bidi control injection.
-	// CSS Writing Modes §2.2: When a block container has unicode-bidi set
-	// to embed, isolate, bidi-override, isolate-override, or plaintext,
-	// the corresponding Unicode bidi control characters must be injected
-	// around its inline content so the UAX#9 algorithm resolves levels
-	// correctly. This mirrors Blink's InlineItemsBuilder which checks the
-	// block container's own unicode-bidi before processing children.
-	//
-	// The inline-level injection (in collectInlinesRecursive via
-	// injectBidiControlChars) only handles inline elements. Block
-	// containers need their own injection here.
-	injectBlockBidiControls(bla.style, itemsData)
-
 	// Phase 1b: Bidi pipeline (mirrors Blink's BidiParagraph + SegmentText).
 	// Uses a pure-Go UAX#9 resolver (the Go bidi package has a neutral
 	// resolution bug), then strips control chars and splits at level

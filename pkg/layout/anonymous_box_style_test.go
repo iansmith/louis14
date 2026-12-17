@@ -73,7 +73,6 @@ func TestAnonymousBoxesCopyUnicodeBidi(t *testing.T) {
 			t.Errorf("anonymous cell unicode-bidi = %q (present %v), want bidi-override", got, ok)
 		}
 		data := CollectInlines(cell)
-		injectBlockBidiControls(cell.Style(), data)
 		if !strings.Contains(data.TextContent, "‮") || !strings.Contains(data.TextContent, "‬") {
 			t.Errorf("anonymous cell inline content %q lacks the RLO/PDF override the row's bidi-override requires", data.TextContent)
 		}
