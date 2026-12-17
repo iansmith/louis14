@@ -62,7 +62,7 @@ Line numbers alone become noise within ~6 months. SHA-pinned citations make stal
 
 ## Rebasing your own branch (overrides universal §3)
 
-`git push --force-with-lease=<branch>:<pre-rebase SHA> origin <branch>` is allowed for a branch the current session owns, after rebasing it onto the integration branch. Never rebase a worktree a sweep or gate is compiling from, and never push to another session's branch. The `catch-up` skill relies on this.
+`git push --force-with-lease=<branch>:<SHA> origin <branch>` is allowed on a branch this session owns (it created the branch, or the thread's own record names it), after rebasing it onto the integration branch. `<SHA>` is what `origin/<branch>` held at the last fetch before the rebase, not the local pre-rebase head. Before pushing, re-run the targeted tests and the gate against the new merge-base. If the PR was already reviewed, run `/code-review` again before merging. Never rebase a worktree a sweep or gate is compiling from, and never push to another session's branch. The `catch-up` skill relies on this.
 
 ## Ticket notes
 
