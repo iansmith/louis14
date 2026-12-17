@@ -935,17 +935,12 @@ func collectTextNode(
 //	embed             LRE        RLE        PDF
 //	isolate           LRI        RLI        PDI
 //	bidi-override     LRO        RLO        PDF
-//	isolate-override  LRI+LRO    RLI+RLO    PDF+PDI
+//	isolate-override  FSI+LRO    FSI+RLO    PDF+PDI
 //	plaintext         FSI        FSI        PDI
-//
-// isolate-override opens with LRI/RLI where Blink opens with FSI.
 func bidiControls(style *css.Style) []bidiContext {
 	v, _ := style.Get("unicode-bidi")
-	switch v {
-	case "", "normal":
+	if v == "" || v == "normal" {
 		return nil
-	case "plaintext":
-		return []bidiContext{{enter: '\u2068', exit: '\u2069'}} // FSI … PDI
 	}
 	rtl := style.GetDirection() == css.DirectionRTL
 	pick := func(ltr, r rune) rune {
@@ -956,7 +951,10 @@ func bidiControls(style *css.Style) []bidiContext {
 	}
 	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'} // LRO/RLO … PDF
 	isolate := bidiContext{enter: pick('\u2066', '\u2067'), exit: '\u2069'}  // LRI/RLI … PDI
+	firstStrong := bidiContext{enter: '\u2068', exit: '\u2069'}              // FSI … PDI
 	switch v {
+	case "plaintext":
+		return []bidiContext{firstStrong}
 	case "embed":
 		return []bidiContext{{enter: pick('\u202A', '\u202B'), exit: '\u202C'}} // LRE/RLE … PDF
 	case "isolate":
@@ -964,7 +962,7 @@ func bidiControls(style *css.Style) []bidiContext {
 	case "bidi-override":
 		return []bidiContext{override}
 	case "isolate-override":
-		return []bidiContext{isolate, override}
+		return []bidiContext{firstStrong, override}
 	}
 	return nil
 }
