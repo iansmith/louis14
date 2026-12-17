@@ -5742,10 +5742,8 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// Per-character emphasis marks: each mark renders as its own small
 		// rotated off-screen buffer at the annotation-equivalent screen
 		// position. Mirrors louis14's ruby annotation paint structure
-		// (`pkg/layout/inline_layout_ruby.go:60-83`) so emphasis pixels snap
-		// to the same per-fragment math.Round anchors as ruby annotation
-		// pixels — the structural fix for the sub-pixel drift identified in
-		// LOU-162's first attempt (see ticket-active/LOU-162/findings.md).
+		// (`pkg/layout/inline_layout_ruby.go:60-83`) so emphasis pixels land
+		// at the same fractional inline origins as ruby annotation pixels.
 		if layer.TextEmphasisMark != "" {
 			r.drawSidewaysEmphasisMarks(layer, text, box, fontID)
 		}
@@ -6021,7 +6019,7 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	// = HEIGHT in screen after sideways rotation) is markW. Its HEIGHT (block
 	// dimension in horizontal frame, = WIDTH in screen after rotation) covers
 	// the typo ascent + descent of the emphasis font.
-	annotW := int(math.Ceil(markW)) + 1 // small safety margin against int rounding
+	annotW := int(math.Ceil(markW)) + 1 // one column holds the fractional inline origin
 	// Match ruby's annotation line-height = annotation-font-size: ceil(ascent+descent)
 	// with no safety margin. Adding margin shifts the rotated glyph 1 px left in
 	// screen X (the rotation maps the buffer's bottom edge to dest x=0).
@@ -6034,18 +6032,22 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	// Each mark is drawn into its own buffer at its fractional inline
 	// origin, as the rotated text path draws a run (and so a ruby
 	// annotation): the buffer is blitted at whole pixels and the fraction
-	// stays inside it. One column of slack holds the fraction.
-	emphColor := premultipliedRGBA(layer.TextEmphasisColor)
-	markSrc := image.NewRGBA(image.Rect(0, 0, annotW+1, annotH))
-	markRot := image.NewRGBA(image.Rect(0, 0, annotH, annotW+1))
+	// stays inside it. Marks are cached by fraction: in CJK text, where
+	// emphasis is common, advances are whole and the fractions repeat.
+	markSrc := image.NewRGBA(image.Rect(0, 0, annotW, annotH))
 	markDC := r.dc.NewChildContext(markSrc)
-	markDC.SetColor(emphColor)
+	markDC.SetColor(premultipliedRGBA(layer.TextEmphasisColor))
+	marks := map[float64]*image.RGBA{}
 	rotatedMark := func(inlineFrac float64) *image.RGBA {
+		if m, ok := marks[inlineFrac]; ok {
+			return m
+		}
 		clear(markSrc.Pix)
-		clear(markRot.Pix)
 		markDC.DrawText(mark, emphFontID, inlineFrac, emphAscent)
-		rotate90(markRot, markSrc, layer.IsSidewaysRL)
-		return markRot
+		m := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
+		rotate90(m, markSrc, layer.IsSidewaysRL)
+		marks[inlineFrac] = m
+		return m
 	}
 
 	// The loop-invariant screen X of the mark buffer, from Blink's
@@ -6080,7 +6082,7 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 			annotInline := x + (charW-markW)/2
 			// CW marks run top-down from box.Y, CCW marks bottom-up from
 			// box.Y + box.Height.
-			blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+annotInline, box.Y+box.Height-annotInline, annotW+1)
+			blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+annotInline, box.Y+box.Height-annotInline, annotW)
 			r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
 		}
 
