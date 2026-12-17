@@ -78,3 +78,30 @@ func brLines(styles map[*html.Node]*css.Style) []*html.Node {
 	}
 	return nodes
 }
+
+// TestBidiControlsMatchBlinkEnterInline checks the contexts an inline box
+// opens against Blink's EnterInline table (core/layout/inline/
+// inline_items_builder.cc:1546-1585 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestBidiControlsMatchBlinkEnterInline(t *testing.T) {
+	tests := []struct {
+		bidi, dir string
+		want      string // enter then exit control of each context, outermost first
+	}{
+		{"embed", "rtl", "\u202B\u202C"},
+		{"isolate", "ltr", "\u2066\u2069"},
+		{"bidi-override", "rtl", "\u202E\u202C"},
+		{"isolate-override", "rtl", "\u2068\u2069\u202E\u202C"},
+		{"isolate-override", "ltr", "\u2068\u2069\u202D\u202C"},
+		{"plaintext", "rtl", "\u2068\u2069"},
+		{"normal", "rtl", ""},
+	}
+	for _, tt := range tests {
+		var got string
+		for _, c := range bidiControls(makeStyle("unicode-bidi", tt.bidi, "direction", tt.dir)) {
+			got += string(c.enter) + string(c.exit)
+		}
+		if got != tt.want {
+			t.Errorf("%s %s: controls %+q, want %+q", tt.bidi, tt.dir, got, tt.want)
+		}
+	}
+}
