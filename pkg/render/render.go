@@ -5573,13 +5573,26 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			}
 		}
 
-		lhExt := lh + decorExt + topExt             // enlarged buffer height
-		taExt := ta + inlineStartExt + inlineEndExt // enlarged buffer width (inline axis)
-		textOff := topExt                           // srcY where text glyph top lands
+		lhExt := lh + decorExt + topExt                 // enlarged buffer height
+		taExt := ta + inlineStartExt + inlineEndExt + 1 // enlarged buffer width (inline axis), +1 for inlineFrac
+		textOff := topExt                               // srcY where text glyph top lands
+
+		// The buffer is blitted at whole pixels and the run's fractional
+		// inline origin stays inside it (rotatedInlineOrigin); the text
+		// starts at buffer X = textX. Without this a run that starts
+		// mid-pixel, such as the text after a <span>, lands up to half a
+		// pixel away from the same glyphs inside one run.
+		blitY, inlineFrac := rotatedInlineOrigin(rotCW, box.Y, box.Y+box.Height, taExt)
+		if rotCW {
+			blitY -= inlineStartExt
+		} else {
+			blitY += inlineStartExt
+		}
+		textX := float64(inlineStartExt) + inlineFrac
 
 		// Draw horizontal text into an off-screen buffer. Text is painted
-		// at buffer X = inlineStartExt so the inlineStartExt columns to
-		// its left remain available for negative-inset overflow.
+		// at buffer X = textX so the inlineStartExt columns to its left
+		// remain available for negative-inset overflow.
 		src := image.NewRGBA(image.Rect(0, 0, taExt, lhExt))
 		childDC := r.dc.NewChildContext(src)
 		childDC.SetColor(premultipliedRGBA(layer.TextColor))
@@ -5592,14 +5605,14 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		if hasDecor && underBelow {
 			origDC := r.dc
 			r.dc = childDC
-			// virtualBox X = inlineStartExt anchors the inset math so
+			// virtualBox X = textX anchors the inset math so
 			// drawOneAppliedTextDecoration's
 			//   logicalStart = box.X + Inset.InlineStart
 			//   logicalEnd   = box.X + inline size - Inset.InlineEnd
 			// lands the painted rect inside the extended buffer
 			// [0, taExt) — and HasDecoratingBox=true branches anchor
 			// at box.X + DecoratingBoxOffsetX, which stays valid too.
-			virtualBox := &layout.Box{X: float64(inlineStartExt), Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
+			virtualBox := &layout.Box{X: textX, Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
 			r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, false)
 			r.dc = origDC
 			// drawTextDecoration mutates r.dc's color (via r.setColor). Since
@@ -5611,9 +5624,9 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		}
 
 		if features := r.shapeFeatures(fontID, layer.featureInputs()); len(features) > 0 {
-			childDC.DrawTextWithFeatures(text, fontID, float64(inlineStartExt), ascent+float64(textOff), features)
+			childDC.DrawTextWithFeatures(text, fontID, textX, ascent+float64(textOff), features)
 		} else {
-			childDC.DrawText(text, fontID, float64(inlineStartExt), ascent+float64(textOff))
+			childDC.DrawText(text, fontID, textX, ascent+float64(textOff))
 		}
 
 		// Paint decorations into the buffer (Strategy A). Temporarily swap r.dc
@@ -5641,7 +5654,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			if underBelow {
 				// Phase 1 (underline/overline) already ran before glyph drawing.
 				// Phase 2: line-through only, painted after glyphs so it renders over them.
-				virtualBox := &layout.Box{X: float64(inlineStartExt), Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
+				virtualBox := &layout.Box{X: textX, Y: float64(textOff), Width: decorationInlineSize, Height: float64(lhExt)}
 				r.drawTextDecoration(layer, text, virtualBox, fontID, ascent, true)
 			} else if len(layer.AppliedTextDecorations) > 0 {
 				// Above-text underline path: paint each rect manually with the
@@ -5660,8 +5673,8 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 					th := info.computeThickness(td)
 					gap := info.computeUnderlineZeroOffset(td.UnderlinePosition)
 					rectTopSrcY := float64(topExt) - gap - th - td.UnderlineOffset
-					xStart := float64(inlineStartExt)
-					xEnd := float64(inlineStartExt) + decorationInlineSize
+					xStart := textX
+					xEnd := textX + decorationInlineSize
 					// Apply RTL inset swap for all sideways RTL text.
 					// Both sideways-rl and sideways-lr RTL have InlineStart
 					// at high buffer X and InlineEnd at low buffer X,
@@ -5681,24 +5694,10 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		}
 
 		// Rotate pixels 90° into destination (lhExt × taExt) buffer. The
-		// extended buffer width (taExt = ta + inlineStartExt + inlineEndExt)
+		// extended buffer width (taExt = ta + inlineStartExt + inlineEndExt + 1)
 		// carries negative-inset decoration overflow on the inline axis.
 		rot := image.NewRGBA(image.Rect(0, 0, lhExt, taExt))
-		for y := 0; y < lhExt; y++ {
-			for x := 0; x < taExt; x++ {
-				c := src.RGBAAt(x, y)
-				if c.A == 0 {
-					continue
-				}
-				if rotCW {
-					// 90° CW: (x,y) → (lhExt-1-y, x)
-					rot.SetRGBA(lhExt-1-y, x, c)
-				} else {
-					// 90° CCW: (x,y) → (y, taExt-1-x)
-					rot.SetRGBA(y, taExt-1-x, c)
-				}
-			}
-		}
+		rotate90(rot, src, rotCW)
 
 		// Blit position depends on which side of the buffer carries the text:
 		//   below-text (decorExt > 0):
@@ -5720,22 +5719,6 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			blitShift = topExt
 		}
 		blitX := int(math.Round(box.X)) - blitShift
-		// Inline-axis blit shift accounts for the inlineStartExt /
-		// inlineEndExt columns that carry negative-inset overflow.
-		//   CW rotation: low buffer X → low dest Y. Text glyphs sit at
-		//     buffer X = inlineStartExt → dest Y = inlineStartExt; shift
-		//     blitY up by inlineStartExt to land them at dest Y = box.Y.
-		//   CCW rotation: low buffer X → high dest Y. Text glyphs at
-		//     buffer X = inlineStartExt → dest Y = taExt-1-inlineStartExt;
-		//     the inlineEndExt rows extend off the original destination
-		//     bottom, so shift blitY up by inlineEndExt to keep the text
-		//     rows where they were.
-		blitY := int(math.Round(box.Y))
-		if rotCW {
-			blitY -= inlineStartExt
-		} else {
-			blitY -= inlineEndExt
-		}
 		// A central-baseline run decorates line-relative across its advance,
 		// letter- and word-spacing included as Blink's text fragment's inline
 		// size is (measureSegmentAdvance): under- and overlines
@@ -5759,12 +5742,10 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// Per-character emphasis marks: each mark renders as its own small
 		// rotated off-screen buffer at the annotation-equivalent screen
 		// position. Mirrors louis14's ruby annotation paint structure
-		// (`pkg/layout/inline_layout_ruby.go:60-83`) so emphasis pixels snap
-		// to the same per-fragment math.Round anchors as ruby annotation
-		// pixels — the structural fix for the sub-pixel drift identified in
-		// LOU-162's first attempt (see ticket-active/LOU-162/findings.md).
+		// (`pkg/layout/inline_layout_ruby.go:60-83`) so emphasis pixels land
+		// at the same fractional inline origins as ruby annotation pixels.
 		if layer.TextEmphasisMark != "" {
-			r.drawSidewaysEmphasisMarks(layer, text, box, fontID, ta)
+			r.drawSidewaysEmphasisMarks(layer, text, box, fontID)
 		}
 		return
 	}
@@ -5977,25 +5958,49 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	r.setColor(layer.TextColor)
 }
 
+// rotatedInlineOrigin places a rotated run whose buffer is bufW pixels
+// wide on the inline axis. It returns the whole-pixel dest Y to blit the
+// buffer at and the fraction at which to draw inside it, so the run keeps
+// its fractional inline origin as Blink paints it (TextFragmentPainter::
+// Paint, core/paint/text_fragment_painter.cc:369-379, :516-522 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A CW run reads top-down from
+// start (buffer X u lands at dest Y blitY + u); a CCW run reads bottom-up
+// from end (u lands at blitY + bufW - u).
+func rotatedInlineOrigin(cw bool, start, end float64, bufW int) (blitY int, frac float64) {
+	if cw {
+		return int(math.Floor(start)), start - math.Floor(start)
+	}
+	return int(math.Ceil(end)) - bufW, math.Ceil(end) - end
+}
+
+// rotate90 copies src into dst rotated a quarter turn, clockwise when cw.
+// dst is src's height wide and src's width tall.
+func rotate90(dst, src *image.RGBA, cw bool) {
+	w, h := src.Bounds().Dx(), src.Bounds().Dy()
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			c := src.RGBAAt(x, y)
+			if c.A == 0 {
+				continue
+			}
+			if cw {
+				dst.SetRGBA(h-1-y, x, c)
+			} else {
+				dst.SetRGBA(y, w-1-x, c)
+			}
+		}
+	}
+}
+
 // drawSidewaysEmphasisMarks renders text-emphasis marks for a sideways
 // (vertical-rl + text-orientation: sideways / sideways-rl / sideways-lr)
 // text run as per-character mini-fragments. Each mark is drawn into its
-// own small off-screen RGBA, rotated CW/CCW to match the parent's writing
-// mode, and blitted at the annotation-equivalent screen position with
-// `int(math.Round(...))` snapping — mirroring louis14's ruby annotation
-// paint path (`pkg/layout/inline_layout_ruby.go:60-83 @ b555e690`).
-//
-// Why per-fragment rather than drawing into the parent's off-screen
-// buffer: ruby annotations apply `math.Round` at each fragment's blit;
-// the parent text applies `math.Round` once at its own box position. The
-// two snap anchors differ by up to ~1 sub-pixel each, which produces the
-// 1-2 px per-glyph drift observed in LOU-162's first attempt. Snapping
-// per fragment here aligns emphasis pixels with where ruby pixels would
-// snap.
-//
-// ta is the parent's off-screen horizontal-frame text advance, used to
-// place counter-clockwise marks along the inline axis.
-func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box *layout.Box, fontID int32, ta int) {
+// own small off-screen RGBA at its fractional inline origin, rotated CW/CCW
+// to match the parent's writing mode, and blitted at whole pixels, the way
+// the rotated text path paints a ruby annotation
+// (`pkg/layout/inline_layout_ruby.go:60-83 @ b555e690`), so the marks land
+// where the WPT references' ruby annotations do.
+func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box *layout.Box, fontID int32) {
 	mark := layer.TextEmphasisMark
 	emphFontSize := layout.EmphasisMarkFontSize(layer.FontSize)
 	fontPath := r.fontPathForLayer(layer)
@@ -6014,7 +6019,7 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	// = HEIGHT in screen after sideways rotation) is markW. Its HEIGHT (block
 	// dimension in horizontal frame, = WIDTH in screen after rotation) covers
 	// the typo ascent + descent of the emphasis font.
-	annotW := int(math.Ceil(markW)) + 1 // small safety margin against int rounding
+	annotW := int(math.Ceil(markW)) + 1 // one column holds the fractional inline origin
 	// Match ruby's annotation line-height = annotation-font-size: ceil(ascent+descent)
 	// with no safety margin. Adding margin shifts the rotated glyph 1 px left in
 	// screen X (the rotation maps the buffer's bottom edge to dest x=0).
@@ -6024,31 +6029,25 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 		return
 	}
 
-	// Build the mini off-screen buffer ONCE per run. Glyph, font, color, and
-	// rotation orientation are loop-invariant — every character gets the same
-	// rotated mark, just blitted at a different position. Pre-rotating avoids
-	// per-character `image.NewRGBA` + a nested pixel loop in the paint hot path.
+	// Each mark is drawn into its own buffer at its fractional inline
+	// origin, as the rotated text path draws a run (and so a ruby
+	// annotation): the buffer is blitted at whole pixels and the fraction
+	// stays inside it. Marks are cached by fraction: in CJK text, where
+	// emphasis is common, advances are whole and the fractions repeat.
 	markSrc := image.NewRGBA(image.Rect(0, 0, annotW, annotH))
 	markDC := r.dc.NewChildContext(markSrc)
-	emphColor := layer.TextEmphasisColor
-	markDC.SetColor(premultipliedRGBA(emphColor))
-	markDC.DrawText(mark, emphFontID, 0, emphAscent)
-
-	markRot := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
-	for yy := 0; yy < annotH; yy++ {
-		for xx := 0; xx < annotW; xx++ {
-			c := markSrc.RGBAAt(xx, yy)
-			if c.A == 0 {
-				continue
-			}
-			if layer.IsSidewaysRL {
-				// 90° CW: src (x,y) → dest (annotH-1-y, x)
-				markRot.SetRGBA(annotH-1-yy, xx, c)
-			} else {
-				// 90° CCW: src (x,y) → dest (y, annotW-1-x)
-				markRot.SetRGBA(yy, annotW-1-xx, c)
-			}
+	markDC.SetColor(premultipliedRGBA(layer.TextEmphasisColor))
+	marks := map[float64]*image.RGBA{}
+	rotatedMark := func(inlineFrac float64) *image.RGBA {
+		if m, ok := marks[inlineFrac]; ok {
+			return m
 		}
+		clear(markSrc.Pix)
+		markDC.DrawText(mark, emphFontID, inlineFrac, emphAscent)
+		m := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
+		rotate90(m, markSrc, layer.IsSidewaysRL)
+		marks[inlineFrac] = m
+		return m
 	}
 
 	// The loop-invariant screen X of the mark buffer, from Blink's
@@ -6081,13 +6080,10 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 			// `pkg/layout/inline_layout_ruby.go:64-65 @ b555e690`
 			//   `annoOffset += (column.InlineSize - anno.Width) / 2`.
 			annotInline := x + (charW-markW)/2
-			var screenY float64
-			if layer.IsSidewaysRL {
-				screenY = box.Y + annotInline
-			} else {
-				screenY = box.Y + float64(ta) - annotInline - float64(annotW)
-			}
-			r.dc.DrawImage(markRot, screenXi, int(math.Round(screenY)))
+			// CW marks run top-down from box.Y, CCW marks bottom-up from
+			// box.Y + box.Height.
+			blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+annotInline, box.Y+box.Height-annotInline, annotW)
+			r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
 		}
 
 		x += charW
