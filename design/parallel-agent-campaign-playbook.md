@@ -444,7 +444,7 @@ Even with that small loop, you should see 30–60 tests merged in ~2 hours if th
 ## Appendix A — file paths reference
 
 Documents the orchestrator depends on:
-- `/Users/iansmith/louis14/CLAUDE.md` — universal + louis14-specific rules
+- `/Users/iansmith/louis14/CLAUDE.md` — project rules
 - `/Users/iansmith/louis14/design/parallel-agent-campaign-playbook.md` — this file
 - `/tmp/campaign/ledger.md` — live orchestrator log
 - `/tmp/campaign/agents/<NN>-<topic>/{plan,progress}.md` — per-agent

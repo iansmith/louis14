@@ -32,12 +32,8 @@ pkg/visualtest/errors.txt
 # Design docs belong in design/. The negations below are the tracked exceptions.
 /*.md
 !/CLAUDE.md
-# Mirrored universal rules, imported by CLAUDE.md. Must be tracked — a trailing
-# comment here would NOT be a comment (.gitignore only honours # at line start)
-# and would silently make this negation match nothing.
-!/CLAUDE-universal.md
 
-# Personal notes and drafts (CLAUDE-universal.md §8).
+# Personal notes and drafts (CLAUDE.md, Documentation layout).
 /docs/
 # Local scratch output (e.g. reftest sweeps).
 /scratch/

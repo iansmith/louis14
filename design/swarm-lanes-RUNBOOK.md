@@ -100,9 +100,9 @@ Every absolute path you pass to Edit/Write/>-redirect/sed -i/mv/cp/gofmt -w/go b
 
 === PROJECT RULES ===
 - Go: ALWAYS `GOTOOLCHAIN=go1.26.2 /opt/homebrew/bin/go`. NEVER GOWORK=off.
-- Tests-first (§2): the WPT reftest is the spec; confirm RED-for-the-right-reason before, GREEN after.
+- Tests-first (CLAUDE.md, Tests): the WPT reftest is the spec; confirm RED-for-the-right-reason before, GREEN after.
 - ALL tests pass at 0% diff (0.1% is failure). WPT fuzzy tolerance is built in.
-- Blink canonical: mirror Blink type/algorithm; cite symbol+file pinned to Chromium SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. NO per-test constants / Skip() / magic offsets. One source of truth (§5); dedupe (§4).
+- Blink canonical: mirror Blink type/algorithm; cite symbol+file pinned to Chromium SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. NO per-test constants / Skip() / magic offsets. One source of truth; dedupe (CLAUDE.md, Source of truth and Refactoring scope).
 - Commit only to fix/<<LOU-N>>. Never touch master/other branches. Never force-push/reset/--no-verify.
 - HARD RULE — **NEVER `git stash`**. All worktrees share one global stash stack; a stash/pop in your worktree WILL clobber a concurrent lane (see §1 hazard). Use the §4-step-4 WIP-commit + file-swap baseline method instead.
 
@@ -155,7 +155,7 @@ WORKTREE_ROOT / TICKET / BRANCH / PR #<n> url / TARGET DIFF (0%?) / REGRESSION (
 ### Steps (per lane that reports clean)
 a. **Independent regression gate** — in the still-present worktree, in-place file-swap: run the affected section on branch HEAD, then `git checkout origin/master -- <changed files>`, run again, restore with `git checkout HEAD -- <changed files>`; `comm` the FAIL sets → zero new. (Frozen mazzy stays constant.) While here, read the diff to confirm parameters 6 + 8.
 b. `git worktree remove --force <WT>` → in campaign root `git switch fix/LOU-N`.
-c. **`/ticket-merge --pr <N> --strategy merge`** — the orchestrator is the authorized decision-maker, so it **self-approves** the skill's Step-3 confirmation once the parameters hold (no human wait). Real merge commit (§3, never squash); advances LOU-N In Progress → Done; deletes branch; switches root to master.
+c. **`/ticket-merge --pr <N> --strategy merge`** — the orchestrator is the authorized decision-maker, so it **self-approves** the skill's Step-3 confirmation once the parameters hold (no human wait). Real merge commit (CLAUDE.md, Git: never squash); advances LOU-N In Progress → Done; deletes branch; switches root to master.
 d. **`/ticket-archive LOU-N`** — pushes the final task plan as the description + DoD-confirmation comment + findings comment (orchestrator is UNGUARDED, so this always works); moves tracking to `~/.claude/ticket-archive/`.
 e. ff campaign master if needed; append the lane + its gate outcome to `docs/swarm-lanes/RUNLOG-<date>.md`.
 
