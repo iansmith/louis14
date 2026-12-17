@@ -24,12 +24,12 @@ Depends on **mazzy** (`mazarin/textshape`) via a `go.mod` replace pointing at `~
 - **NEVER squash-merge or rebase-merge.** Use `gh pr merge --merge` (real merge commit), so history stays bisectable.
 - Always include the explicit branch name in `git push origin <branch>`.
 - Never `git push --force`, `git reset --hard`, `git commit --no-verify`, `git push --no-verify`, or `gh pr merge --admin` unless the user explicitly asks. When a hook or check fails, fix the underlying issue, don't bypass.
-- **Exception: rebasing your own branch.** `git push --force-with-lease=<branch>:<SHA> origin <branch>` is allowed on a branch this session owns (it created the branch, or the thread's own record names it), after rebasing it onto `master`. `<SHA>` is what `origin/<branch>` held at the last fetch before the rebase, not the local pre-rebase head. Before pushing, re-run the targeted tests and the gate against the new merge-base. If the PR was already reviewed, run `/code-review` again before merging. Never push to another session's branch. The `catch-up` skill relies on this.
+- **Exception: rebasing your own branch.** `git push --force-with-lease=<branch>:<SHA> origin <branch>` is allowed on a branch this session owns (it created the branch, or the thread's own record names it), after rebasing it onto `origin/master`. `<SHA>` is what `origin/<branch>` held at the last fetch before the rebase, not the local pre-rebase head. Before pushing, re-run the targeted tests and the gate against the new merge-base. If the PR was already reviewed, run `/code-review` again before merging. Never push to another session's branch. The `catch-up` skill relies on this.
 - Create new commits rather than amending. The single exception: amending one fresh, unpushed commit on a solo branch (e.g. a WIP commit).
 - **Commit before any checkout or branch switch**, even as a WIP commit; run `git status --short` first. A stray checkout once wiped uncommitted fix and test edits.
 - **One ticket, one branch, one PR, always cut from `master`.** Never branch off another feature branch: the PR would carry the other ticket's work, review and test evidence. If you need unmerged work, wait for it to merge or raise the dependency.
 - **The expected shape is two commits: RED test, then implementation.** More is fine when the work warrants it, but every commit must belong to the branch's one ticket; a cleanup noticed in passing goes on its own branch.
-- **Before opening the PR, `git log master..<branch>` must list only this ticket's commits.** If it shows another ticket's work, rebase onto `master` and re-run the tests: results from the stacked branch never showed this change green on its own.
+- **Before opening the PR, `git log origin/master..<branch>` (after a fetch) must list only this ticket's commits.** If it shows another ticket's work, rebase onto `origin/master` and re-run the tests: results from the stacked branch never showed this change green on its own.
 
 ## Refactoring scope
 
@@ -47,7 +47,7 @@ Depends on **mazzy** (`mazarin/textshape`) via a `go.mod` replace pointing at `~
 
 - Commit and push before launching worktree agents — worktrees start from HEAD, not the working directory.
 - **Never use `open` to display files** unless the user explicitly asks, and tell every agent the same.
-- In every agent prompt: work on a separate branch in a separate worktree prepared with `/Users/iansmith/louis14/.claude/setup-worktree.sh` (gitignored, so it exists only in the main tree); commit only to that branch; commit and report at each milestone; and restate the project rules the task needs, since an agent started fresh has no context.
+- In every agent prompt: work on a separate branch in a separate worktree prepared with `/Users/iansmith/louis14/.claude/setup-worktree.sh` (gitignored, so it exists only in the main tree); commit only to that branch; commit and report at each milestone; and restate verbatim the project rules the task needs, since an agent started fresh has no context.
 - A `/code-review` or other forked agent must never `git checkout` in `~/louis14`; pass "read via git show/diff or a scratch worktree; never checkout in /Users/iansmith/louis14" in its arguments. Before merging, check `git -C ~/louis14 status -sb` shows `## master`.
 
 ## Environment
@@ -63,7 +63,7 @@ Depends on **mazzy** (`mazarin/textshape`) via a `go.mod` replace pointing at `~
 ## Automated PR review
 
 - **Claude `/code-review` is the only review that gates a merge.** Every PR gets it; a PR is reviewed once it is clean.
-- **CodeRabbit is opportunistic: look once before merging, never wait for it, never post `@coderabbitai review`.** A real review: verify each finding against the code, apply the real ones, say which you refuted and why. A notice (`Review limit reached`, or `auto reviews are disabled`) or silence: merge on the Claude review.
+- **CodeRabbit is opportunistic: look once before merging, never wait for it, never post `@coderabbitai review`.** A real review: verify each finding against the code, apply the real ones, say which you refuted and why. A notice (`Review limit reached`, or `auto reviews are disabled` because the base is not the default branch) is not a clean pass; it and silence both mean: merge on the Claude review.
 - `/simplify` preempts review findings; it does not replace the review.
 
 ## Adding a new rule
@@ -90,7 +90,7 @@ GOTOOLCHAIN=go1.26.2 /opt/homebrew/bin/go <command>
 ## Test execution discipline
 
 - During feature work, run only the specific tests associated with the feature — typically **1 to 4 tests**.
-- **Gate each PR with `python3 scripts/wpt-gate.py [--base-tree <tree at the merge-base>] <worktree> <section>...`** on the section holding the fixed test, plus other sections only where the change carries real risk (a shared file, a default that affects every element). `--base-tree` is needed when `scratch/baseline-<merge-base>/` has no fail list for a section; the gate then sweeps that tree. Merge only if it exits 0. This overrides ticket definitions of done that say "full corpus".
+- **Gate each PR with `python3 scripts/wpt-gate.py [--base-tree <tree at the merge-base>] <worktree> <section>...`** on the section holding the fixed test, plus other sections only where the change carries real risk (a shared file, a default that affects every element). `--base-tree` is needed when `scratch/baseline-<merge-base>/` has no fail list for a section; the gate then sweeps that tree. Merge only if it exits 0; if it lists new failures on tests Chrome or Edge also fails, explain each in the PR. This overrides ticket definitions of done that say "full corpus".
 - **The full corpus** (`scripts/wpt-full-sweep.sh`) runs **every 10 engine merges** or on explicit request, then rebuild the queue with `scripts/wpt-inventory.py`. Never run it per ticket.
 - **A sweep's baseline is `git merge-base HEAD origin/master`**, never an assumed cut point. Unexplained flips in sections the change can't touch mean the base and baseline don't match.
 - **Never edit, commit or rebase a tree a sweep or gate is compiling from** until it finishes: a result must describe exactly one head. Do other work in a different worktree meanwhile; if a change does land in the swept tree, stop the sweep and re-run it on the new head.
@@ -104,7 +104,7 @@ The louis14 codebase is modeled on Blink's LayoutNG. When starting work on a new
 
 - **The Blink survey is per work item**, not a one-time chapter at the top of the plan. Every numbered work item in a plan doc cites the Blink type, algorithm, or file it mirrors, or notes `no Blink analog: <reason>`.
 - When porting a Blink primitive, place it in the louis14 package that mirrors Blink's *source location*. E.g. `platform/geometry/layout_unit.h` → `pkg/geometry/layoutunit`; `core/layout/geometry/physical_rect.h` → `pkg/geometry`.
-- **Mimic Chrome over approximations.** When louis14 carries a documented approximation that differs from Blink, replace it with Blink's behavior (own branch, RED test, gate) rather than keeping the divergence.
+- **Mimic Chrome over approximations.** When louis14 carries a documented approximation that differs from Blink, replace it with Blink's behavior (own branch, RED test, gate) rather than keeping the divergence, unless a memory note records that Ian chose to keep it (e.g. horizontal text-decoration-skip-spaces trimming).
 
 ### Blink citation discipline
 
@@ -125,10 +125,11 @@ Every Blink citation (path, line, type name, behavior claim) **MUST** include th
 `~/louis14` owns `master` and stays on it. Work each ticket in its own worktree cut from `origin/master`, one at a time:
 
 ```
+git fetch origin
 git worktree add -b <type>/LOU-N .claude/worktrees/<name> origin/master
 /Users/iansmith/louis14/.claude/setup-worktree.sh /Users/iansmith/louis14/.claude/worktrees/<name>
 ```
 
-- **`setup-worktree.sh`** links the gitignored fonts (`fonts/`, about 180 files), the gitignored WPT testdata fonts and support files, and `../mazzy` (for `go.mod`'s replace), and fails loudly if any are missing. Without them reftests silently fall back to other fonts and fail. Never run it on the main tree.
+- **`setup-worktree.sh`** links the gitignored fonts (`fonts/`, about 180 files), the gitignored WPT testdata fonts and support files, and `../mazzy` (for `go.mod`'s replace), and fails loudly if the fonts or `../mazzy` are missing (it does not check the testdata links). Without them reftests silently fall back to other fonts and fail. Never run it on the main tree.
 - **Never check out `master` in a worktree**, even to probe old behavior. Read master's files with `git show origin/master:path`; run master's code from a detached scratch worktree.
-- A worktree agent writes **only** under its own worktree root: every absolute path in Edit / Write / `>` / `sed -i` / `mv` / `cp` / `gofmt -w` / `go build -o` must start with it. An edit at the main-tree path is a silent no-op for the agent's branch and dirties `~/louis14`. Pass the root in the brief and have the agent check `pwd` before writing.
+- A worktree agent writes **only** under its own worktree root: every absolute path in Edit / Write / `>` / `sed -i` / `mv` / `cp` / `gofmt -w` / `go build -o` must start with it. An edit at the main-tree path is a silent no-op for the agent's branch and dirties `~/louis14`. Pass the root in the brief and have the agent check `pwd` before writing. `setup-worktree.sh` is the one sanctioned exception: it creates `.claude/worktrees/mazzy` and edits `.git/info/exclude`.
