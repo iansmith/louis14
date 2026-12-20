@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // onLineDecorator tracks one inline element on a line that declares a
@@ -370,6 +371,14 @@ func computeDecoratingBoxMetadataPerLine(
 	}
 
 	return out
+}
+
+// PrimaryFontPath returns the path of the primary font of a decorating
+// box's style, the font a painter reads the box's decoration metrics from
+// (Blink's DecoratingBox::GetUsedFont, core/paint/decorating_box.h:57 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, through UsedFont::PrimaryFont).
+func PrimaryFontPath(style *css.Style, fonts text.FontConfig) string {
+	return resolvePrimaryFontPath(style, fonts)
 }
 
 // appliedDecorationsOf returns the decorations item's style applies, nil

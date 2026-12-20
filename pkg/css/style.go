@@ -13097,7 +13097,8 @@ type AppliedTextDecoration struct {
 	// AppliedTextDecorations vectors are cloned, so every copy points back to
 	// the same source style. A highlight layer's entry, built at paint time
 	// (render.highlightPartDecorations), carries the text fragment's style
-	// instead, read for its direction only.
+	// instead. The painters read the decorating box's direction and font
+	// from it.
 	SourceStyle *Style
 
 	// Decorating-box fragment-continuity metadata (LOU-149 Phase 4). Mirrors
