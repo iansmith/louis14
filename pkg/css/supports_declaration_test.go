@@ -31,9 +31,23 @@ func TestSupportsDeclaration_ValueIsParsed(t *testing.T) {
 		{"position", "bogus", false},
 		{"border-top-color", "rainbow", false},
 		{"border-left-color", "var(--c, rainbow)", true},
-		// A shorthand is supported when its longhands parse.
+		{"background-color", "myenv(test)", false},
+		{"background-image", "ENV(x)", true},
+		{"position", "env(x)", true},
+		// Colors the declaration parser keeps unchecked.
+		{"outline-color", "rainbow", false},
+		{"outline-color", "green", true},
+		{"outline-color", "-webkit-focus-ring-color", true},
+		{"Text-Decoration-Color", "rainbow", false},
+		{"text-decoration-color", "currentcolor", true},
+		{"text-emphasis-color", "rainbow", false},
+		{"accent-color", "rainbow", false},
+		{"accent-color", "auto", true},
+		{"accent-color", "green", true},
+		// A shorthand none of whose longhands parse is unsupported.
 		{"border-color", "rainbow", false},
 		{"border-color", "green red", true},
+		// Other values the declaration parser drops.
 		{"background-image", "rainbow", false},
 		{"background-image", "linear-gradient(red, blue)", true},
 		{"column-count", "-1", false},

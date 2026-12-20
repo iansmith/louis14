@@ -3047,25 +3047,69 @@ func isValidDeclarationValue(s string) bool {
 
 // isSupportedDeclaration reports whether @supports counts property: value
 // as supported: the property is known and the declaration parser keeps the
-// declaration, so a value is checked exactly as a style rule's is
+// declaration, so a value is checked as a style rule's is
 // (CSSParserImpl::ConsumeSupportsDeclaration, core/css/parser/
 // css_parser_impl.cc:623-635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
 // ConsumeDeclaration, then !parsed_properties_.empty()). A property whose
-// value the parser does not check takes any value here too, except
-// position, whose keywords @supports checked before the parser did.
+// value the parser does not check takes any value here too, except the
+// ones supportsOnlyValueCheck names.
 func isSupportedDeclaration(property, value string) bool {
 	if !isSupportedCSSProperty(property) {
 		return false
 	}
-	// The declaration parser keeps any position value.
-	if strings.EqualFold(property, "position") && !isDeferredOrCSSWideValue(value) {
-		switch strings.ToLower(value) {
-		case "static", "relative", "absolute", "fixed", "sticky":
-		default:
-			return false
-		}
+	// A CSS-wide keyword, or a value holding a var(), attr() or env()
+	// reference, parses for every property (CSSPropertyParser::
+	// ParseValueStart, core/css/parser/css_property_parser.cc:135-232 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b: ParseCSSWideKeyword, then
+	// an unparsed declaration when the value holds a reference).
+	if isDeferredOrCSSWideValue(value) || containsEnvFunction(value) {
+		return true
+	}
+	if !supportsOnlyValueCheck(ResolveCSSPropertyID(strings.ToLower(property)), value) {
+		return false
 	}
 	return len(parseDeclarations(property+":"+value).Declarations) > 0
+}
+
+// supportsOnlyValueCheck is the value check @supports makes for a property
+// whose value the declaration parser keeps unchecked: the position
+// keywords, and the color longhands isColorProperty does not name. Blink
+// parses each with ConsumeColor, accent-color after trying auto
+// (OutlineColor and AccentColor::ParseSingleValue,
+// core/css/properties/longhands/longhands_custom.cc:7529-7548 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). column-rule-color is not
+// here: Blink parses it as a list (ColumnRuleColor::ParseSingleValue,
+// longhands_custom.cc:2669).
+func supportsOnlyValueCheck(property, value string) bool {
+	switch property {
+	case "position":
+		switch strings.ToLower(value) {
+		case "static", "relative", "absolute", "fixed", "sticky":
+			return true
+		}
+		return false
+	case "accent-color":
+		return strings.EqualFold(value, "auto") || isValidColorValue(value)
+	case "outline-color", "text-decoration-color", "text-emphasis-color":
+		return isValidColorValue(value)
+	}
+	return true
+}
+
+// containsEnvFunction reports whether s holds an env() function token.
+func containsEnvFunction(s string) bool {
+	lower := strings.ToLower(s)
+	for i := 0; ; {
+		j := strings.Index(lower[i:], "env(")
+		if j < 0 {
+			return false
+		}
+		j += i
+		if j == 0 || !isNameCodePoint(lower[j-1]) {
+			return true
+		}
+		i = j + 4
+	}
 }
 
 // isSupportedCSSProperty returns true for properties louis14 recognizes for
@@ -4812,13 +4856,6 @@ func isValidColorValue(value string) bool {
 	// CSS-wide keywords (CSS Cascade 4 §6.1), var() and attr() (CSS Values
 	// 5 §11.5) are resolved at cascade time, so they are valid here.
 	if isDeferredOrCSSWideValue(value) {
-		return true
-	}
-	// env() is a reference too, substituted with var() (substituteVarAndEnv;
-	// CSSVariableParser's kEnv case, core/css/parser/
-	// css_variable_parser.cc:582-588 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if strings.Contains(lower, "env(") {
 		return true
 	}
 	// light-dark() is a valid deferred color function resolved at cascade time
