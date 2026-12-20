@@ -140,6 +140,9 @@ func (t textDecorationInfo) computeThickness(td css.AppliedTextDecoration) float
 	thickness := autoThickness
 	switch td.Thickness.Kind {
 	case css.TextDecorationThicknessFromFont:
+		// Zero is a font without a post table, and also one whose
+		// thickness mazarin truncates to zero (under 1/64px), which Blink
+		// floors at 1px: what autoThickness gives while it is 1px.
 		if fromFont := t.underlineThicknessFromFont(td); fromFont > 0 {
 			thickness = fromFont
 		}

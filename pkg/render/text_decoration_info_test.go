@@ -83,7 +83,7 @@ func TestOverlineRectTop_GrowsUpFromBoxTop(t *testing.T) {
 	// [paint_overline_offset, paint_overline_offset + thickness], which
 	// places the rect's BOTTOM at TextTop. louis14's computeOverlineLineY
 	// returns the TextTop position (box.Y); the rect TOP for the SOLID paint
-	// is therefore `box.Y - thickness`.
+	// is therefore `box.Y - floor(thickness)` (overlineRectTop).
 	box := &layout.Box{Y: 60} // text fragment shifted by `top: 3em` on a 20px font
 	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
 	td := css.AppliedTextDecoration{
@@ -96,7 +96,7 @@ func TestOverlineRectTop_GrowsUpFromBoxTop(t *testing.T) {
 
 	textTop := info.computeOverlineLineY()
 	thickness := info.computeThickness(td)
-	rectTop := textTop - thickness
+	rectTop := info.overlineRectTop(thickness)
 	rectBottom := rectTop + thickness
 
 	if textTop != box.Y {

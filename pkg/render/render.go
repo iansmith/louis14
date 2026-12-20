@@ -6989,12 +6989,10 @@ func (r *Renderer) drawOneAppliedTextDecoration(td css.AppliedTextDecoration, in
 	if !onlyLineThrough && td.Lines.Has(css.TextDecorationLineOverline) {
 		// computeOverlineLineY returns the TextTop position (box.Y), which
 		// is the stroke center for the non-solid path (matches the
-		// pre-port baseline). Blink's overline rect spans
-		// [TextTop - thickness, TextTop], so for the SOLID path the rect
-		// TOP is `TextTop - thickness` (overline grows UPWARD from
-		// text-top — see text-decoration-thickness-overline-001).
-		top := info.overlineRectTop(thickness)
-		paintLine(top, top+thickness, -doubleOffsetFromThickness(thickness), true)
+		// pre-port baseline). Blink's solid overline rect ends at
+		// text-top and grows UPWARD (see
+		// text-decoration-thickness-overline-001).
+		paintLine(info.overlineRectTop(thickness), info.computeOverlineLineY(), -doubleOffsetFromThickness(thickness), true)
 	}
 	if onlyLineThrough && td.Lines.Has(css.TextDecorationLineLineThrough) {
 		// Line-through stays stroke-centered for all styles. Blink centers

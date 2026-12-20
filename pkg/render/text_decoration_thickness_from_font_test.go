@@ -137,7 +137,7 @@ func TestTextDecorationThicknessFromFont_HighlightLayer(t *testing.T) {
 // 84-85, same SHA), so a fractional from-font thickness paints what the
 // whole pixels below it do: Thick at 58px is 5.66px, painted as 5px is.
 func TestTextDecorationThicknessFromFont_FractionalPaintsAsItsFloor(t *testing.T) {
-	render := func(line, writingMode, thickness string) *image.RGBA {
+	page := func(line, writingMode, thickness string) *image.RGBA {
 		return fromFontPage(t, fromFontDocument(t, "",
 			`<div style="margin: 20px; font-size: 58px; text-decoration: `+line+` blue; text-decoration-skip-ink: none; text-decoration-thickness: `+thickness+`; `+writingMode+`">aaGaa</div>`))
 	}
@@ -153,7 +153,7 @@ func TestTextDecorationThicknessFromFont_FractionalPaintsAsItsFloor(t *testing.T
 		{"underline", "writing-mode: sideways-rl"},
 		{"underline", "writing-mode: sideways-lr"},
 	} {
-		fromFont, want := render(tc.line, tc.writingMode, "from-font"), render(tc.line, tc.writingMode, "5px")
+		fromFont, want := page(tc.line, tc.writingMode, "from-font"), page(tc.line, tc.writingMode, "5px")
 		if got := decorationLineThickness(want, tc.writingMode != ""); got != 5 {
 			t.Errorf("%s %q: the 5px line is %dpx thick", tc.line, tc.writingMode, got)
 		}
