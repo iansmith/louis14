@@ -5139,6 +5139,36 @@ func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
 		layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 }
 
+// primaryFontPathForLayer is the path of the primary font of layer's text
+// style (Blink's Font::PrimaryFont), which fontPathForLayer's font is
+// unless that family's unicode-range leaves out the space.
+func (r *Renderer) primaryFontPathForLayer(layer *PaintLayer) string {
+	return r.fonts.FontPathForStrut(
+		layer.FontFamily, layer.FontSelection,
+		layer.FontMono, layer.FontAhem,
+		layer.FontSynthesisWeight, layer.FontSynthesisStyle)
+}
+
+// usedFontUnderlineThickness returns textDecorationInfo's reader of that
+// name for layer's text. The thickness is the primary font's post table
+// value at the font's size (SimpleFontData::PlatformInit,
+// platform/fonts/simple_font_data.cc:139-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); mazarin's metrics do not tell
+// a missing post table from a zero thickness.
+func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decoratingBox *css.Style) float64 {
+	return func(decoratingBox *css.Style) float64 {
+		fontPath, fontSize := r.primaryFontPathForLayer(layer), layer.FontSize
+		if decoratingBox != nil {
+			fontPath, fontSize = layout.PrimaryFontPath(decoratingBox, r.fonts), decoratingBox.GetUsedFontSize()
+		}
+		fontID := r.openFont(fontPath, fontSize)
+		if fontID < 0 {
+			return 0
+		}
+		return float64(r.dc.GetFontMetrics(fontID).UnderlineThickness) / 64
+	}
+}
+
 // measureSegmentAdvance measures the inline-axis advance of text exactly
 // as drawTextSegment's own letter-spacing/word-spacing branch (further
 // below in this file) would draw it — i.e. INCLUDING the per-character
@@ -5301,7 +5331,7 @@ func uprightVerticalAdvances(layer *PaintLayer, str string, fontPath string) []f
 // (HighlightStyleUtils::ResolveColorsFromPreviousLayer,
 // core/highlight/highlight_style_utils.cc:544-577). A layer's decoration
 // decorates the fragment itself, so its SourceStyle, which gives the
-// painters the decorating box's direction, is fragmentStyle: a highlight
+// painters the decorating box's direction and font, is fragmentStyle: a highlight
 // pseudo style inherits its direction from the parent highlight style,
 // not from the originating element.
 func highlightPartDecorations(originating, layers []css.AppliedTextDecoration, originatingColor, partColor css.Color, fragmentStyle *css.Style) []css.AppliedTextDecoration {
@@ -5480,7 +5510,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		underBelow := (rotCW && !underToRight) || (!rotCW && underToRight)
 		if hasDecor && len(layer.AppliedTextDecorations) > 0 {
 			virtualBox := &layout.Box{X: 0, Y: 0, Width: decorationInlineSize, Height: float64(lh)}
-			tmpInfo := newVerticalTextDecorationInfo(virtualBox, decorationInlineSize, layer.FontSize, ascent, descent, 0, layer.blockUnderDirection())
+			tmpInfo := newVerticalTextDecorationInfo(virtualBox, decorationInlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), layer.blockUnderDirection())
 			for _, td := range layer.AppliedTextDecorations {
 				if !td.Lines.Has(css.TextDecorationLineUnderline) {
 					continue
@@ -5665,7 +5695,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 				// fragment flags gate inset application at the decorating-
 				// box edges so interior line breaks don't extend at the line
 				// wrap. Mirrors drawOneAppliedTextDecoration's logic.
-				info := newVerticalTextDecorationInfo(&layout.Box{X: 0, Width: decorationInlineSize}, decorationInlineSize, layer.FontSize, ascent, descent, 0, layer.blockUnderDirection())
+				info := newVerticalTextDecorationInfo(&layout.Box{X: 0, Width: decorationInlineSize}, decorationInlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), layer.blockUnderDirection())
 				for _, td := range layer.AppliedTextDecorations {
 					if !td.Lines.Has(css.TextDecorationLineUnderline) {
 						continue
@@ -6557,10 +6587,7 @@ func (r *Renderer) drawTextDecoration(layer *PaintLayer, text string, box *layou
 	}
 
 	if len(layer.AppliedTextDecorations) > 0 {
-		// TODO: pass the font's underline-thickness metric here once it's
-		// plumbed through textshape.FontMetrics; 0 makes from-font fall back
-		// to auto (which is correct, just lossy).
-		info := newTextDecorationInfo(box, inlineSize, layer.FontSize, ascent, descent, 0)
+		info := newTextDecorationInfo(box, inlineSize, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer))
 		// CSS Text Decor 4 §1.1.5 text-decoration-skip-ink: when `auto`
 		// (default), the under/overline is interrupted where it crosses a
 		// glyph's ink bounding box.
@@ -7012,7 +7039,7 @@ func (r *Renderer) drawLineRelativeTextDecoration(layer *PaintLayer, box *layout
 	// side (shouldFlipUnderlineAndOverline).
 	dir := blockUnderLeft
 
-	info := newVerticalTextDecorationInfo(box, inlineLen, layer.FontSize, ascent, descent, 0, dir)
+	info := newVerticalTextDecorationInfo(box, inlineLen, layer.FontSize, ascent, descent, r.usedFontUnderlineThickness(layer), dir)
 	info.flipUnderlineAndOverline = shouldFlipUnderlineAndOverline(layer)
 
 	if len(layer.AppliedTextDecorations) > 0 {

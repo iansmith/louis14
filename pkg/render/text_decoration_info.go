@@ -54,10 +54,15 @@ type textDecorationInfo struct {
 	ascent   float64 // font ascent in pixels (from baseline)
 	descent  float64 // font descent in pixels (from baseline; non-negative)
 
-	// underlineThicknessFromFont is the font's native underline-thickness
-	// metric, used when text-decoration-thickness: from-font. Zero means the
-	// metric was not available — fall back to auto.
-	underlineThicknessFromFont float64
+	// usedFontUnderlineThickness reads the underline thickness, in pixels,
+	// of a decoration's used font (Blink's UsedFont::UnderlineThickness,
+	// core/layout/inline/used_font.cc:34-42 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the primary font of
+	// decoratingBox's style, or of the decorated fragment's own when
+	// decoratingBox is nil. Zero, or a nil reader, means the font has no
+	// usable value. It is called only for text-decoration-thickness:
+	// from-font, so a run pays for the lookup only then.
+	usedFontUnderlineThickness func(decoratingBox *css.Style) float64
 
 	// axis and underDir encode the writing-mode axis swap for vertical-rl/-lr.
 	// Horizontal LTR: axis=decorationAxisHorizontal, underDir=blockUnderDown.
@@ -72,16 +77,15 @@ type textDecorationInfo struct {
 }
 
 // newTextDecorationInfo constructs the geometry helper for a single text run.
-// underlineThicknessFromFont is the font's native underline-thickness metric
-// in pixels, or 0 if unavailable; on 0 the from-font path falls back to auto.
-func newTextDecorationInfo(box *layout.Box, width, fontSize, ascent, descent, underlineThicknessFromFont float64) textDecorationInfo {
+// usedFontUnderlineThickness is textDecorationInfo's field of that name.
+func newTextDecorationInfo(box *layout.Box, width, fontSize, ascent, descent float64, usedFontUnderlineThickness func(*css.Style) float64) textDecorationInfo {
 	return textDecorationInfo{
 		box:                        box,
 		width:                      width,
 		fontSize:                   fontSize,
 		ascent:                     ascent,
 		descent:                    math.Abs(descent),
-		underlineThicknessFromFont: underlineThicknessFromFont,
+		usedFontUnderlineThickness: usedFontUnderlineThickness,
 		// axis=decorationAxisHorizontal, underDir=blockUnderDown are zero values.
 	}
 }
@@ -98,38 +102,32 @@ func newTextDecorationInfo(box *layout.Box, width, fontSize, ascent, descent, un
 // rotating the canvas (ConcatCTM at text_fragment_painter.cc:1002-1009 @
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). louis14's equivalent is
 // carrying the axis flag on the struct and using perpendicular compute methods.
-func newVerticalTextDecorationInfo(box *layout.Box, length, fontSize, ascent, descent, underlineThicknessFromFont float64, dir blockUnderDir) textDecorationInfo {
-	return textDecorationInfo{
-		box:                        box,
-		width:                      length, // inline extent = physical height for vertical
-		fontSize:                   fontSize,
-		ascent:                     ascent,
-		descent:                    math.Abs(descent),
-		underlineThicknessFromFont: underlineThicknessFromFont,
-		axis:                       decorationAxisVertical,
-		underDir:                   dir,
-	}
+func newVerticalTextDecorationInfo(box *layout.Box, length, fontSize, ascent, descent float64, usedFontUnderlineThickness func(*css.Style) float64, dir blockUnderDir) textDecorationInfo {
+	info := newTextDecorationInfo(box, length, fontSize, ascent, descent, usedFontUnderlineThickness)
+	info.axis = decorationAxisVertical
+	info.underDir = dir
+	return info
 }
 
 // computeThickness resolves an AppliedTextDecoration's thickness to a pixel
-// value. Mirrors Blink's `ComputeDecorationThickness` free function at
-// core/paint/text_decoration_info.cc:65-83 (SHA 4883d11f).
+// value: Blink's ComputeDecorationThickness (core/paint/
+// text_decoration_info.cc:65-92 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// under TextDecorationInfo::ComputeThickness's 1px floor for non-SVG text
+// (:429-452).
 //
-//	auto       → fontSize / 10
-//	from-font  → font's underline-thickness metric; fall back to auto if 0
-//	length     → raw pixels, then roundf
+//	auto       → autoThickness, below
+//	from-font  → the used font's underline thickness, unrounded; the auto
+//	             thickness when the font has no usable value
+//	length     → the pixels, rounded (roundf)
 //
 // Percentages are resolved at cascade time against the computed (pre-
 // `font-size-adjust`) font-size — see GetTextDecorationThicknessResolved.
 // This matches Blink's call to FloatValueForLength against `used_font.UsedSize()`
 // = `ComputedSize() * text_fit_scaling_factor_`, where ComputedSize is the
 // specified size with min-font-size + zoom but NOT `font-size-adjust`.
-//
-// Per Blink's outer ComputeThickness wrapper (cc:272-295), the final value is
-// floored at 1px for non-SVG text.
 func (t textDecorationInfo) computeThickness(td css.AppliedTextDecoration) float64 {
-	// Blink's auto formula is `fontSize/10` (text_decoration_info.cc:65-83 @
-	// SHA 4883d11f). louis14's pre-port renderer used a hardcoded 1.0 instead;
+	// Blink's auto thickness is used_font.UsedSize() / 10 (:68-69).
+	// louis14's pre-port renderer used a hardcoded 1.0 instead;
 	// WPT references in css-text-decor were authored against that 1.0
 	// baseline. Keeping 1.0 here preserves the pre-existing pixel-exact
 	// rendering for tests like text-decoration-style-multiple while still
@@ -137,18 +135,35 @@ func (t textDecorationInfo) computeThickness(td css.AppliedTextDecoration) float
 	// pre-port code resolved correctly per spec).
 	const autoThickness = 1.0
 
+	thickness := autoThickness
 	switch td.Thickness.Kind {
-	case css.TextDecorationThicknessAuto:
-		return autoThickness
 	case css.TextDecorationThicknessFromFont:
-		if t.underlineThicknessFromFont > 0 {
-			return math.Max(1.0, t.underlineThicknessFromFont)
+		if fromFont := t.underlineThicknessFromFont(td); fromFont > 0 {
+			thickness = fromFont
 		}
-		return autoThickness
 	case css.TextDecorationThicknessLength:
-		return math.Max(1.0, math.Round(td.Thickness.Value))
+		thickness = math.Round(td.Thickness.Value)
 	}
-	return math.Max(1.0, autoThickness)
+	return math.Max(1.0, thickness)
+}
+
+// underlineThicknessFromFont is the underline thickness of td's used font,
+// the font TextDecorationInfo::ResolveDecorationAt gives the decoration
+// (core/paint/text_decoration_info.cc:187-243 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the decorating box's, unless
+// its writing mode is not horizontal (:202-215), where the decorated
+// fragment's own stands in. td.SourceStyle is the decorating box's style.
+// A highlight's own decoration has no decorating box
+// (ShouldUseDecoratingBox, :55-63); its SourceStyle is the fragment's
+// (highlightPartDecorations), which names the same font.
+func (t textDecorationInfo) underlineThicknessFromFont(td css.AppliedTextDecoration) float64 {
+	if t.usedFontUnderlineThickness == nil {
+		return 0
+	}
+	if td.SourceStyle != nil && layout.NewWritingDirectionMode(td.SourceStyle).IsHorizontal() {
+		return t.usedFontUnderlineThickness(td.SourceStyle)
+	}
+	return t.usedFontUnderlineThickness(nil)
 }
 
 // baselineRelativeOffset returns the perpendicular distance from the box edge to

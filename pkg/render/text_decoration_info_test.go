@@ -23,7 +23,7 @@ import (
 func TestUnderlineRectTop_GrowsDownFromLineY(t *testing.T) {
 	// Ahem-like metrics at font-size 20px: ascent=16, descent=4.
 	box := &layout.Box{Y: 0}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, 0)
+	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineUnderline,
 		Style: "solid",
@@ -61,7 +61,7 @@ func TestUnderlineRectTop_GrowsDownFromLineY(t *testing.T) {
 // :246-249 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestUnderlineMovesByTheOffsetFromTheDecoratingBox(t *testing.T) {
 	box := &layout.Box{Y: 30}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, 0)
+	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
 	td := css.AppliedTextDecoration{
 		Lines:                   css.TextDecorationLineUnderline,
 		Style:                   "solid",
@@ -85,7 +85,7 @@ func TestOverlineRectTop_GrowsUpFromBoxTop(t *testing.T) {
 	// returns the TextTop position (box.Y); the rect TOP for the SOLID paint
 	// is therefore `box.Y - thickness`.
 	box := &layout.Box{Y: 60} // text fragment shifted by `top: 3em` on a 20px font
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, 0)
+	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineOverline,
 		Style: "solid",
@@ -121,7 +121,7 @@ func TestUnderlineRectCoversBoxBelowAfterRelativeBottomShift(t *testing.T) {
 	// [-84, -4] — entirely above the visible #box (0..20). The Blink-faithful
 	// rect-top semantics paints [-44, +36], covering 0..20 as required.
 	box := &layout.Box{Y: -60}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, 0)
+	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineUnderline,
 		Style: "solid",
@@ -150,7 +150,7 @@ func TestOverlineRectCoversBoxAboveAfterRelativeTopShift(t *testing.T) {
 	//   #box has visible region 0..20; #text shifted by `top: 3em` (+60).
 	// Overline grows UP from text-top to cover the box.
 	box := &layout.Box{Y: 60}
-	info := newTextDecorationInfo(box, 80, 20, 16, 4, 0)
+	info := newTextDecorationInfo(box, 80, 20, 16, 4, nil)
 	td := css.AppliedTextDecoration{
 		Lines: css.TextDecorationLineOverline,
 		Style: "solid",
