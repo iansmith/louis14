@@ -123,7 +123,9 @@ func (r *SVGRoot) LocalTransform() geometry.AffineTransform {
 }
 
 // UpdateSVGLayout runs the SVG layout pass over the subtree and the
-// resources declared in it. Mirrors Blink's LayoutSVGRoot::LayoutRoot.
+// resources declared in it. Mirrors the content layout of Blink's
+// LayoutSVGRoot::LayoutRoot (core/layout/svg/layout_svg_root.cc:152-201 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *SVGRoot) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
 	combined := layoutSVGChildren(r.Children, info)
 	// Resource elements are hoisted out of Children into the registry;

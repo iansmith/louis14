@@ -26,8 +26,10 @@ import (
 // Not ported: the cull rect test (:60-70), which only skips work, and the
 // outline (:90-92).
 func paintSVGImageElement(pctx *svgPaintContext, img *svg.SVGImage) {
-	// <clipPath> content is shapes, text and <use> only
-	// (LayoutSVGResourceClipper), so an <image> there paints nothing.
+	// Only shapes, paths, texts and <use> of them clip (DetermineClipStrategy,
+	// core/layout/svg/layout_svg_resource_clipper.cc:54-100 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so an <image> in <clipPath>
+	// content paints nothing.
 	if img == nil || !img.HasImage() || pctx.clipPathContent {
 		return
 	}

@@ -60,7 +60,7 @@ type SVGImage struct {
 
 	// styleSize is the computed width and height, negative for an auto one
 	// (LayoutSVGImage::CalculateObjectSize takes a negative length as auto
-	// too).
+	// too, which only a style-less tree's attribute can be).
 	styleSize geometry.SizeF
 	box       geometry.RectF
 	transform geometry.AffineTransform
@@ -84,10 +84,16 @@ func NewSVGImage(elt ElementAdapter, style *css.Style, lengthCtx SVGLengthContex
 		PreserveAspectRatio: ElementPreserveAspectRatio(elt),
 	}
 	size := func(name string, mode SVGLengthMode) float64 {
-		if v, ok := optGeometryLength(elt, style, name, mode, lengthCtx); ok {
-			return v
+		v, ok := optGeometryLength(elt, style, name, mode, lengthCtx)
+		switch {
+		case !ok:
+			return -1
+		case style != nil:
+			// A computed width or height is never negative: a calc()
+			// below zero is 0, not auto.
+			return max(v, 0)
 		}
-		return -1
+		return v
 	}
 	img.styleSize = geometry.SizeF{Width: size("width", LengthModeWidth), Height: size("height", LengthModeHeight)}
 	img.box.Origin = geometry.PointF{

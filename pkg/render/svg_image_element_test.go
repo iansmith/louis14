@@ -311,3 +311,13 @@ func TestSVGImageElement_InsideMaskAndPattern(t *testing.T) {
 	wantPixel(t, img, 65, 65, inlineLayerLime, "the pattern tiles its auto-sized image")
 	wantPixel(t, img, 95, 95, inlineLayerLime, "over the whole rect")
 }
+
+// A computed width is never negative (the CSS width range), so a calc()
+// below zero is 0, not auto: LayoutSVGImage::CalculateObjectSize's
+// `style_size.x() < 0` (layout_svg_image.cc:103 @ a9f50e52) does not take
+// it for auto, and the image paints nothing.
+func TestSVGImageElement_NegativeCalcWidthIsZero(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 40, 20, inlineLayerLime, inlineLayerLime)
+	img := renderSVGImageContent(t, `<image href="`+uri+`" x="10" y="10" height="30" style="width:calc(10px - 20px)"/>`)
+	wantPixel(t, img, 20, 20, canvasWhite, "a zero-width image paints nothing")
+}
