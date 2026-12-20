@@ -28,3 +28,25 @@ func TestKeywordPropertyValues(t *testing.T) {
 		}
 	}
 }
+
+// @supports checks a keyword property's value as the parser does: a
+// declaration the parser drops is not supported (CSSParserImpl::
+// ConsumeSupportsDeclaration, core/css/parser/css_parser_impl.cc:623 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestKeywordPropertyValues_Supports(t *testing.T) {
+	for _, tt := range []struct {
+		property, value string
+		want            bool
+	}{
+		{"vector-effect", "non-scaling-stroke", true},
+		{"vector-effect", "NONE", true},
+		{"Vector-Effect", "none", true},
+		{"vector-effect", "inherit", true},
+		{"vector-effect", "non-scaling-size", false},
+		{"vector-effect", "none none", false},
+	} {
+		if got := isSupportedDeclaration(tt.property, tt.value); got != tt.want {
+			t.Errorf("@supports (%s: %s) = %v, want %v", tt.property, tt.value, got, tt.want)
+		}
+	}
+}
