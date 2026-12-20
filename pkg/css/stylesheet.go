@@ -4890,12 +4890,7 @@ func isValidSingleImageLayer(layer string) bool {
 	}
 	// Gradient functions — defer to the gradient parser, which already
 	// rejects invalid spellings (e.g. "90degree" for angles).
-	if strings.HasPrefix(lower, "linear-gradient(") ||
-		strings.HasPrefix(lower, "radial-gradient(") ||
-		strings.HasPrefix(lower, "conic-gradient(") ||
-		strings.HasPrefix(lower, "repeating-linear-gradient(") ||
-		strings.HasPrefix(lower, "repeating-radial-gradient(") ||
-		strings.HasPrefix(lower, "repeating-conic-gradient(") {
+	if IsGradient(lower) {
 		_, ok := GetGradient(layer)
 		return ok
 	}

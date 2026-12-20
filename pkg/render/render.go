@@ -1079,7 +1079,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		}
 	}
 
-	if isGradientValue(maskVal) {
+	if css.IsGradient(maskVal) {
 		// Gradient mask: <image> type → match-source resolves to alpha mode.
 		maskImg = image.NewRGBA(image.Rect(0, 0, bw, bh))
 

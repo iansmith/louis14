@@ -58,7 +58,11 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 	// <img> is routed here, not only html.CreatesLayoutImage ones: a fallback
 	// <img> gets the broken-image size from getImgIntrinsicInfo.
 	if node.DOMNode.TagName == "img" || node.DOMNode.IsImageType() {
-		return getImgIntrinsicInfo(ctx, node)
+		info := getImgIntrinsicInfo(ctx, node)
+		if node.isListMarkerImage {
+			return listMarkerImageNaturalDimensions(ctx, node, info)
+		}
+		return info
 	}
 	switch node.DOMNode.TagName {
 	case "svg":

@@ -15,7 +15,6 @@ package layout
 import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
-	"louis14/pkg/text"
 )
 
 // UnpositionedListMarker is a value type that carries a reference to a list
@@ -67,12 +66,7 @@ func (m *UnpositionedListMarker) itemStyle() *css.Style {
 // style; ListMarker::InlineMarginsForOutside / WidthOfSymbol need it for the
 // predefined-symbol margin formulas.
 func (m *UnpositionedListMarker) markerFontAscent(ctx *LayoutContext) int {
-	style := m.markerStyle()
-	if style == nil || ctx == nil {
-		return 0
-	}
-	fontPath := resolveFontPath(style, ctx.FontConfig)
-	return int(text.FontAscentFromFont(style.GetFontSize(), fontPath, ctx.FontConfig.Registry))
+	return primaryFontAscent(ctx, m.markerStyle())
 }
 
 // Layout lays the marker box out for size and first-line baseline, caching the

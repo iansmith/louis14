@@ -164,6 +164,12 @@ type LayoutInputNode struct {
 	// on a marker node. Mirrors Blink ListMarker::marker_text_type_.
 	MarkerTextTyp MarkerTextType
 
+	// isListMarkerImage is true for the image box of a list-style-image
+	// marker, Blink's LayoutListMarkerImage (LayoutObject::IsListMarkerImage,
+	// core/layout/list/layout_list_marker_image.h @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	isListMarkerImage bool
+
 	// isMarkerNode is true for the synthetic ::marker pseudo-element node.
 	// Lets the ::first-letter walk and inline collection identify and skip
 	// the marker box (docs/plan-css-pseudo.md Phases 3-4).
@@ -513,6 +519,13 @@ func (n *LayoutInputNode) MarkerNode() *LayoutInputNode {
 		return nil
 	}
 	return n.markerNode
+}
+
+// IsListMarkerImage reports whether this node is the image box of a
+// list-style-image marker (LayoutObject::IsListMarkerImage,
+// core/layout/layout_object.h:905 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *LayoutInputNode) IsListMarkerImage() bool {
+	return n.isListMarkerImage
 }
 
 // IsMarkerNode reports whether this node is the synthetic ::marker

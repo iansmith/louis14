@@ -10678,7 +10678,7 @@ func (s *Style) GetBackgroundLayers() *FillLayer {
 		// Image: check for url() or gradient
 		imgStr = strings.TrimSpace(imgStr)
 		if imgStr != "none" && imgStr != "" {
-			if isGradient(imgStr) {
+			if IsGradient(imgStr) {
 				layer.Gradient = imgStr
 				layer.ImageSet = true
 			} else if url, ok := ParseURLValue(imgStr); ok {
@@ -10765,8 +10765,8 @@ func (s *Style) GetBackgroundLayers() *FillLayer {
 	return head
 }
 
-// isGradient returns true if the value looks like a CSS gradient function.
-func isGradient(val string) bool {
+// IsGradient returns true if the value looks like a CSS gradient function.
+func IsGradient(val string) bool {
 	lower := strings.ToLower(strings.TrimSpace(val))
 	for _, prefix := range []string{"linear-gradient(", "radial-gradient(", "repeating-linear-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient("} {
 		if strings.HasPrefix(lower, prefix) {

@@ -1506,11 +1506,43 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 
 // createSyntheticImage builds the synthetic inline <img> LayoutInputNode
 // used for generated image content: ::before/::after content:url() and
-// list-style-image markers.
+// list-style-image markers. An empty src gives an image with no source.
 func (b *LayoutTreeBuilder) createSyntheticImage(src string, parent *html.Node) *LayoutInputNode {
 	imgNode, imgStyle := b.createSyntheticElement("img", map[string]string{"src": src}, parent)
 	imgStyle.Set("display", "inline")
 	return &LayoutInputNode{DOMNode: imgNode, style: imgStyle}
+}
+
+// createListMarkerImage builds the image box of a list-style-image marker,
+// Blink's LayoutListMarkerImage, whose image resource is the list item's
+// list-style-image (ListMarker::UpdateMarkerContentIfNeeded, core/layout/
+// list/list_marker.cc:278-310 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// It returns nil for an image value louis14 cannot show: one that is neither
+// a url() nor a gradient the gradient parser accepts (image-set(),
+// cross-fade(), a malformed gradient). list-style-image is not validated when
+// parsed, so a malformed value gets this far.
+//
+// A gradient (Blink's StyleGeneratedImage) has no source to load, so its box
+// is an <img> with no src that paints the gradient as its background image.
+// No Blink analog for that: Blink's ImagePainter draws any StyleImage into
+// the replaced content box, louis14's image painting draws loaded sources
+// only. The box has no border or padding, so the background covers exactly
+// the content box, and the gradient's lengths and currentcolor resolve
+// against the marker's font and color, which the box inherits.
+func (b *LayoutTreeBuilder) createListMarkerImage(itemStyle *css.Style, markerNode *html.Node) *LayoutInputNode {
+	value, _ := itemStyle.Get("list-style-image")
+	value = strings.TrimSpace(value)
+	var image *LayoutInputNode
+	if src, ok := css.ParseURLValue(value); ok {
+		image = b.createSyntheticImage(src, markerNode)
+	} else if _, ok := css.GetGradient(value); ok {
+		image = b.createSyntheticImage("", markerNode)
+		image.style.Set("background-image", value)
+	} else {
+		return nil
+	}
+	image.isListMarkerImage = true
+	return image
 }
 
 // createSyntheticElement creates an element that exists only in the layout
@@ -2429,20 +2461,16 @@ func (b *LayoutTreeBuilder) buildMarkerChildren(node *html.Node, style, markerSt
 	}
 
 	// Image marker: list-style-image takes precedence over list-style-type
-	// (including `none`). Blink builds a LayoutListMarkerImage child + a single
-	// trailing space (list_marker.cc:277-310 / :168-172 @ 4883d11f). Non-url()
-	// image values (gradients) suppress the marker entirely (LOU-303).
+	// (including `none`). The marker is the image (createListMarkerImage) and
+	// a single trailing space (list_marker.cc:168-172 @ 4883d11f); an image
+	// louis14 cannot show suppresses the marker.
 	if generatesMarkerImage(style) {
-		raw, _ := style.Get("list-style-image")
-		src, urlOK := css.ParseURLValue(strings.TrimSpace(raw))
-		if !urlOK {
+		image := b.createListMarkerImage(style, markerNode)
+		if image == nil {
 			return nil, CategoryNone, false
 		}
 		spaceNode := &html.Node{Type: html.TextNode, Text: " ", Parent: markerNode}
-		return []*LayoutInputNode{
-			b.createSyntheticImage(src, markerNode),
-			{DOMNode: spaceNode, style: markerStyle},
-		}, CategoryNone, true
+		return []*LayoutInputNode{image, {DOMNode: spaceNode, style: markerStyle}}, CategoryNone, true
 	}
 
 	// Fall back to list-style-type (no author ::marker content was declared).
