@@ -47,8 +47,8 @@ Depends on **mazzy** (`mazarin/textshape`) via a `go.mod` replace pointing at `~
 
 - Commit and push before launching worktree agents — worktrees start from HEAD, not the working directory.
 - **Never use `open` to display files** unless the user explicitly asks, and tell every agent the same.
-- In every agent prompt: work on a separate branch in a separate worktree prepared with `/Users/iansmith/louis14/.claude/setup-worktree.sh` (gitignored, so it exists only in the main tree); commit only to that branch; commit and report at each milestone; and restate verbatim the project rules the task needs, since an agent started fresh has no context.
-- A `/code-review` or other forked agent must never `git checkout` in `~/louis14`; pass "read via git show/diff or a scratch worktree; never checkout in /Users/iansmith/louis14" in its arguments. Before merging, check `git -C ~/louis14 status -sb` shows `## master`.
+- In every agent prompt: work on a separate branch in a separate worktree prepared with `scripts/setup-worktree.sh <worktree root>`; commit only to that branch; commit and report at each milestone; and restate verbatim the project rules the task needs, since an agent started fresh has no context.
+- A `/code-review` or other forked agent must never `git checkout` in `~/louis14`; pass "read via git show/diff or a scratch worktree; never checkout in ~/louis14" in its arguments. Before merging, check `git -C ~/louis14 status -sb` shows `## master`.
 
 ## Environment
 
@@ -127,9 +127,9 @@ Every Blink citation (path, line, type name, behavior claim) **MUST** include th
 ```
 git fetch origin
 git worktree add -b <type>/LOU-N .claude/worktrees/<name> origin/master
-/Users/iansmith/louis14/.claude/setup-worktree.sh /Users/iansmith/louis14/.claude/worktrees/<name>
+scripts/setup-worktree.sh .claude/worktrees/<name>
 ```
 
-- **`setup-worktree.sh`** links the gitignored fonts (`fonts/`, about 180 files), the gitignored WPT testdata fonts and support files, and `../mazzy` (for `go.mod`'s replace), and fails loudly if the fonts or `../mazzy` are missing (it does not check the testdata links). Without them reftests silently fall back to other fonts and fail. Never run it on the main tree.
+- **`setup-worktree.sh`** links the gitignored fonts (`fonts/`, about 180 files), the gitignored WPT testdata fonts and support files, and `../mazzy` (for `go.mod`'s replace), and fails loudly if the fonts or `../mazzy` are missing (it does not check the testdata links). It finds the main tree from git (`--git-common-dir`) and mazzy as the main tree's sibling, so it works on any machine. Without them reftests silently fall back to other fonts and fail. Never run it on the main tree.
 - **Never check out `master` in a worktree**, even to probe old behavior. Read master's files with `git show origin/master:path`; run master's code from a detached scratch worktree.
 - A worktree agent writes **only** under its own worktree root: every absolute path in Edit / Write / `>` / `sed -i` / `mv` / `cp` / `gofmt -w` / `go build -o` must start with it. An edit at the main-tree path is a silent no-op for the agent's branch and dirties `~/louis14`. Pass the root in the brief and have the agent check `pwd` before writing. `setup-worktree.sh` is the one sanctioned exception: it creates `.claude/worktrees/mazzy` and edits `.git/info/exclude`.

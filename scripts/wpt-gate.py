@@ -6,7 +6,7 @@ merge-base with origin/master, and reruns every new failure alone.
 
 usage: wpt-gate.py [--base-tree DIR] [--wptfyi DIR] [--out DIR] <tree> <section>...
 
-  <tree>       checkout of the branch (prepared with .claude/setup-worktree.sh)
+  <tree>       checkout of the branch (prepared with scripts/setup-worktree.sh)
   <section>    a directory under pkg/visualtest/testdata/wpt-css3, or css2
   --base-tree  a prepared checkout whose HEAD is the merge-base. Needed only when
                scratch/baseline-<merge-base>/ has no fail list for a section; the base sweep
@@ -101,7 +101,7 @@ def sweep_base(base_tree, base, baseline, missing, sweep):
     if not base_tree:
         raise GateError(
             f"no baseline for {' '.join(missing)} at the merge-base {base}.\n"
-            f"  Check it out once (git worktree add --detach <dir> {base}; .claude/setup-worktree.sh <dir>)\n"
+            f"  Check it out once (git worktree add --detach <dir> {base}; {os.path.join(HERE, 'setup-worktree.sh')} <dir>)\n"
             f"  and pass --base-tree <dir>; the base sweep is kept in {baseline}.")
     at = git(base_tree, "rev-parse", "HEAD")
     if at != base:
