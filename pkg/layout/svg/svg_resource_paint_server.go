@@ -776,11 +776,7 @@ func NewSVGPattern(elt ElementAdapter, parentCtx SVGLengthContext, styleResolver
 			p.ViewBox = ViewBox{X: x, Y: y, Width: w, Height: h, Valid: true}
 		}
 	}
-	if par, ok := elt.Attribute("preserveAspectRatio"); ok {
-		p.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	} else if par, ok := elt.Attribute("preserveaspectratio"); ok {
-		p.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	}
+	p.PreserveAspectRatio = ElementPreserveAspectRatio(elt)
 	if styleResolver != nil {
 		p.elementStyle = styleResolver(elt)
 	}

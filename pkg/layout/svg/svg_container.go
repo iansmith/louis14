@@ -131,12 +131,7 @@ func NewSVGViewportContainer(elt ElementAdapter, parentCtx SVGLengthContext) *SV
 			vc.ViewBox = ViewBox{X: x, Y: y, Width: w, Height: h, Valid: true}
 		}
 	}
-	// Parse preserveAspectRatio.
-	if par, ok := elt.Attribute("preserveAspectRatio"); ok {
-		vc.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	} else if par, ok := elt.Attribute("preserveaspectratio"); ok {
-		vc.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	}
+	vc.PreserveAspectRatio = ElementPreserveAspectRatio(elt)
 
 	// viewBox → viewport mapping. The viewport rect for the mapping
 	// has origin (0, 0) — the translate(X, Y) is composed

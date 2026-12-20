@@ -103,6 +103,16 @@ func OrientedImageWithFetcher(path string, fetcher ImageFetcher) (image.Image, e
 	return e.oriented, nil
 }
 
+// LoadImageForOrientation loads the image at path as respectOrientation
+// draws it: oriented (OrientedImageWithFetcher) when the orientation is
+// respected, else as stored.
+func LoadImageForOrientation(path string, fetcher ImageFetcher, respectOrientation graphics.RespectImageOrientationEnum) (image.Image, error) {
+	if respectOrientation == graphics.RespectImageOrientation {
+		return OrientedImageWithFetcher(path, fetcher)
+	}
+	return LoadImageWithFetcher(path, fetcher)
+}
+
 // orientImage resamples img under orientation o: each pixel of the oriented
 // box takes the source pixel TransformFromDefault maps onto it.
 func orientImage(img image.Image, o graphics.ImageOrientation) image.Image {

@@ -287,3 +287,39 @@ func (f *fakeAdapter) SVGChildren() []ElementAdapter {
 	return out
 }
 func (f *fakeAdapter) TextContent() string { return f.text }
+
+// SVGPreserveAspectRatio::TransformRect (core/svg/
+// svg_preserve_aspect_ratio.cc:201-301 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): meet shrinks and aligns the
+// destination, slice crops and aligns the source, none changes neither.
+func TestPreserveAspectRatio_TransformRect(t *testing.T) {
+	rect := geometry.NewRectF
+	wide, tall := rect(0, 0, 40, 20), rect(0, 0, 20, 40)
+	dest := rect(10, 10, 40, 40)
+	for _, tc := range []struct {
+		par               string
+		src               geometry.RectF
+		wantDest, wantSrc geometry.RectF
+	}{
+		{"none", wide, dest, wide},
+		{"xMidYMid meet", wide, rect(10, 20, 40, 20), wide},
+		{"xMinYMin meet", wide, rect(10, 10, 40, 20), wide},
+		{"xMaxYMax meet", wide, rect(10, 30, 40, 20), wide},
+		{"xMidYMid meet", tall, rect(20, 10, 20, 40), tall},
+		{"xMinYMax meet", tall, rect(10, 10, 20, 40), tall},
+		{"xMaxYMin meet", tall, rect(30, 10, 20, 40), tall},
+		{"xMidYMid slice", wide, dest, rect(10, 0, 20, 20)},
+		{"xMinYMid slice", wide, dest, rect(0, 0, 20, 20)},
+		{"xMaxYMid slice", wide, dest, rect(20, 0, 20, 20)},
+		{"xMidYMid slice", tall, dest, rect(0, 10, 20, 20)},
+		{"xMidYMin slice", tall, dest, rect(0, 0, 20, 20)},
+		{"xMidYMax slice", tall, dest, rect(0, 20, 20, 20)},
+		{"xMidYMid meet", rect(0, 0, 10, 10), dest, rect(0, 0, 10, 10)},
+		{"xMidYMid slice", rect(0, 0, 10, 10), dest, rect(0, 0, 10, 10)},
+	} {
+		gotDest, gotSrc := ParsePreserveAspectRatio(tc.par).TransformRect(dest, tc.src)
+		if gotDest != tc.wantDest || gotSrc != tc.wantSrc {
+			t.Errorf("%s of %v: dest %v src %v, want dest %v src %v", tc.par, tc.src.Size, gotDest, gotSrc, tc.wantDest, tc.wantSrc)
+		}
+	}
+}

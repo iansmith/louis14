@@ -40,16 +40,9 @@ func (p *svgFilterPrimitiveAdapter) ResolveImageSource(filterRegion, subregion i
 	if p.elt == nil || !strings.EqualFold(p.elt.TagName(), "feimage") {
 		return nil, image.Rectangle{}, false
 	}
-	// preserveAspectRatio attribute (lowercased by the HTML tokenizer).
-	// We only care about whether it explicitly says "none"; the default
-	// SVG 2 §8.10 `xMidYMid meet` is handled by FEImage.ApplyEffect.
-	par := ""
-	if v, ok := p.elt.Attribute("preserveAspectRatio"); ok {
-		par = v
-	} else if v, ok := p.elt.Attribute("preserveaspectratio"); ok {
-		par = v
-	}
-	parNone := strings.HasPrefix(strings.TrimSpace(strings.ToLower(par)), "none")
+	// We only care about whether preserveAspectRatio says "none"; the
+	// default SVG 2 §8.10 `xMidYMid meet` is handled by FEImage.ApplyEffect.
+	parNone := svg.ElementPreserveAspectRatio(p.elt).Align == svg.AlignNone
 
 	target := subregion
 	if target.Empty() {

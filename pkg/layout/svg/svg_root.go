@@ -196,12 +196,7 @@ func BuildSVGRoot(svgElement ElementAdapter, containerSize geometry.SizeF, style
 		}
 	}
 
-	// Parse preserveAspectRatio.
-	if par, ok := svgElement.Attribute("preserveAspectRatio"); ok {
-		root.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	} else if par, ok := svgElement.Attribute("preserveaspectratio"); ok {
-		root.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	}
+	root.PreserveAspectRatio = ElementPreserveAspectRatio(svgElement)
 
 	// Build the local-to-border-box transform: viewBox → viewport rect.
 	// The viewport rect is the SVG content box; its origin is (0, 0) in

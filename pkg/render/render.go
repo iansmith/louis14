@@ -3424,10 +3424,7 @@ func imageOccludesNextLayers(bg *css.FillLayer, img fillLayerImage) bool {
 // (style_image.cc:11-19) — forcing orientation for a cross-origin image —
 // is not applied.
 func (r *Renderer) loadImageForPaint(url string, respectOrientation graphics.RespectImageOrientationEnum) (image.Image, error) {
-	if respectOrientation == graphics.RespectImageOrientation {
-		return images.OrientedImageWithFetcher(url, r.imageFetcher)
-	}
-	return images.LoadImageWithFetcher(url, r.imageFetcher)
+	return images.LoadImageForOrientation(url, r.imageFetcher, respectOrientation)
 }
 
 // loadFillLayerImage fetches a fill layer's url() image, keeping an SVG

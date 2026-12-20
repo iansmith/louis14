@@ -176,6 +176,73 @@ func ParsePreserveAspectRatio(s string) PreserveAspectRatio {
 	return PreserveAspectRatio{Align: align, MeetOrSlice: meetOrSlice}
 }
 
+// ElementPreserveAspectRatio returns elt's parsed preserveAspectRatio
+// attribute, the default (xMidYMid meet) when it has none. The HTML
+// tokenizer lowercases attribute names, so both spellings are read.
+func ElementPreserveAspectRatio(elt ElementAdapter) PreserveAspectRatio {
+	par, ok := elt.Attribute("preserveAspectRatio")
+	if !ok {
+		par, _ = elt.Attribute("preserveaspectratio")
+	}
+	return ParsePreserveAspectRatio(par)
+}
+
+// TransformRect fits an image into a destination: given the destination
+// rect and the image's source rect, it shrinks dest to the image's ratio
+// and aligns it (meet), or crops src to dest's ratio and aligns it (slice);
+// align none leaves both, so the image stretches. Mirrors
+// SVGPreserveAspectRatio::TransformRect (core/svg/
+// svg_preserve_aspect_ratio.cc:201-301 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p PreserveAspectRatio) TransformRect(dest, src geometry.RectF) (geometry.RectF, geometry.RectF) {
+	if p.Align == AlignNone {
+		return dest, src
+	}
+	// xAlign and yAlign are the fraction of the free space before the
+	// aligned rect: 0 for min, 1/2 for mid, 1 for max.
+	var xAlign, yAlign float64
+	switch p.Align {
+	case AlignXMidYMin, AlignXMidYMid, AlignXMidYMax:
+		xAlign = 0.5
+	case AlignXMaxYMin, AlignXMaxYMid, AlignXMaxYMax:
+		xAlign = 1
+	}
+	switch p.Align {
+	case AlignXMinYMid, AlignXMidYMid, AlignXMaxYMid:
+		yAlign = 0.5
+	case AlignXMinYMax, AlignXMidYMax, AlignXMaxYMax:
+		yAlign = 1
+	}
+
+	imageSize := src.Size
+	origDestWidth, origDestHeight := dest.Width(), dest.Height()
+	widthToHeightMultiplier := src.Height() / src.Width()
+	if p.MeetOrSlice == MeetOrSliceSlice {
+		// The destination is less high than the image drawn at its width.
+		if origDestHeight < origDestWidth*widthToHeightMultiplier {
+			destToSrcMultiplier := src.Width() / dest.Width()
+			src.Size.Height = dest.Height() * destToSrcMultiplier
+			src.Origin.Y += (imageSize.Height - src.Height()) * yAlign
+		}
+		// The destination is less wide than the image drawn at its height.
+		if origDestWidth < origDestHeight/widthToHeightMultiplier {
+			destToSrcMultiplier := src.Height() / dest.Height()
+			src.Size.Width = dest.Width() * destToSrcMultiplier
+			src.Origin.X += (imageSize.Width - src.Width()) * xAlign
+		}
+		return dest, src
+	}
+	if origDestHeight > origDestWidth*widthToHeightMultiplier {
+		dest.Size.Height = origDestWidth * widthToHeightMultiplier
+		dest.Origin.Y += (origDestHeight - dest.Height()) * yAlign
+	}
+	if origDestWidth > origDestHeight/widthToHeightMultiplier {
+		dest.Size.Width = origDestHeight / widthToHeightMultiplier
+		dest.Origin.X += (origDestWidth - dest.Width()) * xAlign
+	}
+	return dest, src
+}
+
 // BuildViewBoxToViewportTransform returns the AffineTransform that maps
 // a point in viewBox coordinates onto the viewport rectangle (in CSS px
 // inside the <svg> content box), honoring preserveAspectRatio.

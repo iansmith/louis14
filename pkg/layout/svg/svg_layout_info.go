@@ -6,14 +6,20 @@
 // See docs/plan-svg-foundation.md.
 package svg
 
+import "louis14/pkg/css"
+
 // SVGLayoutInfo flows DOWN the SVG layout pass: from the SVGRoot through
 // each container to each leaf shape. Mirrors Blink's SVGLayoutInfo
 // (core/layout/svg/svg_layout_info.h).
-//
-// Phase 1: the chassis carries these flags but every Update consumer is a
-// stub that returns an empty SVGLayoutResult. Real geometry consumers land
-// in Phase 2+.
 type SVGLayoutInfo struct {
+	// ImageResources makes the image resource of an <image> element from
+	// its href and computed style; nil when the pass loads no images.
+	//
+	// no Blink analog: a LayoutSVGImage makes its own LayoutImageResource
+	// through its document's fetcher; louis14's SVG tree does not reach
+	// the document, so the layout pass hands the loader down.
+	ImageResources func(href string, style *css.Style) LayoutImageResource
+
 	// ForceLayout requests that every node re-run UpdateSVGLayout even if
 	// its inputs (geometry attrs, viewport, scale) appear unchanged. Mirrors
 	// Blink's force_layout. Phase 1: always true at root, propagated as-is.
