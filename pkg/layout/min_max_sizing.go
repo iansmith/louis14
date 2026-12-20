@@ -316,13 +316,14 @@ func handlesSizeContainmentItself(node *LayoutInputNode, style *css.Style) bool 
 // display type's layout algorithm (flex, grid, multicol, block/inline).
 // isInColumnBfc: see computeMinMaxSizesImpl.
 func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
-	// Size containment: the algorithm ignores the children
-	// (CalculateMinMaxSizesIgnoringChildren, length_utils.cc:1929-1934 @
+	// Size containment: the algorithm ignores the children and takes the
+	// contain-intrinsic inline length, else 0
+	// (CalculateMinMaxSizesIgnoringChildren, length_utils.cc:1904-1934 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), except where the algorithm
 	// handles containment itself (handlesSizeContainmentItself).
-	if (style.ShouldApplySizeContainment() || style.ShouldApplyInlineSizeContainment()) &&
+	if override, contained := overrideIntrinsicContentInlineSize(style, wdm); contained &&
 		!handlesSizeContainmentItself(node, style) {
-		return MinMaxSizes{}
+		return MinMaxSizes{MinContent: override, MaxContent: override}
 	}
 	// A fieldset container measures its legend and content box
 	// (ComputeMinMaxSizesWithAlgorithm dispatches as layout does).

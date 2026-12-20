@@ -2690,13 +2690,19 @@ func expandShorthand(style *Style, property, value string) {
 			style.Set("contain-intrinsic-width", axes[0])
 			style.Set("contain-intrinsic-height", axes[len(axes)-1])
 		}
-	case "contain-intrinsic-width", "contain-intrinsic-height":
+	case "contain-intrinsic-width", "contain-intrinsic-height",
+		"contain-intrinsic-inline-size", "contain-intrinsic-block-size":
 		// One <axis> or a CSS-wide keyword, else the declaration is
-		// dropped.
+		// dropped (ConsumeIntrinsicSizeLonghand, the parse_helper of all
+		// four, css_properties.json5:9333-9353 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The logical pair is
+		// stored under its internal key until
+		// resolveDirectionAwareProperties maps it onto width or height.
+		key := storageKey(property)
 		if isCSSWideKeyword(strings.TrimSpace(value)) {
-			style.Set(property, value)
+			style.Set(key, value)
 		} else if axes, ok := parseContainIntrinsicSizeAxes(value); ok && len(axes) == 1 {
-			style.Set(property, axes[0])
+			style.Set(key, axes[0])
 		}
 	case "place-items":
 		// place-items shorthand: <align-items> <justify-items>

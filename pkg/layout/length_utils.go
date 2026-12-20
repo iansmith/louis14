@@ -497,8 +497,9 @@ func replacedIntrinsicSize(style *css.Style, info NaturalSizingInfo, wdm Writing
 // GetOverrideIntrinsicSize's zero for a contained axis without one; the
 // inline axis is width in a horizontal writing mode
 // (ComputedStyle::ContainIntrinsicInlineSize). louis14 wires it into
-// replaced sizing only (LOU-641 tracks the non-replaced IgnoringChildren
-// paths).
+// replaced sizing and the intrinsic inline sizes (measureNodeContentMinMax,
+// measureMulticolMinMax), not yet into measureGridMinMax; LOU-641 tracks
+// the non-replaced block-size path.
 func overrideIntrinsicContentInlineSize(style *css.Style, wdm WritingDirectionMode) (size float64, contained bool) {
 	if !style.ShouldApplySizeContainment() && !style.ShouldApplyInlineSizeContainment() {
 		return 0, false

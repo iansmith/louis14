@@ -355,36 +355,38 @@ func storageKey(longhand string) string {
 // 1), each stored under an internal _-prefixed key until
 // resolveDirectionAwareProperties maps it onto its physical longhand.
 var logicalLonghands = []cssProperty{
-	{"inline-size", false, nil},               // :8194
-	{"block-size", false, nil},                // :8209
-	{"min-inline-size", false, nil},           // :8224
-	{"min-block-size", false, nil},            // :8237
-	{"max-inline-size", false, nil},           // :8251
-	{"max-block-size", false, nil},            // :8265
-	{"margin-inline-start", false, nil},       // :8279
-	{"margin-inline-end", false, nil},         // :8295
-	{"margin-block-start", false, nil},        // :8312
-	{"margin-block-end", false, nil},          // :8328
-	{"padding-inline-start", false, nil},      // :8344
-	{"padding-inline-end", false, nil},        // :8356
-	{"padding-block-start", false, nil},       // :8368
-	{"padding-block-end", false, nil},         // :8380
-	{"border-inline-start-width", false, nil}, // :8392
-	{"border-inline-start-style", false, nil}, // :8404
-	{"border-inline-start-color", false, nil}, // :8416
-	{"border-inline-end-width", false, nil},   // :8427
-	{"border-inline-end-style", false, nil},   // :8439
-	{"border-inline-end-color", false, nil},   // :8451
-	{"border-block-start-width", false, nil},  // :8462
-	{"border-block-start-style", false, nil},  // :8474
-	{"border-block-start-color", false, nil},  // :8486
-	{"border-block-end-width", false, nil},    // :8497
-	{"border-block-end-style", false, nil},    // :8509
-	{"border-block-end-color", false, nil},    // :8521
-	{"inset-inline-start", false, nil},        // :8532
-	{"inset-inline-end", false, nil},          // :8546
-	{"inset-block-start", false, nil},         // :8560
-	{"inset-block-end", false, nil},           // :8574
+	{"inline-size", false, nil},                   // :8194
+	{"block-size", false, nil},                    // :8209
+	{"min-inline-size", false, nil},               // :8224
+	{"min-block-size", false, nil},                // :8237
+	{"max-inline-size", false, nil},               // :8251
+	{"max-block-size", false, nil},                // :8265
+	{"contain-intrinsic-inline-size", false, nil}, // :9333
+	{"contain-intrinsic-block-size", false, nil},  // :9344
+	{"margin-inline-start", false, nil},           // :8279
+	{"margin-inline-end", false, nil},             // :8295
+	{"margin-block-start", false, nil},            // :8312
+	{"margin-block-end", false, nil},              // :8328
+	{"padding-inline-start", false, nil},          // :8344
+	{"padding-inline-end", false, nil},            // :8356
+	{"padding-block-start", false, nil},           // :8368
+	{"padding-block-end", false, nil},             // :8380
+	{"border-inline-start-width", false, nil},     // :8392
+	{"border-inline-start-style", false, nil},     // :8404
+	{"border-inline-start-color", false, nil},     // :8416
+	{"border-inline-end-width", false, nil},       // :8427
+	{"border-inline-end-style", false, nil},       // :8439
+	{"border-inline-end-color", false, nil},       // :8451
+	{"border-block-start-width", false, nil},      // :8462
+	{"border-block-start-style", false, nil},      // :8474
+	{"border-block-start-color", false, nil},      // :8486
+	{"border-block-end-width", false, nil},        // :8497
+	{"border-block-end-style", false, nil},        // :8509
+	{"border-block-end-color", false, nil},        // :8521
+	{"inset-inline-start", false, nil},            // :8532
+	{"inset-inline-end", false, nil},              // :8546
+	{"inset-block-start", false, nil},             // :8560
+	{"inset-block-end", false, nil},               // :8574
 }
 
 // logicalLonghandStorageKeys maps the internal key each logical longhand is

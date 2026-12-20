@@ -3150,7 +3150,7 @@ var directionAwareTargets = func() map[string]bool {
 			m["border-"+side+suffix] = true
 		}
 	}
-	for _, p := range []string{"", "min-", "max-"} {
+	for _, p := range []string{"", "min-", "max-", "contain-intrinsic-"} {
 		m[p+"width"], m[p+"height"] = true, true
 	}
 	return m
