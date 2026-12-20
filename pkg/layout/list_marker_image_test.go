@@ -60,6 +60,15 @@ func TestListStyleImageGradientIsDefaultSizedMarkerImage(t *testing.T) {
 	}
 }
 
+// A gradient the gradient parser rejects is no image: it generates no marker
+// box to leave blank.
+func TestListStyleImageMalformedGradientIsNoMarkerImage(t *testing.T) {
+	li := buildSingleListItem(t, "list-item", "list-style-image", "linear-gradient(90degree, blue, blue)")
+	if marker := li.MarkerNode(); marker != nil {
+		t.Errorf("a malformed gradient generates a marker with %d children", len(marker.Children()))
+	}
+}
+
 // A url() image with no natural size (an SVG with no width, height or
 // viewBox) takes the default object size, not the 300x150 of a replaced
 // element.

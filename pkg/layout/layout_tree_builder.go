@@ -1518,7 +1518,9 @@ func (b *LayoutTreeBuilder) createSyntheticImage(src string, parent *html.Node) 
 // list-style-image (ListMarker::UpdateMarkerContentIfNeeded, core/layout/
 // list/list_marker.cc:278-310 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // It returns nil for an image value louis14 cannot show: one that is neither
-// a url() nor a gradient (image-set(), cross-fade()).
+// a url() nor a gradient the gradient parser accepts (image-set(),
+// cross-fade(), a malformed gradient). list-style-image is not validated when
+// parsed, so a malformed value gets this far.
 //
 // A gradient (Blink's StyleGeneratedImage) has no source to load, so its box
 // is an <img> with no src that paints the gradient as its background image.
@@ -1533,7 +1535,7 @@ func (b *LayoutTreeBuilder) createListMarkerImage(itemStyle *css.Style, markerNo
 	var image *LayoutInputNode
 	if src, ok := css.ParseURLValue(value); ok {
 		image = b.createSyntheticImage(src, markerNode)
-	} else if css.IsGradient(value) {
+	} else if _, ok := css.GetGradient(value); ok {
 		image = b.createSyntheticImage("", markerNode)
 		image.style.Set("background-image", value)
 	} else {

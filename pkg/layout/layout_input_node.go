@@ -522,7 +522,8 @@ func (n *LayoutInputNode) MarkerNode() *LayoutInputNode {
 }
 
 // IsListMarkerImage reports whether this node is the image box of a
-// list-style-image marker (LayoutObject::IsListMarkerImage).
+// list-style-image marker (LayoutObject::IsListMarkerImage,
+// core/layout/layout_object.h:905 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *LayoutInputNode) IsListMarkerImage() bool {
 	return n.isListMarkerImage
 }

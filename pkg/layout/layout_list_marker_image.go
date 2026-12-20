@@ -23,7 +23,8 @@ func primaryFontAscent(ctx *LayoutContext, style *css.Style) int {
 
 // listMarkerImageDefaultSize is the default object size of a list marker
 // image: (ascent/2 x ascent/2) of the marker's primary font. Mirrors
-// LayoutListMarkerImage::DefaultSize (layout_list_marker_image.cc:22-32).
+// LayoutListMarkerImage::DefaultSize (layout_list_marker_image.cc:22-32 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // louis14 always resolves a primary font, so the kDefaultWidth x
 // kDefaultHeight arm for missing font data has no counterpart.
 func listMarkerImageDefaultSize(ctx *LayoutContext, style *css.Style) geometry.SizeF {
@@ -37,7 +38,8 @@ func listMarkerImageDefaultSize(ctx *LayoutContext, style *css.Style) geometry.S
 // against listMarkerImageDefaultSize. A gradient has no natural dimensions,
 // so it takes the default size. Mirrors
 // LayoutListMarkerImage::GetNaturalDimensions
-// (layout_list_marker_image.cc:34-47).
+// (layout_list_marker_image.cc:34-47 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func listMarkerImageNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode, imageDimensions NaturalSizingInfo) NaturalSizingInfo {
 	if !imageDimensions.Size.IsEmpty() {
 		return imageDimensions
