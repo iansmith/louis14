@@ -101,7 +101,7 @@ def sweep_base(base_tree, base, baseline, missing, sweep):
     if not base_tree:
         raise GateError(
             f"no baseline for {' '.join(missing)} at the merge-base {base}.\n"
-            f"  Check it out once (git worktree add --detach <dir> {base}; scripts/setup-worktree.sh <dir>)\n"
+            f"  Check it out once (git worktree add --detach <dir> {base}; {os.path.join(HERE, 'setup-worktree.sh')} <dir>)\n"
             f"  and pass --base-tree <dir>; the base sweep is kept in {baseline}.")
     at = git(base_tree, "rev-parse", "HEAD")
     if at != base:

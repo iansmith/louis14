@@ -11,9 +11,11 @@
 #   scripts/setup-worktree.sh [worktree_root]
 # The main tree is the worktree's git common dir's parent; mazzy is its sibling.
 set -u
-WT="${1:-$(pwd)}"
-COMMON="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || {
-  echo "SETUP FAIL: $WT is not a git worktree." >&2; exit 1; }
+# Resolve to the worktree root, so running from a subdirectory cannot slip past
+# the main-tree guard below.
+WT="$(git -C "${1:-.}" rev-parse --show-toplevel 2>/dev/null)" || {
+  echo "SETUP FAIL: ${1:-$(pwd)} is not in a git worktree." >&2; exit 1; }
+COMMON="$(git -C "$WT" rev-parse --path-format=absolute --git-common-dir)"
 MAIN="$(dirname "$COMMON")"
 
 if [ "$(cd "$WT" && pwd -P)" = "$(cd "$MAIN" && pwd -P)" ]; then
@@ -42,7 +44,17 @@ if [ "$FONTS" -lt 150 ]; then
   exit 1
 fi
 
-ln -sfn "$(dirname "$MAIN")/mazzy" "$WT/../mazzy"
+# A worktree cut beside the main tree already sees the real mazzy; linking
+# there would write mazzy/mazzy into it. Any other real mazzy is a stranger.
+MAZZY="$(dirname "$MAIN")/mazzy"
+if [ -d "$WT/../mazzy" ] && [ ! -L "$WT/../mazzy" ]; then
+  if [ "$(cd "$WT/../mazzy" && pwd -P)" != "$(cd "$MAZZY" && pwd -P)" ]; then
+    echo "SETUP FAIL: $WT/../mazzy is a different checkout than $MAZZY." >&2
+    exit 1
+  fi
+else
+  ln -sfn "$MAZZY" "$WT/../mazzy"
+fi
 if [ ! -d "$WT/../mazzy/mazarin/textshape" ]; then
   echo "SETUP FAIL: $WT/../mazzy/mazarin/textshape missing (mazzy symlink broken). Aborting." >&2
   exit 1
