@@ -6,7 +6,7 @@ import "testing"
 // max-content, as GridTrackSize keeps each breadth as a Length
 // (core/style/grid_track_size.h:132-133; Length::Type,
 // platform/geometry/length.h:116-126 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Both track parsers agree.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestGridTrackMinMaxBreadthTypes(t *testing.T) {
 	cases := []struct {
 		val      string
@@ -21,13 +21,9 @@ func TestGridTrackMinMaxBreadthTypes(t *testing.T) {
 		{"minmax(10px, auto)", GridTrackBreadthFixed, GridTrackBreadthFixed},
 	}
 	for _, c := range cases {
-		for name, tracks := range map[string][]GridTrack{
-			"parseGridTracks":          parseGridTracks(c.val),
-			"parseGridTracksWithNames": func() []GridTrack { tr, _ := parseGridTracksWithNames(c.val); return tr }(),
-		} {
-			if len(tracks) != 1 || !tracks[0].IsMinMax || tracks[0].MinBreadthType != c.min || tracks[0].MaxBreadthType != c.max {
-				t.Errorf("%s(%q) = %+v; want min %v, max %v", name, c.val, tracks, c.min, c.max)
-			}
+		tracks, _ := parseGridTracksWithNames(c.val, initialConversionData())
+		if len(tracks) != 1 || !tracks[0].IsMinMax || tracks[0].MinBreadthType != c.min || tracks[0].MaxBreadthType != c.max {
+			t.Errorf("parseGridTracksWithNames(%q) = %+v; want min %v, max %v", c.val, tracks, c.min, c.max)
 		}
 	}
 }

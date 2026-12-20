@@ -8940,38 +8940,43 @@ const (
 	GridTrackBreadthMaxContent
 )
 
+// gridTrackList parses the track list property prop (grid-template-columns /
+// -rows, grid-auto-columns / -rows) with this style's conversion data, so a
+// breadth's font-relative and viewport units resolve against the element.
+// Mirrors StyleBuilderConverter::ConvertGridTrackList and
+// ConvertGridTrackSizeList, which convert every breadth with
+// state.CssToLengthConversionData() (core/css/resolver/
+// style_builder_converter.cc:1693-1833, :1671-1691 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) gridTrackList(prop string) ([]GridTrack, map[string]int) {
+	if val, ok := s.Get(prop); ok {
+		return parseGridTracksWithNames(val, s.cssToLengthConversionData())
+	}
+	return nil, nil
+}
+
 // GetGridTemplateColumns parses grid-template-columns and returns track sizes
 func (s *Style) GetGridTemplateColumns() []GridTrack {
-	if val, ok := s.Get("grid-template-columns"); ok {
-		return parseGridTracks(val)
-	}
-	return nil
+	tracks, _ := s.gridTrackList("grid-template-columns")
+	return tracks
 }
 
 // GetGridTemplateRows parses grid-template-rows and returns track sizes
 func (s *Style) GetGridTemplateRows() []GridTrack {
-	if val, ok := s.Get("grid-template-rows"); ok {
-		return parseGridTracks(val)
-	}
-	return nil
+	tracks, _ := s.gridTrackList("grid-template-rows")
+	return tracks
 }
 
 // GetGridTemplateColumnsWithNames parses grid-template-columns and returns track sizes
 // along with a map of named grid lines (name → 1-indexed line number).
 func (s *Style) GetGridTemplateColumnsWithNames() ([]GridTrack, map[string]int) {
-	if val, ok := s.Get("grid-template-columns"); ok {
-		return parseGridTracksWithNames(val)
-	}
-	return nil, nil
+	return s.gridTrackList("grid-template-columns")
 }
 
 // GetGridTemplateRowsWithNames parses grid-template-rows and returns track sizes
 // along with a map of named grid lines (name → 1-indexed line number).
 func (s *Style) GetGridTemplateRowsWithNames() ([]GridTrack, map[string]int) {
-	if val, ok := s.Get("grid-template-rows"); ok {
-		return parseGridTracksWithNames(val)
-	}
-	return nil, nil
+	return s.gridTrackList("grid-template-rows")
 }
 
 // GetGridTemplateColumnsIsSubgrid returns true if grid-template-columns is "subgrid".
@@ -9002,26 +9007,23 @@ func (s *Style) GetGridAutoFlow() string {
 	return "row"
 }
 
-// GetGridAutoRows returns the grid-auto-rows track size for implicit rows
-func (s *Style) GetGridAutoRows() *GridTrack {
-	if val, ok := s.Get("grid-auto-rows"); ok {
-		tracks := parseGridTracks(val)
-		if len(tracks) > 0 {
-			return &tracks[0]
-		}
+// gridAutoTrack returns the first track of the implicit track property prop
+// (grid-auto-rows or grid-auto-columns), nil when it is unset or has none.
+func (s *Style) gridAutoTrack(prop string) *GridTrack {
+	if tracks, _ := s.gridTrackList(prop); len(tracks) > 0 {
+		return &tracks[0]
 	}
 	return nil
 }
 
+// GetGridAutoRows returns the grid-auto-rows track size for implicit rows
+func (s *Style) GetGridAutoRows() *GridTrack {
+	return s.gridAutoTrack("grid-auto-rows")
+}
+
 // GetGridAutoColumns returns the grid-auto-columns track size for implicit columns
 func (s *Style) GetGridAutoColumns() *GridTrack {
-	if val, ok := s.Get("grid-auto-columns"); ok {
-		tracks := parseGridTracks(val)
-		if len(tracks) > 0 {
-			return &tracks[0]
-		}
-	}
-	return nil
+	return s.gridAutoTrack("grid-auto-columns")
 }
 
 // expandRepeatTracks expands repeat() notation in grid track lists.
@@ -9067,8 +9069,11 @@ func expandRepeatTracks(parts []string) []string {
 // parseGridTracksWithNames parses grid track definitions and also extracts named line names.
 // Named lines like [left] in "100px [left] 200px [right]" map the name to the line index (1-indexed).
 // Line 1 is before track 1, line 2 is between track 1 and 2, etc.
-// Returns (tracks, lineNames map[name]lineNumber).
-func parseGridTracksWithNames(val string) ([]GridTrack, map[string]int) {
+// Returns (tracks, lineNames map[name]lineNumber). A breadth's length resolves
+// against the conversion data ctx (ConvertGridTrackBreadth →
+// ConvertLengthOrAuto, core/css/resolver/style_builder_converter.cc:122-142 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseGridTracksWithNames(val string, ctx calcContext) ([]GridTrack, map[string]int) {
 	if val == "none" {
 		return nil, nil
 	}
@@ -9109,7 +9114,7 @@ func parseGridTracksWithNames(val string) ([]GridTrack, map[string]int) {
 			colonIdx := strings.Index(part, ":")
 			mode := part[:colonIdx]
 			trackListStr := part[colonIdx+1:]
-			templateTracks, _ := parseGridTracksWithNames(trackListStr)
+			templateTracks, _ := parseGridTracksWithNames(trackListStr, ctx)
 			sentinel := GridTrack{AutoTemplate: templateTracks}
 			if mode == "auto-fill" {
 				sentinel.AutoFill = true
@@ -9127,12 +9132,12 @@ func parseGridTracksWithNames(val string) ([]GridTrack, map[string]int) {
 			t := GridTrack{MaxContent: true}
 			newTrack = &t
 		} else if strings.HasPrefix(part, "minmax(") && strings.HasSuffix(part, ")") {
-			if track, ok := parseGridMinMaxTrack(part[7 : len(part)-1]); ok {
+			if track, ok := parseGridMinMaxTrack(part[7:len(part)-1], ctx); ok {
 				newTrack = &track
 			}
 		} else if strings.HasPrefix(part, "fit-content(") && strings.HasSuffix(part, ")") {
 			argStr := strings.TrimSpace(part[12 : len(part)-1])
-			if size, ok := ParseLength(argStr); ok {
+			if size, ok := parseLengthFullWithCh(argStr, ctx); ok {
 				t := GridTrack{IsFitContent: true, FitContentMax: size}
 				newTrack = &t
 			}
@@ -9148,7 +9153,7 @@ func parseGridTracksWithNames(val string) ([]GridTrack, map[string]int) {
 				t := GridTrack{Percent: pct}
 				newTrack = &t
 			}
-		} else if size, ok := ParseLength(part); ok {
+		} else if size, ok := parseLengthFullWithCh(part, ctx); ok {
 			t := GridTrack{Size: size}
 			newTrack = &t
 		}
@@ -9172,19 +9177,13 @@ func parseGridTracksWithNames(val string) ([]GridTrack, map[string]int) {
 	return tracks, lineNames
 }
 
-// parseGridTracks parses a space-separated list of track sizes (e.g.,
-// "100px 200px auto 1fr"): parseGridTracksWithNames without the line names.
-func parseGridTracks(val string) []GridTrack {
-	tracks, _ := parseGridTracksWithNames(val)
-	return tracks
-}
-
 // parseGridMinMaxTrack parses the arguments of a minmax() track. Each bound
 // keeps its sizing function: a length, or auto, min-content or max-content
 // as its breadth type, and the maximum may be flexible (GridTrackSize's
 // min and max breadths, core/style/grid_track_size.h:132-133 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false without a comma.
-func parseGridMinMaxTrack(inner string) (track GridTrack, ok bool) {
+// ctx is the conversion data a length bound resolves against.
+func parseGridMinMaxTrack(inner string, ctx calcContext) (track GridTrack, ok bool) {
 	commaIdx := strings.Index(inner, ",")
 	if commaIdx < 0 {
 		return GridTrack{}, false
@@ -9194,7 +9193,7 @@ func parseGridMinMaxTrack(inner string) (track GridTrack, ok bool) {
 	track = GridTrack{IsMinMax: true}
 	if kind, isKeyword := gridTrackBreadthKeyword(minStr); isKeyword {
 		track.MinBreadthType = kind
-	} else if size, ok := ParseLength(minStr); ok {
+	} else if size, ok := parseLengthFullWithCh(minStr, ctx); ok {
 		track.MinSize = size
 	}
 	if strings.HasSuffix(maxStr, "fr") {
@@ -9205,7 +9204,7 @@ func parseGridMinMaxTrack(inner string) (track GridTrack, ok bool) {
 		track.MaxAuto = true
 	} else if kind, isKeyword := gridTrackBreadthKeyword(maxStr); isKeyword {
 		track.MaxBreadthType = kind
-	} else if size, ok := ParseLength(maxStr); ok {
+	} else if size, ok := parseLengthFullWithCh(maxStr, ctx); ok {
 		track.MaxSize = size
 	}
 	return track, true
