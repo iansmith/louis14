@@ -132,6 +132,10 @@ func annotationEmHeightFromSubLine(
 		runPaths := []string{""} // the run's fonts are not read on the central baseline
 		if !centralBaseline {
 			runPaths = usedFontPaths(r.Item.Style, fonts, textContent, r.TextStart, r.TextEnd)
+			if len(runPaths) == 0 {
+				// A run without text has its primary font's em height.
+				runPaths = []string{primaryPath}
+			}
 		}
 		for _, runPath := range runPaths {
 			a, d := computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline)

@@ -6,6 +6,7 @@ import (
 	"slices"
 	"testing"
 
+	"louis14/pkg/html"
 	"louis14/pkg/render"
 )
 
@@ -70,5 +71,40 @@ func TestVerticalTextPaintedInFallbackFontForMissingGlyph(t *testing.T) {
 	want := renderFallbackText(t, `<div style="`+style+`"><span style="font-family: serif">&#x3B1;</span></div>`)
 	if !sameInk(got, want) {
 		t.Errorf("the upright alpha of an Ahem text is not serif's alpha: ink %dx%d, want %dx%d", len(got[0]), len(got), len(want[0]), len(want))
+	}
+}
+
+// A selected part of a fragment set in two fonts is painted with the runs
+// of that part, not with the whole fragment's: the selected "X alpha" of
+// "X alpha, space, X" is an Ahem X and serif's alpha, as it is unselected.
+func TestSelectedPartOfFallbackTextPaintedRunByRun(t *testing.T) {
+	page := func(selected bool) [][]uint8 {
+		doc := render.ParsePage(t, `<!DOCTYPE html><style>
+body { margin: 20px; background: white; color: black }
+div { font: 40px/60px Ahem }
+::selection { background: white; color: black }
+</style><div id="d">X&#x3B1; X</div>`)
+		if selected {
+			node := doc.Root.ElementByID("d").Children[0]
+			doc.Selection = &html.Range{StartContainer: node, StartOffset: 0, EndContainer: node, EndOffset: 2}
+		}
+		img, _ := render.RenderDocument(t, doc, 300, 150, render.WithEditingState())
+		return inkOf(t, img)
+	}
+	if got, want := page(true), page(false); !sameInk(got, want) {
+		t.Errorf("text with its first two characters selected: ink %dx%d, want %dx%d", len(got[0]), len(got), len(want[0]), len(want))
+	}
+}
+
+// The runs of a right-to-left fragment are drawn in the order of its
+// reordered text: two Hebrew words of a monospace text, set in the
+// monospace fallback font around a space of the primary font, stay in
+// their places.
+func TestRightToLeftTextPaintedRunByRunInVisualOrder(t *testing.T) {
+	style := `direction: rtl; font: 30px/40px monospace`
+	got := renderFallbackText(t, `<div style="`+style+`">&#x5D0;&#x5D1;&#x5D2; &#x5D3;&#x5D4;</div>`)
+	want := renderFallbackText(t, `<div style="`+style+`"><span>&#x5D0;&#x5D1;&#x5D2;</span> <span>&#x5D3;&#x5D4;</span></div>`)
+	if !sameInk(got, want) {
+		t.Errorf("two Hebrew words in one fragment are not drawn as in two: ink %dx%d, want %dx%d", len(got[0]), len(got), len(want[0]), len(want))
 	}
 }

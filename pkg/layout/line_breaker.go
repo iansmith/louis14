@@ -2951,13 +2951,21 @@ func resolvePrimaryFontPath(style *css.Style, fonts text.FontConfig) string {
 // result's runs (ShapeResultView::UsedFonts, platform/fonts/shaping/
 // shape_result_view.cc:383-391 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // which the run's line metrics and em height are taken from. A run without
-// text has none.
+// text has none. Tabs, line breaks and soft hyphens are not shaped: Blink
+// has the first two as control items outside the text's shape result, and
+// a fragment's text has no soft hyphens (createLineBoxEx).
 func usedFontPaths(style *css.Style, fonts text.FontConfig, textContent string, startOff, endOff int) []string {
 	if startOff < 0 || endOff <= startOff || endOff > len(textContent) {
 		return nil
 	}
-	return textShapeResult(textContent[startOff:endOff], style, 0, fonts).UsedFonts()
+	content := textContent[startOff:endOff]
+	if strings.ContainsAny(content, "\t\n\u00AD") {
+		content = unshapedCharacters.Replace(content)
+	}
+	return textShapeResult(content, style, 0, fonts).UsedFonts()
 }
+
+var unshapedCharacters = strings.NewReplacer("\t", "", "\n", "", "\u00AD", "")
 
 // measureTextWithTabs computes the inline size of text containing tab characters.
 // CSS Text 3 §4.2: a tab character advances to the next tab stop, where tab

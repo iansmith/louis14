@@ -58,8 +58,9 @@ func (f *Font) CreateFontFallbackIterator() *FontFallbackIterator {
 	return newFontFallbackIterator(f.fontFallbackList)
 }
 
-// PrimaryFontPath is the path of the font's primary font, the one line
-// metrics and paint use: FontPathForFamilyWithSynthesis.
+// PrimaryFontPath is the path of the first font of the list, whatever
+// characters it has: FontPathForFamilyWithSynthesis. The primary font line
+// metrics and paint use is FontPathForCharacter(' ').
 func (f *Font) PrimaryFontPath() string {
 	return f.fontFallbackList.determinePrimarySimpleFontData(0)
 }

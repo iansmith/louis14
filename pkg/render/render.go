@@ -4489,8 +4489,8 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 }
 
 // drawTextRuns draws text on dc with its baseline origin at (x, y), each of
-// its runs in the run's own font (fontRuns), one after the other in visual
-// order. Mirrors Font::DrawText handing the fragment's shape result to
+// its runs in the run's own font (fontRuns), one after the other. Mirrors
+// Font::DrawText handing the fragment's shape result to
 // ShapeResultBloberizer::FillGlyphsNG, which adds each glyph with its run's
 // font data (platform/fonts/font.cc:91-110, shaping/
 // shape_result_bloberizer.cc:520-560 @
@@ -4542,6 +4542,14 @@ func (r *Renderer) measureInFont(text string, fontID int32, in fontFeatureInputs
 	return r.dc.MeasureText(text, fontID)
 }
 
+// shapeResultCovers reports whether result is the shape result of a text of
+// n bytes. A box that paints a part of a fragment (fragmentRangeLayer) has
+// the part as its text and the whole fragment's result.
+func shapeResultCovers(result *text.ShapeResult, n int) bool {
+	runs := result.Runs
+	return len(runs) > 0 && runs[0].StartIndex == 0 && runs[len(runs)-1].EndIndex() == n
+}
+
 // fontRun is a stretch of a painted text set in one font: the bytes
 // [start, end) of the text, drawn with fontID.
 type fontRun struct {
@@ -4560,10 +4568,14 @@ func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	return layer.font
 }
 
-// fontRuns returns the runs of text in visual order, for a text of in's
-// layer drawn with fontID as its primary font: one run for each font a
-// stretch of the text is set in, at fontID's size. It returns nil for a
-// text that is all in fontID, and for one without a layer.
+// fontRuns returns the runs of a text of in's layer drawn with fontID as
+// its primary font: one run for each font a stretch of the text is set in,
+// at fontID's size. It returns nil for a text that is all in fontID, and
+// for one without a layer.
+//
+// The runs are in the text's order, which is the order they are drawn in:
+// a right-to-left fragment's text is already reordered (Box.Text), and
+// mazarin draws a string from its first character on.
 //
 // The runs are those of the text fragment's shape result when text is the
 // fragment's (TextFragmentPaintInfo::shape_result, platform/fonts/
@@ -4592,7 +4604,7 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 		case len(fragment.Runs) == 1 && fragment.Runs[0].FontPath == key.path && strings.Contains(box.Text, str):
 			// A part of a fragment set in the one font is set in it too.
 			return nil
-		case box.BidiLevel%2 == 0 && box.Text == str:
+		case box.BidiLevel%2 == 0 && box.Text == str && shapeResultCovers(fragment, len(str)):
 			result = fragment
 		}
 	}
@@ -4617,9 +4629,6 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 			}
 		}
 		runs = append(runs, fontRun{start: run.StartIndex, end: run.EndIndex(), fontID: id})
-	}
-	if result.Runs[0].RTL {
-		slices.Reverse(runs)
 	}
 	return runs
 }
@@ -4958,6 +4967,8 @@ func (r *Renderer) drawFastSelection(layer *PaintLayer, segs []selectionSegment,
 // under any vertical writing mode, per pkg/layout/
 // writing_mode_converter.go's ToPhysicalSize).
 func fragmentRangeLayer(layer *PaintLayer, segs []selectionSegment, starts []float64, first, last int) PaintLayer {
+	// The part's box keeps the whole fragment's TextShapeResult: fontRuns
+	// reads it only for the fragment's whole text (shapeResultCovers).
 	rangeBox := *layer.Box
 	rangeBox.Text = layer.Box.Text[segs[first].start:segs[last].end]
 	if layer.IsVerticalText {

@@ -3437,10 +3437,9 @@ func (s lineBaselineShifts) enteringBox(i int) float64 {
 // outermost first. percentageBase resolves an inline box's percentage
 // padding.
 //
-// textContent is InlineItemsData.TextContent; it is used to identify the first
-// codepoint of each InlineItemText run so that @font-face unicode-range
-// coverage is respected when selecting the font for line-height computation.
-// An empty string disables coverage-aware resolution (safe fallback).
+// textContent is InlineItemsData.TextContent: under line-height: normal each
+// InlineItemText run unites the metrics of the fonts its text is set in
+// (usedFontPaths). With an empty string a run has its primary font's alone.
 func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, lineStyle *css.Style, textContent string, enteringSpanStack []*InlineItem, percentageBase float64) (maxAscent, maxDescent float64, shifts lineBaselineShifts) {
 	states := InlineLayoutStateStack{wdm: wdm, fonts: fonts, centralBaseline: centralBaseline, percentageBase: percentageBase}
 	enteringPlaceholders := states.OnBeginPlaceItems(lineStyle, enteringSpanStack)
