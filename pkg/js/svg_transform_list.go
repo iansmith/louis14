@@ -134,7 +134,7 @@ func (l *svgTransformListTearOff) Get(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				panic(vm.NewTypeError("Failed to execute 'getItem' on 'SVGTransformList': 1 argument required, but only 0 present."))
 			}
-			index := uint32(call.Arguments[0].ToInteger())
+			index := toUint32(call.Arguments[0])
 			length := uint32(len(l.list()))
 			if index >= length {
 				orEqual := ""
@@ -178,7 +178,7 @@ var svgTransformConstants = []struct {
 
 // newSVGTransformTearOff builds the SVGTransform object of a list item
 // (blink::SVGTransformTearOff, svg_transform_tear_off.h:64-68;
-// svg_transform.idl:27-41): its type, its angle (an IDL float), its matrix
+// svg_transform.idl:27-41): its type, its angle, its matrix
 // — the SVGMatrix of SVGTransformTearOff::matrix (svg_transform_tear_off.cc:
 // 62-66) with the attributes a to f of svg_matrix.idl:31-36 — and the
 // interface's constants, which script reaches through any SVGTransform.
@@ -193,7 +193,7 @@ func newSVGTransformTearOff(vm *goja.Runtime, t svg.SVGTransform) goja.Value {
 	obj := vm.NewObject()
 	readOnlyAttribute(obj, "type", vm.ToValue(uint16(t.Type)))
 	readOnlyAttribute(obj, "matrix", matrix)
-	readOnlyAttribute(obj, "angle", vm.ToValue(float64(float32(t.Angle))))
+	readOnlyAttribute(obj, "angle", vm.ToValue(t.Angle))
 	for _, c := range svgTransformConstants {
 		_ = obj.DefineDataProperty(c.name, vm.ToValue(uint16(c.value)), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
 	}

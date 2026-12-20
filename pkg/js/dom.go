@@ -1368,6 +1368,9 @@ func (e *elementAccessor) Keys() []string {
 	if e.node.Type == html.ElementNode {
 		keys = append(keys, "dataset")
 	}
+	if hasSVGTransformAttribute(e.node) {
+		keys = append(keys, "transform")
+	}
 	if hasSelectMethod(e.node) {
 		keys = append(keys, "select")
 	}

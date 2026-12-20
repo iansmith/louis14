@@ -169,10 +169,17 @@ func (l *liveList) Get(key string) goja.Value {
 			return l.at(idx)
 		})
 	}
-	if idx, err := strconv.Atoi(key); err == nil && idx >= 0 && idx < l.length() {
+	if idx, ok := l.supportedIndex(key); ok {
 		return l.at(idx)
 	}
 	return goja.Undefined()
+}
+
+// supportedIndex parses key as an index of the list as it is now. Only a
+// canonical array index is one: "01" and "+1" are ordinary property names.
+func (l *liveList) supportedIndex(key string) (int, bool) {
+	idx, err := strconv.Atoi(key)
+	return idx, err == nil && idx >= 0 && idx < l.length() && strconv.Itoa(idx) == key
 }
 
 func (l *liveList) Set(string, goja.Value) bool { return false }
@@ -180,8 +187,8 @@ func (l *liveList) Has(key string) bool {
 	if key == "length" || key == "item" {
 		return true
 	}
-	idx, err := strconv.Atoi(key)
-	return err == nil && idx >= 0 && idx < l.length()
+	_, ok := l.supportedIndex(key)
+	return ok
 }
 func (l *liveList) Delete(string) bool { return false }
 func (l *liveList) Keys() []string {

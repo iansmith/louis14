@@ -1,8 +1,6 @@
 package svg
 
 import (
-	"strconv"
-
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
@@ -54,8 +52,7 @@ func (l SVGTransformList) Concatenate() geometry.AffineTransform {
 // ParseSVGTransformList parses the value of an SVG `transform` attribute
 // as defined by SVG 1.1 §7.6 (preserved by SVG 2 §8.5 / §7.5), as
 // SVGTransformList::SetValueAsString does (svg_transform_list.cc:426-440,
-// over ParseInternal :358-403). The grammar admits a whitespace- or
-// comma-separated list of transform functions.
+// over ParseInternal :358-403).
 //
 // Supported function forms (every form taking optional values applies
 // the spec-defined default for the omitted ones):
@@ -68,17 +65,23 @@ func (l SVGTransformList) Concatenate() geometry.AffineTransform {
 //	skewY(angle)
 //	matrix(a, b, c, d, e, f)
 //
-// Whitespace, commas, scientific notation, signs, and negative
-// coordinates are all accepted (§7.6 grammar). A value that does not
-// parse — unknown function, wrong arity, malformed number — is the empty
-// list, not the functions before the error: SetValueAsString clears the
-// list on a parse error. So is an empty value.
+// Functions, and the arguments of one, are separated by whitespace, by one
+// comma, or by nothing. A value that does not parse — unknown function,
+// wrong arity, malformed number, a comma anywhere else — is the empty list,
+// not the functions before the error: SetValueAsString clears the list on a
+// parse error. So is an empty value.
 func ParseSVGTransformList(value string) SVGTransformList {
 	p := &svgTransformParser{src: value, i: 0}
 	var list SVGTransformList
+	// delimParsed is ParseInternal's delim_parsed: a comma after a function
+	// has to be followed by another one.
+	delimParsed := false
 	for {
-		p.skipSeparatorsOrComma()
+		p.skipWhitespace()
 		if p.atEnd() {
+			if delimParsed {
+				return nil
+			}
 			return list
 		}
 		name, ok := p.readFunctionName()
@@ -98,6 +101,8 @@ func ParseSVGTransformList(value string) SVGTransformList {
 			return nil
 		}
 		list = append(list, t)
+		p.skipWhitespace()
+		delimParsed = p.consume(',')
 	}
 }
 
@@ -162,13 +167,6 @@ type svgTransformParser struct {
 
 func (p *svgTransformParser) atEnd() bool { return p.i >= len(p.src) }
 
-func (p *svgTransformParser) peek() byte {
-	if p.atEnd() {
-		return 0
-	}
-	return p.src[p.i]
-}
-
 func (p *svgTransformParser) consume(b byte) bool {
 	if p.atEnd() || p.src[p.i] != b {
 		return false
@@ -185,18 +183,6 @@ func (p *svgTransformParser) skipWhitespace() {
 		default:
 			return
 		}
-	}
-}
-
-// skipSeparatorsOrComma skips whitespace plus an optional single comma
-// (§7.6 wsp*,?wsp* separator between functions). Multiple commas in a
-// row are not allowed and would be caught by readFunctionName's empty
-// check.
-func (p *svgTransformParser) skipSeparatorsOrComma() {
-	p.skipWhitespace()
-	if !p.atEnd() && p.src[p.i] == ',' {
-		p.i++
-		p.skipWhitespace()
 	}
 }
 
@@ -217,78 +203,30 @@ func (p *svgTransformParser) readFunctionName() (string, bool) {
 }
 
 // readArgs reads a parenthesized arglist (the opening '(' has already
-// been consumed): a sequence of numbers separated by whitespace and/or
-// commas, terminated by ')'. Returns false on unterminated input or a
-// non-number where a number was expected.
+// been consumed): a sequence of numbers separated by whitespace and at
+// most one comma, terminated by ')'. Returns false on unterminated input, a
+// non-number where a number was expected, or a comma not followed by a
+// number (ParseTransformArgumentsForType's trailing_delimiter,
+// svg_transform_list.cc:116-157). Each number is narrowed to a float, as
+// ParseNumber reads it (svg_parser_utilities.cc:183-187 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *svgTransformParser) readArgs() ([]float64, bool) {
 	var args []float64
+	trailingDelimiter := false
 	for {
-		p.skipSeparatorsOrComma()
-		if p.atEnd() {
-			return nil, false
+		p.skipWhitespace()
+		if p.consume(')') {
+			return args, !trailingDelimiter
 		}
-		if p.peek() == ')' {
-			p.i++ // consume ')'
-			return args, true
-		}
-		v, ok := p.readNumber()
+		v, rest, ok := parseNumberAllowLeadingWhitespace(p.src[p.i:])
 		if !ok {
 			return nil, false
 		}
-		args = append(args, v)
+		p.i = len(p.src) - len(rest)
+		args = append(args, float64(float32(v)))
+		p.skipWhitespace()
+		trailingDelimiter = p.consume(',')
 	}
-}
-
-// readNumber consumes an SVG number per §4.2: optional sign, digits,
-// optional fractional part, optional exponent. Returns false if no
-// number was found.
-func (p *svgTransformParser) readNumber() (float64, bool) {
-	start := p.i
-	// Optional sign.
-	if !p.atEnd() && (p.src[p.i] == '+' || p.src[p.i] == '-') {
-		p.i++
-	}
-	// Integer part.
-	digitsBefore := 0
-	for !p.atEnd() && isDigit(p.src[p.i]) {
-		p.i++
-		digitsBefore++
-	}
-	// Fractional part.
-	digitsAfter := 0
-	if !p.atEnd() && p.src[p.i] == '.' {
-		p.i++
-		for !p.atEnd() && isDigit(p.src[p.i]) {
-			p.i++
-			digitsAfter++
-		}
-	}
-	if digitsBefore == 0 && digitsAfter == 0 {
-		p.i = start
-		return 0, false
-	}
-	// Exponent.
-	if !p.atEnd() && (p.src[p.i] == 'e' || p.src[p.i] == 'E') {
-		save := p.i
-		p.i++
-		if !p.atEnd() && (p.src[p.i] == '+' || p.src[p.i] == '-') {
-			p.i++
-		}
-		expDigits := 0
-		for !p.atEnd() && isDigit(p.src[p.i]) {
-			p.i++
-			expDigits++
-		}
-		if expDigits == 0 {
-			// Bare 'e' is not part of this number — roll back.
-			p.i = save
-		}
-	}
-	v, err := strconv.ParseFloat(p.src[start:p.i], 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
 }
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }

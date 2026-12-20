@@ -44,6 +44,14 @@ func TestSVGTransformListItems(t *testing.T) {
 		var name = "";
 		try { list.getItem(5); } catch (e) { name = e.name; }
 		if (name !== "IndexSizeError") throw new Error("getItem(5) exception: " + name);
+		// unsigned long conversion: NaN and the infinities are 0, and the
+		// rest is modulo 2^32.
+		if (list.getItem(Infinity) !== tr || list.getItem(NaN) !== tr || list.getItem(4294967297) !== rot || list.getItem("2") !== sc) throw new Error("getItem index conversion");
+		name = "";
+		try { list.getItem(-1); } catch (e) { name = e.name; }
+		if (name !== "IndexSizeError") throw new Error("getItem(-1) exception: " + name);
+		// Only an array index is an indexed property.
+		if (list["01"] !== undefined || list["+1"] !== undefined || "01" in list) throw new Error("non-canonical index resolves");
 	`)
 }
 
@@ -86,11 +94,12 @@ func TestSVGTransformOnlyOnTransformableElements(t *testing.T) {
 		["svg", "defs", "clip", "g", "path", "text", "tspan", "fo", "use"].forEach(function (id) {
 			var el = document.getElementById(id);
 			if (!("transform" in el)) throw new Error("no transform in " + id);
+			if (Object.keys(el).indexOf("transform") < 0) throw new Error("transform is not enumerated on " + id);
 			if (el.transform.baseVal.length !== 0) throw new Error(id + " baseVal.length: " + el.transform.baseVal.length);
 		});
 		["div", "grad", "mask"].forEach(function (id) {
 			var el = document.getElementById(id);
-			if ("transform" in el || el.transform !== undefined) throw new Error("transform on " + id);
+			if ("transform" in el || el.transform !== undefined || Object.keys(el).indexOf("transform") >= 0) throw new Error("transform on " + id);
 		});
 	`)
 }

@@ -58,3 +58,32 @@ func TestSVGTransformList_Concatenate(t *testing.T) {
 		t.Errorf("empty Concatenate() = %+v, want identity", got)
 	}
 }
+
+// The delimiters ParseInternal (:358-403) and ParseTransformArgumentsForType
+// (:116-157) reject: a comma that is not between two functions or two
+// arguments, and a number ending in "." (GenericParseNumber,
+// core/svg/svg_parser_utilities.cc:89-95 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestParseSVGTransformList_StrictDelimiters(t *testing.T) {
+	for _, in := range []string{",translate(1)", "translate(1),", "translate(1),,scale(2)", "translate(,1)", "translate(1,)", "translate(1,,2)", "translate(1.)", "translate(1 2,)", "translate(1e)", "translate(1e40)"} {
+		if list := ParseSVGTransformList(in); len(list) != 0 {
+			t.Errorf("ParseSVGTransformList(%q) has %d items, want 0", in, len(list))
+		}
+	}
+	for in, want := range map[string]int{"translate(1) , scale(2)": 2, " translate( 1 , 2 ) ": 1, "translate(.5,-.5)scale(2)": 2, "rotate(1e1 2 3)": 1} {
+		if list := ParseSVGTransformList(in); len(list) != want {
+			t.Errorf("ParseSVGTransformList(%q) has %d items, want %d", in, len(list), want)
+		}
+	}
+}
+
+// ParseNumber reads a transform argument into a float
+// (core/svg/svg_parser_utilities.cc:183-187 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the matrix holds the
+// argument at single precision.
+func TestParseSVGTransformList_FloatArguments(t *testing.T) {
+	list := ParseSVGTransformList("translate(0.1)")
+	if len(list) != 1 || list[0].Matrix.E != float64(float32(0.1)) {
+		t.Errorf("translate(0.1) = %+v, want e = %v", list, float64(float32(0.1)))
+	}
+}
