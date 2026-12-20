@@ -2,7 +2,6 @@ package layout
 
 import (
 	"cmp"
-	"fmt"
 	"math"
 	"slices"
 	"strconv"
@@ -26,9 +25,9 @@ type LayoutTreeBuilder struct {
 	viewportWidth  float64
 	viewportHeight float64
 
-	// counterStyleMap lazily indexes @counter-style rules by name for
-	// ::marker content resolution (counterStyleRules).
-	counterStyleMap map[string]css.CounterStyleRule
+	// counterStyleMap is the document's author counter style map, built on
+	// first use (findCounterStyle).
+	counterStyleMap *css.CounterStyleMap
 
 	// listItemOrdinals holds, for each display: contents list whose items
 	// calcListItemOrdinalValue numbers, the ordinals of all its items,
@@ -1452,10 +1451,8 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 			children = append(children, b.createSyntheticImage(cv.Value, pseudoNode))
 		case "counter":
 			// counter(name [, style]): innermost in-scope value.
-			// Phase 1 always renders as decimal; Phase 5 will route
-			// cv.Style through CounterStyle.
 			vals := b.counterCtx.GetCounterValues(pseudoNode, cv.Value, true)
-			pendingText.WriteString(formatCounterValues(vals, "", cv.Style))
+			pendingText.WriteString(b.generateCounterText(vals, "", cv.Style))
 		case "counters":
 			// counters(name, sep [, style]): outermost..innermost values
 			// joined by sep. If the counter is not in scope, CSS Lists 3
@@ -1463,7 +1460,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 			// were set at the root, so GetCounterValues returns []int{0}
 			// (LOU-144). The result is "0" formatted via cv.Style.
 			vals := b.counterCtx.GetCounterValues(pseudoNode, cv.Value, false)
-			pendingText.WriteString(formatCounterValues(vals, cv.Separator, cv.Style))
+			pendingText.WriteString(b.generateCounterText(vals, cv.Separator, cv.Style))
 		case "attr":
 			// CSS Values 5 §11.5: read the named attribute; if absent use Fallback.
 			// Legacy CSS2.1 form: attr(name) → empty string if absent.
@@ -1741,7 +1738,7 @@ func (b *LayoutTreeBuilder) buildMarkerContentChildren(contentVals []css.Content
 			} else {
 				vals = b.counterCtx.GetCounterValues(markerNode, cv.Value, true)
 			}
-			pending.WriteString(formatCounterValues(vals, "", cv.Style))
+			pending.WriteString(b.generateCounterText(vals, "", cv.Style))
 		case "counters":
 			var vals []int
 			if cv.Value == "list-item" && !b.counterCtx.IsCounterInScope(markerNode, "list-item") {
@@ -1749,64 +1746,55 @@ func (b *LayoutTreeBuilder) buildMarkerContentChildren(contentVals []css.Content
 			} else {
 				vals = b.counterCtx.GetCounterValues(markerNode, cv.Value, false)
 			}
-			pending.WriteString(formatCounterValues(vals, cv.Separator, cv.Style))
+			pending.WriteString(b.generateCounterText(vals, cv.Separator, cv.Style))
 		}
 	}
 	flush()
 	return children
 }
 
-// formatCounterValues renders a slice of counter values (outermost-first
-// for counters(), single-entry for counter()) using the given separator
-// and CSS counter style. Every value is joined, even with an empty
+// generateCounterText renders counter values (outermost first for
+// counters(), a single one for counter()) in the counter style the function
+// names, joined by the separator. Every value is joined, even with an empty
 // separator: counter() passes a single value (GetCounterValues onlyLast), so
 // the separator never decides how many levels are shown
 // (LayoutCounter::GenerateCounterText, core/layout/layout_counter.cc:82-95 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Phase 1 implements decimal and
-// decimal-leading-zero only — those are the styles exercised by the B1
-// test bucket. Phase 5 will route through CounterStyle for the full
-// predefined / @counter-style set.
-func formatCounterValues(values []int, sep, style string) string {
-	if len(values) == 0 {
-		return ""
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No style argument is 'decimal',
+// and `none`, which CSS 2.1 allows there, generates no text
+// (LayoutCounter::NullableCounterStyle, :103-113): each value is then the
+// empty string, still joined by the separator (CounterTextFromStyleAndValue,
+// :50-56).
+func (b *LayoutTreeBuilder) generateCounterText(values []int, sep, style string) string {
+	var counterStyle *css.CounterStyle
+	if !strings.EqualFold(style, string(css.ListStyleTypeNone)) {
+		counterStyle = b.findCounterStyle(style)
 	}
-	var b strings.Builder
+	var text strings.Builder
 	for i, v := range values {
 		if i > 0 {
-			b.WriteString(sep)
+			text.WriteString(sep)
 		}
-		b.WriteString(formatCounterValue(v, style))
+		if counterStyle != nil {
+			text.WriteString(counterStyle.GenerateRepresentation(v))
+		}
 	}
-	return b.String()
+	return text.String()
 }
 
-// formatCounterValue renders a single counter integer according to the
-// CSS counter style identifier. Unknown styles fall through to decimal,
-// matching CSS Lists 3 §counter-style-fallback (the predefined style
-// table is delivered in Phase 5).
-func formatCounterValue(v int, style string) string {
-	switch strings.ToLower(strings.TrimSpace(style)) {
-	case "decimal-leading-zero":
-		if v >= 0 && v < 10 {
-			return "0" + strconv.Itoa(v)
+// findCounterStyle is the counter style a counter()/counters() function or
+// a list-style-type names, 'decimal' when nothing defines the name
+// (StyleEngine::FindCounterStyleAcrossScopes, core/css/style_engine.cc:
+// 4749-4771 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The author map is
+// built on first use from the document's @counter-style rules.
+func (b *LayoutTreeBuilder) findCounterStyle(name string) *css.CounterStyle {
+	if b.counterStyleMap == nil {
+		var rules []css.CounterStyleRule
+		for _, sheet := range b.stylesheets {
+			rules = append(rules, sheet.CounterStyles...)
 		}
-		if v <= -1 && v > -10 {
-			return "-0" + strconv.Itoa(-v)
-		}
-		return strconv.Itoa(v)
-	case "lower-alpha", "lower-latin":
-		return css.ToAlpha(v)
-	case "upper-alpha", "upper-latin":
-		return strings.ToUpper(css.ToAlpha(v))
-	case "lower-roman":
-		return strings.ToLower(css.ToRoman(v))
-	case "upper-roman":
-		return css.ToRoman(v)
-	case "lower-greek":
-		return css.ToGreek(v)
-	default:
-		return strconv.Itoa(v)
+		b.counterStyleMap = css.NewAuthorCounterStyleMap(rules)
 	}
+	return b.counterStyleMap.FindCounterStyleAcrossScopes(name)
 }
 
 // getListItemCounterValue returns the counter value for a list item by
@@ -2431,7 +2419,7 @@ func (b *LayoutTreeBuilder) resolveMarkerStyle(node *html.Node, style *css.Style
 	// symbol as the bullet glyph text "• "; without this it would pick up a
 	// spurious letter-spacing unit on the suffix space.
 	if !hasContentProperty && !generatesMarkerImage(style) &&
-		isPredefinedSymbolListStyleType(style.GetListStyleType()) {
+		GetListStyleCategory(style) == CategorySymbol {
 		markerStyle.Set("letter-spacing", "normal")
 		markerStyle.Set("word-spacing", "normal")
 	}
@@ -2473,24 +2461,23 @@ func (b *LayoutTreeBuilder) buildMarkerChildren(node *html.Node, style, markerSt
 		return []*LayoutInputNode{image, {DOMNode: spaceNode, style: markerStyle}}, CategoryNone, true
 	}
 
-	// Fall back to list-style-type (no author ::marker content was declared).
+	// Fall back to list-style-type (no author ::marker content was declared):
+	// ListMarker::MarkerText with kWithPrefixSuffix
+	// (core/layout/list/list_marker.cc:159-215 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	var markerContent string
-	lst := style.GetListStyleType()
-	if lst == css.ListStyleTypeNone {
+	category = GetListStyleCategory(style)
+	switch category {
+	case CategoryNone:
 		return nil, CategoryNone, false
-	}
-	if lst != "" {
-		if isBuiltinListStyleType(lst) {
-			markerContent = b.resolveListStyleType(lst, node)
-		} else if cs, ok := b.counterStyleRules()[string(lst)]; ok {
-			// @counter-style reference: format the ordinal via the custom
-			// style (Blink CounterStyle::GenerateRepresentationWithPrefixAndSuffix).
-			markerContent = css.ApplyCounterStyle(b.listItemOrdinal(node), cs, b.counterStyleRules())
-		} else {
-			// <string> value (e.g. list-style-type: "§"): the string IS the
-			// marker text, verbatim, no suffix (Blink kStaticString).
-			markerContent = string(lst)
-		}
+	case CategoryStaticString:
+		// The string is the marker text, verbatim, with no suffix.
+		markerContent = string(style.GetListStyleType())
+	case CategorySymbol:
+		markerContent = symbolMarkerText(b.findCounterStyle(string(style.GetListStyleType())))
+	case CategoryLanguage:
+		counterStyle := b.findCounterStyle(string(style.GetListStyleType()))
+		markerContent = counterStyle.GenerateRepresentationWithPrefixAndSuffix(b.listItemOrdinal(node))
 	}
 
 	if markerContent == "" {
@@ -2498,60 +2485,7 @@ func (b *LayoutTreeBuilder) buildMarkerChildren(node *html.Node, style, markerSt
 	}
 
 	textNode := &html.Node{Type: html.TextNode, Text: markerContent, Parent: markerNode}
-	return []*LayoutInputNode{{DOMNode: textNode, style: markerStyle}}, GetListStyleCategory(style), true
-}
-
-// resolveListStyleType converts a built-in list-style-type value to its
-// string representation with appropriate suffix, matching the paint-time
-// formatListMarker output.
-func (b *LayoutTreeBuilder) resolveListStyleType(lst css.ListStyleType, node *html.Node) string {
-	if lst == css.ListStyleTypeNone {
-		return ""
-	}
-
-	value := b.listItemOrdinal(node)
-
-	// The predefined symbolic styles carry the CSS Counter Styles 3
-	// `suffix: " "` (one space), just like the numeric styles carry ". ".
-	// Blink renders marker text via
-	// CounterStyle::GenerateRepresentationWithPrefixAndSuffix
-	// (ListMarker::MarkerText kSymbol/kLanguage arms, list_marker.cc:180-212
-	// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), so an inside disc marker
-	// is "• ", not "•".
-	switch lst {
-	case css.ListStyleTypeDisc:
-		return "• " // bullet
-	case css.ListStyleTypeCircle:
-		return "◦ " // white bullet
-	case css.ListStyleTypeSquare:
-		return "▪ " // black small square
-	case css.ListStyleTypeDecimal:
-		return strconv.Itoa(value) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeDecimalLeadingZero:
-		return fmt.Sprintf("%02d", value) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeLowerAlpha, css.ListStyleTypeLowerLatin:
-		return css.ToAlpha(value) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeUpperAlpha, css.ListStyleTypeUpperLatin:
-		return strings.ToUpper(css.ToAlpha(value)) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeLowerRoman:
-		return strings.ToLower(css.ToRoman(value)) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeUpperRoman:
-		return css.ToRoman(value) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeLowerGreek:
-		return css.ToGreek(value) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeHebrew:
-		return css.ToHebrew(value) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeCJKDecimal:
-		return css.ToCJKDecimal(value) + "、"
-	case css.ListStyleTypeKoreanHangulFormal:
-		return css.ToKoreanHangulFormal(value) + ", "
-	case css.ListStyleTypeDisclosureOpen:
-		return "▼ " // ▼ down-pointing triangle (details expanded)
-	case css.ListStyleTypeDisclosureClosed:
-		return "▶ " // ▶ right-pointing triangle (details collapsed)
-	default:
-		return ""
-	}
+	return []*LayoutInputNode{{DOMNode: textNode, style: markerStyle}}, category, true
 }
 
 // applyImplicitListItemStep applies the implicit list-item counter step for
@@ -2821,38 +2755,6 @@ func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listI
 	}
 	addPseudo("after")
 	return children
-}
-
-// counterStyleRules lazily indexes the document's @counter-style rules by
-// name for ::marker content resolution.
-func (b *LayoutTreeBuilder) counterStyleRules() map[string]css.CounterStyleRule {
-	if b.counterStyleMap == nil {
-		b.counterStyleMap = make(map[string]css.CounterStyleRule)
-		for _, sheet := range b.stylesheets {
-			for _, cs := range sheet.CounterStyles {
-				b.counterStyleMap[cs.Name] = cs
-			}
-		}
-	}
-	return b.counterStyleMap
-}
-
-// isBuiltinListStyleType returns true for the predefined list-style-type values.
-// (Moved from inline_item.go — kept here for use by createMarkerPseudoElement.)
-func isBuiltinListStyleType(lst css.ListStyleType) bool {
-	switch lst {
-	case css.ListStyleTypeDisc, css.ListStyleTypeCircle, css.ListStyleTypeSquare,
-		css.ListStyleTypeDecimal, css.ListStyleTypeNone,
-		css.ListStyleTypeDecimalLeadingZero,
-		css.ListStyleTypeLowerAlpha, css.ListStyleTypeUpperAlpha,
-		css.ListStyleTypeLowerLatin, css.ListStyleTypeUpperLatin,
-		css.ListStyleTypeLowerRoman, css.ListStyleTypeUpperRoman,
-		css.ListStyleTypeLowerGreek,
-		css.ListStyleTypeCJKDecimal, css.ListStyleTypeHebrew, css.ListStyleTypeKoreanHangulFormal,
-		css.ListStyleTypeDisclosureOpen, css.ListStyleTypeDisclosureClosed:
-		return true
-	}
-	return false
 }
 
 // isBlockContainer returns true for display types that are block containers

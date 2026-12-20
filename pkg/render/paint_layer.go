@@ -1408,8 +1408,8 @@ func isCellNodeEmpty(node *html.Node) bool {
 	return true
 }
 
-// The list-item ordinal is now resolved at layout-tree-build time by the
-// MarkerTextSource adapter (layout_tree_builder.go getListItemCounterValue),
+// The list-item ordinal is now resolved at layout-tree-build time
+// (layout_tree_builder.go listItemOrdinal),
 // feeding the real ::marker box's text — the paint-time computeListItemIndex
 // DOM-sibling hack has been retired (marker-foundation Phase 4).
 

@@ -4,17 +4,12 @@ package layout
 //
 // ListMarker is the non-layout-object helper bag of per-marker logic. In Blink
 // it is a member (list_marker_) of both LayoutInsideListMarker and
-// LayoutOutsideListMarker; it is NOT itself a LayoutObject. Here it is a
-// stateless value type carrying only pure-logic methods: list-style
-// categorization, marker-text generation, symbol width, inline margins, and
-// the relative symbol rect.
+// LayoutOutsideListMarker; it is NOT itself a LayoutObject. Here its pure
+// logic is plain functions: list-style categorization, symbol width, inline
+// margins, and the relative symbol rect.
 //
-// Marker text comes from a pluggable MarkerTextSource so the marker box model
-// is decoupled from the counter tree / counter style. The Phase-1 concrete
-// implementation wraps the existing getListItemCounterValue / formatListMarker
-// paint-time helpers (see layout_tree_builder.go); docs/plan-css-lists.md
-// B1-B5 replaces that implementation with the CountersAttachmentContext +
-// CounterStyle path without touching this file.
+// Marker text is generated in layout_tree_builder.go (buildMarkerChildren)
+// through css.CounterStyle.
 
 import (
 	"strings"
@@ -84,69 +79,34 @@ const (
 	MarkerSymbolValue
 )
 
-// MarkerTextSource decouples the marker box model from the counter subsystem.
-// The Phase-1 implementation (markerTextSourceLegacy in layout_tree_builder.go)
-// wraps getListItemCounterValue and the render-time counter-style formatter;
-// docs/plan-css-lists.md B1-B5 replaces it with the CountersAttachmentContext +
-// CounterStyle path. No code outside that adapter may reach the legacy
-// formatter directly.
-type MarkerTextSource interface {
-	// OrdinalValue returns the list-item counter value for kLanguage / kSymbol
-	// category markers. Blink: counter(list-item) via the attachment context
-	// (ListMarker::ListItemValue / ListItemOrdinal).
-	OrdinalValue(item *LayoutInputNode) int
-	// CounterStyleText formats an ordinal through the resolved counter style.
-	// With withPrefixSuffix it includes the prefix/suffix (Blink:
-	// CounterStyle::GenerateRepresentationWithPrefixAndSuffix); without, it is
-	// the bare representation (CounterStyle::GenerateRepresentation).
-	CounterStyleText(style *css.Style, value int, withPrefixSuffix bool) string
+// symbolMarkerStandIns are the glyphs louis14 draws for the predefined
+// symbol markers whose shape Blink paints at a size the counter style's own
+// symbol does not have: Blink never draws a symbol marker's text, it paints
+// a disc, circle, square or triangle in RelativeSymbolMarkerRect
+// (TextFragmentPainter::PaintSymbol, core/paint/text_fragment_painter.cc:
+// 277-284 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other symbol markers use
+// the style's symbol.
+var symbolMarkerStandIns = map[css.ListStyleType]string{
+	css.ListStyleTypeSquare:           "▪",
+	css.ListStyleTypeDisclosureOpen:   "▼",
+	css.ListStyleTypeDisclosureClosed: "▶",
 }
 
-// ListMarker is the non-layout-object marker helper, mirroring Blink's
-// ListMarker. It is stateless; all per-marker state lives on the marker
-// LayoutInputNode.
-type ListMarker struct{}
-
-// isPredefinedSymbolListStyleType reports whether a list-style-type is one of
-// the predefined symbol markers. Mirrors the kSymbol arm of
-// GetListStyleCategory: a CounterStyle whose IsPredefinedSymbolMarker() is
-// true — disc/circle/square and the disclosure-* markers.
-func isPredefinedSymbolListStyleType(lst css.ListStyleType) bool {
-	switch lst {
-	case css.ListStyleTypeDisc, css.ListStyleTypeCircle, css.ListStyleTypeSquare,
-		css.ListStyleTypeDisclosureOpen, css.ListStyleTypeDisclosureClosed:
-		return true
+// symbolMarkerText is the text of a predefined symbol marker: its glyph
+// between the counter style's prefix and suffix, as ListMarker::MarkerText
+// generates the representation of 0 for the kSymbol category
+// (core/layout/list/list_marker.cc:180-195 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func symbolMarkerText(counterStyle *css.CounterStyle) string {
+	glyph, ok := symbolMarkerStandIns[css.ListStyleType(counterStyle.Name())]
+	if !ok {
+		glyph = counterStyle.GenerateRepresentation(0)
 	}
-	return false
+	return counterStyle.Prefix() + glyph + counterStyle.Suffix()
 }
 
-// isStringListStyleType reports whether a list-style-type value is a <string>
-// (Blink ListStyleTypeData::IsString). In louis14 GetListStyleType strips the
-// quotes from a quoted value and returns it verbatim, so a value that is
-// neither a known keyword nor an algorithmic counter style name is treated as
-// a static string.
-func isStringListStyleType(lst css.ListStyleType) bool {
-	if lst == "" {
-		return false
-	}
-	if isPredefinedSymbolListStyleType(lst) {
-		return false
-	}
-	switch lst {
-	case css.ListStyleTypeDecimal, css.ListStyleTypeNone,
-		css.ListStyleTypeDecimalLeadingZero,
-		css.ListStyleTypeLowerAlpha, css.ListStyleTypeUpperAlpha,
-		css.ListStyleTypeLowerLatin, css.ListStyleTypeUpperLatin,
-		css.ListStyleTypeLowerRoman, css.ListStyleTypeUpperRoman,
-		css.ListStyleTypeLowerGreek,
-		css.ListStyleTypeHebrew, css.ListStyleTypeCJKDecimal, css.ListStyleTypeKoreanHangulFormal:
-		return false
-	}
-	return true
-}
-
-// GetListStyleCategory mirrors list_marker.cc:267-277
-// ListMarker::GetListStyleCategory. The originating list-item style is passed
+// GetListStyleCategory mirrors list_marker.cc:474-486 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, ListMarker::GetListStyleCategory. The originating list-item style is passed
 // (list-style-type is read off the list item, never off the ::marker).
 //
 //	no list-style                  -> CategoryNone
@@ -158,67 +118,15 @@ func GetListStyleCategory(itemStyle *css.Style) ListStyleCategory {
 		return CategoryNone
 	}
 	lst := itemStyle.GetListStyleType()
-	if lst == css.ListStyleTypeNone {
-		return CategoryNone
-	}
-	if isStringListStyleType(lst) {
+	switch {
+	case itemStyle.ListStyleTypeIsString():
 		return CategoryStaticString
-	}
-	if isPredefinedSymbolListStyleType(lst) {
+	case lst == css.ListStyleTypeNone:
+		return CategoryNone
+	case css.IsPredefinedSymbolMarkerName(string(lst)):
 		return CategorySymbol
 	}
 	return CategoryLanguage
-}
-
-// markerText mirrors the private list_marker.cc:164-203 ListMarker::MarkerText.
-// It dispatches on the list-style category of the originating item and, for
-// the Symbol / Language arms, calls through MarkerTextSource. withPrefixSuffix
-// selects kWithPrefixSuffix vs kWithoutPrefixSuffix.
-//
-// The image-marker case (style.GeneratesMarkerImage()) is handled by the
-// caller before reaching here — for an image marker Blink returns kNotText
-// (and, with prefix/suffix, appends a single space). Image markers in louis14
-// are built as a separate marker-image box (Phase 7), so markerText is only
-// called for text markers.
-func (ListMarker) markerText(item *LayoutInputNode, src MarkerTextSource, withPrefixSuffix bool) (string, MarkerTextType) {
-	if item == nil {
-		return "", MarkerNotText
-	}
-	itemStyle := item.Style()
-	switch GetListStyleCategory(itemStyle) {
-	case CategoryNone:
-		return "", MarkerNotText
-	case CategoryStaticString:
-		// Blink: text->Append(style.ListStyleStringValue()) — no suffix.
-		return string(itemStyle.GetListStyleType()), MarkerStatic
-	case CategorySymbol:
-		// Blink generates the representation of ordinal 0 through the counter
-		// style for a predefined symbol marker.
-		if src == nil {
-			return "", MarkerSymbolValue
-		}
-		return src.CounterStyleText(itemStyle, 0, withPrefixSuffix), MarkerSymbolValue
-	case CategoryLanguage:
-		if src == nil {
-			return "", MarkerOrdinalValue
-		}
-		value := src.OrdinalValue(item)
-		return src.CounterStyleText(itemStyle, value, withPrefixSuffix), MarkerOrdinalValue
-	}
-	return "", MarkerNotText
-}
-
-// MarkerTextWithSuffix mirrors list_marker.cc:205-210
-// ListMarker::MarkerTextWithSuffix — the marker text including counter-style
-// prefix/suffix (the trailing ". " of "1." etc.).
-func (m ListMarker) MarkerTextWithSuffix(item *LayoutInputNode, src MarkerTextSource) (string, MarkerTextType) {
-	return m.markerText(item, src, true)
-}
-
-// MarkerTextWithoutSuffix mirrors list_marker.cc:212-217
-// ListMarker::MarkerTextWithoutSuffix — the bare marker text, no prefix/suffix.
-func (m ListMarker) MarkerTextWithoutSuffix(item *LayoutInputNode, src MarkerTextSource) (string, MarkerTextType) {
-	return m.markerText(item, src, false)
 }
 
 // WidthOfSymbol mirrors list_marker.cc:268-284 ListMarker::WidthOfSymbol.
