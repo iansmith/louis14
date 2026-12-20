@@ -188,9 +188,16 @@ type PaintLayer struct {
 	// box. outlineRects derives the rects the outline is drawn around.
 	OutlineFragments []*layout.Box
 
-	// Text:
-	TextColor css.Color
-	FontSize  float64
+	// Text. TextColor is the color glyphs are filled with, the used
+	// -webkit-text-fill-color, and CurrentColor the element's color, which
+	// filters and highlights resolve currentcolor against
+	// (TextPaintStyle::fill_color and ::current_color,
+	// core/paint/text_paint_style.h:25-26 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). They differ only when
+	// -webkit-text-fill-color is set.
+	TextColor    css.Color
+	CurrentColor css.Color
+	FontSize     float64
 	// FontSelection is the weight, width and slope the text's font is
 	// selected by (css.Style.GetFontSelectionRequest).
 	FontSelection fontselection.FontSelectionRequest
@@ -239,7 +246,7 @@ type PaintLayer struct {
 
 	// Text decoration (underline, overline, line-through):
 	TextDecoration          css.TextDecoration
-	TextDecorationColor     css.Color // defaults to TextColor (currentColor)
+	TextDecorationColor     css.Color // defaults to TextColor (the fill color)
 	TextDecorationThickness float64   // defaults to ~1px
 	TextDecorationStyle     string    // solid, double, dotted, dashed, wavy
 	TextUnderlineOffset     float64   // additional offset for underline (px); 0 = auto/default
@@ -1141,7 +1148,12 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	// 16 clamp below is **disabled when the used size is genuinely 0**
 	// (`font-size-adjust: 0` collapses glyphs); only negative or NaN-shaped
 	// values fall back to 16.
-	layer.TextColor = currentColor // default: currentColor
+	//
+	// Current and fill color: TextPainter::TextPaintingStyle,
+	// core/paint/text_painter.cc:693-696 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+	layer.CurrentColor = currentColor
+	layer.TextColor = s.GetTextFillColor()
 	layer.FontSize = s.GetUsedFontSize()
 	if layer.FontSize < 0 {
 		layer.FontSize = 16
@@ -1196,7 +1208,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if decColor, ok := s.GetTextDecorationColor(); ok {
 		layer.TextDecorationColor = decColor
 	} else {
-		layer.TextDecorationColor = currentColor
+		layer.TextDecorationColor = layer.TextColor
 	}
 	// The ellipsis has no text decorations
 	// (TextDecorationPainter::UpdateDecorationInfo,
