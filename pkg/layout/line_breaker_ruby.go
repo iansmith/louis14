@@ -1,5 +1,10 @@
 package layout
 
+import (
+	"unicode"
+	"unicode/utf8"
+)
+
 // Sub-line breaking and the LineBreaker.handleRuby column handler.
 // Together these implement Phase 2 of plan-css-ruby.md.
 //
@@ -51,6 +56,20 @@ func maxLineWidth(baseLine *LineInfo, annotationLines []*LineInfo) float64 {
 		width = max(width, a.Width)
 	}
 	return width
+}
+
+// canBreakBeforeRubyColumn reports whether the line may break before the
+// ruby column that item opens. Blink asks its break iterator, which reads
+// the text before the column and the base text as one string
+// (ComputeCanBreakAfter, inline/line_breaker.cc:270-274 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no UAX#14
+// iterator: this applies LB14 alone (no break after opening punctuation),
+// where the style wraps; otherwise a column may start a line. At a column
+// it stands in for retractTrailingOpenPunct, which finds no line ending
+// in a bracket here to correct.
+func (lb *LineBreaker) canBreakBeforeRubyColumn(item *InlineItem) bool {
+	prev, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:item.StartOffset])
+	return lb.autoWrapsAt(item.StartOffset) && !unicode.Is(unicode.Ps, prev)
 }
 
 // handleRuby processes the InlineItemOpenRubyColumn currently at
@@ -106,9 +125,18 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// the sub-LineBreakers built by CreateSubLineInfo always run in
 	// MaxContent so they never reach this branch — they're a separate
 	// LineBreaker instance, not this one.
+	//
+	// Blink adds a monolithic column to the line whether it fits or not,
+	// and HandleOverflow then ends the line at the last result that can
+	// break after (line_breaker.cc:3377-3405, :4090-4102 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the line ends before
+	// the column where it may break there, else at its last opportunity,
+	// else the column overflows on it.
 	remaining := lb.availableWidth - lb.position
 	if rubySize > remaining && len(line.Results) > 0 && lb.mode != LineBreakerMaxContent {
-		return true
+		if lb.canBreakBeforeRubyColumn(item) || lb.rewindToBreakOpportunity(line) {
+			return true
+		}
 	}
 
 	column := &InlineItemResultRubyColumn{

@@ -26,8 +26,11 @@ func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 		name, body string
 		wantX      float64 // of #a
 	}{
-		// "XX" / "(" and the column: the column starts after the bracket.
-		{"bracket before the ruby", `<div style="width:80px">XX(` + ruby + `)</div>`, 16 + 160},
+		// "XX" / "(" and the column: the line breaks at the space, and the
+		// column starts after the bracket.
+		{"bracket before the ruby", `<div style="width:80px">XX (` + ruby + `)</div>`, 16 + 160},
+		// No opportunity between a letter and the bracket either (LB30).
+		{"bracket glued to a word", `<div style="width:80px">XX(` + ruby + `)</div>`, 48 + 160},
 		// Nothing on the line can break: all of it overflows on one line.
 		{"bracket glued to the line's text", `<div style="width:80px">(` + ruby + `</div>`, 16 + 160},
 		// A space before the ruby is an opportunity: the column starts a line.
