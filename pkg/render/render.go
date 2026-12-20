@@ -4557,9 +4557,9 @@ type fontRun struct {
 	fontID     int32
 }
 
-// fontOfLayer is the Font layer's text is shaped with, the style's font
-// (ComputedStyle::GetFont): the one layout shaped the fragment with
-// (layout's resolveFont reads the same properties).
+// fontOfLayer is the Font layer's text is shaped with, its style's: the one
+// layout shaped the fragment with (layout's resolveFont reads the same
+// properties).
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
 		layer.font = r.fonts.NewFont(layer.FontFamily, layer.FontSelection,
@@ -4581,11 +4581,10 @@ func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 // fragment's (TextFragmentPaintInfo::shape_result, platform/fonts/
 // text_fragment_paint_info.h:17-39 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A part of the fragment's text,
-// a transformed text, the visually reordered text of a right-to-left
-// fragment and a mark are shaped here with the layer's Font, where Blink
-// takes a ShapeResultView of the part; the layer keeps each result, by its
-// text alone: only the fonts of its runs are read, which the features a
-// text is shaped with do not change.
+// a transformed text and a mark are shaped here with the layer's Font,
+// where Blink takes a ShapeResultView of the part; the layer keeps each
+// result, by its text alone: only the fonts of its runs are read, which
+// the features a text is shaped with do not change.
 func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fontRun {
 	layer := in.layer
 	if layer == nil || str == "" {
@@ -4604,7 +4603,7 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 		case len(fragment.Runs) == 1 && fragment.Runs[0].FontPath == key.path && strings.Contains(box.Text, str):
 			// A part of a fragment set in the one font is set in it too.
 			return nil
-		case box.BidiLevel%2 == 0 && box.Text == str && shapeResultCovers(fragment, len(str)):
+		case box.Text == str && shapeResultCovers(fragment, len(str)):
 			result = fragment
 		}
 	}
@@ -6025,7 +6024,13 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
 	// The mark is set in the layer's Font too: in the first font that has
 	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
-	// platform/fonts/font.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// platform/fonts/font.cc:251-257 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
+	// are still the primary font's here and in layout
+	// (emphasisMarkAscentFromLine), where Blink reads the mark font's
+	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, the
+	// text-emphasis-line-height and -position tests fail against their
+	// ruby references.
 	markInputs := fontFeatureInputs{layer: layer}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
@@ -6137,7 +6142,13 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
 	// The mark is set in the layer's Font too: in the first font that has
 	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
-	// platform/fonts/font.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// platform/fonts/font.cc:251-257 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
+	// are still the primary font's here and in layout
+	// (emphasisMarkAscentFromLine), where Blink reads the mark font's
+	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, the
+	// text-emphasis-line-height and -position tests fail against their
+	// ruby references.
 	markInputs := fontFeatureInputs{layer: layer}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 

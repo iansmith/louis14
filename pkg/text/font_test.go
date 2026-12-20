@@ -157,24 +157,26 @@ func TestFontShapeArabicWithoutDirectionRun(t *testing.T) {
 	}
 }
 
-// A Hebrew letter of a monospace text is set in the monospace font that
-// has it, Liberation Mono, at the advance of every other monospace glyph of
-// that font: the script's row of genericFontFamilySettings.
-func TestFontShapeHebrewInMonospaceFallsBackToMonospace(t *testing.T) {
+// A letter of a monospace text that the monospace font lacks is set in the
+// monospace fallback font, Liberation Mono, not in the proportional last
+// resort font: the fixed font of genericFontFamilySettings, whatever the
+// letter's script.
+func TestFontShapeMonospaceFallsBackToMonospace(t *testing.T) {
 	fc := DefaultFontConfig()
 	mono := fc.FontPathForFamilyWithSynthesis("monospace", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
 	liberationMono := bundled("LiberationMono-Regular.ttf")
-	const shin = "\u05E9"
-	if GlyphForCharacter(mono, 20, '\u05E9') != 0 || GlyphForCharacter(liberationMono, 20, '\u05E9') == 0 {
-		t.Fatal("test premise: U+05E9 is in Liberation Mono and not in the monospace font")
-	}
 	f := fc.NewFont("monospace", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
-	r := f.Shape("1"+shin, nil, 20, nil)
-	if got, want := runFonts(r), []string{mono, liberationMono}; !slices.Equal(got, want) {
-		t.Fatalf("run fonts = %v, want %v", got, want)
-	}
-	if got, want := r.UsedFonts(), []string{mono, liberationMono}; !slices.Equal(got, want) {
-		t.Errorf("UsedFonts = %v, want %v", got, want)
+	for _, c := range []rune{'\u05E9', '\u03B1', '\u0436'} { // Hebrew shin, Greek alpha, Cyrillic zhe
+		if GlyphForCharacter(mono, 20, c) != 0 || GlyphForCharacter(liberationMono, 20, c) == 0 {
+			t.Fatalf("test premise: %U is in Liberation Mono and not in the monospace font", c)
+		}
+		r := f.Shape("1"+string(c), nil, 20, nil)
+		if got, want := runFonts(r), []string{mono, liberationMono}; !slices.Equal(got, want) {
+			t.Errorf("%U: run fonts = %v, want %v", c, got, want)
+		}
+		if got, want := r.UsedFonts(), []string{mono, liberationMono}; !slices.Equal(got, want) {
+			t.Errorf("%U: UsedFonts = %v, want %v", c, got, want)
+		}
 	}
 }
 

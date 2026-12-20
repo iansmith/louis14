@@ -234,16 +234,14 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 	return l.fc.resolveBuiltinFamily("sans-serif", bold, italic)
 }
 
-// scriptFontFamilies are the families of one script in
+// scriptFontFamilies are the fonts of one script in
 // genericFontFamilySettings: Blink's GenericFontFamilySettings::Standard
-// and ::Fixed for the script.
-//
-// fixedFont, when set, is the bundled file of the fixed font by weight and
-// slope, in place of fixed: a font resolveBuiltinFamily has no family name
-// for.
+// and ::Fixed for the script. standard is a family name
+// resolveBuiltinFamily knows; fixed is a bundled file by weight and slope,
+// a font resolveBuiltinFamily has no family name for.
 type scriptFontFamilies struct {
-	standard, fixed string
-	fixedFont       func(bold, italic bool) string
+	standard string
+	fixed    func(bold, italic bool) string
 }
 
 // genericFontFamilySettings is the per-script fallback family table, by
@@ -251,19 +249,17 @@ type scriptFontFamilies struct {
 // (platform/fonts/generic_font_family_settings.h), the per-script font
 // preferences FontSelector::FamilyNameFromSettings reads
 // (font_selector.cc:72-87). A script without a row has the row of Common,
-// as a script without a setting has USCRIPT_COMMON's. The families are
-// names resolveBuiltinFamily knows: Chrome's default standard and fixed
-// fonts, which the bundled Liberation and Atkinson Mono files stand for.
-// The bundled fonts have Latin, Greek and Cyrillic; a font bundled for
-// another script gets its row here.
+// as a script without a setting has USCRIPT_COMMON's.
 //
-// Hebrew: the monospace font of the wpt.fyi runners with Hebrew letters is
-// Liberation Mono (fontconfig's answer for a monospace description), which
-// is bundled; the "monospace" family itself is Atkinson Hyperlegible Mono
-// here, which has none. Liberation Serif has Hebrew for the standard font.
+// The standard font is Chrome's default, Times New Roman, which the
+// bundled Liberation Serif stands for. The fixed font is Liberation Mono:
+// the "monospace" family is Atkinson Hyperlegible Mono here, the font a
+// monospace text is in already, which has Latin alone; Liberation Mono is
+// the monospace font fontconfig gives Chrome on the wpt.fyi runners for a
+// Greek, Cyrillic or Hebrew character, at the same advance. A font
+// bundled for another script gets its row here.
 var genericFontFamilySettings = map[string]scriptFontFamilies{
-	kScriptCommon: {standard: "Times New Roman", fixed: "monospace"},
-	"Hebrew": {standard: "Times New Roman", fixedFont: func(bold, italic bool) string {
+	kScriptCommon: {standard: "Times New Roman", fixed: func(bold, italic bool) string {
 		return liberationPath(defaultFontsDir(), "Mono", bold, italic)
 	}},
 }
@@ -287,12 +283,8 @@ func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 		families = genericFontFamilySettings[kScriptCommon]
 	}
 	bold, italic := l.lastFontFace()
-	family := families.standard
 	if l.mono {
-		if families.fixedFont != nil {
-			return families.fixedFont(bold, italic)
-		}
-		family = families.fixed
+		return families.fixed(bold, italic)
 	}
-	return l.fc.resolveBuiltinFamily(family, bold, italic)
+	return l.fc.resolveBuiltinFamily(families.standard, bold, italic)
 }

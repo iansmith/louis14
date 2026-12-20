@@ -66,9 +66,10 @@ type Box struct {
 	BidiLevel int
 
 	// TextShapeResult is a text box's shape result, its
-	// PhysicalFragment's: the fragment's text in logical order shaped with
-	// its Font. For an odd BidiLevel Text is that text reversed, and the
-	// result's offsets are not Text's.
+	// PhysicalFragment's: the runs of Text, each with the font its stretch
+	// of Text is set in. For an odd BidiLevel, where Text is the
+	// fragment's text reversed, the runs are the fragment's moved to
+	// Text's offsets, without their glyphs (visualShapeResult).
 	TextShapeResult *text.ShapeResult
 
 	// IsVerticalText is true when text should be rendered vertically

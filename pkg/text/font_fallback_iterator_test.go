@@ -147,9 +147,9 @@ func TestChooseHintIndex(t *testing.T) {
 	}
 }
 
-// The fallback font is the family the script table has for the character's
-// script, the fixed one for a monospace font; a script without a row has
-// the row of Common (FontSelector::FamilyNameFromSettings,
+// The fallback font is the font the script table has for the character's
+// script, the fixed one, Liberation Mono, for a monospace font; a script
+// without a row has the row of Common (FontSelector::FamilyNameFromSettings,
 // font_selector.cc:72-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFallbackFontForCharacter(t *testing.T) {
 	fc := DefaultFontConfig()
@@ -159,8 +159,8 @@ func TestFallbackFontForCharacter(t *testing.T) {
 		if got := standard.fallbackFontForCharacter(c); got != bundled("LiberationSerif-Regular.ttf") {
 			t.Errorf("fallback for %U = %q, want Liberation Serif", c, got)
 		}
-		if got := fixed.fallbackFontForCharacter(c); got != bundled("AtkinsonHyperlegibleMono-Bold.otf") {
-			t.Errorf("monospace bold fallback for %U = %q, want the bold monospace font", c, got)
+		if got := fixed.fallbackFontForCharacter(c); got != bundled("LiberationMono-Bold.ttf") {
+			t.Errorf("monospace bold fallback for %U = %q, want bold Liberation Mono", c, got)
 		}
 	}
 }

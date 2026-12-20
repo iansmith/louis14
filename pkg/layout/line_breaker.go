@@ -2958,11 +2958,7 @@ func usedFontPaths(style *css.Style, fonts text.FontConfig, textContent string, 
 	if startOff < 0 || endOff <= startOff || endOff > len(textContent) {
 		return nil
 	}
-	content := textContent[startOff:endOff]
-	if strings.ContainsAny(content, "\t\n\u00AD") {
-		content = unshapedCharacters.Replace(content)
-	}
-	return textShapeResult(content, style, 0, fonts).UsedFonts()
+	return textShapeResult(unshapedCharacters.Replace(textContent[startOff:endOff]), style, 0, fonts).UsedFonts()
 }
 
 var unshapedCharacters = strings.NewReplacer("\t", "", "\n", "", "\u00AD", "")
