@@ -2,6 +2,7 @@ package text
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -209,5 +210,44 @@ func TestCollectFallbackHintChars(t *testing.T) {
 	}
 	if _, ok := s.collectFallbackHintChars(nil, true, nil); ok {
 		t.Error("an empty queue has hint characters")
+	}
+}
+
+// A face with a unicode-range is shaped stretch by stretch, and HarfBuzz
+// guesses each stretch's direction on its own. The glyphs of the whole
+// range still come back with their clusters running one way, the way the
+// returned flag says.
+func TestShapeRangeWithStretchesOfBothDirections(t *testing.T) {
+	// Upper case stands for a script HarfBuzz shapes right to left.
+	shaper := glyphShaper{
+		shape: func(_, text string, _ bool) ([]ShapeResultGlyph, bool) {
+			glyphs := make([]ShapeResultGlyph, len(text))
+			for i := range text {
+				glyphs[i] = ShapeResultGlyph{Glyph: uint32(text[i]), CharacterIndex: i, Advance: 1}
+			}
+			if text == strings.ToUpper(text) {
+				slices.Reverse(glyphs)
+			}
+			return glyphs, true
+		},
+		unopenedAdvance: func(string, rune) float64 { return 1 },
+	}
+	font := FontDataForRangeSet{fontPath: "f1", ranges: []css.UnicodeRange{{From: 'A', To: 'z'}}}
+	for _, text := range []string{"ab-XY", "XY-ab", "ab-XY-cd"} {
+		glyphs, backward := shapeRangeWith(text, false, shaper)(font, 0, len(text))
+		var clusters []int
+		for _, g := range glyphs {
+			clusters = append(clusters, g.CharacterIndex)
+		}
+		if backward {
+			slices.Reverse(clusters)
+		}
+		want := make([]int, len(text))
+		for i := range want {
+			want[i] = i
+		}
+		if !reflect.DeepEqual(clusters, want) {
+			t.Errorf("%q: clusters in logical order = %v (backward %t), want %v", text, clusters, backward, want)
+		}
 	}
 }

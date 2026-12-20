@@ -311,19 +311,24 @@ func glyphsAtByteOffsets(glyphs []ShapeResultGlyph, sub string, start int) []Sha
 // the stretches inside the range are shaped one by one.
 //
 // A font that cannot be opened has no glyphs: every character is .notdef,
-// advancing by the shaper's estimate when it is the last font's — the
-// estimate measureWidth and UprightVerticalAdvances have for such a font.
+// advancing by the shaper's estimate when it is the last font's: the
+// unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
+// text and this leaves unrounded per character.
+//
+// The stretches of one call are returned in one direction, the first shaped
+// stretch's: a stretch HarfBuzz shaped the other way (glyphsBackward) is
+// reversed, so the clusters of the whole range run one way, as
+// extractShapeResults needs.
 func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 	return func(font FontDataForRangeSet, start, end int) ([]ShapeResultGlyph, bool) {
 		// The stretches in logical order, each with its glyphs in the
-		// order shaping gave them; synthesized marks a stretch of .notdef
-		// glyphs made here, in logical order.
+		// order shaping gave them, which backward tells.
 		type span struct {
-			glyphs      []ShapeResultGlyph
-			synthesized bool
+			glyphs   []ShapeResultGlyph
+			backward bool
 		}
 		var spans []span
-		backward := rtl
+		backward, haveDirection := rtl, false
 		for spanStart := start; spanStart < end; {
 			first, size := utf8.DecodeRuneInString(text[spanStart:end])
 			inRange := font.Contains(first)
@@ -336,17 +341,21 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 				spanEnd += size
 			}
 			sub := text[spanStart:spanEnd]
-			var glyphs []ShapeResultGlyph
+			sp := span{}
 			shaped := false
 			if inRange {
-				if glyphs, shaped = shape.shape(font.fontPath, sub, rtl); shaped {
-					glyphs = glyphsAtByteOffsets(glyphs, sub, spanStart)
-					backward = glyphsBackward(glyphs, backward)
+				if sp.glyphs, shaped = shape.shape(font.fontPath, sub, rtl); shaped {
+					sp.glyphs = glyphsAtByteOffsets(sp.glyphs, sub, spanStart)
+					sp.backward = glyphsBackward(sp.glyphs, rtl)
+					if !haveDirection {
+						backward, haveDirection = sp.backward, true
+					}
 				}
 			}
 			if !shaped {
-				// The .notdef advance is the same for every character
-				// unless the font cannot be opened.
+				// .notdef glyphs made here, in logical order. The advance
+				// is the same for every character unless the font cannot
+				// be opened.
 				notdef, haveNotdef := 0.0, false
 				for i, c := range sub {
 					advance := 0.0
@@ -359,21 +368,20 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 						notdef, haveNotdef = shape.notdefAdvance(font.fontPath, c), true
 						advance = notdef
 					}
-					glyphs = append(glyphs, ShapeResultGlyph{CharacterIndex: spanStart + i, Advance: advance})
+					sp.glyphs = append(sp.glyphs, ShapeResultGlyph{CharacterIndex: spanStart + i, Advance: advance})
 				}
 			}
-			spans = append(spans, span{glyphs, !shaped})
+			spans = append(spans, sp)
 			spanStart = spanEnd
 		}
 		// Visual order: backward, the later text comes first.
+		if backward {
+			slices.Reverse(spans)
+		}
 		var all []ShapeResultGlyph
-		for i := range spans {
-			sp := spans[i]
-			if backward {
-				sp = spans[len(spans)-1-i]
-				if sp.synthesized {
-					slices.Reverse(sp.glyphs)
-				}
+		for _, sp := range spans {
+			if sp.backward != backward {
+				slices.Reverse(sp.glyphs)
 			}
 			if len(spans) == 1 {
 				return sp.glyphs, backward

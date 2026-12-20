@@ -23,6 +23,10 @@ import (
 // FontFallbackList (font.h). Each character is shaped with the first font
 // of the list that has a glyph for it (HarfBuzzShaper).
 //
+// A Font belongs to one goroutine: its list is filled as it is asked for
+// and its cache key is kept without a lock, as Blink's Font is used on one
+// thread.
+//
 // Layout and paint do not use it yet: they measure and draw a text with one
 // font (MeasureText, ShapeAdvancesMixed, UprightVerticalAdvances) and switch
 // to Font together, so that a text is never measured in a font it is not
@@ -99,6 +103,8 @@ func (f *Font) cacheKeyID() uint32 {
 			b.WriteByte('\x02')
 		}
 	}
+	// The fallback and last resort fonts after the list depend on these
+	// alone: resolveBuiltinFamily reads nothing of the FontConfig.
 	bold, italic := l.lastFontFace()
 	fmt.Fprintf(&b, "%t%t%t", bold, italic, l.mono)
 	key := b.String()

@@ -6,6 +6,10 @@ import (
 	"louis14/pkg/geometry/layoutunit"
 )
 
+// Blink sources named in this file are under
+// third_party/blink/renderer/platform/fonts/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
 // ShapeResultGlyph is one glyph of a ShapeResultRun: Blink's
 // HarfBuzzRunGlyphData with its glyph id (shaping/shape_result_run.h @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
