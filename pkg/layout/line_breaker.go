@@ -290,6 +290,10 @@ type LineBreaker struct {
 	// style wraps (see autoWrapAfterItem). Built on first use.
 	autoWrapAfter []bool
 
+	// rubyColumnClosing maps a text offset to the ruby column that closes
+	// there (see rubyColumnClosingAt). Built on first use.
+	rubyColumnClosing map[int]RubyItemIndexes
+
 	// floatContext positions the floats of the line being broken; nil when
 	// the breaker only sizes (min/max-content).
 	floatContext *inlineFloatContext
@@ -505,7 +509,10 @@ func NewLineBreaker(
 // each item's local text slice independently in handleText/breakTextAtWord,
 // so this query must be made explicit: item/element boundaries (including
 // zero-width OpenTag/CloseTag items, which consume no TextContent bytes)
-// have zero bearing on whether a break exists at textStart.
+// have zero bearing on whether a break exists at textStart. The exceptions
+// are the style in effect there (autoWrapsAt) and a ruby column that closes
+// there (rubyColumnClosingAt): with ruby-text, the character asked about
+// is the last of its base text.
 //
 // U+FFFC — the object-replacement character atomic inlines contribute to
 // TextContent (inline_item.go:315) — also counts as a break opportunity:
@@ -516,8 +523,84 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if textStart <= 0 {
 		return true
 	}
-	r, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:textStart])
-	return isBreakOpportunityRune(r) && lb.autoWrapsAt(textStart)
+	text := lb.itemsData.TextContent
+	at := textStart
+	column, inColumn := lb.rubyColumnClosingAt(textStart)
+	annotated := inColumn && column.HasAnnotation()
+	if annotated {
+		// CanBreakAfterRubyColumn: the break after a column with ruby-text
+		// is asked at the end of its base text, whatever its annotation
+		// ends with; an empty base has no character to break after
+		// (inline/line_breaker.cc:3640-3665 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A ruby nested in the
+		// base is not looked into: its annotation text ends the span.
+		items := lb.itemsData.Items
+		at = items[column.BaseEnd].StartOffset
+		if at <= items[column.ColumnStart].EndOffset {
+			return false
+		}
+	}
+	r, _ := utf8.DecodeLastRuneInString(text[:at])
+	if !isBreakOpportunityRune(r) || !lb.autoWrapsAt(textStart) {
+		return false
+	}
+	if inColumn && !annotated && r == ' ' {
+		// The space ends a column without ruby-text, which Blink lays out
+		// as items of the line (HandleRuby, :3328-3331). It asks whether
+		// the line may break after a text item past the bidi control the
+		// column close wrote (CanBreakAfter and IgnorableBidiControlLength,
+		// :1223-1228, :1301-1323). The character before the query is then
+		// the control: class CM, which after a space (class SP) stands for
+		// an alphabetic (UAX#14 LB10). louis14 strips the controls from
+		// TextContent (StripBidiControls), so the close item stands for
+		// its control.
+		next, _ := utf8.DecodeRuneInString(text[textStart:])
+		return !gluedToAlphabeticBefore(next)
+	}
+	return true
+}
+
+// rubyColumnClosingAt returns the ruby column that closes at offset right
+// after the character before offset, which is the column's last. ok is
+// false when there is none, and when another column opens between the two:
+// the Blink code this serves also looks past a column's opening control,
+// but what Chrome does with a space before a ruby is not established here.
+func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, ok bool) {
+	if lb.rubyColumnClosing == nil {
+		lb.rubyColumnClosing = map[int]RubyItemIndexes{}
+		items := lb.itemsData.Items
+		var open []int // the columns open at item j
+		lastOpen, lastContent := -1, -1
+		for j, item := range items {
+			switch {
+			case item.Type == InlineItemOpenRubyColumn:
+				open = append(open, j)
+				lastOpen = j
+			case item.Type == InlineItemCloseRubyColumn && len(open) > 0:
+				start := open[len(open)-1]
+				open = open[:len(open)-1]
+				if lastContent > lastOpen && items[lastContent].EndOffset == item.StartOffset {
+					lb.rubyColumnClosing[item.StartOffset] = ParseRubyInInlineItems(items, start)
+				}
+			case item.EndOffset > item.StartOffset:
+				lastContent = j
+			}
+		}
+	}
+	column, ok = lb.rubyColumnClosing[offset]
+	return column, ok
+}
+
+// gluedToAlphabeticBefore reports whether UAX#14 forbids a break between an
+// alphabetic (class AL) and r for certain: r is a letter or a digit (LB28,
+// LB23) outside the scripts and forms whose letters are ideographic
+// (class ID, LB31). For other characters it reports false and the caller
+// keeps its break opportunity, though UAX#14 forbids some of those too
+// (before closing punctuation and non-starters).
+func gluedToAlphabeticBefore(r rune) bool {
+	halfAndFullwidthForms := r >= 0xFF00 && r <= 0xFFEF
+	return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !halfAndFullwidthForms &&
+		!unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Bopomofo, unicode.Yi)
 }
 
 // isBreakOpportunityRune reports whether r itself marks a line-break
@@ -579,11 +662,8 @@ func (lb *LineBreaker) gluedRunStartsLine(line *LineInfo, textStart int) bool {
 // offset that starts after a break opportunity (startsAfterBreakOpportunity),
 // or 0 when the run reaches the start of the text.
 func (lb *LineBreaker) lastBreakOpportunityAtOrBefore(offset int) int {
-	for offset > 0 {
-		r, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
-		if isBreakOpportunityRune(r) && lb.autoWrapsAt(offset) {
-			break
-		}
+	for !lb.startsAfterBreakOpportunity(offset) {
+		_, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
 		offset -= size
 	}
 	return offset
