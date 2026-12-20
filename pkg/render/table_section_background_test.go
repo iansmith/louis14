@@ -154,3 +154,50 @@ func TestTableSectionBackgroundClipsToTheCellContentBox(t *testing.T) {
 		}
 	}
 }
+
+// A body that is a row group hands its background to the view
+// (BoxDecorationData, paint/box_decoration_data.h:132 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it is not painted again into
+// the body's cells: the half-transparent red is as light inside the cell as
+// outside it.
+func TestTableSectionBackgroundTransferredToViewPaintsOnce(t *testing.T) {
+	src := `<!DOCTYPE html><html><body style="margin:0;display:table-row-group;background:rgba(255,0,0,0.5)">` +
+		`<span style="display:inline-block;width:20px;height:20px"></span></body></html>`
+	img := render.RenderPage(t, src, 100, 100)
+	if in, out := img.RGBAAt(10, 10), img.RGBAAt(60, 60); in != out {
+		t.Errorf("inside the cell %v, outside it %v: the body's background is painted twice", in, out)
+	}
+}
+
+// The image's style is the row group's, not the cell's
+// (BoxBackgroundPaintContext::ImageStyle, paint/
+// box_background_paint_context.cc:400-406, same SHA): currentColor in the
+// row group's gradient is the row group's color.
+func TestTableSectionBackgroundGradientUsesTheSectionStyle(t *testing.T) {
+	src := `<!DOCTYPE html><html><body style="margin:0">` +
+		`<table style="border-spacing:0"><tbody style="color:red;background:linear-gradient(currentColor,currentColor)">` +
+		`<tr><td style="padding:0;width:20px;height:20px;color:blue"></td></tr></tbody></table></body></html>`
+	img := render.RenderPage(t, src, 100, 100)
+	if c := img.RGBAAt(10, 10); !isRed(c) {
+		t.Errorf("%v at (10,10), want the row group's red", c)
+	}
+}
+
+// In a collapsed-border table a row group that paints in a layer paints
+// after the collapsed borders, so its background is clipped to inside each
+// cell's borders (TableCellBackgroundClipper, table_painters.cc:382-413, same
+// SHA), a row-spanning cell's included: the 8px blue border keeps its inner
+// half.
+func TestTableSectionBackgroundLayerKeepsRowSpanningCellBorders(t *testing.T) {
+	src := `<!DOCTYPE html><html><body style="margin:0">` +
+		`<table style="border-collapse:collapse"><tbody style="position:relative;background:yellow">` +
+		`<tr><td rowspan="2" style="padding:0;width:40px;border:8px solid blue"></td>` +
+		`<td style="padding:0;width:20px;height:20px"></td></tr>` +
+		`<tr><td style="padding:0;width:20px;height:20px"></td></tr></tbody></table></body></html>`
+	img := render.RenderPage(t, src, 120, 100)
+	for x := 0; x < 8; x++ {
+		if c := img.RGBAAt(x, 24); c.B < 200 || c.R > 60 {
+			t.Errorf("%v at (%d,24), want the blue left border of the row-spanning cell", c, x)
+		}
+	}
+}
