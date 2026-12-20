@@ -147,9 +147,6 @@ func TestChooseHintIndex(t *testing.T) {
 	}
 }
 
-// notoSansCJKFile is the bundled file of Noto Sans CJK SC.
-const notoSansCJKFile = "NotoSansCJKsc-Regular.otf"
-
 // standardAndFixedLists returns a serif list of normal weight and a bold
 // monospace one: the two columns of genericFontFamilySettings.
 func standardAndFixedLists() (standard, fixed *FontFallbackList) {

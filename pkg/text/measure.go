@@ -119,6 +119,7 @@ func SetTextLayout(tl textshape.TextLayout) {
 	fontIDCache = make(map[fontIDKey]textshape.FontMetrics)
 	fontIDCacheMu.Unlock()
 	measureCache = sync.Map{}
+	fontCoverageCache.Clear()
 }
 
 // fontIDCache caches (fontPath, sizeInt32) → FontMetrics to avoid re-opening fonts.
