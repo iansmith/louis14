@@ -2484,11 +2484,15 @@ func (r *Renderer) paintSelfDecorations(layer *PaintLayer) {
 		if g := layer.Box.TableGridRect; g != nil {
 			rect = rectXYWH(layer.Box.X+g.Offset.X, layer.Box.Y+g.Offset.Y, g.Size.Width, g.Size.Height)
 		}
-		clipped := r.clipTableCellBackground(layer, rect)
+		clipped := r.clipOwnTableCellBackground(layer.Box, rect)
 		if len(layer.BoxShadows) > 0 {
 			r.drawOutsetBoxShadows(layer, rect)
 		}
-		r.drawBackground(layer, rect)
+		if isTableRowGroup(layer.Box.Style) {
+			r.paintTableSectionBackground(layer, rect)
+		} else {
+			r.drawBackground(layer, rect)
+		}
 		// A collapsed table and its cells paint no border of their own;
 		// the table paints the collapsed borders (PaintCollapsedBorders).
 		if !layer.HasCollapsedBorders {
@@ -2757,12 +2761,15 @@ func isOutOfFlowForPaint(layer *PaintLayer) bool {
 // non-atomic inline-level box whose bg / borders paint with its text
 // at step 5, but whose subtree is still walked per phase by the
 // containing stacking context (for any atomic-inline or block-level
-// descendants).
+// descendants). An inline list-item is one too (LayoutInlineListItem
+// derives from LayoutInline, layout/list/layout_inline_list_item.h:13 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isPureInlineForPaint(layer *PaintLayer) bool {
 	if layer == nil || layer.Box == nil || layer.Box.Style == nil {
 		return false
 	}
-	return layer.Box.Style.GetDisplay() == css.DisplayInline
+	s := layer.Box.Style
+	return s.GetDisplay() == css.DisplayInline || s.IsInlineBoxListItem()
 }
 
 // pixelSnap rounds a box's position and size to integer pixel boundaries.
@@ -3346,6 +3353,14 @@ func (r *Renderer) drawBackground(layer *PaintLayer, rect layout.PhysicalRect) {
 	if r.backgroundTransfersToView(layer) {
 		return
 	}
+	r.paintFillLayers(layer, rect, nil)
+}
+
+// paintFillLayers paints layer's background color and fill layers on rect.
+// ctx is the background paint context; nil means the box's own
+// (BoxFragmentPainter::PaintFillLayers, box_fragment_painter.cc:1946 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) paintFillLayers(layer *PaintLayer, rect layout.PhysicalRect, ctx *BoxBackgroundPaintContext) {
 	fl := layer.BackgroundLayers
 	if fl == nil {
 		// No fill layers: only the background color.
@@ -3357,7 +3372,9 @@ func (r *Renderer) drawBackground(layer *PaintLayer, rect layout.PhysicalRect) {
 	// (BoxBackgroundPaintContext, box_background_paint_context.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	paintRect := backgroundPaintRect(rect)
-	ctx := r.newBoxBackgroundPaintContext(layer)
+	if ctx == nil {
+		ctx = r.newBoxBackgroundPaintContext(layer)
+	}
 
 	// Paint from bottom to top.
 	fl.IterateReverse(func(bg *css.FillLayer) {
@@ -3472,7 +3489,7 @@ func (r *Renderer) paintFillLayer(layer *PaintLayer, ctx *BoxBackgroundPaintCont
 	if local {
 		paintRect = backgroundPaintRect(scrolledPaintRect)
 	}
-	r.paintFillLayerImage(ctx, paintRect, bg, img, layer.ImageRendering, layer.Box.Style)
+	r.paintFillLayerImage(ctx, paintRect, bg, img, layer.ImageRendering, ctx.ImageStyle(layer.Box.Style))
 }
 
 // fillLayerClipPath builds the path of a fill layer's clip area and
@@ -3588,6 +3605,7 @@ func (r *Renderer) newBoxBackgroundPaintContext(layer *PaintLayer) *BoxBackgroun
 		ctx.fixedAttachmentPositioningArea = r.view.backgroundRect
 	}
 	box := layer.Box
+	ctx.positioningBoxStyle = box.Style
 	ctx.hasBackgroundFixedToViewport = r.transformDepth == 0
 	ctx.borderOutsets = toLayoutStrut(box.Border)
 	ctx.paddingOutsets = toLayoutStrut(box.Padding)

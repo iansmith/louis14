@@ -346,29 +346,162 @@ func tableBoxHasLayer(box *layout.Box) bool {
 		box.HasNonVisibleOverflow()
 }
 
-// clipTableCellBackground clips a collapsed-border cell's box decorations to
-// inside its borders when the cell, its row or its section paints in a
-// layer: such a layer paints after the table's collapsed borders and would
-// otherwise cover them. Returns whether it pushed a clip the caller must pop.
-// Mirrors TableCellBackgroundClipper (table_painters.cc:382-413 @
+// clipTableCellBackground clips a background painted in a collapsed-border
+// cell, the cell's own or a table part's, to inside the cell's borders when
+// the cell, its row or its section paints in a layer: such a layer paints
+// after the table's collapsed borders and would otherwise cover them. rect is
+// the border box of cell, a table cell box; row and section may be nil.
+// Returns whether it pushed a clip the caller must pop. Mirrors
+// TableCellBackgroundClipper (table_painters.cc:382-413 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *Renderer) clipTableCellBackground(layer *PaintLayer, rect layout.PhysicalRect) bool {
-	cell := layer.Box
-	if !layer.HasCollapsedBorders || cell == nil || cell.Style == nil || cell.Style.GetDisplay() != css.DisplayTableCell {
+func (r *Renderer) clipTableCellBackground(cell, row, section *layout.Box, rect layout.PhysicalRect) bool {
+	if !cell.HasCollapsedBorders ||
+		!(tableBoxHasLayer(cell) || tableBoxHasLayer(row) || tableBoxHasLayer(section)) {
 		return false
 	}
-	row := cell.Parent
-	needsClip := tableBoxHasLayer(cell) || tableBoxHasLayer(row)
+	r.pushPixelSnappedClip(backgroundPaintRect(rect).Contract(toLayoutStrut(cell.Border)))
+	return true
+}
+
+// clipOwnTableCellBackground is clipTableCellBackground for the box
+// decorations cell paints itself.
+func (r *Renderer) clipOwnTableCellBackground(cell *layout.Box, rect layout.PhysicalRect) bool {
+	if cell == nil || !cell.HasCollapsedBorders || !isTableCell(cell) {
+		return false
+	}
+	var row, section *layout.Box
+	if !tableBoxHasLayer(cell) {
+		row, section = tableCellRowAndSection(cell)
+	}
+	return r.clipTableCellBackground(cell, row, section, rect)
+}
+
+// tableCellRowAndSection returns the row box of a cell box and the row
+// group box that row is in, nil where the box tree has none: only a row
+// group that is an absolute container or has a background has a box
+// (LOU-652). A row-spanning cell is a child of the table box, not of its
+// row (TableLayoutAlgorithm, pkg/layout/table_layout.go "Phase 3b"); its row
+// is the box of its layout node's parent.
+func tableCellRowAndSection(cell *layout.Box) (row, section *layout.Box) {
+	parent := cell.Parent
+	if parent == nil {
+		return nil, nil
+	}
+	if isTableRow(parent) {
+		row = parent
+	} else if cell.LayoutNode != nil && cell.LayoutNode.Parent() != nil {
+		row = tableRowBox(parent, cell.LayoutNode.Parent())
+	}
 	if row != nil && row.Parent != nil && isTableRowGroup(row.Parent.Style) {
-		needsClip = needsClip || tableBoxHasLayer(row.Parent)
+		section = row.Parent
 	}
-	if !needsClip {
-		return false
+	return row, section
+}
+
+// tableRowBox returns the box of the row rowNode among table's rows, which
+// are its children or the children of its row group boxes.
+func tableRowBox(table *layout.Box, rowNode *layout.LayoutInputNode) *layout.Box {
+	for _, child := range table.Children {
+		if child.LayoutNode == rowNode {
+			return child
+		}
+		if !isTableRowGroup(child.Style) {
+			continue
+		}
+		for _, row := range child.Children {
+			if row.LayoutNode == rowNode {
+				return row
+			}
+		}
 	}
-	clip := geometry.ToPixelSnappedRect(toLayoutRect(rect.Offset.X, rect.Offset.Y, rect.Size.Width, rect.Size.Height).
-		Contract(toLayoutStrut(cell.Border)))
+	return nil
+}
+
+// isTableRow reports whether box is a table row box.
+func isTableRow(box *layout.Box) bool {
+	return box.Style != nil && box.Style.GetDisplay() == css.DisplayTableRow
+}
+
+// pushPixelSnappedClip saves the graphics state and clips to rect, pixel
+// snapped; the caller pops.
+func (r *Renderer) pushPixelSnappedClip(rect geometry.PhysicalRect) {
+	clip := geometry.ToPixelSnappedRect(rect)
 	r.dc.Push()
 	r.dc.DrawRectangle(float64(clip.Min.X), float64(clip.Min.Y), float64(clip.Dx()), float64(clip.Dy()))
 	r.dc.Clip()
-	return true
+}
+
+// isTableCell reports whether box is a table cell box.
+func isTableCell(box *layout.Box) bool {
+	return box.Style != nil && box.Style.GetDisplay() == css.DisplayTableCell
+}
+
+// paintTableSectionBackground paints a row group's background into each of
+// its cells, so the border-spacing between the cells shows the table
+// through. rect is the row group's box, the positioning area of every cell's
+// fill. Mirrors TableSectionPainter::PaintBoxDecorationBackground →
+// TableRowPainter::PaintTablePartBackgroundIntoCells (table_painters.cc:
+// 731-766, 812-830 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the
+// table-cell BoxBackgroundPaintContext (box_background_paint_context.cc:
+// 121-132, same SHA).
+func (r *Renderer) paintTableSectionBackground(layer *PaintLayer, rect layout.PhysicalRect) {
+	if r.backgroundTransfersToView(layer) ||
+		(layer.BackgroundColor.A == 0 && !layer.BackgroundLayers.AnyLayerHasImage()) {
+		return
+	}
+	partRect := backgroundPaintRect(rect)
+	ctx := r.newBoxBackgroundPaintContext(layer)
+	ctx.paintingTableCell, ctx.cellUsingContainerBackground = true, true
+	ctx.positioningSizeOverride = partRect.Size
+	section := layer.Box
+	paint := func(cell, row *layout.Box) {
+		if !isTableCell(cell) || !styleIsVisible(cell.Style) {
+			return
+		}
+		cellRect := borderBoxRect(cell)
+		ctx.elementPositioningAreaOffset = backgroundPaintRect(cellRect).Offset.Sub(partRect.Offset)
+		clipped := r.clipTableCellBackground(cell, row, section, cellRect)
+		r.paintBackgroundForTablePart(layer, ctx, cell, cellRect)
+		if clipped {
+			r.dc.Pop()
+		}
+	}
+	// The cells of the section's rows, then its row-spanning cells, which
+	// are children of the table box (see tableCellRowAndSection).
+	rowOf := make(map[*layout.LayoutInputNode]*layout.Box, len(section.Children))
+	for _, row := range section.Children {
+		if row.LayoutNode != nil {
+			rowOf[row.LayoutNode] = row
+		}
+		for _, cell := range row.Children {
+			paint(cell, row)
+		}
+	}
+	if section.Parent == nil {
+		return
+	}
+	for _, cell := range section.Parent.Children {
+		if cell.LayoutNode == nil {
+			continue
+		}
+		if row := rowOf[cell.LayoutNode.Parent()]; row != nil {
+			paint(cell, row)
+		}
+	}
+}
+
+// paintBackgroundForTablePart paints the background of the table part part
+// into cell, whose border box is cellRect. The fill runs through the cell's
+// own painter, with cellRect as the paint rect, so the cell's border-radius
+// and boxes clip it; ctx positions it on the part's box and gives the image
+// the part's style. Mirrors TableCellPainter::PaintBackgroundForTablePart
+// (table_painters.cc:883-911 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) paintBackgroundForTablePart(part *PaintLayer, ctx *BoxBackgroundPaintContext, cell *layout.Box, cellRect layout.PhysicalRect) {
+	cellLayer := newPaintLayer(cell)
+	if r.backgroundTransfersToView(cellLayer) {
+		return
+	}
+	cellLayer.BackgroundColor, cellLayer.BackgroundClip, cellLayer.BackgroundLayers = part.BackgroundColor, part.BackgroundClip, part.BackgroundLayers
+	cellLayer.ImageOrientation, cellLayer.ImageRendering = part.ImageOrientation, part.ImageRendering
+	r.paintFillLayers(cellLayer, cellRect, ctx)
 }
