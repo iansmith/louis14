@@ -3045,36 +3045,27 @@ func isValidDeclarationValue(s string) bool {
 	return true
 }
 
-// isSupportedDeclaration reports whether the given property:value pair is
-// recognized by the UA. Used by @supports.
+// isSupportedDeclaration reports whether @supports counts property: value
+// as supported: the property is known and the declaration parser keeps the
+// declaration, so a value is checked exactly as a style rule's is
+// (CSSParserImpl::ConsumeSupportsDeclaration, core/css/parser/
+// css_parser_impl.cc:623-635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+// ConsumeDeclaration, then !parsed_properties_.empty()). A property whose
+// value the parser does not check takes any value here too, except
+// position, whose keywords @supports checked before the parser did.
 func isSupportedDeclaration(property, value string) bool {
 	if !isSupportedCSSProperty(property) {
 		return false
 	}
-	// For properties with limited keyword grammars, validate the value.
-	switch property {
-	case "display":
-		return IsValidDisplayValue(value)
-	case "position":
-		validPosition := map[string]bool{
-			"static": true, "relative": true, "absolute": true,
-			"fixed": true, "sticky": true,
+	// The declaration parser keeps any position value.
+	if strings.EqualFold(property, "position") && !isDeferredOrCSSWideValue(value) {
+		switch strings.ToLower(value) {
+		case "static", "relative", "absolute", "fixed", "sticky":
+		default:
+			return false
 		}
-		return validPosition[strings.ToLower(value)]
 	}
-	// A keyword property the parser validates supports the values the
-	// parser keeps (CSSParserImpl::ConsumeSupportsDeclaration,
-	// core/css/parser/css_parser_impl.cc:623 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if id := ResolveCSSPropertyID(strings.ToLower(property)); keywordPropertyValues[id] != nil {
-		_, ok := validateDeclaredLonghand(id, value)
-		return ok
-	}
-	// For other recognized properties, accept any non-empty value (the spec
-	// only requires "if the user agent supports the property:value pair"; we
-	// take a permissive interpretation matching Blink's behavior of treating
-	// most properties as accepting any syntactically-valid <declaration-value>).
-	return true
+	return len(parseDeclarations(property+":"+value).Declarations) > 0
 }
 
 // isSupportedCSSProperty returns true for properties louis14 recognizes for
@@ -4821,6 +4812,13 @@ func isValidColorValue(value string) bool {
 	// CSS-wide keywords (CSS Cascade 4 §6.1), var() and attr() (CSS Values
 	// 5 §11.5) are resolved at cascade time, so they are valid here.
 	if isDeferredOrCSSWideValue(value) {
+		return true
+	}
+	// env() is a reference too, substituted with var() (substituteVarAndEnv;
+	// CSSVariableParser's kEnv case, core/css/parser/
+	// css_variable_parser.cc:582-588 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if strings.Contains(lower, "env(") {
 		return true
 	}
 	// light-dark() is a valid deferred color function resolved at cascade time
