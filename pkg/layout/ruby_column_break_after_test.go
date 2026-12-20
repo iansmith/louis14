@@ -16,8 +16,9 @@ import "testing"
 //     IgnorableBidiControlLength :1301-1323). The character before the query
 //     is then the control, class CM, which after a space stands for an
 //     alphabetic (UAX#14 LB10): no break before a letter.
-//   - CanBreakAfterRubyColumn asks at the end of the base text (:3640-3665):
-//     an empty base has no character to break after.
+//   - CanBreakAfterRubyColumn asks at the end of the base text of a column
+//     with ruby-text (:3640-3665): an empty base has no character to break
+//     after.
 //   - A space after the `</ruby>` is outside the column, and the line may
 //     break before it (HandleCloseTag, :4046-4059).
 //
@@ -51,14 +52,18 @@ func TestRubyColumn_SpaceBeforeColumnCloseIsNoBreakOpportunity(t *testing.T) {
 		{"an earlier opportunity is taken", `<div style="width:90px">XX <ruby><rt id="a">x</rt> </ruby>FAIL</div>`, true},
 		// No text on the line has an opportunity: all of it overflows.
 		{"glued text before the ruby too", `<div style="width:70px">AAA<ruby>X<rt>x</rt> </ruby>` + fail + `</div>`, false},
-		// A space that ends the annotation is not asked at all.
+		// The break after a column with ruby-text is asked of its base text:
+		// a space that ends the annotation is not asked at all, and one
+		// that ends the base is an opportunity (CanBreakAfterRubyColumn).
 		{"space ends the annotation", `<div style="width:60px"><ruby>X<rt>x </rt></ruby>` + fail + `</div>`, false},
-		// The base of a column with ruby-text ends in the space: the line
-		// may break after that column (CanBreakAfterRubyColumn).
-		{"space ends an annotated base", `<div style="width:60px"><ruby>X <rt></rt></ruby>` + fail + `</div>`, true},
-		// After the control's alphabetic, an ideograph still starts a line
-		// (not an Ahem glyph: the block is too narrow for any font's).
+		{"space ends an annotated base", `<div style="width:60px"><ruby>X <rt>x</rt></ruby>` + fail + `</div>`, true},
+		{"space ends the base and the annotation", `<div style="width:60px"><ruby>X <rt>x </rt></ruby>` + fail + `</div>`, true},
+		{"space ends the base of an empty annotation", `<div style="width:60px"><ruby>X <rt></rt></ruby>` + fail + `</div>`, true},
+		// After the control's alphabetic, an ideograph still starts a line,
+		// and so does what is not a letter or a digit, as before (not Ahem
+		// glyphs: the block is too narrow for any font's).
 		{"ideograph after the ruby", `<div style="width:40px"><ruby>X<rt>x</rt> </ruby><span id="a">漢漢漢漢</span></div>`, true},
+		{"East Asian bracket after the ruby", `<div style="width:40px"><ruby>X<rt>x</rt> </ruby><span id="a">「漢漢漢」</span></div>`, true},
 		{"space after the ruby", `<div style="width:60px"><ruby><rt>x</rt></ruby> ` + fail + `</div>`, true},
 		{"space after a ruby with a base", `<div style="width:60px"><ruby>X<rt>x</rt></ruby> ` + fail + `</div>`, true},
 	} {
