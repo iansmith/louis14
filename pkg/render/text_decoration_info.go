@@ -204,15 +204,14 @@ func (t textDecorationInfo) computeUnderlineZeroOffset(pos css.TextUnderlinePosi
 }
 
 // computeUnderlineLineY returns the Y coordinate of the underline stroke.
-// Mirrors the offset half of Blink's `ComputeUnderlineLineData` at
-// text_decoration_info.cc:218-234. Dispatches to computeUnderlineZeroPosition
-// to switch on TextUnderlinePosition (auto / from-font / under), then adds the
-// text-underline-offset. `td.UnderlineOffset` is already resolved to pixels at
-// cascade time by Style.GetTextUnderlineOffset.
-//
-// The offset is the decorating box's, so td.OffsetFromDecoratingBox converts
-// it for this fragment (cc:337-355 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Mirrors the offset half of Blink's TextDecorationInfo::
+// ComputeUnderlineLineData (core/paint/text_decoration_info.cc:337-355 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Dispatches to
+// computeUnderlineZeroPosition to switch on TextUnderlinePosition (auto /
+// from-font / under), then adds the text-underline-offset.
+// `td.UnderlineOffset` is already resolved to pixels at cascade time by
+// Style.GetTextUnderlineOffset. The offset is the decorating box's, so
+// td.OffsetFromDecoratingBox converts it for this fragment.
 func (t textDecorationInfo) computeUnderlineLineY(td css.AppliedTextDecoration) float64 {
 	return t.computeUnderlineZeroPosition(td.UnderlinePosition) + td.UnderlineOffset + td.OffsetFromDecoratingBox
 }
