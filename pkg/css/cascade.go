@@ -1853,7 +1853,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// property subset. Filter author declarations as they are applied (the
 	// inherited values copied in above are not author declarations and are
 	// left alone — the restriction is on what a ::marker rule can specify).
-	isMarker := pseudoElement == "marker"
+	isMarker := isMarkerPseudoElement(pseudoElement)
 
 	// CSS Pseudo-4 §highlight-styling: a ::selection rule only accepts the
 	// highlight-allowed property subset (selectionAllowedProperty, verified

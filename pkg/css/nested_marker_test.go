@@ -57,11 +57,11 @@ div::before::marker { content: "nested"; width: 100px; }
 		t.Errorf("::marker content = %q, want %q", got, `"element"`)
 	}
 
-	nested := ParseSelector("::before::marker").PseudoElement
+	nested, _ := NestedMarkerPseudoElement("before")
 	if !HasPseudoElementRules(div, nested, sheets, 800, 600) {
 		t.Fatalf("HasPseudoElementRules(%q) = false", nested)
 	}
-	if HasPseudoElementRules(div, ParseSelector("::after::marker").PseudoElement, sheets, 800, 600) {
+	if afterMarker, _ := NestedMarkerPseudoElement("after"); HasPseudoElementRules(div, afterMarker, sheets, 800, 600) {
 		t.Errorf("::after::marker has rules, want none")
 	}
 	marker := ComputePseudoElementStyle(div, nested, sheets, 800, 600, before)

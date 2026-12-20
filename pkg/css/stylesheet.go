@@ -3431,7 +3431,8 @@ func findTopLevelPseudoElement(s, token string) int {
 // token has a variable-length argument.
 //
 // Ordered so longer/double-colon variants are tried first (e.g. "::before"
-// before ":before", "::first-letter" before ":first-letter", and each longer
+// before ":before", "::before::marker" before "::before" and "::marker",
+// "::first-letter" before ":first-letter", and each longer
 // "::-webkit-scrollbar-*" prefix before the shorter "::-webkit-scrollbar"):
 // findTopLevelPseudoElement does a plain substring match and the caller breaks
 // on the first hit. Hoisted to package scope so it is not re-allocated on every
@@ -3440,6 +3441,10 @@ var pseudoElementTokens = []struct {
 	token string
 	name  string
 }{
+	{"::before" + nestedMarkerSuffix, "before" + nestedMarkerSuffix},
+	{"::after" + nestedMarkerSuffix, "after" + nestedMarkerSuffix},
+	{":before" + nestedMarkerSuffix, "before" + nestedMarkerSuffix},
+	{":after" + nestedMarkerSuffix, "after" + nestedMarkerSuffix},
 	{"::before", "before"},
 	{"::after", "after"},
 	{"::first-letter", "first-letter"},
@@ -3468,6 +3473,36 @@ var pseudoElementTokens = []struct {
 	{":after", "after"},
 	{":first-letter", "first-letter"},
 	{":first-line", "first-line"},
+}
+
+// nestedMarkerSuffix ends Selector.PseudoElement for the marker of a
+// pseudo-element list item: "before::marker", "after::marker".
+const nestedMarkerSuffix = "::marker"
+
+// NestedMarkerPseudoElement returns the pseudo-element name of the ::marker
+// that the pseudo-element originating ("before", "after") generates as a list
+// item, for ComputePseudoElementStyle and HasPseudoElementRules on the
+// element that pseudo-element belongs to; false when no selector can name
+// that marker. Blink accepts ::marker, and no other pseudo-element, after
+// ::before and ::after (IsSimpleSelectorValidAfterPseudoElement,
+// core/css/parser/css_selector_parser.cc:1239-1254), and matches a selector
+// against such a marker only when it names the marker's whole chain of
+// pseudo-element ancestors (SelectorChecker::MatchSelector,
+// core/css/selector_checker.cc:917-938; CheckPseudoElement, :3519-3566), so
+// neither `::marker` nor `::before` alone selects it. Both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 keeps the chain as one
+// name, which only a rule that spells the same chain has.
+func NestedMarkerPseudoElement(originating string) (string, bool) {
+	if originating != "before" && originating != "after" {
+		return "", false
+	}
+	return originating + nestedMarkerSuffix, true
+}
+
+// isMarkerPseudoElement reports whether pseudoElement is ::marker, an
+// element's or a pseudo-element list item's (NestedMarkerPseudoElement).
+func isMarkerPseudoElement(pseudoElement string) bool {
+	return pseudoElement == "marker" || strings.HasSuffix(pseudoElement, nestedMarkerSuffix)
 }
 
 // descendantPseudoElementPrefix starts Selector.PseudoElement when a
