@@ -505,7 +505,9 @@ func NewLineBreaker(
 // each item's local text slice independently in handleText/breakTextAtWord,
 // so this query must be made explicit: item/element boundaries (including
 // zero-width OpenTag/CloseTag items, which consume no TextContent bytes)
-// have zero bearing on whether a break exists at textStart.
+// have zero bearing on whether a break exists at textStart. The exceptions
+// are the style in effect there (autoWrapsAt) and a ruby column that closes
+// there (rubyColumnClosesAfterText).
 //
 // U+FFFC — the object-replacement character atomic inlines contribute to
 // TextContent (inline_item.go:315) — also counts as a break opportunity:
@@ -517,7 +519,43 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		return true
 	}
 	r, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:textStart])
-	return isBreakOpportunityRune(r) && lb.autoWrapsAt(textStart)
+	if !isBreakOpportunityRune(r) || !lb.autoWrapsAt(textStart) {
+		return false
+	}
+	// A space that ends a ruby column is glued to what follows the ruby.
+	return !(isCSSCollapsibleSpace(r) && lb.rubyColumnClosesAfterText(textStart))
+}
+
+// rubyColumnClosesAfterText reports whether the text item ending at offset
+// is followed there by the close of a ruby column.
+//
+// A space ending that item then gives no break opportunity at offset. Blink
+// asks whether it may break after a text item past the bidi control a ruby
+// column wrote after it (LineBreaker::CanBreakAfter and
+// IgnorableBidiControlLength, inline/line_breaker.cc:1223-1228, :1301-1323
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where the character before
+// is the control: class CM, which after a space stands for an alphabetic
+// (UAX#14 LB10). louis14 strips the controls from TextContent
+// (StripBidiControls), so the column close item stands for its control.
+//
+// Known gap: after an alphabetic Blink's iterator still breaks before an
+// ideograph; this breaker has no such opportunity to give.
+//
+// Only the close: the same Blink code looks past a column's opening
+// control, but what Chrome does with a space before a ruby is not
+// established here.
+func (lb *LineBreaker) rubyColumnClosesAfterText(offset int) bool {
+	items := lb.itemsData.Items
+	i := lb.itemIndexAt(offset - 1)
+	if i < 0 || items[i].Type != InlineItemText {
+		return false
+	}
+	for j := i + 1; j < len(items) && items[j].EndOffset == offset; j++ {
+		if items[j].Type == InlineItemCloseRubyColumn {
+			return true
+		}
+	}
+	return false
 }
 
 // isBreakOpportunityRune reports whether r itself marks a line-break
@@ -579,11 +617,8 @@ func (lb *LineBreaker) gluedRunStartsLine(line *LineInfo, textStart int) bool {
 // offset that starts after a break opportunity (startsAfterBreakOpportunity),
 // or 0 when the run reaches the start of the text.
 func (lb *LineBreaker) lastBreakOpportunityAtOrBefore(offset int) int {
-	for offset > 0 {
-		r, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
-		if isBreakOpportunityRune(r) && lb.autoWrapsAt(offset) {
-			break
-		}
+	for !lb.startsAfterBreakOpportunity(offset) {
+		_, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
 		offset -= size
 	}
 	return offset
