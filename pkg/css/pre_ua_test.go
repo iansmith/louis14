@@ -16,6 +16,8 @@ import "testing"
 //
 // The em is the element's own: an author font-size of 25px makes each block
 // margin 25px, on the left and right sides when the element is vertical.
+// The element is left open at the end of the document: <plaintext> has no
+// end tag (HTML §13.2.5.5).
 func TestPreformattedUserAgentStyle(t *testing.T) {
 	for _, tag := range []string{"pre", "xmp", "plaintext", "listing"} {
 		for _, tc := range []struct {
@@ -26,7 +28,7 @@ func TestPreformattedUserAgentStyle(t *testing.T) {
 			{"horizontal-tb", [2]string{"margin-top", "margin-bottom"}, [2]string{"margin-left", "margin-right"}},
 			{"vertical-rl", [2]string{"margin-right", "margin-left"}, [2]string{"margin-top", "margin-bottom"}},
 		} {
-			st := styleByID(t, cascadeHTML(t, `<style>#t { font-size: 25px; writing-mode: `+tc.writingMode+` }</style><`+tag+` id="t">x</`+tag+`>`, nil), "t")
+			st := styleByID(t, cascadeHTML(t, `<style>#t { font-size: 25px; writing-mode: `+tc.writingMode+` }</style><`+tag+` id="t">x`, nil), "t")
 			family, _ := st.Get("font-family")
 			ws, _ := st.Get("white-space")
 			if st.GetDisplay() != DisplayBlock || family != "monospace" || ws != "pre" {

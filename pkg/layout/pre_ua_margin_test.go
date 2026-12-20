@@ -8,10 +8,12 @@ import "testing"
 // element's own computed font-size, so an author `font: 25px/1` makes the
 // margin 25px. Mirrors the reference page of WPT
 // css-multicol/multicol-list-item-002.
+// The element is left open at the end of the document: <plaintext> has no
+// end tag (HTML §13.2.5.5).
 func TestPreformattedBlockMargin(t *testing.T) {
 	for _, tag := range []string{"pre", "xmp", "plaintext", "listing"} {
 		fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>#a { font: 25px/1 serif; }</style><body style="margin:0">`+
-			`<div id=c style="display:flow-root; width:400px"><`+tag+` id=a>x</`+tag+`></div></body>`, nil)
+			`<div id=c style="display:flow-root; width:400px"><`+tag+` id=a>x`, nil)
 		a, c := findBox(fl.root, byID("a")), findBox(fl.root, byID("c"))
 		if a == nil || c == nil {
 			t.Fatalf("<%s>: missing boxes: %s in %s", tag, boxDims(a), boxDims(c))
