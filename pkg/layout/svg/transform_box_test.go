@@ -43,6 +43,11 @@ func TestComputeReferenceBox_SVG(t *testing.T) {
 		{map[string]string{"transform-box": "stroke-box"}, geometry.NewRectF(100, 50, 100, 60)},
 		{map[string]string{"transform-box": "stroke-box", "stroke": "black", "stroke-width": "20"}, geometry.NewRectF(90, 40, 120, 80)},
 		{map[string]string{"transform-box": "border-box", "stroke": "black", "stroke-width": "20"}, geometry.NewRectF(90, 40, 120, 80)},
+		// vector-effect: non-scaling-stroke: the used value of stroke-box is
+		// fill-box (computed_style.cc:1394-1400 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{map[string]string{"transform-box": "stroke-box", "stroke": "black", "stroke-width": "20", "vector-effect": "non-scaling-stroke"}, geometry.NewRectF(100, 50, 100, 60)},
+		{map[string]string{"transform-box": "border-box", "stroke": "black", "stroke-width": "20", "vector-effect": "non-scaling-stroke"}, geometry.NewRectF(100, 50, 100, 60)},
 	} {
 		s := rectShape(100, 50, 100, 60, tc.decls)
 		if got := ComputeReferenceBox(s, s.Style, s.Viewport); got != tc.want {

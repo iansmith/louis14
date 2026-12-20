@@ -521,6 +521,24 @@ func TestSVGRectGeometryAttrsMapToCSS(t *testing.T) {
 	}
 }
 
+// vector-effect is a presentation attribute (SVGElement::
+// CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:326-386 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that a declaration overrides,
+// is not inherited, and is reset by `all` (css_properties.json5:6703-6711).
+func TestSVGVectorEffectAttrMapsToCSS(t *testing.T) {
+	styles := cascadeHTML(t, `<svg>
+<g style="vector-effect: non-scaling-stroke"><rect id="child"/></g>
+<rect id="attribute" vector-effect="non-scaling-stroke"/>
+<rect id="declared" vector-effect="non-scaling-stroke" style="vector-effect: none"/>
+<rect id="all" style="vector-effect: non-scaling-stroke; all: initial"/>
+</svg>`, nil)
+	for id, want := range map[string]string{"child": "", "attribute": "non-scaling-stroke", "declared": "none", "all": ""} {
+		if got, _ := styleByID(t, styles, id).Get("vector-effect"); got != want {
+			t.Errorf("#%s: vector-effect = %q, want %q", id, got, want)
+		}
+	}
+}
+
 // TestSVGLengthAttrToCSS covers the bare-number conversion and the rejection of
 // values that are not valid CSS lengths. strconv.ParseFloat parses "Inf"/
 // "Infinity", so without the math.IsInf guard width="Infinity" would become the

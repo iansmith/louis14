@@ -35,26 +35,37 @@ func TestGetTransformBox_Keywords(t *testing.T) {
 // UsedTransformBox maps each specified value onto the boxes the element
 // has: SVG elements without a CSS layout box use fill-box for content-box
 // and stroke-box for border-box; CSS boxes use content-box for fill-box and
-// border-box for stroke-box and view-box (ComputedStyle::UsedTransformBox,
-// computed_style.cc:1377-1420 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// border-box for stroke-box and view-box. On an SVG element with
+// vector-effect: non-scaling-stroke, a used stroke-box becomes fill-box
+// (ComputedStyle::UsedTransformBox, computed_style.cc:1377-1420 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestUsedTransformBox(t *testing.T) {
 	for _, tc := range []struct {
-		value          string
-		layoutBox, svg TransformBox
+		value, vectorEffect string
+		layoutBox, svg      TransformBox
 	}{
-		{"content-box", TransformBoxContentBox, TransformBoxFillBox},
-		{"border-box", TransformBoxBorderBox, TransformBoxStrokeBox},
-		{"fill-box", TransformBoxContentBox, TransformBoxFillBox},
-		{"stroke-box", TransformBoxBorderBox, TransformBoxStrokeBox},
-		{"view-box", TransformBoxBorderBox, TransformBoxViewBox},
+		{"content-box", "", TransformBoxContentBox, TransformBoxFillBox},
+		{"border-box", "", TransformBoxBorderBox, TransformBoxStrokeBox},
+		{"fill-box", "", TransformBoxContentBox, TransformBoxFillBox},
+		{"stroke-box", "", TransformBoxBorderBox, TransformBoxStrokeBox},
+		{"view-box", "", TransformBoxBorderBox, TransformBoxViewBox},
+		{"stroke-box", "none", TransformBoxBorderBox, TransformBoxStrokeBox},
+		{"stroke-box", "non-scaling-stroke", TransformBoxBorderBox, TransformBoxFillBox},
+		{"border-box", "non-scaling-stroke", TransformBoxBorderBox, TransformBoxFillBox},
+		{"stroke-box", "Non-Scaling-Stroke", TransformBoxBorderBox, TransformBoxFillBox},
+		{"view-box", "non-scaling-stroke", TransformBoxBorderBox, TransformBoxViewBox},
+		{"fill-box", "non-scaling-stroke", TransformBoxContentBox, TransformBoxFillBox},
 	} {
 		s := NewStyle()
 		s.Set("transform-box", tc.value)
+		if tc.vectorEffect != "" {
+			s.Set("vector-effect", tc.vectorEffect)
+		}
 		if got := s.UsedTransformBox(TransformBoxContextLayoutBox); got != tc.layoutBox {
-			t.Errorf("%s on a CSS box: used %v, want %v", tc.value, got, tc.layoutBox)
+			t.Errorf("%s, vector-effect %q, on a CSS box: used %v, want %v", tc.value, tc.vectorEffect, got, tc.layoutBox)
 		}
 		if got := s.UsedTransformBox(TransformBoxContextSvg); got != tc.svg {
-			t.Errorf("%s on an SVG element: used %v, want %v", tc.value, got, tc.svg)
+			t.Errorf("%s, vector-effect %q, on an SVG element: used %v, want %v", tc.value, tc.vectorEffect, got, tc.svg)
 		}
 	}
 }
