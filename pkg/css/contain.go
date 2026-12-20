@@ -56,11 +56,8 @@ func (s *Style) ShouldApplyPaintContainment() bool {
 // CSS Containment 1 §6.1. Mirrors Blink LayoutObject::
 // ShouldApplySizeContainment().
 //
-// Size containment is strictly more restrictive than layout/paint:
-// in addition to the layout/paint exclusions above, `table-cell` is
-// also NOT eligible. Confirmed by WPT contain-size-006 (table-cell)
-// expecting normal layout, and by Blink's IsEligibleForSizeContainment
-// at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+// Size containment is strictly more restrictive than layout/paint: it has
+// the exclusions of isEligibleForSizeContainment on top of those above.
 func (s *Style) ShouldApplySizeContainment() bool {
 	if !s.HasSizeContainment() {
 		return false
@@ -149,10 +146,14 @@ func isEligibleForLayoutOrPaintContainment(s *Style) bool {
 }
 
 // isEligibleForSizeContainment is the stricter filter for size
-// containment: layout/paint eligibility PLUS exclusion of `table-cell`.
-// Mirrors Blink LayoutObject::IsEligibleForSizeContainment which adds
-// the table-cell branch on top of the shared filter. Confirmed by WPT
-// contain-size-006 (table-cell expects normal layout, not size-contained).
+// containment: layout/paint eligibility PLUS exclusion of `table-cell` and
+// of the table itself (`table`, `inline-table`). Mirrors Blink's
+// IsEligibleForSizeContainment overrides returning false
+// (LayoutTableCell, table/layout_table_cell.h:107-110; LayoutTable,
+// table/layout_table.h:208-211 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Confirmed by WPT
+// contain-size-006 (table-cell) and contain-size-012 / -012b (table,
+// inline-table): each expects normal layout, not size-contained.
 func isEligibleForSizeContainment(s *Style) bool {
 	if !isEligibleForLayoutOrPaintContainment(s) {
 		return false
@@ -161,7 +162,8 @@ func isEligibleForSizeContainment(s *Style) bool {
 	if !ok {
 		return true
 	}
-	if asciiToLower(strings.TrimSpace(disp)) == "table-cell" {
+	switch asciiToLower(strings.TrimSpace(disp)) {
+	case "table-cell", "table", "inline-table":
 		return false
 	}
 	return true
