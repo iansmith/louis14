@@ -3,8 +3,6 @@ package layout
 import (
 	"encoding/base64"
 	"testing"
-
-	"louis14/pkg/html"
 )
 
 // A size-contained replaced element takes its contain-intrinsic-size in each
@@ -28,25 +26,7 @@ func TestReplacedContainIntrinsicSize(t *testing.T) {
 		{"canvas", `<canvas id="t" style="contain:size; contain-intrinsic-size:30px 20px"></canvas>`, 30, 20},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, err := html.Parse(`<!DOCTYPE html><body style="margin:0">` + tc.html)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var target *Box
-			var walk func(b *Box)
-			walk = func(b *Box) {
-				if b.Node != nil {
-					if id, _ := b.Node.GetAttribute("id"); id == "t" && target == nil {
-						target = b
-					}
-				}
-				for _, c := range b.Children {
-					walk(c)
-				}
-			}
-			for _, b := range NewLayoutEngine(800, 600).Layout(doc) {
-				walk(b)
-			}
+			target := findBoxByID(layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0">`+tc.html), "t")
 			if target == nil {
 				t.Fatal("no #t box")
 			}
