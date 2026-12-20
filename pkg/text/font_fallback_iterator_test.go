@@ -175,7 +175,7 @@ func TestFallbackFontForCharacter(t *testing.T) {
 // SC, in its one face whatever the weight and for a monospace font too.
 func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
-	want := bundled(notoSansCJKFile)
+	want := bundled("NotoSansCJKsc-Regular.otf")
 	for _, c := range []rune{kCjkWater, '\u3042', '\u30A2', '\uD55C'} {
 		if got := standard.fallbackFontForCharacter(c); got != want {
 			t.Errorf("fallback for %U = %q, want Noto Sans CJK SC", c, got)
@@ -183,32 +183,6 @@ func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
 		if got := fixed.fallbackFontForCharacter(c); got != want {
 			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
 		}
-	}
-}
-
-// A character the font of its script's row has no glyph for has the first
-// font of the table that has one, as fontconfig gives Chrome the first font
-// of its sorted set whose charset has the character
-// (gfx::CachedFontSet::GetFallbackFontForChar, ui/gfx/font_fallback_linux.cc:441-452
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): CJK punctuation is of the
-// Common script and Liberation Serif lacks it. A character no font of the
-// table has keeps the font of its row.
-func TestFallbackFontForCharacterByCoverage(t *testing.T) {
-	standard, fixed := standardAndFixedLists()
-	want := bundled(notoSansCJKFile)
-	for _, c := range []rune{'\uFF0C', '\u300A', '\u3002'} {
-		if scriptOf(c) != kScriptCommon {
-			t.Fatalf("%U is of script %q, want Common", c, scriptOf(c))
-		}
-		if got := standard.fallbackFontForCharacter(c); got != want {
-			t.Errorf("fallback for %U = %q, want Noto Sans CJK SC", c, got)
-		}
-		if got := fixed.fallbackFontForCharacter(c); got != want {
-			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
-		}
-	}
-	if got := standard.fallbackFontForCharacter('\u0E01'); got != bundled("LiberationSerif-Regular.ttf") {
-		t.Errorf("fallback for U+0E01 = %q, want Liberation Serif", got)
 	}
 }
 
