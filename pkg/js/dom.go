@@ -2050,7 +2050,8 @@ func (ctx *domContext) scrollFrameTo(document *html.Node, left, top *float64) {
 }
 
 // viewportScrollOffset is the scroll offset of the layout viewport of
-// document, a Document node, as script reads it: the offset an up-to-date layout clamped, in whole pixels
+// document, a Document node, as script reads it: the offset an up-to-date
+// layout clamped, in whole pixels
 // (ScrollableArea::GetWebExposedScrollOffset, core/scroll/
 // scrollable_area.cc:1453-1461 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) viewportScrollOffset(document *html.Node) html.ScrollOffset {
@@ -2132,23 +2133,10 @@ func (ctx *domContext) scrollOffset(node *html.Node) html.ScrollOffset {
 // contentFrameDocument returns the nested document of an <iframe> or
 // <object> (HTMLFrameOwnerElement's content frame), or nil.
 func (e *elementAccessor) contentFrameDocument() *html.Document {
-	return contentFrameDocument(e.node)
-}
-
-// contentFrameDocument returns the document of node's content frame: the
-// nested document of an <iframe> or <object>, nil for any other node and
-// for a frame owner with none.
-func contentFrameDocument(node *html.Node) *html.Document {
-	if isFrameOwner(node) {
-		return node.NestedDocument
+	if e.node.TagName == "iframe" || e.node.TagName == "object" {
+		return e.node.NestedDocument
 	}
 	return nil
-}
-
-// isFrameOwner reports whether node is an element that can embed a
-// document: an <iframe> or an <object>.
-func isFrameOwner(node *html.Node) bool {
-	return node.TagName == "iframe" || node.TagName == "object"
 }
 
 // newDOMRect builds a DOMRect-like object (core/geometry/dom_rect.idl @

@@ -260,7 +260,7 @@ type NestedDocumentResult struct {
 //     both @ d4ecdfed88f962439247c2ad36b8fe47805b1520.
 //
 // ok is false when owner embeds no HTML document.
-func frameOwnerSource(ctx *LayoutContext, owner *html.Node) (src html.FrameSource, ok bool) {
+func frameOwnerSource(baseDir string, owner *html.Node) (src html.FrameSource, ok bool) {
 	var raw string
 	switch owner.TagName {
 	case "iframe":
@@ -279,7 +279,7 @@ func frameOwnerSource(ctx *LayoutContext, owner *html.Node) (src html.FrameSourc
 	default:
 		return html.FrameSource{}, false
 	}
-	uri := urlpkg.CompleteURL(raw, ctx.BaseDir)
+	uri := urlpkg.CompleteURL(raw, baseDir)
 	if uri == "" {
 		return html.FrameSource{}, false
 	}
@@ -310,6 +310,28 @@ func frameOwnerScrollbarsOff(owner *html.Node) bool {
 	return false
 }
 
+// CurrentContentDocument returns the content document a layout pass loaded
+// into owner when it is still the one owner's source names; nil for a node
+// that embeds no document, for an owner not laid out yet, and for one whose
+// source changed since (the next pass that reaches it loads the new
+// document: openFrameOwnerURL). baseDir is the BaseDir of owner's document,
+// which layout completes the source against.
+func CurrentContentDocument(owner *html.Node, baseDir string) *html.Document {
+	if src, ok := frameOwnerSource(baseDir, owner); ok {
+		return loadedContentDocument(owner, src)
+	}
+	return nil
+}
+
+// loadedContentDocument returns owner's content document if it was loaded
+// from src, else nil.
+func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Document {
+	if owner.NestedDocument != nil && owner.NestedDocument.Source == src {
+		return owner.NestedDocument
+	}
+	return nil
+}
+
 // openFrameOwnerURL returns owner's content document, loading it only when
 // owner has none yet or its source (frameOwnerSource) changed since the
 // load. Blink loads the content frame when the owner is inserted into the
@@ -331,12 +353,12 @@ func frameOwnerScrollbarsOff(owner *html.Node) bool {
 // d4ecdfed88f962439247c2ad36b8fe47805b1520). Returns nil when owner embeds
 // no HTML document or the fetch fails.
 func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
-	src, ok := frameOwnerSource(ctx, owner)
+	src, ok := frameOwnerSource(ctx.BaseDir, owner)
 	if !ok {
 		return nil
 	}
-	if owner.NestedDocument != nil && owner.NestedDocument.Source == src {
-		return owner.NestedDocument
+	if doc := loadedContentDocument(owner, src); doc != nil {
+		return doc
 	}
 	htmlContent, baseDir := src.Srcdoc, ctx.BaseDir
 	if src.URL != "" {

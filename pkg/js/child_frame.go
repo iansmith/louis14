@@ -31,20 +31,28 @@ import (
 //     dispatches at a node of the frame's document does not reach the
 //     frame's listeners, nor the other way round. Blink keeps listeners on
 //     the node.
-//   - Frames that get their document after the embedding document's load
-//     event: their scripts do not run.
-//   - The page's layout reads of a frame's elements other than scrolling
-//     (offsetTop and the like) still measure against the page's document.
+//   - Loading a frame on insertion (HTMLFrameElementBase::
+//     DidNotifySubtreeInsertionsToDocument, core/html/
+//     html_frame_element_base.cc:185-196 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a frame has the document
+//     the last layout pass that reached its owner loaded. The scripts of a
+//     frame never laid out (display: none), of one script inserted or
+//     pointed elsewhere with no layout since, and of one that gets its
+//     document after the embedding document's load event do not run.
+//   - Geometry in the frame's own coordinates: getClientRects, offsetTop
+//     and the like measure a frame's elements in the page's coordinates,
+//     for the frame's scripts and the page's alike.
 
 // childFrameDocuments returns the documents the frame owners of doc embed,
-// in tree order: the content documents the layout passes so far loaded
-// (html.Node.NestedDocument). A frame owner that was never laid out has
-// none.
+// in tree order: the content documents the layout passes so far loaded,
+// less those an owner's source no longer names
+// (layout.CurrentContentDocument). A frame owner that was never laid out
+// has none.
 func childFrameDocuments(doc *html.Document) []*html.Document {
 	var docs []*html.Document
 	var walk func(*html.Node)
 	walk = func(n *html.Node) {
-		if child := contentFrameDocument(n); child != nil {
+		if child := layout.CurrentContentDocument(n, doc.BaseDir); child != nil {
 			docs = append(docs, child)
 		}
 		for _, c := range n.Children {
@@ -53,12 +61,6 @@ func childFrameDocuments(doc *html.Document) []*html.Document {
 	}
 	walk(doc.Root)
 	return docs
-}
-
-// hasFrameOwners reports whether the tree under n has an element that can
-// embed a document, loaded or not.
-func hasFrameOwners(n *html.Node) bool {
-	return isFrameOwner(n) || slices.ContainsFunc(n.Children, hasFrameOwners)
 }
 
 // hasScriptsInFrameTree reports whether doc or a document in a frame under

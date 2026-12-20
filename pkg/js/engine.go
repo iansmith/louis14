@@ -541,17 +541,10 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// The document's child frames load before it completes
 	// (loadChildFrames); each frame's tasks are its own, with their own
 	// budgets.
-	if hasFrameOwners(doc.Root) && !e.givenUp() {
-		// The frames this document's script inserted or pointed elsewhere
-		// get their documents from a layout pass.
-		if hasScripts(doc) && ctx.updateLayout != nil {
-			ctx.updateLayout()
-		}
-		if e.loadChildFrames(doc) {
-			// The frames' scripts changed what this document renders.
-			e.needsLayoutTreeUpdate = true
-			e.updateAllLifecyclePhases()
-		}
+	if !e.givenUp() && e.loadChildFrames(doc) {
+		// The frames' scripts changed what this document renders.
+		e.needsLayoutTreeUpdate = true
+		e.updateAllLifecyclePhases()
 	}
 
 	// The document is complete (Document::CheckCompletedInternal,

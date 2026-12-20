@@ -194,17 +194,25 @@ func TestChildFrame_ExternalScriptsRun(t *testing.T) {
 	}
 }
 
-// A frame a script inserts loads before the page's load event like any
-// other, without the script forcing a layout.
-func TestChildFrame_ScriptInsertedFrameScriptsRun(t *testing.T) {
-	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><body><script>
-var frame = document.createElement("iframe");
-frame.id = "frame";
-frame.src = "child.html";
-document.body.appendChild(frame);
-</script>`, map[string]string{"child.html": `<!DOCTYPE html><body><script>document.body.setAttribute("data-ran", "1");</script>`})
-	if got := bodyAttr(t, frameDocument(t, doc, "frame"), "data-ran"); got != "1" {
-		t.Errorf("the inserted frame's script did not run: data-ran = %q", got)
+// A frame whose owner no longer names the document a layout pass loaded
+// into it does not run that document's scripts: the frame's document is
+// then another, which loads when layout next reaches the owner.
+func TestChildFrame_StaleContentDocumentScriptsDoNotRun(t *testing.T) {
+	// The page's script fails the run if child.html's runs: its exception
+	// is the page's (runPageWithFrames).
+	for name, change := range map[string]string{
+		"src changed":   `frame.src = "other.html";`,
+		"src removed":   `frame.removeAttribute("src");`,
+		"srcdoc set":    `frame.setAttribute("srcdoc", "<p>x</p>");`,
+		"owner removed": `frame.remove();`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			runPageWithFrames(t, `<!DOCTYPE html><body><iframe id="frame" src="child.html"></iframe>
+<script>var frame = document.getElementById("frame"); `+change+`</script>`, map[string]string{
+				"child.html": `<!DOCTYPE html><body><script>throw new Error("the stale document's script ran");</script>`,
+				"other.html": `<!DOCTYPE html><body>`,
+			})
+		})
 	}
 }
 
