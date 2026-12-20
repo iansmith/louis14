@@ -115,9 +115,9 @@ func (m *SVGResourceMasker) StrokeBoundingBox() geometry.RectF { return geometry
 // LocalTransform returns identity.
 func (m *SVGResourceMasker) LocalTransform() geometry.AffineTransform { return geometry.Identity() }
 
-// UpdateSVGLayout is a no-op for mask resource elements.
-func (m *SVGResourceMasker) UpdateSVGLayout(SVGLayoutInfo) SVGLayoutResult {
-	return SVGLayoutResult{}
+// UpdateSVGLayout lays out the mask's content.
+func (m *SVGResourceMasker) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
+	return layoutSVGHiddenContainer(m.Children, info)
 }
 
 // Paint is a no-op — render-side svg_mask_painter walks the children.

@@ -2,6 +2,7 @@ package svg
 
 import (
 	"math"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -421,6 +422,9 @@ func geometryLength(elt ElementAdapter, style *css.Style, name string, mode SVGL
 // length: false, with 0, when it is auto or unset.
 func optGeometryLength(elt ElementAdapter, style *css.Style, name string, mode SVGLengthMode, lengthCtx SVGLengthContext) (float64, bool) {
 	if style == nil {
+		if v, _ := elt.Attribute(name); strings.TrimSpace(v) == "auto" {
+			return 0, false
+		}
 		return getOptLength(elt, name, mode, lengthCtx)
 	}
 	viewport := lengthCtx.ViewportSize()

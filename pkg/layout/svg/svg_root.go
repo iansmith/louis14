@@ -122,20 +122,21 @@ func (r *SVGRoot) LocalTransform() geometry.AffineTransform {
 	return r.LocalToBorderBoxTransform
 }
 
-// UpdateSVGLayout runs the SVG layout pass over the subtree. Phase 1:
-// recursive no-op — every child is a stub. Mirrors Blink's
-// LayoutSVGRoot::LayoutRoot but with no real geometry yet.
+// UpdateSVGLayout runs the SVG layout pass over the subtree and the
+// resources declared in it. Mirrors Blink's LayoutSVGRoot::LayoutRoot.
 func (r *SVGRoot) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
-	var combined SVGLayoutResult
-	for _, child := range r.Children {
-		res := child.UpdateSVGLayout(info)
-		if res.BoundsChanged {
-			combined.BoundsChanged = true
-		}
-		if res.HasViewportDependence {
+	combined := layoutSVGChildren(r.Children, info)
+	// Resource elements are hoisted out of Children into the registry;
+	// Blink lays them out in place, as hidden containers
+	// (LayoutSVGResourceContainer::UpdateSVGLayout, core/layout/svg/
+	// layout_svg_resource_container.cc:75-94 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each gets the root's
+	// layout info, wherever it was declared.
+	r.Resources.ForEach(func(res SVGResource) {
+		if node, ok := res.(SVGNode); ok && node.UpdateSVGLayout(info).HasViewportDependence {
 			combined.HasViewportDependence = true
 		}
-	}
+	})
 	r.bbox = geometry.RectF{} // Phase 1.
 	r.strokeBox, r.strokeBoxFilled = computeStrokeBoundingBox(r.Children), true
 	return combined

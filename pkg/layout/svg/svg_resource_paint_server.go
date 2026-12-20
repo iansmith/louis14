@@ -292,10 +292,14 @@ func (p *SVGPattern) ID() string                        { return p.ResourceID }
 func (p *SVGPattern) ObjectBoundingBox() geometry.RectF { return geometry.RectF{} }
 
 // StrokeBoundingBox is empty for a resource, like its object bounding box.
-func (p *SVGPattern) StrokeBoundingBox() geometry.RectF             { return geometry.RectF{} }
-func (p *SVGPattern) LocalTransform() geometry.AffineTransform      { return geometry.Identity() }
-func (p *SVGPattern) UpdateSVGLayout(SVGLayoutInfo) SVGLayoutResult { return SVGLayoutResult{} }
-func (p *SVGPattern) Paint(*SVGPaintContext)                        {}
+func (p *SVGPattern) StrokeBoundingBox() geometry.RectF        { return geometry.RectF{} }
+func (p *SVGPattern) LocalTransform() geometry.AffineTransform { return geometry.Identity() }
+
+// UpdateSVGLayout lays out the pattern's content.
+func (p *SVGPattern) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
+	return layoutSVGHiddenContainer(p.Children, info)
+}
+func (p *SVGPattern) Paint(*SVGPaintContext) {}
 
 // Kind implements SVGResource — Phase 6.
 func (p *SVGPattern) Kind() SVGResourceKind { return SVGResourceKindPattern }

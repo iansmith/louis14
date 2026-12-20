@@ -370,8 +370,8 @@ func computeObjectBoundingBox(children []SVGNode) (box geometry.RectF, valid boo
 
 // containerBoxes caches a container's object and stroke bounding boxes
 // and whether its object bounding box is valid. UpdateSVGLayout fills it;
-// content that is never laid out (a <mask>'s, a <pattern>'s, a
-// <clipPath>'s) fills it on first read, so a box is never read unfilled and
+// content that is not laid out (a <clipPath>'s, or a tree built outside a
+// layout pass) fills it on first read, so a box is never read unfilled and
 // each subtree is walked once.
 type containerBoxes struct {
 	filled           bool
@@ -415,6 +415,15 @@ func layoutSVGChildren(children []SVGNode, info SVGLayoutInfo) SVGLayoutResult {
 		combined.HasViewportDependence = combined.HasViewportDependence || res.HasViewportDependence
 	}
 	return combined
+}
+
+// layoutSVGHiddenContainer lays out the content of a resource element (a
+// <mask>, a <pattern>), which is never painted in place: its bounds do not
+// change its parent's. Mirrors LayoutSVGHiddenContainer::UpdateSVGLayout
+// (core/layout/svg/layout_svg_hidden_container.cc:29-42 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func layoutSVGHiddenContainer(children []SVGNode, info SVGLayoutInfo) SVGLayoutResult {
+	return SVGLayoutResult{HasViewportDependence: layoutSVGChildren(children, info).HasViewportDependence}
 }
 
 // LocalTransform returns the container's SVG `transform` attribute. A

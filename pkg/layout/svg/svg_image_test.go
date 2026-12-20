@@ -47,6 +47,7 @@ func TestSVGImage_CalculateObjectSize(t *testing.T) {
 		{"auto width follows the ratio", map[string]string{"height": "30"}, natural, size(60, 30)},
 		{"auto height, no ratio", map[string]string{"width": "80"}, noRatio, size(80, 20)},
 		{"auto width, no ratio", map[string]string{"height": "30"}, noRatio, size(40, 30)},
+		{"an auto attribute is auto", map[string]string{"width": "auto", "height": "30"}, natural, size(60, 30)},
 		{"negative width is auto", map[string]string{"width": "-5", "height": "30"}, natural, size(60, 30)},
 		{"broken image keeps the style size", map[string]string{"width": "80"}, fakeImageResource{errorOccurred: true}, size(80, 0)},
 		{"no resource keeps the style size", map[string]string{"height": "30"}, nil, size(0, 30)},

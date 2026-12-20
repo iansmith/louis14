@@ -292,3 +292,22 @@ func TestSVGImageElement_FilteredAndClipped(t *testing.T) {
 	wantPixel(t, img, 20, 70, inlineLayerLime, "the clipped image, inside the clip")
 	wantPixel(t, img, 40, 70, canvasWhite, "the clipped image, outside the clip")
 }
+
+// Resource content is laid out (LayoutSVGHiddenContainer::UpdateSVGLayout
+// lays out its content, core/layout/svg/layout_svg_hidden_container.cc:
+// 29-42 @ a9f50e52), so an <image> inside a <mask> or a <pattern> has its
+// image: a mask of an opaque white image shows the masked shape, and a
+// pattern of an image tiles it.
+func TestSVGImageElement_InsideMaskAndPattern(t *testing.T) {
+	white := render.SplitPNGDataURI(t, 1, 1, canvasWhite, canvasWhite)
+	lime := render.SplitPNGDataURI(t, 10, 10, inlineLayerLime, inlineLayerLime)
+	img := renderSVGImageContent(t, `<defs>
+<mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="120" height="120"><image href="`+white+`" x="10" y="10" width="20" height="20"/></mask>
+<pattern id="p" patternUnits="userSpaceOnUse" width="10" height="10"><image href="`+lime+`"/></pattern></defs>
+<rect width="50" height="50" fill="blue" mask="url(#m)"/>
+<rect x="60" y="60" width="40" height="40" fill="url(#p)"/>`)
+	wantPixel(t, img, 20, 20, gutterTestBlue, "the rect shows through the mask's image")
+	wantPixel(t, img, 40, 40, canvasWhite, "and is masked out elsewhere")
+	wantPixel(t, img, 65, 65, inlineLayerLime, "the pattern tiles its auto-sized image")
+	wantPixel(t, img, 95, 95, inlineLayerLime, "over the whole rect")
+}

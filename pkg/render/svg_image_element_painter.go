@@ -2,6 +2,7 @@ package render
 
 import (
 	"image"
+	"image/draw"
 	"math"
 
 	"louis14/pkg/css"
@@ -94,6 +95,13 @@ func paintSVGImageForeground(pctx *svgPaintContext, img *svg.SVGImage) {
 		return
 	}
 	bitmap, svgImage := img.ImageResource.Image()
+	if bitmap != nil && bitmap.Bounds().Min != (image.Point{}) {
+		// The draw context maps source coordinates from (0,0).
+		b := bitmap.Bounds()
+		rebased := image.NewRGBA(image.Rect(0, 0, b.Dx(), b.Dy()))
+		draw.Draw(rebased, rebased.Bounds(), bitmap, b.Min, draw.Src)
+		bitmap = rebased
+	}
 	// srcSize is the image's size (Image::SizeAsFloat): a bitmap's pixels;
 	// an SVG image's container size (SVGImageForContainer).
 	var srcSize geometry.SizeF
@@ -146,6 +154,7 @@ func paintSVGImageForeground(pctx *svgPaintContext, img *svg.SVGImage) {
 	dc.Push()
 	defer dc.Pop()
 	if srcRect != (geometry.RectF{Size: srcSize}) {
+		dc.ClearPath()
 		dc.DrawRectangle(destRect.X(), destRect.Y(), destRect.Width(), destRect.Height())
 		clipPath(dc, graphics.AntiAliased, textshape.ClipOpIntersect)
 	}
