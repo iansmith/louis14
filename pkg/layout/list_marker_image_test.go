@@ -11,12 +11,11 @@ import (
 	"testing"
 
 	"louis14/pkg/geometry"
+	"louis14/pkg/text"
 )
 
 // buildImageMarker builds <ul><li>text</li></ul> whose li has the given
-// list-style-image and a 20px font, and returns the marker's image node. With
-// no font configured the primary font's ascent is round(0.8 * 20) = 16
-// (text.FontAscentFromFont), so the default object size is 8x8.
+// list-style-image and a 20px font, and returns the marker's image node.
 func buildImageMarker(t *testing.T, listStyleImage string) *LayoutInputNode {
 	t.Helper()
 	li := buildSingleListItem(t, "list-item", "list-style-image", listStyleImage, "font-size", "20px")
@@ -31,10 +30,17 @@ func buildImageMarker(t *testing.T, listStyleImage string) *LayoutInputNode {
 	return children[0]
 }
 
+// wantDefaultSizedMarkerImage checks that image's natural size is half the
+// ascent of its 20px primary font, squared.
 func wantDefaultSizedMarkerImage(t *testing.T, image *LayoutInputNode) {
 	t.Helper()
-	got := getNaturalDimensions(testContext(), image)
-	want := MakeFixedNaturalSizingInfo(geometry.SizeF{Width: 8, Height: 8})
+	ctx := testContext()
+	ascent := text.FontAscentFromFont(20, resolveFontPath(image.Style(), ctx.FontConfig), nil)
+	if ascent < 10 || ascent > 20 {
+		t.Fatalf("ascent of the 20px test font = %v", ascent)
+	}
+	got := getNaturalDimensions(ctx, image)
+	want := MakeFixedNaturalSizingInfo(geometry.SizeF{Width: ascent / 2, Height: ascent / 2})
 	if got != want {
 		t.Errorf("natural dimensions = %+v, want %+v (ascent/2 x ascent/2)", got, want)
 	}

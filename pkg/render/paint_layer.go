@@ -1044,7 +1044,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	// Text runs do not paint backgrounds (see above).
 	if layer.BackgroundLayers == nil && box.Text == "" {
 		if val, ok := s.Get("background-image"); ok && val != "none" && val != "" {
-			if isGradientValue(val) {
+			if css.IsGradient(val) {
 				fl := &css.FillLayer{
 					Gradient:      val,
 					ImageSet:      true,
@@ -1096,7 +1096,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if biSrc := s.GetBorderImageSource(); box.Text == "" && biSrc != "" && biSrc != "none" {
 		if url, ok := css.ParseURLValue(biSrc); ok {
 			layer.BorderImageSource = &css.CSSImageValue{Data: css.URLData{Relative: url, Absolute: url}}
-		} else if isGradientValue(biSrc) {
+		} else if css.IsGradient(biSrc) {
 			layer.BorderImageGenerated = biSrc
 		}
 		if layer.hasBorderImage() {

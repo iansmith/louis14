@@ -10,17 +10,6 @@ import (
 	"louis14/pkg/css"
 )
 
-// isGradientValue returns true if the CSS value is a gradient function.
-func isGradientValue(val string) bool {
-	lower := strings.ToLower(strings.TrimSpace(val))
-	for _, prefix := range []string{"linear-gradient(", "radial-gradient(", "repeating-linear-gradient(", "repeating-radial-gradient(", "conic-gradient(", "repeating-conic-gradient("} {
-		if strings.HasPrefix(lower, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // gradientStop holds a single color stop.
 type gradientStop struct {
 	r, g, b   float64 // 0-1
