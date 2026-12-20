@@ -203,6 +203,12 @@ var fontSlotsExhaustedOnce sync.Once
 // Returns zero FontMetrics with FontID=-1 on error; running out of the
 // provider's font slots is logged, once.
 func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
+	return openFontAtSize(fontPath, EffectiveFontSize(fontPath, fontSize))
+}
+
+// openFontAtSize is openFont for a size that is already the effective one
+// (EffectiveFontSize).
+func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
 	size := int32(math.Round(fontSize))
 	key := fontIDKey{path: fontPath, size: size}
 	fontIDCacheMu.Lock()
@@ -613,7 +619,7 @@ func FontAscentFromFont(fontSize float64, fontPath string, reg *FontRegistry) fl
 		if mo := reg.MetricsOverrideForPath(fontPath); mo.Ascent != nil {
 			// CSS Fonts 4 §6.1: ascent = ratio × fontSize, then integer-rounded
 			// (mirrors Blink's PlatformInit int_ascent_ = lroundf(ascent_override × size)).
-			return math.Round(*mo.Ascent * fontSize)
+			return math.Round(*mo.Ascent * EffectiveFontSize(fontPath, fontSize))
 		}
 	}
 	return math.Round(float64(m.Ascent) / 64.0)
@@ -632,7 +638,7 @@ func FontDescentFromFont(fontSize float64, fontPath string, reg *FontRegistry) f
 	}
 	if reg != nil {
 		if mo := reg.MetricsOverrideForPath(fontPath); mo.Descent != nil {
-			return math.Round(*mo.Descent * fontSize)
+			return math.Round(*mo.Descent * EffectiveFontSize(fontPath, fontSize))
 		}
 	}
 	return math.Round(float64(m.Descent) / 64.0)
@@ -649,12 +655,14 @@ func FontDescentFromFont(fontSize float64, fontPath string, reg *FontRegistry) f
 // central baseline (fontSize/2 each) themselves. The CSS Fonts 4 overrides
 // do not apply, as in Blink.
 func NormalizedTypoAscentAndDescent(fontSize float64, fontPath string) (ascent, descent float64) {
+	// The font's size is the one the face is instantiated at.
+	fontSize = EffectiveFontSize(fontPath, fontSize)
 	if t := typefaceForPath(fontPath); t.loaded && t.typoAscender > 0 {
 		if a, d, ok := normalizedTypoAscentAndDescent(float64(t.typoAscender), float64(t.typoDescender), fontSize); ok {
 			return a, d
 		}
 	}
-	m := openFont(fontPath, fontSize)
+	m := openFontAtSize(fontPath, fontSize)
 	if m.FontID < 0 {
 		return fontSize * 0.8, fontSize * 0.2
 	}
@@ -684,7 +692,7 @@ func FontHeightFromFont(fontSize float64, fontPath string, reg *FontRegistry) fl
 	if reg != nil {
 		// CSS Fonts 4 §6.3: line-gap-override replaces the native line gap.
 		if mo := reg.MetricsOverrideForPath(fontPath); mo.LineGap != nil {
-			lineGap = *mo.LineGap * fontSize
+			lineGap = *mo.LineGap * EffectiveFontSize(fontPath, fontSize)
 		}
 	}
 	return FontAscentFromFont(fontSize, fontPath, reg) + FontDescentFromFont(fontSize, fontPath, reg) + math.Round(lineGap)

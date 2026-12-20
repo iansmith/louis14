@@ -74,7 +74,7 @@ func (e *bufferEntry) path() string {
 // registeredFontFamily returns the name a face of the given (lowercased)
 // family is registered under with the GlyphProvider: the family and a hash
 // of what makes the face's font data — the font's bytes and the descriptors
-// applied to the data (metric overrides, font-feature-settings). The
+// applied to the data (metric overrides, size-adjust, font-feature-settings). The
 // provider keys its buffers and its opened fonts by (family, variant), and
 // louis14's font, measurement and typeface caches, like the registry's own
 // per-path descriptors, are keyed by the synthetic path made of them, so
@@ -93,7 +93,7 @@ func (e *bufferEntry) path() string {
 func registeredFontFamily(family string, data []byte, face css.FontFaceRule) string {
 	h := sha256.New()
 	h.Write(data)
-	for _, override := range []*float64{face.AscentOverride, face.DescentOverride, face.LineGapOverride} {
+	for _, override := range []*float64{face.AscentOverride, face.DescentOverride, face.LineGapOverride, face.SizeAdjust} {
 		if override == nil {
 			fmt.Fprint(h, "|normal")
 		} else {
@@ -149,6 +149,41 @@ func NewFontRegistry() *FontRegistry {
 // descriptors.
 func metricsOverrideOf(face css.FontFaceRule) MetricsOverride {
 	return MetricsOverride{Ascent: face.AscentOverride, Descent: face.DescentOverride, LineGap: face.LineGapOverride}
+}
+
+// sizeAdjustByPath maps the synthetic path of a registered face to its
+// size-adjust descriptor, as a ratio. It is the process's and not a
+// registry's because the path alone names the font data with its descriptors
+// applied (registeredFontFamily hashes size-adjust into it), and the fonts
+// opened by path (openFont, the renderer's openFont) are the process's too.
+var sizeAdjustByPath sync.Map // string → float64
+
+// EffectiveFontSize is the size the font at fontPath is instantiated at for
+// a style whose font size is fontSize: fontSize times the size-adjust
+// descriptor of the @font-face that registered the path, fontSize itself
+// for any other font. Every glyph and metric of the face scales with it;
+// the style's own font size (em) does not. Mirrors
+// FontDescription::EffectiveFontSize (platform/fonts/font_description.cc:
+// 271-282) reading the adjusted size FontDescription::
+// SizeAdjustedFontDescription sets, ComputedSize() * size_adjust (:292-306),
+// which CSSFontFace::GetFontData applies before it asks its source for the
+// font data (core/css/css_font_face.cc:141-145), all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//
+// Not ported: SizeAdjustedFontDescription leaves the size alone when the
+// style has a font-size-adjust other than none (:297-298). louis14 passes a
+// font to its measuring and painting functions as a path and a size, without
+// the description, so the descriptor applies there too. For the style's
+// primary font the two cancel: CSSFontSelector.CreateFont reads the aspect
+// value from the font at its effective size, so the used size it derives is
+// Blink's adjusted size divided by the descriptor, and the primary font is
+// instantiated at Blink's size. A later font of the list is not: it is
+// instantiated at that used size times its own descriptor.
+func EffectiveFontSize(fontPath string, fontSize float64) float64 {
+	if sizeAdjust, ok := sizeAdjustByPath.Load(fontPath); ok {
+		return fontSize * sizeAdjust.(float64)
+	}
+	return fontSize
 }
 
 // RegisterFontFace fetches face's font from srcURL, decodes WOFF if needed,
@@ -221,6 +256,9 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 		return "", fmt.Errorf("RegisterBuffer(%s): %w", lowerFamily, err)
 	}
 	path := entry.path()
+	if face.SizeAdjust != nil {
+		sizeAdjustByPath.Store(path, *face.SizeAdjust)
+	}
 	fr.mu.Lock()
 	fr.entries = append(fr.entries, entry)
 	// The path stands for the font data with these descriptors applied

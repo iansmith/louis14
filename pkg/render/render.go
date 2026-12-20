@@ -28,10 +28,13 @@ import (
 	"mazarin/textshape"
 )
 
-// fontCacheKey identifies a font by path and size.
+// fontCacheKey identifies a font by path and size: size is the style's
+// font size, openedSize the size the face is opened at, which differs from
+// it for a face with an @font-face size-adjust (text.EffectiveFontSize).
 type fontCacheKey struct {
-	path string
-	size int32
+	path       string
+	size       int32
+	openedSize int32
 }
 
 // Renderer paints a tree of layout boxes onto an image.
@@ -386,8 +389,10 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 // CloseTemporaryFont is a no-op — so the open/close discipline is
 // uniform regardless of which pool actually services the request.
 func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
-	size := int32(math.Round(fontSize))
-	key := fontCacheKey{path: fontPath, size: size}
+	// The face is drawn at the size layout measured it at: fontSize with
+	// the face's @font-face size-adjust applied (text.EffectiveFontSize).
+	size := int32(math.Round(text.EffectiveFontSize(fontPath, fontSize)))
+	key := fontCacheKey{path: fontPath, size: int32(math.Round(fontSize)), openedSize: size}
 	r.fontCacheMu.Lock()
 	defer r.fontCacheMu.Unlock()
 	if id, ok := r.fontCache[key]; ok {
@@ -5269,6 +5274,7 @@ func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decorating
 			fontPath, fontSize = layout.PrimaryFontPath(decoratingBox, r.fonts), decoratingBox.GetUsedFontSize()
 		}
 		fontID := r.openFont(fontPath, fontSize)
+		fontSize = text.EffectiveFontSize(fontPath, fontSize)
 		openedSize := math.Round(fontSize)
 		if fontID < 0 || openedSize <= 0 {
 			return 0

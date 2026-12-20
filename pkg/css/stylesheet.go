@@ -241,6 +241,11 @@ type FontFaceRule struct {
 	AscentOverride  *float64 // ascent-override descriptor value
 	DescentOverride *float64 // descent-override descriptor value
 	LineGapOverride *float64 // line-gap-override descriptor value
+	// SizeAdjust is the size-adjust descriptor (CSS Fonts 5 §11.6) as a
+	// ratio: 50% → 0.5. nil is the initial 100%, as Blink stores it
+	// (ConvertSizeAdjustValue, core/css/font_face.cc:130-137 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	SizeAdjust *float64
 
 	// FeatureSettings is the font-feature-settings descriptor's value, ""
 	// when absent or "normal". Mirrors FontFace::feature_settings_
@@ -5844,6 +5849,15 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 			ff.DescentOverride = parseFontMetricOverride(val)
 		case "line-gap-override":
 			ff.LineGapOverride = parseFontMetricOverride(val)
+		case "size-adjust":
+			// <percentage [0,∞]>, the metric overrides' grammar without
+			// `normal` — which parses to nil, as an invalid value does
+			// (AtRuleDescriptorParser's SizeAdjust case, core/css/parser/
+			// at_rule_descriptor_parser.cc:418-422 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if ff.SizeAdjust = parseFontMetricOverride(val); ff.SizeAdjust != nil && *ff.SizeAdjust == 1 {
+				ff.SizeAdjust = nil
+			}
 		case "font-feature-settings":
 			// Escapes resolve as for every declaration value
 			// (parseDeclarations' unescapeCSS) — Blink resolves them
