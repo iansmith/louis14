@@ -46,6 +46,13 @@ type LayoutContext struct {
 	// ImageFetcher and DocumentFetcher. Empty for a top-level document.
 	BaseDir string
 
+	// FrameAncestorURLs are the URLs the frames around the document being
+	// laid out were loaded from, outermost first, this document's own
+	// last: what a frame it embeds is checked against
+	// (isSelfReferentialURL). Empty for the top-level document, whose URL
+	// layout does not know, and a srcdoc document adds none.
+	FrameAncestorURLs []string
+
 	// ImageFetcher for loading images during layout (intrinsic sizing).
 	ImageFetcher images.ImageFetcher
 

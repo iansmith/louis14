@@ -398,8 +398,11 @@ func (ctx *domContext) documentProxy(doc *html.Document) goja.Value {
 }
 
 // windowProxy builds the window-like object HTMLFrameOwnerElement::
-// contentWindow returns for a nested document: its document, and
-// window/self referring back to itself.
+// contentWindow returns for a nested document: its document, window/self
+// referring back to itself, and the scrolling of the frame's view
+// (registerWindowScroll). It is an object of the embedding page's scope
+// over the frame's document: the globals of the frame's own scripts
+// (Engine.loadChildFrame) are not on it.
 func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 	if v, ok := ctx.windowProxies[doc]; ok {
 		return v
@@ -408,6 +411,7 @@ func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 	_ = win.Set("document", ctx.documentProxy(doc))
 	_ = win.Set("window", win)
 	_ = win.Set("self", win)
+	registerWindowScroll(ctx, win, doc)
 	ctx.windowProxies[doc] = win
 	return win
 }
@@ -903,8 +907,8 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// (window.scrollX / scrollY) for the scrolling element. With no
 		// layout updater the requested offset reads back as stored.
 		var offset html.ScrollOffset
-		if e.isScrollingElement() {
-			offset = e.ctx.viewportScrollOffset()
+		if document := e.scrollingElementDocument(); document != nil {
+			offset = e.ctx.viewportScrollOffset(document)
 		} else {
 			offset = e.ctx.scrollOffset(e.node)
 		}
@@ -920,10 +924,11 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, ScrollableArea::
 		// ContentsSize: the pixel-snapped overflow rect). Other elements'
 		// (LayoutBox::ScrollWidth) are not modelled and read as undefined.
-		if !e.isScrollingElement() {
+		document := e.scrollingElementDocument()
+		if document == nil {
 			return goja.Undefined()
 		}
-		box, ok := e.ctx.layoutBoxForScrolling(e.ctx.doc.Root)
+		box, ok := e.ctx.layoutBoxForScrolling(document)
 		if !ok {
 			return vm.ToValue(0)
 		}
@@ -2007,8 +2012,8 @@ func scrollToOptionsArguments(vm *goja.Runtime, iface, method string, call goja.
 // ScrollFrameTo for the document's scrolling element. Unlike Blink's
 // (:3161), an element's own offset is not rounded to whole pixels.
 func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
-	if e.isScrollingElement() {
-		e.ctx.scrollFrameTo(left, top)
+	if document := e.scrollingElementDocument(); document != nil {
+		e.ctx.scrollFrameTo(document, left, top)
 		return
 	}
 	e.ctx.setProgrammaticScrollOffset(e.node, left, top)
@@ -2025,30 +2030,32 @@ func snapScrollOffsetToPhysicalPixels(v float64) float64 {
 	return math.Round(v)
 }
 
-// scrollFrameTo sets the layout viewport's scroll offset — the LayoutView's
-// scrollable area, whose offset is on the Document node — on the axes given
-// (nil keeps that axis), rounded to whole pixels. Mirrors
+// scrollFrameTo sets the scroll offset of a document's layout viewport —
+// the LayoutView's scrollable area, whose offset is on its Document node,
+// document — on the axes given (nil keeps that axis), rounded to whole
+// pixels. Mirrors
 // Element::ScrollFrameTo and LocalDOMWindow::scrollTo, which do the same
 // (dom/element.cc:3216-3254; frame/local_dom_window.cc:2000-2066 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); every offset a scrollable
 // area with integer offsets stores is rounded, a relative scroll's too
 // (ScrollableArea::ScrollOffsetChanged, core/scroll/scrollable_area.cc:
 // 617-628, same SHA).
-func (ctx *domContext) scrollFrameTo(left, top *float64) {
+func (ctx *domContext) scrollFrameTo(document *html.Node, left, top *float64) {
 	for _, v := range []*float64{left, top} {
 		if v != nil {
 			*v = snapScrollOffsetToPhysicalPixels(*v)
 		}
 	}
-	ctx.setProgrammaticScrollOffset(ctx.doc.Root, left, top)
+	ctx.setProgrammaticScrollOffset(document, left, top)
 }
 
-// viewportScrollOffset is the layout viewport's scroll offset as script
-// reads it: the offset an up-to-date layout clamped, in whole pixels
+// viewportScrollOffset is the scroll offset of the layout viewport of
+// document, a Document node, as script reads it: the offset an up-to-date
+// layout clamped, in whole pixels
 // (ScrollableArea::GetWebExposedScrollOffset, core/scroll/
 // scrollable_area.cc:1453-1461 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (ctx *domContext) viewportScrollOffset() html.ScrollOffset {
-	offset := ctx.scrollOffset(ctx.doc.Root)
+func (ctx *domContext) viewportScrollOffset(document *html.Node) html.ScrollOffset {
+	offset := ctx.scrollOffset(document)
 	return html.ScrollOffset{
 		X: snapScrollOffsetToPhysicalPixels(offset.X),
 		Y: snapScrollOffsetToPhysicalPixels(offset.Y),
@@ -2083,12 +2090,17 @@ func (ctx *domContext) setProgrammaticScrollOffset(node *html.Node, left, top *f
 	}
 }
 
-// isScrollingElement reports whether the element is the document's
-// scrolling element: the document element, louis14 having no quirks mode
-// (Document::ScrollingElementNoLayout, dom/document.cc:2051-2066 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (e *elementAccessor) isScrollingElement() bool {
-	return e.node == documentElement(e.ctx.doc)
+// scrollingElementDocument returns the Document node of the document the
+// element is the scrolling element of — its own document, which is a
+// frame's for an element reached through contentDocument — or nil for any
+// other element. The scrolling element is the document element, louis14
+// having no quirks mode (Document::ScrollingElementNoLayout,
+// dom/document.cc:2051-2066 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *elementAccessor) scrollingElementDocument() *html.Node {
+	if document := e.node.Parent; document != nil && document.TagName == "document" && documentElement(document) == e.node {
+		return document
+	}
+	return nil
 }
 
 // layoutBoxForScrolling brings layout up to date and returns the box of

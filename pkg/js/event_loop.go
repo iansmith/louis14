@@ -380,7 +380,7 @@ func (e *Engine) waitPaints() {
 // change starting another waitPaints. Without the class the screenshot is
 // taken.
 func (e *Engine) screenshotIfReady() {
-	root := documentElement(e.doc)
+	root := documentElement(e.doc.Root)
 	if root != nil && slices.Contains(nodeClasses(root), reftestWaitClass) {
 		if !e.screenshot.observing {
 			e.screenshot.observing = true
@@ -404,7 +404,7 @@ func (e *Engine) observeRootElement() {
 	if !e.screenshot.observing {
 		return
 	}
-	root := documentElement(e.doc)
+	root := documentElement(e.doc.Root)
 	if root == nil || maps.Equal(root.Attributes, e.screenshot.rootAttributes) {
 		return
 	}
@@ -482,11 +482,20 @@ func (e *Engine) guardTask() (done func()) {
 			// The timer fired, or is firing.
 			<-fired
 		}
-		if watchdog.expired.Load() && !watchdog.reported {
-			watchdog.reported = true
-			e.firstErr = errors.Join(e.firstErr, fmt.Errorf("%w after %v", ErrTaskDidNotReturn, budget))
+		if watchdog.expired.Load() {
+			e.reportGivenUp(fmt.Errorf("%w after %v", ErrTaskDidNotReturn, budget))
 		}
 	}
+}
+
+// reportGivenUp adds err, which says the page was given up, to the page's
+// error, unless the error says so already.
+func (e *Engine) reportGivenUp(err error) {
+	if e.watchdog.reported {
+		return
+	}
+	e.watchdog.reported = true
+	e.firstErr = errors.Join(e.firstErr, err)
 }
 
 // givenUp reports whether the page was given up: a task used up its budget.
