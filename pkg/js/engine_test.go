@@ -611,3 +611,81 @@ func TestElementGetClientRects(t *testing.T) {
 		t.Errorf("getClientRects ran layout %d times, want 2", layouts)
 	}
 }
+
+// TestWindowScrollToAndScrollBy pins window.scrollTo / scroll / scrollBy
+// (LocalDOMWindow::scrollTo, scrollBy, core/frame/local_dom_window.cc:
+// 1924-2069 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; window.idl:138-143,
+// where scroll is ImplementedAs=scrollTo): they scroll the layout viewport
+// — the offset the scrolling element's scrollLeft / scrollTop read, stored
+// on the Document node — clamped by an up-to-date layout. scrollTo keeps
+// an axis its options leave out; scrollBy moves from the current offset,
+// by 0 on an axis left out; a non-finite value is 0; a single argument
+// that is no dictionary is a TypeError.
+func TestWindowScrollToAndScrollBy(t *testing.T) {
+	doc := parseHTML(t, `<!DOCTYPE html><html><body></body></html>`)
+	layouts := 0
+	eng := New()
+	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
+		layouts++
+		// Stand-in layout: a 1000x2000 document in an 800x600 viewport.
+		off := doc.Root.ScrollOffset
+		off.X = max(0, min(off.X, 200))
+		off.Y = max(0, min(off.Y, 1400))
+		return map[*html.Node]*layout.Box{doc.Root: {ScrollOffset: off}}
+	})
+	doc.Scripts = append(doc.Scripts, `
+		var se = document.scrollingElement;
+		function expect(what, x, y) {
+			if (se.scrollLeft !== x || se.scrollTop !== y) throw new Error(what + " = " + se.scrollLeft + "," + se.scrollTop);
+		}
+		scrollTo(10, 300);
+		expect("scrollTo(x, y)", 10, 300);
+		window.scrollTo({top: 100});
+		expect("scrollTo({top})", 10, 100);
+		window.scroll({left: 20});
+		expect("scroll({left})", 20, 100);
+		scroll(5, 3000);
+		expect("scroll(x, y) clamped", 5, 1400);
+		scrollBy(10, -400);
+		expect("scrollBy(x, y)", 15, 1000);
+		scrollBy({top: 50});
+		expect("scrollBy({top})", 15, 1050);
+		scrollBy({left: 1000});
+		expect("scrollBy({left}) clamped", 200, 1050);
+		scrollBy();
+		scrollTo();
+		expect("no arguments", 200, 1050);
+		scrollTo(NaN, Infinity);
+		expect("non-finite", 0, 0);
+		if (scrollTo(1, 2) !== undefined) throw new Error("scrollTo returned a value");
+		["scrollTo", "scroll", "scrollBy"].forEach(function(name) {
+			var threw = false;
+			try { window[name](7); } catch (e) { threw = e instanceof TypeError; }
+			if (!threw) throw new Error(name + "(7) threw no TypeError");
+		});
+		expect("after the TypeErrors", 1, 2);
+	`)
+	if err := eng.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if want := (html.ScrollOffset{X: 1, Y: 2}); doc.Root.ScrollOffset != want {
+		t.Errorf("Document ScrollOffset = %+v, want %+v", doc.Root.ScrollOffset, want)
+	}
+	if layouts == 0 {
+		t.Error("window scrolling never updated layout")
+	}
+}
+
+// TestWindowScrollWithoutLayout pins window.scrollTo / scrollBy with no
+// layout updater: the requested offset is stored unclamped, as the
+// element scroll bindings store theirs.
+func TestWindowScrollWithoutLayout(t *testing.T) {
+	doc := parseHTML(t, `<!DOCTYPE html><html><body></body></html>`)
+	doc.Scripts = append(doc.Scripts, `scrollTo(0, 3000); scrollBy(7, -100);`)
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if want := (html.ScrollOffset{X: 7, Y: 2900}); doc.Root.ScrollOffset != want {
+		t.Errorf("Document ScrollOffset = %+v, want %+v", doc.Root.ScrollOffset, want)
+	}
+}
