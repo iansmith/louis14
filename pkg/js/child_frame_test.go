@@ -1,0 +1,183 @@
+package js
+
+import (
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/layout"
+)
+
+// runPageWithFrames runs page as a render pipeline does — a first layout
+// pass, which loads the documents its frames embed from frames by URL, then
+// the scripts through ExecuteWithLayout — and returns the page's document
+// and the boxes of the last pass.
+func runPageWithFrames(t *testing.T, page string, frames map[string]string) (*html.Document, map[*html.Node]*layout.Box) {
+	t.Helper()
+	doc := parseHTML(t, page)
+	var last *layout.LayoutEngine
+	newEngine := func() *layout.LayoutEngine {
+		last = layout.NewLayoutEngine(800, 600)
+		last.SetDocumentFetcher(func(uri string) (string, error) { return frames[uri], nil })
+		return last
+	}
+	first := newEngine()
+	first.Layout(doc)
+	if !HasScriptWork(doc) {
+		t.Error("HasScriptWork is false for a page with script in it or in a frame")
+	}
+	if _, err := New().ExecuteWithLayout(doc, first, newEngine); err != nil {
+		t.Fatal(err)
+	}
+	return doc, last.NodeBoxes()
+}
+
+func frameDocument(t *testing.T, doc *html.Document, id string) *html.Document {
+	t.Helper()
+	owner := getElementById(doc.Root, id)
+	if owner == nil || owner.NestedDocument == nil {
+		t.Fatalf("#%s has no content document", id)
+	}
+	return owner.NestedDocument
+}
+
+// A child frame's document runs its own scripts, in its own global scope:
+// each LocalFrame has its own LocalDOMWindow and Document, and its own V8
+// context with that window as the global object
+// (LocalWindowProxy::CreateContext, bindings/core/v8/local_window_proxy.cc:312-346 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A page with no script of its
+// own still runs its frames'.
+func TestChildFrame_ScriptsRunInOwnGlobalScope(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html>
+<script>var shared = "parent"; var parentOnly = 1;</script>
+<body onload="if (shared !== 'parent') throw new Error('the frame changed a global of the page: ' + shared);
+              if (typeof childOnly !== 'undefined') throw new Error('the page sees a global of the frame');
+              document.body.setAttribute('data-loaded', '1');">
+<div id="outer"></div>
+<iframe id="frame" src="child.html"></iframe>`, map[string]string{"child.html": `<!DOCTYPE html>
+<body><div id="inner"></div>
+<script>
+if (typeof parentOnly !== "undefined") throw new Error("the frame sees a global of the page");
+if (typeof shared !== "undefined") throw new Error("the frame sees a global of the page: shared");
+var shared = "child"; var childOnly = 1;
+if (window.document !== document) throw new Error("window.document is not the frame's document");
+if (document.getElementById("inner") === null) throw new Error("the frame's document is not its own");
+if (document.getElementById("outer") !== null) throw new Error("the frame's document is the page's");
+if (typeof inner === "undefined") throw new Error("no named access to the frame's elements");
+if (typeof outer !== "undefined") throw new Error("named access to the page's elements");
+document.body.setAttribute("data-ran", "1");
+</script>`})
+	if got := bodyAttr(t, frameDocument(t, doc, "frame"), "data-ran"); got != "1" {
+		t.Errorf("the frame's script did not run: data-ran = %q", got)
+	}
+	if got := bodyAttr(t, doc, "data-loaded"); got != "1" {
+		t.Errorf("the page's load handler did not run: data-loaded = %q", got)
+	}
+}
+
+func TestChildFrame_ScriptsRunForPageWithoutScript(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><iframe id="frame" src="child.html"></iframe>`,
+		map[string]string{"child.html": `<!DOCTYPE html><body><script>document.body.setAttribute("data-ran", "1");</script>`})
+	if got := bodyAttr(t, frameDocument(t, doc, "frame"), "data-ran"); got != "1" {
+		t.Errorf("the frame's script did not run: data-ran = %q", got)
+	}
+}
+
+// A frame nested in a frame runs its scripts too, including through a
+// document that has none.
+func TestChildFrame_NestedFrameScriptsRun(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><iframe id="frame" src="middle.html"></iframe>`, map[string]string{
+		"middle.html": `<!DOCTYPE html><iframe id="inner" src="leaf.html"></iframe>`,
+		"leaf.html":   `<!DOCTYPE html><body><script>document.body.setAttribute("data-ran", "1");</script>`,
+	})
+	leaf := frameDocument(t, frameDocument(t, doc, "frame"), "inner")
+	if got := bodyAttr(t, leaf, "data-ran"); got != "1" {
+		t.Errorf("the nested frame's script did not run: data-ran = %q", got)
+	}
+}
+
+// A document completes, and its window's load event is dispatched, only
+// once its child frames have loaded (Document::ShouldComplete →
+// AllDescendantsAreComplete, core/dom/document.cc:4313-4333; the load event
+// from CheckCompletedInternal, :4357-4379 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the frame's load event comes
+// before the page's.
+func TestChildFrame_LoadsBeforeParentLoadEvent(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html>
+<body onload="var child = document.getElementById('frame').contentDocument;
+              document.body.setAttribute('data-child-state', child.body.getAttribute('data-state'));">
+<iframe id="frame" src="child.html"></iframe>`, map[string]string{"child.html": `<!DOCTYPE html>
+<body><script>
+document.body.setAttribute("data-state", "parsing");
+window.addEventListener("load", function () {
+  document.body.setAttribute("data-state", "loaded " + document.readyState);
+});
+</script>`})
+	if got, want := bodyAttr(t, doc, "data-child-state"), "loaded complete"; got != want {
+		t.Errorf("at the page's load event the frame was %q, want %q", got, want)
+	}
+}
+
+// frameScrollChild is a frame document 1000px square with a box at
+// (300, 300); script is its script. pkg/layout's frame_view_scroll_test.go
+// has the same page and frame.
+func frameScrollChild(script string) map[string]string {
+	return map[string]string{"child.html": `<!DOCTYPE html>
+<style>html { scrollbar-width: none; } body { margin: 0; }</style>
+<div id="target" style="position: absolute; left: 300px; top: 300px; width: 10px; height: 10px"></div>
+<div style="width: 1000px; height: 1000px"></div>
+<script>` + script + `</script>`}
+}
+
+const frameScrollPage = `<!DOCTYPE html><body style="margin: 0">
+<iframe id="frame" src="child.html" style="position: absolute; left: 20px; top: 30px; border: 0; width: 50px; height: 50px"></iframe>`
+
+// window.scrollTo in a frame's document scrolls that frame's view
+// (LocalDOMWindow::scrollTo scrolls its own frame's
+// LocalFrameView::LayoutViewport, core/frame/local_dom_window.cc:2030-2063 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), clamped to its scroll range,
+// and the last layout pass paints the frame scrolled.
+func TestChildFrame_WindowScrollToScrollsFrameView(t *testing.T) {
+	doc, boxes := runPageWithFrames(t, frameScrollPage, frameScrollChild(`
+window.scrollTo(5000, 5000);
+if (window.scrollX !== 950 || window.scrollY !== 950) throw new Error("clamped scroll: " + window.scrollX + "," + window.scrollY);
+if (document.documentElement.scrollTop !== 950) throw new Error("scrollingElement.scrollTop: " + document.documentElement.scrollTop);
+window.scrollTo(300, 300);
+if (window.scrollX !== 300 || window.scrollY !== 300) throw new Error("scroll: " + window.scrollX + "," + window.scrollY);
+if (window.innerWidth !== 50 || window.innerHeight !== 50) throw new Error("inner size: " + window.innerWidth + "x" + window.innerHeight);`))
+	frame := getElementById(doc.Root, "frame")
+	nested := frameDocument(t, doc, "frame")
+	if want := (html.ScrollOffset{X: 300, Y: 300}); nested.Root.ScrollOffset != want {
+		t.Errorf("the frame view's scroll offset = %+v, want %+v", nested.Root.ScrollOffset, want)
+	}
+	if doc.Root.ScrollOffset != (html.ScrollOffset{}) {
+		t.Errorf("the frame's scrollTo scrolled the page: %+v", doc.Root.ScrollOffset)
+	}
+	frameBox, target := boxes[frame], boxes[getElementById(nested.Root, "target")]
+	if frameBox == nil || target == nil {
+		t.Fatal("no box for the frame or its #target")
+	}
+	if target.X != frameBox.X || target.Y != frameBox.Y {
+		t.Errorf("#target at (%v, %v), want the frame's origin (%v, %v)", target.X, target.Y, frameBox.X, frameBox.Y)
+	}
+}
+
+// contentWindow has the frame window's scrolling: the page scrolls the
+// frame's view through it (window.idl:134-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, on the content frame's
+// LocalDOMWindow).
+func TestChildFrame_ContentWindowScrollsFrameView(t *testing.T) {
+	doc, _ := runPageWithFrames(t, frameScrollPage+`<script>
+onload = function () {
+  var win = document.getElementById("frame").contentWindow;
+  win.scrollTo(100, 200);
+  if (win.scrollX !== 100 || win.scrollY !== 200 || win.pageYOffset !== 200) throw new Error("scrollTo: " + win.scrollX + "," + win.scrollY);
+  win.scrollBy(10, -50);
+  if (win.scrollX !== 110 || win.scrollY !== 150) throw new Error("scrollBy: " + win.scrollX + "," + win.scrollY);
+  win.scroll({top: 7});
+  if (win.scrollX !== 110 || win.scrollY !== 7) throw new Error("scroll: " + win.scrollX + "," + win.scrollY);
+  if (window.scrollX !== 0 || window.scrollY !== 0) throw new Error("the page scrolled");
+};</script>`, frameScrollChild(""))
+	if got, want := frameDocument(t, doc, "frame").Root.ScrollOffset, (html.ScrollOffset{X: 110, Y: 7}); got != want {
+		t.Errorf("the frame view's scroll offset = %+v, want %+v", got, want)
+	}
+}
