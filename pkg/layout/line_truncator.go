@@ -84,7 +84,7 @@ func (t *LineTruncator) measure(style *css.Style, s string, wdm WritingDirection
 	if withSpacing {
 		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
-	return measureTextContent(s, fontSize, resolveFontPath(style, t.fonts), text.GetFontFeatures(style),
+	return measureTextContent(s, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style),
 		letterSpacing, wordSpacing, isVerticalMeasurement(style, wdm))
 }
 

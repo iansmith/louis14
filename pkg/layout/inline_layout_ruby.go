@@ -411,7 +411,7 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 // 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
 func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, inlinePos, blockPos, fontSize, textHeight float64, parentNode *html.Node) float64 {
 	style := r.Item.Style
-	fontPath := resolveFontPath(style, e.fonts)
+	font := resolveFont(style, e.fonts)
 	letterSpacing := style.GetLetterSpacing()
 	wordSpacing := style.GetWordSpacing()
 	features := text.GetFontFeatures(style)
@@ -426,7 +426,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 		if k >= len(content) {
 			return r.InlineSize
 		}
-		before := measureTextContent(content[:k], fontSize, fontPath, features, letterSpacing, wordSpacing, vertical)
+		before := measureTextContent(content[:k], fontSize, font, features, letterSpacing, wordSpacing, vertical)
 		return min(before+letterSpacing, r.InlineSize)
 	}
 	// pos is the unexpanded offset of the next fragment, expanded the

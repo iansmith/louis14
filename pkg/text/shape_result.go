@@ -1,0 +1,117 @@
+package text
+
+import (
+	"sort"
+
+	"louis14/pkg/geometry/layoutunit"
+)
+
+// ShapeResultGlyph is one glyph of a ShapeResultRun: Blink's
+// HarfBuzzRunGlyphData with its glyph id (shaping/shape_result_run.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ShapeResultGlyph struct {
+	// Glyph is the glyph id in the run's font, 0 for .notdef.
+	Glyph uint32
+	// CharacterIndex is the byte offset, in the shaped text, of the
+	// cluster the glyph belongs to.
+	CharacterIndex int
+	// Advance is the glyph's advance along the line in unsnapped pixels.
+	Advance float64
+}
+
+// ShapeResultRun is a stretch of text shaped with one font: Blink's
+// ShapeResultRun (shaping/shape_result_run.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Offsets are byte offsets of
+// the shaped text, where Blink counts UTF-16 code units.
+type ShapeResultRun struct {
+	// FontPath is the font the run's glyphs belong to (font_data_).
+	FontPath string
+	// StartIndex and NumCharacters are the run's text (start_index_,
+	// num_characters_).
+	StartIndex, NumCharacters int
+	// RTL is the run's direction (direction_).
+	RTL bool
+	// Glyphs are in visual order, as HarfBuzz returned them.
+	Glyphs []ShapeResultGlyph
+	// Width is the sum of the glyph advances (width_).
+	Width float64
+}
+
+// EndIndex is the byte offset after the run's text.
+func (r *ShapeResultRun) EndIndex() int { return r.StartIndex + r.NumCharacters }
+
+// ShapeResult is the result of shaping a text with a Font: runs, each in
+// the font that had glyphs for its characters. Blink's ShapeResult
+// (shaping/shape_result.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ShapeResult struct {
+	// Runs are sorted by StartIndex. Blink keeps the runs of a
+	// right-to-left result in visual order (ShapeResult::InsertRun,
+	// shape_result.cc:1582); louis14 reads results by text offset only.
+	Runs []ShapeResultRun
+	// Width is the sum of the runs' widths (shape_result.h:482-485).
+	Width float64
+}
+
+// insertRun adds run, keeping the runs sorted by their start
+// (ShapeResult::InsertRun, shape_result.cc:1582).
+func (r *ShapeResult) insertRun(run ShapeResultRun) {
+	for _, g := range run.Glyphs {
+		run.Width += g.Advance
+	}
+	i := sort.Search(len(r.Runs), func(i int) bool { return r.Runs[i].StartIndex > run.StartIndex })
+	r.Runs = append(r.Runs, ShapeResultRun{})
+	copy(r.Runs[i+1:], r.Runs[i:])
+	r.Runs[i] = run
+	r.Width += run.Width
+}
+
+// SnappedWidth is the result's width as layout uses it
+// (ShapeResult::SnappedWidth, shape_result.h:170).
+func (r *ShapeResult) SnappedWidth() layoutunit.LayoutUnit { return shapeWidthSnap(r.Width) }
+
+// positionsForOffsets returns, for each byte offset of a text of textLen
+// bytes, the distance from the start of the text to the cluster the offset
+// is in, in logical order: the advances before it by text offset, whatever
+// the runs' directions. The last entry is the result's width. An offset
+// inside a cluster has the cluster's position.
+// (ShapeResult::PositionForOffset reads the same from its
+// CharacterPositionData, shape_result.cc:1715-1764.)
+func (r *ShapeResult) positionsForOffsets(textLen int) []float64 {
+	cum := make([]float64, textLen+1)
+	for i := range cum {
+		cum[i] = -1
+	}
+	cum[0] = 0
+	base := 0.0
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		// A right-to-left run's glyphs are in descending cluster order;
+		// the stable sort restores logical order.
+		glyphs := run.Glyphs
+		if run.RTL {
+			glyphs = append([]ShapeResultGlyph(nil), glyphs...)
+			sort.SliceStable(glyphs, func(a, b int) bool { return glyphs[a].CharacterIndex < glyphs[b].CharacterIndex })
+		}
+		x := base
+		for _, g := range glyphs {
+			if c := g.CharacterIndex; c >= 0 && c <= textLen && cum[c] < 0 {
+				cum[c] = x
+			}
+			x += g.Advance
+		}
+		base += run.Width
+		if end := run.EndIndex(); end <= textLen {
+			cum[end] = base
+		}
+	}
+	cum[textLen] = base
+	last := 0.0
+	for i, v := range cum {
+		if v < 0 {
+			cum[i] = last
+		} else {
+			last = v
+		}
+	}
+	return cum
+}

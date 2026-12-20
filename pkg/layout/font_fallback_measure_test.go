@@ -27,10 +27,10 @@ func TestTextMeasuredPerCharacterInUnicodeRangeFace(t *testing.T) {
 func TestTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
 	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`, "all",
 		`<!DOCTYPE html><style>div { display: inline-block; font-size: 20px }</style>
-<div id="t" style="font-family: all, serif">X&#x2192;X</div><br>
-<div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x2192;</span><span style="font-family: all">X</span></div>`)
+<div id="t" style="font-family: all, serif">X&#x3B1;X</div><br>
+<div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x3B1;</span><span style="font-family: all">X</span></div>`)
 	if tb.Width != rb.Width {
-		t.Errorf("text width = %v, want %v: the arrow as wide as serif has it", tb.Width, rb.Width)
+		t.Errorf("text width = %v, want %v: the alpha as wide as serif has it", tb.Width, rb.Width)
 	}
 }
 
@@ -39,8 +39,8 @@ func TestTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
 func TestVerticalTextMeasuredInNextFamilyForMissingGlyph(t *testing.T) {
 	tb, rb := layoutWithFontFace(t, `@font-face { font-family: all; src: url(Ahem.ttf); }`, "all",
 		`<!DOCTYPE html><style>div { display: inline-block; writing-mode: vertical-rl; text-orientation: upright; font-size: 20px }</style>
-<div id="t" style="font-family: all, serif">X&#x2192;X</div><br>
-<div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x2192;</span><span style="font-family: all">X</span></div>`)
+<div id="t" style="font-family: all, serif">X&#x3B1;X</div><br>
+<div id="r"><span style="font-family: all">X</span><span style="font-family: serif">&#x3B1;</span><span style="font-family: all">X</span></div>`)
 	if tb.Height != rb.Height {
 		t.Errorf("text height = %v, want %v", tb.Height, rb.Height)
 	}

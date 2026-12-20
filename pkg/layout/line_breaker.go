@@ -235,7 +235,9 @@ type LineBreaker struct {
 	ctx       *LayoutContext
 	space     ConstraintSpace
 	fonts     text.FontConfig
-	mode      LineBreakerMode
+	// fontsByStyle holds fontFor's Fonts.
+	fontsByStyle map[*css.Style]*text.Font
+	mode         LineBreakerMode
 	// parent is the breaker a ruby sub-line breaker serves (Blink's
 	// parent_breaker_); nil for a root breaker.
 	parent *LineBreaker
@@ -432,7 +434,7 @@ func (lb *LineBreaker) measuringStyle(item *InlineItem) *css.Style {
 
 // isVerticalMeasurement returns true when text in the given style should be
 // measured using vertical font metrics (each glyph's vertical advance,
-// text.MeasureTextVerticalFromFont). This applies only when text-orientation
+// text.Font.MeasureTextVertical). This applies only when text-orientation
 // is "upright" — which renders all glyphs upright, each advancing by its
 // vertical advance in the inline direction.
 //
@@ -685,20 +687,14 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 
 // measureTextContent measures text width, stripping soft hyphens (U+00AD)
 // which are zero-width when not at a break point.
-func measureTextContent(content string, fontSize float64, fontPath string, features []textshape.FontFeature, letterSpacing, wordSpacing float64, isVertical bool) float64 {
+func measureTextContent(content string, fontSize float64, font *text.Font, features []textshape.FontFeature, letterSpacing, wordSpacing float64, isVertical bool) float64 {
 	// Strip soft hyphens for measurement — they are invisible when not breaking.
 	visible := strings.ReplaceAll(content, "\u00AD", "")
 	if len(visible) == 0 {
 		return 0
 	}
 	var w float64
-	if isVertical {
-		mtLU, _ := text.MeasureTextVerticalFromFont(visible, fontSize, fontPath)
-		w = mtLU.Float64()
-	} else {
-		mtLU, _ := text.MeasureText(visible, fontSize, fontPath, features)
-		w = mtLU.Float64()
-	}
+	w = measureRun(font, visible, fontSize, features, isVertical)
 	if letterSpacing != 0 {
 		rc := runeLen(visible)
 		if rc > 1 {
@@ -752,7 +748,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	// glyph advances (WI-1).
 	measureStyle := lb.measuringStyle(item)
 	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-	fontPath := resolveFontPath(measureStyle, lb.fonts)
+	font := lb.fontFor(measureStyle)
 	features := text.GetFontFeatures(measureStyle)
 
 	// CSS 2.1 §16.4: letter-spacing adds inter-character space.
@@ -776,18 +772,12 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	// Tab stops are at multiples of (tab-size × space-width) or (tab-size px).
 	hasSoftHyphen := strings.Contains(content, "\u00AD")
 	if strings.Contains(content, "\t") && item.Style != nil {
-		fullWidth = lb.measureTextWithTabs(content, fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+		fullWidth = lb.measureTextWithTabs(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 	} else if hasSoftHyphen {
 		// Soft hyphens are zero-width — measure without them.
-		fullWidth = measureTextContent(content, fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+		fullWidth = measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 	} else {
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(content, fontSize, fontPath)
-			fullWidth = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(content, fontSize, fontPath, features)
-			fullWidth = mtLU.Float64()
-		}
+		fullWidth = measureRun(font, content, fontSize, features, isVertical)
 		if letterSpacing != 0 {
 			runeCount := runeLen(content)
 			if runeCount > 1 {
@@ -814,15 +804,9 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		if len(stripped) < len(content) {
 			var strippedWidth float64
 			if hasSoftHyphen {
-				strippedWidth = measureTextContent(stripped, fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+				strippedWidth = measureTextContent(stripped, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 			} else {
-				if isVertical {
-					mtLU, _ := text.MeasureTextVerticalFromFont(stripped, fontSize, fontPath)
-					strippedWidth = mtLU.Float64()
-				} else {
-					mtLU, _ := text.MeasureText(stripped, fontSize, fontPath, features)
-					strippedWidth = mtLU.Float64()
-				}
+				strippedWidth = measureRun(font, stripped, fontSize, features, isVertical)
 				if letterSpacing != 0 {
 					rc := runeLen(stripped)
 					if rc > 1 {
@@ -872,29 +856,29 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		// sizing: treat every character as a potential break point (CSS Text
 		// 3 §4.1, §5.5); break-all does too but keeps non-starters glued.
 		if lineBreak == "anywhere" || overflowWrap == "anywhere" {
-			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, 0, false)
+			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, 0, false)
 		}
 		if wordBreak == "break-all" {
-			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, 0, true)
+			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, 0, true)
 		}
 		// Break at every word boundary.
-		return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, fontPath, features, line, 0, wordBreak, overflowWrap, hyphens)
+		return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, 0, wordBreak, overflowWrap, hyphens)
 	}
 
 	// line-break:anywhere — break between any two characters, ignoring
 	// UAX#14 prohibitions (kBreakCharacter).
 	if lineBreak == "anywhere" {
-		return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, false)
+		return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
 	}
 
 	// word-break:break-all — break between any two characters except before
 	// a non-starter (kBreakAll).
 	if wordBreak == "break-all" {
-		return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, true)
+		return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, true)
 	}
 
 	// Normal mode: find where to break.
-	return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, wordBreak, overflowWrap, hyphens)
+	return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, wordBreak, overflowWrap, hyphens)
 }
 
 // addWholeText puts text item's [textStart, textEnd) on the line whole, at
@@ -1071,7 +1055,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	content string,
 	textStart, textEnd int,
 	fontSize float64,
-	fontPath string,
+	font *text.Font,
 	features []textshape.FontFeature,
 	line *LineInfo,
 	remaining float64,
@@ -1148,13 +1132,7 @@ func (lb *LineBreaker) breakTextAtWord(
 			return 0
 		}
 		var w float64
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(visible, fontSize, fontPath)
-			w = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(visible, fontSize, fontPath, features)
-			w = mtLU.Float64()
-		}
+		w = measureRun(font, visible, fontSize, features, isVertical)
 		if letterSpacing != 0 {
 			rc := runeLen(visible)
 			if rc > 1 {
@@ -1171,19 +1149,13 @@ func (lb *LineBreaker) breakTextAtWord(
 	var hyphenWidth float64
 	hasSoftHyphen := strings.Contains(content, "\u00AD")
 	if hasSoftHyphen && hyphens != "none" {
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont("-", fontSize, fontPath)
-			hyphenWidth = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText("-", fontSize, fontPath, features)
-			hyphenWidth = mtLU.Float64()
-		}
+		hyphenWidth = measureRun(font, "-", fontSize, features, isVertical)
 	}
 
 	// CSS Text 3 §5.2: hyphens:auto — find auto-hyphenation break points.
 	// Only attempt when hyphens is "auto" and no soft hyphens are present.
 	if hyphens == "auto" && !hasSoftHyphen && remaining > 0 {
-		if result := lb.tryAutoHyphenation(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, letterSpacing, wordSpacing); result != nil {
+		if result := lb.tryAutoHyphenation(item, content, textStart, textEnd, fontSize, font, features, line, remaining, letterSpacing, wordSpacing); result != nil {
 			return *result
 		}
 	}
@@ -1191,7 +1163,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	// If hyphens:manual or hyphens:auto with soft hyphens present,
 	// split at soft-hyphen positions as break opportunities.
 	if hasSoftHyphen && hyphens != "none" {
-		return lb.breakTextAtSoftHyphen(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, overflowWrap)
+		return lb.breakTextAtSoftHyphen(item, content, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, overflowWrap)
 	}
 
 	for i, word := range words {
@@ -1214,7 +1186,7 @@ func (lb *LineBreaker) breakTextAtWord(
 		// (LOU-358).
 		if fitted == 0 && !line.HasContent && usedWidth+wordWidth > remaining &&
 			(overflowWrap == "break-word" || overflowWrap == "anywhere") {
-			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, false)
+			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
 		}
 
 		// i==0 continuation case: this item's first word has no break
@@ -1234,7 +1206,7 @@ func (lb *LineBreaker) breakTextAtWord(
 			// min-content-mode anywhere never reach this loop — handleText
 			// dispatches them to breakTextAtCharacter earlier.)
 			if overflowWrap == "anywhere" || overflowWrap == "break-word" {
-				return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, false)
+				return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
 			}
 			usedWidth += wordWidth
 			fitted++
@@ -1323,7 +1295,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	content string,
 	textStart, textEnd int,
 	fontSize float64,
-	fontPath string,
+	font *text.Font,
 	features []textshape.FontFeature,
 	line *LineInfo,
 	remaining float64,
@@ -1387,13 +1359,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		// Strip soft hyphens from measurement.
 		visible := strings.ReplaceAll(segment, "\u00AD", "")
 		var segWidth float64
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(visible, fontSize, fontPath)
-			segWidth = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(visible, fontSize, fontPath, features)
-			segWidth = mtLU.Float64()
-		}
+		segWidth = measureRun(font, visible, fontSize, features, isVertical)
 		if letterSpacing != 0 {
 			rc := runeLen(visible)
 			if rc > 1 {
@@ -1424,7 +1390,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		// with soft hyphens stripped, or overflow-wrap.
 		if len(line.Results) == 0 {
 			if overflowWrap == "break-word" || overflowWrap == "anywhere" {
-				return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, fontPath, features, line, remaining, false)
+				return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
 			}
 			// Force content onto the line — use the first break point.
 			if len(breaks) > 0 {
@@ -1432,13 +1398,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 				segment := content[:bp.byteOffset]
 				visible := strings.ReplaceAll(segment, "\u00AD", "")
 				var segWidth float64
-				if isVertical {
-					mtLU, _ := text.MeasureTextVerticalFromFont(visible, fontSize, fontPath)
-					segWidth = mtLU.Float64()
-				} else {
-					mtLU, _ := text.MeasureText(visible, fontSize, fontPath, features)
-					segWidth = mtLU.Float64()
-				}
+				segWidth = measureRun(font, visible, fontSize, features, isVertical)
 				if letterSpacing != 0 {
 					rc := runeLen(visible)
 					if rc > 1 {
@@ -1463,7 +1423,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 				return true
 			}
 			// No break points at all — force entire content.
-			fullWidth := measureTextContent(content, fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+			fullWidth := measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 			line.Results = append(line.Results, InlineItemResult{
 				Item:       item,
 				ItemIndex:  lb.currentItemIndex,
@@ -1531,7 +1491,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	content string,
 	textStart, textEnd int,
 	fontSize float64,
-	fontPath string,
+	font *text.Font,
 	features []textshape.FontFeature,
 	line *LineInfo,
 	remaining float64,
@@ -1541,13 +1501,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 
 	// Measure the visible hyphen.
 	var hyphenWidth float64
-	if isVertical {
-		mtLU, _ := text.MeasureTextVerticalFromFont("-", fontSize, fontPath)
-		hyphenWidth = mtLU.Float64()
-	} else {
-		mtLU, _ := text.MeasureText("-", fontSize, fontPath, features)
-		hyphenWidth = mtLU.Float64()
-	}
+	hyphenWidth = measureRun(font, "-", fontSize, features, isVertical)
 
 	// Split into words and try to hyphenate the word that doesn't fit.
 	words := splitIntoWords(content)
@@ -1561,13 +1515,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	overflowIdx := -1
 	for i, word := range words {
 		var w float64
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(word, fontSize, fontPath)
-			w = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(word, fontSize, fontPath, features)
-			w = mtLU.Float64()
-		}
+		w = measureRun(font, word, fontSize, features, isVertical)
 		if letterSpacing != 0 {
 			rc := runeLen(word)
 			if rc > 1 {
@@ -1611,13 +1559,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	for _, runeOff := range hyphPoints {
 		prefix := string(runes[:runeOff])
 		var prefixWidth float64
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(prefix, fontSize, fontPath)
-			prefixWidth = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(prefix, fontSize, fontPath, features)
-			prefixWidth = mtLU.Float64()
-		}
+		prefixWidth = measureRun(font, prefix, fontSize, features, isVertical)
 		if letterSpacing != 0 {
 			rc := utf8.RuneCountInString(prefix)
 			if rc > 1 {
@@ -1740,7 +1682,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 	content string,
 	textStart, textEnd int,
 	fontSize float64,
-	fontPath string,
+	font *text.Font,
 	features []textshape.FontFeature,
 	line *LineInfo,
 	remaining float64,
@@ -1777,13 +1719,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 	for i, r := range content {
 		charStr := string(r)
 		var charWidth float64
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(charStr, fontSize, fontPath)
-			charWidth = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(charStr, fontSize, fontPath, features)
-			charWidth = mtLU.Float64()
-		}
+		charWidth = measureRun(font, charStr, fontSize, features, isVertical)
 		// Add letter-spacing between characters (not before the first).
 		if letterSpacing != 0 && fitted > 0 {
 			charWidth += letterSpacing
@@ -1819,13 +1755,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 			// (zero-width open tags don't count — same keying as above).
 			r, size := utf8.DecodeRuneInString(content)
 			charStr := string(r)
-			if isVertical {
-				mtLU, _ := text.MeasureTextVerticalFromFont(charStr, fontSize, fontPath)
-				usedWidth = mtLU.Float64()
-			} else {
-				mtLU, _ := text.MeasureText(charStr, fontSize, fontPath, features)
-				usedWidth = mtLU.Float64()
-			}
+			usedWidth = measureRun(font, charStr, fontSize, features, isVertical)
 			fitted = 1
 			byteOffset = size
 		} else {
@@ -2271,16 +2201,10 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 				// the ::first-line-merged font on the first line (WI-1).
 				measureStyle := lb.measuringStyle(r.Item)
 				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-				fontPath := resolveFontPath(measureStyle, lb.fonts)
+				font := lb.fontFor(measureStyle)
 				features := text.GetFontFeatures(measureStyle)
 				var newWidth float64
-				if isVertical {
-					mtLU, _ := text.MeasureTextVerticalFromFont(trimmed, fontSize, fontPath)
-					newWidth = mtLU.Float64()
-				} else {
-					mtLU, _ := text.MeasureText(trimmed, fontSize, fontPath, features)
-					newWidth = mtLU.Float64()
-				}
+				newWidth = measureRun(font, trimmed, fontSize, features, isVertical)
 				line.Width -= (r.InlineSize - newWidth)
 				r.InlineSize = newWidth
 				r.TextStart = r.TextStart + (len(content) - len(trimmed))
@@ -2315,16 +2239,10 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 				// the ::first-line-merged font on the first line (WI-1).
 				measureStyle := lb.measuringStyle(r.Item)
 				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-				fontPath := resolveFontPath(measureStyle, lb.fonts)
+				font := lb.fontFor(measureStyle)
 				features := text.GetFontFeatures(measureStyle)
 				var newWidth float64
-				if isVertical {
-					mtLU, _ := text.MeasureTextVerticalFromFont(trimmed, fontSize, fontPath)
-					newWidth = mtLU.Float64()
-				} else {
-					mtLU, _ := text.MeasureText(trimmed, fontSize, fontPath, features)
-					newWidth = mtLU.Float64()
-				}
+				newWidth = measureRun(font, trimmed, fontSize, features, isVertical)
 				line.Width -= (r.InlineSize - newWidth)
 				r.InlineSize = newWidth
 				r.TextEnd = r.TextStart + len(trimmed)
@@ -2478,7 +2396,7 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) float64 {
 func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) float64 {
 	measureStyle := lb.measuringStyle(r.Item)
 	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-	fontPath := resolveFontPath(measureStyle, lb.fonts)
+	font := lb.fontFor(measureStyle)
 	features := text.GetFontFeatures(measureStyle)
 	letterSpacing, wordSpacing := 0.0, 0.0
 	if measureStyle != nil {
@@ -2486,7 +2404,7 @@ func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) fl
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
 	isVertical := lb.isVerticalMeasurement(r.Item.Style)
-	return measureTextContent(content, fontSize, fontPath, features, letterSpacing, wordSpacing, isVertical)
+	return measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 }
 
 // rewindTrailingOpenTags removes the open tags at the end of line, moving
@@ -2735,7 +2653,7 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo, isVertical bool) {
 		// font on the first formatted line (WI-1).
 		firstMeasureStyle := lb.measuringStyle(first.Item)
 		fontSize, _, _, _, _ := fontPropsFromStyle(firstMeasureStyle)
-		fontPath := resolveFontPath(firstMeasureStyle, lb.fonts)
+		font := lb.fontFor(firstMeasureStyle)
 		features := text.GetFontFeatures(firstMeasureStyle)
 		letterSpacing, wordSpacing := 0.0, 0.0
 		if firstMeasureStyle != nil {
@@ -2772,11 +2690,7 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo, isVertical bool) {
 			})
 		}
 
-		cum, ok := text.ShapeAdvancesMixed(combined.String(), runs, fontSize, fontPath, features)
-		if !ok {
-			i = runEnd
-			continue
-		}
+		cum := font.ShapeAdvances(combined.String(), runs, fontSize, features)
 
 		for k, idx := range textIndices {
 			r := &line.Results[idx]
@@ -2972,44 +2886,70 @@ func fontPropsFromStyle(style *css.Style) (fontSize float64, bold, italic, mono,
 // resolveFontPath returns the font file path for a given CSS style,
 // using the font config to resolve the CSS font-family to a system font.
 func resolveFontPath(style *css.Style, fonts text.FontConfig) string {
+	return resolveFont(style, fonts).PrimaryFontPath()
+}
+
+// resolveFont returns the Font text of the given style is shaped and
+// measured with: its font-family list resolved against the font config, so
+// that each character is measured in the first font that has a glyph for
+// it (text.Font). Text without a style has the config's regular font.
+func resolveFont(style *css.Style, fonts text.FontConfig) *text.Font {
 	if style == nil {
-		return fonts.Regular
+		return fonts.NewFontForPath(fonts.Regular)
 	}
 	request := style.GetFontSelectionRequest()
 	mono := style.IsMonospaceFamily()
 	ahem := style.IsAhemFamily()
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
-	return fonts.FontPathForFamilyWithSynthesis(family, request, mono, ahem, synth.Weight, synth.Style)
+	return fonts.NewFont(family, request, mono, ahem, synth.Weight, synth.Style)
+}
+
+// fontFor is resolveFont for the breaker's font config, one Font for each
+// style: the breaker measures a style's text many times, and a Font keeps
+// what its measurements are cached by.
+func (lb *LineBreaker) fontFor(style *css.Style) *text.Font {
+	if font, ok := lb.fontsByStyle[style]; ok {
+		return font
+	}
+	if lb.fontsByStyle == nil {
+		lb.fontsByStyle = map[*css.Style]*text.Font{}
+	}
+	font := resolveFont(style, lb.fonts)
+	lb.fontsByStyle[style] = font
+	return font
+}
+
+// measureRun returns the advance of s shaped with font: its width, or in a
+// vertical writing mode the sum of its upright glyphs' vertical advances.
+func measureRun(font *text.Font, s string, fontSize float64, features []textshape.FontFeature, isVertical bool) float64 {
+	if isVertical {
+		return font.MeasureTextVertical(s, fontSize).Float64()
+	}
+	return font.MeasureText(s, fontSize, features).Float64()
 }
 
 // resolvePrimaryFontPath returns the path of the style's primary font
 // ("first available font" per CSS Fonts 3 §5.4), whose metrics size the
 // CSS 2.1 §10.8.1 strut and every inline box's text metrics. Unlike
-// resolveFontPath, it uses FontPathForStrut, which skips @font-face faces
-// whose unicode-range excludes U+0020 (SPACE), the reference character for
-// primary-font determination. This matches Blink's FontFallbackList::DeterminePrimaryFont
+// resolveFontPath, it skips @font-face faces whose unicode-range excludes
+// U+0020 (SPACE), the reference character for primary-font determination
+// (text.FontConfig.FontPathForStrut). This matches Blink's
+// FontFallbackList::DeterminePrimaryFont
 // (third_party/blink/renderer/platform/fonts/font_fallback_list.cc @
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 func resolvePrimaryFontPath(style *css.Style, fonts text.FontConfig) string {
-	if style == nil {
-		return fonts.Regular
-	}
-	request := style.GetFontSelectionRequest()
-	mono := style.IsMonospaceFamily()
-	ahem := style.IsAhemFamily()
-	family, _ := style.Get("font-family")
-	synth := style.GetFontSynthesis()
-	return fonts.FontPathForStrut(family, request, mono, ahem, synth.Weight, synth.Style)
+	return resolveFont(style, fonts).FontPathForCharacter(' ')
 }
 
 // resolveFontPathForRun returns the font path for a text run, accounting for
 // @font-face unicode-range coverage. When textContent is non-empty and
 // startOff/endOff describe a valid sub-slice, the first rune of the run is
 // used as the coverage character — a face whose unicode-range excludes that
-// rune is skipped in favour of the next family in the list. This mirrors
-// Blink's per-character font selection in CSSSegmentedFontFace::FontDataForCharacter
-// (core/css/css_segmented_font_face.cc @ SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+// rune is skipped in favour of the next family in the list
+// (text.FontConfig.FontPathForCovering). It is the one font the run's line
+// metrics are taken from; the run's advances are measured character by
+// character in the fonts of resolveFont.
 // When textContent is empty or the offsets are invalid, falls back to
 // resolveFontPath (no coverage check — preserves behaviour for callers that
 // don't have text content available).
@@ -3017,22 +2957,12 @@ func resolveFontPathForRun(style *css.Style, fonts text.FontConfig, textContent 
 	if textContent == "" || startOff < 0 || endOff <= startOff || startOff >= len(textContent) {
 		return resolveFontPath(style, fonts)
 	}
-	if style == nil {
-		return fonts.Regular
-	}
-	request := style.GetFontSelectionRequest()
-	mono := style.IsMonospaceFamily()
-	ahem := style.IsAhemFamily()
-	family, _ := style.Get("font-family")
-	synth := style.GetFontSynthesis()
-
 	// Extract the first rune of the run for coverage checking.
-	sub := textContent[startOff:]
-	cp, _ := utf8.DecodeRuneInString(sub)
+	cp, _ := utf8.DecodeRuneInString(textContent[startOff:])
 	if cp == utf8.RuneError {
 		return resolveFontPath(style, fonts)
 	}
-	return fonts.FontPathForCovering(family, request, mono, ahem, synth.Weight, synth.Style, cp)
+	return resolveFont(style, fonts).FontPathForCharacter(cp)
 }
 
 // measureTextWithTabs computes the inline size of text containing tab characters.
@@ -3042,7 +2972,7 @@ func resolveFontPathForRun(style *css.Style, fonts text.FontConfig, textContent 
 func (lb *LineBreaker) measureTextWithTabs(
 	content string,
 	fontSize float64,
-	fontPath string,
+	font *text.Font,
 	features []textshape.FontFeature,
 	letterSpacing, wordSpacing float64,
 	isVertical bool,
@@ -3060,13 +2990,7 @@ func (lb *LineBreaker) measureTextWithTabs(
 	} else {
 		// tab-size is a character count: interval = N × advance-of-space.
 		var spaceW float64
-		if isVertical {
-			mtLU, _ := text.MeasureTextVerticalFromFont(" ", fontSize, fontPath)
-			spaceW = mtLU.Float64()
-		} else {
-			mtLU, _ := text.MeasureText(" ", fontSize, fontPath, features)
-			spaceW = mtLU.Float64()
-		}
+		spaceW = measureRun(font, " ", fontSize, features, isVertical)
 		if spaceW <= 0 {
 			spaceW = fontSize
 		}
@@ -3083,13 +3007,7 @@ func (lb *LineBreaker) measureTextWithTabs(
 	for i, seg := range segments {
 		if len(seg) > 0 {
 			var segW float64
-			if isVertical {
-				mtLU, _ := text.MeasureTextVerticalFromFont(seg, fontSize, fontPath)
-				segW = mtLU.Float64()
-			} else {
-				mtLU, _ := text.MeasureText(seg, fontSize, fontPath, features)
-				segW = mtLU.Float64()
-			}
+			segW = measureRun(font, seg, fontSize, features, isVertical)
 			if letterSpacing != 0 {
 				rc := runeLen(seg)
 				if rc > 1 {

@@ -1,0 +1,278 @@
+package text
+
+import (
+	"sync"
+	"unicode"
+)
+
+// fallbackStage is FontFallbackIterator::FallbackStage
+// (font_fallback_iterator.h:72-80). Not ported: kFallbackPriorityFonts
+// (emoji and symbol priority fonts) and kPreferencesFonts, which Blink
+// itself never enters.
+type fallbackStage int
+
+const (
+	kFontGroupFonts fallbackStage = iota
+	kSegmentedFace
+	kSystemFonts
+	kFirstCandidateForNotdefGlyph
+	kOutOfLuck
+)
+
+// FontFallbackIterator hands HarfBuzzShaper the fonts of a FontFallbackList
+// one at a time, then the fallback font of the script of the characters
+// still unshaped, then the last resort font, and at last the first font again to
+// draw .notdef with: Blink's FontFallbackIterator
+// (font_fallback_iterator.{h,cc}). It is for a single shaping.
+type FontFallbackIterator struct {
+	fontFallbackList     *FontFallbackList
+	currentFontDataIndex int
+	segmentedFaceIndex   int
+	fallbackStage        fallbackStage
+	previouslyAskedFor   map[rune]struct{}
+	// uniqueFontDataForRangeSetsReturned holds the fonts returned for their
+	// entire range, by path: Blink keys it by SkTypeface::uniqueID (:87-95).
+	uniqueFontDataForRangeSetsReturned map[string]struct{}
+	firstCandidate                     *FontDataForRangeSet
+}
+
+func newFontFallbackIterator(list *FontFallbackList) *FontFallbackIterator {
+	return &FontFallbackIterator{
+		fontFallbackList:                   list,
+		previouslyAskedFor:                 map[rune]struct{}{},
+		uniqueFontDataForRangeSetsReturned: map[string]struct{}{},
+	}
+}
+
+// HasNext reports whether Next has a font left to return (:37 of the
+// header).
+func (it *FontFallbackIterator) HasNext() bool { return it.fallbackStage != kOutOfLuck }
+
+// NeedsHintList reports whether the next call of Next needs every unshaped
+// character, which it does when the next font is segmented: its faces are
+// chosen by the characters they contain
+// (FontFallbackIterator::NeedsHintList, font_fallback_iterator.cc:104-118).
+func (it *FontFallbackIterator) NeedsHintList() bool {
+	if it.fallbackStage == kSegmentedFace {
+		return true
+	}
+	if it.fallbackStage != kFontGroupFonts {
+		return false
+	}
+	data := it.fontFallbackList.FontDataAt(it.currentFontDataIndex)
+	return data != nil && data.segmented
+}
+
+// uniqueOrNext returns candidate unless it has no font or was returned
+// before, in which case the font after it
+// (FontFallbackIterator::UniqueOrNext, font_fallback_iterator.cc:76-102). A
+// face with a unicode-range may come again: the shaper's result depends on
+// the range.
+func (it *FontFallbackIterator) uniqueOrNext(candidate FontDataForRangeSet, hintList []rune) FontDataForRangeSet {
+	if !candidate.HasFontData() {
+		return it.Next(hintList)
+	}
+	if _, ok := it.uniqueFontDataForRangeSetsReturned[candidate.fontPath]; ok {
+		return it.Next(hintList)
+	}
+	if candidate.IsEntireRange() {
+		it.uniqueFontDataForRangeSetsReturned[candidate.fontPath] = struct{}{}
+	}
+	if it.firstCandidate == nil {
+		it.firstCandidate = &candidate
+	}
+	return candidate
+}
+
+// Next returns the next font to shape the characters of hintList with, a
+// FontDataForRangeSet without font data when there is none left
+// (FontFallbackIterator::Next, font_fallback_iterator.cc:120-230).
+//
+// Not ported: fonts still loading (:186, :221-226; louis14 loads @font-face
+// synchronously) and with them RangeSetContributesForHint's pending custom
+// font test (:57-59).
+func (it *FontFallbackIterator) Next(hintList []rune) FontDataForRangeSet {
+	switch it.fallbackStage {
+	case kOutOfLuck:
+		return FontDataForRangeSet{}
+	case kSystemFonts:
+		if systemFont := it.uniqueSystemFontForHintList(hintList); systemFont != "" {
+			return it.uniqueOrNext(FontDataForRangeSet{fontPath: systemFont}, hintList)
+		}
+		it.fallbackStage = kFirstCandidateForNotdefGlyph
+		return it.uniqueOrNext(FontDataForRangeSet{fontPath: it.fontFallbackList.getLastResortFallbackFont()}, hintList)
+	case kFirstCandidateForNotdefGlyph:
+		it.fallbackStage = kOutOfLuck
+		if it.firstCandidate == nil {
+			// Blink crashes here (:161-162): no font at all.
+			return FontDataForRangeSet{}
+		}
+		return *it.firstCandidate
+	}
+
+	data := it.fontFallbackList.FontDataAt(it.currentFontDataIndex)
+	if data == nil {
+		it.fallbackStage = kSystemFonts
+		return it.Next(hintList)
+	}
+	if !data.segmented {
+		it.currentFontDataIndex++
+		return it.uniqueOrNext(data.faces[0], hintList)
+	}
+
+	if it.fallbackStage != kSegmentedFace {
+		it.segmentedFaceIndex = 0
+		it.fallbackStage = kSegmentedFace
+	}
+	currentSegmentedFace := data.faces[it.segmentedFaceIndex]
+	it.segmentedFaceIndex++
+	if it.segmentedFaceIndex == len(data.faces) {
+		it.fallbackStage = kFontGroupFonts
+		it.currentFontDataIndex++
+	}
+	if rangeSetContributesForHint(hintList, currentSegmentedFace) {
+		return it.uniqueOrNext(currentSegmentedFace, hintList)
+	}
+	return it.Next(hintList)
+}
+
+// rangeSetContributesForHint reports whether segmentedFace contains one of
+// the characters of hintList
+// (FontFallbackIterator::RangeSetContributesForHint,
+// font_fallback_iterator.cc:47-65).
+func rangeSetContributesForHint(hintList []rune, segmentedFace FontDataForRangeSet) bool {
+	for _, hint := range hintList {
+		if segmentedFace.Contains(hint) {
+			return true
+		}
+	}
+	return false
+}
+
+// chooseHintIndex picks the character of hintList to ask system fallback
+// with: the first one after the first with a script of its own, when there
+// are several, else the first (FontFallbackIterator::ChooseHintIndex,
+// font_fallback_iterator.cc:242-262).
+func chooseHintIndex(hintList []rune) int {
+	for i := 1; i < len(hintList); i++ {
+		if hasLikelyScript(hintList[i]) {
+			return i
+		}
+	}
+	return 0
+}
+
+// uniqueSystemFontForHintList returns the fallback font for the hint
+// character of hintList (fallbackFontForCharacter), "" when there is none
+// or the character was asked for before: the shaper has tried that font
+// (FontFallbackIterator::UniqueSystemFontForHintList,
+// font_fallback_iterator.cc:264-284).
+func (it *FontFallbackIterator) uniqueSystemFontForHintList(hintList []rune) string {
+	if len(hintList) == 0 {
+		return ""
+	}
+	hint := hintList[chooseHintIndex(hintList)]
+	if hint == 0 {
+		return ""
+	}
+	if _, ok := it.previouslyAskedFor[hint]; ok {
+		return ""
+	}
+	it.previouslyAskedFor[hint] = struct{}{}
+	return it.fontFallbackList.fallbackFontForCharacter(hint)
+}
+
+// scriptOf returns the name of c's Unicode script, "" for a character
+// without one (Blink's USCRIPT_UNKNOWN).
+func scriptOf(c rune) string {
+	if v, ok := scriptCache.Load(c); ok {
+		return v.(string)
+	}
+	script := ""
+	for name, table := range unicode.Scripts {
+		if unicode.Is(table, c) {
+			script = name
+			break
+		}
+	}
+	scriptCache.Store(c, script)
+	return script
+}
+
+// scriptCache holds scriptOf's answers: unicode.Scripts is a map of some
+// 170 tables.
+var scriptCache sync.Map
+
+// kScriptCommon is the name of USCRIPT_COMMON, the script of the default
+// row of genericFontFamilySettings.
+const kScriptCommon = "Common"
+
+// isCommonOrInheritedScript is Character::IsCommonOrInheritedScript: the
+// character belongs to no one script.
+func isCommonOrInheritedScript(c rune) bool {
+	return unicode.In(c, unicode.Common, unicode.Inherited)
+}
+
+// hasLikelyScript is Character::HasLikelyScript: the character has a script
+// other than Common, Inherited and Unknown.
+func hasLikelyScript(c rune) bool {
+	return !isCommonOrInheritedScript(c) && scriptOf(c) != ""
+}
+
+// getLastResortFallbackFont is the font tried when neither the list nor
+// script fallback has a glyph: sans-serif in the list's last face. Blink's
+// FontCache::GetLastResortFallbackFont (skia/font_cache_skia.cc:146-172)
+// takes the fallback family of the description and then "Sans" and Arial,
+// which fontconfig binds to Liberation Sans on the wpt.fyi runners
+// (resolveBuiltinFamily).
+func (l *FontFallbackList) getLastResortFallbackFont() string {
+	bold, italic := l.lastFontFace()
+	return l.fc.resolveBuiltinFamily("sans-serif", bold, italic)
+}
+
+// scriptFontFamilies are the families of one script in
+// genericFontFamilySettings: Blink's GenericFontFamilySettings::Standard
+// and ::Fixed for the script.
+type scriptFontFamilies struct {
+	standard, fixed string
+}
+
+// genericFontFamilySettings is the per-script fallback family table, by
+// Unicode script name: Blink's GenericFontFamilySettings
+// (platform/fonts/generic_font_family_settings.h), the per-script font
+// preferences FontSelector::FamilyNameFromSettings reads
+// (font_selector.cc:72-87). A script without a row has the row of Common,
+// as a script without a setting has USCRIPT_COMMON's. The families are
+// names resolveBuiltinFamily knows: Chrome's default standard and fixed
+// fonts, which the bundled Liberation and Atkinson Mono files stand for.
+// The bundled fonts have Latin, Greek and Cyrillic; a font bundled for
+// another script gets its row here.
+var genericFontFamilySettings = map[string]scriptFontFamilies{
+	kScriptCommon: {standard: "Times New Roman", fixed: "monospace"},
+}
+
+// fallbackFontForCharacter returns the path of the fallback font for c
+// after the fonts of font-family, "" when there is none: the family
+// genericFontFamilySettings has for c's script — the fixed one for a
+// monospace font, else the standard one, FontSelector::FamilyNameFromSettings'
+// choice by the description's generic family (font_selector.cc:73-87) — in
+// the list's last face.
+//
+// It stands where Blink has FontCache::FallbackFontForCharacter
+// (UniqueSystemFontForHintList, :279-281), which asks the platform's font
+// manager for a font containing the character. louis14 has no font manager,
+// only bundled files, and by Ian's decision of 2026-12-20 (LOU-1126) picks
+// the family by the character's script from this table; whether the font
+// has the glyph is found out by shaping with it, like any font of the list.
+func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
+	families, ok := genericFontFamilySettings[scriptOf(c)]
+	if !ok {
+		families = genericFontFamilySettings[kScriptCommon]
+	}
+	family := families.standard
+	if l.mono {
+		family = families.fixed
+	}
+	bold, italic := l.lastFontFace()
+	return l.fc.resolveBuiltinFamily(family, bold, italic)
+}

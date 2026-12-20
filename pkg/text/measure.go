@@ -8,7 +8,6 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
 	"strings"
 	"sync"
 	"unicode/utf8"
@@ -32,7 +31,8 @@ type DirectionRun struct {
 }
 
 // measureCache caches text advance widths keyed on
-// "text\x00fontSize\x00fontPath\x00features".
+// "text\x00fontSize\x00fontPath\x00features" — for a Font, its orientation
+// and cacheKeyID in place of the path (Font.cachedWidth).
 var measureCache sync.Map
 
 // measureCacheKey keys a measurement by everything that shapes it. The
@@ -400,77 +400,12 @@ func (fc FontConfig) FontPathForCovering(family string, request fontselection.Fo
 	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, cp)
 }
 
-// determinePrimarySimpleFontData walks the font-family list and returns the
-// path of the first font that can serve lookupChar. Mirrors Blink's
-// FontFallbackList::DeterminePrimarySimpleFontData(Core)
-// (platform/fonts/font_fallback_list.cc:76/:87-140 @
-// 5992657f556bcd9d207a4aca187488462f027cab): a registered (@font-face)
-// family none of whose faces' unicode-range covers lookupChar is skipped, as
-// Blink skips a SegmentedFontData that does not ContainsCharacter (:109);
-// then the UA initial family (serif, Blink's -webkit-standard,
-// font_fallback_list.cc:181) and fc.FontPath (the last-resort font, :191).
-// The returned path stands in for Blink's SimpleFontData.
-//
-// Not ported: should_contain_glyph (:117), set only by
-// PrimarySimpleFontDataForTabSize (font_fallback_list.h:104), so a covering
-// font that lacks the probe glyph is selected, as in Blink, and handled
-// downstream (simpleFontData.ZeroInlineSize, IdeographicAdvanceWidth);
-// IsLoadingFallback (:125; louis14 loads
-// @font-face synchronously); per-segment FontDataForCharacter: one path
-// serves the whole lookup.
-// lookupChar 0 is a louis14-only mode with no coverage gate
-// (Registry.LookupForCodepoint without a character), used by paint
-// and FontPathForFamilyWithSynthesis.
+// determinePrimarySimpleFontData returns the path of the first font of the
+// font-family list that can serve lookupChar: see
+// FontFallbackList.determinePrimarySimpleFontData. The returned path stands
+// in for Blink's SimpleFontData.
 func (fc FontConfig) determinePrimarySimpleFontData(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, lookupChar rune) string {
-	bold, italic := bundledFaceFor(request)
-	suppressBold := false
-	suppressItalic := false
-	for _, fam := range ParseFontFamilyList(family) {
-		if fc.Registry != nil {
-			// LookupForCodepoint returns the face FontSelectionAlgorithm
-			// picks for the request among the family's faces, when it
-			// contains lookupChar. A request the family has no exact face
-			// for is served by its nearest one — louis14 doesn't apply a
-			// synthetic-bold stroke, so that face is rendered as-is
-			// regardless of the synthesis flag.
-			if path := fc.Registry.LookupForCodepoint(fam, lookupChar, request, synthStyle); path != "" {
-				return path
-			}
-			// Family was named by @font-face but its fetch failed entirely
-			// (or no face covers lookupChar). Falling through to the next
-			// family / UA default would mean "synthesizing" the requested
-			// variant via a different physical face. CSS Fonts 4 §6.6:
-			// suppress that selection when font-synthesis-weight /
-			// font-synthesis-style is none. The `oblique-only` policy doesn't
-			// carry into cross-family fallback suppression — that gate is
-			// about cross-family synthesis, not in-family substitution.
-			if fc.Registry.IsDeclared(fam) {
-				if bold && !synthBold {
-					suppressBold = true
-				}
-				if italic && synthStyle == css.FontSynthesisStyleNone {
-					suppressItalic = true
-				}
-			}
-		}
-		if path := fc.resolveBuiltinFamily(fam, bold, italic); path != "" {
-			return path
-		}
-	}
-	// Matching failed (either nothing in the list resolved, or the list was
-	// effectively empty after quote/whitespace stripping). Per CSS Fonts 3 §5.4
-	// (C22), fall back to the UA initial value (serif). Skip for ahem/mono so
-	// those test-font / generic-family requests stay routed to fc.Ahem /
-	// fc.Monospace via fc.FontPath. Apply font-synthesis suppression (C04)
-	// before delegating to the platform default path.
-	fallbackBold := bold && !suppressBold
-	fallbackItalic := italic && !suppressItalic
-	if !ahem && !mono {
-		if path := fc.resolveBuiltinFamily("serif", fallbackBold, fallbackItalic); path != "" {
-			return path
-		}
-	}
-	return fc.FontPath(fallbackBold, fallbackItalic, mono, ahem)
+	return fc.newFontFallbackList(family, request, mono, ahem, synthBold, synthStyle).determinePrimarySimpleFontData(lookupChar)
 }
 
 // ParseFontFamilyList splits a CSS `font-family` value into individual
@@ -575,7 +510,7 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 	}
 	m := openFont(fontPath, fontSize)
 	if m.FontID < 0 {
-		w := math.Round(float64(len(text)) * fontSize * 0.6)
+		w := math.Round(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 		measureCache.Store(key, w)
 		return w
 	}
@@ -586,7 +521,7 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 	})
 	var w float64
 	if err != nil {
-		w = math.Floor(float64(len(text)) * fontSize * 0.6)
+		w = math.Floor(float64(len(text)) * fontSize * unopenedAdvanceRatio)
 	} else {
 		// Return the exact sub-pixel advance (no rounding, no minimum).
 		// Layout accumulates these as float64, so adjacent text boxes are
@@ -834,61 +769,9 @@ func runeIndexToByteOffsets(s string) []int {
 }
 
 // shapeAdvancesFloat computes the per-byte cumulative-position float64 slice
-// before snapping. Internal helper: the public ShapeAdvances wraps this with
-// the FLOOR/CEIL snap pair at the boundary.
+// before snapping: shapeAdvancesMixedFloat of one left-to-right run.
 func shapeAdvancesFloat(textStr string, fontSize float64, fontPath string, features []textshape.FontFeature) ([]float64, bool) {
-	if textStr == "" {
-		return []float64{0}, true
-	}
-	m := openFont(fontPath, fontSize)
-	if m.FontID < 0 {
-		return nil, false
-	}
-	run, err := getLayout().ShapeText(textshape.ShapingParams{
-		Text:     textStr,
-		FontID:   m.FontID,
-		Features: features,
-	})
-	if err != nil {
-		return nil, false
-	}
-
-	// mazzy returns g.Cluster as a rune (codepoint) index because AddRunes is
-	// used. Convert to byte offsets so cum is indexed by byte position.
-	runeOffsets := runeIndexToByteOffsets(textStr)
-	nRunes := len(runeOffsets) - 1
-
-	cum := make([]float64, len(textStr)+1)
-	// Fill with -1 as sentinel to detect missing cluster samples.
-	for i := range cum {
-		cum[i] = -1
-	}
-	cum[0] = 0
-	var x int32
-	for _, g := range run.Glyphs {
-		ri := int(g.Cluster)
-		if ri >= 0 && ri <= nRunes {
-			c := runeOffsets[ri]
-			if c >= 0 && c <= len(textStr) && cum[c] < 0 {
-				cum[c] = float64(x) / 64.0
-			}
-		}
-		x += g.XAdvance
-	}
-	cum[len(textStr)] = float64(x) / 64.0
-	// Forward-fill missing cluster boundaries with the last known cumulative X.
-	// Offsets that fall inside a multi-byte cluster or between ligature parts
-	// inherit the cluster-start position, which is the correct approximation
-	// for byte ranges that don't land on a cluster boundary.
-	last := 0.0
-	for i, v := range cum {
-		if v < 0 {
-			cum[i] = last
-		} else {
-			last = v
-		}
-	}
-	return cum, true
+	return shapeAdvancesMixedFloat(textStr, nil, fontSize, fontPath, features)
 }
 
 // ShapeAdvancesMixed shapes a text string composed of multiple bidi-direction
@@ -920,102 +803,32 @@ func ShapeAdvancesMixed(textStr string, runs []DirectionRun, fontSize float64, f
 }
 
 // shapeAdvancesMixedFloat computes the per-byte cumulative-position float64
-// slice for the bidi-mixed case before snapping.
+// slice for the bidi-mixed case before snapping: each direction run is one
+// ShapeResultRun in the font at fontPath, read by
+// ShapeResult.positionsForOffsets. No runs is one left-to-right run.
 func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float64, fontPath string, features []textshape.FontFeature) ([]float64, bool) {
 	if textStr == "" {
 		return []float64{0}, true
 	}
 	if len(runs) == 0 {
-		return shapeAdvancesFloat(textStr, fontSize, fontPath, features)
+		runs = []DirectionRun{{Start: 0, End: len(textStr)}}
 	}
-	m := openFont(fontPath, fontSize)
-	if m.FontID < 0 {
-		return nil, false
-	}
-
-	cum := make([]float64, len(textStr)+1)
-	for i := range cum {
-		cum[i] = -1
-	}
-	cum[0] = 0
-
-	base := 0.0
-	layout := getLayout()
-
+	shape := horizontalGlyphShaper(fontSize, features)
+	result := &ShapeResult{}
 	for _, r := range runs {
 		if r.Start < 0 || r.End > len(textStr) || r.Start >= r.End {
 			continue
 		}
-		subText := textStr[r.Start:r.End]
-
-		params := textshape.ShapingParams{
-			Text:     subText,
-			FontID:   m.FontID,
-			Features: features,
-		}
-		if r.RTL {
-			params.Direction = textshape.RTL
-		}
-
-		result, err := layout.ShapeText(params)
-		if err != nil {
+		glyphs, ok := shape.shape(fontPath, textStr[r.Start:r.End], r.RTL)
+		if !ok {
 			return nil, false
 		}
-
-		// mazzy returns g.Cluster as a rune (codepoint) index within subText.
-		// Build a rune-index → byte-offset map so we can translate back.
-		subRuneOffsets := runeIndexToByteOffsets(subText)
-		subNRunes := len(subRuneOffsets) - 1
-
-		// Accumulate (cluster, advance) pairs and sort by cluster ascending so
-		// we can produce a logical-order prefix sum. For RTL output, glyphs are
-		// emitted in descending cluster order; the sort restores logical order.
-		type clusterEntry struct {
-			cluster int
-			advance int32
-		}
-		entries := make([]clusterEntry, 0, len(result.Glyphs))
-		var totalAdvance int32
-		for _, g := range result.Glyphs {
-			ri := int(g.Cluster)
-			if ri < 0 || ri > subNRunes {
-				continue
-			}
-			// Convert rune index to byte offset within subText.
-			c := subRuneOffsets[ri]
-			entries = append(entries, clusterEntry{c, g.XAdvance})
-			totalAdvance += g.XAdvance
-		}
-		sort.SliceStable(entries, func(i, j int) bool { return entries[i].cluster < entries[j].cluster })
-
-		var prefixAdv int32
-		for _, e := range entries {
-			absByte := r.Start + e.cluster
-			if absByte >= 0 && absByte <= len(textStr) && cum[absByte] < 0 {
-				cum[absByte] = base + float64(prefixAdv)/64.0
-			}
-			prefixAdv += e.advance
-		}
-		// Always set cum[r.End] to the run's right edge.
-		if r.End <= len(textStr) {
-			cum[r.End] = base + float64(totalAdvance)/64.0
-		}
-		base += float64(totalAdvance) / 64.0
+		result.insertRun(ShapeResultRun{
+			FontPath: fontPath, StartIndex: r.Start, NumCharacters: r.End - r.Start, RTL: r.RTL,
+			Glyphs: glyphsAtByteOffsets(glyphs, textStr[r.Start:r.End], r.Start),
+		})
 	}
-
-	// Forward-fill any unset entries with the last known cumulative value.
-	// Bytes between cluster boundaries (e.g. inside a ligature, or between
-	// adjacent direction runs we already covered) inherit the previous
-	// cluster-start position, matching ShapeAdvances' approximation.
-	last := 0.0
-	for i, v := range cum {
-		if v < 0 {
-			cum[i] = last
-		} else {
-			last = v
-		}
-	}
-	return cum, true
+	return result.positionsForOffsets(len(textStr)), true
 }
 
 // UprightVerticalAdvances returns the vertical advance, in unsnapped pixels,
@@ -1029,8 +842,10 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // harfbuzz_face.cc:359-372); ShapeResult keeps each glyph's unrounded
 // advance against its character (ShapeResult::ComputeGlyphPositions,
 // platform/fonts/shaping/shape_result.cc:1715-1764), all @
-// 5992657f556bcd9d207a4aca187488462f027cab. Layout (MeasureTextVerticalFromFont)
-// and paint both read these advances, so they cannot drift apart.
+// 5992657f556bcd9d207a4aca187488462f027cab. Layout reads the same advances
+// run by run in each run's font (Font.MeasureTextVertical,
+// uprightVerticalGlyphShaper); paint reads these, of the one font it draws
+// with.
 //
 // louis14 shapes the text once top-to-bottom through the layout that owns
 // the font's FontID, then reads AdvanceHeight for each shaped glyph — the
@@ -1039,10 +854,9 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // rune index: its shaper adds the text as runes). A font with no vmtx
 // advances every glyph by the height fallback, so it needs no shaping. Not
 // mirrored: the 16.16 fixed-point rounding of each advance
-// (SkiaScalarToHarfBuzzPosition), GPOS vertical adjustments, and font
-// fallback for characters the font lacks — louis14 has no fallback font list
-// for a run, so a missing character shapes to the font's .notdef, which is
-// what Blink commits once its last font cannot shape it either.
+// (SkiaScalarToHarfBuzzPosition) and GPOS vertical adjustments. This is the
+// one font's shaping: a character it lacks is its .notdef; Font.
+// ShapeUprightVertical is the shaping with font fallback.
 func UprightVerticalAdvances(text string, fontSize float64, fontPath string) []float64 {
 	return uprightVerticalAdvances(text, fontSize, fontPath, openFont(fontPath, fontSize))
 }
@@ -1052,11 +866,9 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string) []f
 func uprightVerticalAdvances(text string, fontSize float64, fontPath string, m textshape.FontMetrics) []float64 {
 	vd := fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData()
 	advances := make([]float64, utf8.RuneCountInString(text))
-	var glyphs []textshape.ShapedGlyph
+	var glyphs []ShapeResultGlyph
 	if vd.HasVerticalMetrics() && m.FontID >= 0 {
-		if run, err := getLayout().ShapeText(textshape.ShapingParams{Text: text, FontID: m.FontID, Direction: textshape.TTB}); err == nil {
-			glyphs = run.Glyphs
-		}
+		glyphs, _ = uprightVerticalGlyphShaper(fontSize).shape(fontPath, text, false)
 	}
 	if glyphs == nil {
 		// No vmtx (every glyph advances by the height fallback), or the
@@ -1067,8 +879,8 @@ func uprightVerticalAdvances(text string, fontSize float64, fontPath string, m t
 		return advances
 	}
 	for _, g := range glyphs {
-		if c := int(g.Cluster); c < len(advances) {
-			advances[c] += vd.AdvanceHeight(Glyph(g.GID))
+		if c := g.CharacterIndex; c < len(advances) {
+			advances[c] += g.Advance
 		}
 	}
 	return advances
