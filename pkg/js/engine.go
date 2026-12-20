@@ -451,6 +451,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 
 	e.registerImageConstructor(ctx)
 	registerWindowViewportSize(e.vm, ctx)
+	registerWindowScroll(e.vm, ctx)
 
 	// Animations notify a finished state in a microtask.
 	doc.EnqueueMicrotask = e.enqueueMicrotask
@@ -639,11 +640,8 @@ func findBodyNode(root *html.Node) *html.Node {
 // (no frame view) both are 0, as with no frame.
 func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 	viewportSize := func() (int, int) {
-		if ctx.updateLayout == nil {
-			return 0, 0
-		}
-		view := ctx.updateLayout()[ctx.doc.Root]
-		if view == nil {
+		view, ok := ctx.layoutBoxForScrolling(ctx.doc.Root)
+		if !ok {
 			return 0, 0
 		}
 		return int(view.Width), int(view.Height)
@@ -657,4 +655,62 @@ func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 		_, h := viewportSize()
 		return vm.ToValue(h)
 	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
+}
+
+// registerWindowScroll defines the window's viewport scrolling
+// (core/frame/window.idl:134-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which acts on the layout
+// viewport, as the scrolling element's scrollLeft / scrollTop do.
+//
+//   - scrollX, scrollY and their aliases pageXOffset, pageYOffset
+//     (LocalDOMWindow::scrollX / scrollY, core/frame/local_dom_window.cc:
+//     1814-1858, same SHA): viewportScrollOffset. They are [Replaceable]:
+//     assigning one replaces it with a data property of that value.
+//   - scrollTo, scroll (ImplementedAs=scrollTo) and scrollBy
+//     (LocalDOMWindow::scrollTo, scrollBy, local_dom_window.cc:1991-2066,
+//     1924-1989, same SHA): scrollTo is scrollFrameTo; scrollBy is
+//     scrollFrameTo from the current offset plus the options' left and top,
+//     0 when left out. Script scrolls the viewport whatever the root's
+//     `overflow`.
+//
+// Not ported: the scroll behavior (every scroll is instant) and scroll
+// snap.
+func registerWindowScroll(vm *goja.Runtime, ctx *domContext) {
+	window := vm.GlobalObject()
+	accessor := func(name string, axis func(html.ScrollOffset) float64) {
+		_ = window.DefineAccessorProperty(name, vm.ToValue(func(goja.FunctionCall) goja.Value {
+			return vm.ToValue(axis(ctx.viewportScrollOffset()))
+		}), vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			_ = window.DefineDataProperty(name, call.Argument(0), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
+			return goja.Undefined()
+		}), goja.FLAG_TRUE, goja.FLAG_TRUE)
+	}
+	x := func(o html.ScrollOffset) float64 { return o.X }
+	y := func(o html.ScrollOffset) float64 { return o.Y }
+	accessor("scrollX", x)
+	accessor("pageXOffset", x)
+	accessor("scrollY", y)
+	accessor("pageYOffset", y)
+
+	scrollTo := func(method string) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			ctx.scrollFrameTo(scrollToOptionsArguments(vm, "Window", method, call))
+			return goja.Undefined()
+		}
+	}
+	vm.Set("scrollTo", scrollTo("scrollTo"))
+	vm.Set("scroll", scrollTo("scroll"))
+	vm.Set("scrollBy", func(call goja.FunctionCall) goja.Value {
+		left, top := scrollToOptionsArguments(vm, "Window", "scrollBy", call)
+		current := ctx.scrollOffset(ctx.doc.Root)
+		x, y := current.X, current.Y
+		if left != nil {
+			x += normalizeNonFiniteScroll(*left)
+		}
+		if top != nil {
+			y += normalizeNonFiniteScroll(*top)
+		}
+		ctx.scrollFrameTo(&x, &y)
+		return goja.Undefined()
+	})
 }
