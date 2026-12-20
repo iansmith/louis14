@@ -650,14 +650,21 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	}
 	totalInlineForRows += spacingForCols
 
-	// Section fragment state. When a row group (thead/tbody/tfoot) has
-	// position:relative or position:sticky its rows are wrapped in a
-	// section PhysicalBoxFragment so the group's relative offset can
-	// shift its rows together. Non-positioned groups still
-	// flatten into the table builder (unchanged behaviour).
+	// Section fragment state. The rows of a row group (thead/tbody/tfoot)
+	// that is an absolute container, or has a background, are wrapped in a
+	// section PhysicalBoxFragment: the group's relative offset shifts its
+	// rows together, and its background is positioned on the section. The
+	// rows of other groups still flatten into the table builder (LOU-652).
 	//
-	// Mirrors Blink's NGTableSectionLayoutAlgorithm output — sections
-	// are structural fragments carrying their group's style.
+	// Mirrors Blink's TableSectionLayoutAlgorithm output — sections are
+	// structural fragments carrying their group's style.
+	//
+	// A section starts after the table's inline-start border-spacing and
+	// ends before its inline-end one (section_inline_offset,
+	// table_layout_algorithm.cc:1063-1064; section_available_inline_size,
+	// :997-1000 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A louis14 row
+	// spans both spacings, so it sits at -inlineSpacing in its section.
+	sectionInlineSize := max(0, totalInlineForRows-2*inlineSpacing)
 	var sectionBuilder *BoxFragmentBuilder
 	var sectionStartBlock float64
 	var lastGroupNode *LayoutInputNode
@@ -670,15 +677,15 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 			sectionBlockSize = 0
 		}
 		sectionBuilder.SetSize(LogicalSize{
-			InlineSize: totalInlineForRows,
+			InlineSize: sectionInlineSize,
 			BlockSize:  sectionBlockSize,
 		})
 
-		// The section is an absolute container (sectionBuilder is created
-		// for position:relative/sticky groups AND for transform/filter/etc
-		// groups that are fixed containers, see the row loop below): its
-		// OutOfFlowLayoutPart resolves the candidates it contains against
-		// its padding box and the rest propagate to the table. Mirrors
+		// The section's OutOfFlowLayoutPart resolves the candidates it
+		// contains against its padding box (when the group is an absolute
+		// container: position:relative/sticky, or a fixed container such as
+		// a transform or filter) and the rest propagate to the table; a
+		// group that only has a background contains none. Mirrors
 		// Blink's OutOfFlowLayoutPart::Run at the end of
 		// TableSectionLayoutAlgorithm (BoxFragmentBuilder::
 		// HandleOofsAndSpecialDescendants, box_fragment_builder.cc:660-671 @
@@ -689,10 +696,12 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 				secGeom = ComputeFragmentGeometry(lastGroupNode.Style(), wdm)
 			}
 			propagated := NewOutOfFlowLayoutPart(tla.ctx, sectionBuilder, tableInternalOOFSpace(wdm),
-				LogicalSize{InlineSize: totalInlineForRows, BlockSize: sectionBlockSize}, secGeom.Padding, 0).Run()
+				LogicalSize{InlineSize: sectionInlineSize, BlockSize: sectionBlockSize}, secGeom.Padding, 0).Run()
 			// Bubble the rest to the table. Section block-origin within
-			// table content-box is sectionStartBlock; inline-origin is 0.
+			// table content-box is sectionStartBlock; inline-origin is
+			// inlineSpacing.
 			for _, c := range propagated {
+				c.StaticPosition.Offset.InlineOffset += inlineSpacing
 				c.StaticPosition.Offset.BlockOffset += sectionStartBlock
 				builder.AddOutOfFlowCandidate(c)
 			}
@@ -700,7 +709,7 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 
 		sectionResult := sectionBuilder.Build()
 		builder.AddChild(sectionResult.Fragment, LogicalOffset{
-			InlineOffset: 0,
+			InlineOffset: inlineSpacing,
 			BlockOffset:  sectionStartBlock,
 		})
 		sectionBuilder = nil
@@ -773,7 +782,7 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 				// content area. Match the table-level convention of
 				// Indefinite block-size (percentages → 0).
 				sectionBuilder.SetChildAvailableSize(LogicalSize{
-					InlineSize: totalInlineForRows,
+					InlineSize: sectionInlineSize,
 					BlockSize:  Indefinite,
 				})
 			}
@@ -874,10 +883,11 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		}
 		// Bubble remaining OOFs to enclosing CB (section if open, else
 		// table). Translate row-content-box coords to the enclosing
-		// content-box coords: row inline origin == enclosing inline origin,
-		// so only the block axis shifts.
+		// content-box coords: the row's inline origin is the table's, and
+		// inlineSpacing before the section's.
 		for _, c := range bubbleOOFs {
 			if sectionBuilder != nil {
+				c.StaticPosition.Offset.InlineOffset -= inlineSpacing
 				c.StaticPosition.Offset.BlockOffset += blockOffset - sectionStartBlock
 				sectionBuilder.AddOutOfFlowCandidate(c)
 			} else {
@@ -901,12 +911,12 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		})
 
 		if sectionBuilder != nil {
-			// Row is inside a positioned row group: attach to the
-			// section with offset relative to the section's origin.
+			// Row is inside a row group with a section fragment: attach
+			// to the section with offset relative to the section's origin.
 			// The section fragment itself is added to the main table
-			// builder by flushSection, carrying its own block-offset.
+			// builder by flushSection, carrying its own offset.
 			sectionBuilder.AddChildWithRelativeOffset(rowResult.Fragment, LogicalOffset{
-				InlineOffset: 0,
+				InlineOffset: -inlineSpacing,
 				BlockOffset:  blockOffset - sectionStartBlock,
 			}, rowRelativeOffset)
 		} else {

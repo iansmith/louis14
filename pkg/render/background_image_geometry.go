@@ -36,6 +36,14 @@ type BoxBackgroundPaintContext struct {
 	paintingView                   bool
 	hasBorderImageOrCollapse       bool // feeds DisallowBorderDerivedAdjustment
 	fixedAttachmentPositioningArea geometry.PhysicalRect
+
+	// paintingTableCell and cellUsingContainerBackground are set together
+	// when a table part's background is painted into one of its cells: the
+	// positioning area is then the part's box, positioningSizeOverride, and
+	// elementPositioningAreaOffset the cell's offset in it
+	// (box_background_paint_context.cc:121-132 @ a9f50e52).
+	paintingTableCell            bool
+	cellUsingContainerBackground bool
 }
 
 // EffectiveClip mirrors BoxBackgroundPaintContext::EffectiveClip
@@ -50,7 +58,7 @@ func (c *BoxBackgroundPaintContext) EffectiveClip(fl *css.FillLayer) css.Backgro
 
 // NormalPositioningArea mirrors box_background_paint_context.cc:309-316.
 func (c *BoxBackgroundPaintContext) NormalPositioningArea(paintRect geometry.PhysicalRect) geometry.PhysicalRect {
-	if c.paintingView {
+	if c.paintingView || c.cellUsingContainerBackground {
 		return geometry.PhysicalRect{Size: c.positioningSizeOverride}
 	}
 	return paintRect
@@ -58,7 +66,7 @@ func (c *BoxBackgroundPaintContext) NormalPositioningArea(paintRect geometry.Phy
 
 // DisallowBorderDerivedAdjustment mirrors box_background_paint_context.cc:318-325.
 func (c *BoxBackgroundPaintContext) DisallowBorderDerivedAdjustment() bool {
-	return c.paintingView || c.hasBorderImageOrCollapse
+	return c.paintingView || c.paintingTableCell || c.hasBorderImageOrCollapse
 }
 
 // ShouldUseFixedAttachment mirrors box_background_paint_context.cc:332-340.

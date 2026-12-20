@@ -353,7 +353,7 @@ func (r *Renderer) clipTableCellBackground(cell *layout.Box, rect layout.Physica
 	if !tableCellBackgroundNeedsClip(cell) {
 		return false
 	}
-	r.pushPixelSnappedClip(layoutRectOf(rect).Contract(toLayoutStrut(cell.Border)))
+	r.pushPixelSnappedClip(backgroundPaintRect(rect).Contract(toLayoutStrut(cell.Border)))
 	return true
 }
 
@@ -374,11 +374,6 @@ func tableCellBackgroundNeedsClip(cell *layout.Box) bool {
 	return row != nil && row.Parent != nil && isTableRowGroup(row.Parent.Style) && tableBoxHasLayer(row.Parent)
 }
 
-// layoutRectOf converts a float rect to LayoutUnits.
-func layoutRectOf(rect layout.PhysicalRect) geometry.PhysicalRect {
-	return toLayoutRect(rect.Offset.X, rect.Offset.Y, rect.Size.Width, rect.Size.Height)
-}
-
 // pushPixelSnappedClip saves the graphics state and clips to rect, pixel
 // snapped; the caller pops.
 func (r *Renderer) pushPixelSnappedClip(rect geometry.PhysicalRect) {
@@ -394,26 +389,51 @@ func isTableCell(box *layout.Box) bool {
 }
 
 // paintTableSectionBackground paints a row group's background into each of
-// its visible cells: the cell's border box is the paint rect and rect, the
-// row group's box, the positioning area, so the border-spacing between the
-// cells shows the table through. Mirrors
-// TableSectionPainter::PaintBoxDecorationBackground →
-// TableRowPainter::PaintTablePartBackgroundIntoCells →
-// TableCellPainter::PaintBackgroundForTablePart (table_painters.cc:731-766,
-// 812-830, 883-911 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink fills
-// the cell's paint rect through the cell's own painter; louis14 clips the
-// row group's fill to it, so a cell's border-radius does not round it.
+// its cells, so the border-spacing between the cells shows the table
+// through. rect is the row group's box, the positioning area of every cell's
+// fill. Mirrors TableSectionPainter::PaintBoxDecorationBackground →
+// TableRowPainter::PaintTablePartBackgroundIntoCells (table_painters.cc:
+// 731-766, 812-830 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the
+// table-cell BoxBackgroundPaintContext (box_background_paint_context.cc:
+// 121-132, same SHA).
 func (r *Renderer) paintTableSectionBackground(layer *PaintLayer, rect layout.PhysicalRect) {
+	if layer.BackgroundColor.A == 0 && !layer.BackgroundLayers.AnyLayerHasImage() {
+		return
+	}
+	partRect := backgroundPaintRect(rect)
+	ctx := r.newBoxBackgroundPaintContext(layer)
+	ctx.paintingTableCell, ctx.cellUsingContainerBackground = true, true
+	ctx.positioningSizeOverride = partRect.Size
 	for _, cell := range tableSectionCells(layer.Box) {
-		if !styleIsVisible(cell.Style) {
-			continue
-		}
-		clip := layoutRectOf(borderBoxRect(cell))
-		if tableCellBackgroundNeedsClip(cell) {
-			clip = clip.Contract(toLayoutStrut(cell.Border))
-		}
-		r.pushPixelSnappedClip(clip)
-		r.drawBackground(layer, rect)
+		cellRect := borderBoxRect(cell)
+		ctx.elementPositioningAreaOffset = backgroundPaintRect(cellRect).Offset.Sub(partRect.Offset)
+		r.paintBackgroundForTablePart(layer, ctx, cell, cellRect)
+	}
+}
+
+// paintBackgroundForTablePart paints the background of the table part part
+// into cell, whose border box is cellRect. The fill runs through the cell's
+// own painter, with cellRect as the paint rect, so the cell's border-radius
+// and boxes clip it; ctx positions it on the part's box. Mirrors
+// TableCellPainter::PaintBackgroundForTablePart (table_painters.cc:883-911 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink also takes the image's
+// style from the part (BoxBackgroundPaintContext::ImageStyle,
+// box_background_paint_context.cc:400-406, same SHA); louis14 takes
+// image-orientation and image-rendering from it.
+func (r *Renderer) paintBackgroundForTablePart(part *PaintLayer, ctx *BoxBackgroundPaintContext, cell *layout.Box, cellRect layout.PhysicalRect) {
+	if !styleIsVisible(cell.Style) {
+		return
+	}
+	cellLayer := newPaintLayer(cell)
+	if r.backgroundTransfersToView(cellLayer) {
+		return
+	}
+	cellLayer.BackgroundColor, cellLayer.BackgroundClip, cellLayer.BackgroundLayers = part.BackgroundColor, part.BackgroundClip, part.BackgroundLayers
+	cellLayer.ImageOrientation, cellLayer.ImageRendering = part.ImageOrientation, part.ImageRendering
+
+	clipped := r.clipTableCellBackground(cell, cellRect)
+	r.paintFillLayers(cellLayer, cellRect, ctx)
+	if clipped {
 		r.dc.Pop()
 	}
 }

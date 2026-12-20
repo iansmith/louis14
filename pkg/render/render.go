@@ -3339,6 +3339,14 @@ func (r *Renderer) drawBackground(layer *PaintLayer, rect layout.PhysicalRect) {
 	if r.backgroundTransfersToView(layer) {
 		return
 	}
+	r.paintFillLayers(layer, rect, nil)
+}
+
+// paintFillLayers paints layer's background color and fill layers on rect.
+// ctx is the background paint context; nil means the box's own
+// (BoxFragmentPainter::PaintFillLayers, box_fragment_painter.cc:1946 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) paintFillLayers(layer *PaintLayer, rect layout.PhysicalRect, ctx *BoxBackgroundPaintContext) {
 	fl := layer.BackgroundLayers
 	if fl == nil {
 		// No fill layers: only the background color.
@@ -3350,7 +3358,9 @@ func (r *Renderer) drawBackground(layer *PaintLayer, rect layout.PhysicalRect) {
 	// (BoxBackgroundPaintContext, box_background_paint_context.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	paintRect := backgroundPaintRect(rect)
-	ctx := r.newBoxBackgroundPaintContext(layer)
+	if ctx == nil {
+		ctx = r.newBoxBackgroundPaintContext(layer)
+	}
 
 	// Paint from bottom to top.
 	fl.IterateReverse(func(bg *css.FillLayer) {
