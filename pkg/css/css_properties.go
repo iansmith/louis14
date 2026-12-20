@@ -222,6 +222,7 @@ var cssProperties = append([]cssProperty{
 	{"stroke-linejoin", true, nil},               // :6029
 	{"stroke-miterlimit", true, nil},             // :6043
 	{"stroke-width", true, nil},                  // :6072
+	{"vector-effect", false, nil},                // :6703
 	{"flood-color", false, nil},                  // :3662
 	{"flood-opacity", false, nil},                // :3683
 	{"stop-color", false, nil},                   // :5920

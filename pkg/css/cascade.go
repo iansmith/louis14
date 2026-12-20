@@ -4140,6 +4140,7 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		"clip-rule",
 		"clip-path",
 		"shape-rendering",
+		"vector-effect",
 		"mask",
 		"mask-type",
 		"stop-color",

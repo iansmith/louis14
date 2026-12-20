@@ -55,20 +55,22 @@ const (
 
 // UsedTransformBox maps the computed transform-box onto a box the element
 // has: on an SVG element content-box is fill-box and border-box is
-// stroke-box; on a CSS box fill-box is content-box and stroke-box and
-// view-box are border-box. Mirrors ComputedStyle::UsedTransformBox
+// stroke-box, and stroke-box is fill-box under vector-effect:
+// non-scaling-stroke; on a CSS box fill-box is content-box and stroke-box
+// and view-box are border-box. Mirrors ComputedStyle::UsedTransformBox
 // (core/style/computed_style.cc:1377-1420 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), except that louis14 has no
-// vector-effect, so stroke-box never becomes fill-box for a
-// non-scaling-stroke element (LOU-666).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) UsedTransformBox(context TransformBoxContext) TransformBox {
 	b := s.GetTransformBox()
 	if context == TransformBoxContextSvg {
 		switch b {
 		case TransformBoxContentBox:
-			return TransformBoxFillBox
+			b = TransformBoxFillBox
 		case TransformBoxBorderBox:
-			return TransformBoxStrokeBox
+			b = TransformBoxStrokeBox
+		}
+		if b == TransformBoxStrokeBox && s.VectorEffect() == VectorEffectNonScalingStroke {
+			return TransformBoxFillBox
 		}
 		return b
 	}
