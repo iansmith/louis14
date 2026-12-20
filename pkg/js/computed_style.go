@@ -144,6 +144,7 @@ func (c *computedStyleAccessor) box() *layout.Box {
 // Longhands without an entry read the cascade Properties map (LOU-669).
 var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"transform-box": func(s *css.Style) string { return s.GetTransformBox().String() },
+	"vector-effect": func(s *css.Style) string { return s.VectorEffect().String() },
 }
 
 // resolve returns the CSSOM resolved value for a kebab-case property name.

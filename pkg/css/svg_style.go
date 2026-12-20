@@ -125,6 +125,16 @@ const (
 	VectorEffectNonScalingStroke
 )
 
+var vectorEffectKeywords = [...]string{
+	VectorEffectNone:             "none",
+	VectorEffectNonScalingStroke: "non-scaling-stroke",
+}
+
+// String returns e's CSS keyword, its computed-value serialization
+// (VectorEffect::CSSValueFromComputedStyleInternal, generated from
+// css_properties.json5:6704 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e EVectorEffect) String() string { return vectorEffectKeywords[e] }
+
 // VectorEffect returns the computed vector-effect (initial none). The SVG
 // painters do not port LayoutSVGShape's non-scaling stroke
 // (NonScalingStrokeTransform, core/layout/svg/layout_svg_shape.cc:483-530 @
@@ -132,7 +142,7 @@ const (
 // device length, so no stroke scales with its transform yet.
 func (s *Style) VectorEffect() EVectorEffect {
 	v, _ := s.Get("vector-effect")
-	if asciiToLower(strings.TrimSpace(v)) == "non-scaling-stroke" {
+	if asciiToLower(strings.TrimSpace(v)) == vectorEffectKeywords[VectorEffectNonScalingStroke] {
 		return VectorEffectNonScalingStroke
 	}
 	return VectorEffectNone
