@@ -22,7 +22,7 @@ func TestGridTrackLengths_FontRelativeUnits(t *testing.T) {
 		s.LhSize = 30
 		s.IcWidth, s.HasIdeographicInlineSize = 18, true
 		s.remFontSize = optionalFloat{value: 10, ok: true}
-		s.ViewportWidth = 800
+		s.ViewportWidth, s.ViewportHeight = 800, 600
 		s.Set(prop, val)
 		return s
 	}
@@ -48,12 +48,30 @@ func TestGridTrackLengths_FontRelativeUnits(t *testing.T) {
 		{"2lh", 60},
 		{"2ic", 36},
 		{"10vw", 80},
+		{"10vh", 60},
+		{"10vi", 80},
+		{"10vb", 60},
 		{"calc(1ch + 1em)", 32},
 		// Guard: an absolute length needs no context.
 		{"25px", 25},
 	} {
 		if got := templateColumns(newStyle("grid-template-columns", tc.val)).Size; got != tc.want {
 			t.Errorf("grid-template-columns: %s = %v, want %v", tc.val, got, tc.want)
+		}
+	}
+
+	// The inline and block viewport units follow the element's writing mode.
+	for _, tc := range []struct {
+		val  string
+		want float64
+	}{
+		{"10vi", 60},
+		{"10vb", 80},
+	} {
+		s := newStyle("grid-template-rows", tc.val)
+		s.Set("writing-mode", "vertical-rl")
+		if got := first(s.GetGridTemplateRows()).Size; got != tc.want {
+			t.Errorf("vertical-rl grid-template-rows: %s = %v, want %v", tc.val, got, tc.want)
 		}
 	}
 
