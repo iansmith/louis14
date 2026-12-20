@@ -343,11 +343,12 @@ func (b *Box) CreatesStackingContext() bool {
 	// and the HasPropertyThatCreatesStackingContext helper
 	// (4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 	//
-	// The allowsZIndex gate reflects Blink's style_adjuster.cc:1240-1247:
-	// only positioned or flex/grid items have AllowsZIndex set, so a
-	// static-position non-flex/grid box with `will-change: z-index` does NOT
-	// establish a stacking context.
-	allowsZIndex := b.Position != css.PositionStatic || b.IsFlexItem()
+	// The allowsZIndex gate is Blink's AllowsZIndex (style_adjuster.cc:
+	// 1245-1251 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): only positioned
+	// boxes and flex or grid items have it set, so a static-position box
+	// that is neither does NOT establish a stacking context with
+	// `will-change: z-index`.
+	allowsZIndex := b.Position != css.PositionStatic || b.layoutParentStyleForcesZIndexToCreateStackingContext()
 	if b.Style.WillChangeCreatesStackingContext(allowsZIndex) {
 		return true
 	}
@@ -366,6 +367,23 @@ func (b *Box) CreatesStackingContext() bool {
 // not layout.Boxes.
 func (b *Box) Preserves3D() bool {
 	return b.Style != nil && b.Style.Preserves3D() && IsTransformableBox(b.Style, b.Node)
+}
+
+// layoutParentStyleForcesZIndexToCreateStackingContext reports whether the
+// box's layout parent is a flex or grid container, whose items z-index
+// applies to. Mirrors Blink's
+// LayoutParentStyleForcesZIndexToCreateStackingContext
+// (style_adjuster.cc:392-398 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+// louis14 has no -webkit-box or grid-lanes display.
+func (b *Box) layoutParentStyleForcesZIndexToCreateStackingContext() bool {
+	if b.Parent == nil || b.Parent.Style == nil {
+		return false
+	}
+	switch b.Parent.Style.GetDisplay() {
+	case css.DisplayFlex, css.DisplayInlineFlex, css.DisplayGrid, css.DisplayInlineGrid:
+		return true
+	}
+	return false
 }
 
 // IsFlexItem returns true if this box is a child of a flex container.

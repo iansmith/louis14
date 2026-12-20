@@ -12653,7 +12653,8 @@ func (s *Style) HasWillChangeAnyTransformProperty() bool {
 //
 // The `allowsZIndex` parameter gates the kZIndex contribution per Blink:
 // only positioned-or-flex/grid items have AllowsZIndex set
-// (style_adjuster.cc:1240-1247), so a static-position non-flex/grid box
+// (style_adjuster.cc:1245-1251 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a static-position non-flex/grid box
 // with `will-change: z-index` does NOT establish a stacking context.
 //
 // Returns false for `auto`/unset.
@@ -12678,13 +12679,15 @@ func (s *Style) WillChangeCreatesStackingContext(allowsZIndex bool) bool {
 // establish a containing block for FIXED-positioned descendants per CSS
 // Will Change Level 1 §2.2. These are the properties that — when applied
 // non-initially — would themselves create a CB for fixed descendants
-// (transform-family + filters + clip-path + mask-image + contain). Mirrors
-// the union of Blink's ComputeIsFixedContainer at layout_object.cc:~2150
-// and ComputeIsAbsoluteContainer at ~2190 (the abs set is a superset —
-// see willChangeAbsContainingBlockSet below).
+// (transform-family + clip-path + mask-image + contain; the filter and
+// backdrop-filter hints are HasNonInitialFilter and
+// HasNonInitialBackdropFilter). Mirrors
+// Blink's ComputeIsFixedContainer
+// (layout_object.cc:1849-1900 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // `position` is intentionally excluded: `will-change: position` mimics
-// position: relative, which establishes a CB for abs-pos but NOT fixed.
+// position: relative, which establishes a CB for abs-pos but NOT fixed
+// (ComputeIsAbsoluteContainer, layout_object.cc:1902-1912).
 var willChangeFixedContainingBlockSet = map[string]bool{
 	"transform":                     true,
 	"perspective":                   true,
@@ -12694,8 +12697,6 @@ var willChangeFixedContainingBlockSet = map[string]bool{
 	"offset-path":                   true,
 	"offset-position":               true,
 	"transform-style":               true,
-	"filter":                        true,
-	"backdrop-filter":               true,
 	"clip-path":                     true,
 	"mask-image":                    true,
 	"-webkit-mask-box-image-source": true,
@@ -12703,40 +12704,21 @@ var willChangeFixedContainingBlockSet = map[string]bool{
 	"view-transition-name":          true,
 }
 
-// willChangeAbsContainingBlockSet adds `position` to the fixed set: any
-// property that would establish a CB for fixed descendants also does so
-// for abs-pos descendants (fixed ⊂ absolute), AND `position` itself
-// (mimicking position:relative) does so for abs-pos only.
-var willChangeAbsContainingBlockSet = func() map[string]bool {
-	m := make(map[string]bool, len(willChangeFixedContainingBlockSet)+1)
-	for k, v := range willChangeFixedContainingBlockSet {
-		m[k] = v
-	}
-	m["position"] = true
-	return m
-}()
-
-// WillChangeEstablishesContainingBlock reports whether the element's
-// `will-change` value causes it to establish a containing block for
-// positioned descendants per CSS Will Change Level 1 §2.2. The
-// `forFixedPos` flag selects between the absolute-pos and fixed-pos
-// containing-block sets — `position` only establishes a CB for abs-pos
-// (matching position:relative semantics), while transform/filter/etc.
-// establish CBs for both. Mirrors Blink's ComputeIsAbsoluteContainer and
-// ComputeIsFixedContainer at layout_object.cc:~2150-2190.
+// WillChangeEstablishesFixedContainingBlock reports whether the element's
+// `will-change` value, other than a filter or backdrop-filter hint, makes
+// it a containing block for fixed-position (and so all positioned)
+// descendants per CSS Will Change Level 1 §2.2. The two filter hints are
+// HasNonInitialFilter and HasNonInitialBackdropFilter, which the caller
+// tests apart because the document element is excepted from them.
 //
 // Returns false for `auto`/unset.
-func (s *Style) WillChangeEstablishesContainingBlock(forFixedPos bool) bool {
+func (s *Style) WillChangeEstablishesFixedContainingBlock() bool {
 	wc := s.GetWillChangeData()
 	if wc == nil {
 		return false
 	}
-	set := willChangeAbsContainingBlockSet
-	if forFixedPos {
-		set = willChangeFixedContainingBlockSet
-	}
 	for lh := range wc.Longhands {
-		if set[lh] {
+		if willChangeFixedContainingBlockSet[lh] {
 			return true
 		}
 	}
@@ -12762,7 +12744,7 @@ var willChangeInlineApplicableSet = map[string]bool{
 }
 
 // WillChangeEstablishesInlineContainingBlock is the inline-only variant of
-// WillChangeEstablishesContainingBlock: it filters out properties that
+// WillChangeEstablishesFixedContainingBlock, filter hints included: it filters out properties that
 // don't apply to inline boxes (transform-family, contain, etc.) before
 // reporting CB establishment. Use this when the element is a non-replaced
 // inline. The transform-family/contain exclusion mirrors WPT's

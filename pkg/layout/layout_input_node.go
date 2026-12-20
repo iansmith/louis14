@@ -253,7 +253,9 @@ func (n *LayoutInputNode) NextSibling() *LayoutInputNode {
 // backdrop-filter. Mirrors Blink's LayoutObject::ComputeIsFixedContainer
 // (layout_object.cc:1849-1900 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // including its exclusion of the document element's filter and
-// backdrop-filter (:1854-1863), which offsetParent sees. Not ported:
+// backdrop-filter (:1854-1863), which offsetParent sees. The exclusion
+// covers their will-change hints, which HasNonInitialFilter and
+// HasNonInitialBackdropFilter include (computed_style.h:2192-2201). Not ported:
 // view-transition roots, foreignObject and text controls (the fieldset
 // content box is handled below).
 func (n *LayoutInputNode) IsFixedContainer() bool {
@@ -268,8 +270,8 @@ func (n *LayoutInputNode) IsFixedContainer() bool {
 	}
 	return style.ShouldApplyLayoutContainment() || style.ShouldApplyPaintContainment() ||
 		style.HasTransform() ||
-		(!n.IsDocumentElement() && (len(style.GetFilter()) > 0 || len(style.GetBackdropFilter()) > 0)) ||
-		style.WillChangeEstablishesContainingBlock(true) ||
+		(!n.IsDocumentElement() && (style.HasNonInitialFilter() || style.HasNonInitialBackdropFilter())) ||
+		style.WillChangeEstablishesFixedContainingBlock() ||
 		style.GetTransformStyle() == css.TransformStylePreserve3D ||
 		// Blink's HasTransformRelatedProperty treats
 		// backface-visibility:hidden as CB-establishing (CSS Transforms L2
@@ -279,8 +281,7 @@ func (n *LayoutInputNode) IsFixedContainer() bool {
 
 // IsAbsoluteContainer reports whether this box is a containing block for
 // absolutely positioned descendants: a fixed container, a non-static
-// position, or a will-change of an abspos-only containing-block property
-// (CSS Will Change §2.2). Mirrors Blink's
+// position, or will-change: position (CSS Will Change §2.2). Mirrors Blink's
 // LayoutObject::ComputeIsAbsoluteContainer (layout_object.cc:1902-1912 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *LayoutInputNode) IsAbsoluteContainer() bool {
@@ -289,7 +290,7 @@ func (n *LayoutInputNode) IsAbsoluteContainer() bool {
 		return false
 	}
 	return n.IsFixedContainer() || style.GetPosition() != css.PositionStatic ||
-		style.WillChangeEstablishesContainingBlock(false) ||
+		style.HasWillChangeProperty("position") ||
 		// crbug.com/1153042: the anonymous content box of an
 		// absolute-container <fieldset> is one too (layout_object.cc:
 		// 1908-1911).
