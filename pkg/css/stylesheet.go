@@ -3493,10 +3493,14 @@ const nestedMarkerSuffix = "::marker"
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 keeps the chain as one
 // name, which only a rule that spells the same chain has.
 func NestedMarkerPseudoElement(originating string) (string, bool) {
-	if originating != "before" && originating != "after" {
-		return "", false
+	name := originating + nestedMarkerSuffix
+	// pseudoElementTokens says which chains a selector can spell.
+	for _, pe := range pseudoElementTokens {
+		if pe.name == name {
+			return name, true
+		}
 	}
-	return originating + nestedMarkerSuffix, true
+	return "", false
 }
 
 // isMarkerPseudoElement reports whether pseudoElement is ::marker, an
