@@ -1,0 +1,138 @@
+package text
+
+import (
+	"slices"
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/text/fontselection"
+)
+
+func runFonts(r *ShapeResult) []string {
+	var fonts []string
+	for _, run := range r.Runs {
+		fonts = append(fonts, run.FontPath)
+	}
+	return fonts
+}
+
+// Text the primary font has every glyph for is one run, as wide as
+// MeasureText has it.
+func TestFontShapeSingleRunMatchesMeasureText(t *testing.T) {
+	fc := DefaultFontConfig()
+	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	const s = "Hello, world"
+	r := f.Shape(s, nil, 20, nil)
+	if len(r.Runs) != 1 || r.Runs[0].FontPath != f.PrimaryFontPath() || r.Runs[0].NumCharacters != len(s) {
+		t.Fatalf("runs = %+v, want one run of the primary font over the text", r.Runs)
+	}
+	want, _ := MeasureText(s, 20, f.PrimaryFontPath(), nil)
+	if got := f.MeasureText(s, 20, nil); got != want {
+		t.Errorf("Font.MeasureText = %v, want MeasureText's %v", got, want)
+	}
+	cum, ok := ShapeAdvances(s, 20, f.PrimaryFontPath(), nil)
+	if !ok {
+		t.Fatal("ShapeAdvances failed")
+	}
+	got := f.ShapeAdvances(s, nil, 20, nil)
+	for i := range cum.Start {
+		if got.Start[i] != cum.Start[i] || got.End[i] != cum.End[i] {
+			t.Fatalf("position %d = %v/%v, want %v/%v", i, got.Start[i], got.End[i], cum.Start[i], cum.End[i])
+		}
+	}
+}
+
+// A run mixing Latin with a character only the fallback font covers
+// measures the fallback font's advance for it, not .notdef's: the
+// character's run is in the fallback font of its script, where one font for
+// the whole text gave it Ahem's .notdef (HarfBuzzShaper::ShapeSegment,
+// platform/fonts/shaping/harfbuzz_shaper.cc:982-1141 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontShapeFallsBackPerCharacter(t *testing.T) {
+	fc := DefaultFontConfig()
+	serif := bundled("LiberationSerif-Regular.ttf")
+	const alpha = "\u03B1"
+	if GlyphForCharacter(fc.Ahem, 20, '\u03B1') != 0 || GlyphForCharacter(serif, 20, '\u03B1') == 0 {
+		t.Fatal("test premise: U+03B1 is in Liberation Serif and not in Ahem")
+	}
+	f := fc.NewFontForPath(fc.Ahem)
+	const s = "X" + alpha + "X"
+	r := f.Shape(s, nil, 20, nil)
+	if got, want := runFonts(r), []string{fc.Ahem, serif, fc.Ahem}; !slices.Equal(got, want) {
+		t.Fatalf("run fonts = %v, want %v", got, want)
+	}
+	fallback, _ := MeasureText(alpha, 20, serif, nil)
+	notdef, _ := MeasureText(alpha, 20, fc.Ahem, nil)
+	if fallback == notdef {
+		t.Fatal("test premise: Liberation Serif's alpha and Ahem's .notdef advance differently")
+	}
+	if want := fallback.Float64() + 40; r.Width != want {
+		t.Errorf("Width = %v, want %v: two Ahem glyphs and Liberation Serif's alpha (Ahem's .notdef would make it %v)", r.Width, want, notdef.Float64()+40)
+	}
+	if got := f.MeasureText(s, 20, nil).Float64(); got != r.Width {
+		t.Errorf("MeasureText = %v, want the shape result's width %v", got, r.Width)
+	}
+	if got := f.ShapeAdvances(s, nil, 20, nil).SnappedWidth(1, 1+len(alpha)).Float64(); got != fallback.Float64() {
+		t.Errorf("width of the fallback character within the text = %v, want %v", got, fallback.Float64())
+	}
+}
+
+// A face restricted by unicode-range serves its characters only; the rest
+// of the text is in the next family's font (the range set of
+// HarfBuzzShaper::ShapeRange, harfbuzz_shaper.cc:1117-1119 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontShapeUnicodeRangeFace(t *testing.T) {
+	fr := NewFontRegistry()
+	amp := mustRegister(t, fr, css.FontFaceRule{Family: "amp", UnicodeRanges: []css.UnicodeRange{{From: 0x26, To: 0x26}}}, "ahem.ttf", selectionFetcher(t))
+	fc := DefaultFontConfig()
+	fc.Registry = fr
+	if err := fr.ApplyTo(getLayout()); err != nil {
+		t.Fatal(err)
+	}
+	serif := bundled("LiberationSerif-Regular.ttf")
+	f := fc.NewFont("amp, serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	r := f.Shape("a&b", nil, 20, nil)
+	if got := runFonts(r); len(got) != 3 || got[0] != serif || got[1] != amp || got[2] != serif {
+		t.Fatalf("run fonts = %v, want serif, the U+26 face, serif", got)
+	}
+	a, _ := MeasureText("a", 20, serif, nil)
+	b, _ := MeasureText("b", 20, serif, nil)
+	if want := a.Float64() + 20 + b.Float64(); r.Width != want {
+		t.Errorf("Width = %v, want %v", r.Width, want)
+	}
+}
+
+// A character no font has is .notdef of the first font tried, as wide as
+// that font's .notdef — what shaping with the one font gave.
+func TestFontShapeNotdefInFirstFont(t *testing.T) {
+	fc := DefaultFontConfig()
+	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	const s = "a\u0E01b"
+	r := f.Shape(s, nil, 20, nil)
+	for _, run := range r.Runs {
+		if run.FontPath != f.PrimaryFontPath() {
+			t.Fatalf("run fonts = %v, want the primary font throughout", runFonts(r))
+		}
+	}
+	want, _ := MeasureText(s, 20, f.PrimaryFontPath(), nil)
+	if got := f.MeasureText(s, 20, nil); got != want {
+		t.Errorf("MeasureText = %v, want %v", got, want)
+	}
+}
+
+// Upright vertical text advances by each run's font's vertical advances;
+// with one font that is MeasureTextVerticalFromFont.
+func TestFontMeasureTextVertical(t *testing.T) {
+	fc := DefaultFontConfig()
+	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	want, _ := MeasureTextVerticalFromFont("abc", 20, f.PrimaryFontPath())
+	if got := f.MeasureTextVertical("abc", 20); got != want {
+		t.Errorf("serif: MeasureTextVertical = %v, want %v", got, want)
+	}
+	ahem := fc.NewFontForPath(fc.Ahem)
+	wantAhem, _ := MeasureTextVerticalFromFont("XX", 20, fc.Ahem)
+	serif, _ := MeasureTextVerticalFromFont("\u03B1", 20, bundled("LiberationSerif-Regular.ttf"))
+	if got := ahem.MeasureTextVertical("X\u03B1X", 20); got != wantAhem.Add(serif) {
+		t.Errorf("Ahem with a fallback character: MeasureTextVertical = %v, want %v", got, wantAhem.Add(serif))
+	}
+}
