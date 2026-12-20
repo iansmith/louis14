@@ -9,7 +9,10 @@ package layout
 // LineBreakerMaxContent mode and returns a freshly-built LineInfo for
 // that range. Used by handleRuby to build the base and annotation
 // sub-LineInfos of a ruby column without affecting the outer
-// LineBreaker's state.
+// LineBreaker's state. disableTrailingWhitespaceCollapsing is Blink's
+// parameter of the same name: a base line keeps its trailing space
+// (line_breaker.cc:3350-3352, :3532-3567 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // The sub-range is `items[startIdx:endIdx]`; the same TextContent /
 // RuneLevels / ParagraphLevels are shared (so existing offsets in the
@@ -19,7 +22,7 @@ package layout
 //
 // Mirrors Blink's `CreateSubLineInfo` near `LineBreaker::HandleRuby`
 // in `core/layout/inline/line_breaker.cc`.
-func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int) *LineInfo {
+func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int, disableTrailingWhitespaceCollapsing bool) *LineInfo {
 	if startIdx < 0 || endIdx > len(lb.itemsData.Items) || startIdx >= endIdx {
 		return &LineInfo{}
 	}
@@ -32,9 +35,22 @@ func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int) *LineInfo {
 	}
 	subLB := NewLineBreaker(subData, lb.ctx, lb.space, lb.fonts, LineBreakerMaxContent)
 	subLB.parent = lb
+	subLB.disableTrailingWhitespaceCollapsing = disableTrailingWhitespaceCollapsing
 	sub := &LineInfo{}
 	subLB.NextLine(sub)
 	return sub
+}
+
+// maxLineWidth is the inline size of a ruby column: the widest of its base
+// line and annotation lines. Mirrors Blink's MaxLineWidth
+// (inline/line_breaker.cc:334-341 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func maxLineWidth(baseLine *LineInfo, annotationLines []*LineInfo) float64 {
+	width := baseLine.Width
+	for _, a := range annotationLines {
+		width = max(width, a.Width)
+	}
+	return width
 }
 
 // handleRuby processes the InlineItemOpenRubyColumn currently at
@@ -67,27 +83,21 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// column-open item carries; an <rb> or other box inside the base is not
 	// consulted), and for an annotation line the style of the ruby-text box
 	// (`annotation_object.Style()`), which its placeholder item carries.
-	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd)
+	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd, true)
 	baseLine.LineStyle = item.Style
 	baseLine.IsRubyBase = true
 	baseLine.TextAlign = baseLine.GetTextAlign()
 
 	var annotationLines []*LineInfo
 	if idx.HasAnnotation() {
-		annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd)
+		annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd, false)
 		annoLine.LineStyle = lb.itemsData.Items[idx.AnnotationStart].Style
 		annoLine.IsRubyText = true
 		annoLine.TextAlign = annoLine.GetTextAlign()
 		annotationLines = append(annotationLines, annoLine)
 	}
 
-	// rubySize = max(base.Width, annotations[i].Width...).
-	rubySize := baseLine.Width
-	for _, a := range annotationLines {
-		if a.Width > rubySize {
-			rubySize = a.Width
-		}
-	}
+	rubySize := maxLineWidth(baseLine, annotationLines)
 
 	// Check fit and break-before if needed. Mirrors the atomic-inline
 	// fit check in handleAtomicInline. Phase 2 doesn't yet attempt
