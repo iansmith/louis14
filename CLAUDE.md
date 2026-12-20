@@ -85,6 +85,8 @@ Always invoke Go as:
 GOTOOLCHAIN=go1.26.2 /opt/homebrew/bin/go <command>
 ```
 
+On the Linux cloud box (no Homebrew), use `GOTOOLCHAIN=go1.26.2 /usr/local/go/bin/go <command>`; `scripts/wpt-sweep.sh` falls back to it automatically.
+
 `go.mod`'s `go` directive trails the toolchain that transitive deps (notably `mazarin/textshape`) require, so plain `go` or the system Go fails with version-parse errors. Do not bump `go.mod`'s `go` directive to work around this — the committed version is intentional.
 
 ## Test execution discipline

@@ -19,8 +19,13 @@ MAX_LOAD="${MAX_LOAD:-25}"
 LOCKDIR=/tmp/louis14-sweep-slots
 mkdir -p "$LOCKDIR"
 
-SYSCTL=/usr/sbin/sysctl
-loadavg() { "$SYSCTL" -n vm.loadavg | tr -d '{}'; }
+# Linux has /proc/loadavg; macOS has sysctl vm.loadavg ("{ 1.2 1.1 1.0 }").
+# Both are the whole machine's load (in a container, the host's).
+if [ -r /proc/loadavg ]; then
+  loadavg() { cat /proc/loadavg; }
+else
+  loadavg() { /usr/sbin/sysctl -n vm.loadavg | tr -d '{}'; }
+fi
 
 # Fails closed: an unreadable load average counts as too high.
 load_ok() {

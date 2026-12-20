@@ -33,8 +33,12 @@ else
   RUN="TestWPTCSS3Reftests/^$SEC\$"; STRIP="s/.*$SEC\///; s/ (.*//"; TIMEOUT=1800s
 fi
 RUN="$RUN${ONLY:+/$ONLY}"
-# WPT_SWEEP_GO replaces the go command in this script's own tests.
-GOTOOLCHAIN=go1.26.2 "${WPT_SWEEP_GO:-/opt/homebrew/bin/go}" test ./pkg/visualtest -run "$RUN" -v -count=1 -timeout "$TIMEOUT" > "$OUT" 2>&1
+# Homebrew's Go on the Mac, the go.dev tarball's on Linux. WPT_SWEEP_GO overrides it
+# (this script's own tests use it to substitute a fake go).
+GO="${WPT_SWEEP_GO:-}"
+[ -n "$GO" ] || for g in /opt/homebrew/bin/go /usr/local/go/bin/go; do [ -x "$g" ] && GO="$g" && break; done
+[ -n "$GO" ] || invalid "no Go found (set WPT_SWEEP_GO)"
+GOTOOLCHAIN=go1.26.2 "$GO" test ./pkg/visualtest -run "$RUN" -v -count=1 -timeout "$TIMEOUT" > "$OUT" 2>&1
 echo "EXIT=$? HEAD=$(git rev-parse --short HEAD)"
 if grep -q "\[setup failed\]\|\[build failed\]" "$OUT"; then invalid "setup or build failed"; fi
 # go test prints the suite's own result line only when the test binary ran to the end; a
