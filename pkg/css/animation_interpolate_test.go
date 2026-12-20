@@ -1,6 +1,7 @@
 package css
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -470,4 +471,81 @@ div { scale: 2; animation: k linear 2s -1s paused; }
 </style><div></div>`)
 	got, _ = s.Get("scale")
 	assertScaleEqual(t, got, 3, 3, 1)
+}
+
+// Every scale function reads its factors with ComputeNumber: scaleZ() and
+// scale3d() take a math function and a percentage like scale()
+// (core/css/resolver/transform_builder.cc:137-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the grammar is
+// ConsumeNumberOrPercent / ConsumeNumbersOrPercents,
+// core/css/properties/css_parsing_utils.cc:9486-9549 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCreateTransformOperation_ScaleZAndScale3dMathFunctionFactor(t *testing.T) {
+	assertTransformsEqual(t, "scaleZ(calc(2))", "scaleZ(2)")
+	assertTransformsEqual(t, "scaleZ(50%)", "scaleZ(0.5)")
+	assertTransformsEqual(t, "scale3d(calc(2), 50%, calc(1 + 2))", "scale3d(2, 0.5, 3)")
+}
+
+// A factor's math function resolves its relative lengths against the element
+// (ComputeNumber takes the CSSToLengthConversionData), and its result is
+// clamped to a finite double (CSSMathFunctionValue::ComputeNumber,
+// core/css/css_math_function_value.cc:99-114 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestConvertScale_MathFunctionFactorResolvesLengthsAndClamps(t *testing.T) {
+	s := NewStyle()
+	s.Set("font-size", "32px")
+	s.Set("scale", "calc(sign(1em - 20px))")
+	if op := s.Scale(); op == nil || op.X != 1 {
+		t.Errorf("scale: calc(sign(1em - 20px)) at 32px = %+v, want x = 1", op)
+	}
+	assertScaleEqual(t, "calc(1 / 0)", math.MaxFloat64, math.MaxFloat64, 1)
+}
+
+// A property's keyframes are the keyframes that declare it; a neutral
+// keyframe is added only at offset 0 or 1, when the property's first or last
+// keyframe is not there. A keyframe between them that does not declare the
+// property is not one of its keyframes. Mirrors
+// KeyframeEffectModelBase::EnsureKeyframeGroups and
+// PropertySpecificKeyframeGroup::AddSyntheticKeyframeIfRequired
+// (core/animation/keyframe_effect_model.cc:509-553, :846-865 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationKeyframeWithoutPropertyIsNotNeutral(t *testing.T) {
+	s := styleOfSoleDiv(t, `<style>
+@keyframes k { from { opacity: 0; } 50% { color: red; } to { opacity: 0; } }
+div { animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	if got := opacityOf(t, s); got != 0 {
+		t.Errorf("opacity = %v, want 0 (the 50%% keyframe does not declare opacity)", got)
+	}
+
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from { opacity: 0; } 50% { color: red; } to { opacity: 1; } }
+div { opacity: 0.9; animation: k linear 2s -0.5s paused; }
+</style><div></div>`)
+	if got := opacityOf(t, s); got != 0.25 {
+		t.Errorf("opacity = %v, want 0.25 (0 to 1, not through the underlying 0.9)", got)
+	}
+}
+
+// `initial`, and a var() that is invalid at computed-value time (`unset`) on
+// a property that is not inherited, take the property's initial value, not
+// the underlying value
+// (CSSInterpolationType::MaybeConvertSingleInternal → MaybeConvertInitial,
+// core/animation/css_interpolation_type.cc:306-309 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationKeyframeInitialKeywordIsInitialValue(t *testing.T) {
+	s := styleOfSoleDiv(t, `<style>
+@keyframes k { from { scale: 3; } to { scale: var(--missing); } }
+div { scale: 5; animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	got, _ := s.Get("scale")
+	assertScaleEqual(t, got, 2, 2, 1)
+
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from { opacity: 0; } to { opacity: initial; } }
+div { opacity: 0.2; animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	if got := opacityOf(t, s); got != 0.5 {
+		t.Errorf("opacity = %v, want 0.5 (0 to the initial 1)", got)
+	}
 }
