@@ -1331,10 +1331,23 @@ func (p *fragmentationContextOOFPart) GenerateFragment(n *NodeToLayout, fragment
 	usedInline := NewLogicalFragment(p.containingBlockWDM, info.result.Fragment).InlineSize()
 	csb.SetAvailableSize(LogicalSize{InlineSize: usedInline, BlockSize: info.availableSize.BlockSize}).
 		SetIsFixedInlineSize(true)
-	SetupSpaceBuilderForFragmentation(p.fragmentainerSpace(), n.offset.BlockOffset, fragmentainerBlockSize,
-		n.descendant.Candidate.RequiresContentBeforeBreaking, &csb)
+	// A monolithic OOF does not take part in block fragmentation: it
+	// overflows the fragmentainer in one piece (SetupSpaceBuilderForFragmentation's
+	// early return for `child.IsMonolithic() && !child.IsInline()`,
+	// fragmentation_utils.cc:321-340 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An OOF is a writing-mode
+	// root against its parent, not its containing block
+	// (LayoutBox::IsMonolithic, layout_box.cc:3657).
+	node := n.descendant.Candidate.Node
+	parent := node.Parent()
+	isWritingModeRoot := parent != nil && parent.Style() != nil &&
+		NewWritingDirectionMode(parent.Style()).WM != NewWritingDirectionMode(node.Style()).WM
+	if !node.IsMonolithic(isWritingModeRoot) {
+		SetupSpaceBuilderForFragmentation(p.fragmentainerSpace(), n.offset.BlockOffset, fragmentainerBlockSize,
+			n.descendant.Candidate.RequiresContentBeforeBreaking, &csb)
+	}
 	csb.SetBreakToken(n.breakToken)
-	result := layoutElement(p.ctx, n.descendant.Candidate.Node, csb.Build())
+	result := layoutElement(p.ctx, node, csb.Build())
 	if result != nil && result.Fragment != nil {
 		result.Fragment.OutOfFlowContainingNode = n.descendant.Candidate.ContainingNode
 	}

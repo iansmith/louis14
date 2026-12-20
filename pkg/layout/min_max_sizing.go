@@ -316,12 +316,19 @@ func handlesSizeContainmentItself(node *LayoutInputNode, style *css.Style) bool 
 // display type's layout algorithm (flex, grid, multicol, block/inline).
 // isInColumnBfc: see computeMinMaxSizesImpl.
 func measureNodeContentMinMax(node *LayoutInputNode, ctx *LayoutContext, style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, isInColumnBfc bool) MinMaxSizes {
-	// Size containment: the algorithm ignores the children
-	// (CalculateMinMaxSizesIgnoringChildren, length_utils.cc:1929-1934 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), except where the algorithm
+	// Size containment: a contain-intrinsic inline length is the intrinsic
+	// size whatever the algorithm (CalculateMinMaxSizesIgnoringChildren,
+	// length_utils.cc:1904-1915; GridLayoutAlgorithm::ComputeMinMaxSizes,
+	// grid_layout_algorithm.cc:257-269; ColumnLayoutAlgorithm::
+	// ComputeMinMaxSizes, column_layout_algorithm.cc:433-441 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Without one the algorithm
+	// ignores the children (length_utils.cc:1929-1934), except where it
 	// handles containment itself (handlesSizeContainmentItself).
-	if (style.ShouldApplySizeContainment() || style.ShouldApplyInlineSizeContainment()) &&
-		!handlesSizeContainmentItself(node, style) {
+	override, hasLength, contained := overrideIntrinsicContentInlineSize(style, wdm)
+	if hasLength {
+		return MinMaxSizes{MinContent: override, MaxContent: override}
+	}
+	if contained && !handlesSizeContainmentItself(node, style) {
 		return MinMaxSizes{}
 	}
 	// A fieldset container measures its legend and content box
@@ -380,13 +387,12 @@ func measureMulticolMinMax(node *LayoutInputNode, ctx *LayoutContext, space Cons
 	// BlockLayoutAlgorithm::ComputeMinMaxSizes stops at
 	// CalculateMinMaxSizesIgnoringChildren, length_utils.cc:1929-1934); the
 	// column formula below still applies.
-	override, contained := overrideIntrinsicContentInlineSize(style, space.WritingDirection)
+	// A contain-intrinsic inline length never reaches here: it is the
+	// whole intrinsic size (measureNodeContentMinMax).
+	contained := style.ShouldApplySizeContainment() || style.ShouldApplyInlineSizeContainment()
 	var result MinMaxSizes
 	switch {
 	case contained:
-		// contain-intrinsic-inline-size, else 0, as the column content
-		// (CalculateMinMaxSizesIgnoringChildren, length_utils.cc:1910-1915).
-		result = MinMaxSizes{MinContent: override, MaxContent: override}
 	case hasOnlyInlineChildren(node):
 		result = measureInlineMinMax(node, ctx, space)
 	default:

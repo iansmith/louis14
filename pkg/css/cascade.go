@@ -538,14 +538,12 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		style.Set("display", "table-row")
 	case "td":
 		style.Set("display", "table-cell")
-		style.Set("padding", "1px")
 		// HTML 15.3.4: `<td>` has no UA text-align rule — text-align inherits
 		// from the enclosing table / row context. Mirrors Blink's html.css
 		// which omits any td-specific text-align declaration.
 		style.Set("vertical-align", "middle")
 	case "th":
 		style.Set("display", "table-cell")
-		style.Set("padding", "1px")
 		style.Set("font-weight", "bold")
 		style.Set("vertical-align", "middle")
 		// HTML 15.3.4 + Blink html.css `th { text-align: -internal-center; }`:
@@ -3150,7 +3148,7 @@ var directionAwareTargets = func() map[string]bool {
 			m["border-"+side+suffix] = true
 		}
 	}
-	for _, p := range []string{"", "min-", "max-"} {
+	for _, p := range []string{"", "min-", "max-", "contain-intrinsic-"} {
 		m[p+"width"], m[p+"height"] = true, true
 	}
 	return m
@@ -3968,7 +3966,6 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 		}
 	}
 
-	// cellpadding on table → stored for table layout to apply to cells
 	// cellspacing on table → border-spacing
 	if val, ok := node.GetAttribute("cellspacing"); ok {
 		if node.TagName == "table" {
@@ -3981,11 +3978,17 @@ func applyPresentationalAttributes(node *html.Node, style *Style) {
 		style.Set("text-align", "center")
 	}
 
-	// cellpadding on ancestor <table> → padding on td/th
+	// A cell takes its padding from its table: the cellpadding attribute,
+	// else 1px (html.css leaves td and th without one for this); none when
+	// it is 0. Mirrors HTMLTableCellElement::
+	// AdditionalPresentationAttributeStyle (html_table_cell_element.cc:
+	// 126-130) returning HTMLTableElement::CreateSharedCellStyle's padding
+	// (html_table_element.cc:589-592 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if node.TagName == "td" || node.TagName == "th" {
 		if table := parentTable(node); table != nil {
-			if cp, ok := table.GetAttribute("cellpadding"); ok {
-				style.Set("padding", pxValue(cp))
+			if padding := tableCellPadding(table); padding != 0 {
+				expandShorthand(style, "padding", formatPx(float64(padding)))
 			}
 		}
 	}
@@ -4285,6 +4288,23 @@ func parentTable(n *html.Node) *html.Node {
 		}
 	}
 	return nil
+}
+
+// tableCellPadding is HTMLTableElement's padding_: 1 without a cellpadding
+// attribute or with an empty one, else its value parsed loosely as an int,
+// 0 when it does not parse (past a signed 32-bit int too) or is negative,
+// at most 65535 (html_table_element.cc:64, :457-464 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func tableCellPadding(table *html.Node) uint32 {
+	v, ok := table.GetAttribute("cellpadding")
+	if !ok || v == "" {
+		return 1
+	}
+	padding, _ := html.ParseHTMLNonNegativeInteger(v)
+	if padding > math.MaxInt32 {
+		return 0
+	}
+	return min(padding, math.MaxUint16)
 }
 
 // tableRules is HTMLTableElement's rules_attr_ (html_table_element.cc:

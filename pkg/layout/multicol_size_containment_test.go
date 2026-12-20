@@ -23,9 +23,9 @@ func TestSizeContainedMulticolIntrinsicWidth(t *testing.T) {
 
 // The same contained-multicol intrinsic size reaches every entry point and
 // every containment form (ColumnLayoutAlgorithm::ComputeMinMaxSizes,
-// column_layout_algorithm.cc:433-495; CalculateMinMaxSizesIgnoringChildren
-// seeds the column content with contain-intrinsic-inline-size,
-// length_utils.cc:1904-1934 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// column_layout_algorithm.cc:433-495 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a contain-intrinsic inline
+// length is the whole intrinsic size, before the column formula (:435-441).
 func TestSizeContainedMulticolEntryPoints(t *testing.T) {
 	const multicol = `columns:2 40px; column-gap:20px`
 	cases := []struct {
@@ -35,7 +35,7 @@ func TestSizeContainedMulticolEntryPoints(t *testing.T) {
 	}{
 		{"inline-size containment", `<div id=m style="position:absolute; contain:inline-size; ` + multicol + `"><div style="width:300px; height:10px"></div></div>`, "m", 100},
 		{"spanner skipped", `<div id=m style="position:absolute; contain:size; ` + multicol + `"><div style="column-span:all; width:500px; height:10px"></div></div>`, "m", 100},
-		{"contain-intrinsic-width seeds the columns", `<div id=m style="position:absolute; contain:size; contain-intrinsic-width:50px; column-count:2; column-gap:20px"></div>`, "m", 120},
+		{"contain-intrinsic-width is the whole size", `<div id=m style="position:absolute; contain:size; contain-intrinsic-width:50px; column-count:2; column-gap:20px"></div>`, "m", 50},
 		{"min-width: max-content", `<div id=m style="contain:size; ` + multicol + `; width:10px; min-width:max-content"></div>`, "m", 100},
 		// column-count 3, gap 20px: min-content = 0 x 3 + 2 x 20 = 40, the
 		// flex item's automatic minimum.

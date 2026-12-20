@@ -53,3 +53,43 @@ func TestContainIntrinsicSizeValid(t *testing.T) {
 		t.Errorf("height = %v,%v, want 0", h, ok)
 	}
 }
+
+// contain-intrinsic-inline-size and -block-size are the logical longhands
+// of contain-intrinsic-width / -height: they map onto the physical one for
+// the element's writing-mode, and take the same one-axis grammar
+// (css_properties.json5 `contain-intrinsic-inline-size`, `-block-size`:
+// direction-aware, resolver "inline" / "block" of the
+// contain-intrinsic-size group @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestContainIntrinsicLogicalLonghands(t *testing.T) {
+	for _, tc := range []struct {
+		name, writingMode string
+		width, height     float64
+	}{
+		{"horizontal", "horizontal-tb", 30, 70},
+		{"vertical", "vertical-rl", 70, 30},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := NewStyle()
+			s.Set("writing-mode", tc.writingMode)
+			expandShorthand(s, "contain-intrinsic-inline-size", "30px")
+			expandShorthand(s, "contain-intrinsic-block-size", "auto 70px")
+			resolveDirectionAwareProperties(s)
+			w, wok := s.ContainIntrinsicWidth()
+			h, hok := s.ContainIntrinsicHeight()
+			if !wok || !hok || w != tc.width || h != tc.height {
+				t.Errorf("got %v,%v (%v,%v), want %v,%v", w, h, wok, hok, tc.width, tc.height)
+			}
+		})
+	}
+
+	// An invalid value drops the declaration: the earlier one stands.
+	for _, value := range []string{"-5px", "30%", "auto", "10px 20px", "foo"} {
+		s := NewStyle()
+		expandShorthand(s, "contain-intrinsic-inline-size", "30px")
+		expandShorthand(s, "contain-intrinsic-inline-size", value)
+		resolveDirectionAwareProperties(s)
+		if w, ok := s.ContainIntrinsicWidth(); !ok || w != 30 {
+			t.Errorf("%q: width = %v,%v, want the earlier 30px to stand", value, w, ok)
+		}
+	}
+}
