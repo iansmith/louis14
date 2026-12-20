@@ -53,6 +53,30 @@ func TestUnderlineRectTop_GrowsDownFromLineY(t *testing.T) {
 	}
 }
 
+// The underline is placed from its decorating box: a fragment 10px below
+// the decorating box's baseline paints its underline 10px above its own.
+// Blink adds offset_from_decorating_box to the underline alone
+// (TextDecorationInfo::ComputeUnderlineLineData,
+// core/paint/text_decoration_info.cc:337-355; ResolveDecorationAt,
+// :246-249 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestUnderlineMovesByTheOffsetFromTheDecoratingBox(t *testing.T) {
+	box := &layout.Box{Y: 30}
+	info := newTextDecorationInfo(box, 80, 20, 16, 4, 0)
+	td := css.AppliedTextDecoration{
+		Lines:                   css.TextDecorationLineUnderline,
+		Style:                   "solid",
+		OffsetFromDecoratingBox: -10,
+	}
+	for _, pos := range []css.TextUnderlinePosition{css.TextUnderlinePositionAuto, css.TextUnderlinePositionUnder} {
+		td.UnderlinePosition = pos
+		atBox := td
+		atBox.OffsetFromDecoratingBox = 0
+		if got, want := info.underlineRectTop(td), info.underlineRectTop(atBox)-10; got != want {
+			t.Errorf("position %v: underline rect top %v, want %v", pos, got, want)
+		}
+	}
+}
+
 func TestOverlineRectTop_GrowsUpFromBoxTop(t *testing.T) {
 	// Overline must cover the top edge of the text fragment. Blink computes
 	// `paint_overline_offset = TextTop - floorf(thickness)`, then rect =

@@ -13121,6 +13121,14 @@ type AppliedTextDecoration struct {
 	JoinedAtLeft         bool    // the decorating box's fragment physically left of this one on the line ends where this one starts
 	JoinedAtRight        bool    // the decorating box's fragment physically right of this one on the line starts where this one ends
 
+	// OffsetFromDecoratingBox is how far, toward the block-end, the
+	// decorating box's baseline sits from this fragment's own: Blink's
+	// ResolvedDecoration::offset_from_decorating_box
+	// (core/paint/text_decoration_info.cc:246-249, :325-335 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Set with or without
+	// HasDecoratingBox; 0 in a vertical writing mode (:201-208).
+	OffsetFromDecoratingBox float64
+
 	// IsClone caches whether the originating decoration-establishing element
 	// resolved `box-decoration-break: clone`. With clone, every fragment is
 	// its own logical edge for inset trimming — text-decoration-inset

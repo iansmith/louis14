@@ -38,6 +38,10 @@ type onLineDecorator struct {
 	// BoxDecorationData::SidesToInclude returning "all sides" on every
 	// fragment when box-decoration-break: clone is resolved.
 	isClone bool
+	// baselineShift is how far vertical-align moves the inline box on this
+	// line, toward the block-end, from the line's baseline
+	// (lineBaselineShifts): where the decorating box sits.
+	baselineShift float64
 }
 
 // computeDecoratingBoxMetadataPerLine pre-computes per-text-fragment
@@ -57,6 +61,14 @@ type onLineDecorator struct {
 // enteringSpanStack carries inlines opened on prior lines and still open
 // here — exactly the set the createLineBoxEx span pre-pass also seeds with.
 //
+// baselineShifts is where vertical-align puts the line's items
+// (computeLineMetricsEx): each fragment is stamped with the offset from its
+// own baseline to each decorating box's (OffsetFromDecoratingBox), the
+// line's baseline for a block's decorations, whose decorating box is an
+// anonymous inline box around the line's content (InlinePaintContext::
+// SetLineBox, core/paint/inline_paint_context.cc:318-350 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
 // Returns nil when no text fragment on the line carries a non-empty
 // AppliedTextDecorations vector (the common case — no allocation).
 func computeDecoratingBoxMetadataPerLine(
@@ -64,6 +76,7 @@ func computeDecoratingBoxMetadataPerLine(
 	alignOffset float64,
 	enteringSpanStack []*InlineItem,
 	isFirstLine bool,
+	baselineShifts lineBaselineShifts,
 ) map[*InlineItem][]css.AppliedTextDecoration {
 	hasAny := false
 	for _, r := range line.Results {
@@ -87,6 +100,8 @@ func computeDecoratingBoxMetadataPerLine(
 		// touch it (end where it starts, start where it ends), -1 where none
 		// does. Only at such a joint does the painter snap to a whole pixel.
 		left, right int
+		// baselineShift: as onLineDecorator's, for the fragment.
+		baselineShift float64
 	}
 
 	// allDecorators owns every decorator created on this line (continuing
@@ -97,7 +112,7 @@ func computeDecoratingBoxMetadataPerLine(
 	var stack []*onLineDecorator
 	var lineFrags []lineFrag
 
-	for _, item := range enteringSpanStack {
+	for i, item := range enteringSpanStack {
 		if item == nil || item.Style == nil || item.Node == nil {
 			continue
 		}
@@ -110,6 +125,7 @@ func computeDecoratingBoxMetadataPerLine(
 			originX:                math.Inf(1),
 			endX:                   math.Inf(-1),
 			continuedFromPriorLine: true,
+			baselineShift:          baselineShifts.enteringBox(i),
 		}
 		allDecorators = append(allDecorators, d)
 		stack = append(stack, d)
@@ -121,16 +137,17 @@ func computeDecoratingBoxMetadataPerLine(
 	lastLineTextIdx := -1
 
 	trackX := alignOffset
-	for _, r := range line.Results {
+	for i, r := range line.Results {
 		switch r.Item.Type {
 		case InlineItemOpenTag:
 			if r.Item.Style != nil && r.Item.Node != nil &&
 				!r.Item.Style.GetTextDecorationLine().IsNone() {
 				d := &onLineDecorator{
-					node:    r.Item.Node,
-					isClone: r.Item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
-					originX: math.Inf(1),
-					endX:    math.Inf(-1),
+					node:          r.Item.Node,
+					isClone:       r.Item.Style.GetBoxDecorationBreak() == css.BoxDecorationBreakClone,
+					originX:       math.Inf(1),
+					endX:          math.Inf(-1),
+					baselineShift: baselineShifts.result(i),
 				}
 				allDecorators = append(allDecorators, d)
 				stack = append(stack, d)
@@ -150,7 +167,7 @@ func computeDecoratingBoxMetadataPerLine(
 		case InlineItemText:
 			xStart := trackX
 			xEnd := trackX + r.InlineSize
-			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1})
+			lineFrags = append(lineFrags, lineFrag{item: r.Item, x: xStart, xEnd: xEnd, left: -1, right: -1, baselineShift: baselineShifts.result(i)})
 			trackX += r.InlineSize
 		case InlineItemAtomicInline:
 			// Atomic inlines (inline-block, replaced, etc.) are decoration
@@ -241,13 +258,16 @@ func computeDecoratingBoxMetadataPerLine(
 
 		stamped := make([]css.AppliedTextDecoration, len(vec))
 		copy(stamped, vec)
-		// stampedAny tracks whether at least one entry actually needs the
-		// decorating-box path. When every entry collapses to a single non-
-		// continued fragment, the painter's LOU-142 fallback (paint-time
-		// textWidth) is the better source of truth — it avoids any sub-
-		// pixel drift between layout-time r.InlineSize and paint-time
-		// measureTextStr that would otherwise let the test and reference
-		// renders disagree even though both go through the same painter.
+		// stampedAny tracks whether the fragment needs its own vector: an
+		// entry needs the decorating-box path, or sits off its decorating
+		// box's baseline (OffsetFromDecoratingBox, which alone leaves
+		// HasDecoratingBox false). When every entry collapses to a single
+		// non-continued fragment on its box's baseline, the painter's
+		// LOU-142 fallback (paint-time textWidth) is the better source of
+		// truth — it avoids any sub-pixel drift between layout-time
+		// r.InlineSize and paint-time measureTextStr that would otherwise
+		// let the test and reference renders disagree even though both go
+		// through the same painter.
 		stampedAny := false
 
 		// externalIsFragmented is true when an external (block / above-IFC)
@@ -295,6 +315,23 @@ func computeDecoratingBoxMetadataPerLine(
 
 		k := len(inlineContribInnerFirst)
 		nEntries := len(vec)
+
+		// The offset from this fragment's baseline to each decorating box's:
+		// the line's baseline for the external entries, the inline box's for
+		// the rest. Blink does not use the decorating box in a vertical
+		// writing mode (TextDecorationInfo::ResolveDecorationAt,
+		// core/paint/text_decoration_info.cc:201-208 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if !css.IsVerticalWritingMode(item.Style) {
+			for i := range stamped {
+				stamped[i].OffsetFromDecoratingBox = -lf.baselineShift
+			}
+			for i, d := range inlineContribInnerFirst {
+				stamped[nEntries-1-i].OffsetFromDecoratingBox += d.baselineShift
+			}
+			stampedAny = slices.ContainsFunc(stamped, func(td css.AppliedTextDecoration) bool { return td.OffsetFromDecoratingBox != 0 })
+		}
+
 		// External (block / above-IFC) contributor entries [0..N-K-1].
 		if shouldStampExternal {
 			for i := range nEntries - k {
