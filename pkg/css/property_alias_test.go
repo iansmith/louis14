@@ -54,7 +54,7 @@ func TestAliasIsItsTargetInCSSOMAndSupports(t *testing.T) {
 	if got, ok := d.Value("column-gap"); ok {
 		t.Errorf("column-gap = %q after removing grid-column-gap, want none", got)
 	}
-	for _, name := range []string{"grid-column-gap", "grid-row-gap", "grid-gap", "-webkit-transform"} {
+	for _, name := range []string{"grid-column-gap", "grid-row-gap", "grid-gap", "-webkit-transform", "vector-effect"} {
 		if !isSupportedCSSProperty(name) {
 			t.Errorf("isSupportedCSSProperty(%q) = false, want true", name)
 		}

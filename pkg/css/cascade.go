@@ -4140,6 +4140,7 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		"clip-rule",
 		"clip-path",
 		"shape-rendering",
+		"vector-effect",
 		"mask",
 		"mask-type",
 		"stop-color",
@@ -4155,6 +4156,16 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 	}
 	for _, attr := range svgPresentationAttrs {
 		if val, ok := node.GetAttribute(attr); ok {
+			// The value is parsed as a declaration's is, so a keyword
+			// property drops one outside its keywords
+			// (AddPropertyToPresentationAttributeStyle,
+			// core/svg/svg_element.cc:547-592 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if keywordPropertyValues[attr] != nil {
+				if val, ok = validateDeclaredLonghand(attr, val); !ok {
+					continue
+				}
+			}
 			// Only set if no value yet — preserves the user-agent
 			// stylesheet default in cases where both UA and the
 			// attribute would otherwise tie. Author CSS later in

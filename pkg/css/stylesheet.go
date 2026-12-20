@@ -3094,6 +3094,14 @@ func isSupportedDeclaration(property, value string) bool {
 		}
 		return validPosition[strings.ToLower(value)]
 	}
+	// A keyword property the parser validates supports the values the
+	// parser keeps (CSSParserImpl::ConsumeSupportsDeclaration,
+	// core/css/parser/css_parser_impl.cc:623 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if id := ResolveCSSPropertyID(strings.ToLower(property)); keywordPropertyValues[id] != nil {
+		_, ok := validateDeclaredLonghand(id, value)
+		return ok
+	}
 	// For other recognized properties, accept any non-empty value (the spec
 	// only requires "if the user agent supports the property:value pair"; we
 	// take a permissive interpretation matching Blink's behavior of treating
@@ -3196,6 +3204,7 @@ var supportedCSSProperties = map[string]struct{}{
 	"clip-path":            {},
 	"will-change":          {},
 	"isolation":            {},
+	"vector-effect":        {},
 	// Flexbox
 	"flex": {}, "flex-direction": {}, "flex-wrap": {}, "flex-flow": {},
 	"flex-grow": {}, "flex-shrink": {}, "flex-basis": {},

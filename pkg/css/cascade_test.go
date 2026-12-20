@@ -521,6 +521,32 @@ func TestSVGRectGeometryAttrsMapToCSS(t *testing.T) {
 	}
 }
 
+// vector-effect is a presentation attribute (SVGElement::
+// CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:326-386 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that a declaration overrides,
+// is not inherited, and is reset by `all` (css_properties.json5:6703-6711).
+// An attribute value is parsed as a declaration's is, so an invalid one is
+// dropped (AddPropertyToPresentationAttributeStyle, svg_element.cc:547-592).
+func TestSVGVectorEffectAttrMapsToCSS(t *testing.T) {
+	styles := cascadeHTML(t, `<svg>
+<g style="vector-effect: non-scaling-stroke"><rect id="child"/></g>
+<rect id="attribute" vector-effect="non-scaling-stroke"/>
+<rect id="declared" vector-effect="non-scaling-stroke" style="vector-effect: none"/>
+<rect id="all" style="vector-effect: non-scaling-stroke; all: initial"/>
+<rect id="upper" vector-effect="Non-Scaling-Stroke"/>
+<rect id="invalid-attribute" vector-effect="non-scaling-size"/>
+<rect id="invalid-declared" vector-effect="non-scaling-stroke" style="vector-effect: non-scaling-size"/>
+</svg>`, nil)
+	for id, want := range map[string]string{
+		"child": "", "attribute": "non-scaling-stroke", "declared": "none", "all": "",
+		"upper": "non-scaling-stroke", "invalid-attribute": "", "invalid-declared": "non-scaling-stroke",
+	} {
+		if got, _ := styleByID(t, styles, id).Get("vector-effect"); got != want {
+			t.Errorf("#%s: vector-effect = %q, want %q", id, got, want)
+		}
+	}
+}
+
 // TestSVGLengthAttrToCSS covers the bare-number conversion and the rejection of
 // values that are not valid CSS lengths. strconv.ParseFloat parses "Inf"/
 // "Infinity", so without the math.IsInf guard width="Infinity" would become the
