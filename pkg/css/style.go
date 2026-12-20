@@ -3123,6 +3123,12 @@ var nonDefaultInitialValues = map[string]string{
 	// explicit initial here prevents ApplyInheritedProperties from re-filling
 	// the slot with the parent's scheme after `color-scheme: initial`.
 	"color-scheme": "normal",
+	// -webkit-text-fill-color is inherited and initially currentcolor
+	// (core/css/css_properties.json5:7878-7882 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): without the entry
+	// `initial` would leave the parent's fill in place of the element's
+	// own color.
+	"-webkit-text-fill-color": "currentcolor",
 	// CSS Text 4 §7.1: initial value of `text-align` is `start`. `text-align`
 	// IS inherited (inheritableProperties), so without an explicit
 	// initial here ApplyInheritedProperties re-fills a deleted slot with the

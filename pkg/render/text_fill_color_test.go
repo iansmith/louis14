@@ -77,3 +77,21 @@ func TestTextFillColor_IgnoredInHighlight(t *testing.T) {
 	div::selection { color: blue; -webkit-text-fill-color: yellow }`, "X X", 0, 3, 0)
 	wantPixel(t, img, 10, 10, gutterTestBlue, "selected glyph in the selection's color")
 }
+
+// `initial` resets the fill to its initial value, currentcolor, which is the
+// element's own color, not the inherited fill (default_value
+// StyleColor::CurrentColor(), core/css/css_properties.json5:7882 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). `all: initial` resets it with
+// every other property; the id makes the rule outrank the page's own div
+// rule, and the div's font is restored after it.
+func TestTextFillColor_InitialIsCurrentColor(t *testing.T) {
+	img := highlightOverlayPage(t, `
+	body { -webkit-text-fill-color: red }
+	div { color: lime; -webkit-text-fill-color: initial }`, "X X", 0, 0, 0)
+	wantPixel(t, img, 10, 10, inlineLayerLime, "initial fill is the div's own color")
+
+	img = highlightOverlayPage(t, `
+	body { -webkit-text-fill-color: red }
+	div#d { all: initial; display: block; font: 20px/20px Ahem; color: lime }`, "X X", 0, 0, 0)
+	wantPixel(t, img, 10, 10, inlineLayerLime, "all: initial resets the fill to the div's own color")
+}
