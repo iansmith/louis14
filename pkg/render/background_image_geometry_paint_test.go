@@ -14,9 +14,9 @@ import (
 	"testing"
 )
 
-// splitPNGDataURI returns a data: URI for a w×h PNG whose left half is
+// SplitPNGDataURI returns a data: URI for a w×h PNG whose left half is
 // `left` and right half is `right`.
-func splitPNGDataURI(t *testing.T, w, h int, left, right color.RGBA) string {
+func SplitPNGDataURI(t *testing.T, w, h int, left, right color.RGBA) string {
 	t.Helper()
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	for y := 0; y < h; y++ {
@@ -51,7 +51,7 @@ func wantRGB(t *testing.T, img *image.RGBA, x, y int, r, g, b uint8, why string)
 func TestBackgroundGeometry_RoundBothAxes_AutoWidthNotRescaledByY(t *testing.T) {
 	blue := color.RGBA{0, 0, 255, 255}
 	orange := color.RGBA{255, 165, 0, 255}
-	uri := splitPNGDataURI(t, 100, 100, blue, orange)
+	uri := SplitPNGDataURI(t, 100, 100, blue, orange)
 	src := `<!DOCTYPE html><body style="margin:0">
 <div style="width:210px; height:210px; background-color:red; background-image:url(` + uri + `);
  background-repeat:round; background-size:auto 61px"></div>`
@@ -100,7 +100,7 @@ func TestBackgroundGeometry_GradientHonorsRoundedClip(t *testing.T) {
 func TestBackgroundGeometry_TransformedBoxImageNotDoubleOffset(t *testing.T) {
 	blue := color.RGBA{0, 0, 255, 255}
 	orange := color.RGBA{255, 165, 0, 255}
-	uri := splitPNGDataURI(t, 40, 40, blue, orange)
+	uri := SplitPNGDataURI(t, 40, 40, blue, orange)
 	src := `<!DOCTYPE html><body style="margin:0">
 <div style="margin-left:100px; margin-top:20px; width:40px; height:40px; background:url(` + uri + `); transform:rotate(180deg)"></div>`
 	img := RenderPage(t, src, 300, 100)

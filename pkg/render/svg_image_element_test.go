@@ -14,10 +14,9 @@ import (
 // #obb floods green over the default objectBoundingBox region.
 func renderSVGImagePage(t *testing.T, body string) *image.RGBA {
 	t.Helper()
-	return render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>
-<svg width="120" height="120"><defs>
+	return renderSVGImageContent(t, `<defs>
 <filter id="flood" filterUnits="userSpaceOnUse" x="0" y="0" width="100" height="100"><feFlood flood-color="red"/></filter>
-<filter id="obb"><feFlood flood-color="green"/></filter></defs>`+body+`</svg>`, 120, 120)
+<filter id="obb"><feFlood flood-color="green"/></filter></defs>`+body)
 }
 
 // An <image> with no image (no href) paints nothing, its filter included:
@@ -155,4 +154,141 @@ document.getElementById("g").appendChild(im);
 </script>`, 120, 120)
 	wantPixel(t, img, 45, 45, canvasGreen, "the group's flood over the script-built image's box")
 	wantPixel(t, img, 5, 5, canvasWhite, "the box starts at (20,20), not (0,0)")
+}
+
+// LOU-668: an SVG <image> draws its image.
+
+// renderSVGImageContent renders a 120×120 page whose <svg> holds body.
+func renderSVGImageContent(t *testing.T, body string) *image.RGBA {
+	t.Helper()
+	return render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>
+<svg width="120" height="120">`+body+`</svg>`, 120, 120)
+}
+
+// The image is drawn into the object bounding box (SVGImagePainter::
+// PaintForeground: dest_rect = ObjectBoundingBox, svg_image_painter.cc:
+// 95-150 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for href and for
+// xlink:href.
+func TestSVGImageElement_DrawnIntoObjectBoundingBox(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 2, 3, inlineLayerLime, inlineLayerLime)
+	for _, attr := range []string{"href", "xlink:href"} {
+		img := renderSVGImageContent(t, `<image `+attr+`="`+uri+`" x="10" y="20" width="40" height="60"/>`)
+		wantPixel(t, img, 10, 20, inlineLayerLime, attr+": the box's first pixel")
+		wantPixel(t, img, 49, 79, inlineLayerLime, attr+": the box's last pixel")
+		wantPixel(t, img, 9, 50, canvasWhite, attr+": left of the box")
+		wantPixel(t, img, 50, 50, canvasWhite, attr+": right of the box")
+		wantPixel(t, img, 30, 19, canvasWhite, attr+": above the box")
+		wantPixel(t, img, 30, 80, canvasWhite, attr+": below the box")
+	}
+}
+
+// The image is drawn inside its transform (ScopedSVGTransformState,
+// svg_image_painter.cc:73 @ a9f50e52), whose fill-box reference box is the
+// object bounding box, as in css-transforms/transform-box/
+// fill-box-mutation-002.
+func TestSVGImageElement_TransformedByFillBox(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 1, 1, inlineLayerLime, inlineLayerLime)
+	img := renderSVGImageContent(t, `<rect width="60" height="60" fill="red"/>
+<image href="`+uri+`" x="30" width="60" height="60" style="transform-box:fill-box;transform:translate(-50%,0)"/>`)
+	wantPixel(t, img, 0, 0, inlineLayerLime, "translate(-50%) of the 60px box moves it to x=0")
+	wantPixel(t, img, 59, 59, inlineLayerLime, "the image covers the red rect")
+	wantPixel(t, img, 60, 30, canvasWhite, "and ends at x=60")
+}
+
+// preserveAspectRatio fits the image into the box (SVGPreserveAspectRatio::
+// TransformRect, core/svg/svg_preserve_aspect_ratio.cc:201-301 @ a9f50e52):
+// meet shrinks the destination and aligns it, slice crops the source, none
+// stretches.
+func TestSVGImageElement_PreserveAspectRatio(t *testing.T) {
+	// A 40×20 image in a 40×40 box at (10,10).
+	uri := render.SplitPNGDataURI(t, 40, 20, canvasRed, gutterTestBlue)
+	page := func(par string) *image.RGBA {
+		return renderSVGImageContent(t, `<image href="`+uri+`" x="10" y="10" width="40" height="40" `+par+`/>`)
+	}
+	img := page("")
+	wantPixel(t, img, 15, 30, canvasRed, "xMidYMid meet: the left half, centred vertically")
+	wantPixel(t, img, 45, 30, gutterTestBlue, "xMidYMid meet: the right half")
+	wantPixel(t, img, 30, 15, canvasWhite, "xMidYMid meet: empty above the 40x20 image")
+	wantPixel(t, img, 30, 45, canvasWhite, "xMidYMid meet: empty below it")
+
+	img = page(`preserveAspectRatio="xMinYMax meet"`)
+	wantPixel(t, img, 15, 45, canvasRed, "YMax meet: at the bottom of the box")
+	wantPixel(t, img, 30, 25, canvasWhite, "YMax meet: empty above")
+
+	// A tall image aligns in x: 20×40 in the same box.
+	tall := renderSVGImageContent(t, `<image href="`+render.SplitPNGDataURI(t, 20, 40, canvasRed, gutterTestBlue)+
+		`" x="10" y="10" width="40" height="40" preserveAspectRatio="xMaxYMid meet"/>`)
+	wantPixel(t, tall, 35, 30, canvasRed, "xMax meet: the left half at the right of the box")
+	wantPixel(t, tall, 45, 30, gutterTestBlue, "xMax meet: the right half")
+	wantPixel(t, tall, 20, 30, canvasWhite, "xMax meet: empty on the left")
+
+	img = page(`preserveAspectRatio="none"`)
+	wantPixel(t, img, 15, 12, canvasRed, "none: stretched to the top")
+	wantPixel(t, img, 45, 48, gutterTestBlue, "none: stretched to the bottom")
+
+	// slice scales the image to 80×40 and shows its middle 40 columns: the
+	// red/blue edge stays at the box's centre.
+	img = page(`preserveAspectRatio="xMidYMid slice"`)
+	wantPixel(t, img, 12, 12, canvasRed, "xMidYMid slice: red fills the left half")
+	wantPixel(t, img, 48, 48, gutterTestBlue, "xMidYMid slice: blue fills the right half")
+	wantPixel(t, img, 9, 30, canvasWhite, "slice does not paint outside the box")
+	wantPixel(t, img, 50, 30, canvasWhite, "slice does not paint outside the box")
+
+	img = page(`preserveAspectRatio="xMinYMid slice"`)
+	wantPixel(t, img, 12, 30, canvasRed, "xMinYMid slice: the image's left 40 columns of 80")
+	wantPixel(t, img, 48, 30, canvasRed, "xMinYMid slice: all red")
+}
+
+// An auto width or height comes from the image's natural size
+// (LayoutSVGImage::CalculateObjectSize, core/layout/svg/layout_svg_image.cc:
+// 95-138 @ a9f50e52): both auto is the natural size, one auto follows the
+// natural ratio.
+func TestSVGImageElement_AutoSizeFromNaturalSize(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 40, 20, inlineLayerLime, inlineLayerLime)
+	img := renderSVGImageContent(t, `<image href="`+uri+`" x="10" y="10"/>`)
+	wantPixel(t, img, 49, 29, inlineLayerLime, "auto x auto: the natural 40x20")
+	wantPixel(t, img, 50, 20, canvasWhite, "auto x auto: 40 wide")
+	wantPixel(t, img, 30, 30, canvasWhite, "auto x auto: 20 high")
+
+	img = renderSVGImageContent(t, `<image href="`+uri+`" x="10" y="10" width="80"/>`)
+	wantPixel(t, img, 89, 49, inlineLayerLime, "auto height: 80 wide at ratio 2:1 is 40 high")
+	wantPixel(t, img, 50, 50, canvasWhite, "auto height: 40 high")
+
+	img = renderSVGImageContent(t, `<image href="`+uri+`" x="10" y="10" height="30"/>`)
+	wantPixel(t, img, 69, 39, inlineLayerLime, "auto width: 30 high at ratio 2:1 is 60 wide")
+	wantPixel(t, img, 70, 25, canvasWhite, "auto width: 60 wide")
+}
+
+// visibility: hidden paints no content (SVGImagePainter::Paint's paint
+// behavior, svg_image_painter.cc:47-53 @ a9f50e52).
+func TestSVGImageElement_HiddenPaintsNothing(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 2, 1, canvasRed, gutterTestBlue)
+	img := renderSVGImageContent(t, `<image href="`+uri+`" width="100" height="50" visibility="hidden"/>`)
+	wantPixel(t, img, 25, 25, canvasWhite, "a hidden image paints nothing")
+}
+
+// image-rendering: pixelated samples without interpolation
+// (ScopedImageRenderingSettings with the style's interpolation quality,
+// svg_image_painter.cc:135-138 @ a9f50e52).
+func TestSVGImageElement_ImageRenderingPixelated(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 2, 1, canvasRed, gutterTestBlue)
+	img := renderSVGImageContent(t, `<image href="`+uri+`" width="100" height="50" style="image-rendering:pixelated"/>`)
+	wantPixel(t, img, 49, 25, canvasRed, "pixelated: the left source pixel up to the edge")
+	wantPixel(t, img, 50, 25, gutterTestBlue, "pixelated: the right source pixel from the edge")
+}
+
+// The image is the filter's source and is clipped (SVGImagePainter::Paint
+// paints the content inside the ScopedSVGPaintState, svg_image_painter.cc:
+// 73-88 @ a9f50e52).
+func TestSVGImageElement_FilteredAndClipped(t *testing.T) {
+	uri := render.SplitPNGDataURI(t, 1, 1, inlineLayerLime, inlineLayerLime)
+	img := renderSVGImageContent(t, `<defs>
+<filter id="inv" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0 1 0 0 0  0 0 0 0 0  0 0 0 0 0  0 0 0 1 0"/></filter>
+<clipPath id="c"><rect x="10" y="10" width="20" height="20"/></clipPath></defs>
+<image href="`+uri+`" x="10" y="10" width="40" height="40" filter="url(#inv)"/>
+<image href="`+uri+`" x="10" y="10" width="40" height="40" clip-path="url(#c)" transform="translate(0,50)"/>`)
+	wantPixel(t, img, 30, 30, canvasRed, "the filter turns the lime image red")
+	wantPixel(t, img, 55, 30, canvasWhite, "nothing outside the image")
+	wantPixel(t, img, 20, 70, inlineLayerLime, "the clipped image, inside the clip")
+	wantPixel(t, img, 40, 70, canvasWhite, "the clipped image, outside the clip")
 }

@@ -20,7 +20,7 @@ import (
 // background image (colour c) is placed by pos.
 func renderPositionedBackground(t *testing.T, c color.RGBA, pos string) *image.RGBA {
 	t.Helper()
-	uri := splitPNGDataURI(t, 10, 10, c, c)
+	uri := SplitPNGDataURI(t, 10, 10, c, c)
 	src := `<!DOCTYPE html><body style="margin:0">
 <div style="width:20px; height:20px; background:url(` + uri + `) no-repeat; background-size:10px 10px; background-position:` + pos + `"></div>`
 	return RenderPage(t, src, 50, 50)

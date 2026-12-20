@@ -19,7 +19,7 @@ import (
 // stretches over the whole 40×20 content box.
 func TestObjectViewBox_InsetSelectsSubsetForFill(t *testing.T) {
 	red, blue := color.RGBA{221, 61, 62, 255}, color.RGBA{63, 64, 222, 255}
-	uri := splitPNGDataURI(t, 4, 2, red, blue)
+	uri := SplitPNGDataURI(t, 4, 2, red, blue)
 	src := `<!DOCTYPE html><style>body{margin:0} img{display:block; width:40px; height:20px; object-fit:fill; object-view-box:inset(0 50% 0 0)}</style>
 <img src="` + uri + `">`
 	img := RenderPage(t, src, 100, 100)
@@ -31,7 +31,7 @@ func TestObjectViewBox_InsetSelectsSubsetForFill(t *testing.T) {
 // on a 4×2 image is 2×2, so a following sibling starts 2px down.
 func TestObjectViewBox_IsNaturalSize(t *testing.T) {
 	red, blue := color.RGBA{223, 65, 66, 255}, color.RGBA{67, 68, 224, 255}
-	uri := splitPNGDataURI(t, 4, 2, red, blue)
+	uri := SplitPNGDataURI(t, 4, 2, red, blue)
 	src := `<!DOCTYPE html><style>body{margin:0} img{display:block; object-view-box:xywh(0 0 2px 2px)} div{width:10px;height:10px;background:rgb(0,255,0)}</style>
 <img src="` + uri + `"><div></div>`
 	img := RenderPage(t, src, 100, 100)

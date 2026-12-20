@@ -16,7 +16,7 @@ import (
 // The poster is placed by object-fit / object-position in the content box.
 func TestVideoPoster_PaintsPosterWithObjectFit(t *testing.T) {
 	c := color.RGBA{217, 41, 42, 255}
-	uri := splitPNGDataURI(t, 4, 2, c, c)
+	uri := SplitPNGDataURI(t, 4, 2, c, c)
 	src := `<!DOCTYPE html><style>body{margin:0} video{display:block; width:40px; height:40px; object-fit:none; object-position:right bottom}</style>
 <video poster="` + uri + `"></video>`
 	img := RenderPage(t, src, 100, 100)
@@ -29,7 +29,7 @@ func TestVideoPoster_PaintsPosterWithObjectFit(t *testing.T) {
 // 300×150 default: a following sibling starts right after it.
 func TestVideoPoster_NaturalSizeFromPoster(t *testing.T) {
 	c := color.RGBA{43, 218, 44, 255}
-	uri := splitPNGDataURI(t, 16, 8, c, c)
+	uri := SplitPNGDataURI(t, 16, 8, c, c)
 	src := `<!DOCTYPE html><style>body{margin:0} video{display:block} div{width:10px; height:10px; background:blue}</style>
 <video poster="` + uri + `"></video><div></div>`
 	img := RenderPage(t, src, 400, 300)
