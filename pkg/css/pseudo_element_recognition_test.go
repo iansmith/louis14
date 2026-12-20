@@ -48,15 +48,17 @@ func TestUnstyledPseudoElementRuleDoesNotStyleElement(t *testing.T) {
 
 // An unknown pseudo-element makes its selector invalid
 // (CSSSelectorParser::ConsumePseudo, kPseudoUnknown,
-// core/css/parser/css_selector_parser.cc:1646-1648 and :1661-1663 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which drops the rule, its other
-// selectors included. So does a pseudo-element written without the
+// core/css/parser/css_selector_parser.cc:1646-1648 and :1661-1663), which
+// drops the rule, its other selectors included. So does a pseudo-element written without the
 // arguments it takes, or with arguments it does not take: the name is looked
 // up by has_arguments (CSSSelector::NameToPseudoType,
 // core/css/css_selector.cc:789-792), and no -webkit- name is a function
-// (ConsumePseudo's default, css_selector_parser.cc:2115-2116). Inside :is()
-// or :where() any pseudo-element only voids that argument, which then
-// matches nothing.
+// (ConsumePseudo's default, css_selector_parser.cc:2072-2076). A name may be
+// spelled with escapes. Inside :is() or :where() such a pseudo-element only
+// voids its own argument, which then matches nothing
+// (ConsumeForgivingComplexSelectorList, :427-470); matchesIsLike still voids
+// the whole list for the five it gated before. All @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func TestUnknownPseudoElementInvalidatesRule(t *testing.T) {
 	for _, tc := range []struct{ rule, want string }{
 		{`.t::foo { color: red }`, "green"},
@@ -72,7 +74,12 @@ func TestUnknownPseudoElementInvalidatesRule(t *testing.T) {
 		{`.t, .t:is(::foo) { color: blue }`, "blue"},
 		{`.t:is(::foo) { color: red }`, "green"},
 		{`.t:is(::column) { color: red }`, "green"},
-		{`.t:where(.t, ::placeholder) { color: red }`, "green"},
+		{`.t:where(.t, ::placeholder) { color: blue }`, "blue"},
+		{`.t, .t::SCROLL-BUTTON(sideways) { color: red }`, "green"},
+		{`.t, .t::\62 efore { color: blue }`, "blue"},
+		{`.t, .t::col\75mn { color: blue }`, "blue"},
+		{`.t, .t::search-text { color: blue }`, "blue"},
+		{`.t, .t::permission-icon { color: blue }`, "blue"},
 		{`.t, .t[title="::foo"] { color: blue }`, "blue"},
 		{`.t, .t::COLUMN { color: blue }`, "blue"},
 	} {
@@ -115,5 +122,14 @@ func TestSupportsSelectorPseudoElements(t *testing.T) {
 		if got := evaluateSupportsSelector(sel); got != want {
 			t.Errorf("@supports selector(%s) = %v, want %v", sel, got, want)
 		}
+	}
+}
+
+// A function left open is closed by the end of the selector (CSS Syntax 3
+// §5.4.9, consume a function).
+func TestParseSelector_UnclosedPseudoElementFunction(t *testing.T) {
+	sel := ParseSelector("div::highlight(foo")
+	if sel.PseudoElement != "highlight(foo)" || sel.Raw != "div" {
+		t.Errorf(`ParseSelector("div::highlight(foo") = PseudoElement %q, Raw %q; want "highlight(foo)", "div"`, sel.PseudoElement, sel.Raw)
 	}
 }

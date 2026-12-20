@@ -61,25 +61,6 @@ func isScrollButtonArgument(arg string) bool {
 	return false
 }
 
-// hasValidScrollButtonArguments reports whether every top-level
-// `::scroll-button(` in sel has a valid argument.
-func hasValidScrollButtonArguments(sel string) bool {
-	const token = "::" + scrollButtonSelectorPrefix
-	for strings.Contains(sel, token) {
-		idx := findTopLevelPseudoElement(sel, token)
-		if idx < 0 {
-			return true
-		}
-		sel = sel[idx+len(token):]
-		end := indexTopLevel(sel, ')')
-		if end < 0 || !isScrollButtonArgument(strings.ToLower(trimCSSSpace(sel[:end]))) {
-			return false
-		}
-		sel = sel[end+1:]
-	}
-	return true
-}
-
 // scrollButtonForArgument is the button a ::scroll-button() argument other
 // than `*` names on an element with the originating style: a logical
 // keyword names its button, and a physical one the button on that side in

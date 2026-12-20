@@ -1289,33 +1289,54 @@ func isValidSelector(s string) bool {
 	if _, inHas := scanPseudoElements(s); inHas {
 		return false
 	}
-	return !namesUnknownPseudoElement(s) && hasValidScrollButtonArguments(s)
+	return !namesInvalidPseudoElement(s)
 }
 
-// namesUnknownPseudoElement reports whether sel has, outside every :is() and
-// :where() argument, a `::name` that names no pseudo-element. Such a
-// selector is invalid (CSSSelectorParser::ConsumePseudo, kPseudoUnknown,
+// namesInvalidPseudoElement reports whether sel has, outside every :is() and
+// :where() argument, a `::name` that names no pseudo-element, or a
+// ::scroll-button() with an invalid argument. Such a selector is invalid
+// (CSSSelectorParser::ConsumePseudo, kPseudoUnknown,
 // css_selector_parser.cc:1646-1648 and :1661-1663). A name starting with
 // -webkit- is always a pseudo-element in a style rule
 // (kPseudoWebKitCustomElement, CSSSelectorParser::ParsePseudoType, :985-987),
 // though not in @supports selector() (isValidCompoundSelector), and never a
-// function (ConsumePseudo's default, :2115-2116). All @
+// function (ConsumePseudo's default, :2072-2076). All @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-func namesUnknownPseudoElement(sel string) bool {
+func namesInvalidPseudoElement(sel string) bool {
 	if !strings.Contains(sel, "::") {
 		return false
 	}
-	unknown := false
+	invalid := false
 	walkBlocks(sel, func(i int, b blockState) bool {
-		if b.forgiving == 0 && b.brackets == 0 && strings.HasPrefix(sel[i:], "::") {
-			end := pseudoElementNameEnd(sel, i+2)
-			name := strings.ToLower(sel[i+2 : end])
-			hasArguments := end < len(sel) && sel[end] == '('
-			unknown = !isKnownPseudoElement(name, hasArguments) && (hasArguments || !strings.HasPrefix(name, "-webkit-"))
+		if b.forgiving > 0 || b.brackets > 0 || !strings.HasPrefix(sel[i:], "::") {
+			return true
 		}
-		return !unknown
+		end := pseudoElementNameEnd(sel, i+2)
+		name := strings.ToLower(unescapeName(sel[i+2 : end]))
+		hasArguments := end < len(sel) && sel[end] == '('
+		switch {
+		case !isKnownPseudoElement(name, hasArguments):
+			invalid = hasArguments || !strings.HasPrefix(name, "-webkit-")
+		case name == scrollButtonPseudoElementName:
+			arg, _ := pseudoElementArgument(sel, end)
+			invalid = !isScrollButtonArgument(strings.ToLower(arg))
+		}
+		return !invalid
 	})
-	return unknown
+	return invalid
+}
+
+// pseudoElementArgument is the argument of the pseudo-element function whose
+// `(` is sel[open], and the index after its `)`: the first `)` outside every
+// block, string and escape, or the end of sel, which closes an open function.
+func pseudoElementArgument(sel string, open int) (arg string, end int) {
+	end = len(sel)
+	closer := end
+	if n := indexTopLevel(sel[open+1:], ')'); n >= 0 {
+		closer = open + 1 + n
+		end = closer + 1
+	}
+	return trimCSSSpace(sel[open+1 : closer]), end
 }
 
 // pseudoElementNameEnd is the end of the pseudo-element name starting at
@@ -2383,7 +2404,7 @@ func validateLogicalPseudoArg(name, body string) bool {
 
 // isKnownPseudoElement reports whether name is a CSS pseudo-element
 // recognised by louis14: @supports selector() is true for it, and a style
-// rule naming any other is invalid (namesUnknownPseudoElement). Includes
+// rule naming any other is invalid (namesInvalidPseudoElement). Includes
 // pseudos that may not actually be styled — recognition only asserts
 // syntactic / vocabulary support, not full rendering fidelity. A name is
 // one with its arguments or without them, as in Blink's two tables
@@ -2397,8 +2418,8 @@ func isKnownPseudoElement(name string, hasArguments bool) bool {
 		// (scroll-button :775), same SHA.
 		switch name {
 		case "cue", "highlight", "part", "picker", scrollButtonPseudoElementName, "slotted",
-			"view-transition-group", "view-transition-image-pair",
-			"view-transition-old", "view-transition-new":
+			"view-transition-group", "view-transition-group-children",
+			"view-transition-image-pair", "view-transition-old", "view-transition-new":
 			return true
 		}
 		return false
@@ -2409,8 +2430,8 @@ func isKnownPseudoElement(name string, hasArguments bool) bool {
 		"placeholder", "selection", "backdrop", "cue", "cue-region",
 		"file-selector-button", "details-content",
 		"picker-icon",
-		"target-text", "spelling-error", "grammar-error",
-		"view-transition",
+		"target-text", "spelling-error", "grammar-error", "search-text",
+		"view-transition", "interest-button", "permission-icon",
 		// ::column of CSS Multi-column Layout 2 (kPseudoColumn,
 		// core/css/css_selector.cc:653), the CSS Overflow 5 pseudos
 		// (scroll-marker :722, scroll-marker-group :723) and ::checkmark
@@ -3591,18 +3612,14 @@ func parseSelector(selectorStr string) Selector {
 	}
 	if idx >= 0 {
 		end := pseudoElementNameEnd(selectorStr, idx+2)
-		name := selectorStr[idx+2 : end]
-		// A function's `)` is the first in the argument outside every
-		// block, string and escape.
+		name := unescapeName(selectorStr[idx+2 : end])
 		if end < len(selectorStr) && selectorStr[end] == '(' {
-			if n := indexTopLevel(selectorStr[end+1:], ')'); n >= 0 {
-				arg := trimCSSSpace(selectorStr[end+1 : end+1+n])
-				if name == scrollButtonPseudoElementName {
-					arg = strings.ToLower(arg)
-				}
-				name += "(" + arg + ")"
-				end += n + 2
+			var arg string
+			arg, end = pseudoElementArgument(selectorStr, end)
+			if name == scrollButtonPseudoElementName {
+				arg = strings.ToLower(arg)
 			}
+			name += "(" + arg + ")"
 		}
 		if name != "" {
 			pseudoElement = name

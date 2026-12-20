@@ -107,10 +107,13 @@ type nestedSelectorKey struct {
 }
 
 // nestedArgument is a functional pseudo-class argument (:is/:where/:not)
-// parsed into its branches, and whether a branch has a pseudo-element.
+// parsed into its branches, whether a branch has one of the pseudo-elements
+// matchesIsLike voids the whole list for (containsPseudoElementArg), and
+// whether a branch names any pseudo-element.
 type nestedArgument struct {
-	branches         []Selector
-	hasPseudoElement bool
+	branches           []Selector
+	hasPseudoElement   bool
+	namesPseudoElement bool
 }
 
 // nestedArgumentKey is what a parseNestedArgument parse depends on.
@@ -132,7 +135,9 @@ func parseNestedArgument(arg string, ctx matchContext) nestedArgument {
 	// The branches are parsed uncached: the argument is cached whole.
 	for i, sel := range branches {
 		if sel != "" {
-			a.branches = append(a.branches, parseNestedSelectorUncached(sel, ctx.defaultNamespace, ctx.resistDefaultNamespace && i == len(branches)-1))
+			branch := parseNestedSelectorUncached(sel, ctx.defaultNamespace, ctx.resistDefaultNamespace && i == len(branches)-1)
+			a.namesPseudoElement = a.namesPseudoElement || branch.PseudoElement != ""
+			a.branches = append(a.branches, branch)
 		}
 	}
 	storeNestedParse(key, a)
@@ -958,7 +963,11 @@ func matchesNthChildOf(node *html.Node, anb, ofSel string, fromEnd bool, ctx mat
 // counterpart in matchContext.
 func matchesAnyInList(node *html.Node, branches []Selector, ctx matchContext) bool {
 	for i := range branches {
-		if matchesSelectorCtx(node, branches[i], ctx) {
+		// A branch naming a pseudo-element matches no element: Blink fails
+		// its parse (pseudo-elements are disallowed in these arguments,
+		// CSSSelectorParser::ConsumePseudo, css_selector_parser.cc:
+		// 1632-1635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if branches[i].PseudoElement == "" && matchesSelectorCtx(node, branches[i], ctx) {
 			return true
 		}
 	}
@@ -1150,29 +1159,39 @@ func matchesIsLike(node *html.Node, arg string, ctx matchContext) bool {
 // branches, each a full complex selector. Mirrors Blink
 // SelectorChecker::CheckPseudoNot, `!MatchesAnyInList(...)`
 // (core/css/selector_checker.cc:1567-1571 @
-// d4ecdfed88f962439247c2ad36b8fe47805b1520). Unlike matchesIsLike there is
-// no whole-list pseudo-element gate: negated, it would make :not(::before)
-// match every element.
+// d4ecdfed88f962439247c2ad36b8fe47805b1520). A pseudo-element in the
+// argument makes :not() invalid (it disallows them and its list is not
+// forgiving, css_selector_parser.cc:1632-1635 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it matches nothing.
 func checkPseudoNot(node *html.Node, arg string, ctx matchContext) bool {
 	ctx.resistDefaultNamespace = true // css_selector_parser.cc:1712 @ d4ecdfed88f9
-	return !matchesAnyInList(node, parseNestedArgument(arg, ctx).branches, ctx)
+	parsed := parseNestedArgument(arg, ctx)
+	return !parsed.namesPseudoElement && !matchesAnyInList(node, parsed.branches, ctx)
 }
 
-// containsPseudoElementArg returns true if any selector in the list names a
-// pseudo-element at top level (not nested inside a functional pseudo-class):
-// any `::name`, or a legacy single-colon form (namesPseudoElementAt).
+// containsPseudoElementArg returns true if any selector in the list contains a
+// pseudo-element token at top level (not nested inside a functional pseudo-
+// class). Pseudo-elements: ::before, ::after, ::first-letter, ::first-line,
+// ::marker, and the legacy single-colon forms (:before, :after, :first-letter,
+// :first-line). The parser's findTopLevelPseudoElement helper does the same
+// paren-aware scan used during selector parsing.
 func containsPseudoElementArg(selectors []string) bool {
-	found := false
+	tokens := []string{"::marker"}
+	for _, name := range legacyPseudoElements {
+		tokens = append(tokens, "::"+name, ":"+name)
+	}
 	for _, sel := range selectors {
-		walkTopLevel(sel, func(i int) bool {
-			found = sel[i] == ':' && namesPseudoElementAt(sel, i)
-			return !found
-		})
-		if found {
-			break
+		sel = trimCSSSpace(sel)
+		if sel == "" {
+			continue
+		}
+		for _, tok := range tokens {
+			if findTopLevelPseudoElement(sel, tok) >= 0 {
+				return true
+			}
 		}
 	}
-	return found
+	return false
 }
 
 // containsHas reports whether s contains a `:has(` token outside of a string
