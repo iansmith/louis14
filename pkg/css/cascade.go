@@ -237,14 +237,26 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 
 	// Default monospace font-family for code elements
 	switch node.TagName {
-	case "code", "pre", "kbd", "samp", "tt":
+	case "code", "kbd", "samp", "tt":
 		style.Set("font-family", "monospace")
 	}
 
-	// Default white-space: pre for preformatted elements
+	// The preformatted blocks. Blink html.css:1543-1549 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
+	//   pre, xmp, plaintext, listing {
+	//     display: block; font-family: monospace; white-space: pre;
+	//     margin-block: 1__qem; margin-inline: 0;
+	//   }
+	// display: block is GetDisplay's fallback for a known HTML element and
+	// margin-inline: 0 the initial value, so neither is declared here. The
+	// quirky em (kQuirkyEms, core/css/css_primitive_value.h:158-164 @ the
+	// same SHA) is a plain em, as for the other block margins above.
 	switch node.TagName {
-	case "pre", "xmp", "listing":
+	case "pre", "xmp", "plaintext", "listing":
+		style.Set("font-family", "monospace")
 		style.Set("white-space", "pre")
+		style.Set("_margin-block-start", "1em")
+		style.Set("_margin-block-end", "1em")
 	}
 
 	// Default inline display for inline HTML elements.
