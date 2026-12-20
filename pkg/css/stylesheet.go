@@ -1873,10 +1873,10 @@ func parseConditionalBody(innerCSS string, ss *Stylesheet) []Rule {
 //	<supports-feature>   = <supports-decl> | <supports-selector-fn> | ...
 //	<supports-decl>      = ( <declaration> )
 //
-// Unlike Blink, louis14 currently does not implement selector()/font-format()/
-// font-tech()/at-rule() supports-feature functions — those are out-of-scope
-// for W8.19. All function-tokens fall through to <general-enclosed>, which
-// per spec evaluates to false (kUnsupported in Blink terms).
+// Unlike Blink, louis14 does not implement the at-rule() supports-feature
+// function: it and every unrecognised function fall through to
+// <general-enclosed>, which per spec evaluates to false (kUnsupported in
+// Blink terms).
 func evaluateSupportsCondition(condition string) bool {
 	res, rest := consumeSupportsCondition(condition)
 	if strings.TrimSpace(rest) != "" {
@@ -1973,8 +1973,9 @@ func consumeSupportsCondition(s string) (supportsResult, string) {
 //     parenthesized block whose body doesn't otherwise parse. Always
 //     evaluates to false (kUnsupported in Blink).
 //
-// Mirrors Blink's CSSSupportsParser::ConsumeSupportsFeature at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+// Mirrors Blink's CSSSupportsParser::ConsumeSupportsInParens
+// (core/css/parser/css_supports_parser.cc:69-100 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func consumeSupportsInParens(s string) (supportsResult, string) {
 	s = trimLeadingWS(s)
 	if strings.HasPrefix(s, "(") {
@@ -1984,21 +1985,12 @@ func consumeSupportsInParens(s string) (supportsResult, string) {
 		}
 		inner := strings.TrimSpace(body)
 
-		// First try as `( <supports-condition> )` — a nested grouping.
-		if strings.HasPrefix(inner, "(") || hasLeadingKeyword(inner, "not") {
-			res, rest := consumeSupportsCondition(inner)
-			if res != supportsParseFailure && strings.TrimSpace(rest) == "" {
-				return res, after
-			}
-			// Fall through to <general-enclosed> if it didn't fully parse.
-		}
-
-		// Then as a supports-feature function inside parens.
-		if res, ok := consumeSupportsFeatureFn(inner); ok {
-			if res {
-				return supportsTrue, after
-			}
-			return supportsFalse, after
+		// First try as `( <supports-condition> )` — a nested grouping,
+		// whatever its first token is (`(selector(a) and selector(b))`,
+		// or one feature function). A block that is not wholly a
+		// condition falls through to the productions below.
+		if res, rest := consumeSupportsCondition(inner); res != supportsParseFailure && strings.TrimSpace(rest) == "" {
+			return res, after
 		}
 
 		// Then as `<supports-decl>`.
@@ -2074,20 +2066,6 @@ func consumeBareSupportsFeatureFn(s string) (bool, string, bool) {
 		return evaluateSupportsFontTech(strings.TrimSpace(body)), after, true
 	}
 	return false, s, false
-}
-
-// consumeSupportsFeatureFn parses inner as one of the supports-feature
-// functions. Returns (truthValue, true) if inner is a recognised function
-// call, (_, false) otherwise (caller falls through to other productions).
-func consumeSupportsFeatureFn(inner string) (bool, bool) {
-	res, rest, ok := consumeBareSupportsFeatureFn(inner)
-	if !ok {
-		return false, false
-	}
-	if strings.TrimSpace(rest) != "" {
-		return false, false
-	}
-	return res, true
 }
 
 // evaluateSupportsSelector reports whether the @supports `selector(<sel>)`
@@ -3307,12 +3285,6 @@ func consumeKeyword(s, kw string) (string, bool) {
 	return s, false
 }
 
-// hasLeadingKeyword reports whether s starts with `kw` as a standalone ident.
-func hasLeadingKeyword(s, kw string) bool {
-	_, ok := consumeKeyword(s, kw)
-	return ok
-}
-
 // consumeBalancedParens, given input starting with `(`, returns the contents
 // between the opening `(` and its matching closing `)`, the rest of the
 // input after that `)`, and ok=true. If parens don't balance, returns ok=false.
@@ -3431,7 +3403,8 @@ func findTopLevelPseudoElement(s, token string) int {
 // token has a variable-length argument.
 //
 // Ordered so longer/double-colon variants are tried first (e.g. "::before"
-// before ":before", "::first-letter" before ":first-letter", and each longer
+// before ":before", "::before::marker" before "::before" and "::marker",
+// "::first-letter" before ":first-letter", and each longer
 // "::-webkit-scrollbar-*" prefix before the shorter "::-webkit-scrollbar"):
 // findTopLevelPseudoElement does a plain substring match and the caller breaks
 // on the first hit. Hoisted to package scope so it is not re-allocated on every
@@ -3440,6 +3413,10 @@ var pseudoElementTokens = []struct {
 	token string
 	name  string
 }{
+	{"::before" + nestedMarkerSuffix, "before" + nestedMarkerSuffix},
+	{"::after" + nestedMarkerSuffix, "after" + nestedMarkerSuffix},
+	{":before" + nestedMarkerSuffix, "before" + nestedMarkerSuffix},
+	{":after" + nestedMarkerSuffix, "after" + nestedMarkerSuffix},
 	{"::before", "before"},
 	{"::after", "after"},
 	{"::first-letter", "first-letter"},
@@ -3468,6 +3445,40 @@ var pseudoElementTokens = []struct {
 	{":after", "after"},
 	{":first-letter", "first-letter"},
 	{":first-line", "first-line"},
+}
+
+// nestedMarkerSuffix ends Selector.PseudoElement for the marker of a
+// pseudo-element list item: "before::marker", "after::marker".
+const nestedMarkerSuffix = "::marker"
+
+// NestedMarkerPseudoElement returns the pseudo-element name of the ::marker
+// that the pseudo-element originating ("before", "after") generates as a list
+// item, for ComputePseudoElementStyle and HasPseudoElementRules on the
+// element that pseudo-element belongs to; false when no selector can name
+// that marker. Blink accepts ::marker, and no other pseudo-element, after
+// ::before and ::after (IsSimpleSelectorValidAfterPseudoElement,
+// core/css/parser/css_selector_parser.cc:1239-1254), and matches a selector
+// against such a marker only when it names the marker's whole chain of
+// pseudo-element ancestors (SelectorChecker::MatchSelector,
+// core/css/selector_checker.cc:917-938; CheckPseudoElement, :3519-3566), so
+// neither `::marker` nor `::before` alone selects it. Both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 keeps the chain as one
+// name, which only a rule that spells the same chain has.
+func NestedMarkerPseudoElement(originating string) (string, bool) {
+	name := originating + nestedMarkerSuffix
+	// pseudoElementTokens says which chains a selector can spell.
+	for _, pe := range pseudoElementTokens {
+		if pe.name == name {
+			return name, true
+		}
+	}
+	return "", false
+}
+
+// isMarkerPseudoElement reports whether pseudoElement is ::marker, an
+// element's or a pseudo-element list item's (NestedMarkerPseudoElement).
+func isMarkerPseudoElement(pseudoElement string) bool {
+	return pseudoElement == "marker" || strings.HasSuffix(pseudoElement, nestedMarkerSuffix)
 }
 
 // descendantPseudoElementPrefix starts Selector.PseudoElement when a

@@ -1409,8 +1409,8 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// A display:list-item pseudo-element is a real list item: it takes the
 	// implicit list-item counter increment and generates its own ::marker
 	// (CSS Lists 3 §declaring-a-list-item; WPT nested-marker.html). Its
-	// marker is a nested pseudo-element NOT addressable by author ::marker
-	// selectors, so marker creation skips author-rule matching.
+	// marker is a nested pseudo-element, which resolveMarkerStyle styles
+	// with `::before::marker` / `::after::marker` rules only.
 	var pseudoMarker *LayoutInputNode
 	if isListItem {
 		pseudoMarker = b.createMarkerPseudoElement(pseudoNode, pseudoStyle)
@@ -2342,13 +2342,23 @@ func (b *LayoutTreeBuilder) createMarkerPseudoElement(node *html.Node, style *cs
 // style_adjuster.cc:479-515 @ 43cee02dc59fdad798675a735737510ecf0c9064) — and
 // neutralizes letter-/word-spacing on symbol markers.
 //
-// Markers of pseudo-element list items (::before/::after with
-// display:list-item) are nested pseudo-elements and are NOT addressable by
-// author ::marker selectors (css-pseudo-4; WPT nested-marker.html) — UA only.
+// The marker of a pseudo-element list item (::before/::after with
+// display:list-item) is a nested pseudo-element. Blink resolves its style
+// with the pseudo-element's as parent (PseudoElement::
+// CustomStyleForLayoutObject, core/dom/pseudo_element.cc:385-391), matching
+// rules on the element the pseudo-element belongs to
+// (ElementResolveContext, core/css/resolver/element_resolve_context.cc:
+// 98-105), both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, under the name
+// css.NestedMarkerPseudoElement gives it (WPT nested-marker-styling and
+// nested-marker).
 func (b *LayoutTreeBuilder) resolveMarkerStyle(node *html.Node, style *css.Style, markerInside bool) (markerStyle *css.Style, hasContentProperty bool, contentValues []css.ContentValue) {
-	originIsPseudo := strings.HasPrefix(node.TagName, "::")
-	if !originIsPseudo && len(b.stylesheets) > 0 && css.HasPseudoElementRules(node, "marker", b.stylesheets, b.viewportWidth, b.viewportHeight) {
-		markerStyle = css.ComputePseudoElementStyle(node, "marker", b.stylesheets, b.viewportWidth, b.viewportHeight, style)
+	originating, markerPseudo, addressable := node, "marker", true
+	if listItemPseudo, ok := strings.CutPrefix(node.TagName, "::"); ok {
+		originating = node.Parent
+		markerPseudo, addressable = css.NestedMarkerPseudoElement(listItemPseudo)
+	}
+	if addressable && len(b.stylesheets) > 0 && css.HasPseudoElementRules(originating, markerPseudo, b.stylesheets, b.viewportWidth, b.viewportHeight) {
+		markerStyle = css.ComputePseudoElementStyle(originating, markerPseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, style)
 		// "Author declared content" (any value, incl. none/normal) must be
 		// tracked separately from "content has renderable values". `content`
 		// is non-inherited and never stamped by the ::marker UA defaults, so a

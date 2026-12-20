@@ -155,6 +155,21 @@ func TestSupportsCondition(t *testing.T) {
 		{"var in width value", "(width: var(--w))", true},
 		{"clamp in length value",
 			"(margin: clamp(1px, 2vw, 4px))", true},
+		// A parenthesised block is tried as `( <supports-condition> )`
+		// whatever its first token is, so a group whose first term is a
+		// function combines its terms: Blink's ConsumeSupportsInParens
+		// (css_supports_parser.cc:69-100 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) runs
+		// ConsumeSupportsCondition on every left-parenthesis block first.
+		// The reference of WPT css-pseudo/marker-font-variant-numeric-normal
+		// depends on it (LOU-1136).
+		{"group of selector() and selector()", "(selector(::before) and selector(::after))", true},
+		{"not group of selector() and selector()", "not (selector(::before) and selector(::after))", false},
+		{"group of selector() and unknown decl", "(selector(::before) and (foo: 15em))", false},
+		{"group of unknown selector() or decl", "(selector(::unknown-pseudo) or (margin: 0))", true},
+		{"group of unknown selector()s", "(selector(::unknown-pseudo) or selector(:unknown-class))", false},
+		{"group of unknown function or decl", "(unknown-fn(x) or (margin: 0))", true},
+		{"group of one selector()", "(selector(::before))", true},
 	}
 
 	for _, tc := range cases {
