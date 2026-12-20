@@ -8604,7 +8604,8 @@ type ContentValue struct {
 	Fallback string
 
 	// Style is the optional <counter-style> argument for "counter" or
-	// "counters". Empty means UA default ("decimal").
+	// "counters", as counterStyleReference reads it. Empty means UA default
+	// ("decimal").
 	Style string
 }
 
@@ -8727,7 +8728,7 @@ func ParseContentValues(raw string) []ContentValue {
 					values = append(values, ContentValue{
 						Type:  "counter",
 						Value: name,
-						Style: style,
+						Style: counterStyleReference(style),
 					})
 				case "counters":
 					// counters(name, separator [, style])
@@ -8739,7 +8740,7 @@ func ParseContentValues(raw string) []ContentValue {
 						Type:      "counters",
 						Value:     name,
 						Separator: sep,
-						Style:     style,
+						Style:     counterStyleReference(style),
 					})
 				case "attr":
 					// CSS Values 5 §11.5: attr(<name> [<type>]?, <fallback>?)
@@ -10799,7 +10800,8 @@ const (
 // GetListStyleType returns the list-style-type value (default: disc): a
 // <string>'s value with its quotes stripped and its escapes decoded (so
 // "2.\A0 \A0 " is "2." and two NBSPs, css-pseudo marker-word-spacing-ref),
-// anything else as declared.
+// `none` in lower case, and a counter style name as counterStyleReference
+// reads it.
 func (s *Style) GetListStyleType() ListStyleType {
 	val, ok := s.Get("list-style-type")
 	switch {
@@ -10810,7 +10812,7 @@ func (s *Style) GetListStyleType() ListStyleType {
 	case strings.EqualFold(val, string(ListStyleTypeNone)):
 		return ListStyleTypeNone
 	}
-	return ListStyleType(predefinedCounterStyleName(val))
+	return ListStyleType(counterStyleReference(val))
 }
 
 // ListStyleTypeIsString reports whether list-style-type is a <string>

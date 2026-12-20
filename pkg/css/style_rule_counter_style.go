@@ -149,9 +149,37 @@ func counterStyleComponentStream(value string) *componentStream {
 	}
 }
 
+// counterStyleReference is the counter style name a list-style-type or a
+// counter()/counters() style argument spells: its escapes resolved (a
+// declaration's value keeps the escapes that are no name code points) and a
+// predefined name lower-cased, as counterStyleName reads an @counter-style
+// rule's. Anything that is not one ident, the empty string included, is
+// returned as is.
+func counterStyleReference(value string) string {
+	if name, ok := identValue(value); ok {
+		return predefinedCounterStyleName(name)
+	}
+	return value
+}
+
+// identValue is the value, escapes resolved, of tok when it is one ident
+// token.
+func identValue(tok string) (string, bool) {
+	token, ok := singleToken(tok)
+	return token.Value(), ok && token.GetType() == IdentToken
+}
+
+// identKeyword is the ASCII lower case value of tok when it is an ident
+// token, else "": how a descriptor keyword is matched (ConsumeIdent).
+func identKeyword(tok string) string {
+	name, _ := identValue(tok)
+	return asciiToLower(name)
+}
+
 // predefinedCounterStyleName is name in ASCII lower case when that names a
 // predefined counter style, else name (ShouldLowerCaseCounterStyleNameOnParse,
-// css_parsing_utils.cc:9812-9821).
+// core/css/properties/css_parsing_utils.cc:9812-9821 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func predefinedCounterStyleName(name string) string {
 	if lower := asciiToLower(name); uaCounterStyleRules[lower] != "" {
 		return lower
@@ -291,8 +319,7 @@ func parseCounterStyleDescriptors(name, body string, uaSheet bool) CounterStyleR
 // [ extends <counter-style-name> ], and in the UA sheet the internal
 // keywords of the predefined styles with their own algorithms.
 func consumeCounterStyleSystem(s *componentStream, rule *CounterStyleRule, uaSheet bool) {
-	keyword := s.peekIdent()
-	s.consume()
+	keyword := identKeyword(s.consume())
 	system, extendsName, firstSymbolValue := CounterStyleSystemSymbolic, "", 1
 	if known, ok := counterStyleSystemKeywords[keyword]; ok {
 		system = known
@@ -323,11 +350,13 @@ func consumeCounterStyleSystem(s *componentStream, rule *CounterStyleRule, uaShe
 // [ [ <integer> | infinite ]{2} ]# | auto, a lower bound above its upper
 // bound making the descriptor invalid. `auto` is no bounds.
 func consumeCounterStyleRange(s *componentStream) ([]CounterStyleRange, bool) {
-	if s.consumeIdent("auto") != "" {
+	if identKeyword(s.peek()) == "auto" {
+		s.consume()
 		return nil, s.atEnd()
 	}
 	bound := func(infinite int) (int, bool) {
-		if s.consumeIdent("infinite") != "" {
+		if identKeyword(s.peek()) == "infinite" {
+			s.consume()
 			return infinite, true
 		}
 		n, ok := consumeInteger(s.peek(), math.Inf(-1))

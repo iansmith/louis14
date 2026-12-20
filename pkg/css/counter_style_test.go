@@ -172,6 +172,8 @@ func TestAuthorCounterStyleRules(t *testing.T) {
 		@counter-style one-escaped-ident { system: cyclic; symbols: \2022 \25E6; }
 		@counter-style f\6f o { system: cyclic; symbols: "F"; }
 		@counter-style two names { system: cyclic; symbols: "T"; }
+		@counter-style escaped-keywords { system: \66ixed 2; symbols: a b; range: \61uto; }
+		@counter-style dotless-system { system: numerİc; symbols: "0" "1"; }
 		@counter-style wide-symbol { system: cyclic; symbols: inherit; }
 		@counter-style none-symbol { system: cyclic; symbols: none; }
 		@counter-style \212Ahmer { system: cyclic; symbols: "K"; }
@@ -196,7 +198,7 @@ func TestAuthorCounterStyleRules(t *testing.T) {
 		{"cycle-a", 3, "3. "},
 		{"cycle-b", 3, "3!"},
 		{"extends-nothing", 3, "#3. "},
-		{"upper-roman", 3, "r. "},
+		{counterStyleReference("UPPER-Roman"), 3, "r. "},
 		{"decimal", 3, "3. "},
 		{"none", 3, "3. "},
 		{"internal", 3, "3. "},
@@ -205,6 +207,9 @@ func TestAuthorCounterStyleRules(t *testing.T) {
 		{"one-escaped-ident", 2, "\u2022\u25e6. "},
 		{"foo", 1, "F. "},
 		{"two", 1, "1. "},
+		{"escaped-keywords", 3, "b. "},
+		// U+0130 does not lower-case to "i" in ASCII: the system stays symbolic.
+		{"dotless-system", 3, "00. "},
 		{"wide-symbol", 1, "1. "},
 		{"none-symbol", 1, "none. "},
 		// KELVIN SIGN + "hmer" is not 'khmer': names match the predefined

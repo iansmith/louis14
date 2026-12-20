@@ -43,6 +43,7 @@ func TestCounterFunctionUsesCounterStyle(t *testing.T) {
 		{"author style", "stars", 2, "**"},
 		{"author style extending a predefined one", "padded-georgian", 2, "__ბ"},
 		{"author fallback cycle ends at decimal", "loop-a", 5, "5"},
+		{"escaped author name", `a\.b`, 5, "X"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -51,6 +52,7 @@ func TestCounterFunctionUsesCounterStyle(t *testing.T) {
 				@counter-style padded-georgian { system: extends georgian; pad: 3 "_"; }
 				@counter-style loop-a { system: fixed; symbols: "x"; fallback: loop-b; }
 				@counter-style loop-b { system: fixed; symbols: "y"; fallback: loop-a; }
+				@counter-style a\.b { system: cyclic; symbols: "X"; }
 				div { counter-reset: c `+strconv.Itoa(tt.value)+`; }
 				div::before { content: counter(c, `+tt.style+`); }
 			</style><body><div></div></body>`, nil)

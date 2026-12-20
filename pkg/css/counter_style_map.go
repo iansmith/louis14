@@ -140,17 +140,15 @@ func (m *CounterStyleMap) resolveFallbackFor(counterStyle *CounterStyle) {
 // (core/css/style_engine.cc:4749-4771 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the counter style a counter()
 // or list-style-type name refers to, 'decimal' when nothing defines it. A
-// nil map is a document with no @counter-style rule. The name is matched as
-// ConsumeCounterStyleName leaves it: ASCII-lowercased when that names a
-// predefined style (core/css/properties/css_parsing_utils.cc:9812-9839,
-// same commit).
+// nil map is a document with no @counter-style rule. name is as
+// ConsumeCounterStyleName leaves it (counterStyleReference).
 func (m *CounterStyleMap) FindCounterStyleAcrossScopes(name string) *CounterStyle {
 	uaCounterStyleMapMu.Lock()
 	defer uaCounterStyleMapMu.Unlock()
 	if m == nil {
 		m = uaCounterStyleMap
 	}
-	if cs := m.findCounterStyleAcrossScopes(predefinedCounterStyleName(name)); cs != nil {
+	if cs := m.findCounterStyleAcrossScopes(name); cs != nil {
 		return cs
 	}
 	return decimalCounterStyle()

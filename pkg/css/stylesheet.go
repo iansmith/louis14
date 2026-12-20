@@ -5991,11 +5991,12 @@ func consumeCounterStyleAdditiveSymbols(s *componentStream) []AdditiveSymbol {
 }
 
 // consumeCounterStyleSymbol is ConsumeCounterStyleSymbol
-// (at_rule_counter_style_descriptor_parser.cc:19-40): a <string>
-// (unquoted) or a <custom-ident>. The <image> branch is behind the
-// CSSAtRuleCounterStyleImageSymbols runtime flag, which has no status
-// (off by default; platform/runtime_enabled_features.json5:1533), so it is
-// not taken.
+// (core/css/parser/at_rule_counter_style_descriptor_parser.cc:19-40 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a <string> (unquoted) or a
+// <custom-ident>. The <image> branch is behind the
+// CSSAtRuleCounterStyleImageSymbols runtime flag, which has no status (off
+// by default; platform/runtime_enabled_features.json5 at that commit), so
+// it is not taken.
 func consumeCounterStyleSymbol(s *componentStream) (string, bool) {
 	token, ok := singleToken(s.peek())
 	if !ok || (token.GetType() != StringToken && !isCustomIdent(token)) {
