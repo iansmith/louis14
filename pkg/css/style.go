@@ -2734,7 +2734,12 @@ func expandShorthand(style *Style, property, value string) {
 		// suffix: `columns: 2 / 100px`, `columns: 20em auto / 200px`, etc.
 		// Split on `/` first: the segment after the `/` is column-height (any
 		// length or `auto`). The segment before is the L1 shorthand.
+		// Both longhands are set every time, an omitted one to its initial
+		// value auto (Columns::ParseShorthand, core/css/properties/
+		// shorthands/shorthands_custom.cc:1941-1994 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		headValue, heightValue, hasSlash := strings.Cut(value, "/")
+		columnWidth, columnCount := "auto", "auto"
 		for _, part := range strings.Fields(headValue) {
 			if part == "auto" {
 				continue
@@ -2745,11 +2750,13 @@ func expandShorthand(style *Style, property, value string) {
 				// `0` is a valid zero-length; negatives are rejected by the
 				// parse-time isValidColumnsShorthand check before reaching
 				// expandShorthand). Mirrors Blink's column-shorthand parser.
-				style.Set("column-count", part)
+				columnCount = part
 			} else {
-				style.Set("column-width", part)
+				columnWidth = part
 			}
 		}
+		style.Set("column-width", columnWidth)
+		style.Set("column-count", columnCount)
 		if hasSlash {
 			h := strings.TrimSpace(heightValue)
 			if h != "" {
