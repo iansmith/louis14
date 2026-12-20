@@ -4176,6 +4176,34 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		}
 	}
 
+	// The font presentation attributes of an SVG element
+	// (CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:318-393 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). They are parsed in SVG
+	// attribute mode, where a bare number is a length in user units
+	// (AddPropertyToPresentationAttributeStyle's kSVGAttributeMode), so a
+	// numeric font-size is px. font-variant, a shorthand, is not mapped yet.
+	if node.NamespaceURI() == html.SVGNamespaceURI {
+		for _, attr := range []string{"font-family", "font-size", "font-stretch", "font-style", "font-weight"} {
+			val, ok := node.GetAttribute(attr)
+			if !ok {
+				continue
+			}
+			if attr == "font-size" {
+				if _, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
+					if val, ok = svgLengthAttrToCSS(val, false); !ok {
+						continue
+					}
+				}
+			}
+			if val, ok = validateDeclaredLonghand(attr, val); !ok {
+				continue
+			}
+			if _, exists := style.Get(attr); !exists {
+				style.Set(attr, val)
+			}
+		}
+	}
+
 	// SVG geometry presentation attributes. width/height on an <svg> map to
 	// the CSS width/height used values (Blink
 	// SVGSVGElement::CollectStyleForPresentationAttribute) so the replaced-box

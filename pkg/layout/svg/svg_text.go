@@ -44,6 +44,16 @@ type SVGText struct {
 	// §10.5's "character data content"). Deep-descendant content
 	// (nested `<tspan>`) is out of scope — see this type's doc comment.
 	Text string
+
+	// Viewport is the size of the nearest SVG viewport, the reference box
+	// of the element's CSS transform for transform-box: view-box.
+	Viewport geometry.SizeF
+
+	// box is the object bounding box, which the painter measures
+	// (UpdateBoundingBox).
+	box geometry.RectF
+	// transform is the parsed `transform` attribute.
+	transform geometry.AffineTransform
 }
 
 // NewSVGText builds an SVGText from a `<text>` ElementAdapter,
@@ -75,45 +85,56 @@ func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext) *SVGText {
 	if len(elt.SVGChildren()) > 0 {
 		return nil
 	}
+	transformAttr, _ := elt.Attribute("transform")
 	return &SVGText{
-		TagName: elt.TagName(),
-		Element: elt,
-		X:       getLength(elt, "x", LengthModeWidth, lengthCtx, 0),
-		Y:       getLength(elt, "y", LengthModeHeight, lengthCtx, 0),
-		Text:    elt.TextContent(),
+		TagName:   elt.TagName(),
+		Element:   elt,
+		X:         getLength(elt, "x", LengthModeWidth, lengthCtx, 0),
+		Y:         getLength(elt, "y", LengthModeHeight, lengthCtx, 0),
+		Text:      elt.TextContent(),
+		Viewport:  lengthCtx.ViewportSize(),
+		transform: ParseSVGTransform(transformAttr),
 	}
 }
 
-// ObjectBoundingBox returns an empty box. Phase scope: SVGText doesn't
-// yet measure its own glyph extents at layout time (the painter
-// measures at paint time via the font's actual metrics, same
-// division of labor as Blink's LayoutSVGText, which computes its
-// bounding box from InlineItems the painter also consumes). Nothing
-// in the 5 target reftests reads an SVGText's bounding box — no
-// gradient/pattern/mask/clip is applied to `<text>` in-scope — so this
-// is a safe placeholder, exactly like SVGContainer's pre-Phase-3 bbox.
+// ObjectBoundingBox returns the box of the text: its advance by its font's
+// ascent and descent around the baseline, as LayoutSVGText::ObjectBoundingBox
+// unites its text items' boxes (core/layout/svg/layout_svg_text.cc:285-310 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is empty until the painter
+// has measured the text (UpdateBoundingBox).
 func (t *SVGText) ObjectBoundingBox() geometry.RectF {
-	return geometry.RectF{}
+	return t.box
 }
 
-// StrokeBoundingBox is empty, as ObjectBoundingBox is: LayoutSVGText::
-// StrokeBoundingBox returns an empty box for an empty object bounding box,
-// and otherwise outsets it by the stroke width
-// (SVGLayoutSupport::ExtendTextBBoxWithStroke; layout_svg_text.cc:312-319,
-// svg_layout_support.cc:253-268 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// which applies once SVGText has a bounding box.
+// UpdateBoundingBox sets the object bounding box.
+//
+// no Blink analog: LayoutSVGText lays its text out in UpdateSVGLayout and
+// reads the box from the fragment items. louis14's SVG layout pass shapes no
+// text, so the painter, which does, gives the box before it reads the
+// transform that may depend on it.
+func (t *SVGText) UpdateBoundingBox(box geometry.RectF) {
+	t.box = box
+}
+
+// StrokeBoundingBox is the object bounding box outset by the stroke width
+// when the text has a stroke, and empty when that box is. Mirrors
+// LayoutSVGText::StrokeBoundingBox and SVGLayoutSupport::
+// ExtendTextBBoxWithStroke (layout_svg_text.cc:312-319,
+// svg_layout_support.cc:253-268 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t *SVGText) StrokeBoundingBox() geometry.RectF {
-	return geometry.RectF{}
+	if t.box.IsEmpty() {
+		return geometry.RectF{}
+	}
+	if t.Style == nil || t.Style.GetStroke().Kind == css.SVGPaintNone {
+		return t.box
+	}
+	return t.box.Outset(t.Style.GetStrokeWidth())
 }
 
-// LocalTransform returns identity. tryBuildSVGText (svg_root.go) rejects
-// any `<text>` carrying its own `transform` attribute back to the
-// SVGContainer fallback path, so an SVGText instance never actually
-// needs to represent one; a future phase can add transform-attribute
-// parsing the same way SVGContainer does if a broader-corpus test
-// needs it.
+// LocalTransform returns the parsed `transform` attribute; a specified CSS
+// transform replaces it at paint time (ElementTransform).
 func (t *SVGText) LocalTransform() geometry.AffineTransform {
-	return geometry.Identity()
+	return t.transform
 }
 
 // UpdateSVGLayout is a no-op, mirroring SVGShape's Phase-2-era

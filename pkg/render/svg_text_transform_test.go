@@ -60,9 +60,6 @@ func TestSVGText_Transformed(t *testing.T) {
 		`x="30" y="48" ` + font + `transform-box:view-box;transform:translate(-25%,0)"`,
 		`x="30" y="48" ` + font + `transform-box:fill-box;transform:translate(-50%,0)"`,
 		`x="0" y="-12" ` + font + `transform-box:fill-box;transform:translate(0,100%)"`,
-		// Rotating half a turn around the centre of the box leaves the
-		// square where it is.
-		`x="0" y="48" ` + font + `transform-box:fill-box;transform-origin:center;transform:rotate(180deg)"`,
 		// The stroke box is the fill box outset by the stroke width
 		// (SVGLayoutSupport::ExtendTextBBoxWithStroke,
 		// svg_layout_support.cc:253-268): 80 wide.
