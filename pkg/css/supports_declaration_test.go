@@ -52,6 +52,11 @@ func TestSupportsDeclaration_ValueIsParsed(t *testing.T) {
 		{"background-image", "linear-gradient(red, blue)", true},
 		{"column-count", "-1", false},
 		{"column-count", "2", true},
+		// A shorthand whose value is only initial values is still kept.
+		{"columns", "auto", true},
+		{"columns", "auto auto", true},
+		{"columns", "2", true},
+		{"columns", "normal", false},
 		{"width", "10px", true},
 		{"margin", "0", true},
 	} {
@@ -61,13 +66,31 @@ func TestSupportsDeclaration_ValueIsParsed(t *testing.T) {
 	}
 }
 
-// Every property @supports knows takes a CSS-wide keyword: the declaration
-// parser must keep it, or @supports would call a supported property
-// unsupported.
-func TestSupportsDeclaration_EveryKnownPropertyTakesInherit(t *testing.T) {
+// The declaration parser keeps a CSS-wide keyword for every property
+// @supports knows; one it kept nothing for would never be supported.
+func TestSupportsDeclaration_ParserKeepsEveryKnownProperty(t *testing.T) {
 	for property := range supportedCSSProperties {
-		if !isSupportedDeclaration(property, "inherit") {
-			t.Errorf("@supports (%s: inherit) = false, want true", property)
+		if len(parseDeclarations(property+":inherit").Declarations) == 0 {
+			t.Errorf("parseDeclarations(%s: inherit) kept nothing", property)
+		}
+	}
+}
+
+// columns sets both longhands, an omitted one to its initial value auto
+// (Columns::ParseShorthand, core/css/properties/shorthands/
+// shorthands_custom.cc:1941-1994 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestColumnsShorthand_SetsBothLonghands(t *testing.T) {
+	for _, tt := range []struct{ value, width, count string }{
+		{"auto", "auto", "auto"},
+		{"auto auto", "auto", "auto"},
+		{"2", "auto", "2"},
+		{"10em", "10em", "auto"},
+		{"10em 2", "10em", "2"},
+		{"auto 3 / 100px", "auto", "3"},
+	} {
+		d := parseDeclarations("columns:" + tt.value).Declarations
+		if d["column-width"] != tt.width || d["column-count"] != tt.count {
+			t.Errorf("columns: %s = width %q count %q, want %q %q", tt.value, d["column-width"], d["column-count"], tt.width, tt.count)
 		}
 	}
 }
