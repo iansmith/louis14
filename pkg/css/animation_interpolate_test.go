@@ -407,6 +407,10 @@ func TestConvertScale_MathFunctionFactor(t *testing.T) {
 		t.Errorf("scale: calc(3px) = %+v, want none", op)
 	}
 	assertTransformsEqual(t, "scale(calc(3))", "scale(3)")
+	// A value with no factor is not a scale value.
+	if op := convertScale(nil, calcContext{}); op != nil {
+		t.Errorf("convertScale of no factor = %+v, want nil", op)
+	}
 }
 
 // scale interpolates as three numbers, `none` taking the identity (1, 1, 1)
@@ -423,6 +427,11 @@ func TestKeyframeScale_InterpolatesAsThreeNumbers(t *testing.T) {
 	if got := sampleKeyframes(t, "scale", "none", "none", 0.5, nil); got != "none" {
 		t.Errorf("scale none->none = %q, want none", got)
 	}
+	// InterpolableNumber::Interpolate is from * (1 - progress) + to * progress
+	// (core/animation/interpolable_value.cc:105-115 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which stays finite between
+	// two factors clamped to the largest double.
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "calc(-1 / 0)", "calc(1 / 0)", 0.5, nil), 0, 0, 1)
 }
 
 // A keyframe that does not declare an animated property is a neutral
