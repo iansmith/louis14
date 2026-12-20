@@ -344,7 +344,7 @@ func (b *Box) CreatesStackingContext() bool {
 	// (4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 	//
 	// The allowsZIndex gate is Blink's AllowsZIndex (style_adjuster.cc:
-	// 1245-1251 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): only positioned
+	// 1246-1251 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): only positioned
 	// boxes and flex or grid items have it set, so a static-position box
 	// that is neither does NOT establish a stacking context with
 	// `will-change: z-index`.

@@ -12653,7 +12653,7 @@ func (s *Style) HasWillChangeAnyTransformProperty() bool {
 //
 // The `allowsZIndex` parameter gates the kZIndex contribution per Blink:
 // only positioned-or-flex/grid items have AllowsZIndex set
-// (style_adjuster.cc:1245-1251 @
+// (style_adjuster.cc:1246-1251 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a static-position non-flex/grid box
 // with `will-change: z-index` does NOT establish a stacking context.
 //
@@ -12743,11 +12743,10 @@ var willChangeInlineApplicableSet = map[string]bool{
 	"-webkit-mask-box-image-source": true,
 }
 
-// WillChangeEstablishesInlineContainingBlock is the inline-only variant of
-// WillChangeEstablishesFixedContainingBlock, filter hints included: it filters out properties that
-// don't apply to inline boxes (transform-family, contain, etc.) before
-// reporting CB establishment. Use this when the element is a non-replaced
-// inline. The transform-family/contain exclusion mirrors WPT's
+// WillChangeEstablishesInlineContainingBlock reports whether `will-change`
+// makes a non-replaced inline a containing block: it names a property of
+// willChangeInlineApplicableSet, which, unlike the fixed set, holds the
+// filter hints. The transform-family/contain exclusion mirrors WPT's
 // will-change-transform-inline.html assertion that
 // `will-change: transform` on a `<span>` does NOT create a CB.
 func (s *Style) WillChangeEstablishesInlineContainingBlock() bool {
