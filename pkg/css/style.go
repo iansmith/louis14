@@ -3081,6 +3081,20 @@ func allShorthandCovers(prop string) bool {
 	return cssLonghandProperties[prop] && prop != "direction" && prop != "unicode-bidi"
 }
 
+// absentPropertyInitialValues is the initial value, as text, of properties
+// that Style keeps at their initial value by not holding them, for a reader
+// that needs the value itself: the underlying value of an animation
+// (cssInterpolationEnvironment.underlyingValue). Each is
+// ComputedStyleInitialValues' (InitialOpacity, InitialTransform, InitialScale;
+// core/css/css_properties.json5 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// and equals its getter's absent-property fallback. It lists the properties a
+// reader has needed so far, not every property.
+var absentPropertyInitialValues = map[string]string{
+	"opacity":   "1",
+	"scale":     "none",
+	"transform": "none",
+}
+
 // nonDefaultInitialValues maps CSS longhand properties whose `initial` /
 // `unset` resolution must store the canonical initial value explicitly,
 // rather than deleting the property and relying on the getter fallback.
@@ -9617,6 +9631,23 @@ func parseScaleFactor(val string) (float64, bool) {
 	}
 	if num, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
 		return num, true
+	}
+	// A math function: CSSPrimitiveValue::ComputeNumber evaluates it and
+	// divides a percentage by 100 (core/css/css_primitive_value.cc:377-384 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The grammar is
+	// ConsumeNumberOrPercent's (Scale::ParseSingleValue,
+	// core/css/properties/longhands/longhands_custom.cc:8777-8790 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if IsMathFunction(val) {
+		stream := NewCSSParserTokenStream(strings.TrimSpace(val))
+		numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
+		if v := consumeMathFunction(stream, ValueRangeAll, true, numberOrPercent); v != nil && stream.AtEnd() {
+			f := v.ComputeValueInCanonicalUnit(calcContext{})
+			if !v.IsNumber() {
+				f /= 100
+			}
+			return f, true
+		}
 	}
 	return 0, false
 }
