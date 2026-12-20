@@ -56,8 +56,7 @@ type LayoutView struct {
 	// found needed.
 	hasHorizontalScrollbar, hasVerticalScrollbar bool
 	// scrollBox is the view's box, which carries its scroll offset and
-	// range (updateScrollBox; NodeBoxes keys the top-level view's by the
-	// Document node).
+	// range (updateScrollBox; NodeBoxes keys it by the Document node).
 	scrollBox *Box
 }
 

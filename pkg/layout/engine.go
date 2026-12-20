@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"louis14/pkg/css"
@@ -174,17 +175,9 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// the scroll state for the scroll bindings (NodeBoxes).
 	scrollDX, scrollDY := ctx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelative, rootWDM)
 	rootBox := fragmentToBox(result.Fragment, nil, rootPlacement.X-scrollDX, rootPlacement.Y-scrollDY)
-	// A fixed-position box the view contains is the view's child, not the
-	// root's: it is not in the view's scrolling contents and does not move
-	// with a relatively positioned root (louis14 hangs it off the root
-	// fragment, so both shifts are taken back).
-	if dx, dy := scrollDX-rootRelative.X, scrollDY-rootRelative.Y; (dx != 0 || dy != 0) && !layoutRoot.IsFixedContainer() {
-		for _, child := range rootBox.Children {
-			if child.Position == css.PositionFixed {
-				shiftBox(child, dx, dy)
-			}
-		}
-	}
+	// The fixed-position boxes the view contains take back the scroll and
+	// the root's relative offset.
+	shiftViewFixedBoxes(rootBox, scrollDX-rootRelative.X, scrollDY-rootRelative.Y)
 
 	// Phase 8: Apply sticky offsets. Louis14 is a static renderer (scroll=0);
 	// sticky elements that are above their top/left inset threshold are pushed
@@ -194,7 +187,6 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	applyStickyOffsets(rootBox, ctx.layoutViewContentRect())
 	le.lastStyles = computedStyles
 	le.lastNodeBoxes = buildNodeBoxIndex([]*Box{rootBox})
-	le.lastNodeBoxes[doc.Root] = ctx.LayoutView.ScrollBox()
 
 	return []*Box{rootBox}
 }
@@ -215,7 +207,9 @@ func (le *LayoutEngine) NodeBoxes() map[*html.Node]*Box {
 // buildNodeBoxIndex walks the box tree and returns a map from DOM node to the
 // first (principal) box produced by that node. Anonymous boxes and line boxes
 // are skipped. When an element produces multiple fragments (split inlines,
-// continuations), the first one encountered wins.
+// continuations), the first one encountered wins. A document's view, the
+// top-level one and each frame's, is indexed by its Document node
+// (Box.frameView).
 func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 	idx := make(map[*html.Node]*Box)
 	var walk func(*Box)
@@ -227,6 +221,9 @@ func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 			if _, ok := idx[b.Node]; !ok {
 				idx[b.Node] = b
 			}
+		}
+		if view := b.frameView(); view != nil {
+			idx[view.Node] = view
 		}
 		for _, c := range b.Children {
 			walk(c)
@@ -343,7 +340,7 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	}
 	htmlContent, baseDir := src.Srcdoc, ctx.BaseDir
 	if src.URL != "" {
-		if ctx.DocumentFetcher == nil {
+		if ctx.DocumentFetcher == nil || isSelfReferentialURL(src.URL, ctx.FrameAncestorURLs) {
 			return nil
 		}
 		var err error
@@ -361,6 +358,30 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	doc.BaseDir, doc.Source = baseDir, src
 	owner.NestedDocument = doc
 	return doc
+}
+
+// isSelfReferentialURL reports whether a frame must not be loaded from uri
+// because two of the frames around it, ancestorURLs, were already loaded
+// from it: one level of self-reference is allowed, a second is not, which
+// ends the recursion of a document that embeds itself. Mirrors
+// NavigationRequest::IsSelfReferentialURL
+// (content/browser/renderer_host/navigation_request.cc:9029-9057 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the caller exempts srcdoc
+// documents as Blink does about: URLs. Divergences: URLs are compared
+// whole, not ignoring the fragment (EqualsIgnoringRef), and the top-level
+// document's URL is not known to layout, so a page that embeds itself is
+// loaded one level deeper than in Chrome.
+func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
+	foundSelfReference := false
+	for _, ancestor := range ancestorURLs {
+		if ancestor == uri {
+			if foundSelfReference {
+				return true
+			}
+			foundSelfReference = true
+		}
+	}
+	return false
 }
 
 // layoutNestedDocument styles and lays out a nested (iframe/object)
@@ -403,16 +424,27 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 
 		HideScrollbars:                ctx.HideScrollbars,
 		FrameViewCannotHaveScrollbars: scrollbarsOff,
+		FrameAncestorURLs:             ctx.FrameAncestorURLs,
+	}
+	if doc.Source.URL != "" {
+		// Clipped, so that sibling frames do not share the appended slot.
+		nestedCtx.FrameAncestorURLs = append(slices.Clip(ctx.FrameAncestorURLs), doc.Source.URL)
 	}
 
 	result, rootSpace, rootOffset := layoutRootInView(nestedCtx, layoutRoot, false)
 	if result == nil || result.Fragment == nil {
 		return nil
 	}
-	// louis14 never scrolls a frame's view, but the view has a scroll
-	// range, and where in it the unscrolled document sits is where its
-	// scrollbar thumbs are.
-	nestedCtx.LayoutView.updateScrollBox(doc.Root, html.ScrollOffset{}, result.Fragment, rootOffset, rootRelativeOffset(result, rootSpace), rootSpace.WritingDirection)
+	// The frame's LayoutView scrolls its document as the top-level one
+	// does (LayoutEngine.Layout): each LocalFrameView has its own layout
+	// viewport, its LayoutView's scrollable area
+	// (LocalFrameView::LayoutViewport, core/frame/local_frame_view.cc:
+	// 4477-4480 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The requested
+	// offset is on the frame's Document node, and the scrolled content
+	// offset moves the root; fragmentToBox takes it back off the
+	// fixed-position boxes the view contains (shiftViewFixedBoxes).
+	scrollDX, scrollDY := nestedCtx.LayoutView.updateScrollBox(doc.Root, doc.Root.ScrollOffset, result.Fragment, rootOffset, rootRelativeOffset(result, rootSpace), rootSpace.WritingDirection)
+	rootOffset = PhysicalOffset{X: rootOffset.X - scrollDX, Y: rootOffset.Y - scrollDY}
 	layoutRoot.TreeScopeSVGResources = treeScopeSVGResources(doc.Root, computedStyles, nestedCtx.SVGRoots)
 
 	return &NestedDocumentResult{
@@ -638,6 +670,12 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		childAbsX := contentX + childLink.Offset.LeftF64()
 		childAbsY := contentY + childLink.Offset.TopF64()
 		childBox := fragmentToBox(childLink.Fragment, box, childAbsX, childAbsY)
+		if view := childBox.frameView(); view != nil {
+			// The root of a frame's document: layoutNestedDocument placed
+			// it scrolled, with the boxes its view contains.
+			dx, dy := ScrolledContentOffset(view.ScrollOffset)
+			shiftViewFixedBoxes(childBox, dx, dy)
+		}
 		box.Children = append(box.Children, childBox)
 	}
 
@@ -738,6 +776,35 @@ func computeStickyOffset(box *Box, sp stickyScrollport) (dx, dy float64) {
 	}
 
 	return dx, dy
+}
+
+// frameView returns the box of the view b is the document element's box
+// in — the LayoutView's, which carries the view's scroll offset and range
+// and whose node is the Document node — or nil for any other box.
+func (b *Box) frameView() *Box {
+	if root := b.LayoutNode; root.IsDocumentElement() {
+		if view := root.LayoutView(); view != nil {
+			return view.ScrollBox()
+		}
+	}
+	return nil
+}
+
+// shiftViewFixedBoxes moves the fixed-position boxes the view contains by
+// (dx, dy), rootBox being the document element's box: such a box is the
+// view's child, not the root's, so it is not in the view's scrolling
+// contents (louis14 hangs it off the root fragment, so the shift the root
+// got is taken back). A root that contains fixed-position boxes keeps its
+// own.
+func shiftViewFixedBoxes(rootBox *Box, dx, dy float64) {
+	if (dx == 0 && dy == 0) || rootBox.LayoutNode.IsFixedContainer() {
+		return
+	}
+	for _, child := range rootBox.Children {
+		if child.Position == css.PositionFixed {
+			shiftBox(child, dx, dy)
+		}
+	}
 }
 
 // shiftBox recursively shifts a box and all its descendants by (dx, dy).

@@ -398,8 +398,11 @@ func (ctx *domContext) documentProxy(doc *html.Document) goja.Value {
 }
 
 // windowProxy builds the window-like object HTMLFrameOwnerElement::
-// contentWindow returns for a nested document: its document, and
-// window/self referring back to itself.
+// contentWindow returns for a nested document: its document, window/self
+// referring back to itself, and the scrolling of the frame's view
+// (registerWindowScroll). It is an object of the embedding page's scope
+// over the frame's document: the globals of the frame's own scripts
+// (Engine.loadChildFrame) are not on it.
 func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 	if v, ok := ctx.windowProxies[doc]; ok {
 		return v
@@ -408,6 +411,7 @@ func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 	_ = win.Set("document", ctx.documentProxy(doc))
 	_ = win.Set("window", win)
 	_ = win.Set("self", win)
+	registerWindowScroll(ctx, win, doc)
 	ctx.windowProxies[doc] = win
 	return win
 }
@@ -904,7 +908,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// layout updater the requested offset reads back as stored.
 		var offset html.ScrollOffset
 		if e.isScrollingElement() {
-			offset = e.ctx.viewportScrollOffset()
+			offset = e.ctx.viewportScrollOffset(e.ctx.doc)
 		} else {
 			offset = e.ctx.scrollOffset(e.node)
 		}
@@ -2008,7 +2012,7 @@ func scrollToOptionsArguments(vm *goja.Runtime, iface, method string, call goja.
 // (:3161), an element's own offset is not rounded to whole pixels.
 func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
 	if e.isScrollingElement() {
-		e.ctx.scrollFrameTo(left, top)
+		e.ctx.scrollFrameTo(e.ctx.doc, left, top)
 		return
 	}
 	e.ctx.setProgrammaticScrollOffset(e.node, left, top)
@@ -2025,30 +2029,30 @@ func snapScrollOffsetToPhysicalPixels(v float64) float64 {
 	return math.Round(v)
 }
 
-// scrollFrameTo sets the layout viewport's scroll offset — the LayoutView's
-// scrollable area, whose offset is on the Document node — on the axes given
-// (nil keeps that axis), rounded to whole pixels. Mirrors
+// scrollFrameTo sets the scroll offset of doc's layout viewport — the
+// LayoutView's scrollable area, whose offset is on the Document node — on
+// the axes given (nil keeps that axis), rounded to whole pixels. Mirrors
 // Element::ScrollFrameTo and LocalDOMWindow::scrollTo, which do the same
 // (dom/element.cc:3216-3254; frame/local_dom_window.cc:2000-2066 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); every offset a scrollable
 // area with integer offsets stores is rounded, a relative scroll's too
 // (ScrollableArea::ScrollOffsetChanged, core/scroll/scrollable_area.cc:
 // 617-628, same SHA).
-func (ctx *domContext) scrollFrameTo(left, top *float64) {
+func (ctx *domContext) scrollFrameTo(doc *html.Document, left, top *float64) {
 	for _, v := range []*float64{left, top} {
 		if v != nil {
 			*v = snapScrollOffsetToPhysicalPixels(*v)
 		}
 	}
-	ctx.setProgrammaticScrollOffset(ctx.doc.Root, left, top)
+	ctx.setProgrammaticScrollOffset(doc.Root, left, top)
 }
 
-// viewportScrollOffset is the layout viewport's scroll offset as script
-// reads it: the offset an up-to-date layout clamped, in whole pixels
+// viewportScrollOffset is the scroll offset of doc's layout viewport as
+// script reads it: the offset an up-to-date layout clamped, in whole pixels
 // (ScrollableArea::GetWebExposedScrollOffset, core/scroll/
 // scrollable_area.cc:1453-1461 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (ctx *domContext) viewportScrollOffset() html.ScrollOffset {
-	offset := ctx.scrollOffset(ctx.doc.Root)
+func (ctx *domContext) viewportScrollOffset(doc *html.Document) html.ScrollOffset {
+	offset := ctx.scrollOffset(doc.Root)
 	return html.ScrollOffset{
 		X: snapScrollOffsetToPhysicalPixels(offset.X),
 		Y: snapScrollOffsetToPhysicalPixels(offset.Y),
@@ -2121,8 +2125,15 @@ func (ctx *domContext) scrollOffset(node *html.Node) html.ScrollOffset {
 // contentFrameDocument returns the nested document of an <iframe> or
 // <object> (HTMLFrameOwnerElement's content frame), or nil.
 func (e *elementAccessor) contentFrameDocument() *html.Document {
-	if e.node.TagName == "iframe" || e.node.TagName == "object" {
-		return e.node.NestedDocument
+	return contentFrameDocument(e.node)
+}
+
+// contentFrameDocument returns the document of node's content frame: the
+// nested document of an <iframe> or <object>, nil for any other node and
+// for a frame owner with none.
+func contentFrameDocument(node *html.Node) *html.Document {
+	if node.TagName == "iframe" || node.TagName == "object" {
+		return node.NestedDocument
 	}
 	return nil
 }

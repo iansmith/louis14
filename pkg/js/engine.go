@@ -46,6 +46,10 @@ type Engine struct {
 	// Execute: the frame lifecycle updates style and layout through it.
 	ctx *domContext
 
+	// isChildFrame is true for the engine of a child frame's document
+	// (loadChildFrame).
+	isChildFrame bool
+
 	// needsLayoutTreeUpdate is true when script has run since the frame
 	// lifecycle last updated style, so the next lifecycle update must
 	// (updateAllLifecyclePhases). It stands in for
@@ -398,10 +402,16 @@ func (e *Engine) ExecuteWithLayout(doc *html.Document, first *layout.LayoutEngin
 // needs. The screenshot is taken two frames after the load event whether or
 // not the document has script (waitLoad), and only a playing animation makes
 // that moment differ from the first layout pass, so a document with neither
-// skips Execute.
+// skips Execute. The scripts of the documents its frames embed, loaded by
+// the first layout pass, are the page's work too (loadChildFrames).
 func HasScriptWork(doc *html.Document) bool {
-	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != "" ||
-		doc.Timeline().AnimationsNeedingUpdateCount() > 0
+	return hasScriptsInFrameTree(doc) || doc.Timeline().AnimationsNeedingUpdateCount() > 0
+}
+
+// hasScripts reports whether doc has script of its own to run: its scripts
+// or a <body onload="..."> handler.
+func hasScripts(doc *html.Document) bool {
+	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != ""
 }
 
 // bodyOnloadHandler returns the source of the <body onload="..."> event
@@ -451,7 +461,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 
 	e.registerImageConstructor(ctx)
 	registerWindowViewportSize(e.vm, ctx)
-	registerWindowScroll(e.vm, ctx)
+	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
 
 	// Animations notify a finished state in a microtask.
 	doc.EnqueueMicrotask = e.enqueueMicrotask
@@ -528,6 +538,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 		return nil
 	})
 
+	// The document's child frames load before it completes.
+	runLoadTask(func() error {
+		e.loadChildFrames(doc)
+		return nil
+	})
+
 	// The document is complete (Document::CheckCompletedInternal,
 	// document.cc:4374-4375), then the window load event: window.onload, then the <body
 	// onload="..."> attribute (per HTML, an event handler for the Window's
@@ -574,6 +590,11 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// document.fonts.ready.
 	ctx.fonts.signalReady(runLoadTask)
 
+	if e.isChildFrame {
+		// The page's event loop is its top-level document's
+		// (loadChildFrame).
+		return e.firstErr
+	}
 	// The page has loaded: the wait for the screenshot begins, and the
 	// event loop runs the page's timers and animation frames until it ends.
 	e.waitLoad()
@@ -657,10 +678,12 @@ func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
 }
 
-// registerWindowScroll defines the window's viewport scrolling
-// (core/frame/window.idl:134-143 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which acts on the layout
-// viewport, as the scrolling element's scrollLeft / scrollTop do.
+// registerWindowScroll defines on window, the window of doc, its viewport
+// scrolling (core/frame/window.idl:134-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which acts on doc's layout
+// viewport, as the scrolling element's scrollLeft / scrollTop do. window
+// is the global object for the document script runs in and a
+// contentWindow object for a frame's (windowProxy).
 //
 //   - scrollX, scrollY and their aliases pageXOffset, pageYOffset
 //     (LocalDOMWindow::scrollX / scrollY, core/frame/local_dom_window.cc:
@@ -675,11 +698,11 @@ func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 //
 // Not ported: the scroll behavior (every scroll is instant) and scroll
 // snap.
-func registerWindowScroll(vm *goja.Runtime, ctx *domContext) {
-	window := vm.GlobalObject()
+func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Document) {
+	vm := ctx.vm
 	accessor := func(name string, axis func(html.ScrollOffset) float64) {
 		_ = window.DefineAccessorProperty(name, vm.ToValue(func(goja.FunctionCall) goja.Value {
-			return vm.ToValue(axis(ctx.viewportScrollOffset()))
+			return vm.ToValue(axis(ctx.viewportScrollOffset(doc)))
 		}), vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			_ = window.DefineDataProperty(name, call.Argument(0), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
 			return goja.Undefined()
@@ -694,15 +717,16 @@ func registerWindowScroll(vm *goja.Runtime, ctx *domContext) {
 
 	scrollTo := func(method string) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
-			ctx.scrollFrameTo(scrollToOptionsArguments(vm, "Window", method, call))
+			left, top := scrollToOptionsArguments(vm, "Window", method, call)
+			ctx.scrollFrameTo(doc, left, top)
 			return goja.Undefined()
 		}
 	}
-	vm.Set("scrollTo", scrollTo("scrollTo"))
-	vm.Set("scroll", scrollTo("scroll"))
-	vm.Set("scrollBy", func(call goja.FunctionCall) goja.Value {
+	_ = window.Set("scrollTo", scrollTo("scrollTo"))
+	_ = window.Set("scroll", scrollTo("scroll"))
+	_ = window.Set("scrollBy", func(call goja.FunctionCall) goja.Value {
 		left, top := scrollToOptionsArguments(vm, "Window", "scrollBy", call)
-		current := ctx.scrollOffset(ctx.doc.Root)
+		current := ctx.scrollOffset(doc.Root)
 		x, y := current.X, current.Y
 		if left != nil {
 			x += normalizeNonFiniteScroll(*left)
@@ -710,7 +734,7 @@ func registerWindowScroll(vm *goja.Runtime, ctx *domContext) {
 		if top != nil {
 			y += normalizeNonFiniteScroll(*top)
 		}
-		ctx.scrollFrameTo(&x, &y)
+		ctx.scrollFrameTo(doc, &x, &y)
 		return goja.Undefined()
 	})
 }
