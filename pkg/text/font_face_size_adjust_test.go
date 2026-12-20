@@ -77,3 +77,34 @@ func TestFontFaceSizeAdjustScalesMetricOverrides(t *testing.T) {
 		t.Errorf("line spacing = %v, want 17 (10 + 5 + 2)", got)
 	}
 }
+
+// TestFontSizeAdjustPreemptsSizeAdjustDescriptor: for a style with a
+// font-size-adjust other than none, a face's size-adjust descriptor has no
+// effect: the face is instantiated at the style's (font-size-adjusted) size.
+// Mirrors FontDescription::SizeAdjustedFontDescription returning the
+// description as it is when HasSizeAdjust() (platform/fonts/
+// font_description.cc:297-298 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontSizeAdjustPreemptsSizeAdjustDescriptor(t *testing.T) {
+	fc := DefaultFontConfig()
+	fc.Registry = NewFontRegistry()
+	sizeAdjustFace(t, fc.Registry, "size-adjust: 150%; ascent-override: 50%;")
+	pathFor := func(fc FontConfig) string {
+		return fc.FontPathForCovering("custom-font", weightOf(400), false, false, true, css.FontSynthesisStyleAuto, 'A')
+	}
+	for _, tc := range []struct {
+		hasSizeAdjust           bool
+		wantAdvance, wantAscent float64
+	}{
+		{false, 30, 15},
+		{true, 20, 10},
+	} {
+		path := pathFor(fc.WithFontSizeAdjust(tc.hasSizeAdjust))
+		if w, _ := MeasureText("A", 20, path, nil); w.Float64() != tc.wantAdvance {
+			t.Errorf("font-size-adjust %t: advance of \"A\" at 20px = %v, want %v", tc.hasSizeAdjust, w.Float64(), tc.wantAdvance)
+		}
+		// The face's other descriptors stay.
+		if got := FontAscentFromFont(20, path, fc.Registry); got != tc.wantAscent {
+			t.Errorf("font-size-adjust %t: ascent = %v, want %v", tc.hasSizeAdjust, got, tc.wantAscent)
+		}
+	}
+}

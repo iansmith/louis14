@@ -245,6 +245,21 @@ type FontConfig struct {
 	MonoBold   string
 	Ahem       string        // Special test font where all glyphs are 1em x 1em squares
 	Registry   *FontRegistry // Optional web font registry for @font-face fonts
+	// hasSizeAdjust: see WithFontSizeAdjust.
+	hasSizeAdjust bool
+}
+
+// WithFontSizeAdjust returns fc for the fonts of a style whose
+// font-size-adjust is other than none (hasSizeAdjust: Blink's
+// FontDescription::HasSizeAdjust, platform/fonts/font_description.h:226 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the @font-face faces of such a
+// style are the ones without their size-adjust descriptor, as
+// FontDescription::SizeAdjustedFontDescription leaves the description of
+// such a style alone (font_description.cc:297-298 @ the same SHA). See
+// EffectiveFontSize.
+func (fc FontConfig) WithFontSizeAdjust(hasSizeAdjust bool) FontConfig {
+	fc.hasSizeAdjust = hasSizeAdjust
+	return fc
 }
 
 // DefaultFontsDir returns the fonts directory relative to this source file.
