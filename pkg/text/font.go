@@ -22,6 +22,11 @@ import (
 // is shaped and measured with: Blink's Font, a FontDescription with its
 // FontFallbackList (font.h). Each character is shaped with the first font
 // of the list that has a glyph for it (HarfBuzzShaper).
+//
+// Layout and paint do not use it yet: they measure and draw a text with one
+// font (MeasureText, ShapeAdvancesMixed, UprightVerticalAdvances) and switch
+// to Font together, so that a text is never measured in a font it is not
+// drawn in.
 type Font struct {
 	fontFallbackList *FontFallbackList
 	// keyID is cacheKeyID's result, 0 until asked for.

@@ -843,10 +843,8 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // harfbuzz_face.cc:359-372); ShapeResult keeps each glyph's unrounded
 // advance against its character (ShapeResult::ComputeGlyphPositions,
 // platform/fonts/shaping/shape_result.cc:1715-1764), all @
-// 5992657f556bcd9d207a4aca187488462f027cab. Layout reads the same advances
-// run by run in each run's font (Font.MeasureTextVertical,
-// uprightVerticalGlyphShaper); paint reads these, of the one font it draws
-// with.
+// 5992657f556bcd9d207a4aca187488462f027cab. Layout (MeasureTextVerticalFromFont)
+// and paint both read these advances, so they cannot drift apart.
 //
 // louis14 shapes the text once top-to-bottom through the layout that owns
 // the font's FontID, then reads AdvanceHeight for each shaped glyph — the
@@ -861,12 +859,14 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // ShapeUprightVertical is the shaping with font fallback.
 func UprightVerticalAdvances(text string, fontSize float64, fontPath string) []float64 {
 	advances := make([]float64, utf8.RuneCountInString(text))
-	glyphs, shaped := uprightVerticalGlyphShaper(fontSize).shape(fontPath, text, false)
+	shaper := uprightVerticalGlyphShaper(fontSize)
+	glyphs, shaped := shaper.shape(fontPath, text, false)
 	if !shaped {
 		// The font cannot shape: every character is the .notdef glyph.
-		notdef := fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData().AdvanceHeight(0)
-		for i := range advances {
-			advances[i] = notdef
+		i := 0
+		for _, c := range text {
+			advances[i] = shaper.unopenedAdvance(fontPath, c)
+			i++
 		}
 		return advances
 	}

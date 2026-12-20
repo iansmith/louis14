@@ -2984,7 +2984,7 @@ func createLineBoxEx(
 			// fragments since the rasterizer draws each text fragment at a
 			// fixed inline offset, while Blink mutates per-glyph offsets in
 			// ShapeResult.
-			font := resolveFont(rStyle, fonts)
+			fontPath := resolveFontPath(rStyle, fonts)
 			// CSS 2.1 §9.4.3: text moves by the relative offsets of the
 			// inline boxes enclosing it (relativeOffset). The block container
 			// is not one of them: its own parent shifts it.
@@ -3042,11 +3042,11 @@ func createLineBoxEx(
 				}
 				// Measure once for the space character; Ahem at 16px is 16px.
 				features := text.GetFontFeatures(rStyle)
-				spaceWidth := measureTextContent(" ", fontSize, font, features, letterSpacing, 0, false)
+				spaceWidth := measureTextContent(" ", fontSize, fontPath, features, letterSpacing, 0, false)
 				piecePos := inlinePos
 				pieces := strings.Split(content, " ")
 				for i, piece := range pieces {
-					pieceWidth := measureTextContent(piece, fontSize, font, features, letterSpacing, 0, false)
+					pieceWidth := measureTextContent(piece, fontSize, fontPath, features, letterSpacing, 0, false)
 					if i > 0 {
 						// Emit a "space" fragment for inter-word painting
 						// continuity (carries any decoration). Empty content
