@@ -522,28 +522,34 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if !isBreakOpportunityRune(r) || !lb.autoWrapsAt(textStart) {
 		return false
 	}
-	// A space that ends a ruby column is glued to what follows the ruby.
-	return !(isCSSCollapsibleSpace(r) && lb.rubyColumnClosesAfterText(textStart))
+	// A U+0020 that ends a ruby column's last text is glued to what follows
+	// the ruby, unless a line may break between an alphabetic and that.
+	if r == ' ' && lb.rubyColumnClosesAfterText(textStart) {
+		next, _ := utf8.DecodeRuneInString(lb.itemsData.TextContent[textStart:])
+		return mayBreakAfterAlphabeticBefore(next)
+	}
+	return true
 }
 
 // rubyColumnClosesAfterText reports whether the text item ending at offset
-// is followed there by the close of a ruby column.
+// is followed there by the close of its ruby column.
 //
-// A space ending that item then gives no break opportunity at offset. Blink
-// asks whether it may break after a text item past the bidi control a ruby
-// column wrote after it (LineBreaker::CanBreakAfter and
+// Blink asks whether the line may break after such an item past the bidi
+// control the column close wrote (LineBreaker::CanBreakAfter and
 // IgnorableBidiControlLength, inline/line_breaker.cc:1223-1228, :1301-1323
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where the character before
-// is the control: class CM, which after a space stands for an alphabetic
-// (UAX#14 LB10). louis14 strips the controls from TextContent
-// (StripBidiControls), so the column close item stands for its control.
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The character before the
+// query is then the control: class CM, which after a space (class SP)
+// stands for an alphabetic (UAX#14 LB10). louis14 strips the controls from
+// TextContent (StripBidiControls), so the close item stands for its
+// control; startsAfterBreakOpportunity applies the rule.
 //
-// Known gap: after an alphabetic Blink's iterator still breaks before an
-// ideograph; this breaker has no such opportunity to give.
-//
-// Only the close: the same Blink code looks past a column's opening
-// control, but what Chrome does with a space before a ruby is not
-// established here.
+// A ruby line placeholder before the close ends the scan with false:
+//   - The item is the base of a column with ruby-text. Blink decides the
+//     break after that column from the base text itself, and a base ending
+//     in a space is breakable (CanBreakAfterRubyColumn, :3640-3665).
+//   - Another column opens there (a placeholder follows every column open).
+//     The same Blink code looks past an opening control, but what Chrome
+//     does with a space before a ruby is not established here.
 func (lb *LineBreaker) rubyColumnClosesAfterText(offset int) bool {
 	items := lb.itemsData.Items
 	i := lb.itemIndexAt(offset - 1)
@@ -551,11 +557,23 @@ func (lb *LineBreaker) rubyColumnClosesAfterText(offset int) bool {
 		return false
 	}
 	for j := i + 1; j < len(items) && items[j].EndOffset == offset; j++ {
-		if items[j].Type == InlineItemCloseRubyColumn {
+		switch items[j].Type {
+		case InlineItemCloseRubyColumn:
 			return true
+		case InlineItemRubyLinePlaceholder:
+			return false
 		}
 	}
 	return false
+}
+
+// mayBreakAfterAlphabeticBefore reports whether UAX#14 allows a break
+// between an alphabetic (class AL) and r, for the classes this breaker
+// knows: before replaced content (U+FFFC, LB20) and before the ideographic
+// classes (LB31), taken as the Han, kana and Hangul scripts. Small kana
+// (class CJ) count as ideographic, as under line-break: auto.
+func mayBreakAfterAlphabeticBefore(r rune) bool {
+	return r == '\uFFFC' || unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul)
 }
 
 // isBreakOpportunityRune reports whether r itself marks a line-break

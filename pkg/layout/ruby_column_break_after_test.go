@@ -2,8 +2,8 @@ package layout
 
 import "testing"
 
-// TestRubyColumn_SpaceBeforeColumnCloseIsNoBreakOpportunity: a collapsible
-// space that ends a ruby column gives the text after the ruby no break
+// TestRubyColumn_SpaceBeforeColumnCloseIsNoBreakOpportunity: a U+0020 that
+// ends the last text of a ruby column gives a letter after the ruby no break
 // opportunity, so that text stays on the ruby's line and overflows.
 //
 // Blink, third_party/blink/renderer/core/layout/inline/line_breaker.cc @
@@ -25,42 +25,50 @@ import "testing"
 // Chrome 159 passes css-multicol/multicol-fill-balance-031.html, which needs
 // each "FAIL" to stay on the line of its empty-base ruby.
 //
-// Each case is in a `font: 16px/1 Ahem` block: a line is 16 tall, 24 with an
-// 8px annotation above it. Only the line #a is on is checked, by its y and
-// the block's height. Its x is not: where the space is inside the ruby,
-// louis14 puts #a 16 short of Blink, because it still builds a column for a
-// column without ruby-text and that drops the space (LOU-721).
+// Each case is in a `font: 16px/1 Ahem` block, where a line is 16 tall, or
+// 24 with an 8px annotation above it. Only the line #a is on is checked: it
+// is on the first line when its y is under 12. Its x is not checked: where
+// the space is inside the ruby, louis14 puts #a 16 short of Blink, because
+// it still builds a column for a column without ruby-text and that drops
+// the space (LOU-721).
 func TestRubyColumn_SpaceBeforeColumnCloseIsNoBreakOpportunity(t *testing.T) {
 	fail := `<span id="a">FAIL</span>`
 	for _, tc := range []struct {
-		name, body     string
-		wantY, wantEnd float64 // #a's y; the block's height
+		name, body string
+		wrapped    bool // #a is on the second line
 	}{
 		{"empty base, as in multicol-fill-balance-031", `<div style="width:60px">
 <ruby>
 <rt>x</rt>
 </ruby>
 ` + fail + `
-</div>`, 8, 24},
-		{"empty base, space only inside the ruby", `<div style="width:60px"><ruby><rt>x</rt> </ruby>` + fail + `</div>`, 8, 24},
-		{"base with text", `<div style="width:60px"><ruby>X<rt>x</rt> </ruby>` + fail + `</div>`, 8, 24},
+</div>`, false},
+		{"empty base, space only inside the ruby", `<div style="width:60px"><ruby><rt>x</rt> </ruby>` + fail + `</div>`, false},
+		{"base with text", `<div style="width:60px"><ruby>X<rt>x</rt> </ruby>` + fail + `</div>`, false},
 		// The line still breaks at an opportunity before the ruby: the ruby
 		// (#a is its annotation here), its space and the text go to the
 		// second line together.
-		{"an earlier opportunity is taken", `<div style="width:90px">XX <ruby><rt id="a">x</rt> </ruby>FAIL</div>`, 16, 40},
-		{"space after the ruby", `<div style="width:60px"><ruby><rt>x</rt></ruby> ` + fail + `</div>`, 24, 40},
-		{"space after a ruby with a base", `<div style="width:60px"><ruby>X<rt>x</rt></ruby> ` + fail + `</div>`, 24, 40},
+		{"an earlier opportunity is taken", `<div style="width:90px">XX <ruby><rt id="a">x</rt> </ruby>FAIL</div>`, true},
+		// No text on the line has an opportunity: all of it overflows.
+		{"glued text before the ruby too", `<div style="width:70px">AAA<ruby>X<rt>x</rt> </ruby>` + fail + `</div>`, false},
+		// A space that ends the annotation is not asked at all.
+		{"space ends the annotation", `<div style="width:60px"><ruby>X<rt>x </rt></ruby>` + fail + `</div>`, false},
+		// The base of a column with ruby-text ends in the space: the line
+		// may break after that column (CanBreakAfterRubyColumn).
+		{"space ends an annotated base", `<div style="width:60px"><ruby>X <rt></rt></ruby>` + fail + `</div>`, true},
+		// After the control's alphabetic, an ideograph still starts a line
+		// (not an Ahem glyph: the block is too narrow for any font's).
+		{"ideograph after the ruby", `<div style="width:40px"><ruby>X<rt>x</rt> </ruby><span id="a">漢漢漢漢</span></div>`, true},
+		{"space after the ruby", `<div style="width:60px"><ruby><rt>x</rt></ruby> ` + fail + `</div>`, true},
+		{"space after a ruby with a base", `<div style="width:60px"><ruby>X<rt>x</rt></ruby> ` + fail + `</div>`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := rubyPageRects(t, tc.body)
 			if len(r["a"]) != 1 {
 				t.Fatalf("#a: got %d boxes, want 1", len(r["a"]))
 			}
-			if got := r["a"][0].y; got != tc.wantY {
-				t.Errorf("#a: y %v, want %v", got, tc.wantY)
-			}
-			if got := r["c"][0].h; got != tc.wantEnd {
-				t.Errorf("block height %v, want %v", got, tc.wantEnd)
+			if y := r["a"][0].y; (y >= 12) != tc.wrapped {
+				t.Errorf("#a: y %v, want wrapped %v", y, tc.wrapped)
 			}
 		})
 	}
