@@ -156,16 +156,10 @@ func (sp *svgShapePainter) paint() {
 	// apply the mask, and DrawImage the buffer back. Mirrors Blink's
 	// SVGShapePainter dispatch to SVGMaskPainter when the shape
 	// carries a mask.
-	if style != nil && !sp.ctx.clipPathContent {
-		if maskVal := style.GetMaskImage(); maskVal != "" && maskVal != "none" {
-			if id, ok := css.ParseURLReference(maskVal); ok {
-				if sp.ctx.Resources != nil {
-					if masker, found := sp.ctx.Resources.LookupMasker(id); found && masker != nil && masker.CycleState() != svg.SVGCycleHasCycle {
-						sp.paintWithSVGMask(masker, op, willFill, willStroke)
-						return
-					}
-				}
-			}
+	if !sp.ctx.clipPathContent {
+		if masker := lookupSVGElementMasker(sp.ctx, style); masker != nil {
+			sp.paintWithSVGMask(masker, op, willFill, willStroke)
+			return
 		}
 	}
 
@@ -271,13 +265,50 @@ func (sp *svgShapePainter) paintWithSVGMask(masker *svg.SVGResourceMasker, op *s
 	if willStroke && sp.shape.Style != nil {
 		userBBox = userBBox.Outset(sp.shape.Style.GetStrokeWidth())
 	}
-	// The shape and its mask rasterize in device pixels, through the draw
+	paintSVGContentWithMask(sp.ctx, masker, userBBox, sp.shape.FillBoundingBox, func(childCtx *svgPaintContext) bool {
+		childOp := newSVGObjectPainter(childCtx.dc, op.style).withResources(
+			op.resources, op.refBox, op.lengthCtx,
+		)
+		return sp.rasterizeShape(childCtx, childOp, willFill, willStroke, sp.shape.Style)
+	})
+}
+
+// lookupSVGElementMasker returns the <mask> an SVG element's `mask:
+// url(#id)` resolves to, nil when the style has none, it does not resolve
+// or the mask is in a reference cycle.
+func lookupSVGElementMasker(pctx *svgPaintContext, style *css.Style) *svg.SVGResourceMasker {
+	if style == nil || pctx.Resources == nil {
+		return nil
+	}
+	maskVal := style.GetMaskImage()
+	if maskVal == "" || maskVal == "none" {
+		return nil
+	}
+	id, ok := css.ParseURLReference(maskVal)
+	if !ok {
+		return nil
+	}
+	masker, found := pctx.Resources.LookupMasker(id)
+	if !found || masker == nil || masker.CycleState() == svg.SVGCycleHasCycle {
+		return nil
+	}
+	return masker
+}
+
+// paintSVGContentWithMask paints an SVG element's content (a shape's fill
+// and stroke, an <image>'s image) under masker: paintContent draws it into
+// an offscreen buffer covering userBBox, the content's extent in user
+// space; the mask, resolved against referenceBox (the element's reference
+// box for effects), modulates the buffer, which is composited back. When
+// paintContent reports false, nothing is painted.
+func paintSVGContentWithMask(pctx *svgPaintContext, masker *svg.SVGResourceMasker, userBBox, referenceBox geometry.RectF, paintContent func(*svgPaintContext) bool) {
+	// The content and its mask rasterize in device pixels, through the draw
 	// context's whole matrix (an ancestor CSS transform or perspective
 	// included), so the buffer composites as is. Its device bbox is the part
-	// of the shape in front of the camera (projectRectInFront), under the
+	// of the content in front of the camera (projectRectInFront), under the
 	// clip. Paint servers map user space through the matrix's affine part,
 	// which is exact only for an affine matrix (LOU-778).
-	toDevice := drawContextTransform(sp.ctx.dc)
+	toDevice := drawContextTransform(pctx.dc)
 	deviceBBox, ok := projectRectInFront(toDevice, userBBox)
 	if !ok {
 		return
@@ -285,30 +316,25 @@ func (sp *svgShapePainter) paintWithSVGMask(masker *svg.SVGResourceMasker, op *s
 	buffer := image.Rect(
 		int(math.Floor(deviceBBox.X())), int(math.Floor(deviceBBox.Y())),
 		int(math.Ceil(deviceBBox.Right()))+1, int(math.Ceil(deviceBBox.Bottom()))+1,
-	).Intersect(sp.ctx.dc.ClipBounds())
+	).Intersect(pctx.dc.ClipBounds())
 	bx, by, bw, bh := buffer.Min.X, buffer.Min.Y, buffer.Dx(), buffer.Dy()
 	if !effectBufferUsable(bw, bh) {
 		return
 	}
 
-	// Render the shape's fill/stroke into a fresh buffer with the
-	// SAME transform stack the page DC has, so the rasterized
-	// geometry pixel-aligns with what DrawImage will composite back.
-	// Paint-server fills and strokes run through the buffer's paint
-	// context instead of the page target.
-	buf, childCtx := newSVGEffectSource(sp.ctx, buffer, toDevice)
-	childOp := newSVGObjectPainter(childCtx.dc, op.style).withResources(
-		op.resources, op.refBox, op.lengthCtx,
-	)
-	if !sp.rasterizeShape(&childCtx, childOp, willFill, willStroke, sp.shape.Style) {
+	// Render the content into a fresh buffer with the SAME transform stack
+	// the page DC has, so the rasterized geometry pixel-aligns with what
+	// DrawImage will composite back. Paint-server fills and strokes run
+	// through the buffer's paint context instead of the page target.
+	buf, childCtx := newSVGEffectSource(pctx, buffer, toDevice)
+	if !paintContent(&childCtx) {
 		return
 	}
 
-	// Rasterize the mask against the shape's fill box, its reference box
-	// for effects, into a buffer aligned with the shape's: the same extent
-	// and device-pixel offset (bx, by).
-	maskBuf := sp.ctx.Renderer.rasterizeSVGElementMask(
-		masker, sp.shape.FillBoundingBox, sp.ctx.viewport.Size, bw, bh, bx, by, toDevice,
+	// Rasterize the mask against the reference box into a buffer aligned
+	// with the content's: the same extent and device-pixel offset (bx, by).
+	maskBuf := pctx.Renderer.rasterizeSVGElementMask(
+		masker, referenceBox, pctx.viewport.Size, bw, bh, bx, by, toDevice,
 	)
 	if maskBuf != nil {
 		applySVGMaskToBuffer(buf, maskBuf, masker.MaskType)
@@ -316,8 +342,8 @@ func (sp *svgShapePainter) paintWithSVGMask(masker *svg.SVGResourceMasker, op *s
 
 	// Composite the masked buffer back at (bx, by), the device position
 	// it was rasterized at. Clear any in-flight path first.
-	sp.ctx.dc.ClearPath()
-	compositeEffectBufferOnto(sp.ctx.dc, toDevice, buf, bx, by)
+	pctx.dc.ClearPath()
+	compositeEffectBufferOnto(pctx.dc, toDevice, buf, bx, by)
 }
 
 // compositeEffectBufferOnto draws buf, rasterized through toBuffer (a map

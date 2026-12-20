@@ -10,11 +10,10 @@ import (
 // filter functions, or a mix, built in the element's user space, its own
 // transform included, which pctx's draw context is already in
 // (buildSVGElementFilter). paintContent paints what the filter's source
-// graphic holds: a container's children; nothing yet for an <image>, whose
-// image is not drawn (LOU-797). A nil paintContent paints nothing. The
-// filtered output is clipped and masked (svgElementFilter.paint). Mirrors
-// Blink's SVGContainerPainter, whose filter
-// effect node is installed when the container has a filter
+// graphic holds: a container's children, an <image>'s image. A nil
+// paintContent paints nothing. The filtered output is clipped and masked
+// (svgElementFilter.paint). Mirrors Blink's SVGContainerPainter, whose
+// filter effect node is installed when the container has a filter
 // (SVGElementResourceClient::UpdateFilterData → FilterEffectBuilder::
 // BuildFilterOperations, svg_resources.cc:371-422 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the element's fill box as

@@ -29,7 +29,7 @@ var opWhite = color.RGBA{255, 255, 255, 255}
 // declarations and a w×h image of colour c.
 func renderObjectPositionImg(t *testing.T, w, h int, c color.RGBA, decls string) *image.RGBA {
 	t.Helper()
-	uri := splitPNGDataURI(t, w, h, c, c)
+	uri := SplitPNGDataURI(t, w, h, c, c)
 	src := `<!DOCTYPE html><style>body{margin:0} img{display:block; width:40px; height:40px; ` + decls + `}</style>
 <img src="` + uri + `">`
 	return RenderPage(t, src, 100, 100)

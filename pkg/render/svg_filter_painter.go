@@ -228,19 +228,14 @@ func (f *svgElementFilter) applyClipMask(pctx *svgPaintContext, style *css.Style
 	}
 	// mask: url(#id). Rasterize the masker into a region-sized buffer
 	// and apply it as a kDstIn luminance/alpha modulator.
-	if maskVal := style.GetMaskImage(); maskVal != "" && maskVal != "none" {
-		if id, ok := css.ParseURLReference(maskVal); ok && pctx.Resources != nil {
-			if masker, found := pctx.Resources.LookupMasker(id); found &&
-				masker != nil && masker.CycleState() != svg.SVGCycleHasCycle {
-				maskBuf := pctx.Renderer.rasterizeSVGElementMask(
-					masker, f.referenceBox, pctx.viewport.Size,
-					region.Dx(), region.Dy(), region.Min.X, region.Min.Y,
-					toLayer,
-				)
-				if maskBuf != nil {
-					applySVGMaskToBuffer(out, maskBuf, masker.MaskType)
-				}
-			}
+	if masker := lookupSVGElementMasker(pctx, style); masker != nil {
+		maskBuf := pctx.Renderer.rasterizeSVGElementMask(
+			masker, f.referenceBox, pctx.viewport.Size,
+			region.Dx(), region.Dy(), region.Min.X, region.Min.Y,
+			toLayer,
+		)
+		if maskBuf != nil {
+			applySVGMaskToBuffer(out, maskBuf, masker.MaskType)
 		}
 	}
 }

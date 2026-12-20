@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"strings"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
@@ -206,19 +207,39 @@ func getImgIntrinsicInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizin
 	if s := node.Style(); s != nil {
 		src = urlpkg.CompleteURL(src, s.BaseDir)
 	}
-	if !images.ImageLoadIsAttempted(src, ctx.ImageFetcher) {
-		return NaturalSizingInfoNone()
+	info, _ := imageNaturalSizingInfo(src, ctx.ImageFetcher, styleImageOrientation(node.Style()))
+	return info
+}
+
+// styleImageOrientation is style's image-orientation
+// (LayoutImageResource::ImageOrientation), respected without a style.
+func styleImageOrientation(style *css.Style) graphics.RespectImageOrientationEnum {
+	if style == nil {
+		return graphics.RespectImageOrientation
+	}
+	return style.ImageOrientation()
+}
+
+// imageNaturalSizingInfo returns the natural dimensions of the image at the
+// absolute URL src, oriented as respectOrientation says (LayoutImageResource::
+// GetNaturalDimensions, core/layout/layout_image_resource.cc:145-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and whether the load failed
+// (ErrorOccurred). An image louis14 does not load now (no fetcher) has
+// none and has not failed.
+func imageNaturalSizingInfo(src string, fetcher images.ImageFetcher, respectOrientation graphics.RespectImageOrientationEnum) (info NaturalSizingInfo, errorOccurred bool) {
+	if !images.ImageLoadIsAttempted(src, fetcher) {
+		return NaturalSizingInfoNone(), false
 	}
 
 	// An SVG image's natural dimensions are SVGImage::GetNaturalDimensions
 	// (LayoutImageResource::GetNaturalDimensions, layout_image_resource.cc:
 	// 153-158 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The resource is
 	// recognised by content, not by URL extension.
-	if svg := images.LoadSVGImageWithFetcher(src, ctx.ImageFetcher); svg != nil {
-		return svgIntrinsicInfo(svg.Sizing)
+	if svg := images.LoadSVGImageWithFetcher(src, fetcher); svg != nil {
+		return svgIntrinsicInfo(svg.Sizing), false
 	}
 
-	natW, natH, err := images.GetImageDimensionsWithFetcher(src, ctx.ImageFetcher)
+	natW, natH, err := images.GetImageDimensionsWithFetcher(src, fetcher)
 	if err != nil || natW <= 0 || natH <= 0 {
 		// No natural size. A broken <img> normally never gets here: the
 		// layout disposition pass gives it fallback content, which is not
@@ -226,7 +247,7 @@ func getImgIntrinsicInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizin
 		// width/height only through TreatImageAsReplaced + ShowAsReplaced on
 		// the alt-text container (html_image_fallback_helper.cc:50-62,
 		// :103-116 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
-		return NaturalSizingInfoNone()
+		return NaturalSizingInfoNone(), true
 	}
 	// A bitmap's natural size is its oriented size when the style respects
 	// the image orientation (LayoutImageResource::GetNaturalDimensions,
@@ -234,11 +255,11 @@ func getImgIntrinsicInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizin
 	// 145-170; BitmapImage::SizeWithConfig transposes for orientations 5-8,
 	// platform/graphics/bitmap_image.cc:193-201, both @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if s := node.Style(); (s == nil || s.ImageOrientation() == graphics.RespectImageOrientation) &&
-		images.ImageOrientationWithFetcher(src, ctx.ImageFetcher).UsesWidthAsHeight() {
+	if respectOrientation == graphics.RespectImageOrientation &&
+		images.ImageOrientationWithFetcher(src, fetcher).UsesWidthAsHeight() {
 		natW, natH = natH, natW
 	}
-	return MakeFixedNaturalSizingInfo(geometry.SizeF{Width: float64(natW), Height: float64(natH)})
+	return MakeFixedNaturalSizingInfo(geometry.SizeF{Width: float64(natW), Height: float64(natH)}), false
 }
 
 // svgIntrinsicInfo converts an SVG image's natural dimensions

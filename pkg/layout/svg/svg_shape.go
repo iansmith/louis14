@@ -2,6 +2,7 @@ package svg
 
 import (
 	"math"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -411,18 +412,27 @@ func getLength(elt ElementAdapter, name string, mode SVGLengthMode, ctx SVGLengt
 // the attribute. Mirrors the PointForLengthPair / VectorForLengthPair reads
 // of LayoutSVGRect::UpdateShapeFromElement and LayoutSVGImage::
 // UpdateBoundingBox (core/layout/svg/layout_svg_rect.cc:70-95,
-// layout_svg_image.cc:140-153 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// layout_svg_image.cc:140-151 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func geometryLength(elt ElementAdapter, style *css.Style, name string, mode SVGLengthMode, lengthCtx SVGLengthContext) float64 {
+	v, _ := optGeometryLength(elt, style, name, mode, lengthCtx)
+	return v
+}
+
+// optGeometryLength is geometryLength with whether the property has a
+// length: false, with 0, when it is auto or unset.
+func optGeometryLength(elt ElementAdapter, style *css.Style, name string, mode SVGLengthMode, lengthCtx SVGLengthContext) (float64, bool) {
 	if style == nil {
-		return getLength(elt, name, mode, lengthCtx, 0)
+		if v, _ := elt.Attribute(name); strings.TrimSpace(v) == "auto" {
+			return 0, false
+		}
+		return getOptLength(elt, name, mode, lengthCtx)
 	}
 	viewport := lengthCtx.ViewportSize()
 	base := viewport.Width
 	if mode == LengthModeHeight {
 		base = viewport.Height
 	}
-	v, _ := style.ResolveLengthPercentage(name, base)
-	return v
+	return style.ResolveLengthPercentage(name, base)
 }
 
 // getOptLength reads an SVG length attribute and reports whether it

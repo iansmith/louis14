@@ -292,10 +292,14 @@ func (p *SVGPattern) ID() string                        { return p.ResourceID }
 func (p *SVGPattern) ObjectBoundingBox() geometry.RectF { return geometry.RectF{} }
 
 // StrokeBoundingBox is empty for a resource, like its object bounding box.
-func (p *SVGPattern) StrokeBoundingBox() geometry.RectF             { return geometry.RectF{} }
-func (p *SVGPattern) LocalTransform() geometry.AffineTransform      { return geometry.Identity() }
-func (p *SVGPattern) UpdateSVGLayout(SVGLayoutInfo) SVGLayoutResult { return SVGLayoutResult{} }
-func (p *SVGPattern) Paint(*SVGPaintContext)                        {}
+func (p *SVGPattern) StrokeBoundingBox() geometry.RectF        { return geometry.RectF{} }
+func (p *SVGPattern) LocalTransform() geometry.AffineTransform { return geometry.Identity() }
+
+// UpdateSVGLayout lays out the pattern's content.
+func (p *SVGPattern) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
+	return layoutSVGHiddenContainer(p.Children, info)
+}
+func (p *SVGPattern) Paint(*SVGPaintContext) {}
 
 // Kind implements SVGResource — Phase 6.
 func (p *SVGPattern) Kind() SVGResourceKind { return SVGResourceKindPattern }
@@ -776,11 +780,7 @@ func NewSVGPattern(elt ElementAdapter, parentCtx SVGLengthContext, styleResolver
 			p.ViewBox = ViewBox{X: x, Y: y, Width: w, Height: h, Valid: true}
 		}
 	}
-	if par, ok := elt.Attribute("preserveAspectRatio"); ok {
-		p.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	} else if par, ok := elt.Attribute("preserveaspectratio"); ok {
-		p.PreserveAspectRatio = ParsePreserveAspectRatio(par)
-	}
+	p.PreserveAspectRatio = ElementPreserveAspectRatio(elt)
 	if styleResolver != nil {
 		p.elementStyle = styleResolver(elt)
 	}

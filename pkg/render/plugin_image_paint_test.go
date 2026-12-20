@@ -21,7 +21,7 @@ import (
 // object-fit:none. attr is the URL attribute (data for object, src for embed).
 func renderPluginImage(t *testing.T, tag, attr string, w, h int, c color.RGBA, extra string) *image.RGBA {
 	t.Helper()
-	uri := splitPNGDataURI(t, w, h, c, c)
+	uri := SplitPNGDataURI(t, w, h, c, c)
 	src := `<!DOCTYPE html><style>body{margin:0} ` + tag + `{display:block; width:40px; height:40px; padding:5px; object-fit:none; ` + extra + `}</style>
 <` + tag + ` type="image/png" ` + attr + `="` + uri + `"></` + tag + `>`
 	return RenderPage(t, src, 100, 100)

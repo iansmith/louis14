@@ -81,10 +81,9 @@ func (sra *SVGRootAlgorithm) Layout() *LayoutResult {
 	// with the same per-node styles ApplyStylesToDocument produced).
 	root := svg.BuildSVGRoot(newSVGElementAdapter(sra.node.DOMNode), containerSize, computedStyleResolver(sra.ctx.ComputedStyles))
 
-	// Step 4: run the SVG layout pass. Phase 1: this is a recursive
-	// no-op (every node returns an empty SVGLayoutResult), but wiring
-	// the call now makes Phase 2's geometry consumers a pure addition.
-	root.UpdateSVGLayout(svg.SVGLayoutInfo{ForceLayout: true})
+	// Step 4: run the SVG layout pass: containers unite their children's
+	// boxes, and an <image> loads its image and sizes its box from it.
+	root.UpdateSVGLayout(svg.SVGLayoutInfo{ForceLayout: true, ImageResources: svgImageResources(sra.ctx.ImageFetcher)})
 
 	// Step 5: stash the SVGRoot on the LayoutInputNode for the painter.
 	sra.node.SVGRoot = root
