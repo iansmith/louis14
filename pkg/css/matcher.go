@@ -1158,29 +1158,21 @@ func checkPseudoNot(node *html.Node, arg string, ctx matchContext) bool {
 	return !matchesAnyInList(node, parseNestedArgument(arg, ctx).branches, ctx)
 }
 
-// containsPseudoElementArg returns true if any selector in the list contains a
-// pseudo-element token at top level (not nested inside a functional pseudo-
-// class). Pseudo-elements: ::before, ::after, ::first-letter, ::first-line,
-// ::marker, and the legacy single-colon forms (:before, :after, :first-letter,
-// :first-line). The parser's findTopLevelPseudoElement helper does the same
-// paren-aware scan used during selector parsing.
+// containsPseudoElementArg returns true if any selector in the list names a
+// pseudo-element at top level (not nested inside a functional pseudo-class):
+// any `::name`, or a legacy single-colon form (namesPseudoElementAt).
 func containsPseudoElementArg(selectors []string) bool {
-	tokens := []string{"::marker"}
-	for _, name := range legacyPseudoElements {
-		tokens = append(tokens, "::"+name, ":"+name)
-	}
+	found := false
 	for _, sel := range selectors {
-		sel = trimCSSSpace(sel)
-		if sel == "" {
-			continue
-		}
-		for _, tok := range tokens {
-			if findTopLevelPseudoElement(sel, tok) >= 0 {
-				return true
-			}
+		walkTopLevel(sel, func(i int) bool {
+			found = sel[i] == ':' && namesPseudoElementAt(sel, i)
+			return !found
+		})
+		if found {
+			break
 		}
 	}
-	return false
+	return found
 }
 
 // containsHas reports whether s contains a `:has(` token outside of a string

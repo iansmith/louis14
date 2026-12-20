@@ -1298,7 +1298,8 @@ func isValidSelector(s string) bool {
 // css_selector_parser.cc:1646-1648 and :1661-1663). A name starting with
 // -webkit- is always a pseudo-element in a style rule
 // (kPseudoWebKitCustomElement, CSSSelectorParser::ParsePseudoType, :985-987),
-// though not in @supports selector() (isValidCompoundSelector). All @
+// though not in @supports selector() (isValidCompoundSelector), and never a
+// function (ConsumePseudo's default, :2115-2116). All @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func namesUnknownPseudoElement(sel string) bool {
 	if !strings.Contains(sel, "::") {
@@ -1307,8 +1308,10 @@ func namesUnknownPseudoElement(sel string) bool {
 	unknown := false
 	walkBlocks(sel, func(i int, b blockState) bool {
 		if b.forgiving == 0 && b.brackets == 0 && strings.HasPrefix(sel[i:], "::") {
-			name := strings.ToLower(sel[i+2 : pseudoElementNameEnd(sel, i+2)])
-			unknown = !isKnownPseudoElement(name) && !strings.HasPrefix(name, "-webkit-")
+			end := pseudoElementNameEnd(sel, i+2)
+			name := strings.ToLower(sel[i+2 : end])
+			hasArguments := end < len(sel) && sel[end] == '('
+			unknown = !isKnownPseudoElement(name, hasArguments) && (hasArguments || !strings.HasPrefix(name, "-webkit-"))
 		}
 		return !unknown
 	})
@@ -1322,7 +1325,8 @@ func pseudoElementNameEnd(sel string, start int) int {
 }
 
 // legacyPseudoElements are the pseudo-elements a single colon also names
-// (CSSSelectorParser::ConsumePseudo's single-colon compatibility).
+// (CSSSelector::UpdatePseudoType, core/css/css_selector.cc:990-1000 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 var legacyPseudoElements = []string{"before", "after", "first-line", "first-letter"}
 
 // scanPseudoElements reports where sel names pseudo-elements (`::name`, or a
@@ -2283,7 +2287,8 @@ func isValidCompoundSelector(s string) bool {
 				return false
 			}
 			var argBody string
-			if j < len(s) && s[j] == '(' {
+			hasArguments := j < len(s) && s[j] == '('
+			if hasArguments {
 				body, after, ok := consumeBalancedParens(s[j:])
 				if !ok {
 					return false
@@ -2293,16 +2298,16 @@ func isValidCompoundSelector(s string) bool {
 				j = (len(s) - len(after))
 			}
 			if doubleColon {
-				if !isKnownPseudoElement(name) {
+				if !isKnownPseudoElement(name, hasArguments) {
 					return false
 				}
 				if name == scrollButtonPseudoElementName && !isScrollButtonArgument(strings.ToLower(trimCSSSpace(argBody))) {
 					return false
 				}
 			} else {
-				// May be a single-colon legacy pseudo-element (:before, etc.)
-				// OR a pseudo-class.
-				if isKnownPseudoElement(name) {
+				// May be a single-colon legacy pseudo-element
+				// (legacyPseudoElements) OR a pseudo-class.
+				if !hasArguments && slices.Contains(legacyPseudoElements, name) {
 					// Legacy single-colon pseudo-element — fine.
 				} else if !isKnownPseudoClass(name) {
 					return false
@@ -2380,26 +2385,37 @@ func validateLogicalPseudoArg(name, body string) bool {
 // recognised by louis14: @supports selector() is true for it, and a style
 // rule naming any other is invalid (namesUnknownPseudoElement). Includes
 // pseudos that may not actually be styled — recognition only asserts
-// syntactic / vocabulary support, not full rendering fidelity. List sourced from CSS Pseudo-Elements
+// syntactic / vocabulary support, not full rendering fidelity. A name is
+// one with its arguments or without them, as in Blink's two tables
+// (CSSSelector::NameToPseudoType, core/css/css_selector.cc:789-792 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): `::part` and `::column(x)`
+// name nothing. List sourced from CSS Pseudo-Elements
 // 4, HTML form pseudo-elements, and widely-shipped vendor-prefixed pseudos.
-func isKnownPseudoElement(name string) bool {
+func isKnownPseudoElement(name string, hasArguments bool) bool {
+	if hasArguments {
+		// kPseudoTypeWithArgumentsMap, core/css/css_selector.cc:759-783
+		// (scroll-button :775), same SHA.
+		switch name {
+		case "cue", "highlight", "part", "picker", scrollButtonPseudoElementName, "slotted",
+			"view-transition-group", "view-transition-image-pair",
+			"view-transition-old", "view-transition-new":
+			return true
+		}
+		return false
+	}
 	switch name {
 	// CSS 2.1 / CSS Pseudo-Elements 4
 	case "before", "after", "first-letter", "first-line", "marker",
 		"placeholder", "selection", "backdrop", "cue", "cue-region",
 		"file-selector-button", "details-content",
-		"picker", "picker-icon",
+		"picker-icon",
 		"target-text", "spelling-error", "grammar-error",
-		"highlight",
-		"view-transition", "view-transition-group", "view-transition-image-pair",
-		"view-transition-old", "view-transition-new",
-		"part", "slotted",
+		"view-transition",
 		// ::column of CSS Multi-column Layout 2 (kPseudoColumn,
 		// core/css/css_selector.cc:653), the CSS Overflow 5 pseudos
-		// (scroll-marker :722, scroll-marker-group :723, scroll-button
-		// :775) and ::checkmark (:652), all @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-		"column", "scroll-marker", PseudoElementScrollMarkerGroup, scrollButtonPseudoElementName,
+		// (scroll-marker :722, scroll-marker-group :723) and ::checkmark
+		// (:652), same SHA.
+		"column", "scroll-marker", PseudoElementScrollMarkerGroup,
 		"checkmark",
 		// Widely-shipped vendor-prefixed form pseudos
 		"-webkit-slider-thumb", "-webkit-slider-runnable-track",

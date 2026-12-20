@@ -109,7 +109,11 @@ func TestSupportsCondition(t *testing.T) {
 		{"selector(unknown pseudo-element)", "selector(::-webkit-unknown-pseudo)", false},
 		{"selector(known modern pseudo)", "selector(input::file-selector-button)", true},
 		{"selector(details-content)", "selector(input::details-content)", true},
-		{"selector(::picker)", "selector(::picker)", true},
+		// ::picker() is a function only (kPseudoTypeWithArgumentsMap,
+		// core/css/css_selector.cc:774 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"selector(::picker(select))", "selector(select::picker(select))", true},
+		{"selector(::picker)", "selector(::picker)", false},
 		{"selector(::placeholder)", "selector(::placeholder)", true},
 		{"selector(:is(.a))", "selector(:is(.a))", true},
 		{"selector(:where(.a))", "selector(:where(.a))", true},
