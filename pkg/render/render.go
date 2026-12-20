@@ -5140,8 +5140,9 @@ func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
 }
 
 // primaryFontPathForLayer is the path of the primary font of layer's text
-// style (Blink's Font::PrimaryFont), which fontPathForLayer's font is
-// unless that family's unicode-range leaves out the space.
+// style (Blink's Font::PrimaryFont, platform/fonts/font.h:148 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which fontPathForLayer's font
+// is unless that family's unicode-range leaves out the space.
 func (r *Renderer) primaryFontPathForLayer(layer *PaintLayer) string {
 	return r.fonts.FontPathForStrut(
 		layer.FontFamily, layer.FontSelection,
@@ -5154,7 +5155,8 @@ func (r *Renderer) primaryFontPathForLayer(layer *PaintLayer) string {
 // value at the font's size (SimpleFontData::PlatformInit,
 // platform/fonts/simple_font_data.cc:139-143 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); mazarin's metrics do not tell
-// a missing post table from a zero thickness.
+// a missing post table from a zero thickness. openFont opens faces at whole
+// pixel sizes, so the face's value is scaled to the font's own size.
 func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decoratingBox *css.Style) float64 {
 	return func(decoratingBox *css.Style) float64 {
 		fontPath, fontSize := r.primaryFontPathForLayer(layer), layer.FontSize
@@ -5162,10 +5164,11 @@ func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decorating
 			fontPath, fontSize = layout.PrimaryFontPath(decoratingBox, r.fonts), decoratingBox.GetUsedFontSize()
 		}
 		fontID := r.openFont(fontPath, fontSize)
-		if fontID < 0 {
+		openedSize := math.Round(fontSize)
+		if fontID < 0 || openedSize <= 0 {
 			return 0
 		}
-		return float64(r.dc.GetFontMetrics(fontID).UnderlineThickness) / 64
+		return float64(r.dc.GetFontMetrics(fontID).UnderlineThickness) / 64 * fontSize / openedSize
 	}
 }
 
@@ -5700,7 +5703,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 					if !td.Lines.Has(css.TextDecorationLineUnderline) {
 						continue
 					}
-					th := info.computeThickness(td)
+					th := roundDownThickness(info.computeThickness(td))
 					gap := info.computeUnderlineZeroOffset(td.UnderlinePosition)
 					rectTopSrcY := float64(topExt) - gap - th - td.UnderlineOffset
 					xStart := textX
@@ -6830,16 +6833,23 @@ func (r *Renderer) drawLineThroughStroke(xStart, xEnd, lineY, thickness float64,
 // non-SVG branch of Blink's DrawLineAsRect (core/paint/
 // decoration_line_painter.cc:104-124 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the rect is snapped on its
-// y axis (SnapYAxis, :40-45 — top rounded half up, thickness floored to
-// at least 1px, RoundDownThickness :21-23) so the line does not
-// anti-alias vertically, then filled with the fill flags (anti-aliased).
+// y axis (SnapYAxis, :40-45 — top rounded half up, thickness rounded
+// down, roundDownThickness) so the line does not anti-alias vertically,
+// then filled with the fill flags (anti-aliased).
 // A path fill (not FillRectangle's fast path) keeps it inside the
 // layer's overflow clip mask (text-underline-offset-scroll-001).
 func (r *Renderer) drawLineAsRect(x, y, w, thickness float64) {
 	top := math.Floor(y + 0.5)
-	h := math.Max(math.Floor(thickness), 1)
-	r.dc.DrawRectangle(x, top, w, h)
+	r.dc.DrawRectangle(x, top, w, roundDownThickness(thickness))
 	r.dc.Fill()
+}
+
+// roundDownThickness is the whole rows a solid line of the given thickness
+// paints, at least one: Blink's RoundDownThickness
+// (core/paint/decoration_line_painter.cc:21-23 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func roundDownThickness(thickness float64) float64 {
+	return math.Max(math.Floor(thickness), 1)
 }
 
 // appliedDecorationIsRTL reports whether the decoration's inline axis runs

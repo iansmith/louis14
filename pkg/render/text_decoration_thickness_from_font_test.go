@@ -1,6 +1,7 @@
 package render_test
 
 import (
+	"bytes"
 	"image"
 	"testing"
 
@@ -125,5 +126,49 @@ func TestTextDecorationThicknessFromFont_HighlightLayer(t *testing.T) {
 	img := fromFontPage(t, doc, render.WithEditingState())
 	if got := decorationLineThickness(img, false); got != fromFontThick {
 		t.Errorf("::selection's from-font overline is %dpx thick, want %d (the fragment's font)", got, fromFontThick)
+	}
+}
+
+// A solid line paints floor(thickness) rows (RoundDownThickness,
+// core/paint/decoration_line_painter.cc:21-23 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and an overline grows
+// floor(thickness) out from the text top (TextDecorationOffset::
+// ComputeUnderlineOffsetForUnder, core/layout/text_decoration_offset.cc:
+// 84-85, same SHA), so a fractional from-font thickness paints what the
+// whole pixels below it do: Thick at 58px is 5.66px, painted as 5px is.
+func TestTextDecorationThicknessFromFont_FractionalPaintsAsItsFloor(t *testing.T) {
+	render := func(line, writingMode, thickness string) *image.RGBA {
+		return fromFontPage(t, fromFontDocument(t, "",
+			`<div style="margin: 20px; font-size: 58px; text-decoration: `+line+` blue; text-decoration-skip-ink: none; text-decoration-thickness: `+thickness+`; `+writingMode+`">aaGaa</div>`))
+	}
+	// Sideways runs paint no overline from a block's decoration yet,
+	// whatever its thickness, so they are measured by their underline.
+	for _, tc := range []struct{ line, writingMode string }{
+		{"underline", ""},
+		{"overline", ""},
+		{"underline", "writing-mode: vertical-rl; text-orientation: upright"},
+		{"overline", "writing-mode: vertical-rl; text-orientation: upright"},
+		{"underline", "writing-mode: vertical-rl"},
+		{"overline", "writing-mode: vertical-rl"},
+		{"underline", "writing-mode: sideways-rl"},
+		{"underline", "writing-mode: sideways-lr"},
+	} {
+		fromFont, want := render(tc.line, tc.writingMode, "from-font"), render(tc.line, tc.writingMode, "5px")
+		if got := decorationLineThickness(want, tc.writingMode != ""); got != 5 {
+			t.Errorf("%s %q: the 5px line is %dpx thick", tc.line, tc.writingMode, got)
+		}
+		if !bytes.Equal(fromFont.Pix, want.Pix) {
+			t.Errorf("%s %q: a 5.66px from-font line does not paint as a 5px line does", tc.line, tc.writingMode)
+		}
+	}
+}
+
+// The thickness is the font's at the used font size, though louis14 opens
+// faces at whole pixel sizes: Thick at 30.6px is 2.99px, painted 2px, where
+// the 31px face's 3.03px would paint 3px.
+func TestTextDecorationThicknessFromFont_ScalesToTheUsedFontSize(t *testing.T) {
+	img := fromFontPage(t, fromFontDocument(t, "", `<div class="d" style="font-size: 30.6px">aaGaa</div>`))
+	if got := decorationLineThickness(img, false); got != 2 {
+		t.Errorf("from-font underline at 30.6px is %dpx thick, want 2", got)
 	}
 }

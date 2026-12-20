@@ -126,7 +126,9 @@ func newVerticalTextDecorationInfo(box *layout.Box, length, fontSize, ascent, de
 // = `ComputedSize() * text_fit_scaling_factor_`, where ComputedSize is the
 // specified size with min-font-size + zoom but NOT `font-size-adjust`.
 func (t textDecorationInfo) computeThickness(td css.AppliedTextDecoration) float64 {
-	// Blink's auto thickness is used_font.UsedSize() / 10 (:68-69).
+	// Blink's auto thickness is used_font.UsedSize() / 10
+	// (text_decoration_info.cc:68-69 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// louis14's pre-port renderer used a hardcoded 1.0 instead;
 	// WPT references in css-text-decor were authored against that 1.0
 	// baseline. Keeping 1.0 here preserves the pre-existing pixel-exact
@@ -310,7 +312,14 @@ func (t textDecorationInfo) overlineRectLeft(thickness float64) (rectLeft float6
 	if t.flipUnderlineAndOverline {
 		return vertDecorationRectLeft(t.computeUnderlinePerpX(0), thickness, t.underDir), t.underDir
 	}
-	return vertDecorationRectLeft(t.computeOverlinePerpX(), thickness, t.overDir()), t.overDir()
+	side = t.overDir()
+	rectLeft = vertDecorationRectLeft(t.computeOverlinePerpX(), thickness, side)
+	if side == blockUnderRight {
+		// The rect's line-relative top, its right edge, is floor(thickness)
+		// out from the over edge, as overlineRectTop's is.
+		rectLeft += math.Floor(thickness) - thickness
+	}
+	return rectLeft, side
 }
 
 // computeOverSideUnderlineRectLeft returns the physical left edge of an
@@ -349,10 +358,13 @@ func (t textDecorationInfo) underlineRectTop(td css.AppliedTextDecoration) float
 	return math.Round(t.computeUnderlineLineY(td))
 }
 
-// overlineRectTop is a horizontal run's overline rect top: the rect spans
-// [TextTop - thickness, TextTop], growing up from the text top.
+// overlineRectTop is a horizontal run's overline rect top: the rect grows
+// floor(thickness) up from the text top, the rows a solid line paints
+// (TextDecorationOffset::ComputeUnderlineOffsetForUnder's TextTop,
+// core/layout/text_decoration_offset.cc:84-85 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t textDecorationInfo) overlineRectTop(thickness float64) float64 {
-	return t.computeOverlineLineY() - thickness
+	return t.computeOverlineLineY() - math.Floor(thickness)
 }
 
 // computeLineThroughPerpX returns the perpendicular physical X coordinate of
