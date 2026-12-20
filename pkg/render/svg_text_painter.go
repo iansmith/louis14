@@ -4,6 +4,7 @@ import (
 	"unicode"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
 	"louis14/pkg/layout/svg"
@@ -72,6 +73,18 @@ func (tp *svgTextPainter) paint() {
 	metrics := r.dc.GetFontMetrics(fontID)
 	ascent := float64(metrics.Ascent) / 64.0
 	descent := float64(metrics.Descent) / 64.0
+
+	// The text paints inside its local transform (LayoutSVGText::Paint's
+	// ScopedSVGTransformState, core/layout/svg/layout_svg_text.cc:182-204 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which may resolve against
+	// the object bounding box: the advance by the font's ascent and descent
+	// around the baseline. Blink also unites the glyphs' ink bounds
+	// (FragmentItem::ObjectBoundingBox, core/layout/inline/
+	// fragment_item.cc:401-432), which louis14 does not measure.
+	tp.text.UpdateBoundingBox(geometry.NewRectF(tp.text.X, tp.text.Y-ascent,
+		r.measureTextStr(tp.text.Text, fontID, layer.featureInputs()), ascent+descent))
+	guard := pushScopedSVGTransform(tp.ctx, svg.ElementTransform(tp.text, style, tp.text.Viewport), geometry.RectF{})
+	defer guard.Close()
 
 	// originating is the <text> ELEMENT node — what a ::selection rule
 	// matches against / what ComputePseudoElementStyle expects.
@@ -195,7 +208,11 @@ func (tp *svgTextPainter) paintSegmentGlyphs(fontID int32, layer *PaintLayer, se
 		// composite, so real Chrome paints nothing there; stroking its
 		// advance box anyway would draw a ring over blank space no
 		// glyph ever occupied.
-		if adv > 0 && !unicode.IsSpace(ch) && glyphX < viewportRight {
+		// The glyph's start in the viewport's space: through the
+		// transforms of the text and its ancestors, which holds while they
+		// translate (the glyphs themselves are not scaled or rotated yet).
+		start := tp.ctx.CurrentTransform.MapPoint(geometry.PointF{X: glyphX, Y: baselineY})
+		if adv > 0 && !unicode.IsSpace(ch) && start.X < viewportRight {
 			paintGlyphBoxStrokeRing(dc, glyphX, baselineY-ascent, adv, ascent+descent, half)
 		}
 		prevEnd = end
