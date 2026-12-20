@@ -110,3 +110,52 @@ func TestDecoratingBoxFragmentsJoinOnlyWhereTheyTouch(t *testing.T) {
 		})
 	}
 }
+
+// An underline paints at its decorating box's position, not at the
+// fragment's: a fragment that vertical-align moves off the decorating box's
+// baseline is stamped with the offset back to it, per decoration, and the
+// decorating box of a block's decoration sits on the line's baseline.
+// Blink takes the offset from the decorating box's content offset
+// (TextDecorationInfo::OffsetFromDecoratingBox,
+// core/paint/text_decoration_info.cc:325-335; an inline box,
+// InlinePaintContext::SyncDecoratingBox's PushDecoratingBox,
+// core/paint/inline_paint_context.cc:234-253; a block container,
+// InlinePaintContext::SetLineBox, :318-350 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFragmentIsStampedWithItsOffsetFromTheDecoratingBox(t *testing.T) {
+	for _, tc := range []struct {
+		name, html string
+		// want[text] is the fragment's offset per decoration, outermost first.
+		want map[string][]float64
+	}{
+		{"inline <u>", `<u>aa<span style="vertical-align:-4px">b</span>cc</u>`,
+			map[string][]float64{"aa": {0}, "b": {-4}, "cc": {0}}},
+		{"only fragment of <u>", `<u><span style="vertical-align:-4px">b</span></u>`,
+			map[string][]float64{"b": {-4}}},
+		{"block underline", `<div style="text-decoration:underline">aa<span style="vertical-align:3px">b</span></div>`,
+			map[string][]float64{"aa": {0}, "b": {3}}},
+		{"shifted <u> in a block underline", `<div style="text-decoration:underline"><u style="vertical-align:-3px">aa<span style="vertical-align:-4px">b</span></u></div>`,
+			map[string][]float64{"aa": {-3, 0}, "b": {-7, -4}}},
+		{"vertical writing mode", `<div style="writing-mode:vertical-rl"><u>aa<span style="vertical-align:-4px">b</span></u></div>`,
+			map[string][]float64{"aa": {0}, "b": {0}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0"><div style="font:10px/1 Ahem; width:400px">`+tc.html+`</div></body>`, nil)
+			for text, want := range tc.want {
+				b := findTextBox(fl.root, text)
+				if b == nil {
+					t.Fatalf("no text box for %q", text)
+				}
+				tds := effectiveDecorations(b)
+				if len(tds) != len(want) {
+					t.Fatalf("%q: %d decorations, want %d", text, len(tds), len(want))
+				}
+				for i, td := range tds {
+					if td.OffsetFromDecoratingBox != want[i] {
+						t.Errorf("%q decoration %d: offset from decorating box %v, want %v", text, i, td.OffsetFromDecoratingBox, want[i])
+					}
+				}
+			}
+		})
+	}
+}
