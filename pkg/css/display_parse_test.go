@@ -122,3 +122,34 @@ func TestContainmentExcludesRubyInternalDisplays(t *testing.T) {
 		}
 	}
 }
+
+// Size containment does not apply to a table or to a table cell, where
+// layout and paint containment do (LayoutTable::IsEligibleForSizeContainment,
+// table/layout_table.h:208-211; LayoutTableCell::
+// IsEligibleForSizeContainment, table/layout_table_cell.h:107-110 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSizeContainmentExcludesTablesAndCells(t *testing.T) {
+	for _, v := range []string{"table", "inline-table", "table-cell", "TABLE"} {
+		st := NewStyle()
+		st.Set("display", v)
+		st.Set("contain", "size")
+		if !isEligibleForLayoutOrPaintContainment(st) {
+			t.Errorf("display %q should be eligible for layout/paint containment", v)
+		}
+		if st.ShouldApplySizeContainment() {
+			t.Errorf("display %q should not be size-contained", v)
+		}
+		st.Set("contain", "inline-size")
+		if st.ShouldApplyInlineSizeContainment() {
+			t.Errorf("display %q should not be inline-size-contained", v)
+		}
+	}
+	for _, v := range []string{"block", "table-caption", "flex", "grid"} {
+		st := NewStyle()
+		st.Set("display", v)
+		st.Set("contain", "size")
+		if !st.ShouldApplySizeContainment() {
+			t.Errorf("display %q should be size-contained", v)
+		}
+	}
+}

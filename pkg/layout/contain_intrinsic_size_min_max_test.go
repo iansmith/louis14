@@ -29,11 +29,17 @@ func TestContainIntrinsicInlineSizeMinMax(t *testing.T) {
 		// Grid and multicol take the length whole, before their tracks and
 		// column formula (GridLayoutAlgorithm::ComputeMinMaxSizes,
 		// grid_layout_algorithm.cc:257-269; ColumnLayoutAlgorithm::
-		// ComputeMinMaxSizes, column_layout_algorithm.cc:433-441).
+		// ComputeMinMaxSizes, column_layout_algorithm.cc:433-441 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{"grid", "display:grid; grid-template-columns:20px 20px; contain:inline-size; height:50px; width:fit-content; contain-intrinsic-inline-size:100px",
 			100, 50},
 		{"multicol", "column-count:3; column-gap:10px; contain:inline-size; height:50px; width:fit-content; contain-intrinsic-inline-size:100px",
 			100, 50},
+		// Size containment does not apply to a table (LayoutTable::
+		// IsEligibleForSizeContainment, table/layout_table.h:208-211 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it sizes from its
+		// 150px of content.
+		{"table", "display:table; contain:size; height:50px; width:fit-content; contain-intrinsic-inline-size:100px", 150, 50},
 		{"not contained ignores it", "height:50px; width:fit-content; contain-intrinsic-inline-size:100px", 150, 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

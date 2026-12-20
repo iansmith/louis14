@@ -20,8 +20,8 @@ func TestMulticolOOFMonolithicIsNotFragmented(t *testing.T) {
 		{"scroll container", "", "overflow:scroll", true},
 		{"fragmentable", "", "", false},
 		// A writing-mode root is one against its parent, not against its
-		// containing block (LayoutBox::IsMonolithic, layout_box.cc:3657;
-		// LayoutObject::IsWritingModeRoot).
+		// containing block (LayoutBox::IsMonolithic, layout_box.cc:3657 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{"writing-mode root", "writing-mode:vertical-rl", "writing-mode:horizontal-tb", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
