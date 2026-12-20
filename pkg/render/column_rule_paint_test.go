@@ -345,43 +345,60 @@ func TestColumnRule_NestedFragment_NoRuleAfterLastColumn(t *testing.T) {
 // (BoxFragmentPainter::PaintGapDecorations, box_fragment_painter.cc:
 // 1583-1611 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Layout: 200px wide, 2 columns, 40px gap -> 80px columns every 120px; the
-// 300px child overflows into 6 columns. Unscrolled, the 20px rules cover
-// x 90..110, 210..230, 330..350, ...
+// Layout: 200px wide, 2 columns, 40px gap -> 80px columns every 120px. The
+// 100px inline-block is monolithic, so its line overflows the first 50px
+// column in the block direction; the 200px child fills four more columns,
+// so the box scrolls on both axes. Unscrolled, the 20px rules cover
+// y 0..50 at x 90..110, 210..230, 330..350, ...; in rtl the columns run
+// leftwards and the rules are at x 90..110, -30..-10, ...
 func TestColumnRule_ScrollContainer_PaintsInScrollingContentsSpace(t *testing.T) {
 	const src = `<!DOCTYPE html>
 <body style="margin:0">
-<div id="s" style="width:200px; height:50px; overflow:hidden; columns:2; column-gap:40px; column-rule:20px solid blue; column-fill:auto;">
-  <div style="height:300px"></div>
+<div id="s" style="width:200px; height:50px; overflow:hidden; columns:2; column-gap:40px; column-rule:20px solid blue; column-fill:auto; EXTRA">
+  <div style="line-height:0"><span style="display:inline-block; width:10px; height:100px"></span></div>
+  <div style="height:200px"></div>
 </div>`
 	blue, white := color.RGBA{0, 0, 255, 255}, opWhite
 	type pixel struct {
-		x    int
+		x, y int
 		want color.RGBA
 		what string
 	}
+	scrolledInline := []pixel{
+		{5, 25, blue, "first rule, scrolled to x -10..10"},
+		{100, 25, white, "unscrolled position of the first rule"},
+		{120, 25, blue, "second rule, scrolled to x 110..130"},
+		{240, 25, white, "third rule (x 230..250) is past the overflow clip"},
+	}
 	for _, tc := range []struct {
-		name    string
-		scrollX float64
-		pixels  []pixel
+		name   string
+		style  string // replaces EXTRA in src
+		scroll html.ScrollOffset
+		pixels []pixel
 	}{
-		{"unscrolled", 0, []pixel{
-			{100, blue, "first rule"},
-			{220, white, "second rule is past the overflow clip"},
+		{"unscrolled", "", html.ScrollOffset{}, []pixel{
+			{100, 25, blue, "first rule"},
+			{220, 25, white, "second rule is past the overflow clip"},
 		}},
-		{"scrolled", 100, []pixel{
-			{5, blue, "first rule, scrolled to x -10..10"},
-			{100, white, "unscrolled position of the first rule"},
-			{120, blue, "second rule, scrolled to x 110..130"},
-			{240, white, "third rule (x 230..250) is past the overflow clip"},
+		{"scrolled inline", "", html.ScrollOffset{X: 100}, scrolledInline},
+		{"scrolled inline, self-painting layer", "position:relative", html.ScrollOffset{X: 100}, scrolledInline},
+		{"scrolled block", "", html.ScrollOffset{Y: 20}, []pixel{
+			{100, 10, blue, "first rule, scrolled to y -20..30"},
+			{100, 40, white, "below the scrolled first rule"},
+		}},
+		{"scrolled inline, rtl", "direction:rtl", html.ScrollOffset{X: -100}, []pixel{
+			{80, 25, blue, "second rule, scrolled to x 70..90"},
+			{100, 25, white, "unscrolled position of the first rule"},
+			{195, 25, blue, "first rule, scrolled to x 190..210"},
+			{205, 25, white, "the first rule's part past the overflow clip"},
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc := ParsePage(t, src)
-			doc.Root.ElementByID("s").ScrollOffset = html.ScrollOffset{X: tc.scrollX}
+			doc := ParsePage(t, strings.Replace(src, "EXTRA", tc.style, 1))
+			doc.Root.ElementByID("s").ScrollOffset = tc.scroll
 			img, _ := RenderDocument(t, doc, 300, 100)
 			for _, p := range tc.pixels {
-				opPixel(t, img, p.x, 25, p.want, p.what)
+				opPixel(t, img, p.x, p.y, p.want, p.what)
 			}
 		})
 	}

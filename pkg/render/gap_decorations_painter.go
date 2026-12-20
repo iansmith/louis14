@@ -152,7 +152,8 @@ func (r *Renderer) paintGapDecorations(layer *PaintLayer) {
 }
 
 // paintGapDecorationsForDirection mirrors GapDecorationsPainter::Paint
-// (gap_decorations_painter.cc:211-478). Geometry offsets are relative to
+// (gap_decorations_painter.cc:211-478 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Geometry offsets are relative to
 // the content box (see layout.GapGeometry), so the WritingModeConverter runs
 // over the content-box size and the result is offset by the contents' paint
 // offset fragmentToBox gives the box's children: the content origin less a
