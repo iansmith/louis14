@@ -894,7 +894,10 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// the offset as clamped by an up-to-date layout — the viewport's
 		// (window.scrollX / scrollY) for the scrolling element. With no
 		// layout updater the requested offset reads back as stored.
-		offset := e.ctx.scrollOffset(e.scrollNode())
+		offset := e.ctx.scrollOffset(e.node)
+		if e.isScrollingElement() {
+			offset = e.ctx.viewportScrollOffset()
+		}
 		if key == "scrollLeft" {
 			return vm.ToValue(offset.X)
 		}
@@ -910,7 +913,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		if !e.isScrollingElement() {
 			return goja.Undefined()
 		}
-		box, ok := e.ctx.layoutBoxForScrolling(e.scrollNode())
+		box, ok := e.ctx.layoutBoxForScrolling(e.ctx.doc.Root)
 		if !ok {
 			return vm.ToValue(0)
 		}
@@ -1982,13 +1985,56 @@ func scrollToOptionsArguments(vm *goja.Runtime, iface, method string, call goja.
 	return member("left"), member("top")
 }
 
-// scrollLayoutBoxTo sets the scroll offset of the element's scrollNode on
-// the axes given (nil keeps that axis), for Element::setScrollLeft /
-// setScrollTop and Element::scrollTo (dom/element.cc:2811-2925, 3029-3046 @
+// scrollLayoutBoxTo sets the element's scroll offset on the axes given
+// (nil keeps that axis), for Element::setScrollLeft / setScrollTop and
+// Element::scrollTo (dom/element.cc:2811-2925, 3029-3046 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): ScrollLayoutBoxTo, or
-// ScrollFrameTo for the document's scrolling element.
+// ScrollFrameTo for the document's scrolling element. Unlike Blink's
+// (:3161), an element's own offset is not rounded to whole pixels.
 func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
-	e.ctx.setProgrammaticScrollOffset(e.scrollNode(), left, top)
+	if e.isScrollingElement() {
+		e.ctx.scrollFrameTo(left, top)
+		return
+	}
+	e.ctx.setProgrammaticScrollOffset(e.node, left, top)
+}
+
+// snapScrollOffsetToPhysicalPixels rounds a scroll coordinate to a whole
+// pixel, as the web-exposed offsets are with FractionalScrollOffsets off,
+// Chrome's default. Mirrors SnapScrollOffsetToPhysicalPixels
+// (core/scroll/scroll_types.h:217-220 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no device scale
+// factor, so a physical pixel is a CSS pixel. NaN and the infinities pass
+// through.
+func snapScrollOffsetToPhysicalPixels(v float64) float64 {
+	return math.Round(v)
+}
+
+// scrollFrameTo sets the layout viewport's scroll offset — the LayoutView's
+// scrollable area, whose offset is on the Document node — on the axes given
+// (nil keeps that axis), rounded to whole pixels. Mirrors
+// Element::ScrollFrameTo and LocalDOMWindow::scrollTo, which do the same
+// (dom/element.cc:3216-3254; frame/local_dom_window.cc:2000-2066 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) scrollFrameTo(left, top *float64) {
+	for _, v := range []*float64{left, top} {
+		if v != nil {
+			*v = snapScrollOffsetToPhysicalPixels(*v)
+		}
+	}
+	ctx.setProgrammaticScrollOffset(ctx.doc.Root, left, top)
+}
+
+// viewportScrollOffset is the layout viewport's scroll offset as script
+// reads it: the offset an up-to-date layout clamped, in whole pixels
+// (ScrollableArea::GetWebExposedScrollOffset, core/scroll/
+// scrollable_area.cc:1453-1461 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) viewportScrollOffset() html.ScrollOffset {
+	offset := ctx.scrollOffset(ctx.doc.Root)
+	return html.ScrollOffset{
+		X: snapScrollOffsetToPhysicalPixels(offset.X),
+		Y: snapScrollOffsetToPhysicalPixels(offset.Y),
+	}
 }
 
 // setProgrammaticScrollOffset sets the scroll offset of node's scrollable
@@ -2027,19 +2073,8 @@ func (e *elementAccessor) isScrollingElement() bool {
 	return e.node == documentElement(e.ctx.doc)
 }
 
-// scrollNode is the node whose scrollable area the element's scroll
-// bindings act on: the Document node — the LayoutView's, whose scrollable
-// area is the layout viewport — for the scrolling element, else the
-// element.
-func (e *elementAccessor) scrollNode() *html.Node {
-	if e.isScrollingElement() {
-		return e.ctx.doc.Root
-	}
-	return e.node
-}
-
 // layoutBoxForScrolling brings layout up to date and returns the box of
-// node, an element's scrollNode or the Document node (Element::
+// node, an element or the Document node (Element::
 // GetLayoutBoxForScrolling after UpdateStyleAndLayoutForNode; the
 // LayoutView's box for the Document node). ok is false with no layout
 // updater or when there is no box.

@@ -505,6 +505,10 @@ func TestElementScrollTo(t *testing.T) {
 		if (s.scrollLeft !== 10 || s.scrollTop !== 30) throw new Error("scrollTo({top}) = " + s.scrollLeft + "," + s.scrollTop);
 		s.scrollTo({left: 400, top: -5});
 		if (s.scrollLeft !== 50 || s.scrollTop !== 0) throw new Error("clamped = " + s.scrollLeft + "," + s.scrollTop);
+		// One argument that is no dictionary does not convert to ScrollToOptions.
+		var threw = false;
+		try { s.scrollTo(7); } catch (e) { threw = e instanceof TypeError; }
+		if (!threw) throw new Error("scrollTo(7) threw no TypeError");
 	`)
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
@@ -563,6 +567,12 @@ func TestScrollingElementScrollsViewport(t *testing.T) {
 		if (se.scrollLeft !== 272) throw new Error("scrollLeft = " + se.scrollLeft);
 		se.scrollTop = 50;
 		if (se.scrollTop !== 0) throw new Error("scrollTop = " + se.scrollTop);
+		// The viewport's offset is whole pixels (Element::ScrollFrameTo →
+		// SnapScrollOffsetToPhysicalPixels, dom/element.cc:3241-3242).
+		se.scrollLeft = 10.5;
+		if (se.scrollLeft !== 11) throw new Error("fractional scrollLeft = " + se.scrollLeft);
+		se.scrollTo({left: 271.6});
+		if (se.scrollLeft !== 272) throw new Error("fractional scrollTo = " + se.scrollLeft);
 	`)
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
@@ -612,15 +622,14 @@ func TestElementGetClientRects(t *testing.T) {
 	}
 }
 
-// TestWindowScrollToAndScrollBy pins window.scrollTo / scroll / scrollBy
-// (LocalDOMWindow::scrollTo, scrollBy, core/frame/local_dom_window.cc:
-// 1924-2069 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; window.idl:138-143,
-// where scroll is ImplementedAs=scrollTo): they scroll the layout viewport
-// — the offset the scrolling element's scrollLeft / scrollTop read, stored
-// on the Document node — clamped by an up-to-date layout. scrollTo keeps
-// an axis its options leave out; scrollBy moves from the current offset,
-// by 0 on an axis left out; a non-finite value is 0; a single argument
-// that is no dictionary is a TypeError.
+// TestWindowScrollToAndScrollBy pins the window's viewport scrolling
+// (registerWindowScroll): scrollTo / scroll / scrollBy scroll the layout
+// viewport — the offset the scrolling element's scrollLeft / scrollTop
+// read, stored on the Document node — clamped by an up-to-date layout, and
+// scrollX / scrollY / pageXOffset / pageYOffset read it. scrollTo keeps an
+// axis its options leave out and rounds to whole pixels; scrollBy moves
+// from the current offset, by 0 on an axis left out; a non-finite value is
+// 0; a single argument that is no dictionary is a TypeError.
 func TestWindowScrollToAndScrollBy(t *testing.T) {
 	doc := parseHTML(t, `<!DOCTYPE html><html><body></body></html>`)
 	layouts := 0
@@ -637,7 +646,10 @@ func TestWindowScrollToAndScrollBy(t *testing.T) {
 		var se = document.scrollingElement;
 		function expect(what, x, y) {
 			if (se.scrollLeft !== x || se.scrollTop !== y) throw new Error(what + " = " + se.scrollLeft + "," + se.scrollTop);
+			if (scrollX !== x || scrollY !== y) throw new Error(what + ": scrollX, scrollY = " + scrollX + "," + scrollY);
+			if (pageXOffset !== x || pageYOffset !== y) throw new Error(what + ": pageXOffset, pageYOffset = " + pageXOffset + "," + pageYOffset);
 		}
+		expect("unscrolled", 0, 0);
 		scrollTo(10, 300);
 		expect("scrollTo(x, y)", 10, 300);
 		window.scrollTo({top: 100});
@@ -657,6 +669,10 @@ func TestWindowScrollToAndScrollBy(t *testing.T) {
 		expect("no arguments", 200, 1050);
 		scrollTo(NaN, Infinity);
 		expect("non-finite", 0, 0);
+		scrollTo(2.4, 10.5);
+		expect("scrollTo rounds", 2, 11);
+		scroll({top: 99.5});
+		expect("scroll rounds", 2, 100);
 		if (scrollTo(1, 2) !== undefined) throw new Error("scrollTo returned a value");
 		["scrollTo", "scroll", "scrollBy"].forEach(function(name) {
 			var threw = false;
