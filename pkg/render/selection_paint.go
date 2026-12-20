@@ -470,7 +470,7 @@ type highlightPartLayer struct {
 // it.
 type highlightPartStyle struct {
 	// foreground: HighlightPart::style's current color, the topmost
-	// layer color; nil = the fragment's own layer.TextColor.
+	// layer color; nil = the fragment's own layer.CurrentColor.
 	foreground *css.Color
 
 	// decorations: the active highlight layers' own text decorations,
@@ -849,7 +849,7 @@ func (r *Renderer) highlightSegmentsFromLayers(originating *html.Node, text stri
 //
 // The base of the stack, the originating element, is a nil foreground, NOT
 // the originating element's own resolved color: nil is drawText's "use
-// this fragment's layer.TextColor" signal, which varies per fragment
+// this fragment's layer.CurrentColor" signal, which varies per fragment
 // (active-selection-025.html's ::first-letter fragment and the rest of the
 // text have two colors from the same originating <div>).
 func (r *Renderer) highlightLayerStackColors(originating *html.Node, stack []highlightLayerName) highlightPartStyle {

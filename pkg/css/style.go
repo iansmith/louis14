@@ -3266,8 +3266,12 @@ var visitedAllowedProperties = map[string]bool{
 	"text-decoration-color": true,
 	"text-emphasis-color":   true,
 	"caret-color":           true,
-	"fill":                  true,
-	"stroke":                true,
+	// -internal-visited-text-fill-color is its visited_property_for
+	// (core/css/css_properties.json5:10468-10469 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"-webkit-text-fill-color": true,
+	"fill":                    true,
+	"stroke":                  true,
 }
 
 // selectorMatchesVisited reports whether any part of the given selector
@@ -12075,6 +12079,16 @@ func (s *Style) GetTextEmphasisColor() Color {
 	return s.VisitedDependentColor("text-emphasis-color")
 }
 
+// GetTextFillColor returns the used -webkit-text-fill-color, the color text
+// glyphs are filled with: the property's color, its initial currentcolor
+// being this element's color. Mirrors WebkitTextFillColor::
+// ColorIncludingFallback (core/css/properties/longhands/
+// longhands_custom.cc:12106-12117 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) GetTextFillColor() Color {
+	return s.VisitedDependentColor("-webkit-text-fill-color")
+}
+
 // GetTextEmphasisPosition returns where emphasis marks appear ("over right" by default).
 func (s *Style) GetTextEmphasisPosition() string {
 	v, _ := s.Get("text-emphasis-position")
@@ -13411,11 +13425,17 @@ func (s *Style) OwnTextDecorationContribution() (AppliedTextDecoration, bool) {
 		td.HasColor = true
 	} else {
 		// `text-decoration-color: currentcolor` (the initial value) resolves
-		// to THIS element's `color` at the moment the contribution is
-		// recorded. Mirrors Blink's StyleBuilder, which freezes the resolved
-		// color onto the AppliedTextDecoration entry at append-time so a
-		// descendant cannot retroactively change the ancestor's stroke color.
-		td.Color = s.GetColor()
+		// to THIS element's text fill color, which is its `color` unless
+		// -webkit-text-fill-color says otherwise, at the moment the
+		// contribution is recorded (ComputedStyle::
+		// DecorationColorIncludingFallback, core/style/computed_style.cc:
+		// 2465-2484 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; louis14 has
+		// no -webkit-text-stroke, whose color Blink prefers when the stroke
+		// has a width). Mirrors Blink's StyleBuilder, which freezes the
+		// resolved color onto the AppliedTextDecoration entry at append-time
+		// so a descendant cannot retroactively change the ancestor's stroke
+		// color.
+		td.Color = s.GetTextFillColor()
 		td.HasColor = true
 	}
 	return td, true

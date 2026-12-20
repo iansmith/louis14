@@ -1489,7 +1489,7 @@ func transformFromHomography(h [9]float64) geometry.Transform {
 // with the renderer's resources and fetchers; the caller sets the boxes.
 func (r *Renderer) newFilterEffectBuilder(layer *PaintLayer) *FilterEffectBuilder {
 	return &FilterEffectBuilder{
-		CurrentColor: layer.TextColor,
+		CurrentColor: layer.CurrentColor,
 		Resources:    r.lookupSVGResources(),
 		ExternalSVG:  r.externalSVGs(),
 		ImageFetcher: r.imageFetcher,
@@ -4704,10 +4704,8 @@ func (r *Renderer) drawText(layer *PaintLayer) {
 		// so the glyph buffers it sizes still hold the glyphs' tails.
 		segLayer := fragmentRangeLayer(layer, segs, starts, i, i)
 		if seg.highlighted() {
-			originatingColor := segLayer.TextColor
-			if seg.foreground != nil {
-				segLayer.TextColor = *seg.foreground
-			}
+			originatingColor := segLayer.CurrentColor
+			segLayer.setHighlightColor(seg.foreground)
 			segLayer.TextDecorationColor = segLayer.TextColor
 			segLayer.AppliedTextDecorations = highlightPartDecorations(
 				segLayer.AppliedTextDecorations, seg.decorations, originatingColor, segLayer.TextColor, box.Style)
@@ -4788,9 +4786,7 @@ func (r *Renderer) drawFastSelection(layer *PaintLayer, segs []selectionSegment,
 
 	// Painted in the selection's style.
 	styled := originating
-	if seg.foreground != nil {
-		styled.TextColor = *seg.foreground
-	}
+	styled.setHighlightColor(seg.foreground)
 	styled.TextShadows = selection.textShadows
 
 	holdsInk := geometry.PhysicalRectEnclosingRect(geometry.NewRectF(pixelSnap(x, y, w, h)).Outset(1)).Contains(r.textInkOverflowRect(layer))
@@ -5276,6 +5272,23 @@ func uprightVerticalAdvances(layer *PaintLayer, str string, fontPath string) []f
 	return advances
 }
 
+// setHighlightColor gives a highlighted part of a text fragment its colors:
+// foreground, the topmost color its highlight layers resolve, or with none
+// (nil) the originating element's color. The glyphs are filled with that
+// color either way: -webkit-text-fill-color does not apply to a highlight
+// pseudo-element, so a layer's fill is its color
+// (HighlightStyleUtils::MaybeResolveColor, core/highlight/
+// highlight_style_utils.cc:300-312 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a layer without one takes
+// the current color of the layer below, not its fill color
+// (ResolveColorsFromPreviousLayer, highlight_style_utils.cc:551-557).
+func (layer *PaintLayer) setHighlightColor(foreground *css.Color) {
+	if foreground != nil {
+		layer.CurrentColor = *foreground
+	}
+	layer.TextColor = layer.CurrentColor
+}
+
 // highlightPartDecorations is the decorations of a highlighted part of a
 // text fragment, in paint order: the originating element's, in the part's
 // current color whatever their own, then each active highlight layer's own
@@ -5285,7 +5298,7 @@ func uprightVerticalAdvances(layer *PaintLayer, str string, fontPath string) []f
 // SetHighlightOverrideColor(part.style.current_color) recolors the
 // originating ones; TextDecorationInfo::LineColor,
 // core/paint/text_decoration_info.cc:408-423). A layer's decoration with
-// no color yet takes originatingColor, the fragment's own text color: the
+// no color yet takes originatingColor, the fragment's own current color: the
 // color chain below it reached the originating element
 // (HighlightStyleUtils::ResolveColorsFromPreviousLayer,
 // core/highlight/highlight_style_utils.cc:544-577). A layer's decoration

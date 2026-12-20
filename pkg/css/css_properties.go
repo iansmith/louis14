@@ -260,6 +260,7 @@ var cssProperties = append([]cssProperty{
 	{"-webkit-box-orient", false, nil},           // :6990
 	{"-webkit-box-decoration-break", false, nil}, // :6952
 	{"-webkit-line-clamp", false, nil},           // :7507
+	{"-webkit-text-fill-color", true, nil},       // :7874
 	{"-webkit-mask-image", false, nil},           // :7655 alias_for mask-image
 	{"font-kerning", true, nil},                  // :1431
 	{"direction", true, nil},                     // :1393
