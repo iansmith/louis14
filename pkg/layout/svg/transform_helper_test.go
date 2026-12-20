@@ -88,13 +88,13 @@ func TestParseSVGTransform_Empty(t *testing.T) {
 	}
 }
 
-func TestParseSVGTransform_BadInputStopsEarly(t *testing.T) {
-	// Good translate followed by an unknown function — the parser
-	// should keep the translate and abandon the rest.
-	got := ParseSVGTransform("translate(5,5) badness(1,2)")
-	want := geometry.Translate(5, 5)
-	if !nearAffine(got, want) {
-		t.Errorf("got %+v, want %+v", got, want)
+// A value that stops parsing leaves no transform at all, not the functions
+// before the error: SVGTransformList::SetValueAsString clears the list
+// (core/svg/svg_transform_list.cc:426-440 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestParseSVGTransform_BadInputClears(t *testing.T) {
+	if got := ParseSVGTransform("translate(5,5) badness(1,2)"); !got.IsIdentity() {
+		t.Errorf("got %+v, want identity", got)
 	}
 }
 

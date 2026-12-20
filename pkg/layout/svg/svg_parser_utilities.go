@@ -38,11 +38,23 @@ func skipOptionalSVGSpacesOrDelimiter(s string) string {
 // ParseNumber parses an SVG number at the start of s, skipping leading
 // spaces and, after it, spaces and one optional comma; it returns the number
 // and the rest of s. Mirrors GenericParseNumber with
-// kAllowLeadingAndTrailingWhitespace: a sign, digits with an optional
-// fraction (at least one digit in all), and an exponent unless the 'e'
-// starts an "em" or "ex" unit. Infinities, NaN and hex floats are not
-// numbers, nor is a value outside float's range.
+// kAllowLeadingAndTrailingWhitespace.
 func ParseNumber(s string) (float64, string, bool) {
+	v, rest, ok := parseNumberAllowLeadingWhitespace(s)
+	if !ok {
+		return 0, "", false
+	}
+	return v, skipOptionalSVGSpacesOrDelimiter(rest), true
+}
+
+// parseNumberAllowLeadingWhitespace is GenericParseNumber with
+// kAllowLeadingWhitespace: it parses an SVG number at the start of s after
+// leading spaces, and returns the number and the rest of s, nothing after
+// the number skipped. A number is a sign, digits with an optional fraction
+// (at least one digit in all, and one after a "."), and an exponent unless
+// the 'e' starts an "em" or "ex" unit. Infinities, NaN and hex floats are
+// not numbers, nor is a value outside float's range.
+func parseNumberAllowLeadingWhitespace(s string) (float64, string, bool) {
 	s = skipOptionalSVGSpaces(s)
 	i := 0
 	if i < len(s) && (s[i] == '+' || s[i] == '-') {
@@ -80,7 +92,7 @@ func ParseNumber(s string) (float64, string, bool) {
 	if err != nil || math.Abs(v) > math.MaxFloat32 {
 		return 0, "", false
 	}
-	return v, skipOptionalSVGSpacesOrDelimiter(s[i:]), true
+	return v, s[i:], true
 }
 
 // ParseNumberOptionalNumber parses one number, or two, as the whole of s; a
