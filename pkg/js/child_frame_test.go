@@ -181,3 +181,49 @@ onload = function () {
 		t.Errorf("the frame view's scroll offset = %+v, want %+v", got, want)
 	}
 }
+
+// A frame document's external scripts are fetched and run in order with
+// its inline ones, against the frame document's base.
+func TestChildFrame_ExternalScriptsRun(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><iframe id="frame" src="sub/child.html"></iframe>`, map[string]string{
+		"sub/child.html": `<!DOCTYPE html><body><script src="lib.js"></script><script>document.body.setAttribute("data-ran", libValue());</script>`,
+		"sub/lib.js":     `function libValue() { return "1"; }`,
+	})
+	if got := bodyAttr(t, frameDocument(t, doc, "frame"), "data-ran"); got != "1" {
+		t.Errorf("the frame's scripts did not run with its external script: data-ran = %q", got)
+	}
+}
+
+// A frame a script inserts loads before the page's load event like any
+// other, without the script forcing a layout.
+func TestChildFrame_ScriptInsertedFrameScriptsRun(t *testing.T) {
+	doc, _ := runPageWithFrames(t, `<!DOCTYPE html><body><script>
+var frame = document.createElement("iframe");
+frame.id = "frame";
+frame.src = "child.html";
+document.body.appendChild(frame);
+</script>`, map[string]string{"child.html": `<!DOCTYPE html><body><script>document.body.setAttribute("data-ran", "1");</script>`})
+	if got := bodyAttr(t, frameDocument(t, doc, "frame"), "data-ran"); got != "1" {
+		t.Errorf("the inserted frame's script did not run: data-ran = %q", got)
+	}
+}
+
+// The frame document's scrolling element, reached from the page through
+// contentDocument, scrolls and reads the frame's view, as contentWindow
+// does (Document::ScrollingElementNoLayout is per document,
+// dom/document.cc:2051-2066 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestChildFrame_ContentDocumentScrollingElementScrollsFrameView(t *testing.T) {
+	doc, _ := runPageWithFrames(t, frameScrollPage+`<script>
+onload = function () {
+  var frame = document.getElementById("frame"), win = frame.contentWindow, root = frame.contentDocument.documentElement;
+  win.scrollTo(100, 200);
+  if (root.scrollLeft !== 100 || root.scrollTop !== 200) throw new Error("scrollTop after contentWindow.scrollTo: " + root.scrollLeft + "," + root.scrollTop);
+  root.scrollTop = 300;
+  if (win.scrollY !== 300) throw new Error("contentWindow.scrollY after scrollTop = 300: " + win.scrollY);
+  root.scrollTo(7, 9);
+  if (win.scrollX !== 7 || win.scrollY !== 9) throw new Error("contentWindow after root.scrollTo: " + win.scrollX + "," + win.scrollY);
+};</script>`, frameScrollChild(""))
+	if got, want := frameDocument(t, doc, "frame").Root.ScrollOffset, (html.ScrollOffset{X: 7, Y: 9}); got != want {
+		t.Errorf("the frame view's scroll offset = %+v, want %+v", got, want)
+	}
+}

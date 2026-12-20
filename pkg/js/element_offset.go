@@ -96,7 +96,7 @@ func (e *elementAccessor) offsetPoint(boxes map[*html.Node]*layout.Box, box *lay
 	case pbox == nil:
 		return x, y
 	case isBodyElement(parent) && pbox.Position == css.PositionStatic:
-		if root := boxes[documentElement(e.ctx.doc)]; root != nil {
+		if root := boxes[documentElement(e.ctx.doc.Root)]; root != nil {
 			x, y = x-root.X, y-root.Y
 		}
 		return x, y

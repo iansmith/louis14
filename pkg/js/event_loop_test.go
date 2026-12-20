@@ -199,7 +199,7 @@ func TestFramePollSeesALaterTask(t *testing.T) {
 	if got := bodyAttr(t, doc, "data-polls"); got != "2" {
 		t.Errorf("poll ran %s times, want 2 (once before load, once in the next frame)", got)
 	}
-	if root := documentElement(doc); root.Attributes["class"] != "" {
+	if root := documentElement(doc.Root); root.Attributes["class"] != "" {
 		t.Errorf("the document still waits: class=%q", root.Attributes["class"])
 	}
 }

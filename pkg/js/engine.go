@@ -538,11 +538,21 @@ func (e *Engine) Execute(doc *html.Document) error {
 		return nil
 	})
 
-	// The document's child frames load before it completes.
-	runLoadTask(func() error {
-		e.loadChildFrames(doc)
-		return nil
-	})
+	// The document's child frames load before it completes
+	// (loadChildFrames); each frame's tasks are its own, with their own
+	// budgets.
+	if hasFrameOwners(doc.Root) && !e.givenUp() {
+		// The frames this document's script inserted or pointed elsewhere
+		// get their documents from a layout pass.
+		if hasScripts(doc) && ctx.updateLayout != nil {
+			ctx.updateLayout()
+		}
+		if e.loadChildFrames(doc) {
+			// The frames' scripts changed what this document renders.
+			e.needsLayoutTreeUpdate = true
+			e.updateAllLifecyclePhases()
+		}
+	}
 
 	// The document is complete (Document::CheckCompletedInternal,
 	// document.cc:4374-4375), then the window load event: window.onload, then the <body
@@ -629,7 +639,7 @@ func (e *Engine) reportException(err error) {
 // `new Event("TestRendered", {bubbles: true})` at
 // document.documentElement). A failing listener does not stop the others.
 func fireTestRendered(ctx *domContext) {
-	target := documentElement(ctx.doc)
+	target := documentElement(ctx.doc.Root)
 	if target == nil {
 		target = ctx.doc.Root
 	}
@@ -702,7 +712,7 @@ func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Docume
 	vm := ctx.vm
 	accessor := func(name string, axis func(html.ScrollOffset) float64) {
 		_ = window.DefineAccessorProperty(name, vm.ToValue(func(goja.FunctionCall) goja.Value {
-			return vm.ToValue(axis(ctx.viewportScrollOffset(doc)))
+			return vm.ToValue(axis(ctx.viewportScrollOffset(doc.Root)))
 		}), vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			_ = window.DefineDataProperty(name, call.Argument(0), goja.FLAG_TRUE, goja.FLAG_TRUE, goja.FLAG_TRUE)
 			return goja.Undefined()
@@ -718,7 +728,7 @@ func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Docume
 	scrollTo := func(method string) func(goja.FunctionCall) goja.Value {
 		return func(call goja.FunctionCall) goja.Value {
 			left, top := scrollToOptionsArguments(vm, "Window", method, call)
-			ctx.scrollFrameTo(doc, left, top)
+			ctx.scrollFrameTo(doc.Root, left, top)
 			return goja.Undefined()
 		}
 	}
@@ -734,7 +744,7 @@ func registerWindowScroll(ctx *domContext, window *goja.Object, doc *html.Docume
 		if top != nil {
 			y += normalizeNonFiniteScroll(*top)
 		}
-		ctx.scrollFrameTo(doc, &x, &y)
+		ctx.scrollFrameTo(doc.Root, &x, &y)
 		return goja.Undefined()
 	})
 }

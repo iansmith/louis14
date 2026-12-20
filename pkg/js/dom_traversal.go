@@ -96,9 +96,10 @@ func (e *elementAccessor) previousElementSibling() goja.Value {
 	return goja.Null()
 }
 
-// documentElement returns doc's <html> element child, or nil.
-func documentElement(doc *html.Document) *html.Node {
-	for _, child := range doc.Root.Children {
+// documentElement returns the <html> element child of document, a Document
+// node, or nil.
+func documentElement(document *html.Node) *html.Node {
+	for _, child := range document.Children {
 		if child.Type == html.ElementNode && child.TagName == "html" {
 			return child
 		}
@@ -123,7 +124,7 @@ func registerDocumentProperties(ctx *domContext, docObj *goja.Object, doc *html.
 				return child
 			}
 		}
-		if htmlNode := documentElement(doc); htmlNode != nil {
+		if htmlNode := documentElement(doc.Root); htmlNode != nil {
 			for _, child := range htmlNode.Children {
 				if child.Type == html.ElementNode && child.TagName == tag {
 					return child
@@ -151,7 +152,7 @@ func registerDocumentProperties(ctx *domContext, docObj *goja.Object, doc *html.
 	// document element, louis14 having no quirks mode (Document::
 	// ScrollingElementNoLayout, dom/document.cc:2051-2066 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	htmlNode := documentElement(doc)
+	htmlNode := documentElement(doc.Root)
 	if htmlNode != nil {
 		docObj.Set("documentElement", ctx.elementProxy(htmlNode))
 		docObj.Set("scrollingElement", ctx.elementProxy(htmlNode))

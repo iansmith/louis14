@@ -380,7 +380,7 @@ func (e *Engine) waitPaints() {
 // change starting another waitPaints. Without the class the screenshot is
 // taken.
 func (e *Engine) screenshotIfReady() {
-	root := documentElement(e.doc)
+	root := documentElement(e.doc.Root)
 	if root != nil && slices.Contains(nodeClasses(root), reftestWaitClass) {
 		if !e.screenshot.observing {
 			e.screenshot.observing = true
@@ -404,7 +404,7 @@ func (e *Engine) observeRootElement() {
 	if !e.screenshot.observing {
 		return
 	}
-	root := documentElement(e.doc)
+	root := documentElement(e.doc.Root)
 	if root == nil || maps.Equal(root.Attributes, e.screenshot.rootAttributes) {
 		return
 	}

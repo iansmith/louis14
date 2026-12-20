@@ -351,7 +351,18 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 			baseDir = ""
 		}
 	}
-	doc, err := html.Parse(htmlContent)
+	// The document's external scripts are fetched as the document was,
+	// completed against its base: the document fetcher stands in for a
+	// script fetcher, which layout has none of (it decodes data:text/html
+	// and, in the WPT harness, substitutes in `.sub.` files, neither meant
+	// for scripts). Nothing is fetched without a document fetcher.
+	var scriptFetcher html.ScriptFetcher
+	if ctx.DocumentFetcher != nil {
+		scriptFetcher = func(uri string) (string, error) {
+			return ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+		}
+	}
+	doc, err := html.ParseWithScriptFetcher(htmlContent, nil, scriptFetcher)
 	if err != nil {
 		return nil
 	}

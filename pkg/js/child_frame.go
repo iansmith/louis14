@@ -19,12 +19,22 @@ import (
 // Nothing crosses the two scopes but the DOM itself — the page reaches the
 // frame's document through contentDocument and contentWindow (windowProxy).
 //
-// Not ported: window.parent, top, frames and frameElement, postMessage
-// between frames, and the frame's place in the page's event loop — a child
-// frame runs its scripts, its timers that are due at once and its load
-// event, and the timers and animation frames it leaves waiting never run.
-// No Blink analog for that limit: Blink's frames of one agent share an event
-// loop.
+// Not ported:
+//   - window.parent, top, frames and frameElement, and postMessage between
+//     frames.
+//   - The frame's place in the page's event loop: a child frame runs its
+//     scripts, its timers that are due at once and its load event, and the
+//     timers and animation frames it leaves waiting never run. Blink's
+//     frames of one agent share an event loop.
+//   - Events across the scopes: each engine keeps the listeners its own
+//     scripts registered (domContext.eventListeners), so an event the page
+//     dispatches at a node of the frame's document does not reach the
+//     frame's listeners, nor the other way round. Blink keeps listeners on
+//     the node.
+//   - Frames that get their document after the embedding document's load
+//     event: their scripts do not run.
+//   - The page's layout reads of a frame's elements other than scrolling
+//     (offsetTop and the like) still measure against the page's document.
 
 // childFrameDocuments returns the documents the frame owners of doc embed,
 // in tree order: the content documents the layout passes so far loaded
@@ -43,6 +53,12 @@ func childFrameDocuments(doc *html.Document) []*html.Document {
 	}
 	walk(doc.Root)
 	return docs
+}
+
+// hasFrameOwners reports whether the tree under n has an element that can
+// embed a document, loaded or not.
+func hasFrameOwners(n *html.Node) bool {
+	return isFrameOwner(n) || slices.ContainsFunc(n.Children, hasFrameOwners)
 }
 
 // hasScriptsInFrameTree reports whether doc or a document in a frame under
@@ -66,17 +82,21 @@ func hasScriptsInFrameTree(doc *html.Document) bool {
 // FrameOwner::DispatchLoad, core/frame/local_dom_window.cc:2308-2332, same
 // SHA), before the embedding document's; Execute dispatches the owner
 // elements' after its document's.
-func (e *Engine) loadChildFrames(doc *html.Document) {
+//
+// It reports whether a frame ran script.
+func (e *Engine) loadChildFrames(doc *html.Document) (ranScript bool) {
 	for _, child := range childFrameDocuments(doc) {
 		if e.givenUp() {
-			return
+			break
 		}
 		if hasScripts(child) {
 			e.loadChildFrame(child)
-		} else {
-			e.loadChildFrames(child)
+			ranScript = true
+		} else if e.loadChildFrames(child) {
+			ranScript = true
 		}
 	}
+	return ranScript
 }
 
 // loadChildFrame runs the scripts of doc, the document of a child frame of
