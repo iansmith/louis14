@@ -20,6 +20,8 @@ const (
 	kSpace     rune = 0x0020
 	kDigitZero rune = 0x0030
 	kCjkWater  rune = 0x6C34
+	// kIdeographicSpace is uchar::kIdeographicSpace.
+	kIdeographicSpace rune = 0x3000
 )
 
 // GlyphForCharacter returns the glyph the font at fontPath maps c to, or 0

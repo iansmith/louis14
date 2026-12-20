@@ -475,13 +475,6 @@ func (fr *FontRegistry) LookupWithPolicy(family string, request fontselection.Fo
 	return fr.lookupFace(family, request, synthStyle, 0)
 }
 
-// containsSpace reports whether e's unicode-range contains U+0020, the
-// character Blink determines a family's primary font with
-// (FontFallbackList::PrimarySimpleFontDataWithSpace,
-// platform/fonts/font_fallback_list.h:73-83 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func containsSpace(e *bufferEntry) bool { return css.CoversCodepoint(e.UnicodeRanges, ' ') }
-
 // lookupFace is the matcher behind LookupWithPolicy and LookupForCodepoint.
 // It is Blink's way from a family name and a FontDescription to a
 // SimpleFontData, in three steps (paths under third_party/blink/renderer/,
@@ -505,7 +498,9 @@ func containsSpace(e *bufferEntry) bool { return css.CoversCodepoint(e.UnicodeRa
 //
 // cp == 0 is a lookup without a character, which Blink does not have. It
 // asks for the family's primary font, which Blink determines with a space
-// (containsSpace): the last declared face of the bin containing U+0020.
+// (kSpace, FontFallbackList::PrimarySimpleFontDataWithSpace,
+// platform/fonts/font_fallback_list.h:73-83): the last declared face of
+// the bin containing U+0020.
 // Its callers have no character to gate on and a family restricted to
 // other characters must still answer, so a bin without such a face gives
 // its last declared one, as FontDataForCharacter itself falls back to
@@ -524,6 +519,31 @@ func containsSpace(e *bufferEntry) bool { return css.CoversCodepoint(e.UnicodeRa
 // Where bins are otherwise equally good the first declared wins; Blink
 // walks a hash map there (fontselection.BestMatch).
 func (fr *FontRegistry) lookupFace(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue, cp rune) string {
+	faces := fr.segmentedFaces(family, request, synthStyle)
+	if len(faces) == 0 {
+		return ""
+	}
+	segmented := fontData{faces: faces, segmented: true}
+	if cp == 0 {
+		return segmented.FontDataForCharacter(kSpace)
+	}
+	if !segmented.ContainsCharacter(cp) {
+		return ""
+	}
+	return segmented.FontDataForCharacter(cp)
+}
+
+// segmentedFaces returns the faces of family that serve request — steps 1
+// and 2 of lookupFace: the faces of the best bin, a later declared face
+// first, each with its unicode-range. Blink's SegmentedFontData of the
+// family (CSSSegmentedFontFace::GetFontData,
+// core/css/css_segmented_font_face.cc:125-136 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). nil when the family has no
+// face.
+func (fr *FontRegistry) segmentedFaces(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue) []FontDataForRangeSet {
+	if fr == nil {
+		return nil
+	}
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
 
@@ -550,33 +570,19 @@ func (fr *FontRegistry) lookupFace(family string, request fontselection.FontSele
 	}
 	best := fontselection.BestMatch(request, candidates)
 	if best < 0 {
-		return ""
+		return nil
 	}
 	selected := &fr.entries[entries[best]]
 
-	var last *bufferEntry
+	var faces []FontDataForRangeSet
 	for i := len(fr.entries) - 1; i >= 0; i-- {
 		e := &fr.entries[i]
 		if e.Family != lowerFamily || e.capabilities != selected.capabilities || e.oblique != selected.oblique {
 			continue
 		}
-		if cp != 0 {
-			if css.CoversCodepoint(e.UnicodeRanges, cp) {
-				return e.path()
-			}
-			continue
-		}
-		if containsSpace(e) {
-			return e.path()
-		}
-		if last == nil {
-			last = e
-		}
+		faces = append(faces, FontDataForRangeSet{fontPath: e.path(), ranges: e.UnicodeRanges})
 	}
-	if last == nil {
-		return ""
-	}
-	return last.path()
+	return faces
 }
 
 // ApplyTo registers every buffer in this registry with the given TextLayout.
