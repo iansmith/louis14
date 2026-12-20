@@ -894,9 +894,11 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// the offset as clamped by an up-to-date layout — the viewport's
 		// (window.scrollX / scrollY) for the scrolling element. With no
 		// layout updater the requested offset reads back as stored.
-		offset := e.ctx.scrollOffset(e.node)
+		var offset html.ScrollOffset
 		if e.isScrollingElement() {
 			offset = e.ctx.viewportScrollOffset()
+		} else {
+			offset = e.ctx.scrollOffset(e.node)
 		}
 		if key == "scrollLeft" {
 			return vm.ToValue(offset.X)
@@ -2015,7 +2017,10 @@ func snapScrollOffsetToPhysicalPixels(v float64) float64 {
 // (nil keeps that axis), rounded to whole pixels. Mirrors
 // Element::ScrollFrameTo and LocalDOMWindow::scrollTo, which do the same
 // (dom/element.cc:3216-3254; frame/local_dom_window.cc:2000-2066 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); every offset a scrollable
+// area with integer offsets stores is rounded, a relative scroll's too
+// (ScrollableArea::ScrollOffsetChanged, core/scroll/scrollable_area.cc:
+// 617-628, same SHA).
 func (ctx *domContext) scrollFrameTo(left, top *float64) {
 	for _, v := range []*float64{left, top} {
 		if v != nil {

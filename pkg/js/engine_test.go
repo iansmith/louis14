@@ -568,7 +568,8 @@ func TestScrollingElementScrollsViewport(t *testing.T) {
 		se.scrollTop = 50;
 		if (se.scrollTop !== 0) throw new Error("scrollTop = " + se.scrollTop);
 		// The viewport's offset is whole pixels (Element::ScrollFrameTo →
-		// SnapScrollOffsetToPhysicalPixels, dom/element.cc:3241-3242).
+		// SnapScrollOffsetToPhysicalPixels, dom/element.cc:3241-3242 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		se.scrollLeft = 10.5;
 		if (se.scrollLeft !== 11) throw new Error("fractional scrollLeft = " + se.scrollLeft);
 		se.scrollTo({left: 271.6});
@@ -629,7 +630,8 @@ func TestElementGetClientRects(t *testing.T) {
 // scrollX / scrollY / pageXOffset / pageYOffset read it. scrollTo keeps an
 // axis its options leave out and rounds to whole pixels; scrollBy moves
 // from the current offset, by 0 on an axis left out; a non-finite value is
-// 0; a single argument that is no dictionary is a TypeError.
+// 0; a single argument that is no dictionary is a TypeError. The four
+// attributes are [Replaceable].
 func TestWindowScrollToAndScrollBy(t *testing.T) {
 	doc := parseHTML(t, `<!DOCTYPE html><html><body></body></html>`)
 	layouts := 0
@@ -673,6 +675,10 @@ func TestWindowScrollToAndScrollBy(t *testing.T) {
 		expect("scrollTo rounds", 2, 11);
 		scroll({top: 99.5});
 		expect("scroll rounds", 2, 100);
+		scrollBy(0.6, 10.6);
+		expect("scrollBy rounds", 3, 111);
+		scrollBy(0.6, 0.6);
+		expect("scrollBy from a whole offset", 4, 112);
 		if (scrollTo(1, 2) !== undefined) throw new Error("scrollTo returned a value");
 		["scrollTo", "scroll", "scrollBy"].forEach(function(name) {
 			var threw = false;
@@ -680,6 +686,11 @@ func TestWindowScrollToAndScrollBy(t *testing.T) {
 			if (!threw) throw new Error(name + "(7) threw no TypeError");
 		});
 		expect("after the TypeErrors", 1, 2);
+		// [Replaceable]: assigning one replaces it with the value.
+		var scrollY = 120;
+		pageXOffset = "mine";
+		if (scrollY !== 120 || pageXOffset !== "mine") throw new Error("replaced = " + scrollY + "," + pageXOffset);
+		if (scrollX !== 1 || pageYOffset !== 2) throw new Error("not replaced = " + scrollX + "," + pageYOffset);
 	`)
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
