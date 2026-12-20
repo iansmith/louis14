@@ -2,7 +2,7 @@ package css
 
 // uaCounterStyleRules holds the descriptors of every predefined counter
 // style, keyed by name, transcribed from Blink's CollectUACounterStyleRules
-// (core/css/ua_counter_style_map.cc:28-469 @
+// (core/css/ua_counter_style_map.cc:28-468 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), comments included. It is the
 // one definition of each predefined style: counter(), counters() and
 // list-style-type all read it through the UA CounterStyleMap.

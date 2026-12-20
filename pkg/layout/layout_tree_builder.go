@@ -1761,18 +1761,22 @@ func (b *LayoutTreeBuilder) buildMarkerContentChildren(contentVals []css.Content
 // (LayoutCounter::GenerateCounterText, core/layout/layout_counter.cc:82-95 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No style argument is 'decimal',
 // and `none`, which CSS 2.1 allows there, generates no text
-// (LayoutCounter::NullableCounterStyle, :102-112).
+// (LayoutCounter::NullableCounterStyle, :103-113): each value is then the
+// empty string, still joined by the separator (CounterTextFromStyleAndValue,
+// :50-56).
 func (b *LayoutTreeBuilder) generateCounterText(values []int, sep, style string) string {
-	if strings.EqualFold(style, string(css.ListStyleTypeNone)) {
-		return ""
+	var counterStyle *css.CounterStyle
+	if !strings.EqualFold(style, string(css.ListStyleTypeNone)) {
+		counterStyle = b.findCounterStyle(style)
 	}
-	counterStyle := b.findCounterStyle(style)
 	var text strings.Builder
 	for i, v := range values {
 		if i > 0 {
 			text.WriteString(sep)
 		}
-		text.WriteString(counterStyle.GenerateRepresentation(v))
+		if counterStyle != nil {
+			text.WriteString(counterStyle.GenerateRepresentation(v))
+		}
 	}
 	return text.String()
 }

@@ -10,7 +10,7 @@ import (
 // UA map holds the predefined styles; an author map holds a document's
 // @counter-style rules and falls back to the UA map. louis14 has no user
 // sheets and no shadow tree scopes, so those two are the whole chain
-// (CounterStyleMap::GetAncestorMap, counter_style_map.cc:99-124).
+// (CounterStyleMap::GetAncestorMap, counter_style_map.cc:101-124).
 type CounterStyleMap struct {
 	// ua is true for the UA map, Blink's map with no owner document.
 	ua            bool
@@ -30,12 +30,12 @@ var decimalStyle *CounterStyle
 
 func init() { decimalStyle = uaCounterStyleMap.findCounterStyleAcrossScopes(counterStyleDecimal) }
 
-// decimalCounterStyle is CounterStyle::GetDecimal (counter_style.cc:588-596).
+// decimalCounterStyle is CounterStyle::GetDecimal (counter_style.cc:589-596).
 func decimalCounterStyle() *CounterStyle { return decimalStyle }
 
 // NewAuthorCounterStyleMap is CounterStyleMap::CreateAuthorCounterStyleMap
 // followed by AddCounterStyles and ResolveReferences (counter_style_map.cc:
-// 71-97, :255-278) for the document's @counter-style rules in order: a
+// 55-59, :70-99, :249-274) for the document's @counter-style rules in order: a
 // later rule of a name replaces an earlier one (no cascade layers here),
 // and a rule with invalid symbols defines nothing.
 func NewAuthorCounterStyleMap(rules []CounterStyleRule) *CounterStyleMap {
@@ -54,7 +54,7 @@ func NewAuthorCounterStyleMap(rules []CounterStyleRule) *CounterStyleMap {
 }
 
 // resolveReferences resolves the 'extends' and 'fallback' names of one
-// style, as ResolveReferences does for each (counter_style_map.cc:265-271).
+// style, as ResolveReferences does for each (counter_style_map.cc:259-265).
 func (m *CounterStyleMap) resolveReferences(cs *CounterStyle) {
 	if cs.system == CounterStyleSystemUnresolvedExtends {
 		m.resolveExtendsFor(cs)
@@ -67,7 +67,7 @@ func (m *CounterStyleMap) resolveReferences(cs *CounterStyle) {
 // findCounterStyleAcrossScopes is CounterStyleMap::
 // FindCounterStyleAcrossScopes (counter_style_map.cc:126-143): nil when no
 // scope defines the name. The UA map creates its style on the first request
-// (CreateUACounterStyle, ua_counter_style_map.cc:505-534).
+// (CreateUACounterStyle, ua_counter_style_map.cc:508-535).
 func (m *CounterStyleMap) findCounterStyleAcrossScopes(name string) *CounterStyle {
 	if cs, ok := m.counterStyles[name]; ok {
 		return cs
@@ -87,7 +87,7 @@ func (m *CounterStyleMap) findCounterStyleAcrossScopes(name string) *CounterStyl
 }
 
 // resolveExtendsFor is CounterStyleMap::ResolveExtendsFor
-// (counter_style_map.cc:145-195): the styles of an 'extends' cycle, and a
+// (counter_style_map.cc:145-193): the styles of an 'extends' cycle, and a
 // style extending a name no scope defines, extend 'decimal'.
 func (m *CounterStyleMap) resolveExtendsFor(counterStyle *CounterStyle) {
 	extendsChain := []*CounterStyle{counterStyle}
@@ -128,7 +128,7 @@ func (m *CounterStyleMap) resolveExtendsFor(counterStyle *CounterStyle) {
 }
 
 // resolveFallbackFor is CounterStyleMap::ResolveFallbackFor
-// (counter_style_map.cc:197-212).
+// (counter_style_map.cc:195-210).
 func (m *CounterStyleMap) resolveFallbackFor(counterStyle *CounterStyle) {
 	counterStyle.fallbackStyle = m.findCounterStyleAcrossScopes(counterStyle.fallbackName)
 	if counterStyle.fallbackStyle == nil {
@@ -142,7 +142,8 @@ func (m *CounterStyleMap) resolveFallbackFor(counterStyle *CounterStyle) {
 // or list-style-type name refers to, 'decimal' when nothing defines it. A
 // nil map is a document with no @counter-style rule. The name is matched as
 // ConsumeCounterStyleName leaves it: ASCII-lowercased when that names a
-// predefined style (core/css/properties/css_parsing_utils.cc:9812-9839).
+// predefined style (core/css/properties/css_parsing_utils.cc:9812-9839,
+// same commit).
 func (m *CounterStyleMap) FindCounterStyleAcrossScopes(name string) *CounterStyle {
 	uaCounterStyleMapMu.Lock()
 	defer uaCounterStyleMapMu.Unlock()

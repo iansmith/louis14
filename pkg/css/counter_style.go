@@ -1,6 +1,7 @@
 package css
 
 import (
+	"math"
 	"slices"
 	"strings"
 
@@ -11,7 +12,7 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Line numbers below are
 // counter_style.cc's at that commit unless another file is named.
 
-// CounterStyleSystem is Blink's CounterStyleSystem (counter_style.h:21-39).
+// CounterStyleSystem is Blink's CounterStyleSystem (counter_style.h:21-40).
 type CounterStyleSystem int
 
 const (
@@ -57,7 +58,7 @@ func IsPredefinedSymbolMarkerName(name string) bool {
 }
 
 // CounterStyle is a valid counter style defined in a counter style map
-// (counter_style.h:50-222). The speak-as members are accessibility-only and
+// (counter_style.h:51-221). The speak-as members are accessibility-only and
 // have no counterpart here.
 type CounterStyle struct {
 	rule *CounterStyleRule
@@ -86,7 +87,7 @@ type CounterStyle struct {
 	firstSymbolValue int
 }
 
-// newCounterStyle is CounterStyle::Create and the constructor (:683-778):
+// newCounterStyle is CounterStyle::Create and the constructor (:682-785):
 // nil when the rule's symbols are invalid for its system.
 func newCounterStyle(rule *CounterStyleRule) *CounterStyle {
 	if !rule.hasValidSymbols() {
@@ -147,12 +148,12 @@ func (cs *CounterStyle) Prefix() string { return cs.prefix }
 func (cs *CounterStyle) Suffix() string { return cs.suffix }
 
 // GenerateRepresentationWithPrefixAndSuffix is the marker text of a list
-// item (counter_style.h:99-101).
+// item (counter_style.h:98-100).
 func (cs *CounterStyle) GenerateRepresentationWithPrefixAndSuffix(value int) string {
 	return cs.prefix + cs.GenerateRepresentation(value) + cs.suffix
 }
 
-// resolveExtends is CounterStyle::ResolveExtends (:780-825).
+// resolveExtends is CounterStyle::ResolveExtends (:787-835).
 func (cs *CounterStyle) resolveExtends(extended *CounterStyle) {
 	cs.system = extended.system
 	if cs.system == CounterStyleSystemFixed {
@@ -183,7 +184,7 @@ func (cs *CounterStyle) resolveExtends(extended *CounterStyle) {
 	}
 }
 
-// rangeContains is CounterStyle::RangeContains (:827-865).
+// rangeContains is CounterStyle::RangeContains (:837-874).
 func (cs *CounterStyle) rangeContains(value int) bool {
 	if len(cs.rangeBounds) > 0 {
 		return slices.ContainsFunc(cs.rangeBounds, func(r CounterStyleRange) bool {
@@ -204,13 +205,13 @@ func (cs *CounterStyle) rangeContains(value int) bool {
 	return true
 }
 
-// needsNegativeSign is CounterStyle::NeedsNegativeSign (:867-895).
+// needsNegativeSign is CounterStyle::NeedsNegativeSign (:876-903).
 func (cs *CounterStyle) needsNegativeSign(value int) bool {
 	return value < 0 && cs.system != CounterStyleSystemCyclic && cs.system != CounterStyleSystemFixed
 }
 
 // generateFallbackRepresentation is
-// CounterStyle::GenerateFallbackRepresentation (:897-905): it may recurse,
+// CounterStyle::GenerateFallbackRepresentation (:905-913): it may recurse,
 // and on entering a loop it uses 'decimal'. inFallback holds the styles
 // whose is_in_fallback_ Blink has set, kept off the style so that the
 // predefined styles, which every document shares, stay immutable.
@@ -226,10 +227,13 @@ func (cs *CounterStyle) generateFallbackRepresentation(value int, inFallback map
 }
 
 // GenerateRepresentation generates a counter representation
-// (CounterStyle::GenerateRepresentation, :907-942;
+// (CounterStyle::GenerateRepresentation, :915-949;
 // https://drafts.csswg.org/css-counter-styles/#generate-a-counter).
+//
+// A counter value is a 32-bit int in Blink and a Go int in louis14, so the
+// value is clamped here, where the algorithms rely on that range.
 func (cs *CounterStyle) GenerateRepresentation(value int) string {
-	return cs.generateRepresentation(value, nil)
+	return cs.generateRepresentation(max(math.MinInt32, min(math.MaxInt32, value)), nil)
 }
 
 func (cs *CounterStyle) generateRepresentation(value int, inFallback map[*CounterStyle]bool) string {
@@ -262,7 +266,7 @@ func (cs *CounterStyle) generateRepresentation(value int, inFallback map[*Counte
 }
 
 // generateInitialRepresentation is
-// CounterStyle::GenerateInitialRepresentation (:944-1004); false is Blink's
+// CounterStyle::GenerateInitialRepresentation (:951-1004); false is Blink's
 // null string, for a value the style cannot represent.
 func (cs *CounterStyle) generateInitialRepresentation(value int) (string, bool) {
 	if !cs.rangeContains(value) {
@@ -326,7 +330,7 @@ func (cs *CounterStyle) indexesToString(symbolIndexes []int) (string, bool) {
 }
 
 // numGraphemeClusters is WTF's NumGraphemeClusters, which the 'pad'
-// descriptor counts in (:919-927).
+// descriptor counts in (:927-932).
 func numGraphemeClusters(s string) int {
 	if len(s) <= 1 {
 		return len(s)
@@ -340,7 +344,7 @@ func numGraphemeClusters(s string) int {
 	return n
 }
 
-// cyclicAlgorithm is CyclicAlgorithm (:122-131;
+// cyclicAlgorithm is CyclicAlgorithm (:122-130;
 // https://drafts.csswg.org/css-counter-styles/#cyclic-system).
 func cyclicAlgorithm(value, numSymbols int) []int {
 	value = value%numSymbols - 1
@@ -350,7 +354,7 @@ func cyclicAlgorithm(value, numSymbols int) []int {
 	return []int{value}
 }
 
-// fixedAlgorithm is FixedAlgorithm (:133-142).
+// fixedAlgorithm is FixedAlgorithm (:133-141).
 func fixedAlgorithm(value, firstSymbolValue, numSymbols int) []int {
 	if value < firstSymbolValue || value-firstSymbolValue >= numSymbols {
 		return nil
@@ -358,7 +362,7 @@ func fixedAlgorithm(value, firstSymbolValue, numSymbols int) []int {
 	return []int{value - firstSymbolValue}
 }
 
-// symbolicAlgorithm is SymbolicAlgorithm (:144-156).
+// symbolicAlgorithm is SymbolicAlgorithm (:144-155).
 func symbolicAlgorithm(value, numSymbols int) []int {
 	if value == 0 {
 		return nil
@@ -371,7 +375,7 @@ func symbolicAlgorithm(value, numSymbols int) []int {
 	return slices.Repeat([]int{index}, repetitions)
 }
 
-// alphabeticAlgorithm is AlphabeticAlgorithm (:158-175).
+// alphabeticAlgorithm is AlphabeticAlgorithm (:158-174).
 func alphabeticAlgorithm(value, numSymbols int) []int {
 	var result []int
 	for value != 0 {
@@ -383,7 +387,7 @@ func alphabeticAlgorithm(value, numSymbols int) []int {
 	return result
 }
 
-// numericAlgorithm is NumericAlgorithm (:177-194).
+// numericAlgorithm is NumericAlgorithm (:177-193).
 func numericAlgorithm(value, numSymbols int) []int {
 	if value == 0 {
 		return []int{0}
@@ -397,7 +401,7 @@ func numericAlgorithm(value, numSymbols int) []int {
 	return result
 }
 
-// additiveAlgorithm is AdditiveAlgorithm (:196-224).
+// additiveAlgorithm is AdditiveAlgorithm (:196-222).
 func additiveAlgorithm(value int, weights []int) []int {
 	if value == 0 {
 		if last := len(weights) - 1; weights[last] == 0 {
@@ -421,7 +425,7 @@ func additiveAlgorithm(value int, weights []int) []int {
 	return result
 }
 
-// cjkLang and cjkStyle are CJKLang and CJKStyle (:226-228).
+// cjkLang and cjkStyle are CJKLang and CJKStyle (:224-226).
 const (
 	cjkChinese = 1
 	cjkKorean  = 2
@@ -434,7 +438,7 @@ const (
 	cjkInformal
 )
 
-// The indexes of a CJK table (AbstractCJKChar, :235-257): the language,
+// The indexes of a CJK table (AbstractCJKChar, :233-255): the language,
 // three group markers of two code units each, three digit markers, then the
 // ten digits.
 const (
@@ -449,7 +453,7 @@ const (
 	cjkDigit0            = 10
 )
 
-// The CJK tables (:383-443), in the CSS3 order.
+// The CJK tables (:373-429), in the CSS3 order.
 var (
 	simpChineseInformalTable = [21]rune{
 		cjkChinese, 0x4E07, 0x0000, 0x4EBF, 0x0000, 0x4E07, 0x4EBF,
@@ -481,7 +485,7 @@ var (
 		0x56DB, 0x4E94, 0x516D, 0x4E03, 0x516B, 0x4E5D, 0x0000}
 )
 
-// cjkIdeographicAlgorithm is CJKIdeoGraphicAlgorithm (:230-381).
+// cjkIdeographicAlgorithm is CJKIdeoGraphicAlgorithm (:230-371).
 func cjkIdeographicAlgorithm(number int, table *[21]rune, style cjkStyle) string {
 	if number == 0 {
 		return string(table[cjkDigit0])
@@ -514,7 +518,7 @@ func cjkIdeographicAlgorithm(number int, table *[21]rune, style cjkStyle) string
 			}
 		}
 		// place puts the digit of one of the three upper places and its
-		// marker, as the three blocks at :297-331 do; the thousands place
+		// marker, as the three blocks at :287-321 do; the thousands place
 		// does not update trailingZero.
 		place := func(digitValue, digitIndex, marker int, updateTrailingZero bool) {
 			dropOne := koreanInformal && digitValue == 1
@@ -579,7 +583,7 @@ func cjkIdeographicAlgorithm(number int, table *[21]rune, style cjkStyle) string
 	return string(characters)
 }
 
-// hebrewAlgorithmUnder1000 is HebrewAlgorithmUnder1000 (:445-474).
+// hebrewAlgorithmUnder1000 is HebrewAlgorithmUnder1000 (:431-460).
 func hebrewAlgorithmUnder1000(number int) string {
 	var letters []rune
 	for i := 0; i < number/400; i++ {
@@ -604,7 +608,7 @@ func hebrewAlgorithmUnder1000(number int) string {
 	return string(letters)
 }
 
-// hebrewAlgorithm is HebrewAlgorithm (:476-495); "" is Blink's null string.
+// hebrewAlgorithm is HebrewAlgorithm (:462-481); "" is Blink's null string.
 func hebrewAlgorithm(number int) string {
 	switch {
 	case number > 999999:
@@ -618,7 +622,7 @@ func hebrewAlgorithm(number int) string {
 	return hebrewAlgorithmUnder1000(number/1000) + hebrewPunctuationGeresh + hebrewAlgorithmUnder1000(number%1000)
 }
 
-// armenianAlgorithmUnder10000 is ArmenianAlgorithmUnder10000 (:497-540).
+// armenianAlgorithmUnder10000 is ArmenianAlgorithmUnder10000 (:483-528).
 func armenianAlgorithmUnder10000(number int, upper, addCircumflex bool) string {
 	var letters []rune
 	lowerOffset := 0x0030
@@ -648,7 +652,7 @@ func armenianAlgorithmUnder10000(number int, upper, addCircumflex bool) string {
 	return string(letters)
 }
 
-// armenianAlgorithm is ArmenianAlgorithm (:542-548); "" is Blink's null
+// armenianAlgorithm is ArmenianAlgorithm (:530-536); "" is Blink's null
 // string.
 func armenianAlgorithm(number int, upper bool) string {
 	if number == 0 || number > 99999999 {
@@ -658,7 +662,7 @@ func armenianAlgorithm(number int, upper bool) string {
 		armenianAlgorithmUnder10000(number%10000, upper, false)
 }
 
-// ethiopicNumericAlgorithm is EthiopicNumericAlgorithm (:550-584;
+// ethiopicNumericAlgorithm is EthiopicNumericAlgorithm (:539-584;
 // https://drafts.csswg.org/css-counter-styles-3/#ethiopic-numeric-counter-style);
 // "" is Blink's null string.
 func ethiopicNumericAlgorithm(value int) string {

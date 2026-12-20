@@ -1,6 +1,9 @@
 package css
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // predefinedRepresentation is the representation of value in the
 // predefined counter style name.
@@ -11,7 +14,7 @@ func predefinedRepresentation(name string, value int) string {
 
 // The hebrew and korean-hangul-formal predefined styles (LOU-314) run
 // Blink's HebrewAlgorithm / HebrewAlgorithmUnder1000 /
-// CJKIdeoGraphicAlgorithm (core/css/counter_style.cc:230-381, :445-495 @
+// CJKIdeoGraphicAlgorithm (core/css/counter_style.cc:230-371, :431-481 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // hebrew emits BARE letters for 1–999 (no gershayim); geresh (U+05F3) appears
@@ -38,7 +41,7 @@ func TestHebrewCounterStyle(t *testing.T) {
 		// thousands: geresh (U+05F3) between thousands and remainder.
 		{1000, "א׳"}, {1500, "א׳תק"},
 		// Blink extends the range to 0-999999 (ua_counter_style_map.cc:
-		// 124-129); past it the style falls back to decimal.
+		// 121-126, same commit); outside it the style falls back to decimal.
 		{0, "אפס"}, {999999, "תתקצט׳תתקצט"}, {1000000, "1000000"}, {-1, "-1"},
 	}
 	for _, c := range cases {
@@ -76,7 +79,7 @@ func TestKoreanHangulFormalCounterStyle(t *testing.T) {
 
 // Every predefined counter style has valid descriptors and resolves its
 // 'extends' and 'fallback' names (CreateUACounterStyle's DCHECKs,
-// core/css/ua_counter_style_map.cc:505-534 @
+// core/css/ua_counter_style_map.cc:508-535 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestPredefinedCounterStylesAreValid(t *testing.T) {
 	var uaOnly *CounterStyleMap
@@ -96,7 +99,8 @@ func TestPredefinedCounterStylesAreValid(t *testing.T) {
 }
 
 // Representations of the predefined styles, per system
-// (CounterStyle::GenerateRepresentation, core/css/counter_style.cc:907-1004).
+// (CounterStyle::GenerateRepresentation, core/css/counter_style.cc:915-1004 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestPredefinedCounterStyleRepresentations(t *testing.T) {
 	tests := []struct {
 		name  string
@@ -104,6 +108,10 @@ func TestPredefinedCounterStyleRepresentations(t *testing.T) {
 		want  string
 	}{
 		{"decimal", -12, "-12"},
+		// A counter value is a 32-bit int in Blink.
+		{"decimal", math.MinInt64, "-2147483648"},
+		{"lower-alpha", math.MinInt64, "-2147483648"},
+		{"korean-hangul-formal", 1000000000000, "이십일억 사천칠백사십팔만 삼천육백사십칠"},
 		{"decimal-leading-zero", 7, "07"},
 		{"decimal-leading-zero", -7, "-7"},
 		{"decimal-leading-zero", 123, "123"},
@@ -140,10 +148,11 @@ func TestPredefinedCounterStyleRepresentations(t *testing.T) {
 
 // An @counter-style rule's descriptors parse as Blink's
 // AtRuleDescriptorParser::ParseAtCounterStyleDescriptor
-// (core/css/parser/at_rule_counter_style_descriptor_parser.cc:303-361): an
+// (core/css/parser/at_rule_counter_style_descriptor_parser.cc:300-359): an
 // invalid declaration is dropped, and a rule whose symbols do not suit its
 // system defines no counter style (StyleRuleCounterStyle::HasValidSymbols,
-// core/css/style_rule_counter_style.cc:70-107).
+// core/css/style_rule_counter_style.cc:70-107), both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func TestAuthorCounterStyleRules(t *testing.T) {
 	ss, err := ParseStylesheet(`
 		@counter-style fixed-from-5 { system: fixed 5; symbols: a b; prefix: "("; suffix: ")"; }
@@ -159,6 +168,13 @@ func TestAuthorCounterStyleRules(t *testing.T) {
 		@counter-style decimal { system: cyclic; symbols: d; }
 		@counter-style none { system: cyclic; symbols: n; }
 		@counter-style internal { system: -internal-hebrew; }
+		@counter-style minified{system:cyclic;symbols:"a""b"'c';negative:"("")"}
+		@counter-style one-escaped-ident { system: cyclic; symbols: \2022 \25E6; }
+		@counter-style f\6f o { system: cyclic; symbols: "F"; }
+		@counter-style two names { system: cyclic; symbols: "T"; }
+		@counter-style wide-symbol { system: cyclic; symbols: inherit; }
+		@counter-style none-symbol { system: cyclic; symbols: none; }
+		@counter-style \212Ahmer { system: cyclic; symbols: "K"; }
 	`, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -184,6 +200,17 @@ func TestAuthorCounterStyleRules(t *testing.T) {
 		{"decimal", 3, "3. "},
 		{"none", 3, "3. "},
 		{"internal", 3, "3. "},
+		{"minified", 2, "b. "},
+		{"minified", 3, "c. "},
+		{"one-escaped-ident", 2, "\u2022\u25e6. "},
+		{"foo", 1, "F. "},
+		{"two", 1, "1. "},
+		{"wide-symbol", 1, "1. "},
+		{"none-symbol", 1, "none. "},
+		// KELVIN SIGN + "hmer" is not 'khmer': names match the predefined
+		// ones ASCII case-insensitively (ToAsciiLower).
+		{"\u212ahmer", 1, "K. "},
+		{"khmer", 1, "\u17e1. "},
 	}
 	for _, tt := range tests {
 		if got := m.FindCounterStyleAcrossScopes(tt.name).GenerateRepresentationWithPrefixAndSuffix(tt.value); got != tt.want {

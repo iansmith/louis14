@@ -73,8 +73,8 @@ func TestAdditiveSymbols(t *testing.T) {
 		{`5 "V" "W"`, nil},
 	}
 	for _, tt := range tests {
-		if got := parseAdditiveSymbols(tt.val); !reflect.DeepEqual(got, tt.want) {
-			t.Errorf("parseAdditiveSymbols(%q) = %+v, want %+v", tt.val, got, tt.want)
+		if got := consumeCounterStyleAdditiveSymbols(counterStyleComponentStream(tt.val)); !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("additive-symbols: %q = %+v, want %+v", tt.val, got, tt.want)
 		}
 	}
 }

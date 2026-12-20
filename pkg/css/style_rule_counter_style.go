@@ -67,24 +67,93 @@ func (r *CounterStyleRule) hasValidSymbols() bool {
 }
 
 // counterStyleName is ConsumeCounterStyleName
-// (css_parsing_utils.cc:9812-9839): a <custom-ident> other than `none`,
+// (core/css/properties/css_parsing_utils.cc:9823-9839 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a <custom-ident> other than `none`,
 // ASCII-lowercased when it then names a predefined counter style. uaSheet is
 // kUASheetMode, whose names are lower case already.
 func counterStyleName(tok string, uaSheet bool) (string, bool) {
-	if !isIdentToken(tok) || isCSSWideKeyword(tok) || strings.EqualFold(tok, "none") {
+	name, ok := customIdentValue(tok)
+	if !ok || asciiToLower(name) == "none" {
 		return "", false
 	}
 	if !uaSheet {
-		tok = predefinedCounterStyleName(tok)
+		name = predefinedCounterStyleName(name)
 	}
-	return tok, true
+	return name, true
+}
+
+// singleToken tokenizes text, a component of counterStyleComponentStream,
+// as one token; ok is false when it is more than one.
+func singleToken(text string) (CSSParserToken, bool) {
+	tokenizer := NewCSSTokenizer(text)
+	token := tokenizer.TokenizeSingle()
+	return token, text != "" && tokenizer.Offset() == len(text)
+}
+
+// isCustomIdent reports whether an ident token is a <custom-ident>: no
+// CSS-wide keyword and not `default` (IsCustomIdent,
+// core/css/properties/css_parsing_utils.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). `none` is one unless the
+// caller excludes it.
+func isCustomIdent(token CSSParserToken) bool {
+	name := token.Value()
+	return token.GetType() == IdentToken && (asciiToLower(name) == "none" || !isCSSWideKeyword(name))
+}
+
+// customIdentValue is the value, escapes resolved, of a <custom-ident>.
+func customIdentValue(tok string) (string, bool) {
+	token, ok := singleToken(tok)
+	if !ok || !isCustomIdent(token) {
+		return "", false
+	}
+	return token.Value(), true
+}
+
+// counterStyleComponentStream is the component values of an @counter-style
+// prelude or descriptor value, split where the CSS tokenizer ends each
+// token: adjacent strings are two values (`"a""b"`), white space after a
+// hex escape belongs to its ident (`\2022 \25E6` is one), and a function
+// with its arguments is one value.
+func counterStyleComponentStream(value string) *componentStream {
+	tokenizer := NewCSSTokenizer(value)
+	stream := &componentStream{}
+	depth, blockStart := 0, 0
+	for {
+		start := tokenizer.Offset()
+		token := tokenizer.TokenizeSingle()
+		if token.IsEOF() {
+			if depth > 0 {
+				stream.toks = append(stream.toks, tokenizer.StringRangeAt(blockStart, start-blockStart))
+			}
+			return stream
+		}
+		switch token.GetBlockType() {
+		case BlockStart:
+			if depth == 0 {
+				blockStart = start
+			}
+			depth++
+			continue
+		case BlockEnd:
+			if depth > 0 {
+				if depth--; depth == 0 {
+					stream.toks = append(stream.toks, tokenizer.StringRangeAt(blockStart, tokenizer.Offset()-blockStart))
+				}
+				continue
+			}
+		}
+		if depth > 0 || token.GetType() == WhitespaceToken || token.GetType() == CommentToken {
+			continue
+		}
+		stream.toks = append(stream.toks, tokenizer.StringRangeAt(start, tokenizer.Offset()-start))
+	}
 }
 
 // predefinedCounterStyleName is name in ASCII lower case when that names a
 // predefined counter style, else name (ShouldLowerCaseCounterStyleNameOnParse,
 // css_parsing_utils.cc:9812-9821).
 func predefinedCounterStyleName(name string) string {
-	if lower := strings.ToLower(name); uaCounterStyleRules[lower] != "" {
+	if lower := asciiToLower(name); uaCounterStyleRules[lower] != "" {
 		return lower
 	}
 	return name
@@ -105,7 +174,9 @@ func parseCounterStyleRule(ruleStr string) CounterStyleRule {
 		return CounterStyleRule{}
 	}
 	_, prelude := consumeAtKeyword(ruleStr[:bracePos])
-	name, ok := counterStyleName(strings.TrimSpace(prelude), false)
+	preludeStream := counterStyleComponentStream(prelude)
+	name, ok := counterStyleName(preludeStream.consume(), false)
+	ok = ok && preludeStream.atEnd()
 	// An author rule may not take the name 'decimal' or a predefined symbol
 	// marker's (ConsumeCounterStyleNameInPrelude,
 	// core/css/properties/css_parsing_utils.cc:9841-9868 @
@@ -119,7 +190,7 @@ func parseCounterStyleRule(ruleStr string) CounterStyleRule {
 // counterStyleSystemKeywords are the 'system' keywords that stand alone;
 // counterStyleInternalSystemKeywords the ones only the UA sheet may use
 // (ConsumeCounterStyleSystem, core/css/parser/
-// at_rule_counter_style_descriptor_parser.cc:42-100 @
+// at_rule_counter_style_descriptor_parser.cc:42-99 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 var (
 	counterStyleSystemKeywords = map[string]CounterStyleSystem{
@@ -146,7 +217,7 @@ var (
 
 // parseCounterStyleDescriptors reads the descriptors of an @counter-style
 // block as AtRuleDescriptorParser::ParseAtCounterStyleDescriptor does
-// (at_rule_counter_style_descriptor_parser.cc:303-361): a declaration that
+// (at_rule_counter_style_descriptor_parser.cc:300-359): a declaration that
 // does not parse is dropped, leaving any earlier one of its descriptor.
 func parseCounterStyleDescriptors(name, body string, uaSheet bool) CounterStyleRule {
 	rule := CounterStyleRule{Name: name, System: CounterStyleSystemSymbolic}
@@ -155,8 +226,8 @@ func parseCounterStyleDescriptors(name, body string, uaSheet bool) CounterStyleR
 		if !found {
 			continue
 		}
-		s := newComponentStream(val)
-		switch strings.ToLower(strings.TrimSpace(prop)) {
+		s := counterStyleComponentStream(val)
+		switch asciiToLower(strings.TrimSpace(prop)) {
 		case "system":
 			consumeCounterStyleSystem(s, &rule, uaSheet)
 		case "negative":
@@ -207,7 +278,7 @@ func parseCounterStyleDescriptors(name, body string, uaSheet bool) CounterStyleR
 				rule.Symbols = symbols
 			}
 		case "additive-symbols":
-			if symbols := parseAdditiveSymbols(val); symbols != nil {
+			if symbols := consumeCounterStyleAdditiveSymbols(s); symbols != nil {
 				rule.AdditiveSymbols = symbols
 			}
 		}
@@ -215,7 +286,7 @@ func parseCounterStyleDescriptors(name, body string, uaSheet bool) CounterStyleR
 	return rule
 }
 
-// consumeCounterStyleSystem is ConsumeCounterStyleSystem (:42-100): cyclic |
+// consumeCounterStyleSystem is ConsumeCounterStyleSystem (:42-99): cyclic |
 // numeric | alphabetic | symbolic | additive | [ fixed <integer>? ] |
 // [ extends <counter-style-name> ], and in the UA sheet the internal
 // keywords of the predefined styles with their own algorithms.
@@ -248,7 +319,7 @@ func consumeCounterStyleSystem(s *componentStream, rule *CounterStyleRule, uaShe
 	rule.System, rule.ExtendsName, rule.FirstSymbolValue = system, extendsName, firstSymbolValue
 }
 
-// consumeCounterStyleRange is ConsumeCounterStyleRange (:138-175):
+// consumeCounterStyleRange is ConsumeCounterStyleRange (:138-177):
 // [ [ <integer> | infinite ]{2} ]# | auto, a lower bound above its upper
 // bound making the descriptor invalid. `auto` is no bounds.
 func consumeCounterStyleRange(s *componentStream) ([]CounterStyleRange, bool) {
@@ -282,7 +353,7 @@ func consumeCounterStyleRange(s *componentStream) ([]CounterStyleRange, bool) {
 	}
 }
 
-// consumeCounterStylePad is ConsumeCounterStylePad (:177-208):
+// consumeCounterStylePad is ConsumeCounterStylePad (:179-210):
 // <integer [0,∞]> && <symbol>.
 func consumeCounterStylePad(s *componentStream) (*CounterStylePad, bool) {
 	length, symbol, ok := consumeIntegerAndSymbol(s)
@@ -290,7 +361,7 @@ func consumeCounterStylePad(s *componentStream) (*CounterStylePad, bool) {
 }
 
 // consumeIntegerAndSymbol consumes <integer [0,∞]> && <symbol>, in either
-// order, as 'pad' and each 'additive-symbols' tuple are written (:183-201,
+// order, as 'pad' and each 'additive-symbols' tuple are written (:183-203,
 // :239-260).
 func consumeIntegerAndSymbol(s *componentStream) (integer int, symbol string, ok bool) {
 	haveInteger, haveSymbol := false, false

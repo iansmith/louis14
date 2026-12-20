@@ -8,7 +8,7 @@ import (
 
 // counter() and counters() format through the counter style their last
 // argument names, found across the author and UA counter style maps
-// (LayoutCounter::NullableCounterStyle, core/layout/layout_counter.cc:102-112
+// (LayoutCounter::NullableCounterStyle, core/layout/layout_counter.cc:103-113
 // → StyleEngine::FindCounterStyleAcrossScopes, core/css/style_engine.cc:
 // 4749-4771; the predefined styles are core/css/ua_counter_style_map.cc; all
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Mirrors WPT
@@ -67,7 +67,7 @@ func TestCounterFunctionUsesCounterStyle(t *testing.T) {
 // core/css/style_engine.cc:4749-4771 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the marker text carries the
 // style's prefix and suffix (ListMarker::MarkerText,
-// core/layout/list/list_marker.cc:174-212).
+// core/layout/list/list_marker.cc:159-215).
 func TestListStyleTypeUsesCounterStyle(t *testing.T) {
 	tests := []struct{ listStyleType, want string }{
 		{"georgian", "ბ."},
@@ -91,5 +91,19 @@ func TestListStyleTypeUsesCounterStyle(t *testing.T) {
 				t.Errorf("list-style-type: %s markers %q, want the second to be %q", tt.listStyleType, got, tt.want)
 			}
 		})
+	}
+}
+
+// counters() with the style `none` still joins its (empty) values with the
+// separator (LayoutCounter::GenerateCounterText with a null counter style,
+// core/layout/layout_counter.cc:50-56, :82-95 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCountersNoneKeepsSeparators(t *testing.T) {
+	fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>
+		div { counter-reset: c 1; }
+		span::before { content: "[" counters(c, ".", none) "]"; }
+	</style><body><div><div><div><span></span></div></div></div></body>`, nil)
+	if got := strings.Join(pseudoTexts(fl.root, "::before"), "|"); got != "[..]" {
+		t.Errorf("counters(c, \".\", none) = %q, want %q", got, "[..]")
 	}
 }

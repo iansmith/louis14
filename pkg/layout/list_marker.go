@@ -4,9 +4,9 @@ package layout
 //
 // ListMarker is the non-layout-object helper bag of per-marker logic. In Blink
 // it is a member (list_marker_) of both LayoutInsideListMarker and
-// LayoutOutsideListMarker; it is NOT itself a LayoutObject. Here it is a
-// stateless value type carrying only pure-logic methods: list-style
-// categorization, symbol width, inline margins, and the relative symbol rect.
+// LayoutOutsideListMarker; it is NOT itself a LayoutObject. Here its pure
+// logic is plain functions: list-style categorization, symbol width, inline
+// margins, and the relative symbol rect.
 //
 // Marker text is generated in layout_tree_builder.go (buildMarkerChildren)
 // through css.CounterStyle.
@@ -79,17 +79,12 @@ const (
 	MarkerSymbolValue
 )
 
-// ListMarker is the non-layout-object marker helper, mirroring Blink's
-// ListMarker. It is stateless; all per-marker state lives on the marker
-// LayoutInputNode.
-type ListMarker struct{}
-
 // symbolMarkerStandIns are the glyphs louis14 draws for the predefined
 // symbol markers whose shape Blink paints at a size the counter style's own
 // symbol does not have: Blink never draws a symbol marker's text, it paints
 // a disc, circle, square or triangle in RelativeSymbolMarkerRect
-// (ListMarkerPainter::PaintSymbol, core/paint/list_marker_painter.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other symbol markers use
+// (TextFragmentPainter::PaintSymbol, core/paint/text_fragment_painter.cc:
+// 277-284 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other symbol markers use
 // the style's symbol.
 var symbolMarkerStandIns = map[css.ListStyleType]string{
 	css.ListStyleTypeSquare:           "▪",
@@ -100,7 +95,7 @@ var symbolMarkerStandIns = map[css.ListStyleType]string{
 // symbolMarkerText is the text of a predefined symbol marker: its glyph
 // between the counter style's prefix and suffix, as ListMarker::MarkerText
 // generates the representation of 0 for the kSymbol category
-// (core/layout/list/list_marker.cc:178-195 @
+// (core/layout/list/list_marker.cc:180-195 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func symbolMarkerText(counterStyle *css.CounterStyle) string {
 	glyph, ok := symbolMarkerStandIns[css.ListStyleType(counterStyle.Name())]
@@ -110,8 +105,8 @@ func symbolMarkerText(counterStyle *css.CounterStyle) string {
 	return counterStyle.Prefix() + glyph + counterStyle.Suffix()
 }
 
-// GetListStyleCategory mirrors list_marker.cc:267-277
-// ListMarker::GetListStyleCategory. The originating list-item style is passed
+// GetListStyleCategory mirrors list_marker.cc:474-486 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, ListMarker::GetListStyleCategory. The originating list-item style is passed
 // (list-style-type is read off the list item, never off the ::marker).
 //
 //	no list-style                  -> CategoryNone

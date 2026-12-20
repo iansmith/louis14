@@ -5961,14 +5961,14 @@ func parseKeyframesRule(ruleStr string) (string, []KeyframeRule) {
 	return name, frames
 }
 
-// parseAdditiveSymbols parses additive-symbols like "100 C, 50 L, 10 X, 5 V, 1 I"
-func parseAdditiveSymbols(val string) []AdditiveSymbol {
+// consumeCounterStyleAdditiveSymbols parses additive-symbols like
+// "100 C, 50 L, 10 X, 5 V, 1 I"; nil is an invalid descriptor.
+func consumeCounterStyleAdditiveSymbols(s *componentStream) []AdditiveSymbol {
 	// ConsumeCounterStyleAdditiveSymbols
-	// (at_rule_counter_style_descriptor_parser.cc:230-279 @
+	// (at_rule_counter_style_descriptor_parser.cc:231-280 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): [ <integer [0,∞]> &&
 	// <symbol> ]#, in strictly descending weight; anything else makes the
 	// descriptor invalid (nil).
-	s := newComponentStream(val)
 	var out []AdditiveSymbol
 	for {
 		weight, symbol, ok := consumeIntegerAndSymbol(s)
@@ -5997,18 +5997,12 @@ func parseAdditiveSymbols(val string) []AdditiveSymbol {
 // (off by default; platform/runtime_enabled_features.json5:1533), so it is
 // not taken.
 func consumeCounterStyleSymbol(s *componentStream) (string, bool) {
-	tok := s.peek()
-	switch {
-	case isQuotedStringValue(tok):
-		s.consume()
-		return CSSStringValue(strings.TrimSpace(tok)), true
-	case isIdentToken(tok) || strings.HasPrefix(tok, `\`):
-		// An ident may start with an escape (`\2022`), which the
-		// declaration's text still spells out.
-		s.consume()
-		return unescapeName(tok), true
+	token, ok := singleToken(s.peek())
+	if !ok || (token.GetType() != StringToken && !isCustomIdent(token)) {
+		return "", false
 	}
-	return "", false
+	s.consume()
+	return token.Value(), true
 }
 
 // parseFontFaceSrc returns every usable url() source, in order, from a src
