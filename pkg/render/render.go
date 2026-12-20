@@ -918,31 +918,7 @@ func (r *Renderer) paintLayerEffects(layer *PaintLayer, paintFilter func(*PaintL
 		return
 	}
 
-	// Apply CSS transform if present (wraps around opacity handling).
-	// A flattened transform that maps the box to a zero-area quad (edge-on,
-	// e.g. rotateX(90deg) under the default flat transform-style) makes the
-	// layer and its subtree paint nothing — Blink culls such a layer because
-	// its concatenated transform is non-invertible and its visual rect is
-	// empty (GeometryMapper / TransformPaintPropertyNode invertibility,
-	// paint_property_tree_builder.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-	// So does a layer whose own 4×4 is not invertible (scale3d(2, 2, 0); cc
-	// node_and_ancestors_are_animated_or_invertible, see
-	// isLayerTransformSingular). We still balance the Push/Pop and
-	// transformDepth so the paint walk stays consistent.
-	transformSingular := r.enterLayerTransform(layer)
-
-	if !transformSingular {
-		if r.effectOpacity(layer) < 1.0 {
-			// CSS3 Color §4.2: render subtree to offscreen buffer and composite.
-			r.dc.PushGroup()
-			r.paintLayerContent(layer)
-			r.dc.PopGroupWithAlpha(r.effectOpacity(layer))
-		} else {
-			r.paintLayerContent(layer)
-		}
-	}
-
-	r.exitLayerTransform(layer)
+	r.paintLayerContentDirect(layer)
 }
 
 // enterLayerTransform starts painting layer's content in its own
@@ -1864,25 +1840,40 @@ func (r *Renderer) paintLayerContentDirectNoOpacityGroup(layer *PaintLayer) {
 	r.exitLayerTransform(layer)
 }
 
-// paintLayerContentDirect runs the view-background + transform + opacity
-// wrapping that paintLayer normally applies before reaching
-// paintLayerContent, but without the early-return branches for
-// mask/filter/blend-mode/isolation. It is used by paintLayerIsolated to
-// drive a layer's full paint into an offscreen buffer; the mask / filter /
-// blend-mode / isolation branches do not apply when the layer itself does
-// not own those effects.
+// paintLayerContentDirect paints layer's content in its opacity and its
+// transform, the view background included, without paintLayerEffects's
+// branches for mask, filter, blend mode and isolation: its last step, and
+// paintLayerIsolated's fallback for a layer that owns none of those.
+//
+// A flattened transform that maps the box to a zero-area quad (edge-on,
+// e.g. rotateX(90deg) under the default flat transform-style) makes the
+// layer and its subtree paint nothing — Blink culls such a layer because
+// its concatenated transform is non-invertible and its visual rect is
+// empty (GeometryMapper / TransformPaintPropertyNode invertibility,
+// paint_property_tree_builder.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+// So does a layer whose own 4×4 is not invertible (scale3d(2, 2, 0); cc
+// node_and_ancestors_are_animated_or_invertible, see
+// isLayerTransformSingular). The Push/Pop and transformDepth stay balanced
+// so the paint walk stays consistent.
+//
+// The opacity group (CSS Color 4 §14.2) is outside the transform, as the
+// effect is in Blink: the view background of the document element's
+// layer, which enterLayerTransform paints before the transform, is in the
+// root's effect (ViewPainter::PaintBoxDecorationBackground paints it in
+// the root's LocalBorderBoxProperties with its PreTransform,
+// view_painter.cc:183-188 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) paintLayerContentDirect(layer *PaintLayer) {
-	r.enterLayerTransform(layer)
-
-	if r.effectOpacity(layer) < 1.0 {
+	opacity := r.effectOpacity(layer)
+	if opacity < 1.0 {
 		r.dc.PushGroup()
-		r.paintLayerContent(layer)
-		r.dc.PopGroupWithAlpha(r.effectOpacity(layer))
-	} else {
+	}
+	if transformSingular := r.enterLayerTransform(layer); !transformSingular {
 		r.paintLayerContent(layer)
 	}
-
 	r.exitLayerTransform(layer)
+	if opacity < 1.0 {
+		r.dc.PopGroupWithAlpha(opacity)
+	}
 }
 
 // hasBlendMode reports whether layer has a mix-blend-mode other than normal.
