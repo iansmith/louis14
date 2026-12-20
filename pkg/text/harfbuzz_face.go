@@ -63,7 +63,9 @@ func (h harfBuzzFace) VerticalData() openTypeVerticalData {
 		return v
 	}
 	v := *t.vertical
-	ascent, descent := ascentDescentWithHacks(t, p.size)
-	v.SetScaleAndFallbackMetrics(p.size/float64(t.upem), int(ascent+descent))
+	// platform_data.size() is the size the face is instantiated at.
+	size := EffectiveFontSize(p.fontPath, p.size)
+	ascent, descent := ascentDescentWithHacks(t, size)
+	v.SetScaleAndFallbackMetrics(size/float64(t.upem), int(ascent+descent))
 	return v
 }

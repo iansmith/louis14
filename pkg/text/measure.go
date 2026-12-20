@@ -203,6 +203,12 @@ var fontSlotsExhaustedOnce sync.Once
 // Returns zero FontMetrics with FontID=-1 on error; running out of the
 // provider's font slots is logged, once.
 func openFont(fontPath string, fontSize float64) textshape.FontMetrics {
+	return openFontAtSize(fontPath, EffectiveFontSize(fontPath, fontSize))
+}
+
+// openFontAtSize is openFont for a size that is already the effective one
+// (EffectiveFontSize).
+func openFontAtSize(fontPath string, fontSize float64) textshape.FontMetrics {
 	size := int32(math.Round(fontSize))
 	key := fontIDKey{path: fontPath, size: size}
 	fontIDCacheMu.Lock()
@@ -239,6 +245,21 @@ type FontConfig struct {
 	MonoBold   string
 	Ahem       string        // Special test font where all glyphs are 1em x 1em squares
 	Registry   *FontRegistry // Optional web font registry for @font-face fonts
+	// hasSizeAdjust: see WithFontSizeAdjust.
+	hasSizeAdjust bool
+}
+
+// WithFontSizeAdjust returns fc for the fonts of a style whose
+// font-size-adjust is other than none (hasSizeAdjust: Blink's
+// FontDescription::HasSizeAdjust, platform/fonts/font_description.h:226 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the @font-face faces of such a
+// style are the ones without their size-adjust descriptor, as
+// FontDescription::SizeAdjustedFontDescription leaves the description of
+// such a style alone (font_description.cc:297-298 @ the same SHA). See
+// EffectiveFontSize.
+func (fc FontConfig) WithFontSizeAdjust(hasSizeAdjust bool) FontConfig {
+	fc.hasSizeAdjust = hasSizeAdjust
+	return fc
 }
 
 // DefaultFontsDir returns the fonts directory relative to this source file.
@@ -501,7 +522,7 @@ func atkinsonMonoPath(dir string, bold, italic bool) string {
 func measureWidth(text string, fontSize float64, fontPath string, features []textshape.FontFeature) float64 {
 	// font-size: 0 — all text has zero advance width.  This is an author
 	// technique to collapse whitespace between inline-block elements.
-	if fontSize == 0 {
+	if EffectiveFontSize(fontPath, fontSize) == 0 {
 		return 0
 	}
 	key := measureCacheKey(text, fontSize, fontPath, features)
@@ -613,7 +634,7 @@ func FontAscentFromFont(fontSize float64, fontPath string, reg *FontRegistry) fl
 		if mo := reg.MetricsOverrideForPath(fontPath); mo.Ascent != nil {
 			// CSS Fonts 4 §6.1: ascent = ratio × fontSize, then integer-rounded
 			// (mirrors Blink's PlatformInit int_ascent_ = lroundf(ascent_override × size)).
-			return math.Round(*mo.Ascent * fontSize)
+			return math.Round(*mo.Ascent * EffectiveFontSize(fontPath, fontSize))
 		}
 	}
 	return math.Round(float64(m.Ascent) / 64.0)
@@ -632,7 +653,7 @@ func FontDescentFromFont(fontSize float64, fontPath string, reg *FontRegistry) f
 	}
 	if reg != nil {
 		if mo := reg.MetricsOverrideForPath(fontPath); mo.Descent != nil {
-			return math.Round(*mo.Descent * fontSize)
+			return math.Round(*mo.Descent * EffectiveFontSize(fontPath, fontSize))
 		}
 	}
 	return math.Round(float64(m.Descent) / 64.0)
@@ -649,12 +670,14 @@ func FontDescentFromFont(fontSize float64, fontPath string, reg *FontRegistry) f
 // central baseline (fontSize/2 each) themselves. The CSS Fonts 4 overrides
 // do not apply, as in Blink.
 func NormalizedTypoAscentAndDescent(fontSize float64, fontPath string) (ascent, descent float64) {
+	// The font's size is the one the face is instantiated at.
+	fontSize = EffectiveFontSize(fontPath, fontSize)
 	if t := typefaceForPath(fontPath); t.loaded && t.typoAscender > 0 {
 		if a, d, ok := normalizedTypoAscentAndDescent(float64(t.typoAscender), float64(t.typoDescender), fontSize); ok {
 			return a, d
 		}
 	}
-	m := openFont(fontPath, fontSize)
+	m := openFontAtSize(fontPath, fontSize)
 	if m.FontID < 0 {
 		return fontSize * 0.8, fontSize * 0.2
 	}
@@ -684,7 +707,7 @@ func FontHeightFromFont(fontSize float64, fontPath string, reg *FontRegistry) fl
 	if reg != nil {
 		// CSS Fonts 4 §6.3: line-gap-override replaces the native line gap.
 		if mo := reg.MetricsOverrideForPath(fontPath); mo.LineGap != nil {
-			lineGap = *mo.LineGap * fontSize
+			lineGap = *mo.LineGap * EffectiveFontSize(fontPath, fontSize)
 		}
 	}
 	return FontAscentFromFont(fontSize, fontPath, reg) + FontDescentFromFont(fontSize, fontPath, reg) + math.Round(lineGap)
