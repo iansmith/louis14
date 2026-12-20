@@ -241,6 +241,12 @@ type LineBreaker struct {
 	// parent is the breaker a ruby sub-line breaker serves (Blink's
 	// parent_breaker_); nil for a root breaker.
 	parent *LineBreaker
+	// disableTrailingWhitespaceCollapsing leaves the trailing collapsible
+	// space on the line, for the line that holds this sub-line to remove
+	// (Blink's disable_trailing_whitespace_collapsing_, set for a ruby base
+	// line: inline/line_breaker.cc:3350-3352, :3555-3556 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	disableTrailingWhitespaceCollapsing bool
 	// containerInlineSize is the container's content inline size, the
 	// available inline size its atomics are laid out at (Blink's
 	// LayoutAtomicInline lays out in the container's space). The line's
@@ -534,9 +540,8 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		// (inline/line_breaker.cc:3640-3665 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A ruby nested in the
 		// base is not looked into: its annotation text ends the span.
-		items := lb.itemsData.Items
-		at = items[column.BaseEnd].StartOffset
-		if at <= items[column.ColumnStart].EndOffset {
+		var empty bool
+		if at, empty = lb.rubyBaseTextEnd(column); empty {
 			return false
 		}
 	}
@@ -558,6 +563,14 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		return !gluedToAlphabeticBefore(next)
 	}
 	return true
+}
+
+// rubyBaseTextEnd returns the offset where the base text of column ends,
+// and whether the base has no text.
+func (lb *LineBreaker) rubyBaseTextEnd(column RubyItemIndexes) (at int, empty bool) {
+	items := lb.itemsData.Items
+	at = items[column.BaseEnd].StartOffset
+	return at, at <= items[column.ColumnStart].EndOffset
 }
 
 // rubyColumnClosingAt returns the ruby column that closes at offset right
@@ -2190,29 +2203,50 @@ func (lb *LineBreaker) handleFloat(item *InlineItem, line *LineInfo) {
 	lb.availableWidth = lb.floatContext.available()
 }
 
-// trailingCollapsibleSpaceWidth is the width of the collapsible space that
-// ends the line's last text, which would collapse if the line broke here.
+// trailingCollapsibleSpaceWidth is the width the line would lose if it
+// broke here and the collapsible space that ends its last text collapsed.
 // Mirrors LineBreaker::TrailingCollapsibleSpaceWidth with
 // ComputeTrailingCollapsibleSpaceHelper (inline/line_breaker.cc:2616-2725
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the search skips results
-// that hold no text and stops at the last one that does.
+// that hold no text and stops at the last one that does. A ruby column is
+// searched through its base line, and loses what its inline size would
+// (:2632-2645): nothing where an annotation is as wide as the base.
 func (lb *LineBreaker) trailingCollapsibleSpaceWidth(line *LineInfo) float64 {
+	width, _ := lb.trailingCollapsibleSpaceWidthIn(line)
+	return width
+}
+
+// trailingCollapsibleSpaceWidthIn is trailingCollapsibleSpaceWidth for line
+// or a ruby base line in it; found is false if no result of the line
+// decided it.
+func (lb *LineBreaker) trailingCollapsibleSpaceWidthIn(line *LineInfo) (width float64, found bool) {
 	for i := len(line.Results) - 1; i >= 0; i-- {
 		r := &line.Results[i]
+		if c := r.RubyColumn; c != nil {
+			baseDiff, found := lb.trailingCollapsibleSpaceWidthIn(c.BaseLine)
+			if !found {
+				continue
+			}
+			newWidth := c.BaseLine.Width - baseDiff
+			for _, a := range c.AnnotationLines {
+				newWidth = max(newWidth, a.Width)
+			}
+			return r.InlineSize - newWidth, true
+		}
 		if r.Item.Type != InlineItemText || r.TextEnd <= r.TextStart {
 			if r.Item.Type == InlineItemAtomicInline {
-				return 0
+				return 0, true
 			}
 			continue
 		}
 		content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 		last, size := utf8.DecodeLastRuneInString(content)
 		if !isCSSCollapsibleSpace(last) || cssPreservesWhitespace(r.Item.Style) {
-			return 0
+			return 0, true
 		}
-		return r.InlineSize - lb.measureResultText(r, content[:len(content)-size])
+		return r.InlineSize - lb.measureResultText(r, content[:len(content)-size]), true
 	}
-	return 0
+	return 0, false
 }
 
 // rewindFloats undoes the floats the line breaker positioned among
@@ -2242,10 +2276,73 @@ func isNonVisibleInlineItem(t InlineItemType) bool {
 		t == InlineItemControl
 }
 
-// finishLine applies trailing whitespace trimming and sets final line properties.
-func (lb *LineBreaker) finishLine(line *LineInfo) {
-	// Determine measurement mode from the first text item's style (text-orientation
-	// is inherited so all items on this line share the same value).
+// removeTrailingCollapsibleSpace trims the collapsible white space that ends
+// line, and reports whether it found the result that ends the line's text
+// (false: every result was passed over, so a line that holds this one goes
+// on looking before it).
+//
+// Floats, out-of-flow boxes and open/close tags are passed over. A text
+// result trimmed to empty is too, so that "A " before a space-only text
+// between two floats loses its space as well.
+//
+// A ruby column is searched through its base line, and takes its inline
+// size again from the trimmed base and its annotations. Mirrors
+// ComputeTrailingCollapsibleSpaceHelper's ruby-column branch and
+// RemoveTrailingCollapsibleSpace's ancestor_ruby_columns loop
+// (inline/line_breaker.cc:2674-2686, :2592-2610 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical bool) bool {
+	for i := len(line.Results) - 1; i >= 0; i-- {
+		r := &line.Results[i]
+		if r.RubyColumn != nil {
+			// The base line is measured in its own mode, as its
+			// sub-line breaker would have.
+			base := r.RubyColumn.BaseLine
+			found := lb.removeTrailingCollapsibleSpace(base, lb.lineIsVerticalMeasurement(base))
+			newWidth := maxLineWidth(base, r.RubyColumn.AnnotationLines)
+			line.Width -= r.InlineSize - newWidth
+			r.InlineSize = newWidth
+			r.RubyColumn.InlineSize = newWidth
+			if found {
+				return true
+			}
+			continue
+		}
+		if r.Item.Type == InlineItemText {
+			if cssPreservesWhitespace(r.Item.Style) {
+				return true
+			}
+			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
+			trimmed := strings.TrimRightFunc(content, isCSSCollapsibleSpace)
+			if len(trimmed) < len(content) && r.Item.Style != nil {
+				// Re-measure with the same font handleText used for the
+				// initial InlineSize so the width delta stays consistent —
+				// the ::first-line-merged font on the first line (WI-1).
+				measureStyle := lb.measuringStyle(r.Item)
+				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
+				font := lb.fontFor(measureStyle)
+				features := text.GetFontFeatures(measureStyle)
+				newWidth := measureRun(font, trimmed, fontSize, features, isVertical)
+				line.Width -= (r.InlineSize - newWidth)
+				r.InlineSize = newWidth
+				r.TextEnd = r.TextStart + len(trimmed)
+				if len(trimmed) == 0 {
+					continue // trimmed to empty — keep scanning for more trailing space
+				}
+			}
+			return true
+		}
+		if !isNonVisibleInlineItem(r.Item.Type) {
+			return true // Atomic inline or other content — stop searching.
+		}
+	}
+	return false
+}
+
+// lineIsVerticalMeasurement is the measurement mode of line's text, from
+// its first text item's style (text-orientation is inherited so all items
+// on a line share the same value).
+func (lb *LineBreaker) lineIsVerticalMeasurement(line *LineInfo) bool {
 	var firstTextStyle *css.Style
 	for i := range line.Results {
 		if line.Results[i].Item.Type == InlineItemText && line.Results[i].Item.Style != nil {
@@ -2253,7 +2350,12 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 			break
 		}
 	}
-	isVertical := lb.isVerticalMeasurement(firstTextStyle)
+	return lb.isVerticalMeasurement(firstTextStyle)
+}
+
+// finishLine applies trailing whitespace trimming and sets final line properties.
+func (lb *LineBreaker) finishLine(line *LineInfo) {
+	isVertical := lb.lineIsVerticalMeasurement(line)
 	// CSS 2.1 §16.6.1: strip leading collapsible whitespace at the start of the line.
 	// Skip past floats, CloseTags, OpenTags, and OOF items to find the first actual
 	// text — a line that begins with a float still strips leading whitespace from
@@ -2288,45 +2390,12 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 		break
 	}
 
-	// Trim trailing whitespace from the last text result.
-	// Skip over floats, OOF, open/close tags — they don't produce visible
-	// inline content that would prevent trailing-whitespace trimming.
-	// If a text item is trimmed to empty, continue scanning backwards to also
-	// trim trailing whitespace from the preceding text item — this handles the
-	// case where a space-only text node sits between two floats (e.g., "A " …
-	// [float:left] … " " … [float:right]) and the inter-float space was trimmed
-	// to zero but the preceding "A " still carries a trailing space.
-	for i := len(line.Results) - 1; i >= 0; i-- {
-		r := &line.Results[i]
-		if r.Item.Type == InlineItemText {
-			if cssPreservesWhitespace(r.Item.Style) {
-				break
-			}
-			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-			trimmed := strings.TrimRightFunc(content, isCSSCollapsibleSpace)
-			if len(trimmed) < len(content) && r.Item.Style != nil {
-				// Re-measure with the same font handleText used for the
-				// initial InlineSize so the width delta stays consistent —
-				// the ::first-line-merged font on the first line (WI-1).
-				measureStyle := lb.measuringStyle(r.Item)
-				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-				font := lb.fontFor(measureStyle)
-				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureRun(font, trimmed, fontSize, features, isVertical)
-				line.Width -= (r.InlineSize - newWidth)
-				r.InlineSize = newWidth
-				r.TextEnd = r.TextStart + len(trimmed)
-				if len(trimmed) == 0 {
-					continue // trimmed to empty — keep scanning for more trailing space
-				}
-			}
-			break
-		}
-		// Continue past items that don't produce visible inline content.
-		if isNonVisibleInlineItem(r.Item.Type) {
-			continue
-		}
-		break // Atomic inline or other content — stop searching.
+	// A ruby base line keeps its trailing space: the line that holds the
+	// column removes it, and only where the column ends that line
+	// (disable_trailing_whitespace_collapsing_, inline/line_breaker.cc:920-927
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if !lb.disableTrailingWhitespaceCollapsing {
+		lb.removeTrailingCollapsibleSpace(line, isVertical)
 	}
 
 	// Cross-span kerning re-measures adjacent same-context text items as a
