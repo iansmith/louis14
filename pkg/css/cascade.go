@@ -4291,15 +4291,19 @@ func parentTable(n *html.Node) *html.Node {
 }
 
 // tableCellPadding is HTMLTableElement's padding_: 1 without a cellpadding
-// attribute or with an empty one, else its value parsed loosely, 0 when it
-// does not parse or is negative, at most 65535 (html_table_element.cc:64,
-// :457-464 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// attribute or with an empty one, else its value parsed loosely as an int,
+// 0 when it does not parse (past a signed 32-bit int too) or is negative,
+// at most 65535 (html_table_element.cc:64, :457-464 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func tableCellPadding(table *html.Node) uint32 {
 	v, ok := table.GetAttribute("cellpadding")
 	if !ok || v == "" {
 		return 1
 	}
 	padding, _ := html.ParseHTMLNonNegativeInteger(v)
+	if padding > math.MaxInt32 {
+		return 0
+	}
 	return min(padding, math.MaxUint16)
 }
 

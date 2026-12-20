@@ -1335,11 +1335,14 @@ func (p *fragmentationContextOOFPart) GenerateFragment(n *NodeToLayout, fragment
 	// overflows the fragmentainer in one piece (SetupSpaceBuilderForFragmentation's
 	// early return for `child.IsMonolithic() && !child.IsInline()`,
 	// fragmentation_utils.cc:321-340 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The writing-mode root test
-	// compares with the containing block, where Blink compares with the
-	// parent; they differ only when those two have different writing modes.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An OOF is a writing-mode
+	// root against its parent, not its containing block
+	// (LayoutBox::IsMonolithic, layout_box.cc:3657).
 	node := n.descendant.Candidate.Node
-	if !node.IsMonolithic(p.containingBlockWDM.WM != NewWritingDirectionMode(node.Style()).WM) {
+	parent := node.Parent()
+	isWritingModeRoot := parent != nil && parent.Style() != nil &&
+		NewWritingDirectionMode(parent.Style()).WM != NewWritingDirectionMode(node.Style()).WM
+	if !node.IsMonolithic(isWritingModeRoot) {
 		SetupSpaceBuilderForFragmentation(p.fragmentainerSpace(), n.offset.BlockOffset, fragmentainerBlockSize,
 			n.descendant.Candidate.RequiresContentBeforeBreaking, &csb)
 	}

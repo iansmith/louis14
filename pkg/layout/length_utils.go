@@ -480,7 +480,7 @@ func replacedIntrinsicSize(style *css.Style, info NaturalSizingInfo, wdm Writing
 	if wdm.IsVertical() {
 		w, hasW, h, hasH = h, hasH, w, hasW
 	}
-	if size, contained := overrideIntrinsicContentInlineSize(style, wdm); contained {
+	if size, _, contained := overrideIntrinsicContentInlineSize(style, wdm); contained {
 		w, hasW = size, true
 	}
 	if size, contained := overrideIntrinsicContentBlockSize(style, wdm); contained {
@@ -491,25 +491,25 @@ func replacedIntrinsicSize(style *css.Style, info NaturalSizingInfo, wdm Writing
 
 // overrideIntrinsicContentInlineSize is the intrinsic content inline-size an
 // inline-size-contained box takes: its contain-intrinsic inline length, else
-// 0; contained is false when inline-size containment does not apply.
+// 0. hasLength is whether it has that length, which every algorithm takes
+// whole; contained is false when inline-size containment does not apply.
 // Mirrors LayoutBox::OverrideIntrinsicContentInlineSize (layout_box.cc:
-// 1271-1302 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) together with
-// GetOverrideIntrinsicSize's zero for a contained axis without one; the
-// inline axis is width in a horizontal writing mode
+// 1271-1302 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), indefinite without
+// a length, together with GetOverrideIntrinsicSize's zero for a contained
+// axis without one; the inline axis is width in a horizontal writing mode
 // (ComputedStyle::ContainIntrinsicInlineSize). louis14 wires it into
-// replaced sizing and the intrinsic inline sizes (measureNodeContentMinMax,
-// measureMulticolMinMax), not yet into measureGridMinMax; LOU-641 tracks
-// the non-replaced block-size path.
-func overrideIntrinsicContentInlineSize(style *css.Style, wdm WritingDirectionMode) (size float64, contained bool) {
+// replaced sizing and the intrinsic inline sizes (measureNodeContentMinMax);
+// LOU-641 tracks the non-replaced block-size path.
+func overrideIntrinsicContentInlineSize(style *css.Style, wdm WritingDirectionMode) (size float64, hasLength, contained bool) {
 	if !style.ShouldApplySizeContainment() && !style.ShouldApplyInlineSizeContainment() {
-		return 0, false
+		return 0, false, false
 	}
 	if wdm.IsVertical() {
-		size, _ = style.ContainIntrinsicHeight()
+		size, hasLength = style.ContainIntrinsicHeight()
 	} else {
-		size, _ = style.ContainIntrinsicWidth()
+		size, hasLength = style.ContainIntrinsicWidth()
 	}
-	return size, true
+	return size, hasLength, true
 }
 
 // overrideIntrinsicContentBlockSize is overrideIntrinsicContentInlineSize

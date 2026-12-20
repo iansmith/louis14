@@ -570,9 +570,9 @@ func (n *LayoutInputNode) hasUnsplittableScrollingOverflow() bool {
 //
 // Mirrors LayoutBox::IsMonolithic (layout_box.cc:3651-3666 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The isWritingModeRoot argument
-// stands in for Blink's `Parent() && IsWritingModeRoot()` clause:
-// LayoutInputNode has no parent pointer (two-tier collapse, see the type
-// doc), so the caller supplies the parent-vs-child writing-mode comparison.
+// stands in for Blink's `Parent() && IsWritingModeRoot()` clause: the caller
+// supplies the parent-vs-child writing-mode comparison, in-flow callers from
+// the parent space's writing mode, the out-of-flow caller from Parent().
 //
 // Clauses louis14 cannot express yet are omitted (same Blink cite):
 // IsInline (callers gate inline children separately, as Blink does at
