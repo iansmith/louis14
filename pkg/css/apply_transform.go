@@ -233,7 +233,7 @@ func convertRotate(parts []string) *RotateTransformOperation {
 // convertScale mirrors StyleBuilderConverter::ConvertScale: one to three
 // numbers or percentages, y defaulting to x, as kScale3D.
 func convertScale(parts []string, ctx calcContext) *ScaleTransformOperation {
-	if len(parts) > 3 {
+	if len(parts) == 0 || len(parts) > 3 {
 		return nil
 	}
 	v := []float64{1, 1, 1}

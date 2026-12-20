@@ -1079,9 +1079,17 @@ func interpolateScale(from, to string, t float64, ctx calcContext) (string, bool
 	}
 	var parts [3]string
 	for i := range start {
-		parts[i] = formatNum(blendNumber(start[i], end[i], t))
+		parts[i] = formatNum(interpolateNumber(start[i], end[i], t))
 	}
 	return strings.Join(parts[:], " "), true
+}
+
+// interpolateNumber mirrors InterpolableNumber::Interpolate
+// (core/animation/interpolable_value.cc:105-115 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Unlike blendNumber it cannot
+// overflow between two finite numbers.
+func interpolateNumber(from, to, progress float64) float64 {
+	return from*(1-progress) + to*progress
 }
 
 // scaleInterpolationValue converts a value of the scale property to its three

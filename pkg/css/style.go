@@ -9620,11 +9620,14 @@ func inheritComputedValue(style, parentStyle *Style, property string) {
 // (computed_style.h:2128-2130 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) HasTransformOperations() bool { return !s.Transform().IsEmpty() }
 
-// parseScaleFactor parses a scale() / scaleX() / scaleY() argument as a
-// unitless number or a <percentage> (pct/100). Mirrors Blink's
-// transform_builder.cc scale handling (@ 5e86b772), which resolves scale
-// factors via CSSPrimitiveValue::ComputeNumber for both forms, per CSS
-// Transforms L1 §funcdef-scale.
+// parseScaleFactor parses a scale factor — an argument of scale(), scaleX(),
+// scaleY(), scaleZ() or scale3d(), or a component of the scale property — as
+// a unitless number or a <percentage> (pct/100); ctx resolves the relative
+// lengths of a math function. Mirrors Blink's scale handling
+// (core/css/resolver/transform_builder.cc:137-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which resolves scale factors via
+// CSSPrimitiveValue::ComputeNumber for both forms, per CSS Transforms L1
+// §funcdef-scale.
 func parseScaleFactor(val string, ctx calcContext) (float64, bool) {
 	if pct, ok := ParsePercentage(val); ok {
 		return pct / 100, true
