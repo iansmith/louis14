@@ -17,6 +17,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/html"
 	"louis14/pkg/layout"
 )
 
@@ -334,5 +335,54 @@ func TestColumnRule_NestedFragment_NoRuleAfterLastColumn(t *testing.T) {
 		if r != tc.r || g != tc.g || b != tc.b {
 			t.Errorf("pixel (%d,50) = (%d,%d,%d), want (%d,%d,%d): %s", tc.x, r, g, b, tc.r, tc.g, tc.b, tc.what)
 		}
+	}
+}
+
+// TestColumnRule_ScrollContainer_PaintsInScrollingContentsSpace (WPT
+// column-rule-001): a multicol scroll container paints its column rules in
+// the scrolling contents space, so they move with the scroll offset and are
+// clipped by the overflow clip like the columns they separate
+// (BoxFragmentPainter::PaintGapDecorations, box_fragment_painter.cc:
+// 1583-1611 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Layout: 200px wide, 2 columns, 40px gap -> 80px columns every 120px; the
+// 300px child overflows into 6 columns. Unscrolled, the 20px rules cover
+// x 90..110, 210..230, 330..350, ...
+func TestColumnRule_ScrollContainer_PaintsInScrollingContentsSpace(t *testing.T) {
+	const src = `<!DOCTYPE html>
+<body style="margin:0">
+<div id="s" style="width:200px; height:50px; overflow:hidden; columns:2; column-gap:40px; column-rule:20px solid blue; column-fill:auto;">
+  <div style="height:300px"></div>
+</div>`
+	blue, white := color.RGBA{0, 0, 255, 255}, opWhite
+	type pixel struct {
+		x    int
+		want color.RGBA
+		what string
+	}
+	for _, tc := range []struct {
+		name    string
+		scrollX float64
+		pixels  []pixel
+	}{
+		{"unscrolled", 0, []pixel{
+			{100, blue, "first rule"},
+			{220, white, "second rule is past the overflow clip"},
+		}},
+		{"scrolled", 100, []pixel{
+			{5, blue, "first rule, scrolled to x -10..10"},
+			{100, white, "unscrolled position of the first rule"},
+			{120, blue, "second rule, scrolled to x 110..130"},
+			{240, white, "third rule (x 230..250) is past the overflow clip"},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc := ParsePage(t, src)
+			doc.Root.ElementByID("s").ScrollOffset = html.ScrollOffset{X: tc.scrollX}
+			img, _ := RenderDocument(t, doc, 300, 100)
+			for _, p := range tc.pixels {
+				opPixel(t, img, p.x, 25, p.want, p.what)
+			}
+		})
 	}
 }
