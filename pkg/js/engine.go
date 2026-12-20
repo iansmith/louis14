@@ -451,6 +451,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 
 	e.registerImageConstructor(ctx)
 	registerWindowViewportSize(e.vm, ctx)
+	registerWindowScroll(e.vm, ctx)
 
 	// Animations notify a finished state in a microtask.
 	doc.EnqueueMicrotask = e.enqueueMicrotask
@@ -639,11 +640,8 @@ func findBodyNode(root *html.Node) *html.Node {
 // (no frame view) both are 0, as with no frame.
 func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 	viewportSize := func() (int, int) {
-		if ctx.updateLayout == nil {
-			return 0, 0
-		}
-		view := ctx.updateLayout()[ctx.doc.Root]
-		if view == nil {
+		view, ok := ctx.layoutBoxForScrolling(ctx.doc.Root)
+		if !ok {
 			return 0, 0
 		}
 		return int(view.Width), int(view.Height)
@@ -657,4 +655,41 @@ func registerWindowViewportSize(vm *goja.Runtime, ctx *domContext) {
 		_, h := viewportSize()
 		return vm.ToValue(h)
 	}), nil, goja.FLAG_TRUE, goja.FLAG_TRUE)
+}
+
+// registerWindowScroll defines window.scrollTo, scroll (ImplementedAs=
+// scrollTo) and scrollBy, which scroll the layout viewport: the LayoutView's
+// scrollable area, whose offset is on the Document node. Mirrors
+// LocalDOMWindow::scrollTo and scrollBy (core/frame/local_dom_window.cc:
+// 1991-2066, 1924-1989 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): scrollBy
+// moves from the current offset by the options' left and top, 0 when left
+// out, and script scrolls the viewport whatever the root's `overflow`. Not
+// ported: the scroll behavior (every scroll is instant), scroll snap, and
+// scrollTo's rounding of the offset to physical pixels
+// (SnapScrollOffsetToPhysicalPixels), which the element bindings do not do
+// either.
+func registerWindowScroll(vm *goja.Runtime, ctx *domContext) {
+	view := ctx.doc.Root
+	scrollTo := func(method string) func(goja.FunctionCall) goja.Value {
+		return func(call goja.FunctionCall) goja.Value {
+			left, top := scrollToOptionsArguments(vm, "Window", method, call)
+			ctx.setProgrammaticScrollOffset(view, left, top)
+			return goja.Undefined()
+		}
+	}
+	vm.Set("scrollTo", scrollTo("scrollTo"))
+	vm.Set("scroll", scrollTo("scroll"))
+	vm.Set("scrollBy", func(call goja.FunctionCall) goja.Value {
+		left, top := scrollToOptionsArguments(vm, "Window", "scrollBy", call)
+		current := ctx.scrollOffset(view)
+		x, y := current.X, current.Y
+		if left != nil {
+			x += normalizeNonFiniteScroll(*left)
+		}
+		if top != nil {
+			y += normalizeNonFiniteScroll(*top)
+		}
+		ctx.setProgrammaticScrollOffset(view, &x, &y)
+		return goja.Undefined()
+	})
 }

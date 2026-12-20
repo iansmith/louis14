@@ -894,13 +894,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// the offset as clamped by an up-to-date layout — the viewport's
 		// (window.scrollX / scrollY) for the scrolling element. With no
 		// layout updater the requested offset reads back as stored.
-		offset := e.scrollNode().ScrollOffset
-		if e.ctx.updateLayout != nil {
-			offset = html.ScrollOffset{} // a box-less element reads 0
-			if box, ok := e.layoutBoxForScrolling(); ok {
-				offset = box.ScrollOffset
-			}
-		}
+		offset := e.ctx.scrollOffset(e.scrollNode())
 		if key == "scrollLeft" {
 			return vm.ToValue(offset.X)
 		}
@@ -916,7 +910,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		if !e.isScrollingElement() {
 			return goja.Undefined()
 		}
-		box, ok := e.layoutBoxForScrolling()
+		box, ok := e.ctx.layoutBoxForScrolling(e.scrollNode())
 		if !ok {
 			return vm.ToValue(0)
 		}
@@ -933,23 +927,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		// keeps that axis. Blink returns a promise; louis14 scrolls
 		// synchronously and returns undefined.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			var left, top *float64
-			if len(call.Arguments) >= 2 {
-				x, y := call.Argument(0).ToFloat(), call.Argument(1).ToFloat()
-				left, top = &x, &y
-			} else if arg := call.Argument(0); !goja.IsUndefined(arg) && !goja.IsNull(arg) {
-				// ScrollToOptions: a member is present unless undefined.
-				opts := arg.ToObject(vm)
-				member := func(name string) *float64 {
-					v := opts.Get(name)
-					if v == nil || goja.IsUndefined(v) {
-						return nil
-					}
-					f := v.ToFloat()
-					return &f
-				}
-				left, top = member("left"), member("top")
-			}
+			left, top := scrollToOptionsArguments(vm, "Element", "scrollTo", call)
 			e.scrollLayoutBoxTo(left, top)
 			return goja.Undefined()
 		})
@@ -1972,15 +1950,56 @@ func normalizeNonFiniteScroll(v float64) float64 {
 	return v
 }
 
-// scrollLayoutBoxTo sets the element's scroll offset on the axes given
-// (nil keeps that axis), the shared body of Element::setScrollLeft /
-// setScrollTop and Element::ScrollTo → ScrollLayoutBoxTo (dom/element.cc:
-// 2811-2925, 3029-3046, 3110-3175 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Non-finite values scroll to
-// 0. The document's scrolling element scrolls the viewport instead
-// (ScrollFrameTo, window.scrollTo).
+// scrollToOptionsArguments reads the arguments of a scrollTo / scrollBy
+// method (`optional ScrollToOptions options = {}` or `unrestricted double
+// x, unrestricted double y`, core/dom/element.idl:156-161 and
+// core/frame/window.idl:138-143 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) as the options' left and top,
+// nil for a member that is not present (undefined). Two or more arguments
+// are {left: x, top: y}; one that is neither an object, null nor undefined
+// converts to no dictionary, a TypeError.
+func scrollToOptionsArguments(vm *goja.Runtime, iface, method string, call goja.FunctionCall) (left, top *float64) {
+	if len(call.Arguments) >= 2 {
+		x, y := call.Argument(0).ToFloat(), call.Argument(1).ToFloat()
+		return &x, &y
+	}
+	arg := call.Argument(0)
+	if goja.IsUndefined(arg) || goja.IsNull(arg) {
+		return nil, nil
+	}
+	opts, ok := arg.(*goja.Object)
+	if !ok {
+		panic(vm.NewTypeError("Failed to execute '" + method + "' on '" + iface + "': The provided value is not of type 'ScrollToOptions'."))
+	}
+	member := func(name string) *float64 {
+		v := opts.Get(name)
+		if v == nil || goja.IsUndefined(v) {
+			return nil
+		}
+		f := v.ToFloat()
+		return &f
+	}
+	return member("left"), member("top")
+}
+
+// scrollLayoutBoxTo sets the scroll offset of the element's scrollNode on
+// the axes given (nil keeps that axis), for Element::setScrollLeft /
+// setScrollTop and Element::scrollTo (dom/element.cc:2811-2925, 3029-3046 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): ScrollLayoutBoxTo, or
+// ScrollFrameTo for the document's scrolling element.
 func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
-	node := e.scrollNode()
+	e.ctx.setProgrammaticScrollOffset(e.scrollNode(), left, top)
+}
+
+// setProgrammaticScrollOffset sets the scroll offset of node's scrollable
+// area on the axes given (nil keeps that axis); node is an element, or the
+// Document node for the layout viewport. Non-finite values scroll to 0.
+// Mirrors the tail Element::ScrollLayoutBoxTo, Element::ScrollFrameTo and
+// LocalDOMWindow::scrollTo share: the new offset built from
+// GetScrollOffset, then ScrollableArea::SetProgrammaticScrollOffset
+// (dom/element.cc:3149-3174, 3229-3253; frame/local_dom_window.cc:2031-2063
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) setProgrammaticScrollOffset(node *html.Node, left, top *float64) {
 	previous := node.ScrollOffset
 	if left != nil {
 		node.ScrollOffset.X = normalizeNonFiniteScroll(*left)
@@ -1988,11 +2007,11 @@ func (e *elementAccessor) scrollLayoutBoxTo(left, top *float64) {
 	if top != nil {
 		node.ScrollOffset.Y = normalizeNonFiniteScroll(*top)
 	}
-	if e.ctx.updateLayout != nil {
+	if ctx.updateLayout != nil {
 		// SetProgrammaticScrollOffset stores the clamped offset: keep
-		// what layout clamped the request to. A box-less element has no
+		// what layout clamped the request to. A box-less node has no
 		// scrollable area, so the call is a no-op.
-		if box, ok := e.layoutBoxForScrolling(); ok {
+		if box, ok := ctx.layoutBoxForScrolling(node); ok {
 			node.ScrollOffset = box.ScrollOffset
 		} else {
 			node.ScrollOffset = previous
@@ -2020,15 +2039,30 @@ func (e *elementAccessor) scrollNode() *html.Node {
 }
 
 // layoutBoxForScrolling brings layout up to date and returns the box of
-// scrollNode (Element::GetLayoutBoxForScrolling after
-// UpdateStyleAndLayoutForNode; the LayoutView's for the scrolling element).
-// ok is false with no layout updater or when there is no box.
-func (e *elementAccessor) layoutBoxForScrolling() (*layout.Box, bool) {
-	if e.ctx.updateLayout == nil {
+// node, an element's scrollNode or the Document node (Element::
+// GetLayoutBoxForScrolling after UpdateStyleAndLayoutForNode; the
+// LayoutView's box for the Document node). ok is false with no layout
+// updater or when there is no box.
+func (ctx *domContext) layoutBoxForScrolling(node *html.Node) (*layout.Box, bool) {
+	if ctx.updateLayout == nil {
 		return nil, false
 	}
-	box := e.ctx.updateLayout()[e.scrollNode()]
+	box := ctx.updateLayout()[node]
 	return box, box != nil
+}
+
+// scrollOffset is the scroll offset of node's scrollable area as clamped
+// by an up-to-date layout (ScrollableArea::GetScrollOffset after
+// UpdateStyleAndLayout), zero for a node with no box. With no layout
+// updater the requested offset reads back as stored.
+func (ctx *domContext) scrollOffset(node *html.Node) html.ScrollOffset {
+	if ctx.updateLayout == nil {
+		return node.ScrollOffset
+	}
+	if box, ok := ctx.layoutBoxForScrolling(node); ok {
+		return box.ScrollOffset
+	}
+	return html.ScrollOffset{}
 }
 
 // contentFrameDocument returns the nested document of an <iframe> or
