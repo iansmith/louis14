@@ -13,6 +13,7 @@ package layout
 // plus UA list-item counter rules in html.css.
 
 import (
+	"strconv"
 	"strings"
 	"testing"
 
@@ -88,7 +89,7 @@ func TestCountersListItemDotNotation(t *testing.T) {
 		vals := ctx.GetCounterValues(tc.node, "list-item", false)
 		var parts []string
 		for _, v := range vals {
-			parts = append(parts, formatCounterValue(v, ""))
+			parts = append(parts, strconv.Itoa(v))
 		}
 		got := strings.Join(parts, ".")
 		if got != tc.want {

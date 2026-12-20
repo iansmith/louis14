@@ -1,7 +1,6 @@
 package render
 
 import (
-	"fmt"
 	"image"
 	"image/color"
 	"image/draw"
@@ -4456,50 +4455,10 @@ func capitalizeWords(s string) string {
 	return b.String()
 }
 
-// formatListMarker returns the marker text for a given list-style-type and index.
-// Custom @counter-style rules are checked first when the list-style-type
-// doesn't match a built-in type.
-func (r *Renderer) formatListMarker(lst css.ListStyleType, index int) string {
-	switch lst {
-	case css.ListStyleTypeDecimal:
-		return fmt.Sprintf("%d", index) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeDecimalLeadingZero:
-		return fmt.Sprintf("%02d", index) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeLowerAlpha, css.ListStyleTypeLowerLatin:
-		return css.ToAlpha(index) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeUpperAlpha, css.ListStyleTypeUpperLatin:
-		return strings.ToUpper(css.ToAlpha(index)) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeLowerRoman:
-		return strings.ToLower(css.ToRoman(index)) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeUpperRoman:
-		return css.ToRoman(index) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeLowerGreek:
-		return css.ToGreek(index) + css.DefaultCounterStyleSuffix
-	case css.ListStyleTypeDisclosureOpen:
-		return "\u25BE" // ▾ downward-pointing triangle
-	case css.ListStyleTypeDisclosureClosed:
-		return "\u25B8" // ▸ right-pointing triangle
-	default:
-		// Check custom @counter-style rules.
-		if r != nil && r.counterStyles != nil {
-			if cs, ok := r.counterStyles[string(lst)]; ok {
-				return css.ApplyCounterStyle(index, cs, r.counterStyles)
-			}
-		}
-		// Return custom string list-style-type values as-is.
-		// These are CSS <string> values from e.g. list-style-type: "\2022".
-		// Per CSS Lists §3, a <string> value is used as the marker text.
-		return string(lst)
-	}
-}
-
 // List markers are real laid-out ::marker boxes (marker-foundation Phases
 // 3-4): inside markers flow through the inline pipeline, outside markers are
 // placed by the UnpositionedListMarker carry/claim protocol. Both paint as
-// ordinary box fragments — the paint-time drawListMarker / drawListMarkerOutside
-// hack has been retired. formatListMarker / applyCounterStyle / fallbackCounter
-// below remain only as the @counter-style data path (docs/plan-css-lists.md
-// B5 replaces them with the CounterStyle subsystem).
+// ordinary box fragments, their text generated at layout by css.CounterStyle.
 
 // drawTextStr draws a text string, applying OpenType features if present on the layer.
 // The baseline Y is pixel-snapped; X is passed through fractionally so the

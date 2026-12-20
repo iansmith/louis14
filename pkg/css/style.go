@@ -8604,8 +8604,7 @@ type ContentValue struct {
 	Fallback string
 
 	// Style is the optional <counter-style> argument for "counter" or
-	// "counters". Empty means UA default ("decimal"). Phase 1 captures
-	// it but does not consume it; Phase 5 will resolve via CounterStyle.
+	// "counters". Empty means UA default ("decimal").
 	Style string
 }
 
@@ -10778,79 +10777,47 @@ func IsGradient(val string) bool {
 
 // Phase 23: List styling
 
-// ListStyleType represents the list-style-type property value
+// ListStyleType is a computed list-style-type: `none`, the name of a counter
+// style, or the value of a <string> (ListStyleTypeIsString tells the last
+// two apart), as Blink's ListStyleTypeData holds it
+// (core/style/list_style_type_data.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type ListStyleType string
 
+// The list-style-type keywords layout asks for by name. Every other
+// predefined counter style is known only to the UA counter style map
+// (uaCounterStyleRules).
 const (
-	ListStyleTypeDisc               ListStyleType = "disc"
-	ListStyleTypeCircle             ListStyleType = "circle"
-	ListStyleTypeSquare             ListStyleType = "square"
-	ListStyleTypeDecimal            ListStyleType = "decimal"
-	ListStyleTypeNone               ListStyleType = "none"
-	ListStyleTypeDecimalLeadingZero ListStyleType = "decimal-leading-zero"
-	ListStyleTypeCJKDecimal         ListStyleType = "cjk-decimal"
-	ListStyleTypeLowerAlpha         ListStyleType = "lower-alpha"
-	ListStyleTypeUpperAlpha         ListStyleType = "upper-alpha"
-	ListStyleTypeLowerLatin         ListStyleType = "lower-latin"
-	ListStyleTypeUpperLatin         ListStyleType = "upper-latin"
-	ListStyleTypeHebrew             ListStyleType = "hebrew"
-	ListStyleTypeLowerRoman         ListStyleType = "lower-roman"
-	ListStyleTypeUpperRoman         ListStyleType = "upper-roman"
-	ListStyleTypeLowerGreek         ListStyleType = "lower-greek"
-	ListStyleTypeKoreanHangulFormal ListStyleType = "korean-hangul-formal"
-	ListStyleTypeDisclosureOpen     ListStyleType = "disclosure-open"
-	ListStyleTypeDisclosureClosed   ListStyleType = "disclosure-closed"
+	ListStyleTypeNone             ListStyleType = "none"
+	ListStyleTypeDisc             ListStyleType = "disc"
+	ListStyleTypeCircle           ListStyleType = "circle"
+	ListStyleTypeSquare           ListStyleType = "square"
+	ListStyleTypeDisclosureOpen   ListStyleType = "disclosure-open"
+	ListStyleTypeDisclosureClosed ListStyleType = "disclosure-closed"
 )
 
-// GetListStyleType returns the list-style-type value (default: disc)
+// GetListStyleType returns the list-style-type value (default: disc): a
+// <string>'s value with its quotes stripped and its escapes decoded (so
+// "2.\A0 \A0 " is "2." and two NBSPs, css-pseudo marker-word-spacing-ref),
+// anything else as declared.
 func (s *Style) GetListStyleType() ListStyleType {
-	if val, ok := s.Get("list-style-type"); ok {
-		switch val {
-		case "disc":
-			return ListStyleTypeDisc
-		case "circle":
-			return ListStyleTypeCircle
-		case "square":
-			return ListStyleTypeSquare
-		case "decimal":
-			return ListStyleTypeDecimal
-		case "none":
-			return ListStyleTypeNone
-		case "decimal-leading-zero":
-			return ListStyleTypeDecimalLeadingZero
-		case "lower-alpha", "lower-latin":
-			return ListStyleTypeLowerAlpha
-		case "upper-alpha", "upper-latin":
-			return ListStyleTypeUpperAlpha
-		case "lower-roman":
-			return ListStyleTypeLowerRoman
-		case "upper-roman":
-			return ListStyleTypeUpperRoman
-		case "lower-greek":
-			return ListStyleTypeLowerGreek
-		case "cjk-decimal":
-			return ListStyleTypeCJKDecimal
-		case "hebrew":
-			return ListStyleTypeHebrew
-		case "korean-hangul-formal":
-			return ListStyleTypeKoreanHangulFormal
-		case "disclosure-open":
-			return ListStyleTypeDisclosureOpen
-		case "disclosure-closed":
-			return ListStyleTypeDisclosureClosed
-		default:
-			// Handle custom string values (quoted strings like "\2022"):
-			// strip the quotes and decode CSS escape sequences so e.g.
-			// "2.\A0 \A0 " yields "2." + two NBSPs (css-pseudo
-			// marker-word-spacing-ref.html).
-			if isQuotedStringValue(val) {
-				return ListStyleType(CSSStringValue(val))
-			}
-			// Return as-is for other values
-			return ListStyleType(val)
-		}
+	val, ok := s.Get("list-style-type")
+	switch {
+	case !ok:
+		return ListStyleTypeDisc
+	case isQuotedStringValue(val):
+		return ListStyleType(CSSStringValue(val))
+	case strings.EqualFold(val, string(ListStyleTypeNone)):
+		return ListStyleTypeNone
 	}
-	return ListStyleTypeDisc
+	return ListStyleType(predefinedCounterStyleName(val))
+}
+
+// ListStyleTypeIsString reports whether list-style-type is a <string>
+// (ListStyleTypeData::IsString).
+func (s *Style) ListStyleTypeIsString() bool {
+	val, ok := s.Get("list-style-type")
+	return ok && isQuotedStringValue(val)
 }
 
 // GetListStylePosition returns the list-style-position value.

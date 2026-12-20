@@ -258,19 +258,9 @@ type KeyframeRule struct {
 // descriptor value (full stop + space, `\2E\20`), appended after predefined
 // numeric/alphabetic counter representations (e.g. "1. "). Single source of
 // truth for every predefined-counter-style marker suffix; mirrors Blink's
-// CounterStyle::suffix_ default (`core/css/counter_style.h` @4883d11f).
+// CounterStyle::suffix_ default (core/css/counter_style.h:201 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 const DefaultCounterStyleSuffix = ". "
-
-// CounterStyleRule represents a parsed @counter-style rule.
-type CounterStyleRule struct {
-	Name            string           // Counter style name
-	System          string           // cyclic, numeric, alphabetic, symbolic, additive, fixed
-	Symbols         []string         // Symbols list (for cyclic, symbolic, alphabetic, fixed)
-	AdditiveSymbols []AdditiveSymbol // Additive symbols (for additive system)
-	Suffix          string           // Suffix appended after counter (default ". ")
-	Prefix          string           // Prefix prepended before counter
-	Fallback        string           // Fallback counter style name
-}
 
 // AdditiveSymbol represents a single additive-symbols entry (value + symbol).
 type AdditiveSymbol struct {
@@ -5971,87 +5961,6 @@ func parseKeyframesRule(ruleStr string) (string, []KeyframeRule) {
 	return name, frames
 }
 
-// parseCounterStyleRule parses a @counter-style rule and returns a CounterStyleRule.
-func parseCounterStyleRule(ruleStr string) CounterStyleRule {
-	ruleStr = strings.TrimSpace(ruleStr)
-
-	// Extract the name: everything between "@counter-style" and "{"
-	bracePos, innerEnd, ok := blockBounds(ruleStr)
-	if !ok {
-		return CounterStyleRule{}
-	}
-	_, nameStr := consumeAtKeyword(ruleStr[:bracePos])
-	nameStr = strings.TrimSpace(nameStr)
-	body := ruleStr[bracePos+1 : innerEnd]
-
-	rule := CounterStyleRule{
-		Name:    nameStr,
-		System:  "symbolic",
-		Suffix:  DefaultCounterStyleSuffix,
-		Prefix:  "",
-		Symbols: nil,
-	}
-
-	// Parse declarations inside the block
-	for _, line := range strings.Split(body, ";") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		colonPos := strings.Index(line, ":")
-		if colonPos < 0 {
-			continue
-		}
-		prop := strings.ToLower(strings.TrimSpace(line[:colonPos]))
-		val := strings.TrimSpace(line[colonPos+1:])
-		switch prop {
-		case "system":
-			rule.System = strings.TrimSpace(val)
-		case "symbols":
-			rule.Symbols = parseCounterSymbolList(val)
-		case "additive-symbols":
-			rule.AdditiveSymbols = parseAdditiveSymbols(val)
-		case "suffix":
-			rule.Suffix = CSSStringValue(strings.TrimSpace(val))
-		case "prefix":
-			rule.Prefix = CSSStringValue(strings.TrimSpace(val))
-		case "fallback":
-			rule.Fallback = strings.TrimSpace(val)
-		}
-	}
-
-	return rule
-}
-
-// parseCounterSymbolList parses a CSS symbols list (space-separated quoted strings or identifiers).
-func parseCounterSymbolList(val string) []string {
-	var symbols []string
-	val = strings.TrimSpace(val)
-	for len(val) > 0 {
-		val = strings.TrimSpace(val)
-		if val == "" {
-			break
-		}
-		if val[0] == '"' || val[0] == '\'' {
-			sym, n, _ := consumeStringToken(val[1:], val[0])
-			symbols = append(symbols, sym)
-			val = val[1+n:]
-		} else {
-			// Identifier (e.g., "a", "b", or "A", "B")
-			end := strings.IndexAny(val, " \t\n\r")
-			if end < 0 {
-				end = len(val)
-			}
-			sym := val[:end]
-			if sym != "" {
-				symbols = append(symbols, sym)
-			}
-			val = val[end:]
-		}
-	}
-	return symbols
-}
-
 // parseAdditiveSymbols parses additive-symbols like "100 C, 50 L, 10 X, 5 V, 1 I"
 func parseAdditiveSymbols(val string) []AdditiveSymbol {
 	// ConsumeCounterStyleAdditiveSymbols
@@ -6062,24 +5971,11 @@ func parseAdditiveSymbols(val string) []AdditiveSymbol {
 	s := newComponentStream(val)
 	var out []AdditiveSymbol
 	for {
-		var entry AdditiveSymbol
-		haveWeight, haveSymbol := false, false
-		for !haveWeight || !haveSymbol {
-			if !haveWeight {
-				if n, ok := consumeInteger(s.peek(), 0); ok {
-					s.consume()
-					entry.Value, haveWeight = n, true
-					continue
-				}
-			}
-			if !haveSymbol {
-				if sym, ok := consumeCounterStyleSymbol(s); ok {
-					entry.Symbol, haveSymbol = sym, true
-					continue
-				}
-			}
+		weight, symbol, ok := consumeIntegerAndSymbol(s)
+		if !ok {
 			return nil
 		}
+		entry := AdditiveSymbol{Value: weight, Symbol: symbol}
 		if n := len(out); n > 0 && entry.Value >= out[n-1].Value {
 			return nil
 		}
@@ -6106,9 +6002,11 @@ func consumeCounterStyleSymbol(s *componentStream) (string, bool) {
 	case isQuotedStringValue(tok):
 		s.consume()
 		return CSSStringValue(strings.TrimSpace(tok)), true
-	case isIdentToken(tok):
+	case isIdentToken(tok) || strings.HasPrefix(tok, `\`):
+		// An ident may start with an escape (`\2022`), which the
+		// declaration's text still spells out.
 		s.consume()
-		return tok, true
+		return unescapeName(tok), true
 	}
 	return "", false
 }
