@@ -16,6 +16,7 @@ func TestUnstyledPseudoElementRuleDoesNotStyleElement(t *testing.T) {
 	for pseudo, name := range map[string]string{
 		"::column":                   "column",
 		"::placeholder":              "placeholder",
+		"::scroll-marker":            "scroll-marker",
 		"::backdrop":                 "backdrop",
 		"::file-selector-button":     "file-selector-button",
 		"::part(x)":                  "part(x)",

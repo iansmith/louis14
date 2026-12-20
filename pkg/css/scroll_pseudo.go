@@ -32,10 +32,14 @@ var ScrollButtonPseudoElements = [...]string{
 	scrollButtonBlockStart, scrollButtonInlineStart, scrollButtonInlineEnd, scrollButtonBlockEnd,
 }
 
+// scrollButtonPseudoElementName is the name a ::scroll-button() selector
+// spells.
+const scrollButtonPseudoElementName = "scroll-button"
+
 // scrollButtonSelectorPrefix starts Selector.PseudoElement for a
 // `::scroll-button(<arg>)` selector: "scroll-button(<arg>)", the argument
 // lower-cased.
-const scrollButtonSelectorPrefix = "scroll-button("
+const scrollButtonSelectorPrefix = scrollButtonPseudoElementName + "("
 
 // scrollButtonSelectorArgument is the argument of a ::scroll-button()
 // selector's PseudoElement, and whether pseudo is one.
