@@ -172,7 +172,8 @@ func TestFallbackFontForCharacter(t *testing.T) {
 }
 
 // A Han, Kana or Hangul character has the row of its script, Noto Sans CJK
-// SC, in its one face whatever the weight and for a monospace font too.
+// SC, in its one face whatever the weight and for a monospace font too,
+// and the bundled file has the glyph.
 func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
 	want := bundled("NotoSansCJKsc-Regular.otf")
@@ -182,6 +183,9 @@ func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
 		}
 		if got := fixed.fallbackFontForCharacter(c); got != want {
 			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
+		}
+		if GlyphForCharacter(want, 16, c) == 0 {
+			t.Errorf("the bundled Noto Sans CJK SC has no glyph for %U", c)
 		}
 	}
 }
