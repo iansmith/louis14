@@ -9625,15 +9625,15 @@ func (s *Style) HasTransformOperations() bool { return !s.Transform().IsEmpty() 
 // transform_builder.cc scale handling (@ 5e86b772), which resolves scale
 // factors via CSSPrimitiveValue::ComputeNumber for both forms, per CSS
 // Transforms L1 §funcdef-scale.
-func parseScaleFactor(val string) (float64, bool) {
+func parseScaleFactor(val string, ctx calcContext) (float64, bool) {
 	if pct, ok := ParsePercentage(val); ok {
 		return pct / 100, true
 	}
 	if num, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
 		return num, true
 	}
-	// A math function: CSSPrimitiveValue::ComputeNumber evaluates it and
-	// divides a percentage by 100 (core/css/css_primitive_value.cc:377-384 @
+	// A math function: CSSPrimitiveValue::ComputeNumber
+	// (core/css/css_primitive_value.cc:377-384 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The grammar is
 	// ConsumeNumberOrPercent's (Scale::ParseSingleValue,
 	// core/css/properties/longhands/longhands_custom.cc:8777-8790 @
@@ -9642,11 +9642,7 @@ func parseScaleFactor(val string) (float64, bool) {
 		stream := NewCSSParserTokenStream(strings.TrimSpace(val))
 		numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
 		if v := consumeMathFunction(stream, ValueRangeAll, true, numberOrPercent); v != nil && stream.AtEnd() {
-			f := v.ComputeValueInCanonicalUnit(calcContext{})
-			if !v.IsNumber() {
-				f /= 100
-			}
-			return f, true
+			return v.ComputeNumber(ctx)
 		}
 	}
 	return 0, false

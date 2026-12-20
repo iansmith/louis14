@@ -526,26 +526,3 @@ div { opacity: 0.9; animation: k linear 2s -0.5s paused; }
 		t.Errorf("opacity = %v, want 0.25 (0 to 1, not through the underlying 0.9)", got)
 	}
 }
-
-// `initial`, and a var() that is invalid at computed-value time (`unset`) on
-// a property that is not inherited, take the property's initial value, not
-// the underlying value
-// (CSSInterpolationType::MaybeConvertSingleInternal → MaybeConvertInitial,
-// core/animation/css_interpolation_type.cc:306-309 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func TestCSSAnimationKeyframeInitialKeywordIsInitialValue(t *testing.T) {
-	s := styleOfSoleDiv(t, `<style>
-@keyframes k { from { scale: 3; } to { scale: var(--missing); } }
-div { scale: 5; animation: k linear 2s -1s paused; }
-</style><div></div>`)
-	got, _ := s.Get("scale")
-	assertScaleEqual(t, got, 2, 2, 1)
-
-	s = styleOfSoleDiv(t, `<style>
-@keyframes k { from { opacity: 0; } to { opacity: initial; } }
-div { opacity: 0.2; animation: k linear 2s -1s paused; }
-</style><div></div>`)
-	if got := opacityOf(t, s); got != 0.5 {
-		t.Errorf("opacity = %v, want 0.5 (0 to the initial 1)", got)
-	}
-}

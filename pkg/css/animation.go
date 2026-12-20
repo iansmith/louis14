@@ -425,10 +425,10 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 		byOffset[1] = &Keyframe{Offset: 1, Declarations: map[string]string{}, Easing: defaultEasing}
 		offsets = append(offsets, 1)
 	}
-	// For every property in the effect, ensure offset 0 and offset 1 carry a
-	// value: if absent, mark it as "neutral" (underlying value). We represent
-	// neutral by simply not putting the property in that keyframe's
-	// Declarations — ResolveKeyframeStyle then falls back to the base style.
+	// A property the offset 0 or offset 1 keyframe does not declare is
+	// neutral there (the underlying value): cssInterpolationEnvironment.
+	// interpolate reads it from the base style. A keyframe at another offset
+	// that does not declare the property is not a keyframe of the property.
 
 	sort.Float64s(offsets)
 	for _, off := range offsets {
@@ -697,9 +697,7 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 	// Clamp progress into [0,1].
 	simpleProgress = math.Max(0, math.Min(simpleProgress, 1))
 
-	// Build the per-property keyframe list: offset -> value, using the base
-	// (underlying) value for any keyframe (including synthesized
-	// boundaries) that does not declare this property.
+	// Build the per-property keyframe list: offset -> value.
 	type pkf struct {
 		offset float64
 		value  string
@@ -709,8 +707,17 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 	for _, kf := range eff.Keyframes {
 		v, ok := kf.Declarations[prop]
 		if !ok {
-			// Neutral value: the underlying computed value. Required for
-			// synthesized from/to (e.g. @keyframes bg { 50%{...} }).
+			// A property's keyframes are those that declare it, with a
+			// neutral keyframe (the underlying value) only at offset 0 or
+			// 1 when its first or last keyframe is not there. eff holds a
+			// keyframe at both offsets. Mirrors
+			// KeyframeEffectModelBase::EnsureKeyframeGroups and
+			// PropertySpecificKeyframeGroup::AddSyntheticKeyframeIfRequired
+			// (core/animation/keyframe_effect_model.cc:509-553, :846-865 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if kf.Offset != 0 && kf.Offset != 1 {
+				continue
+			}
 			if v, ok = env.underlyingValue(prop); !ok {
 				continue
 			}
@@ -883,7 +890,7 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	}
 	// The scale property: three numbers (CSSScaleInterpolationType).
 	if prop == "scale" {
-		if interp, ok := interpolateScale(from, to, t); ok {
+		if interp, ok := interpolateScale(from, to, t, styleConversionData(base)); ok {
 			return interp
 		}
 	}
@@ -1058,12 +1065,12 @@ func interpolateTransformList(from, to string, t float64, ctx calcContext) (stri
 // other endpoint has a value; ApplyStandardPropertyValue (:319-336) sets a
 // kScale3D operation, or none for the empty list. It reports false for an
 // endpoint that is not a scale value.
-func interpolateScale(from, to string, t float64) (string, bool) {
-	start, startNone, ok := scaleInterpolationValue(from)
+func interpolateScale(from, to string, t float64, ctx calcContext) (string, bool) {
+	start, startNone, ok := scaleInterpolationValue(from, ctx)
 	if !ok {
 		return "", false
 	}
-	end, endNone, ok := scaleInterpolationValue(to)
+	end, endNone, ok := scaleInterpolationValue(to, ctx)
 	if !ok {
 		return "", false
 	}
@@ -1079,12 +1086,12 @@ func interpolateScale(from, to string, t float64) (string, bool) {
 
 // scaleInterpolationValue converts a value of the scale property to its three
 // factors; isNone says the value is `none`, whose factors are the identity.
-func scaleInterpolationValue(val string) (factors [3]float64, isNone, ok bool) {
+func scaleInterpolationValue(val string, ctx calcContext) (factors [3]float64, isNone, ok bool) {
 	val = strings.TrimSpace(val)
 	if val == "none" {
 		return [3]float64{1, 1, 1}, true, true
 	}
-	op := convertScale(splitShorthandParts(val))
+	op := convertScale(splitShorthandParts(val), ctx)
 	if op == nil {
 		return factors, false, false
 	}

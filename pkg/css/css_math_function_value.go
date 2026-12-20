@@ -104,5 +104,21 @@ func (v *CSSMathFunctionValue) ComputeValueInCanonicalUnit(lengthResolver calcCo
 	return v.clampToPermittedRange(value)
 }
 
+// ComputeNumber mirrors CSSMathFunctionValue::ComputeNumber
+// (css_math_function_value.cc:99-114): the value of a number or percentage
+// math function, a percentage divided by 100, clamped to a finite double.
+// false when the expression has no value against lengthResolver.
+func (v *CSSMathFunctionValue) ComputeNumber(lengthResolver calcContext) (float64, bool) {
+	value, ok := v.expression.ComputeValueInCanonicalUnit(lengthResolver)
+	if !ok {
+		return 0, false
+	}
+	value = v.clampToPermittedRange(value)
+	if v.Category() == CalcPercent {
+		value /= 100
+	}
+	return clampDouble(value), true
+}
+
 // CssText mirrors CSSMathFunctionValue::CustomCSSText.
 func (v *CSSMathFunctionValue) CssText() string { return v.text }
