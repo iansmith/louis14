@@ -209,8 +209,12 @@ func (t textDecorationInfo) computeUnderlineZeroOffset(pos css.TextUnderlinePosi
 // to switch on TextUnderlinePosition (auto / from-font / under), then adds the
 // text-underline-offset. `td.UnderlineOffset` is already resolved to pixels at
 // cascade time by Style.GetTextUnderlineOffset.
+//
+// The offset is the decorating box's, so td.OffsetFromDecoratingBox converts
+// it for this fragment (cc:337-355 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (t textDecorationInfo) computeUnderlineLineY(td css.AppliedTextDecoration) float64 {
-	return t.computeUnderlineZeroPosition(td.UnderlinePosition) + td.UnderlineOffset
+	return t.computeUnderlineZeroPosition(td.UnderlinePosition) + td.UnderlineOffset + td.OffsetFromDecoratingBox
 }
 
 // computeOverlineLineY returns the Y coordinate of the overline stroke.
