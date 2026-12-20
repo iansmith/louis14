@@ -107,3 +107,35 @@ func TestViewBackgroundNestedDocument(t *testing.T) {
 		t.Errorf("embedder right of the frame (115,50) = %v, want %v", got, want)
 	}
 }
+
+// TestViewBackgroundInsideRootOpacity: the view paints the root element's
+// background in the root's effect, so the root's opacity applies to it, and
+// before the root's transform (root_element_background_painting_state is the
+// root's LocalBorderBoxProperties with its PreTransform,
+// ViewPainter::PaintBoxDecorationBackground, view_painter.cc:183-188 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). WPT
+// compositing/root-element-opacity and
+// compositing/root-element-background-margin-opacity.
+func TestViewBackgroundInsideRootOpacity(t *testing.T) {
+	near := func(got, want color.RGBA) bool {
+		d := func(a, b uint8) bool { x := int(a) - int(b); return x >= -1 && x <= 1 }
+		return d(got.R, want.R) && d(got.G, want.G) && d(got.B, want.B) && got.A == 255
+	}
+	const colorSrc = `<!DOCTYPE html><html style="background:#BBB;opacity:0.5"><body style="margin:0"></body></html>`
+	img := render.RenderPage(t, colorSrc, 200, 200)
+	if got, want := img.RGBAAt(100, 100), (color.RGBA{0xDD, 0xDD, 0xDD, 255}); !near(got, want) {
+		t.Errorf("root background color at (100,100) = %v, want ~%v (opacity 0.5 over the base white)", got, want)
+	}
+	// A background image of a root with a margin and a transform: in the
+	// opacity, at the untransformed root's border box.
+	const imageSrc = `<!DOCTYPE html><html style="margin:50px;width:50px;height:50px;opacity:0.5;` +
+		`transform:translateX(20px);background:linear-gradient(blue,blue) top left no-repeat">` +
+		`<body style="margin:0"></body></html>`
+	img = render.RenderPage(t, imageSrc, 200, 200)
+	if got, want := img.RGBAAt(55, 75), (color.RGBA{128, 128, 255, 255}); !near(got, want) {
+		t.Errorf("root background image at (55,75) = %v, want ~%v (opacity 0.5, not transformed)", got, want)
+	}
+	if got, want := img.RGBAAt(110, 75), (color.RGBA{255, 255, 255, 255}); got != want {
+		t.Errorf("past the root's border box at (110,75) = %v, want %v", got, want)
+	}
+}
