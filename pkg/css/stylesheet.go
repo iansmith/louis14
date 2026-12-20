@@ -1873,10 +1873,10 @@ func parseConditionalBody(innerCSS string, ss *Stylesheet) []Rule {
 //	<supports-feature>   = <supports-decl> | <supports-selector-fn> | ...
 //	<supports-decl>      = ( <declaration> )
 //
-// Unlike Blink, louis14 currently does not implement selector()/font-format()/
-// font-tech()/at-rule() supports-feature functions — those are out-of-scope
-// for W8.19. All function-tokens fall through to <general-enclosed>, which
-// per spec evaluates to false (kUnsupported in Blink terms).
+// Unlike Blink, louis14 does not implement the at-rule() supports-feature
+// function: it and every unrecognised function fall through to
+// <general-enclosed>, which per spec evaluates to false (kUnsupported in
+// Blink terms).
 func evaluateSupportsCondition(condition string) bool {
 	res, rest := consumeSupportsCondition(condition)
 	if strings.TrimSpace(rest) != "" {
@@ -1973,8 +1973,9 @@ func consumeSupportsCondition(s string) (supportsResult, string) {
 //     parenthesized block whose body doesn't otherwise parse. Always
 //     evaluates to false (kUnsupported in Blink).
 //
-// Mirrors Blink's CSSSupportsParser::ConsumeSupportsFeature at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+// Mirrors Blink's CSSSupportsParser::ConsumeSupportsInParens
+// (core/css/parser/css_supports_parser.cc:69-100 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func consumeSupportsInParens(s string) (supportsResult, string) {
 	s = trimLeadingWS(s)
 	if strings.HasPrefix(s, "(") {
@@ -1984,21 +1985,12 @@ func consumeSupportsInParens(s string) (supportsResult, string) {
 		}
 		inner := strings.TrimSpace(body)
 
-		// First try as `( <supports-condition> )` — a nested grouping.
-		if strings.HasPrefix(inner, "(") || hasLeadingKeyword(inner, "not") {
-			res, rest := consumeSupportsCondition(inner)
-			if res != supportsParseFailure && strings.TrimSpace(rest) == "" {
-				return res, after
-			}
-			// Fall through to <general-enclosed> if it didn't fully parse.
-		}
-
-		// Then as a supports-feature function inside parens.
-		if res, ok := consumeSupportsFeatureFn(inner); ok {
-			if res {
-				return supportsTrue, after
-			}
-			return supportsFalse, after
+		// First try as `( <supports-condition> )` — a nested grouping,
+		// whatever its first token is (`(selector(a) and selector(b))`,
+		// or one feature function). A block that is not wholly a
+		// condition falls through to the productions below.
+		if res, rest := consumeSupportsCondition(inner); res != supportsParseFailure && strings.TrimSpace(rest) == "" {
+			return res, after
 		}
 
 		// Then as `<supports-decl>`.
@@ -2074,20 +2066,6 @@ func consumeBareSupportsFeatureFn(s string) (bool, string, bool) {
 		return evaluateSupportsFontTech(strings.TrimSpace(body)), after, true
 	}
 	return false, s, false
-}
-
-// consumeSupportsFeatureFn parses inner as one of the supports-feature
-// functions. Returns (truthValue, true) if inner is a recognised function
-// call, (_, false) otherwise (caller falls through to other productions).
-func consumeSupportsFeatureFn(inner string) (bool, bool) {
-	res, rest, ok := consumeBareSupportsFeatureFn(inner)
-	if !ok {
-		return false, false
-	}
-	if strings.TrimSpace(rest) != "" {
-		return false, false
-	}
-	return res, true
 }
 
 // evaluateSupportsSelector reports whether the @supports `selector(<sel>)`
@@ -3305,12 +3283,6 @@ func consumeKeyword(s, kw string) (string, bool) {
 	}
 	// Anything else (alpha/digit/`(`/`-`/`_`) makes this a different token.
 	return s, false
-}
-
-// hasLeadingKeyword reports whether s starts with `kw` as a standalone ident.
-func hasLeadingKeyword(s, kw string) bool {
-	_, ok := consumeKeyword(s, kw)
-	return ok
 }
 
 // consumeBalancedParens, given input starting with `(`, returns the contents
