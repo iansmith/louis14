@@ -39,18 +39,18 @@ const (
 )
 
 // shapeRangeFunc shapes text[start:end] with font and returns its glyphs in
-// visual order — descending clusters for right-to-left — each with the
-// byte offset of its cluster in text. A character outside font's
+// visual order, each with the byte offset of its cluster in text, and
+// whether that order is backward — descending clusters, the direction of
+// HarfBuzz's buffer (hb_buffer_get_direction). A character outside font's
 // unicode-range has glyph 0. HarfBuzzShaper::ShapeRange (:311-358) with the
 // buffer it fills.
-type shapeRangeFunc func(font FontDataForRangeSet, start, end int) []ShapeResultGlyph
+type shapeRangeFunc func(font FontDataForRangeSet, start, end int) (glyphs []ShapeResultGlyph, backward bool)
 
 // harfBuzzShaper shapes a text with the fonts of a FontFallbackIterator:
 // Blink's HarfBuzzShaper for one segment, a stretch of one direction (and,
 // in Blink, one script and orientation).
 type harfBuzzShaper struct {
 	text       string
-	rtl        bool
 	shapeRange shapeRangeFunc
 	// spaceGlyph returns font's glyph for a space
 	// (SimpleFontData::SpaceGlyph); nil when ideographic spaces are not
@@ -100,8 +100,8 @@ func (s *harfBuzzShaper) shapeSegment(start, end int, fallbackIterator *FontFall
 		if !fallbackIterator.HasNext() {
 			stage = kLast
 		}
-		glyphs := s.shapeRange(currentFontDataForRangeSet, currentQueueItem.startIndex, currentQueueItem.startIndex+currentQueueItem.numCharacters)
-		s.extractShapeResults(&reshapeQueue, &fontCycleQueued, currentQueueItem, currentFontDataForRangeSet, glyphs, stage, result)
+		glyphs, backward := s.shapeRange(currentFontDataForRangeSet, currentQueueItem.startIndex, currentQueueItem.startIndex+currentQueueItem.numCharacters)
+		s.extractShapeResults(&reshapeQueue, &fontCycleQueued, currentQueueItem, currentFontDataForRangeSet, glyphs, backward, stage, result)
 	}
 }
 
@@ -149,7 +149,7 @@ func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, st
 //
 // Not ported: the fast path for 64 glyphs and more without .notdef
 // (:650-658), which commits the same run, and kUnmatchedVSGlyphId.
-func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, currentQueueItem reshapeQueueItem, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, stage fallbackFontStage, result *ShapeResult) {
+func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, currentQueueItem reshapeQueueItem, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, backward bool, stage fallbackFontStage, result *ShapeResult) {
 	numGlyphs := len(glyphs)
 	if numGlyphs == 0 {
 		return
@@ -159,7 +159,7 @@ func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, f
 
 	// slice is ComputeSlice (:360-407): the text of glyphs [old, new).
 	slice := func(oldGlyphIndex, newGlyphIndex int) (start, end int) {
-		if !s.rtl {
+		if !backward {
 			start = glyphs[oldGlyphIndex].CharacterIndex
 			if newGlyphIndex == numGlyphs {
 				return start, shapeEnd
@@ -175,7 +175,7 @@ func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, f
 	commit := func(oldGlyphIndex, newGlyphIndex int) {
 		start, end := slice(oldGlyphIndex, newGlyphIndex)
 		result.insertRun(ShapeResultRun{
-			FontPath: currentFont.fontPath, StartIndex: start, NumCharacters: end - start, RTL: s.rtl,
+			FontPath: currentFont.fontPath, StartIndex: start, NumCharacters: end - start, RTL: backward,
 			// The slices committed from one stretch do not overlap.
 			Glyphs: glyphs[oldGlyphIndex:newGlyphIndex:newGlyphIndex],
 		})
@@ -271,6 +271,22 @@ func (s glyphShaper) notdefAdvance(fontPath string, c rune) float64 {
 	return s.unopenedAdvance(fontPath, c)
 }
 
+// glyphsBackward reports whether glyphs, shaped for a stretch whose bidi
+// level makes it right-to-left or not (rtl), are in descending cluster
+// order. mazzy's shaper lets HarfBuzz guess the direction of a stretch that
+// is not right-to-left by its level, and does not say what it guessed: Arabic
+// in a stretch taken for left-to-right still comes back last cluster first.
+// Glyphs of one cluster have the level's direction.
+func glyphsBackward(glyphs []ShapeResultGlyph, rtl bool) bool {
+	if len(glyphs) == 0 {
+		return rtl
+	}
+	if first, last := glyphs[0].CharacterIndex, glyphs[len(glyphs)-1].CharacterIndex; first != last {
+		return first > last
+	}
+	return rtl
+}
+
 // glyphsAtByteOffsets rewrites the clusters of glyphs, which a glyphShaper
 // returned for sub as rune indices, into byte offsets of the text sub
 // starts at byte start of.
@@ -298,8 +314,16 @@ func glyphsAtByteOffsets(glyphs []ShapeResultGlyph, sub string, start int) []Sha
 // advancing by the shaper's estimate when it is the last font's — the
 // estimate measureWidth and UprightVerticalAdvances have for such a font.
 func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
-	return func(font FontDataForRangeSet, start, end int) []ShapeResultGlyph {
-		var all []ShapeResultGlyph
+	return func(font FontDataForRangeSet, start, end int) ([]ShapeResultGlyph, bool) {
+		// The stretches in logical order, each with its glyphs in the
+		// order shaping gave them; synthesized marks a stretch of .notdef
+		// glyphs made here, in logical order.
+		type span struct {
+			glyphs      []ShapeResultGlyph
+			synthesized bool
+		}
+		var spans []span
+		backward := rtl
 		for spanStart := start; spanStart < end; {
 			first, size := utf8.DecodeRuneInString(text[spanStart:end])
 			inRange := font.Contains(first)
@@ -317,6 +341,7 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 			if inRange {
 				if glyphs, shaped = shape.shape(font.fontPath, sub, rtl); shaped {
 					glyphs = glyphsAtByteOffsets(glyphs, sub, spanStart)
+					backward = glyphsBackward(glyphs, backward)
 				}
 			}
 			if !shaped {
@@ -336,22 +361,26 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 					}
 					glyphs = append(glyphs, ShapeResultGlyph{CharacterIndex: spanStart + i, Advance: advance})
 				}
-				if rtl {
-					slices.Reverse(glyphs)
-				}
 			}
-			if spanStart == start && spanEnd == end {
-				return glyphs
-			}
-			// Visual order: a right-to-left stretch's later text first.
-			if rtl {
-				all = append(glyphs, all...)
-			} else {
-				all = append(all, glyphs...)
-			}
+			spans = append(spans, span{glyphs, !shaped})
 			spanStart = spanEnd
 		}
-		return all
+		// Visual order: backward, the later text comes first.
+		var all []ShapeResultGlyph
+		for i := range spans {
+			sp := spans[i]
+			if backward {
+				sp = spans[len(spans)-1-i]
+				if sp.synthesized {
+					slices.Reverse(sp.glyphs)
+				}
+			}
+			if len(spans) == 1 {
+				return sp.glyphs, backward
+			}
+			all = append(all, sp.glyphs...)
+		}
+		return all, backward
 	}
 }
 

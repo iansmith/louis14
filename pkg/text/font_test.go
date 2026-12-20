@@ -83,14 +83,14 @@ func TestFontShapeFallsBackPerCharacter(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFontShapeUnicodeRangeFace(t *testing.T) {
 	fr := NewFontRegistry()
-	amp := mustRegister(t, fr, css.FontFaceRule{Family: "amp", UnicodeRanges: []css.UnicodeRange{{From: 0x26, To: 0x26}}}, "ahem.ttf", selectionFetcher(t))
+	amp := mustRegister(t, fr, css.FontFaceRule{Family: "lou1126-amp", UnicodeRanges: []css.UnicodeRange{{From: 0x26, To: 0x26}}}, "ahem.ttf", selectionFetcher(t))
 	fc := DefaultFontConfig()
 	fc.Registry = fr
 	if err := fr.ApplyTo(getLayout()); err != nil {
 		t.Fatal(err)
 	}
 	serif := bundled("LiberationSerif-Regular.ttf")
-	f := fc.NewFont("amp, serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	f := fc.NewFont("lou1126-amp, serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
 	r := f.Shape("a&b", nil, 20, nil)
 	if got := runFonts(r); len(got) != 3 || got[0] != serif || got[1] != amp || got[2] != serif {
 		t.Fatalf("run fonts = %v, want serif, the U+26 face, serif", got)
@@ -134,5 +134,25 @@ func TestFontMeasureTextVertical(t *testing.T) {
 	serif, _ := MeasureTextVerticalFromFont("\u03B1", 20, bundled("LiberationSerif-Regular.ttf"))
 	if got := ahem.MeasureTextVertical("X\u03B1X", 20); got != wantAhem.Add(serif) {
 		t.Errorf("Ahem with a fallback character: MeasureTextVertical = %v, want %v", got, wantAhem.Add(serif))
+	}
+}
+
+// Arabic no bundled font has, in a text not marked right-to-left: HarfBuzz
+// shapes it right-to-left all the same, and every character is the first
+// font's .notdef, as wide as shaping with the one font has it.
+func TestFontShapeArabicWithoutDirectionRun(t *testing.T) {
+	fc := DefaultFontConfig()
+	for _, s := range []string{"\u0627\u0644 ", "a\u0627\u0644 ", "\u0627\u0644b "} {
+		f := fc.NewFontForPath(fc.Ahem)
+		r := f.Shape(s, nil, 20, nil)
+		for _, run := range r.Runs {
+			if run.NumCharacters <= 0 || run.FontPath != fc.Ahem {
+				t.Errorf("%q: run %+v, want runs of Ahem with text", s, run)
+			}
+		}
+		want, _ := MeasureText(s, 20, fc.Ahem, nil)
+		if got := f.MeasureText(s, 20, nil); got != want {
+			t.Errorf("%q: MeasureText = %v, want %v", s, got, want)
+		}
 	}
 }

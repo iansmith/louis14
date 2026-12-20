@@ -14,6 +14,10 @@ import (
 	"mazarin/textshape"
 )
 
+// Blink sources named in this file are under
+// third_party/blink/renderer/platform/fonts/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
 // Font is a font-family value resolved against a FontConfig, the thing text
 // is shaped and measured with: Blink's Font, a FontDescription with its
 // FontFallbackList (font.h). Each character is shaped with the first font
@@ -102,8 +106,8 @@ func (f *Font) cacheKeyID() uint32 {
 }
 
 // shape shapes text with f's fonts: each direction run of runs is a
-// segment (HarfBuzzShaper::Shape, shaping/harfbuzz_shaper.cc:1143 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, whose segments RunSegmenter
+// segment (HarfBuzzShaper::Shape, shaping/harfbuzz_shaper.cc:1143, whose
+// segments RunSegmenter
 // also cuts by script and orientation, which louis14 leaves to HarfBuzz).
 // No runs is one left-to-right segment.
 func (f *Font) shape(text string, runs []DirectionRun, shape glyphShaper) *ShapeResult {
@@ -132,7 +136,7 @@ func (f *Font) shape(text string, runs []DirectionRun, shape glyphShaper) *Shape
 		if r.Start < 0 || r.End > len(text) || r.Start >= r.End {
 			continue
 		}
-		shaper := harfBuzzShaper{text: text, rtl: r.RTL, shapeRange: shapeRangeWith(text, r.RTL, shape), spaceGlyph: spaceGlyph}
+		shaper := harfBuzzShaper{text: text, shapeRange: shapeRangeWith(text, r.RTL, shape), spaceGlyph: spaceGlyph}
 		shaper.shapeSegment(r.Start, r.End, f.CreateFontFallbackIterator(), result)
 	}
 	return result

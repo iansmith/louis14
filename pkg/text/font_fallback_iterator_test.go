@@ -186,3 +186,22 @@ func TestFontFallbackListIsLazy(t *testing.T) {
 		t.Errorf("FontDataAt(3) = %+v, want nil: all families scanned", d)
 	}
 }
+
+// A family named by @font-face is that family's faces and nothing else: a
+// character none of them contains goes on to the next family, not to a
+// bundled font of the same name (FontFallbackList::GetFontData asks the
+// font cache only when the selector has no font for the family,
+// font_fallback_list.cc:168-174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontFallbackListFontFaceFamilyHidesBundledFamilyOfItsName(t *testing.T) {
+	fr := NewFontRegistry()
+	face := mustRegister(t, fr, css.FontFaceRule{Family: "Arial", UnicodeRanges: []css.UnicodeRange{{From: 0x26, To: 0x26}}}, "ahem.ttf", selectionFetcher(t))
+	fc := DefaultFontConfig()
+	fc.Registry = fr
+	f := fc.NewFont("Arial, serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	if got := f.FontPathForCharacter('&'); got != face {
+		t.Errorf("font for & = %v, want the face %v", got, face)
+	}
+	if got := f.FontPathForCharacter('a'); got != bundled("LiberationSerif-Regular.ttf") {
+		t.Errorf("font for a = %v, want the next family's Liberation Serif", got)
+	}
+}

@@ -5,6 +5,10 @@ import (
 	"unicode"
 )
 
+// Blink sources named in this file are under
+// third_party/blink/renderer/platform/fonts/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
 // fallbackStage is FontFallbackIterator::FallbackStage
 // (font_fallback_iterator.h:72-80). Not ported: kFallbackPriorityFonts
 // (emoji and symbol priority fonts) and kPreferencesFonts, which Blink

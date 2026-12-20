@@ -823,9 +823,10 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 		if !ok {
 			return nil, false
 		}
+		glyphs = glyphsAtByteOffsets(glyphs, textStr[r.Start:r.End], r.Start)
 		result.insertRun(ShapeResultRun{
-			FontPath: fontPath, StartIndex: r.Start, NumCharacters: r.End - r.Start, RTL: r.RTL,
-			Glyphs: glyphsAtByteOffsets(glyphs, textStr[r.Start:r.End], r.Start),
+			FontPath: fontPath, StartIndex: r.Start, NumCharacters: r.End - r.Start, RTL: glyphsBackward(glyphs, r.RTL),
+			Glyphs: glyphs,
 		})
 	}
 	return result.positionsForOffsets(len(textStr)), true
@@ -851,30 +852,21 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // the font's FontID, then reads AdvanceHeight for each shaped glyph — the
 // v_advance callback mazzy's shaper does not let louis14 install — and adds
 // it to the rune the glyph's cluster names (mazzy's ShapedGlyph.Cluster is a
-// rune index: its shaper adds the text as runes). A font with no vmtx
-// advances every glyph by the height fallback, so it needs no shaping. Not
+// rune index: its shaper adds the text as runes). A font with no vmtx is
+// shaped too: every glyph advances by the height fallback, and the text
+// advances by its glyphs, not its characters. Not
 // mirrored: the 16.16 fixed-point rounding of each advance
 // (SkiaScalarToHarfBuzzPosition) and GPOS vertical adjustments. This is the
 // one font's shaping: a character it lacks is its .notdef; Font.
 // ShapeUprightVertical is the shaping with font fallback.
 func UprightVerticalAdvances(text string, fontSize float64, fontPath string) []float64 {
-	return uprightVerticalAdvances(text, fontSize, fontPath, openFont(fontPath, fontSize))
-}
-
-// uprightVerticalAdvances is UprightVerticalAdvances for the font m that
-// openFont already returned for fontPath at fontSize.
-func uprightVerticalAdvances(text string, fontSize float64, fontPath string, m textshape.FontMetrics) []float64 {
-	vd := fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData()
 	advances := make([]float64, utf8.RuneCountInString(text))
-	var glyphs []ShapeResultGlyph
-	if vd.HasVerticalMetrics() && m.FontID >= 0 {
-		glyphs, _ = uprightVerticalGlyphShaper(fontSize).shape(fontPath, text, false)
-	}
-	if glyphs == nil {
-		// No vmtx (every glyph advances by the height fallback), or the
-		// font cannot shape (every character is the .notdef glyph).
+	glyphs, shaped := uprightVerticalGlyphShaper(fontSize).shape(fontPath, text, false)
+	if !shaped {
+		// The font cannot shape: every character is the .notdef glyph.
+		notdef := fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData().AdvanceHeight(0)
 		for i := range advances {
-			advances[i] = vd.AdvanceHeight(0)
+			advances[i] = notdef
 		}
 		return advances
 	}
@@ -895,7 +887,7 @@ func uprightVerticalAdvances(text string, fontSize float64, fontPath string, m t
 func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string) (inlineAdvance, blockAdvance layoutunit.LayoutUnit) {
 	m := openFont(fontPath, fontSize)
 	var advance float64
-	for _, a := range uprightVerticalAdvances(text, fontSize, fontPath, m) {
+	for _, a := range UprightVerticalAdvances(text, fontSize, fontPath) {
 		advance += a
 	}
 	inlineAdvance = layoutunit.FromFloat64Ceil(advance)

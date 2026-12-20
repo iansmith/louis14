@@ -29,7 +29,8 @@ type ShapeResultRun struct {
 	// StartIndex and NumCharacters are the run's text (start_index_,
 	// num_characters_).
 	StartIndex, NumCharacters int
-	// RTL is the run's direction (direction_).
+	// RTL is the run's direction (direction_): its glyphs are in
+	// descending cluster order.
 	RTL bool
 	// Glyphs are in visual order, as HarfBuzz returned them.
 	Glyphs []ShapeResultGlyph

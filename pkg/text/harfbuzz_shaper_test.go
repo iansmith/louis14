@@ -21,7 +21,7 @@ type fakeFonts struct {
 func (f *fakeFonts) advance(fontPath string) float64 { return float64(fontPath[len(fontPath)-1] - '0') }
 
 func (f *fakeFonts) shapeRange(text string, rtl bool) shapeRangeFunc {
-	return func(font FontDataForRangeSet, start, end int) []ShapeResultGlyph {
+	return func(font FontDataForRangeSet, start, end int) ([]ShapeResultGlyph, bool) {
 		f.shaped = append(f.shaped, font.fontPath+":"+text[start:end])
 		var glyphs []ShapeResultGlyph
 		for i, c := range text[start:end] {
@@ -36,7 +36,7 @@ func (f *fakeFonts) shapeRange(text string, rtl bool) shapeRangeFunc {
 				glyphs[i], glyphs[j] = glyphs[j], glyphs[i]
 			}
 		}
-		return glyphs
+		return glyphs, rtl
 	}
 }
 
@@ -156,7 +156,7 @@ func TestShapeSegmentRightToLeft(t *testing.T) {
 	fonts := &fakeFonts{coverage: map[string]string{"A1": "ab", "B2": "xy"}}
 	const text = "axyb"
 	result := &ShapeResult{}
-	s := harfBuzzShaper{text: text, rtl: true, shapeRange: fonts.shapeRange(text, true)}
+	s := harfBuzzShaper{text: text, shapeRange: fonts.shapeRange(text, true)}
 	s.shapeSegment(0, len(text), newFontFallbackIterator(listOf(simpleFontDataOf("A1"), simpleFontDataOf("B2"))), result)
 
 	want := []runSummary{{"A1", "a", 1}, {"B2", "xy", 4}, {"A1", "b", 1}}
@@ -183,7 +183,7 @@ func TestExtractShapeResultsClusterWithOneNotdefGlyphIsNotdef(t *testing.T) {
 	var queue []reshapeQueueItem
 	queued := false
 	result := &ShapeResult{}
-	s.extractShapeResults(&queue, &queued, reshapeQueueItem{kReshapeQueueRange, 0, 3}, FontDataForRangeSet{fontPath: "A1"}, glyphs, kIntermediate, result)
+	s.extractShapeResults(&queue, &queued, reshapeQueueItem{kReshapeQueueRange, 0, 3}, FontDataForRangeSet{fontPath: "A1"}, glyphs, false, kIntermediate, result)
 
 	wantQueue := []reshapeQueueItem{{action: kReshapeQueueNextFont}, {kReshapeQueueRange, 1, 1}}
 	if !reflect.DeepEqual(queue, wantQueue) {
