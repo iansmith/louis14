@@ -2470,11 +2470,15 @@ func (r *Renderer) paintSelfDecorations(layer *PaintLayer) {
 		if g := layer.Box.TableGridRect; g != nil {
 			rect = rectXYWH(layer.Box.X+g.Offset.X, layer.Box.Y+g.Offset.Y, g.Size.Width, g.Size.Height)
 		}
-		clipped := r.clipTableCellBackground(layer, rect)
+		clipped := r.clipTableCellBackground(layer.Box, rect)
 		if len(layer.BoxShadows) > 0 {
 			r.drawOutsetBoxShadows(layer, rect)
 		}
-		r.drawBackground(layer, rect)
+		if isTableRowGroup(layer.Box.Style) {
+			r.paintTableSectionBackground(layer, rect)
+		} else {
+			r.drawBackground(layer, rect)
+		}
 		// A collapsed table and its cells paint no border of their own;
 		// the table paints the collapsed borders (PaintCollapsedBorders).
 		if !layer.HasCollapsedBorders {
@@ -2743,12 +2747,15 @@ func isOutOfFlowForPaint(layer *PaintLayer) bool {
 // non-atomic inline-level box whose bg / borders paint with its text
 // at step 5, but whose subtree is still walked per phase by the
 // containing stacking context (for any atomic-inline or block-level
-// descendants).
+// descendants). An inline list-item is one too (LayoutInlineListItem
+// derives from LayoutInline, layout/list/layout_inline_list_item.h:13 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isPureInlineForPaint(layer *PaintLayer) bool {
 	if layer == nil || layer.Box == nil || layer.Box.Style == nil {
 		return false
 	}
-	return layer.Box.Style.GetDisplay() == css.DisplayInline
+	s := layer.Box.Style
+	return s.GetDisplay() == css.DisplayInline || s.IsInlineBoxListItem()
 }
 
 // pixelSnap rounds a box's position and size to integer pixel boundaries.

@@ -347,28 +347,101 @@ func tableBoxHasLayer(box *layout.Box) bool {
 }
 
 // clipTableCellBackground clips a collapsed-border cell's box decorations to
-// inside its borders when the cell, its row or its section paints in a
-// layer: such a layer paints after the table's collapsed borders and would
-// otherwise cover them. Returns whether it pushed a clip the caller must pop.
-// Mirrors TableCellBackgroundClipper (table_painters.cc:382-413 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *Renderer) clipTableCellBackground(layer *PaintLayer, rect layout.PhysicalRect) bool {
-	cell := layer.Box
-	if !layer.HasCollapsedBorders || cell == nil || cell.Style == nil || cell.Style.GetDisplay() != css.DisplayTableCell {
+// inside its borders when tableCellBackgroundNeedsClip. rect is the cell's
+// border box. Returns whether it pushed a clip the caller must pop.
+func (r *Renderer) clipTableCellBackground(cell *layout.Box, rect layout.PhysicalRect) bool {
+	if !tableCellBackgroundNeedsClip(cell) {
+		return false
+	}
+	r.pushPixelSnappedClip(layoutRectOf(rect).Contract(toLayoutStrut(cell.Border)))
+	return true
+}
+
+// tableCellBackgroundNeedsClip reports whether a background painted in a
+// collapsed-border cell, the cell's own or a table part's, is clipped to
+// inside the cell's borders: when the cell, its row or its section paints in
+// a layer, which paints after the table's collapsed borders and would
+// otherwise cover them. Mirrors TableCellBackgroundClipper
+// (table_painters.cc:382-413 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func tableCellBackgroundNeedsClip(cell *layout.Box) bool {
+	if cell == nil || !cell.HasCollapsedBorders || !isTableCell(cell) {
 		return false
 	}
 	row := cell.Parent
-	needsClip := tableBoxHasLayer(cell) || tableBoxHasLayer(row)
-	if row != nil && row.Parent != nil && isTableRowGroup(row.Parent.Style) {
-		needsClip = needsClip || tableBoxHasLayer(row.Parent)
+	if tableBoxHasLayer(cell) || tableBoxHasLayer(row) {
+		return true
 	}
-	if !needsClip {
-		return false
-	}
-	clip := geometry.ToPixelSnappedRect(toLayoutRect(rect.Offset.X, rect.Offset.Y, rect.Size.Width, rect.Size.Height).
-		Contract(toLayoutStrut(cell.Border)))
+	return row != nil && row.Parent != nil && isTableRowGroup(row.Parent.Style) && tableBoxHasLayer(row.Parent)
+}
+
+// layoutRectOf converts a float rect to LayoutUnits.
+func layoutRectOf(rect layout.PhysicalRect) geometry.PhysicalRect {
+	return toLayoutRect(rect.Offset.X, rect.Offset.Y, rect.Size.Width, rect.Size.Height)
+}
+
+// pushPixelSnappedClip saves the graphics state and clips to rect, pixel
+// snapped; the caller pops.
+func (r *Renderer) pushPixelSnappedClip(rect geometry.PhysicalRect) {
+	clip := geometry.ToPixelSnappedRect(rect)
 	r.dc.Push()
 	r.dc.DrawRectangle(float64(clip.Min.X), float64(clip.Min.Y), float64(clip.Dx()), float64(clip.Dy()))
 	r.dc.Clip()
-	return true
+}
+
+// isTableCell reports whether box is a table cell box.
+func isTableCell(box *layout.Box) bool {
+	return box.Style != nil && box.Style.GetDisplay() == css.DisplayTableCell
+}
+
+// paintTableSectionBackground paints a row group's background into each of
+// its visible cells: the cell's border box is the paint rect and rect, the
+// row group's box, the positioning area, so the border-spacing between the
+// cells shows the table through. Mirrors
+// TableSectionPainter::PaintBoxDecorationBackground →
+// TableRowPainter::PaintTablePartBackgroundIntoCells →
+// TableCellPainter::PaintBackgroundForTablePart (table_painters.cc:731-766,
+// 812-830, 883-911 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink fills
+// the cell's paint rect through the cell's own painter; louis14 clips the
+// row group's fill to it, so a cell's border-radius does not round it.
+func (r *Renderer) paintTableSectionBackground(layer *PaintLayer, rect layout.PhysicalRect) {
+	for _, cell := range tableSectionCells(layer.Box) {
+		if !styleIsVisible(cell.Style) {
+			continue
+		}
+		clip := layoutRectOf(borderBoxRect(cell))
+		if tableCellBackgroundNeedsClip(cell) {
+			clip = clip.Contract(toLayoutStrut(cell.Border))
+		}
+		r.pushPixelSnappedClip(clip)
+		r.drawBackground(layer, rect)
+		r.dc.Pop()
+	}
+}
+
+// tableSectionCells returns the cell boxes of the row group box section, in
+// tree order. Blink's cells are all children of the section's rows; a
+// louis14 row-spanning cell is a child of the table box instead
+// (TableLayoutAlgorithm, pkg/layout/table_layout.go "Phase 3b"), so those are
+// matched by the row group their row's layout node belongs to.
+func tableSectionCells(section *layout.Box) []*layout.Box {
+	var cells []*layout.Box
+	for _, row := range section.Children {
+		for _, cell := range row.Children {
+			if isTableCell(cell) {
+				cells = append(cells, cell)
+			}
+		}
+	}
+	if section.Parent == nil || section.LayoutNode == nil {
+		return cells
+	}
+	for _, cell := range section.Parent.Children {
+		if !isTableCell(cell) || cell.LayoutNode == nil {
+			continue
+		}
+		if row := cell.LayoutNode.Parent(); row != nil && row.Parent() == section.LayoutNode {
+			cells = append(cells, cell)
+		}
+	}
+	return cells
 }

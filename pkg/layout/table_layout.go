@@ -756,8 +756,15 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		// resolve against the section and are wrapped in the section's
 		// transform at paint (LayoutObject::ComputeIsFixedContainer,
 		// layout_object.cc:1849-1900 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		//
+		// So does a row group with a background: the section fragment is the
+		// box its background is positioned on and painted from
+		// (TableSectionPainter::PaintBoxDecorationBackground,
+		// paint/table_painters.cc:731-766 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink makes a section
+		// fragment for every row group; LOU-652 tracks the rest.
 		if isGroupBoundary && row.groupNode != nil {
-			if row.groupNode.IsAbsoluteContainer() {
+			if row.groupNode.IsAbsoluteContainer() || row.groupNode.Style().HasBackground() {
 				sectionBuilder = NewBoxFragmentBuilder(wdm)
 				sectionBuilder.SetLayoutNode(row.groupNode)
 				sectionStartBlock = blockOffset
