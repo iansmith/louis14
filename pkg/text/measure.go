@@ -522,7 +522,7 @@ func atkinsonMonoPath(dir string, bold, italic bool) string {
 func measureWidth(text string, fontSize float64, fontPath string, features []textshape.FontFeature) float64 {
 	// font-size: 0 — all text has zero advance width.  This is an author
 	// technique to collapse whitespace between inline-block elements.
-	if fontSize == 0 {
+	if EffectiveFontSize(fontPath, fontSize) == 0 {
 		return 0
 	}
 	key := measureCacheKey(text, fontSize, fontPath, features)

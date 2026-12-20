@@ -179,7 +179,8 @@ func (d simpleFontData) HasXHeight() bool { return d.xHeight > 0 }
 // 0.5em, or 1em upright (ZeroInlineSizeFallback).
 func (d simpleFontData) ZeroInlineSize() float64 {
 	if d.zeroGlyph == 0 {
-		return css.ZeroInlineSizeFallback(d.platformData.size, d.platformData.orientation)
+		// platform_data_->size(), the size the face is instantiated at.
+		return css.ZeroInlineSizeFallback(EffectiveFontSize(d.platformData.fontPath, d.platformData.size), d.platformData.orientation)
 	}
 	if d.platformData.orientation != css.FontOrientationVerticalUpright {
 		return d.zeroAdvance

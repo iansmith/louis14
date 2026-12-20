@@ -4585,7 +4585,7 @@ type fontRun struct {
 // properties).
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
-		layer.font = r.fonts.NewFont(layer.FontFamily, layer.FontSelection,
+		layer.font = r.fonts.WithFontSizeAdjust(layer.FontHasSizeAdjust).NewFont(layer.FontFamily, layer.FontSelection,
 			layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 	}
 	return layer.font

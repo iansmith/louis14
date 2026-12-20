@@ -62,6 +62,11 @@ type bufferEntry struct {
 	// registeredFamily is the name Data is registered under with the
 	// GlyphProvider (registeredFontFamily).
 	registeredFamily string
+	// unadjustedFamily is the name Data is registered under without the
+	// face's size-adjust descriptor, for the styles the descriptor has no
+	// effect in (FontConfig.WithFontSizeAdjust); "" for a face without the
+	// descriptor, whose registeredFamily is that name.
+	unadjustedFamily string
 }
 
 // path is the synthetic path of the entry's face: the path Lookup returns,
@@ -69,6 +74,22 @@ type bufferEntry struct {
 // buffer is registered under.
 func (e *bufferEntry) path() string {
 	return syntheticFontPath(e.registeredFamily, e.Variant)
+}
+
+// unadjustedPath is path for the face without its size-adjust descriptor.
+func (e *bufferEntry) unadjustedPath() string {
+	if e.unadjustedFamily == "" {
+		return e.path()
+	}
+	return syntheticFontPath(e.unadjustedFamily, e.Variant)
+}
+
+// registeredFamilies are the names e's data is registered under.
+func (e *bufferEntry) registeredFamilies() []string {
+	if e.unadjustedFamily == "" {
+		return []string{e.registeredFamily}
+	}
+	return []string{e.registeredFamily, e.unadjustedFamily}
 }
 
 // registeredFontFamily returns the name a face of the given (lowercased)
@@ -170,15 +191,11 @@ var sizeAdjustByPath sync.Map // string → float64
 // font data (core/css/css_font_face.cc:141-145), all @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 //
-// Not ported: SizeAdjustedFontDescription leaves the size alone when the
-// style has a font-size-adjust other than none (:297-298). louis14 passes a
-// font to its measuring and painting functions as a path and a size, without
-// the description, so the descriptor applies there too. For the style's
-// primary font the two cancel: CSSFontSelector.CreateFont reads the aspect
-// value from the font at its effective size, so the used size it derives is
-// Blink's adjusted size divided by the descriptor, and the primary font is
-// instantiated at Blink's size. A later font of the list is not: it is
-// instantiated at that used size times its own descriptor.
+// SizeAdjustedFontDescription leaves the size alone when the style has a
+// font-size-adjust other than none (:297-298). louis14 passes a font to its
+// measuring and painting functions as a path and a size, without the
+// description, so such a style's fonts are resolved to the faces' paths
+// without the descriptor instead (FontConfig.WithFontSizeAdjust).
 func EffectiveFontSize(fontPath string, fontSize float64) float64 {
 	if sizeAdjust, ok := sizeAdjustByPath.Load(fontPath); ok {
 		return fontSize * sizeAdjust.(float64)
@@ -252,8 +269,15 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 	// CSSSegmentedFontFace::GetFontData skips a face that is not IsValid
 	// (core/css/css_segmented_font_face.cc:127-129 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if err := registerFontBuffer(CurrentProvider(), entry.registeredFamily, entry.Variant, data); err != nil {
-		return "", fmt.Errorf("RegisterBuffer(%s): %w", lowerFamily, err)
+	if face.SizeAdjust != nil {
+		unadjusted := face
+		unadjusted.SizeAdjust = nil
+		entry.unadjustedFamily = registeredFontFamily(lowerFamily, data, unadjusted)
+	}
+	for _, registered := range entry.registeredFamilies() {
+		if err := registerFontBuffer(CurrentProvider(), registered, entry.Variant, data); err != nil {
+			return "", fmt.Errorf("RegisterBuffer(%s): %w", lowerFamily, err)
+		}
 	}
 	path := entry.path()
 	if face.SizeAdjust != nil {
@@ -261,19 +285,22 @@ func (fr *FontRegistry) RegisterFontFace(face css.FontFaceRule, srcURL string, f
 	}
 	fr.mu.Lock()
 	fr.entries = append(fr.entries, entry)
-	// The path stands for the font data with these descriptors applied
+	// A path stands for the font data with these descriptors applied
 	// (registeredFontFamily), so they are the path's.
-	if mo := metricsOverrideOf(face); mo.Ascent != nil || mo.Descent != nil || mo.LineGap != nil {
-		if fr.overridesByPath == nil {
-			fr.overridesByPath = make(map[string]MetricsOverride)
+	mo, settings := metricsOverrideOf(face), parseFontFeatureSettingsDescriptor(face)
+	for _, p := range []string{path, entry.unadjustedPath()} {
+		if mo.Ascent != nil || mo.Descent != nil || mo.LineGap != nil {
+			if fr.overridesByPath == nil {
+				fr.overridesByPath = make(map[string]MetricsOverride)
+			}
+			fr.overridesByPath[p] = mo
 		}
-		fr.overridesByPath[path] = mo
-	}
-	if settings := parseFontFeatureSettingsDescriptor(face); len(settings) > 0 {
-		if fr.featureSettingsByPath == nil {
-			fr.featureSettingsByPath = make(map[string][]textshape.FontFeature)
+		if len(settings) > 0 {
+			if fr.featureSettingsByPath == nil {
+				fr.featureSettingsByPath = make(map[string][]textshape.FontFeature)
+			}
+			fr.featureSettingsByPath[p] = settings
 		}
-		fr.featureSettingsByPath[path] = settings
 	}
 	fr.mu.Unlock()
 
@@ -557,7 +584,7 @@ func (fr *FontRegistry) LookupWithPolicy(family string, request fontselection.Fo
 // Where bins are otherwise equally good the first declared wins; Blink
 // walks a hash map there (fontselection.BestMatch).
 func (fr *FontRegistry) lookupFace(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue, cp rune) string {
-	faces := fr.segmentedFaces(family, request, synthStyle)
+	faces := fr.segmentedFaces(family, request, synthStyle, false)
 	if len(faces) == 0 {
 		return ""
 	}
@@ -577,8 +604,9 @@ func (fr *FontRegistry) lookupFace(family string, request fontselection.FontSele
 // family (CSSSegmentedFontFace::GetFontData,
 // core/css/css_segmented_font_face.cc:125-136 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). nil when the family has no
-// face.
-func (fr *FontRegistry) segmentedFaces(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue) []FontDataForRangeSet {
+// face. With hasSizeAdjust (FontConfig.WithFontSizeAdjust) the faces are the
+// ones without their size-adjust descriptor.
+func (fr *FontRegistry) segmentedFaces(family string, request fontselection.FontSelectionRequest, synthStyle css.FontSynthesisStyleValue, hasSizeAdjust bool) []FontDataForRangeSet {
 	if fr == nil {
 		return nil
 	}
@@ -618,7 +646,11 @@ func (fr *FontRegistry) segmentedFaces(family string, request fontselection.Font
 		if e.Family != lowerFamily || e.capabilities != selected.capabilities || e.oblique != selected.oblique {
 			continue
 		}
-		faces = append(faces, FontDataForRangeSet{fontPath: e.path(), ranges: e.UnicodeRanges})
+		fontPath := e.path()
+		if hasSizeAdjust {
+			fontPath = e.unadjustedPath()
+		}
+		faces = append(faces, FontDataForRangeSet{fontPath: fontPath, ranges: e.UnicodeRanges})
 	}
 	return faces
 }
@@ -632,9 +664,12 @@ func (fr *FontRegistry) ApplyTo(tl textshape.TextLayout) error {
 	}
 	fr.mu.Lock()
 	defer fr.mu.Unlock()
-	for _, e := range fr.entries {
-		if err := registerFontBuffer(tl, e.registeredFamily, e.Variant, e.Data); err != nil {
-			return fmt.Errorf("RegisterBuffer(%s, %d): %w", e.Family, e.Variant, err)
+	for i := range fr.entries {
+		e := &fr.entries[i]
+		for _, registered := range e.registeredFamilies() {
+			if err := registerFontBuffer(tl, registered, e.Variant, e.Data); err != nil {
+				return fmt.Errorf("RegisterBuffer(%s, %d): %w", e.Family, e.Variant, err)
+			}
 		}
 	}
 	return nil

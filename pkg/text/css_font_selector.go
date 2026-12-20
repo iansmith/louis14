@@ -45,7 +45,8 @@ func NewCSSFontSelector(fc FontConfig) *CSSFontSelector {
 // FontOrientation, as FontBuilder puts ComputeFontOrientation into the
 // FontDescription.
 func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
-	fc := fs.fc
+	adjust := s.GetFontSizeAdjust()
+	fc := fs.fc.WithFontSizeAdjust(!adjust.None)
 	specifiedSize := s.GetFontSize()
 	family, _ := s.Get("font-family")
 	request := s.GetFontSelectionRequest()
@@ -70,7 +71,6 @@ func (fs *CSSFontSelector) CreateFont(s *css.Style) css.Font {
 	// `none` and `from-font` leave the used size equal to the specified
 	// size (from-font matches the first font's own aspect → factor 1).
 	usedSize := specifiedSize
-	adjust := s.GetFontSizeAdjust()
 	if adjust.IsActive() && specifiedSize > 0 {
 		// A zero aspect (a present metric that measures 0) leaves the size
 		// unadjusted: FontSizeFunctions::MetricsMultiplierAdjustedFontSize

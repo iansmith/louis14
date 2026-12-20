@@ -215,9 +215,12 @@ type PaintLayer struct {
 	// gates the synthesize-caps fallback in render.drawTextSmallCaps; native
 	// OpenType `smcp`/`c2sc` features are emitted unconditionally below in
 	// the font-feature-settings block.
-	FontSynthesisWeight     bool
-	FontSynthesisStyle      css.FontSynthesisStyleValue
-	FontSynthesisSmallCaps  bool
+	FontSynthesisWeight    bool
+	FontSynthesisStyle     css.FontSynthesisStyleValue
+	FontSynthesisSmallCaps bool
+	// FontHasSizeAdjust: the style's font-size-adjust is other than none
+	// (text.FontConfig.WithFontSizeAdjust).
+	FontHasSizeAdjust       bool
 	LetterSpacing           float64
 	WordSpacing             float64
 	TabSize                 float64 // tab-size value (character count or px)
@@ -1165,6 +1168,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	layer.FontSynthesisWeight = synth.Weight
 	layer.FontSynthesisStyle = synth.Style
 	layer.FontSynthesisSmallCaps = synth.SmallCaps
+	layer.FontHasSizeAdjust = !s.GetFontSizeAdjust().None
 	if family, ok := s.Get("font-family"); ok {
 		layer.FontFamily = family
 	}
