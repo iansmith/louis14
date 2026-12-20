@@ -2,19 +2,60 @@ package svg
 
 import (
 	"strconv"
-	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
 
-// ParseSVGTransform parses the value of an SVG `transform` attribute as
-// defined by SVG 1.1 §7.6 (preserved by SVG 2 §8.5 / §7.5). The
-// grammar admits a whitespace- or comma-separated list of transform
-// functions; the functions compose left-to-right (the leftmost is the
-// outermost — i.e. for `transform="translate(10,0) rotate(45)"` a point
-// p is mapped as translate(rotate(p)), matching how nested <g> elements
-// would stack the same transforms).
+// Every reference to svg_transform.h, svg_transform.cc or
+// svg_transform_list.cc in this file is third_party/blink/renderer/core/svg/
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
+// SVGTransformType is blink::SVGTransformType (svg_transform.h:38-46); its
+// values are SVGTransform's SVG_TRANSFORM_* constants (svg_transform.idl:
+// 29-35).
+type SVGTransformType uint16
+
+const (
+	SVGTransformUnknown SVGTransformType = iota
+	SVGTransformMatrix
+	SVGTransformTranslate
+	SVGTransformScale
+	SVGTransformRotate
+	SVGTransformSkewX
+	SVGTransformSkewY
+)
+
+// SVGTransform is blink::SVGTransform (svg_transform.h:48-118): one
+// function of a transform list, with its type, its angle (rotate, skewX and
+// skewY; 0 for the others) and its matrix.
+type SVGTransform struct {
+	Type   SVGTransformType
+	Angle  float64
+	Matrix geometry.AffineTransform
+}
+
+// SVGTransformList is blink::SVGTransformList (svg_transform_list.h): the
+// functions of a `transform`, `gradientTransform` or `patternTransform`
+// attribute in order.
+type SVGTransformList []SVGTransform
+
+// Concatenate is SVGTransformList::Concatenate (svg_transform_list.cc:
+// 215-220): the product of the items' matrices in order, the leftmost
+// outermost; the identity for an empty list.
+func (l SVGTransformList) Concatenate() geometry.AffineTransform {
+	result := geometry.Identity()
+	for _, item := range l {
+		result = result.Compose(item.Matrix)
+	}
+	return result
+}
+
+// ParseSVGTransformList parses the value of an SVG `transform` attribute
+// as defined by SVG 1.1 §7.6 (preserved by SVG 2 §8.5 / §7.5), as
+// SVGTransformList::SetValueAsString does (svg_transform_list.cc:426-440,
+// over ParseInternal :358-403). The grammar admits a whitespace- or
+// comma-separated list of transform functions.
 //
 // Supported function forms (every form taking optional values applies
 // the spec-defined default for the omitted ones):
@@ -28,108 +69,91 @@ import (
 //	matrix(a, b, c, d, e, f)
 //
 // Whitespace, commas, scientific notation, signs, and negative
-// coordinates are all accepted (§7.6 grammar). Anything we can't parse
-// — unknown function, wrong arity, malformed number — terminates the
-// parse early and returns the transforms accumulated up to that point
-// (mirrors Blink's SVGTransformList::Parse behaviour of producing a
-// best-effort transform list rather than throwing on each error).
-//
-// Returns Identity() for empty / unparsable input.
-//
-// Mirrors core/svg/svg_transform_list.{h,cc} (the SVGTransformList
-// parser) + core/svg/svg_transform.{h,cc} (per-function matrix build).
-func ParseSVGTransform(value string) geometry.AffineTransform {
-	value = strings.TrimSpace(value)
-	if value == "" {
-		return geometry.Identity()
-	}
+// coordinates are all accepted (§7.6 grammar). A value that does not
+// parse — unknown function, wrong arity, malformed number — is the empty
+// list, not the functions before the error: SetValueAsString clears the
+// list on a parse error. So is an empty value.
+func ParseSVGTransformList(value string) SVGTransformList {
 	p := &svgTransformParser{src: value, i: 0}
-	result := geometry.Identity()
-	first := true
+	var list SVGTransformList
 	for {
 		p.skipSeparatorsOrComma()
 		if p.atEnd() {
-			break
+			return list
 		}
 		name, ok := p.readFunctionName()
 		if !ok {
-			break
+			return nil
 		}
 		p.skipWhitespace()
 		if !p.consume('(') {
-			break
+			return nil
 		}
 		args, ok := p.readArgs()
 		if !ok {
-			break
+			return nil
 		}
 		t, ok := buildSVGTransformFunction(name, args)
 		if !ok {
-			break
+			return nil
 		}
-		if first {
-			result = t
-			first = false
-		} else {
-			result = result.Compose(t)
-		}
+		list = append(list, t)
 	}
-	return result
 }
 
-// buildSVGTransformFunction builds the AffineTransform for a single
-// parsed SVG transform function (already split into a name and an
-// args list of float64). Returns false on bad arity / unknown name.
-func buildSVGTransformFunction(name string, args []float64) (geometry.AffineTransform, bool) {
-	switch name {
-	case "translate":
-		switch len(args) {
-		case 1:
-			return geometry.Translate(args[0], 0), true
-		case 2:
-			return geometry.Translate(args[0], args[1]), true
-		}
-	case "scale":
-		switch len(args) {
-		case 1:
-			return geometry.Scale(args[0], args[0]), true
-		case 2:
-			return geometry.Scale(args[0], args[1]), true
-		}
-	case "rotate":
-		switch len(args) {
-		case 1:
-			return geometry.Rotate(args[0]), true
-		case 3:
-			// rotate(angle, cx, cy) = translate(cx, cy) · rotate(angle) · translate(-cx, -cy)
-			t1 := geometry.Translate(args[1], args[2])
-			t2 := geometry.Rotate(args[0])
-			t3 := geometry.Translate(-args[1], -args[2])
-			return t1.Compose(t2).Compose(t3), true
-		}
-	case "skewX":
-		if len(args) == 1 {
-			return geometry.SkewX(args[0]), true
-		}
-	case "skewY":
-		if len(args) == 1 {
-			return geometry.SkewY(args[0]), true
-		}
-	case "matrix":
-		if len(args) == 6 {
-			return geometry.NewAffineTransform(
-				args[0], args[1], args[2],
-				args[3], args[4], args[5],
-			), true
-		}
+// ParseSVGTransform returns the matrix of an SVG `transform` attribute
+// value: its SVGTransformList concatenated, the functions composing
+// left-to-right (the leftmost is the outermost — i.e. for
+// `transform="translate(10,0) rotate(45)"` a point p is mapped as
+// translate(rotate(p)), matching how nested <g> elements would stack the
+// same transforms). Identity() for an empty or unparsable value.
+func ParseSVGTransform(value string) geometry.AffineTransform {
+	return ParseSVGTransformList(value).Concatenate()
+}
+
+// buildSVGTransformFunction builds the SVGTransform for a single parsed
+// SVG transform function (already split into a name and an args list of
+// float64), as TransformDataFromValues does (svg_transform_list.cc:
+// 159-185). Returns false on bad arity / unknown name.
+func buildSVGTransformFunction(name string, args []float64) (SVGTransform, bool) {
+	t := SVGTransform{}
+	switch {
+	case name == "translate" && len(args) == 1:
+		t.Type, t.Matrix = SVGTransformTranslate, geometry.Translate(args[0], 0)
+	case name == "translate" && len(args) == 2:
+		t.Type, t.Matrix = SVGTransformTranslate, geometry.Translate(args[0], args[1])
+	case name == "scale" && len(args) == 1:
+		t.Type, t.Matrix = SVGTransformScale, geometry.Scale(args[0], args[0])
+	case name == "scale" && len(args) == 2:
+		t.Type, t.Matrix = SVGTransformScale, geometry.Scale(args[0], args[1])
+	case name == "rotate" && len(args) == 1:
+		t.Type, t.Matrix = SVGTransformRotate, geometry.Rotate(args[0])
+	case name == "rotate" && len(args) == 3:
+		// rotate(angle, cx, cy) = translate(cx, cy) · rotate(angle) · translate(-cx, -cy)
+		t.Type = SVGTransformRotate
+		t.Matrix = geometry.Translate(args[1], args[2]).Compose(geometry.Rotate(args[0])).Compose(geometry.Translate(-args[1], -args[2]))
+	case name == "skewX" && len(args) == 1:
+		t.Type, t.Matrix = SVGTransformSkewX, geometry.SkewX(args[0])
+	case name == "skewY" && len(args) == 1:
+		t.Type, t.Matrix = SVGTransformSkewY, geometry.SkewY(args[0])
+	case name == "matrix" && len(args) == 6:
+		t.Type = SVGTransformMatrix
+		t.Matrix = geometry.NewAffineTransform(args[0], args[1], args[2], args[3], args[4], args[5])
+	default:
+		return SVGTransform{}, false
 	}
-	return geometry.Identity(), false
+	switch t.Type {
+	case SVGTransformRotate, SVGTransformSkewX, SVGTransformSkewY:
+		t.Angle = args[0]
+	}
+	return t, true
 }
 
 // svgTransformParser is a tiny tokenizer over the SVG transform
 // attribute string. Mirrors the structure of Blink's parsing in
-// SVGTransformList::Parse: cursor-based, lenient on whitespace and
-// commas, strict on grammar (unknown function or wrong arity stops
+// SVGTransformList::ParseInternal (svg_transform_list.cc:358-403):
+// cursor-based, lenient on whitespace and
+// commas, strict on grammar (unknown function or wrong arity fails
 // the parse).
 type svgTransformParser struct {
 	src string

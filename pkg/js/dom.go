@@ -435,6 +435,9 @@ type elementAccessor struct {
 	// dataset is the element's blink::DatasetDOMStringMap once script has
 	// asked for it (datasetMap; blink::NodeRareData::Dataset).
 	dataset goja.Value
+	// transform is the element's SVGAnimatedTransformList once script has
+	// asked for it (transformList).
+	transform goja.Value
 }
 
 func (e *elementAccessor) Get(key string) goja.Value {
@@ -728,6 +731,11 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			return goja.Undefined()
 		}
 		return e.datasetMap()
+	case "transform":
+		if !hasSVGTransformAttribute(e.node) {
+			return goja.Undefined()
+		}
+		return e.transformList()
 
 	// Mutation methods (Phase 1)
 	case "appendChild":
@@ -1258,6 +1266,8 @@ func (e *elementAccessor) Has(key string) bool {
 		return e.node.Type == html.ElementNode
 	case "select":
 		return hasSelectMethod(e.node)
+	case "transform":
+		return hasSVGTransformAttribute(e.node)
 	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className", "sheet",
 		"textContent", "innerText", "innerHTML", "outerHTML", "src", "poster", "dir", "type", "value", "splitText", "data", "appendData", "insertData",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
