@@ -2,7 +2,7 @@
 # wpt-sweep.sh — run one WPT reftest section and record which tests fail.
 #
 # usage: wpt-sweep.sh <tree> <section> <label> <outdir> [<only>]
-#   <tree>     a checkout prepared with .claude/setup-worktree.sh
+#   <tree>     a checkout prepared with scripts/setup-worktree.sh
 #   <section>  a directory under pkg/visualtest/testdata/wpt-css3, or css2 for the CSS2 suite
 #   Writes <outdir>/<section>-<label>-{out,fails}.txt and prints the counts. A label other
 #   than "base" is also compared with <outdir>/<section>-base-fails.txt. A sweep that could
@@ -21,9 +21,9 @@ echo "SETUP-FAILED" > "$FAILS"; : > "$OUT"
 invalid() { echo "$SEC $LABEL: SWEEP FAILED: $1 — results invalid (see $OUT)" | tee -a "$OUT"; exit 4; }
 cd "$WT" || invalid "no tree at $WT"
 # Without the gitignored fonts about half the text-bearing tests fail (the same check as
-# .claude/setup-worktree.sh).
+# scripts/setup-worktree.sh).
 FONTS=$(find -L fonts -maxdepth 1 -type f 2>/dev/null | wc -l | tr -d ' ')
-if [ "$FONTS" -lt 150 ]; then invalid "only $FONTS fonts in $WT/fonts; run .claude/setup-worktree.sh"; fi
+if [ "$FONTS" -lt 150 ]; then invalid "only $FONTS fonts in $WT/fonts; run scripts/setup-worktree.sh"; fi
 # A fail-list line is the test's path inside the section; a CSS2 line is the full subtest name.
 if [ "$SEC" = css2 ]; then
   DIR=pkg/visualtest/testdata/wpt-css2
