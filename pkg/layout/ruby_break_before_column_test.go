@@ -33,6 +33,9 @@ func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 		{"bracket glued to a word", `<div style="width:80px">XX(` + ruby + `)</div>`, 48 + 160},
 		// Nothing on the line can break: all of it overflows on one line.
 		{"bracket glued to the line's text", `<div style="width:80px">(` + ruby + `</div>`, 16 + 160},
+		// After a column with ruby-text, the text before the next column
+		// is the first one's base, not its annotation.
+		{"bracket ends the annotation before", `<div style="width:80px"><ruby>XX<rt>(</rt></ruby>` + ruby + `</div>`, 160},
 		// A space before the ruby is an opportunity: the column starts a line.
 		{"space before the ruby", `<div style="width:80px">XX ` + ruby + `</div>`, 160},
 	} {

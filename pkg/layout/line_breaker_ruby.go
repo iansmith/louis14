@@ -63,13 +63,27 @@ func maxLineWidth(baseLine *LineInfo, annotationLines []*LineInfo) float64 {
 // the text before the column and the base text as one string
 // (ComputeCanBreakAfter, inline/line_breaker.cc:270-274 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no UAX#14
-// iterator: this applies LB14 alone (no break after opening punctuation),
-// where the style wraps; otherwise a column may start a line. At a column
-// it stands in for retractTrailingOpenPunct, which finds no line ending
-// in a bracket here to correct.
+// iterator: where the style wraps, this applies LB14 alone (no break after
+// opening punctuation); otherwise a column may start a line. LB14 is not
+// applied across spaces after the bracket, which rewindToBreakOpportunity
+// takes for an opportunity. At a column this stands in for
+// retractTrailingOpenPunct, which finds no line ending in a bracket here
+// to correct.
+//
+// The text before the column is what the line shows before it: after a
+// column with ruby-text that is the column's base text, not the annotation
+// text that follows it in TextContent (as startsAfterBreakOpportunity
+// reads it, for CanBreakAfterRubyColumn, :3640-3665).
 func (lb *LineBreaker) canBreakBeforeRubyColumn(item *InlineItem) bool {
-	prev, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:item.StartOffset])
-	return lb.autoWrapsAt(item.StartOffset) && !unicode.Is(unicode.Ps, prev)
+	if !lb.autoWrapsAt(item.StartOffset) {
+		return false
+	}
+	at := item.StartOffset
+	if column, ok := lb.rubyColumnClosingAt(at); ok && column.HasAnnotation() {
+		at, _ = lb.rubyBaseTextEnd(column)
+	}
+	prev, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:at])
+	return !unicode.Is(unicode.Ps, prev)
 }
 
 // handleRuby processes the InlineItemOpenRubyColumn currently at

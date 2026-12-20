@@ -540,9 +540,8 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		// (inline/line_breaker.cc:3640-3665 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A ruby nested in the
 		// base is not looked into: its annotation text ends the span.
-		items := lb.itemsData.Items
-		at = items[column.BaseEnd].StartOffset
-		if at <= items[column.ColumnStart].EndOffset {
+		var empty bool
+		if at, empty = lb.rubyBaseTextEnd(column); empty {
 			return false
 		}
 	}
@@ -564,6 +563,14 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		return !gluedToAlphabeticBefore(next)
 	}
 	return true
+}
+
+// rubyBaseTextEnd returns the offset where the base text of column ends,
+// and whether the base has no text.
+func (lb *LineBreaker) rubyBaseTextEnd(column RubyItemIndexes) (at int, empty bool) {
+	items := lb.itemsData.Items
+	at = items[column.BaseEnd].StartOffset
+	return at, at <= items[column.ColumnStart].EndOffset
 }
 
 // rubyColumnClosingAt returns the ruby column that closes at offset right
@@ -2288,8 +2295,11 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical
 	for i := len(line.Results) - 1; i >= 0; i-- {
 		r := &line.Results[i]
 		if r.RubyColumn != nil {
-			found := lb.removeTrailingCollapsibleSpace(r.RubyColumn.BaseLine, isVertical)
-			newWidth := maxLineWidth(r.RubyColumn.BaseLine, r.RubyColumn.AnnotationLines)
+			// The base line is measured in its own mode, as its
+			// sub-line breaker would have.
+			base := r.RubyColumn.BaseLine
+			found := lb.removeTrailingCollapsibleSpace(base, lb.lineIsVerticalMeasurement(base))
+			newWidth := maxLineWidth(base, r.RubyColumn.AnnotationLines)
 			line.Width -= r.InlineSize - newWidth
 			r.InlineSize = newWidth
 			r.RubyColumn.InlineSize = newWidth
@@ -2329,10 +2339,10 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical
 	return false
 }
 
-// finishLine applies trailing whitespace trimming and sets final line properties.
-func (lb *LineBreaker) finishLine(line *LineInfo) {
-	// Determine measurement mode from the first text item's style (text-orientation
-	// is inherited so all items on this line share the same value).
+// lineIsVerticalMeasurement is the measurement mode of line's text, from
+// its first text item's style (text-orientation is inherited so all items
+// on a line share the same value).
+func (lb *LineBreaker) lineIsVerticalMeasurement(line *LineInfo) bool {
 	var firstTextStyle *css.Style
 	for i := range line.Results {
 		if line.Results[i].Item.Type == InlineItemText && line.Results[i].Item.Style != nil {
@@ -2340,7 +2350,12 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 			break
 		}
 	}
-	isVertical := lb.isVerticalMeasurement(firstTextStyle)
+	return lb.isVerticalMeasurement(firstTextStyle)
+}
+
+// finishLine applies trailing whitespace trimming and sets final line properties.
+func (lb *LineBreaker) finishLine(line *LineInfo) {
+	isVertical := lb.lineIsVerticalMeasurement(line)
 	// CSS 2.1 §16.6.1: strip leading collapsible whitespace at the start of the line.
 	// Skip past floats, CloseTags, OpenTags, and OOF items to find the first actual
 	// text — a line that begins with a float still strips leading whitespace from
