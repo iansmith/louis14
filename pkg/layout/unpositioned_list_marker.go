@@ -164,8 +164,8 @@ func (m *UnpositionedListMarker) ContentAlignmentBaseline(
 // Mirrors Blink's UnpositionedListMarker::AddToBox
 // (unpositioned_list_marker.cc:81-123):
 //   - the marker's inline offset is InlineOffset(markerInlineSize) — a
-//     negative offset into the list item's content-box start (the marker sits
-//     in the padding/margin gap left of the content);
+//     negative offset from the list item's border-box start (the marker sits
+//     outside the item's border and padding; inlineOffsetInContentBox);
 //   - the block offset starts at blockOffset (the content child's block
 //     offset) and is shifted by baseline_adjust = content_baseline -
 //     marker_ascent so the marker's text baseline lines up with the content's
@@ -190,9 +190,8 @@ func (m *UnpositionedListMarker) AddToBox(
 	markerLogical := NewLogicalFragment(wdm, markerLayoutResult.Fragment)
 	markerInlineSize := markerLogical.InlineSize()
 
-	inlineOff := m.InlineOffset(markerInlineSize, ctx)
 	markerOffset := LogicalOffset{
-		InlineOffset: inlineOff,
+		InlineOffset: m.inlineOffsetInContentBox(markerInlineSize, ctx, builder),
 		BlockOffset:  blockOffset,
 	}
 
@@ -242,7 +241,7 @@ func (m *UnpositionedListMarker) AddToBoxWithoutLineBoxes(
 	markerBlockSize := markerLogical.BlockSize()
 
 	offset := LogicalOffset{
-		InlineOffset: m.InlineOffset(markerInlineSize, ctx),
+		InlineOffset: m.inlineOffsetInContentBox(markerInlineSize, ctx, builder),
 		BlockOffset:  0,
 	}
 	builder.AddChild(markerLayoutResult.Fragment, offset)
@@ -254,11 +253,22 @@ func (m *UnpositionedListMarker) AddToBoxWithoutLineBoxes(
 	}
 }
 
+// inlineOffsetInContentBox is InlineOffset as an offset among the list
+// item's children. Blink adds the marker to the container builder at
+// InlineOffset, an offset from the border-box edge
+// (unpositioned_list_marker.cc:93-97, :124-128, :144-148 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the marker sits outside the
+// item's border and padding; louis14's child offsets are from the content
+// box, the border, scrollbar and padding further in.
+func (m *UnpositionedListMarker) inlineOffsetInContentBox(markerInlineSize float64, ctx *LayoutContext, builder *BoxFragmentBuilder) float64 {
+	return m.InlineOffset(markerInlineSize, ctx) - builder.BorderScrollbarPadding().InlineStart
+}
+
 // InlineOffset returns the inline offset of the marker relative to the list
-// item's content-box start. Mirrors Blink's UnpositionedListMarker::InlineOffset
+// item's border-box start. Mirrors Blink's UnpositionedListMarker::InlineOffset
 // (unpositioned_list_marker.cc:28-37): it calls
 // ListMarker::InlineMarginsForOutside and returns the *start* (first) margin —
-// a negative offset placing the marker left of the content.
+// a negative offset placing the marker before the item's border box.
 //
 // ctx supplies the marker font ascent needed for the predefined-symbol margin
 // formula.
