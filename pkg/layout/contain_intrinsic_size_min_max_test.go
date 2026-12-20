@@ -26,6 +26,14 @@ func TestContainIntrinsicInlineSizeMinMax(t *testing.T) {
 			100, 50},
 		{"vertical physical", "contain:inline-size; height:fit-content; width:100px; contain-intrinsic-height:50px; writing-mode:vertical-rl",
 			100, 50},
+		// Grid and multicol take the length whole, before their tracks and
+		// column formula (GridLayoutAlgorithm::ComputeMinMaxSizes,
+		// grid_layout_algorithm.cc:257-269; ColumnLayoutAlgorithm::
+		// ComputeMinMaxSizes, column_layout_algorithm.cc:433-441).
+		{"grid", "display:grid; grid-template-columns:20px 20px; contain:inline-size; height:50px; width:fit-content; contain-intrinsic-inline-size:100px",
+			100, 50},
+		{"multicol", "column-count:3; column-gap:10px; contain:inline-size; height:50px; width:fit-content; contain-intrinsic-inline-size:100px",
+			100, 50},
 		{"not contained ignores it", "height:50px; width:fit-content; contain-intrinsic-inline-size:100px", 150, 50},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

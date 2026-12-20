@@ -22,6 +22,10 @@ func TestTableCellPaddingFromTable(t *testing.T) {
 		{"cellpadding empty", `<table cellpadding=""><tr><td id="t">x</td></tr></table>`, 1},
 		{"cellpadding negative", `<table cellpadding="-3"><tr><td id="t">x</td></tr></table>`, 0},
 		{"cellpadding with a unit", `<table cellpadding="7px"><tr><td id="t">x</td></tr></table>`, 7},
+		// StringToIntLoose parses a signed 32-bit int: past it the value
+		// does not parse.
+		{"cellpadding above int32", `<table cellpadding="3000000000"><tr><td id="t">x</td></tr></table>`, 0},
+		{"cellpadding above 65535", `<table cellpadding="70000"><tr><td id="t">x</td></tr></table>`, 65535},
 		{"cellpadding not a number", `<table cellpadding="x"><tr><td id="t">x</td></tr></table>`, 0},
 		{"nearest table", `<table cellpadding="10"><tr><td><table><tr><td id="t">x</td></tr></table></td></tr></table>`, 1},
 		{"declared padding wins", `<style>td { padding: 5px }</style><table cellpadding="10"><tr><td id="t">x</td></tr></table>`, 5},
