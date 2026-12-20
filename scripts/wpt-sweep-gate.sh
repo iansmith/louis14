@@ -20,6 +20,7 @@ LOCKDIR=/tmp/louis14-sweep-slots
 mkdir -p "$LOCKDIR"
 
 # Linux has /proc/loadavg; macOS has sysctl vm.loadavg ("{ 1.2 1.1 1.0 }").
+# Both are the whole machine's load (in a container, the host's).
 if [ -r /proc/loadavg ]; then
   loadavg() { cat /proc/loadavg; }
 else
