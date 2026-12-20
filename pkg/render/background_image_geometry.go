@@ -44,6 +44,20 @@ type BoxBackgroundPaintContext struct {
 	// (box_background_paint_context.cc:121-132 @ a9f50e52).
 	paintingTableCell            bool
 	cellUsingContainerBackground bool
+	// positioningBoxStyle is positioning_box_'s style, for ImageStyle.
+	positioningBoxStyle *css.Style
+}
+
+// ImageStyle mirrors BoxBackgroundPaintContext::ImageStyle
+// (box_background_paint_context.cc:400-406 @ a9f50e52): a table part's
+// background painted into a cell takes its image's style from the part. The
+// view's fill layers are painted with the view's style by their own caller
+// (ViewPainter).
+func (c *BoxBackgroundPaintContext) ImageStyle(fragmentStyle *css.Style) *css.Style {
+	if c.cellUsingContainerBackground {
+		return c.positioningBoxStyle
+	}
+	return fragmentStyle
 }
 
 // EffectiveClip mirrors BoxBackgroundPaintContext::EffectiveClip

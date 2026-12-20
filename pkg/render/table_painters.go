@@ -346,32 +346,80 @@ func tableBoxHasLayer(box *layout.Box) bool {
 		box.HasNonVisibleOverflow()
 }
 
-// clipTableCellBackground clips a collapsed-border cell's box decorations to
-// inside its borders when tableCellBackgroundNeedsClip. rect is the cell's
-// border box. Returns whether it pushed a clip the caller must pop.
-func (r *Renderer) clipTableCellBackground(cell *layout.Box, rect layout.PhysicalRect) bool {
-	if !tableCellBackgroundNeedsClip(cell) {
+// clipTableCellBackground clips a background painted in a collapsed-border
+// cell, the cell's own or a table part's, to inside the cell's borders when
+// the cell, its row or its section paints in a layer: such a layer paints
+// after the table's collapsed borders and would otherwise cover them. rect is
+// the border box of cell, a table cell box; row and section may be nil.
+// Returns whether it pushed a clip the caller must pop. Mirrors
+// TableCellBackgroundClipper (table_painters.cc:382-413 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) clipTableCellBackground(cell, row, section *layout.Box, rect layout.PhysicalRect) bool {
+	if !cell.HasCollapsedBorders ||
+		!(tableBoxHasLayer(cell) || tableBoxHasLayer(row) || tableBoxHasLayer(section)) {
 		return false
 	}
 	r.pushPixelSnappedClip(backgroundPaintRect(rect).Contract(toLayoutStrut(cell.Border)))
 	return true
 }
 
-// tableCellBackgroundNeedsClip reports whether a background painted in a
-// collapsed-border cell, the cell's own or a table part's, is clipped to
-// inside the cell's borders: when the cell, its row or its section paints in
-// a layer, which paints after the table's collapsed borders and would
-// otherwise cover them. Mirrors TableCellBackgroundClipper
-// (table_painters.cc:382-413 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func tableCellBackgroundNeedsClip(cell *layout.Box) bool {
+// clipOwnTableCellBackground is clipTableCellBackground for the box
+// decorations cell paints itself.
+func (r *Renderer) clipOwnTableCellBackground(cell *layout.Box, rect layout.PhysicalRect) bool {
 	if cell == nil || !cell.HasCollapsedBorders || !isTableCell(cell) {
 		return false
 	}
-	row := cell.Parent
-	if tableBoxHasLayer(cell) || tableBoxHasLayer(row) {
-		return true
+	var row, section *layout.Box
+	if !tableBoxHasLayer(cell) {
+		row, section = tableCellRowAndSection(cell)
 	}
-	return row != nil && row.Parent != nil && isTableRowGroup(row.Parent.Style) && tableBoxHasLayer(row.Parent)
+	return r.clipTableCellBackground(cell, row, section, rect)
+}
+
+// tableCellRowAndSection returns the row box of a cell box and the row
+// group box that row is in, nil where the box tree has none: only a row
+// group that is an absolute container or has a background has a box
+// (LOU-652). A row-spanning cell is a child of the table box, not of its
+// row (TableLayoutAlgorithm, pkg/layout/table_layout.go "Phase 3b"); its row
+// is the box of its layout node's parent.
+func tableCellRowAndSection(cell *layout.Box) (row, section *layout.Box) {
+	parent := cell.Parent
+	if parent == nil {
+		return nil, nil
+	}
+	if isTableRow(parent) {
+		row = parent
+	} else if cell.LayoutNode != nil && cell.LayoutNode.Parent() != nil {
+		row = tableRowBox(parent, cell.LayoutNode.Parent())
+	}
+	if row != nil && row.Parent != nil && isTableRowGroup(row.Parent.Style) {
+		section = row.Parent
+	}
+	return row, section
+}
+
+// tableRowBox returns the box of the row rowNode among table's rows, which
+// are its children or the children of its row group boxes.
+func tableRowBox(table *layout.Box, rowNode *layout.LayoutInputNode) *layout.Box {
+	for _, child := range table.Children {
+		if child.LayoutNode == rowNode {
+			return child
+		}
+		if !isTableRowGroup(child.Style) {
+			continue
+		}
+		for _, row := range child.Children {
+			if row.LayoutNode == rowNode {
+				return row
+			}
+		}
+	}
+	return nil
+}
+
+// isTableRow reports whether box is a table row box.
+func isTableRow(box *layout.Box) bool {
+	return box.Style != nil && box.Style.GetDisplay() == css.DisplayTableRow
 }
 
 // pushPixelSnappedClip saves the graphics state and clips to rect, pixel
@@ -397,71 +445,63 @@ func isTableCell(box *layout.Box) bool {
 // table-cell BoxBackgroundPaintContext (box_background_paint_context.cc:
 // 121-132, same SHA).
 func (r *Renderer) paintTableSectionBackground(layer *PaintLayer, rect layout.PhysicalRect) {
-	if layer.BackgroundColor.A == 0 && !layer.BackgroundLayers.AnyLayerHasImage() {
+	if r.backgroundTransfersToView(layer) ||
+		(layer.BackgroundColor.A == 0 && !layer.BackgroundLayers.AnyLayerHasImage()) {
 		return
 	}
 	partRect := backgroundPaintRect(rect)
 	ctx := r.newBoxBackgroundPaintContext(layer)
 	ctx.paintingTableCell, ctx.cellUsingContainerBackground = true, true
 	ctx.positioningSizeOverride = partRect.Size
-	for _, cell := range tableSectionCells(layer.Box) {
+	section := layer.Box
+	paint := func(cell, row *layout.Box) {
+		if !isTableCell(cell) || !styleIsVisible(cell.Style) {
+			return
+		}
 		cellRect := borderBoxRect(cell)
 		ctx.elementPositioningAreaOffset = backgroundPaintRect(cellRect).Offset.Sub(partRect.Offset)
+		clipped := r.clipTableCellBackground(cell, row, section, cellRect)
 		r.paintBackgroundForTablePart(layer, ctx, cell, cellRect)
+		if clipped {
+			r.dc.Pop()
+		}
+	}
+	// The cells of the section's rows, then its row-spanning cells, which
+	// are children of the table box (see tableCellRowAndSection).
+	rowOf := make(map[*layout.LayoutInputNode]*layout.Box, len(section.Children))
+	for _, row := range section.Children {
+		if row.LayoutNode != nil {
+			rowOf[row.LayoutNode] = row
+		}
+		for _, cell := range row.Children {
+			paint(cell, row)
+		}
+	}
+	if section.Parent == nil {
+		return
+	}
+	for _, cell := range section.Parent.Children {
+		if cell.LayoutNode == nil {
+			continue
+		}
+		if row := rowOf[cell.LayoutNode.Parent()]; row != nil {
+			paint(cell, row)
+		}
 	}
 }
 
 // paintBackgroundForTablePart paints the background of the table part part
 // into cell, whose border box is cellRect. The fill runs through the cell's
 // own painter, with cellRect as the paint rect, so the cell's border-radius
-// and boxes clip it; ctx positions it on the part's box. Mirrors
-// TableCellPainter::PaintBackgroundForTablePart (table_painters.cc:883-911 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink also takes the image's
-// style from the part (BoxBackgroundPaintContext::ImageStyle,
-// box_background_paint_context.cc:400-406, same SHA); louis14 takes
-// image-orientation and image-rendering from it.
+// and boxes clip it; ctx positions it on the part's box and gives the image
+// the part's style. Mirrors TableCellPainter::PaintBackgroundForTablePart
+// (table_painters.cc:883-911 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) paintBackgroundForTablePart(part *PaintLayer, ctx *BoxBackgroundPaintContext, cell *layout.Box, cellRect layout.PhysicalRect) {
-	if !styleIsVisible(cell.Style) {
-		return
-	}
 	cellLayer := newPaintLayer(cell)
 	if r.backgroundTransfersToView(cellLayer) {
 		return
 	}
 	cellLayer.BackgroundColor, cellLayer.BackgroundClip, cellLayer.BackgroundLayers = part.BackgroundColor, part.BackgroundClip, part.BackgroundLayers
 	cellLayer.ImageOrientation, cellLayer.ImageRendering = part.ImageOrientation, part.ImageRendering
-
-	clipped := r.clipTableCellBackground(cell, cellRect)
 	r.paintFillLayers(cellLayer, cellRect, ctx)
-	if clipped {
-		r.dc.Pop()
-	}
-}
-
-// tableSectionCells returns the cell boxes of the row group box section, in
-// tree order. Blink's cells are all children of the section's rows; a
-// louis14 row-spanning cell is a child of the table box instead
-// (TableLayoutAlgorithm, pkg/layout/table_layout.go "Phase 3b"), so those are
-// matched by the row group their row's layout node belongs to.
-func tableSectionCells(section *layout.Box) []*layout.Box {
-	var cells []*layout.Box
-	for _, row := range section.Children {
-		for _, cell := range row.Children {
-			if isTableCell(cell) {
-				cells = append(cells, cell)
-			}
-		}
-	}
-	if section.Parent == nil || section.LayoutNode == nil {
-		return cells
-	}
-	for _, cell := range section.Parent.Children {
-		if !isTableCell(cell) || cell.LayoutNode == nil {
-			continue
-		}
-		if row := cell.LayoutNode.Parent(); row != nil && row.Parent() == section.LayoutNode {
-			cells = append(cells, cell)
-		}
-	}
-	return cells
 }

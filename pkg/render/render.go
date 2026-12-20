@@ -2470,7 +2470,7 @@ func (r *Renderer) paintSelfDecorations(layer *PaintLayer) {
 		if g := layer.Box.TableGridRect; g != nil {
 			rect = rectXYWH(layer.Box.X+g.Offset.X, layer.Box.Y+g.Offset.Y, g.Size.Width, g.Size.Height)
 		}
-		clipped := r.clipTableCellBackground(layer.Box, rect)
+		clipped := r.clipOwnTableCellBackground(layer.Box, rect)
 		if len(layer.BoxShadows) > 0 {
 			r.drawOutsetBoxShadows(layer, rect)
 		}
@@ -3475,7 +3475,7 @@ func (r *Renderer) paintFillLayer(layer *PaintLayer, ctx *BoxBackgroundPaintCont
 	if local {
 		paintRect = backgroundPaintRect(scrolledPaintRect)
 	}
-	r.paintFillLayerImage(ctx, paintRect, bg, img, layer.ImageRendering, layer.Box.Style)
+	r.paintFillLayerImage(ctx, paintRect, bg, img, layer.ImageRendering, ctx.ImageStyle(layer.Box.Style))
 }
 
 // fillLayerClipPath builds the path of a fill layer's clip area and
@@ -3591,6 +3591,7 @@ func (r *Renderer) newBoxBackgroundPaintContext(layer *PaintLayer) *BoxBackgroun
 		ctx.fixedAttachmentPositioningArea = r.view.backgroundRect
 	}
 	box := layer.Box
+	ctx.positioningBoxStyle = box.Style
 	ctx.hasBackgroundFixedToViewport = r.transformDepth == 0
 	ctx.borderOutsets = toLayoutStrut(box.Border)
 	ctx.paddingOutsets = toLayoutStrut(box.Padding)
