@@ -133,9 +133,20 @@ func adjustIntersectionIndexPair(start int, rb ruleBreak, visibility ruleVisibil
 // Mirrors BoxFragmentPainter::PaintGapDecorations: with the default
 // rule-overlap (row-over-column) columns paint first, then rows (not
 // supported, see the file comment).
+//
+// A scroll container paints them in the scrolling contents space, whether
+// or not it has anything to scroll (box_fragment_painter.cc:711-740 and
+// :1583-1611 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, the
+// ScopedBoxContentsPaintState): under its overflow clip here, and
+// translated by the scrolled content offset in
+// paintGapDecorationsForDirection, like the columns the rules separate.
 func (r *Renderer) paintGapDecorations(layer *PaintLayer) {
 	if layer.GapGeometry == nil {
 		return
+	}
+	if layer.Box.IsScrollContainer() && layer.HasClip {
+		r.pushClipNode(layer, clipNodeOverflowClip)
+		defer r.popClipNode()
 	}
 	r.paintGapDecorationsForDirection(layer, layout.GapForColumns, layer.GapGeometry)
 }
@@ -143,7 +154,9 @@ func (r *Renderer) paintGapDecorations(layer *PaintLayer) {
 // paintGapDecorationsForDirection mirrors GapDecorationsPainter::Paint
 // (gap_decorations_painter.cc:211-478). Geometry offsets are relative to
 // the content box (see layout.GapGeometry), so the WritingModeConverter runs
-// over the content-box size and the result is offset by the content origin.
+// over the content-box size and the result is offset by the contents' paint
+// offset fragmentToBox gives the box's children: the content origin less a
+// scroll container's scrolled content offset (zero for any other box).
 func (r *Renderer) paintGapDecorationsForDirection(layer *PaintLayer, direction layout.GapDirection, gg *layout.GapGeometry) {
 	box := layer.Box
 	// DrawBoxSide paints nothing for none/hidden or a zero thickness.
@@ -172,8 +185,9 @@ func (r *Renderer) paintGapDecorationsForDirection(layer *PaintLayer, direction 
 		Height: max(0, box.Height-box.Border.Top-box.Border.Bottom-box.Padding.Top-box.Padding.Bottom),
 	}
 	conv := layout.NewConverter(wdm, contentSize)
-	originX := box.X + box.Border.Left + box.Padding.Left
-	originY := box.Y + box.Border.Top + box.Padding.Top
+	scrollDX, scrollDY := layout.ScrolledContentOffset(box.ScrollOffset)
+	originX := box.X + box.Border.Left + box.Padding.Left - scrollDX
+	originY := box.Y + box.Border.Top + box.Padding.Top - scrollDY
 
 	var intersections []layout.GapIntersection
 	gg.InitPaintState()
