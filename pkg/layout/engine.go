@@ -550,6 +550,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		IsEllipsis:                    frag.IsEllipsis,
 		TextNode:                      frag.TextNode,
 		BidiLevel:                     frag.BidiLevel,
+		TextShapeResult:               frag.TextShapeResult,
 	}
 
 	// Text fragments carry their rendered text content.
@@ -560,6 +561,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		// so the renderer draws characters left-to-right in visual order.
 		if DirectionFromLevel(frag.BidiLevel) == DirectionRTL {
 			text = ReverseAndMirrorRunes(text)
+			box.TextShapeResult = visualShapeResult(frag.TextShapeResult, frag.TextContent, text)
 		}
 		box.Text = text
 		box.IsVerticalText = frag.WritingDirection.IsVertical()
@@ -800,6 +802,36 @@ func applyStickyOffsetsWithScrollport(box *Box, scrollport stickyScrollport) {
 	for _, child := range box.Children {
 		applyStickyOffsetsWithScrollport(child, childScrollport)
 	}
+}
+
+// visualShapeResult returns result, the shape result of logical, with its
+// runs at the offsets of visual, logical with its runes in reverse order
+// (ReverseAndMirrorRunes): the run of the logical text's last characters
+// comes first. A run keeps its font and width; its glyphs, which name
+// logical offsets, are left out.
+func visualShapeResult(result *text.ShapeResult, logical, visual string) *text.ShapeResult {
+	if result == nil {
+		return nil
+	}
+	runesBefore := runeIndexByByte(logical)
+	n := runesBefore[len(logical)]
+	visualOffset := byteOffsetByRune(visual)
+	if len(visualOffset) != n+1 {
+		return nil
+	}
+	out := &text.ShapeResult{Width: result.Width, Runs: make([]text.ShapeResultRun, 0, len(result.Runs))}
+	for i := len(result.Runs) - 1; i >= 0; i-- {
+		run := result.Runs[i]
+		if run.StartIndex < 0 || run.EndIndex() > len(logical) {
+			return nil
+		}
+		start := visualOffset[n-runesBefore[run.EndIndex()]]
+		end := visualOffset[n-runesBefore[run.StartIndex]]
+		out.Runs = append(out.Runs, text.ShapeResultRun{
+			FontPath: run.FontPath, StartIndex: start, NumCharacters: end - start, RTL: run.RTL, Width: run.Width,
+		})
+	}
+	return out
 }
 
 // ReverseAndMirrorRunes returns s with its Unicode code points reversed and

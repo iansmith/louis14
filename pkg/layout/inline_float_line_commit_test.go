@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // TestInlineFloatCommittedOnlyWithItsLine (LOU-513): a float placed while
@@ -37,7 +38,11 @@ func TestInlineFloatCommittedOnlyWithItsLine(t *testing.T) {
 		SetBlockFragmentationType(FragmentColumn).
 		SetFragmentainerBlockSize(100).
 		Build()
-	result := NewBlockLayoutAlgorithm(testContext(), buildTestTree(block, styles), space).Layout()
+	// The Ahem of the comment above: without a font config the Ahem route
+	// names no file, and the text is measured in a fallback font.
+	ctx := testContext()
+	ctx.FontConfig = text.DefaultFontConfig()
+	result := NewBlockLayoutAlgorithm(ctx, buildTestTree(block, styles), space).Layout()
 	if result == nil || result.Fragment == nil || result.BreakToken == nil {
 		t.Fatal("block did not break")
 	}

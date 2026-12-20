@@ -185,7 +185,7 @@ func (l *FontFallbackList) lastFontFace() (bold, italic bool) {
 // (:127; louis14 loads @font-face synchronously).
 //
 // lookupCharacter 0 is a louis14-only lookup without a character, used by
-// paint and FontPathForFamilyWithSynthesis: the first font of the list,
+// FontPathForFamilyWithSynthesis: the first font of the list,
 // for a segmented one the face Blink finds for a space.
 func (l *FontFallbackList) determinePrimarySimpleFontData(lookupCharacter rune) string {
 	for fontIndex := 0; ; fontIndex++ {

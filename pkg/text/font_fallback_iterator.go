@@ -234,11 +234,14 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 	return l.fc.resolveBuiltinFamily("sans-serif", bold, italic)
 }
 
-// scriptFontFamilies are the families of one script in
+// scriptFontFamilies are the fonts of one script in
 // genericFontFamilySettings: Blink's GenericFontFamilySettings::Standard
-// and ::Fixed for the script.
+// and ::Fixed for the script. standard is a family name
+// resolveBuiltinFamily knows; fixed is a bundled file by weight and slope,
+// a font resolveBuiltinFamily has no family name for.
 type scriptFontFamilies struct {
-	standard, fixed string
+	standard string
+	fixed    func(bold, italic bool) string
 }
 
 // genericFontFamilySettings is the per-script fallback family table, by
@@ -246,13 +249,19 @@ type scriptFontFamilies struct {
 // (platform/fonts/generic_font_family_settings.h), the per-script font
 // preferences FontSelector::FamilyNameFromSettings reads
 // (font_selector.cc:72-87). A script without a row has the row of Common,
-// as a script without a setting has USCRIPT_COMMON's. The families are
-// names resolveBuiltinFamily knows: Chrome's default standard and fixed
-// fonts, which the bundled Liberation and Atkinson Mono files stand for.
-// The bundled fonts have Latin, Greek and Cyrillic; a font bundled for
-// another script gets its row here.
+// as a script without a setting has USCRIPT_COMMON's.
+//
+// The standard font is Chrome's default, Times New Roman, which the
+// bundled Liberation Serif stands for. The fixed font is Liberation Mono:
+// the "monospace" family is Atkinson Hyperlegible Mono here, the font a
+// monospace text is in already, which has Latin alone; Liberation Mono is
+// the monospace font fontconfig gives Chrome on the wpt.fyi runners for a
+// Greek, Cyrillic or Hebrew character, at the same advance. A font
+// bundled for another script gets its row here.
 var genericFontFamilySettings = map[string]scriptFontFamilies{
-	kScriptCommon: {standard: "Times New Roman", fixed: "monospace"},
+	kScriptCommon: {standard: "Times New Roman", fixed: func(bold, italic bool) string {
+		return liberationPath(defaultFontsDir(), "Mono", bold, italic)
+	}},
 }
 
 // fallbackFontForCharacter returns the path of the fallback font for c
@@ -273,10 +282,9 @@ func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if !ok {
 		families = genericFontFamilySettings[kScriptCommon]
 	}
-	family := families.standard
-	if l.mono {
-		family = families.fixed
-	}
 	bold, italic := l.lastFontFace()
-	return l.fc.resolveBuiltinFamily(family, bold, italic)
+	if l.mono {
+		return families.fixed(bold, italic)
+	}
+	return l.fc.resolveBuiltinFamily(families.standard, bold, italic)
 }

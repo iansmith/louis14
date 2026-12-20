@@ -71,7 +71,7 @@ func TestDrawLineRelativeTextDecoration_LengthIsUprightAdvance(t *testing.T) {
 	// 2048 → 18 + 4, so 5 glyphs end 10px past 5em.
 	const height = 22.0
 	fontID := r.fontIDForLayer(layer)
-	advances := uprightVerticalAdvances(layer, box.Text, r.fontPathForLayer(layer))
+	advances := uprightVerticalAdvances(layer, box.Text, r.fontOfLayer(layer))
 	r.drawLineRelativeTextDecoration(layer, box, uprightAdvanceExtent(advances, layer, true), fontID, float64(r.dc.GetFontMetrics(fontID).Ascent)/64, nil, true)
 
 	rowHasRed := func(y int) bool {
@@ -114,7 +114,7 @@ func TestUprightVerticalAdvance_PaintSumMatchesLayout(t *testing.T) {
 	if inline.Float64() != 100.5 {
 		t.Fatalf("fixture: layout advance = %v, want 100.5 (5 x 0.25em at 80.4px)", inline.Float64())
 	}
-	if got := measureUprightVerticalSegmentAdvance("00000", layer, fontPath, true); got != inline.Float64() {
+	if got := measureUprightVerticalSegmentAdvance("00000", layer, text.DefaultFontConfig().NewFontForPath(fontPath), true); got != inline.Float64() {
 		t.Errorf("paint advance of 5 upright \"0\"s = %v, want layout's %v", got, inline.Float64())
 	}
 }

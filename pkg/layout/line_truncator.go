@@ -84,7 +84,7 @@ func (t *LineTruncator) measure(style *css.Style, s string, wdm WritingDirection
 	if withSpacing {
 		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
-	return measureTextContent(s, fontSize, resolveFontPath(style, t.fonts), text.GetFontFeatures(style),
+	return measureTextContent(s, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style),
 		letterSpacing, wordSpacing, isVerticalMeasurement(style, wdm))
 }
 
@@ -178,6 +178,7 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 			}, p.WritingDirection.WM)),
 			Type:             FragmentText,
 			TextContent:      t.ellipsisText,
+			TextShapeResult:  textShapeResult(t.ellipsisText, t.lineStyle, 0, t.fonts),
 			Node:             node,
 			Style:            t.lineStyle,
 			WritingDirection: p.WritingDirection,
@@ -316,6 +317,7 @@ func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n i
 	inlineSize := t.measure(child.Fragment.Style, kept, wdm, true)
 	frag := *child.Fragment
 	frag.TextContent = kept
+	frag.TextShapeResult = textShapeResult(kept, frag.Style, frag.BidiLevel, t.fonts)
 	frag.Size = oldSizeToGeom(ToPhysicalSize(LogicalSize{
 		InlineSize: inlineSize,
 		BlockSize:  ToLogicalSize(geomSizeToOld(child.Fragment.Size), wdm.WM).BlockSize,

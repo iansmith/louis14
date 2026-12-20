@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
@@ -27,10 +28,9 @@ import (
 // and its cache key is kept without a lock, as Blink's Font is used on one
 // thread.
 //
-// Layout and paint do not use it yet: they measure and draw a text with one
-// font (MeasureText, ShapeAdvancesMixed, UprightVerticalAdvances) and switch
-// to Font together, so that a text is never measured in a font it is not
-// drawn in.
+// Layout shapes and measures with it and keeps a text fragment's shape
+// result; paint draws each run of that result in the run's font, so that a
+// text is never measured in a font it is not drawn in.
 type Font struct {
 	fontFallbackList *FontFallbackList
 	// keyID is cacheKeyID's result, 0 until asked for.
@@ -58,8 +58,9 @@ func (f *Font) CreateFontFallbackIterator() *FontFallbackIterator {
 	return newFontFallbackIterator(f.fontFallbackList)
 }
 
-// PrimaryFontPath is the path of the font's primary font, the one line
-// metrics and paint use: FontPathForFamilyWithSynthesis.
+// PrimaryFontPath is the path of the first font of the list, whatever
+// characters it has: FontPathForFamilyWithSynthesis. The primary font line
+// metrics and paint use is FontPathForCharacter(' ').
 func (f *Font) PrimaryFontPath() string {
 	return f.fontFallbackList.determinePrimarySimpleFontData(0)
 }
@@ -165,6 +166,31 @@ func (f *Font) Shape(text string, runs []DirectionRun, fontSize float64, feature
 // each run's own font.
 func (f *Font) ShapeUprightVertical(text string, fontSize float64) *ShapeResult {
 	return f.shape(text, nil, uprightVerticalGlyphShaper(fontSize))
+}
+
+// UprightVerticalAdvances returns the vertical advance of each rune of
+// upright text in a vertical writing mode, each in its own font:
+// UprightVerticalAdvances with font fallback, the advances of
+// ShapeUprightVertical's glyphs added to the rune of their cluster.
+func (f *Font) UprightVerticalAdvances(text string, fontSize float64) []float64 {
+	advances := make([]float64, utf8.RuneCountInString(text))
+	if len(advances) == 0 {
+		return advances
+	}
+	runeAt := make([]int, len(text))
+	n := 0
+	for i := range text {
+		runeAt[i] = n
+		n++
+	}
+	for _, run := range f.ShapeUprightVertical(text, fontSize).Runs {
+		for _, g := range run.Glyphs {
+			if c := g.CharacterIndex; c >= 0 && c < len(runeAt) {
+				advances[runeAt[c]] += g.Advance
+			}
+		}
+	}
+	return advances
 }
 
 // cachedWidth returns the width measure computes for text, cached by
