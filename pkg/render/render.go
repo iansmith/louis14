@@ -62,6 +62,9 @@ type Renderer struct {
 	// Font ID cache: (path, size) → fontID
 	fontCache   map[fontCacheKey]int32
 	fontCacheMu sync.Mutex
+	// fontKeys is fontCache read the other way: the path and size openFont
+	// opened a font ID for.
+	fontKeys map[int32]fontCacheKey
 	// faceFeatureSettings holds, per font ID openFont returned for a
 	// registered @font-face, that face's font-feature-settings descriptor —
 	// the face-level input shapeFeatures resolves against each run's
@@ -396,6 +399,10 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 		return -1
 	}
 	r.fontCache[key] = metrics.FontID
+	if r.fontKeys == nil {
+		r.fontKeys = make(map[int32]fontCacheKey)
+	}
+	r.fontKeys[metrics.FontID] = key
 	r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
 	if settings := r.fonts.Registry.FontFeatureSettingsForPath(fontPath); len(settings) > 0 {
 		if r.faceFeatureSettings == nil {
@@ -413,10 +420,15 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 // FontFeatures), settings is FontDescription::FeatureSettings() (the
 // font-feature-settings property) and alternates is the
 // font-variant-alternates features.
+//
+// layer is the text's paint layer, which has the Font the text is shaped
+// with and the text fragment's shape result (fontRuns); nil for a text
+// drawn in the one font of its font ID.
 type fontFeatureInputs struct {
 	features   []textshape.FontFeature
 	settings   []textshape.FontFeature
 	alternates []textshape.FontFeature
+	layer      *PaintLayer
 }
 
 // featureInputs returns the layer's fontFeatureInputs.
@@ -425,6 +437,7 @@ func (layer *PaintLayer) featureInputs() fontFeatureInputs {
 		features:   layer.FontFeatures,
 		settings:   layer.FontFeatureSettings,
 		alternates: layer.FontVariantAlternates,
+		layer:      layer,
 	}
 }
 
@@ -527,6 +540,7 @@ func (r *Renderer) closeTempFonts() {
 	r.tempFontIDs = r.tempFontIDs[:0]
 	if len(r.fontCache) > 0 {
 		r.fontCache = make(map[fontCacheKey]int32)
+		r.fontKeys = nil
 	}
 	r.faceFeatureSettings = nil
 	r.hasFaceFeatureSettings.Store(false)
@@ -4471,22 +4485,143 @@ func capitalizeWords(s string) string {
 // seam into the mask; e.g. multicol-rule-px-001). See
 // TestAhemGlyphNoFractionalSeam for the executable guard.
 func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontFeatureInputs) {
-	y = math.Round(y)
-	features := r.shapeFeatures(fontID, in)
-	if len(features) > 0 {
-		r.dc.DrawTextWithFeatures(text, fontID, x, y, features)
-	} else {
-		r.dc.DrawText(text, fontID, x, y)
+	r.drawTextRuns(r.dc, text, fontID, x, math.Round(y), in)
+}
+
+// drawTextRuns draws text on dc with its baseline origin at (x, y), each of
+// its runs in the run's own font (fontRuns), one after the other in visual
+// order. Mirrors Font::DrawText handing the fragment's shape result to
+// ShapeResultBloberizer::FillGlyphsNG, which adds each glyph with its run's
+// font data (platform/fonts/font.cc:91-110, shaping/
+// shape_result_bloberizer.cc:520-560 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has the rasterizer
+// shape each run's text again in the run's font: mazarin draws a string in
+// one font, not a list of glyphs.
+func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID int32, x, y float64, in fontFeatureInputs) {
+	draw := func(text string, fontID int32, x float64) {
+		if features := r.shapeFeatures(fontID, in); len(features) > 0 {
+			dc.DrawTextWithFeatures(text, fontID, x, y, features)
+		} else {
+			dc.DrawText(text, fontID, x, y)
+		}
+	}
+	runs := r.fontRuns(text, fontID, in)
+	if len(runs) == 0 {
+		draw(text, fontID, x)
+		return
+	}
+	for i, run := range runs {
+		sub := text[run.start:run.end]
+		draw(sub, run.fontID, x)
+		if i < len(runs)-1 {
+			x += r.measureInFont(sub, run.fontID, in)
+		}
 	}
 }
 
-// measureTextStr measures a text string, applying OpenType features if present.
+// measureTextStr measures a text string, applying OpenType features if
+// present: the sum of its runs' advances, each in the run's own font
+// (fontRuns).
 func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInputs) float64 {
-	features := r.shapeFeatures(fontID, in)
-	if len(features) > 0 {
+	runs := r.fontRuns(text, fontID, in)
+	if len(runs) == 0 {
+		return r.measureInFont(text, fontID, in)
+	}
+	var w float64
+	for _, run := range runs {
+		w += r.measureInFont(text[run.start:run.end], run.fontID, in)
+	}
+	return w
+}
+
+// measureInFont measures text in the one font fontID.
+func (r *Renderer) measureInFont(text string, fontID int32, in fontFeatureInputs) float64 {
+	if features := r.shapeFeatures(fontID, in); len(features) > 0 {
 		return r.dc.MeasureTextWithFeatures(text, fontID, features)
 	}
 	return r.dc.MeasureText(text, fontID)
+}
+
+// fontRun is a stretch of a painted text set in one font: the bytes
+// [start, end) of the text, drawn with fontID.
+type fontRun struct {
+	start, end int
+	fontID     int32
+}
+
+// fontOfLayer is the Font layer's text is shaped with, the style's font
+// (ComputedStyle::GetFont): the one layout shaped the fragment with
+// (layout's resolveFont reads the same properties).
+func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
+	if layer.font == nil {
+		layer.font = r.fonts.NewFont(layer.FontFamily, layer.FontSelection,
+			layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
+	}
+	return layer.font
+}
+
+// fontRuns returns the runs of text in visual order, for a text of in's
+// layer drawn with fontID as its primary font: one run for each font a
+// stretch of the text is set in, at fontID's size. It returns nil for a
+// text that is all in fontID, and for one without a layer.
+//
+// The runs are those of the text fragment's shape result when text is the
+// fragment's (TextFragmentPaintInfo::shape_result, platform/fonts/
+// text_fragment_paint_info.h:17-39 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A part of the fragment's text,
+// a transformed text, the visually reordered text of a right-to-left
+// fragment and a mark are shaped here with the layer's Font, where Blink
+// takes a ShapeResultView of the part; the layer keeps each result, by its
+// text alone: only the fonts of its runs are read, which the features a
+// text is shaped with do not change.
+func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fontRun {
+	layer := in.layer
+	if layer == nil || str == "" {
+		return nil
+	}
+	r.fontCacheMu.Lock()
+	key, ok := r.fontKeys[fontID]
+	r.fontCacheMu.Unlock()
+	if !ok {
+		return nil
+	}
+	var result *text.ShapeResult
+	if box := layer.Box; box != nil && box.TextShapeResult != nil {
+		fragment := box.TextShapeResult
+		switch {
+		case len(fragment.Runs) == 1 && fragment.Runs[0].FontPath == key.path && strings.Contains(box.Text, str):
+			// A part of a fragment set in the one font is set in it too.
+			return nil
+		case box.BidiLevel%2 == 0 && box.Text == str:
+			result = fragment
+		}
+	}
+	if result == nil {
+		if result, ok = layer.shapeResults[str]; !ok {
+			result = r.fontOfLayer(layer).Shape(str, nil, layer.FontSize, in.features)
+			if layer.shapeResults == nil {
+				layer.shapeResults = make(map[string]*text.ShapeResult)
+			}
+			layer.shapeResults[str] = result
+		}
+	}
+	if len(result.Runs) == 0 || (len(result.Runs) == 1 && result.Runs[0].FontPath == key.path) {
+		return nil
+	}
+	runs := make([]fontRun, 0, len(result.Runs))
+	for _, run := range result.Runs {
+		id := fontID
+		if run.FontPath != key.path {
+			if id = r.openFont(run.FontPath, float64(key.size)); id < 0 {
+				id = fontID
+			}
+		}
+		runs = append(runs, fontRun{start: run.StartIndex, end: run.EndIndex(), fontID: id})
+	}
+	if result.Runs[0].RTL {
+		slices.Reverse(runs)
+	}
+	return runs
 }
 
 // familyDeclaredViaFontFace reports whether any family name in the CSS
@@ -5086,24 +5221,14 @@ func resolveFontFeatureSettingsDescriptor(existing, descriptor []textshape.FontF
 	return resolved
 }
 
-// fontPathForLayer is the font file this layer's text is drawn with — the
-// one font-selection rule every layer-based paint path shares.
+// fontPathForLayer is the path of the primary font of layer's text style
+// (Blink's Font::PrimaryFont, platform/fonts/font.h:148 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the first font of its list
+// with the space character. A text painter reads the text's metrics from
+// it, its baseline among them, and draws each run of the text in the run's
+// own font (drawTextRuns).
 func (r *Renderer) fontPathForLayer(layer *PaintLayer) string {
-	return r.fonts.FontPathForFamilyWithSynthesis(
-		layer.FontFamily, layer.FontSelection,
-		layer.FontMono, layer.FontAhem,
-		layer.FontSynthesisWeight, layer.FontSynthesisStyle)
-}
-
-// primaryFontPathForLayer is the path of the primary font of layer's text
-// style (Blink's Font::PrimaryFont, platform/fonts/font.h:148 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which fontPathForLayer's font
-// is unless that family's unicode-range leaves out the space.
-func (r *Renderer) primaryFontPathForLayer(layer *PaintLayer) string {
-	return r.fonts.FontPathForStrut(
-		layer.FontFamily, layer.FontSelection,
-		layer.FontMono, layer.FontAhem,
-		layer.FontSynthesisWeight, layer.FontSynthesisStyle)
+	return r.fontOfLayer(layer).FontPathForCharacter(' ')
 }
 
 // usedFontUnderlineThickness returns textDecorationInfo's reader of that
@@ -5115,7 +5240,7 @@ func (r *Renderer) primaryFontPathForLayer(layer *PaintLayer) string {
 // pixel sizes, so the face's value is scaled to the font's own size.
 func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decoratingBox *css.Style) float64 {
 	return func(decoratingBox *css.Style) float64 {
-		fontPath, fontSize := r.primaryFontPathForLayer(layer), layer.FontSize
+		fontPath, fontSize := r.fontPathForLayer(layer), layer.FontSize
 		if decoratingBox != nil {
 			fontPath, fontSize = layout.PrimaryFontPath(decoratingBox, r.fonts), decoratingBox.GetUsedFontSize()
 		}
@@ -5189,7 +5314,7 @@ func (r *Renderer) measureSegmentAdvanceTrailing(text string, fontID int32, laye
 	// width IS the correct per-character advance there, same as horizontal
 	// text.
 	if layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR {
-		return measureUprightVerticalSegmentAdvance(text, layer, r.fontPathForLayer(layer), includeTrailing)
+		return measureUprightVerticalSegmentAdvance(text, layer, r.fontOfLayer(layer), includeTrailing)
 	}
 	if layer.LetterSpacing == 0 && layer.WordSpacing == 0 {
 		return r.measureTextStr(text, fontID, layer.featureInputs())
@@ -5233,8 +5358,8 @@ func (r *Renderer) measureSegmentAdvanceTrailing(text string, fontID int32, laye
 // own trailing LetterSpacing gap (positioning a LATER segment), false drops
 // it (sizing the highlighted rect itself, which must not bleed into the gap
 // before the next, unselected rune).
-func measureUprightVerticalSegmentAdvance(text string, layer *PaintLayer, fontPath string, includeTrailing bool) float64 {
-	return uprightAdvanceExtent(uprightVerticalAdvances(layer, text, fontPath), layer, includeTrailing)
+func measureUprightVerticalSegmentAdvance(text string, layer *PaintLayer, font *text.Font, includeTrailing bool) float64 {
+	return uprightAdvanceExtent(uprightVerticalAdvances(layer, text, font), layer, includeTrailing)
 }
 
 // uprightAdvanceExtent sums advances, the segment's uprightVerticalAdvances,
@@ -5257,7 +5382,7 @@ func uprightAdvanceExtent(advances []float64, layer *PaintLayer, includeTrailing
 // uprightVerticalAdvances is the physical Y distance drawTextSegment's own
 // IsVerticalText per-character paint loop (render.go, a few hundred lines
 // below) advances for each rune of str: layout's unsnapped upright advances,
-// text.UprightVerticalAdvances — the per-glyph vertical advances of the
+// text.Font.UprightVerticalAdvances — the per-glyph vertical advances of the
 // shape result Blink paints (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
 // 5992657f556bcd9d207a4aca187488462f027cab) — plus layer.LetterSpacing per
@@ -5266,10 +5391,10 @@ func uprightAdvanceExtent(advances []float64, layer *PaintLayer, includeTrailing
 // length, so the highlight rect's measured extent never drifts from what the
 // glyphs actually draw at — the exact failure mode LOU-347 exists to fix —
 // and, as layout ceils only the sum of the same advances
-// (text.MeasureTextVerticalFromFont), the glyphs never paint past the
+// (text.Font.MeasureTextVertical), the glyphs never paint past the
 // layout box.
-func uprightVerticalAdvances(layer *PaintLayer, str string, fontPath string) []float64 {
-	advances := text.UprightVerticalAdvances(str, layer.FontSize, fontPath)
+func uprightVerticalAdvances(layer *PaintLayer, str string, font *text.Font) []float64 {
+	advances := font.UprightVerticalAdvances(str, layer.FontSize)
 	for i := range advances {
 		advances[i] += layer.LetterSpacing
 	}
@@ -5612,11 +5737,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			childDC.SetColor(premultipliedRGBA(layer.TextColor))
 		}
 
-		if features := r.shapeFeatures(fontID, layer.featureInputs()); len(features) > 0 {
-			childDC.DrawTextWithFeatures(text, fontID, textX, ascent+float64(textOff), features)
-		} else {
-			childDC.DrawText(text, fontID, textX, ascent+float64(textOff))
-		}
+		r.drawTextRuns(childDC, text, fontID, textX, ascent+float64(textOff), layer.featureInputs())
 
 		// Paint decorations into the buffer (Strategy A). Temporarily swap r.dc
 		// for childDC so the painter writes into src.
@@ -5746,7 +5867,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	// glyph is centered horizontally.
 	if layer.IsVerticalText {
 		y := box.Y
-		advances := uprightVerticalAdvances(layer, text, fontPath)
+		advances := uprightVerticalAdvances(layer, text, r.fontOfLayer(layer))
 		// Decorations paint line-relative along the glyphs' upright advances
 		// plus letter-spacing: under- and overlines beneath the glyphs,
 		// line-through over them (TextFragmentPainter::Paint,
@@ -5891,7 +6012,11 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	// TextEmphasisAsRuby stable), the ones layout sizes the mark with
 	// (emphasisMarkAscentFromLine).
 	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
-	markW := r.dc.MeasureText(mark, emphFontID)
+	// The mark is set in the layer's Font too: in the first font that has
+	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
+	// platform/fonts/font.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	markInputs := fontFeatureInputs{layer: layer}
+	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// Compute vertical position of the emphasis mark.
 	// Blink's formula at `third_party/blink/renderer/core/paint/text_painter.cc`
@@ -5931,7 +6056,7 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 		// Skip characters that cannot receive emphasis marks.
 		if canReceiveTextEmphasis(ch) {
 			markX := x + (charW-markW)/2
-			r.dc.DrawText(mark, emphFontID, markX, emphY+emphAscent)
+			r.drawTextRuns(r.dc, mark, emphFontID, markX, emphY+emphAscent, markInputs)
 		}
 
 		x += charW
@@ -5999,7 +6124,11 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	}
 	// Normalized OS/2 typo metrics, as in drawTextEmphasis.
 	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
-	markW := r.dc.MeasureText(mark, emphFontID)
+	// The mark is set in the layer's Font too: in the first font that has
+	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
+	// platform/fonts/font.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	markInputs := fontFeatureInputs{layer: layer}
+	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// The buffer's on-screen position comes from Blink's line-relative
 	// geometry (sidewaysEmphasisGeometry.screenX) below.
@@ -6032,7 +6161,7 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 			return m
 		}
 		clear(markSrc.Pix)
-		markDC.DrawText(mark, emphFontID, inlineFrac, emphAscent)
+		r.drawTextRuns(markDC, mark, emphFontID, inlineFrac, emphAscent, markInputs)
 		m := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
 		rotate90(m, markSrc, layer.IsSidewaysRL)
 		marks[inlineFrac] = m
@@ -6361,11 +6490,7 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
 	childDC := r.dc.NewChildContext(buf)
 	childDC.SetColor(premultipliedRGBA(shadow.Color))
-	if features := r.shapeFeatures(fontID, layer.featureInputs()); len(features) > 0 {
-		childDC.DrawTextWithFeatures(text, fontID, extend, extend+ascent, features)
-	} else {
-		childDC.DrawText(text, fontID, extend, extend+ascent)
-	}
+	r.drawTextRuns(childDC, text, fontID, extend, extend+ascent, layer.featureInputs())
 
 	// Apply 3-pass box blur (approximates Gaussian blur).
 	blurRadius := int(math.Round(sigma))

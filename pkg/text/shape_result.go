@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"sort"
 
 	"louis14/pkg/geometry/layoutunit"
@@ -73,6 +74,19 @@ func (r *ShapeResult) insertRun(run ShapeResultRun) {
 // SnappedWidth is the result's width as layout uses it
 // (ShapeResult::SnappedWidth, shape_result.h:170).
 func (r *ShapeResult) SnappedWidth() layoutunit.LayoutUnit { return shapeWidthSnap(r.Width) }
+
+// UsedFonts returns the paths of the fonts the result's runs are set in,
+// each once, in the order of their first run. Mirrors
+// ShapeResultView::UsedFonts (shaping/shape_result_view.cc:383-391).
+func (r *ShapeResult) UsedFonts() []string {
+	var used []string
+	for i := range r.Runs {
+		if path := r.Runs[i].FontPath; !slices.Contains(used, path) {
+			used = append(used, path)
+		}
+	}
+	return used
+}
 
 // positionsForOffsets returns, for each byte offset of a text of textLen
 // bytes, the distance from the start of the text to the cluster the offset

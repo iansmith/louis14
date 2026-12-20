@@ -96,9 +96,8 @@ func baseFontAscentFromSubLine(
 // ruby_utils.cc:82-107 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the
 // normalized typo ascent and descent of the fonts the run is drawn in,
 // each rounded up and capped at the primary font's height
-// (GetFloatFontHeight, platform/fonts/font_metrics.h:131-158). louis14
-// draws a run in one font (resolveFontPathForRun), so that font is the
-// run's used font.
+// (GetFloatFontHeight, platform/fonts/font_metrics.h:131-158): the fonts
+// of the run's shape result (usedFontPaths).
 func annotationEmHeightFromSubLine(
 	line *LineInfo,
 	wdm WritingDirectionMode,
@@ -129,15 +128,18 @@ func annotationEmHeightFromSubLine(
 			continue
 		}
 		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
-		var runPath string // unused on the central baseline
+		primaryPath := resolvePrimaryFontPath(r.Item.Style, fonts)
+		runPaths := []string{""} // the run's fonts are not read on the central baseline
 		if !centralBaseline {
-			runPath = resolveFontPathForRun(r.Item.Style, fonts, textContent, r.TextStart, r.TextEnd)
+			runPaths = usedFontPaths(r.Item.Style, fonts, textContent, r.TextStart, r.TextEnd)
 		}
-		a, d := computeEmHeight(fontSize, runPath, resolvePrimaryFontPath(r.Item.Style, fonts), fonts.Registry, centralBaseline)
-		if sidewaysVLR {
-			a, d = d, a
+		for _, runPath := range runPaths {
+			a, d := computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline)
+			if sidewaysVLR {
+				a, d = d, a
+			}
+			ascent, descent = max(ascent, a), max(descent, d)
 		}
-		ascent, descent = max(ascent, a), max(descent, d)
 	}
 	return ascent, descent
 }

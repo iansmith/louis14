@@ -5,6 +5,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // Box represents a CSS box in the fragment tree.
@@ -63,6 +64,12 @@ type Box struct {
 	// an odd BidiLevel.
 	TextNode  *html.Node
 	BidiLevel int
+
+	// TextShapeResult is a text box's shape result, its
+	// PhysicalFragment's: the fragment's text in logical order shaped with
+	// its Font. For an odd BidiLevel Text is that text reversed, and the
+	// result's offsets are not Text's.
+	TextShapeResult *text.ShapeResult
 
 	// IsVerticalText is true when text should be rendered vertically
 	// (writing-mode is vertical-rl, vertical-lr, sideways-rl, or sideways-lr).

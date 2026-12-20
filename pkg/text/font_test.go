@@ -156,3 +156,41 @@ func TestFontShapeArabicWithoutDirectionRun(t *testing.T) {
 		}
 	}
 }
+
+// A Hebrew letter of a monospace text is set in the monospace font that
+// has it, Liberation Mono, at the advance of every other monospace glyph of
+// that font: the script's row of genericFontFamilySettings.
+func TestFontShapeHebrewInMonospaceFallsBackToMonospace(t *testing.T) {
+	fc := DefaultFontConfig()
+	mono := fc.FontPathForFamilyWithSynthesis("monospace", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
+	liberationMono := bundled("LiberationMono-Regular.ttf")
+	const shin = "\u05E9"
+	if GlyphForCharacter(mono, 20, '\u05E9') != 0 || GlyphForCharacter(liberationMono, 20, '\u05E9') == 0 {
+		t.Fatal("test premise: U+05E9 is in Liberation Mono and not in the monospace font")
+	}
+	f := fc.NewFont("monospace", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
+	r := f.Shape("1"+shin, nil, 20, nil)
+	if got, want := runFonts(r), []string{mono, liberationMono}; !slices.Equal(got, want) {
+		t.Fatalf("run fonts = %v, want %v", got, want)
+	}
+	if got, want := r.UsedFonts(), []string{mono, liberationMono}; !slices.Equal(got, want) {
+		t.Errorf("UsedFonts = %v, want %v", got, want)
+	}
+}
+
+// Upright vertical text advances by the vertical advance of each
+// character's own font.
+func TestFontUprightVerticalAdvancesFallBackPerCharacter(t *testing.T) {
+	fc := DefaultFontConfig()
+	serif := bundled("LiberationSerif-Regular.ttf")
+	const alpha = "\u03B1"
+	got := fc.NewFontForPath(fc.Ahem).UprightVerticalAdvances("X"+alpha+"X", 20)
+	want := []float64{
+		UprightVerticalAdvances("X", 20, fc.Ahem)[0],
+		UprightVerticalAdvances(alpha, 20, serif)[0],
+		UprightVerticalAdvances("X", 20, fc.Ahem)[0],
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("advances = %v, want %v: Ahem, Liberation Serif, Ahem", got, want)
+	}
+}

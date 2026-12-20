@@ -4,6 +4,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // LayoutResult is the immutable output of a layout algorithm.
@@ -665,6 +666,15 @@ type PhysicalFragment struct {
 
 	// TextContent holds the rendered text for text fragments.
 	TextContent string
+
+	// TextShapeResult is a text fragment's shape result: TextContent
+	// shaped with the fragment's Font, one run for each font a stretch of
+	// it is set in. Paint draws each run in the run's font. Mirrors
+	// FragmentItem::TextShapeResult (core/layout/inline/fragment_item.cc:
+	// 559-565 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), a
+	// ShapeResultView there; louis14's fragment has its own result
+	// (textShapeResult).
+	TextShapeResult *text.ShapeResult
 
 	// BidiLevel is the resolved UAX#9 bidi embedding level for text fragments.
 	// 0 = LTR, 1 = RTL. Used by the renderer to draw RTL text in visual order.

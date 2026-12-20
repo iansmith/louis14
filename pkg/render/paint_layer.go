@@ -314,6 +314,13 @@ type PaintLayer struct {
 	// identity.
 	FontVariantAlternates []textshape.FontFeature
 
+	// font is the Font the layer's text is shaped with, made when first
+	// asked for (Renderer.fontOfLayer). shapeResults keeps the shape
+	// results of the texts of the layer that are not its fragment's own
+	// (Renderer.fontRuns).
+	font         *text.Font
+	shapeResults map[string]*text.ShapeResult
+
 	// Text emphasis marks (small marks above/below each character):
 	TextEmphasisMark  string    // resolved mark character ("●", "•", etc.); "" = none
 	TextEmphasisColor css.Color // defaults to currentColor

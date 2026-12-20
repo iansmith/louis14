@@ -237,8 +237,13 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // scriptFontFamilies are the families of one script in
 // genericFontFamilySettings: Blink's GenericFontFamilySettings::Standard
 // and ::Fixed for the script.
+//
+// fixedFont, when set, is the bundled file of the fixed font by weight and
+// slope, in place of fixed: a font resolveBuiltinFamily has no family name
+// for.
 type scriptFontFamilies struct {
 	standard, fixed string
+	fixedFont       func(bold, italic bool) string
 }
 
 // genericFontFamilySettings is the per-script fallback family table, by
@@ -251,8 +256,16 @@ type scriptFontFamilies struct {
 // fonts, which the bundled Liberation and Atkinson Mono files stand for.
 // The bundled fonts have Latin, Greek and Cyrillic; a font bundled for
 // another script gets its row here.
+//
+// Hebrew: the monospace font of the wpt.fyi runners with Hebrew letters is
+// Liberation Mono (fontconfig's answer for a monospace description), which
+// is bundled; the "monospace" family itself is Atkinson Hyperlegible Mono
+// here, which has none. Liberation Serif has Hebrew for the standard font.
 var genericFontFamilySettings = map[string]scriptFontFamilies{
 	kScriptCommon: {standard: "Times New Roman", fixed: "monospace"},
+	"Hebrew": {standard: "Times New Roman", fixedFont: func(bold, italic bool) string {
+		return liberationPath(defaultFontsDir(), "Mono", bold, italic)
+	}},
 }
 
 // fallbackFontForCharacter returns the path of the fallback font for c
@@ -273,10 +286,13 @@ func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if !ok {
 		families = genericFontFamilySettings[kScriptCommon]
 	}
+	bold, italic := l.lastFontFace()
 	family := families.standard
 	if l.mono {
+		if families.fixedFont != nil {
+			return families.fixedFont(bold, italic)
+		}
 		family = families.fixed
 	}
-	bold, italic := l.lastFontFace()
 	return l.fc.resolveBuiltinFamily(family, bold, italic)
 }

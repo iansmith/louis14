@@ -2984,7 +2984,7 @@ func createLineBoxEx(
 			// fragments since the rasterizer draws each text fragment at a
 			// fixed inline offset, while Blink mutates per-glyph offsets in
 			// ShapeResult.
-			fontPath := resolveFontPath(rStyle, fonts)
+			font := resolveFont(rStyle, fonts)
 			// CSS 2.1 §9.4.3: text moves by the relative offsets of the
 			// inline boxes enclosing it (relativeOffset). The block container
 			// is not one of them: its own parent shifts it.
@@ -3000,6 +3000,7 @@ func createLineBoxEx(
 					}, wdm.WM)),
 					Type:             FragmentText,
 					TextContent:      piece,
+					TextShapeResult:  textShapeResult(piece, rStyle, r.Item.BidiLevel, fonts),
 					TextNode:         r.Item.Node,
 					BidiLevel:        r.Item.BidiLevel,
 					Node:             parentNode,
@@ -3042,11 +3043,11 @@ func createLineBoxEx(
 				}
 				// Measure once for the space character; Ahem at 16px is 16px.
 				features := text.GetFontFeatures(rStyle)
-				spaceWidth := measureTextContent(" ", fontSize, fontPath, features, letterSpacing, 0, false)
+				spaceWidth := measureTextContent(" ", fontSize, font, features, letterSpacing, 0, false)
 				piecePos := inlinePos
 				pieces := strings.Split(content, " ")
 				for i, piece := range pieces {
-					pieceWidth := measureTextContent(piece, fontSize, fontPath, features, letterSpacing, 0, false)
+					pieceWidth := measureTextContent(piece, fontSize, font, features, letterSpacing, 0, false)
 					if i > 0 {
 						// Emit a "space" fragment for inter-word painting
 						// continuity (carries any decoration). Empty content
@@ -3475,10 +3476,12 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 		// Under line-height: normal, each font the run is drawn in joins
 		// with its own line-spacing leading (AccumulateUsedFonts,
 		// :248-264, called per text item by LogicalLineBuilder,
-		// logical_line_builder.cc:239-240). louis14 draws a run in one
-		// font, chosen by its first character's coverage.
+		// logical_line_builder.cc:239-240).
 		if rStyle == nil || rStyle.IsLineHeightNormal() {
-			if usedPath := resolveFontPathForRun(rStyle, fonts, textContent, r.TextStart, r.TextEnd); usedPath != primaryPath {
+			for _, usedPath := range usedFontPaths(rStyle, fonts, textContent, r.TextStart, r.TextEnd) {
+				if usedPath == primaryPath {
+					continue
+				}
 				ua, ud := leadingAscentDescent(fontSize, usedPath, text.FontHeightFromFont(fontSize, usedPath, fonts.Registry), fonts.Registry, wdm, centralBaseline)
 				ascent, descent = max(ascent, ua), max(descent, ud)
 			}
