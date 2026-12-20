@@ -78,7 +78,7 @@ func createTransformOperation(name, rawArgs string, ctx calcContext) TransformOp
 		if len(args) > 2 || (name != "scale" && len(args) != 1) {
 			return nil
 		}
-		first, ok := parseScaleFactor(args[0])
+		first, ok := parseScaleFactor(args[0], ctx)
 		if !ok {
 			return nil
 		}
@@ -90,7 +90,7 @@ func createTransformOperation(name, rawArgs string, ctx calcContext) TransformOp
 		}
 		sy := first
 		if len(args) > 1 {
-			if sy, ok = parseScaleFactor(args[1]); !ok {
+			if sy, ok = parseScaleFactor(args[1], ctx); !ok {
 				return nil
 			}
 		}
@@ -99,7 +99,7 @@ func createTransformOperation(name, rawArgs string, ctx calcContext) TransformOp
 		if len(args) != 1 {
 			return nil
 		}
-		sz, ok := transformNumber(args[0])
+		sz, ok := parseScaleFactor(args[0], ctx)
 		if !ok {
 			return nil
 		}
@@ -108,9 +108,9 @@ func createTransformOperation(name, rawArgs string, ctx calcContext) TransformOp
 		if len(args) != 3 {
 			return nil
 		}
-		sx, okx := transformNumber(args[0])
-		sy, oky := transformNumber(args[1])
-		sz, okz := transformNumber(args[2])
+		sx, okx := parseScaleFactor(args[0], ctx)
+		sy, oky := parseScaleFactor(args[1], ctx)
+		sz, okz := parseScaleFactor(args[2], ctx)
 		if !okx || !oky || !okz {
 			return nil
 		}

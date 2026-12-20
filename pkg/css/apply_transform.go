@@ -138,7 +138,7 @@ func (s *Style) convertIndependentTransform(i int) TransformOperation {
 			return op
 		}
 	case 2:
-		if op := convertScale(parts); op != nil {
+		if op := convertScale(parts, s.cssToLengthConversionData()); op != nil {
 			return op
 		}
 	}
@@ -232,13 +232,13 @@ func convertRotate(parts []string) *RotateTransformOperation {
 
 // convertScale mirrors StyleBuilderConverter::ConvertScale: one to three
 // numbers or percentages, y defaulting to x, as kScale3D.
-func convertScale(parts []string) *ScaleTransformOperation {
-	if len(parts) > 3 {
+func convertScale(parts []string, ctx calcContext) *ScaleTransformOperation {
+	if len(parts) == 0 || len(parts) > 3 {
 		return nil
 	}
 	v := []float64{1, 1, 1}
 	for i, p := range parts {
-		f, ok := parseScaleFactor(p)
+		f, ok := parseScaleFactor(p, ctx)
 		if !ok {
 			return nil
 		}

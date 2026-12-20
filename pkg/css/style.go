@@ -3081,6 +3081,20 @@ func allShorthandCovers(prop string) bool {
 	return cssLonghandProperties[prop] && prop != "direction" && prop != "unicode-bidi"
 }
 
+// absentPropertyInitialValues is the initial value, as text, of properties
+// that Style keeps at their initial value by not holding them, for a reader
+// that needs the value itself: the underlying value of an animation
+// (cssInterpolationEnvironment.underlyingValue). Each is
+// ComputedStyleInitialValues' (InitialOpacity, InitialTransform, InitialScale;
+// core/css/css_properties.json5 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// and equals its getter's absent-property fallback. It lists the properties a
+// reader has needed so far, not every property.
+var absentPropertyInitialValues = map[string]string{
+	"opacity":   "1",
+	"scale":     "none",
+	"transform": "none",
+}
+
 // nonDefaultInitialValues maps CSS longhand properties whose `initial` /
 // `unset` resolution must store the canonical initial value explicitly,
 // rather than deleting the property and relying on the getter fallback.
@@ -9616,17 +9630,33 @@ func inheritComputedValue(style, parentStyle *Style, property string) {
 // (computed_style.h:2128-2130 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) HasTransformOperations() bool { return !s.Transform().IsEmpty() }
 
-// parseScaleFactor parses a scale() / scaleX() / scaleY() argument as a
-// unitless number or a <percentage> (pct/100). Mirrors Blink's
-// transform_builder.cc scale handling (@ 5e86b772), which resolves scale
-// factors via CSSPrimitiveValue::ComputeNumber for both forms, per CSS
-// Transforms L1 §funcdef-scale.
-func parseScaleFactor(val string) (float64, bool) {
+// parseScaleFactor parses a scale factor — an argument of scale(), scaleX(),
+// scaleY(), scaleZ() or scale3d(), or a component of the scale property — as
+// a unitless number or a <percentage> (pct/100); ctx resolves the relative
+// lengths of a math function. Mirrors Blink's scale handling
+// (core/css/resolver/transform_builder.cc:137-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which resolves scale factors via
+// CSSPrimitiveValue::ComputeNumber for both forms, per CSS Transforms L1
+// §funcdef-scale.
+func parseScaleFactor(val string, ctx calcContext) (float64, bool) {
 	if pct, ok := ParsePercentage(val); ok {
 		return pct / 100, true
 	}
 	if num, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
 		return num, true
+	}
+	// A math function: CSSPrimitiveValue::ComputeNumber
+	// (core/css/css_primitive_value.cc:377-384 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The grammar is
+	// ConsumeNumberOrPercent's (Scale::ParseSingleValue,
+	// core/css/properties/longhands/longhands_custom.cc:8777-8790 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if IsMathFunction(val) {
+		stream := NewCSSParserTokenStream(strings.TrimSpace(val))
+		numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
+		if v := consumeMathFunction(stream, ValueRangeAll, true, numberOrPercent); v != nil && stream.AtEnd() {
+			return v.ComputeNumber(ctx)
+		}
 	}
 	return 0, false
 }

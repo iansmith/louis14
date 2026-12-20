@@ -1,6 +1,7 @@
 package css
 
 import (
+	"math"
 	"reflect"
 	"testing"
 
@@ -360,5 +361,177 @@ func TestKeyframeVar_CycleIsUnderlying(t *testing.T) {
 	got := sampleKeyframes(t, "opacity", "var(--a)", "var(--a)", 0.5, base)
 	if got != "0.25" {
 		t.Errorf("opacity = %q, want the underlying 0.25", got)
+	}
+}
+
+// --- LOU-594: the scale property in a keyframe ------------------------------
+
+// assertScaleEqual checks that the scale value computes to (x, y, z).
+func assertScaleEqual(t *testing.T, value string, x, y, z float64) {
+	t.Helper()
+	s := NewStyle()
+	s.Set("scale", value)
+	op := s.Scale()
+	if op == nil {
+		t.Errorf("scale: %s computes to none, want (%v, %v, %v)", value, x, y, z)
+		return
+	}
+	if op.X != x || op.Y != y || op.Z != z {
+		t.Errorf("scale: %s = (%v, %v, %v), want (%v, %v, %v)", value, op.X, op.Y, op.Z, x, y, z)
+	}
+}
+
+// A scale factor may be a math function: StyleBuilderConverter::ConvertScale
+// reads each one with CSSPrimitiveValue::ComputeNumber, which evaluates a
+// math function and divides a percentage by 100
+// (core/css/resolver/style_builder_converter.cc:3402-3426 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// core/css/css_primitive_value.cc:377-384 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestConvertScale_MathFunctionFactor(t *testing.T) {
+	for _, tc := range []struct {
+		scale   string
+		x, y, z float64
+	}{
+		{"calc(3)", 3, 3, 1},
+		{"calc(1 + 1) calc(0.5 * 3)", 2, 1.5, 1},
+		{"calc(50% * 3)", 1.5, 1.5, 1},
+		{"2 3 calc(2 * 2)", 2, 3, 4},
+	} {
+		assertScaleEqual(t, tc.scale, tc.x, tc.y, tc.z)
+	}
+	// A length is not a scale factor.
+	s := NewStyle()
+	s.Set("scale", "calc(3px)")
+	if op := s.Scale(); op != nil {
+		t.Errorf("scale: calc(3px) = %+v, want none", op)
+	}
+	assertTransformsEqual(t, "scale(calc(3))", "scale(3)")
+	// A value with no factor is not a scale value.
+	if op := convertScale(nil, calcContext{}); op != nil {
+		t.Errorf("convertScale of no factor = %+v, want nil", op)
+	}
+}
+
+// scale interpolates as three numbers, `none` taking the identity (1, 1, 1)
+// when the other endpoint has a value. Mirrors CSSScaleInterpolationType::
+// MaybeConvertValue and MaybeMergeSingles
+// (core/animation/css_scale_interpolation_type.cc:194-241, :259-276 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestKeyframeScale_InterpolatesAsThreeNumbers(t *testing.T) {
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "none", "3", 0.5, nil), 2, 2, 1)
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "3", "none", 0.25, nil), 2.5, 2.5, 1)
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "1 2", "3 4 5", 0.5, nil), 2, 3, 3)
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "1", "calc(3)", 0.5, nil), 2, 2, 1)
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "100%", "300%", 0.5, nil), 2, 2, 1)
+	if got := sampleKeyframes(t, "scale", "none", "none", 0.5, nil); got != "none" {
+		t.Errorf("scale none->none = %q, want none", got)
+	}
+	// InterpolableNumber::Interpolate is from * (1 - progress) + to * progress
+	// (core/animation/interpolable_value.cc:105-115 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which stays finite between
+	// two factors clamped to the largest double.
+	assertScaleEqual(t, sampleKeyframes(t, "scale", "calc(-1 / 0)", "calc(1 / 0)", 0.5, nil), 0, 0, 1)
+}
+
+// A keyframe that does not declare an animated property is a neutral
+// keyframe: it takes the underlying value, which is the property's initial
+// value when the element's style does not set the property. Mirrors
+// CSSInterpolationType::MaybeConvertSingleInternal returning
+// MaybeConvertNeutral for a keyframe with no value, over the underlying value
+// CSSInterpolationType::MaybeConvertUnderlyingValue reads from the base
+// ComputedStyle (core/animation/css_interpolation_type.cc:251-252, :414-419 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationNeutralKeyframeIsInitialValue(t *testing.T) {
+	// css-transforms/scale-animation-with-var-001.html.
+	s := styleOfSoleDiv(t, `<style>
+@keyframes k { to { scale: var(--scale-to); } }
+div { --percentage: 3; --scale-to: calc(var(--percentage)); animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	got, _ := s.Get("scale")
+	assertScaleEqual(t, got, 2, 2, 1)
+
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { 50% { scale: 3 5; } }
+div { animation: k linear 2s -0.5s paused; }
+</style><div></div>`)
+	got, _ = s.Get("scale")
+	assertScaleEqual(t, got, 2, 3, 1)
+
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { to { opacity: 0; } }
+div { animation: k linear 2s -0.5s paused; }
+</style><div></div>`)
+	if got := opacityOf(t, s); got != 0.75 {
+		t.Errorf("opacity = %v, want 0.75 (from the initial 1)", got)
+	}
+
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { to { transform: translateX(100px); } }
+div { animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	got, _ = s.Get("transform")
+	assertTransformsEqual(t, got, "translateX(50px)")
+
+	// A declared underlying value still wins over the initial value.
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { to { scale: 4; } }
+div { scale: 2; animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	got, _ = s.Get("scale")
+	assertScaleEqual(t, got, 3, 3, 1)
+}
+
+// Every scale function reads its factors with ComputeNumber: scaleZ() and
+// scale3d() take a math function and a percentage like scale()
+// (core/css/resolver/transform_builder.cc:137-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the grammar is
+// ConsumeNumberOrPercent / ConsumeNumbersOrPercents,
+// core/css/properties/css_parsing_utils.cc:9486-9549 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCreateTransformOperation_ScaleZAndScale3dMathFunctionFactor(t *testing.T) {
+	assertTransformsEqual(t, "scaleZ(calc(2))", "scaleZ(2)")
+	assertTransformsEqual(t, "scaleZ(50%)", "scaleZ(0.5)")
+	assertTransformsEqual(t, "scale3d(calc(2), 50%, calc(1 + 2))", "scale3d(2, 0.5, 3)")
+}
+
+// A factor's math function resolves its relative lengths against the element
+// (ComputeNumber takes the CSSToLengthConversionData), and its result is
+// clamped to a finite double (CSSMathFunctionValue::ComputeNumber,
+// core/css/css_math_function_value.cc:99-114 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestConvertScale_MathFunctionFactorResolvesLengthsAndClamps(t *testing.T) {
+	s := NewStyle()
+	s.Set("font-size", "32px")
+	s.Set("scale", "calc(sign(1em - 20px))")
+	if op := s.Scale(); op == nil || op.X != 1 {
+		t.Errorf("scale: calc(sign(1em - 20px)) at 32px = %+v, want x = 1", op)
+	}
+	assertScaleEqual(t, "calc(1 / 0)", math.MaxFloat64, math.MaxFloat64, 1)
+}
+
+// A property's keyframes are the keyframes that declare it; a neutral
+// keyframe is added only at offset 0 or 1, when the property's first or last
+// keyframe is not there. A keyframe between them that does not declare the
+// property is not one of its keyframes. Mirrors
+// KeyframeEffectModelBase::EnsureKeyframeGroups and
+// PropertySpecificKeyframeGroup::AddSyntheticKeyframeIfRequired
+// (core/animation/keyframe_effect_model.cc:509-553, :846-865 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSAnimationKeyframeWithoutPropertyIsNotNeutral(t *testing.T) {
+	s := styleOfSoleDiv(t, `<style>
+@keyframes k { from { opacity: 0; } 50% { color: red; } to { opacity: 0; } }
+div { animation: k linear 2s -1s paused; }
+</style><div></div>`)
+	if got := opacityOf(t, s); got != 0 {
+		t.Errorf("opacity = %v, want 0 (the 50%% keyframe does not declare opacity)", got)
+	}
+
+	s = styleOfSoleDiv(t, `<style>
+@keyframes k { from { opacity: 0; } 50% { color: red; } to { opacity: 1; } }
+div { opacity: 0.9; animation: k linear 2s -0.5s paused; }
+</style><div></div>`)
+	if got := opacityOf(t, s); got != 0.25 {
+		t.Errorf("opacity = %v, want 0.25 (0 to 1, not through the underlying 0.9)", got)
 	}
 }

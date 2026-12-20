@@ -425,10 +425,10 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 		byOffset[1] = &Keyframe{Offset: 1, Declarations: map[string]string{}, Easing: defaultEasing}
 		offsets = append(offsets, 1)
 	}
-	// For every property in the effect, ensure offset 0 and offset 1 carry a
-	// value: if absent, mark it as "neutral" (underlying value). We represent
-	// neutral by simply not putting the property in that keyframe's
-	// Declarations — ResolveKeyframeStyle then falls back to the base style.
+	// A property the offset 0 or offset 1 keyframe does not declare is
+	// neutral there (the underlying value): cssInterpolationEnvironment.
+	// interpolate reads it from the base style. A keyframe at another offset
+	// that does not declare the property is not a keyframe of the property.
 
 	sort.Float64s(offsets)
 	for _, off := range offsets {
@@ -697,9 +697,7 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 	// Clamp progress into [0,1].
 	simpleProgress = math.Max(0, math.Min(simpleProgress, 1))
 
-	// Build the per-property keyframe list: offset -> value, using the base
-	// (underlying) value for any keyframe (including synthesized
-	// boundaries) that does not declare this property.
+	// Build the per-property keyframe list: offset -> value.
 	type pkf struct {
 		offset float64
 		value  string
@@ -709,15 +707,18 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 	for _, kf := range eff.Keyframes {
 		v, ok := kf.Declarations[prop]
 		if !ok {
-			// Neutral value: the underlying computed value. Required for
-			// synthesized from/to (e.g. @keyframes bg { 50%{...} }).
-			if base != nil {
-				if bv, bok := base.Get(prop); bok {
-					v = bv
-					ok = true
-				}
+			// A property's keyframes are those that declare it, with a
+			// neutral keyframe (the underlying value) only at offset 0 or
+			// 1 when its first or last keyframe is not there. eff holds a
+			// keyframe at both offsets. Mirrors
+			// KeyframeEffectModelBase::EnsureKeyframeGroups and
+			// PropertySpecificKeyframeGroup::AddSyntheticKeyframeIfRequired
+			// (core/animation/keyframe_effect_model.cc:509-553, :846-865 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if kf.Offset != 0 && kf.Offset != 1 {
+				continue
 			}
-			if !ok {
+			if v, ok = env.underlyingValue(prop); !ok {
 				continue
 			}
 		}
@@ -784,6 +785,28 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		return interpolateValue(prop, lo.value, hi.value, eased, base), true
 	}
 	return "", false
+}
+
+// underlyingValue returns the underlying value of prop, which a neutral
+// keyframe (one that does not declare prop) takes: the base style's value, or
+// the property's initial value when the base style does not hold the property
+// and absentPropertyInitialValues has it. false with no base style, or when the
+// initial value is not known here. Mirrors
+// CSSInterpolationType::MaybeConvertSingleInternal returning
+// MaybeConvertNeutral for a keyframe with no value, over the underlying value
+// CSSInterpolationType::MaybeConvertUnderlyingValue reads from the base
+// ComputedStyle, which holds every property
+// (core/animation/css_interpolation_type.cc:251-252, :414-419 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (env *cssInterpolationEnvironment) underlyingValue(prop string) (string, bool) {
+	if env.base == nil {
+		return "", false
+	}
+	if v, ok := env.base.Get(prop); ok {
+		return v, true
+	}
+	v, ok := absentPropertyInitialValues[prop]
+	return v, ok
 }
 
 // offsetOrSelf returns the keyframe's offset (helper to keep ResolveKeyframeStyle
@@ -862,6 +885,12 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	// matrix-interpolation failure path (progress < 0.5 ? from : to).
 	if prop == "transform" {
 		if interp, ok := interpolateTransformList(from, to, t, styleConversionData(base)); ok {
+			return interp
+		}
+	}
+	// The scale property: three numbers (CSSScaleInterpolationType).
+	if prop == "scale" {
+		if interp, ok := interpolateScale(from, to, t, styleConversionData(base)); ok {
 			return interp
 		}
 	}
@@ -1024,6 +1053,57 @@ func interpolateTransformList(from, to string, t float64, ctx calcContext) (stri
 		return "", false
 	}
 	return blended.CSSText(), true
+}
+
+// interpolateScale blends two values of the scale property as three numbers.
+// Mirrors CSSScaleInterpolationType
+// (core/animation/css_scale_interpolation_type.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): MaybeConvertValue (:194-241)
+// converts one to three factors to (x, y, z), a single factor being a 2D
+// scale; `none` is the empty list (CreateInterpolationValue, :158-168), which
+// MaybeMergeSingles (:259-276) replaces by the identity (1, 1, 1) when the
+// other endpoint has a value; ApplyStandardPropertyValue (:319-336) sets a
+// kScale3D operation, or none for the empty list. It reports false for an
+// endpoint that is not a scale value.
+func interpolateScale(from, to string, t float64, ctx calcContext) (string, bool) {
+	start, startNone, ok := scaleInterpolationValue(from, ctx)
+	if !ok {
+		return "", false
+	}
+	end, endNone, ok := scaleInterpolationValue(to, ctx)
+	if !ok {
+		return "", false
+	}
+	if startNone && endNone {
+		return "none", true
+	}
+	var parts [3]string
+	for i := range start {
+		parts[i] = formatNum(interpolateNumber(start[i], end[i], t))
+	}
+	return strings.Join(parts[:], " "), true
+}
+
+// interpolateNumber mirrors InterpolableNumber::Interpolate
+// (core/animation/interpolable_value.cc:105-115 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Unlike blendNumber it cannot
+// overflow between two finite numbers.
+func interpolateNumber(from, to, progress float64) float64 {
+	return from*(1-progress) + to*progress
+}
+
+// scaleInterpolationValue converts a value of the scale property to its three
+// factors; isNone says the value is `none`, whose factors are the identity.
+func scaleInterpolationValue(val string, ctx calcContext) (factors [3]float64, isNone, ok bool) {
+	val = strings.TrimSpace(val)
+	if val == "none" {
+		return [3]float64{1, 1, 1}, true, true
+	}
+	op := convertScale(splitShorthandParts(val), ctx)
+	if op == nil {
+		return factors, false, false
+	}
+	return [3]float64{op.X, op.Y, op.Z}, false, true
 }
 
 // styleConversionData returns the element's length conversion data, or the
