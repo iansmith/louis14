@@ -21,6 +21,12 @@ import (
 // consolidate, the indexed setter), SVGTransform's set* methods
 // (svg_transform.idl:42-47), SVGMatrix's setters and methods
 // (svg_matrix.idl), and the interface objects are not exposed.
+//
+// Two more differences from Blink, both from louis14 having no interface
+// prototypes and no attribute-change hook here: the IDL attributes and
+// constants are own properties of each object, not prototype members; and
+// an item's SVGTransform object is replaced when the attribute's value
+// changes, not at every write of the attribute.
 
 // hasSVGTransformAttribute reports whether node has the `transform` IDL
 // attribute: an SVG element whose interface inherits SVGGraphicsElement

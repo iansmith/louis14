@@ -157,9 +157,8 @@ func buildSVGTransformFunction(name string, args []float64) (SVGTransform, bool)
 // svgTransformParser is a tiny tokenizer over the SVG transform
 // attribute string. Mirrors the structure of Blink's parsing in
 // SVGTransformList::ParseInternal (svg_transform_list.cc:358-403):
-// cursor-based, lenient on whitespace and
-// commas, strict on grammar (unknown function or wrong arity fails
-// the parse).
+// cursor-based, lenient on whitespace, strict on grammar (unknown
+// function, wrong arity or a stray comma fails the parse).
 type svgTransformParser struct {
 	src string
 	i   int
@@ -176,13 +175,8 @@ func (p *svgTransformParser) consume(b byte) bool {
 }
 
 func (p *svgTransformParser) skipWhitespace() {
-	for !p.atEnd() {
-		switch p.src[p.i] {
-		case ' ', '\t', '\n', '\r', '\f':
-			p.i++
-		default:
-			return
-		}
+	for !p.atEnd() && isSVGSpace(p.src[p.i]) {
+		p.i++
 	}
 }
 
