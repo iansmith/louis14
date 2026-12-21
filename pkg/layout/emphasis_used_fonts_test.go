@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -13,18 +14,22 @@ import (
 // core/layout/inline/ruby_utils.cc:36-79 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestEmphasisAnnotationMetricsOfFallbackFont(t *testing.T) {
+	const p = `<!doctype html><p style="font:16px serif;text-emphasis:filled">`
+	// A justified ruby base is painted in pieces, each with the metrics of
+	// the whole text.
+	const justified = p + `<ruby style="ruby-align:space-between;ruby-position:under">ab 漢字<rt style="text-emphasis:none">a much longer annotation</rt></ruby>`
 	for _, tc := range []struct {
-		text string
-		want float64
-	}{{"ab", -1}, {"漢字", 0}} {
-		doc, err := html.Parse(`<!doctype html><p style="font:16px serif;text-emphasis:filled">` + tc.text)
+		page, text string
+		want       float64
+	}{{p + "ab", "ab", -1}, {p + "漢字", "漢字", 0}, {justified, "漢字", 0}, {justified, "ab ", 0}} {
+		doc, err := html.Parse(tc.page)
 		if err != nil {
 			t.Fatal(err)
 		}
 		found := false
 		var walk func(b *Box)
 		walk = func(b *Box) {
-			if b.Text == tc.text {
+			if b.Text == tc.text || b.Text == strings.TrimSpace(tc.text) {
 				found = true
 				if got := b.AnnotationMetrics.Ascent; got != tc.want {
 					t.Errorf("%s: annotation ascent = %v, want %v", tc.text, got, tc.want)
@@ -38,7 +43,7 @@ func TestEmphasisAnnotationMetricsOfFallbackFont(t *testing.T) {
 			walk(b)
 		}
 		if !found {
-			t.Errorf("no box for %s", tc.text)
+			t.Errorf("%s: no box for %q", tc.page, tc.text)
 		}
 	}
 }
