@@ -423,9 +423,15 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 }
 
 // uprightVerticalGlyphShaper shapes upright text of a vertical writing mode
-// top to bottom; a glyph advances by its font's vertical advance
-// (UprightVerticalAdvances).
-func uprightVerticalGlyphShaper(fontSize float64) glyphShaper {
+// top to bottom with the style's features; a glyph advances by its font's
+// vertical advance (UprightVerticalAdvances). Blink adds no vertical
+// feature of its own: it sets the buffer direction (RangeContext::
+// HarfBuzzDirection, platform/fonts/shaping/harfbuzz_shaper.cc:250-260;
+// hb_buffer_set_direction, :341) and hands the description's features to
+// hb_shape_full (:324-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// HarfBuzz enables vert for a vertical buffer before it adds those
+// features, so the author's value of vert replaces the default.
+func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
 	verticalData := func(fontPath string) openTypeVerticalData {
 		return fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData()
 	}
@@ -436,7 +442,7 @@ func uprightVerticalGlyphShaper(fontSize float64) glyphShaper {
 		if m.FontID < 0 {
 			return nil, false
 		}
-		run, err := getLayout().ShapeText(textshape.ShapingParams{Text: text, FontID: m.FontID, Direction: textshape.TTB})
+		run, err := getLayout().ShapeText(textshape.ShapingParams{Text: text, FontID: m.FontID, Direction: textshape.TTB, Features: features})
 		if err != nil {
 			return nil, false
 		}

@@ -429,11 +429,15 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 // layer is the text's paint layer, which has the Font the text is shaped
 // with and the text fragment's shape result (fontRuns); nil for a text
 // drawn in the one font of its font ID.
+//
+// uprightVertical is set for an upright character of a vertical line
+// (uprightVerticalFeatureInputs).
 type fontFeatureInputs struct {
-	features   []textshape.FontFeature
-	settings   []textshape.FontFeature
-	alternates []textshape.FontFeature
-	layer      *PaintLayer
+	features        []textshape.FontFeature
+	settings        []textshape.FontFeature
+	alternates      []textshape.FontFeature
+	layer           *PaintLayer
+	uprightVertical bool
 }
 
 // featureInputs returns the layer's fontFeatureInputs.
@@ -446,16 +450,28 @@ func (layer *PaintLayer) featureInputs() fontFeatureInputs {
 	}
 }
 
+// uprightVerticalFeatureInputs returns the layer's fontFeatureInputs for
+// its upright characters in a vertical line: shapeFeatures makes the list
+// text.UprightVerticalFeatures, which selects the glyph of the
+// top-to-bottom shape layout measured.
+func (layer *PaintLayer) uprightVerticalFeatureInputs() fontFeatureInputs {
+	in := layer.featureInputs()
+	in.uprightVertical = true
+	return in
+}
+
 // shapeFeatures is the final feature list a run shaped with fontID uses:
 // the face's ResolvedFeatures, then the run's own features. Mirrors
 // ShapeRange inserting current_font->PlatformData().ResolvedFeatures()
 // before the font's features (platform/fonts/shaping/harfbuzz_shaper.cc:
 // 327-340 @ 5992657f556bcd9d207a4aca187488462f027cab). The resolved
 // features are keyed to the face that shapes the run (fontID), so a
-// fallback face gets its own.
+// fallback face gets its own. An upright character of a vertical line has
+// text.UprightVerticalFeatures of the list: the shaper's vertical default
+// goes ahead of the face's features too.
 func (r *Renderer) shapeFeatures(fontID int32, in fontFeatureInputs) []textshape.FontFeature {
 	hasDescriptors := r.hasFaceFeatureSettings.Load()
-	if !hasDescriptors && len(in.alternates) == 0 {
+	if !hasDescriptors && len(in.alternates) == 0 && !in.uprightVertical {
 		return in.features
 	}
 	var memo []shapeFeaturesMemoEntry
@@ -477,6 +493,9 @@ func (r *Renderer) shapeFeatures(fontID int32, in fontFeatureInputs) []textshape
 	if resolved := resolveFontFeatures(descriptor, in.settings, in.alternates); len(resolved) > 0 {
 		result = append(resolved, in.features...) // resolved never aliases an input
 	}
+	if in.uprightVertical {
+		result = text.UprightVerticalFeatures(result)
+	}
 	next := make([]shapeFeaturesMemoEntry, 0, shapeFeaturesMemoSize)
 	next = append(next, shapeFeaturesMemoEntry{fontID: fontID, in: in, result: result})
 	next = append(next, memo[:min(len(memo), shapeFeaturesMemoSize-1)]...)
@@ -497,9 +516,10 @@ type shapeFeaturesMemoEntry struct {
 
 // sameAs reports whether in and o are the same description inputs: the
 // same slices (a PaintLayer's feature lists are built once and never
-// modified), compared by identity.
+// modified), compared by identity, for the same orientation.
 func (in fontFeatureInputs) sameAs(o fontFeatureInputs) bool {
-	return sameFeatureSlice(in.features, o.features) &&
+	return in.uprightVertical == o.uprightVertical &&
+		sameFeatureSlice(in.features, o.features) &&
 		sameFeatureSlice(in.settings, o.settings) &&
 		sameFeatureSlice(in.alternates, o.alternates)
 }
@@ -5413,8 +5433,9 @@ func uprightAdvanceExtent(advances []float64, layer *PaintLayer, includeTrailing
 // uprightVerticalAdvances is the physical Y distance drawTextSegment's own
 // IsVerticalText per-character paint loop (render.go, a few hundred lines
 // below) advances for each rune of str: layout's unsnapped upright advances,
-// text.Font.UprightVerticalAdvances — the per-glyph vertical advances of the
-// shape result Blink paints (HarfBuzzGetGlyphVerticalAdvance,
+// text.Font.UprightVerticalAdvances with the features layout shaped with
+// — the per-glyph vertical advances of the shape result Blink paints
+// (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
 // 5992657f556bcd9d207a4aca187488462f027cab) — plus layer.LetterSpacing per
 // rune (that loop has no WordSpacing effect at all). Shared by the paint
@@ -5425,7 +5446,7 @@ func uprightAdvanceExtent(advances []float64, layer *PaintLayer, includeTrailing
 // (text.Font.MeasureTextVertical), the glyphs never paint past the
 // layout box.
 func uprightVerticalAdvances(layer *PaintLayer, str string, font *text.Font) []float64 {
-	advances := font.UprightVerticalAdvances(str, layer.FontSize)
+	advances := font.UprightVerticalAdvances(str, layer.FontSize, layer.FontFeatures)
 	for i := range advances {
 		advances[i] += layer.LetterSpacing
 	}
@@ -5927,15 +5948,16 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		if layer.hasTextDecoration() {
 			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, false)
 		}
+		in := layer.uprightVerticalFeatureInputs()
 		for i, ch := range []rune(text) {
 			charStr := string(ch)
-			charW := r.measureTextStr(charStr, fontID, layer.featureInputs())
+			charW := r.measureTextStr(charStr, fontID, in)
 			// Center the glyph on the central baseline.
 			xOffset := layout.CentralBaselineUnderSide(box.Width) - charW/2
 			if xOffset < 0 {
 				xOffset = 0
 			}
-			r.drawTextStr(charStr, fontID, box.X+xOffset, y+ascent, layer.featureInputs())
+			r.drawTextStr(charStr, fontID, box.X+xOffset, y+ascent, in)
 			y += advances[i]
 		}
 		if layer.hasTextDecoration() {

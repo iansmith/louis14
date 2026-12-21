@@ -16,10 +16,10 @@ import (
 // TestShapingFeatures_UprightVertical: an upright character of a vertical
 // line is drawn with the shaper's vertical default, vert, ahead of every
 // feature of the face and the style, so either may override it: the order
-// HarfBuzz builds for the top-to-bottom buffer layout shaped (go-text
-// harfbuzz/ot_shape.go:259-277). The layer's horizontal inputs are
-// unchanged, and the list is built once, not for each character the paint
-// loop draws.
+// HarfBuzz builds for the top-to-bottom buffer layout shaped
+// (go-text/typesetting v0.3.4 harfbuzz/ot_shape.go:259-277). The layer's
+// horizontal inputs are unchanged, and the list is built once, not for each
+// character the paint loop draws.
 func TestShapingFeatures_UprightVertical(t *testing.T) {
 	for _, tc := range []struct {
 		name       string

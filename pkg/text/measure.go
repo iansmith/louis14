@@ -872,7 +872,7 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // harfbuzz_face.cc:359-372); ShapeResult keeps each glyph's unrounded
 // advance against its character (ShapeResult::ComputeGlyphPositions,
 // platform/fonts/shaping/shape_result.cc:1715-1764), all @
-// 5992657f556bcd9d207a4aca187488462f027cab. Layout (MeasureTextVerticalFromFont)
+// 5992657f556bcd9d207a4aca187488462f027cab. Layout (Font.MeasureTextVertical)
 // and paint both read these advances, so they cannot drift apart.
 //
 // louis14 shapes the text once top-to-bottom through the layout that owns
@@ -884,11 +884,12 @@ func shapeAdvancesMixedFloat(textStr string, runs []DirectionRun, fontSize float
 // advances by its glyphs, not its characters. Not
 // mirrored: the 16.16 fixed-point rounding of each advance
 // (SkiaScalarToHarfBuzzPosition) and GPOS vertical adjustments. This is the
-// one font's shaping: a character it lacks is its .notdef; Font.
-// ShapeUprightVertical is the shaping with font fallback.
-func UprightVerticalAdvances(text string, fontSize float64, fontPath string) []float64 {
+// one font's shaping, with the style's OpenType features: a character it
+// lacks is its .notdef; Font.ShapeUprightVertical is the shaping with font
+// fallback.
+func UprightVerticalAdvances(text string, fontSize float64, fontPath string, features []textshape.FontFeature) []float64 {
 	advances := make([]float64, utf8.RuneCountInString(text))
-	shaper := uprightVerticalGlyphShaper(fontSize)
+	shaper := uprightVerticalGlyphShaper(fontSize, features)
 	glyphs, shaped := shaper.shape(fontPath, text, false)
 	if !shaped {
 		// The font cannot shape: every character is the .notdef glyph.
@@ -909,14 +910,14 @@ func UprightVerticalAdvances(text string, fontSize float64, fontPath string) []f
 
 // MeasureTextVerticalFromFont returns the inline advance of upright text in a
 // vertical writing mode using the given font path: the sum of its
-// UprightVerticalAdvances, so N ch (ZeroInlineSize) and N upright "0"s agree
-// where the "0" shapes to its nominal glyph. Returns LayoutUnit values
-// snapped via CEIL at this boundary — same Blink-parity
+// UprightVerticalAdvances with no features, so N ch (ZeroInlineSize) and N
+// upright "0"s agree where the "0" shapes to its nominal glyph. Returns
+// LayoutUnit values snapped via CEIL at this boundary — same Blink-parity
 // ShapeResult::SnappedWidth discipline as MeasureText.
 func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string) (inlineAdvance, blockAdvance layoutunit.LayoutUnit) {
 	m := openFont(fontPath, fontSize)
 	var advance float64
-	for _, a := range UprightVerticalAdvances(text, fontSize, fontPath) {
+	for _, a := range UprightVerticalAdvances(text, fontSize, fontPath, nil) {
 		advance += a
 	}
 	inlineAdvance = layoutunit.FromFloat64Ceil(advance)

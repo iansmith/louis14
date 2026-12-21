@@ -3118,11 +3118,12 @@ func (lb *LineBreaker) fontFor(style *css.Style) *text.Font {
 	return font
 }
 
-// measureRun returns the advance of s shaped with font: its width, or in a
-// vertical writing mode the sum of its upright glyphs' vertical advances.
+// measureRun returns the advance of s shaped with font and the style's
+// features: its width, or in a vertical writing mode the sum of its upright
+// glyphs' vertical advances.
 func measureRun(font *text.Font, s string, fontSize float64, features []textshape.FontFeature, isVertical bool) float64 {
 	if isVertical {
-		return font.MeasureTextVertical(s, fontSize).Float64()
+		return font.MeasureTextVertical(s, fontSize, features).Float64()
 	}
 	return font.MeasureText(s, fontSize, features).Float64()
 }
