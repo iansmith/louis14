@@ -26,8 +26,8 @@ const (
 )
 
 // FontFallbackIterator hands HarfBuzzShaper the fonts of a FontFallbackList
-// one at a time, then the fallback font of the script of the characters
-// still unshaped, then the last resort font, and at last the first font again to
+// one at a time, then the fallback fonts that have the characters still
+// unshaped, then the last resort font, and at last the first font again to
 // draw .notdef with: Blink's FontFallbackIterator
 // (font_fallback_iterator.{h,cc}). It is for a single shaping.
 type FontFallbackIterator struct {
@@ -236,76 +236,167 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 	return l.fc.resolveBuiltinFamily("sans-serif", bold, italic)
 }
 
-// scriptFontFamilies are the fonts of one script in
-// genericFontFamilySettings: Blink's GenericFontFamilySettings::Standard
-// and ::Fixed for the script. standard is a family name
-// resolveBuiltinFamily knows; fixed is a bundled file by weight and slope,
-// a font resolveBuiltinFamily has no family name for, or nil when a
-// monospace font has the standard one too.
+// scriptFontFamilies is a row of fallbackFonts: the scripts it is the row
+// of and their fonts, Blink's GenericFontFamilySettings::Standard and
+// ::Fixed for a script. standard is a family name resolveBuiltinFamily
+// knows; fixed is a bundled file by weight and slope, a font
+// resolveBuiltinFamily has no family name for, or nil when a monospace
+// font has the standard one too.
 type scriptFontFamilies struct {
+	scripts  []string
 	standard string
 	fixed    func(bold, italic bool) string
 }
 
-// cjkFontFamilies is the row of Han, Hiragana, Katakana and Hangul in
-// genericFontFamilySettings. The wpt.fyi runners have Noto Sans CJK from
-// fonts-noto (wpt tools/docker/Dockerfile). One face is bundled, so the
-// locale Blink hands fontconfig to choose among the CJK faces with
-// (font_description.LocaleOrDefault(), linux/font_cache_linux.cc:89-97,
-// FC_LANG in gfx::CachedFontSet, ui/gfx/font_fallback_linux.cc:454-476) has
-// nothing to choose here.
-var cjkFontFamilies = scriptFontFamilies{standard: "Noto Sans CJK SC"}
+// fallbackFonts holds the fonts system fallback has, in the order they are
+// asked for a character after the row of the character's script: the place
+// of fontconfig's font set sorted for the locale (gfx::CachedFontSet,
+// ui/gfx/font_fallback_linux.cc:454-479). The first row is the row of
+// Common. A font bundled for another script gets its row here.
+var fallbackFonts = []scriptFontFamilies{
+	// The standard font is Chrome's default, Times New Roman, which the
+	// bundled Liberation Serif stands for. The fixed font is Liberation
+	// Mono: the "monospace" family is Atkinson Hyperlegible Mono here, the
+	// font a monospace text is in already, which has Latin alone;
+	// Liberation Mono is the monospace font fontconfig gives Chrome on the
+	// wpt.fyi runners for a Greek, Cyrillic or Hebrew character, at the
+	// same advance.
+	{
+		scripts:  []string{kScriptCommon},
+		standard: css.StandardFontFamily,
+		fixed: func(bold, italic bool) string {
+			return liberationPath(defaultFontsDir(), "Mono", bold, italic)
+		},
+	},
+	// The wpt.fyi runners have Noto Sans CJK from fonts-noto (wpt
+	// tools/docker/Dockerfile). One face is bundled, so the locale Blink
+	// hands fontconfig to choose among the CJK faces with
+	// (font_description.LocaleOrDefault(), linux/font_cache_linux.cc:89-97,
+	// FC_LANG in gfx::CachedFontSet, ui/gfx/font_fallback_linux.cc:454-479)
+	// has nothing to choose here.
+	{
+		scripts:  []string{"Han", "Hiragana", "Katakana", "Hangul"},
+		standard: "Noto Sans CJK SC",
+	},
+}
 
-// genericFontFamilySettings is the per-script fallback family table, by
-// Unicode script name: Blink's GenericFontFamilySettings
-// (platform/fonts/generic_font_family_settings.h), the per-script font
-// preferences FontSelector::FamilyNameFromSettings reads
-// (font_selector.cc:72-87). A script without a row has the row of Common,
-// as a script without a setting has USCRIPT_COMMON's.
-//
-// The standard font is Chrome's default, Times New Roman, which the
-// bundled Liberation Serif stands for. The fixed font is Liberation Mono:
-// the "monospace" family is Atkinson Hyperlegible Mono here, the font a
-// monospace text is in already, which has Latin alone; Liberation Mono is
-// the monospace font fontconfig gives Chrome on the wpt.fyi runners for a
-// Greek, Cyrillic or Hebrew character, at the same advance. A font
-// bundled for another script gets its row here.
-var genericFontFamilySettings = map[string]scriptFontFamilies{
-	kScriptCommon: {standard: css.StandardFontFamily, fixed: func(bold, italic bool) string {
-		return liberationPath(defaultFontsDir(), "Mono", bold, italic)
-	}},
-	"Han":      cjkFontFamilies,
-	"Hiragana": cjkFontFamilies,
-	"Katakana": cjkFontFamilies,
-	"Hangul":   cjkFontFamilies,
+// genericFontFamilySettings is the per-script fallback family table, the
+// rows of fallbackFonts by Unicode script name: Blink's
+// GenericFontFamilySettings (platform/fonts/generic_font_family_settings.h),
+// the per-script font preferences FontSelector::FamilyNameFromSettings
+// reads (font_selector.cc:72-87). A script without a row has the rows of
+// fallbackFonts in their order, the row of Common first, as a script
+// without a setting has USCRIPT_COMMON's.
+var genericFontFamilySettings = func() map[string]*scriptFontFamilies {
+	settings := map[string]*scriptFontFamilies{}
+	for i := range fallbackFonts {
+		for _, script := range fallbackFonts[i].scripts {
+			settings[script] = &fallbackFonts[i]
+		}
+	}
+	return settings
+}()
+
+// font returns the path of the row's font for l: the fixed one for a
+// monospace font, else the standard one, FontSelector::FamilyNameFromSettings'
+// choice by the description's generic family (font_selector.cc:73-87), in
+// the list's last face.
+func (f *scriptFontFamilies) font(l *FontFallbackList) string {
+	bold, italic := l.lastFontFace()
+	if l.mono && f.fixed != nil {
+		return f.fixed(bold, italic)
+	}
+	return l.fc.resolveBuiltinFamily(f.standard, bold, italic)
+}
+
+// kFallbackCoverageFontSize is the size a font of fallbackFonts is opened
+// at to ask whether it has a glyph: coverage does not depend on the size,
+// and one size takes one font slot per font (openFont).
+const kFallbackCoverageFontSize = 16
+
+type fontCoverageKey struct {
+	fontPath string
+	c        rune
+}
+
+// fontCoverageCache holds fontContainsCharacter's answers. The fonts are
+// bundled files, whose glyphs do not change.
+var fontCoverageCache sync.Map
+
+// fontContainsCharacter reports whether the font at fontPath has a glyph
+// for c: the charset test of fontconfig's fallback (FcCharSetHasChar,
+// ui/gfx/font_fallback_linux.cc:413-415). fontconfig reads the font's
+// character map; louis14 shapes c (GlyphForCharacter), so the space glyph
+// HarfBuzz sets U+3000 with in a font without it is no glyph here, as in
+// HarfBuzzShaper::ExtractShapeResults (shaping/harfbuzz_shaper.cc:683-690).
+// HarfBuzz's other substitutes, for the spaces U+2000 to U+200A, U+202F
+// and U+205F and for U+2011, still count as the font's glyphs.
+// A font that does not open has no glyph for now: the answer is not kept,
+// the layout that could not open it may not be the next one's
+// (SetTextLayout).
+func fontContainsCharacter(fontPath string, c rune) bool {
+	key := fontCoverageKey{fontPath, c}
+	if v, ok := fontCoverageCache.Load(key); ok {
+		return v.(bool)
+	}
+	if openFont(fontPath, kFallbackCoverageFontSize).FontID < 0 {
+		return false
+	}
+	glyph := GlyphForCharacter(fontPath, kFallbackCoverageFontSize, c)
+	contains := glyph != 0 &&
+		(c != kIdeographicSpace || glyph != GlyphForCharacter(fontPath, kFallbackCoverageFontSize, kSpace))
+	fontCoverageCache.Store(key, contains)
+	return contains
+}
+
+// isPrivateUse is Character::IsPrivateUse: the general category Co.
+func isPrivateUse(c rune) bool { return unicode.Is(unicode.Co, c) }
+
+// isNonCharacter is Character::IsNonCharacter (ICU's U_IS_UNICODE_NONCHAR):
+// U+FDD0 to U+FDEF and the last two code points of each plane.
+func isNonCharacter(c rune) bool {
+	return c >= 0xFDD0 && (c <= 0xFDEF || c&0xFFFE == 0xFFFE) && c <= unicode.MaxRune
 }
 
 // fallbackFontForCharacter returns the path of the fallback font for c
-// after the fonts of font-family, "" when there is none: the family
-// genericFontFamilySettings has for c's script — the fixed one for a
-// monospace font, else the standard one, FontSelector::FamilyNameFromSettings'
-// choice by the description's generic family (font_selector.cc:73-87) — in
-// the list's last face.
+// after the fonts of font-family: the first font that has a glyph for c,
+// of the row genericFontFamilySettings has for c's script and then of the
+// rows of fallbackFonts in their order; "" when none has, and for a
+// private use character or a noncharacter
+// (FontCache::FallbackFontForCharacter, font_cache.cc:243-245). After ""
+// the iterator has the last resort font left (Next, :147-156).
 //
 // It stands where Blink has FontCache::FallbackFontForCharacter
 // (UniqueSystemFontForHintList, :279-281), which on Linux asks fontconfig
 // for the first font, of those sorted for the description's locale, whose
 // charset has the character (FontCache::PlatformFallbackFontForCharacter,
 // linux/font_cache_linux.cc:66-97; gfx::CachedFontSet::GetFallbackFontForChar,
-// ui/gfx/font_fallback_linux.cc:441-452). louis14 has no font manager, only
-// bundled files, and by Ian's decision of 2026-12-20 (LOU-1126) picks the
-// family by the character's script from this table; whether the font has
-// the glyph is found out by shaping with it, like any font of the list. So
-// a character of the Common script that only the font of another row has,
-// CJK punctuation on its own, is not found (LOU-1203).
+// ui/gfx/font_fallback_linux.cc:441-451). louis14 has no font manager, only
+// bundled files: the row of the character's script first stands for the
+// locale's sort. CJK punctuation is of the Common script and only the CJK
+// font has it; a script without a font, Thai, has none (LOU-1203).
+//
+// Not ported: the regular face of the description's own family tried first
+// for a bold or italic description (FallbackOnStandardFontStyle, :79-87),
+// and synthetic bold and italic of the font found (:104-136).
 func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
-	families, ok := genericFontFamilySettings[scriptOf(c)]
-	if !ok {
-		families = genericFontFamilySettings[kScriptCommon]
+	if isPrivateUse(c) || isNonCharacter(c) {
+		return ""
 	}
-	bold, italic := l.lastFontFace()
-	if l.mono && families.fixed != nil {
-		return families.fixed(bold, italic)
+	scriptRow := genericFontFamilySettings[scriptOf(c)]
+	if scriptRow != nil {
+		if font := scriptRow.font(l); fontContainsCharacter(font, c) {
+			return font
+		}
 	}
-	return l.fc.resolveBuiltinFamily(families.standard, bold, italic)
+	for i := range fallbackFonts {
+		row := &fallbackFonts[i]
+		if row == scriptRow {
+			continue
+		}
+		if font := row.font(l); fontContainsCharacter(font, c) {
+			return font
+		}
+	}
+	return ""
 }
