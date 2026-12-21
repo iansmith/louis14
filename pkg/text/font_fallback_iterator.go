@@ -7,9 +7,9 @@ import (
 	"louis14/pkg/css"
 )
 
-// Blink sources named in this file are under
-// third_party/blink/renderer/platform/fonts/ @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+// Chromium sources named in this file are @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b: Blink's under
+// third_party/blink/renderer/platform/fonts/, and ui/gfx/.
 
 // fallbackStage is FontFallbackIterator::FallbackStage
 // (font_fallback_iterator.h:72-80). Not ported: kFallbackPriorityFonts
@@ -240,11 +240,21 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // genericFontFamilySettings: Blink's GenericFontFamilySettings::Standard
 // and ::Fixed for the script. standard is a family name
 // resolveBuiltinFamily knows; fixed is a bundled file by weight and slope,
-// a font resolveBuiltinFamily has no family name for.
+// a font resolveBuiltinFamily has no family name for, or nil when a
+// monospace font has the standard one too.
 type scriptFontFamilies struct {
 	standard string
 	fixed    func(bold, italic bool) string
 }
+
+// cjkFontFamilies is the row of Han, Hiragana, Katakana and Hangul in
+// genericFontFamilySettings. The wpt.fyi runners have Noto Sans CJK from
+// fonts-noto (wpt tools/docker/Dockerfile). One face is bundled, so the
+// locale Blink hands fontconfig to choose among the CJK faces with
+// (font_description.LocaleOrDefault(), linux/font_cache_linux.cc:89-97,
+// FC_LANG in gfx::CachedFontSet, ui/gfx/font_fallback_linux.cc:454-476) has
+// nothing to choose here.
+var cjkFontFamilies = scriptFontFamilies{standard: "Noto Sans CJK SC"}
 
 // genericFontFamilySettings is the per-script fallback family table, by
 // Unicode script name: Blink's GenericFontFamilySettings
@@ -264,6 +274,10 @@ var genericFontFamilySettings = map[string]scriptFontFamilies{
 	kScriptCommon: {standard: css.StandardFontFamily, fixed: func(bold, italic bool) string {
 		return liberationPath(defaultFontsDir(), "Mono", bold, italic)
 	}},
+	"Han":      cjkFontFamilies,
+	"Hiragana": cjkFontFamilies,
+	"Katakana": cjkFontFamilies,
+	"Hangul":   cjkFontFamilies,
 }
 
 // fallbackFontForCharacter returns the path of the fallback font for c
@@ -274,18 +288,23 @@ var genericFontFamilySettings = map[string]scriptFontFamilies{
 // the list's last face.
 //
 // It stands where Blink has FontCache::FallbackFontForCharacter
-// (UniqueSystemFontForHintList, :279-281), which asks the platform's font
-// manager for a font containing the character. louis14 has no font manager,
-// only bundled files, and by Ian's decision of 2026-12-20 (LOU-1126) picks
-// the family by the character's script from this table; whether the font
-// has the glyph is found out by shaping with it, like any font of the list.
+// (UniqueSystemFontForHintList, :279-281), which on Linux asks fontconfig
+// for the first font, of those sorted for the description's locale, whose
+// charset has the character (FontCache::PlatformFallbackFontForCharacter,
+// linux/font_cache_linux.cc:66-97; gfx::CachedFontSet::GetFallbackFontForChar,
+// ui/gfx/font_fallback_linux.cc:441-452). louis14 has no font manager, only
+// bundled files, and by Ian's decision of 2026-12-20 (LOU-1126) picks the
+// family by the character's script from this table; whether the font has
+// the glyph is found out by shaping with it, like any font of the list. So
+// a character of the Common script that only the font of another row has,
+// CJK punctuation on its own, is not found (LOU-1203).
 func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	families, ok := genericFontFamilySettings[scriptOf(c)]
 	if !ok {
 		families = genericFontFamilySettings[kScriptCommon]
 	}
 	bold, italic := l.lastFontFace()
-	if l.mono {
+	if l.mono && families.fixed != nil {
 		return families.fixed(bold, italic)
 	}
 	return l.fc.resolveBuiltinFamily(families.standard, bold, italic)
