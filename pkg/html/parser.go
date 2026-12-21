@@ -44,6 +44,12 @@ type Parser struct {
 	// or from a self-closed <head/>, rather than from a <head> tag that
 	// left it open: see the text case in Parse.
 	textClosesHead bool
+	// overrideInsertionTargets holds the shadow root nodes that take the
+	// content of the open declarative <template>s
+	// (HTMLTemplateElement::override_insertion_target_,
+	// core/html/html_template_element.cc:112-115 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	overrideInsertionTargets map[*Node]*Node
 }
 
 func NewParser(html string) *Parser {
@@ -137,7 +143,7 @@ func (p *Parser) Parse() (*Document, error) {
 						})
 					}
 					if parent := p.parentForStartTag(node); parent != nil {
-						insertElement(node, parent)
+						p.insertElement(node, parent)
 					}
 					continue
 				}
@@ -176,7 +182,9 @@ func (p *Parser) Parse() (*Document, error) {
 				continue
 			}
 
-			insertElement(node, parent)
+			if !p.attachDeclarativeShadowRoot(node, parent) {
+				p.insertElement(node, parent)
+			}
 			if node == p.headElement && token.SelfClosing {
 				p.textClosesHead = true
 			}
@@ -335,7 +343,7 @@ func (p *Parser) Parse() (*Document, error) {
 				}
 				// Always store rawText so that CSS white-space:pre-wrap can restore
 				// original spacing at layout time, even when set via stylesheet rules.
-				parent.AppendTextWithRaw(text, rawText)
+				p.insertionTarget(parent).AppendTextWithRaw(text, rawText)
 			}
 
 		case TokenEndTag:
@@ -466,8 +474,7 @@ func isHTMLSpaceOnly(s string) bool {
 // html, head and body exist and which one is the current node.
 //
 // Not ported: <frameset> after the head (:1442-1445) implies a body here,
-// as it did; whitespace is kept where Blink drops it before the head; and
-// the template checks (HasTemplateInHTMLScope).
+// as it did; and whitespace is kept where Blink drops it before the head.
 func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
 	tag := node.TagName
 	if p.htmlElement == nil { // kInitialMode, kBeforeHTMLMode
@@ -519,6 +526,9 @@ func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
 		return p.currentParent()
 	}
 	switch {
+	case p.inScopeCommon(isTemplateScopeMarker, "template") >= 0:
+		// HasTemplateInHTMLScope (:797-802, :1708-1711).
+		return nil
 	case tag == "html":
 		mergeAttributesIntoElement(node.Attributes, p.htmlElement)
 		return nil
@@ -686,11 +696,11 @@ func (p *Parser) isSelfClosing(tagName string) bool {
 // isHeadElement reports whether a tagName start tag is head content: one
 // HTMLTreeBuilder::ProcessStartTagForInHead inserts (html_tree_builder.cc:
 // 2914-2962 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink's list also
-// has basefont, bgsound, noframes and template, which louis14's tree
-// builder does not treat as head content.
+// has basefont, bgsound and noframes, which louis14's tree builder does not
+// treat as head content.
 func isHeadElement(tagName string) bool {
 	switch tagName {
-	case "meta", "title", "link", "base", "noscript", "style", "script":
+	case "meta", "title", "link", "base", "noscript", "style", "script", "template":
 		return true
 	}
 	return false
@@ -715,8 +725,13 @@ func (p *Parser) closeTag(tagName string) {
 	// html_element_stack.cc:47-56) and special elements for
 	// ProcessAnyOtherEndTagForInBody (html_tree_builder.cc:1730) @ the same
 	// SHA. Unmatched end tags are ignored.
+	// </template> goes to the innermost open template, whatever is open in
+	// it (ProcessTemplateEndTag, html_tree_builder.cc:1248-1270 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	marker := isCellOrTableScopeMarker
-	if tagName == "caption" || tagName == "colgroup" || tagName == "tr" || tagName == "table" ||
+	if tagName == "template" {
+		marker = isTemplateScopeMarker
+	} else if tagName == "caption" || tagName == "colgroup" || tagName == "tr" || tagName == "table" ||
 		isTableCellContextTag(tagName) || isTableBodyContextTag(tagName) {
 		marker = isTableScopeMarker
 	}
@@ -848,10 +863,18 @@ func (p *Parser) inTableScope(tags ...string) int {
 
 // isCellOrTableScopeMarker is the table-related subset of IsScopeMarkerTag
 // (html_element_stack.cc:47-56 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
-// that bounds non-table end tags.
+// that bounds non-table end tags, and the template.
 func isCellOrTableScopeMarker(n *Node) bool {
 	return n.NamespaceURI() == XHTMLNamespaceURI &&
-		(isTableCellContextTag(n.TagName) || n.TagName == "caption" || n.TagName == "table")
+		(isTableCellContextTag(n.TagName) || n.TagName == "caption" || n.TagName == "table" ||
+			n.TagName == "template")
+}
+
+// isTemplateScopeMarker is the scope marker of HTMLElementStack::
+// HasTemplateInHTMLScope (html_element_stack.cc:497-499 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isTemplateScopeMarker(n *Node) bool {
+	return n.NamespaceURI() == XHTMLNamespaceURI && n.TagName == "html"
 }
 
 // popUntilPopped pops open elements through stack[i] (HTMLElementStack::
@@ -866,7 +889,7 @@ func (p *Parser) popUntilPopped(i int) {
 // for the implied <tbody>, <tr> and <colgroup>.
 func (p *Parser) processFakeStartTag(tag string) {
 	node := &Node{Type: ElementNode, TagName: tag, Attributes: map[string]string{}, Children: make([]*Node, 0)}
-	insertElement(node, p.currentParent())
+	p.insertElement(node, p.currentParent())
 	p.push(node)
 }
 
@@ -1134,8 +1157,8 @@ func (p *Parser) autoCloseP() {
 			p.stack = p.stack[:i]
 			return
 		}
-		// Don't close past block-level containers
-		if p.isBlockElement(p.stack[i].TagName) {
+		// Don't close past block-level containers, or out of a template
+		if p.isBlockElement(p.stack[i].TagName) || p.stack[i].TagName == "template" {
 			return
 		}
 	}
@@ -1166,7 +1189,7 @@ func (p *Parser) autoCloseListItem(tagName string) {
 			p.stack = p.stack[:i]
 			return
 		}
-		if boundary(t) {
+		if boundary(t) || t == "template" {
 			return
 		}
 	}
@@ -1373,11 +1396,55 @@ func stripCDATA(s string) string {
 // :1127 @ d4ecdfed88f962439247c2ad36b8fe47805b1520). The implied
 // html/head/body nodes (insertImpliedElement) bypass it and keep the unset
 // (XHTML) namespace.
-func insertElement(node, parent *Node) {
+func (p *Parser) insertElement(node, parent *Node) {
 	if ns := namespaceForInsertedElement(node.TagName, parent); ns != XHTMLNamespaceURI {
 		node.namespaceURI = ns
 	}
-	parent.AddChild(node)
+	p.insertionTarget(parent).AddChild(node)
+}
+
+// insertionTarget is the node that takes what is inserted under parent: the
+// shadow root for a declarative <template>. Mirrors the template step of
+// Insert (html_construction_site.cc:216-231 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and HTMLTemplateElement::
+// InsertionTarget; an ordinary template keeps its content as its children
+// here.
+func (p *Parser) insertionTarget(parent *Node) *Node {
+	if target := p.overrideInsertionTargets[parent]; target != nil {
+		return target
+	}
+	return parent
+}
+
+// attachDeclarativeShadowRoot gives parent, the current node, the shadow root
+// that node, a <template shadowrootmode>, declares. On success what follows
+// in the template goes into the root, and the template, an open element like
+// any other, is in no tree. false for any other element, and for a template
+// whose root cannot be attached, which is an ordinary one. Mirrors
+// HTMLConstructionSite::InsertHTMLTemplateElement
+// (html_construction_site.cc:987-1064 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Neither a fragment
+// (DeclarativeShadowRootModeFromToken, html_tree_builder.cc:1216-1234, same
+// SHA) nor an XML document declares one.
+func (p *Parser) attachDeclarativeShadowRoot(node, parent *Node) bool {
+	mode, declares := node.Attributes["shadowrootmode"]
+	if !declares || node.TagName != "template" || p.fragmentMode || p.isXML ||
+		parent.Type != ElementNode || namespaceForInsertedElement(node.TagName, parent) != XHTMLNamespaceURI {
+		return false
+	}
+	has := func(attribute string) bool {
+		_, ok := node.Attributes[attribute]
+		return ok
+	}
+	if !p.doc.AttachDeclarativeShadowRoot(parent, mode, has("shadowrootdelegatesfocus"), SlotAssignmentModeNamed,
+		has("shadowrootserializable"), has("shadowrootclonable")) {
+		return false
+	}
+	if p.overrideInsertionTargets == nil {
+		p.overrideInsertionTargets = map[*Node]*Node{}
+	}
+	p.overrideInsertionTargets[node] = parent.GetShadowRoot().RootNode()
+	return true
 }
 
 // namespaceForInsertedElement returns the namespace of an element with
