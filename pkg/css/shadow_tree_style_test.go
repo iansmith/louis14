@@ -1,6 +1,8 @@
 package css
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -405,4 +407,103 @@ func TestHostPseudoElement(t *testing.T) {
 	if color, _ := style.Get("color"); color != "green" {
 		t.Errorf("::before color is %q, want the document's green", color)
 	}
+}
+
+// ::slotted() styles the nodes assigned to a slot of the sheet's shadow
+// tree, directly or through the slots of inner trees (MatchSlottedRules,
+// core/css/resolver/style_resolver.cc:773-799; kShadowSlot,
+// core/css/selector_checker.cc:1246-1259 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSlottedSelector(t *testing.T) {
+	const page = `<div id=host class=h><p id=a class=x><b id=deep class=x></b></p><p id=b slot=s></p><p id=none slot=missing></p></div>`
+	const shadow = `<section><slot id=default></slot></section><slot id=named name=s class=n></slot><p id=own></p>`
+	for _, tc := range []struct {
+		selector string
+		matches  string
+	}{
+		{`::slotted(*)`, "a b"},
+		{`::slotted(p)`, "a b"},
+		{`::slotted(.x)`, "a"},
+		{`::slotted( .x )`, "a"},
+		{`::slotted(p.x#a)`, "a"},
+		{`::slotted(:not(.x))`, "b"},
+		{`.n::slotted(p)`, "b"},
+		{`slot.n::slotted(p)`, "b"},
+		{`section ::slotted(p)`, "a"},
+		{`section > ::slotted(p)`, "a"},
+		{`section + ::slotted(p)`, "b"},
+		{`:host ::slotted(p)`, "a b"},
+		{`:host(.h) > slot::slotted(p)`, "b"},
+		{`:host([dir]) ::slotted(p)`, ""},
+		{`::slotted(slot)`, ""},
+		{`::slotted(:host *)`, ""},
+		{`::slotted(section p)`, ""},
+		{`::slotted(p, b)`, ""},
+		{`::slotted()`, ""},
+		{`::slotted(p) b`, ""},
+		{`::slotted(p).x`, ""},
+		{`::slotted(p):hover`, ""},
+		{`:is(::slotted(p))`, ""},
+	} {
+		s := styleShadowPage(t, page, [2]string{"host", `<style>` + tc.selector + ` { color: green }</style>` + shadow})
+		var matched []string
+		for _, id := range []string{"host", "a", "deep", "b", "none", "default", "named", "own"} {
+			// "none" is in no slot, so it is not styled at all, and "deep"
+			// may inherit from "a".
+			style := s.styles[s.node(id)]
+			if style == nil || id == "deep" && slices.Contains(matched, "a") {
+				continue
+			}
+			if color, _ := style.Get("color"); color == "green" {
+				matched = append(matched, id)
+			}
+		}
+		if got := strings.Join(matched, " "); got != tc.matches {
+			t.Errorf("%s matches %q, want %q", tc.selector, got, tc.matches)
+		}
+	}
+	t.Run("in a document sheet matches nothing", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>::slotted(p) { color: red } ::slotted(p)::before { content: "x" }</style>`+page, [2]string{"host", shadow})
+		s.want("a", "color", "")
+		if HasPseudoElementRules(s.node("a"), "before", ActiveDocumentStylesheets(s.doc, 800, 600), 800, 600) {
+			t.Error("a ::slotted()::before rule of the document matches")
+		}
+	})
+	t.Run("specificity", func(t *testing.T) {
+		s := styleShadowPage(t, page, [2]string{"host", `<style>::slotted(.x) { color: green } ::slotted(p) { color: red }</style>` + shadow})
+		s.want("a", "color", "green")
+	})
+	t.Run("tree order", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>#a { color: green; width: 1px !important }</style>`+page, [2]string{"host", `<style>
+			::slotted(#a) { color: red; width: 2px !important }
+			::slotted(#b) { height: 1px }</style>` + shadow})
+		s.want("a", "color", "green")
+		s.want("a", "width", "2px")
+		s.want("b", "height", "1px")
+	})
+	// The inner tree's rules come first, so the outer tree's win.
+	t.Run("slot in a slot", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host><p id=a></p></div>`,
+			[2]string{"host", `<style>::slotted(p) { color: green }</style><div id=inner><slot></slot></div>`},
+			[2]string{"inner", `<style>::slotted(p) { color: red; width: 1px } ::slotted(slot) { height: 1px }</style><slot></slot>`})
+		s.want("a", "color", "green")
+		s.want("a", "width", "1px")
+		s.want("a", "height", "")
+	})
+	t.Run("pseudo-element", func(t *testing.T) {
+		s := styleShadowPage(t, page, [2]string{"host", `<style>section > ::slotted(.x)::before { content: "x" }</style>` + shadow})
+		sheets := ActiveDocumentStylesheets(s.doc, 800, 600)
+		if got := pseudoContent(s.node("a"), "before", sheets, 800, s.styles[s.node("a")]); got != `"x"` {
+			t.Errorf("::before content is %s", got)
+		}
+		if HasPseudoElementRules(s.node("b"), "before", sheets, 800, 600) || HasPseudoElementRules(s.node("deep"), "before", sheets, 800, 600) {
+			t.Error("::slotted(.x)::before matches another element")
+		}
+	})
+	t.Run("a host is slotted too", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host><p id=a></p></div>`,
+			[2]string{"host", `<style>::slotted(p) { color: green }</style><slot></slot>`},
+			[2]string{"a", `<style>:host { color: red }</style>`})
+		s.want("a", "color", "green")
+	})
 }
