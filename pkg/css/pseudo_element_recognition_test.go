@@ -119,7 +119,7 @@ func TestSupportsSelectorPseudoElements(t *testing.T) {
 		":scroll-button(sideways)":  false,
 		"::-webkit-foo":             false,
 	} {
-		if got := evaluateSupportsSelector(sel); got != want {
+		if got := evaluateSupportsSelector(sel, nil); got != want {
 			t.Errorf("@supports selector(%s) = %v, want %v", sel, got, want)
 		}
 	}

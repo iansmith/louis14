@@ -130,8 +130,8 @@ func TestRegistryAtRuleNamesMatchCaseInsensitively(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if ss.DefaultNamespace != "http://www.w3.org/1999/xhtml" {
-		t.Errorf("DefaultNamespace = %q, want the XHTML namespace", ss.DefaultNamespace)
+	if ss.DefaultNamespace() != "http://www.w3.org/1999/xhtml" {
+		t.Errorf("DefaultNamespace = %q, want the XHTML namespace", ss.DefaultNamespace())
 	}
 	if len(ss.FontFaces) != 1 || ss.FontFaces[0].Family != "F" {
 		t.Errorf("FontFaces = %+v, want only F (@FONT-FACE kept, @font-facex dropped)", ss.FontFaces)

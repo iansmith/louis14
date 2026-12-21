@@ -83,8 +83,8 @@ func TestParseStylesheet_NamespaceRuleRecordsDefaultNamespace(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ss := mustParseSheet(t, tc.css, &ParserContext{BaseDir: "/base/dir"})
-			if ss.DefaultNamespace != tc.want {
-				t.Errorf("DefaultNamespace = %q, want %q", ss.DefaultNamespace, tc.want)
+			if ss.DefaultNamespace() != tc.want {
+				t.Errorf("DefaultNamespace = %q, want %q", ss.DefaultNamespace(), tc.want)
 			}
 			if len(ss.Rules) != tc.wantRules {
 				t.Errorf("got %d rules, want %d", len(ss.Rules), tc.wantRules)
@@ -123,8 +123,8 @@ func TestParseStylesheet_NamespaceRuleOrdering(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			ss := mustParseSheet(t, tc.css, nil)
-			if ss.DefaultNamespace != tc.want {
-				t.Errorf("DefaultNamespace = %q, want %q", ss.DefaultNamespace, tc.want)
+			if ss.DefaultNamespace() != tc.want {
+				t.Errorf("DefaultNamespace = %q, want %q", ss.DefaultNamespace(), tc.want)
 			}
 		})
 	}
@@ -305,9 +305,9 @@ func TestMatchesSelector_TypelessCompoundIgnoresDefaultNamespace(t *testing.T) {
 // ParseSelector (pkg/js querySelector) type selectors match elements in
 // any namespace, HTML and SVG alike. Regression guard: green before and
 // after the fix, red if "" stops meaning "any namespace". `|div` (Blink:
-// no namespace, g_empty_atom) and `x|div` with x undeclared (Blink: parse
-// failure) are deliberately absent: louis14 treats both as any-namespace,
-// a known divergence (LOU-437 decisions L4/L5), not behaviour to pin.
+// no namespace, g_empty_atom) is deliberately absent: louis14 treats it as
+// any-namespace, a known divergence (LOU-437 decision L5), not behaviour
+// to pin.
 func TestMatchesSelector_NoDefaultNamespaceIsAny(t *testing.T) {
 	doc, err := html.Parse(`<div></div><svg><rect></rect></svg>`)
 	if err != nil {
@@ -342,7 +342,7 @@ func TestMatchesSelector_NoDefaultNamespaceIsAny(t *testing.T) {
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), including across @import,
 // which louis14 folds into the importing Stylesheet. The import rows
 // guard against introduced leaks (resolving the merged rule list in one
-// pass, or copying DefaultNamespace in resolveAtImport).
+// pass, or copying the sheet's namespaces in resolveAtImport).
 func TestMatchesSelector_DefaultNamespaceScopedPerSheet(t *testing.T) {
 	div := firstElement(t, "<div></div>", "div")
 

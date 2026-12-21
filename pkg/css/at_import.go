@@ -202,7 +202,9 @@ func resolveAtImport(ctx *ParserContext, atImportRule string, dst *Stylesheet) {
 
 	// Evaluate the supports condition. If false, skip this @import.
 	if supportsCondition != "" {
-		if !evaluateSupportsCondition(supportsCondition) {
+		// An @import precedes every @namespace rule, so its condition is
+		// parsed with no prefix declared.
+		if !evaluateSupportsCondition(supportsCondition, noNamespaces) {
 			// Supports condition is false; skip importing this sheet.
 			return
 		}

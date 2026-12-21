@@ -178,7 +178,7 @@ func TestSupportsCondition(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := evaluateSupportsCondition(tc.cond)
+			got := evaluateSupportsCondition(tc.cond, nil)
 			if got != tc.want {
 				t.Errorf("evaluateSupportsCondition(%q) = %v; want %v", tc.cond, got, tc.want)
 			}
