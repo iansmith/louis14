@@ -111,11 +111,14 @@ const (
 	macStyleItalic     = 1 << 1
 )
 
-// isItalicFace reports whether a face is slanted, for SkTypeface::isItalic.
-// It reads what FreeType's sfnt_load_face sets FT_STYLE_FLAG_ITALIC from:
-// the ITALIC or OBLIQUE bit of OS/2 fsSelection, or without an OS/2 table
+// isItalicFace reports whether a face is slanted by its own tables: the
+// ITALIC or OBLIQUE bit of OS/2 fsSelection, or without an OS/2 table
 // (sfntFaceAscenderDescender has what counts as one) the italic bit of
-// head's macStyle.
+// head's macStyle. It stands for SkTypeface::isItalic, which Blink asks
+// (platform/fonts/skia/font_cache_skia.cc:342 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). That these are the bits
+// FreeType and Skia read was not checked against their sources (LOU-1245);
+// every bundled face's bit agrees with its file name.
 func isItalicFace(head, os2 []byte) bool {
 	if len(os2) >= os2Version0Size {
 		return binary.BigEndian.Uint16(os2[os2FsSelectionOffset:])&(os2Italic|os2Oblique) != 0

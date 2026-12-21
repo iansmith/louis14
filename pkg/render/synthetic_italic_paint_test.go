@@ -1,8 +1,11 @@
 package render_test
 
 import (
+	"image"
 	"slices"
 	"testing"
+
+	"louis14/pkg/render"
 )
 
 // Bold and italic text in the default font of a Japanese, Korean or Chinese
@@ -12,10 +15,17 @@ import (
 // third_party/blink/renderer/platform/fonts/font_platform_data.cc:272 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 
-// cjkInk renders U+53E3 (a square) at 80px in a Japanese page's default font.
+// cjkPage renders U+53E3 (a square) at 80px in a Japanese page's default font.
+func cjkPage(t *testing.T, style string) *image.RGBA {
+	t.Helper()
+	return render.RenderPage(t, `<!DOCTYPE html><html><body style="margin:20px;background:white;color:black">`+
+		`<div lang="ja" style="font-size: 80px; line-height: 100px; `+style+`">&#x53E3;</div></body></html>`, 300, 150)
+}
+
+// cjkInk is the ink of cjkPage.
 func cjkInk(t *testing.T, style string) [][]uint8 {
 	t.Helper()
-	return renderFallbackText(t, `<div lang="ja" style="font-size: 80px; line-height: 100px; `+style+`">&#x53E3;</div>`)
+	return inkOf(t, cjkPage(t, style))
 }
 
 // inkLeft is the first column of row with more than half coverage, or -1.
@@ -72,5 +82,38 @@ func TestBoldCJKTextIsDrawnInTheBoldFace(t *testing.T) {
 	regular, bold := inkSum(cjkInk(t, "")), inkSum(cjkInk(t, "font-weight: bold"))
 	if float64(bold) < 1.3*float64(regular) {
 		t.Errorf("bold square: ink %d, regular %d; the bold face's strokes are thicker", bold, regular)
+	}
+}
+
+// A slanted glyph keeps the pixel column of the upright one: the slant is
+// the font's (SkFont::setSkewX in FontPlatformData::CreateSkFont, cited
+// above), not a transform of the text, so the pen snaps as it does for
+// upright text wherever the run starts within a pixel.
+func TestSlantedTextSnapsToPixelsAsUprightTextDoes(t *testing.T) {
+	left := func(style, padding string) int {
+		t.Helper()
+		return inkBounds(cjkPage(t, style+"; padding-left: "+padding)).Min.X
+	}
+	const upright, slanted = "font-style: normal", "font-style: italic"
+	upright0, slanted0 := left(upright, "0px"), left(slanted, "0px")
+	for _, padding := range []string{"0.25px", "0.5px", "0.75px"} {
+		if moved, want := left(slanted, padding)-slanted0, left(upright, padding)-upright0; moved != want {
+			t.Errorf("padding-left %s moves the slanted square by %dpx and the upright one by %dpx", padding, moved, want)
+		}
+	}
+}
+
+// Text drawn through a buffer has room for its slant: the blurred shadow
+// of a slanted square and a sideways slanted square are as wide as the
+// square itself.
+func TestSlantedTextIsNotCutByItsBuffer(t *testing.T) {
+	slanted := cjkInk(t, "font-style: italic")
+	width, height := len(slanted[0]), len(slanted)
+	if shadow := cjkInk(t, "font-style: italic; color: white; text-shadow: 0 0 1px black"); len(shadow[0]) < width {
+		t.Errorf("the blurred shadow of the slanted square is %dpx wide, the square %dpx", len(shadow[0]), width)
+	}
+	sideways := cjkInk(t, "font-style: italic; writing-mode: vertical-rl; text-orientation: sideways")
+	if len(sideways) != width || len(sideways[0]) != height {
+		t.Errorf("the sideways slanted square is %dx%d, want the %dx%d square turned", len(sideways[0]), len(sideways), width, height)
 	}
 }
