@@ -9,11 +9,9 @@ import (
 	"louis14/pkg/html"
 )
 
-// layoutTreeOfShadowPage builds the layout tree of page after attaching to each host of shadows, by
-// its id, an open shadow root holding the given markup. It returns the
-// layout tree of the <body>: "tag(children)" for an element and its text for
-// a text node, white space and anonymous boxes left out.
-func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) string {
+// parseShadowPage parses page and attaches to each host of shadows, by its
+// id, an open shadow root holding the given markup.
+func parseShadowPage(t *testing.T, page string, shadows ...[2]string) *html.Document {
 	t.Helper()
 	doc, err := html.Parse(page)
 	if err != nil {
@@ -32,6 +30,15 @@ func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) str
 			root.RootNode().AddChild(n)
 		}
 	}
+	return doc
+}
+
+// layoutTreeOfShadowPage returns the layout tree of the <body> of
+// parseShadowPage's document: "tag(children)" for an element and its text
+// for a text node, white space and anonymous boxes left out.
+func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) string {
+	t.Helper()
+	doc := parseShadowPage(t, page, shadows...)
 	builder := &LayoutTreeBuilder{
 		styles:        css.ApplyStylesToDocument(doc, 800, 600),
 		stylesheets:   css.ActiveDocumentStylesheets(doc, 800, 600),
@@ -132,6 +139,37 @@ func TestCountersFollowTheFlatTree(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			if got := layoutTreeOfShadowPage(t, c.page, [2]string{"host", c.shadow}); got != c.want {
 				t.Errorf("the tree is %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// The node of a text's box is the element the text is in in the flat tree,
+// whose style and decorations it is painted with.
+func TestTextBoxNodeIsTheFlatTreeParent(t *testing.T) {
+	for _, c := range []struct{ name, page, shadow, wantTag string }{
+		{"text of a shadow tree", `<div id="host"></div>`, `text`, "div"},
+		{"text in a slot", `<div id="host">text</div>`, `<b><slot style="display: inline"></slot></b>`, "slot"},
+		{"justified text", `<div id="host" style="width: 80px; text-align: justify"></div>`, `text text text`, "div"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			doc := parseShadowPage(t, c.page, [2]string{"host", c.shadow})
+			text := 0
+			var visit func(b *Box)
+			visit = func(b *Box) {
+				if strings.Contains(b.Text, "text") {
+					text++
+					if b.Node == nil || b.Node.TagName != c.wantTag {
+						t.Errorf("the node of %q is %+v, want the <%s>", b.Text, b.Node, c.wantTag)
+					}
+				}
+				for _, child := range b.Children {
+					visit(child)
+				}
+			}
+			visit(NewLayoutEngine(800, 600).Layout(doc)[0])
+			if text == 0 {
+				t.Error("no box shows the text")
 			}
 		})
 	}
