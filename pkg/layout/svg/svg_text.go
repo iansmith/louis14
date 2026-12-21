@@ -2,23 +2,29 @@ package svg
 
 import (
 	"strings"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
 
-// SVGText is the layout node for an SVG `<text>` element. Mirrors
-// Blink's LayoutSVGText (core/layout/svg/layout_svg_text.h @ blob
-// f53f8184c42dcf29c57c84f832fd84773d38b9cf), scoped down to what
-// LOU-345's 5 target reftests need: a single line of direct
-// text-node content positioned at the element's `x`/`y` attributes,
-// left-to-right, `text-anchor: start` (the SVG default). No
-// `<tspan>`, no `textPath`, no per-character x/y position lists — see
-// the ticket plan's explicit scope cut.
+// Every Blink reference in this file is under core/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
+// SVGText is the layout node for an SVG `<text>` element. Mirrors Blink's
+// LayoutSVGText (layout/svg/layout_svg_text.h), the root of an inline
+// formatting context: the text of its text nodes and of the <tspan> and <a>
+// elements in it is one line, cut into fragments that the x, y, dx and dy
+// attributes position (SvgTextLayoutAttributesBuilder,
+// SvgTextLayoutAlgorithm).
+//
+// Left out: text-anchor, textLength, painting a rotate, <textPath> (a
+// <text> with one in it is not an SVGText, NewSVGText), baseline-shift and
+// the bidi text chunks (InlineNode::FindSvgTextChunks,
+// layout/inline/inline_node.cc:1166-1211).
 //
 // Like SVGShape, SVGText owns geometry only; pkg/render/svg_text_painter.go
-// holds the DrawContext and does the actual glyph rasterization
-// (mirrors Blink's LayoutSVGText / SVGTextPainter split).
+// holds the DrawContext and does the glyph rasterization.
 type SVGText struct {
 	// TagName is always "text" — kept for parity with SVGShape/
 	// SVGContainer's TagName field (debug logging, painter dispatch
@@ -26,132 +32,474 @@ type SVGText struct {
 	TagName string
 
 	// Element holds a reference to the original SVG element adapter,
-	// same role as SVGShape.Element: the painter can read presentation
-	// attributes / resolve style through it at paint time.
+	// same role as SVGShape.Element.
 	Element ElementAdapter
 
-	// Style is the resolved computed style for the element's DOM node,
-	// attached by the tree builder via the StyleResolver callback —
-	// same wiring as SVGShape.Style. Carries the folded `fill`/`stroke`/
-	// `text-shadow`/etc. presentation attributes and any cascaded CSS
-	// (pkg/css/cascade.go's applySVGPresentationalAttributes already
-	// applies generically to every element, `<text>` included).
+	// Style is the computed style of the <text> element, nil when the tree
+	// has no style resolver. Each fragment has the style of its own text.
 	Style *css.Style
 
-	// X, Y are the resolved `x`/`y` attributes in user units — the text
-	// baseline's start point per SVG 1.1 §10.5. Default 0 when absent.
-	X, Y float64
+	// TextContent is the text of the element's inline formatting context,
+	// its white space collapsed (InlineNodeData::text_content).
+	TextContent string
 
-	// Text is the element's own direct text-node content (SVG 1.1
-	// §10.5's "character data content"). Deep-descendant content
-	// (nested `<tspan>`) is out of scope — see this type's doc comment.
-	Text string
+	// Fragments are the runs of TextContent in order, each drawn in one
+	// style from one position: Blink's text FragmentItems. NewSVGText cuts
+	// them and Layout positions them.
+	Fragments []SVGTextFragment
 
 	// Viewport is the size of the nearest SVG viewport, the reference box
 	// of the element's CSS transform for transform-box: view-box.
 	Viewport geometry.SizeF
 
-	// TextContent is the text of the element's inline formatting context,
-	// and Fragments its runs, positioned by Layout.
-	TextContent string
-	Fragments   []SVGTextFragment
+	// nodeData is the character data the positioning attributes resolve to
+	// (InlineNodeData::svg_node_data_).
+	nodeData *SvgInlineNodeData
 
-	// box is the object bounding box, which the painter measures
-	// (UpdateBoundingBox).
+	// box is the object bounding box, which Layout sets.
 	box geometry.RectF
 	// transform is the parsed `transform` attribute.
 	transform geometry.AffineTransform
 }
 
-// NewSVGText builds an SVGText from a `<text>` ElementAdapter,
-// resolving x/y against the supplied SVGLengthContext. Mirrors
-// SVGShape's NewSVGShape construction pattern: read geometry
-// attributes, resolve lengths, done — no painting here.
-//
-// Returns nil when elt has any SVG-element children (e.g. `<tspan>`)
-// — squarely the "no `<tspan>` support" scope cut this type's doc
-// comment describes. The caller (BuildSVGTree/buildSVGTreeWithResources)
-// falls back to the pre-existing SVGContainer path for a nil return,
-// exactly as it already does for any other unrecognized-shape tag.
-// Without this guard, a `<text>` with BOTH a `<tspan>` child AND its
-// own trailing direct text (e.g. `<text><tspan>A</tspan> B</text>`)
-// would silently drop the `<tspan>`'s content and render only " B" —
-// a worse, silently-wrong partial render, not merely an unsupported
-// no-op. Falling back to SVGContainer instead reproduces this ticket's
-// pre-existing (contentless, but at least not WRONG) behavior for
-// exactly the same "nothing renders" outcome text-decoration-
-// propagation-display-contents.html's reference already relies on
-// (both test and reference used to render blank there; a naive fix
-// made the test side render partial garbage instead, a regression
-// caught by this ticket's own no-regression sweep, not by a target
-// test).
-func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) *SVGText {
-	if elt == nil {
-		return nil
-	}
-	var text strings.Builder
-	for _, child := range elt.ChildNodes() {
-		if child.Element != nil {
-			return nil
-		}
-		text.WriteString(child.Text)
-	}
-	transformAttr, _ := elt.Attribute("transform")
-	return &SVGText{
-		TagName:   elt.TagName(),
-		Element:   elt,
-		X:         getLength(elt, "x", LengthModeWidth, lengthCtx, 0),
-		Y:         getLength(elt, "y", LengthModeHeight, lengthCtx, 0),
-		Text:      text.String(),
-		Viewport:  lengthCtx.ViewportSize(),
-		transform: ParseSVGTransform(transformAttr),
-	}
+// SVGTextFragment is one run of an SVGText's text: Blink's text
+// FragmentItem with its SVG fragment data (the item result
+// LineBreaker::SplitTextIntoSegments makes, positioned by
+// SvgTextLayoutAlgorithm::WriteBackToFragmentItems).
+type SVGTextFragment struct {
+	// Text is the fragment's text, the bytes [StartOffset, EndOffset) of
+	// the SVGText's TextContent.
+	Text        string
+	StartOffset int
+	EndOffset   int
+
+	// Element is the parent element of the fragment's text node, the
+	// originating element of its highlight pseudo-elements.
+	Element ElementAdapter
+
+	// Style is the style of the fragment's text: its parent element's. A
+	// text whose parent is display:contents has in Blink an anonymous style
+	// inheriting from it (LayoutTreeBuilderForText::CreateLayoutObject,
+	// dom/layout_tree_builder.cc:176-190); here it has the parent's style
+	// itself, of which a text painter reads inherited properties only.
+	Style *css.Style
+
+	// TextNode identifies the fragment's text node (SVGChildNode.DOMNode),
+	// and NodeOffsets maps the fragment to it: entry k is the offset in
+	// the node's data of byte k of Text, and the last entry, at len(Text),
+	// is where the fragment ends in that data. The data is the node's Text,
+	// or its RawText when the style preserves white space.
+	TextNode    any
+	NodeOffsets []int
+
+	// InlineSize, Ascent and Descent are the advance of the text shaped on
+	// its own and the height of its font above and below the baseline. X
+	// and Y are the start of its baseline in user units, and Angle its
+	// rotation in degrees, which is not painted yet. SVGText.Layout sets
+	// them all.
+	InlineSize      float64
+	Ascent, Descent float64
+	X, Y            float64
+	Angle           float64
 }
 
-// SVGTextFragment is one run of an SVGText's text, positioned by
-// SVGText.Layout.
-type SVGTextFragment struct {
-	Text       string
-	Style      *css.Style
-	X, Y       float64
-	InlineSize float64
+// Rect is the box of the fragment: its inline size by its font's ascent
+// and descent around its baseline, as WriteBackToFragmentItems makes it
+// (layout/svg/svg_text_layout_algorithm.cc:837-844). Blink also unites the
+// glyphs' ink bounds for the object bounding box
+// (FragmentItem::ObjectBoundingBox, layout/inline/fragment_item.cc:401-432),
+// which louis14 does not measure.
+func (f *SVGTextFragment) Rect() geometry.RectF {
+	return geometry.NewRectF(f.X, f.Y-f.Ascent, f.InlineSize, f.Ascent+f.Descent)
 }
 
 // SVGTextMeasurer measures text for SVGText.Layout.
+//
+// no Blink analog: LayoutSVGText shapes its text through its own
+// InlineNode. louis14's SVG tree does not reach a shaper, and the only
+// measure that agrees with where the rasterizer puts each glyph is the
+// painter's (the Renderer's, on its DrawContext and its open fonts), so
+// the painter is the measurer and lays the text out before it paints.
 type SVGTextMeasurer interface {
-	// Advance is the inline size of text shaped in style's font.
+	// Advance is the inline size of text shaped on its own in style's
+	// font.
 	Advance(text string, style *css.Style) float64
 	// FontHeight is the ascent and descent of style's primary font.
 	FontHeight(style *css.Style) (ascent, descent float64)
 }
 
-// Layout positions the text's fragments.
-func (t *SVGText) Layout(measurer SVGTextMeasurer) {}
+// NewSVGText builds the SVGText of the `<text>` element elt: the text
+// content and inline items of its inline formatting context
+// (svgInlineItemsBuilder), the character data its positioning attributes
+// resolve to against lengthCtx (SvgTextLayoutAttributesBuilder), and its
+// fragments. Mirrors what InlineNode::CollectInlines
+// (layout/inline/inline_node.cc:1126-1158) and the line breaker do for a
+// LayoutSVGText. The fragments have no position until Layout.
+//
+// It returns nil for a nil elt, and for a <text> with a <textPath> in it.
+// no Blink analog: <textPath> is not ported, and the caller keeps the
+// container with nothing to paint that such a <text> has always been.
+func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) *SVGText {
+	if elt == nil {
+		return nil
+	}
+	var style *css.Style
+	if styleResolver != nil {
+		style = styleResolver(elt)
+	}
+	builder := svgInlineItemsBuilder{styleResolver: styleResolver}
+	var previousInFlow svgPreviousInFlow
+	if !builder.collectInlines(elt, style, false, &previousInFlow) {
+		return nil
+	}
+	builder.exitBlock()
+	textContent := builder.text.String()
 
-// ObjectBoundingBox returns the box of the text: its advance by its font's
-// ascent and descent around the baseline, as LayoutSVGText::ObjectBoundingBox
-// unites its text items' boxes (core/layout/svg/layout_svg_text.cc:285-310 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is empty until the painter
-// has measured the text (UpdateBoundingBox).
-func (t *SVGText) ObjectBoundingBox() geometry.RectF {
-	return t.box
+	attributes := NewSvgTextLayoutAttributesBuilder(elt, style, lengthCtx)
+	attributes.Build(textContent, builder.items)
+	nodeData := attributes.CreateSvgInlineNodeData()
+
+	transformAttr, _ := elt.Attribute("transform")
+	return &SVGText{
+		TagName:     elt.TagName(),
+		Element:     elt,
+		Style:       style,
+		TextContent: textContent,
+		Fragments:   splitTextIntoSegments(textContent, builder.items, builder.sources, nodeData),
+		Viewport:    lengthCtx.ViewportSize(),
+		nodeData:    nodeData,
+		transform:   ParseSVGTransform(transformAttr),
+	}
 }
 
-// UpdateBoundingBox sets the object bounding box.
+// svgTextSource is where a text item's text comes from: its text node, and
+// for each byte of the item its offset in the node's data, with the offset
+// the item ends at last (SVGTextFragment.NodeOffsets).
+type svgTextSource struct {
+	node    any
+	offsets []int
+}
+
+// svgPreviousInFlow is the layout object before a node among those of its
+// layout parent, as far as a white-space-only text node asks
+// (Node::AttachContext::previous_in_flow).
+type svgPreviousInFlow int
+
+const (
+	// svgNoPreviousInFlow: the node is the first in its parent.
+	svgNoPreviousInFlow svgPreviousInFlow = iota
+	// svgPreviousInFlowText and svgPreviousInFlowTextEndingWithWhiteSpace:
+	// a text.
+	svgPreviousInFlowText
+	svgPreviousInFlowTextEndingWithWhiteSpace
+	// svgPreviousInFlowInline: a <tspan> or <a>.
+	svgPreviousInFlowInline
+)
+
+// svgInlineItemsBuilder collects the text content and the inline items of
+// one <text>. Mirrors, for what an SVG text holds, Blink's
+// InlineItemsBuilder (layout/inline/inline_items_builder.cc) under
+// InlineNode::CollectInlinesInternal, together with the rules that decide
+// which nodes of the <text> have a layout object at all.
+type svgInlineItemsBuilder struct {
+	styleResolver StyleResolver
+
+	text  strings.Builder
+	items []SVGInlineItem
+	// sources is parallel to items: the source of each text item.
+	sources []svgTextSource
+
+	// lastTextItem is the index of the last text item plus one, 0 while
+	// there is none: Blink's LastItemToCollapseWith, tags being opaque to
+	// collapsing. endsWithCollapsibleSpace reports whether that item ends
+	// with a collapsible space (InlineItem::EndCollapseType).
+	lastTextItem             int
+	endsWithCollapsibleSpace bool
+}
+
+// isSVGTextContentInline reports whether tag names an element that is an
+// SVG inline in a text content element and that this package lays out:
+// <tspan> (SVGTSpanElement::CreateLayoutObject, svg/svg_tspan_element.cc:
+// 34-36) and <a> (SVGAElement::CreateLayoutObject, svg/svg_a_element.cc:
+// 111-117).
+func isSVGTextContentInline(tag string) bool {
+	return tag == "tspan" || tag == "a"
+}
+
+// collectInlines appends the text and items of the children of elt, a
+// <text> or an inline in one, whose text has the style style.
+// parentIsInline reports whether the children's layout parent is an inline
+// rather than the <text>, and previousInFlow is the layout object before
+// the next child in that parent. It returns false when the subtree holds a
+// <textPath>.
 //
-// no Blink analog: LayoutSVGText lays its text out in UpdateSVGLayout and
-// reads the box from the fragment items. louis14's SVG layout pass shapes no
-// text, so the painter, which does, gives the box before it reads the
-// transform that may depend on it.
-func (t *SVGText) UpdateBoundingBox(box geometry.RectF) {
-	t.box = box
+// The children that take part are those a LayoutSVGText or LayoutSVGInline
+// allows (IsChildAllowed, layout/svg/layout_svg_text.cc:96-101,
+// layout_svg_inline.cc:37-60): text, and SVG inlines. Any other element has
+// no layout object here, and neither has what is in it.
+func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.Style, parentIsInline bool, previousInFlow *svgPreviousInFlow) bool {
+	for _, child := range elt.ChildNodes() {
+		if child.Element == nil {
+			b.appendText(child, elt, style, parentIsInline, previousInFlow)
+			continue
+		}
+		tag := child.Element.TagName()
+		if tag == "textpath" {
+			return false
+		}
+		// A <tspan> here has a text content element as its parent, which
+		// SVGTSpanElement::LayoutObjectIsNeeded asks for
+		// (svg/svg_tspan_element.cc:38-46). An <a> directly in an <a> is
+		// not allowed (layout_svg_inline.cc:44-47).
+		if !isSVGTextContentInline(tag) || (tag == "a" && elt.TagName() == "a") {
+			continue
+		}
+		var childStyle *css.Style
+		if b.styleResolver != nil {
+			childStyle = b.styleResolver(child.Element)
+		}
+		switch {
+		case childStyle != nil && childStyle.GetDisplay() == css.DisplayNone:
+			// No layout object, and none below it.
+		case childStyle != nil && childStyle.GetDisplay() == css.DisplayContents:
+			// No layout object and so no items: its children are the
+			// layout parent's (LayoutTreeBuilderTraversal::LayoutParent,
+			// dom/layout_tree_builder_traversal.cc:65-80), and its
+			// positioning attributes are never read.
+			if !b.collectInlines(child.Element, childStyle, parentIsInline, previousInFlow) {
+				return false
+			}
+		default:
+			b.appendTag(SVGInlineItemOpenTag, child.Element, childStyle)
+			var firstInInline svgPreviousInFlow
+			if !b.collectInlines(child.Element, childStyle, true, &firstInInline) {
+				return false
+			}
+			b.appendTag(SVGInlineItemCloseTag, child.Element, childStyle)
+			*previousInFlow = svgPreviousInFlowInline
+		}
+	}
+	return true
+}
+
+// appendTag appends the open or close tag item of the inline elt
+// (InlineItemsBuilder::EnterInline and ExitInline).
+func (b *svgInlineItemsBuilder) appendTag(itemType SVGInlineItemType, elt ElementAdapter, style *css.Style) {
+	offset := b.text.Len()
+	b.items = append(b.items, SVGInlineItem{Type: itemType, Element: elt, Style: style, StartOffset: offset, EndOffset: offset})
+	b.sources = append(b.sources, svgTextSource{})
+}
+
+// isASCIISpace mirrors WTF's IsASCIISpace: space, tab, LF, VT, FF and CR.
+func isASCIISpace(c byte) bool {
+	return c == ' ' || (c >= '\t' && c <= '\r')
+}
+
+// svgTextLayoutObjectIsNeeded reports whether the text node whose data is
+// data has a layout object under a <text>. Mirrors
+// Text::TextLayoutObjectIsNeeded (dom/text.cc:279-324) for a parent that is
+// a LayoutSVGText or an SVG inline, and SVGLayoutSupport::
+// IsLayoutableTextNode, which those parents ask (layout/svg/
+// svg_layout_support.cc:322-327): the text is not empty.
+func svgTextLayoutObjectIsNeeded(data string, whiteSpace css.WhiteSpace, parentIsInline bool, previousInFlow svgPreviousInFlow) bool {
+	if data == "" {
+		return false
+	}
+	for i := 0; i < len(data); i++ {
+		if !isASCIISpace(data[i]) {
+			return true
+		}
+	}
+	switch whiteSpace {
+	case css.WhiteSpacePreWrap, css.WhiteSpaceBreakSpaces:
+		// pre-wrap in SVG never makes a layout object.
+		return false
+	case css.WhiteSpacePre, css.WhiteSpacePreLine:
+		// A style that preserves breaks always does.
+		return true
+	}
+	switch previousInFlow {
+	case svgNoPreviousInFlow:
+		return parentIsInline
+	case svgPreviousInFlowTextEndingWithWhiteSpace:
+		return false
+	}
+	return true
+}
+
+// appendText appends the text of the text node child, a child of the
+// element parent with the style style, as one text item. Mirrors
+// LayoutSVGInlineText's constructor, which makes tab, LF and CR spaces
+// (layout/svg/layout_svg_inline_text.cc:43-55), and then
+// InlineItemsBuilder::AppendCollapseWhitespace (layout/inline/
+// inline_items_builder.cc:802-960): of a run of collapsible spaces one
+// space stays, and none at the start of the text or after an item that
+// ends with a collapsible space, whatever tags lie between. After the
+// replacement the collapsible characters are the spaces, and there is no
+// segment break left to transform. A text whose style preserves white
+// space keeps all of it (AppendPreserveWhitespace).
+func (b *svgInlineItemsBuilder) appendText(child SVGChildNode, parent ElementAdapter, style *css.Style, parentIsInline bool, previousInFlow *svgPreviousInFlow) {
+	whiteSpace := css.WhiteSpaceNormal
+	if style != nil {
+		whiteSpace = style.GetWhiteSpace()
+	}
+	preserve := whiteSpace == css.WhiteSpacePre || whiteSpace == css.WhiteSpacePreWrap || whiteSpace == css.WhiteSpaceBreakSpaces
+	data := child.Text
+	if preserve && child.RawText != "" {
+		data = child.RawText
+	}
+	if !svgTextLayoutObjectIsNeeded(data, whiteSpace, parentIsInline, *previousInFlow) {
+		return
+	}
+	*previousInFlow = svgPreviousInFlowText
+	if isASCIISpace(data[len(data)-1]) {
+		*previousInFlow = svgPreviousInFlowTextEndingWithWhiteSpace
+	}
+
+	start := b.text.Len()
+	offsets := make([]int, 0, len(data)+1)
+	// collapse reports whether a space at this point collapses away.
+	collapse := b.lastTextItem == 0 || b.endsWithCollapsibleSpace
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if c == '\t' || c == '\n' || c == '\r' {
+			c = ' '
+		}
+		if c == ' ' && !preserve {
+			if collapse {
+				continue
+			}
+			collapse = true
+		} else {
+			collapse = false
+		}
+		b.text.WriteByte(c)
+		offsets = append(offsets, i)
+	}
+	if b.text.Len() == start {
+		return
+	}
+	offsets = append(offsets, len(data))
+	b.items = append(b.items, SVGInlineItem{Type: SVGInlineItemText, Element: parent, Style: style, StartOffset: start, EndOffset: b.text.Len()})
+	b.sources = append(b.sources, svgTextSource{node: child.DOMNode, offsets: offsets})
+	b.lastTextItem = len(b.items)
+	b.endsWithCollapsibleSpace = collapse
+}
+
+// exitBlock removes the collapsible space the text ends with, if it does.
+// Mirrors InlineItemsBuilder::ExitBlock's
+// RemoveTrailingCollapsibleSpaceIfExists (inline_items_builder.cc:
+// 1385-1392, :1640-1646). An item it leaves empty is not addressable and is
+// dropped.
+func (b *svgInlineItemsBuilder) exitBlock() {
+	if b.lastTextItem == 0 || !b.endsWithCollapsibleSpace {
+		return
+	}
+	text := b.text.String()
+	text = text[:len(text)-1]
+	b.text.Reset()
+	b.text.WriteString(text)
+
+	last := b.lastTextItem - 1
+	item, source := &b.items[last], &b.sources[last]
+	item.EndOffset--
+	source.offsets = source.offsets[:len(source.offsets)-1]
+	// The tags after the item are at the end of the text.
+	for i := last + 1; i < len(b.items); i++ {
+		b.items[i].StartOffset, b.items[i].EndOffset = len(text), len(text)
+	}
+	if item.StartOffset == item.EndOffset {
+		b.items = append(b.items[:last], b.items[last+1:]...)
+		b.sources = append(b.sources[:last], b.sources[last+1:]...)
+	}
+	b.endsWithCollapsibleSpace = false
+}
+
+// splitTextIntoSegments cuts the text items of an SVG text into fragments:
+// one for each item, and within an item a new one before every character
+// that has an x, y, dx, dy or rotate. Mirrors LineBreaker::
+// SplitTextIntoSegments and ShouldCreateNewSvgSegment (layout/inline/
+// line_breaker.cc:1512-1601), with the test of LineBreaker's constructor
+// for whether any item needs cutting (:501-514).
+//
+// Blink cuts between glyphs, of the shape result of the whole item. No
+// shape result exists here, so every code point counts as a glyph: a
+// cluster of several code points is cut where Blink keeps it whole, and a
+// fragment is measured on its own (SVGText.Layout), without the kerning
+// across the cut that a view of the whole item's shape result has.
+func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []svgTextSource, nodeData *SvgInlineNodeData) []SVGTextFragment {
+	charDataList := nodeData.CharacterDataList
+	needsSVGSegmentation := !(len(charDataList) == 0 || (len(charDataList) == 1 && charDataList[0].Index == 0))
+	resolvedIterator := NewResolvedTextLayoutAttributesIterator(charDataList)
+	// svgAddressableOffset is the index of the addressable character after
+	// the one being looked at.
+	svgAddressableOffset := 0
+
+	var fragments []SVGTextFragment
+	for i, item := range items {
+		if item.Type != SVGInlineItemText {
+			continue
+		}
+		addFragment := func(start, end int) {
+			offsets := sources[i].offsets
+			fragments = append(fragments, SVGTextFragment{
+				Text:        textContent[start:end],
+				StartOffset: start,
+				EndOffset:   end,
+				Element:     item.Element,
+				Style:       item.Style,
+				TextNode:    sources[i].node,
+				NodeOffsets: offsets[start-item.StartOffset : end-item.StartOffset+1 : end-item.StartOffset+1],
+			})
+		}
+		if !needsSVGSegmentation {
+			addFragment(item.StartOffset, item.EndOffset)
+			continue
+		}
+		segmentStart := item.StartOffset
+		for offset := item.StartOffset; offset < item.EndOffset; {
+			_, size := utf8.DecodeRuneInString(textContent[offset:item.EndOffset])
+			offset += size
+			svgAddressableOffset++
+			charData := resolvedIterator.AdvanceTo(svgAddressableOffset)
+			shouldSplit := offset == item.EndOffset ||
+				charData.HasRotate() || charData.HasX() || charData.HasY() || charData.HasDx() || charData.HasDy()
+			if shouldSplit {
+				addFragment(segmentStart, offset)
+				segmentStart = offset
+			}
+		}
+	}
+	return fragments
+}
+
+// Layout measures the fragments with measurer and positions them
+// (SvgTextLayoutAlgorithm), and sets the object bounding box. The painter
+// calls it before it reads the box or a fragment's position
+// (SVGTextMeasurer).
+func (t *SVGText) Layout(measurer SVGTextMeasurer) {
+	for i := range t.Fragments {
+		f := &t.Fragments[i]
+		// The inline size is not clamped at zero, so that a negative
+		// spacing moves the next fragment back (line_breaker.cc:1561-1572).
+		f.InlineSize = measurer.Advance(f.Text, f.Style)
+		f.Ascent, f.Descent = measurer.FontHeight(f.Style)
+	}
+	t.box = NewSvgTextLayoutAlgorithm(t.nodeData).Layout(t.Fragments)
+}
+
+// ObjectBoundingBox returns the union of the fragments' boxes, as
+// LayoutSVGText::ObjectBoundingBox unites its text items' boxes
+// (layout/svg/layout_svg_text.cc:285-310). It is empty until Layout.
+func (t *SVGText) ObjectBoundingBox() geometry.RectF {
+	return t.box
 }
 
 // StrokeBoundingBox is the object bounding box outset by the stroke width
 // when the text has a stroke, and empty when that box is. Mirrors
 // LayoutSVGText::StrokeBoundingBox and SVGLayoutSupport::
 // ExtendTextBBoxWithStroke (layout_svg_text.cc:312-319,
-// svg_layout_support.cc:253-268 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// svg_layout_support.cc:253-268).
 func (t *SVGText) StrokeBoundingBox() geometry.RectF {
 	if t.box.IsEmpty() {
 		return geometry.RectF{}
@@ -169,8 +517,8 @@ func (t *SVGText) LocalTransform() geometry.AffineTransform {
 }
 
 // UpdateSVGLayout is a no-op, mirroring SVGShape's Phase-2-era
-// UpdateSVGLayout: geometry was resolved at construction time and
-// louis14 doesn't yet incrementally invalidate SVG geometry.
+// UpdateSVGLayout: the fragments were cut at construction time, and they
+// are positioned when the painter brings a measurer (Layout).
 func (t *SVGText) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
 	return SVGLayoutResult{}
 }

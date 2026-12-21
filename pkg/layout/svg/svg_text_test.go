@@ -7,6 +7,19 @@ import (
 	"louis14/pkg/geometry"
 )
 
+// expectOneFragment lays svgText out and checks that it is one fragment
+// holding text, its baseline starting at (x, y).
+func expectOneFragment(t *testing.T, svgText *SVGText, text string, x, y float64) {
+	t.Helper()
+	svgText.Layout(fakeTextMeasurer{})
+	if len(svgText.Fragments) != 1 {
+		t.Fatalf("%d fragments, want 1", len(svgText.Fragments))
+	}
+	if f := svgText.Fragments[0]; f.Text != text || f.X != x || f.Y != y {
+		t.Errorf("fragment = %q at (%v,%v), want %q at (%v,%v)", f.Text, f.X, f.Y, text, x, y)
+	}
+}
+
 // TestBuildSVGTree_Text confirms BuildSVGTree routes `<text>` to
 // SVGText (not the generic SVGContainer fallback) and resolves its
 // x/y attributes plus direct text-node content. Mirrors the LOU-345
@@ -29,15 +42,7 @@ func TestBuildSVGTree_Text(t *testing.T) {
 	if !ok {
 		t.Fatalf("BuildSVGTree(<text>) type = %T, want *SVGText", node)
 	}
-	if svgText.X != 20 {
-		t.Errorf("X = %v, want 20", svgText.X)
-	}
-	if svgText.Y != 20 {
-		t.Errorf("Y = %v, want 20", svgText.Y)
-	}
-	if svgText.Text != "Text to select" {
-		t.Errorf("Text = %q, want %q", svgText.Text, "Text to select")
-	}
+	expectOneFragment(t, svgText, "Text to select", 20, 20)
 	if svgText.TagName != "text" {
 		t.Errorf("TagName = %q, want %q", svgText.TagName, "text")
 	}
@@ -54,9 +59,7 @@ func TestBuildSVGTree_Text_DefaultsXY(t *testing.T) {
 	if !ok {
 		t.Fatalf("BuildSVGTree(<text>) type = %T, want *SVGText", node)
 	}
-	if svgText.X != 0 || svgText.Y != 0 {
-		t.Errorf("X,Y = %v,%v, want 0,0", svgText.X, svgText.Y)
-	}
+	expectOneFragment(t, svgText, "hi", 0, 0)
 }
 
 // TestBuildSVGRoot_Text_ViaResourceAwareDispatch confirms
@@ -80,10 +83,7 @@ func TestBuildSVGRoot_Text_ViaResourceAwareDispatch(t *testing.T) {
 	if !ok {
 		t.Fatalf("root.Children[0] type = %T, want *SVGText", root.Children[0])
 	}
-	if svgText.X != 20 || svgText.Y != 20 || svgText.Text != "Text to select" {
-		t.Errorf("got X=%v Y=%v Text=%q, want X=20 Y=20 Text=%q",
-			svgText.X, svgText.Y, svgText.Text, "Text to select")
-	}
+	expectOneFragment(t, svgText, "Text to select", 20, 20)
 }
 
 // TestBuildSVGTree_TextWithFilter_FallsBackToContainer reproduces the

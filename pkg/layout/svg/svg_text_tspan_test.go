@@ -125,7 +125,9 @@ func TestSVGText_CollapsesWhiteSpaceAcrossNodes(t *testing.T) {
 // parser collapsed (SVGChildNode.RawText).
 func TestSVGText_PreservesWhiteSpace(t *testing.T) {
 	parsed := SVGChildNode{Text: " a b ", RawText: " a  b\n"}
-	layoutFakeText(t, fakeTextElement(map[string]string{"style": "white-space:pre"}, parsed, fakeTSpan(nil, fakeText(" c "))),
+	// fakeStyles does not inherit, so the <tspan> has the property too.
+	pre := map[string]string{"style": "white-space:pre"}
+	layoutFakeText(t, fakeTextElement(pre, parsed, fakeTSpan(pre, fakeText(" c "))),
 		wantFragment{" a  b ", 0, 0}, wantFragment{" c ", 60, 0})
 	layoutFakeText(t, fakeTextElement(nil, parsed), wantFragment{"a b", 0, 0})
 }
