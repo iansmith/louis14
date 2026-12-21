@@ -1481,8 +1481,7 @@ func orthogonalFlowRootMeasure(ctx *LayoutContext, node *LayoutInputNode, childW
 	if ctx.IsOrthogonalComputing(node) {
 		return fallback, nil
 	}
-	key := orthogonalContributionSpace{availBlock, fallback, fallbackBlock,
-		pctBlock, parentSpace.PercentageResolutionInlineSize}
+	key := orthogonalContributionSpace{availBlock, fallback, fallbackBlock, pctBlock}
 	if c, ok := ctx.orthogonalContributions[node]; ok && c.space == key {
 		return c.contribution, c.result
 	}
@@ -1490,9 +1489,11 @@ func orthogonalFlowRootMeasure(ctx *LayoutContext, node *LayoutInputNode, childW
 		SetOrthogonalFallbackInlineSize(fallback).
 		SetOrthogonalFallbackBlockSize(fallbackBlock).
 		SetAvailableSize(LogicalSize{InlineSize: Indefinite, BlockSize: availBlock}).
-		SetPercentageResolutionInlineSize(parentSpace.PercentageResolutionInlineSize).
 		// MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
-		// constraint_space_builder.h:743-745.
+		// constraint_space_builder.h:743-745. The percentage inline size
+		// is indefinite in the parent's writing mode, so the child's
+		// percentage padding and margins resolve against 0, the builder's
+		// PercentageResolutionInlineSize.
 		SetPercentageResolutionSize(LogicalSize{InlineSize: Indefinite, BlockSize: pctBlock}).
 		Build()
 	ctx.SetOrthogonalComputing(node, true)
