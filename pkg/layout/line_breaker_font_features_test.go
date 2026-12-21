@@ -4,6 +4,8 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
+	"os"
+	"path/filepath"
 	"testing"
 )
 
@@ -12,12 +14,19 @@ import (
 // shaped the content to.
 func lineWidthForTest(t *testing.T, parent *html.Node, styles map[*html.Node]*css.Style) float64 {
 	t.Helper()
+	return lineWidthIn(t, parent, styles, WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}, text.DefaultFontConfig())
+}
+
+// lineWidthIn is lineWidthForTest in the writing direction wdm with the
+// fonts of fonts.
+func lineWidthIn(t *testing.T, parent *html.Node, styles map[*html.Node]*css.Style, wdm WritingDirectionMode, fonts text.FontConfig) float64 {
+	t.Helper()
 	data := CollectInlines(buildTestTree(parent, styles))
 	space := ConstraintSpace{
 		AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: 800, BlockSize: Indefinite}),
-		WritingDirection: WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR},
+		WritingDirection: wdm,
 	}
-	lb := NewLineBreaker(data, testContext(), space, text.DefaultFontConfig(), LineBreakerContent)
+	lb := NewLineBreaker(data, testContext(), space, fonts, LineBreakerContent)
 	var line LineInfo
 	if !lb.NextLine(&line) {
 		t.Fatal("no line produced")
@@ -104,5 +113,42 @@ func TestCanMergeShapingContext_FontFeatures(t *testing.T) {
 		if canMergeShapingContext(base, other) {
 			t.Errorf("items differing only in %s: %s merged; want a shaping break", decl[0], decl[1])
 		}
+	}
+}
+
+// TestLineBreaker_UprightVerticalShapingHonoursFeatures: upright text of a
+// vertical line is measured with the style's features, as it is shaped. An
+// author ligature feature makes one glyph of "ffi" in Noto Serif, which the
+// top-to-bottom shape leaves as three (HarfBuzz enables liga for a
+// horizontal buffer only). Blink passes the description's features to
+// hb_shape_full whatever the buffer's direction (platform/fonts/shaping/
+// harfbuzz_shaper.cc:324-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestLineBreaker_UprightVerticalShapingHonoursFeatures(t *testing.T) {
+	fonts := text.DefaultFontConfig()
+	fonts.Registry = text.NewFontRegistry()
+	if _, err := fonts.Registry.RegisterFontFace(css.FontFaceRule{Family: "LOU1231"}, "NotoSerif-Regular.ttf", func(url string) ([]byte, error) {
+		return os.ReadFile(filepath.Join(text.DefaultFontsDir(), url))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	advance := func(s string, decls ...string) float64 {
+		t.Helper()
+		parent := makeNode("div", makeTextNode(s))
+		props := append([]string{
+			"display", "block", "font-family", "LOU1231", "font-size", "20px",
+			"writing-mode", "vertical-rl", "text-orientation", "upright",
+		}, decls...)
+		return lineWidthIn(t, parent, map[*html.Node]*css.Style{parent: makeStyle(props...)},
+			WritingDirectionMode{WritingModeVerticalRL, DirectionLTR}, fonts)
+	}
+	one := advance("f")
+	if one <= 0 {
+		t.Fatalf("test premise: the upright advance of f = %v, want > 0", one)
+	}
+	if got := advance("ffi"); got != 3*one {
+		t.Errorf("upright ffi = %v, want three advances, %v", got, 3*one)
+	}
+	if got := advance("ffi", "font-feature-settings", `"liga" 1`); got != one {
+		t.Errorf("upright ffi with liga 1 = %v, want one advance, %v", got, one)
 	}
 }

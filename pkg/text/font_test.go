@@ -126,13 +126,13 @@ func TestFontMeasureTextVertical(t *testing.T) {
 	fc := DefaultFontConfig()
 	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
 	want, _ := MeasureTextVerticalFromFont("abc", 20, f.PrimaryFontPath())
-	if got := f.MeasureTextVertical("abc", 20); got != want {
+	if got := f.MeasureTextVertical("abc", 20, nil); got != want {
 		t.Errorf("serif: MeasureTextVertical = %v, want %v", got, want)
 	}
 	ahem := fc.NewFontForPath(fc.Ahem)
 	wantAhem, _ := MeasureTextVerticalFromFont("XX", 20, fc.Ahem)
 	serif, _ := MeasureTextVerticalFromFont("\u03B1", 20, bundled("LiberationSerif-Regular.ttf"))
-	if got := ahem.MeasureTextVertical("X\u03B1X", 20); got != wantAhem.Add(serif) {
+	if got := ahem.MeasureTextVertical("X\u03B1X", 20, nil); got != wantAhem.Add(serif) {
 		t.Errorf("Ahem with a fallback character: MeasureTextVertical = %v, want %v", got, wantAhem.Add(serif))
 	}
 }
@@ -186,13 +186,17 @@ func TestFontUprightVerticalAdvancesFallBackPerCharacter(t *testing.T) {
 	fc := DefaultFontConfig()
 	serif := bundled("LiberationSerif-Regular.ttf")
 	const alpha = "\u03B1"
-	got := fc.NewFontForPath(fc.Ahem).UprightVerticalAdvances("X"+alpha+"X", 20)
+	got := fc.NewFontForPath(fc.Ahem).UprightVerticalAdvances("X"+alpha+"X", 20, nil)
 	want := []float64{
-		UprightVerticalAdvances("X", 20, fc.Ahem)[0],
-		UprightVerticalAdvances(alpha, 20, serif)[0],
-		UprightVerticalAdvances("X", 20, fc.Ahem)[0],
+		UprightVerticalAdvances("X", 20, fc.Ahem, nil)[0],
+		UprightVerticalAdvances(alpha, 20, serif, nil)[0],
+		UprightVerticalAdvances("X", 20, fc.Ahem, nil)[0],
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("advances = %v, want %v: Ahem, Liberation Serif, Ahem", got, want)
+	}
+	clusters := fc.NewFontForPath(fc.Ahem).ShapeUprightVertical("X"+alpha+"X", 20, nil).Clusters()
+	if wantClusters := []ShapeResultCluster{{0, 1, want[0]}, {1, 3, want[1]}, {3, 4, want[2]}}; !slices.Equal(clusters, wantClusters) {
+		t.Errorf("clusters = %v, want %v: one for each character, in its own font's run", clusters, wantClusters)
 	}
 }

@@ -161,34 +161,31 @@ func (f *Font) Shape(text string, runs []DirectionRun, fontSize float64, feature
 	return f.shape(text, runs, horizontalGlyphShaper(fontSize, features))
 }
 
-// ShapeUprightVertical shapes upright text of a vertical writing mode: the
-// advances are the glyphs' vertical advances (UprightVerticalAdvances), in
-// each run's own font.
-func (f *Font) ShapeUprightVertical(text string, fontSize float64) *ShapeResult {
-	return f.shape(text, nil, uprightVerticalGlyphShaper(fontSize))
+// ShapeUprightVertical shapes upright text of a vertical writing mode, top
+// to bottom with the style's OpenType features: the advances are the
+// glyphs' vertical advances (UprightVerticalAdvances), in each run's own
+// font.
+func (f *Font) ShapeUprightVertical(text string, fontSize float64, features []textshape.FontFeature) *ShapeResult {
+	return f.shape(text, nil, uprightVerticalGlyphShaper(fontSize, features))
 }
 
 // UprightVerticalAdvances returns the vertical advance of each rune of
 // upright text in a vertical writing mode, each in its own font:
-// UprightVerticalAdvances with font fallback, the advances of
-// ShapeUprightVertical's glyphs added to the rune of their cluster.
-func (f *Font) UprightVerticalAdvances(text string, fontSize float64) []float64 {
+// UprightVerticalAdvances with font fallback. A cluster of
+// ShapeUprightVertical's result, shaped with features, advances at its
+// first rune, and its other runes do not advance: to place or paint the
+// text, read the clusters themselves (ShapeUprightVertical's
+// ShapeResult.Clusters).
+func (f *Font) UprightVerticalAdvances(text string, fontSize float64, features []textshape.FontFeature) []float64 {
 	advances := make([]float64, utf8.RuneCountInString(text))
-	if len(advances) == 0 {
-		return advances
-	}
-	runeAt := make([]int, len(text))
+	clusters := f.ShapeUprightVertical(text, fontSize, features).Clusters()
 	n := 0
 	for i := range text {
-		runeAt[i] = n
-		n++
-	}
-	for _, run := range f.ShapeUprightVertical(text, fontSize).Runs {
-		for _, g := range run.Glyphs {
-			if c := g.CharacterIndex; c >= 0 && c < len(runeAt) {
-				advances[runeAt[c]] += g.Advance
-			}
+		if len(clusters) > 0 && clusters[0].Start == i {
+			advances[n] = clusters[0].Advance
+			clusters = clusters[1:]
 		}
+		n++
 	}
 	return advances
 }
@@ -221,10 +218,11 @@ func (f *Font) MeasureText(text string, fontSize float64, features []textshape.F
 }
 
 // MeasureTextVertical returns the inline advance of upright text in a
-// vertical writing mode: MeasureTextVerticalFromFont with font fallback.
-func (f *Font) MeasureTextVertical(text string, fontSize float64) layoutunit.LayoutUnit {
-	return layoutunit.FromFloat64Ceil(f.cachedWidth("v\x00", text, fontSize, nil, func() float64 {
-		return f.ShapeUprightVertical(text, fontSize).Width
+// vertical writing mode, shaped with the style's OpenType features:
+// MeasureTextVerticalFromFont with font fallback.
+func (f *Font) MeasureTextVertical(text string, fontSize float64, features []textshape.FontFeature) layoutunit.LayoutUnit {
+	return layoutunit.FromFloat64Ceil(f.cachedWidth("v\x00", text, fontSize, features, func() float64 {
+		return f.ShapeUprightVertical(text, fontSize, features).Width
 	}))
 }
 

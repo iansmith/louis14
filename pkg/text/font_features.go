@@ -208,3 +208,31 @@ func appendKeywordFeatures(features []textshape.FontFeature, value string, table
 	}
 	return features
 }
+
+// UprightVerticalFeatures is vert, then features: the list that makes a
+// left-to-right shape of an upright character of a vertical line select the
+// glyph its top-to-bottom shape selects (uprightVerticalGlyphShaper).
+// HarfBuzz enables vert, and nothing else, for a vertical buffer before it
+// adds the caller's features, so a vert in features replaces the default
+// (go-text/typesetting v0.3.4 harfbuzz/ot_shape.go:259-277, the port of
+// hb-ot-shape.cc's hb_ot_shape_collect_features). The result never aliases
+// features.
+//
+// No Blink analog: Blink paints the glyphs of the top-to-bottom shape
+// result. Paint needs this because mazarin draws a string shaped left to
+// right, not a list of glyphs. What a left-to-right shape still does
+// otherwise than a top-to-bottom one, each cluster being drawn alone:
+//   - HarfBuzz's horizontal defaults (calt, clig, curs, dist, kern, liga,
+//     rclt) stay on;
+//   - vert is looked up under the Latin script, which mazarin's draw shapes
+//     every string as, where the vertical default is searched for under
+//     every script and language system: in Noto Sans CJK SC, U+2026 and
+//     U+22EF keep a horizontal form;
+//   - the vertical positioning features (vpal, vkrn, vhal) and the glyphs'
+//     vertical origins (VORG) are not applied: paint centres each glyph on
+//     its horizontal advance.
+//
+// vrt2 is not added: HarfBuzz does not enable it either.
+func UprightVerticalFeatures(features []textshape.FontFeature) []textshape.FontFeature {
+	return slices.Concat([]textshape.FontFeature{{Tag: [4]byte{'v', 'e', 'r', 't'}, Value: 1}}, features)
+}
