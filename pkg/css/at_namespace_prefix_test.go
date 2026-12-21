@@ -30,6 +30,7 @@ func TestParseStylesheet_NamespacePrefix(t *testing.T) {
 		{"undeclared prefix voids the list", x + `.a, y|div {color:red} .b {color:red}`, []string{".b"}},
 		{"no @namespace at all", `y|div {color:red} .b {color:red}`, []string{".b"}},
 		{"any and no namespace need no declaration", `*|div {color:red} |p {color:red} *|* {color:red}`, []string{"*|div", "|p", "*|*"}},
+		{"an escaped * names a prefix", x + `\*|div {color:red} .b {color:red}`, []string{".b"}},
 		{"prefixes are case-sensitive", x + `X|div {color:red} .b {color:red}`, []string{".b"}},
 		{"in a later compound", x + `y|a .c {color:red} x|a > .d {color:red}`, []string{"x|a > .d"}},
 		// at-media-003 / at-supports-045: the @namespace after a regular

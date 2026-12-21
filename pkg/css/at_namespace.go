@@ -49,7 +49,6 @@ func (ss *Stylesheet) parserAddNamespace(prefix, uri string) {
 	}
 	if prefix == "" {
 		next.defaultURI = uri
-		ss.DefaultNamespace = uri
 	} else {
 		next.prefixes[unescapeName(prefix)] = uri
 	}
@@ -64,8 +63,8 @@ func (ss *Stylesheet) parserAddNamespace(prefix, uri string) {
 
 // sheetNamespaces is what a sheet's @namespace rules declare, as a
 // selector parsed in the sheet sees it: StyleSheetContents'
-// default_namespace_ and namespaces_ (core/css/style_sheet_contents.h @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is immutable: each
+// default_namespace_ and namespaces_ (core/css/style_sheet_contents.h:
+// 302-303 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is immutable: each
 // @namespace rule makes a new one. A nil *sheetNamespaces is a parse with
 // no style sheet (CSSSelectorParser's null style_sheet_,
 // core/css/parser/css_selector_parser.cc:2339-2342 @
@@ -95,6 +94,15 @@ func (ss *Stylesheet) selectorNamespaces() *sheetNamespaces {
 		return noNamespaces
 	}
 	return ss.namespaces
+}
+
+// DefaultNamespace is the URI of the sheet's default-namespace
+// `@namespace <uri>;` rule; "" when it has none (Blink's g_star_atom, any
+// namespace). Mirrors StyleSheetContents::DefaultNamespace
+// (core/css/style_sheet_contents.h:76 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ss *Stylesheet) DefaultNamespace() string {
+	return ss.selectorNamespaces().defaultURI
 }
 
 // cacheKey identifies n in the matcher's parse cache; "" only for nil.
@@ -172,7 +180,7 @@ func (s *Selector) resolveNamespaces(namespaces *sheetNamespaces, resistDefaultN
 		p := &s.Parts[i]
 		switch {
 		case p.hasNamespacePrefix:
-			if p.namespacePrefix != "" && p.namespacePrefix != "*" {
+			if p.namespacePrefix != "" {
 				uri, ok := namespaces.namespaceURIFromPrefix(p.namespacePrefix)
 				if !ok {
 					return false

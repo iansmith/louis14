@@ -279,8 +279,8 @@ func TestStatementAtRuleEndsAtEOF(t *testing.T) {
 		}
 	}
 	sheet := mustParseSheet(t, `@namespace url(http://a)`, nil)
-	if sheet.DefaultNamespace != "http://a" {
-		t.Errorf("DefaultNamespace = %q, want http://a from a last @namespace with no ;", sheet.DefaultNamespace)
+	if sheet.DefaultNamespace() != "http://a" {
+		t.Errorf("DefaultNamespace = %q, want http://a from a last @namespace with no ;", sheet.DefaultNamespace())
 	}
 	sheet = mustParseSheet(t, `p { color: blue } @layer z`, nil)
 	if !slices.Contains(sheet.LayerOrder, "z") {

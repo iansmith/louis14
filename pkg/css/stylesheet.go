@@ -67,10 +67,10 @@ type SelectorPart struct {
 
 	// hasNamespacePrefix is true when the type or universal selector was
 	// written with a `prefix|` (Blink: a non-null QualifiedName prefix),
-	// and namespacePrefix is that prefix: "" for `|tag`, "*" for `*|tag`.
-	// A prefixed type or universal selector never takes the default
-	// namespace; a named prefix takes the namespace its @namespace rule
-	// declares (Selector.resolveNamespaces).
+	// and namespacePrefix is that prefix when it is a name: "" for `|tag`
+	// and `*|tag`. A prefixed type or universal selector never takes the
+	// default namespace; a named prefix takes the namespace its
+	// @namespace rule declares (Selector.resolveNamespaces).
 	hasNamespacePrefix bool
 	namespacePrefix    string
 }
@@ -322,18 +322,11 @@ type Stylesheet struct {
 	CounterStyles     []CounterStyleRule        // @counter-style rules
 	FontFeatureValues []FontFeatureValuesRule   // @font-feature-values rules
 
-	// DefaultNamespace is the URI of this sheet's default-namespace
-	// `@namespace <uri>;` rule; "" when it has none (Blink's g_star_atom,
-	// any namespace). Mirrors StyleSheetContents::DefaultNamespace
-	// (core/css/style_sheet_contents.h:76 @
-	// d4ecdfed88f962439247c2ad36b8fe47805b1520). It is per sheet: an
-	// @import'ed sheet resolves its own selectors against its own default
-	// namespace, and resolveAtImport does not copy this field.
-	DefaultNamespace string
-
 	// namespaces holds what the sheet's @namespace rules declare, the
-	// default namespace (which DefaultNamespace shows) and the prefixes;
-	// nil when it has none. Read it through selectorNamespaces.
+	// default namespace and the prefixes; nil when it has none. Read it
+	// through selectorNamespaces. It is per sheet: an @import'ed sheet
+	// resolves its own selectors against its own namespaces, and
+	// resolveAtImport does not copy this field.
 	namespaces *sheetNamespaces
 
 	// RuleTexts are the sheet's top-level rules as parsed (comments
@@ -3984,7 +3977,11 @@ func parseSelectorPart(s string) SelectorPart {
 		// `a|b`.
 		if bar := indexTopLevel(raw, '|'); bar >= 0 {
 			part.hasNamespacePrefix = true
-			part.namespacePrefix = unescapeName(raw[:bar])
+			// `*` is the wildcard only as a delimiter token: `\*|a`
+			// names a prefix `*`.
+			if prefix := raw[:bar]; prefix != "*" {
+				part.namespacePrefix = unescapeName(prefix)
+			}
 			local = raw[bar+1:]
 		}
 		if local == "" {
