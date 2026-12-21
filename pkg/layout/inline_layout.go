@@ -3030,7 +3030,7 @@ func createLineBoxEx(
 			// inline boxes enclosing it (relativeOffset). The block container
 			// is not one of them: its own parent shifts it.
 			textRelativeOffset := relativeOffset
-			emitSegment := func(segment orientationSegment, pieceOffset float64) {
+			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 						InlineSize: segment.size,
@@ -3054,11 +3054,7 @@ func createLineBoxEx(
 				// the painter draws a continuous line across bidi-split, line-
 				// wrapped, and nested-inline fragments instead of restarting at
 				// each fragment boundary.
-				if decoratingBoxMetadata != nil {
-					if stamped, ok := decoratingBoxMetadata[r.Item]; ok {
-						frag.AppliedTextDecorations = stamped
-					}
-				}
+				frag.AppliedTextDecorations = segment.decorations(decoratingBoxMetadata[r.Item], pieceInline)
 
 				lineBox.AddChild(LogicalLineItem{
 					Fragment:       frag,
@@ -3074,7 +3070,7 @@ func createLineBoxEx(
 					return
 				}
 				for _, segment := range segmentFontOrientation(piece, pieceInline, rStyle, wdm, r.Item.BidiLevel, fonts) {
-					emitSegment(segment, pieceOffset)
+					emitSegment(segment, pieceInline, pieceOffset)
 				}
 			}
 

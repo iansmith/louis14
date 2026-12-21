@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,12 +48,12 @@ func TestSegmentFontOrientation(t *testing.T) {
 			fontSize, _, _, _, _ := fontPropsFromStyle(style)
 			size := measureTextContent(content, fontSize, resolveFont(style, fonts), nil, 3, 0, measurementOrientation(style, wdm))
 			var got []string
-			total, start := 0.0, 0.0
-			for _, s := range segmentFontOrientation(content, size, style, wdm, level, fonts) {
-				if want := start; level == 0 && s.offset != want || level == 1 && s.offset != size-start-s.size {
-					t.Errorf("%s %s level %d: %q is at %v, after %v of %v", tc.writingMode, tc.orientation, level, s.text, s.offset, want, size)
+			total := 0.0
+			segments := segmentFontOrientation(content, size, style, wdm, level, fonts)
+			for _, s := range segments {
+				if s.offset != total {
+					t.Errorf("%s %s level %d: %q is at %v, after %v of %v", tc.writingMode, tc.orientation, level, s.text, s.offset, total, size)
 				}
-				start += s.size
 				total += s.size
 				run := s.text
 				if to, _ := s.style.Get("text-orientation"); to != "" && to != "mixed" {
@@ -62,6 +63,9 @@ func TestSegmentFontOrientation(t *testing.T) {
 					t.Errorf("%s %s: the font changed", tc.writingMode, tc.orientation)
 				}
 				got = append(got, run)
+			}
+			if level == 1 {
+				slices.Reverse(got)
 			}
 			if joined := strings.Join(got, "|"); joined != tc.want || total != size {
 				t.Errorf("%s %s: got %q, %v long, want %q, %v", tc.writingMode, tc.orientation, joined, total, tc.want, size)
@@ -104,6 +108,54 @@ func TestMixedOrientationLineBreaks(t *testing.T) {
 				t.Errorf("got %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// A decoration's line is one across the segments of a fragment: only the
+// first and the last one are its ends.
+func TestOrientationSegmentDecorations(t *testing.T) {
+	style := orientationTestStyle("vertical-rl", "mixed")
+	style.AppliedTextDecorations = []css.AppliedTextDecoration{{}}
+	var got []string
+	for _, s := range segmentFontOrientation("a漢b", 40, style, NewWritingDirectionMode(style), 0, text.DefaultFontConfig()) {
+		td := s.decorations(nil, 40)[0]
+		if td.DecoratingBoxOffsetX != -s.offset || td.DecoratingBoxWidth != 40 {
+			t.Errorf("%q: the decorating box is at %v, %v long", s.text, td.DecoratingBoxOffsetX, td.DecoratingBoxWidth)
+		}
+		got = append(got, strings.TrimSpace(fmt.Sprintln(s.text, td.IsFirstFragment, td.IsLastFragment, td.JoinedAtLeft, td.JoinedAtRight)))
+	}
+	if want := "a true false false true|漢 false false true true|b false true true false"; strings.Join(got, "|") != want {
+		t.Errorf("got %q, want %q", strings.Join(got, "|"), want)
+	}
+	if style.AppliedTextDecorations[0].HasDecoratingBox {
+		t.Error("the style's decorations changed")
+	}
+}
+
+// With letter-spacing, a line whose trailing space is trimmed keeps room for
+// all its characters.
+func TestMixedOrientationTrimmedLetterSpacing(t *testing.T) {
+	doc, err := html.Parse(`<div style="font: 20px serif; writing-mode: vertical-rl; letter-spacing: 10px">漢字漢字ab
+</div>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var heights []float64
+	var walk func(*Box)
+	walk = func(box *Box) {
+		if box.Text != "" {
+			heights = append(heights, box.Height)
+		}
+		for _, child := range box.Children {
+			walk(child)
+		}
+	}
+	for _, box := range NewLayoutEngine(800, 600).Layout(doc) {
+		walk(box)
+	}
+	// Four characters with a space after each; two letters with one between.
+	if len(heights) != 2 || heights[0] < 120 || heights[1] < 20 {
+		t.Errorf("the segments are %v long", heights)
 	}
 }
 

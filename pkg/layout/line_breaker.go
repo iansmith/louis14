@@ -481,13 +481,7 @@ func measurementOrientation(style *css.Style, wdm WritingDirectionMode) css.Font
 	if style == nil || !wdm.IsVertical() || wdm.IsSideways() {
 		return css.FontOrientationHorizontal
 	}
-	switch to, _ := style.Get("text-orientation"); to {
-	case "upright":
-		return css.FontOrientationVerticalUpright
-	case "sideways", "sideways-right":
-		return css.FontOrientationVerticalRotated
-	}
-	return css.FontOrientationVerticalMixed
+	return css.VerticalFontOrientation(style)
 }
 
 func (lb *LineBreaker) measurementOrientation(style *css.Style) css.FontOrientation {
@@ -2350,7 +2344,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 				font := lb.fontFor(measureStyle)
 				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureRun(font, trimmed, fontSize, features, lb.measurementOrientation(measureStyle))
+				newWidth := measureTextContent(trimmed, fontSize, font, features, measureStyle.GetLetterSpacing(), measureStyle.GetWordSpacing(), lb.measurementOrientation(measureStyle))
 				line.Width -= (r.InlineSize - newWidth)
 				r.InlineSize = newWidth
 				r.TextEnd = r.TextStart + len(trimmed)
@@ -2390,7 +2384,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 				font := lb.fontFor(measureStyle)
 				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureRun(font, trimmed, fontSize, features, lb.measurementOrientation(measureStyle))
+				newWidth := measureTextContent(trimmed, fontSize, font, features, measureStyle.GetLetterSpacing(), measureStyle.GetWordSpacing(), lb.measurementOrientation(measureStyle))
 				line.Width -= (r.InlineSize - newWidth)
 				r.InlineSize = newWidth
 				r.TextStart = r.TextStart + (len(content) - len(trimmed))

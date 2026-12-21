@@ -40,6 +40,12 @@ func (s *Style) ComputeFontOrientation() FontOrientation {
 	if IsHorizontalTypographicMode(s) {
 		return FontOrientationHorizontal
 	}
+	return VerticalFontOrientation(s)
+}
+
+// VerticalFontOrientation is s's FontOrientation in a vertical typographic
+// mode: that of its text-orientation.
+func VerticalFontOrientation(s *Style) FontOrientation {
 	switch to, _ := s.Get("text-orientation"); to {
 	case "upright":
 		return FontOrientationVerticalUpright

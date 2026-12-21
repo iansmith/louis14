@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"slices"
+
 	"louis14/pkg/css"
 	"louis14/pkg/text"
 )
@@ -16,11 +18,40 @@ func glyphOrientation(o text.RenderOrientation) css.FontOrientation {
 
 // orientationSegment is a part of a text fragment's content whose
 // characters stand one way: its text, its place in the fragment, and the
-// style it is painted in.
+// style it is painted in. first and last tell whether it holds the content's
+// logical start and end.
 type orientationSegment struct {
 	text         string
 	offset, size float64
 	style        *css.Style
+	first, last  bool
+}
+
+// decorations returns tds, the decorations of a fragment of the inline size
+// size, as the segment paints them: their decorating boxes stay where they
+// are, and a line goes on into the segments beside this one. nil tds stand
+// for those of the style, whose decorating box is the fragment.
+func (s orientationSegment) decorations(tds []css.AppliedTextDecoration, size float64) []css.AppliedTextDecoration {
+	if s.first && s.last {
+		return tds
+	}
+	if tds == nil {
+		tds = s.style.GetAppliedTextDecorations()
+	}
+	cut := slices.Clone(tds)
+	for i := range cut {
+		td := &cut[i]
+		if !td.HasDecoratingBox {
+			td.HasDecoratingBox, td.IsFirstFragment, td.IsLastFragment = true, true, true
+			td.DecoratingBoxOffsetX, td.DecoratingBoxWidth = 0, size
+		}
+		td.DecoratingBoxOffsetX -= s.offset
+		td.IsFirstFragment = td.IsFirstFragment && s.first
+		td.IsLastFragment = td.IsLastFragment && s.last
+		td.JoinedAtLeft = td.JoinedAtLeft || s.offset > 0
+		td.JoinedAtRight = td.JoinedAtRight || s.offset+s.size < size
+	}
+	return cut
 }
 
 // segmentFontOrientation cuts content, a text fragment's of the inline size
@@ -33,7 +64,7 @@ type orientationSegment struct {
 // breaking sees it whole. The style of an upright segment differs in
 // text-orientation only: the font stays that of mixed, as in Blink.
 func segmentFontOrientation(content string, size float64, style *css.Style, wdm WritingDirectionMode, bidiLevel int, fonts text.FontConfig) []orientationSegment {
-	whole := []orientationSegment{{text: content, size: size, style: style}}
+	whole := []orientationSegment{{text: content, size: size, style: style, first: true, last: true}}
 	orientation := measurementOrientation(style, wdm)
 	if orientation != css.FontOrientationVerticalMixed {
 		return whole
@@ -64,7 +95,7 @@ func segmentFontOrientation(content string, size float64, style *css.Style, wdm 
 		if i < len(runs)-1 {
 			end = min(size, letterSpacing+measureTextContent(content[:run.End], fontSize, font, features, letterSpacing, wordSpacing, orientation))
 		}
-		segment := orientationSegment{text: content[run.Start:run.End], offset: start, size: end - start, style: style}
+		segment := orientationSegment{text: content[run.Start:run.End], offset: start, size: end - start, style: style, first: i == 0, last: i == len(runs)-1}
 		if run.Orientation == text.OrientationKeep {
 			if uprightStyle == nil {
 				uprightStyle = upright()
@@ -76,6 +107,9 @@ func segmentFontOrientation(content string, size float64, style *css.Style, wdm 
 		}
 		segments[i] = segment
 		start = end
+	}
+	if DirectionFromLevel(bidiLevel) == DirectionRTL {
+		slices.Reverse(segments) // a line's fragments are in visual order
 	}
 	return segments
 }
