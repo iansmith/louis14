@@ -776,13 +776,13 @@ func (r *revertLayerResolver) leaveLayer() {
 // withImportant returns what an !important `revert-layer` in the style
 // attribute goes back to: snap, the style the normal declarations of the
 // rules left before it, with the !important ones of the element's own tree
-// scope, treeOrder. They lose to the attribute's but are in layers below it;
+// scope. They lose to the attribute's but are in layers below it;
 // those of any other rule that loses to it are not. rules are in
 // importantCascadeOrder.
-func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rules []Rule, treeOrder uint16) allShorthandRevertSnapshot {
+func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rules []Rule, collector *elementRuleCollector) allShorthandRevertSnapshot {
 	var own []Rule
 	for _, rule := range rules {
-		if rule.treeOrder == treeOrder {
+		if rule.treeOrder == collector.elementTreeOrder {
 			own = append(own, rule)
 		}
 	}
@@ -790,7 +790,9 @@ func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rul
 		return snap
 	}
 	below := revertLayerResolver{style: &Style{Properties: maps.Clone(snap)}, origin: r.origin, starts: r.starts}
-	below.applyRules(own, true, map[string]bool{}, nil, func(*Rule, string) {})
+	below.applyRules(own, true, map[string]bool{}, nil, func(rule *Rule, property string) {
+		collector.recordNameScope(below.style, property, rule)
+	})
 	return snapshotForAllRevert(below.style)
 }
 
@@ -995,7 +997,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	}
 	applyRules(importantRules[:inner], true, cascadeRankAuthorImportant)
 	if inline != nil && len(inline.Important) > 0 {
-		applyInline(true, layers.withImportant(preInlineSnap, importantRules, collector.elementTreeOrder), cascadeRankInlineImportant)
+		applyInline(true, layers.withImportant(preInlineSnap, importantRules, &collector), cascadeRankInlineImportant)
 	}
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 

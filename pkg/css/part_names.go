@@ -132,16 +132,55 @@ func isValidPart(sel string, start, open int) bool {
 	if part.pseudoClasses == "" {
 		return end == len(sel) || namesPseudoElementAt(sel, end)
 	}
-	compound := parseSelector(part.pseudoClasses)
-	if len(compound.Parts) != 1 || len(compound.Combinators) != 0 || part.pseudoClasses[0] != ':' {
+	return part.pseudoClasses[0] == ':' && isValidAfterPart(part.pseudoClasses)
+}
+
+// isValidAfterPart reports whether sel can stand after a ::part(), or in an
+// :is(), :where() or :not() there: it is a compound of pseudo-classes that
+// IsAllowedAfterPart takes. The branches of an :is() or :where() that are
+// not only match nothing (matchesPseudoClassAfterPart); one in a :not() makes it
+// invalid (restricting_pseudo_element_, parser/css_selector_parser.cc:
+// 1268-1277, :1326-1332, :1441-1445).
+func isValidAfterPart(sel string) bool {
+	selector := parseSelector(sel)
+	if len(selector.Parts) != 1 || len(selector.Combinators) != 0 || selector.namesPseudoElement() {
 		return false
 	}
-	c := compound.Parts[0]
-	return c.ID == "" && len(c.Classes) == 0 && len(c.Attributes) == 0 &&
-		!slices.ContainsFunc(c.PseudoClasses, func(pc string) bool {
-			name, _ := splitPseudoClass(pc)
-			return slices.Contains(disallowedAfterPart, asciiToLower(name))
+	c := selector.Parts[0]
+	if c.Element != "" || c.ID != "" || len(c.Classes) != 0 || len(c.Attributes) != 0 {
+		return false
+	}
+	return !slices.ContainsFunc(c.PseudoClasses, func(pc string) bool {
+		name, argument := splitPseudoClass(pc)
+		if asciiToLower(name) == "not" {
+			return slices.ContainsFunc(SplitTopLevelCommas(argument), func(sel string) bool { return !isValidAfterPart(sel) })
+		}
+		return slices.Contains(disallowedAfterPart, asciiToLower(name))
+	})
+}
+
+// matchesPseudoClassAfterPart matches one of the pseudo-classes after a
+// ::part(): in an :is() or :where(), only against the valid branches
+// (isValidAfterPart).
+func matchesPseudoClassAfterPart(node *html.Node, pc string, ctx matchContext) bool {
+	name, argument := splitPseudoClass(pc)
+	switch asciiToLower(name) {
+	case "is", "where":
+		return slices.ContainsFunc(SplitTopLevelCommas(argument), func(sel string) bool {
+			return isValidAfterPart(sel) && matchesAfterPart(node, sel, ctx)
 		})
+	case "not":
+		return !slices.ContainsFunc(SplitTopLevelCommas(argument), func(sel string) bool { return matchesAfterPart(node, sel, ctx) })
+	}
+	return matchesPseudoClass(node, pc, ctx)
+}
+
+// matchesAfterPart matches node against pseudoClasses, which
+// isValidAfterPart.
+func matchesAfterPart(node *html.Node, pseudoClasses string, ctx matchContext) bool {
+	return !slices.ContainsFunc(parseSelector(pseudoClasses).Parts[0].PseudoClasses, func(pc string) bool {
+		return !matchesPseudoClassAfterPart(node, pc, ctx)
+	})
 }
 
 // isAtTopLevel reports whether sel[at] is in no block.
@@ -166,14 +205,11 @@ func matchesPart(node *html.Node, selector *Selector, ctx matchContext) *html.No
 	if names == nil || slices.ContainsFunc(selector.part.names, func(name string) bool { return !names.contains(name) }) {
 		return nil
 	}
-	if pseudoClasses := selector.part.pseudoClasses; pseudoClasses != "" {
-		// The default namespace is one of the compound's start, the host's
-		// (PrependTypeSelectorIfNeeded, parser/css_selector_parser.cc).
-		ctx := ctx
-		ctx.resistDefaultNamespace = true
-		if !matchesAnyInList(node, parseNestedArgument(pseudoClasses, ctx).branches, ctx) {
-			return nil
-		}
+	// They take no type selector, so no default namespace either: that is the
+	// host's (PrependTypeSelectorIfNeeded, parser/css_selector_parser.cc:
+	// 2346).
+	if pseudoClasses := selector.part.pseudoClasses; pseudoClasses != "" && !matchesAfterPart(node, pseudoClasses, ctx) {
+		return nil
 	}
 	hostScope := ctx.treeScope
 	if node.TreeScope() == ctx.treeScope && selector.Parts[len(selector.Parts)-1].isDeeplyHostPseudoClass() {

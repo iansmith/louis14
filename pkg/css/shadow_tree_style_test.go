@@ -532,7 +532,15 @@ func TestPartSelector(t *testing.T) {
 		{`::part(A)`, ``, ""},
 		{`::part(c)`, ``, ""},
 		{`#other::part(a)`, ``, ""},
-		{`::part(a):not(b)`, ``, "a ab"},
+		{`::part(a):not(b)`, ``, ""},
+		{`i, ::part(a):not(.b)`, ``, ""},
+		{`::part(a):not(:first-child)`, ``, ""},
+		{`::part(a):not(:hover)`, ``, "a ab"},
+		{`::part(a):not(:hover, :is(:focus))`, ``, "a ab"},
+		{`::part(a):is(:first-child, :not(:hover))`, ``, "a ab"},
+		{`::part(a):is(:first-child)`, ``, ""},
+		{`::part(a):not(:is(:first-child))`, ``, "a ab"},
+		{`::part(a):is(:not(:hover) *)`, ``, ""},
 		{`::part(a):is(b)`, ``, ""},
 		{`::part(a):first-child`, ``, ""},
 		{`::part(a).x`, ``, ""},
@@ -609,7 +617,7 @@ func TestPartSelector(t *testing.T) {
 		s.want("b", "color", "green")
 	})
 	t.Run("default namespace", func(t *testing.T) {
-		s := styleShadowPage(t, `<style>@namespace "http://www.w3.org/1999/xhtml"; #host::part(a):not(.off) { color: green }</style><div id=host></div>`,
+		s := styleShadowPage(t, `<style>@namespace "http://www.w3.org/1999/xhtml"; #host::part(a):not(:hover) { color: green }</style><div id=host></div>`,
 			[2]string{"host", `<svg id=a part=a></svg>`})
 		s.want("a", "color", "green")
 	})
@@ -649,6 +657,7 @@ func TestAnimationNameTreeScope(t *testing.T) {
 		{"the style attribute's", green, `animation: k 1s`, red + `:host { animation: k 1s }`},
 		{"reverted to :host", red + `#host { animation-name: revert-layer }`, ``, green + `:host { animation: k 1s }`},
 		{"reverted by all", red + `#host { all: revert-layer }`, ``, green + `:host { animation: k 1s }`},
+		{"reverted in the style attribute to an important rule", green + `#host { animation: k 1s !important }`, `animation-name: revert-layer !important`, red + `:host { animation: k 1s }`},
 		{"reverted in the style attribute", red, `animation: revert-layer`, green + `:host { animation: k 1s }`},
 	} {
 		s := styleShadowPage(t, `<style>`+tc.document+`</style><div id=host style="`+tc.style+`"></div>`, [2]string{"host", `<style>` + tc.shadow + `</style>`})
