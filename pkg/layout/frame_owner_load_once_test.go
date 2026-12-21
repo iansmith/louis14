@@ -33,12 +33,12 @@ func TestFrameOwner_LoadsNestedDocumentOnceAndReusesIt(t *testing.T) {
 			fetches := 0
 			layoutPass := func(doc *html.Document) map[*html.Node]*Box {
 				e := NewLayoutEngine(400, 400)
-				e.SetDocumentFetcher(func(uri string) (string, error) {
+				e.SetDocumentFetcher(func(uri string) (string, string, error) {
 					if uri != "child.html" {
-						return "", fmt.Errorf("no document %q", uri)
+						return "", "", fmt.Errorf("no document %q", uri)
 					}
 					fetches++
-					return child, nil
+					return child, "", nil
 				})
 				e.Layout(doc)
 				return e.NodeBoxes()
@@ -89,11 +89,11 @@ func TestFrameOwner_ReloadsWhenSourceChanges(t *testing.T) {
 	}
 	layoutPass := func(doc *html.Document) {
 		e := NewLayoutEngine(400, 400)
-		e.SetDocumentFetcher(func(uri string) (string, error) {
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
 			if c, ok := docs[uri]; ok {
-				return c, nil
+				return c, "", nil
 			}
-			return "", fmt.Errorf("no document %q", uri)
+			return "", "", fmt.Errorf("no document %q", uri)
 		})
 		e.Layout(doc)
 	}
@@ -134,4 +134,26 @@ func elementByID(root *html.Node, id string) *html.Node {
 		}
 	}
 	return nil
+}
+
+// A frame's document is parsed by the MIME type it was fetched with.
+func TestFrameDocumentMIMEType(t *testing.T) {
+	const child = `<html xmlns="http://www.w3.org/1999/xhtml"><p>x</p></html>`
+	for _, tc := range []struct {
+		mimeType string
+		hasBody  bool
+	}{{"text/html", true}, {"application/xhtml+xml", false}} {
+		doc, err := html.Parse(`<!doctype html><body><iframe id="f" src="child"></iframe></body>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := NewLayoutEngine(800, 600)
+		e.SetDocumentFetcher(func(string) (string, string, error) { return child, tc.mimeType, nil })
+		e.Layout(doc)
+		// In an XML document the p is the html element's only child.
+		root := doc.Root.ElementByID("f").NestedDocument.Root.Children[0]
+		if got := root.Children[len(root.Children)-1].TagName == "body"; got != tc.hasBody {
+			t.Errorf("%s: the document has a body: %v, want %v", tc.mimeType, got, tc.hasBody)
+		}
+	}
 }

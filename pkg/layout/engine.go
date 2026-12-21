@@ -360,13 +360,14 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	if doc := loadedContentDocument(owner, src); doc != nil {
 		return doc
 	}
-	htmlContent, baseDir := src.Srcdoc, ctx.BaseDir
+	// A srcdoc document is HTML.
+	htmlContent, mimeType, baseDir := src.Srcdoc, "text/html", ctx.BaseDir
 	if src.URL != "" {
 		if ctx.DocumentFetcher == nil || isSelfReferentialURL(src.URL, ctx.FrameAncestorURLs) {
 			return nil
 		}
 		var err error
-		if htmlContent, err = ctx.DocumentFetcher(src.URL); err != nil {
+		if htmlContent, mimeType, err = ctx.DocumentFetcher(src.URL); err != nil {
 			return nil
 		}
 		if baseDir = urlpkg.URLDir(src.URL); baseDir == "." {
@@ -381,10 +382,11 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	var scriptFetcher html.ScriptFetcher
 	if ctx.DocumentFetcher != nil {
 		scriptFetcher = func(uri string) (string, error) {
-			return ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+			script, _, err := ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+			return script, err
 		}
 	}
-	doc, err := html.ParseWithScriptFetcher(htmlContent, nil, scriptFetcher)
+	doc, err := html.ParseDocument(htmlContent, mimeType, nil, scriptFetcher)
 	if err != nil {
 		return nil
 	}

@@ -3,6 +3,7 @@ package html
 import (
 	"fmt"
 	gohtml "html"
+	"louis14/pkg/network/mime"
 	"net/url"
 	"slices"
 	"strings"
@@ -29,11 +30,10 @@ type Parser struct {
 	scriptFetcher    ScriptFetcher // Optional fetcher for external <script src> content
 	fragmentMode     bool          // When true, <script> becomes a DOM node
 	commentSeenInPre bool          // True when a comment has been seen inside a <pre> element
-	isXML            bool          // True for XML/XHTML documents (governs <style> content rules)
-	// xmlDocument is true for a document built as Blink's XMLDocumentParser
-	// builds one: its elements are exactly the parsed ones, with no implied
-	// html/head/body. louis14 uses it for SVG documents (ParseSVGDocument).
-	xmlDocument bool
+	// isXML is true for a document built as Blink's XMLDocumentParser builds
+	// one: its elements are exactly the parsed ones, each where it is
+	// written, with no implied start or end tags.
+	isXML bool
 	// htmlElement, headElement and bodyElement are the document's html, head
 	// and body once the tree builder has made them, from a tag or implied
 	// (HTMLConstructionSite's open_elements_.HtmlElement(), head_ and
@@ -41,10 +41,6 @@ type Parser struct {
 	// current node, is the early insertion mode: see
 	// processStartTagBeforeInBody.
 	htmlElement, headElement, bodyElement *Node
-	// textClosesHead is set when headElement came from defaultForBeforeHead
-	// or from a self-closed <head/>, rather than from a <head> tag that
-	// left it open: see the text case in Parse.
-	textClosesHead bool
 	// overrideInsertionTargets holds the shadow root nodes that take the
 	// content of the open declarative <template>s
 	// (HTMLTemplateElement::override_insertion_target_,
@@ -151,13 +147,15 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 
 			// Auto-close <p> when a block-level element is encountered inside it
-			if p.isBlockElement(token.TagName) {
+			if !p.isXML && p.isBlockElement(token.TagName) {
 				p.autoCloseP()
 			}
 
 			// HTML5 implied end tags: <li> closes an open <li>;
 			// <dt>/<dd> close an open <dt>/<dd>.
-			p.autoCloseListItem(token.TagName)
+			if !p.isXML {
+				p.autoCloseListItem(token.TagName)
+			}
 
 			// Table insertion modes: close an open cell/row/row group and
 			// insert implied <tbody>/<tr>/<colgroup> (Blink HTMLTreeBuilder).
@@ -185,9 +183,6 @@ func (p *Parser) Parse() (*Document, error) {
 
 			if !p.attachDeclarativeShadowRoot(node, parent) {
 				p.insertElement(node, parent)
-			}
-			if node == p.headElement && token.SelfClosing {
-				p.textClosesHead = true
 			}
 
 			if p.isTextOnlyElement(node, token.SelfClosing) {
@@ -281,10 +276,9 @@ func (p *Parser) Parse() (*Document, error) {
 			// In XHTML, any element can be self-closing with /> syntax.
 			// HTML has no such syntax: the flag is ignored on a non-void
 			// element (HTML §13.2.5.40, non-void-html-element-start-tag-
-			// with-trailing-solidus). louis14 honours it for every tag,
-			// not knowing which of the two a document is, except on the
-			// html, head and body of a document without an XML prolog,
-			// which the insertion modes need open.
+			// with-trailing-solidus). louis14 honours it there too,
+			// except on the html, head and body, which the insertion
+			// modes need open.
 			if !p.isSelfClosing(token.TagName) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
 				// Push onto stack to become new parent
 				p.push(node)
@@ -311,40 +305,22 @@ func (p *Parser) Parse() (*Document, error) {
 				// This applies to the first text node immediately after the <pre> tag,
 				// but only when no comment preceded the text (a comment acts as a
 				// child, suppressing the strip — matching browsers and the WPT tests).
-				if parent.TagName == "pre" && len(parent.Children) == 0 && !p.commentSeenInPre && len(text) > 0 && text[0] == '\n' {
+				if parent.TagName == "pre" && len(parent.Children) == 0 && !p.commentSeenInPre && !p.isXML && len(text) > 0 && text[0] == '\n' {
 					text = text[1:]
 					rawText = text
 				}
 			}
-			if text != "" {
+			// An XML document has no text outside its document element.
+			if text != "" && !(p.isXML && parent == p.doc.Root) {
 				// Non-whitespace characters before the body imply it, and
 				// whatever is missing before it (HTMLTreeBuilder::
 				// ProcessCharacterBuffer's kInitialMode..kAfterHeadMode
 				// cases, html_tree_builder.cc:2620-2666 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Whitespace stays
 				// where it is met; Blink drops it before the head.
-				//
-				// Not ported: text met in a head that a <head> tag left open
-				// stays in it, where kInHeadMode (:2645-2655) closes the
-				// head and implies the body. An XHTML document served as
-				// application/xhtml+xml keeps such text in its head
-				// (Blink's XML parser implies nothing), and this parser is
-				// not told the MIME type: it sees the same bytes either way
-				// (css-color/t425-hsla-basic-a.xht has prose in its head).
-				// An implied head is HTML's alone, and text closes it, as
-				// it does a self-closed <head/>, which no XML document
-				// leaves open. LOU-1088.
-				//
-				// A document with an XML prolog implies no body for text:
-				// the text is the html element's child, after the head an
-				// earlier tag implied, and a <body> tag that follows is
-				// the body.
-				if !p.xmlDocument && !p.fragmentMode && !isHTMLSpaceOnly(text) && (p.textClosesHead || !p.inHeadMode()) {
-					if !p.isXML {
-						p.defaultsBeforeInBody()
-					} else if p.inHeadMode() {
-						p.defaultForInHead()
-					}
+				// An XML document implies nothing.
+				if !p.isXML && !p.fragmentMode && !isHTMLSpaceOnly(text) {
+					p.defaultsBeforeInBody()
 					parent = p.currentParent()
 				}
 				// Always store rawText so that CSS white-space:pre-wrap can restore
@@ -363,7 +339,7 @@ func (p *Parser) Parse() (*Document, error) {
 	}
 
 	if !p.fragmentMode {
-		if !p.xmlDocument {
+		if !p.isXML {
 			p.processEndOfFile()
 		}
 		p.doc.UpdateActiveStyleSheets()
@@ -386,7 +362,7 @@ func (p *Parser) Parse() (*Document, error) {
 // no context element: every fragment is parsed as "in body".
 func (p *Parser) parentForStartTag(node *Node) *Node {
 	switch {
-	case p.xmlDocument:
+	case p.isXML:
 		return p.currentParent()
 	case p.fragmentMode:
 		if isHTMLHeadOrBodyTag(node.TagName) && !p.repeatedTagIsAnElement() {
@@ -405,19 +381,13 @@ func isHTMLHeadOrBodyTag(tag string) bool {
 
 // repeatedTagIsAnElement reports whether an html, head or body start tag
 // met "in body" is inserted like any other element instead of being
-// merged or dropped: in an XML document, and under a foreign (SVG or
-// MathML) element, <foreignObject> content included.
+// merged or dropped: under a foreign (SVG or MathML) element,
+// <foreignObject> content included.
 //
-// The second is not Blink's rule for an HTML document: there the tags
-// break out of foreign content, or are met in an integration point, and
-// merge (Chrome 157 merges <svg><foreignObject><body class=…> onto the
-// document's body). It is XML's, and XHTML and SVG documents reach this
-// parser as bytes without their MIME type (LOU-1088): a nested
-// <foreignObject><body xmlns=…> is real markup there and common in tests.
+// Not Blink's rule: there the tags break out of foreign content, or are met
+// in an integration point, and merge (Chrome 157 merges
+// <svg><foreignObject><body class=…> onto the document's body).
 func (p *Parser) repeatedTagIsAnElement() bool {
-	if p.isXML {
-		return true
-	}
 	for _, n := range p.stack {
 		if n.Type == ElementNode && n.NamespaceURI() != XHTMLNamespaceURI {
 			return true
@@ -429,14 +399,14 @@ func (p *Parser) repeatedTagIsAnElement() bool {
 // staysOpenWhenSelfClosing reports whether node is the html, head or body
 // of a document that is not XML: see the push in Parse.
 func (p *Parser) staysOpenWhenSelfClosing(node *Node) bool {
-	return !p.isXML && !p.xmlDocument &&
+	return !p.isXML &&
 		(node == p.htmlElement || node == p.headElement || node == p.bodyElement)
 }
 
 // isTextOnlyElement reports whether node, just inserted, takes everything
 // up to its end tag as text: an HTML <title> or <noscript> outside an XML
-// document. selfClosing is the start tag's flag, which an XHTML document
-// without a prolog uses for an empty element.
+// document. selfClosing is the start tag's flag, which louis14 honours in an
+// HTML document too: see the push in Parse.
 func (p *Parser) isTextOnlyElement(node *Node, selfClosing bool) bool {
 	return (node.TagName == "title" || node.TagName == "noscript") &&
 		!selfClosing && !p.isXML && node.NamespaceURI() == XHTMLNamespaceURI
@@ -621,7 +591,6 @@ func (p *Parser) defaultForBeforeHTML() {
 // DefaultForBeforeHead (html_tree_builder.cc:2877-2880, same SHA).
 func (p *Parser) defaultForBeforeHead() {
 	p.headElement = p.insertImpliedElement("head", p.htmlElement)
-	p.textClosesHead = true
 }
 
 // defaultForInHead closes the head, the current node: HTMLTreeBuilder::
@@ -714,6 +683,16 @@ func isHeadElement(tagName string) bool {
 
 // closeTag pops the stack until the matching tag is found and closed
 func (p *Parser) closeTag(tagName string) {
+	// An XML end tag closes the element it matches, whichever that is.
+	if p.isXML {
+		for i := len(p.stack) - 1; i >= 1; i-- {
+			if p.stack[i].TagName == tagName {
+				p.popUntilPopped(i)
+				return
+			}
+		}
+		return
+	}
 	// Per HTML5 §12.2.6: </html> and </body> end tags should not actually
 	// remove the element from the stack in most contexts. Ignoring them
 	// prevents malformed HTML (e.g. </html> appearing before </head>)
@@ -1258,11 +1237,11 @@ func Parse(html string) (*Document, error) {
 // (SVGImage::DataChanged, core/svg/graphics/svg_image.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Interim: louis14 has no XML
 // tree builder, so this runs the HTML parser in XML mode with no implied
-// html/head/body (xmlDocument); its other HTML tree-building rules still
+// html/head/body (isXML); its other HTML tree-building rules still
 // apply. Scripts are collected into Document.Scripts, never run here.
 func ParseSVGDocument(content string) (*Document, error) {
 	parser := NewParser(content)
-	parser.isXML, parser.xmlDocument = true, true
+	parser.isXML = true
 	return parser.Parse()
 }
 
@@ -1280,7 +1259,22 @@ func ParseWithFetcher(htmlContent string, cssFetcher CSSFetcher) (*Document, err
 // existed) — mirrors Blink's ScriptLoader, which no-ops a script load that
 // the ResourceFetcher cannot resolve rather than failing the parse.
 func ParseWithScriptFetcher(htmlContent string, cssFetcher CSSFetcher, scriptFetcher ScriptFetcher) (*Document, error) {
+	return ParseDocument(htmlContent, "", cssFetcher, scriptFetcher)
+}
+
+// ParseDocument parses a document of the MIME type mimeType: an XML one by
+// the rules of XML, where every element and text stays where it is written
+// and nothing is implied, any other as HTML. With no MIME type, a document
+// that starts with an <?xml prolog is XML (looksLikeXML). Mirrors Document::CreateParser
+// (core/dom/document.cc:3586-3620 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which chooses by the
+// DocumentInit::Type of the MIME type (core/dom/document_init.cc:154-219).
+func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFetcher ScriptFetcher) (*Document, error) {
 	parser := NewParser(htmlContent)
+	mimeType, _, _ = strings.Cut(mimeType, ";") // a Content-Type's parameters
+	if mimeType = strings.TrimSpace(mimeType); mimeType != "" {
+		parser.isXML = mime.IsXMLMIMEType(mimeType)
+	}
 	parser.cssFetcher = cssFetcher
 	parser.scriptFetcher = scriptFetcher
 	doc, err := parser.Parse()
@@ -1336,8 +1330,8 @@ func parseViewportWidth(content string) int {
 
 // looksLikeXML reports whether the document is XML/XHTML, mirroring Blink's
 // choice of XMLDocumentParser (for `application/xhtml+xml`) over
-// HTMLDocumentParser. louis14's parse entry points receive only the byte
-// stream, not a MIME type, so we key off the definitive in-band XML signal:
+// HTMLDocumentParser, for a document whose MIME type the caller does not
+// know. It keys off the definitive in-band XML signal:
 // an `<?xml …?>` prolog, which is only legal at the very start of an XML
 // document (XML 1.0 §2.8) and never appears in an HTML document. HTML
 // documents containing a `<?xml>`-looking processing instruction are a parse

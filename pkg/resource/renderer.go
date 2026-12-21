@@ -26,6 +26,7 @@ type Louis14Renderer struct {
 	fetcher       Fetcher
 	fonts         text.FontConfig
 	jsEngine      *js.Engine              // nil = skip JS execution
+	mimeType      string                  // the documents' MIME type; "" = not known
 	glyphProvider textshape.GlyphProvider // nil = use default DirectGlyphProvider
 }
 
@@ -35,6 +36,13 @@ type Louis14Renderer struct {
 // the one rendered.
 func (r *Louis14Renderer) SetJSEngine(engine *js.Engine) {
 	r.jsEngine = engine
+}
+
+// SetMIMEType sets the MIME type of the documents to render, a Content-Type
+// header's value included: it decides whether they are parsed as XML or as
+// HTML (html.ParseDocument).
+func (r *Louis14Renderer) SetMIMEType(mimeType string) {
+	r.mimeType = mimeType
 }
 
 // NewLouis14Renderer creates a new Louis14Renderer with the given fetcher and font paths.
@@ -79,7 +87,7 @@ func (r *Louis14Renderer) RenderAutoHeight(htmlContent string, width int) (*imag
 
 	cssFetcher, imageFetcher := r.buildFetchers()
 
-	doc, err := html.ParseWithFetcher(htmlContent, cssFetcher)
+	doc, err := html.ParseDocument(htmlContent, r.mimeType, cssFetcher, nil)
 	if err != nil {
 		return nil, fmt.Errorf("parsing HTML: %w", err)
 	}
@@ -254,7 +262,7 @@ func (r *Louis14Renderer) Render(htmlContent string, target *image.RGBA) error {
 
 	cssFetcher, imageFetcher := r.buildFetchers()
 
-	doc, err := html.ParseWithFetcher(htmlContent, cssFetcher)
+	doc, err := html.ParseDocument(htmlContent, r.mimeType, cssFetcher, nil)
 	if err != nil {
 		return fmt.Errorf("parsing HTML: %w", err)
 	}
@@ -296,7 +304,7 @@ func (r *Louis14Renderer) Render(htmlContent string, target *image.RGBA) error {
 func (r *Louis14Renderer) RenderWithDC(htmlContent string, dc textshape.DrawContext, viewportW, viewportH float64) error {
 	cssFetcher, imageFetcher := r.buildFetchers()
 
-	doc, err := html.ParseWithFetcher(htmlContent, cssFetcher)
+	doc, err := html.ParseDocument(htmlContent, r.mimeType, cssFetcher, nil)
 	if err != nil {
 		return fmt.Errorf("parsing HTML: %w", err)
 	}

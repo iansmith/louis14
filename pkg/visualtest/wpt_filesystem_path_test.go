@@ -250,7 +250,7 @@ func TestFileFetchers_ShareFilesystemPath(t *testing.T) {
 		}, "/css/css-flexbox/support/flexbox.css", "testdata/wpt-css3/css-flexbox/support/flexbox.css"},
 		{"image", r.readFile, "/css/support/60x60-green.png", "testdata/wpt-css3/support/60x60-green.png"},
 		{"document", func(uri string) ([]byte, error) {
-			s, err := createFileDocumentFetcher(r)(uri)
+			s, _, err := createFileDocumentFetcher(r)(uri)
 			return []byte(s), err
 		}, "/css/reference/blank.html", "testdata/wpt-css3/reference/blank.html"},
 		{"external SVG", createExternalSVGFetcher(r), "/css/filter-effects/support/hueRotate.svg", "testdata/wpt-css3/filter-effects/support/hueRotate.svg"},

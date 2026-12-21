@@ -18,9 +18,10 @@ type LayoutAlgorithm interface {
 	Layout() *LayoutResult
 }
 
-// DocumentFetcher returns HTML content for a given URI. Used to load
-// nested documents for iframe/object elements during layout.
-type DocumentFetcher func(uri string) (string, error)
+// DocumentFetcher returns the content of the document at a URI and its MIME
+// type, empty when that is not known. Used to load nested documents for
+// iframe/object elements during layout.
+type DocumentFetcher func(uri string) (content, mimeType string, err error)
 
 // LayoutContext carries shared state needed by all layout algorithms.
 // Algorithms receive this context rather than being methods on a god object.

@@ -37,3 +37,24 @@ func TestSupportedImageAndNonImageTypes(t *testing.T) {
 		}
 	}
 }
+
+func TestIsXMLMIMEType(t *testing.T) {
+	for mimeType, want := range map[string]bool{
+		"text/xml": true, "application/xml": true, "application/xhtml+xml": true, "image/svg+xml": true, "Text/XML": true,
+		"text/html": false, "text/plain": false, "application/xml-dtd": false, "": false,
+	} {
+		if got := IsXMLMIMEType(mimeType); got != want {
+			t.Errorf("IsXMLMIMEType(%q) = %v, want %v", mimeType, got, want)
+		}
+	}
+}
+
+func TestGetWellKnownMIMETypeFromFile(t *testing.T) {
+	for path, want := range map[string]string{
+		"a/b.xht": "application/xhtml+xml", "b.sub.html": "text/html", "a.b/c": "", "c": "",
+	} {
+		if got := GetWellKnownMIMETypeFromFile(path); got != want {
+			t.Errorf("GetWellKnownMIMETypeFromFile(%q) = %q, want %q", path, got, want)
+		}
+	}
+}

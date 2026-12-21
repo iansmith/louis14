@@ -8,6 +8,7 @@ import (
 	"os"
 
 	"louis14/pkg/js"
+	"louis14/pkg/network/mime"
 	"louis14/pkg/resource"
 )
 
@@ -35,6 +36,7 @@ func main() {
 	fetcher := resource.NewFetcher(*base)
 	renderer := resource.NewLouis14Renderer(fetcher)
 	renderer.SetJSEngine(js.New())
+	renderer.SetMIMEType(mime.GetWellKnownMIMETypeFromFile(flag.Arg(0)))
 
 	target := image.NewRGBA(image.Rect(0, 0, *width, *height))
 	fmt.Fprintf(os.Stderr, "Rendering %dx%d (base=%s)...\n", *width, *height, *base)

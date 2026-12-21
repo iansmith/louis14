@@ -418,8 +418,8 @@ func TestIframeContentWindowStableAcrossLayout(t *testing.T) {
 	doc := parseHTML(t, `<html><body><iframe id="frame" src="child.html"></iframe><object id="obj" data="child.html"></object></body></html>`)
 	layoutPass := func() map[*html.Node]*layout.Box {
 		e := layout.NewLayoutEngine(400, 400)
-		e.SetDocumentFetcher(func(uri string) (string, error) {
-			return `<div id="inner">x</div>`, nil
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
+			return `<div id="inner">x</div>`, "", nil
 		})
 		e.Layout(doc)
 		return e.NodeBoxes()

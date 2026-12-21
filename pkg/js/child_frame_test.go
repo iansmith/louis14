@@ -17,7 +17,7 @@ func runPageWithFrames(t *testing.T, page string, frames map[string]string) (*ht
 	var last *layout.LayoutEngine
 	newEngine := func() *layout.LayoutEngine {
 		last = layout.NewLayoutEngine(800, 600)
-		last.SetDocumentFetcher(func(uri string) (string, error) { return frames[uri], nil })
+		last.SetDocumentFetcher(func(uri string) (string, string, error) { return frames[uri], "", nil })
 		return last
 	}
 	first := newEngine()
