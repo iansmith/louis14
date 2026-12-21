@@ -583,7 +583,7 @@ func TestSVGTextAnchorAttrMapsToCSS(t *testing.T) {
 
 // direction, unicode-bidi and writing-mode are presentation attributes of
 // an SVG element (SVGElement::CssPropertyIdForSVGAttributeName,
-// core/svg/svg_element.cc:340, :372, :376 @
+// core/svg/svg_element.cc:340, :382, :386 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), parsed as a declaration's
 // value is: a keyword matches ASCII case-insensitively and an invalid
 // value is dropped (CSSParserFastPaths::IsValidKeywordPropertyAndValue,
@@ -666,9 +666,13 @@ func TestUnicodeBidiPrefixedKeywords(t *testing.T) {
 	styles := cascadeHTML(t, `<svg><text id="attribute" unicode-bidi="-webkit-isolate"/></svg>
 <span id="isolate-override" style="unicode-bidi: -WEBKIT-isolate-override"></span>
 <span id="plaintext" style="unicode-bidi: -webkit-plaintext"></span>
-<span id="invalid" style="unicode-bidi: plaintext; unicode-bidi: -webkit-embed"></span>`, nil)
+<span id="invalid" style="unicode-bidi: plaintext; unicode-bidi: -webkit-embed"></span>
+<div style="--inherited: -webkit-isolate-override"><span id="var" style="--own: -Webkit-Plaintext; unicode-bidi: var(--own)"></span>
+<span id="inherited-var" style="unicode-bidi: var(--inherited)"></span></div>`, nil)
 	for id, want := range map[string]string{
 		"attribute": "isolate", "isolate-override": "isolate-override", "plaintext": "plaintext", "invalid": "plaintext",
+		// var() is substituted before the value is computed.
+		"var": "plaintext", "inherited-var": "isolate-override",
 	} {
 		if got, _ := styleByID(t, styles, id).Get("unicode-bidi"); got != want {
 			t.Errorf("#%s: unicode-bidi = %q, want %q", id, got, want)

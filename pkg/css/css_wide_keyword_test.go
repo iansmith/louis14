@@ -44,6 +44,17 @@ func TestCSSWideKeywordASCIICaseInsensitive(t *testing.T) {
 // AddPropertyToPresentationAttributeStyle, core/dom/element.cc:12528-12538
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestCSSWideKeywordCaseInCascade(t *testing.T) {
+	stylesheet, err := ParseStylesheet(`div { direction: rtl } div::before { content: "x"; direction: INHERIT }`, nil)
+	if err != nil {
+		t.Fatalf("ParseStylesheet: %v", err)
+	}
+	stylesheets := []*Stylesheet{stylesheet}
+	host := &html.Node{Type: html.ElementNode, TagName: "div"}
+	before := ComputePseudoElementStyle(host, "before", stylesheets, 800, 600, ComputeStyle(host, stylesheets, 800, 600, nil))
+	if got, _ := before.Get("direction"); got != "rtl" {
+		t.Errorf("::before { direction: INHERIT } computes to %q, want the originating element's rtl", got)
+	}
+
 	styles := cascadeHTML(t, `<svg><g text-anchor="end" font-style="italic" fill="green" color="red" direction="rtl">
 <text id="attribute" text-anchor="INHERIT" font-style="Inherit" fill="INHERIT" color="INHERIT" direction="INHERIT"/>
 <text id="declared" style="text-anchor: INHERIT; font-style: Inherit; fill: INHERIT; color: INHERIT; direction: INHERIT"/>

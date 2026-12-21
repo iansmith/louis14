@@ -1798,7 +1798,7 @@ func resolvePseudoInheritKeyword(finalStyle *Style, parentStyles []*Style) {
 	for property, value := range finalStyle.Properties {
 		// A logical longhand inherits through its physical one
 		// (resolveDirectionAwareProperties).
-		if strings.TrimSpace(value) != "inherit" || logicalLonghandStorageKeys[property] != "" {
+		if !isInheritKeyword(value) || logicalLonghandStorageKeys[property] != "" {
 			continue
 		}
 		if parentVal, ok := parent.Get(property); ok {
@@ -2983,6 +2983,8 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 			}
 		}
 	}
+	// A var() of an inherited custom property substitutes only now.
+	computeLegacyKeywords(style)
 
 	for prop := range inheritableProperties {
 		if _, hasOwn := style.Get(prop); !hasOwn {

@@ -1,5 +1,7 @@
 package css
 
+import "strings"
+
 // legacyKeywordComputedValues are the keywords whose computed value is
 // another keyword, by property: the SVG 1.1 writing-mode keywords and the
 // prefixed unicode-bidi ones (CssValueIDToPlatformEnum<WritingMode> and
@@ -16,10 +18,12 @@ var legacyKeywordComputedValues = map[string]map[string]string{
 }
 
 // computeLegacyKeywords replaces each cascaded keyword of
-// legacyKeywordComputedValues in s with its computed value.
+// legacyKeywordComputedValues in s with its computed value. The keyword is
+// read after var() substitution, which does not lower-case it.
 func computeLegacyKeywords(s *Style) {
 	for property, computed := range legacyKeywordComputedValues {
-		if kw, ok := computed[s.Properties[property]]; ok {
+		value, _ := s.Get(property)
+		if kw, ok := computed[asciiToLower(strings.Trim(value, cssWhitespace))]; ok {
 			s.Properties[property] = kw
 		}
 	}
