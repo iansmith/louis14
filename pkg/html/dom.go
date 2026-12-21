@@ -171,6 +171,10 @@ type Node struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	templateHost *Node
 
+	// detachedFrom is, on the root of a tree that is in no document, the
+	// document the tree belongs to; see NodeDocument.
+	detachedFrom *Node
+
 	// treeScope is the tree scope n is the root node of: set on
 	// Document.Root and on a ShadowRootNode only. Every other node finds its
 	// scope by climbing to its root (Node.TreeScope), where Blink caches
@@ -701,8 +705,10 @@ func (d *Document) RemoveChildren(node *Node) {
 	for i := len(node.Children) - 1; i >= 0; i-- {
 		d.NotifyNodeDetached(node.Children[i])
 	}
+	document := node.NodeDocument()
 	for _, c := range node.Children {
 		c.Parent = nil
+		c.detachedFrom = document
 	}
 	node.Children = nil
 }
@@ -840,6 +846,7 @@ func (n *Node) RemoveChild(child *Node) *Node {
 			child.RemovedFromFlatTree()
 			n.Children = append(n.Children[:i], n.Children[i+1:]...)
 			child.Parent = nil
+			child.detachedFrom = n.NodeDocument()
 			return child
 		}
 	}

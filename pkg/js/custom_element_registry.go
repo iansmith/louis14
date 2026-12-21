@@ -112,15 +112,10 @@ func (r *customElementRegistry) upgradeInserted(nodes []*html.Node) {
 	})...)
 }
 
-// upgradeClone upgrades the custom elements in a clone cloneNode has made of
-// node, unless node is of another document: a frame's, or the inert one of a
-// <template>'s contents.
-func (r *customElementRegistry) upgradeClone(node, clone *html.Node) {
-	root := node
-	for parent := root; parent != nil; parent = parent.ParentOrShadowHostNode() {
-		root = parent
-	}
-	if !root.IsTemplateContent() && (root == r.ctx.doc.Root || root.TreeScope() == nil) {
+// upgradeClone upgrades the custom elements in a clone, unless it is of
+// another document: a frame's, or the inert one of a <template>'s contents.
+func (r *customElementRegistry) upgradeClone(clone *html.Node) {
+	if document := clone.NodeDocument(); document == nil || document == r.ctx.doc.Root {
 		r.upgradeCandidates(clone)
 	}
 }
@@ -204,7 +199,7 @@ func (r *customElementRegistry) reportException(err error) {
 // (core/html/custom/custom_element_definition.cc:49-100).
 func (r *customElementRegistry) constructorResultError(definition *customElementDefinition, element *html.Node) string {
 	switch {
-	case element == nil || element.Type != html.ElementNode:
+	case element == nil || element.Type != html.ElementNode || element.NamespaceURI() != html.XHTMLNamespaceURI:
 		return "TypeError: The result must implement HTMLElement interface"
 	case len(element.Attributes) != 0:
 		return "NotSupportedError: The result must not have attributes"
@@ -212,8 +207,6 @@ func (r *customElementRegistry) constructorResultError(definition *customElement
 		return "NotSupportedError: The result must not have children"
 	case element.Parent != nil:
 		return "NotSupportedError: The result must not have a parent"
-	case element.NamespaceURI() != html.XHTMLNamespaceURI:
-		return "NotSupportedError: The result must have HTML namespace"
 	case element.TagName != definition.name:
 		return "NotSupportedError: The result must have the same localName"
 	}

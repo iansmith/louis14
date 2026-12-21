@@ -23,10 +23,6 @@ func (n *Node) TemplateContent() *Node {
 	return n.templateContent
 }
 
-// IsTemplateContent reports whether n is the contents of a <template>
-// (DocumentFragment::IsTemplateContent).
-func (n *Node) IsTemplateContent() bool { return n.templateHost != nil }
-
 // setTemplateContent makes content the template contents of n.
 func (n *Node) setTemplateContent(content *Node) {
 	content.templateHost = n

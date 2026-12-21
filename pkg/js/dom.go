@@ -1,7 +1,6 @@
 package js
 
 import (
-	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -252,6 +251,11 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		return ctx.elementArray(nodes)
 	})
 
+	// nodeProxy is what a factory method returns for node, which it has made.
+	nodeProxy := func(node *html.Node) goja.Value {
+		node.SetNodeDocument(doc.Root)
+		return ctx.elementProxy(node)
+	}
 	newElement := func(tag string) goja.Value {
 		tag = strings.ToLower(tag)
 		if doc == ctx.doc {
@@ -259,7 +263,7 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 				return element
 			}
 		}
-		return ctx.elementProxy(newElementNode(tag))
+		return nodeProxy(newElementNode(tag))
 	}
 	docObj.Set("createElement", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) == 0 {
@@ -289,19 +293,19 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if !goja.IsNull(ns) && !goja.IsUndefined(ns) {
 			el.SetNamespaceURI(ns.String())
 		}
-		return ctx.elementProxy(el)
+		return nodeProxy(el)
 	})
 	docObj.Set("createTextNode", func(call goja.FunctionCall) goja.Value {
 		text := ""
 		if len(call.Arguments) > 0 {
 			text = call.Arguments[0].String()
 		}
-		return ctx.elementProxy(&html.Node{Type: html.TextNode, Text: text})
+		return nodeProxy(&html.Node{Type: html.TextNode, Text: text})
 	})
 	// Document::createDocumentFragment (core/dom/document.cc:1571 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	docObj.Set("createDocumentFragment", func(call goja.FunctionCall) goja.Value {
-		return ctx.elementProxy(&html.Node{Type: html.DocumentFragmentNode})
+		return nodeProxy(&html.Node{Type: html.DocumentFragmentNode})
 	})
 	// Document::importNode (core/dom/document.cc:1678-1718 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a clone, every node being of
@@ -312,23 +316,22 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if node == nil {
 			panic(vm.NewTypeError("Failed to execute 'importNode' on 'Document': parameter 1 is not of type 'Node'."))
 		}
-		clone := ctx.cloneNode(node, call.Argument(1).ToBoolean(),
+		return ctx.cloneNode(node, doc.Root, call.Argument(1).ToBoolean(),
 			"The node provided is a shadow root, which may not be imported.")
-		if doc == ctx.doc {
-			ctx.customElements.upgradeCandidates(ctx.unwrapNode(clone))
-		}
-		return clone
 	})
 }
 
 // cloneNode is what cloneNode and importNode return for node, a shadow root
-// throwing a NotSupportedError with shadowRootMessage.
-func (ctx *domContext) cloneNode(node *html.Node, deep bool, shadowRootMessage string) goja.Value {
+// throwing a NotSupportedError with shadowRootMessage. The clone is of the
+// document with the root node document.
+func (ctx *domContext) cloneNode(node, document *html.Node, deep bool, shadowRootMessage string) goja.Value {
 	if node.IsShadowRoot() {
 		ctx.throwNamedError("NotSupportedError", shadowRootMessage)
 	}
 	clone := node.CloneNode(deep)
+	clone.SetNodeDocument(document)
 	ctx.parseEventHandlerAttributes(clone)
+	ctx.customElements.upgradeClone(clone)
 	return ctx.elementProxy(clone)
 }
 
@@ -471,6 +474,8 @@ type elementAccessor struct {
 	transform goja.Value
 	// expandos are the properties script has added to the wrapper.
 	expandos map[string]goja.Value
+	// expandoKeys are the keys of expandos in the order they were added.
+	expandoKeys []string
 }
 
 func (e *elementAccessor) Get(key string) goja.Value {
@@ -864,9 +869,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			// Node::cloneNode (core/dom/node.cc:1355-1358 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			clone := e.ctx.cloneNode(e.node, call.Argument(0).ToBoolean(), "ShadowRoot nodes are not clonable.")
-			e.ctx.customElements.upgradeClone(e.node, e.ctx.unwrapNode(clone))
-			return clone
+			return e.ctx.cloneNode(e.node, e.node.NodeDocument(), call.Argument(0).ToBoolean(), "ShadowRoot nodes are not clonable.")
 		})
 	case "contains":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
@@ -1329,6 +1332,9 @@ func (e *elementAccessor) setExpando(key string, val goja.Value) bool {
 	if e.expandos == nil {
 		e.expandos = map[string]goja.Value{}
 	}
+	if _, ok := e.expandos[key]; !ok {
+		e.expandoKeys = append(e.expandoKeys, key)
+	}
 	e.expandos[key] = val
 	return true
 }
@@ -1477,7 +1483,10 @@ func newElementNode(tag string) *html.Node {
 }
 
 func (e *elementAccessor) Delete(key string) bool {
-	delete(e.expandos, key)
+	if _, ok := e.expandos[key]; ok {
+		delete(e.expandos, key)
+		e.expandoKeys = slices.DeleteFunc(e.expandoKeys, func(k string) bool { return k == key })
+	}
 	return !e.Has(key)
 }
 
@@ -1520,9 +1529,7 @@ func (e *elementAccessor) Keys() []string {
 	if hasSelectMethod(e.node) {
 		keys = append(keys, "select")
 	}
-	keys = slices.AppendSeq(keys, maps.Keys(e.expandos))
-	slices.Sort(keys[len(keys)-len(e.expandos):])
-	return keys
+	return append(keys, e.expandoKeys...)
 }
 
 // hasSelectMethod reports whether node's interface has select(): the two

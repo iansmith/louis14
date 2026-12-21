@@ -138,6 +138,27 @@ func (n *Node) treeRoot() *Node {
 	return n
 }
 
+// NodeDocument returns the root of the document n belongs to, whether or not
+// n is in it: a document's root node, or the contents of a <template>, which
+// stand for its inert template document. nil when nothing has told: a node
+// made by script. Mirrors Node::GetDocument (core/dom/node.h:796 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for the nodes that
+// SetNodeDocument and the removal of a child have set it on.
+func (n *Node) NodeDocument() *Node {
+	root := n.treeRoot()
+	for host := root.ParentOrShadowHostNode(); host != nil; host = root.ParentOrShadowHostNode() {
+		root = host.treeRoot()
+	}
+	if root.isDocumentNode() || root.templateHost != nil {
+		return root
+	}
+	return root.detachedFrom
+}
+
+// SetNodeDocument makes n, which has no parent, a node of the document with
+// the root node document.
+func (n *Node) SetNodeDocument(document *Node) { n.detachedFrom = document }
+
 // isDocumentNode reports whether n is a document's root node: the root node
 // of a tree scope that is not a shadow root. Mirrors Node::IsDocumentNode
 // (core/dom/node.h:540 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14's

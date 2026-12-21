@@ -36,6 +36,9 @@ func TestCustomElementUpgrade(t *testing.T) {
 			"m;hello ;undefined;"},
 		{"cloned", `customElements.define("x-b", A); to.innerHTML = '<x-b id="6"></x-b>'; log(to.firstChild.cloneNode(true).hello());
 			log(typeof document.getElementById("t").content.cloneNode(true).firstChild.hello)`, "m6;m6;hello 6;undefined;"},
+		{"cloned from a template", `customElements.define("x-b", A); var t = document.createElement("template"); t.innerHTML = '<p><x-b id="6"></x-b></p>';
+			var p = t.content.firstChild, copy = p.cloneNode(true).cloneNode(true); log("-"); p.remove(); p.cloneNode(true); log("-");
+			p.firstChild.remove(); to.append(copy); log("-"); copy.remove(); copy.cloneNode(true)`, "-;-;m6;-;m6;"},
 		{"replacing", `customElements.define("x-b", class extends HTMLElement { constructor() { super(); log(this.parentNode.childNodes.length); } });
 			var d = document.createElement("div"); to.innerHTML = "<i></i>"; document.getElementById("1").remove();
 			var t = document.createElement("template"); t.innerHTML = "<x-b></x-b><x-b></x-b>";
@@ -47,8 +50,8 @@ func TestCustomElementUpgrade(t *testing.T) {
 				get src() { return "src"; } set poster(v) { log("poster " + v); } });
 			var b = document.createElement("x-b"); b.poster = 1;
 			log([b.value, b.data.length, b.name, b.type, typeof b.content, b.src].join());
-			b.foo = 1; log(["foo" in b, b.hasOwnProperty("foo"), Object.keys(b).indexOf("foo") >= 0, delete b.foo, "foo" in b, b.foo].join())`,
-			"poster 1;5,1,n,t,object,src;true,true,true,true,false,;"},
+			b.zeta = b.alpha = 1; delete b.zeta; b.zeta = 1; log(Object.keys(b).slice(-2).join()); b.foo = 1; log(["foo" in b, b.hasOwnProperty("foo"), Object.keys(b).indexOf("foo") >= 0, delete b.foo, "foo" in b, b.foo].join())`,
+			"poster 1;5,1,n,t,object,src;alpha,zeta;true,true,true,true,false,;"},
 		{"a nested definition", `class B extends HTMLElement { constructor() { super(); this.attachShadow({mode: "open"}).innerHTML = '<x-c id="7"></x-c>'; log("b"); } }
 			to.innerHTML = "<x-b></x-b>"; customElements.define("x-c", A); customElements.define("x-b", B)`, "m7;b;"},
 		{"SVG and other elements", `to.innerHTML = '<svg><x-b id="8"></x-b></svg><x-bb id="9"></x-bb>'; customElements.define("x-b", A)`, ""},
