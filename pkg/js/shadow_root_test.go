@@ -1,0 +1,157 @@
+package js
+
+import "testing"
+
+// runShadowScript runs script on a page with a #host holding a <b
+// slot="s">, some text and an <i>. check(got, want, what) fails the test
+// when got is not want, and throws(fn, name, what) when fn does not throw an
+// error of that name.
+func runShadowScript(t *testing.T, script string) {
+	t.Helper()
+	runDatasetScript(t, `<div id="host"><b id="b" slot="s">b</b>text<i id="i">i</i></div><div id="other"></div>`, `
+		function check(got, want, what) {
+			if (got !== want) throw new Error(what + ": got " + String(got) + ", want " + String(want));
+		}
+		function throws(fn, name, what) {
+			try { fn(); } catch (e) { check(e.name, name, what); return; }
+			throw new Error(what + ": nothing thrown");
+		}
+		var host = document.getElementById("host"), other = document.getElementById("other");
+		var b = document.getElementById("b"), i = document.getElementById("i"), text = b.nextSibling;
+	`+script)
+}
+
+// Element.attachShadow (Element::attachShadow, core/dom/element.cc:7585-7675
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; ShadowRootInit,
+// core/dom/shadow_root_init.idl).
+func TestAttachShadow(t *testing.T) {
+	runShadowScript(t, `
+		check(host.shadowRoot, null, "shadowRoot before");
+		throws(() => host.attachShadow(), "TypeError", "no argument");
+		throws(() => host.attachShadow({}), "TypeError", "no mode");
+		throws(() => host.attachShadow({mode: "user-agent"}), "TypeError", "invalid mode");
+		throws(() => host.attachShadow({mode: "open", slotAssignment: "x"}), "TypeError", "invalid slotAssignment");
+		throws(() => i.attachShadow({mode: "open"}), "NotSupportedError", "<i>");
+		var root = host.attachShadow({mode: "open"});
+		check(host.shadowRoot, root, "shadowRoot");
+		throws(() => host.attachShadow({mode: "open"}), "NotSupportedError", "second root");
+		var closed = other.attachShadow({mode: "closed", delegatesFocus: true, slotAssignment: "manual", serializable: true, clonable: true});
+		check(other.shadowRoot, null, "closed shadowRoot");
+		check(closed.mode, "closed", "closed mode");
+		for (const name of ["delegatesFocus", "serializable", "clonable"]) {
+			check(root[name], false, "default " + name);
+			check(closed[name], true, name);
+		}
+		check(root.slotAssignment, "named", "default slotAssignment");
+		check(closed.slotAssignment, "manual", "slotAssignment");
+		check("attachShadow" in host, true, "in an element");
+		check("attachShadow" in text, false, "in a text node");
+	`)
+}
+
+// ShadowRoot is a DocumentFragment with a host (core/dom/shadow_root.idl).
+func TestShadowRootMembers(t *testing.T) {
+	runShadowScript(t, `
+		var root = host.attachShadow({mode: "open"});
+		check(root.host, host, "host");
+		check(root.mode, "open", "mode");
+		check(root.nodeType, 11, "nodeType");
+		check(root.nodeName, "#document-fragment", "nodeName");
+		check(root.parentNode, null, "parentNode");
+		check(root.tagName, undefined, "tagName");
+		check(root.getAttribute, undefined, "getAttribute");
+		check(root.outerHTML, undefined, "outerHTML");
+		check(host.host, undefined, "host of an element");
+		root.innerHTML = "<p id='p' class='c'>x</p>y";
+		check(root.innerHTML, '<p class="c" id="p">x</p>y', "innerHTML");
+		var p = root.firstChild;
+		check(root.getElementById("p"), p, "getElementById");
+		check(root.getElementById("b"), null, "getElementById of a light child");
+		check(root.getElementById("none"), null, "getElementById of nothing");
+		check(document.getElementById("p"), null, "document.getElementById");
+		check(root.querySelector(".c"), p, "querySelector");
+		check(document.querySelector(".c"), null, "document.querySelector");
+		check(p.parentNode, root, "parentNode of a child");
+		check(p.parentElement, null, "parentElement of a child");
+		check(root.childNodes.length, 2, "childNodes");
+		check(host.childNodes.length, 3, "childNodes of the host");
+		check(root.appendChild(i), i, "appendChild");
+		check(i.parentNode, root, "parentNode after appendChild");
+		check("host" in root, true, "in a shadow root");
+		check("host" in host, false, "in an element");
+		throws(() => root.cloneNode(true), "NotSupportedError", "cloneNode");
+	`)
+}
+
+// Slots (core/html/html_slot_element.idl; Element.slot, core/dom/
+// element.idl; Slottable.assignedSlot, Node::assignedSlotForBinding, which is
+// null in a closed tree, core/dom/node.cc:3590-3598, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSlotMembers(t *testing.T) {
+	runShadowScript(t, `
+		function same(got, want, what) {
+			check(got.length, want.length, what + " length");
+			for (var k = 0; k < want.length; k++) check(got[k], want[k], what + " " + k);
+		}
+		var root = host.attachShadow({mode: "open"});
+		root.innerHTML = "<slot name=s></slot><slot><u>fallback</u></slot><slot name=none><u>fallback</u></slot>";
+		var named = root.childNodes[0], rest = root.childNodes[1], none = root.childNodes[2];
+		check(b.slot, "s", "slot");
+		check(i.slot, "", "no slot");
+		check(named.name, "s", "name");
+		check(rest.name, "", "no name");
+		check(b.name, undefined, "name of a <b>");
+		same(named.assignedNodes(), [b], "assignedNodes");
+		same(rest.assignedNodes(), [text, i], "assignedNodes of the rest");
+		same(rest.assignedElements(), [i], "assignedElements");
+		same(none.assignedNodes(), [], "assignedNodes of an empty slot");
+		same(none.assignedNodes({flatten: true}), [none.firstChild], "flattened fallback");
+		same(none.assignedElements({flatten: true}), [none.firstChild], "flattened fallback elements");
+		check(b.assignedSlot, named, "assignedSlot");
+		check(text.assignedSlot, rest, "assignedSlot of a text");
+		check(host.assignedSlot, null, "assignedSlot of the host");
+		i.slot = "s";
+		check(i.getAttribute("slot"), "s", "slot attribute");
+		check(i.assignedSlot, named, "assignedSlot after slot changed");
+		named.name = "t";
+		check(named.getAttribute("name"), "t", "name attribute");
+		check(b.assignedSlot, null, "assignedSlot after name changed");
+		check(root.assignedSlot, undefined, "assignedSlot of the root");
+
+		var closed = other.attachShadow({mode: "closed"});
+		closed.innerHTML = "<slot></slot>";
+		other.appendChild(b);
+		b.slot = "";
+		same(closed.firstChild.assignedNodes(), [b], "assignedNodes in a closed tree");
+		check(b.assignedSlot, null, "assignedSlot in a closed tree");
+	`)
+}
+
+// A node is not inserted into itself, nor a host into its own shadow tree
+// (ContainerNode::IsHostIncludingInclusiveAncestorOfThis, core/dom/
+// container_node.cc:213-238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestPreInsertionValidity(t *testing.T) {
+	runShadowScript(t, `
+		var root = host.attachShadow({mode: "open"});
+		root.innerHTML = "<p></p>";
+		var p = root.firstChild;
+		var cases = {
+			"appendChild(self)": () => host.appendChild(host),
+			"appendChild of an ancestor": () => b.appendChild(host),
+			"appendChild of the host": () => root.appendChild(host),
+			"appendChild of an ancestor of the host": () => p.appendChild(document.body),
+			"insertBefore": () => root.insertBefore(host, p),
+			"replaceChild": () => root.replaceChild(host, p),
+			"append": () => root.append(host),
+			"prepend": () => root.prepend(host),
+			"before": () => p.before(host),
+			"after": () => p.after(host),
+			"replaceWith": () => p.replaceWith(host),
+			"replaceChildren": () => root.replaceChildren(host),
+			"root into itself": () => p.appendChild(root),
+		};
+		for (const name in cases) throws(cases[name], "HierarchyRequestError", name);
+		check(root.firstChild, p, "the tree after the errors");
+		check(host.parentNode, document.body, "the host after the errors");
+	`)
+}
