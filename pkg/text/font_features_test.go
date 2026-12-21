@@ -117,7 +117,8 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 #none { font-variant: none }
 #super { font-variant: super }
 #invalid { font-variant: super sub }
-</style><p class="outer"><span id="inherits"></span><span id="normal"></span><span id="none"></span><span id="super"></span><span id="invalid"></span></p>`)
+#var { --v: all-small-caps super; font-variant: var(--v) }
+</style><p class="outer"><span id="inherits"></span><span id="normal"></span><span id="none"></span><span id="super"></span><span id="invalid"></span><span id="var"></span></p>`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -128,6 +129,7 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 		"none":     {ff("liga", 0), ff("clig", 0), ff("calt", 0)},
 		"super":    {ff("sups", 1)},
 		"invalid":  outer,
+		"var":      {ff("smcp", 1), ff("c2sc", 1), ff("sups", 1)},
 	}
 	seen := 0
 	for node, style := range css.ApplyStylesToDocument(doc, 800, 600) {

@@ -103,7 +103,6 @@ var cssProperties = append([]cssProperty{
 	{"font-weight", true, nil},                   // :1689
 	{"font-style", true, nil},                    // :1561
 	{"font-stretch", true, nil},                  // :1534
-	{"font-variant", true, nil},                  // :9658 Blink shorthand; louis14 stores one value
 	{"font-feature-settings", true, nil},         // :1766
 	{"font-optical-sizing", true, nil},           // :1451
 	{"font-size-adjust", true, nil},              // :1514
@@ -116,6 +115,7 @@ var cssProperties = append([]cssProperty{
 	{"font-variant-numeric", true, nil},          // :1648
 	{"font-variant-east-asian", true, nil},       // :1628
 	{"font-variant-alternates", true, nil},       // :1669
+	{"font-variant-position", true, nil},         // :1835
 	{"line-height", true, nil},                   // :4225
 	{"text-align", true, nil},                    // :6118
 	{"text-align-last", true, nil},               // :6142
@@ -291,27 +291,28 @@ var cssProperties = append([]cssProperty{
 	{"column-rule", false, []string{"column-rule-width", "column-rule-style", "column-rule-color"}},                                                                                                            // :10079
 	{"background", false, []string{"background-color", "background-image", "background-repeat", "background-position", "background-size", "background-origin", "background-clip", "background-attachment"}},    // :9059; louis14 stores background-position as one longhand
 	{"font", false, []string{"font-style", "font-variant-ligatures", "font-variant-caps", "font-variant-numeric", "font-variant-east-asian", "font-variant-alternates", "font-variant-position", "font-variant-emoji", "font-weight", "font-stretch", "font-size", "line-height", "font-family", "font-optical-sizing", "font-size-adjust", "font-kerning", "font-feature-settings", "font-variation-settings", "font-language-override"}}, // :9642
-	{"font-synthesis", false, []string{"font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position"}}, // :9671; + font-synthesis-position (CSS Fonts 4 §6.5; no Blink longhand)
-	{"flex", false, []string{"flex-grow", "flex-shrink", "flex-basis"}},                                                                          // :9628
-	{"flex-flow", false, []string{"flex-direction", "flex-wrap"}},                                                                                // :9637
-	{"list-style", false, []string{"list-style-position", "list-style-image", "list-style-type"}},                                                // :9765
-	{"contain-intrinsic-size", false, []string{"contain-intrinsic-width", "contain-intrinsic-height"}},                                           // :9355
-	{"gap", false, []string{"row-gap", "column-gap"}},                                                                                            // :9705
-	{"place-items", false, []string{"align-items", "justify-items"}},                                                                             // :9694
-	{"place-content", false, []string{"align-content", "justify-content"}},                                                                       // :9689
-	{"place-self", false, []string{"align-self", "justify-self"}},                                                                                // :9699
-	{"columns", false, []string{"column-width", "column-count", "column-height", "column-wrap"}},                                                 // :10094
-	{"margin-inline", false, []string{"margin-inline-start", "margin-inline-end"}},                                                               // :9788
-	{"margin-block", false, []string{"margin-block-start", "margin-block-end"}},                                                                  // :9780
-	{"padding-inline", false, []string{"padding-inline-start", "padding-inline-end"}},                                                            // :9846
-	{"padding-block", false, []string{"padding-block-start", "padding-block-end"}},                                                               // :9840
-	{"inset", false, []string{"top", "right", "bottom", "left"}},                                                                                 // :9744
-	{"inset-inline", false, []string{"inset-inline-start", "inset-inline-end"}},                                                                  // :9758
-	{"inset-block", false, []string{"inset-block-start", "inset-block-end"}},                                                                     // :9751
-	{"grid-area", false, []string{"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"}},                                     // :9710
-	{"grid-column", false, []string{"grid-column-start", "grid-column-end"}},                                                                     // :9718
-	{"grid-row", false, []string{"grid-row-start", "grid-row-end"}},                                                                              // :9730
-	{"grid-template", false, []string{"grid-template-rows", "grid-template-columns", "grid-template-areas"}},                                     // :9735
+	{"font-variant", false, []string{"font-variant-ligatures", "font-variant-caps", "font-variant-alternates", "font-variant-numeric", "font-variant-east-asian", "font-variant-position", "font-variant-emoji"}},                                                                                                                                                                                                                          // :9658
+	{"font-synthesis", false, []string{"font-synthesis-weight", "font-synthesis-style", "font-synthesis-small-caps", "font-synthesis-position"}},                                                                                                                                                                                                                                                                                           // :9671; + font-synthesis-position (CSS Fonts 4 §6.5; no Blink longhand)
+	{"flex", false, []string{"flex-grow", "flex-shrink", "flex-basis"}},                                      // :9628
+	{"flex-flow", false, []string{"flex-direction", "flex-wrap"}},                                            // :9637
+	{"list-style", false, []string{"list-style-position", "list-style-image", "list-style-type"}},            // :9765
+	{"contain-intrinsic-size", false, []string{"contain-intrinsic-width", "contain-intrinsic-height"}},       // :9355
+	{"gap", false, []string{"row-gap", "column-gap"}},                                                        // :9705
+	{"place-items", false, []string{"align-items", "justify-items"}},                                         // :9694
+	{"place-content", false, []string{"align-content", "justify-content"}},                                   // :9689
+	{"place-self", false, []string{"align-self", "justify-self"}},                                            // :9699
+	{"columns", false, []string{"column-width", "column-count", "column-height", "column-wrap"}},             // :10094
+	{"margin-inline", false, []string{"margin-inline-start", "margin-inline-end"}},                           // :9788
+	{"margin-block", false, []string{"margin-block-start", "margin-block-end"}},                              // :9780
+	{"padding-inline", false, []string{"padding-inline-start", "padding-inline-end"}},                        // :9846
+	{"padding-block", false, []string{"padding-block-start", "padding-block-end"}},                           // :9840
+	{"inset", false, []string{"top", "right", "bottom", "left"}},                                             // :9744
+	{"inset-inline", false, []string{"inset-inline-start", "inset-inline-end"}},                              // :9758
+	{"inset-block", false, []string{"inset-block-start", "inset-block-end"}},                                 // :9751
+	{"grid-area", false, []string{"grid-row-start", "grid-column-start", "grid-row-end", "grid-column-end"}}, // :9710
+	{"grid-column", false, []string{"grid-column-start", "grid-column-end"}},                                 // :9718
+	{"grid-row", false, []string{"grid-row-start", "grid-row-end"}},                                          // :9730
+	{"grid-template", false, []string{"grid-template-rows", "grid-template-columns", "grid-template-areas"}}, // :9735
 	{"grid", false, []string{ // :9679
 		"grid-template-rows", "grid-template-columns", "grid-template-areas",
 		"grid-auto-flow", "grid-auto-rows", "grid-auto-columns",

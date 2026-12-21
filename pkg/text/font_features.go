@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"strings"
 
 	"louis14/pkg/css"
@@ -28,7 +29,7 @@ func FeatureSettings(s *css.Style) []textshape.FontFeature {
 // (platform/fonts/font.cc:212-214 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // FontFeatureRange::FromFontDescription builds from the FontDescription
-// (platform/fonts/shaping/font_features.cc:33-235 @
+// (platform/fonts/shaping/font_features.cc:33-237 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), preceded by the
 // font-variant-caps features HarfBuzzShaper's
 // CapsFeatureSettingsScopedOverlay prepends at shaping time
@@ -38,12 +39,21 @@ func FeatureSettings(s *css.Style) []textshape.FontFeature {
 // this one list, so a run is measured with the features it is drawn with.
 //
 // Order: font-variant-caps, font-kerning, font-variant-ligatures,
-// -east-asian, -numeric, then font-feature-settings. HarfBuzz lets a later
-// setting of a tag win, so the low-level property overrides the
-// font-variant-* shorthands (CSS Fonts 4 §7.2). The face-dependent features
-// — font-variant-alternates and the @font-face descriptor, the face's
-// ResolvedFeatures — are not part of it: paint inserts them before this
-// list per face (render.Renderer.shapeFeatures).
+// -east-asian, -numeric, font-feature-settings, then font-variant-position.
+// HarfBuzz lets a later setting of a tag win, so the low-level property
+// overrides the font-variant-* longhands before it (CSS Fonts 4 §7.2) and
+// font-variant-position overrides it. Each longhand's features come in
+// FromFontDescription's order, not the order of the value's keywords: two
+// styles with the same computed font description shape with equal lists.
+// The face-dependent features — font-variant-alternates and the @font-face
+// descriptor, the face's ResolvedFeatures — are not part of it: paint
+// inserts them before this list per face (render.Renderer.shapeFeatures).
+//
+// Not ported: the ligature features FromFontDescription turns off under
+// letter-spacing and text-rendering: optimizeSpeed (:53-87), the
+// font-width-variant features (:89-106) and chws/vchw for text-spacing-trim
+// (:198-226); and font-variant-position is the features only, without the
+// synthesized glyphs of a font that lacks them.
 //
 // Returns nil when every input is at its initial value (HarfBuzz defaults).
 func GetFontFeatures(s *css.Style) []textshape.FontFeature {
@@ -103,176 +113,95 @@ func GetFontFeatures(s *css.Style) []textshape.FontFeature {
 		)
 	}
 
-	if ligs := s.GetFontVariantLigatures(); ligs != "" && ligs != "normal" {
-		features = append(features, fontVariantLigatureFeatures(ligs)...)
-	}
-	if ea := s.GetFontVariantEastAsian(); ea != "" && ea != "normal" {
-		features = append(features, fontVariantEastAsianFeatures(ea)...)
-	}
-	if num := s.GetFontVariantNumeric(); num != "" && num != "normal" {
-		features = append(features, fontVariantNumericFeatures(num)...)
-	}
-	return append(features, FeatureSettings(s)...)
-}
-
-// fontVariantLigatureFeatures maps a CSS font-variant-ligatures value (one
-// or more space-separated keywords from §6.4) to the OpenType feature tag
-// list per CSS Fonts 4 §6.4 (Chromium SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f,
-// FontDescription::SetVariantLigatures in
-// third_party/blink/renderer/platform/fonts/font_description.cc).
-//
-// Callers handle `normal` (empty/default) themselves; this function assumes
-// non-default input. `none` emits the full five-tag off list per spec.
-func fontVariantLigatureFeatures(value string) []textshape.FontFeature {
-	value = strings.ToLower(strings.TrimSpace(value))
-	if value == "none" {
-		return []textshape.FontFeature{
-			{Tag: [4]byte{'l', 'i', 'g', 'a'}, Value: 0},
-			{Tag: [4]byte{'c', 'l', 'i', 'g'}, Value: 0},
-			{Tag: [4]byte{'c', 'a', 'l', 't'}, Value: 0},
-			{Tag: [4]byte{'h', 'l', 'i', 'g'}, Value: 0},
-			{Tag: [4]byte{'d', 'l', 'i', 'g'}, Value: 0},
-		}
-	}
-	var features []textshape.FontFeature
-	for _, kw := range strings.Fields(value) {
-		switch kw {
-		case "common-ligatures":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'l', 'i', 'g', 'a'}, Value: 1},
-				textshape.FontFeature{Tag: [4]byte{'c', 'l', 'i', 'g'}, Value: 1},
-			)
-		case "no-common-ligatures":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'l', 'i', 'g', 'a'}, Value: 0},
-				textshape.FontFeature{Tag: [4]byte{'c', 'l', 'i', 'g'}, Value: 0},
-			)
-		case "discretionary-ligatures":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'d', 'l', 'i', 'g'}, Value: 1},
-			)
-		case "no-discretionary-ligatures":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'d', 'l', 'i', 'g'}, Value: 0},
-			)
-		case "historical-ligatures":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'h', 'l', 'i', 'g'}, Value: 1},
-			)
-		case "no-historical-ligatures":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'h', 'l', 'i', 'g'}, Value: 0},
-			)
-		case "contextual":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'c', 'a', 'l', 't'}, Value: 1},
-			)
-		case "no-contextual":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'c', 'a', 'l', 't'}, Value: 0},
-			)
-		}
+	features = appendFontVariantLigatureFeatures(features, s.GetFontVariantLigatures())
+	features = appendKeywordFeatures(features, s.GetFontVariantEastAsian(), fontVariantEastAsianFeatures)
+	features = appendKeywordFeatures(features, s.GetFontVariantNumeric(), fontVariantNumericFeatures)
+	features = append(features, FeatureSettings(s)...)
+	switch s.GetFontVariantPosition() {
+	case css.FontVariantPositionSub:
+		features = append(features, textshape.FontFeature{Tag: [4]byte{'s', 'u', 'b', 's'}, Value: 1})
+	case css.FontVariantPositionSuper:
+		features = append(features, textshape.FontFeature{Tag: [4]byte{'s', 'u', 'p', 's'}, Value: 1})
 	}
 	return features
 }
 
-// fontVariantNumericFeatures maps a CSS font-variant-numeric value to the
-// OpenType feature tag list per CSS Fonts 4 §6.4. Mirrors Blink's
-// FontDescription::SetVariantNumeric in font_description.cc at Chromium
-// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-//
-// Callers handle `normal`/empty themselves.
-func fontVariantNumericFeatures(value string) []textshape.FontFeature {
-	value = strings.ToLower(strings.TrimSpace(value))
-	var features []textshape.FontFeature
-	for _, kw := range strings.Fields(value) {
-		switch kw {
-		case "lining-nums":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'l', 'n', 'u', 'm'}, Value: 1},
-			)
-		case "oldstyle-nums":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'o', 'n', 'u', 'm'}, Value: 1},
-			)
-		case "proportional-nums":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'p', 'n', 'u', 'm'}, Value: 1},
-			)
-		case "tabular-nums":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'t', 'n', 'u', 'm'}, Value: 1},
-			)
-		case "diagonal-fractions":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'f', 'r', 'a', 'c'}, Value: 1},
-			)
-		case "stacked-fractions":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'a', 'f', 'r', 'c'}, Value: 1},
-			)
-		case "ordinal":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'o', 'r', 'd', 'n'}, Value: 1},
-			)
-		case "slashed-zero":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'z', 'e', 'r', 'o'}, Value: 1},
-			)
-		}
+// appendFontVariantLigatureFeatures appends the features of a
+// font-variant-ligatures value (FromFontDescription, platform/fonts/shaping/
+// font_features.cc:52-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). liga,
+// clig and calt are on by default in HarfBuzz and dlig and hlig off, so only
+// a state that departs from the default is pushed; `none` disables all four
+// groups (StyleBuilderConverter::ConvertFontVariantLigatures).
+func appendFontVariantLigatureFeatures(features []textshape.FontFeature, value string) []textshape.FontFeature {
+	if value == "normal" {
+		return features
+	}
+	none, keywords := value == "none", strings.Fields(value)
+	if none || slices.Contains(keywords, "no-common-ligatures") {
+		features = append(features,
+			textshape.FontFeature{Tag: [4]byte{'l', 'i', 'g', 'a'}, Value: 0},
+			textshape.FontFeature{Tag: [4]byte{'c', 'l', 'i', 'g'}, Value: 0},
+		)
+	}
+	if slices.Contains(keywords, "discretionary-ligatures") {
+		features = append(features, textshape.FontFeature{Tag: [4]byte{'d', 'l', 'i', 'g'}, Value: 1})
+	}
+	if slices.Contains(keywords, "historical-ligatures") {
+		features = append(features, textshape.FontFeature{Tag: [4]byte{'h', 'l', 'i', 'g'}, Value: 1})
+	}
+	if none || slices.Contains(keywords, "no-contextual") {
+		features = append(features, textshape.FontFeature{Tag: [4]byte{'c', 'a', 'l', 't'}, Value: 0})
 	}
 	return features
 }
 
-// fontVariantEastAsianFeatures maps a CSS font-variant-east-asian value
-// (CSS Fonts 4 §6.5) to the OpenType feature tag list. Mirrors Blink's
-// FontDescription::SetVariantEastAsian in
-// third_party/blink/renderer/platform/fonts/font_description.cc at Chromium
-// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-//
-// Callers handle `normal`/empty themselves.
-func fontVariantEastAsianFeatures(value string) []textshape.FontFeature {
-	value = strings.ToLower(strings.TrimSpace(value))
-	var features []textshape.FontFeature
-	for _, kw := range strings.Fields(value) {
-		switch kw {
-		case "jis78":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'j', 'p', '7', '8'}, Value: 1},
-			)
-		case "jis83":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'j', 'p', '8', '3'}, Value: 1},
-			)
-		case "jis90":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'j', 'p', '9', '0'}, Value: 1},
-			)
-		case "jis04":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'j', 'p', '0', '4'}, Value: 1},
-			)
-		case "simplified":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'s', 'm', 'p', 'l'}, Value: 1},
-			)
-		case "traditional":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'t', 'r', 'a', 'd'}, Value: 1},
-			)
-		case "full-width":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'f', 'w', 'i', 'd'}, Value: 1},
-			)
-		case "proportional-width":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'p', 'w', 'i', 'd'}, Value: 1},
-			)
-		case "ruby":
-			features = append(features,
-				textshape.FontFeature{Tag: [4]byte{'r', 'u', 'b', 'y'}, Value: 1},
-			)
+// keywordFeature is the OpenType feature a font-variant keyword turns on.
+type keywordFeature struct {
+	keyword string
+	tag     [4]byte
+}
+
+// fontVariantEastAsianFeatures are the features of the
+// font-variant-east-asian keywords in FromFontDescription's order: form,
+// width, ruby (font_features.cc:108-153 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var fontVariantEastAsianFeatures = []keywordFeature{
+	{"jis78", [4]byte{'j', 'p', '7', '8'}},
+	{"jis83", [4]byte{'j', 'p', '8', '3'}},
+	{"jis90", [4]byte{'j', 'p', '9', '0'}},
+	{"jis04", [4]byte{'j', 'p', '0', '4'}},
+	{"simplified", [4]byte{'s', 'm', 'p', 'l'}},
+	{"traditional", [4]byte{'t', 'r', 'a', 'd'}},
+	{"full-width", [4]byte{'f', 'w', 'i', 'd'}},
+	{"proportional-width", [4]byte{'p', 'w', 'i', 'd'}},
+	{"ruby", [4]byte{'r', 'u', 'b', 'y'}},
+}
+
+// fontVariantNumericFeatures are the features of the font-variant-numeric
+// keywords in FromFontDescription's order: figure, spacing, fraction,
+// ordinal, slashed zero (font_features.cc:155-196 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var fontVariantNumericFeatures = []keywordFeature{
+	{"lining-nums", [4]byte{'l', 'n', 'u', 'm'}},
+	{"oldstyle-nums", [4]byte{'o', 'n', 'u', 'm'}},
+	{"proportional-nums", [4]byte{'p', 'n', 'u', 'm'}},
+	{"tabular-nums", [4]byte{'t', 'n', 'u', 'm'}},
+	{"stacked-fractions", [4]byte{'a', 'f', 'r', 'c'}},
+	{"diagonal-fractions", [4]byte{'f', 'r', 'a', 'c'}},
+	{"ordinal", [4]byte{'o', 'r', 'd', 'n'}},
+	{"slashed-zero", [4]byte{'z', 'e', 'r', 'o'}},
+}
+
+// appendKeywordFeatures appends, in table's order, the feature of each
+// keyword in value, a font-variant longhand's computed value.
+func appendKeywordFeatures(features []textshape.FontFeature, value string, table []keywordFeature) []textshape.FontFeature {
+	if value == "normal" {
+		return features
+	}
+	keywords := strings.Fields(value)
+	for _, kf := range table {
+		if slices.Contains(keywords, kf.keyword) {
+			features = append(features, textshape.FontFeature{Tag: kf.tag, Value: 1})
 		}
 	}
 	return features

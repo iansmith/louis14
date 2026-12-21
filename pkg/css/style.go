@@ -3017,6 +3017,11 @@ func expandShorthand(style *Style, property, value string) {
 		// `font_synthesis.cc::ParseShorthand` at SHA
 		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 		expandFontSynthesisShorthand(style, value)
+	case "font-variant":
+		// An invalid value sets nothing, so the declaration drops.
+		for lh, v := range parseFontVariantShorthand(value) {
+			style.Set(lh, v)
+		}
 	case "all":
 		// CSS Cascade 3 §8 / CSS Cascade 4 §6.3: the `all` shorthand resets
 		// every longhand CSS property to the supplied CSS-wide keyword, with
@@ -3219,6 +3224,7 @@ var nonDefaultInitialValues = map[string]string{
 	"font-variant-numeric":    "normal",
 	"font-variant-east-asian": "normal",
 	"font-variant-alternates": "normal",
+	"font-variant-position":   "normal",
 	"font-kerning":            "auto",
 	"font-feature-settings":   "normal",
 	"line-height":             "normal",
@@ -6079,17 +6085,34 @@ func (s *Style) GetFontStyle() FontStyle {
 	return FontStyleNormal
 }
 
-// GetFontVariantCaps returns the font-variant-caps value.
-// Checks font-variant-caps first, then font-variant for legacy small-caps.
+// GetFontVariantCaps returns the font-variant-caps value (default: normal).
 func (s *Style) GetFontVariantCaps() string {
-	if v, ok := s.Get("font-variant-caps"); ok && v != "" && v != "normal" {
+	if v, ok := s.Get("font-variant-caps"); ok && v != "" {
 		return v
 	}
-	// Legacy: font-variant shorthand with small-caps
-	if v, ok := s.Get("font-variant"); ok && v == "small-caps" {
-		return "small-caps"
-	}
 	return "normal"
+}
+
+// FontVariantPosition enumerates the font-variant-position values: Blink's
+// FontDescription::FontVariantPosition (platform/fonts/font_description.h:
+// 122-126 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type FontVariantPosition string
+
+const (
+	FontVariantPositionNormal FontVariantPosition = "normal"
+	FontVariantPositionSub    FontVariantPosition = "sub"
+	FontVariantPositionSuper  FontVariantPosition = "super"
+)
+
+// GetFontVariantPosition returns the font-variant-position value (CSS Fonts
+// 4 §6.5; initial: normal).
+func (s *Style) GetFontVariantPosition() FontVariantPosition {
+	v, _ := s.Get("font-variant-position")
+	switch FontVariantPosition(v) {
+	case FontVariantPositionSub, FontVariantPositionSuper:
+		return FontVariantPosition(v)
+	}
+	return FontVariantPositionNormal
 }
 
 // GetFontVariantNumeric returns the font-variant-numeric value (default: normal).
@@ -6212,9 +6235,8 @@ func (s *Style) GetFontVariantLigatures() string {
 // Mirrors Blink's font_variant_east_asian.cc parser
 // (third_party/blink/renderer/core/css/properties/longhands/
 // font_variant_east_asian.cc) at Chromium SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. The OpenType feature emission
-// for each keyword happens in [fontVariantEastAsianFeatures] in
-// pkg/render/paint_layer.go.
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. text.GetFontFeatures maps each
+// keyword to its OpenType feature.
 func (s *Style) GetFontVariantEastAsian() string {
 	v, _ := s.Get("font-variant-east-asian")
 	v = strings.TrimSpace(strings.ToLower(v))

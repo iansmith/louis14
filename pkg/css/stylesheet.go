@@ -3250,6 +3250,7 @@ var supportedCSSProperties = map[string]struct{}{
 	"font-variant-numeric":    {},
 	"font-variant-east-asian": {},
 	"font-variant-alternates": {},
+	"font-variant-position":   {},
 	"font-kerning":            {}, "font-feature-settings": {},
 	"font-synthesis":            {},
 	"font-synthesis-weight":     {},
@@ -4871,6 +4872,11 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 			return value, true
 		}
 		return consumeKeywordPropertyValue(prop, value)
+	case isFontVariantKeywordLonghand[prop]:
+		if isDeferredOrCSSWideValue(value) {
+			return value, true
+		}
+		return consumeFontVariantLonghand(prop, value)
 	case isGridTrackListProperty[prop]:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true
