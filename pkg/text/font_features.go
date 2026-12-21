@@ -221,11 +221,13 @@ func appendKeywordFeatures(features []textshape.FontFeature, value string, table
 // No Blink analog: Blink paints the glyphs of the top-to-bottom shape
 // result. Paint needs this because mazarin draws a string shaped left to
 // right, not a list of glyphs. What a left-to-right shape still does
-// otherwise than a top-to-bottom one, each character being drawn alone:
+// otherwise than a top-to-bottom one, each cluster being drawn alone:
 //   - HarfBuzz's horizontal defaults (calt, clig, curs, dist, kern, liga,
 //     rclt) stay on;
-//   - vert is looked up under the run's script and language system, where
-//     the vertical default is searched for in every one of them;
+//   - vert is looked up under the Latin script, which mazarin's draw shapes
+//     every string as, where the vertical default is searched for under
+//     every script and language system: in Noto Sans CJK SC, U+2026 and
+//     U+22EF keep a horizontal form;
 //   - the vertical positioning features (vpal, vkrn, vhal) and the glyphs'
 //     vertical origins (VORG) are not applied: paint centres each glyph on
 //     its horizontal advance.

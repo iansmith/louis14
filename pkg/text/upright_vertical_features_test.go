@@ -78,7 +78,9 @@ func TestShapeUprightVerticalAppliesFeatures(t *testing.T) {
 
 // Paint draws an upright character as a string shaped left to right with
 // UprightVerticalFeatures of the style's features: the glyphs are those of
-// the top-to-bottom shape layout measured.
+// the top-to-bottom shape layout measured. This shapes in the text's own
+// script, where mazarin's draw shapes every string as Latin; pkg/render's
+// TestDrawUprightVerticalText_DrawsTheVertGlyph checks the painted glyph.
 func TestUprightVerticalFeaturesSelectTopToBottomGlyphs(t *testing.T) {
 	f, _ := fancyFeaturesFont(t)
 	for _, tc := range uprightVerticalFeatureCases {
@@ -141,7 +143,7 @@ func notoSerifUpright(t *testing.T, size float64) (*Font, float64) {
 
 // A cluster of a shape result is the characters its glyphs stand for
 // together, with the glyphs' advance (ShapeResult::ForEachGraphemeClusters,
-// platform/fonts/shaping/shape_result.cc:872-953 @
+// platform/fonts/shaping/shape_result.cc:872-955 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An author ligature feature
 // makes one cluster of "ffi" in Noto Serif, where the top-to-bottom shape
 // has no ligatures of its own, and a base letter and its combining mark are

@@ -71,8 +71,8 @@ func TestDrawLineRelativeTextDecoration_LengthIsUprightAdvance(t *testing.T) {
 	// 2048 → 18 + 4, so 5 glyphs end 10px past 5em.
 	const height = 22.0
 	fontID := r.fontIDForLayer(layer)
-	advances := uprightVerticalAdvances(layer, box.Text, r.fontOfLayer(layer))
-	r.drawLineRelativeTextDecoration(layer, box, uprightAdvanceExtent(advances, layer, true), fontID, float64(r.dc.GetFontMetrics(fontID).Ascent)/64, nil, true)
+	clusters := uprightVerticalClusters(layer, box.Text, r.fontOfLayer(layer))
+	r.drawLineRelativeTextDecoration(layer, box, uprightAdvanceExtent(clusters, layer, true), fontID, float64(r.dc.GetFontMetrics(fontID).Ascent)/64, nil, true)
 
 	rowHasRed := func(y int) bool {
 		for x := 0; x < target.Bounds().Dx(); x++ {

@@ -5352,11 +5352,11 @@ func (r *Renderer) measureSegmentAdvanceTrailing(text string, fontID int32, laye
 		return 0
 	}
 	// Upright vertical text (IsVerticalText, NOT the sideways-collapsed
-	// case — see drawTextSegment's IsVerticalText branch, render.go:
-	// ~6953-6967) advances each character by its upright advance along the
-	// advance axis, NOT by its horizontal glyph width — the per-character
-	// draw loop only uses measureTextStr(charStr) to CENTER the glyph
-	// within the cross-axis box.Width, never as an advance. WordSpacing has
+	// case — see drawTextSegment's IsVerticalText branch) advances each
+	// cluster by its upright advance along the advance axis, NOT by its
+	// horizontal glyph width — the per-cluster draw loop only uses
+	// measureTextStr(clusterStr) to CENTER the glyphs within the
+	// cross-axis box.Width, never as an advance. WordSpacing has
 	// no effect in that loop (no space-character special case), matching
 	// the dispatch below. Sideways text (IsSidewaysRL/IsSidewaysLR, which
 	// also sets IsVerticalText per engine.go:373-391) is excluded: it
@@ -5400,9 +5400,9 @@ func (r *Renderer) measureSegmentAdvanceTrailing(text string, fontID int32, laye
 }
 
 // measureUprightVerticalSegmentAdvance measures the advance-axis extent of
-// text exactly as drawTextSegment's upright-vertical per-character loop
-// (render.go's IsVerticalText branch) advances y: the sum of
-// uprightVerticalAdvances (that loop has no WordSpacing effect at all — see
+// text exactly as drawTextSegment's upright-vertical loop (render.go's
+// IsVerticalText branch) advances y: the sum of uprightVerticalClusters
+// (that loop has no WordSpacing effect at all — see
 // measureSegmentAdvanceTrailing's dispatch comment for why sideways text does
 // not take this path). includeTrailing mirrors measureSegmentAdvance vs.
 // measureSegmentVisualWidth's existing contract: true keeps the final rune's
@@ -5410,19 +5410,20 @@ func (r *Renderer) measureSegmentAdvanceTrailing(text string, fontID int32, laye
 // it (sizing the highlighted rect itself, which must not bleed into the gap
 // before the next, unselected rune).
 func measureUprightVerticalSegmentAdvance(text string, layer *PaintLayer, font *text.Font, includeTrailing bool) float64 {
-	return uprightAdvanceExtent(uprightVerticalAdvances(layer, text, font), layer, includeTrailing)
+	return uprightAdvanceExtent(uprightVerticalClusters(layer, text, font), layer, includeTrailing)
 }
 
-// uprightAdvanceExtent sums advances, the segment's uprightVerticalAdvances,
-// dropping the final rune's trailing LetterSpacing unless includeTrailing
-// (see measureUprightVerticalSegmentAdvance). An empty segment is 0.
-func uprightAdvanceExtent(advances []float64, layer *PaintLayer, includeTrailing bool) float64 {
-	if len(advances) == 0 {
+// uprightAdvanceExtent sums the advances of clusters, the segment's
+// uprightVerticalClusters, dropping the final rune's trailing LetterSpacing
+// unless includeTrailing (see measureUprightVerticalSegmentAdvance). An
+// empty segment is 0.
+func uprightAdvanceExtent(clusters []text.ShapeResultCluster, layer *PaintLayer, includeTrailing bool) float64 {
+	if len(clusters) == 0 {
 		return 0
 	}
 	var total float64
-	for _, a := range advances {
-		total += a
+	for _, c := range clusters {
+		total += c.Advance
 	}
 	if !includeTrailing {
 		total -= layer.LetterSpacing
@@ -5430,27 +5431,30 @@ func uprightAdvanceExtent(advances []float64, layer *PaintLayer, includeTrailing
 	return total
 }
 
-// uprightVerticalAdvances is the physical Y distance drawTextSegment's own
-// IsVerticalText per-character paint loop (render.go, a few hundred lines
-// below) advances for each rune of str: layout's unsnapped upright advances,
-// text.Font.UprightVerticalAdvances with the features layout shaped with
-// — the per-glyph vertical advances of the shape result Blink paints
-// (HarfBuzzGetGlyphVerticalAdvance,
+// uprightVerticalClusters returns the cells drawTextSegment's own
+// IsVerticalText paint loop (render.go, a few hundred lines below) draws
+// str in: the clusters of the top-to-bottom shape layout measured
+// (text.Font.ShapeUprightVertical with the features layout shaped with),
+// each advancing by its glyphs' vertical advances — those of the shape
+// result Blink paints (HarfBuzzGetGlyphVerticalAdvance,
 // platform/fonts/shaping/harfbuzz_face.cc:359-372 @
-// 5992657f556bcd9d207a4aca187488462f027cab) — plus layer.LetterSpacing per
-// rune (that loop has no WordSpacing effect at all). Shared by the paint
-// loop, measureUprightVerticalSegmentAdvance and the upright decoration
-// length, so the highlight rect's measured extent never drifts from what the
-// glyphs actually draw at — the exact failure mode LOU-347 exists to fix —
-// and, as layout ceils only the sum of the same advances
-// (text.Font.MeasureTextVertical), the glyphs never paint past the
-// layout box.
-func uprightVerticalAdvances(layer *PaintLayer, str string, font *text.Font) []float64 {
-	advances := font.UprightVerticalAdvances(str, layer.FontSize, layer.FontFeatures)
-	for i := range advances {
-		advances[i] += layer.LetterSpacing
+// 5992657f556bcd9d207a4aca187488462f027cab) — plus layer.LetterSpacing for
+// each of its runes (that loop has no WordSpacing effect at all). A cluster
+// is one cell whatever its characters: a ligature, or a letter with its
+// combining marks. Shared by the paint loop,
+// measureUprightVerticalSegmentAdvance and the upright decoration length, so
+// the highlight rect's measured extent never drifts from what the glyphs
+// actually draw at — the exact failure mode LOU-347 exists to fix — and, as
+// layout ceils only the sum of the same advances
+// (text.Font.MeasureTextVertical), the glyphs never paint past the layout
+// box.
+func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []text.ShapeResultCluster {
+	clusters := font.ShapeUprightVertical(str, layer.FontSize, layer.FontFeatures).Clusters()
+	for i := range clusters {
+		c := &clusters[i]
+		c.Advance += layer.LetterSpacing * float64(utf8.RuneCountInString(str[c.Start:c.End]))
 	}
-	return advances
+	return clusters
 }
 
 // setHighlightColor gives a highlighted part of a text fragment its colors:
@@ -5929,14 +5933,14 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		return
 	}
 
-	// Vertical text: draw each character stacked vertically.
+	// Vertical text: draw each cluster stacked vertically.
 	// CSS Writing Modes §5.1: in vertical writing modes, upright glyphs
-	// advance in the block-progression (vertical) direction. Each character
-	// cell is its vertical advance tall (uprightVerticalAdvances) and the
-	// glyph is centered horizontally.
+	// advance in the block-progression (vertical) direction. Each cluster's
+	// cell is its vertical advance tall (uprightVerticalClusters) and its
+	// glyphs are centered horizontally.
 	if layer.IsVerticalText {
 		y := box.Y
-		advances := uprightVerticalAdvances(layer, text, r.fontOfLayer(layer))
+		clusters := uprightVerticalClusters(layer, text, r.fontOfLayer(layer))
 		// Decorations paint line-relative along the glyphs' upright advances
 		// plus letter-spacing: under- and overlines beneath the glyphs,
 		// line-through over them (TextFragmentPainter::Paint,
@@ -5944,21 +5948,23 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Upright glyphs skip no
 		// ink: Blink computes no intercepts for upright blobs
 		// (InterceptsFromBlobs, platform/fonts/font.cc:161-162).
-		inlineLen := uprightAdvanceExtent(advances, layer, true)
+		inlineLen := uprightAdvanceExtent(clusters, layer, true)
 		if layer.hasTextDecoration() {
 			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, false)
 		}
 		in := layer.uprightVerticalFeatureInputs()
-		for i, ch := range []rune(text) {
-			charStr := string(ch)
-			charW := r.measureTextStr(charStr, fontID, in)
-			// Center the glyph on the central baseline.
-			xOffset := layout.CentralBaselineUnderSide(box.Width) - charW/2
+		for _, c := range clusters {
+			// The cluster's characters are one string: the rasterizer
+			// shapes them together, as the top-to-bottom shape did.
+			clusterStr := text[c.Start:c.End]
+			clusterW := r.measureTextStr(clusterStr, fontID, in)
+			// Center the glyphs on the central baseline.
+			xOffset := layout.CentralBaselineUnderSide(box.Width) - clusterW/2
 			if xOffset < 0 {
 				xOffset = 0
 			}
-			r.drawTextStr(charStr, fontID, box.X+xOffset, y+ascent, in)
-			y += advances[i]
+			r.drawTextStr(clusterStr, fontID, box.X+xOffset, y+ascent, in)
+			y += c.Advance
 		}
 		if layer.hasTextDecoration() {
 			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, true)

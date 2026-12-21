@@ -430,7 +430,10 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 // hb_buffer_set_direction, :341) and hands the description's features to
 // hb_shape_full (:324-352 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // HarfBuzz enables vert for a vertical buffer before it adds those
-// features, so the author's value of vert replaces the default.
+// features, so the author's value of vert replaces the default. Not passed
+// here, as in the horizontal shape: the face's ResolvedFeatures, which
+// Blink inserts ahead of the description's (:324-337) and louis14 adds at
+// paint (render.Renderer.shapeFeatures).
 func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
 	verticalData := func(fontPath string) openTypeVerticalData {
 		return fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData()

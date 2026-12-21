@@ -88,6 +88,45 @@ func (r *ShapeResult) UsedFonts() []string {
 	return used
 }
 
+// ShapeResultCluster is a cluster of a shape result: the smallest group of
+// characters and glyphs that shaping does not break down further. Start and
+// End are byte offsets of the shaped text, Advance the sum of the glyphs'
+// advances.
+type ShapeResultCluster struct {
+	Start, End int
+	Advance    float64
+}
+
+// Clusters returns the result's clusters in the text's order, whatever the
+// runs' directions: the glyphs of one character index are a cluster, which
+// ends where the run's next cluster starts, or the run. These are the
+// clusters ShapeResult::ForEachGraphemeClusters hands its callback
+// (shape_result.cc:872-955), which walks a right-to-left run in visual
+// order and leaves out the clusters that do not advance.
+func (r *ShapeResult) Clusters() []ShapeResultCluster {
+	var clusters []ShapeResultCluster
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		first := len(clusters)
+		for j := range run.Glyphs {
+			// A right-to-left run's glyphs are in descending cluster order.
+			g := run.Glyphs[j]
+			if run.RTL {
+				g = run.Glyphs[len(run.Glyphs)-1-j]
+			}
+			if n := len(clusters); n > first {
+				if clusters[n-1].Start == g.CharacterIndex {
+					clusters[n-1].Advance += g.Advance
+					continue
+				}
+				clusters[n-1].End = g.CharacterIndex
+			}
+			clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: run.EndIndex(), Advance: g.Advance})
+		}
+	}
+	return clusters
+}
+
 // positionsForOffsets returns, for each byte offset of a text of textLen
 // bytes, the distance from the start of the text to the cluster the offset
 // is in, in logical order: the advances before it by text offset, whatever

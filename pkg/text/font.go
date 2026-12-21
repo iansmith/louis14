@@ -171,26 +171,21 @@ func (f *Font) ShapeUprightVertical(text string, fontSize float64, features []te
 
 // UprightVerticalAdvances returns the vertical advance of each rune of
 // upright text in a vertical writing mode, each in its own font:
-// UprightVerticalAdvances with font fallback, the advances of
-// ShapeUprightVertical's glyphs, shaped with features, added to the rune
-// of their cluster.
+// UprightVerticalAdvances with font fallback. A cluster of
+// ShapeUprightVertical's result, shaped with features, advances at its
+// first rune, and its other runes do not advance: to place or paint the
+// text, read the clusters themselves (ShapeUprightVertical's
+// ShapeResult.Clusters).
 func (f *Font) UprightVerticalAdvances(text string, fontSize float64, features []textshape.FontFeature) []float64 {
 	advances := make([]float64, utf8.RuneCountInString(text))
-	if len(advances) == 0 {
-		return advances
-	}
-	runeAt := make([]int, len(text))
+	clusters := f.ShapeUprightVertical(text, fontSize, features).Clusters()
 	n := 0
 	for i := range text {
-		runeAt[i] = n
-		n++
-	}
-	for _, run := range f.ShapeUprightVertical(text, fontSize, features).Runs {
-		for _, g := range run.Glyphs {
-			if c := g.CharacterIndex; c >= 0 && c < len(runeAt) {
-				advances[runeAt[c]] += g.Advance
-			}
+		if len(clusters) > 0 && clusters[0].Start == i {
+			advances[n] = clusters[0].Advance
+			clusters = clusters[1:]
 		}
+		n++
 	}
 	return advances
 }
