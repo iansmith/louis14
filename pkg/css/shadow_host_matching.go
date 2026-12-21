@@ -88,12 +88,14 @@ func matchShadowHostPseudoClass(host *html.Node, pc string, part SelectorPart, c
 		}
 		// In a compound with :host, :has() looks into the shadow tree
 		// (HasArgumentMatchInShadowTree, parser/css_selector_parser.cc:
-		// 1346-1353; CheckPseudoHas, selector_checker.cc:2167-2172).
-		anchor := host
-		if part.hasHostPseudoClass() {
-			anchor = host.GetShadowRoot().RootNode()
-		}
-		return featurelessResult(matchesHas(anchor, arg, ctx))
+		// 1346-1353; CheckPseudoHas, selector_checker.cc:2166-2172).
+		return featurelessResult(matchesHas(host, arg, ctx, part.hasHostPseudoClass()))
+	case relativeAnchorPseudo:
+		// Blink finds the :has() anchor element from the elements the
+		// argument's leftmost compound matched, by the DOM
+		// (CacheMatchedElementsAndReturnMatchedResult,
+		// selector_checker.cc:1667-1690), so a host can be it.
+		return featurelessResult(host == ctx.relativeAnchor)
 	}
 	return featurelessUnknown
 }

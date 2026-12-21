@@ -260,9 +260,9 @@ func nestedSelectorsResolve(pc string, namespaces *sheetNamespaces, unforgiving 
 	}
 	for _, branch := range SplitTopLevelCommas(arg) {
 		// :has() takes relative selectors: the leading combinator is not
-		// part of the compound it precedes (matchesHas).
-		if name == "has" && branch != "" && strings.IndexByte(">+~", branch[0]) >= 0 {
-			branch = trimCSSSpace(branch[1:])
+		// part of the compound it precedes.
+		if name == "has" {
+			_, branch = splitRelativeSelector(branch)
 		}
 		if branch == "" {
 			continue

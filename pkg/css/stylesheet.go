@@ -3799,15 +3799,7 @@ func parseSelector(selectorStr string) Selector {
 			}
 			// If last combinator was a space (descendant), replace it with the explicit combinator
 			// This handles "A > B" being tokenized as ["A", " ", ">", " ", "B"]
-			var comb CombinatorType
-			switch token {
-			case ">":
-				comb = ChildCombinator
-			case "+":
-				comb = AdjacentSiblingCombinator
-			case "~":
-				comb = GeneralSiblingCombinator
-			}
+			comb, _ := combinatorOf(token[0])
 			if len(combinators) > 0 && len(combinators) == len(parts) {
 				// Replace trailing space combinator
 				combinators[len(combinators)-1] = comb
@@ -3899,15 +3891,37 @@ func parsedSpecificity(sel string) (int, bool) {
 	return parseSelector(sel).Specificity, true
 }
 
+// combinatorOf is the combinator the symbol c writes; false when c is none
+// of `>`, `+` and `~`.
+func combinatorOf(c byte) (CombinatorType, bool) {
+	switch c {
+	case '>':
+		return ChildCombinator, true
+	case '+':
+		return AdjacentSiblingCombinator, true
+	case '~':
+		return GeneralSiblingCombinator, true
+	}
+	return DescendantCombinator, false
+}
+
 // compoundSpecificity is the specificity of one compound: IDs count 100,
 // classes, attributes and pseudo-classes 10, a type selector 1. A
 // pseudo-class that takes its specificity from a selector list asks
 // listSpecificity for each selector's; false leaves the selector out, as
-// one a forgiving list dropped.
+// one a forgiving list dropped. Mirrors CSSSelector::SpecificityForOneSelector
+// (core/css/css_selector.cc:197-250 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (int, bool)) int {
-	mostSpecific := func(list string) int {
+	// MaximumSpecificity (css_selector.cc:67-90): relative is for the
+	// relative selectors of :has(), whose leading combinator and anchor
+	// count nothing (kPseudoRelativeAnchor, :240-241).
+	mostSpecific := func(list string, relative bool) int {
 		maxSpec := 0
 		for _, sel := range SplitTopLevelCommas(list) {
+			if relative {
+				_, sel = splitRelativeSelector(sel)
+			}
 			if spec, counts := listSpecificity(sel); counts {
 				maxSpec = max(maxSpec, spec)
 			}
@@ -3921,32 +3935,30 @@ func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (i
 	specificity += len(part.Classes) * 10
 	specificity += len(part.Attributes) * 10
 	for _, pc := range part.PseudoClasses {
-		if name, arg := splitPseudoClass(pc); arg != "" && (name == "host" || name == "host-context") {
+		name, arg := splitPseudoClass(pc)
+		functional := len(name) < len(pc)
+		switch {
+		case arg != "" && (name == "host" || name == "host-context"):
 			// The pseudo-class's own, and its argument's
-			// (css_selector.cc:204-215 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			specificity += 10 + mostSpecific(arg)
-		} else if strings.HasPrefix(pc, "is(") {
-			// :is() takes specificity of its most specific argument
-			specificity += mostSpecific(functionalPseudoArg(pc, "is("))
-		} else if strings.HasPrefix(pc, "where(") || pc == nestingParentPseudo {
-			// :where() and a parentless & have zero specificity
-		} else if strings.HasPrefix(pc, "nth-child(") || strings.HasPrefix(pc, "nth-last-child(") {
+			// (css_selector.cc:204-215).
+			specificity += 10 + mostSpecific(arg, false)
+		case functional && (name == "is" || name == "not" || name == "has"):
+			// :is(), :not() and :has() take the specificity of their most
+			// specific argument (css_selector.cc:216-222; Selectors 4 §17).
+			specificity += mostSpecific(arg, name == "has")
+		case functional && name == "where", pc == nestingParentPseudo, pc == relativeAnchorPseudo:
+			// :where(), a parentless & and the :has() anchor have zero
+			// specificity.
+		case functional && (name == "nth-child" || name == "nth-last-child"):
 			// Per CSS Selectors 4 §17, `:nth-child(An+B of S)` adds the
 			// pseudo-class's own 10 (class-tier) plus the maximum
 			// specificity of any branch in the `of` selector list S.
 			// Bare `:nth-child(An+B)` (no `of`) just adds the 10.
 			specificity += 10
-			var arg string
-			if strings.HasPrefix(pc, "nth-child(") {
-				arg = functionalPseudoArg(pc, "nth-child(")
-			} else {
-				arg = functionalPseudoArg(pc, "nth-last-child(")
-			}
 			if _, ofSel, hasOf := splitNthChildArg(arg); hasOf {
-				specificity += mostSpecific(ofSel)
+				specificity += mostSpecific(ofSel, false)
 			}
-		} else {
+		default:
 			specificity += 10
 		}
 	}

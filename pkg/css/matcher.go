@@ -1,6 +1,7 @@
 package css
 
 import (
+	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -59,6 +60,11 @@ type matchContext struct {
 	// root, or nil for the document or shadow root of the sheet, where :scope
 	// is the document's root element.
 	scope *html.Node
+
+	// relativeAnchor is the :has() anchor element while the argument of a
+	// :has() is matched, which relativeAnchorPseudo matches
+	// (SelectorCheckingContext::relative_anchor_element, the same file).
+	relativeAnchor *html.Node
 
 	// treeScope is the tree scope of the sheet the selector is in
 	// (SelectorCheckingContext::tree_scope, the same file); nil outside a
@@ -556,6 +562,10 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		// attribute — the union of :link and :visited, with no visitedness or
 		// privacy distinction.
 		return isHyperlink(node)
+	case pc == relativeAnchorPseudo:
+		// selector_checker.cc:3220-3222 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+		return node == ctx.relativeAnchor
 	case pc == "scope", pc == nestingParentPseudo:
 		// SelectorChecker::CheckPseudoScope (selector_checker.cc:3650-3659
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the scoping root, or
@@ -612,8 +622,7 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		if containsHas(arg) {
 			return false
 		}
-		// matchesHas's SplitTopLevelCommas trims each argument.
-		return matchesHas(node, arg, ctx)
+		return matchesHas(node, arg, ctx, false)
 	case pc == "first-of-type":
 		return nthOfTypeIndex(node) == 1
 	case pc == "last-of-type":
@@ -1267,68 +1276,176 @@ func containsHas(s string) bool {
 	return false
 }
 
-// matchesHas implements the :has() pseudo-class. The argument selector is
-// evaluated under a has-context (visitedDisallowed): per CSS Selectors 4
-// §6.6.1.1, :link there matches any hyperlink and :visited never matches, to
-// deny a browsing-history side channel. Mirrors Blink
-// SelectorChecker::CheckPseudoHas @ 4883d11fef4a.
-func matchesHas(node *html.Node, selectorStr string, ctx matchContext) bool {
-	ctx.visitedDisallowed = true
-	ctx.resistDefaultNamespace = true // css_selector_parser.cc:1686 @ d4ecdfed88f9
-	selectors := SplitTopLevelCommas(selectorStr)
+// relativeAnchorPseudo is the PseudoClasses entry of the compound
+// parseHasArgument puts at the left of a :has() argument's selector, Blink's
+// kPseudoRelativeAnchor (`:-internal-relative-anchor`, which
+// CSSSelectorParser::ConsumeRelativeSelector prepends,
+// core/css/parser/css_selector_parser.cc:688-702 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it matches the :has() anchor
+// element (matchContext.relativeAnchor). A combinator is not part of a
+// compound, so no selector can be written with it.
+const relativeAnchorPseudo = ">"
+
+// splitRelativeSelector splits a relative selector, one selector of a
+// :has() argument, into its leading combinator, which is the descendant one
+// when none is written, and the complex selector after it: the
+// ConsumeCombinator of ConsumeRelativeSelector (css_selector_parser.cc:
+// 701-702 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func splitRelativeSelector(sel string) (CombinatorType, string) {
+	sel = trimCSSSpace(sel)
+	if sel != "" {
+		if relation, ok := combinatorOf(sel[0]); ok {
+			return relation, trimCSSSpace(sel[1:])
+		}
+	}
+	return DescendantCombinator, sel
+}
+
+// infiniteDepth and infiniteAdjacentDistance are the relativeSelector limits
+// of a selector with a descendant, or a subsequent-sibling, combinator
+// (kInfiniteDepth and kInfiniteAdjacentDistance,
+// core/css/check_pseudo_has_argument_context.h:154-155 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const (
+	infiniteDepth            = math.MaxInt
+	infiniteAdjacentDistance = math.MaxInt
+)
+
+// relativeSelector is one selector of a :has() argument as the complex
+// selector Blink makes of it: the relative anchor compound
+// (relativeAnchorPseudo), the leading combinator, then the selector as
+// written, so that matching it from its rightmost compound ends at the
+// :has() anchor element. Combinators[0] is Blink's leftmost relation.
+//
+// The limits say which elements the rightmost compound can be, as those of
+// CheckPseudoHasArgumentContext do: adjacentDistanceLimit is how far after
+// the anchor the sibling it is, or is in, can be (0: the selector stays in
+// the anchor's subtree), depthLimit how deep in the subtree of the anchor,
+// or of that sibling (0: it is the sibling).
+type relativeSelector struct {
+	Selector
+	adjacentDistanceLimit, depthLimit int
+}
+
+// setLimits derives the limits from the combinators, rightmost first, as
+// the CheckPseudoHasArgumentContext constructor does
+// (core/css/check_pseudo_has_argument_context.cc:246-396 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *relativeSelector) setLimits() {
+	for i := len(r.Combinators) - 1; i >= 0; i-- {
+		switch r.Combinators[i] {
+		case DescendantCombinator:
+			r.depthLimit = infiniteDepth
+			r.adjacentDistanceLimit = 0
+		case ChildCombinator:
+			if r.depthLimit != infiniteDepth {
+				r.depthLimit++
+			}
+			r.adjacentDistanceLimit = 0
+		case AdjacentSiblingCombinator:
+			if r.adjacentDistanceLimit != infiniteAdjacentDistance {
+				r.adjacentDistanceLimit++
+			}
+		case GeneralSiblingCombinator:
+			r.adjacentDistanceLimit = infiniteAdjacentDistance
+		}
+	}
+}
+
+// hasArgumentKey is what a parseHasArgument parse depends on.
+type hasArgumentKey nestedArgumentKey
+
+// parseHasArgument parses the argument of a :has() into its relative
+// selectors (parseNestedSelectorUncached), leaving out those that do not
+// parse; like parseNestedArgument it is cached whole.
+func parseHasArgument(arg string, ctx matchContext) []relativeSelector {
+	key := hasArgumentKey{arg, ctx.namespaces.cacheKey(), ctx.resistDefaultNamespace}
+	if a, ok := nestedSelectorCache.Load(key); ok {
+		return a.([]relativeSelector)
+	}
+	var relatives []relativeSelector
+	selectors := SplitTopLevelCommas(arg)
 	for i, sel := range selectors {
-		if sel == "" {
+		relation, complex := splitRelativeSelector(sel)
+		if complex == "" {
 			continue
 		}
-		atEnd := i == len(selectors)-1
-		if strings.HasPrefix(sel, ">") {
-			// Direct child combinator
-			innerSel := trimCSSSpace(sel[1:])
-			parsed := parseNestedSelector(innerSel, ctx, atEnd)
-			if len(parsed.Parts) > 0 {
-				for _, child := range node.Children {
-					if child.Type == html.ElementNode {
-						if matchesSelectorPart(child, parsed.Parts[len(parsed.Parts)-1], ctx) {
-							return true
-						}
-					}
-				}
+		s := parseNestedSelectorUncached(complex, ctx.namespaces, ctx.resistDefaultNamespace && i == len(selectors)-1)
+		if len(s.Parts) == 0 {
+			continue
+		}
+		s.Parts = append([]SelectorPart{{PseudoClasses: []string{relativeAnchorPseudo}}}, s.Parts...)
+		s.Combinators = append([]CombinatorType{relation}, s.Combinators...)
+		relative := relativeSelector{Selector: s}
+		relative.setLimits()
+		relatives = append(relatives, relative)
+	}
+	storeNestedParse(key, relatives)
+	return relatives
+}
+
+// matchesHas implements the :has() pseudo-class on anchor, the :has()
+// anchor element: one of the argument's relative selectors must match, whole,
+// an element its limits reach (a descendant, or a following sibling or one's
+// descendant), with the anchor at its left end. matchInShadowTree is
+// CSSSelector::HasArgumentMatchInShadowTree: the :has() is in a compound
+// with :host, and looks at the host's shadow tree, where the host has no
+// sibling. Mirrors SelectorChecker::CheckPseudoHas
+// (core/css/selector_checker.cc:2116-2275 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the elements
+// CheckPseudoHasArgumentTraversalIterator visits
+// (core/css/check_pseudo_has_argument_context.cc:398-521), without their
+// caches.
+//
+// The argument is evaluated with visitedDisallowed: per CSS Selectors 4
+// §6.6.1.1, :link there matches any hyperlink and :visited never matches, to
+// deny a browsing-history side channel.
+func matchesHas(anchor *html.Node, arg string, ctx matchContext, matchInShadowTree bool) bool {
+	ctx.visitedDisallowed = true
+	ctx.resistDefaultNamespace = true // css_selector_parser.cc:1686 @ d4ecdfed88f9
+	ctx.relativeAnchor = anchor
+	traversalRoot := anchor
+	if matchInShadowTree {
+		shadowRoot := anchor.GetShadowRoot()
+		if shadowRoot == nil {
+			return false
+		}
+		traversalRoot = shadowRoot.RootNode()
+	}
+	for _, relative := range parseHasArgument(arg, ctx) {
+		if relative.adjacentDistanceLimit == 0 {
+			if hasMatchingDescendant(traversalRoot, relative.Selector, relative.depthLimit, ctx) {
+				return true
 			}
-		} else if strings.HasPrefix(sel, "+") {
-			// Adjacent sibling combinator
-			innerSel := trimCSSSpace(sel[1:])
-			parsed := parseNestedSelector(innerSel, ctx, atEnd)
-			if len(parsed.Parts) > 0 {
-				next := getNextElementSibling(node)
-				if next != nil && matchesSelectorPart(next, parsed.Parts[len(parsed.Parts)-1], ctx) {
+			continue
+		}
+		// kInvalidShadowRootTraversalScope
+		// (check_pseudo_has_argument_context.cc:383-395).
+		if matchInShadowTree {
+			continue
+		}
+		distance := 0
+		for sibling := nextSiblingElement(anchor); sibling != nil && distance < relative.adjacentDistanceLimit; sibling = nextSiblingElement(sibling) {
+			distance++
+			// At a fixed distance only that sibling can hold the match.
+			if relative.adjacentDistanceLimit != infiniteAdjacentDistance && distance < relative.adjacentDistanceLimit {
+				continue
+			}
+			if relative.depthLimit == 0 {
+				if matchesSelectorCtx(sibling, relative.Selector, ctx) {
 					return true
 				}
-			}
-		} else if strings.HasPrefix(sel, "~") {
-			// General sibling combinator
-			innerSel := trimCSSSpace(sel[1:])
-			parsed := parseNestedSelector(innerSel, ctx, atEnd)
-			if len(parsed.Parts) > 0 {
-				for _, sib := range getSubsequentSiblings(node) {
-					if matchesSelectorPart(sib, parsed.Parts[len(parsed.Parts)-1], ctx) {
-						return true
-					}
-				}
-			}
-		} else {
-			// Default: descendant combinator
-			parsed := parseNestedSelector(sel, ctx, atEnd)
-			if len(parsed.Parts) > 0 {
-				if hasMatchingDescendant(node, parsed.Parts[len(parsed.Parts)-1], ctx) {
-					return true
-				}
+			} else if hasMatchingDescendant(sibling, relative.Selector, relative.depthLimit, ctx) {
+				return true
 			}
 		}
 	}
 	return false
 }
 
-func getNextElementSibling(node *html.Node) *html.Node {
+// nextSiblingElement returns the element after node among its parent's
+// children, nil when there is none.
+func nextSiblingElement(node *html.Node) *html.Node {
 	if node.Parent == nil {
 		return nil
 	}
@@ -1344,32 +1461,18 @@ func getNextElementSibling(node *html.Node) *html.Node {
 	return nil
 }
 
-func getSubsequentSiblings(node *html.Node) []*html.Node {
-	if node.Parent == nil {
-		return nil
+// hasMatchingDescendant reports whether selector matches a descendant
+// element of node at most depthLimit levels below it.
+func hasMatchingDescendant(node *html.Node, selector Selector, depthLimit int, ctx matchContext) bool {
+	if depthLimit == 0 {
+		return false
 	}
-	var result []*html.Node
-	found := false
-	for _, child := range node.Parent.Children {
-		if found && child.Type == html.ElementNode {
-			result = append(result, child)
-		}
-		if child == node {
-			found = true
-		}
+	if depthLimit != infiniteDepth {
+		depthLimit--
 	}
-	return result
-}
-
-func hasMatchingDescendant(node *html.Node, part SelectorPart, ctx matchContext) bool {
 	for _, child := range node.Children {
-		if child.Type == html.ElementNode {
-			if matchesSelectorPart(child, part, ctx) {
-				return true
-			}
-			if hasMatchingDescendant(child, part, ctx) {
-				return true
-			}
+		if child.Type == html.ElementNode && (matchesSelectorCtx(child, selector, ctx) || hasMatchingDescendant(child, selector, depthLimit, ctx)) {
+			return true
 		}
 	}
 	return false
