@@ -514,7 +514,11 @@ type scheduledShadowTreeCreation struct {
 // slots: the tree can hold slots for element's children. Mirrors
 // Document::ScheduleShadowTreeCreation (core/dom/document.cc:10090-10092 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which adds an HTMLInputElement
-// to a set and later calls its EnsureShadowSubtree.
+// to a set and later calls its EnsureShadowSubtree. An element not connected
+// to d when the pass runs is dropped (see
+// ProcessScheduledShadowTreeCreationsNow): schedule it again when it is
+// inserted, as HTMLInputElement::InsertedInto does
+// (core/html/forms/html_input_element.cc:1881-1892 @ the same SHA).
 //
 // No Blink analog for the function argument: html.Node has no element
 // classes, so the caller passes what Blink's virtual call would reach. An

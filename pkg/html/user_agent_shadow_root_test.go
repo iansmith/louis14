@@ -160,3 +160,20 @@ func TestScheduledShadowTreeCreationOfRemovedElement(t *testing.T) {
 	doc.ProcessScheduledShadowTreeCreationsNow()
 	wantNodes(t, "shadow trees made once the element is back", *made, []*Node{kept})
 }
+
+// An element removed during the pass, by the function of one scheduled
+// before it, gets no shadow tree: whether it is connected is checked as its
+// turn comes.
+func TestScheduledShadowTreeCreationOfElementRemovedDuringPass(t *testing.T) {
+	doc := editingTestDoc(t, `<ul id=parent><li id=first></li><li id=second></li></ul>`)
+	first, second := doc.Root.ElementByID("first"), doc.Root.ElementByID("second")
+	made, ensure := recordShadowTreeCreations()
+	doc.ScheduleShadowTreeCreation(first, func(d *Document, element *Node) {
+		ensure(d, element)
+		second.Parent.RemoveChild(second)
+	})
+	doc.ScheduleShadowTreeCreation(second, ensure)
+
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made", *made, []*Node{first})
+}

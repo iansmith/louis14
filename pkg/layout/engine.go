@@ -498,10 +498,11 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 // them (ProcessScheduledShadowTreeCreationsNow, :2616). It brings the shadow
 // trees of the <use> elements up to date (UpdateUseShadowTreesIfNeeded,
 // :2710). Then it decides each <img>'s layout disposition, runs the cascade
-// (building fonts from fontSelector), resolves logical properties, and applies the fallback-content host style callback.
-// The disposition must be known before the cascade because it changes replaced-ness (text-decoration propagation) and the
-// host's style, as in Blink where SetLayoutDisposition triggers a style
-// recalc (html_image_element.cc:1165-1170 @
+// (building fonts from fontSelector), resolves logical properties, and
+// applies the fallback-content host style callback. The disposition must be
+// known before the cascade because it changes replaced-ness
+// (text-decoration propagation) and the host's style, as in Blink where
+// SetLayoutDisposition triggers a style recalc (html_image_element.cc:1165-1170 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520). The host callback runs after
 // logical-property resolution so it sees the final width/height, as
 // Blink's AdjustHostStyle does.
