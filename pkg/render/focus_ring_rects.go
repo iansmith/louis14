@@ -147,10 +147,10 @@ func (c *focusRingRectCollector) addLineItems(items []*layout.Box, inline *html.
 	}
 }
 
-// enclosedByInlineBox reports whether one of boxes is n or an ancestor of n
-// below stop (the focused inline, nil for a block's cursor).
+// enclosedByInlineBox reports whether one of boxes is n or a flat tree
+// ancestor of n below stop (the focused inline, nil for a block's cursor).
 func enclosedByInlineBox(n, stop *html.Node, boxes map[*html.Node]bool) bool {
-	for ; n != nil && n != stop; n = n.Parent {
+	for ; n != nil && n != stop; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if boxes[n] {
 			return true
 		}
@@ -227,10 +227,11 @@ func isInlineBoxFragment(b *layout.Box) bool {
 	return b != nil && !b.IsLineBox && !isTextFragment(b) && b.Node != nil && layout.IsLayoutInline(b.Style, b.Node)
 }
 
-// isInclusiveAncestor reports whether a is n or one of its ancestors (an
-// upward walk; html.Node.Contains searches a's subtree instead).
+// isInclusiveAncestor reports whether a is n or one of its ancestors in the
+// flat tree, the layout tree's (LayoutTreeBuilderTraversal::Parent, core/dom/
+// layout_tree_builder_traversal.cc:53-63 @ a9f50e52): an upward walk.
 func isInclusiveAncestor(a, n *html.Node) bool {
-	for ; n != nil; n = n.Parent {
+	for ; n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if n == a {
 			return true
 		}

@@ -126,9 +126,9 @@ type Renderer struct {
 
 	// nodeBoxIndex maps each html.Node to its primary layout box. Built once
 	// per Render call in paintBoxes. Used by parentPerspective and the
-	// transform tree's DOM-parent walk to
+	// transform tree's layout parent walk (layoutParentBox) to
 	// locate the perspective-establishing box for an abspos child whose
-	// layout parent (containing block) differs from its DOM parent.
+	// box tree parent (containing block) differs from its layout parent.
 	nodeBoxIndex map[*html.Node]*layout.Box
 
 	// transformTree builds each box's TransformPaintPropertyNode for this
@@ -724,10 +724,10 @@ func (r *Renderer) paintBoxes(boxes []*layout.Box) {
 	r.highlightChainStyleCaches = nil
 
 	// Build the node→box index used by parentPerspectiveContext to resolve
-	// the perspective-establishing DOM parent for out-of-flow (abspos) children.
+	// the perspective-establishing layout parent for out-of-flow (abspos) children.
 	r.buildNodeBoxIndex(boxes)
 	r.updateFrameCaret()
-	r.transformTree = newTransformTreeBuilder(r.parentPerspective, r.domParentBox)
+	r.transformTree = newTransformTreeBuilder(r.parentPerspective, r.layoutParentBox)
 	r.context3D = nil
 	r.unculledBelow = make(map[*PaintLayer]bool)
 	// Phase 6: detect reference cycles in each document's id map.
@@ -2275,7 +2275,7 @@ func isSingularProjection(xx, yx, xy, yy float64) bool {
 	return math.Abs(det) < singularProjectionEpsilon
 }
 
-// parentPerspective returns the perspective node matrix box's DOM parent
+// parentPerspective returns the perspective node matrix box's layout parent
 // applies to box: perspective(d) about the parent's perspective-origin in
 // absolute coordinates (FragmentPaintPropertyTreeBuilder::UpdatePerspective,
 // paint_property_tree_builder.cc:3153-3216 @
@@ -2291,30 +2291,34 @@ func (r *Renderer) parentPerspective(box *layout.Box) (geometry.Transform, bool)
 	return m, true
 }
 
-// domParentBox returns the layout box of box's DOM parent, nil when unknown.
-func (r *Renderer) domParentBox(box *layout.Box) *layout.Box {
-	if box == nil || box.Node == nil || box.Node.Parent == nil {
+// layoutParentBox returns the layout box of box's layout parent, nil when
+// unknown: its nearest flat tree ancestor that has a box, which skips the
+// display: contents ones, a slot among them (LayoutTreeBuilderTraversal::
+// LayoutParent, core/dom/layout_tree_builder_traversal.cc:69-79 @ a9f50e52).
+func (r *Renderer) layoutParentBox(box *layout.Box) *layout.Box {
+	if box == nil || box.Node == nil {
 		return nil
 	}
-	return r.nodeBoxIndex[box.Node.Parent]
+	for n := html.LayoutTreeBuilderTraversalParent(box.Node); n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if p := r.nodeBoxIndex[n]; p != nil {
+			return p
+		}
+	}
+	return nil
 }
 
-// parentPerspectiveContext reports whether the box's DOM parent establishes a
+// parentPerspectiveContext reports whether the box's layout parent establishes a
 // `perspective` property and, if so, returns the perspective distance plus the
 // screen-space perspective-origin (parent box position + resolved
 // perspective-origin offset). Used to apply parent-sourced perspective to a
 // child's transform in applyTransforms.
 //
-// Perspective applies only to the perspective element's direct DOM children
+// Perspective applies only to the perspective element's child boxes
 // (CSS Transforms L2 §6; csswg-drafts #918). The box tree reparents
 // absolutely/fixed-positioned boxes under their containing block, so box.Parent
-// may not be the DOM parent. We use r.nodeBoxIndex (built once per render) to
-// look up the box for box.Node.Parent.
+// may not be the layout parent: layoutParentBox looks it up.
 func (r *Renderer) parentPerspectiveContext(box *layout.Box) (d, opx, opy float64, ok bool) {
-	if box == nil || box.Node == nil || box.Node.Parent == nil {
-		return 0, 0, 0, false
-	}
-	p := r.nodeBoxIndex[box.Node.Parent]
+	p := r.layoutParentBox(box)
 	if p == nil || p.Style == nil {
 		return 0, 0, 0, false
 	}

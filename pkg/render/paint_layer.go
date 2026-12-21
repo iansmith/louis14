@@ -460,8 +460,8 @@ func BuildPaintTree(root *layout.Box) *PaintLayer {
 		g.finalizeInlineLayer()
 	}
 	// Re-home z-ordered layers to their nearest stacking-context-creating
-	// DOM ancestor. This corrects out-of-flow children hoisted past their
-	// DOM-ancestor SC by the layout containing-block rule. Mirrors Blink's
+	// flat tree ancestor. This corrects out-of-flow children hoisted past
+	// that ancestor SC by the layout containing-block rule. Mirrors Blink's
 	// PaintLayerStackingNode::AncestorStackingContext semantics.
 	reparentZOrderByAncestorSC(rootLayer)
 	rootLayer.sortZLists()
@@ -534,8 +534,8 @@ func buildLayerIndex(root *PaintLayer) map[*html.Node]*PaintLayer {
 }
 
 // reparentZOrderByAncestorSC re-homes z-ordered layers to their nearest
-// stacking-context-creating DOM ancestor. This corrects out-of-flow children
-// hoisted past their DOM-ancestor SC by the layout containing-block rule.
+// stacking-context-creating flat tree ancestor. This corrects out-of-flow
+// children hoisted past that ancestor SC by the layout containing-block rule.
 // Mirrors Blink's PaintLayerStackingNode::AncestorStackingContext semantics
 // (paint_layer_stacking_node.cc at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 //
@@ -590,8 +590,8 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 // Only absolutely-positioned children are reparented. Fixed-positioned
 // children stay where buildPaintSubtree routed them, because fixed-CB
 // semantics place them at the ICB or a fixed-CB ancestor, and the paint
-// layer must respect that layout decision (even if the DOM parent creates
-// a stacking context).
+// layer must respect that layout decision (even if the flat tree parent
+// creates a stacking context).
 func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*PaintLayer) []*PaintLayer {
 	if len(zlist) == 0 {
 		return zlist
@@ -616,10 +616,13 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*
 			continue
 		}
 
-		// Find the correct z-order parent by walking the DOM ancestor chain
-		// until we find a layer that creates a stacking context.
+		// Find the correct z-order parent by walking the flat tree
+		// ancestor chain (the layout tree's: a slotted node's parent is
+		// its slot, LayoutTreeBuilderTraversal::Parent, core/dom/
+		// layout_tree_builder_traversal.cc:53-63 @ a9f50e52) until we
+		// find a layer that creates a stacking context.
 		correctParent := parent
-		for n := child.Box.Node.Parent; n != nil; n = n.Parent {
+		for n := html.LayoutTreeBuilderTraversalParent(child.Box.Node); n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
 			if ancestorLayer, ok := idx[n]; ok && ancestorLayer.Box.CreatesStackingContext() {
 				correctParent = ancestorLayer
 				break
@@ -656,13 +659,13 @@ func noteReparentedCompositing(child, sc *PaintLayer, idx map[*html.Node]*PaintL
 }
 
 // enclosingBackdropRoot returns sc when it is a backdrop root, else the
-// layer of sc's nearest DOM ancestor that is one; nil for the root's
+// layer of sc's nearest flat tree ancestor that is one; nil for the root's
 // implicit backdrop root.
 func enclosingBackdropRoot(sc *PaintLayer, idx map[*html.Node]*PaintLayer) *PaintLayer {
 	if sc.IsBackdropRoot {
 		return sc
 	}
-	for n := sc.Box.Node; n != nil; n = n.Parent {
+	for n := sc.Box.Node; n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if l, ok := idx[n]; ok && l != sc && l.IsBackdropRoot {
 			return l
 		}
@@ -1545,7 +1548,7 @@ func domOrderedChildren(box *layout.Box) []*layout.Box {
 	return result
 }
 
-// findAncestorDOMIndex walks up from lin's DOM node to find the
+// findAncestorDOMIndex walks up the flat tree from lin's DOM node to find the
 // LayoutInputNode that is a direct child of parentLIN, returning its DOMIndex.
 // Returns -1 if not found.
 func findAncestorDOMIndex(lin, parentLIN *layout.LayoutInputNode) int {
@@ -1553,10 +1556,14 @@ func findAncestorDOMIndex(lin, parentLIN *layout.LayoutInputNode) int {
 		return -1
 	}
 	parentDOM := parentLIN.DOMNode
-	// Walk up the DOM tree from lin's node to find the child of parentDOM.
+	// Walk up the flat tree from lin's node to find the child of parentDOM.
 	node := lin.DOMNode
-	for node != nil && node.Parent != parentDOM {
-		node = node.Parent
+	for node != nil {
+		parent := html.LayoutTreeBuilderTraversalParent(node)
+		if parent == parentDOM {
+			break
+		}
+		node = parent
 	}
 	if node == nil {
 		return -1

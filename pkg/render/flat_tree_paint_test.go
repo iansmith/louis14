@@ -32,8 +32,8 @@ func firstTextChild(t *testing.T, n *html.Node) *html.Node {
 // ::selection from its flat tree ancestors (StyleHighlightData is inherited
 // along the style recalc parent), and the line break after it is selected
 // because the next text in flat tree order is (LayoutSelection works on the
-// flat tree, core/editing/layout_selection.cc:695-760 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// flat tree: CalcSelectionInFlatTree, core/editing/layout_selection.cc:
+// 138-157 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFlatTree_SelectionAcrossASlot(t *testing.T) {
 	doc := render.ParsePage(t, `<!DOCTYPE html><style>
 	body { margin: 0; font: 20px/20px Ahem; color: transparent }
