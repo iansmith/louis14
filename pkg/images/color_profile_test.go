@@ -15,6 +15,10 @@ import (
 	"testing"
 )
 
+// Blink, Skia and png crate behavior named in this file is that of the
+// revisions color_profile.go cites (Chromium
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and what it pins).
+
 const cssColorSupport = "../visualtest/testdata/wpt-css3/css-color/support/"
 
 // swappedICC is css-color's v2 matrix/TRC profile: sRGB with the red and
@@ -87,17 +91,22 @@ func gamaChunk(gamma uint32) []byte {
 }
 
 // chrmChunk takes white, red, green and blue (x, y) pairs scaled by 100000.
-func chrmChunk(v [8]uint32) []byte {
+func chrmChunk(v [8]uint32) []byte { return pngChunk("cHRM", chrmPayload(v)) }
+
+func chrmPayload(v [8]uint32) []byte {
 	var p []byte
 	for _, x := range v {
 		p = binary.BigEndian.AppendUint32(p, x)
 	}
-	return pngChunk("cHRM", p)
+	return p
 }
 
-// swappedCHRM is the sRGB white point and primaries with the red and green
-// primaries exchanged.
-var swappedCHRM = [8]uint32{31270, 32900, 30000, 60000, 64000, 33000, 15000, 6000}
+// srgbCHRM is the sRGB white point and primaries; swappedCHRM exchanges the
+// red and green primaries.
+var (
+	srgbCHRM    = [8]uint32{31270, 32900, 64000, 33000, 30000, 60000, 15000, 6000}
+	swappedCHRM = [8]uint32{31270, 32900, 30000, 60000, 64000, 33000, 15000, 6000}
+)
 
 // decodedPixel decodes data through DecodeImageBytes and returns the
 // non-premultiplied 8-bit color that every one of its pixels must have.
@@ -150,6 +159,9 @@ func TestTaggedImagesAreConvertedToSRGB(t *testing.T) {
 		{"gAMA 1.0 alone", withPNGChunks(solidPNG(t, gray), gamaChunk(100000)), lightGray, 0},
 		// (153/255)^2.2 in linear light is 154 in sRGB.
 		{"cHRM with gAMA", withPNGChunks(solidPNG(t, red), chrmChunk(swappedCHRM), gamaChunk(45455)), color.NRGBA{0, 154, 0, 0xff}, 1},
+		// A chunk of the wrong length is skipped, so the next kind applies.
+		{"sRGB of the wrong length gives way to gAMA", withPNGChunks(solidPNG(t, gray), pngChunk("sRGB", []byte{0, 0}), gamaChunk(100000)), lightGray, 0},
+		{"gAMA of the wrong length gives way to the next", withPNGChunks(solidPNG(t, gray), pngChunk("gAMA", []byte{0, 0, 0xb1, 0x8f, 0}), gamaChunk(100000)), lightGray, 0},
 		{"cICP linear Rec.709", withPNGChunks(solidPNG(t, gray), pngChunk("cICP", []byte{1, 8, 0, 1})), lightGray, 0},
 		{"cICP wins over iCCP", withPNGChunks(solidPNG(t, gray), iccpChunk(icc), pngChunk("cICP", []byte{1, 8, 0, 1})), lightGray, 0},
 		{"unusable cICP falls back to iCCP", withPNGChunks(solidPNG(t, red), pngChunk("cICP", []byte{1, 8, 0, 0}), iccpChunk(icc)), green, 0},
@@ -244,6 +256,18 @@ func TestTaggedImageFormats(t *testing.T) {
 	}
 }
 
+// A linear image whose gamut is close to sRGB's is linear sRGB exactly
+// (SkColorSpace::MakeRGB): no gamut matrix runs, so grays stay neutral.
+func TestLinearNearSRGBGamutKeepsGraysNeutral(t *testing.T) {
+	for v := 1; v < 256; v += 2 {
+		c := color.NRGBA{uint8(v), uint8(v), uint8(v), 0xff}
+		got := decodedPixel(t, withPNGChunks(solidPNG(t, c), chrmChunk(srgbCHRM), gamaChunk(100000)))
+		if got.R != got.G || got.G != got.B {
+			t.Fatalf("gray %d became %v", v, got)
+		}
+	}
+}
+
 // solidJPEG encodes an 8x8 image of c at full quality.
 func solidJPEG(t *testing.T, c color.NRGBA) []byte {
 	t.Helper()
@@ -329,6 +353,8 @@ func TestUntaggedAndSRGBImagesAreUnchanged(t *testing.T) {
 		"neutral gAMA 45455":             withPNGChunks(base, gamaChunk(45455)),
 		"neutral gAMA 45000":             withPNGChunks(base, gamaChunk(45000)),
 		"gAMA zero":                      withPNGChunks(base, gamaChunk(0)),
+		"gAMA of the wrong length":       withPNGChunks(base, pngChunk("gAMA", []byte{0, 1, 0x86, 0xa0, 0})),
+		"cHRM of the wrong length":       withPNGChunks(base, pngChunk("cHRM", append(chrmPayload(swappedCHRM), 0)), gamaChunk(45455)),
 		"cHRM without gAMA":              withPNGChunks(base, chrmChunk(swappedCHRM)),
 		"cICP sRGB":                      withPNGChunks(base, pngChunk("cICP", []byte{1, 13, 0, 1})),
 		"cICP PQ (not converted)":        withPNGChunks(base, pngChunk("cICP", []byte{9, 16, 0, 1})),

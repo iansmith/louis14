@@ -8,18 +8,21 @@ import (
 )
 
 func TestMakeRGBSnapsToNamedSpaces(t *testing.T) {
-	nearSRGB := namedTransferFnSRGB
+	nearSRGB := skcms.SRGBTransferFunction
 	nearSRGB.G += 0.0005
 	gamut := namedGamutSRGB
 	gamut[0][0] += 0.005
 	if cs := MakeRGB(nearSRGB, gamut); cs != MakeSRGB() {
 		t.Errorf("a space close to sRGB must be the sRGB singleton, got %+v", cs)
 	}
-	if cs := MakeRGB(nearSRGB, namedGamutDisplayP3); cs.TransferFn != namedTransferFnSRGB || cs == MakeSRGB() {
+	if cs := MakeRGB(nearSRGB, namedGamutDisplayP3); cs.TransferFn != skcms.SRGBTransferFunction || cs == MakeSRGB() {
 		t.Errorf("Display P3 must keep its gamut and snap its curve, got %+v", cs)
 	}
 	if cs := MakeRGB(skcms.TransferFunction{G: 2.2004, A: 1}, namedGamutSRGB); cs.TransferFn != namedTransferFn2Dot2 {
 		t.Errorf("a 2.2 gamma must snap, got %+v", cs.TransferFn)
+	}
+	if cs := MakeRGB(skcms.TransferFunction{G: 1.0004, A: 1}, gamut); cs.ToXYZD50 != namedGamutSRGB {
+		t.Errorf("a linear space close to sRGB's gamut must take the sRGB gamut, got %+v", cs)
 	}
 	if cs := MakeRGB(skcms.TransferFunction{G: 2, A: -1}, namedGamutSRGB); cs != nil {
 		t.Errorf("an invalid transfer function has no color space, got %+v", cs)
@@ -63,7 +66,7 @@ func TestMakeFromProfile(t *testing.T) {
 		t.Fatal(err)
 	}
 	cs := Make(p)
-	if cs == nil || cs.TransferFn != namedTransferFnSRGB || cs.ToXYZD50 != p.ToXYZD50 || cs == MakeSRGB() {
+	if cs == nil || cs.TransferFn != skcms.SRGBTransferFunction || cs.ToXYZD50 != p.ToXYZD50 || cs == MakeSRGB() {
 		t.Fatalf("got %+v", cs)
 	}
 	if cs := Make(skcms.NewProfile(skcms.SRGBTransferFunction, namedGamutSRGB)); cs != MakeSRGB() {
@@ -88,21 +91,22 @@ func TestColorSpaceXformSteps(t *testing.T) {
 		}
 		return steps.Apply8(in)
 	}
-	if steps, _ := NewColorSpaceXformSteps(MakeSRGB(), MakeSRGB()); !steps.IsNoop() {
-		t.Error("sRGB to sRGB must be a no-op")
+	steps, _ := NewColorSpaceXformSteps(MakeSRGB(), MakeSRGB())
+	if in := [3]uint8{200, 100, 50}; !steps.IsNoop() || steps.Apply8(in) != in {
+		t.Errorf("sRGB to sRGB must be a no-op, got %v for %v", steps.Apply8(in), in)
 	}
 	// Linear light 128/255 is 188 in sRGB.
-	if out := convert(MakeRGB(namedTransferFnLinear, namedGamutSRGB), [3]uint8{128, 128, 128}); out != [3]uint8{188, 188, 188} {
+	if out := convert(MakeRGB(skcms.IdentityTransferFunction, namedGamutSRGB), [3]uint8{128, 128, 128}); out != [3]uint8{188, 188, 188} {
 		t.Errorf("linear gray: got %v", out)
 	}
 	// Display P3's red is outside sRGB: it clamps to sRGB red.
-	if out := convert(MakeRGB(namedTransferFnSRGB, namedGamutDisplayP3), [3]uint8{255, 0, 0}); out != [3]uint8{255, 0, 0} {
+	if out := convert(MakeRGB(skcms.SRGBTransferFunction, namedGamutDisplayP3), [3]uint8{255, 0, 0}); out != [3]uint8{255, 0, 0} {
 		t.Errorf("P3 red: got %v", out)
 	}
 	// A same-curve gamut change keeps the neutral axis.
 	for v := 0; v < 256; v += 5 {
 		in := [3]uint8{uint8(v), uint8(v), uint8(v)}
-		if out := convert(MakeRGB(namedTransferFnSRGB, namedGamutDisplayP3), in); out != in {
+		if out := convert(MakeRGB(skcms.SRGBTransferFunction, namedGamutDisplayP3), in); out != in {
 			t.Errorf("P3 gray %v became %v", in, out)
 		}
 	}

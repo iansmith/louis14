@@ -78,11 +78,12 @@ func pngScaled(v uint32) float32 { return float32(0.00001 * float32(v)) }
 // them to SkPngRustCodec: for each kind the first well-formed chunk before
 // the image data (png-v0_18/src/decoder/stream.rs: parse_chrm 1439,
 // parse_gama 1484, parse_srgb 1509, parse_cicp 1532, parse_iccp 1685; a
-// chunk with a format error is skipped, 1150-1161).
+// chunk with a format error is skipped, 1150-1161, and so is one whose
+// length is not exactly its kind's, 1040-1088).
 //
-// One difference: a cICP chunk with a range flag above 1, non-zero matrix
-// coefficients or more than four bytes is an error the crate does not
-// skip, so Chrome fails to decode the image; louis14 skips the chunk.
+// One difference: a cICP chunk with a range flag above 1 or non-zero
+// matrix coefficients is an error the crate does not skip, so Chrome fails
+// to decode the image; louis14 skips the chunk.
 type pngColorChunks struct {
 	hasCICP              bool
 	cicpPrimaries        uint8
@@ -98,10 +99,17 @@ type pngColorChunks struct {
 	colorTypeIsGrayscale bool
 }
 
+// pngColorChunkLengths is the exact payload length of each fixed-length
+// color chunk; a chunk of any other length is skipped.
+var pngColorChunkLengths = map[string]int{"cICP": 4, "sRGB": 1, "gAMA": 4, "cHRM": 32}
+
 func readPNGColorChunks(data []byte) pngColorChunks {
 	var c pngColorChunks
 	seenPLTE := false
 	for typ, payload := range pngChunksBeforeIDAT(data) {
+		if n, fixed := pngColorChunkLengths[typ]; fixed && len(payload) != n {
+			continue
+		}
 		switch typ {
 		case "IHDR":
 			// Color types 0 and 4 are grayscale, without and with alpha.
@@ -109,9 +117,9 @@ func readPNGColorChunks(data []byte) pngColorChunks {
 		case "PLTE":
 			seenPLTE = true
 		case "cICP":
-			// The chunk must precede PLTE, hold exactly four bytes, a 0 or
-			// 1 range flag, and RGB (0) matrix coefficients.
-			if c.hasCICP || seenPLTE || len(payload) != 4 || payload[3] > 1 || payload[2] != 0 {
+			// The chunk must precede PLTE and hold a 0 or 1 range flag
+			// and RGB (0) matrix coefficients.
+			if c.hasCICP || seenPLTE || payload[3] > 1 || payload[2] != 0 {
 				continue
 			}
 			c.hasCICP = true
@@ -124,17 +132,17 @@ func readPNGColorChunks(data []byte) pngColorChunks {
 			c.seenICCP = true
 			c.icc = inflateICCP(payload)
 		case "sRGB":
-			// One byte, a rendering intent 0..3.
-			if len(payload) >= 1 && payload[0] <= 3 {
+			// A rendering intent 0..3.
+			if payload[0] <= 3 {
 				c.isSRGB = true
 			}
 		case "gAMA":
-			if !c.hasGAMA && len(payload) >= 4 && binary.BigEndian.Uint32(payload) != 0 {
+			if !c.hasGAMA && binary.BigEndian.Uint32(payload) != 0 {
 				c.hasGAMA = true
 				c.gamma = pngScaled(binary.BigEndian.Uint32(payload))
 			}
 		case "cHRM":
-			if !c.hasCHRM && len(payload) >= 32 {
+			if !c.hasCHRM {
 				c.hasCHRM = true
 				for i := range c.chrm {
 					c.chrm[i] = pngScaled(binary.BigEndian.Uint32(payload[4*i:]))

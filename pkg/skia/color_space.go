@@ -23,11 +23,10 @@ type ColorSpace struct {
 	ToXYZD50   skcms.Matrix3x3
 }
 
-// SkNamedTransferFn (include/core/SkColorSpace.h:133-194).
+// SkNamedTransferFn (include/core/SkColorSpace.h:133-194). Its kSRGB and
+// kLinear are skcms.SRGBTransferFunction and skcms.IdentityTransferFunction.
 var (
-	namedTransferFnSRGB   = skcms.SRGBTransferFunction
 	namedTransferFn2Dot2  = skcms.TransferFunction{G: 2.2, A: 1}
-	namedTransferFnLinear = skcms.TransferFunction{G: 1, A: 1}
 	namedTransferFnRec709 = skcms.TransferFunction{G: 2.4, A: 1}
 	namedTransferFnPQ     = skcms.TransferFunction{G: -5, A: 203}
 	namedTransferFnHLG    = skcms.TransferFunction{G: -6, A: 203, B: 1000, C: 1.2}
@@ -50,7 +49,10 @@ var (
 	}
 )
 
-var srgb = &ColorSpace{namedTransferFnSRGB, namedGamutSRGB}
+var (
+	srgb       = &ColorSpace{skcms.SRGBTransferFunction, namedGamutSRGB}
+	srgbLinear = &ColorSpace{skcms.IdentityTransferFunction, namedGamutSRGB}
+)
 
 // MakeSRGB is SkColorSpace::MakeSRGB.
 func MakeSRGB() *ColorSpace { return srgb }
@@ -62,11 +64,11 @@ func (cs *ColorSpace) HasSRGBishTransferFn() bool {
 }
 
 // transferFnAlmostEqual and colorSpaceAlmostEqual are the tolerances of
-// src/core/SkColorSpacePriv.h:22-28.
+// src/core/SkColorSpacePriv.h:21-29.
 func transferFnAlmostEqual(a, b float32) bool { return math.Abs(float64(a-b)) < 0.001 }
 func colorSpaceAlmostEqual(a, b float32) bool { return math.Abs(float64(a-b)) < 0.01 }
 
-// xyzAlmostEqual is xyz_almost_equal (src/core/SkColorSpace.cpp).
+// xyzAlmostEqual is xyz_almost_equal (src/core/SkColorSpace.cpp:18-28).
 func xyzAlmostEqual(a, b *skcms.Matrix3x3) bool {
 	for r := range a {
 		for c := range a[r] {
@@ -79,9 +81,9 @@ func xyzAlmostEqual(a, b *skcms.Matrix3x3) bool {
 }
 
 // isAlmostSRGB, isAlmost2Dot2 and isAlmostLinear are
-// src/core/SkColorSpacePriv.h:30-63.
+// src/core/SkColorSpacePriv.h:31-63.
 func isAlmostSRGB(c *skcms.TransferFunction) bool {
-	s := &namedTransferFnSRGB
+	s := &skcms.SRGBTransferFunction
 	return transferFnAlmostEqual(s.A, c.A) && transferFnAlmostEqual(s.B, c.B) &&
 		transferFnAlmostEqual(s.C, c.C) && transferFnAlmostEqual(s.D, c.D) &&
 		transferFnAlmostEqual(s.E, c.E) && transferFnAlmostEqual(s.F, c.F) &&
@@ -100,7 +102,7 @@ func isAlmostLinear(c *skcms.TransferFunction) bool {
 	return linearExp || linearFn
 }
 
-// MakeRGB is SkColorSpace::MakeRGB (src/core/SkColorSpace.cpp:164-187): a
+// MakeRGB is SkColorSpace::MakeRGB (src/core/SkColorSpace.cpp:136-159): a
 // transfer function close to a named one snaps to it, and a color space
 // close to sRGB is sRGB. It returns nil for an invalid transfer function.
 func MakeRGB(transferFn skcms.TransferFunction, toXYZ skcms.Matrix3x3) *ColorSpace {
@@ -112,13 +114,16 @@ func MakeRGB(transferFn skcms.TransferFunction, toXYZ skcms.Matrix3x3) *ColorSpa
 		if xyzAlmostEqual(&toXYZ, &namedGamutSRGB) {
 			return MakeSRGB()
 		}
-		transferFn = namedTransferFnSRGB
+		transferFn = skcms.SRGBTransferFunction
 	case isAlmost2Dot2(&transferFn):
 		transferFn = namedTransferFn2Dot2
 	case isAlmostLinear(&transferFn):
-		// With the sRGB gamut Skia returns its linear-sRGB singleton,
-		// which is this same value.
-		transferFn = namedTransferFnLinear
+		// A gamut close to sRGB's gives Skia's linear-sRGB singleton,
+		// whose gamut is sRGB's exactly.
+		if xyzAlmostEqual(&toXYZ, &namedGamutSRGB) {
+			return srgbLinear
+		}
+		transferFn = skcms.IdentityTransferFunction
 	}
 	return &ColorSpace{transferFn, toXYZ}
 }
@@ -134,7 +139,7 @@ func (p primaries) toXYZD50() (skcms.Matrix3x3, bool) {
 var primariesRec601 = primaries{0.630, 0.340, 0.310, 0.595, 0.155, 0.070, 0.3127, 0.3290}
 
 // cicpPrimaries is SkNamedPrimaries' cicp_table (src/core/SkColorSpace.cpp
-// :49-61) over the constants of include/core/SkColorSpace.h:58-100, keyed
+// :38-50) over the constants of include/core/SkColorSpace.h:58-100, keyed
 // by the ITU-T H.273 ColourPrimaries code. Three codes have a canned
 // matrix.
 var cicpPrimaries = map[uint8]struct {
@@ -167,7 +172,7 @@ const (
 )
 
 // cicpTransferFns is SkNamedTransferFn's cicp_table (src/core/
-// SkColorSpace.cpp:91-105), keyed by the H.273 TransferCharacteristics
+// SkColorSpace.cpp:93-107), keyed by the H.273 TransferCharacteristics
 // code. Skia defines Rec.709 and the functions that share its curve as a
 // pure 2.4 gamma.
 var cicpTransferFns = map[uint8]skcms.TransferFunction{
@@ -176,9 +181,9 @@ var cicpTransferFns = map[uint8]skcms.TransferFunction{
 	5:                        {G: 2.8, A: 1},
 	cicpTransferRec601:       namedTransferFnRec709,
 	7:                        {G: 2.222222222222, A: 0.899626676224, B: 0.100373323776, C: 0.25, D: 0.091286342118},
-	8:                        namedTransferFnLinear,
+	8:                        skcms.IdentityTransferFunction,
 	cicpTransferIEC61966_2_4: namedTransferFnRec709,
-	cicpTransferSRGB:         namedTransferFnSRGB,
+	cicpTransferSRGB:         skcms.SRGBTransferFunction,
 	14:                       namedTransferFnRec709,
 	15:                       namedTransferFnRec709,
 	skcms.CICPTransferPQ:     namedTransferFnPQ,
@@ -187,7 +192,7 @@ var cicpTransferFns = map[uint8]skcms.TransferFunction{
 }
 
 // cicpToXYZD50 is SkNamedPrimaries::GetCicp (src/core/SkColorSpace.cpp:
-// 64-78).
+// 55-69).
 func cicpToXYZD50(code uint8) (skcms.Matrix3x3, bool) {
 	e, ok := cicpPrimaries[code]
 	if !ok {
@@ -199,7 +204,7 @@ func cicpToXYZD50(code uint8) (skcms.Matrix3x3, bool) {
 	return e.primaries.toXYZD50()
 }
 
-// MakeCICP is SkColorSpace::MakeCICP (src/core/SkColorSpace.cpp:189-202):
+// MakeCICP is SkColorSpace::MakeCICP (src/core/SkColorSpace.cpp:161-174):
 // nil for a code Skia has no entry for.
 func MakeCICP(colorPrimaries, transferCharacteristics uint8) *ColorSpace {
 	trfn, ok := cicpTransferFns[transferCharacteristics]
@@ -213,7 +218,7 @@ func MakeCICP(colorPrimaries, transferCharacteristics uint8) *ColorSpace {
 	return MakeRGB(trfn, toXYZD50)
 }
 
-// CICPGetSkColorSpace is skia::CICPGetSkColorSpace (skia/ext/cicp.cc:9-36
+// CICPGetSkColorSpace is skia::CICPGetSkColorSpace (skia/ext/cicp.cc:9-39
 // @ Chromium a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the color space of
 // full-range RGB code points, with the Rec.709 family read as sRGB when
 // preferSRGBTrfn is set.
@@ -232,7 +237,7 @@ func CICPGetSkColorSpace(c skcms.CICP, preferSRGBTrfn bool) *ColorSpace {
 }
 
 // Make is SkColorSpace::Make(const skcms_ICCProfile&) (src/core/
-// SkColorSpace.cpp:322-383): the color space of a profile, or nil when
+// SkColorSpace.cpp:331-407): the color space of a profile, or nil when
 // Skia cannot represent it — no invertible gamut, or curves that are
 // tables or differ per channel and are not close to sRGB's.
 func Make(profile *skcms.ICCProfile) *ColorSpace {
@@ -280,7 +285,7 @@ func Make(profile *skcms.ICCProfile) *ColorSpace {
 			trc[0].Parametric == trc[1].Parametric && trc[0].Parametric == trc[2].Parametric {
 			trfn, hasSetTrfn = trc[0].Parametric, true
 		} else if skcms.TRCsAreApproximateInverse(profile, &skcms.SRGBInverseTransferFunction) {
-			trfn, hasSetTrfn = namedTransferFnSRGB, true
+			trfn, hasSetTrfn = skcms.SRGBTransferFunction, true
 		}
 	}
 	if !hasSetTrfn {
@@ -290,7 +295,7 @@ func Make(profile *skcms.ICCProfile) *ColorSpace {
 }
 
 // cicpPrimariesFromMatrix is SkNamedPrimaries::GetCicpFromMatrix
-// (src/core/SkColorSpace.cpp:80-91): the code whose primaries give m.
+// (src/core/SkColorSpace.cpp:71-82): the code whose primaries give m.
 func cicpPrimariesFromMatrix(m *skcms.Matrix3x3) (uint8, bool) {
 	// In code order, as Skia's table is: Rec.601 (6) and SMPTE ST 240
 	// (7) share primaries.
@@ -306,7 +311,7 @@ func cicpPrimariesFromMatrix(m *skcms.Matrix3x3) (uint8, bool) {
 	return 0, false
 }
 
-// ToProfile is SkColorSpace::toProfile (src/core/SkColorSpace.cpp:290-320):
+// ToProfile is SkColorSpace::toProfile (src/core/SkColorSpace.cpp:296-329):
 // the transfer function and gamut, and for PQ and HLG, which a profile's
 // curves cannot hold, the CICP code points.
 func (cs *ColorSpace) ToProfile() *skcms.ICCProfile {
@@ -331,7 +336,7 @@ func (cs *ColorSpace) ToProfile() *skcms.ICCProfile {
 }
 
 // ColorSpaceXformSteps is SkColorSpaceXformSteps (src/core/
-// SkColorSpaceXformSteps.cpp:39-181) between two color spaces with sRGBish
+// SkColorSpaceXformSteps.cpp:41-211) between two color spaces with sRGBish
 // transfer functions, for non-premultiplied pixels: linearize, change
 // gamut, encode.
 type ColorSpaceXformSteps struct {
@@ -350,14 +355,12 @@ func NewColorSpaceXformSteps(src, dst *ColorSpace) (*ColorSpaceXformSteps, bool)
 	if !src.HasSRGBishTransferFn() || !dst.HasSRGBishTransferFn() {
 		return nil, false
 	}
-	if *src == *dst {
-		return s, true
-	}
-	s.linearize = src.TransferFn != namedTransferFnLinear
-	s.encode = dst.TransferFn != namedTransferFnLinear
+	// Equal spaces come out of the rules below with no step.
+	s.linearize = src.TransferFn != skcms.IdentityTransferFunction
+	s.encode = dst.TransferFn != skcms.IdentityTransferFunction
 	if s.encode {
 		// SkColorSpace::computeLazyDstFields (src/core/SkColorSpace.cpp:
-		// 228-246) falls back to sRGB for what it cannot invert.
+		// 204-223) falls back to sRGB for what it cannot invert.
 		inv, ok := dst.TransferFn.Invert()
 		if !ok {
 			inv = skcms.SRGBInverseTransferFunction
@@ -423,7 +426,7 @@ func approxPowf(x, y float32) float32 {
 }
 
 // applyTransferFunction is the stage SkRasterPipeline::
-// appendTransferFunction (src/core/SkRasterPipeline.cpp:549-565) picks for
+// appendTransferFunction (src/core/SkRasterPipeline.cpp) picks for
 // an sRGBish function — gamma_ for a pure power, else parametric
 // (src/opts/SkRasterPipeline_opts.h:3000-3023).
 func applyTransferFunction(tf *skcms.TransferFunction, v float32) float32 {
@@ -444,7 +447,7 @@ func applyTransferFunction(tf *skcms.TransferFunction, v float32) float32 {
 
 // Apply8 converts one non-premultiplied 8-bit color as the raster pipeline
 // does from a load to a store (SkColorSpaceXformSteps::apply(
-// SkRasterPipeline*), src/core/SkColorSpaceXformSteps.cpp:260-268; the
+// SkRasterPipeline*), src/core/SkColorSpaceXformSteps.cpp:267-275; the
 // load_8888, matrix_3x3 and store_8888 stages are
 // src/opts/SkRasterPipeline_opts.h's).
 func (s *ColorSpaceXformSteps) Apply8(in [3]uint8) [3]uint8 {

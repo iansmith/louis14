@@ -542,13 +542,14 @@ func Parse(buf []byte) (*ICCProfile, error) {
 	return p, nil
 }
 
-// SRGBTransferFunction is skcms_sRGB_TransferFunction and
-// SRGBInverseTransferFunction skcms_sRGB_Inverse_TransferFunction
-// (skcms.cc:1760-1768).
+// SRGBTransferFunction is skcms_sRGB_TransferFunction,
+// SRGBInverseTransferFunction skcms_sRGB_Inverse_TransferFunction and
+// IdentityTransferFunction skcms_Identity_TransferFunction
+// (skcms.cc:1760-1773).
 var (
 	SRGBTransferFunction        = TransferFunction{G: 2.4, A: float32(1 / 1.055), B: float32(0.055 / 1.055), C: float32(1 / 12.92), D: 0.04045}
 	SRGBInverseTransferFunction = TransferFunction{G: 0.416666657, A: 1.137283325, B: -0.0, C: 12.920000076, D: 0.003130805, E: -0.054969788, F: -0.0}
-	identityTransferFunction    = TransferFunction{G: 1, A: 1}
+	IdentityTransferFunction    = TransferFunction{G: 1, A: 1}
 )
 
 // NewProfile is skcms_Init, skcms_SetTransferFunction and skcms_SetXYZD50
@@ -571,7 +572,7 @@ var (
 		{0.222488403, 0.716873169, 0.060607910},
 		{0.013916016, 0.097076416, 0.714096069},
 	})
-	xyzD50Profile = NewProfile(identityTransferFunction, Matrix3x3{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}})
+	xyzD50Profile = NewProfile(IdentityTransferFunction, Matrix3x3{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}})
 )
 
 // SRGBProfile is skcms_sRGB_profile (skcms.cc:1564-1660): the canonical
