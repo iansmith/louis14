@@ -33,6 +33,10 @@ func TestParseSVGLengthList(t *testing.T) {
 		{"em of the style", "2em 1e1em", LengthModeWidth, []float64{20, 100}},
 		{"percent of width", "50%", LengthModeWidth, []float64{100}},
 		{"percent of height", "50%", LengthModeHeight, []float64{50}},
+		// A token is any CSS length, a math function included, as long as
+		// it holds no space and no comma (:44-45).
+		{"math function", "calc(2px*3) calc(50%) calc(1em/2)", LengthModeWidth, []float64{6, 100, 5}},
+		{"math function with a comma", "max(1px,2px)", LengthModeWidth, nil},
 		// The first token is scanned from position 0 with nothing skipped,
 		// so a leading space or comma gives an empty token and an empty
 		// list (:42-48).
@@ -46,6 +50,8 @@ func TestParseSVGLengthList(t *testing.T) {
 		{"unknown unit", "10 5foo", LengthModeWidth, nil},
 		{"number then junk", "10 1.", LengthModeWidth, nil},
 		{"semicolon", "10;20", LengthModeWidth, nil},
+		{"hexadecimal", "0x10", LengthModeWidth, nil},
+		{"not a length unit", "5deg", LengthModeWidth, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
