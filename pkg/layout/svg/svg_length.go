@@ -8,8 +8,9 @@ import (
 	"louis14/pkg/geometry/layoutunit"
 )
 
-// Every Blink reference in this file is under core/ @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+// Every Blink reference in this file is @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and under core/ unless it
+// starts with platform/.
 
 // svgLengthValue resolves token, one SVG <length>, to user units: a
 // percentage against the viewport of ctx along mode, a font-relative unit
@@ -22,12 +23,12 @@ import (
 // units, a percentage is of the viewport dimension of mode, every other
 // length unit goes through the element's style, and the result is clamped
 // to the CSS length range (svg/svg_length_context.cc:163-221). A math
-// function converts with SVGLengthContext::ResolveValue (:147-161).
+// function converts as svgMathFunctionValue does.
 //
-// Not ported: a var() reference (svg/svg_length.cc:234-261). A math
-// function evaluates as far as css.Style.EvalMathWithBase goes: it knows
-// six functions, and it takes no percentage of a viewport dimension that
-// is 0.
+// Not ported: a var() reference (svg/svg_length.cc:234-261). The length
+// units are those css.ConsumeLength knows, which leaves out rex, rch, ric
+// and rcap. A math function with a font-relative or viewport unit: see
+// svgMathFunctionValue.
 //
 // no Blink analog: a nil style, which only a tree built with no style
 // resolver has, stands for the initial style; Blink always has the
@@ -57,22 +58,10 @@ func svgLengthValue(token string, mode SVGLengthMode, ctx SVGLengthContext, styl
 		}
 		value = clampToCSSLengthRange(first.NumericValue() * unitSize)
 	case css.FunctionToken:
-		// A math function of a category SVGLength supports: a length, a
-		// percentage or a number (IsSupportedCalculationCategory,
-		// svg/svg_length.cc:88-98). One that mixes a length and a
-		// percentage needs the spaces of a sum, which no token has.
-		if css.ConsumeLength(stream, css.ValueRangeAll) == nil &&
-			css.ConsumePercent(stream, css.ValueRangeAll) == nil &&
-			css.ConsumeNumber(stream, css.ValueRangeAll) == nil {
+		var ok bool
+		if value, ok = svgMathFunctionValue(stream, ctx.percentageBasis(mode), style); !ok {
 			return 0, false
 		}
-		// Function and unit names match in any case; the evaluator wants
-		// them in lower case.
-		result, ok := style.EvalMathWithBase(strings.ToLower(token), ctx.percentageBasis(mode))
-		if !ok {
-			return 0, false
-		}
-		value = clampMathFunctionLength(result)
 	default:
 		return 0, false
 	}
@@ -80,6 +69,54 @@ func svgLengthValue(token string, mode SVGLengthMode, ctx SVGLengthContext, styl
 		return 0, false
 	}
 	return value, true
+}
+
+// svgMathFunctionValue consumes the math function at the head of stream
+// and returns its value in user units, a percentage being of percentBase.
+// False when it is not a math function of a category SVGLength supports: a
+// length, a percentage or a number (IsSupportedCalculationCategory,
+// svg/svg_length.cc:88-98). A function that mixes a length and a percentage
+// needs the spaces of a sum or the commas of several arguments, which no
+// token of a list has.
+//
+// Mirrors SVGLengthContext::ResolveValue (svg/svg_length_context.cc:
+// 147-161): the function converts to a Length, fixed for a length
+// (CSSMathFunctionValue::ConvertToLength, css/css_math_function_value.cc:
+// 150-156, and Length's constructor, platform/geometry/length.h:152-155),
+// and otherwise pixels and a percentage that are each clamped to a float
+// (CSSMathExpressionNode::ToCalcValue, css/css_math_expression_node.cc:
+// 5258-5273) and summed against the viewport dimension
+// (CalculationValue::Evaluate, platform/geometry/calculation_value.cc:
+// 41-47).
+//
+// no Blink analog: the value of a length function with a font-relative or
+// viewport unit comes from css.Style.EvalMathWithBase, not from the parsed
+// function, for want of an exported way to compute a css.CSSPrimitiveValue
+// against a style. That evaluator knows six functions and a narrower
+// grammar: calc(+2em), calc(1em/0), calc(pi*1em) and an unclosed calc(2em
+// are not lengths here, where their px forms are.
+func svgMathFunctionValue(stream *css.CSSParserTokenStream, percentBase float64, style *css.Style) (float64, bool) {
+	if percentage := css.ConsumePercent(stream, css.ValueRangeAll); percentage != nil {
+		percent, ok := percentage.GetValueIfKnown()
+		return clampLengthToFloat(clampLengthToFloat(percent) / 100 * percentBase), ok
+	}
+	function := css.ConsumeLength(stream, css.ValueRangeAll)
+	if function == nil {
+		function = css.ConsumeNumber(stream, css.ValueRangeAll)
+	}
+	if function == nil {
+		return 0, false
+	}
+	value, known := function.GetValueIfKnown()
+	if !known {
+		// Function and unit names match in any case; the evaluator wants
+		// them in lower case.
+		var ok bool
+		if value, ok = style.EvalMathWithBase(strings.ToLower(function.CssText()), 0); !ok {
+			return 0, false
+		}
+	}
+	return clampLengthToFloat(value), true
 }
 
 // The range of a CSS length: LayoutUnit's, less two "to allow for values to
@@ -99,13 +136,10 @@ func clampToCSSLengthRange(value float64) float64 {
 	return clampNaNToZero(value, minValueForCSSLength, maxValueForCSSLength)
 }
 
-// clampMathFunctionLength is the value of a math function as a length: NaN
-// is 0 (CSSMathFunctionValue::ClampToPermittedRange, called by
-// ComputeLengthPx, css/css_math_function_value.cc:80-87), and the rest is
-// clamped to the range of the float a Length holds (Length::Fixed, by
-// CSSMathFunctionValue::ConvertToLength, :150-156; platform/geometry/
-// length.h is not in the pinned checkout, so that clamp is from memory).
-func clampMathFunctionLength(value float64) float64 {
+// clampLengthToFloat mirrors CSSValueClampingUtils::ClampLength(float)
+// (css/css_value_clamping_utils.cc:18-20): NaN is 0, and the rest is
+// clamped to the range of a float.
+func clampLengthToFloat(value float64) float64 {
 	return clampNaNToZero(value, -math.MaxFloat32, math.MaxFloat32)
 }
 

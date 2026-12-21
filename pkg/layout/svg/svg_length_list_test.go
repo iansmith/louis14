@@ -6,11 +6,12 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 )
 
-// Every Blink reference in this file is under core/ @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; a bare `:N` is
-// svg/svg_length_list.cc.
+// Every Blink reference in this file is @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and under core/ unless it
+// starts with platform/; a bare `:N` is svg/svg_length_list.cc.
 
 // SVGLengthList::SetValueAsString (:39-73): tokens separated by spaces and
 // at most one comma; the scan stops, with no error, at an empty token; a
@@ -53,7 +54,9 @@ func TestParseSVGLengthList(t *testing.T) {
 		{"out of range", "1e39 -1e39px", LengthModeWidth, []float64{33554429, -33554430}},
 		// A math function's NaN is 0 (CSSMathFunctionValue::
 		// ClampToPermittedRange, css/css_math_function_value.cc:80-87) and
-		// its infinity the largest float (Length::Fixed, :150-156).
+		// its infinity the largest float (Length::Fixed,
+		// css/css_math_function_value.cc:150-156, and
+		// platform/geometry/length.h:152-155).
 		{"not a number result", "10 calc(NaN*1px) 30", LengthModeWidth, []float64{10, 0, 30}},
 		{"infinite result", "calc(infinity*1px) calc(-infinity*1px)", LengthModeWidth, []float64{math.MaxFloat32, -math.MaxFloat32}},
 		// A math function is read by the CSS parser: a sum needs spaces,
@@ -61,6 +64,20 @@ func TestParseSVGLengthList(t *testing.T) {
 		{"math function sum without spaces", "calc(1px+2px)", LengthModeWidth, nil},
 		{"math function then junk", "calc(2px*3)x)", LengthModeWidth, nil},
 		{"math function of an angle", "calc(1deg*2)", LengthModeWidth, nil},
+		{"math function signed operand", "10 calc(+20px) calc(-5px) 30", LengthModeWidth, []float64{10, 20, -5, 30}},
+		{"math function division by zero", "calc(1px/0)", LengthModeWidth, []float64{math.MaxFloat32}},
+		{"math function nested", "calc(1px*max(2))", LengthModeWidth, []float64{2}},
+		{"math function constant", "calc(e*0px) calc(pi*0)", LengthModeWidth, []float64{0, 0}},
+		{"math function then a comment", "calc(1px)/**/", LengthModeWidth, []float64{1}},
+		{"math function left open", "5 calc(10px", LengthModeWidth, []float64{5, 10}},
+		{"math function of a number", "calc(2*3)", LengthModeWidth, []float64{6}},
+		// An infinite percentage is the largest float before it is taken
+		// of the viewport dimension (CSSMathExpressionNode::ToCalcValue,
+		// css/css_math_expression_node.cc:5258-5273, and
+		// CalculationValue::Evaluate,
+		// platform/geometry/calculation_value.cc:41-47).
+		{"math function infinite percentage", "calc(infinity*1%)", LengthModeHeight, []float64{math.MaxFloat32 / 100 * 100}},
+		{"math function percentage of height", "calc(50%*3)", LengthModeHeight, []float64{150}},
 		// The first token is scanned from position 0 with nothing skipped,
 		// so a leading space or comma gives an empty token and an empty
 		// list (:42-48).
@@ -88,6 +105,14 @@ func TestParseSVGLengthList(t *testing.T) {
 				t.Errorf("ParseSVGLengthList(%q) = %v, want %v", tc.value, got, tc.want)
 			}
 		})
+	}
+}
+
+// A percentage of a viewport dimension of 0 is 0, in a math function too.
+func TestParseSVGLengthList_ZeroViewport(t *testing.T) {
+	got := ParseSVGLengthList("10 calc(50%/2) 50% 30", LengthModeWidth, NewSVGLengthContext(geometry.SizeF{}), nil)
+	if want := []float64{10, 0, 0, 30}; !slices.Equal(got, want) {
+		t.Errorf("ParseSVGLengthList = %v, want %v", got, want)
 	}
 }
 
