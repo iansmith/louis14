@@ -298,17 +298,16 @@ func (d *Document) isConnected(n *Node) bool {
 	return d.Root.IsShadowIncludingInclusiveAncestorOf(n)
 }
 
-// treeOrder numbers the document's nodes in tree order, for comparing the
-// position of two owning elements. No Blink analog: Blink compares two nodes
-// directly (Node::compareDocumentPosition).
+// treeOrder numbers the document's nodes, those of its shadow trees
+// included, in shadow-including tree order, for comparing the position of
+// two owning elements. No Blink analog: Blink compares two nodes directly
+// (Node::compareDocumentPosition).
 func (d *Document) treeOrder() map[*Node]int {
 	order := make(map[*Node]int)
 	var walk func(n *Node)
 	walk = func(n *Node) {
 		order[n] = len(order)
-		for _, c := range n.Children {
-			walk(c)
-		}
+		n.forEachShadowIncludingChild(walk)
 	}
 	if d.Root != nil {
 		walk(d.Root)

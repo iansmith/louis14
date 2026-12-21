@@ -34,6 +34,9 @@ type ShadowRoot struct {
 	host               *Node
 	mode               ShadowRootMode
 	slotAssignmentMode SlotAssignmentMode
+	// slotAssignment is nil until the root's slot assignment is first
+	// asked for; see GetSlotAssignment.
+	slotAssignment *SlotAssignment
 
 	isDeclarativeShadowRoot bool
 	delegatesFocus          bool
@@ -72,6 +75,32 @@ func (s *ShadowRoot) IsNamedSlotting() bool {
 }
 func (s *ShadowRoot) IsManualSlotting() bool {
 	return s.slotAssignmentMode == SlotAssignmentModeManual
+}
+
+// GetSlotAssignment returns the root's slot assignment, creating it the
+// first time. Mirrors ShadowRoot::GetSlotAssignment and EnsureSlotAssignment
+// (core/dom/shadow_root.h:118-121, core/dom/shadow_root.cc:118-122 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *ShadowRoot) GetSlotAssignment() *SlotAssignment {
+	if s.slotAssignment == nil {
+		s.slotAssignment = &SlotAssignment{owner: s}
+	}
+	return s.slotAssignment
+}
+
+// HasSlotAssignment mirrors ShadowRoot::HasSlotAssignment
+// (core/dom/shadow_root.h:123 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Blink creates the slot assignment when a slot is first inserted in the
+// root; here it exists once Document.RecalcSlotAssignments, or a caller of
+// GetSlotAssignment, has reached the root, whether or not it has a slot.
+func (s *ShadowRoot) HasSlotAssignment() bool { return s.slotAssignment != nil }
+
+// AssignedSlotFor returns the slot of the root that n, a child of the host,
+// would be assigned to as the shadow tree is now. Mirrors
+// ShadowRoot::AssignedSlotFor (core/dom/shadow_root.cc:124-128 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *ShadowRoot) AssignedSlotFor(n *Node) *Node {
+	return s.GetSlotAssignment().FindSlot(n)
 }
 
 // IsDeclarativeShadowRoot mirrors core/dom/shadow_root.h:178 @
@@ -197,10 +226,7 @@ func (n *Node) ParentOrShadowHostElement() *Node {
 	if root := parent.AsShadowRoot(); root != nil {
 		return root.host
 	}
-	if parent.Type != ElementNode || parent.isDocumentNode() {
-		return nil
-	}
-	return parent
+	return parent.asElement()
 }
 
 // IsInShadowTree mirrors Node::IsInShadowTree (core/dom/node.h:817 @
@@ -418,17 +444,15 @@ func (d *Document) attachShadowRootInternal(host *Node, mode ShadowRootMode, del
 // which must not have one. Mirrors Element::CreateAndAttachShadowRoot
 // (core/dom/element.cc:6615-6650 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // private there too: the host's children leave the flat tree as the root is
-// set (Node::RemovedFromFlatTree detaches their layout tree,
-// core/dom/node.cc:3825-3839 @ the same SHA, which is the state removedFrom
-// clears); whether a slot takes them back is the next slot assignment's
-// business. Blink does that only for a host in an active document; here it
+// set (Node.RemovedFromFlatTree); whether a slot takes them back is the next
+// slot assignment's business. Blink does that only for a host in an active document; here it
 // runs for every host, since the children of any other host hold none of
 // that state.
 // Blink also records the parent tree scope and its document on the root;
 // TreeScope.ParentTreeScope and GetDocument compute them instead.
 func createAndAttachShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmentMode) *ShadowRoot {
 	for _, child := range host.Children {
-		child.removedFrom()
+		child.RemovedFromFlatTree()
 	}
 	return newShadowRoot(host, mode, slotAssignment)
 }

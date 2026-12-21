@@ -2,7 +2,7 @@ package html
 
 import "testing"
 
-func editingTestDoc(t *testing.T, src string) *Document {
+func editingTestDoc(t testing.TB, src string) *Document {
 	t.Helper()
 	doc, err := Parse(src)
 	if err != nil {
