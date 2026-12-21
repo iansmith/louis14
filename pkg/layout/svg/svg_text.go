@@ -218,15 +218,6 @@ type svgInlineItemsBuilder struct {
 	endsWithCollapsibleSpace bool
 }
 
-// isSVGTextContentInline reports whether tag names an element that is an
-// SVG inline in a text content element and that this package lays out:
-// <tspan> (SVGTSpanElement::CreateLayoutObject, svg/svg_tspan_element.cc:
-// 34-36) and <a> (SVGAElement::CreateLayoutObject, svg/svg_a_element.cc:
-// 111-117).
-func isSVGTextContentInline(tag string) bool {
-	return tag == "tspan" || tag == "a"
-}
-
 // collectInlines appends the text and items of the children of elt, a
 // <text> or an inline in one, whose text has the style style.
 // layoutParent is the tag of the children's layout parent, which elt is
@@ -237,7 +228,9 @@ func isSVGTextContentInline(tag string) bool {
 // The children that take part are those a LayoutSVGText or LayoutSVGInline
 // allows (IsChildAllowed, layout/svg/layout_svg_text.cc:96-101,
 // layout_svg_inline.cc:37-60): text, and SVG inlines. Any other element has
-// no layout object here, and neither has what is in it.
+// no layout object here, and neither has what is in it. The SVG inlines laid
+// out are <tspan> and <a> (SVGAElement::CreateLayoutObject,
+// svg/svg_a_element.cc:111-117).
 func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.Style, layoutParent string, previousInFlow *svgPreviousInFlow) bool {
 	for _, child := range elt.ChildNodes() {
 		if child.Element == nil {
@@ -249,42 +242,52 @@ func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.St
 		if b.styleResolver != nil {
 			childStyle = b.styleResolver(child.Element)
 		}
-		if tag == "textpath" {
-			// Only a displayed child of a <text> or an <a> has a layout
-			// object (SVGTextPathElement::LayoutObjectIsNeeded,
-			// svg/svg_text_path_element.cc:118-124).
-			if elt.TagName() == "tspan" || (childStyle != nil && childStyle.GetDisplay() == css.DisplayNone) {
+		if childStyle != nil {
+			switch childStyle.GetDisplay() {
+			case css.DisplayNone:
+				// No layout object, and none below it.
+				continue
+			case css.DisplayContents:
+				// No layout object and so no items: its children are the
+				// layout parent's (LayoutTreeBuilderTraversal::
+				// LayoutParent, dom/layout_tree_builder_traversal.cc:
+				// 65-80), and its positioning attributes are never read.
+				if !b.collectInlines(child.Element, childStyle, layoutParent, previousInFlow) {
+					return false
+				}
 				continue
 			}
-			return false
 		}
-		// A <tspan> here has a text content element as its parent, which
-		// SVGTSpanElement::LayoutObjectIsNeeded asks for
-		// (svg/svg_tspan_element.cc:38-46). An <a> whose layout parent is an
-		// <a> is not allowed (layout_svg_inline.cc:44-47).
-		if !isSVGTextContentInline(tag) || (tag == "a" && layoutParent == "a") {
-			continue
-		}
-		switch {
-		case childStyle != nil && childStyle.GetDisplay() == css.DisplayNone:
-			// No layout object, and none below it.
-		case childStyle != nil && childStyle.GetDisplay() == css.DisplayContents:
-			// No layout object and so no items: its children are the
-			// layout parent's (LayoutTreeBuilderTraversal::LayoutParent,
-			// dom/layout_tree_builder_traversal.cc:65-80), and its
-			// positioning attributes are never read.
-			if !b.collectInlines(child.Element, childStyle, layoutParent, previousInFlow) {
+		// elt may also be a display:contents <g>, <svg> or <use>.
+		switch parentTag := elt.TagName(); tag {
+		case "textpath":
+			// SVGTextPathElement::LayoutObjectIsNeeded
+			// (svg/svg_text_path_element.cc:118-124).
+			if parentTag == "text" || parentTag == "a" {
 				return false
+			}
+			continue
+		case "tspan":
+			// SVGTSpanElement::LayoutObjectIsNeeded
+			// (svg/svg_tspan_element.cc:38-46).
+			if parentTag != "text" && parentTag != "tspan" && parentTag != "a" {
+				continue
+			}
+		case "a":
+			// LayoutSVGInline::IsChildAllowed (layout_svg_inline.cc:44-47).
+			if layoutParent == "a" {
+				continue
 			}
 		default:
-			b.appendTag(SVGInlineItemOpenTag, child.Element, childStyle)
-			var firstInInline svgPreviousInFlow
-			if !b.collectInlines(child.Element, childStyle, tag, &firstInInline) {
-				return false
-			}
-			b.appendTag(SVGInlineItemCloseTag, child.Element, childStyle)
-			*previousInFlow = svgPreviousInFlowInline
+			continue
 		}
+		b.appendTag(SVGInlineItemOpenTag, child.Element, childStyle)
+		var firstInInline svgPreviousInFlow
+		if !b.collectInlines(child.Element, childStyle, tag, &firstInInline) {
+			return false
+		}
+		b.appendTag(SVGInlineItemCloseTag, child.Element, childStyle)
+		*previousInFlow = svgPreviousInFlowInline
 	}
 	return true
 }
@@ -399,14 +402,16 @@ func (b *svgInlineItemsBuilder) appendText(child SVGChildNode, parent ElementAda
 
 // offsetsInCollapsedText returns, for each byte of raw, a text as it was
 // written, and for its end, the offset in collapsed, the same text after the
-// parser made each run of white space one space. The offsets of a selection
+// parser made runs of white space one space. The two are equal when the
+// parser left the text alone or a script set it. The offsets of a selection
 // are into collapsed. No Blink analog: its text nodes keep the text as it was
 // written.
 func offsetsInCollapsedText(raw, collapsed string) []int {
 	offsets := make([]int, 0, len(raw)+1)
 	next := 0
 	for i := 0; i < len(raw); i++ {
-		if i > 0 && isASCIISpace(raw[i]) && isASCIISpace(raw[i-1]) {
+		if i > 0 && isASCIISpace(raw[i]) && isASCIISpace(raw[i-1]) &&
+			(next >= len(collapsed) || !isASCIISpace(collapsed[next])) {
 			offsets = append(offsets, offsets[i-1])
 			continue
 		}
