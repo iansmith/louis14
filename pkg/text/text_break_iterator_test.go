@@ -16,7 +16,7 @@ import (
 // numbers and utf16Offsets converts them.
 
 // utf16Offsets returns the byte offset in s of each UTF-16 offset.
-func utf16Offsets(t *testing.T, s string, utf16 []int) []int {
+func utf16Offsets(t *testing.T, s string, positions []int) []int {
 	t.Helper()
 	at := map[int]int{}
 	units := 0
@@ -25,8 +25,8 @@ func utf16Offsets(t *testing.T, s string, utf16 []int) []int {
 		units += utf16.RuneLen(r)
 	}
 	at[units] = len(s)
-	out := make([]int, len(utf16))
-	for i, u := range utf16 {
+	out := make([]int, len(positions))
+	for i, u := range positions {
 		b, ok := at[u]
 		if !ok {
 			t.Fatalf("%q: UTF-16 offset %d is not between two characters", s, u)
@@ -71,14 +71,14 @@ func nextBreakOpportunities(it *LazyLineBreakIterator, s string) []int {
 // matchLineBreaks is TextBreakIteratorTest::MatchLineBreaks
 // (text_break_iterator_test.cc:22-34 @ a9f50e52), breaking after a space
 // run, which is the default.
-func matchLineBreaks(t *testing.T, s string, utf16 []int, breakType LineBreakType) {
+func matchLineBreaks(t *testing.T, s string, positions []int, breakType LineBreakType) {
 	t.Helper()
-	matchIterator(t, NewLazyLineBreakIterator(s, "", breakType), s, utf16)
+	matchIterator(t, NewLazyLineBreakIterator(s, "", breakType), s, positions)
 }
 
-func matchIterator(t *testing.T, it *LazyLineBreakIterator, s string, utf16 []int) {
+func matchIterator(t *testing.T, it *LazyLineBreakIterator, s string, positions []int) {
 	t.Helper()
-	want := utf16Offsets(t, s, utf16)
+	want := utf16Offsets(t, s, positions)
 	if got := isBreakablePositions(it, s); !slices.Equal(got, want) {
 		t.Errorf("%q type %d space %d: IsBreakable at %v, want %v", s, it.BreakType(), it.BreakSpace(), got, want)
 	}
@@ -412,6 +412,61 @@ func TestIsBreakableSpace(t *testing.T) {
 	for _, r := range "\r\u00a0\u3000a" {
 		if IsBreakableSpace(r) {
 			t.Errorf("IsBreakableSpace(%q) = true", r)
+		}
+	}
+}
+
+// TestLazyLineBreakIteratorLineBreakRules: the tailorings of ICU's rule
+// files for the line-break levels (see tailoredLineBreakCharacter): the
+// iteration mark U+3005 may start a line when loose, U+301C in Chinese and
+// Japanese text, and neither by the strict rules.
+func TestLazyLineBreakIteratorLineBreakRules(t *testing.T) {
+	tests := []struct {
+		text       string
+		locale     string
+		strictness LineBreakStrictness
+		want       bool // a break before the second character
+	}{
+		{"あ々", "en", LineBreakStrictnessDefault, false},
+		{"あ々", "en", LineBreakStrictnessLoose, true},
+		{"あ々", "ja", LineBreakStrictnessLoose, true},
+		{"あ々", "ja", LineBreakStrictnessStrict, false},
+		{"あ〜", "en", LineBreakStrictnessDefault, false},
+		{"あ〜", "zh-Hans", LineBreakStrictnessDefault, true},
+		{"あ〜", "ja", LineBreakStrictnessDefault, false},
+		{"あ〜", "ja", LineBreakStrictnessNormal, true},
+		{"あ〜", "ja", LineBreakStrictnessStrict, false},
+		{"あぁ", "en", LineBreakStrictnessDefault, true},
+		{"あぁ", "en", LineBreakStrictnessStrict, false},
+	}
+	for _, tt := range tests {
+		it := NewLazyLineBreakIterator(tt.text, tt.locale, LineBreakNormal)
+		it.SetStrictness(tt.strictness)
+		if got := it.IsBreakable(len("あ")); got != tt.want {
+			t.Errorf("%q locale %q strictness %d: IsBreakable = %v, want %v", tt.text, tt.locale, tt.strictness, got, tt.want)
+		}
+	}
+}
+
+// TestLineBreakClassOf: the generated Line_Break classes (LineBreak.txt),
+// the values of its @missing lines included.
+func TestLineBreakClassOf(t *testing.T) {
+	tests := []struct {
+		r    rune
+		want lineBreakClass
+	}{
+		{'a', lineBreakAL}, {'1', lineBreakNU}, {' ', lineBreakSP}, {'-', lineBreakHY},
+		{'|', lineBreakBA}, {'\u00AD', lineBreakBA}, {'\u1361', lineBreakBA},
+		{'\u2010', lineBreakHH}, {'\u3042', lineBreakID}, {'\u30FC', lineBreakCJ},
+		{'\u0E01', lineBreakSA}, {'\u4E00', lineBreakID}, {'\u3099', lineBreakCM},
+		{'\u20C1', lineBreakPR},     // unassigned, in the currency block
+		{'\U0002FFFD', lineBreakID}, // unassigned, in an ideographic plane
+		{'\U000E0080', lineBreakXX}, // unassigned
+		{'\U0010FFFF', lineBreakXX},
+	}
+	for _, tt := range tests {
+		if got := lineBreakClassOf(tt.r); got != tt.want {
+			t.Errorf("lineBreakClassOf(%U) = %d, want %d", tt.r, got, tt.want)
 		}
 	}
 }
