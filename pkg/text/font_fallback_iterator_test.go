@@ -347,3 +347,50 @@ func TestFontFallbackListFontFaceFamilyHidesBundledFamilyOfItsName(t *testing.T)
 		t.Errorf("font for a = %v, want the next family's Liberation Serif", got)
 	}
 }
+
+// System fallback asks the fonts in fontconfig's order for the content
+// language: Blink hands the description's locale to fontconfig as FC_LANG
+// (FontCache::PlatformFallbackFontForCharacter,
+// linux/font_cache_linux.cc:89-97 @ a9f50e52; CachedFontSet::CreateFcFontSetForLocale,
+// ui/gfx/font_fallback_linux.cc:454-479 @ a9f50e52), and FcFontSort puts
+// the fonts of that language before the others. So in Japanese, Chinese or
+// Korean text a character Liberation has too, U+25CF or a Latin letter,
+// comes from the CJK font; without a language, or in English, it stays
+// Liberation's (LOU-1203).
+func TestFallbackFontForCharacterByLocale(t *testing.T) {
+	list := func(locale string) *FontFallbackList {
+		return DefaultFontConfig().WithLocale(locale).newFontFallbackList("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	}
+	cjk, liberation := bundled("NotoSansCJKsc-Regular.otf"), bundled("LiberationSerif-Regular.ttf")
+	for _, tc := range []struct{ locale, want string }{
+		{"ja", cjk}, {"ja-JP", cjk}, {"zh", cjk}, {"zh-TW", cjk}, {"ko", cjk},
+		{"", liberation}, {"en", liberation}, {"th", liberation},
+	} {
+		l := list(tc.locale)
+		for _, c := range []rune{'\u25CF', 'a'} {
+			if got := l.fallbackFontForCharacter(c); got != tc.want {
+				t.Errorf("locale %q: fallback for %U = %q, want %q", tc.locale, c, got, tc.want)
+			}
+		}
+	}
+	// A character the language's font lacks still has the next font's.
+	if got := list("ja").fallbackFontForCharacter('\u05D0'); got != liberation {
+		t.Errorf("locale ja: fallback for U+05D0 = %q, want Liberation Serif", got)
+	}
+}
+
+// The emphasis mark U+25CF of Japanese text in Ahem, which has no glyph for
+// it, is shaped in the CJK font, and in Liberation Serif in English text:
+// the path from the list through system fallback to the run's font.
+func TestFontShapeFallsBackByLocale(t *testing.T) {
+	for locale, want := range map[string]string{
+		"ja": bundled("NotoSansCJKsc-Regular.otf"),
+		"en": bundled("LiberationSerif-Regular.ttf"),
+	} {
+		fc := DefaultFontConfig().WithLocale(locale)
+		r := fc.NewFontForPath(fc.Ahem).Shape("\u25CF", nil, 20, nil)
+		if got := runFonts(r); !slices.Equal(got, []string{want}) {
+			t.Errorf("locale %q: run fonts of U+25CF = %v, want %v", locale, got, want)
+		}
+	}
+}
