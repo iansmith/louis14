@@ -4114,6 +4114,19 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		"flood-opacity",
 		"color-interpolation-filters",
 	}
+	// SVGTextContentElement::CollectStyleForPresentationAttribute
+	// (core/svg/svg_text_content_element.cc:276-303 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if space, ok := node.GetAttribute("xml:space"); ok && node.IsSVGElement() &&
+		(node.TagName == "text" || node.TagName == "tspan" || node.TagName == "textpath") {
+		whiteSpace := WhiteSpaceNowrap
+		if space == "preserve" {
+			whiteSpace = WhiteSpacePre
+		}
+		if _, exists := style.Get("white-space"); !exists {
+			style.Set("white-space", string(whiteSpace))
+		}
+	}
 	for _, attr := range svgPresentationAttrs {
 		if val, ok := node.GetAttribute(attr); ok {
 			// The value is parsed as a declaration's is, so a keyword

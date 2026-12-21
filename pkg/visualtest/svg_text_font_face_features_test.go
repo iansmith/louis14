@@ -3,11 +3,20 @@ package visualtest
 import (
 	"bytes"
 	"image"
-	"image/png"
-	"os"
+	"image/draw"
 	"path/filepath"
 	"testing"
 )
+
+// renderRGBA renders html, whose URLs resolve against the file base, at
+// 800×600 and returns the picture as RGBA.
+func renderRGBA(t *testing.T, html, base string) *image.RGBA {
+	t.Helper()
+	img := renderWithBase(t, base, 800, 600, html)
+	rgba := image.NewRGBA(img.Bounds())
+	draw.Draw(rgba, rgba.Bounds(), img, img.Bounds().Min, draw.Src)
+	return rgba
+}
 
 // TestSVGText_FontFaceFeatureSettingsDescriptor (LOU-465): SVG <text> shapes
 // with its face's @font-face font-feature-settings descriptor, exactly as
@@ -30,30 +39,9 @@ func TestSVGText_FontFaceFeatureSettingsDescriptor(t *testing.T) {
 </style><svg width="400" height="60"><text x="10" y="45" style="font-size: 36px; font-family: ` + family + `; ` + style + `">AVAWAY To fi</text></svg>`
 	}
 	base := filepath.Join("testdata", "wpt-css3", "css-fonts", "font-feature-settings-descriptor-01.html")
-	render := func(name, html string) *image.RGBA {
-		out := filepath.Join(t.TempDir(), name+".png")
-		if err := RenderHTMLToFileWithBase(html, out, 800, 600, base); err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		data, err := os.ReadFile(out)
-		if err != nil {
-			t.Fatal(err)
-		}
-		img, err := png.Decode(bytes.NewReader(data))
-		if err != nil {
-			t.Fatal(err)
-		}
-		rgba := image.NewRGBA(img.Bounds())
-		for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
-			for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
-				rgba.Set(x, y, img.At(x, y))
-			}
-		}
-		return rgba
-	}
-	descriptor := render("descriptor", doc("lato-ffs", ""))
-	property := render("property", doc("lato", "font-feature-settings: "+features))
-	plain := render("plain", doc("lato", ""))
+	descriptor := renderRGBA(t, doc("lato-ffs", ""), base)
+	property := renderRGBA(t, doc("lato", "font-feature-settings: "+features), base)
+	plain := renderRGBA(t, doc("lato", ""), base)
 
 	if bytes.Equal(property.Pix, plain.Pix) {
 		t.Fatal("sanity: the font-feature-settings property does not change SVG text; the test cannot observe features")

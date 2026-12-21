@@ -12,10 +12,9 @@ import (
 // pkg/layout wraps its LayoutInputNode in a tiny adapter that implements
 // this interface.
 //
-// Phase 1 surface is minimal: tag name, attribute lookup, and SVG-child
-// iteration. The adapter only needs to expose SVG children (not arbitrary
-// LayoutInputNodes) because text nodes and anonymous boxes have no
-// meaning in SVG layout.
+// The surface is small: tag name, attribute lookup, the element children
+// (all the generic tree walk reads) and, for the text content elements, the
+// child nodes with the text nodes among them.
 type ElementAdapter interface {
 	// TagName returns the SVG element tag in lowercase (HTML tokenizer
 	// canonical form), e.g. "svg", "g", "rect".
@@ -37,15 +36,29 @@ type ElementAdapter interface {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	IsAtShadowBoundary() bool
 
-	// TextContent returns the element's own direct text-node children,
-	// concatenated in DOM order. Mirrors the DOM textContent notion
-	// restricted to direct children (not deep descendants) — sufficient
-	// for `<text>` per this package's scope (no `<tspan>`/nested-element
-	// support yet; see SVGText's doc comment). SVGChildren() filters out
-	// text nodes entirely (they have no SVG-element meaning for the
-	// generic tree walk), so `<text>` needs this separate accessor to
-	// see its own text content.
-	TextContent() string
+	// ChildNodes returns the element's children in DOM order, the text
+	// nodes included: what a <text> and the inline elements in it collect
+	// their text from (NewSVGText).
+	ChildNodes() []SVGChildNode
+}
+
+// SVGChildNode is one child of an element, as ElementAdapter.ChildNodes
+// returns it: an element, or a text node.
+type SVGChildNode struct {
+	// Element is the child when it is an element, and nil when it is a
+	// text node.
+	Element ElementAdapter
+
+	// Text is a text node's data and RawText the same as it was written.
+	// They differ for parsed text, where the parser has made each run of
+	// white space in Text one space: a text whose style preserves white
+	// space reads RawText, when it is not empty.
+	Text    string
+	RawText string
+
+	// DOMNode identifies a text node to the caller that made the adapter
+	// (pkg/layout's is its *html.Node); nil when the tree has no DOM.
+	DOMNode any
 }
 
 // SVGRoot is the root of an inline <svg>'s SVG layout subtree. It owns
@@ -439,10 +452,10 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {
 			return svgText
 		}
-		// A nil return means <text> is out of SVGText's scope (SVG-element
-		// children like <tspan>, or an unsupported filter) — fall through
-		// to the generic SVGContainer path below so it keeps its
-		// pre-existing rendering. See tryBuildSVGText.
+		// A nil return falls through to the generic SVGContainer path
+		// below; see tryBuildSVGText.
+	case "tspan":
+		return nil // not in a text content element; see BuildSVGTree
 	case "svg", "symbol":
 		vc := NewSVGViewportContainer(elt, lengthCtx)
 		if vc == nil {
@@ -468,26 +481,16 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 	return container
 }
 
-// tryBuildSVGText constructs an SVGText for a `<text>` element, or
-// returns nil when `<text>` is out of SVGText's scope — in which case
-// the caller falls through to the generic SVGContainer path so the
-// element keeps its pre-existing (contentless, but not silently-partial)
-// rendering. Shared by both BuildSVGTree and buildSVGTreeWithResources
-// so the two `case "text":` dispatch arms stay in lockstep.
-//
-// nil is returned when NewSVGText declines the element (it has
-// SVG-element children like `<tspan>`, out of scope — see NewSVGText's
-// doc comment), or when the resolved style carries a filter SVGText's
-// painter can't apply (see svgTextHasUnsupportedFilter).
-func tryBuildSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver func(ElementAdapter) *css.Style) *SVGText {
-	svgText := NewSVGText(elt, lengthCtx)
-	if svgText == nil {
-		return nil
-	}
-	if styleResolver != nil {
-		svgText.Style = styleResolver(elt)
-	}
-	if svgTextHasUnsupportedFilter(svgText.Style) {
+// tryBuildSVGText constructs the SVGText of a `<text>` element, or returns
+// nil when the `<text>` is out of SVGText's scope: it has a `<textPath>` in
+// it (NewSVGText), or its style carries a filter SVGText's painter can't
+// apply (svgTextHasUnsupportedFilter). The caller then falls through to the
+// generic SVGContainer path, so the element keeps the rendering it had.
+// Shared by BuildSVGTree and buildSVGTreeWithResources so the two
+// `case "text":` dispatch arms stay in lockstep.
+func tryBuildSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) *SVGText {
+	svgText := NewSVGText(elt, lengthCtx, styleResolver)
+	if svgText == nil || svgTextHasUnsupportedFilter(svgText.Style) {
 		return nil
 	}
 	return svgText
@@ -550,16 +553,22 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 	}
 	switch tag {
 	case "text":
-		// `<text>` is a leaf for this ticket's scope (no `<tspan>`
-		// support — see SVGText's doc comment), so it skips the
-		// recursive SVG-element child walk exactly like the shape tags
-		// above; its own text-node content is read via
-		// ElementAdapter.TextContent(), not SVGChildren(). A nil return
-		// falls through to the generic SVGContainer path below — see
-		// tryBuildSVGText.
+		// A `<text>` collects its own inline children and text nodes
+		// (NewSVGText), so it skips the element child walk like the
+		// leaves above. A nil return falls through to the generic
+		// SVGContainer path below; see tryBuildSVGText.
 		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {
 			return svgText
 		}
+	case "tspan":
+		// A <tspan> has a layout object only when its parent is an <a>, a
+		// <text>, a <textPath> or a <tspan> (SVGTSpanElement::
+		// LayoutObjectIsNeeded, core/svg/svg_tspan_element.cc:38-46 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). NewSVGText collects
+		// the inlines of a <text>, so a <tspan> this walk reaches has
+		// another parent, or is in a <text> that fell back to a container,
+		// where none of its text painted before either.
+		return nil
 	case "svg", "symbol":
 		// Nested <svg>: establishes a new viewport + viewBox + length
 		// context for its descendants. Mirrors Blink's

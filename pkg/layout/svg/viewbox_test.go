@@ -264,12 +264,21 @@ func TestBuildSVGRoot_TreeStructure(t *testing.T) {
 
 // fakeAdapter is a minimal ElementAdapter for unit tests that doesn't
 // pull in the full html.Node machinery.
+//
+// Its child nodes are nodes when that is set (fakeText and fakeElement make
+// them); otherwise the elements of children followed by one text node
+// holding text, which is enough for an element with only one of the two.
 type fakeAdapter struct {
 	tag      string
 	attrs    map[string]string
 	children []*fakeAdapter
 	text     string
+	nodes    []SVGChildNode
 }
+
+// fakeText and fakeElement make the child nodes of a fakeAdapter.
+func fakeText(text string) SVGChildNode         { return SVGChildNode{Text: text} }
+func fakeElement(elt *fakeAdapter) SVGChildNode { return SVGChildNode{Element: elt} }
 
 func (f *fakeAdapter) TagName() string { return f.tag }
 func (f *fakeAdapter) Attribute(name string) (string, bool) {
@@ -282,13 +291,27 @@ func (f *fakeAdapter) Attribute(name string) (string, bool) {
 func (f *fakeAdapter) IsAtShadowBoundary() bool { return false }
 
 func (f *fakeAdapter) SVGChildren() []ElementAdapter {
-	out := make([]ElementAdapter, 0, len(f.children))
-	for _, c := range f.children {
-		out = append(out, c)
+	var out []ElementAdapter
+	for _, n := range f.ChildNodes() {
+		if n.Element != nil {
+			out = append(out, n.Element)
+		}
 	}
 	return out
 }
-func (f *fakeAdapter) TextContent() string { return f.text }
+func (f *fakeAdapter) ChildNodes() []SVGChildNode {
+	if f.nodes != nil {
+		return f.nodes
+	}
+	out := make([]SVGChildNode, 0, len(f.children)+1)
+	for _, c := range f.children {
+		out = append(out, fakeElement(c))
+	}
+	if f.text != "" {
+		out = append(out, fakeText(f.text))
+	}
+	return out
+}
 
 // SVGPreserveAspectRatio::TransformRect (core/svg/
 // svg_preserve_aspect_ratio.cc:201-301 @

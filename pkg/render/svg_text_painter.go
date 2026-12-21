@@ -1,6 +1,7 @@
 package render
 
 import (
+	"slices"
 	"unicode"
 
 	"louis14/pkg/css"
@@ -10,27 +11,73 @@ import (
 	"louis14/pkg/layout/svg"
 )
 
-// svgTextPainter paints a single SVGText. Mirrors Blink's
-// SVGTextPainter / LayoutSVGText (core/layout/svg/layout_svg_text.h @
-// blob f53f8184c42dcf29c57c84f832fd84773d38b9cf), reduced to this
-// ticket's scope (LOU-345): a single line of direct text-node content,
-// positioned at the element's `x`/`y` attributes (the alphabetic
-// baseline start point per SVG 1.1 §10.5), `text-anchor: start`. No
-// `<tspan>`, no textPath, no per-character position lists.
+// svgTextPainter paints an SVGText: each of its fragments in the
+// fragment's own style from the baseline start SvgTextLayoutAlgorithm gave
+// it. Mirrors TextFragmentPainter::Paint for the text fragment items of a
+// LayoutSVGText (core/paint/text_fragment_painter.cc:410-419, :655-665 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A fragment's rotation is not
+// painted.
 //
 // Paint order per SVG 1.1 §11.4 (same as svgShapePainter): fill, then
 // stroke. Text-shadow (a CSS property, not SVG-specific) reuses the
 // existing pkg/render text-shadow machinery (drawTextShadows) via a
-// synthetic PaintLayer built from the text element's resolved style —
-// see paintLayerForSVGText.
+// synthetic PaintLayer built from the fragment's style, see
+// paintLayerForSVGText.
 type svgTextPainter struct {
 	ctx  *svgPaintContext
 	text *svg.SVGText
 }
 
-// resolvedSVGTextSegment is one paint segment after its position and
-// paint (fill/stroke/shadows) have been resolved — the unit paint()
-// batches into its two passes below.
+// svgTextFont is what drawing text in a style needs: the style's paint
+// layer, and its primary font with its ascent and descent. fontID is
+// negative when the font does not open; its text then has no size and is
+// not drawn.
+type svgTextFont struct {
+	layer           *PaintLayer
+	fontID          int32
+	ascent, descent float64
+}
+
+// svgTextMeasurer is the svg.SVGTextMeasurer of a paint: it measures text as
+// the painter draws it, and keeps the font of each style.
+type svgTextMeasurer struct {
+	r     *Renderer
+	fonts map[*css.Style]*svgTextFont
+}
+
+func (m *svgTextMeasurer) fontOf(style *css.Style) *svgTextFont {
+	if font, ok := m.fonts[style]; ok {
+		return font
+	}
+	font := &svgTextFont{layer: paintLayerForSVGText(style)}
+	font.fontID = m.r.fontIDForLayer(font.layer)
+	if font.fontID >= 0 {
+		metrics := m.r.dc.GetFontMetrics(font.fontID)
+		font.ascent = float64(metrics.Ascent) / 64.0
+		font.descent = float64(metrics.Descent) / 64.0
+	}
+	m.fonts[style] = font
+	return font
+}
+
+// Advance implements svg.SVGTextMeasurer.
+func (m *svgTextMeasurer) Advance(text string, style *css.Style) float64 {
+	font := m.fontOf(style)
+	if font.fontID < 0 {
+		return 0
+	}
+	return m.r.measureTextStr(text, font.fontID, font.layer.featureInputs())
+}
+
+// FontHeight implements svg.SVGTextMeasurer.
+func (m *svgTextMeasurer) FontHeight(style *css.Style) (ascent, descent float64) {
+	font := m.fontOf(style)
+	return font.ascent, font.descent
+}
+
+// resolvedSVGTextSegment is one paint segment of a fragment after its
+// position and paint (fill/stroke/shadows) have been resolved, the unit
+// paintFragment batches into its two passes.
 type resolvedSVGTextSegment struct {
 	text                   string
 	x                      float64
@@ -39,72 +86,54 @@ type resolvedSVGTextSegment struct {
 	shadows                []css.TextShadow
 }
 
-// paint executes the shadow -> fill -> stroke sequence for the text
-// element's glyphs, splitting the text into ::selection / unselected
-// paint segments exactly like drawText does for ordinary CSS text.
-//
-// Segments are resolved up front, then painted in two passes — ALL
-// segments' shadows, then ALL segments' glyphs — rather than
-// interleaved per-segment (shadow, glyphs, shadow, glyphs, ...).
-// Interleaving lets a later segment's shadow (typically offset and/or
-// blurred, so its paint extends beyond that segment's own x-range)
-// paint over an earlier segment's already-drawn glyphs — the same
-// whole-shadows-before-any-glyphs ordering ordinary CSS text painting
-// (drawText) already uses for its own multi-segment case, restored
-// here so a partial ::selection on SVG text gets the same guarantee.
+// paint lays the text out and paints its fragments in order.
 func (tp *svgTextPainter) paint() {
-	if tp.text == nil || tp.text.Text == "" {
-		return
-	}
-	style := tp.text.Style
-	if !styleIsVisible(style) {
-		return
-	}
-
 	r := tp.ctx.Renderer
-	if r == nil {
+	if tp.text == nil || len(tp.text.Fragments) == 0 || r == nil {
 		return
 	}
-	layer := paintLayerForSVGText(style)
-	fontID := r.fontIDForLayer(layer)
-	if fontID < 0 {
-		return
-	}
-	metrics := r.dc.GetFontMetrics(fontID)
-	ascent := float64(metrics.Ascent) / 64.0
-	descent := float64(metrics.Descent) / 64.0
+	measurer := &svgTextMeasurer{r: r, fonts: map[*css.Style]*svgTextFont{}}
+	tp.text.Layout(measurer)
 
 	// The text paints inside its local transform (LayoutSVGText::Paint's
 	// ScopedSVGTransformState, core/layout/svg/layout_svg_text.cc:182-204 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which may resolve against
-	// the object bounding box: the advance by the font's ascent and descent
-	// around the baseline. Blink also unites the glyphs' ink bounds
-	// (FragmentItem::ObjectBoundingBox, core/layout/inline/
-	// fragment_item.cc:401-432), which louis14 does not measure.
-	tp.text.UpdateBoundingBox(geometry.NewRectF(tp.text.X, tp.text.Y-ascent,
-		r.measureTextStr(tp.text.Text, fontID, layer.featureInputs()), ascent+descent))
-	guard := pushScopedSVGTransform(tp.ctx, svg.ElementTransform(tp.text, style, tp.text.Viewport), geometry.RectF{})
+	// the object bounding box Layout has set.
+	guard := pushScopedSVGTransform(tp.ctx, svg.ElementTransform(tp.text, tp.text.Style, tp.text.Viewport), geometry.RectF{})
 	defer guard.Close()
 
-	// originating is the <text> ELEMENT node — what a ::selection rule
-	// matches against / what ComputePseudoElementStyle expects.
-	// svgTextSelectionSegments walks its direct text-node children
-	// itself (selectionOverlapForTextNode's byte-offset math is
-	// node-local, so each child is tested individually — see its own
-	// doc comment) — same role drawText's computeSelectionSegments
-	// plays for ordinary CSS text, just reached directly here since SVG
-	// text painting never builds a layout.Box.
-	originating := layout.SVGElementDOMNode(tp.text.Element)
-	segs := svgTextSelectionSegments(r, originating, tp.text.Text)
-
-	resolved := make([]resolvedSVGTextSegment, 0, len(segs))
-	x := tp.text.X
-	for _, seg := range segs {
-		segText := tp.text.Text[seg.start:seg.end]
-		if segText == "" {
-			continue
+	for i := range tp.text.Fragments {
+		fragment := &tp.text.Fragments[i]
+		if font := measurer.fontOf(fragment.Style); font.fontID >= 0 && styleIsVisible(fragment.Style) {
+			tp.paintFragment(fragment, font)
 		}
-		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(r, originating, style, seg.selected)
+	}
+}
+
+// paintFragment executes the shadow -> fill -> stroke sequence for one
+// fragment's glyphs, splitting it into ::selection / unselected paint
+// segments exactly like drawText does for ordinary CSS text.
+//
+// Segments are resolved up front, then painted in two passes, ALL
+// segments' shadows, then ALL segments' glyphs, rather than interleaved
+// per-segment (shadow, glyphs, shadow, glyphs, ...). Interleaving lets a
+// later segment's shadow (typically offset and/or blurred, so its paint
+// extends beyond that segment's own x-range) paint over an earlier
+// segment's already-drawn glyphs. drawText orders the segments of an
+// ordinary text fragment the same way; between fragments there is no such
+// order, in Blink as here.
+func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svgTextFont) {
+	r := tp.ctx.Renderer
+	// originating is what a ::selection rule matches against and what
+	// ComputePseudoElementStyle expects: the text's parent element.
+	originating := layout.SVGElementDOMNode(fragment.Element)
+
+	segs := svgTextSelectionSegments(r, fragment)
+	resolved := make([]resolvedSVGTextSegment, 0, len(segs))
+	x := fragment.X
+	for _, seg := range segs {
+		segText := fragment.Text[seg.start:seg.end]
+		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(r, originating, fragment.Style, seg.selected)
 		resolved = append(resolved, resolvedSVGTextSegment{
 			text:        segText,
 			x:           x,
@@ -113,21 +142,21 @@ func (tp *svgTextPainter) paint() {
 			strokeWidth: strokeWidth,
 			shadows:     shadows,
 		})
-		x += r.measureTextStr(segText, fontID, layer.featureInputs())
+		x += r.measureTextStr(segText, font.fontID, font.layer.featureInputs())
 	}
 
 	for _, rs := range resolved {
 		if len(rs.shadows) == 0 {
 			continue
 		}
-		shadowLayer := *layer
+		shadowLayer := *font.layer
 		shadowLayer.TextShadows = rs.shadows
-		segBox := layout.Box{Text: rs.text, X: rs.x, Y: tp.text.Y - ascent}
-		r.drawTextShadows(&shadowLayer, rs.text, &segBox, fontID, ascent)
+		segBox := layout.Box{Text: rs.text, X: rs.x, Y: fragment.Y - font.ascent}
+		r.drawTextShadows(&shadowLayer, rs.text, &segBox, font.fontID, font.ascent)
 	}
 
 	for _, rs := range resolved {
-		tp.paintSegmentGlyphs(fontID, layer, rs.text, rs.x, ascent, descent, rs.fillPaint, rs.strokePaint, rs.strokeWidth)
+		tp.paintSegmentGlyphs(font, rs, fragment.Y)
 	}
 }
 
@@ -147,27 +176,24 @@ func (tp *svgTextPainter) paint() {
 // outline — skipping it (fill-only, no stroke) is a strictly smaller
 // error than drawing a shape that doesn't correspond to the glyph at
 // all. A real per-glyph outline stroke (correct for arbitrary fonts)
-// needs a mazzy glyph-path API this ticket doesn't add — out of scope
-// per the ticket plan's "no per-character positioning" cut, and mazzy
-// is a read-only sibling project for this ticket.
-func (tp *svgTextPainter) paintSegmentGlyphs(fontID int32, layer *PaintLayer, segText string, x, ascent, descent float64, fillPaint, strokePaint css.SVGPaint, strokeWidth float64) {
+// needs a mazzy glyph-path API, which does not exist.
+func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGTextSegment, baselineY float64) {
 	r := tp.ctx.Renderer
 	dc := tp.ctx.dc
-	baselineY := tp.text.Y
 
-	if fillPaint.Kind != css.SVGPaintNone {
-		setDCColor(dc, fillPaint.Color)
-		r.drawTextStr(segText, fontID, x, baselineY, layer.featureInputs())
+	if seg.fillPaint.Kind != css.SVGPaintNone {
+		setDCColor(dc, seg.fillPaint.Color)
+		r.drawTextStr(seg.text, font.fontID, seg.x, baselineY, font.layer.featureInputs())
 	}
 
-	if strokePaint.Kind == css.SVGPaintNone || strokeWidth <= 0 || !layer.FontAhem {
+	if seg.strokePaint.Kind == css.SVGPaintNone || seg.strokeWidth <= 0 || !font.layer.FontAhem {
 		return
 	}
-	setDCColor(dc, strokePaint.Color)
-	half := strokeWidth / 2
-	// Each glyph's box is measured as a PREFIX of segText (text[:byteEnd])
+	setDCColor(dc, seg.strokePaint.Color)
+	half := seg.strokeWidth / 2
+	// Each glyph's box is measured as a PREFIX of seg.text (text[:byteEnd])
 	// rather than accumulated by summing individual single-character
-	// widths. dc.DrawText shapes segText as ONE run starting at x; prefix
+	// widths. dc.DrawText shapes seg.text as ONE run starting at x; prefix
 	// measurement reuses that same whole-string shaping for each boundary,
 	// so a glyph's computed box edge is bit-for-bit the position DrawText
 	// itself placed that glyph at. Per-character summation can drift by
@@ -197,12 +223,12 @@ func (tp *svgTextPainter) paintSegmentGlyphs(fontID int32, layer *PaintLayer, se
 	viewportRight := tp.ctx.viewport.Width()
 	prevEnd := 0.0
 	byteOff := 0
-	for _, ch := range segText {
+	for _, ch := range seg.text {
 		chStr := string(ch)
 		byteOff += len(chStr)
-		end := r.measureTextStr(segText[:byteOff], fontID, layer.featureInputs())
+		end := r.measureTextStr(seg.text[:byteOff], font.fontID, font.layer.featureInputs())
 		adv := end - prevEnd
-		glyphX := x + prevEnd
+		glyphX := seg.x + prevEnd
 		// A space has an advance but no glyph contour to stroke — Ahem's
 		// "space" glyph (confirmed via font dump) is a zero-contour
 		// composite, so real Chrome paints nothing there; stroking its
@@ -213,7 +239,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(fontID int32, layer *PaintLayer, se
 		// translate (the glyphs themselves are not scaled or rotated yet).
 		start := tp.ctx.CurrentTransform.MapPoint(geometry.PointF{X: glyphX, Y: baselineY})
 		if adv > 0 && !unicode.IsSpace(ch) && start.X < viewportRight {
-			paintGlyphBoxStrokeRing(dc, glyphX, baselineY-ascent, adv, ascent+descent, half)
+			paintGlyphBoxStrokeRing(dc, glyphX, baselineY-font.ascent, adv, font.ascent+font.descent, half)
 		}
 		prevEnd = end
 	}
@@ -280,8 +306,8 @@ func paintLayerForSVGText(style *css.Style) *PaintLayer {
 	return newPaintLayer(box)
 }
 
-// svgTextSegment is one paint segment of an SVGText's content: a
-// [start,end) byte range of SVGText.Text plus whether ::selection is
+// svgTextSegment is one paint segment of a fragment of an SVGText: a
+// [start,end) byte range of the fragment's text plus whether ::selection is
 // active over it. Deliberately narrower than render.go's
 // selectionSegment (no target-text/custom-highlight layering, no
 // decoration/background overrides) — SVG text painting only needs to
@@ -293,80 +319,30 @@ type svgTextSegment struct {
 	selected   bool
 }
 
-// svgAllTextNodeChildren returns elt's direct html.TextNode children,
-// in DOM order — the SAME order ElementAdapter.TextContent()
-// concatenates them in, so the Nth node here corresponds exactly to
-// the Nth run of bytes in that concatenation. A `<text>` split by a
-// comment/entity (e.g. `<text>a<!--c-->b</text>`) has TWO text-node
-// children producing SVGText.Text == "ab"; selection must be tested
-// against EACH node individually (selectionOverlapForTextNode's
-// byte-offset math is node-local), not just the first, or a selection
-// starting inside the second node would be silently missed (LOU-345
-// PR #156, CodeRabbit).
-func svgAllTextNodeChildren(elt *html.Node) []*html.Node {
-	if elt == nil {
-		return nil
+// svgTextSelectionSegments splits the text of a fragment into selected and
+// unselected byte ranges with the overlap helper drawText's
+// computeSelectionSegments (selection_paint.go) uses for ordinary CSS text.
+// The fragment knows its text node and the node offset of each of its bytes
+// (SVGTextFragment.NodeOffsets), so the white space that collapsed away does
+// not shift the selection. A fragment without a DOM node, or that the
+// selection does not touch, is one unselected segment.
+func svgTextSelectionSegments(r *Renderer, fragment *svg.SVGTextFragment) []svgTextSegment {
+	length := len(fragment.Text)
+	node, _ := fragment.TextNode.(*html.Node)
+	nodeStart := fragment.NodeOffsets[0]
+	selStart, selEnd, ok := selectionOverlapForTextNode(r.selectionRange, node, nodeStart, fragment.NodeOffsets[length])
+	if !ok {
+		return []svgTextSegment{{start: 0, end: length}}
 	}
-	var out []*html.Node
-	for _, c := range elt.Children {
-		if c != nil && c.Type == html.TextNode {
-			out = append(out, c)
+	// The first byte of the fragment at or after each boundary; a boundary
+	// in collapsed white space is at the character after it.
+	start, _ := slices.BinarySearch(fragment.NodeOffsets, nodeStart+selStart)
+	end, _ := slices.BinarySearch(fragment.NodeOffsets, nodeStart+selEnd)
+	segs := make([]svgTextSegment, 0, 3)
+	for _, seg := range [...]svgTextSegment{{start: 0, end: start}, {start: start, end: end, selected: true}, {start: end, end: length}} {
+		if seg.start < seg.end {
+			segs = append(segs, seg)
 		}
-	}
-	return out
-}
-
-// svgTextSelectionSegments splits text (SVGText.Text, the concatenation
-// of every direct text-node child of originating) into selected/
-// unselected byte ranges using the SAME selectionOverlapForTextNode
-// overlap-detection helper drawText's computeSelectionSegments
-// (selection_paint.go) uses for ordinary CSS text — but reached
-// directly via originating's own text-node children rather than
-// through findOriginatingTextNode's Box-based lookup, because SVG text
-// painting is a structurally separate walk (paintSVGNode) that never
-// builds a layout.Box for `<text>` at all.
-//
-// Each text-node child is tested independently (its own node-local
-// [0, len(node.Text)) span) and the result mapped into text's GLOBAL
-// byte offsets by tracking how many bytes of text the preceding
-// children already accounted for — text is the concatenation in the
-// same order svgAllTextNodeChildren returns, so this offset bookkeeping
-// stays in lockstep with TextContent()'s own concatenation.
-//
-// Returns a single whole-text unselected segment when there's no
-// active selection Range, originating is nil, or the Range doesn't
-// overlap any child node.
-func svgTextSelectionSegments(r *Renderer, originating *html.Node, text string) []svgTextSegment {
-	whole := []svgTextSegment{{start: 0, end: len(text)}}
-	if r.selectionRange == nil || originating == nil {
-		return whole
-	}
-	var selectedSpans []svgTextSegment
-	globalOffset := 0
-	for _, node := range svgAllTextNodeChildren(originating) {
-		nodeLen := len(node.Text)
-		if selStart, selEnd, ok := selectionOverlapForTextNode(r.selectionRange, node, 0, nodeLen); ok {
-			selectedSpans = append(selectedSpans, svgTextSegment{
-				start: globalOffset + selStart,
-				end:   globalOffset + selEnd,
-			})
-		}
-		globalOffset += nodeLen
-	}
-	if len(selectedSpans) == 0 {
-		return whole
-	}
-	var segs []svgTextSegment
-	cursor := 0
-	for _, span := range selectedSpans {
-		if span.start > cursor {
-			segs = append(segs, svgTextSegment{start: cursor, end: span.start})
-		}
-		segs = append(segs, svgTextSegment{start: span.start, end: span.end, selected: true})
-		cursor = span.end
-	}
-	if cursor < len(text) {
-		segs = append(segs, svgTextSegment{start: cursor, end: len(text)})
 	}
 	return segs
 }
