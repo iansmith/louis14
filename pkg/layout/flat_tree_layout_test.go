@@ -31,6 +31,7 @@ func parseShadowPage(t *testing.T, page string, shadows ...[2]string) *html.Docu
 			root.RootNode().AddChild(n)
 		}
 	}
+	doc.UpdateActiveStyleSheets()
 	return doc
 }
 
@@ -216,5 +217,22 @@ func TestRubyStandaloneFormsBaseOfASlot(t *testing.T) {
 	doc.RecalcSlotAssignments()
 	if rb := doc.ShadowRoots()[0].RootNode().Children[0]; !rubyStandaloneFormsBase(rb) {
 		t.Error("an <rb> whose slot takes text forms no base")
+	}
+}
+
+// The rules of a shadow tree's sheets make pseudo-elements in a page whose
+// document has no sheet.
+func TestPseudoElementsOfAShadowTreeAlone(t *testing.T) {
+	got := layoutTreeOfShadowPage(t, `<body><div id=host></div></body>`, [2]string{"host", `<style>
+		p::before { content: "before" }
+		b { display: block } b::first-letter { color: red }
+		li { list-style-position: inside } li::marker { content: "marker" }
+		div { overflow: scroll }
+		div::scroll-button(right) { content: "button" }
+	</style><p>text</p><b>text</b><ul><li>item</li></ul><div>scroller</div>`})
+	for _, want := range []string{"::before(before)", "b(::first-letter(t)|ext)", "marker", "(button)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("the layout tree has no %s: %s", want, got)
+		}
 	}
 }

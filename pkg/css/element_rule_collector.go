@@ -227,9 +227,6 @@ func (c *elementRuleCollector) matchAncestors(rule *Rule, scope *html.TreeScope)
 // (core/css/resolver/match_result.cc:55), both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func (c *elementRuleCollector) sortAndTransferMatchedRules(layerOrder []string) {
-	if len(c.matchedRules) == 0 {
-		return
-	}
 	for i := range c.matchedRules {
 		rule := &c.matchedRules[i]
 		rule.layerPriority = layerPriority(rule.LayerName, layerOrder)
@@ -266,7 +263,9 @@ func matchElementScopeRules(c *elementRuleCollector, resolver *scopedStyleResolv
 	c.beginAddingAuthorRulesForTreeScope()
 	c.clearMatchedRules()
 	resolver.collectMatchingElementScopeRules(c)
-	c.sortAndTransferMatchedRules(resolver.layerOrder)
+	if len(c.matchedRules) > 0 {
+		c.sortAndTransferMatchedRules(resolver.layerOrder())
+	}
 }
 
 // checkIfAnyPseudoElementRuleMatches reports whether an author rule the

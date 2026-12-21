@@ -16,9 +16,6 @@ type scopedStyleResolver struct {
 	// element that is in none.
 	scope             *html.TreeScope
 	activeStyleSheets []*Stylesheet // active_style_sheets_
-	// layerOrder is the layer order of these sheets alone
-	// (cascade_layer_map_).
-	layerOrder []string
 }
 
 // scopedResolverFor returns the resolver of the tree scope whose rules
@@ -33,7 +30,6 @@ func scopedResolverFor(element *html.Node, documentSheets []*Stylesheet, viewpor
 	if r.scope != nil && r.scope.RootNode().IsShadowRoot() {
 		r.activeStyleSheets = parsedStylesheets(TreeScopeStyleSheetContents(r.scope), NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight)))
 	}
-	r.layerOrder = buildLayerOrder(r.activeStyleSheets)
 	return r
 }
 
@@ -42,6 +38,25 @@ func scopedResolverFor(element *html.Node, documentSheets []*Stylesheet, viewpor
 // 304-313).
 func (r *scopedStyleResolver) collectMatchingElementScopeRules(c *elementRuleCollector) {
 	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope})
+}
+
+// layerOrder is the layer order of the scope's sheets (cascade_layer_map_).
+func (r *scopedStyleResolver) layerOrder() []string {
+	return buildLayerOrder(r.activeStyleSheets)
+}
+
+// ShadowTreeStylesheets returns the parsed sheets of the shadow trees of
+// doc, whatever their media attribute, for a question about the page as a
+// whole. No Blink analog: there, a scope's sheets are asked for by element.
+func ShadowTreeStylesheets(doc *html.Document) []*Stylesheet {
+	if doc == nil {
+		return nil
+	}
+	var sheets []*Stylesheet
+	for _, root := range doc.ShadowRoots() {
+		sheets = append(sheets, parsedStylesheets(TreeScopeStyleSheetContents(&root.TreeScope), nil)...)
+	}
+	return sheets
 }
 
 // shadowHost returns the host of the shadow tree whose rules are matched,

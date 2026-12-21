@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1570,11 +1571,7 @@ func DocumentMayAnimate(doc *html.Document) bool {
 	if len(doc.Timeline().GetAnimations()) > 0 {
 		return true
 	}
-	sheets := ParseDocumentStylesheets(doc)
-	for _, root := range doc.ShadowRoots() {
-		sheets = append(sheets, parsedStylesheets(TreeScopeStyleSheetContents(&root.TreeScope), nil)...)
-	}
-	for _, sheet := range sheets {
+	for _, sheet := range slices.Concat(ParseDocumentStylesheets(doc), ShadowTreeStylesheets(doc)) {
 		if len(sheet.Keyframes) > 0 {
 			return true
 		}
