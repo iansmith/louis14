@@ -221,6 +221,8 @@ const (
 	// PseudoElementNode is a pseudo-element of its Parent, the originating
 	// element; see Node.GetPseudoElement.
 	PseudoElementNode
+	// ShadowRootNode is a shadow root; see ShadowRoot.
+	ShadowRootNode
 )
 
 // StylesheetSource is one CSS source attached to a Document: either an

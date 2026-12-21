@@ -1,0 +1,661 @@
+package html
+
+import (
+	"slices"
+	"testing"
+)
+
+const (
+	errAttachUnsupported  = "This element does not support attachShadow"
+	errAttachAlreadyHosts = "Shadow root cannot be created on a host which already hosts a shadow tree."
+)
+
+// attachOpenShadow attaches an open shadow root to host as script would.
+func attachOpenShadow(t *testing.T, doc *Document, host *Node) *ShadowRoot {
+	t.Helper()
+	root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
+	if root == nil {
+		t.Fatalf("AttachShadow(<%s>) failed: %q", host.TagName, msg)
+	}
+	return root
+}
+
+// attachDeclarativeShadow attaches a declarative shadow root of the given
+// shadowrootmode to host, as the parser would for a <template>.
+func attachDeclarativeShadow(doc *Document, host *Node, mode string) bool {
+	return doc.AttachDeclarativeShadowRoot(host, mode, false, SlotAssignmentModeNamed, false, false)
+}
+
+// appendElement appends a new <tag id=id> to parent, which may be a shadow
+// root's node.
+func appendElement(parent *Node, tag, id string) *Node {
+	e := &Node{Type: ElementNode, TagName: tag, Attributes: map[string]string{"id": id}}
+	parent.AddChild(e)
+	return e
+}
+
+// Element::attachShadow succeeds on a valid shadow host name and on a valid
+// custom element name (Element::CanAttachShadowRoot, core/dom/element.cc:
+// 7505-7518 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The root is a node
+// of its own tree scope: its parent is null and it is not one of the host's
+// children (ShadowRoot, core/dom/shadow_root.h:59-84).
+func TestAttachShadowOnValidHost(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h>a<b>b</b></div><span id=h2></span><x-foo id=h3></x-foo>`)
+	for _, id := range []string{"h", "h2", "h3"} {
+		host := doc.Root.ElementByID(id)
+		children := slices.Clone(host.Children)
+		root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
+		if root == nil || msg != "" {
+			t.Fatalf("#%s: AttachShadow = %v, %q; want a root and no error", id, root, msg)
+		}
+		if host.GetShadowRoot() != root || root.Host() != host {
+			t.Errorf("#%s: host.GetShadowRoot() = %p, root.Host() = %p; want %p and %p", id, host.GetShadowRoot(), root.Host(), root, host)
+		}
+		node := root.Node()
+		if node == nil || node.Type != ShadowRootNode || !node.IsShadowRoot() || node.AsShadowRoot() != root {
+			t.Fatalf("#%s: root.Node() = %+v, want the ShadowRootNode of the root", id, node)
+		}
+		if !node.IsDocumentFragment() {
+			t.Errorf("#%s: a shadow root is a DocumentFragment", id)
+		}
+		if node.Parent != nil {
+			t.Errorf("#%s: the shadow root's parent is %v, want nil", id, node.Parent)
+		}
+		if !slices.Equal(host.Children, children) {
+			t.Errorf("#%s: attaching changed host.Children", id)
+		}
+		if host.AsShadowRoot() != nil || node.GetShadowRoot() != nil {
+			t.Errorf("#%s: the host is not a shadow root and the root is not a host", id)
+		}
+		if !root.IsOpen() || root.GetMode() != ShadowRootModeOpen || root.IsUserAgent() {
+			t.Errorf("#%s: mode = %v, want open", id, root.GetMode())
+		}
+		if !root.IsNamedSlotting() || root.IsManualSlotting() || root.GetSlotAssignmentMode() != SlotAssignmentModeNamed {
+			t.Errorf("#%s: slot assignment mode = %v, want named", id, root.GetSlotAssignmentMode())
+		}
+		if root.IsDeclarativeShadowRoot() || root.DelegatesFocus() || root.Serializable() || root.Clonable() {
+			t.Errorf("#%s: a default root is not declarative, focus delegating, serializable or clonable", id)
+		}
+		if host.OpenShadowRoot() != root || host.AuthorShadowRoot() != root {
+			t.Errorf("#%s: OpenShadowRoot / AuthorShadowRoot do not return the open root", id)
+		}
+	}
+	if !doc.MayContainShadowRoots() {
+		t.Error("Document.MayContainShadowRoots() = false after an attach")
+	}
+}
+
+// The ShadowRootInit members reach the root (Element::attachShadow,
+// core/dom/element.cc:7585-7609, and AttachShadowRootInternal, :7779-7799 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a closed root is not the
+// element's open root (Element::OpenShadowRoot, :7829-7832).
+func TestAttachShadowInit(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h></div>`)
+	host := doc.Root.ElementByID("h")
+	root, msg := doc.AttachShadow(host, ShadowRootInit{
+		Mode: "closed", DelegatesFocus: true, SlotAssignment: SlotAssignmentModeManual, Serializable: true, Clonable: true,
+	})
+	if root == nil {
+		t.Fatalf("AttachShadow failed: %q", msg)
+	}
+	if root.GetMode() != ShadowRootModeClosed || root.IsOpen() {
+		t.Errorf("mode = %v, want closed", root.GetMode())
+	}
+	if !root.IsManualSlotting() || root.IsNamedSlotting() {
+		t.Error("slot assignment mode is not manual")
+	}
+	if !root.DelegatesFocus() || !root.Serializable() || !root.Clonable() {
+		t.Error("delegatesFocus, serializable and clonable did not reach the root")
+	}
+	if host.OpenShadowRoot() != nil {
+		t.Error("OpenShadowRoot() returns a closed root")
+	}
+	if host.AuthorShadowRoot() != root || host.GetShadowRoot() != root {
+		t.Error("AuthorShadowRoot / GetShadowRoot do not return the closed root")
+	}
+}
+
+// attachShadow throws NotSupportedError with Blink's message on an element
+// that is neither a valid shadow host name nor a valid custom element name
+// (Element::ErrorMessageForAttachShadow, core/dom/element.cc:7520-7583 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAttachShadowOnInvalidHost(t *testing.T) {
+	doc := editingTestDoc(t, `<img id=i><select id=s></select><a id=a></a><font-face id=f></font-face>`)
+	for _, id := range []string{"i", "s", "a", "f"} {
+		host := doc.Root.ElementByID(id)
+		root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
+		if root != nil || msg != errAttachUnsupported {
+			t.Errorf("#%s: AttachShadow = %v, %q; want nil, %q", id, root, msg, errAttachUnsupported)
+		}
+		if host.GetShadowRoot() != nil {
+			t.Errorf("#%s: a failed attach left a shadow root", id)
+		}
+		if host.CanAttachShadowRoot() {
+			t.Errorf("#%s: CanAttachShadowRoot() = true", id)
+		}
+	}
+}
+
+func TestIsValidShadowHostName(t *testing.T) {
+	valid := []string{"article", "aside", "blockquote", "body", "div", "footer", "h1", "h2", "h3", "h4", "h5",
+		"h6", "header", "nav", "main", "p", "section", "span"}
+	for _, name := range valid {
+		if !IsValidShadowHostName(name) {
+			t.Errorf("IsValidShadowHostName(%q) = false", name)
+		}
+	}
+	for _, name := range []string{"img", "a", "select", "ul", "table", "html", "DIV", ""} {
+		if IsValidShadowHostName(name) {
+			t.Errorf("IsValidShadowHostName(%q) = true", name)
+		}
+	}
+}
+
+// A valid custom element name can host a shadow root only in the HTML
+// namespace, where the element is a custom element (CustomElement::
+// ShouldCreateCustomElement, core/html/custom/custom_element.cc:91-94 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A valid shadow host name is not
+// namespace checked: ShadowRootNamespaceCheck is off at that SHA
+// (Element::CanAttachShadowRoot, core/dom/element.cc:7505-7518).
+func TestCanAttachShadowRootNamespace(t *testing.T) {
+	custom := &Node{Type: ElementNode, TagName: "x-foo"}
+	if !custom.CanAttachShadowRoot() {
+		t.Error("an HTML <x-foo> cannot attach a shadow root")
+	}
+	custom.SetNamespaceURI(SVGNamespaceURI)
+	if custom.CanAttachShadowRoot() {
+		t.Error("an SVG <x-foo> can attach a shadow root")
+	}
+	div := &Node{Type: ElementNode, TagName: "div"}
+	div.SetNamespaceURI(SVGNamespaceURI)
+	if !div.CanAttachShadowRoot() {
+		t.Error("an SVG <div> cannot attach a shadow root")
+	}
+}
+
+// A second attachShadow fails (Element::ErrorMessageForAttachShadow,
+// core/dom/element.cc:7566-7581 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAttachShadowTwiceFails(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h></div>`)
+	host := doc.Root.ElementByID("h")
+	first := attachOpenShadow(t, doc, host)
+	for _, mode := range []string{"open", "closed"} {
+		root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: mode})
+		if root != nil || msg != errAttachAlreadyHosts {
+			t.Errorf("second AttachShadow(%s) = %v, %q; want nil, %q", mode, root, msg, errAttachAlreadyHosts)
+		}
+	}
+	if host.GetShadowRoot() != first {
+		t.Error("a failed attach replaced the shadow root")
+	}
+}
+
+// attachShadow over a declarative shadow root of the same mode removes the
+// root's children and returns that root, no longer declarative, so a third
+// call fails (Element::AttachShadowRootInternal, core/dom/element.cc:
+// 7770-7777, and Element::attachShadow, :7649-7674 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAttachShadowOverDeclarativeRoot(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h>light</div>`)
+	host := doc.Root.ElementByID("h")
+	if !attachDeclarativeShadow(doc, host, "open") {
+		t.Fatal("AttachDeclarativeShadowRoot failed")
+	}
+	declarative := host.GetShadowRoot()
+	if declarative == nil || !declarative.IsDeclarativeShadowRoot() || !declarative.IsOpen() {
+		t.Fatalf("declarative root = %+v, want an open declarative root", declarative)
+	}
+	child := appendElement(declarative.Node(), "p", "in-shadow")
+	light := slices.Clone(host.Children)
+
+	// A second declarative root is refused.
+	if attachDeclarativeShadow(doc, host, "open") {
+		t.Error("a second declarative shadow root attached")
+	}
+	const second = "A second declarative shadow root cannot be created on a host."
+	if _, msg := host.ErrorMessageForAttachShadow("open", true); msg != second {
+		t.Errorf("ErrorMessageForAttachShadow(open, declarative) = %q, want %q", msg, second)
+	}
+
+	root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
+	if root != declarative || msg != "" {
+		t.Fatalf("AttachShadow over a declarative root = %p, %q; want the same root %p", root, msg, declarative)
+	}
+	if len(root.Node().Children) != 0 || child.Parent != nil {
+		t.Errorf("the declarative root keeps %d children; its old child's parent is %v", len(root.Node().Children), child.Parent)
+	}
+	if root.IsDeclarativeShadowRoot() {
+		t.Error("the root is still declarative after attachShadow")
+	}
+	if !slices.Equal(host.Children, light) {
+		t.Error("attachShadow over a declarative root changed host.Children")
+	}
+	if again, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"}); again != nil || msg != errAttachAlreadyHosts {
+		t.Errorf("third AttachShadow = %v, %q; want nil, %q", again, msg, errAttachAlreadyHosts)
+	}
+}
+
+// attachShadow over a declarative shadow root of another mode fails and
+// leaves the root alone (Element::attachShadow, core/dom/element.cc:
+// 7649-7661 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAttachShadowModeMismatch(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h></div>`)
+	host := doc.Root.ElementByID("h")
+	if !attachDeclarativeShadow(doc, host, "closed") {
+		t.Fatal("AttachDeclarativeShadowRoot failed")
+	}
+	declarative := host.GetShadowRoot()
+	if declarative == nil {
+		t.Fatal("no declarative root")
+	}
+	child := appendElement(declarative.Node(), "p", "in-shadow")
+
+	const want = "The requested mode does not match the existing declarative shadow root's mode"
+	root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
+	if root != nil || msg != want {
+		t.Errorf("AttachShadow(open) over a closed declarative root = %v, %q; want nil, %q", root, msg, want)
+	}
+	if host.GetShadowRoot() != declarative || !declarative.IsDeclarativeShadowRoot() || child.Parent != declarative.Node() {
+		t.Error("the failed attach changed the declarative root")
+	}
+}
+
+// The shadowrootmode attribute's value compares ASCII case-insensitively, an
+// invalid one is refused, and so is a declarative attach on an element that
+// cannot host a root (Element::ErrorMessageForAttachShadow,
+// core/dom/element.cc:7538-7564 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// attachShadow's mode is an IDL enum, so Blink CHECKs that an invalid mode is
+// declarative; AttachShadow reports the same message.
+func TestErrorMessageForAttachShadowMode(t *testing.T) {
+	const invalid = `Invalid declarative shadowrootmode attribute value. Valid values are "open" and "closed".`
+	for mode, want := range map[string]ShadowRootMode{"open": ShadowRootModeOpen, "OPEN": ShadowRootModeOpen,
+		"closed": ShadowRootModeClosed, "Closed": ShadowRootModeClosed} {
+		doc := editingTestDoc(t, `<div id=h></div>`)
+		host := doc.Root.ElementByID("h")
+		if !attachDeclarativeShadow(doc, host, mode) || host.GetShadowRoot() == nil || host.GetShadowRoot().GetMode() != want {
+			t.Errorf("shadowrootmode=%q: root = %+v, want one of mode %v", mode, host.GetShadowRoot(), want)
+		}
+	}
+
+	doc := editingTestDoc(t, `<div id=h></div><img id=i>`)
+	host := doc.Root.ElementByID("h")
+	// U+017F folds to "s" under Unicode case folding, not under ASCII's.
+	for _, mode := range []string{"bogus", "", "clo\u017fed"} {
+		if _, msg := host.ErrorMessageForAttachShadow(mode, true); msg != invalid {
+			t.Errorf("ErrorMessageForAttachShadow(%q, declarative) = %q, want %q", mode, msg, invalid)
+		}
+		if attachDeclarativeShadow(doc, host, mode) || host.GetShadowRoot() != nil {
+			t.Errorf("a declarative shadow root with shadowrootmode=%q attached", mode)
+		}
+		if root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: mode}); root != nil || msg != invalid {
+			t.Errorf("AttachShadow(mode %q) = %v, %q; want nil, %q", mode, root, msg, invalid)
+		}
+	}
+	img := doc.Root.ElementByID("i")
+	if attachDeclarativeShadow(doc, img, "open") || img.GetShadowRoot() != nil {
+		t.Error("a declarative shadow root attached to <img>")
+	}
+}
+
+// A user-agent shadow root attaches to any element, once
+// (Element::EnsureUserAgentShadowRoot, core/dom/element.cc:7856-7865, and
+// the accessors at :7829-7854 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// Node::IsInUserAgentShadowRoot, core/dom/shadow_root.h:264-266).
+func TestEnsureUserAgentShadowRoot(t *testing.T) {
+	doc := editingTestDoc(t, `<img id=i>`)
+	img := doc.Root.ElementByID("i")
+	root := doc.EnsureUserAgentShadowRoot(img, SlotAssignmentModeNamed)
+	if root == nil {
+		t.Fatal("EnsureUserAgentShadowRoot returned nil")
+	}
+	if !root.IsUserAgent() || root.GetMode() != ShadowRootModeUserAgent || root.IsOpen() {
+		t.Errorf("mode = %v, want user-agent", root.GetMode())
+	}
+	if again := doc.EnsureUserAgentShadowRoot(img, SlotAssignmentModeNamed); again != root {
+		t.Error("a second EnsureUserAgentShadowRoot made another root")
+	}
+	if img.UserAgentShadowRoot() != root || img.GetShadowRoot() != root {
+		t.Error("UserAgentShadowRoot / GetShadowRoot do not return the root")
+	}
+	if img.AuthorShadowRoot() != nil || img.OpenShadowRoot() != nil {
+		t.Error("a user-agent root is reported as an author or open root")
+	}
+	inside := appendElement(root.Node(), "span", "alt")
+	if !inside.IsInUserAgentShadowRoot() {
+		t.Error("IsInUserAgentShadowRoot() = false inside a user-agent shadow tree")
+	}
+	if img.IsInUserAgentShadowRoot() {
+		t.Error("IsInUserAgentShadowRoot() = true for the host")
+	}
+
+	// Element::CreateUserAgentShadowRoot (core/dom/element.cc:7738-7742) is
+	// what an element that always has a root calls, as SVGUseElement's
+	// constructor does.
+	use := appendElement(img.Parent, "use", "u")
+	if created := doc.CreateUserAgentShadowRoot(use, SlotAssignmentModeManual); created == nil ||
+		!created.IsUserAgent() || !created.IsManualSlotting() || use.UserAgentShadowRoot() != created {
+		t.Errorf("CreateUserAgentShadowRoot = %+v, want the element's manual-slotting user-agent root", created)
+	}
+}
+
+// Element::AttachShadowRootInternal attaches without the attachShadow checks
+// and stores the root's members (core/dom/element.cc:7744-7817 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAttachShadowRootInternal(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h><i></i></div>`)
+	host := doc.Root.ElementByID("h")
+	root := doc.AttachShadowRootInternal(host, ShadowRootModeClosed, true, SlotAssignmentModeManual, true, true)
+	if root == nil || host.GetShadowRoot() != root || root.Host() != host {
+		t.Fatalf("AttachShadowRootInternal = %+v, want the host's root", root)
+	}
+	if root.GetMode() != ShadowRootModeClosed || !root.IsManualSlotting() || !root.DelegatesFocus() ||
+		!root.Serializable() || !root.Clonable() || root.IsDeclarativeShadowRoot() {
+		t.Errorf("the root's members were not stored: %+v", root)
+	}
+	if len(host.Children) != 1 {
+		t.Errorf("host has %d children, want its 1 light child", len(host.Children))
+	}
+}
+
+// nestedShadowDocument builds
+//
+//	<div id=outer> light: <i id=light>
+//	  #shadow-root: <div id=inner> light: <b id=inner-light>
+//	                  #shadow-root: <p id=deep>
+//	                <span id=sibling>
+type nestedShadowDocument struct {
+	doc                                            *Document
+	outer, light, inner, innerLight, deep, sibling *Node
+	outerRoot, innerRoot                           *ShadowRoot
+}
+
+func newNestedShadowDocument(t *testing.T) *nestedShadowDocument {
+	t.Helper()
+	d := &nestedShadowDocument{doc: editingTestDoc(t, `<div id=outer><i id=light></i></div>`)}
+	d.outer = d.doc.Root.ElementByID("outer")
+	d.light = d.doc.Root.ElementByID("light")
+	d.outerRoot = attachOpenShadow(t, d.doc, d.outer)
+	d.inner = appendElement(d.outerRoot.Node(), "div", "inner")
+	d.sibling = appendElement(d.outerRoot.Node(), "span", "sibling")
+	d.innerLight = appendElement(d.inner, "b", "inner-light")
+	d.innerRoot = attachOpenShadow(t, d.doc, d.inner)
+	d.deep = appendElement(d.innerRoot.Node(), "p", "deep")
+	return d
+}
+
+// Node::ContainingShadowRoot, OwnerShadowHost, ParentElementShadowRoot,
+// IsChildOfShadowHost and ParentOrShadowHostElement over nested shadow trees
+// (core/dom/node.cc:2109-2163 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A
+// shadow root's child has the host as its parent-or-host element, and the
+// document element has none: the document is not an element.
+func TestShadowTreeNavigation(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	body := d.outer.Parent
+	html := body.Parent
+	if html.TagName != "html" || html.Parent != d.doc.Root {
+		t.Fatalf("unexpected document shape: <%s> under <%s>", html.TagName, html.Parent.TagName)
+	}
+	for _, c := range []struct {
+		name                string
+		node                *Node
+		containing          *ShadowRoot
+		host                *Node
+		parentOrHost        *Node
+		parentOrHostElement *Node
+		parentRoot          *ShadowRoot
+	}{
+		{"html", html, nil, nil, d.doc.Root, nil, nil},
+		{"outer", d.outer, nil, nil, body, body, nil},
+		{"light", d.light, nil, nil, d.outer, d.outer, d.outerRoot},
+		{"outer root", d.outerRoot.Node(), d.outerRoot, d.outer, d.outer, d.outer, nil},
+		{"inner", d.inner, d.outerRoot, d.outer, d.outerRoot.Node(), d.outer, nil},
+		{"sibling", d.sibling, d.outerRoot, d.outer, d.outerRoot.Node(), d.outer, nil},
+		{"inner light", d.innerLight, d.outerRoot, d.outer, d.inner, d.inner, d.innerRoot},
+		{"inner root", d.innerRoot.Node(), d.innerRoot, d.inner, d.inner, d.inner, nil},
+		{"deep", d.deep, d.innerRoot, d.inner, d.innerRoot.Node(), d.inner, nil},
+	} {
+		if got := c.node.ContainingShadowRoot(); got != c.containing {
+			t.Errorf("%s: ContainingShadowRoot() = %p, want %p", c.name, got, c.containing)
+		}
+		if got := c.node.OwnerShadowHost(); got != c.host {
+			t.Errorf("%s: OwnerShadowHost() = %v, want %v", c.name, got, c.host)
+		}
+		if got := c.node.IsInShadowTree(); got != (c.containing != nil) {
+			t.Errorf("%s: IsInShadowTree() = %v", c.name, got)
+		}
+		if got := c.node.ParentOrShadowHostNode(); got != c.parentOrHost {
+			t.Errorf("%s: ParentOrShadowHostNode() = %v, want %v", c.name, got, c.parentOrHost)
+		}
+		if got := c.node.ParentOrShadowHostElement(); got != c.parentOrHostElement {
+			t.Errorf("%s: ParentOrShadowHostElement() = %v, want %v", c.name, got, c.parentOrHostElement)
+		}
+		if got := c.node.ParentElementShadowRoot(); got != c.parentRoot {
+			t.Errorf("%s: ParentElementShadowRoot() = %p, want %p", c.name, got, c.parentRoot)
+		}
+		if got := c.node.IsChildOfShadowHost(); got != (c.parentRoot != nil) {
+			t.Errorf("%s: IsChildOfShadowHost() = %v", c.name, got)
+		}
+		if c.node.IsInUserAgentShadowRoot() {
+			t.Errorf("%s: IsInUserAgentShadowRoot() = true in an author tree", c.name)
+		}
+	}
+}
+
+// Node::IsShadowIncludingInclusiveAncestorOf crosses shadow boundaries, which
+// Node::contains does not (core/dom/node.cc:1841-1868 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestIsShadowIncludingInclusiveAncestorOf(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	for _, c := range []struct {
+		name            string
+		ancestor, other *Node
+		want            bool
+	}{
+		{"self", d.deep, d.deep, true},
+		{"host of the tree", d.inner, d.deep, true},
+		{"host two trees up", d.outer, d.deep, true},
+		{"document", d.doc.Root, d.deep, true},
+		{"shadow root of the tree", d.innerRoot.Node(), d.deep, true},
+		{"outer shadow root", d.outerRoot.Node(), d.deep, true},
+		{"light child", d.outer, d.light, true},
+		{"sibling in the shadow tree", d.sibling, d.deep, false},
+		{"host's light child", d.light, d.inner, false},
+		{"descendant", d.deep, d.outer, false},
+	} {
+		if got := c.ancestor.IsShadowIncludingInclusiveAncestorOf(c.other); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+	if d.outer.Contains(d.deep) {
+		t.Error("Contains crosses a shadow boundary")
+	}
+}
+
+// Document.ShadowRoots lists the connected shadow roots in shadow-including
+// tree order: a host's root comes before the roots in its shadow tree, and
+// those before the roots under its light children. No Blink analog: Blink
+// reaches a shadow root that needs work through dirty bits. Document::
+// MayContainShadowRoots is sticky and counts any attach, a detached host's
+// included (SetContainsShadowRoot, core/dom/element.cc:7740, :7768 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDocumentShadowRoots(t *testing.T) {
+	doc := editingTestDoc(t, `<div></div>`)
+	if doc.MayContainShadowRoots() || len(doc.ShadowRoots()) != 0 {
+		t.Error("a document without shadow roots reports some")
+	}
+	attachOpenShadow(t, doc, &Node{Type: ElementNode, TagName: "div"})
+	if !doc.MayContainShadowRoots() || len(doc.ShadowRoots()) != 0 {
+		t.Errorf("after an attach on a detached host: MayContainShadowRoots() = %v, %d connected roots; want true, 0",
+			doc.MayContainShadowRoots(), len(doc.ShadowRoots()))
+	}
+
+	d := newNestedShadowDocument(t)
+	lightRoot := attachOpenShadow(t, d.doc, appendElement(d.light, "span", "light-host"))
+	got := d.doc.ShadowRoots()
+	want := []*ShadowRoot{d.outerRoot, d.innerRoot, lightRoot}
+	if !slices.Equal(got, want) {
+		t.Errorf("ShadowRoots() = %v, want %v", got, want)
+	}
+
+	d.outer.Parent.RemoveChild(d.outer)
+	if !d.doc.MayContainShadowRoots() || len(d.doc.ShadowRoots()) != 0 {
+		t.Errorf("after removing the host: MayContainShadowRoots() = %v, %d connected roots; want true, 0",
+			d.doc.MayContainShadowRoots(), len(d.doc.ShadowRoots()))
+	}
+}
+
+// Attaching a shadow root takes the host's children out of the flat tree,
+// which cancels their running CSS animations (Element::
+// CreateAndAttachShadowRoot calls RemovedFromFlatTree on every child of a
+// host in an active document, core/dom/element.cc:6630-6640 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The host keeps its own.
+func TestAttachShadowCancelsHostChildAnimations(t *testing.T) {
+	d := newModelDocument()
+	child := appendElement(d.div, "span", "child")
+	grandchild := appendElement(child, "b", "grandchild")
+	onHost := d.runningOn(d.div, "host")
+	onChild := d.runningOn(child, "child")
+	onGrandchild := d.runningOn(grandchild, "grandchild")
+	child.HasDisplayedStyle = true
+	d.frame(1)
+
+	root := attachOpenShadow(t, d.Document, d.div)
+	for _, a := range []*CSSAnimation{onChild, onGrandchild} {
+		wantPlayState(t, &a.Animation, AnimationPlayStateIdle)
+	}
+	wantPlayState(t, &onHost.Animation, AnimationPlayStateRunning)
+	if child.HasDisplayedStyle {
+		t.Error("the host's child keeps its displayed style")
+	}
+	if got := child.GetAnimations(); len(got) != 0 {
+		t.Errorf("the host's child keeps %d animations", len(got))
+	}
+
+	// A host inside a shadow tree is in the document too.
+	inner := appendElement(root.Node(), "div", "inner")
+	innerChild := appendElement(inner, "span", "inner-child")
+	onInnerChild := d.runningOn(innerChild, "inner-child")
+	attachOpenShadow(t, d.Document, inner)
+	wantPlayState(t, &onInnerChild.Animation, AnimationPlayStateIdle)
+}
+
+// Removing a host runs the removal steps in its shadow tree too
+// (ContainerNode::NotifyNodeRemoved recurses into each shadow root,
+// core/dom/container_node.cc:1408-1424 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and so does forgetting the
+// document's stored styles.
+func TestRemovedHostCancelsShadowTreeAnimations(t *testing.T) {
+	d := newModelDocument()
+	root := attachOpenShadow(t, d.Document, d.div)
+	inShadow := appendElement(root.Node(), "span", "in-shadow")
+	inShadow.ComputedStyle = "style"
+	animation := d.runningOn(inShadow, "a")
+	d.frame(1)
+
+	d.ForgetComputedStyles()
+	if inShadow.ComputedStyle != nil {
+		t.Error("ForgetComputedStyles keeps the style of a shadow tree's element")
+	}
+
+	inShadow.ComputedStyle = "style"
+	d.Root.RemoveChild(d.div)
+	wantPlayState(t, &animation.Animation, AnimationPlayStateIdle)
+	if inShadow.ComputedStyle != nil {
+		t.Error("the removed host's shadow tree keeps its stored style")
+	}
+}
+
+// Removing a host clears the focus of an element in its shadow tree
+// (Document::RemoveFocusedElementOfSubtree tests
+// IsShadowIncludingInclusiveAncestorOf, core/dom/document.cc:5742 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestNotifyNodeDetachedClearsFocusInShadowTree(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	d.doc.SetFocusedElement(d.deep)
+	if d.doc.FocusedElement != d.deep {
+		t.Fatal("could not focus an element in a shadow tree")
+	}
+	d.doc.NotifyNodeDetached(d.outer)
+	if d.doc.FocusedElement != nil {
+		t.Error("the focused element of a detached host's shadow tree keeps focus")
+	}
+}
+
+// A shadow root is never a child: InsertBeforeCommon asserts it
+// (core/dom/container_node.cc:578 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Inserting one from script
+// inserts its children, as for any DocumentFragment, which is the caller's
+// job (CollectChildrenAndRemoveFromOldParent, :168-184).
+func TestShadowRootIsNotInsertable(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h></div><div id=p><i id=ref></i></div>`)
+	root := attachOpenShadow(t, doc, doc.Root.ElementByID("h"))
+	parent := doc.Root.ElementByID("p")
+	ref := doc.Root.ElementByID("ref")
+
+	parent.AddChild(root.Node())
+	parent.InsertBefore(root.Node(), ref)
+	parent.InsertBefore(root.Node(), nil)
+	if len(parent.Children) != 1 || parent.Children[0] != ref {
+		t.Errorf("a shadow root was inserted: parent has %d children", len(parent.Children))
+	}
+	if root.Node().Parent != nil {
+		t.Error("the shadow root got a parent")
+	}
+}
+
+// Cloning a host clones its shadow root only when the root is clonable: the
+// copy then gets a root with the same mode and members and a deep clone of
+// the shadow tree, whether or not the host's own children are cloned
+// (Element::Clone step 6, core/dom/element.cc:1144-1213 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCloneNodeShadowRoot(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	clone := d.outer.CloneNode(true)
+	if clone.GetShadowRoot() != nil || clone.TreeScope() != nil {
+		t.Error("the clone of a host with a root that is not clonable has a shadow root or a tree scope")
+	}
+	if len(clone.Children) != 1 || clone.Children[0].TagName != "i" {
+		t.Errorf("the clone has %d children, want the host's one light child", len(clone.Children))
+	}
+
+	doc := editingTestDoc(t, `<div id=h><i></i></div>`)
+	host := doc.Root.ElementByID("h")
+	root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "closed", DelegatesFocus: true,
+		SlotAssignment: SlotAssignmentModeManual, Serializable: true, Clonable: true})
+	if root == nil {
+		t.Fatalf("AttachShadow failed: %q", msg)
+	}
+	appendElement(appendElement(root.Node(), "p", "in-shadow"), "b", "deep")
+	for _, deep := range []bool{true, false} {
+		clone := host.CloneNode(deep)
+		cloned := clone.GetShadowRoot()
+		if cloned == nil || cloned == root || cloned.Host() != clone {
+			t.Fatalf("deep=%v: the clone's shadow root = %p, want a new root on the clone", deep, cloned)
+		}
+		if cloned.GetMode() != ShadowRootModeClosed || !cloned.IsManualSlotting() || !cloned.DelegatesFocus() ||
+			!cloned.Serializable() || !cloned.Clonable() || cloned.IsDeclarativeShadowRoot() {
+			t.Errorf("deep=%v: the cloned root's members differ: %+v", deep, cloned)
+		}
+		if cloned.GetDocument() != doc {
+			t.Errorf("deep=%v: the cloned root is not in the host's document", deep)
+		}
+		tree := cloned.Node().Children
+		if len(tree) != 1 || tree[0] == root.Node().Children[0] || tree[0].TagName != "p" ||
+			tree[0].Parent != cloned.Node() || len(tree[0].Children) != 1 || tree[0].Children[0].TagName != "b" {
+			t.Errorf("deep=%v: the cloned shadow tree is not a deep copy of the original", deep)
+		}
+		if want := map[bool]int{true: 1, false: 0}[deep]; len(clone.Children) != want {
+			t.Errorf("deep=%v: the clone has %d light children, want %d", deep, len(clone.Children), want)
+		}
+	}
+
+	// A declarative root's clone is declarative.
+	doc = editingTestDoc(t, `<div id=h></div>`)
+	host = doc.Root.ElementByID("h")
+	if !doc.AttachDeclarativeShadowRoot(host, "open", false, SlotAssignmentModeNamed, false, true) {
+		t.Fatal("AttachDeclarativeShadowRoot failed")
+	}
+	if cloned := host.CloneNode(false).GetShadowRoot(); cloned == nil || !cloned.IsDeclarativeShadowRoot() || !cloned.IsOpen() {
+		t.Errorf("the clone of a declarative clonable root = %+v, want an open declarative root", cloned)
+	}
+}
