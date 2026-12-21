@@ -142,6 +142,13 @@ type Rule struct {
 	// between the element and the scoping root it matched in (MatchedRule
 	// proximity, element_rule_collector.cc:1433). cascadeProximity reads it.
 	proximity uint32
+
+	// treeOrder is set on a matched copy: the sequence number of the tree
+	// scope whose group of rules it was collected in
+	// (MatchedProperties::Data::tree_order, core/css/resolver/
+	// match_result.h:59 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; set by
+	// elementRuleCollector.sortAndTransferMatchedRules).
+	treeOrder uint16
 }
 
 // cascadeProximity is the rule's scope proximity in the cascade order;

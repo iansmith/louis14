@@ -790,17 +790,18 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// declaration ended up as the `revert` sentinel.
 	revertSnap := snapshotForAllRevert(finalStyle)
 
-	// Collect all matching rules from all stylesheets
-	allRules := make([]Rule, 0)
-
-	for _, stylesheet := range stylesheets {
-		matches := findMatchingRules(node, stylesheet, viewport.width, viewport.height, frame, styles)
-		allRules = append(allRules, matches...)
-	}
-
-	// Sort rules into cascade order: layer, specificity, scope proximity
+	// Collect the matching rules from all stylesheets, in cascade order:
+	// layer, specificity, scope proximity
 	layerOrder := buildLayerOrder(stylesheets)
-	sortCascadeOrder(allRules, func(name string) int { return layerPriority(name, layerOrder) })
+	collector := elementRuleCollector{
+		element:        node,
+		frame:          frame,
+		styles:         styles,
+		viewportWidth:  viewport.width,
+		viewportHeight: viewport.height,
+	}
+	matchAuthorRules(&collector, stylesheets, layerOrder)
+	allRules := collector.result
 
 	// Track which properties have been set with !important
 	importantProps := make(map[string]bool)
@@ -1802,8 +1803,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		applyScrollButtonUAStyle(finalStyle)
 	}
 
-	// Collect all matching rules for this pseudo-element
-	allRules := make([]Rule, 0)
 	// The originating element's style, which a ::scroll-button() rule's
 	// argument is read against.
 	var originating *Style
@@ -1811,51 +1810,25 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		originating = parentStyles[0]
 	}
 
-	for _, stylesheet := range stylesheets {
-		for _, rule := range stylesheet.Rules {
-			// Phase 22: Check media query (Kleene 3-valued — apply only when
-			// the result is definitely true; Unknown does not apply). Combines
-			// the rule's @media wrapper with any @import-level media-query-list
-			// (CSS Cascade 4 §3.1).
-			if !RuleMediaApplies(&rule, viewportWidth, viewportHeight) {
-				continue
-			}
-
-			// Check if this rule's selector matches the node AND has the right pseudo-element
-			rulePseudo := rule.Selector.PseudoElement
-
-			// Handle "descendant:" prefix - these pseudo-elements apply to descendants only
-			if actualPseudo, ok := strings.CutPrefix(rulePseudo, descendantPseudoElementPrefix); ok {
-				if pseudoElementRuleMatches(actualPseudo, pseudoElement, originating) {
-					// For descendant pseudo-elements, check if the node is a descendant of a matching element
-					// (not the matching element itself)
-					ancestor, ancestorFrame := node.Parent, frame.ancestorFrame(node.Parent)
-					for ancestor != nil {
-						if ancestorFrame != nil && ancestorFrame.element != ancestor {
-							ancestorFrame = nil // off the frame chain (a non-element parent)
-						}
-						if matched, ok := matchRule(ancestor, &rule, ancestorFrame); ok {
-							allRules = append(allRules, matched)
-							break
-						}
-						ancestor = ancestor.Parent
-						if ancestorFrame != nil {
-							ancestorFrame = ancestorFrame.parent // checked against ancestor above
-						}
-					}
-				}
-			} else if pseudoElementRuleMatches(rulePseudo, pseudoElement, originating) {
-				// Direct pseudo-element match
-				if matched, ok := matchRule(node, &rule, frame); ok {
-					allRules = append(allRules, matched)
-				}
-			}
-		}
-	}
-
-	// Sort rules into cascade order: layer, specificity, scope proximity
+	// Collect the matching rules for this pseudo-element, in cascade order:
+	// layer, specificity, scope proximity
 	layerOrder2 := buildLayerOrder(stylesheets)
-	sortCascadeOrder(allRules, func(name string) int { return layerPriority(name, layerOrder2) })
+	collector := elementRuleCollector{
+		element: node,
+		pseudoStyleRequest: &pseudoStyleRequest{
+			matches: func(rulePseudo string) bool {
+				return pseudoElementRuleMatches(rulePseudo, pseudoElement, originating)
+			},
+			rulesOfDescendants: true,
+		},
+		frame: frame,
+		// There are no ancestor styles here to evaluate a query against.
+		skipContainerQueries: true,
+		viewportWidth:        viewportWidth,
+		viewportHeight:       viewportHeight,
+	}
+	matchAuthorRules(&collector, stylesheets, layerOrder2)
+	allRules := collector.result
 
 	// Track which properties have been set with !important
 	importantProps := make(map[string]bool)
@@ -2612,76 +2585,28 @@ func applyTargetTextCascade(style *Style, authorSet map[string]bool, inheritedAu
 }
 
 // HasFirstLetterRules returns true if any stylesheet rules with ::first-letter
-// pseudo-element match the given node.
+// pseudo-element match the given node. A rule of the node's ancestors
+// (`section ::first-letter`) is not read.
 func HasFirstLetterRules(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
-	for _, stylesheet := range stylesheets {
-		for _, rule := range stylesheet.Rules {
-			if rule.Selector.PseudoElement != "first-letter" {
-				continue
-			}
-			if !RuleMediaApplies(&rule, viewportWidth, viewportHeight) {
-				continue
-			}
-			if _, ok := matchRule(node, &rule, nil); ok {
-				return true
-			}
-		}
-	}
-	return false
+	request := pseudoStyleRequest{matches: pseudoElementNamed("first-letter")}
+	return checkIfAnyPseudoElementRuleMatches(node, request, stylesheets, viewportWidth, viewportHeight)
 }
 
 // HasFirstLineRules returns true if any stylesheet rules with ::first-line
 // pseudo-element match the given node, indicating first-line styling is needed.
+// A rule of the node's ancestors (`section ::first-line`) is not read.
 func HasFirstLineRules(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
-	for _, stylesheet := range stylesheets {
-		for _, rule := range stylesheet.Rules {
-			if rule.Selector.PseudoElement != "first-line" {
-				continue
-			}
-			if !RuleMediaApplies(&rule, viewportWidth, viewportHeight) {
-				continue
-			}
-			if _, ok := matchRule(node, &rule, nil); ok {
-				return true
-			}
-		}
-	}
-	return false
+	request := pseudoStyleRequest{matches: pseudoElementNamed("first-line")}
+	return checkIfAnyPseudoElementRuleMatches(node, request, stylesheets, viewportWidth, viewportHeight)
 }
 
 // HasPseudoElementRules returns true if any stylesheet rules with the given
-// pseudo-element match the given node.
+// pseudo-element match the given node: node itself, or one of its ancestors
+// when a descendant combinator comes before the pseudo-element
+// (descendantPseudoElementPrefix).
 func HasPseudoElementRules(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
-	for _, stylesheet := range stylesheets {
-		for i := range stylesheet.Rules {
-			rule := &stylesheet.Rules[i]
-			pseudo, ofDescendants := strings.CutPrefix(rule.Selector.PseudoElement, descendantPseudoElementPrefix)
-			if pseudo == pseudoElement && pseudoElementRuleApplies(node, rule, ofDescendants, viewportWidth, viewportHeight) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// pseudoElementRuleApplies reports whether rule, a pseudo-element rule
-// whose media query is checked here, has a selector that matches node: node
-// itself, or one of its ancestors when a descendant combinator comes before
-// the pseudo-element (ofDescendants; descendantPseudoElementPrefix).
-func pseudoElementRuleApplies(node *html.Node, rule *Rule, ofDescendants bool, viewportWidth, viewportHeight float64) bool {
-	if !RuleMediaApplies(rule, viewportWidth, viewportHeight) {
-		return false
-	}
-	if !ofDescendants {
-		_, ok := matchRule(node, rule, nil)
-		return ok
-	}
-	for ancestor := node.Parent; ancestor != nil; ancestor = ancestor.Parent {
-		if _, ok := matchRule(ancestor, rule, nil); ok {
-			return true
-		}
-	}
-	return false
+	request := pseudoStyleRequest{matches: pseudoElementNamed(pseudoElement), rulesOfDescendants: true}
+	return checkIfAnyPseudoElementRuleMatches(node, request, stylesheets, viewportWidth, viewportHeight)
 }
 
 // containsCurrentColorToken reports whether s contains a `currentcolor`
