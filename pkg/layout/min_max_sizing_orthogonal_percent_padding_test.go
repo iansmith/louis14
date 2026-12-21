@@ -27,17 +27,40 @@ func TestOrthogonalChildPercentPaddingInShrinkToFit(t *testing.T) {
 	}
 }
 
-// With content, the float is as wide as the child measured without its
-// percentage padding, and the child's padding is then that percentage of the
-// float's width.
+// With content, the shrink-to-fit box is as wide as the child measured
+// without its percentage padding, whichever container measures it: a block,
+// a line (the inline-block), a flex container or a grid. A parallel flex
+// item's padding is measured the same way (measureFlexMinMax).
+func TestChildPercentPaddingInIntrinsicMeasure(t *testing.T) {
+	const inner = `<div style="width:50px;height:20px"></div>`
+	for _, c := range []struct{ name, src string }{
+		{"orthogonal block", `<div id="f" style="float:left"><div style="writing-mode:vertical-rl;padding:10%">` + inner + `</div></div>`},
+		{"orthogonal inline-block", `<div id="f" style="float:left"><span style="display:inline-block;writing-mode:vertical-rl;padding:10%">` + inner + `</span></div>`},
+		{"orthogonal flex item", `<div id="f" style="float:left;display:flex"><div style="writing-mode:vertical-rl;padding:10%">` + inner + `</div></div>`},
+		{"orthogonal grid item", `<div id="f" style="float:left;display:grid"><div style="writing-mode:vertical-rl;padding:10%">` + inner + `</div></div>`},
+		{"parallel flex item", `<div id="f" style="float:left;display:flex"><div style="padding:10%">` + inner + `</div></div>`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := findBoxByID(layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0">`+c.src), "f")
+			if f == nil {
+				t.Fatal("missing #f")
+			}
+			if f.Width != 50 {
+				t.Errorf("shrink-to-fit width = %v, want 50", f.Width)
+			}
+		})
+	}
+}
+
+// The child's padding is then that percentage of the shrink-to-fit width.
 func TestOrthogonalChildPercentPaddingResolvesAgainstShrinkToFitWidth(t *testing.T) {
 	root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0"><div id="f" style="float:left">`+
 		`<div id="c" style="writing-mode:vertical-rl;padding:10%"><div style="width:50px;height:20px"></div></div></div>`)
-	f, c := findBoxByID(root, "f"), findBoxByID(root, "c")
-	if f == nil || c == nil {
-		t.Fatal("missing #f/#c")
+	c := findBoxByID(root, "c")
+	if c == nil {
+		t.Fatal("missing #c")
 	}
-	if f.Width != 50 || c.Padding.Left != 5 || c.Padding.Top != 5 {
-		t.Errorf("float width = %v, child padding left/top = %v/%v, want 50, 5/5", f.Width, c.Padding.Left, c.Padding.Top)
+	if c.Padding.Left != 5 || c.Padding.Top != 5 {
+		t.Errorf("child padding left/top = %v/%v, want 5/5", c.Padding.Left, c.Padding.Top)
 	}
 }
