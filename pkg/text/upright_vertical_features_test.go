@@ -126,3 +126,74 @@ func TestUprightVerticalMeasurementsAgreeWithShape(t *testing.T) {
 		t.Errorf("MeasureTextVertical = %v, want %v", got, want)
 	}
 }
+
+// notoSerifUpright returns a Font of the bundled Noto Serif and the upright
+// advance of each of its glyphs at size: it has no vmtx.
+func notoSerifUpright(t *testing.T, size float64) (*Font, float64) {
+	t.Helper()
+	serif := bundled("NotoSerif-Regular.ttf")
+	h := UprightVerticalAdvances("f", size, serif, nil)[0]
+	if h <= 0 {
+		t.Fatalf("test premise: Noto Serif's upright advance = %v, want > 0", h)
+	}
+	return DefaultFontConfig().NewFontForPath(serif), h
+}
+
+// A cluster of a shape result is the characters its glyphs stand for
+// together, with the glyphs' advance (ShapeResult::ForEachGraphemeClusters,
+// platform/fonts/shaping/shape_result.cc:872-953 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An author ligature feature
+// makes one cluster of "ffi" in Noto Serif, where the top-to-bottom shape
+// has no ligatures of its own, and a base letter and its combining mark are
+// one cluster.
+func TestShapeResultClusters_UprightVertical(t *testing.T) {
+	const size = 20
+	f, h := notoSerifUpright(t, size)
+	liga := []textshape.FontFeature{ff("liga", 1)}
+	for _, tc := range []struct {
+		name, text string
+		features   []textshape.FontFeature
+		want       []ShapeResultCluster
+	}{
+		{"empty", "", nil, nil},
+		{"no features", "ffi", nil, []ShapeResultCluster{{0, 1, h}, {1, 2, h}, {2, 3, h}}},
+		{"liga 1", "ffi", liga, []ShapeResultCluster{{0, 3, h}}},
+		{"liga 1, then a letter", "ffix", liga, []ShapeResultCluster{{0, 3, h}, {3, 4, h}}},
+		{"combining mark", "e\u0301x", nil, []ShapeResultCluster{{0, 3, h}, {3, 4, h}}},
+	} {
+		if got := f.ShapeUprightVertical(tc.text, size, tc.features).Clusters(); !slices.Equal(got, tc.want) {
+			t.Errorf("%s: clusters of %q = %v, want %v", tc.name, tc.text, got, tc.want)
+		}
+	}
+}
+
+// The clusters are in the text's order whatever the run's direction.
+func TestShapeResultClusters_RightToLeft(t *testing.T) {
+	f := DefaultFontConfig().NewFontForPath(bundled("LiberationSerif-Regular.ttf"))
+	const size, alef, bet = 20, "\u05D0", "\u05D1"
+	rtl := func(s string) *ShapeResult {
+		return f.Shape(s, []DirectionRun{{Start: 0, End: len(s), RTL: true}}, size, nil)
+	}
+	a, b := rtl(alef).Width, rtl(bet).Width
+	if a <= 0 || b <= 0 || a == b {
+		t.Fatalf("test premise: alef and bet advance by %v and %v, want two different advances", a, b)
+	}
+	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{0, 2, a}, {2, 4, b}}; !slices.Equal(got, want) {
+		t.Errorf("clusters = %v, want %v", got, want)
+	}
+}
+
+// The upright width is that of the shape with the features, and each
+// feature list has its own cached width: "ffi" is three advances, and one
+// with an author ligature feature.
+func TestMeasureTextVerticalTakesFeatures(t *testing.T) {
+	const size = 20
+	f, advance := notoSerifUpright(t, size)
+	h := layoutunit.FromFloat64Ceil(advance)
+	if got, want := f.MeasureTextVertical("ffi", size, nil), h.Add(h).Add(h); got != want {
+		t.Errorf("MeasureTextVertical(ffi) = %v, want %v", got, want)
+	}
+	if got := f.MeasureTextVertical("ffi", size, []textshape.FontFeature{ff("liga", 1)}); got != h {
+		t.Errorf("MeasureTextVertical(ffi, liga 1) = %v, want %v", got, h)
+	}
+}

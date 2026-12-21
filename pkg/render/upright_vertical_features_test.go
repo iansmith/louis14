@@ -61,33 +61,39 @@ func TestShapingFeatures_UprightVertical(t *testing.T) {
 	}
 }
 
-// paintUprightFancy paints s upright in a vertical line, in WPT's
-// FontWithFancyFeatures.otf with the font-feature-settings value settings
-// ("" for none), and returns the pixels.
-func paintUprightFancy(t *testing.T, s, settings string) []byte {
+// paintUpright paints s upright in a vertical line, in the font file that
+// fetch reads, with the font-feature-settings value settings ("" for
+// none), and returns the pixels.
+func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings string) []byte {
 	t.Helper()
 	const size = 64
-	target := image.NewRGBA(image.Rect(0, 0, size+16, size+16))
+	target := image.NewRGBA(image.Rect(0, 0, 4*size, 6*size))
 	r := NewRendererForImage(target)
-	src := []css.FontFaceSrcValue{{URL: css.CSSURIValue{Data: css.URLData{Relative: "FontWithFancyFeatures.otf", Absolute: "FontWithFancyFeatures.otf"}}}}
+	src := []css.FontFaceSrcValue{{URL: css.CSSURIValue{Data: css.URLData{Relative: file, Absolute: file}}}}
 	r.SetFonts(text.DefaultFontConfig().WithUserFontFaces([]css.FontFaceRule{
-		{Family: "LOU1231-Fancy", Src: src, Weight: "normal", Style: "normal"},
-	}, func(url string) ([]byte, error) {
-		return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
-	}))
+		{Family: "LOU1231", Src: src, Weight: "normal", Style: "normal"},
+	}, fetch))
 	t.Cleanup(r.closeTempFonts)
 	style := css.NewStyle()
 	for k, v := range map[string]string{
-		"font-family": "LOU1231-Fancy", "font-size": "64px", "writing-mode": "vertical-rl", "text-orientation": "upright",
+		"font-family": "LOU1231", "font-size": "64px", "writing-mode": "vertical-rl", "text-orientation": "upright",
 	} {
 		style.Properties[k] = v
 	}
 	if settings != "" {
 		style.Properties["font-feature-settings"] = settings
 	}
-	layer := newPaintLayer(&layout.Box{Style: style, Text: s, X: 8, Y: 8, Width: size, Height: size, IsVerticalText: true})
+	layer := newPaintLayer(&layout.Box{Style: style, Text: s, X: 8, Y: 8, Width: 2 * size, Height: 5 * size, IsVerticalText: true})
 	r.drawTextSegment(layer, textProperOnly)
 	return target.Pix
+}
+
+// paintUprightFancy is paintUpright in WPT's FontWithFancyFeatures.otf.
+func paintUprightFancy(t *testing.T, s, settings string) []byte {
+	t.Helper()
+	return paintUpright(t, "FontWithFancyFeatures.otf", func(url string) ([]byte, error) {
+		return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
+	}, s, settings)
 }
 
 // TestDrawUprightVerticalText_DrawsTheVertGlyph (css-fonts/font-default-04):
@@ -118,6 +124,33 @@ func TestDrawUprightVerticalText_DrawsTheVertGlyph(t *testing.T) {
 	} {
 		if got := paintUprightFancy(t, tc.text, tc.settings); !bytes.Equal(got, tc.want) {
 			t.Errorf("upright %q with font-feature-settings %q does not paint %s", tc.text, tc.settings, tc.wantName)
+		}
+	}
+}
+
+// TestDrawUprightVerticalText_DrawsEachClusterOnce: the upright paint loop
+// draws a cluster of the top-to-bottom shape in one cell, not one cell for
+// each of its characters: Blink paints the glyphs of the shape result
+// (ShapeResultBloberizer::FillGlyphsNG, platform/fonts/shaping/
+// shape_result_bloberizer.cc:520-560 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). "ffi" with an author ligature
+// feature is the one glyph of U+FB03 in Noto Serif, and a letter with its
+// combining mark is the glyph of the precomposed letter.
+func TestDrawUprightVerticalText_DrawsEachClusterOnce(t *testing.T) {
+	paint := func(s, settings string) []byte {
+		return paintUpright(t, "NotoSerif-Regular.ttf", repoFontFetcher, s, settings)
+	}
+	for _, tc := range []struct{ name, text, settings, same string }{
+		{"author ligature", "ffi", `"liga" 1`, "\uFB03"},
+		{"combining mark", "e\u0301", "", "\u00E9"},
+	} {
+		// A second character follows the cluster, in the next cell.
+		want := paint(tc.same+"x", tc.settings)
+		if bytes.Equal(want, paint(tc.same, tc.settings)) {
+			t.Fatalf("%s: test premise: %+q paints the same with and without an x after it", tc.name, tc.same)
+		}
+		if got := paint(tc.text+"x", tc.settings); !bytes.Equal(got, want) {
+			t.Errorf("%s: upright %+q does not paint as %+q does", tc.name, tc.text+"x", tc.same+"x")
 		}
 	}
 }
