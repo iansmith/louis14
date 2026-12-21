@@ -26,11 +26,11 @@ type scopedStyleResolver struct {
 // documentSheets is the document scope's active sheets, which the callers
 // hold; those of a shadow tree are looked up from the scope.
 func scopedResolverFor(element *html.Node, documentSheets []*Stylesheet, viewportWidth, viewportHeight float64) *scopedStyleResolver {
-	r := &scopedStyleResolver{scope: element.OriginatingTreeScope(), activeStyleSheets: documentSheets}
-	if r.scope != nil && r.scope.RootNode().IsShadowRoot() {
-		r.activeStyleSheets = parsedStylesheets(TreeScopeStyleSheetContents(r.scope), NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight)))
+	scope := element.OriginatingTreeScope()
+	if scope != nil && scope.RootNode().IsShadowRoot() {
+		return shadowTreeResolver(scope, viewportWidth, viewportHeight)
 	}
-	return r
+	return &scopedStyleResolver{scope: scope, activeStyleSheets: documentSheets}
 }
 
 // collectMatchingElementScopeRules mirrors ScopedStyleResolver::
@@ -38,6 +38,31 @@ func scopedResolverFor(element *html.Node, documentSheets []*Stylesheet, viewpor
 // 304-313).
 func (r *scopedStyleResolver) collectMatchingElementScopeRules(c *elementRuleCollector) {
 	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope})
+}
+
+// shadowHostResolverFor returns the resolver of the shadow tree element
+// hosts, nil when it hosts none (Element::GetShadowRoot and
+// ShadowRoot::GetScopedStyleResolver in MatchHostRules,
+// resolver/style_resolver.cc:716-722).
+func shadowHostResolverFor(element *html.Node, viewportWidth, viewportHeight float64) *scopedStyleResolver {
+	root := element.GetShadowRoot()
+	if root == nil {
+		return nil
+	}
+	return shadowTreeResolver(&root.TreeScope, viewportWidth, viewportHeight)
+}
+
+// shadowTreeResolver returns the resolver of scope, a shadow tree's.
+func shadowTreeResolver(scope *html.TreeScope, viewportWidth, viewportHeight float64) *scopedStyleResolver {
+	evaluator := NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight))
+	return &scopedStyleResolver{scope: scope, activeStyleSheets: parsedStylesheets(TreeScopeStyleSheetContents(scope), evaluator)}
+}
+
+// collectMatchingShadowHostRules mirrors ScopedStyleResolver::
+// CollectMatchingShadowHostRules (resolver/scoped_style_resolver.cc:
+// 315-321).
+func (r *scopedStyleResolver) collectMatchingShadowHostRules(c *elementRuleCollector) {
+	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope, takes: (*Rule).mayMatchShadowHost})
 }
 
 // layerOrder is the layer order of the scope's sheets (cascade_layer_map_).

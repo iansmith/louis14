@@ -683,10 +683,11 @@ func sortCascadeOrder(rules []Rule) {
 
 // importantCascadeOrder returns the rules that have !important
 // declarations, in the order those cascade: rules, which is in cascade
-// order, with the layers reversed. The earliest-declared layer takes the
-// highest important precedence, and unlayered rules sit below every layer
-// (CSS Cascade 5 §6.4.1 step 4; CascadePriority's EncodeLayerOrder,
-// core/css/resolver/cascade_priority.h:45-51 @
+// order, with the tree scopes and the layers reversed. The innermost scope
+// wins (CSS Cascade 5 §6.1, "Context"), and in a scope the
+// earliest-declared layer, unlayered rules sitting below every layer
+// (§6.4.1 step 4; CascadePriority's EncodeTreeOrder and EncodeLayerOrder,
+// core/css/resolver/cascade_priority.h:33-51 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func importantCascadeOrder(rules []Rule) []Rule {
 	important := make([]Rule, 0, len(rules))
@@ -696,9 +697,79 @@ func importantCascadeOrder(rules []Rule) []Rule {
 		}
 	}
 	sort.SliceStable(important, func(i, j int) bool {
-		return important[i].layerPriority > important[j].layerPriority
+		a, b := &important[i], &important[j]
+		if a.treeOrder != b.treeOrder {
+			return a.treeOrder > b.treeOrder
+		}
+		return a.layerPriority > b.layerPriority
 	})
 	return important
+}
+
+// cascadeLayerKey identifies a cascade layer of an element's rules: the
+// layer's priority in the tree scope of that tree order. Mirrors
+// CascadePriority::ForLayerComparison (core/css/resolver/
+// cascade_priority.h:185-208 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// for the author rules.
+type cascadeLayerKey struct {
+	treeOrder     uint16
+	layerPriority int
+}
+
+// revertLayerResolver resolves the `revert-layer` values a layer's rules
+// leave in style as the cascade goes from layer to layer: each stands for
+// the value the layers below gave the property (CSS Cascade 5 §6.1.3), so it
+// must be gone before the next layer applies. The layers below are those of
+// the normal declarations' order, for an !important declaration too, and
+// the layers of an inner tree scope are below those of an outer one. Mirrors
+// StyleCascade::ResolveRevertLayer (core/css/resolver/style_cascade.cc:
+// 1558-1574 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which searches the
+// declarations of the property instead.
+type revertLayerResolver struct {
+	style *Style
+	// origin is the style before any author rule, what `revert` goes to.
+	origin allShorthandRevertSnapshot
+	// starts holds the style at the start of each layer entered. The normal
+	// pass enters every layer first.
+	starts map[cascadeLayerKey]allShorthandRevertSnapshot
+	// layer is the layer being applied, and start its starts entry: the
+	// style before any author rule while no layer was entered.
+	layer   cascadeLayerKey
+	entered bool
+	start   allShorthandRevertSnapshot
+}
+
+func newRevertLayerResolver(style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
+	return &revertLayerResolver{
+		style:  style,
+		origin: origin,
+		starts: map[cascadeLayerKey]allShorthandRevertSnapshot{},
+		start:  snapshotForAllRevert(style),
+	}
+}
+
+// enterLayerOf is called before each rule is applied, a pass's rules in
+// cascade order.
+func (r *revertLayerResolver) enterLayerOf(rule *Rule) {
+	layer := cascadeLayerKey{rule.treeOrder, rule.layerPriority}
+	if r.entered && layer == r.layer {
+		return
+	}
+	r.leaveLayer()
+	start, ok := r.starts[layer]
+	if !ok {
+		start = snapshotForAllRevert(r.style)
+		r.starts[layer] = start
+	}
+	r.layer, r.entered, r.start = layer, true, start
+}
+
+// leaveLayer is called after the last rule of a pass.
+func (r *revertLayerResolver) leaveLayer() {
+	if r.entered {
+		resolveRevertLayerOnly(r.style, r.origin, r.start)
+		r.entered = false
+	}
 }
 
 // cascadeOrderLess orders two matched rules of one tree scope for the
@@ -821,98 +892,36 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	//
-	// CSS Cascade 5 §6.1.3 (`revert-layer`): each cascade layer needs its
-	// own start-of-layer snapshot, AND any `revert-layer` declaration left
-	// behind by a layer's rules must be resolved against THAT layer's
-	// snapshot before crossing into the next layer. Otherwise the next
-	// layer's snapshot captures the literal `revert-layer` sentinel rather
-	// than the cascaded value the spec wants. The fixup is invariant for
-	// the chained pattern in revert-layer-007 where consecutive layers
-	// each contain `revert-layer`.
-	//
-	// The per-layer snapshots are ALSO recorded in `layerSnapshots` keyed
-	// by the rule's LayerName so the !important pass below — which iterates
-	// in REVERSED layer order — can resolve revert-layer against the same
-	// "start of layer L in declaration order" baseline. CSS Cascade 5's
-	// revert-layer semantics ignore the importance-pass reversal: an
-	// !important `revert-layer` in layer L still rolls back to the
-	// declaration-order predecessor's value, not to the next-lower
-	// important-pass layer (revert-layer-005).
-	layerSnap := snapshotForAllRevert(finalStyle)
-	layerSnapshots := make(map[string]allShorthandRevertSnapshot)
-	currentLayerPriority := -1
-	for _, rule := range allRules {
-		if rule.layerPriority != currentLayerPriority {
-			// Crossing a layer boundary: resolve revert-layer against the
-			// snapshot of the layer we're LEAVING, then take a fresh
-			// snapshot for the layer we're ENTERING and stash it under
-			// the entering layer's name.
-			if currentLayerPriority != -1 {
-				resolveRevertLayerOnly(finalStyle, revertSnap, layerSnap)
-			}
-			layerSnap = snapshotForAllRevert(finalStyle)
-			layerSnapshots[rule.LayerName] = layerSnap
-			currentLayerPriority = rule.layerPriority
+	// `revert-layer` in a layer's rules is resolved before the next layer's
+	// apply (revertLayerResolver).
+	layers := newRevertLayerResolver(finalStyle, revertSnap)
+	applyRules := func(rules []Rule, important bool, rank int8) {
+		for i := range rules {
+			rule := &rules[i]
+			layers.enterLayerOf(rule)
+			visitedOnly := selectorMatchesVisited(rule.Selector)
+			applyDeclarationPass(finalStyle, rule.DeclarationResult, important, importantProps, nil, func(property, value string) {
+				applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
+				finalStyle.setCascadePosition(property, rank)
+			})
 		}
-		visitedOnly := selectorMatchesVisited(rule.Selector)
-		applyDeclarationPass(finalStyle, rule.DeclarationResult, false, importantProps, nil, func(property, value string) {
-			applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
-			finalStyle.setCascadePosition(property, cascadeRankAuthorNormal)
-		})
+		layers.leaveLayer()
 	}
-	// Final layer's revert-layer entries — resolve against the snapshot of
-	// the last layer iterated. resolveCSSWideKeywords below still handles
-	// any leftover entries (e.g. revert-layer in inline styles or where no
-	// layer was active) using the same snapshot.
-	if currentLayerPriority != -1 {
-		resolveRevertLayerOnly(finalStyle, revertSnap, layerSnap)
-	}
+	applyRules(allRules, false, cascadeRankAuthorNormal)
+	// Any entry left over below (e.g. revert-layer where no layer was
+	// active) goes to the start of the last layer.
+	layerSnap := layers.start
 
-	// Apply !important declarations (second pass). CSS Cascade 5 §6.4.1
-	// step 4: the layer order is REVERSED for the important origin —
-	// declarations in the earliest-declared layer have the HIGHEST
-	// important precedence, and unlayered/important sits at the BOTTOM of
-	// the important bucket. Within a layer the normal specificity order
-	// still applies.
-	//
-	// `revert-layer` inside !important still references the
-	// declaration-order predecessor layer's value (NOT the next-lower
-	// layer in the importance-reversed order). We re-use the per-layer
-	// snapshots `layerSnapshots` captured during the normal pass above —
-	// each entry is the cascade state at the start of that layer's
-	// declaration-order processing, which is exactly what revert-layer
-	// (in either pass) should restore. Mirrors Blink's
-	// CSSRevertLayerValue::Resolve at SHA 4883d11fef which looks up the
-	// declaration-layer snapshot regardless of which pass is active.
+	// Apply the !important declarations, in their reversed order
+	// (importantCascadeOrder). Those of an inner tree scope, a :host rule's,
+	// come after the style attribute's, which belongs to the element's own
+	// scope; they take its rank, above the author's.
 	importantRules := importantCascadeOrder(allRules)
-	currentImportantLayerPri := -1
-	var currentImportantLayerSnap allShorthandRevertSnapshot
-	flushImportantLayer := func() {
-		if currentImportantLayerSnap != nil {
-			resolveRevertLayerOnly(finalStyle, revertSnap, currentImportantLayerSnap)
-		}
+	inner := slices.IndexFunc(importantRules, func(rule Rule) bool { return rule.treeOrder < collector.elementTreeOrder })
+	if inner < 0 {
+		inner = len(importantRules)
 	}
-	for _, rule := range importantRules {
-		if rule.layerPriority != currentImportantLayerPri {
-			flushImportantLayer()
-			// Look up the start-of-layer snapshot captured during the
-			// normal pass. Fall back to the post-normal-pass state for
-			// the unlayered/important bucket (no entry was recorded for
-			// "" if there were no unlayered normal rules).
-			snap, ok := layerSnapshots[rule.LayerName]
-			if !ok {
-				snap = snapshotForAllRevert(finalStyle)
-			}
-			currentImportantLayerSnap = snap
-			currentImportantLayerPri = rule.layerPriority
-		}
-		visitedOnly := selectorMatchesVisited(rule.Selector)
-		applyDeclarationPass(finalStyle, rule.DeclarationResult, true, importantProps, nil, func(property, value string) {
-			applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
-			finalStyle.setCascadePosition(property, cascadeRankAuthorImportant)
-		})
-	}
-	flushImportantLayer()
+	applyRules(importantRules[:inner], true, cascadeRankAuthorImportant)
 
 	// Inline styles have highest specificity (specificity = 1000).
 	// CSS Cascade 5 §6.4.1 step 3 places the style-attribute origin between
@@ -935,6 +944,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		applyInlineDeclarations(finalStyle, inline, importantProps, finalStyle.setCascadePosition)
 		resolveRevertLayerOnly(finalStyle, revertSnap, preInlineSnap)
 	}
+	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
 	// Every declaration is cascaded and the custom properties are final:
 	// resolve pending substitutions before the CSS-wide keywords they may
@@ -1946,15 +1956,9 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// Capture the pre-author baseline for `revert` resolution (mirrors
 	// ComputeStyle). For pseudo-elements there's no UA + presentational pass
 	// — the inheritance-only initialisation above is the closest analog —
-	// so this snapshot is the inherited-only baseline. `revert-layer` uses
-	// per-layer snapshots captured during iteration; layerSnapshots is
-	// populated during the normal pass and reused by the !important pass
-	// (CSS Cascade 5 §6.1.3 — see the matching block in ComputeStyle for
-	// the full rationale).
+	// so this snapshot is the inherited-only baseline.
 	pseudoOriginSnap := snapshotForAllRevert(finalStyle)
-	pseudoLayerSnap := snapshotForAllRevert(finalStyle)
-	pseudoLayerSnapshots := make(map[string]allShorthandRevertSnapshot)
-	currentLayerPriority := -1
+	layers := newRevertLayerResolver(finalStyle, pseudoOriginSnap)
 
 	// Apply rules in order (normal declarations first). Within a rule, `all`
 	// runs before sibling longhand declarations so author idiom
@@ -1962,56 +1966,22 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// same ordering rationale. The visited-link filter applies here too,
 	// though :visited pseudo-elements are unusual (typically pseudo-elements
 	// don't combine with :visited in practice).
-	for _, rule := range allRules {
-		if rule.layerPriority != currentLayerPriority {
-			if currentLayerPriority != -1 {
-				resolveRevertLayerOnly(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
-			}
-			pseudoLayerSnap = snapshotForAllRevert(finalStyle)
-			pseudoLayerSnapshots[rule.LayerName] = pseudoLayerSnap
-			currentLayerPriority = rule.layerPriority
+	applyRules := func(rules []Rule, important bool, rank int8) {
+		for i := range rules {
+			rule := &rules[i]
+			layers.enterLayerOf(rule)
+			visitedOnly := selectorMatchesVisited(rule.Selector)
+			applyDeclarationPass(finalStyle, rule.DeclarationResult, important, importantProps, pseudoAllowed, func(property, value string) {
+				applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
+				finalStyle.setCascadePosition(property, rank)
+				recordPseudoAuthor(property)
+			})
 		}
-		visitedOnly := selectorMatchesVisited(rule.Selector)
-		applyDeclarationPass(finalStyle, rule.DeclarationResult, false, importantProps, pseudoAllowed, func(property, value string) {
-			applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
-			finalStyle.setCascadePosition(property, cascadeRankAuthorNormal)
-			recordPseudoAuthor(property)
-		})
+		layers.leaveLayer()
 	}
-	if currentLayerPriority != -1 {
-		resolveRevertLayerOnly(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
-	}
-
-	// Apply !important declarations in REVERSED layer order per CSS Cascade
-	// 5 §6.4.1 step 4. Reuse the normal-pass per-layer snapshots for any
-	// revert-layer encountered (declaration-order semantics — see the
-	// matching block in ComputeStyle).
-	pseudoImportantRules := importantCascadeOrder(allRules)
-	pseudoCurrentImportantPri := -1
-	var pseudoCurrentImportantSnap allShorthandRevertSnapshot
-	pseudoFlushImportant := func() {
-		if pseudoCurrentImportantSnap != nil {
-			resolveRevertLayerOnly(finalStyle, pseudoOriginSnap, pseudoCurrentImportantSnap)
-		}
-	}
-	for _, rule := range pseudoImportantRules {
-		if rule.layerPriority != pseudoCurrentImportantPri {
-			pseudoFlushImportant()
-			snap, ok := pseudoLayerSnapshots[rule.LayerName]
-			if !ok {
-				snap = snapshotForAllRevert(finalStyle)
-			}
-			pseudoCurrentImportantSnap = snap
-			pseudoCurrentImportantPri = rule.layerPriority
-		}
-		visitedOnly := selectorMatchesVisited(rule.Selector)
-		applyDeclarationPass(finalStyle, rule.DeclarationResult, true, importantProps, pseudoAllowed, func(property, value string) {
-			applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
-			finalStyle.setCascadePosition(property, cascadeRankAuthorImportant)
-			recordPseudoAuthor(property)
-		})
-	}
-	pseudoFlushImportant()
+	applyRules(allRules, false, cascadeRankAuthorNormal)
+	pseudoLayerSnap := layers.start
+	applyRules(importantCascadeOrder(allRules), true, cascadeRankAuthorImportant)
 
 	// CSS Pseudo-4 §4.4: the ::marker pseudo-element only accepts the
 	// marker-allowed property subset, and the UA stylesheet sets specific

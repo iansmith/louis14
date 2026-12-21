@@ -264,12 +264,11 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 
 // matchesSelectorPart checks if a node matches a single selector part
 func matchesSelectorPart(node *html.Node, part SelectorPart, ctx matchContext) bool {
-	// The host of the shadow tree the selector is in is featureless: only
-	// :host and its like match it (SelectorChecker::CheckOne,
-	// core/css/selector_checker.cc:1497-1504 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which are not ported yet.
+	// The host of the shadow tree the selector is in is featureless
+	// (SelectorChecker::CheckOne, core/css/selector_checker.cc:1497-1504 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if isAtShadowHost(node, ctx.treeScope) {
-		return false
+		return matchShadowHostCompound(node, part, ctx) == featurelessMatches
 	}
 	// Match the type / universal selector: local name, then namespace
 	// ("" = any). Mirrors Blink MatchesTagName / MatchesUniversalTagName

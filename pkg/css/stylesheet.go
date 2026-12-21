@@ -2425,7 +2425,7 @@ func isSelectorBoundary(c byte) bool {
 // selector list as its argument (e.g. :is, :where, :not, :has).
 func pseudoClassUsesSelectorArg(name string) bool {
 	switch name {
-	case "is", "where", "not", "has":
+	case "is", "where", "not", "has", "host", "host-context":
 		return true
 	}
 	return false
@@ -2530,6 +2530,8 @@ func isKnownPseudoClass(name string) bool {
 		"current", "past", "future",
 		// Logical
 		"is", "where", "not", "has",
+		// Shadow host
+		"host", "host-context",
 		"nth-col", "nth-last-col",
 		// Misc
 		"defined", "fullscreen", "modal", "picture-in-picture",
@@ -3845,7 +3847,12 @@ func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (i
 	specificity += len(part.Classes) * 10
 	specificity += len(part.Attributes) * 10
 	for _, pc := range part.PseudoClasses {
-		if strings.HasPrefix(pc, "is(") {
+		if name, arg := splitPseudoClass(pc); arg != "" && (name == "host" || name == "host-context") {
+			// The pseudo-class's own, and its argument's
+			// (css_selector.cc:204-215 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			specificity += 10 + mostSpecific(arg)
+		} else if strings.HasPrefix(pc, "is(") {
 			// :is() takes specificity of its most specific argument
 			specificity += mostSpecific(functionalPseudoArg(pc, "is("))
 		} else if strings.HasPrefix(pc, "where(") || pc == nestingParentPseudo {

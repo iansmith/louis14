@@ -327,7 +327,7 @@ func TestElementRuleCollector_GroupsTakeTreeOrder(t *testing.T) {
 		c.beginAddingAuthorRulesForTreeScope()
 		c.clearMatchedRules()
 		c.collectMatchingRules(matchRequest{sheets: []*Stylesheet{mustParseSheet(t, css, nil)}})
-		c.sortAndTransferMatchedRules(nil)
+		c.sortAndTransferMatchedRules(&scopedStyleResolver{})
 	}
 	type transferred struct {
 		selector  string
