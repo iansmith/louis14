@@ -209,13 +209,31 @@ func (f *styleScopeFrame) ancestorFrame(ancestor *html.Node) *styleScopeFrame {
 // the activations of scope for element, within the activations of the
 // enclosing scope (or the default activation, the document), cached on
 // element's frame. treeScope is the tree scope of the sheet that has the
-// rule.
+// rule. The frame is left out for a scope that :visited has a part in: its
+// activations for an element differ with the links between that element and
+// the one a rule is matched against.
 func ensureActivations(element *html.Node, scope *StyleScope, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
 	outer := defaultActivations
 	if scope.parent != nil {
 		outer = ensureActivations(element, scope.parent, treeScope, frame)
 	}
-	return calculateActivations(element, scope, outer, treeScope, frame)
+	if scope.dependsOnVisited() {
+		frame = nil
+	}
+	return calculateActivations(element, scope, outer, treeScope, frame, true)
+}
+
+// dependsOnVisited reports whether a :visited is in a boundary of the scope
+// or of one it is nested in.
+func (s *StyleScope) dependsOnVisited() bool {
+	for ; s != nil; s = s.parent {
+		for _, selectors := range [][]Selector{s.from, s.to} {
+			if slices.ContainsFunc(selectors, func(sel Selector) bool { return strings.Contains(asciiToLower(sel.Raw), ":visited") }) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // calculateActivations mirrors SelectorChecker::CalculateActivations
@@ -225,11 +243,12 @@ func ensureActivations(element *html.Node, scope *StyleScope, treeScope *html.Tr
 // within an outer activation. Activations are in decreasing proximity.
 // With element's frame, the result is cached there and the parent's comes
 // from the parent's frame, as Blink caches it (:3974-3985, :4044-4047).
-func calculateActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
+// matchVisited is whether :visited can match in the scope's boundaries.
+func calculateActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, treeScope *html.TreeScope, frame *styleScopeFrame, matchVisited bool) []styleScopeActivation {
 	if cached, ok := frame.cached(scope); ok {
 		return cached
 	}
-	activations := computeActivations(element, scope, outer, treeScope, frame)
+	activations := computeActivations(element, scope, outer, treeScope, frame, matchVisited)
 	frame.store(scope, activations)
 	return activations
 }
@@ -260,7 +279,7 @@ func (f *styleScopeFrame) store(scope *StyleScope, activations []styleScopeActiv
 var activationsComputed atomic.Int64
 
 // computeActivations is calculateActivations without the cache.
-func computeActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
+func computeActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, treeScope *html.TreeScope, frame *styleScopeFrame, matchVisited bool) []styleScopeActivation {
 	activationsComputed.Add(1)
 	if len(outer) == 0 {
 		return nil
@@ -272,8 +291,11 @@ func computeActivations(element *html.Node, scope *StyleScope, outer []styleScop
 	// stops.
 	if element != outer[0].root {
 		if parent := parentElement(element, treeScope); parent != nil {
-			for _, a := range calculateActivations(parent, scope, outer, treeScope, frame.ancestorFrame(parent)) {
-				if !elementIsScopingLimit(scope, a, element, treeScope) {
+			// :visited stops at the first link here as it does for a
+			// child or descendant combinator (selector_checker.cc:
+			// 4002-4004).
+			for _, a := range calculateActivations(parent, scope, outer, treeScope, frame.ancestorFrame(parent), matchVisited && !isHyperlink(element)) {
+				if !elementIsScopingLimit(scope, a, element, treeScope, matchVisited) {
 					activations = append(activations, styleScopeActivation{a.root, a.proximity + 1})
 				}
 			}
@@ -286,11 +308,11 @@ func computeActivations(element *html.Node, scope *StyleScope, outer []styleScop
 		isRoot = hasImplicitRoot(scope, element)
 	} else {
 		isRoot = slices.ContainsFunc(outer, func(o styleScopeActivation) bool {
-			return matchesWithScope(element, scope.from, o.root, treeScope)
+			return matchesWithScope(element, scope.from, o.root, treeScope, matchVisited)
 		})
 	}
 	// A new activation can be limited at once (@scope (.x) to (.x)).
-	if a := (styleScopeActivation{root: element}); isRoot && !elementIsScopingLimit(scope, a, element, treeScope) {
+	if a := (styleScopeActivation{root: element}); isRoot && !elementIsScopingLimit(scope, a, element, treeScope, matchVisited) {
 		activations = append(activations, a)
 	}
 	return activations
@@ -398,16 +420,18 @@ func scopeWithin(inner, outer *StyleScope, copies map[*StyleScope]*StyleScope) *
 
 // elementIsScopingLimit mirrors SelectorChecker::ElementIsScopingLimit
 // (selector_checker.cc:4086-4098).
-func elementIsScopingLimit(scope *StyleScope, a styleScopeActivation, element *html.Node, treeScope *html.TreeScope) bool {
-	return scope.to != nil && matchesWithScope(element, scope.to, a.root, treeScope)
+func elementIsScopingLimit(scope *StyleScope, a styleScopeActivation, element *html.Node, treeScope *html.TreeScope, matchVisited bool) bool {
+	return scope.to != nil && matchesWithScope(element, scope.to, a.root, treeScope, matchVisited)
 }
 
 // matchesWithScope mirrors SelectorChecker::MatchesWithScope
 // (selector_checker.cc:4042-4069): element matches one of selectors with
 // :scope as root, in a sheet of treeScope.
-func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node, treeScope *html.TreeScope) bool {
+func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node, treeScope *html.TreeScope, matchVisited bool) bool {
 	return slices.ContainsFunc(selectors, func(sel Selector) bool {
-		return matchesSelectorInTreeScope(element, sel, root, treeScope)
+		return matchesSelectorCtx(element, sel, matchContext{
+			namespaces: sel.namespaces, scope: root, treeScope: treeScope, visitedDisallowed: !matchVisited,
+		})
 	})
 }
 

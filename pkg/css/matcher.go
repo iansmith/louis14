@@ -28,6 +28,16 @@ type matchContext struct {
 	// "matches all links / never visited" behavior under the has-context.
 	insideHas bool
 
+	// visitedDisallowed is true once matching has left a link, or gone
+	// across a combinator other than a descendant or child one: from there
+	// on :visited matches nothing, so that a selector tells of one link's
+	// history only. It is !SelectorCheckingContext::match_visited after
+	// DisallowMatchVisited (core/css/selector_checker.cc:492-496 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink then has :link match
+	// every link, for the unvisited of the two styles it computes; there is
+	// one style here, and :link keeps to unvisited links.
+	visitedDisallowed bool
+
 	// namespaces are the namespaces of the sheet the outermost selector
 	// came from (Selector.namespaces), applied to the functional-pseudo
 	// arguments the matcher re-parses (parseNestedSelector). nil: the
@@ -76,17 +86,10 @@ func MatchesSelector(node *html.Node, selector Selector) bool {
 // core/css/selector_checker.cc:3650-3660 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func MatchesSelectorInScope(node *html.Node, selector Selector, scope *html.Node) bool {
-	return matchesSelectorInTreeScope(node, selector, scope, nil)
+	return matchesSelectorForRequest(node, selector, scope, &matchRequest{})
 }
 
-// matchesSelectorInTreeScope is MatchesSelectorInScope for a selector of a
-// sheet in treeScope.
-func matchesSelectorInTreeScope(node *html.Node, selector Selector, scope *html.Node, treeScope *html.TreeScope) bool {
-	return matchesSelectorForRequest(node, selector, scope, &matchRequest{scope: treeScope})
-}
-
-// matchesSelectorForRequest is matchesSelectorInTreeScope for a rule of
-// request.
+// matchesSelectorForRequest is MatchesSelectorInScope for a rule of request.
 func matchesSelectorForRequest(node *html.Node, selector Selector, scope *html.Node, request *matchRequest) bool {
 	return matchesSelectorCtx(node, selector, matchContext{
 		namespaces: selector.namespaces, scope: scope, treeScope: request.scope, partNames: request.partNames,
@@ -230,12 +233,14 @@ func matchesSelectorCtx(node *html.Node, selector Selector, ctx matchContext) bo
 		if node = matchesSlotted(node, selector.slotted, ctx); node == nil {
 			return false
 		}
+		ctx.visitedDisallowed = true
 	}
 
 	if selector.part != nil {
 		if node = matchesPart(node, &selector, ctx); node == nil {
 			return false
 		}
+		ctx.visitedDisallowed = true
 	}
 
 	// Start matching from the rightmost part (the target element)
@@ -258,6 +263,12 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 	// Check the combinator with the previous part
 	combinator := selector.Combinators[partIndex-1]
 	prevPartIndex := partIndex - 1
+
+	// SelectorChecker::MatchForRelation (core/css/selector_checker.cc:
+	// 1084-1089 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if isHyperlink(node) || (combinator != DescendantCombinator && combinator != ChildCombinator) {
+		ctx.visitedDisallowed = true
+	}
 
 	switch combinator {
 	case DescendantCombinator:
@@ -403,6 +414,9 @@ func matchesAncestor(node *html.Node, selector Selector, partIndex int, ctx matc
 		if matchesCompoundSelector(ancestor, selector, partIndex, ctx) {
 			return true
 		}
+		if isHyperlink(ancestor) {
+			ctx.visitedDisallowed = true
+		}
 	}
 	return false
 }
@@ -489,7 +503,7 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		// :visited must NEVER match, to deny a history side channel. Mirrors
 		// Blink SelectorChecker's has-context, which forces the visited bit
 		// off when checking the :has() argument (@ 4883d11fef4a).
-		if ctx.insideHas {
+		if ctx.insideHas || ctx.visitedDisallowed {
 			return false
 		}
 		return isVisitedLink(node)
