@@ -127,8 +127,9 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 //
 // no Blink analog: when a family named by @font-face was passed over, the
 // last entry is not synthesized bold or italic if font-synthesis forbids it
-// (CSS Fonts 4 §6.6): louis14 has no synthetic bold or oblique, so a bold
-// or italic file of another family would be the synthesis.
+// (CSS Fonts 4 §6.6): louis14 has no synthetic bold, and a synthetic italic
+// only for a bundled face (SyntheticItalic), so a bold or italic file of
+// another family would be the synthesis.
 func (l *FontFallbackList) getFontData() *fontData {
 	bold, italic := bundledFaceFor(l.request)
 	for l.familyIndex < len(l.families) {

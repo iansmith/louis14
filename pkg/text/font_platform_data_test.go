@@ -36,6 +36,8 @@ func TestSyntheticItalic(t *testing.T) {
 		{"font-synthesis-style: oblique-only", cjk, italic, css.FontSynthesisStyleObliqueOnly, false},
 		{"an oblique angle that is not italic's", cjk, steeper, css.FontSynthesisStyleAuto, false},
 		{"an italic face", serifItalic, italic, css.FontSynthesisStyleAuto, false},
+		{"an italic face of monospace", fc.FontPathForFamily("monospace", italic, true, false), italic, css.FontSynthesisStyleAuto, false},
+		{"Ahem, which has no italic face", fc.FontPathForFamily("Ahem", italic, false, true), italic, css.FontSynthesisStyleAuto, true},
 	} {
 		if got := SyntheticItalic(tc.path, tc.request, tc.synth); got != tc.want {
 			t.Errorf("%s (%s): synthetic italic %v, want %v", tc.name, filepath.Base(tc.path), got, tc.want)

@@ -4555,6 +4555,13 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // one font, not a list of glyphs.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID int32, x, y float64, in fontFeatureInputs) {
 	draw := func(text string, fontID int32, x float64) {
+		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
+			// The glyphs are slanted about the baseline, where the pen
+			// runs: SkFont::setSkewX slants each glyph about its origin.
+			dc.Push()
+			defer dc.Pop()
+			dc.MultiplyMatrix(1, 0, skewX, 1, -skewX*y, 0)
+		}
 		if features := r.shapeFeatures(fontID, in); len(features) > 0 {
 			dc.DrawTextWithFeatures(text, fontID, x, y, features)
 		} else {
@@ -4573,6 +4580,29 @@ func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID in
 			x += r.measureInFont(sub, run.fontID, in)
 		}
 	}
+}
+
+// syntheticItalicSkewX is the skew the font fontID of layer's text is drawn
+// with: text.SyntheticItalicSkewX when the face the font was opened from
+// does not have the italic the layer's style asks for
+// (text.SyntheticItalic), else 0.
+func (r *Renderer) syntheticItalicSkewX(fontID int32, layer *PaintLayer) float64 {
+	if layer == nil || !text.SyntheticItalicRequested(layer.FontSelection, layer.FontSynthesisStyle) {
+		return 0
+	}
+	key, ok := r.fontKey(fontID)
+	if !ok || !text.SyntheticItalic(key.path, layer.FontSelection, layer.FontSynthesisStyle) {
+		return 0
+	}
+	return text.SyntheticItalicSkewX
+}
+
+// fontKey returns the path and size fontID was opened with (openFont).
+func (r *Renderer) fontKey(fontID int32) (fontCacheKey, bool) {
+	r.fontCacheMu.Lock()
+	defer r.fontCacheMu.Unlock()
+	key, ok := r.fontKeys[fontID]
+	return key, ok
 }
 
 // measureTextStr measures a text string, applying OpenType features if
@@ -4646,9 +4676,7 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 	if layer == nil || str == "" {
 		return nil
 	}
-	r.fontCacheMu.Lock()
-	key, ok := r.fontKeys[fontID]
-	r.fontCacheMu.Unlock()
+	key, ok := r.fontKey(fontID)
 	if !ok {
 		return nil
 	}
