@@ -19,7 +19,7 @@ import (
 // attributes position (SvgTextLayoutAttributesBuilder,
 // SvgTextLayoutAlgorithm).
 //
-// Left out: text-anchor, textLength, painting a rotate, <textPath> (a
+// Left out: textLength, painting a rotate, <textPath> (a
 // <text> with one in it is not an SVGText, NewSVGText), baseline-shift and
 // the bidi text chunks (InlineNode::FindSvgTextChunks,
 // layout/inline/inline_node.cc:1166-1211).

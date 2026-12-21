@@ -2,6 +2,7 @@ package css
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -146,6 +147,36 @@ func (s *Style) VectorEffect() EVectorEffect {
 		return VectorEffectNonScalingStroke
 	}
 	return VectorEffectNone
+}
+
+// ETextAnchor is the computed text-anchor keyword (Blink's ETextAnchor,
+// generated from css_properties.json5:6162-6171 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ETextAnchor int
+
+const (
+	TextAnchorStart ETextAnchor = iota
+	TextAnchorMiddle
+	TextAnchorEnd
+)
+
+var textAnchorKeywords = [...]string{
+	TextAnchorStart:  "start",
+	TextAnchorMiddle: "middle",
+	TextAnchorEnd:    "end",
+}
+
+// String returns e's CSS keyword.
+func (e ETextAnchor) String() string { return textAnchorKeywords[e] }
+
+// GetTextAnchor returns the computed text-anchor (initial start;
+// ComputedStyle::TextAnchor).
+func (s *Style) GetTextAnchor() ETextAnchor {
+	v, _ := s.Get("text-anchor")
+	if i := slices.Index(textAnchorKeywords[:], asciiToLower(strings.TrimSpace(v))); i >= 0 {
+		return ETextAnchor(i)
+	}
+	return TextAnchorStart
 }
 
 // SVGFillRule enumerates the resolved fill-rule keyword.

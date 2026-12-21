@@ -1,8 +1,10 @@
 package svg
 
 import (
+	"math"
 	"unicode/utf8"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
 
@@ -43,11 +45,13 @@ type svgPerCharacterInfo struct {
 // (layout/inline/fragment_items_builder.cc:444-456).
 //
 // Left out:
-//   - step 5, "Apply 'textLength' attribute" (:239-423), step 7, "Apply
-//     anchoring" (:499-602) and step 8, "Position on path" (:604-817), with
-//     IsFirstCharacterInTextPath (:215-220, :477-483);
-//   - the vertical branches (:158-166, :453-455, :845-853): the painter
-//     draws SVG text along the x axis whatever its writing mode;
+//   - step 5, "Apply 'textLength' attribute" (:239-423) and step 8,
+//     "Position on path" (:604-817), with IsFirstCharacterInTextPath
+//     (:215-220, :477-483) and the <textPath> scope of an anchored chunk
+//     (:517-529);
+//   - the vertical branches (:158-166, :453-455, :543-545, :559-561,
+//     :591-597, :845-853): the painter draws SVG text along the x axis
+//     whatever its writing mode;
 //   - bidi reordering of the items (:124-128): the fragments are in
 //     logical order.
 //
@@ -106,6 +110,9 @@ func (a *SvgTextLayoutAlgorithm) Layout(items []SVGTextFragment) geometry.RectF 
 
 	// 6. Adjust positions: x, y.
 	a.adjustPositionsXY()
+
+	// 7. Apply anchoring.
+	a.applyAnchoring(items)
 
 	return a.writeBackToFragmentItems(items)
 }
@@ -231,6 +238,73 @@ func (a *SvgTextLayoutAlgorithm) adjustPositionsXY() {
 				a.result[i+1].anchoredChunk = true
 			}
 		}
+	}
+}
+
+// applyAnchoring moves each anchored chunk, the characters from one with
+// the "anchored chunk" flag up to the next, along the x axis so that the
+// chunk's start, middle or end, as text-anchor says, is where its first
+// character was. Mirrors ApplyAnchoring (:499-602).
+func (a *SvgTextLayoutAlgorithm) applyAnchoring(items []SVGTextFragment) {
+	// 1. For each slice result[i..j] (inclusive of both i and j), where:
+	//  * the "anchored chunk" flag of result[i] is true,
+	//  * the "anchored chunk" flags of result[k] where i < k ≤ j are
+	//    false, and
+	//  * j = count − 1 or the "anchored chunk" flag of result[j + 1] is
+	//    true;
+	for i := 0; i < len(a.result); {
+		j := i
+		for j+1 < len(a.result) && !a.result[j+1].anchoredChunk {
+			j++
+		}
+		chunk := a.result[i : j+1]
+
+		// 1.1. Let a = +Infinity and b = −Infinity.
+		// 1.2. For each index k in the range [i, j]: set a = min(a, pos)
+		// and b = max(b, pos + advance), pos being the smaller edge of the
+		// character (:536-553). A chunk is never empty, so step 1.3's test
+		// of a against +Infinity always holds.
+		minPosition, maxPosition := math.Inf(1), math.Inf(-1)
+		for _, info := range chunk {
+			minPosition = min(minPosition, info.x)
+			maxPosition = max(maxPosition, info.x+info.inlineSize)
+		}
+
+		// 1.3.1. Let shift be the x coordinate of result[i].
+		// 1.3.2. Adjust shift based on the value of text-anchor and
+		// direction of the element the character at index i is in:
+		//  -> (start, ltr) or (end, rtl): shift = shift − a.
+		//  -> (start, rtl) or (end, ltr): shift = shift − b.
+		//  -> (middle, ltr) or (middle, rtl): shift = shift − (a + b) / 2.
+		// A fragment without a style has the initial values.
+		shift := chunk[0].x
+		anchor, isLTR := css.TextAnchorStart, true
+		if style := items[chunk[0].itemIndex].Style; style != nil {
+			anchor, isLTR = style.GetTextAnchor(), style.GetDirection() == css.DirectionLTR
+		}
+		switch anchor {
+		case css.TextAnchorStart:
+			if isLTR {
+				shift -= minPosition
+			} else {
+				shift -= maxPosition
+			}
+		case css.TextAnchorEnd:
+			if isLTR {
+				shift -= maxPosition
+			} else {
+				shift -= minPosition
+			}
+		case css.TextAnchorMiddle:
+			shift -= (minPosition + maxPosition) / 2
+		}
+
+		// 1.3.3. For each index k in the range [i, j]: add shift to the x
+		// coordinate of the position in result[k].
+		for k := range chunk {
+			chunk[k].x += shift
+		}
+		i = j + 1
 	}
 }
 

@@ -3217,6 +3217,7 @@ var nonDefaultInitialValues = map[string]string{
 	"stroke-linejoin":         "miter",
 	"stroke-miterlimit":       "4",
 	"stroke-width":            "1px",
+	"text-anchor":             textAnchorKeywords[TextAnchorStart],
 	"image-rendering":         "auto",
 	"scrollbar-color":         "auto",
 	"text-align-last":         "auto",

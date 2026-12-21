@@ -4170,14 +4170,17 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		}
 	}
 
-	// The font presentation attributes of an SVG element
+	// The font presentation attributes of an SVG element, and text-anchor
 	// (CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:318-393 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). They are parsed in SVG
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink reads every
+	// presentation attribute on an SVG element only; the list above does
+	// not yet. These properties are inherited, so an HTML ancestor's
+	// attribute would reach the SVG text below it. They are parsed in SVG
 	// attribute mode, where a bare number is a length in user units
 	// (AddPropertyToPresentationAttributeStyle's kSVGAttributeMode), so a
 	// numeric font-size is px. font-variant, a shorthand, is not mapped yet.
 	if node.NamespaceURI() == html.SVGNamespaceURI {
-		for _, attr := range []string{"font-family", "font-size", "font-stretch", "font-style", "font-weight"} {
+		for _, attr := range []string{"font-family", "font-size", "font-stretch", "font-style", "font-weight", "text-anchor"} {
 			val, ok := node.GetAttribute(attr)
 			if !ok {
 				continue
