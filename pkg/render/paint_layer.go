@@ -550,7 +550,7 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 	idx := buildLayerIndex(root)
 
 	// For each z-ordered layer, compute its correct z-order parent
-	// (nearest ancestor in the DOM tree whose layer creates a stacking context)
+	// (nearest ancestor in the flat tree whose layer creates a stacking context)
 	// and move it there if needed. Walk all z-lists recursively.
 	var reparent func(*PaintLayer)
 	reparent = func(parent *PaintLayer) {

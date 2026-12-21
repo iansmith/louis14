@@ -2291,20 +2291,28 @@ func (r *Renderer) parentPerspective(box *layout.Box) (geometry.Transform, bool)
 	return m, true
 }
 
-// layoutParentBox returns the layout box of box's layout parent, nil when
-// unknown: its nearest flat tree ancestor that has a box, which skips the
-// display: contents ones, a slot among them (LayoutTreeBuilderTraversal::
-// LayoutParent, core/dom/layout_tree_builder_traversal.cc:69-79 @ a9f50e52).
+// layoutParentBox returns the box of box's layout parent: the element of
+// its nearest non-anonymous ancestor in the layout input tree, which is
+// built from the flat tree without the display: contents elements, a slot
+// among them (LayoutTreeBuilderTraversal::LayoutParent, core/dom/
+// layout_tree_builder_traversal.cc:69-79 @ a9f50e52). nil when that element
+// has no box (an inline holding a block, a table's row group): its own
+// parent is not box's. A box with no layout node (a text or inline box
+// fragment, whose node is the element it is in) or no element above it
+// (generated content) uses its node's flat tree parent instead, without
+// skipping; the index holds a culled inline's first text fragment for it.
 func (r *Renderer) layoutParentBox(box *layout.Box) *layout.Box {
 	if box == nil || box.Node == nil {
 		return nil
 	}
-	for n := html.LayoutTreeBuilderTraversalParent(box.Node); n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
-		if p := r.nodeBoxIndex[n]; p != nil {
-			return p
+	if lin := box.LayoutNode; lin != nil {
+		for p := lin.Parent(); p != nil; p = p.Parent() {
+			if p.DOMNode != nil && !p.IsAnonymous() {
+				return r.nodeBoxIndex[p.DOMNode]
+			}
 		}
 	}
-	return nil
+	return r.nodeBoxIndex[html.LayoutTreeBuilderTraversalParent(box.Node)]
 }
 
 // parentPerspectiveContext reports whether the box's layout parent establishes a

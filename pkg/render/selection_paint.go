@@ -144,7 +144,10 @@ func nodeLocalBoundary(container *html.Node, offset int, node *html.Node, isStar
 	}
 	// Walk up from node looking for the ancestor-or-self whose parent is
 	// container — that ancestor is the whole subtree the child-index
-	// offset selects or excludes.
+	// offset selects or excludes. The walk is on the DOM, not the flat
+	// tree: a Range boundary is a DOM position, and Blink's
+	// ToPositionInFlatTree is not ported, so a range and a node in
+	// different trees are unrelated here.
 	ancestor := node
 	for ancestor != nil && ancestor.Parent != container {
 		ancestor = ancestor.Parent
@@ -701,7 +704,12 @@ func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node
 func (r *Renderer) nextRenderedTextAfter(n *html.Node) *html.Node {
 	for parent := html.FlatTreeTraversalParent(n); parent != nil; n, parent = parent, html.FlatTreeTraversalParent(parent) {
 		siblings := html.FlatTreeTraversalChildrenOf(parent)
-		for _, sib := range siblings[slices.Index(siblings, n)+1:] {
+		i := slices.Index(siblings, n)
+		if i < 0 {
+			// A pseudo-element's node is no child of its parent.
+			continue
+		}
+		for _, sib := range siblings[i+1:] {
 			if t := r.firstRenderedText(sib); t != nil {
 				return t
 			}
