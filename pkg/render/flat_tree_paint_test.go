@@ -70,19 +70,28 @@ func TestFlatTree_SlottedAbsoluteStackingContext(t *testing.T) {
 // core/paint/paint_property_tree_builder.cc:3153-3216 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFlatTree_PerspectiveOfTheLayoutParent(t *testing.T) {
+	const perspective = "perspective: 100px; perspective-origin: 0 0"
 	const slotted = `<div style="width: 20px; height: 20px; background: green; transform-origin: 0 0; transform: translateZ(50px)"></div>`
 	for _, c := range []struct {
-		name, host, around string
-		want               color.RGBA
+		name, host, around, light string
+		want                      color.RGBA
 	}{
-		{"of the box around the slot", "", "perspective: 100px; perspective-origin: 0 0", canvasGreen},
-		{"not of the host", "perspective: 100px; perspective-origin: 0 0", "", canvasWhite},
+		{"of the box around the slot", "", perspective, slotted, canvasGreen},
+		{"not of the host", perspective, "", slotted, canvasWhite},
+		// The slot has no box, and the text slotted beside the element is
+		// not the element's layout parent.
+		{"with text in the same slot", "", perspective, slotted + "x", canvasGreen},
+		// The span, not the box around the slot, is the element's layout
+		// parent, so the perspective does not reach it
+		// (css-transforms/perspective-children-only-inline.html).
+		{"not through an inline parent", "", perspective, `<span>` + slotted + `</span>`, canvasWhite},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			img := render.RenderPage(t, `<!DOCTYPE html><style>body { margin: 0 }</style>
-<div id="host" style="`+c.host+`"><template shadowrootmode="open"><div style="width: 100px; height: 100px; `+c.around+`"><slot></slot></div></template>`+slotted+`</div>`, 120, 120)
+			// The text of one case is not to be seen.
+			img := render.RenderPage(t, `<!DOCTYPE html><style>body { margin: 0; color: transparent }</style>
+<div id="host" style="`+c.host+`"><template shadowrootmode="open"><div style="width: 100px; height: 100px; `+c.around+`"><slot></slot></div></template>`+c.light+`</div>`, 120, 120)
 			wantPixel(t, img, 10, 10, canvasGreen, "the slotted box")
-			wantPixel(t, img, 30, 30, c.want, "twice as large under perspective: 100px at z = 50px")
+			wantPixel(t, img, 30, 30, c.want, "where the box is when twice as large, under perspective: 100px at z = 50px")
 		})
 	}
 }
@@ -112,4 +121,15 @@ func TestFlatTree_SlottedAbsolutePaintOrder(t *testing.T) {
  style="position: relative; width: 100px; height: 100px; background: green"></div></div></template><div
  style="position: absolute; left: 0; top: 0; width: 50px; height: 50px; background: red"></div></div>`, 120, 120)
 	wantPixel(t, img, 25, 25, canvasGreen, "the positioned box after the slot's parent paints over the slotted one")
+}
+
+// The same when the slot itself, which has no box, is the child of the
+// containing block, and the absolutely positioned box is inside a slotted
+// element.
+func TestFlatTree_AbsoluteInsideSlottedPaintOrder(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>body { margin: 0 }</style>
+<div id="host"><template shadowrootmode="open"><div style="position: relative; width: 100px; height: 100px"><slot></slot><div
+ style="position: relative; width: 100px; height: 100px; background: green"></div></div></template><div><div
+ style="position: absolute; left: 0; top: 0; width: 50px; height: 50px; background: red"></div></div></div>`, 120, 120)
+	wantPixel(t, img, 25, 25, canvasGreen, "the positioned box after the slot paints over the box inside the slotted one")
 }
