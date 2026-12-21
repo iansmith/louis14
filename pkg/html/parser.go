@@ -238,8 +238,13 @@ func (p *Parser) Parse() (*Document, error) {
 				continue
 			}
 
-			// Handle <meta name="viewport" content="width=...">
-			if token.TagName == "meta" {
+			// Handle <meta name="viewport" content="width=...">, which only
+			// the document tree's own meta sets, not one in a <template>
+			// or in the shadow tree it declares
+			// (HTMLMetaElement::ProcessContent,
+			// core/html/html_meta_element.cc:673-675 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if token.TagName == "meta" && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
 				if name, ok := token.Attributes["name"]; ok && strings.EqualFold(name, "viewport") {
 					if content, ok := token.Attributes["content"]; ok {
 						p.doc.ViewportWidth = parseViewportWidth(content)

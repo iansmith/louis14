@@ -165,6 +165,12 @@ type Node struct {
 	// TemplateContent.
 	templateContent *Node
 
+	// templateHost is, on the contents of a <template>, that element
+	// (TemplateContentDocumentFragment::Host,
+	// core/dom/template_content_document_fragment.h:43 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	templateHost *Node
+
 	// treeScope is the tree scope n is the root node of: set on
 	// Document.Root and on a ShadowRootNode only. Every other node finds its
 	// scope by climbing to its root (Node.TreeScope), where Blink caches
@@ -922,7 +928,7 @@ func (n *Node) CloneNode(deep bool) *Node {
 		// HTMLTemplateElement::CloneNonAttributePropertiesFrom
 		// (core/html/html_template_element.cc:84-95 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		clone.templateContent = n.templateContent.CloneNode(true)
+		clone.setTemplateContent(n.templateContent.CloneNode(true))
 	}
 	n.cloneShadowRootTo(clone)
 	return clone

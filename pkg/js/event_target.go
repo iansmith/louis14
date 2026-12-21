@@ -227,8 +227,9 @@ func (ctx *domContext) parseEventHandlerAttribute(node *html.Node, name string) 
 }
 
 // parseEventHandlerAttributes parses the event handler content attributes
-// of the elements of root's subtree and of the shadow trees in it, in tree
-// order: what the parser, a fragment parse or a clone does as it sets each element's attributes
+// of the elements of root's subtree and of the shadow trees and template
+// contents in it, in tree order: what the parser, a fragment parse or a
+// clone does as it sets each element's attributes
 // (Element::AttributeChangedFromParserOrByCloning → ParseAttribute).
 func (ctx *domContext) parseEventHandlerAttributes(root *html.Node) {
 	for name := range eventHandlerContentAttributes {
@@ -237,6 +238,9 @@ func (ctx *domContext) parseEventHandlerAttributes(root *html.Node) {
 		}
 	}
 	root.ForEachShadowIncludingChild(ctx.parseEventHandlerAttributes)
+	if root.IsHTMLTemplateElement() {
+		root.TemplateContent().ForEachShadowIncludingChild(ctx.parseEventHandlerAttributes)
+	}
 }
 
 // compileContentAttributeHandler compiles an uncompiled handler of node on

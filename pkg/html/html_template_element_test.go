@@ -46,3 +46,38 @@ func TestTemplateContent(t *testing.T) {
 		t.Errorf("in a fragment %s", got)
 	}
 }
+
+// The XML form of a <template> holds its contents
+// (MarkupAccumulator::SerializeNodesWithNamespaces,
+// core/editing/serializers/markup_accumulator.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTemplateContentXML(t *testing.T) {
+	nodes, err := ParseFragment(`<template><p>a</p></template>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `<template xmlns="http://www.w3.org/1999/xhtml"><p>a</p></template>`
+	if got := nodes[0].SerializeXML(); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+}
+
+// A viewport <meta> counts in the document tree only
+// (HTMLMetaElement::ProcessContent, core/html/html_meta_element.cc:673-675 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestViewportMetaOutsideDocumentTree(t *testing.T) {
+	const meta = `<meta name="viewport" content="width=300">`
+	for markup, want := range map[string]int{
+		meta:                                300,
+		`<template>` + meta + `</template>`: 0,
+		`<div><template shadowrootmode="open">` + meta + `</template></div>`: 0,
+	} {
+		doc, err := Parse(markup)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if doc.ViewportWidth != want {
+			t.Errorf("%s: viewport width %v, want %v", markup, doc.ViewportWidth, want)
+		}
+	}
+}

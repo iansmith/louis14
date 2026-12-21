@@ -18,9 +18,33 @@ func (n *Node) TemplateContent() *Node {
 		return nil
 	}
 	if n.templateContent == nil {
-		n.templateContent = &Node{Type: DocumentFragmentNode}
+		n.setTemplateContent(&Node{Type: DocumentFragmentNode})
 	}
 	return n.templateContent
+}
+
+// setTemplateContent makes content the template contents of n.
+func (n *Node) setTemplateContent(content *Node) {
+	content.templateHost = n
+	n.templateContent = content
+}
+
+// ContainsIncludingHostElements reports whether n is other or an ancestor of
+// it, a shadow root's parent being its host and that of template contents
+// their <template>. Mirrors Node::ContainsIncludingHostElements
+// (core/dom/node.cc:1870-1883 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) ContainsIncludingHostElements(other *Node) bool {
+	for other != nil {
+		if other == n {
+			return true
+		}
+		if other.templateHost != nil {
+			other = other.templateHost
+		} else {
+			other = other.ParentOrShadowHostNode()
+		}
+	}
+	return false
 }
 
 // ContentContainer is the node whose children the markup inside n makes, in
