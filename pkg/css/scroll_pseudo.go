@@ -32,10 +32,14 @@ var ScrollButtonPseudoElements = [...]string{
 	scrollButtonBlockStart, scrollButtonInlineStart, scrollButtonInlineEnd, scrollButtonBlockEnd,
 }
 
+// scrollButtonPseudoElementName is the name a ::scroll-button() selector
+// spells.
+const scrollButtonPseudoElementName = "scroll-button"
+
 // scrollButtonSelectorPrefix starts Selector.PseudoElement for a
 // `::scroll-button(<arg>)` selector: "scroll-button(<arg>)", the argument
 // lower-cased.
-const scrollButtonSelectorPrefix = "scroll-button("
+const scrollButtonSelectorPrefix = scrollButtonPseudoElementName + "("
 
 // scrollButtonSelectorArgument is the argument of a ::scroll-button()
 // selector's PseudoElement, and whether pseudo is one.
@@ -55,25 +59,6 @@ func isScrollButtonArgument(arg string) bool {
 		return true
 	}
 	return false
-}
-
-// hasValidScrollButtonArguments reports whether every top-level
-// `::scroll-button(` in sel has a valid argument.
-func hasValidScrollButtonArguments(sel string) bool {
-	const token = "::" + scrollButtonSelectorPrefix
-	for strings.Contains(sel, token) {
-		idx := findTopLevelPseudoElement(sel, token)
-		if idx < 0 {
-			return true
-		}
-		sel = sel[idx+len(token):]
-		end := indexTopLevel(sel, ')')
-		if end < 0 || !isScrollButtonArgument(strings.ToLower(trimCSSSpace(sel[:end]))) {
-			return false
-		}
-		sel = sel[end+1:]
-	}
-	return true
 }
 
 // scrollButtonForArgument is the button a ::scroll-button() argument other
