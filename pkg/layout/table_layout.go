@@ -651,10 +651,11 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 	totalInlineForRows += spacingForCols
 
 	// Section fragment state. The rows of a row group (thead/tbody/tfoot)
-	// that is an absolute container, or has a background, are wrapped in a
-	// section PhysicalBoxFragment: the group's relative offset shifts its
-	// rows together, and its background is positioned on the section. The
-	// rows of other groups still flatten into the table builder (LOU-652).
+	// that is an absolute container, or has a background or an outline, are
+	// wrapped in a section PhysicalBoxFragment: the group's relative offset
+	// shifts its rows together, and its background and outline are painted
+	// from the section. The rows of other groups still flatten into the
+	// table builder (LOU-652).
 	//
 	// Mirrors Blink's TableSectionLayoutAlgorithm output — sections are
 	// structural fragments carrying their group's style.
@@ -770,10 +771,14 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		// box its background is positioned on and painted from
 		// (TableSectionPainter::PaintBoxDecorationBackground,
 		// paint/table_painters.cc:731-766 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink makes a section
-		// fragment for every row group; LOU-652 tracks the rest.
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a row group with an
+		// outline: it is drawn around the section fragment
+		// (BoxFragmentPainter::PaintObject, paint/box_fragment_painter.cc:
+		// 949-953 @ same SHA). Blink makes a section fragment for every row
+		// group; LOU-652 tracks the rest.
 		if isGroupBoundary && row.groupNode != nil {
-			if row.groupNode.IsAbsoluteContainer() || row.groupNode.Style().HasBackground() {
+			groupStyle := row.groupNode.Style()
+			if row.groupNode.IsAbsoluteContainer() || groupStyle.HasBackground() || groupStyle.GetOutlineWidth() > 0 {
 				sectionBuilder = NewBoxFragmentBuilder(wdm)
 				sectionBuilder.SetLayoutNode(row.groupNode)
 				sectionStartBlock = blockOffset
