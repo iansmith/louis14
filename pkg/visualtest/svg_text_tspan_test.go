@@ -6,6 +6,17 @@ import (
 	"testing"
 )
 
+// ahemSVGBase is a document next to the Ahem font the WPT tests load, the
+// base renderRGBA resolves ahemSVGDoc's font against.
+var ahemSVGBase = filepath.Join("testdata", "wpt-css3", "css-display", "display-contents-svg-elements.html")
+
+// ahemSVGDoc is a document holding a 400x200 <svg> of content, set in Ahem
+// at 20px: every glyph is a 20px square.
+func ahemSVGDoc(content string) string {
+	return `<!DOCTYPE html><style>body { margin: 0; } svg { font: 20px/1 Ahem; }</style>
+<svg width="400" height="200">` + content + `</svg>`
+}
+
 // TestSVGText_TSpanChildrenRenderLikePlainText (LOU-1242): a <text> with
 // <tspan> children draws what the same runs draw as <text> elements of
 // their own, each at the position SvgTextLayoutAlgorithm gives it and in
@@ -19,10 +30,6 @@ import (
 //     follows it. In Ahem at 20px every glyph is a 20px square.
 //   - White space collapses across the text nodes.
 func TestSVGText_TSpanChildrenRenderLikePlainText(t *testing.T) {
-	doc := func(content string) string {
-		return `<!DOCTYPE html><style>body { margin: 0; } svg { font: 20px/1 Ahem; }</style>
-<svg width="400" height="200">` + content + `</svg>`
-	}
 	const tspans = `<text x="10" y="30"><tspan dx="2000" style="display:contents;opacity:0;fill:green">A</tspan></text>
 <text y="70">a<tspan x="100" fill="blue">b</tspan>c</text>
 <text x="10" y="110">
@@ -35,10 +42,9 @@ func TestSVGText_TSpanChildrenRenderLikePlainText(t *testing.T) {
 <text x="10" y="110">p</text><text x="50" y="110" fill="green">q</text>
 <text x="15" y="150">x</text><text x="35" y="170">y</text>`
 
-	base := filepath.Join("testdata", "wpt-css3", "css-display", "display-contents-svg-elements.html")
-	withTSpans := renderRGBA(t, doc(tspans), base)
-	asPlainText := renderRGBA(t, doc(plain), base)
-	empty := renderRGBA(t, doc(""), base)
+	withTSpans := renderRGBA(t, ahemSVGDoc(tspans), ahemSVGBase)
+	asPlainText := renderRGBA(t, ahemSVGDoc(plain), ahemSVGBase)
+	empty := renderRGBA(t, ahemSVGDoc(""), ahemSVGBase)
 
 	if bytes.Equal(asPlainText.Pix, empty.Pix) {
 		t.Fatal("sanity: the plain <text> elements draw nothing; the test cannot observe text")

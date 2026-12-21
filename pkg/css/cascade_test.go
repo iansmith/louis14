@@ -581,6 +581,77 @@ func TestSVGTextAnchorAttrMapsToCSS(t *testing.T) {
 	}
 }
 
+// direction, unicode-bidi and writing-mode are presentation attributes of
+// an SVG element (SVGElement::CssPropertyIdForSVGAttributeName,
+// core/svg/svg_element.cc:340, :372, :376 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), parsed as a declaration's
+// value is: a keyword matches ASCII case-insensitively and an invalid
+// value is dropped (CSSParserFastPaths::IsValidKeywordPropertyAndValue,
+// core/css/parser/css_parser_fast_paths.cc:1227-1228, :1439-1448,
+// :1676-1684). Only an SVG element has them (SVGElement::
+// CollectStyleForPresentationAttribute, svg_element.cc:578-587).
+func TestSVGDirectionAttrsMapToCSS(t *testing.T) {
+	styles := cascadeHTML(t, `<svg>
+<text id="initial"/>
+<text id="attribute" direction="rtl" unicode-bidi="bidi-override" writing-mode="vertical-lr"><tspan id="child"/></text>
+<text id="upper" direction="RTL" unicode-bidi="Bidi-Override" writing-mode="VERTICAL-LR"/>
+<text id="declared" direction="rtl" unicode-bidi="bidi-override" writing-mode="vertical-lr"
+  style="direction: ltr; unicode-bidi: embed; writing-mode: sideways-rl"/>
+<g direction="rtl" writing-mode="vertical-rl">
+<text id="invalid" direction="right" unicode-bidi="override" writing-mode="vertical"/>
+<text id="wide" direction="initial" writing-mode="INITIAL"/>
+</g>
+</svg>
+<div id="html" direction="rtl" unicode-bidi="bidi-override" writing-mode="vertical-rl"><svg><text id="in-html"/></svg></div>`, nil)
+	type want struct{ direction, unicodeBidi, writingMode string }
+	for id, want := range map[string]want{
+		"initial":   {"", "", ""},
+		"attribute": {"rtl", "bidi-override", "vertical-lr"},
+		// unicode-bidi is not inherited (css_properties.json5:6686-6701).
+		"child":    {"rtl", "", "vertical-lr"},
+		"upper":    {"rtl", "bidi-override", "vertical-lr"},
+		"declared": {"ltr", "embed", "sideways-rl"},
+		"invalid":  {"rtl", "", "vertical-rl"},
+		"wide":     {"ltr", "", "horizontal-tb"},
+		"html":     {"", "isolate", ""},
+		"in-html":  {"", "", ""},
+	} {
+		style := styleByID(t, styles, id)
+		for property, w := range map[string]string{
+			"direction": want.direction, "unicode-bidi": want.unicodeBidi, "writing-mode": want.writingMode,
+		} {
+			if got, _ := style.Get(property); got != w {
+				t.Errorf("#%s: %s = %q, want %q", id, property, got, w)
+			}
+		}
+	}
+}
+
+// The writing-mode keywords of SVG 1.1 compute to the CSS ones: lr, lr-tb,
+// rl and rl-tb to horizontal-tb, tb and tb-rl to vertical-rl
+// (CssValueIDToPlatformEnum<WritingMode>, core/css/css_value_id_mappings.h:
+// 123-138 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSVGWritingModeAttrLegacyKeywords(t *testing.T) {
+	wants := map[string]string{
+		"lr": "horizontal-tb", "lr-tb": "horizontal-tb", "rl": "horizontal-tb", "rl-tb": "horizontal-tb",
+		"tb": "vertical-rl", "tb-rl": "vertical-rl", "TB-RL": "vertical-rl",
+		"horizontal-tb": "horizontal-tb", "vertical-rl": "vertical-rl", "sideways-lr": "sideways-lr",
+		// No such keyword: the attribute is dropped and the parent's
+		// value inherited.
+		"bt-rl": "vertical-lr",
+	}
+	src := `<svg writing-mode="vertical-lr">`
+	for value := range wants {
+		src += `<text id="` + value + `" writing-mode="` + value + `"/>`
+	}
+	styles := cascadeHTML(t, src+`</svg>`, nil)
+	for value, want := range wants {
+		if got, _ := styleByID(t, styles, value).Get("writing-mode"); got != want {
+			t.Errorf(`writing-mode="%s" computes to %q, want %q`, value, got, want)
+		}
+	}
+}
+
 // TestSVGLengthAttrToCSS covers the bare-number conversion and the rejection of
 // values that are not valid CSS lengths. strconv.ParseFloat parses "Inf"/
 // "Infinity", so without the math.IsInf guard width="Infinity" would become the

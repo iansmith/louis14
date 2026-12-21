@@ -36,3 +36,32 @@ func TestCSSWideKeywordASCIICaseInsensitive(t *testing.T) {
 	}
 	t.Fatal(".c not found")
 }
+
+// The cascade resolves a CSS-wide keyword of any ASCII case, in a
+// declaration and in a presentation attribute, which the CSS parser parses
+// too (css_parsing_utils::IsCSSWideKeyword, core/css/properties/
+// css_parsing_utils.cc:4396-4415; Element::
+// AddPropertyToPresentationAttributeStyle, core/dom/element.cc:12528-12538
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCSSWideKeywordCaseInCascade(t *testing.T) {
+	styles := cascadeHTML(t, `<svg><g text-anchor="end" font-style="italic" fill="green" color="red" direction="rtl">
+<text id="attribute" text-anchor="INHERIT" font-style="Inherit" fill="INHERIT" color="INHERIT" direction="INHERIT"/>
+<text id="declared" style="text-anchor: INHERIT; font-style: Inherit; fill: INHERIT; color: INHERIT; direction: INHERIT"/>
+<text id="initial" text-anchor="INITIAL" font-style="Initial" direction="INITIAL"/>
+<text id="unset" text-anchor="UNSET" font-style="Unset" direction="UNSET"/>
+</g></svg>`, nil)
+	inherited := map[string]string{"text-anchor": "end", "font-style": "italic", "fill": "green", "color": "red", "direction": "rtl"}
+	for id, want := range map[string]map[string]string{
+		"attribute": inherited,
+		"declared":  inherited,
+		"initial":   {"text-anchor": "start", "font-style": "normal", "direction": "ltr"},
+		"unset":     {"text-anchor": "end", "font-style": "italic", "direction": "rtl"},
+	} {
+		style := styleByID(t, styles, id)
+		for property, w := range want {
+			if got, _ := style.Get(property); got != w {
+				t.Errorf("#%s: %s = %q, want %q", id, property, got, w)
+			}
+		}
+	}
+}
