@@ -279,6 +279,8 @@ func (f *fakeAdapter) Attribute(name string) (string, bool) {
 	v, ok := f.attrs[name]
 	return v, ok
 }
+func (f *fakeAdapter) IsAtShadowBoundary() bool { return false }
+
 func (f *fakeAdapter) SVGChildren() []ElementAdapter {
 	out := make([]ElementAdapter, 0, len(f.children))
 	for _, c := range f.children {

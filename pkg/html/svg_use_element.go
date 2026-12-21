@@ -6,7 +6,7 @@ import (
 	"strings"
 )
 
-// IsSVGElement mirrors Node::IsSVGElement (core/dom/node.h @
+// IsSVGElement mirrors Node::IsSVGElement (core/dom/node.h:420 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an element in the SVG
 // namespace.
 func (n *Node) IsSVGElement() bool {
@@ -31,19 +31,19 @@ func (n *Node) HrefString() string {
 
 // CorrespondingElement returns the element n, an instance in a <use>
 // element's shadow tree, is a copy of; nil for any other node. Mirrors
-// SVGElement::CorrespondingElement (core/svg/svg_element.cc:473-477 @
+// SVGElement::CorrespondingElement (core/svg/svg_element.cc:470-474 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) CorrespondingElement() *Node { return n.correspondingElement }
 
 // InUseShadowTree reports whether n is in the shadow tree of a <use>.
-// Mirrors SVGElement::InUseShadowTree (core/svg/svg_element.cc:479-498 @
+// Mirrors SVGElement::InUseShadowTree (core/svg/svg_element.cc:476-497 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), true when the element has a
 // GeneratingUseElement.
 func (n *Node) InUseShadowTree() bool { return n.OwnerShadowHost().IsSVGUseElement() }
 
 // InstanceRoot returns the copy of the referenced element in the shadow tree
 // of n, a <use>, or nil when it has none. Mirrors
-// SVGUseElement::InstanceRoot (core/svg/svg_use_element.cc:355-359 @
+// SVGUseElement::InstanceRoot (core/svg/svg_use_element.cc:367-371 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) InstanceRoot() *Node {
 	root := n.UserAgentShadowRoot()
@@ -93,15 +93,19 @@ func (d *Document) UpdateUseShadowTreesIfNeeded() {
 // updateUseShadowTree makes use's shadow tree hold a copy of the element it
 // references, or nothing when there is none to copy. Mirrors
 // SVGUseElement::BuildPendingResource and AttachShadowTree
-// (core/svg/svg_use_element.cc:361-388, 475-511 @
+// (core/svg/svg_use_element.cc:373-399, 481-518 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (d *Document) updateUseShadowTree(use *Node) {
 	target := use.resolveTargetElement()
 	if target != nil && (isDisallowedElement(target) || hasCycleUseReferencing(use, target)) {
 		target = nil
 	}
+	var attributes map[string]string
+	if target != nil {
+		attributes = instanceRootAttributes(use, target)
+	}
 	instance := use.InstanceRoot()
-	if instance != nil && target != nil && instanceTreeIsCurrent(target, instance) {
+	if instance != nil && target != nil && instanceTreeIsCurrent(target, instance, attributes) {
 		return
 	}
 	// Made without a target too: a <use> never renders its own children.
@@ -110,13 +114,13 @@ func (d *Document) updateUseShadowTree(use *Node) {
 		root.RemoveChild(instance)
 	}
 	if target != nil {
-		root.AddChild(createInstanceTree(target))
+		root.AddChild(createInstanceTree(target, attributes))
 	}
 }
 
 // resolveTargetElement returns the element use references in the tree it was
 // written in, or nil. Mirrors SVGUseElement::ResolveTargetElement
-// (core/svg/svg_use_element.cc:317-353 @
+// (core/svg/svg_use_element.cc:336-365 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for references within the
 // document; those to another document are not loaded.
 func (use *Node) resolveTargetElement() *Node {
@@ -136,7 +140,7 @@ func (use *Node) resolveTargetElement() *Node {
 
 // allowedElementTags are the elements a <use> can copy, in the tokenizer's
 // lower case: containers, graphics elements and what belongs in them
-// (IsDisallowedElement, core/svg/svg_use_element.cc:264-297 @
+// (IsDisallowedElement, core/svg/svg_use_element.cc:291-317 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 var allowedElementTags = map[string]bool{
 	"a": true, "circle": true, "desc": true, "ellipse": true, "g": true,
@@ -153,7 +157,7 @@ func isDisallowedElement(element *Node) bool {
 // hasCycleUseReferencing reports whether copying target into use would put
 // it inside itself: use is the target, or is under an element with the
 // target's id, which an instance has from its original. Mirrors
-// SVGUseElement::HasCycleUseReferencing (core/svg/svg_use_element.cc:575-593
+// SVGUseElement::HasCycleUseReferencing (core/svg/svg_use_element.cc:562-578
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasCycleUseReferencing(use, target *Node) bool {
 	if target == use {
@@ -172,28 +176,48 @@ func hasCycleUseReferencing(use, target *Node) bool {
 // and makes each original the CorrespondingElement of its copy. Mirrors
 // SVGUseElement::CreateInstanceTree with PostProcessInstanceTree, which
 // removes those elements from a whole clone instead
-// (core/svg/svg_use_element.cc:416-473 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The width and height of a <use>
-// on a <symbol> or <svg> (TransferUseWidthAndHeightIfNeeded) are not applied.
-func createInstanceTree(target *Node) *Node {
+// (core/svg/svg_use_element.cc:417-479 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). attributes are those of the
+// copy: instanceRootAttributes for the root, the original's below it.
+func createInstanceTree(target *Node, attributes map[string]string) *Node {
 	instance := target.CloneNode(false)
+	instance.Attributes = maps.Clone(attributes)
 	instance.correspondingElement = target
 	for _, child := range target.Children {
 		switch {
 		case child.Type != ElementNode:
 			instance.AddChild(child.CloneNode(false))
 		case !isDisallowedElement(child):
-			instance.AddChild(createInstanceTree(child))
+			instance.AddChild(createInstanceTree(child, child.Attributes))
 		}
 	}
 	return instance
 }
 
-// instanceTreeIsCurrent reports whether createInstanceTree(target) would make
-// a tree equal to instance. An instance that is kept keeps its animations and
-// the style its transitions start from.
-func instanceTreeIsCurrent(target, instance *Node) bool {
-	if instance.correspondingElement != target || !maps.Equal(instance.Attributes, target.Attributes) {
+// instanceRootAttributes returns the attributes of use's copy of target:
+// target's, but on an <svg> or <symbol> the width and height of the <use> take
+// the place of its own. Mirrors TransferUseWidthAndHeightIfNeeded
+// (core/svg/svg_use_element.cc:151-184 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func instanceRootAttributes(use, target *Node) map[string]string {
+	attributes := target.Attributes
+	if target.TagName != "svg" && target.TagName != "symbol" {
+		return attributes
+	}
+	for _, name := range []string{"width", "height"} {
+		if value, ok := use.GetAttribute(name); ok {
+			attributes = maps.Clone(attributes)
+			attributes[name] = value
+		}
+	}
+	return attributes
+}
+
+// instanceTreeIsCurrent reports whether createInstanceTree(target, attributes)
+// would make a tree equal to instance. An instance that is kept keeps its
+// animations and the style its transitions start from.
+func instanceTreeIsCurrent(target, instance *Node, attributes map[string]string) bool {
+	if instance.correspondingElement != target || !maps.Equal(instance.Attributes, attributes) {
 		return false
 	}
 	copies := instance.Children
@@ -207,7 +231,7 @@ func instanceTreeIsCurrent(target, instance *Node) bool {
 		copied := copies[0]
 		copies = copies[1:]
 		if child.Type == ElementNode {
-			if !instanceTreeIsCurrent(child, copied) {
+			if !instanceTreeIsCurrent(child, copied, child.Attributes) {
 				return false
 			}
 		} else if copied.Type != child.Type || copied.Text != child.Text || copied.RawText != child.RawText {

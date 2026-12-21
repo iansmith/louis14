@@ -26,7 +26,7 @@ func instanceRootOf(t *testing.T, doc *Document, id string) *Node {
 }
 
 // A <use> holds a copy of its target in a user-agent shadow tree
-// (SVGUseElement::AttachShadowTree, core/svg/svg_use_element.cc:475-511 @
+// (SVGUseElement::AttachShadowTree, core/svg/svg_use_element.cc:481-512 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestUseInstanceTree(t *testing.T) {
 	doc := useTestDocument(t, `<svg><defs><text id="S" x="20" y="21"><tspan>a</tspan>b</text></defs><use id="u" href="#S"/></svg>`)
@@ -92,7 +92,7 @@ func TestUseTargetReference(t *testing.T) {
 }
 
 // What cannot be used more than once is left out of the copy
-// (IsDisallowedElement, core/svg/svg_use_element.cc:264-297 @
+// (IsDisallowedElement, core/svg/svg_use_element.cc:291-317 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestUseLeavesOutDisallowedElements(t *testing.T) {
 	doc := useTestDocument(t, `<svg><g id="g"><linearGradient><stop/></linearGradient><rect id="r"/><foreignObject><p>x</p></foreignObject><circle id="c"/></g><use id="u" href="#g"/></svg>`)
@@ -119,7 +119,7 @@ func TestUseNested(t *testing.T) {
 }
 
 // A <use> that would contain itself gets no instance (HasCycleUseReferencing,
-// core/svg/svg_use_element.cc:575-593 @
+// core/svg/svg_use_element.cc:562-578 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestUseCycles(t *testing.T) {
 	t.Run("itself", func(t *testing.T) {

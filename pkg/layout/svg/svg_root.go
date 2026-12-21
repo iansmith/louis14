@@ -31,6 +31,12 @@ type ElementAdapter interface {
 	// DOM order, skipping text nodes and other non-element content.
 	SVGChildren() []ElementAdapter
 
+	// IsAtShadowBoundary reports whether the element is a child of a shadow
+	// root: the copy a <use> makes of its target. Mirrors IsAtShadowBoundary
+	// (core/dom/shadow_root.h:288-294 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	IsAtShadowBoundary() bool
+
 	// TextContent returns the element's own direct text-node children,
 	// concatenated in DOM order. Mirrors the DOM textContent notion
 	// restricted to direct children (not deep descendants) — sufficient
@@ -420,6 +426,14 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 	if leaf, ok := newSVGLeaf(elt, lengthCtx, styleResolver); ok {
 		return leaf
 	}
+	// A <symbol> is laid out only as the copy a <use> makes
+	// (SVGSymbolElement::CreateLayoutObject, core/svg/
+	// svg_symbol_element.cc:40-45 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if tag == "symbol" && !elt.IsAtShadowBoundary() {
+		buildSVGHiddenContainer(elt, lengthCtx, styleResolver, resources)
+		return nil
+	}
 	switch tag {
 	case "text":
 		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {
@@ -429,7 +443,7 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 		// children like <tspan>, or an unsupported filter) — fall through
 		// to the generic SVGContainer path below so it keeps its
 		// pre-existing rendering. See tryBuildSVGText.
-	case "svg":
+	case "svg", "symbol":
 		vc := NewSVGViewportContainer(elt, lengthCtx)
 		if vc == nil {
 			return nil
@@ -531,6 +545,9 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 		// walk.
 		return leaf
 	}
+	if tag == "symbol" && !elt.IsAtShadowBoundary() {
+		return nil // hidden, as in buildSVGTreeWithResources
+	}
 	switch tag {
 	case "text":
 		// `<text>` is a leaf for this ticket's scope (no `<tspan>`
@@ -543,7 +560,7 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {
 			return svgText
 		}
-	case "svg":
+	case "svg", "symbol":
 		// Nested <svg>: establishes a new viewport + viewBox + length
 		// context for its descendants. Mirrors Blink's
 		// LayoutSVGViewportContainer.

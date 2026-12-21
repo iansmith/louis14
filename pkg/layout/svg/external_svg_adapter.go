@@ -49,6 +49,9 @@ func (e *externalSVGElement) SVGChildren() []ElementAdapter {
 	return out
 }
 
+// IsAtShadowBoundary implements ElementAdapter: no <use> is followed here.
+func (e *externalSVGElement) IsAtShadowBoundary() bool { return false }
+
 // TextContent implements ElementAdapter. External SVG documents (fetched
 // for `filter: url(doc.svg#id)`) never reach a `<text>` element through
 // this package's dispatch — filter primitives don't have text content —

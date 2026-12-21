@@ -125,7 +125,14 @@ func (c *SVGResourceClipper) AsPath(target geometry.RectF) (Path, bool) {
 	if len(c.Children) != 1 {
 		return Path{}, false
 	}
-	shape, ok := c.Children[0].(*SVGShape)
+	// The transform of a <use> goes around that of the shape it references
+	// (SVGUseElement::ToClipPath, core/svg/svg_use_element.cc:531-542 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	child, useTransform := c.Children[0], geometry.Identity()
+	if use, ok := child.(*SVGContainer); ok && use.TagName == "use" && len(use.Children) == 1 {
+		child, useTransform = use.Children[0], ElementTransform(use, use.Style, use.Viewport)
+	}
+	shape, ok := child.(*SVGShape)
 	if !ok {
 		return Path{}, false
 	}
@@ -151,7 +158,7 @@ func (c *SVGResourceClipper) AsPath(target geometry.RectF) (Path, bool) {
 	}
 	// The child's own transform maps its path into the clipPath's user
 	// space, as on the content path (paintSVGNode).
-	t = t.Compose(ElementTransform(shape, shape.Style, shape.Viewport))
+	t = t.Compose(useTransform).Compose(ElementTransform(shape, shape.Style, shape.Viewport))
 	if t.IsIdentity() {
 		// Return a copy so callers can't mutate the cached child.
 		return clonePath(&shape.Path), true
@@ -209,11 +216,28 @@ func NewSVGResourceClipper(elt ElementAdapter, parentCtx SVGLengthContext, style
 	// resource variant) is the right call since clipPath content is
 	// rendering geometry, not new resource declarations.
 	for _, child := range elt.SVGChildren() {
+		if child.TagName() == "use" && !isDirectReference(child) {
+			continue
+		}
 		if node := BuildSVGTree(child, parentCtx, styleResolver); node != nil {
 			c.Children = append(c.Children, node)
 		}
 	}
 	return c
+}
+
+// isDirectReference reports whether use, a <use> in a <clipPath>, references
+// a shape or text itself: any other <use> does not clip. Mirrors
+// SVGUseElement::VisibleTargetGraphicsElementForClipping with
+// IsDirectReference (core/svg/svg_use_element.cc:524-529, 544-560 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isDirectReference(use ElementAdapter) bool {
+	instance := use.SVGChildren()
+	if len(instance) != 1 {
+		return false
+	}
+	tag := instance[0].TagName()
+	return tag == "text" || (svgShapeTags[tag] && tag != "line")
 }
 
 // clonePath returns a deep copy of `src` so callers can hand it to
