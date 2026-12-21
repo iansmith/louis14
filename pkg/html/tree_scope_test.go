@@ -92,7 +92,7 @@ func TestNodeTreeScope(t *testing.T) {
 // not see out (TreeOrderedMap::Get scans ElementTraversal::StartsAfter(scope.
 // RootNode()), core/dom/tree_ordered_map.cc:115-147 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; an empty id finds nothing,
-// core/dom/tree_scope.cc:121-127).
+// core/dom/tree_scope.cc:121-127 @ the same SHA).
 func TestTreeScopeGetElementByID(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=host><i id=dup></i><i id=light-only></i></div><b id=dup></b><u id></u>`)
 	host := doc.Root.ElementByID("host")

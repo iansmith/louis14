@@ -13,6 +13,9 @@ import (
 // Blink's CollectChildrenAndRemoveFromOldParent (core/dom/container_node.cc:
 // 168-184 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // ContainerNode::AppendChild / InsertBefore / ReplaceChild call first.
+// Blink's fragment->RemoveChildren() there also runs the children's removal
+// steps, which matters for a shadow root, whose children are in a connected
+// tree; here they are only detached.
 func collectChildrenAndRemoveFromOldParent(node *html.Node) []*html.Node {
 	if node.IsDocumentFragment() {
 		nodes := node.Children

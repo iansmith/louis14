@@ -214,11 +214,15 @@ func (d *Document) Timeline() *DocumentTimeline {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the timeline's animations whose
 // effect is current or in effect and targets a connected element of the
 // document's own tree scope, in composite order. An element of a shadow tree
-// is connected but in another scope (:419-422); here a node's scope is the
-// document's only when the node is connected (Node.TreeScope), so the one
-// test covers both of Blink's.
+// is connected but in another scope (:419-422 @ the same SHA); here a node's
+// scope is the document's only when the node is connected (Node.TreeScope),
+// so the one test covers both of Blink's. A document without a root has no
+// scope and no connected element, so it lists nothing.
 func (d *Document) GetAnimations() []*Animation {
 	scope := d.TreeScope()
+	if scope == nil {
+		return nil
+	}
 	var animations []*Animation
 	for _, animation := range d.Timeline().GetAnimations() {
 		if !animation.effectIsCurrentOrInEffect() {

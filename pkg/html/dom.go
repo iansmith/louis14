@@ -697,11 +697,20 @@ func adjustRangeForRemoval(r *Range, removed, parent *Node, idx int) {
 	if r == nil {
 		return
 	}
-	if r.TextControl != nil && removed.Contains(r.TextControl) {
+	if r.TextControl != nil && removed.IsShadowIncludingInclusiveAncestorOf(r.TextControl) {
 		// The range leaves the control with it: it is no longer in the
-		// control's inner editor.
+		// control's inner editor, and collapses to where the removed node
+		// was, whether the control is in removed's own tree or in a shadow
+		// tree of it. Only the document's selection has a text control.
 		r.TextControl = nil
+		r.StartContainer, r.StartOffset = parent, idx
+		r.EndContainer, r.EndOffset = parent, idx
+		return
 	}
+	// Any other boundary point in a shadow tree of the removed subtree
+	// stays where it is: Range::NodeWillBeRemoved climbs parentNode(), which
+	// stops at a shadow root (BoundaryNodeWillBeRemoved, core/dom/range.cc:
+	// 1470-1484 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if r.StartContainer != nil && removed.Contains(r.StartContainer) {
 		r.StartContainer = parent
 		r.StartOffset = idx
@@ -842,7 +851,7 @@ func (n *Node) RemoveChild(child *Node) *Node {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it is not inserted. Script
 // inserting a shadow root inserts the root's children, as for any
 // DocumentFragment (Node.IsDocumentFragment), which is for the caller to do
-// (CollectChildrenAndRemoveFromOldParent, :168-184).
+// (CollectChildrenAndRemoveFromOldParent, :168-184 @ the same SHA).
 func (n *Node) InsertBefore(newChild, refChild *Node) *Node {
 	if newChild.IsShadowRoot() {
 		return newChild

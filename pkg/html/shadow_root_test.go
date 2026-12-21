@@ -38,7 +38,7 @@ func appendElement(parent *Node, tag, id string) *Node {
 // custom element name (Element::CanAttachShadowRoot, core/dom/element.cc:
 // 7505-7518 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The root is a node
 // of its own tree scope: its parent is null and it is not one of the host's
-// children (ShadowRoot, core/dom/shadow_root.h:59-84).
+// children (ShadowRoot, core/dom/shadow_root.h:59-84 @ the same SHA).
 func TestAttachShadowOnValidHost(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=h>a<b>b</b></div><span id=h2></span><x-foo id=h3></x-foo>`)
 	for _, id := range []string{"h", "h2", "h3"} {
@@ -85,7 +85,7 @@ func TestAttachShadowOnValidHost(t *testing.T) {
 // The ShadowRootInit members reach the root (Element::attachShadow,
 // core/dom/element.cc:7585-7609, and AttachShadowRootInternal, :7779-7799 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a closed root is not the
-// element's open root (Element::OpenShadowRoot, :7829-7832).
+// element's open root (Element::OpenShadowRoot, :7829-7832 @ the same SHA).
 func TestAttachShadowInit(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=h></div>`)
 	host := doc.Root.ElementByID("h")
@@ -153,7 +153,8 @@ func TestIsValidShadowHostName(t *testing.T) {
 // ShouldCreateCustomElement, core/html/custom/custom_element.cc:91-94 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A valid shadow host name is not
 // namespace checked: ShadowRootNamespaceCheck is off at that SHA
-// (Element::CanAttachShadowRoot, core/dom/element.cc:7505-7518).
+// (Element::CanAttachShadowRoot, core/dom/element.cc:7505-7518 @ the same
+// SHA). Only an element can host one at all.
 func TestCanAttachShadowRootNamespace(t *testing.T) {
 	custom := &Node{Type: ElementNode, TagName: "x-foo"}
 	if !custom.CanAttachShadowRoot() {
@@ -167,6 +168,9 @@ func TestCanAttachShadowRootNamespace(t *testing.T) {
 	div.SetNamespaceURI(SVGNamespaceURI)
 	if !div.CanAttachShadowRoot() {
 		t.Error("an SVG <div> cannot attach a shadow root")
+	}
+	if (&Node{Type: DocumentFragmentNode, TagName: "div"}).CanAttachShadowRoot() {
+		t.Error("a node that is not an element can attach a shadow root")
 	}
 }
 
@@ -297,7 +301,8 @@ func TestErrorMessageForAttachShadowMode(t *testing.T) {
 // A user-agent shadow root attaches to any element, once
 // (Element::EnsureUserAgentShadowRoot, core/dom/element.cc:7856-7865, and
 // the accessors at :7829-7854 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-// Node::IsInUserAgentShadowRoot, core/dom/shadow_root.h:264-266).
+// Node::IsInUserAgentShadowRoot, core/dom/shadow_root.h:264-266 @ the same
+// SHA).
 func TestEnsureUserAgentShadowRoot(t *testing.T) {
 	doc := editingTestDoc(t, `<img id=i>`)
 	img := doc.Root.ElementByID("i")
@@ -348,6 +353,21 @@ func TestEnsureUserAgentShadowRoot(t *testing.T) {
 	}
 	if div.GetShadowRoot() != author || kept.Parent != author.RootNode() {
 		t.Error("a user-agent attach replaced or emptied the author's shadow root")
+	}
+
+	// Only an element hosts a shadow root: these are Element's methods in
+	// Blink. A shadow root's node in particular keeps being its own root.
+	kept.AppendText("text")
+	for _, node := range []*Node{author.RootNode(), kept.Children[0]} {
+		if got := doc.CreateUserAgentShadowRoot(node, SlotAssignmentModeNamed); got != nil {
+			t.Errorf("CreateUserAgentShadowRoot on a node of type %v = %+v, want nil", node.Type, got)
+		}
+		if got := doc.EnsureUserAgentShadowRoot(node, SlotAssignmentModeNamed); got != nil {
+			t.Errorf("EnsureUserAgentShadowRoot on a node of type %v = %+v, want nil", node.Type, got)
+		}
+	}
+	if author.RootNode().AsShadowRoot() != author {
+		t.Error("a user-agent attach on a shadow root's node replaced the shadow root it is")
 	}
 }
 
@@ -561,6 +581,22 @@ func TestDocumentGetAnimationsSkipsShadowTrees(t *testing.T) {
 	}
 }
 
+// A document without a root has no connected element, so it lists no
+// animation: a detached target is in no tree scope, and neither is the
+// document.
+func TestDocumentGetAnimationsWithoutRoot(t *testing.T) {
+	d := newModelDocument()
+	d.runningOn(&Node{Type: ElementNode, TagName: "div"}, "detached")
+	d.frame(1)
+	if got := d.GetAnimations(); len(got) != 0 {
+		t.Errorf("Document.GetAnimations() returned %d animations for a detached target, want 0", len(got))
+	}
+	d.Root = nil
+	if got := d.GetAnimations(); len(got) != 0 {
+		t.Errorf("a rootless document's GetAnimations() returned %d animations, want 0", len(got))
+	}
+}
+
 // Removing a host runs the removal steps in its shadow tree too
 // (ContainerNode::NotifyNodeRemoved recurses into each shadow root,
 // core/dom/container_node.cc:1408-1424 @
@@ -590,7 +626,7 @@ func TestRemovedHostCancelsShadowTreeAnimations(t *testing.T) {
 // A text control in a shadow tree is connected, so it can be focused and
 // selected (Element::Focus returns for a node that is not connected,
 // core/dom/element.cc:8305 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-// Node::isConnected is shadow-including, core/dom/node.h:814).
+// Node::isConnected is shadow-including, core/dom/node.h:814 @ the same SHA).
 func TestSelectTextControlInShadowTree(t *testing.T) {
 	d := newNestedShadowDocument(t)
 	textarea := appendElement(d.innerRoot.RootNode(), "textarea", "ta")
@@ -623,11 +659,35 @@ func TestNotifyNodeDetachedClearsFocusInShadowTree(t *testing.T) {
 	}
 }
 
+// Removing a host takes a text control of its shadow tree out of the
+// document, so the selection leaves that control's inner editor and
+// collapses to where the host was, as it does for a control in the removed
+// node's own tree. No Blink analog: there the selection is in the control's
+// own user-agent shadow tree, which Range.TextControl stands for.
+func TestNotifyNodeDetachedMovesSelectionOutOfTextControlInShadowTree(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	textarea := appendElement(d.innerRoot.RootNode(), "textarea", "ta")
+	d.doc.SelectTextControl(textarea)
+	if d.doc.Selection == nil || d.doc.Selection.TextControl != textarea {
+		t.Fatalf("could not select a <textarea> in a shadow tree: selection %+v", d.doc.Selection)
+	}
+	parent, index := d.outer.Parent, d.outer.IndexInParent()
+	d.doc.NotifyNodeDetached(d.outer)
+	sel := d.doc.Selection
+	if sel.TextControl != nil {
+		t.Errorf("the selection's text control after its host was removed = %v, want none", sel.TextControl)
+	}
+	if sel.StartContainer != parent || sel.StartOffset != index || sel.EndContainer != parent || sel.EndOffset != index {
+		t.Errorf("the selection after its text control's host was removed = (%v, %d)-(%v, %d), want collapsed at (%v, %d)",
+			sel.StartContainer, sel.StartOffset, sel.EndContainer, sel.EndOffset, parent, index)
+	}
+}
+
 // A shadow root is never a child: InsertBeforeCommon asserts it
 // (core/dom/container_node.cc:578 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Inserting one from script
 // inserts its children, as for any DocumentFragment, which is the caller's
-// job (CollectChildrenAndRemoveFromOldParent, :168-184).
+// job (CollectChildrenAndRemoveFromOldParent, :168-184 @ the same SHA).
 func TestShadowRootIsNotInsertable(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=h></div><div id=p><i id=ref></i></div>`)
 	root := attachOpenShadow(t, doc, doc.Root.ElementByID("h"))

@@ -256,8 +256,11 @@ func IsValidShadowHostName(localName string) bool {
 // louis14 can tell without a custom element registry. An element made by
 // createElementNS(null, ...) counts as HTML here, because html.Node stores
 // the null namespace as it stores XHTML (Node.namespaceURI); Blink refuses
-// it.
+// it. A node that is not an element cannot host a shadow root.
 func (n *Node) CanAttachShadowRoot() bool {
+	if n.Type != ElementNode {
+		return false
+	}
 	isCustomElement := n.namespaceURI == "" && CustomElementIsValidName(n.TagName)
 	return isCustomElement || IsValidShadowHostName(n.TagName)
 }
@@ -431,7 +434,8 @@ func createAndAttachShadowRoot(host *Node, mode ShadowRootMode, slotAssignment S
 }
 
 // newShadowRoot makes a shadow root with its node and tree scope and sets it
-// as host's root.
+// as host's root. host must be an element: on a shadow root's node the field
+// set here is the ShadowRoot the node is.
 func newShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmentMode) *ShadowRoot {
 	root := &ShadowRoot{host: host, mode: mode, slotAssignmentMode: slotAssignment}
 	node := &Node{Type: ShadowRootNode, shadowRoot: root}
@@ -445,9 +449,10 @@ func newShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmen
 // Unlike attachShadow it takes any element. Mirrors
 // Element::CreateUserAgentShadowRoot (core/dom/element.cc:7738-7742 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which asserts that the host has
-// no shadow root; a host that has one keeps it and gets nil.
+// no shadow root; a host that has one keeps it and gets nil, and so does a
+// node that is not an element.
 func (d *Document) CreateUserAgentShadowRoot(host *Node, slotAssignment SlotAssignmentMode) *ShadowRoot {
-	if host.GetShadowRoot() != nil {
+	if host.Type != ElementNode || host.shadowRoot != nil {
 		return nil
 	}
 	return createAndAttachShadowRoot(host, ShadowRootModeUserAgent, slotAssignment)
