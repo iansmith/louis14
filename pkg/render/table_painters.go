@@ -378,10 +378,10 @@ func (r *Renderer) clipOwnTableCellBackground(cell *layout.Box, rect layout.Phys
 
 // tableCellRowAndSection returns the row box of a cell box and the row
 // group box that row is in, nil where the box tree has none: only a row
-// group that is an absolute container or has a background has a box
-// (LOU-652). A row-spanning cell is a child of the table box, not of its
-// row (TableLayoutAlgorithm, pkg/layout/table_layout.go "Phase 3b"); its row
-// is the box of its layout node's parent.
+// group that is an absolute container, or has a background or an outline,
+// has a box (LOU-652). A row-spanning cell is a child of the table box, not
+// of its row (TableLayoutAlgorithm, pkg/layout/table_layout.go "Phase 3b");
+// its row is the box of its layout node's parent.
 func tableCellRowAndSection(cell *layout.Box) (row, section *layout.Box) {
 	parent := cell.Parent
 	if parent == nil {

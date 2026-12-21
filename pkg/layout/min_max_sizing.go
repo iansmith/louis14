@@ -812,15 +812,16 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		}
 		childSpace := csb.Build()
 
-		childGeom := NodeFragmentGeometry(child, childStyle, childWDM, space.PercentageResolutionInlineSize)
-
+		// Item padding and margin percentages resolve against the flex
+		// container's inline size, which is indefinite while the container
+		// itself is being intrinsically sized — so they resolve against zero
+		// (CSS Sizing 3 §min-percentage-contribution). Mirrors ComputePadding
+		// and ComputePhysicalMargins on the flex-basis space, whose
+		// percentage size is the container's (BuildSpaceForFlexBasis,
+		// flex/flex_layout_algorithm.cc:685-697, used at :848-855 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		childGeom := NodeFragmentGeometry(child, childStyle, childWDM, Indefinite)
 		childBP := childGeom.InlineBorderPadding()
-		// Item margin percentages resolve against the flex container's inline
-		// size, which is indefinite while the container itself is being
-		// intrinsically sized — so they resolve against zero (CSS Sizing 3
-		// §min-percentage-contribution). Mirrors Blink's ComputePhysicalMargins
-		// clamp (length_utils.h ClampIndefiniteToZero) on the flex-basis space
-		// in FlexLayoutAlgorithm::ConstructAndAppendFlexItems.
 		childMargins := ResolveMargins(childStyle, childWDM, 0)
 
 		// Determine if this item will stretch in the cross axis.
@@ -903,13 +904,12 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 				childMax = oMax
 			} else if isRow {
 				outerExtra := childBP + childMargins.InlineSum()
-				childGeom2 := NodeFragmentGeometry(child, childStyle, childWDM)
 
 				// Pure content intrinsic sizes (content-box, ignores explicit width).
 				contentMM := computeContentMinMaxSizes(ctx, child, childSpace)
 
 				// Explicit width (content-box), if any.
-				explicitLU, hasExplicit := ResolveInlineSize(childStyle, childWDM, childSpace, childGeom2)
+				explicitLU, hasExplicit := ResolveInlineSize(childStyle, childWDM, childSpace, childGeom)
 				explicit := explicitLU.Float64()
 
 				// CSS Sizing-3 contributions = max(content intrinsic, explicit width).
@@ -926,7 +926,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 
 				flexBasis, basisIsContent := resolveFlexBasisForIntrinsic(
 					childStyle, childWDM, childSpace,
-					childGeom2, ctx, child)
+					childGeom, ctx, child)
 
 				if basisIsContent {
 					// Basis is content-derived: use CSS Sizing-3 contributions directly.
@@ -937,12 +937,12 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 					flexShrink := childStyle.GetFlexShrink()
 
 					// Hypothetical main size = flex base size clamped by min/max main.
-					minMain := ResolveMinInlineSize(childStyle, childWDM, childSpace, childGeom2).Float64()
+					minMain := ResolveMinInlineSize(childStyle, childWDM, childSpace, childGeom).Float64()
 					hyp := flexBasis
 					if hyp < minMain {
 						hyp = minMain
 					}
-					if maxMainLU, ok := ResolveMaxInlineSize(childStyle, childWDM, childSpace, childGeom2); ok {
+					if maxMainLU, ok := ResolveMaxInlineSize(childStyle, childWDM, childSpace, childGeom); ok {
 						maxMain := maxMainLU.Float64()
 						if hyp > maxMain {
 							hyp = maxMain
@@ -1490,9 +1490,11 @@ func orthogonalFlowRootMeasure(ctx *LayoutContext, node *LayoutInputNode, childW
 		SetOrthogonalFallbackBlockSize(fallbackBlock).
 		SetAvailableSize(LogicalSize{InlineSize: Indefinite, BlockSize: availBlock}).
 		// MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
-		// constraint_space_builder.h:743-745. The percentage inline size
-		// is indefinite in the parent's writing mode, so the child's
-		// percentage padding and margins resolve against 0, the builder's
+		// constraint_space_builder.h:743-745 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The percentage inline
+		// size is indefinite in the parent's writing mode, so the child's
+		// percentage padding and margins resolve against 0 (ComputePadding,
+		// length_utils.cc:1527-1541 @ same SHA): the builder's
 		// PercentageResolutionInlineSize.
 		SetPercentageResolutionSize(LogicalSize{InlineSize: Indefinite, BlockSize: pctBlock}).
 		Build()

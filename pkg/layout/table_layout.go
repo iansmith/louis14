@@ -686,7 +686,7 @@ func (tla *TableLayoutAlgorithm) Layout() *LayoutResult {
 		// contains against its padding box (when the group is an absolute
 		// container: position:relative/sticky, or a fixed container such as
 		// a transform or filter) and the rest propagate to the table; a
-		// group that only has a background contains none. Mirrors
+		// group that only has a background or an outline contains none. Mirrors
 		// Blink's OutOfFlowLayoutPart::Run at the end of
 		// TableSectionLayoutAlgorithm (BoxFragmentBuilder::
 		// HandleOofsAndSpecialDescendants, box_fragment_builder.cc:660-671 @

@@ -609,9 +609,9 @@ func (tb *TableBorders) ensureCellRowFits(cellRow int) {
 // 863-880 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) plus each section's
 // row offsets, which Blink stores on the section fragments
 // (TableSectionLayoutAlgorithm, table_section_layout_algorithm.cc:47-165 @
-// same SHA). louis14 emits section fragments only for positioned row groups,
-// so the section geometry rides on the table fragment. All offsets are
-// logical, relative to the table's border box.
+// same SHA). louis14 emits section fragments only for some row groups
+// (LOU-652), so the section geometry rides on the table fragment. All
+// offsets are logical, relative to the table's border box.
 type CollapsedTableBordersGeometry struct {
 	WritingDirection WritingDirectionMode
 	Columns          []float64
