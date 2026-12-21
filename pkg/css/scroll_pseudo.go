@@ -128,17 +128,14 @@ func HasScrollButtonRules(stylesheets []*Stylesheet) bool {
 // ComputedStyle::CanGeneratePseudoElement, core/style/
 // computed_style.h:2543-2548 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func HasScrollButtonStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
-	for _, sheet := range stylesheets {
-		for i := range sheet.Rules {
-			rule := &sheet.Rules[i]
-			pseudo, ofDescendants := strings.CutPrefix(rule.Selector.PseudoElement, descendantPseudoElementPrefix)
-			if strings.HasPrefix(pseudo, scrollButtonSelectorPrefix) &&
-				pseudoElementRuleApplies(node, rule, ofDescendants, viewportWidth, viewportHeight) {
-				return true
-			}
-		}
+	request := pseudoStyleRequest{
+		matches: func(rulePseudo string) bool {
+			_, ok := scrollButtonSelectorArgument(rulePseudo)
+			return ok
+		},
+		rulesOfDescendants: true,
 	}
-	return false
+	return checkIfAnyPseudoElementRuleMatches(node, request, stylesheets, viewportWidth, viewportHeight)
 }
 
 // pseudoElementRuleMatches reports whether a rule whose selector names the

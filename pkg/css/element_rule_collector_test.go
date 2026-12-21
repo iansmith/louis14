@@ -170,9 +170,9 @@ func TestCollectRules_MediaGatesEveryPath(t *testing.T) {
 // For the questions that is Blink's behavior
 // (CollectMatchingRulesForListInternal returns at stop_at_first_match
 // before it reads the container query, core/css/
-// element_rule_collector.cc:659-663 @
+// element_rule_collector.cc:659-661 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); for the pseudo-element's own
-// style it is not (:664-680, same SHA, evaluates it); pinned as it is today.
+// style it is not (:672-682, same SHA, evaluates it); pinned as it is today.
 func TestCollectRules_ContainerQueryOnlyGatesElementRules(t *testing.T) {
 	sheets := []*Stylesheet{mustParseSheet(t, `
 		@container (min-width: 10000px) {
