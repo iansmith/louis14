@@ -208,7 +208,9 @@ func isSVGTSpan(item SVGInlineItem) bool {
 // Build (:244-402).
 //
 // Only an element with an open-tag item is read: a display:contents <tspan>
-// has no layout object, so no item, and its attributes take no effect.
+// has no layout object, so no item, and its attributes take no effect. The
+// tag items must be balanced, as those of a tree are: a close tag pops what
+// its open tag pushed.
 func (b *SvgTextLayoutAttributesBuilder) Build(ifcTextContent string, items []SVGInlineItem) {
 	var attrStack layoutAttributesStack
 	addressableIndex := 0

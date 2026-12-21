@@ -1,16 +1,20 @@
 package svg
 
 import (
+	"math"
 	"slices"
 	"testing"
 
 	"louis14/pkg/css"
 )
 
-// SVGLengthList::SetValueAsString (core/svg/svg_length_list.cc:39-73 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): tokens separated by spaces
-// and at most one comma; the scan stops, with no error, at an empty token;
-// a token that is not a length clears the list.
+// Every Blink reference in this file is under core/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; a bare `:N` is
+// svg/svg_length_list.cc.
+
+// SVGLengthList::SetValueAsString (:39-73): tokens separated by spaces and
+// at most one comma; the scan stops, with no error, at an empty token; a
+// token that is not a length clears the list.
 func TestParseSVGLengthList(t *testing.T) {
 	style := css.NewStyle()
 	style.Set("font-size", "10px")
@@ -37,6 +41,26 @@ func TestParseSVGLengthList(t *testing.T) {
 		// it holds no space and no comma (:44-45).
 		{"math function", "calc(2px*3) calc(50%) calc(1em/2)", LengthModeWidth, []float64{6, 100, 5}},
 		{"math function with a comma", "max(1px,2px)", LengthModeWidth, nil},
+		// The token is a CSS value (SVGLength::SetValueAsString,
+		// svg/svg_length.cc:230-231): unit and function names match in any
+		// case, and an "e" starts an exponent only before a digit.
+		{"upper-case units", "5EM 2Em 3eM", LengthModeWidth, []float64{50, 20, 30}},
+		{"upper-case math function", "CALC(2px*3)", LengthModeWidth, []float64{6}},
+		// A literal is clamped to the CSS length range
+		// (CSSPrimitiveValue::ClampToCSSLengthRange,
+		// css/css_primitive_value.cc:44-66, by SVGLengthContext::
+		// ConvertValueToUserUnits, svg/svg_length_context.cc:212-221).
+		{"out of range", "1e39 -1e39px", LengthModeWidth, []float64{33554429, -33554430}},
+		// A math function's NaN is 0 (CSSMathFunctionValue::
+		// ClampToPermittedRange, css/css_math_function_value.cc:80-87) and
+		// its infinity the largest float (Length::Fixed, :150-156).
+		{"not a number result", "10 calc(NaN*1px) 30", LengthModeWidth, []float64{10, 0, 30}},
+		{"infinite result", "calc(infinity*1px) calc(-infinity*1px)", LengthModeWidth, []float64{math.MaxFloat32, -math.MaxFloat32}},
+		// A math function is read by the CSS parser: a sum needs spaces,
+		// and nothing may follow the function.
+		{"math function sum without spaces", "calc(1px+2px)", LengthModeWidth, nil},
+		{"math function then junk", "calc(2px*3)x)", LengthModeWidth, nil},
+		{"math function of an angle", "calc(1deg*2)", LengthModeWidth, nil},
 		// The first token is scanned from position 0 with nothing skipped,
 		// so a leading space or comma gives an empty token and an empty
 		// list (:42-48).
@@ -52,6 +76,10 @@ func TestParseSVGLengthList(t *testing.T) {
 		{"semicolon", "10;20", LengthModeWidth, nil},
 		{"hexadecimal", "0x10", LengthModeWidth, nil},
 		{"not a length unit", "5deg", LengthModeWidth, nil},
+		{"resolution units", "5dpi", LengthModeWidth, nil},
+		{"resolution unit x", "5dppx", LengthModeWidth, nil},
+		{"hexadecimal float", "0x1p4px", LengthModeWidth, nil},
+		{"two values in a token", "10px5", LengthModeWidth, nil},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
