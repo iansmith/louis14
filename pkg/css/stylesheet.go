@@ -5,8 +5,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // anonymousLayerCounter assigns a unique synthetic name to each anonymous
