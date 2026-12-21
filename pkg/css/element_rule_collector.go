@@ -390,30 +390,32 @@ var (
 )
 
 // recordNameScope records in style that rule, or the style attribute when
-// nil, has just set property.
+// nil, has just set property. A CSS-wide keyword names nothing, so its
+// declaration is not recorded and the earlier record is deleted: the value
+// the keyword resolves to, inherited or of a UA rule, comes with its own
+// scope or with none. `revert-layer` is recorded as itself, for the record
+// of the layer below to come back with the value.
 func (c *elementRuleCollector) recordNameScope(style *Style, property string, rule *Rule) {
-	switch property {
-	case "animation-name", "animation", "list-style-type", "list-style", "content", "all":
-	default:
-		return // most declarations: not one of treeScopedNames
-	}
-	treeOrder := c.elementTreeOrder
-	if rule != nil {
-		if selectorMatchesVisited(rule.Selector) {
-			return // the declaration was dropped (applyDeclarationWithVisitedFilter)
-		}
-		treeOrder = rule.treeOrder
-	}
 	for i := range treeScopedNames {
 		name := &treeScopedNames[i]
 		if property != name.longhand && property != name.shorthand && property != "all" {
 			continue
 		}
-		value := strconv.Itoa(int(treeOrder))
-		if style.Properties[name.longhand] == "revert-layer" {
-			value = "revert-layer"
+		if rule != nil && selectorMatchesVisited(rule.Selector) {
+			return // the declaration was dropped (applyDeclarationWithVisitedFilter)
 		}
-		style.Properties[name.treeOrderKey] = value
+		switch keyword, _ := cssWideKeyword(style.Properties[name.longhand]); keyword {
+		case "":
+			treeOrder := c.elementTreeOrder
+			if rule != nil {
+				treeOrder = rule.treeOrder
+			}
+			style.Properties[name.treeOrderKey] = strconv.Itoa(int(treeOrder))
+		case "revert-layer":
+			style.Properties[name.treeOrderKey] = keyword
+		default:
+			delete(style.Properties, name.treeOrderKey)
+		}
 	}
 }
 

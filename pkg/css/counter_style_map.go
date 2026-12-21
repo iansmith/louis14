@@ -181,7 +181,8 @@ type TreeScopeCounterStyleMaps struct {
 	documentSheets                []*Stylesheet
 	viewportWidth, viewportHeight float64
 	// maps holds for a scope its author map, or that of the nearest scope
-	// around it that has one: nil when none has.
+	// around it that has one: nil when none has. The document's scope has
+	// the key nil.
 	maps map[*html.TreeScope]*CounterStyleMap
 }
 
@@ -213,14 +214,17 @@ func (s *TreeScopeCounterStyleMaps) FindCounterStyleAcrossScopes(name string, sc
 // nearest scope around it that has one, which is also the ancestor of
 // scope's own (GetAncestorMap, :101-109); nil when none has.
 func (s *TreeScopeCounterStyleMaps) nearestAuthorCounterStyleMap(scope *html.TreeScope) *CounterStyleMap {
+	if scope != nil && !scope.RootNode().IsShadowRoot() {
+		scope = nil // the document's, under one key
+	}
 	if m, ok := s.maps[scope]; ok {
 		return m
 	}
 	var m *CounterStyleMap
 	if scope != nil {
-		if parent := scope.ParentTreeScope(); parent != nil {
-			m = s.nearestAuthorCounterStyleMap(parent)
-		}
+		// A shadow tree whose host is in no scope has no parent scope,
+		// and nil is taken for the document's.
+		m = s.nearestAuthorCounterStyleMap(scope.ParentTreeScope())
 	}
 	resolver := treeScopeResolver(scope, s.documentSheets, s.viewportWidth, s.viewportHeight)
 	if rules := counterStyleRules(resolver.activeStyleSheets); len(rules) > 0 {
