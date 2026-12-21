@@ -1,0 +1,181 @@
+package css
+
+import (
+	"slices"
+	"strings"
+
+	"louis14/pkg/html"
+)
+
+// The ::part() pseudo-element
+// (https://drafts.csswg.org/css-shadow/#part). Every Blink reference in this
+// file is under third_party/blink/renderer/core/css/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
+const partPseudoElementName = "part"
+
+// partNames are the names a part has in the tree scope whose rules are being
+// matched. Mirrors PartNames (part_names.cc:23-52), which applies the maps
+// only when a name is asked for.
+type partNames struct {
+	names       []string
+	pendingMaps []*html.NamesMap
+}
+
+// newPartNames returns the part names of element in its own tree scope, nil
+// when it is no part: it has none, or is in no shadow tree (set_part_names,
+// resolver/style_resolver.cc:948-957).
+func newPartNames(element *html.Node) *partNames {
+	if names := element.PartNames(); len(names) > 0 && element.IsInShadowTree() {
+		return &partNames{names: names}
+	}
+	return nil
+}
+
+// pushMap goes one tree scope out, through the exportparts of its host.
+func (p *partNames) pushMap(m *html.NamesMap) {
+	p.pendingMaps = append(p.pendingMaps, m)
+}
+
+func (p *partNames) contains(name string) bool {
+	for _, m := range p.pendingMaps {
+		var mapped []string
+		for _, name := range p.names {
+			mapped = append(mapped, m.Get(name)...)
+		}
+		p.names = mapped
+	}
+	p.pendingMaps = nil
+	return slices.Contains(p.names, name)
+}
+
+// partSelector is a selector's ::part(): the names in its argument and the
+// pseudo-classes after it, which the part matches. What comes before it, the
+// selector's Parts, matches the part's host.
+type partSelector struct {
+	names         []string
+	pseudoClasses string
+}
+
+// equal reports whether p and other are the same ::part(), or both none.
+func (p *partSelector) equal(other *partSelector) bool {
+	if p == nil || other == nil {
+		return p == other
+	}
+	return p.pseudoClasses == other.pseudoClasses && slices.Equal(p.names, other.names)
+}
+
+// cutPart takes the ::part() and the pseudo-classes after it out of a
+// selector: what is left has the part's host as its subject, `*` where
+// nothing else names it.
+func cutPart(selectorStr string) (rest string, part *partSelector) {
+	before, argument, after, ok := cutPseudoElementFunction(selectorStr, partPseudoElementName)
+	if !ok {
+		return selectorStr, nil
+	}
+	part = &partSelector{pseudoClasses: after}
+	for name := range strings.FieldsSeq(argument) {
+		part.names = append(part.names, unescapeName(name))
+	}
+	walkTopLevel(after, func(i int) bool {
+		if after[i] != ':' || !namesPseudoElementAt(after, i) {
+			return true
+		}
+		part.pseudoClasses = after[:i]
+		return false
+	})
+	return before + after[len(part.pseudoClasses):], part
+}
+
+// structuralPseudoClasses are the pseudo-classes that may not follow
+// ::part(), which says nothing of where the part is in its tree
+// (CSSSelector::IsAllowedAfterPart, css_selector.cc:1819-1990).
+var structuralPseudoClasses = []string{
+	"empty", "first-child", "first-of-type", "has", "host", "host-context",
+	"last-child", "last-of-type", "nth-child", "nth-last-child",
+	"nth-last-of-type", "nth-of-type", "only-child", "only-of-type", "root",
+	"scope",
+}
+
+// isValidPart reports whether the ::part() at sel[start], whose `(` is
+// sel[open], is valid where it stands: its argument is a list of names
+// (parser/css_selector_parser.cc:1800-1813), no pseudo-element comes before
+// it, and only pseudo-classes that are not structural and pseudo-elements
+// after it (IsSimpleSelectorValidAfterPseudoElement, :1260-1264).
+func isValidPart(sel string, start, open int) bool {
+	if afterPseudoElement, _ := scanPseudoElements(sel[:start]); afterPseudoElement {
+		return false
+	}
+	argument, end := pseudoElementArgument(sel, open)
+	names := strings.Fields(argument)
+	if len(names) == 0 || slices.ContainsFunc(names, func(name string) bool { return !isIdentToken(name) }) {
+		return false
+	}
+	_, part := cutPart(sel)
+	if part.pseudoClasses == "" {
+		return end == len(sel) || namesPseudoElementAt(sel, end)
+	}
+	compound := parseSelector(part.pseudoClasses)
+	if len(compound.Parts) != 1 || len(compound.Combinators) != 0 || part.pseudoClasses[0] != ':' {
+		return false
+	}
+	c := compound.Parts[0]
+	return c.ID == "" && len(c.Classes) == 0 && len(c.Attributes) == 0 &&
+		!slices.ContainsFunc(c.PseudoClasses, func(pc string) bool {
+			name, _ := splitPseudoClass(pc)
+			return slices.Contains(structuralPseudoClasses, name)
+		})
+}
+
+// matchesPart matches node, one of whose names in the rule's tree scope is
+// asked for in ctx.partNames, against part, and returns the host that the
+// rest of the selector matches: the one among its shadow hosts that is in the
+// rule's tree scope. With a :host before the ::part() that is the scope the
+// host of node's own tree is in, for a rule of that tree. nil when there is
+// none. Mirrors kPseudoPart of CheckPseudoElement (selector_checker.cc:
+// 3334-3343) and kShadowPart of MatchForRelation (:1261-1289).
+func matchesPart(node *html.Node, selector *Selector, ctx matchContext) *html.Node {
+	names := ctx.partNames
+	if names == nil || slices.ContainsFunc(selector.part.names, func(name string) bool { return !names.contains(name) }) {
+		return nil
+	}
+	if pseudoClasses := selector.part.pseudoClasses; pseudoClasses != "" &&
+		!matchesAnyInList(node, parseNestedArgument(pseudoClasses, ctx).branches, ctx) {
+		return nil
+	}
+	hostScope := ctx.treeScope
+	if node.TreeScope() == ctx.treeScope && selector.Parts[len(selector.Parts)-1].isDeeplyHostPseudoClass() {
+		hostScope = ctx.treeScope.ParentTreeScope()
+	}
+	for host := node.OwnerShadowHost(); host != nil; host = host.OwnerShadowHost() {
+		if host.TreeScope() == hostScope {
+			return host
+		}
+	}
+	return nil
+}
+
+// isDeeplyHostPseudoClass reports whether the compound is a :host, perhaps
+// inside an :is() or :where() of nothing else (CSSSelector::
+// IsDeeplyHostPseudoClass, css_selector.cc:2063-2071).
+func (part *SelectorPart) isDeeplyHostPseudoClass() bool {
+	if part.hasHostPseudoClass() {
+		return true
+	}
+	for _, pc := range part.PseudoClasses {
+		name, arg := splitPseudoClass(pc)
+		if name != "is" && name != "where" {
+			continue
+		}
+		if branches := parseNestedArgument(arg, matchContext{}).branches; len(branches) == 1 && len(branches[0].Parts) == 1 {
+			return branches[0].Parts[0].isDeeplyHostPseudoClass()
+		}
+	}
+	return false
+}
+
+// isPart reports whether the rule belongs in the ::part() bucket of a rule
+// set (RuleSet::PartPseudoRules, rule_set.h:473).
+func (r *Rule) isPart() bool {
+	return r.Selector.part != nil
+}

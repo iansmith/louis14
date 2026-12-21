@@ -210,8 +210,15 @@ func (s *Selector) resolveNamespaces(namespaces *sheetNamespaces, resistDefaultN
 		}
 	}
 	// Only a prefix can fail to resolve here too.
-	if strings.Contains(s.slotted, "|") {
-		argument := parseSelector(s.slotted)
+	arguments := []string{s.slotted}
+	if s.part != nil {
+		arguments = append(arguments, s.part.pseudoClasses)
+	}
+	for _, text := range arguments {
+		if !strings.Contains(text, "|") {
+			continue
+		}
+		argument := parseSelector(text)
 		if !argument.resolveNamespaces(namespaces, false, unforgiving) {
 			return false
 		}

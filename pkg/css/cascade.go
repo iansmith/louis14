@@ -775,15 +775,15 @@ func (r *revertLayerResolver) leaveLayer() {
 // applyRules applies one pass over rules, in cascade order: the important
 // declarations or the others, of the properties allowed takes. `revert-layer`
 // in a layer's rules is resolved before the next layer's apply. applied is
-// called for each property set.
-func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(property string)) {
+// called for each property set, with the rule that set it.
+func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(rule *Rule, property string)) {
 	for i := range rules {
 		rule := &rules[i]
 		r.enterLayerOf(rule)
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(r.style, rule.DeclarationResult, important, importantProps, allowed, func(property, value string) {
 			applyDeclarationWithVisitedFilter(r.style, property, value, visitedOnly)
-			applied(property)
+			applied(rule, property)
 		})
 	}
 	r.leaveLayer()
@@ -887,10 +887,11 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		styles:         styles,
 		viewportWidth:  viewport.width,
 		viewportHeight: viewport.height,
+		documentSheets: stylesheets,
 	}
-	elementScope := scopedResolverFor(node, stylesheets, viewport.width, viewport.height)
-	matchAuthorRules(&collector, elementScope)
+	matchAuthorRules(&collector)
 	allRules := collector.result
+	names := collector.newNameScopes()
 
 	// Track which properties have been set with !important
 	importantProps := make(map[string]bool)
@@ -910,11 +911,18 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(finalStyle, revertSnap)
 	applyRules := func(rules []Rule, important bool, rank int8) {
-		layers.applyRules(rules, important, importantProps, nil, func(property string) {
+		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
+			names.applied(rule, property)
 		})
 	}
-	applyRules(allRules, false, cascadeRankAuthorNormal)
+	// The rules of outer tree scopes, ::part() ones, come after the style
+	// attribute's normal declarations, which belong to the element's scope.
+	outer := slices.IndexFunc(allRules, func(rule Rule) bool { return rule.treeOrder > collector.elementTreeOrder })
+	if outer < 0 {
+		outer = len(allRules)
+	}
+	applyRules(allRules[:outer], false, cascadeRankAuthorNormal)
 	// Any entry left over below (e.g. revert-layer where no layer was
 	// active) goes to the start of the last layer.
 	layerSnap := layers.start
@@ -951,6 +959,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		applyInlineDeclarations(finalStyle, inline, importantProps, finalStyle.setCascadePosition)
 		resolveRevertLayerOnly(finalStyle, revertSnap, preInlineSnap)
 	}
+	applyRules(allRules[outer:], false, cascadeRankInlineNormal)
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
 	// Every declaration is cascaded and the custom properties are final:
@@ -998,7 +1007,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// declarations / inline style) into finalStyle by this point. With a
 	// timeline, calculateAnimationUpdate supplies each animation's local
 	// time; without one every animation samples at 0, as ApplyAnimations does.
-	anims := resolveAnimations(finalStyle, collectKeyframesMaps(elementScope.activeStyleSheets))
+	anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(names.animationName))
 	var localTimes []float64
 	baseDisplayNone := finalStyle.GetDisplay() == DisplayNone
 	if timeline != nil {
@@ -1859,10 +1868,11 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		skipContainerQueries: true,
 		viewportWidth:        viewportWidth,
 		viewportHeight:       viewportHeight,
+		documentSheets:       stylesheets,
 	}
-	elementScope := scopedResolverFor(node, stylesheets, viewportWidth, viewportHeight)
-	matchAuthorRules(&collector, elementScope)
+	matchAuthorRules(&collector)
 	allRules := collector.result
+	names := collector.newNameScopes()
 
 	// Track which properties have been set with !important
 	importantProps := make(map[string]bool)
@@ -1974,8 +1984,9 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// though :visited pseudo-elements are unusual (typically pseudo-elements
 	// don't combine with :visited in practice).
 	applyRules := func(rules []Rule, important bool, rank int8) {
-		layers.applyRules(rules, important, importantProps, pseudoAllowed, func(property string) {
+		layers.applyRules(rules, important, importantProps, pseudoAllowed, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
+			names.applied(rule, property)
 			recordPseudoAuthor(property)
 		})
 	}
@@ -2099,7 +2110,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
-	if anims := resolveAnimations(finalStyle, collectKeyframesMaps(elementScope.activeStyleSheets)); len(anims) > 0 {
+	if anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(names.animationName)); len(anims) > 0 {
 		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
 		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}

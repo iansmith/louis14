@@ -417,20 +417,20 @@ func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node,
 // the selector is matched against each activation's root, the most
 // proximate first, and the first match sets the proximity.
 //
-// treeScope is the tree scope of the rule's sheet.
+// request is the one the rule is collected for.
 //
 // frame is node's styleScopeFrame (the cascade pass's, or the one its Style
 // keeps for pseudo-element matching), or nil.
-func matchRule(node *html.Node, rule *Rule, treeScope *html.TreeScope, frame *styleScopeFrame) (Rule, bool) {
+func matchRule(node *html.Node, rule *Rule, request *matchRequest, frame *styleScopeFrame) (Rule, bool) {
 	if rule.Scope == nil {
-		if !matchesSelectorInTreeScope(node, rule.Selector, nil, treeScope) {
+		if !matchesSelectorForRequest(node, rule.Selector, nil, request) {
 			return Rule{}, false
 		}
 		return *rule, true
 	}
-	activations := ensureActivations(node, rule.Scope, treeScope, frame)
+	activations := ensureActivations(node, rule.Scope, request.scope, frame)
 	for i := len(activations) - 1; i >= 0; i-- {
-		if matchesSelectorInTreeScope(node, rule.Selector, activations[i].root, treeScope) {
+		if matchesSelectorForRequest(node, rule.Selector, activations[i].root, request) {
 			matched := *rule
 			matched.proximity = activations[i].proximity
 			return matched, true

@@ -38,6 +38,8 @@ type Selector struct {
 	// the element assigned to the slot (matchesSlotted); PseudoElement is
 	// what follows it, a pseudo-element of that element.
 	slotted string
+	// part is the selector's ::part(), nil when it has none (matchesPart).
+	part *partSelector
 
 	// namespaces are the namespaces (from its @namespace rules) of the
 	// stylesheet this selector was parsed in; nil for a context-free
@@ -1370,6 +1372,8 @@ func namesInvalidPseudoElement(sel string) bool {
 			invalid = !isScrollButtonArgument(strings.ToLower(arg))
 		case name == slottedPseudoElementName:
 			invalid = !isValidSlotted(sel, i, end)
+		case name == partPseudoElementName:
+			invalid = !isValidPart(sel, i, end)
 		}
 		return !invalid
 	})
@@ -2389,6 +2393,12 @@ func isValidCompoundSelector(s string) bool {
 				}
 				if name == scrollButtonPseudoElementName && !isScrollButtonArgument(strings.ToLower(trimCSSSpace(argBody))) {
 					return false
+				}
+				if name == partPseudoElementName {
+					// The pseudo-classes after it are the rest of the walk's.
+					if !isValidPart(s, i, nameEnd) {
+						return false
+					}
 				}
 				if name == slottedPseudoElementName && !(isSingleValidCompound(argBody) && isValidSlotted(s, i, nameEnd)) {
 					return false
@@ -3692,6 +3702,7 @@ func parseSelector(selectorStr string) Selector {
 	}
 
 	selectorStr, slotted := cutSlotted(selectorStr)
+	selectorStr, part := cutPart(selectorStr)
 
 	// Phase 11: Check for pseudo-element (::before/::after or CSS 2.1 :before/:after)
 	// If there's a space before the pseudo-element (e.g., ".foo :after"), it applies to
@@ -3842,6 +3853,7 @@ func parseSelector(selectorStr string) Selector {
 		Combinators:   combinators,
 		PseudoElement: pseudoElement,
 		slotted:       slotted,
+		part:          part,
 		Type:          legacyType,
 		Value:         legacyValue,
 	}
@@ -3863,13 +3875,20 @@ func (s *Selector) computeSpecificity(listSpecificity func(sel string) (int, boo
 		argument, _ := listSpecificity(s.slotted)
 		specificity += 1 + argument
 	}
+	if s.part != nil {
+		specificity++
+		if s.part.pseudoClasses != "" {
+			after, _ := listSpecificity(s.part.pseudoClasses)
+			specificity += after
+		}
+	}
 	return specificity
 }
 
 // namesPseudoElement reports whether the selector's subject is not an
-// element its compounds match: a pseudo-element's, or ::slotted()'s.
+// element its compounds match: a pseudo-element, ::slotted()'s or ::part()'s.
 func (s *Selector) namesPseudoElement() bool {
-	return s.PseudoElement != "" || s.slotted != ""
+	return s.PseudoElement != "" || s.slotted != "" || s.part != nil
 }
 
 // parsedSpecificity is the specificity of the selector text sel as

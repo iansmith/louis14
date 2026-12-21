@@ -324,7 +324,7 @@ func TestElementRuleCollector_GroupsTakeTreeOrder(t *testing.T) {
 		`div.x { color: red } * { color: red }`,
 	} {
 		// One group, as a Match*Rules function of the resolver runs it.
-		c.beginAddingAuthorRulesForTreeScope()
+		c.beginAddingAuthorRulesForTreeScope(nil)
 		c.clearMatchedRules()
 		c.collectMatchingRules(matchRequest{sheets: []*Stylesheet{mustParseSheet(t, css, nil)}})
 		c.sortAndTransferMatchedRules(&scopedStyleResolver{})

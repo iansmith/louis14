@@ -46,6 +46,11 @@ type matchContext struct {
 	// argument.
 	resistDefaultNamespace bool
 
+	// partNames are the names the element has as a part in treeScope, nil
+	// when the rules matched are not the ::part() ones
+	// (SelectorChecker::part_names_).
+	partNames *partNames
+
 	// scope is the scoping root :scope matches (SelectorCheckingContext::
 	// scope, core/css/selector_checker.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an @scope activation's
@@ -77,7 +82,15 @@ func MatchesSelectorInScope(node *html.Node, selector Selector, scope *html.Node
 // matchesSelectorInTreeScope is MatchesSelectorInScope for a selector of a
 // sheet in treeScope.
 func matchesSelectorInTreeScope(node *html.Node, selector Selector, scope *html.Node, treeScope *html.TreeScope) bool {
-	return matchesSelectorCtx(node, selector, matchContext{namespaces: selector.namespaces, scope: scope, treeScope: treeScope})
+	return matchesSelectorForRequest(node, selector, scope, &matchRequest{scope: treeScope})
+}
+
+// matchesSelectorForRequest is matchesSelectorInTreeScope for a rule of
+// request.
+func matchesSelectorForRequest(node *html.Node, selector Selector, scope *html.Node, request *matchRequest) bool {
+	return matchesSelectorCtx(node, selector, matchContext{
+		namespaces: selector.namespaces, scope: scope, treeScope: request.scope, partNames: request.partNames,
+	})
 }
 
 // parseNestedSelector parses one comma branch of a functional pseudo-class
@@ -215,6 +228,12 @@ func matchesSelectorCtx(node *html.Node, selector Selector, ctx matchContext) bo
 
 	if selector.slotted != "" {
 		if node = matchesSlotted(node, selector.slotted, ctx); node == nil {
+			return false
+		}
+	}
+
+	if selector.part != nil {
+		if node = matchesPart(node, &selector, ctx); node == nil {
 			return false
 		}
 	}
