@@ -704,12 +704,9 @@ func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node
 func (r *Renderer) nextRenderedTextAfter(n *html.Node) *html.Node {
 	for parent := html.FlatTreeTraversalParent(n); parent != nil; n, parent = parent, html.FlatTreeTraversalParent(parent) {
 		siblings := html.FlatTreeTraversalChildrenOf(parent)
-		i := slices.Index(siblings, n)
-		if i < 0 {
-			// A pseudo-element's node is no child of its parent.
-			continue
-		}
-		for _, sib := range siblings[i+1:] {
+		// A pseudo-element's node is not among them: every child of its
+		// originating element is then searched, as before the flat tree.
+		for _, sib := range siblings[slices.Index(siblings, n)+1:] {
 			if t := r.firstRenderedText(sib); t != nil {
 				return t
 			}

@@ -1514,7 +1514,7 @@ func domOrderedChildren(box *layout.Box) []*layout.Box {
 		result = append(result, inFlow[inFlowIdx])
 	}
 	// Insert OOF children that propagated up from descendants (not direct
-	// DOM children of this box) at their correct DOM position.
+	// layout input children of this box) at their correct DOM position.
 	// These weren't found during the DOM walk above because their
 	// LayoutInputNode lives deeper in the tree. We use DOMIndex to find
 	// the ancestor that IS a direct child of this box, then insert the
@@ -1548,30 +1548,16 @@ func domOrderedChildren(box *layout.Box) []*layout.Box {
 	return result
 }
 
-// findAncestorDOMIndex walks up the flat tree from lin's DOM node to find the
+// findAncestorDOMIndex walks up the layout input tree from lin to find the
 // LayoutInputNode that is a direct child of parentLIN, returning its DOMIndex.
-// Returns -1 if not found.
+// Returns -1 if not found. That tree is built from the flat tree without the
+// display: contents elements, so a slotted node is under the box around its
+// slot (LayoutTreeBuilderTraversal::LayoutParent, core/dom/
+// layout_tree_builder_traversal.cc:69-79 @ a9f50e52).
 func findAncestorDOMIndex(lin, parentLIN *layout.LayoutInputNode) int {
-	if lin.DOMNode == nil || parentLIN.DOMNode == nil {
-		return -1
-	}
-	parentDOM := parentLIN.DOMNode
-	// Walk up the flat tree from lin's node to find the child of parentDOM.
-	node := lin.DOMNode
-	for node != nil {
-		parent := html.LayoutTreeBuilderTraversalParent(node)
-		if parent == parentDOM {
-			break
-		}
-		node = parent
-	}
-	if node == nil {
-		return -1
-	}
-	// node is a direct child of parentDOM. Find its LIN.
-	for _, ch := range parentLIN.Children() {
-		if ch.DOMNode == node {
-			return ch.DOMIndex
+	for ; lin != nil; lin = lin.Parent() {
+		if lin.Parent() == parentLIN {
+			return lin.DOMIndex
 		}
 	}
 	return -1
