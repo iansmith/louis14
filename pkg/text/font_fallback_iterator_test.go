@@ -209,6 +209,36 @@ func TestFallbackFontForCharacterNoFont(t *testing.T) {
 	}
 }
 
+// A font that does not open is taken to have the character, and the answer
+// is not kept: its coverage is not known, so it is handed out and shaping
+// with it finds out, as with a font of the list. A font slot may be free
+// the next time (openFont).
+func TestFontContainsCharacterUnknownForFontThatDoesNotOpen(t *testing.T) {
+	missing := bundled("NoSuchFont-Regular.ttf")
+	if openFont(missing, kFallbackCoverageFontSize).FontID >= 0 {
+		t.Fatal("test premise: the font does not open")
+	}
+	if !fontContainsCharacter(missing, 'a') {
+		t.Error("a font that does not open has no glyph for a, want unknown: taken to have it")
+	}
+	if _, kept := fontCoverageCache.Load(fontCoverageKey{missing, 'a'}); kept {
+		t.Error("the answer for a font that does not open is kept")
+	}
+}
+
+// A font has a character when shaping it alone gives no .notdef glyph: a
+// lone Khmer vowel sign is set on a dotted circle, which Liberation Serif
+// has, with .notdef for the sign, which it has not.
+func TestFontContainsCharacterEveryGlyph(t *testing.T) {
+	serif := bundled("LiberationSerif-Regular.ttf")
+	if GlyphForCharacter(serif, kFallbackCoverageFontSize, '\u25CC') == 0 {
+		t.Fatal("test premise: Liberation Serif has U+25CC")
+	}
+	if fontContainsCharacter(serif, '\u17B6') {
+		t.Error("Liberation Serif has U+17B6, want not: it has no Khmer")
+	}
+}
+
 // CJK punctuation is set in the CJK font, on its own and before an
 // ideograph: on its own it is the hint character, and only the CJK font
 // has it; before an ideograph the ideograph is the hint (ChooseHintIndex,

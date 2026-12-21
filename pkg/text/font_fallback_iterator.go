@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"sync"
 	"unicode"
 
@@ -320,31 +321,41 @@ type fontCoverageKey struct {
 }
 
 // fontCoverageCache holds fontContainsCharacter's answers. The fonts are
-// bundled files, whose glyphs do not change.
+// bundled files, whose glyphs do not change, and a new layout has the
+// glyph provider of the one before it (SetTextLayout).
 var fontCoverageCache sync.Map
 
 // fontContainsCharacter reports whether the font at fontPath has a glyph
 // for c: the charset test of fontconfig's fallback (FcCharSetHasChar,
 // ui/gfx/font_fallback_linux.cc:413-415). fontconfig reads the font's
-// character map; louis14 shapes c (GlyphForCharacter), so the space glyph
-// HarfBuzz sets U+3000 with in a font without it is no glyph here, as in
-// HarfBuzzShaper::ExtractShapeResults (shaping/harfbuzz_shaper.cc:683-690).
-// HarfBuzz's other substitutes, for the spaces U+2000 to U+200A, U+202F
-// and U+205F and for U+2011, still count as the font's glyphs.
-// A font that does not open has no glyph for now: the answer is not kept,
-// the layout that could not open it may not be the next one's
-// (SetTextLayout).
+// character map; louis14 shapes c alone, as GlyphForCharacter does, and
+// the font has c when no glyph of the result is .notdef: a lone mark is
+// set on a dotted circle the font may have without the mark. The space
+// glyph HarfBuzz sets U+3000 with in a font without it is no glyph either,
+// as in HarfBuzzShaper::ExtractShapeResults
+// (shaping/harfbuzz_shaper.cc:683-690). HarfBuzz's other substitutes, for
+// the spaces U+2000 to U+200A, U+202F and U+205F and for U+2011, still
+// count as the font's glyphs.
+//
+// A font that does not open, for want of a font slot, or does not shape
+// has a coverage nobody knows: it is taken to have c, so that it is handed
+// out and shaping with it finds out, as with a font of the list, and the
+// answer is not kept.
 func fontContainsCharacter(fontPath string, c rune) bool {
 	key := fontCoverageKey{fontPath, c}
 	if v, ok := fontCoverageCache.Load(key); ok {
 		return v.(bool)
 	}
-	if openFont(fontPath, kFallbackCoverageFontSize).FontID < 0 {
-		return false
+	shape := horizontalGlyphShaper(kFallbackCoverageFontSize, nil).shape
+	glyphs, ok := shape(fontPath, string(c), false)
+	if !ok {
+		return true
 	}
-	glyph := GlyphForCharacter(fontPath, kFallbackCoverageFontSize, c)
-	contains := glyph != 0 &&
-		(c != kIdeographicSpace || glyph != GlyphForCharacter(fontPath, kFallbackCoverageFontSize, kSpace))
+	contains := len(glyphs) > 0 && !slices.ContainsFunc(glyphs, func(g ShapeResultGlyph) bool { return g.Glyph == 0 })
+	if contains && c == kIdeographicSpace {
+		space, _ := shape(fontPath, string(kSpace), false)
+		contains = len(space) == 0 || glyphs[0].Glyph != space[0].Glyph
+	}
 	fontCoverageCache.Store(key, contains)
 	return contains
 }
