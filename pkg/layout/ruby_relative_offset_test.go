@@ -45,6 +45,26 @@ func TestRubyRelativeOffset(t *testing.T) {
 		{"the ruby box", `<ruby style="` + rel + `"><span id="b">XX</span><rt><span id="s">Y</span></rt></ruby>`, map[string]fragRect{
 			"b": {10, 11, 32, 16}, "s": {22, 3, 8, 8},
 		}},
+		// Collapsed white space before the box is not an item, so the box
+		// still holds the base's start.
+		{"box in the base, after collapsed white space", `<ruby> <span id="b" style="` + rel + `">XX</span><rt><span id="s">Y</span></rt></ruby>`, map[string]fragRect{
+			"b": {10, 11, 32, 16}, "s": {22, 3, 8, 8},
+		}},
+		// With no base item the annotation starts with the offset of the
+		// boxes the column is in (louis14's choice, see
+		// emitSubLineTextFragments).
+		{"empty base", `<span style="` + rel + `"><ruby><rt><span id="s">Y</span></rt></ruby></span>`, map[string]fragRect{
+			"s": {10, 3, 8, 8},
+		}},
+		// Flipped lines: the offsets are physical, the annotation is on the
+		// right of the base. Without them the base is at (0,0) and the
+		// annotation at (16,12).
+		{"vertical-lr, box in the annotation", `<div style="writing-mode:vertical-lr"><ruby><span id="b">XX</span><rt><span id="s" style="` + rel + `">Y</span></rt></ruby></div>`, map[string]fragRect{
+			"b": {0, 0, 16, 32}, "s": {26, 15, 8, 8},
+		}},
+		{"vertical-lr, box in the base", `<div style="writing-mode:vertical-lr"><ruby><span id="b" style="` + rel + `">XX</span><rt><span id="s">Y</span></rt></ruby></div>`, map[string]fragRect{
+			"b": {10, 3, 16, 32}, "s": {26, 15, 8, 8},
+		}},
 		{"atomic inline in a box", `<ruby><span id="b">XX</span><rt><span style="` + rel + `">` + rubyIB("i", 4, 4, "") + `</span></rt></ruby>`, map[string]fragRect{
 			"b": {0, 4, 32, 16}, "i": {24, 3, 4, 4},
 		}},
