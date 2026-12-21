@@ -35,4 +35,43 @@ type InlineItemResultRubyColumn struct {
 	// `ruby_size = MaxLineWidth(base, annotations)` in
 	// `line_breaker.cc:3278-3449` HandleRuby).
 	InlineSize float64
+
+	// EndOverhang is how far `ruby-overhang: spaces` has let the column's
+	// annotation overhang the white space after it, which the next column's
+	// start overhang must not reach into: InlineItemResultRubyColumn::
+	// end_overhang (CommitPendingEndOverhang, ruby_utils.cc:621;
+	// GetOverhang, :335-341, :430-432 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	EndOverhang float64
+
+	// baseInlineStartMargin and baseInlineEndMargin are the overhang
+	// applied on each side of the column, zero or negative: the
+	// margins.inline_start of the base line's first ruby-line placeholder
+	// and the margins.inline_end of its last (LineBreaker::
+	// AddRubyColumnResult, line_breaker.cc:3622-3635;
+	// CommitPendingEndOverhang, ruby_utils.cc:565, :625 @ same SHA), which
+	// LogicalLineBuilder::HandleItemResults turns into the placeholders'
+	// offset and size (logical_line_builder.cc:297-309). louis14's sub-line
+	// emitter skips placeholders, and its line box is laid out from the
+	// results' sizes where Blink moves position_, so the column carries
+	// them: the column's InlineItemResult is resultInlineSize(InlineSize)
+	// wide, and its content starts baseInlineStartMargin before it.
+	baseInlineStartMargin, baseInlineEndMargin float64
+}
+
+// resultInlineSize is the inline size of the InlineItemResult of a column
+// whose base and annotation lines are width wide: less by the overhang
+// applied on each side.
+func (c *InlineItemResultRubyColumn) resultInlineSize(width float64) float64 {
+	return width + c.baseInlineStartMargin + c.baseInlineEndMargin
+}
+
+// lineLeftMargin is the overhang margin on the column's line-left side in a
+// line whose base direction is dir: how far, zero or negative, the column's
+// content starts before the column's InlineItemResult.
+func (c *InlineItemResultRubyColumn) lineLeftMargin(dir Direction) float64 {
+	if dir == DirectionRTL {
+		return c.baseInlineEndMargin
+	}
+	return c.baseInlineStartMargin
 }

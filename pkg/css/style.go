@@ -7742,6 +7742,40 @@ func (s *Style) GetRubyAlign() RubyAlign {
 	}
 }
 
+// IsRubyOverhangSpaces reports whether ruby-overhang computes to `spaces`:
+// a ruby annotation then overhangs only the white space beside its column,
+// where the initial `auto` lets it overhang text. Mirrors
+// ComputedStyle::RubyOverhang() == ERubyOverhang::kSpaces
+// (css_properties.json5:7772-7781 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). `none` is a legacy alias of
+// `spaces`, which Blink's parser replaces it with
+// (RubyOverhang::ParseSingleValue, core/css/properties/longhands/
+// longhands_custom.cc:11727-11744 @ same SHA); louis14 keeps the declared
+// keyword and maps it here.
+func (s *Style) IsRubyOverhangSpaces() bool {
+	if s == nil {
+		return false
+	}
+	val, _ := s.Get("ruby-overhang")
+	switch strings.TrimSpace(val) {
+	case "spaces", "none":
+		return true
+	}
+	return false
+}
+
+// IsRubyPositionUnder reports whether ruby-position computes to `under`,
+// where the initial value is `over` (ComputedStyle::GetRubyPosition,
+// css_properties.json5:7794-7806 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) IsRubyPositionUnder() bool {
+	if s == nil {
+		return false
+	}
+	val, _ := s.Get("ruby-position")
+	return strings.TrimSpace(val) == "under"
+}
+
 // GetLineClamp returns the -webkit-line-clamp value (0 = no clamping)
 func (s *Style) GetLineClamp() int {
 	return s.getPositiveIntegerOr("-webkit-line-clamp", 0)

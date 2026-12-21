@@ -82,6 +82,13 @@ type InlineItemResult struct {
 	// InlineItemResult::RubyColumn
 	// (`core/layout/inline/inline_item_result_ruby_column.h`).
 	RubyColumn *InlineItemResultRubyColumn
+	// PendingEndOverhang is, on a ruby column's result, the end overhang
+	// the next text on the line may still take: InlineItemResult::
+	// pending_end_overhang (LineBreaker::AddRubyColumnResult,
+	// inline/line_breaker.cc:3617-3620; CommitPendingEndOverhang,
+	// inline/ruby_utils.cc:504-627 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	PendingEndOverhang float64
 	// PositionedFloat is set on a float the line breaker positioned on this
 	// line, and ExclusionSpaceBeforePositionFloat is the exclusion space
 	// before it, restored when the line rewinds past it. HasUnpositionedFloats
@@ -247,6 +254,11 @@ type LineBreaker struct {
 	// line: inline/line_breaker.cc:3350-3352, :3555-3556 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	disableTrailingWhitespaceCollapsing bool
+	// maybeHaveEndOverhang is set once a ruby column on the line has a
+	// pending end overhang for the next text to commit (Blink's
+	// maybe_have_end_overhang_, inline/line_breaker.cc:1378-1384,
+	// :3617-3620 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	maybeHaveEndOverhang bool
 	// containerInlineSize is the container's content inline size, the
 	// available inline size its atomics are laid out at (Blink's
 	// LayoutAtomicInline lays out in the container's space). The line's
@@ -707,6 +719,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	line.LineStyle = nil
 	line.RubyColumns = line.RubyColumns[:0]
 	lb.position = 0
+	lb.maybeHaveEndOverhang = false
 
 	// Process items until the line is full or we run out.
 	for lb.currentItemIndex < len(lb.itemsData.Items) {
@@ -879,6 +892,13 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		if wordSpacing != 0 {
 			fullWidth += wordSpacing * float64(strings.Count(content, " "))
 		}
+	}
+
+	// A ruby column before this text may overhang it
+	// (LineBreaker::HandleText, inline/line_breaker.cc:1378-1384 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if lb.maybeHaveEndOverhang {
+		lb.position -= lb.commitPendingEndOverhang(item, content, fullWidth, line)
 	}
 
 	// Check if it fits.
@@ -2231,7 +2251,7 @@ func (lb *LineBreaker) trailingCollapsibleSpaceWidthIn(line *LineInfo) (width fl
 			for _, a := range c.AnnotationLines {
 				newWidth = max(newWidth, a.Width)
 			}
-			return r.InlineSize - newWidth, true
+			return r.InlineSize - c.resultInlineSize(newWidth), true
 		}
 		if r.Item.Type != InlineItemText || r.TextEnd <= r.TextStart {
 			if r.Item.Type == InlineItemAtomicInline {
@@ -2300,8 +2320,9 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical
 			base := r.RubyColumn.BaseLine
 			found := lb.removeTrailingCollapsibleSpace(base, lb.lineIsVerticalMeasurement(base))
 			newWidth := maxLineWidth(base, r.RubyColumn.AnnotationLines)
-			line.Width -= r.InlineSize - newWidth
-			r.InlineSize = newWidth
+			newSize := r.RubyColumn.resultInlineSize(newWidth)
+			line.Width -= r.InlineSize - newSize
+			r.InlineSize = newSize
 			r.RubyColumn.InlineSize = newWidth
 			if found {
 				return true
@@ -2533,7 +2554,13 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) float64 {
 // word-spacing included. Tabs are measured as glyphs, not to their tab
 // stops, as in every result the line breaker has broken.
 func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) float64 {
-	measureStyle := lb.measuringStyle(r.Item)
+	return lb.measureItemText(r.Item, content)
+}
+
+// measureItemText is measureResultText for text of item that is not yet a
+// result of the line.
+func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64 {
+	measureStyle := lb.measuringStyle(item)
 	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 	font := lb.fontFor(measureStyle)
 	features := text.GetFontFeatures(measureStyle)
@@ -2542,7 +2569,7 @@ func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) fl
 		letterSpacing = measureStyle.GetLetterSpacing()
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
-	isVertical := lb.isVerticalMeasurement(r.Item.Style)
+	isVertical := lb.isVerticalMeasurement(item.Style)
 	return measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 }
 

@@ -60,7 +60,9 @@ func rubyIB(id string, w, h float64, style string) string {
 // The annotation is a 160x10 empty inline-block: its baseline is its bottom
 // edge, so the annotation line is 10 above and 0 below. The line is
 // 13 + 10 = 23 above the baseline and 3 below, and the inline-block is at its
-// top. The column starts after "x" (16px).
+// top. The column starts after "x" (16px), which its annotation overhangs by
+// half a ruby-text em (4px, blink::GetOverhang, ruby_utils.cc:259-308 @ same
+// SHA).
 func TestRubyAnnotationLine_PlacesAtomicInline(t *testing.T) {
 	for _, tc := range []struct{ name, rt string }{
 		{"inline-block", `<span id="a" style="display:inline-block;width:160px;height:10px"></span>`},
@@ -72,7 +74,7 @@ func TestRubyAnnotationLine_PlacesAtomicInline(t *testing.T) {
 			if len(a) != 1 {
 				t.Fatalf("#a: want 1 box, got %d (%v)", len(a), a)
 			}
-			if want := (fragRect{16, 0, 160, 10}); a[0] != want {
+			if want := (fragRect{12, 0, 160, 10}); a[0] != want {
 				t.Errorf("#a: got %+v, want %+v", a[0], want)
 			}
 			if want := (fragRect{0, 0, 400, 26}); c != want {
@@ -120,8 +122,8 @@ func TestRubyAnnotationLine_AtomicInlineMargins(t *testing.T) {
 	if len(a) != 1 {
 		t.Fatalf("#a: want 1 box, got %d (%v)", len(a), a)
 	}
-	// 16 (x) + 5 + 20 + 3 + 7.
-	if want := (fragRect{51, 0, 20, 10}); a[0] != want {
+	// 16 (x) - 4 (the annotation's overhang of x) + 5 + 20 + 3 + 7.
+	if want := (fragRect{47, 0, 20, 10}); a[0] != want {
 		t.Errorf("#a: got %+v, want %+v", a[0], want)
 	}
 }
@@ -139,7 +141,7 @@ func TestRubyLine_AtomicInlinePropagatesOutOfFlow(t *testing.T) {
 		name, body string
 		want       fragRect
 	}{
-		{"annotation", `x<ruby>ab<rt><span style="display:inline-block;width:160px;height:10px">` + abs + `</span></rt></ruby>`, fragRect{16, 0, 5, 5}},
+		{"annotation", `x<ruby>ab<rt><span style="display:inline-block;width:160px;height:10px">` + abs + `</span></rt></ruby>`, fragRect{12, 0, 5, 5}},
 		{"base", `x<ruby><span style="display:inline-block;width:30px;height:40px">` + abs + `</span><rt>x</rt></ruby>`, fragRect{16, 8, 5, 5}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -169,7 +171,7 @@ func TestRubyAnnotationLine_AtomicInlineOverflow(t *testing.T) {
 	if len(a) != 1 {
 		t.Fatalf("#a: want 1 box, got %d (%v)", len(a), a)
 	}
-	if want := (fragRect{16, 0, 40, 10}); a[0] != want {
+	if want := (fragRect{12, 0, 40, 10}); a[0] != want {
 		t.Errorf("#a: got %+v, want %+v", a[0], want)
 	}
 	if want := (fragRect{0, 0, 400, 46}); c != want {

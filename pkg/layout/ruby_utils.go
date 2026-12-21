@@ -2,6 +2,9 @@ package layout
 
 import (
 	"math"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 
@@ -750,4 +753,308 @@ func ParseRubyInInlineItems(items []*InlineItem, start int) RubyItemIndexes {
 		idx.AnnotationStart = idx.ColumnEnd
 	}
 	return idx
+}
+
+// AnnotationOverhang is how far a ruby annotation wider than its base may
+// extend over the content before (Start) and after (End) its column:
+// blink::AnnotationOverhang (third_party/blink/renderer/core/layout/inline/
+// ruby_utils.h:44-47 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type AnnotationOverhang struct {
+	Start, End float64
+}
+
+// isSpaceForRubyOverhang reports the characters `ruby-overhang: spaces` lets
+// an annotation overhang: the space separators (IsSpaceForRubyOverhang,
+// ruby_utils.cc:32-34 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isSpaceForRubyOverhang(r rune) bool {
+	return unicode.Is(unicode.Zs, r)
+}
+
+// isInlineBoxTag reports an inline box's open or close tag item, which the
+// overhang functions look through.
+func isInlineBoxTag(item *InlineItem) bool {
+	return item.Type == InlineItemOpenTag || item.Type == InlineItemCloseTag
+}
+
+// ComputeRubyBaseInset is the space ruby-align leaves on each side of a ruby
+// base line that is `space` narrower than its column, or ok false for an
+// empty base: blink::ComputeRubyBaseInset (third_party/blink/renderer/core/
+// layout/inline/justification_utils.cc:321-326 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is
+// ApplyJustificationInternal for kRubyBase without applying it; that returns
+// nullopt for an empty line (:242-245).
+func ComputeRubyBaseInset(space float64, baseLine *LineInfo, textContent string) (inset float64, ok bool) {
+	if !baseLine.HasContent {
+		return 0, false
+	}
+	inset, _, ok = ApplyJustification(space, JustificationTargetRubyBase, baseLine, textContent)
+	return inset, ok
+}
+
+// findPreviousRubyIndex returns the index of the ruby column before
+// results[index] with nothing but text, controls and tags between them, or
+// -1: FindPreviousRubyIndex (ruby_utils.cc:205-224 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func findPreviousRubyIndex(results []InlineItemResult, index int) int {
+	for i := index - 1; i >= 0; i-- {
+		if results[i].RubyColumn != nil {
+			return i
+		}
+		switch results[i].Item.Type {
+		case InlineItemOpenTag, InlineItemCloseTag, InlineItemCloseRubyColumn,
+			InlineItemOpenRubyColumn, InlineItemRubyLinePlaceholder,
+			InlineItemText, InlineItemControl:
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// getOverhang returns how far the annotation of a ruby column rubySize wide
+// may overhang the content beside it, the column being about to become
+// line.Results[rubyIndex]. It ports blink::GetOverhang (third_party/blink/
+// renderer/core/layout/inline/ruby_utils.cc:259-435 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// With the initial `ruby-overhang: auto` each side overhangs by the base's
+// inset, at most half an em of the annotation that sets the column's width.
+// With `spaces` the start overhangs the white space before the column and
+// the end the whole inset, which CommitPendingEndOverhang then limits to the
+// white space after it.
+//
+// Not ported: the Han-kerning allowance of `spaces` (CanTrimHanKerningClose,
+// Character::MaybeHanKerningMiddle, :401-420), because louis14 has no
+// text-spacing-trim.
+func (lb *LineBreaker) getOverhang(rubySize float64, baseLine *LineInfo, annotationLines []*LineInfo, line *LineInfo, rubyIndex int) AnnotationOverhang {
+	var overhang AnnotationOverhang
+	baseLineStyle := baseLine.LineStyle
+	rubyAlign := baseLineStyle.GetRubyAlign()
+	if rubyAlign == css.RubyAlignSpaceBetween {
+		return overhang
+	}
+	var halfWidthOfAnnotationFont float64
+	for _, annotationLine := range annotationLines {
+		if annotationLine.Width == rubySize && annotationLine.LineStyle != nil {
+			halfWidthOfAnnotationFont = annotationLine.LineStyle.GetFontSize() / 2
+			break
+		}
+	}
+	if halfWidthOfAnnotationFont == 0 {
+		return overhang
+	}
+	space := rubySize - baseLine.Width
+	if space <= 0 {
+		return overhang
+	}
+
+	textContent := lb.itemsData.TextContent
+	rubyBaseInset, hasInset := ComputeRubyBaseInset(space, baseLine, textContent)
+	if !baseLineStyle.IsRubyOverhangSpaces() {
+		if rubyAlign == css.RubyAlignStart {
+			overhang.End = min(space, halfWidthOfAnnotationFont)
+			return overhang
+		}
+		if !hasInset {
+			return overhang
+		}
+		overhang.Start = min(rubyBaseInset, halfWidthOfAnnotationFont)
+		overhang.End = overhang.Start
+		return overhang
+	}
+
+	// `ruby-overhang: spaces` from here.
+	if rubyIndex == 0 {
+		if !hasInset {
+			return overhang
+		}
+		overhang.End = rubyBaseInset
+		if rubyAlign == css.RubyAlignStart {
+			overhang.End = min(space, halfWidthOfAnnotationFont)
+		}
+		return overhang
+	}
+
+	results := line.Results
+	// Find a previous item other than an inline box's tag.
+	previousIndex := rubyIndex - 1
+	for isInlineBoxTag(results[previousIndex].Item) && previousIndex > 0 {
+		previousIndex--
+	}
+
+	// A previous ruby column's end overhang must not be overlapped.
+	var previousRubyOverhangEnd float64
+	if i := findPreviousRubyIndex(results, rubyIndex); i >= 0 {
+		previousRubyOverhangEnd = results[i].RubyColumn.EndOverhang
+	}
+
+	// The white space before the column: whole control and all-space text
+	// items, and the trailing spaces of the first item that has other text.
+	var spaceOverhang, previousItemInlineSizeSum float64
+scan:
+	for ; previousIndex >= 0; previousIndex-- {
+		previous := &results[previousIndex]
+		previousItemInlineSizeSum += previous.InlineSize
+		switch previous.Item.Type {
+		case InlineItemControl:
+			spaceOverhang += previous.InlineSize
+		case InlineItemText:
+			spaceStart := previous.TextEnd
+			for spaceStart > previous.TextStart {
+				r, size := utf8.DecodeLastRuneInString(textContent[previous.TextStart:spaceStart])
+				if !isSpaceForRubyOverhang(r) {
+					break
+				}
+				spaceStart -= size
+			}
+			if spaceStart == previous.TextEnd {
+				break scan
+			}
+			if spaceStart > previous.TextStart {
+				spaceOverhang += lb.measureResultText(previous, textContent[spaceStart:previous.TextEnd])
+				break scan
+			}
+			spaceOverhang += previous.InlineSize
+		default:
+			break scan
+		}
+	}
+
+	if !hasInset {
+		return overhang
+	}
+	if rubyAlign == css.RubyAlignStart {
+		overhang.End = min(space, rubyBaseInset*2)
+		return overhang
+	}
+	overhang.Start = min(rubyBaseInset, spaceOverhang)
+	overhang.Start = min(previousItemInlineSizeSum-previousRubyOverhangEnd, overhang.Start)
+	overhang.End = rubyBaseInset
+	return overhang
+}
+
+// hasTextEmphasisOnRubySide reports whether text in textStyle carries
+// emphasis marks on the side the ruby of rubyStyle puts its annotation,
+// where an annotation must not overhang it (the TextEmphasisWithRuby checks
+// of CanApplyStartOverhang and CommitPendingEndOverhang, ruby_utils.cc:
+// 480-484, :547-551 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (lb *LineBreaker) hasTextEmphasisOnRubySide(textStyle, rubyStyle *css.Style) bool {
+	wdm := lb.space.WritingDirection
+	if textStyle.GetTextEmphasisMark(wdm.IsHorizontal()) == "" {
+		return false
+	}
+	emphasisOver := textStyle.GetTextEmphasisLineLogicalOver(wdm.IsHorizontal(), wdm.WM == WritingModeSidewaysLR)
+	return emphasisOver != rubyStyle.IsRubyPositionUnder()
+}
+
+// canApplyStartOverhang reports whether the column about to become
+// line.Results[rubyIndex], whose ruby has rubyStyle, may overhang the item
+// before it by *startOverhang, which it limits to half that item under
+// `ruby-overhang: auto`. It ports blink::CanApplyStartOverhang (third_party/
+// blink/renderer/core/layout/inline/ruby_utils.cc:446-502 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). As in getOverhang, the
+// Han-kerning cases of `spaces` (:491-494) are not ported.
+func (lb *LineBreaker) canApplyStartOverhang(line *LineInfo, rubyIndex int, rubyStyle *css.Style, startOverhang *float64) bool {
+	if *startOverhang <= 0 {
+		return false
+	}
+	// It takes the ruby item and the previous item.
+	if rubyIndex < 1 {
+		return false
+	}
+	results := line.Results
+	previousIndex := rubyIndex - 1
+	for isInlineBoxTag(results[previousIndex].Item) && previousIndex > 0 {
+		previousIndex--
+	}
+	previous := &results[previousIndex]
+	spaces := rubyStyle.IsRubyOverhangSpaces()
+	if spaces && previous.Item.Type == InlineItemControl {
+		return true
+	}
+	if previous.Item.Type != InlineItemText || previous.Item.Style == nil {
+		return false
+	}
+	if previous.Item.Style.GetFontSize() > rubyStyle.GetFontSize() {
+		return false
+	}
+	if lb.hasTextEmphasisOnRubySide(previous.Item.Style, rubyStyle) {
+		return false
+	}
+	if spaces {
+		r, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[previous.TextStart:previous.TextEnd])
+		return isSpaceForRubyOverhang(r)
+	}
+	*startOverhang = min(*startOverhang, previous.InlineSize/2)
+	return true
+}
+
+// commitPendingEndOverhang lets the last ruby column on line overhang the
+// text about to be added after it, content of item, itemInlineSize wide, and
+// returns the overhang taken, which the caller takes off the line's
+// position. It ports blink::CommitPendingEndOverhang (third_party/blink/
+// renderer/core/layout/inline/ruby_utils.cc:504-627 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Under `ruby-overhang: auto` only the first text after the column is
+// overhung, by at most half its width; under `spaces` the white space after
+// the column is, as far as the pending overhang reaches. The overhang taken
+// narrows the column's result (InlineItemResultRubyColumn.
+// baseInlineEndMargin). Blink also calls this for control items (:520,
+// :541, :574-576), which louis14's line breaker handles apart from text and
+// ends the line with; those cases are not ported. As in getOverhang, the
+// Han-kerning allowance of `spaces` (:599-609) is not ported.
+func (lb *LineBreaker) commitPendingEndOverhang(item *InlineItem, content string, itemInlineSize float64, line *LineInfo) float64 {
+	results := line.Results
+	i := len(results) - 1
+	hasPreviousTextOrControl := false
+	for ; i >= 0 && results[i].RubyColumn == nil; i-- {
+		switch results[i].Item.Type {
+		case InlineItemText, InlineItemControl:
+			// Consecutive spaces.
+			hasPreviousTextOrControl = true
+		case InlineItemOpenTag, InlineItemCloseTag, InlineItemCloseRubyColumn,
+			InlineItemOpenRubyColumn, InlineItemRubyLinePlaceholder:
+		default:
+			return 0
+		}
+	}
+	if i < 0 {
+		return 0
+	}
+	columnResult := &results[i]
+	column := columnResult.RubyColumn
+	if columnResult.PendingEndOverhang <= 0 {
+		return 0
+	}
+	columnBaseLineStyle := column.BaseLine.LineStyle
+	spaces := columnBaseLineStyle.IsRubyOverhangSpaces()
+	if !spaces && hasPreviousTextOrControl {
+		return 0
+	}
+	if item.Style == nil || columnBaseLineStyle.GetFontSize() < item.Style.GetFontSize() {
+		return 0
+	}
+	if lb.hasTextEmphasisOnRubySide(item.Style, columnBaseLineStyle) {
+		return 0
+	}
+
+	var endOverhang float64
+	if !spaces {
+		endOverhang = min(columnResult.PendingEndOverhang, itemInlineSize/2)
+		columnResult.PendingEndOverhang = 0
+	} else {
+		leadingSpaces := content[:len(content)-len(strings.TrimLeftFunc(content, isSpaceForRubyOverhang))]
+		if len(leadingSpaces) == len(content) {
+			endOverhang = min(columnResult.PendingEndOverhang, itemInlineSize)
+			columnResult.PendingEndOverhang -= endOverhang
+		} else {
+			endOverhang = min(columnResult.PendingEndOverhang, lb.measureItemText(item, leadingSpaces))
+			columnResult.PendingEndOverhang = 0
+		}
+		column.EndOverhang += endOverhang
+	}
+	column.baseInlineEndMargin -= endOverhang
+	columnResult.InlineSize -= endOverhang
+	return endOverhang
 }

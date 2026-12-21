@@ -73,3 +73,19 @@ func TestRubyOverhang(t *testing.T) {
 		})
 	}
 }
+
+// TestRubyOverhang_ColumnEndsLine: a column that overhangs the text before
+// it keeps its narrower size when the line removes its trailing collapsible
+// space, which looks into a trailing column's base line
+// (RemoveTrailingCollapsibleSpace, inline/line_breaker.cc:2592-2610 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The line is 16 + 32 - 4 wide,
+// so right-aligned in 80px its annotation ends at the edge.
+func TestRubyOverhang_ColumnEndsLine(t *testing.T) {
+	got := rubyPageRects(t, `<div style="width:80px;text-align:right">X<ruby>X<rt id="t">XXXX</rt></ruby></div>`)
+	if len(got["t"]) == 0 {
+		t.Fatal("no box for the annotation")
+	}
+	if x := got["t"][0].x; x != 48 {
+		t.Errorf("annotation at x=%v, want 48", x)
+	}
+}

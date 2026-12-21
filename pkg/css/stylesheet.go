@@ -3353,7 +3353,7 @@ var supportedCSSProperties = map[string]struct{}{
 	"min-block-size":  {},
 	"max-block-size":  {},
 	// Ruby
-	"ruby-position": {}, "ruby-align": {}, "ruby-merge": {},
+	"ruby-position": {}, "ruby-align": {}, "ruby-merge": {}, "ruby-overhang": {},
 	// Tables (logical edges)
 	"all": {},
 	// @font-face metric override descriptors (CSS Fonts 4 §6.1-§6.3).

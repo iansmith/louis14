@@ -1041,7 +1041,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// surface it here (with its inline CB from positionedInlineMap) before
 			// the column advances the inline cursor below — otherwise it is dropped.
 			if r.RubyColumn != nil {
-				surfaceRubyColumnOOFCandidates(r.RubyColumn, wdm, inlinePos, blockOffset, positionedInlineMap, addLineOOF)
+				surfaceRubyColumnOOFCandidates(r.RubyColumn, wdm, inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection), blockOffset, positionedInlineMap, addLineOOF)
 			}
 			if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
 				oofStyle := r.Item.Style
@@ -3085,7 +3085,7 @@ func createLineBoxEx(
 				// which PlaceLines put past every column's moved base.
 				emitRubyColumnFragments(
 					r.RubyColumn,
-					inlinePos,
+					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
 					maxAscent+baselineShifts.result(i), // base baseline
 					annotationBlockTop,
 					rbpc.rubyLineBlockStart,
