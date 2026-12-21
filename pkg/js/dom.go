@@ -45,6 +45,9 @@ type domContext struct {
 	// engine's layout snapshot again; may be nil.
 	updateLayout func() map[*html.Node]*layout.Box
 
+	// customElements is window.customElements (custom_element_registry.go).
+	customElements *customElementRegistry
+
 	// fonts is document.fonts (font_face_set.go).
 	fonts *fontFaceSet
 
@@ -185,6 +188,7 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	registerStyleSheetsAPI(ctx, docObj)
 
 	vm.Set("document", docObj)
+	registerCustomElements(ctx)
 
 	// HTML5 named access: elements with an id attribute are exposed as
 	// globals on the window object (e.g., <div id="flex"> → window.flex).
@@ -254,7 +258,13 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if len(call.Arguments) == 0 {
 			panic(vm.NewTypeError("Failed to execute 'createElement' on 'Document': 1 argument required"))
 		}
-		return newElement(call.Arguments[0].String())
+		tag := strings.ToLower(call.Arguments[0].String())
+		if doc == ctx.doc {
+			if element := ctx.customElements.createElement(tag); element != nil {
+				return element
+			}
+		}
+		return newElement(tag)
 	})
 	// createElementNS(namespaceURI, qualifiedName): the element takes the
 	// namespace (Document::createElementNS, core/dom/document.cc @
@@ -297,13 +307,18 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if node == nil {
 			panic(vm.NewTypeError("Failed to execute 'importNode' on 'Document': parameter 1 is not of type 'Node'."))
 		}
-		return ctx.cloneNode(node, call.Argument(1).ToBoolean(),
+		clone := ctx.cloneNode(node, call.Argument(1).ToBoolean(),
 			"The node provided is a shadow root, which may not be imported.")
+		ctx.customElements.upgradeCandidates(ctx.unwrapNode(clone))
+		return clone
 	})
 }
 
 // cloneNode is what cloneNode and importNode return for node, a shadow root
-// throwing a NotSupportedError with shadowRootMessage.
+// throwing a NotSupportedError with shadowRootMessage. The custom elements in
+// a clone that cloneNode makes are upgraded when it is inserted; Blink
+// upgrades them at once, unless they are of a template document, which is not
+// modelled here.
 func (ctx *domContext) cloneNode(node *html.Node, deep bool, shadowRootMessage string) goja.Value {
 	if node.IsShadowRoot() {
 		ctx.throwNamedError("NotSupportedError", shadowRootMessage)
@@ -450,6 +465,8 @@ type elementAccessor struct {
 	// transform is the element's SVGAnimatedTransformList once script has
 	// asked for it (transformList).
 	transform goja.Value
+	// expandos are the properties script has added to the wrapper.
+	expandos map[string]goja.Value
 }
 
 func (e *elementAccessor) Get(key string) goja.Value {
@@ -1130,7 +1147,11 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			return vm.NewDynamicObject(anim)
 		})
 	}
-	return goja.Undefined()
+	if v, ok := e.expandos[key]; ok {
+		return v
+	}
+	// Not a member: the lookup goes on to the prototype.
+	return nil
 }
 
 func (e *elementAccessor) Set(key string, val goja.Value) bool {
@@ -1286,7 +1307,14 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		e.ctx.setAttributeEventListener(e.node, key[len("on"):], val)
 		return true
 	}
-	return false
+	if e.Has(key) {
+		return false // read only, or not ported
+	}
+	if e.expandos == nil {
+		e.expandos = map[string]goja.Value{}
+	}
+	e.expandos[key] = val
+	return true
 }
 
 func (e *elementAccessor) Has(key string) bool {

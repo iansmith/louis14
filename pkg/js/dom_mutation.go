@@ -46,10 +46,11 @@ func (ctx *domContext) convertNodeUnionsIntoNodes(parent *html.Node, args []goja
 }
 
 // insertNodesBefore inserts nodes, in order, before ref (nil appends).
-func insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
+func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
 	for _, n := range nodes {
 		parent.InsertBefore(n, ref)
 	}
+	ctx.customElements.upgradeInserted(nodes)
 }
 
 // appendChildFn returns a JS function that implements node.appendChild(child).
@@ -67,7 +68,7 @@ func (e *elementAccessor) appendChildFn() func(call goja.FunctionCall) goja.Valu
 			panic(e.ctx.vm.NewTypeError("Failed to execute 'appendChild': parameter is not a Node"))
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, child)
-		insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(child), nil)
+		e.ctx.insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(child), nil)
 		return e.ctx.elementProxy(child)
 	}
 }
@@ -110,7 +111,7 @@ func (e *elementAccessor) insertBeforeFn() func(call goja.FunctionCall) goja.Val
 			refChild = e.ctx.unwrapNode(call.Arguments[1])
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
-		insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), refChild)
+		e.ctx.insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), refChild)
 		return e.ctx.elementProxy(newChild)
 	}
 }
@@ -137,6 +138,7 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 		container.Children = append(container.Children, child)
 		e.ctx.parseEventHandlerAttributes(child)
 	}
+	e.ctx.customElements.upgradeInserted(children)
 }
 
 // Convenience mutation methods (Phase 3)
@@ -145,7 +147,7 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 // core/dom/node.cc:1020 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) appendFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
-		insertNodesBefore(e.node, e.ctx.convertNodeUnionsIntoNodes(e.node, call.Arguments), nil)
+		e.ctx.insertNodesBefore(e.node, e.ctx.convertNodeUnionsIntoNodes(e.node, call.Arguments), nil)
 		return goja.Undefined()
 	}
 }
@@ -160,7 +162,7 @@ func (e *elementAccessor) prependFn() func(call goja.FunctionCall) goja.Value {
 		if len(e.node.Children) > 0 {
 			firstChild = e.node.Children[0]
 		}
-		insertNodesBefore(e.node, nodes, firstChild)
+		e.ctx.insertNodesBefore(e.node, nodes, firstChild)
 		return goja.Undefined()
 	}
 }
@@ -173,7 +175,7 @@ func (e *elementAccessor) beforeFn() func(call goja.FunctionCall) goja.Value {
 			return goja.Undefined()
 		}
 		parent := e.node.Parent
-		insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), e.node)
+		e.ctx.insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), e.node)
 		return goja.Undefined()
 	}
 }
@@ -192,7 +194,7 @@ func (e *elementAccessor) afterFn() func(call goja.FunctionCall) goja.Value {
 		if idx >= 0 && idx+1 < len(parent.Children) {
 			refNode = parent.Children[idx+1]
 		}
-		insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), refNode)
+		e.ctx.insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), refNode)
 		return goja.Undefined()
 	}
 }
@@ -205,7 +207,7 @@ func (e *elementAccessor) replaceWithFn() func(call goja.FunctionCall) goja.Valu
 		}
 		parent := e.node.Parent
 		// Insert all new nodes before this one
-		insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), e.node)
+		e.ctx.insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), e.node)
 		// Remove this node
 		e.ctx.doc.NotifyNodeDetached(e.node)
 		parent.RemoveChild(e.node)
@@ -225,7 +227,7 @@ func (e *elementAccessor) replaceChildFn() func(call goja.FunctionCall) goja.Val
 			return goja.Undefined()
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
-		insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), oldChild)
+		e.ctx.insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), oldChild)
 		e.ctx.doc.NotifyNodeDetached(oldChild)
 		e.node.RemoveChild(oldChild)
 		return e.ctx.elementProxy(oldChild)
@@ -240,7 +242,7 @@ func (e *elementAccessor) replaceChildrenFn() func(call goja.FunctionCall) goja.
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		nodes := e.ctx.convertNodeUnionsIntoNodes(e.node, call.Arguments)
 		e.ctx.doc.RemoveChildren(e.node)
-		insertNodesBefore(e.node, nodes, nil)
+		e.ctx.insertNodesBefore(e.node, nodes, nil)
 		return goja.Undefined()
 	}
 }
