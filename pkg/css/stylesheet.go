@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 	"sync/atomic"
 )
 
@@ -2386,7 +2387,9 @@ func isValidCompoundSelector(s string) bool {
 				} else if !isKnownPseudoClass(name) {
 					return false
 				}
-				if pseudoClassUsesSelectorArg(name) {
+				if name == "host" && !hasArguments {
+					// `:host` alone is a pseudo-class of its own.
+				} else if pseudoClassUsesSelectorArg(name) {
 					if !validateLogicalPseudoArg(name, argBody) {
 						return false
 					}
@@ -2417,8 +2420,10 @@ func isElementIdentChar(c byte) bool {
 	return c == '-' || c == '_'
 }
 
+// isSelectorBoundary reports whether c, outside an escape, ends a class or
+// id name: any ASCII character that is no identifier character.
 func isSelectorBoundary(c byte) bool {
-	return c == '.' || c == '#' || c == '[' || c == ':' || c == '*' || c == '|'
+	return c < utf8.RuneSelf && !isElementIdentChar(c)
 }
 
 // pseudoClassUsesSelectorArg returns true if the named pseudo-class takes a
@@ -2443,6 +2448,12 @@ func validateLogicalPseudoArg(name, body string) bool {
 		// Empty :is() / :where() are accepted as matching nothing per spec,
 		// but in @supports we treat them as invalid (Chrome behaviour).
 		return false
+	}
+	if name == "host" || name == "host-context" {
+		// One compound selector, not a list (CSSSelectorParser::ConsumePseudo,
+		// css_selector_parser.cc:1696-1722 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return isValidCompoundSelector(body)
 	}
 	for _, item := range SplitTopLevelCommas(body) {
 		if item == "" {

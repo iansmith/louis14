@@ -764,12 +764,29 @@ func (r *revertLayerResolver) enterLayerOf(rule *Rule) {
 	r.layer, r.entered, r.start = layer, true, start
 }
 
-// leaveLayer is called after the last rule of a pass.
+// leaveLayer ends the pass over the layer entered last.
 func (r *revertLayerResolver) leaveLayer() {
 	if r.entered {
 		resolveRevertLayerOnly(r.style, r.origin, r.start)
 		r.entered = false
 	}
+}
+
+// applyRules applies one pass over rules, in cascade order: the important
+// declarations or the others, of the properties allowed takes. `revert-layer`
+// in a layer's rules is resolved before the next layer's apply. applied is
+// called for each property set.
+func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(property string)) {
+	for i := range rules {
+		rule := &rules[i]
+		r.enterLayerOf(rule)
+		visitedOnly := selectorMatchesVisited(rule.Selector)
+		applyDeclarationPass(r.style, rule.DeclarationResult, important, importantProps, allowed, func(property, value string) {
+			applyDeclarationWithVisitedFilter(r.style, property, value, visitedOnly)
+			applied(property)
+		})
+	}
+	r.leaveLayer()
 }
 
 // cascadeOrderLess orders two matched rules of one tree scope for the
@@ -891,21 +908,11 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// `all` would expand to) silently drop, preserving user-browsing-history
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	//
-	// `revert-layer` in a layer's rules is resolved before the next layer's
-	// apply (revertLayerResolver).
 	layers := newRevertLayerResolver(finalStyle, revertSnap)
 	applyRules := func(rules []Rule, important bool, rank int8) {
-		for i := range rules {
-			rule := &rules[i]
-			layers.enterLayerOf(rule)
-			visitedOnly := selectorMatchesVisited(rule.Selector)
-			applyDeclarationPass(finalStyle, rule.DeclarationResult, important, importantProps, nil, func(property, value string) {
-				applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
-				finalStyle.setCascadePosition(property, rank)
-			})
-		}
-		layers.leaveLayer()
+		layers.applyRules(rules, important, importantProps, nil, func(property string) {
+			finalStyle.setCascadePosition(property, rank)
+		})
 	}
 	applyRules(allRules, false, cascadeRankAuthorNormal)
 	// Any entry left over below (e.g. revert-layer where no layer was
@@ -1967,17 +1974,10 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// though :visited pseudo-elements are unusual (typically pseudo-elements
 	// don't combine with :visited in practice).
 	applyRules := func(rules []Rule, important bool, rank int8) {
-		for i := range rules {
-			rule := &rules[i]
-			layers.enterLayerOf(rule)
-			visitedOnly := selectorMatchesVisited(rule.Selector)
-			applyDeclarationPass(finalStyle, rule.DeclarationResult, important, importantProps, pseudoAllowed, func(property, value string) {
-				applyDeclarationWithVisitedFilter(finalStyle, property, value, visitedOnly)
-				finalStyle.setCascadePosition(property, rank)
-				recordPseudoAuthor(property)
-			})
-		}
-		layers.leaveLayer()
+		layers.applyRules(rules, important, importantProps, pseudoAllowed, func(property string) {
+			finalStyle.setCascadePosition(property, rank)
+			recordPseudoAuthor(property)
+		})
 	}
 	applyRules(allRules, false, cascadeRankAuthorNormal)
 	pseudoLayerSnap := layers.start
