@@ -29,6 +29,9 @@ func TestParseDocument(t *testing.T) {
 			`document(html(body(p(div("a") "b") li(li("c") "d"))))`},
 		{"XML void element names", `<html><body><br>x</br>y<br/>z</body></html>`, "text/xml", `document(html(body(br("x") "y" br "z")))`},
 		{"XML empty script and style", `<html><head><script src="a.js"/><style/></head><body>b</body></html>`, "text/xml", `document(html(head(style) body("b")))`},
+		{"XML CDATA section", `<html><body><p>a<![CDATA[ <b> > &amp; ]]>c</p></body></html>`, "text/xml", `document(html(body(p("a" "<b> > &amp;" "c"))))`},
+		{"XML end tags in literal text", `<html><head><style>/*<![CDATA[*/ </style> /*]]>*/ <!-- </style> --></style></head><body>b</body></html>`, "text/xml",
+			`document(html(head(style("/**/ </style> /**/")) body("b")))`},
 		{"XML nested body", "<html><body><div><body>a</body>b</div></body>c</html>\n", "text/xml",
 			`document(html(body(div(body("a") "b")) "c"))`},
 	} {
