@@ -75,7 +75,10 @@ func registerCustomElements(ctx *domContext) {
 // hides the built-in one of that name, which in Blink is on
 // HTMLElement.prototype or behind it (V8HTMLConstructor::HtmlConstructor
 // gives the wrapper new.target's prototype, bindings/core/v8/
-// v8_html_constructor.cc:150-170).
+// v8_html_constructor.cc:150-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A wrapper without
+// HTMLElement.prototype behind it has no such class: its constructor failed
+// before HTMLElement's ran.
 func (r *customElementRegistry) classHasMember(element *html.Node, key string) bool {
 	if r == nil || !r.upgraded[element] {
 		return false
@@ -85,12 +88,19 @@ func (r *customElementRegistry) classHasMember(element *html.Node, key string) b
 		return false
 	}
 	name := r.ctx.vm.ToValue(key)
-	for prototype := wrapper.Prototype(); prototype != nil && prototype != r.htmlElementPrototype; prototype = prototype.Prototype() {
-		if has, err := r.hasOwnProperty(prototype, name); err == nil && has.ToBoolean() {
-			return true
+	// The walk goes on to HTMLElement.prototype after a hit: a chain that
+	// ends without it has no class.
+	found := false
+	for prototype := wrapper.Prototype(); prototype != r.htmlElementPrototype; prototype = prototype.Prototype() {
+		if prototype == nil {
+			return false
+		}
+		if !found {
+			has, err := r.hasOwnProperty(prototype, name)
+			found = err == nil && has.ToBoolean()
 		}
 	}
-	return false
+	return found
 }
 
 // define mirrors CustomElementRegistry::DefineInternal

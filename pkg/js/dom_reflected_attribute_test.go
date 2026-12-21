@@ -27,6 +27,9 @@ func TestNameAndContentAreReflected(t *testing.T) {
 		{"an element without the members", `var d = document.getElementById("d"); log(d.name + "," + d.content + "," + ("name" in d) + "," + ("content" in d));
 			d.name = "q"; d.content = "r"; log(d.name + "," + d.content + "," + d.getAttribute("name") + "," + d.getAttribute("content"))`,
 			"undefined,undefined,false,false;q,r,dn,dc;"},
+		{"a node that is not an HTML element", `var g = document.createElementNS("http://www.w3.org/2000/svg", "g"), text = document.createTextNode("t");
+			g.name = 1; g.content = 2; text.name = 3; text.content = 4;
+			log([g.name, g.content, g.hasAttribute("name"), g.hasAttribute("content"), text.name, text.content].join())`, "1,2,false,false,3,4;"},
 		{"content of template", `var t = document.getElementById("t"); t.content = "z";
 			log(t.content.nodeType + "," + t.hasAttribute("content"))`, "11,false;"},
 	} {

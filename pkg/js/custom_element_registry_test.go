@@ -94,12 +94,32 @@ func TestCustomElementClassOverridesBuiltInMembers(t *testing.T) {
 			delete el.focus; log(el.focus())`, "false,true;5,true;focus X-O;7;"},
 		{"the other members", `el.setAttribute("a", "1"); log(el.getAttribute("a") + "," + el.tagName);
 			var plain = document.getElementById("plain"); plain.focus(); plain.id = "p2"; log(plain.id)`, "1,X-O;p2;"},
+		{"not the members of Object.prototype", `Object.prototype.getAttribute = function() { return "object"; };
+			el.setAttribute("a", "1"); log(el.getAttribute("a"))`, "1;"},
 		{"a prototype changed later", `Base.prototype.remove = function() { log("remove"); }; el.remove();
 			delete Base.prototype.focus; el.focus(); log("built-in")`, "remove;built-in;"},
 	} {
 		if got := runMarkupScript(t, New(), markup, define+tc.script); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
+	}
+}
+
+// An element whose constructor never reached HTMLElement's has no class
+// prototype: a member of Object.prototype does not hide a built-in one.
+func TestFailedCustomElementKeepsBuiltInMembers(t *testing.T) {
+	doc := parseHTML(t, `<div id="log"></div>`)
+	doc.Scripts = append(doc.Scripts, `
+		Object.prototype.getAttribute = function() { return "object"; };
+		customElements.define("x-f", class extends HTMLElement { constructor() { return document.createElement("p"); } });
+		var f = document.createElement("x-f"); f.setAttribute("a", "1");
+		document.getElementById("log").append(f.tagName + "," + f.getAttribute("a"));
+	`)
+	if err := New().Execute(doc); err == nil {
+		t.Error("the exception was not reported")
+	}
+	if got := getTextContent(doc.Root.ElementByID("log")); got != "X-F,1" {
+		t.Errorf("got %q", got)
 	}
 }
 

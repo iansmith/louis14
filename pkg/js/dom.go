@@ -1181,7 +1181,8 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	}
 	switch key {
 	case "slot":
-		// A reflected attribute (core/dom/element.idl).
+		// A reflected attribute (core/dom/element.idl @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if !slices.Contains(shadowMembers(e.node), key) {
 			return false
 		}
@@ -1190,8 +1191,11 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	case "name", "content":
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember); HTMLTemplateElement's content is read only.
-		if !e.hasInterfaceMember(key) || e.isHTMLElement("template") {
+		if e.isHTMLElement("template") {
 			return false
+		}
+		if !e.hasInterfaceMember(key) {
+			return e.setExpando(key, val) // script's own, on any other node
 		}
 		e.setAttribute(key, val.String())
 		return true
