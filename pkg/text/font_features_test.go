@@ -118,7 +118,10 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 #super { font-variant: super }
 #invalid { font-variant: super sub }
 #var { --v: all-small-caps super; font-variant: var(--v) }
-</style><p class="outer"><span id="inherits"></span><span id="normal"></span><span id="none"></span><span id="super"></span><span id="invalid"></span><span id="var"></span></p>`)
+#varcase { --n: Tabular-Nums; --p: Super; font-variant: normal; font-variant-numeric: var(--n); font-variant-position: var(--p) }
+#font { font: 12px serif }
+#fontcaps { font: small-caps 12px serif }
+</style><p class="outer"><span id="inherits"></span><span id="normal"></span><span id="none"></span><span id="super"></span><span id="invalid"></span><span id="var"></span><span id="varcase"></span><span id="font"></span><span id="fontcaps"></span></p>`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -130,6 +133,13 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 		"super":    {ff("sups", 1)},
 		"invalid":  outer,
 		"var":      {ff("smcp", 1), ff("c2sc", 1), ff("sups", 1)},
+		// A longhand's var() value is not parsed again once substituted.
+		"varcase": {ff("tnum", 1), ff("sups", 1)},
+		// font resets every font-variant longhand (ConsumeFont,
+		// core/css/properties/shorthands/shorthands_custom.cc:3163-3229 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		"font":     nil,
+		"fontcaps": {ff("smcp", 1)},
 	}
 	seen := 0
 	for node, style := range css.ApplyStylesToDocument(doc, 800, 600) {

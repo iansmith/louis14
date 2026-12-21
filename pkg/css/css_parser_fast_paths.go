@@ -11,9 +11,9 @@ import (
 // 1142 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A keyword property
 // not listed here is not checked yet.
 var keywordPropertyValues = map[string][]string{
-	"caret-shape":           {"auto", "bar", "block", "underscore"}, // :1191-1194
-	"font-variant-position": {"normal", "sub", "super"},             // :1599-1601
-	"vector-effect":         vectorEffectKeywords[:],                // :1449-1451
+	"caret-shape":           {"auto", "bar", "block", "underscore"},                                                                // :1191-1194
+	"font-variant-position": {string(FontVariantPositionNormal), string(FontVariantPositionSub), string(FontVariantPositionSuper)}, // :1599-1601
+	"vector-effect":         vectorEffectKeywords[:],                                                                               // :1449-1451
 }
 
 // consumeKeywordPropertyValue returns the keyword value is, if it is one of

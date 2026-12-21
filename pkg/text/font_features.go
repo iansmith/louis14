@@ -131,7 +131,9 @@ func GetFontFeatures(s *css.Style) []textshape.FontFeature {
 // font_features.cc:52-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). liga,
 // clig and calt are on by default in HarfBuzz and dlig and hlig off, so only
 // a state that departs from the default is pushed; `none` disables all four
-// groups (StyleBuilderConverter::ConvertFontVariantLigatures).
+// groups (StyleBuilderConverter::ConvertFontVariantLigatures,
+// core/css/resolver/style_builder_converter.cc:1230-1279 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func appendFontVariantLigatureFeatures(features []textshape.FontFeature, value string) []textshape.FontFeature {
 	if value == "normal" {
 		return features
