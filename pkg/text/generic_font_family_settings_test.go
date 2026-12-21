@@ -44,6 +44,7 @@ func TestStandardFontByContentLanguage(t *testing.T) {
 		{"a family named by the page", `<p id=t lang=ja style="font-family: Arial">x`, sans},
 		{"no family of the page exists", `<p id=t lang=ja style="font-family: NoSuchFont">x`, cjk},
 		{"initial", `<div style="font-family: Arial"><p id=t lang=ja style="font-family: initial">x</div>`, cjk},
+		{"-webkit-standard is a family of the page", `<p id=t lang=ja style="font-family: -webkit-standard, Arial">x`, sans},
 		{"-webkit-locale", `<p id=t lang=en style='-webkit-locale: "ja"'>x`, cjk},
 	} {
 		doc, err := html.Parse(tc.html)

@@ -23,6 +23,10 @@ func TestLocale(t *testing.T) {
 		{"an SVG element", `<svg><text id=t lang=ko>x</text></svg>`, "ko"},
 		{"MathML maps no language", `<math id=t lang=ko></math>`, ""},
 		{"author style wins", `<style>span { -webkit-locale: "ko" }</style><span id=t lang=ja>x</span>`, "ko"},
+		{"an ident is no language", `<span id=t lang=ja style="-webkit-locale: ko">x</span>`, "ja"},
+		{"two strings are no language", `<span id=t lang=ja style='-webkit-locale: "ko" "en"'>x</span>`, "ja"},
+		{"auto", `<span id=t lang=ja style="-webkit-locale: AUTO">x</span>`, ""},
+		{"known to @supports", `<style>@supports (-webkit-locale: "ko") { span { -webkit-locale: "ko" } }</style><span id=t lang=ja>x</span>`, "ko"},
 		{"initial", `<html lang=ja><span id=t style="-webkit-locale: initial">x</span>`, ""},
 	} {
 		doc, err := html.Parse(tc.html)
