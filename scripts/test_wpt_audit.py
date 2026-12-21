@@ -173,6 +173,10 @@ class Plan(unittest.TestCase):
             f.write(data)
         subprocess.check_call(["git", "add", "-f", local], cwd=self.repo)
 
+    def ignore(self, pattern):
+        with open(os.path.join(self.repo, ".gitignore"), "w") as f:
+            f.write(pattern + "\n")
+
     def set_upstream(self, files):
         self.bytes = files
         self.upstream = {p: wa.git_blob_sha(d) for p, d in files.items()}
@@ -205,8 +209,7 @@ class Plan(unittest.TestCase):
     def test_ignored_targets_are_not_fetched(self):
         # The corpus fonts are gitignored and installed out of band; a fetch
         # there could never be committed.
-        with open(os.path.join(self.repo, ".gitignore"), "w") as f:
-            f.write("fonts/\n")
+        self.ignore("fonts/")
         self.set_upstream({"css/css-a/t.html": b'<link rel=stylesheet href="/fonts/x.css">',
                            "fonts/x.css": b"X"})
         self.put(C3 + "/css-a/t.html", b'<link rel=stylesheet href="/fonts/x.css">')
@@ -231,8 +234,7 @@ class Plan(unittest.TestCase):
     def test_relocation_into_ignored_path_is_skipped(self):
         # A tracked file under an ignored directory is committable; an
         # untracked target there is not.
-        with open(os.path.join(self.repo, ".gitignore"), "w") as f:
-            f.write("fonts/\n")
+        self.ignore("fonts/")
         self.set_upstream({"css/css-a/fonts/x.css": b"X"})
         self.put(C3 + "/css-a/x.css", b"X")
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
@@ -296,6 +298,66 @@ class Plan(unittest.TestCase):
         self.put(C3 + "/css-a/t.html", b'<link rel=match href=t-ref.html>')
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
         self.assertIn(("write", C3 + "/css-a/t-ref.html", b"REF"), actions)
+
+    def test_import_fetches_what_the_section_lacks(self):
+        # --import: every upstream file under the prefix that the corpus has
+        # no file for, and what those load, wherever it lives.
+        new = b'<link rel=match href="../reference/new-ref.html"><link rel=stylesheet href="/css/support/s.css">'
+        self.set_upstream({"css/css-a/t.html": b"T",
+                           "css/css-a/sub/new.html": new,
+                           "css/css-a/reference/new-ref.html": b"REF",
+                           "css/css-a/sub/META.yml": b"spec: x",
+                           "css/support/s.css": b"S"})
+        self.put(C3 + "/css-a/t.html", b"T")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(sorted(actions), [
+            ("write", C3 + "/css-a/reference/new-ref.html", b"REF"),
+            ("write", C3 + "/css-a/sub/META.yml", b"spec: x"),
+            ("write", C3 + "/css-a/sub/new.html", new),
+            ("write", C3 + "/support/s.css", b"S")], log)
+        self.assertIn(("imported", C3 + "/css-a/sub/new.html", "css/css-a/sub/new.html"), log)
+        self.assertIn(("fetched", C3 + "/support/s.css", "css/support/s.css"), log)
+
+    def test_import_is_off_unless_asked(self):
+        self.set_upstream({"css/css-a/t.html": b"T", "css/css-a/new.html": b"N"})
+        self.put(C3 + "/css-a/t.html", b"T")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [])
+        self.assertEqual(actions, [], log)
+
+    def test_directory_prefix_does_not_reach_a_longer_name(self):
+        # css-a without the slash must not take css-ab along, in any pass.
+        self.set_upstream({"css/css-a/new.html": b"N", "css/css-ab/new.html": b"AB",
+                           "css/css-ab/t.html": b"UPSTREAM"})
+        self.put(C3 + "/css-ab/t.html", b"LOCAL")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [], importing=True)
+        self.assertEqual(actions, [("write", C3 + "/css-a/new.html", b"N")], log)
+        os.makedirs(os.path.join(self.repo, C3, "css-a"))
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [])
+        self.assertEqual(actions, [], log)
+
+    def test_import_needs_a_section(self):
+        # A suite root as the prefix would bring in every wpt directory.
+        self.set_upstream({"css/css-a/new.html": b"N"})
+        for prefix in (C3, C3 + "/", "pkg/visualtest/testdata/"):
+            with self.assertRaises(SystemExit):
+                wa.plan("sha", os.path.join(self.repo, "m.tsv"), prefix, [], importing=True)
+
+    def test_import_leaves_ignored_and_excluded_paths(self):
+        self.ignore("fonts/")
+        self.set_upstream({"css/css-a/fonts/x.woff": b"W", "css/css-a/skip/s.html": b"S",
+                           "css/css-a/new.html": b"N"})
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", ["/skip/"],
+                               importing=True)
+        self.assertEqual(actions, [("write", C3 + "/css-a/new.html", b"N")], log)
+        self.assertIn(("ignored", C3 + "/css-a/fonts/x.woff", "css/css-a/fonts/x.woff"), log)
+
+    def test_import_does_not_fetch_what_a_relocation_brings(self):
+        # A relocated local copy is planned to its upstream path before the
+        # import looks, so the file is moved, not downloaded.
+        self.set_upstream({"css/css-a/reference/r.html": b"R"})
+        self.put(C3 + "/css-a/r.html", b"R")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(actions, [("mv", C3 + "/css-a/r.html", C3 + "/css-a/reference/r.html")], log)
 
     def test_deleted_paths_are_not_hashed(self):
         self.set_upstream({"css/css-a/t.html": b"T"})
