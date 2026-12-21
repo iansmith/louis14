@@ -385,7 +385,7 @@ func computeEmHeight(fontSize float64, runPath, primaryPath string, reg *text.Fo
 // kEmphasisMarkFontSizeMultiplier, platform/fonts/simple_font_data.cc:68 and
 // :301-317 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Single source of the
 // rule shared by layout inflation (emphasisMarkOutsetsFromLine) and the render
-// paint paths (drawTextEmphasis, drawSidewaysEmphasisMarks) so paint never
+// paint paths (drawTextEmphasis, drawVerticalEmphasisMarks) so paint never
 // exceeds the layout outset.
 func EmphasisMarkFontSize(baseFontSize float64) float64 {
 	return math.Round(baseFontSize * 0.5)

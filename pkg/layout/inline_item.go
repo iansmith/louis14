@@ -4,7 +4,6 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	textpkg "louis14/pkg/text"
-	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -818,7 +817,6 @@ func collectTextNode(
 	collapseSpaces := whiteSpace == "normal" || whiteSpace == "nowrap" || whiteSpace == "pre-line"
 
 	startOffset := text.Len()
-	firstItem := len(data.Items)
 
 	// CSS Text 3 §2.1: text-transform applies at item-collection time so
 	// MEASUREMENT sees the transformed text — Blink transforms in
@@ -924,48 +922,6 @@ func collectTextNode(
 			Node:        node,
 			Style:       parentStyle,
 		})
-	}
-	if parentStyle != nil && !data.IsTextCombine && parentStyle.ComputeFontOrientation() == css.FontOrientationVerticalMixed {
-		data.segmentFontOrientation(firstItem, parentStyle, text.String())
-	}
-}
-
-// segmentFontOrientation cuts the text items from first on, a text node's
-// with style, whose text-orientation is mixed, where the text goes from
-// rotated to upright characters or back. An item of upright ones gets a style
-// with text-orientation: upright, so it is measured, aligned and painted as
-// such. Its font stays that of mixed, as in Blink, where the FontDescription
-// is the item's and only the segment tells the orientation. Mirrors
-// InlineNode::SegmentFontOrientation (core/layout/inline/
-// inline_node.cc:1289-1329 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (data *InlineItemsData) segmentFontOrientation(first int, style *css.Style, text string) {
-	var upright *css.Style
-	items := slices.Clone(data.Items[first:])
-	data.Items = data.Items[:first]
-	for _, item := range items {
-		if item.Type != InlineItemText {
-			data.Items = append(data.Items, item)
-			continue
-		}
-		start := item.StartOffset
-		runs := textpkg.NewOrientationIterator(text[start:item.EndOffset])
-		for {
-			limit, orientation, ok := runs.Consume()
-			if !ok {
-				break
-			}
-			run := *item
-			run.StartOffset, run.EndOffset = start, item.StartOffset+limit
-			if orientation == textpkg.OrientationKeep {
-				if upright == nil {
-					upright = style.Clone()
-					upright.Set("text-orientation", "upright")
-				}
-				run.Style = upright
-			}
-			data.Items = append(data.Items, &run)
-			start = run.EndOffset
-		}
 	}
 }
 

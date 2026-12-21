@@ -84,7 +84,7 @@ func (g sidewaysEmphasisGeometry) screenX(clockwise bool) float64 {
 }
 
 // sidewaysEmphasisCentralBaseline reports whether a text box painted by
-// drawSidewaysEmphasisMarks sits on the central baseline: vertical-rl or
+// drawVerticalEmphasisMarks sits on the central baseline: vertical-rl or
 // vertical-lr text with text-orientation: mixed, as opposed to sideways text
 // (ComputedStyle::GetFontBaseline, which the em-height adjustment reads,
 // core/layout/inline/ruby_utils.cc:920-929 @

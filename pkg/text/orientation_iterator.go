@@ -49,6 +49,26 @@ func (it *OrientationIterator) Consume() (limit int, orientation RenderOrientati
 	return it.offset, orientation, ok
 }
 
+// OrientationRun is a run of text of one RenderOrientation, a byte range.
+type OrientationRun struct {
+	Start, End  int
+	Orientation RenderOrientation
+}
+
+// OrientationRuns returns the runs of text.
+func OrientationRuns(text string) []OrientationRun {
+	var runs []OrientationRun
+	start := 0
+	for it := NewOrientationIterator(text); ; {
+		limit, orientation, ok := it.Consume()
+		if !ok {
+			return runs
+		}
+		runs = append(runs, OrientationRun{Start: start, End: limit, Orientation: orientation})
+		start = limit
+	}
+}
+
 // IsUprightInMixedVertical reports whether r is upright under
 // text-orientation: mixed: its Vertical_Orientation is not R. Mirrors
 // Character::IsUprightInMixedVertical (platform/text/character.cc:93-99 @
@@ -59,7 +79,8 @@ func IsUprightInMixedVertical(r rune) bool {
 
 // isGraphemeExtended reports the Unicode property Grapheme_Extend, which
 // UAX #44 derives from these three (Character::IsGraphemeExtended,
-// platform/text/character.h @ the same SHA).
+// platform/text/character.h:193-196 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isGraphemeExtended(r rune) bool {
 	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
 }

@@ -99,7 +99,7 @@ func TestSidewaysEmphasisMarkScreenX_Central(t *testing.T) {
 	}
 }
 
-// TestSidewaysEmphasisCentralBaseline: drawSidewaysEmphasisMarks paints
+// TestSidewaysEmphasisCentralBaseline: drawVerticalEmphasisMarks paints
 // both sideways text and mixed vertical text, which sits on the central
 // baseline. The em-height adjustment takes the item's own baseline
 // (style->GetFontBaseline(), core/layout/inline/ruby_utils.cc:920-929 @

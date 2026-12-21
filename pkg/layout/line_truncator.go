@@ -85,7 +85,7 @@ func (t *LineTruncator) measure(style *css.Style, s string, wdm WritingDirection
 		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
 	return measureTextContent(s, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style),
-		letterSpacing, wordSpacing, isVerticalMeasurement(style, wdm))
+		letterSpacing, wordSpacing, measurementOrientation(style, wdm))
 }
 
 // TruncateLine truncates lineBox, whose content is lineWidth wide, and

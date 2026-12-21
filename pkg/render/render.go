@@ -5952,7 +5952,15 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// (`pkg/layout/inline_layout_ruby.go:60-83`) so emphasis pixels land
 		// at the same fractional inline origins as ruby annotation pixels.
 		if layer.TextEmphasisMark != "" {
-			r.drawSidewaysEmphasisMarks(layer, text, box, fontID)
+			var characters []uprightCluster
+			for _, ch := range text {
+				// The text is drawn without letter- or word-spacing, so the
+				// marks are placed without it, or they would drift off the
+				// glyphs.
+				s := string(ch)
+				characters = append(characters, uprightCluster{text: s, advance: r.measureTextStr(s, fontID, layer.featureInputs())})
+			}
+			r.drawVerticalEmphasisMarks(layer, characters, box)
 		}
 		return
 	}
@@ -5991,6 +5999,9 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			}
 			r.drawTextStr(c.text, fontID, box.X+xOffset, y+ascent, in)
 			y += c.advance
+		}
+		if layer.TextEmphasisMark != "" {
+			r.drawVerticalEmphasisMarks(layer, clusters, box)
 		}
 		if layer.hasTextDecoration() {
 			r.drawLineRelativeTextDecoration(layer, box, inlineLen, fontID, ascent, nil, true)
@@ -6215,15 +6226,18 @@ func rotate90(dst, src *image.RGBA, cw bool) {
 	}
 }
 
-// drawSidewaysEmphasisMarks renders text-emphasis marks for a sideways
-// (vertical-rl + text-orientation: sideways / sideways-rl / sideways-lr)
-// text run as per-character mini-fragments. Each mark is drawn into its
+// drawVerticalEmphasisMarks renders the text-emphasis marks of a text run in
+// a vertical writing mode, whose characters have the advances of
+// characters. On the central baseline a mark that is an upright character
+// (text.IsUprightInMixedVertical), or any mark under text-orientation:
+// upright, is drawn upright, as a ruby annotation would be; other marks are
+// rotated with the line. Each rotated mark is drawn into its
 // own small off-screen RGBA at its fractional inline origin, rotated CW/CCW
 // to match the parent's writing mode, and blitted at whole pixels, the way
 // the rotated text path paints a ruby annotation
 // (`pkg/layout/inline_layout_ruby.go:60-83 @ b555e690`), so the marks land
 // where the WPT references' ruby annotations do.
-func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box *layout.Box, fontID int32) {
+func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []uprightCluster, box *layout.Box) {
 	mark := layer.TextEmphasisMark
 	emphFontSize := layout.EmphasisMarkFontSize(layer.FontSize)
 	fontPath := r.fontPathForLayer(layer)
@@ -6322,30 +6336,36 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	screenX := geometry.screenX(layer.IsSidewaysRL)
 	screenXi := int(math.Round(screenX))
 
-	// Iterate characters and blit the (pre-rotated) mark at each non-whitespace
-	// character's annotation-equivalent screen position. The sideways base text
-	// at `:3605-3608` is drawn as a single `DrawText` call without per-character
-	// LetterSpacing / WordSpacing adjustments, so the emphasis advance here is
-	// the bare measured char width — applying spacing here would drift the marks
-	// off the rendered glyphs (caught by CodeRabbit on the LOU-162 PR).
-	x := 0.0
-	for _, ch := range text {
-		charStr := string(ch)
-		charW := r.measureTextStr(charStr, fontID, layer.featureInputs())
-
-		if canReceiveTextEmphasis(ch) {
-			// Annotation's inline origin (in off-screen horizontal frame),
-			// centered over the character — mirrors
-			// `pkg/layout/inline_layout_ruby.go:64-65 @ b555e690`
-			//   `annoOffset += (column.InlineSize - anno.Width) / 2`.
-			annotInline := x + (charW-markW)/2
-			// CW marks run top-down from box.Y, CCW marks bottom-up from
-			// box.Y + box.Height.
-			blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+annotInline, box.Y+box.Height-annotInline, annotW)
-			r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
+	// drawMark draws one mark, which is markAdvance long, from inline on.
+	markAdvance := markW
+	drawMark := func(inline float64) {
+		// CW marks run top-down from box.Y, CCW marks bottom-up from
+		// box.Y + box.Height.
+		blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+inline, box.Y+box.Height-inline, annotW)
+		r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
+	}
+	if geometry.central && ((layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
+		markAdvance = 0
+		for _, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
+			markAdvance += c.Advance
 		}
+		markX := screenX + max(0, layout.CentralBaselineUnderSide(float64(annotH))-markW/2)
+		markAscent := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
+		drawMark = func(inline float64) {
+			r.setColor(layer.TextEmphasisColor)
+			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markAscent, markInputs)
+			r.setColor(layer.TextColor)
+		}
+	}
 
-		x += charW
+	// A mark is centered over each character that takes one, as a ruby
+	// annotation is over its base.
+	inline := 0.0
+	for _, c := range characters {
+		if ch, _ := utf8.DecodeRuneInString(c.text); canReceiveTextEmphasis(ch) {
+			drawMark(inline + (c.advance-markAdvance)/2)
+		}
+		inline += c.advance
 	}
 }
 

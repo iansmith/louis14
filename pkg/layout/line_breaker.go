@@ -472,35 +472,26 @@ func (lb *LineBreaker) measuringStyle(item *InlineItem) *css.Style {
 	}
 }
 
-// isVerticalMeasurement returns true when text in the given style should be
-// measured using vertical font metrics (each glyph's vertical advance,
-// text.Font.MeasureTextVertical). This applies only when text-orientation
-// is "upright" — which renders all glyphs upright, each advancing by its
-// vertical advance in the inline direction.
-//
-// For writing-mode: vertical-rl/lr with the default text-orientation "mixed",
-// Latin characters are rendered sideways and advance by their horizontal width.
-// For "sideways" or "sideways-rl/lr" modes the same applies. Horizontal
-// measurement (MeasureText) is correct in all non-upright cases.
-//
-// Mirrors CSS Writing Modes §7.5 / Blink's IsHorizontalTypographicMode().
-func (lb *LineBreaker) isVerticalMeasurement(style *css.Style) bool {
-	return isVerticalMeasurement(style, lb.space.WritingDirection)
+// measurementOrientation is how the glyphs of text in style, in writing
+// direction wdm, stand, which selects the advances it is measured with
+// (measureRun). A line that is not vertical, or is in a sideways writing
+// mode, is horizontal typography, as is a vertical one under
+// text-orientation: sideways.
+func measurementOrientation(style *css.Style, wdm WritingDirectionMode) css.FontOrientation {
+	if style == nil || !wdm.IsVertical() || wdm.IsSideways() {
+		return css.FontOrientationHorizontal
+	}
+	switch to, _ := style.Get("text-orientation"); to {
+	case "upright":
+		return css.FontOrientationVerticalUpright
+	case "sideways", "sideways-right":
+		return css.FontOrientationVerticalRotated
+	}
+	return css.FontOrientationVerticalMixed
 }
 
-// isVerticalMeasurement reports whether text in style, in writing direction
-// wdm, is measured with vertical advances: a vertical, non-sideways writing
-// mode with text-orientation: upright.
-func isVerticalMeasurement(style *css.Style, wdm WritingDirectionMode) bool {
-	if !wdm.IsVertical() || wdm.IsSideways() {
-		return false
-	}
-	// VRL/VLR: use the vertical advance only for text-orientation: upright.
-	if style == nil {
-		return false
-	}
-	to, _ := style.Get("text-orientation")
-	return to == "upright"
+func (lb *LineBreaker) measurementOrientation(style *css.Style) css.FontOrientation {
+	return measurementOrientation(style, lb.space.WritingDirection)
 }
 
 // NewLineBreaker creates a line breaker for the given inline content.
@@ -811,13 +802,13 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 
 // measureTextContent measures text width, stripping soft hyphens (U+00AD)
 // which are zero-width when not at a break point.
-func measureTextContent(content string, fontSize float64, font *text.Font, features []textshape.FontFeature, letterSpacing, wordSpacing float64, isVertical bool) float64 {
+func measureTextContent(content string, fontSize float64, font *text.Font, features []textshape.FontFeature, letterSpacing, wordSpacing float64, orientation css.FontOrientation) float64 {
 	// Strip soft hyphens for measurement — they are invisible when not breaking.
 	visible := strings.ReplaceAll(content, "\u00AD", "")
 	if len(visible) == 0 {
 		return 0
 	}
-	w := measureRun(font, visible, fontSize, features, isVertical)
+	w := measureRun(font, visible, fontSize, features, orientation)
 	if letterSpacing != 0 {
 		rc := runeLen(visible)
 		if rc > 1 {
@@ -888,19 +879,19 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 
 	// Measure the full text segment. In vertical writing modes, use vertical
 	// measurement where each upright glyph advances by its vertical advance.
-	isVertical := lb.isVerticalMeasurement(item.Style)
+	orientation := lb.measurementOrientation(item.Style)
 	var fullWidth float64
 
 	// CSS Text 3 §4.2: tab characters advance to the next tab stop.
 	// Tab stops are at multiples of (tab-size × space-width) or (tab-size px).
 	hasSoftHyphen := strings.Contains(content, "\u00AD")
 	if strings.Contains(content, "\t") && item.Style != nil {
-		fullWidth = lb.measureTextWithTabs(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
+		fullWidth = lb.measureTextWithTabs(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 	} else if hasSoftHyphen {
 		// Soft hyphens are zero-width — measure without them.
-		fullWidth = measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
+		fullWidth = measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 	} else {
-		fullWidth = measureRun(font, content, fontSize, features, isVertical)
+		fullWidth = measureRun(font, content, fontSize, features, orientation)
 		if letterSpacing != 0 {
 			runeCount := runeLen(content)
 			if runeCount > 1 {
@@ -934,9 +925,9 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		if len(stripped) < len(content) {
 			var strippedWidth float64
 			if hasSoftHyphen {
-				strippedWidth = measureTextContent(stripped, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
+				strippedWidth = measureTextContent(stripped, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 			} else {
-				strippedWidth = measureRun(font, stripped, fontSize, features, isVertical)
+				strippedWidth = measureRun(font, stripped, fontSize, features, orientation)
 				if letterSpacing != 0 {
 					rc := runeLen(stripped)
 					if rc > 1 {
@@ -1253,7 +1244,7 @@ func (lb *LineBreaker) breakTextAtWord(
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
 
-	isVertical := lb.isVerticalMeasurement(item.Style)
+	orientation := lb.measurementOrientation(item.Style)
 
 	// measureWord measures a word, stripping soft hyphens (zero-width).
 	measureWord := func(word string) float64 {
@@ -1261,7 +1252,7 @@ func (lb *LineBreaker) breakTextAtWord(
 		if len(visible) == 0 {
 			return 0
 		}
-		w := measureRun(font, visible, fontSize, features, isVertical)
+		w := measureRun(font, visible, fontSize, features, orientation)
 		if letterSpacing != 0 {
 			rc := runeLen(visible)
 			if rc > 1 {
@@ -1278,7 +1269,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	var hyphenWidth float64
 	hasSoftHyphen := strings.Contains(content, "\u00AD")
 	if hasSoftHyphen && hyphens != "none" {
-		hyphenWidth = measureRun(font, "-", fontSize, features, isVertical)
+		hyphenWidth = measureRun(font, "-", fontSize, features, orientation)
 	}
 
 	// CSS Text 3 §5.2: hyphens:auto — find auto-hyphenation break points.
@@ -1432,7 +1423,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	letterSpacing, wordSpacing float64,
 	overflowWrap string,
 ) bool {
-	isVertical := lb.isVerticalMeasurement(item.Style)
+	orientation := lb.measurementOrientation(item.Style)
 
 	// Find all soft-hyphen positions and regular word boundaries.
 	// We need to try breaking at each soft-hyphen position (and at
@@ -1487,7 +1478,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		segment := content[:bp.byteOffset]
 		// Strip soft hyphens from measurement.
 		visible := strings.ReplaceAll(segment, "\u00AD", "")
-		segWidth := measureRun(font, visible, fontSize, features, isVertical)
+		segWidth := measureRun(font, visible, fontSize, features, orientation)
 		if letterSpacing != 0 {
 			rc := runeLen(visible)
 			if rc > 1 {
@@ -1525,7 +1516,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 				bp := breaks[0]
 				segment := content[:bp.byteOffset]
 				visible := strings.ReplaceAll(segment, "\u00AD", "")
-				segWidth := measureRun(font, visible, fontSize, features, isVertical)
+				segWidth := measureRun(font, visible, fontSize, features, orientation)
 				if letterSpacing != 0 {
 					rc := runeLen(visible)
 					if rc > 1 {
@@ -1550,7 +1541,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 				return true
 			}
 			// No break points at all — force entire content.
-			fullWidth := measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
+			fullWidth := measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 			line.Results = append(line.Results, InlineItemResult{
 				Item:       item,
 				ItemIndex:  lb.currentItemIndex,
@@ -1624,10 +1615,10 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	remaining float64,
 	letterSpacing, wordSpacing float64,
 ) *bool {
-	isVertical := lb.isVerticalMeasurement(item.Style)
+	orientation := lb.measurementOrientation(item.Style)
 
 	// Measure the visible hyphen.
-	hyphenWidth := measureRun(font, "-", fontSize, features, isVertical)
+	hyphenWidth := measureRun(font, "-", fontSize, features, orientation)
 
 	// Split into words and try to hyphenate the word that doesn't fit.
 	words := splitIntoWords(content)
@@ -1640,7 +1631,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	fittedWords := 0
 	overflowIdx := -1
 	for i, word := range words {
-		w := measureRun(font, word, fontSize, features, isVertical)
+		w := measureRun(font, word, fontSize, features, orientation)
 		if letterSpacing != 0 {
 			rc := runeLen(word)
 			if rc > 1 {
@@ -1683,7 +1674,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	runes := []rune(cleanWord)
 	for _, runeOff := range hyphPoints {
 		prefix := string(runes[:runeOff])
-		prefixWidth := measureRun(font, prefix, fontSize, features, isVertical)
+		prefixWidth := measureRun(font, prefix, fontSize, features, orientation)
 		if letterSpacing != 0 {
 			rc := utf8.RuneCountInString(prefix)
 			if rc > 1 {
@@ -1823,7 +1814,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		letterSpacing = measureStyle.GetLetterSpacing()
 	}
 
-	isVertical := lb.isVerticalMeasurement(item.Style)
+	orientation := lb.measurementOrientation(item.Style)
 
 	// Fit as many characters as possible within the remaining width.
 	fitted := 0
@@ -1842,7 +1833,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 	byteOffset := 0
 	for i, r := range content {
 		charStr := string(r)
-		charWidth := measureRun(font, charStr, fontSize, features, isVertical)
+		charWidth := measureRun(font, charStr, fontSize, features, orientation)
 		// Add letter-spacing between characters (not before the first).
 		if letterSpacing != 0 && fitted > 0 {
 			charWidth += letterSpacing
@@ -1878,7 +1869,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 			// (zero-width open tags don't count — same keying as above).
 			r, size := utf8.DecodeRuneInString(content)
 			charStr := string(r)
-			usedWidth = measureRun(font, charStr, fontSize, features, isVertical)
+			usedWidth = measureRun(font, charStr, fontSize, features, orientation)
 			fitted = 1
 			byteOffset = size
 		} else {
@@ -2329,14 +2320,12 @@ func isNonVisibleInlineItem(t InlineItemType) bool {
 // RemoveTrailingCollapsibleSpace's ancestor_ruby_columns loop
 // (inline/line_breaker.cc:2674-2686, :2592-2610 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical bool) bool {
+func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 	for i := len(line.Results) - 1; i >= 0; i-- {
 		r := &line.Results[i]
 		if r.RubyColumn != nil {
-			// The base line is measured in its own mode, as its
-			// sub-line breaker would have.
 			base := r.RubyColumn.BaseLine
-			found := lb.removeTrailingCollapsibleSpace(base, lb.lineIsVerticalMeasurement(base))
+			found := lb.removeTrailingCollapsibleSpace(base)
 			newWidth := maxLineWidth(base, r.RubyColumn.AnnotationLines)
 			newSize := r.RubyColumn.resultInlineSize(newWidth)
 			line.Width -= r.InlineSize - newSize
@@ -2361,7 +2350,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical
 				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 				font := lb.fontFor(measureStyle)
 				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureRun(font, trimmed, fontSize, features, isVertical)
+				newWidth := measureRun(font, trimmed, fontSize, features, lb.measurementOrientation(measureStyle))
 				line.Width -= (r.InlineSize - newWidth)
 				r.InlineSize = newWidth
 				r.TextEnd = r.TextStart + len(trimmed)
@@ -2378,23 +2367,8 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical
 	return false
 }
 
-// lineIsVerticalMeasurement is the measurement mode of line's text, from
-// its first text item's style (text-orientation is inherited so all items
-// on a line share the same value).
-func (lb *LineBreaker) lineIsVerticalMeasurement(line *LineInfo) bool {
-	var firstTextStyle *css.Style
-	for i := range line.Results {
-		if line.Results[i].Item.Type == InlineItemText && line.Results[i].Item.Style != nil {
-			firstTextStyle = line.Results[i].Item.Style
-			break
-		}
-	}
-	return lb.isVerticalMeasurement(firstTextStyle)
-}
-
 // finishLine applies trailing whitespace trimming and sets final line properties.
 func (lb *LineBreaker) finishLine(line *LineInfo) {
-	isVertical := lb.lineIsVerticalMeasurement(line)
 	// CSS 2.1 §16.6.1: strip leading collapsible whitespace at the start of the line.
 	// Skip past floats, CloseTags, OpenTags, and OOF items to find the first actual
 	// text — a line that begins with a float still strips leading whitespace from
@@ -2416,7 +2390,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 				font := lb.fontFor(measureStyle)
 				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureRun(font, trimmed, fontSize, features, isVertical)
+				newWidth := measureRun(font, trimmed, fontSize, features, lb.measurementOrientation(measureStyle))
 				line.Width -= (r.InlineSize - newWidth)
 				r.InlineSize = newWidth
 				r.TextStart = r.TextStart + (len(content) - len(trimmed))
@@ -2434,7 +2408,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 	// (disable_trailing_whitespace_collapsing_, inline/line_breaker.cc:920-927
 	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if !lb.disableTrailingWhitespaceCollapsing {
-		lb.removeTrailingCollapsibleSpace(line, isVertical)
+		lb.removeTrailingCollapsibleSpace(line)
 	}
 
 	// Cross-span kerning re-measures adjacent same-context text items as a
@@ -2456,7 +2430,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 	// reads from the merged shape (the F1c work in findings.md). Until that
 	// lands, gate cross-span kerning on the LTR-paragraph-no-bidi case where
 	// it's safe.
-	lb.applyCrossSpanKerning(line, isVertical)
+	lb.applyCrossSpanKerning(line)
 
 	// LB14: Do not break after opening punctuation. If the last placed text
 	// item on this line consists entirely of Unicode opening punctuation (Ps
@@ -2587,8 +2561,8 @@ func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64
 		letterSpacing = measureStyle.GetLetterSpacing()
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
-	isVertical := lb.isVerticalMeasurement(item.Style)
-	return measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
+	orientation := lb.measurementOrientation(item.Style)
+	return measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 }
 
 // rewindTrailingOpenTags removes the open tags at the end of line, moving
@@ -2745,16 +2719,12 @@ func (lb *LineBreaker) retractTrailingOpenPunct(line *LineInfo) {
 // letter-spacing, and word-spacing, and are separated only by zero-edge
 // open/close tags. The run is shaped with the items' shared feature list.
 //
-// Skipped in vertical writing modes, where measurement is rune-count-based
-// and not affected by horizontal kerning.
-func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo, isVertical bool) {
-	if isVertical {
-		return
-	}
-
+// Upright characters have no horizontal kerning, so a run ends before an item
+// that holds one (hasUprightCharacter).
+func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo) {
 	i := 0
 	for i < len(line.Results) {
-		if line.Results[i].Item.Type != InlineItemText {
+		if line.Results[i].Item.Type != InlineItemText || lb.hasUprightCharacter(&line.Results[i]) {
 			i++
 			continue
 		}
@@ -2786,7 +2756,7 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo, isVertical bool) {
 				runEnd++
 				continue
 			case InlineItemText:
-				if !canMergeShapingContext(line.Results[runStart].Item, r.Item) {
+				if !canMergeShapingContext(line.Results[runStart].Item, r.Item) || lb.hasUprightCharacter(r) {
 					goto runDone
 				}
 				runEnd++
@@ -2902,6 +2872,19 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo, isVertical bool) {
 	}
 }
 
+// hasUprightCharacter reports whether a character of r, a text item's
+// result, is set upright.
+func (lb *LineBreaker) hasUprightCharacter(r *InlineItemResult) bool {
+	content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
+	switch lb.measurementOrientation(r.Item.Style) {
+	case css.FontOrientationVerticalUpright:
+		return true
+	case css.FontOrientationVerticalMixed:
+		return strings.ContainsFunc(content, text.IsUprightInMixedVertical)
+	}
+	return false
+}
+
 // isBidiBoundary reports whether an InlineItem's style introduces a Unicode
 // bidi control character at this span boundary. CSS Writing Modes §2.2:
 // `unicode-bidi: embed/override/isolate/plaintext/isolate-override` inject
@@ -2961,14 +2944,6 @@ func canMergeShapingContext(a, b *InlineItem) bool {
 	// different faces of one family (FontSelectionRequest is part of
 	// Blink's FontDescription, which is what its shaper runs are split by).
 	if a.Style.GetFontSelectionRequest() != b.Style.GetFontSelectionRequest() {
-		return false
-	}
-	// Upright and rotated characters are shaped apart, as the segments of
-	// Blink's InlineNode::SegmentFontOrientation are; see
-	// InlineItemsData.segmentFontOrientation.
-	aOrientation, _ := a.Style.Get("text-orientation")
-	bOrientation, _ := b.Style.Get("text-orientation")
-	if (aOrientation == "upright") != (bOrientation == "upright") {
 		return false
 	}
 	aFamily, _ := a.Style.Get("font-family")
@@ -3131,11 +3106,21 @@ func (lb *LineBreaker) fontFor(style *css.Style) *text.Font {
 }
 
 // measureRun returns the advance of s shaped with font and the style's
-// features: its width, or in a vertical writing mode the sum of its upright
-// glyphs' vertical advances.
-func measureRun(font *text.Font, s string, fontSize float64, features []textshape.FontFeature, isVertical bool) float64 {
-	if isVertical {
+// features: its width, or for upright glyphs the sum of their vertical
+// advances. Mixed text is the sum of its rotated and upright runs, each
+// shaped alone.
+func measureRun(font *text.Font, s string, fontSize float64, features []textshape.FontFeature, orientation css.FontOrientation) float64 {
+	switch orientation {
+	case css.FontOrientationVerticalUpright:
 		return font.MeasureTextVertical(s, fontSize, features).Float64()
+	case css.FontOrientationVerticalMixed:
+		if strings.ContainsFunc(s, text.IsUprightInMixedVertical) {
+			width := 0.0
+			for _, run := range text.OrientationRuns(s) {
+				width += measureRun(font, s[run.Start:run.End], fontSize, features, glyphOrientation(run.Orientation))
+			}
+			return width
+		}
 	}
 	return font.MeasureText(s, fontSize, features).Float64()
 }
@@ -3180,7 +3165,7 @@ func (lb *LineBreaker) measureTextWithTabs(
 	font *text.Font,
 	features []textshape.FontFeature,
 	letterSpacing, wordSpacing float64,
-	isVertical bool,
+	orientation css.FontOrientation,
 ) float64 {
 	// Compute tab stop interval in pixels.
 	tabSizeVal := 8.0
@@ -3194,7 +3179,7 @@ func (lb *LineBreaker) measureTextWithTabs(
 		tabStopPx = tabSizeVal
 	} else {
 		// tab-size is a character count: interval = N × advance-of-space.
-		spaceW := measureRun(font, " ", fontSize, features, isVertical)
+		spaceW := measureRun(font, " ", fontSize, features, orientation)
 		if spaceW <= 0 {
 			spaceW = fontSize
 		}
@@ -3210,7 +3195,7 @@ func (lb *LineBreaker) measureTextWithTabs(
 	segments := strings.Split(content, "\t")
 	for i, seg := range segments {
 		if len(seg) > 0 {
-			segW := measureRun(font, seg, fontSize, features, isVertical)
+			segW := measureRun(font, seg, fontSize, features, orientation)
 			if letterSpacing != 0 {
 				rc := runeLen(seg)
 				if rc > 1 {

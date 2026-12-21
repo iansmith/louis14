@@ -467,21 +467,31 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 		return e.emitJustifiedText(r, content, inlinePos, blockPos, fontSize, textHeight, parentNode)
 	}
 
-	e.add(&PhysicalFragment{
-		Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-			InlineSize: r.InlineSize,
-			BlockSize:  textHeight,
-		}, e.wdm.WM)),
-		Type:              FragmentText,
-		TextContent:       content,
-		TextShapeResult:   textShapeResult(content, style, r.Item.BidiLevel, e.fonts),
-		BidiLevel:         r.Item.BidiLevel,
-		Node:              parentNode,
-		Style:             style,
-		WritingDirection:  e.wdm,
-		AnnotationMetrics: textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.emphasisColumn),
-	}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, r.InlineSize)
+	e.addText(r, content, r.InlineSize, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos})
 	return inlinePos + r.InlineSize
+}
+
+// addText adds the fragment of content, a part of the text item result r, or
+// one for each of its orientation segments.
+func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
+	style := r.EffectiveStyle()
+	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.emphasisColumn)
+	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
+		e.add(&PhysicalFragment{
+			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
+				InlineSize: segment.size,
+				BlockSize:  textHeight,
+			}, e.wdm.WM)),
+			Type:              FragmentText,
+			TextContent:       segment.text,
+			TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, e.fonts),
+			BidiLevel:         r.Item.BidiLevel,
+			Node:              parentNode,
+			Style:             segment.style,
+			WritingDirection:  e.wdm,
+			AnnotationMetrics: annotationMetrics,
+		}, LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, r.Item, segment.size)
+	}
 }
 
 // emitJustifiedText emits one text run split at spaces, expanding each space by
@@ -501,8 +511,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 	letterSpacing := style.GetLetterSpacing()
 	wordSpacing := style.GetWordSpacing()
 	features := text.GetFontFeatures(style)
-	vertical := isVerticalMeasurement(style, e.wdm)
-	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.emphasisColumn)
+	orientation := measurementOrientation(style, e.wdm)
 	// offsetAt is where byte k of content starts in the unexpanded run: the
 	// advance of the text before it, measured as the line breaker measured
 	// the run, plus the letter spacing that follows that text.
@@ -513,7 +522,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 		if k >= len(content) {
 			return r.InlineSize
 		}
-		before := measureTextContent(content[:k], fontSize, font, features, letterSpacing, wordSpacing, vertical)
+		before := measureTextContent(content[:k], fontSize, font, features, letterSpacing, wordSpacing, orientation)
 		return min(before+letterSpacing, r.InlineSize)
 	}
 	// pos is the unexpanded offset of the next fragment, expanded the
@@ -523,20 +532,7 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 	emit := func(fragmentText string, end int, expansion float64) {
 		next := offsetAt(end)
 		size := next - pos + expansion
-		e.add(&PhysicalFragment{
-			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-				InlineSize: size,
-				BlockSize:  textHeight,
-			}, e.wdm.WM)),
-			Type:              FragmentText,
-			TextContent:       fragmentText,
-			TextShapeResult:   textShapeResult(fragmentText, style, r.Item.BidiLevel, e.fonts),
-			BidiLevel:         r.Item.BidiLevel,
-			Node:              parentNode,
-			Style:             style,
-			WritingDirection:  e.wdm,
-			AnnotationMetrics: annotationMetrics,
-		}, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos}, r.Item, size)
+		e.addText(r, fragmentText, size, textHeight, parentNode, LogicalOffset{InlineOffset: inlinePos + pos + expanded, BlockOffset: blockPos})
 		pos, expanded = next, expanded+expansion
 	}
 	for start := 0; start < len(content); {
