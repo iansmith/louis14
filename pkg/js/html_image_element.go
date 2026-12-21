@@ -141,9 +141,7 @@ func (e *Engine) startParsedImageLoads(ctx *domContext) {
 				e.updateImageFromElement(ctx, n)
 			}
 		}
-		for _, c := range n.Children {
-			walk(c)
-		}
+		n.ForEachShadowIncludingChild(walk)
 	}
 	walk(e.doc.Root)
 }

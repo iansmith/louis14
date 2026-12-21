@@ -468,7 +468,7 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 
 	// appendChild / insertBefore / replaceChild.
 	want := fill()
-	nodes := collectChildrenAndRemoveFromOldParent(root.RootNode())
+	nodes := newDOMContext(goja.New(), doc).collectChildrenAndRemoveFromOldParent(root.RootNode())
 	if !slices.Equal(nodes, want) || len(root.RootNode().Children) != 0 || want[0].Parent != nil {
 		t.Errorf("collectChildrenAndRemoveFromOldParent(shadow root) = %v with %d children left; want its 2 children, detached",
 			nodes, len(root.RootNode().Children))
@@ -477,7 +477,7 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 	// append / prepend / before / after / replaceWith / replaceChildren.
 	want = fill()
 	ctx := newDOMContext(goja.New(), doc)
-	nodes = ctx.convertNodeUnionsIntoNodes([]goja.Value{ctx.elementProxy(root.RootNode())})
+	nodes = ctx.convertNodeUnionsIntoNodes(target, []goja.Value{ctx.elementProxy(root.RootNode())})
 	if !slices.Equal(nodes, want) {
 		t.Errorf("convertNodeUnionsIntoNodes(shadow root) = %v, want its 2 children", nodes)
 	}
