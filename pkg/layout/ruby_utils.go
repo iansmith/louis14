@@ -395,6 +395,23 @@ func EmphasisMarkFontSize(baseFontSize float64) float64 {
 	return math.Round(baseFontSize * 0.5)
 }
 
+// EmphasisMarkAscentAndDescent returns the ascent and descent of the
+// text-emphasis mark of text set in font at fontSize: the normalized typo
+// ascent and descent of the font that has the mark's glyph, at the mark's
+// size, or zero when the mark has no font (Font::EmphasisMarkAscent /
+// EmphasisMarkDescent, platform/fonts/font.cc:259-281 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with TextEmphasisAsRuby stable).
+// Their sum is Font::EmphasisMarkHeight (:283-294). Layout
+// (emphasisMarkOutsetsFromLine) and paint (drawTextEmphasis,
+// drawVerticalEmphasisMarks) share them.
+func EmphasisMarkAscentAndDescent(font *text.Font, mark string, fontSize float64) (ascent, descent float64) {
+	markFontPath := font.EmphasisMarkFontPath(mark, fontSize)
+	if markFontPath == "" {
+		return 0, 0
+	}
+	return text.NormalizedTypoAscentAndDescent(EmphasisMarkFontSize(fontSize), markFontPath)
+}
+
 // emphasisMarkOutsetsFromLine returns how far from the baseline the
 // text-emphasis marks on the line's text items reach, on the line-over and
 // the line-under side, or 0 for a side no item has a mark on. Mirrors
@@ -407,11 +424,8 @@ func EmphasisMarkFontSize(baseFontSize float64) float64 {
 // Per item, the reach = the item's natural font ascent or descent (no
 // line-height leading, same basis as baseEmHeightFromSubLine), moved by the
 // item's annotation metrics (textEmphasisAnnotationMetrics), + the mark's
-// em height. The mark height uses the same typo metrics as
-// annotationEmHeightFromSubLine at half the base font size — the rt UA
-// font-size is 50%, so the WPT text-emphasis-line-height refs' ruby
-// annotation rows produce the identical number and the test/ref renders
-// match exactly.
+// em height: that of the font that has the mark's glyph
+// (EmphasisMarkAscentAndDescent), in every writing mode.
 //
 // The items are those of the line box: the line's own and those of the base
 // of each ruby column, to any depth (LogicalLineBuilder::PlaceRubyColumn
@@ -447,18 +461,19 @@ func emphasisMarkOutsetsFromLine(
 				continue
 			}
 			style := r.EffectiveStyle()
-			if style == nil || style.GetTextEmphasisMark(isHorizontal) == "" {
+			if style == nil {
+				continue
+			}
+			mark := style.GetTextEmphasisMark(isHorizontal)
+			if mark == "" {
 				continue
 			}
 			fontSize, _, _, _, _ := fontPropsFromStyle(style)
-			markFontSize := EmphasisMarkFontSize(fontSize)
-			fontPath := resolvePrimaryFontPath(style, fonts)
+			font := resolveFont(style, fonts)
+			fontPath := font.FontPathForCharacter(' ')
 			baseAsc, baseDesc := lineRelativeAscentDescent(fontSize, fontPath, nil, centralBaseline)
-			markHeight := markFontSize
-			if !centralBaseline {
-				markAsc, markDesc := text.NormalizedTypoAscentAndDescent(markFontSize, fontPath)
-				markHeight = markAsc + markDesc
-			}
+			markAsc, markDesc := EmphasisMarkAscentAndDescent(font, mark, fontSize)
+			markHeight := markAsc + markDesc
 			// ComputeAnnotationOverflow puts the mark past the item's edge
 			// on its side moved by the item's annotation ascent or descent
 			// (ruby_utils.cc:775-780 @
