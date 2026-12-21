@@ -1022,6 +1022,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// the exception of properties in nonDefaultInitialValues whose getter
 	// default differs from spec.
 	resolveCSSWideKeywords(finalStyle, revertSnap, layerSnap)
+	computeLegacyKeywords(finalStyle)
 
 	// User-agent !important declarations also outrank the animation origin,
 	// so they join the author !important properties applyCSSAnimations
@@ -1096,7 +1097,7 @@ func recordCascadedProps(style *Style) {
 	props := make(map[string]bool, len(style.Properties))
 	var explicitInheritance map[string]bool
 	for prop, val := range style.Properties {
-		if kw, _ := cssWideKeyword(val); kw == "inherit" {
+		if isInheritKeyword(val) {
 			if explicitInheritance == nil {
 				explicitInheritance = make(map[string]bool)
 			}
@@ -2125,6 +2126,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// (which is `inherit`-specific) so that `unset` first rewrites itself to
 	// `inherit` for inheritable properties before that pass runs.
 	resolveCSSWideKeywords(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
+	computeLegacyKeywords(finalStyle)
 
 	// CSS Cascade §7.3: the `inherit` keyword resolves to the parent's computed
 	// value. For pseudo-elements the "parent" is the originating element —
@@ -2721,6 +2723,14 @@ func resolveInheritValues(node *html.Node, style *Style, styles map[*html.Node]*
 	resolveInheritKeywords(node, style, styles)
 }
 
+// isInheritKeyword reports whether value is the CSS-wide keyword inherit,
+// in any ASCII case. The length is compared first so that the other values
+// are not lower-cased.
+func isInheritKeyword(value string) bool {
+	value = strings.Trim(value, cssWhitespace)
+	return len(value) == len("inherit") && asciiToLower(value) == "inherit"
+}
+
 // resolveInheritKeywords replaces each `inherit` value with the parent's
 // computed value (or drops it when the parent has none). A logical
 // longhand's storage key is skipped: like Blink's StyleCascade, which maps a
@@ -2735,7 +2745,7 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 			continue // color: resolveColorProperty; markers: see above
 		}
 		value, _ := style.Get(property)
-		if value == "inherit" {
+		if isInheritKeyword(value) {
 			// Look up parent's computed style
 			if parent := styleParent(node); parent != nil {
 				if parentStyle, ok := styles[parent]; ok {
@@ -2786,7 +2796,7 @@ func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*
 		return // Exit early; the value is now concrete
 	}
 	// Handle inherit keyword
-	if value == "inherit" {
+	if isInheritKeyword(value) {
 		// Look up parent's computed style
 		if parent := styleParent(node); parent != nil {
 			if parentStyle, ok := styles[parent]; ok {
@@ -4170,7 +4180,8 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		}
 	}
 
-	// The font presentation attributes of an SVG element, and text-anchor
+	// The font presentation attributes of an SVG element, text-anchor,
+	// direction, unicode-bidi and writing-mode
 	// (CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:318-393 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink reads every
 	// presentation attribute on an SVG element only; the list above does
@@ -4180,7 +4191,10 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 	// (AddPropertyToPresentationAttributeStyle's kSVGAttributeMode), so a
 	// numeric font-size is px. font-variant, a shorthand, is not mapped yet.
 	if node.NamespaceURI() == html.SVGNamespaceURI {
-		for _, attr := range []string{"font-family", "font-size", "font-stretch", "font-style", "font-weight", "text-anchor"} {
+		for _, attr := range []string{
+			"font-family", "font-size", "font-stretch", "font-style", "font-weight", "text-anchor",
+			"direction", "unicode-bidi", "writing-mode",
+		} {
 			val, ok := node.GetAttribute(attr)
 			if !ok {
 				continue

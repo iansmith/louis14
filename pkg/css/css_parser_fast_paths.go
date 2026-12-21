@@ -12,9 +12,18 @@ import (
 // not listed here is not checked yet.
 var keywordPropertyValues = map[string][]string{
 	"caret-shape":           {"auto", "bar", "block", "underscore"},                                                                // :1191-1194
+	"direction":             {string(DirectionLTR), string(DirectionRTL)},                                                          // :1227-1228
 	"font-variant-position": {string(FontVariantPositionNormal), string(FontVariantPositionSub), string(FontVariantPositionSuper)}, // :1599-1601
 	"text-anchor":           textAnchorKeywords[:],                                                                                 // :1406-1408
-	"vector-effect":         vectorEffectKeywords[:],                                                                               // :1449-1451
+	"unicode-bidi": { // :1439-1448
+		"normal", "embed", "bidi-override", "-webkit-isolate", "-webkit-isolate-override", "-webkit-plaintext",
+		"isolate", "isolate-override", "plaintext",
+	},
+	"vector-effect": vectorEffectKeywords[:], // :1449-1451
+	"writing-mode": { // :1676-1684
+		"horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr",
+		"lr-tb", "rl-tb", "tb-rl", "lr", "rl", "tb",
+	},
 }
 
 // consumeKeywordPropertyValue returns the keyword value is, if it is one of

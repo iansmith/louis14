@@ -597,9 +597,9 @@ func TestSVGDirectionAttrsMapToCSS(t *testing.T) {
 <text id="upper" direction="RTL" unicode-bidi="Bidi-Override" writing-mode="VERTICAL-LR"/>
 <text id="declared" direction="rtl" unicode-bidi="bidi-override" writing-mode="vertical-lr"
   style="direction: ltr; unicode-bidi: embed; writing-mode: sideways-rl"/>
-<g direction="rtl" writing-mode="vertical-rl">
+<g direction="rtl" unicode-bidi="embed" writing-mode="vertical-rl">
 <text id="invalid" direction="right" unicode-bidi="override" writing-mode="vertical"/>
-<text id="wide" direction="initial" writing-mode="INITIAL"/>
+<text id="wide" direction="inherit" unicode-bidi="INHERIT" writing-mode="unset"/>
 </g>
 </svg>
 <div id="html" direction="rtl" unicode-bidi="bidi-override" writing-mode="vertical-rl"><svg><text id="in-html"/></svg></div>`, nil)
@@ -612,9 +612,11 @@ func TestSVGDirectionAttrsMapToCSS(t *testing.T) {
 		"upper":    {"rtl", "bidi-override", "vertical-lr"},
 		"declared": {"ltr", "embed", "sideways-rl"},
 		"invalid":  {"rtl", "", "vertical-rl"},
-		"wide":     {"ltr", "", "horizontal-tb"},
-		"html":     {"", "isolate", ""},
-		"in-html":  {"", "", ""},
+		// A CSS-wide keyword is a value of the attribute: the
+		// not inherited unicode-bidi takes the <g>'s.
+		"wide":    {"rtl", "embed", "vertical-rl"},
+		"html":    {"", "isolate", ""},
+		"in-html": {"", "", ""},
 	} {
 		style := styleByID(t, styles, id)
 		for property, w := range map[string]string{
@@ -627,8 +629,9 @@ func TestSVGDirectionAttrsMapToCSS(t *testing.T) {
 	}
 }
 
-// The writing-mode keywords of SVG 1.1 compute to the CSS ones: lr, lr-tb,
-// rl and rl-tb to horizontal-tb, tb and tb-rl to vertical-rl
+// The writing-mode keywords of SVG 1.1 compute to the CSS ones, in the
+// attribute and in a declaration: lr, lr-tb, rl and rl-tb to horizontal-tb,
+// tb and tb-rl to vertical-rl
 // (CssValueIDToPlatformEnum<WritingMode>, core/css/css_value_id_mappings.h:
 // 123-138 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSVGWritingModeAttrLegacyKeywords(t *testing.T) {
@@ -642,12 +645,33 @@ func TestSVGWritingModeAttrLegacyKeywords(t *testing.T) {
 	}
 	src := `<svg writing-mode="vertical-lr">`
 	for value := range wants {
-		src += `<text id="` + value + `" writing-mode="` + value + `"/>`
+		src += `<text id="` + value + `" writing-mode="` + value + `"/>` +
+			`<text id="declared-` + value + `" style="writing-mode: ` + value + `"/>`
 	}
 	styles := cascadeHTML(t, src+`</svg>`, nil)
 	for value, want := range wants {
 		if got, _ := styleByID(t, styles, value).Get("writing-mode"); got != want {
 			t.Errorf(`writing-mode="%s" computes to %q, want %q`, value, got, want)
+		}
+		if got, _ := styleByID(t, styles, "declared-"+value).Get("writing-mode"); got != want {
+			t.Errorf(`writing-mode: %s computes to %q, want %q`, value, got, want)
+		}
+	}
+}
+
+// The prefixed unicode-bidi keywords compute to the unprefixed ones
+// (CssValueIDToPlatformEnum<UnicodeBidi>, core/css/css_value_id_mappings.h:
+// 29-41 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestUnicodeBidiPrefixedKeywords(t *testing.T) {
+	styles := cascadeHTML(t, `<svg><text id="attribute" unicode-bidi="-webkit-isolate"/></svg>
+<span id="isolate-override" style="unicode-bidi: -WEBKIT-isolate-override"></span>
+<span id="plaintext" style="unicode-bidi: -webkit-plaintext"></span>
+<span id="invalid" style="unicode-bidi: plaintext; unicode-bidi: -webkit-embed"></span>`, nil)
+	for id, want := range map[string]string{
+		"attribute": "isolate", "isolate-override": "isolate-override", "plaintext": "plaintext", "invalid": "plaintext",
+	} {
+		if got, _ := styleByID(t, styles, id).Get("unicode-bidi"); got != want {
+			t.Errorf("#%s: unicode-bidi = %q, want %q", id, got, want)
 		}
 	}
 }

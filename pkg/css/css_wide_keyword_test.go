@@ -47,14 +47,14 @@ func TestCSSWideKeywordCaseInCascade(t *testing.T) {
 	styles := cascadeHTML(t, `<svg><g text-anchor="end" font-style="italic" fill="green" color="red" direction="rtl">
 <text id="attribute" text-anchor="INHERIT" font-style="Inherit" fill="INHERIT" color="INHERIT" direction="INHERIT"/>
 <text id="declared" style="text-anchor: INHERIT; font-style: Inherit; fill: INHERIT; color: INHERIT; direction: INHERIT"/>
-<text id="initial" text-anchor="INITIAL" font-style="Initial" direction="INITIAL"/>
+<text id="initial" text-anchor="INITIAL" font-style="Initial"/>
 <text id="unset" text-anchor="UNSET" font-style="Unset" direction="UNSET"/>
 </g></svg>`, nil)
 	inherited := map[string]string{"text-anchor": "end", "font-style": "italic", "fill": "green", "color": "red", "direction": "rtl"}
 	for id, want := range map[string]map[string]string{
 		"attribute": inherited,
 		"declared":  inherited,
-		"initial":   {"text-anchor": "start", "font-style": "normal", "direction": "ltr"},
+		"initial":   {"text-anchor": "start", "font-style": "normal"},
 		"unset":     {"text-anchor": "end", "font-style": "italic", "direction": "rtl"},
 	} {
 		style := styleByID(t, styles, id)

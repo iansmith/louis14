@@ -776,9 +776,8 @@ func TestCustomPropertyTransitionValueInherited(t *testing.T) {
 // PR #600 review 4: a CSS-wide keyword is ASCII case-insensitive, so
 // `width: INHERIT` is recorded as an explicit inheritance like
 // `inline-size: INHERIT`, whose mapping onto width already compares that way.
-// Only the record is checked: the cascade itself resolves `inherit` by exact
-// spelling (resolveInheritKeywords), so neither child's width is the
-// parent's yet.
+// The cascade resolves it the same way (resolveInheritKeywords), so each
+// child's width is the parent's.
 func TestExplicitInheritanceIsCaseInsensitive(t *testing.T) {
 	f := newTransitionFixture(t, `<div class="sized"><div id="upper"></div><div id="logical-upper"></div></div>`)
 	styles := f.recalc()
@@ -790,6 +789,7 @@ func TestExplicitInheritanceIsCaseInsensitive(t *testing.T) {
 		if style.CascadedProps["width"] {
 			t.Errorf("#%s: width is recorded as a declared value", id)
 		}
+		wantProperty(t, style, "width", "100px")
 	}
 }
 
