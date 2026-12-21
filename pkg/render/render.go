@@ -6114,12 +6114,17 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 		return
 	}
 
-	r.setColor(layer.TextEmphasisColor)
-
 	// The mark's ascent and descent are those of the font that has its
 	// glyph, the ones layout sizes the mark with
-	// (emphasisMarkOutsetsFromLine).
+	// (emphasisMarkOutsetsFromLine). A mark without a font has neither
+	// and is not painted, as in drawVerticalEmphasisMarks.
 	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
+	if emphAscent+emphDescent <= 0 {
+		return
+	}
+
+	r.setColor(layer.TextEmphasisColor)
+
 	// The mark is set in the layer's Font too, so it is drawn in that
 	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
 	// platform/fonts/font.cc:251-257 @

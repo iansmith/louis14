@@ -3,6 +3,7 @@ package text
 import (
 	"slices"
 	"sort"
+	"sync"
 
 	"louis14/pkg/geometry/layoutunit"
 )
@@ -110,9 +111,33 @@ func (r *ShapeResult) EmphasisMarkFontPath() string {
 // FontFallbackList::GetOrCreateEmphasisMarkShape,
 // platform/fonts/font_fallback_list.cc:288-302; both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No mark has no font.
+//
+// The answer is kept by what shapes the mark, where Blink keeps the last
+// mark's shape result on the FontFallbackList (emphasis_mark_shape_),
+// which louis14 makes anew for each Font.
 func (f *Font) EmphasisMarkFontPath(mark string, fontSize float64) string {
-	return f.Shape(mark, nil, fontSize, nil).EmphasisMarkFontPath()
+	if mark == "" {
+		return ""
+	}
+	key := emphasisMarkFontKey{f.cacheKeyID(), mark, fontSize}
+	if path, ok := emphasisMarkFontPaths.Load(key); ok {
+		return path.(string)
+	}
+	path := f.Shape(mark, nil, fontSize, nil).EmphasisMarkFontPath()
+	emphasisMarkFontPaths.Store(key, path)
+	return path
 }
+
+// emphasisMarkFontKey is what the font of a mark depends on: the Font's
+// fonts, the mark and the size it is shaped at.
+type emphasisMarkFontKey struct {
+	fontKeyID uint32
+	mark      string
+	fontSize  float64
+}
+
+// emphasisMarkFontPaths holds Font.EmphasisMarkFontPath's answers.
+var emphasisMarkFontPaths sync.Map
 
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
