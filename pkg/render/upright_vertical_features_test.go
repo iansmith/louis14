@@ -61,10 +61,11 @@ func TestShapingFeatures_UprightVertical(t *testing.T) {
 	}
 }
 
-// paintUpright paints s upright in a vertical line, in the font file that
-// fetch reads, with the font-feature-settings value settings ("" for
-// none), and returns the pixels.
-func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings string) []byte {
+// paintUpright paints the fragment text s (Box.Text: in visual order for
+// an odd bidiLevel) upright in a vertical line, in the font file that fetch
+// reads, with the font-feature-settings value settings ("" for none), and
+// returns the pixels.
+func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings string, bidiLevel int) []byte {
 	t.Helper()
 	const size = 64
 	target := image.NewRGBA(image.Rect(0, 0, 4*size, 6*size))
@@ -83,7 +84,9 @@ func paintUpright(t *testing.T, file string, fetch text.FontFetcher, s, settings
 	if settings != "" {
 		style.Properties["font-feature-settings"] = settings
 	}
-	layer := newPaintLayer(&layout.Box{Style: style, Text: s, X: 8, Y: 8, Width: 2 * size, Height: 5 * size, IsVerticalText: true})
+	layer := newPaintLayer(&layout.Box{
+		Style: style, Text: s, X: 8, Y: 8, Width: 2 * size, Height: 5 * size, IsVerticalText: true, BidiLevel: bidiLevel,
+	})
 	r.drawTextSegment(layer, textProperOnly)
 	return target.Pix
 }
@@ -93,7 +96,7 @@ func paintUprightFancy(t *testing.T, s, settings string) []byte {
 	t.Helper()
 	return paintUpright(t, "FontWithFancyFeatures.otf", func(url string) ([]byte, error) {
 		return os.ReadFile("../visualtest/testdata/wpt-css3/css-fonts/support/fonts/" + url)
-	}, s, settings)
+	}, s, settings, 0)
 }
 
 // TestDrawUprightVerticalText_DrawsTheVertGlyph (css-fonts/font-default-04):
@@ -138,7 +141,7 @@ func TestDrawUprightVerticalText_DrawsTheVertGlyph(t *testing.T) {
 // combining mark is the glyph of the precomposed letter.
 func TestDrawUprightVerticalText_DrawsEachClusterOnce(t *testing.T) {
 	paint := func(s, settings string) []byte {
-		return paintUpright(t, "NotoSerif-Regular.ttf", repoFontFetcher, s, settings)
+		return paintUpright(t, "NotoSerif-Regular.ttf", repoFontFetcher, s, settings, 0)
 	}
 	for _, tc := range []struct{ name, text, settings, same string }{
 		{"author ligature", "ffi", `"liga" 1`, "\uFB03"},
@@ -152,5 +155,28 @@ func TestDrawUprightVerticalText_DrawsEachClusterOnce(t *testing.T) {
 		if got := paint(tc.text+"x", tc.settings); !bytes.Equal(got, want) {
 			t.Errorf("%s: upright %+q does not paint as %+q does", tc.name, tc.text+"x", tc.same+"x")
 		}
+	}
+}
+
+// TestDrawUprightVerticalText_RightToLeftClusters: a right-to-left
+// fragment's text is in visual order (Box.Text), and its clusters are those
+// of its logical order, the order layout shaped it in: a combining mark
+// belongs to the letter before it in the logical text, which follows it in
+// the visual text. Logical "ae", U+0301, "b" right to left reads b, é, a
+// down the line. Blink shapes the logical text bottom to top
+// (RangeContext::HarfBuzzDirection's HB_DIRECTION_REVERSE,
+// platform/fonts/shaping/harfbuzz_shaper.cc:250-260 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDrawUprightVerticalText_RightToLeftClusters(t *testing.T) {
+	paint := func(s string, bidiLevel int) []byte {
+		return paintUpright(t, "NotoSerif-Regular.ttf", repoFontFetcher, s, "", bidiLevel)
+	}
+	const logical, same = "ae\u0301b", "b\u00E9a"
+	want := paint(same, 0)
+	if bytes.Equal(want, paint("bea", 0)) {
+		t.Fatal("test premise: the accent of U+00E9 is painted")
+	}
+	if got := paint(layout.ReverseAndMirrorRunes(logical), 1); !bytes.Equal(got, want) {
+		t.Errorf("right-to-left %+q does not paint as %+q does top to bottom", logical, same)
 	}
 }
