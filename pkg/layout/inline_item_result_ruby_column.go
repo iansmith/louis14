@@ -1,5 +1,7 @@
 package layout
 
+import "louis14/pkg/css"
+
 // RubyPosition is blink::RubyPosition: the side of its base a ruby annotation
 // is on.
 type RubyPosition int
@@ -8,6 +10,14 @@ const (
 	RubyPositionOver RubyPosition = iota
 	RubyPositionUnder
 )
+
+// rubyPositionOf is the side the annotations of a ruby with style go on.
+func rubyPositionOf(style *css.Style) RubyPosition {
+	if style != nil && style.IsRubyPositionUnder() {
+		return RubyPositionUnder
+	}
+	return RubyPositionOver
+}
 
 // InlineItemResultRubyColumn is the per-column payload attached to the
 // single InlineItemResult that the LineBreaker emits for a ruby column.

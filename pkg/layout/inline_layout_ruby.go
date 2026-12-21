@@ -281,7 +281,7 @@ func emitSubLineTextFragments(
 		case InlineItemOpenTag:
 			// Record the inline start; the close tag spans to the cursor.
 			boxStack = append(boxStack, openSubLineBox{
-				node: r.Item.Node, style: r.Item.Style, startInline: inlinePos,
+				node: r.Item.Node, style: r.EffectiveStyle(), startInline: inlinePos,
 			})
 		case InlineItemCloseTag:
 			boxStack = e.emitInlineBox(boxStack, inlinePos)
@@ -369,7 +369,10 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 		content += "-"
 	}
 
-	fontSize, ascent, textHeight := textFragmentMetrics(r.Item.Style, e.fonts, e.wdm, e.centralBaseline)
+	// The item's style on this line: its ::first-line style on the first
+	// (applyFirstLineStyles).
+	style := r.EffectiveStyle()
+	fontSize, ascent, textHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
 	blockPos := e.blockBaseline - ascent
 
 	parentNode := r.Item.Node
@@ -389,10 +392,10 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 		}, e.wdm.WM)),
 		Type:             FragmentText,
 		TextContent:      content,
-		TextShapeResult:  textShapeResult(content, r.Item.Style, r.Item.BidiLevel, e.fonts),
+		TextShapeResult:  textShapeResult(content, style, r.Item.BidiLevel, e.fonts),
 		BidiLevel:        r.Item.BidiLevel,
 		Node:             parentNode,
-		Style:            r.Item.Style,
+		Style:            style,
 		WritingDirection: e.wdm,
 	}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, r.InlineSize)
 	// TODO Phase 5: position:relative offset propagation for sub-line text
@@ -412,7 +415,7 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 // third_party/blink/renderer/core/layout/inline/justification_utils.cc:
 // 115-178 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; text items :122-132).
 func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, inlinePos, blockPos, fontSize, textHeight float64, parentNode *html.Node) float64 {
-	style := r.Item.Style
+	style := r.EffectiveStyle()
 	font := resolveFont(style, e.fonts)
 	letterSpacing := style.GetLetterSpacing()
 	wordSpacing := style.GetWordSpacing()

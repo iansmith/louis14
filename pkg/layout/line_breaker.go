@@ -297,12 +297,15 @@ type LineBreaker struct {
 	// base item style when useFirstLineStyle is set. Nil when the block has no
 	// ::first-line rule.
 	firstLineStyle *css.Style
-	// firstLineMergeCache memoizes mergeFirstLineStyle results keyed by the
-	// base item style, so the many measuring sites that call measuringStyle for
-	// the same item during one line's breaking each reuse one clone+metric
-	// resolution instead of repeating it. Only populated while
-	// useFirstLineStyle is set (the first formatted line).
-	firstLineMergeCache map[*css.Style]*css.Style
+	// firstLineItemStyles is the ::first-line style of the first
+	// len(firstLineItemStyles) items of itemsData, which
+	// firstLineStyleResolver has visited: Blink's first-line items data
+	// (`node.ItemsData(use_first_line_style_)`, core/layout/inline/
+	// line_breaker.cc:485 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+	// resolved as far as the first line has reached. Sub-line breakers read
+	// their parent's (:815-822).
+	firstLineItemStyles    map[*InlineItem]*css.Style
+	firstLineStyleResolver *firstLineStyleResolver
 
 	// autoWrapAfter[i] is auto_wrap_ once item i is handled: the current
 	// style wraps (see autoWrapAfterItem). Built on first use.
@@ -430,28 +433,41 @@ type inlineFloatContext struct {
 }
 
 // measuringStyle returns the style the breaker should measure item with. On
-// the first formatted line (useFirstLineStyle set) it returns the
-// ::first-line-merged style — the same merge that inline_layout.go applies to
-// the line's metrics and paint, so breaking, metrics, and paint all agree on
-// the first-line font. On every other line, and for an item inside an
-// anonymous inline (which takes no ::first-line style, see
+// the first formatted line (useFirstLineStyle set) it returns the item's
+// ::first-line style — the one inline_layout.go applies to the line's
+// metrics and paint (applyFirstLineStyles; both come from
+// firstLineStyleResolver), so breaking, metrics, and paint all agree on the
+// first-line font. On every other line, and for an item inside an anonymous
+// inline (which takes no ::first-line style, see
 // InlineItem.inAnonymousInline), it returns the base item style unchanged.
-// Mirrors Blink routing all first-line measurement through
-// `items_data_(&node.ItemsData(use_first_line_style_))`.
+// Mirrors Blink routing all first-line measurement through its first-line
+// items data (see LineBreaker.firstLineItemStyles).
 func (lb *LineBreaker) measuringStyle(item *InlineItem) *css.Style {
-	itemStyle := item.Style
 	if !lb.useFirstLineStyle || lb.firstLineStyle == nil || item.inAnonymousInline {
-		return itemStyle
+		return item.Style
 	}
-	if cached, ok := lb.firstLineMergeCache[itemStyle]; ok {
-		return cached
+	// A sub-line breaker's items are a range of its parent's.
+	root := lb
+	for root.parent != nil {
+		root = root.parent
 	}
-	merged := mergeFirstLineStyle(itemStyle, lb.firstLineStyle, lb.fonts)
-	if lb.firstLineMergeCache == nil {
-		lb.firstLineMergeCache = make(map[*css.Style]*css.Style)
+	if root.firstLineStyleResolver == nil {
+		root.firstLineStyleResolver = newFirstLineStyleResolver(lb.firstLineStyle, root.itemsData.ContainerStyle, lb.fonts)
+		root.firstLineItemStyles = map[*InlineItem]*css.Style{}
 	}
-	lb.firstLineMergeCache[itemStyle] = merged
-	return merged
+	// Resolve the items up to item: the first line reads only its own.
+	items := root.itemsData.Items
+	for len(root.firstLineItemStyles) < len(items) {
+		if style, ok := root.firstLineItemStyles[item]; ok {
+			return style
+		}
+		next := items[len(root.firstLineItemStyles)]
+		root.firstLineItemStyles[next] = root.firstLineStyleResolver.visit(next)
+	}
+	if style, ok := root.firstLineItemStyles[item]; ok {
+		return style
+	}
+	return item.Style
 }
 
 // isVerticalMeasurement returns true when text in the given style should be

@@ -40,6 +40,11 @@ func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int, disableTrailingWh
 	}
 	subLB := NewLineBreaker(subData, lb.ctx, lb.space, lb.fonts, LineBreakerMaxContent)
 	subLB.parent = lb
+	// A sub-line is on the first formatted line when its column is
+	// (LineBreaker::PrepareNextLine, core/layout/inline/line_breaker.cc:
+	// 815-822 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	subLB.useFirstLineStyle = lb.useFirstLineStyle
+	subLB.firstLineStyle = lb.firstLineStyle
 	subLB.disableTrailingWhitespaceCollapsing = disableTrailingWhitespaceCollapsing
 	sub := &LineInfo{}
 	subLB.NextLine(sub)
@@ -117,7 +122,8 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// consulted), and for an annotation line the style of the ruby-text box
 	// (`annotation_object.Style()`), which its placeholder item carries.
 	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd, true)
-	baseLine.LineStyle = item.Style
+	rubyStyle := lb.measuringStyle(item)
+	baseLine.LineStyle = rubyStyle
 	baseLine.IsRubyBase = true
 	baseLine.TextAlign = baseLine.GetTextAlign()
 
@@ -129,13 +135,10 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 		annoLine.IsRubyText = true
 		annoLine.TextAlign = annoLine.GetTextAlign()
 		annotationLines = append(annotationLines, annoLine)
-		// The annotation is on the side its ruby's ruby-position names
+		// The annotation is on the side its ruby's ruby-position names,
+		// in the ruby's first-line style on the first line
 		// (line_breaker.cc:3599-3603, same SHA).
-		position := RubyPositionOver
-		if item.Style != nil && item.Style.IsRubyPositionUnder() {
-			position = RubyPositionUnder
-		}
-		positionList = append(positionList, position)
+		positionList = append(positionList, rubyPositionOf(rubyStyle))
 	}
 
 	rubySize := maxLineWidth(baseLine, annotationLines)
@@ -145,7 +148,7 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	rubyIndex := len(line.Results)
 	overhang := lb.getOverhang(rubySize, baseLine, annotationLines, line, rubyIndex)
-	if !lb.canApplyStartOverhang(line, rubyIndex, item.Style, &overhang.Start) {
+	if !lb.canApplyStartOverhang(line, rubyIndex, rubyStyle, &overhang.Start) {
 		overhang.Start = 0
 	}
 

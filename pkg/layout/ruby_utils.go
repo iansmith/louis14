@@ -69,7 +69,8 @@ func baseEmHeightFromSubLine(
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
-		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
+		style := r.EffectiveStyle()
+		fontSize, _, _, _, _ := fontPropsFromStyle(style)
 		// CSS Fonts 4 §6.1: base font ascent for annotation placement uses the
 		// native (non-overridden) ascent. The override grows the line box's
 		// strut on the line-over side, and annotationBlockStart places the
@@ -78,7 +79,7 @@ func baseEmHeightFromSubLine(
 		// Annotations sit on the base's em height on their side of it
 		// (text.EmHeightAscent over, EmHeightDescent under), in every
 		// writing mode.
-		fontPath := resolveFontPath(r.Item.Style, fonts)
+		fontPath := resolveFontPath(style, fonts)
 		over = max(over, text.EmHeightAscent(fontSize, fontPath, centralBaseline))
 		under = max(under, EmHeightDescent(fontSize, fontPath, centralBaseline))
 		// A text item's em height is its font's normalized ascent and
@@ -155,11 +156,12 @@ func annotationEmHeightFromSubLine(
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
-		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
-		primaryPath := resolvePrimaryFontPath(r.Item.Style, fonts)
+		style := r.EffectiveStyle()
+		fontSize, _, _, _, _ := fontPropsFromStyle(style)
+		primaryPath := resolvePrimaryFontPath(style, fonts)
 		runPaths := []string{""} // the run's fonts are not read on the central baseline
 		if !centralBaseline {
-			runPaths = usedFontPaths(r.Item.Style, fonts, textContent, r.TextStart, r.TextEnd)
+			runPaths = usedFontPaths(style, fonts, textContent, r.TextStart, r.TextEnd)
 			if len(runPaths) == 0 {
 				// A run without text has its primary font's em height.
 				runPaths = []string{primaryPath}
@@ -1034,7 +1036,7 @@ scan:
 // 480-484, :547-551 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (lb *LineBreaker) hasTextEmphasisOnRubySide(textItem *InlineItem, rubyStyle *css.Style) bool {
 	wdm := lb.space.WritingDirection
-	textStyle := textItem.Style
+	textStyle := lb.measuringStyle(textItem)
 	if textStyle.GetTextEmphasisMark(wdm.IsHorizontal()) == "" {
 		return false
 	}
@@ -1070,7 +1072,7 @@ func (lb *LineBreaker) canApplyStartOverhang(line *LineInfo, rubyIndex int, ruby
 	if previous.Item.Type != InlineItemText || previous.Item.Style == nil {
 		return false
 	}
-	if previous.Item.Style.GetFontSize() > rubyStyle.GetFontSize() {
+	if lb.measuringStyle(previous.Item).GetFontSize() > rubyStyle.GetFontSize() {
 		return false
 	}
 	if lb.hasTextEmphasisOnRubySide(previous.Item, rubyStyle) {
@@ -1127,7 +1129,7 @@ func (lb *LineBreaker) commitPendingEndOverhang(item *InlineItem, content string
 	if !spaces && hasPreviousTextOrControl {
 		return 0
 	}
-	if item.Style == nil || columnBaseLineStyle.GetFontSize() < item.Style.GetFontSize() {
+	if item.Style == nil || columnBaseLineStyle.GetFontSize() < lb.measuringStyle(item).GetFontSize() {
 		return 0
 	}
 	if lb.hasTextEmphasisOnRubySide(item, columnBaseLineStyle) {

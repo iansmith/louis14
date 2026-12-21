@@ -1955,6 +1955,10 @@ var firstLineAllowedProperties = []string{
 	// Blink/Firefox extension: opacity on ::first-line. CSS Pseudo 4 omits
 	// it from the allow-list, but every shipping engine honors it.
 	"opacity",
+	// Blink extension: `valid_for_first_line: true` on ruby-position
+	// (core/css/css_properties.json5:7794-7803 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"ruby-position",
 }
 
 // mergeFirstLineStyle returns base with the allowed ::first-line properties
@@ -2099,115 +2103,157 @@ func applyFirstLineStyles(line *LineInfo, firstLineStyle, containerStyle *css.St
 	if firstLineStyle == nil {
 		return
 	}
-
-	// Apply overrides to each item on the line that has a style. Write into
-	// the per-result Style override field; never mutate r.Item.Style itself.
-	// mergeFirstLineStyleExcept clones the base, applies the allowed ::first-line
-	// properties (minus the per-item skip set), and re-resolves the merged
-	// font's metric caches — so the per-result style reports the first-line
-	// font-size for both metrics and glyph rasterization (GetUsedFontSize). It
-	// returns the base unchanged when no allowed property is overridden, so the
-	// per-result Style stays nil in that case (EffectiveStyle falls back to
-	// Item.Style).
-	//
-	// CSS Pseudo-4 §3.2.1: the ::first-line box behaves like an inline-level
-	// element, so its properties reach descendants only via INHERITANCE.
-	// Blink models this by re-resolving every inline on the first line with
-	// its parent's first-line style as the inheritance parent
-	// (StyleRequest(kPseudoIdFirstLineInherited, parent_first_line_style),
-	// LayoutObject::FirstLineStyleWithoutFallback, layout_object.cc:4386-4404
-	// @ Chromium 906a32d8634edf17db094507908f439bd9b52de5). Two consequences
-	// the frame stack below mirrors:
-	//
-	//   - an element's own cascaded declaration outranks the inherited
-	//     ::first-line value (firstLineDeclaredProps / Style.CascadedProps);
-	//   - once an element declares a property, its whole inline subtree
-	//     inherits THAT value, not the ::first-line value — the property is
-	//     "blocked" for every nested descendant
-	//     (first-line-change-inline-color-nested.html).
-	//
-	// Each frame carries the blocked set accumulated from the container down
-	// to that element; an item's skip set is its element's blocked set. The
-	// stack is seeded from openInlineStack (inline elements still open from
-	// prior content) over the container style, then tracks open/close tags.
-	type frame struct {
-		style   *css.Style
-		blocked map[string]bool
-		// merged memoizes mergeFirstLineStyleExcept per base style at this
-		// frame: items of one element commonly repeat (open/text/close), and
-		// the merge clones + re-resolves font metrics on each call.
-		merged map[*css.Style]*css.Style
-	}
-	// pushFrame opens the frame of an inline box. vertical-align is not
-	// inherited, so the ::first-line's value never reaches an inline box on
-	// the line: the box's first-line style takes from its parent's only what
-	// it inherits, and its text takes the box's
-	// (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
-	// layout_object.cc:4384-4407 and :4324-4328 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So it is blocked for every
-	// inline box, as if declared. The other non-inherited ::first-line
-	// properties (background, text-decoration, opacity) are still merged
-	// into the boxes' styles: louis14 paints and propagates those from them.
-	pushFrame := func(stack []frame, style *css.Style) []frame {
-		top := stack[len(stack)-1]
-		blocked := top.blocked
-		declared := firstLineDeclaredProps(style, top.style, firstLineStyle)
-		if len(declared) > 0 || !blocked["vertical-align"] {
-			// Copy-on-extend: frames share the parent's blocked map unless
-			// this element adds to it (the map doubles as a merge-cache key).
-			blocked = make(map[string]bool, len(top.blocked)+len(declared)+1)
-			for p := range top.blocked {
-				blocked[p] = true
-			}
-			for p := range declared {
-				blocked[p] = true
-			}
-			blocked["vertical-align"] = true
-		}
-		return append(stack, frame{style: style, blocked: blocked})
-	}
-	stack := make([]frame, 1, len(openInlineStack)+4)
-	stack[0] = frame{style: containerStyle}
+	// The resolver is seeded from openInlineStack (inline elements still
+	// open from prior content) over the container style, then tracks the
+	// line's open and close tags.
+	resolver := newFirstLineStyleResolver(firstLineStyle, containerStyle, fonts)
 	for _, open := range openInlineStack {
 		if open != nil && open.Style != nil {
-			stack = pushFrame(stack, open.Style)
+			resolver.open(open.Style)
 		}
 	}
-
-	for i := range line.Results {
-		r := &line.Results[i]
-		if r.Item == nil || r.Item.Style == nil || r.Item.inAnonymousInline {
-			// Items in an anonymous inline take no ::first-line style (see
-			// InlineItem.inAnonymousInline). Its Open/CloseTag pair is
-			// skipped together, so the frame stack stays balanced.
-			continue
-		}
-		// An open tag pushes its frame FIRST so the element's own item (and
-		// its text/close items) all see the same blocked set — the element's
-		// own declarations keep their base values through the skip.
-		if r.Item.Type == InlineItemOpenTag {
-			stack = pushFrame(stack, r.Item.Style)
-		}
-		// Only apply to text items and open/close tags (inline spans).
-		switch r.Item.Type {
-		case InlineItemText, InlineItemOpenTag, InlineItemCloseTag:
-			top := &stack[len(stack)-1]
-			merged, ok := top.merged[r.Item.Style]
-			if !ok {
-				merged = mergeFirstLineStyleExcept(r.Item.Style, firstLineStyle, top.blocked, fonts)
-				if top.merged == nil {
-					top.merged = make(map[*css.Style]*css.Style, 1)
+	var apply func(results []InlineItemResult)
+	apply = func(results []InlineItemResult) {
+		for i := range results {
+			r := &results[i]
+			if r.Item == nil {
+				continue
+			}
+			style := resolver.visit(r.Item)
+			// A ruby column's result does not carry its ruby's style: the
+			// ruby's open and close tags do.
+			if r.Item.Type != InlineItemOpenRubyColumn && style != r.Item.Style {
+				r.Style = style
+			}
+			// The base and annotation lines of a ruby column are on the
+			// first line with it; they inherit through the frames open at
+			// the column.
+			if column := r.RubyColumn; column != nil {
+				if column.BaseLine != nil {
+					apply(column.BaseLine.Results)
 				}
-				top.merged[r.Item.Style] = merged
+				for _, anno := range column.AnnotationLines {
+					if anno != nil {
+						apply(anno.Results)
+					}
+				}
 			}
-			if merged != r.Item.Style {
-				r.Style = merged
-			}
-		}
-		if r.Item.Type == InlineItemCloseTag && len(stack) > 1 {
-			stack = stack[:len(stack)-1]
 		}
 	}
+	apply(line.Results)
+}
+
+// firstLineStyleResolver gives the items of a first formatted line their
+// ::first-line styles, visited in document order.
+//
+// CSS Pseudo-4 §3.2.1: the ::first-line box behaves like an inline-level
+// element, so its properties reach descendants only via INHERITANCE.
+// Blink models this by re-resolving every inline on the first line with
+// its parent's first-line style as the inheritance parent
+// (StyleRequest(kPseudoIdFirstLineInherited, parent_first_line_style),
+// LayoutObject::FirstLineStyleWithoutFallback, core/layout/
+// layout_object.cc:4384-4407 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Two consequences the frame stack mirrors:
+//
+//   - an element's own cascaded declaration outranks the inherited
+//     ::first-line value (firstLineDeclaredProps / Style.CascadedProps);
+//   - once an element declares a property, its whole inline subtree
+//     inherits THAT value, not the ::first-line value — the property is
+//     "blocked" for every nested descendant
+//     (first-line-change-inline-color-nested.html).
+type firstLineStyleResolver struct {
+	firstLineStyle *css.Style
+	fonts          text.FontConfig
+	stack          []firstLineFrame
+}
+
+// firstLineFrame is one open element of a firstLineStyleResolver.
+type firstLineFrame struct {
+	style *css.Style
+	// blocked is the properties declared from the container down to this
+	// element; it is the skip set of the element's items.
+	blocked map[string]bool
+	// merged memoizes mergeFirstLineStyleExcept per base style at this
+	// frame: items of one element commonly repeat (open/text/close), and
+	// the merge clones + re-resolves font metrics on each call.
+	merged map[*css.Style]*css.Style
+}
+
+// newFirstLineStyleResolver starts at the block container with
+// containerStyle, whose ::first-line style is firstLineStyle.
+func newFirstLineStyleResolver(firstLineStyle, containerStyle *css.Style, fonts text.FontConfig) *firstLineStyleResolver {
+	return &firstLineStyleResolver{
+		firstLineStyle: firstLineStyle,
+		fonts:          fonts,
+		stack:          []firstLineFrame{{style: containerStyle}},
+	}
+}
+
+// open opens the frame of an inline box with style.
+//
+// vertical-align is blocked for every inline box, as if declared: it is not
+// inherited, so the ::first-line's value never reaches an inline box on the
+// line. The box's first-line style takes from its parent's only what it
+// inherits, and its text takes the box's
+// (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
+// layout_object.cc:4384-4407 and :4324-4328 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other non-inherited
+// ::first-line properties (background, text-decoration, opacity) are still
+// merged into the styles of the boxes, which louis14 paints them from.
+func (f *firstLineStyleResolver) open(style *css.Style) {
+	top := f.stack[len(f.stack)-1]
+	blocked := top.blocked
+	declared := firstLineDeclaredProps(style, top.style, f.firstLineStyle)
+	if len(declared) > 0 || !blocked["vertical-align"] {
+		// Copy-on-extend: frames share the parent's blocked map unless
+		// this element adds to it (the map doubles as a merge-cache key).
+		blocked = make(map[string]bool, len(top.blocked)+len(declared)+1)
+		for p := range top.blocked {
+			blocked[p] = true
+		}
+		for p := range declared {
+			blocked[p] = true
+		}
+		blocked["vertical-align"] = true
+	}
+	f.stack = append(f.stack, firstLineFrame{style: style, blocked: blocked})
+}
+
+// visit takes the next item in document order, opens or closes its frame,
+// and returns its first-line style. A text item, an open or close tag and a
+// ruby column's open item (which carries its ruby's style) take the
+// ::first-line style; any other item keeps its own.
+func (f *firstLineStyleResolver) visit(item *InlineItem) *css.Style {
+	if item.Style == nil || item.inAnonymousInline {
+		// Items in an anonymous inline take no ::first-line style (see
+		// InlineItem.inAnonymousInline). Its Open/CloseTag pair is skipped
+		// together, so the frame stack stays balanced.
+		return item.Style
+	}
+	// An open tag pushes its frame FIRST so the element's own item (and its
+	// text/close items) all see the same blocked set — the element's own
+	// declarations keep their base values through the skip.
+	if item.Type == InlineItemOpenTag {
+		f.open(item.Style)
+	}
+	style := item.Style
+	switch item.Type {
+	case InlineItemText, InlineItemOpenTag, InlineItemCloseTag, InlineItemOpenRubyColumn:
+		top := &f.stack[len(f.stack)-1]
+		merged, ok := top.merged[item.Style]
+		if !ok {
+			merged = mergeFirstLineStyleExcept(item.Style, f.firstLineStyle, top.blocked, f.fonts)
+			if top.merged == nil {
+				top.merged = make(map[*css.Style]*css.Style, 1)
+			}
+			top.merged[item.Style] = merged
+		}
+		style = merged
+	}
+	if item.Type == InlineItemCloseTag && len(f.stack) > 1 {
+		f.stack = f.stack[:len(f.stack)-1]
+	}
+	return style
 }
 
 // hasVisibleInlinePaint returns true if an inline element's style has
