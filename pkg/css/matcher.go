@@ -28,16 +28,16 @@ type matchContext struct {
 	// "matches all links / never visited" behavior under the has-context.
 	insideHas bool
 
-	// defaultNamespace is the default namespace of the sheet the outermost
-	// selector came from (Selector.defaultNamespace), applied to the
-	// functional-pseudo arguments the matcher re-parses (parseNestedSelector).
-	// "" = any namespace.
-	defaultNamespace string
+	// namespaces are the namespaces of the sheet the outermost selector
+	// came from (Selector.namespaces), applied to the functional-pseudo
+	// arguments the matcher re-parses (parseNestedSelector). nil: the
+	// selector was parsed in no sheet, and its arguments are not resolved.
+	namespaces *sheetNamespaces
 
 	// resistDefaultNamespace is true while matching the argument of a
 	// :is/:where/:not/:has (and anything nested in it, :nth-child(of)
 	// included): the type-less subject compound of a re-parsed argument then
-	// ignores defaultNamespace (Selector.resolveNamespaces). Mirrors Blink
+	// ignores the default namespace (Selector.resolveNamespaces). Mirrors Blink
 	// CSSSelectorParser::resist_default_namespace_
 	// (core/css/parser/css_selector_parser.h:272, set by a base::AutoReset
 	// for :is :1627, :where :1642, :has :1686 and :not :1712 of
@@ -65,7 +65,7 @@ func MatchesSelector(node *html.Node, selector Selector) bool {
 // core/css/selector_checker.cc:3650-3660 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func MatchesSelectorInScope(node *html.Node, selector Selector, scope *html.Node) bool {
-	return matchesSelectorCtx(node, selector, matchContext{defaultNamespace: selector.defaultNamespace, scope: scope})
+	return matchesSelectorCtx(node, selector, matchContext{namespaces: selector.namespaces, scope: scope})
 }
 
 // parseNestedSelector parses one comma branch of a functional pseudo-class
@@ -84,26 +84,33 @@ func MatchesSelectorInScope(node *html.Node, selector Selector, scope *html.Node
 // re-matched for every candidate element, and a parsed Selector is only
 // read.
 func parseNestedSelector(sel string, ctx matchContext, atEnd bool) Selector {
-	key := nestedSelectorKey{sel, ctx.defaultNamespace, ctx.resistDefaultNamespace && atEnd}
+	key := nestedSelectorKey{sel, ctx.namespaces.cacheKey(), ctx.resistDefaultNamespace && atEnd}
 	if s, ok := nestedSelectorCache.Load(key); ok {
 		return s.(Selector)
 	}
-	s := parseNestedSelectorUncached(sel, key.defaultNamespace, key.resist)
+	s := parseNestedSelectorUncached(sel, ctx.namespaces, key.resist)
 	storeNestedParse(key, s)
 	return s
 }
 
-// parseNestedSelectorUncached is parseNestedSelector's parse.
-func parseNestedSelectorUncached(sel, defaultNamespace string, resist bool) Selector {
+// parseNestedSelectorUncached is parseNestedSelector's parse. A branch
+// that names an undeclared namespace prefix is invalid: it comes back with
+// no compound, which matches no element, as a forgiving list drops it (an
+// unforgiving list with one never reaches the matcher,
+// Selector.resolveNamespaces).
+func parseNestedSelectorUncached(sel string, namespaces *sheetNamespaces, resist bool) Selector {
 	s := ParseSelector(sel)
-	s.resolveNamespaces(defaultNamespace, resist)
+	if namespaces != nil && !s.resolveNamespaces(namespaces, resist, false) {
+		return Selector{Raw: s.Raw}
+	}
 	return s
 }
 
-// nestedSelectorKey is what a parseNestedSelector parse depends on.
+// nestedSelectorKey is what a parseNestedSelector parse depends on:
+// namespaces is sheetNamespaces.cacheKey.
 type nestedSelectorKey struct {
-	sel, defaultNamespace string
-	resist                bool
+	sel, namespaces string
+	resist          bool
 }
 
 // nestedArgument is a functional pseudo-class argument (:is/:where/:not)
@@ -118,15 +125,15 @@ type nestedArgument struct {
 
 // nestedArgumentKey is what a parseNestedArgument parse depends on.
 type nestedArgumentKey struct {
-	arg, defaultNamespace string
-	resist                bool
+	arg, namespaces string
+	resist          bool
 }
 
 // parseNestedArgument parses a functional pseudo-class argument into its
 // branches (parseNestedSelectorList), cached whole so a match allocates
 // nothing once the argument has been seen.
 func parseNestedArgument(arg string, ctx matchContext) nestedArgument {
-	key := nestedArgumentKey{arg, ctx.defaultNamespace, ctx.resistDefaultNamespace}
+	key := nestedArgumentKey{arg, ctx.namespaces.cacheKey(), ctx.resistDefaultNamespace}
 	if a, ok := nestedSelectorCache.Load(key); ok {
 		return a.(nestedArgument)
 	}
@@ -135,7 +142,7 @@ func parseNestedArgument(arg string, ctx matchContext) nestedArgument {
 	// The branches are parsed uncached: the argument is cached whole.
 	for i, sel := range branches {
 		if sel != "" {
-			branch := parseNestedSelectorUncached(sel, ctx.defaultNamespace, ctx.resistDefaultNamespace && i == len(branches)-1)
+			branch := parseNestedSelectorUncached(sel, ctx.namespaces, ctx.resistDefaultNamespace && i == len(branches)-1)
 			a.namesPseudoElement = a.namesPseudoElement || branch.PseudoElement != ""
 			a.branches = append(a.branches, branch)
 		}

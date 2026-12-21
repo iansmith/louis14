@@ -305,9 +305,9 @@ func TestMatchesSelector_TypelessCompoundIgnoresDefaultNamespace(t *testing.T) {
 // ParseSelector (pkg/js querySelector) type selectors match elements in
 // any namespace, HTML and SVG alike. Regression guard: green before and
 // after the fix, red if "" stops meaning "any namespace". `|div` (Blink:
-// no namespace, g_empty_atom) and `x|div` with x undeclared (Blink: parse
-// failure) are deliberately absent: louis14 treats both as any-namespace,
-// a known divergence (LOU-437 decisions L4/L5), not behaviour to pin.
+// no namespace, g_empty_atom) is deliberately absent: louis14 treats it as
+// any-namespace, a known divergence (LOU-437 decision L5), not behaviour
+// to pin.
 func TestMatchesSelector_NoDefaultNamespaceIsAny(t *testing.T) {
 	doc, err := html.Parse(`<div></div><svg><rect></rect></svg>`)
 	if err != nil {

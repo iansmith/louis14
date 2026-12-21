@@ -32,14 +32,14 @@ type Selector struct {
 	Specificity   int              // Specificity score for cascade
 	PseudoElement string           // Phase 11: Pseudo-element (::before, ::after)
 
-	// defaultNamespace is the default namespace (from `@namespace <uri>;`)
-	// of the stylesheet this selector was parsed in; "" when that sheet has
-	// none, or for a context-free ParseSelector. The matcher re-parses
-	// functional-pseudo arguments (:is/:where/:not/:has/:nth-child(of)) from
-	// strings at match time, so the sheet's default namespace travels with
-	// the selector into those re-parses (see parseNestedSelector). No Blink
-	// analog: Blink resolves nested selector lists once, at parse time.
-	defaultNamespace string
+	// namespaces are the namespaces (from its @namespace rules) of the
+	// stylesheet this selector was parsed in; nil for a context-free
+	// ParseSelector. The matcher re-parses functional-pseudo arguments
+	// (:is/:where/:not/:has/:nth-child(of)) from strings at match time, so
+	// the sheet's namespaces travel with the selector into those re-parses
+	// (see parseNestedSelector). No Blink analog: Blink resolves nested
+	// selector lists once, at parse time.
+	namespaces *sheetNamespaces
 
 	// Legacy fields for backward compatibility with simple selectors
 	Type  SelectorType // Deprecated: use Parts instead
@@ -66,10 +66,13 @@ type SelectorPart struct {
 	NamespaceURI string
 
 	// hasNamespacePrefix is true when the type or universal selector was
-	// written with a `prefix|` (Blink: a non-null QualifiedName prefix).
+	// written with a `prefix|` (Blink: a non-null QualifiedName prefix),
+	// and namespacePrefix is that prefix: "" for `|tag`, "*" for `*|tag`.
 	// A prefixed type or universal selector never takes the default
-	// namespace (Selector.resolveNamespaces).
+	// namespace; a named prefix takes the namespace its @namespace rule
+	// declares (Selector.resolveNamespaces).
 	hasNamespacePrefix bool
+	namespacePrefix    string
 }
 
 // AttributeSelector represents an attribute selector like [type="text"]
@@ -80,6 +83,11 @@ type AttributeSelector struct {
 	Name     string // Attribute name
 	Operator string // =, ^=, $=, *=, ~=, |=
 	Value    string // Attribute value
+
+	// namespacePrefix is the named prefix of a `[prefix|attr]`, which a
+	// @namespace rule must declare (Selector.resolveNamespaces); "" for
+	// the other forms.
+	namespacePrefix string
 }
 
 // CombinatorType represents the type of combinator between selector parts
@@ -322,6 +330,11 @@ type Stylesheet struct {
 	// @import'ed sheet resolves its own selectors against its own default
 	// namespace, and resolveAtImport does not copy this field.
 	DefaultNamespace string
+
+	// namespaces holds what the sheet's @namespace rules declare, the
+	// default namespace (which DefaultNamespace shows) and the prefixes;
+	// nil when it has none. Read it through selectorNamespaces.
+	namespaces *sheetNamespaces
 
 	// RuleTexts are the sheet's top-level rules as parsed (comments
 	// stripped, url()s resolved): StyleSheetContents' child rules, which
@@ -890,7 +903,7 @@ func parseResolvedStylesheet(css string, ctx *ParserContext) (*Stylesheet, error
 	listIndex := make([]int, len(topLevel))
 	for k, top := range topLevel {
 		listIndex[k] = -1
-		if allowed.keep(top.text) {
+		if allowed.keep(top.text, stylesheet) {
 			listIndex[k] = len(stylesheet.RuleTexts)
 			stylesheet.RuleTexts = append(stylesheet.RuleTexts, top.text)
 		}
@@ -949,9 +962,13 @@ func (a *allowedRules) update(kind ruleKind) {
 // css_parser_impl.cc:748-793): a rule isValidTopLevelRule rejects, or an
 // @import / @namespace the ordering no longer allows. A known at-rule
 // counts as parsed even if its prelude is invalid: louis14 does not
-// validate every at-rule prelude.
-func (a *allowedRules) keep(text string) bool {
-	if !isValidTopLevelRule(text) {
+// validate every at-rule prelude. A kept @namespace is recorded in sheet
+// (StyleSheetContents::ParserAppendRule, namespace branch,
+// style_sheet_contents.cc:206-212 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the rules after it are
+// judged with its prefix declared.
+func (a *allowedRules) keep(text string, sheet *Stylesheet) bool {
+	if !isValidTopLevelRule(text, sheet.selectorNamespaces()) {
 		return false
 	}
 	kind := ruleKindOf(text)
@@ -965,26 +982,24 @@ func (a *allowedRules) keep(text string) bool {
 			return false
 		}
 	}
+	if kind == ruleKindNamespace {
+		prefix, uri, _ := consumeNamespaceRule(text)
+		sheet.parserAddNamespace(prefix, uri)
+	}
 	a.update(kind)
 	return true
 }
 
 // parseFlatRule parses one flat rule of a sheet (its CSS nesting already
 // expanded) into stylesheet. kept is whether the parser keeps the
-// top-level rule it was expanded from (allowedRules.keep): an @import or
-// @namespace is applied only then, as it is its own top-level rule.
+// top-level rule it was expanded from (allowedRules.keep): an @import is
+// applied only then, as it is its own top-level rule.
 func (stylesheet *Stylesheet) parseFlatRule(ctx *ParserContext, ruleStr string, kept bool) {
 	trimmed := strings.TrimSpace(ruleStr)
 	if strings.HasPrefix(trimmed, "@") {
 		kind := ruleKindOf(trimmed)
 		if kind == ruleKindNamespace {
-			// A valid, in-order @namespace records the default
-			// namespace (StyleSheetContents::ParserAppendRule, namespace
-			// branch, style_sheet_contents.cc:206-212 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if kept {
-				prefix, uri, _ := consumeNamespaceRule(trimmed)
-				stylesheet.parserAddNamespace(prefix, uri)
-			}
+			// allowedRules.keep recorded it, if it is valid and in order.
 			return
 		}
 		if kind == ruleKindImport {
@@ -1880,7 +1895,10 @@ func parseSupportsRule(ruleStr string, ss *Stylesheet) []Rule {
 	conditionStr = strings.TrimSpace(conditionStr)
 	innerCSS := ruleStr[braceIdx+1 : innerEnd]
 
-	if !evaluateSupportsCondition(conditionStr) {
+	// The condition is parsed in the sheet's context
+	// (CSSSupportsParser's parser_.GetStyleSheet()); with no sheet to
+	// parse into there is none.
+	if !evaluateSupportsCondition(conditionStr, ss.selectorNamespaces()) {
 		return nil
 	}
 
@@ -1936,8 +1954,11 @@ func parseConditionalBody(innerCSS string, ss *Stylesheet) []Rule {
 // function: it and every unrecognised function fall through to
 // <general-enclosed>, which per spec evaluates to false (kUnsupported in
 // Blink terms).
-func evaluateSupportsCondition(condition string) bool {
-	res, rest := consumeSupportsCondition(condition)
+//
+// namespaces are those of the sheet the condition is in (nil: none), which
+// selector() resolves prefixes against.
+func evaluateSupportsCondition(condition string, namespaces *sheetNamespaces) bool {
+	res, rest := consumeSupportsCondition(condition, namespaces)
 	if strings.TrimSpace(rest) != "" {
 		// Trailing garbage means the condition didn't fully parse.
 		return false
@@ -1959,20 +1980,20 @@ const (
 // consumeSupportsCondition parses a <supports-condition> and returns the
 // boolean result plus any unconsumed trailing input. Whitespace at the front
 // is consumed; trailing whitespace after a successful consume is also eaten.
-func consumeSupportsCondition(s string) (supportsResult, string) {
+func consumeSupportsCondition(s string, namespaces *sheetNamespaces) (supportsResult, string) {
 	s = trimLeadingWS(s)
 	// `not <supports-in-parens>` — the keyword `not` must be a standalone
 	// identifier, not a function-token (`not(`). Per CSS Syntax, `not(` is a
 	// <function-token> and falls into <general-enclosed> instead.
 	if rest, ok := consumeKeyword(s, "not"); ok {
-		res, after := consumeSupportsInParens(trimLeadingWS(rest))
+		res, after := consumeSupportsInParens(trimLeadingWS(rest), namespaces)
 		if res == supportsParseFailure {
 			return supportsParseFailure, s
 		}
 		return notResult(res), trimLeadingWS(after)
 	}
 
-	res, rest := consumeSupportsInParens(s)
+	res, rest := consumeSupportsInParens(s, namespaces)
 	if res == supportsParseFailure {
 		return supportsParseFailure, s
 	}
@@ -1983,7 +2004,7 @@ func consumeSupportsCondition(s string) (supportsResult, string) {
 	// first and stop if the chain breaks.
 	if after, ok := consumeKeyword(rest, "and"); ok {
 		for {
-			next, tail := consumeSupportsInParens(trimLeadingWS(after))
+			next, tail := consumeSupportsInParens(trimLeadingWS(after), namespaces)
 			if next == supportsParseFailure {
 				return supportsParseFailure, s
 			}
@@ -1999,7 +2020,7 @@ func consumeSupportsCondition(s string) (supportsResult, string) {
 	}
 	if after, ok := consumeKeyword(rest, "or"); ok {
 		for {
-			next, tail := consumeSupportsInParens(trimLeadingWS(after))
+			next, tail := consumeSupportsInParens(trimLeadingWS(after), namespaces)
 			if next == supportsParseFailure {
 				return supportsParseFailure, s
 			}
@@ -2035,7 +2056,7 @@ func consumeSupportsCondition(s string) (supportsResult, string) {
 // Mirrors Blink's CSSSupportsParser::ConsumeSupportsInParens
 // (core/css/parser/css_supports_parser.cc:69-100 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func consumeSupportsInParens(s string) (supportsResult, string) {
+func consumeSupportsInParens(s string, namespaces *sheetNamespaces) (supportsResult, string) {
 	s = trimLeadingWS(s)
 	if strings.HasPrefix(s, "(") {
 		body, after, ok := consumeBalancedParens(s)
@@ -2048,7 +2069,7 @@ func consumeSupportsInParens(s string) (supportsResult, string) {
 		// whatever its first token is (`(selector(a) and selector(b))`,
 		// or one feature function). A block that is not wholly a
 		// condition falls through to the productions below.
-		if res, rest := consumeSupportsCondition(inner); res != supportsParseFailure && strings.TrimSpace(rest) == "" {
+		if res, rest := consumeSupportsCondition(inner, namespaces); res != supportsParseFailure && strings.TrimSpace(rest) == "" {
 			return res, after
 		}
 
@@ -2069,7 +2090,7 @@ func consumeSupportsInParens(s string) (supportsResult, string) {
 	// `selector(::before)`, `font-format(opentype)`. Spec allows the function
 	// without an enclosing pair of parens — Blink calls these
 	// "MaybeConsumeSupportsFeatureFn" before falling into general-enclosed.
-	if res, after, ok := consumeBareSupportsFeatureFn(s); ok {
+	if res, after, ok := consumeBareSupportsFeatureFn(s, namespaces); ok {
 		if res {
 			return supportsTrue, after
 		}
@@ -2089,7 +2110,7 @@ func consumeSupportsInParens(s string) (supportsResult, string) {
 // function-tokens (`selector(...)`, `font-format(...)`, `font-tech(...)`) at
 // the head of s. Returns (truthValue, rest, true) on success; (_, s, false)
 // if s doesn't start with a recognised function.
-func consumeBareSupportsFeatureFn(s string) (bool, string, bool) {
+func consumeBareSupportsFeatureFn(s string, namespaces *sheetNamespaces) (bool, string, bool) {
 	// Look for an ident immediately followed by `(`.
 	i := 0
 	for i < len(s) {
@@ -2118,7 +2139,7 @@ func consumeBareSupportsFeatureFn(s string) (bool, string, bool) {
 	}
 	switch name {
 	case "selector":
-		return evaluateSupportsSelector(strings.TrimSpace(body)), after, true
+		return evaluateSupportsSelector(strings.TrimSpace(body), namespaces), after, true
 	case "font-format":
 		return evaluateSupportsFontFormat(strings.TrimSpace(body)), after, true
 	case "font-tech":
@@ -2142,9 +2163,15 @@ func consumeBareSupportsFeatureFn(s string) (bool, string, bool) {
 //   - the logical pseudo-classes :is/:where/:not/:has — each inner selector
 //     in those parens must itself be a valid selector. No forgiveness in
 //     supports-context, mirroring Blink's behavior.
-//   - at-supports-namespace-002: namespace-prefixed selectors `x|y` require
-//     `x` to have been declared via `@namespace`; otherwise false.
-func evaluateSupportsSelector(sel string) bool {
+//   - at-supports-namespace-002: a namespace prefix must be declared by a
+//     valid @namespace rule of the sheet the condition is in (namespaces;
+//     nil when it is in none). CSSSupportsParser::ConsumeSupportsSelectorFn
+//     passes the parser's style sheet to CSSSelectorParser::
+//     SupportsComplexSelector (css_supports_parser.cc:141-156 and
+//     css_selector_parser.cc:232-252 @
+//     81205b2dce9c8828c5acfe6d015a544a703bd1df; at
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b it passed none).
+func evaluateSupportsSelector(sel string, namespaces *sheetNamespaces) bool {
 	if sel == "" {
 		return false
 	}
@@ -2155,7 +2182,11 @@ func evaluateSupportsSelector(sel string) bool {
 	if len(parts) != 1 {
 		return false
 	}
-	return isValidComplexSelector(trimCSSSpace(parts[0]))
+	complex := trimCSSSpace(parts[0])
+	if !isValidComplexSelector(complex) {
+		return false
+	}
+	return selectorResolves(complex, namespaces, false, true)
 }
 
 // isValidComplexSelector reports whether s is a syntactically valid CSS
@@ -2248,12 +2279,8 @@ func hasBalancedBrackets(s string) bool {
 func isValidCompoundSelector(s string) bool {
 	i := 0
 	// Optional namespace prefix `prefix|local`. The `*` prefix and bare `|`
-	// are also legal in selectors-4 grammar. Per at-supports-namespace-002,
-	// only namespaces declared via @namespace count as "supported" — but
-	// louis14's @supports parser runs without a stylesheet context here, so
-	// we can't currently check declarations. We accept any well-formed
-	// prefix syntactically; the namespace-002 reftest still relies on the
-	// rule-application path to gate which selectors actually match.
+	// are also legal in selectors-4 grammar. Any well-formed prefix is
+	// accepted here; evaluateSupportsSelector checks that it is declared.
 	for i < len(s) {
 		c := s[i]
 		switch {
@@ -3920,18 +3947,18 @@ func parseSelectorPart(s string) SelectorPart {
 		// Namespace-prefixed type selectors (CSS Selectors 4 §6.1). An
 		// unprefixed type selector takes the sheet's default namespace,
 		// applied after parsing by Selector.resolveNamespaces; recording
-		// that a prefix was written keeps it out of that resolution. The
-		// prefix itself is not resolved: `*|tag` (any namespace), `|tag`
-		// (no namespace, which louis14 cannot represent) and `ns|tag`
-		// (louis14 keeps no @namespace prefix map) all match `tag` in any
-		// namespace, and `*|*` matches any element (LOU-437 decisions
-		// L4/L5).
+		// the prefix that was written keeps it out of that resolution,
+		// which gives `ns|tag` its declared namespace. `*|tag` (any
+		// namespace) and `|tag` (no namespace, which louis14 cannot
+		// represent) match `tag` in any namespace, and `*|*` matches any
+		// element (LOU-437 decision L5).
 		// The bar is a namespace bar only unescaped (a delimiter token,
 		// CSSSelectorParser::ConsumeName, css_selector_parser.cc:1454-1497
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): `a\|b` is the type
 		// `a|b`.
 		if bar := indexTopLevel(raw, '|'); bar >= 0 {
 			part.hasNamespacePrefix = true
+			part.namespacePrefix = unescapeName(raw[:bar])
 			local = raw[bar+1:]
 		}
 		if local == "" {
@@ -4031,11 +4058,8 @@ func parseAttributeSelector(s string) AttributeSelector {
 	eq := indexTopLevel(s, '=')
 	if eq < 0 {
 		// No operator, just attribute name (existence check)
-		return AttributeSelector{
-			Name:     normalizeAttrName(trimCSSSpace(s)),
-			Operator: "",
-			Value:    "",
-		}
+		name, prefix := normalizeAttrName(trimCSSSpace(s))
+		return AttributeSelector{Name: name, namespacePrefix: prefix}
 	}
 	op, nameEnd := "=", eq
 	if eq > 0 && !escapeEndsAt(s, eq) && strings.IndexByte("^$*~|", s[eq-1]) >= 0 {
@@ -4049,10 +4073,12 @@ func parseAttributeSelector(s string) AttributeSelector {
 		// name matches no element.
 		return AttributeSelector{}
 	}
+	name, prefix := normalizeAttrName(trimCSSSpace(s[:nameEnd]))
 	return AttributeSelector{
-		Name:     normalizeAttrName(trimCSSSpace(s[:nameEnd])),
-		Operator: op,
-		Value:    value,
+		Name:            name,
+		Operator:        op,
+		Value:           value,
+		namespacePrefix: prefix,
 	}
 }
 
@@ -4113,14 +4139,15 @@ func attributeSelectorValue(v string) (string, bool) {
 	return unescapeName(trimCSSSpace(v)), true
 }
 
-// normalizeAttrName handles the namespace prefix on attribute selectors.
-// In HTML (no @namespace context), all attributes live in no namespace, so:
+// normalizeAttrName handles the namespace prefix on attribute selectors,
+// returning the name to match and the named prefix, if one was written.
+// louis14's attributes live in no namespace, so:
 //   - `attr`     — matches `attr` (no-namespace, the common form)
 //   - `|attr`    — matches `attr` (explicit no-namespace, same set in HTML)
 //   - `*|attr`   — matches `attr` in any namespace (in HTML, same as bare)
-//   - `ns|attr`  — matches `attr` in namespace `ns` (in HTML with no @namespace
-//     rules declared, this matches nothing — we leave the prefix
-//     attached so a later @namespace-aware path can refuse it)
+//   - `ns|attr`  — matches `attr` in namespace `ns`: nothing, so the name
+//     keeps its prefix. The prefix is returned for
+//     Selector.resolveNamespaces, which rejects an undeclared one.
 //
 // Whitespace inside the namespace prefix (`| attr` / `ns | attr`) is invalid
 // per CSS Selectors 4 §6.1; we detect that by checking for a space adjacent
@@ -4129,31 +4156,27 @@ func attributeSelectorValue(v string) (string, bool) {
 //
 // Mirrors Blink's CSSSelectorParser::ConsumeAttribute (core/css/parser/
 // css_selector_parser.cc:1530-1584 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func normalizeAttrName(name string) string {
+func normalizeAttrName(name string) (matchName, namespacePrefix string) {
 	// The bar is a namespace bar only unescaped: `[\|b]` names `|b`.
 	idx := indexTopLevel(name, '|')
 	if idx < 0 {
-		return unescapeName(name)
+		return unescapeName(name), ""
 	}
 	// Whitespace adjacent to the bar makes the selector invalid.
 	if idx > 0 && name[idx-1] == ' ' {
-		return unescapeName(name)
+		return unescapeName(name), ""
 	}
 	if idx+1 < len(name) && name[idx+1] == ' ' {
-		return unescapeName(name)
+		return unescapeName(name), ""
 	}
 	prefix := name[:idx]
 	local := name[idx+1:]
 	switch prefix {
 	case "", "*":
 		// `|attr` and `*|attr` — match the bare attribute name in HTML.
-		return unescapeName(local)
+		return unescapeName(local), ""
 	}
-	// Named-namespace prefix: keep as written. With no @namespace prefix map
-	// (only the default namespace is recorded, Stylesheet.DefaultNamespace)
-	// the selector matches nothing, which is the correct behavior for an
-	// unregistered prefix per CSS Namespaces 3 §6.2.
-	return name
+	return name, unescapeName(prefix)
 }
 
 // RuleMediaApplies reports whether every media query list gating the rule

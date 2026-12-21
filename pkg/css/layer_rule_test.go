@@ -45,7 +45,7 @@ func TestLayerRulePrelude(t *testing.T) {
 		{"@layer 1 {}", false},
 		{"@layer a b {}", false},
 	} {
-		if got := isValidTopLevelRule(tc.rule); got != tc.want {
+		if got := isValidTopLevelRule(tc.rule, noNamespaces); got != tc.want {
 			t.Errorf("isValidTopLevelRule(%q) = %v, want %v", tc.rule, got, tc.want)
 		}
 	}

@@ -44,11 +44,34 @@ func TestParseStylesheet_NamespacePrefix(t *testing.T) {
 		{"in :not()", x + `:not(y|div) {color:red} :not(x|div) {color:red}`, []string{":not(x|div)"}},
 		{"in :has()", x + `.a:has(> y|div) {color:red} .a:has(> x|div) {color:red}`, []string{".a:has(> x|div)"}},
 		{"in :is()", x + `:is(y|div, .a) {color:red}`, []string{":is(y|div, .a)"}},
+		{"in :nth-child(of)", x + `:nth-child(1 of y|div) {color:red} :nth-child(1 of x|div) {color:red}`, []string{":nth-child(1 of x|div)"}},
+		{"in :not(:is())", x + `:not(:is(y|div)) {color:red}`, []string{":not(:is(y|div))"}},
+		// An @scope with an invalid prelude is no rule. (A scoped rule's
+		// selector is relative to the scoping root: `*|*& .c`.)
+		{"in an @scope prelude", x + `@scope (y|div) { .a {color:red} } @scope (x|div) to (y|p) { .b {color:red} } @scope (x|div) { .c {color:red} }`, []string{"*|*& .c"}},
+		{"a later @namespace replaces the prefix", x + `@namespace x "http://www.w3.org/2000/svg"; x|div {color:red}`, []string{"x|div"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			checkRuleSelectors(t, mustParseSheet(t, tt.css, nil), tt.want)
 		})
+	}
+}
+
+// A rule whose selector names an undeclared prefix is no rule of the
+// sheet's CSSOM rule list either, and insertRule rejects it as it rejects
+// any rule that does not parse (CSSStyleSheet::insertRule's SyntaxError,
+// css_style_sheet.cc:423-460 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestStyleSheetContents_NamespacePrefix(t *testing.T) {
+	sheet := NewStyleSheetContents(`@namespace x "http://www.w3.org/"; y|a {color:red} x|a {color:red}`, nil)
+	if got := sheet.RuleCount(); got != 2 {
+		t.Fatalf("RuleCount = %d, want 2 (@namespace and x|a)", got)
+	}
+	if _, err := sheet.InsertRule(`y|b {color:red}`, 2); err == nil {
+		t.Error("InsertRule of a rule with an undeclared prefix succeeded")
+	}
+	if _, err := sheet.InsertRule(`x|b {color:red}`, 2); err != nil {
+		t.Errorf("InsertRule of a rule with a declared prefix: %v", err)
 	}
 }
 

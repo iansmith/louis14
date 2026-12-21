@@ -189,7 +189,7 @@ func (s *StyleSheetContents) parseOneRule(rule string) (string, bool) {
 		return "", false
 	}
 	part := strings.TrimSpace(parts[0])
-	if !strings.HasPrefix(part, text) || !isValidTopLevelRule(part) {
+	if !strings.HasPrefix(part, text) || !isValidTopLevelRule(part, s.ensureRules().selectorNamespaces()) {
 		return "", false
 	}
 	return part, true
@@ -199,8 +199,9 @@ func (s *StyleSheetContents) parseOneRule(rule string) (string, bool) {
 // the sheet's rule list: an at-rule louis14 parses (a valid @namespace,
 // an @import with a URI: ConsumeImportRule's null rule has none, an
 // @layer with a valid name list: consumeLayerRulePrelude), or a style
-// rule whose selector list is all valid selectors.
-func isValidTopLevelRule(text string) bool {
+// rule whose selector list is all valid selectors, in the sheet's
+// namespaces.
+func isValidTopLevelRule(text string, namespaces *sheetNamespaces) bool {
 	if strings.HasPrefix(text, "@") {
 		id := atRuleID(text)
 		if !slices.Contains(insertableAtRules, id) {
@@ -226,7 +227,7 @@ func isValidTopLevelRule(text string) bool {
 		return false
 	}
 	for _, sel := range SplitTopLevelCommas(text[:openPos]) {
-		if sel == "" || !isValidSelector(sel) {
+		if sel == "" || !isValidSelector(sel) || !selectorResolves(sel, namespaces, false, false) {
 			return false
 		}
 	}
