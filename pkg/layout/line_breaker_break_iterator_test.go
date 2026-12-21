@@ -81,7 +81,7 @@ func TestLineBreakerWrapsIdeographs(t *testing.T) {
 }
 
 // word-break: keep-all allows no break between ideographs
-// (LineBreakType::kKeepAll, line_breaker.cc:4582-4585 @ a9f50e52), so the
+// (LineBreakType::kKeepAll, line_breaker.cc:4581-4584 @ a9f50e52), so the
 // paragraph is one overflowing line; a space still breaks.
 func TestLineBreakerKeepAll(t *testing.T) {
 	style := makeStyle("display", "block", "font-size", "16px", "word-break", "keep-all")
@@ -164,6 +164,15 @@ func TestLineBreakerOpportunityBetweenItems(t *testing.T) {
 		// line_breaker.cc:4061-4062 @ a9f50e52), except after a space.
 		{"after a hyphen in nowrap", `<span style="white-space:nowrap">foo-</span>bar`, 20},
 		{"after a space in nowrap", `<span style="white-space:nowrap">foo </span>bar`, 10},
+		// An open tag after that close tag does not ask again: wrapping
+		// was already on (HandleOpenTag, line_breaker.cc:3992-3997 @
+		// a9f50e52).
+		{"after a space in nowrap, before an open tag", `<span style="white-space:nowrap">foo </span><b>bar</b>`, 10},
+		// The space that ends a break-all line hangs: "ab " fits 20px.
+		{"break-all before a space", `<div style="width:20px;word-break:break-all">ab cd</div>`, 20},
+		// A break-all item whose first segment does not fit starts a line
+		// where the iterator allows a break before it.
+		{"break-all after a span", `<div style="width:25px;word-break:break-all"><span>aa</span>b</div>`, 20},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -175,6 +184,27 @@ func TestLineBreakerOpportunityBetweenItems(t *testing.T) {
 			}
 			if w.Height != c.wantHeight {
 				t.Errorf("%s: height %v, want %v", c.body, w.Height, c.wantHeight)
+			}
+		})
+	}
+}
+
+// The line may break after an atomic inline whatever follows it
+// (CanBreakAfterAtomicInline, core/layout/inline/line_breaker.cc:1168-1187 @
+// a9f50e52): the iterator, which would forbid a break between U+FFFC and a
+// full stop, is not asked.
+func TestLineBreakerBreaksAfterAtomicInline(t *testing.T) {
+	const box = `<span style="display:inline-block;width:20px;height:10px"></span>`
+	for _, after := range []string{"xx", ".xx", ")xx", "&nbsp;xx"} {
+		t.Run(after, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`+
+				`<div id="w" style="width:30px">`+box+after+`</div><div id="one" style="width:30px">`+box+`</div>`)
+			w, one := findBoxByID(root, "w"), findBoxByID(root, "one")
+			if w == nil || one == nil {
+				t.Fatal("#w or #one not found")
+			}
+			if w.Height < one.Height+10 {
+				t.Errorf("height %v, want a second line under the first (%v)", w.Height, one.Height)
 			}
 		})
 	}

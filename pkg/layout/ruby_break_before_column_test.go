@@ -35,7 +35,8 @@ func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 		{"bracket glued to the line's text", `<div style="width:80px">(` + ruby + `</div>`, 16 + 160},
 		// After a column with ruby-text, the text before the next column
 		// is the first one's base, not its annotation: after a hyphen the
-		// column starts a line (CanBreakAfterRubyColumn, :3640-3665).
+		// column starts a line (CanBreakAfterRubyColumn,
+		// line_breaker.cc:3640-3665 @ a9f50e52).
 		{"bracket ends the annotation before", `<div style="width:80px"><ruby>X-<rt>(</rt></ruby>` + ruby + `</div>`, 160},
 		// Two bases that are letters have no opportunity between them, as
 		// the letters of one word: the second column stays on the line.

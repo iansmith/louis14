@@ -438,7 +438,9 @@ func (lb *LineBreaker) autoWrapsAfterItemAt(i, offset int) bool {
 		case InlineItemOpenTag:
 		case InlineItemCloseTag:
 			if afterSpace {
-				continue
+				// Wrapping is on after this tag where its parent wraps,
+				// so a tag after it does not turn it on.
+				return false
 			}
 		default:
 			return false
@@ -716,11 +718,11 @@ func (lb *LineBreaker) breakSegments(it *text.LazyLineBreakIterator, textStart, 
 // element produced them, zero-width OpenTag/CloseTag items included. The
 // iterator is set for the style of the text before the offset, the current
 // style when Blink asks. The exceptions are whether that style wraps
-// (autoWrapsAt) and a ruby column that closes at the offset
-// (rubyColumnClosingAt).
-//
-// U+FFFC, which an atomic inline contributes to TextContent, is class CB
-// in UAX #14: text after an <img> starts after an opportunity.
+// (autoWrapsAt), a ruby column that closes at the offset
+// (rubyColumnClosingAt), and an atomic inline before the offset, after
+// which the line may always break (CanBreakAfterAtomicInline). Before an
+// atomic inline the iterator decides: it contributes U+FFFC to
+// TextContent, class CB in UAX #14.
 func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if textStart <= 0 {
 		return true
@@ -732,6 +734,13 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	}
 	if !lb.autoWrapsAfterItemAt(i, textStart) {
 		return false
+	}
+	if i >= 0 && lb.itemsData.Items[i].Type == InlineItemAtomicInline {
+		// CanBreakAfterAtomicInline: the line may break after an atomic
+		// inline whatever follows it (line_breaker.cc:1168-1187 @
+		// a9f50e52). Not ported: the sticky images quirk, and a text
+		// combine, which is asked as text.
+		return true
 	}
 	settings := lb.lineBreakSettingsFor(style)
 	content := lb.itemsData.TextContent
@@ -1919,10 +1928,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 	// when it overflows; sizing to min-content, the line ends after it.
 	fitted := 0
 	usedWidth := 0.0
-	breakOffset := textStart
-	for breakOffset < textEnd {
-		end := lb.nextBreakOpportunity(it, breakOffset, textEnd)
-		segment := content[breakOffset:end]
+	measureSegment := func(segment string) float64 {
 		width := measureRun(font, segment, fontSize, features, orientation)
 		if letterSpacing != 0 {
 			// Between characters, not before the first of the text.
@@ -1931,9 +1937,44 @@ func (lb *LineBreaker) breakTextAtCharacter(
 				width += letterSpacing
 			}
 		}
+		return width
+	}
+	breakOffset := textStart
+	for breakOffset < textEnd {
+		end := lb.nextBreakOpportunity(it, breakOffset, textEnd)
+		segment := content[breakOffset:end]
+		width := measureSegment(segment)
 
-		if usedWidth+width > remaining && fitted > 0 {
-			break
+		// The spaces that end the line hang: the text before them is what
+		// has to fit.
+		fits := usedWidth+width <= remaining
+		if !fits {
+			if trimmed := strings.TrimRightFunc(segment, isCSSCollapsibleSpace); trimmed != segment && trimmed != "" {
+				fits = usedWidth+measureSegment(trimmed) <= remaining
+			}
+		}
+		if !fits {
+			if fitted > 0 {
+				break
+			}
+			if line.HasContent {
+				// The first segment does not fit after what is on the
+				// line. Breaking at every character, or with an
+				// opportunity before the text, the line ends before it;
+				// else it ends at its last opportunity, as in
+				// breakTextAtWord, and a glued run that starts the line
+				// overflows.
+				if settings.breakType == text.LineBreakBreakCharacter || lb.startsAfterBreakOpportunity(textStart) {
+					lb.endLineBeforeItem(line, false)
+					return true
+				}
+				if !lb.gluedRunStartsLine(line, textStart) {
+					lb.endLineBeforeItem(line, true)
+					return true
+				}
+				// Those questions set the shared iterator for other text.
+				it = lb.breakIterator(settings)
+			}
 		}
 
 		usedWidth += width
