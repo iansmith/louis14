@@ -51,7 +51,7 @@ func shadowMembers(node *html.Node) []string {
 	case node.Type == html.TextNode:
 		return []string{"assignedSlot"}
 	case node.IsHTMLSlotElement():
-		return []string{"attachShadow", "shadowRoot", "slot", "assignedSlot", "name", "assignedNodes", "assignedElements"}
+		return []string{"attachShadow", "shadowRoot", "slot", "assignedSlot", "assignedNodes", "assignedElements"}
 	case node.Type == html.ElementNode:
 		return []string{"attachShadow", "shadowRoot", "slot", "assignedSlot"}
 	}
@@ -79,8 +79,6 @@ func (e *elementAccessor) shadowGet(key string) (v goja.Value, ok bool) {
 		return vm.ToValue(e.node.Attributes["slot"]), true
 	case "assignedSlot":
 		return e.assignedSlotForBinding(), true
-	case "name":
-		return vm.ToValue(e.node.Attributes["name"]), true
 	case "assignedNodes":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			return e.ctx.elementArray(e.assignedNodesForBinding(call))

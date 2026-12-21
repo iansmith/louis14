@@ -2,6 +2,7 @@ package js
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 
 	"louis14/pkg/html"
@@ -38,6 +39,13 @@ type customElementRegistry struct {
 	// upgraded holds the elements whose upgrade has begun, whether it failed
 	// or not: their CustomElementState is kFailed or kCustom.
 	upgraded map[*html.Node]bool
+	// htmlElementPrototype is HTMLElement.prototype, where the prototype
+	// chain of a custom element's class ends. A lookup that gets to it finds
+	// the built-in members of the element it is for (builtInMember), as
+	// `super.focus()` in a class that has its own focus does. That is for
+	// a read only: `super.id = v` makes a property of the element's own.
+	htmlElementPrototype *goja.Object
+	hasOwnProperty       goja.Callable // Object.prototype.hasOwnProperty
 }
 
 // registerCustomElements installs window.customElements and the HTMLElement
@@ -59,7 +67,65 @@ func registerCustomElements(ctx *domContext) {
 		return goja.Undefined()
 	})
 	ctx.vm.Set("customElements", registry)
-	ctx.vm.Set("HTMLElement", r.htmlConstructor)
+	htmlElement := ctx.vm.ToValue(r.htmlConstructor).ToObject(ctx.vm)
+	ctx.vm.Set("HTMLElement", htmlElement)
+	prototype := htmlElement.Get("prototype").ToObject(ctx.vm)
+	r.htmlElementPrototype = ctx.vm.ToValue(ctx.vm.NewProxy(prototype, &goja.ProxyTrapConfig{Get: r.builtInMember})).ToObject(ctx.vm)
+	htmlElement.Set("prototype", r.htmlElementPrototype)
+	r.hasOwnProperty, _ = goja.AssertFunction(ctx.vm.Get("Object").ToObject(ctx.vm).Get("prototype").ToObject(ctx.vm).Get("hasOwnProperty"))
+}
+
+// builtInMember is the lookup of key on HTMLElement.prototype for receiver:
+// the built-in member of that name of the element receiver wraps. In Blink
+// the built-in members are properties of HTMLElement.prototype and of its
+// prototypes; here they are the wrapper's, which a member of the class hides
+// (classHasMember).
+func (r *customElementRegistry) builtInMember(target *goja.Object, key string, receiver goja.Value) goja.Value {
+	// A wrapper exports its elementAccessor; ExportType, unlike Export, does
+	// not walk the properties of another object.
+	if receiver != nil && receiver.ExportType() == reflect.TypeFor[*elementAccessor]() {
+		if member := receiver.Export().(*elementAccessor).builtInMember(key); member != nil {
+			return member
+		}
+	}
+	if own := target.Get(key); own != nil {
+		return own
+	}
+	return goja.Undefined()
+}
+
+// classHasMember reports whether the class of a custom element, or a class
+// it extends, has a member named key: a property of a prototype of the
+// element's wrapper that comes before HTMLElement.prototype. Such a member
+// hides the built-in one of that name, which in Blink is on
+// HTMLElement.prototype or behind it (V8HTMLConstructor::HtmlConstructor
+// gives the wrapper new.target's prototype, bindings/core/v8/
+// v8_html_constructor.cc:150-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A wrapper without
+// HTMLElement.prototype behind it has no such class: its constructor failed
+// before HTMLElement's ran.
+func (r *customElementRegistry) classHasMember(element *html.Node, key string) bool {
+	if r == nil || !r.upgraded[element] {
+		return false
+	}
+	wrapper, _ := r.ctx.cache[element].(*goja.Object)
+	if wrapper == nil {
+		return false
+	}
+	name := r.ctx.vm.ToValue(key)
+	// The walk goes on to HTMLElement.prototype after a hit: a chain that
+	// ends without it has no class.
+	found := false
+	for prototype := wrapper.Prototype(); prototype != r.htmlElementPrototype; prototype = prototype.Prototype() {
+		if prototype == nil {
+			return false
+		}
+		if !found {
+			has, err := r.hasOwnProperty(prototype, name)
+			found = err == nil && has.ToBoolean()
+		}
+	}
+	return found
 }
 
 // define mirrors CustomElementRegistry::DefineInternal

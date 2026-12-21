@@ -62,6 +62,75 @@ func TestCustomElementUpgrade(t *testing.T) {
 	}
 }
 
+// A member of the class of a custom element, or of a class it extends, hides
+// the built-in member of that name: the built-in ones are on
+// HTMLElement.prototype and its prototypes, behind the class's own
+// (V8HTMLConstructor::HtmlConstructor sets the wrapper's prototype to
+// new.target's, bindings/core/v8/v8_html_constructor.cc:150-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCustomElementClassOverridesBuiltInMembers(t *testing.T) {
+	const markup = `<x-o id="parsed"></x-o><div id="plain"></div>`
+	const define = `
+		class Base extends HTMLElement {
+			focus() { log("focus " + this.tagName); return 7; }
+			get id() { return "mine"; }
+			set className(v) { log("class " + v); }
+		}
+		class Derived extends Base {
+			blur() { log("blur"); }
+			get textContent() { return "text"; }
+			set textContent(v) { log("text " + v); }
+		}
+		customElements.define("x-o", Derived);
+		var el = document.createElement("x-o");
+	`
+	for _, tc := range []struct{ name, script, want string }{
+		{"methods", `log(el.focus()); el.blur(); document.getElementById("parsed").focus()`, "focus X-O;7;blur;focus X-O;"},
+		{"accessors", `el.setAttribute("id", "attr"); log(el.id); el.id = "set"; log(el.getAttribute("id"));
+			el.className = "k"; log(el.getAttribute("class") + "," + el.className);
+			el.textContent = "t"; log(el.textContent + "," + el.childNodes.length)`,
+			"mine;attr;class k;null,undefined;text t;text,0;"},
+		{"own properties", `log(el.hasOwnProperty("focus") + "," + ("focus" in el)); el.focus = 5; log(el.focus + "," + el.hasOwnProperty("focus"));
+			delete el.focus; log(el.focus())`, "false,true;5,true;focus X-O;7;"},
+		{"the other members", `el.setAttribute("a", "1"); log(el.getAttribute("a") + "," + el.tagName);
+			var plain = document.getElementById("plain"); plain.focus(); plain.id = "p2"; log(plain.id)`, "1,X-O;p2;"},
+		{"super", `customElements.define("x-s", class extends HTMLElement {
+				setAttribute(n, v) { log("set " + n); super.setAttribute(n, v + "!"); }
+				get id() { return super.id + "?"; }
+				get tagName() { return super.tagName.toLowerCase(); }
+				hello() { return typeof super.hello + "," + typeof super.value; } });
+			var s = document.createElement("x-s"); s.setAttribute("id", "i");
+			log([s.getAttribute("id"), s.id, s.tagName, s.hello(), typeof HTMLElement.prototype.setAttribute, s instanceof HTMLElement].join())`,
+			"set id;i!,i!?,x-s,undefined,undefined,undefined,true;"},
+		{"not the members of Object.prototype", `Object.prototype.getAttribute = function() { return "object"; };
+			el.setAttribute("a", "1"); log(el.getAttribute("a"))`, "1;"},
+		{"a prototype changed later", `Base.prototype.remove = function() { log("remove"); }; el.remove();
+			delete Base.prototype.focus; el.focus(); log("built-in")`, "remove;built-in;"},
+	} {
+		if got := runMarkupScript(t, New(), markup, define+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// An element whose constructor never reached HTMLElement's has no class
+// prototype: a member of Object.prototype does not hide a built-in one.
+func TestFailedCustomElementKeepsBuiltInMembers(t *testing.T) {
+	doc := parseHTML(t, `<div id="log"></div>`)
+	doc.Scripts = append(doc.Scripts, `
+		Object.prototype.getAttribute = function() { return "object"; };
+		customElements.define("x-f", class extends HTMLElement { constructor() { return document.createElement("p"); } });
+		var f = document.createElement("x-f"); f.setAttribute("a", "1");
+		document.getElementById("log").append(f.tagName + "," + f.getAttribute("a"));
+	`)
+	if err := New().Execute(doc); err == nil {
+		t.Error("the exception was not reported")
+	}
+	if got := getTextContent(doc.Root.ElementByID("log")); got != "X-F,1" {
+		t.Errorf("got %q", got)
+	}
+}
+
 // What define and the HTMLElement constructor throw (ThrowIfInvalidName,
 // CustomElementRegistry::DefineInternal; V8HTMLConstructor::
 // HtmlConstructor, bindings/core/v8/v8_html_constructor.cc:46-148 @

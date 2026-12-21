@@ -42,15 +42,21 @@ func (e *elementAccessor) lastElementChild() goja.Value {
 	return goja.Null()
 }
 
+// nextSibling returns node's next sibling, nil for a last child or a node
+// without a parent.
+func nextSibling(node *html.Node) *html.Node {
+	// IndexInParent is -1 without a parent.
+	if i := node.IndexInParent() + 1; i > 0 && i < len(node.Parent.Children) {
+		return node.Parent.Children[i]
+	}
+	return nil
+}
+
 func (e *elementAccessor) nextSibling() goja.Value {
-	if e.node.Parent == nil {
-		return goja.Null()
+	if next := nextSibling(e.node); next != nil {
+		return e.ctx.elementProxy(next)
 	}
-	idx := e.node.IndexInParent()
-	if idx < 0 || idx+1 >= len(e.node.Parent.Children) {
-		return goja.Null()
-	}
-	return e.ctx.elementProxy(e.node.Parent.Children[idx+1])
+	return goja.Null()
 }
 
 func (e *elementAccessor) previousSibling() goja.Value {

@@ -486,3 +486,74 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 		t.Errorf("after inserting: target has %d children, the root %d; want 2 and 0", len(target.Children), len(root.RootNode().Children))
 	}
 }
+
+// replaceChild and replaceWith given the replaced node itself, its next
+// sibling or a node that is not a child (ContainerNode::ReplaceChild,
+// core/dom/container_node.cc:672-851; Node::replaceWith with
+// FindViableNextSibling, core/dom/node.cc:857-866 and :1293-1310;
+// CheckReferenceChildParent, container_node.cc:144-162 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestReplaceChildAndReplaceWithEdgeCases(t *testing.T) {
+	const markup = `<div id="p"><a></a><b></b><c></c></div><i id="o"></i>`
+	const setup = `
+		var p = document.getElementById("p"), o = document.getElementById("o");
+		var a = p.children[0], b = p.children[1], c = p.children[2], x = document.createElement("x");
+		function tags() { return Array.prototype.map.call(p.childNodes, function(n) { return n.nodeType === 3 ? JSON.stringify(n.data) : n.tagName; }).join(); }
+		function thrown(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+	`
+	for _, tc := range []struct{ name, script, want string }{
+		{"replaceChild with itself", `log(p.replaceChild(b, b) === b); log(tags())`, "true;A,B,C;"},
+		{"replaceChild with the next sibling", `log(p.replaceChild(c, b) === b); log(tags() + "," + b.parentNode)`, "true;A,C,null;"},
+		{"replaceChild with the previous sibling", `p.replaceChild(a, b); log(tags())`, "A,C;"},
+		{"replaceChild of a node that is not a child", `log(thrown(function() { p.replaceChild(x, o); })); log(tags() + "," + x.parentNode + "," + (o.parentNode !== null));
+			var f = document.createDocumentFragment(); f.appendChild(x);
+			log(thrown(function() { p.replaceChild(f, o); }) + "," + f.childNodes.length);
+			log(thrown(function() { p.replaceChild(c, x); }) + "," + tags())`,
+			"NotFoundError;A,B,C,null,true;NotFoundError,1;NotFoundError,A,B,C;"},
+		// Node replaceChild(Node node, Node child): child is not nullable
+		// (core/dom/node.idl:79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"replaceChild of null", `log(thrown(function() { p.replaceChild(x, null); })); log(tags())`, "TypeError;A,B,C;"},
+		{"replaceWith itself", `b.replaceWith(b); log(tags())`, "A,B,C;"},
+		{"replaceWith another and itself", `b.replaceWith(x, "t", b); log(tags())`, `A,X,"t",B,C;`},
+		{"replaceWith the next sibling", `b.replaceWith(c); log(tags())`, "A,C;"},
+		{"replaceWith every next sibling", `a.replaceWith(c, b, a); log(tags())`, "C,B,A;"},
+		// The fragment is emptied, so the node after this one is no child of
+		// it when ContainerNode::InsertBefore looks (CheckReferenceChildParent).
+		{"replaceWith the fragment the node is in", `var f = document.createDocumentFragment(); f.append(a, b);
+			log(thrown(function() { a.replaceWith(f); }) + "," + f.childNodes.length + "," + a.parentNode + "," + tags())`, "NotFoundError,0,null,C;"},
+		{"replaceWith a node twice", `b.replaceWith(x, a, x); log(tags())`, "A,X,C;"},
+	} {
+		if got := runMarkupScript(t, New(), markup, setup+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The nearest sibling that is not among a method's arguments
+// (FindViablePreviousSibling and FindViableNextSibling, core/dom/
+// node.cc:846-866 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFindViableSibling(t *testing.T) {
+	doc := parseHTML(t, `<div id="p"><a></a><b></b><c></c><d></d></div>`)
+	children := doc.Root.ElementByID("p").Children
+	a, b, c, d := children[0], children[1], children[2], children[3]
+	for _, tc := range []struct {
+		name           string
+		node           *html.Node
+		unions         []*html.Node
+		previous, next *html.Node
+	}{
+		{"no arguments", b, nil, a, c},
+		{"a string and another node", b, []*html.Node{nil, d}, a, c},
+		{"the node itself", b, []*html.Node{b}, a, c},
+		{"the adjacent siblings", c, []*html.Node{d, b}, a, nil},
+		{"every sibling", b, []*html.Node{a, c, d}, nil, nil},
+		{"the first child", a, []*html.Node{b}, nil, c},
+	} {
+		if got := findViablePreviousSibling(tc.node, tc.unions); got != tc.previous {
+			t.Errorf("%s: findViablePreviousSibling = %v, want %v", tc.name, got, tc.previous)
+		}
+		if got := findViableNextSibling(tc.node, tc.unions); got != tc.next {
+			t.Errorf("%s: findViableNextSibling = %v, want %v", tc.name, got, tc.next)
+		}
+	}
+}
