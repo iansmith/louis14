@@ -979,11 +979,21 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	if r.isLayerTransformSingular(layer) {
 		return
 	}
+	// The buffer is the layer's MaskClip, which clips its contents: the
+	// enclosing pixel rect of the mask bounding box, the border box
+	// (CSSMaskPainter::MaskBoundingBox, core/paint/css_mask_painter.cc:44-98;
+	// UpdateMaskClip with gfx::ToEnclosingRect, core/paint/
+	// paint_property_tree_builder.cc:1992-2005 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). mask-clip: no-clip and
+	// mask-border outsets, which widen the box, are not ported.
 	box := layer.linesOrBorderBox()
-	bx := int(math.Floor(box.X))
-	by := int(math.Floor(box.Y))
-	bw := int(math.Ceil(box.X+box.Width)) - bx + 1
-	bh := int(math.Ceil(box.Y+box.Height)) - by + 1
+	maskClip := toEnclosingRect(box.X, box.Y, box.Width, box.Height)
+	bx, by, bw, bh := maskClip.Min.X, maskClip.Min.Y, maskClip.Dx(), maskClip.Dy()
+	if maskClip.Empty() {
+		// An empty mask clip: the contents paint nothing.
+		r.paintViewBackground(layer)
+		return
+	}
 
 	if !effectBufferUsable(bw, bh) {
 		// Fallback: render without mask to avoid OOM.
@@ -1088,8 +1098,8 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// (default mask-origin), so the gradient must be drawn at the
 		// element's box geometry within the offscreen buffer — the element
 		// origin maps to (box.X-bx, box.Y-by) and the gradient spans the
-		// border box's exact width/height. Drawing it over the padded
-		// buffer extent instead would shift the gradient line and the
+		// border box's exact width/height. Drawing it over the buffer's
+		// extent instead would shift the gradient line and the
 		// per-row colour banding off the element's own paint geometry.
 		maskR.drawLinearGradient(maskVal,
 			box.X-float64(bx), box.Y-float64(by), box.Width, box.Height, box.Style)
@@ -1456,6 +1466,16 @@ func outsetByReach(filter *filters.Filter, rect image.Rectangle) (image.Rectangl
 // maxEffectBufferDimension caps an offscreen effect buffer's width and
 // height, in device pixels; a larger one paints without the effect.
 const maxEffectBufferDimension = 4000
+
+// toEnclosingRect is the smallest pixel rect that contains the rect at
+// (x, y) of size w×h: gfx::ToEnclosingRect (ui/gfx/geometry/
+// rect_conversions.cc:31 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func toEnclosingRect(x, y, w, h float64) image.Rectangle {
+	return image.Rectangle{
+		Min: image.Pt(int(math.Floor(x)), int(math.Floor(y))),
+		Max: image.Pt(int(math.Ceil(x+w)), int(math.Ceil(y+h))),
+	}
+}
 
 // effectBufferUsable reports whether an offscreen effect buffer w×h is
 // non-empty and within maxEffectBufferDimension.

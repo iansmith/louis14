@@ -32,3 +32,14 @@ func TestMaskClip_ContentOutsideBorderBox(t *testing.T) {
 		})
 	}
 }
+
+// A masked box with an empty border box has an empty mask clip, so its
+// overflowing child paints nothing.
+func TestMaskClip_EmptyBorderBox(t *testing.T) {
+	img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}
+.m{position:relative;width:50px;height:0;mask:linear-gradient(black,black)}
+.c{position:absolute;left:0;top:0;width:50px;height:50px;background:red}</style>
+<div class="m"><div class="c"></div></div>`, 120, 120)
+	wantPixel(t, img, 25, 0, white, "the child's first row")
+	wantPixel(t, img, 25, 25, white, "the child")
+}
