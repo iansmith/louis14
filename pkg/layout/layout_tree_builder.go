@@ -242,7 +242,8 @@ func (b *LayoutTreeBuilder) normalizeTableSubtrees(node *LayoutInputNode) {
 // structure: the principal box stays block-level (its display is rewritten
 // in place to `block`) and its original children move under a single
 // anonymous child whose display is `ruby`. Mirrors Blink
-// `core/layout/layout_ruby_as_block.{h,cc}`. Inlinification of a ruby's
+// `core/layout/layout_ruby_as_block.{h,cc}` @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Inlinification of a ruby's
 // children (css-ruby-1 #anon-gen-inlinize) is already in their computed
 // styles (css.AdjustStyleForDisplay).
 func (b *LayoutTreeBuilder) normalizeRubySubtrees(node *LayoutInputNode) {

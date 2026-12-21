@@ -298,13 +298,15 @@ type LineBreaker struct {
 	// ::first-line rule.
 	firstLineStyle *css.Style
 	// firstLineItemStyles is the ::first-line style of the first
-	// len(firstLineItemStyles) items of itemsData, which
+	// firstLineItemsVisited items of itemsData, which
 	// firstLineStyleResolver has visited: Blink's first-line items data
 	// (`node.ItemsData(use_first_line_style_)`, core/layout/inline/
 	// line_breaker.cc:485 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 	// resolved as far as the first line has reached. Sub-line breakers read
-	// their parent's (:815-822).
+	// their parent's (:815-822). The count is kept apart from the map so
+	// that the walk ends even if an item were listed twice.
 	firstLineItemStyles    map[*InlineItem]*css.Style
+	firstLineItemsVisited  int
 	firstLineStyleResolver *firstLineStyleResolver
 
 	// autoWrapAfter[i] is auto_wrap_ once item i is handled: the current
@@ -457,17 +459,17 @@ func (lb *LineBreaker) measuringStyle(item *InlineItem) *css.Style {
 	}
 	// Resolve the items up to item: the first line reads only its own.
 	items := root.itemsData.Items
-	for len(root.firstLineItemStyles) < len(items) {
+	for {
 		if style, ok := root.firstLineItemStyles[item]; ok {
 			return style
 		}
-		next := items[len(root.firstLineItemStyles)]
+		if root.firstLineItemsVisited >= len(items) {
+			return item.Style
+		}
+		next := items[root.firstLineItemsVisited]
+		root.firstLineItemsVisited++
 		root.firstLineItemStyles[next] = root.firstLineStyleResolver.visit(next)
 	}
-	if style, ok := root.firstLineItemStyles[item]; ok {
-		return style
-	}
-	return item.Style
 }
 
 // isVerticalMeasurement returns true when text in the given style should be

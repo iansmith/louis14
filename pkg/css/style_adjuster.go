@@ -18,7 +18,8 @@ func (s *Style) IsInBlockifyingDisplay() bool { return s.isInBlockifyingDisplay 
 
 // IsInInlinifyingDisplay mirrors ComputedStyle::IsInInlinifyingDisplay: true
 // when AdjustStyleForDisplay ran under a layout parent that inlinifies its
-// children (style_adjuster.cc:805).
+// children (core/css/resolver/style_adjuster.cc:805 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) IsInInlinifyingDisplay() bool { return s.isInInlinifyingDisplay }
 
 // IsDisplayMath mirrors ComputedStyle::IsDisplayMath (kMath / kBlockMath).
