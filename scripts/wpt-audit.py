@@ -49,6 +49,11 @@ Usage:
       Loads that resolve outside both suites are reported as "dangling", and
       missing files at gitignored paths (the corpus fonts) as "ignored".
       Prints one line per action.
+  scripts/wpt-audit.py <wpt-sha> <out.tsv> --import <local-dir> [<exclude>...]
+      --apply on a section directory (css-text, or a directory inside one),
+      and then every upstream file under it that the corpus has no file for
+      is fetched too ("imported"), with what those files load. This is how a
+      section the corpus holds only part of, or not at all, is brought in.
   scripts/wpt-audit.py <wpt-sha> <cache.tsv> --orphans
       list files not at their upstream path (no-upstream, ambiguous, or a
       relocated copy) that nothing loads and that are not reftests:
@@ -68,6 +73,7 @@ upstream blob hash before being written.
 """
 
 import collections
+import concurrent.futures
 import hashlib
 import http.client
 import html.parser
@@ -80,6 +86,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # The repo root: WPT_AUDIT_REPO, else the checkout this script lives in.
@@ -107,6 +114,8 @@ WPT_HOSTS = {"web-platform.test", "www.web-platform.test",
 # The harness mount table (wptMountPoints), most specific first: URL prefix
 # served from the suite's doc root.
 MOUNTS = ("/css/", "/")
+# Downloads --import runs at once.
+IMPORT_DOWNLOADS = 8
 RELOCATIONS = os.environ.get("WPT_AUDIT_RELOCATIONS") or os.path.join(REPO, "scripts", "wpt-audit-relocations.tsv")
 
 
@@ -301,7 +310,7 @@ def _script_refs(data):
 
 
 def read_if_present(path):
-    return read_bytes(path) if os.path.exists(repo_path(path)) else None
+    return read_bytes(path) if os.path.isfile(repo_path(path)) else None
 
 
 def template_patterns(data):
@@ -394,6 +403,11 @@ class Upstream(dict):
             tree = json.load(f)
         self.update({top + "/" + t["path"]: t["sha"] for t in tree["tree"] if t["type"] == "blob"})
 
+    def under(self, directory):
+        """The paths inside an upstream directory, sorted."""
+        self.load(directory.split("/", 1)[0])
+        return sorted(p for p in dict.keys(self) if p.startswith(directory + "/"))
+
     def __contains__(self, path):
         self.load(path.split("/", 1)[0])
         return dict.__contains__(self, path)
@@ -469,7 +483,7 @@ def write_mapping(sha, out_tsv, rows):
 
 
 def download(sha, up, ublob):
-    url = "https://raw.githubusercontent.com/web-platform-tests/wpt/%s/%s" % (sha, up)
+    url = "https://raw.githubusercontent.com/web-platform-tests/wpt/%s/%s" % (sha, urllib.parse.quote(up))
     for attempt in range(4):
         try:
             with urllib.request.urlopen(url, timeout=60) as r:
@@ -532,15 +546,27 @@ def missing_refs(dirs):
 _IGNORED = {}
 
 
+def beyond_symlink(path):
+    """Whether a directory on the way to the repo path is a symbolic link."""
+    parts = path.split("/")
+    return any(os.path.islink(repo_path("/".join(parts[:i]))) for i in range(1, len(parts)))
+
+
 def check_ignored(paths):
     """Look up whether git ignores each path, one git call for those not yet
-    cached. Ignored files cannot be committed."""
+    cached. Ignored files cannot be committed. Neither can a file beyond a
+    symbolic link (scripts/setup-worktree.sh links the main tree's gitignored
+    corpus directories into a worktree): git refuses to answer for it, and a
+    write would land in the tree the link points to."""
     todo = []
     for p in paths:
         if (REPO, p) in _IGNORED:
             continue
         if os.path.isabs(p) or ".." in p.split("/"):
             _IGNORED[(REPO, p)] = False  # outside the repo: not git's to ignore
+            continue
+        if beyond_symlink(p):
+            _IGNORED[(REPO, p)] = True
             continue
         todo.append(p)
     if not todo:
@@ -587,14 +613,21 @@ def orphans(upstream):
     return out
 
 
-def plan(sha, out_tsv, prefix, excludes):
-    """The actions --apply takes, with every download and hash check done.
+def plan(sha, out_tsv, prefix, excludes, importing=False):
+    """The actions --apply takes, and with importing those of --import, with
+    every download and hash check done.
     Audits the tree itself (so identical rows, which the committed mapping
     leaves out, still seed the dependency walk); out_tsv only names the
     directory the upstream tree cache lives in, and is not written. Returns
     (actions, log): actions are ("write", path, bytes), ("mv", from, to) and
     ("rm", path), in order. Nothing is written to a gitignored path, and no
-    relocation writes outside prefix."""
+    relocation writes outside prefix. A prefix that names a directory covers
+    what is inside it, with or without its slash: css-text does not reach
+    css-text-decor."""
+    if not os.path.isfile(repo_path(prefix)):
+        prefix = prefix.rstrip("/") + "/"
+    if importing and suite_of(prefix) in (None, prefix.rstrip("/")):
+        sys.exit("--import takes a section directory, not %s: a suite root holds every wpt directory" % prefix)
     upstream = load_upstream(sha, out_tsv)
     reviewed = load_reviewed()
     all_rows = audit_rows(upstream)
@@ -677,6 +710,25 @@ def plan(sha, out_tsv, prefix, excludes):
                 write(target, data, up)
             log.append(("moved", local, target))
         walk.append((target, data))
+    if importing:
+        missing = []
+        for up in upstream.under(upstream_path(prefix.rstrip("/"))):
+            target = local_path(up, suite_root(prefix))
+            if target and not excluded(target, excludes) and content(target) is None:
+                missing.append((target, up))
+        check_ignored([target for target, _ in missing])
+        fetch = []
+        for target, up in missing:
+            if ignored(target):
+                log.append(("ignored", target, up))
+            else:
+                fetch.append((target, up))
+        with concurrent.futures.ThreadPoolExecutor(IMPORT_DOWNLOADS) as pool:
+            fetched = pool.map(lambda item: download(sha, item[1], upstream[item[1]]), fetch)
+            for (target, up), data in zip(fetch, fetched):
+                write(target, data, up)
+                log.append(("imported", target, up))
+                walk.append((target, data))
     seen = set()
     while walk:
         local, data = walk.pop()
@@ -705,9 +757,9 @@ def plan(sha, out_tsv, prefix, excludes):
     return actions, log
 
 
-def apply(sha, out_tsv, prefix, excludes):
+def apply(sha, out_tsv, prefix, excludes, importing=False):
     """Run plan()'s actions and stage every path they touch."""
-    actions, log = plan(sha, out_tsv, prefix, excludes)
+    actions, log = plan(sha, out_tsv, prefix, excludes, importing)
     written = []
     for action in actions:
         if action[0] == "write":
@@ -733,7 +785,7 @@ if __name__ == "__main__":
         missing_refs(sys.argv[2:])
     elif len(sys.argv) == 3:
         audit(sys.argv[1], sys.argv[2])
-    elif len(sys.argv) >= 5 and sys.argv[3] == "--apply":
-        apply(sys.argv[1], sys.argv[2], sys.argv[4], sys.argv[5:])
+    elif len(sys.argv) >= 5 and sys.argv[3] in ("--apply", "--import"):
+        apply(sys.argv[1], sys.argv[2], sys.argv[4], sys.argv[5:], importing=sys.argv[3] == "--import")
     else:
         sys.exit(__doc__)

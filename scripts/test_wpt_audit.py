@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/wpt-audit.py (LOU-694). Run: python3 scripts/test_wpt_audit.py"""
 
+import http.client
 import importlib.util
 import os
 import subprocess
@@ -158,7 +159,7 @@ class Plan(unittest.TestCase):
         self.saved = (wa.REPO, wa.load_upstream, wa.download, wa.RELOCATIONS)
         wa.REPO = self.repo
         wa.RELOCATIONS = os.path.join(self.repo, "none.tsv")
-        self.upstream = {}
+        self.upstream = wa.Upstream("sha", None, {})
         wa.load_upstream = lambda sha, cache: self.upstream
         wa.download = lambda sha, up, ublob: self.bytes[up]
 
@@ -179,7 +180,8 @@ class Plan(unittest.TestCase):
 
     def set_upstream(self, files):
         self.bytes = files
-        self.upstream = {p: wa.git_blob_sha(d) for p, d in files.items()}
+        self.upstream = wa.Upstream("sha", None, {})
+        self.upstream.update({p: wa.git_blob_sha(d) for p, d in files.items()})
 
     def test_two_copies_of_one_upstream_file(self):
         self.set_upstream({"css/css-a/reference/r.html": b"R"})
@@ -216,6 +218,28 @@ class Plan(unittest.TestCase):
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
         self.assertEqual(actions, [])
         self.assertIn(("ignored", C3 + "/fonts/x.css", "fonts/x.css"), log)
+
+    def test_nothing_is_written_through_a_symlink(self):
+        # scripts/setup-worktree.sh links the gitignored corpus directories of
+        # the main tree into a worktree. git cannot say whether a path beyond
+        # a link is ignored, and a write there would land in the other tree.
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        os.makedirs(os.path.join(self.repo, C3, "fonts"))
+        os.symlink(outside.name, os.path.join(self.repo, C3, "fonts", "noto"))
+        self.set_upstream({"css/css-a/t.html": b'<link rel=stylesheet href="/fonts/noto/x.css">',
+                           "fonts/noto/x.css": b"X"})
+        self.put(C3 + "/css-a/t.html", b'<link rel=stylesheet href="/fonts/noto/x.css">')
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
+        self.assertEqual(actions, [])
+        self.assertIn(("ignored", C3 + "/fonts/noto/x.css", "fonts/noto/x.css"), log)
+
+    def test_a_load_that_names_a_directory(self):
+        # css-text/crashtests has a file that loads the directory it is in.
+        self.set_upstream({"css/css-a/sub/t.html": b'<iframe src="../sub"></iframe>'})
+        self.put(C3 + "/css-a/sub/t.html", b'<iframe src="../sub"></iframe>')
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
+        self.assertEqual(actions, [], log)
 
     def test_move_writes_nothing_more_when_bytes_match(self):
         self.set_upstream({"css/css-a/reference/r.html": b"R"})
@@ -331,7 +355,6 @@ class Plan(unittest.TestCase):
         self.put(C3 + "/css-ab/t.html", b"LOCAL")
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [], importing=True)
         self.assertEqual(actions, [("write", C3 + "/css-a/new.html", b"N")], log)
-        os.makedirs(os.path.join(self.repo, C3, "css-a"))
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [])
         self.assertEqual(actions, [], log)
 
@@ -369,56 +392,44 @@ class Plan(unittest.TestCase):
 
 
 class Download(unittest.TestCase):
+    """download() against a stubbed urlopen: each read takes the next of
+    self.reads, raising it when it is an exception."""
+
+    def setUp(self):
+        self.urls, self.reads = [], []
+        test = self
+
+        class Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def read(self):
+                result = test.reads.pop(0)
+                if isinstance(result, Exception):
+                    raise result
+                return result
+
+        self.addCleanup(setattr, wa.urllib.request, "urlopen", wa.urllib.request.urlopen)
+        self.addCleanup(setattr, wa.time, "sleep", wa.time.sleep)
+        wa.urllib.request.urlopen = lambda url, timeout: self.urls.append(url) or Resp()
+        wa.time.sleep = lambda s: None
+
     def test_timeout_mid_read_is_retried(self):
-        calls = []
+        self.reads = [TimeoutError("read timed out"), b"X"]
+        self.assertEqual(wa.download("sha", "css/x", wa.git_blob_sha(b"X")), b"X")
 
-        class Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                calls.append(1)
-                if len(calls) == 1:
-                    raise TimeoutError("read timed out")
-                return b"X"
-
-        saved = (wa.urllib.request.urlopen, wa.time.sleep)
-        wa.urllib.request.urlopen = lambda url, timeout: Resp()
-        wa.time.sleep = lambda s: None
-        try:
-            self.assertEqual(wa.download("sha", "css/x", wa.git_blob_sha(b"X")), b"X")
-        finally:
-            wa.urllib.request.urlopen, wa.time.sleep = saved
-
-
-class DownloadIncompleteRead(unittest.TestCase):
     def test_incomplete_read_is_retried(self):
-        import http.client
-        calls = []
+        self.reads = [http.client.IncompleteRead(b"X"), b"X"]
+        self.assertEqual(wa.download("sha", "css/x", wa.git_blob_sha(b"X")), b"X")
 
-        class Resp:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *a):
-                return False
-
-            def read(self):
-                calls.append(1)
-                if len(calls) == 1:
-                    raise http.client.IncompleteRead(b"X")
-                return b"X"
-
-        saved = (wa.urllib.request.urlopen, wa.time.sleep)
-        wa.urllib.request.urlopen = lambda url, timeout: Resp()
-        wa.time.sleep = lambda s: None
-        try:
-            self.assertEqual(wa.download("sha", "css/x", wa.git_blob_sha(b"X")), b"X")
-        finally:
-            wa.urllib.request.urlopen, wa.time.sleep = saved
+    def test_path_is_percent_encoded(self):
+        # css/css-text/support/ruler-h-50%.png: a bare % is a bad request.
+        self.reads = [b"X"]
+        wa.download("sha", "css/a b/ruler-50%.png", wa.git_blob_sha(b"X"))
+        self.assertEqual(self.urls, ["https://raw.githubusercontent.com/web-platform-tests/wpt/sha/css/a%20b/ruler-50%25.png"])
 
 
 class DomDirectory(unittest.TestCase):
