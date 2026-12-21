@@ -1119,6 +1119,10 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			return true
 		}
 	}
+	if e.node.IsShadowRoot() && !e.Has(key) {
+		// A member of Element, which a shadow root does not have.
+		return false
+	}
 	switch key {
 	case "slot", "name":
 		// Reflected attributes (core/dom/element.idl,

@@ -415,14 +415,17 @@ func registerSelectionAPI(ctx *domContext, docObj *goja.Object, bodyNode *html.N
 	docObj.Set("getSelection", getSelectionFn)
 
 	// document.activeElement (HTML5 §6.5.1): defaults to <body> when no
-	// element is focused, otherwise the most recently .focus()ed element.
+	// element is focused, otherwise the most recently .focus()ed element,
+	// or the host of the shadow tree it is in (TreeScope::activeElement,
+	// core/dom/tree_scope.cc:745-750 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// Implemented as a live getter (DefineAccessorProperty, the same
 	// mechanism document.dir uses in dom_traversal.go) rather than a
 	// snapshot value, since scripts focus/blur elements after document.*
 	// properties are first set up.
 	activeElementGetter := vm.ToValue(func(call goja.FunctionCall) goja.Value {
-		if ctx.doc.FocusedElement != nil {
-			return ctx.elementProxy(ctx.doc.FocusedElement)
+		if focused := ctx.doc.TreeScope().AncestorInThisScope(ctx.doc.FocusedElement); focused != nil {
+			return ctx.elementProxy(focused)
 		}
 		if bodyNode != nil {
 			return ctx.elementProxy(bodyNode)

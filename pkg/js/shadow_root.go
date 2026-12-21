@@ -15,7 +15,7 @@ import (
 
 // documentFragmentMembers are the members of elementAccessor that a
 // ShadowRoot has as a DocumentFragment (dom/document_fragment.idl, node.idl,
-// parent_node.idl) and as an EventTarget. An element's other members are not
+// parent_node.idl), but for getElementById, and as an EventTarget. An element's other members are not
 // its own.
 var documentFragmentMembers = []string{
 	"nodeType", "nodeName", "nodeValue", "textContent",
@@ -30,21 +30,24 @@ var documentFragmentMembers = []string{
 }
 
 // shadowRootMembers are ShadowRoot's own members (dom/shadow_root.idl), and
-// getElementById, which every DocumentFragment has
-// (dom/non_element_parent_node.idl).
+// getElementById (dom/non_element_parent_node.idl), which elementAccessor's
+// other members do not include.
 var shadowRootMembers = []string{
-	"mode", "host", "innerHTML", "delegatesFocus", "slotAssignment", "serializable", "clonable",
+	"mode", "host", "innerHTML", "activeElement", "delegatesFocus", "slotAssignment", "serializable", "clonable",
 	"getElementById",
 }
 
 // shadowMembers returns the members of the shadow DOM interfaces that the
-// node has: ShadowRoot's; Element's attachShadow, shadowRoot and slot
+// node has: ShadowRoot's; a DocumentFragment's getElementById
+// (dom/non_element_parent_node.idl); Element's attachShadow, shadowRoot and slot
 // (dom/element.idl); Slottable's assignedSlot (dom/element.idl,
 // dom/text.idl); and HTMLSlotElement's (html/html_slot_element.idl).
 func shadowMembers(node *html.Node) []string {
 	switch {
 	case node.IsShadowRoot():
 		return shadowRootMembers
+	case node.IsDocumentFragment():
+		return []string{"getElementById"}
 	case node.Type == html.TextNode:
 		return []string{"assignedSlot"}
 	case node.IsHTMLSlotElement():
@@ -92,6 +95,15 @@ func (e *elementAccessor) shadowGet(key string) (v goja.Value, ok bool) {
 			}
 			return e.ctx.elementArray(elements)
 		}), true
+	case "getElementById":
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			if len(call.Arguments) > 0 && call.Arguments[0].String() != "" {
+				if node := e.node.ElementByID(call.Arguments[0].String()); node != nil {
+					return e.ctx.elementProxy(node)
+				}
+			}
+			return goja.Null()
+		}), true
 	}
 
 	root := e.node.AsShadowRoot()
@@ -103,6 +115,12 @@ func (e *elementAccessor) shadowGet(key string) (v goja.Value, ok bool) {
 		return vm.ToValue("closed"), true
 	case "host":
 		return e.ctx.elementProxy(root.Host()), true
+	case "activeElement":
+		// TreeScope::activeElement (dom/tree_scope.cc:745-750).
+		if focused := root.AncestorInThisScope(e.ctx.doc.FocusedElement); focused != nil {
+			return e.ctx.elementProxy(focused), true
+		}
+		return goja.Null(), true
 	case "delegatesFocus":
 		return vm.ToValue(root.DelegatesFocus()), true
 	case "slotAssignment":
@@ -114,16 +132,6 @@ func (e *elementAccessor) shadowGet(key string) (v goja.Value, ok bool) {
 		return vm.ToValue(root.Serializable()), true
 	case "clonable":
 		return vm.ToValue(root.Clonable()), true
-	case "getElementById":
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) == 0 {
-				return goja.Null()
-			}
-			if node := root.GetElementByID(call.Arguments[0].String()); node != nil {
-				return e.ctx.elementProxy(node)
-			}
-			return goja.Null()
-		}), true
 	}
 	return nil, false // innerHTML, which elements have too
 }
@@ -164,14 +172,14 @@ func (e *elementAccessor) attachShadow(call goja.FunctionCall) goja.Value {
 		return v != nil && v.ToBoolean()
 	}
 	init := html.ShadowRootInit{
-		DelegatesFocus: boolean("delegatesFocus"),
-		Serializable:   boolean("serializable"),
 		Clonable:       boolean("clonable"),
+		DelegatesFocus: boolean("delegatesFocus"),
 		Mode:           enum("mode", "ShadowRootMode", "open", "closed"),
 	}
 	if init.Mode == "" {
 		typeError("Failed to read the 'mode' property from 'ShadowRootInit': Required member is undefined.")
 	}
+	init.Serializable = boolean("serializable")
 	if enum("slotAssignment", "SlotAssignmentMode", "manual", "named") == "manual" {
 		init.SlotAssignment = html.SlotAssignmentModeManual
 	}
@@ -198,15 +206,14 @@ func (e *elementAccessor) assignedSlotForBinding() goja.Value {
 
 // assignedNodesForBinding is HTMLSlotElement::AssignedNodesForBinding
 // (html/html_slot_element.cc:163-168), for a call with an optional
-// {flatten} dictionary. The slots a slot is flattened through may be in
-// other shadow trees, so with flatten every tree is brought up to date.
+// {flatten} dictionary. A slot assigned to a slot is a child of the host, so
+// the trees a slot is flattened through are its own and those its host is in.
 func (e *elementAccessor) assignedNodesForBinding(call goja.FunctionCall) []*html.Node {
-	if root := e.node.ContainingShadowRoot(); root != nil {
+	for root := e.node.ContainingShadowRoot(); root != nil; root = root.Host().ContainingShadowRoot() {
 		root.GetSlotAssignment().RecalcAssignment()
 	}
 	if len(call.Arguments) > 0 && !goja.IsNull(call.Arguments[0]) && !goja.IsUndefined(call.Arguments[0]) {
 		if flatten := call.Arguments[0].ToObject(e.ctx.vm).Get("flatten"); flatten != nil && flatten.ToBoolean() {
-			e.ctx.doc.RecalcSlotAssignments()
 			return e.node.FlattenedAssignedNodes()
 		}
 	}

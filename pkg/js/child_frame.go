@@ -55,9 +55,7 @@ func childFrameDocuments(doc *html.Document) []*html.Document {
 		if child := layout.CurrentContentDocument(n, doc.BaseDir); child != nil {
 			docs = append(docs, child)
 		}
-		for _, c := range n.Children {
-			walk(c)
-		}
+		n.ForEachShadowIncludingChild(walk)
 	}
 	walk(doc.Root)
 	return docs

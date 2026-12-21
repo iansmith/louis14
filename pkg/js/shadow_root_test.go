@@ -155,3 +155,94 @@ func TestPreInsertionValidity(t *testing.T) {
 		check(host.parentNode, document.body, "the host after the errors");
 	`)
 }
+
+// An element of Element's members written on a shadow root is not the
+// shadow root's: the assignment leaves the tree alone.
+func TestShadowRootIgnoresElementSetters(t *testing.T) {
+	runShadowScript(t, `
+		var root = host.attachShadow({mode: "open"});
+		root.innerHTML = "<p></p>";
+		for (const name of ["innerText", "outerHTML", "id", "className"]) {
+			try { root[name] = "x"; } catch (e) {}
+			check(root.innerHTML, "<p></p>", "innerHTML after setting " + name);
+			check(root[name], undefined, name);
+		}
+		root.textContent = "t";
+		check(root.innerHTML, "t", "innerHTML after setting textContent");
+	`)
+}
+
+// The focused element is the host's for the scopes outside the host's
+// shadow tree (TreeScope::AdjustedFocusedElement, core/dom/tree_scope.cc:
+// 675-711 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestActiveElementIsRetargeted(t *testing.T) {
+	runShadowScript(t, `
+		var root = host.attachShadow({mode: "closed"});
+		root.innerHTML = "<input>";
+		check(root.activeElement, null, "root.activeElement before");
+		root.firstChild.focus();
+		check(document.activeElement, host, "document.activeElement");
+		check(root.activeElement, root.firstChild, "root.activeElement");
+	`)
+}
+
+// The slots of a host that is in no document have their nodes too.
+func TestFlattenedAssignedNodesOfDetachedHost(t *testing.T) {
+	runShadowScript(t, `
+		var outer = document.createElement("div");
+		var light = document.createElement("b");
+		outer.appendChild(light);
+		var outerRoot = outer.attachShadow({mode: "open"});
+		outerRoot.innerHTML = "<div><slot></slot></div>";
+		var innerRoot = outerRoot.firstChild.attachShadow({mode: "open"});
+		innerRoot.innerHTML = "<slot></slot>";
+		var nodes = innerRoot.firstChild.assignedNodes({flatten: true});
+		check(nodes.length, 1, "assigned nodes");
+		check(nodes[0], light, "assigned node");
+	`)
+}
+
+// Inserting a shadow root moves its children, which are removed from the
+// shadow tree first (CollectChildrenAndRemoveFromOldParent,
+// core/dom/container_node.cc:168-184 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the focused one is blurred.
+func TestInsertingShadowRootRunsRemovalSteps(t *testing.T) {
+	runShadowScript(t, `
+		var root = host.attachShadow({mode: "open"});
+		root.innerHTML = "<input>";
+		root.firstChild.focus();
+		other.appendChild(root);
+		check(other.innerHTML, "<input>", "moved children");
+		check(document.activeElement, document.body, "document.activeElement");
+	`)
+}
+
+// Images and handler attributes of a shadow tree work as in the document.
+func TestImageLoadInShadowTree(t *testing.T) {
+	const src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+	doc := parseHTML(t, `<body><div id="host"></div></body>`)
+	doc.Scripts = append(doc.Scripts, `
+		var host = document.getElementById("host"), loads = "";
+		host.attachShadow({mode: "open", clonable: true}).innerHTML = '<img onload="loads += this.id" id="a" src="`+src+`">';
+		var clone = host.cloneNode(true);
+		clone.shadowRoot.firstChild.id = "b";
+		document.body.appendChild(clone);
+		window.addEventListener("load", () => host.setAttribute("loads", loads));
+	`)
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Root.ElementByID("host").Attributes["loads"]; got != "ab" {
+		t.Errorf("images loaded before the window's load event: %q, want %q", got, "ab")
+	}
+}
+
+// DocumentFragment has getElementById (core/dom/non_element_parent_node.idl).
+func TestDocumentFragmentGetElementByID(t *testing.T) {
+	runShadowScript(t, `
+		var fragment = document.createDocumentFragment();
+		fragment.append(b);
+		check(fragment.getElementById("b"), b, "getElementById");
+		check(fragment.getElementById(""), null, "getElementById of the empty id");
+	`)
+}

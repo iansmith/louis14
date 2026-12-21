@@ -227,18 +227,16 @@ func (ctx *domContext) parseEventHandlerAttribute(node *html.Node, name string) 
 }
 
 // parseEventHandlerAttributes parses the event handler content attributes
-// of the elements of root's subtree, in tree order: what the parser, a
-// fragment parse or a clone does as it sets each element's attributes
+// of the elements of root's subtree and of the shadow trees in it, in tree
+// order: what the parser, a fragment parse or a clone does as it sets each element's attributes
 // (Element::AttributeChangedFromParserOrByCloning → ParseAttribute).
 func (ctx *domContext) parseEventHandlerAttributes(root *html.Node) {
-	walkTree(root, func(node *html.Node) bool {
-		for name := range eventHandlerContentAttributes {
-			if _, ok := node.Attributes[name]; ok {
-				ctx.parseEventHandlerAttribute(node, name)
-			}
+	for name := range eventHandlerContentAttributes {
+		if _, ok := root.Attributes[name]; ok {
+			ctx.parseEventHandlerAttribute(root, name)
 		}
-		return false
-	})
+	}
+	root.ForEachShadowIncludingChild(ctx.parseEventHandlerAttributes)
 }
 
 // compileContentAttributeHandler compiles an uncompiled handler of node on
