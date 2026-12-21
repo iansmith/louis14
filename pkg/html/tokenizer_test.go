@@ -219,7 +219,7 @@ func TestTokenizer_TextCollapsesHTMLWhitespaceOnly(t *testing.T) {
 // only, and an unquoted attribute value runs to HTML whitespace or '>'
 // (IsTokenizerWhitespace in kBeforeAttributeNameState,
 // kBeforeAttributeValueState and kAttributeValueUnquotedState,
-// core/html/parser/html_tokenizer.cc:831-840, 915-917, 1013-1018 @
+// core/html/parser/html_tokenizer.cc:831-833, 921-923, 1012-1028 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A byte of a multi-byte
 // character is not whitespace, and neither is a vertical tab. A carriage
 // return is: IsTokenizerWhitespace leaves it out only because Blink's input
