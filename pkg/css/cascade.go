@@ -339,7 +339,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 	// unknown-element default above stamps it. A block or form control
 	// inside one is inlinified instead (blink::StyleAdjuster::
 	// AdjustStyleForDisplay, core/css/resolver/style_adjuster.cc:789-806;
-	// louis14: layout.normalizeRubySubtrees). `rp` is hidden by the flat
+	// louis14: AdjustStyleForDisplay). `rp` is hidden by the flat
 	// hidden-elements rule (`base, basefont, datalist, head, link, meta,
 	// noembed, noframes, param, rp, script, style, template, title
 	// { display: none }`, :983-986), whatever its parent.

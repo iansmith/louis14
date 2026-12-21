@@ -16,6 +16,11 @@ import "louis14/pkg/html"
 // children (style_adjuster.cc:765-766).
 func (s *Style) IsInBlockifyingDisplay() bool { return s.isInBlockifyingDisplay }
 
+// IsInInlinifyingDisplay mirrors ComputedStyle::IsInInlinifyingDisplay: true
+// when AdjustStyleForDisplay ran under a layout parent that inlinifies its
+// children (style_adjuster.cc:805).
+func (s *Style) IsInInlinifyingDisplay() bool { return s.isInInlinifyingDisplay }
+
 // IsDisplayMath mirrors ComputedStyle::IsDisplayMath (kMath / kBlockMath).
 func (s *Style) IsDisplayMath() bool {
 	d := s.GetDisplay()
@@ -61,6 +66,27 @@ func (s *Style) BlockifiesChildren() bool {
 		return true
 	case DisplayContents:
 		return s.isInBlockifyingDisplay
+	}
+	return false
+}
+
+// InlinifiesChildren mirrors ComputedStyle::InlinifiesChildren
+// (core/style/computed_style.h:1805-1817 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a ruby, block ruby or ruby-text
+// box always inlinifies its in-flow children (css-ruby-1
+// #anon-gen-inlinize), and an inline box, a display:contents box or an
+// inline list item does when it was itself inlinified (css-display-4
+// #inlinify).
+func (s *Style) InlinifiesChildren() bool {
+	switch s.GetDisplay() {
+	case DisplayRuby, DisplayBlockRuby, DisplayRubyText:
+		return true
+	case DisplayContents, DisplayInline:
+		return s.isInInlinifyingDisplay
+	case DisplayInlineListItem:
+		// kInlineListItem only: louis14 folds kInlineFlowRootListItem, an
+		// atomic inline, into the same DisplayType.
+		return s.isInInlinifyingDisplay && s.IsInlineBoxListItem()
 	}
 	return false
 }
@@ -111,6 +137,8 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 	// builder starts from its initial (false) value; a Clone of a
 	// blockified style must not carry it under a non-blockifying parent.
 	style.isInBlockifyingDisplay = false
+	style.isInInlinifyingDisplay = false
+	style.isFieldSetOrMediaElement = isFieldSetOrMediaElement(element)
 	ns := ""
 	if element != nil {
 		ns = element.NamespaceURI()
@@ -121,10 +149,8 @@ func AdjustComputedStyle(element *html.Node, style, layoutParentStyle *Style) {
 
 	if style.GetDisplay() != DisplayNone {
 		display := style.GetDisplay()
-		pos := style.GetPosition()
-		hasOutOfFlowPosition := pos == PositionAbsolute || pos == PositionFixed
 		if isDocumentElement(element) ||
-			(display != DisplayContents && (hasOutOfFlowPosition || style.IsFloating())) {
+			(display != DisplayContents && (style.HasOutOfFlowPosition() || style.IsFloating())) {
 			setDisplay(style, EquivalentBlockDisplay(display))
 		}
 		if ns != html.MathMLNamespaceURI && style.IsDisplayMath() {
@@ -176,17 +202,21 @@ func AdjustStyleForHTMLElement(element *html.Node, style *Style) {
 	}
 }
 
-// AdjustStyleForDisplay mirrors the blockification half of
-// StyleAdjuster::AdjustStyleForDisplay (style_adjuster.cc:757-772, :817-824 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a box whose layout parent
-// blockifies its children is marked IsInBlockifyingDisplay and, unless it is
-// display:contents, takes its EquivalentBlockDisplay; an inline box whose
+// AdjustStyleForDisplay mirrors StyleAdjuster::AdjustStyleForDisplay
+// (style_adjuster.cc:757-824 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a
+// box whose layout parent blockifies its children is marked
+// IsInBlockifyingDisplay and, unless it is display:contents, takes its
+// EquivalentBlockDisplay; an in-flow box whose layout parent inlinifies its
+// children is marked IsInInlinifyingDisplay, takes its
+// EquivalentInlineDisplay and does not float (:789-806), except an element
+// whose layout parent is a fieldset or a media element (ShouldBeInlinified,
+// :160-172, which finds that parent by skipping display:contents ancestors
+// as LayoutParentStyle does); an inline box whose
 // writing mode differs from its layout parent's becomes inline-block (CSS
-// Writing Modes 4 §3.1; not for pseudo-elements, element == nil). Not ported: SetIsFlexOrGridOrCustomItem and
-// SetIsInsideDisplayIgnoringFloatingChildren (louis14 reads the parent's
-// display at layout time instead), the input-file / canvas-subtree
-// exceptions, and inlinification (:789-806), which louis14 still applies
-// on the layout tree (layout.normalizeRubySubtrees).
+// Writing Modes 4 §3.1; not for pseudo-elements, element == nil). Not ported:
+// SetIsFlexOrGridOrCustomItem and SetIsInsideDisplayIgnoringFloatingChildren
+// (louis14 reads the parent's display at layout time instead) and the
+// input-file / canvas-subtree exceptions.
 func AdjustStyleForDisplay(element *html.Node, style, layoutParentStyle *Style) {
 	if layoutParentStyle != nil && layoutParentStyle.BlockifiesChildren() {
 		style.isInBlockifyingDisplay = true
@@ -194,12 +224,34 @@ func AdjustStyleForDisplay(element *html.Node, style, layoutParentStyle *Style) 
 			setDisplay(style, EquivalentBlockDisplay(d))
 		}
 	}
+	if layoutParentStyle != nil && layoutParentStyle.InlinifiesChildren() &&
+		!style.HasOutOfFlowPosition() &&
+		(element == nil || !layoutParentStyle.isFieldSetOrMediaElement) {
+		if style.IsFloating() {
+			style.Set("float", "none")
+		}
+		style.isInInlinifyingDisplay = true
+		setDisplay(style, EquivalentInlineDisplay(style.GetDisplay()))
+	}
 	// No layout parent (the root): compare against the initial horizontal-tb.
 	parentIsVertical := layoutParentStyle != nil && IsVerticalWritingMode(layoutParentStyle)
 	if element != nil && style.GetDisplay() == DisplayInline &&
 		IsVerticalWritingMode(style) != parentIsVertical {
 		setDisplay(style, DisplayInlineBlock)
 	}
+}
+
+// isFieldSetOrMediaElement reports the elements whose children
+// ShouldBeInlinified exempts: HTMLFieldSetElement and HTMLMediaElement.
+func isFieldSetOrMediaElement(element *html.Node) bool {
+	if element == nil || element.NamespaceURI() != html.XHTMLNamespaceURI {
+		return false
+	}
+	switch element.TagName {
+	case "fieldset", "audio", "video":
+		return true
+	}
+	return false
 }
 
 // AdjustStyleForSvgElement mirrors the display and position parts of

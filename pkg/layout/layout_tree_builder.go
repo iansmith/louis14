@@ -85,7 +85,7 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 	b.hasScrollButtonRules = css.HasScrollButtonRules(b.stylesheets)
 	tree := b.buildNode(root)
 	b.normalizeTableSubtrees(tree)
-	b.normalizeRubySubtrees(tree, false)
+	b.normalizeRubySubtrees(tree)
 	b.wrapCombinedText(tree)
 	assignDOMIndices(tree)
 	linkLayoutParents(tree)
@@ -237,64 +237,24 @@ func (b *LayoutTreeBuilder) normalizeTableSubtrees(node *LayoutInputNode) {
 	}
 }
 
-// normalizeRubySubtrees walks the built layout tree and applies the
-// CSS Ruby §2.2 box-fixup rules that operate purely on the box tree.
-//
-// Two responsibilities:
-//  1. For `display: block ruby` elements, generate the
-//     `LayoutRubyAsBlock` two-box structure: the principal box stays
-//     block-level (its display is rewritten in place to `block`) and
-//     its original children move under a single anonymous child whose
-//     display is `ruby`. Mirrors Blink
-//     `core/layout/layout_ruby_as_block.{h,cc}` and the
-//     `EquivalentBlockDisplay` / `EquivalentInlineDisplay` pair at
-//     `core/css/resolver/style_adjuster.cc:247-356`.
-//  2. Inlinification (`#anon-gen-inlinize`): when a node's layout
-//     parent inlinifies its children (inlinifiesChildren), set each
-//     in-flow child's used display to its `EquivalentInlineDisplay` and
-//     force `float: none`. Mirrors Blink `AdjustStyleForDisplay` at
-//     `core/css/resolver/style_adjuster.cc:789-806 @
-//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b`. The rule recurses only
-//     through inlinified inline boxes (css-display-4 #inlinify): a block
-//     inside an inline inside a ruby becomes an inline-block, but the
-//     inline-block does not inlinify its own children.
-//
-// inInlinifyingDisplay is Blink's ComputedStyle::IsInInlinifyingDisplay
-// for node: true when node itself was adjusted under an inlinifying
-// layout parent.
-func (b *LayoutTreeBuilder) normalizeRubySubtrees(node *LayoutInputNode, inInlinifyingDisplay bool) {
+// normalizeRubySubtrees walks the built layout tree and generates, for
+// each `display: block ruby` element, the `LayoutRubyAsBlock` two-box
+// structure: the principal box stays block-level (its display is rewritten
+// in place to `block`) and its original children move under a single
+// anonymous child whose display is `ruby`. Mirrors Blink
+// `core/layout/layout_ruby_as_block.{h,cc}`. Inlinification of a ruby's
+// children (css-ruby-1 #anon-gen-inlinize) is already in their computed
+// styles (css.AdjustStyleForDisplay).
+func (b *LayoutTreeBuilder) normalizeRubySubtrees(node *LayoutInputNode) {
 	if node == nil {
 		return
 	}
-	s := node.Style()
-	if s != nil && s.GetDisplay() == css.DisplayBlockRuby {
-		// The principal box's only child is now an anonymous inline
-		// `display:ruby` box, which inlinifies its children.
+	if s := node.Style(); s != nil && s.GetDisplay() == css.DisplayBlockRuby {
 		b.wrapBlockRubyAsTwoBox(node)
 	}
-	inlinifies := s != nil && inlinifiesChildren(s, inInlinifyingDisplay)
 	for _, c := range node.children {
-		b.normalizeRubySubtrees(c, inlinifies && inlinifyChild(c))
+		b.normalizeRubySubtrees(c)
 	}
-}
-
-// inlinifiesChildren reports whether a box with style s inlinifies its
-// in-flow children: a ruby or ruby-text box always does, and an inline
-// box (or display:contents, or an inline list item) does when it was
-// itself inlinified. Mirrors ComputedStyle::InlinifiesChildren
-// (style/computed_style.h:1805-1817 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). kBlockRuby is handled by
-// the anonymous `display: ruby` child wrapBlockRubyAsTwoBox creates.
-func inlinifiesChildren(s *css.Style, inInlinifyingDisplay bool) bool {
-	switch d := s.GetDisplay(); d {
-	case css.DisplayRuby, css.DisplayRubyText:
-		return true
-	case css.DisplayInline, css.DisplayContents:
-		return inInlinifyingDisplay
-	case css.DisplayInlineListItem:
-		return inInlinifyingDisplay && s.IsInlineBoxListItem()
-	}
-	return false
 }
 
 // wrapBlockRubyAsTwoBox rewrites a `display: block ruby` node into
@@ -328,39 +288,6 @@ func (b *LayoutTreeBuilder) wrapBlockRubyAsTwoBox(node *LayoutInputNode) {
 		isAnonymous: true,
 	}
 	node.children = []*LayoutInputNode{anon}
-}
-
-// inlinifyChild applies the `#anon-gen-inlinize` rule to child, an
-// in-flow child of an inlinifying layout parent: its used display becomes
-// its EquivalentInlineDisplay and any float is dropped. Out-of-flow
-// (absolute / fixed) children are exempt. Returns whether child was
-// inlinified (Blink's SetIsInInlinifyingDisplay). Mirrors
-// StyleAdjuster::AdjustStyleForDisplay (style_adjuster.cc:789-806 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func inlinifyChild(child *LayoutInputNode) bool {
-	if child == nil || child.style == nil {
-		return false
-	}
-	pos := child.style.GetPosition()
-	if pos == css.PositionAbsolute || pos == css.PositionFixed {
-		return false
-	}
-	d := child.style.GetDisplay()
-	eq := css.EquivalentInlineDisplay(d)
-	isFloated := child.style.IsFloating()
-	if eq == d && !isFloated {
-		return true
-	}
-	// Mutate via a clone so we don't disturb shared style cells.
-	clone := child.style.Clone()
-	if eq != d {
-		clone.Set("display", string(eq))
-	}
-	if isFloated {
-		clone.Set("float", "none")
-	}
-	child.style = clone
-	return true
 }
 
 // assignDOMIndices assigns a monotonically increasing pre-order index to each
@@ -3599,6 +3526,16 @@ func (b *LayoutTreeBuilder) wrapFirstLetterInChildren(
 	// Apply initial-letter transformation if needed.
 	// Use the originating block's style for line-height/font-size sizing context.
 	b.applyInitialLetter(flStyle, originatingStyle)
+
+	// The ::first-letter's layout parent is the box that holds its text
+	// (FirstLetterPseudoElement::CustomStyleForLayoutObject resolves the
+	// style with that box's style as the StyleRequest's parent override,
+	// core/dom/first_letter_pseudo_element.cc:432-443 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so inside a ruby it is
+	// inlinified and does not float.
+	if parentStyle != nil && parentStyle.InlinifiesChildren() {
+		css.AdjustStyleForDisplay(nil, flStyle, parentStyle)
+	}
 
 	letterEnd := idx + letterLen
 	letter := text[idx:letterEnd]

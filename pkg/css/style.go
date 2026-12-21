@@ -274,6 +274,20 @@ type Style struct {
 	// IsInBlockifyingDisplay / BlockifiesChildren.
 	isInBlockifyingDisplay bool
 
+	// isInInlinifyingDisplay is ComputedStyle::IsInInlinifyingDisplay: set
+	// by AdjustStyleForDisplay when this style's layout parent inlinifies
+	// its children (style_adjuster.cc:805 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Read through
+	// IsInInlinifyingDisplay / InlinifiesChildren.
+	isInInlinifyingDisplay bool
+
+	// isFieldSetOrMediaElement is set by AdjustComputedStyle on the style
+	// of a fieldset, audio or video element, whose element children are
+	// never inlinified (ShouldBeInlinified, style_adjuster.cc:160-172 @
+	// same SHA). Blink asks the parent element; louis14's adjuster is given
+	// the layout parent's style, not its element.
+	isFieldSetOrMediaElement bool
+
 	// originalDisplay is ComputedStyle::OriginalDisplay: the display value
 	// before StyleAdjuster's adjustments, recorded by AdjustComputedStyle.
 	// Empty for styles that never went through it (anonymous boxes); read
@@ -414,6 +428,8 @@ func (s *Style) Clone() *Style {
 	dst.explicitInheritance = s.explicitInheritance
 	dst.UAShadowHostData = s.UAShadowHostData // shared by reference; never mutated after AdjustHostStyle
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
+	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay
+	dst.isFieldSetOrMediaElement = s.isFieldSetOrMediaElement
 	dst.originalDisplay = s.originalDisplay
 	dst.transform = s.transform
 	dst.transformOrigin = s.transformOrigin

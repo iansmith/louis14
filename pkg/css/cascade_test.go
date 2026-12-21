@@ -652,8 +652,8 @@ func TestComputeStyle_RubyUADisplays(t *testing.T) {
 		{rt, DisplayRubyText, "50%", "start"},
 		{rp, DisplayNone, "", ""},
 		// rb / rbc / rtc take the initial display, inline: html.css has no
-		// rule for them. Inside a ruby, layout.normalizeRubySubtrees
-		// inlinifies their contents at layout-tree time.
+		// rule for them. Inside a ruby, AdjustStyleForDisplay
+		// inlinifies their contents.
 		{rb, DisplayInline, "", ""},
 		{rbc, DisplayInline, "", ""},
 		{rtc, DisplayInline, "", ""},
@@ -769,9 +769,10 @@ func TestGetDisplay_TwoKeywordRuby(t *testing.T) {
 	}
 }
 
-// TestEquivalentInlineDisplay covers the Phase 1 inlinification mapping
-// used by normalizeRubySubtrees / inlinifyChild. Mirrors Blink
-// `core/css/resolver/style_adjuster.cc:303-356`.
+// TestEquivalentInlineDisplay covers the inlinification mapping used by
+// AdjustStyleForDisplay. Mirrors Blink
+// `core/css/resolver/style_adjuster.cc:303-356 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`.
 func TestEquivalentInlineDisplay(t *testing.T) {
 	cases := []struct {
 		in, want DisplayType

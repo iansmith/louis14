@@ -176,4 +176,9 @@ func TestAdjustComputedStyle_Inlinifies(t *testing.T) {
 	if styleByID(t, styles, "float").IsFloating() {
 		t.Errorf("#float in a ruby is still floating")
 	}
+	for id, want := range map[string]bool{"span": true, "in-ruby": true, "abs": false, "not-inlinified": false} {
+		if got := styleByID(t, styles, id).IsInInlinifyingDisplay(); got != want {
+			t.Errorf("#%s IsInInlinifyingDisplay = %v, want %v", id, got, want)
+		}
+	}
 }
