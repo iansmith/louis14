@@ -6145,18 +6145,20 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	//   over:  floor(-baseAscent - annotation ascent - emphDescent)
 	//   under: ceil(baseDescent + annotation descent + emphAscent)
 	//
-	// box.Y is the baseline less the rounded base ascent, so the over mark
-	// baseline is box.Y + floor(-emphDescent), lowered by the item's
-	// em-height adjustment (emHeightOverAdjustment), which SetEmphasisMark
-	// adds back through the item's annotation ascent (text_painter.cc:529).
-	// box.Y + box.Height is the baseline plus the integer base descent, so
-	// the under mark baseline is box.Y + box.Height + ceil(emphAscent),
-	// raised by the em-height adjustment of the under edge (:531-532).
-	// DrawText draws with the baseline at the y argument, so emphY is the
-	// mark baseline less emphAscent.
-	emphY := box.Y + r.emHeightOverAdjustment(layer.FontSize, fontPath, false) + math.Floor(-emphDescent) - emphAscent
+	// The annotation ascent and descent are the text item's
+	// (text_item->AnnotationMetrics(), :526-532), which layout set
+	// (box.AnnotationMetrics): the negated em-height adjustment of the
+	// edge, or the reach of the ruby annotation the item is the base of,
+	// which the mark then clears. box.Y is the baseline less the integer
+	// base ascent, so the over mark baseline is
+	// box.Y + floor(-annotation ascent - emphDescent). box.Y + box.Height
+	// is the baseline plus the integer base descent, so the under mark
+	// baseline is box.Y + box.Height + ceil(annotation descent +
+	// emphAscent). DrawText draws with the baseline at the y argument, so
+	// emphY is the mark baseline less emphAscent.
+	emphY := box.Y + math.Floor(-box.AnnotationMetrics.Ascent-emphDescent) - emphAscent
 	if !layer.TextEmphasisOver {
-		emphY = box.Y + box.Height - layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, false) + math.Ceil(emphAscent) - emphAscent
+		emphY = box.Y + box.Height + math.Ceil(box.AnnotationMetrics.Descent+emphAscent) - emphAscent
 	}
 
 	// Iterate over each character and draw the mark centered above/below it.
@@ -6295,15 +6297,32 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 		markAscent: emphAscent, markDescent: emphDescent,
 		annotH: annotH,
 	}
+	// The annotation metric of the fragment's edge on the marks' side, as
+	// layout set it. On the central baseline the marks of an item outside
+	// a ruby start at its em height (sidewaysEmphasisGeometry.screenX);
+	// those of the base of a ruby column, whose metric is not the negated
+	// em-height adjustment, start where layout says the column's
+	// annotations end, which is the item's FixedAscent or FixedDescent
+	// moved by the metric (SetTextEmphasisAnnotationMetrics,
+	// core/layout/inline/ruby_utils.cc:920-939 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	switch {
 	case geometry.central && geometry.under:
 		geometry.emHeight = layout.EmHeightDescent(layer.FontSize, fontPath, true)
+		if annotation := box.AnnotationMetrics.Descent; annotation != -layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, true) {
+			_, descent := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
+			geometry.emHeight = descent + annotation
+		}
 	case geometry.central:
 		geometry.emHeight = r.emHeightAscent(layer.FontSize, fontPath, true)
+		if annotation := box.AnnotationMetrics.Ascent; annotation != -r.emHeightOverAdjustment(layer.FontSize, fontPath, true) {
+			ascent, _ := layout.FixedAscentAndDescent(layer.FontSize, fontPath, true)
+			geometry.emHeight = ascent + annotation
+		}
 	case geometry.under:
-		geometry.edgeAdjust = layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, false)
+		geometry.annotation = box.AnnotationMetrics.Descent
 	default:
-		geometry.edgeAdjust = r.emHeightOverAdjustment(layer.FontSize, fontPath, false)
+		geometry.annotation = box.AnnotationMetrics.Ascent
 	}
 	screenX := geometry.screenX(layer.IsSidewaysRL)
 	screenXi := int(math.Round(screenX))

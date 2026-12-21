@@ -30,9 +30,11 @@ func rubyPositionOf(style *css.Style) RubyPosition {
 // rather than alongside the other ruby utilities in `ruby_utils.h`.
 // Vetted against Chromium main @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 //
-// Only the single-level case is supported (`[]` base, `[1]` over /
-// `[-1]` under). The multi-level RubyLevel path model (`[1,-1]`,
-// `[-2]`, …) is not ported.
+// A base or annotation line can hold ruby columns of its own, as results
+// with their own RubyColumn: the sub-line breaker makes them
+// (LineBreaker.handleRuby), RubyBlockPositionCalculator puts each
+// annotation on the ruby line of its RubyLevel, and
+// rubyColumnEmitter.emitRubyColumnFragments emits them.
 type InlineItemResultRubyColumn struct {
 	// BaseLine is the sub-LineInfo for the column's base content.
 	BaseLine *LineInfo

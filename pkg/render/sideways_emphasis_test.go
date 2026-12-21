@@ -23,15 +23,16 @@ import (
 // L + B - rel + markAscent - annotH clockwise and at L + rel - markAscent
 // counter-clockwise, rel being the mark baseline less the fragment top.
 //
-// The item's annotation ascent lowers the over offset by its em-height
-// adjustment (SetEmphasisMark, text_painter.cc:529, from
-// AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/ruby_utils.cc:
-// 36-79, same SHA). Liberation Serif 16px: fragment at L = 100, width
-// B = 17, adjustment floor(14 - 12.203125) = 1; mark ascent 6.09375,
-// descent 1.90625, buffer 8 px: rel = 1 + floor(-1.90625) = -1.
+// The item's annotation ascent, the negated em-height adjustment for an
+// item outside a ruby, lowers the over offset (SetEmphasisMark,
+// text_painter.cc:529, from AdjustTextOverUnderOffsetsForEmHeight,
+// core/layout/inline/ruby_utils.cc:36-79, same SHA). Liberation Serif
+// 16px: fragment at L = 100, width B = 17, adjustment
+// floor(14 - 12.203125) = 1; mark ascent 6.09375, descent 1.90625, buffer
+// 8 px: rel = floor(1 - 1.90625) = -1.
 func TestSidewaysEmphasisMarkScreenX(t *testing.T) {
 	g := sidewaysEmphasisGeometry{
-		boxLeft: 100, boxWidth: 17, edgeAdjust: 1,
+		boxLeft: 100, boxWidth: 17, annotation: -1,
 		markAscent: 6.09375, markDescent: 1.90625, annotH: 8,
 	}
 	for _, tc := range []struct {
@@ -54,13 +55,14 @@ func TestSidewaysEmphasisMarkScreenX(t *testing.T) {
 // text_painter.cc:531-532, :544-548 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the fragment is its width B in
 // the line's block direction and the annotation descent is the negated
-// em-height adjustment of its under edge, so the mark baseline is
-// rel = B - underAdjust + ceil(markAscent) from the fragment's over edge.
-// Same fragment and mark as TestSidewaysEmphasisMarkScreenX, with an under
-// adjustment of 1: rel = 17 - 1 + 7 = 23.
+// em-height adjustment of its under edge for an item outside a ruby, so
+// the mark baseline is rel = B + ceil(annotation descent + markAscent)
+// from the fragment's over edge. Same fragment and mark as
+// TestSidewaysEmphasisMarkScreenX, with an under adjustment of 1:
+// rel = 17 + ceil(-1 + 6.09375) = 23.
 func TestSidewaysEmphasisMarkScreenX_Under(t *testing.T) {
 	g := sidewaysEmphasisGeometry{
-		boxLeft: 100, boxWidth: 17, under: true, edgeAdjust: 1,
+		boxLeft: 100, boxWidth: 17, under: true, annotation: -1,
 		markAscent: 6.09375, markDescent: 1.90625, annotH: 8,
 	}
 	for _, tc := range []struct {

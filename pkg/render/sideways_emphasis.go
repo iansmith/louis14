@@ -14,14 +14,16 @@ type sidewaysEmphasisGeometry struct {
 	boxLeft, boxWidth float64
 	under             bool
 	// central is whether the fragment sits on the central baseline
-	// (upright or mixed vertical text). Then emHeight is the fragment's em
-	// height on the marks' side of that baseline, where a ruby annotation
-	// of it would start (text.EmHeightAscent, layout.EmHeightDescent).
-	// Otherwise edgeAdjust is the em-height adjustment of the fragment's
-	// edge on the marks' side (text.EmHeightOverAdjustment,
-	// layout.EmHeightUnderAdjustment).
+	// (upright or mixed vertical text). Then emHeight is how far from that
+	// baseline the marks start: the fragment's em height on their side,
+	// where a ruby annotation of it would start (text.EmHeightAscent,
+	// layout.EmHeightDescent), or the end of the ruby annotations the
+	// fragment is the base of. Otherwise annotation is the fragment's
+	// annotation metric on the marks' side (layout.Box.AnnotationMetrics):
+	// how far its edge there moves away from the baseline, negative for
+	// the em-height adjustment of an item outside a ruby.
 	central                 bool
-	emHeight, edgeAdjust    float64
+	emHeight, annotation    float64
 	markAscent, markDescent float64
 	annotH                  int
 }
@@ -45,13 +47,14 @@ type sidewaysEmphasisGeometry struct {
 // counter-clockwise, rel being the mark baseline less the fragment top.
 // The over offset also takes the text item's annotation ascent: with
 // TextEmphasisAsRuby stable every emphasized item has one, the negated
-// em-height adjustment edgeAdjust (SetEmphasisMark, text_painter.cc:529;
-// AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/ruby_utils.cc:
-// 36-79, same SHA). The base ascent is an integer and edgeAdjust is whole,
-// so rel = edgeAdjust + floor(-markDescent). The under offset takes the
-// item's annotation descent the same way (text_painter.cc:531-532), the
-// negated edgeAdjust: the fragment is boxWidth in the line's block
-// direction, so rel = boxWidth - edgeAdjust + ceil(markAscent).
+// em-height adjustment or the reach of its ruby annotation
+// (SetEmphasisMark, text_painter.cc:526-530;
+// SetTextEmphasisAnnotationMetrics, core/layout/inline/ruby_utils.cc:
+// 898-946, same SHA). The base ascent is an integer, so
+// rel = floor(-annotation - markDescent). The under offset takes the
+// item's annotation descent the same way (text_painter.cc:531-532): the
+// fragment is boxWidth in the line's block direction, so
+// rel = boxWidth + ceil(annotation + markAscent).
 //
 // On the central baseline the buffer is put where a ruby annotation of the
 // mark's size is: past the fragment's em height on the marks' side of the
@@ -70,9 +73,9 @@ func (g sidewaysEmphasisGeometry) screenX(clockwise bool) float64 {
 		}
 		return baseline + g.emHeight
 	}
-	rel := g.edgeAdjust + math.Floor(-g.markDescent)
+	rel := math.Floor(-g.annotation - g.markDescent)
 	if g.under {
-		rel = g.boxWidth - g.edgeAdjust + math.Ceil(g.markAscent)
+		rel = g.boxWidth + math.Ceil(g.annotation+g.markAscent)
 	}
 	if clockwise {
 		return g.boxLeft + g.boxWidth - rel + g.markAscent - float64(g.annotH)

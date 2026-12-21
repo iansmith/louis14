@@ -680,6 +680,16 @@ type PhysicalFragment struct {
 	// 0 = LTR, 1 = RTL. Used by the renderer to draw RTL text in visual order.
 	BidiLevel int
 
+	// AnnotationMetrics is, for a text fragment with a text-emphasis mark,
+	// how far its edge on the line-over side (Ascent) and on the line-under
+	// side (Descent) moves away from the baseline before the mark is placed
+	// past it: blink::FragmentItem::AnnotationMetrics (third_party/blink/
+	// renderer/core/layout/inline/fragment_item.h:518-528 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+	// SetTextEmphasisAnnotationMetrics sets (ruby_utils.cc:898-946 @ the
+	// same SHA). Zero for other fragments.
+	AnnotationMetrics text.FontHeight
+
 	// TextNode is the DOM text node a text fragment's content comes from;
 	// nil for generated text (an ellipsis, list markers, ::before content
 	// without a DOM text node). no Blink analog: Blink's FragmentItem

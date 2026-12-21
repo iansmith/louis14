@@ -17,12 +17,18 @@ func rubyAtomicRects(t *testing.T, body string) (container fragRect, a []fragRec
 // of every element with an id, the block being "c".
 func rubyPageRects(t *testing.T, body string) map[string][]fragRect {
 	t.Helper()
-	r := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
-		`<div id="c" style="font:16px/1 Ahem;width:400px">`+body+`</div>`)
+	r := oofPageRects(t, rubyPage(body))
 	if len(r["c"]) == 0 {
 		t.Fatal("no box for #c")
 	}
 	return r
+}
+
+// rubyPage is the page the ruby tests lay out: body in #c, a 400px-wide
+// block of 16px/1 Ahem at the page origin.
+func rubyPage(body string) string {
+	return `<!DOCTYPE html><body style="margin:0">` +
+		`<div id="c" style="font:16px/1 Ahem;width:400px">` + body + `</div>`
 }
 
 // expectRubyRects lays out body as rubyAtomicRects does and checks the rect

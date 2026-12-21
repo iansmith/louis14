@@ -2419,10 +2419,13 @@ func createLineBoxEx(
 			fonts:           fonts,
 			centralBaseline: centralBaseline,
 			textContent:     itemsData.TextContent,
-			nestedColumns:   rubyNestedColumnsEnabled,
 		}
 		columnList, unannotated := builder.build(line, baselineShifts)
 		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, rubyLineBox.lineRelative(wdm)).AnnotationMetrics()
+		// Where each column's annotations end, for the text-emphasis marks
+		// on its base (`calculator.UpdateColumnLayoutAnnotationMetrics(
+		// column_list)`, inline_layout_algorithm.cc:418-420, same SHA).
+		rbpc.UpdateColumnLayoutAnnotationMetrics(columnList)
 
 		// Mirror Blink's `ComputeAnnotationOverflow` at
 		// `core/layout/inline/ruby_utils.cc:748-810 @
@@ -2449,7 +2452,7 @@ func createLineBoxEx(
 	// like ruby annotations — the line grows only by the amount the mark
 	// overflows the existing half-leading, the same rule as the ruby block
 	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
-	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline)
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc)
 	growLineSides(emphasisOver, emphasisUnder, wdm, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
@@ -3049,6 +3052,10 @@ func createLineBoxEx(
 					Style:            rStyle,
 					WritingDirection: wdm,
 					PaintGroup:       flPaintGroup(r.Item.EnclosingPaintGroup),
+					// A text item of the line is the base of no ruby column
+					// with an annotation (emitRubyColumnFragments emits
+					// those).
+					AnnotationMetrics: textEmphasisAnnotationMetrics(rStyle, wdm, fonts, nil),
 				}
 				// LOU-149 Phase 4: stamp per-fragment decorating-box metadata so
 				// the painter draws a continuous line across bidi-split, line-
@@ -3125,23 +3132,34 @@ func createLineBoxEx(
 				// The inline boxes the column is in move its base by their
 				// vertical-align; the annotation is on its ruby line, which
 				// PlaceLines put past every column's moved base.
-				emitRubyColumnFragments(
-					r.RubyColumn,
-					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
-					maxAscent+baselineShifts.result(i), // base baseline
-					&rbpc,
-					lineHeight,
-					maxAscent,
-					itemsData.TextContent,
-					wdm, fonts, centralBaseline,
-					&lineBox,
-					subLineAtomicInlines{
+				baseBlockBaseline := maxAscent + baselineShifts.result(i)
+				rubyColumnEmitter{
+					rbpc:            &rbpc,
+					lineHeight:      lineHeight,
+					maxAscent:       maxAscent,
+					textContent:     itemsData.TextContent,
+					wdm:             wdm,
+					fonts:           fonts,
+					centralBaseline: centralBaseline,
+					lineBox:         &lineBox,
+					atomicInlines: subLineAtomicInlines{
 						lineBox:               rubyLineBox,
 						relativeAvailableSize: relativeAvailableSize,
 						containers:            atomicInlineContainers,
 						oofCandidates:         &lineOOFCandidates,
 					},
+				}.emitRubyColumnFragments(
+					r.RubyColumn,
+					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
+					subLinePlacement{
+						blockBaseline:  baseBlockBaseline,
+						atomicBaseline: baseBlockBaseline,
+						boxBandTop:     baseBlockBaseline - maxAscent,
+						boxBandHeight:  lineHeight,
+						isBaseLine:     true,
+					},
 					relativeOffset,
+					nil,
 				)
 			}
 			inlinePos += r.InlineSize

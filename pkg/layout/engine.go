@@ -616,6 +616,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		TextNode:                      frag.TextNode,
 		BidiLevel:                     frag.BidiLevel,
 		TextShapeResult:               frag.TextShapeResult,
+		AnnotationMetrics:             frag.AnnotationMetrics,
 	}
 
 	// Text fragments carry their rendered text content.
