@@ -19,7 +19,7 @@ func TestUnstyledPseudoElementRuleDoesNotStyleElement(t *testing.T) {
 		"::scroll-marker":            "scroll-marker",
 		"::backdrop":                 "backdrop",
 		"::file-selector-button":     "file-selector-button",
-		"::part(x)":                  "part(x)",
+		"::part(x)":                  "", // in Selector.part, cutPart
 		"::view-transition-group(a)": "view-transition-group(a)",
 		"::cue(b)":                   "cue(b)",
 		"::picker(select)":           "picker(select)",

@@ -2,6 +2,7 @@ package css
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -772,18 +773,41 @@ func (r *revertLayerResolver) leaveLayer() {
 	}
 }
 
+// withImportant returns what an !important `revert-layer` in the style
+// attribute goes back to: snap, the style the normal declarations of the
+// rules left before it, with the !important ones of the element's own tree
+// scope. They lose to the attribute's but are in layers below it;
+// those of any other rule that loses to it are not. rules are in
+// importantCascadeOrder.
+func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rules []Rule, collector *elementRuleCollector) allShorthandRevertSnapshot {
+	var own []Rule
+	for _, rule := range rules {
+		if rule.treeOrder == collector.elementTreeOrder {
+			own = append(own, rule)
+		}
+	}
+	if len(own) == 0 {
+		return snap
+	}
+	below := revertLayerResolver{style: &Style{Properties: maps.Clone(snap)}, origin: r.origin, starts: r.starts}
+	below.applyRules(own, true, map[string]bool{}, nil, func(rule *Rule, property string) {
+		collector.recordNameScope(below.style, property, rule)
+	})
+	return snapshotForAllRevert(below.style)
+}
+
 // applyRules applies one pass over rules, in cascade order: the important
 // declarations or the others, of the properties allowed takes. `revert-layer`
 // in a layer's rules is resolved before the next layer's apply. applied is
-// called for each property set.
-func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(property string)) {
+// called for each property set, with the rule that set it.
+func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(rule *Rule, property string)) {
 	for i := range rules {
 		rule := &rules[i]
 		r.enterLayerOf(rule)
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(r.style, rule.DeclarationResult, important, importantProps, allowed, func(property, value string) {
 			applyDeclarationWithVisitedFilter(r.style, property, value, visitedOnly)
-			applied(property)
+			applied(rule, property)
 		})
 	}
 	r.leaveLayer()
@@ -887,9 +911,9 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		styles:         styles,
 		viewportWidth:  viewport.width,
 		viewportHeight: viewport.height,
+		documentSheets: stylesheets,
 	}
-	elementScope := scopedResolverFor(node, stylesheets, viewport.width, viewport.height)
-	matchAuthorRules(&collector, elementScope)
+	matchAuthorRules(&collector)
 	allRules := collector.result
 
 	// Track which properties have been set with !important
@@ -910,14 +934,57 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(finalStyle, revertSnap)
 	applyRules := func(rules []Rule, important bool, rank int8) {
-		layers.applyRules(rules, important, importantProps, nil, func(property string) {
+		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
+			collector.recordNameScope(finalStyle, property, rule)
 		})
 	}
-	applyRules(allRules, false, cascadeRankAuthorNormal)
+
+	// Inline styles have highest specificity (specificity = 1000).
+	// CSS Cascade 5 §6.4.1 step 3 places the style-attribute origin between
+	// the unlayered author bucket and the !important author bucket. For
+	// `revert-layer` purposes (CSS Cascade 5 §6.1.3) it is its own
+	// cascade-layer-like origin, so we snapshot the cascade state
+	// IMMEDIATELY before applying its normal declarations — revert-layer in
+	// inline styles then rolls back to that pre-inline state, restoring
+	// the unlayered/layered author value the stylesheets produced
+	// (revert-layer-009).
+	//
+	// An inline normal declaration stays below an author !important one; an
+	// inline !important declaration sorts above it, and joins importantProps
+	// so the animation origin cannot override it either (CascadePriority
+	// with is_inline_style, StyleCascade @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; CSS Cascade 5 §6.4).
+	var inline *DeclarationResult
+	if styleAttr, ok := node.GetAttribute("style"); ok {
+		inline = parseInlineDeclarations(styleAttr, ctx)
+	}
+	var preInlineSnap allShorthandRevertSnapshot
+	applyInline := func(important bool, layerSnap allShorthandRevertSnapshot, rank int8) {
+		applyInlineDeclarations(finalStyle, inline, important, importantProps, func(property string) {
+			finalStyle.setCascadePosition(property, rank)
+			collector.recordNameScope(finalStyle, property, nil)
+		})
+		resolveRevertLayerOnly(finalStyle, revertSnap, layerSnap)
+	}
+
+	// The normal declarations come first, so that the resolver has the start
+	// of every layer. The rules of outer tree scopes, ::part() ones, come
+	// after the style attribute, which belongs to the element's own scope,
+	// and take its rank.
+	outer := slices.IndexFunc(allRules, func(rule Rule) bool { return rule.treeOrder > collector.elementTreeOrder })
+	if outer < 0 {
+		outer = len(allRules)
+	}
+	applyRules(allRules[:outer], false, cascadeRankAuthorNormal)
 	// Any entry left over below (e.g. revert-layer where no layer was
 	// active) goes to the start of the last layer.
 	layerSnap := layers.start
+	if inline != nil {
+		preInlineSnap = snapshotForAllRevert(finalStyle)
+		applyInline(false, preInlineSnap, cascadeRankInlineNormal)
+	}
+	applyRules(allRules[outer:], false, cascadeRankInlineNormal)
 
 	// Apply the !important declarations, in their reversed order
 	// (importantCascadeOrder). Those of an inner tree scope, a :host rule's,
@@ -929,27 +996,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		inner = len(importantRules)
 	}
 	applyRules(importantRules[:inner], true, cascadeRankAuthorImportant)
-
-	// Inline styles have highest specificity (specificity = 1000).
-	// CSS Cascade 5 §6.4.1 step 3 places the style-attribute origin between
-	// the unlayered author bucket and the !important author bucket. For
-	// `revert-layer` purposes (CSS Cascade 5 §6.1.3) it is its own
-	// cascade-layer-like origin, so we snapshot the cascade state
-	// IMMEDIATELY before applying inline declarations — revert-layer in
-	// inline styles then rolls back to that pre-inline state, restoring
-	// the unlayered/layered author value the stylesheets produced
-	// (revert-layer-009).
-	//
-	// An inline normal declaration stays below an author !important one; an
-	// inline !important declaration sorts above it, and joins importantProps
-	// so the animation origin cannot override it either (CascadePriority
-	// with is_inline_style, StyleCascade @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; CSS Cascade 5 §6.4).
-	if styleAttr, ok := node.GetAttribute("style"); ok {
-		inline := parseInlineDeclarations(styleAttr, ctx)
-		preInlineSnap := snapshotForAllRevert(finalStyle)
-		applyInlineDeclarations(finalStyle, inline, importantProps, finalStyle.setCascadePosition)
-		resolveRevertLayerOnly(finalStyle, revertSnap, preInlineSnap)
+	if inline != nil && len(inline.Important) > 0 {
+		applyInline(true, layers.withImportant(preInlineSnap, importantRules, &collector), cascadeRankInlineImportant)
 	}
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
@@ -998,7 +1046,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// declarations / inline style) into finalStyle by this point. With a
 	// timeline, calculateAnimationUpdate supplies each animation's local
 	// time; without one every animation samples at 0, as ApplyAnimations does.
-	anims := resolveAnimations(finalStyle, collectKeyframesMaps(elementScope.activeStyleSheets))
+	anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
 	var localTimes []float64
 	baseDisplayNone := finalStyle.GetDisplay() == DisplayNone
 	if timeline != nil {
@@ -1859,9 +1907,9 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		skipContainerQueries: true,
 		viewportWidth:        viewportWidth,
 		viewportHeight:       viewportHeight,
+		documentSheets:       stylesheets,
 	}
-	elementScope := scopedResolverFor(node, stylesheets, viewportWidth, viewportHeight)
-	matchAuthorRules(&collector, elementScope)
+	matchAuthorRules(&collector)
 	allRules := collector.result
 
 	// Track which properties have been set with !important
@@ -1974,8 +2022,9 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// though :visited pseudo-elements are unusual (typically pseudo-elements
 	// don't combine with :visited in practice).
 	applyRules := func(rules []Rule, important bool, rank int8) {
-		layers.applyRules(rules, important, importantProps, pseudoAllowed, func(property string) {
+		layers.applyRules(rules, important, importantProps, pseudoAllowed, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
+			collector.recordNameScope(finalStyle, property, rule)
 			recordPseudoAuthor(property)
 		})
 	}
@@ -2099,7 +2148,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
-	if anims := resolveAnimations(finalStyle, collectKeyframesMaps(elementScope.activeStyleSheets)); len(anims) > 0 {
+	if anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle))); len(anims) > 0 {
 		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
 		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}

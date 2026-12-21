@@ -20,36 +20,42 @@ const slottedPseudoElementName = "slotted"
 // kShadowSlot relation ties to the slot's compound
 // (parser/css_selector_parser.cc:69-70, :1897-1915).
 func cutSlotted(selectorStr string) (rest, argument string) {
-	if !strings.Contains(selectorStr, "::") {
+	before, argument, after, ok := cutPseudoElementFunction(selectorStr, slottedPseudoElementName)
+	if !ok {
 		return selectorStr, ""
+	}
+	return before + after, argument
+}
+
+// cutPseudoElementFunction splits a selector around its first `::name(`
+// function: before is what precedes it, `*` for a compound of nothing else,
+// and after what follows its `)`.
+func cutPseudoElementFunction(selectorStr, name string) (before, argument, after string, ok bool) {
+	if !strings.Contains(selectorStr, "::") {
+		return "", "", "", false
 	}
 	start, open := -1, -1
 	walkTopLevel(selectorStr, func(i int) bool {
 		if strings.HasPrefix(selectorStr[i:], "::") {
-			if end := pseudoElementNameEnd(selectorStr, i+2); isSlottedFunction(selectorStr[i+2:end], selectorStr[end:]) {
+			end := pseudoElementNameEnd(selectorStr, i+2)
+			if strings.HasPrefix(selectorStr[end:], "(") && strings.EqualFold(unescapeName(selectorStr[i+2:end]), name) {
 				start, open = i, end
 			}
 		}
 		return start < 0
 	})
 	if start < 0 {
-		return selectorStr, ""
+		return "", "", "", false
 	}
 	argument, end := pseudoElementArgument(selectorStr, open)
-	before := trimCSSSpace(selectorStr[:start])
+	before = trimCSSSpace(selectorStr[:start])
 	if len(before) < start {
 		before += " "
 	}
 	if before == "" || strings.IndexByte(" >+~", before[len(before)-1]) >= 0 {
 		before += "*"
 	}
-	return before + selectorStr[end:], argument
-}
-
-// isSlottedFunction reports whether name, the name of a pseudo-element, and
-// what follows it are a `slotted(`.
-func isSlottedFunction(name, rest string) bool {
-	return strings.HasPrefix(rest, "(") && strings.EqualFold(unescapeName(name), slottedPseudoElementName)
+	return before, argument, selectorStr[end:], true
 }
 
 // isValidSlotted reports whether the ::slotted() at sel[start], whose `(` is

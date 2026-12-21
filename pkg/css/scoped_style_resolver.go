@@ -26,7 +26,12 @@ type scopedStyleResolver struct {
 // documentSheets is the document scope's active sheets, which the callers
 // hold; those of a shadow tree are looked up from the scope.
 func scopedResolverFor(element *html.Node, documentSheets []*Stylesheet, viewportWidth, viewportHeight float64) *scopedStyleResolver {
-	scope := element.OriginatingTreeScope()
+	return treeScopeResolver(element.OriginatingTreeScope(), documentSheets, viewportWidth, viewportHeight)
+}
+
+// treeScopeResolver returns the resolver of scope; see scopedResolverFor for
+// documentSheets.
+func treeScopeResolver(scope *html.TreeScope, documentSheets []*Stylesheet, viewportWidth, viewportHeight float64) *scopedStyleResolver {
 	if scope != nil && scope.RootNode().IsShadowRoot() {
 		return shadowTreeResolver(scope, viewportWidth, viewportHeight)
 	}
@@ -69,6 +74,30 @@ func (r *scopedStyleResolver) collectMatchingShadowHostRules(c *elementRuleColle
 // CollectMatchingSlottedRules (resolver/scoped_style_resolver.cc:323-329).
 func (r *scopedStyleResolver) collectMatchingSlottedRules(c *elementRuleCollector) {
 	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope, takes: (*Rule).isSlotted})
+}
+
+// collectMatchingPartPseudoRules mirrors ScopedStyleResolver::
+// CollectMatchingPartPseudoRules (resolver/scoped_style_resolver.cc:331-341).
+func (r *scopedStyleResolver) collectMatchingPartPseudoRules(c *elementRuleCollector, names *partNames) {
+	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope, takes: (*Rule).isPart, partNames: names})
+}
+
+// findKeyframesMaps returns the @keyframes that an animation name of the
+// element is looked up in. The name is one of nameScope, the tree scope
+// of the declaration that gave it, and of no other; only in a scope with no
+// sheets is it one of the shadow tree element hosts or of its own scope.
+// Mirrors the choice of resolvers in StyleResolver::FindKeyframesRule
+// (resolver/style_resolver.cc:2687-2716).
+func (c *elementRuleCollector) findKeyframesMaps(nameScope *html.TreeScope) []map[string][]KeyframeRule {
+	if resolver := treeScopeResolver(nameScope, c.documentSheets, c.viewportWidth, c.viewportHeight); len(resolver.activeStyleSheets) > 0 {
+		return collectKeyframesMaps(resolver.activeStyleSheets)
+	}
+	maps := collectKeyframesMaps(scopedResolverFor(c.element, c.documentSheets, c.viewportWidth, c.viewportHeight).activeStyleSheets)
+	if hosted := shadowHostResolverFor(c.element, c.viewportWidth, c.viewportHeight); hosted != nil {
+		// resolveAnimations searches from the end.
+		maps = append(maps, collectKeyframesMaps(hosted.activeStyleSheets)...)
+	}
+	return maps
 }
 
 // layerOrder is the layer order of the scope's sheets (cascade_layer_map_).
