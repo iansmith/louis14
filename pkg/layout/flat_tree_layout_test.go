@@ -1,0 +1,138 @@
+package layout
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+)
+
+// layoutTreeOfShadowPage builds the layout tree of page after attaching to each host of shadows, by
+// its id, an open shadow root holding the given markup. It returns the
+// layout tree of the <body>: "tag(children)" for an element and its text for
+// a text node, white space and anonymous boxes left out.
+func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) string {
+	t.Helper()
+	doc, err := html.Parse(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, shadow := range shadows {
+		root, message := doc.AttachShadow(doc.Root.ElementByID(shadow[0]), html.ShadowRootInit{Mode: "open"})
+		if message != "" {
+			t.Fatalf("AttachShadow(#%s): %s", shadow[0], message)
+		}
+		nodes, err := html.ParseFragment(shadow[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			root.RootNode().AddChild(n)
+		}
+	}
+	builder := &LayoutTreeBuilder{
+		styles:        css.ApplyStylesToDocument(doc, 800, 600),
+		stylesheets:   css.ActiveDocumentStylesheets(doc, 800, 600),
+		viewportWidth: 800, viewportHeight: 600,
+		document: doc,
+	}
+	return dumpLayoutTree(builder.BuildLayoutTree(findDOMElement(doc.Root, byTag("body"))).Children())
+}
+
+func dumpLayoutTree(nodes []*LayoutInputNode) string {
+	var parts []string
+	for _, n := range nodes {
+		children := dumpLayoutTree(n.Children())
+		switch {
+		case n.IsText():
+			parts = append(parts, strings.TrimSpace(n.DOMNode.Text))
+		case n.DOMNode != nil:
+			parts = append(parts, n.DOMNode.TagName+"("+children+")")
+		default:
+			parts = append(parts, children)
+		}
+	}
+	return strings.Join(slices.DeleteFunc(parts, func(s string) bool { return s == "" }), "|")
+}
+
+// Boxes are built from the flat tree: a host's box holds its shadow tree, a
+// slot's its assigned nodes, and a host's child that no slot takes has none
+// (Element::AttachLayoutTree and ContainerNode::AttachLayoutTree over
+// NodeTraversal and the shadow root, HTMLSlotElement::AttachLayoutTree,
+// third_party/blink/renderer/core/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestBoxesFollowTheFlatTree(t *testing.T) {
+	for _, c := range []struct {
+		name, page string
+		shadows    [][2]string
+		want       string
+	}{
+		{"shadow tree for light children",
+			`<div id="host"><b>light</b></div>`,
+			[][2]string{{"host", `<i>shadow</i>`}},
+			"div(i(shadow))"},
+		{"slot takes its nodes, the rest have no box",
+			`<div id="host"><b slot="s">one</b><u>two</u></div>`,
+			[][2]string{{"host", `<i>shadow</i><slot name="s"></slot>`}},
+			"div(i(shadow)|b(one))"},
+		{"fallback content",
+			`<div id="host"></div>`,
+			[][2]string{{"host", `<slot><i>fallback</i></slot>`}},
+			"div(i(fallback))"},
+		{"inline slot has a box",
+			`<div id="host"><b>one</b></div>`,
+			[][2]string{{"host", `<slot style="display: inline"></slot>`}},
+			"div(slot(b(one)))"},
+		{"display: contents host",
+			`<div><span id="host" style="display: contents"><b>light</b></span><i>after</i></div>`,
+			[][2]string{{"host", `<u>shadow</u>`}},
+			"div(u(shadow)|i(after))"},
+		{"::before and ::after of the host",
+			`<style>#host::before { content: "x" } #host::after { content: "y" }</style><div id="host"><b>light</b></div>`,
+			[][2]string{{"host", `<i>shadow</i>`}},
+			"div(::before(x)|i(shadow)|::after(y))"},
+		{"nested hosts",
+			`<div id="host"><div id="inner">light</div></div>`,
+			[][2]string{{"host", `<slot></slot>`}, {"inner", `<i>deep</i><slot></slot>`}},
+			"div(div(i(deep)|light))"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := layoutTreeOfShadowPage(t, c.page, c.shadows...); got != c.want {
+				t.Errorf("the tree is %s, want %s", got, c.want)
+			}
+		})
+	}
+}
+
+// Counters and list items are counted along the flat tree
+// (LayoutTreeBuilderTraversal in CountersAttachmentContext,
+// core/css/counters_attachment_context.cc:24-31, :138-184, :505-506, and in
+// ListItemOrdinal, core/html/list_item_ordinal.cc:84-145, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCountersFollowTheFlatTree(t *testing.T) {
+	const items = `<style>#host { counter-reset: c } p { counter-increment: c } p::before { content: counter(c) }
+		ol { list-style-position: inside } </style>`
+	for _, c := range []struct {
+		name, page string
+		shadow     string
+		want       string
+	}{
+		// The slots show the light children in another order than the DOM's.
+		{"counter()",
+			items + `<div id="host"><p slot="b">B</p><p slot="a">A</p></div>`,
+			`<slot name="a"></slot><slot name="b"></slot>`,
+			"div(p(::before(1)|A)|p(::before(2)|B))"},
+		{"reversed counter",
+			items + `<div id="host" style="counter-reset: reversed(c)"><p slot="b" style="counter-increment: c -1">B</p><p style="counter-increment: c -1">none</p><p slot="a" style="counter-increment: c -1">A</p></div>`,
+			`<slot name="a"></slot><slot name="b"></slot>`,
+			"div(p(::before(2)|A)|p(::before(1)|B))"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if got := layoutTreeOfShadowPage(t, c.page, [2]string{"host", c.shadow}); got != c.want {
+				t.Errorf("the tree is %s, want %s", got, c.want)
+			}
+		})
+	}
+}
