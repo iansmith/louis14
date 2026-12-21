@@ -237,9 +237,7 @@ var nestedRubySides = []struct {
 type nestedRubyRects struct{ line, outerText, marker fragRect }
 
 // layoutNestedRuby lays out, in 16px/1 Ahem, a ruby alone and the same ruby
-// with a ruby for its base, with the given ruby-position styles. The nested
-// column itself is not drawn yet (emitSubLineTextFragments), so the tests
-// read what is around it.
+// with a ruby for its base, with the given ruby-position styles.
 func layoutNestedRuby(t *testing.T, inner, outer string) (single, nested nestedRubyRects) {
 	t.Helper()
 	rects := func(base string) nestedRubyRects {
@@ -269,13 +267,7 @@ func layoutNestedRuby(t *testing.T, inner, outer string) (single, nested nestedR
 // One ruby line of 8px Ahem is h tall, so a single ruby makes the line
 // 16 + h. Two levels make it 16 + 2h whatever sides they are on, and the
 // outer annotation is one ruby line further from the base.
-//
-// Laid out with rubyNestedColumnsEnabled, which says why it is off;
-// TestNestedRuby_NotPlacedUntilEmitted pins what a layout gets meanwhile.
 func TestNestedRuby_EveryLevelGrowsTheLine(t *testing.T) {
-	enabled := rubyNestedColumnsEnabled
-	rubyNestedColumnsEnabled = true
-	t.Cleanup(func() { rubyNestedColumnsEnabled = enabled })
 	for _, tc := range nestedRubySides {
 		t.Run(tc.name, func(t *testing.T) {
 			single, nested := layoutNestedRuby(t, tc.inner, tc.outer)
@@ -288,22 +280,6 @@ func TestNestedRuby_EveryLevelGrowsTheLine(t *testing.T) {
 			}
 			if want := single.outerText.y + tc.outerLines*h; nested.outerText.y != want {
 				t.Errorf("outer annotation y = %v, want %v", nested.outerText.y, want)
-			}
-		})
-	}
-}
-
-// TestNestedRuby_NotPlacedUntilEmitted pins a stand-in, not Blink's result:
-// a ruby in a ruby base is not drawn (emitSubLineTextFragments, LOU-1201),
-// and until it is its annotation has no ruby line
-// (rubyNestedColumnsEnabled), so the outer annotation and the line are
-// where the outer ruby alone has them.
-// TestNestedRuby_EveryLevelGrowsTheLine has Blink's result.
-func TestNestedRuby_NotPlacedUntilEmitted(t *testing.T) {
-	for _, tc := range nestedRubySides {
-		t.Run(tc.name, func(t *testing.T) {
-			if single, nested := layoutNestedRuby(t, tc.inner, tc.outer); nested != single {
-				t.Errorf("line, outer annotation and #m at %+v; want those of the outer ruby alone, %+v", nested, single)
 			}
 		})
 	}
@@ -443,7 +419,7 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 		return rubyTestColumn(rubyTestLine(rubyTestText()), position, rubyTestLine(rubyTestText()))
 	}
 	build := func(results ...InlineItemResult) (columnList []*LogicalRubyColumn, unannotated []rubyBaseEmHeight) {
-		return (&logicalRubyColumnBuilder{nestedColumns: true}).build(rubyTestLine(results...), lineBaselineShifts{})
+		return (&logicalRubyColumnBuilder{}).build(rubyTestLine(results...), lineBaselineShifts{})
 	}
 	expectLevels := func(t *testing.T, columnList []*LogicalRubyColumn, want ...string) {
 		t.Helper()
@@ -540,20 +516,6 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 		expectLevels(t, columnList, "[]x0", "[-1]x1", "[1]x1")
 	})
 
-	// Without nestedColumns only the columns of the line itself are made,
-	// and a column in a base or annotation line is one item of it.
-	t.Run("nested columns off", func(t *testing.T) {
-		around := rubyTestColumn(rubyTestLine(plain(under)), over, rubyTestLine(rubyTestText(), plain(over)))
-		columnList, unannotated := (&logicalRubyColumnBuilder{}).build(rubyTestLine(around, rubyTestColumn(rubyTestLine(plain(over)), over, nil)), lineBaselineShifts{})
-		if len(columnList) != 1 || len(columnList[0].rubyColumnList) != 0 || columnList[0].size != 3 {
-			t.Fatalf("columns %+v: want the outer column alone, over its two placeholders and one item", columnList)
-		}
-		expectLevels(t, columnList, "[]x0", "[1]x1")
-		if len(unannotated) != 1 {
-			t.Errorf("%d unannotated bases, want 1", len(unannotated))
-		}
-	})
-
 	// A column without an annotation has no LogicalRubyColumn; the columns
 	// of its base are those of the line. Only one that is a result of the
 	// line itself is held as an unannotated base (PlaceLines).
@@ -577,10 +539,6 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 // logical_line_builder.cc:598-600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 // ComputeLogicalLineEmHeight, ruby_utils.cc:955-973 @ the same SHA). 32px
 // Ahem has an em height of 26 over the baseline and 6 under it.
-//
-// Without nestedColumns such a column adds nothing to either, as before
-// LOU-1235: it is not drawn, so the outer annotation must not be placed
-// around it and its ruby line must not hold room for it.
 func TestRubyEmHeight_NestedColumns(t *testing.T) {
 	fc := text.DefaultFontConfig()
 	big := newFontTestStyle(fc, map[string]string{"font-family": "Ahem", "font-size": "32px"})
@@ -592,28 +550,16 @@ func TestRubyEmHeight_NestedColumns(t *testing.T) {
 	outer := rubyTestColumn(rubyTestLine(nested()), RubyPositionOver, rubyTestLine(nested()))
 
 	bigHeight := text.FontHeight{Ascent: 26, Descent: 6}
-	for _, tc := range []struct {
-		name           string
-		nestedColumns  bool
-		wantBase       rubyBaseEmHeight
-		wantAnnotation text.FontHeight
-	}{
-		{"nested columns on", true, rubyBaseEmHeight{FontHeight: bigHeight, hasHeight: true}, bigHeight},
-		{"nested columns off", false, rubyBaseEmHeight{}, text.FontHeight{}},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			builder := logicalRubyColumnBuilder{wdm: NewWritingDirectionMode(big), fonts: fc, nestedColumns: tc.nestedColumns}
-			columnList, _ := builder.build(rubyTestLine(outer), lineBaselineShifts{})
-			if len(columnList) == 0 || columnList[0].column != outer.RubyColumn {
-				t.Fatalf("columns %+v: want the outer column first", columnList)
-			}
-			if got := columnList[0].baseEmHeight; got != tc.wantBase {
-				t.Errorf("base em height = %+v, want %+v", got, tc.wantBase)
-			}
-			if got := columnList[0].annotationEmHeight; got != tc.wantAnnotation {
-				t.Errorf("annotation em height = %+v, want %+v", got, tc.wantAnnotation)
-			}
-		})
+	builder := logicalRubyColumnBuilder{wdm: NewWritingDirectionMode(big), fonts: fc}
+	columnList, _ := builder.build(rubyTestLine(outer), lineBaselineShifts{})
+	if len(columnList) == 0 || columnList[0].column != outer.RubyColumn {
+		t.Fatalf("columns %+v: want the outer column first", columnList)
+	}
+	if got, want := columnList[0].baseEmHeight, (rubyBaseEmHeight{FontHeight: bigHeight, hasHeight: true}); got != want {
+		t.Errorf("base em height = %+v, want %+v", got, want)
+	}
+	if got := columnList[0].annotationEmHeight; got != bigHeight {
+		t.Errorf("annotation em height = %+v, want %+v", got, bigHeight)
 	}
 }
 
