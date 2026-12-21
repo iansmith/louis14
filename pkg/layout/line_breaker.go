@@ -2963,6 +2963,14 @@ func canMergeShapingContext(a, b *InlineItem) bool {
 	if a.Style.GetFontSelectionRequest() != b.Style.GetFontSelectionRequest() {
 		return false
 	}
+	// Upright and rotated characters are shaped apart, as the segments of
+	// Blink's InlineNode::SegmentFontOrientation are; see
+	// InlineItemsData.segmentFontOrientation.
+	aOrientation, _ := a.Style.Get("text-orientation")
+	bOrientation, _ := b.Style.Get("text-orientation")
+	if (aOrientation == "upright") != (bOrientation == "upright") {
+		return false
+	}
 	aFamily, _ := a.Style.Get("font-family")
 	bFamily, _ := b.Style.Get("font-family")
 	if aFamily != bFamily {

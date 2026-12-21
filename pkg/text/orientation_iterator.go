@@ -1,0 +1,65 @@
+package text
+
+import "unicode"
+
+// RenderOrientation is how the characters of a run of vertical text under
+// text-orientation: mixed are drawn. Mirrors OrientationIterator::
+// RenderOrientation (platform/fonts/orientation_iterator.h:19-23 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type RenderOrientation uint8
+
+const (
+	// OrientationKeep: upright.
+	OrientationKeep RenderOrientation = iota
+	// OrientationRotateSideways: rotated 90° clockwise.
+	OrientationRotateSideways
+)
+
+// OrientationIterator cuts text into runs of one RenderOrientation. Mirrors
+// OrientationIterator (platform/fonts/orientation_iterator.cc:13-48 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type OrientationIterator struct {
+	text   string
+	offset int
+}
+
+func NewOrientationIterator(text string) *OrientationIterator {
+	return &OrientationIterator{text: text}
+}
+
+// Consume returns the end of the next run, a byte offset, and its
+// orientation; ok is false at the end of the text. A character that extends
+// a grapheme stays in the run of the one before it.
+func (it *OrientationIterator) Consume() (limit int, orientation RenderOrientation, ok bool) {
+	for i, r := range it.text[it.offset:] {
+		if ok && isGraphemeExtended(r) {
+			continue
+		}
+		next := OrientationRotateSideways
+		if IsUprightInMixedVertical(r) {
+			next = OrientationKeep
+		}
+		if ok && next != orientation {
+			it.offset += i
+			return it.offset, orientation, true
+		}
+		orientation, ok = next, true
+	}
+	it.offset = len(it.text)
+	return it.offset, orientation, ok
+}
+
+// IsUprightInMixedVertical reports whether r is upright under
+// text-orientation: mixed: its Vertical_Orientation is not R. Mirrors
+// Character::IsUprightInMixedVertical (platform/text/character.cc:93-99 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func IsUprightInMixedVertical(r rune) bool {
+	return unicode.Is(uprightInMixedVertical, r)
+}
+
+// isGraphemeExtended reports the Unicode property Grapheme_Extend, which
+// UAX #44 derives from these three (Character::IsGraphemeExtended,
+// platform/text/character.h @ the same SHA).
+func isGraphemeExtended(r rune) bool {
+	return unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
+}

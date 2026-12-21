@@ -25,7 +25,7 @@ func TestOrientationIterator(t *testing.T) {
 		{"あ\u3099い", []run{{"あ\u3099い", keep}}},
 		{"A\u0301", []run{{"A\u0301", rotate}}},
 		{"A\u20DD", []run{{"A\u20DD", rotate}}}, // an extender that is upright itself
-		{"「漢」、。", []run{{"「漢」、。", keep}}}, // Tr, U, Tr, Tu, Tu
+		{"「漢」、。", []run{{"「漢」、。", keep}}},       // Tr, U, Tr, Tu, Tu
 		{"Ａ１©x", []run{{"Ａ１©", keep}, {"x", rotate}}},
 		{"ｱｲ", []run{{"ｱｲ", rotate}}}, // halfwidth Katakana
 		{"\u1820𠀀", []run{{"\u1820", rotate}, {"𠀀", keep}}},
