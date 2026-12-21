@@ -1,5 +1,24 @@
 package layout
 
+import "louis14/pkg/css"
+
+// RubyPosition is blink::RubyPosition: the side of its base a ruby annotation
+// is on.
+type RubyPosition int
+
+const (
+	RubyPositionOver RubyPosition = iota
+	RubyPositionUnder
+)
+
+// rubyPositionOf is the side the annotations of a ruby with style go on.
+func rubyPositionOf(style *css.Style) RubyPosition {
+	if style != nil && style.IsRubyPositionUnder() {
+		return RubyPositionUnder
+	}
+	return RubyPositionOver
+}
+
 // InlineItemResultRubyColumn is the per-column payload attached to the
 // single InlineItemResult that the LineBreaker emits for a ruby column.
 // It carries the base sub-LineInfo and one annotation sub-LineInfo per
@@ -11,9 +30,9 @@ package layout
 // rather than alongside the other ruby utilities in `ruby_utils.h`.
 // Vetted against Chromium main @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 //
-// Phase 2 supports the single-level case (`[]` base, `[1]` over /
+// Only the single-level case is supported (`[]` base, `[1]` over /
 // `[-1]` under). The multi-level RubyLevel path model (`[1,-1]`,
-// `[-2]`, …) is Phase 11.
+// `[-2]`, …) is not ported.
 type InlineItemResultRubyColumn struct {
 	// BaseLine is the sub-LineInfo for the column's base content.
 	BaseLine *LineInfo
@@ -23,6 +42,13 @@ type InlineItemResultRubyColumn struct {
 	// `<rt>`), which the LineBreaker dispatch skips outright (mirrors
 	// `line_breaker.cc:1082-1093`).
 	AnnotationLines []*LineInfo
+
+	// PositionList is the side of the base each annotation line is on,
+	// parallel to AnnotationLines: InlineItemResultRubyColumn::position_list,
+	// the ruby-position of the ruby the annotation belongs to
+	// (LineBreaker::AddRubyColumnResult, line_breaker.cc:3599-3603 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	PositionList []RubyPosition
 
 	// StartIndex is the index into InlineItemsData.Items of the
 	// InlineItemOpenRubyColumn that opened this column. Used by
@@ -35,4 +61,43 @@ type InlineItemResultRubyColumn struct {
 	// `ruby_size = MaxLineWidth(base, annotations)` in
 	// `line_breaker.cc:3278-3449` HandleRuby).
 	InlineSize float64
+
+	// EndOverhang is how far `ruby-overhang: spaces` has let the column's
+	// annotation overhang the white space after it, which the next column's
+	// start overhang must not reach into: InlineItemResultRubyColumn::
+	// end_overhang (CommitPendingEndOverhang, ruby_utils.cc:621;
+	// GetOverhang, :335-341, :430-432 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	EndOverhang float64
+
+	// baseInlineStartMargin and baseInlineEndMargin are the overhang
+	// applied on each side of the column, zero or negative: the
+	// margins.inline_start of the base line's first ruby-line placeholder
+	// and the margins.inline_end of its last (LineBreaker::
+	// AddRubyColumnResult, line_breaker.cc:3622-3635;
+	// CommitPendingEndOverhang, ruby_utils.cc:565, :625 @ same SHA), which
+	// LogicalLineBuilder::HandleItemResults turns into the placeholders'
+	// offset and size (logical_line_builder.cc:297-309). louis14's sub-line
+	// emitter skips placeholders, and its line box is laid out from the
+	// results' sizes where Blink moves position_, so the column carries
+	// them: the column's InlineItemResult is resultInlineSize(InlineSize)
+	// wide, and its content starts baseInlineStartMargin before it.
+	baseInlineStartMargin, baseInlineEndMargin float64
+}
+
+// resultInlineSize is the inline size of the InlineItemResult of a column
+// whose base and annotation lines are width wide: less by the overhang
+// applied on each side.
+func (c *InlineItemResultRubyColumn) resultInlineSize(width float64) float64 {
+	return width + c.baseInlineStartMargin + c.baseInlineEndMargin
+}
+
+// lineLeftMargin is the overhang margin on the column's line-left side in a
+// line whose base direction is dir: how far, zero or negative, the column's
+// content starts before the column's InlineItemResult.
+func (c *InlineItemResultRubyColumn) lineLeftMargin(dir Direction) float64 {
+	if dir == DirectionRTL {
+		return c.baseInlineEndMargin
+	}
+	return c.baseInlineStartMargin
 }

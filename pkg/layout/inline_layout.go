@@ -1041,7 +1041,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			// surface it here (with its inline CB from positionedInlineMap) before
 			// the column advances the inline cursor below — otherwise it is dropped.
 			if r.RubyColumn != nil {
-				surfaceRubyColumnOOFCandidates(r.RubyColumn, wdm, inlinePos, blockOffset, positionedInlineMap, addLineOOF)
+				surfaceRubyColumnOOFCandidates(r.RubyColumn, wdm, inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection), blockOffset, positionedInlineMap, addLineOOF)
 			}
 			if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
 				oofStyle := r.Item.Style
@@ -1955,6 +1955,10 @@ var firstLineAllowedProperties = []string{
 	// Blink/Firefox extension: opacity on ::first-line. CSS Pseudo 4 omits
 	// it from the allow-list, but every shipping engine honors it.
 	"opacity",
+	// Blink extension: `valid_for_first_line: true` on ruby-position
+	// (core/css/css_properties.json5:7794-7803 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"ruby-position",
 }
 
 // mergeFirstLineStyle returns base with the allowed ::first-line properties
@@ -2099,115 +2103,157 @@ func applyFirstLineStyles(line *LineInfo, firstLineStyle, containerStyle *css.St
 	if firstLineStyle == nil {
 		return
 	}
-
-	// Apply overrides to each item on the line that has a style. Write into
-	// the per-result Style override field; never mutate r.Item.Style itself.
-	// mergeFirstLineStyleExcept clones the base, applies the allowed ::first-line
-	// properties (minus the per-item skip set), and re-resolves the merged
-	// font's metric caches — so the per-result style reports the first-line
-	// font-size for both metrics and glyph rasterization (GetUsedFontSize). It
-	// returns the base unchanged when no allowed property is overridden, so the
-	// per-result Style stays nil in that case (EffectiveStyle falls back to
-	// Item.Style).
-	//
-	// CSS Pseudo-4 §3.2.1: the ::first-line box behaves like an inline-level
-	// element, so its properties reach descendants only via INHERITANCE.
-	// Blink models this by re-resolving every inline on the first line with
-	// its parent's first-line style as the inheritance parent
-	// (StyleRequest(kPseudoIdFirstLineInherited, parent_first_line_style),
-	// LayoutObject::FirstLineStyleWithoutFallback, layout_object.cc:4386-4404
-	// @ Chromium 906a32d8634edf17db094507908f439bd9b52de5). Two consequences
-	// the frame stack below mirrors:
-	//
-	//   - an element's own cascaded declaration outranks the inherited
-	//     ::first-line value (firstLineDeclaredProps / Style.CascadedProps);
-	//   - once an element declares a property, its whole inline subtree
-	//     inherits THAT value, not the ::first-line value — the property is
-	//     "blocked" for every nested descendant
-	//     (first-line-change-inline-color-nested.html).
-	//
-	// Each frame carries the blocked set accumulated from the container down
-	// to that element; an item's skip set is its element's blocked set. The
-	// stack is seeded from openInlineStack (inline elements still open from
-	// prior content) over the container style, then tracks open/close tags.
-	type frame struct {
-		style   *css.Style
-		blocked map[string]bool
-		// merged memoizes mergeFirstLineStyleExcept per base style at this
-		// frame: items of one element commonly repeat (open/text/close), and
-		// the merge clones + re-resolves font metrics on each call.
-		merged map[*css.Style]*css.Style
-	}
-	// pushFrame opens the frame of an inline box. vertical-align is not
-	// inherited, so the ::first-line's value never reaches an inline box on
-	// the line: the box's first-line style takes from its parent's only what
-	// it inherits, and its text takes the box's
-	// (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
-	// layout_object.cc:4384-4407 and :4324-4328 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So it is blocked for every
-	// inline box, as if declared. The other non-inherited ::first-line
-	// properties (background, text-decoration, opacity) are still merged
-	// into the boxes' styles: louis14 paints and propagates those from them.
-	pushFrame := func(stack []frame, style *css.Style) []frame {
-		top := stack[len(stack)-1]
-		blocked := top.blocked
-		declared := firstLineDeclaredProps(style, top.style, firstLineStyle)
-		if len(declared) > 0 || !blocked["vertical-align"] {
-			// Copy-on-extend: frames share the parent's blocked map unless
-			// this element adds to it (the map doubles as a merge-cache key).
-			blocked = make(map[string]bool, len(top.blocked)+len(declared)+1)
-			for p := range top.blocked {
-				blocked[p] = true
-			}
-			for p := range declared {
-				blocked[p] = true
-			}
-			blocked["vertical-align"] = true
-		}
-		return append(stack, frame{style: style, blocked: blocked})
-	}
-	stack := make([]frame, 1, len(openInlineStack)+4)
-	stack[0] = frame{style: containerStyle}
+	// The resolver is seeded from openInlineStack (inline elements still
+	// open from prior content) over the container style, then tracks the
+	// line's open and close tags.
+	resolver := newFirstLineStyleResolver(firstLineStyle, containerStyle, fonts)
 	for _, open := range openInlineStack {
 		if open != nil && open.Style != nil {
-			stack = pushFrame(stack, open.Style)
+			resolver.open(open.Style)
 		}
 	}
-
-	for i := range line.Results {
-		r := &line.Results[i]
-		if r.Item == nil || r.Item.Style == nil || r.Item.inAnonymousInline {
-			// Items in an anonymous inline take no ::first-line style (see
-			// InlineItem.inAnonymousInline). Its Open/CloseTag pair is
-			// skipped together, so the frame stack stays balanced.
-			continue
-		}
-		// An open tag pushes its frame FIRST so the element's own item (and
-		// its text/close items) all see the same blocked set — the element's
-		// own declarations keep their base values through the skip.
-		if r.Item.Type == InlineItemOpenTag {
-			stack = pushFrame(stack, r.Item.Style)
-		}
-		// Only apply to text items and open/close tags (inline spans).
-		switch r.Item.Type {
-		case InlineItemText, InlineItemOpenTag, InlineItemCloseTag:
-			top := &stack[len(stack)-1]
-			merged, ok := top.merged[r.Item.Style]
-			if !ok {
-				merged = mergeFirstLineStyleExcept(r.Item.Style, firstLineStyle, top.blocked, fonts)
-				if top.merged == nil {
-					top.merged = make(map[*css.Style]*css.Style, 1)
+	var apply func(results []InlineItemResult)
+	apply = func(results []InlineItemResult) {
+		for i := range results {
+			r := &results[i]
+			if r.Item == nil {
+				continue
+			}
+			style := resolver.visit(r.Item)
+			// A ruby column's result does not carry its ruby's style: the
+			// ruby's open and close tags do.
+			if r.Item.Type != InlineItemOpenRubyColumn && style != r.Item.Style {
+				r.Style = style
+			}
+			// The base and annotation lines of a ruby column are on the
+			// first line with it; they inherit through the frames open at
+			// the column.
+			if column := r.RubyColumn; column != nil {
+				if column.BaseLine != nil {
+					apply(column.BaseLine.Results)
 				}
-				top.merged[r.Item.Style] = merged
+				for _, anno := range column.AnnotationLines {
+					if anno != nil {
+						apply(anno.Results)
+					}
+				}
 			}
-			if merged != r.Item.Style {
-				r.Style = merged
-			}
-		}
-		if r.Item.Type == InlineItemCloseTag && len(stack) > 1 {
-			stack = stack[:len(stack)-1]
 		}
 	}
+	apply(line.Results)
+}
+
+// firstLineStyleResolver gives the items of a first formatted line their
+// ::first-line styles, visited in document order.
+//
+// CSS Pseudo-4 §3.2.1: the ::first-line box behaves like an inline-level
+// element, so its properties reach descendants only via INHERITANCE.
+// Blink models this by re-resolving every inline on the first line with
+// its parent's first-line style as the inheritance parent
+// (StyleRequest(kPseudoIdFirstLineInherited, parent_first_line_style),
+// LayoutObject::FirstLineStyleWithoutFallback, core/layout/
+// layout_object.cc:4384-4407 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Two consequences the frame stack mirrors:
+//
+//   - an element's own cascaded declaration outranks the inherited
+//     ::first-line value (firstLineDeclaredProps / Style.CascadedProps);
+//   - once an element declares a property, its whole inline subtree
+//     inherits THAT value, not the ::first-line value — the property is
+//     "blocked" for every nested descendant
+//     (first-line-change-inline-color-nested.html).
+type firstLineStyleResolver struct {
+	firstLineStyle *css.Style
+	fonts          text.FontConfig
+	stack          []firstLineFrame
+}
+
+// firstLineFrame is one open element of a firstLineStyleResolver.
+type firstLineFrame struct {
+	style *css.Style
+	// blocked is the properties declared from the container down to this
+	// element; it is the skip set of the element's items.
+	blocked map[string]bool
+	// merged memoizes mergeFirstLineStyleExcept per base style at this
+	// frame: items of one element commonly repeat (open/text/close), and
+	// the merge clones + re-resolves font metrics on each call.
+	merged map[*css.Style]*css.Style
+}
+
+// newFirstLineStyleResolver starts at the block container with
+// containerStyle, whose ::first-line style is firstLineStyle.
+func newFirstLineStyleResolver(firstLineStyle, containerStyle *css.Style, fonts text.FontConfig) *firstLineStyleResolver {
+	return &firstLineStyleResolver{
+		firstLineStyle: firstLineStyle,
+		fonts:          fonts,
+		stack:          []firstLineFrame{{style: containerStyle}},
+	}
+}
+
+// open opens the frame of an inline box with style.
+//
+// vertical-align is blocked for every inline box, as if declared: it is not
+// inherited, so the ::first-line's value never reaches an inline box on the
+// line. The box's first-line style takes from its parent's only what it
+// inherits, and its text takes the box's
+// (blink::LayoutObject::FirstLineStyleWithoutFallback, core/layout/
+// layout_object.cc:4384-4407 and :4324-4328 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The other non-inherited
+// ::first-line properties (background, text-decoration, opacity) are still
+// merged into the styles of the boxes, which louis14 paints them from.
+func (f *firstLineStyleResolver) open(style *css.Style) {
+	top := f.stack[len(f.stack)-1]
+	blocked := top.blocked
+	declared := firstLineDeclaredProps(style, top.style, f.firstLineStyle)
+	if len(declared) > 0 || !blocked["vertical-align"] {
+		// Copy-on-extend: frames share the parent's blocked map unless
+		// this element adds to it (the map doubles as a merge-cache key).
+		blocked = make(map[string]bool, len(top.blocked)+len(declared)+1)
+		for p := range top.blocked {
+			blocked[p] = true
+		}
+		for p := range declared {
+			blocked[p] = true
+		}
+		blocked["vertical-align"] = true
+	}
+	f.stack = append(f.stack, firstLineFrame{style: style, blocked: blocked})
+}
+
+// visit takes the next item in document order, opens or closes its frame,
+// and returns its first-line style. A text item, an open or close tag and a
+// ruby column's open item (which carries its ruby's style) take the
+// ::first-line style; any other item keeps its own.
+func (f *firstLineStyleResolver) visit(item *InlineItem) *css.Style {
+	if item.Style == nil || item.inAnonymousInline {
+		// Items in an anonymous inline take no ::first-line style (see
+		// InlineItem.inAnonymousInline). Its Open/CloseTag pair is skipped
+		// together, so the frame stack stays balanced.
+		return item.Style
+	}
+	// An open tag pushes its frame FIRST so the element's own item (and its
+	// text/close items) all see the same blocked set — the element's own
+	// declarations keep their base values through the skip.
+	if item.Type == InlineItemOpenTag {
+		f.open(item.Style)
+	}
+	style := item.Style
+	switch item.Type {
+	case InlineItemText, InlineItemOpenTag, InlineItemCloseTag, InlineItemOpenRubyColumn:
+		top := &f.stack[len(f.stack)-1]
+		merged, ok := top.merged[item.Style]
+		if !ok {
+			merged = mergeFirstLineStyleExcept(item.Style, f.firstLineStyle, top.blocked, f.fonts)
+			if top.merged == nil {
+				top.merged = make(map[*css.Style]*css.Style, 1)
+			}
+			top.merged[item.Style] = merged
+		}
+		style = merged
+	}
+	if item.Type == InlineItemCloseTag && len(f.stack) > 1 {
+		f.stack = f.stack[:len(f.stack)-1]
+	}
+	return style
 }
 
 // hasVisibleInlinePaint returns true if an inline element's style has
@@ -2348,9 +2394,9 @@ func createLineBoxEx(
 	rubyLineBox := rubyLineBoxMetrics{ascent: maxAscent, descent: maxDescent}
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	// CSS Ruby Phase 2: grow the line's ascent to contain ruby
-	// annotations (default `ruby-position: over` stacks them above
-	// the base baseline). Mirrors Blink
+	// CSS Ruby Phase 2: grow the line to contain ruby annotations (over
+	// ones stack on the line-over side of the base, `ruby-position: under`
+	// ones on the line-under side). Mirrors Blink
 	// `inline_layout_algorithm.cc:396-418` SetAnnotationBlockStartAdjustment
 	// @ 4883d11fef.
 	//
@@ -2378,37 +2424,36 @@ func createLineBoxEx(
 		}
 		if len(activeRubyColumns) > 0 {
 			rbpc.PlaceLines(activeRubyColumns, columnShifts, rubyLineBox, wdm, fonts, centralBaseline, itemsData.TextContent)
-			// AnnotationMetrics returns (ascent, 0): the descent half is
-			// a Phase 11 stub (`ruby-position: under` not yet supported)
-			// and intentionally ignored here.
-			annoAsc, _ := rbpc.AnnotationMetrics()
+			annoAsc, annoDesc := rbpc.AnnotationMetrics()
 
 			// Mirror Blink's `ComputeAnnotationOverflow` at
 			// `core/layout/inline/ruby_utils.cc:748-810 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
 			// occupy existing half-leading first; the line grows only
-			// by the amount they overflow the line-over side.
+			// by the amount they overflow the side they are on.
 			// Under tall line-heights, the annotation fits inside the
 			// natural leading and the line does not grow at all.
 			//
 			// annoAsc is measured from the baseline: the em height of the
-			// base items of all the line's ruby columns plus the ruby line
+			// base items of the line's over ruby columns plus the ruby line
 			// above it (PlaceLines). If it exceeds the line-over side, grow
-			// that side by the deficit (growLineOverSide: maxAscent, or
-			// maxDescent in vertical-lr).
-			growLineOverSide(annoAsc, wdm, &maxAscent, &maxDescent)
+			// that side by the deficit (growLineSides: maxAscent, or
+			// maxDescent in vertical-lr). annoDesc is the same on the
+			// line-under side, where Blink carries the deficit to the next
+			// line or the end of the block as the line's block-end
+			// annotation overflow (InlineLayoutAlgorithm::
+			// SetAnnotationOverflow, inline_layout_algorithm.cc:981-1016,
+			// same SHA); louis14 grows the line box on both sides.
+			growLineSides(annoAsc, annoDesc, wdm, &maxAscent, &maxDescent)
 		}
 	}
 
 	// CSS Text Decor 3 §3.4: text-emphasis marks occupy block-axis space
 	// like ruby annotations — the line grows only by the amount the mark
 	// overflows the existing half-leading, the same rule as the ruby block
-	// above. Mirrors Blink `InlineBoxState::ComputeEmphasisMarkOutsets`
-	// (`core/layout/inline/inline_box_state.cc:216-229`) feeding
-	// `ComputeAnnotationOverflow` (`core/layout/inline/ruby_utils.cc:748-810`),
-	// both @ 028f13cd82591cc213686dbcd075eebe562e5615. Line-over side only,
-	// regardless of emphasis position — see emphasisMarkAscentFromLine.
-	growLineOverSide(emphasisMarkAscentFromLine(line, wdm, fonts, centralBaseline), wdm, &maxAscent, &maxDescent)
+	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline)
+	growLineSides(emphasisOver, emphasisUnder, wdm, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
 	if lineHeight <= 0 && parentStyle == nil {
@@ -3071,24 +3116,22 @@ func createLineBoxEx(
 			// CSS Ruby Phase 2: paint the base + annotation sub-line
 			// glyphs at the column's current inline position. The
 			// outer line's metrics already include the
-			// annotation contribution on the line-over side (RubyBlockPositionCalculator
+			// annotation contribution on each side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				// The line's annotations are one ruby line: they sit on
-				// the em height of the base items of all the line's ruby
-				// columns, measured from the baseline without line-height
-				// leading, and share one baseline
+				// The line's annotations on one side are one ruby line:
+				// they sit on the em height of the base items of that
+				// side's ruby columns, measured from the baseline without
+				// line-height leading, and share one baseline
 				// (RubyBlockPositionCalculator.PlaceLines).
-				annotationBlockTop := annotationBlockStart(maxAscent, rbpc.baseEmHeightOver, rbpc.rubyLineHeight(), lineHeight, wdm)
 				// The inline boxes the column is in move its base by their
 				// vertical-align; the annotation is on the line's ruby line,
 				// which PlaceLines put past every column's moved base.
 				emitRubyColumnFragments(
 					r.RubyColumn,
-					inlinePos,
+					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
 					maxAscent+baselineShifts.result(i), // base baseline
-					annotationBlockTop,
-					rbpc.rubyLineBlockStart,
+					&rbpc,
 					lineHeight,
 					maxAscent,
 					itemsData.TextContent,
@@ -3100,6 +3143,7 @@ func createLineBoxEx(
 						containers:            atomicInlineContainers,
 						oofCandidates:         &lineOOFCandidates,
 					},
+					relativeOffset,
 				)
 			}
 			inlinePos += r.InlineSize
@@ -3345,33 +3389,43 @@ func CentralBaselineUnderSide(height float64) float64 {
 	return math.Floor(height / 2)
 }
 
-// growLineOverSide grows the line's metrics so that needed fits between the
-// baseline and its line-over edge. louis14 measures maxAscent from the line's
-// block-start, which is line-over except in the flipped-lines mode
-// (vertical-lr), where line-over is block-end and maxDescent holds it; Blink
-// maps over annotation overflow the same way (InlineLayoutAlgorithm,
-// core/layout/inline/inline_layout_algorithm.cc:981-992 @
+// growLineSides grows the line's metrics so that over fits between the
+// baseline and its line-over edge and under between the baseline and its
+// line-under edge. louis14 measures maxAscent from the line's block-start,
+// which is line-over except in the flipped-lines mode (vertical-lr), where
+// line-over is block-end and maxDescent holds it; Blink maps annotation
+// overflow the same way (InlineLayoutAlgorithm, core/layout/inline/
+// inline_layout_algorithm.cc:981-992 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func growLineOverSide(needed float64, wdm WritingDirectionMode, maxAscent, maxDescent *float64) {
-	side := maxAscent
-	if wdm.IsFlippedLines() {
-		side = maxDescent
+//
+// A reach of 0 is a side with no annotation and no mark, which keeps its
+// metric even where that is negative (a side that ends short of the
+// baseline, as under `line-height: 0`): Blink reports overflow only on a
+// side that has an annotation or a mark (has_over_annotation,
+// has_under_annotation, has_over_emphasis, has_under_emphasis in
+// ComputeAnnotationOverflow, core/layout/inline/ruby_utils.cc:731-734, set at :777-781
+// and :816-825 and read at :850-857, same SHA).
+func growLineSides(over, under float64, wdm WritingDirectionMode, maxAscent, maxDescent *float64) {
+	blockStart, blockEnd := wdm.lineToBlock(over, under)
+	if blockStart != 0 {
+		*maxAscent = max(*maxAscent, blockStart)
 	}
-	if needed > *side {
-		*side = needed
+	if blockEnd != 0 {
+		*maxDescent = max(*maxDescent, blockEnd)
 	}
 }
 
-// annotationBlockStart is the block-start offset within the line of an over
-// annotation annotationHeight tall whose base's em height reaches baseOver
-// past the baseline (maxAscent from the line's block-start): above the em
-// height on the line-over side, which is block-end in vertical-lr, kept
-// inside the line box.
-func annotationBlockStart(maxAscent, baseOver, annotationHeight, lineHeight float64, wdm WritingDirectionMode) float64 {
-	if wdm.IsFlippedLines() {
-		return math.Min(maxAscent+baseOver, math.Max(0, lineHeight-annotationHeight))
+// annotationBlockStart is the block-start offset within the line of a ruby
+// line annotationHeight tall whose base's em height reaches baseEmHeight
+// past the baseline (maxAscent from the line's block-start) on the ruby
+// line's side: past the em height on that side, kept inside the line box.
+// The line-over side is the block-start and the line-under side the
+// block-end, except in vertical-lr, where they are the other way round.
+func annotationBlockStart(maxAscent, baseEmHeight, annotationHeight, lineHeight float64, position RubyPosition, wdm WritingDirectionMode) float64 {
+	if wdm.IsFlippedLines() != (position == RubyPositionUnder) {
+		return math.Min(maxAscent+baseEmHeight, math.Max(0, lineHeight-annotationHeight))
 	}
-	return math.Max(0, maxAscent-baseOver-annotationHeight)
+	return math.Max(0, maxAscent-baseEmHeight-annotationHeight)
 }
 
 // textFragmentMetrics returns a text fragment's font size, the distance from

@@ -40,6 +40,11 @@ func (lb *LineBreaker) CreateSubLineInfo(startIdx, endIdx int, disableTrailingWh
 	}
 	subLB := NewLineBreaker(subData, lb.ctx, lb.space, lb.fonts, LineBreakerMaxContent)
 	subLB.parent = lb
+	// A sub-line is on the first formatted line when its column is
+	// (LineBreaker::PrepareNextLine, core/layout/inline/line_breaker.cc:
+	// 815-822 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	subLB.useFirstLineStyle = lb.useFirstLineStyle
+	subLB.firstLineStyle = lb.firstLineStyle
 	subLB.disableTrailingWhitespaceCollapsing = disableTrailingWhitespaceCollapsing
 	sub := &LineInfo{}
 	subLB.NextLine(sub)
@@ -117,20 +122,35 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// consulted), and for an annotation line the style of the ruby-text box
 	// (`annotation_object.Style()`), which its placeholder item carries.
 	baseLine := lb.CreateSubLineInfo(idx.ColumnStart+1, idx.BaseEnd, true)
-	baseLine.LineStyle = item.Style
+	rubyStyle := lb.measuringStyle(item)
+	baseLine.LineStyle = rubyStyle
 	baseLine.IsRubyBase = true
 	baseLine.TextAlign = baseLine.GetTextAlign()
 
 	var annotationLines []*LineInfo
+	var positionList []RubyPosition
 	if idx.HasAnnotation() {
 		annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd, false)
 		annoLine.LineStyle = lb.itemsData.Items[idx.AnnotationStart].Style
 		annoLine.IsRubyText = true
 		annoLine.TextAlign = annoLine.GetTextAlign()
 		annotationLines = append(annotationLines, annoLine)
+		// The annotation is on the side its ruby's ruby-position names,
+		// in the ruby's first-line style on the first line
+		// (line_breaker.cc:3599-3603, same SHA).
+		positionList = append(positionList, rubyPositionOf(rubyStyle))
 	}
 
 	rubySize := maxLineWidth(baseLine, annotationLines)
+
+	// The annotation may overhang the text beside the column
+	// (LineBreaker::HandleRuby, line_breaker.cc:3369-3376 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	rubyIndex := len(line.Results)
+	overhang := lb.getOverhang(rubySize, baseLine, annotationLines, line, rubyIndex)
+	if !lb.canApplyStartOverhang(line, rubyIndex, rubyStyle, &overhang.Start) {
+		overhang.Start = 0
+	}
 
 	// Check fit and break-before if needed. Mirrors the atomic-inline
 	// fit check in handleAtomicInline. Phase 2 doesn't yet attempt
@@ -147,29 +167,41 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// the column where it may break there, else at its last opportunity,
 	// else the column overflows on it.
 	remaining := lb.availableWidth - lb.position
-	if rubySize > remaining && len(line.Results) > 0 && lb.mode != LineBreakerMaxContent {
+	if rubySize > remaining+overhang.Start && len(line.Results) > 0 && lb.mode != LineBreakerMaxContent {
 		if lb.canBreakBeforeRubyColumn(item) || lb.rewindToBreakOpportunity(line) {
 			return true
 		}
 	}
 
+	// The start overhang is applied now and the end overhang is left for
+	// the next text to take (LineBreaker::AddRubyColumnResult,
+	// line_breaker.cc:3612-3636 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+	// narrowing the column's result (InlineItemResultRubyColumn.
+	// baseInlineStartMargin).
 	column := &InlineItemResultRubyColumn{
-		BaseLine:        baseLine,
-		AnnotationLines: annotationLines,
-		StartIndex:      lb.currentItemIndex,
-		InlineSize:      rubySize,
+		BaseLine:              baseLine,
+		AnnotationLines:       annotationLines,
+		PositionList:          positionList,
+		StartIndex:            lb.currentItemIndex,
+		InlineSize:            rubySize,
+		baseInlineStartMargin: -overhang.Start,
 	}
 
+	resultSize := column.resultInlineSize(rubySize)
 	line.Results = append(line.Results, InlineItemResult{
-		Item:          item,
-		ItemIndex:     lb.currentItemIndex,
-		InlineSize:    rubySize,
-		RubyColumn:    column,
-		CanBreakAfter: true,
+		Item:               item,
+		ItemIndex:          lb.currentItemIndex,
+		InlineSize:         resultSize,
+		RubyColumn:         column,
+		CanBreakAfter:      true,
+		PendingEndOverhang: overhang.End,
 	})
+	if overhang.End > 0 {
+		lb.maybeHaveEndOverhang = true
+	}
 	line.HasContent = true
 	line.RubyColumns = append(line.RubyColumns, column)
-	lb.position += rubySize
+	lb.position += resultSize
 	line.Width = lb.position
 
 	// Advance currentItemIndex to the CloseRubyColumn. The outer

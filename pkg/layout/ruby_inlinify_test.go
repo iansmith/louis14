@@ -8,11 +8,12 @@ import (
 )
 
 // TestRubyInlinifiesRecursivelyThroughInlines pins Blink's recursive
-// inlinification: an inline box inlinified by a `display: ruby` (or
-// `ruby-text`) layout parent inlinifies its own in-flow children in turn
-// (ComputedStyle::InlinifiesChildren, style/computed_style.h:1805-1817, and
-// StyleAdjuster::AdjustStyleForDisplay, css/resolver/style_adjuster.cc:789-806
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but an inline-block does not.
+// inlinification on the layout tree built from the cascade: an inline box
+// inlinified by a `display: ruby` (or `ruby-text`) layout parent inlinifies
+// its own in-flow children in turn (ComputedStyle::InlinifiesChildren,
+// style/computed_style.h:1805-1817, and StyleAdjuster::AdjustStyleForDisplay,
+// css/resolver/style_adjuster.cc:789-806 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but an inline-block does not.
 // A block inside display:ruby is therefore an atomic inline-block, never a
 // block-in-inline.
 func TestRubyInlinifiesRecursivelyThroughInlines(t *testing.T) {
@@ -30,16 +31,12 @@ func TestRubyInlinifiesRecursivelyThroughInlines(t *testing.T) {
 		{"block ruby>inline>block", "block ruby", "inline", css.DisplayInlineBlock},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			leaf := makeNode("div", &html.Node{Type: html.TextNode, Text: "a"})
-			middle := makeNode("span", leaf)
-			container := makeNode("span", middle)
-			root := makeNode("div", container)
-			tree := buildTestTree(root, map[*html.Node]*css.Style{
-				root:      makeStyle("display", "block"),
-				container: makeStyle("display", tc.container),
-				middle:    makeStyle("display", tc.middle),
-				leaf:      makeStyle("display", "block"),
-			})
+			doc, err := html.Parse(`<!DOCTYPE html><body><div><span style="display:` + tc.container +
+				`"><span style="display:` + tc.middle + `"><div id="leaf">a</div></span></span></div>`)
+			if err != nil {
+				t.Fatalf("html.Parse: %v", err)
+			}
+			leaf := doc.Root.ElementByID("leaf")
 			var got *LayoutInputNode
 			var walk func(n *LayoutInputNode)
 			walk = func(n *LayoutInputNode) {
@@ -50,7 +47,7 @@ func TestRubyInlinifiesRecursivelyThroughInlines(t *testing.T) {
 					walk(c)
 				}
 			}
-			walk(tree)
+			walk(buildTestTree(doc.Root, css.ApplyStylesToDocument(doc, 800, 600)))
 			if got == nil {
 				t.Fatal("leaf not in layout tree")
 			}

@@ -124,7 +124,7 @@ func TestDisplayContentsWrapperItemsSkipFirstLineMeasuring(t *testing.T) {
 	ResolveBidiLevels(data, DirectionLTR)
 	SplitItemsAtLevelBoundaries(data)
 
-	lb := &LineBreaker{useFirstLineStyle: true, firstLineStyle: makeStyle("color", "red")}
+	lb := &LineBreaker{itemsData: data, useFirstLineStyle: true, firstLineStyle: makeStyle("color", "red")}
 	sawWrapped := false
 	for _, item := range data.Items {
 		if item.Type != InlineItemText {
@@ -139,8 +139,10 @@ func TestDisplayContentsWrapperItemsSkipFirstLineMeasuring(t *testing.T) {
 				t.Errorf("text P: inAnonymousInline=%v measuring color %q, want true and green", item.inAnonymousInline, got)
 			}
 		case "ASS":
-			if item.inAnonymousInline || got != "red" {
-				t.Errorf("text ASS: inAnonymousInline=%v measuring color %q, want false and the unblocked ::first-line red", item.inAnonymousInline, got)
+			// The span declares its color, which outranks the one it would
+			// inherit from the ::first-line (firstLineStyleResolver).
+			if item.inAnonymousInline || got != "green" {
+				t.Errorf("text ASS: inAnonymousInline=%v measuring color %q, want false and the span's own green", item.inAnonymousInline, got)
 			}
 		}
 	}

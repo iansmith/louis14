@@ -33,7 +33,11 @@ func TestRubyBase_TrailingCollapsibleSpace(t *testing.T) {
 		// 80-64+48.
 		{"collapsed at the line end", `<div style="width:80px;text-align:right">XX <ruby><span id="a">n</span> <rt>n</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 64},
 		// The annotation is wider than the base: the column keeps its
-		// size when the base loses its space, and #a is centered in it.
+		// size when the base loses its space, and #a is centered in it. The
+		// annotation overhangs "X " by 4px (blink::GetOverhang,
+		// ruby_utils.cc:259-308 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+		// so the line is 76 wide: it starts at 4, the column at 32, and #a
+		// 16 into it.
 		{"collapsed under a wider annotation", `<div style="width:80px;text-align:right">X <ruby><span id="a">n</span> <rt>nnnnnn</rt></ruby><ruby>hon<rt>h</rt></ruby></div>`, 48},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

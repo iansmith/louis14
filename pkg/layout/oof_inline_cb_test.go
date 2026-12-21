@@ -294,16 +294,13 @@ func TestBlockLayout_RubyBaseContentCreatesLineBox(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So a block float inside <rb> is
 // collected as an atomic inline, not as a float.
 func TestCollectInlines_FloatInRubyBaseIsInlinified(t *testing.T) {
-	float := makeNode("span")
-	rb := makeNode("rb", float)
-	ruby := makeNode("ruby", rb)
-	root := makeNode("div", ruby)
-	data := CollectInlines(buildTestTree(root, map[*html.Node]*css.Style{
-		root:  ahem50Style("display", "block", "width", "200px"),
-		ruby:  ahem50Style("display", "ruby"),
-		rb:    ahem50Style("display", "inline"),
-		float: ahem50Style("display", "block", "float", "left", "width", "50px", "height", "50px"),
-	}))
+	doc, err := html.Parse(`<!DOCTYPE html><body><div id="root" style="width:200px"><ruby><rb>` +
+		`<span id="float" style="display:block;float:left;width:50px;height:50px"></span></rb></ruby></div>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	float := doc.Root.ElementByID("float")
+	data := CollectInlines(buildTestTree(doc.Root.ElementByID("root"), css.ApplyStylesToDocument(doc, 800, 600)))
 	for _, it := range data.Items {
 		if it.Node == float {
 			if it.Type != InlineItemAtomicInline {

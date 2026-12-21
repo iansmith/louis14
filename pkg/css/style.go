@@ -274,6 +274,20 @@ type Style struct {
 	// IsInBlockifyingDisplay / BlockifiesChildren.
 	isInBlockifyingDisplay bool
 
+	// isInInlinifyingDisplay is ComputedStyle::IsInInlinifyingDisplay: set
+	// by AdjustStyleForDisplay when this style's layout parent inlinifies
+	// its children (style_adjuster.cc:805 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Read through
+	// IsInInlinifyingDisplay / InlinifiesChildren.
+	isInInlinifyingDisplay bool
+
+	// isFieldSetOrMediaElement is set by AdjustComputedStyle on the style
+	// of a fieldset, audio or video element, whose element children are
+	// never inlinified (ShouldBeInlinified, style_adjuster.cc:160-172 @
+	// same SHA). Blink asks the parent element; louis14's adjuster is given
+	// the layout parent's style, not its element.
+	isFieldSetOrMediaElement bool
+
 	// originalDisplay is ComputedStyle::OriginalDisplay: the display value
 	// before StyleAdjuster's adjustments, recorded by AdjustComputedStyle.
 	// Empty for styles that never went through it (anonymous boxes); read
@@ -414,6 +428,8 @@ func (s *Style) Clone() *Style {
 	dst.explicitInheritance = s.explicitInheritance
 	dst.UAShadowHostData = s.UAShadowHostData // shared by reference; never mutated after AdjustHostStyle
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
+	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay
+	dst.isFieldSetOrMediaElement = s.isFieldSetOrMediaElement
 	dst.originalDisplay = s.originalDisplay
 	dst.transform = s.transform
 	dst.transformOrigin = s.transformOrigin
@@ -7764,6 +7780,40 @@ func (s *Style) GetRubyAlign() RubyAlign {
 	}
 }
 
+// IsRubyOverhangSpaces reports whether ruby-overhang computes to `spaces`:
+// a ruby annotation then overhangs only the white space beside its column,
+// where the initial `auto` lets it overhang text. Mirrors
+// ComputedStyle::RubyOverhang() == ERubyOverhang::kSpaces
+// (css_properties.json5:7772-7781 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). `none` is a legacy alias of
+// `spaces`, which Blink's parser replaces it with
+// (RubyOverhang::ParseSingleValue, core/css/properties/longhands/
+// longhands_custom.cc:11727-11744 @ same SHA); louis14 keeps the declared
+// keyword and maps it here.
+func (s *Style) IsRubyOverhangSpaces() bool {
+	if s == nil {
+		return false
+	}
+	val, _ := s.Get("ruby-overhang")
+	switch strings.TrimSpace(val) {
+	case "spaces", "none":
+		return true
+	}
+	return false
+}
+
+// IsRubyPositionUnder reports whether ruby-position computes to `under`,
+// where the initial value is `over` (ComputedStyle::GetRubyPosition,
+// css_properties.json5:7794-7806 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) IsRubyPositionUnder() bool {
+	if s == nil {
+		return false
+	}
+	val, _ := s.Get("ruby-position")
+	return strings.TrimSpace(val) == "under"
+}
+
 // GetLineClamp returns the -webkit-line-clamp value (0 = no clamping)
 func (s *Style) GetLineClamp() int {
 	return s.getPositiveIntegerOr("-webkit-line-clamp", 0)
@@ -12176,12 +12226,16 @@ func (s *Style) GetTextFillColor() Color {
 	return s.VisitedDependentColor("-webkit-text-fill-color")
 }
 
-// GetTextEmphasisPosition returns where emphasis marks appear ("over right" by default).
+// GetTextEmphasisPosition returns where emphasis marks appear: `auto`, the
+// initial value (ComputedStyleInitialValues::InitialTextEmphasisPosition with
+// TextEmphasisPositionAuto, which ComputedStyle::
+// GetTextEmphasisLineLogicalSide resolves, core/style/computed_style.cc:
+// 2089-2112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), when unset.
 func (s *Style) GetTextEmphasisPosition() string {
 	v, _ := s.Get("text-emphasis-position")
 	v = strings.TrimSpace(strings.ToLower(v))
 	if v == "" {
-		return "over right"
+		return "auto"
 	}
 	return v
 }
@@ -12208,7 +12262,8 @@ func (s *Style) GetTextEmphasisLineLogicalOver(isHorizontal, isSidewaysLR bool) 
 	pos := s.GetTextEmphasisPosition()
 	// `auto` and any value missing an axis keyword default to kOver per
 	// Blink's resolver — over for horizontal-tb (kUnder for macrolanguage
-	// Chinese, not modeled here yet) and right (= kOver) for the vertical
+	// Chinese, which layout.TextEmphasisLineLogicalOver adds: the style
+	// does not carry the content language) and right (= kOver) for the vertical
 	// modes including sideways-rl; sideways-lr resolves auto to kUnder
 	// in Blink, but the WPT auto/default tests pin only the horizontal
 	// and vertical-rl defaults.

@@ -70,7 +70,7 @@ type InlineItemResult struct {
 	InlineSize float64
 	// LayoutResult is set for atomic inlines (inline-block, replaced).
 	LayoutResult *LayoutResult
-	// Margins holds the inline margins for open/close tags.
+	// Margins holds the margins for open/close tags.
 	Margins LogicalEdges
 	// CanBreakAfter indicates a valid break opportunity after this item.
 	CanBreakAfter bool
@@ -82,6 +82,13 @@ type InlineItemResult struct {
 	// InlineItemResult::RubyColumn
 	// (`core/layout/inline/inline_item_result_ruby_column.h`).
 	RubyColumn *InlineItemResultRubyColumn
+	// PendingEndOverhang is, on a ruby column's result, the end overhang
+	// the next text on the line may still take: InlineItemResult::
+	// pending_end_overhang (LineBreaker::AddRubyColumnResult,
+	// inline/line_breaker.cc:3617-3620; CommitPendingEndOverhang,
+	// inline/ruby_utils.cc:504-627 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	PendingEndOverhang float64
 	// PositionedFloat is set on a float the line breaker positioned on this
 	// line, and ExclusionSpaceBeforePositionFloat is the exclusion space
 	// before it, restored when the line rewinds past it. HasUnpositionedFloats
@@ -247,6 +254,11 @@ type LineBreaker struct {
 	// line: inline/line_breaker.cc:3350-3352, :3555-3556 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	disableTrailingWhitespaceCollapsing bool
+	// maybeHaveEndOverhang is set once a ruby column on the line has a
+	// pending end overhang for the next text to commit (Blink's
+	// maybe_have_end_overhang_, inline/line_breaker.cc:1378-1384,
+	// :3617-3620 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	maybeHaveEndOverhang bool
 	// containerInlineSize is the container's content inline size, the
 	// available inline size its atomics are laid out at (Blink's
 	// LayoutAtomicInline lays out in the container's space). The line's
@@ -285,12 +297,17 @@ type LineBreaker struct {
 	// base item style when useFirstLineStyle is set. Nil when the block has no
 	// ::first-line rule.
 	firstLineStyle *css.Style
-	// firstLineMergeCache memoizes mergeFirstLineStyle results keyed by the
-	// base item style, so the many measuring sites that call measuringStyle for
-	// the same item during one line's breaking each reuse one clone+metric
-	// resolution instead of repeating it. Only populated while
-	// useFirstLineStyle is set (the first formatted line).
-	firstLineMergeCache map[*css.Style]*css.Style
+	// firstLineItemStyles is the ::first-line style of the first
+	// firstLineItemsVisited items of itemsData, which
+	// firstLineStyleResolver has visited: Blink's first-line items data
+	// (`node.ItemsData(use_first_line_style_)`, core/layout/inline/
+	// line_breaker.cc:485 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+	// resolved as far as the first line has reached. Sub-line breakers read
+	// their parent's (:815-822). The count is kept apart from the map so
+	// that the walk ends even if an item were listed twice.
+	firstLineItemStyles    map[*InlineItem]*css.Style
+	firstLineItemsVisited  int
+	firstLineStyleResolver *firstLineStyleResolver
 
 	// autoWrapAfter[i] is auto_wrap_ once item i is handled: the current
 	// style wraps (see autoWrapAfterItem). Built on first use.
@@ -418,28 +435,41 @@ type inlineFloatContext struct {
 }
 
 // measuringStyle returns the style the breaker should measure item with. On
-// the first formatted line (useFirstLineStyle set) it returns the
-// ::first-line-merged style — the same merge that inline_layout.go applies to
-// the line's metrics and paint, so breaking, metrics, and paint all agree on
-// the first-line font. On every other line, and for an item inside an
-// anonymous inline (which takes no ::first-line style, see
+// the first formatted line (useFirstLineStyle set) it returns the item's
+// ::first-line style — the one inline_layout.go applies to the line's
+// metrics and paint (applyFirstLineStyles; both come from
+// firstLineStyleResolver), so breaking, metrics, and paint all agree on the
+// first-line font. On every other line, and for an item inside an anonymous
+// inline (which takes no ::first-line style, see
 // InlineItem.inAnonymousInline), it returns the base item style unchanged.
-// Mirrors Blink routing all first-line measurement through
-// `items_data_(&node.ItemsData(use_first_line_style_))`.
+// Mirrors Blink routing all first-line measurement through its first-line
+// items data (see LineBreaker.firstLineItemStyles).
 func (lb *LineBreaker) measuringStyle(item *InlineItem) *css.Style {
-	itemStyle := item.Style
 	if !lb.useFirstLineStyle || lb.firstLineStyle == nil || item.inAnonymousInline {
-		return itemStyle
+		return item.Style
 	}
-	if cached, ok := lb.firstLineMergeCache[itemStyle]; ok {
-		return cached
+	// A sub-line breaker's items are a range of its parent's.
+	root := lb
+	for root.parent != nil {
+		root = root.parent
 	}
-	merged := mergeFirstLineStyle(itemStyle, lb.firstLineStyle, lb.fonts)
-	if lb.firstLineMergeCache == nil {
-		lb.firstLineMergeCache = make(map[*css.Style]*css.Style)
+	if root.firstLineStyleResolver == nil {
+		root.firstLineStyleResolver = newFirstLineStyleResolver(lb.firstLineStyle, root.itemsData.ContainerStyle, lb.fonts)
+		root.firstLineItemStyles = map[*InlineItem]*css.Style{}
 	}
-	lb.firstLineMergeCache[itemStyle] = merged
-	return merged
+	// Resolve the items up to item: the first line reads only its own.
+	items := root.itemsData.Items
+	for {
+		if style, ok := root.firstLineItemStyles[item]; ok {
+			return style
+		}
+		if root.firstLineItemsVisited >= len(items) {
+			return item.Style
+		}
+		next := items[root.firstLineItemsVisited]
+		root.firstLineItemsVisited++
+		root.firstLineItemStyles[next] = root.firstLineStyleResolver.visit(next)
+	}
 }
 
 // isVerticalMeasurement returns true when text in the given style should be
@@ -707,6 +737,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	line.LineStyle = nil
 	line.RubyColumns = line.RubyColumns[:0]
 	lb.position = 0
+	lb.maybeHaveEndOverhang = false
 
 	// Process items until the line is full or we run out.
 	for lb.currentItemIndex < len(lb.itemsData.Items) {
@@ -879,6 +910,13 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		if wordSpacing != 0 {
 			fullWidth += wordSpacing * float64(strings.Count(content, " "))
 		}
+	}
+
+	// A ruby column before this text may overhang it
+	// (LineBreaker::HandleText, inline/line_breaker.cc:1378-1384 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if lb.maybeHaveEndOverhang {
+		lb.position -= lb.commitPendingEndOverhang(item, content, fullWidth, line)
 	}
 
 	// Check if it fits.
@@ -2231,7 +2269,7 @@ func (lb *LineBreaker) trailingCollapsibleSpaceWidthIn(line *LineInfo) (width fl
 			for _, a := range c.AnnotationLines {
 				newWidth = max(newWidth, a.Width)
 			}
-			return r.InlineSize - newWidth, true
+			return r.InlineSize - c.resultInlineSize(newWidth), true
 		}
 		if r.Item.Type != InlineItemText || r.TextEnd <= r.TextStart {
 			if r.Item.Type == InlineItemAtomicInline {
@@ -2300,8 +2338,9 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo, isVertical
 			base := r.RubyColumn.BaseLine
 			found := lb.removeTrailingCollapsibleSpace(base, lb.lineIsVerticalMeasurement(base))
 			newWidth := maxLineWidth(base, r.RubyColumn.AnnotationLines)
-			line.Width -= r.InlineSize - newWidth
-			r.InlineSize = newWidth
+			newSize := r.RubyColumn.resultInlineSize(newWidth)
+			line.Width -= r.InlineSize - newSize
+			r.InlineSize = newSize
 			r.RubyColumn.InlineSize = newWidth
 			if found {
 				return true
@@ -2533,7 +2572,13 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) float64 {
 // word-spacing included. Tabs are measured as glyphs, not to their tab
 // stops, as in every result the line breaker has broken.
 func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) float64 {
-	measureStyle := lb.measuringStyle(r.Item)
+	return lb.measureItemText(r.Item, content)
+}
+
+// measureItemText is measureResultText for text of item that is not yet a
+// result of the line.
+func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64 {
+	measureStyle := lb.measuringStyle(item)
 	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 	font := lb.fontFor(measureStyle)
 	features := text.GetFontFeatures(measureStyle)
@@ -2542,7 +2587,7 @@ func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) fl
 		letterSpacing = measureStyle.GetLetterSpacing()
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
-	isVertical := lb.isVerticalMeasurement(r.Item.Style)
+	isVertical := lb.isVerticalMeasurement(item.Style)
 	return measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, isVertical)
 }
 

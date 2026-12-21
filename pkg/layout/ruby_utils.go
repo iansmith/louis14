@@ -2,14 +2,18 @@ package layout
 
 import (
 	"math"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 
 	"louis14/pkg/text"
 )
 
-// baseFontAscentFromSubLine returns the maximum natural font ascent across
-// all text items in a sub-line, EXCLUDING the line-height half-leading.
+// baseEmHeightFromSubLine returns the em height of the items of a ruby base
+// sub-line: how far they reach from the baseline toward line-over and
+// line-under, EXCLUDING the line-height half-leading.
 //
 // Sister to `computeLineMetricsEx` in `inline_layout.go`; drops the strut
 // (`lineStyle`) because the strut doesn't apply to ruby sub-lines.
@@ -33,15 +37,15 @@ import (
 // reports whether any item has an em height at all, which is what
 // PlaceLines' `!em_height.LineHeight()` asks (ruby_utils.cc:1139 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func baseFontAscentFromSubLine(
+func baseEmHeightFromSubLine(
 	line *LineInfo,
 	lineBox rubyLineBoxMetrics,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
-) (maxAscent float64, hasHeight bool) {
+) (over, under float64, hasHeight bool) {
 	if line == nil {
-		return 0, false
+		return 0, 0, false
 	}
 	for i := range line.Results {
 		r := &line.Results[i]
@@ -49,17 +53,15 @@ func baseFontAscentFromSubLine(
 			// The base's em height includes its atomic inlines
 			// (ComputeLogicalLineEmHeight over the base line items,
 			// ruby_utils.cc:955-975, :1137-1138 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); annotations sit on
-			// its line-over side, which is the block-end in flipped lines.
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); over annotations
+			// sit on its line-over side, which is the block-end in flipped
+			// lines, and under ones on the other.
 			if blockStart, blockEnd, ok := atomicInlineEmHeight(r, wdm, rubyBaseAtomicInlineBlockOffset(r, lineBox, wdm, centralBaseline)); ok {
-				over := blockStart
-				if wdm.IsFlippedLines() {
-					over = blockEnd
-				}
+				itemOver, itemUnder := wdm.lineToBlock(blockStart, blockEnd)
 				// United into a zero FontHeight, so a side that ends short
 				// of the baseline counts as zero (`FontHeight height;`,
 				// ruby_utils.cc:956; platform/fonts/font_height.h:18).
-				maxAscent = max(maxAscent, over)
+				over, under = max(over, itemOver), max(under, itemUnder)
 				hasHeight = hasHeight || blockStart+blockEnd != 0
 			}
 			continue
@@ -67,28 +69,56 @@ func baseFontAscentFromSubLine(
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
-		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
+		style := r.EffectiveStyle()
+		fontSize, _, _, _, _ := fontPropsFromStyle(style)
 		// CSS Fonts 4 §6.1: base font ascent for annotation placement uses the
 		// native (non-overridden) ascent. The override grows the line box's
 		// strut on the line-over side, and annotationBlockStart places the
 		// annotation from that grown line. Using overridden baseFontAsc here would
 		// double-count the override delta and push the annotation into the base.
-		// Annotations sit on the base's em height on its line-over side
-		// (text.EmHeightAscent), in every writing mode.
-		asc := text.EmHeightAscent(fontSize, resolveFontPath(r.Item.Style, fonts), centralBaseline)
-		if asc > maxAscent {
-			maxAscent = asc
-		}
+		// Annotations sit on the base's em height on their side of it
+		// (text.EmHeightAscent over, EmHeightDescent under), in every
+		// writing mode.
+		fontPath := resolveFontPath(style, fonts)
+		over = max(over, text.EmHeightAscent(fontSize, fontPath, centralBaseline))
+		under = max(under, EmHeightDescent(fontSize, fontPath, centralBaseline))
 		// A text item's em height is its font's normalized ascent and
 		// descent, which are zero only at font-size 0.
 		hasHeight = hasHeight || fontSize > 0
 	}
-	return maxAscent, hasHeight
+	return over, under, hasHeight
+}
+
+// EmHeightDescent is how far below the baseline an under ruby annotation
+// sits: the line-under counterpart of text.EmHeightAscent, the base's em
+// height descent. ComputeEmHeight caps the run font's normalized typo descent,
+// rounded up, at the primary font's descent and moves the height to the
+// integer text top (core/layout/inline/ruby_utils.cc:90-107 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which moves it only on the
+// central baseline, where the ascent Height() / 2 can be a half pixel.
+func EmHeightDescent(fontSize float64, fontPath string, centralBaseline bool) float64 {
+	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline)
+	return min(math.Ceil(normDescent), descent) + descent - math.Ceil(descent)
+}
+
+// emHeightDescents returns the primary font's descent and normalized typo
+// descent for the alphabetic or central baseline: the line-under counterpart
+// of text's emHeightAscents, with the same Height() / 2 on the central
+// baseline.
+func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool) (descent, normDescent float64) {
+	descent = text.FontDescentFromFont(fontSize, fontPath, nil)
+	if !centralBaseline {
+		_, normDescent = text.NormalizedTypoAscentAndDescent(fontSize, fontPath)
+		return descent, normDescent
+	}
+	_, normDescent = text.CentralNormalizedTypoAscentAndDescent(fontSize)
+	return (text.FontAscentFromFont(fontSize, fontPath, nil) + descent) / 2, normDescent
 }
 
 // annotationEmHeightFromSubLine returns the largest em height of the text
 // items in a ruby annotation sub-line, measured from the baseline toward
-// line-over (ascent) and line-under (descent), without line-height leading.
+// the block-start (ascent) and the block-end (descent), which are line-under
+// and line-over in flipped lines (vertical-lr), without line-height leading.
 // It sizes the annotation's contribution to the line and places its
 // baseline.
 //
@@ -108,12 +138,11 @@ func annotationEmHeightFromSubLine(
 	if line == nil {
 		return 0, 0
 	}
-	sidewaysVLR := wdm.IsFlippedLines() && !centralBaseline
 	for i := range line.Results {
 		r := &line.Results[i]
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
 			// atomicInlineEmHeight is measured toward the block edges, as
-			// this function's result is used (see sidewaysVLR below). The
+			// this function's result is used (see lineToBlock below). The
 			// heights are united into a zero FontHeight, so a side that ends
 			// short of the baseline counts as zero (`FontHeight height;` in
 			// ComputeLogicalLineEmHeight, ruby_utils.cc:956 @
@@ -127,25 +156,73 @@ func annotationEmHeightFromSubLine(
 		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
 			continue
 		}
-		fontSize, _, _, _, _ := fontPropsFromStyle(r.Item.Style)
-		primaryPath := resolvePrimaryFontPath(r.Item.Style, fonts)
+		style := r.EffectiveStyle()
+		fontSize, _, _, _, _ := fontPropsFromStyle(style)
+		primaryPath := resolvePrimaryFontPath(style, fonts)
 		runPaths := []string{""} // the run's fonts are not read on the central baseline
 		if !centralBaseline {
-			runPaths = usedFontPaths(r.Item.Style, fonts, textContent, r.TextStart, r.TextEnd)
+			runPaths = usedFontPaths(style, fonts, textContent, r.TextStart, r.TextEnd)
 			if len(runPaths) == 0 {
 				// A run without text has its primary font's em height.
 				runPaths = []string{primaryPath}
 			}
 		}
 		for _, runPath := range runPaths {
-			a, d := computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline)
-			if sidewaysVLR {
-				a, d = d, a
-			}
+			a, d := wdm.lineToBlock(computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline))
 			ascent, descent = max(ascent, a), max(descent, d)
 		}
 	}
 	return ascent, descent
+}
+
+// annotationBoxBlockAxisMetrics returns, for a ruby annotation sub-line
+// whose ruby text box has block-axis margins, borders or padding, what the
+// annotation adds to its ruby line's metrics in place of the em height of
+// its items: the box with its margins, as extents from the baseline toward
+// the block-start and the block-end. RubyLine::UpdateMetrics (third_party/
+// blink/renderer/core/layout/inline/ruby_utils.cc:1385-1404 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+//
+//	const auto margins = column->state_stack.AnnotationBoxBlockAxisMargins();
+//	if (!margins.has_value()) {
+//	  metrics_.Unite(ComputeLogicalLineEmHeight(*column->annotation_items));
+//	} else {
+//	  ...
+//	      metrics_.Unite({-item.BlockOffset() + margins->first,
+//	                      item.BlockEndOffset() + margins->second});
+//
+// item being the box's fragment, and the margins present when the box's
+// block-axis padding, borders or margins are not all zero
+// (InlineLayoutStateStack::AnnotationBoxBlockAxisMargins,
+// inline_box_state.cc:629-642, same SHA).
+//
+// Blink's box is box_data_list_[0], the first box of the line to close that
+// needs a fragment, if it starts the line (:631); louis14 looks only at the
+// ruby text's own box, whose open tag starts the annotation line. The two
+// differ when a box inside the ruby text has margins, borders or padding.
+// A percentage padding resolves against zero here, not the line's
+// percentage base (LineBreaker.handleOpenTag).
+func annotationBoxBlockAxisMetrics(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool) (blockStart, blockEnd float64, ok bool) {
+	if line == nil || len(line.Results) == 0 {
+		return 0, 0, false
+	}
+	r := &line.Results[0]
+	style := r.EffectiveStyle()
+	if r.Item == nil || r.Item.Type != InlineItemOpenTag || style == nil {
+		return 0, 0, false
+	}
+	border := ComputeBorders(r.Item.LayoutNode, style, wdm)
+	padding := ComputePadding(r.Item.LayoutNode, style, wdm)
+	borderPaddingStart := border.BlockStart + padding.BlockStart
+	borderPaddingEnd := border.BlockEnd + padding.BlockEnd
+	if borderPaddingStart+borderPaddingEnd == 0 && r.Margins.BlockStart == 0 && r.Margins.BlockEnd == 0 {
+		return 0, 0, false
+	}
+	// The box is its font box around the baseline, grown by its borders
+	// and padding (InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+	// inline_box_state.cc:503-543, same SHA).
+	_, ascent, height := textFragmentMetrics(style, fonts, wdm, centralBaseline)
+	return ascent + borderPaddingStart + r.Margins.BlockStart, height - ascent + borderPaddingEnd + r.Margins.BlockEnd, true
 }
 
 // atomicInlineEmHeight is blink::ComputeEmHeight's height for an atomic
@@ -187,13 +264,11 @@ type rubyLineBoxMetrics struct {
 	ascent, descent float64
 }
 
-// overSide is the line box's extent on its line-over side: the block-end in
-// flipped lines (vertical-lr), else the block-start.
-func (m rubyLineBoxMetrics) overSide(wdm WritingDirectionMode) float64 {
-	if wdm.IsFlippedLines() {
-		return m.descent
-	}
-	return m.ascent
+// lineRelative is the line box's extent on its line-over and line-under
+// sides: over is the block-end in flipped lines (vertical-lr), else the
+// block-start.
+func (m rubyLineBoxMetrics) lineRelative(wdm WritingDirectionMode) (over, under float64) {
+	return wdm.lineToBlock(m.ascent, m.descent)
 }
 
 // rubyBaseAtomicInlineBlockOffset is the block offset from the line's
@@ -260,48 +335,42 @@ func computeEmHeight(fontSize float64, runPath, primaryPath string, reg *text.Fo
 // (SimpleFontData::EmphasisMarkFontData → CreateScaledFontData,
 // kEmphasisMarkFontSizeMultiplier, platform/fonts/simple_font_data.cc:68 and
 // :301-317 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Single source of the
-// rule shared by layout inflation (emphasisMarkAscentFromLine) and the render
+// rule shared by layout inflation (emphasisMarkOutsetsFromLine) and the render
 // paint paths (drawTextEmphasis, drawSidewaysEmphasisMarks) so paint never
 // exceeds the layout outset.
 func EmphasisMarkFontSize(baseFontSize float64) float64 {
 	return math.Round(baseFontSize * 0.5)
 }
 
-// emphasisMarkAscentFromLine returns the line-box ascent needed to contain
-// text-emphasis marks on the line's text items, or 0 when no item carries a
-// mark. Mirrors Blink's `InlineBoxState::ComputeEmphasisMarkOutsets` at
-// `core/layout/inline/inline_box_state.cc:216-229 @
-// 028f13cd82591cc213686dbcd075eebe562e5615`, whose outsets feed the same
-// annotation-overflow line shift as ruby annotations
-// (`ComputeAnnotationOverflow`, `core/layout/inline/ruby_utils.cc:748-810`).
+// emphasisMarkOutsetsFromLine returns how far from the baseline the
+// text-emphasis marks on the line's text items reach, on the line-over and
+// the line-under side, or 0 for a side no item has a mark on. Mirrors
+// Blink's `InlineBoxState::ComputeEmphasisMarkOutsets` at
+// `core/layout/inline/inline_box_state.cc:219-233`, whose outsets feed the
+// same annotation-overflow line shift as ruby annotations
+// (`ComputeAnnotationOverflow`, `core/layout/inline/ruby_utils.cc:770-781`),
+// both `@ a9f50e522efa9005e6ec765a9a785c74f5c2c86b`.
 //
-// Per item, needed ascent = the item's natural font ascent (no line-height
-// leading, same basis as baseFontAscentFromSubLine) + the mark's em height.
-// The mark height uses the same typo metrics as annotationEmHeightFromSubLine
-// at half the base font size — the rt UA font-size is 50%, so the WPT
-// text-emphasis-line-height refs' ruby annotation rows produce the identical
-// number and the test/ref renders match exactly.
+// Per item, the reach = the item's natural font ascent or descent (no
+// line-height leading, same basis as baseEmHeightFromSubLine) + the mark's
+// em height. The mark height uses the same typo metrics as
+// annotationEmHeightFromSubLine at half the base font size — the rt UA
+// font-size is 50%, so the WPT text-emphasis-line-height refs' ruby
+// annotation rows produce the identical number and the test/ref renders
+// match exactly.
 //
-// The result is measured from the baseline toward line-over, which is
-// block-end in vertical-lr; the caller grows that side (growLineOverSide).
-//
-// The over/under side is intentionally NOT consulted: louis14 paints
-// emphasis-position:under with the over formula until ruby-position:under
-// lands (see the TODO(Phase11) block in render.go drawTextEmphasis), and the
-// ruby ascent inflation in createLineBoxEx is equally position-blind
-// (AnnotationMetrics returns descent 0). Both stubs must flip together in
-// Phase 11.
-func emphasisMarkAscentFromLine(
+// The results are line-relative: over is block-end in vertical-lr; the
+// caller grows the matching sides (growLineSides).
+func emphasisMarkOutsetsFromLine(
 	line *LineInfo,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
-) float64 {
+) (over, under float64) {
 	if line == nil {
-		return 0
+		return 0, 0
 	}
 	isHorizontal := !wdm.IsVertical()
-	var needed float64
 	for _, r := range line.Results {
 		if r.Item == nil || r.Item.Type != InlineItemText {
 			continue
@@ -313,22 +382,42 @@ func emphasisMarkAscentFromLine(
 		fontSize, _, _, _, _ := fontPropsFromStyle(style)
 		markFontSize := EmphasisMarkFontSize(fontSize)
 		fontPath := resolveFontPath(style, fonts)
-		baseAsc, _ := lineRelativeAscentDescent(fontSize, fontPath, nil, centralBaseline)
+		baseAsc, baseDesc := lineRelativeAscentDescent(fontSize, fontPath, nil, centralBaseline)
 		markHeight := markFontSize
 		if !centralBaseline {
 			markAsc, markDesc := text.NormalizedTypoAscentAndDescent(markFontSize, fontPath)
 			markHeight = markAsc + markDesc
 		}
-		// ComputeAnnotationOverflow puts the mark above the item's over edge
-		// less its annotation ascent (ruby_utils.cc:775-776 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which lowers it by the
-		// em-height adjustment.
-		baseAsc -= text.EmHeightOverAdjustment(fontSize, fontPath, centralBaseline)
-		if n := baseAsc + markHeight; n > needed {
-			needed = n
+		// ComputeAnnotationOverflow puts the mark past the item's edge on
+		// its side moved by the item's annotation ascent or descent
+		// (ruby_utils.cc:775-780 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which brings it toward
+		// the baseline by the em-height adjustment of that edge.
+		if TextEmphasisLineLogicalOver(style, r.Item.Node, isHorizontal, wdm.WM == WritingModeSidewaysLR) {
+			baseAsc -= text.EmHeightOverAdjustment(fontSize, fontPath, centralBaseline)
+			over = max(over, baseAsc+markHeight)
+		} else {
+			baseDesc -= EmHeightUnderAdjustment(fontSize, fontPath, centralBaseline)
+			under = max(under, baseDesc+markHeight)
 		}
 	}
-	return needed
+	return over, under
+}
+
+// EmHeightUnderAdjustment is the line-under counterpart of
+// text.EmHeightOverAdjustment: how far an emphasized text item's under edge
+// moves toward the baseline before its emphasis mark is placed, the primary
+// font's descent less its normalized typo descent, floored and never
+// negative (AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/
+// ruby_utils.cc:36-79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b: the
+// primary descent is the line height less the primary ascent, :47-48).
+// Blink stores it as the item's negated annotation descent
+// (SetTextEmphasisAnnotationMetrics, :898-941), which
+// TextPainter::SetEmphasisMark (core/paint/text_painter.cc:531-532) and
+// ComputeAnnotationOverflow (ruby_utils.cc:779-780) both apply.
+func EmHeightUnderAdjustment(fontSize float64, fontPath string, centralBaseline bool) float64 {
+	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline)
+	return math.Floor(math.Max(0, descent-normDescent))
 }
 
 // JustificationTarget is blink::JustificationTarget
@@ -486,27 +575,56 @@ func ApplyRubyAlign(availableLineSize float64, onStartEdge, onEndEdge bool, line
 // RubyBlockPositionCalculator places the ruby annotation lines of a line in
 // the block direction. It ports blink::RubyBlockPositionCalculator
 // (third_party/blink/renderer/core/layout/inline/ruby_utils.h and
-// ruby_utils.cc:980-1404 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for one
-// ruby line on the over side: every annotation of the line is at the first
-// over level. Under annotations and deeper levels (GroupLines' RubyLevel
-// partition) are not ported.
+// ruby_utils.cc:980-1404 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the
+// two ruby lines next to the base: every over annotation of the line is at
+// the first over level and every under annotation at the first under level.
+// Deeper levels (GroupLines' RubyLevel partition) are not ported.
 type RubyBlockPositionCalculator struct {
-	// baseEmHeightOver is how far the base items of the line's ruby columns
-	// reach past the baseline on the line-over side: em_height.ascent in
-	// PlaceLines (ruby_utils.cc:1137-1142).
-	baseEmHeightOver float64
-	// rubyLineBlockStart and rubyLineBlockEnd are the ruby line's metrics
-	// (RubyLine::metrics_, UpdateMetrics, ruby_utils.cc:1385-1404): the em
-	// heights of all the line's annotation items united around their shared
-	// baseline, as extents toward the block-start and the block-end.
-	rubyLineBlockStart, rubyLineBlockEnd float64
+	over, under rubyLine
 }
 
-// PlaceLines computes where the over annotations of the ruby columns on a
-// line go: on the em height of the columns' base items, sharing one baseline.
-// It ports the over half of blink::RubyBlockPositionCalculator::PlaceLines
-// (ruby_utils.cc:1132-1154 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// rubyLine is blink::RubyBlockPositionCalculator::RubyLine for the first
+// level on one side of the base (ruby_utils.h; ruby_utils.cc:1340-1420 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type rubyLine struct {
+	// present is whether any column of the line has an annotation on this
+	// side. Only AnnotationMetrics reads it, to report Blink's zero for a
+	// side without one.
+	present bool
+	// baseEmHeight is how far the base items of the ruby line's columns
+	// reach past the baseline on the ruby line's side: em_height.ascent
+	// (over) or em_height.descent (under) in PlaceLines (ruby_utils.cc:
+	// 1113-1118, :1137-1142).
+	baseEmHeight float64
+	// blockStart and blockEnd are the ruby line's metrics
+	// (RubyLine::metrics_, UpdateMetrics, ruby_utils.cc:1385-1404): the em
+	// heights of all its annotation items united around their shared
+	// baseline, as extents toward the block-start and the block-end.
+	blockStart, blockEnd float64
+}
+
+// height is the block size of the ruby line (metrics.ascent +
+// metrics.descent in PlaceLines).
+func (l *rubyLine) height() float64 {
+	return l.blockStart + l.blockEnd
+}
+
+// PlaceLines computes where the annotations of the ruby columns on a line
+// go: on the em height of their columns' base items, the over ones sharing
+// one baseline and the under ones another. It ports
+// blink::RubyBlockPositionCalculator::PlaceLines for the first level of each
+// side (ruby_utils.cc:1108-1154 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 //
+//	// under
+//	FontHeight em_height = ComputeLogicalLineEmHeight(
+//	    base_line_items, (**first_under_iterator).BaseIndexList());
+//	if (!em_height.LineHeight()) em_height = line_box_metrics;
+//	LayoutUnit offset = em_height.descent;
+//	FontHeight metrics = ruby_line->UpdateMetrics();
+//	offset += metrics.ascent;  // the ruby line's baseline
+//	offset += metrics.descent;
+//	annotation_metrics_.descent = offset;
+//	// over
 //	FontHeight em_height = ComputeLogicalLineEmHeight(
 //	    base_line_items, (**first_over_iterator).BaseIndexList());
 //	if (!em_height.LineHeight()) em_height = line_box_metrics;
@@ -519,14 +637,14 @@ type RubyBlockPositionCalculator struct {
 // BaseIndexList holds the base items of every column of the level
 // (MaybeRecordBaseIndexes, :1374-1383), and UpdateMetrics unites the em
 // heights of every column's annotation items (:1385-1404). lineBox is
-// line_box_metrics. AnnotationBlockAxisMargins (:1389-1401, the margins of a
-// ruby-text box) is not ported.
+// line_box_metrics. An annotation whose box has block-axis margins, borders
+// or padding counts as that box (annotationBoxBlockAxisMetrics).
 //
 // baselineShifts[i] is how far vertical-align has moved columns[i] toward
 // the line-under side: the em height of a base item is measured where the
 // item is (ComputeEmHeight moves it by the item's block offset,
 // ruby_utils.cc:106-107), so a column lowered by an enclosing inline box
-// reaches less far over the line's baseline.
+// reaches less far over the line's baseline and further under it.
 func (rbpc *RubyBlockPositionCalculator) PlaceLines(
 	columns []*InlineItemResultRubyColumn,
 	baselineShifts []float64,
@@ -537,36 +655,67 @@ func (rbpc *RubyBlockPositionCalculator) PlaceLines(
 	textContent string,
 ) {
 	*rbpc = RubyBlockPositionCalculator{}
-	hasEmHeight := false
+	var overHasEmHeight, underHasEmHeight bool
 	for i, col := range columns {
-		over, hasHeight := baseFontAscentFromSubLine(col.BaseLine, lineBox, wdm, fonts, centralBaseline)
-		rbpc.baseEmHeightOver = max(rbpc.baseEmHeightOver, over-baselineShifts[i])
-		hasEmHeight = hasEmHeight || hasHeight
-		for _, anno := range col.AnnotationLines {
-			blockStart, blockEnd := annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
-			rbpc.rubyLineBlockStart = max(rbpc.rubyLineBlockStart, blockStart)
-			rbpc.rubyLineBlockEnd = max(rbpc.rubyLineBlockEnd, blockEnd)
+		over, under, hasHeight := baseEmHeightFromSubLine(col.BaseLine, lineBox, wdm, fonts, centralBaseline)
+		if len(col.AnnotationLines) == 0 {
+			// A column without an annotation still holds its base's em
+			// height on the line-over side: a stand-in for placing the
+			// base's top- and bottom-aligned items against the line box
+			// (TestRubyBaseLine_TopBottomAlignedIsNotCountedTwice).
+			rbpc.over.present = true
+			rbpc.over.baseEmHeight = max(rbpc.over.baseEmHeight, over-baselineShifts[i])
+			overHasEmHeight = overHasEmHeight || hasHeight
+			continue
+		}
+		for j, anno := range col.AnnotationLines {
+			line, baseEmHeight, hasEmHeight := &rbpc.over, over-baselineShifts[i], &overHasEmHeight
+			if col.PositionList[j] == RubyPositionUnder {
+				line, baseEmHeight, hasEmHeight = &rbpc.under, under+baselineShifts[i], &underHasEmHeight
+			}
+			line.present = true
+			line.baseEmHeight = max(line.baseEmHeight, baseEmHeight)
+			*hasEmHeight = *hasEmHeight || hasHeight
+			blockStart, blockEnd, isBox := annotationBoxBlockAxisMetrics(anno, wdm, fonts, centralBaseline)
+			if !isBox {
+				blockStart, blockEnd = annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
+			}
+			line.blockStart = max(line.blockStart, blockStart)
+			line.blockEnd = max(line.blockEnd, blockEnd)
 		}
 	}
-	if !hasEmHeight {
-		rbpc.baseEmHeightOver = lineBox.overSide(wdm)
+	lineOver, lineUnder := lineBox.lineRelative(wdm)
+	if !overHasEmHeight {
+		rbpc.over.baseEmHeight = lineOver
+	}
+	if !underHasEmHeight {
+		rbpc.under.baseEmHeight = lineUnder
 	}
 }
 
 // AnnotationMetrics returns how far the line's annotations reach past the
-// base baseline: on the line-over side (ascent) the base's em height and the
-// ruby line above it, blink::RubyBlockPositionCalculator::AnnotationMetrics
-// (annotation_metrics_.ascent = -offset, ruby_utils.cc:1153 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). descent is always zero: under
-// annotations are not ported.
+// base baseline on the line-over side (ascent) and the line-under side
+// (descent): the base's em height and the ruby line beyond it, or zero on a
+// side with no annotation (blink::RubyBlockPositionCalculator::
+// AnnotationMetrics; annotation_metrics_.descent = offset and
+// annotation_metrics_.ascent = -offset, ruby_utils.cc:1129, :1153 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (rbpc *RubyBlockPositionCalculator) AnnotationMetrics() (ascent, descent float64) {
-	return rbpc.baseEmHeightOver + rbpc.rubyLineHeight(), 0
+	if rbpc.over.present {
+		ascent = rbpc.over.baseEmHeight + rbpc.over.height()
+	}
+	if rbpc.under.present {
+		descent = rbpc.under.baseEmHeight + rbpc.under.height()
+	}
+	return ascent, descent
 }
 
-// rubyLineHeight is the block size of the line's ruby line
-// (metrics.ascent + metrics.descent in PlaceLines).
-func (rbpc *RubyBlockPositionCalculator) rubyLineHeight() float64 {
-	return rbpc.rubyLineBlockStart + rbpc.rubyLineBlockEnd
+// line is the ruby line of the given position.
+func (rbpc *RubyBlockPositionCalculator) line(position RubyPosition) *rubyLine {
+	if position == RubyPositionUnder {
+		return &rbpc.under
+	}
+	return &rbpc.over
 }
 
 // UpdateRubyColumnInlinePositions resolves each ruby column's
@@ -750,4 +899,309 @@ func ParseRubyInInlineItems(items []*InlineItem, start int) RubyItemIndexes {
 		idx.AnnotationStart = idx.ColumnEnd
 	}
 	return idx
+}
+
+// AnnotationOverhang is how far a ruby annotation wider than its base may
+// extend over the content before (Start) and after (End) its column:
+// blink::AnnotationOverhang (third_party/blink/renderer/core/layout/inline/
+// ruby_utils.h:44-47 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type AnnotationOverhang struct {
+	Start, End float64
+}
+
+// isSpaceForRubyOverhang reports the characters `ruby-overhang: spaces` lets
+// an annotation overhang: the space separators (IsSpaceForRubyOverhang,
+// ruby_utils.cc:32-34 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isSpaceForRubyOverhang(r rune) bool {
+	return unicode.Is(unicode.Zs, r)
+}
+
+// isInlineBoxTag reports an inline box's open or close tag item, which the
+// overhang functions look through.
+func isInlineBoxTag(item *InlineItem) bool {
+	return item.Type == InlineItemOpenTag || item.Type == InlineItemCloseTag
+}
+
+// ComputeRubyBaseInset is the space ruby-align leaves on each side of a ruby
+// base line that is `space` narrower than its column, or ok false for an
+// empty base: blink::ComputeRubyBaseInset (third_party/blink/renderer/core/
+// layout/inline/justification_utils.cc:321-326 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is
+// ApplyJustificationInternal for kRubyBase without applying it; that returns
+// nullopt for an empty line (:242-245).
+func ComputeRubyBaseInset(space float64, baseLine *LineInfo, textContent string) (inset float64, ok bool) {
+	if !baseLine.HasContent {
+		return 0, false
+	}
+	inset, _, ok = ApplyJustification(space, JustificationTargetRubyBase, baseLine, textContent)
+	return inset, ok
+}
+
+// findPreviousRubyIndex returns the index of the ruby column before
+// results[index] with nothing but text, controls and tags between them, or
+// -1: FindPreviousRubyIndex (ruby_utils.cc:205-224 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func findPreviousRubyIndex(results []InlineItemResult, index int) int {
+	for i := index - 1; i >= 0; i-- {
+		if results[i].RubyColumn != nil {
+			return i
+		}
+		switch results[i].Item.Type {
+		case InlineItemOpenTag, InlineItemCloseTag, InlineItemCloseRubyColumn,
+			InlineItemOpenRubyColumn, InlineItemRubyLinePlaceholder,
+			InlineItemText, InlineItemControl:
+		default:
+			return -1
+		}
+	}
+	return -1
+}
+
+// getOverhang returns how far the annotation of a ruby column rubySize wide
+// may overhang the content beside it, the column being about to become
+// line.Results[rubyIndex]. It ports blink::GetOverhang (third_party/blink/
+// renderer/core/layout/inline/ruby_utils.cc:259-435 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// With the initial `ruby-overhang: auto` each side overhangs by the base's
+// inset, at most half an em of the annotation that sets the column's width.
+// With `spaces` the start overhangs the white space before the column and
+// the end the whole inset, which CommitPendingEndOverhang then limits to the
+// white space after it.
+//
+// Not ported: the Han-kerning allowance of `spaces` (CanTrimHanKerningClose,
+// Character::MaybeHanKerningMiddle, :401-420), because louis14 has no
+// text-spacing-trim.
+func (lb *LineBreaker) getOverhang(rubySize float64, baseLine *LineInfo, annotationLines []*LineInfo, line *LineInfo, rubyIndex int) AnnotationOverhang {
+	var overhang AnnotationOverhang
+	baseLineStyle := baseLine.LineStyle
+	rubyAlign := baseLineStyle.GetRubyAlign()
+	if rubyAlign == css.RubyAlignSpaceBetween {
+		return overhang
+	}
+	var halfWidthOfAnnotationFont float64
+	for _, annotationLine := range annotationLines {
+		if annotationLine.Width == rubySize && annotationLine.LineStyle != nil {
+			halfWidthOfAnnotationFont = annotationLine.LineStyle.GetFontSize() / 2
+			break
+		}
+	}
+	if halfWidthOfAnnotationFont == 0 {
+		return overhang
+	}
+	space := rubySize - baseLine.Width
+	if space <= 0 {
+		return overhang
+	}
+
+	textContent := lb.itemsData.TextContent
+	rubyBaseInset, hasInset := ComputeRubyBaseInset(space, baseLine, textContent)
+	if !baseLineStyle.IsRubyOverhangSpaces() {
+		if rubyAlign == css.RubyAlignStart {
+			overhang.End = min(space, halfWidthOfAnnotationFont)
+			return overhang
+		}
+		if !hasInset {
+			return overhang
+		}
+		overhang.Start = min(rubyBaseInset, halfWidthOfAnnotationFont)
+		overhang.End = overhang.Start
+		return overhang
+	}
+
+	// `ruby-overhang: spaces` from here.
+	if rubyIndex == 0 {
+		if !hasInset {
+			return overhang
+		}
+		overhang.End = rubyBaseInset
+		if rubyAlign == css.RubyAlignStart {
+			overhang.End = min(space, halfWidthOfAnnotationFont)
+		}
+		return overhang
+	}
+
+	results := line.Results
+	// Find a previous item other than an inline box's tag.
+	previousIndex := rubyIndex - 1
+	for isInlineBoxTag(results[previousIndex].Item) && previousIndex > 0 {
+		previousIndex--
+	}
+
+	// A previous ruby column's end overhang must not be overlapped.
+	var previousRubyOverhangEnd float64
+	if i := findPreviousRubyIndex(results, rubyIndex); i >= 0 {
+		previousRubyOverhangEnd = results[i].RubyColumn.EndOverhang
+	}
+
+	// The white space before the column: whole control and all-space text
+	// items, and the trailing spaces of the first item that has other text.
+	var spaceOverhang, previousItemInlineSizeSum float64
+scan:
+	for ; previousIndex >= 0; previousIndex-- {
+		previous := &results[previousIndex]
+		previousItemInlineSizeSum += previous.InlineSize
+		switch previous.Item.Type {
+		case InlineItemControl:
+			spaceOverhang += previous.InlineSize
+		case InlineItemText:
+			spaceStart := previous.TextEnd
+			for spaceStart > previous.TextStart {
+				r, size := utf8.DecodeLastRuneInString(textContent[previous.TextStart:spaceStart])
+				if !isSpaceForRubyOverhang(r) {
+					break
+				}
+				spaceStart -= size
+			}
+			if spaceStart == previous.TextEnd {
+				break scan
+			}
+			if spaceStart > previous.TextStart {
+				spaceOverhang += lb.measureResultText(previous, textContent[spaceStart:previous.TextEnd])
+				break scan
+			}
+			spaceOverhang += previous.InlineSize
+		default:
+			break scan
+		}
+	}
+
+	if !hasInset {
+		return overhang
+	}
+	if rubyAlign == css.RubyAlignStart {
+		overhang.End = min(space, rubyBaseInset*2)
+		return overhang
+	}
+	overhang.Start = min(rubyBaseInset, spaceOverhang)
+	overhang.Start = min(previousItemInlineSizeSum-previousRubyOverhangEnd, overhang.Start)
+	overhang.End = rubyBaseInset
+	return overhang
+}
+
+// hasTextEmphasisOnRubySide reports whether the text of textItem carries
+// emphasis marks on the side the ruby of rubyStyle puts its annotation,
+// where an annotation must not overhang it (the TextEmphasisWithRuby checks
+// of CanApplyStartOverhang and CommitPendingEndOverhang, ruby_utils.cc:
+// 480-484, :547-551 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (lb *LineBreaker) hasTextEmphasisOnRubySide(textItem *InlineItem, rubyStyle *css.Style) bool {
+	wdm := lb.space.WritingDirection
+	textStyle := lb.measuringStyle(textItem)
+	if textStyle.GetTextEmphasisMark(wdm.IsHorizontal()) == "" {
+		return false
+	}
+	emphasisOver := TextEmphasisLineLogicalOver(textStyle, textItem.Node, wdm.IsHorizontal(), wdm.WM == WritingModeSidewaysLR)
+	return emphasisOver != rubyStyle.IsRubyPositionUnder()
+}
+
+// canApplyStartOverhang reports whether the column about to become
+// line.Results[rubyIndex], whose ruby has rubyStyle, may overhang the item
+// before it by *startOverhang, which it limits to half that item under
+// `ruby-overhang: auto`. It ports blink::CanApplyStartOverhang (third_party/
+// blink/renderer/core/layout/inline/ruby_utils.cc:446-502 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). As in getOverhang, the
+// Han-kerning cases of `spaces` (:491-494) are not ported.
+func (lb *LineBreaker) canApplyStartOverhang(line *LineInfo, rubyIndex int, rubyStyle *css.Style, startOverhang *float64) bool {
+	if *startOverhang <= 0 {
+		return false
+	}
+	// It takes the ruby item and the previous item.
+	if rubyIndex < 1 {
+		return false
+	}
+	results := line.Results
+	previousIndex := rubyIndex - 1
+	for isInlineBoxTag(results[previousIndex].Item) && previousIndex > 0 {
+		previousIndex--
+	}
+	previous := &results[previousIndex]
+	spaces := rubyStyle.IsRubyOverhangSpaces()
+	if spaces && previous.Item.Type == InlineItemControl {
+		return true
+	}
+	if previous.Item.Type != InlineItemText || previous.Item.Style == nil {
+		return false
+	}
+	if lb.measuringStyle(previous.Item).GetFontSize() > rubyStyle.GetFontSize() {
+		return false
+	}
+	if lb.hasTextEmphasisOnRubySide(previous.Item, rubyStyle) {
+		return false
+	}
+	if spaces {
+		r, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[previous.TextStart:previous.TextEnd])
+		return isSpaceForRubyOverhang(r)
+	}
+	*startOverhang = min(*startOverhang, previous.InlineSize/2)
+	return true
+}
+
+// commitPendingEndOverhang lets the last ruby column on line overhang the
+// text about to be added after it, content of item, itemInlineSize wide, and
+// returns the overhang taken, which the caller takes off the line's
+// position. It ports blink::CommitPendingEndOverhang (third_party/blink/
+// renderer/core/layout/inline/ruby_utils.cc:504-627 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Under `ruby-overhang: auto` only the first text after the column is
+// overhung, by at most half its width; under `spaces` the white space after
+// the column is, as far as the pending overhang reaches. The overhang taken
+// narrows the column's result (InlineItemResultRubyColumn.
+// baseInlineEndMargin). Blink also calls this for control items (:520,
+// :541, :574-576), which louis14's line breaker handles apart from text and
+// ends the line with; those cases are not ported. As in getOverhang, the
+// Han-kerning allowance of `spaces` (:599-609) is not ported.
+func (lb *LineBreaker) commitPendingEndOverhang(item *InlineItem, content string, itemInlineSize float64, line *LineInfo) float64 {
+	results := line.Results
+	i := len(results) - 1
+	hasPreviousTextOrControl := false
+	for ; i >= 0 && results[i].RubyColumn == nil; i-- {
+		switch results[i].Item.Type {
+		case InlineItemText, InlineItemControl:
+			// Consecutive spaces.
+			hasPreviousTextOrControl = true
+		case InlineItemOpenTag, InlineItemCloseTag, InlineItemCloseRubyColumn,
+			InlineItemOpenRubyColumn, InlineItemRubyLinePlaceholder:
+		default:
+			return 0
+		}
+	}
+	if i < 0 {
+		return 0
+	}
+	columnResult := &results[i]
+	column := columnResult.RubyColumn
+	if columnResult.PendingEndOverhang <= 0 {
+		return 0
+	}
+	columnBaseLineStyle := column.BaseLine.LineStyle
+	spaces := columnBaseLineStyle.IsRubyOverhangSpaces()
+	if !spaces && hasPreviousTextOrControl {
+		return 0
+	}
+	if item.Style == nil || columnBaseLineStyle.GetFontSize() < lb.measuringStyle(item).GetFontSize() {
+		return 0
+	}
+	if lb.hasTextEmphasisOnRubySide(item, columnBaseLineStyle) {
+		return 0
+	}
+
+	var endOverhang float64
+	if !spaces {
+		endOverhang = min(columnResult.PendingEndOverhang, itemInlineSize/2)
+		columnResult.PendingEndOverhang = 0
+	} else {
+		leadingSpaces := content[:len(content)-len(strings.TrimLeftFunc(content, isSpaceForRubyOverhang))]
+		if len(leadingSpaces) == len(content) {
+			endOverhang = min(columnResult.PendingEndOverhang, itemInlineSize)
+			columnResult.PendingEndOverhang -= endOverhang
+		} else {
+			endOverhang = min(columnResult.PendingEndOverhang, lb.measureItemText(item, leadingSpaces))
+			columnResult.PendingEndOverhang = 0
+		}
+		column.EndOverhang += endOverhang
+	}
+	column.baseInlineEndMargin -= endOverhang
+	columnResult.InlineSize -= endOverhang
+	return endOverhang
 }

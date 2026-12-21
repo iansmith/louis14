@@ -1273,7 +1273,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if mark := s.GetTextEmphasisMark(isHorizontal); mark != "" && !box.IsEllipsis {
 		layer.TextEmphasisMark = mark
 		layer.TextEmphasisColor = s.GetTextEmphasisColor()
-		layer.TextEmphasisOver = s.GetTextEmphasisLineLogicalOver(isHorizontal, box.IsSidewaysLR)
+		layer.TextEmphasisOver = layout.TextEmphasisLineLogicalOver(s, box.Node, isHorizontal, box.IsSidewaysLR)
 	}
 
 	layer.TextTransform = s.GetTextTransform()
