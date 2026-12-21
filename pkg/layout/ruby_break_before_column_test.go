@@ -2,6 +2,10 @@ package layout
 
 import "testing"
 
+// wideAnnotationRuby is a ruby column 336 wide: #a, its 16px base, under an
+// annotation that holds a 336px block.
+const wideAnnotationRuby = `<ruby><span id="a">X</span><rt style="font-size:0"><div style="width:336px"></div></rt></ruby>`
+
 // TestRubyColumn_NoBreakAfterOpeningPunctuation: a ruby column that does not
 // fit does not start a new line when the character before it is opening
 // punctuation (UAX#14 LB14). It stays on the bracket's line and overflows.
@@ -21,7 +25,7 @@ import "testing"
 // (its annotation holds a 336px block) in an 80px block, and #a, its
 // 16px base, is centered in it: 160 from the column's start.
 func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
-	ruby := `<ruby><span id="a">X</span><rt style="font-size:0"><div style="width:336px"></div></rt></ruby>`
+	const ruby = wideAnnotationRuby
 	for _, tc := range []struct {
 		name, body string
 		wantX      float64 // of #a
@@ -53,5 +57,22 @@ func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 				t.Errorf("#a: x %v, want %v", x, tc.wantX)
 			}
 		})
+	}
+}
+
+// TestRubyColumn_NoBreakBeforeClosingPunctuation: the break after a column
+// with ruby-text is asked of its base text and the text after the column
+// (CanBreakAfterRubyColumn, line_breaker.cc:3640-3665 @ a9f50e52), so a
+// closing bracket stays on the column's line, though the annotation ends
+// with an atomic inline, after which a line may otherwise always break.
+// This is the shape of css-ruby/ruby-line-breaking-002.html.
+func TestRubyColumn_NoBreakBeforeClosingPunctuation(t *testing.T) {
+	r := rubyPageRects(t, `<div style="width:80px">(`+wideAnnotationRuby+`<span id="b">)</span></div>`)
+	a, b := r["a"], r["b"]
+	if len(a) != 1 || len(b) != 1 {
+		t.Fatalf("#a %v, #b %v: want one box each", a, b)
+	}
+	if b[0].y != a[0].y {
+		t.Errorf("#b: y %v, want %v, on the line of the ruby", b[0].y, a[0].y)
 	}
 }

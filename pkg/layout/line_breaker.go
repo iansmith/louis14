@@ -720,7 +720,8 @@ func (lb *LineBreaker) breakSegments(it *text.LazyLineBreakIterator, textStart, 
 // style when Blink asks. The exceptions are whether that style wraps
 // (autoWrapsAt), a ruby column that closes at the offset
 // (rubyColumnClosingAt), and an atomic inline before the offset, after
-// which the line may always break (CanBreakAfterAtomicInline). Before an
+// which the line may always break (CanBreakAfterAtomicInline) unless it
+// ends the annotation of that column. Before an
 // atomic inline the iterator decides: it contributes U+FFFC to
 // TextContent, class CB in UAX #14.
 func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
@@ -735,16 +736,17 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if !lb.autoWrapsAfterItemAt(i, textStart) {
 		return false
 	}
-	if i >= 0 && lb.itemsData.Items[i].Type == InlineItemAtomicInline {
+	column, inColumn := lb.rubyColumnClosingAt(textStart)
+	if i >= 0 && lb.itemsData.Items[i].Type == InlineItemAtomicInline && !(inColumn && column.HasAnnotation()) {
 		// CanBreakAfterAtomicInline: the line may break after an atomic
 		// inline whatever follows it (line_breaker.cc:1168-1187 @
-		// a9f50e52). Not ported: the sticky images quirk, and a text
-		// combine, which is asked as text.
+		// a9f50e52). One that ends a ruby annotation is not on the line:
+		// the column's base text is asked about, below. Not ported: the
+		// sticky images quirk, and a text combine, which is asked as text.
 		return true
 	}
 	settings := lb.lineBreakSettingsFor(style)
 	content := lb.itemsData.TextContent
-	column, inColumn := lb.rubyColumnClosingAt(textStart)
 	if !inColumn {
 		return lb.breakIterator(settings).IsBreakable(textStart)
 	}
