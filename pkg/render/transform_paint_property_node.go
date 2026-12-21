@@ -130,7 +130,7 @@ func hasWillChangeTransformHint(s *css.Style) bool {
 	return false
 }
 
-// perspectiveLookup returns the perspective matrix the DOM parent of box
+// perspectiveLookup returns the perspective matrix the layout parent of box
 // applies to box's transform, if any.
 type perspectiveLookup func(box *layout.Box) (geometry.Transform, bool)
 
@@ -140,20 +140,20 @@ type transformTreeBuilder struct {
 	nodes       map[*layout.Box]*TransformPaintPropertyNode
 	local       map[*layout.Box]*TransformPaintPropertyNode // localBorderBoxTransform memo
 	perspective perspectiveLookup
-	// domParent returns the box of a box's DOM parent: the layout tree
-	// parents an absolutely or fixed positioned box under its containing
-	// block, while Blink's tree walk (and so the 3D rendering context)
-	// follows the layout object's parent, its DOM parent. nil uses the box
-	// tree parent.
-	domParent func(*layout.Box) *layout.Box
+	// layoutParent returns the box of a box's layout parent
+	// (Renderer.layoutParentBox): the box tree parents an absolutely or
+	// fixed positioned box under its containing block, while Blink's tree
+	// walk (and so the 3D rendering context) follows the layout object's
+	// parent. nil uses the box tree parent.
+	layoutParent func(*layout.Box) *layout.Box
 }
 
-func newTransformTreeBuilder(perspective perspectiveLookup, domParent func(*layout.Box) *layout.Box) *transformTreeBuilder {
+func newTransformTreeBuilder(perspective perspectiveLookup, layoutParent func(*layout.Box) *layout.Box) *transformTreeBuilder {
 	return &transformTreeBuilder{
-		nodes:       make(map[*layout.Box]*TransformPaintPropertyNode),
-		local:       make(map[*layout.Box]*TransformPaintPropertyNode),
-		perspective: perspective,
-		domParent:   domParent,
+		nodes:        make(map[*layout.Box]*TransformPaintPropertyNode),
+		local:        make(map[*layout.Box]*TransformPaintPropertyNode),
+		perspective:  perspective,
+		layoutParent: layoutParent,
 	}
 }
 
@@ -165,8 +165,8 @@ func newTransformTreeBuilder(perspective perspectiveLookup, domParent func(*layo
 // is not transformable, so the context does not reach past it).
 func (b *transformTreeBuilder) transformContextParent(box *layout.Box) *layout.Box {
 	start := box.Parent
-	if b.domParent != nil && (box.Position == css.PositionAbsolute || box.Position == css.PositionFixed) {
-		if p := b.domParent(box); p != nil {
+	if b.layoutParent != nil && (box.Position == css.PositionAbsolute || box.Position == css.PositionFixed) {
+		if p := b.layoutParent(box); p != nil {
 			start = p
 		}
 	}
@@ -298,12 +298,12 @@ func (b *transformTreeBuilder) localBorderBoxTransform(box *layout.Box) *Transfo
 // absolute_position / fixed_position contexts carry, so that is box.Parent.
 // An in-flow box inside a non-atomic inline is a line-box sibling of the
 // inline's fragments, so its paint parent is the inline's (first) box,
-// found through the DOM; box.Parent otherwise.
+// found through layoutParent; box.Parent otherwise.
 func (b *transformTreeBuilder) paintParent(box *layout.Box) *layout.Box {
-	if b.domParent == nil || box.Position == css.PositionAbsolute || box.Position == css.PositionFixed {
+	if b.layoutParent == nil || box.Position == css.PositionAbsolute || box.Position == css.PositionFixed {
 		return box.Parent
 	}
-	p := b.domParent(box)
+	p := b.layoutParent(box)
 	if p == nil || p.Style == nil || layout.IsTransformableBox(p.Style, p.Node) {
 		return box.Parent
 	}

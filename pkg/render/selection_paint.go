@@ -144,7 +144,10 @@ func nodeLocalBoundary(container *html.Node, offset int, node *html.Node, isStar
 	}
 	// Walk up from node looking for the ancestor-or-self whose parent is
 	// container — that ancestor is the whole subtree the child-index
-	// offset selects or excludes.
+	// offset selects or excludes. The walk is on the DOM, not the flat
+	// tree: a Range boundary is a DOM position, and Blink's
+	// ToPositionInFlatTree is not ported, so a range and a node in
+	// different trees are unrelated here.
 	ancestor := node
 	for ancestor != nil && ancestor.Parent != container {
 		ancestor = ancestor.Parent
@@ -355,7 +358,13 @@ func (r *Renderer) resolveHighlightChainStyle(originating *html.Node, pseudoElem
 	if cached, ok := chainCache[originating]; ok {
 		return cached
 	}
-	highlightParent := r.resolveHighlightChainStyle(originating.Parent, pseudoElement)
+	// The highlight parent is the flat tree parent, as for any inherited
+	// style: Element::RecalcHighlightStyles takes the parent style's
+	// StyleHighlightData (core/dom/element.cc:7091-7111 @ a9f50e52), and
+	// that style is the one of LayoutTreeBuilderTraversal::ParentElement
+	// (Element::ParentComputedStyle, core/dom/element.cc:5091-5103 @
+	// a9f50e52).
+	highlightParent := r.resolveHighlightChainStyle(html.LayoutTreeBuilderTraversalParentElement(originating), pseudoElement)
 	style := highlightParent
 	if css.HasPseudoElementRules(originating, pseudoElement, r.selectionStylesheets, r.selectionViewportW, r.selectionViewportH) {
 		style = css.ComputeHighlightPseudoElementStyle(originating, pseudoElement, r.selectionStylesheets, r.selectionViewportW, r.selectionViewportH, highlightParent, r.originatingParentStyles(originating)...)
@@ -384,7 +393,8 @@ func (r *Renderer) originatingParentStyles(originating *html.Node) []*css.Style 
 	return nil
 }
 
-// findOriginatingTextNode finds the DOM text-node child of parent whose
+// findOriginatingTextNode finds the text-node child of parent in the flat
+// tree (a text fragment's node is its text's flat tree parent) whose
 // content, when fragments are consumed in document order, covers the
 // given fragment text — returning the text node plus the node-local
 // [fragStart, fragEnd) range this fragment's box.Text occupies. Uses
@@ -403,7 +413,7 @@ func (r *Renderer) findOriginatingTextNode(parent *html.Node, fragmentText strin
 		r.selectionTextConsumed = make(map[*html.Node]int)
 	}
 	fragLen := len(fragmentText)
-	for _, child := range parent.Children {
+	for _, child := range html.FlatTreeTraversalChildrenOf(parent) {
 		if child.Type != html.TextNode {
 			continue
 		}
@@ -682,15 +692,21 @@ func (r *Renderer) selectsSoftLineBreak(textBox *layout.Box, textNode *html.Node
 }
 
 // nextRenderedTextAfter returns the first text node after n's subtree in
-// tree order that is laid out (its parent element has a box) and is not
-// all CSS document white space (space, tab, LF, FF, CR; not NBSP); nil if
-// there is none. Starting from the line's last leaf, this finds whether
-// any later selection leaf exists. Text is the only leaf considered: Blink's paint range can also end in a replaced
-// element or <br> (CanBeSelectionLeaf), and walks through display:contents
-// elements, which have no box here (LOU-974).
+// flat tree order (LayoutSelection works on the flat tree: CalcSelectionInFlatTree,
+// core/editing/layout_selection.cc:138-157 and :888-889 @ a9f50e52)
+// that is laid out (its flat tree parent has a box) and is not all CSS
+// document white space (space, tab, LF, FF, CR; not NBSP); nil if there is
+// none. Starting from the line's last leaf, this finds whether any later
+// selection leaf exists. Text is the only leaf considered: Blink's paint
+// range can also end in a replaced element or <br> (CanBeSelectionLeaf),
+// and walks through display:contents elements, a slot among them, which
+// have no box here (LOU-974).
 func (r *Renderer) nextRenderedTextAfter(n *html.Node) *html.Node {
-	for ; n != nil && n.Parent != nil; n = n.Parent {
-		for _, sib := range n.Parent.Children[n.IndexInParent()+1:] {
+	for parent := html.FlatTreeTraversalParent(n); parent != nil; n, parent = parent, html.FlatTreeTraversalParent(parent) {
+		siblings := html.FlatTreeTraversalChildrenOf(parent)
+		// A pseudo-element's node is not among them: every child of its
+		// originating element is then searched, as before the flat tree.
+		for _, sib := range siblings[slices.Index(siblings, n)+1:] {
 			if t := r.firstRenderedText(sib); t != nil {
 				return t
 			}
@@ -700,10 +716,10 @@ func (r *Renderer) nextRenderedTextAfter(n *html.Node) *html.Node {
 }
 
 // firstRenderedText returns the first rendered text node in n's subtree in
-// tree order, as nextRenderedTextAfter defines rendered.
+// flat tree order, as nextRenderedTextAfter defines rendered.
 func (r *Renderer) firstRenderedText(n *html.Node) *html.Node {
 	if n.Type == html.TextNode {
-		if _, laidOut := r.nodeBoxIndex[n.Parent]; laidOut && strings.Trim(n.Text, " \t\n\f\r") != "" {
+		if _, laidOut := r.nodeBoxIndex[html.FlatTreeTraversalParent(n)]; laidOut && strings.Trim(n.Text, " \t\n\f\r") != "" {
 			return n
 		}
 		return nil
@@ -711,7 +727,7 @@ func (r *Renderer) firstRenderedText(n *html.Node) *html.Node {
 	if _, laidOut := r.nodeBoxIndex[n]; !laidOut && n.Type == html.ElementNode {
 		return nil
 	}
-	for _, c := range n.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
 		if t := r.firstRenderedText(c); t != nil {
 			return t
 		}
