@@ -3,6 +3,7 @@ package images
 import (
 	"bytes"
 	"encoding/binary"
+	"iter"
 
 	"louis14/pkg/graphics"
 )
@@ -33,58 +34,81 @@ func readExifOrientation(data []byte) graphics.ImageOrientation {
 // pngSignature is the 8-byte PNG file signature.
 const pngSignature = "\x89PNG\r\n\x1a\n"
 
+// pngChunksBeforeIDAT yields the type and data of each chunk of a PNG that
+// precedes its image data, stopping at the first IDAT or IEND chunk or at a
+// chunk that runs past the end of data. It yields nothing for other data.
+func pngChunksBeforeIDAT(data []byte) iter.Seq2[string, []byte] {
+	return func(yield func(string, []byte) bool) {
+		if !bytes.HasPrefix(data, []byte(pngSignature)) {
+			return
+		}
+		for i := len(pngSignature); i+8 <= len(data); {
+			length := int(binary.BigEndian.Uint32(data[i : i+4]))
+			typ := string(data[i+4 : i+8])
+			end := i + 12 + length
+			if length < 0 || end > len(data) || typ == "IDAT" || typ == "IEND" {
+				return
+			}
+			if !yield(typ, data[i+8:i+8+length]) {
+				return
+			}
+			i = end
+		}
+	}
+}
+
 // pngExifPayload returns the TIFF data of a PNG's eXIf chunk when it comes
 // before the first IDAT; an eXIf chunk after the image data is ignored
 // (PNG Third Edition §11.3.6.1: "the eXIf chunk shall be before IDAT").
 func pngExifPayload(data []byte) []byte {
-	if !bytes.HasPrefix(data, []byte(pngSignature)) {
-		return nil
-	}
-	for i := len(pngSignature); i+8 <= len(data); {
-		length := int(binary.BigEndian.Uint32(data[i : i+4]))
-		typ := string(data[i+4 : i+8])
-		end := i + 12 + length
-		if length < 0 || end > len(data) {
-			return nil
+	for typ, payload := range pngChunksBeforeIDAT(data) {
+		if typ == "eXIf" {
+			return payload
 		}
-		switch typ {
-		case "eXIf":
-			return data[i+8 : i+8+length]
-		case "IDAT", "IEND":
-			return nil
-		}
-		i = end
 	}
 	return nil
 }
 
-// jpegExifPayload returns the TIFF data of a JPEG's first APP1 Exif
-// segment, scanning marker segments up to the start of scan.
-func jpegExifPayload(data []byte) []byte {
-	if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
-		return nil
+// jpegSegments yields the marker and payload of each marker segment of a
+// JPEG up to its start of scan, stopping at a segment that runs past the
+// end of data. It yields nothing for other data.
+func jpegSegments(data []byte) iter.Seq2[byte, []byte] {
+	return func(yield func(byte, []byte) bool) {
+		if len(data) < 4 || data[0] != 0xFF || data[1] != 0xD8 {
+			return
+		}
+		for i := 2; i+4 <= len(data); {
+			if data[i] != 0xFF {
+				return
+			}
+			marker := data[i+1]
+			if marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01 || marker == 0xFF {
+				i++
+				continue
+			}
+			if marker == 0xDA || marker == 0xD9 { // start of scan / end of image
+				return
+			}
+			segLen := int(binary.BigEndian.Uint16(data[i+2 : i+4]))
+			end := i + 2 + segLen
+			if segLen < 2 || end > len(data) {
+				return
+			}
+			if !yield(marker, data[i+4:end]) {
+				return
+			}
+			i = end
+		}
 	}
-	for i := 2; i+4 <= len(data); {
-		if data[i] != 0xFF {
-			return nil
-		}
-		marker := data[i+1]
-		if marker == 0xD8 || (marker >= 0xD0 && marker <= 0xD7) || marker == 0x01 || marker == 0xFF {
-			i++
-			continue
-		}
-		if marker == 0xDA || marker == 0xD9 { // start of scan / end of image
-			return nil
-		}
-		segLen := int(binary.BigEndian.Uint16(data[i+2 : i+4]))
-		end := i + 2 + segLen
-		if segLen < 2 || end > len(data) {
-			return nil
-		}
-		if payload := data[i+4 : end]; marker == 0xE1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")) {
+}
+
+// jpegExifPayload returns the TIFF data of a JPEG's first APP1 Exif
+// segment.
+func jpegExifPayload(data []byte) []byte {
+	for marker, payload := range jpegSegments(data) {
+		if marker == 0xE1 && bytes.HasPrefix(payload, []byte("Exif\x00\x00")) {
 			return payload[6:]
 		}
-		i = end
 	}
 	return nil
 }

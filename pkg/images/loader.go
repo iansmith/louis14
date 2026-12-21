@@ -190,17 +190,18 @@ func GetImageDimensions(path string) (width, height int, err error) {
 // dependency on the resource package.
 type ImageFetcher func(uri string) ([]byte, error)
 
-// DecodeImageBytes decodes an image from raw bytes.
+// DecodeImageBytes decodes an image from raw bytes. A PNG or JPEG with an
+// embedded color profile is converted to sRGB (convertEmbeddedColorProfile).
 func DecodeImageBytes(data []byte) (image.Image, error) {
 	// Check for SVG content
 	if isSVGData(data) {
 		return rasterizeSVG(data)
 	}
-	img, _, err := image.Decode(bytes.NewReader(data))
+	img, format, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, fmt.Errorf("image decode error: %w", err)
 	}
-	return img, nil
+	return convertEmbeddedColorProfile(img, format, data), nil
 }
 
 // isSVGData checks if the data looks like SVG content.

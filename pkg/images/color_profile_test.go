@@ -168,6 +168,82 @@ func TestTaggedImagesAreConvertedToSRGB(t *testing.T) {
 	}
 }
 
+// grayICC is a minimal gray profile: a kTRC curve of the given gamma
+// (8.8 fixed point) and the D50 illuminant.
+func grayICC(gamma uint16) []byte {
+	icc := make([]byte, 132+12+14)
+	binary.BigEndian.PutUint32(icc[0:], uint32(len(icc)))
+	binary.BigEndian.PutUint32(icc[8:], 0x02000000)
+	copy(icc[12:], "mntrGRAYXYZ ")
+	copy(icc[36:], "acsp")
+	for i, v := range []uint32{0xf6d6, 0x10000, 0xd32d} {
+		binary.BigEndian.PutUint32(icc[68+4*i:], v)
+	}
+	binary.BigEndian.PutUint32(icc[128:], 1)
+	copy(icc[132:], "kTRC")
+	binary.BigEndian.PutUint32(icc[136:], 144)
+	binary.BigEndian.PutUint32(icc[140:], 14)
+	copy(icc[144:], "curv")
+	binary.BigEndian.PutUint32(icc[152:], 1)
+	binary.BigEndian.PutUint16(icc[156:], gamma)
+	return icc
+}
+
+// A gray profile applies to a grayscale image only (SkPngCodecBase::
+// isCompatibleColorProfileAndType, JPEGImageDecoder).
+func TestGrayProfiles(t *testing.T) {
+	linear := grayICC(0x0100)
+	gray := image.NewGray(image.Rect(0, 0, 4, 4))
+	draw.Draw(gray, gray.Bounds(), image.NewUniform(color.Gray{128}), image.Point{}, draw.Src)
+	var grayPNG, grayJPEG bytes.Buffer
+	if err := png.Encode(&grayPNG, gray); err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(&grayJPEG, gray, &jpeg.Options{Quality: 100}); err != nil {
+		t.Fatal(err)
+	}
+	// 128/255 read as linear light is 188 in sRGB; the gray profile's
+	// gamut is the D50 white point, neutral to within a step.
+	want := color.NRGBA{188, 188, 188, 0xff}
+	if got := decodedPixel(t, withPNGChunks(grayPNG.Bytes(), iccpChunk(linear))); !near(got, want, 1) {
+		t.Errorf("gray PNG: got %v, want %v", got, want)
+	}
+	if got := decodedPixel(t, withJPEGSegments(grayJPEG.Bytes(), iccAPP2(1, 1, linear))); !near(got, want, 1) {
+		t.Errorf("gray JPEG: got %v, want %v", got, want)
+	}
+	t.Run("on an RGB PNG", func(t *testing.T) {
+		requireUnconverted(t, withPNGChunks(solidPNG(t, red), iccpChunk(linear)))
+	})
+	t.Run("on a color JPEG", func(t *testing.T) {
+		requireUnconverted(t, withJPEGSegments(solidJPEG(t, red), iccAPP2(1, 1, linear)))
+	})
+}
+
+// Every pixel format the decoders produce converts: palettes, 16-bit
+// samples, gray with alpha.
+func TestTaggedImageFormats(t *testing.T) {
+	gamma1 := gamaChunk(100000)
+	for name, img := range map[string]image.Image{
+		"paletted": &image.Paletted{Pix: make([]uint8, 16), Stride: 4, Rect: image.Rect(0, 0, 4, 4), Palette: color.Palette{color.NRGBA{128, 128, 128, 0xff}}},
+		"gray":     &image.Gray{Pix: bytes.Repeat([]byte{128}, 16), Stride: 4, Rect: image.Rect(0, 0, 4, 4)},
+		"gray16":   &image.Gray16{Pix: bytes.Repeat([]byte{128, 128}, 16), Stride: 8, Rect: image.Rect(0, 0, 4, 4)},
+		"rgba64":   &image.RGBA64{Pix: bytes.Repeat([]byte{128, 128, 128, 128, 128, 128, 0xff, 0xff}, 16), Stride: 32, Rect: image.Rect(0, 0, 4, 4)},
+		"nrgba64":  &image.NRGBA64{Pix: bytes.Repeat([]byte{128, 128, 128, 128, 128, 128, 0x80, 0x80}, 16), Stride: 32, Rect: image.Rect(0, 0, 4, 4)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			if err := png.Encode(&buf, img); err != nil {
+				t.Fatal(err)
+			}
+			alpha := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA).A
+			want := color.NRGBA{188, 188, 188, alpha}
+			if got := decodedPixel(t, withPNGChunks(buf.Bytes(), gamma1)); got != want {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 // solidJPEG encodes an 8x8 image of c at full quality.
 func solidJPEG(t *testing.T, c color.NRGBA) []byte {
 	t.Helper()
@@ -255,6 +331,8 @@ func TestUntaggedAndSRGBImagesAreUnchanged(t *testing.T) {
 		"gAMA zero":                      withPNGChunks(base, gamaChunk(0)),
 		"cHRM without gAMA":              withPNGChunks(base, chrmChunk(swappedCHRM)),
 		"cICP sRGB":                      withPNGChunks(base, pngChunk("cICP", []byte{1, 13, 0, 1})),
+		"cICP PQ (not converted)":        withPNGChunks(base, pngChunk("cICP", []byte{9, 16, 0, 1})),
+		"cICP HLG (not converted)":       withPNGChunks(base, pngChunk("cICP", []byte{9, 18, 0, 1})),
 		"cICP with a matrix":             withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 1, 1})),
 		"cICP narrow range":              withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 0, 0})),
 		"cICP unknown primaries":         withPNGChunks(base, pngChunk("cICP", []byte{3, 8, 0, 1})),
@@ -320,9 +398,6 @@ func TestMalformedProfilesAreIgnored(t *testing.T) {
 	trc := int(trcOffset)
 	xyz, xyzSize := tagRange(t, icc, "rXYZ")
 	oneMoreEntry := binary.BigEndian.AppendUint32(nil, binary.BigEndian.Uint32(icc[trc+8:])+1)
-	// The decoder's bound on an inflated profile (its own constant once the
-	// implementation lands).
-	const profileBound = 64 << 20
 	cases := map[string][]byte{
 		"empty":                        {},
 		"shorter than the header":      icc[:131],
@@ -370,7 +445,7 @@ func TestMalformedProfilesAreIgnored(t *testing.T) {
 	// skcms reads only the bytes the header's size field covers, so the
 	// profile itself is usable: only the bound on its inflated size rejects it.
 	t.Run("iCCP inflating beyond the bound", func(t *testing.T) {
-		requireUnconverted(t, withPNGChunks(base, iccpChunk(append(append([]byte{}, icc...), make([]byte, profileBound)...))))
+		requireUnconverted(t, withPNGChunks(base, iccpChunk(append(append([]byte{}, icc...), make([]byte, maxICCProfileSize)...))))
 	})
 }
 
