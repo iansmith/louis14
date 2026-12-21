@@ -1,10 +1,5 @@
 package layout
 
-import (
-	"unicode"
-	"unicode/utf8"
-)
-
 // Sub-line breaking and the LineBreaker.handleRuby column handler.
 // Together these implement Phase 2 of plan-css-ruby.md.
 //
@@ -66,29 +61,15 @@ func maxLineWidth(baseLine *LineInfo, annotationLines []*LineInfo) float64 {
 // canBreakBeforeRubyColumn reports whether the line may break before the
 // ruby column that item opens. Blink asks its break iterator, which reads
 // the text before the column and the base text as one string
-// (ComputeCanBreakAfter, inline/line_breaker.cc:270-274 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no UAX#14
-// iterator: where the style wraps, this applies LB14 alone (no break after
-// opening punctuation); otherwise a column may start a line. LB14 is not
-// applied across spaces after the bracket, which rewindToBreakOpportunity
-// takes for an opportunity. At a column this stands in for
-// retractTrailingOpenPunct, which finds no line ending in a bracket here
-// to correct.
-//
-// The text before the column is what the line shows before it: after a
-// column with ruby-text that is the column's base text, not the annotation
-// text that follows it in TextContent (as startsAfterBreakOpportunity
-// reads it, for CanBreakAfterRubyColumn, :3640-3665).
+// (ComputeCanBreakAfter, inline/line_breaker.cc:270-275 @ a9f50e52), as
+// startsAfterBreakOpportunity does: the base text is what follows the
+// column's start in TextContent, and after a column with ruby-text the
+// text before is that column's base text, not its annotation's
+// (CanBreakAfterRubyColumn, line_breaker.cc:3640-3665 @ a9f50e52). So there
+// is no break between an opening bracket and a ruby (UAX #14 LB14), nor
+// between a letter and a base that starts with one.
 func (lb *LineBreaker) canBreakBeforeRubyColumn(item *InlineItem) bool {
-	if !lb.autoWrapsAt(item.StartOffset) {
-		return false
-	}
-	at := item.StartOffset
-	if column, ok := lb.rubyColumnClosingAt(at); ok && column.HasAnnotation() {
-		at, _ = lb.rubyBaseTextEnd(column)
-	}
-	prev, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:at])
-	return !unicode.Is(unicode.Ps, prev)
+	return lb.startsAfterBreakOpportunity(item.StartOffset)
 }
 
 // handleRuby processes the InlineItemOpenRubyColumn currently at
@@ -107,6 +88,12 @@ func (lb *LineBreaker) canBreakBeforeRubyColumn(item *InlineItem) bool {
 // branch at `:3372-3438` is deferred to Phase 7.
 func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	idx := ParseRubyInInlineItems(lb.itemsData.Items, lb.currentItemIndex)
+	if !idx.HasAnnotation() {
+		// No ruby-text: the column needs no result of its own, and its
+		// items are the line's (LineBreaker::HandleRuby, line_breaker.cc
+		// :3328-3331 @ a9f50e52).
+		return false
+	}
 
 	// Build the base sub-LineInfo over (column-open, base-end).
 	// The leading InlineItemRubyLinePlaceholder is silently skipped

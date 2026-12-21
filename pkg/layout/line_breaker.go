@@ -317,6 +317,22 @@ type LineBreaker struct {
 	// there (see rubyColumnClosingAt). Built on first use.
 	rubyColumnClosing map[int]RubyItemIndexes
 
+	// rubyColumnOf[i] is the index of the item that opens the outermost
+	// ruby column item i is in, -1 for none (see rubyColumnHolding). Built
+	// on first use.
+	rubyColumnOf []int
+
+	// breakIterators are the break iterators over itemsData.TextContent,
+	// one for each locale and strictness asked for (see breakIterator). A
+	// ruby sub-line breaker uses its root's.
+	breakIterators map[breakIteratorKey]*text.LazyLineBreakIterator
+	// breakSettings holds lineBreakSettingsFor's answers.
+	breakSettings map[*css.Style]lineBreakSettings
+	// breakableAfterRubyColumn holds the answers of
+	// startsAfterBreakOpportunity at the offsets where a ruby column
+	// closes, each of which takes an iterator of its own.
+	breakableAfterRubyColumn map[int]bool
+
 	// floatContext positions the floats of the line being broken; nil when
 	// the breaker only sizes (min/max-content).
 	floatContext *inlineFloatContext
@@ -397,15 +413,36 @@ func (lb *LineBreaker) itemIndexAt(offset int) int {
 // that item at offset, the open tag's: HandleOpenTag recomputes the
 // previous text's can_break_after when it turns auto_wrap_ on
 // (inline/line_breaker.cc:3987-3996 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a close tag does not after a
-// breakable space (HandleCloseTag :4061-4062).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and so does HandleCloseTag for
+// its own result, except after a breakable space (:4061-4062). Blink's
+// iterator is then set for the style the tag turns to; the caller here sets
+// it for the style of the text before.
 func (lb *LineBreaker) autoWrapsAt(offset int) bool {
-	i := lb.itemIndexAt(offset - 1)
+	return lb.autoWrapsAfterItemAt(lb.itemIndexAt(offset-1), offset)
+}
+
+// autoWrapsAfterItemAt is autoWrapsAt for the item i whose text holds the
+// character before offset, -1 when there is none.
+func (lb *LineBreaker) autoWrapsAfterItemAt(i, offset int) bool {
 	if i < 0 || lb.autoWrapAfterItem(i) {
 		return true
 	}
+	// A close tag that turns auto_wrap_ on asks the iterator again, unless
+	// the character before it is a breakable space (HandleCloseTag,
+	// line_breaker.cc:4061-4062 @ a9f50e52).
+	last, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
+	afterSpace := text.IsBreakableSpace(last)
 	items := lb.itemsData.Items
-	for j := i + 1; j < len(items) && items[j].StartOffset == offset && items[j].Type == InlineItemOpenTag; j++ {
+	for j := i + 1; j < len(items) && items[j].StartOffset == offset; j++ {
+		switch items[j].Type {
+		case InlineItemOpenTag:
+		case InlineItemCloseTag:
+			if afterSpace {
+				continue
+			}
+		default:
+			return false
+		}
 		if lb.autoWrapAfterItem(j) {
 			return true
 		}
@@ -514,70 +551,244 @@ func NewLineBreaker(
 	}
 }
 
-// startsAfterBreakOpportunity reports whether there IS a valid line-break
+// breakIteratorKey is what a LazyLineBreakIterator computes its table of
+// UAX #14 breaks for: changing either drops the table.
+type breakIteratorKey struct {
+	locale     string
+	strictness text.LineBreakStrictness
+}
+
+// lineBreakSettings is how the lines of text in one style break: what
+// LineBreaker::SetCurrentStyleForce sets on break_iterator_ and beside it
+// (core/layout/inline/line_breaker.cc:4547-4633 @ a9f50e52).
+type lineBreakSettings struct {
+	breakIteratorKey
+	breakType  text.LineBreakType
+	breakSpace text.BreakSpaceType
+	// softHyphen is off under hyphens: none; autoHyphenate is hyphens:
+	// auto.
+	softHyphen    bool
+	autoHyphenate bool
+	// breakAnywhereIfOverflow lets a line that would overflow break at any
+	// character (Blink's break_anywhere_if_overflow_).
+	breakAnywhereIfOverflow bool
+}
+
+// newBreakIterator returns a break iterator over content with settings.
+func newBreakIterator(content string, settings lineBreakSettings) *text.LazyLineBreakIterator {
+	it := text.NewLazyLineBreakIterator(content, settings.locale, settings.breakType)
+	it.SetStrictness(settings.strictness)
+	it.SetBreakSpace(settings.breakSpace)
+	it.EnableSoftHyphen(settings.softHyphen)
+	return it
+}
+
+// lineBreakSettingsFor returns the settings of text in style, for this
+// breaker's mode.
+//
+// Not ported: the line-clamp ellipsis, which turns break_anywhere_if_
+// overflow_ off (line_breaker.cc:4577-4579, :4596 @ a9f50e52).
+func (lb *LineBreaker) lineBreakSettingsFor(style *css.Style) lineBreakSettings {
+	if settings, ok := lb.breakSettings[style]; ok {
+		return settings
+	}
+	lineBreak, wordBreak, overflowWrap, hyphens := "auto", "normal", "normal", "manual"
+	settings := lineBreakSettings{breakType: text.LineBreakNormal, breakSpace: text.BreakAfterSpaceRun}
+	if style != nil {
+		settings.locale = style.Locale()
+		lineBreak = style.GetLineBreak()
+		wordBreak = style.GetWordBreak()
+		overflowWrap = style.GetOverflowWrap()
+		hyphens = style.GetHyphens()
+		if style.GetWhiteSpace() == css.WhiteSpaceBreakSpaces {
+			settings.breakSpace = text.BreakAfterEverySpace
+		}
+	}
+	if lineBreak == "anywhere" {
+		settings.breakType = text.LineBreakBreakCharacter
+	} else {
+		// StrictnessFromLineBreak (line_breaker.cc:57-71 @ a9f50e52).
+		switch lineBreak {
+		case "normal":
+			settings.strictness = text.LineBreakStrictnessNormal
+		case "strict":
+			settings.strictness = text.LineBreakStrictnessStrict
+		case "loose":
+			settings.strictness = text.LineBreakStrictnessLoose
+		}
+		switch wordBreak {
+		case "break-all":
+			settings.breakType = text.LineBreakBreakAll
+		case "break-word":
+			settings.breakAnywhereIfOverflow = true
+		case "keep-all":
+			settings.breakType = text.LineBreakKeepAll
+		case "auto-phrase":
+			settings.breakType = text.LineBreakPhrase
+			hyphens = "none"
+		}
+		if !settings.breakAnywhereIfOverflow {
+			// overflow-wrap: anywhere affects both layout and min-content,
+			// break-word layout only.
+			settings.breakAnywhereIfOverflow = overflowWrap == "anywhere" ||
+				(overflowWrap == "break-word" && lb.mode == LineBreakerContent)
+		}
+		if settings.breakAnywhereIfOverflow && lb.mode == LineBreakerMinContent {
+			settings.breakType = text.LineBreakBreakCharacter
+		}
+	}
+	settings.softHyphen = hyphens != "none"
+	settings.autoHyphenate = hyphens == "auto"
+	if lb.breakSettings == nil {
+		lb.breakSettings = map[*css.Style]lineBreakSettings{}
+	}
+	lb.breakSettings[style] = settings
+	return settings
+}
+
+// breakIterator returns the break iterator over the text content, set for
+// settings. It is good until the next call: take what is needed from it
+// before asking for another.
+//
+// Blink holds one break_iterator_ over the node's text (line_breaker.cc:495
+// @ a9f50e52) and restarts it at each line's start (:550). Here an iterator
+// stays at start offset 0, since moving it runs the UAX #14 rules over the
+// rest of the text again, and there is one for each locale and strictness
+// for the same reason: their setters drop the table of breaks. The other
+// settings are cheap, and set on every call.
+func (lb *LineBreaker) breakIterator(settings lineBreakSettings) *text.LazyLineBreakIterator {
+	root := lb.root()
+	it := root.breakIterators[settings.breakIteratorKey]
+	if it == nil {
+		it = newBreakIterator(root.itemsData.TextContent, settings)
+		if root.breakIterators == nil {
+			root.breakIterators = map[breakIteratorKey]*text.LazyLineBreakIterator{}
+		}
+		root.breakIterators[settings.breakIteratorKey] = it
+		return it
+	}
+	it.SetBreakType(settings.breakType)
+	it.SetBreakSpace(settings.breakSpace)
+	it.EnableSoftHyphen(settings.softHyphen)
+	return it
+}
+
+// nextBreakOpportunity returns the first break opportunity it gives after
+// the character at start and before textEnd, and textEnd when there is
+// none. A space run stays with the text before it, as the opportunity
+// comes after the run (BreakAfterSpaceRun).
+func (lb *LineBreaker) nextBreakOpportunity(it *text.LazyLineBreakIterator, start, textEnd int) int {
+	_, size := utf8.DecodeRuneInString(lb.itemsData.TextContent[start:])
+	if start+size >= textEnd {
+		return textEnd
+	}
+	// LineBreakBreakCharacter does not look at the length.
+	return min(it.NextBreakOpportunityUpTo(start+size, textEnd), textEnd)
+}
+
+// breakSegments cuts the text content from textStart to textEnd at the
+// break opportunities it gives inside it. Sizing to min-content, the line
+// ends after the first segment, so the text after it is left whole.
+func (lb *LineBreaker) breakSegments(it *text.LazyLineBreakIterator, textStart, textEnd int) []string {
+	content := lb.itemsData.TextContent
+	var segments []string
+	for start := textStart; start < textEnd; {
+		end := textEnd
+		if lb.mode != LineBreakerMinContent || len(segments) == 0 {
+			end = lb.nextBreakOpportunity(it, start, textEnd)
+		}
+		segments = append(segments, content[start:end])
+		start = end
+	}
+	return segments
+}
+
+// startsAfterBreakOpportunity reports whether there is a line-break
 // opportunity immediately before the given byte offset into the shared
-// InlineItemsData.TextContent (or the offset is the start of the run) —
-// i.e. the character at textStart-1 is whitespace, so an InlineItem starting
-// at textStart begins a fresh word. The caller negates this to detect a
-// continuation: a word glued across an item boundary with no break between.
+// InlineItemsData.TextContent (or the offset is the start of the text). The
+// caller negates this to detect a continuation: a word glued across an item
+// boundary with no break between.
 //
-// This is the piece Blink gets "for free" from running one global
-// break_iterator_ over one global text_content_ (LineBreaker ctor,
-// core/layout/inline/line_breaker.cc ~line 487-497; ComputeCanBreakAfter
-// ~line 269-274, both @ b5c08e57c55fe62f7403812c91f4467a19c4f205): a break
-// query is answered purely from the character at a global text offset, with
-// no regard to which InlineItem/DOM element produced it. louis14 measures
-// each item's local text slice independently in handleText/breakTextAtWord,
-// so this query must be made explicit: item/element boundaries (including
-// zero-width OpenTag/CloseTag items, which consume no TextContent bytes)
-// have zero bearing on whether a break exists at textStart. The exceptions
-// are the style in effect there (autoWrapsAt) and a ruby column that closes
-// there (rubyColumnClosingAt): with ruby-text, the character asked about
-// is the last of its base text.
+// It is Blink's break_iterator_.IsBreakable over the one text_content_
+// (ComputeCanBreakAfter, core/layout/inline/line_breaker.cc:270-275 @
+// a9f50e52; CanBreakAfter, :1210-1235): the answer comes from the
+// characters around the offset, with no regard to which InlineItem or DOM
+// element produced them, zero-width OpenTag/CloseTag items included. The
+// iterator is set for the style of the text before the offset, the current
+// style when Blink asks. The exceptions are whether that style wraps
+// (autoWrapsAt) and a ruby column that closes at the offset
+// (rubyColumnClosingAt).
 //
-// U+FFFC — the object-replacement character atomic inlines contribute to
-// TextContent (inline_item.go:315) — also counts as a break opportunity:
-// UAX#14 gives replaced content (class CB) break opportunities on both
-// sides by default, so text following an <img> starts a fresh word; only
-// text-to-text adjacency glues.
+// U+FFFC, which an atomic inline contributes to TextContent, is class CB
+// in UAX #14: text after an <img> starts after an opportunity.
 func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if textStart <= 0 {
 		return true
 	}
-	text := lb.itemsData.TextContent
-	at := textStart
-	column, inColumn := lb.rubyColumnClosingAt(textStart)
-	annotated := inColumn && column.HasAnnotation()
-	if annotated {
-		// CanBreakAfterRubyColumn: the break after a column with ruby-text
-		// is asked at the end of its base text, whatever its annotation
-		// ends with; an empty base has no character to break after
-		// (inline/line_breaker.cc:3640-3665 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A ruby nested in the
-		// base is not looked into: its annotation text ends the span.
-		var empty bool
-		if at, empty = lb.rubyBaseTextEnd(column); empty {
-			return false
-		}
+	var style *css.Style
+	i := lb.itemIndexAt(textStart - 1)
+	if i >= 0 {
+		style = lb.itemsData.Items[i].Style
 	}
-	r, _ := utf8.DecodeLastRuneInString(text[:at])
-	if !isBreakOpportunityRune(r) || !lb.autoWrapsAt(textStart) {
+	if !lb.autoWrapsAfterItemAt(i, textStart) {
 		return false
 	}
-	if inColumn && !annotated && r == ' ' {
-		// The space ends a column without ruby-text, which Blink lays out
-		// as items of the line (HandleRuby, :3328-3331). It asks whether
-		// the line may break after a text item past the bidi control the
-		// column close wrote (CanBreakAfter and IgnorableBidiControlLength,
-		// :1223-1228, :1301-1323). The character before the query is then
-		// the control: class CM, which after a space (class SP) stands for
-		// an alphabetic (UAX#14 LB10). louis14 strips the controls from
-		// TextContent (StripBidiControls), so the close item stands for
-		// its control.
-		next, _ := utf8.DecodeRuneInString(text[textStart:])
-		return !gluedToAlphabeticBefore(next)
+	settings := lb.lineBreakSettingsFor(style)
+	content := lb.itemsData.TextContent
+	column, inColumn := lb.rubyColumnClosingAt(textStart)
+	if !inColumn {
+		return lb.breakIterator(settings).IsBreakable(textStart)
 	}
-	return true
+	if breakable, ok := lb.breakableAfterRubyColumn[textStart]; ok {
+		return breakable
+	}
+	// What the iterator is asked about: the text before the break, and the
+	// text after the column.
+	var before string
+	if column.HasAnnotation() {
+		// CanBreakAfterRubyColumn: the break after a column with ruby-text
+		// is asked in the base text followed by the text after the column,
+		// whatever its annotation ends with; an empty base has no character
+		// to break after (line_breaker.cc:3640-3665 @ a9f50e52). A ruby
+		// nested in the base is not looked into: its annotation text ends
+		// the span.
+		at, empty := lb.rubyBaseTextEnd(column)
+		if empty {
+			return false
+		}
+		before = content[lb.itemsData.Items[column.ColumnStart].EndOffset:at]
+	} else {
+		// A column without ruby-text is laid out as items of the line
+		// (HandleRuby, line_breaker.cc:3328-3331 @ a9f50e52). Blink asks
+		// whether the line may break after its last text item past the
+		// bidi control the column close wrote (CanBreakAfter and
+		// IgnorableBidiControlLength, :1223-1228, :1301-1323). louis14
+		// strips the controls from TextContent (StripBidiControls), so the
+		// control is put back for the question: class CM, it joins the
+		// character before it, and after a space stands for an alphabetic
+		// (UAX #14 LB9, LB10).
+		_, size := utf8.DecodeLastRuneInString(content[:textStart])
+		before = content[textStart-size:textStart] + "\u2069"
+	}
+	// The character after the break decides, with the few after it that a
+	// rule may look ahead to: Blink gives its iterator all the text after
+	// the column.
+	const lookahead = 4
+	after := content[textStart:]
+	for i, n := 0, 0; i < len(after); n++ {
+		if n == lookahead {
+			after = after[:i]
+			break
+		}
+		_, size := utf8.DecodeRuneInString(after[i:])
+		i += size
+	}
+	breakable := newBreakIterator(before+after, settings).IsBreakable(len(before))
+	if lb.breakableAfterRubyColumn == nil {
+		lb.breakableAfterRubyColumn = map[int]bool{}
+	}
+	lb.breakableAfterRubyColumn[textStart] = breakable
+	return breakable
 }
 
 // rubyBaseTextEnd returns the offset where the base text of column ends,
@@ -619,49 +830,6 @@ func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, 
 	return column, ok
 }
 
-// gluedToAlphabeticBefore reports whether UAX#14 forbids a break between an
-// alphabetic (class AL) and r for certain: r is a letter or a digit (LB28,
-// LB23) outside the scripts and forms whose letters are ideographic
-// (class ID, LB31). For other characters it reports false and the caller
-// keeps its break opportunity, though UAX#14 forbids some of those too
-// (before closing punctuation and non-starters).
-func gluedToAlphabeticBefore(r rune) bool {
-	halfAndFullwidthForms := r >= 0xFF00 && r <= 0xFFEF
-	return (unicode.IsLetter(r) || unicode.IsDigit(r)) && !halfAndFullwidthForms &&
-		!unicode.In(r, unicode.Han, unicode.Hiragana, unicode.Katakana, unicode.Hangul, unicode.Bopomofo, unicode.Yi)
-}
-
-// isBreakOpportunityRune reports whether r itself marks a line-break
-// opportunity boundary in TextContent: collapsible whitespace, U+FFFC
-// (replaced content, UAX#14 class CB — see startsAfterBreakOpportunity's
-// doc comment), or U+200B (ZERO WIDTH SPACE, UAX#14 class ZW — an
-// invisible explicit break opportunity, absent from Go's unicode.IsSpace
-// and therefore from isCSSCollapsibleSpace). NBSP stays excluded (class
-// GL glue) via isCSSCollapsibleSpace's own carve-out.
-func isBreakOpportunityRune(r rune) bool {
-	return isCSSCollapsibleSpace(r) || r == '\uFFFC' || r == '\u200B'
-}
-
-// canStartLine reports whether a line may begin with r — the UAX#14
-// non-starter prohibition subset used by character-granularity breaking.
-// word-break:break-all maps to Blink's LineBreakType::kBreakAll, which
-// permits breaks between most characters but still honors the prohibition
-// on breaking BEFORE close/final punctuation, infix separators, and
-// postfix numeric symbols (classes CL/CP/IS/EX/PO — "2." never splits;
-// '%' is PO), while line-break:anywhere /
-// overflow-wrap:anywhere map to kBreakCharacter, which ignores it
-// (LineBreaker::SetCurrentStyleForce, line_breaker.cc:4559-4573 @
-// 43cee02dc59fdad798675a735737510ecf0c9064). Closing/final punctuation is
-// detected via unicode.Pe/Pf, matching retractTrailingOpenPunct's
-// unicode.Ps handling of the opposite edge.
-func canStartLine(r rune) bool {
-	switch r {
-	case '.', ',', ':', ';', '!', '?', '%':
-		return false
-	}
-	return !unicode.In(r, unicode.Pe, unicode.Pf)
-}
-
 // gluedRunStartsLine reports whether the unbreakable run containing
 // textStart began at (or before) the line's own first non-marker text
 // content — i.e. the glued word IS the line, with no earlier break
@@ -689,12 +857,53 @@ func (lb *LineBreaker) gluedRunStartsLine(line *LineInfo, textStart int) bool {
 // lastBreakOpportunityAtOrBefore returns the last offset at or before
 // offset that starts after a break opportunity (startsAfterBreakOpportunity),
 // or 0 when the run reaches the start of the text.
+//
+// A ruby column with ruby-text is stepped over whole: it is one result of
+// the line, with no opportunity inside, and its text holds the
+// annotation's, which is not on the line at all.
 func (lb *LineBreaker) lastBreakOpportunityAtOrBefore(offset int) int {
 	for !lb.startsAfterBreakOpportunity(offset) {
+		if column := lb.rubyColumnHolding(offset - 1); column >= 0 {
+			offset = lb.itemsData.Items[column].StartOffset
+			continue
+		}
 		_, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
 		offset -= size
 	}
 	return offset
+}
+
+// rubyColumnHolding returns the index of the item that opens the outermost
+// ruby column with ruby-text whose text holds offset, or -1.
+func (lb *LineBreaker) rubyColumnHolding(offset int) int {
+	if lb.rubyColumnOf == nil {
+		items := lb.itemsData.Items
+		lb.rubyColumnOf = make([]int, len(items))
+		var open []int
+		for j, item := range items {
+			switch item.Type {
+			case InlineItemOpenRubyColumn:
+				// A column without ruby-text is items of the line.
+				if ParseRubyInInlineItems(items, j).HasAnnotation() {
+					open = append(open, j)
+				} else {
+					open = append(open, -1)
+				}
+			case InlineItemCloseRubyColumn:
+				if len(open) > 0 {
+					open = open[:len(open)-1]
+				}
+			}
+			lb.rubyColumnOf[j] = -1
+			if k := slices.IndexFunc(open, func(column int) bool { return column >= 0 }); k >= 0 {
+				lb.rubyColumnOf[j] = open[k]
+			}
+		}
+	}
+	if i := lb.itemIndexAt(offset); i >= 0 {
+		return lb.rubyColumnOf[i]
+	}
+	return -1
 }
 
 // NextLine produces the next line of content. Returns false when all
@@ -947,53 +1156,23 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		return lb.addWholeText(item, line, textStart, textEnd, fullWidth)
 	}
 
-	// Read the text-wrapping properties. Precedence mirrors Blink
-	// LineBreaker::SetCurrentStyleForce (line_breaker.cc:4547-4620 @
-	// 43cee02dc59fdad798675a735737510ecf0c9064): line-break:anywhere selects
-	// LineBreakType::kBreakCharacter outright (every character is a break
-	// opportunity, UAX#14 prohibitions ignored); otherwise word-break picks
-	// the break type (break-all → kBreakAll, prohibitions retained) and
-	// overflow-wrap:anywhere/break-word arms character breaking on overflow.
-	wordBreak := "normal"
-	overflowWrap := "normal"
-	hyphens := "manual"
-	lineBreak := "auto"
-	if item.Style != nil {
-		wordBreak = item.Style.GetWordBreak()
-		overflowWrap = item.Style.GetOverflowWrap()
-		hyphens = item.Style.GetHyphens()
-		lineBreak = item.Style.GetLineBreak()
-	}
-
-	// Doesn't fit — find a break point.
+	// The break type of the text's style (SetCurrentStyleForce,
+	// line_breaker.cc:4547-4633 @ a9f50e52): line-break: anywhere breaks at
+	// every character (kBreakCharacter), as do overflow-wrap: anywhere and
+	// word-break: break-word when sizing to min-content; word-break:
+	// break-all breaks between letters and keeps the UAX #14 prohibitions
+	// (kBreakAll). Those two fill the line segment by segment. Otherwise
+	// the line breaks at the last opportunity that fits, and at any
+	// character only when it would overflow (breakAnywhereIfOverflow).
+	settings := lb.lineBreakSettingsFor(item.Style)
 	if lb.mode == LineBreakerMinContent {
-		// line-break:anywhere / overflow-wrap:anywhere affect min-content
-		// sizing: treat every character as a potential break point (CSS Text
-		// 3 §4.1, §5.5); break-all does too but keeps non-starters glued.
-		if lineBreak == "anywhere" || overflowWrap == "anywhere" {
-			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, 0, false)
-		}
-		if wordBreak == "break-all" {
-			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, 0, true)
-		}
-		// Break at every word boundary.
-		return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, 0, wordBreak, overflowWrap, hyphens)
+		// Min-content: every opportunity is taken.
+		remaining = 0
 	}
-
-	// line-break:anywhere — break between any two characters, ignoring
-	// UAX#14 prohibitions (kBreakCharacter).
-	if lineBreak == "anywhere" {
-		return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
+	if settings.breakType == text.LineBreakBreakCharacter || settings.breakType == text.LineBreakBreakAll {
+		return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, settings)
 	}
-
-	// word-break:break-all — break between any two characters except before
-	// a non-starter (kBreakAll).
-	if wordBreak == "break-all" {
-		return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, true)
-	}
-
-	// Normal mode: find where to break.
-	return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, wordBreak, overflowWrap, hyphens)
+	return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, settings)
 }
 
 // addWholeText puts text item's [textStart, textEnd) on the line whole, at
@@ -1174,14 +1353,15 @@ func (lb *LineBreaker) breakTextAtWord(
 	features []textshape.FontFeature,
 	line *LineInfo,
 	remaining float64,
-	wordBreak, overflowWrap, hyphens string,
+	settings lineBreakSettings,
 ) bool {
-	// Find word boundaries. Pass hyphens mode so soft hyphens are treated
-	// as break opportunities (manual/auto) or ignored (none).
-	words := splitIntoWords(content)
-	if len(words) == 0 {
-		return false
-	}
+	// The text between the break opportunities of the item's style.
+	words := lb.breakSegments(lb.breakIterator(settings), textStart, textEnd)
+	breakAnywhereIfOverflow := settings.breakAnywhereIfOverflow
+	// The settings the text is broken again with once it would overflow
+	// (Blink's override_break_anywhere_).
+	breakAnywhere := settings
+	breakAnywhere.breakType = text.LineBreakBreakCharacter
 
 	// CSS 2.1 §16.4: letter-spacing. Use the ::first-line-merged style on the
 	// first formatted line so spacing matches the breaking font (WI-1).
@@ -1197,8 +1377,8 @@ func (lb *LineBreaker) breakTextAtWord(
 
 	// isContinuation is true when this item's first word continues a word
 	// that started in a PRIOR item, i.e. there is NO break opportunity at
-	// textStart (CSS Text/UAX#14): the character immediately before it in
-	// the shared TextContent is non-whitespace. Item/element boundaries
+	// textStart (CSS Text/UAX#14): the break iterator over the shared
+	// TextContent allows none there. Item/element boundaries
 	// (e.g. adjacent unspaced <span>s) are invisible to break-opportunity
 	// detection — mirroring Blink's break_iterator_ over one global
 	// text_content_ rather than per-item independence (LOU-346).
@@ -1242,65 +1422,51 @@ func (lb *LineBreaker) breakTextAtWord(
 
 	// measureWord measures a word, stripping soft hyphens (zero-width).
 	measureWord := func(word string) float64 {
-		visible := strings.ReplaceAll(word, "\u00AD", "")
-		if len(visible) == 0 {
-			return 0
-		}
-		w := measureRun(font, visible, fontSize, features, orientation)
-		if letterSpacing != 0 {
-			rc := runeLen(visible)
-			if rc > 1 {
-				w += letterSpacing * float64(rc-1)
-			}
-		}
-		if wordSpacing != 0 {
-			w += wordSpacing * float64(strings.Count(visible, " "))
-		}
-		return w
+		return measureTextContent(word, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 	}
 
 	// Measure the visible hyphen character width (for soft-hyphen breaks).
 	var hyphenWidth float64
 	hasSoftHyphen := strings.Contains(content, "\u00AD")
-	if hasSoftHyphen && hyphens != "none" {
+	if hasSoftHyphen && settings.softHyphen {
 		hyphenWidth = measureRun(font, "-", fontSize, features, orientation)
 	}
 
 	// CSS Text 3 §5.2: hyphens:auto — find auto-hyphenation break points.
 	// Only attempt when hyphens is "auto" and no soft hyphens are present.
-	if hyphens == "auto" && !hasSoftHyphen && remaining > 0 {
-		if result := lb.tryAutoHyphenation(item, content, textStart, textEnd, fontSize, font, features, line, remaining, letterSpacing, wordSpacing); result != nil {
+	if settings.autoHyphenate && !hasSoftHyphen && remaining > 0 {
+		if result := lb.tryAutoHyphenation(item, words, textStart, fontSize, font, features, line, remaining, letterSpacing, wordSpacing); result != nil {
 			return *result
 		}
 	}
 
 	// If hyphens:manual or hyphens:auto with soft hyphens present,
 	// split at soft-hyphen positions as break opportunities.
-	if hasSoftHyphen && hyphens != "none" {
-		return lb.breakTextAtSoftHyphen(item, content, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, overflowWrap)
+	if hasSoftHyphen && settings.softHyphen {
+		return lb.breakTextAtSoftHyphen(item, content, words, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, breakAnywhere)
 	}
 
 	for i, word := range words {
-		wordWidth := measureWord(word)
-		if letterSpacing != 0 && i > 0 {
-			wordWidth += letterSpacing
-		}
-
 		if lb.mode == LineBreakerMinContent && i > 0 {
 			// Min-content: break after every word.
 			break
 		}
 
+		wordWidth := measureWord(word)
+		if letterSpacing != 0 && i > 0 {
+			wordWidth += letterSpacing
+		}
+
 		// If this is the first word of the line's CONTENT and it overflows,
-		// and overflow-wrap:break-word/anywhere is set, break it at character
+		// and it may break anywhere then (overflow-wrap: break-word or
+		// anywhere, word-break: break-word), break it at character
 		// boundaries (kBreakCharacter on overflow — break_anywhere_if_overflow_,
-		// line_breaker.cc:4601-4616 @ 43cee02d). Keyed off !line.HasContent,
+		// line_breaker.cc:4596-4614 @ a9f50e52). Keyed off !line.HasContent,
 		// not the results vector: a preceding zero-width open tag (the inside
 		// ::marker box's, or any wrapper span's) must not suppress the break
 		// (LOU-358).
-		if fitted == 0 && !line.HasContent && usedWidth+wordWidth > remaining &&
-			(overflowWrap == "break-word" || overflowWrap == "anywhere") {
-			return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
+		if fitted == 0 && !line.HasContent && usedWidth+wordWidth > remaining && breakAnywhereIfOverflow {
+			return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
 		}
 
 		// i==0 continuation case: this item's first word has no break
@@ -1319,8 +1485,8 @@ func (lb *LineBreaker) breakTextAtWord(
 			// yield per-character opportunities. (word-break:break-all and
 			// min-content-mode anywhere never reach this loop — handleText
 			// dispatches them to breakTextAtCharacter earlier.)
-			if overflowWrap == "anywhere" || overflowWrap == "break-word" {
-				return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
+			if breakAnywhereIfOverflow {
+				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
 			}
 			usedWidth += wordWidth
 			fitted++
@@ -1407,6 +1573,7 @@ func (lb *LineBreaker) breakTextAtWord(
 func (lb *LineBreaker) breakTextAtSoftHyphen(
 	item *InlineItem,
 	content string,
+	words []string,
 	textStart, textEnd int,
 	fontSize float64,
 	font *text.Font,
@@ -1415,53 +1582,19 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	remaining float64,
 	hyphenWidth float64,
 	letterSpacing, wordSpacing float64,
-	overflowWrap string,
+	breakAnywhere lineBreakSettings,
 ) bool {
 	orientation := lb.measurementOrientation(item.Style)
 
-	// Find all soft-hyphen positions and regular word boundaries.
-	// We need to try breaking at each soft-hyphen position (and at
-	// regular word boundaries) to find the best fit.
+	// The break points: the break opportunities inside the text, which is
+	// where words, its segments, meet. One after a soft hyphen shows a
+	// hyphen when taken.
 	var breaks []breakPoint
-
-	// Collect break points: regular word boundaries and soft-hyphen positions.
-	// Regular word boundaries from splitIntoWords:
-	wordsNoShy := splitIntoWords(strings.ReplaceAll(content, "\u00AD", ""))
-	_ = wordsNoShy // we handle regular word breaks implicitly
-
-	// Find all soft-hyphen byte positions.
-	for i := 0; i < len(content); {
-		r, size := utf8.DecodeRuneInString(content[i:])
-		if r == '\u00AD' {
-			breaks = append(breaks, breakPoint{byteOffset: i + size, isSoftHyph: true})
-		}
-		i += size
+	offset := 0
+	for _, word := range words[:len(words)-1] {
+		offset += len(word)
+		breaks = append(breaks, breakPoint{byteOffset: offset, isSoftHyph: strings.HasSuffix(word, "\u00AD")})
 	}
-
-	// Also add regular word boundaries (spaces).
-	inSpace := false
-	wordEnd := 0
-	for i, r := range content {
-		if r == '\u00AD' {
-			continue
-		}
-		if isCSSCollapsibleSpace(r) {
-			if !inSpace && i > 0 {
-				// End of a word — this is a break opportunity.
-				breaks = append(breaks, breakPoint{byteOffset: i, isSoftHyph: false})
-			}
-			inSpace = true
-		} else {
-			if inSpace {
-				wordEnd = i
-				_ = wordEnd
-			}
-			inSpace = false
-		}
-	}
-
-	// Sort breaks by byte offset.
-	sortBreakPoints(breaks)
 
 	// Try each break point, finding the last one that fits.
 	bestBreak := -1
@@ -1470,20 +1603,14 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 
 	for _, bp := range breaks {
 		segment := content[:bp.byteOffset]
-		// Strip soft hyphens from measurement.
-		visible := strings.ReplaceAll(segment, "\u00AD", "")
-		segWidth := measureRun(font, visible, fontSize, features, orientation)
-		if letterSpacing != 0 {
-			rc := runeLen(visible)
-			if rc > 1 {
-				segWidth += letterSpacing * float64(rc-1)
-			}
-		}
-		if wordSpacing != 0 {
-			segWidth += wordSpacing * float64(strings.Count(visible, " "))
-		}
+		segWidth := measureTextContent(segment, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 
+		// The spaces that end the line hang: the text before them is what
+		// has to fit.
 		totalWidth := segWidth
+		if trimmed := strings.TrimRightFunc(segment, isCSSCollapsibleSpace); len(trimmed) < len(segment) {
+			totalWidth = measureTextContent(trimmed, fontSize, font, features, letterSpacing, wordSpacing, orientation)
+		}
 		if bp.isSoftHyph {
 			totalWidth += hyphenWidth
 		}
@@ -1499,25 +1626,15 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	}
 
 	if bestBreak <= 0 {
-		// No soft-hyphen break fits. Fall back to normal word breaking
-		// with soft hyphens stripped, or overflow-wrap.
+		// No break point fits.
 		if len(line.Results) == 0 {
-			if overflowWrap == "break-word" || overflowWrap == "anywhere" {
-				return lb.breakTextAtCharacter(item, content, textStart, textEnd, fontSize, font, features, line, remaining, false)
+			if breakAnywhere.breakAnywhereIfOverflow {
+				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
 			}
 			// Force content onto the line — use the first break point.
 			if len(breaks) > 0 {
 				bp := breaks[0]
-				segment := content[:bp.byteOffset]
-				visible := strings.ReplaceAll(segment, "\u00AD", "")
-				segWidth := measureRun(font, visible, fontSize, features, orientation)
-				if letterSpacing != 0 {
-					rc := runeLen(visible)
-					if rc > 1 {
-						segWidth += letterSpacing * float64(rc-1)
-					}
-				}
-				totalWidth := segWidth
+				totalWidth := measureTextContent(content[:bp.byteOffset], fontSize, font, features, letterSpacing, wordSpacing, orientation)
 				if bp.isSoftHyph {
 					totalWidth += hyphenWidth
 				}
@@ -1568,24 +1685,8 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	lb.position += totalWidth
 	line.Width = lb.position
 	lb.currentTextOffset = textStart + bestBreak
-
-	if bestBreak < len(content) {
-		return true
-	}
-	return false
-}
-
-// sortBreakPoints sorts break points by byte offset (insertion sort, small slices).
-func sortBreakPoints(bps []breakPoint) {
-	for i := 1; i < len(bps); i++ {
-		key := bps[i]
-		j := i - 1
-		for j >= 0 && bps[j].byteOffset > key.byteOffset {
-			bps[j+1] = bps[j]
-			j--
-		}
-		bps[j+1] = key
-	}
+	// A break point is inside the text: more remains.
+	return true
 }
 
 // breakPoint is a candidate line break position within text.
@@ -1600,8 +1701,8 @@ type breakPoint struct {
 // with normal word breaking), or a pointer to a bool result.
 func (lb *LineBreaker) tryAutoHyphenation(
 	item *InlineItem,
-	content string,
-	textStart, textEnd int,
+	words []string,
+	textStart int,
 	fontSize float64,
 	font *text.Font,
 	features []textshape.FontFeature,
@@ -1614,12 +1715,8 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	// Measure the visible hyphen.
 	hyphenWidth := measureRun(font, "-", fontSize, features, orientation)
 
-	// Split into words and try to hyphenate the word that doesn't fit.
-	words := splitIntoWords(content)
-	if len(words) == 0 {
-		return nil
-	}
-
+	// Try to hyphenate the word (a segment between break opportunities)
+	// that doesn't fit.
 	// Measure words to find which one overflows.
 	usedWidth := 0.0
 	fittedWords := 0
@@ -1779,41 +1876,22 @@ func findAutoHyphenPoints(word string) []int {
 	return points
 }
 
-// breakTextAtCharacter breaks text at character boundaries.
-// Used for word-break:break-all and overflow-wrap:break-word/anywhere.
-// Returns true if the line should end.
-// prohibitNonStarterBreak selects the break type: true = Blink's
-// LineBreakType::kBreakAll (word-break:break-all — no break before a UAX#14
-// non-starter, see canStartLine), false = kBreakCharacter (line-break:anywhere
-// / overflow-wrap:anywhere|break-word overflow — break between any pair).
+// breakTextAtCharacter fills the line with text broken at the opportunities
+// of settings, whose break type is text.LineBreakBreakAll (word-break:
+// break-all, between letters but not where UAX #14 prohibits, as before a
+// full stop) or text.LineBreakBreakCharacter (line-break: anywhere, and
+// overflow-wrap: anywhere or break-word once the line would overflow: at
+// every grapheme cluster boundary). Returns true if the line should end.
 func (lb *LineBreaker) breakTextAtCharacter(
 	item *InlineItem,
-	content string,
 	textStart, textEnd int,
 	fontSize float64,
 	font *text.Font,
 	features []textshape.FontFeature,
 	line *LineInfo,
 	remaining float64,
-	prohibitNonStarterBreak bool,
+	settings lineBreakSettings,
 ) bool {
-	if len(content) == 0 {
-		return false
-	}
-
-	// Use the ::first-line-merged style on the first formatted line so spacing
-	// matches the breaking font (WI-1).
-	letterSpacing := 0.0
-	if measureStyle := lb.measuringStyle(item); measureStyle != nil {
-		letterSpacing = measureStyle.GetLetterSpacing()
-	}
-
-	orientation := lb.measurementOrientation(item.Style)
-
-	// Fit as many characters as possible within the remaining width.
-	fitted := 0
-	usedWidth := 0.0
-
 	// If remaining space is effectively zero and the line already has placed
 	// CONTENT, end the line immediately. Keyed off line.HasContent — matching
 	// breakTextAtWord's guards — so a zero-width marker/span open tag in
@@ -1824,54 +1902,48 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		return true
 	}
 
-	byteOffset := 0
-	for i, r := range content {
-		charStr := string(r)
-		charWidth := measureRun(font, charStr, fontSize, features, orientation)
-		// Add letter-spacing between characters (not before the first).
-		if letterSpacing != 0 && fitted > 0 {
-			charWidth += letterSpacing
+	it := lb.breakIterator(settings)
+	content := lb.itemsData.TextContent
+
+	// Use the ::first-line-merged style on the first formatted line so spacing
+	// matches the breaking font (WI-1).
+	letterSpacing := 0.0
+	if measureStyle := lb.measuringStyle(item); measureStyle != nil {
+		letterSpacing = measureStyle.GetLetterSpacing()
+	}
+
+	orientation := lb.measurementOrientation(item.Style)
+
+	// Fit as many segments, the text between two break opportunities, as
+	// possible within the remaining width. The first goes on the line even
+	// when it overflows; sizing to min-content, the line ends after it.
+	fitted := 0
+	usedWidth := 0.0
+	breakOffset := textStart
+	for breakOffset < textEnd {
+		end := lb.nextBreakOpportunity(it, breakOffset, textEnd)
+		segment := content[breakOffset:end]
+		width := measureRun(font, segment, fontSize, features, orientation)
+		if letterSpacing != 0 {
+			// Between characters, not before the first of the text.
+			width += letterSpacing * float64(runeLen(segment)-1)
+			if fitted > 0 {
+				width += letterSpacing
+			}
 		}
 
-		// A non-starter glues to the character before it under kBreakAll:
-		// overflow or not, the line cannot end before it ("2." stays whole,
-		// overflowing per CSS Text 3 §4.1).
-		if usedWidth+charWidth > remaining && fitted > 0 &&
-			!(prohibitNonStarterBreak && !canStartLine(r)) {
+		if usedWidth+width > remaining && fitted > 0 {
 			break
 		}
 
-		usedWidth += charWidth
+		usedWidth += width
 		fitted++
-		byteOffset = i + utf8.RuneLen(r)
+		breakOffset = end
 
-		// In min-content mode, break after every character — except before a
-		// non-starter under kBreakAll, which extends the unbreakable unit.
-		if lb.mode == LineBreakerMinContent && fitted > 0 {
-			if !prohibitNonStarterBreak || byteOffset >= len(content) {
-				break
-			}
-			if next, _ := utf8.DecodeRuneInString(content[byteOffset:]); canStartLine(next) {
-				break
-			}
+		if lb.mode == LineBreakerMinContent {
+			break
 		}
 	}
-
-	if fitted == 0 {
-		if !line.HasContent {
-			// Force at least one character on a line with no placed content
-			// (zero-width open tags don't count — same keying as above).
-			r, size := utf8.DecodeRuneInString(content)
-			charStr := string(r)
-			usedWidth = measureRun(font, charStr, fontSize, features, orientation)
-			fitted = 1
-			byteOffset = size
-		} else {
-			return true
-		}
-	}
-
-	breakOffset := textStart + byteOffset
 
 	line.Results = append(line.Results, InlineItemResult{
 		Item:       item,
@@ -1890,7 +1962,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		return true
 	}
 
-	// All characters fit.
+	// All of it fit.
 	lb.currentTextOffset = textEnd
 	return false
 }
@@ -2618,8 +2690,11 @@ func (lb *LineBreaker) rewind(line *LineInfo, end int) float64 {
 // (core/layout/inline/line_breaker.cc @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f)
 // only breaks at candidates reported by LazyLineBreakIterator, which delegates
 // UAX #14 — including LB14 — to ICU, so a position after opening punctuation
-// is never breakable. Louis14's word-oriented item-at-a-time loop has no such
-// oracle and needs this explicit post-finalize correction.
+// is never breakable. louis14's breaker asks the same iterator for the
+// opportunities inside a text item and between items (LOU-1202), which was
+// not so when this correction was written; whether a line can still end
+// after opening punctuation some other way has not been established, so it
+// stays.
 func (lb *LineBreaker) retractTrailingOpenPunct(line *LineInfo) {
 	// Only applies to content-mode breaking (not min/max-content sizing).
 	if lb.mode != LineBreakerContent {
@@ -2965,56 +3040,6 @@ func canMergeShapingContext(a, b *InlineItem) bool {
 	// font-feature-settings. Two items shaped with different feature lists
 	// cannot share one HarfBuzz buffer.
 	return slices.Equal(text.GetFontFeatures(a.Style), text.GetFontFeatures(b.Style))
-}
-
-// splitIntoWords splits text into words, preserving spaces attached to
-// the following word (for correct break-before-word behavior).
-func splitIntoWords(s string) []string {
-	var words []string
-	start := 0
-	inSpace := false
-
-	for i, r := range s {
-		if isCSSCollapsibleSpace(r) {
-			if !inSpace && i > start {
-				words = append(words, s[start:i])
-			}
-			if !inSpace {
-				start = i
-			}
-			inSpace = true
-		} else {
-			if inSpace {
-				// Space run ends — attach spaces to the next word.
-				// Actually, keep space with preceding word for correct measurement.
-				if start < i {
-					if len(words) > 0 {
-						words[len(words)-1] += s[start:i]
-					} else {
-						// Leading spaces — make a separate entry.
-						words = append(words, s[start:i])
-					}
-				}
-				start = i
-			}
-			inSpace = false
-		}
-	}
-
-	// Trailing content.
-	if start < len(s) {
-		if inSpace {
-			if len(words) > 0 {
-				words[len(words)-1] += s[start:]
-			} else {
-				words = append(words, s[start:])
-			}
-		} else {
-			words = append(words, s[start:])
-		}
-	}
-
-	return words
 }
 
 // runeLen returns the number of Unicode code points in a string.

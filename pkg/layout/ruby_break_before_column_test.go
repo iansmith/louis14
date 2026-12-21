@@ -34,8 +34,12 @@ func TestRubyColumn_NoBreakAfterOpeningPunctuation(t *testing.T) {
 		// Nothing on the line can break: all of it overflows on one line.
 		{"bracket glued to the line's text", `<div style="width:80px">(` + ruby + `</div>`, 16 + 160},
 		// After a column with ruby-text, the text before the next column
-		// is the first one's base, not its annotation.
-		{"bracket ends the annotation before", `<div style="width:80px"><ruby>XX<rt>(</rt></ruby>` + ruby + `</div>`, 160},
+		// is the first one's base, not its annotation: after a hyphen the
+		// column starts a line (CanBreakAfterRubyColumn, :3640-3665).
+		{"bracket ends the annotation before", `<div style="width:80px"><ruby>X-<rt>(</rt></ruby>` + ruby + `</div>`, 160},
+		// Two bases that are letters have no opportunity between them, as
+		// the letters of one word: the second column stays on the line.
+		{"letters end the base before", `<div style="width:80px"><ruby>XX<rt>x</rt></ruby>` + ruby + `</div>`, 32 + 160},
 		// A space before the ruby is an opportunity: the column starts a line.
 		{"space before the ruby", `<div style="width:80px">XX ` + ruby + `</div>`, 160},
 	} {

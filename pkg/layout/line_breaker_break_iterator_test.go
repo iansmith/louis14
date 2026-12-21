@@ -159,6 +159,11 @@ func TestLineBreakerOpportunityBetweenItems(t *testing.T) {
 	}{
 		{"after a hyphen", `<span>foo-</span><span>bar</span>`, 20},
 		{"before a parenthesis", `<span>foo</span><span>(bar</span>`, 10},
+		// The close tag of a span that does not wrap turns wrapping on
+		// again, and the iterator is asked there (HandleCloseTag,
+		// line_breaker.cc:4061-4062 @ a9f50e52), except after a space.
+		{"after a hyphen in nowrap", `<span style="white-space:nowrap">foo-</span>bar`, 20},
+		{"after a space in nowrap", `<span style="white-space:nowrap">foo </span>bar`, 10},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
