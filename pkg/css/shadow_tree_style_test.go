@@ -514,3 +514,105 @@ func TestSlottedSelector(t *testing.T) {
 		s.want("a", "color", "green")
 	})
 }
+
+// ::part() rules style the parts of the shadow trees whose hosts their scope
+// has, and those the hosts in between export (MatchOuterScopeRules and
+// MatchHostPartRules, core/css/resolver/style_resolver.cc:857-877, :916-1028;
+// kShadowPart, core/css/selector_checker.cc:1261-1289 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestPartSelector(t *testing.T) {
+	for _, tc := range []struct{ selector, exportparts, want string }{
+		{`#outer::part(a)`, ``, "a ab"},
+		{`::part(a)`, ``, "a ab"},
+		{`div::part(a)`, ``, "a ab"},
+		{`section > ::part(a)`, ``, "a ab"},
+		{`::part(a b)`, ``, "ab"},
+		{`::part( b  a )`, ``, "ab"},
+		{`::Part(a)`, ``, "a ab"},
+		{`::part(A)`, ``, ""},
+		{`::part(c)`, ``, ""},
+		{`#other::part(a)`, ``, ""},
+		{`::part(a):not(b)`, ``, "a ab"},
+		{`::part(a):is(b)`, ``, ""},
+		{`::part(a):first-child`, ``, ""},
+		{`::part(a).x`, ``, ""},
+		{`::part(a) i`, ``, ""},
+		{`::part(a):not(x|b)`, ``, ""},
+		{`::part()`, ``, ""},
+		{`::part(a, b)`, ``, ""},
+		{`::part(a)::part(b)`, ``, ""},
+		{`:is(::part(a))`, ``, ""},
+		{`::part(deep)`, ``, ""},
+		{`::part(deep)`, `deep`, "deep"},
+		{`::part(deep)`, `deep:x`, ""},
+		{`::part(x)`, `deep:x`, "deep"},
+		{`::part(x y)`, `deep:x, deep:y`, "deep"},
+		{`#inner::part(deep)`, `deep`, ""},
+	} {
+		s := styleShadowPage(t, `<style>`+tc.selector+` { color: green }</style><section><div id=outer></div></section><i id=light part=a></i>`,
+			[2]string{"outer", `<p id=a part=a></p><p id=ab part="a b"></p><div id=inner exportparts="` + tc.exportparts + `"></div>`},
+			[2]string{"inner", `<p id=deep part=deep></p>`})
+		var matched []string
+		for _, id := range []string{"outer", "light", "a", "ab", "inner", "deep"} {
+			if color, _ := s.styles[s.node(id)].Get("color"); color == "green" {
+				matched = append(matched, id)
+			}
+		}
+		if got := strings.Join(matched, " "); got != tc.want {
+			t.Errorf("%s with exportparts=%q matches %q, want %q", tc.selector, tc.exportparts, got, tc.want)
+		}
+	}
+	t.Run("in its own tree", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host class=h></div>`, [2]string{"host", `<style>
+			::part(a), #host::part(a) { color: red }
+			:host::part(a) { width: 1px } :host(.h)::part(a) { height: 1px } :host(.x)::part(a) { color: red }
+			:host { &::part(a) { top: 1px } }
+		</style><p id=a part=a></p>`})
+		s.want("a", "color", "")
+		s.want("a", "width", "1px")
+		s.want("a", "height", "1px")
+		s.want("a", "top", "1px")
+	})
+	// The part's style attribute is in the inner tree scope.
+	t.Run("cascade", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>#host::part(a) { color: green; width: 1px; height: 1px !important; top: 1px !important }</style><div id=host></div>`,
+			[2]string{"host", `<style>#a { color: red; height: 2px !important }</style><p id=a part=a style="color: red; width: 2px !important; top: 2px"></p>`})
+		s.want("a", "color", "green")
+		s.want("a", "width", "2px")
+		s.want("a", "height", "2px")
+		s.want("a", "top", "1px")
+	})
+	t.Run("pseudo-element", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>#host::part(a)::before { content: "x" }</style><div id=host></div>`,
+			[2]string{"host", `<p id=a part=a></p><p id=b part=b></p>`})
+		sheets := ActiveDocumentStylesheets(s.doc, 800, 600)
+		if got := pseudoContent(s.node("a"), "before", sheets, 800, s.styles[s.node("a")]); got != `"x"` {
+			t.Errorf("::before content is %s", got)
+		}
+		if HasPseudoElementRules(s.node("b"), "before", sheets, 800, 600) || HasPseudoElementRules(s.node("host"), "before", sheets, 800, 600) {
+			t.Error("::part(a)::before matches another element")
+		}
+	})
+}
+
+// An animation name is one of the tree scope of its declaration
+// (StyleResolver::FindKeyframesRule, core/css/resolver/style_resolver.cc:
+// 2687-2716 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAnimationNameTreeScope(t *testing.T) {
+	const green, red = `@keyframes k { from, to { color: green } }`, `@keyframes k { from, to { color: red } }`
+	for _, tc := range []struct{ name, document, shadow, want string }{
+		{"a part's, from outside", green + `#host::part(a) { animation: k 1s }`, ``, "green"},
+		{"a part's, defined in both", green + `#host::part(a) { animation: k 1s }`, red, "green"},
+		{"the inner tree's own", red, green + `#a { animation: k 1s }`, "green"},
+		{"defined outside only", red + `x {}`, `#a { animation: k 1s; color: blue }`, "blue"},
+		{"longhand", green + `#host::part(a) { animation: x 1s; animation-name: k }`, red, "green"},
+	} {
+		s := styleShadowPage(t, `<style>`+tc.document+`</style><div id=host></div>`,
+			[2]string{"host", `<style>` + tc.shadow + `</style><p id=a part=a></p>`})
+		if got, _ := s.styles[s.node("a")].Get("color"); got != tc.want {
+			t.Errorf("%s: color is %q, want %q", tc.name, got, tc.want)
+		}
+	}
+	s := styleShadowPage(t, `<style>`+red+`</style><div id=host></div>`, [2]string{"host", `<style>` + green + `:host { animation: k 1s }</style>`})
+	s.want("host", "color", "green")
+}
