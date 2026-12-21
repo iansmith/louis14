@@ -3030,22 +3030,19 @@ func createLineBoxEx(
 			// inline boxes enclosing it (relativeOffset). The block container
 			// is not one of them: its own parent shifts it.
 			textRelativeOffset := relativeOffset
-			emitTextFragment := func(piece string, pieceInline float64, pieceOffset float64) {
-				if len(piece) == 0 {
-					return
-				}
+			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
-						InlineSize: pieceInline,
+						InlineSize: segment.size,
 						BlockSize:  textHeight,
 					}, wdm.WM)),
 					Type:             FragmentText,
-					TextContent:      piece,
-					TextShapeResult:  textShapeResult(piece, rStyle, r.Item.BidiLevel, fonts),
+					TextContent:      segment.text,
+					TextShapeResult:  textShapeResult(segment.text, segment.style, r.Item.BidiLevel, fonts),
 					TextNode:         r.Item.Node,
 					BidiLevel:        r.Item.BidiLevel,
 					Node:             parentNode,
-					Style:            rStyle,
+					Style:            segment.style,
 					WritingDirection: wdm,
 					PaintGroup:       flPaintGroup(r.Item.EnclosingPaintGroup),
 					// A text item of the line is the base of no ruby column
@@ -3057,19 +3054,24 @@ func createLineBoxEx(
 				// the painter draws a continuous line across bidi-split, line-
 				// wrapped, and nested-inline fragments instead of restarting at
 				// each fragment boundary.
-				if decoratingBoxMetadata != nil {
-					if stamped, ok := decoratingBoxMetadata[r.Item]; ok {
-						frag.AppliedTextDecorations = stamped
-					}
-				}
+				frag.AppliedTextDecorations = segment.decorations(decoratingBoxMetadata[r.Item], pieceInline)
 
 				lineBox.AddChild(LogicalLineItem{
 					Fragment:       frag,
 					InlineItem:     r.Item,
-					Offset:         LogicalOffset{InlineOffset: pieceOffset, BlockOffset: blockPos},
+					Offset:         LogicalOffset{InlineOffset: pieceOffset + segment.offset, BlockOffset: blockPos},
 					RelativeOffset: textRelativeOffset,
-					InlineSize:     pieceInline,
+					InlineSize:     segment.size,
 				})
+			}
+
+			emitTextFragment := func(piece string, pieceInline float64, pieceOffset float64) {
+				if len(piece) == 0 {
+					return
+				}
+				for _, segment := range segmentFontOrientation(piece, pieceInline, rStyle, wdm, r.Item.BidiLevel, fonts) {
+					emitSegment(segment, pieceInline, pieceOffset)
+				}
 			}
 
 			if justifyExpansion > 0 && strings.Contains(content, " ") {
@@ -3088,11 +3090,12 @@ func createLineBoxEx(
 				}
 				// Measure once for the space character; Ahem at 16px is 16px.
 				features := text.GetFontFeatures(rStyle)
-				spaceWidth := measureTextContent(" ", fontSize, font, features, letterSpacing, 0, false)
+				orientation := measurementOrientation(rStyle, wdm)
+				spaceWidth := measureTextContent(" ", fontSize, font, features, letterSpacing, 0, orientation)
 				piecePos := inlinePos
 				pieces := strings.Split(content, " ")
 				for i, piece := range pieces {
-					pieceWidth := measureTextContent(piece, fontSize, font, features, letterSpacing, 0, false)
+					pieceWidth := measureTextContent(piece, fontSize, font, features, letterSpacing, 0, orientation)
 					if i > 0 {
 						// Emit a "space" fragment for inter-word painting
 						// continuity (carries any decoration). Empty content

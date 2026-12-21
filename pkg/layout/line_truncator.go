@@ -85,7 +85,7 @@ func (t *LineTruncator) measure(style *css.Style, s string, wdm WritingDirection
 		letterSpacing, wordSpacing = style.GetLetterSpacing(), style.GetWordSpacing()
 	}
 	return measureTextContent(s, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style),
-		letterSpacing, wordSpacing, isVerticalMeasurement(style, wdm))
+		letterSpacing, wordSpacing, measurementOrientation(style, wdm))
 }
 
 // TruncateLine truncates lineBox, whose content is lineWidth wide, and
@@ -264,16 +264,17 @@ func (t *LineTruncator) TruncateChild(spaceForChild float64, isFirstChild bool, 
 
 	clusters := text.GraphemeClusterEnds(child.Fragment.TextContent)
 	offsetToFit := t.OffsetToFit(child, clusters, spaceForChild, p.WritingDirection)
-	if offsetToFit == 0 || offsetToFit == len(clusters) {
-		if !isFirstChild {
-			return false, nil
-		}
-		if offsetToFit == 0 {
-			offsetToFit = 1
-		} else {
-			offsetToFit--
-		}
+	switch {
+	case offsetToFit == 0 && !isFirstChild:
+		return false, nil
+	case offsetToFit == 0:
+		offsetToFit = 1
+	case offsetToFit == len(clusters) && isFirstChild:
+		offsetToFit--
 	}
+	// All of a later child fits when only the letter-spacing after it does
+	// not: the segment of a cut fragment holds that spacing
+	// (segmentFontOrientation).
 	truncated := t.TruncateText(child, clusters, offsetToFit, p.WritingDirection)
 	return true, &truncated
 }
