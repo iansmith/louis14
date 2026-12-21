@@ -149,6 +149,11 @@ type Rule struct {
 	// match_result.h:59 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; set by
 	// elementRuleCollector.sortAndTransferMatchedRules).
 	treeOrder uint16
+
+	// layerPriority is set on a matched copy with treeOrder: the priority of
+	// LayerName in the layer order of that tree scope (the layer order of
+	// MatchedRule, element_rule_collector.h:70-75, same SHA).
+	layerPriority int
 }
 
 // cascadeProximity is the rule's scope proximity in the cascade order;

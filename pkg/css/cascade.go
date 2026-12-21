@@ -638,28 +638,6 @@ func layerPriority(layerName string, layerOrder []string) int {
 	return len(layerOrder) - 1
 }
 
-// importantLayerPriority returns the cascade priority of an !important rule
-// per CSS Cascade 5 §6.4.1 step 4: the layer order is REVERSED for the
-// important origin. Earliest-declared layer takes the HIGHEST important
-// precedence; unlayered/important sits at the BOTTOM of the important
-// bucket.
-//
-// We compose this from layerPriority by mapping:
-//   - unlayered (layerPriority == len(layerOrder)) → 0 (lowest important).
-//   - layer at index i (layerPriority == i)        → len(layerOrder) - i
-//     (so earliest declared layer i=0 becomes the highest, and the latest
-//     declared layer i=N-1 becomes 1, just above unlayered).
-//
-// Mirrors Blink's CascadePriority::GetImportance ordering at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func importantLayerPriority(layerName string, layerOrder []string) int {
-	if layerName == "" {
-		return 0
-	}
-	normalPri := layerPriority(layerName, layerOrder)
-	return len(layerOrder) - normalPri
-}
-
 // applyUserAgentImportantStyles applies the user-agent stylesheet's
 // !important declarations after the author cascade: important user-agent
 // declarations outrank every author declaration, important or not (CSS
@@ -696,24 +674,43 @@ func applyUserAgentImportantStyles(node *html.Node, style *Style) []string {
 	return set
 }
 
-// sortCascadeOrder sorts matched rules into cascade order (cascadeOrderLess)
-// with layerPriority giving a layer's priority.
-func sortCascadeOrder(rules []Rule, layerPriority func(string) int) {
+// sortCascadeOrder sorts matched rules into cascade order (cascadeOrderLess).
+func sortCascadeOrder(rules []Rule) {
 	sort.SliceStable(rules, func(i, j int) bool {
-		return cascadeOrderLess(&rules[i], &rules[j], layerPriority(rules[i].LayerName), layerPriority(rules[j].LayerName))
+		return cascadeOrderLess(&rules[i], &rules[j])
 	})
 }
 
-// cascadeOrderLess orders two matched rules for the cascade, given their
-// layer priorities: layer, then specificity, then scope proximity (the
+// importantCascadeOrder returns the rules that have !important
+// declarations, in the order those cascade: rules, which is in cascade
+// order, with the layers reversed. The earliest-declared layer takes the
+// highest important precedence, and unlayered rules sit below every layer
+// (CSS Cascade 5 §6.4.1 step 4; CascadePriority's EncodeLayerOrder,
+// core/css/resolver/cascade_priority.h:45-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func importantCascadeOrder(rules []Rule) []Rule {
+	important := make([]Rule, 0, len(rules))
+	for _, rule := range rules {
+		if len(rule.Important) > 0 {
+			important = append(important, rule)
+		}
+	}
+	sort.SliceStable(important, func(i, j int) bool {
+		return important[i].layerPriority > important[j].layerPriority
+	})
+	return important
+}
+
+// cascadeOrderLess orders two matched rules of one tree scope for the
+// cascade: layer, then specificity, then scope proximity (the
 // nearer scoping root wins, an unscoped rule losing to any scoped one),
 // with the stable sort keeping source order last. Mirrors
 // ElementRuleCollector::SortMatchedRules' {layer, specificity, -proximity,
 // sheet index, rule index} (cascade_priority.h:66-70 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func cascadeOrderLess(a, b *Rule, layerA, layerB int) bool {
-	if layerA != layerB {
-		return layerA < layerB
+func cascadeOrderLess(a, b *Rule) bool {
+	if a.layerPriority != b.layerPriority {
+		return a.layerPriority < b.layerPriority
 	}
 	if a.Selector.Specificity != b.Selector.Specificity {
 		return a.Selector.Specificity < b.Selector.Specificity
@@ -794,9 +791,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// declaration ended up as the `revert` sentinel.
 	revertSnap := snapshotForAllRevert(finalStyle)
 
-	// Collect the matching rules from all stylesheets, in cascade order:
-	// layer, specificity, scope proximity
-	layerOrder := buildLayerOrder(stylesheets)
+	// Collect the matching rules, in cascade order: layer, specificity, scope
+	// proximity
 	collector := elementRuleCollector{
 		element:        node,
 		frame:          frame,
@@ -804,7 +800,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		viewportWidth:  viewport.width,
 		viewportHeight: viewport.height,
 	}
-	matchAuthorRules(&collector, stylesheets, layerOrder)
+	elementScope := scopedResolverFor(node, stylesheets, viewport.width, viewport.height)
+	matchAuthorRules(&collector, elementScope)
 	allRules := collector.result
 
 	// Track which properties have been set with !important
@@ -845,8 +842,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	layerSnapshots := make(map[string]allShorthandRevertSnapshot)
 	currentLayerPriority := -1
 	for _, rule := range allRules {
-		rulePriority := layerPriority(rule.LayerName, layerOrder)
-		if rulePriority != currentLayerPriority {
+		if rule.layerPriority != currentLayerPriority {
 			// Crossing a layer boundary: resolve revert-layer against the
 			// snapshot of the layer we're LEAVING, then take a fresh
 			// snapshot for the layer we're ENTERING and stash it under
@@ -856,7 +852,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 			}
 			layerSnap = snapshotForAllRevert(finalStyle)
 			layerSnapshots[rule.LayerName] = layerSnap
-			currentLayerPriority = rulePriority
+			currentLayerPriority = rule.layerPriority
 		}
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(finalStyle, rule.DeclarationResult, false, importantProps, nil, func(property, value string) {
@@ -888,13 +884,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// (in either pass) should restore. Mirrors Blink's
 	// CSSRevertLayerValue::Resolve at SHA 4883d11fef which looks up the
 	// declaration-layer snapshot regardless of which pass is active.
-	importantRules := make([]Rule, 0, len(allRules))
-	for _, rule := range allRules {
-		if len(rule.Important) > 0 {
-			importantRules = append(importantRules, rule)
-		}
-	}
-	sortCascadeOrder(importantRules, func(name string) int { return importantLayerPriority(name, layerOrder) })
+	importantRules := importantCascadeOrder(allRules)
 	currentImportantLayerPri := -1
 	var currentImportantLayerSnap allShorthandRevertSnapshot
 	flushImportantLayer := func() {
@@ -903,8 +893,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		}
 	}
 	for _, rule := range importantRules {
-		rulePri := importantLayerPriority(rule.LayerName, layerOrder)
-		if rulePri != currentImportantLayerPri {
+		if rule.layerPriority != currentImportantLayerPri {
 			flushImportantLayer()
 			// Look up the start-of-layer snapshot captured during the
 			// normal pass. Fall back to the post-normal-pass state for
@@ -915,7 +904,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 				snap = snapshotForAllRevert(finalStyle)
 			}
 			currentImportantLayerSnap = snap
-			currentImportantLayerPri = rulePri
+			currentImportantLayerPri = rule.layerPriority
 		}
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(finalStyle, rule.DeclarationResult, true, importantProps, nil, func(property, value string) {
@@ -992,7 +981,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// declarations / inline style) into finalStyle by this point. With a
 	// timeline, calculateAnimationUpdate supplies each animation's local
 	// time; without one every animation samples at 0, as ApplyAnimations does.
-	anims := resolveAnimations(finalStyle, collectKeyframesMaps(stylesheets))
+	anims := resolveAnimations(finalStyle, collectKeyframesMaps(elementScope.activeStyleSheets))
 	var localTimes []float64
 	baseDisplayNone := finalStyle.GetDisplay() == DisplayNone
 	if timeline != nil {
@@ -1647,22 +1636,42 @@ func DocumentCounterStyles(doc *html.Document, viewportWidth, viewportHeight flo
 // function is cheap on the hot path — only the source-slice equality check
 // runs per call.
 func DocumentStyleSheetContents(doc *html.Document) []*StyleSheetContents {
-	if cached, ok := doc.ParsedStylesheetsCache.([]*StyleSheetContents); ok && styleSheetCacheMatches(cached, doc.Stylesheets, doc.BaseDir) {
+	return styleSheetContents(doc, doc.Stylesheets, &doc.ParsedStylesheetsCache)
+}
+
+// TreeScopeStyleSheetContents returns the author sheets of the elements of
+// scope: the document's (DocumentStyleSheetContents), or those in a shadow
+// tree, none while its host is in no document.
+func TreeScopeStyleSheetContents(scope *html.TreeScope) []*StyleSheetContents {
+	doc := scope.GetDocument()
+	switch {
+	case doc == nil:
+		return nil
+	case scope.RootNode().IsShadowRoot():
+		return styleSheetContents(doc, scope.Stylesheets, &scope.ParsedStylesheetsCache)
+	}
+	return DocumentStyleSheetContents(doc)
+}
+
+// styleSheetContents returns the sheets of sources, the list of a tree scope
+// in doc whose cache is parsedCache.
+func styleSheetContents(doc *html.Document, sources []html.StylesheetSource, parsedCache *any) []*StyleSheetContents {
+	cached, _ := (*parsedCache).([]*StyleSheetContents)
+	if cached != nil && styleSheetCacheMatches(cached, sources, doc.BaseDir) {
 		return cached
 	}
 	// An element keeps its sheet while its source is unchanged, as Blink's
 	// StyleElement / HTMLLinkElement keep sheet_ until their text or href
 	// changes: rule mutations (insertRule / deleteRule) live on the sheet,
 	// not the source.
-	cached, _ := doc.ParsedStylesheetsCache.([]*StyleSheetContents)
 	byOwner := make(map[*html.Node]*StyleSheetContents, len(cached))
 	for _, c := range cached {
 		if c.Owner != nil {
 			byOwner[c.Owner] = c
 		}
 	}
-	sheets := make([]*StyleSheetContents, len(doc.Stylesheets))
-	for i, source := range doc.Stylesheets {
+	sheets := make([]*StyleSheetContents, len(sources))
+	for i, source := range sources {
 		if c := byOwner[source.Owner]; c != nil && styleSheetSourceMatches(c, source, doc.BaseDir) {
 			// A media change keeps the sheet and resets its queries.
 			c.SetMediaQueries(source.Media)
@@ -1676,7 +1685,7 @@ func DocumentStyleSheetContents(doc *html.Document) []*StyleSheetContents {
 		sheets[i].Owner = source.Owner
 		sheets[i].SetMediaQueries(source.Media)
 	}
-	doc.ParsedStylesheetsCache = sheets
+	*parsedCache = sheets
 	return sheets
 }
 
@@ -1820,7 +1829,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 
 	// Collect the matching rules for this pseudo-element, in cascade order:
 	// layer, specificity, scope proximity
-	layerOrder2 := buildLayerOrder(stylesheets)
 	collector := elementRuleCollector{
 		element: node,
 		pseudoStyleRequest: &pseudoStyleRequest{
@@ -1835,7 +1843,8 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		viewportWidth:        viewportWidth,
 		viewportHeight:       viewportHeight,
 	}
-	matchAuthorRules(&collector, stylesheets, layerOrder2)
+	elementScope := scopedResolverFor(node, stylesheets, viewportWidth, viewportHeight)
+	matchAuthorRules(&collector, elementScope)
 	allRules := collector.result
 
 	// Track which properties have been set with !important
@@ -1954,14 +1963,13 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// though :visited pseudo-elements are unusual (typically pseudo-elements
 	// don't combine with :visited in practice).
 	for _, rule := range allRules {
-		rulePriority := layerPriority(rule.LayerName, layerOrder2)
-		if rulePriority != currentLayerPriority {
+		if rule.layerPriority != currentLayerPriority {
 			if currentLayerPriority != -1 {
 				resolveRevertLayerOnly(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
 			}
 			pseudoLayerSnap = snapshotForAllRevert(finalStyle)
 			pseudoLayerSnapshots[rule.LayerName] = pseudoLayerSnap
-			currentLayerPriority = rulePriority
+			currentLayerPriority = rule.layerPriority
 		}
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(finalStyle, rule.DeclarationResult, false, importantProps, pseudoAllowed, func(property, value string) {
@@ -1978,13 +1986,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// 5 §6.4.1 step 4. Reuse the normal-pass per-layer snapshots for any
 	// revert-layer encountered (declaration-order semantics — see the
 	// matching block in ComputeStyle).
-	pseudoImportantRules := make([]Rule, 0, len(allRules))
-	for _, rule := range allRules {
-		if len(rule.Important) > 0 {
-			pseudoImportantRules = append(pseudoImportantRules, rule)
-		}
-	}
-	sortCascadeOrder(pseudoImportantRules, func(name string) int { return importantLayerPriority(name, layerOrder2) })
+	pseudoImportantRules := importantCascadeOrder(allRules)
 	pseudoCurrentImportantPri := -1
 	var pseudoCurrentImportantSnap allShorthandRevertSnapshot
 	pseudoFlushImportant := func() {
@@ -1993,15 +1995,14 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		}
 	}
 	for _, rule := range pseudoImportantRules {
-		rulePri := importantLayerPriority(rule.LayerName, layerOrder2)
-		if rulePri != pseudoCurrentImportantPri {
+		if rule.layerPriority != pseudoCurrentImportantPri {
 			pseudoFlushImportant()
 			snap, ok := pseudoLayerSnapshots[rule.LayerName]
 			if !ok {
 				snap = snapshotForAllRevert(finalStyle)
 			}
 			pseudoCurrentImportantSnap = snap
-			pseudoCurrentImportantPri = rulePri
+			pseudoCurrentImportantPri = rule.layerPriority
 		}
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(finalStyle, rule.DeclarationResult, true, importantProps, pseudoAllowed, func(property, value string) {
@@ -2128,7 +2129,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
-	if anims := resolveAnimations(finalStyle, collectKeyframesMaps(stylesheets)); len(anims) > 0 {
+	if anims := resolveAnimations(finalStyle, collectKeyframesMaps(elementScope.activeStyleSheets)); len(anims) > 0 {
 		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
 		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}

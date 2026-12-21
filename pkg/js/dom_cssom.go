@@ -55,10 +55,15 @@ func (ctx *domContext) styleSheets() []*css.StyleSheetContents {
 	return css.DocumentStyleSheetContents(ctx.doc)
 }
 
-// ownedStyleSheet returns the wrapper of node's sheet (LinkStyle.sheet), or
-// null when it has none.
+// ownedStyleSheet returns the wrapper of node's sheet (LinkStyle.sheet), one
+// of its tree scope's, or null when it has none.
 func (ctx *domContext) ownedStyleSheet(node *html.Node) goja.Value {
-	for _, sheet := range ctx.styleSheets() {
+	scope := node.TreeScope()
+	if scope == nil {
+		return goja.Null()
+	}
+	ctx.doc.UpdateActiveStyleSheets()
+	for _, sheet := range css.TreeScopeStyleSheetContents(scope) {
 		if sheet.Owner == node {
 			return ctx.styleSheetWrapper(sheet)
 		}

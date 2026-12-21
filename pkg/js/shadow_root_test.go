@@ -246,3 +246,17 @@ func TestDocumentFragmentGetElementByID(t *testing.T) {
 		check(fragment.getElementById(""), null, "getElementById of the empty id");
 	`)
 }
+
+// A <style> in a shadow tree has its sheet (LinkStyle.sheet), which is not
+// one of the document's (TreeScope::StyleSheets, core/dom/tree_scope.cc:
+// 737-742 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestStyleSheetOfShadowTree(t *testing.T) {
+	runShadowScript(t, `
+		var root = host.attachShadow({mode: "open"});
+		root.innerHTML = "<style>p { color: red }</style>";
+		check(document.styleSheets.length, 0, "document.styleSheets");
+		check(root.firstChild.sheet.cssRules.length, 1, "rules of the shadow tree's sheet");
+		host.remove();
+		check(root.firstChild.sheet, null, "sheet while the host is in no document");
+	`)
+}

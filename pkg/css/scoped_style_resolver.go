@@ -1,0 +1,89 @@
+package css
+
+import "louis14/pkg/html"
+
+// Every Blink reference in this file is under
+// third_party/blink/renderer/core/css/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+
+// scopedStyleResolver holds what the active style sheets of one tree scope
+// give the elements it applies to. Mirrors ScopedStyleResolver
+// (resolver/scoped_style_resolver.h:58-187). Blink keeps one per scope and
+// updates it as sheets come and go; louis14 builds one for each element
+// styled, over the scope's cached parses.
+type scopedStyleResolver struct {
+	// scope is nil for the sheets of the document when the caller styles an
+	// element that is in none.
+	scope             *html.TreeScope
+	activeStyleSheets []*Stylesheet // active_style_sheets_
+	// layerOrder is the layer order of these sheets alone
+	// (cascade_layer_map_).
+	layerOrder []string
+}
+
+// scopedResolverFor returns the resolver of the tree scope whose rules
+// apply to element: the scope it is in, or for the copies a <use> makes, the
+// one their originals are in. Mirrors ScopedResolverFor
+// (resolver/style_resolver.cc:659-672).
+//
+// documentSheets is the document scope's active sheets, which the callers
+// hold; those of a shadow tree are looked up from the scope.
+func scopedResolverFor(element *html.Node, documentSheets []*Stylesheet, viewportWidth, viewportHeight float64) *scopedStyleResolver {
+	r := &scopedStyleResolver{scope: element.OriginatingTreeScope(), activeStyleSheets: documentSheets}
+	if r.scope != nil && r.scope.RootNode().IsShadowRoot() {
+		r.activeStyleSheets = parsedStylesheets(TreeScopeStyleSheetContents(r.scope), NewMediaQueryEvaluator(NewMediaValues(viewportWidth, viewportHeight)))
+	}
+	r.layerOrder = buildLayerOrder(r.activeStyleSheets)
+	return r
+}
+
+// collectMatchingElementScopeRules mirrors ScopedStyleResolver::
+// CollectMatchingElementScopeRules (resolver/scoped_style_resolver.cc:
+// 304-313).
+func (r *scopedStyleResolver) collectMatchingElementScopeRules(c *elementRuleCollector) {
+	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope})
+}
+
+// shadowHost returns the host of the shadow tree whose rules are matched,
+// nil for the rules of a document. Mirrors ShadowHost
+// (selector_checker.cc:367-373).
+func shadowHost(scope *html.TreeScope) *html.Node {
+	if scope == nil {
+		return nil
+	}
+	if root := scope.RootNode().AsShadowRoot(); root != nil {
+		return root.Host()
+	}
+	return nil
+}
+
+// isAtShadowHost reports whether element is the shadowHost of scope, which
+// is featureless to the rules of its shadow tree. Mirrors IsAtShadowHost
+// (selector_checker.cc:379-381).
+func isAtShadowHost(element *html.Node, scope *html.TreeScope) bool {
+	return element == shadowHost(scope)
+}
+
+// parentElement is the element a selector of a sheet in scope goes to from
+// element for its parent: the host for the child of a shadow root, nil at
+// the host of the scope's own tree and at the root. Mirrors ParentElement
+// (selector_checker.cc:396-407).
+func parentElement(element *html.Node, scope *html.TreeScope) *html.Node {
+	if isAtShadowHost(element, scope) {
+		return nil
+	}
+	if p := element.ParentOrShadowHostElement(); p != nil && p.TagName != "document" {
+		return p
+	}
+	return nil
+}
+
+// previousSiblingElement is the element a selector of a sheet in scope goes
+// to from element for its previous sibling. Mirrors PreviousSiblingElement
+// (selector_checker.cc:409-415).
+func previousSiblingElement(element *html.Node, scope *html.TreeScope) *html.Node {
+	if isAtShadowHost(element, scope) {
+		return nil
+	}
+	return getPreviousSibling(element)
+}
