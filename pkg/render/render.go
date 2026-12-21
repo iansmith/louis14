@@ -6086,14 +6086,6 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	}
 }
 
-// emphasisMarkAscentDescent is the emphasis-mark font's ascent and descent
-// at size: its normalized OS/2 typo metrics (Font::EmphasisMarkAscent /
-// EmphasisMarkDescent, platform/fonts/font.cc:259-281 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *Renderer) emphasisMarkAscentDescent(size float64, fontPath string) (ascent, descent float64) {
-	return text.NormalizedTypoAscentAndDescent(size, fontPath)
-}
-
 // emHeightOverAdjustment is text.EmHeightOverAdjustment for an emphasized
 // item on its dominant baseline, which Blink reads from the item's style
 // (style->GetFontBaseline(), ruby_utils.cc:920-929 @
@@ -6124,22 +6116,14 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 
 	r.setColor(layer.TextEmphasisColor)
 
-	// The mark font's ascent and descent are its normalized OS/2 typo
-	// metrics (Font::EmphasisMarkAscent / EmphasisMarkDescent →
-	// SimpleFontData::NormalizedTypoAscent / Descent, platform/fonts/
-	// font.cc:259-281 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with
-	// TextEmphasisAsRuby stable), the ones layout sizes the mark with
+	// The mark's ascent and descent are those of the font that has its
+	// glyph, the ones layout sizes the mark with
 	// (emphasisMarkOutsetsFromLine).
-	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
-	// The mark is set in the layer's Font too: in the first font that has
-	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
+	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
+	// The mark is set in the layer's Font too, so it is drawn in that
+	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
 	// platform/fonts/font.cc:251-257 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
-	// are still the primary font's here and in layout
-	// (emphasisMarkOutsetsFromLine), where Blink reads the mark font's
-	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, five
-	// text-emphasis-line-height and -position tests fail against their
-	// ruby references, as they do in Chrome 159 (LOU-1179).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markInputs := fontFeatureInputs{layer: layer}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
@@ -6245,17 +6229,12 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	if emphFontID < 0 {
 		return
 	}
-	// Normalized OS/2 typo metrics, as in drawTextEmphasis.
-	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
-	// The mark is set in the layer's Font too: in the first font that has
-	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
+	// Those of the font that has the mark's glyph, as in drawTextEmphasis.
+	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
+	// The mark is set in the layer's Font too, so it is drawn in that
+	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
 	// platform/fonts/font.cc:251-257 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
-	// are still the primary font's here and in layout
-	// (emphasisMarkOutsetsFromLine), where Blink reads the mark font's
-	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, five
-	// text-emphasis-line-height and -position tests fail against their
-	// ruby references, as they do in Chrome 159 (LOU-1179).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	markInputs := fontFeatureInputs{layer: layer}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 

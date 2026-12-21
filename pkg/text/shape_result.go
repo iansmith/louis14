@@ -88,6 +88,32 @@ func (r *ShapeResult) UsedFonts() []string {
 	return used
 }
 
+// EmphasisMarkFontPath returns the path of the font a text-emphasis mark
+// with this shape result is drawn in: that of the first run that has a
+// glyph, "" without one (ShapeResult::EmphasisMarkGlyphData,
+// shaping/shape_result.cc:957-969 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, whose GlyphData then has no
+// font data).
+func (r *ShapeResult) EmphasisMarkFontPath() string {
+	for i := range r.Runs {
+		if len(r.Runs[i].Glyphs) > 0 {
+			return r.Runs[i].FontPath
+		}
+	}
+	return ""
+}
+
+// EmphasisMarkFontPath returns the path of the font f draws the
+// text-emphasis mark of text of fontSize in: mark is shaped with f, left to
+// right, so it is the first of f's fonts that has its glyph
+// (Font::GetEmphasisMarkGlyphData, platform/fonts/font.cc:251-257;
+// FontFallbackList::GetOrCreateEmphasisMarkShape,
+// platform/fonts/font_fallback_list.cc:288-302; both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No mark has no font.
+func (f *Font) EmphasisMarkFontPath(mark string, fontSize float64) string {
+	return f.Shape(mark, nil, fontSize, nil).EmphasisMarkFontPath()
+}
+
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
