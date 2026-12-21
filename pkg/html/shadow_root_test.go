@@ -51,9 +51,9 @@ func TestAttachShadowOnValidHost(t *testing.T) {
 		if host.GetShadowRoot() != root || root.Host() != host {
 			t.Errorf("#%s: host.GetShadowRoot() = %p, root.Host() = %p; want %p and %p", id, host.GetShadowRoot(), root.Host(), root, host)
 		}
-		node := root.Node()
+		node := root.RootNode()
 		if node == nil || node.Type != ShadowRootNode || !node.IsShadowRoot() || node.AsShadowRoot() != root {
-			t.Fatalf("#%s: root.Node() = %+v, want the ShadowRootNode of the root", id, node)
+			t.Fatalf("#%s: root.RootNode() = %+v, want the ShadowRootNode of the root", id, node)
 		}
 		if !node.IsDocumentFragment() {
 			t.Errorf("#%s: a shadow root is a DocumentFragment", id)
@@ -202,7 +202,7 @@ func TestAttachShadowOverDeclarativeRoot(t *testing.T) {
 	if declarative == nil || !declarative.IsDeclarativeShadowRoot() || !declarative.IsOpen() {
 		t.Fatalf("declarative root = %+v, want an open declarative root", declarative)
 	}
-	child := appendElement(declarative.Node(), "p", "in-shadow")
+	child := appendElement(declarative.RootNode(), "p", "in-shadow")
 	light := slices.Clone(host.Children)
 
 	// A second declarative root is refused.
@@ -218,8 +218,8 @@ func TestAttachShadowOverDeclarativeRoot(t *testing.T) {
 	if root != declarative || msg != "" {
 		t.Fatalf("AttachShadow over a declarative root = %p, %q; want the same root %p", root, msg, declarative)
 	}
-	if len(root.Node().Children) != 0 || child.Parent != nil {
-		t.Errorf("the declarative root keeps %d children; its old child's parent is %v", len(root.Node().Children), child.Parent)
+	if len(root.RootNode().Children) != 0 || child.Parent != nil {
+		t.Errorf("the declarative root keeps %d children; its old child's parent is %v", len(root.RootNode().Children), child.Parent)
 	}
 	if root.IsDeclarativeShadowRoot() {
 		t.Error("the root is still declarative after attachShadow")
@@ -245,14 +245,14 @@ func TestAttachShadowModeMismatch(t *testing.T) {
 	if declarative == nil {
 		t.Fatal("no declarative root")
 	}
-	child := appendElement(declarative.Node(), "p", "in-shadow")
+	child := appendElement(declarative.RootNode(), "p", "in-shadow")
 
 	const want = "The requested mode does not match the existing declarative shadow root's mode"
 	root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
 	if root != nil || msg != want {
 		t.Errorf("AttachShadow(open) over a closed declarative root = %v, %q; want nil, %q", root, msg, want)
 	}
-	if host.GetShadowRoot() != declarative || !declarative.IsDeclarativeShadowRoot() || child.Parent != declarative.Node() {
+	if host.GetShadowRoot() != declarative || !declarative.IsDeclarativeShadowRoot() || child.Parent != declarative.RootNode() {
 		t.Error("the failed attach changed the declarative root")
 	}
 }
@@ -317,7 +317,7 @@ func TestEnsureUserAgentShadowRoot(t *testing.T) {
 	if img.AuthorShadowRoot() != nil || img.OpenShadowRoot() != nil {
 		t.Error("a user-agent root is reported as an author or open root")
 	}
-	inside := appendElement(root.Node(), "span", "alt")
+	inside := appendElement(root.RootNode(), "span", "alt")
 	if !inside.IsInUserAgentShadowRoot() {
 		t.Error("IsInUserAgentShadowRoot() = false inside a user-agent shadow tree")
 	}
@@ -325,32 +325,29 @@ func TestEnsureUserAgentShadowRoot(t *testing.T) {
 		t.Error("IsInUserAgentShadowRoot() = true for the host")
 	}
 
-	// Element::CreateUserAgentShadowRoot (core/dom/element.cc:7738-7742) is
-	// what an element that always has a root calls, as SVGUseElement's
-	// constructor does.
+	// Element::CreateUserAgentShadowRoot (core/dom/element.cc:7738-7742 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) is what an element that
+	// always has a root calls, as SVGUseElement's constructor does.
 	use := appendElement(img.Parent, "use", "u")
 	if created := doc.CreateUserAgentShadowRoot(use, SlotAssignmentModeManual); created == nil ||
 		!created.IsUserAgent() || !created.IsManualSlotting() || use.UserAgentShadowRoot() != created {
 		t.Errorf("CreateUserAgentShadowRoot = %+v, want the element's manual-slotting user-agent root", created)
 	}
-}
 
-// Element::AttachShadowRootInternal attaches without the attachShadow checks
-// and stores the root's members (core/dom/element.cc:7744-7817 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func TestAttachShadowRootInternal(t *testing.T) {
-	doc := editingTestDoc(t, `<div id=h><i></i></div>`)
-	host := doc.Root.ElementByID("h")
-	root := doc.AttachShadowRootInternal(host, ShadowRootModeClosed, true, SlotAssignmentModeManual, true, true)
-	if root == nil || host.GetShadowRoot() != root || root.Host() != host {
-		t.Fatalf("AttachShadowRootInternal = %+v, want the host's root", root)
+	// A host that has a root keeps it: Blink asserts there is none
+	// (DCHECK(!GetShadowRoot()), core/dom/element.cc:7739 and :6626 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	div := appendElement(img.Parent, "div", "author")
+	author := attachOpenShadow(t, doc, div)
+	kept := appendElement(author.RootNode(), "p", "kept")
+	if got := doc.EnsureUserAgentShadowRoot(div, SlotAssignmentModeNamed); got != nil {
+		t.Errorf("EnsureUserAgentShadowRoot on a host with an author root = %+v, want nil", got)
 	}
-	if root.GetMode() != ShadowRootModeClosed || !root.IsManualSlotting() || !root.DelegatesFocus() ||
-		!root.Serializable() || !root.Clonable() || root.IsDeclarativeShadowRoot() {
-		t.Errorf("the root's members were not stored: %+v", root)
+	if got := doc.CreateUserAgentShadowRoot(div, SlotAssignmentModeNamed); got != nil {
+		t.Errorf("CreateUserAgentShadowRoot on a host with a root = %+v, want nil", got)
 	}
-	if len(host.Children) != 1 {
-		t.Errorf("host has %d children, want its 1 light child", len(host.Children))
+	if div.GetShadowRoot() != author || kept.Parent != author.RootNode() {
+		t.Error("a user-agent attach replaced or emptied the author's shadow root")
 	}
 }
 
@@ -372,11 +369,11 @@ func newNestedShadowDocument(t *testing.T) *nestedShadowDocument {
 	d.outer = d.doc.Root.ElementByID("outer")
 	d.light = d.doc.Root.ElementByID("light")
 	d.outerRoot = attachOpenShadow(t, d.doc, d.outer)
-	d.inner = appendElement(d.outerRoot.Node(), "div", "inner")
-	d.sibling = appendElement(d.outerRoot.Node(), "span", "sibling")
+	d.inner = appendElement(d.outerRoot.RootNode(), "div", "inner")
+	d.sibling = appendElement(d.outerRoot.RootNode(), "span", "sibling")
 	d.innerLight = appendElement(d.inner, "b", "inner-light")
 	d.innerRoot = attachOpenShadow(t, d.doc, d.inner)
-	d.deep = appendElement(d.innerRoot.Node(), "p", "deep")
+	d.deep = appendElement(d.innerRoot.RootNode(), "p", "deep")
 	return d
 }
 
@@ -404,12 +401,12 @@ func TestShadowTreeNavigation(t *testing.T) {
 		{"html", html, nil, nil, d.doc.Root, nil, nil},
 		{"outer", d.outer, nil, nil, body, body, nil},
 		{"light", d.light, nil, nil, d.outer, d.outer, d.outerRoot},
-		{"outer root", d.outerRoot.Node(), d.outerRoot, d.outer, d.outer, d.outer, nil},
-		{"inner", d.inner, d.outerRoot, d.outer, d.outerRoot.Node(), d.outer, nil},
-		{"sibling", d.sibling, d.outerRoot, d.outer, d.outerRoot.Node(), d.outer, nil},
+		{"outer root", d.outerRoot.RootNode(), d.outerRoot, d.outer, d.outer, d.outer, nil},
+		{"inner", d.inner, d.outerRoot, d.outer, d.outerRoot.RootNode(), d.outer, nil},
+		{"sibling", d.sibling, d.outerRoot, d.outer, d.outerRoot.RootNode(), d.outer, nil},
 		{"inner light", d.innerLight, d.outerRoot, d.outer, d.inner, d.inner, d.innerRoot},
-		{"inner root", d.innerRoot.Node(), d.innerRoot, d.inner, d.inner, d.inner, nil},
-		{"deep", d.deep, d.innerRoot, d.inner, d.innerRoot.Node(), d.inner, nil},
+		{"inner root", d.innerRoot.RootNode(), d.innerRoot, d.inner, d.inner, d.inner, nil},
+		{"deep", d.deep, d.innerRoot, d.inner, d.innerRoot.RootNode(), d.inner, nil},
 	} {
 		if got := c.node.ContainingShadowRoot(); got != c.containing {
 			t.Errorf("%s: ContainingShadowRoot() = %p, want %p", c.name, got, c.containing)
@@ -452,8 +449,8 @@ func TestIsShadowIncludingInclusiveAncestorOf(t *testing.T) {
 		{"host of the tree", d.inner, d.deep, true},
 		{"host two trees up", d.outer, d.deep, true},
 		{"document", d.doc.Root, d.deep, true},
-		{"shadow root of the tree", d.innerRoot.Node(), d.deep, true},
-		{"outer shadow root", d.outerRoot.Node(), d.deep, true},
+		{"shadow root of the tree", d.innerRoot.RootNode(), d.deep, true},
+		{"outer shadow root", d.outerRoot.RootNode(), d.deep, true},
 		{"light child", d.outer, d.light, true},
 		{"sibling in the shadow tree", d.sibling, d.deep, false},
 		{"host's light child", d.light, d.inner, false},
@@ -535,7 +532,7 @@ func TestAttachShadowCancelsHostChildAnimations(t *testing.T) {
 	}
 
 	// A host inside a shadow tree is in the document too.
-	inner := appendElement(root.Node(), "div", "inner")
+	inner := appendElement(root.RootNode(), "div", "inner")
 	innerChild := appendElement(inner, "span", "inner-child")
 	onInnerChild := d.runningOn(innerChild, "inner-child")
 	attachOpenShadow(t, d.Document, inner)
@@ -550,7 +547,7 @@ func TestAttachShadowCancelsHostChildAnimations(t *testing.T) {
 func TestDocumentGetAnimationsSkipsShadowTrees(t *testing.T) {
 	d := newModelDocument()
 	root := attachOpenShadow(t, d.Document, d.div)
-	inShadow := appendElement(root.Node(), "span", "in-shadow")
+	inShadow := appendElement(root.RootNode(), "span", "in-shadow")
 	onHost := d.runningOn(d.div, "host")
 	d.runningOn(inShadow, "shadow")
 	d.frame(1)
@@ -572,7 +569,7 @@ func TestDocumentGetAnimationsSkipsShadowTrees(t *testing.T) {
 func TestRemovedHostCancelsShadowTreeAnimations(t *testing.T) {
 	d := newModelDocument()
 	root := attachOpenShadow(t, d.Document, d.div)
-	inShadow := appendElement(root.Node(), "span", "in-shadow")
+	inShadow := appendElement(root.RootNode(), "span", "in-shadow")
 	inShadow.ComputedStyle = "style"
 	animation := d.runningOn(inShadow, "a")
 	d.frame(1)
@@ -587,6 +584,26 @@ func TestRemovedHostCancelsShadowTreeAnimations(t *testing.T) {
 	wantPlayState(t, &animation.Animation, AnimationPlayStateIdle)
 	if inShadow.ComputedStyle != nil {
 		t.Error("the removed host's shadow tree keeps its stored style")
+	}
+}
+
+// A text control in a shadow tree is connected, so it can be focused and
+// selected (Element::Focus returns for a node that is not connected,
+// core/dom/element.cc:8305 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// Node::isConnected is shadow-including, core/dom/node.h:814).
+func TestSelectTextControlInShadowTree(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	textarea := appendElement(d.innerRoot.RootNode(), "textarea", "ta")
+	textarea.AppendText("abc")
+	d.doc.SelectTextControl(textarea)
+	if d.doc.FocusedElement != textarea || d.doc.Selection == nil || d.doc.Selection.TextControl != textarea {
+		t.Errorf("a <textarea> in a shadow tree was not focused and selected: focused %v, selection %+v",
+			d.doc.FocusedElement, d.doc.Selection)
+	}
+	detached := &Node{Type: ElementNode, TagName: "textarea"}
+	d.doc.SelectTextControl(detached)
+	if d.doc.FocusedElement == detached {
+		t.Error("a detached <textarea> was focused")
 	}
 }
 
@@ -617,13 +634,13 @@ func TestShadowRootIsNotInsertable(t *testing.T) {
 	parent := doc.Root.ElementByID("p")
 	ref := doc.Root.ElementByID("ref")
 
-	parent.AddChild(root.Node())
-	parent.InsertBefore(root.Node(), ref)
-	parent.InsertBefore(root.Node(), nil)
+	parent.AddChild(root.RootNode())
+	parent.InsertBefore(root.RootNode(), ref)
+	parent.InsertBefore(root.RootNode(), nil)
 	if len(parent.Children) != 1 || parent.Children[0] != ref {
 		t.Errorf("a shadow root was inserted: parent has %d children", len(parent.Children))
 	}
-	if root.Node().Parent != nil {
+	if root.RootNode().Parent != nil {
 		t.Error("the shadow root got a parent")
 	}
 }
@@ -650,7 +667,7 @@ func TestCloneNodeShadowRoot(t *testing.T) {
 	if root == nil {
 		t.Fatalf("AttachShadow failed: %q", msg)
 	}
-	appendElement(appendElement(root.Node(), "p", "in-shadow"), "b", "deep")
+	appendElement(appendElement(root.RootNode(), "p", "in-shadow"), "b", "deep")
 	for _, deep := range []bool{true, false} {
 		clone := host.CloneNode(deep)
 		cloned := clone.GetShadowRoot()
@@ -664,9 +681,9 @@ func TestCloneNodeShadowRoot(t *testing.T) {
 		if cloned.GetDocument() != nil {
 			t.Errorf("deep=%v: the detached clone's root is in a document", deep)
 		}
-		tree := cloned.Node().Children
-		if len(tree) != 1 || tree[0] == root.Node().Children[0] || tree[0].TagName != "p" ||
-			tree[0].Parent != cloned.Node() || len(tree[0].Children) != 1 || tree[0].Children[0].TagName != "b" {
+		tree := cloned.RootNode().Children
+		if len(tree) != 1 || tree[0] == root.RootNode().Children[0] || tree[0].TagName != "p" ||
+			tree[0].Parent != cloned.RootNode() || len(tree[0].Children) != 1 || tree[0].Children[0].TagName != "b" {
 			t.Errorf("deep=%v: the cloned shadow tree is not a deep copy of the original", deep)
 		}
 		if want := map[bool]int{true: 1, false: 0}[deep]; len(clone.Children) != want {
@@ -685,8 +702,9 @@ func TestCloneNodeShadowRoot(t *testing.T) {
 	}
 
 	// A shadow root itself is not clonable: Node::cloneNode throws
-	// NotSupportedError (core/dom/node.cc:1350-1358).
-	if clone := host.GetShadowRoot().Node().CloneNode(true); clone != nil {
+	// NotSupportedError (core/dom/node.cc:1350-1358 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if clone := host.GetShadowRoot().RootNode().CloneNode(true); clone != nil {
 		t.Errorf("CloneNode of a shadow root's node = %+v, want nil", clone)
 	}
 }
@@ -700,13 +718,13 @@ func TestSerializeShadowRoot(t *testing.T) {
 	doc := editingTestDoc(t, `<div id=h><i></i></div>`)
 	host := doc.Root.ElementByID("h")
 	root := attachOpenShadow(t, doc, host)
-	appendElement(root.Node(), "p", "x").AppendText("a")
+	appendElement(root.RootNode(), "p", "x").AppendText("a")
 
 	const want = `<p xmlns="http://www.w3.org/1999/xhtml" id="x">a</p>`
-	if got := root.Node().SerializeXML(); got != want {
+	if got := root.RootNode().SerializeXML(); got != want {
 		t.Errorf("SerializeXML(shadow root) = %q, want %q", got, want)
 	}
-	if got, want := root.Node().Serialize(), `<p id="x">a</p>`; got != want {
+	if got, want := root.RootNode().Serialize(), `<p id="x">a</p>`; got != want {
 		t.Errorf("shadow root innerHTML = %q, want %q", got, want)
 	}
 	if got, want := host.Serialize(), `<i></i>`; got != want {

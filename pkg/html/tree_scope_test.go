@@ -21,11 +21,11 @@ func TestNodeTreeScope(t *testing.T) {
 		{"document root", d.doc.Root, docScope},
 		{"outer", d.outer, docScope},
 		{"light", d.light, docScope},
-		{"outer root", d.outerRoot.Node(), outerScope},
+		{"outer root", d.outerRoot.RootNode(), outerScope},
 		{"inner", d.inner, outerScope},
 		{"sibling", d.sibling, outerScope},
 		{"inner light", d.innerLight, outerScope},
-		{"inner root", d.innerRoot.Node(), innerScope},
+		{"inner root", d.innerRoot.RootNode(), innerScope},
 		{"deep", d.deep, innerScope},
 	} {
 		if got := c.node.TreeScope(); got != c.want {
@@ -35,7 +35,7 @@ func TestNodeTreeScope(t *testing.T) {
 			t.Errorf("%s: OriginatingTreeScope() = %p, want %p", c.name, got, c.want)
 		}
 	}
-	if outerScope.RootNode() != d.outerRoot.Node() || outerScope.GetDocument() != d.doc || innerScope.GetDocument() != d.doc {
+	if outerScope.RootNode() != d.outerRoot.RootNode() || outerScope.GetDocument() != d.doc || innerScope.GetDocument() != d.doc {
 		t.Error("a shadow root's scope is not rooted at its node in its document")
 	}
 
@@ -72,7 +72,7 @@ func TestNodeTreeScope(t *testing.T) {
 	// A shadow tree on a detached host is still a scope, without a parent
 	// until the host is inserted.
 	root := attachOpenShadow(t, d.doc, detached)
-	inShadow := appendElement(root.Node(), "p", "x")
+	inShadow := appendElement(root.RootNode(), "p", "x")
 	if got := inShadow.TreeScope(); got != &root.TreeScope {
 		t.Errorf("TreeScope() in a detached host's shadow tree = %p, want the root's", got)
 	}
@@ -98,11 +98,11 @@ func TestTreeScopeGetElementByID(t *testing.T) {
 	host := doc.Root.ElementByID("host")
 	lightDup := host.Children[0]
 	root := attachOpenShadow(t, doc, host)
-	shadowOnly := appendElement(root.Node(), "p", "shadow-only")
-	inner := appendElement(root.Node(), "div", "inner")
+	shadowOnly := appendElement(root.RootNode(), "p", "shadow-only")
+	inner := appendElement(root.RootNode(), "div", "inner")
 	shadowDup := appendElement(inner, "p", "dup")
 	innerRoot := attachOpenShadow(t, doc, inner)
-	deep := appendElement(innerRoot.Node(), "p", "deep")
+	deep := appendElement(innerRoot.RootNode(), "p", "deep")
 
 	docScope := doc.TreeScope()
 	for _, c := range []struct {

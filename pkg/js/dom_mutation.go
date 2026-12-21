@@ -14,7 +14,7 @@ import (
 // 168-184 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // ContainerNode::AppendChild / InsertBefore / ReplaceChild call first.
 func collectChildrenAndRemoveFromOldParent(node *html.Node) []*html.Node {
-	if node.Type == html.DocumentFragmentNode {
+	if node.IsDocumentFragment() {
 		nodes := node.Children
 		for _, child := range nodes {
 			child.Parent = nil
@@ -38,7 +38,7 @@ func (ctx *domContext) convertNodeUnionsIntoNodes(args []goja.Value) []*html.Nod
 		switch {
 		case node == nil:
 			nodes = append(nodes, &html.Node{Type: html.TextNode, Text: arg.String()})
-		case node.Type == html.DocumentFragmentNode:
+		case node.IsDocumentFragment():
 			nodes = append(nodes, collectChildrenAndRemoveFromOldParent(node)...)
 		default:
 			nodes = append(nodes, node)

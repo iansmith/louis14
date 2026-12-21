@@ -197,7 +197,7 @@ func (e *ElementAnimations) TransitionProperties() []string {
 // core/dom/pseudo_element.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) —
 // which ContainerNode::NotifyNodeRemoved calls on every node of the removed
 // subtree, each host's shadow tree included (core/dom/container_node.cc:
-// 1408-1424).
+// 1408-1424 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) removedFrom() {
 	n.HasDisplayedStyle = false
 	n.ComputedStyle = nil

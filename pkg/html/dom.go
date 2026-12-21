@@ -882,7 +882,7 @@ func (n *Node) InsertBefore(newChild, refChild *Node) *Node {
 // The clone of a shadow host gets a shadow root only when the host's is
 // clonable; see cloneShadowRootTo. A shadow root's own node is not clonable
 // and gives nil: Node::cloneNode throws NotSupportedError for it
-// (core/dom/node.cc:1350-1358).
+// (core/dom/node.cc:1350-1358 @ the same SHA).
 func (n *Node) CloneNode(deep bool) *Node {
 	if n.IsShadowRoot() {
 		return nil
@@ -920,8 +920,8 @@ func (n *Node) CloneNode(deep bool) *Node {
 // members and a deep clone of the shadow tree, whether or not n's own
 // children were cloned. Mirrors step 6 of Element::Clone
 // (core/dom/element.cc:1144-1213 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// which goes through AttachShadowRootInternal; a clone is in no document, so
-// none of its children leaves a flat tree.
+// which goes through AttachShadowRootInternal; a clone has just been made,
+// so its children have no flat-tree state to leave behind.
 func (n *Node) cloneShadowRootTo(clone *Node) {
 	root := n.GetShadowRoot()
 	if root == nil || !root.clonable || root.IsUserAgent() {

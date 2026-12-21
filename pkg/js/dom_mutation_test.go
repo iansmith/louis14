@@ -1,7 +1,10 @@
 package js
 
 import (
+	"slices"
 	"testing"
+
+	"github.com/dop251/goja"
 
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
@@ -438,5 +441,48 @@ func TestIframeContentWindowStableAcrossLayout(t *testing.T) {
 	`)
 	if err := eng.Execute(doc); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Inserting a shadow root inserts its children and leaves it empty, as for
+// any DocumentFragment: a ShadowRoot is one (CollectChildrenAndRemoveFromOldParent
+// tests IsDocumentFragment, core/dom/container_node.cc:168-184 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and so does
+// Node::ConvertNodeUnionsIntoNodes, core/dom/node.cc:915-997). The root's own
+// node is never inserted.
+func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
+	doc := parseHTML(t, `<div id="host"></div><div id="target"></div>`)
+	host := doc.Root.ElementByID("host")
+	target := doc.Root.ElementByID("target")
+	root, msg := doc.AttachShadow(host, html.ShadowRootInit{Mode: "open"})
+	if root == nil {
+		t.Fatalf("AttachShadow: %s", msg)
+	}
+	fill := func() []*html.Node {
+		a := &html.Node{Type: html.ElementNode, TagName: "p"}
+		b := &html.Node{Type: html.TextNode, Text: "b"}
+		root.RootNode().AddChild(a)
+		root.RootNode().AddChild(b)
+		return []*html.Node{a, b}
+	}
+
+	// appendChild / insertBefore / replaceChild.
+	want := fill()
+	nodes := collectChildrenAndRemoveFromOldParent(root.RootNode())
+	if !slices.Equal(nodes, want) || len(root.RootNode().Children) != 0 || want[0].Parent != nil {
+		t.Errorf("collectChildrenAndRemoveFromOldParent(shadow root) = %v with %d children left; want its 2 children, detached",
+			nodes, len(root.RootNode().Children))
+	}
+
+	// append / prepend / before / after / replaceWith / replaceChildren.
+	want = fill()
+	ctx := newDOMContext(goja.New(), doc)
+	nodes = ctx.convertNodeUnionsIntoNodes([]goja.Value{ctx.elementProxy(root.RootNode())})
+	if !slices.Equal(nodes, want) {
+		t.Errorf("convertNodeUnionsIntoNodes(shadow root) = %v, want its 2 children", nodes)
+	}
+	insertNodesBefore(target, nodes, nil)
+	if !slices.Equal(target.Children, want) || len(root.RootNode().Children) != 0 || root.RootNode().Parent != nil {
+		t.Errorf("after inserting: target has %d children, the root %d; want 2 and 0", len(target.Children), len(root.RootNode().Children))
 	}
 }

@@ -16,8 +16,9 @@ func CustomElementIsValidName(name string) bool {
 		return false
 	}
 	// Document::IsValidElementLocalName for a name that starts with an ASCII
-	// alpha (ParseElementLocalName, core/dom/document.cc:590-605): no NUL,
-	// ASCII whitespace, "/" or ">".
+	// alpha (ParseElementLocalName, core/dom/document.cc:590-605 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): no NUL, ASCII whitespace,
+	// "/" or ">".
 	if strings.ContainsAny(name, "\x00\t\n\f\r />") {
 		return false
 	}

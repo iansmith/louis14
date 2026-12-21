@@ -4,7 +4,7 @@ package html
 // root node, which a shadow host's shadow tree is not part of. Mirrors
 // Blink's TreeScope (core/dom/tree_scope.h:243-264 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A scope hangs off its root node:
-// Document.Root for a document's, ShadowRoot.Node() for a shadow root's.
+// Document.Root for a document's, a ShadowRootNode for a shadow root's.
 //
 // No Blink analog for what is missing: Blink caches the scope on every node
 // and keeps an id map, the parent scope and the scope's document up to date
@@ -26,7 +26,7 @@ func (t *TreeScope) RootNode() *Node { return t.rootNode }
 // connected to, nil while the host is not. Mirrors TreeScope::GetDocument
 // (core/dom/tree_scope.h:112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // which Blink stores and updates when a host is adopted
-// (TreeScopeAdopter, core/dom/tree_scope_adopter.cc).
+// (TreeScopeAdopter, core/dom/tree_scope_adopter.cc:174 @ the same SHA).
 func (t *TreeScope) GetDocument() *Document {
 	for scope := t; scope != nil; scope = scope.ParentTreeScope() {
 		if scope.document != nil {
@@ -65,7 +65,7 @@ func (t *TreeScope) IsInclusiveAncestorTreeScopeOf(scope *TreeScope) bool {
 // shadow trees of the scope's hosts. Mirrors TreeScope::getElementById
 // (core/dom/tree_scope.cc:121-127 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
 // by the scan TreeOrderedMap::Get makes when it has no cached element
-// (core/dom/tree_ordered_map.cc:128-137).
+// (core/dom/tree_ordered_map.cc:128-137 @ the same SHA).
 func (t *TreeScope) GetElementByID(id string) *Node {
 	if id == "" {
 		return nil

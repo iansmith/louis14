@@ -23,7 +23,7 @@ const (
 // ShadowRoot is a shadow tree's root and its tree scope. Mirrors Blink's
 // ShadowRoot (core/dom/shadow_root.h:59-61 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is both a
-// DocumentFragment and a TreeScope: here the fragment is Node(), a node of
+// DocumentFragment and a TreeScope: here the fragment is RootNode(), a node of
 // type ShadowRootNode whose Children are the shadow tree. That node's Parent
 // is nil and it is never one of the host's Children, so a walk over Children
 // stays in one tree scope; the host is reached through Host() or
@@ -53,9 +53,6 @@ type ShadowRootInit struct {
 	Serializable   bool
 	Clonable       bool
 }
-
-// Node returns the shadow root's node, the root node of its tree scope.
-func (s *ShadowRoot) Node() *Node { return s.rootNode }
 
 // Host mirrors ShadowRoot::host (core/dom/shadow_root.h:81-84 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -255,8 +252,11 @@ func IsValidShadowHostName(localName string) bool {
 // ShadowRootNamespaceCheck is off at that SHA. Blink's IsCustomElement() is
 // true for an element created with a valid custom element name in the HTML
 // namespace, whatever is defined (CustomElement::ShouldCreateCustomElement,
-// core/html/custom/custom_element.cc:91-94), which is all louis14 can tell
-// without a custom element registry.
+// core/html/custom/custom_element.cc:91-94 @ the same SHA), which is all
+// louis14 can tell without a custom element registry. An element made by
+// createElementNS(null, ...) counts as HTML here, because html.Node stores
+// the null namespace as it stores XHTML (Node.namespaceURI); Blink refuses
+// it.
 func (n *Node) CanAttachShadowRoot() bool {
 	isCustomElement := n.namespaceURI == "" && CustomElementIsValidName(n.TagName)
 	return isCustomElement || IsValidShadowHostName(n.TagName)
@@ -354,7 +354,8 @@ func (n *Node) forEachShadowIncludingChild(fn func(*Node)) {
 	}
 }
 
-// AttachShadow attaches a shadow root to host as Element.attachShadow does.
+// AttachShadow attaches a shadow root to host, an element of this document,
+// as Element.attachShadow does.
 // It returns the root, or nil and the message of the NotSupportedError
 // DOMException to throw. Mirrors Element::attachShadow (core/dom/element.cc:
 // 7585-7675 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the custom element
@@ -369,7 +370,7 @@ func (d *Document) AttachShadow(host *Node, init ShadowRootInit) (*ShadowRoot, s
 	if existing := host.GetShadowRoot(); existing != nil && existing.mode != mode {
 		return nil, "The requested mode does not match the existing declarative shadow root's mode"
 	}
-	root := d.AttachShadowRootInternal(host, mode, init.DelegatesFocus, init.SlotAssignment, init.Serializable, init.Clonable)
+	root := d.attachShadowRootInternal(host, mode, init.DelegatesFocus, init.SlotAssignment, init.Serializable, init.Clonable)
 	// Not declarative any more, so that a later attachShadow fails.
 	root.isDeclarativeShadowRoot = false
 	return root, ""
@@ -386,22 +387,24 @@ func (d *Document) AttachDeclarativeShadowRoot(host *Node, mode string, delegate
 	if message != "" {
 		return false
 	}
-	root := d.AttachShadowRootInternal(host, shadowRootMode, delegatesFocus, slotAssignment, serializable, clonable)
+	root := d.attachShadowRootInternal(host, shadowRootMode, delegatesFocus, slotAssignment, serializable, clonable)
 	root.isDeclarativeShadowRoot = true
 	return true
 }
 
-// AttachShadowRootInternal attaches an open or closed shadow root to host,
+// attachShadowRootInternal attaches an open or closed shadow root to host,
 // which the caller has validated (ErrorMessageForAttachShadow). A host that
 // already has a root has a declarative one: its children are removed and it
 // is returned as it is. Mirrors Element::AttachShadowRootInternal
 // (core/dom/element.cc:7744-7817 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (d *Document) AttachShadowRootInternal(host *Node, mode ShadowRootMode, delegatesFocus bool, slotAssignment SlotAssignmentMode, serializable, clonable bool) *ShadowRoot {
+// It is not exported: without that validation it would empty any root the
+// host has (Blink asserts the root is declarative, :7774).
+func (d *Document) attachShadowRootInternal(host *Node, mode ShadowRootMode, delegatesFocus bool, slotAssignment SlotAssignmentMode, serializable, clonable bool) *ShadowRoot {
 	if root := host.GetShadowRoot(); root != nil {
 		d.RemoveChildren(root.rootNode)
 		return root
 	}
-	root := d.createAndAttachShadowRoot(host, mode, slotAssignment)
+	root := createAndAttachShadowRoot(host, mode, slotAssignment)
 	root.delegatesFocus = delegatesFocus
 	root.serializable = serializable
 	root.clonable = clonable
@@ -411,17 +414,18 @@ func (d *Document) AttachShadowRootInternal(host *Node, mode ShadowRootMode, del
 // createAndAttachShadowRoot makes a shadow root and attaches it to host,
 // which must not have one. Mirrors Element::CreateAndAttachShadowRoot
 // (core/dom/element.cc:6615-6650 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// private there too: the children of a connected host leave the flat tree
-// as the root is set (Node::RemovedFromFlatTree detaches their layout tree,
-// core/dom/node.cc:3825-3839, which is the state removedFrom clears);
-// whether a slot takes them back is the next slot assignment's business.
+// private there too: the host's children leave the flat tree as the root is
+// set (Node::RemovedFromFlatTree detaches their layout tree,
+// core/dom/node.cc:3825-3839 @ the same SHA, which is the state removedFrom
+// clears); whether a slot takes them back is the next slot assignment's
+// business. Blink does that only for a host in an active document; here it
+// runs for every host, since the children of any other host hold none of
+// that state.
 // Blink also records the parent tree scope and its document on the root;
 // TreeScope.ParentTreeScope and GetDocument compute them instead.
-func (d *Document) createAndAttachShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmentMode) *ShadowRoot {
-	if d.isConnected(host) {
-		for _, child := range host.Children {
-			child.removedFrom()
-		}
+func createAndAttachShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmentMode) *ShadowRoot {
+	for _, child := range host.Children {
+		child.removedFrom()
 	}
 	return newShadowRoot(host, mode, slotAssignment)
 }
@@ -437,19 +441,25 @@ func newShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmen
 	return root
 }
 
-// CreateUserAgentShadowRoot attaches a user-agent shadow root to host, which
-// must not have a root. Unlike attachShadow it takes any element. Mirrors
+// CreateUserAgentShadowRoot attaches a user-agent shadow root to host.
+// Unlike attachShadow it takes any element. Mirrors
 // Element::CreateUserAgentShadowRoot (core/dom/element.cc:7738-7742 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which asserts that the host has
+// no shadow root; a host that has one keeps it and gets nil.
 func (d *Document) CreateUserAgentShadowRoot(host *Node, slotAssignment SlotAssignmentMode) *ShadowRoot {
-	return d.createAndAttachShadowRoot(host, ShadowRootModeUserAgent, slotAssignment)
+	if host.GetShadowRoot() != nil {
+		return nil
+	}
+	return createAndAttachShadowRoot(host, ShadowRootModeUserAgent, slotAssignment)
 }
 
 // EnsureUserAgentShadowRoot returns host's user-agent shadow root, creating
 // it the first time. Mirrors Element::EnsureUserAgentShadowRoot
 // (core/dom/element.cc:7856-7865 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // whose DidAddUserAgentShadowRoot hook, where an element class fills its new
-// root, is the caller's to do here.
+// root, is the caller's to do here. A host with an author's root keeps it
+// and gets nil (Blink CHECKs the root's mode). An existing user-agent root
+// is returned whatever slotAssignment says (Blink CHECKs that they agree).
 func (d *Document) EnsureUserAgentShadowRoot(host *Node, slotAssignment SlotAssignmentMode) *ShadowRoot {
 	if root := host.UserAgentShadowRoot(); root != nil {
 		return root
