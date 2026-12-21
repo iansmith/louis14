@@ -63,8 +63,10 @@ func TestUserAgentShadowRootInAuthorShadowTree(t *testing.T) {
 // The shadow trees that elements scheduled are made by
 // Document::ProcessScheduledShadowTreeCreationsNow (core/dom/document.cc:
 // 10117-10126 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): once for an
-// element however often it was scheduled (:10090-10092, a set), and those
-// scheduled while it runs wait for the next call (it empties the set first).
+// element however often it was scheduled (:10090-10092, a set), by the
+// function it was last scheduled with (Blink's EnsureShadowSubtree sees the
+// element as it is during the call), and those scheduled while it runs wait
+// for the next call (it empties the set first).
 func TestProcessScheduledShadowTreeCreationsNow(t *testing.T) {
 	doc := editingTestDoc(t, `<ul id=host><li id=light>a</li></ul><ul id=later></ul>`)
 	host := doc.Root.ElementByID("host")
@@ -82,10 +84,10 @@ func TestProcessScheduledShadowTreeCreationsNow(t *testing.T) {
 			d.ScheduleShadowTreeCreation(later, ensure)
 		}
 	}
-	doc.ScheduleShadowTreeCreation(host, ensure)
 	doc.ScheduleShadowTreeCreation(host, func(*Document, *Node) {
-		t.Error("an element scheduled twice did not keep the function it was first scheduled with")
+		t.Error("an element scheduled twice kept the function it was first scheduled with")
 	})
+	doc.ScheduleShadowTreeCreation(host, ensure)
 	if host.GetShadowRoot() != nil {
 		t.Fatal("scheduling made the shadow tree")
 	}
@@ -106,17 +108,21 @@ func TestProcessScheduledShadowTreeCreationsNow(t *testing.T) {
 	wantNodes(t, "shadow trees made after the later calls", made, []*Node{host, later})
 }
 
+// recordShadowTreeCreations returns a function to schedule elements with,
+// which makes no tree, and the elements it was called for.
+func recordShadowTreeCreations() (*[]*Node, func(d *Document, element *Node)) {
+	made := new([]*Node)
+	return made, func(d *Document, element *Node) { *made = append(*made, element) }
+}
+
 // An element unscheduled before the pass gets no shadow tree
 // (Document::UnscheduleShadowTreeCreation, core/dom/document.cc:10094-10096
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which
-// HTMLInputElement::RemovedFrom calls, core/html/forms/
-// html_input_element.cc:1915-1925 @ the same SHA), and one scheduled again
-// gets it once, in the place it was first scheduled.
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and one scheduled again gets
+// it once, after those scheduled in between.
 func TestUnscheduleShadowTreeCreation(t *testing.T) {
 	doc := editingTestDoc(t, `<ul id=a></ul><ul id=b></ul><ul id=c></ul>`)
 	a, b, c := doc.Root.ElementByID("a"), doc.Root.ElementByID("b"), doc.Root.ElementByID("c")
-	var made []*Node
-	ensure := func(d *Document, element *Node) { made = append(made, element) }
+	made, ensure := recordShadowTreeCreations()
 
 	doc.UnscheduleShadowTreeCreation(a) // nothing scheduled
 	for _, element := range []*Node{a, b, c} {
@@ -127,7 +133,30 @@ func TestUnscheduleShadowTreeCreation(t *testing.T) {
 	doc.ScheduleShadowTreeCreation(a, ensure)
 
 	doc.ProcessScheduledShadowTreeCreationsNow()
-	wantNodes(t, "shadow trees made", made, []*Node{a, c})
+	wantNodes(t, "shadow trees made", *made, []*Node{c, a})
 	doc.ProcessScheduledShadowTreeCreationsNow()
-	wantNodes(t, "shadow trees made after a second call", made, []*Node{a, c})
+	wantNodes(t, "shadow trees made after a second call", *made, []*Node{c, a})
+}
+
+// An element that left the document after it was scheduled is no longer
+// scheduled: Blink unschedules it as it is removed
+// (HTMLInputElement::RemovedFrom, core/html/forms/
+// html_input_element.cc:1915-1925 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Putting it back schedules
+// nothing; that is for whoever inserts it, as InsertedInto does (:1881-1892
+// @ the same SHA).
+func TestScheduledShadowTreeCreationOfRemovedElement(t *testing.T) {
+	doc := editingTestDoc(t, `<ul id=parent><li id=removed></li><li id=kept></li></ul>`)
+	parent := doc.Root.ElementByID("parent")
+	removed, kept := doc.Root.ElementByID("removed"), doc.Root.ElementByID("kept")
+	made, ensure := recordShadowTreeCreations()
+	doc.ScheduleShadowTreeCreation(removed, ensure)
+	doc.ScheduleShadowTreeCreation(kept, ensure)
+	parent.RemoveChild(removed)
+
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made", *made, []*Node{kept})
+	parent.AddChild(removed)
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made once the element is back", *made, []*Node{kept})
 }
