@@ -112,24 +112,25 @@ func TestFlatTree_FocusRingAroundSlottedInlineBlock(t *testing.T) {
 	wantPixel(t, img, 140, 40, blue, "the ring's inner stroke right of the inline-block")
 }
 
-// A slotted absolutely positioned element whose containing block is a box of
-// the shadow tree paints at its place in the flat tree: before the
-// positioned box that follows its slot's parent, which covers it.
+// An absolutely positioned box whose containing block is a box of the shadow
+// tree paints at its place in the flat tree: with the same z-index, before
+// the positioned box that follows its slot, which covers it. The slot is in
+// a box or, having none itself, the containing block's child; the box is
+// slotted or inside a slotted element.
 func TestFlatTree_SlottedAbsolutePaintOrder(t *testing.T) {
-	img := render.RenderPage(t, `<!DOCTYPE html><style>body { margin: 0 }</style>
-<div id="host"><template shadowrootmode="open"><div style="position: relative; width: 100px; height: 100px"><div><slot></slot></div><div
- style="position: relative; width: 100px; height: 100px; background: green"></div></div></template><div
- style="position: absolute; left: 0; top: 0; width: 50px; height: 50px; background: red"></div></div>`, 120, 120)
-	wantPixel(t, img, 25, 25, canvasGreen, "the positioned box after the slot's parent paints over the slotted one")
-}
-
-// The same when the slot itself, which has no box, is the child of the
-// containing block, and the absolutely positioned box is inside a slotted
-// element.
-func TestFlatTree_AbsoluteInsideSlottedPaintOrder(t *testing.T) {
-	img := render.RenderPage(t, `<!DOCTYPE html><style>body { margin: 0 }</style>
-<div id="host"><template shadowrootmode="open"><div style="position: relative; width: 100px; height: 100px"><slot></slot><div
- style="position: relative; width: 100px; height: 100px; background: green"></div></div></template><div><div
- style="position: absolute; left: 0; top: 0; width: 50px; height: 50px; background: red"></div></div></div>`, 120, 120)
-	wantPixel(t, img, 25, 25, canvasGreen, "the positioned box after the slot paints over the box inside the slotted one")
+	const abs = `<div style="position: absolute; z-index: 1; left: 0; top: 0; width: 50px; height: 50px; background: red"></div>`
+	const slotInBox, inSlotted = `<div><slot></slot></div>`, `<div>` + abs + `</div>`
+	for _, c := range []struct{ name, slot, light string }{
+		{"slotted, the slot in a box", slotInBox, abs},
+		{"inside a slotted element, the slot in a box", slotInBox, inSlotted},
+		{"slotted, the slot a child of the containing block", `<slot></slot>`, abs},
+		{"inside a slotted element, the slot a child of the containing block", `<slot></slot>`, inSlotted},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>body { margin: 0 }</style>
+<div id="host"><template shadowrootmode="open"><div style="position: relative; width: 100px; height: 100px">`+c.slot+`<div
+ style="position: relative; z-index: 1; width: 100px; height: 100px; background: green"></div></div></template>`+c.light+`</div>`, 120, 120)
+			wantPixel(t, img, 25, 25, canvasGreen, "the positioned box after the slot paints over the one before it in the flat tree")
+		})
+	}
 }
