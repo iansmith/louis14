@@ -108,10 +108,8 @@ func (r *Renderer) applySVGClipPathContent(clipper *svg.SVGResourceClipper, targ
 	// For objectBoundingBox the geometry is in `target`'s space; for
 	// userSpaceOnUse it's already in user-space which equals device
 	// pixels when no transform stack is active.
-	bx := int(math.Floor(target.X()))
-	by := int(math.Floor(target.Y()))
-	bw := int(math.Ceil(target.X()+target.Width())) - bx
-	bh := int(math.Ceil(target.Y()+target.Height())) - by
+	extent := geometry.ToEnclosingRect(target)
+	bx, by, bw, bh := extent.Min.X, extent.Min.Y, extent.Dx(), extent.Dy()
 	if bw <= 0 || bh <= 0 || bw > 4096 || bh > 4096 {
 		return false
 	}

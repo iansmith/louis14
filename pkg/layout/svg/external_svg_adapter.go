@@ -4,6 +4,8 @@ import (
 	"encoding/xml"
 	"io"
 	"strings"
+
+	"louis14/pkg/html"
 )
 
 // externalSVGElement is an ElementAdapter implementation backed by a
@@ -54,11 +56,6 @@ func (e *externalSVGElement) SVGChildren() []ElementAdapter {
 // bearing path.
 func (e *externalSVGElement) TextContent() string { return e.text }
 
-// xlinkNamespace is the XLink namespace an external document binds the
-// xlink prefix to; the decoder reports a bound prefix as its namespace URL
-// and an unbound one as the prefix itself.
-const xlinkNamespace = "http://www.w3.org/1999/xlink"
-
 // ParseExternalSVG parses an SVG document's bytes into a tree of
 // ElementAdapters. The returned element is the root `<svg>` (or
 // whichever top-level element appears first). Unknown content
@@ -98,7 +95,9 @@ func ParseExternalSVG(data []byte) (ElementAdapter, error) {
 				// xlink's: xlink:href stays distinct from href, which wins
 				// over it (ElementHref).
 				name := a.Name.Local
-				if a.Name.Space == xlinkNamespace || a.Name.Space == "xlink" {
+				// The decoder reports a bound prefix as its namespace URL
+				// and an unbound one as the prefix itself.
+				if a.Name.Space == html.XLinkNamespaceURI || a.Name.Space == "xlink" {
 					name = "xlink:" + name
 				}
 				elt.attrs[name] = a.Value

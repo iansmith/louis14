@@ -133,6 +133,7 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 	for _, child := range children {
 		child.Parent = e.node
 		e.node.Children = append(e.node.Children, child)
+		e.ctx.parseEventHandlerAttributes(child)
 	}
 }
 

@@ -186,6 +186,7 @@ func newLayoutEngine(viewportWidth, viewportHeight float64, imageFetcher images.
 // (js.Engine.ExecuteWithLayout). first is the pass the caller already ran.
 func (r *Louis14Renderer) executeScripts(doc *html.Document, first *layout.LayoutEngine, newEngine func() *layout.LayoutEngine, imageFetcher images.ImageFetcher) []*layout.Box {
 	r.jsEngine.SetImageFetcher(imageFetcher)
+	r.jsEngine.SetSVGImageForCanvas(render.SVGImageForCanvas(r.fonts))
 	boxes, err := r.jsEngine.ExecuteWithLayout(doc, first, newEngine)
 	if err != nil {
 		log.Printf("js: %v", err)

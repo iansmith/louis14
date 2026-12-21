@@ -2,11 +2,13 @@ package js
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"time"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
 	"louis14/pkg/layout"
@@ -20,6 +22,9 @@ type Engine struct {
 	// imageFetcher loads the images script asks for (img.src); nil serves
 	// only data: URLs. See SetImageFetcher.
 	imageFetcher images.ImageFetcher
+	// svgImageForCanvas draws an SVG image for a canvas. See
+	// SetSVGImageForCanvas.
+	svgImageForCanvas func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image
 	// imageLoaders holds each <img>'s ImageLoader state
 	// (html_image_element.go).
 	imageLoaders map[*html.Node]*imageLoader
@@ -295,6 +300,14 @@ func frameTimeMs(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
 }
 
+// SetSVGImageForCanvas sets how drawImage gets the image of an <img> whose
+// image is an SVG document, given the default object size, the canvas's:
+// render.SVGImageForCanvas, which pkg/js cannot import. Without it such an
+// image draws nothing.
+func (e *Engine) SetSVGImageForCanvas(draw func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image) {
+	e.svgImageForCanvas = draw
+}
+
 // SetImageFetcher sets the fetcher the document's images load through when
 // script sets an <img>'s src: the same document-relative fetcher layout and
 // paint use (the Document's ResourceFetcher, in Blink).
@@ -408,10 +421,12 @@ func HasScriptWork(doc *html.Document) bool {
 	return hasScriptsInFrameTree(doc) || doc.Timeline().AnimationsNeedingUpdateCount() > 0
 }
 
-// hasScripts reports whether doc has script of its own to run: its scripts
-// or a <body onload="..."> handler.
+// hasScripts reports whether doc has script of its own to run: its scripts,
+// a <body onload="..."> handler, or an element's event handler content
+// attribute.
 func hasScripts(doc *html.Document) bool {
-	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != ""
+	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != "" ||
+		(doc.Root != nil && walkTree(doc.Root, hasEventHandlerContentAttribute))
 }
 
 // bodyOnloadHandler returns the source of the <body onload="..."> event
@@ -441,6 +456,10 @@ func (e *Engine) Execute(doc *html.Document) error {
 	e.ctx = ctx
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
+	// The parser set each element's attributes as it created it.
+	if doc.Root != nil {
+		ctx.parseEventHandlerAttributes(doc.Root)
+	}
 	// Script mutations of <style>/<link> elements (insert, remove, text
 	// change) must reach the derived doc.Stylesheets before anything reads
 	// the cascade: before each layout flush a script forces, and once more
@@ -460,6 +479,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	}
 
 	e.registerImageConstructor(ctx)
+	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
 
@@ -578,12 +598,12 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// onload handlers and load listeners, in the order the elements first
 	// got one (HTMLFrameOwnerElement::DispatchLoad → DispatchScopedEvent,
 	// core/html/html_frame_owner_element.cc:606-608 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <img>'s load comes
-	// from its ImageLoader instead.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the elements that
+	// dispatch one (dispatchesLoadEvent).
 	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
-			if node != doc.Root && node != ctx.window && node.TagName != "img" && ctx.hasEventListeners(node, eventTypeLoad) {
-				ctx.dispatchEvent(node, "load", false)
+			if node != doc.Root && node != ctx.window && dispatchesLoadEvent(node) && ctx.hasEventListeners(node, eventTypeLoad) {
+				ctx.dispatchEvent(node, eventTypeLoad, false)
 			}
 		}
 		return nil

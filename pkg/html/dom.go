@@ -2,7 +2,8 @@ package html
 
 import (
 	"image"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 	"unicode/utf16"
 )
@@ -906,6 +907,13 @@ func (n *Node) SerializeOuter() string {
 	return sb.String()
 }
 
+// sortedAttributeNames returns the names of n's attributes in the order a
+// serialization writes them: by name, since Node.Attributes keeps no source
+// order.
+func sortedAttributeNames(n *Node) []string {
+	return slices.Sorted(maps.Keys(n.Attributes))
+}
+
 func serializeNode(sb *strings.Builder, n *Node) {
 	if n.Type == TextNode {
 		if n.Parent != nil && isRawTextSerializationParent(n.Parent.TagName) {
@@ -919,20 +927,12 @@ func serializeNode(sb *strings.Builder, n *Node) {
 	sb.WriteByte('<')
 	sb.WriteString(n.TagName)
 
-	// Sort attributes for deterministic output
-	if len(n.Attributes) > 0 {
-		keys := make([]string, 0, len(n.Attributes))
-		for k := range n.Attributes {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			sb.WriteByte(' ')
-			sb.WriteString(k)
-			sb.WriteString(`="`)
-			sb.WriteString(escapeAttr(n.Attributes[k]))
-			sb.WriteByte('"')
-		}
+	for _, k := range sortedAttributeNames(n) {
+		sb.WriteByte(' ')
+		sb.WriteString(k)
+		sb.WriteString(`="`)
+		sb.WriteString(escapeAttr(n.Attributes[k]))
+		sb.WriteByte('"')
 	}
 
 	if isVoidElement(n.TagName) {

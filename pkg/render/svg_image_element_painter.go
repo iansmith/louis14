@@ -147,9 +147,7 @@ func paintSVGImageForeground(pctx *svgPaintContext, img *svg.SVGImage) {
 		if img.Style != nil {
 			imageRendering, _ = img.Style.Get("image-rendering")
 		}
-		clamp := image.Rect(
-			int(math.Floor(srcRect.X())), int(math.Floor(srcRect.Y())),
-			int(math.Ceil(srcRect.Right())), int(math.Ceil(srcRect.Bottom()))).Intersect(image.Rect(0, 0, b.Dx(), b.Dy()))
+		clamp := geometry.ToEnclosingRect(srcRect).Intersect(image.Rect(0, 0, b.Dx(), b.Dy()))
 		bitmap = scaleImageClamped(bitmap, b.Dx(), b.Dy(), w, h, imageRendering, clamp)
 	}
 

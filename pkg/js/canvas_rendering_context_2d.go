@@ -197,7 +197,14 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 	default:
 		panic(ctx.vm.NewTypeError(fmt.Sprintf("Failed to execute 'drawImage' on 'CanvasRenderingContext2D': Valid arities are: [3, 5, 9], but %d arguments provided.", n)))
 	}
-	src := canvasImageSource(ctx, ctx.unwrapNode(call.Argument(0)))
+	bm := c.bitmap()
+	if bm == nil {
+		return
+	}
+	// The default object size of an image with no natural size is the
+	// canvas's (Canvas2DRecorderContext::drawImage passes
+	// gfx::SizeF(Width(), Height())).
+	src := canvasImageSource(ctx, ctx.unwrapNode(call.Argument(0)), geometry.SizeF{Width: float64(bm.Rect.Dx()), Height: float64(bm.Rect.Dy())})
 	if src == nil {
 		return
 	}
@@ -218,10 +225,6 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 		return
 	}
 	srcRect, dstRect = clipRectsToImageRect(srcRect, dstRect, iw, ih)
-	bm := c.bitmap()
-	if bm == nil {
-		return
-	}
 	// A canvas drawn onto itself draws a snapshot of its bitmap
 	// (HTMLCanvasElement::GetSourceImageForCanvas snapshots the resource),
 	// not the pixels being written.
@@ -235,8 +238,12 @@ func (c *canvasRenderingContext2D) drawImage(ctx *domContext, call goja.Function
 // loaded image (its ImageLoader's request has loaded), oriented as drawn (HTMLImageElement::GetSourceImageForCanvas
 // respects the image's EXIF orientation), or another <canvas>'s bitmap.
 // Nil when there is nothing to draw: not an image source, not loaded, or an
-// empty canvas.
-func canvasImageSource(ctx *domContext, node *html.Node) image.Image {
+// empty canvas. An <img> whose image is an SVG document is that document
+// drawn at its concrete object size under defaultObjectSize
+// (ImageElementBase::GetSourceImageForCanvas, core/html/canvas/
+// image_element_base.cc:55-96 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// Engine.SetSVGImageForCanvas).
+func canvasImageSource(ctx *domContext, node *html.Node, defaultObjectSize geometry.SizeF) image.Image {
 	if node == nil || node.Type != html.ElementNode {
 		return nil
 	}
@@ -258,6 +265,13 @@ func canvasImageSource(ctx *domContext, node *html.Node) image.Image {
 		}
 		src = urlpkg.CompleteURL(src, ctx.doc.BaseDir)
 		if !images.ImageLoadIsAttempted(src, ctx.engine.imageFetcher) {
+			return nil
+		}
+		if svg := images.LoadSVGImageWithFetcher(src, ctx.engine.imageFetcher); svg != nil {
+			// An engine with no painter draws no SVG image.
+			if draw := ctx.engine.svgImageForCanvas; draw != nil {
+				return draw(svg, defaultObjectSize)
+			}
 			return nil
 		}
 		img, err := images.OrientedImageWithFetcher(src, ctx.engine.imageFetcher)
