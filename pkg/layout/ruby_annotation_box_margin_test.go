@@ -58,3 +58,19 @@ func TestRubyAnnotationBoxMargins(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { expectRubyRects(t, tc.body, tc.want) })
 	}
 }
+
+// A 5px annotation on the central baseline has 3px of its em height on the
+// line-over side and 2px on the line-under side (ComputeEmHeight moves the
+// height by the fragment's offset, whose central ascent is an integer:
+// third_party/blink/renderer/core/layout/inline/ruby_utils.cc:101-104 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In vertical-lr line-under is
+// the block-start, so the annotation sits its 2px, not its 3px, past the
+// base's em box: it starts where the 10px base ends, as it does when its box
+// has margins (WPT css-ruby/ruby-annotation-with-margin.html compares the
+// two).
+func TestRubyAnnotationEmHeight_VerticalLROddSize(t *testing.T) {
+	expectRubyRects(t, `<div id="v" style="writing-mode:vertical-lr;height:100px;font:10px Ahem">`+
+		`<ruby><span id="b">X</span><rt id="t">X</rt></ruby></div>`, map[string]fragRect{
+		"v": {0, 0, 15, 100}, "b": {0, 0, 10, 10}, "t": {10, 2.5, 5, 5},
+	})
+}
