@@ -484,7 +484,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 	if v, ok := e.expandos[key]; ok {
 		return v
 	}
-	if e.lacksMember(key) {
+	if e.lacksMember(key) || e.classHasMember(key) {
 		return nil // the lookup goes on to the prototype
 	}
 	if e.node.IsHTMLCanvasElement() {
@@ -789,12 +789,16 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return vm.ToValue(e.removeChildFn())
 	case "insertBefore":
 		return vm.ToValue(e.insertBeforeFn())
-	case "content":
+	case "name", "content":
 		// HTMLTemplateElement::content (html_template_element.idl).
-		if content := e.node.TemplateContent(); content != nil {
-			return e.ctx.elementProxy(content)
+		if key == "content" && e.isHTMLElement("template") {
+			return e.ctx.elementProxy(e.node.TemplateContent())
 		}
-		return goja.Undefined()
+		// Reflected attributes of the interfaces that have them
+		// (interfaceMember).
+		if e.hasInterfaceMember(key) {
+			return vm.ToValue(e.node.Attributes[key])
+		}
 	case "innerHTML":
 		return vm.ToValue(e.node.Serialize())
 	case "outerHTML":
@@ -843,10 +847,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 	// Convenience methods (Phase 3)
 	case "remove":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if e.node.Parent != nil {
-				e.ctx.doc.NotifyNodeDetached(e.node)
-				e.node.Parent.RemoveChild(e.node)
-			}
+			e.ctx.removeNode(e.node)
 			return goja.Undefined()
 		})
 	case "append":
@@ -1166,7 +1167,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 }
 
 func (e *elementAccessor) Set(key string, val goja.Value) bool {
-	if _, ok := e.expandos[key]; ok || e.lacksMember(key) {
+	if _, ok := e.expandos[key]; ok || e.lacksMember(key) || e.classHasMember(key) {
 		return e.setExpando(key, val)
 	}
 	if e.node.IsHTMLCanvasElement() {
@@ -1179,10 +1180,17 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		return false
 	}
 	switch key {
-	case "slot", "name":
-		// Reflected attributes (core/dom/element.idl,
-		// core/html/html_slot_element.idl).
+	case "slot":
+		// A reflected attribute (core/dom/element.idl).
 		if !slices.Contains(shadowMembers(e.node), key) {
+			return false
+		}
+		e.setAttribute(key, val.String())
+		return true
+	case "name", "content":
+		// Reflected attributes of the interfaces that have them
+		// (interfaceMember); HTMLTemplateElement's content is read only.
+		if !e.hasInterfaceMember(key) || e.isHTMLElement("template") {
 			return false
 		}
 		e.setAttribute(key, val.String())
@@ -1340,6 +1348,10 @@ func (e *elementAccessor) setExpando(key string, val goja.Value) bool {
 }
 
 func (e *elementAccessor) Has(key string) bool {
+	if _, own := e.expandos[key]; !own && e.classHasMember(key) {
+		// Not the element's own: a `set` runs the class's setter.
+		return false
+	}
 	if slices.Contains(shadowMembers(e.node), key) {
 		return true
 	}
@@ -1405,7 +1417,11 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	case "value":
 		return true, e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
 	case "content":
-		return true, e.isHTMLElement("template")
+		// HTMLTemplateElement's fragment; HTMLMetaElement's is `[CEReactions,
+		// Reflect] attribute DOMString content` (core/html/
+		// html_meta_element.idl:27 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return true, e.isHTMLElement("template", "meta")
 	case "contentDocument":
 		return true, e.isHTMLElement("iframe", "frame", "object", "embed")
 	case "contentWindow":
@@ -1413,9 +1429,27 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	case "media":
 		return true, e.isHTMLElement("link", "meta", "source", "style")
 	case "name":
-		return true, e.node.IsHTMLSlotElement()
+		// The interfaces with `[CEReactions, Reflect] attribute DOMString
+		// name` (the .idl files under core/html/, forms/ included, @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return true, e.isHTMLElement("a", "button", "details", "embed", "fieldset", "form", "frame", "iframe", "img", "input", "map", "meta",
+			"object", "output", "param", "select", "slot", "textarea")
 	}
 	return false, false
+}
+
+// classHasMember reports whether the class of this custom element has a
+// member named key, which hides the built-in one
+// (customElementRegistry.classHasMember).
+func (e *elementAccessor) classHasMember(key string) bool {
+	return e.ctx.customElements.classHasMember(e.node, key)
+}
+
+// hasInterfaceMember reports whether key is a member that interfaceMember
+// knows and this node's interface has.
+func (e *elementAccessor) hasInterfaceMember(key string) bool {
+	_, has := e.interfaceMember(key)
+	return has
 }
 
 // lacksMember reports whether key is a member of other HTML elements and not
@@ -1515,8 +1549,8 @@ func (e *elementAccessor) Keys() []string {
 	}
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
-	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "content", "contentDocument", "contentWindow"} {
-		if _, has := e.interfaceMember(key); has {
+	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "content", "contentDocument", "contentWindow", "name"} {
+		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}
 	}
@@ -1529,6 +1563,7 @@ func (e *elementAccessor) Keys() []string {
 	if hasSelectMethod(e.node) {
 		keys = append(keys, "select")
 	}
+	keys = slices.DeleteFunc(keys, e.classHasMember)
 	return append(keys, e.expandoKeys...)
 }
 

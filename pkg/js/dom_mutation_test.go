@@ -524,3 +524,32 @@ func TestReplaceChildAndReplaceWithEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+// The nearest sibling that is not among a method's arguments
+// (FindViablePreviousSibling and FindViableNextSibling, core/dom/
+// node.cc:846-866 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFindViableSibling(t *testing.T) {
+	doc := parseHTML(t, `<div id="p"><a></a><b></b><c></c><d></d></div>`)
+	children := doc.Root.ElementByID("p").Children
+	a, b, c, d := children[0], children[1], children[2], children[3]
+	for _, tc := range []struct {
+		name           string
+		node           *html.Node
+		unions         []*html.Node
+		previous, next *html.Node
+	}{
+		{"no arguments", b, nil, a, c},
+		{"a string and another node", b, []*html.Node{nil, d}, a, c},
+		{"the node itself", b, []*html.Node{b}, a, c},
+		{"the adjacent siblings", c, []*html.Node{d, b}, a, nil},
+		{"every sibling", b, []*html.Node{a, c, d}, nil, nil},
+		{"the first child", a, []*html.Node{b}, nil, c},
+	} {
+		if got := findViablePreviousSibling(tc.node, tc.unions); got != tc.previous {
+			t.Errorf("%s: findViablePreviousSibling = %v, want %v", tc.name, got, tc.previous)
+		}
+		if got := findViableNextSibling(tc.node, tc.unions); got != tc.next {
+			t.Errorf("%s: findViableNextSibling = %v, want %v", tc.name, got, tc.next)
+		}
+	}
+}

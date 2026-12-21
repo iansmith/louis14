@@ -1,6 +1,8 @@
 package js
 
 import (
+	"slices"
+
 	"louis14/pkg/html"
 
 	"github.com/dop251/goja"
@@ -22,12 +24,64 @@ func (ctx *domContext) collectChildrenAndRemoveFromOldParent(node *html.Node) []
 	return []*html.Node{node}
 }
 
+// removeNode removes node from its parent, if it has one (Node::remove,
+// core/dom/node.cc:1284 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) removeNode(node *html.Node) {
+	if node.Parent != nil {
+		// Before the detach, so that the focus leaves the subtree while
+		// its ancestors can still be reached.
+		ctx.doc.NotifyNodeDetached(node)
+		node.Parent.RemoveChild(node)
+	}
+}
+
+// nodeUnions is the arguments of a ParentNode/ChildNode method for
+// findViablePreviousSibling and findViableNextSibling: the node of each, nil
+// for a string.
+func (ctx *domContext) nodeUnions(args []goja.Value) []*html.Node {
+	unions := make([]*html.Node, len(args))
+	for i, arg := range args {
+		unions[i] = ctx.unwrapNode(arg)
+	}
+	return unions
+}
+
+// findViablePreviousSibling returns the nearest preceding sibling of node, a
+// child, that is not one of the arguments (nodeUnions), nil when there is
+// none. Mirrors FindViablePreviousSibling (core/dom/node.cc:846-855 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Node::before uses.
+func findViablePreviousSibling(node *html.Node, unions []*html.Node) *html.Node {
+	siblings := node.Parent.Children
+	for i := node.IndexInParent() - 1; i >= 0; i-- {
+		if !slices.Contains(unions, siblings[i]) {
+			return siblings[i]
+		}
+	}
+	return nil
+}
+
+// findViableNextSibling is findViablePreviousSibling for the following
+// siblings (FindViableNextSibling, core/dom/node.cc:857-866 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which Node::after and
+// Node::replaceWith use.
+func findViableNextSibling(node *html.Node, unions []*html.Node) *html.Node {
+	siblings := node.Parent.Children
+	for i := node.IndexInParent() + 1; i < len(siblings); i++ {
+		if !slices.Contains(unions, siblings[i]) {
+			return siblings[i]
+		}
+	}
+	return nil
+}
+
 // convertNodeUnionsIntoNodes converts ParentNode/ChildNode method arguments
 // into the nodes to insert into parent: strings become text nodes and a
-// DocumentFragment contributes its children. Mirrors Blink's
+// DocumentFragment contributes its children. Several nodes are inserted as
+// if from a DocumentFragment: each is removed from its parent here, and a
+// node given more than once counts at its last place. A single node stays
+// where it is, for the caller's insertion to move. Mirrors Blink's
 // Node::ConvertNodeUnionsIntoNodes (core/dom/node.cc:915-997 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the caller's InsertBefore
-// detaches each node from its old parent.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) convertNodeUnionsIntoNodes(parent *html.Node, args []goja.Value) []*html.Node {
 	var nodes []*html.Node
 	for _, arg := range args {
@@ -41,24 +95,49 @@ func (ctx *domContext) convertNodeUnionsIntoNodes(parent *html.Node, args []goja
 			nodes = append(nodes, node)
 		}
 	}
+	if len(nodes) > 1 {
+		last := make(map[*html.Node]int, len(nodes))
+		for i, node := range nodes {
+			last[node] = i
+		}
+		unique := nodes[:0]
+		for i, node := range nodes {
+			if last[node] == i {
+				ctx.removeNode(node)
+				unique = append(unique, node)
+			}
+		}
+		nodes = unique
+	}
 	ctx.ensurePreInsertionValidity(parent, nodes...)
 	return nodes
 }
 
 // insertNodesBefore inserts nodes, in order, before ref (nil appends), and
-// upgrades the custom elements in them.
+// upgrades the custom elements in them: a constructor runs when the DOM
+// operation is done (CEReactionsScope).
 func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
-	insertNodesBefore(parent, nodes, ref)
-	ctx.customElements.upgradeInserted(nodes)
-}
-
-// insertNodesBefore is domContext.insertNodesBefore without the upgrades,
-// for a caller that has more of the tree to change first: a constructor runs
-// when the DOM operation is done (CEReactionsScope).
-func insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
 	for _, n := range nodes {
 		parent.InsertBefore(n, ref)
 	}
+	ctx.customElements.upgradeInserted(nodes)
+}
+
+// replaceChild puts nodes in the place of oldChild, a child of parent. A
+// single node may be oldChild itself or a sibling of it. Mirrors
+// ContainerNode::ReplaceChild (core/dom/container_node.cc:672-755 for nodes
+// and :759-851 for one @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), after
+// its EnsurePreInsertionValidity, which is for the caller.
+func (ctx *domContext) replaceChild(parent *html.Node, nodes []*html.Node, oldChild *html.Node) {
+	next := nextSibling(oldChild)
+	if len(nodes) == 1 {
+		if next == nodes[0] {
+			next = nextSibling(next)
+		}
+		ctx.removeNode(nodes[0])
+	}
+	ctx.removeNode(oldChild)
+	ctx.insertNodesBefore(parent, nodes, next)
 }
 
 // appendChildFn returns a JS function that implements node.appendChild(child).
@@ -207,41 +286,47 @@ func (e *elementAccessor) afterFn() func(call goja.FunctionCall) goja.Value {
 	}
 }
 
-// replaceWithFn returns a JS function for element.replaceWith(...nodes).
+// replaceWithFn returns a JS function for element.replaceWith(...nodes)
+// (Node::replaceWith, core/dom/node.cc:1293-1310 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) replaceWithFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
 		if e.node.Parent == nil {
 			return goja.Undefined()
 		}
 		parent := e.node.Parent
-		// Insert all new nodes before this one
+		viableNextSibling := findViableNextSibling(e.node, e.ctx.nodeUnions(call.Arguments))
 		nodes := e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments)
-		insertNodesBefore(parent, nodes, e.node)
-		// Remove this node
-		e.ctx.doc.NotifyNodeDetached(e.node)
-		parent.RemoveChild(e.node)
-		e.ctx.customElements.upgradeInserted(nodes)
+		if e.node.Parent == parent {
+			e.ctx.replaceChild(parent, nodes, e.node)
+		} else {
+			// This node was one of several arguments, and is out already.
+			e.ctx.insertNodesBefore(parent, nodes, viableNextSibling)
+		}
 		return goja.Undefined()
 	}
 }
 
-// replaceChildFn returns a JS function for parent.replaceChild(newChild, oldChild).
+// replaceChildFn returns a JS function for parent.replaceChild(newChild,
+// oldChild): `Node replaceChild(Node node, Node child)` (core/dom/
+// node.idl:79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), neither nullable.
 func (e *elementAccessor) replaceChildFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) < 2 {
-			return goja.Undefined()
+			panic(e.ctx.vm.NewTypeError("Failed to execute 'replaceChild': 2 arguments required"))
 		}
 		newChild := e.ctx.unwrapNode(call.Arguments[0])
 		oldChild := e.ctx.unwrapNode(call.Arguments[1])
 		if newChild == nil || oldChild == nil {
-			return goja.Undefined()
+			panic(e.ctx.vm.NewTypeError("Failed to execute 'replaceChild': parameter is not a Node"))
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
-		nodes := e.ctx.collectChildrenAndRemoveFromOldParent(newChild)
-		insertNodesBefore(e.node, nodes, oldChild)
-		e.ctx.doc.NotifyNodeDetached(oldChild)
-		e.node.RemoveChild(oldChild)
-		e.ctx.customElements.upgradeInserted(nodes)
+		// CheckReferenceChildParent (core/dom/container_node.cc:155-160 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if oldChild.Parent != e.node {
+			e.ctx.throwNamedError("NotFoundError", "The node to be replaced is not a child of this node.")
+		}
+		e.ctx.replaceChild(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), oldChild)
 		return e.ctx.elementProxy(oldChild)
 	}
 }

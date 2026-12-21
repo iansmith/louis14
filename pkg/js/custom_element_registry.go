@@ -38,6 +38,10 @@ type customElementRegistry struct {
 	// upgraded holds the elements whose upgrade has begun, whether it failed
 	// or not: their CustomElementState is kFailed or kCustom.
 	upgraded map[*html.Node]bool
+	// htmlElementPrototype is HTMLElement.prototype, where the prototype
+	// chain of a custom element's class ends.
+	htmlElementPrototype *goja.Object
+	hasOwnProperty       goja.Callable // Object.prototype.hasOwnProperty
 }
 
 // registerCustomElements installs window.customElements and the HTMLElement
@@ -59,7 +63,34 @@ func registerCustomElements(ctx *domContext) {
 		return goja.Undefined()
 	})
 	ctx.vm.Set("customElements", registry)
-	ctx.vm.Set("HTMLElement", r.htmlConstructor)
+	htmlElement := ctx.vm.ToValue(r.htmlConstructor).ToObject(ctx.vm)
+	ctx.vm.Set("HTMLElement", htmlElement)
+	r.htmlElementPrototype, _ = htmlElement.Get("prototype").(*goja.Object)
+	r.hasOwnProperty, _ = goja.AssertFunction(ctx.vm.Get("Object").ToObject(ctx.vm).Get("prototype").ToObject(ctx.vm).Get("hasOwnProperty"))
+}
+
+// classHasMember reports whether the class of a custom element, or a class
+// it extends, has a member named key: a property of a prototype of the
+// element's wrapper that comes before HTMLElement.prototype. Such a member
+// hides the built-in one of that name, which in Blink is on
+// HTMLElement.prototype or behind it (V8HTMLConstructor::HtmlConstructor
+// gives the wrapper new.target's prototype, bindings/core/v8/
+// v8_html_constructor.cc:150-170).
+func (r *customElementRegistry) classHasMember(element *html.Node, key string) bool {
+	if r == nil || !r.upgraded[element] {
+		return false
+	}
+	wrapper, _ := r.ctx.cache[element].(*goja.Object)
+	if wrapper == nil {
+		return false
+	}
+	name := r.ctx.vm.ToValue(key)
+	for prototype := wrapper.Prototype(); prototype != nil && prototype != r.htmlElementPrototype; prototype = prototype.Prototype() {
+		if has, err := r.hasOwnProperty(prototype, name); err == nil && has.ToBoolean() {
+			return true
+		}
+	}
+	return false
 }
 
 // define mirrors CustomElementRegistry::DefineInternal
