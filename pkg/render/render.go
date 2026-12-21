@@ -4555,6 +4555,13 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // one font, not a list of glyphs.
 func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID int32, x, y float64, in fontFeatureInputs) {
 	draw := func(text string, fontID int32, x float64) {
+		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
+			// The glyphs are slanted about the baseline, where the pen
+			// runs, so each glyph's origin stays where it is.
+			dc.Push()
+			defer dc.Pop()
+			dc.MultiplyMatrix(1, 0, skewX, 1, -skewX*y+slantedPenOffset(dc), 0)
+		}
 		if features := r.shapeFeatures(fontID, in); len(features) > 0 {
 			dc.DrawTextWithFeatures(text, fontID, x, y, features)
 		} else {
@@ -4573,6 +4580,72 @@ func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID in
 			x += r.measureInFont(sub, run.fontID, in)
 		}
 	}
+}
+
+// syntheticItalicSkewX is the skew the font fontID of layer's text is drawn
+// with: text.SyntheticItalicSkewX when the face the font was opened from
+// does not have the italic the layer's style asks for
+// (text.SyntheticItalic), else 0.
+func (r *Renderer) syntheticItalicSkewX(fontID int32, layer *PaintLayer) float64 {
+	if layer == nil || !text.SyntheticItalicRequested(layer.FontSelection, layer.FontSynthesisStyle) {
+		return 0
+	}
+	key, ok := r.fontKey(fontID)
+	if !ok || !text.SyntheticItalic(key.path, layer.FontSelection, layer.FontSynthesisStyle) {
+		return 0
+	}
+	return text.SyntheticItalicSkewX
+}
+
+// slantedPenOffset is what the draw matrix of a slanted run moves the pen
+// by, in the run's own space, so that its glyphs snap to the pixel columns
+// of the same run upright. The slant is the font's in Blink, not a
+// transform of the text, and leaves the pen alone; here it is in the draw
+// matrix, and mazarin places each glyph of a text under a matrix that is
+// not axis-aligned at the nearest pixel (DrawContextImpl.
+// drawTextTransformed in ~/mazzy/mazarin/textshape). Upright, dc's own
+// matrix decides:
+//
+//   - a translation: the pen is floored, after rounding where the text
+//     starts within its pixel to a 64th (drawTextUntransformed). Half a
+//     pixel back, less half a 64th, turns the nearest pixel into that.
+//   - a scale along the axes, a mirror included: the pen is floored
+//     (drawTextTransformed), and half a device pixel back does it.
+//   - anything else: the nearest pixel, as slanted.
+//
+// A text mazarin fills as paths (above a device size of 256) is not
+// snapped at all, slanted or upright; it gets the offset all the same.
+func slantedPenOffset(dc textshape.DrawContext) float64 {
+	m, affine := drawContextAffine(dc)
+	xx := m.Rc(0, 0)
+	if !affine || math.Abs(m.Rc(0, 1)) > matrixTolerance || math.Abs(m.Rc(1, 0)) > matrixTolerance || math.Abs(xx) <= matrixTolerance {
+		return 0
+	}
+	if math.Abs(xx-1) <= matrixTolerance && math.Abs(m.Rc(1, 1)-1) <= matrixTolerance {
+		return -0.5 + 1.0/128
+	}
+	return -0.5 / xx
+}
+
+// syntheticItalicOverhang is how far, in whole pixels, a glyph of layer's
+// text may lean past the start and past the end of its run when a font of
+// the text is drawn slanted (syntheticItalicSkewX): the skew of a font's
+// descent and of its ascent. A buffer the text is drawn into is this much
+// longer at each end. Both are 0 when the style asks for no synthetic
+// italic.
+func syntheticItalicOverhang(layer *PaintLayer, ascent, descent float64) (start, end int) {
+	if layer == nil || !text.SyntheticItalicRequested(layer.FontSelection, layer.FontSynthesisStyle) {
+		return 0, 0
+	}
+	return int(math.Ceil(-text.SyntheticItalicSkewX * descent)), int(math.Ceil(-text.SyntheticItalicSkewX * ascent))
+}
+
+// fontKey returns the path and size fontID was opened with (openFont).
+func (r *Renderer) fontKey(fontID int32) (fontCacheKey, bool) {
+	r.fontCacheMu.Lock()
+	defer r.fontCacheMu.Unlock()
+	key, ok := r.fontKeys[fontID]
+	return key, ok
 }
 
 // measureTextStr measures a text string, applying OpenType features if
@@ -4646,9 +4719,7 @@ func (r *Renderer) fontRuns(str string, fontID int32, in fontFeatureInputs) []fo
 	if layer == nil || str == "" {
 		return nil
 	}
-	r.fontCacheMu.Lock()
-	key, ok := r.fontKeys[fontID]
-	r.fontCacheMu.Unlock()
+	key, ok := r.fontKey(fontID)
 	if !ok {
 		return nil
 	}
@@ -5694,8 +5765,9 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// AND IsLastFragment=true so both edges extend. For multi-line
 		// block decorations, only the first line's first-frag and last
 		// line's last-frag extend.
-		inlineStartExt := 0
-		inlineEndExt := 0
+		// A slanted glyph leans past the ends of the run too
+		// (syntheticItalicOverhang).
+		inlineStartExt, inlineEndExt := syntheticItalicOverhang(layer, ascent, math.Abs(descent))
 
 		// underBelow: which side of the text the underline grows toward in the
 		// pre-rotation buffer. Overline support in this branch is currently
@@ -5805,12 +5877,7 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 		// starts at buffer X = textX. Without this a run that starts
 		// mid-pixel, such as the text after a <span>, lands up to half a
 		// pixel away from the same glyphs inside one run.
-		blitY, inlineFrac := rotatedInlineOrigin(rotCW, box.Y, box.Y+box.Height, taExt)
-		if rotCW {
-			blitY -= inlineStartExt
-		} else {
-			blitY += inlineStartExt
-		}
+		blitY, inlineFrac := rotatedInlineOrigin(rotCW, box.Y, box.Y+box.Height, taExt, inlineStartExt)
 		textX := float64(inlineStartExt) + inlineFrac
 
 		// Draw horizontal text into an off-screen buffer. Text is painted
@@ -6200,12 +6267,13 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 // Paint, core/paint/text_fragment_painter.cc:369-379, :516-522 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A CW run reads top-down from
 // start (buffer X u lands at dest Y blitY + u); a CCW run reads bottom-up
-// from end (u lands at blitY + bufW - u).
-func rotatedInlineOrigin(cw bool, start, end float64, bufW int) (blitY int, frac float64) {
+// from end (u lands at blitY + bufW - u). The run starts startExt pixels
+// into the buffer, after the fraction.
+func rotatedInlineOrigin(cw bool, start, end float64, bufW, startExt int) (blitY int, frac float64) {
 	if cw {
-		return int(math.Floor(start)), start - math.Floor(start)
+		return int(math.Floor(start)) - startExt, start - math.Floor(start)
 	}
-	return int(math.Ceil(end)) - bufW, math.Ceil(end) - end
+	return int(math.Ceil(end)) - bufW + startExt, math.Ceil(end) - end
 }
 
 // rotate90 copies src into dst rotated a quarter turn, clockwise when cw.
@@ -6262,7 +6330,10 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	// = HEIGHT in screen after sideways rotation) is markW. Its HEIGHT (block
 	// dimension in horizontal frame, = WIDTH in screen after rotation) covers
 	// the typo ascent + descent of the emphasis font.
-	annotW := int(math.Ceil(markW)) + 1 // one column holds the fractional inline origin
+	// A slanted mark leans past both ends of its advance
+	// (syntheticItalicOverhang).
+	slantStart, slantEnd := syntheticItalicOverhang(layer, emphAscent, emphDescent)
+	annotW := slantStart + int(math.Ceil(markW)) + slantEnd + 1 // the last column holds the fractional inline origin
 	// Match ruby's annotation line-height = annotation-font-size: ceil(ascent+descent)
 	// with no safety margin. Adding margin shifts the rotated glyph 1 px left in
 	// screen X (the rotation maps the buffer's bottom edge to dest x=0).
@@ -6286,7 +6357,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 			return m
 		}
 		clear(markSrc.Pix)
-		r.drawTextRuns(markDC, mark, emphFontID, inlineFrac, emphAscent, markInputs)
+		r.drawTextRuns(markDC, mark, emphFontID, float64(slantStart)+inlineFrac, emphAscent, markInputs)
 		m := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
 		rotate90(m, markSrc, layer.IsSidewaysRL)
 		marks[inlineFrac] = m
@@ -6337,7 +6408,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	drawMark := func(inline float64) {
 		// CW marks run top-down from box.Y, CCW marks bottom-up from
 		// box.Y + box.Height.
-		blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+inline, box.Y+box.Height-inline, annotW)
+		blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+inline, box.Y+box.Height-inline, annotW, slantStart)
 		r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
 	}
 	if geometry.central && ((layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
@@ -6634,7 +6705,9 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	sigma := shadow.Blur / 2
 	extend := math.Ceil(sigma * 3)
 
-	bw := int(math.Ceil(textWidth + 2*extend))
+	slantStart, slantEnd := syntheticItalicOverhang(layer, ascent, textHeight-ascent)
+	extendStart := extend + float64(slantStart)
+	bw := int(math.Ceil(textWidth+2*extend)) + slantStart + slantEnd
 	bh := int(math.Ceil(textHeight + 2*extend))
 	if bw <= 0 || bh <= 0 || bw > 2000 || bh > 2000 {
 		// Fallback: draw without blur.
@@ -6647,14 +6720,14 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
 	childDC := r.dc.NewChildContext(buf)
 	childDC.SetColor(premultipliedRGBA(shadow.Color))
-	r.drawTextRuns(childDC, text, fontID, extend, extend+ascent, layer.featureInputs())
+	r.drawTextRuns(childDC, text, fontID, extendStart, extend+ascent, layer.featureInputs())
 
 	// Apply 3-pass box blur (approximates Gaussian blur).
 	blurRadius := int(math.Round(sigma))
 	gaussianBlur3Box(buf, blurRadius)
 
 	// Composite back at shadow offset position.
-	dx := int(math.Round(box.X + shadow.OffsetX - extend))
+	dx := int(math.Round(box.X + shadow.OffsetX - extendStart))
 	dy := int(math.Round(box.Y + shadow.OffsetY - extend))
 	r.dc.DrawImage(buf, dx, dy)
 }

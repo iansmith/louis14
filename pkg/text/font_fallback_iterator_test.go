@@ -179,16 +179,17 @@ func TestFallbackFontForCharacter(t *testing.T) {
 // ui/gfx/font_fallback_linux.cc:441-451 @ a9f50e52): CJK punctuation and
 // fullwidth Latin are of the Common and Latin scripts, Bopomofo has no row,
 // and Liberation has none of them. U+3000 is not in Liberation either,
-// though HarfBuzz shapes it there with the space glyph.
+// though HarfBuzz shapes it there with the space glyph. The face
+// follows the list's weight (LOU-1245).
 func TestFallbackFontForCharacterByCoverage(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
-	want := bundled("NotoSansCJKsc-Regular.otf")
+	want, wantBold := bundled("NotoSansCJKsc-Regular.otf"), bundled("NotoSansCJKsc-Bold.otf")
 	for _, c := range []rune{'\uFF0C', '\u300A', '\uFF21', '\u3105', kIdeographicSpace} {
 		if got := standard.fallbackFontForCharacter(c); got != want {
 			t.Errorf("fallback for %U = %q, want Noto Sans CJK SC", c, got)
 		}
-		if got := fixed.fallbackFontForCharacter(c); got != want {
-			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
+		if got := fixed.fallbackFontForCharacter(c); got != wantBold {
+			t.Errorf("monospace bold fallback for %U = %q, want bold Noto Sans CJK SC", c, got)
 		}
 	}
 }
@@ -286,20 +287,22 @@ func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 }
 
 // A Han, Kana or Hangul character has the row of its script, Noto Sans CJK
-// SC, in its one face whatever the weight and for a monospace font too,
-// and the bundled file has the glyph.
+// SC, in the face of the list's weight (LOU-1245) and for a monospace font
+// too, and the bundled files have the glyph.
 func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
-	want := bundled("NotoSansCJKsc-Regular.otf")
+	want, wantBold := bundled("NotoSansCJKsc-Regular.otf"), bundled("NotoSansCJKsc-Bold.otf")
 	for _, c := range []rune{kCjkWater, '\u3042', '\u30A2', '\uD55C'} {
 		if got := standard.fallbackFontForCharacter(c); got != want {
 			t.Errorf("fallback for %U = %q, want Noto Sans CJK SC", c, got)
 		}
-		if got := fixed.fallbackFontForCharacter(c); got != want {
-			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
+		if got := fixed.fallbackFontForCharacter(c); got != wantBold {
+			t.Errorf("monospace bold fallback for %U = %q, want bold Noto Sans CJK SC", c, got)
 		}
-		if GlyphForCharacter(want, 16, c) == 0 {
-			t.Errorf("the bundled Noto Sans CJK SC has no glyph for %U", c)
+		for _, path := range []string{want, wantBold} {
+			if GlyphForCharacter(path, 16, c) == 0 {
+				t.Errorf("the bundled %s has no glyph for %U", filepath.Base(path), c)
+			}
 		}
 	}
 }

@@ -333,7 +333,8 @@ var bundledFaceCapabilities = func() (faces [4]fontselection.FontSelectionCapabi
 //
 // no Blink analog: for a family that is not @font-face Blink hands the
 // request to the platform font manager; louis14's bundled families are
-// files, each with these four faces.
+// files, each with these four faces (Noto Sans CJK with the two upright
+// ones: notoSansCJKPath).
 func bundledFaceFor(request fontselection.FontSelectionRequest) (bold, italic bool) {
 	face := fontselection.BestMatch(request, bundledFaceCapabilities[:])
 	return face&1 != 0, face&2 != 0
@@ -478,10 +479,9 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 	case "times", "times new roman", "liberation serif", "serif":
 		return liberationPath(dir, "Serif", bold, italic)
 	case "noto sans cjk jp", "noto sans cjk kr", "noto sans cjk sc", "noto sans cjk tc":
-		// One face is bundled: the regular Simplified Chinese one, which has
-		// the characters of the others. louis14 has no synthetic bold or
-		// oblique.
-		return filepath.Join(dir, "NotoSansCJKsc-Regular.otf")
+		// The Simplified Chinese faces are bundled, which have the
+		// characters of the others.
+		return notoSansCJKPath(dir, bold)
 	case "courier", "courier new", "liberation mono", "monospace":
 		return atkinsonMonoPath(dir, bold, italic)
 	}
@@ -498,6 +498,16 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		}
 	}
 	return ""
+}
+
+// notoSansCJKPath names a Noto Sans CJK face file. The family has no
+// italic face: an italic request takes the upright face of its weight, as
+// fontconfig's match does, and that face is drawn slanted (SyntheticItalic).
+func notoSansCJKPath(dir string, bold bool) string {
+	if bold {
+		return filepath.Join(dir, "NotoSansCJKsc-Bold.otf")
+	}
+	return filepath.Join(dir, "NotoSansCJKsc-Regular.otf")
 }
 
 func latinModernRomanPath(dir string, bold, italic bool) string {

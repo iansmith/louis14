@@ -37,6 +37,8 @@ type typeface struct {
 	// 5992657f556bcd9d207a4aca187488462f027cab). When false the tables
 	// above are unusable and VerticalData falls back to FontMetrics.
 	loaded bool
+	// italic: see isItalicFace.
+	italic bool
 }
 
 // headUnitsPerEmOffset is the offset of the head table's uint16 unitsPerEm.
@@ -97,6 +99,34 @@ func (t *typeface) parse(data []byte) {
 	os2 := get(tagOS2)
 	t.ascender, t.descender = sfntFaceAscenderDescender(get(tagHhea), os2)
 	t.typoAscender, t.typoDescender = typoAscenderAndDescender(os2)
+	t.italic = isItalicFace(head, os2)
+}
+
+// The bits of OS/2 fsSelection and of head's macStyle (at
+// headMacStyleOffset) that mark a slanted face.
+const (
+	os2Italic          = 1 << 0
+	os2Oblique         = 1 << 9
+	headMacStyleOffset = 44
+	macStyleItalic     = 1 << 1
+)
+
+// isItalicFace reports whether a face is slanted by its own tables: the
+// ITALIC or OBLIQUE bit of OS/2 fsSelection, or without an OS/2 table
+// (sfntFaceAscenderDescender has what counts as one) the italic bit of
+// head's macStyle. It stands for SkTypeface::isItalic, which Blink asks
+// (platform/fonts/skia/font_cache_skia.cc:342 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). That these are the bits
+// FreeType and Skia read was not checked against their sources (LOU-1245);
+// every bundled face's bit agrees with its file name.
+func isItalicFace(head, os2 []byte) bool {
+	if len(os2) >= os2Version0Size {
+		return binary.BigEndian.Uint16(os2[os2FsSelectionOffset:])&(os2Italic|os2Oblique) != 0
+	}
+	if len(head) >= headMacStyleOffset+2 {
+		return binary.BigEndian.Uint16(head[headMacStyleOffset:])&macStyleItalic != 0
+	}
+	return false
 }
 
 // The unitsPerEm range both FreeType (sfnt_load_face, which refuses a face

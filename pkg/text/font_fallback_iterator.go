@@ -271,11 +271,11 @@ var fallbackFonts = []scriptFontFamilies{
 		},
 	},
 	// The wpt.fyi runners have Noto Sans CJK from fonts-noto (wpt
-	// tools/docker/Dockerfile). One face is bundled, so the locale Blink
-	// hands fontconfig to choose among the CJK faces with
-	// (font_description.LocaleOrDefault(), linux/font_cache_linux.cc:89-97,
-	// FC_LANG in gfx::CachedFontSet, ui/gfx/font_fallback_linux.cc:454-479)
-	// has nothing to choose here.
+	// tools/docker/Dockerfile). The Simplified Chinese faces alone are
+	// bundled (notoSansCJKPath), so the locale Blink hands fontconfig to
+	// choose among the CJK faces with (font_description.LocaleOrDefault(),
+	// linux/font_cache_linux.cc:89-97, FC_LANG in gfx::CachedFontSet,
+	// ui/gfx/font_fallback_linux.cc:454-479) has nothing to choose here.
 	{
 		scripts:  []string{"Han", "Hiragana", "Katakana", "Hangul"},
 		standard: "Noto Sans CJK SC",
@@ -392,8 +392,10 @@ func isNonCharacter(c rune) bool {
 //
 // Not ported: the regular face of the description's own family tried first
 // for a bold or italic description (FallbackOnStandardFontStyle,
-// linux/font_cache_linux.cc:79-87), and synthetic bold and italic of the
-// font found (linux/font_cache_linux.cc:104-136).
+// linux/font_cache_linux.cc:79-87), and the synthetic bold of the font
+// found (linux/font_cache_linux.cc:104-136): a bold description has the
+// font's bold face here, which Blink at this SHA has only when fontconfig
+// finds it. Its synthetic italic is paint's (SyntheticItalic).
 func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""
