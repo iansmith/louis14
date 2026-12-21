@@ -6137,9 +6137,9 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
 	// are still the primary font's here and in layout
 	// (emphasisMarkOutsetsFromLine), where Blink reads the mark font's
-	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, the
+	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, five
 	// text-emphasis-line-height and -position tests fail against their
-	// ruby references.
+	// ruby references, as they do in Chrome 159 (LOU-1179).
 	markInputs := fontFeatureInputs{layer: layer}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
@@ -6253,9 +6253,9 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
 	// are still the primary font's here and in layout
 	// (emphasisMarkOutsetsFromLine), where Blink reads the mark font's
-	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, the
+	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, five
 	// text-emphasis-line-height and -position tests fail against their
-	// ruby references.
+	// ruby references, as they do in Chrome 159 (LOU-1179).
 	markInputs := fontFeatureInputs{layer: layer}
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 

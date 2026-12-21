@@ -475,7 +475,7 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 // one for each of its orientation segments.
 func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHeight float64, parentNode *html.Node, offset LogicalOffset) {
 	style := r.EffectiveStyle()
-	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.emphasisColumn)
+	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, content, e.emphasisColumn)
 	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
 		e.add(&PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{

@@ -45,6 +45,7 @@ func baseEmHeightFromSubLine(
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
+	textContent string,
 ) (emHeight rubyBaseEmHeight) {
 	if line == nil {
 		return emHeight
@@ -57,7 +58,7 @@ func baseEmHeightFromSubLine(
 			// (LogicalLineBuilder::PlaceRubyColumn hands the line box to
 			// HandleItemResults for the base, logical_line_builder.cc:598-600
 			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			emHeight.unite(baseEmHeightFromSubLine(r.RubyColumn.BaseLine, lineBox, wdm, fonts, centralBaseline))
+			emHeight.unite(baseEmHeightFromSubLine(r.RubyColumn.BaseLine, lineBox, wdm, fonts, centralBaseline, textContent))
 			continue
 		}
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
@@ -93,12 +94,16 @@ func baseEmHeightFromSubLine(
 		// (text.EmHeightAscent over, EmHeightDescent under), in every
 		// writing mode.
 		fontPath := resolveFontPath(style, fonts)
+		var usedFonts []string // not read on the central baseline
+		if !centralBaseline {
+			usedFonts = usedFontPaths(style, fonts, textContent, r.TextStart, r.TextEnd)
+		}
 		// A text item's em height is its font's normalized ascent and
 		// descent, which are zero only at font-size 0.
 		emHeight.unite(rubyBaseEmHeight{
 			FontHeight: text.FontHeight{
-				Ascent:  text.EmHeightAscent(fontSize, fontPath, centralBaseline),
-				Descent: EmHeightDescent(fontSize, fontPath, centralBaseline),
+				Ascent:  text.EmHeightAscent(fontSize, fontPath, centralBaseline, usedFonts...),
+				Descent: EmHeightDescent(fontSize, fontPath, centralBaseline, usedFonts...),
 			},
 			hasHeight: fontSize > 0,
 		})
@@ -113,20 +118,19 @@ func baseEmHeightFromSubLine(
 // integer text top (core/layout/inline/ruby_utils.cc:90-107 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which moves it only on the
 // central baseline, where the ascent Height() / 2 can be a half pixel.
-func EmHeightDescent(fontSize float64, fontPath string, centralBaseline bool) float64 {
-	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline)
+func EmHeightDescent(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
+	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline, usedFonts)
 	return min(math.Ceil(normDescent), descent) + descent - math.Ceil(descent)
 }
 
-// emHeightDescents returns the primary font's descent and normalized typo
-// descent for the alphabetic or central baseline: the line-under counterpart
-// of text's emHeightAscents, with the same Height() / 2 on the central
-// baseline.
-func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool) (descent, normDescent float64) {
+// emHeightDescents returns the primary font's descent, and the normalized
+// typo descent of the fonts the text is set in, for the alphabetic or
+// central baseline: the line-under counterpart of text's emHeightAscents,
+// with the same Height() / 2 on the central baseline.
+func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool, usedFonts []string) (descent, normDescent float64) {
 	_, descent = FixedAscentAndDescent(fontSize, fontPath, centralBaseline)
 	if !centralBaseline {
-		_, normDescent = text.NormalizedTypoAscentAndDescent(fontSize, fontPath)
-		return descent, normDescent
+		return descent, text.NormalizedTypoHeight(fontSize, fontPath, usedFonts).Descent
 	}
 	_, normDescent = text.CentralNormalizedTypoAscentAndDescent(fontSize)
 	return descent, normDescent
@@ -423,6 +427,7 @@ func emphasisMarkOutsetsFromLine(
 	fonts text.FontConfig,
 	centralBaseline bool,
 	rbpc *RubyBlockPositionCalculator,
+	textContent string,
 ) (over, under float64) {
 	if line == nil {
 		return 0, 0
@@ -460,7 +465,7 @@ func emphasisMarkOutsetsFromLine(
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): toward the baseline
 			// by the em-height adjustment of that edge, or out to the
 			// annotation of the item's ruby column.
-			annotationMetrics := textEmphasisAnnotationMetrics(style, wdm, fonts, matchedColumn)
+			annotationMetrics := textEmphasisAnnotationMetrics(style, wdm, fonts, textContent[r.TextStart:r.TextEnd], matchedColumn)
 			if TextEmphasisLineLogicalOver(style, isHorizontal, wdm.WM == WritingModeSidewaysLR) {
 				over = max(over, baseAsc+annotationMetrics.Ascent+markHeight)
 			} else {
@@ -526,18 +531,19 @@ func (rbpc *RubyBlockPositionCalculator) matchedColumn(outer *LogicalRubyColumn,
 // The baseline is the item's own (style->GetFontBaseline(), :920), which
 // is the alphabetic one for sideways text in a line on the central
 // baseline; paint asks the same of the fragment's style. wdm is the line's,
-// which says whether the style has a mark. The fonts are the item's primary
-// font's; Blink adjusts for the fonts of the item's shape result (:52-72).
-func textEmphasisAnnotationMetrics(style *css.Style, wdm WritingDirectionMode, fonts text.FontConfig, matchedColumn *LogicalRubyColumn) text.FontHeight {
+// which says whether the style has a mark. content is the item's
+// text, whose fonts the edges are adjusted for (:51-72).
+func textEmphasisAnnotationMetrics(style *css.Style, wdm WritingDirectionMode, fonts text.FontConfig, content string, matchedColumn *LogicalRubyColumn) text.FontHeight {
 	if style == nil || style.GetTextEmphasisMark(!wdm.IsVertical()) == "" {
 		return text.FontHeight{}
 	}
 	centralBaseline := NewWritingDirectionMode(style).UsesCentralBaselineWithStyle(style)
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
 	fontPath := resolveFontPath(style, fonts)
+	usedFonts := usedFontPaths(style, fonts, content, 0, len(content))
 	metrics := text.FontHeight{
-		Ascent:  -text.EmHeightOverAdjustment(fontSize, fontPath, centralBaseline),
-		Descent: -EmHeightUnderAdjustment(fontSize, fontPath, centralBaseline),
+		Ascent:  -text.EmHeightOverAdjustment(fontSize, fontPath, centralBaseline, usedFonts...),
+		Descent: -EmHeightUnderAdjustment(fontSize, fontPath, centralBaseline, usedFonts...),
 	}
 	if matchedColumn != nil {
 		ascent, descent := FixedAscentAndDescent(fontSize, fontPath, centralBaseline)
@@ -562,8 +568,8 @@ func textEmphasisAnnotationMetrics(style *css.Style, wdm WritingDirectionMode, f
 // (SetTextEmphasisAnnotationMetrics, :898-941), which
 // TextPainter::SetEmphasisMark (core/paint/text_painter.cc:531-532) and
 // ComputeAnnotationOverflow (ruby_utils.cc:779-780) both apply.
-func EmHeightUnderAdjustment(fontSize float64, fontPath string, centralBaseline bool) float64 {
-	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline)
+func EmHeightUnderAdjustment(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
+	descent, normDescent := emHeightDescents(fontSize, fontPath, centralBaseline, usedFonts)
 	return math.Floor(math.Max(0, descent-normDescent))
 }
 
@@ -996,7 +1002,7 @@ func (b *logicalRubyColumnBuilder) placeRubyAnnotation(annotationLine *LineInfo,
 // of the line box that vertical-align has moved by baselineShift toward the
 // line-under side.
 func (b *logicalRubyColumnBuilder) baseEmHeight(rubyColumn *InlineItemResultRubyColumn, baselineShift float64) rubyBaseEmHeight {
-	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline)
+	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline, b.textContent)
 	emHeight.Move(baselineShift)
 	return emHeight
 }
