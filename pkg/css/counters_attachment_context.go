@@ -927,9 +927,10 @@ func isStrictAncestorOf(ancestor, node *html.Node) bool {
 
 // isSameOrPreviousLayoutSibling reports whether `a` is the same node
 // as `b` OR a previous LAYOUT-tree sibling of `b`. Layout-tree
-// siblings include synthetic pseudo-elements (::before, ::marker,
-// ::after) that are not among the parent's flat tree children but do
-// share its parent.
+// siblings have the same layout parent, which skips display: contents
+// elements such as slots (core/css/counters_attachment_context.cc:505-506 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and include synthetic
+// pseudo-elements (::before, ::marker, ::after).
 //
 // The "previous" decision uses EnterObject stamps: if `aOrder < b`'s
 // current stamp, `a` was encountered earlier in the pre-order walk
@@ -943,33 +944,11 @@ func (c *CountersAttachmentContext) isSameOrPreviousLayoutSibling(a *html.Node, 
 	if a == b {
 		return true
 	}
-	parent := html.LayoutTreeBuilderTraversalParent(a)
-	if parent == nil || parent != html.LayoutTreeBuilderTraversalParent(b) {
+	parent := c.layoutParentOfOrigin(a)
+	if parent == nil || parent != c.layoutParentOfOrigin(b) {
 		return false
 	}
-	bOrder, ok := c.enterOrder[b]
-	if !ok {
-		// b hasn't been stamped yet — caller must call this only
-		// after EnterObject(b) ran. As a safety net, fall back to
-		// the parent's children's order.
-		return flatTreeChildrenOrder(parent, a, b)
-	}
-	return aOrder < bOrder
-}
-
-// flatTreeChildrenOrder reports whether a comes before b among parent's
-// children. It is a fallback for the rare case where `b` is not
-// yet stamped (should not happen during a normal pre-order walk).
-func flatTreeChildrenOrder(parent, a, b *html.Node) bool {
-	for _, sib := range html.FlatTreeTraversalChildrenOf(parent) {
-		if sib == a {
-			return true
-		}
-		if sib == b {
-			return false
-		}
-	}
-	return false
+	return aOrder < c.enterOrder[b]
 }
 
 // isHTMLListContainer reports whether node is an HTML list container element
@@ -982,26 +961,18 @@ func isHTMLListContainer(node *html.Node) bool {
 	return tag == "ol" || tag == "ul" || tag == "menu"
 }
 
-// hasNextLayoutSibling reports whether `node` has a following sibling in the
-// layout tree. Used to detect when an HTML list container's counter scope
-// must extend to following siblings (list-item counter only).
+// hasNextLayoutSibling reports whether node has a following sibling in the
+// layout tree: one in the flat tree, or one of the display: contents
+// elements it is in. Used to detect when an HTML list container's counter
+// scope must extend to following siblings (list-item counter only).
 func (c *CountersAttachmentContext) hasNextLayoutSibling(node *html.Node) bool {
-	if node == nil {
-		return false
-	}
-	parent := html.LayoutTreeBuilderTraversalParent(node)
-	if parent == nil {
-		return false
-	}
-	found := false
-	for _, sib := range html.FlatTreeTraversalChildrenOf(parent) {
-		if sib == node {
-			found = true
-			continue
-		}
-		if found && sib != nil {
-			// node is this element, and we found a following sibling.
+	for node != nil {
+		if html.FlatTreeTraversalNextSibling(node) != nil {
 			return true
+		}
+		node = html.LayoutTreeBuilderTraversalParent(node)
+		if !c.isDisplayContents(node) {
+			return false
 		}
 	}
 	return false

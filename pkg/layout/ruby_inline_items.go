@@ -245,7 +245,7 @@ func isRubyFamilyTag(tag string) bool {
 // is a forced break is not a base); replaced elements and non-whitespace
 // text do.
 func rubyStandaloneFormsBase(node *html.Node) bool {
-	for _, c := range node.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(node) {
 		switch c.Type {
 		case html.TextNode:
 			// c.Text is the canonical content field (collectTextNode keys off
