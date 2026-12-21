@@ -987,7 +987,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). mask-clip: no-clip and
 	// mask-border outsets, which widen the box, are not ported.
 	box := layer.linesOrBorderBox()
-	maskClip := toEnclosingRect(box.X, box.Y, box.Width, box.Height)
+	maskClip := geometry.ToEnclosingRect(boxRectF(box))
 	bx, by, bw, bh := maskClip.Min.X, maskClip.Min.Y, maskClip.Dx(), maskClip.Dy()
 	if maskClip.Empty() {
 		// An empty mask clip: the contents paint nothing.
@@ -1466,16 +1466,6 @@ func outsetByReach(filter *filters.Filter, rect image.Rectangle) (image.Rectangl
 // maxEffectBufferDimension caps an offscreen effect buffer's width and
 // height, in device pixels; a larger one paints without the effect.
 const maxEffectBufferDimension = 4000
-
-// toEnclosingRect is the smallest pixel rect that contains the rect at
-// (x, y) of size w×h: gfx::ToEnclosingRect (ui/gfx/geometry/
-// rect_conversions.cc:31 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func toEnclosingRect(x, y, w, h float64) image.Rectangle {
-	return image.Rectangle{
-		Min: image.Pt(int(math.Floor(x)), int(math.Floor(y))),
-		Max: image.Pt(int(math.Ceil(x+w)), int(math.Ceil(y+h))),
-	}
-}
 
 // effectBufferUsable reports whether an offscreen effect buffer w×h is
 // non-empty and within maxEffectBufferDimension.

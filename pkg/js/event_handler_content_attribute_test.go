@@ -90,3 +90,44 @@ func TestHasScriptWork_EventHandlerContentAttribute(t *testing.T) {
 		t.Error("HasScriptWork = true for a document with no script")
 	}
 }
+
+// Removing an attribute the element does not have changes nothing
+// (Element::RemoveAttributeInternal returns for a missing attribute): the
+// handler set through the IDL attribute stays.
+func TestEventHandlerContentAttribute_RemoveMissingAttribute(t *testing.T) {
+	got := runMarkupScript(t, New(), "", fmt.Sprintf(`
+		var a = new Image();
+		a.onload = function() { log("idl"); };
+		a.removeAttribute("onload");
+		a.src = %q;
+	`, pngDataURL(t, 3, 2)))
+	if want := "idl;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// The value is compiled as a function body on its own (ScriptCompiler::
+// CompileFunction): one that only parses once spliced into a function is
+// no handler.
+func TestEventHandlerContentAttribute_BodyIsParsedAlone(t *testing.T) {
+	got := runMarkupScript(t, New(), fmt.Sprintf(
+		`<img src=%q onload="}}}}); log('escaped'); (function(){ with({}){ with({}){ return function(){">`, pngDataURL(t, 3, 2)),
+		`log("script");`)
+	if want := "script;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// The load event that follows the window's is dispatched at the elements
+// that load something: a frame owner (HTMLFrameOwnerElement::DispatchLoad,
+// core/html/html_frame_owner_element.cc:606-608 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), a link, style or script, an
+// SVG root. An onload handler on another element never runs.
+func TestEventHandlerContentAttribute_LoadOnlyAtLoadingElements(t *testing.T) {
+	got := runMarkupScript(t, New(),
+		`<div onload="log('div')"></div><span id="s"></span><svg onload="log('svg:' + evt.type)"></svg>`,
+		`document.getElementById("s").onload = function() { log("span"); };`)
+	if want := "svg:load;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}

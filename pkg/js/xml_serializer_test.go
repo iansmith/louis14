@@ -55,6 +55,21 @@ func TestXMLSerializer_SerializeToString(t *testing.T) {
 			`<i xmlns="http://www.w3.org/1999/xhtml" id="n" title="a&#10;b&#9;c&#13;d&gt;e"></i>`,
 		},
 		{
+			// An HTML element's xmlns attribute is in no namespace: it
+			// is no declaration to drop (MatchesDefaultNsDeclaration by
+			// kNamespaceUri, markup_accumulator.cc:67-84, :260-268).
+			"an html element keeps its xmlns attribute",
+			`<div id="n" xmlns="foo"></div>`,
+			`document.getElementById("n")`,
+			`<div xmlns="http://www.w3.org/1999/xhtml" id="n" xmlns="foo"></div>`,
+		},
+		{
+			"a foreign element's xmlns attribute that disagrees is dropped",
+			`<div id="n"><svg xmlns="foo"></svg></div>`,
+			`document.getElementById("n").firstChild`,
+			`<svg xmlns="http://www.w3.org/2000/svg"/>`,
+		},
+		{
 			"text",
 			`<i id="n">a&lt;b</i>`,
 			`document.getElementById("n").firstChild`,

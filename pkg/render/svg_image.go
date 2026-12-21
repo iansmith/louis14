@@ -40,8 +40,6 @@ func (r *Renderer) svgImageForContainer(svg *images.SVGImage, containerSize geom
 		return img
 	}
 	img := drawSVGImageForContainer(svg, containerSize, w, h, r.fonts)
-	// Give the shared text layout back to this renderer's draw context.
-	text.SetTextLayout(r.dc.TextLayout())
 	if r.svgImagesForContainer == nil {
 		r.svgImagesForContainer = make(map[svgImageForContainerKey]image.Image)
 	}
@@ -91,10 +89,7 @@ func SVGImageForCanvas(fonts text.FontConfig) func(svg *images.SVGImage, default
 }
 
 // drawSVGImageForContainer is svgImageForContainer's drawing, with fonts
-// the fonts of the image's document. It leaves the shared text layout
-// (text.SetTextLayout) at the image's draw context, which is over the same
-// glyph provider: a caller with a draw context of its own gives it back,
-// and a Renderer made afterwards sets its own.
+// the fonts of the image's document.
 func drawSVGImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF, w, h int, fonts text.FontConfig) image.Image {
 	doc, err := html.ParseSVGDocument(string(svg.Data()))
 	if err != nil {
@@ -114,6 +109,10 @@ func drawSVGImageForContainer(svg *images.SVGImage, containerSize geometry.SizeF
 	boxes := engine.Layout(doc)
 
 	target := image.NewRGBA(image.Rect(0, 0, w, h))
+	// NewRendererForImage points the shared text layout at the image's draw
+	// context; give it back afterwards to the one that had it, a paint
+	// pass's renderer or the layout a script runs between.
+	defer text.SetTextLayout(text.SharedTextLayout())
 	ir := NewRendererForImage(target)
 	ir.SetFonts(fonts)
 	// The view maps onto the destination raster: DrawForContainer's src

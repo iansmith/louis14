@@ -111,8 +111,11 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, contextNames
 		value := node.Attributes[attr]
 		if attr == xmlnsAttribute {
 			// Drop xmlns= only if it's inconsistent with the element's
-			// namespace.
-			if ignoreNamespaceDefinitionAttribute && value != ns {
+			// namespace, and only where it is a declaration: the parser
+			// puts a foreign element's xmlns in the XMLNS namespace and
+			// leaves an HTML element's in none (MatchesDefaultNsDeclaration
+			// by kNamespaceUri, markup_accumulator.cc:67-84 @ a9f50e52).
+			if ignoreNamespaceDefinitionAttribute && foreign && value != ns {
 				continue
 			}
 			a.appendAttribute(attr, value)

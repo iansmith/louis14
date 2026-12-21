@@ -598,11 +598,11 @@ func (e *Engine) Execute(doc *html.Document) error {
 	// onload handlers and load listeners, in the order the elements first
 	// got one (HTMLFrameOwnerElement::DispatchLoad → DispatchScopedEvent,
 	// core/html/html_frame_owner_element.cc:606-608 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An <img>'s load comes
-	// from its ImageLoader instead.
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), at the elements that
+	// dispatch one (dispatchesLoadEvent).
 	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
-			if node != doc.Root && node != ctx.window && node.TagName != "img" && ctx.hasEventListeners(node, eventTypeLoad) {
+			if node != doc.Root && node != ctx.window && dispatchesLoadEvent(node) && ctx.hasEventListeners(node, eventTypeLoad) {
 				ctx.dispatchEvent(node, eventTypeLoad, false)
 			}
 		}

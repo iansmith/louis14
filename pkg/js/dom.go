@@ -1312,6 +1312,10 @@ func (e *elementAccessor) setAttribute(name, value string) {
 // (third_party/blink/renderer/core/dom/element.cc, RemoveAttributeHinted
 // :13726 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) removeAttribute(name string) {
+	// Removing an attribute the element does not have changes nothing.
+	if _, has := e.node.Attributes[name]; !has {
+		return
+	}
 	delete(e.node.Attributes, name)
 	e.attributeChanged(name)
 }

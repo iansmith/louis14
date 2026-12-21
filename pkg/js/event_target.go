@@ -2,6 +2,8 @@ package js
 
 import (
 	"github.com/dop251/goja"
+	"github.com/dop251/goja/ast"
+	"github.com/dop251/goja/parser"
 
 	"louis14/pkg/html"
 )
@@ -140,6 +142,39 @@ func reflectsWindowEventHandlers(node *html.Node) bool {
 	return node.TagName == "body" || node.TagName == "frameset"
 }
 
+// dispatchesLoadEvent reports whether element is one a load event is
+// dispatched at once what it loads has loaded, other than an <img>, whose
+// ImageLoader dispatches its own. Blink @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func dispatchesLoadEvent(element *html.Node) bool {
+	if element.NamespaceURI() == html.SVGNamespaceURI {
+		switch element.TagName {
+		// An <svg> or a structurally external element (SVGElement::
+		// SendSVGLoadEventIfPossible, core/svg/svg_element.cc:680-687;
+		// SVGScriptElement::DispatchLoadEvent, core/svg/
+		// svg_script_element.cc:210-211).
+		case "svg", "image", "script", "use":
+			return true
+		}
+		return false
+	}
+	switch element.TagName {
+	// HTMLFrameOwnerElement::DispatchLoad (core/html/
+	// html_frame_owner_element.cc:606-608).
+	case "iframe", "frame", "object", "embed":
+		return true
+	// core/html/html_link_element.cc:393; HTMLStyleElement::
+	// DispatchPendingEvent (core/html/html_style_element.cc:104-111);
+	// HTMLScriptElement::DispatchLoadEvent (core/html/
+	// html_script_element.cc:442-444).
+	case "link", "style", "script":
+		return true
+	}
+	// <body> and <frameset> stand for the window: their onload IDL
+	// attribute is the window's handler, which louis14 keeps on the element.
+	return reflectsWindowEventHandlers(element)
+}
+
 // hasEventHandlerContentAttribute reports whether element has an event
 // handler content attribute of its own.
 func hasEventHandlerContentAttribute(element *html.Node) bool {
@@ -198,17 +233,32 @@ func (ctx *domContext) parseEventHandlerAttributes(root *html.Node) {
 // js_event_handler_for_content_attribute.cc:75-260 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The form owner's scope
 // (Step 5) is not ported. Blink compiles the body alone
-// (ScriptCompiler::CompileFunction with the scope objects); here it is the
-// body of a function nested in two `with` statements.
+// (ScriptCompiler::CompileFunction with the scope objects); here it is
+// parsed alone, then compiled as the body of a function nested in two
+// `with` statements.
 func (ctx *domContext) compileContentAttributeHandler(node *html.Node, l *registeredEventListener) {
 	l.uncompiled = false
 	param := "event"
 	if node.NamespaceURI() == html.SVGNamespaceURI {
 		param = "evt"
 	}
+	// The value must be a function body on its own: wrapped in a function
+	// alone, the program is that one function expression and nothing else.
+	function := "function(" + param + "){" + l.body + "\n}"
+	program, err := parser.ParseFile(nil, "", "("+function+")", 0)
+	if err != nil || len(program.Body) != 1 {
+		return
+	}
+	statement, ok := program.Body[0].(*ast.ExpressionStatement)
+	if !ok {
+		return
+	}
+	if _, ok := statement.Expression.(*ast.FunctionLiteral); !ok {
+		return
+	}
 	// The scope objects are read from `arguments` so that the wrapper adds
 	// no name of its own to the handler's scope.
-	factory, err := ctx.vm.RunString("(function(){with(arguments[0]){with(arguments[1]){return function(" + param + "){" + l.body + "\n}}}})")
+	factory, err := ctx.vm.RunString("(function(){with(arguments[0]){with(arguments[1]){return " + function + "}}})")
 	if err != nil {
 		return
 	}

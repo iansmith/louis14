@@ -106,6 +106,12 @@ func registerVendoredFonts(p textshape.GlyphProvider) {
 	}
 }
 
+// SharedTextLayout returns the shared TextLayout, for a caller that sets
+// another one for a while to give this one back (SetTextLayout).
+func SharedTextLayout() textshape.TextLayout {
+	return getLayout()
+}
+
 // SetTextLayout sets the shared TextLayout used for all text measurement.
 // Must be called by the renderer after creating its DrawContext so that
 // layout measurement and paint rendering share the same shape cache.
