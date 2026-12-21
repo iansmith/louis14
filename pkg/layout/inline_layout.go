@@ -2452,7 +2452,7 @@ func createLineBoxEx(
 	// like ruby annotations — the line grows only by the amount the mark
 	// overflows the existing half-leading, the same rule as the ruby block
 	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
-	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc)
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc, itemsData.TextContent)
 	growLineSides(emphasisOver, emphasisUnder, wdm, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
@@ -3030,25 +3030,25 @@ func createLineBoxEx(
 			// inline boxes enclosing it (relativeOffset). The block container
 			// is not one of them: its own parent shifts it.
 			textRelativeOffset := relativeOffset
+			// A text item of the line is the base of no ruby column with an
+			// annotation (emitRubyColumnFragments emits those).
+			annotationMetrics := textEmphasisAnnotationMetrics(rStyle, wdm, fonts, itemsData.TextContent[r.TextStart:r.TextEnd], nil)
 			emitSegment := func(segment orientationSegment, pieceInline, pieceOffset float64) {
 				frag := &PhysicalFragment{
 					Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 						InlineSize: segment.size,
 						BlockSize:  textHeight,
 					}, wdm.WM)),
-					Type:             FragmentText,
-					TextContent:      segment.text,
-					TextShapeResult:  textShapeResult(segment.text, segment.style, r.Item.BidiLevel, fonts),
-					TextNode:         r.Item.Node,
-					BidiLevel:        r.Item.BidiLevel,
-					Node:             parentNode,
-					Style:            segment.style,
-					WritingDirection: wdm,
-					PaintGroup:       flPaintGroup(r.Item.EnclosingPaintGroup),
-					// A text item of the line is the base of no ruby column
-					// with an annotation (emitRubyColumnFragments emits
-					// those).
-					AnnotationMetrics: textEmphasisAnnotationMetrics(rStyle, wdm, fonts, nil),
+					Type:              FragmentText,
+					TextContent:       segment.text,
+					TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, fonts),
+					TextNode:          r.Item.Node,
+					BidiLevel:         r.Item.BidiLevel,
+					Node:              parentNode,
+					Style:             segment.style,
+					WritingDirection:  wdm,
+					PaintGroup:        flPaintGroup(r.Item.EnclosingPaintGroup),
+					AnnotationMetrics: annotationMetrics,
 				}
 				// LOU-149 Phase 4: stamp per-fragment decorating-box metadata so
 				// the painter draws a continuous line across bidi-split, line-

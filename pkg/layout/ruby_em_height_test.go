@@ -30,7 +30,7 @@ func TestBaseEmHeightFromSubLine_EmHeight(t *testing.T) {
 		s.Set("font-size", "16px")
 		s.UpdateFont(text.NewCSSFontSelector(fc))
 		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}}}}
-		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, false).Ascent; got != tc.want {
+		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, false, "").Ascent; got != tc.want {
 			t.Errorf("%s 16px: base em-height ascent = %v, want %v", tc.family, got, tc.want)
 		}
 	}
@@ -59,8 +59,36 @@ func TestBaseEmHeightFromSubLine_CentralEmHeight(t *testing.T) {
 		s.Set("writing-mode", "vertical-rl")
 		s.UpdateFont(text.NewCSSFontSelector(fc))
 		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}}}}
-		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, true).Ascent; got != tc.want {
+		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, NewWritingDirectionMode(s), fc, true, "").Ascent; got != tc.want {
 			t.Errorf("%s 16px central: base em-height ascent = %v, want %v", tc.family, got, tc.want)
+		}
+	}
+}
+
+// The em-height of a text counts every font it is set in: Han text in a
+// serif style is set in Noto Sans CJK SC, whose normalized typo ascent at
+// 16px, 14.08, is more than Liberation Serif's ascent of 14, so nothing is
+// between the text's over edge and its emphasis marks or annotation
+// (AdjustTextOverUnderOffsetsForEmHeight and ComputeEmHeight, ruby_utils.cc:
+// 36-107 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEmHeightOfFallbackFonts(t *testing.T) {
+	fc := text.DefaultFontConfig()
+	s := css.NewStyle()
+	s.Set("font-family", "serif")
+	s.Set("font-size", "16px")
+	s.Set("text-emphasis-style", "filled")
+	s.UpdateFont(text.NewCSSFontSelector(fc))
+	wdm := NewWritingDirectionMode(s)
+	for _, tc := range []struct {
+		content                string
+		adjustment, baseAscent float64
+	}{{"ab", -1, 13}, {"漢字", 0, 14}, {"a漢", 0, 14}} {
+		if got := textEmphasisAnnotationMetrics(s, wdm, fc, tc.content, nil).Ascent; got != tc.adjustment {
+			t.Errorf("%s: annotation ascent = %v, want %v", tc.content, got, tc.adjustment)
+		}
+		line := &LineInfo{Results: []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: s}, TextEnd: len(tc.content)}}}
+		if got := baseEmHeightFromSubLine(line, rubyLineBoxMetrics{}, wdm, fc, false, tc.content).Ascent; got != tc.baseAscent {
+			t.Errorf("%s: base em-height ascent = %v, want %v", tc.content, got, tc.baseAscent)
 		}
 	}
 }

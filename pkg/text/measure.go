@@ -947,7 +947,8 @@ func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string)
 
 // EmHeightOverAdjustment is how far an emphasized text item's over edge moves
 // toward the baseline before its emphasis mark is placed: the primary font's
-// ascent less its normalized typo ascent, floored and never negative
+// ascent less the greatest normalized typo ascent of the fonts the text is
+// set in, floored and never negative
 // (AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/ruby_utils.cc:
 // 36-79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink stores it as the
 // item's negated annotation ascent (SetTextEmphasisAnnotationMetrics,
@@ -957,8 +958,12 @@ func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string)
 // central baseline the ascent is Height() / 2 (font_metrics.cc:157-158) and
 // the normalized ascent em - em / 2 (simple_font_data.cc:346-348), both @ the
 // same SHA.
-func EmHeightOverAdjustment(fontSize float64, fontPath string, centralBaseline bool) float64 {
-	ascent, normAscent := emHeightAscents(fontSize, fontPath, centralBaseline)
+//
+// usedFonts are the fonts the item's text is set in, whose smallest
+// difference counts (:51-72): none is the primary font alone. They do not
+// matter on the central baseline, where every font's em is split alike.
+func EmHeightOverAdjustment(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
+	ascent, normAscent := emHeightAscents(fontSize, fontPath, centralBaseline, usedFonts)
 	return math.Floor(math.Max(0, ascent-normAscent))
 }
 
@@ -970,18 +975,33 @@ func EmHeightOverAdjustment(fontSize float64, fontPath string, centralBaseline b
 // ceil(normalized ascent)). For an integer ascent it is the over edge
 // EmHeightOverAdjustment leaves an emphasized item; on the central baseline
 // the ascent Height() / 2 can be a half pixel and the two differ.
-func EmHeightAscent(fontSize float64, fontPath string, centralBaseline bool) float64 {
-	ascent, normAscent := emHeightAscents(fontSize, fontPath, centralBaseline)
+// usedFonts are the fonts the base is set in, whose greatest em height
+// counts (:97-102), as in EmHeightOverAdjustment.
+func EmHeightAscent(fontSize float64, fontPath string, centralBaseline bool, usedFonts ...string) float64 {
+	ascent, normAscent := emHeightAscents(fontSize, fontPath, centralBaseline, usedFonts)
 	return math.Ceil(ascent) - math.Max(0, ascent-math.Ceil(normAscent))
 }
 
-// emHeightAscents returns the primary font's ascent and normalized typo
-// ascent for the alphabetic or central baseline.
-func emHeightAscents(fontSize float64, fontPath string, centralBaseline bool) (ascent, normAscent float64) {
+// NormalizedTypoHeight unites the normalized typo ascents and descents of
+// usedFonts at fontSize, or takes fontPath's when there are none.
+func NormalizedTypoHeight(fontSize float64, fontPath string, usedFonts []string) (height FontHeight) {
+	if len(usedFonts) == 0 {
+		usedFonts = []string{fontPath}
+	}
+	for _, path := range usedFonts {
+		ascent, descent := NormalizedTypoAscentAndDescent(fontSize, path)
+		height.Unite(FontHeight{Ascent: ascent, Descent: descent})
+	}
+	return height
+}
+
+// emHeightAscents returns the primary font's ascent, and the normalized typo
+// ascent of the fonts the text is set in, for the alphabetic or central
+// baseline.
+func emHeightAscents(fontSize float64, fontPath string, centralBaseline bool, usedFonts []string) (ascent, normAscent float64) {
 	ascent = FontAscentFromFont(fontSize, fontPath, nil)
 	if !centralBaseline {
-		normAscent, _ = NormalizedTypoAscentAndDescent(fontSize, fontPath)
-		return ascent, normAscent
+		return ascent, NormalizedTypoHeight(fontSize, fontPath, usedFonts).Ascent
 	}
 	normAscent, _ = CentralNormalizedTypoAscentAndDescent(fontSize)
 	return (ascent + FontDescentFromFont(fontSize, fontPath, nil)) / 2, normAscent
