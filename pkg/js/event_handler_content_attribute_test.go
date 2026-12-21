@@ -131,3 +131,32 @@ func TestEventHandlerContentAttribute_LoadOnlyAtLoadingElements(t *testing.T) {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }
+
+// The element is in the handler's scope with the properties its interface
+// has, no others: a name HTMLImageElement lacks is the global's.
+func TestEventHandlerContentAttribute_ScopeHasOnlyInterfaceProperties(t *testing.T) {
+	got := runMarkupScript(t, New(), fmt.Sprintf(
+		`<img src=%q onload="log([data, type, value, poster, sheet, typeof src].join())">`, pngDataURL(t, 3, 2)),
+		`var data = "g1", type = "g2", value = "g3", poster = "g4", sheet = "g5", src = 6;`)
+	if want := "g1,g2,g3,g4,g5,string;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// A load event is dispatched at a <script> for an external script, not at
+// an inline one (HTMLScriptElement::DispatchLoadEvent, called by
+// ScriptLoader for an external script only).
+func TestEventHandlerContentAttribute_ScriptLoad(t *testing.T) {
+	got := runMarkupScript(t, New(), "", `
+		var inline = document.createElement("script");
+		inline.setAttribute("onload", "log('inline')");
+		document.body.appendChild(inline);
+		var external = document.createElement("script");
+		external.setAttribute("onload", "log('external')");
+		external.setAttribute("src", "a.js");
+		document.body.appendChild(external);
+	`)
+	if want := "external;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}

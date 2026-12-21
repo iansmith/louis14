@@ -153,8 +153,10 @@ func dispatchesLoadEvent(element *html.Node) bool {
 		// SendSVGLoadEventIfPossible, core/svg/svg_element.cc:680-687;
 		// SVGScriptElement::DispatchLoadEvent, core/svg/
 		// svg_script_element.cc:210-211).
-		case "svg", "image", "script", "use":
+		case "svg", "image", "use":
 			return true
+		case "script":
+			return isExternalScript(element)
 		}
 		return false
 	}
@@ -164,15 +166,30 @@ func dispatchesLoadEvent(element *html.Node) bool {
 	case "iframe", "frame", "object", "embed":
 		return true
 	// core/html/html_link_element.cc:393; HTMLStyleElement::
-	// DispatchPendingEvent (core/html/html_style_element.cc:104-111);
-	// HTMLScriptElement::DispatchLoadEvent (core/html/
-	// html_script_element.cc:442-444).
-	case "link", "style", "script":
+	// DispatchPendingEvent (core/html/html_style_element.cc:104-111).
+	case "link", "style":
 		return true
+	// HTMLScriptElement::DispatchLoadEvent (core/html/
+	// html_script_element.cc:442-444), which ScriptLoader calls for an
+	// external script only.
+	case "script":
+		return isExternalScript(element)
 	}
 	// <body> and <frameset> stand for the window: their onload IDL
 	// attribute is the window's handler, which louis14 keeps on the element.
 	return reflectsWindowEventHandlers(element)
+}
+
+// isExternalScript reports whether a <script> element names an external
+// script: an HTML one by src, an SVG one by href.
+func isExternalScript(script *html.Node) bool {
+	if script.NamespaceURI() == html.SVGNamespaceURI {
+		_, href := script.Attributes["href"]
+		_, xlinkHref := script.Attributes["xlink:href"]
+		return href || xlinkHref
+	}
+	_, src := script.Attributes["src"]
+	return src
 }
 
 // hasEventHandlerContentAttribute reports whether element has an event

@@ -9,7 +9,7 @@ import (
 // Namespace URIs of the attribute prefixes the parser's "adjust foreign
 // attributes" step binds (xlink_names and xml_names kNamespaceURI).
 const (
-	xlinkNamespaceURI = "http://www.w3.org/1999/xlink"
+	XLinkNamespaceURI = "http://www.w3.org/1999/xlink"
 	xmlNamespaceURI   = "http://www.w3.org/XML/1998/namespace"
 )
 
@@ -209,7 +209,7 @@ func foreignAttributeName(element *Node, name string) (prefix, local, namespace 
 	case "xlink":
 		switch local {
 		case "actuate", "arcrole", "href", "role", "show", "title", "type":
-			return prefix, local, xlinkNamespaceURI
+			return prefix, local, XLinkNamespaceURI
 		}
 	case "xml":
 		switch local {

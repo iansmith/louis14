@@ -671,8 +671,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				return goja.Null()
 			}
-			name := call.Arguments[0].String()
-			val, ok := e.node.GetAttribute(name)
+			val, ok := e.node.GetAttribute(call.Arguments[0].String())
 			if !ok {
 				return goja.Null()
 			}
@@ -691,8 +690,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				return vm.ToValue(false)
 			}
-			name := call.Arguments[0].String()
-			_, ok := e.node.GetAttribute(name)
+			_, ok := e.node.GetAttribute(call.Arguments[0].String())
 			return vm.ToValue(ok)
 		})
 	case "removeAttribute":
@@ -1274,8 +1272,30 @@ func (e *elementAccessor) Has(key string) bool {
 		return hasSelectMethod(e.node)
 	case "transform":
 		return hasSVGTransformAttribute(e.node)
-	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className", "sheet",
-		"textContent", "innerText", "innerHTML", "outerHTML", "src", "poster", "dir", "type", "value", "splitText", "data", "appendData", "insertData",
+	// Members of one interface, not of every node: an event handler
+	// content attribute's scope (compileContentAttributeHandler) and `in`
+	// tell an element that has the member from one that does not.
+	case "splitText", "appendData", "insertData":
+		return e.node.Type == html.TextNode
+	case "data":
+		return e.node.Type == html.TextNode || e.isHTMLElement("object")
+	case "sheet":
+		return e.isHTMLElement("style", "link")
+	case "poster":
+		return e.isHTMLElement("video")
+	case "src":
+		return e.isHTMLElement("img", "script", "iframe", "frame", "embed", "source", "track", "video", "audio", "input")
+	case "type":
+		return e.isHTMLElement("a", "button", "embed", "fieldset", "input", "li", "link", "object", "ol", "output", "param",
+			"script", "select", "source", "style", "textarea", "ul")
+	case "value":
+		return e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
+	case "contentDocument":
+		return e.isHTMLElement("iframe", "frame", "object", "embed")
+	case "contentWindow":
+		return e.isHTMLElement("iframe", "frame", "object")
+	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
+		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
 		"children", "childNodes", "parentElement", "parentNode", "style",
 		"appendChild", "removeChild", "insertBefore",
@@ -1288,7 +1308,6 @@ func (e *elementAccessor) Has(key string) bool {
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
 		"onload", "onerror",
-		"contentDocument", "contentWindow",
 		"focus", "blur",
 		"scrollLeft", "scrollTop", "scrollTo", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
@@ -1296,6 +1315,12 @@ func (e *elementAccessor) Has(key string) bool {
 		return true
 	}
 	return false
+}
+
+// isHTMLElement reports whether the node is an HTML element with one of
+// the tag names.
+func (e *elementAccessor) isHTMLElement(tags ...string) bool {
+	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI && slices.Contains(tags, e.node.TagName)
 }
 
 // setAttribute sets a content attribute and reacts to the change
@@ -1355,10 +1380,8 @@ func (e *elementAccessor) Delete(key string) bool {
 
 func (e *elementAccessor) Keys() []string {
 	keys := []string{
-		"tagName", "nodeName", "nodeType", "nodeValue", "data", "id", "className",
-		"textContent", "innerText", "innerHTML", "outerHTML",
-		"src", "dir", "type", "value",
-		"splitText", "appendData", "insertData",
+		"tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
+		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
 		"children", "childNodes", "parentElement", "parentNode", "style",
 		"appendChild", "removeChild", "insertBefore",
@@ -1371,10 +1394,15 @@ func (e *elementAccessor) Keys() []string {
 		"cloneNode", "contains", "hasChildNodes",
 		"getElementsByTagName", "getElementsByClassName",
 		"onload", "onerror",
-		"contentDocument", "contentWindow",
 		"focus", "blur",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener",
+	}
+	// The members Has reports for one interface only.
+	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "contentDocument", "contentWindow"} {
+		if e.Has(key) {
+			keys = append(keys, key)
+		}
 	}
 	if e.node.Type == html.ElementNode {
 		keys = append(keys, "dataset")
