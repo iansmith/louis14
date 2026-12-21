@@ -755,8 +755,9 @@ type logicalRubyColumnBuilder struct {
 // ruby_utils.cc:1174-1228 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so
 // marks and the ruby-in-ruby references they are tested against
 // (css-text-decor/text-emphasis-ruby-001.html and -002.html) would part.
-// Remove it, with nestedColumns, when both are. A variable only so that
-// tests can lay out with it on (TestNestedRuby_EveryLevelGrowsTheLine).
+// Remove it, with nestedColumns, when both are. A variable only so that a
+// test can turn it on (TestNestedRuby_EveryLevelGrowsTheLine); it is not
+// synchronised, so such a test must not be parallel.
 var rubyNestedColumnsEnabled bool
 
 // rubyLineItems stands for a LogicalLineItems that HandleItemResults fills
@@ -929,13 +930,12 @@ func (b *logicalRubyColumnBuilder) baseEmHeight(rubyColumn *InlineItemResultRuby
 // path (BuildTree, ComputeRelativeOffsets and ComputeOffsetsFromBase,
 // :1080-1094, :1230-1333) is behind the experimental TreeRubyPlacement flag
 // at the pin (platform/runtime_enabled_features.json5:6435-6436) and is not
-// ported. It is the only path at Chromium main @
-// d85b62fe427715eaf0a067df0e56517aa2148861 (2026-12-21), where the flag and
-// the sorted path are gone (ruby_utils.cc:1120-1130 there, as the LOU-1230
-// drift survey read it; that commit is not on this machine). The two agree
-// for every level of length one and differ for the annotations of an
-// annotation line. A rubyLine carries its level so the tree can be built
-// from the same lines.
+// ported. The LOU-1230 drift survey read Chromium main @
+// d85b62fe427715eaf0a067df0e56517aa2148861 (2026-12-21) as having dropped
+// the flag and the sorted path (ruby_utils.cc:1120-1130 there); not
+// verified again for LOU-1235. The two agree for every level of length one
+// and differ for the annotations of an annotation line. A rubyLine carries
+// its level so the tree can be built from the same lines.
 type RubyBlockPositionCalculator struct {
 	// rubyLines is ruby_lines_: in creation order after GroupLines, the
 	// base level first, and from the lowest to the highest after PlaceLines.
@@ -1102,9 +1102,9 @@ type annotationDepth struct {
 // GroupLines groups all LogicalRubyColumns linked from columnList with the
 // same level: blink::RubyBlockPositionCalculator::GroupLines
 // (ruby_utils.cc:979-983 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A
-// calculator is for one line, as Blink's is.
+// calculator is for one line, as Blink's is; grouping again starts it anew.
 func (rbpc *RubyBlockPositionCalculator) GroupLines(columnList []*LogicalRubyColumn) *RubyBlockPositionCalculator {
-	rbpc.lineOfAnnotation = make(map[rubyAnnotationLine]*rubyLine, len(columnList))
+	*rbpc = RubyBlockPositionCalculator{lineOfAnnotation: make(map[rubyAnnotationLine]*rubyLine, len(columnList))}
 	rbpc.handleRubyLine(rbpc.ensureRubyLine(RubyLevel{}), columnList)
 	return rbpc
 }
@@ -1140,7 +1140,7 @@ func (rbpc *RubyBlockPositionCalculator) GroupLines(columnList []*LogicalRubyCol
 // on [1]. Ported as written.
 //
 // A column whose annotation line is absent has no annotation height
-// (`if (closing_depth.column->annotation_items)`, :1031-1035): its
+// (`if (closing_depth.column->annotation_items)`, :1031-1036): its
 // annotationEmHeight is zero.
 func (rbpc *RubyBlockPositionCalculator) handleRubyLine(currentRubyLine *rubyLine, columnList []*LogicalRubyColumn) text.FontHeight {
 	if len(columnList) == 0 {

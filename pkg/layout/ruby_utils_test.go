@@ -263,7 +263,8 @@ func layoutNestedRuby(t *testing.T, inner, outer string) (single, nested nestedR
 // the line holds both (blink::RubyBlockPositionCalculator::HandleRubyLine and
 // PlaceLines, third_party/blink/renderer/core/layout/inline/ruby_utils.cc:
 // 985-1058, :1074-1156 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the line
-// grows by AnnotationMetrics(), inline_layout_algorithm.cc:413-435).
+// grows by AnnotationMetrics(), inline_layout_algorithm.cc:413-435 @ the
+// same SHA).
 //
 // One ruby line of 8px Ahem is h tall, so a single ruby makes the line
 // 16 + h. Two levels make it 16 + 2h whatever sides they are on, and the
@@ -372,7 +373,8 @@ func TestRubyBlockPositionCalculator_GroupLines(t *testing.T) {
 		{"three deep", []*LogicalRubyColumn{col(0, 12, over), col(1, 10, over), col(3, 4, over)}, []string{"[]x0", "[1]x1", "[2]x1", "[3]x1"}},
 		// Two columns in one base: the outer column closes with the first,
 		// which a sibling follows, so its level does not count the second
-		// (should_close_column's by-copy capture, ruby_utils.cc:1016-1020).
+		// (should_close_column's by-copy capture, ruby_utils.cc:1016-1020 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		// With an under column first, the outer annotation is on [1] like
 		// the second inner one, and with an under outer column and an over
 		// one first, on [-1] like the second.
@@ -396,6 +398,9 @@ func TestRubyBlockPositionCalculator_GroupLines(t *testing.T) {
 	if l := rubyLineAt(t, &rbpc, 2); len(l.columnList) != 1 || l.columnList[0] != outer {
 		t.Errorf("level [2] does not hold the outer column")
 	}
+
+	// Grouping again starts the calculator anew.
+	expectRubyLines(t, rbpc.GroupLines([]*LogicalRubyColumn{col(1, 1, under)}), "[]x0", "[-1]x1")
 }
 
 // rubyTestText is a text result with no style: an item of a line that has no
@@ -430,8 +435,8 @@ func rubyTestColumn(base *LineInfo, position RubyPosition, annotation *LineInfo)
 //
 // A base range holds the base line's two ruby-line placeholders, which are
 // line items in Blink (inline_items_builder.cc:1604, :1631;
-// logical_line_builder.cc:297-309), so it is never empty and the range of a
-// column in a base is strictly inside the outer one's.
+// logical_line_builder.cc:297-309 @ the same SHA), so it is never empty and
+// the range of a column in a base is strictly inside the outer one's.
 func TestLogicalRubyColumnBuilder(t *testing.T) {
 	over, under := RubyPositionOver, RubyPositionUnder
 	plain := func(position RubyPosition) InlineItemResult {
@@ -513,8 +518,8 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 	})
 
 	// One LogicalRubyColumn for each annotation line of a column, over the
-	// same base (logical_line_builder.cc:592-596). The later one closes
-	// first.
+	// same base (logical_line_builder.cc:592-596 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The later one closes first.
 	t.Run("two annotation lines", func(t *testing.T) {
 		column := &InlineItemResultRubyColumn{
 			BaseLine:        rubyTestLine(rubyTestText()),
@@ -570,8 +575,8 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 // (blink::LogicalLineBuilder::PlaceRubyColumn adds the base's items to the
 // line box it is given, third_party/blink/renderer/core/layout/inline/
 // logical_line_builder.cc:598-600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-// ComputeLogicalLineEmHeight, ruby_utils.cc:955-975). 32px Ahem has an em
-// height of 26 over the baseline and 6 under it.
+// ComputeLogicalLineEmHeight, ruby_utils.cc:955-973 @ the same SHA). 32px
+// Ahem has an em height of 26 over the baseline and 6 under it.
 //
 // Without nestedColumns such a column adds nothing to either, as before
 // LOU-1235: it is not drawn, so the outer annotation must not be placed
@@ -692,8 +697,9 @@ func TestRubyBlockPositionCalculator_PlaceLines(t *testing.T) {
 	// their side in level order: [1 -1] below [1] and [1 1] above it. This
 	// is the sorted path; the tree path, which is behind the experimental
 	// TreeRubyPlacement flag (ruby_utils.cc:1080-1094; platform/
-	// runtime_enabled_features.json5:6435-6436), keeps them around their
-	// own line.
+	// runtime_enabled_features.json5:6435-6436 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), keeps them around their own
+	// line.
 	t.Run("annotations of an annotation", func(t *testing.T) {
 		outer := rubyTestMetrics(0, 2, over, base, text.FontHeight{Ascent: 7, Descent: 1},
 			rubyTestMetrics(0, 1, over, text.FontHeight{}, text.FontHeight{Ascent: 3, Descent: 1}),
@@ -706,7 +712,8 @@ func TestRubyBlockPositionCalculator_PlaceLines(t *testing.T) {
 		expectOffset(t, rbpc, -27-1, 1, 1)
 		expectMetrics(t, rbpc, 13+6+8+4, 0)
 		// The height of a column's annotations with those nested in them
-		// (LogicalRubyColumn::annotation_metrics, ruby_utils.cc:1030-1042).
+		// (LogicalRubyColumn::annotation_metrics, ruby_utils.cc:1027-1042 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if want := (text.FontHeight{Ascent: 8 + 4, Descent: 6}); outer.annotationMetrics != want {
 			t.Errorf("annotationMetrics = %+v, want %+v", outer.annotationMetrics, want)
 		}
@@ -715,7 +722,8 @@ func TestRubyBlockPositionCalculator_PlaceLines(t *testing.T) {
 	// Base items without an em height: the line box stands in for them
 	// (ruby_utils.cc:1114-1116, :1139-1141; the fixture of
 	// RubyBlockPositionCalculatorTest.
-	// PlaceLinesTreePlacementDisabledAndEnabled, ruby_utils_test.cc:121-150).
+	// PlaceLinesTreePlacementDisabledAndEnabled, ruby_utils_test.cc:121-150 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// Over is the block-end side in vertical-lr.
 	t.Run("no em height", func(t *testing.T) {
 		columns := []*LogicalRubyColumn{rubyTestCol(0, 1, over), rubyTestCol(1, 1, under)}

@@ -94,8 +94,8 @@ func surfaceSubLineOOFCandidates(
 //
 // A ruby column in a base or annotation line is not emitted yet
 // (emitSubLineTextFragments), so this is called for the columns of the line
-// itself only. Nor has its annotation a ruby line
-// (rubyNestedColumnsEnabled).
+// itself only. Nor has its annotation a ruby line without
+// rubyNestedColumnsEnabled: emitted so (LOU-1201), it would be left out.
 // createLineBoxEx has placed the ruby lines before it calls this (see its
 // RubyBlockPositionCalculator step for the Blink flow).
 func emitRubyColumnFragments(
@@ -142,7 +142,9 @@ func emitRubyColumnFragments(
 		if rubyLine == nil {
 			// The calculator was not given this column, so there is nowhere
 			// to put its annotation. createLineBoxEx groups every column of
-			// line.Results before it emits them, so this does not happen.
+			// line.Results before it emits them, so this does not happen
+			// for a column of the line; for one of a base or annotation
+			// line, see the doc comment.
 			continue
 		}
 		annotationBlockTop := annotationBlockStart(maxAscent, rubyLine.start, rubyLine.metrics.LineHeight(), lineHeight, rubyLine.side(), wdm)
