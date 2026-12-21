@@ -334,8 +334,9 @@ func (c *lineBreakContext) shouldBreakFast(disableSoftHyphen bool) fastBreakResu
 //
 // The pair table answers for the characters up to U+00FF, and the rules of
 // UAX #14 for the others. Blink asks ICU's line break iterator for those;
-// here the go-text segmenter applies them (see uax14LineBreaks for how
-// ICU's tailorings are had).
+// here the go-text segmenter applies them. See lineBreakRules and
+// tailoredLineBreakCharacter for how ICU's tailorings are had and which
+// are not, and uax14LineBreaks for the scripts ICU breaks by dictionary.
 type LazyLineBreakIterator struct {
 	text              string
 	locale            string
@@ -434,7 +435,9 @@ func (it *LazyLineBreakIterator) NextBreakOpportunity(offset int) int {
 
 // NextBreakOpportunityUpTo returns the break opportunity at or after
 // offset in the first length bytes of the text, which is length when there
-// is none before it (Blink's NextBreakOpportunity(offset, len)).
+// is none before it (Blink's NextBreakOpportunity(offset, len)). The offset
+// is at most length, and length at most the length of the text. As in
+// Blink, LineBreakBreakCharacter does not look at length.
 func (it *LazyLineBreakIterator) NextBreakOpportunityUpTo(offset, length int) int {
 	return it.nextBreakablePosition(offset, length)
 }
@@ -584,38 +587,53 @@ func (it *LazyLineBreakIterator) nextBreakablePositionBreakCharacter(pos int) in
 	return it.graphemeEnds[i] + it.startOffset
 }
 
-// lineBreakRules names a set of line break rules of ICU: Blink asks for
-// the line break iterator of the locale with the keyword of the
-// strictness, "ja@lb=strict" (LazyLineBreakIterator::LocaleWithKeyword,
-// text_break_iterator.h:274-288; LayoutLocale::LocaleWithBreakKeyword,
-// platform/text/layout_locale.cc:368-429 @ a9f50e52), and ICU's data names
-// the rules for it.
+// lineBreakRules is a set of line break rules of ICU, as the ways it
+// differs from the strict rules (line.txt), which are those of UAX #14 as
+// the go-text segmenter has them. Blink asks for the line break iterator of
+// the locale with the keyword of the strictness, "ja@lb=strict"
+// (LazyLineBreakIterator::LocaleWithKeyword, text_break_iterator.h:274-288;
+// LayoutLocale::LocaleWithBreakKeyword, platform/text/layout_locale.cc
+// :368-429 @ a9f50e52), and ICU's data names the rule file for it.
+//
+// The rule files are those of Chromium's ICU, chromium/deps/icu
+// source/data/brkitr/rules @ d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738, the
+// revision DEPS names at Chromium a9f50e52.
 type lineBreakRules uint8
 
 const (
-	// CSS line-break: strict; class CJ breaks as NS. These are the rules
-	// of UAX #14 as the go-text segmenter has them.
-	lineBreakRulesStrict lineBreakRules = iota
-	// line-break: normal for languages other than Chinese and Japanese:
-	// class CJ breaks as ID.
-	lineBreakRulesNormal
-	// line-break: normal for Chinese and Japanese: also a break before
-	// U+301C and U+30A0; U+201C opens and U+201D closes.
-	lineBreakRulesNormalCJ
-	// line-break: loose for other languages: class CJ breaks as ID, and a
-	// break before the iteration marks.
-	lineBreakRulesLoose
-	// line-break: loose for Chinese and Japanese.
-	lineBreakRulesLooseCJ
+	// Class CJ breaks as ID and not as NS (line_normal.txt:52-61,
+	// line_loose.txt:56-66 and the cj files).
+	lineBreakCJAsID lineBreakRules = 1 << iota
+	// U+201C is opening punctuation and U+201D closing punctuation, so a
+	// line may break before the one and after the other (line_cj.txt
+	// :39-65, line_normal_cj.txt:42-69, line_loose_cj.txt:52-82).
+	lineBreakCJQuotes
+	// A break before U+301C and U+30A0 (line_normal_cj.txt:63-64,
+	// line_loose_cj.txt:74-75).
+	lineBreakBeforeWaveDash
+	// A break before the iteration marks (line_loose.txt:65-66,
+	// line_loose_cj.txt:74-75).
+	lineBreakBeforeIterationMarks
+	// A break before the centered punctuation of class NS
+	// (line_loose_cj.txt:74-75).
+	lineBreakBeforeCenteredPunctuation
+
+	lineBreakRulesStrict   lineBreakRules = 0
+	lineBreakRulesStrictCJ                = lineBreakCJQuotes
+	lineBreakRulesNormal                  = lineBreakCJAsID
+	lineBreakRulesNormalCJ                = lineBreakRulesNormal | lineBreakCJQuotes | lineBreakBeforeWaveDash
+	lineBreakRulesLoose                   = lineBreakCJAsID | lineBreakBeforeIterationMarks
+	lineBreakRulesLooseCJ                 = lineBreakRulesNormalCJ | lineBreakBeforeIterationMarks |
+		lineBreakBeforeCenteredPunctuation
 )
 
 // lineBreakRules returns the rules of the locale and strictness, as the
-// break iterator data of Chromium's ICU names them (third_party/icu
-// source/data/brkitr/root.txt, ja.txt, zh.txt; read at chromium/deps/icu
-// main on 2026-12-21, not at the revision a9f50e52 pins): everywhere the
-// default is line_normal, not the strict rules of plain UAX #14; Chinese
-// has the "cj" rules by default and Japanese only when asked for normal
-// or loose.
+// break iterator data of Chromium's ICU names them (chromium/deps/icu
+// source/data/brkitr/root.txt:8-11, ja.txt:6-12, ko.txt:6-12, zh.txt:6-9 @
+// d578f2e8b7bd5938e21cfb6bf15c079e0aa5b738): everywhere the default is
+// line_normal, not the strict rules of plain UAX #14; Chinese has the "cj"
+// rules by default, Japanese and Korean when asked for normal or loose,
+// and strict Korean keeps the quotation marks of the "cj" rules.
 func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
 	language, _, _ := strings.Cut(strings.ToLower(it.locale), "-")
 	if language == "" {
@@ -624,9 +642,12 @@ func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
 		// platform/text/text_break_iterator_icu.cc:59-94 @ a9f50e52).
 		return lineBreakRulesNormal
 	}
-	cj := language == "zh" || language == "ja"
+	cj := language == "zh" || language == "ja" || language == "ko"
 	switch it.strictness {
 	case LineBreakStrictnessStrict:
+		if language == "ko" {
+			return lineBreakRulesStrictCJ
+		}
 		return lineBreakRulesStrict
 	case LineBreakStrictnessLoose:
 		if cj {
@@ -645,62 +666,69 @@ func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
 	return lineBreakRulesNormal
 }
 
-// Characters that stand for their class in uax14LineBreaks: none of them
-// is East Asian wide but the ideograph, which the rules about quotation
-// marks and opening punctuation (LB19a, LB30) tell apart.
+// Characters that stand for their class in uax14LineBreaks. The braces are
+// not East Asian wide, as the quotation marks they stand for are not,
+// which the rules about opening punctuation tell apart (LB30); the
+// ideograph is, as every character it stands for.
 const (
 	representativeID = '\u3042' // HIRAGANA LETTER A
 	representativeOP = '{'
 	representativeCL = '}'
 )
 
-// tailoredLineBreakCharacter returns the character whose class the rules
-// give r: ICU's tailored rule files differ from line.txt by moving
-// characters from one class to another, so the untailored engine gives
-// their answers on a text where each such character is replaced by one of
-// its new class. Applied, from Chromium's ICU source/data/brkitr/rules
-// (main on 2026-12-21): line_normal.txt and line_loose.txt (CJ to ID; the
-// iteration marks to ID), line_normal_cj.txt and line_loose_cj.txt (also
-// U+301C and U+30A0 to ID, U+201C to OP, U+201D to CL, and for loose the
-// centered punctuation of class NS to ID).
+// tailoredLineBreakCharacter returns the character that the strict rules
+// break around as the given rules break around r, and whether r is one
+// the rules take out of class NS. ICU's tailored rule files differ from
+// line.txt by moving characters from one class to another, so the
+// untailored engine gives their answers on a text where each such
+// character is replaced by one of its new class.
+//
+// The characters taken out of NS are in no class in ICU's rules, and stand
+// here as ID, which differs by two rules that uax14LineBreaks undoes.
 //
 // Not applied, for want of a class to move the characters to: the breaks
-// line_loose.txt allows between two characters of class IN, and those
-// line_loose_cj.txt allows around U+FF01, U+FF1F, the East Asian PO and PR
-// characters, and between an ideograph and a hyphen.
-func tailoredLineBreakCharacter(r rune, rules lineBreakRules) rune {
+// line_loose.txt:346 allows between two characters of class IN, and those
+// line_loose_cj.txt allows around U+FF01 and U+FF1F (:58-59), the East
+// Asian PO and PR characters (:78-81), and between an ideograph and a
+// hyphen (:338-339) (all @ d578f2e8).
+func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (tailored rune, nonStarterExcluded bool) {
 	if rules == lineBreakRulesStrict || r < 0x2000 {
-		return r
+		return r, false
 	}
-	cj := rules == lineBreakRulesNormalCJ || rules == lineBreakRulesLooseCJ
-	loose := rules == lineBreakRulesLoose || rules == lineBreakRulesLooseCJ
 	switch r {
 	case '\u201C':
-		if cj {
-			return representativeOP
+		if rules&lineBreakCJQuotes != 0 {
+			return representativeOP, false
 		}
 	case '\u201D':
-		if cj {
-			return representativeCL
+		if rules&lineBreakCJQuotes != 0 {
+			return representativeCL, false
 		}
 	case '\u301C', '\u30A0':
-		if cj {
-			return representativeID
+		if rules&lineBreakBeforeWaveDash != 0 {
+			return representativeID, true
 		}
 	case '\u3005', '\u303B', '\u309D', '\u309E', '\u30FD', '\u30FE':
-		if loose {
-			return representativeID
+		if rules&lineBreakBeforeIterationMarks != 0 {
+			return representativeID, true
 		}
 	case '\u203C', '\u2047', '\u2048', '\u2049', '\u30FB', '\uFF1A', '\uFF1B', '\uFF65':
-		if rules == lineBreakRulesLooseCJ {
-			return representativeID
+		if rules&lineBreakBeforeCenteredPunctuation != 0 {
+			return representativeID, true
 		}
 	default:
-		if lineBreakClassOf(r) == lineBreakCJ {
-			return representativeID
+		if rules&lineBreakCJAsID != 0 && lineBreakClassOf(r) == lineBreakCJ {
+			return representativeID, false
 		}
 	}
-	return r
+	return r, false
+}
+
+// isLineBreakCombiningMark says whether the rules attach r to the
+// character before it (LB9).
+func isLineBreakCombiningMark(r rune) bool {
+	class := lineBreakClassOf(r)
+	return class == lineBreakCM || class == lineBreakZWJ
 }
 
 // uax14LineBreaks returns, for each byte offset of text and for its
@@ -708,18 +736,55 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) rune {
 // ICU's line break iterator over the text (AcquireLineBreakIterator,
 // platform/text/text_break_iterator_icu.cc:735-810 @ a9f50e52): the first
 // offset is never a break and the last always is.
+//
+// Unlike ICU's, it finds no break inside a run of a script written without
+// spaces between words (class SA: Thai, Lao, Khmer, Myanmar): ICU has
+// dictionaries for those, and UAX #14 alone treats their letters as any
+// others.
 func uax14LineBreaks(text string, rules lineBreakRules) []bool {
-	runes := make([]rune, 0, len(text))
-	for _, r := range text {
-		runes = append(runes, tailoredLineBreakCharacter(r, rules))
+	runes := []rune(text)
+	var excluded []int // indexes of the characters taken out of class NS
+	for i, r := range runes {
+		tailored, nonStarterExcluded := tailoredLineBreakCharacter(r, rules)
+		runes[i] = tailored
+		if nonStarterExcluded {
+			excluded = append(excluded, i)
+		}
 	}
-	breaks := make([]bool, len(text)+1)
 	var seg segmenter.Segmenter
 	seg.Init(runes)
-	end := 0
+	breakBefore := make([]bool, len(runes)+1)
 	for lines := seg.LineIterator(); lines.Next(); {
-		end += lengthOfRunes(text[end:], len(lines.Line().Text))
-		breaks[end] = true
+		line := lines.Line()
+		breakBefore[line.Offset+len(line.Text)] = true
+	}
+	// A character taken out of NS stood as ID, and the two rules that name
+	// ID do not hold for it: no break between a numeric prefix and an
+	// ideograph, nor between an ideograph and a numeric postfix (LB23a;
+	// line_loose.txt:358-359 @ d578f2e8), combining marks aside. No
+	// character of those classes is one the rules replace.
+	for _, i := range excluded {
+		before := i - 1
+		for before > 0 && isLineBreakCombiningMark(runes[before]) {
+			before--
+		}
+		if before >= 0 && lineBreakClassOf(runes[before]) == lineBreakPR {
+			breakBefore[i] = true
+		}
+		after := i + 1
+		for after < len(runes) && isLineBreakCombiningMark(runes[after]) {
+			after++
+		}
+		if after < len(runes) && lineBreakClassOf(runes[after]) == lineBreakPO {
+			breakBefore[after] = true
+		}
+	}
+
+	breaks := make([]bool, len(text)+1)
+	i := 0
+	for offset := range text {
+		breaks[offset] = breakBefore[i]
+		i++
 	}
 	breaks[len(text)] = true
 	return breaks

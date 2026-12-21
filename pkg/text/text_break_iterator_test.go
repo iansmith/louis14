@@ -438,11 +438,30 @@ func TestLazyLineBreakIteratorLineBreakRules(t *testing.T) {
 		{"あ〜", "ja", LineBreakStrictnessStrict, false},
 		{"あぁ", "en", LineBreakStrictnessDefault, true},
 		{"あぁ", "en", LineBreakStrictnessStrict, false},
+		// Korean has the rules of Chinese and Japanese when normal or
+		// loose, and their quotation marks even when strict.
+		{"あ〜", "ko", LineBreakStrictnessDefault, false},
+		{"あ〜", "ko", LineBreakStrictnessNormal, true},
+		{"あ々", "ko-KR", LineBreakStrictnessLoose, true},
+		{"가”a", "ko", LineBreakStrictnessDefault, false},
+		{"가”a", "ko", LineBreakStrictnessStrict, false},
+		{"”가", "ko", LineBreakStrictnessStrict, true},
+		{"”가", "ja", LineBreakStrictnessStrict, false},
+		{"”가", "en", LineBreakStrictnessNormal, false},
+		// A character taken out of class NS is in no class: it is not an
+		// ideograph that a currency or percent sign holds on to.
+		{"$々", "en", LineBreakStrictnessLoose, true},
+		{"$々", "en", LineBreakStrictnessDefault, false},
+		{"$あ", "en", LineBreakStrictnessLoose, false},
+		{"々%", "en", LineBreakStrictnessLoose, true},
+		{"あ%", "en", LineBreakStrictnessLoose, false},
+		{"々\u3099%", "en", LineBreakStrictnessLoose, false},
 	}
 	for _, tt := range tests {
 		it := NewLazyLineBreakIterator(tt.text, tt.locale, LineBreakNormal)
 		it.SetStrictness(tt.strictness)
-		if got := it.IsBreakable(len("あ")); got != tt.want {
+		_, size := utf8.DecodeRuneInString(tt.text)
+		if got := it.IsBreakable(size); got != tt.want {
 			t.Errorf("%q locale %q strictness %d: IsBreakable = %v, want %v", tt.text, tt.locale, tt.strictness, got, tt.want)
 		}
 	}
