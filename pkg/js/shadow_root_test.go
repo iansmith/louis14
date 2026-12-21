@@ -2,20 +2,23 @@ package js
 
 import "testing"
 
-// runShadowScript runs script on a page with a #host holding a <b
-// slot="s">, some text and an <i>. check(got, want, what) fails the test
-// when got is not want, and throws(fn, name, what) when fn does not throw an
-// error of that name.
-func runShadowScript(t *testing.T, script string) {
-	t.Helper()
-	runDatasetScript(t, `<div id="host"><b id="b" slot="s">b</b>text<i id="i">i</i></div><div id="other"></div>`, `
+// checkAndThrowsScript defines check(got, want, what), which fails the test
+// when got is not want, and throws(fn, name, what), which fails it when fn
+// does not throw an error of that name.
+const checkAndThrowsScript = `
 		function check(got, want, what) {
 			if (got !== want) throw new Error(what + ": got " + String(got) + ", want " + String(want));
 		}
 		function throws(fn, name, what) {
 			try { fn(); } catch (e) { check(e.name, name, what); return; }
 			throw new Error(what + ": nothing thrown");
-		}
+		}`
+
+// runShadowScript runs script on a page with a #host holding a <b
+// slot="s">, some text and an <i>, after checkAndThrowsScript.
+func runShadowScript(t *testing.T, script string) {
+	t.Helper()
+	runDatasetScript(t, `<div id="host"><b id="b" slot="s">b</b>text<i id="i">i</i></div><div id="other"></div>`, checkAndThrowsScript+`
 		var host = document.getElementById("host"), other = document.getElementById("other");
 		var b = document.getElementById("b"), i = document.getElementById("i"), text = b.nextSibling;
 	`+script)
