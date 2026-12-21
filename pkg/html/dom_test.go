@@ -411,3 +411,21 @@ func TestCloneNode_PreservesNamespaceURI(t *testing.T) {
 		t.Errorf("deep clone child: NamespaceURI() = %q, want SVG", got)
 	}
 }
+
+// TestCloneNode_CopiesRawText pins that a cloned text node keeps its
+// whitespace-preserved text as well as its collapsed text: Blink's clone
+// copies the node's one data string (CharacterData::Clone calls
+// CloneWithData(factory, data()), core/dom/character_data.cc:247-252 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 holds as the Text /
+// RawText pair.
+func TestCloneNode_CopiesRawText(t *testing.T) {
+	pre := &Node{Type: ElementNode, TagName: "pre"}
+	pre.AppendTextWithRaw("a b", "a   b\n")
+	deep := pre.CloneNode(true)
+	if got := deep.Children[0]; got.Text != "a b" || got.RawText != "a   b\n" {
+		t.Errorf("deep clone's text node: Text = %q, RawText = %q; want %q, %q", got.Text, got.RawText, "a b", "a   b\n")
+	}
+	if got := pre.Children[0].CloneNode(false); got.RawText != "a   b\n" {
+		t.Errorf("cloned text node: RawText = %q, want %q", got.RawText, "a   b\n")
+	}
+}

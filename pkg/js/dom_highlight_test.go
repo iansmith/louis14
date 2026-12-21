@@ -30,7 +30,7 @@ func TestCSSHighlightsSetRegistersHighlight(t *testing.T) {
 	if len(ranges) != 1 {
 		t.Fatalf("doc.CustomHighlights[\"foo\"] len = %d, want 1", len(ranges))
 	}
-	target := getElementById(doc.Root, "target")
+	target := doc.Root.ElementByID("target")
 	if ranges[0].StartContainer != target {
 		t.Errorf("StartContainer = %v, want #target div", ranges[0].StartContainer)
 	}

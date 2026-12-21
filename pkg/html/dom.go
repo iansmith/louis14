@@ -150,6 +150,20 @@ type Node struct {
 	// pseudoElements holds the element's pseudo-elements by pseudo id; see
 	// GetPseudoElement.
 	pseudoElements map[string]*Node
+
+	// shadowRoot is, on an element, the shadow root attached to it
+	// (ElementRareData's shadow root, read by Element::GetShadowRoot,
+	// core/dom/element.h:1097 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and, on
+	// a ShadowRootNode, the ShadowRoot the node is; nil on any other node.
+	// Read it through GetShadowRoot and AsShadowRoot.
+	shadowRoot *ShadowRoot
+
+	// treeScope is the tree scope n is the root node of: set on
+	// Document.Root and on a ShadowRootNode only. Every other node finds its
+	// scope by climbing to its root (Node.TreeScope), where Blink caches
+	// Node::tree_scope_ on each node (core/dom/node.h:1437 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	treeScope *TreeScope
 }
 
 // Namespace URIs an element can carry (HTML §2.1.3 "Namespaces"). Mirror
@@ -221,6 +235,11 @@ const (
 	// PseudoElementNode is a pseudo-element of its Parent, the originating
 	// element; see Node.GetPseudoElement.
 	PseudoElementNode
+	// ShadowRootNode is a shadow root's node; see ShadowRoot. Blink's
+	// ShadowRoot is a DocumentFragment made with kCreateShadowRoot
+	// (core/dom/shadow_root.cc:104-114 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	ShadowRootNode
 )
 
 // StylesheetSource is one CSS source attached to a Document: either an
@@ -577,7 +596,7 @@ func UTF16OffsetToByteOffset(text string, utf16Offset int) int {
 }
 
 func NewDocument() *Document {
-	return &Document{
+	d := &Document{
 		Root: &Node{
 			Type:     ElementNode,
 			TagName:  "document",
@@ -586,6 +605,10 @@ func NewDocument() *Document {
 		Stylesheets: make([]StylesheetSource, 0),
 		Scripts:     make([]string, 0),
 	}
+	// Make Root the root node of the document's tree scope, so that
+	// Node.TreeScope finds it from any node of the tree.
+	d.TreeScope()
+	return d
 }
 
 // NotifyNodeDetached must be called by DOM mutation paths (JS removeChild,
@@ -604,7 +627,10 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	// Node.RemoveChild (innerHTML, replaceChildren), so the removal steps
 	// of the subtree's elements run here as well.
 	removed.removedFrom()
-	if d.FocusedElement != nil && removed.Contains(d.FocusedElement) {
+	// Document::RemoveFocusedElementOfSubtree (core/dom/document.cc:5742 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the focused element may be
+	// in a shadow tree of the removed subtree.
+	if d.FocusedElement != nil && removed.IsShadowIncludingInclusiveAncestorOf(d.FocusedElement) {
 		d.SetFocusedElement(nil)
 	}
 	// WHATWG DOM §4.2.3 "remove" steps 12-16: live ranges whose boundary
@@ -671,11 +697,20 @@ func adjustRangeForRemoval(r *Range, removed, parent *Node, idx int) {
 	if r == nil {
 		return
 	}
-	if r.TextControl != nil && removed.Contains(r.TextControl) {
+	if r.TextControl != nil && removed.IsShadowIncludingInclusiveAncestorOf(r.TextControl) {
 		// The range leaves the control with it: it is no longer in the
-		// control's inner editor.
+		// control's inner editor, and collapses to where the removed node
+		// was, whether the control is in removed's own tree or in a shadow
+		// tree of it. Only the document's selection has a text control.
 		r.TextControl = nil
+		r.StartContainer, r.StartOffset = parent, idx
+		r.EndContainer, r.EndOffset = parent, idx
+		return
 	}
+	// Any other boundary point in a shadow tree of the removed subtree
+	// stays where it is: Range::NodeWillBeRemoved climbs parentNode(), which
+	// stops at a shadow root (BoundaryNodeWillBeRemoved, core/dom/range.cc:
+	// 1470-1484 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if r.StartContainer != nil && removed.Contains(r.StartContainer) {
 		r.StartContainer = parent
 		r.StartOffset = idx
@@ -754,8 +789,12 @@ func (n *Node) InheritedLanguage() string {
 	return ""
 }
 
-// AddChild adds a child node and sets up the parent relationship
+// AddChild adds a child node and sets up the parent relationship. A shadow
+// root's node is never a child and is not added: see InsertBefore.
 func (n *Node) AddChild(child *Node) {
+	if child.IsShadowRoot() {
+		return
+	}
 	child.Parent = n
 	n.Children = append(n.Children, child)
 }
@@ -806,7 +845,17 @@ func (n *Node) RemoveChild(child *Node) *Node {
 // InsertBefore inserts newChild before refChild in this node's children.
 // If refChild is nil, appends newChild at the end.
 // If newChild already has a parent, it is removed from that parent first.
+//
+// A shadow root's node is never a child (ContainerNode::InsertBeforeCommon
+// asserts !new_child.IsShadowRoot(), core/dom/container_node.cc:578 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it is not inserted. Script
+// inserting a shadow root inserts the root's children, as for any
+// DocumentFragment (Node.IsDocumentFragment), which is for the caller to do
+// (CollectChildrenAndRemoveFromOldParent, :168-184 @ the same SHA).
 func (n *Node) InsertBefore(newChild, refChild *Node) *Node {
+	if newChild.IsShadowRoot() {
+		return newChild
+	}
 	// Remove from old parent if re-parenting
 	if newChild.Parent != nil {
 		newChild.Parent.RemoveChild(newChild)
@@ -834,12 +883,24 @@ func (n *Node) InsertBefore(newChild, refChild *Node) *Node {
 }
 
 // CloneNode returns a copy of the node. If deep is true, all descendants
-// are cloned recursively. The clone has no parent.
+// are cloned recursively. The clone has no parent. A text node's clone has
+// both of its texts: Blink copies the node's one data string
+// (CharacterData::Clone, core/dom/character_data.cc:247-252 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// The clone of a shadow host gets a shadow root only when the host's is
+// clonable; see cloneShadowRootTo. A shadow root's own node is not clonable
+// and gives nil: Node::cloneNode throws NotSupportedError for it
+// (core/dom/node.cc:1350-1358 @ the same SHA).
 func (n *Node) CloneNode(deep bool) *Node {
+	if n.IsShadowRoot() {
+		return nil
+	}
 	clone := &Node{
 		Type:         n.Type,
 		TagName:      n.TagName,
 		Text:         n.Text,
+		RawText:      n.RawText,
 		namespaceURI: n.namespaceURI,
 		LinkStyle:    n.LinkStyle,
 	}
@@ -859,7 +920,30 @@ func (n *Node) CloneNode(deep bool) *Node {
 	} else {
 		clone.Children = make([]*Node, 0)
 	}
+	n.cloneShadowRootTo(clone)
 	return clone
+}
+
+// cloneShadowRootTo gives clone, a copy of n, a copy of n's shadow root when
+// that root is clonable and an author's: a root with the same mode and
+// members and a deep clone of the shadow tree, whether or not n's own
+// children were cloned. Mirrors step 6 of Element::Clone
+// (core/dom/element.cc:1144-1213 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// which goes through AttachShadowRootInternal; a clone has just been made,
+// so its children have no flat-tree state to leave behind.
+func (n *Node) cloneShadowRootTo(clone *Node) {
+	root := n.GetShadowRoot()
+	if root == nil || !root.clonable || root.IsUserAgent() {
+		return
+	}
+	cloned := newShadowRoot(clone, root.mode, root.slotAssignmentMode)
+	cloned.delegatesFocus = root.delegatesFocus
+	cloned.serializable = root.serializable
+	cloned.clonable = true
+	cloned.isDeclarativeShadowRoot = root.isDeclarativeShadowRoot
+	for _, child := range root.rootNode.Children {
+		cloned.rootNode.AddChild(child.CloneNode(true))
+	}
 }
 
 // Contains returns true if other is a descendant of n (or n itself).

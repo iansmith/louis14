@@ -35,7 +35,7 @@ func runMarkupScript(t *testing.T, engine *Engine, markup, script string) string
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	return getTextContent(getElementById(doc.Root, "log"))
+	return getTextContent(doc.Root.ElementByID("log"))
 }
 
 // new Image(width, height) is an <img> not created by the parser whose
@@ -134,7 +134,7 @@ func TestImageLoadFromBodyOnload(t *testing.T) {
 	if err := New().Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := getTextContent(getElementById(doc.Root, "log")), "onload;load;"; got != want {
+	if got, want := getTextContent(doc.Root.ElementByID("log")), "onload;load;"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }
@@ -153,7 +153,7 @@ func TestImageParsedLoadBeforeWindowLoad(t *testing.T) {
 	if err := New().Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := getTextContent(getElementById(doc.Root, "log")), "script;img load;window load;"; got != want {
+	if got, want := getTextContent(doc.Root.ElementByID("log")), "script;img load;window load;"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }
@@ -211,7 +211,7 @@ func TestImageInTemplateIsInert(t *testing.T) {
 	if err := New().Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := getTextContent(getElementById(doc.Root, "log")), "script;"; got != want {
+	if got, want := getTextContent(doc.Root.ElementByID("log")), "script;"; got != want {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }

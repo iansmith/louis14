@@ -33,7 +33,7 @@ func runPageWithFrames(t *testing.T, page string, frames map[string]string) (*ht
 
 func frameDocument(t *testing.T, doc *html.Document, id string) *html.Document {
 	t.Helper()
-	owner := getElementById(doc.Root, id)
+	owner := doc.Root.ElementByID(id)
 	if owner == nil || owner.NestedDocument == nil {
 		t.Fatalf("#%s has no content document", id)
 	}
@@ -144,7 +144,7 @@ if (document.documentElement.scrollTop !== 950) throw new Error("scrollingElemen
 window.scrollTo(300, 300);
 if (window.scrollX !== 300 || window.scrollY !== 300) throw new Error("scroll: " + window.scrollX + "," + window.scrollY);
 if (window.innerWidth !== 50 || window.innerHeight !== 50) throw new Error("inner size: " + window.innerWidth + "x" + window.innerHeight);`))
-	frame := getElementById(doc.Root, "frame")
+	frame := doc.Root.ElementByID("frame")
 	nested := frameDocument(t, doc, "frame")
 	if want := (html.ScrollOffset{X: 300, Y: 300}); nested.Root.ScrollOffset != want {
 		t.Errorf("the frame view's scroll offset = %+v, want %+v", nested.Root.ScrollOffset, want)
@@ -152,7 +152,7 @@ if (window.innerWidth !== 50 || window.innerHeight !== 50) throw new Error("inne
 	if doc.Root.ScrollOffset != (html.ScrollOffset{}) {
 		t.Errorf("the frame's scrollTo scrolled the page: %+v", doc.Root.ScrollOffset)
 	}
-	frameBox, target := boxes[frame], boxes[getElementById(nested.Root, "target")]
+	frameBox, target := boxes[frame], boxes[nested.Root.ElementByID("target")]
 	if frameBox == nil || target == nil {
 		t.Fatal("no box for the frame or its #target")
 	}

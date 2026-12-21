@@ -113,7 +113,7 @@ func TestCSSAnimationStartsAtFrameZeroAndAdvances(t *testing.T) {
 		t.Errorf("currentTime after two frames = %q, want %v", bodyAttr(t, doc, "data-time"), wantMs)
 	}
 	// grow 4s linear over 0px..100px sampled at two frames.
-	b := getElementById(doc.Root, "b")
+	b := doc.Root.ElementByID("b")
 	wantWidth := 100 * (wantMs / 4000)
 	width, _ := styles[b].Get("width")
 	gotWidth, err := strconv.ParseFloat(trimPx(width), 64)
@@ -175,7 +175,7 @@ func TestAnimationPauseAndSeekFromScript(t *testing.T) {
 	if got := bodyAttr(t, doc, "data-time"); got != "250" {
 		t.Errorf("currentTime = %q, want 250", got)
 	}
-	c := getElementById(doc.Root, "c")
+	c := doc.Root.ElementByID("c")
 	if got, _ := styles[c].Get("opacity"); got != "0.25" {
 		t.Errorf("opacity = %q, want 0.25", got)
 	}
@@ -199,7 +199,7 @@ func TestGetAnimationsSeesScriptStartedAnimation(t *testing.T) {
 	if got := bodyAttr(t, doc, "data-left"); got != "0" {
 		t.Errorf("getAnimations().length after cancel() = %q, want 0", got)
 	}
-	c := getElementById(doc.Root, "c")
+	c := doc.Root.ElementByID("c")
 	if got, ok := styles[c].Get("opacity"); ok && got != "1" {
 		t.Errorf("opacity after cancel() = %q, want no animated value", got)
 	}
@@ -329,7 +329,7 @@ func TestAnimationStartedInFrameCallbackStartsAtThatFrame(t *testing.T) {
 	}
 	// fade 1s linear: the screenshot is two frames after takeScreenshot(),
 	// four after the start.
-	c := getElementById(doc.Root, "c")
+	c := doc.Root.ElementByID("c")
 	opacity, _ := styles[c].Get("opacity")
 	got, err := strconv.ParseFloat(opacity, 64)
 	if want := frameMs(4) / 1000; err != nil || math.Abs(got-want) > 1e-9 {

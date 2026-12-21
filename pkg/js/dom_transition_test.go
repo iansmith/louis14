@@ -96,7 +96,7 @@ func TestStyleChangeStartsCSSTransition(t *testing.T) {
 	}
 	// rgb(0,0,0) -> rgb(200,0,0), linear. The screenshot is two frames after
 	// the script is done in frame 3: five frames (83ms) into 1s.
-	target := getElementById(doc.Root, "t")
+	target := doc.Root.ElementByID("t")
 	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(17, 0, 0)" {
 		t.Errorf("color five frames in = %q, want rgb(17, 0, 0)", got)
 	}
@@ -124,7 +124,7 @@ func TestTransitionEndFiresWhenTransitionFinishesNaturally(t *testing.T) {
 	if got, want := bodyAttr(t, doc, "data-end"), "transitionend color 1  true true"; got != want {
 		t.Errorf("transitionend = %q, want %q", got, want)
 	}
-	target := getElementById(doc.Root, "t")
+	target := doc.Root.ElementByID("t")
 	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(200, 0, 0)" {
 		t.Errorf("color after the transition ended = %q, want rgb(200, 0, 0)", got)
 	}
@@ -198,7 +198,7 @@ func TestPseudoElementTransition(t *testing.T) {
 		t.Fatalf("currentTime after the seek = %q, want 50000", got)
 	}
 	// The ::before box is the child of #p's box that has a transform.
-	p := getElementById(doc.Root, "p")
+	p := doc.Root.ElementByID("p")
 	box := final.NodeBoxes()[p]
 	if box == nil {
 		t.Fatal("#p has no box")
@@ -286,7 +286,7 @@ func TestTransitionFromScriptInsertedStyleSheetStartsInItsFrame(t *testing.T) {
 	`)
 	// The transition starts in the frame the class changes in, frame 1, one
 	// frame before the screenshot's: 200 * 1/60.
-	target := getElementById(doc.Root, "u")
+	target := doc.Root.ElementByID("u")
 	if got, _ := final.ComputedStyles()[target].Get("color"); got != "rgb(3, 0, 0)" {
 		t.Errorf("color = %q, want rgb(3, 0, 0)", got)
 	}
@@ -305,7 +305,7 @@ func TestValueCommittedBeforeTransitionWasDeclaredDoesNotTransition(t *testing.T
 	if got := bodyAttr(t, doc, "data-count"); got != "0" {
 		t.Errorf("document.getAnimations().length = %q, want 0", got)
 	}
-	target := getElementById(doc.Root, "s")
+	target := doc.Root.ElementByID("s")
 	if got, _ := final.ComputedStyles()[target].Get("left"); got != "100px" {
 		t.Errorf("left = %q, want 100px", got)
 	}

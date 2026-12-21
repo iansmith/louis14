@@ -154,7 +154,7 @@ func TestStyleSheetsRuleEditsReachTheCascade(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	st := css.ApplyStylesToDocument(doc, 800, 600)[getElementById(doc.Root, "d")]
+	st := css.ApplyStylesToDocument(doc, 800, 600)[doc.Root.ElementByID("d")]
 	if got, _ := st.Get("background-color"); got != "magenta" {
 		t.Errorf("background-color = %q, want magenta (added to rule 0, removed from rule 1)", got)
 	}
@@ -190,7 +190,7 @@ func TestStyleSheetsRuleEditsNormalizeLikeTheParser(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		st := css.ApplyStylesToDocument(doc, 800, 600)[getElementById(doc.Root, "d")]
+		st := css.ApplyStylesToDocument(doc, 800, 600)[doc.Root.ElementByID("d")]
 		if got, _ := st.Get(tc.prop); got != tc.want {
 			t.Errorf("%s: %s = %q, want %q", tc.name, tc.prop, got, tc.want)
 		}
@@ -228,7 +228,7 @@ func TestStyleSheetsRuleWritesParseAsOneValue(t *testing.T) {
 			t.Errorf("%s: %v", tc.name, err)
 			continue
 		}
-		st := css.ApplyStylesToDocument(doc, 800, 600)[getElementById(doc.Root, "d")]
+		st := css.ApplyStylesToDocument(doc, 800, 600)[doc.Root.ElementByID("d")]
 		if got, _ := st.Get(tc.prop); got != tc.want {
 			t.Errorf("%s: %s = %q, want %q", tc.name, tc.prop, got, tc.want)
 		}

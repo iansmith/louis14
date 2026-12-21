@@ -61,11 +61,11 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, contextNames
 		return
 	case PseudoElementNode:
 		return
-	case DocumentFragmentNode:
+	case DocumentFragmentNode, ShadowRootNode:
 		a.serializeChildren(node, contextNamespace, prefixes)
 		return
 	}
-	if node.Parent == nil && node.TagName == "document" {
+	if node.isDocumentNode() {
 		a.serializeChildren(node, contextNamespace, prefixes)
 		return
 	}

@@ -89,9 +89,8 @@ func (d *Document) UpdateSelectionOnFocus(element *Node) {
 }
 
 // ElementByID returns the first element in n's subtree, n included, in tree
-// order whose id is id, or nil. Mirrors TreeScope::getElementById's result
-// for a connected tree (core/dom/tree_scope.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// order whose id is id, or nil; it stays out of the shadow trees of the hosts
+// it passes. TreeScope.GetElementByID is the lookup for a whole tree scope.
 func (n *Node) ElementByID(id string) *Node {
 	if n == nil {
 		return nil
