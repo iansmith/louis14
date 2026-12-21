@@ -460,7 +460,7 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 
 		HideScrollbars:                ctx.HideScrollbars,
 		FrameViewCannotHaveScrollbars: frameOwnerScrollbarsOff(owner),
-		SVGRootFillsFrame:             owner != nil && (owner.TagName == "object" || owner.TagName == "embed"),
+		SVGRootFillsFrame:             doc.IsSVGDocument() && owner.IsPlugInElement(),
 		FrameAncestorURLs:             ctx.FrameAncestorURLs,
 	}
 	if doc.Source.URL != "" {

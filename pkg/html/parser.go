@@ -50,11 +50,17 @@ type Parser struct {
 }
 
 func NewParser(html string) *Parser {
-	return &Parser{
+	p := &Parser{
 		tokenizer: NewTokenizer(html),
 		doc:       NewDocument(),
-		isXML:     looksLikeXML(html),
 	}
+	p.setXML(looksLikeXML(html))
+	return p
+}
+
+// setXML makes the parser one of XML or of HTML.
+func (p *Parser) setXML(isXML bool) {
+	p.isXML, p.tokenizer.xml = isXML, isXML
 }
 
 func (p *Parser) Parse() (*Document, error) {
@@ -1234,7 +1240,8 @@ func Parse(html string) (*Document, error) {
 // run here.
 func ParseSVGDocument(content string) (*Document, error) {
 	parser := NewParser(content)
-	parser.isXML = true
+	parser.setXML(true)
+	parser.doc.MIMEType = "image/svg+xml"
 	return parser.Parse()
 }
 
@@ -1265,8 +1272,9 @@ func ParseWithScriptFetcher(htmlContent string, cssFetcher CSSFetcher, scriptFet
 func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFetcher ScriptFetcher) (*Document, error) {
 	parser := NewParser(htmlContent)
 	mimeType, _, _ = strings.Cut(mimeType, ";") // a Content-Type's parameters
-	if mimeType = strings.TrimSpace(mimeType); mimeType != "" {
-		parser.isXML = mime.IsXMLMIMEType(mimeType)
+	if mimeType = strings.ToLower(strings.TrimSpace(mimeType)); mimeType != "" {
+		parser.setXML(mime.IsXMLMIMEType(mimeType))
+		parser.doc.MIMEType = mimeType
 	}
 	parser.cssFetcher = cssFetcher
 	parser.scriptFetcher = scriptFetcher
@@ -1286,7 +1294,7 @@ func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFe
 // leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
 	parser := NewParser(htmlContent)
-	parser.isXML = false // the fragment is HTML, even with an <?xml prolog
+	parser.setXML(false) // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
 	doc, err := parser.Parse()
 	if err != nil {
@@ -1354,21 +1362,20 @@ func (p *Parser) readRawText(token Token) string {
 // (XML 1.0 §2.4, §2.5, §2.7) and references are decoded everywhere else. A
 // comment or CDATA section that is not closed takes the rest of s.
 func xmlCharacterData(s string) string {
-	const comment, cdata = "<!--", "<![CDATA["
 	var b strings.Builder
 	for {
-		i, j := strings.Index(s, comment), strings.Index(s, cdata)
+		i, j := strings.Index(s, xmlCommentStart), strings.Index(s, xmlCDATAStart)
 		switch {
 		case i < 0 && j < 0:
 			b.WriteString(gohtml.UnescapeString(s))
 			return b.String()
 		case j < 0 || (i >= 0 && i < j):
 			b.WriteString(gohtml.UnescapeString(s[:i]))
-			_, s, _ = strings.Cut(s[i+len(comment):], "-->")
+			_, s, _ = strings.Cut(s[i+len(xmlCommentStart):], xmlCommentEnd)
 		default:
 			b.WriteString(gohtml.UnescapeString(s[:j]))
 			var literal string
-			literal, s, _ = strings.Cut(s[j+len(cdata):], "]]>")
+			literal, s, _ = strings.Cut(s[j+len(xmlCDATAStart):], xmlCDATAEnd)
 			b.WriteString(literal)
 		}
 	}

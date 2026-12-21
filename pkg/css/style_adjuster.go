@@ -284,17 +284,13 @@ func AdjustStyleForSvgElement(element *html.Node, style *Style) {
 }
 
 // isDocumentElement reports whether element is the document's root element
-// (element->GetDocument().documentElement() == element): the child of the
-// document node, whatever its name. louis14 parses fragments without an
+// (element->GetDocument().documentElement() == element): the first
+// element child of the document node, whatever its name, or an <html>
+// without a parent. louis14 parses fragments without an
 // implicit <html>; their top-level elements are not document elements.
 func isDocumentElement(element *html.Node) bool {
-	if element != nil && element.Parent != nil && element.Parent.TagName == "document" {
-		return true
-	}
-	return element != nil && element.TagName == "html" &&
-		element.NamespaceURI() == html.XHTMLNamespaceURI &&
-		(element.Parent == nil || (!element.Parent.IsShadowRoot() &&
-			(element.Parent.Type != html.ElementNode || element.Parent.TagName == "document")))
+	return element != nil && (isRootElement(element) || element.Parent == nil &&
+		element.TagName == "html" && element.NamespaceURI() == html.XHTMLNamespaceURI)
 }
 
 // IsVerticalWritingMode reports whether s has a vertical writing mode.

@@ -28,6 +28,29 @@ type Token struct {
 type Tokenizer struct {
 	input string
 	pos   int
+	// xml: the input is XML, where a CDATA section is literal text.
+	xml bool
+}
+
+// The delimiters of XML comments and CDATA sections (XML 1.0 §2.5, §2.7).
+const (
+	xmlCommentStart, xmlCommentEnd = "<!--", "-->"
+	xmlCDATAStart, xmlCDATAEnd     = "<![CDATA[", "]]>"
+)
+
+// skipXMLLiteral returns the position after the XML comment or CDATA
+// section that starts at pos, or pos when neither does. One that is not
+// closed takes the rest of the input.
+func (t *Tokenizer) skipXMLLiteral(pos int) int {
+	for _, d := range [][2]string{{xmlCommentStart, xmlCommentEnd}, {xmlCDATAStart, xmlCDATAEnd}} {
+		if content, ok := strings.CutPrefix(t.input[pos:], d[0]); ok {
+			if end := strings.Index(content, d[1]); end >= 0 {
+				return pos + len(d[0]) + end + len(d[1])
+			}
+			return len(t.input)
+		}
+	}
+	return pos
 }
 
 func NewTokenizer(html string) *Tokenizer {
@@ -44,6 +67,12 @@ func (t *Tokenizer) NextToken() (Token, error) {
 	// Whitespace before text is significant for inline flow
 	// (e.g., the space in "</em> word" must be preserved).
 	if t.input[t.pos] == '<' {
+		if t.xml && strings.HasPrefix(t.input[t.pos:], xmlCDATAStart) {
+			section := t.input[t.pos:t.skipXMLLiteral(t.pos)]
+			t.pos += len(section)
+			raw := strings.TrimSuffix(section[len(xmlCDATAStart):], xmlCDATAEnd)
+			return Token{Type: TokenText, Text: normalizeWhitespace(raw), RawText: raw}, nil
+		}
 		return t.readTag()
 	}
 	return t.readText()
@@ -317,11 +346,18 @@ func (t *Tokenizer) skipTo(target byte) error {
 // html_tokenizer.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b — the file
 // is not in louis14's Blink cache): `</titlex>` is content, `</title >`
 // and `</title foo>` end the element. Without an end tag the content runs
-// to the end of the input.
+// to the end of the input. In XML an end tag inside a comment or a CDATA
+// section is content.
 func (t *Tokenizer) ReadRawUntil(endTag string) string {
 	needle := "</" + endTag
 	start := t.pos
 	for ; t.pos+len(needle) < len(t.input); t.pos++ {
+		if t.xml {
+			if next := t.skipXMLLiteral(t.pos); next > t.pos {
+				t.pos = next - 1 // the loop's increment
+				continue
+			}
+		}
 		after := t.pos + len(needle)
 		if c := t.input[after]; !strings.EqualFold(t.input[t.pos:after], needle) || !isHTMLSpace(c) && c != '/' && c != '>' {
 			continue
