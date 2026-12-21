@@ -825,6 +825,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 				deep = call.Arguments[0].ToBoolean()
 			}
 			clone := e.node.CloneNode(deep)
+			e.ctx.parseEventHandlerAttributes(clone)
 			return e.ctx.elementProxy(clone)
 		})
 	case "contains":
@@ -1322,6 +1323,7 @@ func (e *elementAccessor) removeAttribute(name string) {
 // ImageLoader::UpdateFromElement, html_image_element.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) attributeChanged(name string) {
+	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
 	case "img":
 		if name == "src" && e.ctx.engine != nil {

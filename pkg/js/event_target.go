@@ -12,14 +12,19 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); passive and signal are not
 // ported. raw is kept so removeEventListener can match by JS identity.
 // attribute marks the entry of an event handler IDL attribute (onload),
-// which Blink also keeps in the listener list.
+// which Blink also keeps in the listener list. uncompiled is the handler of
+// an event handler content attribute before its first use: body is its
+// source, and fn is nil until compileContentAttributeHandler gives it a
+// function (JSEventHandlerForContentAttribute).
 type registeredEventListener struct {
-	raw       goja.Value
-	fn        goja.Callable
-	capture   bool
-	once      bool
-	removed   bool
-	attribute bool
+	raw        goja.Value
+	fn         goja.Callable
+	capture    bool
+	once       bool
+	removed    bool
+	attribute  bool
+	uncompiled bool
+	body       string
 }
 
 // Event phases (Event.eventPhase), as in core/dom/events/event.h.
@@ -91,19 +96,132 @@ func (ctx *domContext) appendListener(target *html.Node, typ string, l *register
 // EventTarget::SetAttributeEventListener (core/dom/events/
 // event_target.cc:813-827 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) setAttributeEventListener(target *html.Node, typ string, value goja.Value) {
-	fn, ok := goja.AssertFunction(value)
+	var handler *registeredEventListener
+	if fn, ok := goja.AssertFunction(value); ok {
+		handler = &registeredEventListener{raw: value, fn: fn, attribute: true}
+	}
+	ctx.setAttributeListener(target, typ, handler)
+}
+
+// setAttributeListener makes handler target's event handler for typ: it
+// takes the place of the handler's entry in the listener list, or is
+// appended as a new entry; nil removes the entry.
+func (ctx *domContext) setAttributeListener(target *html.Node, typ string, handler *registeredEventListener) {
 	for _, l := range ctx.eventListeners[target][typ] {
 		if l.attribute {
-			if ok {
-				l.raw, l.fn = value, fn
+			if handler != nil {
+				*l = *handler
 			} else {
 				ctx.removeRegisteredListener(target, typ, func(r *registeredEventListener) bool { return r == l })
 			}
 			return
 		}
 	}
-	if ok {
-		ctx.appendListener(target, typ, &registeredEventListener{raw: value, fn: fn, attribute: true})
+	if handler != nil {
+		ctx.appendListener(target, typ, handler)
+	}
+}
+
+// eventHandlerContentAttributes maps an event handler content attribute to
+// its event type: HTMLElement::EventNameForAttributeName (core/html/
+// html_element.cc:840-846 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// limited to the handlers louis14 has an IDL attribute for.
+var eventHandlerContentAttributes = map[string]string{
+	"onload":  eventTypeLoad,
+	"onerror": eventTypeError,
+}
+
+// reflectsWindowEventHandlers reports an element whose onload / onerror
+// content attributes are the window's handlers, not its own: <body> and
+// <frameset> (HTML's Window-reflecting body element event handler set;
+// HTMLBodyElement::ParseAttribute sets them on the document's window).
+// Engine.Execute runs <body onload> with the window load event.
+func reflectsWindowEventHandlers(node *html.Node) bool {
+	return node.TagName == "body" || node.TagName == "frameset"
+}
+
+// hasEventHandlerContentAttribute reports whether element has an event
+// handler content attribute of its own.
+func hasEventHandlerContentAttribute(element *html.Node) bool {
+	if reflectsWindowEventHandlers(element) {
+		return false
+	}
+	for name := range eventHandlerContentAttributes {
+		if _, ok := element.Attributes[name]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// parseEventHandlerAttribute reacts to node's content attribute name being
+// set or removed: an event handler content attribute sets the element's
+// handler for its event to an uncompiled handler of the attribute's value,
+// or removes it with the attribute. Mirrors HTMLElement::ParseAttribute and
+// SVGElement::ParseAttribute → SetAttributeEventListener(event,
+// JSEventHandlerForContentAttribute::Create(...)) (core/html/
+// html_element.cc:908-926, core/svg/svg_element.cc:507-515 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) parseEventHandlerAttribute(node *html.Node, name string) {
+	typ, ok := eventHandlerContentAttributes[name]
+	if !ok || reflectsWindowEventHandlers(node) {
+		return
+	}
+	var handler *registeredEventListener
+	if body, has := node.Attributes[name]; has {
+		handler = &registeredEventListener{attribute: true, uncompiled: true, body: body}
+	}
+	ctx.setAttributeListener(node, typ, handler)
+}
+
+// parseEventHandlerAttributes parses the event handler content attributes
+// of the elements of root's subtree, in tree order: what the parser, a
+// fragment parse or a clone does as it sets each element's attributes
+// (Element::AttributeChangedFromParserOrByCloning → ParseAttribute).
+func (ctx *domContext) parseEventHandlerAttributes(root *html.Node) {
+	walkTree(root, func(node *html.Node) bool {
+		for name := range eventHandlerContentAttributes {
+			if _, ok := node.Attributes[name]; ok {
+				ctx.parseEventHandlerAttribute(node, name)
+			}
+		}
+		return false
+	})
+}
+
+// compileContentAttributeHandler compiles an uncompiled handler of node on
+// its first use: a function of the attribute's value whose one parameter is
+// `event` (`evt` for an SVG element) and whose scope chain is the element,
+// then its document, then the global. A body that does not parse leaves the
+// handler null. Mirrors JSEventHandlerForContentAttribute::
+// GetCompiledHandler (bindings/core/v8/
+// js_event_handler_for_content_attribute.cc:75-260 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The form owner's scope
+// (Step 5) is not ported. Blink compiles the body alone
+// (ScriptCompiler::CompileFunction with the scope objects); here it is the
+// body of a function nested in two `with` statements.
+func (ctx *domContext) compileContentAttributeHandler(node *html.Node, l *registeredEventListener) {
+	l.uncompiled = false
+	param := "event"
+	if node.NamespaceURI() == html.SVGNamespaceURI {
+		param = "evt"
+	}
+	// The scope objects are read from `arguments` so that the wrapper adds
+	// no name of its own to the handler's scope.
+	factory, err := ctx.vm.RunString("(function(){with(arguments[0]){with(arguments[1]){return function(" + param + "){" + l.body + "\n}}}})")
+	if err != nil {
+		return
+	}
+	makeHandler, ok := goja.AssertFunction(factory)
+	if !ok {
+		return
+	}
+	handler, err := makeHandler(goja.Undefined(), ctx.vm.Get("document"), ctx.elementProxy(node))
+	if err != nil {
+		return
+	}
+	if fn, ok := goja.AssertFunction(handler); ok {
+		l.raw, l.fn = handler, fn
 	}
 }
 
@@ -297,6 +415,13 @@ func (ctx *domContext) fireEventListeners(node *html.Node, typ string, ev *domEv
 		if l.once {
 			ctx.removeRegisteredListener(node, typ, func(r *registeredEventListener) bool { return r == l })
 		}
+		if l.uncompiled {
+			ctx.compileContentAttributeHandler(node, l)
+		}
+		if l.fn == nil {
+			// A content attribute whose body did not compile.
+			continue
+		}
 		_, _ = l.fn(current, ev.obj)
 	}
 }
@@ -306,8 +431,12 @@ func (ctx *domContext) givenUp() bool {
 	return ctx.engine != nil && ctx.engine.givenUp()
 }
 
-// eventTypeLoad mirrors event_type_names::kLoad.
-const eventTypeLoad = "load"
+// eventTypeLoad and eventTypeError mirror event_type_names::kLoad and
+// kError.
+const (
+	eventTypeLoad  = "load"
+	eventTypeError = "error"
+)
 
 // dispatchWindowLoadEvent dispatches the load event at the window, with the
 // document as its target: capture listeners, then the others, as at a

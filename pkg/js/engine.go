@@ -408,10 +408,12 @@ func HasScriptWork(doc *html.Document) bool {
 	return hasScriptsInFrameTree(doc) || doc.Timeline().AnimationsNeedingUpdateCount() > 0
 }
 
-// hasScripts reports whether doc has script of its own to run: its scripts
-// or a <body onload="..."> handler.
+// hasScripts reports whether doc has script of its own to run: its scripts,
+// a <body onload="..."> handler, or an element's event handler content
+// attribute.
 func hasScripts(doc *html.Document) bool {
-	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != ""
+	return len(doc.Scripts) > 0 || bodyOnloadHandler(doc) != "" ||
+		(doc.Root != nil && walkTree(doc.Root, hasEventHandlerContentAttribute))
 }
 
 // bodyOnloadHandler returns the source of the <body onload="..."> event
@@ -441,6 +443,10 @@ func (e *Engine) Execute(doc *html.Document) error {
 	e.ctx = ctx
 	ctx.layoutStyles = e.layoutStyles
 	ctx.layoutBoxes = e.layoutBoxes
+	// The parser set each element's attributes as it created it.
+	if doc.Root != nil {
+		ctx.parseEventHandlerAttributes(doc.Root)
+	}
 	// Script mutations of <style>/<link> elements (insert, remove, text
 	// change) must reach the derived doc.Stylesheets before anything reads
 	// the cascade: before each layout flush a script forces, and once more
@@ -583,7 +589,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	runLoadTask(func() error {
 		for _, node := range append([]*html.Node(nil), ctx.listenerTargets...) {
 			if node != doc.Root && node != ctx.window && node.TagName != "img" && ctx.hasEventListeners(node, eventTypeLoad) {
-				ctx.dispatchEvent(node, "load", false)
+				ctx.dispatchEvent(node, eventTypeLoad, false)
 			}
 		}
 		return nil

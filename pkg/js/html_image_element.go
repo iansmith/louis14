@@ -80,7 +80,7 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 	loader.imageLoaded = false
 	src, hasSrc := node.GetAttribute("src")
 	if hasSrc && src == "" {
-		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, "error")
+		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, eventTypeError)
 	}
 	cancelPostedTask(&loader.pendingLoadEvent)
 	if !hasSrc || src == "" {
@@ -91,9 +91,9 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 	switch {
 	case !images.ImageLoadIsAttempted(src, e.imageFetcher):
 	case images.ImageIsPotentiallyAvailable(src, e.imageFetcher):
-		e.queuePendingImageEvent(ctx, node, &loader.pendingLoadEvent, "load")
+		e.queuePendingImageEvent(ctx, node, &loader.pendingLoadEvent, eventTypeLoad)
 	default:
-		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, "error")
+		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, eventTypeError)
 	}
 }
 
@@ -104,7 +104,7 @@ func (e *Engine) queuePendingImageEvent(ctx *domContext, node *html.Node, slot *
 	cancelPostedTask(slot)
 	*slot = e.postTask(func() {
 		*slot = nil
-		if eventType == "load" {
+		if eventType == eventTypeLoad {
 			e.imageLoaders[node].imageLoaded = true
 		}
 		// The event goes to the image's onload / onerror handler and
