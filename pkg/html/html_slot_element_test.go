@@ -182,10 +182,98 @@ func TestSlotMovedOutOfShadowTree(t *testing.T) {
 
 	plain.AddChild(slot.Parent.RemoveChild(slot))
 	wantNodes(t, "AssignedNodes() in the document tree", slot.AssignedNodes(), nil)
+	wantNode(t, "b.AssignedSlot() once the slot left the shadow tree", b.AssignedSlot(), nil)
+	if FlatTreeTraversalContains(plain, b) {
+		t.Error("the host's child is a flat tree descendant of the slot's new parent")
+	}
 	wantNodes(t, "the moved slot's flat tree children", FlatTreeTraversalChildrenOf(slot), s.nodes("fallback"))
 	wantNode(t, "FlatTreeTraversalParent of the moved slot's child", FlatTreeTraversalParent(s.node("fallback")), slot)
 
 	s.doc.RecalcSlotAssignments()
 	wantNode(t, "b.AssignedSlot() after the recalc", b.AssignedSlot(), nil)
 	wantNode(t, "FlatTreeTraversalParent(b) after the recalc", FlatTreeTraversalParent(b), nil)
+}
+
+// A node assigned to a slot that is already outside the flat tree leaves the
+// flat tree with it: x moves from a slot that shows to one in the hidden
+// fallback content of a slot that has an assigned node. Blink's slot
+// assignment reaches Node::FlatTreeParentChanged (core/dom/node.cc:
+// 3766-3793 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which detaches a
+// node whose new flat tree parent has no computed style.
+func TestNodeMovedToHiddenSlotIsDetached(t *testing.T) {
+	d := newModelDocument()
+	y := appendElement(d.div, "i", "y")
+	y.Attributes["slot"] = "a"
+	x := appendElement(d.div, "b", "x")
+	x.Attributes["slot"] = "c"
+	root := attachOpenShadow(t, d.Document, d.div)
+	a := appendElement(root.RootNode(), "slot", "a")
+	a.Attributes["name"] = "a"
+	b := appendElement(a, "slot", "b")
+	b.Attributes["name"] = "b"
+	c := appendElement(root.RootNode(), "slot", "c")
+	c.Attributes["name"] = "c"
+	d.RecalcSlotAssignments()
+
+	x.ComputedStyle, x.HasDisplayedStyle = "style", true
+	running := d.runningOn(x, "x")
+	d.frame(1)
+	d.RecalcSlotAssignments()
+	wantPlayState(t, &running.Animation, AnimationPlayStateRunning)
+
+	x.Attributes["slot"] = "b"
+	d.RecalcSlotAssignments()
+	wantNode(t, "x.AssignedSlot()", x.AssignedSlot(), b)
+	wantPlayState(t, &running.Animation, AnimationPlayStateIdle)
+	if x.ComputedStyle != nil || x.HasDisplayedStyle {
+		t.Error("a node moved to a hidden slot keeps its stored style")
+	}
+}
+
+// The nodes assigned to a slot are detached when the slot leaves the flat
+// tree between two slot assignments, though the next one assigns them again:
+// their animations are cancelled and start anew (HTMLSlotElement::
+// DetachLayoutTree, core/html/html_slot_element.cc:416-437 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, reached from the detach of the
+// removed subtree and of a new shadow host's children).
+func TestSlotLeavingFlatTreeDetachesAssignedNodes(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		leave func(t *testing.T, d *Document, wrap *Node)
+	}{
+		{"RemoveChild and back", func(t *testing.T, d *Document, wrap *Node) {
+			parent := wrap.Parent
+			parent.AddChild(parent.RemoveChild(wrap))
+		}},
+		{"RemoveChildren and back", func(t *testing.T, d *Document, wrap *Node) {
+			parent := wrap.Parent
+			d.RemoveChildren(parent)
+			parent.AddChild(wrap)
+		}},
+		{"the slot's parent becomes a host", func(t *testing.T, d *Document, wrap *Node) {
+			inner := attachOpenShadow(t, d, wrap)
+			appendElement(inner.RootNode(), "slot", "inner-slot")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			d := newModelDocument()
+			x := appendElement(d.div, "b", "x")
+			root := attachOpenShadow(t, d.Document, d.div)
+			wrap := appendElement(root.RootNode(), "div", "wrap")
+			slot := appendElement(wrap, "slot", "slot")
+			d.RecalcSlotAssignments()
+			x.ComputedStyle = "style"
+			running := d.runningOn(x, "x")
+			d.frame(1)
+
+			tc.leave(t, d.Document, wrap)
+			d.RecalcSlotAssignments()
+
+			wantNode(t, "x.AssignedSlot()", x.AssignedSlot(), slot)
+			wantPlayState(t, &running.Animation, AnimationPlayStateIdle)
+			if x.ComputedStyle != nil {
+				t.Error("the slot's assigned node keeps its stored style")
+			}
+		})
+	}
 }

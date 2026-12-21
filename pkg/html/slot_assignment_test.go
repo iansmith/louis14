@@ -420,3 +420,13 @@ func benchmarkDocument(b *testing.B, shadowRoots bool) *Document {
 	}
 	return doc
 }
+
+// AssignedSlotFor answers from the shadow tree as it is now, before any slot
+// assignment too: Blink's root has its SlotAssignment from the insertion of
+// its first slot (ShadowRoot::EnsureSlotAssignment, core/dom/shadow_root.cc:
+// 118-128 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAssignedSlotForBeforeRecalc(t *testing.T) {
+	s := newShadowTestTree(t, `<div id=host><b id=b></b></div>`)
+	root := s.attach("host", `<slot id=slot></slot>`)
+	wantNode(t, "root.AssignedSlotFor(b)", root.AssignedSlotFor(s.node("b")), s.node("slot"))
+}
