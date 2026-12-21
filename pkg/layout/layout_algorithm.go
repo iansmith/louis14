@@ -141,9 +141,9 @@ type orthogonalContribution struct {
 
 // orthogonalContributionSpace is the parent-space inputs an orthogonal flow
 // root's contribution depends on: its available inline size, the
-// orthogonal fallback sizes, the parent's percentage block size (its
-// percentage inline size), and the percentage resolution inline size.
-type orthogonalContributionSpace [5]float64
+// orthogonal fallback sizes, and the parent's percentage block size (its
+// percentage inline size).
+type orthogonalContributionSpace [4]float64
 
 // IsOrthogonalComputing reports whether an orthogonal flow root's
 // contribution is being measured: measuring it again is a cycle.
