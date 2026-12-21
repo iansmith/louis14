@@ -1,0 +1,178 @@
+package css
+
+import (
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// shadowStyleTest styles a page some of whose elements host shadow trees.
+type shadowStyleTest struct {
+	t      *testing.T
+	doc    *html.Document
+	styles map[*html.Node]*Style
+}
+
+// styleShadowPage parses page, attaches to each host of shadows, by its id
+// and in order, an open shadow root holding the given markup, and styles the
+// document.
+func styleShadowPage(t *testing.T, page string, shadows ...[2]string) *shadowStyleTest {
+	t.Helper()
+	doc, err := html.Parse(page)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &shadowStyleTest{t: t, doc: doc}
+	for _, shadow := range shadows {
+		root, message := doc.AttachShadow(s.node(shadow[0]), html.ShadowRootInit{Mode: "open"})
+		if message != "" {
+			t.Fatalf("AttachShadow(#%s): %s", shadow[0], message)
+		}
+		nodes, err := html.ParseFragment(shadow[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, n := range nodes {
+			root.RootNode().AddChild(n)
+		}
+	}
+	s.styles = ApplyStylesToDocument(doc, 800, 600)
+	return s
+}
+
+func (s *shadowStyleTest) node(id string) *html.Node {
+	s.t.Helper()
+	if n := s.doc.Root.ElementByID(id); n != nil {
+		return n
+	}
+	for _, root := range s.doc.ShadowRoots() {
+		if n := root.GetElementByID(id); n != nil {
+			return n
+		}
+	}
+	s.t.Fatalf("no element with id %q", id)
+	return nil
+}
+
+func (s *shadowStyleTest) want(id, property, want string) {
+	s.t.Helper()
+	style := s.styles[s.node(id)]
+	if style == nil {
+		s.t.Errorf("#%s has no style, want %s: %s", id, property, want)
+		return
+	}
+	if got, _ := style.Get(property); got != want {
+		s.t.Errorf("#%s: %s is %q, want %q", id, property, got, want)
+	}
+}
+
+func (s *shadowStyleTest) wantUnstyled(id string) {
+	s.t.Helper()
+	if s.styles[s.node(id)] != nil {
+		s.t.Errorf("#%s has a style, want none: it is not in the flat tree", id)
+	}
+}
+
+// Style recalc visits the flat tree, and an element inherits from its flat
+// tree parent (Element::RecalcStyle and StyleRecalcContext,
+// third_party/blink/renderer/core/dom/element.cc; ElementResolveContext,
+// core/css/resolver/element_resolve_context.cc:58-108, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestStyleInheritsAlongTheFlatTree(t *testing.T) {
+	t.Run("slotted content inherits from the slot", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host style="color: red"><p id=light style="color: inherit"></p><p id=plain>x</p></div>`,
+			[2]string{"host", `<div id=wrap style="color: green"><slot id=slot></slot></div>`})
+		s.want("wrap", "color", "green")
+		s.want("slot", "color", "green")
+		s.want("light", "color", "green")
+		s.want("plain", "color", "green")
+	})
+	t.Run("a shadow tree inherits from its host", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host style="color: green; font-size: 20px; --x: 1px"></div>`,
+			[2]string{"host", `<b id=in style="line-height: 2em; border-left-width: var(--x)">x</b>`})
+		s.want("in", "color", "green")
+		s.want("in", "font-size", "20px")
+		s.want("in", "line-height", "40px")
+		s.want("in", "border-left-width", "1px")
+	})
+	t.Run("only the flat tree has styles", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host><i id=unslotted>x</i><i id=slotted slot=a>y</i></div>`,
+			[2]string{"host", `<slot name=a><u id=hidden>f</u></slot><slot name=b><u id=fallback>f</u></slot>`})
+		s.wantUnstyled("unslotted")
+		s.wantUnstyled("hidden")
+		s.want("slotted", "font-style", "italic")
+		s.want("fallback", "text-decoration-line", "underline")
+	})
+	t.Run("a nested slot passes styles on", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=outer><i id=light>x</i></div>`,
+			[2]string{"outer", `<div id=inner style="color: red"><slot id=s1></slot></div>`},
+			[2]string{"inner", `<p style="color: green"><slot id=s2></slot></p>`})
+		s.want("s1", "color", "green")
+		s.want("light", "color", "green")
+	})
+	t.Run("em of font-size", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host style="font-size: 10px"><i id=light style="font-size: 2em">x</i></div>`,
+			[2]string{"host", `<div style="font-size: 30px"><slot></slot></div>`})
+		s.want("light", "font-size", "60px")
+	})
+	t.Run("text decorations propagate along the flat tree", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host><i id=light>x</i></div>`,
+			[2]string{"host", `<div style="text-decoration: underline"><slot></slot></div>`})
+		if got := len(s.styles[s.node("light")].AppliedTextDecorations); got != 1 {
+			t.Errorf("the slotted element has %d text decorations, want the one of the shadow tree", got)
+		}
+	})
+	t.Run("blockified by the layout parent", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host><i id=light>x</i></div>`,
+			[2]string{"host", `<div style="display: flex"><slot></slot></div>`})
+		s.want("light", "display", "block")
+	})
+	t.Run("a container of the shadow tree", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>@container (min-width: 100px) { i { color: green } }</style><div id=host><i id=light>x</i></div>`,
+			[2]string{"host", `<div style="container-type: inline-size; width: 200px"><slot></slot></div>`})
+		s.want("light", "color", "green")
+	})
+}
+
+// A slot has display: contents (third_party/blink/renderer/core/html/
+// resources/html.css:1928-1930 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// in a document tree too.
+func TestSlotDisplaysContents(t *testing.T) {
+	s := styleShadowPage(t, `<slot id=outside>x</slot><slot id=shown style="display: block">x</slot><div id=host></div>`,
+		[2]string{"host", `<slot id=inside></slot>`})
+	s.want("outside", "display", "contents")
+	s.want("inside", "display", "contents")
+	s.want("shown", "display", "block")
+}
+
+// The document's rules style the elements of the document's tree scope,
+// slotted ones included, and none in a shadow tree (MatchElementScopeRules,
+// third_party/blink/renderer/core/css/resolver/style_resolver.cc:890-913 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDocumentRulesStopAtTheShadowBoundary(t *testing.T) {
+	s := styleShadowPage(t, `<style>
+		p { color: red; font-size: 40px }
+		i { color: green }
+		p::before { content: "b" }
+		</style><div id=host><i id=light>x</i></div><p id=out>x</p>`,
+		[2]string{"host", `<p id=in style="margin-left: 3px"><slot></slot></p>`})
+	s.want("out", "font-size", "40px")
+	s.want("in", "font-size", "16px")
+	s.want("in", "margin-left", "3px")
+	s.want("light", "color", "green")
+	sheets := ActiveDocumentStylesheets(s.doc, 800, 600)
+	if ComputePseudoElementStyle(s.node("out"), "before", sheets, 800, 600, s.styles[s.node("out")]) == nil {
+		t.Error("the document's ::before rule does not match its own paragraph")
+	}
+	if ComputePseudoElementStyle(s.node("in"), "before", sheets, 800, 600, s.styles[s.node("in")]) != nil {
+		t.Error("the document's ::before rule matches a paragraph in a shadow tree")
+	}
+}
+
+// The walks over every element of a document go into shadow trees.
+func TestDocumentWalksEnterShadowTrees(t *testing.T) {
+	s := styleShadowPage(t, `<div id=host></div>`, [2]string{"host", `<p style="transition: color 1s">x</p>`})
+	if !DocumentMayAnimate(s.doc) {
+		t.Error("a transition declared in a shadow tree's style attribute is not seen")
+	}
+}
