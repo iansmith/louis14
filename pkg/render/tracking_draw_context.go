@@ -38,6 +38,12 @@ type trackingDrawContext struct {
 
 var identityHomography = [9]float64{1, 0, 0, 0, 1, 0, 0, 0, 1}
 
+// matrixTolerance is how far a matrix entry may be from a value and count
+// as it: the rounding left by composing matrices. It is mazarin's
+// matrixEpsilon (draw_types.go in ~/mazzy/mazarin/textshape), by which its
+// Matrix.isTranslation and isAxisAligned choose how a text is drawn.
+const matrixTolerance = 1e-9
+
 // trackDrawContext wraps dc, starting from its current matrix, which is
 // read once with an affine probe. dc must not already be projective: a
 // fourth probe that the affine fit does not map panics, as a wrong tracked
@@ -52,10 +58,9 @@ func trackDrawContext(dc textshape.DrawContext) *trackingDrawContext {
 	ox, oy := dc.TransformPoint(0, 0)
 	xx, yx := dc.TransformPoint(1, 0)
 	xy, yy := dc.TransformPoint(0, 1)
-	// probeTolerance is relative: the affine fit and the draw context's own
+	// The tolerance is relative: the affine fit and the draw context's own
 	// map of (1, 1) differ only by rounding when the matrix is affine.
-	const probeTolerance = 1e-9
-	near := func(a, b float64) bool { return math.Abs(a-b) <= probeTolerance*math.Max(1, math.Abs(b)) }
+	near := func(a, b float64) bool { return math.Abs(a-b) <= matrixTolerance*math.Max(1, math.Abs(b)) }
 	px, py := dc.TransformPoint(1, 1)
 	if !near(px, xx+xy-ox) || !near(py, yx+yy-oy) {
 		panic("render: the host draw context's matrix is projective; it must be affine")

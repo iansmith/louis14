@@ -4598,27 +4598,33 @@ func (r *Renderer) syntheticItalicSkewX(fontID int32, layer *PaintLayer) float64
 }
 
 // slantedPenOffset is what the draw matrix of a slanted run moves the pen
-// by so that its glyphs snap to the pixel columns of the same run upright.
-// The slant is the font's in Blink, not a transform of the text, and
-// leaves the pen alone; here it is in the draw matrix, and mazarin places
-// each glyph of a text under a matrix that is more than a translation at
-// the nearest pixel, where it floors the pen of any other text after
-// rounding where the text starts within its pixel to a 64th
-// (DrawContextImpl.drawTextTransformed and drawTextUntransformed). Half a
-// pixel back, less half a 64th, turns the one into the other. A text
-// already under such a matrix (mazarin's Matrix.isTranslation, with its
-// tolerance) is at the nearest pixel upright too, and is not moved.
+// by, in the run's own space, so that its glyphs snap to the pixel columns
+// of the same run upright. The slant is the font's in Blink, not a
+// transform of the text, and leaves the pen alone; here it is in the draw
+// matrix, and mazarin places each glyph of a text under a matrix that is
+// not axis-aligned at the nearest pixel (DrawContextImpl.
+// drawTextTransformed in ~/mazzy/mazarin/textshape). Upright, dc's own
+// matrix decides:
+//
+//   - a translation: the pen is floored, after rounding where the text
+//     starts within its pixel to a 64th (drawTextUntransformed). Half a
+//     pixel back, less half a 64th, turns the nearest pixel into that.
+//   - a scale along the axes, a mirror included: the pen is floored
+//     (drawTextTransformed), and half a device pixel back does it.
+//   - anything else: the nearest pixel, as slanted.
+//
+// A text mazarin fills as paths (above a device size of 256) is not
+// snapped at all, slanted or upright; it gets the offset all the same.
 func slantedPenOffset(dc textshape.DrawContext) float64 {
-	const tolerance = 1e-9 // mazarin's matrixEpsilon
-	x0, y0 := dc.TransformPoint(0, 0)
-	x1, y1 := dc.TransformPoint(1, 0)
-	x2, y2 := dc.TransformPoint(0, 1)
-	for _, d := range [...]float64{x1 - x0 - 1, y1 - y0, x2 - x0, y2 - y0 - 1} {
-		if math.Abs(d) > tolerance {
-			return 0
-		}
+	m, affine := drawContextAffine(dc)
+	xx := m.Rc(0, 0)
+	if !affine || math.Abs(m.Rc(0, 1)) > matrixTolerance || math.Abs(m.Rc(1, 0)) > matrixTolerance || math.Abs(xx) <= matrixTolerance {
+		return 0
 	}
-	return -0.5 + 1.0/128
+	if math.Abs(xx-1) <= matrixTolerance && math.Abs(m.Rc(1, 1)-1) <= matrixTolerance {
+		return -0.5 + 1.0/128
+	}
+	return -0.5 / xx
 }
 
 // syntheticItalicOverhang is how far, in whole pixels, a glyph of layer's

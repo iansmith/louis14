@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"image"
+	"image/color"
 	"slices"
 	"testing"
 
@@ -92,13 +93,19 @@ func TestBoldCJKTextIsDrawnInTheBoldFace(t *testing.T) {
 func TestSlantedTextSnapsToPixelsAsUprightTextDoes(t *testing.T) {
 	left := func(style, padding string) int {
 		t.Helper()
-		return inkBounds(cjkPage(t, style+"; padding-left: "+padding)).Min.X
+		// The page around a transformed element is not white (inkBounds).
+		dark := func(c color.RGBA) bool { return c.R < 128 && c.A > 128 }
+		return pixelBounds(cjkPage(t, style+"; padding-left: "+padding), dark).Min.X
 	}
-	const upright, slanted = "font-style: normal", "font-style: italic"
-	upright0, slanted0 := left(upright, "0px"), left(slanted, "0px")
-	for _, padding := range []string{"0.25px", "0.5px", "0.75px"} {
-		if moved, want := left(slanted, padding)-slanted0, left(upright, padding)-upright0; moved != want {
-			t.Errorf("padding-left %s moves the slanted square by %dpx and the upright one by %dpx", padding, moved, want)
+	// Under a scale the pen of upright text is floored too.
+	for _, transform := range []string{"none", "scale(1.5)", "scale(2)"} {
+		upright := "transform-origin: 0 0; font-size: 40px; transform: " + transform
+		slanted := upright + "; font-style: italic"
+		upright0, slanted0 := left(upright, "0px"), left(slanted, "0px")
+		for _, padding := range []string{"0.2px", "0.3px", "0.4px", "0.5px", "0.7px"} {
+			if moved, want := left(slanted, padding)-slanted0, left(upright, padding)-upright0; moved != want {
+				t.Errorf("transform %s: padding-left %s moves the slanted square by %dpx and the upright one by %dpx", transform, padding, moved, want)
+			}
 		}
 	}
 }
