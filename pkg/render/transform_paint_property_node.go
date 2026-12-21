@@ -150,10 +150,10 @@ type transformTreeBuilder struct {
 
 func newTransformTreeBuilder(perspective perspectiveLookup, layoutParent func(*layout.Box) *layout.Box) *transformTreeBuilder {
 	return &transformTreeBuilder{
-		nodes:       make(map[*layout.Box]*TransformPaintPropertyNode),
-		local:       make(map[*layout.Box]*TransformPaintPropertyNode),
-		perspective: perspective,
-		layoutParent:   layoutParent,
+		nodes:        make(map[*layout.Box]*TransformPaintPropertyNode),
+		local:        make(map[*layout.Box]*TransformPaintPropertyNode),
+		perspective:  perspective,
+		layoutParent: layoutParent,
 	}
 }
 

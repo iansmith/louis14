@@ -356,9 +356,11 @@ func (r *Renderer) resolveHighlightChainStyle(originating *html.Node, pseudoElem
 		return cached
 	}
 	// The highlight parent is the flat tree parent, as for any inherited
-	// style (Element::StyleForHighlightPseudoElement reads
-	// LayoutTreeBuilderTraversal::ParentElement, core/dom/element.cc:
-	// 10305-10310 @ a9f50e52).
+	// style: Element::RecalcHighlightStyles takes the parent style's
+	// StyleHighlightData (core/dom/element.cc:7091-7111 @ a9f50e52), and
+	// that style is the one of LayoutTreeBuilderTraversal::ParentElement
+	// (Element::ParentComputedStyle, core/dom/element.cc:5091-5103 @
+	// a9f50e52).
 	highlightParent := r.resolveHighlightChainStyle(html.LayoutTreeBuilderTraversalParentElement(originating), pseudoElement)
 	style := highlightParent
 	if css.HasPseudoElementRules(originating, pseudoElement, r.selectionStylesheets, r.selectionViewportW, r.selectionViewportH) {
