@@ -89,6 +89,21 @@ func TestTextEmphasisPositionUnder(t *testing.T) {
 		{"under", `<span id="e" style="text-emphasis:circle;text-emphasis-position:under right">X</span>`, map[string]fragRect{
 			"c": {0, 0, 400, 24}, "e": {0, 0, 16, 16},
 		}},
+		// `auto`, the initial value, is under in horizontal Chinese text
+		// (ComputedStyle::GetTextEmphasisLineLogicalSide, core/style/
+		// computed_style.cc:2091-2101, same SHA), whatever the tag's case.
+		{"auto, zh", `<span id="e" lang="zH-Hant" style="text-emphasis:circle">X</span>`, map[string]fragRect{
+			"c": {0, 0, 400, 24}, "e": {0, 0, 16, 16},
+		}},
+		{"auto, ja", `<span id="e" lang="ja" style="text-emphasis:circle">X</span>`, map[string]fragRect{
+			"e": {0, 8, 16, 16},
+		}},
+		{"over, zh", `<span id="e" lang="zh" style="text-emphasis:circle;text-emphasis-position:over right">X</span>`, map[string]fragRect{
+			"e": {0, 8, 16, 16},
+		}},
+		{"vertical-rl, auto, zh", `<div lang="zh" style="writing-mode:vertical-rl;height:100px"><span id="e" style="text-emphasis:circle">X</span></div>`, map[string]fragRect{
+			"e": {0, 0, 16, 16},
+		}},
 		{"vertical-rl, left", `<div style="writing-mode:vertical-rl;height:100px"><span id="e" style="text-emphasis:circle;text-emphasis-position:over left">X</span></div>`, map[string]fragRect{
 			"e": {8, 0, 16, 16},
 		}},
@@ -97,5 +112,19 @@ func TestTextEmphasisPositionUnder(t *testing.T) {
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) { expectRubyRects(t, tc.body, tc.want) })
+	}
+}
+
+// TestIsMacrolanguageChinese: the primary subtag decides, without regard to
+// case (ComputeisMacrolanguageChinese, third_party/blink/renderer/platform/
+// text/layout_locale.cc:33-53 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestIsMacrolanguageChinese(t *testing.T) {
+	for locale, want := range map[string]bool{
+		"zh": true, "ZH-tw": true, "yue": true, "cmn-Hans-CN": true,
+		"": false, "ja": false, "zha": false, "en-zh": false,
+	} {
+		if got := isMacrolanguageChinese(locale); got != want {
+			t.Errorf("isMacrolanguageChinese(%q) = %v, want %v", locale, got, want)
+		}
 	}
 }

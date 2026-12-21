@@ -12188,12 +12188,16 @@ func (s *Style) GetTextFillColor() Color {
 	return s.VisitedDependentColor("-webkit-text-fill-color")
 }
 
-// GetTextEmphasisPosition returns where emphasis marks appear ("over right" by default).
+// GetTextEmphasisPosition returns where emphasis marks appear: `auto`, the
+// initial value (ComputedStyleInitialValues::InitialTextEmphasisPosition with
+// TextEmphasisPositionAuto, which ComputedStyle::
+// GetTextEmphasisLineLogicalSide resolves, core/style/computed_style.cc:
+// 2089-2112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), when unset.
 func (s *Style) GetTextEmphasisPosition() string {
 	v, _ := s.Get("text-emphasis-position")
 	v = strings.TrimSpace(strings.ToLower(v))
 	if v == "" {
-		return "over right"
+		return "auto"
 	}
 	return v
 }
@@ -12220,7 +12224,8 @@ func (s *Style) GetTextEmphasisLineLogicalOver(isHorizontal, isSidewaysLR bool) 
 	pos := s.GetTextEmphasisPosition()
 	// `auto` and any value missing an axis keyword default to kOver per
 	// Blink's resolver — over for horizontal-tb (kUnder for macrolanguage
-	// Chinese, not modeled here yet) and right (= kOver) for the vertical
+	// Chinese, which layout.TextEmphasisLineLogicalOver adds: the style
+	// does not carry the content language) and right (= kOver) for the vertical
 	// modes including sideways-rl; sideways-lr resolves auto to kUnder
 	// in Blink, but the WPT auto/default tests pin only the horizontal
 	// and vertical-rl defaults.

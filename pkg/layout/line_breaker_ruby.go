@@ -122,12 +122,20 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	baseLine.TextAlign = baseLine.GetTextAlign()
 
 	var annotationLines []*LineInfo
+	var positionList []RubyPosition
 	if idx.HasAnnotation() {
 		annoLine := lb.CreateSubLineInfo(idx.AnnotationStart+1, idx.ColumnEnd, false)
 		annoLine.LineStyle = lb.itemsData.Items[idx.AnnotationStart].Style
 		annoLine.IsRubyText = true
 		annoLine.TextAlign = annoLine.GetTextAlign()
 		annotationLines = append(annotationLines, annoLine)
+		// The annotation is on the side its ruby's ruby-position names
+		// (line_breaker.cc:3599-3603, same SHA).
+		position := RubyPositionOver
+		if item.Style != nil && item.Style.IsRubyPositionUnder() {
+			position = RubyPositionUnder
+		}
+		positionList = append(positionList, position)
 	}
 
 	rubySize := maxLineWidth(baseLine, annotationLines)
@@ -170,6 +178,7 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	column := &InlineItemResultRubyColumn{
 		BaseLine:              baseLine,
 		AnnotationLines:       annotationLines,
+		PositionList:          positionList,
 		StartIndex:            lb.currentItemIndex,
 		InlineSize:            rubySize,
 		baseInlineStartMargin: -overhang.Start,

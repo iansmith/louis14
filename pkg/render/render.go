@@ -6027,6 +6027,12 @@ func (r *Renderer) emHeightOverAdjustment(size float64, fontPath string, central
 	return text.EmHeightOverAdjustment(size, fontPath, centralBaseline)
 }
 
+// emHeightAscent is text.EmHeightAscent, named apart from the text
+// parameters of the emphasis painters.
+func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline bool) float64 {
+	return text.EmHeightAscent(size, fontPath, centralBaseline)
+}
+
 // drawTextEmphasis renders text emphasis marks (e.g., dots, circles, sesame)
 // above or below each character. The mark is drawn at ~50% of the text font
 // size, centered horizontally over each glyph.
@@ -6048,14 +6054,14 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	// SimpleFontData::NormalizedTypoAscent / Descent, platform/fonts/
 	// font.cc:259-281 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with
 	// TextEmphasisAsRuby stable), the ones layout sizes the mark with
-	// (emphasisMarkAscentFromLine).
+	// (emphasisMarkOutsetsFromLine).
 	emphAscent, emphDescent := r.emphasisMarkAscentDescent(emphFontSize, fontPath)
 	// The mark is set in the layer's Font too: in the first font that has
 	// its glyph (Font::GetEmphasisMarkGlyphData shapes the mark,
 	// platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
 	// are still the primary font's here and in layout
-	// (emphasisMarkAscentFromLine), where Blink reads the mark font's
+	// (emphasisMarkOutsetsFromLine), where Blink reads the mark font's
 	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, the
 	// text-emphasis-line-height and -position tests fail against their
 	// ruby references.
@@ -6063,33 +6069,26 @@ func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.
 	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// Compute vertical position of the emphasis mark.
-	// Blink's formula at `third_party/blink/renderer/core/paint/text_painter.cc`
-	// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f`:
-	//
-	//   over:  mark baseline = baseline - baseAscent - emphDescent = box.Y - emphDescent
-	//   under: mark baseline = baseline + baseDescent + emphAscent
-	//
-	// box.Y is the inline-box top, box.Y + ascent is the baseline, and
-	// DrawText draws with the baseline at the y argument — so we set
-	// emphY = (mark baseline) - emphAscent.
-	//
-	// WPT tests compare emphasis-position: under against ruby-position: under.
-	// Louis14's ruby-position: under is stubbed as over (Phase 11 future work);
-	// its annotations appear ABOVE the base text, same as ruby-position: over.
-	// To match, emphasis-position: under must also use the over formula until
-	// ruby-position: under is properly implemented (Phase 11).
-	// TODO(Phase11): switch the under branch to:
-	//   emphY = box.Y + ascent + baseDescent
-	// once ruby-position:under paints annotations below the base text.
-	// Both over and under use the over formula; see comment above.
 	// TextPainter::SetEmphasisMark (core/paint/text_painter.cc:510-550 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) floors the over offset from
-	// the baseline: floor(-baseAscent - emphDescent). box.Y is the baseline
-	// less the rounded base ascent, so the mark baseline is
-	// box.Y + floor(-emphDescent), lowered by the item's em-height
-	// adjustment (emHeightOverAdjustment), which SetEmphasisMark adds
-	// back through the item's annotation ascent (text_painter.cc:529).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) offsets the mark's baseline
+	// from the text's:
+	//
+	//   over:  floor(-baseAscent - annotation ascent - emphDescent)
+	//   under: ceil(baseDescent + annotation descent + emphAscent)
+	//
+	// box.Y is the baseline less the rounded base ascent, so the over mark
+	// baseline is box.Y + floor(-emphDescent), lowered by the item's
+	// em-height adjustment (emHeightOverAdjustment), which SetEmphasisMark
+	// adds back through the item's annotation ascent (text_painter.cc:529).
+	// box.Y + box.Height is the baseline plus the integer base descent, so
+	// the under mark baseline is box.Y + box.Height + ceil(emphAscent),
+	// raised by the em-height adjustment of the under edge (:531-532).
+	// DrawText draws with the baseline at the y argument, so emphY is the
+	// mark baseline less emphAscent.
 	emphY := box.Y + r.emHeightOverAdjustment(layer.FontSize, fontPath, false) + math.Floor(-emphDescent) - emphAscent
+	if !layer.TextEmphasisOver {
+		emphY = box.Y + box.Height - layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, false) + math.Ceil(emphAscent) - emphAscent
+	}
 
 	// Iterate over each character and draw the mark centered above/below it.
 	x := box.X
@@ -6173,7 +6172,7 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	// platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Its ascent and descent
 	// are still the primary font's here and in layout
-	// (emphasisMarkAscentFromLine), where Blink reads the mark font's
+	// (emphasisMarkOutsetsFromLine), where Blink reads the mark font's
 	// (Font::EmphasisMarkAscent, :259-281): with the mark font's, the
 	// text-emphasis-line-height and -position tests fail against their
 	// ruby references.
@@ -6219,16 +6218,25 @@ func (r *Renderer) drawSidewaysEmphasisMarks(layer *PaintLayer, text string, box
 	}
 
 	// The loop-invariant screen X of the mark buffer, from Blink's
-	// line-relative geometry (sidewaysEmphasisGeometry.screenX). Every mark
-	// goes on the over side: louis14 paints ruby-position: under as over, and
-	// the WPT references express under emphasis with ruby-position: under, so
-	// the two stay aligned until under ruby lands.
-	screenX := sidewaysEmphasisGeometry{
+	// line-relative geometry (sidewaysEmphasisGeometry.screenX).
+	geometry := sidewaysEmphasisGeometry{
 		boxLeft: box.X, boxWidth: box.Width,
-		overAdjust: r.emHeightOverAdjustment(layer.FontSize, fontPath, sidewaysEmphasisCentralBaseline(box)),
+		under:      !layer.TextEmphasisOver,
+		central:    sidewaysEmphasisCentralBaseline(box),
 		markAscent: emphAscent, markDescent: emphDescent,
 		annotH: annotH,
-	}.screenX(layer.IsSidewaysRL)
+	}
+	switch {
+	case geometry.central && geometry.under:
+		geometry.emHeight = layout.EmHeightDescent(layer.FontSize, fontPath, true)
+	case geometry.central:
+		geometry.emHeight = r.emHeightAscent(layer.FontSize, fontPath, true)
+	case geometry.under:
+		geometry.edgeAdjust = layout.EmHeightUnderAdjustment(layer.FontSize, fontPath, false)
+	default:
+		geometry.edgeAdjust = r.emHeightOverAdjustment(layer.FontSize, fontPath, false)
+	}
+	screenX := geometry.screenX(layer.IsSidewaysRL)
 	screenXi := int(math.Round(screenX))
 
 	// Iterate characters and blit the (pre-rotated) mark at each non-whitespace

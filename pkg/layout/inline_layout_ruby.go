@@ -78,14 +78,12 @@ func surfaceSubLineOOFCandidates(
 //   - baseBlockBaseline is the outer line's main baseline (= the line's
 //     maxAscent before the ruby annotation-growth, i.e. the line's
 //     font-derived ascent).
-//   - annotationBlockTop is the block-axis position of the top of the
-//     over-side annotation strip (= 0 in line-local coords for the
-//     default `ruby-position: over` case where the line grew its
-//     ascent to make room above).
-//   - annotationAscent is how far the line's ruby line reaches from its
-//     baseline to annotationBlockTop
-//     (RubyBlockPositionCalculator.rubyLineBlockStart): every column's
-//     annotation is on that one baseline.
+//   - rbpc holds the line's ruby lines: an annotation goes on the one of
+//     its side, whose block-start edge annotationBlockStart places (= 0 in
+//     line-local coords for the default `ruby-position: over` case where the
+//     line grew its ascent to make room above) and whose baseline is
+//     rubyLine.blockStart from that edge. Every annotation of a side is on
+//     that one baseline.
 //
 // `textContent` is the outer InlineItemsData.TextContent — the
 // sub-LineBreaker (CreateSubLineInfo) shares the same backing buffer,
@@ -94,7 +92,7 @@ func surfaceSubLineOOFCandidates(
 // A sub-line narrower than the column is aligned in it by ApplyRubyAlign,
 // each with its own line style.
 //
-// Phase 2 supports the single-level case (`ruby-position: over` only).
+// Only the first level on each side of the base is supported.
 // Mirrors Blink's inline_layout_algorithm.cc:396-418 column placement
 // flow at @ 4883d11fef — combined with UpdateRubyColumnInlinePositions
 // (called by createLineBoxEx) and RubyBlockPositionCalculator
@@ -103,8 +101,7 @@ func emitRubyColumnFragments(
 	column *InlineItemResultRubyColumn,
 	columnInlineOffset float64,
 	baseBlockBaseline float64,
-	annotationBlockTop float64,
-	annotationAscent float64,
+	rbpc *RubyBlockPositionCalculator,
 	lineHeight float64,
 	maxAscent float64,
 	textContent string,
@@ -129,10 +126,14 @@ func emitRubyColumnFragments(
 		)
 	}
 
-	for _, anno := range column.AnnotationLines {
+	for i, anno := range column.AnnotationLines {
 		if anno == nil {
 			continue
 		}
+		position := column.PositionList[i]
+		rubyLine := rbpc.line(position)
+		annotationBlockTop := annotationBlockStart(maxAscent, rubyLine.baseEmHeight, rubyLine.height(), lineHeight, position, wdm)
+		annotationAscent := rubyLine.blockStart
 		// Each annotation line is aligned in the column by its own style
 		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
 		// logical_line_builder.cc:643-649, :667-668 @

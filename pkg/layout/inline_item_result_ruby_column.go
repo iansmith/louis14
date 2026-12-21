@@ -1,5 +1,14 @@
 package layout
 
+// RubyPosition is blink::RubyPosition: the side of its base a ruby annotation
+// is on.
+type RubyPosition int
+
+const (
+	RubyPositionOver RubyPosition = iota
+	RubyPositionUnder
+)
+
 // InlineItemResultRubyColumn is the per-column payload attached to the
 // single InlineItemResult that the LineBreaker emits for a ruby column.
 // It carries the base sub-LineInfo and one annotation sub-LineInfo per
@@ -11,9 +20,9 @@ package layout
 // rather than alongside the other ruby utilities in `ruby_utils.h`.
 // Vetted against Chromium main @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 //
-// Phase 2 supports the single-level case (`[]` base, `[1]` over /
+// Only the single-level case is supported (`[]` base, `[1]` over /
 // `[-1]` under). The multi-level RubyLevel path model (`[1,-1]`,
-// `[-2]`, …) is Phase 11.
+// `[-2]`, …) is not ported.
 type InlineItemResultRubyColumn struct {
 	// BaseLine is the sub-LineInfo for the column's base content.
 	BaseLine *LineInfo
@@ -23,6 +32,13 @@ type InlineItemResultRubyColumn struct {
 	// `<rt>`), which the LineBreaker dispatch skips outright (mirrors
 	// `line_breaker.cc:1082-1093`).
 	AnnotationLines []*LineInfo
+
+	// PositionList is the side of the base each annotation line is on,
+	// parallel to AnnotationLines: InlineItemResultRubyColumn::position_list,
+	// the ruby-position of the ruby the annotation belongs to
+	// (LineBreaker::AddRubyColumnResult, line_breaker.cc:3599-3603 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	PositionList []RubyPosition
 
 	// StartIndex is the index into InlineItemsData.Items of the
 	// InlineItemOpenRubyColumn that opened this column. Used by

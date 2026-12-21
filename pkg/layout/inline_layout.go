@@ -2348,9 +2348,9 @@ func createLineBoxEx(
 	rubyLineBox := rubyLineBoxMetrics{ascent: maxAscent, descent: maxDescent}
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	// CSS Ruby Phase 2: grow the line's ascent to contain ruby
-	// annotations (default `ruby-position: over` stacks them above
-	// the base baseline). Mirrors Blink
+	// CSS Ruby Phase 2: grow the line to contain ruby annotations (over
+	// ones stack on the line-over side of the base, `ruby-position: under`
+	// ones on the line-under side). Mirrors Blink
 	// `inline_layout_algorithm.cc:396-418` SetAnnotationBlockStartAdjustment
 	// @ 4883d11fef.
 	//
@@ -2378,37 +2378,36 @@ func createLineBoxEx(
 		}
 		if len(activeRubyColumns) > 0 {
 			rbpc.PlaceLines(activeRubyColumns, columnShifts, rubyLineBox, wdm, fonts, centralBaseline, itemsData.TextContent)
-			// AnnotationMetrics returns (ascent, 0): the descent half is
-			// a Phase 11 stub (`ruby-position: under` not yet supported)
-			// and intentionally ignored here.
-			annoAsc, _ := rbpc.AnnotationMetrics()
+			annoAsc, annoDesc := rbpc.AnnotationMetrics()
 
 			// Mirror Blink's `ComputeAnnotationOverflow` at
 			// `core/layout/inline/ruby_utils.cc:748-810 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
 			// occupy existing half-leading first; the line grows only
-			// by the amount they overflow the line-over side.
+			// by the amount they overflow the side they are on.
 			// Under tall line-heights, the annotation fits inside the
 			// natural leading and the line does not grow at all.
 			//
 			// annoAsc is measured from the baseline: the em height of the
-			// base items of all the line's ruby columns plus the ruby line
+			// base items of the line's over ruby columns plus the ruby line
 			// above it (PlaceLines). If it exceeds the line-over side, grow
-			// that side by the deficit (growLineOverSide: maxAscent, or
-			// maxDescent in vertical-lr).
-			growLineOverSide(annoAsc, wdm, &maxAscent, &maxDescent)
+			// that side by the deficit (growLineSides: maxAscent, or
+			// maxDescent in vertical-lr). annoDesc is the same on the
+			// line-under side, where Blink carries the deficit to the next
+			// line or the end of the block as the line's block-end
+			// annotation overflow (InlineLayoutAlgorithm::
+			// SetAnnotationOverflow, inline_layout_algorithm.cc:981-1016,
+			// same SHA); louis14 grows the line box on both sides.
+			growLineSides(annoAsc, annoDesc, wdm, &maxAscent, &maxDescent)
 		}
 	}
 
 	// CSS Text Decor 3 §3.4: text-emphasis marks occupy block-axis space
 	// like ruby annotations — the line grows only by the amount the mark
 	// overflows the existing half-leading, the same rule as the ruby block
-	// above. Mirrors Blink `InlineBoxState::ComputeEmphasisMarkOutsets`
-	// (`core/layout/inline/inline_box_state.cc:216-229`) feeding
-	// `ComputeAnnotationOverflow` (`core/layout/inline/ruby_utils.cc:748-810`),
-	// both @ 028f13cd82591cc213686dbcd075eebe562e5615. Line-over side only,
-	// regardless of emphasis position — see emphasisMarkAscentFromLine.
-	growLineOverSide(emphasisMarkAscentFromLine(line, wdm, fonts, centralBaseline), wdm, &maxAscent, &maxDescent)
+	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline)
+	growLineSides(emphasisOver, emphasisUnder, wdm, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
 	if lineHeight <= 0 && parentStyle == nil {
@@ -3071,15 +3070,14 @@ func createLineBoxEx(
 			// CSS Ruby Phase 2: paint the base + annotation sub-line
 			// glyphs at the column's current inline position. The
 			// outer line's metrics already include the
-			// annotation contribution on the line-over side (RubyBlockPositionCalculator
+			// annotation contribution on each side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				// The line's annotations are one ruby line: they sit on
-				// the em height of the base items of all the line's ruby
-				// columns, measured from the baseline without line-height
-				// leading, and share one baseline
+				// The line's annotations on one side are one ruby line:
+				// they sit on the em height of the base items of that
+				// side's ruby columns, measured from the baseline without
+				// line-height leading, and share one baseline
 				// (RubyBlockPositionCalculator.PlaceLines).
-				annotationBlockTop := annotationBlockStart(maxAscent, rbpc.baseEmHeightOver, rbpc.rubyLineHeight(), lineHeight, wdm)
 				// The inline boxes the column is in move its base by their
 				// vertical-align; the annotation is on the line's ruby line,
 				// which PlaceLines put past every column's moved base.
@@ -3087,8 +3085,7 @@ func createLineBoxEx(
 					r.RubyColumn,
 					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
 					maxAscent+baselineShifts.result(i), // base baseline
-					annotationBlockTop,
-					rbpc.rubyLineBlockStart,
+					&rbpc,
 					lineHeight,
 					maxAscent,
 					itemsData.TextContent,
@@ -3345,33 +3342,31 @@ func CentralBaselineUnderSide(height float64) float64 {
 	return math.Floor(height / 2)
 }
 
-// growLineOverSide grows the line's metrics so that needed fits between the
-// baseline and its line-over edge. louis14 measures maxAscent from the line's
-// block-start, which is line-over except in the flipped-lines mode
-// (vertical-lr), where line-over is block-end and maxDescent holds it; Blink
-// maps over annotation overflow the same way (InlineLayoutAlgorithm,
-// core/layout/inline/inline_layout_algorithm.cc:981-992 @
+// growLineSides grows the line's metrics so that over fits between the
+// baseline and its line-over edge and under between the baseline and its
+// line-under edge. louis14 measures maxAscent from the line's block-start,
+// which is line-over except in the flipped-lines mode (vertical-lr), where
+// line-over is block-end and maxDescent holds it; Blink maps annotation
+// overflow the same way (InlineLayoutAlgorithm, core/layout/inline/
+// inline_layout_algorithm.cc:981-992 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func growLineOverSide(needed float64, wdm WritingDirectionMode, maxAscent, maxDescent *float64) {
-	side := maxAscent
-	if wdm.IsFlippedLines() {
-		side = maxDescent
-	}
-	if needed > *side {
-		*side = needed
-	}
+func growLineSides(over, under float64, wdm WritingDirectionMode, maxAscent, maxDescent *float64) {
+	blockStart, blockEnd := wdm.lineToBlock(over, under)
+	*maxAscent = max(*maxAscent, blockStart)
+	*maxDescent = max(*maxDescent, blockEnd)
 }
 
-// annotationBlockStart is the block-start offset within the line of an over
-// annotation annotationHeight tall whose base's em height reaches baseOver
-// past the baseline (maxAscent from the line's block-start): above the em
-// height on the line-over side, which is block-end in vertical-lr, kept
-// inside the line box.
-func annotationBlockStart(maxAscent, baseOver, annotationHeight, lineHeight float64, wdm WritingDirectionMode) float64 {
-	if wdm.IsFlippedLines() {
-		return math.Min(maxAscent+baseOver, math.Max(0, lineHeight-annotationHeight))
+// annotationBlockStart is the block-start offset within the line of a ruby
+// line annotationHeight tall whose base's em height reaches baseEmHeight
+// past the baseline (maxAscent from the line's block-start) on the ruby
+// line's side: past the em height on that side, kept inside the line box.
+// The line-over side is the block-start and the line-under side the
+// block-end, except in vertical-lr, where they are the other way round.
+func annotationBlockStart(maxAscent, baseEmHeight, annotationHeight, lineHeight float64, position RubyPosition, wdm WritingDirectionMode) float64 {
+	if wdm.IsFlippedLines() != (position == RubyPositionUnder) {
+		return math.Min(maxAscent+baseEmHeight, math.Max(0, lineHeight-annotationHeight))
 	}
-	return math.Max(0, maxAscent-baseOver-annotationHeight)
+	return math.Max(0, maxAscent-baseEmHeight-annotationHeight)
 }
 
 // textFragmentMetrics returns a text fragment's font size, the distance from

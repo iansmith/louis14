@@ -31,7 +31,7 @@ import (
 // descent 1.90625, buffer 8 px: rel = 1 + floor(-1.90625) = -1.
 func TestSidewaysEmphasisMarkScreenX(t *testing.T) {
 	g := sidewaysEmphasisGeometry{
-		boxLeft: 100, boxWidth: 17, overAdjust: 1,
+		boxLeft: 100, boxWidth: 17, edgeAdjust: 1,
 		markAscent: 6.09375, markDescent: 1.90625, annotH: 8,
 	}
 	for _, tc := range []struct {
@@ -45,6 +45,55 @@ func TestSidewaysEmphasisMarkScreenX(t *testing.T) {
 		if got := g.screenX(tc.clockwise); got != tc.want {
 			t.Errorf("%s: screenX = %v, want %v", tc.name, got, tc.want)
 		}
+	}
+}
+
+// TestSidewaysEmphasisMarkScreenX_Under: marks on the line-under side.
+// TextPainter::SetEmphasisMark offsets their baseline from the text's by
+// ceil(descent + annotation descent + mark ascent) (core/paint/
+// text_painter.cc:531-532, :544-548 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the fragment is its width B in
+// the line's block direction and the annotation descent is the negated
+// em-height adjustment of its under edge, so the mark baseline is
+// rel = B - underAdjust + ceil(markAscent) from the fragment's over edge.
+// Same fragment and mark as TestSidewaysEmphasisMarkScreenX, with an under
+// adjustment of 1: rel = 17 - 1 + 7 = 23.
+func TestSidewaysEmphasisMarkScreenX_Under(t *testing.T) {
+	g := sidewaysEmphasisGeometry{
+		boxLeft: 100, boxWidth: 17, under: true, edgeAdjust: 1,
+		markAscent: 6.09375, markDescent: 1.90625, annotH: 8,
+	}
+	for _, tc := range []struct {
+		name      string
+		clockwise bool
+		want      float64
+	}{
+		{"clockwise", true, 100 + 17 - 23 + 6.09375 - 8},
+		{"counter-clockwise", false, 100 + 23 - 6.09375},
+	} {
+		if got := g.screenX(tc.clockwise); got != tc.want {
+			t.Errorf("%s: screenX = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// TestSidewaysEmphasisMarkScreenX_Central: on the central baseline the mark
+// buffer is where a ruby annotation of the mark's size is, past the
+// fragment's em height on the marks' side (see sidewaysEmphasisGeometry.
+// screenX). A 17px fragment at L = 100 has its baseline 8px from its left
+// (the line-under side); with an em height of 8.5 over and 7.5 under, an 8px
+// buffer starts at 108 + 8.5 over and ends at 108 - 7.5 under.
+func TestSidewaysEmphasisMarkScreenX_Central(t *testing.T) {
+	g := sidewaysEmphasisGeometry{
+		boxLeft: 100, boxWidth: 17, central: true, emHeight: 8.5,
+		markAscent: 6.09375, markDescent: 1.90625, annotH: 8,
+	}
+	if got := g.screenX(true); got != 116.5 {
+		t.Errorf("over: screenX = %v, want 116.5", got)
+	}
+	g.under, g.emHeight = true, 7.5
+	if got := g.screenX(true); got != 92.5 {
+		t.Errorf("under: screenX = %v, want 92.5", got)
 	}
 }
 
