@@ -72,6 +72,10 @@ type Box struct {
 	// Text's offsets, without their glyphs (visualShapeResult).
 	TextShapeResult *text.ShapeResult
 
+	// AnnotationMetrics is PhysicalFragment.AnnotationMetrics, copied by
+	// fragmentToBox: where an emphasized text box's marks go.
+	AnnotationMetrics text.FontHeight
+
 	// IsVerticalText is true when text should be rendered vertically
 	// (writing-mode is vertical-rl, vertical-lr, sideways-rl, or sideways-lr).
 	IsVerticalText bool
