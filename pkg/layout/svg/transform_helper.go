@@ -307,24 +307,37 @@ func aroundSVGTransformOrigin(style *css.Style, referenceBox geometry.RectF, t g
 // viewport's size), computed only when the result depends on it, as
 // Blink's transform_uses_reference_box_ (TransformHelper::
 // DependsOnReferenceBox) skips it.
+//
+// The x and y of a <use> translate inside all of it (LayoutSVGTransformable
+// Container::UpdateLocalTransform, core/layout/svg/
+// layout_svg_transformable_container.cc:93-96 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func ElementTransform(n SVGNode, style *css.Style, viewport geometry.SizeF) geometry.AffineTransform {
+	if c, ok := n.(*SVGContainer); ok {
+		return c.translated(computeTransform(n, c.transform, style, viewport))
+	}
+	return computeTransform(n, n.LocalTransform(), style, viewport)
+}
+
+// computeTransform is ElementTransform without a <use>'s translation;
+// attribute is n's `transform` attribute (TransformHelper::ComputeTransform).
+func computeTransform(n SVGNode, attribute geometry.AffineTransform, style *css.Style, viewport geometry.SizeF) geometry.AffineTransform {
 	if style == nil {
-		return n.LocalTransform()
+		return attribute
 	}
 	_, specified := style.Properties["transform"]
 	if !specified && !style.HasTransform() {
 		// At most the attribute: identity, or pivoting on a view-box
 		// origin of (0, 0) unless an author origin moves it.
-		local := n.LocalTransform()
 		_, authoredOrigin := style.Properties["transform-origin"]
-		if local.IsIdentity() || (!authoredOrigin && style.UsedTransformBox(css.TransformBoxContextSvg) == css.TransformBoxViewBox) {
-			return local
+		if attribute.IsIdentity() || (!authoredOrigin && style.UsedTransformBox(css.TransformBoxContextSvg) == css.TransformBoxViewBox) {
+			return attribute
 		}
 	}
 	referenceBox := ComputeReferenceBox(n, style, viewport)
 	t := svgCSSTransform(style, css.ApplyTransformOperations(specified), referenceBox)
 	if !specified {
-		t = t.Compose(n.LocalTransform())
+		t = t.Compose(attribute)
 	}
 	return aroundSVGTransformOrigin(style, referenceBox, t)
 }

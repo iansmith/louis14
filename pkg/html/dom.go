@@ -99,6 +99,10 @@ type Node struct {
 	// the disposition drives both style adjustment and the layout object type.
 	LayoutDisposition LayoutDisposition
 
+	// correspondingElement is the element an instance in a <use> element's
+	// shadow tree was copied from; see CorrespondingElement.
+	correspondingElement *Node
+
 	// IsFallbackImage marks the broken-image icon <img> synthesized inside
 	// an alt-text fallback tree; it shows the broken-image resource instead
 	// of loading a source. Mirrors HTMLImageElement::is_fallback_image_

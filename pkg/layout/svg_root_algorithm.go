@@ -274,7 +274,7 @@ func (a svgElementAdapter) SVGChildren() []svg.ElementAdapter {
 		return nil
 	}
 	var out []svg.ElementAdapter
-	for _, c := range a.node.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(a.node) {
 		if c == nil || c.Type != html.ElementNode {
 			continue
 		}

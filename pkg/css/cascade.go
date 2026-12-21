@@ -4193,6 +4193,11 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 		geometryAttrs = []string{"width", "height"}
 	case node.TagName == "image", node.TagName == "rect":
 		geometryAttrs = []string{"x", "y", "width", "height"}
+	case node.TagName == "use":
+		// Its width and height are no properties (SVGUseElement::
+		// CollectExtraStyleForPresentationAttribute, svg_use_element.cc:
+		// 696-702).
+		geometryAttrs = []string{"x", "y"}
 	}
 	for _, attr := range geometryAttrs {
 		val, ok := node.GetAttribute(attr)

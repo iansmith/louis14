@@ -15,8 +15,7 @@ import (
 func renderUsePage(t *testing.T, body string) *image.RGBA {
 	t.Helper()
 	return render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}.r{fill:green}</style>
-<svg width="120" height="120"><defs><rect id="r" class="r" width="20" height="20"/>
-<clipPath id="half" clipPathUnits="objectBoundingBox"><rect width="0.5" height="1"/></clipPath></defs>`+body+`</svg>`, 120, 120)
+<svg width="120" height="120"><defs><rect id="r" class="r" width="20" height="20"/></defs>`+body+`</svg>`, 120, 120)
 }
 
 func TestSVGUse_Paints(t *testing.T) {
@@ -30,7 +29,7 @@ func TestSVGUse_Paints(t *testing.T) {
 		{"position in CSS", `<use href="#r" x="1" style="x: 40px"/>`, [2]int{50, 10}, [2]int{10, 10}},
 		{"inside the transform attribute", `<use href="#r" x="20" transform="scale(2)"/>`, [2]int{70, 30}, [2]int{30, 10}},
 		{"inside a CSS transform", `<use href="#r" x="20" style="transform: scale(2)"/>`, [2]int{70, 30}, [2]int{30, 10}},
-		{"clipped by its box", `<use href="#r" x="40" clip-path="url(#half)"/>`, [2]int{45, 10}, [2]int{55, 10}},
+		{"a percentage of its box", `<use href="#r" x="40" style="transform-box: fill-box; transform: translateX(200%)"/>`, [2]int{90, 10}, [2]int{50, 10}},
 		{"display: contents", `<use href="#r" x="40" style="display: contents"/>`, [2]int{10, 10}, [2]int{50, 10}},
 		{"nested", `<defs><use id="n" href="#r" x="40"/></defs><use href="#n" y="40"/>`, [2]int{50, 50}, [2]int{50, 10}},
 		{"an <svg>", `<defs><svg id="s" width="10" height="10"><rect class="r" width="50" height="50"/></svg></defs><use href="#s" x="40"/>`, [2]int{45, 5}, [2]int{55, 5}},
@@ -55,9 +54,10 @@ func TestSVGUse_PaintsNothing(t *testing.T) {
 	}
 }
 
-// A <use> counts toward the bounding box of its parent where it paints.
+// A <use> counts toward the bounding box of its parent where it paints: the
+// group's box is 80px wide.
 func TestSVGUse_BoxPropagatesToGroup(t *testing.T) {
-	img := renderUsePage(t, `<g clip-path="url(#half)"><rect width="10" height="20" class="r"/><use href="#r" x="60"/></g>`)
-	wantPixel(t, img, 5, 10, canvasGreen, "the left half of the group's 80px")
-	wantPixel(t, img, 70, 10, canvasWhite, "the right half")
+	img := renderUsePage(t, `<g style="transform-box: fill-box; transform: translateX(50%)"><rect width="10" height="20" class="r"/><use href="#r" x="60"/></g>`)
+	wantPixel(t, img, 45, 10, canvasGreen, "the group moved by 40px")
+	wantPixel(t, img, 35, 10, canvasWhite, "left of the group")
 }

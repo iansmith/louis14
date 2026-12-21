@@ -201,10 +201,9 @@ func (r *pseudoStyleRequest) takes(rulePseudo string) (ofDescendants, ok bool) {
 // part of the selector, matched from the pseudo-element.
 func (c *elementRuleCollector) matchAncestors(rule *Rule) (Rule, bool) {
 	frame := c.frame
-	for ancestor := c.element.Parent; ancestor != nil; ancestor = ancestor.Parent {
+	for ancestor := parentElement(c.element); ancestor != nil; ancestor = parentElement(ancestor) {
 		// The frames go along the flat tree, which has every ancestor of the
-		// element that has a style, and more. A node without a frame, the
-		// document, keeps the search where it is.
+		// element that has a style, and more.
 		ancestorFrame := frame.ancestorFrame(ancestor)
 		if ancestorFrame != nil {
 			frame = ancestorFrame
@@ -254,9 +253,12 @@ func (c *elementRuleCollector) sortAndTransferMatchedRules(layerOrder []string) 
 // layerOrder their layer order (buildLayerOrder). The callers' cascade
 // passes read c.result with that one layer order: they assume one group.
 func matchAuthorRules(c *elementRuleCollector, documentSheets []*Stylesheet, layerOrder []string) {
-	// The rules of the document's sheets stop at the shadow boundary. The
-	// sheets of a shadow tree are not collected yet.
-	if c.element.IsInShadowTree() {
+	// The rules of the document's sheets stop at the shadow boundary, except
+	// for the copies a <use> makes: they take the rules of the tree the
+	// original is in (ScopedResolverFor, core/css/resolver/style_resolver.cc:
+	// 659-672 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The sheets of a
+	// shadow tree are not collected yet.
+	if scope := c.element.OriginatingTreeScope(); scope != nil && scope.RootNode().IsShadowRoot() {
 		return
 	}
 	matchElementScopeRules(c, documentSheets, layerOrder)

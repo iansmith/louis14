@@ -264,8 +264,10 @@ func isFieldSetOrMediaElement(element *html.Node) bool {
 // The text-decoration resets and foreignObject / text blockification are
 // not ported.
 func AdjustStyleForSvgElement(element *html.Node, style *Style) {
-	isSVGRoot := element.TagName == "svg" &&
-		(element.Parent == nil || element.Parent.NamespaceURI() != html.SVGNamespaceURI)
+	// SVGElement::IsOutermostSVGSVGElement (core/svg/svg_element.cc:116-140 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a copy in the shadow tree of
+	// a <use> has that as its parent.
+	isSVGRoot := element.TagName == "svg" && !element.ParentOrShadowHostElement().IsSVGElement()
 	if !isSVGRoot {
 		style.Set("position", "static")
 	}

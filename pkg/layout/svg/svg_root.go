@@ -445,14 +445,7 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 		}
 		return vc
 	}
-	container := NewSVGContainer(tag)
-	container.Viewport = lengthCtx.ViewportSize()
-	if styleResolver != nil {
-		container.Style = styleResolver(elt)
-	}
-	if v, ok := elt.Attribute("transform"); ok {
-		container.SetSVGTransform(ParseSVGTransform(v))
-	}
+	container := newSVGElementContainer(elt, lengthCtx, styleResolver)
 	for _, child := range elt.SVGChildren() {
 		if c := buildSVGTreeWithResources(child, lengthCtx, styleResolver, resources); c != nil {
 			container.AppendChild(c)
@@ -569,23 +562,9 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 		}
 		return vc
 	}
-	// Default: a plain SVG container (covers <g>, and falls back to
-	// the structural shell for any tag we don't yet recognize). The
-	// `transform` attribute is parsed unconditionally — only `<g>`
-	// (and a handful of other transformable elements) accept it per
-	// SVG 1.1 §7.6, but parsing it on unrecognized tags is harmless
-	// (the value is the identity if absent) and keeps the dispatch
-	// flat. Mirrors how Blink's LayoutSVGTransformableContainer reads
-	// the attribute via SVGTransformList::Parse without filtering by
-	// element type.
-	container := NewSVGContainer(tag)
-	container.Viewport = lengthCtx.ViewportSize()
-	if styleResolver != nil {
-		container.Style = styleResolver(elt)
-	}
-	if v, ok := elt.Attribute("transform"); ok {
-		container.SetSVGTransform(ParseSVGTransform(v))
-	}
+	// Default: a plain SVG container (covers <g> and <use>, and falls back
+	// to the structural shell for any tag we don't yet recognize).
+	container := newSVGElementContainer(elt, lengthCtx, styleResolver)
 	for _, child := range elt.SVGChildren() {
 		if c := BuildSVGTree(child, lengthCtx, styleResolver); c != nil {
 			container.AppendChild(c)

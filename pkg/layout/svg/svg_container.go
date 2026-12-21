@@ -255,6 +255,12 @@ type SVGContainer struct {
 	// (ElementTransform).
 	transform geometry.AffineTransform
 
+	// additionalTranslation is the x and y of a <use>, inside its transform.
+	// Mirrors LayoutSVGTransformableContainer::additional_translation_
+	// (core/layout/svg/layout_svg_transformable_container.cc:76-97 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	additionalTranslation geometry.PointF
+
 	// Children are the SVG children of this container in DOM order.
 	Children []SVGNode
 
@@ -274,6 +280,31 @@ func NewSVGContainer(tagName string) *SVGContainer {
 		TagName:   tagName,
 		transform: geometry.Identity(),
 	}
+}
+
+// newSVGElementContainer constructs the container of elt, an element without
+// a node type of its own: its style, its `transform` attribute and, for a
+// <use>, its position. The caller appends the children.
+//
+// `transform` is parsed on every tag. Only <g> and a handful of other
+// elements accept it (SVG 1.1 §7.6), but it is the identity where it is
+// absent.
+func newSVGElementContainer(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) *SVGContainer {
+	c := NewSVGContainer(elt.TagName())
+	c.Viewport = lengthCtx.ViewportSize()
+	if styleResolver != nil {
+		c.Style = styleResolver(elt)
+	}
+	if v, ok := elt.Attribute("transform"); ok {
+		c.SetSVGTransform(ParseSVGTransform(v))
+	}
+	if c.TagName == "use" {
+		c.additionalTranslation = geometry.PointF{
+			X: geometryLength(elt, c.Style, "x", LengthModeWidth, lengthCtx),
+			Y: geometryLength(elt, c.Style, "y", LengthModeHeight, lengthCtx),
+		}
+	}
+	return c
 }
 
 // SetSVGTransform sets the parsed SVG `transform` attribute on the
@@ -426,12 +457,18 @@ func layoutSVGHiddenContainer(children []SVGNode, info SVGLayoutInfo) SVGLayoutR
 	return SVGLayoutResult{HasViewportDependence: layoutSVGChildren(children, info).HasViewportDependence}
 }
 
-// LocalTransform returns the container's SVG `transform` attribute. A
-// specified CSS `transform` replaces it at paint time (ElementTransform);
-// callers that walk the tree without a painter — e.g. bbox accumulation —
-// see only the attribute (LOU-648 moves it into the cascade).
+// LocalTransform returns the container's SVG `transform` attribute, and the
+// translation of a <use>. A specified CSS `transform` replaces the attribute
+// at paint time (ElementTransform); callers that walk the tree without a
+// painter — e.g. bbox accumulation — see only the attribute (LOU-648 moves it
+// into the cascade).
 func (c *SVGContainer) LocalTransform() geometry.AffineTransform {
-	return c.transform
+	return c.translated(c.transform)
+}
+
+// translated adds the translation of a <use> to t, its own transform.
+func (c *SVGContainer) translated(t geometry.AffineTransform) geometry.AffineTransform {
+	return t.Compose(geometry.Translate(c.additionalTranslation.X, c.additionalTranslation.Y))
 }
 
 // UpdateSVGLayout walks children and caches the union of their object and
