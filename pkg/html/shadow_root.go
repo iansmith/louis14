@@ -34,6 +34,9 @@ type ShadowRoot struct {
 	host               *Node
 	mode               ShadowRootMode
 	slotAssignmentMode SlotAssignmentMode
+	// slotAssignment is nil until the root's slot assignment is first
+	// asked for; see GetSlotAssignment.
+	slotAssignment *SlotAssignment
 
 	isDeclarativeShadowRoot bool
 	delegatesFocus          bool
@@ -72,6 +75,35 @@ func (s *ShadowRoot) IsNamedSlotting() bool {
 }
 func (s *ShadowRoot) IsManualSlotting() bool {
 	return s.slotAssignmentMode == SlotAssignmentModeManual
+}
+
+// GetSlotAssignment returns the root's slot assignment, creating it the
+// first time. Mirrors ShadowRoot::GetSlotAssignment and EnsureSlotAssignment
+// (core/dom/shadow_root.h:118-121, core/dom/shadow_root.cc:118-122 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *ShadowRoot) GetSlotAssignment() *SlotAssignment {
+	if s.slotAssignment == nil {
+		s.slotAssignment = &SlotAssignment{owner: s}
+	}
+	return s.slotAssignment
+}
+
+// HasSlotAssignment mirrors ShadowRoot::HasSlotAssignment
+// (core/dom/shadow_root.h:123 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Blink creates the slot assignment when a slot is first inserted in the
+// root; here it exists once Document.RecalcSlotAssignments, or a caller of
+// GetSlotAssignment, has reached the root, whether or not it has a slot.
+func (s *ShadowRoot) HasSlotAssignment() bool { return s.slotAssignment != nil }
+
+// AssignedSlotFor returns the slot of the root that n, a child of the host,
+// would be assigned to as the shadow tree is now. Mirrors
+// ShadowRoot::AssignedSlotFor (core/dom/shadow_root.cc:124-128 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *ShadowRoot) AssignedSlotFor(n *Node) *Node {
+	if s.slotAssignment == nil {
+		return nil
+	}
+	return s.slotAssignment.FindSlot(n)
 }
 
 // IsDeclarativeShadowRoot mirrors core/dom/shadow_root.h:178 @
@@ -197,10 +229,7 @@ func (n *Node) ParentOrShadowHostElement() *Node {
 	if root := parent.AsShadowRoot(); root != nil {
 		return root.host
 	}
-	if parent.Type != ElementNode || parent.isDocumentNode() {
-		return nil
-	}
-	return parent
+	return parent.asElement()
 }
 
 // IsInShadowTree mirrors Node::IsInShadowTree (core/dom/node.h:817 @

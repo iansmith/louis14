@@ -137,3 +137,55 @@ func TestSlotNestedInFallback(t *testing.T) {
 		t.Error("a node assigned to a hidden slot keeps its stored style")
 	}
 }
+
+// A slot that is a child of a nested host with no slot for it is out of the
+// flat tree, and so are the nodes the outer host assigns to it: they lose
+// their stored style with the slot (HTMLSlotElement::DetachLayoutTree,
+// core/html/html_slot_element.cc:416-437 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSlotOutsideFlatTreeDetachesAssignedNodes(t *testing.T) {
+	d := newModelDocument()
+	x := appendElement(d.div, "b", "x")
+	outerRoot := attachOpenShadow(t, d.Document, d.div)
+	inner := appendElement(outerRoot.RootNode(), "div", "inner")
+	slot := appendElement(appendElement(inner, "p", "wrap"), "slot", "slot")
+	attachOpenShadow(t, d.Document, inner)
+
+	x.ComputedStyle = "style"
+	running := d.runningOn(x, "x")
+	d.frame(1)
+	d.RecalcSlotAssignments()
+
+	wantNode(t, "x.AssignedSlot()", x.AssignedSlot(), slot)
+	wantNode(t, "FlatTreeTraversalParent of the nested host's unassigned child", FlatTreeTraversalParent(slot.Parent), nil)
+	if FlatTreeTraversalContains(d.div, x) {
+		t.Error("a node assigned to a slot outside the flat tree is in the flat tree")
+	}
+	wantPlayState(t, &running.Animation, AnimationPlayStateIdle)
+	if x.ComputedStyle != nil {
+		t.Error("a node assigned to a slot outside the flat tree keeps its stored style")
+	}
+}
+
+// A slot moved out of its shadow tree stops supporting assignment at once,
+// whatever the latest slot assignment gave it: it is an ordinary element
+// again, and the node it held is unassigned at the next recalc
+// (HTMLSlotElement::RemovedFrom clears the assigned nodes, core/html/
+// html_slot_element.cc:536-542 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// louis14 has no removal hook, so AssignedNodes checks SupportsAssignment).
+func TestSlotMovedOutOfShadowTree(t *testing.T) {
+	s := newShadowTestTree(t, `<div id=host><b id=b></b></div><div id=plain></div>`)
+	s.attach("host", `<slot id=slot><i id=fallback></i></slot>`)
+	s.doc.RecalcSlotAssignments()
+	slot, b, plain := s.node("slot"), s.node("b"), s.node("plain")
+	wantNodes(t, "AssignedNodes() in the shadow tree", slot.AssignedNodes(), []*Node{b})
+
+	plain.AddChild(slot.Parent.RemoveChild(slot))
+	wantNodes(t, "AssignedNodes() in the document tree", slot.AssignedNodes(), nil)
+	wantNodes(t, "the moved slot's flat tree children", FlatTreeTraversalChildrenOf(slot), s.nodes("fallback"))
+	wantNode(t, "FlatTreeTraversalParent of the moved slot's child", FlatTreeTraversalParent(s.node("fallback")), slot)
+
+	s.doc.RecalcSlotAssignments()
+	wantNode(t, "b.AssignedSlot() after the recalc", b.AssignedSlot(), nil)
+	wantNode(t, "FlatTreeTraversalParent(b) after the recalc", FlatTreeTraversalParent(b), nil)
+}

@@ -164,6 +164,19 @@ type Node struct {
 	// Node::tree_scope_ on each node (core/dom/node.h:1437 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	treeScope *TreeScope
+
+	// flatTreeNodeData is the node's place in the flat tree as a slot's
+	// assigned node, written by slot assignment; nil on a node that was
+	// never assigned. Blink keeps it in NodeRareData
+	// (Node::GetFlatTreeNodeData, core/dom/node.cc:1786-1791 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). CloneNode does not copy it.
+	flatTreeNodeData *FlatTreeNodeData
+
+	// slot holds, on a <slot> that slot assignment has visited, the
+	// members of HTMLSlotElement; nil on any other node. Read it through
+	// AssignedNodes and FlatTreeTraversalChildrenOf. CloneNode does not copy
+	// it.
+	slot *htmlSlotElement
 }
 
 // Namespace URIs an element can carry (HTML §2.1.3 "Namespaces"). Mirror
