@@ -235,3 +235,18 @@ onload = function () {
 		t.Errorf("the frame view's scroll offset = %+v, want %+v", got, want)
 	}
 }
+
+// documentElement is the document's element child, whatever its name.
+func TestDocumentElementOfSVGDocument(t *testing.T) {
+	doc, err := html.ParseDocument(`<svg xmlns="http://www.w3.org/2000/svg"><script>
+		document.documentElement.setAttribute("width", "50")</script></svg>`, "image/svg+xml", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Root.Children[0].Attributes["width"]; got != "50" {
+		t.Errorf("width = %q, want 50", got)
+	}
+}

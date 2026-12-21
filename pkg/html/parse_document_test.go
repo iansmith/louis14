@@ -27,6 +27,8 @@ func TestParseDocument(t *testing.T) {
 		// No start tag closes another element, and an end tag closes its own.
 		{"XML paragraphs and list items", `<html><body><p><div>a</div>b</p><li><li>c</li>d</li></body></html>`, "text/xml",
 			`document(html(body(p(div("a") "b") li(li("c") "d"))))`},
+		{"XML void element names", `<html><body><br>x</br>y<br/>z</body></html>`, "text/xml", `document(html(body(br("x") "y" br "z")))`},
+		{"XML empty script and style", `<html><head><script src="a.js"/><style/></head><body>b</body></html>`, "text/xml", `document(html(head(style) body("b")))`},
 		{"XML nested body", "<html><body><div><body>a</body>b</div></body>c</html>\n", "text/xml",
 			`document(html(body(div(body("a") "b")) "c"))`},
 	} {
@@ -50,5 +52,35 @@ func TestParseDocumentPreNewline(t *testing.T) {
 		if got := doc.Root.ElementByID("p").Children[0].RawText; got != want {
 			t.Errorf("%s: the pre holds %q, want %q", mimeType, got, want)
 		}
+	}
+}
+
+// The character data of an XML <style>: comments go, references are decoded,
+// and a CDATA section is literal text.
+func TestParseDocumentXMLStyle(t *testing.T) {
+	for _, tc := range []struct{ src, mimeType, want string }{
+		{`<!-- a -->p &gt; b {}`, "text/xml", `p > b {}`},
+		{`<![CDATA[ <!-- p &gt; b {} --> ]]>`, "text/xml", ` <!-- p &gt; b {} --> `},
+		{`/*<![CDATA[*/ p {} /*]]>*/`, "text/xml", `/**/ p {} /**/`},
+		{`<!-- p {} -->`, "text/html", `<!-- p {} -->`},
+	} {
+		doc, err := ParseDocument(`<html><head><style id="s">`+tc.src+`</style></head><body></body></html>`, tc.mimeType, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := doc.Root.ElementByID("s").Children[0].Text; got != tc.want {
+			t.Errorf("%s as %s: %q, want %q", tc.src, tc.mimeType, got, tc.want)
+		}
+	}
+}
+
+// A fragment is HTML, whatever it starts with.
+func TestParseFragmentWithXMLProlog(t *testing.T) {
+	nodes, err := ParseFragment(`<?xml version="1.0"?>hello <b>x</b> world`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(nodes) != 3 || nodes[0].Text != "hello " || nodes[2].Text != " world" {
+		t.Errorf("%d nodes, want the two texts and the element", len(nodes))
 	}
 }
