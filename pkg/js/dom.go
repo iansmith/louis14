@@ -734,6 +734,12 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return vm.ToValue(e.removeChildFn())
 	case "insertBefore":
 		return vm.ToValue(e.insertBeforeFn())
+	case "content":
+		// HTMLTemplateElement::content (html_template_element.idl).
+		if content := e.node.TemplateContent(); content != nil {
+			return e.ctx.elementProxy(content)
+		}
+		return goja.Undefined()
 	case "innerHTML":
 		return vm.ToValue(e.node.Serialize())
 	case "outerHTML":
@@ -1301,6 +1307,8 @@ func (e *elementAccessor) Has(key string) bool {
 			"script", "select", "source", "style", "textarea", "ul")
 	case "value":
 		return e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
+	case "content":
+		return e.isHTMLElement("template")
 	case "contentDocument":
 		return e.isHTMLElement("iframe", "frame", "object", "embed")
 	case "contentWindow":

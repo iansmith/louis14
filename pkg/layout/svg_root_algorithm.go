@@ -201,15 +201,11 @@ type treeScopeWalker struct {
 	roots   map[*html.Node]*svg.SVGRoot
 }
 
-// walk visits the elements under n in tree order, skipping <template>
-// content, which is not in the document's tree (TreeScope::getElementById
-// does not see it), and registers the first element with each id.
+// walk visits the elements under n in tree order and registers the first
+// element with each id.
 func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 	st := parent
 	if n.Type == html.ElementNode {
-		if n.TagName == "template" && !parent.inSVG {
-			return
-		}
 		elt := svgElementAdapter{node: n}
 		if n.TagName == "svg" {
 			st.inSVG = true

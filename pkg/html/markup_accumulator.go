@@ -159,7 +159,7 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, contextNames
 }
 
 func (a *markupAccumulator) serializeChildren(node *Node, contextNamespace string, prefixes map[string]string) {
-	for _, child := range node.Children {
+	for _, child := range node.ContentContainer().Children {
 		a.serializeNodeWithNamespaces(child, contextNamespace, prefixes)
 	}
 }

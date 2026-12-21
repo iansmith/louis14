@@ -115,9 +115,11 @@ func (e *elementAccessor) insertBeforeFn() func(call goja.FunctionCall) goja.Val
 	}
 }
 
-// setInnerHTML parses the HTML string and replaces the node's children.
+// setInnerHTML parses the HTML string and replaces the node's children, or a
+// <template>'s contents.
 func (e *elementAccessor) setInnerHTML(htmlStr string) {
-	e.ctx.doc.RemoveChildren(e.node)
+	container := e.node.ContentContainer()
+	e.ctx.doc.RemoveChildren(container)
 
 	if htmlStr == "" {
 		return
@@ -131,8 +133,8 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 
 	// Adopt all parsed children
 	for _, child := range children {
-		child.Parent = e.node
-		e.node.Children = append(e.node.Children, child)
+		child.Parent = container
+		container.Children = append(container.Children, child)
 		e.ctx.parseEventHandlerAttributes(child)
 	}
 }
