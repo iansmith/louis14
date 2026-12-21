@@ -283,11 +283,14 @@ func AdjustStyleForSvgElement(element *html.Node, style *Style) {
 	setDisplay(style, DisplayNone)
 }
 
-// isDocumentElement reports whether element is the document's root <html>
-// element (element->GetDocument().documentElement() == element). louis14
-// parses fragments without an implicit <html>; their top-level elements
-// are not document elements.
+// isDocumentElement reports whether element is the document's root element
+// (element->GetDocument().documentElement() == element): the child of the
+// document node, whatever its name. louis14 parses fragments without an
+// implicit <html>; their top-level elements are not document elements.
 func isDocumentElement(element *html.Node) bool {
+	if element != nil && element.Parent != nil && element.Parent.TagName == "document" {
+		return true
+	}
 	return element != nil && element.TagName == "html" &&
 		element.NamespaceURI() == html.XHTMLNamespaceURI &&
 		(element.Parent == nil || (!element.Parent.IsShadowRoot() &&

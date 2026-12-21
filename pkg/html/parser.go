@@ -76,7 +76,7 @@ func (p *Parser) Parse() (*Document, error) {
 			// raw content. In fragment mode, treat them as DOM nodes.
 			if !p.fragmentMode {
 				if token.TagName == "script" {
-					content := p.tokenizer.ReadRawUntil("script")
+					content := p.readRawText(token)
 					// HTML §4.12.1: only `type=""`, `type="text/javascript"`,
 					// or a JavaScript MIME-type subset cause the script to
 					// be executed. Other types (`text/html`,
@@ -216,19 +216,10 @@ func (p *Parser) Parse() (*Document, error) {
 				// StyleElement::ProcessStyleSheet (core/html/
 				// html_style_element.cc:71-82 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				styleText := p.tokenizer.ReadRawUntil("style")
-				if p.isXML {
-					// In XML/XHTML, <style> content is element text, so the
-					// XML processor strips whole comments — delimiters AND
-					// the prose inside them — before the CSS parser ever
-					// sees it. (In HTML, <style> is rawtext and only the
-					// CDO/CDC `<!--`/`-->` delimiters are stripped by the
-					// CSS tokenizer, leaving any prose between them.) Mirror
-					// the XML processor so a `<!-- note -->` between two
-					// rules can't contaminate the following selector.
-					styleText = stripXMLComments(styleText)
+				styleText := p.readRawText(token)
+				if !p.isXML {
+					styleText = stripCDATA(styleText)
 				}
-				styleText = stripCDATA(styleText)
 				node.AppendTextWithRaw(styleText, styleText)
 				continue
 			}
@@ -279,7 +270,8 @@ func (p *Parser) Parse() (*Document, error) {
 			// with-trailing-solidus). louis14 honours it there too,
 			// except on the html, head and body, which the insertion
 			// modes need open.
-			if !p.isSelfClosing(token.TagName) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
+			// In XML the flag alone decides.
+			if (p.isXML || !p.isSelfClosing(token.TagName)) && (!token.SelfClosing || p.staysOpenWhenSelfClosing(node)) {
 				// Push onto stack to become new parent
 				p.push(node)
 			}
@@ -1237,8 +1229,9 @@ func Parse(html string) (*Document, error) {
 // (SVGImage::DataChanged, core/svg/graphics/svg_image.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Interim: louis14 has no XML
 // tree builder, so this runs the HTML parser in XML mode with no implied
-// html/head/body (isXML); its other HTML tree-building rules still
-// apply. Scripts are collected into Document.Scripts, never run here.
+// html/head/body (isXML). It still lowercases tag names and reads script
+// and style as raw text. Scripts are collected into Document.Scripts, never
+// run here.
 func ParseSVGDocument(content string) (*Document, error) {
 	parser := NewParser(content)
 	parser.isXML = true
@@ -1293,6 +1286,7 @@ func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFe
 // leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
 	parser := NewParser(htmlContent)
+	parser.isXML = false // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
 	doc, err := parser.Parse()
 	if err != nil {
@@ -1342,34 +1336,46 @@ func looksLikeXML(s string) bool {
 	return strings.HasPrefix(s, "<?xml")
 }
 
-// stripXMLComments removes whole XML comments (`<!-- … -->`, delimiters and the
-// content between them) from XML/XHTML <style> element text. An unterminated
-// comment consumes to end-of-string, matching the XML well-formedness rule
-// that an open comment must be closed (XML 1.0 §2.5).
-func stripXMLComments(s string) string {
-	const open, closeTag = "<!--", "-->"
-	if !strings.Contains(s, open) {
-		return s // common case: no comments, avoid the Builder allocation
+// readRawText reads the content of the script or style element that token
+// starts, through its end tag. In HTML it is raw text (HTML §13.2.6.2); in
+// XML it is the element's character data, and an empty-element tag has none.
+func (p *Parser) readRawText(token Token) string {
+	if !p.isXML {
+		return p.tokenizer.ReadRawUntil(token.TagName)
 	}
-	var b strings.Builder
-	for {
-		before, rest, found := strings.Cut(s, open)
-		b.WriteString(before)
-		if !found {
-			break
-		}
-		_, after, closed := strings.Cut(rest, closeTag)
-		if !closed {
-			// Unterminated comment: drop the remainder.
-			break
-		}
-		s = after
+	if token.SelfClosing {
+		return ""
 	}
-	return b.String()
+	return xmlCharacterData(p.tokenizer.ReadRawUntil(token.TagName))
 }
 
-// stripCDATA removes XHTML CDATA markers from style content.
-// XHTML documents wrap CSS in <![CDATA[ ... ]]> sections.
+// xmlCharacterData returns the character data of the XML content s, which
+// holds no elements: comments are dropped, CDATA sections are literal text
+// (XML 1.0 §2.4, §2.5, §2.7) and references are decoded everywhere else. A
+// comment or CDATA section that is not closed takes the rest of s.
+func xmlCharacterData(s string) string {
+	const comment, cdata = "<!--", "<![CDATA["
+	var b strings.Builder
+	for {
+		i, j := strings.Index(s, comment), strings.Index(s, cdata)
+		switch {
+		case i < 0 && j < 0:
+			b.WriteString(gohtml.UnescapeString(s))
+			return b.String()
+		case j < 0 || (i >= 0 && i < j):
+			b.WriteString(gohtml.UnescapeString(s[:i]))
+			_, s, _ = strings.Cut(s[i+len(comment):], "-->")
+		default:
+			b.WriteString(gohtml.UnescapeString(s[:j]))
+			var literal string
+			literal, s, _ = strings.Cut(s[j+len(cdata):], "]]>")
+			b.WriteString(literal)
+		}
+	}
+}
+
+// stripCDATA removes the CDATA markers around the content of an HTML
+// document's <style>, which some XHTML pages served as HTML have.
 func stripCDATA(s string) string {
 	// CDATA delimiters may be surrounded by whitespace inside the
 	// rawtext block; trim ONLY enough whitespace to find them, not the

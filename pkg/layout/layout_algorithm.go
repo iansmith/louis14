@@ -66,6 +66,14 @@ type LayoutContext struct {
 	// the context. Empty outside an SVG image.
 	SVGRootContainerSize geometry.PhysicalSize
 
+	// SVGRootFillsFrame is set for an SVG document in an <object> or
+	// <embed>: its document-element <svg> takes the size of the frame
+	// (LayoutSVGRoot::IsEmbeddedThroughFrameContainingSVGDocument,
+	// core/layout/svg/layout_svg_root.cc:117-135 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whatever its own
+	// properties say. Not so in an <iframe>.
+	SVGRootFillsFrame bool
+
 	// HideScrollbars is Blink's Settings::GetHideScrollbars, a setting of
 	// the page and so of every document in it: no scrollable area, the
 	// view's included, has scrollbars (PaintLayerScrollableArea::

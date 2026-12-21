@@ -194,9 +194,10 @@ func GetWellKnownMIMETypeFromFile(path string) string {
 }
 
 // IsXMLMIMEType reports whether mimeType is XML: text/xml, application/xml,
-// or a type with the +xml suffix. Mirrors MIMETypeRegistry::IsXMLMIMEType,
-// which DocumentInit::ComputeDocumentType asks (core/dom/document_init.cc:
-// 154-219 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// or a type with the +xml suffix. Mirrors MIMETypeRegistry::IsXMLMIMEType
+// (platform/network/mime/mime_type_registry.cc:190-244 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), except its check of the
+// characters before the suffix.
 func IsXMLMIMEType(mimeType string) bool {
 	mimeType = strings.ToLower(mimeType)
 	return mimeType == "text/xml" || mimeType == "application/xml" || strings.HasSuffix(mimeType, "+xml")

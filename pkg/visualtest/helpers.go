@@ -247,7 +247,7 @@ func RenderHTMLFile(htmlPath, outputPath string, width, height int) error {
 		return fmt.Errorf("failed to read HTML file: %w", err)
 	}
 
-	return RenderHTMLToFile(string(htmlContent), outputPath, width, height)
+	return RenderHTMLToFileWithSettings(string(htmlContent), outputPath, width, height, "", documentSettings(htmlPath))
 }
 
 // documentSettings is the Settings a document of the WPT corpus renders

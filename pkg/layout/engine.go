@@ -426,9 +426,10 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so the fetchers stay
 // document-agnostic. Returns the root layout result, or nil if layout fails.
 //
-// scrollbarsOff is set when the frame's owner element turns the frame's
-// scrollbars off (frameOwnerScrollbarsOff).
-func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHeight float64, scrollbarsOff bool) *NestedDocumentResult {
+// owner is the frame's owner element: it may turn the frame's scrollbars off
+// (frameOwnerScrollbarsOff), and an <object> or <embed> sizes the root of an
+// SVG document (SVGRootFillsFrame).
+func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) *NestedDocumentResult {
 	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, ctx.ImageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
 
 	rootElement := findRootElement(doc.Root)
@@ -458,7 +459,8 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		FontConfig:      ctx.FontConfig,
 
 		HideScrollbars:                ctx.HideScrollbars,
-		FrameViewCannotHaveScrollbars: scrollbarsOff,
+		FrameViewCannotHaveScrollbars: frameOwnerScrollbarsOff(owner),
+		SVGRootFillsFrame:             owner != nil && (owner.TagName == "object" || owner.TagName == "embed"),
 		FrameAncestorURLs:             ctx.FrameAncestorURLs,
 	}
 	if doc.Source.URL != "" {

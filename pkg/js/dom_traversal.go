@@ -96,11 +96,12 @@ func (e *elementAccessor) previousElementSibling() goja.Value {
 	return goja.Null()
 }
 
-// documentElement returns the <html> element child of document, a Document
-// node, or nil.
+// documentElement returns the element child of document, a Document node,
+// or nil: an <html>, or whatever element an XML document has
+// (Document::documentElement).
 func documentElement(document *html.Node) *html.Node {
 	for _, child := range document.Children {
-		if child.Type == html.ElementNode && child.TagName == "html" {
+		if child.Type == html.ElementNode {
 			return child
 		}
 	}
