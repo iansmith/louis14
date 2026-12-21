@@ -59,3 +59,49 @@ func TestUserAgentShadowRootInAuthorShadowTree(t *testing.T) {
 		}
 	}
 }
+
+// The shadow trees that elements scheduled are made by
+// Document::ProcessScheduledShadowTreeCreationsNow (core/dom/document.cc:
+// 10117-10126 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): once for an
+// element however often it was scheduled (:10090-10092, a set), and those
+// scheduled while it runs wait for the next call (it empties the set first).
+func TestProcessScheduledShadowTreeCreationsNow(t *testing.T) {
+	doc := editingTestDoc(t, `<ul id=host><li id=light>a</li></ul><ul id=later></ul>`)
+	host := doc.Root.ElementByID("host")
+	light := doc.Root.ElementByID("light")
+	later := doc.Root.ElementByID("later")
+
+	doc.ProcessScheduledShadowTreeCreationsNow() // nothing scheduled
+
+	var made []*Node
+	var ensure func(d *Document, element *Node)
+	ensure = func(d *Document, element *Node) {
+		made = append(made, element)
+		ensureUserAgentShadow(t, d, element, "slot", "ua-slot")
+		if element == host {
+			d.ScheduleShadowTreeCreation(later, ensure)
+		}
+	}
+	doc.ScheduleShadowTreeCreation(host, ensure)
+	doc.ScheduleShadowTreeCreation(host, func(*Document, *Node) {
+		t.Error("an element scheduled twice did not keep the function it was first scheduled with")
+	})
+	if host.GetShadowRoot() != nil {
+		t.Fatal("scheduling made the shadow tree")
+	}
+
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made by the first call", made, []*Node{host})
+	if later.GetShadowRoot() != nil {
+		t.Error("an element scheduled during the call got its shadow tree in the same call")
+	}
+	// The tree is there for the slot assignment that follows.
+	doc.RecalcSlotAssignments()
+	if slot := light.AssignedSlot(); slot == nil || slot.ContainingShadowRoot() != host.UserAgentShadowRoot() {
+		t.Errorf("the host's child is assigned to %s, want the slot of the user-agent shadow tree", nodeLabel(slot))
+	}
+
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made after the later calls", made, []*Node{host, later})
+}
