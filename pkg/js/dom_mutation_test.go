@@ -486,3 +486,41 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 		t.Errorf("after inserting: target has %d children, the root %d; want 2 and 0", len(target.Children), len(root.RootNode().Children))
 	}
 }
+
+// replaceChild and replaceWith given the replaced node itself, its next
+// sibling or a node that is not a child (ContainerNode::ReplaceChild,
+// core/dom/container_node.cc:672-851; Node::replaceWith with
+// FindViableNextSibling, core/dom/node.cc:857-866 and :1293-1310;
+// CheckReferenceChildParent, container_node.cc:144-162 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestReplaceChildAndReplaceWithEdgeCases(t *testing.T) {
+	const markup = `<div id="p"><a></a><b></b><c></c></div><i id="o"></i>`
+	const setup = `
+		var p = document.getElementById("p"), o = document.getElementById("o");
+		var a = p.children[0], b = p.children[1], c = p.children[2], x = document.createElement("x");
+		function tags() { return Array.prototype.map.call(p.childNodes, function(n) { return n.nodeType === 3 ? JSON.stringify(n.data) : n.tagName; }).join(); }
+		function thrown(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+	`
+	for _, tc := range []struct{ name, script, want string }{
+		{"replaceChild with itself", `log(p.replaceChild(b, b) === b); log(tags())`, "true;A,B,C;"},
+		{"replaceChild with the next sibling", `log(p.replaceChild(c, b) === b); log(tags() + "," + b.parentNode)`, "true;A,C,null;"},
+		{"replaceChild with the previous sibling", `p.replaceChild(a, b); log(tags())`, "A,C;"},
+		{"replaceChild of a node that is not a child", `log(thrown(function() { p.replaceChild(x, o); })); log(tags() + "," + x.parentNode + "," + (o.parentNode !== null));
+			var f = document.createDocumentFragment(); f.appendChild(x);
+			log(thrown(function() { p.replaceChild(f, o); }) + "," + f.childNodes.length);
+			log(thrown(function() { p.replaceChild(c, x); }) + "," + tags())`,
+			"NotFoundError;A,B,C,null,true;NotFoundError,1;NotFoundError,A,B,C;"},
+		// Node replaceChild(Node node, Node child): child is not nullable
+		// (core/dom/node.idl:79).
+		{"replaceChild of null", `log(thrown(function() { p.replaceChild(x, null); })); log(tags())`, "TypeError;A,B,C;"},
+		{"replaceWith itself", `b.replaceWith(b); log(tags())`, "A,B,C;"},
+		{"replaceWith another and itself", `b.replaceWith(x, "t", b); log(tags())`, `A,X,"t",B,C;`},
+		{"replaceWith the next sibling", `b.replaceWith(c); log(tags())`, "A,C;"},
+		{"replaceWith every next sibling", `a.replaceWith(c, b, a); log(tags())`, "C,B,A;"},
+		{"replaceWith a node twice", `b.replaceWith(x, a, x); log(tags())`, "A,X,C;"},
+	} {
+		if got := runMarkupScript(t, New(), markup, setup+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}

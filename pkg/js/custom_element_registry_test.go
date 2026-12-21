@@ -62,6 +62,47 @@ func TestCustomElementUpgrade(t *testing.T) {
 	}
 }
 
+// A member of the class of a custom element, or of a class it extends, hides
+// the built-in member of that name: the built-in ones are on
+// HTMLElement.prototype and its prototypes, behind the class's own
+// (V8HTMLConstructor::HtmlConstructor sets the wrapper's prototype to
+// new.target's, bindings/core/v8/v8_html_constructor.cc:150-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCustomElementClassOverridesBuiltInMembers(t *testing.T) {
+	const markup = `<x-o id="parsed"></x-o><div id="plain"></div>`
+	const define = `
+		class Base extends HTMLElement {
+			focus() { log("focus " + this.tagName); return 7; }
+			get id() { return "mine"; }
+			set className(v) { log("class " + v); }
+		}
+		class Derived extends Base {
+			blur() { log("blur"); }
+			get textContent() { return "text"; }
+			set textContent(v) { log("text " + v); }
+		}
+		customElements.define("x-o", Derived);
+		var el = document.createElement("x-o");
+	`
+	for _, tc := range []struct{ name, script, want string }{
+		{"methods", `log(el.focus()); el.blur(); document.getElementById("parsed").focus()`, "focus X-O;7;blur;focus X-O;"},
+		{"accessors", `el.setAttribute("id", "attr"); log(el.id); el.id = "set"; log(el.getAttribute("id"));
+			el.className = "k"; log(el.getAttribute("class") + "," + el.className);
+			el.textContent = "t"; log(el.textContent + "," + el.childNodes.length)`,
+			"mine;attr;class k;null,undefined;text t;text,0;"},
+		{"own properties", `log(el.hasOwnProperty("focus") + "," + ("focus" in el)); el.focus = 5; log(el.focus + "," + el.hasOwnProperty("focus"));
+			delete el.focus; log(el.focus())`, "false,true;5,true;focus X-O;7;"},
+		{"the other members", `el.setAttribute("a", "1"); log(el.getAttribute("a") + "," + el.tagName);
+			var plain = document.getElementById("plain"); plain.focus(); plain.id = "p2"; log(plain.id)`, "1,X-O;p2;"},
+		{"a prototype changed later", `Base.prototype.remove = function() { log("remove"); }; el.remove();
+			delete Base.prototype.focus; el.focus(); log("built-in")`, "remove;built-in;"},
+	} {
+		if got := runMarkupScript(t, New(), markup, define+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
 // What define and the HTMLElement constructor throw (ThrowIfInvalidName,
 // CustomElementRegistry::DefineInternal; V8HTMLConstructor::
 // HtmlConstructor, bindings/core/v8/v8_html_constructor.cc:46-148 @
