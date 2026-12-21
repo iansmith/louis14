@@ -4386,16 +4386,24 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
 // Format: [style] [variant] [weight] size[/line-height] family[, family...]
 func expandFontProperty(style *Style, value string) {
 	parts := strings.Fields(value)
-	if len(parts) < 2 {
-		return
-	}
-
 	// font resets every font-variant longhand to normal; its value can set
 	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
 	// properties/shorthands/shorthands_custom.cc:3163-3229 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	for _, lh := range shorthandLonghands["font-variant"] {
-		style.Set(lh, "normal")
+	resetFontVariant := func() {
+		for _, lh := range shorthandLonghands["font-variant"] {
+			style.Set(lh, "normal")
+		}
+	}
+	if len(parts) < 2 {
+		// A system font: only the font-variant longhands, which a pending
+		// system font value leaves at normal, are set (ConsumeSystemFont,
+		// shorthands_custom.cc:3081-3092 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if len(parts) == 1 && isSystemFontKeyword(asciiToLower(parts[0])) {
+			resetFontVariant()
+		}
+		return
 	}
 
 	i := 0
@@ -4405,8 +4413,8 @@ func expandFontProperty(style *Style, value string) {
 		i++
 	}
 	// Optional font-variant: font-variant-caps
-	if i < len(parts) && parts[i] == "small-caps" {
-		style.Set("font-variant-caps", parts[i])
+	smallCaps := i < len(parts) && parts[i] == "small-caps"
+	if smallCaps {
 		i++
 	}
 	// Skip optional font-weight
@@ -4442,10 +4450,15 @@ func expandFontProperty(style *Style, value string) {
 		}
 		i++
 	}
-	// Remaining is font-family
+	// Remaining is font-family; a value without one is invalid and resets
+	// nothing.
 	if i < len(parts) {
 		family := strings.Join(parts[i:], " ")
 		style.Set("font-family", family)
+		resetFontVariant()
+		if smallCaps {
+			style.Set("font-variant-caps", "small-caps")
+		}
 	}
 }
 

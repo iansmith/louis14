@@ -121,7 +121,9 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 #varcase { --n: Tabular-Nums; --p: Super; font-variant: normal; font-variant-numeric: var(--n); font-variant-position: var(--p) }
 #font { font: 12px serif }
 #fontcaps { font: small-caps 12px serif }
-</style><p class="outer"><span id="inherits"></span><span id="normal"></span><span id="none"></span><span id="super"></span><span id="invalid"></span><span id="var"></span><span id="varcase"></span><span id="font"></span><span id="fontcaps"></span></p>`)
+#fontinvalid { font: bold 12px }
+#fontsystem { font: menu }
+</style><p class="outer"><span id="inherits"></span><span id="normal"></span><span id="none"></span><span id="super"></span><span id="invalid"></span><span id="var"></span><span id="varcase"></span><span id="font"></span><span id="fontcaps"></span><span id="fontinvalid"></span><span id="fontsystem"></span></p>`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,6 +142,11 @@ func TestGetFontFeatures_FontVariantCascade(t *testing.T) {
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		"font":     nil,
 		"fontcaps": {ff("smcp", 1)},
+		// A font value without a family is invalid and resets nothing.
+		"fontinvalid": outer,
+		// A system font resets them too (ConsumeSystemFont, :3081-3092;
+		// a pending system font value is normal for each longhand).
+		"fontsystem": nil,
 	}
 	seen := 0
 	for node, style := range css.ApplyStylesToDocument(doc, 800, 600) {
