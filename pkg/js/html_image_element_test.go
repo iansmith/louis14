@@ -22,7 +22,14 @@ func pngDataURL(t *testing.T, w, h int) string {
 // returns the log's text: the order the script and image handlers ran in.
 func runImageScript(t *testing.T, engine *Engine, script string) string {
 	t.Helper()
-	doc := parseHTML(t, `<div id="log"></div>`)
+	return runMarkupScript(t, engine, "", script)
+}
+
+// runMarkupScript is runImageScript for a document whose body also holds
+// markup.
+func runMarkupScript(t *testing.T, engine *Engine, markup, script string) string {
+	t.Helper()
+	doc := parseHTML(t, `<div id="log"></div>`+markup)
 	doc.Scripts = append(doc.Scripts, `function log(s) { document.getElementById("log").textContent += s + ";"; }
 `+script)
 	if err := engine.Execute(doc); err != nil {
