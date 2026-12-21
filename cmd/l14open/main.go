@@ -11,6 +11,7 @@ import (
 	"louis14/pkg/js"
 	"louis14/pkg/layout"
 	"louis14/pkg/render"
+	"louis14/pkg/text"
 )
 
 func main() {
@@ -77,6 +78,7 @@ func main() {
 	if js.HasScriptWork(doc) {
 		engine := js.New()
 		engine.SetImageFetcher(fetcher)
+		engine.SetSVGImageForCanvas(render.SVGImageForCanvas(text.DefaultFontConfig()))
 		// Re-layout and re-render with JS modifications
 		boxes2, err := engine.ExecuteWithLayout(doc, layoutEngine, newLayoutEngine)
 		if err != nil {

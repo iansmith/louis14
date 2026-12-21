@@ -2,11 +2,13 @@ package js
 
 import (
 	"fmt"
+	"image"
 	"math"
 	"slices"
 	"time"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
 	"louis14/pkg/layout"
@@ -20,6 +22,9 @@ type Engine struct {
 	// imageFetcher loads the images script asks for (img.src); nil serves
 	// only data: URLs. See SetImageFetcher.
 	imageFetcher images.ImageFetcher
+	// svgImageForCanvas draws an SVG image for a canvas. See
+	// SetSVGImageForCanvas.
+	svgImageForCanvas func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image
 	// imageLoaders holds each <img>'s ImageLoader state
 	// (html_image_element.go).
 	imageLoaders map[*html.Node]*imageLoader
@@ -295,6 +300,14 @@ func frameTimeMs(d time.Duration) float64 {
 	return float64(d) / float64(time.Millisecond)
 }
 
+// SetSVGImageForCanvas sets how drawImage gets the image of an <img> whose
+// image is an SVG document, given the default object size, the canvas's:
+// render.SVGImageForCanvas, which pkg/js cannot import. Without it such an
+// image draws nothing.
+func (e *Engine) SetSVGImageForCanvas(draw func(svg *images.SVGImage, defaultObjectSize geometry.SizeF) image.Image) {
+	e.svgImageForCanvas = draw
+}
+
 // SetImageFetcher sets the fetcher the document's images load through when
 // script sets an <img>'s src: the same document-relative fetcher layout and
 // paint use (the Document's ResourceFetcher, in Blink).
@@ -466,6 +479,7 @@ func (e *Engine) Execute(doc *html.Document) error {
 	}
 
 	e.registerImageConstructor(ctx)
+	e.registerXMLSerializer(ctx)
 	registerWindowViewportSize(e.vm, ctx)
 	registerWindowScroll(ctx, e.vm.GlobalObject(), doc)
 

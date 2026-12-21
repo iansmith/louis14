@@ -107,6 +107,7 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 		}
 		jsEng := js.New()
 		jsEng.SetImageFetcher(fetcher)
+		jsEng.SetSVGImageForCanvas(render.SVGImageForCanvas(fonts.Config()))
 		if scriptTaskBudget > 0 {
 			jsEng.SetTaskBudget(scriptTaskBudget)
 		}
