@@ -8,12 +8,6 @@ import (
 // Every HTML document is html > head, body: the tree builder implies
 // whichever of the three the markup leaves out, at the latest at end of
 // file. The expected trees are Chrome 157's (--dump-dom).
-//
-// Not here: non-whitespace text in a head opened by a <head> tag, which
-// Chrome moves to an implied body in an HTML document
-// (<head><title>x</title>Hello) and leaves in the head of an XML one. The
-// parser cannot tell the two apart yet, and keeps that text in the head
-// (LOU-1088). Text in an implied head does close it.
 func TestHTMLTreeBuilder_ImpliedHtmlHeadBody(t *testing.T) {
 	tests := []struct {
 		name, src, want string
@@ -24,6 +18,7 @@ func TestHTMLTreeBuilder_ImpliedHtmlHeadBody(t *testing.T) {
 		{"only a doctype", `<!doctype html>`, `document(html(head body))`},
 		{"html, then EOF", `<html></html>`, `document(html(head body))`},
 		{"head, then EOF", `<head></head>`, `document(html(head body))`},
+		{"text in the head", `<!doctype html><head><title>x</title>Hello`, `document(html(head(title("x")) body("Hello")))`},
 		{"title, then EOF", `<title>x</title>`, `document(html(head(title("x")) body))`},
 		{"explicit html and head content only",
 			"<!doctype html>\n<html class=a>\n<title>x</title>\n<link rel=help href=x>\n<style>body{}</style>\n<script>var a</script>\n",
@@ -145,9 +140,8 @@ func TestHTMLTreeBuilder_FragmentImpliesNothing(t *testing.T) {
 // html and body tags inside foreign content, or in an XML document, are
 // elements like any other: nothing is merged onto the document's html and
 // body. Chrome 157 for the XML document (an .xht file): the nested body is
-// an element. For the same markup in an HTML document Chrome merges; the
-// parser cannot tell the two documents apart yet (LOU-1088), and an
-// SVG-in-XHTML test with <foreignObject><body> is the common case.
+// an element. For the same markup in an HTML document Chrome merges, which
+// louis14 does not do yet.
 func TestHTMLTreeBuilder_HtmlAndBodyTagsInForeignContent(t *testing.T) {
 	tests := []struct{ name, src, want string }{
 		{"XML document",
@@ -290,9 +284,7 @@ func TestHTMLTreeBuilder_AppropriateEndTag(t *testing.T) {
 // is open, and non-white-space characters close it and imply the body as
 // they do for any head (HTMLTreeBuilder::ProcessCharacterBuffer's
 // kInHeadMode case, html_tree_builder.cc:2645-2655 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 keeps text in a head
-// only when a <head> tag left it open for more (LOU-1088). Chrome 157's
-// trees.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 157's trees.
 func TestHTMLTreeBuilder_SelfClosedHeadDoesNotKeepText(t *testing.T) {
 	tests := []struct{ src, want string }{
 		{`<!doctype html><html><head/>prose<p>x</p>`, `document(html(head body("prose" p("x"))))`},
@@ -313,14 +305,13 @@ func TestHTMLTreeBuilder_SelfClosedHeadDoesNotKeepText(t *testing.T) {
 // content and the <body> tag of a document with an XML prolog: it is the
 // html element's child and the <body> tag is the body, not an element
 // nested in an implied one. Blink's XML parser implies nothing (Chrome 157,
-// as application/xhtml+xml: html(title "prose" body("b"))); louis14 still
-// implies the head such a document leaves out.
+// as application/xhtml+xml).
 func TestHTMLTreeBuilder_XMLPrologTextImpliesNoBody(t *testing.T) {
 	doc, err := Parse(`<?xml version="1.0"?><html xmlns="http://www.w3.org/1999/xhtml"><title>t</title>prose<body>b</body></html>`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := treeShape(doc.Root), `document(html(head(title("t")) "prose" body("b")))`; got != want {
+	if got, want := treeShape(doc.Root), `document(html(title("t") "prose" body("b")))`; got != want {
 		t.Errorf("tree\n got %s\nwant %s", got, want)
 	}
 }
