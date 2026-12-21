@@ -1,0 +1,44 @@
+package layout
+
+import (
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// The emphasis marks of a text sit past the em height of the fonts the text
+// is set in, not of its primary font alone: Han text in a serif style is set
+// in Noto Sans CJK SC, whose normalized typo ascent at 16px is more than
+// Liberation Serif's ascent (AdjustTextOverUnderOffsetsForEmHeight,
+// core/layout/inline/ruby_utils.cc:36-79 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEmphasisAnnotationMetricsOfFallbackFont(t *testing.T) {
+	for _, tc := range []struct {
+		text string
+		want float64
+	}{{"ab", -1}, {"漢字", 0}} {
+		doc, err := html.Parse(`<!doctype html><p style="font:16px serif;text-emphasis:filled">` + tc.text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		var walk func(b *Box)
+		walk = func(b *Box) {
+			if b.Text == tc.text {
+				found = true
+				if got := b.AnnotationMetrics.Ascent; got != tc.want {
+					t.Errorf("%s: annotation ascent = %v, want %v", tc.text, got, tc.want)
+				}
+			}
+			for _, c := range b.Children {
+				walk(c)
+			}
+		}
+		for _, b := range NewLayoutEngine(800, 600).Layout(doc) {
+			walk(b)
+		}
+		if !found {
+			t.Errorf("no box for %s", tc.text)
+		}
+	}
+}
