@@ -572,7 +572,7 @@ func TestSVGTextAnchorAttrMapsToCSS(t *testing.T) {
 		"upper": "middle", "invalid-attribute": "end", "invalid-declared": "middle",
 		// Only an SVG element has the presentation attribute
 		// (SVGElement::CollectStyleForPresentationAttribute,
-		// svg_element.cc:594-604).
+		// svg_element.cc:578-587).
 		"html": "", "in-html": "",
 	} {
 		if got, _ := styleByID(t, styles, id).Get("text-anchor"); got != want {
