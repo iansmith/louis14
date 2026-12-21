@@ -7,6 +7,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	"louis14/pkg/layout/svg"
 )
 
 // parseShadowPage parses page and attaches to each host of shadows, by its
@@ -129,6 +130,13 @@ func TestCountersFollowTheFlatTree(t *testing.T) {
 			items + `<div id="host"><p slot="b">B</p><p slot="a">A</p></div>`,
 			`<slot name="a"></slot><slot name="b"></slot>`,
 			"div(p(::before(1)|A)|p(::before(2)|B))"},
+		// The two resets are layout siblings, whatever slot each is in
+		// (LayoutParentElement skips display: contents).
+		{"counters() of siblings in two slots",
+			`<style>p { counter-reset: d 1 } p::before { content: counters(d, ".") }</style>
+				<div id="host"><p slot="a">A</p><p slot="b">B</p></div>`,
+			`<slot name="a"></slot><slot name="b"></slot>`,
+			"div(p(::before(1)|A)|p(::before(1)|B))"},
 		{"reversed counter",
 			items + `<div id="host" style="counter-reset: reversed(c)"><p slot="b" style="counter-increment: c -1">B</p><p style="counter-increment: c -1">none</p><p slot="a" style="counter-increment: c -1">A</p></div>`,
 			`<slot name="a"></slot><slot name="b"></slot>`,
@@ -173,5 +181,40 @@ func TestTextBoxNodeIsTheFlatTreeParent(t *testing.T) {
 				t.Error("no box shows the text")
 			}
 		})
+	}
+}
+
+// An <svg> finds the resources of its own tree scope (a resource's target is
+// LocalSVGResource's TreeScope::getElementById, core/svg/svg_resource.cc:196
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSVGResourcesAreOfTheTreeScope(t *testing.T) {
+	doc := parseShadowPage(t,
+		`<svg id="light"><linearGradient id="a"></linearGradient><linearGradient id="b"></linearGradient></svg><div id="host"></div>`,
+		[2]string{"host", `<svg id="shadow"><linearGradient id="a"></linearGradient><linearGradient id="c"></linearGradient></svg>`})
+	root := NewLayoutEngine(800, 600).Layout(doc)[0]
+	for id, want := range map[string]string{"light": "ab", "shadow": "ac"} {
+		box := findBox(root, byID(id))
+		if box == nil {
+			t.Fatalf("no box for <svg id=%s>", id)
+		}
+		resources := box.LayoutNode.SVGRoot.(*svg.SVGRoot).Resources
+		got := ""
+		for _, name := range []string{"a", "b", "c"} {
+			if _, ok := resources.Lookup(name); ok {
+				got += name
+			}
+		}
+		if got != want {
+			t.Errorf("<svg id=%s> has the resources %q, want %q", id, got, want)
+		}
+	}
+}
+
+// A slot's nodes are content of the ruby base it is in.
+func TestRubyStandaloneFormsBaseOfASlot(t *testing.T) {
+	doc := parseShadowPage(t, `<div id="host">text</div>`, [2]string{"host", `<rb><slot></slot></rb>`})
+	doc.RecalcSlotAssignments()
+	if rb := doc.ShadowRoots()[0].RootNode().Children[0]; !rubyStandaloneFormsBase(rb) {
+		t.Error("an <rb> whose slot takes text forms no base")
 	}
 }
