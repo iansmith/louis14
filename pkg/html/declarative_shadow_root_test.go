@@ -85,12 +85,12 @@ func TestDeclarativeShadowRoot(t *testing.T) {
 	// and the body is not implied yet.
 	for _, tc := range []struct{ page, want string }{
 		{`<title>t</title><template shadowrootmode=open>a</template><div>b</div>`,
-			`html(head(title('t') template('a')) body(div('b')))`},
+			`html(head(title('t') template({'a'})) body(div('b')))`},
 		{`<head><template><p>a</p></template><title>t</title></head><body>b`,
-			`html(head(template(p('a')) title('t')) body('b'))`},
-		{`<head></head><template>a</template><p>b</p>`, `html(head(template('a')) body(p('b')))`},
+			`html(head(template({p('a')}) title('t')) body('b'))`},
+		{`<head></head><template>a</template><p>b</p>`, `html(head(template({'a'})) body(p('b')))`},
 		{`<body><div><template shadowrootmode=open><body id=x>a</template></div>`, `html(head body(div(['a'])))`},
-		{`<head><template><html id=x><body id=x>a</template></head>`, `html(head(template('a')) body)`},
+		{`<head><template><html id=x><body id=x>a</template></head>`, `html(head(template({'a'})) body)`},
 	} {
 		doc, err := Parse(`<!DOCTYPE html>` + tc.page)
 		if err != nil {
