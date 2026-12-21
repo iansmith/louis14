@@ -214,10 +214,12 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		}
 	}
 
-	// HTML5 semantic elements default to display: block
 	switch node.TagName {
 	case "slot":
+		// core/html/resources/html.css:1928-1930 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 		style.Set("display", "contents")
+	// HTML5 semantic elements default to display: block
 	case "main", "nav", "header", "footer", "section", "article", "aside",
 		"figure", "figcaption", "details", "summary", "hgroup":
 		if _, ok := style.Get("display"); !ok {
@@ -3488,11 +3490,6 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		// transform and transform-origin compute their lengths to absolute
 		// values at the same point (StyleBuilderConverter).
 		style.applyTransformConversions()
-		// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
-		// Must run AFTER longhand resolution so this element's contribution sees
-		// final text-decoration-line/style/color/thickness values. Mirrors
-		// Blink's StyleBuilder append-to-inherited-vector at SHA
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f (applied_text_decoration.h:18-50).
 		// StyleAdjuster's display adjustments (blockification against the
 		// layout parent, float / out-of-flow / root blockification, unboxing
 		// rules, orthogonal inline → inline-block) run once the cascade is
@@ -3500,6 +3497,11 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		// AdjustComputedStyle order (style_adjuster.cc:1196-1199 vs :1278 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		AdjustComputedStyle(node, style, LayoutParentStyle(parent, styles))
+		// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
+		// Must run AFTER longhand resolution so this element's contribution sees
+		// final text-decoration-line/style/color/thickness values. Mirrors
+		// Blink's StyleBuilder append-to-inherited-vector at SHA
+		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f (applied_text_decoration.h:18-50).
 		style.ResolveAppliedTextDecorations(parentStyle, node)
 		styles[node] = style
 	}
@@ -3575,7 +3577,7 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 	// Always traverse the flat tree children (parent is already computed, so
 	// top-down order is maintained). What is not in the flat tree, a host's
 	// child without a slot or the fallback content of a slot in use, gets no
-	// style (Element::RecalcStyle, core/dom/element.cc @
+	// style (Element::RecalcStyle, core/dom/element.cc:5284-5294 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, goes on to the shadow root of
 	// a host and the assigned nodes of a slot).
 	for _, child := range html.FlatTreeTraversalChildrenOf(node) {

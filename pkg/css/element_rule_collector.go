@@ -200,18 +200,17 @@ func (r *pseudoStyleRequest) takes(rulePseudo string) (ofDescendants, ok bool) {
 // the matched copy. No Blink analog: there the descendant combinator is
 // part of the selector, matched from the pseudo-element.
 func (c *elementRuleCollector) matchAncestors(rule *Rule) (Rule, bool) {
-	ancestor := c.element.Parent
-	ancestorFrame := c.frame.ancestorFrame(ancestor)
-	for ancestor != nil {
-		if ancestorFrame != nil && ancestorFrame.element != ancestor {
-			ancestorFrame = nil // off the frame chain (a non-element parent)
+	frame := c.frame
+	for ancestor := c.element.Parent; ancestor != nil; ancestor = ancestor.Parent {
+		// The frames go along the flat tree, which has every ancestor of the
+		// element that has a style, and more. A node without a frame, the
+		// document, keeps the search where it is.
+		ancestorFrame := frame.ancestorFrame(ancestor)
+		if ancestorFrame != nil {
+			frame = ancestorFrame
 		}
 		if matched, ok := matchRule(ancestor, rule, ancestorFrame); ok {
 			return matched, true
-		}
-		ancestor = ancestor.Parent
-		if ancestorFrame != nil {
-			ancestorFrame = ancestorFrame.parent // checked against ancestor above
 		}
 	}
 	return Rule{}, false

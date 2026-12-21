@@ -75,7 +75,7 @@ func (s *shadowStyleTest) wantUnstyled(id string) {
 
 // Style recalc visits the flat tree, and an element inherits from its flat
 // tree parent (Element::RecalcStyle and StyleRecalcContext,
-// third_party/blink/renderer/core/dom/element.cc; ElementResolveContext,
+// third_party/blink/renderer/core/dom/element.cc:5284-5294; ElementResolveContext,
 // core/css/resolver/element_resolve_context.cc:58-108, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestStyleInheritsAlongTheFlatTree(t *testing.T) {
@@ -130,6 +130,13 @@ func TestStyleInheritsAlongTheFlatTree(t *testing.T) {
 	t.Run("a container of the shadow tree", func(t *testing.T) {
 		s := styleShadowPage(t, `<style>@container (min-width: 100px) { i { color: green } }</style><div id=host><i id=light>x</i></div>`,
 			[2]string{"host", `<div style="container-type: inline-size; width: 200px"><slot></slot></div>`})
+		s.want("light", "color", "green")
+	})
+	// NameMatches (core/css/container_query_evaluator.cc:45-63 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) compares no tree scopes.
+	t.Run("a named container of the shadow tree", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>@container c (min-width: 100px) { i { color: green } }</style><div id=host><i id=light>x</i></div>`,
+			[2]string{"host", `<div style="container-type: inline-size; container-name: c; width: 200px"><slot></slot></div>`})
 		s.want("light", "color", "green")
 	})
 }
