@@ -79,11 +79,11 @@ func surfaceSubLineOOFCandidates(
 //     maxAscent before the ruby annotation-growth, i.e. the line's
 //     font-derived ascent).
 //   - rbpc holds the line's ruby lines: an annotation goes on the one of
-//     its side, whose block-start edge annotationBlockStart places (= 0 in
-//     line-local coords for the default `ruby-position: over` case where the
-//     line grew its ascent to make room above) and whose baseline is
-//     rubyLine.blockStart from that edge. Every annotation of a side is on
-//     that one baseline.
+//     its level (RubyBlockPositionCalculator.lineOf), whose block-start edge
+//     annotationBlockStart places (= 0 in line-local coords for the default
+//     `ruby-position: over` case where the line grew its ascent to make room
+//     above) and whose baseline is the ruby line's metrics from that edge.
+//     Every annotation of a level is on that one baseline.
 //
 // `textContent` is the outer InlineItemsData.TextContent — the
 // sub-LineBreaker (CreateSubLineInfo) shares the same backing buffer,
@@ -92,11 +92,11 @@ func surfaceSubLineOOFCandidates(
 // A sub-line narrower than the column is aligned in it by ApplyRubyAlign,
 // each with its own line style.
 //
-// Only the first level on each side of the base is supported.
-// Mirrors Blink's inline_layout_algorithm.cc:396-418 column placement
-// flow at @ 4883d11fef — combined with UpdateRubyColumnInlinePositions
-// (called by createLineBoxEx) and RubyBlockPositionCalculator
-// (already integrated into the line-metrics adjustment).
+// A ruby column in a base or annotation line is not emitted yet
+// (emitSubLineTextFragments), and its annotation has no ruby line
+// (logicalRubyColumnBuilder.nestedColumns).
+// createLineBoxEx has placed the ruby lines before it calls this (see its
+// RubyBlockPositionCalculator step for the Blink flow).
 func emitRubyColumnFragments(
 	column *InlineItemResultRubyColumn,
 	columnInlineOffset float64,
@@ -137,10 +137,16 @@ func emitRubyColumnFragments(
 		if anno == nil {
 			continue
 		}
-		position := column.PositionList[i]
-		rubyLine := rbpc.line(position)
-		annotationBlockTop := annotationBlockStart(maxAscent, rubyLine.baseEmHeight, rubyLine.height(), lineHeight, position, wdm)
-		annotationAscent := rubyLine.blockStart
+		rubyLine := rbpc.lineOf(column, i)
+		if rubyLine == nil {
+			// Not a column the calculator was given: one of a base or
+			// annotation line without logicalRubyColumnBuilder.nestedColumns.
+			continue
+		}
+		annotationBlockTop := annotationBlockStart(maxAscent, rubyLine.start, rubyLine.metrics.LineHeight(), lineHeight, rubyLine.side(), wdm)
+		// The ruby line's metrics toward the block-start, which is
+		// line-under in flipped lines.
+		annotationAscent, _ := wdm.lineToBlock(rubyLine.metrics.Ascent, rubyLine.metrics.Descent)
 		// Each annotation line is aligned in the column by its own style
 		// (blink::LogicalLineBuilder::PlaceRubyAnnotation,
 		// logical_line_builder.cc:643-649, :667-668 @

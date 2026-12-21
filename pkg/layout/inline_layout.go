@@ -2394,58 +2394,54 @@ func createLineBoxEx(
 	rubyLineBox := rubyLineBoxMetrics{ascent: maxAscent, descent: maxDescent}
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	// CSS Ruby Phase 2: grow the line to contain ruby annotations (over
-	// ones stack on the line-over side of the base, `ruby-position: under`
-	// ones on the line-under side). Mirrors Blink
-	// `inline_layout_algorithm.cc:396-418` SetAnnotationBlockStartAdjustment
-	// @ 4883d11fef.
+	// Grow the line to hold its ruby annotations: the over ones are stacked
+	// on the line-over side of the base, level by level, and the
+	// `ruby-position: under` ones on the line-under side
+	// (blink::InlineLayoutAlgorithm::CreateLine, core/layout/inline/
+	// inline_layout_algorithm.cc:409-435 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 	//
-	// Recompute the surviving columns from line.Results rather than
-	// reading line.RubyColumns directly: the line breaker's rewinds
-	// (LineBreaker.rewind, retractTrailingOpenPunct) shorten
-	// line.Results without trimming line.RubyColumns, so any column
-	// that's been moved to the next line would otherwise still
-	// inflate maxAscent/maxDescent on this one.
+	//	RubyBlockPositionCalculator calculator;
+	//	calculator.GroupLines(column_list)
+	//	    .PlaceLines(*line_box, line_box_metrics)
+	//	    .AddLinesTo(*line_container);
+	//	annotation_metrics = calculator.AnnotationMetrics();
+	//
+	// The columns are those of line.Results, not line.RubyColumns: the line
+	// breaker's rewinds (LineBreaker.rewind, retractTrailingOpenPunct)
+	// shorten line.Results without trimming line.RubyColumns, so a column
+	// that has moved to the next line would otherwise still grow this one.
 	var rbpc RubyBlockPositionCalculator
 	if len(line.RubyColumns) > 0 {
-		var activeRubyColumns []*InlineItemResultRubyColumn
-		// Each column's vertical-align shift toward the line-under side,
-		// which is the block-start in flipped lines.
-		var columnShifts []float64
-		for i := range line.Results {
-			if line.Results[i].RubyColumn != nil {
-				activeRubyColumns = append(activeRubyColumns, line.Results[i].RubyColumn)
-				shift := baselineShifts.result(i)
-				if wdm.IsFlippedLines() {
-					shift = -shift
-				}
-				columnShifts = append(columnShifts, shift)
-			}
+		builder := logicalRubyColumnBuilder{
+			lineBoxMetrics:  rubyLineBox,
+			wdm:             wdm,
+			fonts:           fonts,
+			centralBaseline: centralBaseline,
+			textContent:     itemsData.TextContent,
 		}
-		if len(activeRubyColumns) > 0 {
-			rbpc.PlaceLines(activeRubyColumns, columnShifts, rubyLineBox, wdm, fonts, centralBaseline, itemsData.TextContent)
-			annoAsc, annoDesc := rbpc.AnnotationMetrics()
+		columnList, unannotated := builder.build(line, baselineShifts)
+		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, rubyLineBox.lineRelative(wdm)).AnnotationMetrics()
 
-			// Mirror Blink's `ComputeAnnotationOverflow` at
-			// `core/layout/inline/ruby_utils.cc:748-810 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
-			// occupy existing half-leading first; the line grows only
-			// by the amount they overflow the side they are on.
-			// Under tall line-heights, the annotation fits inside the
-			// natural leading and the line does not grow at all.
-			//
-			// annoAsc is measured from the baseline: the em height of the
-			// base items of the line's over ruby columns plus the ruby line
-			// above it (PlaceLines). If it exceeds the line-over side, grow
-			// that side by the deficit (growLineSides: maxAscent, or
-			// maxDescent in vertical-lr). annoDesc is the same on the
-			// line-under side, where Blink carries the deficit to the next
-			// line or the end of the block as the line's block-end
-			// annotation overflow (InlineLayoutAlgorithm::
-			// SetAnnotationOverflow, inline_layout_algorithm.cc:981-1016,
-			// same SHA); louis14 grows the line box on both sides.
-			growLineSides(annoAsc, annoDesc, wdm, &maxAscent, &maxDescent)
-		}
+		// Mirror Blink's `ComputeAnnotationOverflow` at
+		// `core/layout/inline/ruby_utils.cc:748-810 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
+		// occupy existing half-leading first; the line grows only
+		// by the amount they overflow the side they are on.
+		// Under tall line-heights, the annotation fits inside the
+		// natural leading and the line does not grow at all.
+		//
+		// annoAsc is measured from the baseline: the em height of the
+		// base items of the line's first-level over ruby columns plus
+		// the ruby lines above it (PlaceLines). If it exceeds the
+		// line-over side, grow that side by the deficit (growLineSides:
+		// maxAscent, or maxDescent in vertical-lr). annoDesc is the same
+		// on the line-under side, where Blink carries the deficit to the
+		// next line or the end of the block as the line's block-end
+		// annotation overflow (InlineLayoutAlgorithm::
+		// SetAnnotationOverflow, inline_layout_algorithm.cc:981-1016,
+		// same SHA); louis14 grows the line box on both sides.
+		growLineSides(annoAsc, annoDesc, wdm, &maxAscent, &maxDescent)
 	}
 
 	// CSS Text Decor 3 §3.4: text-emphasis marks occupy block-axis space
@@ -3119,14 +3115,15 @@ func createLineBoxEx(
 			// annotation contribution on each side (RubyBlockPositionCalculator
 			// adjusted it above in Step 1). See inline_layout_ruby.go.
 			if r.RubyColumn != nil {
-				// The line's annotations on one side are one ruby line:
-				// they sit on the em height of the base items of that
-				// side's ruby columns, measured from the baseline without
-				// line-height leading, and share one baseline
+				// The line's annotations of one level are one ruby line and
+				// share one baseline. The first level of a side sits on the
+				// em height of the base items of its ruby columns, measured
+				// from the baseline without line-height leading, and each
+				// further level on the one before
 				// (RubyBlockPositionCalculator.PlaceLines).
 				// The inline boxes the column is in move its base by their
-				// vertical-align; the annotation is on the line's ruby line,
-				// which PlaceLines put past every column's moved base.
+				// vertical-align; the annotation is on its ruby line, which
+				// PlaceLines put past every column's moved base.
 				emitRubyColumnFragments(
 					r.RubyColumn,
 					inlinePos+r.RubyColumn.lineLeftMargin(line.BaseDirection),
@@ -3416,16 +3413,16 @@ func growLineSides(over, under float64, wdm WritingDirectionMode, maxAscent, max
 }
 
 // annotationBlockStart is the block-start offset within the line of a ruby
-// line annotationHeight tall whose base's em height reaches baseEmHeight
-// past the baseline (maxAscent from the line's block-start) on the ruby
-// line's side: past the em height on that side, kept inside the line box.
-// The line-over side is the block-start and the line-under side the
+// line annotationHeight tall that starts start past the baseline (maxAscent
+// from the line's block-start) on its side of the base (rubyLine.start: the
+// em height of the base for the first level of a side): kept inside the line
+// box. The line-over side is the block-start and the line-under side the
 // block-end, except in vertical-lr, where they are the other way round.
-func annotationBlockStart(maxAscent, baseEmHeight, annotationHeight, lineHeight float64, position RubyPosition, wdm WritingDirectionMode) float64 {
-	if wdm.IsFlippedLines() != (position == RubyPositionUnder) {
-		return math.Min(maxAscent+baseEmHeight, math.Max(0, lineHeight-annotationHeight))
+func annotationBlockStart(maxAscent, start, annotationHeight, lineHeight float64, side RubyPosition, wdm WritingDirectionMode) float64 {
+	if wdm.IsFlippedLines() != (side == RubyPositionUnder) {
+		return math.Min(maxAscent+start, math.Max(0, lineHeight-annotationHeight))
 	}
-	return math.Max(0, maxAscent-baseEmHeight-annotationHeight)
+	return math.Max(0, maxAscent-start-annotationHeight)
 }
 
 // textFragmentMetrics returns a text fragment's font size, the distance from
@@ -3505,10 +3502,9 @@ func computeLineMetricsEx(line *LineInfo, wdm WritingDirectionMode, fonts text.F
 	}
 
 	// lineRelative is a FontHeight from extents measured toward the line's
-	// block-start and block-end; lineToBlock is its own inverse.
+	// block-start and block-end.
 	lineRelative := func(blockStart, blockEnd float64) text.FontHeight {
-		over, under := wdm.lineToBlock(blockStart, blockEnd)
-		return text.FontHeight{Ascent: over, Descent: under}
+		return lineRelativeFontHeight(wdm, blockStart, blockEnd)
 	}
 	// textResultMetrics is the height a text result gives its box. CSS
 	// Pseudo 4 §3.2.1: font-size and line-height are first-line allowed, so

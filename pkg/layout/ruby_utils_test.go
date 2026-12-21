@@ -219,19 +219,23 @@ func TestHasAnnotation_AdjacentPlaceholderBeforeClose_HasAnnotationTrue(t *testi
 	}
 }
 
-// TestNestedRuby_EveryLevelGrowsTheLine: a ruby in a ruby base has its
-// annotation on the first ruby line and the outer ruby's on the second, so
-// the line holds both (blink::RubyBlockPositionCalculator::HandleRubyLine and
-// PlaceLines, third_party/blink/renderer/core/layout/inline/ruby_utils.cc:
-// 985-1058, :1074-1156 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the line
-// grows by AnnotationMetrics(), inline_layout_algorithm.cc:413-435). The
-// nested column itself is not drawn yet, so the test reads the line box, the
+// TestNestedRuby_NotPlacedUntilEmitted pins a stand-in, not Blink's result:
+// a ruby in a ruby base is not drawn (emitSubLineTextFragments, LOU-1201),
+// and until it is its annotation has no ruby line
+// (logicalRubyColumnBuilder.nestedColumns), so the outer annotation and the
+// line are where the outer ruby alone has them. Read from the line box, the
 // outer ruby text's box and #m, an inline-block on the base baseline.
 //
-// 16px/1 Ahem: one ruby line of 8px Ahem is h tall, so a single ruby makes
-// the line 16 + h. Two levels make it 16 + 2h whatever sides they are on,
-// and the outer annotation is one ruby line further from the base.
-func TestNestedRuby_EveryLevelGrowsTheLine(t *testing.T) {
+// Blink puts the inner annotation on the first ruby line and the outer one
+// on the second (blink::RubyBlockPositionCalculator::HandleRubyLine and
+// PlaceLines, third_party/blink/renderer/core/layout/inline/ruby_utils.cc:
+// 985-1058, :1074-1156 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+// TestRubyBlockPositionCalculator_PlaceLines covers: with h the height of a
+// ruby line, the line is 16 + 2h whatever sides the two are on, #m is h
+// further down for an inner annotation that is over, and the outer
+// annotation is h further down for an inner one on its own side below, or
+// an over one under an outer under.
+func TestNestedRuby_NotPlacedUntilEmitted(t *testing.T) {
 	rects := func(ruby string) (line, outerText, marker fragRect) {
 		t.Helper()
 		r := rubyPageRects(t, ruby+rubyIB("m", 10, 10, ""))
@@ -240,33 +244,21 @@ func TestNestedRuby_EveryLevelGrowsTheLine(t *testing.T) {
 		}
 		return r["c"][0], r["y"][0], r["m"][0]
 	}
-	for _, tc := range []struct {
-		name, inner, outer string
-		// How many ruby lines move the baseline down and the outer
-		// annotation toward the block-end, compared with the outer ruby
-		// alone.
-		baselineLines, outerLines float64
-	}{
-		{"both over", "", "", 1, 0},
-		{"both under", "ruby-position:under", "ruby-position:under", 0, 1},
-		{"inner over, outer under", "ruby-position:over", "ruby-position:under", 1, 1},
-		{"inner under, outer over", "ruby-position:under", "ruby-position:over", 0, 0},
+	for _, tc := range []struct{ name, inner, outer string }{
+		{"both over", "", ""},
+		{"both under", "ruby-position:under", "ruby-position:under"},
+		{"inner over, outer under", "ruby-position:over", "ruby-position:under"},
+		{"inner under, outer over", "ruby-position:under", "ruby-position:over"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			single, singleText, singleMarker := rects(`<ruby style="` + tc.outer + `">X<rt id="y">y</rt></ruby>`)
-			h := single.h - 16
-			if h <= 0 {
+			if single.h <= 16 {
 				t.Fatalf("a single ruby does not grow the line: %+v", single)
 			}
 			nested, nestedText, nestedMarker := rects(`<ruby style="` + tc.outer + `"><ruby style="` + tc.inner + `">X<rt>x</rt></ruby><rt id="y">y</rt></ruby>`)
-			if want := 16 + 2*h; nested.h != want {
-				t.Errorf("line height = %v, want %v (two ruby lines of %v)", nested.h, want, h)
-			}
-			if want := singleMarker.y + tc.baselineLines*h; nestedMarker.y != want {
-				t.Errorf("#m y = %v, want %v", nestedMarker.y, want)
-			}
-			if want := singleText.y + tc.outerLines*h; nestedText.y != want {
-				t.Errorf("outer annotation y = %v, want %v", nestedText.y, want)
+			if nested != single || nestedText != singleText || nestedMarker != singleMarker {
+				t.Errorf("line %+v, outer annotation %+v, #m %+v; want those of the outer ruby alone: %+v, %+v, %+v",
+					nested, nestedText, nestedMarker, single, singleText, singleMarker)
 			}
 		})
 	}
@@ -333,9 +325,16 @@ func TestRubyBlockPositionCalculator_GroupLines(t *testing.T) {
 		{"annotation for annotation, both over", []*LogicalRubyColumn{col(1, 10, over, col(2, 3, over))}, []string{"[]x0", "[1]x1", "[1 1]x1"}},
 		// The outer column closes when the next column starts past its end.
 		{"nested, then a sibling", []*LogicalRubyColumn{col(1, 10, over), col(3, 4, over), col(11, 2, over)}, []string{"[]x0", "[1]x2", "[2]x1"}},
-		// Three deep, and two columns in one base.
 		{"three deep", []*LogicalRubyColumn{col(0, 12, over), col(1, 10, over), col(3, 4, over)}, []string{"[]x0", "[1]x1", "[2]x1", "[3]x1"}},
-		{"two in one base", []*LogicalRubyColumn{col(0, 12, over), col(1, 3, over), col(5, 3, under)}, []string{"[]x0", "[1]x1", "[-1]x1", "[2]x1"}},
+		// Two columns in one base: the outer column closes with the first,
+		// which a sibling follows, so its level does not count the second
+		// (should_close_column's by-copy capture, ruby_utils.cc:1016-1020).
+		// With an under column first, the outer annotation is on [1] like
+		// the second inner one, and with an under outer column and an over
+		// one first, on [-1] like the second.
+		{"two in one base", []*LogicalRubyColumn{col(0, 12, over), col(1, 3, over), col(5, 3, under)}, []string{"[]x0", "[1]x1", "[2]x1", "[-1]x1"}},
+		{"two in one base, the second deeper", []*LogicalRubyColumn{col(0, 12, over), col(1, 3, under), col(5, 3, over)}, []string{"[]x0", "[-1]x1", "[1]x2"}},
+		{"two in an under base, the second deeper", []*LogicalRubyColumn{col(0, 12, under), col(1, 3, over), col(5, 3, under)}, []string{"[]x0", "[1]x1", "[-1]x2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var rbpc RubyBlockPositionCalculator
@@ -395,7 +394,7 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 		return rubyTestColumn(rubyTestLine(rubyTestText()), position, rubyTestLine(rubyTestText()))
 	}
 	build := func(results ...InlineItemResult) (columnList []*LogicalRubyColumn, unannotated []rubyBaseEmHeight) {
-		return (&logicalRubyColumnBuilder{}).build(rubyTestLine(results...), lineBaselineShifts{})
+		return (&logicalRubyColumnBuilder{nestedColumns: true}).build(rubyTestLine(results...), lineBaselineShifts{})
 	}
 	expectLevels := func(t *testing.T, columnList []*LogicalRubyColumn, want ...string) {
 		t.Helper()
@@ -492,6 +491,20 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 		expectLevels(t, columnList, "[]x0", "[-1]x1", "[1]x1")
 	})
 
+	// Without nestedColumns only the columns of the line itself are made,
+	// and a column in a base or annotation line is one item of it.
+	t.Run("nested columns off", func(t *testing.T) {
+		around := rubyTestColumn(rubyTestLine(plain(under)), over, rubyTestLine(rubyTestText(), plain(over)))
+		columnList, unannotated := (&logicalRubyColumnBuilder{}).build(rubyTestLine(around, rubyTestColumn(rubyTestLine(plain(over)), over, nil)), lineBaselineShifts{})
+		if len(columnList) != 1 || len(columnList[0].rubyColumnList) != 0 || columnList[0].size != 3 {
+			t.Fatalf("columns %+v: want the outer column alone, over its two placeholders and one item", columnList)
+		}
+		expectLevels(t, columnList, "[]x0", "[1]x1")
+		if len(unannotated) != 1 {
+			t.Errorf("%d unannotated bases, want 1", len(unannotated))
+		}
+	})
+
 	// A column without an annotation has no LogicalRubyColumn; the columns
 	// of its base are those of the line. Only one that is a result of the
 	// line itself is held as an unannotated base (PlaceLines).
@@ -522,13 +535,12 @@ func TestRubyEmHeight_NestedColumns(t *testing.T) {
 	bigText := InlineItemResult{Item: &InlineItem{Type: InlineItemText, Style: big}}
 	nested := rubyTestColumn(rubyTestLine(bigText), RubyPositionOver, rubyTestLine(rubyTestText()))
 
-	over, under, hasHeight := baseEmHeightFromSubLine(rubyTestLine(nested), rubyLineBoxMetrics{}, wdm, fc, false)
-	if over != 26 || under != 6 || !hasHeight {
-		t.Errorf("base em height = %v over, %v under, has height %v; want 26, 6, true", over, under, hasHeight)
+	want := text.FontHeight{Ascent: 26, Descent: 6}
+	if got := baseEmHeightFromSubLine(rubyTestLine(nested), rubyLineBoxMetrics{}, wdm, fc, false); got != (rubyBaseEmHeight{FontHeight: want, hasHeight: true}) {
+		t.Errorf("base em height = %+v, want %+v with a height", got, want)
 	}
-	ascent, descent := annotationEmHeightFromSubLine(rubyTestLine(nested), wdm, fc, false, "")
-	if ascent != 26 || descent != 6 {
-		t.Errorf("annotation em height = %v, %v; want 26, 6", ascent, descent)
+	if got := annotationEmHeightFromSubLine(rubyTestLine(nested), wdm, fc, false, ""); got != want {
+		t.Errorf("annotation em height = %+v, want %+v", got, want)
 	}
 }
 
@@ -554,7 +566,7 @@ func TestRubyBlockPositionCalculator_PlaceLines(t *testing.T) {
 	// is 20 over the baseline and 8 under it toward the block edges.
 	place := func(wdm WritingDirectionMode, unannotated []rubyBaseEmHeight, columns ...*LogicalRubyColumn) *RubyBlockPositionCalculator {
 		var rbpc RubyBlockPositionCalculator
-		return rbpc.GroupLines(columns).PlaceLines(unannotated, rubyLineBoxMetrics{ascent: 20, descent: 8}, wdm)
+		return rbpc.GroupLines(columns).PlaceLines(unannotated, rubyLineBoxMetrics{ascent: 20, descent: 8}.lineRelative(wdm))
 	}
 	expectMetrics := func(t *testing.T, rbpc *RubyBlockPositionCalculator, wantAscent, wantDescent float64) {
 		t.Helper()
