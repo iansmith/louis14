@@ -141,10 +141,12 @@ func computedStyleResolver(styles map[*html.Node]*css.Style) svg.StyleResolver {
 	}
 }
 
-// treeScopeSVGResources builds the document's id map for url()
-// references and makes it every laid-out <svg>'s registry. Blink resolves an
-// id in the document's tree scope (TreeScope::getElementById; a resource's
-// target, LocalSVGResource, core/svg/svg_resource.cc:196 @
+// treeScopeSVGResources builds the id map for url() references of the
+// document and of each shadow tree with a laid-out <svg>, makes it the
+// registry of that tree's laid-out <svg>s, and returns the document's. Blink
+// resolves an id in the referencing element's tree scope
+// (TreeScope::getElementById; a resource's target, LocalSVGResource,
+// core/svg/svg_resource.cc:196 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the first element with the id
 // in tree order, whatever its kind, and the referencing property then checks
 // the kind, so a wrong kind resolves to no resource. The first element
@@ -158,15 +160,25 @@ func computedStyleResolver(styles map[*html.Node]*css.Style) svg.StyleResolver {
 //
 // roots are the document's laid-out <svg> elements (LayoutContext.SVGRoots).
 func treeScopeSVGResources(root *html.Node, styles map[*html.Node]*css.Style, roots map[*html.Node]*svg.SVGRoot) *svg.SVGResourceRegistry {
-	if !hasSVGElement(root) {
-		return nil
+	registries := make(map[*html.Node]*svg.SVGResourceRegistry)
+	registryOf := func(scopeRoot *html.Node) *svg.SVGResourceRegistry {
+		registry, ok := registries[scopeRoot]
+		if !ok && hasSVGElement(scopeRoot) {
+			registry = svg.NewSVGResourceRegistry()
+			w := treeScopeWalker{reg: registry, resolve: computedStyleResolver(styles), roots: roots}
+			w.walk(scopeRoot, treeScopeState{})
+		}
+		registries[scopeRoot] = registry
+		return registry
 	}
-	w := treeScopeWalker{reg: svg.NewSVGResourceRegistry(), resolve: computedStyleResolver(styles), roots: roots}
-	w.walk(root, treeScopeState{})
-	for _, r := range roots {
-		r.Resources = w.reg
+	for node, r := range roots {
+		scopeRoot := root
+		if shadowRoot := node.ContainingShadowRoot(); shadowRoot != nil {
+			scopeRoot = shadowRoot.RootNode()
+		}
+		r.Resources = registryOf(scopeRoot)
 	}
-	return w.reg
+	return registryOf(root)
 }
 
 // treeScopeState is an element's place in the document for its id map: in an
@@ -182,7 +194,7 @@ type treeScopeState struct {
 	takesChildren bool
 }
 
-// treeScopeWalker builds a document's id map (treeScopeSVGResources).
+// treeScopeWalker builds a tree scope's id map (treeScopeSVGResources).
 type treeScopeWalker struct {
 	reg     *svg.SVGResourceRegistry
 	resolve svg.StyleResolver

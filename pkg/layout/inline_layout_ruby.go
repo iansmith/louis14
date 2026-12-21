@@ -460,10 +460,7 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 	fontSize, ascent, textHeight := textFragmentMetrics(style, e.fonts, e.wdm, e.centralBaseline)
 	blockPos := e.blockBaseline - ascent
 
-	parentNode := r.Item.Node
-	if parentNode != nil && parentNode.Parent != nil {
-		parentNode = parentNode.Parent
-	}
+	parentNode := textFragmentNode(r.Item.Node)
 
 	// ruby-align space-between/space-around: split at spaces, expand each.
 	if e.justifyExpansion > 0 && strings.Contains(content, " ") {

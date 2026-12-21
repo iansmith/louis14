@@ -168,7 +168,7 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 	if child.LayoutResult != nil && node != nil {
 		// The ellipsis is associated with the atomic inline, but it is text
 		// of the block, not a box of the atomic inline's element.
-		node = node.Parent
+		node = flatTreeParentNode(node)
 	}
 	lineBox.AddChild(LogicalLineItem{
 		Fragment: &PhysicalFragment{
