@@ -1,5 +1,10 @@
 package html
 
+import (
+	"maps"
+	"slices"
+)
+
 // ShadowRootMode mirrors Blink's ShadowRootMode (core/dom/shadow_root.h:57 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type ShadowRootMode uint8
@@ -496,37 +501,47 @@ func (d *Document) EnsureUserAgentShadowRoot(host *Node, slotAssignment SlotAssi
 	return d.CreateUserAgentShadowRoot(host, slotAssignment)
 }
 
+// scheduledShadowTreeCreation is what the document keeps for an element
+// waiting for its user-agent shadow tree: the function that makes the tree,
+// and a number that grows with each element scheduled.
+type scheduledShadowTreeCreation struct {
+	ensureShadowSubtree func(d *Document, element *Node)
+	order               int
+}
+
 // ScheduleShadowTreeCreation has the next style pass make element's
 // user-agent shadow tree by calling ensureShadowSubtree, before it assigns
-// slots: the tree can hold slots for element's children. An element already
-// scheduled stays scheduled once, with the function it had. Mirrors
+// slots: the tree can hold slots for element's children. Mirrors
 // Document::ScheduleShadowTreeCreation (core/dom/document.cc:10090-10092 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which adds an HTMLInputElement
 // to a set and later calls its EnsureShadowSubtree.
 //
 // No Blink analog for the function argument: html.Node has no element
-// classes, so the caller passes what Blink's virtual call would reach. The
-// document holds it until the next style pass, so pass a function that
-// captures nothing large. Nor for the order: Blink's set is unordered, and
-// this keeps the order of scheduling so that a pass is reproducible.
+// classes, so the caller passes what Blink's virtual call would reach. An
+// element already scheduled keeps its place and takes the new function. The
+// function must do nothing for an element that already has its tree, and
+// should capture nothing large: the document holds it until the pass.
+//
+// No Blink analog for the order: Blink's set is unordered; this makes the
+// trees in the order of scheduling so that a pass is reproducible.
 func (d *Document) ScheduleShadowTreeCreation(element *Node, ensureShadowSubtree func(d *Document, element *Node)) {
-	if _, scheduled := d.elementsNeedingShadowTree[element]; scheduled {
-		return
-	}
 	if d.elementsNeedingShadowTree == nil {
-		d.elementsNeedingShadowTree = make(map[*Node]func(d *Document, element *Node))
+		d.elementsNeedingShadowTree = make(map[*Node]scheduledShadowTreeCreation)
 	}
-	d.elementsNeedingShadowTree[element] = ensureShadowSubtree
-	d.shadowTreeCreationOrder = append(d.shadowTreeCreationOrder, element)
+	scheduled, ok := d.elementsNeedingShadowTree[element]
+	if !ok {
+		scheduled.order = d.nextShadowTreeCreationOrder
+		d.nextShadowTreeCreationOrder++
+	}
+	scheduled.ensureShadowSubtree = ensureShadowSubtree
+	d.elementsNeedingShadowTree[element] = scheduled
 }
 
 // UnscheduleShadowTreeCreation takes element out of what
-// ScheduleShadowTreeCreation scheduled: an element removed from the document
-// gets no shadow tree. Mirrors Document::UnscheduleShadowTreeCreation
-// (core/dom/document.cc:10094-10096 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
-// HTMLInputElement::RemovedFrom calls (core/html/forms/
-// html_input_element.cc:1915-1925 @ the same SHA).
+// ScheduleShadowTreeCreation scheduled. Mirrors
+// Document::UnscheduleShadowTreeCreation (core/dom/document.cc:10094-10096 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). As there, it does not reach the
+// trees a running ProcessScheduledShadowTreeCreationsNow is making.
 func (d *Document) UnscheduleShadowTreeCreation(element *Node) {
 	delete(d.elementsNeedingShadowTree, element)
 }
@@ -537,16 +552,26 @@ func (d *Document) UnscheduleShadowTreeCreation(element *Node) {
 // Document::ProcessScheduledShadowTreeCreationsNow (core/dom/document.cc:
 // 10117-10126 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the first step
 // of Document::UpdateStyleAndLayoutTreeForThisDocument (:2616 @ the same
-// SHA).
+// SHA). Here that is layout's style phase; css.ApplyStylesToDocument on its
+// own does not run it.
+//
+// An element that is no longer connected to the document gets no tree and
+// is no longer scheduled. No Blink analog for the check: Blink unschedules
+// an element as it is removed (HTMLInputElement::RemovedFrom, core/html/
+// forms/html_input_element.cc:1915-1925 @ the same SHA), and html.Node has
+// no removal hook that knows its document.
 func (d *Document) ProcessScheduledShadowTreeCreationsNow() {
-	elementsNeedingShadowTree, order := d.elementsNeedingShadowTree, d.shadowTreeCreationOrder
-	d.elementsNeedingShadowTree, d.shadowTreeCreationOrder = nil, nil
-	for _, element := range order {
-		// Not there: unscheduled, or made already for an earlier entry
-		// of an element that was unscheduled and scheduled again.
-		if ensureShadowSubtree, scheduled := elementsNeedingShadowTree[element]; scheduled {
-			delete(elementsNeedingShadowTree, element)
-			ensureShadowSubtree(d, element)
+	if len(d.elementsNeedingShadowTree) == 0 {
+		return
+	}
+	elementsNeedingShadowTree := d.elementsNeedingShadowTree
+	d.elementsNeedingShadowTree = nil
+	elements := slices.SortedFunc(maps.Keys(elementsNeedingShadowTree), func(a, b *Node) int {
+		return elementsNeedingShadowTree[a].order - elementsNeedingShadowTree[b].order
+	})
+	for _, element := range elements {
+		if d.isConnected(element) {
+			elementsNeedingShadowTree[element].ensureShadowSubtree(d, element)
 		}
 	}
 }
