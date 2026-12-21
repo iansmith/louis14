@@ -393,6 +393,10 @@ func (s *ColorSpaceXformSteps) IsNoop() bool {
 	return !s.linearize && !s.gamutTransform && !s.encode
 }
 
+// MixesChannels reports whether an output channel depends on more than
+// its own input channel.
+func (s *ColorSpaceXformSteps) MixesChannels() bool { return s.gamutTransform }
+
 // mad is the raster pipeline's fused multiply-add f*m + a, as its AVX2 and
 // arm64 builds compute it (src/opts/SkRasterPipeline_opts.h).
 func mad(f, m, a float32) float32 {

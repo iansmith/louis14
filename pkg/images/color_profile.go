@@ -8,6 +8,8 @@ import (
 	"image"
 	"image/color"
 	"io"
+	"runtime"
+	"sync"
 
 	"louis14/pkg/skia"
 	"louis14/pkg/skia/skcms"
@@ -35,8 +37,8 @@ import (
 //
 // Limits, each leaving the image as stored (the behavior before this
 // conversion existed):
-//   - Profiles with an A2B or B2A lookup table, CMYK profiles, and the PQ
-//     and HLG transfer functions (skcms.Parse, skia.NewColorSpaceXformSteps).
+//   - Profiles with an A2B lookup table, CMYK profiles, and the PQ and HLG
+//     transfer functions (skcms.Parse, skia.NewColorSpaceXformSteps).
 //   - WebP and other formats louis14 has no decoder for.
 //
 // Differences in the pixels that are converted:
@@ -81,9 +83,9 @@ func pngScaled(v uint32) float32 { return float32(0.00001 * float32(v)) }
 // chunk with a format error is skipped, 1150-1161, and so is one whose
 // length is not exactly its kind's, 1040-1088).
 //
-// One difference: a cICP chunk with a range flag above 1 or non-zero
-// matrix coefficients is an error the crate does not skip, so Chrome fails
-// to decode the image; louis14 skips the chunk.
+// A cICP chunk with a range flag above 1 or non-zero matrix coefficients
+// is an error the crate does not skip (parse_cicp, 1554-1573), so the
+// image fails to decode: errInvalidCICP.
 type pngColorChunks struct {
 	hasCICP              bool
 	cicpPrimaries        uint8
@@ -103,7 +105,11 @@ type pngColorChunks struct {
 // color chunk; a chunk of any other length is skipped.
 var pngColorChunkLengths = map[string]int{"cICP": 4, "sRGB": 1, "gAMA": 4, "cHRM": 32}
 
-func readPNGColorChunks(data []byte) pngColorChunks {
+// errInvalidCICP is the decode failure of a PNG whose cICP chunk the png
+// crate rejects outright.
+var errInvalidCICP = errors.New("png: invalid cICP chunk")
+
+func readPNGColorChunks(data []byte) (pngColorChunks, error) {
 	var c pngColorChunks
 	seenPLTE := false
 	for typ, payload := range pngChunksBeforeIDAT(data) {
@@ -117,10 +123,13 @@ func readPNGColorChunks(data []byte) pngColorChunks {
 		case "PLTE":
 			seenPLTE = true
 		case "cICP":
-			// The chunk must precede PLTE and hold a 0 or 1 range flag
-			// and RGB (0) matrix coefficients.
-			if c.hasCICP || seenPLTE || payload[3] > 1 || payload[2] != 0 {
+			// Only the first chunk counts, and it must precede PLTE.
+			if c.hasCICP || seenPLTE {
 				continue
+			}
+			// A 0 or 1 range flag and RGB (0) matrix coefficients.
+			if payload[3] > 1 || payload[2] != 0 {
+				return c, errInvalidCICP
 			}
 			c.hasCICP = true
 			c.cicpPrimaries, c.cicpTransfer, c.cicpFullRange = payload[0], payload[1], payload[3] == 1
@@ -150,7 +159,7 @@ func readPNGColorChunks(data []byte) pngColorChunks {
 			}
 		}
 	}
-	return c
+	return c, nil
 }
 
 // inflateICCP returns the profile of an iCCP chunk, or nil: a keyword of 1
@@ -179,9 +188,7 @@ func inflateICCP(payload []byte) []byte {
 // it in CreateEncodedInfo (third_party/skia/src/codec/SkPngRustCodec.cpp:
 // 135-250): cICP first, then iCCP, then sRGB, then gAMA with or without
 // cHRM.
-func pngColorProfile(data []byte) *colorProfile {
-	c := readPNGColorChunks(data)
-
+func pngColorProfile(c *pngColorChunks) *colorProfile {
 	// Narrow-range code points are not supported.
 	if c.hasCICP && c.cicpFullRange {
 		if cs := skia.MakeCICP(c.cicpPrimaries, c.cicpTransfer); cs != nil {
@@ -343,14 +350,13 @@ func skImageColorSpaceAndTransform(embedded *colorProfile) (colorSpace *skia.Col
 // srgbConversion converts 8-bit non-premultiplied colors of a tagged image
 // to sRGB: the decode-time skcms transform when there is one, stored as
 // 8-bit like the decoded frame, then Skia's steps from the frame's color
-// space to sRGB.
+// space to sRGB. It is not changed after newSRGBConversion returns.
 type srgbConversion struct {
 	transform *skcms.Transform
 	steps     *skia.ColorSpaceXformSteps
 
-	// The last color converted and its result: images are full of runs.
-	lastIn, lastOut [3]uint8
-	hasLast         bool
+	// The whole conversion per channel, when no stage mixes channels.
+	channels *[3][256]uint8
 }
 
 // newSRGBConversion returns nil when the image's pixels are sRGB already
@@ -362,8 +368,11 @@ func newSRGBConversion(embedded *colorProfile) *srgbConversion {
 	}
 	c := &srgbConversion{}
 	if xform != nil {
-		// Where skcms_Transform fails Blink fails the decode; the image
-		// is left as stored here.
+		// This fails only for what the port does not convert, a PQ or
+		// HLG cicp tag, and the image is left as stored. (Blink and Skia
+		// only assert skcms_Transform's result: jpeg_image_decoder.cc:
+		// 1167-1170, SkCodec::applyColorXform, third_party/skia/src/
+		// codec/SkCodec.cpp:884-890.)
 		if c.transform, ok = skcms.NewTransform(xform.srcProfile, xform.dstProfile); !ok {
 			return nil
 		}
@@ -374,36 +383,94 @@ func newSRGBConversion(embedded *colorProfile) *srgbConversion {
 	if c.transform == nil && c.steps.IsNoop() {
 		return nil
 	}
+	if (c.transform == nil || !c.transform.MixesChannels()) && !c.steps.MixesChannels() {
+		c.channels = new([3][256]uint8)
+		for v := range 256 {
+			out := c.convertStages([3]uint8{uint8(v), uint8(v), uint8(v)})
+			for ch := range c.channels {
+				c.channels[ch][v] = out[ch]
+			}
+		}
+	}
 	return c
 }
 
 func (c *srgbConversion) convert(rgb [3]uint8) [3]uint8 {
-	if c.hasLast && rgb == c.lastIn {
-		return c.lastOut
+	if c.channels != nil {
+		return [3]uint8{c.channels[0][rgb[0]], c.channels[1][rgb[1]], c.channels[2][rgb[2]]}
 	}
-	out := rgb
-	if c.transform != nil {
-		out = c.transform.Apply8(out)
-	}
-	if !c.steps.IsNoop() {
-		out = c.steps.Apply8(out)
-	}
-	c.lastIn, c.lastOut, c.hasLast = rgb, out, true
-	return out
+	return c.convertStages(rgb)
 }
 
-func (c *srgbConversion) convertNRGBA(p color.NRGBA) color.NRGBA {
-	out := c.convert([3]uint8{p.R, p.G, p.B})
+// convertStages is convert without the per-channel tables.
+func (c *srgbConversion) convertStages(rgb [3]uint8) [3]uint8 {
+	if c.transform != nil {
+		rgb = c.transform.Apply8(rgb)
+	}
+	if !c.steps.IsNoop() {
+		rgb = c.steps.Apply8(rgb)
+	}
+	return rgb
+}
+
+// colorRun converts colors one after another, remembering the last one:
+// images are full of runs. Each goroutine uses its own.
+type colorRun struct {
+	c       *srgbConversion
+	in, out [3]uint8
+	has     bool
+}
+
+func (r *colorRun) convert(rgb [3]uint8) [3]uint8 {
+	if !r.has || rgb != r.in {
+		r.in, r.out, r.has = rgb, r.c.convert(rgb), true
+	}
+	return r.out
+}
+
+func (r *colorRun) convertNRGBA(p color.NRGBA) color.NRGBA {
+	out := r.convert([3]uint8{p.R, p.G, p.B})
 	return color.NRGBA{out[0], out[1], out[2], p.A}
+}
+
+// minParallelPixels is the fewest pixels worth a goroutine of their own.
+const minParallelPixels = 1 << 14
+
+// parallelRange calls fn over [0, n) split into consecutive ranges, on
+// several goroutines when n is at least twice minPerWorker.
+func parallelRange(n, minPerWorker int, fn func(lo, hi int)) {
+	workers := min(runtime.GOMAXPROCS(0), n/max(minPerWorker, 1))
+	if workers <= 1 {
+		fn(0, n)
+		return
+	}
+	var wg sync.WaitGroup
+	for w := range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			fn(n*w/workers, n*(w+1)/workers)
+		}()
+	}
+	wg.Wait()
 }
 
 // convertPix converts the colors of 4-byte pixels in place. The color
 // bytes must not be premultiplied.
 func (c *srgbConversion) convertPix(pix []uint8) {
-	for i := 0; i+4 <= len(pix); i += 4 {
-		out := c.convert([3]uint8(pix[i : i+3]))
-		copy(pix[i:i+3], out[:])
-	}
+	parallelRange(len(pix)/4, minParallelPixels, func(lo, hi int) {
+		if t := c.channels; t != nil {
+			for i := 4 * lo; i < 4*hi; i += 4 {
+				pix[i], pix[i+1], pix[i+2] = t[0][pix[i]], t[1][pix[i+1]], t[2][pix[i+2]]
+			}
+			return
+		}
+		run := colorRun{c: c}
+		for i := 4 * lo; i < 4*hi; i += 4 {
+			out := run.convert([3]uint8(pix[i : i+3]))
+			copy(pix[i:i+3], out[:])
+		}
+	})
 }
 
 // apply returns img converted to sRGB. img is a fresh decode, so it is
@@ -421,8 +488,9 @@ func (c *srgbConversion) apply(img image.Image) image.Image {
 			return m
 		}
 	case *image.Paletted:
+		run := colorRun{c: c}
 		for i, entry := range m.Palette {
-			m.Palette[i] = c.convertNRGBA(color.NRGBAModel.Convert(entry).(color.NRGBA))
+			m.Palette[i] = run.convertNRGBA(color.NRGBAModel.Convert(entry).(color.NRGBA))
 		}
 		return m
 	}
@@ -445,11 +513,14 @@ func (c *srgbConversion) apply(img image.Image) image.Image {
 	}
 	b := img.Bounds()
 	out := image.NewNRGBA(b)
-	for y := b.Min.Y; y < b.Max.Y; y++ {
-		for x := b.Min.X; x < b.Max.X; x++ {
-			out.SetNRGBA(x, y, c.convertNRGBA(at(x, y)))
+	parallelRange(b.Dy(), minParallelPixels/max(b.Dx(), 1), func(lo, hi int) {
+		run := colorRun{c: c}
+		for y := b.Min.Y + lo; y < b.Min.Y+hi; y++ {
+			for x := b.Min.X; x < b.Max.X; x++ {
+				out.SetNRGBA(x, y, run.convertNRGBA(at(x, y)))
+			}
 		}
-	}
+	})
 	// An image that cannot have transparency stays an opaque type: with
 	// full alpha the two formats hold the same bytes.
 	if o, ok := img.(interface{ Opaque() bool }); ok && o.Opaque() {
@@ -460,20 +531,25 @@ func (c *srgbConversion) apply(img image.Image) image.Image {
 
 // convertEmbeddedColorProfile returns img, decoded from data in the named
 // format, converted to sRGB when data embeds a color profile that is not
-// sRGB. An image without one is returned untouched.
-func convertEmbeddedColorProfile(img image.Image, format string, data []byte) image.Image {
+// sRGB. An image without one is returned untouched. It fails where
+// Chrome's decoder fails on the color data.
+func convertEmbeddedColorProfile(img image.Image, format string, data []byte) (image.Image, error) {
 	var profile *colorProfile
 	switch format {
 	case "png":
-		profile = pngColorProfile(data)
+		chunks, err := readPNGColorChunks(data)
+		if err != nil {
+			return nil, err
+		}
+		profile = pngColorProfile(&chunks)
 	case "jpeg":
 		profile = jpegColorProfile(data, img)
 	}
 	if profile == nil {
-		return img
+		return img, nil
 	}
 	if c := newSRGBConversion(profile); c != nil {
-		return c.apply(img)
+		return c.apply(img), nil
 	}
-	return img
+	return img, nil
 }

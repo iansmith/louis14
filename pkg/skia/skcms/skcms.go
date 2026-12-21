@@ -8,9 +8,10 @@
 // this package's comments are skcms.cc's at that revision unless a file is
 // named.
 //
-// Limits of the port (see Parse): profiles that carry an A2B or B2A lookup
-// table, CMYK profiles, and the PQ and HLG transfer functions are reported
-// as ErrUnsupported instead of converted.
+// Limits of the port (see Parse): profiles that carry an A2B lookup table,
+// CMYK profiles, and the PQ and HLG transfer functions are reported as
+// ErrUnsupported instead of converted, and a B2A lookup table is not
+// validated beyond its type.
 //
 // Arithmetic is float32 like skcms's, and every product that feeds a sum is
 // rounded first (an explicit float32 conversion) so that the compiler does
@@ -83,6 +84,9 @@ const (
 	signatureBXYZ = 0x6258595A
 	signatureA2B0 = 0x41324230
 	signatureB2A0 = 0x42324130
+	signatureMFT1 = 0x6d667431
+	signatureMFT2 = 0x6d667432
+	signatureMBA  = 0x6d424120
 	signatureCICP = 0x63696370
 	signatureCurv = 0x63757276
 	signaturePara = 0x70617261
@@ -427,10 +431,14 @@ func readCurve(tag []byte) (Curve, bool) {
 // tables alias buf.
 //
 // It returns ErrMalformed where skcms_Parse returns false. It returns
-// ErrUnsupported, without validating them, for a profile with an A2B0,
-// A2B1, B2A0 or B2A1 tag (skcms converts through the A2B table in
-// preference to the TRC and colorant tags, and rejects the whole profile
-// when either table is malformed) and for a CMYK profile.
+// ErrUnsupported, without validating it, for a profile with an A2B0 or
+// A2B1 tag (skcms converts through that table in preference to the TRC
+// and colorant tags) and for a CMYK profile.
+//
+// A B2A0 or B2A1 table serves only a destination profile, so a profile
+// with one still converts as a source. skcms rejects the whole profile
+// when the table is malformed (read_b2a, skcms.cc:1333-1349); this port
+// checks only the table's type.
 func Parse(buf []byte) (*ICCProfile, error) {
 	if len(buf) < headerSize {
 		return nil, ErrMalformed
@@ -517,9 +525,19 @@ func Parse(buf []byte) (*ICCProfile, error) {
 		}
 	}
 
-	for _, sig := range []uint32{signatureA2B0, signatureA2B0 + 1, signatureB2A0, signatureB2A0 + 1} {
+	for _, sig := range []uint32{signatureA2B0, signatureA2B0 + 1} {
 		if _, ok := tag(sig); ok {
 			return nil, ErrUnsupported
+		}
+	}
+	// Only the first B2A tag present is read.
+	b2a, ok := tag(signatureB2A0)
+	if !ok {
+		b2a, ok = tag(signatureB2A0 + 1)
+	}
+	if ok {
+		if typ := binary.BigEndian.Uint32(b2a); typ != signatureMFT1 && typ != signatureMFT2 && typ != signatureMBA {
+			return nil, ErrMalformed
 		}
 	}
 
@@ -966,3 +984,7 @@ func (t *Transform) Apply8(in [3]uint8) [3]uint8 {
 	}
 	return out
 }
+
+// MixesChannels reports whether an output channel depends on more than
+// its own input channel.
+func (t *Transform) MixesChannels() bool { return t.hasMatrix }

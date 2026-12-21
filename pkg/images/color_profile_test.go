@@ -13,6 +13,8 @@ import (
 	"os"
 	"reflect"
 	"testing"
+
+	"louis14/pkg/skia/skcms"
 )
 
 // Blink, Skia and png crate behavior named in this file is that of the
@@ -301,6 +303,8 @@ func TestTaggedJPEGIsConvertedToSRGB(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"one segment":           withJPEGSegments(base, iccAPP2(1, 1, icc)),
 		"two segments reversed": withJPEGSegments(base, iccAPP2(2, 2, icc[half:]), iccAPP2(1, 2, icc[:half])),
+		// A marker without a length (RST0) and a fill byte.
+		"after a standalone marker": withJPEGSegments(base, []byte{0xFF, 0xD0, 0xFF}, iccAPP2(1, 1, icc)),
 	} {
 		t.Run(name, func(t *testing.T) {
 			// JPEG is lossy: allow the codec's own error on a flat color.
@@ -346,31 +350,108 @@ func TestUntaggedAndSRGBImagesAreUnchanged(t *testing.T) {
 	base := solidPNG(t, red)
 	jpg := solidJPEG(t, red)
 	for name, data := range map[string][]byte{
-		"untagged PNG":                   base,
-		"untagged JPEG":                  jpg,
-		"sRGB chunk":                     withPNGChunks(base, pngChunk("sRGB", []byte{0})),
-		"sRGB wins over gAMA and cHRM":   withPNGChunks(base, pngChunk("sRGB", []byte{0}), gamaChunk(100000), chrmChunk(swappedCHRM)),
-		"neutral gAMA 45455":             withPNGChunks(base, gamaChunk(45455)),
-		"neutral gAMA 45000":             withPNGChunks(base, gamaChunk(45000)),
-		"gAMA zero":                      withPNGChunks(base, gamaChunk(0)),
-		"gAMA of the wrong length":       withPNGChunks(base, pngChunk("gAMA", []byte{0, 1, 0x86, 0xa0, 0})),
-		"cHRM of the wrong length":       withPNGChunks(base, pngChunk("cHRM", append(chrmPayload(swappedCHRM), 0)), gamaChunk(45455)),
-		"cHRM without gAMA":              withPNGChunks(base, chrmChunk(swappedCHRM)),
-		"cICP sRGB":                      withPNGChunks(base, pngChunk("cICP", []byte{1, 13, 0, 1})),
-		"cICP PQ (not converted)":        withPNGChunks(base, pngChunk("cICP", []byte{9, 16, 0, 1})),
-		"cICP HLG (not converted)":       withPNGChunks(base, pngChunk("cICP", []byte{9, 18, 0, 1})),
-		"cICP with a matrix":             withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 1, 1})),
-		"cICP narrow range":              withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 0, 0})),
-		"cICP unknown primaries":         withPNGChunks(base, pngChunk("cICP", []byte{3, 8, 0, 1})),
-		"cICP of the wrong length":       withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 0})),
-		"iCCP after IDAT":                insertAt(base, len(base)-12, iccpChunk(icc)),
-		"JPEG profile part out of range": withJPEGSegments(jpg, iccAPP2(3, 2, icc)),
-		"JPEG profile part count zero":   withJPEGSegments(jpg, iccAPP2(0, 0, icc)),
-		"JPEG profile part missing":      withJPEGSegments(jpg, iccAPP2(1, 2, icc[:len(icc)/2])),
-		"JPEG profile part duplicated":   withJPEGSegments(jpg, iccAPP2(1, 2, icc), iccAPP2(1, 2, icc)),
-		"JPEG profile counts conflict":   withJPEGSegments(jpg, iccAPP2(1, 2, icc[:9]), iccAPP2(2, 3, icc[9:])),
+		"untagged PNG":                 base,
+		"untagged JPEG":                jpg,
+		"sRGB chunk":                   withPNGChunks(base, pngChunk("sRGB", []byte{0})),
+		"sRGB wins over gAMA and cHRM": withPNGChunks(base, pngChunk("sRGB", []byte{0}), gamaChunk(100000), chrmChunk(swappedCHRM)),
+		"neutral gAMA 45455":           withPNGChunks(base, gamaChunk(45455)),
+		"neutral gAMA 45000":           withPNGChunks(base, gamaChunk(45000)),
+		"gAMA zero":                    withPNGChunks(base, gamaChunk(0)),
+		"gAMA of the wrong length":     withPNGChunks(base, pngChunk("gAMA", []byte{0, 1, 0x86, 0xa0, 0})),
+		"cHRM of the wrong length":     withPNGChunks(base, pngChunk("cHRM", append(chrmPayload(swappedCHRM), 0)), gamaChunk(45455)),
+		"cHRM without gAMA":            withPNGChunks(base, chrmChunk(swappedCHRM)),
+		"cICP sRGB":                    withPNGChunks(base, pngChunk("cICP", []byte{1, 13, 0, 1})),
+		"cICP PQ (not converted)":      withPNGChunks(base, pngChunk("cICP", []byte{9, 16, 0, 1})),
+		"cICP HLG (not converted)":     withPNGChunks(base, pngChunk("cICP", []byte{9, 18, 0, 1})),
+		// A limit of the port: the PQ function of a profile's cicp tag.
+		"ICC with a narrow-range PQ cicp tag": withPNGChunks(base, iccpChunk(retagged(t, swappedICC(t), "lumi", "cicp", 'c', 'i', 'c', 'p', 0, 0, 0, 0, 9, 16, 0, 0))),
+		"cICP narrow range":                   withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 0, 0})),
+		"cICP unknown primaries":              withPNGChunks(base, pngChunk("cICP", []byte{3, 8, 0, 1})),
+		"cICP of the wrong length":            withPNGChunks(base, pngChunk("cICP", []byte{1, 8, 0})),
+		"iCCP after IDAT":                     insertAt(base, len(base)-12, iccpChunk(icc)),
+		"JPEG profile part out of range":      withJPEGSegments(jpg, iccAPP2(3, 2, icc)),
+		"JPEG profile part count zero":        withJPEGSegments(jpg, iccAPP2(0, 0, icc)),
+		"JPEG profile part missing":           withJPEGSegments(jpg, iccAPP2(1, 2, icc[:len(icc)/2])),
+		"JPEG profile part duplicated":        withJPEGSegments(jpg, iccAPP2(1, 2, icc), iccAPP2(1, 2, icc)),
+		"JPEG profile counts conflict":        withJPEGSegments(jpg, iccAPP2(1, 2, icc[:9]), iccAPP2(2, 3, icc[9:])),
 	} {
 		t.Run(name, func(t *testing.T) { requireUnconverted(t, data) })
+	}
+}
+
+// The png crate does not skip a cICP chunk with matrix coefficients or a
+// range flag above 1 (parse_cicp), so Chrome shows a broken image.
+func TestInvalidCICPFailsDecode(t *testing.T) {
+	base := solidPNG(t, red)
+	for name, payload := range map[string][]byte{
+		"matrix coefficients": {1, 8, 1, 1},
+		"range flag above 1":  {1, 8, 0, 2},
+	} {
+		if _, err := DecodeImageBytes(withPNGChunks(base, pngChunk("cICP", payload))); err == nil {
+			t.Errorf("%s: the image decoded", name)
+		}
+	}
+	// A second cICP chunk is skipped before it is read.
+	requireUnconverted(t, withPNGChunks(base, pngChunk("cICP", []byte{1, 13, 0, 1}), pngChunk("cICP", []byte{1, 8, 1, 1})))
+}
+
+// A profile's B2A table serves only a destination, so the profile still
+// converts through its curves and colorants (skcms usable_as_src).
+func TestProfileWithB2ATableIsConverted(t *testing.T) {
+	icc := retagged(t, swappedICC(t), "lumi", "B2A0", []byte("mft2")...)
+	if got := decodedPixel(t, withPNGChunks(solidPNG(t, red), iccpChunk(icc))); got != green {
+		t.Errorf("got %v, want %v", got, green)
+	}
+}
+
+// retagged returns the profile with tag sig renamed to newSig and the
+// start of its data replaced.
+func retagged(t *testing.T, icc []byte, sig, newSig string, data ...byte) []byte {
+	offset, _ := tagRange(t, icc, sig)
+	out := patched(icc, int(offset), data...)
+	copy(out[tagEntry(t, out, sig):], newSig)
+	return out
+}
+
+// An image large enough to be converted on several goroutines comes out
+// as each of its pixels converted alone.
+func TestLargeImageConvertsEveryPixel(t *testing.T) {
+	const w, h = 4 * minParallelPixels / 64, 64
+	m := image.NewNRGBA(image.Rect(0, 0, w, h))
+	for i := range m.Pix {
+		m.Pix[i] = uint8(i * 2654435761 >> 13)
+	}
+	var pngData, jpegData bytes.Buffer
+	if err := png.Encode(&pngData, m); err != nil {
+		t.Fatal(err)
+	}
+	if err := jpeg.Encode(&jpegData, m, nil); err != nil {
+		t.Fatal(err)
+	}
+	icc := swappedICC(t)
+	profile, err := skcms.Parse(icc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := newSRGBConversion(&colorProfile{profile})
+	for name, data := range map[string][]byte{
+		"png":  withPNGChunks(pngData.Bytes(), iccpChunk(icc)),
+		"jpeg": withJPEGSegments(jpegData.Bytes(), iccAPP2(1, 1, icc)),
+	} {
+		got, err := DecodeImageBytes(data)
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		plain := plainDecode(t, data)
+		run := colorRun{c: c}
+		for y := 0; y < h; y++ {
+			for x := 0; x < w; x++ {
+				want := run.convertNRGBA(color.NRGBAModel.Convert(plain.At(x, y)).(color.NRGBA))
+				if g := color.NRGBAModel.Convert(got.At(x, y)).(color.NRGBA); g != want {
+					t.Fatalf("%s (%d,%d): got %v, want %v", name, x, y, g, want)
+				}
+			}
+		}
 	}
 }
 

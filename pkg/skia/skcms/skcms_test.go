@@ -1,6 +1,7 @@
 package skcms
 
 import (
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"math"
@@ -56,18 +57,28 @@ func TestParseMatrixTRCProfile(t *testing.T) {
 // unsupported, not as malformed and not as a matrix profile.
 func TestParseReportsLookupTableProfilesUnsupported(t *testing.T) {
 	icc := readSwappedICC(t)
-	for _, sig := range []string{"A2B0", "A2B1", "B2A0", "B2A1"} {
-		// Rename the unused "lumi" tag.
+	// The entry of the unused "lumi" tag, to rename.
+	lumi := bytes.Index(icc[:132+12*binary.BigEndian.Uint32(icc[128:])], []byte("lumi"))
+	if lumi < 0 {
+		t.Fatal("no lumi tag")
+	}
+	for _, sig := range []string{"A2B0", "A2B1"} {
 		out := append([]byte{}, icc...)
-		n := int(binary.BigEndian.Uint32(out[128:]))
-		for i := 0; i < n; i++ {
-			if e := 132 + 12*i; string(out[e:e+4]) == "lumi" {
-				copy(out[e:], sig)
-			}
-		}
+		copy(out[lumi:], sig)
 		if _, err := Parse(out); !errors.Is(err, ErrUnsupported) {
 			t.Errorf("%s: got %v, want ErrUnsupported", sig, err)
 		}
+	}
+	// A B2A table does not stop a source profile; one of a type that is
+	// not a lookup table is malformed.
+	b2a := append([]byte{}, icc...)
+	copy(b2a[lumi:], "B2A0")
+	if _, err := Parse(b2a); !errors.Is(err, ErrMalformed) {
+		t.Errorf("B2A0 of an XYZ type: got %v, want ErrMalformed", err)
+	}
+	copy(b2a[binary.BigEndian.Uint32(b2a[lumi+4:]):], "mBA ")
+	if _, err := Parse(b2a); err != nil {
+		t.Errorf("B2A0: got %v", err)
 	}
 	cmyk := append([]byte{}, icc...)
 	copy(cmyk[16:], "CMYK")

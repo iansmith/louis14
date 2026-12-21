@@ -201,7 +201,10 @@ func DecodeImageBytes(data []byte) (image.Image, error) {
 	if err != nil {
 		return nil, fmt.Errorf("image decode error: %w", err)
 	}
-	return convertEmbeddedColorProfile(img, format, data), nil
+	if img, err = convertEmbeddedColorProfile(img, format, data); err != nil {
+		return nil, fmt.Errorf("image decode error: %w", err)
+	}
+	return img, nil
 }
 
 // isSVGData checks if the data looks like SVG content.
