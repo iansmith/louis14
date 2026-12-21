@@ -20,6 +20,11 @@ type StyleScope struct {
 	to     []Selector // nil when the scope has no limits
 	parent *StyleScope
 
+	// hasLinkOrVisited reports whether :link or :visited is in from or to
+	// (StyleScopeHasLinkOrVisited, rule_set.cc:130-133 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	hasLinkOrVisited bool
+
 	// owner is the owner node of an implicit scope's stylesheet, set by
 	// setImplicitScopeOwners; its parent element is the scope's root when
 	// styles are computed (ImplicitScopeTrigger,
@@ -56,6 +61,7 @@ func consumeStyleScope(prelude string) (scope *StyleScope, ok bool) {
 			}
 		}
 	}
+	scope.hasLinkOrVisited = selectorListHasLinkOrVisited(scope.from) || selectorListHasLinkOrVisited(scope.to)
 	return scope, rest == ""
 }
 
@@ -212,28 +218,33 @@ func (f *styleScopeFrame) ancestorFrame(ancestor *html.Node) *styleScopeFrame {
 // rule. The frame is left out for a scope that :visited has a part in: its
 // activations for an element differ with the links between that element and
 // the one a rule is matched against.
-func ensureActivations(element *html.Node, scope *StyleScope, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
+func ensureActivations(element *html.Node, scope *StyleScope, treeScope *html.TreeScope, frame *styleScopeFrame, visitedDisallowed bool) []styleScopeActivation {
 	outer := defaultActivations
 	if scope.parent != nil {
-		outer = ensureActivations(element, scope.parent, treeScope, frame)
+		outer = ensureActivations(element, scope.parent, treeScope, frame, visitedDisallowed)
 	}
 	if scope.dependsOnVisited() {
 		frame = nil
 	}
-	return calculateActivations(element, scope, outer, treeScope, frame, true)
+	return calculateActivations(element, scope, outer, treeScope, frame, !visitedDisallowed)
 }
 
-// dependsOnVisited reports whether a :visited is in a boundary of the scope
-// or of one it is nested in.
+// dependsOnVisited reports whether :link or :visited is in a boundary of the
+// scope or of one it is nested in.
 func (s *StyleScope) dependsOnVisited() bool {
-	for ; s != nil; s = s.parent {
-		for _, selectors := range [][]Selector{s.from, s.to} {
-			if slices.ContainsFunc(selectors, func(sel Selector) bool { return strings.Contains(asciiToLower(sel.Raw), ":visited") }) {
-				return true
-			}
-		}
+	for s != nil && !s.hasLinkOrVisited {
+		s = s.parent
 	}
-	return false
+	return s != nil
+}
+
+// selectorListHasLinkOrVisited mirrors SelectorListHasLinkOrVisited
+// (rule_set.cc:120-128 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func selectorListHasLinkOrVisited(selectors []Selector) bool {
+	return slices.ContainsFunc(selectors, func(sel Selector) bool {
+		text := asciiToLower(sel.Raw)
+		return strings.Contains(text, ":link") || strings.Contains(text, ":visited")
+	})
 }
 
 // calculateActivations mirrors SelectorChecker::CalculateActivations
@@ -452,7 +463,7 @@ func matchRule(node *html.Node, rule *Rule, request *matchRequest, frame *styleS
 		}
 		return *rule, true
 	}
-	activations := ensureActivations(node, rule.Scope, request.scope, frame)
+	activations := ensureActivations(node, rule.Scope, request.scope, frame, request.visitedDisallowed)
 	for i := len(activations) - 1; i >= 0; i-- {
 		if matchesSelectorForRequest(node, rule.Selector, activations[i].root, request) {
 			matched := *rule

@@ -478,6 +478,12 @@ func TestVisitedStopsAtFirstLink(t *testing.T) {
 		{`body :visited { top: 0 }`, "inner next outer"},
 		{`:visited + a { top: 0 }`, ""},
 		{`#inner + :visited { top: 0 }`, "next"},
+		// Beyond the first link :link matches any link.
+		{`:link { top: 0 }`, ""},
+		{`:link + a { top: 0 }`, "next"},
+		{`:not(:link) + a { top: 0 }`, ""},
+		{`:link > :visited { top: 0 }`, "inner next"},
+		{`:link span { top: 0 }`, "span"},
 		{`:is(:visited :visited) { top: 0 }`, ""},
 		{`:is(:visited) span { top: 0 }`, "span"},
 		{`#outer:is(:visited) span { top: 0 }`, ""},
@@ -511,6 +517,21 @@ func TestVisitedStopsAtFirstLink(t *testing.T) {
 		slices.Sort(matched)
 		if got := strings.Join(matched, " "); got != tc.want {
 			t.Errorf("%s matches %q, want %q", tc.rule, got, tc.want)
+		}
+	}
+	// A pseudo-element's descendant combinator is no different.
+	for selector, want := range map[string]bool{
+		`:visited ::before`:       true, // #inner is the first link
+		`#inner:visited ::before`: true,
+		`#outer:visited ::before`: false,
+		`#outer:link ::before`:    true,
+	} {
+		sheet, err := ParseStylesheet(selector+` { content: "x" }`, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := HasPseudoElementRules(span, "before", []*Stylesheet{sheet}, 800, 600); got != want {
+			t.Errorf("%s matches %v, want %v", selector, got, want)
 		}
 	}
 }

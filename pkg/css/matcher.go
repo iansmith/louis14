@@ -21,21 +21,13 @@ import (
 // default namespace for the functional-pseudo arguments louis14 re-parses
 // at match time.
 type matchContext struct {
-	// insideHas is true while evaluating the argument selector of a :has()
-	// pseudo-class. Inside :has(), :link matches ANY hyperlink and :visited
-	// matches NONE; outside, they are mutually exclusive on the link's
-	// visitedness. Mirrors Blink SelectorChecker::CheckPseudoHas's forced
-	// "matches all links / never visited" behavior under the has-context.
-	insideHas bool
-
-	// visitedDisallowed is true once matching has left a link, or gone
-	// across a combinator other than a descendant or child one: from there
-	// on :visited matches nothing, so that a selector tells of one link's
-	// history only. It is !SelectorCheckingContext::match_visited after
-	// DisallowMatchVisited (core/css/selector_checker.cc:492-496 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink then has :link match
-	// every link, for the unvisited of the two styles it computes; there is
-	// one style here, and :link keeps to unvisited links.
+	// visitedDisallowed is true where a selector may not tell a visited link
+	// from another: :visited matches none there, and :link any. That is so
+	// in the argument of a :has(), and once matching has left a link or gone
+	// across a combinator other than a descendant or child one. It is
+	// !SelectorCheckingContext::match_visited after DisallowMatchVisited
+	// (core/css/selector_checker.cc:492-496, :2565-2568 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	visitedDisallowed bool
 
 	// namespaces are the namespaces of the sheet the outermost selector
@@ -93,6 +85,7 @@ func MatchesSelectorInScope(node *html.Node, selector Selector, scope *html.Node
 func matchesSelectorForRequest(node *html.Node, selector Selector, scope *html.Node, request *matchRequest) bool {
 	return matchesSelectorCtx(node, selector, matchContext{
 		namespaces: selector.namespaces, scope: scope, treeScope: request.scope, partNames: request.partNames,
+		visitedDisallowed: request.visitedDisallowed,
 	})
 }
 
@@ -266,9 +259,8 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 
 	// SelectorChecker::MatchForRelation (core/css/selector_checker.cc:
 	// 1084-1089 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if isHyperlink(node) || (combinator != DescendantCombinator && combinator != ChildCombinator) {
-		ctx.visitedDisallowed = true
-	}
+	ctx.visitedDisallowed = ctx.visitedDisallowed || isHyperlink(node) ||
+		(combinator != DescendantCombinator && combinator != ChildCombinator)
 
 	switch combinator {
 	case DescendantCombinator:
@@ -503,7 +495,7 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		// :visited must NEVER match, to deny a history side channel. Mirrors
 		// Blink SelectorChecker's has-context, which forces the visited bit
 		// off when checking the :has() argument (@ 4883d11fef4a).
-		if ctx.insideHas || ctx.visitedDisallowed {
+		if ctx.visitedDisallowed {
 			return false
 		}
 		return isVisitedLink(node)
@@ -585,9 +577,7 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		if !isLink {
 			return false
 		}
-		if ctx.insideHas {
-			// Inside :has(), :link matches any hyperlink regardless of
-			// visitedness.
+		if ctx.visitedDisallowed {
 			return true
 		}
 		// General matching: :link is the negation of :visited over links —
@@ -1278,12 +1268,12 @@ func containsHas(s string) bool {
 }
 
 // matchesHas implements the :has() pseudo-class. The argument selector is
-// evaluated under a has-context (insideHas=true): per CSS Selectors 4
+// evaluated under a has-context (visitedDisallowed): per CSS Selectors 4
 // §6.6.1.1, :link there matches any hyperlink and :visited never matches, to
 // deny a browsing-history side channel. Mirrors Blink
 // SelectorChecker::CheckPseudoHas @ 4883d11fef4a.
 func matchesHas(node *html.Node, selectorStr string, ctx matchContext) bool {
-	ctx.insideHas = true
+	ctx.visitedDisallowed = true
 	ctx.resistDefaultNamespace = true // css_selector_parser.cc:1686 @ d4ecdfed88f9
 	selectors := SplitTopLevelCommas(selectorStr)
 	for i, sel := range selectors {
