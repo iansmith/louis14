@@ -316,6 +316,7 @@ type Document struct {
 	Stylesheets   []StylesheetSource // Derived from <style>/<link rel=stylesheet> in tree order by UpdateActiveStyleSheets
 	Scripts       []string           // JavaScript from <script> tags
 	ViewportWidth int                // From <meta name="viewport" content="width=...">
+	MIMEType      string             // The type the document was parsed as, in lower case; "" = not known
 
 	// BaseDir is the document's base directory for resolving relative
 	// `url()` references inside CSS values, mirroring Blink's
@@ -623,6 +624,14 @@ func UTF16OffsetToByteOffset(text string, utf16Offset int) int {
 		units += utf16.RuneLen(r)
 	}
 	return len(text)
+}
+
+// IsSVGDocument reports whether d is an SVG document, which its MIME type
+// decides and not its root element (Document::IsSVGDocument;
+// DocumentInit::ComputeDocumentType, core/dom/document_init.cc:154-219 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *Document) IsSVGDocument() bool {
+	return d.MIMEType == "image/svg+xml"
 }
 
 func NewDocument() *Document {

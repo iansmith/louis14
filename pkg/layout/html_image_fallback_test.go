@@ -531,11 +531,11 @@ func TestImageFallback_NestedDocument(t *testing.T) {
 	}
 	engine := NewLayoutEngine(800, 600)
 	engine.SetImageFetcher(erroringImageFetcher)
-	engine.SetDocumentFetcher(func(uri string) (string, error) {
+	engine.SetDocumentFetcher(func(uri string) (string, string, error) {
 		if strings.HasSuffix(uri, "inner.html") {
-			return `<!DOCTYPE html><body style="margin:0"><div style="width:200px; ` + fallbackTestFont + `"><img alt="XXXXX" src="missing.png" width="300" height="200"></div></body>`, nil
+			return `<!DOCTYPE html><body style="margin:0"><div style="width:200px; ` + fallbackTestFont + `"><img alt="XXXXX" src="missing.png" width="300" height="200"></div></body>`, "", nil
 		}
-		return "", errors.New("404")
+		return "", "", errors.New("404")
 	})
 	engine.Layout(doc)
 	iframe := findDOMElement(doc.Root, byTag("iframe"))

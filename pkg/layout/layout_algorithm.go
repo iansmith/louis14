@@ -18,9 +18,10 @@ type LayoutAlgorithm interface {
 	Layout() *LayoutResult
 }
 
-// DocumentFetcher returns HTML content for a given URI. Used to load
-// nested documents for iframe/object elements during layout.
-type DocumentFetcher func(uri string) (string, error)
+// DocumentFetcher returns the content of the document at a URI and its MIME
+// type, empty when that is not known. Used to load nested documents for
+// iframe/object elements during layout.
+type DocumentFetcher func(uri string) (content, mimeType string, err error)
 
 // LayoutContext carries shared state needed by all layout algorithms.
 // Algorithms receive this context rather than being methods on a god object.
@@ -64,6 +65,14 @@ type LayoutContext struct {
 	// LayoutSVGRoot; louis14 rebuilds layout objects per pass, so it rides on
 	// the context. Empty outside an SVG image.
 	SVGRootContainerSize geometry.PhysicalSize
+
+	// SVGRootFillsFrame is set for an SVG document in an <object> or
+	// <embed>: its document-element <svg> takes the size of the frame
+	// (LayoutSVGRoot::IsEmbeddedThroughFrameContainingSVGDocument,
+	// core/layout/svg/layout_svg_root.cc:117-135 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whatever its own
+	// properties say. Not so in an <iframe>.
+	SVGRootFillsFrame bool
 
 	// HideScrollbars is Blink's Settings::GetHideScrollbars, a setting of
 	// the page and so of every document in it: no scrollable area, the

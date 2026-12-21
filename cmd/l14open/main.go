@@ -10,6 +10,7 @@ import (
 	"louis14/pkg/images"
 	"louis14/pkg/js"
 	"louis14/pkg/layout"
+	"louis14/pkg/network/mime"
 	"louis14/pkg/render"
 	"louis14/pkg/text"
 )
@@ -53,7 +54,7 @@ func main() {
 		return string(data), nil
 	}
 
-	doc, err := html.ParseWithFetcher(string(htmlContent), cssFetcher)
+	doc, err := html.ParseDocument(string(htmlContent), mime.GetWellKnownMIMETypeFromFile(inputFile), cssFetcher, nil)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error parsing HTML: %v\n", err)
 		os.Exit(1)

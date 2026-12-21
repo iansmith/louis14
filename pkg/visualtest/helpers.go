@@ -14,6 +14,7 @@ import (
 	"louis14/pkg/images"
 	"louis14/pkg/js"
 	"louis14/pkg/layout"
+	"louis14/pkg/network/mime"
 	"louis14/pkg/render"
 	"louis14/pkg/text"
 	stdnet "louis14/std/net"
@@ -33,6 +34,8 @@ type Settings struct {
 	// HideScrollbars: no scroll container, the viewport included, has
 	// scrollbars (Settings::GetHideScrollbars; Chrome's --hide-scrollbars).
 	HideScrollbars bool
+	// MIMEType is the type of the document; empty when it is not known.
+	MIMEType string
 }
 
 // RenderHTMLToFileWithBase renders HTML content to a PNG file with the
@@ -56,9 +59,9 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 		// Scripts resolve exactly like stylesheets, so <script src> reuses
 		// the CSS fetcher.
 		cssFetcher := createFileCSSFetcher(resolver)
-		doc, err = html.ParseWithScriptFetcher(htmlContent, cssFetcher, html.ScriptFetcher(cssFetcher))
+		doc, err = html.ParseDocument(htmlContent, settings.MIMEType, cssFetcher, html.ScriptFetcher(cssFetcher))
 	} else {
-		doc, err = html.Parse(htmlContent)
+		doc, err = html.ParseDocument(htmlContent, settings.MIMEType, nil, nil)
 	}
 	if err != nil {
 		return fmt.Errorf("parse error: %w", err)
@@ -194,23 +197,23 @@ func createFileCSSFetcher(resolver wptResourceResolver) html.CSSFetcher {
 // data:text/html, URIs. A fetched file with a `.sub.` stem is run through
 // ApplyWPTSubstitutions.
 func createFileDocumentFetcher(resolver wptResourceResolver) layout.DocumentFetcher {
-	return func(uri string) (string, error) {
+	return func(uri string) (string, string, error) {
 		if content, ok := strings.CutPrefix(uri, "data:text/html,"); ok {
-			return content, nil
+			return content, "text/html", nil
 		}
 		docPath, err := resolver.filesystemPath(uri)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		data, err := os.ReadFile(docPath)
 		if err != nil {
-			return "", err
+			return "", "", err
 		}
 		content := string(data)
 		if strings.Contains(filepath.Base(docPath), ".sub.") {
 			content = ApplyWPTSubstitutions(content, docPath, resolver.docRoot)
 		}
-		return content, nil
+		return content, documentSettings(docPath).MIMEType, nil
 	}
 }
 
@@ -244,5 +247,11 @@ func RenderHTMLFile(htmlPath, outputPath string, width, height int) error {
 		return fmt.Errorf("failed to read HTML file: %w", err)
 	}
 
-	return RenderHTMLToFile(string(htmlContent), outputPath, width, height)
+	return RenderHTMLToFileWithSettings(string(htmlContent), outputPath, width, height, "", documentSettings(htmlPath))
+}
+
+// documentSettings is the Settings a document of the WPT corpus renders
+// with: its MIME type is that of its file extension, as wptserve sends it.
+func documentSettings(path string) Settings {
+	return Settings{MIMEType: mime.GetWellKnownMIMETypeFromFile(path)}
 }

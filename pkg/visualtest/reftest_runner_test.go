@@ -480,7 +480,7 @@ func runReftestInner(t *testing.T, testPath string) reftestResult {
 	testResolver := newWPTResourceResolver(testBasePath)
 	testContent := ApplyWPTSubstitutions(string(content), testPath, testResolver.docRoot)
 
-	if err := RenderHTMLToFileWithBase(testContent, testPNG, width, height, testBasePath); err != nil {
+	if err := RenderHTMLToFileWithSettings(testContent, testPNG, width, height, testBasePath, documentSettings(testPath)); err != nil {
 		return reftestResult{reftestFatal, fmt.Sprintf("failed to render test: %v", err)}
 	}
 
@@ -510,7 +510,7 @@ func runReftestInner(t *testing.T, testPath string) reftestResult {
 		refWPTRoot := findWPTRoot(refBasePath)
 		refSubstituted := ApplyWPTSubstitutions(string(refContent), refPath, refWPTRoot)
 
-		if err := RenderHTMLToFileWithBase(refSubstituted, refPNG, width, height, refBasePath); err != nil {
+		if err := RenderHTMLToFileWithSettings(refSubstituted, refPNG, width, height, refBasePath, documentSettings(refPath)); err != nil {
 			continue
 		}
 
@@ -758,8 +758,8 @@ func TestListReftestResults(t *testing.T) {
 
 		testBasePath := filepath.Dir(testFile)
 		refBasePath := filepath.Dir(refPath)
-		RenderHTMLToFileWithBase(string(content), testPNG, 800, 600, testBasePath)
-		RenderHTMLToFileWithBase(string(refContent), refPNG, 800, 600, refBasePath)
+		RenderHTMLToFileWithSettings(string(content), testPNG, 800, 600, testBasePath, documentSettings(testFile))
+		RenderHTMLToFileWithSettings(string(refContent), refPNG, 800, 600, refBasePath, documentSettings(refPath))
 
 		result, err := CompareImages(testPNG, refPNG, DefaultOptions())
 		if err != nil {

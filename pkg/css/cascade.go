@@ -2917,9 +2917,10 @@ func fontParentStyle(node *html.Node, styles map[*html.Node]*Style) *Style {
 }
 
 // isRootElement reports whether n is the document's root element, the
-// element :root matches: the first element child of the document.
+// element :root matches: the first element child of the document, which,
+// unlike an element named <document>, has no parent.
 func isRootElement(n *html.Node) bool {
-	return n.Parent != nil && n.Parent.TagName == "document" && firstElementChild(n.Parent) == n
+	return n.Parent != nil && n.Parent.TagName == "document" && n.Parent.Parent == nil && firstElementChild(n.Parent) == n
 }
 
 // firstElementChild returns n's first element child, or nil.

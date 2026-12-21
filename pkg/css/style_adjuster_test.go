@@ -1,6 +1,10 @@
 package css
 
-import "testing"
+import (
+	"testing"
+
+	"louis14/pkg/html"
+)
 
 // TestAdjustComputedStyle_Display covers StyleAdjuster's display
 // adjustments (style_adjuster.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
@@ -179,6 +183,25 @@ func TestAdjustComputedStyle_Inlinifies(t *testing.T) {
 	for id, want := range map[string]bool{"span": true, "in-ruby": true, "abs": false, "not-inlinified": false} {
 		if got := styleByID(t, styles, id).IsInInlinifyingDisplay(); got != want {
 			t.Errorf("#%s IsInInlinifyingDisplay = %v, want %v", id, got, want)
+		}
+	}
+}
+
+// The document element is blockified, whatever its name; the child of an
+// element named <document> is not one.
+func TestAdjustComputedStyle_DocumentElement(t *testing.T) {
+	for _, tc := range []struct{ src, mimeType, id, want string }{
+		{`<x id="t">a</x>`, "text/xml", "t", "block"},
+		{`<document><x id="t">a</x></document>`, "text/xml", "t", "inline"},
+		{`<!doctype html><body><document>a <span id="t">b</span></document></body>`, "text/html", "t", "inline"},
+	} {
+		doc, err := html.ParseDocument(tc.src, tc.mimeType, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		styles := ApplyStylesToDocument(doc, 800, 600)
+		if got := string(styles[doc.Root.ElementByID(tc.id)].GetDisplay()); got != tc.want {
+			t.Errorf("%s: display %q, want %q", tc.src, got, tc.want)
 		}
 	}
 }

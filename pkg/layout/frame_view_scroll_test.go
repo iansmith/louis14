@@ -28,7 +28,7 @@ func layoutFrameViewScrollPage(t *testing.T, requested html.ScrollOffset) (owner
 	}
 	pass := func() map[*html.Node]*Box {
 		le := NewLayoutEngine(800, 600)
-		le.SetDocumentFetcher(func(string) (string, error) { return frameViewScrollChild, nil })
+		le.SetDocumentFetcher(func(string) (string, string, error) { return frameViewScrollChild, "", nil })
 		le.Layout(doc)
 		return le.NodeBoxes()
 	}
@@ -114,11 +114,11 @@ func TestOpenFrameOwnerURL_SelfReferentialURLIsNotLoaded(t *testing.T) {
 	const limit = 8
 	fetches := 0
 	le := NewLayoutEngine(800, 600)
-	le.SetDocumentFetcher(func(uri string) (string, error) {
+	le.SetDocumentFetcher(func(uri string) (string, string, error) {
 		if fetches++; fetches > limit {
-			return "", errors.New("the frame keeps embedding itself")
+			return "", "", errors.New("the frame keeps embedding itself")
 		}
-		return self, nil
+		return self, "", nil
 	})
 	le.Layout(doc)
 	// self.html in the page, self.html in itself once, and no further.

@@ -112,12 +112,12 @@ func TestLayoutNestedDocument_RelativeURLsCompleteAgainstOwnerDocument(t *testin
 		t.Run(tc.name, func(t *testing.T) {
 			var fetchedImgs, fetchedDocs []string
 			engine := NewLayoutEngine(400, 400)
-			engine.SetDocumentFetcher(func(uri string) (string, error) {
+			engine.SetDocumentFetcher(func(uri string) (string, string, error) {
 				fetchedDocs = append(fetchedDocs, uri)
 				if content, ok := tc.docs[uri]; ok {
-					return content, nil
+					return content, "", nil
 				}
-				return "", fmt.Errorf("no document %q", uri)
+				return "", "", fmt.Errorf("no document %q", uri)
 			})
 			engine.SetImageFetcher(func(uri string) ([]byte, error) {
 				fetchedImgs = append(fetchedImgs, uri)

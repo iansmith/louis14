@@ -587,10 +587,9 @@ type replacedSizer struct {
 
 // ComputeReplacedSize returns the border-box size of a replaced box laid
 // out in space. Mirrors Blink's ComputeReplacedSize (length_utils.cc:
-// 1232-1275 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 lays out
-// no <svg> document element through it, so only ComputeReplacedSizeInternal
-// is ported. The border and padding are the box's own
-// (replacedFragmentGeometry).
+// 1232-1275 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but for the zoom of
+// a document element's percentage lengths (:1259-1272). The border and
+// padding are the box's own (replacedFragmentGeometry).
 func ComputeReplacedSize(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, mode ReplacedSizeMode) LogicalSize {
 	style := node.Style()
 	r := newReplacedLengthResolver(style, space)
@@ -602,6 +601,11 @@ func ComputeReplacedSize(ctx *LayoutContext, node *LayoutInputNode, space Constr
 		size.InlineSize += r.bp.InlineSum()
 		size.BlockSize += r.bp.BlockSum()
 		return size
+	}
+	// :1251-1257, same SHA.
+	if ctx != nil && ctx.SVGRootFillsFrame && IsInlineSVG(node) && node.IsDocumentElement() {
+		frame := ToLogicalSize(PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight}, r.wdm.WM)
+		return LogicalSize{InlineSize: space.AvailableSize.InlineSize.Float64(), BlockSize: frame.BlockSize}
 	}
 	info := GetNaturalSizingInfo(ctx, node)
 	s := replacedSizer{r: r, borderBox: boxSizingForAspectRatio(style)}

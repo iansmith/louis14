@@ -360,13 +360,14 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	if doc := loadedContentDocument(owner, src); doc != nil {
 		return doc
 	}
-	htmlContent, baseDir := src.Srcdoc, ctx.BaseDir
+	// A srcdoc document is HTML.
+	htmlContent, mimeType, baseDir := src.Srcdoc, "text/html", ctx.BaseDir
 	if src.URL != "" {
 		if ctx.DocumentFetcher == nil || isSelfReferentialURL(src.URL, ctx.FrameAncestorURLs) {
 			return nil
 		}
 		var err error
-		if htmlContent, err = ctx.DocumentFetcher(src.URL); err != nil {
+		if htmlContent, mimeType, err = ctx.DocumentFetcher(src.URL); err != nil {
 			return nil
 		}
 		if baseDir = urlpkg.URLDir(src.URL); baseDir == "." {
@@ -381,10 +382,11 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 	var scriptFetcher html.ScriptFetcher
 	if ctx.DocumentFetcher != nil {
 		scriptFetcher = func(uri string) (string, error) {
-			return ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+			script, _, err := ctx.DocumentFetcher(urlpkg.CompleteURL(uri, baseDir))
+			return script, err
 		}
 	}
-	doc, err := html.ParseWithScriptFetcher(htmlContent, nil, scriptFetcher)
+	doc, err := html.ParseDocument(htmlContent, mimeType, nil, scriptFetcher)
 	if err != nil {
 		return nil
 	}
@@ -424,9 +426,10 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 // d4ecdfed88f962439247c2ad36b8fe47805b1520), so the fetchers stay
 // document-agnostic. Returns the root layout result, or nil if layout fails.
 //
-// scrollbarsOff is set when the frame's owner element turns the frame's
-// scrollbars off (frameOwnerScrollbarsOff).
-func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHeight float64, scrollbarsOff bool) *NestedDocumentResult {
+// owner is the frame's owner element: it may turn the frame's scrollbars off
+// (frameOwnerScrollbarsOff), and an <object> or <embed> sizes the root of an
+// SVG document (SVGRootFillsFrame).
+func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) *NestedDocumentResult {
 	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, ctx.ImageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
 
 	rootElement := findRootElement(doc.Root)
@@ -456,7 +459,8 @@ func layoutNestedDocument(ctx *LayoutContext, doc *html.Document, vpWidth, vpHei
 		FontConfig:      ctx.FontConfig,
 
 		HideScrollbars:                ctx.HideScrollbars,
-		FrameViewCannotHaveScrollbars: scrollbarsOff,
+		FrameViewCannotHaveScrollbars: frameOwnerScrollbarsOff(owner),
+		SVGRootFillsFrame:             doc.IsSVGDocument() && owner.IsPlugInElement(),
 		FrameAncestorURLs:             ctx.FrameAncestorURLs,
 	}
 	if doc.Source.URL != "" {

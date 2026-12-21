@@ -33,12 +33,12 @@ func TestFrameOwner_LoadsNestedDocumentOnceAndReusesIt(t *testing.T) {
 			fetches := 0
 			layoutPass := func(doc *html.Document) map[*html.Node]*Box {
 				e := NewLayoutEngine(400, 400)
-				e.SetDocumentFetcher(func(uri string) (string, error) {
+				e.SetDocumentFetcher(func(uri string) (string, string, error) {
 					if uri != "child.html" {
-						return "", fmt.Errorf("no document %q", uri)
+						return "", "", fmt.Errorf("no document %q", uri)
 					}
 					fetches++
-					return child, nil
+					return child, "", nil
 				})
 				e.Layout(doc)
 				return e.NodeBoxes()
@@ -89,11 +89,11 @@ func TestFrameOwner_ReloadsWhenSourceChanges(t *testing.T) {
 	}
 	layoutPass := func(doc *html.Document) {
 		e := NewLayoutEngine(400, 400)
-		e.SetDocumentFetcher(func(uri string) (string, error) {
+		e.SetDocumentFetcher(func(uri string) (string, string, error) {
 			if c, ok := docs[uri]; ok {
-				return c, nil
+				return c, "", nil
 			}
-			return "", fmt.Errorf("no document %q", uri)
+			return "", "", fmt.Errorf("no document %q", uri)
 		})
 		e.Layout(doc)
 	}
@@ -134,4 +134,70 @@ func elementByID(root *html.Node, id string) *html.Node {
 		}
 	}
 	return nil
+}
+
+// A frame's document is parsed by the MIME type it was fetched with.
+func TestFrameDocumentMIMEType(t *testing.T) {
+	const child = `<html xmlns="http://www.w3.org/1999/xhtml"><p>x</p></html>`
+	for _, tc := range []struct {
+		mimeType string
+		hasBody  bool
+	}{{"text/html", true}, {"application/xhtml+xml", false}} {
+		doc, err := html.Parse(`<!doctype html><body><iframe id="f" src="child"></iframe></body>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := NewLayoutEngine(800, 600)
+		e.SetDocumentFetcher(func(string) (string, string, error) { return child, tc.mimeType, nil })
+		e.Layout(doc)
+		// In an XML document the p is the html element's only child.
+		root := doc.Root.ElementByID("f").NestedDocument.Root.Children[0]
+		if got := root.Children[len(root.Children)-1].TagName == "body"; got != tc.hasBody {
+			t.Errorf("%s: the document has a body: %v, want %v", tc.mimeType, got, tc.hasBody)
+		}
+	}
+}
+
+// The root <svg> of an SVG document embedded with <object> fills the frame
+// (LayoutSVGRoot::IsEmbeddedThroughFrameContainingSVGDocument); with
+// <iframe> it keeps its own size.
+func TestEmbeddedSVGDocumentRootSize(t *testing.T) {
+	const child = `<svg xmlns="http://www.w3.org/2000/svg" width="50" height="100" viewBox="0 0 50 100"><rect width="50" height="100"/></svg>`
+	const object = `<object data="x" style="display:block;width:200px;height:160px"></object>`
+	const iframe = `<iframe src="x" style="display:block;border:0;width:200px;height:160px"></iframe>`
+	for _, tc := range []struct {
+		owner, mimeType string
+		want            [2]float64
+	}{
+		{object, "image/svg+xml", [2]float64{200, 160}},
+		{object, "image/svg+xml; charset=utf-8", [2]float64{200, 160}},
+		{iframe, "image/svg+xml", [2]float64{50, 100}},
+		// XML, but not an SVG document.
+		{object, "application/xml", [2]float64{50, 100}},
+	} {
+		doc, err := html.Parse(`<!doctype html><body>` + tc.owner + `</body>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		e := NewLayoutEngine(800, 600)
+		e.SetDocumentFetcher(func(string) (string, string, error) { return child, tc.mimeType, nil })
+		var found *Box
+		var walk func(b *Box)
+		walk = func(b *Box) {
+			if b.Node != nil && b.Node.TagName == "svg" {
+				found = b
+			}
+			for _, c := range b.Children {
+				walk(c)
+			}
+		}
+		for _, b := range e.Layout(doc) {
+			walk(b)
+		}
+		if found == nil {
+			t.Errorf("%s as %s: no box for the svg", tc.owner, tc.mimeType)
+		} else if got := [2]float64{found.Width, found.Height}; got != tc.want {
+			t.Errorf("%s as %s: the svg is %v, want %v", tc.owner, tc.mimeType, got, tc.want)
+		}
+	}
 }

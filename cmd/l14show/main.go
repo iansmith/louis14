@@ -31,7 +31,7 @@ func main() {
 
 	// Fetch HTML
 	fmt.Fprintf(os.Stderr, "Fetching %s...\n", url)
-	body, _, err := stdnet.Fetch(url)
+	body, contentType, err := stdnet.Fetch(url)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error fetching URL: %v\n", err)
 		os.Exit(1)
@@ -41,6 +41,7 @@ func main() {
 	fetcher := resource.NewFetcher(url)
 	renderer := resource.NewLouis14Renderer(fetcher)
 	renderer.SetJSEngine(js.New())
+	renderer.SetMIMEType(contentType)
 
 	var target *image.RGBA
 

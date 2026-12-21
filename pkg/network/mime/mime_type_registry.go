@@ -7,7 +7,10 @@
 // at the same SHA.
 package mime
 
-import "strings"
+import (
+	"path/filepath"
+	"strings"
+)
 
 // mimeInfo is one extension mapping (net/base/mime_util.cc:91-97 MimeInfo):
 // a MIME type and its comma-separated extensions.
@@ -182,4 +185,20 @@ func IsSupportedNonImageMIMEType(mimeType string) bool {
 	return supportedNonImageTypes[m] || supportedJavascriptTypes[m] ||
 		(strings.HasPrefix(m, "text/") && !unsupportedTextTypes[m]) ||
 		(strings.HasPrefix(m, "application/") && strings.HasSuffix(m, "+json"))
+}
+
+// GetWellKnownMIMETypeFromFile returns the MIME type of the extension of the
+// file at path, or "" for none that is known.
+func GetWellKnownMIMETypeFromFile(path string) string {
+	return GetWellKnownMIMETypeForExtension(strings.TrimPrefix(filepath.Ext(path), "."))
+}
+
+// IsXMLMIMEType reports whether mimeType is XML: text/xml, application/xml,
+// or a type with the +xml suffix. Mirrors MIMETypeRegistry::IsXMLMIMEType
+// (platform/network/mime/mime_type_registry.cc:190-244 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), except its check of the
+// characters before the suffix.
+func IsXMLMIMEType(mimeType string) bool {
+	mimeType = strings.ToLower(mimeType)
+	return mimeType == "text/xml" || mimeType == "application/xml" || strings.HasSuffix(mimeType, "+xml")
 }

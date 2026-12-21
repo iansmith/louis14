@@ -17,7 +17,7 @@ func runPageWithFrames(t *testing.T, page string, frames map[string]string) (*ht
 	var last *layout.LayoutEngine
 	newEngine := func() *layout.LayoutEngine {
 		last = layout.NewLayoutEngine(800, 600)
-		last.SetDocumentFetcher(func(uri string) (string, error) { return frames[uri], nil })
+		last.SetDocumentFetcher(func(uri string) (string, string, error) { return frames[uri], "", nil })
 		return last
 	}
 	first := newEngine()
@@ -233,5 +233,20 @@ onload = function () {
 };</script>`, frameScrollChild(""))
 	if got, want := frameDocument(t, doc, "frame").Root.ScrollOffset, (html.ScrollOffset{X: 7, Y: 9}); got != want {
 		t.Errorf("the frame view's scroll offset = %+v, want %+v", got, want)
+	}
+}
+
+// documentElement is the document's element child, whatever its name.
+func TestDocumentElementOfSVGDocument(t *testing.T) {
+	doc, err := html.ParseDocument(`<svg xmlns="http://www.w3.org/2000/svg"><script>
+		document.documentElement.setAttribute("width", "50")</script></svg>`, "image/svg+xml", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := doc.Root.Children[0].Attributes["width"]; got != "50" {
+		t.Errorf("width = %q, want 50", got)
 	}
 }
