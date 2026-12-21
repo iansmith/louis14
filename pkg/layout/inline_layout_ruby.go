@@ -152,7 +152,7 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 	base subLinePlacement,
 	relativeOffset LogicalOffset,
 	emphasisColumn *LogicalRubyColumn,
-) {
+) (firstItemRelativeOffset LogicalOffset) {
 	// The base line is aligned in the column by its ruby-align
 	// (blink::LogicalLineBuilder::PlaceRubyColumn, third_party/blink/
 	// renderer/core/layout/inline/logical_line_builder.cc:582-585 @
@@ -163,11 +163,12 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 	//
 	// relativeOffset is that of the inline boxes the column is in. The
 	// annotation lines start with the offset at the base's first item
-	// (emitSubLineTextFragments).
-	annotationRelativeOffset := relativeOffset
+	// (emitSubLineTextFragments), which is the result: the first item of
+	// this base is that of a base it starts too.
+	firstItemRelativeOffset = relativeOffset
 	if column.BaseLine != nil {
 		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, c.textContent)
-		annotationRelativeOffset = subLineEmitter{
+		firstItemRelativeOffset = subLineEmitter{
 			rubyColumnEmitter: c,
 			subLinePlacement:  base,
 			justifyExpansion:  expansion,
@@ -223,9 +224,10 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 				atomicBaseline: annotationBlockTop + annotationAscent,
 			},
 			justifyExpansion: expansion,
-			relativeOffset:   annotationRelativeOffset,
+			relativeOffset:   firstItemRelativeOffset,
 		}.emitSubLineTextFragments(anno, columnInlineOffset+lineLeft)
 	}
+	return firstItemRelativeOffset
 }
 
 // openSubLineBox tracks an inline box (<rb>/<rbc>/<span>…) opened inside a
@@ -310,7 +312,7 @@ func (e subLineEmitter) add(frag *PhysicalFragment, offset LogicalOffset, item *
 // blink/renderer/core/layout/inline/inline_box_state.cc:940-985 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; createLineBoxEx's
 // relativeOffset). The result is the offset at the sub-line's first text or
-// atomic inline: Blink's accumulated_offsets[start_index] for a base line,
+// atomic inline, those of the bases of its ruby columns included: Blink's accumulated_offsets[start_index] for a base line,
 // which the column's annotation lines start with (:979-983). For a sub-line
 // with no such item louis14 returns e.relativeOffset; Blink reads the line
 // item that follows the column.
@@ -362,13 +364,16 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 			// a result is a ruby with no ruby-text or a placeholder, whose
 			// items are this line's own.
 			if r.RubyColumn != nil {
-				e.emitRubyColumnFragments(
+				columnRelativeOffset := e.emitRubyColumnFragments(
 					r.RubyColumn,
 					inlinePos+r.RubyColumn.lineLeftMargin(subLine.BaseDirection),
 					e.subLinePlacement,
 					e.relativeOffset,
 					e.emphasisColumn,
 				)
+				if !hasFirstItem {
+					firstItemRelativeOffset, hasFirstItem = columnRelativeOffset, true
+				}
 			}
 			inlinePos += r.InlineSize
 		default:
