@@ -417,51 +417,71 @@ func TestIsBreakableSpace(t *testing.T) {
 }
 
 // TestLazyLineBreakIteratorLineBreakRules: the tailorings of ICU's rule
-// files for the line-break levels (see tailoredLineBreakCharacter): the
-// iteration mark U+3005 may start a line when loose, U+301C in Chinese and
-// Japanese text, and neither by the strict rules.
+// files for the line-break levels and the languages (see lineBreakRules
+// and tailoredLineBreakCharacter), and how the tailored characters meet
+// the rules about combining marks, the joiner and quotation marks.
 func TestLazyLineBreakIteratorLineBreakRules(t *testing.T) {
 	tests := []struct {
-		text       string
+		text       string // with a | at the position asked about
 		locale     string
 		strictness LineBreakStrictness
-		want       bool // a break before the second character
+		want       bool
 	}{
-		{"あ々", "en", LineBreakStrictnessDefault, false},
-		{"あ々", "en", LineBreakStrictnessLoose, true},
-		{"あ々", "ja", LineBreakStrictnessLoose, true},
-		{"あ々", "ja", LineBreakStrictnessStrict, false},
-		{"あ〜", "en", LineBreakStrictnessDefault, false},
-		{"あ〜", "zh-Hans", LineBreakStrictnessDefault, true},
-		{"あ〜", "ja", LineBreakStrictnessDefault, false},
-		{"あ〜", "ja", LineBreakStrictnessNormal, true},
-		{"あ〜", "ja", LineBreakStrictnessStrict, false},
-		{"あぁ", "en", LineBreakStrictnessDefault, true},
-		{"あぁ", "en", LineBreakStrictnessStrict, false},
+		{"あ|々", "en", LineBreakStrictnessDefault, false},
+		{"あ|々", "en", LineBreakStrictnessLoose, true},
+		{"あ|々", "ja", LineBreakStrictnessLoose, true},
+		{"あ|々", "ja", LineBreakStrictnessStrict, false},
+		{"あ|〜", "en", LineBreakStrictnessDefault, false},
+		{"あ|〜", "zh-Hans", LineBreakStrictnessDefault, true},
+		{"あ|〜", "ja", LineBreakStrictnessDefault, false},
+		{"あ|〜", "ja", LineBreakStrictnessNormal, true},
+		{"あ|〜", "ja", LineBreakStrictnessStrict, false},
+		{"あ|ぁ", "en", LineBreakStrictnessDefault, true},
+		{"あ|ぁ", "en", LineBreakStrictnessStrict, false},
 		// Korean has the rules of Chinese and Japanese when normal or
 		// loose, and their quotation marks even when strict.
-		{"あ〜", "ko", LineBreakStrictnessDefault, false},
-		{"あ〜", "ko", LineBreakStrictnessNormal, true},
-		{"あ々", "ko-KR", LineBreakStrictnessLoose, true},
-		{"가”a", "ko", LineBreakStrictnessDefault, false},
-		{"가”a", "ko", LineBreakStrictnessStrict, false},
-		{"”가", "ko", LineBreakStrictnessStrict, true},
-		{"”가", "ja", LineBreakStrictnessStrict, false},
-		{"”가", "en", LineBreakStrictnessNormal, false},
+		{"あ|〜", "ko", LineBreakStrictnessDefault, false},
+		{"あ|〜", "ko", LineBreakStrictnessNormal, true},
+		{"あ|々", "ko-KR", LineBreakStrictnessLoose, true},
+		{"가|”a", "ko", LineBreakStrictnessDefault, false},
+		{"가|”a", "ko", LineBreakStrictnessStrict, false},
+		{"”|가", "ko", LineBreakStrictnessStrict, true},
+		{"”|가", "ja", LineBreakStrictnessStrict, false},
+		{"”|가", "en", LineBreakStrictnessNormal, false},
 		// A character taken out of class NS is in no class: it is not an
 		// ideograph that a currency or percent sign holds on to.
-		{"$々", "en", LineBreakStrictnessLoose, true},
-		{"$々", "en", LineBreakStrictnessDefault, false},
-		{"$あ", "en", LineBreakStrictnessLoose, false},
-		{"々%", "en", LineBreakStrictnessLoose, true},
-		{"あ%", "en", LineBreakStrictnessLoose, false},
-		{"々\u3099%", "en", LineBreakStrictnessLoose, false},
+		{"$|々", "en", LineBreakStrictnessLoose, true},
+		{"$|々", "en", LineBreakStrictnessDefault, false},
+		{"$|あ", "en", LineBreakStrictnessLoose, false},
+		{"々|%", "en", LineBreakStrictnessLoose, true},
+		{"あ|%", "en", LineBreakStrictnessLoose, false},
+		// A combining mark is part of the character before it; no break
+		// after a zero width joiner (LB8a).
+		{"々\u3099|%", "en", LineBreakStrictnessLoose, true},
+		{"あ\u3099|%", "en", LineBreakStrictnessLoose, false},
+		{"$\u0301|々", "en", LineBreakStrictnessLoose, true},
+		{"$\u0E31|々", "en", LineBreakStrictnessLoose, true}, // a mark of class SA
+		{"$\u200D|々", "en", LineBreakStrictnessLoose, false},
+		{"々\u200D|%", "en", LineBreakStrictnessLoose, false},
+		// Between East Asian characters a line may break before an opening
+		// quotation mark and after a closing one (LB19a); U+203C is not
+		// East Asian, in or out of class NS.
+		{"あ|‘あ", "zh", LineBreakStrictnessLoose, true},
+		{"‼|‘あ", "zh", LineBreakStrictnessLoose, false},
+		{"あ’|‼", "zh", LineBreakStrictnessLoose, false},
+		{"あ|‼", "zh", LineBreakStrictnessLoose, true},
+		{"あ|‼", "zh", LineBreakStrictnessNormal, false},
+		{"가”|a", "ko", LineBreakStrictnessStrict, true},
+		{"가”|a", "ko", LineBreakStrictnessDefault, false},
+		// A locale may be written with an underscore, as ICU reads it.
+		{"あ|〜", "zh_CN", LineBreakStrictnessDefault, true},
+		{"”|가", "ko_KR", LineBreakStrictnessStrict, true},
 	}
 	for _, tt := range tests {
-		it := NewLazyLineBreakIterator(tt.text, tt.locale, LineBreakNormal)
+		before, after, _ := strings.Cut(tt.text, "|")
+		it := NewLazyLineBreakIterator(before+after, tt.locale, LineBreakNormal)
 		it.SetStrictness(tt.strictness)
-		_, size := utf8.DecodeRuneInString(tt.text)
-		if got := it.IsBreakable(size); got != tt.want {
+		if got := it.IsBreakable(len(before)); got != tt.want {
 			t.Errorf("%q locale %q strictness %d: IsBreakable = %v, want %v", tt.text, tt.locale, tt.strictness, got, tt.want)
 		}
 	}
@@ -477,7 +497,7 @@ func TestLineBreakClassOf(t *testing.T) {
 		{'a', lineBreakAL}, {'1', lineBreakNU}, {' ', lineBreakSP}, {'-', lineBreakHY},
 		{'|', lineBreakBA}, {'\u00AD', lineBreakBA}, {'\u1361', lineBreakBA},
 		{'\u2010', lineBreakHH}, {'\u3042', lineBreakID}, {'\u30FC', lineBreakCJ},
-		{'\u0E01', lineBreakSA}, {'\u4E00', lineBreakID}, {'\u3099', lineBreakCM},
+		{'\u0E01', lineBreakSA}, {'\U0001F000', lineBreakID}, {'\u4E00', lineBreakID}, {'\u3099', lineBreakCM},
 		{'\u20C1', lineBreakPR},     // unassigned, in the currency block
 		{'\U0002FFFD', lineBreakID}, // unassigned, in an ideographic plane
 		{'\U000E0080', lineBreakXX}, // unassigned

@@ -635,7 +635,11 @@ const (
 // rules by default, Japanese and Korean when asked for normal or loose,
 // and strict Korean keeps the quotation marks of the "cj" rules.
 func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
-	language, _, _ := strings.Cut(strings.ToLower(it.locale), "-")
+	// ICU reads "zh_CN" as it reads "zh-CN".
+	language := strings.ToLower(it.locale)
+	if i := strings.IndexAny(language, "-_"); i >= 0 {
+		language = language[:i]
+	}
 	if language == "" {
 		// No locale: no keyword either, and the iterator of the default
 		// locale (LocaleWithKeyword; LineBreakIteratorPool::Take,
@@ -666,14 +670,16 @@ func (it *LazyLineBreakIterator) lineBreakRules() lineBreakRules {
 	return lineBreakRulesNormal
 }
 
-// Characters that stand for their class in uax14LineBreaks. The braces are
-// not East Asian wide, as the quotation marks they stand for are not,
-// which the rules about opening punctuation tell apart (LB30); the
-// ideograph is, as every character it stands for.
+// Characters that stand for their class in uax14LineBreaks. The rules
+// about quotation marks and opening punctuation (LB19a, LB30) tell the
+// East Asian characters (East_Asian_Width F, W or H) from the others, so
+// each stands for characters of its own kind: the braces and the tile are
+// not East Asian, the kana is.
 const (
-	representativeID = '\u3042' // HIRAGANA LETTER A
-	representativeOP = '{'
-	representativeCL = '}'
+	representativeID        = '\u3042'     // HIRAGANA LETTER A
+	representativeNeutralID = '\U0001F000' // MAHJONG TILE EAST WIND
+	representativeOP        = '{'
+	representativeCL        = '}'
 )
 
 // tailoredLineBreakCharacter returns the character that the strict rules
@@ -712,7 +718,11 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (tailored rune, no
 		if rules&lineBreakBeforeIterationMarks != 0 {
 			return representativeID, true
 		}
-	case '\u203C', '\u2047', '\u2048', '\u2049', '\u30FB', '\uFF1A', '\uFF1B', '\uFF65':
+	case '\u203C', '\u2047', '\u2048', '\u2049':
+		if rules&lineBreakBeforeCenteredPunctuation != 0 {
+			return representativeNeutralID, true
+		}
+	case '\u30FB', '\uFF1A', '\uFF1B', '\uFF65':
 		if rules&lineBreakBeforeCenteredPunctuation != 0 {
 			return representativeID, true
 		}
@@ -724,11 +734,19 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (tailored rune, no
 	return r, false
 }
 
+const zeroWidthJoiner = '\u200D'
+
 // isLineBreakCombiningMark says whether the rules attach r to the
-// character before it (LB9).
+// character before it (LB9): class CM, the joiner, and the marks of class
+// SA (LB1).
 func isLineBreakCombiningMark(r rune) bool {
-	class := lineBreakClassOf(r)
-	return class == lineBreakCM || class == lineBreakZWJ
+	switch lineBreakClassOf(r) {
+	case lineBreakCM, lineBreakZWJ:
+		return true
+	case lineBreakSA:
+		return unicode.In(r, unicode.Mn, unicode.Mc)
+	}
+	return false
 }
 
 // uax14LineBreaks returns, for each byte offset of text and for its
@@ -762,20 +780,21 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	// ID do not hold for it: no break between a numeric prefix and an
 	// ideograph, nor between an ideograph and a numeric postfix (LB23a;
 	// line_loose.txt:358-359 @ d578f2e8), combining marks aside. No
-	// character of those classes is one the rules replace.
+	// character of those classes is one the rules replace. There is still
+	// no break after a joiner (LB8a).
 	for _, i := range excluded {
 		before := i - 1
 		for before > 0 && isLineBreakCombiningMark(runes[before]) {
 			before--
 		}
-		if before >= 0 && lineBreakClassOf(runes[before]) == lineBreakPR {
+		if before >= 0 && lineBreakClassOf(runes[before]) == lineBreakPR && runes[i-1] != zeroWidthJoiner {
 			breakBefore[i] = true
 		}
 		after := i + 1
 		for after < len(runes) && isLineBreakCombiningMark(runes[after]) {
 			after++
 		}
-		if after < len(runes) && lineBreakClassOf(runes[after]) == lineBreakPO {
+		if after < len(runes) && lineBreakClassOf(runes[after]) == lineBreakPO && runes[after-1] != zeroWidthJoiner {
 			breakBefore[after] = true
 		}
 	}
