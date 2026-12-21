@@ -6738,6 +6738,25 @@ const (
 	WhiteSpaceBreakSpaces WhiteSpace = "break-spaces"
 )
 
+// ShouldPreserveWhiteSpaces reports whether the white-space value preserves
+// space/tab characters as real content rather than collapsing runs of them
+// away. Mirrors ComputedStyle::ShouldPreserveWhiteSpaces
+// (core/style/computed_style.h:2322 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): true for `pre`, `pre-wrap` and
+// `break-spaces`, false for `normal`, `nowrap` and `pre-line`. `pre-line`
+// still preserves newlines (whiteSpacePreservesBreaks in pkg/layout); the two
+// are separate axes that the `white-space` shorthand packs together. So a
+// `pre-line` div of only spaces collapses to no visible content, while in
+// `pre`/`pre-wrap`/`break-spaces` it counts as "has content" (LOU-344's
+// active-selection-063.html distinguishes them).
+func (ws WhiteSpace) ShouldPreserveWhiteSpaces() bool {
+	switch ws {
+	case WhiteSpacePre, WhiteSpacePreWrap, WhiteSpaceBreakSpaces:
+		return true
+	}
+	return false
+}
+
 // GetWhiteSpace returns the white-space value (default: normal)
 func (s *Style) GetWhiteSpace() WhiteSpace {
 	if ws, ok := s.Get("white-space"); ok {

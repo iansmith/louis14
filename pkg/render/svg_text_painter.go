@@ -326,10 +326,6 @@ type svgTextSegment struct {
 // (SVGTextFragment.NodeOffsets), so the white space that collapsed away does
 // not shift the selection. A fragment without a DOM node, or that the
 // selection does not touch, is one unselected segment.
-//
-// The selection's offsets are into the node's Text, those of a text that
-// preserves white space into its RawText: the two part where the parser
-// collapsed a run of white space.
 func svgTextSelectionSegments(r *Renderer, fragment *svg.SVGTextFragment) []svgTextSegment {
 	length := len(fragment.Text)
 	node, _ := fragment.TextNode.(*html.Node)

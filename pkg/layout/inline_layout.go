@@ -223,7 +223,7 @@ func hasOnlyInlineChildren(node *LayoutInputNode) bool {
 			if childStyle := child.Style(); childStyle != nil {
 				ws = childStyle.GetWhiteSpace()
 			}
-			if whiteSpacePreservesWhitespace(ws) {
+			if ws.ShouldPreserveWhiteSpaces() {
 				if text != "" {
 					hasContent = true
 				}
@@ -231,7 +231,7 @@ func hasOnlyInlineChildren(node *LayoutInputNode) bool {
 				// pre-line preserves line BREAKS (but collapses other
 				// whitespace) — a text node consisting solely of "\n"
 				// still produces a real forced line break and must count
-				// as content, even though whiteSpacePreservesWhitespace
+				// as content, even though ShouldPreserveWhiteSpaces
 				// is false for pre-line.
 				hasContent = true
 			} else if strings.IndexFunc(text, func(r rune) bool {

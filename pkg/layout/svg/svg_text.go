@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	texts "louis14/pkg/text"
 )
 
 // Every Blink reference in this file is under core/ @
@@ -149,7 +150,7 @@ func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver St
 	}
 	builder := svgInlineItemsBuilder{styleResolver: styleResolver}
 	var previousInFlow svgPreviousInFlow
-	if !builder.collectInlines(elt, style, false, &previousInFlow) {
+	if !builder.collectInlines(elt, style, elt.TagName(), &previousInFlow) {
 		return nil
 	}
 	builder.exitBlock()
@@ -228,35 +229,41 @@ func isSVGTextContentInline(tag string) bool {
 
 // collectInlines appends the text and items of the children of elt, a
 // <text> or an inline in one, whose text has the style style.
-// parentIsInline reports whether the children's layout parent is an inline
-// rather than the <text>, and previousInFlow is the layout object before
-// the next child in that parent. It returns false when the subtree holds a
-// <textPath>.
+// layoutParent is the tag of the children's layout parent, which elt is
+// unless it is display:contents, and previousInFlow is the layout object
+// before the next child in that parent. It returns false when the subtree
+// holds a <textPath> with a layout object.
 //
 // The children that take part are those a LayoutSVGText or LayoutSVGInline
 // allows (IsChildAllowed, layout/svg/layout_svg_text.cc:96-101,
 // layout_svg_inline.cc:37-60): text, and SVG inlines. Any other element has
 // no layout object here, and neither has what is in it.
-func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.Style, parentIsInline bool, previousInFlow *svgPreviousInFlow) bool {
+func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.Style, layoutParent string, previousInFlow *svgPreviousInFlow) bool {
 	for _, child := range elt.ChildNodes() {
 		if child.Element == nil {
-			b.appendText(child, elt, style, parentIsInline, previousInFlow)
+			b.appendText(child, elt, style, layoutParent != "text", previousInFlow)
 			continue
 		}
 		tag := child.Element.TagName()
+		var childStyle *css.Style
+		if b.styleResolver != nil {
+			childStyle = b.styleResolver(child.Element)
+		}
 		if tag == "textpath" {
+			// Only a displayed child of a <text> or an <a> has a layout
+			// object (SVGTextPathElement::LayoutObjectIsNeeded,
+			// svg/svg_text_path_element.cc:118-124).
+			if elt.TagName() == "tspan" || (childStyle != nil && childStyle.GetDisplay() == css.DisplayNone) {
+				continue
+			}
 			return false
 		}
 		// A <tspan> here has a text content element as its parent, which
 		// SVGTSpanElement::LayoutObjectIsNeeded asks for
-		// (svg/svg_tspan_element.cc:38-46). An <a> directly in an <a> is
-		// not allowed (layout_svg_inline.cc:44-47).
-		if !isSVGTextContentInline(tag) || (tag == "a" && elt.TagName() == "a") {
+		// (svg/svg_tspan_element.cc:38-46). An <a> whose layout parent is an
+		// <a> is not allowed (layout_svg_inline.cc:44-47).
+		if !isSVGTextContentInline(tag) || (tag == "a" && layoutParent == "a") {
 			continue
-		}
-		var childStyle *css.Style
-		if b.styleResolver != nil {
-			childStyle = b.styleResolver(child.Element)
 		}
 		switch {
 		case childStyle != nil && childStyle.GetDisplay() == css.DisplayNone:
@@ -266,13 +273,13 @@ func (b *svgInlineItemsBuilder) collectInlines(elt ElementAdapter, style *css.St
 			// layout parent's (LayoutTreeBuilderTraversal::LayoutParent,
 			// dom/layout_tree_builder_traversal.cc:65-80), and its
 			// positioning attributes are never read.
-			if !b.collectInlines(child.Element, childStyle, parentIsInline, previousInFlow) {
+			if !b.collectInlines(child.Element, childStyle, layoutParent, previousInFlow) {
 				return false
 			}
 		default:
 			b.appendTag(SVGInlineItemOpenTag, child.Element, childStyle)
 			var firstInInline svgPreviousInFlow
-			if !b.collectInlines(child.Element, childStyle, true, &firstInInline) {
+			if !b.collectInlines(child.Element, childStyle, tag, &firstInInline) {
 				return false
 			}
 			b.appendTag(SVGInlineItemCloseTag, child.Element, childStyle)
@@ -343,10 +350,14 @@ func (b *svgInlineItemsBuilder) appendText(child SVGChildNode, parent ElementAda
 	if style != nil {
 		whiteSpace = style.GetWhiteSpace()
 	}
-	preserve := whiteSpace == css.WhiteSpacePre || whiteSpace == css.WhiteSpacePreWrap || whiteSpace == css.WhiteSpaceBreakSpaces
+	preserve := whiteSpace.ShouldPreserveWhiteSpaces()
 	data := child.Text
+	// nodeOffset is the offset in the node's data of the byte i of data.
+	nodeOffset := func(i int) int { return i }
 	if preserve && child.RawText != "" {
 		data = child.RawText
+		collapsed := offsetsInCollapsedText(data, child.Text)
+		nodeOffset = func(i int) int { return collapsed[i] }
 	}
 	if !svgTextLayoutObjectIsNeeded(data, whiteSpace, parentIsInline, *previousInFlow) {
 		return
@@ -374,16 +385,35 @@ func (b *svgInlineItemsBuilder) appendText(child SVGChildNode, parent ElementAda
 			collapse = false
 		}
 		b.text.WriteByte(c)
-		offsets = append(offsets, i)
+		offsets = append(offsets, nodeOffset(i))
 	}
 	if b.text.Len() == start {
 		return
 	}
-	offsets = append(offsets, len(data))
+	offsets = append(offsets, nodeOffset(len(data)))
 	b.items = append(b.items, SVGInlineItem{Type: SVGInlineItemText, Element: parent, Style: style, StartOffset: start, EndOffset: b.text.Len()})
 	b.sources = append(b.sources, svgTextSource{node: child.DOMNode, offsets: offsets})
 	b.lastTextItem = len(b.items)
 	b.endsWithCollapsibleSpace = collapse
+}
+
+// offsetsInCollapsedText returns, for each byte of raw, a text as it was
+// written, and for its end, the offset in collapsed, the same text after the
+// parser made each run of white space one space. The offsets of a selection
+// are into collapsed. No Blink analog: its text nodes keep the text as it was
+// written.
+func offsetsInCollapsedText(raw, collapsed string) []int {
+	offsets := make([]int, 0, len(raw)+1)
+	next := 0
+	for i := 0; i < len(raw); i++ {
+		if i > 0 && isASCIISpace(raw[i]) && isASCIISpace(raw[i-1]) {
+			offsets = append(offsets, offsets[i-1])
+			continue
+		}
+		offsets = append(offsets, min(next, len(collapsed)))
+		next++
+	}
+	return append(offsets, len(collapsed))
 }
 
 // exitBlock removes the collapsible space the text ends with, if it does.
@@ -417,16 +447,18 @@ func (b *svgInlineItemsBuilder) exitBlock() {
 
 // splitTextIntoSegments cuts the text items of an SVG text into fragments:
 // one for each item, and within an item a new one before every character
-// that has an x, y, dx, dy or rotate. Mirrors LineBreaker::
+// that has an x, y, dx or dy. Mirrors LineBreaker::
 // SplitTextIntoSegments and ShouldCreateNewSvgSegment (layout/inline/
 // line_breaker.cc:1512-1601), with the test of LineBreaker's constructor
 // for whether any item needs cutting (:501-514).
 //
 // Blink cuts between glyphs, of the shape result of the whole item. No
-// shape result exists here, so every code point counts as a glyph: a
-// cluster of several code points is cut where Blink keeps it whole, and a
-// fragment is measured on its own (SVGText.Layout), without the kerning
-// across the cut that a view of the whole item's shape result has.
+// shape result exists here, so every grapheme cluster counts as a glyph, and
+// a fragment is shaped on its own (SVGText.Layout), without the kerning and
+// the joined letter forms across the cut that a view of the whole item's
+// shape result has. For the same reason a rotate, which cuts in Blink, does
+// not here: no fragment is painted rotated, so the cut would only spoil the
+// shaping.
 func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []svgTextSource, nodeData *SvgInlineNodeData) []SVGTextFragment {
 	charDataList := nodeData.CharacterDataList
 	needsSVGSegmentation := !(len(charDataList) == 0 || (len(charDataList) == 1 && charDataList[0].Index == 0))
@@ -458,12 +490,15 @@ func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []
 		}
 		segmentStart := item.StartOffset
 		for offset := item.StartOffset; offset < item.EndOffset; {
-			_, size := utf8.DecodeRuneInString(textContent[offset:item.EndOffset])
-			offset += size
-			svgAddressableOffset++
-			charData := resolvedIterator.AdvanceTo(svgAddressableOffset)
-			shouldSplit := offset == item.EndOffset ||
-				charData.HasRotate() || charData.HasX() || charData.HasY() || charData.HasDx() || charData.HasDy()
+			clusterEnd := offset + texts.LengthOfGraphemeCluster(textContent[:item.EndOffset], offset)
+			shouldSplit := clusterEnd == item.EndOffset
+			for offset < clusterEnd {
+				_, size := utf8.DecodeRuneInString(textContent[offset:clusterEnd])
+				offset += size
+				svgAddressableOffset++
+				charData := resolvedIterator.AdvanceTo(svgAddressableOffset)
+				shouldSplit = shouldSplit || charData.HasX() || charData.HasY() || charData.HasDx() || charData.HasDy()
+			}
 			if shouldSplit {
 				addFragment(segmentStart, offset)
 				segmentStart = offset
@@ -480,8 +515,8 @@ func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []
 func (t *SVGText) Layout(measurer SVGTextMeasurer) {
 	for i := range t.Fragments {
 		f := &t.Fragments[i]
-		// The inline size is not clamped at zero, so that a negative
-		// spacing moves the next fragment back (line_breaker.cc:1561-1572).
+		// letter-spacing and word-spacing are not in it: no SVG text is
+		// painted with them.
 		f.InlineSize = measurer.Advance(f.Text, f.Style)
 		f.Ascent, f.Descent = measurer.FontHeight(f.Style)
 	}

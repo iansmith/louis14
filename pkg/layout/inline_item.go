@@ -664,7 +664,7 @@ func lastCollapsibleSpace(data *InlineItemsData, text string) (int, bool) {
 	if end == 0 || text[end-1] != ' ' || item == nil || item.EndOffset != end || item.Type != InlineItemText {
 		return 0, false
 	}
-	if item.Style != nil && whiteSpacePreservesWhitespace(item.Style.GetWhiteSpace()) {
+	if item.Style != nil && item.Style.GetWhiteSpace().ShouldPreserveWhiteSpaces() {
 		return 0, false
 	}
 	return end - 1, true

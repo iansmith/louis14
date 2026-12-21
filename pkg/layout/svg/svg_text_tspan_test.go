@@ -96,8 +96,8 @@ func TestSVGText_TSpanX(t *testing.T) {
 		wantFragment{"a", 0, 0}, wantFragment{"b", 50, 0}, wantFragment{"c", 60, 0})
 }
 
-// A text item is cut before every character that has an x, y, dx, dy or
-// rotate (LineBreaker::ShouldCreateNewSvgSegment, line_breaker.cc:
+// A text item is cut before every character that has an x, y, dx or
+// dy (LineBreaker::ShouldCreateNewSvgSegment, line_breaker.cc:
 // 1581-1601), dx and dy add up along the line and an x or y restarts them
 // (AdjustPositionsDxDy, svg_text_layout_algorithm.cc:194-237).
 func TestSVGText_PositionLists(t *testing.T) {
