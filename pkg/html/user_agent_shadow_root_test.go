@@ -105,3 +105,29 @@ func TestProcessScheduledShadowTreeCreationsNow(t *testing.T) {
 	doc.ProcessScheduledShadowTreeCreationsNow()
 	wantNodes(t, "shadow trees made after the later calls", made, []*Node{host, later})
 }
+
+// An element unscheduled before the pass gets no shadow tree
+// (Document::UnscheduleShadowTreeCreation, core/dom/document.cc:10094-10096
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which
+// HTMLInputElement::RemovedFrom calls, core/html/forms/
+// html_input_element.cc:1915-1925 @ the same SHA), and one scheduled again
+// gets it once, in the place it was first scheduled.
+func TestUnscheduleShadowTreeCreation(t *testing.T) {
+	doc := editingTestDoc(t, `<ul id=a></ul><ul id=b></ul><ul id=c></ul>`)
+	a, b, c := doc.Root.ElementByID("a"), doc.Root.ElementByID("b"), doc.Root.ElementByID("c")
+	var made []*Node
+	ensure := func(d *Document, element *Node) { made = append(made, element) }
+
+	doc.UnscheduleShadowTreeCreation(a) // nothing scheduled
+	for _, element := range []*Node{a, b, c} {
+		doc.ScheduleShadowTreeCreation(element, ensure)
+	}
+	doc.UnscheduleShadowTreeCreation(a)
+	doc.UnscheduleShadowTreeCreation(b)
+	doc.ScheduleShadowTreeCreation(a, ensure)
+
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made", made, []*Node{a, c})
+	doc.ProcessScheduledShadowTreeCreationsNow()
+	wantNodes(t, "shadow trees made after a second call", made, []*Node{a, c})
+}

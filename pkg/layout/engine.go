@@ -491,12 +491,14 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 }
 
 // computeDocumentStyles is the style phase shared by the top-level and
-// nested-document layouts: it brings the shadow trees of the <use> elements
-// up to date (Document::UpdateStyleAndLayoutTreeForThisDocument does before
-// style recalc, core/dom/document.cc:2710-2712 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), decides each <img>'s layout
-// disposition, runs the cascade (building fonts from fontSelector), resolves
-// logical properties, and applies the fallback-content host style callback.
+// nested-document layouts. Its first two steps are steps of Blink's
+// Document::UpdateStyleAndLayoutTreeForThisDocument (core/dom/document.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It makes the user-agent shadow
+// trees that elements scheduled, so that the cascade's slot assignment sees
+// them (ProcessScheduledShadowTreeCreationsNow, :2616). It brings the shadow
+// trees of the <use> elements up to date (UpdateUseShadowTreesIfNeeded,
+// :2710). Then it decides each <img>'s layout disposition, runs the cascade
+// (building fonts from fontSelector), resolves logical properties, and applies the fallback-content host style callback.
 // The disposition must be known before the cascade because it changes replaced-ness (text-decoration propagation) and the
 // host's style, as in Blink where SetLayoutDisposition triggers a style
 // recalc (html_image_element.cc:1165-1170 @
@@ -504,6 +506,7 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 // logical-property resolution so it sees the final width/height, as
 // Blink's AdjustHostStyle does.
 func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetcher images.ImageFetcher, fontSelector css.FontSelector) map[*html.Node]*css.Style {
+	doc.ProcessScheduledShadowTreeCreationsNow()
 	doc.UpdateUseShadowTreesIfNeeded()
 	resetImageLayoutDispositions(doc.Root, doc.BaseDir, fetcher)
 	styles := css.ApplyStylesToDocumentWithFontSelector(doc, vpWidth, vpHeight, fontSelector)
