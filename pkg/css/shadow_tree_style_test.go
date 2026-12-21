@@ -157,14 +157,16 @@ func TestDocumentRulesStopAtTheShadowBoundary(t *testing.T) {
 		</style><div id=host><i id=light>x</i></div><p id=out>x</p>`,
 		[2]string{"host", `<p id=in style="margin-left: 3px"><slot></slot></p>`})
 	s.want("out", "font-size", "40px")
-	s.want("in", "font-size", "16px")
+	if got := s.styles[s.node("in")].GetFontSize(); got != 16 {
+		t.Errorf("#in: font size is %v, want the initial 16", got)
+	}
 	s.want("in", "margin-left", "3px")
 	s.want("light", "color", "green")
 	sheets := ActiveDocumentStylesheets(s.doc, 800, 600)
-	if ComputePseudoElementStyle(s.node("out"), "before", sheets, 800, 600, s.styles[s.node("out")]) == nil {
+	if !HasPseudoElementRules(s.node("out"), "before", sheets, 800, 600) {
 		t.Error("the document's ::before rule does not match its own paragraph")
 	}
-	if ComputePseudoElementStyle(s.node("in"), "before", sheets, 800, 600, s.styles[s.node("in")]) != nil {
+	if HasPseudoElementRules(s.node("in"), "before", sheets, 800, 600) {
 		t.Error("the document's ::before rule matches a paragraph in a shadow tree")
 	}
 }

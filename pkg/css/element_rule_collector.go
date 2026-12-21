@@ -248,13 +248,18 @@ func (c *elementRuleCollector) sortAndTransferMatchedRules(layerOrder []string) 
 // 1039-1049 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which runs
 // MatchHostRules, MatchSlottedRules, MatchElementScopeRules and
 // MatchOuterScopeRules in that order (and MatchVTTRules and
-// MatchPositionTryRules, not ported). louis14 has one tree scope, the
-// document, so the element's own scope is the only group.
+// MatchPositionTryRules, not ported). louis14 collects the document
+// scope's group alone, for the elements of the document.
 //
 // documentSheets is the document scope's active style sheets, and
 // layerOrder their layer order (buildLayerOrder). The callers' cascade
 // passes read c.result with that one layer order: they assume one group.
 func matchAuthorRules(c *elementRuleCollector, documentSheets []*Stylesheet, layerOrder []string) {
+	// The rules of the document's sheets stop at the shadow boundary. The
+	// sheets of a shadow tree are not collected yet.
+	if c.element.IsInShadowTree() {
+		return
+	}
 	matchElementScopeRules(c, documentSheets, layerOrder)
 }
 

@@ -307,7 +307,7 @@ func (d *Document) treeOrder() map[*Node]int {
 	var walk func(n *Node)
 	walk = func(n *Node) {
 		order[n] = len(order)
-		n.forEachShadowIncludingChild(walk)
+		n.ForEachShadowIncludingChild(walk)
 	}
 	if d.Root != nil {
 		walk(d.Root)

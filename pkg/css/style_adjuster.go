@@ -102,7 +102,7 @@ func (s *Style) InlinifiesChildren() bool {
 // parent it falls back to parent's own style (style_resolver_state.cc:
 // 135-137). For a pseudo-element, parent is its originating element.
 func LayoutParentStyle(parent *html.Node, styles map[*html.Node]*Style) *Style {
-	for p := parent; p != nil; p = p.Parent {
+	for p := parent; p != nil; p = styleParent(p) {
 		s := styles[p]
 		if s == nil {
 			break
@@ -288,7 +288,8 @@ func AdjustStyleForSvgElement(element *html.Node, style *Style) {
 func isDocumentElement(element *html.Node) bool {
 	return element != nil && element.TagName == "html" &&
 		element.NamespaceURI() == html.XHTMLNamespaceURI &&
-		(element.Parent == nil || element.Parent.Type != html.ElementNode || element.Parent.TagName == "document")
+		(element.Parent == nil || (!element.Parent.IsShadowRoot() &&
+			(element.Parent.Type != html.ElementNode || element.Parent.TagName == "document")))
 }
 
 // IsVerticalWritingMode reports whether s has a vertical writing mode.

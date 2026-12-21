@@ -181,7 +181,7 @@ func AdjustHostStyle(node *html.Node, s *Style) {
 }
 
 // AdjustImageFallbackHostStylesInTree runs AdjustHostStyle for every <img>
-// under root whose layout disposition is fallback content.
+// under root in the flat tree whose layout disposition is fallback content.
 func AdjustImageFallbackHostStylesInTree(root *html.Node, styles map[*html.Node]*Style) {
 	if root.Type == html.ElementNode && root.TagName == "img" &&
 		root.LayoutDisposition == html.LayoutDispositionFallbackContent {
@@ -189,7 +189,7 @@ func AdjustImageFallbackHostStylesInTree(root *html.Node, styles map[*html.Node]
 			AdjustHostStyle(root, s)
 		}
 	}
-	for _, c := range root.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(root) {
 		AdjustImageFallbackHostStylesInTree(c, styles)
 	}
 }

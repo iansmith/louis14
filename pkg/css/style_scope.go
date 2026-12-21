@@ -408,8 +408,9 @@ func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node)
 	})
 }
 
-// parentElement is element's parent element, nil at the root (Blink
-// Element::ParentOrShadowHostElement; louis14 has no shadow hosts).
+// parentElement is element's parent element, nil at the root. Blink has
+// Element::ParentOrShadowHostElement here; the two differ only under a shadow
+// root, where no rule is matched yet (matchAuthorRules).
 func parentElement(element *html.Node) *html.Node {
 	if p := element.Parent; p != nil && p.Type == html.ElementNode && p.TagName != "document" {
 		return p
