@@ -3396,10 +3396,22 @@ func CentralBaselineUnderSide(height float64) float64 {
 // overflow the same way (InlineLayoutAlgorithm, core/layout/inline/
 // inline_layout_algorithm.cc:981-992 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// A reach of 0 is a side with no annotation and no mark, which keeps its
+// metric even where that is negative (a side that ends short of the
+// baseline, as under `line-height: 0`): Blink reports overflow only on a
+// side that has an annotation or a mark (has_over_annotation,
+// has_under_annotation, has_over_emphasis, has_under_emphasis in
+// ComputeAnnotationOverflow, core/layout/inline/ruby_utils.cc:731-734, set at :777-781
+// and :816-825 and read at :850-857, same SHA).
 func growLineSides(over, under float64, wdm WritingDirectionMode, maxAscent, maxDescent *float64) {
 	blockStart, blockEnd := wdm.lineToBlock(over, under)
-	*maxAscent = max(*maxAscent, blockStart)
-	*maxDescent = max(*maxDescent, blockEnd)
+	if blockStart != 0 {
+		*maxAscent = max(*maxAscent, blockStart)
+	}
+	if blockEnd != 0 {
+		*maxDescent = max(*maxDescent, blockEnd)
+	}
 }
 
 // annotationBlockStart is the block-start offset within the line of a ruby
