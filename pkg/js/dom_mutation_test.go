@@ -511,12 +511,16 @@ func TestReplaceChildAndReplaceWithEdgeCases(t *testing.T) {
 			log(thrown(function() { p.replaceChild(c, x); }) + "," + tags())`,
 			"NotFoundError;A,B,C,null,true;NotFoundError,1;NotFoundError,A,B,C;"},
 		// Node replaceChild(Node node, Node child): child is not nullable
-		// (core/dom/node.idl:79).
+		// (core/dom/node.idl:79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{"replaceChild of null", `log(thrown(function() { p.replaceChild(x, null); })); log(tags())`, "TypeError;A,B,C;"},
 		{"replaceWith itself", `b.replaceWith(b); log(tags())`, "A,B,C;"},
 		{"replaceWith another and itself", `b.replaceWith(x, "t", b); log(tags())`, `A,X,"t",B,C;`},
 		{"replaceWith the next sibling", `b.replaceWith(c); log(tags())`, "A,C;"},
 		{"replaceWith every next sibling", `a.replaceWith(c, b, a); log(tags())`, "C,B,A;"},
+		// The fragment is emptied, so the node after this one is no child of
+		// it when ContainerNode::InsertBefore looks (CheckReferenceChildParent).
+		{"replaceWith the fragment the node is in", `var f = document.createDocumentFragment(); f.append(a, b);
+			log(thrown(function() { a.replaceWith(f); }) + "," + f.childNodes.length + "," + a.parentNode + "," + tags())`, "NotFoundError,0,null,C;"},
 		{"replaceWith a node twice", `b.replaceWith(x, a, x); log(tags())`, "A,X,C;"},
 	} {
 		if got := runMarkupScript(t, New(), markup, setup+tc.script); got != tc.want {

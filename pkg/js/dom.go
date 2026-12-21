@@ -479,14 +479,24 @@ type elementAccessor struct {
 }
 
 func (e *elementAccessor) Get(key string) goja.Value {
-	vm := e.ctx.vm
-
 	if v, ok := e.expandos[key]; ok {
 		return v
 	}
-	if e.lacksMember(key) || e.classHasMember(key) {
+	if e.classHasMember(key) {
 		return nil // the lookup goes on to the prototype
 	}
+	return e.builtInMember(key)
+}
+
+// builtInMember returns the member key of the node's interfaces, nil when
+// they have none of that name: the lookup goes on to the prototype.
+func (e *elementAccessor) builtInMember(key string) goja.Value {
+	vm := e.ctx.vm
+
+	if e.lacksMember(key) {
+		return nil
+	}
+
 	if e.node.IsHTMLCanvasElement() {
 		if v, ok := e.canvasGet(key); ok {
 			return v

@@ -2,6 +2,7 @@ package js
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 
 	"louis14/pkg/html"
@@ -39,7 +40,10 @@ type customElementRegistry struct {
 	// or not: their CustomElementState is kFailed or kCustom.
 	upgraded map[*html.Node]bool
 	// htmlElementPrototype is HTMLElement.prototype, where the prototype
-	// chain of a custom element's class ends.
+	// chain of a custom element's class ends. A lookup that gets to it finds
+	// the built-in members of the element it is for (builtInMember), as
+	// `super.focus()` in a class that has its own focus does. That is for
+	// a read only: `super.id = v` makes a property of the element's own.
 	htmlElementPrototype *goja.Object
 	hasOwnProperty       goja.Callable // Object.prototype.hasOwnProperty
 }
@@ -65,8 +69,29 @@ func registerCustomElements(ctx *domContext) {
 	ctx.vm.Set("customElements", registry)
 	htmlElement := ctx.vm.ToValue(r.htmlConstructor).ToObject(ctx.vm)
 	ctx.vm.Set("HTMLElement", htmlElement)
-	r.htmlElementPrototype, _ = htmlElement.Get("prototype").(*goja.Object)
+	prototype := htmlElement.Get("prototype").ToObject(ctx.vm)
+	r.htmlElementPrototype = ctx.vm.ToValue(ctx.vm.NewProxy(prototype, &goja.ProxyTrapConfig{Get: r.builtInMember})).ToObject(ctx.vm)
+	htmlElement.Set("prototype", r.htmlElementPrototype)
 	r.hasOwnProperty, _ = goja.AssertFunction(ctx.vm.Get("Object").ToObject(ctx.vm).Get("prototype").ToObject(ctx.vm).Get("hasOwnProperty"))
+}
+
+// builtInMember is the lookup of key on HTMLElement.prototype for receiver:
+// the built-in member of that name of the element receiver wraps. In Blink
+// the built-in members are properties of HTMLElement.prototype and of its
+// prototypes; here they are the wrapper's, which a member of the class hides
+// (classHasMember).
+func (r *customElementRegistry) builtInMember(target *goja.Object, key string, receiver goja.Value) goja.Value {
+	// A wrapper exports its elementAccessor; ExportType, unlike Export, does
+	// not walk the properties of another object.
+	if receiver != nil && receiver.ExportType() == reflect.TypeFor[*elementAccessor]() {
+		if member := receiver.Export().(*elementAccessor).builtInMember(key); member != nil {
+			return member
+		}
+	}
+	if own := target.Get(key); own != nil {
+		return own
+	}
+	return goja.Undefined()
 }
 
 // classHasMember reports whether the class of a custom element, or a class

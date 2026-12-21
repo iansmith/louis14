@@ -94,6 +94,14 @@ func TestCustomElementClassOverridesBuiltInMembers(t *testing.T) {
 			delete el.focus; log(el.focus())`, "false,true;5,true;focus X-O;7;"},
 		{"the other members", `el.setAttribute("a", "1"); log(el.getAttribute("a") + "," + el.tagName);
 			var plain = document.getElementById("plain"); plain.focus(); plain.id = "p2"; log(plain.id)`, "1,X-O;p2;"},
+		{"super", `customElements.define("x-s", class extends HTMLElement {
+				setAttribute(n, v) { log("set " + n); super.setAttribute(n, v + "!"); }
+				get id() { return super.id + "?"; }
+				get tagName() { return super.tagName.toLowerCase(); }
+				hello() { return typeof super.hello + "," + typeof super.value; } });
+			var s = document.createElement("x-s"); s.setAttribute("id", "i");
+			log([s.getAttribute("id"), s.id, s.tagName, s.hello(), typeof HTMLElement.prototype.setAttribute, s instanceof HTMLElement].join())`,
+			"set id;i!,i!?,x-s,undefined,undefined,undefined,true;"},
 		{"not the members of Object.prototype", `Object.prototype.getAttribute = function() { return "object"; };
 			el.setAttribute("a", "1"); log(el.getAttribute("a"))`, "1;"},
 		{"a prototype changed later", `Base.prototype.remove = function() { log("remove"); }; el.remove();

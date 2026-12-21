@@ -25,7 +25,7 @@ func (ctx *domContext) collectChildrenAndRemoveFromOldParent(node *html.Node) []
 }
 
 // removeNode removes node from its parent, if it has one (Node::remove,
-// core/dom/node.cc:1284 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// core/dom/node.cc:1334-1337 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) removeNode(node *html.Node) {
 	if node.Parent != nil {
 		// Before the detach, so that the focus leaves the subtree while
@@ -301,6 +301,13 @@ func (e *elementAccessor) replaceWithFn() func(call goja.FunctionCall) goja.Valu
 			e.ctx.replaceChild(parent, nodes, e.node)
 		} else {
 			// This node was one of several arguments, and is out already.
+			// So is the viable sibling when both came out of a
+			// DocumentFragment argument (CheckReferenceChildParent,
+			// core/dom/container_node.cc:148-154 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if viableNextSibling != nil && viableNextSibling.Parent != parent {
+				e.ctx.throwNamedError("NotFoundError", "The node before which the new node is to be inserted is not a child of this node.")
+			}
 			e.ctx.insertNodesBefore(parent, nodes, viableNextSibling)
 		}
 		return goja.Undefined()
