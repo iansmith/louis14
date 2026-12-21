@@ -3013,11 +3013,7 @@ func createLineBoxEx(
 			// is not aligned (CSS 2.1 §10.8.1; a flex item or table cell).
 			blockPos := maxAscent - ascent + baselineShifts.result(i)
 
-			// Use parent element as Node so the renderer can access styles.
-			parentNode := r.Item.Node
-			if parentNode != nil && parentNode.Parent != nil {
-				parentNode = parentNode.Parent
-			}
+			parentNode := textFragmentNode(r.Item.Node)
 
 			// CSS Text 3 §6.2: text-align: justify distributes slack across
 			// space characters on the line. When justifyExpansion > 0 we

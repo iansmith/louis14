@@ -133,3 +133,33 @@ func (n *LayoutInputNode) BackgroundTransfersToView() bool {
 	root := n.DocumentElement()
 	return !root.Style().HasBackground() && !ShouldStopBodyPropagation(root) && !ShouldStopBodyPropagation(n)
 }
+
+// flatTreeParentNode returns the node whose box holds n's: its parent in the
+// flat tree (LayoutTreeBuilderTraversal::Parent, core/dom/
+// layout_tree_builder_traversal.cc:53-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A text node the layout tree
+// builder made for a part of a ::first-letter's text is no child of its
+// Parent, so no slot takes it when that is a shadow host: its Parent is the
+// node.
+func flatTreeParentNode(n *html.Node) *html.Node {
+	if parent := html.LayoutTreeBuilderTraversalParent(n); parent != nil {
+		return parent
+	}
+	if n.Type == html.TextNode {
+		return n.Parent
+	}
+	return nil
+}
+
+// textFragmentNode returns the node of a text's fragment, whose style the
+// renderer paints it with: the element the text is in, or the text node
+// itself when it has no parent.
+func textFragmentNode(textNode *html.Node) *html.Node {
+	if textNode == nil {
+		return nil
+	}
+	if parent := flatTreeParentNode(textNode); parent != nil {
+		return parent
+	}
+	return textNode
+}

@@ -66,9 +66,7 @@ func dumpLayoutTree(nodes []*LayoutInputNode) string {
 
 // Boxes are built from the flat tree: a host's box holds its shadow tree, a
 // slot's its assigned nodes, and a host's child that no slot takes has none
-// (Element::AttachLayoutTree and ContainerNode::AttachLayoutTree over
-// NodeTraversal and the shadow root, HTMLSlotElement::AttachLayoutTree,
-// third_party/blink/renderer/core/ @
+// (Element::AttachLayoutTree, core/dom/element.cc:4706-4718 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestBoxesFollowTheFlatTree(t *testing.T) {
 	for _, c := range []struct {
@@ -150,6 +148,9 @@ func TestTextBoxNodeIsTheFlatTreeParent(t *testing.T) {
 	for _, c := range []struct{ name, page, shadow, wantTag string }{
 		{"text of a shadow tree", `<div id="host"></div>`, `text`, "div"},
 		{"text in a slot", `<div id="host">text</div>`, `<b><slot style="display: inline"></slot></b>`, "slot"},
+		// The text after a ::first-letter is in a node of the layout tree
+		// builder's, which is no child of the host's.
+		{"text after a first letter", `<style>#host::first-letter { color: red }</style><div id="host"></div>`, `atext`, "div"},
 		{"justified text", `<div id="host" style="width: 80px; text-align: justify"></div>`, `text text text`, "div"},
 	} {
 		t.Run(c.name, func(t *testing.T) {

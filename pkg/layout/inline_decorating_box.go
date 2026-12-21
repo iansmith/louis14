@@ -398,7 +398,7 @@ func decoratorsOf(node *html.Node, all []*onLineDecorator, cache map[*html.Node]
 		return chain
 	}
 	var chain []*onLineDecorator
-	for n := node; n != nil; n = n.Parent {
+	for n := node; n != nil; n = flatTreeParentNode(n) {
 		for _, d := range all {
 			if d.node == n {
 				chain = append(chain, d)

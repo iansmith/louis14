@@ -436,7 +436,12 @@ func (b *LayoutTreeBuilder) buildNode(node *html.Node) *LayoutInputNode {
 	isListBoxSelect := node.TagName == "select" && node.NamespaceURI() == html.XHTMLNamespaceURI &&
 		!node.UsesMenuList()
 
-	for _, child := range node.Children {
+	// The children are those of the flat tree: a shadow host's shadow tree,
+	// a slot's assigned nodes (Element::AttachLayoutTree,
+	// core/dom/element.cc:4706-4718, and HTMLSlotElement::
+	// AttachLayoutTreeForSlotChildren, core/html/html_slot_element.cc:
+	// 410-414, both @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	for _, child := range html.FlatTreeTraversalChildrenOf(node) {
 		if isListBoxSelect && !html.CanAssignToSelectSlot(child) && !html.CanAssignToCustomizableSelectSlot(child) {
 			continue
 		}
@@ -668,7 +673,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 		out = append(out, unboxPseudoIfContents(beforeNode)...)
 	}
 
-	for _, child := range contents.Children {
+	for _, child := range html.FlatTreeTraversalChildrenOf(contents) {
 		switch child.Type {
 		case html.TextNode:
 			out = append(out, createTextLayoutObjectForDisplayContents(child, contentsStyle, layoutParentStyle))
@@ -1213,14 +1218,15 @@ func (b *LayoutTreeBuilder) createScrollMarkerGroup(node *html.Node, style *css.
 	if pseudoStyle.GetDisplay() == css.DisplayNone {
 		return nil
 	}
-	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(node.Parent, b.styles))
+	parent := html.LayoutTreeBuilderTraversalParent(node)
+	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(parent, b.styles))
 	css.AdjustStyleForScrollMarkerGroup(pseudoStyle)
 	// Its node's parent is its box's, as for a ::scroll-button()
 	// (createPseudoElement).
 	pseudoNode := &html.Node{
 		Type:    html.ElementNode,
 		TagName: "::" + css.PseudoElementScrollMarkerGroup,
-		Parent:  node.Parent,
+		Parent:  parent,
 	}
 	b.styles[pseudoNode] = pseudoStyle
 	return &LayoutInputNode{DOMNode: pseudoNode, style: pseudoStyle}
@@ -1307,7 +1313,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	// scopes, and the stacking context and perspective it paints in).
 	layoutParent := node
 	if css.IsScrollButtonPseudoElement(pseudoType) {
-		layoutParent = node.Parent
+		layoutParent = html.LayoutTreeBuilderTraversalParent(node)
 	}
 	css.AdjustComputedStyle(nil, pseudoStyle, css.LayoutParentStyle(layoutParent, b.styles))
 
@@ -1726,22 +1732,26 @@ func (b *LayoutTreeBuilder) findCounterStyle(name string) *css.CounterStyle {
 }
 
 // getListItemCounterValue returns the counter value for a list item by
-// counting preceding list-item sibling elements in the DOM tree. Mirrors
+// counting preceding list-item sibling elements in the flat tree. Mirrors
 // the paint-time computeListItemIndex approach. Does NOT use the CSS
 // counter stack (b.counters) — that stack is managed independently for
 // counter() values in content and must not be modified by marker resolution.
 func (b *LayoutTreeBuilder) getListItemCounterValue(node *html.Node) int {
-	if node == nil || node.Parent == nil {
+	if node == nil {
+		return 1
+	}
+	parent := html.LayoutTreeBuilderTraversalParent(node)
+	if parent == nil {
 		return 1
 	}
 	start := 1
-	if val, ok := node.Parent.GetAttribute("start"); ok {
+	if val, ok := parent.GetAttribute("start"); ok {
 		if n, err := strconv.Atoi(val); err == nil {
 			start = n
 		}
 	}
 	idx := start
-	for _, sibling := range node.Parent.Children {
+	for _, sibling := range html.FlatTreeTraversalChildrenOf(parent) {
 		if sibling == node {
 			break
 		}
@@ -1913,8 +1923,8 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 			}
 		}
 
-		// Real DOM children, in document order.
-		for _, child := range n.Children {
+		// The flat tree children, in order.
+		for _, child := range html.FlatTreeTraversalChildrenOf(n) {
 			if child.Type == html.ElementNode {
 				if visit(child, skipListOwners) {
 					return true
@@ -1961,12 +1971,12 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 		}
 	}
 
-	// Phase 1: resetNode's DOM descendants in document order. An <ol>'s
+	// Phase 1: resetNode's flat tree descendants in order. An <ol>'s
 	// list-item count skips nested lists here only: Blink's ordered-list
 	// count walks just these descendants, never the following siblings.
 	if !stopped {
 		skipListOwners := name == "list-item" && resetNode.TagName == "ol"
-		for _, child := range resetNode.Children {
+		for _, child := range html.FlatTreeTraversalChildrenOf(resetNode) {
 			if child.Type == html.ElementNode {
 				if visit(child, skipListOwners) {
 					stopped = true
@@ -1990,9 +2000,9 @@ func (b *LayoutTreeBuilder) computeReversedCounterInitial(resetNode *html.Node, 
 	// entire scope (per CSS Lists 3 §counter-scope: "it does not include
 	// any elements in the scope of a counter with the same name created
 	// by a counter-reset on a later sibling").
-	if !stopped && resetNode.Parent != nil {
+	if parent := html.LayoutTreeBuilderTraversalParent(resetNode); !stopped && parent != nil {
 		seenReset := false
-		for _, sib := range resetNode.Parent.Children {
+		for _, sib := range html.FlatTreeTraversalChildrenOf(parent) {
 			if sib == resetNode {
 				seenReset = true
 				continue
@@ -2499,7 +2509,7 @@ func (b *LayoutTreeBuilder) isListOwnerElement(n *html.Node) bool {
 // should be numbered as part of the same list".
 func (b *LayoutTreeBuilder) enclosingList(item *html.Node) *html.Node {
 	var firstNode *html.Node
-	for parent := item.Parent; parent != nil; parent = parent.Parent {
+	for parent := html.FlatTreeTraversalParent(item); parent != nil; parent = html.FlatTreeTraversalParent(parent) {
 		if b.isListOwnerElement(parent) {
 			return parent
 		}
@@ -2515,12 +2525,12 @@ func (b *LayoutTreeBuilder) enclosingList(item *html.Node) *html.Node {
 
 // listItemOrdinal returns the list-item counter value for a marker.
 //
-// Blink numbers markers with ListItemOrdinal, which walks the DOM, and keeps
-// the counters context for counter(list-item). louis14 numbers them from the
+// Blink numbers markers with ListItemOrdinal, which walks the flat tree, and
+// keeps the counters context for counter(list-item). louis14 numbers them from the
 // counters context when list-item is in scope there (established by the
 // list's counter-reset, e.g. reversed(list-item) or list-item N), and by
-// counting DOM siblings otherwise. The two agree while the counter's scope
-// is the item's enclosing list. They part for a display: contents list with
+// counting flat tree siblings otherwise. The two agree while the counter's
+// scope is the item's enclosing list. They part for a display: contents list with
 // no list owner above it: it resets no counter (EnterObject skips it) yet
 // EnclosingList still returns it, as the item's parent, so that case takes
 // ListItemOrdinal's own path.
@@ -2683,7 +2693,7 @@ func (b *LayoutTreeBuilder) listItemTraversalChildren(parent *html.Node) []listI
 		}
 	}
 	addPseudo("before")
-	for _, child := range parent.Children {
+	for _, child := range html.FlatTreeTraversalChildrenOf(parent) {
 		if child.Type != html.ElementNode {
 			continue
 		}

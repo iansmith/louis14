@@ -883,40 +883,18 @@ func tokenizeCounterValue(raw string) []string {
 	return tokens
 }
 
-// parentNode returns the LAYOUT-tree parent of `n`, mirroring Blink's
-// LayoutTreeBuilderTraversal::LayoutParent. The layout-tree parent
-// skips DOM ancestors with `display: contents`, because those ancestors
-// produce no box and their counter directives flow through to the next
-// real box ancestor (Blink CSS Lists Phase 2 — louis14 will pick this
-// up here so the counter context behaves correctly even though Phase 1
-// in this codebase does not yet route `display:contents` through
-// EnterObject directly).
-//
-// Synthetic ::before/::after/::marker nodes have Parent set to their
-// originating real element, so they pass through this helper too.
-//
-// styleResolver is allowed to be nil — in which case display:contents
-// is not detected and the function degenerates to bare DOM parent.
-func parentNode(n *html.Node) *html.Node {
-	if n == nil {
-		return nil
-	}
-	return n.Parent
-}
-
-// layoutParent returns the layout-tree parent of `node` for the given
-// styles map: it walks up the DOM tree skipping nodes whose computed
-// style has `display: contents`. This is what RemoveStaleCounters /
-// RemoveCounterIfAncestorExists ancestry checks consult so that
-// display:contents ancestors do not break counter inheritance through
-// them (Blink LayoutParent semantics).
+// layoutParentOfOrigin returns origin's nearest ancestor in the flat tree
+// that has a box: LayoutTreeBuilderTraversal::LayoutParentElement, which
+// skips display: contents ancestors, so that they do not break counter
+// inheritance through them. A pseudo-element's node has its originating
+// element as parent.
 func (c *CountersAttachmentContext) layoutParentOfOrigin(origin *html.Node) *html.Node {
 	if origin == nil {
 		return nil
 	}
-	parent := origin.Parent
+	parent := html.LayoutTreeBuilderTraversalParent(origin)
 	for parent != nil && c.isDisplayContents(parent) {
-		parent = parent.Parent
+		parent = html.LayoutTreeBuilderTraversalParent(parent)
 	}
 	return parent
 }
@@ -931,25 +909,6 @@ func (c *CountersAttachmentContext) isDisplayContents(n *html.Node) bool {
 	return c.displayContents[n]
 }
 
-// isAncestorOrSelf reports whether ancestor is the entering node or
-// any ancestor of it via Parent links. Used by RemoveStaleCounters
-// (where matching the entering node itself is acceptable — a node is
-// always in its own descendant set).
-func isAncestorOrSelf(ancestor, node *html.Node) bool {
-	if ancestor == nil {
-		// A nil origin parent (e.g. document-root entries) is treated
-		// as an ancestor of any node — every node descends from the
-		// document.
-		return true
-	}
-	for cur := node; cur != nil; cur = cur.Parent {
-		if cur == ancestor {
-			return true
-		}
-	}
-	return false
-}
-
 // isStrictAncestorOf mirrors Blink IsAncestorOf — true only when
 // ancestor is a STRICT ancestor of node (not node itself). Used by
 // RemoveCounterIfAncestorExists, which must not treat a node as its
@@ -958,7 +917,7 @@ func isStrictAncestorOf(ancestor, node *html.Node) bool {
 	if ancestor == nil || node == nil {
 		return false
 	}
-	for cur := node.Parent; cur != nil; cur = cur.Parent {
+	for cur := html.LayoutTreeBuilderTraversalParent(node); cur != nil; cur = html.LayoutTreeBuilderTraversalParent(cur) {
 		if cur == ancestor {
 			return true
 		}
@@ -969,8 +928,8 @@ func isStrictAncestorOf(ancestor, node *html.Node) bool {
 // isSameOrPreviousLayoutSibling reports whether `a` is the same node
 // as `b` OR a previous LAYOUT-tree sibling of `b`. Layout-tree
 // siblings include synthetic pseudo-elements (::before, ::marker,
-// ::after) that are not in the DOM Children array but do share the
-// same Parent as real DOM children.
+// ::after) that are not among the parent's flat tree children but do
+// share its parent.
 //
 // The "previous" decision uses EnterObject stamps: if `aOrder < b`'s
 // current stamp, `a` was encountered earlier in the pre-order walk
@@ -984,23 +943,25 @@ func (c *CountersAttachmentContext) isSameOrPreviousLayoutSibling(a *html.Node, 
 	if a == b {
 		return true
 	}
-	if a.Parent == nil || a.Parent != b.Parent {
+	parent := html.LayoutTreeBuilderTraversalParent(a)
+	if parent == nil || parent != html.LayoutTreeBuilderTraversalParent(b) {
 		return false
 	}
 	bOrder, ok := c.enterOrder[b]
 	if !ok {
 		// b hasn't been stamped yet — caller must call this only
 		// after EnterObject(b) ran. As a safety net, fall back to
-		// DOM-Children order.
-		return domChildrenOrder(a, b)
+		// the parent's children's order.
+		return flatTreeChildrenOrder(parent, a, b)
 	}
 	return aOrder < bOrder
 }
 
-// domChildrenOrder is a fallback for the rare case where `b` is not
+// flatTreeChildrenOrder reports whether a comes before b among parent's
+// children. It is a fallback for the rare case where `b` is not
 // yet stamped (should not happen during a normal pre-order walk).
-func domChildrenOrder(a, b *html.Node) bool {
-	for _, sib := range a.Parent.Children {
+func flatTreeChildrenOrder(parent, a, b *html.Node) bool {
+	for _, sib := range html.FlatTreeTraversalChildrenOf(parent) {
 		if sib == a {
 			return true
 		}
@@ -1025,11 +986,15 @@ func isHTMLListContainer(node *html.Node) bool {
 // layout tree. Used to detect when an HTML list container's counter scope
 // must extend to following siblings (list-item counter only).
 func (c *CountersAttachmentContext) hasNextLayoutSibling(node *html.Node) bool {
-	if node == nil || node.Parent == nil {
+	if node == nil {
+		return false
+	}
+	parent := html.LayoutTreeBuilderTraversalParent(node)
+	if parent == nil {
 		return false
 	}
 	found := false
-	for _, sib := range node.Parent.Children {
+	for _, sib := range html.FlatTreeTraversalChildrenOf(parent) {
 		if sib == node {
 			found = true
 			continue
