@@ -120,7 +120,7 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 // family's @font-face faces for the request, as a segmented font
 // (FontSelector::GetFontData, :168-169), else the bundled family of that
 // name (FontCache::GetFontData, :172-173). After the last family comes the
-// UA initial family, serif — Blink's -webkit-standard (:183) — or, for the
+// standard font — Blink's -webkit-standard (:183) — or, for the
 // Ahem and monospace routes of FontConfig.FontPath, the font FontPath
 // names; this entry stands for both :183 and Blink's last resort font
 // (:192-194), so the list never ends without it.
@@ -143,7 +143,7 @@ func (l *FontFallbackList) getFontData() *fontData {
 				l.declaredFamily = true
 			}
 		}
-		if path := l.fc.resolveBuiltinFamily(fam, bold, italic); path != "" {
+		if path := l.fc.resolveBuiltinFamily(l.fc.familyNameFromSettings(fam), bold, italic); path != "" {
 			return simpleFontDataOf(path)
 		}
 	}
@@ -151,7 +151,7 @@ func (l *FontFallbackList) getFontData() *fontData {
 
 	bold, italic = l.lastFontFace()
 	if !l.ahem && !l.mono {
-		if path := l.fc.resolveBuiltinFamily("serif", bold, italic); path != "" {
+		if path := l.fc.resolveBuiltinFamily(l.fc.familyNameFromSettings(css.InitialFontFamily), bold, italic); path != "" {
 			return simpleFontDataOf(path)
 		}
 	}

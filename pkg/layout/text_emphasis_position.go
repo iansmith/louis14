@@ -4,20 +4,18 @@ import (
 	"strings"
 
 	"louis14/pkg/css"
-	"louis14/pkg/html"
 )
 
 // TextEmphasisLineLogicalOver reports whether the emphasis marks of text in
-// style, produced by node, go on the line-over side:
+// style go on the line-over side:
 // ComputedStyle::GetTextEmphasisLineLogicalSide (third_party/blink/renderer/
 // core/style/computed_style.cc:2089-2121 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is
 // css.Style.GetTextEmphasisLineLogicalOver, plus the one case that needs the
-// content language, which louis14 reads from the DOM where Blink reads the
-// style's font locale: `text-emphasis-position: auto`, the initial value,
+// content language: `text-emphasis-position: auto`, the initial value,
 // puts the marks under horizontal text in a Chinese language (:2093-2099).
-func TextEmphasisLineLogicalOver(style *css.Style, node *html.Node, isHorizontal, isSidewaysLR bool) bool {
-	if isHorizontal && node != nil && style.GetTextEmphasisPosition() == "auto" && isMacrolanguageChinese(node.InheritedLanguage()) {
+func TextEmphasisLineLogicalOver(style *css.Style, isHorizontal, isSidewaysLR bool) bool {
+	if isHorizontal && style.GetTextEmphasisPosition() == "auto" && isMacrolanguageChinese(style.Locale()) {
 		return false
 	}
 	return style.GetTextEmphasisLineLogicalOver(isHorizontal, isSidewaysLR)

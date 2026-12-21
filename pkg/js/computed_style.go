@@ -143,6 +143,16 @@ func (c *computedStyleAccessor) box() *layout.Box {
 // css_properties.json5:6597 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // Longhands without an entry read the cascade Properties map (LOU-669).
 var cssValueFromComputedStyle = map[string]func(*css.Style) string{
+	// The computed value of a font-family never set is the standard font of
+	// USCRIPT_COMMON (FontBuilder::StandardFontFamily, core/css/resolver/
+	// font_builder.cc:61-76 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"font-family": func(s *css.Style) string {
+		family, ok := s.Get("font-family")
+		if !ok || family == css.InitialFontFamily {
+			return `"Times New Roman"`
+		}
+		return family
+	},
 	"transform-box": func(s *css.Style) string { return s.GetTransformBox().String() },
 	"vector-effect": func(s *css.Style) string { return s.VectorEffect().String() },
 }

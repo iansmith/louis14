@@ -220,7 +220,9 @@ type PaintLayer struct {
 	FontSynthesisSmallCaps bool
 	// FontHasSizeAdjust: the style's font-size-adjust is other than none
 	// (text.FontConfig.WithFontSizeAdjust).
-	FontHasSizeAdjust       bool
+	FontHasSizeAdjust bool
+	// FontLocale is the content language of the text (css.Style.Locale).
+	FontLocale              string
 	LetterSpacing           float64
 	WordSpacing             float64
 	TabSize                 float64 // tab-size value (character count or px)
@@ -266,12 +268,9 @@ type PaintLayer struct {
 	// for "left"/"right"/"under".
 	TextUnderlinePosition string
 
-	// TextScriptIsKanaOrHangul is set when this layer's inherited HTML `lang`
-	// gives the Japanese or Korean script (isKanaOrHangulLocale), which
-	// flips a vertical run's underline to the over side
-	// (shouldFlipUnderlineAndOverline). Computed from
-	// html.Node.InheritedLanguage() at PaintLayer construction, as Blink's
-	// FontDescription::GetScript derives from the content language.
+	// TextScriptIsKanaOrHangul is set when FontLocale gives the Japanese or
+	// Korean script (isKanaOrHangulLocale), which flips a vertical run's
+	// underline to the over side (shouldFlipUnderlineAndOverline).
 	TextScriptIsKanaOrHangul bool
 
 	// AppliedTextDecorations is the accumulated CSS Text Decor 3 vector for
@@ -1169,6 +1168,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	layer.FontSynthesisStyle = synth.Style
 	layer.FontSynthesisSmallCaps = synth.SmallCaps
 	layer.FontHasSizeAdjust = !s.GetFontSizeAdjust().None
+	layer.FontLocale = s.Locale()
 	if family, ok := s.Get("font-family"); ok {
 		layer.FontFamily = family
 	}
@@ -1232,16 +1232,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if tup, ok := s.Get("text-underline-position"); ok {
 		layer.TextUnderlinePosition = tup
 	}
-	// Japanese/Korean script for ResolveUnderlinePosition's default flip:
-	// resolve the inherited `lang` attribute via DOM-tree walk (not cascade —
-	// `lang` is HTML attribute inheritance) and classify its primary subtag.
-	// Mirrors Blink's ComputeInheritedLanguage() → ComputedStyle::Locale()
-	// chain consumed by ResolveUnderlinePosition. Box.Node may be the text
-	// fragment's parent element; either way the walk terminates at the first
-	// ancestor that declares `lang` (typically <body lang="ja"> or <html>).
-	if box.Node != nil {
-		layer.TextScriptIsKanaOrHangul = isKanaOrHangulLocale(box.Node.InheritedLanguage())
-	}
+	layer.TextScriptIsKanaOrHangul = isKanaOrHangulLocale(layer.FontLocale)
 	layer.TextShadows = s.GetTextShadow()
 	layer.FontVariantCaps = s.GetFontVariantCaps()
 
@@ -1273,7 +1264,7 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if mark := s.GetTextEmphasisMark(isHorizontal); mark != "" && !box.IsEllipsis {
 		layer.TextEmphasisMark = mark
 		layer.TextEmphasisColor = s.GetTextEmphasisColor()
-		layer.TextEmphasisOver = layout.TextEmphasisLineLogicalOver(s, box.Node, isHorizontal, box.IsSidewaysLR)
+		layer.TextEmphasisOver = layout.TextEmphasisLineLogicalOver(s, isHorizontal, box.IsSidewaysLR)
 	}
 
 	layer.TextTransform = s.GetTextTransform()

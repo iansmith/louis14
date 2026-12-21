@@ -100,6 +100,7 @@ var cssProperties = append([]cssProperty{
 	{"opacity", false, nil},                      // :4721
 	{"font-family", true, nil},                   // :1411
 	{"font-size", true, nil},                     // :1491
+	{"-webkit-locale", true, nil},                // :1892
 	{"font-weight", true, nil},                   // :1689
 	{"font-style", true, nil},                    // :1561
 	{"font-stretch", true, nil},                  // :1534
