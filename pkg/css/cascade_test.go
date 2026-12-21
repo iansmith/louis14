@@ -564,11 +564,16 @@ func TestSVGTextAnchorAttrMapsToCSS(t *testing.T) {
 <text id="invalid-attribute" text-anchor="center"/>
 <text id="invalid-declared" text-anchor="middle" style="text-anchor: center"/>
 </g>
-</svg>`, nil)
+</svg>
+<div id="html" text-anchor="end"><svg><text id="in-html"/></svg></div>`, nil)
 	for id, want := range map[string]string{
 		"initial": "", "attribute": "middle", "child": "middle",
 		"grandchild": "end", "declared": "start", "all": "start",
 		"upper": "middle", "invalid-attribute": "end", "invalid-declared": "middle",
+		// Only an SVG element has the presentation attribute
+		// (SVGElement::CollectStyleForPresentationAttribute,
+		// svg_element.cc:594-604).
+		"html": "", "in-html": "",
 	} {
 		if got, _ := styleByID(t, styles, id).Get("text-anchor"); got != want {
 			t.Errorf("#%s: text-anchor = %q, want %q", id, got, want)
