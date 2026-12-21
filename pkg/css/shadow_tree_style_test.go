@@ -599,6 +599,15 @@ func TestPartSelector(t *testing.T) {
 		s.want("a", "color", "green")
 		s.want("b", "color", "green")
 	})
+	// So are the !important declarations of the element's own scope below
+	// the attribute's (css-cascade/revert-layer-012), and only those.
+	t.Run("important revert-layer in the style attribute", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>#host::part(b) { color: red !important }</style><div id=host></div>`,
+			[2]string{"host", `<style>#a { color: green !important } #b { color: green }</style>
+				<p id=a part=a style="color: revert-layer !important"></p><p id=b part=b style="color: revert-layer !important"></p>`})
+		s.want("a", "color", "green")
+		s.want("b", "color", "green")
+	})
 	t.Run("default namespace", func(t *testing.T) {
 		s := styleShadowPage(t, `<style>@namespace "http://www.w3.org/1999/xhtml"; #host::part(a):not(.off) { color: green }</style><div id=host></div>`,
 			[2]string{"host", `<svg id=a part=a></svg>`})

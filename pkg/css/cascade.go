@@ -2,6 +2,7 @@ package css
 
 import (
 	"fmt"
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -772,6 +773,27 @@ func (r *revertLayerResolver) leaveLayer() {
 	}
 }
 
+// withImportant returns what an !important `revert-layer` in the style
+// attribute goes back to: snap, the style the normal declarations of the
+// rules left before it, with the !important ones of the element's own tree
+// scope, treeOrder. They lose to the attribute's but are in layers below it;
+// those of any other rule that loses to it are not. rules are in
+// importantCascadeOrder.
+func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rules []Rule, treeOrder uint16) allShorthandRevertSnapshot {
+	var own []Rule
+	for _, rule := range rules {
+		if rule.treeOrder == treeOrder {
+			own = append(own, rule)
+		}
+	}
+	if len(own) == 0 {
+		return snap
+	}
+	below := revertLayerResolver{style: &Style{Properties: maps.Clone(snap)}, origin: r.origin, starts: r.starts}
+	below.applyRules(own, true, map[string]bool{}, nil, func(*Rule, string) {})
+	return snapshotForAllRevert(below.style)
+}
+
 // applyRules applies one pass over rules, in cascade order: the important
 // declarations or the others, of the properties allowed takes. `revert-layer`
 // in a layer's rules is resolved before the next layer's apply. applied is
@@ -936,15 +958,12 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		inline = parseInlineDeclarations(styleAttr, ctx)
 	}
 	var preInlineSnap allShorthandRevertSnapshot
-	applyInline := func(important bool, rank int8) {
-		if inline == nil {
-			return
-		}
+	applyInline := func(important bool, layerSnap allShorthandRevertSnapshot, rank int8) {
 		applyInlineDeclarations(finalStyle, inline, important, importantProps, func(property string) {
 			finalStyle.setCascadePosition(property, rank)
 			collector.recordNameScope(finalStyle, property, nil)
 		})
-		resolveRevertLayerOnly(finalStyle, revertSnap, preInlineSnap)
+		resolveRevertLayerOnly(finalStyle, revertSnap, layerSnap)
 	}
 
 	// The normal declarations come first, so that the resolver has the start
@@ -961,8 +980,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	layerSnap := layers.start
 	if inline != nil {
 		preInlineSnap = snapshotForAllRevert(finalStyle)
+		applyInline(false, preInlineSnap, cascadeRankInlineNormal)
 	}
-	applyInline(false, cascadeRankInlineNormal)
 	applyRules(allRules[outer:], false, cascadeRankInlineNormal)
 
 	// Apply the !important declarations, in their reversed order
@@ -975,7 +994,9 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		inner = len(importantRules)
 	}
 	applyRules(importantRules[:inner], true, cascadeRankAuthorImportant)
-	applyInline(true, cascadeRankInlineImportant)
+	if inline != nil && len(inline.Important) > 0 {
+		applyInline(true, layers.withImportant(preInlineSnap, importantRules, collector.elementTreeOrder), cascadeRankInlineImportant)
+	}
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
 	// Every declaration is cascaded and the custom properties are final:
