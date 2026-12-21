@@ -217,6 +217,11 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 		if w.reg.RegisterElement(elt) && st.inSVG {
 			w.registerResource(elt, st)
 		}
+		if n.GetShadowRoot() != nil {
+			// The children of a shadow host are not laid out where they are
+			// written, those of a <use> nowhere.
+			st.hasLayoutObject, st.takesChildren = false, false
+		}
 	}
 	for _, c := range n.Children {
 		w.walk(c, st)
@@ -274,13 +279,18 @@ func (a svgElementAdapter) SVGChildren() []svg.ElementAdapter {
 		return nil
 	}
 	var out []svg.ElementAdapter
-	for _, c := range a.node.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(a.node) {
 		if c == nil || c.Type != html.ElementNode {
 			continue
 		}
 		out = append(out, svgElementAdapter{node: c})
 	}
 	return out
+}
+
+// IsAtShadowBoundary implements svg.ElementAdapter.
+func (a svgElementAdapter) IsAtShadowBoundary() bool {
+	return a.node.Parent != nil && a.node.Parent.IsShadowRoot()
 }
 
 // TextContent implements svg.ElementAdapter. Concatenates this

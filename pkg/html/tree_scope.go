@@ -114,9 +114,13 @@ func (n *Node) TreeScope() *TreeScope { return n.treeRoot().treeScope }
 // Mirrors Node::OriginatingTreeScope (core/dom/node.cc:2172-2180 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which differs from the node's
 // own scope only for an SVG element with a CorrespondingElement, a <use>
-// instance: that takes its corresponding element's scope. louis14 has no
-// corresponding elements yet.
-func (n *Node) OriginatingTreeScope() *TreeScope { return n.TreeScope() }
+// instance: that takes its corresponding element's scope.
+func (n *Node) OriginatingTreeScope() *TreeScope {
+	if n.correspondingElement != nil {
+		return n.correspondingElement.TreeScope()
+	}
+	return n.TreeScope()
+}
 
 // treeRoot returns the root of the tree n is in: the node its Parent chain
 // ends at. Mirrors Node::TreeRoot (core/dom/node.cc:699-707 @

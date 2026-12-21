@@ -228,9 +228,9 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 		return matchesAncestor(node, selector, prevPartIndex, ctx)
 
 	case ChildCombinator:
-		// Match direct parent only (skip synthetic document node)
-		if node.Parent != nil && node.Parent.TagName != "document" {
-			return matchesCompoundSelector(node.Parent, selector, prevPartIndex, ctx)
+		// Match direct parent only
+		if parent := parentElement(node); parent != nil {
+			return matchesCompoundSelector(parent, selector, prevPartIndex, ctx)
 		}
 		return false
 
@@ -356,11 +356,9 @@ func matchesAttributeSelector(node *html.Node, attr AttributeSelector) bool {
 
 // matchesAncestor checks if any ancestor matches the selector part
 func matchesAncestor(node *html.Node, selector Selector, partIndex int, ctx matchContext) bool {
-	for ancestor := node.Parent; ancestor != nil; ancestor = ancestor.Parent {
-		if ancestor.Type == html.ElementNode && ancestor.TagName != "document" {
-			if matchesCompoundSelector(ancestor, selector, partIndex, ctx) {
-				return true
-			}
+	for ancestor := parentElement(node); ancestor != nil; ancestor = parentElement(ancestor) {
+		if matchesCompoundSelector(ancestor, selector, partIndex, ctx) {
+			return true
 		}
 	}
 	return false

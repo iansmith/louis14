@@ -408,11 +408,14 @@ func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node)
 	})
 }
 
-// parentElement is element's parent element, nil at the root. Blink has
-// Element::ParentOrShadowHostElement here; the two differ only under a shadow
-// root, where no rule is matched yet (matchAuthorRules).
+// parentElement is the element a selector goes to from element for its
+// parent: the host for the child of a shadow root, nil at the root. Mirrors
+// ParentElement (core/css/selector_checker.cc:396-405 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the rules of the document, the
+// only ones there are (matchAuthorRules): those of a shadow tree stop at its
+// host.
 func parentElement(element *html.Node) *html.Node {
-	if p := element.Parent; p != nil && p.Type == html.ElementNode && p.TagName != "document" {
+	if p := element.ParentOrShadowHostElement(); p != nil && p.TagName != "document" {
 		return p
 	}
 	return nil
