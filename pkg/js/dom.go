@@ -288,6 +288,29 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	docObj.Set("createDocumentFragment", func(call goja.FunctionCall) goja.Value {
 		return ctx.elementProxy(&html.Node{Type: html.DocumentFragmentNode})
 	})
+	// Document::importNode (core/dom/document.cc:1678-1718 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a clone, every node being of
+	// this document here. The overload with an ImportNodeOptions, behind the
+	// ScopedCustomElementRegistry flag, is not ported.
+	docObj.Set("importNode", func(call goja.FunctionCall) goja.Value {
+		node := ctx.unwrapNode(call.Argument(0))
+		if node == nil {
+			panic(vm.NewTypeError("Failed to execute 'importNode' on 'Document': parameter 1 is not of type 'Node'."))
+		}
+		return ctx.cloneNode(node, call.Argument(1).ToBoolean(),
+			"The node provided is a shadow root, which may not be imported.")
+	})
+}
+
+// cloneNode is what cloneNode and importNode return for node, a shadow root
+// throwing a NotSupportedError with shadowRootMessage.
+func (ctx *domContext) cloneNode(node *html.Node, deep bool, shadowRootMessage string) goja.Value {
+	if node.IsShadowRoot() {
+		ctx.throwNamedError("NotSupportedError", shadowRootMessage)
+	}
+	clone := node.CloneNode(deep)
+	ctx.parseEventHandlerAttributes(clone)
+	return ctx.elementProxy(clone)
 }
 
 // registerNamedElements walks the DOM tree and registers elements with id
@@ -734,6 +757,12 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return vm.ToValue(e.removeChildFn())
 	case "insertBefore":
 		return vm.ToValue(e.insertBeforeFn())
+	case "content":
+		// HTMLTemplateElement::content (html_template_element.idl).
+		if content := e.node.TemplateContent(); content != nil {
+			return e.ctx.elementProxy(content)
+		}
+		return goja.Undefined()
 	case "innerHTML":
 		return vm.ToValue(e.node.Serialize())
 	case "outerHTML":
@@ -806,18 +835,9 @@ func (e *elementAccessor) Get(key string) goja.Value {
 	// Phase 4
 	case "cloneNode":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if e.node.IsShadowRoot() {
-				// Node::cloneNode (core/dom/node.cc:1355-1358 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				e.ctx.throwNamedError("NotSupportedError", "ShadowRoot nodes are not clonable.")
-			}
-			deep := false
-			if len(call.Arguments) > 0 {
-				deep = call.Arguments[0].ToBoolean()
-			}
-			clone := e.node.CloneNode(deep)
-			e.ctx.parseEventHandlerAttributes(clone)
-			return e.ctx.elementProxy(clone)
+			// Node::cloneNode (core/dom/node.cc:1355-1358 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			return e.ctx.cloneNode(e.node, call.Argument(0).ToBoolean(), "ShadowRoot nodes are not clonable.")
 		})
 	case "contains":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
@@ -1301,6 +1321,8 @@ func (e *elementAccessor) Has(key string) bool {
 			"script", "select", "source", "style", "textarea", "ul")
 	case "value":
 		return e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
+	case "content":
+		return e.isHTMLElement("template")
 	case "contentDocument":
 		return e.isHTMLElement("iframe", "frame", "object", "embed")
 	case "contentWindow":
@@ -1414,7 +1436,7 @@ func (e *elementAccessor) Keys() []string {
 	}
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
-	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "contentDocument", "contentWindow"} {
+	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "content", "contentDocument", "contentWindow"} {
 		if e.Has(key) {
 			keys = append(keys, key)
 		}

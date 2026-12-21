@@ -73,17 +73,13 @@ func (d *Document) UpdateActiveStyleSheets() {
 // (StyleSheet::ownerNode) and carries the owner's media attribute as it is
 // now (StyleElement::CreateSheetOrModule, style_element.cc:247-272;
 // LinkStyle::NotifyFinished and ::Process, core/html/link_style.cc:103-105,
-// :330-337), so a media change reaches the sheet at the next update. <template> subtrees are skipped: their
-// content belongs to the template's unconnected content fragment
-// (HTMLTemplateElement::content), so no candidate inside one is connected.
+// :330-337), so a media change reaches the sheet at the next update.
 func styleSheetCandidates(root *Node, sizeHint int) []StylesheetSource {
 	sheets := make([]StylesheetSource, 0, sizeHint)
 	var collect func(n *Node)
 	collect = func(n *Node) {
 		if n.Type == ElementNode {
 			switch n.TagName {
-			case "template":
-				return
 			case "style":
 				if isCSSStyleType(n) {
 					media, _ := n.GetAttribute("media")

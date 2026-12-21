@@ -221,13 +221,14 @@ func (e *elementAccessor) assignedNodesForBinding(call goja.FunctionCall) []*htm
 }
 
 // ensurePreInsertionValidity throws when nodes cannot be inserted into
-// parent because one of them holds it, a host holding its shadow tree
+// parent because one of them holds it, a host holding its shadow tree and a
+// <template> its contents
 // (ContainerNode::EnsurePreInsertionValidity and
 // IsHostIncludingInclusiveAncestorOfThis, dom/container_node.cc:213-238).
 // The other checks, of the node types, are not ported.
 func (ctx *domContext) ensurePreInsertionValidity(parent *html.Node, nodes ...*html.Node) {
 	for _, node := range nodes {
-		if node.IsShadowIncludingInclusiveAncestorOf(parent) {
+		if node.ContainsIncludingHostElements(parent) {
 			ctx.throwNamedError("HierarchyRequestError", "The new child element contains the parent.")
 		}
 	}

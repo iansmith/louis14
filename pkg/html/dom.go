@@ -161,6 +161,15 @@ type Node struct {
 	// a ShadowRootNode, the ShadowRoot the node is; nil on any other node.
 	// Read it through GetShadowRoot and AsShadowRoot.
 	shadowRoot *ShadowRoot
+	// templateContent is, on a <template>, its contents; see
+	// TemplateContent.
+	templateContent *Node
+
+	// templateHost is, on the contents of a <template>, that element
+	// (TemplateContentDocumentFragment::Host,
+	// core/dom/template_content_document_fragment.h:43 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	templateHost *Node
 
 	// treeScope is the tree scope n is the root node of: set on
 	// Document.Root and on a ShadowRootNode only. Every other node finds its
@@ -915,6 +924,12 @@ func (n *Node) CloneNode(deep bool) *Node {
 	} else {
 		clone.Children = make([]*Node, 0)
 	}
+	if deep && n.templateContent != nil {
+		// HTMLTemplateElement::CloneNonAttributePropertiesFrom
+		// (core/html/html_template_element.cc:84-95 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		clone.setTemplateContent(n.templateContent.CloneNode(true))
+	}
 	n.cloneShadowRootTo(clone)
 	return clone
 }
@@ -972,7 +987,7 @@ func (n *Node) IndexInParent() int {
 // all child nodes, but not the node's own tags.
 func (n *Node) Serialize() string {
 	var sb strings.Builder
-	for _, child := range n.Children {
+	for _, child := range n.ContentContainer().Children {
 		serializeNode(&sb, child)
 	}
 	return sb.String()
@@ -1020,7 +1035,7 @@ func serializeNode(sb *strings.Builder, n *Node) {
 	}
 
 	sb.WriteByte('>')
-	for _, child := range n.Children {
+	for _, child := range n.ContentContainer().Children {
 		serializeNode(sb, child)
 	}
 	sb.WriteString("</")

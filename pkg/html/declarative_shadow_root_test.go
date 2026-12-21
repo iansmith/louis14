@@ -6,11 +6,15 @@ import (
 )
 
 // treeText writes the tree under n: elements as tag#id(children), a shadow
-// root as [children] before the host's, text trimmed.
+// root as [children] and a template's contents as {children} before the
+// children, text trimmed.
 func treeText(n *Node) string {
 	var parts []string
 	if root := n.GetShadowRoot(); root != nil {
 		parts = append(parts, "["+childrenText(root.RootNode())+"]")
+	}
+	if content := n.TemplateContent(); content != nil && len(content.Children) > 0 {
+		parts = append(parts, "{"+childrenText(content)+"}")
 	}
 	if s := childrenText(n); s != "" {
 		parts = append(parts, s)
@@ -48,15 +52,15 @@ func TestDeclarativeShadowRoot(t *testing.T) {
 		{"closed", `<div><template shadowrootmode=closed>a</template></div>`, `div(['a'])`},
 		{"any case", `<div><template shadowrootmode=OPEN>a</template></div>`, `div(['a'])`},
 		{"after light children", `<div><i></i><template shadowrootmode=open>a</template></div>`, `div(['a'] i)`},
-		{"invalid mode", `<div><template shadowrootmode=x>a</template></div>`, `div(template('a'))`},
-		{"no mode", `<div><template>a</template></div>`, `div(template('a'))`},
-		{"no host", `<ul><template shadowrootmode=open>a</template></ul>`, `ul(template('a'))`},
+		{"invalid mode", `<div><template shadowrootmode=x>a</template></div>`, `div(template({'a'}))`},
+		{"no mode", `<div><template>a</template></div>`, `div(template({'a'}))`},
+		{"no host", `<ul><template shadowrootmode=open>a</template></ul>`, `ul(template({'a'}))`},
 		{"a second one", `<div><template shadowrootmode=open>a</template><template shadowrootmode=open>b</template></div>`,
-			`div(['a'] template('b'))`},
+			`div(['a'] template({'b'}))`},
 		{"nested", `<div><template shadowrootmode=open><div><template shadowrootmode=open>a</template>b</div>c</template>d</div>`,
 			`div([div(['a'] 'b') 'c'] 'd')`},
 		{"the root is no host", `<div><template shadowrootmode=open><template shadowrootmode=open>a</template></template></div>`,
-			`div([template('a')])`},
+			`div([template({'a'})])`},
 		{"style and script", `<div><template shadowrootmode=open><style>p{}</style><script type=x>y</script></template></div>`,
 			`div([style('p{}') script('y')])`},
 		{"end tags stop at it", `<div><template shadowrootmode=open><b>a</div></b>c</template>d</div>`,
@@ -81,12 +85,12 @@ func TestDeclarativeShadowRoot(t *testing.T) {
 	// and the body is not implied yet.
 	for _, tc := range []struct{ page, want string }{
 		{`<title>t</title><template shadowrootmode=open>a</template><div>b</div>`,
-			`html(head(title('t') template('a')) body(div('b')))`},
+			`html(head(title('t') template({'a'})) body(div('b')))`},
 		{`<head><template><p>a</p></template><title>t</title></head><body>b`,
-			`html(head(template(p('a')) title('t')) body('b'))`},
-		{`<head></head><template>a</template><p>b</p>`, `html(head(template('a')) body(p('b')))`},
+			`html(head(template({p('a')}) title('t')) body('b'))`},
+		{`<head></head><template>a</template><p>b</p>`, `html(head(template({'a'})) body(p('b')))`},
 		{`<body><div><template shadowrootmode=open><body id=x>a</template></div>`, `html(head body(div(['a'])))`},
-		{`<head><template><html id=x><body id=x>a</template></head>`, `html(head(template('a')) body)`},
+		{`<head><template><html id=x><body id=x>a</template></head>`, `html(head(template({'a'})) body)`},
 	} {
 		doc, err := Parse(`<!DOCTYPE html>` + tc.page)
 		if err != nil {
@@ -111,7 +115,7 @@ func TestDeclarativeShadowRoot(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := treeText(nodes[0]); got != `div(template('a'))` {
+		if got := treeText(nodes[0]); got != `div(template({'a'}))` {
 			t.Error(got)
 		}
 	})

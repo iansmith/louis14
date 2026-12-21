@@ -80,6 +80,18 @@ func TestEventHandlerContentAttribute_FragmentAndClone(t *testing.T) {
 	}
 }
 
+// So do those in the contents of a <template>, parsed or cloned.
+func TestEventHandlerContentAttribute_TemplateContents(t *testing.T) {
+	got := runMarkupScript(t, New(), `<template id="t"><img onload="log('template')"></template>`, fmt.Sprintf(`
+		var t = document.getElementById("t"), clone = t.cloneNode(true);
+		t.content.firstChild.setAttribute("src", %[1]q);
+		clone.content.firstChild.setAttribute("src", %[1]q);
+	`, pngDataURL(t, 3, 2)))
+	if want := "template;template;"; got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
 // A document whose only script is an element's event handler content
 // attribute has script work.
 func TestHasScriptWork_EventHandlerContentAttribute(t *testing.T) {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	gohtml "html"
 	"net/url"
+	"slices"
 	"strings"
 )
 
@@ -99,7 +100,7 @@ func (p *Parser) Parse() (*Document, error) {
 					isExecutableJS := typ == "" || typ == "text/javascript" ||
 						typ == "application/javascript" || typ == "application/ecmascript" ||
 						typ == "text/ecmascript" || typ == "module"
-					if isExecutableJS {
+					if isExecutableJS && !p.inTemplateContent() {
 						// HTML5 §4.12.1: a `src` attribute makes this an
 						// external script — Blink's HTMLScriptElement
 						// fetches and runs the external resource INSTEAD OF
@@ -125,7 +126,7 @@ func (p *Parser) Parse() (*Document, error) {
 						}
 						continue
 					}
-					// Non-JS `<script>` — preserve as a DOM element with
+					// Non-JS `<script>`, or one that does not run — preserve as a DOM element with
 					// its content as a text-node child so the JS engine can
 					// read `.textContent`.
 					node := &Node{
@@ -237,8 +238,13 @@ func (p *Parser) Parse() (*Document, error) {
 				continue
 			}
 
-			// Handle <meta name="viewport" content="width=...">
-			if token.TagName == "meta" {
+			// Handle <meta name="viewport" content="width=...">, which only
+			// the document tree's own meta sets, not one in a <template>
+			// or in the shadow tree it declares
+			// (HTMLMetaElement::ProcessContent,
+			// core/html/html_meta_element.cc:673-675 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if token.TagName == "meta" && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
 				if name, ok := token.Attributes["name"]; ok && strings.EqualFold(name, "viewport") {
 					if content, ok := token.Attributes["content"]; ok {
 						p.doc.ViewportWidth = parseViewportWidth(content)
@@ -1403,17 +1409,25 @@ func (p *Parser) insertElement(node, parent *Node) {
 	p.insertionTarget(parent).AddChild(node)
 }
 
-// insertionTarget is the node that takes what is inserted under parent: the
-// shadow root for a declarative <template>. Mirrors the template step of
-// Insert (html_construction_site.cc:216-231 @
+// insertionTarget is the node that takes what is inserted under parent: for
+// a <template> the shadow root it declares or its contents. Mirrors the
+// template step of Insert (html_construction_site.cc:216-231 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and HTMLTemplateElement::
-// InsertionTarget; an ordinary template keeps its content as its children
-// here.
+// InsertionTarget (core/html/html_template_element.cc:112-115, same SHA).
 func (p *Parser) insertionTarget(parent *Node) *Node {
 	if target := p.overrideInsertionTargets[parent]; target != nil {
 		return target
 	}
-	return parent
+	return parent.ContentContainer()
+}
+
+// inTemplateContent reports whether what is inserted now goes into the
+// contents of a <template>, which no script runs in: they belong to a
+// document without a browsing context.
+func (p *Parser) inTemplateContent() bool {
+	return slices.ContainsFunc(p.stack, func(n *Node) bool {
+		return n.IsHTMLTemplateElement() && p.overrideInsertionTargets[n] == nil
+	})
 }
 
 // attachDeclarativeShadowRoot gives parent, the current node, the shadow root

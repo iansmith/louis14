@@ -141,7 +141,7 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, contextNames
 	// MarkupFormatter::AppendStartTagClose and ShouldSelfClose
 	// (markup_formatter.cc:358-366, :435-444): an element with no children
 	// self-closes, unless it is an HTML element that takes an end tag.
-	if len(node.Children) == 0 {
+	if len(node.ContentContainer().Children) == 0 {
 		switch {
 		case foreign:
 			a.markup.WriteString("/>")
@@ -159,7 +159,7 @@ func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, contextNames
 }
 
 func (a *markupAccumulator) serializeChildren(node *Node, contextNamespace string, prefixes map[string]string) {
-	for _, child := range node.Children {
+	for _, child := range node.ContentContainer().Children {
 		a.serializeNodeWithNamespaces(child, contextNamespace, prefixes)
 	}
 }

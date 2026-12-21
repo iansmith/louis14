@@ -131,11 +131,6 @@ func cancelPostedTask(slot **postedTask) {
 func (e *Engine) startParsedImageLoads(ctx *domContext) {
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
-		// <template> content is an unconnected fragment
-		// (HTMLTemplateElement::content): its images are inert.
-		if n.Type == html.ElementNode && n.TagName == "template" {
-			return
-		}
 		if n.Type == html.ElementNode && n.TagName == "img" {
 			if l := e.imageLoaders[n]; l == nil || !l.started {
 				e.updateImageFromElement(ctx, n)
