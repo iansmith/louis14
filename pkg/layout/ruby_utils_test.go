@@ -219,46 +219,90 @@ func TestHasAnnotation_AdjacentPlaceholderBeforeClose_HasAnnotationTrue(t *testi
 	}
 }
 
+// nestedRubySides are the sides of a ruby and of the ruby its base is, with
+// how many ruby lines the inner annotation moves the baseline down and the
+// outer annotation toward the block-end when each level has its ruby line.
+var nestedRubySides = []struct {
+	name, inner, outer        string
+	baselineLines, outerLines float64
+}{
+	{"both over", "", "", 1, 0},
+	{"both under", "ruby-position:under", "ruby-position:under", 0, 1},
+	{"inner over, outer under", "ruby-position:over", "ruby-position:under", 1, 1},
+	{"inner under, outer over", "ruby-position:under", "ruby-position:over", 0, 0},
+}
+
+// nestedRubyRects is where a ruby's line box, its ruby text's box and #m, an
+// inline-block on the base baseline after it, are.
+type nestedRubyRects struct{ line, outerText, marker fragRect }
+
+// layoutNestedRuby lays out, in 16px/1 Ahem, a ruby alone and the same ruby
+// with a ruby for its base, with the given ruby-position styles. The nested
+// column itself is not drawn yet (emitSubLineTextFragments), so the tests
+// read what is around it.
+func layoutNestedRuby(t *testing.T, inner, outer string) (single, nested nestedRubyRects) {
+	t.Helper()
+	rects := func(base string) nestedRubyRects {
+		t.Helper()
+		body := `<ruby style="` + outer + `">` + base + `<rt id="y">y</rt></ruby>`
+		r := rubyPageRects(t, body+rubyIB("m", 10, 10, ""))
+		if len(r["y"]) == 0 || len(r["m"]) == 0 {
+			t.Fatalf("%s: no box for #y or #m", body)
+		}
+		return nestedRubyRects{r["c"][0], r["y"][0], r["m"][0]}
+	}
+	single = rects("X")
+	if single.line.h <= 16 {
+		t.Fatalf("a single ruby does not grow the line: %+v", single.line)
+	}
+	return single, rects(`<ruby style="` + inner + `">X<rt>x</rt></ruby>`)
+}
+
+// TestNestedRuby_EveryLevelGrowsTheLine: a ruby in a ruby base has its
+// annotation on the first ruby line and the outer ruby's on the second, so
+// the line holds both (blink::RubyBlockPositionCalculator::HandleRubyLine and
+// PlaceLines, third_party/blink/renderer/core/layout/inline/ruby_utils.cc:
+// 985-1058, :1074-1156 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the line
+// grows by AnnotationMetrics(), inline_layout_algorithm.cc:413-435).
+//
+// One ruby line of 8px Ahem is h tall, so a single ruby makes the line
+// 16 + h. Two levels make it 16 + 2h whatever sides they are on, and the
+// outer annotation is one ruby line further from the base.
+//
+// Laid out with rubyNestedColumnsEnabled, which says why it is off;
+// TestNestedRuby_NotPlacedUntilEmitted pins what a layout gets meanwhile.
+func TestNestedRuby_EveryLevelGrowsTheLine(t *testing.T) {
+	enabled := rubyNestedColumnsEnabled
+	rubyNestedColumnsEnabled = true
+	t.Cleanup(func() { rubyNestedColumnsEnabled = enabled })
+	for _, tc := range nestedRubySides {
+		t.Run(tc.name, func(t *testing.T) {
+			single, nested := layoutNestedRuby(t, tc.inner, tc.outer)
+			h := single.line.h - 16
+			if want := 16 + 2*h; nested.line.h != want {
+				t.Errorf("line height = %v, want %v (two ruby lines of %v)", nested.line.h, want, h)
+			}
+			if want := single.marker.y + tc.baselineLines*h; nested.marker.y != want {
+				t.Errorf("#m y = %v, want %v", nested.marker.y, want)
+			}
+			if want := single.outerText.y + tc.outerLines*h; nested.outerText.y != want {
+				t.Errorf("outer annotation y = %v, want %v", nested.outerText.y, want)
+			}
+		})
+	}
+}
+
 // TestNestedRuby_NotPlacedUntilEmitted pins a stand-in, not Blink's result:
 // a ruby in a ruby base is not drawn (emitSubLineTextFragments, LOU-1201),
 // and until it is its annotation has no ruby line
-// (logicalRubyColumnBuilder.nestedColumns), so the outer annotation and the
-// line are where the outer ruby alone has them. Read from the line box, the
-// outer ruby text's box and #m, an inline-block on the base baseline.
-//
-// Blink puts the inner annotation on the first ruby line and the outer one
-// on the second (blink::RubyBlockPositionCalculator::HandleRubyLine and
-// PlaceLines, third_party/blink/renderer/core/layout/inline/ruby_utils.cc:
-// 985-1058, :1074-1156 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
-// TestRubyBlockPositionCalculator_PlaceLines covers: with h the height of a
-// ruby line, the line is 16 + 2h whatever sides the two are on, #m is h
-// further down for an inner annotation that is over, and the outer
-// annotation is h further down for an inner one on its own side below, or
-// an over one under an outer under.
+// (rubyNestedColumnsEnabled), so the outer annotation and the line are
+// where the outer ruby alone has them.
+// TestNestedRuby_EveryLevelGrowsTheLine has Blink's result.
 func TestNestedRuby_NotPlacedUntilEmitted(t *testing.T) {
-	rects := func(ruby string) (line, outerText, marker fragRect) {
-		t.Helper()
-		r := rubyPageRects(t, ruby+rubyIB("m", 10, 10, ""))
-		if len(r["y"]) == 0 || len(r["m"]) == 0 {
-			t.Fatalf("%s: no box for #y or #m", ruby)
-		}
-		return r["c"][0], r["y"][0], r["m"][0]
-	}
-	for _, tc := range []struct{ name, inner, outer string }{
-		{"both over", "", ""},
-		{"both under", "ruby-position:under", "ruby-position:under"},
-		{"inner over, outer under", "ruby-position:over", "ruby-position:under"},
-		{"inner under, outer over", "ruby-position:under", "ruby-position:over"},
-	} {
+	for _, tc := range nestedRubySides {
 		t.Run(tc.name, func(t *testing.T) {
-			single, singleText, singleMarker := rects(`<ruby style="` + tc.outer + `">X<rt id="y">y</rt></ruby>`)
-			if single.h <= 16 {
-				t.Fatalf("a single ruby does not grow the line: %+v", single)
-			}
-			nested, nestedText, nestedMarker := rects(`<ruby style="` + tc.outer + `"><ruby style="` + tc.inner + `">X<rt>x</rt></ruby><rt id="y">y</rt></ruby>`)
-			if nested != single || nestedText != singleText || nestedMarker != singleMarker {
-				t.Errorf("line %+v, outer annotation %+v, #m %+v; want those of the outer ruby alone: %+v, %+v, %+v",
-					nested, nestedText, nestedMarker, single, singleText, singleMarker)
+			if single, nested := layoutNestedRuby(t, tc.inner, tc.outer); nested != single {
+				t.Errorf("line, outer annotation and #m at %+v; want those of the outer ruby alone, %+v", nested, single)
 			}
 		})
 	}
@@ -528,19 +572,43 @@ func TestLogicalRubyColumnBuilder(t *testing.T) {
 // logical_line_builder.cc:598-600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 // ComputeLogicalLineEmHeight, ruby_utils.cc:955-975). 32px Ahem has an em
 // height of 26 over the baseline and 6 under it.
+//
+// Without nestedColumns such a column adds nothing to either, as before
+// LOU-1235: it is not drawn, so the outer annotation must not be placed
+// around it and its ruby line must not hold room for it.
 func TestRubyEmHeight_NestedColumns(t *testing.T) {
 	fc := text.DefaultFontConfig()
 	big := newFontTestStyle(fc, map[string]string{"font-family": "Ahem", "font-size": "32px"})
-	wdm := NewWritingDirectionMode(big)
 	bigText := InlineItemResult{Item: &InlineItem{Type: InlineItemText, Style: big}}
-	nested := rubyTestColumn(rubyTestLine(bigText), RubyPositionOver, rubyTestLine(rubyTestText()))
-
-	want := text.FontHeight{Ascent: 26, Descent: 6}
-	if got := baseEmHeightFromSubLine(rubyTestLine(nested), rubyLineBoxMetrics{}, wdm, fc, false); got != (rubyBaseEmHeight{FontHeight: want, hasHeight: true}) {
-		t.Errorf("base em height = %+v, want %+v with a height", got, want)
+	// A ruby whose base and whose annotation line each hold only a ruby.
+	nested := func() InlineItemResult {
+		return rubyTestColumn(rubyTestLine(bigText), RubyPositionOver, rubyTestLine(rubyTestText()))
 	}
-	if got := annotationEmHeightFromSubLine(rubyTestLine(nested), wdm, fc, false, ""); got != want {
-		t.Errorf("annotation em height = %+v, want %+v", got, want)
+	outer := rubyTestColumn(rubyTestLine(nested()), RubyPositionOver, rubyTestLine(nested()))
+
+	bigHeight := text.FontHeight{Ascent: 26, Descent: 6}
+	for _, tc := range []struct {
+		name           string
+		nestedColumns  bool
+		wantBase       rubyBaseEmHeight
+		wantAnnotation text.FontHeight
+	}{
+		{"nested columns on", true, rubyBaseEmHeight{FontHeight: bigHeight, hasHeight: true}, bigHeight},
+		{"nested columns off", false, rubyBaseEmHeight{}, text.FontHeight{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			builder := logicalRubyColumnBuilder{wdm: NewWritingDirectionMode(big), fonts: fc, nestedColumns: tc.nestedColumns}
+			columnList, _ := builder.build(rubyTestLine(outer), lineBaselineShifts{})
+			if len(columnList) == 0 || columnList[0].column != outer.RubyColumn {
+				t.Fatalf("columns %+v: want the outer column first", columnList)
+			}
+			if got := columnList[0].baseEmHeight; got != tc.wantBase {
+				t.Errorf("base em height = %+v, want %+v", got, tc.wantBase)
+			}
+			if got := columnList[0].annotationEmHeight; got != tc.wantAnnotation {
+				t.Errorf("annotation em height = %+v, want %+v", got, tc.wantAnnotation)
+			}
+		})
 	}
 }
 
@@ -663,5 +731,14 @@ func TestRubyBlockPositionCalculator_PlaceLines(t *testing.T) {
 		expectMetrics(t, place(horizontal, tall), 26, 0)
 		rbpc := place(horizontal, tall, rubyTestMetrics(0, 1, over, base, text.FontHeight{Ascent: 7, Descent: 1}))
 		expectOffset(t, rbpc, -26-1, 1)
+	})
+
+	// A calculator that has grouped nothing has no base level to place
+	// from (Blink: `DCHECK(!ruby_lines_.empty()) << "This must be called
+	// after GroupLines()."`, ruby_utils.cc:1077 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): no line and no metrics.
+	t.Run("without GroupLines", func(t *testing.T) {
+		var rbpc RubyBlockPositionCalculator
+		expectMetrics(t, rbpc.PlaceLines(nil, text.FontHeight{Ascent: 20, Descent: 8}), 0, 0)
 	})
 }

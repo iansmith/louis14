@@ -2419,6 +2419,7 @@ func createLineBoxEx(
 			fonts:           fonts,
 			centralBaseline: centralBaseline,
 			textContent:     itemsData.TextContent,
+			nestedColumns:   rubyNestedColumnsEnabled,
 		}
 		columnList, unannotated := builder.build(line, baselineShifts)
 		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, rubyLineBox.lineRelative(wdm)).AnnotationMetrics()

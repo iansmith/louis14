@@ -39,12 +39,16 @@ import (
 // result's hasHeight reports whether any item has an em height at all, which
 // is what PlaceLines' `!em_height.LineHeight()` asks (ruby_utils.cc:1139 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// nestedColumns is logicalRubyColumnBuilder.nestedColumns: whether the base
+// items of a ruby column in the base count, as they do in Blink.
 func baseEmHeightFromSubLine(
 	line *LineInfo,
 	lineBox rubyLineBoxMetrics,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
+	nestedColumns bool,
 ) (emHeight rubyBaseEmHeight) {
 	if line == nil {
 		return emHeight
@@ -57,7 +61,9 @@ func baseEmHeightFromSubLine(
 			// (LogicalLineBuilder::PlaceRubyColumn hands the line box to
 			// HandleItemResults for the base, logical_line_builder.cc:598-600
 			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			emHeight.unite(baseEmHeightFromSubLine(r.RubyColumn.BaseLine, lineBox, wdm, fonts, centralBaseline))
+			if nestedColumns {
+				emHeight.unite(baseEmHeightFromSubLine(r.RubyColumn.BaseLine, lineBox, wdm, fonts, centralBaseline, nestedColumns))
+			}
 			continue
 		}
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
@@ -144,12 +150,16 @@ func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool) (
 // each rounded up and capped at the primary font's height
 // (GetFloatFontHeight, platform/fonts/font_metrics.h:131-158): the fonts
 // of the run's shape result (usedFontPaths).
+//
+// nestedColumns is logicalRubyColumnBuilder.nestedColumns: whether the base
+// items of a ruby column in the annotation line count, as they do in Blink.
 func annotationEmHeightFromSubLine(
 	line *LineInfo,
 	wdm WritingDirectionMode,
 	fonts text.FontConfig,
 	centralBaseline bool,
 	textContent string,
+	nestedColumns bool,
 ) (emHeight text.FontHeight) {
 	if line == nil {
 		return emHeight
@@ -162,7 +172,9 @@ func annotationEmHeightFromSubLine(
 			// CreateLine, whose PlaceRubyColumn adds the base to it
 			// (logical_line_builder.cc:598-600, :665-666 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			emHeight.Unite(annotationEmHeightFromSubLine(r.RubyColumn.BaseLine, wdm, fonts, centralBaseline, textContent))
+			if nestedColumns {
+				emHeight.Unite(annotationEmHeightFromSubLine(r.RubyColumn.BaseLine, wdm, fonts, centralBaseline, textContent, nestedColumns))
+			}
 			continue
 		}
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
@@ -657,9 +669,8 @@ type LogicalRubyColumn struct {
 	// ruby_position.
 	rubyPosition RubyPosition
 
-	// column.AnnotationLines[annotationIndex] is the annotation line.
-	column          *InlineItemResultRubyColumn
-	annotationIndex int
+	// rubyAnnotationLine is the annotation line.
+	rubyAnnotationLine
 
 	// baseEmHeight is the em height of the base items. It is set for the
 	// columns of the line itself, which a first-level ruby line reads, and
@@ -716,28 +727,37 @@ type logicalRubyColumnBuilder struct {
 	textContent     string
 
 	// nestedColumns is whether the ruby columns of base and annotation
-	// lines get their LogicalRubyColumns, as Blink's always do. Without it
-	// only the columns of the line itself do, each on the first level of
-	// its side, and a column in a base or annotation line counts as one
-	// item. The em heights of a base and of an annotation line hold the
-	// base items of the columns in them either way
-	// (baseEmHeightFromSubLine, annotationEmHeightFromSubLine), as the
-	// line's metrics do (computeLineMetricsEx's handleRubyBase).
-	//
-	// createLineBoxEx leaves it unset until two things are in place. The
-	// columns of base and annotation lines are not emitted
-	// (emitSubLineTextFragments; LOU-1201), so a level would be kept for
-	// annotations that are not drawn and the outer annotation would sit a
-	// ruby line away from its base. And a text-emphasis mark is not yet
-	// placed past the annotation of its base (LOU-1230 work item R3:
-	// LogicalRubyColumn::layout_annotation_metrics,
-	// RubyBlockPositionCalculator::UpdateColumnLayoutAnnotationMetrics,
-	// ruby_utils.cc:1174-1228 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so
-	// marks and the ruby-in-ruby references they are tested against
-	// (css-text-decor/text-emphasis-ruby-001.html and -002.html) would part.
-	// Set it when both are.
+	// lines are placed, as Blink's always are: they get their
+	// LogicalRubyColumns, and their base items count in the em height of
+	// the base or annotation line they are in (baseEmHeightFromSubLine,
+	// annotationEmHeightFromSubLine). Without it only the columns of the
+	// line itself get a LogicalRubyColumn, each on the first level of its
+	// side, and a column in a base or annotation line counts as one item
+	// with no em height. createLineBoxEx sets it from
+	// rubyNestedColumnsEnabled.
 	nestedColumns bool
 }
+
+// rubyNestedColumnsEnabled is logicalRubyColumnBuilder.nestedColumns for
+// the lines of a layout. Blink has no such flag, it always places the
+// columns of base and annotation lines; the mechanism is that of its
+// RuntimeEnabledFeatures (PlaceLines reads TreeRubyPlacementEnabled(),
+// ruby_utils.cc:1080 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// It is off until two things are in place, so that a ruby in a ruby is laid
+// out as it was before LOU-1235. The columns of base and annotation lines
+// are not emitted (emitSubLineTextFragments; LOU-1201), so a level would be
+// kept for annotations that are not drawn and the outer annotation would
+// sit a ruby line away from its base. And a text-emphasis mark is not yet
+// placed past the annotation of its base (LOU-1230 work item R3:
+// LogicalRubyColumn::layout_annotation_metrics,
+// RubyBlockPositionCalculator::UpdateColumnLayoutAnnotationMetrics,
+// ruby_utils.cc:1174-1228 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so
+// marks and the ruby-in-ruby references they are tested against
+// (css-text-decor/text-emphasis-ruby-001.html and -002.html) would part.
+// Remove it, with nestedColumns, when both are. A variable only so that
+// tests can lay out with it on (TestNestedRuby_EveryLevelGrowsTheLine).
+var rubyNestedColumnsEnabled bool
 
 // rubyLineItems stands for a LogicalLineItems that HandleItemResults fills
 // and the box state stack that holds its ruby columns: the line box, or the
@@ -841,10 +861,9 @@ func (b *logicalRubyColumnBuilder) placeRubyColumn(rubyColumn *InlineItemResultR
 	rubyColumnStartIndex := len(lineBox.columnList)
 	for i, position := range rubyColumn.PositionList {
 		lineBox.columnList = append(lineBox.columnList, &LogicalRubyColumn{
-			startIndex:      startIndex,
-			rubyPosition:    position,
-			column:          rubyColumn,
-			annotationIndex: i,
+			startIndex:         startIndex,
+			rubyPosition:       position,
+			rubyAnnotationLine: rubyAnnotationLine{rubyColumn, i},
 		})
 	}
 
@@ -880,7 +899,7 @@ func (b *logicalRubyColumnBuilder) placeRubyAnnotation(annotationLine *LineInfo,
 	if annotationLine == nil {
 		return
 	}
-	logicalColumn.annotationEmHeight = annotationEmHeightFromSubLine(annotationLine, b.wdm, b.fonts, b.centralBaseline, b.textContent)
+	logicalColumn.annotationEmHeight = annotationEmHeightFromSubLine(annotationLine, b.wdm, b.fonts, b.centralBaseline, b.textContent, b.nestedColumns)
 	if blockStart, blockEnd, isBox := annotationBoxBlockAxisMetrics(annotationLine, b.wdm, b.fonts, b.centralBaseline); isBox {
 		box := lineRelativeFontHeight(b.wdm, blockStart, blockEnd)
 		logicalColumn.annotationBox = &box
@@ -894,7 +913,7 @@ func (b *logicalRubyColumnBuilder) placeRubyAnnotation(annotationLine *LineInfo,
 // of the line box that vertical-align has moved by baselineShift toward the
 // line-under side.
 func (b *logicalRubyColumnBuilder) baseEmHeight(rubyColumn *InlineItemResultRubyColumn, baselineShift float64) rubyBaseEmHeight {
-	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline)
+	emHeight := baseEmHeightFromSubLine(rubyColumn.BaseLine, b.lineBoxMetrics, b.wdm, b.fonts, b.centralBaseline, b.nestedColumns)
 	emHeight.Move(baselineShift)
 	return emHeight
 }
@@ -925,6 +944,17 @@ type RubyBlockPositionCalculator struct {
 	// annotationMetrics is annotation_metrics_: the annotation distance
 	// from the base baseline on each side.
 	annotationMetrics text.FontHeight
+
+	// lineOfAnnotation is the ruby line each annotation line was put on
+	// (lineOf). No Blink analog: Blink moves an annotation's items when its
+	// ruby line is placed; louis14 emits them afterwards and asks.
+	lineOfAnnotation map[rubyAnnotationLine]*rubyLine
+}
+
+// rubyAnnotationLine names column.AnnotationLines[annotationIndex].
+type rubyAnnotationLine struct {
+	column          *InlineItemResultRubyColumn
+	annotationIndex int
 }
 
 // rubyLine is blink::RubyBlockPositionCalculator::RubyLine (ruby_utils.h:
@@ -1074,6 +1104,7 @@ type annotationDepth struct {
 // (ruby_utils.cc:979-983 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A
 // calculator is for one line, as Blink's is.
 func (rbpc *RubyBlockPositionCalculator) GroupLines(columnList []*LogicalRubyColumn) *RubyBlockPositionCalculator {
+	rbpc.lineOfAnnotation = make(map[rubyAnnotationLine]*rubyLine, len(columnList))
 	rbpc.handleRubyLine(rbpc.ensureRubyLine(RubyLevel{}), columnList)
 	return rbpc
 }
@@ -1145,6 +1176,7 @@ func (rbpc *RubyBlockPositionCalculator) handleRubyLine(currentRubyLine *rubyLin
 			annotationLevel, closingDepth := createLevelAndUpdateDepth(currentLevel, depthStack[len(depthStack)-1])
 			annotationLine := rbpc.ensureRubyLine(annotationLevel)
 			annotationLine.columnList = append(annotationLine.columnList, closingDepth.column)
+			rbpc.lineOfAnnotation[closingDepth.column.rubyAnnotationLine] = annotationLine
 			closingMetrics := rbpc.handleRubyLine(annotationLine, closingDepth.column.rubyColumnList)
 			// annotation_line.MaybeRecordBaseIndexes(*closing_depth.column):
 			// see rubyLine.baseEmHeight.
@@ -1235,6 +1267,13 @@ func (rbpc *RubyBlockPositionCalculator) PlaceLines(unannotated []rubyBaseEmHeig
 	// Sort the ruby lines from the lowest to the highest.
 	slices.SortFunc(rbpc.rubyLines, (*rubyLine).compare)
 	baseIndex := slices.IndexFunc(rbpc.rubyLines, (*rubyLine).isBaseLevel)
+	if baseIndex < 0 {
+		// Not grouped: nothing to place. Blink checks instead
+		// (`DCHECK(!ruby_lines_.empty())`, `CHECK_NE(base_iterator,
+		// ruby_lines_.end())`, ruby_utils.cc:1077, :1105 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return rbpc
+	}
 
 	// Place "under" annotations from the base level to the lowest one.
 	if linesBeforeBase := rbpc.rubyLines[:baseIndex]; len(linesBeforeBase) > 0 {
@@ -1291,19 +1330,10 @@ func (rbpc *RubyBlockPositionCalculator) AnnotationMetrics() (ascent, descent fl
 }
 
 // lineOf is the ruby line that the annotation line
-// column.AnnotationLines[annotationIndex] is on, or nil if the column is not
-// one GroupLines was given. A linear search, as Blink's own for the line of
-// a column (AccumulateColumnOffsets, ruby_utils.cc:1204-1210 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// column.AnnotationLines[annotationIndex] is on, or nil if GroupLines was
+// not given the column.
 func (rbpc *RubyBlockPositionCalculator) lineOf(column *InlineItemResultRubyColumn, annotationIndex int) *rubyLine {
-	for _, line := range rbpc.rubyLines {
-		for _, logicalColumn := range line.columnList {
-			if logicalColumn.column == column && logicalColumn.annotationIndex == annotationIndex {
-				return line
-			}
-		}
-	}
-	return nil
+	return rbpc.lineOfAnnotation[rubyAnnotationLine{column, annotationIndex}]
 }
 
 // UpdateRubyColumnInlinePositions resolves each ruby column's
