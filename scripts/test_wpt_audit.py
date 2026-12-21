@@ -174,6 +174,10 @@ class Plan(unittest.TestCase):
             f.write(data)
         subprocess.check_call(["git", "add", "-f", local], cwd=self.repo)
 
+    def mkdir(self, local):
+        os.makedirs(os.path.join(self.repo, local), exist_ok=True)
+        return local
+
     def ignore(self, pattern):
         with open(os.path.join(self.repo, ".gitignore"), "w") as f:
             f.write(pattern + "\n")
@@ -225,8 +229,7 @@ class Plan(unittest.TestCase):
         # a link is ignored, and a write there would land in the other tree.
         outside = tempfile.TemporaryDirectory()
         self.addCleanup(outside.cleanup)
-        os.makedirs(os.path.join(self.repo, C3, "fonts"))
-        os.symlink(outside.name, os.path.join(self.repo, C3, "fonts", "noto"))
+        os.symlink(outside.name, os.path.join(self.repo, self.mkdir(C3 + "/fonts"), "noto"))
         self.set_upstream({"css/css-a/t.html": b'<link rel=stylesheet href="/fonts/noto/x.css">',
                            "fonts/noto/x.css": b"X"})
         self.put(C3 + "/css-a/t.html", b'<link rel=stylesheet href="/fonts/noto/x.css">')
@@ -355,6 +358,7 @@ class Plan(unittest.TestCase):
         self.put(C3 + "/css-ab/t.html", b"LOCAL")
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [], importing=True)
         self.assertEqual(actions, [("write", C3 + "/css-a/new.html", b"N")], log)
+        self.mkdir(C3 + "/css-a")  # --apply takes a prefix for a directory only when it is one
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [])
         self.assertEqual(actions, [], log)
 
@@ -373,6 +377,49 @@ class Plan(unittest.TestCase):
                                importing=True)
         self.assertEqual(actions, [("write", C3 + "/css-a/new.html", b"N")], log)
         self.assertIn(("ignored", C3 + "/css-a/fonts/x.woff", "css/css-a/fonts/x.woff"), log)
+
+    def test_import_takes_up_an_untracked_file(self):
+        # What an interrupted run left behind: written, never staged, perhaps
+        # cut short. The rerun must write and stage the upstream bytes.
+        self.set_upstream({"css/css-a/whole.html": b"WHOLE", "css/css-a/cut.html": b"COMPLETE"})
+        for name, data in (("whole.html", b"WHOLE"), ("cut.html", b"COMP")):
+            with open(os.path.join(self.repo, self.mkdir(C3 + "/css-a"), name), "wb") as f:
+                f.write(data)
+        del self.bytes["css/css-a/whole.html"]  # the bytes on disk are right: no download
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(sorted(actions), [("write", C3 + "/css-a/cut.html", b"COMPLETE"),
+                                           ("write", C3 + "/css-a/whole.html", b"WHOLE")], log)
+
+    def test_import_skips_a_directory_where_upstream_has_a_file(self):
+        self.set_upstream({"css/css-a/README": b"R"})
+        self.mkdir(C3 + "/css-a/README")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(actions, [], log)
+        self.assertIn(("skipped", C3 + "/css-a/README", "css/css-a/README"), log)
+
+    def test_import_of_nothing_is_an_error(self):
+        self.set_upstream({"css/css-a/new.html": b"N"})
+        with self.assertRaisesRegex(SystemExit, "nothing under css/css-b"):
+            wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-b", [], importing=True)
+        with self.assertRaisesRegex(SystemExit, "not in a corpus suite"):
+            wa.plan("sha", os.path.join(self.repo, "m.tsv"), "./" + C3 + "/css-a", [], importing=True)
+
+    def test_apply_prefix_may_be_part_of_a_name(self):
+        self.set_upstream({"css/css-a/pre-1.html": b"UP", "css/css-a/other.html": b"UP"})
+        self.put(C3 + "/css-a/pre-1.html", b"LOCAL")
+        self.put(C3 + "/css-a/other.html", b"LOCAL")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/pre-", [])
+        self.assertEqual(actions, [("write", C3 + "/css-a/pre-1.html", b"UP")], log)
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), "", [])
+        self.assertEqual(len(actions), 2, log)
+
+    def test_a_symlink_itself_is_not_written(self):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        os.symlink(os.path.join(outside.name, "x.css"), os.path.join(self.repo, self.mkdir(C3 + "/css-a"), "x.css"))
+        self.set_upstream({"css/css-a/x.css": b"X"})
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(actions, [], log)
 
     def test_import_does_not_fetch_what_a_relocation_brings(self):
         # A relocated local copy is planned to its upstream path before the
@@ -423,6 +470,10 @@ class Download(unittest.TestCase):
 
     def test_incomplete_read_is_retried(self):
         self.reads = [http.client.IncompleteRead(b"X"), b"X"]
+        self.assertEqual(wa.download("sha", "css/x", wa.git_blob_sha(b"X")), b"X")
+
+    def test_server_error_is_retried(self):
+        self.reads = [wa.urllib.error.HTTPError("u", 502, "Bad Gateway", None, None), b"X"]
         self.assertEqual(wa.download("sha", "css/x", wa.git_blob_sha(b"X")), b"X")
 
     def test_path_is_percent_encoded(self):

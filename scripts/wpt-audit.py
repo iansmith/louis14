@@ -490,7 +490,7 @@ def download(sha, up, ublob):
                 data = r.read()
             break
         except urllib.error.HTTPError as e:
-            if e.code not in (403, 429) or attempt == 3:
+            if (e.code not in (403, 429) and e.code < 500) or attempt == 3:
                 raise
         except (urllib.error.URLError, TimeoutError, ConnectionError, http.client.IncompleteRead):
             # TimeoutError covers socket.timeout raised by read().
@@ -547,9 +547,9 @@ _IGNORED = {}
 
 
 def beyond_symlink(path):
-    """Whether a directory on the way to the repo path is a symbolic link."""
+    """Whether the repo path, or a directory on the way to it, is a symbolic link."""
     parts = path.split("/")
-    return any(os.path.islink(repo_path("/".join(parts[:i]))) for i in range(1, len(parts)))
+    return any(os.path.islink(repo_path("/".join(parts[:i]))) for i in range(1, len(parts) + 1))
 
 
 def check_ignored(paths):
@@ -621,14 +621,23 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
     directory the upstream tree cache lives in, and is not written. Returns
     (actions, log): actions are ("write", path, bytes), ("mv", from, to) and
     ("rm", path), in order. Nothing is written to a gitignored path, and no
-    relocation writes outside prefix. A prefix that names a directory covers
-    what is inside it, with or without its slash: css-text does not reach
-    css-text-decor."""
-    if not os.path.isfile(repo_path(prefix)):
+    relocation writes outside prefix. A prefix that names a directory, as
+    that of --import always does, covers what is inside it with or without
+    its slash: css-text does not reach css-text-decor."""
+    if prefix and (importing or os.path.isdir(repo_path(prefix))):
         prefix = prefix.rstrip("/") + "/"
-    if importing and suite_of(prefix) in (None, prefix.rstrip("/")):
-        sys.exit("--import takes a section directory, not %s: a suite root holds every wpt directory" % prefix)
+    if importing:
+        suite = suite_of(prefix)
+        if suite is None:
+            sys.exit("--import: %s is not in a corpus suite (%s)" % (prefix, ", ".join(SUITES)))
+        if suite == prefix.rstrip("/"):
+            sys.exit("--import takes a section directory, not %s: a suite root holds every wpt directory" % prefix)
     upstream = load_upstream(sha, out_tsv)
+    if importing:
+        directory = upstream_path(prefix.rstrip("/"))
+        inside = upstream.under(directory)
+        if not inside:
+            sys.exit("--import: upstream has nothing under %s" % directory)
     reviewed = load_reviewed()
     all_rows = audit_rows(upstream)
     rows = [r for r in all_rows if r[0].startswith(prefix) and not excluded(r[0], excludes)]
@@ -711,10 +720,17 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
             log.append(("moved", local, target))
         walk.append((target, data))
     if importing:
+        # A file that is there but not tracked is what an interrupted run
+        # left: it is written again, so that it is checked and staged.
+        tracked = {r[0] for r in all_rows}
         missing = []
-        for up in upstream.under(upstream_path(prefix.rstrip("/"))):
-            target = local_path(up, suite_root(prefix))
-            if target and not excluded(target, excludes) and content(target) is None:
+        for up in inside:
+            target = local_path(up, suite)
+            if not target or excluded(target, excludes) or target in planned:
+                continue
+            if os.path.isdir(repo_path(target)):
+                log.append(("skipped", target, up))
+            elif target not in tracked:
                 missing.append((target, up))
         check_ignored([target for target, _ in missing])
         fetch = []
@@ -724,7 +740,7 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
             else:
                 fetch.append((target, up))
         with concurrent.futures.ThreadPoolExecutor(IMPORT_DOWNLOADS) as pool:
-            fetched = pool.map(lambda item: download(sha, item[1], upstream[item[1]]), fetch)
+            fetched = pool.map(lambda item: upstream_bytes(sha, item[1], upstream[item[1]], item[0]), fetch)
             for (target, up), data in zip(fetch, fetched):
                 write(target, data, up)
                 log.append(("imported", target, up))
