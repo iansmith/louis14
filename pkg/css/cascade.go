@@ -1676,11 +1676,7 @@ func DocumentFontFaces(doc *html.Document, viewportWidth, viewportHeight float64
 // sheet (core/css/resolver/scoped_style_resolver.cc:107-112, :141 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func DocumentCounterStyles(doc *html.Document, viewportWidth, viewportHeight float64) []CounterStyleRule {
-	var rules []CounterStyleRule
-	for _, sheet := range ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight) {
-		rules = append(rules, sheet.CounterStyles...)
-	}
-	return rules
+	return counterStyleRules(ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight))
 }
 
 // DocumentStyleSheetContents returns doc's author sheets in tree order (the

@@ -725,6 +725,11 @@ func toValidDirValue(dir string) string {
 //  3. Otherwise (no `dir`, or an invalid value), inherit from the parent
 //     element; document default is LTR.
 //
+// The parent of the child of a shadow root is the host: the search goes
+// along parent nodes and from a shadow root to its host, so an element
+// assigned to a slot takes its own parent's directionality and not the
+// slot's.
+//
 // Mirrors Blink's Element::ParentDirectionality and
 // ResolveAutoDirectionality (core/dom/element.cc:6260-6271, 6416-6507 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with
@@ -734,7 +739,7 @@ func toValidDirValue(dir string) string {
 // renderer recomputes per :dir() query, which is correct but O(descendants)
 // per match. For the WPT selectors corpus this is fine.
 func elementDirectionality(node *html.Node) Direction {
-	for n := node; n != nil; n = n.Parent {
+	for n := node; n != nil; n = n.ParentOrShadowHostNode() {
 		if n.Type != html.ElementNode {
 			continue
 		}
@@ -770,10 +775,30 @@ func elementDirectionality(node *html.Node) Direction {
 // invalid dir is no boundary: its text counts. Returns (_, false) if no
 // strong character is found.
 //
+// A slot of a shadow tree found on the way ends the search with the
+// directionality of the host, and when root is such a slot with assigned
+// nodes, the search is in those and not in its children.
+//
 // Mirrors Blink's Element::ResolveAutoDirectionality (core/dom/element.cc:
 // 6416-6507 @ a9f50e52). Uses golang.org/x/text/unicode/bidi for the class
 // lookup.
 func autoDirectionality(root *html.Node) (Direction, bool) {
+	// includeInTraversal is the lambda of that name in
+	// ResolveAutoDirectionality (core/dom/element.cc:6422-6442 @ a9f50e52).
+	includeInTraversal := func(n *html.Node) bool {
+		// Skip descendant subtrees that contribute their own
+		// directionality boundary (HTML spec).
+		switch n.TagName {
+		case "bdi", "script", "style", "textarea":
+			return false
+		}
+		// Only a valid dir sets a boundary
+		// (HTMLElement::ElementAffectsDirectionality,
+		// core/html/html_element.cc:3662-3669 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		dir, has := n.GetAttribute("dir")
+		return !has || toValidDirValue(dir) == ""
+	}
 	var walk func(n *html.Node, isRoot bool) (Direction, bool)
 	walk = func(n *html.Node, isRoot bool) (Direction, bool) {
 		if n.Type == html.TextNode {
@@ -792,22 +817,27 @@ func autoDirectionality(root *html.Node) (Direction, bool) {
 			return DirectionLTR, false
 		}
 		if !isRoot {
-			// Skip descendant subtrees that contribute their own
-			// directionality boundary (HTML spec).
-			switch n.TagName {
-			case "bdi", "script", "style", "textarea":
+			if !includeInTraversal(n) {
 				return DirectionLTR, false
 			}
-			// Only a valid dir sets a boundary
-			// (HTMLElement::ElementAffectsDirectionality,
-			// core/html/html_element.cc:3662-3669 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if dir, has := n.GetAttribute("dir"); has && toValidDirValue(dir) != "" {
-				return DirectionLTR, false
+			if n.SupportsAssignment() {
+				return elementDirectionality(n.OwnerShadowHost()), true
 			}
 		}
 		for _, c := range n.Children {
 			if dir, found := walk(c, false); found {
+				return dir, true
+			}
+		}
+		return DirectionLTR, false
+	}
+	if assigned := root.AssignedNodes(); len(assigned) > 0 {
+		for _, slotted := range assigned {
+			if slotted.Type == html.ElementNode && !includeInTraversal(slotted) {
+				continue
+			}
+			// An assigned element is the root of its own search.
+			if dir, found := walk(slotted, true); found {
 				return dir, true
 			}
 		}

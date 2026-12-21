@@ -25,9 +25,9 @@ type LayoutTreeBuilder struct {
 	viewportWidth  float64
 	viewportHeight float64
 
-	// counterStyleMap is the document's author counter style map, built on
-	// first use (findCounterStyle).
-	counterStyleMap *css.CounterStyleMap
+	// counterStyleMaps holds the author counter style map of each tree
+	// scope, made on first use (findCounterStyle).
+	counterStyleMaps *css.TreeScopeCounterStyleMaps
 
 	// listItemOrdinals holds, for each display: contents list whose items
 	// calcListItemOrdinalValue numbers, the ordinals of all its items,
@@ -1386,7 +1386,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 		case "counter":
 			// counter(name [, style]): innermost in-scope value.
 			vals := b.counterCtx.GetCounterValues(pseudoNode, cv.Value, true)
-			pendingText.WriteString(b.generateCounterText(vals, "", cv.Style))
+			pendingText.WriteString(b.generateCounterText(vals, "", cv.Style, node))
 		case "counters":
 			// counters(name, sep [, style]): outermost..innermost values
 			// joined by sep. If the counter is not in scope, CSS Lists 3
@@ -1394,7 +1394,7 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 			// were set at the root, so GetCounterValues returns []int{0}
 			// (LOU-144). The result is "0" formatted via cv.Style.
 			vals := b.counterCtx.GetCounterValues(pseudoNode, cv.Value, false)
-			pendingText.WriteString(b.generateCounterText(vals, cv.Separator, cv.Style))
+			pendingText.WriteString(b.generateCounterText(vals, cv.Separator, cv.Style, node))
 		case "attr":
 			// CSS Values 5 §11.5: read the named attribute; if absent use Fallback.
 			// Legacy CSS2.1 form: attr(name) → empty string if absent.
@@ -1672,7 +1672,7 @@ func (b *LayoutTreeBuilder) buildMarkerContentChildren(contentVals []css.Content
 			} else {
 				vals = b.counterCtx.GetCounterValues(markerNode, cv.Value, true)
 			}
-			pending.WriteString(b.generateCounterText(vals, "", cv.Style))
+			pending.WriteString(b.generateCounterText(vals, "", cv.Style, node))
 		case "counters":
 			var vals []int
 			if cv.Value == "list-item" && !b.counterCtx.IsCounterInScope(markerNode, "list-item") {
@@ -1680,7 +1680,7 @@ func (b *LayoutTreeBuilder) buildMarkerContentChildren(contentVals []css.Content
 			} else {
 				vals = b.counterCtx.GetCounterValues(markerNode, cv.Value, false)
 			}
-			pending.WriteString(b.generateCounterText(vals, cv.Separator, cv.Style))
+			pending.WriteString(b.generateCounterText(vals, cv.Separator, cv.Style, node))
 		}
 	}
 	flush()
@@ -1697,11 +1697,12 @@ func (b *LayoutTreeBuilder) buildMarkerContentChildren(contentVals []css.Content
 // and `none`, which CSS 2.1 allows there, generates no text
 // (LayoutCounter::NullableCounterStyle, :103-113): each value is then the
 // empty string, still joined by the separator (CounterTextFromStyleAndValue,
-// :50-56).
-func (b *LayoutTreeBuilder) generateCounterText(values []int, sep, style string) string {
+// :50-56). element is the one the function is in the content of
+// (findCounterStyle).
+func (b *LayoutTreeBuilder) generateCounterText(values []int, sep, style string, element *html.Node) string {
 	var counterStyle *css.CounterStyle
 	if !strings.EqualFold(style, string(css.ListStyleTypeNone)) {
-		counterStyle = b.findCounterStyle(style)
+		counterStyle = b.findCounterStyle(style, element)
 	}
 	var text strings.Builder
 	for i, v := range values {
@@ -1716,19 +1717,25 @@ func (b *LayoutTreeBuilder) generateCounterText(values []int, sep, style string)
 }
 
 // findCounterStyle is the counter style a counter()/counters() function or
-// a list-style-type names, 'decimal' when nothing defines the name
-// (StyleEngine::FindCounterStyleAcrossScopes, core/css/style_engine.cc:
-// 4749-4771 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The author map is
-// built on first use from the document's @counter-style rules.
-func (b *LayoutTreeBuilder) findCounterStyle(name string) *css.CounterStyle {
-	if b.counterStyleMap == nil {
-		var rules []css.CounterStyleRule
-		for _, sheet := range b.stylesheets {
-			rules = append(rules, sheet.CounterStyles...)
-		}
-		b.counterStyleMap = css.NewAuthorCounterStyleMap(rules)
+// a list-style-type of element names, 'decimal' when nothing defines the
+// name: the name is looked up in the tree scope whose rules style element
+// and then in the scopes around it (StyleEngine::
+// FindCounterStyleAcrossScopes, core/css/style_engine.cc:4749-4771 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). element may be the node that
+// stands for a pseudo-element.
+//
+// Blink starts from the tree scope of the declaration that gave the name,
+// which the computed value carries (ListStyleTypeData::GetTreeScope,
+// core/style/list_style_type_data.cc:53-60, and CounterContentData,
+// core/style/content_data.cc:136-139 @ a9f50e52). louis14's computed values
+// carry no scope, so a name that a `:host`, `::slotted()` or `::part()` rule
+// gives, or that is inherited across a shadow boundary, is looked up from
+// the element's scope and not from the rule's.
+func (b *LayoutTreeBuilder) findCounterStyle(name string, element *html.Node) *css.CounterStyle {
+	if b.counterStyleMaps == nil {
+		b.counterStyleMaps = css.NewTreeScopeCounterStyleMaps(b.stylesheets, b.viewportWidth, b.viewportHeight)
 	}
-	return b.counterStyleMap.FindCounterStyleAcrossScopes(name)
+	return b.counterStyleMaps.FindCounterStyleAcrossScopes(name, element.OriginatingTreeScope())
 }
 
 // getListItemCounterValue returns the counter value for a list item by
@@ -2422,9 +2429,9 @@ func (b *LayoutTreeBuilder) buildMarkerChildren(node *html.Node, style, markerSt
 		// The string is the marker text, verbatim, with no suffix.
 		markerContent = string(style.GetListStyleType())
 	case CategorySymbol:
-		markerContent = symbolMarkerText(b.findCounterStyle(string(style.GetListStyleType())))
+		markerContent = symbolMarkerText(b.findCounterStyle(string(style.GetListStyleType()), node))
 	case CategoryLanguage:
-		counterStyle := b.findCounterStyle(string(style.GetListStyleType()))
+		counterStyle := b.findCounterStyle(string(style.GetListStyleType()), node)
 		markerContent = counterStyle.GenerateRepresentationWithPrefixAndSuffix(b.listItemOrdinal(node))
 	}
 
