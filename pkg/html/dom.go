@@ -372,6 +372,12 @@ type Document struct {
 	// ordering.
 	CSSResourceFetcher func(uri string) (string, error)
 
+	// elementsNeedingShadowTree holds, for each element whose user-agent
+	// shadow tree the next style pass makes, the function that makes it
+	// and its place among them. See ScheduleShadowTreeCreation.
+	elementsNeedingShadowTree   map[*Node]scheduledShadowTreeCreation
+	nextShadowTreeCreationOrder int
+
 	// Selection is the document's current DOM Selection/Range, or nil if
 	// nothing is selected. Mirrors Blink's FrameSelection (owned by
 	// LocalFrame; reached via Document::GetFrame()->Selection() —
