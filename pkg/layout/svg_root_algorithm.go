@@ -1,8 +1,6 @@
 package layout
 
 import (
-	"strings"
-
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
@@ -293,25 +291,26 @@ func (a svgElementAdapter) IsAtShadowBoundary() bool {
 	return a.node.Parent != nil && a.node.Parent.IsShadowRoot()
 }
 
-// TextContent implements svg.ElementAdapter. Concatenates this
-// element's own direct TextNode children (e.g. `<text>Text to
-// select</text>`'s single text-node child) — SVGChildren above
-// filters text nodes out entirely, so `<text>` needs this separate
-// accessor to see them. Deep-descendant text (e.g. a nested `<tspan>`)
-// is intentionally NOT walked: `<tspan>` is out of this ticket's scope
-// (LOU-345), and none of the 5 target reftests nest anything inside
-// `<text>`.
-func (a svgElementAdapter) TextContent() string {
+// ChildNodes implements svg.ElementAdapter: the element and text node
+// children in DOM order. Comments and other nodes are left out.
+func (a svgElementAdapter) ChildNodes() []svg.SVGChildNode {
 	if a.node == nil {
-		return ""
+		return nil
 	}
-	var b strings.Builder
-	for _, c := range a.node.Children {
-		if c != nil && c.Type == html.TextNode {
-			b.WriteString(c.Text)
+	children := html.FlatTreeTraversalChildrenOf(a.node)
+	out := make([]svg.SVGChildNode, 0, len(children))
+	for _, c := range children {
+		if c == nil {
+			continue
+		}
+		switch c.Type {
+		case html.ElementNode:
+			out = append(out, svg.SVGChildNode{Element: svgElementAdapter{node: c}})
+		case html.TextNode:
+			out = append(out, svg.SVGChildNode{Text: c.Text, RawText: c.RawText, DOMNode: c})
 		}
 	}
-	return b.String()
+	return out
 }
 
 // SVGElementDOMNode returns the *html.Node backing elt (the ELEMENT
@@ -323,19 +322,9 @@ func (a svgElementAdapter) TextContent() string {
 // resolution (ComputePseudoElementStyle matches against the element,
 // same as drawText's box.Node).
 //
-// DELIBERATE TRADEOFF (flagged per this ticket's plan rather than
-// decided silently): this is a type-assertion against the unexported
-// svgElementAdapter, not a new svg.ElementAdapter interface method —
-// the ticket's pre-approval covers exactly ONE new interface method,
-// already spent on TextContent() (svg_root.go). A cleaner alternative
-// would add a second method (e.g. `DOMNode() *html.Node`, nil-returning
-// on externalSVGElement/test fakes) so a FUTURE third ElementAdapter
-// implementer fails to compile here instead of silently degrading to
-// nil — but that would be a second interface addition beyond what's
-// pre-approved. Revisit as a real interface method if a third
-// DOM-backed adapter is ever added (today only svgElementAdapter wraps
-// a real *html.Node; externalSVGElement's tree has no DOM node at all,
-// so its nil return is correct, not degraded, either way).
+// This is a type assertion on the adapter rather than an interface method:
+// only svgElementAdapter wraps a DOM node, and an external document's
+// adapter or a test fake has none to return.
 func SVGElementDOMNode(elt svg.ElementAdapter) *html.Node {
 	if adapter, ok := elt.(svgElementAdapter); ok {
 		return adapter.node

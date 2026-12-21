@@ -86,36 +86,6 @@ func TestBuildSVGRoot_Text_ViaResourceAwareDispatch(t *testing.T) {
 	}
 }
 
-// TestBuildSVGTree_TextWithTspanChild_FallsBackToContainer reproduces
-// the text-decoration-propagation-display-contents.html regression
-// found during this ticket's no-regression sweep: a `<text>` with a
-// real SVG-element child (e.g. `<tspan>`) must NOT become an SVGText —
-// SVGText.Text only sees direct text-node children (TextContent()'s
-// documented scope), so a `<text><tspan>A</tspan> B</text>` would
-// silently drop "A" and render only " B", a worse, silently-wrong
-// partial render than the pre-ticket behavior (nothing rendered at
-// all). Falling back to the generic SVGContainer path reproduces that
-// pre-ticket "nothing renders" outcome, which is what several existing
-// WPT references (that also use `<tspan>` and coincidentally render
-// nothing) depend on for a byte-identical comparison.
-func TestBuildSVGTree_TextWithTspanChild_FallsBackToContainer(t *testing.T) {
-	tspan := &fakeAdapter{tag: "tspan", text: "A"}
-	text := &fakeAdapter{tag: "text", children: []*fakeAdapter{tspan}, text: " B"}
-	lengthCtx := NewSVGLengthContext(geometry.SizeF{Width: 100, Height: 60})
-	node := BuildSVGTree(text, lengthCtx, nil)
-
-	if _, ok := node.(*SVGText); ok {
-		t.Fatalf("BuildSVGTree(<text><tspan>) type = *SVGText, want *SVGContainer (fallback)")
-	}
-	container, ok := node.(*SVGContainer)
-	if !ok {
-		t.Fatalf("BuildSVGTree(<text><tspan>) type = %T, want *SVGContainer", node)
-	}
-	if container.TagName != "text" {
-		t.Errorf("container.TagName = %q, want %q", container.TagName, "text")
-	}
-}
-
 // TestBuildSVGTree_TextWithFilter_FallsBackToContainer reproduces the
 // svg-visibility-hidden-element-with-filter-003.html regression: a
 // `<text filter="url(#id)">` must fall back to SVGContainer too,

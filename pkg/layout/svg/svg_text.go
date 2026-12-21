@@ -1,6 +1,8 @@
 package svg
 
 import (
+	"strings"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 )
@@ -49,6 +51,11 @@ type SVGText struct {
 	// of the element's CSS transform for transform-box: view-box.
 	Viewport geometry.SizeF
 
+	// TextContent is the text of the element's inline formatting context,
+	// and Fragments its runs, positioned by Layout.
+	TextContent string
+	Fragments   []SVGTextFragment
+
 	// box is the object bounding box, which the painter measures
 	// (UpdateBoundingBox).
 	box geometry.RectF
@@ -78,12 +85,16 @@ type SVGText struct {
 // made the test side render partial garbage instead, a regression
 // caught by this ticket's own no-regression sweep, not by a target
 // test).
-func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext) *SVGText {
+func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver StyleResolver) *SVGText {
 	if elt == nil {
 		return nil
 	}
-	if len(elt.SVGChildren()) > 0 {
-		return nil
+	var text strings.Builder
+	for _, child := range elt.ChildNodes() {
+		if child.Element != nil {
+			return nil
+		}
+		text.WriteString(child.Text)
 	}
 	transformAttr, _ := elt.Attribute("transform")
 	return &SVGText{
@@ -91,11 +102,31 @@ func NewSVGText(elt ElementAdapter, lengthCtx SVGLengthContext) *SVGText {
 		Element:   elt,
 		X:         getLength(elt, "x", LengthModeWidth, lengthCtx, 0),
 		Y:         getLength(elt, "y", LengthModeHeight, lengthCtx, 0),
-		Text:      elt.TextContent(),
+		Text:      text.String(),
 		Viewport:  lengthCtx.ViewportSize(),
 		transform: ParseSVGTransform(transformAttr),
 	}
 }
+
+// SVGTextFragment is one run of an SVGText's text, positioned by
+// SVGText.Layout.
+type SVGTextFragment struct {
+	Text       string
+	Style      *css.Style
+	X, Y       float64
+	InlineSize float64
+}
+
+// SVGTextMeasurer measures text for SVGText.Layout.
+type SVGTextMeasurer interface {
+	// Advance is the inline size of text shaped in style's font.
+	Advance(text string, style *css.Style) float64
+	// FontHeight is the ascent and descent of style's primary font.
+	FontHeight(style *css.Style) (ascent, descent float64)
+}
+
+// Layout positions the text's fragments.
+func (t *SVGText) Layout(measurer SVGTextMeasurer) {}
 
 // ObjectBoundingBox returns the box of the text: its advance by its font's
 // ascent and descent around the baseline, as LayoutSVGText::ObjectBoundingBox

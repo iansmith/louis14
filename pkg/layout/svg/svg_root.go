@@ -12,10 +12,9 @@ import (
 // pkg/layout wraps its LayoutInputNode in a tiny adapter that implements
 // this interface.
 //
-// Phase 1 surface is minimal: tag name, attribute lookup, and SVG-child
-// iteration. The adapter only needs to expose SVG children (not arbitrary
-// LayoutInputNodes) because text nodes and anonymous boxes have no
-// meaning in SVG layout.
+// The surface is small: tag name, attribute lookup, the element children
+// (all the generic tree walk reads) and, for the text content elements, the
+// child nodes with the text nodes among them.
 type ElementAdapter interface {
 	// TagName returns the SVG element tag in lowercase (HTML tokenizer
 	// canonical form), e.g. "svg", "g", "rect".
@@ -37,15 +36,29 @@ type ElementAdapter interface {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	IsAtShadowBoundary() bool
 
-	// TextContent returns the element's own direct text-node children,
-	// concatenated in DOM order. Mirrors the DOM textContent notion
-	// restricted to direct children (not deep descendants) — sufficient
-	// for `<text>` per this package's scope (no `<tspan>`/nested-element
-	// support yet; see SVGText's doc comment). SVGChildren() filters out
-	// text nodes entirely (they have no SVG-element meaning for the
-	// generic tree walk), so `<text>` needs this separate accessor to
-	// see its own text content.
-	TextContent() string
+	// ChildNodes returns the element's children in DOM order, the text
+	// nodes included: what a <text> and the inline elements in it collect
+	// their text from (NewSVGText).
+	ChildNodes() []SVGChildNode
+}
+
+// SVGChildNode is one child of an element, as ElementAdapter.ChildNodes
+// returns it: an element, or a text node.
+type SVGChildNode struct {
+	// Element is the child when it is an element, and nil when it is a
+	// text node.
+	Element ElementAdapter
+
+	// Text is a text node's data and RawText the same as it was written.
+	// They differ for parsed text, where the parser has made each run of
+	// white space in Text one space: a text whose style preserves white
+	// space reads RawText, when it is not empty.
+	Text    string
+	RawText string
+
+	// DOMNode identifies a text node to the caller that made the adapter
+	// (pkg/layout's is its *html.Node); nil when the tree has no DOM.
+	DOMNode any
 }
 
 // SVGRoot is the root of an inline <svg>'s SVG layout subtree. It owns
@@ -480,7 +493,7 @@ func buildSVGTreeWithResources(elt ElementAdapter, lengthCtx SVGLengthContext, s
 // doc comment), or when the resolved style carries a filter SVGText's
 // painter can't apply (see svgTextHasUnsupportedFilter).
 func tryBuildSVGText(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver func(ElementAdapter) *css.Style) *SVGText {
-	svgText := NewSVGText(elt, lengthCtx)
+	svgText := NewSVGText(elt, lengthCtx, styleResolver)
 	if svgText == nil {
 		return nil
 	}
@@ -554,7 +567,7 @@ func BuildSVGTree(elt ElementAdapter, lengthCtx SVGLengthContext, styleResolver 
 		// support — see SVGText's doc comment), so it skips the
 		// recursive SVG-element child walk exactly like the shape tags
 		// above; its own text-node content is read via
-		// ElementAdapter.TextContent(), not SVGChildren(). A nil return
+		// ElementAdapter.ChildNodes(), not SVGChildren(). A nil return
 		// falls through to the generic SVGContainer path below — see
 		// tryBuildSVGText.
 		if svgText := tryBuildSVGText(elt, lengthCtx, styleResolver); svgText != nil {

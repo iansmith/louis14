@@ -26,7 +26,7 @@ func (f *fakeFilterPrimAdapter) Attribute(name string) (string, bool) {
 }
 func (f *fakeFilterPrimAdapter) SVGChildren() []svg.ElementAdapter { return nil }
 func (f *fakeFilterPrimAdapter) IsAtShadowBoundary() bool          { return false }
-func (f *fakeFilterPrimAdapter) TextContent() string               { return "" }
+func (f *fakeFilterPrimAdapter) ChildNodes() []svg.SVGChildNode    { return nil }
 
 // TestSvgFilterPrimitiveAdapter_FloodCurrentColorTaints asserts the
 // origin-tainting source recognition for the bucket-J -002 cluster:

@@ -294,8 +294,8 @@ type svgTextSegment struct {
 }
 
 // svgAllTextNodeChildren returns elt's direct html.TextNode children,
-// in DOM order — the SAME order ElementAdapter.TextContent()
-// concatenates them in, so the Nth node here corresponds exactly to
+// in DOM order — the SAME order NewSVGText concatenates
+// ElementAdapter.ChildNodes() in, so the Nth node here corresponds exactly to
 // the Nth run of bytes in that concatenation. A `<text>` split by a
 // comment/entity (e.g. `<text>a<!--c-->b</text>`) has TWO text-node
 // children producing SVGText.Text == "ab"; selection must be tested
@@ -331,7 +331,7 @@ func svgAllTextNodeChildren(elt *html.Node) []*html.Node {
 // byte offsets by tracking how many bytes of text the preceding
 // children already accounted for — text is the concatenation in the
 // same order svgAllTextNodeChildren returns, so this offset bookkeeping
-// stays in lockstep with TextContent()'s own concatenation.
+// stays in lockstep with NewSVGText's own concatenation.
 //
 // Returns a single whole-text unselected segment when there's no
 // active selection Range, originating is nil, or the Range doesn't

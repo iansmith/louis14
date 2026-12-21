@@ -21,7 +21,6 @@ type externalSVGElement struct {
 	tag      string
 	attrs    map[string]string
 	children []*externalSVGElement
-	text     string
 }
 
 // TagName implements ElementAdapter. Returns the lowercased tag name —
@@ -52,12 +51,16 @@ func (e *externalSVGElement) SVGChildren() []ElementAdapter {
 // IsAtShadowBoundary implements ElementAdapter: no <use> is followed here.
 func (e *externalSVGElement) IsAtShadowBoundary() bool { return false }
 
-// TextContent implements ElementAdapter. External SVG documents (fetched
-// for `filter: url(doc.svg#id)`) never reach a `<text>` element through
-// this package's dispatch — filter primitives don't have text content —
-// so this is a plain accessor for interface completeness, not a load-
-// bearing path.
-func (e *externalSVGElement) TextContent() string { return e.text }
+// ChildNodes implements ElementAdapter. ParseExternalSVG keeps no text
+// nodes (an external document is fetched for its filters, which have no
+// text content), so the child nodes are the element children.
+func (e *externalSVGElement) ChildNodes() []SVGChildNode {
+	out := make([]SVGChildNode, 0, len(e.children))
+	for _, c := range e.children {
+		out = append(out, SVGChildNode{Element: c})
+	}
+	return out
+}
 
 // ParseExternalSVG parses an SVG document's bytes into a tree of
 // ElementAdapters. The returned element is the root `<svg>` (or
