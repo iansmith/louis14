@@ -12,8 +12,8 @@ const (
 	shadowFoo = `<style>@counter-style foo { system: cyclic; symbols: "S"; suffix: ""; }</style>`
 )
 
-// A counter style name is looked up in the tree scope of the element and
-// then in the scopes around it (StyleEngine::FindCounterStyleAcrossScopes,
+// A counter style name is looked up from a tree scope, in these cases the
+// element's own, and then in the scopes around it (StyleEngine::FindCounterStyleAcrossScopes,
 // core/css/style_engine.cc:4749-4771, and CounterStyleMap::GetAncestorMap,
 // core/css/counter_style_map.cc:101-124, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -106,6 +106,12 @@ func TestCounterStyleNameIsScopedToItsDeclaration(t *testing.T) {
 		{"a ::before list item inherits the name with its scope",
 			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
 			shadowFoo + `<style>p::before { display: list-item; content: "x" }</style><p>a</p>`, `D|x`},
+		{"a name a rule reverts to is of the scope it had",
+			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
+			shadowFoo + `<style>p::before { display: list-item; content: "x"; list-style-type: revert }</style><p>a</p>`, `D|x`},
+		{"a name the list-style shorthand unsets is the inherited one, with its scope",
+			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
+			shadowFoo + `<style>li { list-style: unset }</style><li>a</li>`, `D`},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			wantGeneratedTexts(t, c.want, c.page, [2]string{"host", c.shadow})
