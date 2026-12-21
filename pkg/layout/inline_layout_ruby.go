@@ -110,6 +110,7 @@ func emitRubyColumnFragments(
 	centralBaseline bool,
 	lineBox *LogicalLineItems,
 	atomicInlines subLineAtomicInlines,
+	relativeOffset LogicalOffset,
 ) {
 	// The base line is aligned in the column by its ruby-align
 	// (blink::LogicalLineBuilder::PlaceRubyColumn, third_party/blink/
@@ -117,12 +118,18 @@ func emitRubyColumnFragments(
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 never treats it as
 	// on a line edge: PlaceRubyColumn sets on_start_edge / on_end_edge only
 	// for a justified outer line (:556-580), which is not ported.
+	//
+	// relativeOffset is that of the inline boxes the column is in. The
+	// annotation lines start with the offset at the base's first item
+	// (emitSubLineTextFragments).
+	annotationRelativeOffset := relativeOffset
 	if column.BaseLine != nil {
 		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, column.BaseLine, textContent)
-		emitSubLineTextFragments(
+		annotationRelativeOffset = emitSubLineTextFragments(
 			column.BaseLine, columnInlineOffset+lineLeft, baseBlockBaseline,
 			baseBlockBaseline, baseBlockBaseline-maxAscent, lineHeight,
 			textContent, expansion, wdm, fonts, centralBaseline, lineBox, true, atomicInlines,
+			relativeOffset,
 		)
 	}
 
@@ -160,6 +167,7 @@ func emitRubyColumnFragments(
 			anno, annoInlineOffset, annoTextBaseline,
 			annoBaseline, 0, 0,
 			textContent, expansion, wdm, fonts, centralBaseline, lineBox, false, atomicInlines,
+			annotationRelativeOffset,
 		)
 	}
 }
@@ -171,6 +179,9 @@ type openSubLineBox struct {
 	node        *html.Node
 	style       *css.Style
 	startInline float64
+	// outerRelativeOffset is the emitter's relativeOffset outside the box,
+	// restored at its close tag.
+	outerRelativeOffset LogicalOffset
 }
 
 // subLineEmitter carries the shared context for rendering one ruby sub-line's
@@ -198,6 +209,10 @@ type subLineEmitter struct {
 	isBaseLine bool
 	// atomicInlines is what placeAtomicInline needs from the line.
 	atomicInlines subLineAtomicInlines
+	// relativeOffset is the sum of the relative offsets of the inline boxes
+	// open at the current item, the ones the sub-line starts in included:
+	// createLineBoxEx's relativeOffset for a ruby line.
+	relativeOffset LogicalOffset
 }
 
 // subLineAtomicInlines is the line's context for placing the atomic inlines
@@ -214,13 +229,23 @@ type subLineAtomicInlines struct {
 	oofCandidates         *[]OutOfFlowCandidate
 }
 
+// relativeOffsetIn is the relative offset of what is in a box of the given
+// style at the current item, or of an atomic inline of that style: the
+// emitter's plus the style's own.
+func (e subLineEmitter) relativeOffsetIn(style *css.Style) LogicalOffset {
+	if style == nil {
+		return e.relativeOffset
+	}
+	return e.relativeOffset.Add(ComputeRelativeOffsetForInline(e.wdm, e.atomicInlines.relativeAvailableSize, style))
+}
+
 // add adds a fragment to the line box. Base text carries its item so the
 // line truncator sees it; annotation text does not (inline boxes pass nil).
 func (e subLineEmitter) add(frag *PhysicalFragment, offset LogicalOffset, item *InlineItem, inlineSize float64) {
 	if !e.isBaseLine {
 		item = nil
 	}
-	e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: item, Offset: offset, InlineSize: inlineSize})
+	e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: item, Offset: offset, RelativeOffset: e.relativeOffset, InlineSize: inlineSize})
 }
 
 // emitSubLineTextFragments walks a sub-LineInfo's Results and emits a
@@ -239,6 +264,18 @@ func (e subLineEmitter) add(frag *PhysicalFragment, offset LogicalOffset, item *
 // metadata. Inline box fragments carry geometry only — backgrounds/borders are
 // not painted here yet (the remaining half of the former Phase 5 TODO).
 // Atomic inlines are placed by placeAtomicInline.
+//
+// relativeOffset is the relative offset the sub-line starts with, that of
+// the inline boxes it is in; each relatively positioned box of the sub-line
+// adds its own for its text, its atomic inlines and itself, as on any line
+// (blink::InlineLayoutStateStack::ApplyRelativePositioning, third_party/
+// blink/renderer/core/layout/inline/inline_box_state.cc:940-985 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; createLineBoxEx's
+// relativeOffset). The result is the offset at the sub-line's first text or
+// atomic inline: Blink's accumulated_offsets[start_index] for a base line,
+// which the column's annotation lines start with (:979-983). For a sub-line
+// with no such item louis14 returns relativeOffset; Blink reads the line
+// item that follows the column.
 func emitSubLineTextFragments(
 	subLine *LineInfo,
 	inlineOrigin float64,
@@ -254,7 +291,8 @@ func emitSubLineTextFragments(
 	lineBox *LogicalLineItems,
 	isBaseLine bool,
 	atomicInlines subLineAtomicInlines,
-) {
+	relativeOffset LogicalOffset,
+) (firstItemRelativeOffset LogicalOffset) {
 	e := subLineEmitter{
 		textContent:      textContent,
 		blockBaseline:    blockBaseline,
@@ -268,11 +306,16 @@ func emitSubLineTextFragments(
 		lineBox:          lineBox,
 		isBaseLine:       isBaseLine,
 		atomicInlines:    atomicInlines,
+		relativeOffset:   relativeOffset,
 	}
 	inlinePos := inlineOrigin
 	var boxStack []openSubLineBox
+	firstItemRelativeOffset, hasFirstItem := relativeOffset, false
 	for i := range subLine.Results {
 		r := subLine.Results[i]
+		if t := r.Item.Type; !hasFirstItem && (t == InlineItemText || t == InlineItemAtomicInline) {
+			firstItemRelativeOffset, hasFirstItem = e.relativeOffset, true
+		}
 		switch r.Item.Type {
 		case InlineItemText:
 			inlinePos = e.emitTextItem(r, inlinePos)
@@ -283,12 +326,20 @@ func emitSubLineTextFragments(
 			// past its border and padding too, which the tag's result is as
 			// wide as (LineBreaker.handleOpenTag); the close tag spans to
 			// its own margin.
+			style := r.EffectiveStyle()
 			boxStack = append(boxStack, openSubLineBox{
-				node: r.Item.Node, style: r.EffectiveStyle(), startInline: inlinePos + r.Margins.InlineStart,
+				node: r.Item.Node, style: style, startInline: inlinePos + r.Margins.InlineStart,
+				outerRelativeOffset: e.relativeOffset,
 			})
+			e.relativeOffset = e.relativeOffsetIn(style)
 			inlinePos += r.InlineSize
 		case InlineItemCloseTag:
-			boxStack = e.emitInlineBox(boxStack, inlinePos+r.InlineSize-r.Margins.InlineEnd)
+			// The box moves by its own offset too; what follows it does not.
+			if n := len(boxStack); n > 0 {
+				outer := boxStack[n-1].outerRelativeOffset
+				boxStack = e.emitInlineBox(boxStack, inlinePos+r.InlineSize-r.Margins.InlineEnd)
+				e.relativeOffset = outer
+			}
 			inlinePos += r.InlineSize
 		case InlineItemRubyLinePlaceholder, InlineItemCloseRubyColumn:
 			// Zero-width markers — no glyph contribution, no advance.
@@ -302,6 +353,7 @@ func emitSubLineTextFragments(
 			inlinePos += r.InlineSize
 		}
 	}
+	return firstItemRelativeOffset
 }
 
 // placeAtomicInline places the atomic inline r of a ruby base or annotation
@@ -324,8 +376,8 @@ func emitSubLineTextFragments(
 // offsets.
 //
 // Not carried here, as for the text of these lines: the vertical-align
-// length and relative offsets of enclosing inline boxes, the ::first-line
-// paint group, and bidi reordering.
+// length of enclosing inline boxes, the ::first-line paint group, and bidi
+// reordering.
 func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64) float64 {
 	// Ruby lines are placed in logical order (they are not bidi-reordered),
 	// so the inline-start margin always leads.
@@ -337,10 +389,7 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 		} else {
 			blockPos = e.atomicBaseline + rubyAnnotationAtomicInlineBlockOffset(r, e.wdm, e.centralBaseline)
 		}
-		var relativeOffset LogicalOffset
-		if r.Item.Style != nil {
-			relativeOffset = ComputeRelativeOffsetForInline(e.wdm, e.atomicInlines.relativeAvailableSize, r.Item.Style)
-		}
+		relativeOffset := e.relativeOffsetIn(r.Item.Style)
 		r.LayoutResult.Fragment.PaintGroup = r.Item.EnclosingPaintGroup
 		offset := LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}
 		item := r.Item
@@ -403,8 +452,6 @@ func (e subLineEmitter) emitTextItem(r InlineItemResult, inlinePos float64) floa
 		Style:            style,
 		WritingDirection: e.wdm,
 	}, LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}, r.Item, r.InlineSize)
-	// TODO Phase 5: position:relative offset propagation for sub-line text
-	// fragments (rare in ruby content).
 	return inlinePos + r.InlineSize
 }
 

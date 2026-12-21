@@ -3143,6 +3143,7 @@ func createLineBoxEx(
 						containers:            atomicInlineContainers,
 						oofCandidates:         &lineOOFCandidates,
 					},
+					relativeOffset,
 				)
 			}
 			inlinePos += r.InlineSize
