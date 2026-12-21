@@ -437,6 +437,9 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			return v
 		}
 	}
+	if v, ok := e.shadowGet(key); ok {
+		return v
+	}
 
 	switch key {
 	case "__node__":
@@ -472,7 +475,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		switch e.node.Type {
 		case html.TextNode:
 			return vm.ToValue(3) // Node.TEXT_NODE
-		case html.DocumentFragmentNode:
+		case html.DocumentFragmentNode, html.ShadowRootNode:
 			return vm.ToValue(11) // Node.DOCUMENT_FRAGMENT_NODE
 		}
 		return vm.ToValue(1) // Node.ELEMENT_NODE
@@ -480,7 +483,7 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		switch e.node.Type {
 		case html.TextNode:
 			return vm.ToValue("#text")
-		case html.DocumentFragmentNode:
+		case html.DocumentFragmentNode, html.ShadowRootNode:
 			return vm.ToValue("#document-fragment")
 		}
 		return vm.ToValue(strings.ToUpper(e.node.TagName))
@@ -803,6 +806,11 @@ func (e *elementAccessor) Get(key string) goja.Value {
 	// Phase 4
 	case "cloneNode":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			if e.node.IsShadowRoot() {
+				// Node::cloneNode (core/dom/node.cc:1355-1358 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				e.ctx.throwNamedError("NotSupportedError", "ShadowRoot nodes are not clonable.")
+			}
 			deep := false
 			if len(call.Arguments) > 0 {
 				deep = call.Arguments[0].ToBoolean()
@@ -1112,6 +1120,14 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 	}
 	switch key {
+	case "slot", "name":
+		// Reflected attributes (core/dom/element.idl,
+		// core/html/html_slot_element.idl).
+		if !slices.Contains(shadowMembers(e.node), key) {
+			return false
+		}
+		e.setAttribute(key, val.String())
+		return true
 	case "textContent":
 		e.ctx.doc.SetTextContent(e.node, val.String())
 		return true
@@ -1250,6 +1266,12 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 }
 
 func (e *elementAccessor) Has(key string) bool {
+	if slices.Contains(shadowMembers(e.node), key) {
+		return true
+	}
+	if e.node.IsShadowRoot() {
+		return slices.Contains(documentFragmentMembers, key)
+	}
 	switch key {
 	case "dataset":
 		return e.node.Type == html.ElementNode
@@ -1364,6 +1386,9 @@ func (e *elementAccessor) Delete(key string) bool {
 }
 
 func (e *elementAccessor) Keys() []string {
+	if e.node.IsShadowRoot() {
+		return slices.Concat(shadowRootMembers, documentFragmentMembers)
+	}
 	keys := []string{
 		"tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
@@ -1383,6 +1408,7 @@ func (e *elementAccessor) Keys() []string {
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener",
 	}
+	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "contentDocument", "contentWindow"} {
 		if e.Has(key) {

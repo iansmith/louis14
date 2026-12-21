@@ -477,7 +477,7 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 	// append / prepend / before / after / replaceWith / replaceChildren.
 	want = fill()
 	ctx := newDOMContext(goja.New(), doc)
-	nodes = ctx.convertNodeUnionsIntoNodes([]goja.Value{ctx.elementProxy(root.RootNode())})
+	nodes = ctx.convertNodeUnionsIntoNodes(target, []goja.Value{ctx.elementProxy(root.RootNode())})
 	if !slices.Equal(nodes, want) {
 		t.Errorf("convertNodeUnionsIntoNodes(shadow root) = %v, want its 2 children", nodes)
 	}
