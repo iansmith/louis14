@@ -343,8 +343,12 @@ func isTagNameChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 }
 
-// isAttributeNameEnd reports whether c ends an attribute name
-// (ScanFlags::kAttributeNameSpecial: tokenizer whitespace, `/`, `=`, `>`).
+// isAttributeNameEnd reports whether c ends an attribute name: HTML
+// whitespace, `/`, `=` or `>`, the characters kAttributeNameState leaves the
+// name on (core/html/parser/html_tokenizer.cc:858-881 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The quotes and `<` that
+// ScanFlags::kAttributeNameSpecial (:80-81) also stops on are parse errors
+// that stay in the name (:889-894).
 func isAttributeNameEnd(c byte) bool {
 	return isHTMLSpace(c) || c == '/' || c == '=' || c == '>'
 }

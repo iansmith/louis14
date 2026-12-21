@@ -198,6 +198,9 @@ func TestTokenizer_TextCollapsesHTMLWhitespaceOnly(t *testing.T) {
 		{"\u3000", "\u3000"},
 		{"a\u3000\u3000b", "a\u3000\u3000b"},
 		{"a\u2003b\u2028c\u0085d", "a\u2003b\u2028c\u0085d"},
+		// The narrow no-break space of Mongolian suffixes, as written in
+		// css-text-decor/text-underline-position-auto-001.
+		{"ᠠ\u202fᠶ ᠭ", "ᠠ\u202fᠶ ᠭ"},
 		{"a\vb", "a\vb"},
 		{"a \n b", "a b"},
 		{"a\f\fb", "a b"},
