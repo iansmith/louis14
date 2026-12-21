@@ -93,7 +93,7 @@ func baseEmHeightFromSubLine(
 		// Annotations sit on the base's em height on their side of it
 		// (text.EmHeightAscent over, EmHeightDescent under), in every
 		// writing mode.
-		fontPath := resolveFontPath(style, fonts)
+		fontPath := resolvePrimaryFontPath(style, fonts)
 		var usedFonts []string // not read on the central baseline
 		if !centralBaseline {
 			usedFonts = usedFontPaths(style, fonts, textContent, r.TextStart, r.TextEnd)
@@ -452,7 +452,7 @@ func emphasisMarkOutsetsFromLine(
 			}
 			fontSize, _, _, _, _ := fontPropsFromStyle(style)
 			markFontSize := EmphasisMarkFontSize(fontSize)
-			fontPath := resolveFontPath(style, fonts)
+			fontPath := resolvePrimaryFontPath(style, fonts)
 			baseAsc, baseDesc := lineRelativeAscentDescent(fontSize, fontPath, nil, centralBaseline)
 			markHeight := markFontSize
 			if !centralBaseline {
@@ -531,15 +531,17 @@ func (rbpc *RubyBlockPositionCalculator) matchedColumn(outer *LogicalRubyColumn,
 // The baseline is the item's own (style->GetFontBaseline(), :920), which
 // is the alphabetic one for sideways text in a line on the central
 // baseline; paint asks the same of the fragment's style. wdm is the line's,
-// which says whether the style has a mark. content is the item's
-// text, whose fonts the edges are adjusted for (:51-72).
+// which says whether the style has a mark. content is the item's text, whose
+// fonts the edges are adjusted for (:51-72). Text on both sides of a
+// preserved tab or line break is one item here and two in Blink, each
+// adjusted for its own fonts.
 func textEmphasisAnnotationMetrics(style *css.Style, wdm WritingDirectionMode, fonts text.FontConfig, content string, matchedColumn *LogicalRubyColumn) text.FontHeight {
 	if style == nil || style.GetTextEmphasisMark(!wdm.IsVertical()) == "" {
 		return text.FontHeight{}
 	}
 	centralBaseline := NewWritingDirectionMode(style).UsesCentralBaselineWithStyle(style)
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	fontPath := resolveFontPath(style, fonts)
+	fontPath := resolvePrimaryFontPath(style, fonts)
 	usedFonts := usedFontPaths(style, fonts, content, 0, len(content))
 	metrics := text.FontHeight{
 		Ascent:  -text.EmHeightOverAdjustment(fontSize, fontPath, centralBaseline, usedFonts...),
@@ -560,8 +562,9 @@ func textEmphasisAnnotationMetrics(style *css.Style, wdm WritingDirectionMode, f
 // EmHeightUnderAdjustment is the line-under counterpart of
 // text.EmHeightOverAdjustment: how far an emphasized text item's under edge
 // moves toward the baseline before its emphasis mark is placed, the primary
-// font's descent less its normalized typo descent, floored and never
-// negative (AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/
+// font's descent less the greatest normalized typo descent of usedFonts (of
+// the primary font when there are none), floored and never negative
+// (AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/
 // ruby_utils.cc:36-79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b: the
 // primary descent is the line height less the primary ascent, :47-48).
 // Blink stores it as the item's negated annotation descent

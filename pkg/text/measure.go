@@ -947,7 +947,8 @@ func MeasureTextVerticalFromFont(text string, fontSize float64, fontPath string)
 
 // EmHeightOverAdjustment is how far an emphasized text item's over edge moves
 // toward the baseline before its emphasis mark is placed: the primary font's
-// ascent less its normalized typo ascent, floored and never negative
+// ascent less the greatest normalized typo ascent of the fonts the text is
+// set in, floored and never negative
 // (AdjustTextOverUnderOffsetsForEmHeight, core/layout/inline/ruby_utils.cc:
 // 36-79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink stores it as the
 // item's negated annotation ascent (SetTextEmphasisAnnotationMetrics,
