@@ -225,3 +225,28 @@ func TestTextEmphasis_AnnotationMetricsWithoutRuby(t *testing.T) {
 		t.Errorf("annotation metrics = %+v, want %+v", c.AnnotationMetrics, want)
 	}
 }
+
+// TestNestedRuby_FirstInBaseSetsAnnotationRelativeOffset: the annotation of
+// a ruby takes the relative offset at the first item of its base
+// (InlineLayoutStateStack::ApplyRelativePositioning's
+// accumulated_offsets[start_index], core/layout/inline/inline_box_state.cc:
+// 979-983 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In a base that starts
+// with a ruby that is the first item of that ruby's base, not the first
+// text of the base itself: a relatively positioned "e" after it does not
+// move the outer annotation "y", a relatively positioned "d" in it does.
+func TestNestedRuby_FirstInBaseSetsAnnotationRelativeOffset(t *testing.T) {
+	yOf := func(d, e string) float64 {
+		_, texts := rubyTextBoxes(t, `<ruby><ruby>`+d+`<rt>xx</rt></ruby>`+e+`<rt>y</rt></ruby>`)
+		return oneTextBox(t, texts, "y").Y
+	}
+	relative := func(content string) string {
+		return `<span style="position:relative;top:20px">` + content + `</span>`
+	}
+	static := yOf("d", "e")
+	if got := yOf("d", relative("e")); got != static {
+		t.Errorf("a relative box after the nested ruby moves the outer annotation from y %v to %v", static, got)
+	}
+	if got := yOf(relative("d"), "e"); got != static+20 {
+		t.Errorf("outer annotation of a nested ruby with a relative base at y %v, want %v", got, static+20)
+	}
+}
