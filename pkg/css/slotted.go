@@ -20,17 +20,49 @@ const slottedPseudoElementName = "slotted"
 // kShadowSlot relation ties to the slot's compound
 // (parser/css_selector_parser.cc:69-70, :1897-1915).
 func cutSlotted(selectorStr string) (rest, argument string) {
-	const token = "::" + slottedPseudoElementName + "("
-	start := findTopLevelPseudoElement(selectorStr, token)
+	if !strings.Contains(selectorStr, "::") {
+		return selectorStr, ""
+	}
+	start, open := -1, -1
+	walkTopLevel(selectorStr, func(i int) bool {
+		if strings.HasPrefix(selectorStr[i:], "::") {
+			if end := pseudoElementNameEnd(selectorStr, i+2); isSlottedFunction(selectorStr[i+2:end], selectorStr[end:]) {
+				start, open = i, end
+			}
+		}
+		return start < 0
+	})
 	if start < 0 {
 		return selectorStr, ""
 	}
-	argument, end := pseudoElementArgument(selectorStr, start+len(token)-1)
-	slot := ""
-	if start == 0 || strings.IndexByte(" >+~", selectorStr[start-1]) >= 0 {
-		slot = "*"
+	argument, end := pseudoElementArgument(selectorStr, open)
+	before := trimCSSSpace(selectorStr[:start])
+	if len(before) < start {
+		before += " "
 	}
-	return selectorStr[:start] + slot + selectorStr[end:], argument
+	if before == "" || strings.IndexByte(" >+~", before[len(before)-1]) >= 0 {
+		before += "*"
+	}
+	return before + selectorStr[end:], argument
+}
+
+// isSlottedFunction reports whether name, the name of a pseudo-element, and
+// what follows it are a `slotted(`.
+func isSlottedFunction(name, rest string) bool {
+	return strings.HasPrefix(rest, "(") && strings.EqualFold(unescapeName(name), slottedPseudoElementName)
+}
+
+// isValidSlotted reports whether the ::slotted() at sel[start], whose `(` is
+// sel[open], is valid where it stands: its argument is, no pseudo-element
+// comes before it, and only a tree-abiding one after it
+// (IsSimpleSelectorValidAfterPseudoElement, parser/css_selector_parser.cc:
+// 1255-1256, for what follows).
+func isValidSlotted(sel string, start, open int) bool {
+	arg, end := pseudoElementArgument(sel, open)
+	if afterPseudoElement, _ := scanPseudoElements(sel[:start]); afterPseudoElement {
+		return false
+	}
+	return isSlottedArgument(arg) && (end == len(sel) || namesTreeAbidingPseudoElementAt(sel, end))
 }
 
 // isSlottedArgument reports whether arg is one compound selector with no

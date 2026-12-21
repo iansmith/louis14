@@ -1369,8 +1369,7 @@ func namesInvalidPseudoElement(sel string) bool {
 			arg, _ := pseudoElementArgument(sel, end)
 			invalid = !isScrollButtonArgument(strings.ToLower(arg))
 		case name == slottedPseudoElementName:
-			arg, end := pseudoElementArgument(sel, end)
-			invalid = !isSlottedArgument(arg) || end < len(sel) && !namesTreeAbidingPseudoElementAt(sel, end)
+			invalid = !isValidSlotted(sel, i, end)
 		}
 		return !invalid
 	})
@@ -2368,6 +2367,7 @@ func isValidCompoundSelector(s string) bool {
 				}
 				j++
 			}
+			nameEnd := j
 			name := strings.ToLower(s[nameStart:j])
 			if name == "" {
 				return false
@@ -2390,7 +2390,7 @@ func isValidCompoundSelector(s string) bool {
 				if name == scrollButtonPseudoElementName && !isScrollButtonArgument(strings.ToLower(trimCSSSpace(argBody))) {
 					return false
 				}
-				if name == slottedPseudoElementName && !isSingleValidCompound(argBody) {
+				if name == slottedPseudoElementName && !(isSingleValidCompound(argBody) && isValidSlotted(s, i, nameEnd)) {
 					return false
 				}
 			} else {

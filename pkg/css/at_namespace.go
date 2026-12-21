@@ -209,6 +209,14 @@ func (s *Selector) resolveNamespaces(namespaces *sheetNamespaces, resistDefaultN
 			recount = true
 		}
 	}
+	// Only a prefix can fail to resolve here too.
+	if strings.Contains(s.slotted, "|") {
+		argument := parseSelector(s.slotted)
+		if !argument.resolveNamespaces(namespaces, false, unforgiving) {
+			return false
+		}
+		recount = true
+	}
 	if recount {
 		// A forgiving list may have lost its most specific selector.
 		s.Specificity = s.computeSpecificity(func(sel string) (int, bool) {
