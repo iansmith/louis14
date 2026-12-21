@@ -1,6 +1,9 @@
 package html
 
-import "testing"
+import (
+	"maps"
+	"testing"
+)
 
 func TestTokenizer_SimpleStartTag(t *testing.T) {
 	tokenizer := NewTokenizer("<div>")
@@ -167,5 +170,84 @@ func TestTokenizer_DuplicateAttributeKeepsFirst(t *testing.T) {
 	}
 	if got.Attributes["id"] != "a" {
 		t.Errorf("id = %q, want a", got.Attributes["id"])
+	}
+}
+
+// A text token keeps every character that is not HTML whitespace (space,
+// tab, LF, FF, CR: IsHTMLSpace, core/html/parser/html_parser_idioms.h:91-107
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a no-break space, an
+// ideographic space or a vertical tab stays as written, and a character
+// whose last UTF-8 byte is 0x85 or 0xA0 (Å, à, 传) brings no space with it
+// (LOU-1234).
+//
+// Folding runs of those five to one space is louis14's own token-level
+// collapse, which Blink's tokenizer does not have: Blink collapses in
+// layout, and there a form feed does not collapse
+// (Character::IsCollapsibleSpace, platform/text/character.h:150-153 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The form feed rows record
+// today's approximation, not Blink.
+func TestTokenizer_TextCollapsesHTMLWhitespaceOnly(t *testing.T) {
+	for _, tc := range []struct{ src, want string }{
+		{"Xà<b>X</b>", "Xà"},
+		{"Å<b>X</b>", "Å"},
+		{"传<b>X</b>", "传"},
+		{"a\u00A0b", "a\u00A0b"},
+		{"\u00A0", "\u00A0"},
+		{"\u00A0a\u00A0", "\u00A0a\u00A0"},
+		{"X\u3000", "X\u3000"},
+		{"\u3000", "\u3000"},
+		{"a\u3000\u3000b", "a\u3000\u3000b"},
+		{"a\u2003b\u2028c\u0085d", "a\u2003b\u2028c\u0085d"},
+		// The narrow no-break space of Mongolian suffixes, as written in
+		// css-text-decor/text-underline-position-auto-001.
+		{"ᠠ\u202fᠶ ᠭ", "ᠠ\u202fᠶ ᠭ"},
+		{"a\vb", "a\vb"},
+		{"a \n b", "a b"},
+		{"a\f\fb", "a b"},
+		{" \t\r\n\fa\f", " a "},
+		{" \n\t", " "},
+		{" \u3000 ", " \u3000 "},
+	} {
+		got, err := NewTokenizer(tc.src).NextToken()
+		if err != nil {
+			t.Fatalf("%q: %v", tc.src, err)
+		}
+		if got.Type != TokenText || got.Text != tc.want {
+			t.Errorf("%q: type %v text %q, want text %q", tc.src, got.Type, got.Text, tc.want)
+		}
+	}
+}
+
+// Between attributes and around '=' the tokenizer skips HTML whitespace
+// only, and an unquoted attribute value runs to HTML whitespace or '>'
+// (IsTokenizerWhitespace in kBeforeAttributeNameState,
+// kBeforeAttributeValueState and kAttributeValueUnquotedState,
+// core/html/parser/html_tokenizer.cc:831-833, 921-923, 1012-1028 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A byte of a multi-byte
+// character is not whitespace, and neither is a vertical tab. A carriage
+// return is: IsTokenizerWhitespace leaves it out only because Blink's input
+// preprocessor has already made it a line feed, which louis14 does not do
+// (LOU-1234).
+func TestTokenizer_AttributeWhitespaceIsHTMLWhitespace(t *testing.T) {
+	for _, tc := range []struct {
+		src  string
+		want map[string]string
+	}{
+		{"<div title=Xà id=y>", map[string]string{"title": "Xà", "id": "y"}},
+		{"<p lang=Å>", map[string]string{"lang": "Å"}},
+		{"<div title=a\u00A0b>", map[string]string{"title": "a\u00A0b"}},
+		{"<div title=a\vb>", map[string]string{"title": "a\vb"}},
+		{"<div title=\va>", map[string]string{"title": "\va"}},
+		{"<div \vid=x>", map[string]string{"\vid": "x"}},
+		{"<div\fid\f=\fx\fclass=y>", map[string]string{"id": "x", "class": "y"}},
+		{"<div\rid\r=\rx\rclass=y>", map[string]string{"id": "x", "class": "y"}},
+	} {
+		got, err := NewTokenizer(tc.src).NextToken()
+		if err != nil {
+			t.Fatalf("%q: %v", tc.src, err)
+		}
+		if !maps.Equal(got.Attributes, tc.want) {
+			t.Errorf("%q: attributes = %q, want %q", tc.src, got.Attributes, tc.want)
+		}
 	}
 }

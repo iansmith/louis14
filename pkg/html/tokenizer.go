@@ -4,7 +4,6 @@ import (
 	"fmt"
 	gohtml "html"
 	"strings"
-	"unicode"
 )
 
 type TokenType int
@@ -232,8 +231,12 @@ func (t *Tokenizer) readAttributeValue() (string, error) {
 		t.pos++
 		return value, nil
 	}
+	// An unquoted value runs to HTML whitespace or '>'
+	// (kAttributeValueUnquotedState,
+	// core/html/parser/html_tokenizer.cc:1012-1028 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	start := t.pos
-	for t.pos < len(t.input) && !unicode.IsSpace(rune(t.input[t.pos])) && t.input[t.pos] != '>' {
+	for t.pos < len(t.input) && !isHTMLSpace(t.input[t.pos]) && t.input[t.pos] != '>' {
 		t.pos++
 	}
 	return gohtml.UnescapeString(t.input[start:t.pos]), nil
@@ -244,57 +247,53 @@ func (t *Tokenizer) readText() (Token, error) {
 	for t.pos < len(t.input) && t.input[t.pos] != '<' {
 		t.pos++
 	}
+	// raw is never empty: NextToken calls readText only at a character
+	// that is not '<'.
 	raw := t.input[start:t.pos]
 	// Return both normalized and raw text. The parser decides which to use
 	// based on context (e.g., <pre> elements need raw whitespace preserved).
-	text := normalizeWhitespace(raw)
-	if text == "" {
-		// All-whitespace that normalized to empty — check if raw is also empty
-		rawUnescaped := gohtml.UnescapeString(raw)
-		if strings.TrimSpace(rawUnescaped) == "" && rawUnescaped != "" {
-			// Whitespace-only: return with RawText for <pre> contexts
-			return Token{Type: TokenText, Text: " ", RawText: rawUnescaped}, nil
-		}
-		if t.pos < len(t.input) {
-			return t.NextToken()
-		}
-		return Token{Type: TokenEOF}, nil
-	}
-	text = gohtml.UnescapeString(text)
-	rawText := gohtml.UnescapeString(raw)
-	return Token{Type: TokenText, Text: text, RawText: rawText}, nil
+	return Token{
+		Type:    TokenText,
+		Text:    gohtml.UnescapeString(normalizeWhitespace(raw)),
+		RawText: gohtml.UnescapeString(raw),
+	}, nil
 }
 
-// normalizeWhitespace collapses runs of whitespace to a single space,
-// preserving a single space at boundaries. This is important for inline
-// flow: "text <em>word</em> more" must keep the spaces between the text
-// nodes and the inline element.
+// normalizeWhitespace collapses each run of HTML whitespace to a single
+// space, runs at the ends included. This is important for inline flow:
+// "text <em>word</em> more" must keep the spaces between the text nodes and
+// the inline element.
+//
+// Only isHTMLSpace bytes collapse. Every byte of a character above ASCII
+// passes through (exact for UTF-8, where such bytes are all 0x80 or more),
+// so a no-break space and an ideographic space stay as written.
+//
+// louis14 divergence: Blink's tokenizer collapses nothing; its layout
+// collapses space, tab, LF and CR (Character::IsCollapsibleSpace,
+// platform/text/character.h:150-153 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func normalizeWhitespace(s string) string {
-	hasLeading := len(s) > 0 && unicode.IsSpace(rune(s[0]))
-	hasTrailing := len(s) > 0 && unicode.IsSpace(rune(s[len(s)-1]))
-
-	fields := strings.Fields(s)
-	if len(fields) == 0 {
-		// All-whitespace token: keep as single space so inline flow
-		// preserves word boundaries (e.g., between two inline elements).
-		if hasLeading || hasTrailing {
-			return " "
+	var b strings.Builder
+	b.Grow(len(s))
+	inSpace := false
+	for i := 0; i < len(s); i++ {
+		space := isHTMLSpace(s[i])
+		if !space {
+			b.WriteByte(s[i])
+		} else if !inSpace {
+			b.WriteByte(' ')
 		}
-		return ""
+		inSpace = space
 	}
-
-	result := strings.Join(fields, " ")
-	if hasLeading {
-		result = " " + result
-	}
-	if hasTrailing {
-		result = result + " "
-	}
-	return result
+	return b.String()
 }
 
+// skipWhitespace skips HTML whitespace (Blink's SkipWhitespaces over
+// IsTokenizerWhitespace, core/html/parser/markup_tokenizer_inlines.h:38-40
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, plus CR: Blink's input
+// preprocessor has already made each CR an LF, louis14 has no such step).
 func (t *Tokenizer) skipWhitespace() {
-	for t.pos < len(t.input) && unicode.IsSpace(rune(t.input[t.pos])) {
+	for t.pos < len(t.input) && isHTMLSpace(t.input[t.pos]) {
 		t.pos++
 	}
 }
@@ -344,12 +343,12 @@ func isTagNameChar(c byte) bool {
 	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
 }
 
-// isAttributeNameEnd reports whether c ends an attribute name
-// (ScanFlags::kAttributeNameSpecial: tokenizer whitespace, `/`, `=`, `>`).
+// isAttributeNameEnd reports whether c ends an attribute name: HTML
+// whitespace, `/`, `=` or `>`, the characters kAttributeNameState leaves the
+// name on (core/html/parser/html_tokenizer.cc:858-881 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The quotes and `<` that
+// ScanFlags::kAttributeNameSpecial (:80-81) also stops on are parse errors
+// that stay in the name (:889-894).
 func isAttributeNameEnd(c byte) bool {
-	switch c {
-	case ' ', '\t', '\n', '\f', '\r', '/', '=', '>':
-		return true
-	}
-	return false
+	return isHTMLSpace(c) || c == '/' || c == '=' || c == '>'
 }
