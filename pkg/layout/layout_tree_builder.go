@@ -83,6 +83,9 @@ func (b *LayoutTreeBuilder) BuildLayoutTree(root *html.Node) *LayoutInputNode {
 		b.counterCtx = css.NewCountersAttachmentContext()
 	}
 	b.hasScrollButtonRules = css.HasScrollButtonRules(b.stylesheets)
+	if scope := root.TreeScope(); scope != nil && !b.hasScrollButtonRules {
+		b.hasScrollButtonRules = css.HasScrollButtonRules(css.ShadowTreeStylesheets(scope.GetDocument()))
+	}
 	tree := b.buildNode(root)
 	b.normalizeTableSubtrees(tree)
 	b.normalizeRubySubtrees(tree)
@@ -1256,9 +1259,6 @@ func (b *LayoutTreeBuilder) createPseudoElement(
 	if node.Type != html.ElementNode || parentStyle == nil {
 		return nil
 	}
-	if len(b.stylesheets) == 0 {
-		return nil
-	}
 
 	// Compute the pseudo-element's style.
 	pseudoStyle := css.ComputePseudoElementStyle(
@@ -2082,7 +2082,7 @@ func tokenizeCounterSet(raw string) []counterNameValue {
 // Used by computeReversedCounterInitial to inspect pseudo-element
 // directives during the reversed-counter scope scan.
 func (b *LayoutTreeBuilder) computePseudoStyleForScan(n *html.Node, parentSt *css.Style, pseudo string) *css.Style {
-	if len(b.stylesheets) == 0 || parentSt == nil {
+	if parentSt == nil {
 		return nil
 	}
 	if !css.HasPseudoElementRules(n, pseudo, b.stylesheets, b.viewportWidth, b.viewportHeight) {
@@ -2295,7 +2295,7 @@ func (b *LayoutTreeBuilder) resolveMarkerStyle(node *html.Node, style *css.Style
 		originating = node.Parent
 		markerPseudo, addressable = css.NestedMarkerPseudoElement(listItemPseudo)
 	}
-	if addressable && len(b.stylesheets) > 0 && css.HasPseudoElementRules(originating, markerPseudo, b.stylesheets, b.viewportWidth, b.viewportHeight) {
+	if addressable && css.HasPseudoElementRules(originating, markerPseudo, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		markerStyle = css.ComputePseudoElementStyle(originating, markerPseudo, b.stylesheets, b.viewportWidth, b.viewportHeight, style)
 		// "Author declared content" (any value, incl. none/normal) must be
 		// tracked separately from "content has renderable values". `content`
@@ -2830,9 +2830,6 @@ func (b *LayoutTreeBuilder) computeFirstLineStyle(lin *LayoutInputNode, node *ht
 	if parentStyle == nil || !isBlockContainerStyle(parentStyle) {
 		return
 	}
-	if len(b.stylesheets) == 0 {
-		return
-	}
 	if !css.HasFirstLineRules(node, b.stylesheets, b.viewportWidth, b.viewportHeight) {
 		return
 	}
@@ -2873,9 +2870,6 @@ func (b *LayoutTreeBuilder) applyFirstLetterSplit(
 		return children
 	}
 	if parentStyle == nil || !isFirstLetterContainer(parentStyle.GetDisplay()) {
-		return children
-	}
-	if len(b.stylesheets) == 0 {
 		return children
 	}
 	if !css.HasFirstLetterRules(node, b.stylesheets, b.viewportWidth, b.viewportHeight) {

@@ -208,13 +208,14 @@ func (f *styleScopeFrame) ancestorFrame(ancestor *html.Node) *styleScopeFrame {
 // (selector_checker.cc:3918-3964 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 // the activations of scope for element, within the activations of the
 // enclosing scope (or the default activation, the document), cached on
-// element's frame.
-func ensureActivations(element *html.Node, scope *StyleScope, frame *styleScopeFrame) []styleScopeActivation {
+// element's frame. treeScope is the tree scope of the sheet that has the
+// rule.
+func ensureActivations(element *html.Node, scope *StyleScope, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
 	outer := defaultActivations
 	if scope.parent != nil {
-		outer = ensureActivations(element, scope.parent, frame)
+		outer = ensureActivations(element, scope.parent, treeScope, frame)
 	}
-	return calculateActivations(element, scope, outer, frame)
+	return calculateActivations(element, scope, outer, treeScope, frame)
 }
 
 // calculateActivations mirrors SelectorChecker::CalculateActivations
@@ -224,11 +225,11 @@ func ensureActivations(element *html.Node, scope *StyleScope, frame *styleScopeF
 // within an outer activation. Activations are in decreasing proximity.
 // With element's frame, the result is cached there and the parent's comes
 // from the parent's frame, as Blink caches it (:3974-3985, :4044-4047).
-func calculateActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, frame *styleScopeFrame) []styleScopeActivation {
+func calculateActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
 	if cached, ok := frame.cached(scope); ok {
 		return cached
 	}
-	activations := computeActivations(element, scope, outer, frame)
+	activations := computeActivations(element, scope, outer, treeScope, frame)
 	frame.store(scope, activations)
 	return activations
 }
@@ -259,18 +260,20 @@ func (f *styleScopeFrame) store(scope *StyleScope, activations []styleScopeActiv
 var activationsComputed atomic.Int64
 
 // computeActivations is calculateActivations without the cache.
-func computeActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, frame *styleScopeFrame) []styleScopeActivation {
+func computeActivations(element *html.Node, scope *StyleScope, outer []styleScopeActivation, treeScope *html.TreeScope, frame *styleScopeFrame) []styleScopeActivation {
 	activationsComputed.Add(1)
 	if len(outer) == 0 {
 		return nil
 	}
 	var activations []styleScopeActivation
 	// Remain within the outer scope: don't look above the highest outer
-	// activation's root (ActivationCeiling, selector_checker.cc:3896-3905).
+	// activation's root (ActivationCeiling, selector_checker.cc:3896-3905),
+	// or above the host of the sheet's shadow tree, where parentElement
+	// stops.
 	if element != outer[0].root {
-		if parent := parentElement(element); parent != nil {
-			for _, a := range calculateActivations(parent, scope, outer, frame.ancestorFrame(parent)) {
-				if !elementIsScopingLimit(scope, a, element) {
+		if parent := parentElement(element, treeScope); parent != nil {
+			for _, a := range calculateActivations(parent, scope, outer, treeScope, frame.ancestorFrame(parent)) {
+				if !elementIsScopingLimit(scope, a, element, treeScope) {
 					activations = append(activations, styleScopeActivation{a.root, a.proximity + 1})
 				}
 			}
@@ -283,11 +286,11 @@ func computeActivations(element *html.Node, scope *StyleScope, outer []styleScop
 		isRoot = hasImplicitRoot(scope, element)
 	} else {
 		isRoot = slices.ContainsFunc(outer, func(o styleScopeActivation) bool {
-			return matchesWithScope(element, scope.from, o.root)
+			return matchesWithScope(element, scope.from, o.root, treeScope)
 		})
 	}
 	// A new activation can be limited at once (@scope (.x) to (.x)).
-	if a := (styleScopeActivation{root: element}); isRoot && !elementIsScopingLimit(scope, a, element) {
+	if a := (styleScopeActivation{root: element}); isRoot && !elementIsScopingLimit(scope, a, element, treeScope) {
 		activations = append(activations, a)
 	}
 	return activations
@@ -296,7 +299,7 @@ func computeActivations(element *html.Node, scope *StyleScope, outer []styleScop
 // hasImplicitRoot mirrors HasImplicitRoot (selector_checker.cc:3909-3916):
 // element is the implicit scope's trigger.
 func hasImplicitRoot(scope *StyleScope, element *html.Node) bool {
-	return scope.owner != nil && element == parentElement(scope.owner)
+	return scope.owner != nil && element == parentElement(scope.owner, nil)
 }
 
 // setImplicitScopeOwners records the sheet's owner node on every implicit
@@ -395,30 +398,17 @@ func scopeWithin(inner, outer *StyleScope, copies map[*StyleScope]*StyleScope) *
 
 // elementIsScopingLimit mirrors SelectorChecker::ElementIsScopingLimit
 // (selector_checker.cc:4086-4098).
-func elementIsScopingLimit(scope *StyleScope, a styleScopeActivation, element *html.Node) bool {
-	return scope.to != nil && matchesWithScope(element, scope.to, a.root)
+func elementIsScopingLimit(scope *StyleScope, a styleScopeActivation, element *html.Node, treeScope *html.TreeScope) bool {
+	return scope.to != nil && matchesWithScope(element, scope.to, a.root, treeScope)
 }
 
 // matchesWithScope mirrors SelectorChecker::MatchesWithScope
 // (selector_checker.cc:4042-4069): element matches one of selectors with
-// :scope as root.
-func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node) bool {
+// :scope as root, in a sheet of treeScope.
+func matchesWithScope(element *html.Node, selectors []Selector, root *html.Node, treeScope *html.TreeScope) bool {
 	return slices.ContainsFunc(selectors, func(sel Selector) bool {
-		return MatchesSelectorInScope(element, sel, root)
+		return matchesSelectorInTreeScope(element, sel, root, treeScope)
 	})
-}
-
-// parentElement is the element a selector goes to from element for its
-// parent: the host for the child of a shadow root, nil at the root. Mirrors
-// ParentElement (core/css/selector_checker.cc:396-405 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the rules of the document, the
-// only ones there are (matchAuthorRules): those of a shadow tree stop at its
-// host.
-func parentElement(element *html.Node) *html.Node {
-	if p := element.ParentOrShadowHostElement(); p != nil && p.TagName != "document" {
-		return p
-	}
-	return nil
 }
 
 // matchRule matches rule's selector against node, within rule's @scope if
@@ -427,18 +417,20 @@ func parentElement(element *html.Node) *html.Node {
 // the selector is matched against each activation's root, the most
 // proximate first, and the first match sets the proximity.
 //
+// treeScope is the tree scope of the rule's sheet.
+//
 // frame is node's styleScopeFrame (the cascade pass's, or the one its Style
 // keeps for pseudo-element matching), or nil.
-func matchRule(node *html.Node, rule *Rule, frame *styleScopeFrame) (Rule, bool) {
+func matchRule(node *html.Node, rule *Rule, treeScope *html.TreeScope, frame *styleScopeFrame) (Rule, bool) {
 	if rule.Scope == nil {
-		if !MatchesSelector(node, rule.Selector) {
+		if !matchesSelectorInTreeScope(node, rule.Selector, nil, treeScope) {
 			return Rule{}, false
 		}
 		return *rule, true
 	}
-	activations := ensureActivations(node, rule.Scope, frame)
+	activations := ensureActivations(node, rule.Scope, treeScope, frame)
 	for i := len(activations) - 1; i >= 0; i-- {
-		if MatchesSelectorInScope(node, rule.Selector, activations[i].root) {
+		if matchesSelectorInTreeScope(node, rule.Selector, activations[i].root, treeScope) {
 			matched := *rule
 			matched.proximity = activations[i].proximity
 			return matched, true

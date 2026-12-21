@@ -36,6 +36,7 @@ func styleShadowPage(t *testing.T, page string, shadows ...[2]string) *shadowSty
 			root.RootNode().AddChild(n)
 		}
 	}
+	doc.UpdateActiveStyleSheets()
 	s.styles = ApplyStylesToDocument(doc, 800, 600)
 	return s
 }
@@ -184,4 +185,89 @@ func TestDocumentWalksEnterShadowTrees(t *testing.T) {
 	if !DocumentMayAnimate(s.doc) {
 		t.Error("a transition declared in a shadow tree's style attribute is not seen")
 	}
+}
+
+// Each tree scope has its own style sheets, and their rules reach the
+// elements of that scope (StyleResolver::MatchElementScopeRules and
+// ScopedResolverFor, core/css/resolver/style_resolver.cc:659-672, :890-913 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestShadowTreeStyleSheets(t *testing.T) {
+	t.Run("style their own tree", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>.x { color: red }</style><p id=out class=x></p><div id=a></div><div id=b></div>`,
+			[2]string{"a", `<style>.x { color: green }</style><p id=in-a class=x></p>`},
+			[2]string{"b", `<style>.x { color: blue }</style><p id=in-b class=x></p>`})
+		s.want("out", "color", "red")
+		s.want("in-a", "color", "green")
+		s.want("in-b", "color", "blue")
+	})
+	t.Run("leave the host and slotted content alone", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host><i id=light></i></div>`,
+			[2]string{"host", `<style>div, i { color: red } slot { font-size: 30px }</style><slot></slot>`})
+		s.want("host", "color", "")
+		s.want("light", "color", "")
+		s.want("light", "font-size", "30px")
+	})
+	t.Run("a nested shadow tree is another scope", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=outer></div>`,
+			[2]string{"outer", `<style>p { font-size: 30px }</style><div id=inner></div>`},
+			[2]string{"inner", `<p id=in></p>`})
+		s.want("in", "font-size", "")
+	})
+	// ParentElement stops at the host, which is featureless there
+	// (core/css/selector_checker.cc:396-407, :1497-1504).
+	t.Run("selectors stop at the host", func(t *testing.T) {
+		s := styleShadowPage(t, `<section><div id=host></div></section>`,
+			[2]string{"host", `<style>
+				p { color: green }
+				div > p, div p, section p, :not(b) > p, * > p, :not(section) p { color: red }
+				@scope (section) { p { color: red } }
+			</style><p id=in></p>`})
+		s.want("in", "color", "green")
+	})
+	t.Run("layers have an order of their own", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>@layer a, b; @layer b { p { color: green } } @layer a { p { color: red } }</style><p id=out></p><div id=host></div>`,
+			[2]string{"host", `<style>@layer b, a; @layer b { p { color: red } } @layer a { p { color: green } }</style><p id=in></p>`})
+		s.want("out", "color", "green")
+		s.want("in", "color", "green")
+	})
+	t.Run("media", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host></div>`,
+			[2]string{"host", `<style>p { color: green }</style><style media="(max-width: 100px)">p { color: red }</style><p id=in></p>`})
+		s.want("in", "color", "green")
+	})
+	t.Run("keyframes", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>@keyframes k { from, to { color: red } } @keyframes only-out { from, to { color: red } }</style><div id=host></div>`,
+			[2]string{"host", `<style>
+				@keyframes k { from, to { color: green } }
+				p { color: green; animation: k 1s } b { color: green; animation: only-out 1s }
+			</style><p id=in></p><b id=missing></b>`})
+		s.want("in", "color", "green")
+		s.want("missing", "color", "green")
+	})
+	t.Run("pseudo-elements", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>p::before { content: "out" }</style><div id=host></div>`,
+			[2]string{"host", `<style>p::before { content: "in" }</style><p id=in></p>`})
+		in, sheets := s.node("in"), ActiveDocumentStylesheets(s.doc, 800, 600)
+		if !HasPseudoElementRules(in, "before", sheets, 800, 600) {
+			t.Error("the shadow tree's ::before rule is not found")
+		}
+		if got := pseudoContent(in, "before", sheets, 800, s.styles[in]); got != `"in"` {
+			t.Errorf("::before content is %s, want \"in\"", got)
+		}
+	})
+	// ScopedStyleResolver::AddFontFaceRules takes the document's only
+	// (core/css/resolver/scoped_style_resolver.cc:83-88).
+	t.Run("font faces are the document's", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host></div>`,
+			[2]string{"host", `<style>@font-face { font-family: f; src: url(x) }</style>`})
+		if faces := DocumentFontFaces(s.doc, 800, 600); len(faces) != 0 {
+			t.Errorf("the document has %d font faces, want none", len(faces))
+		}
+	})
+	t.Run("may animate", func(t *testing.T) {
+		s := styleShadowPage(t, `<div id=host></div>`, [2]string{"host", `<style>p { transition: color 1s }</style>`})
+		if !DocumentMayAnimate(s.doc) {
+			t.Error("DocumentMayAnimate = false with a transition in a shadow tree's sheet")
+		}
+	})
 }

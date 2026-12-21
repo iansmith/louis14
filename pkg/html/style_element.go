@@ -47,12 +47,25 @@ func isCSSStyleType(n *Node) bool {
 	return t == "" || strings.EqualFold(t, "text/css")
 }
 
-// UpdateActiveStyleSheets rebuilds d.Stylesheets from the connected style
-// sheet candidates in tree order: each <style> element's TextFromChildren
+// UpdateActiveStyleSheets rebuilds the lists of style sheets of the document
+// (d.Stylesheets) and of each connected shadow tree (TreeScope.Stylesheets):
+// a candidate's sheet belongs to the tree scope it is in
+// (StyleEngine::AddStyleSheetCandidateNode, core/css/style_engine.cc:448-461).
+// Mirrors StyleEngine::UpdateActiveStyleSheets (core/css/style_engine.cc:
+// 674-726 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *Document) UpdateActiveStyleSheets() {
+	d.Stylesheets = styleSheetCandidates(d.Root, len(d.Stylesheets))
+	for _, root := range d.ShadowRoots() {
+		root.Stylesheets = styleSheetCandidates(root.RootNode(), len(root.Stylesheets))
+	}
+}
+
+// styleSheetCandidates returns the sheets of the style sheet candidates in
+// the tree under root, in tree order: each <style> element's TextFromChildren
 // (StyleElement::CreateSheetOrModule, core/css/style_element.cc:190-283)
-// and each <link rel=stylesheet>'s loaded sheet (Node.LinkStyle). Mirrors
-// StyleEngine::UpdateActiveStyleSheets (core/css/style_engine.cc:674 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// and each <link rel=stylesheet>'s loaded sheet (Node.LinkStyle), @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. sizeHint is about how many there
+// are.
 //
 // Every CSS <style> owns a sheet, an empty one too (StyleElement::Process,
 // core/css/style_element.cc:163-190), so style.sheet and
@@ -63,8 +76,8 @@ func isCSSStyleType(n *Node) bool {
 // :330-337), so a media change reaches the sheet at the next update. <template> subtrees are skipped: their
 // content belongs to the template's unconnected content fragment
 // (HTMLTemplateElement::content), so no candidate inside one is connected.
-func (d *Document) UpdateActiveStyleSheets() {
-	sheets := make([]StylesheetSource, 0, len(d.Stylesheets))
+func styleSheetCandidates(root *Node, sizeHint int) []StylesheetSource {
+	sheets := make([]StylesheetSource, 0, sizeHint)
 	var collect func(n *Node)
 	collect = func(n *Node) {
 		if n.Type == ElementNode {
@@ -89,6 +102,6 @@ func (d *Document) UpdateActiveStyleSheets() {
 			collect(c)
 		}
 	}
-	collect(d.Root)
-	d.Stylesheets = sheets
+	collect(root)
+	return sheets
 }

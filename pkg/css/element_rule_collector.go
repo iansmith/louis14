@@ -95,11 +95,11 @@ func pseudoElementNamed(name string) func(string) bool {
 
 // matchRequest is the style sheets one group of rules is collected from.
 // It mirrors MatchRequest (core/css/resolver/match_request.h:144-179 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose RuleSetGroup is sheets;
-// its scope node is the document's root in every request louis14 makes, and
-// is not carried.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose RuleSetGroup is sheets
+// and whose scope node's tree scope is scope.
 type matchRequest struct {
 	sheets []*Stylesheet
+	scope  *html.TreeScope
 }
 
 // beginAddingAuthorRulesForTreeScope starts the group of the next tree
@@ -107,8 +107,9 @@ type matchRequest struct {
 // Mirrors MatchResult::BeginAddingAuthorRulesForTreeScope
 // (core/css/resolver/match_result.cc:85-90 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which takes the scope and
-// records it: louis14 has one tree scope, the document, and no type for
-// it, so there is no scope argument and only the count is kept.
+// records it, for the scope of a declaration's names
+// (MatchResult::ScopeFromTreeOrder). Nothing here asks for it yet, so only
+// the count is kept.
 func (c *elementRuleCollector) beginAddingAuthorRulesForTreeScope() {
 	c.currentTreeOrder = uint16(min(c.treeScopeCount, math.MaxUint16)) // ClampTo
 	c.treeScopeCount++
@@ -160,9 +161,9 @@ func (c *elementRuleCollector) collectMatchingRules(request matchRequest) {
 			var matched Rule
 			var ok bool
 			if ofDescendants {
-				matched, ok = c.matchAncestors(rule)
+				matched, ok = c.matchAncestors(rule, request.scope)
 			} else {
-				matched, ok = matchRule(c.element, rule, c.frame)
+				matched, ok = matchRule(c.element, rule, request.scope, c.frame)
 			}
 			if !ok {
 				continue
@@ -195,20 +196,20 @@ func (r *pseudoStyleRequest) takes(rulePseudo string) (ofDescendants, ok bool) {
 }
 
 // matchAncestors matches rule, a rule of descendants
-// (pseudoStyleRequest.rulesOfDescendants), against the element's ancestors,
+// (pseudoStyleRequest.rulesOfDescendants) in a sheet of scope, against the element's ancestors,
 // the nearest first, each in its own scope frame: the first to match gives
 // the matched copy. No Blink analog: there the descendant combinator is
 // part of the selector, matched from the pseudo-element.
-func (c *elementRuleCollector) matchAncestors(rule *Rule) (Rule, bool) {
+func (c *elementRuleCollector) matchAncestors(rule *Rule, scope *html.TreeScope) (Rule, bool) {
 	frame := c.frame
-	for ancestor := parentElement(c.element); ancestor != nil; ancestor = parentElement(ancestor) {
+	for ancestor := parentElement(c.element, scope); ancestor != nil; ancestor = parentElement(ancestor, scope) {
 		// The frames go along the flat tree, which has every ancestor of the
 		// element that has a style, and more.
 		ancestorFrame := frame.ancestorFrame(ancestor)
 		if ancestorFrame != nil {
 			frame = ancestorFrame
 		}
-		if matched, ok := matchRule(ancestor, rule, ancestorFrame); ok {
+		if matched, ok := matchRule(ancestor, rule, scope, ancestorFrame); ok {
 			return matched, true
 		}
 	}
@@ -219,19 +220,19 @@ func (c *elementRuleCollector) matchAncestors(rule *Rule) (Rule, bool) {
 // order (sortCascadeOrder: layer, specificity, scope proximity, then order
 // of appearance) and appends it to result under the group's tree order.
 // layerOrder is the layer order of the group's tree scope
-// (buildLayerOrder). Mirrors ElementRuleCollector::
+// (buildLayerOrder); each rule gets its layer's priority in it, which is
+// comparable within the group only. Mirrors ElementRuleCollector::
 // SortAndTransferMatchedRules (core/css/element_rule_collector.cc:
 // 1233-1274), where MatchResult::AddMatchedProperties stamps the tree order
 // (core/css/resolver/match_result.cc:55), both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 func (c *elementRuleCollector) sortAndTransferMatchedRules(layerOrder []string) {
-	if len(c.matchedRules) == 0 {
-		return
-	}
-	sortCascadeOrder(c.matchedRules, func(name string) int { return layerPriority(name, layerOrder) })
 	for i := range c.matchedRules {
-		c.matchedRules[i].treeOrder = c.currentTreeOrder
+		rule := &c.matchedRules[i]
+		rule.layerPriority = layerPriority(rule.LayerName, layerOrder)
+		rule.treeOrder = c.currentTreeOrder
 	}
+	sortCascadeOrder(c.matchedRules)
 	if c.result == nil {
 		// The first group is handed over as it is, not copied.
 		c.result, c.matchedRules = c.matchedRules, nil
@@ -246,39 +247,32 @@ func (c *elementRuleCollector) sortAndTransferMatchedRules(layerOrder []string) 
 // 1039-1049 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which runs
 // MatchHostRules, MatchSlottedRules, MatchElementScopeRules and
 // MatchOuterScopeRules in that order (and MatchVTTRules and
-// MatchPositionTryRules, not ported). louis14 collects the document
-// scope's group alone, for the elements of the document.
-//
-// documentSheets is the document scope's active style sheets, and
-// layerOrder their layer order (buildLayerOrder). The callers' cascade
-// passes read c.result with that one layer order: they assume one group.
-func matchAuthorRules(c *elementRuleCollector, documentSheets []*Stylesheet, layerOrder []string) {
-	// The rules of the document's sheets stop at the shadow boundary, except
-	// for the copies a <use> makes: they take the rules of the tree the
-	// original is in (ScopedResolverFor, core/css/resolver/style_resolver.cc:
-	// 659-672 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The sheets of a
-	// shadow tree are not collected yet.
-	if scope := c.element.OriginatingTreeScope(); scope != nil && scope.RootNode().IsShadowRoot() {
-		return
-	}
-	matchElementScopeRules(c, documentSheets, layerOrder)
+// MatchPositionTryRules, not ported). louis14 collects the group of the
+// element's own scope alone, whose resolver elementScope is. The callers'
+// cascade passes compare the layers of the rules of c.result: they assume
+// one group.
+func matchAuthorRules(c *elementRuleCollector, elementScope *scopedStyleResolver) {
+	matchElementScopeRules(c, elementScope)
 }
 
 // matchElementScopeRules collects the group of the tree scope the element
 // is in, from that scope's sheets. Mirrors MatchElementScopeRules
 // (core/css/resolver/style_resolver.cc:890-913 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func matchElementScopeRules(c *elementRuleCollector, sheets []*Stylesheet, layerOrder []string) {
+func matchElementScopeRules(c *elementRuleCollector, resolver *scopedStyleResolver) {
 	c.beginAddingAuthorRulesForTreeScope()
 	c.clearMatchedRules()
-	c.collectMatchingRules(matchRequest{sheets: sheets})
-	c.sortAndTransferMatchedRules(layerOrder)
+	resolver.collectMatchingElementScopeRules(c)
+	if len(c.matchedRules) > 0 {
+		c.sortAndTransferMatchedRules(resolver.layerOrder())
+	}
 }
 
 // checkIfAnyPseudoElementRuleMatches reports whether an author rule the
 // request takes matches node: matchAuthorRules stopped at the first match
 // (elementRuleCollector.stopAtFirstMatch). The rule's @container, if any,
 // is not evaluated, and scoped rules are matched without a scope frame.
+// stylesheets are the active sheets of the document.
 func checkIfAnyPseudoElementRuleMatches(node *html.Node, request pseudoStyleRequest, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64) bool {
 	c := elementRuleCollector{
 		element:            node,
@@ -287,7 +281,6 @@ func checkIfAnyPseudoElementRuleMatches(node *html.Node, request pseudoStyleRequ
 		viewportHeight:     viewportHeight,
 		stopAtFirstMatch:   true,
 	}
-	// No layer order: nothing is collected, so nothing is sorted.
-	matchAuthorRules(&c, stylesheets, nil)
+	matchAuthorRules(&c, scopedResolverFor(node, stylesheets, viewportWidth, viewportHeight))
 	return c.anyRuleMatched
 }

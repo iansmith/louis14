@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1163,8 +1164,7 @@ func lerpColor(a, b Color, t float64) string {
 
 // resolveAnimations reads the 8 animation-* longhands from style, looks up each
 // animation-name in the supplied keyframes maps, and builds a ResolvedAnimation
-// per name. keyframesMaps is searched in order (Phase 2: all document-scope
-// stylesheets; Phase 4 adds tree-scope ordering).
+// per name. keyframesMaps is searched in order.
 func resolveAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule) []ResolvedAnimation {
 	nameStr, ok := style.Get("animation-name")
 	if !ok || strings.TrimSpace(nameStr) == "" {
@@ -1560,7 +1560,8 @@ func parentHasDisplayedStyle(node *html.Node) bool {
 // script engine's frame lifecycle uses this to skip a style update no
 // animation can observe.
 //
-// It reads every sheet of the document, not only the active ones
+// It reads every sheet of the document and its shadow trees, not only the
+// active ones
 // (ActiveDocumentStylesheets): the frame lifecycle that asks has no viewport
 // to evaluate a sheet's media against, and the answer already counts
 // declarations under an @media rule that does not match. A declaration in
@@ -1570,7 +1571,7 @@ func DocumentMayAnimate(doc *html.Document) bool {
 	if len(doc.Timeline().GetAnimations()) > 0 {
 		return true
 	}
-	for _, sheet := range ParseDocumentStylesheets(doc) {
+	for _, sheet := range slices.Concat(ParseDocumentStylesheets(doc), ShadowTreeStylesheets(doc)) {
 		if len(sheet.Keyframes) > 0 {
 			return true
 		}
@@ -1618,8 +1619,7 @@ func styleAttributeMayAnimate(n *html.Node) bool {
 }
 
 // collectKeyframesMaps returns the @keyframes maps from a set of stylesheets,
-// in document order (Phase 2: document scope). Phase 4 will replace this with
-// tree-scope-aware resolution.
+// those of one tree scope, in document order.
 func collectKeyframesMaps(stylesheets []*Stylesheet) []map[string][]KeyframeRule {
 	var maps []map[string][]KeyframeRule
 	for _, ss := range stylesheets {

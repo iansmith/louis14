@@ -15,6 +15,12 @@ type TreeScope struct {
 	rootNode *Node
 	// document is set on a document's own scope only; see GetDocument.
 	document *Document
+
+	// Stylesheets and ParsedStylesheetsCache are for a shadow root what the
+	// Document fields of these names are for a document, which has its sheets
+	// there and leaves these empty.
+	Stylesheets            []StylesheetSource
+	ParsedStylesheetsCache any
 }
 
 // RootNode mirrors TreeScope::RootNode (core/dom/tree_scope.h:149 @

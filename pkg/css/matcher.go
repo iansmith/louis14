@@ -49,8 +49,14 @@ type matchContext struct {
 	// scope is the scoping root :scope matches (SelectorCheckingContext::
 	// scope, core/css/selector_checker.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an @scope activation's
-	// root, or nil for the document, where :scope is the root element.
+	// root, or nil for the document or shadow root of the sheet, where :scope
+	// is the document's root element.
 	scope *html.Node
+
+	// treeScope is the tree scope of the sheet the selector is in
+	// (SelectorCheckingContext::tree_scope, the same file); nil outside a
+	// sheet. In a shadow tree's, the selector does not go beyond the host.
+	treeScope *html.TreeScope
 }
 
 // Phase 17: MatchesSelector returns true if the node matches the complex selector
@@ -65,7 +71,13 @@ func MatchesSelector(node *html.Node, selector Selector) bool {
 // core/css/selector_checker.cc:3650-3660 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func MatchesSelectorInScope(node *html.Node, selector Selector, scope *html.Node) bool {
-	return matchesSelectorCtx(node, selector, matchContext{namespaces: selector.namespaces, scope: scope})
+	return matchesSelectorInTreeScope(node, selector, scope, nil)
+}
+
+// matchesSelectorInTreeScope is MatchesSelectorInScope for a selector of a
+// sheet in treeScope.
+func matchesSelectorInTreeScope(node *html.Node, selector Selector, scope *html.Node, treeScope *html.TreeScope) bool {
+	return matchesSelectorCtx(node, selector, matchContext{namespaces: selector.namespaces, scope: scope, treeScope: treeScope})
 }
 
 // parseNestedSelector parses one comma branch of a functional pseudo-class
@@ -229,14 +241,14 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 
 	case ChildCombinator:
 		// Match direct parent only
-		if parent := parentElement(node); parent != nil {
+		if parent := parentElement(node, ctx.treeScope); parent != nil {
 			return matchesCompoundSelector(parent, selector, prevPartIndex, ctx)
 		}
 		return false
 
 	case AdjacentSiblingCombinator:
 		// Match immediate previous sibling
-		prevSibling := getPreviousSibling(node)
+		prevSibling := previousSiblingElement(node, ctx.treeScope)
 		if prevSibling != nil {
 			return matchesCompoundSelector(prevSibling, selector, prevPartIndex, ctx)
 		}
@@ -252,6 +264,13 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 
 // matchesSelectorPart checks if a node matches a single selector part
 func matchesSelectorPart(node *html.Node, part SelectorPart, ctx matchContext) bool {
+	// The host of the shadow tree the selector is in is featureless: only
+	// :host and its like match it (SelectorChecker::CheckOne,
+	// core/css/selector_checker.cc:1497-1504 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which are not ported yet.
+	if isAtShadowHost(node, ctx.treeScope) {
+		return false
+	}
 	// Match the type / universal selector: local name, then namespace
 	// ("" = any). Mirrors Blink MatchesTagName / MatchesUniversalTagName
 	// (core/css/selector_checker.cc:147-177 @
@@ -356,7 +375,7 @@ func matchesAttributeSelector(node *html.Node, attr AttributeSelector) bool {
 
 // matchesAncestor checks if any ancestor matches the selector part
 func matchesAncestor(node *html.Node, selector Selector, partIndex int, ctx matchContext) bool {
-	for ancestor := parentElement(node); ancestor != nil; ancestor = parentElement(ancestor) {
+	for ancestor := parentElement(node, ctx.treeScope); ancestor != nil; ancestor = parentElement(ancestor, ctx.treeScope) {
 		if matchesCompoundSelector(ancestor, selector, partIndex, ctx) {
 			return true
 		}
@@ -366,7 +385,7 @@ func matchesAncestor(node *html.Node, selector Selector, partIndex int, ctx matc
 
 // matchesPreviousSibling checks if any previous sibling matches the selector part
 func matchesPreviousSibling(node *html.Node, selector Selector, partIndex int, ctx matchContext) bool {
-	for sibling := getPreviousSibling(node); sibling != nil; sibling = getPreviousSibling(sibling) {
+	for sibling := previousSiblingElement(node, ctx.treeScope); sibling != nil; sibling = getPreviousSibling(sibling) {
 		if matchesCompoundSelector(sibling, selector, partIndex, ctx) {
 			return true
 		}
