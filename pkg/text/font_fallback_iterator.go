@@ -10,7 +10,8 @@ import (
 
 // Chromium sources named in this file are @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b: Blink's under
-// third_party/blink/renderer/platform/fonts/, and ui/gfx/.
+// third_party/blink/renderer/platform/fonts/, and ui/gfx/. A bare :line is of
+// font_fallback_iterator.cc.
 
 // fallbackStage is FontFallbackIterator::FallbackStage
 // (font_fallback_iterator.h:72-80). Not ported: kFallbackPriorityFonts
@@ -337,10 +338,11 @@ var fontCoverageCache sync.Map
 // the spaces U+2000 to U+200A, U+202F and U+205F and for U+2011, still
 // count as the font's glyphs.
 //
-// A font that does not open, for want of a font slot, or does not shape
-// has a coverage nobody knows: it is taken to have c, so that it is handed
-// out and shaping with it finds out, as with a font of the list, and the
-// answer is not kept.
+// A font that does not open (openFont; for want of a font slot, say) or
+// does not shape has a coverage nobody knows: it is taken to have c, so
+// that it is handed out and shaping with it finds out, as with a font of
+// the list. The answer is not kept: it is not a fact of the font file, as
+// the kept ones are.
 func fontContainsCharacter(fontPath string, c rune) bool {
 	key := fontCoverageKey{fontPath, c}
 	if v, ok := fontCoverageCache.Load(key); ok {
@@ -374,8 +376,9 @@ func isNonCharacter(c rune) bool {
 // of the row genericFontFamilySettings has for c's script and then of the
 // rows of fallbackFonts in their order; "" when none has, and for a
 // private use character or a noncharacter
-// (FontCache::FallbackFontForCharacter, font_cache.cc:243-245). After ""
-// the iterator has the last resort font left (Next, :147-156).
+// (FontCache::FallbackFontForCharacter, font_cache.cc:242-244). After ""
+// the iterator has the last resort font left (Next,
+// font_fallback_iterator.cc:136-157).
 //
 // It stands where Blink has FontCache::FallbackFontForCharacter
 // (UniqueSystemFontForHintList, :279-281), which on Linux asks fontconfig
@@ -388,8 +391,9 @@ func isNonCharacter(c rune) bool {
 // font has it; a script without a font, Thai, has none (LOU-1203).
 //
 // Not ported: the regular face of the description's own family tried first
-// for a bold or italic description (FallbackOnStandardFontStyle, :79-87),
-// and synthetic bold and italic of the font found (:104-136).
+// for a bold or italic description (FallbackOnStandardFontStyle,
+// linux/font_cache_linux.cc:79-87), and synthetic bold and italic of the
+// font found (linux/font_cache_linux.cc:104-136).
 func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""

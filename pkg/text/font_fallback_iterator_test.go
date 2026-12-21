@@ -195,7 +195,7 @@ func TestFallbackFontForCharacterByCoverage(t *testing.T) {
 
 // A character no bundled font has a glyph for has no fallback font: there
 // is no Thai font. Nor has a private use character or a noncharacter
-// (FontCache::FallbackFontForCharacter, font_cache.cc:243-245 @ a9f50e52),
+// (FontCache::FallbackFontForCharacter, font_cache.cc:242-244 @ a9f50e52),
 // whatever the fonts have at it.
 func TestFallbackFontForCharacterNoFont(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
@@ -211,8 +211,8 @@ func TestFallbackFontForCharacterNoFont(t *testing.T) {
 
 // A font that does not open is taken to have the character, and the answer
 // is not kept: its coverage is not known, so it is handed out and shaping
-// with it finds out, as with a font of the list. A font slot may be free
-// the next time (openFont).
+// with it finds out, as with a font of the list. Only what is known of the
+// font file is kept.
 func TestFontContainsCharacterUnknownForFontThatDoesNotOpen(t *testing.T) {
 	missing := bundled("NoSuchFont-Regular.ttf")
 	if openFont(missing, kFallbackCoverageFontSize).FontID >= 0 {
