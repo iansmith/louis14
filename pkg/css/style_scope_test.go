@@ -1,6 +1,8 @@
 package css
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -444,5 +446,92 @@ func TestScopeLimitWithNestedPseudoElementApplies(t *testing.T) {
 				t.Errorf("#t color = %q, want green: @scope %s must apply", got, prelude)
 			}
 		})
+	}
+}
+
+// :visited matches no further than the first link on the way up from the
+// subject, and nothing across a combinator other than a descendant or child
+// one (SelectorChecker::MatchForRelation, core/css/selector_checker.cc:
+// 1079-1111 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the activations of
+// an @scope are computed the same way (EnsureActivations and
+// CalculateActivations, :3933-4047).
+func TestVisitedStopsAtFirstLink(t *testing.T) {
+	link := func(id string, children ...*html.Node) *html.Node {
+		return &html.Node{Type: html.ElementNode, TagName: "a", Attributes: map[string]string{"id": id, "href": ""}, Children: children}
+	}
+	span := &html.Node{Type: html.ElementNode, TagName: "span", Attributes: map[string]string{"id": "span"}}
+	inner := link("inner", span)
+	next := link("next")
+	outer := link("outer", inner, next)
+	body := &html.Node{Type: html.ElementNode, TagName: "body", Children: []*html.Node{outer}}
+	outer.Parent, inner.Parent, next.Parent, span.Parent = body, outer, outer, inner
+	nodes := map[string]*html.Node{"outer": outer, "inner": inner, "next": next, "span": span}
+
+	for _, tc := range []struct{ rule, want string }{
+		{`:visited { top: 0 }`, "inner next outer"},
+		{`:visited span { top: 0 }`, "span"},
+		{`:visited > span { top: 0 }`, "span"},
+		{`#outer:visited span { top: 0 }`, ""},
+		{`:visited :visited { top: 0 }`, ""},
+		{`:visited > :visited { top: 0 }`, ""},
+		{`#outer > :visited { top: 0 }`, "inner next"},
+		{`body :visited { top: 0 }`, "inner next outer"},
+		{`:visited + a { top: 0 }`, ""},
+		{`#inner + :visited { top: 0 }`, "next"},
+		// Beyond the first link :link matches any link.
+		{`:link { top: 0 }`, ""},
+		{`:link + a { top: 0 }`, "next"},
+		{`:not(:link) + a { top: 0 }`, ""},
+		{`:link > :visited { top: 0 }`, "inner next"},
+		{`:link span { top: 0 }`, "span"},
+		{`:is(:visited :visited) { top: 0 }`, ""},
+		{`:is(:visited) span { top: 0 }`, "span"},
+		{`#outer:is(:visited) span { top: 0 }`, ""},
+		{`@scope (:visited) { :scope { top: 0 } }`, "inner next outer"},
+		{`@scope (:visited) { :scope span { top: 0 } }`, "span"},
+		{`@scope (:visited) { :scope > :visited { top: 0 } }`, ""},
+		{`@scope (:visited) { :visited > :scope { top: 0 } }`, ""},
+		{`@scope (#inner) { :visited > :scope { top: 0 } }`, ""},
+		{`@scope (#outer) { :scope > :visited { top: 0 } }`, "inner next"},
+		{`@scope (body) to (:visited) { :scope a { top: 0 } }`, ""},
+		{`@scope (body) { @scope (#outer:visited) { span { top: 0 } } }`, ""},
+		{`@scope (#outer:visited) { @scope (a) { a { top: 0 } } }`, ""},
+	} {
+		sheet, err := ParseStylesheet(tc.rule, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// The frames, which cache the activations, of outer first.
+		outerFrame := newStyleScopeFrame(outer, nil)
+		innerFrame := newStyleScopeFrame(inner, outerFrame)
+		frames := map[string]*styleScopeFrame{"outer": outerFrame, "inner": innerFrame,
+			"next": newStyleScopeFrame(next, outerFrame), "span": newStyleScopeFrame(span, innerFrame)}
+		var matched []string
+		for _, id := range []string{"outer", "inner", "next", "span"} {
+			for i := range sheet.Rules {
+				if _, ok := matchRule(nodes[id], &sheet.Rules[i], &matchRequest{}, frames[id]); ok {
+					matched = append(matched, id)
+				}
+			}
+		}
+		slices.Sort(matched)
+		if got := strings.Join(matched, " "); got != tc.want {
+			t.Errorf("%s matches %q, want %q", tc.rule, got, tc.want)
+		}
+	}
+	// A pseudo-element's descendant combinator is no different.
+	for selector, want := range map[string]bool{
+		`:visited ::before`:       true, // #inner is the first link
+		`#inner:visited ::before`: true,
+		`#outer:visited ::before`: false,
+		`#outer:link ::before`:    true,
+	} {
+		sheet, err := ParseStylesheet(selector+` { content: "x" }`, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := HasPseudoElementRules(span, "before", []*Stylesheet{sheet}, 800, 600); got != want {
+			t.Errorf("%s matches %v, want %v", selector, got, want)
+		}
 	}
 }

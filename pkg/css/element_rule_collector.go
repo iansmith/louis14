@@ -114,6 +114,8 @@ type matchRequest struct {
 	// partNames are the element's names as a part in scope, when the rules
 	// are the ::part() ones (the part_names of CollectMatchingRules).
 	partNames *partNames
+	// visitedDisallowed is matchContext.visitedDisallowed at the subject.
+	visitedDisallowed bool
 }
 
 // beginAddingAuthorRulesForTreeScope starts the group of the next tree
@@ -224,6 +226,9 @@ func (r *pseudoStyleRequest) takes(rulePseudo string) (ofDescendants, ok bool) {
 // part of the selector, matched from the pseudo-element.
 func (c *elementRuleCollector) matchAncestors(rule *Rule, request *matchRequest) (Rule, bool) {
 	frame := c.frame
+	ancestorRequest := *request
+	// As matchesCompoundSelector and matchesAncestor do.
+	ancestorRequest.visitedDisallowed = isHyperlink(c.element)
 	for ancestor := parentElement(c.element, request.scope); ancestor != nil; ancestor = parentElement(ancestor, request.scope) {
 		// The frames go along the flat tree, which has every ancestor of the
 		// element that has a style, and more.
@@ -231,9 +236,10 @@ func (c *elementRuleCollector) matchAncestors(rule *Rule, request *matchRequest)
 		if ancestorFrame != nil {
 			frame = ancestorFrame
 		}
-		if matched, ok := matchRule(ancestor, rule, request, ancestorFrame); ok {
+		if matched, ok := matchRule(ancestor, rule, &ancestorRequest, ancestorFrame); ok {
 			return matched, true
 		}
+		ancestorRequest.visitedDisallowed = ancestorRequest.visitedDisallowed || isHyperlink(ancestor)
 	}
 	return Rule{}, false
 }
