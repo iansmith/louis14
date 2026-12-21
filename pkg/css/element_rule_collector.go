@@ -49,11 +49,11 @@ type elementRuleCollector struct {
 	// stop_at_first_match (element_rule_collector.h:256-269, same SHA),
 	// kept on the collector so that matchAuthorRules walks the same groups
 	// for the question as for the rules. Blink uses it for invalidation
-	// only (StyleEngine, core/css/style_engine.cc:2161); whether an element
-	// has rules for a pseudo-element it learns while collecting the
-	// element's own (MatchResult::SetHasPseudoElementStyle in DidMatchRule,
-	// element_rule_collector.cc:1376), where louis14 asks per
-	// pseudo-element (checkIfAnyPseudoElementRuleMatches).
+	// only (StyleEngine, core/css/style_engine.cc:2161, same SHA); whether
+	// an element has rules for a pseudo-element it learns while collecting
+	// the element's own (MatchResult::SetHasPseudoElementStyle in
+	// DidMatchRule, element_rule_collector.cc:1376, same SHA), where
+	// louis14 asks per pseudo-element (checkIfAnyPseudoElementRuleMatches).
 	stopAtFirstMatch bool
 	anyRuleMatched   bool
 
@@ -115,7 +115,9 @@ func (c *elementRuleCollector) beginAddingAuthorRulesForTreeScope() {
 }
 
 // clearMatchedRules empties the group being collected
-// (ElementRuleCollector::ClearMatchedRules).
+// (ElementRuleCollector::ClearMatchedRules,
+// core/css/element_rule_collector.cc:454-456 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (c *elementRuleCollector) clearMatchedRules() {
 	c.matchedRules = c.matchedRules[:0]
 }

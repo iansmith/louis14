@@ -59,7 +59,7 @@ func sectionDivP() (section, div, p *html.Node) {
 // what its selector matches, however deep, and not of the match itself.
 // ComputePseudoElementStyle, HasPseudoElementRules and HasScrollButtonStyle
 // all read such rules (a button's style from one is
-// TestComputePseudoElementStyle_ScrollButtonOfDescendants').
+// TestComputePseudoElementStyle_ScrollButtonOfDescendants).
 func TestCollectPseudoElementRules_OfDescendants(t *testing.T) {
 	sheets := []*Stylesheet{mustParseSheet(t, `
 		section ::before { content: "x" }
@@ -295,5 +295,54 @@ func TestCollectPseudoElementRules_CascadeAcrossSheets(t *testing.T) {
 	}
 	if got := pseudoContent(div, "after", sheets, 800, NewStyle()); got != `"last"` {
 		t.Errorf("::after content = %q, want \"last\": the later sheet wins", got)
+	}
+}
+
+// FindMatchingRules returns an empty list, not nil, when no rule matches.
+func TestFindMatchingRules_NoMatchIsEmptyNotNil(t *testing.T) {
+	div := &html.Node{Type: html.ElementNode, TagName: "div"}
+	if got := FindMatchingRules(div, mustParseSheet(t, `p { color: red }`, nil), 800, 600); got == nil || len(got) != 0 {
+		t.Errorf("FindMatchingRules = %#v, want an empty non-nil list", got)
+	}
+}
+
+// Each group of rules is sorted by itself and takes the next tree order:
+// a later group's rules follow an earlier group's whatever their
+// specificity, and collecting a group leaves the transferred ones alone
+// (ElementRuleCollector::SortAndTransferMatchedRules,
+// core/css/element_rule_collector.cc:1233-1274;
+// MatchResult::BeginAddingAuthorRulesForTreeScope and AddMatchedProperties,
+// core/css/resolver/match_result.cc:85-90 and :55; all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestElementRuleCollector_GroupsTakeTreeOrder(t *testing.T) {
+	div := &html.Node{Type: html.ElementNode, TagName: "div", Attributes: map[string]string{"class": "x"}}
+	c := elementRuleCollector{element: div, viewportWidth: 800, viewportHeight: 600}
+	for _, css := range []string{
+		`div.x { color: red } div { color: red }`,
+		`p { color: red }`, // a group with no match still takes a tree order
+		`div.x { color: red } div { color: red } .x { color: red }`,
+		`div.x { color: red } * { color: red }`,
+	} {
+		// One group, as a Match*Rules function of the resolver runs it.
+		c.beginAddingAuthorRulesForTreeScope()
+		c.clearMatchedRules()
+		c.collectMatchingRules(matchRequest{sheets: []*Stylesheet{mustParseSheet(t, css, nil)}})
+		c.sortAndTransferMatchedRules(nil)
+	}
+	type transferred struct {
+		selector  string
+		treeOrder uint16
+	}
+	want := []transferred{
+		{"div", 0}, {"div.x", 0},
+		{"div", 2}, {".x", 2}, {"div.x", 2},
+		{"*", 3}, {"div.x", 3},
+	}
+	var got []transferred
+	for _, rule := range c.result {
+		got = append(got, transferred{rule.Selector.Raw, rule.treeOrder})
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("transferred rules = %v, want %v", got, want)
 	}
 }

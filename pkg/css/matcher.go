@@ -1524,7 +1524,12 @@ func matchesReadWrite(node *html.Node) bool {
 // size, @container rules (there are no ancestor styles to evaluate them
 // against) and pseudo-element rules are left out.
 func FindMatchingRules(node *html.Node, stylesheet *Stylesheet, viewportWidth, viewportHeight float64) []Rule {
-	c := elementRuleCollector{element: node, viewportWidth: viewportWidth, viewportHeight: viewportHeight}
+	c := elementRuleCollector{
+		element:        node,
+		viewportWidth:  viewportWidth,
+		viewportHeight: viewportHeight,
+		matchedRules:   make([]Rule, 0), // the result is never nil
+	}
 	c.collectMatchingRules(matchRequest{sheets: []*Stylesheet{stylesheet}})
 	return c.matchedRules
 }
