@@ -11,7 +11,8 @@ import (
 )
 
 // parseShadowPage parses page and attaches to each host of shadows, by its
-// id, an open shadow root holding the given markup.
+// id and in order, an open shadow root holding the given markup. A host may
+// be in a shadow tree attached before it.
 func parseShadowPage(t *testing.T, page string, shadows ...[2]string) *html.Document {
 	t.Helper()
 	doc, err := html.Parse(page)
@@ -19,7 +20,7 @@ func parseShadowPage(t *testing.T, page string, shadows ...[2]string) *html.Docu
 		t.Fatal(err)
 	}
 	for _, shadow := range shadows {
-		root, message := doc.AttachShadow(doc.Root.ElementByID(shadow[0]), html.ShadowRootInit{Mode: "open"})
+		root, message := doc.AttachShadow(elementByIDInAnyScope(t, doc, shadow[0]), html.ShadowRootInit{Mode: "open"})
 		if message != "" {
 			t.Fatalf("AttachShadow(#%s): %s", shadow[0], message)
 		}
@@ -35,10 +36,33 @@ func parseShadowPage(t *testing.T, page string, shadows ...[2]string) *html.Docu
 	return doc
 }
 
+// elementByIDInAnyScope returns the element with the id in the document or
+// in one of its shadow trees.
+func elementByIDInAnyScope(t *testing.T, doc *html.Document, id string) *html.Node {
+	t.Helper()
+	if n := doc.Root.ElementByID(id); n != nil {
+		return n
+	}
+	for _, root := range doc.ShadowRoots() {
+		if n := root.GetElementByID(id); n != nil {
+			return n
+		}
+	}
+	t.Fatalf("no element with id %q", id)
+	return nil
+}
+
 // layoutTreeOfShadowPage returns the layout tree of the <body> of
 // parseShadowPage's document: "tag(children)" for an element and its text
 // for a text node, white space and anonymous boxes left out.
 func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) string {
+	t.Helper()
+	return dumpLayoutTree(shadowPageLayoutRoot(t, page, shadows...).Children())
+}
+
+// shadowPageLayoutRoot returns the layout tree of the <body> of
+// parseShadowPage's document.
+func shadowPageLayoutRoot(t *testing.T, page string, shadows ...[2]string) *LayoutInputNode {
 	t.Helper()
 	doc := parseShadowPage(t, page, shadows...)
 	builder := &LayoutTreeBuilder{
@@ -47,7 +71,7 @@ func layoutTreeOfShadowPage(t *testing.T, page string, shadows ...[2]string) str
 		viewportWidth: 800, viewportHeight: 600,
 		document: doc,
 	}
-	return dumpLayoutTree(builder.BuildLayoutTree(findDOMElement(doc.Root, byTag("body"))).Children())
+	return builder.BuildLayoutTree(findDOMElement(doc.Root, byTag("body")))
 }
 
 func dumpLayoutTree(nodes []*LayoutInputNode) string {
