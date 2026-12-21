@@ -68,7 +68,7 @@ func (r *customElementRegistry) define(call goja.FunctionCall) goja.Value {
 	const prefix = "Failed to execute 'define' on 'CustomElementRegistry': "
 	name := call.Argument(0).String()
 	constructor, _ := call.Argument(1).(*goja.Object)
-	if _, ok := goja.AssertConstructor(constructor); !ok {
+	if _, ok := goja.AssertConstructor(call.Argument(1)); !ok {
 		panic(r.ctx.vm.NewTypeError(prefix + "parameter 2 is not a constructor."))
 	}
 	if !html.CustomElementIsValidName(name) {
@@ -107,18 +107,29 @@ func (r *customElementRegistry) upgradeInserted(nodes []*html.Node) {
 	if r == nil || len(r.byName) == 0 {
 		return
 	}
-	for _, node := range slices.Clone(nodes) {
-		if r.ctx.doc.Root.IsShadowIncludingInclusiveAncestorOf(node) {
-			r.upgradeCandidates(node)
-		}
+	r.upgradeCandidates(slices.DeleteFunc(slices.Clone(nodes), func(node *html.Node) bool {
+		return !r.ctx.doc.Root.IsShadowIncludingInclusiveAncestorOf(node)
+	})...)
+}
+
+// upgradeClone upgrades the custom elements in a clone cloneNode has made of
+// node, unless node is of another document: a frame's, or the inert one of a
+// <template>'s contents.
+func (r *customElementRegistry) upgradeClone(node, clone *html.Node) {
+	root := node
+	for parent := root; parent != nil; parent = parent.ParentOrShadowHostNode() {
+		root = parent
+	}
+	if !root.IsTemplateContent() && (root == r.ctx.doc.Root || root.TreeScope() == nil) {
+		r.upgradeCandidates(clone)
 	}
 }
 
-// upgradeCandidates upgrades the elements of root's subtree that have a
+// upgradeCandidates upgrades the elements of the roots' subtrees that have a
 // definition, in shadow-including tree order (CollectCandidates, core/html/
 // custom/custom_element_registry.cc:381-408). They are collected first, as a
 // constructor may change the tree.
-func (r *customElementRegistry) upgradeCandidates(root *html.Node) {
+func (r *customElementRegistry) upgradeCandidates(roots ...*html.Node) {
 	if len(r.byName) == 0 {
 		return
 	}
@@ -130,7 +141,9 @@ func (r *customElementRegistry) upgradeCandidates(root *html.Node) {
 		}
 		node.ForEachShadowIncludingChild(collect)
 	}
-	collect(root)
+	for _, root := range roots {
+		collect(root)
+	}
 	for _, element := range candidates {
 		r.upgrade(element)
 	}
@@ -174,12 +187,37 @@ func (r *customElementRegistry) runConstructor(definition *customElementDefiniti
 		if errors.As(err, &interrupted) {
 			panic(interrupted)
 		}
-		if r.ctx.engine != nil {
-			r.ctx.engine.reportException(err)
-		}
+		r.reportException(err)
 		return nil
 	}
 	return result
+}
+
+func (r *customElementRegistry) reportException(err error) {
+	if r.ctx.engine != nil {
+		r.ctx.engine.reportException(err)
+	}
+}
+
+// constructorResultError is why createElement cannot return element, "" when
+// it can. Mirrors CustomElementDefinition::CheckConstructorResult
+// (core/html/custom/custom_element_definition.cc:49-100).
+func (r *customElementRegistry) constructorResultError(definition *customElementDefinition, element *html.Node) string {
+	switch {
+	case element == nil || element.Type != html.ElementNode:
+		return "TypeError: The result must implement HTMLElement interface"
+	case len(element.Attributes) != 0:
+		return "NotSupportedError: The result must not have attributes"
+	case len(element.Children) != 0:
+		return "NotSupportedError: The result must not have children"
+	case element.Parent != nil:
+		return "NotSupportedError: The result must not have a parent"
+	case element.NamespaceURI() != html.XHTMLNamespaceURI:
+		return "NotSupportedError: The result must have HTML namespace"
+	case element.TagName != definition.name:
+		return "NotSupportedError: The result must have the same localName"
+	}
+	return ""
 }
 
 // createElement returns a new element of a defined name, which its
@@ -193,12 +231,11 @@ func (r *customElementRegistry) createElement(tag string) goja.Value {
 		return nil
 	}
 	if result := r.runConstructor(definition, nil); result != nil {
-		if node := r.ctx.unwrapNode(result); node != nil && r.definitionFor(node) == definition && node.Parent == nil {
+		message := r.constructorResultError(definition, r.ctx.unwrapNode(result))
+		if message == "" {
 			return result
 		}
-		if r.ctx.engine != nil {
-			r.ctx.engine.reportException(errors.New("TypeError: The result of the custom element constructor must be an element of its name."))
-		}
+		r.reportException(errors.New(message))
 	}
 	failed := newElementNode(tag)
 	r.upgraded[failed] = true

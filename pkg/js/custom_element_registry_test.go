@@ -31,6 +31,24 @@ func TestCustomElementUpgrade(t *testing.T) {
 			document.importNode(d, true)`, "-;m6;"},
 		{"created", `customElements.define("x-b", A); var b = document.createElement("x-b"); log(b.hello() + "," + b.tagName);
 			var c = new A(); log(c.tagName + "," + c.parentNode); to.appendChild(b)`, "m;hello ,X-B;m;X-B,null;"},
+		{"created in a namespace", `customElements.define("x-b", A);
+			log(document.createElementNS("http://www.w3.org/1999/xhtml", "x-b").hello()); log(typeof document.createElementNS("http://www.w3.org/2000/svg", "x-b").hello)`,
+			"m;hello ;undefined;"},
+		{"cloned", `customElements.define("x-b", A); to.innerHTML = '<x-b id="6"></x-b>'; log(to.firstChild.cloneNode(true).hello());
+			log(typeof document.getElementById("t").content.cloneNode(true).firstChild.hello)`, "m6;m6;hello 6;undefined;"},
+		{"replacing", `customElements.define("x-b", class extends HTMLElement { constructor() { super(); log(this.parentNode.childNodes.length); } });
+			var d = document.createElement("div"); to.innerHTML = "<i></i>"; document.getElementById("1").remove();
+			var t = document.createElement("template"); t.innerHTML = "<x-b></x-b><x-b></x-b>";
+			to.firstChild.replaceWith(t.content.firstChild); to.replaceChild(t.content.firstChild, to.firstChild)`, "1;1;"},
+		{"several at once", `customElements.define("x-b", class extends HTMLElement { constructor() { super(); log(this.id); if (this.nextSibling) this.nextSibling.remove(); } });
+			var t = document.createElement("template"); t.innerHTML = '<x-b id="6"></x-b><x-b id="7"></x-b>'; to.append(t.content)`, "6;7;"},
+		{"properties", `customElements.define("x-b", class extends HTMLElement {
+				constructor() { super(); this.value = 5; this.data = [1]; this.name = "n"; this.type = "t"; this.content = {}; }
+				get src() { return "src"; } set poster(v) { log("poster " + v); } });
+			var b = document.createElement("x-b"); b.poster = 1;
+			log([b.value, b.data.length, b.name, b.type, typeof b.content, b.src].join());
+			b.foo = 1; log(["foo" in b, b.hasOwnProperty("foo"), Object.keys(b).indexOf("foo") >= 0, delete b.foo, "foo" in b, b.foo].join())`,
+			"poster 1;5,1,n,t,object,src;true,true,true,true,false,;"},
 		{"a nested definition", `class B extends HTMLElement { constructor() { super(); this.attachShadow({mode: "open"}).innerHTML = '<x-c id="7"></x-c>'; log("b"); } }
 			to.innerHTML = "<x-b></x-b>"; customElements.define("x-c", A); customElements.define("x-b", B)`, "m7;b;"},
 		{"SVG and other elements", `to.innerHTML = '<svg><x-b id="8"></x-b></svg><x-bb id="9"></x-bb>'; customElements.define("x-b", A)`, ""},
@@ -56,13 +74,15 @@ func TestCustomElementErrors(t *testing.T) {
 		err(function() { customElements.define("nohyphen", A); });
 		err(function() { customElements.define("x-A", A); });
 		err(function() { customElements.define("x-a", {}); });
+		err(function() { customElements.define("x-a", "A"); });
+		err(function() { customElements.define("x-a"); });
 		err(function() { customElements.define("x-a", A); });
 		err(function() { customElements.define("x-a", B); });
 		err(function() { customElements.define("x-b", A); });
 		log(customElements.get("x-a") === A);
 		log(customElements.get("x-b") === undefined);
 	`)
-	if want := "TypeError;TypeError;TypeError;SyntaxError;SyntaxError;TypeError;ok;NotSupportedError;NotSupportedError;true;true;"; got != want {
+	if want := "TypeError;TypeError;TypeError;SyntaxError;SyntaxError;TypeError;TypeError;TypeError;ok;NotSupportedError;NotSupportedError;true;true;"; got != want {
 		t.Errorf("got  %s\nwant %s", got, want)
 	}
 }
@@ -76,12 +96,13 @@ func TestCustomElementConstructorThrows(t *testing.T) {
 		customElements.define("x-a", class extends HTMLElement { constructor() { super(); if (++n == 1) throw new Error("no"); } });
 		document.body.append(document.querySelector("x-a"));
 		customElements.define("x-b", class extends HTMLElement { constructor() { return document.createElement("p"); } });
-		log.append(n + "," + document.createElement("x-b").tagName);
+		customElements.define("x-c", class extends HTMLElement { constructor() { super(); this.innerHTML = "<p></p>"; } });
+		log.append(n + "," + document.createElement("x-b").tagName + "," + document.createElement("x-c").childNodes.length);
 	`)
 	if err := New().Execute(doc); err == nil {
 		t.Error("the exception was not reported")
 	}
-	if got := getTextContent(doc.Root.ElementByID("log")); got != "2,X-B" {
+	if got := getTextContent(doc.Root.ElementByID("log")); got != "2,X-B,0" {
 		t.Errorf("got %q", got)
 	}
 }

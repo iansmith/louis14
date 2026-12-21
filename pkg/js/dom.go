@@ -1,6 +1,7 @@
 package js
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -252,19 +253,19 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	})
 
 	newElement := func(tag string) goja.Value {
-		return ctx.elementProxy(newElementNode(strings.ToLower(tag)))
-	}
-	docObj.Set("createElement", func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) == 0 {
-			panic(vm.NewTypeError("Failed to execute 'createElement' on 'Document': 1 argument required"))
-		}
-		tag := strings.ToLower(call.Arguments[0].String())
+		tag = strings.ToLower(tag)
 		if doc == ctx.doc {
 			if element := ctx.customElements.createElement(tag); element != nil {
 				return element
 			}
 		}
-		return newElement(tag)
+		return ctx.elementProxy(newElementNode(tag))
+	}
+	docObj.Set("createElement", func(call goja.FunctionCall) goja.Value {
+		if len(call.Arguments) == 0 {
+			panic(vm.NewTypeError("Failed to execute 'createElement' on 'Document': 1 argument required"))
+		}
+		return newElement(call.Arguments[0].String())
 	})
 	// createElementNS(namespaceURI, qualifiedName): the element takes the
 	// namespace (Document::createElementNS, core/dom/document.cc @
@@ -280,8 +281,12 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if i := strings.IndexByte(qname, ':'); i >= 0 {
 			qname = qname[i+1:]
 		}
+		ns := call.Arguments[0]
+		if ns.String() == html.XHTMLNamespaceURI {
+			return newElement(qname)
+		}
 		el := newElementNode(strings.ToLower(qname))
-		if ns := call.Arguments[0]; !goja.IsNull(ns) && !goja.IsUndefined(ns) {
+		if !goja.IsNull(ns) && !goja.IsUndefined(ns) {
 			el.SetNamespaceURI(ns.String())
 		}
 		return ctx.elementProxy(el)
@@ -309,16 +314,15 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		}
 		clone := ctx.cloneNode(node, call.Argument(1).ToBoolean(),
 			"The node provided is a shadow root, which may not be imported.")
-		ctx.customElements.upgradeCandidates(ctx.unwrapNode(clone))
+		if doc == ctx.doc {
+			ctx.customElements.upgradeCandidates(ctx.unwrapNode(clone))
+		}
 		return clone
 	})
 }
 
 // cloneNode is what cloneNode and importNode return for node, a shadow root
-// throwing a NotSupportedError with shadowRootMessage. The custom elements in
-// a clone that cloneNode makes are upgraded when it is inserted; Blink
-// upgrades them at once, unless they are of a template document, which is not
-// modelled here.
+// throwing a NotSupportedError with shadowRootMessage.
 func (ctx *domContext) cloneNode(node *html.Node, deep bool, shadowRootMessage string) goja.Value {
 	if node.IsShadowRoot() {
 		ctx.throwNamedError("NotSupportedError", shadowRootMessage)
@@ -472,6 +476,12 @@ type elementAccessor struct {
 func (e *elementAccessor) Get(key string) goja.Value {
 	vm := e.ctx.vm
 
+	if v, ok := e.expandos[key]; ok {
+		return v
+	}
+	if e.lacksMember(key) {
+		return nil // the lookup goes on to the prototype
+	}
 	if e.node.IsHTMLCanvasElement() {
 		if v, ok := e.canvasGet(key); ok {
 			return v
@@ -854,7 +864,9 @@ func (e *elementAccessor) Get(key string) goja.Value {
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			// Node::cloneNode (core/dom/node.cc:1355-1358 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			return e.ctx.cloneNode(e.node, call.Argument(0).ToBoolean(), "ShadowRoot nodes are not clonable.")
+			clone := e.ctx.cloneNode(e.node, call.Argument(0).ToBoolean(), "ShadowRoot nodes are not clonable.")
+			e.ctx.customElements.upgradeClone(e.node, e.ctx.unwrapNode(clone))
+			return clone
 		})
 	case "contains":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
@@ -1147,14 +1159,13 @@ func (e *elementAccessor) Get(key string) goja.Value {
 			return vm.NewDynamicObject(anim)
 		})
 	}
-	if v, ok := e.expandos[key]; ok {
-		return v
-	}
-	// Not a member: the lookup goes on to the prototype.
-	return nil
+	return nil // not a member: the lookup goes on to the prototype
 }
 
 func (e *elementAccessor) Set(key string, val goja.Value) bool {
+	if _, ok := e.expandos[key]; ok || e.lacksMember(key) {
+		return e.setExpando(key, val)
+	}
 	if e.node.IsHTMLCanvasElement() {
 		if ok := e.canvasSet(key, val); ok {
 			return true
@@ -1310,6 +1321,11 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 	if e.Has(key) {
 		return false // read only, or not ported
 	}
+	return e.setExpando(key, val)
+}
+
+// setExpando sets a property of script's own on the wrapper.
+func (e *elementAccessor) setExpando(key string, val goja.Value) bool {
 	if e.expandos == nil {
 		e.expandos = map[string]goja.Value{}
 	}
@@ -1324,37 +1340,13 @@ func (e *elementAccessor) Has(key string) bool {
 	if e.node.IsShadowRoot() {
 		return slices.Contains(documentFragmentMembers, key)
 	}
+	if _, ok := e.expandos[key]; ok {
+		return true
+	}
+	if known, has := e.interfaceMember(key); known {
+		return has
+	}
 	switch key {
-	case "dataset":
-		return e.node.Type == html.ElementNode
-	case "select":
-		return hasSelectMethod(e.node)
-	case "transform":
-		return hasSVGTransformAttribute(e.node)
-	// Members of one interface, not of every node: an event handler
-	// content attribute's scope (compileContentAttributeHandler) and `in`
-	// tell an element that has the member from one that does not.
-	case "splitText", "appendData", "insertData":
-		return e.node.Type == html.TextNode
-	case "data":
-		return e.node.Type == html.TextNode || e.isHTMLElement("object")
-	case "sheet":
-		return e.isHTMLElement("style", "link")
-	case "poster":
-		return e.isHTMLElement("video")
-	case "src":
-		return e.isHTMLElement("img", "script", "iframe", "frame", "embed", "source", "track", "video", "audio", "input")
-	case "type":
-		return e.isHTMLElement("a", "button", "embed", "fieldset", "input", "li", "link", "object", "ol", "output", "param",
-			"script", "select", "source", "style", "textarea", "ul")
-	case "value":
-		return e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
-	case "content":
-		return e.isHTMLElement("template")
-	case "contentDocument":
-		return e.isHTMLElement("iframe", "frame", "object", "embed")
-	case "contentWindow":
-		return e.isHTMLElement("iframe", "frame", "object")
 	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
@@ -1376,6 +1368,55 @@ func (e *elementAccessor) Has(key string) bool {
 		return true
 	}
 	return false
+}
+
+// interfaceMember reports whether key is a member of some nodes' interfaces
+// and not of every node's, and whether this node's is one of them.
+func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
+	switch key {
+	case "dataset":
+		return true, e.node.Type == html.ElementNode
+	case "select":
+		return true, hasSelectMethod(e.node)
+	case "transform":
+		return true, hasSVGTransformAttribute(e.node)
+	// Members of one interface, not of every node: an event handler
+	// content attribute's scope (compileContentAttributeHandler) and `in`
+	// tell an element that has the member from one that does not.
+	case "splitText", "appendData", "insertData":
+		return true, e.node.Type == html.TextNode
+	case "data":
+		return true, e.node.Type == html.TextNode || e.isHTMLElement("object")
+	case "sheet":
+		return true, e.isHTMLElement("style", "link")
+	case "poster":
+		return true, e.isHTMLElement("video")
+	case "src":
+		return true, e.isHTMLElement("img", "script", "iframe", "frame", "embed", "source", "track", "video", "audio", "input")
+	case "type":
+		return true, e.isHTMLElement("a", "button", "embed", "fieldset", "input", "li", "link", "object", "ol", "output", "param",
+			"script", "select", "source", "style", "textarea", "ul")
+	case "value":
+		return true, e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
+	case "content":
+		return true, e.isHTMLElement("template")
+	case "contentDocument":
+		return true, e.isHTMLElement("iframe", "frame", "object", "embed")
+	case "contentWindow":
+		return true, e.isHTMLElement("iframe", "frame", "object")
+	case "media":
+		return true, e.isHTMLElement("link", "meta", "source", "style")
+	case "name":
+		return true, e.node.IsHTMLSlotElement()
+	}
+	return false, false
+}
+
+// lacksMember reports whether key is a member of other HTML elements and not
+// of this one: a property of that name is script's own.
+func (e *elementAccessor) lacksMember(key string) bool {
+	known, has := e.interfaceMember(key)
+	return known && !has && e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI
 }
 
 // isHTMLElement reports whether the node is an HTML element with one of
@@ -1436,7 +1477,8 @@ func newElementNode(tag string) *html.Node {
 }
 
 func (e *elementAccessor) Delete(key string) bool {
-	return false
+	delete(e.expandos, key)
+	return !e.Has(key)
 }
 
 func (e *elementAccessor) Keys() []string {
@@ -1465,7 +1507,7 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "content", "contentDocument", "contentWindow"} {
-		if e.Has(key) {
+		if _, has := e.interfaceMember(key); has {
 			keys = append(keys, key)
 		}
 	}
@@ -1478,6 +1520,8 @@ func (e *elementAccessor) Keys() []string {
 	if hasSelectMethod(e.node) {
 		keys = append(keys, "select")
 	}
+	keys = slices.AppendSeq(keys, maps.Keys(e.expandos))
+	slices.Sort(keys[len(keys)-len(e.expandos):])
 	return keys
 }
 

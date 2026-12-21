@@ -45,12 +45,20 @@ func (ctx *domContext) convertNodeUnionsIntoNodes(parent *html.Node, args []goja
 	return nodes
 }
 
-// insertNodesBefore inserts nodes, in order, before ref (nil appends).
+// insertNodesBefore inserts nodes, in order, before ref (nil appends), and
+// upgrades the custom elements in them.
 func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
+	insertNodesBefore(parent, nodes, ref)
+	ctx.customElements.upgradeInserted(nodes)
+}
+
+// insertNodesBefore is domContext.insertNodesBefore without the upgrades,
+// for a caller that has more of the tree to change first: a constructor runs
+// when the DOM operation is done (CEReactionsScope).
+func insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
 	for _, n := range nodes {
 		parent.InsertBefore(n, ref)
 	}
-	ctx.customElements.upgradeInserted(nodes)
 }
 
 // appendChildFn returns a JS function that implements node.appendChild(child).
@@ -207,10 +215,12 @@ func (e *elementAccessor) replaceWithFn() func(call goja.FunctionCall) goja.Valu
 		}
 		parent := e.node.Parent
 		// Insert all new nodes before this one
-		e.ctx.insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), e.node)
+		nodes := e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments)
+		insertNodesBefore(parent, nodes, e.node)
 		// Remove this node
 		e.ctx.doc.NotifyNodeDetached(e.node)
 		parent.RemoveChild(e.node)
+		e.ctx.customElements.upgradeInserted(nodes)
 		return goja.Undefined()
 	}
 }
@@ -227,9 +237,11 @@ func (e *elementAccessor) replaceChildFn() func(call goja.FunctionCall) goja.Val
 			return goja.Undefined()
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
-		e.ctx.insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), oldChild)
+		nodes := e.ctx.collectChildrenAndRemoveFromOldParent(newChild)
+		insertNodesBefore(e.node, nodes, oldChild)
 		e.ctx.doc.NotifyNodeDetached(oldChild)
 		e.node.RemoveChild(oldChild)
+		e.ctx.customElements.upgradeInserted(nodes)
 		return e.ctx.elementProxy(oldChild)
 	}
 }
