@@ -200,8 +200,8 @@ func NewTreeScopeCounterStyleMaps(documentSheets []*Stylesheet, viewportWidth, v
 // (core/css/style_engine.cc:4749-4771 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the counter style name refers
 // to in scope, looked up in the author map of scope or of the nearest scope
-// around it that has one. A nil scope, an element of a detached subtree,
-// is taken for the document's.
+// around it that has one. scope is the one of the declaration that gave the
+// name (Style.ListStyleTypeTreeScope); nil is taken for the document's.
 func (s *TreeScopeCounterStyleMaps) FindCounterStyleAcrossScopes(name string, scope *html.TreeScope) *CounterStyle {
 	return s.nearestAuthorCounterStyleMap(scope).FindCounterStyleAcrossScopes(name)
 }

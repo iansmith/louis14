@@ -310,6 +310,21 @@ type Style struct {
 	// currentAnimations holds ComputedStyle's HasCurrent*Animation bits
 	// that are compositing reasons, set by applyCSSAnimations.
 	currentAnimations currentAnimationFlags
+
+	// listStyleTypeTreeScope and contentTreeScope are the tree scopes the
+	// counter style names of list-style-type and of content's counter()
+	// and counters() are looked up from: the scope of the declaration that
+	// gave the value (ListStyleTypeData::GetTreeScope, core/style/
+	// list_style_type_data.h:58, and CounterContentData, core/css/properties/
+	// longhands/longhands_custom.cc:3293-3296 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), inherited with the value.
+	// nil when no author rule gave it: for a UA rule Blink has no scope
+	// and for a presentational hint the document's (StyleCascade::
+	// GetTreeScope, core/css/resolver/style_cascade.cc:3076-3085), and
+	// louis14 takes nil for the document's, since the names UA rules use
+	// are the ones no @counter-style rule can define.
+	listStyleTypeTreeScope *html.TreeScope
+	contentTreeScope       *html.TreeScope
 }
 
 // currentAnimationFlags is the set of properties a current or in-effect CSS
@@ -435,6 +450,8 @@ func (s *Style) Clone() *Style {
 	dst.transformOrigin = s.transformOrigin
 	dst.independent = s.independent
 	dst.currentAnimations = s.currentAnimations
+	dst.listStyleTypeTreeScope = s.listStyleTypeTreeScope
+	dst.contentTreeScope = s.contentTreeScope
 	return dst
 }
 
@@ -7610,6 +7627,7 @@ func CreateAnonymousStyleWithDisplay(parent *Style, display string) *Style {
 		for prop, val := range parent.Properties {
 			if inheritableProperties[prop] || strings.HasPrefix(prop, "--") {
 				s.Properties[prop] = val
+				inheritComputedValue(s, parent, prop)
 			}
 		}
 		// SetUnicodeBidi(parent_style.GetUnicodeBidi()) (:3611). Absent on
@@ -9755,12 +9773,17 @@ func (s *Style) applyTransformConversions() {
 }
 
 // inheritComputedValue copies the parent's computed value for a property
-// whose computed value is not its text, after `inherit` copied the text:
-// the child takes the parent's absolutized lengths, not its specified em
-// (Blink's StyleBuilder ApplyInherit copies ComputedStyle::Transform() /
-// GetTransformOrigin()).
+// whose computed value is not its text, after inheritance or `inherit`
+// copied the text: the child takes the parent's absolutized lengths, not its
+// specified em (Blink's StyleBuilder ApplyInherit copies
+// ComputedStyle::Transform() / GetTransformOrigin()), and the tree scope of
+// a counter style name with the name.
 func inheritComputedValue(style, parentStyle *Style, property string) {
 	switch property {
+	case "list-style-type":
+		style.listStyleTypeTreeScope = parentStyle.listStyleTypeTreeScope
+	case "content":
+		style.contentTreeScope = parentStyle.contentTreeScope
 	case "transform":
 		style.transform = &computedTransform{ops: parentStyle.Transform(), source: style.Properties[property], inherited: true}
 	case "transform-origin":
@@ -10983,6 +11006,14 @@ const (
 	ListStyleTypeDisclosureOpen   ListStyleType = "disclosure-open"
 	ListStyleTypeDisclosureClosed ListStyleType = "disclosure-closed"
 )
+
+// ListStyleTypeTreeScope returns the tree scope the counter style name of
+// list-style-type is looked up from; nil is the document's. See the field.
+func (s *Style) ListStyleTypeTreeScope() *html.TreeScope { return s.listStyleTypeTreeScope }
+
+// ContentTreeScope is ListStyleTypeTreeScope for the counter style names of
+// content's counter() and counters().
+func (s *Style) ContentTreeScope() *html.TreeScope { return s.contentTreeScope }
 
 // GetListStyleType returns the list-style-type value (default: disc): a
 // <string>'s value with its quotes stripped and its escapes decoded (so
