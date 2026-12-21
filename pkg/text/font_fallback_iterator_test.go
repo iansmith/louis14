@@ -3,6 +3,7 @@ package text
 import (
 	"path/filepath"
 	"reflect"
+	"slices"
 	"testing"
 
 	"louis14/pkg/css"
@@ -155,19 +156,132 @@ func standardAndFixedLists() (standard, fixed *FontFallbackList) {
 		fc.newFontFallbackList("monospace", weightOf(700), true, false, true, css.FontSynthesisStyleAuto)
 }
 
-// The fallback font is the font the script table has for the character's
-// script, the fixed one, Liberation Mono, for a monospace font; a script
-// without a row has the row of Common (FontSelector::FamilyNameFromSettings,
-// font_selector.cc:72-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A character the font of the Common row has a glyph for falls back to it,
+// the fixed one, Liberation Mono, for a monospace font: the row of the
+// character's script comes first, a script without a row has the row of
+// Common (FontSelector::FamilyNameFromSettings, font_selector.cc:72-87 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFallbackFontForCharacter(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
-	for _, c := range []rune{'a', '\u03B1', '\u2192', '\u0E01'} {
+	for _, c := range []rune{'a', '\u03B1', '\u2192'} {
 		if got := standard.fallbackFontForCharacter(c); got != bundled("LiberationSerif-Regular.ttf") {
 			t.Errorf("fallback for %U = %q, want Liberation Serif", c, got)
 		}
 		if got := fixed.fallbackFontForCharacter(c); got != bundled("LiberationMono-Bold.ttf") {
 			t.Errorf("monospace bold fallback for %U = %q, want bold Liberation Mono", c, got)
 		}
+	}
+}
+
+// The fallback font is the first font of the table that has a glyph for
+// the character, as fontconfig gives Chrome the first font of its sorted
+// set whose charset has it (gfx::CachedFontSet::GetFallbackFontForChar,
+// ui/gfx/font_fallback_linux.cc:441-451 @ a9f50e52): CJK punctuation and
+// fullwidth Latin are of the Common and Latin scripts, Bopomofo has no row,
+// and Liberation has none of them. U+3000 is not in Liberation either,
+// though HarfBuzz shapes it there with the space glyph.
+func TestFallbackFontForCharacterByCoverage(t *testing.T) {
+	standard, fixed := standardAndFixedLists()
+	want := bundled("NotoSansCJKsc-Regular.otf")
+	for _, c := range []rune{'\uFF0C', '\u300A', '\uFF21', '\u3105', kIdeographicSpace} {
+		if got := standard.fallbackFontForCharacter(c); got != want {
+			t.Errorf("fallback for %U = %q, want Noto Sans CJK SC", c, got)
+		}
+		if got := fixed.fallbackFontForCharacter(c); got != want {
+			t.Errorf("monospace bold fallback for %U = %q, want Noto Sans CJK SC", c, got)
+		}
+	}
+}
+
+// A character no bundled font has a glyph for has no fallback font: there
+// is no Thai font. Nor has a private use character or a noncharacter
+// (FontCache::FallbackFontForCharacter, font_cache.cc:242-244 @ a9f50e52),
+// whatever the fonts have at it.
+func TestFallbackFontForCharacterNoFont(t *testing.T) {
+	standard, fixed := standardAndFixedLists()
+	for _, c := range []rune{'\u0E01', '\uE000', '\U000F0000', '\uFFFE', '\uFDD0'} {
+		if got := standard.fallbackFontForCharacter(c); got != "" {
+			t.Errorf("fallback for %U = %q, want none", c, got)
+		}
+		if got := fixed.fallbackFontForCharacter(c); got != "" {
+			t.Errorf("monospace bold fallback for %U = %q, want none", c, got)
+		}
+	}
+}
+
+// A font that does not open is taken to have the character, and the answer
+// is not kept: its coverage is not known, so it is handed out and shaping
+// with it finds out, as with a font of the list. Only what is known of the
+// font file is kept.
+func TestFontContainsCharacterUnknownForFontThatDoesNotOpen(t *testing.T) {
+	missing := bundled("NoSuchFont-Regular.ttf")
+	if openFont(missing, kFallbackCoverageFontSize).FontID >= 0 {
+		t.Fatal("test premise: the font does not open")
+	}
+	if !fontContainsCharacter(missing, 'a') {
+		t.Error("a font that does not open has no glyph for a, want unknown: taken to have it")
+	}
+	if _, kept := fontCoverageCache.Load(fontCoverageKey{missing, 'a'}); kept {
+		t.Error("the answer for a font that does not open is kept")
+	}
+}
+
+// A font has a character when shaping it alone gives no .notdef glyph: a
+// lone Khmer vowel sign is set on a dotted circle, which Liberation Serif
+// has, with .notdef for the sign, which it has not.
+func TestFontContainsCharacterEveryGlyph(t *testing.T) {
+	serif := bundled("LiberationSerif-Regular.ttf")
+	if GlyphForCharacter(serif, kFallbackCoverageFontSize, '\u25CC') == 0 {
+		t.Fatal("test premise: Liberation Serif has U+25CC")
+	}
+	if fontContainsCharacter(serif, '\u17B6') {
+		t.Error("Liberation Serif has U+17B6, want not: it has no Khmer")
+	}
+}
+
+// CJK punctuation is set in the CJK font, on its own and before an
+// ideograph: on its own it is the hint character, and only the CJK font
+// has it; before an ideograph the ideograph is the hint (ChooseHintIndex,
+// :242-262).
+func TestFontShapeCJKPunctuationFallsBackByCoverage(t *testing.T) {
+	f := DefaultFontConfig().NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	noto := bundled("NotoSansCJKsc-Regular.otf")
+	for _, s := range []string{"\uFF0C", "\uFF0C\u4EBA"} {
+		r := f.Shape(s, nil, 20, nil)
+		if got, want := runFonts(r), []string{noto}; !slices.Equal(got, want) {
+			t.Errorf("run fonts of %q = %v, want %v", s, got, want)
+		}
+		if ids := glyphIDs(r); slices.Contains(ids, 0) {
+			t.Errorf("%q has a .notdef glyph: %v", s, ids)
+		}
+	}
+}
+
+// The hint character of a Thai character and an ideograph is the Thai one,
+// the first with a script of its own (HarfBuzzShaper::CollectFallbackHintChars
+// stops there, shaping/harfbuzz_shaper.cc:837-840 @ a9f50e52). No font has
+// it, so system fallback is over for this shaping: the last resort font
+// follows and then the first font again (Next, :136-157), and the ideograph
+// is .notdef too, though the CJK font has it. That is Blink's behaviour
+// where no Thai font is installed, and louis14's before the fallback font
+// was chosen by coverage: this test keeps it so.
+func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
+	f := DefaultFontConfig().NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	serif := bundled("LiberationSerif-Regular.ttf")
+	want := []string{
+		serif,
+		bundled("LiberationSans-Regular.ttf"), // the last resort font
+		serif,                                 // first candidate, for .notdef
+	}
+	if got := nextPaths(f.CreateFontFallbackIterator(), "\u0E01"); !slices.Equal(got, want) {
+		t.Errorf("fonts = %v\nwant    %v", got, want)
+	}
+	r := f.Shape("\u0E01\u4EBA", nil, 20, nil)
+	if got, want := runFonts(r), []string{serif}; !slices.Equal(got, want) {
+		t.Errorf("run fonts = %v, want %v", got, want)
+	}
+	if got, want := glyphIDs(r), []uint32{0, 0}; !slices.Equal(got, want) {
+		t.Errorf("glyphs = %v, want .notdef twice", got)
 	}
 }
 
