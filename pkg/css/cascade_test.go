@@ -547,6 +547,35 @@ func TestSVGVectorEffectAttrMapsToCSS(t *testing.T) {
 	}
 }
 
+// text-anchor is an inherited presentation attribute with the keywords
+// start, middle and end and the initial value start (css_properties.json5:
+// 6162-6171 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; SVGElement::
+// CssPropertyIdForSVGAttributeName, core/svg/svg_element.cc:326-386). An
+// attribute value is parsed as a declaration's is, so an invalid one is
+// dropped (AddPropertyToPresentationAttributeStyle, svg_element.cc:547-592).
+func TestSVGTextAnchorAttrMapsToCSS(t *testing.T) {
+	styles := cascadeHTML(t, `<svg>
+<text id="initial"/>
+<text id="attribute" text-anchor="middle"><tspan id="child"/></text>
+<g style="text-anchor: end"><text><tspan id="grandchild"/></text>
+<text id="declared" text-anchor="middle" style="text-anchor: start"/>
+<text id="all" style="all: initial"/>
+<text id="upper" text-anchor="MIDDLE"/>
+<text id="invalid-attribute" text-anchor="center"/>
+<text id="invalid-declared" text-anchor="middle" style="text-anchor: center"/>
+</g>
+</svg>`, nil)
+	for id, want := range map[string]string{
+		"initial": "", "attribute": "middle", "child": "middle",
+		"grandchild": "end", "declared": "start", "all": "start",
+		"upper": "middle", "invalid-attribute": "end", "invalid-declared": "middle",
+	} {
+		if got, _ := styleByID(t, styles, id).Get("text-anchor"); got != want {
+			t.Errorf("#%s: text-anchor = %q, want %q", id, got, want)
+		}
+	}
+}
+
 // TestSVGLengthAttrToCSS covers the bare-number conversion and the rejection of
 // values that are not valid CSS lengths. strconv.ParseFloat parses "Inf"/
 // "Infinity", so without the math.IsInf guard width="Infinity" would become the
