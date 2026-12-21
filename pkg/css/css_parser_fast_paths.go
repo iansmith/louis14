@@ -13,6 +13,7 @@ import (
 var keywordPropertyValues = map[string][]string{
 	"caret-shape":           {"auto", "bar", "block", "underscore"},                                                                // :1191-1194
 	"font-variant-position": {string(FontVariantPositionNormal), string(FontVariantPositionSub), string(FontVariantPositionSuper)}, // :1599-1601
+	"text-anchor":           textAnchorKeywords[:],                                                                                 // :1406-1408
 	"vector-effect":         vectorEffectKeywords[:],                                                                               // :1449-1451
 }
 

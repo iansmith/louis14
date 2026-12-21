@@ -50,3 +50,20 @@ func TestKeywordPropertyValues_Supports(t *testing.T) {
 		}
 	}
 }
+
+// GetTextAnchor is the computed text-anchor, start when the property is
+// not set (css_properties.json5:6162-6171 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestGetTextAnchor(t *testing.T) {
+	for decl, want := range map[string]ETextAnchor{
+		"":                                      TextAnchorStart,
+		"text-anchor: start":                    TextAnchorStart,
+		"text-anchor: MIDDLE":                   TextAnchorMiddle,
+		"text-anchor: end":                      TextAnchorEnd,
+		"text-anchor: end; text-anchor: center": TextAnchorEnd,
+	} {
+		if got := ParseInlineStyle(decl, nil).GetTextAnchor(); got != want {
+			t.Errorf("%q: GetTextAnchor() = %v, want %v", decl, got, want)
+		}
+	}
+}

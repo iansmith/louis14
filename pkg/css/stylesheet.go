@@ -3383,6 +3383,7 @@ var supportedCSSProperties = map[string]struct{}{
 	"will-change":          {},
 	"isolation":            {},
 	"vector-effect":        {},
+	"text-anchor":          {},
 	// Flexbox
 	"flex": {}, "flex-direction": {}, "flex-wrap": {}, "flex-flow": {},
 	"flex-grow": {}, "flex-shrink": {}, "flex-basis": {},
