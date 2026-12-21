@@ -55,9 +55,9 @@ func (n *Node) slotAssignmentRoot() *ShadowRoot {
 }
 
 // AssignedSlot returns the slot n is assigned to, or nil: n is not a shadow
-// host's child, the host's shadow tree has no slot for it, or the host's
-// root has had no slot assignment yet. Mirrors Node::
-// AssignedSlotWithoutRecalc (core/dom/node.cc:3580-3588 @
+// host's child, the host's shadow tree has no slot for it, the slot is no
+// longer in that shadow tree, or the host's root has had no slot assignment
+// yet. Mirrors Node::AssignedSlotWithoutRecalc (core/dom/node.cc:3580-3588 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // The answer is the latest slot assignment's. Blink's Node::AssignedSlot
@@ -69,15 +69,23 @@ func (n *Node) AssignedSlot() *Node {
 	if n.flatTreeNodeData == nil || n.slotAssignmentRoot() == nil {
 		return nil
 	}
-	return n.flatTreeNodeData.assignedSlot
+	// Blink clears the slot from its removal hooks; louis14 has none, so a
+	// slot that has left the shadow tree, or n its host, is found here.
+	slot := n.flatTreeNodeData.assignedSlot
+	if slot == nil || slot.OwnerShadowHost() != n.Parent {
+		return nil
+	}
+	return slot
 }
 
-// RemovedFromFlatTree runs when slot assignment finds n outside the flat
-// tree: a host's child no slot takes, or fallback content of a slot that has
-// assigned nodes. n and its descendants lose what style resolution stored on
-// them, and their CSS animations and transitions are cancelled. Mirrors
-// Node::RemovedFromFlatTree (core/dom/node.cc:3825-3839 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which detaches the layout tree:
+// RemovedFromFlatTree runs when n leaves the flat tree, while it is still
+// attached: slot assignment finds a host's child no slot takes or fallback
+// content of a slot that has assigned nodes, n's parent becomes a shadow
+// host, or n is about to be removed from the DOM. n and its descendants lose
+// what style resolution stored on them, and their CSS animations and
+// transitions are cancelled. Mirrors Node::RemovedFromFlatTree
+// (core/dom/node.cc:3825-3839 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// which detaches the layout tree:
 // Element::DetachLayoutTree(false) clears the pseudo-elements, cancels the
 // CSS animations and drops the computed style (core/dom/element.cc:
 // 4745-4763, :4798-4802 @ the same SHA) for the element, its shadow tree and

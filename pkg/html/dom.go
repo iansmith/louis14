@@ -639,7 +639,7 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	// The callers detach a subtree in ways that do not all go through
 	// Node.RemoveChild (innerHTML, replaceChildren), so the removal steps
 	// of the subtree's elements run here as well.
-	removed.removedFrom()
+	removed.RemovedFromFlatTree()
 	// Document::RemoveFocusedElementOfSubtree (core/dom/document.cc:5742 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the focused element may be
 	// in a shadow tree of the removed subtree.
@@ -846,9 +846,9 @@ func (n *Node) AppendTextWithRaw(text, rawText string) {
 func (n *Node) RemoveChild(child *Node) *Node {
 	for i, c := range n.Children {
 		if c == child {
+			child.RemovedFromFlatTree()
 			n.Children = append(n.Children[:i], n.Children[i+1:]...)
 			child.Parent = nil
-			child.removedFrom()
 			return child
 		}
 	}

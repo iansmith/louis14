@@ -100,10 +100,7 @@ func (s *ShadowRoot) HasSlotAssignment() bool { return s.slotAssignment != nil }
 // ShadowRoot::AssignedSlotFor (core/dom/shadow_root.cc:124-128 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *ShadowRoot) AssignedSlotFor(n *Node) *Node {
-	if s.slotAssignment == nil {
-		return nil
-	}
-	return s.slotAssignment.FindSlot(n)
+	return s.GetSlotAssignment().FindSlot(n)
 }
 
 // IsDeclarativeShadowRoot mirrors core/dom/shadow_root.h:178 @
@@ -447,17 +444,15 @@ func (d *Document) attachShadowRootInternal(host *Node, mode ShadowRootMode, del
 // which must not have one. Mirrors Element::CreateAndAttachShadowRoot
 // (core/dom/element.cc:6615-6650 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 // private there too: the host's children leave the flat tree as the root is
-// set (Node::RemovedFromFlatTree detaches their layout tree,
-// core/dom/node.cc:3825-3839 @ the same SHA, which is the state removedFrom
-// clears); whether a slot takes them back is the next slot assignment's
-// business. Blink does that only for a host in an active document; here it
+// set (Node.RemovedFromFlatTree); whether a slot takes them back is the next
+// slot assignment's business. Blink does that only for a host in an active document; here it
 // runs for every host, since the children of any other host hold none of
 // that state.
 // Blink also records the parent tree scope and its document on the root;
 // TreeScope.ParentTreeScope and GetDocument compute them instead.
 func createAndAttachShadowRoot(host *Node, mode ShadowRootMode, slotAssignment SlotAssignmentMode) *ShadowRoot {
 	for _, child := range host.Children {
-		child.removedFrom()
+		child.RemovedFromFlatTree()
 	}
 	return newShadowRoot(host, mode, slotAssignment)
 }

@@ -150,7 +150,9 @@ func FlatTreeTraversalPreviousSibling(n *Node) *Node { return flatTreeTraverseSi
 //
 // html.Node has no sibling pointers, so the DOM sibling is found by n's
 // index among its parent's children; a pseudo-element, which is not among
-// them, has none.
+// them, has none. That makes a sibling step linear in the number of
+// siblings, where Blink's is constant: walk a whole subtree with
+// FlatTreeTraversalChildrenOf.
 func flatTreeTraverseSiblings(n *Node, direction int) *Node {
 	if n.IsChildOfShadowHost() {
 		if n.AssignedSlot() == nil {

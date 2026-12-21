@@ -4,17 +4,13 @@ package html
 // (core/html/html_slot_element.h:177-183 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for a <slot> node; see Node.slot.
 // Not ported: slotchange_event_enqueued_ (louis14 dispatches no slotchange
-// event) and manually_assigned_nodes_ (the imperative slot.assign() API).
+// event), manually_assigned_nodes_ (the imperative slot.assign() API) and
+// flat_tree_children_, the previous children to compare with (see
+// detachHiddenFallback).
 type htmlSlotElement struct {
 	// assignedNodes are the host's children assigned to the slot by the
 	// latest slot assignment, in the host's child order.
 	assignedNodes []*Node
-	// flatTreeChildren are the slot's children in the flat tree as of the
-	// latest slot assignment: the assigned nodes, or the slot's own
-	// children, its fallback content, when it has none. Kept to find the
-	// fallback content that stops showing (recalcFlatTreeChildren); the
-	// traversal reads assignedNodes and Children.
-	flatTreeChildren []*Node
 }
 
 // IsHTMLSlotElement reports whether n is an HTML <slot> element
@@ -116,7 +112,7 @@ func (n *Node) appendAssignedNode(hostChild *Node) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no display locks.
 func (n *Node) didRecalcAssignedNodes() {
 	n.updateFlatTreeNodeDataForAssignedNodes()
-	n.recalcFlatTreeChildren()
+	n.detachHiddenFallback()
 }
 
 // updateFlatTreeNodeDataForAssignedNodes records on each assigned node its
@@ -139,38 +135,30 @@ func (n *Node) updateFlatTreeNodeDataForAssignedNodes() {
 	}
 }
 
-// recalcFlatTreeChildren sets the slot's flat tree children after a slot
-// assignment: its assigned nodes, or its own slottable children as fallback
-// content when it has none. Fallback content that was showing and no longer
-// is leaves the flat tree; a host's child that is no longer assigned is
-// handled by SlotAssignment.RecalcAssignment. Mirrors
-// HTMLSlotElement::RecalcFlatTreeChildren (core/html/html_slot_element.cc:
-// 372-396 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose
-// NotifySlottedNodesOfFlatTreeChange marks the moved nodes for style recalc;
-// louis14 restyles every node on every pass.
-func (n *Node) recalcFlatTreeChildren() {
-	oldFlatTreeChildren := n.slot.flatTreeChildren
+// detachHiddenFallback runs after a slot assignment: the slot's own children,
+// its fallback content, are outside the flat tree while it has assigned
+// nodes. A host's child that is no longer assigned is handled by
+// SlotAssignment.RecalcAssignment. Mirrors HTMLSlotElement::
+// RecalcFlatTreeChildren (core/html/html_slot_element.cc:372-396 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which detaches the fallback
+// content that stops showing.
+//
+// Here it is detached on every pass, not only on the one that hides it: a
+// slot in it may have been assigned a node since, and that node leaves the
+// flat tree too. Blink detaches that node when its slot changes, on finding
+// the new flat tree parent without a style (Node::FlatTreeParentChanged,
+// core/dom/node.cc:3766-3793 @ the same SHA).
+func (n *Node) detachHiddenFallback() {
 	if len(n.slot.assignedNodes) == 0 {
-		// Use children as fallback.
-		var fallback []*Node
-		for _, child := range n.Children {
-			if child.IsSlotable() {
-				fallback = append(fallback, child)
-			}
-		}
-		n.slot.flatTreeChildren = fallback
 		return
 	}
-	n.slot.flatTreeChildren = n.slot.assignedNodes
-	for _, node := range oldFlatTreeChildren {
-		if node.Parent == n {
-			node.RemovedFromFlatTree()
-		}
+	for _, child := range n.Children {
+		child.RemovedFromFlatTree()
 	}
 }
 
-// detachAssignedNodesLayoutTree runs for n, the root of a subtree that left
-// the flat tree: the nodes assigned to a slot in it leave the flat tree with
+// detachAssignedNodesLayoutTree runs for n, the root of a subtree that
+// leaves the flat tree, while it is still attached: the nodes assigned to a slot in it leave the flat tree with
 // their slot, though they are children of the slot's host and not in the
 // subtree. Mirrors HTMLSlotElement::DetachLayoutTree (core/html/
 // html_slot_element.cc:416-437 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
