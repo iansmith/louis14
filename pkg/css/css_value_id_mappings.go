@@ -18,11 +18,22 @@ var legacyKeywordComputedValues = map[string]map[string]string{
 }
 
 // computeLegacyKeywords replaces each cascaded keyword of
-// legacyKeywordComputedValues in s with its computed value. The keyword is
-// read after var() substitution, which does not lower-case it.
-func computeLegacyKeywords(s *Style) {
+// legacyKeywordComputedValues in s with its computed value. A var() is
+// substituted first, from the custom properties s has and those it
+// inherits from parent, which s does not hold yet (substitutionLookup);
+// substitution does not lower-case the keyword.
+func computeLegacyKeywords(s, parent *Style) {
 	for property, computed := range legacyKeywordComputedValues {
-		value, _ := s.Get(property)
+		value, ok := s.Properties[property]
+		if !ok {
+			continue
+		}
+		if containsVarFunction(value) {
+			var failed bool
+			if value, failed = substitutionLookup(s, parent).substituteVarAndEnv(value); failed {
+				continue
+			}
+		}
 		if kw, ok := computed[asciiToLower(strings.Trim(value, cssWhitespace))]; ok {
 			s.Properties[property] = kw
 		}

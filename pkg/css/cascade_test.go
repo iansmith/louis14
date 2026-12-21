@@ -668,11 +668,14 @@ func TestUnicodeBidiPrefixedKeywords(t *testing.T) {
 <span id="plaintext" style="unicode-bidi: -webkit-plaintext"></span>
 <span id="invalid" style="unicode-bidi: plaintext; unicode-bidi: -webkit-embed"></span>
 <div style="--inherited: -webkit-isolate-override"><span id="var" style="--own: -Webkit-Plaintext; unicode-bidi: var(--own)"></span>
-<span id="inherited-var" style="unicode-bidi: var(--inherited)"></span></div>`, nil)
+<span id="inherited-var" style="unicode-bidi: var(--inherited)"></span>
+<span id="fallback" style="unicode-bidi: var(--inherited, -webkit-plaintext)"></span>
+<span id="fallback-used" style="unicode-bidi: var(--none, -webkit-plaintext)"></span></div>`, nil)
 	for id, want := range map[string]string{
 		"attribute": "isolate", "isolate-override": "isolate-override", "plaintext": "plaintext", "invalid": "plaintext",
 		// var() is substituted before the value is computed.
 		"var": "plaintext", "inherited-var": "isolate-override",
+		"fallback": "isolate-override", "fallback-used": "plaintext",
 	} {
 		if got, _ := styleByID(t, styles, id).Get("unicode-bidi"); got != want {
 			t.Errorf("#%s: unicode-bidi = %q, want %q", id, got, want)

@@ -1022,7 +1022,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// the exception of properties in nonDefaultInitialValues whose getter
 	// default differs from spec.
 	resolveCSSWideKeywords(finalStyle, revertSnap, layerSnap)
-	computeLegacyKeywords(finalStyle)
+	computeLegacyKeywords(finalStyle, parent)
 
 	// User-agent !important declarations also outrank the animation origin,
 	// so they join the author !important properties applyCSSAnimations
@@ -2126,7 +2126,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// (which is `inherit`-specific) so that `unset` first rewrites itself to
 	// `inherit` for inheritable properties before that pass runs.
 	resolveCSSWideKeywords(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
-	computeLegacyKeywords(finalStyle)
+	computeLegacyKeywords(finalStyle, pendingParent)
 
 	// CSS Cascade §7.3: the `inherit` keyword resolves to the parent's computed
 	// value. For pseudo-elements the "parent" is the originating element —
@@ -2983,8 +2983,6 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 			}
 		}
 	}
-	// A var() of an inherited custom property substitutes only now.
-	computeLegacyKeywords(style)
 
 	for prop := range inheritableProperties {
 		if _, hasOwn := style.Get(prop); !hasOwn {
