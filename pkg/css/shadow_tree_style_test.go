@@ -271,3 +271,138 @@ func TestShadowTreeStyleSheets(t *testing.T) {
 		}
 	})
 }
+
+// The rules of a shadow tree see its host as featureless: :host and its like
+// match it, and so do the logical pseudo-classes that hold one
+// (SelectorChecker::CheckOne, MatchShadowHost and CheckPseudoHost,
+// core/css/selector_checker.cc:1472-1504, :581-852, :3576-3648 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFeaturelessHost(t *testing.T) {
+	for _, tc := range []struct {
+		selector string
+		matches  bool
+	}{
+		{":host", true},
+		{":host(div)", true},
+		{":host(.a)", true},
+		{":host(.a#host)", true},
+		{":host(.b)", false},
+		{":host-context(section)", true},
+		{":host-context(.a)", true},
+		{":host-context(article)", false},
+		{":is(:host)", true},
+		{":is(:host, .b)", true},
+		{":is(.a)", false},
+		{":where(:host(.a))", true},
+		{":not(:host(.b))", true},
+		{":not(:host)", false},
+		{":not(:not(:host))", true},
+		{":not(:not(:host).a)", false},
+		{":not(.b)", false},
+		{":host:not(.b)", false},
+		{":host.a", false},
+		{"*:host", false},
+		{"div:host", false},
+		{"*", false},
+		{"div", false},
+		{".a", false},
+		{"section :host", false},
+		{":not(section > :host)", false},
+		{":host:has(.in)", true},
+		{":host:has(.light)", false},
+		{":host:has(> .in)", true},
+		{":scope", false},
+	} {
+		s := styleShadowPage(t, `<section><div id=host class=a><i class=light></i></div></section>`,
+			[2]string{"host", `<style>` + tc.selector + ` { color: green }</style><p id=in class=in></p>`})
+		want := ""
+		if tc.matches {
+			want = "green"
+		}
+		if got, _ := s.styles[s.node("host")].Get("color"); got != want {
+			t.Errorf("%s: the host's color is %q, want %q", tc.selector, got, want)
+		}
+	}
+}
+
+// A selector can go through the host to the shadow tree, and only through
+// it; outside a shadow tree's sheet :host matches nothing.
+func TestHostAsAncestor(t *testing.T) {
+	s := styleShadowPage(t, `<style>:host { color: red } :host(#host) p { color: red }</style><div id=host></div>`,
+		[2]string{"host", `<style>
+			:host > p { color: green } :host(.no) p, .x :host p, #host p { color: red }
+			:host { .nested { color: green } }
+			@scope { b { color: green } }
+			@scope (:host) { :scope > u { color: green } }
+			:not(:host) { font-size: 20px }
+		</style><p id=in></p><i id=nested class=nested></i><b id=implicit></b><u id=scoped></u>`})
+	s.want("host", "color", "")
+	s.want("host", "font-size", "")
+	s.want("in", "color", "green")
+	s.want("in", "font-size", "20px")
+	s.want("nested", "color", "green")
+	s.want("implicit", "color", "green")
+	s.want("scoped", "color", "green")
+}
+
+// :host(x) and :host-context(x) add x's specificity to a pseudo-class's
+// (CSSSelector::SpecificityForOneSelector, core/css/css_selector.cc:204-215 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestHostSpecificity(t *testing.T) {
+	for selector, want := range map[string]int{
+		":host": 10, ":host(div)": 11, ":host(.a#b)": 120, ":host-context(.a)": 20,
+	} {
+		if got := parseSelector(selector).Specificity; got != want {
+			t.Errorf("%s: specificity %d, want %d", selector, got, want)
+		}
+	}
+}
+
+// The rules that style a host come from two tree scopes, and the outer one
+// wins, except for important declarations. A scope's layers are ordered
+// among themselves only (CascadePriority, core/css/resolver/
+// cascade_priority.h:33-51, :137-158 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTreeOrderInTheCascade(t *testing.T) {
+	for _, tc := range []struct {
+		name, document, inline, shadow, want string
+	}{
+		{"the document wins", `#host { color: green }`, ``, `:host(#host) { color: red }`, "green"},
+		{"a document's layer wins", `@layer a { #host { color: green } }`, ``, `:host { color: red }`, "green"},
+		{"important: the shadow tree wins", `#host { color: red !important }`, ``, `:host { color: green !important }`, "green"},
+		{"important beats normal", `#host { color: red }`, ``, `:host { color: green !important }`, "green"},
+		{"inline beats the shadow tree", ``, `color: green`, `:host { color: red }`, "green"},
+		{"important: the shadow tree beats inline", ``, `color: red !important`, `:host { color: green !important }`, "green"},
+		{"important beats inline normal", ``, `color: red`, `:host { color: green !important }`, "green"},
+		{"a layer name of both scopes", `@layer a, b; @layer b { #host { width: 1px } }`, ``,
+			`@layer b, a; @layer a { :host { color: green } } @layer b { :host { color: red } }`, "green"},
+		{"important layers of the shadow tree", `@layer b, a;`, ``,
+			`@layer { :host { color: green !important } } :host { color: red !important }`, "green"},
+		{"revert-layer goes to the shadow tree", `#host { color: red; color: revert-layer }`, ``, `:host { color: green }`, "green"},
+		{"revert-layer goes through its layers", `#host { color: revert-layer }`, ``,
+			`@layer a { :host { color: green } } @layer b { :host { color: revert-layer } }`, "green"},
+		{"inline revert-layer", ``, `color: revert-layer`, `:host { color: green }`, "green"},
+	} {
+		s := styleShadowPage(t, `<style>`+tc.document+`</style><div id=host style="`+tc.inline+`"></div>`,
+			[2]string{"host", `<style>` + tc.shadow + `</style>`})
+		if got, _ := s.styles[s.node("host")].Get("color"); got != tc.want {
+			t.Errorf("%s: color is %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestHostPseudoElement(t *testing.T) {
+	s := styleShadowPage(t, `<style>#host::before { color: green }</style><div id=host></div>`,
+		[2]string{"host", `<style>:host { &::before { content: "x"; color: red } }</style>`})
+	host, sheets := s.node("host"), ActiveDocumentStylesheets(s.doc, 800, 600)
+	if !HasPseudoElementRules(host, "before", sheets, 800, 600) {
+		t.Error("the :host::before rule is not found")
+	}
+	style := ComputePseudoElementStyle(host, "before", sheets, 800, 600, s.styles[host])
+	if content, _ := style.Get("content"); content != `"x"` {
+		t.Errorf("::before content is %s", content)
+	}
+	if color, _ := style.Get("color"); color != "green" {
+		t.Errorf("::before color is %q, want the document's green", color)
+	}
+}
