@@ -178,3 +178,27 @@ func TestUseUpdates(t *testing.T) {
 		t.Error("the instance of a removed target stays")
 	}
 }
+
+// The width and height of a <use> replace those of the <symbol> or <svg> it
+// copies, and of no other element (TransferUseWidthAndHeightIfNeeded,
+// core/svg/svg_use_element.cc:151-184 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestUseSizeOfViewport(t *testing.T) {
+	for _, c := range []struct{ target, use, width string }{
+		{`<symbol id="t" width="1"/>`, `width="5"`, "5"},
+		{`<svg id="t" width="1"/>`, `width="5"`, "5"},
+		{`<symbol id="t" width="1"/>`, ``, "1"},
+		{`<symbol id="t"/>`, ``, ""},
+		{`<rect id="t" width="1"/>`, `width="5"`, "1"},
+	} {
+		doc := useTestDocument(t, `<svg>`+c.target+`<use id="u" href="#t" `+c.use+`/></svg>`)
+		instance := instanceRootOf(t, doc, "u")
+		if got, _ := instance.GetAttribute("width"); got != c.width {
+			t.Errorf("%s <use %s>: width is %q, want %q", c.target, c.use, got, c.width)
+		}
+		doc.UpdateUseShadowTreesIfNeeded()
+		if instanceRootOf(t, doc, "u") != instance {
+			t.Errorf("%s <use %s>: the instance is replaced without a change", c.target, c.use)
+		}
+	}
+}
