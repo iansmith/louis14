@@ -22,6 +22,8 @@ func (d *DeclarationResult) serializeShorthand(property string) string {
 		return d.borderValue()
 	case property == "font":
 		return d.fontValue()
+	case property == "font-variant":
+		return fontVariantValue(values)
 	case property == "grid":
 		return gridValue(values)
 	case property == "grid-template":
@@ -220,6 +222,25 @@ func (d *DeclarationResult) fontValue() string {
 		size += "/" + lh
 	}
 	return strings.Join(append(out, size, d.Declarations["font-family"]), " ")
+}
+
+// fontVariantValue is FontVariantValue (:1547-1584): the longhands that are
+// not normal, or normal. font-variant-ligatures: none stands alone, so with
+// another longhand set the shorthand cannot express the value: "".
+func fontVariantValue(values []string) string {
+	var out []string
+	for _, v := range values {
+		if !isImplicitInitial(v) && !strings.EqualFold(v, "normal") {
+			out = append(out, v)
+		}
+	}
+	switch {
+	case len(out) == 0:
+		return "normal"
+	case len(out) > 1 && strings.EqualFold(values[0], "none"):
+		return ""
+	}
+	return strings.Join(out, " ")
 }
 
 // isNoneValue is CSSOMUtils::IsNoneValue (cssom_utils.cc:50): none, which a

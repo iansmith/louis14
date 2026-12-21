@@ -3017,6 +3017,11 @@ func expandShorthand(style *Style, property, value string) {
 		// `font_synthesis.cc::ParseShorthand` at SHA
 		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 		expandFontSynthesisShorthand(style, value)
+	case "font-variant":
+		// An invalid value sets nothing, so the declaration drops.
+		for lh, v := range parseFontVariantShorthand(value) {
+			style.Set(lh, v)
+		}
 	case "all":
 		// CSS Cascade 3 §8 / CSS Cascade 4 §6.3: the `all` shorthand resets
 		// every longhand CSS property to the supplied CSS-wide keyword, with
@@ -3219,6 +3224,7 @@ var nonDefaultInitialValues = map[string]string{
 	"font-variant-numeric":    "normal",
 	"font-variant-east-asian": "normal",
 	"font-variant-alternates": "normal",
+	"font-variant-position":   "normal",
 	"font-kerning":            "auto",
 	"font-feature-settings":   "normal",
 	"line-height":             "normal",
@@ -4380,7 +4386,23 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
 // Format: [style] [variant] [weight] size[/line-height] family[, family...]
 func expandFontProperty(style *Style, value string) {
 	parts := strings.Fields(value)
+	// font resets every font-variant longhand to normal; its value can set
+	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
+	// properties/shorthands/shorthands_custom.cc:3163-3229 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	resetFontVariant := func() {
+		for _, lh := range shorthandLonghands["font-variant"] {
+			style.Set(lh, "normal")
+		}
+	}
 	if len(parts) < 2 {
+		// A system font: only the font-variant longhands, which a pending
+		// system font value leaves at normal, are set (ConsumeSystemFont,
+		// shorthands_custom.cc:3081-3092 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if len(parts) == 1 && isSystemFontKeyword(asciiToLower(parts[0])) {
+			resetFontVariant()
+		}
 		return
 	}
 
@@ -4391,8 +4413,8 @@ func expandFontProperty(style *Style, value string) {
 		i++
 	}
 	// Optional font-variant: font-variant-caps
-	if i < len(parts) && parts[i] == "small-caps" {
-		style.Set("font-variant-caps", parts[i])
+	smallCaps := i < len(parts) && parts[i] == "small-caps"
+	if smallCaps {
 		i++
 	}
 	// Skip optional font-weight
@@ -4428,10 +4450,15 @@ func expandFontProperty(style *Style, value string) {
 		}
 		i++
 	}
-	// Remaining is font-family
+	// Remaining is font-family; a value without one is invalid and resets
+	// nothing.
 	if i < len(parts) {
 		family := strings.Join(parts[i:], " ")
 		style.Set("font-family", family)
+		resetFontVariant()
+		if smallCaps {
+			style.Set("font-variant-caps", "small-caps")
+		}
 	}
 }
 
@@ -6079,25 +6106,47 @@ func (s *Style) GetFontStyle() FontStyle {
 	return FontStyleNormal
 }
 
-// GetFontVariantCaps returns the font-variant-caps value.
-// Checks font-variant-caps first, then font-variant for legacy small-caps.
-func (s *Style) GetFontVariantCaps() string {
-	if v, ok := s.Get("font-variant-caps"); ok && v != "" && v != "normal" {
+// fontVariantKeywords returns the value of prop, a font-variant-* longhand
+// made of keywords, lower-case, normal when not set. A declared value is
+// stored lower-case (consumeFontVariantLonghand), but one substituted from
+// var() is not parsed again.
+func (s *Style) fontVariantKeywords(prop string) string {
+	v, _ := s.Get(prop)
+	if v = asciiToLower(strings.TrimSpace(v)); v != "" {
 		return v
-	}
-	// Legacy: font-variant shorthand with small-caps
-	if v, ok := s.Get("font-variant"); ok && v == "small-caps" {
-		return "small-caps"
 	}
 	return "normal"
 }
 
-// GetFontVariantNumeric returns the font-variant-numeric value (default: normal).
-func (s *Style) GetFontVariantNumeric() string {
-	if v, ok := s.Get("font-variant-numeric"); ok && v != "" {
+// GetFontVariantCaps returns the font-variant-caps value (default: normal).
+func (s *Style) GetFontVariantCaps() string {
+	return s.fontVariantKeywords("font-variant-caps")
+}
+
+// FontVariantPosition enumerates the font-variant-position values: Blink's
+// FontDescription::FontVariantPosition (platform/fonts/font_description.h:
+// 122-126 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type FontVariantPosition string
+
+const (
+	FontVariantPositionNormal FontVariantPosition = "normal"
+	FontVariantPositionSub    FontVariantPosition = "sub"
+	FontVariantPositionSuper  FontVariantPosition = "super"
+)
+
+// GetFontVariantPosition returns the font-variant-position value (CSS Fonts
+// 4 §6.5; initial: normal).
+func (s *Style) GetFontVariantPosition() FontVariantPosition {
+	switch v := FontVariantPosition(s.fontVariantKeywords("font-variant-position")); v {
+	case FontVariantPositionSub, FontVariantPositionSuper:
 		return v
 	}
-	return "normal"
+	return FontVariantPositionNormal
+}
+
+// GetFontVariantNumeric returns the font-variant-numeric value (default: normal).
+func (s *Style) GetFontVariantNumeric() string {
+	return s.fontVariantKeywords("font-variant-numeric")
 }
 
 // InitialLetterValue holds the parsed initial-letter property.
@@ -6195,12 +6244,7 @@ func (s *Style) GetInitialLetter() InitialLetterValue {
 // GetFontVariantLigatures returns the font-variant-ligatures value.
 // Default is "normal" (standard ligatures enabled).
 func (s *Style) GetFontVariantLigatures() string {
-	v, _ := s.Get("font-variant-ligatures")
-	v = strings.TrimSpace(strings.ToLower(v))
-	if v == "" {
-		return "normal"
-	}
-	return v
+	return s.fontVariantKeywords("font-variant-ligatures")
 }
 
 // GetFontVariantEastAsian returns the font-variant-east-asian value per
@@ -6212,16 +6256,10 @@ func (s *Style) GetFontVariantLigatures() string {
 // Mirrors Blink's font_variant_east_asian.cc parser
 // (third_party/blink/renderer/core/css/properties/longhands/
 // font_variant_east_asian.cc) at Chromium SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. The OpenType feature emission
-// for each keyword happens in [fontVariantEastAsianFeatures] in
-// pkg/render/paint_layer.go.
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. text.GetFontFeatures maps each
+// keyword to its OpenType feature.
 func (s *Style) GetFontVariantEastAsian() string {
-	v, _ := s.Get("font-variant-east-asian")
-	v = strings.TrimSpace(strings.ToLower(v))
-	if v == "" {
-		return "normal"
-	}
-	return v
+	return s.fontVariantKeywords("font-variant-east-asian")
 }
 
 // GetFontVariantAlternates returns the font-variant-alternates value per
