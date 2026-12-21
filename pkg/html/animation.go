@@ -205,7 +205,7 @@ func (n *Node) removedFrom() {
 		n.ElementAnimations.Cancel()
 	}
 	n.ClearPseudoElements()
-	n.forEachShadowIncludingChild((*Node).removedFrom)
+	n.ForEachShadowIncludingChild((*Node).removedFrom)
 }
 
 // ForgetComputedStyles drops the style every element and pseudo-element of
@@ -221,7 +221,7 @@ func (d *Document) ForgetComputedStyles() {
 		for _, pseudo := range n.pseudoElements {
 			pseudo.ComputedStyle = nil
 		}
-		n.forEachShadowIncludingChild(forget)
+		n.ForEachShadowIncludingChild(forget)
 	}
 	if d.Root != nil {
 		forget(d.Root)

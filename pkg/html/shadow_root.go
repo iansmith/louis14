@@ -364,17 +364,17 @@ func (d *Document) ShadowRoots() []*ShadowRoot {
 		if root := n.AsShadowRoot(); root != nil {
 			roots = append(roots, root)
 		}
-		n.forEachShadowIncludingChild(walk)
+		n.ForEachShadowIncludingChild(walk)
 	}
 	walk(d.Root)
 	return roots
 }
 
-// forEachShadowIncludingChild calls fn on the root node of n's shadow tree,
+// ForEachShadowIncludingChild calls fn on the root node of n's shadow tree,
 // when n hosts one, and then on each of n's children: one level of a walk in
 // shadow-including tree order
 // (https://dom.spec.whatwg.org/#concept-shadow-including-tree-order).
-func (n *Node) forEachShadowIncludingChild(fn func(*Node)) {
+func (n *Node) ForEachShadowIncludingChild(fn func(*Node)) {
 	if root := n.GetShadowRoot(); root != nil {
 		fn(root.rootNode)
 	}

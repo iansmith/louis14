@@ -917,9 +917,9 @@ func UpdateTransitions(doc *html.Document, styles map[*html.Node]*Style) bool {
 			n.ComputedStyle = nil
 			return
 		}
-		for property, previous := range applyTransitionInterpolations(n, style, styles[n.Parent]) {
+		for property, previous := range applyTransitionInterpolations(n, style, styles[styleParent(n)]) {
 			changedAny = true
-			for _, c := range n.Children {
+			for _, c := range html.FlatTreeTraversalChildrenOf(n) {
 				propagateInheritedTransitionValue(c, property, strings.TrimSpace(previous), style.Properties[property], styles)
 			}
 		}
@@ -928,8 +928,8 @@ func UpdateTransitions(doc *html.Document, styles map[*html.Node]*Style) bool {
 	return changedAny
 }
 
-// forEachStyledElement calls visit for n and its descendants that have a
-// style, parents first. displayed is false for an element whose display is
+// forEachStyledElement calls visit for n and its flat tree descendants that
+// have a style, parents first. displayed is false for an element whose display is
 // none or that has such an ancestor: Blink keeps no computed style for it
 // (Element::ShouldStoreComputedStyle). parentDisplayed is displayed as of the
 // element's parent.
@@ -942,7 +942,7 @@ func forEachStyledElement(n *html.Node, styles map[*html.Node]*Style, displayed 
 		displayed = displayed && style.GetDisplay() != DisplayNone
 		visit(n, style, displayed, parentDisplayed)
 	}
-	for _, c := range n.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
 		forEachStyledElement(c, styles, displayed, visit)
 	}
 }
@@ -1034,10 +1034,10 @@ func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, s
 			s.afterChangeStyle = s.Clone()
 		}
 		s.Properties[prop] = val
-		applyFontAndLineHeight(s, styles[n.Parent])
+		applyFontAndLineHeight(s, styles[styleParent(n)])
 		s.applyTransformConversions()
 	}
-	for _, c := range n.Children {
+	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
 		propagateInheritedTransitionValue(c, prop, newVal, val, styles)
 	}
 }

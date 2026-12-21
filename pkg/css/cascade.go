@@ -213,8 +213,12 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		}
 	}
 
-	// HTML5 semantic elements default to display: block
 	switch node.TagName {
+	case "slot":
+		// core/html/resources/html.css:1928-1930 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+		style.Set("display", "contents")
+	// HTML5 semantic elements default to display: block
 	case "main", "nav", "header", "footer", "section", "article", "aside",
 		"figure", "figcaption", "details", "summary", "hgroup":
 		if _, ok := style.Get("display"); !ok {
@@ -1361,7 +1365,11 @@ func ApplyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight flo
 // the document's FontSelector and FontBuilder hands it to every Font it
 // creates (core/css/resolver/font_builder.cc:644/682 @
 // 5992657f556bcd9d207a4aca187488462f027cab). nil means no fonts.
+//
+// The slots of doc's shadow trees are filled first
+// (Document.RecalcSlotAssignments): the pass goes over the flat tree.
 func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector) map[*html.Node]*Style {
+	doc.RecalcSlotAssignments()
 	styles := make(map[*html.Node]*Style)
 
 	// The active sheets: every sheet whose media attribute matches the
@@ -2687,11 +2695,7 @@ func resolveInheritValues(node *html.Node, style *Style, styles map[*html.Node]*
 	// Second pass: resolve light-dark() in all properties using the element's own
 	// color-scheme. Light-dark values become concrete before inheritance, and
 	// currentColor operands resolve to the element's own (now-computed) color.
-	var parentColorStyle *Style
-	if node.Parent != nil {
-		parentColorStyle = styles[node.Parent]
-	}
-	resolveLightDarkValues(style, parentColorStyle)
+	resolveLightDarkValues(style, styles[styleParent(node)])
 
 	// Third pass: resolve inherit keyword in all other properties.
 	resolveInheritKeywords(node, style, styles)
@@ -2713,8 +2717,8 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 		value, _ := style.Get(property)
 		if value == "inherit" {
 			// Look up parent's computed style
-			if node.Parent != nil {
-				if parentStyle, ok := styles[node.Parent]; ok {
+			if parent := styleParent(node); parent != nil {
+				if parentStyle, ok := styles[parent]; ok {
 					if parentVal, ok := parentStyle.Get(property); ok {
 						style.Set(property, parentVal)
 						inheritComputedValue(style, parentStyle, property)
@@ -2751,9 +2755,8 @@ func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*
 	// stored on this element is a concrete color and downstream
 	// inheritors see the same color.
 	if property == "color" && containsCurrentColorToken(value) &&
-		!strings.EqualFold(strings.TrimSpace(value), "currentcolor") &&
-		node.Parent != nil {
-		if parentStyle, ok := styles[node.Parent]; ok {
+		!strings.EqualFold(strings.TrimSpace(value), "currentcolor") {
+		if parentStyle, ok := styles[styleParent(node)]; ok {
 			parentCC := parentStyle.GetColor()
 			if resolved, ok := ParseColorWithCurrentColor(value, parentCC); ok {
 				value = formatColorAsRGBA(resolved)
@@ -2765,8 +2768,8 @@ func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*
 	// Handle inherit keyword
 	if value == "inherit" {
 		// Look up parent's computed style
-		if node.Parent != nil {
-			if parentStyle, ok := styles[node.Parent]; ok {
+		if parent := styleParent(node); parent != nil {
+			if parentStyle, ok := styles[parent]; ok {
 				if parentVal, ok := parentStyle.Get(property); ok {
 					style.Set(property, parentVal)
 					return
@@ -2861,6 +2864,17 @@ func isKnownHTMLElement(tag string) bool {
 	return knownHTMLElements[tag]
 }
 
+// styleParent returns the node whose style node inherits from: its parent in
+// the flat tree, the document node for the topmost element. Nil when node has
+// none, being outside the flat tree. Mirrors ElementResolveContext's
+// parent_element_ (core/css/resolver/element_resolve_context.cc:58-108 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is
+// LayoutTreeBuilderTraversal::ParentElement; the document node counts here
+// for the style a fragment's root rules give it (applyStylesToNode).
+func styleParent(node *html.Node) *html.Node {
+	return html.LayoutTreeBuilderTraversalParent(node)
+}
+
 // fontParentStyle returns the style node's font-size (and lh in its
 // line-height) computes against: nil — the initial style — for the document
 // element, else the parent's style. In a fragment parse (no <html>) the
@@ -2872,7 +2886,7 @@ func isKnownHTMLElement(tag string) bool {
 // (core/css/resolver/element_resolve_context.cc:109-113 @
 // 5992657f556bcd9d207a4aca187488462f027cab).
 func fontParentStyle(node *html.Node, styles map[*html.Node]*Style) *Style {
-	parent := node.Parent
+	parent := styleParent(node)
 	if parent == nil {
 		return nil
 	}
@@ -2902,10 +2916,11 @@ func firstElementChild(n *html.Node) *html.Node {
 // (convertFontSize), then copies inheritable properties from the parent that
 // style does not set.
 func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.Node]*Style) {
-	if node.Parent == nil {
+	parent := styleParent(node)
+	if parent == nil {
 		return
 	}
-	parentStyle := styles[node.Parent]
+	parentStyle := styles[parent]
 
 	// font-size computes against fontParentStyle (CSS Fonts 4 §2.5) — the
 	// initial style for the root — so this runs before the nil-parent
@@ -3443,7 +3458,9 @@ func isPxLiteral(val string) bool {
 func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*html.Node]*Style, viewport styleViewport, ctx *ParserContext, fs FontSelector, timeline *html.DocumentTimeline, frame *styleScopeFrame) {
 	if node.Type == html.ElementNode && node.TagName != "document" {
 		frame = newStyleScopeFrame(node, frame)
-		style := computeStyle(node, stylesheets, viewport, ctx, timeline, styles[node.Parent], frame, styles)
+		parent := styleParent(node)
+		parentStyle := styles[parent]
+		style := computeStyle(node, stylesheets, viewport, ctx, timeline, parentStyle, frame, styles)
 		style.fontSelector = fs
 		style.scopeFrame = frame
 		resolveInheritValues(node, style, styles)
@@ -3473,22 +3490,18 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		// transform and transform-origin compute their lengths to absolute
 		// values at the same point (StyleBuilderConverter).
 		style.applyTransformConversions()
-		// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
-		// Must run AFTER longhand resolution so this element's contribution sees
-		// final text-decoration-line/style/color/thickness values. Mirrors
-		// Blink's StyleBuilder append-to-inherited-vector at SHA
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f (applied_text_decoration.h:18-50).
-		var parentStyle *Style
-		if node.Parent != nil {
-			parentStyle = styles[node.Parent]
-		}
 		// StyleAdjuster's display adjustments (blockification against the
 		// layout parent, float / out-of-flow / root blockification, unboxing
 		// rules, orthogonal inline → inline-block) run once the cascade is
 		// complete, before text decorations are applied: Blink's
 		// AdjustComputedStyle order (style_adjuster.cc:1196-1199 vs :1278 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		AdjustComputedStyle(node, style, LayoutParentStyle(node.Parent, styles))
+		AdjustComputedStyle(node, style, LayoutParentStyle(parent, styles))
+		// CSS Text Decor 3 §2: accumulate AppliedTextDecorations from parent.
+		// Must run AFTER longhand resolution so this element's contribution sees
+		// final text-decoration-line/style/color/thickness values. Mirrors
+		// Blink's StyleBuilder append-to-inherited-vector at SHA
+		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f (applied_text_decoration.h:18-50).
 		style.ResolveAppliedTextDecorations(parentStyle, node)
 		styles[node] = style
 	}
@@ -3561,8 +3574,13 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		}
 	}
 
-	// Always traverse children (parent is already computed, so top-down order is maintained)
-	for _, child := range node.Children {
+	// Always traverse the flat tree children (parent is already computed, so
+	// top-down order is maintained). What is not in the flat tree, a host's
+	// child without a slot or the fallback content of a slot in use, gets no
+	// style (Element::RecalcStyle, core/dom/element.cc:5284-5294 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, goes on to the shadow root of
+	// a host and the assigned nodes of a slot).
+	for _, child := range html.FlatTreeTraversalChildrenOf(node) {
 		applyStylesToNode(child, stylesheets, styles, viewport, ctx, fs, timeline, frame)
 	}
 }
@@ -3647,20 +3665,21 @@ func evaluateContainerQuery(node *html.Node, cq *ContainerQuery, styles map[*htm
 	return true
 }
 
-// evaluateContainerQueryLevel walks up the DOM to find a matching container and evaluates size conditions.
+// evaluateContainerQueryLevel walks up the flat tree to find a matching
+// container and evaluates size conditions.
 func evaluateContainerQueryLevel(node *html.Node, cq *ContainerQuery, styles map[*html.Node]*Style) bool {
 	// Walk up ancestors to find a container
-	ancestor := node.Parent
+	ancestor := styleParent(node)
 	for ancestor != nil {
 		ancestorStyle, ok := styles[ancestor]
 		if !ok {
-			ancestor = ancestor.Parent
+			ancestor = styleParent(ancestor)
 			continue
 		}
 
 		containerType, _ := ancestorStyle.Get("container-type")
 		if containerType != "inline-size" && containerType != "size" {
-			ancestor = ancestor.Parent
+			ancestor = styleParent(ancestor)
 			continue
 		}
 
@@ -3668,7 +3687,7 @@ func evaluateContainerQueryLevel(node *html.Node, cq *ContainerQuery, styles map
 		if cq.Name != "" {
 			containerName, _ := ancestorStyle.Get("container-name")
 			if containerName != cq.Name {
-				ancestor = ancestor.Parent
+				ancestor = styleParent(ancestor)
 				continue
 			}
 		}

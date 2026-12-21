@@ -503,8 +503,8 @@ func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetche
 	return styles
 }
 
-// resetImageLayoutDispositions sets every <img> under root to primary
-// content when its image is potentially available and to fallback content
+// resetImageLayoutDispositions sets every <img> under root, shadow trees
+// included, to primary content when its image is potentially available and to fallback content
 // otherwise. Mirrors HTMLImageElement::ResetLayoutDisposition
 // (html_image_element.cc:1066-1088 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520): EnsurePrimaryContent when
@@ -523,9 +523,9 @@ func resetImageLayoutDispositions(root *html.Node, baseDir string, fetcher image
 			root.LayoutDisposition = html.LayoutDispositionFallbackContent
 		}
 	}
-	for _, c := range root.Children {
+	root.ForEachShadowIncludingChild(func(c *html.Node) {
 		resetImageLayoutDispositions(c, baseDir, fetcher)
-	}
+	})
 }
 
 // nonLayoutTags are elements that never participate in layout as root content.

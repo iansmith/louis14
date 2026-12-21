@@ -3,7 +3,6 @@ package css
 import (
 	"maps"
 	"math"
-	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -1538,13 +1537,13 @@ func recordDisplayedStyle(node *html.Node, baseDisplayNone, displayNone bool) {
 	}
 }
 
-// parentHasDisplayedStyle reports whether node's parent element was left
+// parentHasDisplayedStyle reports whether node's flat tree parent was left
 // displayed by the current recalc; style resolution is top-down, so the
 // parent's HasDisplayedStyle is already this recalc's. A node whose parent
 // is not a styled element (the synthetic document root) has a displayed
 // parent.
 func parentHasDisplayedStyle(node *html.Node) bool {
-	p := node.Parent
+	p := styleParent(node)
 	if p == nil || p.Type != html.ElementNode || p.TagName == "document" {
 		return true
 	}
@@ -1602,7 +1601,8 @@ func declaresAnimationProperty(declarations map[string]string) bool {
 }
 
 // styleAttributeMayAnimate reports whether the style attribute of n or of one
-// of its descendants names an animation or transition property.
+// of its descendants, shadow trees included, names an animation or
+// transition property.
 func styleAttributeMayAnimate(n *html.Node) bool {
 	if n == nil {
 		return false
@@ -1610,7 +1610,11 @@ func styleAttributeMayAnimate(n *html.Node) bool {
 	if style, ok := n.GetAttribute("style"); ok && isAnimationPropertyName(strings.ToLower(style)) {
 		return true
 	}
-	return slices.ContainsFunc(n.Children, styleAttributeMayAnimate)
+	mayAnimate := false
+	n.ForEachShadowIncludingChild(func(c *html.Node) {
+		mayAnimate = mayAnimate || styleAttributeMayAnimate(c)
+	})
+	return mayAnimate
 }
 
 // collectKeyframesMaps returns the @keyframes maps from a set of stylesheets,
