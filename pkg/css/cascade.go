@@ -97,12 +97,11 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		return
 	}
 
-	// CSS 2.1 §15.3: initial value of font-family is UA-dependent.
-	// Browsers default to serif; set on the root element so all descendants
-	// inherit it. Author/inline styles override via normal cascade rules.
+	// Set on the root element so all descendants inherit it. Author/inline
+	// styles override via normal cascade rules.
 	if node.TagName == "html" {
 		if _, ok := style.Get("font-family"); !ok {
-			style.Set("font-family", "serif")
+			style.Set("font-family", InitialFontFamily)
 		}
 	}
 
@@ -782,6 +781,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// Map HTML presentational attributes to CSS (lower priority than stylesheets)
 	applyPresentationalAttributes(node, finalStyle)
 	applyDirPresentationalHint(node, dir, finalStyle)
+	applyLanguagePresentationalHint(node, finalStyle)
 
 	// CSS Cascade 3 §8 (`all` shorthand) + CSS Cascade 4 §6.1.2 (`revert`):
 	// `revert` rolls the cascade back to the previous origin's cascaded value.
@@ -2215,7 +2215,7 @@ func seedHighlightInheritance(finalStyle, highlightParent *Style, parentStyles [
 		return
 	}
 	parent := parentStyles[0]
-	for _, prop := range []string{"font-size", "font-family", "font-weight", "font-style", "font-stretch", "color-scheme"} {
+	for _, prop := range []string{"font-size", "font-family", "font-weight", "font-style", "font-stretch", "-webkit-locale", "color-scheme"} {
 		if val, ok := parent.Get(prop); ok {
 			finalStyle.Set(prop, val)
 		}
@@ -4601,6 +4601,33 @@ func unicodeBidiForDirAuto(node *html.Node) string {
 		}
 	}
 	return "isolate"
+}
+
+// applyLanguagePresentationalHint maps the language attributes of an HTML or
+// SVG element to -webkit-locale: xml:lang, else lang, "" being no language
+// (HTMLElement::CollectStyleForPresentationAttribute,
+// core/html/html_element.cc:446-451; SVGElement's, core/svg/svg_element.cc:
+// 596-602; Element::MapLanguageAttributeToLocale, core/dom/element.cc:12549;
+// all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An attribute named
+// xml:lang is taken for the namespaced one, which the HTML parser gives only
+// to foreign elements.
+func applyLanguagePresentationalHint(node *html.Node, style *Style) {
+	switch node.NamespaceURI() {
+	case html.XHTMLNamespaceURI, html.SVGNamespaceURI:
+	default:
+		return
+	}
+	language, ok := node.GetAttribute("xml:lang")
+	if !ok {
+		if language, ok = node.GetAttribute("lang"); !ok {
+			return
+		}
+	}
+	if language == "" {
+		style.Set("-webkit-locale", "auto")
+	} else {
+		style.Set("-webkit-locale", serializeString(language))
+	}
 }
 
 // applyDirPresentationalHint maps the dir attribute as a presentational

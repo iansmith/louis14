@@ -4606,8 +4606,8 @@ type fontRun struct {
 // properties).
 func (r *Renderer) fontOfLayer(layer *PaintLayer) *text.Font {
 	if layer.font == nil {
-		layer.font = r.fonts.WithFontSizeAdjust(layer.FontHasSizeAdjust).NewFont(layer.FontFamily, layer.FontSelection,
-			layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
+		layer.font = r.fonts.WithFontSizeAdjust(layer.FontHasSizeAdjust).WithLocale(layer.FontLocale).NewFont(
+			layer.FontFamily, layer.FontSelection, layer.FontMono, layer.FontAhem, layer.FontSynthesisWeight, layer.FontSynthesisStyle)
 	}
 	return layer.font
 }
@@ -4714,20 +4714,15 @@ func shouldFlipUnderlineAndOverline(layer *PaintLayer) bool {
 	return strings.Contains(pos, "right")
 }
 
-// isKanaOrHangulLocale reports whether a BCP47 language tag's primary
-// subtag maps to USCRIPT_KATAKANA_OR_HIRAGANA (ja) or USCRIPT_HANGUL (ko),
+// isKanaOrHangulLocale reports whether the script of the content language is
+// USCRIPT_KATAKANA_OR_HIRAGANA or USCRIPT_HANGUL (FontDescription::GetScript),
 // the scripts ResolveUnderlinePosition flips for
 // (core/paint/text_decoration_info.cc:41-47 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); Blink takes the script from
-// the content language (FontDescription::GetScript). Han (zh) and
-// Mongolian (mn) don't flip: Chrome keeps a lang=zh underline on the under
-// side. Case-insensitive; region and script subtags are ignored.
-func isKanaOrHangulLocale(lang string) bool {
-	if i := strings.IndexByte(lang, '-'); i >= 0 {
-		lang = lang[:i]
-	}
-	switch strings.ToLower(lang) {
-	case "ja", "ko":
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Han (zh) and Mongolian (mn)
+// don't flip: Chrome keeps a lang=zh underline on the under side.
+func isKanaOrHangulLocale(locale string) bool {
+	switch text.LocaleToScriptCodeForFontSelection(locale) {
+	case text.ScriptKatakanaOrHiragana, text.ScriptHangul:
 		return true
 	}
 	return false

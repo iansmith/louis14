@@ -3202,6 +3202,11 @@ var nonDefaultInitialValues = map[string]string{
 	// 5992657f556bcd9d207a4aca187488462f027cab). GetFontSize reads the keyword
 	// as initialFontSize. Required by css-values/calc-rem-lang.
 	"font-size": "medium",
+	// Inherited (css_properties.json5:1411 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"font-family": InitialFontFamily,
+	// Inherited (css_properties.json5:1892 @ the same SHA).
+	"-webkit-locale": "auto",
 	// Inherited per Blink's css_properties.json5 `inherited: true` @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b (cssProperties), so each
 	// needs its explicit initial (reason 2). Values are the spec initials,
@@ -6502,6 +6507,34 @@ func (s *Style) GetFontSizeAdjust() FontSizeAdjust {
 func (s *Style) GetFontOpticalSizing() bool {
 	v, _ := s.Get("font-optical-sizing")
 	return strings.TrimSpace(v) != "none"
+}
+
+// InitialFontFamily is the initial value of font-family: the standard font,
+// which depends on the content language. It is the family list without a
+// family, which no declaration can write; Blink has the generic family
+// kStandardFamily for it (FontBuilder::InitialGenericFamily, core/css/
+// resolver/font_builder.h:116-118 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const InitialFontFamily = ""
+
+// StandardFontFamily is the standard font of a language without one of its
+// own, and what the initial font-family serializes as
+// (FontBuilder::StandardFontFamilyName, core/css/resolver/font_builder.cc:
+// 67-76; IDS_STANDARD_FONT_FAMILY, chrome/app/resources/
+// locale_settings_linux.grd:154-156, both @ the same SHA).
+const StandardFontFamily = "Times New Roman"
+
+// Locale returns the content language of the text, the value of
+// -webkit-locale, "" for auto: Blink's FontDescription::Locale
+// (platform/fonts/font_description.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the language of
+// the document (Content-Language), which Blink's root style starts with.
+func (s *Style) Locale() string {
+	locale, _ := s.Get("-webkit-locale")
+	if !isQuotedStringValue(locale) {
+		return ""
+	}
+	return CSSStringValue(locale)
 }
 
 // IsMonospaceFamily returns true if the computed font-family is a monospace font.
@@ -12262,8 +12295,7 @@ func (s *Style) GetTextEmphasisLineLogicalOver(isHorizontal, isSidewaysLR bool) 
 	pos := s.GetTextEmphasisPosition()
 	// `auto` and any value missing an axis keyword default to kOver per
 	// Blink's resolver — over for horizontal-tb (kUnder for macrolanguage
-	// Chinese, which layout.TextEmphasisLineLogicalOver adds: the style
-	// does not carry the content language) and right (= kOver) for the vertical
+	// Chinese, which layout.TextEmphasisLineLogicalOver adds) and right (= kOver) for the vertical
 	// modes including sideways-rl; sideways-lr resolves auto to kUnder
 	// in Blink, but the WPT auto/default tests pin only the horizontal
 	// and vertical-rl defaults.

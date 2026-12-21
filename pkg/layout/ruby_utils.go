@@ -461,7 +461,7 @@ func emphasisMarkOutsetsFromLine(
 			// by the em-height adjustment of that edge, or out to the
 			// annotation of the item's ruby column.
 			annotationMetrics := textEmphasisAnnotationMetrics(style, wdm, fonts, matchedColumn)
-			if TextEmphasisLineLogicalOver(style, r.Item.Node, isHorizontal, wdm.WM == WritingModeSidewaysLR) {
+			if TextEmphasisLineLogicalOver(style, isHorizontal, wdm.WM == WritingModeSidewaysLR) {
 				over = max(over, baseAsc+annotationMetrics.Ascent+markHeight)
 			} else {
 				under = max(under, baseDesc+annotationMetrics.Descent+markHeight)
@@ -1857,7 +1857,7 @@ func (lb *LineBreaker) hasTextEmphasisOnRubySide(textItem *InlineItem, rubyStyle
 	if textStyle.GetTextEmphasisMark(wdm.IsHorizontal()) == "" {
 		return false
 	}
-	emphasisOver := TextEmphasisLineLogicalOver(textStyle, textItem.Node, wdm.IsHorizontal(), wdm.WM == WritingModeSidewaysLR)
+	emphasisOver := TextEmphasisLineLogicalOver(textStyle, wdm.IsHorizontal(), wdm.WM == WritingModeSidewaysLR)
 	return emphasisOver != rubyStyle.IsRubyPositionUnder()
 }
 

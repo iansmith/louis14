@@ -3287,7 +3287,7 @@ var supportedCSSProperties = map[string]struct{}{
 	"background-size": {}, "background-clip": {}, "background-origin": {},
 	// Color / typography
 	"color": {},
-	"font":  {}, "font-family": {}, "font-size": {}, "font-style": {},
+	"font":  {}, "font-family": {}, "font-size": {}, "font-style": {}, "-webkit-locale": {},
 	"font-weight": {}, "font-variant": {}, "font-stretch": {},
 	"font-variant-ligatures":  {},
 	"font-variant-numeric":    {},
@@ -4920,6 +4920,13 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		return value, isValidImageValue(value)
 	case prop == "font-family":
 		return normalizeAndValidateFontFamily(value)
+	case prop == "-webkit-locale":
+		// auto | <string> (WebkitLocale::ParseSingleValue, core/css/
+		// properties/longhands/longhands_custom.cc:11345 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		value = strings.TrimSpace(value)
+		return value, isDeferredOrCSSWideValue(value) || strings.EqualFold(value, "auto") ||
+			isQuotedStringValue(value) && CSSStringValue(value) != value
 	case keywordPropertyValues[prop] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true

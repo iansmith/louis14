@@ -253,6 +253,17 @@ type FontConfig struct {
 	Registry   *FontRegistry // Optional web font registry for @font-face fonts
 	// hasSizeAdjust: see WithFontSizeAdjust.
 	hasSizeAdjust bool
+	// locale: see WithLocale.
+	locale string
+}
+
+// WithLocale returns fc for the fonts of text in the language locale
+// (css.Style.Locale; Blink's FontDescription::SetLocale), whose script
+// decides the standard font and the generic families
+// (familyNameFromSettings).
+func (fc FontConfig) WithLocale(locale string) FontConfig {
+	fc.locale = locale
+	return fc
 }
 
 // WithFontSizeAdjust returns fc for the fonts of a style whose
@@ -357,8 +368,8 @@ func (fc FontConfig) FontPath(bold, italic, mono, ahem bool) string {
 // CSS Fonts 3 §5.4: when matching the declared family list fails completely
 // (no name in the list resolves to a real face), the UA must fall back to the
 // *initial value* of font-family — not to whatever font happens to be the
-// FontConfig's default. Louis14's UA initial value is "serif" (set on the root
-// in pkg/css/cascade.go applyUserAgentStyles), which maps to Liberation Serif.
+// FontConfig's default: that is the standard font of the content language's
+// script (familyNameFromSettings), Liberation Serif for most.
 // Mirroring Blink: third_party/blink/renderer/platform/fonts/font_selector.cc
 // final fallback dispatches to the platform default ("Times New Roman"/serif)
 // rather than to an arbitrary registered face.
@@ -465,6 +476,11 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		return latinModernRomanPath(dir, bold, italic)
 	case "times", "times new roman", "liberation serif", "serif":
 		return liberationPath(dir, "Serif", bold, italic)
+	case "noto sans cjk jp", "noto sans cjk kr", "noto sans cjk sc", "noto sans cjk tc":
+		// One face is bundled: the regular Simplified Chinese one, which has
+		// the characters of the others. louis14 has no synthetic bold or
+		// oblique.
+		return filepath.Join(dir, "NotoSansCJKsc-Regular.otf")
 	case "courier", "courier new", "liberation mono", "monospace":
 		return atkinsonMonoPath(dir, bold, italic)
 	}

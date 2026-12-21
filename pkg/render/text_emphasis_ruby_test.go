@@ -15,8 +15,10 @@ import (
 // that ruby has its own annotation. testdata/text_emphasis_ruby holds WPT's
 // css-text-decor/text-emphasis-ruby-001.html to -004.html and their
 // references with Latin letters for the Japanese ones (over, under, and
-// the two in vertical-rl, which sit on the central baseline), which paint
-// in the bundled serif font. Each reference writes the marks as the ruby
+// the two in vertical-rl, which sit on the central baseline), and lang="en",
+// so that they paint in the bundled serif font: in the font of lang="ja" a
+// mark is wider than some of the letters, and only the reference's ruby
+// makes room for it. Each reference writes the marks as the ruby
 // text of a ruby whose base is the test's ruby.
 //
 // The reference needs the ruby in the base drawn, with the outer annotation
