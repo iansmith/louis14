@@ -243,15 +243,19 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // ::Fixed for a script. standard is a family name resolveBuiltinFamily
 // knows; fixed is a bundled file by weight and slope, a font
 // resolveBuiltinFamily has no family name for, or nil when a monospace
-// font has the standard one too.
+// font has the standard one too. localeScripts are the scripts of the
+// content languages fontconfig knows the row's font as a font of
+// (LocaleToScriptCodeForFontSelection): see fallbackFontsForLocale.
 type scriptFontFamilies struct {
-	scripts  []string
-	standard string
-	fixed    func(bold, italic bool) string
+	scripts       []string
+	localeScripts []string
+	standard      string
+	fixed         func(bold, italic bool) string
 }
 
 // fallbackFonts holds the fonts system fallback has, in the order they are
-// asked for a character after the row of the character's script: the place
+// asked for a character after the row of the content language
+// (fallbackFontsForLocale) and the row of the character's script: the place
 // of fontconfig's font set sorted for the locale (gfx::CachedFontSet,
 // ui/gfx/font_fallback_linux.cc:454-479). The first row is the row of
 // Common. A font bundled for another script gets its row here.
@@ -272,14 +276,37 @@ var fallbackFonts = []scriptFontFamilies{
 	},
 	// The wpt.fyi runners have Noto Sans CJK from fonts-noto (wpt
 	// tools/docker/Dockerfile). The Simplified Chinese faces alone are
-	// bundled (notoSansCJKPath), so the locale Blink hands fontconfig to
-	// choose among the CJK faces with (font_description.LocaleOrDefault(),
-	// linux/font_cache_linux.cc:89-97, FC_LANG in gfx::CachedFontSet,
-	// ui/gfx/font_fallback_linux.cc:454-479) has nothing to choose here.
+	// bundled (notoSansCJKPath), so the content language has nothing to
+	// choose among the CJK faces here, but it puts them before Liberation:
+	// each of them has the characters of Japanese, Chinese and Korean, and
+	// is a font of those languages to fontconfig.
 	{
-		scripts:  []string{"Han", "Hiragana", "Katakana", "Hangul"},
-		standard: "Noto Sans CJK SC",
+		scripts:       []string{"Han", "Hiragana", "Katakana", "Hangul"},
+		localeScripts: []string{ScriptKatakanaOrHiragana, ScriptHangul, ScriptSimplifiedHan, ScriptTraditionalHan},
+		standard:      "Noto Sans CJK SC",
 	},
+}
+
+// fallbackFontsForLocale returns the row of fallbackFonts whose font is a
+// font of the content language locale, nil when none is: the row system
+// fallback asks first. Blink hands the description's locale to fontconfig
+// as FC_LANG (font_description.LocaleOrDefault(),
+// linux/font_cache_linux.cc:89-97; CachedFontSet::CreateFcFontSetForLocale,
+// ui/gfx/font_fallback_linux.cc:454-479), and FcFontSort puts the fonts
+// that have the language before every font that has not, ahead of the
+// order of the default families (fontconfig's fcmatch.c ranks FC_LANG over
+// a weakly bound family). Liberation is no font of Japanese, Chinese or
+// Korean; Noto Sans CJK is. A language both have (English: the default
+// locale, when the content has none) or neither has (Thai) leaves the rows
+// in their order, the row of Common first.
+func fallbackFontsForLocale(locale string) *scriptFontFamilies {
+	script := LocaleToScriptCodeForFontSelection(locale)
+	for i := range fallbackFonts {
+		if slices.Contains(fallbackFonts[i].localeScripts, script) {
+			return &fallbackFonts[i]
+		}
+	}
+	return nil
 }
 
 // genericFontFamilySettings is the per-script fallback family table, the
@@ -287,8 +314,9 @@ var fallbackFonts = []scriptFontFamilies{
 // GenericFontFamilySettings (platform/fonts/generic_font_family_settings.h),
 // the per-script font preferences FontSelector::FamilyNameFromSettings
 // reads (font_selector.cc:72-87). A script without a row has the rows of
-// fallbackFonts in their order, the row of Common first, as a script
-// without a setting has USCRIPT_COMMON's.
+// fallbackFonts in their order, the row of Common first after the content
+// language's (fallbackFontsForLocale), as a script without a setting has
+// USCRIPT_COMMON's.
 var genericFontFamilySettings = func() map[string]*scriptFontFamilies {
 	settings := map[string]*scriptFontFamilies{}
 	for i := range fallbackFonts {
@@ -373,8 +401,9 @@ func isNonCharacter(c rune) bool {
 
 // fallbackFontForCharacter returns the path of the fallback font for c
 // after the fonts of font-family: the first font that has a glyph for c,
-// of the row genericFontFamilySettings has for c's script and then of the
-// rows of fallbackFonts in their order; "" when none has, and for a
+// of the row of the content language (fallbackFontsForLocale), of the row
+// genericFontFamilySettings has for c's script and then of the rows of
+// fallbackFonts in their order; "" when none has, and for a
 // private use character or a noncharacter
 // (FontCache::FallbackFontForCharacter, font_cache.cc:242-244). After ""
 // the iterator has the last resort font left (Next,
@@ -386,9 +415,12 @@ func isNonCharacter(c rune) bool {
 // charset has the character (FontCache::PlatformFallbackFontForCharacter,
 // linux/font_cache_linux.cc:66-97; gfx::CachedFontSet::GetFallbackFontForChar,
 // ui/gfx/font_fallback_linux.cc:441-451). louis14 has no font manager, only
-// bundled files: the row of the character's script first stands for the
-// locale's sort. CJK punctuation is of the Common script and only the CJK
-// font has it; a script without a font, Thai, has none (LOU-1203).
+// bundled files: the row of the content language first, then the row of
+// the character's script, stand for the locale's sort. So in Japanese text
+// a character Liberation has too, U+25CF, comes from the CJK font, as a
+// Latin letter the list has no glyph for does. CJK punctuation is of the
+// Common script and only the CJK font has it; a script without a font,
+// Thai, has none (LOU-1203).
 //
 // Not ported: the regular face of the description's own family tried first
 // for a bold or italic description (FallbackOnStandardFontStyle,
@@ -400,15 +432,17 @@ func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""
 	}
-	scriptRow := genericFontFamilySettings[scriptOf(c)]
-	if scriptRow != nil {
-		if font := scriptRow.font(l); fontContainsCharacter(font, c) {
-			return font
+	first := [...]*scriptFontFamilies{fallbackFontsForLocale(l.fc.locale), genericFontFamilySettings[scriptOf(c)]}
+	for _, row := range first {
+		if row != nil {
+			if font := row.font(l); fontContainsCharacter(font, c) {
+				return font
+			}
 		}
 	}
 	for i := range fallbackFonts {
 		row := &fallbackFonts[i]
-		if row == scriptRow {
+		if slices.Contains(first[:], row) {
 			continue
 		}
 		if font := row.font(l); fontContainsCharacter(font, c) {
