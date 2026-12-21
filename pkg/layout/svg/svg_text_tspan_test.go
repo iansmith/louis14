@@ -1,6 +1,8 @@
 package svg
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"unicode/utf8"
 
@@ -132,6 +134,26 @@ func TestSVGText_PreservesWhiteSpace(t *testing.T) {
 	layoutFakeText(t, fakeTextElement(nil, parsed), wantFragment{"a b", 0, 0})
 }
 
+// A fragment's node offsets are into the text the parser collapsed, which a
+// selection's are too, also when it shows the text as it was written.
+func TestSVGText_NodeOffsetsOfPreservedText(t *testing.T) {
+	pre := map[string]string{"style": "white-space:pre"}
+	for _, c := range []struct {
+		text, raw string
+		want      []int
+	}{
+		{"a b", "a    b", []int{0, 1, 1, 1, 1, 2, 3}},
+		{" a b ", " a \n b\n", []int{0, 1, 2, 2, 2, 3, 4, 5}},
+		{"ab", "ab", []int{0, 1, 2}},
+	} {
+		svgText := layoutFakeText(t, fakeTextElement(pre, SVGChildNode{Text: c.text, RawText: c.raw}),
+			wantFragment{strings.ReplaceAll(c.raw, "\n", " "), 0, 0})
+		if got := svgText.Fragments[0].NodeOffsets; !slices.Equal(got, c.want) {
+			t.Errorf("node offsets of %q = %v, want %v", c.raw, got, c.want)
+		}
+	}
+}
+
 // An <a> in a <text> is an SVG inline (SVGAElement::CreateLayoutObject,
 // svg/svg_a_element.cc:111-117): its text is part of the line. Any other
 // element is not a child a text content element takes
@@ -180,13 +202,36 @@ func TestBuildSVGTree_TSpanOutsideTextBuildsNothing(t *testing.T) {
 	}
 }
 
-// no Blink analog: <textPath> is not ported, and a <text> with one in it
-// keeps the container with nothing to paint that it was before <tspan>
-// was.
+// A text item is cut between glyph clusters only (SplitTextIntoSegments,
+// line_breaker.cc:1535-1557), and a rotate, which is not painted, cuts
+// nothing.
+func TestSVGText_KeepsClustersWhole(t *testing.T) {
+	layoutFakeText(t, fakeTextElement(map[string]string{"x": "10 20 30"}, fakeText("e\u0301bcd")),
+		wantFragment{"e\u0301", 10, 0}, wantFragment{"bcd", 30, 0})
+	layoutFakeText(t, fakeTextElement(map[string]string{"rotate": "0"}, fakeText("abc")), wantFragment{"abc", 0, 0})
+}
+
+// An <a> under an <a> has no layout object, also when only a
+// display:contents <tspan> is between them: the check is on the layout parent
+// (LayoutSVGInline::IsChildAllowed, layout/svg/layout_svg_inline.cc:37-60).
+func TestSVGText_NestedAnchors(t *testing.T) {
+	anchor := func(nodes ...SVGChildNode) SVGChildNode {
+		return fakeElement(&fakeAdapter{tag: "a", nodes: nodes})
+	}
+	contents := map[string]string{"style": "display:contents"}
+	layoutFakeText(t, fakeTextElement(nil, anchor(fakeText("x"), fakeTSpan(contents, anchor(fakeText("y"))))),
+		wantFragment{"x", 0, 0})
+	layoutFakeText(t, fakeTextElement(nil, anchor(fakeText("x"), fakeTSpan(nil, anchor(fakeText("y"))))),
+		wantFragment{"x", 0, 0}, wantFragment{"y", 10, 0})
+}
+
+// no Blink analog: <textPath> is not ported, and a <text> that lays one out
+// keeps the container with nothing to paint that it was before <tspan> was.
 func TestBuildSVGTree_TextWithTextPathStaysAContainer(t *testing.T) {
 	textPath := fakeElement(&fakeAdapter{tag: "textpath", nodes: []SVGChildNode{fakeText("on a path")}})
 	lengthCtx := NewSVGLengthContext(geometry.SizeF{Width: 100, Height: 60})
-	for name, child := range map[string]SVGChildNode{"child": textPath, "descendant": fakeTSpan(nil, textPath)} {
+	inAnchor := fakeElement(&fakeAdapter{tag: "a", nodes: []SVGChildNode{textPath}})
+	for name, child := range map[string]SVGChildNode{"child": textPath, "in an <a>": inAnchor} {
 		text := fakeTextElement(nil, fakeText("a"), child)
 		container, ok := BuildSVGTree(text, lengthCtx, nil).(*SVGContainer)
 		if !ok {
@@ -196,4 +241,17 @@ func TestBuildSVGTree_TextWithTextPathStaysAContainer(t *testing.T) {
 			t.Errorf("%s: container.TagName = %q, want %q", name, container.TagName, "text")
 		}
 	}
+}
+
+// A <textPath> has a layout object only as a displayed child of a <text> or
+// an <a> (SVGTextPathElement::LayoutObjectIsNeeded,
+// svg/svg_text_path_element.cc:118-124).
+func TestSVGText_SkipsTextPathWithoutLayoutObject(t *testing.T) {
+	textPath := func(attrs map[string]string) SVGChildNode {
+		return fakeElement(&fakeAdapter{tag: "textpath", attrs: attrs, nodes: []SVGChildNode{fakeText("y")}})
+	}
+	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), textPath(map[string]string{"style": "display:none"})),
+		wantFragment{"a", 0, 0})
+	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), fakeTSpan(nil, fakeText("b"), textPath(nil))),
+		wantFragment{"a", 0, 0}, wantFragment{"b", 10, 0})
 }
