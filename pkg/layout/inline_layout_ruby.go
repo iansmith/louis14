@@ -279,12 +279,17 @@ func emitSubLineTextFragments(
 		case InlineItemAtomicInline:
 			inlinePos = e.placeAtomicInline(&subLine.Results[i], inlinePos)
 		case InlineItemOpenTag:
-			// Record the inline start; the close tag spans to the cursor.
+			// The box starts past its inline-start margin and its content
+			// past its border and padding too, which the tag's result is as
+			// wide as (LineBreaker.handleOpenTag); the close tag spans to
+			// its own margin.
 			boxStack = append(boxStack, openSubLineBox{
-				node: r.Item.Node, style: r.EffectiveStyle(), startInline: inlinePos,
+				node: r.Item.Node, style: r.EffectiveStyle(), startInline: inlinePos + r.Margins.InlineStart,
 			})
+			inlinePos += r.InlineSize
 		case InlineItemCloseTag:
-			boxStack = e.emitInlineBox(boxStack, inlinePos)
+			boxStack = e.emitInlineBox(boxStack, inlinePos+r.InlineSize-r.Margins.InlineEnd)
+			inlinePos += r.InlineSize
 		case InlineItemRubyLinePlaceholder, InlineItemCloseRubyColumn:
 			// Zero-width markers — no glyph contribution, no advance.
 		default:

@@ -70,7 +70,7 @@ type InlineItemResult struct {
 	InlineSize float64
 	// LayoutResult is set for atomic inlines (inline-block, replaced).
 	LayoutResult *LayoutResult
-	// Margins holds the inline margins for open/close tags.
+	// Margins holds the margins for open/close tags.
 	Margins LogicalEdges
 	// CanBreakAfter indicates a valid break opportunity after this item.
 	CanBreakAfter bool

@@ -117,7 +117,8 @@ func emHeightDescents(fontSize float64, fontPath string, centralBaseline bool) (
 
 // annotationEmHeightFromSubLine returns the largest em height of the text
 // items in a ruby annotation sub-line, measured from the baseline toward
-// line-over (ascent) and line-under (descent), without line-height leading.
+// the block-start (ascent) and the block-end (descent), which are line-under
+// and line-over in flipped lines (vertical-lr), without line-height leading.
 // It sizes the annotation's contribution to the line and places its
 // baseline.
 //
@@ -137,12 +138,11 @@ func annotationEmHeightFromSubLine(
 	if line == nil {
 		return 0, 0
 	}
-	sidewaysVLR := wdm.IsFlippedLines() && !centralBaseline
 	for i := range line.Results {
 		r := &line.Results[i]
 		if r.Item != nil && r.Item.Type == InlineItemAtomicInline {
 			// atomicInlineEmHeight is measured toward the block edges, as
-			// this function's result is used (see sidewaysVLR below). The
+			// this function's result is used (see lineToBlock below). The
 			// heights are united into a zero FontHeight, so a side that ends
 			// short of the baseline counts as zero (`FontHeight height;` in
 			// ComputeLogicalLineEmHeight, ruby_utils.cc:956 @
@@ -168,14 +168,61 @@ func annotationEmHeightFromSubLine(
 			}
 		}
 		for _, runPath := range runPaths {
-			a, d := computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline)
-			if sidewaysVLR {
-				a, d = d, a
-			}
+			a, d := wdm.lineToBlock(computeEmHeight(fontSize, runPath, primaryPath, fonts.Registry, centralBaseline))
 			ascent, descent = max(ascent, a), max(descent, d)
 		}
 	}
 	return ascent, descent
+}
+
+// annotationBoxBlockAxisMetrics returns, for a ruby annotation sub-line
+// whose ruby text box has block-axis margins, borders or padding, what the
+// annotation adds to its ruby line's metrics in place of the em height of
+// its items: the box with its margins, as extents from the baseline toward
+// the block-start and the block-end. RubyLine::UpdateMetrics (third_party/
+// blink/renderer/core/layout/inline/ruby_utils.cc:1385-1404 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+//
+//	const auto margins = column->state_stack.AnnotationBoxBlockAxisMargins();
+//	if (!margins.has_value()) {
+//	  metrics_.Unite(ComputeLogicalLineEmHeight(*column->annotation_items));
+//	} else {
+//	  ...
+//	      metrics_.Unite({-item.BlockOffset() + margins->first,
+//	                      item.BlockEndOffset() + margins->second});
+//
+// item being the box's fragment, and the margins present when the box's
+// block-axis padding, borders or margins are not all zero
+// (InlineLayoutStateStack::AnnotationBoxBlockAxisMargins,
+// inline_box_state.cc:629-642, same SHA).
+//
+// Blink's box is box_data_list_[0], the first box of the line to close that
+// needs a fragment, if it starts the line (:631); louis14 looks only at the
+// ruby text's own box, whose open tag starts the annotation line. The two
+// differ when a box inside the ruby text has margins, borders or padding.
+// A percentage padding resolves against zero here, not the line's
+// percentage base (LineBreaker.handleOpenTag).
+func annotationBoxBlockAxisMetrics(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool) (blockStart, blockEnd float64, ok bool) {
+	if line == nil || len(line.Results) == 0 {
+		return 0, 0, false
+	}
+	r := &line.Results[0]
+	style := r.EffectiveStyle()
+	if r.Item == nil || r.Item.Type != InlineItemOpenTag || style == nil {
+		return 0, 0, false
+	}
+	border := ComputeBorders(r.Item.LayoutNode, style, wdm)
+	padding := ComputePadding(r.Item.LayoutNode, style, wdm)
+	borderPaddingStart := border.BlockStart + padding.BlockStart
+	borderPaddingEnd := border.BlockEnd + padding.BlockEnd
+	if borderPaddingStart+borderPaddingEnd == 0 && r.Margins.BlockStart == 0 && r.Margins.BlockEnd == 0 {
+		return 0, 0, false
+	}
+	// The box is its font box around the baseline, grown by its borders
+	// and padding (InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+	// inline_box_state.cc:503-543, same SHA).
+	_, ascent, height := textFragmentMetrics(style, fonts, wdm, centralBaseline)
+	return ascent + borderPaddingStart + r.Margins.BlockStart, height - ascent + borderPaddingEnd + r.Margins.BlockEnd, true
 }
 
 // atomicInlineEmHeight is blink::ComputeEmHeight's height for an atomic
@@ -590,8 +637,8 @@ func (l *rubyLine) height() float64 {
 // BaseIndexList holds the base items of every column of the level
 // (MaybeRecordBaseIndexes, :1374-1383), and UpdateMetrics unites the em
 // heights of every column's annotation items (:1385-1404). lineBox is
-// line_box_metrics. AnnotationBlockAxisMargins (:1389-1401, the margins of a
-// ruby-text box) is not ported.
+// line_box_metrics. An annotation whose box has block-axis margins, borders
+// or padding counts as that box (annotationBoxBlockAxisMetrics).
 //
 // baselineShifts[i] is how far vertical-align has moved columns[i] toward
 // the line-under side: the em height of a base item is measured where the
@@ -629,7 +676,10 @@ func (rbpc *RubyBlockPositionCalculator) PlaceLines(
 			line.present = true
 			line.baseEmHeight = max(line.baseEmHeight, baseEmHeight)
 			*hasEmHeight = *hasEmHeight || hasHeight
-			blockStart, blockEnd := annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
+			blockStart, blockEnd, isBox := annotationBoxBlockAxisMetrics(anno, wdm, fonts, centralBaseline)
+			if !isBox {
+				blockStart, blockEnd = annotationEmHeightFromSubLine(anno, wdm, fonts, centralBaseline, textContent)
+			}
 			line.blockStart = max(line.blockStart, blockStart)
 			line.blockEnd = max(line.blockEnd, blockEnd)
 		}
