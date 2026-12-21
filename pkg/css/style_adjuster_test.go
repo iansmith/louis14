@@ -120,3 +120,60 @@ func TestAdjustComputedStyle_IsInBlockifyingDisplayComputedFresh(t *testing.T) {
 			clone.IsInBlockifyingDisplay(), clone.BlockifiesChildren())
 	}
 }
+
+// TestAdjustComputedStyle_Inlinifies: the computed display of an in-flow box
+// whose layout parent is a ruby, a block ruby or a ruby-text box is its
+// EquivalentInlineDisplay, and its float computes to none
+// (StyleAdjuster::AdjustStyleForDisplay, css/resolver/style_adjuster.cc:
+// 789-806 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An inlinified inline
+// box or display:contents box inlinifies its own children in turn
+// (ComputedStyle::InlinifiesChildren, style/computed_style.h:1805-1817);
+// an out-of-flow box and a child of a fieldset are left alone
+// (ShouldBeInlinified, style_adjuster.cc:160-172).
+func TestAdjustComputedStyle_Inlinifies(t *testing.T) {
+	styles := cascadeHTML(t, `<!DOCTYPE html>
+<style>rbb { display: block ruby }</style>
+<ruby><div id="in-ruby">a</div></ruby>
+<ruby><rbb id="block-ruby-in-ruby">a</rbb></ruby>
+<ruby><rt><rbb id="block-ruby-in-rt">a</rbb></rt></ruby>
+<rbb><div id="in-block-ruby">a</div></rbb>
+<span style="display:ruby-text"><div id="in-ruby-text">a</div></span>
+<ruby><span id="span"><div id="through-inline">a</div></span></ruby>
+<ruby><span style="display:contents"><div id="through-contents">a</div></span></ruby>
+<ruby><span style="display:inline list-item"><div id="through-inline-list-item">a</div></span></ruby>
+<ruby><span style="display:inline-block"><div id="under-inline-block">a</div></span></ruby>
+<ruby><div id="float" style="float:left">a</div></ruby>
+<ruby><div id="abs" style="position:absolute">a</div></ruby>
+<ruby><div style="display:flex" id="flex"><span id="flex-item">a</span></div></ruby>
+<fieldset style="display:ruby"><div id="in-fieldset">a</div></fieldset>
+<div><div id="not-inlinified">a</div></div>
+`, nil)
+	for _, c := range []struct {
+		id   string
+		want DisplayType
+	}{
+		{"in-ruby", DisplayInlineBlock},
+		{"block-ruby-in-ruby", DisplayRuby},
+		{"block-ruby-in-rt", DisplayRuby},
+		{"in-block-ruby", DisplayInlineBlock},
+		{"in-ruby-text", DisplayInlineBlock},
+		{"span", DisplayInline},
+		{"through-inline", DisplayInlineBlock},
+		{"through-contents", DisplayInlineBlock},
+		{"through-inline-list-item", DisplayInlineBlock},
+		{"under-inline-block", DisplayBlock},
+		{"float", DisplayInlineBlock},
+		{"abs", DisplayBlock},
+		{"flex", DisplayInlineFlex},
+		{"flex-item", DisplayBlock},
+		{"in-fieldset", DisplayBlock},
+		{"not-inlinified", DisplayBlock},
+	} {
+		if got := styleByID(t, styles, c.id).GetDisplay(); got != c.want {
+			t.Errorf("#%s display = %q, want %q", c.id, got, c.want)
+		}
+	}
+	if styleByID(t, styles, "float").IsFloating() {
+		t.Errorf("#float in a ruby is still floating")
+	}
+}
