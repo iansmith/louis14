@@ -2,6 +2,7 @@ package css
 
 import (
 	"math"
+	"slices"
 	"strings"
 
 	"louis14/pkg/html"
@@ -261,11 +262,11 @@ func (c *elementRuleCollector) sortAndTransferMatchedRules(resolver *scopedStyle
 // 1039-1049 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which runs
 // MatchHostRules, MatchSlottedRules, MatchElementScopeRules and
 // MatchOuterScopeRules in that order (and MatchVTTRules and
-// MatchPositionTryRules, not ported). MatchSlottedRules and
-// MatchOuterScopeRules are not ported yet. elementScope is the resolver of
-// the element's own scope.
+// MatchPositionTryRules, not ported). MatchOuterScopeRules is not ported
+// yet. elementScope is the resolver of the element's own scope.
 func matchAuthorRules(c *elementRuleCollector, elementScope *scopedStyleResolver) {
 	matchHostRules(c)
+	matchSlottedRules(c)
 	matchElementScopeRules(c, elementScope)
 }
 
@@ -282,6 +283,26 @@ func matchHostRules(c *elementRuleCollector) {
 	c.clearMatchedRules()
 	resolver.collectMatchingShadowHostRules(c)
 	c.sortAndTransferMatchedRules(resolver)
+}
+
+// matchSlottedRules collects one group for each shadow tree in which the
+// element is assigned to a slot, its ::slotted() rules: the innermost tree
+// first, the tree of the element's own parent, the outermost, last. Mirrors
+// MatchSlottedRules (core/css/resolver/style_resolver.cc:769-799 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func matchSlottedRules(c *elementRuleCollector) {
+	var resolvers []*scopedStyleResolver
+	for slot := c.element.AssignedSlot(); slot != nil; slot = slot.AssignedSlot() {
+		if resolver := shadowTreeResolver(slot.TreeScope(), c.viewportWidth, c.viewportHeight); len(resolver.activeStyleSheets) > 0 {
+			resolvers = append(resolvers, resolver)
+		}
+	}
+	for _, resolver := range slices.Backward(resolvers) {
+		c.beginAddingAuthorRulesForTreeScope()
+		c.clearMatchedRules()
+		resolver.collectMatchingSlottedRules(c)
+		c.sortAndTransferMatchedRules(resolver)
+	}
 }
 
 // matchElementScopeRules collects the group of the tree scope the element

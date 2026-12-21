@@ -155,7 +155,7 @@ func parseNestedArgument(arg string, ctx matchContext) nestedArgument {
 	for i, sel := range branches {
 		if sel != "" {
 			branch := parseNestedSelectorUncached(sel, ctx.namespaces, ctx.resistDefaultNamespace && i == len(branches)-1)
-			a.namesPseudoElement = a.namesPseudoElement || branch.PseudoElement != ""
+			a.namesPseudoElement = a.namesPseudoElement || branch.namesPseudoElement()
 			a.branches = append(a.branches, branch)
 		}
 	}
@@ -211,6 +211,12 @@ func matchesSelectorCtx(node *html.Node, selector Selector, ctx matchContext) bo
 	// Handle complex selector (with multiple parts and combinators)
 	if len(selector.Parts) == 0 {
 		return false
+	}
+
+	if selector.slotted != "" {
+		if node = matchesSlotted(node, selector.slotted, ctx); node == nil {
+			return false
+		}
 	}
 
 	// Start matching from the rightmost part (the target element)
@@ -990,7 +996,7 @@ func matchesAnyInList(node *html.Node, branches []Selector, ctx matchContext) bo
 		// its parse (pseudo-elements are disallowed in these arguments,
 		// CSSSelectorParser::ConsumePseudo, css_selector_parser.cc:
 		// 1632-1635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if branches[i].PseudoElement == "" && matchesSelectorCtx(node, branches[i], ctx) {
+		if !branches[i].namesPseudoElement() && matchesSelectorCtx(node, branches[i], ctx) {
 			return true
 		}
 	}

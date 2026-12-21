@@ -96,7 +96,7 @@ func parseScopeBoundarySelectors(list string, relativeToScope bool) ([]Selector,
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): one an :is() or
 		// :where() does not enclose drops the boundary.
 		parsed := parseSelector(sel)
-		if unforgiven, _ := scanPseudoElements(sel); parsed.PseudoElement != "" || unforgiven {
+		if unforgiven, _ := scanPseudoElements(sel); parsed.namesPseudoElement() || unforgiven {
 			return nil, false
 		}
 		selectors = append(selectors, parsed)

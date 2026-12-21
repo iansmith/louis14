@@ -65,6 +65,12 @@ func (r *scopedStyleResolver) collectMatchingShadowHostRules(c *elementRuleColle
 	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope, takes: (*Rule).mayMatchShadowHost})
 }
 
+// collectMatchingSlottedRules mirrors ScopedStyleResolver::
+// CollectMatchingSlottedRules (resolver/scoped_style_resolver.cc:323-329).
+func (r *scopedStyleResolver) collectMatchingSlottedRules(c *elementRuleCollector) {
+	c.collectMatchingRules(matchRequest{sheets: r.activeStyleSheets, scope: r.scope, takes: (*Rule).isSlotted})
+}
+
 // layerOrder is the layer order of the scope's sheets (cascade_layer_map_).
 func (r *scopedStyleResolver) layerOrder() []string {
 	return buildLayerOrder(r.activeStyleSheets)
