@@ -79,7 +79,7 @@ func TestSetTextContent(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node := getElementById(doc.Root, "target")
+	node := doc.Root.ElementByID("target")
 	if node == nil {
 		t.Fatal("target not found")
 	}
@@ -99,7 +99,7 @@ func TestSetStyleColor(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node := getElementById(doc.Root, "target")
+	node := doc.Root.ElementByID("target")
 	style := node.Attributes["style"]
 	if !containsDecl(style, "color", "blue") {
 		t.Errorf("style = %q, want color: blue", style)
@@ -116,7 +116,7 @@ func TestSetStyleDisplay(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node := getElementById(doc.Root, "target")
+	node := doc.Root.ElementByID("target")
 	style := node.Attributes["style"]
 	if !containsDecl(style, "display", "none") {
 		t.Errorf("style = %q, want display: none", style)
@@ -135,7 +135,7 @@ func TestSetStyleCamelCase(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node := getElementById(doc.Root, "box")
+	node := doc.Root.ElementByID("box")
 	style := node.Attributes["style"]
 	if !containsDecl(style, "background-color", "yellow") {
 		t.Errorf("style = %q, want background-color: yellow", style)
@@ -156,7 +156,7 @@ func TestSetAttribute(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node := getElementById(doc.Root, "target")
+	node := doc.Root.ElementByID("target")
 	if val, ok := node.Attributes["data-value"]; !ok || val != "42" {
 		t.Errorf("data-value = %q, want %q", val, "42")
 	}
@@ -185,7 +185,7 @@ func TestSetClassName(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	node := getElementById(doc.Root, "target")
+	node := doc.Root.ElementByID("target")
 	if node.Attributes["class"] != "new-class" {
 		t.Errorf("class = %q, want %q", node.Attributes["class"], "new-class")
 	}
@@ -224,7 +224,7 @@ func TestWaitForAtLeastOneFrameResolvesAndRunsMutation(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	target := getElementById(doc.Root, "target")
+	target := doc.Root.ElementByID("target")
 	if target == nil {
 		t.Fatal("target not found")
 	}
@@ -258,7 +258,7 @@ func TestWaitForCompositorReadyResolvesAndRunsMutation(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	target := getElementById(doc.Root, "target")
+	target := doc.Root.ElementByID("target")
 	if target == nil {
 		t.Fatal("target not found")
 	}
@@ -333,7 +333,7 @@ func TestVendoredWaitForAnimationFramesResolvesAndRunsMutation(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	target := getElementById(doc.Root, "target")
+	target := doc.Root.ElementByID("target")
 	if got := target.Attributes["class"]; got != "a b" {
 		t.Errorf("class = %q, want \"a b\"", got)
 	}
@@ -435,7 +435,7 @@ func TestElementScrollOffsetSetters(t *testing.T) {
 	if err := New().Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	s := getElementById(doc.Root, "s")
+	s := doc.Root.ElementByID("s")
 	if s.ScrollOffset != (html.ScrollOffset{X: 30, Y: 120.5}) {
 		t.Errorf("ScrollOffset = %+v, want {30 120.5}", s.ScrollOffset)
 	}
@@ -449,8 +449,8 @@ func TestElementScrollOffsetSetters(t *testing.T) {
 // element neither scrolls nor reports an offset.
 func TestElementScrollOffsetClampedByLayout(t *testing.T) {
 	doc := parseHTML(t, `<div id="s"></div><div id="n"></div>`)
-	s := getElementById(doc.Root, "s")
-	n := getElementById(doc.Root, "n")
+	s := doc.Root.ElementByID("s")
+	n := doc.Root.ElementByID("n")
 	layouts := 0
 	eng := New()
 	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
@@ -489,7 +489,7 @@ func TestElementScrollOffsetClampedByLayout(t *testing.T) {
 // clamped by layout like scrollLeft/scrollTop.
 func TestElementScrollTo(t *testing.T) {
 	doc := parseHTML(t, `<div id="s"></div>`)
-	s := getElementById(doc.Root, "s")
+	s := doc.Root.ElementByID("s")
 	eng := New()
 	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {
 		off := s.ScrollOffset
@@ -592,7 +592,7 @@ func TestScrollingElementScrollsViewport(t *testing.T) {
 // element (display:contents here) reports an empty list.
 func TestElementGetClientRects(t *testing.T) {
 	doc := parseHTML(t, `<div id="s"></div>`)
-	s := getElementById(doc.Root, "s")
+	s := doc.Root.ElementByID("s")
 	layouts := 0
 	eng := New()
 	eng.SetLayoutUpdater(func() map[*html.Node]*layout.Box {

@@ -80,9 +80,6 @@ func TestAttachShadowOnValidHost(t *testing.T) {
 			t.Errorf("#%s: OpenShadowRoot / AuthorShadowRoot do not return the open root", id)
 		}
 	}
-	if !doc.MayContainShadowRoots() {
-		t.Error("Document.MayContainShadowRoots() = false after an attach")
-	}
 }
 
 // The ShadowRootInit members reach the root (Element::attachShadow,
@@ -474,19 +471,26 @@ func TestIsShadowIncludingInclusiveAncestorOf(t *testing.T) {
 // Document.ShadowRoots lists the connected shadow roots in shadow-including
 // tree order: a host's root comes before the roots in its shadow tree, and
 // those before the roots under its light children. No Blink analog: Blink
-// reaches a shadow root that needs work through dirty bits. Document::
-// MayContainShadowRoots is sticky and counts any attach, a detached host's
-// included (SetContainsShadowRoot, core/dom/element.cc:7740, :7768 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// reaches a shadow root that needs work through dirty bits.
 func TestDocumentShadowRoots(t *testing.T) {
 	doc := editingTestDoc(t, `<div></div>`)
-	if doc.MayContainShadowRoots() || len(doc.ShadowRoots()) != 0 {
-		t.Error("a document without shadow roots reports some")
+	if got := doc.ShadowRoots(); len(got) != 0 {
+		t.Errorf("a document without shadow roots reports %d", len(got))
 	}
-	attachOpenShadow(t, doc, &Node{Type: ElementNode, TagName: "div"})
-	if !doc.MayContainShadowRoots() || len(doc.ShadowRoots()) != 0 {
-		t.Errorf("after an attach on a detached host: MayContainShadowRoots() = %v, %d connected roots; want true, 0",
-			doc.MayContainShadowRoots(), len(doc.ShadowRoots()))
+	detached := &Node{Type: ElementNode, TagName: "div"}
+	detachedRoot := attachOpenShadow(t, doc, detached)
+	if got := doc.ShadowRoots(); len(got) != 0 {
+		t.Errorf("a detached host's root is listed: %d roots", len(got))
+	}
+	// A host moved into the document, whichever document it was attached
+	// through, is listed there.
+	other := editingTestDoc(t, `<div id=d></div>`)
+	other.Root.ElementByID("d").AddChild(detached)
+	if got := other.ShadowRoots(); !slices.Equal(got, []*ShadowRoot{detachedRoot}) {
+		t.Errorf("after inserting the host: ShadowRoots() = %v, want its root", got)
+	}
+	if got := detachedRoot.GetDocument(); got != other {
+		t.Errorf("after inserting the host: the root's document = %p, want the document it is in", got)
 	}
 
 	d := newNestedShadowDocument(t)
@@ -498,9 +502,8 @@ func TestDocumentShadowRoots(t *testing.T) {
 	}
 
 	d.outer.Parent.RemoveChild(d.outer)
-	if !d.doc.MayContainShadowRoots() || len(d.doc.ShadowRoots()) != 0 {
-		t.Errorf("after removing the host: MayContainShadowRoots() = %v, %d connected roots; want true, 0",
-			d.doc.MayContainShadowRoots(), len(d.doc.ShadowRoots()))
+	if got := d.doc.ShadowRoots(); len(got) != 0 {
+		t.Errorf("after removing the host: %d connected roots, want 0", len(got))
 	}
 }
 
@@ -537,6 +540,28 @@ func TestAttachShadowCancelsHostChildAnimations(t *testing.T) {
 	onInnerChild := d.runningOn(innerChild, "inner-child")
 	attachOpenShadow(t, d.Document, inner)
 	wantPlayState(t, &onInnerChild.Animation, AnimationPlayStateIdle)
+}
+
+// document.getAnimations() lists the animations of the document's own tree
+// scope: a shadow tree's element is connected but in another scope
+// (DocumentAnimations::GetAnimationsTargetingTreeScope,
+// core/animation/document_animations.cc:419-422 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDocumentGetAnimationsSkipsShadowTrees(t *testing.T) {
+	d := newModelDocument()
+	root := attachOpenShadow(t, d.Document, d.div)
+	inShadow := appendElement(root.Node(), "span", "in-shadow")
+	onHost := d.runningOn(d.div, "host")
+	d.runningOn(inShadow, "shadow")
+	d.frame(1)
+
+	got := d.GetAnimations()
+	if len(got) != 1 || got[0] != &onHost.Animation {
+		t.Errorf("Document.GetAnimations() returned %d animations, want the host's only", len(got))
+	}
+	if got := inShadow.GetAnimations(); len(got) != 1 {
+		t.Errorf("the shadow tree element's GetAnimations() returned %d animations, want 1", len(got))
+	}
 }
 
 // Removing a host runs the removal steps in its shadow tree too
@@ -636,8 +661,8 @@ func TestCloneNodeShadowRoot(t *testing.T) {
 			!cloned.Serializable() || !cloned.Clonable() || cloned.IsDeclarativeShadowRoot() {
 			t.Errorf("deep=%v: the cloned root's members differ: %+v", deep, cloned)
 		}
-		if cloned.GetDocument() != doc {
-			t.Errorf("deep=%v: the cloned root is not in the host's document", deep)
+		if cloned.GetDocument() != nil {
+			t.Errorf("deep=%v: the detached clone's root is in a document", deep)
 		}
 		tree := cloned.Node().Children
 		if len(tree) != 1 || tree[0] == root.Node().Children[0] || tree[0].TagName != "p" ||
@@ -657,5 +682,34 @@ func TestCloneNodeShadowRoot(t *testing.T) {
 	}
 	if cloned := host.CloneNode(false).GetShadowRoot(); cloned == nil || !cloned.IsDeclarativeShadowRoot() || !cloned.IsOpen() {
 		t.Errorf("the clone of a declarative clonable root = %+v, want an open declarative root", cloned)
+	}
+
+	// A shadow root itself is not clonable: Node::cloneNode throws
+	// NotSupportedError (core/dom/node.cc:1350-1358).
+	if clone := host.GetShadowRoot().Node().CloneNode(true); clone != nil {
+		t.Errorf("CloneNode of a shadow root's node = %+v, want nil", clone)
+	}
+}
+
+// XMLSerializer.serializeToString(shadowRoot) serializes the root's children:
+// a shadow root is a DocumentFragment (MarkupAccumulator::
+// SerializeNodesWithNamespaces, core/editing/serializers/
+// markup_accumulator.cc:698-782 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// The host's serialization does not include its shadow tree.
+func TestSerializeShadowRoot(t *testing.T) {
+	doc := editingTestDoc(t, `<div id=h><i></i></div>`)
+	host := doc.Root.ElementByID("h")
+	root := attachOpenShadow(t, doc, host)
+	appendElement(root.Node(), "p", "x").AppendText("a")
+
+	const want = `<p xmlns="http://www.w3.org/1999/xhtml" id="x">a</p>`
+	if got := root.Node().SerializeXML(); got != want {
+		t.Errorf("SerializeXML(shadow root) = %q, want %q", got, want)
+	}
+	if got, want := root.Node().Serialize(), `<p id="x">a</p>`; got != want {
+		t.Errorf("shadow root innerHTML = %q, want %q", got, want)
+	}
+	if got, want := host.Serialize(), `<i></i>`; got != want {
+		t.Errorf("host innerHTML = %q, want %q", got, want)
 	}
 }

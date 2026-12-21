@@ -224,7 +224,7 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 			return goja.Null()
 		}
 		id := call.Arguments[0].String()
-		node := getElementById(doc.Root, id)
+		node := doc.TreeScope().GetElementByID(id)
 		if node == nil {
 			return goja.Null()
 		}
@@ -308,21 +308,6 @@ func registerNamedElements(ctx *domContext, root *html.Node) {
 		}
 	}
 	walk(root)
-}
-
-// getElementById walks the tree and returns the first node with matching id.
-func getElementById(node *html.Node, id string) *html.Node {
-	if node.Type == html.ElementNode {
-		if val, ok := node.Attributes["id"]; ok && val == id {
-			return node
-		}
-	}
-	for _, child := range node.Children {
-		if found := getElementById(child, id); found != nil {
-			return found
-		}
-	}
-	return nil
 }
 
 // getElementsByTagName collects all element nodes with the given tag name.

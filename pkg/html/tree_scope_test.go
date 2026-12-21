@@ -35,7 +35,7 @@ func TestNodeTreeScope(t *testing.T) {
 			t.Errorf("%s: OriginatingTreeScope() = %p, want %p", c.name, got, c.want)
 		}
 	}
-	if outerScope.RootNode() != d.outerRoot.Node() || outerScope.GetDocument() != d.doc {
+	if outerScope.RootNode() != d.outerRoot.Node() || outerScope.GetDocument() != d.doc || innerScope.GetDocument() != d.doc {
 		t.Error("a shadow root's scope is not rooted at its node in its document")
 	}
 
@@ -76,12 +76,14 @@ func TestNodeTreeScope(t *testing.T) {
 	if got := inShadow.TreeScope(); got != &root.TreeScope {
 		t.Errorf("TreeScope() in a detached host's shadow tree = %p, want the root's", got)
 	}
-	if got := root.ParentTreeScope(); got != nil {
-		t.Errorf("a detached host's shadow scope has parent %p, want nil", got)
+	if root.ParentTreeScope() != nil || root.GetDocument() != nil {
+		t.Errorf("a detached host's shadow scope has parent %p and document %p, want neither",
+			root.ParentTreeScope(), root.GetDocument())
 	}
 	d.light.AddChild(detached)
-	if got := root.ParentTreeScope(); got != docScope {
-		t.Errorf("after inserting the host, the shadow scope's parent = %p, want the document scope", got)
+	if root.ParentTreeScope() != docScope || root.GetDocument() != d.doc {
+		t.Errorf("after inserting the host, the shadow scope's parent = %p and document = %p, want the document's",
+			root.ParentTreeScope(), root.GetDocument())
 	}
 }
 

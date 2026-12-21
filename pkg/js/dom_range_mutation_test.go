@@ -25,7 +25,7 @@ func TestCharacterDataInsertData(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	target := getElementById(doc.Root, "target")
+	target := doc.Root.ElementByID("target")
 	txt := target.Children[0]
 	if txt.Type != html.TextNode || txt.Text != "A ." {
 		t.Errorf("Go-side Text = %q, want %q", txt.Text, "A .")
@@ -183,7 +183,7 @@ func TestSurroundContentsRejectsInvalidOffsets(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	c := getElementById(doc.Root, "c")
+	c := doc.Root.ElementByID("c")
 	if len(c.Children) != 2 || c.Children[0].TagName != "span" || c.Children[1].TagName != "i" {
 		t.Fatalf("invalid-offset surroundContents mutated the tree: %d children", len(c.Children))
 	}
@@ -206,14 +206,14 @@ func TestSurroundContentsClearsEmptiedChildParents(t *testing.T) {
 	`)
 	// Capture the to-be-emptied child's node BEFORE the script drops it
 	// from the tree (afterwards it is unreachable by tree walk).
-	old := getElementById(doc.Root, "old")
+	old := doc.Root.ElementByID("old")
 	if old == nil {
 		t.Fatal("setup: #old not found")
 	}
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	w := getElementById(doc.Root, "w")
+	w := doc.Root.ElementByID("w")
 	if w == nil {
 		t.Fatal("wrapper not in tree after surroundContents")
 	}

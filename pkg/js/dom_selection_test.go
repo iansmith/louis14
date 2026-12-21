@@ -31,7 +31,7 @@ func TestSelectNodeContentsAddRange(t *testing.T) {
 	if sel == nil {
 		t.Fatal("CurrentSelection() returned nil after addRange")
 	}
-	testNode := getElementById(doc.Root, "test")
+	testNode := doc.Root.ElementByID("test")
 	if sel.StartContainer != testNode {
 		t.Errorf("StartContainer = %v, want the #test div", sel.StartContainer)
 	}
@@ -69,7 +69,7 @@ func TestRangeConstructor(t *testing.T) {
 	if sel == nil {
 		t.Fatal("CurrentSelection() returned nil after addRange")
 	}
-	target := getElementById(doc.Root, "target")
+	target := doc.Root.ElementByID("target")
 	textNode := target.Children[0]
 	if sel.StartContainer != textNode || sel.StartOffset != 2 {
 		t.Errorf("start = (%v, %d), want (text node, 2)", sel.StartContainer, sel.StartOffset)
@@ -108,7 +108,7 @@ func TestRemoveAllRanges(t *testing.T) {
 	if sel == nil {
 		t.Fatal("CurrentSelection() returned nil")
 	}
-	bNode := getElementById(doc.Root, "b")
+	bNode := doc.Root.ElementByID("b")
 	if sel.StartContainer != bNode {
 		t.Errorf("StartContainer = %v, want #b (removeAllRanges should have cleared r1)", sel.StartContainer)
 	}
@@ -175,7 +175,7 @@ func TestFocusPlacesCaretInRootEditable(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	target := getElementById(doc.Root, "t")
+	target := doc.Root.ElementByID("t")
 	sel := engine.CurrentSelection()
 	if sel == nil {
 		t.Fatal("no selection after focus() and collapse()")
@@ -220,7 +220,7 @@ func TestSelectOnTextControls(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	ta := getElementById(doc.Root, "ta")
+	ta := doc.Root.ElementByID("ta")
 	sel := engine.CurrentSelection()
 	if sel == nil {
 		t.Fatal("no selection after select()")
@@ -257,7 +257,7 @@ func TestSelectOnInputs(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	in := getElementById(doc.Root, "in")
+	in := doc.Root.ElementByID("in")
 	if sel := engine.CurrentSelection(); sel == nil || sel.TextControl != in {
 		t.Errorf("selection after input.select() = %+v, want one in the text field", sel)
 	}
@@ -277,7 +277,7 @@ func TestSettingATextareaValueMovesTheSelectionOut(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	ta := getElementById(doc.Root, "ta")
+	ta := doc.Root.ElementByID("ta")
 	sel := engine.CurrentSelection()
 	if sel == nil || sel.StartContainer != ta || sel.StartOffset != 0 || sel.EndContainer != ta || sel.EndOffset != 0 {
 		t.Errorf("selection = %+v, want collapsed at (textarea, 0)", sel)

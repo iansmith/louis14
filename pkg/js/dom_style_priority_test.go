@@ -55,7 +55,7 @@ func TestStylePriorityCannotBeInjected(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	el := getElementById(doc.Root, "el")
+	el := doc.Root.ElementByID("el")
 	mergeInlineStyle(el, map[string]string{"color": "green"})
 	if d := parseDeclarationList(el.Attributes["style"]).get("color"); d.value != "red" || !d.important {
 		t.Errorf("after an animation write, color = %q important=%v, want red important", d.value, d.important)

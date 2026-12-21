@@ -48,7 +48,7 @@ func TestStyleSetPropertyUpdatesInlineStyle(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	el := getElementById(doc.Root, "el")
+	el := doc.Root.ElementByID("el")
 	if el == nil {
 		t.Fatalf("could not find #el after script execution")
 	}
@@ -157,7 +157,7 @@ func TestStyleCSSTextSetterReplacesDeclarationBlock(t *testing.T) {
 	if err := engine.Execute(doc); err != nil {
 		t.Fatal(err)
 	}
-	el := getElementById(doc.Root, "el")
+	el := doc.Root.ElementByID("el")
 	if got := el.Attributes["style"]; got != "" {
 		t.Errorf("style attribute after cssText = \"\" is %q, want empty", got)
 	}
@@ -184,7 +184,7 @@ func TestStyleSetInvalidDisplayKeepsPreviousValue(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"a", "b"} {
-		if got := getElementById(doc.Root, id).Attributes["style"]; got != "display: flex" {
+		if got := doc.Root.ElementByID(id).Attributes["style"]; got != "display: flex" {
 			t.Errorf("#%s style attribute = %q, want %q", id, got, "display: flex")
 		}
 	}

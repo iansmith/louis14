@@ -46,7 +46,7 @@ func TestAppendChild(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Verify Go-side
-	root := getElementById(doc.Root, "root")
+	root := doc.Root.ElementByID("root")
 	if len(root.Children) != 1 || root.Children[0].TagName != "p" {
 		t.Error("appendChild failed on Go side")
 	}
@@ -79,7 +79,7 @@ func TestIframeContentDocumentCrossDocAppendChild(t *testing.T) {
 	}
 	nested.BaseDir = "support"
 
-	iframe := getElementById(doc.Root, "frame")
+	iframe := doc.Root.ElementByID("frame")
 	if iframe == nil {
 		t.Fatal("iframe not found in main doc")
 	}
@@ -105,14 +105,14 @@ func TestIframeContentDocumentCrossDocAppendChild(t *testing.T) {
 		t.Errorf("iframe still has parent %q after remove()", iframe.Parent.TagName)
 	}
 
-	if movedFromNested := getElementById(nested.Root, "inner"); movedFromNested != nil {
+	if movedFromNested := nested.Root.ElementByID("inner"); movedFromNested != nil {
 		t.Errorf("inner div still found in nested doc after appendChild")
 	}
 	body := findBodyNode(doc.Root)
 	if body == nil {
 		t.Fatal("main body not found")
 	}
-	movedDiv := getElementById(doc.Root, "inner")
+	movedDiv := doc.Root.ElementByID("inner")
 	if movedDiv == nil {
 		t.Fatal("inner div not found in main doc after appendChild")
 	}
@@ -380,7 +380,7 @@ func TestIframeContentWindow(t *testing.T) {
 		if err != nil {
 			t.Fatalf("nested parse: %v", err)
 		}
-		getElementById(doc.Root, id).NestedDocument = nested
+		doc.Root.ElementByID(id).NestedDocument = nested
 	}
 	engine := New()
 	doc.Scripts = append(doc.Scripts, `

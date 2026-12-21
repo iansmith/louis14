@@ -212,16 +212,20 @@ func (d *Document) Timeline() *DocumentTimeline {
 // (core/animation/document_animations.cc:277-291 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :404-426 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the timeline's animations whose
-// effect is current or in effect and targets a connected element, in composite
-// order.
+// effect is current or in effect and targets a connected element of the
+// document's own tree scope, in composite order. An element of a shadow tree
+// is connected but in another scope (:419-422); here a node's scope is the
+// document's only when the node is connected (Node.TreeScope), so the one
+// test covers both of Blink's.
 func (d *Document) GetAnimations() []*Animation {
+	scope := d.TreeScope()
 	var animations []*Animation
 	for _, animation := range d.Timeline().GetAnimations() {
 		if !animation.effectIsCurrentOrInEffect() {
 			continue
 		}
 		target := animation.owningElement
-		if target == nil || !d.isConnected(target) {
+		if target == nil || target.TreeScope() != scope {
 			continue
 		}
 		animations = append(animations, animation)
@@ -283,15 +287,11 @@ func (a *Animation) effectIsCurrentOrInEffect() bool {
 	return a.content.IsCurrent(inheritedTime) || a.content.IsInEffect(inheritedTime)
 }
 
-// isConnected reports whether n is in the document's tree. Mirrors
-// Node::isConnected() (core/dom/node.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// isConnected reports whether n is in the document's tree or in a shadow
+// tree of it, at any depth. Mirrors Node::isConnected() (core/dom/node.h:814
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (d *Document) isConnected(n *Node) bool {
-	for ; n != nil; n = n.Parent {
-		if n == d.Root {
-			return true
-		}
-	}
-	return false
+	return d.Root.IsShadowIncludingInclusiveAncestorOf(n)
 }
 
 // treeOrder numbers the document's nodes in tree order, for comparing the
