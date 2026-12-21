@@ -3,6 +3,7 @@ package css
 import (
 	"math"
 	"slices"
+	"strconv"
 	"strings"
 
 	"louis14/pkg/html"
@@ -357,27 +358,45 @@ func matchOuterScopeRules(c *elementRuleCollector) {
 	}
 }
 
-// nameScopes tracks, as an element's rules are applied, the tree scope of the
-// declaration that gives it its animation names: the ScopedCSSName of each
-// (core/style/scoped_css_name.h:27-57), whose scope is the declaration's
-// (StyleCascade::GetTreeScope, core/css/resolver/style_cascade.cc:988-995 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-type nameScopes struct {
-	collector     *elementRuleCollector
-	animationName *html.TreeScope
-}
+// animationNameTreeOrder is the key a style being cascaded holds, beside
+// animation-name, the tree order of the declaration that gave it under: the
+// scope of a ScopedCSSName (core/style/scoped_css_name.h:27-57), which is the
+// declaration's (StyleCascade::GetTreeScope, core/css/resolver/
+// style_cascade.cc:988-995 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Kept
+// as a property, it goes back with the name when a `revert-layer` does.
+const animationNameTreeOrder = "-internal-animation-name-tree-order"
 
-// newNameScopes starts in the element's own scope, which its style attribute
-// is in too.
-func (c *elementRuleCollector) newNameScopes() *nameScopes {
-	return &nameScopes{collector: c, animationName: c.scopeFromTreeOrder(c.elementTreeOrder)}
-}
-
-// applied records that rule set property.
-func (n *nameScopes) applied(rule *Rule, property string) {
-	if property == "animation-name" || property == "animation" {
-		n.animationName = n.collector.scopeFromTreeOrder(rule.treeOrder)
+// recordNameScope records in style that rule, or the style attribute when
+// nil, has just set property.
+func (c *elementRuleCollector) recordNameScope(style *Style, property string, rule *Rule) {
+	switch property {
+	case "animation-name", "animation", "all":
+	default:
+		return
 	}
+	treeOrder := c.elementTreeOrder
+	if rule != nil {
+		if selectorMatchesVisited(rule.Selector) {
+			return // the declaration was dropped (applyDeclarationWithVisitedFilter)
+		}
+		treeOrder = rule.treeOrder
+	}
+	if style.Properties["animation-name"] == "revert-layer" {
+		style.Properties[animationNameTreeOrder] = "revert-layer"
+		return
+	}
+	style.Properties[animationNameTreeOrder] = strconv.Itoa(int(treeOrder))
+}
+
+// takeAnimationNameScope takes out of style the tree scope of its animation
+// names, the element's own when no declaration gave them.
+func (c *elementRuleCollector) takeAnimationNameScope(style *Style) *html.TreeScope {
+	treeOrder, err := strconv.ParseUint(style.Properties[animationNameTreeOrder], 10, 16)
+	delete(style.Properties, animationNameTreeOrder)
+	if err != nil {
+		return c.scopeFromTreeOrder(c.elementTreeOrder)
+	}
+	return c.scopeFromTreeOrder(uint16(treeOrder))
 }
 
 // checkIfAnyPseudoElementRuleMatches reports whether an author rule the

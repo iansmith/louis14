@@ -2461,27 +2461,21 @@ func (s *Style) HasExplicitZIndex() bool {
 // Pass nil for "no base URL" (test fixtures that don't exercise URL composition).
 func ParseInlineStyle(styleAttr string, ctx *ParserContext) *Style {
 	style := NewStyle()
-	applyInlineDeclarations(style, parseInlineDeclarations(styleAttr, ctx), make(map[string]bool), nil)
+	decls, importantProps := parseInlineDeclarations(styleAttr, ctx), make(map[string]bool)
+	for _, important := range []bool{false, true} {
+		applyInlineDeclarations(style, decls, important, importantProps, func(string) {})
+	}
 	return style
 }
 
-// applyInlineDeclarations applies a style attribute's declarations to style:
-// the normal pass, which leaves importantProps, then the important pass,
-// which adds to it. record, when non-nil, is told each property applied and
-// its cascade rank.
-func applyInlineDeclarations(style *Style, decls *DeclarationResult, importantProps map[string]bool, record func(property string, rank int8)) {
-	for _, important := range []bool{false, true} {
-		rank := cascadeRankInlineNormal
-		if important {
-			rank = cascadeRankInlineImportant
-		}
-		applyDeclarationPass(style, decls, important, importantProps, nil, func(property, value string) {
-			expandShorthand(style, property, value)
-			if record != nil {
-				record(property, rank)
-			}
-		})
-	}
+// applyInlineDeclarations applies one pass over a style attribute's
+// declarations to style (applyDeclarationPass): the important ones or the
+// others. applied is told each property set.
+func applyInlineDeclarations(style *Style, decls *DeclarationResult, important bool, importantProps map[string]bool, applied func(property string)) {
+	applyDeclarationPass(style, decls, important, importantProps, nil, func(property, value string) {
+		expandShorthand(style, property, value)
+		applied(property)
+	})
 }
 
 // parseInlineDeclarations parses a style attribute as the declaration list

@@ -2,7 +2,6 @@ package css
 
 import (
 	"slices"
-	"strings"
 
 	"louis14/pkg/html"
 )
@@ -73,10 +72,7 @@ func cutPart(selectorStr string) (rest string, part *partSelector) {
 	if !ok {
 		return selectorStr, nil
 	}
-	part = &partSelector{pseudoClasses: after}
-	for name := range strings.FieldsSeq(argument) {
-		part.names = append(part.names, unescapeName(name))
-	}
+	part = &partSelector{names: partArgument(argument), pseudoClasses: after}
 	walkTopLevel(after, func(i int) bool {
 		if after[i] != ':' || !namesPseudoElementAt(after, i) {
 			return true
@@ -87,28 +83,49 @@ func cutPart(selectorStr string) (rest string, part *partSelector) {
 	return before + after[len(part.pseudoClasses):], part
 }
 
-// structuralPseudoClasses are the pseudo-classes that may not follow
-// ::part(), which says nothing of where the part is in its tree
-// (CSSSelector::IsAllowedAfterPart, css_selector.cc:1819-1990).
-var structuralPseudoClasses = []string{
-	"empty", "first-child", "first-of-type", "has", "host", "host-context",
-	"last-child", "last-of-type", "nth-child", "nth-last-child",
-	"nth-last-of-type", "nth-of-type", "only-child", "only-of-type", "root",
-	"scope",
+// partArgument returns the names in the argument of a ::part(), nil when it
+// is not a list of them: identifiers with whitespace between
+// (parser/css_selector_parser.cc:1800-1813).
+func partArgument(argument string) []string {
+	var names []string
+	tokenizer := NewCSSTokenizer(argument)
+	for {
+		switch token := tokenizer.TokenizeSingle(); token.GetType() {
+		case EOFToken:
+			return names
+		case WhitespaceToken:
+		case IdentToken:
+			names = append(names, token.Value())
+		default:
+			return nil
+		}
+	}
+}
+
+// disallowedAfterPart are the pseudo-classes that may not follow ::part(),
+// which says nothing of where the part is in its tree (CSSSelector::
+// IsAllowedAfterPart, css_selector.cc:1819-2041).
+var disallowedAfterPart = []string{
+	"-webkit-any", "corner-present", "current", "decrement", "double-button",
+	"empty", "end", "first-child", "first-of-type", "has", "horizontal",
+	"host", "host-context", "increment", "last-child", "last-of-type",
+	"no-button", "nth-child", "nth-last-child", "nth-last-of-type",
+	"nth-of-type", "only-child", "only-of-type", "root", "scope",
+	"single-button", "start", "vertical",
 }
 
 // isValidPart reports whether the ::part() at sel[start], whose `(` is
-// sel[open], is valid where it stands: its argument is a list of names
-// (parser/css_selector_parser.cc:1800-1813), no pseudo-element comes before
-// it, and only pseudo-classes that are not structural and pseudo-elements
-// after it (IsSimpleSelectorValidAfterPseudoElement, :1260-1264).
+// sel[open], is valid where it stands: it is in no other pseudo's argument,
+// its own argument is a list of names, no pseudo-element comes before it, and
+// only pseudo-classes that disallowedAfterPart leaves and pseudo-elements
+// after it (IsSimpleSelectorValidAfterPseudoElement,
+// parser/css_selector_parser.cc:1260-1264).
 func isValidPart(sel string, start, open int) bool {
-	if afterPseudoElement, _ := scanPseudoElements(sel[:start]); afterPseudoElement {
+	if afterPseudoElement, _ := scanPseudoElements(sel[:start]); afterPseudoElement || !isAtTopLevel(sel, start) {
 		return false
 	}
 	argument, end := pseudoElementArgument(sel, open)
-	names := strings.Fields(argument)
-	if len(names) == 0 || slices.ContainsFunc(names, func(name string) bool { return !isIdentToken(name) }) {
+	if len(partArgument(argument)) == 0 {
 		return false
 	}
 	_, part := cutPart(sel)
@@ -123,8 +140,18 @@ func isValidPart(sel string, start, open int) bool {
 	return c.ID == "" && len(c.Classes) == 0 && len(c.Attributes) == 0 &&
 		!slices.ContainsFunc(c.PseudoClasses, func(pc string) bool {
 			name, _ := splitPseudoClass(pc)
-			return slices.Contains(structuralPseudoClasses, name)
+			return slices.Contains(disallowedAfterPart, asciiToLower(name))
 		})
+}
+
+// isAtTopLevel reports whether sel[at] is in no block.
+func isAtTopLevel(sel string, at int) bool {
+	found := false
+	walkTopLevel(sel, func(i int) bool {
+		found = i == at
+		return i < at
+	})
+	return found
 }
 
 // matchesPart matches node, one of whose names in the rule's tree scope is
@@ -139,9 +166,14 @@ func matchesPart(node *html.Node, selector *Selector, ctx matchContext) *html.No
 	if names == nil || slices.ContainsFunc(selector.part.names, func(name string) bool { return !names.contains(name) }) {
 		return nil
 	}
-	if pseudoClasses := selector.part.pseudoClasses; pseudoClasses != "" &&
-		!matchesAnyInList(node, parseNestedArgument(pseudoClasses, ctx).branches, ctx) {
-		return nil
+	if pseudoClasses := selector.part.pseudoClasses; pseudoClasses != "" {
+		// The default namespace is one of the compound's start, the host's
+		// (PrependTypeSelectorIfNeeded, parser/css_selector_parser.cc).
+		ctx := ctx
+		ctx.resistDefaultNamespace = true
+		if !matchesAnyInList(node, parseNestedArgument(pseudoClasses, ctx).branches, ctx) {
+			return nil
+		}
 	}
 	hostScope := ctx.treeScope
 	if node.TreeScope() == ctx.treeScope && selector.Parts[len(selector.Parts)-1].isDeeplyHostPseudoClass() {

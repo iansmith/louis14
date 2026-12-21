@@ -538,6 +538,15 @@ func TestPartSelector(t *testing.T) {
 		{`::part(a).x`, ``, ""},
 		{`::part(a) i`, ``, ""},
 		{`::part(a):not(x|b)`, ``, ""},
+		{`div:not(::part(a))`, ``, ""},
+		{`:host(::part(a))`, ``, ""},
+		{`::part(a):not(::part(b))`, ``, ""},
+		{`i, ::part(a.b)`, ``, ""},
+		{`i, ::part(a:b)`, ``, ""},
+		{`i, ::part(a):FIRST-CHILD`, ``, ""},
+		{`i, ::part(a):-webkit-any(p)`, ``, ""},
+		{`::part(\61 b)`, ``, ""},
+		{`::part(\61  b)`, ``, "ab"},
 		{`::part()`, ``, ""},
 		{`::part(a, b)`, ``, ""},
 		{`::part(a)::part(b)`, ``, ""},
@@ -582,6 +591,19 @@ func TestPartSelector(t *testing.T) {
 		s.want("a", "height", "2px")
 		s.want("a", "top", "1px")
 	})
+	// The style attribute is one of the layers below an outer scope's.
+	t.Run("revert-layer", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>#host::part(a) { color: revert-layer; width: 1px !important }
+			#host::part(b) { color: revert-layer !important }</style><div id=host></div>`,
+			[2]string{"host", `<style>p { color: red }</style><p id=a part=a style="color: green"></p><p id=b part=b style="color: green"></p>`})
+		s.want("a", "color", "green")
+		s.want("b", "color", "green")
+	})
+	t.Run("default namespace", func(t *testing.T) {
+		s := styleShadowPage(t, `<style>@namespace "http://www.w3.org/1999/xhtml"; #host::part(a):not(.off) { color: green }</style><div id=host></div>`,
+			[2]string{"host", `<svg id=a part=a></svg>`})
+		s.want("a", "color", "green")
+	})
 	t.Run("pseudo-element", func(t *testing.T) {
 		s := styleShadowPage(t, `<style>#host::part(a)::before { content: "x" }</style><div id=host></div>`,
 			[2]string{"host", `<p id=a part=a></p><p id=b part=b></p>`})
@@ -613,6 +635,16 @@ func TestAnimationNameTreeScope(t *testing.T) {
 			t.Errorf("%s: color is %q, want %q", tc.name, got, tc.want)
 		}
 	}
-	s := styleShadowPage(t, `<style>`+red+`</style><div id=host></div>`, [2]string{"host", `<style>` + green + `:host { animation: k 1s }</style>`})
-	s.want("host", "color", "green")
+	for _, tc := range []struct{ name, document, style, shadow string }{
+		{":host", red, ``, green + `:host { animation: k 1s }`},
+		{"the style attribute's", green, `animation: k 1s`, red + `:host { animation: k 1s }`},
+		{"reverted to :host", red + `#host { animation-name: revert-layer }`, ``, green + `:host { animation: k 1s }`},
+		{"reverted by all", red + `#host { all: revert-layer }`, ``, green + `:host { animation: k 1s }`},
+		{"reverted in the style attribute", red, `animation: revert-layer`, green + `:host { animation: k 1s }`},
+	} {
+		s := styleShadowPage(t, `<style>`+tc.document+`</style><div id=host style="`+tc.style+`"></div>`, [2]string{"host", `<style>` + tc.shadow + `</style>`})
+		if got, _ := s.styles[s.node("host")].Get("color"); got != "green" {
+			t.Errorf("%s: color is %q, want green", tc.name, got)
+		}
+	}
 }
