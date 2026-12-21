@@ -481,7 +481,7 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 	if !slices.Equal(nodes, want) {
 		t.Errorf("convertNodeUnionsIntoNodes(shadow root) = %v, want its 2 children", nodes)
 	}
-	insertNodesBefore(target, nodes, nil)
+	ctx.insertNodesBefore(target, nodes, nil)
 	if !slices.Equal(target.Children, want) || len(root.RootNode().Children) != 0 || root.RootNode().Parent != nil {
 		t.Errorf("after inserting: target has %d children, the root %d; want 2 and 0", len(target.Children), len(root.RootNode().Children))
 	}

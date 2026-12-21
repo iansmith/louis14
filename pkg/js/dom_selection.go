@@ -178,6 +178,7 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 			container.Children = append(container.Children[:s:s], container.Children[e:]...)
 			for _, c := range extracted {
 				c.Parent = nil
+				c.SetNodeDocument(container.NodeDocument())
 			}
 
 			// Step "empty newParent" (DOM "replace all": removed children

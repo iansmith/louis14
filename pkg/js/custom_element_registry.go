@@ -1,0 +1,267 @@
+package js
+
+import (
+	"errors"
+	"slices"
+
+	"louis14/pkg/html"
+
+	"github.com/dop251/goja"
+)
+
+// Autonomous custom elements. Every Blink reference in this file is under
+// third_party/blink/renderer/ @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//
+// Not ported: the reactions (connectedCallback and the others of
+// CustomElementReactionStack), whenDefined, customized built-in elements and
+// scoped registries. A custom element extends HTMLElement; the interfaces of
+// the built-in elements have no constructor here.
+
+// customElementDefinition mirrors CustomElementDefinition
+// (core/html/custom/custom_element_definition.h).
+type customElementDefinition struct {
+	name        string
+	constructor *goja.Object
+	// constructionStack holds the elements being upgraded with this
+	// definition, nil for one that a super() has constructed already.
+	constructionStack []*html.Node
+}
+
+// customElementRegistry is window.customElements. Mirrors
+// CustomElementRegistry (core/html/custom/custom_element_registry.h).
+type customElementRegistry struct {
+	ctx           *domContext
+	byName        map[string]*customElementDefinition
+	byConstructor map[*goja.Object]*customElementDefinition
+	// defining is true while define runs (element_definition_is_running_).
+	defining bool
+	// upgraded holds the elements whose upgrade has begun, whether it failed
+	// or not: their CustomElementState is kFailed or kCustom.
+	upgraded map[*html.Node]bool
+}
+
+// registerCustomElements installs window.customElements and the HTMLElement
+// constructor.
+func registerCustomElements(ctx *domContext) {
+	r := &customElementRegistry{
+		ctx:           ctx,
+		byName:        map[string]*customElementDefinition{},
+		byConstructor: map[*goja.Object]*customElementDefinition{},
+		upgraded:      map[*html.Node]bool{},
+	}
+	ctx.customElements = r
+	registry := ctx.vm.NewObject()
+	registry.Set("define", r.define)
+	registry.Set("get", func(name string) goja.Value {
+		if definition := r.byName[name]; definition != nil {
+			return definition.constructor
+		}
+		return goja.Undefined()
+	})
+	ctx.vm.Set("customElements", registry)
+	ctx.vm.Set("HTMLElement", r.htmlConstructor)
+}
+
+// define mirrors CustomElementRegistry::DefineInternal
+// (core/html/custom/custom_element_registry.cc:141-262).
+func (r *customElementRegistry) define(call goja.FunctionCall) goja.Value {
+	const prefix = "Failed to execute 'define' on 'CustomElementRegistry': "
+	name := call.Argument(0).String()
+	constructor, _ := call.Argument(1).(*goja.Object)
+	if _, ok := goja.AssertConstructor(call.Argument(1)); !ok {
+		panic(r.ctx.vm.NewTypeError(prefix + "parameter 2 is not a constructor."))
+	}
+	if !html.CustomElementIsValidName(name) {
+		r.ctx.throwNamedError("SyntaxError", prefix+`"`+name+`" is not a valid custom element name`)
+	}
+	if r.byName[name] != nil {
+		r.ctx.throwNamedError("NotSupportedError", prefix+`the name "`+name+`" has already been used with this registry`)
+	}
+	if r.byConstructor[constructor] != nil {
+		r.ctx.throwNamedError("NotSupportedError", prefix+"this constructor has already been used with this registry")
+	}
+	if r.defining {
+		r.ctx.throwNamedError("NotSupportedError", prefix+"an element definition is already being processed")
+	}
+	func() {
+		r.defining = true
+		defer func() { r.defining = false }()
+		// ScriptCustomElementDefinitionBuilder::RememberOriginalProperties
+		// (bindings/core/v8/script_custom_element_definition_builder.cc:60).
+		if _, ok := constructor.Get("prototype").(*goja.Object); !ok {
+			panic(r.ctx.vm.NewTypeError(prefix + "constructor prototype is not an object"))
+		}
+	}()
+	definition := &customElementDefinition{name: name, constructor: constructor}
+	r.byName[name] = definition
+	r.byConstructor[constructor] = definition
+	r.upgradeCandidates(r.ctx.doc.Root)
+	return goja.Undefined()
+}
+
+// upgradeInserted upgrades the custom elements in nodes, which have just been
+// inserted, when that has put them in the document (Element::InsertedInto →
+// CustomElement::TryToUpgrade, core/dom/element.cc:4302). A context with no
+// window has no registry.
+func (r *customElementRegistry) upgradeInserted(nodes []*html.Node) {
+	if r == nil || len(r.byName) == 0 {
+		return
+	}
+	r.upgradeCandidates(slices.DeleteFunc(slices.Clone(nodes), func(node *html.Node) bool {
+		return !r.ctx.doc.Root.IsShadowIncludingInclusiveAncestorOf(node)
+	})...)
+}
+
+// upgradeClone upgrades the custom elements in a clone, unless it is of
+// another document: a frame's, or the inert one of a <template>'s contents.
+func (r *customElementRegistry) upgradeClone(clone *html.Node) {
+	if document := clone.NodeDocument(); document == nil || document == r.ctx.doc.Root {
+		r.upgradeCandidates(clone)
+	}
+}
+
+// upgradeCandidates upgrades the elements of the roots' subtrees that have a
+// definition, in shadow-including tree order (CollectCandidates, core/html/
+// custom/custom_element_registry.cc:381-408). They are collected first, as a
+// constructor may change the tree.
+func (r *customElementRegistry) upgradeCandidates(roots ...*html.Node) {
+	if len(r.byName) == 0 {
+		return
+	}
+	var candidates []*html.Node
+	var collect func(*html.Node)
+	collect = func(node *html.Node) {
+		if r.definitionFor(node) != nil {
+			candidates = append(candidates, node)
+		}
+		node.ForEachShadowIncludingChild(collect)
+	}
+	for _, root := range roots {
+		collect(root)
+	}
+	for _, element := range candidates {
+		r.upgrade(element)
+	}
+}
+
+// definitionFor returns the definition for an element's name.
+func (r *customElementRegistry) definitionFor(node *html.Node) *customElementDefinition {
+	if node.Type != html.ElementNode || node.NamespaceURI() != html.XHTMLNamespaceURI {
+		return nil
+	}
+	return r.byName[node.TagName]
+}
+
+// upgrade runs the constructor of element's definition on it, unless that has
+// been done. Mirrors CustomElementDefinition::Upgrade
+// (core/html/custom/custom_element_definition.cc:202-259).
+func (r *customElementRegistry) upgrade(element *html.Node) {
+	if r.upgraded[element] {
+		return
+	}
+	r.upgraded[element] = true
+	definition := r.definitionFor(element)
+	definition.constructionStack = append(definition.constructionStack, element)
+	depth := len(definition.constructionStack)
+	defer func() { definition.constructionStack = definition.constructionStack[:depth-1] }()
+	r.runConstructor(definition, r.ctx.elementProxy(element))
+}
+
+// runConstructor runs the definition's constructor, which must return want
+// when that is not nil, and reports what it throws
+// (ScriptCustomElementDefinition::RunConstructor and CallConstructor,
+// bindings/core/v8/script_custom_element_definition.cc:122-200). It returns
+// nil when it failed.
+func (r *customElementRegistry) runConstructor(definition *customElementDefinition, want goja.Value) *goja.Object {
+	result, err := r.ctx.vm.New(definition.constructor)
+	if err == nil && want != nil && !result.SameAs(want) {
+		err = errors.New("TypeError: custom element constructors must call super() first and must not return a different object")
+	}
+	if err != nil {
+		var interrupted *goja.InterruptedError
+		if errors.As(err, &interrupted) {
+			panic(interrupted)
+		}
+		r.reportException(err)
+		return nil
+	}
+	return result
+}
+
+func (r *customElementRegistry) reportException(err error) {
+	if r.ctx.engine != nil {
+		r.ctx.engine.reportException(err)
+	}
+}
+
+// constructorResultError is why createElement cannot return element, "" when
+// it can. Mirrors CustomElementDefinition::CheckConstructorResult
+// (core/html/custom/custom_element_definition.cc:49-100).
+func (r *customElementRegistry) constructorResultError(definition *customElementDefinition, element *html.Node) string {
+	switch {
+	case element == nil || element.Type != html.ElementNode || element.NamespaceURI() != html.XHTMLNamespaceURI:
+		return "TypeError: The result must implement HTMLElement interface"
+	case len(element.Attributes) != 0:
+		return "NotSupportedError: The result must not have attributes"
+	case len(element.Children) != 0:
+		return "NotSupportedError: The result must not have children"
+	case element.Parent != nil:
+		return "NotSupportedError: The result must not have a parent"
+	case element.TagName != definition.name:
+		return "NotSupportedError: The result must have the same localName"
+	}
+	return ""
+}
+
+// createElement returns a new element of a defined name, which its
+// constructor makes; nil when tag has no definition. When the constructor
+// fails it is an element that is not upgraded. Mirrors
+// ScriptCustomElementDefinition::CreateAutonomousCustomElementSync
+// (bindings/core/v8/script_custom_element_definition.cc:73-119).
+func (r *customElementRegistry) createElement(tag string) goja.Value {
+	definition := r.byName[tag]
+	if definition == nil {
+		return nil
+	}
+	if result := r.runConstructor(definition, nil); result != nil {
+		message := r.constructorResultError(definition, r.ctx.unwrapNode(result))
+		if message == "" {
+			return result
+		}
+		r.reportException(errors.New(message))
+	}
+	failed := newElementNode(tag)
+	r.upgraded[failed] = true
+	return r.ctx.elementProxy(failed)
+}
+
+// htmlConstructor is the HTMLElement constructor, which works as the super()
+// of a defined constructor only: it returns the element being upgraded, or
+// makes one, with the prototype of that constructor. Mirrors
+// V8HTMLConstructor::HtmlConstructor (bindings/core/v8/
+// v8_html_constructor.cc:31-172).
+func (r *customElementRegistry) htmlConstructor(call goja.ConstructorCall) *goja.Object {
+	vm := r.ctx.vm
+	definition := r.byConstructor[call.NewTarget]
+	if call.NewTarget == nil || definition == nil {
+		panic(vm.NewTypeError("Illegal constructor"))
+	}
+	var element *html.Node
+	if top := len(definition.constructionStack) - 1; top < 0 {
+		element = newElementNode(definition.name)
+		r.upgraded[element] = true
+	} else {
+		element = definition.constructionStack[top]
+		if element == nil {
+			panic(vm.NewTypeError("This instance is already constructed"))
+		}
+		definition.constructionStack[top] = nil
+	}
+	wrapper := r.ctx.elementProxy(element).ToObject(vm)
+	if prototype, ok := call.NewTarget.Get("prototype").(*goja.Object); ok {
+		if err := wrapper.SetPrototype(prototype); err != nil {
+			panic(err)
+		}
+	}
+	return wrapper
+}
