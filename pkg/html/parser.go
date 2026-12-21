@@ -46,7 +46,9 @@ type Parser struct {
 	textClosesHead bool
 	// overrideInsertionTargets holds the shadow root nodes that take the
 	// content of the open declarative <template>s
-	// (HTMLTemplateElement::override_insertion_target_).
+	// (HTMLTemplateElement::override_insertion_target_,
+	// core/html/html_template_element.cc:112-115 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	overrideInsertionTargets map[*Node]*Node
 }
 
@@ -180,12 +182,9 @@ func (p *Parser) Parse() (*Document, error) {
 				continue
 			}
 
-			if p.attachDeclarativeShadowRoot(node, parent) {
-				p.push(node)
-				continue
+			if !p.attachDeclarativeShadowRoot(node, parent) {
+				p.insertElement(node, parent)
 			}
-
-			p.insertElement(node, parent)
 			if node == p.headElement && token.SelfClosing {
 				p.textClosesHead = true
 			}
@@ -475,8 +474,7 @@ func isHTMLSpaceOnly(s string) bool {
 // html, head and body exist and which one is the current node.
 //
 // Not ported: <frameset> after the head (:1442-1445) implies a body here,
-// as it did; whitespace is kept where Blink drops it before the head; and
-// the template checks (HasTemplateInHTMLScope).
+// as it did; and whitespace is kept where Blink drops it before the head.
 func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
 	tag := node.TagName
 	if p.htmlElement == nil { // kInitialMode, kBeforeHTMLMode
@@ -528,6 +526,9 @@ func (p *Parser) processStartTagBeforeInBody(node *Node) *Node {
 		return p.currentParent()
 	}
 	switch {
+	case p.inScopeCommon(isTemplateScopeMarker, "template") >= 0:
+		// HasTemplateInHTMLScope (:797-802, :1708-1711).
+		return nil
 	case tag == "html":
 		mergeAttributesIntoElement(node.Attributes, p.htmlElement)
 		return nil
@@ -695,11 +696,11 @@ func (p *Parser) isSelfClosing(tagName string) bool {
 // isHeadElement reports whether a tagName start tag is head content: one
 // HTMLTreeBuilder::ProcessStartTagForInHead inserts (html_tree_builder.cc:
 // 2914-2962 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink's list also
-// has basefont, bgsound, noframes and template, which louis14's tree
-// builder does not treat as head content.
+// has basefont, bgsound and noframes, which louis14's tree builder does not
+// treat as head content.
 func isHeadElement(tagName string) bool {
 	switch tagName {
-	case "meta", "title", "link", "base", "noscript", "style", "script":
+	case "meta", "title", "link", "base", "noscript", "style", "script", "template":
 		return true
 	}
 	return false
@@ -725,7 +726,8 @@ func (p *Parser) closeTag(tagName string) {
 	// ProcessAnyOtherEndTagForInBody (html_tree_builder.cc:1730) @ the same
 	// SHA. Unmatched end tags are ignored.
 	// </template> goes to the innermost open template, whatever is open in
-	// it (ProcessTemplateEndTag, :1248-1270).
+	// it (ProcessTemplateEndTag, html_tree_builder.cc:1248-1270 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	marker := isCellOrTableScopeMarker
 	if tagName == "template" {
 		marker = isTemplateScopeMarker
@@ -1422,8 +1424,8 @@ func (p *Parser) insertionTarget(parent *Node) *Node {
 // HTMLConstructionSite::InsertHTMLTemplateElement
 // (html_construction_site.cc:987-1064 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Neither a fragment
-// (HTMLFragmentParsingBehavior::kIncludeShadowRoots is for setHTMLUnsafe) nor
-// an XML document declares one.
+// (DeclarativeShadowRootModeFromToken, html_tree_builder.cc:1216-1234, same
+// SHA) nor an XML document declares one.
 func (p *Parser) attachDeclarativeShadowRoot(node, parent *Node) bool {
 	mode, declares := node.Attributes["shadowrootmode"]
 	if !declares || node.TagName != "template" || p.fragmentMode || p.isXML ||

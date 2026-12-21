@@ -77,6 +77,25 @@ func TestDeclarativeShadowRoot(t *testing.T) {
 			t.Errorf("%s: %s\n got %s\nwant %s", tc.name, tc.body, got, tc.want)
 		}
 	}
+	// A template before the body is head content: the head is no shadow host,
+	// and the body is not implied yet.
+	for _, tc := range []struct{ page, want string }{
+		{`<title>t</title><template shadowrootmode=open>a</template><div>b</div>`,
+			`html(head(title('t') template('a')) body(div('b')))`},
+		{`<head><template><p>a</p></template><title>t</title></head><body>b`,
+			`html(head(template(p('a')) title('t')) body('b'))`},
+		{`<head></head><template>a</template><p>b</p>`, `html(head(template('a')) body(p('b')))`},
+		{`<body><div><template shadowrootmode=open><body id=x>a</template></div>`, `html(head body(div(['a'])))`},
+		{`<head><template><html id=x><body id=x>a</template></head>`, `html(head(template('a')) body)`},
+	} {
+		doc, err := Parse(`<!DOCTYPE html>` + tc.page)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := childrenText(doc.Root); got != tc.want {
+			t.Errorf("%s\n got %s\nwant %s", tc.page, got, tc.want)
+		}
+	}
 	t.Run("flags", func(t *testing.T) {
 		doc, err := Parse(`<body><div id=h><template shadowrootmode=closed shadowrootdelegatesfocus shadowrootserializable shadowrootclonable></template></div>`)
 		if err != nil {
