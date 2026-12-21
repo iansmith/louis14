@@ -145,6 +145,10 @@ func TestSVGText_NodeOffsetsOfPreservedText(t *testing.T) {
 		{"a b", "a    b", []int{0, 1, 1, 1, 1, 2, 3}},
 		{" a b ", " a \n b\n", []int{0, 1, 2, 2, 2, 3, 4, 5}},
 		{"ab", "ab", []int{0, 1, 2}},
+		// Data set by a script, or parsed in a <pre>, is not collapsed.
+		{"a  b", "a  b", []int{0, 1, 2, 3, 4}},
+		// " &#32;" is collapsed before the reference is replaced.
+		{"a  b", "a   b", []int{0, 1, 2, 2, 3, 4}},
 	} {
 		svgText := layoutFakeText(t, fakeTextElement(pre, SVGChildNode{Text: c.text, RawText: c.raw}),
 			wantFragment{strings.ReplaceAll(c.raw, "\n", " "), 0, 0})
@@ -209,6 +213,22 @@ func TestSVGText_KeepsClustersWhole(t *testing.T) {
 	layoutFakeText(t, fakeTextElement(map[string]string{"x": "10 20 30"}, fakeText("e\u0301bcd")),
 		wantFragment{"e\u0301", 10, 0}, wantFragment{"bcd", 30, 0})
 	layoutFakeText(t, fakeTextElement(map[string]string{"rotate": "0"}, fakeText("abc")), wantFragment{"abc", 0, 0})
+}
+
+// The children of a display:contents element attach to its layout parent
+// (Element::AttachLayoutTree, dom/element.cc), so a <text> takes their text.
+// A <tspan> in a <g> has no layout object even so: its DOM parent is not a
+// text content element (SVGTSpanElement::LayoutObjectIsNeeded,
+// svg/svg_tspan_element.cc:38-46).
+func TestSVGText_DisplayContentsGroup(t *testing.T) {
+	group := func(style string) SVGChildNode {
+		return fakeElement(&fakeAdapter{tag: "g", attrs: map[string]string{"style": style},
+			nodes: []SVGChildNode{fakeText("b"), fakeTSpan(nil, fakeText("c"))}})
+	}
+	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), group("display:contents"), fakeText("d")),
+		wantFragment{"a", 0, 0}, wantFragment{"b", 10, 0}, wantFragment{"d", 20, 0})
+	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), group(""), fakeText("d")),
+		wantFragment{"a", 0, 0}, wantFragment{"d", 10, 0})
 }
 
 // An <a> under an <a> has no layout object, also when only a

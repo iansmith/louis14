@@ -14,7 +14,8 @@ import (
 func TestXMLSpaceOnSVGText(t *testing.T) {
 	doc, err := html.Parse(`<style>.css { white-space: pre-line }</style><svg>
 		<text id="preserve" xml:space="preserve"><tspan id="inherits">a</tspan><tspan id="default" xml:space="default">b</tspan></text>
-		<text id="css" class="css" xml:space="preserve">c</text><text id="none">d</text><g id="g" xml:space="preserve"/></svg>`)
+		<text id="css" class="css" xml:space="preserve">c</text><text id="none">d</text><g id="g" xml:space="preserve"/></svg>
+		<text id="html" xml:space="preserve">e</text>`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -22,6 +23,8 @@ func TestXMLSpaceOnSVGText(t *testing.T) {
 	for id, want := range map[string]WhiteSpace{
 		"preserve": WhiteSpacePre, "inherits": WhiteSpacePre, "default": WhiteSpaceNowrap,
 		"css": WhiteSpacePreLine, "none": WhiteSpaceNormal, "g": WhiteSpaceNormal,
+		// Not an SVG element.
+		"html": WhiteSpaceNormal,
 	} {
 		if got := styles[doc.Root.ElementByID(id)].GetWhiteSpace(); got != want {
 			t.Errorf("#%s: white-space is %q, want %q", id, got, want)
