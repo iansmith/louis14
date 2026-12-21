@@ -209,16 +209,21 @@ func (s *Selector) resolveNamespaces(namespaces *sheetNamespaces, resistDefaultN
 			recount = true
 		}
 	}
+	// Only a prefix can fail to resolve here too.
+	if strings.Contains(s.slotted, "|") {
+		argument := parseSelector(s.slotted)
+		if !argument.resolveNamespaces(namespaces, false, unforgiving) {
+			return false
+		}
+		recount = true
+	}
 	if recount {
 		// A forgiving list may have lost its most specific selector.
-		s.Specificity = 0
-		for i := range s.Parts {
-			s.Specificity += compoundSpecificity(&s.Parts[i], func(sel string) (int, bool) {
-				nested := parseSelector(sel)
-				ok := nested.resolveNamespaces(namespaces, true, unforgiving)
-				return nested.Specificity, ok
-			})
-		}
+		s.Specificity = s.computeSpecificity(func(sel string) (int, bool) {
+			nested := parseSelector(sel)
+			ok := nested.resolveNamespaces(namespaces, true, unforgiving)
+			return nested.Specificity, ok
+		})
 	}
 	return true
 }

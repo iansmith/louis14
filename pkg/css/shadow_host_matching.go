@@ -106,7 +106,7 @@ func matchesShadowHostInList(host *html.Node, list string, ctx matchContext) fea
 	for _, branch := range parseNestedArgument(list, ctx).branches {
 		// A combinator before the host makes the selector false, even when
 		// negated.
-		if len(branch.Parts) != 1 || branch.PseudoElement != "" {
+		if len(branch.Parts) != 1 || branch.namesPseudoElement() {
 			continue
 		}
 		match = max(match, matchShadowHostCompound(host, branch.Parts[0], ctx))

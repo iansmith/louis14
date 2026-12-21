@@ -33,6 +33,12 @@ type Selector struct {
 	Specificity   int              // Specificity score for cascade
 	PseudoElement string           // Phase 11: Pseudo-element (::before, ::after)
 
+	// slotted is the argument of the selector's ::slotted(), "" when it has
+	// none. Parts is what comes before it and matches the slot, the argument
+	// the element assigned to the slot (matchesSlotted); PseudoElement is
+	// what follows it, a pseudo-element of that element.
+	slotted string
+
 	// namespaces are the namespaces (from its @namespace rules) of the
 	// stylesheet this selector was parsed in; nil for a context-free
 	// ParseSelector. The matcher re-parses functional-pseudo arguments
@@ -1334,7 +1340,9 @@ func isValidSelector(s string) bool {
 
 // namesInvalidPseudoElement reports whether sel has, outside every :is() and
 // :where() argument, a `::name` that names no pseudo-element, or a
-// ::scroll-button() with an invalid argument. Such a selector is invalid
+// ::scroll-button() or ::slotted() with an invalid argument or, for
+// ::slotted(), anything but a tree-abiding pseudo-element after it
+// (IsSimpleSelectorValidAfterPseudoElement, :1255-1256). Such a selector is invalid
 // (CSSSelectorParser::ConsumePseudo, kPseudoUnknown,
 // css_selector_parser.cc:1646-1648 and :1661-1663). A name starting with
 // -webkit- is always a pseudo-element in a style rule
@@ -1360,6 +1368,8 @@ func namesInvalidPseudoElement(sel string) bool {
 		case name == scrollButtonPseudoElementName:
 			arg, _ := pseudoElementArgument(sel, end)
 			invalid = !isScrollButtonArgument(strings.ToLower(arg))
+		case name == slottedPseudoElementName:
+			invalid = !isValidSlotted(sel, i, end)
 		}
 		return !invalid
 	})
@@ -2357,6 +2367,7 @@ func isValidCompoundSelector(s string) bool {
 				}
 				j++
 			}
+			nameEnd := j
 			name := strings.ToLower(s[nameStart:j])
 			if name == "" {
 				return false
@@ -2377,6 +2388,9 @@ func isValidCompoundSelector(s string) bool {
 					return false
 				}
 				if name == scrollButtonPseudoElementName && !isScrollButtonArgument(strings.ToLower(trimCSSSpace(argBody))) {
+					return false
+				}
+				if name == slottedPseudoElementName && !(isSingleValidCompound(argBody) && isValidSlotted(s, i, nameEnd)) {
 					return false
 				}
 			} else {
@@ -2405,6 +2419,13 @@ func isValidCompoundSelector(s string) bool {
 		}
 	}
 	return true
+}
+
+// isSingleValidCompound reports whether s is one valid compound selector, the
+// argument of :host(), :host-context() and ::slotted().
+func isSingleValidCompound(s string) bool {
+	s = trimCSSSpace(s)
+	return s != "" && isValidCompoundSelector(s)
 }
 
 func isElementIdentChar(c byte) bool {
@@ -2453,7 +2474,7 @@ func validateLogicalPseudoArg(name, body string) bool {
 		// One compound selector, not a list (CSSSelectorParser::ConsumePseudo,
 		// css_selector_parser.cc:1696-1722 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		return isValidCompoundSelector(body)
+		return isSingleValidCompound(body)
 	}
 	for _, item := range SplitTopLevelCommas(body) {
 		if item == "" {
@@ -3670,6 +3691,8 @@ func parseSelector(selectorStr string) Selector {
 		return Selector{Raw: "", Parts: []SelectorPart{}, Specificity: 0}
 	}
 
+	selectorStr, slotted := cutSlotted(selectorStr)
+
 	// Phase 11: Check for pseudo-element (::before/::after or CSS 2.1 :before/:after)
 	// If there's a space before the pseudo-element (e.g., ".foo :after"), it applies to
 	// descendants only, not the element matched by the selector itself.
@@ -3796,11 +3819,6 @@ func parseSelector(selectorStr string) Selector {
 		parts = append(parts, parseSelectorPart(currentPart))
 	}
 
-	specificity := 0
-	for i := range parts {
-		specificity += compoundSpecificity(&parts[i], parsedSpecificity)
-	}
-
 	// Set legacy fields for backward compatibility (simple selectors only)
 	legacyType := ElementSelector
 	legacyValue := ""
@@ -3818,15 +3836,40 @@ func parseSelector(selectorStr string) Selector {
 		}
 	}
 
-	return Selector{
+	selector := Selector{
 		Raw:           selectorStr,
 		Parts:         parts,
 		Combinators:   combinators,
-		Specificity:   specificity,
 		PseudoElement: pseudoElement,
+		slotted:       slotted,
 		Type:          legacyType,
 		Value:         legacyValue,
 	}
+	selector.Specificity = selector.computeSpecificity(parsedSpecificity)
+	return selector
+}
+
+// computeSpecificity sums the specificity of the selector's compounds and of
+// its ::slotted(): a pseudo-element's own and its argument's
+// (CSSSelector::SpecificityForOneSelector, core/css/css_selector.cc:259-263 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). listSpecificity is
+// compoundSpecificity's.
+func (s *Selector) computeSpecificity(listSpecificity func(sel string) (int, bool)) int {
+	specificity := 0
+	for i := range s.Parts {
+		specificity += compoundSpecificity(&s.Parts[i], listSpecificity)
+	}
+	if s.slotted != "" {
+		argument, _ := listSpecificity(s.slotted)
+		specificity += 1 + argument
+	}
+	return specificity
+}
+
+// namesPseudoElement reports whether the selector's subject is not an
+// element its compounds match: a pseudo-element's, or ::slotted()'s.
+func (s *Selector) namesPseudoElement() bool {
+	return s.PseudoElement != "" || s.slotted != ""
 }
 
 // parsedSpecificity is the specificity of the selector text sel as

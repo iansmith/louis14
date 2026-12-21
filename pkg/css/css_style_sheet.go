@@ -95,7 +95,7 @@ func (s *StyleSheetContents) bindDeclarations(sheet *Stylesheet) {
 		}
 		flat := sheet.Rules[k].Selector
 		for _, sel := range SplitTopLevelCommas(sheet.RuleTexts[i][:openPos]) {
-			if own := ParseSelector(sel); own.Raw == flat.Raw && own.PseudoElement == flat.PseudoElement {
+			if own := ParseSelector(sel); own.Raw == flat.Raw && own.PseudoElement == flat.PseudoElement && own.slotted == flat.slotted {
 				s.rules[i].decls = sheet.Rules[k].DeclarationResult
 				break
 			}
