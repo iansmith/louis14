@@ -3,6 +3,8 @@ package text
 import (
 	"sync"
 	"unicode"
+
+	"louis14/pkg/css"
 )
 
 // Blink sources named in this file are under
@@ -259,7 +261,7 @@ type scriptFontFamilies struct {
 // Greek, Cyrillic or Hebrew character, at the same advance. A font
 // bundled for another script gets its row here.
 var genericFontFamilySettings = map[string]scriptFontFamilies{
-	kScriptCommon: {standard: "Times New Roman", fixed: func(bold, italic bool) string {
+	kScriptCommon: {standard: css.StandardFontFamily, fixed: func(bold, italic bool) string {
 		return liberationPath(defaultFontsDir(), "Mono", bold, italic)
 	}},
 }

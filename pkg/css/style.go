@@ -6510,12 +6510,19 @@ func (s *Style) GetFontOpticalSizing() bool {
 }
 
 // InitialFontFamily is the initial value of font-family: the standard font,
-// which depends on the content language. Blink keeps it as the generic family
-// kStandardFamily (FontBuilder::InitialGenericFamily, core/css/resolver/
-// font_builder.h:116-118 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
-// the name is the one it gives that family in a font list
-// (font_family_names::kWebkitStandard).
-const InitialFontFamily = "-webkit-standard"
+// which depends on the content language. It is the family list without a
+// family, which no declaration can write; Blink has the generic family
+// kStandardFamily for it (FontBuilder::InitialGenericFamily, core/css/
+// resolver/font_builder.h:116-118 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const InitialFontFamily = ""
+
+// StandardFontFamily is the standard font of a language without one of its
+// own, and what the initial font-family serializes as
+// (FontBuilder::StandardFontFamilyName, core/css/resolver/font_builder.cc:
+// 67-76; IDS_STANDARD_FONT_FAMILY, chrome/app/resources/
+// locale_settings_linux.grd:154-156, both @ the same SHA).
+const StandardFontFamily = "Times New Roman"
 
 // Locale returns the content language of the text, the value of
 // -webkit-locale, "" for auto: Blink's FontDescription::Locale

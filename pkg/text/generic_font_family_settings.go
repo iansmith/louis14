@@ -30,8 +30,8 @@ type genericFontFamilies struct {
 // USCRIPT_COMMON.
 var localeFontFamilySettings = map[string]genericFontFamilies{
 	kLocaleScriptCommon: {
-		standard:  []string{"Times New Roman"},
-		serif:     []string{"Times New Roman"},
+		standard:  []string{css.StandardFontFamily},
+		serif:     []string{css.StandardFontFamily},
 		sansSerif: []string{"Arial"},
 	},
 	ScriptKatakanaOrHiragana: cjkGenericFontFamilies("JP"),
@@ -42,8 +42,8 @@ var localeFontFamilySettings = map[string]genericFontFamilies{
 
 func cjkGenericFontFamilies(region string) genericFontFamilies {
 	return genericFontFamilies{
-		standard:  []string{"Noto Sans " + region, "Noto Sans CJK " + region, "Times New Roman"},
-		serif:     []string{"Noto Serif " + region, "Noto Serif CJK " + region, "Times New Roman"},
+		standard:  []string{"Noto Sans " + region, "Noto Sans CJK " + region, css.StandardFontFamily},
+		serif:     []string{"Noto Serif " + region, "Noto Serif CJK " + region, css.StandardFontFamily},
 		sansSerif: []string{"Noto Sans " + region, "Noto Sans CJK " + region, "Arial"},
 	}
 }
