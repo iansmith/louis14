@@ -49,6 +49,11 @@ func TestParseStylesheet_NamespacePrefix(t *testing.T) {
 		// An @scope with an invalid prelude is no rule. (A scoped rule's
 		// selector is relative to the scoping root: `*|*& .c`.)
 		{"in an @scope prelude", x + `@scope (y|div) { .a {color:red} } @scope (x|div) to (y|p) { .b {color:red} } @scope (x|div) { .c {color:red} }`, []string{"*|*& .c"}},
+		// A pseudo-class name is ASCII case-insensitive.
+		{"in :NOT()", x + `:NOT(y|div) {color:red} .b {color:red}`, []string{".b"}},
+		// A voided rule takes its nested rules with it.
+		{"nested in a voided rule", x + `.a, y|div { color:red; .c {color:red} & > .d {color:red} } .b {color:red}`, []string{".b"}},
+		{"nested in a voided @scope", x + `@scope (y|div) { .a { .c {color:red} } } .b {color:red}`, []string{".b"}},
 		{"a later @namespace replaces the prefix", x + `@namespace x "http://www.w3.org/2000/svg"; x|div {color:red}`, []string{"x|div"}},
 	}
 	for _, tt := range tests {
@@ -72,6 +77,33 @@ func TestStyleSheetContents_NamespacePrefix(t *testing.T) {
 	}
 	if _, err := sheet.InsertRule(`x|b {color:red}`, 2); err != nil {
 		t.Errorf("InsertRule of a rule with a declared prefix: %v", err)
+	}
+	if _, err := sheet.InsertRule(`@scope (y|div) { .a {color:red} }`, 2); err == nil {
+		t.Error("InsertRule of an @scope with an undeclared prefix succeeded")
+	}
+}
+
+// A branch a forgiving list drops for its undeclared prefix does not count
+// in the selector's specificity: :is() takes its most specific remaining
+// argument (CSSSelector::Specificity over the parsed list,
+// core/css/css_selector.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestParseStylesheet_NamespacePrefixSpecificity(t *testing.T) {
+	const x = `@namespace x "http://www.w3.org/";`
+	tests := []struct{ sel, same string }{
+		{"div:is(y|a#id, .a)", "div:is(.a)"},
+		{"div:is(x|a#id, .a)", "div:is(a#id)"},
+		{"div:is(y|a#id)", "div:is()"},
+		{"div:is(:is(y|a#id, b), .a)", "div:is(.a)"},
+		{"div:where(y|a#id, .a)", "div:where(.a)"},
+		{"div:nth-child(1 of :is(y|a#id, .a))", "div:nth-child(1 of .a)"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.sel, func(t *testing.T) {
+			got, want := sheetSelector(t, x, tt.sel).Specificity, sheetSelector(t, x, tt.same).Specificity
+			if got != want {
+				t.Errorf("specificity = %d, want %d (that of %s)", got, want, tt.same)
+			}
+		})
 	}
 }
 
@@ -159,6 +191,7 @@ func TestSupportsSelector_NamespacePrefix(t *testing.T) {
 		{"any namespace", `@supports selector(*|x) { .a {color:green} }`, []string{".a"}},
 		{"undeclared attribute prefix", `@supports selector([y|x]) { .a {color:red} }`, []string{}},
 		{"undeclared in :is()", `@supports selector(:is(y|x)) { .a {color:red} }`, []string{}},
+		{"undeclared in :IS()", `@supports selector(:IS(y|x)) { .a {color:red} }`, []string{}},
 		{"nested in @media", `@media all { @supports selector(y|x) { .a {color:red} } @supports selector(x|y) { .b {color:green} } }`, []string{".b"}},
 	}
 	for _, tt := range tests {

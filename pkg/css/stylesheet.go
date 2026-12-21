@@ -899,13 +899,20 @@ func parseResolvedStylesheet(css string, ctx *ParserContext) (*Stylesheet, error
 	// expansion is balanced, so flat rules split on its boundaries; a
 	// malformed rule's flat rule can run into the next rule's expansion,
 	// whose first flat rules then map to the malformed one.
+	// A rule the sheet's namespaces void (a well-formed one) takes its
+	// nested rules with it: none of its flat rules is parsed.
+	const notListed, voided = -1, -2
 	allowed := allowedRules{imports: true, namespaces: true}
 	listIndex := make([]int, len(topLevel))
 	for k, top := range topLevel {
-		listIndex[k] = -1
-		if allowed.keep(top.text, stylesheet) {
+		switch kept, void := allowed.keep(top.text, stylesheet); {
+		case kept:
 			listIndex[k] = len(stylesheet.RuleTexts)
 			stylesheet.RuleTexts = append(stylesheet.RuleTexts, top.text)
+		case void:
+			listIndex[k] = voided
+		default:
+			listIndex[k] = notListed
 		}
 	}
 
@@ -914,9 +921,12 @@ func parseResolvedStylesheet(css string, ctx *ParserContext) (*Stylesheet, error
 		for k+1 < len(topLevel) && topLevel[k+1].start <= starts[i] {
 			k++
 		}
-		index := -1
+		index := notListed
 		if k >= 0 {
 			index = listIndex[k]
+		}
+		if index == voided {
+			continue
 		}
 		firstRule := len(stylesheet.Rules)
 		stylesheet.parseFlatRule(ctx, ruleStr, index >= 0)
@@ -966,20 +976,24 @@ func (a *allowedRules) update(kind ruleKind) {
 // (StyleSheetContents::ParserAppendRule, namespace branch,
 // style_sheet_contents.cc:206-212 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the rules after it are
-// judged with its prefix declared.
-func (a *allowedRules) keep(text string, sheet *Stylesheet) bool {
-	if !isValidTopLevelRule(text, sheet.selectorNamespaces()) {
-		return false
+// judged with its prefix declared. voided is whether the rule is dropped
+// for naming a prefix the sheet does not declare (topLevelRuleResolves).
+func (a *allowedRules) keep(text string, sheet *Stylesheet) (kept, voided bool) {
+	if !isValidTopLevelRule(text) {
+		return false, false
+	}
+	if !topLevelRuleResolves(text, sheet.selectorNamespaces()) {
+		return false, true
 	}
 	kind := ruleKindOf(text)
 	switch kind {
 	case ruleKindImport:
 		if !a.imports {
-			return false
+			return false, false
 		}
 	case ruleKindNamespace:
 		if !a.namespaces {
-			return false
+			return false, false
 		}
 	}
 	if kind == ruleKindNamespace {
@@ -987,7 +1001,7 @@ func (a *allowedRules) keep(text string, sheet *Stylesheet) bool {
 		sheet.parserAddNamespace(prefix, uri)
 	}
 	a.update(kind)
-	return true
+	return true, false
 }
 
 // parseFlatRule parses one flat rule of a sheet (its CSS nesting already
@@ -1896,8 +1910,10 @@ func parseSupportsRule(ruleStr string, ss *Stylesheet) []Rule {
 	innerCSS := ruleStr[braceIdx+1 : innerEnd]
 
 	// The condition is parsed in the sheet's context
-	// (CSSSupportsParser's parser_.GetStyleSheet()); with no sheet to
-	// parse into there is none.
+	// (parser_.GetStyleSheet(), core/css/parser/css_supports_parser.cc:
+	// 149-150 @ 81205b2dce9c8828c5acfe6d015a544a703bd1df). With no sheet
+	// to parse into (a statically false @media body, whose rules never
+	// apply) there is none, and a named prefix is undeclared.
 	if !evaluateSupportsCondition(conditionStr, ss.selectorNamespaces()) {
 		return nil
 	}
@@ -2186,7 +2202,7 @@ func evaluateSupportsSelector(sel string, namespaces *sheetNamespaces) bool {
 	if !isValidComplexSelector(complex) {
 		return false
 	}
-	return selectorResolves(complex, namespaces, false, true)
+	return selectorResolves(complex, namespaces, true)
 }
 
 // isValidComplexSelector reports whether s is a syntactically valid CSS
@@ -3761,58 +3777,9 @@ func parseSelector(selectorStr string) Selector {
 		parts = append(parts, parseSelectorPart(currentPart))
 	}
 
-	// Calculate specificity: count IDs (100), classes (10), elements (1)
 	specificity := 0
-	for _, part := range parts {
-		if part.ID != "" {
-			specificity += 100
-		}
-		specificity += len(part.Classes) * 10
-		specificity += len(part.Attributes) * 10
-		for _, pc := range part.PseudoClasses {
-			if strings.HasPrefix(pc, "is(") {
-				// :is() takes specificity of its most specific argument
-				arg := functionalPseudoArg(pc, "is(")
-				sels := SplitTopLevelCommas(arg)
-				maxSpec := 0
-				for _, sel := range sels {
-					innerSel := parseSelector(sel)
-					if innerSel.Specificity > maxSpec {
-						maxSpec = innerSel.Specificity
-					}
-				}
-				specificity += maxSpec
-			} else if strings.HasPrefix(pc, "where(") || pc == nestingParentPseudo {
-				// :where() and a parentless & have zero specificity
-			} else if strings.HasPrefix(pc, "nth-child(") || strings.HasPrefix(pc, "nth-last-child(") {
-				// Per CSS Selectors 4 §17, `:nth-child(An+B of S)` adds the
-				// pseudo-class's own 10 (class-tier) plus the maximum
-				// specificity of any branch in the `of` selector list S.
-				// Bare `:nth-child(An+B)` (no `of`) just adds the 10.
-				specificity += 10
-				var arg string
-				if strings.HasPrefix(pc, "nth-child(") {
-					arg = functionalPseudoArg(pc, "nth-child(")
-				} else {
-					arg = functionalPseudoArg(pc, "nth-last-child(")
-				}
-				if _, ofSel, hasOf := splitNthChildArg(arg); hasOf {
-					maxSpec := 0
-					for _, sel := range SplitTopLevelCommas(ofSel) {
-						innerSel := parseSelector(sel)
-						if innerSel.Specificity > maxSpec {
-							maxSpec = innerSel.Specificity
-						}
-					}
-					specificity += maxSpec
-				}
-			} else {
-				specificity += 10
-			}
-		}
-		if part.Element != "" && part.Element != "*" {
-			specificity += 1
-		}
+	for i := range parts {
+		specificity += compoundSpecificity(&parts[i], parsedSpecificity)
 	}
 
 	// Set legacy fields for backward compatibility (simple selectors only)
@@ -3841,6 +3808,65 @@ func parseSelector(selectorStr string) Selector {
 		Type:          legacyType,
 		Value:         legacyValue,
 	}
+}
+
+// parsedSpecificity is the specificity of the selector text sel as
+// parseSelector parses it, with no sheet: compoundSpecificity's
+// listSpecificity for a context-free parse.
+func parsedSpecificity(sel string) (int, bool) {
+	return parseSelector(sel).Specificity, true
+}
+
+// compoundSpecificity is the specificity of one compound: IDs count 100,
+// classes, attributes and pseudo-classes 10, a type selector 1. A
+// pseudo-class that takes its specificity from a selector list asks
+// listSpecificity for each selector's; false leaves the selector out, as
+// one a forgiving list dropped.
+func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (int, bool)) int {
+	mostSpecific := func(list string) int {
+		maxSpec := 0
+		for _, sel := range SplitTopLevelCommas(list) {
+			if spec, counts := listSpecificity(sel); counts {
+				maxSpec = max(maxSpec, spec)
+			}
+		}
+		return maxSpec
+	}
+	specificity := 0
+	if part.ID != "" {
+		specificity += 100
+	}
+	specificity += len(part.Classes) * 10
+	specificity += len(part.Attributes) * 10
+	for _, pc := range part.PseudoClasses {
+		if strings.HasPrefix(pc, "is(") {
+			// :is() takes specificity of its most specific argument
+			specificity += mostSpecific(functionalPseudoArg(pc, "is("))
+		} else if strings.HasPrefix(pc, "where(") || pc == nestingParentPseudo {
+			// :where() and a parentless & have zero specificity
+		} else if strings.HasPrefix(pc, "nth-child(") || strings.HasPrefix(pc, "nth-last-child(") {
+			// Per CSS Selectors 4 §17, `:nth-child(An+B of S)` adds the
+			// pseudo-class's own 10 (class-tier) plus the maximum
+			// specificity of any branch in the `of` selector list S.
+			// Bare `:nth-child(An+B)` (no `of`) just adds the 10.
+			specificity += 10
+			var arg string
+			if strings.HasPrefix(pc, "nth-child(") {
+				arg = functionalPseudoArg(pc, "nth-child(")
+			} else {
+				arg = functionalPseudoArg(pc, "nth-last-child(")
+			}
+			if _, ofSel, hasOf := splitNthChildArg(arg); hasOf {
+				specificity += mostSpecific(ofSel)
+			}
+		} else {
+			specificity += 10
+		}
+	}
+	if part.Element != "" && part.Element != "*" {
+		specificity += 1
+	}
+	return specificity
 }
 
 // tokenizeSelector splits a selector into tokens (handling combinators)

@@ -67,7 +67,9 @@ func (ss *Stylesheet) parserAddNamespace(prefix, uri string) {
 // default_namespace_ and namespaces_ (core/css/style_sheet_contents.h @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is immutable: each
 // @namespace rule makes a new one. A nil *sheetNamespaces is a parse with
-// no style sheet (CSSSelectorParser's null style_sheet_).
+// no style sheet (CSSSelectorParser's null style_sheet_,
+// core/css/parser/css_selector_parser.cc:2339-2342 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type sheetNamespaces struct {
 	// defaultURI is the default namespace; "" when the sheet has none
 	// (any namespace, Blink's g_star_atom).
@@ -153,8 +155,9 @@ func (n *sheetNamespaces) namespaceURIFromPrefix(prefix string) (string, bool) {
 //   - The argument of :not(), :has() and :nth-child(of) is resolved too:
 //     an invalid branch there invalidates the selector. A forgiving list
 //     (:is(), :where()) only loses the branch, which the matcher drops
-//     when it re-parses the argument (parseNestedSelector); with
-//     unforgiving (@supports selector(), where no list forgives:
+//     when it re-parses the argument (parseNestedSelector) and which no
+//     longer counts in the selector's specificity; with unforgiving
+//     (@supports selector(), where no list forgives:
 //     CSSSelectorParser::in_supports_parsing_) it invalidates too.
 //
 // With a nil namespaces (no style sheet) there is no default namespace and
@@ -164,6 +167,7 @@ func (n *sheetNamespaces) namespaceURIFromPrefix(prefix string) (string, bool) {
 func (s *Selector) resolveNamespaces(namespaces *sheetNamespaces, resistDefaultNamespace, unforgiving bool) bool {
 	s.namespaces = namespaces
 	subject := len(s.Parts) - 1
+	recount := false
 	for i := range s.Parts {
 		p := &s.Parts[i]
 		switch {
@@ -187,24 +191,41 @@ func (s *Selector) resolveNamespaces(namespaces *sheetNamespaces, resistDefaultN
 			}
 		}
 		for _, pc := range p.PseudoClasses {
+			// Only a prefix can fail to resolve.
+			if !strings.Contains(pc, "|") {
+				continue
+			}
 			if !nestedSelectorsResolve(pc, namespaces, unforgiving) {
 				return false
 			}
+			recount = true
+		}
+	}
+	if recount {
+		// A forgiving list may have lost its most specific selector.
+		s.Specificity = 0
+		for i := range s.Parts {
+			s.Specificity += compoundSpecificity(&s.Parts[i], func(sel string) (int, bool) {
+				nested := parseSelector(sel)
+				ok := nested.resolveNamespaces(namespaces, true, unforgiving)
+				return nested.Specificity, ok
+			})
 		}
 	}
 	return true
 }
 
 // nestedSelectorsResolve reports whether the selectors in the argument of
-// the pseudo-class pc resolve against namespaces (selectorResolves), those
-// of a forgiving list only when unforgiving.
+// the pseudo-class pc resolve against namespaces
+// (Selector.resolveNamespaces), those of a forgiving list only when
+// unforgiving.
 func nestedSelectorsResolve(pc string, namespaces *sheetNamespaces, unforgiving bool) bool {
-	// Only a prefix can fail to resolve.
 	open := strings.IndexByte(pc, '(')
-	if open < 0 || !strings.Contains(pc, "|") {
+	if open < 0 {
 		return true
 	}
-	name := pc[:open]
+	// A pseudo-class name is ASCII case-insensitive.
+	name := asciiToLower(pc[:open])
 	arg := functionalPseudoArg(pc, pc[:open+1])
 	switch {
 	case name == "nth-child" || name == "nth-last-child":
@@ -223,22 +244,70 @@ func nestedSelectorsResolve(pc string, namespaces *sheetNamespaces, unforgiving 
 		if name == "has" && branch != "" && strings.IndexByte(">+~", branch[0]) >= 0 {
 			branch = trimCSSSpace(branch[1:])
 		}
-		if branch != "" && !selectorResolves(branch, namespaces, true, unforgiving) {
+		if branch == "" {
+			continue
+		}
+		nested := parseSelector(branch)
+		if !nested.resolveNamespaces(namespaces, true, unforgiving) {
 			return false
 		}
 	}
 	return true
 }
 
+// resolveNamespaces resolves the scope's <scope-start> and <scope-end>
+// selectors (Selector.resolveNamespaces), which are parsed with the
+// sheet's context too (StyleScope::Consume, style_scope.cc:86-139 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and reports whether all are
+// valid.
+func (scope *StyleScope) resolveNamespaces(namespaces *sheetNamespaces) bool {
+	ok := true
+	for _, list := range [][]Selector{scope.from, scope.to} {
+		for i := range list {
+			ok = list[i].resolveNamespaces(namespaces, false, false) && ok
+		}
+	}
+	return ok
+}
+
 // selectorResolves reports whether the selector text sel is valid in
 // namespaces (Selector.resolveNamespaces).
-func selectorResolves(sel string, namespaces *sheetNamespaces, resistDefaultNamespace, unforgiving bool) bool {
+func selectorResolves(sel string, namespaces *sheetNamespaces, unforgiving bool) bool {
 	// Only a prefix can fail to resolve.
 	if !strings.Contains(sel, "|") {
 		return true
 	}
 	parsed := parseSelector(sel)
-	return parsed.resolveNamespaces(namespaces, resistDefaultNamespace, unforgiving)
+	return parsed.resolveNamespaces(namespaces, false, unforgiving)
+}
+
+// topLevelRuleResolves reports whether namespaces leave the top-level rule
+// text, which isValidTopLevelRule accepts, a rule: false for a style rule
+// with a selector that names an undeclared prefix, and for an @scope with
+// one in its prelude (StyleScope.resolveNamespaces).
+func topLevelRuleResolves(text string, namespaces *sheetNamespaces) bool {
+	// Only a prefix can fail to resolve.
+	if !strings.Contains(text, "|") {
+		return true
+	}
+	openPos := indexTopLevel(text, '{')
+	if openPos < 0 {
+		return true
+	}
+	if !strings.HasPrefix(text, "@") {
+		for _, sel := range SplitTopLevelCommas(text[:openPos]) {
+			if !selectorResolves(sel, namespaces, false) {
+				return false
+			}
+		}
+		return true
+	}
+	id, prelude := consumeAtKeyword(text[:openPos])
+	if id != CSSAtRuleScope {
+		return true
+	}
+	scope, ok := consumeStyleScope(prelude)
+	return !ok || scope.resolveNamespaces(namespaces)
 }
 
 // parserAppendRules resolves rules' selectors against this sheet's
@@ -262,8 +331,7 @@ func selectorResolves(sel string, namespaces *sheetNamespaces, resistDefaultName
 func (ss *Stylesheet) parserAppendRules(rules []Rule) {
 	namespaces := ss.selectorNamespaces()
 	// scopeValid holds whether a scope and its ancestors resolve; an
-	// @scope's <scope-start> and <scope-end> are parsed with the sheet's
-	// context too, and its rules share it.
+	// @scope's rules share it.
 	scopeValid := map[*StyleScope]bool{}
 	var scopeResolves func(scope *StyleScope) bool
 	scopeResolves = func(scope *StyleScope) bool {
@@ -273,11 +341,7 @@ func (ss *Stylesheet) parserAppendRules(rules []Rule) {
 		ok, seen := scopeValid[scope]
 		if !seen {
 			ok = scopeResolves(scope.parent)
-			for _, list := range [][]Selector{scope.from, scope.to} {
-				for j := range list {
-					ok = list[j].resolveNamespaces(namespaces, false, false) && ok
-				}
-			}
+			ok = scope.resolveNamespaces(namespaces) && ok
 			scopeValid[scope] = ok
 		}
 		return ok
