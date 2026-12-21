@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"unicode/utf8"
 )
 
 // anonymousLayerCounter assigns a unique synthetic name to each anonymous
@@ -2386,7 +2387,9 @@ func isValidCompoundSelector(s string) bool {
 				} else if !isKnownPseudoClass(name) {
 					return false
 				}
-				if pseudoClassUsesSelectorArg(name) {
+				if name == "host" && !hasArguments {
+					// `:host` alone is a pseudo-class of its own.
+				} else if pseudoClassUsesSelectorArg(name) {
 					if !validateLogicalPseudoArg(name, argBody) {
 						return false
 					}
@@ -2417,15 +2420,17 @@ func isElementIdentChar(c byte) bool {
 	return c == '-' || c == '_'
 }
 
+// isSelectorBoundary reports whether c, outside an escape, ends a class or
+// id name: any ASCII character that is no identifier character.
 func isSelectorBoundary(c byte) bool {
-	return c == '.' || c == '#' || c == '[' || c == ':' || c == '*' || c == '|'
+	return c < utf8.RuneSelf && !isElementIdentChar(c)
 }
 
 // pseudoClassUsesSelectorArg returns true if the named pseudo-class takes a
 // selector list as its argument (e.g. :is, :where, :not, :has).
 func pseudoClassUsesSelectorArg(name string) bool {
 	switch name {
-	case "is", "where", "not", "has":
+	case "is", "where", "not", "has", "host", "host-context":
 		return true
 	}
 	return false
@@ -2443,6 +2448,12 @@ func validateLogicalPseudoArg(name, body string) bool {
 		// Empty :is() / :where() are accepted as matching nothing per spec,
 		// but in @supports we treat them as invalid (Chrome behaviour).
 		return false
+	}
+	if name == "host" || name == "host-context" {
+		// One compound selector, not a list (CSSSelectorParser::ConsumePseudo,
+		// css_selector_parser.cc:1696-1722 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		return isValidCompoundSelector(body)
 	}
 	for _, item := range SplitTopLevelCommas(body) {
 		if item == "" {
@@ -2530,6 +2541,8 @@ func isKnownPseudoClass(name string) bool {
 		"current", "past", "future",
 		// Logical
 		"is", "where", "not", "has",
+		// Shadow host
+		"host", "host-context",
 		"nth-col", "nth-last-col",
 		// Misc
 		"defined", "fullscreen", "modal", "picture-in-picture",
@@ -3845,7 +3858,12 @@ func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (i
 	specificity += len(part.Classes) * 10
 	specificity += len(part.Attributes) * 10
 	for _, pc := range part.PseudoClasses {
-		if strings.HasPrefix(pc, "is(") {
+		if name, arg := splitPseudoClass(pc); arg != "" && (name == "host" || name == "host-context") {
+			// The pseudo-class's own, and its argument's
+			// (css_selector.cc:204-215 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			specificity += 10 + mostSpecific(arg)
+		} else if strings.HasPrefix(pc, "is(") {
 			// :is() takes specificity of its most specific argument
 			specificity += mostSpecific(functionalPseudoArg(pc, "is("))
 		} else if strings.HasPrefix(pc, "where(") || pc == nestingParentPseudo {
