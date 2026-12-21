@@ -1,0 +1,139 @@
+package html
+
+import "testing"
+
+// A slot is an HTML <slot> element, and it takes part in slot assignment
+// only inside a shadow tree (HTMLSlotElement::SupportsAssignment,
+// core/html/html_slot_element.h:110 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Text and elements are
+// slottable (Node::IsSlotable, core/dom/node.h:551 @ the same SHA); a text
+// node's slot name is empty (Node::SlotName, core/dom/node.cc:2099-2107 @
+// the same SHA).
+func TestHTMLSlotElementPredicates(t *testing.T) {
+	s := newShadowTestTree(t, `<div id=host>text<b id=b slot=named></b></div><slot id=light name=n></slot><svg><slot id=svg-slot></slot></svg>`)
+	root := s.attach("host", `<slot id=shadow name=n></slot><p id=p></p>`)
+	host, light, shadow, svgSlot := s.node("host"), s.node("light"), s.node("shadow"), s.node("svg-slot")
+
+	for _, tc := range []struct {
+		n                            *Node
+		isSlot, supportsAssignment   bool
+		isSlotable                   bool
+		slotGetName, slotName, label string
+	}{
+		{n: light, isSlot: true, isSlotable: true, slotGetName: "n", label: "a slot in the document tree"},
+		{n: shadow, isSlot: true, supportsAssignment: true, isSlotable: true, slotGetName: "n", label: "a slot in a shadow tree"},
+		{n: svgSlot, isSlotable: true, label: "an SVG element named slot"},
+		{n: s.node("p"), isSlotable: true, label: "another element"},
+		{n: s.node("b"), isSlotable: true, slotName: "named", label: "an element with a slot attribute"},
+		{n: host.Children[0], isSlotable: true, label: "a text node"},
+		{n: root.RootNode(), label: "a shadow root"},
+		{n: &Node{Type: DocumentFragmentNode}, label: "a document fragment"},
+	} {
+		if got := tc.n.IsHTMLSlotElement(); got != tc.isSlot {
+			t.Errorf("%s: IsHTMLSlotElement() = %v, want %v", tc.label, got, tc.isSlot)
+		}
+		if got := tc.n.SupportsAssignment(); got != tc.supportsAssignment {
+			t.Errorf("%s: SupportsAssignment() = %v, want %v", tc.label, got, tc.supportsAssignment)
+		}
+		if got := tc.n.IsSlotable(); got != tc.isSlotable {
+			t.Errorf("%s: IsSlotable() = %v, want %v", tc.label, got, tc.isSlotable)
+		}
+		if got := tc.n.SlotGetName(); got != tc.slotGetName {
+			t.Errorf("%s: SlotGetName() = %q, want %q", tc.label, got, tc.slotGetName)
+		}
+		if got := tc.n.SlotName(); got != tc.slotName {
+			t.Errorf("%s: SlotName() = %q, want %q", tc.label, got, tc.slotName)
+		}
+	}
+}
+
+// A slot with no assigned node shows its children, its fallback content, and
+// stops showing them when a node is assigned: they leave the flat tree, and
+// what style resolution stored on them goes (HTMLSlotElement::
+// RecalcFlatTreeChildren, core/html/html_slot_element.cc:372-396 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink's
+// HTMLSlotElementInDocumentTest.SlotableFallback (core/html/
+// html_slot_element_test.cc:179-195 @ the same SHA) is the first half.
+func TestSlotFallback(t *testing.T) {
+	d := newModelDocument()
+	root := attachOpenShadow(t, d.Document, d.div)
+	slot := appendElement(root.RootNode(), "slot", "slot")
+	fallback := appendElement(slot, "span", "fallback")
+	slot.AppendText("text")
+	text := slot.Children[1]
+	d.RecalcSlotAssignments()
+
+	wantNodes(t, "AssignedNodes() with nothing to assign", slot.AssignedNodes(), nil)
+	wantNodes(t, "the slot's flat tree children", FlatTreeTraversalChildrenOf(slot), []*Node{fallback, text})
+	wantNode(t, "FlatTreeTraversalParent(fallback)", FlatTreeTraversalParent(fallback), slot)
+	wantNode(t, "FlatTreeTraversalNextSibling(fallback)", FlatTreeTraversalNextSibling(fallback), text)
+	wantNodes(t, "FlattenedAssignedNodes() of the fallback", slot.FlattenedAssignedNodes(), []*Node{fallback, text})
+
+	fallback.ComputedStyle, fallback.HasDisplayedStyle = "style", true
+	running := d.runningOn(fallback, "fallback")
+	d.frame(1)
+	d.RecalcSlotAssignments()
+	wantPlayState(t, &running.Animation, AnimationPlayStateRunning)
+
+	assigned := appendElement(d.div, "b", "assigned")
+	d.RecalcSlotAssignments()
+	wantNodes(t, "the slot's flat tree children once a node is assigned", FlatTreeTraversalChildrenOf(slot), []*Node{assigned})
+	wantNode(t, "FlatTreeTraversalParent of the hidden fallback", FlatTreeTraversalParent(fallback), nil)
+	wantNode(t, "FlatTreeTraversalParent of the hidden fallback text", FlatTreeTraversalParent(text), nil)
+	wantPlayState(t, &running.Animation, AnimationPlayStateIdle)
+	if fallback.ComputedStyle != nil || fallback.HasDisplayedStyle {
+		t.Error("the hidden fallback keeps its stored style")
+	}
+
+	d.div.RemoveChild(assigned)
+	d.RecalcSlotAssignments()
+	wantNodes(t, "the slot's flat tree children once nothing is assigned again", FlatTreeTraversalChildrenOf(slot), []*Node{fallback, text})
+	wantNode(t, "FlatTreeTraversalParent(fallback) once shown again", FlatTreeTraversalParent(fallback), slot)
+}
+
+// A slot in another slot's fallback is assigned its nodes whether or not the
+// fallback shows. While it does not, the inner slot is out of the flat tree,
+// and its assigned nodes lose their stored style with it
+// (HTMLSlotElement::DetachLayoutTree detaches the assigned nodes that are
+// still the host's children, core/html/html_slot_element.cc:416-437 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSlotNestedInFallback(t *testing.T) {
+	d := newModelDocument()
+	x := appendElement(d.div, "b", "x")
+	root := attachOpenShadow(t, d.Document, d.div)
+	outer := appendElement(root.RootNode(), "slot", "outer")
+	outer.Attributes["name"] = "a"
+	inner := appendElement(outer, "slot", "inner")
+	fallback := appendElement(inner, "p", "fallback")
+	d.RecalcSlotAssignments()
+
+	wantNodes(t, "the inner slot's AssignedNodes()", inner.AssignedNodes(), []*Node{x})
+	wantNodes(t, "the outer slot's AssignedNodes()", outer.AssignedNodes(), nil)
+	wantNodes(t, "the outer slot's flat tree children", FlatTreeTraversalChildrenOf(outer), []*Node{inner})
+	wantNodes(t, "the outer slot's FlattenedAssignedNodes()", outer.FlattenedAssignedNodes(), []*Node{x})
+	wantNode(t, "FlatTreeTraversalParent(x)", FlatTreeTraversalParent(x), inner)
+	wantNode(t, "FlatTreeTraversalParent(inner)", FlatTreeTraversalParent(inner), outer)
+	wantNode(t, "FlatTreeTraversalParent of the inner slot's hidden fallback", FlatTreeTraversalParent(fallback), nil)
+	if !FlatTreeTraversalContains(d.div, x) || !FlatTreeTraversalIsDescendantOf(x, outer) {
+		t.Error("x is not a flat tree descendant of the host and the outer slot")
+	}
+
+	x.ComputedStyle = "style"
+	running := d.runningOn(x, "x")
+	d.frame(1)
+	y := appendElement(d.div, "i", "y")
+	y.Attributes["slot"] = "a"
+	d.RecalcSlotAssignments()
+
+	wantNodes(t, "the outer slot's AssignedNodes() once y is assigned", outer.AssignedNodes(), []*Node{y})
+	wantNodes(t, "the outer slot's FlattenedAssignedNodes() once y is assigned", outer.FlattenedAssignedNodes(), []*Node{y})
+	wantNode(t, "FlatTreeTraversalParent of the hidden inner slot", FlatTreeTraversalParent(inner), nil)
+	wantNodes(t, "the hidden inner slot's AssignedNodes()", inner.AssignedNodes(), []*Node{x})
+	if FlatTreeTraversalContains(d.div, x) {
+		t.Error("a node assigned to a hidden slot is a flat tree descendant of the host")
+	}
+	wantPlayState(t, &running.Animation, AnimationPlayStateIdle)
+	if x.ComputedStyle != nil {
+		t.Error("a node assigned to a hidden slot keeps its stored style")
+	}
+}

@@ -11,7 +11,7 @@ const (
 )
 
 // attachOpenShadow attaches an open shadow root to host as script would.
-func attachOpenShadow(t *testing.T, doc *Document, host *Node) *ShadowRoot {
+func attachOpenShadow(t testing.TB, doc *Document, host *Node) *ShadowRoot {
 	t.Helper()
 	root, msg := doc.AttachShadow(host, ShadowRootInit{Mode: "open"})
 	if root == nil {
@@ -789,5 +789,27 @@ func TestSerializeShadowRoot(t *testing.T) {
 	}
 	if got, want := host.Serialize(), `<i></i>`; got != want {
 		t.Errorf("host innerHTML = %q, want %q", got, want)
+	}
+}
+
+// Document.treeOrder numbers the nodes of shadow trees too, in
+// shadow-including tree order (https://dom.spec.whatwg.org/
+// #concept-shadow-including-tree-order): a host, then its shadow tree, then
+// its children. An animation's composite order compares its owning element's
+// position, and the owning element may be in a shadow tree
+// (Animation::HasLowerCompositeOrdering, core/animation/animation.cc:975-981
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTreeOrderIsShadowIncluding(t *testing.T) {
+	d := newNestedShadowDocument(t)
+	order := d.doc.treeOrder()
+	nodes := []*Node{d.outer, d.outerRoot.RootNode(), d.inner, d.innerRoot.RootNode(), d.deep, d.innerLight, d.sibling, d.light}
+	for i, n := range nodes {
+		index, ok := order[n]
+		if !ok {
+			t.Fatalf("node %d (%s) has no tree order index", i, nodeLabel(n))
+		}
+		if i > 0 && index <= order[nodes[i-1]] {
+			t.Errorf("%s has index %d, not after %s at %d", nodeLabel(n), index, nodeLabel(nodes[i-1]), order[nodes[i-1]])
+		}
 	}
 }
