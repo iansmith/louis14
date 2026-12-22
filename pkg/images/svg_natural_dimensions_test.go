@@ -54,6 +54,7 @@ func TestSVGSizingInfoRootAttributes(t *testing.T) {
 		{name: "font relative", root: `width="10em" height="10ex"`},
 		{name: "not a number", root: `width="auto" height="5 px"`},
 		{name: "negative is zero", root: `width="-5" height="10"`, h: 10, hasW: true, hasH: true},
+		{name: "past the float range", root: `width="1e307in" height="10"`, h: 10, hasH: true},
 		{name: "names that only end in width", root: `stroke-width="3" data-height="4"`},
 		{name: "width inside another value", root: `data-x="width='7' height='7'"`},
 		{name: "sized beside stroke-width", root: `width="20" stroke-width="3" height="10"`, w: 20, h: 10, hasW: true, hasH: true},

@@ -180,6 +180,16 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 		drawsBlue("prefixed child element names are still drawn",
 			`<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" width="10" height="10">`+
 				`<s:rect width="10" height="10" fill="blue"/></svg>`),
+		{
+			// The raster loader bounds its 16384x16 drawing to 8192x8; the
+			// slice still counts in the natural size, so 4 is the lime square.
+			// The <s:> prefix keeps the raster loader's drawing
+			// (svgKeepsRasterDrawing).
+			"bounded raster drawing keeps the slice units",
+			`border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" width="16384" height="16">`+
+				`<s:rect width="16384" height="16" fill="blue"/><s:rect width="4" height="4" fill="lime"/></svg>`) + `) 4`,
+			[]ringProbe{{37, 37, lime, "inside the square"}},
+		},
 		entityKeepsBorder("entity in a paint attribute keeps the border", `fill="&c;"`),
 		entityKeepsBorder("entity in a style attribute keeps the border", `style="fill:&c;"`),
 		{
