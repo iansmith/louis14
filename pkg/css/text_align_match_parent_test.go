@@ -31,6 +31,9 @@ func TestTextAlign_MatchParent(t *testing.T) {
 		{"-webkit- spelling", "text-align: end", "ltr", "-webkit-match-parent", "ltr", "right"},
 		{"any ASCII case", "text-align: END", "ltr", "Match-Parent", "ltr", "right"},
 		{"through an inherited var()", "text-align: end", "ltr", "var(--m)", "ltr", "right"},
+		// An empty var() fallback leaves a space after the substituted keyword.
+		{"space after own var()", "text-align: end", "ltr", "var(--m) var(--none,)", "ltr", "right"},
+		{"space after parent's var()", "--e: end; text-align: var(--e) var(--none,)", "ltr", "match-parent", "ltr", "right"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

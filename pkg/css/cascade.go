@@ -3341,7 +3341,9 @@ func applyTextAlignValue(style, parent *Style, isRoot bool) {
 		return
 	}
 	internalCenter := false
-	switch asciiToLower(value) {
+	// var() substitution can leave whitespace around the keyword, on this
+	// value and on the parent's.
+	switch asciiToLower(strings.Trim(value, cssWhitespace)) {
 	case "-internal-center":
 		internalCenter = true
 	case "match-parent", "-webkit-match-parent":
@@ -3359,6 +3361,7 @@ func applyTextAlignValue(style, parent *Style, isRoot bool) {
 	if !ok {
 		computed = nonDefaultInitialValues["text-align"]
 	}
+	computed = strings.Trim(computed, cssWhitespace)
 	left, right := "left", "right"
 	if parent.GetDirection() == DirectionRTL {
 		left, right = right, left
