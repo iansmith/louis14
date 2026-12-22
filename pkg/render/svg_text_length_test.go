@@ -52,7 +52,7 @@ func TestSVGText_LetterSpacingWithPositions(t *testing.T) {
 
 // textLength spreads the characters to the length
 // (SvgTextLayoutAlgorithm::ResolveTextLength, layout/svg/
-// svg_text_layout_algorithm.cc:263-423): 100 for three 20px glyphs is a gap
+// svg_text_layout_algorithm.cc:261-423): 100 for three 20px glyphs is a gap
 // of 20 between them.
 func TestSVGText_TextLengthPainted(t *testing.T) {
 	wantGlyphColumns(t, `<text textLength="100" `+svgTextAhem20+`">XXX</text>`,
@@ -82,4 +82,14 @@ func TestSVGText_LetterSpacingShadow(t *testing.T) {
 		wantPixel(t, img, 50, 40, canvasGreen, "blur "+blur+": the second glyph's shadow")
 		wantPixel(t, img, 30, 40, canvasWhite, "blur "+blur+": the gap between the shadows")
 	}
+}
+
+// A negative letter-spacing pulls the glyphs over each other, and the last
+// one is whole all the same, in the blurred shadow too: the two 20px glyphs
+// with -10px are at 0 and 10, and the shadow ends at 30.
+func TestSVGText_NegativeLetterSpacingBlurredShadow(t *testing.T) {
+	img := renderSVGImageContent(t, `<text y="16" fill="none" style="font:20px Ahem;letter-spacing:-10px;text-shadow:0 30px 2px green">XX</text>`)
+	wantPixel(t, img, 5, 40, canvasGreen, "the first glyph's shadow")
+	wantPixel(t, img, 25, 40, canvasGreen, "the end of the last glyph's shadow")
+	wantPixel(t, img, 36, 40, canvasWhite, "after the shadow")
 }
