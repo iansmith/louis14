@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype"
 )
 
@@ -30,6 +31,11 @@ type typeface struct {
 	// -sTypoDescender in font units (typoAscenderAndDescender), 0 when the
 	// font has no OS/2 table that long.
 	typoAscender, typoDescender int
+	// glyphYMax is the top of each glyph's bounds in font units, 0 for a
+	// glyph with none (harfBuzzFace.glyphBoundsY). Read only for a font
+	// whose vertical origins need it, one with vmtx top side bearings and
+	// no VORG; nil otherwise.
+	glyphYMax []float64
 	// loaded reports whether FreeType would load the face: its sfnt
 	// tables parse and head.unitsPerEm is within [16, 16384], the range
 	// sfnt_load_face accepts (src/sfnt/sfobjs.c:977-985, FreeType @
@@ -94,12 +100,38 @@ func (t *typeface) parse(data []byte) {
 	get := func(tag uint32) []byte { return copyOpenTypeTable(ld, tag) }
 	head := get(tagHead)
 	t.vertical = newOpenTypeVerticalData(get)
+	if len(t.vertical.topSideBearings) > 0 {
+		t.glyphYMax = glyphYMaxOf(ld)
+	}
 	t.upem = unitsPerEmFromHead(head)
 	t.loaded = isValidUnitsPerEm(rawUnitsPerEm(head))
 	os2 := get(tagOS2)
 	t.ascender, t.descender = sfntFaceAscenderDescender(get(tagHhea), os2)
 	t.typoAscender, t.typoDescender = typoAscenderAndDescender(os2)
 	t.italic = isItalicFace(head, os2)
+}
+
+// maxpNumGlyphsOffset is the offset of the maxp table's uint16 numGlyphs.
+const maxpNumGlyphsOffset = 4
+
+// glyphYMaxOf returns the top of the bounds of each of a font's glyphs in
+// font units: of its outline in glyf, CFF or CFF2, or of its bitmap, as
+// go-text reads them; 0 for a glyph with no bounds, and nil when go-text
+// does not load the font.
+func glyphYMaxOf(ld *opentype.Loader) []float64 {
+	maxp := copyOpenTypeTable(ld, tagMaxp)
+	f, err := font.NewFont(ld)
+	if err != nil || len(maxp) < maxpNumGlyphsOffset+2 {
+		return nil
+	}
+	face := font.NewFace(f)
+	yMax := make([]float64, binary.BigEndian.Uint16(maxp[maxpNumGlyphsOffset:]))
+	for g := range yMax {
+		if extents, ok := face.GlyphExtents(font.GID(g)); ok {
+			yMax[g] = float64(extents.YBearing)
+		}
+	}
+	return yMax
 }
 
 // The bits of OS/2 fsSelection and of head's macStyle (at

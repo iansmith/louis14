@@ -5515,11 +5515,13 @@ func uprightAdvanceExtent(clusters []uprightCluster, layer *PaintLayer, includeT
 }
 
 // uprightCluster is a cell of upright text in a vertical line: the
-// characters of a cluster of its shape, in logical order, and the distance
-// the cell advances down the line.
+// characters of a cluster of its shape, in logical order, the distance the
+// cell advances down the line, and the distance from the top of the cell
+// down to the baseline its glyphs are drawn on (text.ShapeResultGlyph.OffsetY).
 type uprightCluster struct {
 	text    string
 	advance float64
+	offsetY float64
 }
 
 // uprightVerticalClusters returns the cells drawTextSegment's own
@@ -5561,7 +5563,7 @@ func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []u
 	clusters := make([]uprightCluster, len(shaped))
 	for i, c := range shaped {
 		s := str[c.Start:c.End]
-		clusters[i] = uprightCluster{text: s, advance: c.Advance + layer.LetterSpacing*float64(utf8.RuneCountInString(s))}
+		clusters[i] = uprightCluster{text: s, advance: c.Advance + layer.LetterSpacing*float64(utf8.RuneCountInString(s)), offsetY: c.OffsetY}
 	}
 	if rtl {
 		slices.Reverse(clusters)
@@ -6081,7 +6083,12 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			if xOffset < 0 {
 				xOffset = 0
 			}
-			r.drawTextStr(c.text, fontID, box.X+xOffset, y+ascent, in)
+			// The baseline is the glyph's own font's vertical origin below
+			// the top of the cell, not the primary font's ascent
+			// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
+			// platform/fonts/opentype/open_type_vertical_data.cc:303-358 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			r.drawTextStr(c.text, fontID, box.X+xOffset, y+c.offsetY, in)
 			y += c.advance
 		}
 		if layer.TextEmphasisMark != "" {
@@ -6417,15 +6424,23 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 		r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
 	}
 	if geometry.central && ((layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
+		// The mark is an upright glyph: its baseline is its own font's
+		// vertical origin below the top of its cell, as in the upright
+		// loop of drawTextSegment. A mark of several clusters is drawn as
+		// one row, on its first cluster's; a mark that shapes to none, on
+		// the emphasis font's ascent.
 		markAdvance = 0
-		for _, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
+		markOffsetY := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
+		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
 			markAdvance += c.Advance
+			if i == 0 {
+				markOffsetY = c.OffsetY
+			}
 		}
 		markX := screenX + max(0, layout.CentralBaselineUnderSide(float64(annotH))-markW/2)
-		markAscent := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
 		drawMark = func(inline float64) {
 			r.setColor(layer.TextEmphasisColor)
-			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markAscent, markInputs)
+			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
 			r.setColor(layer.TextColor)
 		}
 	}

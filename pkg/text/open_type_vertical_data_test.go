@@ -2,7 +2,12 @@ package text
 
 import (
 	"encoding/binary"
+	"maps"
+	"math"
+	"path/filepath"
 	"testing"
+
+	"louis14/pkg/css"
 )
 
 // TestOpenTypeVerticalData_ValidateTableTest (LOU-424): port of Blink's
@@ -72,7 +77,7 @@ func TestOpenTypeVerticalData_AdvanceHeight(t *testing.T) {
 		tagVhea: metricsHeaderTable(4),
 		tagVmtx: longMetricsTable(1024, 0, 256, 40000),
 	}))
-	v.SetScaleAndFallbackMetrics(80.0/1024, 99)
+	v.SetScaleAndFallbackMetrics(80.0/1024, 0, 99)
 	if !v.IsOpenType() || !v.HasVerticalMetrics() {
 		t.Fatalf("IsOpenType, HasVerticalMetrics = %v, %v; want true, true", v.IsOpenType(), v.HasVerticalMetrics())
 	}
@@ -124,7 +129,7 @@ func TestOpenTypeVerticalData_LoadMetricsGates(t *testing.T) {
 		tables := full()
 		tc.edit(tables)
 		v := newOpenTypeVerticalData(tableGetter(tables))
-		v.SetScaleAndFallbackMetrics(1, 99)
+		v.SetScaleAndFallbackMetrics(1, 0, 99)
 		if v.HasVerticalMetrics() {
 			t.Errorf("%s: HasVerticalMetrics = true, want false", tc.name)
 		}
@@ -188,6 +193,199 @@ func TestOpenTypeVerticalData_HasVerticalMetricsFonts(t *testing.T) {
 			if got := face.UnitsPerEmFromHeadTable(); got != tc.upem {
 				t.Errorf("%s: UnitsPerEmFromHeadTable = %d, want %d", tc.name, got, tc.upem)
 			}
+		}
+	}
+}
+
+// vorgTable returns a VORG table: version 1.0, defaultVertOriginY, then the
+// (glyphIndex, vertOriginY) metrics, Blink's VORGTable
+// (open_type_vertical_data.cc:114-133 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no metrics the table is
+// still sizeof(VORGTable), which holds one metric.
+func vorgTable(defaultVertOriginY int16, metrics ...[2]int) []byte {
+	b := make([]byte, 8+4*max(len(metrics), 1))
+	binary.BigEndian.PutUint16(b, 1)
+	binary.BigEndian.PutUint16(b[4:], uint16(defaultVertOriginY))
+	binary.BigEndian.PutUint16(b[6:], uint16(len(metrics)))
+	for i, m := range metrics {
+		binary.BigEndian.PutUint16(b[8+4*i:], uint16(m[0]))
+		binary.BigEndian.PutUint16(b[10+4*i:], uint16(int16(m[1])))
+	}
+	return b
+}
+
+// vmtxTable returns a vmtx table of (advance 1000, top side bearing) long
+// metrics followed by extra top side bearings.
+func vmtxTable(longTopSideBearings, extraTopSideBearings []int16) []byte {
+	b := make([]byte, 0, 4*len(longTopSideBearings)+2*len(extraTopSideBearings))
+	for _, tsb := range longTopSideBearings {
+		b = binary.BigEndian.AppendUint16(b, 1000)
+		b = binary.BigEndian.AppendUint16(b, uint16(tsb))
+	}
+	for _, tsb := range extraTopSideBearings {
+		b = binary.BigEndian.AppendUint16(b, uint16(tsb))
+	}
+	return b
+}
+
+// TestOpenTypeVerticalData_GetVerticalTranslationsForGlyph (LOU-1300): the
+// translation from a glyph's vertical origin (top centre of its cell) to its
+// horizontal one. x is minus half the hmtx advance. y is, in order: the
+// glyph's VORG vertOriginY, or the table's default for a glyph without an
+// entry and for glyph 0; with vmtx and no VORG, the top of the glyph's
+// bounds minus its top side bearing; with neither, minus the fallback
+// ascent. Mirrors OpenTypeVerticalData::GetVerticalTranslationsForGlyphs
+// (platform/fonts/opentype/open_type_vertical_data.cc:303-358 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Expected values are hand
+// arithmetic at 20px over 1000 units per em.
+func TestOpenTypeVerticalData_GetVerticalTranslationsForGlyph(t *testing.T) {
+	const sizePerUnit = 20.0 / 1000
+	horizontal := map[uint32][]byte{
+		tagHhea: metricsHeaderTable(2),
+		tagHmtx: longMetricsTable(500, 1000),
+	}
+	with := func(extra map[uint32][]byte) openTypeVerticalData {
+		tables := maps.Clone(horizontal)
+		maps.Copy(tables, extra)
+		v := newOpenTypeVerticalData(tableGetter(tables))
+		v.SetScaleAndFallbackMetrics(sizePerUnit, 16.25, 20)
+		return *v
+	}
+	// The top of glyph g's bounds in these fonts: 15+g px above the baseline
+	// (SkRect::y() is negative above it).
+	boundsY := func(g Glyph) float64 { return -15 - float64(g) }
+	type want struct {
+		glyph Glyph
+		x, y  float64
+	}
+	for _, tc := range []struct {
+		name    string
+		data    openTypeVerticalData
+		hasVORG bool
+		want    []want
+	}{
+		{"VORG", with(map[uint32][]byte{
+			tagVhea: metricsHeaderTable(1),
+			tagVmtx: vmtxTable([]int16{100}, nil),
+			tagVORG: vorgTable(880, [2]int{0, 700}, [2]int{5, 820}, [2]int{7, -120}),
+		}), true, []want{
+			{5, -10, -16.4}, // 820 units
+			{7, -10, 2.4},   // a negative vertOriginY
+			{6, -10, -17.6}, // no entry: the default, 880 units
+			{0, -5, -17.6},  // glyph 0 reads the default whatever its entry
+		}},
+		{"VORG without metrics", with(map[uint32][]byte{
+			tagVhea: metricsHeaderTable(1),
+			tagVmtx: vmtxTable([]int16{100}, nil),
+			tagVORG: vorgTable(880),
+		}), true, []want{{3, -10, -17.6}}},
+		{"vmtx", with(map[uint32][]byte{
+			tagVhea: metricsHeaderTable(2),
+			tagVmtx: vmtxTable([]int16{100, 50}, []int16{-25, 200}),
+		}), false, []want{
+			{0, -5, -17},    // -15 - 100 units
+			{1, -10, -17},   // -16 - 50 units
+			{2, -10, -16.5}, // the first extra top side bearing, -25 units
+			{3, -10, -22},
+			{9, -10, -28}, // past the table: the last top side bearing
+		}},
+		{"no vertical metrics", with(nil), false, []want{{1, -10, -16.25}, {0, -5, -16.25}}},
+		{"VORG without vhea is not read", with(map[uint32][]byte{
+			tagVORG: vorgTable(880),
+		}), false, []want{{1, -10, -16.25}}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.data.HasVORG(); got != tc.hasVORG {
+				t.Errorf("HasVORG = %v, want %v", got, tc.hasVORG)
+			}
+			for _, w := range tc.want {
+				x, y := tc.data.GetVerticalTranslationsForGlyph(w.glyph, boundsY)
+				if math.Abs(x-w.x) > 1e-9 || math.Abs(y-w.y) > 1e-9 {
+					t.Errorf("glyph %d: translation (%v, %v), want (%v, %v)", w.glyph, x, y, w.x, w.y)
+				}
+			}
+		})
+	}
+}
+
+// TestShapeUprightVertical_GlyphOffset (LOU-1300): each glyph of an upright
+// vertical shape carries its offset down the line, from the top of its cell
+// to its baseline, from its own font: Noto Sans CJK's VORG (the table's
+// default, 880 of 1000 units, for the ideograph U+56FD) for the glyph that
+// font draws, and Ahem's ascent (800 of 1000 units; Ahem has no vhea) for
+// Ahem's. Blink: HarfBuzz subtracts the origin HarfBuzzGetGlyphVerticalOrigin
+// returns (platform/fonts/shaping/harfbuzz_face.cc:271-291 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) from the glyph's offset, which
+// the shape result keeps (HarfBuzzRunGlyphData's offset). Table facts from an
+// independent sfnt read of the font files.
+func TestShapeUprightVertical_GlyphOffset(t *testing.T) {
+	fc := DefaultFontConfig()
+	cjk := fc.FontPathForFamily("Noto Sans CJK SC", weightRequest(false), false, false)
+	font := fc.NewFont("Ahem", weightRequest(false), false, true, true, css.FontSynthesisStyleAuto)
+	result := font.ShapeUprightVertical("X\u56fd", 20, nil)
+	if len(result.Runs) != 2 || result.Runs[1].FontPath != cjk {
+		t.Fatalf("fixture: want an Ahem run and a %s run, got %+v", filepath.Base(cjk), result.Runs)
+	}
+	for i, want := range []float64{16, 17.6} {
+		glyphs := result.Runs[i].Glyphs
+		if len(glyphs) != 1 {
+			t.Fatalf("run %d: glyphs = %+v, want 1", i, glyphs)
+		}
+		if got := glyphs[0].OffsetY; math.Abs(got-want) > 1e-9 {
+			t.Errorf("run %d: OffsetY = %v, want %v", i, got, want)
+		}
+	}
+}
+
+// TestHarfBuzzFace_VerticalTranslationFromVmtx (LOU-1300): a font with vmtx
+// and no VORG takes the top of the glyph's bounds, rounded out to whole
+// pixels as SkFontGetBoundsForGlyph does for a font without subpixel
+// positioning (platform/fonts/skia/skia_text_metrics.cc:144-154 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), minus the top side bearing.
+// MPLUS1-Regular_without-cmap14-subset.ttf (WPT css-fonts resource, upem
+// 1000) has two glyphs: glyph 1 with yMax 572 and a top side bearing of 308
+// (the bare one after vmtx's single long metric), and an empty glyph 0 with
+// a top side bearing of -427, whose bounds are empty. Table facts from an
+// independent sfnt read of the file. At 20px: floor(-11.44) - 6.16, and
+// 0 + 8.54.
+func TestHarfBuzzFace_VerticalTranslationFromVmtx(t *testing.T) {
+	path := filepath.Join("..", "visualtest", "testdata", "wpt-css3", "css-fonts", "resources", "vs", "MPLUS1-Regular_without-cmap14-subset.ttf")
+	face := fontPlatformData{fontPath: path, size: 20}.GetHarfBuzzFace()
+	vd := face.VerticalData()
+	if !vd.HasVerticalMetrics() || vd.HasVORG() {
+		t.Fatalf("fixture: HasVerticalMetrics, HasVORG = %v, %v; want true, false", vd.HasVerticalMetrics(), vd.HasVORG())
+	}
+	for _, tc := range []struct {
+		glyph Glyph
+		want  float64
+	}{{1, -18.16}, {0, 8.54}} {
+		if _, y := vd.GetVerticalTranslationsForGlyph(tc.glyph, face.glyphBoundsY(vd)); math.Abs(y-tc.want) > 1e-9 {
+			t.Errorf("glyph %d: translation y = %v, want %v", tc.glyph, y, tc.want)
+		}
+	}
+}
+
+// TestShapeUprightVertical_UnshapedGlyphOffset (LOU-1300): a .notdef glyph
+// louis14 makes itself, for a character outside its font's unicode-range or
+// of a font that cannot be opened, is still offset by its font's vertical
+// origin: Ahem's ascent, 16px at 20px, or the ascent FontAscentFromFont
+// gives for a font that cannot be opened.
+func TestShapeUprightVertical_UnshapedGlyphOffset(t *testing.T) {
+	const missing = "/nonexistent/LOU1300-missing.ttf"
+	shape := shapeRangeWith("a", false, uprightVerticalGlyphShaper(20, nil))
+	for _, tc := range []struct {
+		name string
+		font FontDataForRangeSet
+		want float64
+	}{
+		{"outside the unicode-range", FontDataForRangeSet{fontPath: DefaultFontConfig().Ahem, ranges: []css.UnicodeRange{{From: 'A', To: 'Z'}}}, 16},
+		{"unopenable font", FontDataForRangeSet{fontPath: missing}, FontAscentFromFont(20, missing, nil)},
+	} {
+		if tc.want <= 0 {
+			t.Fatalf("%s: fixture: want an ascent > 0, got %v", tc.name, tc.want)
+		}
+		if glyphs, _ := shape(tc.font, 0, 1); len(glyphs) != 1 || glyphs[0].OffsetY != tc.want {
+			t.Errorf("%s: glyphs = %+v, want one with OffsetY %v", tc.name, glyphs, tc.want)
 		}
 	}
 }
