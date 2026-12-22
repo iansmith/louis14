@@ -699,6 +699,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			lineAvailableInline = 0
 		}
 
+		blockOffsetBeforeClearance := blockOffset
 		// CSS 2.1 §9.5: if floats consume all available inline space,
 		// clear past them before generating the line. This avoids
 		// force-fitting content into zero-width space and then clearing,
@@ -750,6 +751,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		lb.space.ExclusionSpace = exclusionSpace
 
 		if !lb.NextLine(&line) {
+			// No line is left to clear the floats, so the content ends above
+			// them.
+			blockOffset = blockOffsetBeforeClearance
 			break
 		}
 		// A block-in-inline line ends this run of lines: the block is the
@@ -846,7 +850,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					shortenedAvail = 0
 				}
 
-				if hasContentAfterFloat && contentAfterFloatWidth > shortenedAvail {
+				if hasContentAfterFloat && contentAfterFloatWidth-line.HangWidth > shortenedAvail {
 					// The content after the leading floats goes back to
 					// the item stream, undoing any float placed among it.
 					lb.rewind(&line, lastLeadingFloatIdx+1)
@@ -919,8 +923,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		}
 
 		// CSS 2.1 §9.5: if the line content doesn't fit beside the float,
-		// shift the block offset below the float and use the full width.
-		if containerWraps && (floatStart > 0 || floatEnd > 0) && line.Width > lineAvailableInline && exclusionSpace != nil {
+		// shift the block offset below the float and use the full width. Spaces
+		// that hang do not count (LineInfo::HasOverflow, core/layout/inline/
+		// inline_layout_algorithm.cc:1333 @ a9f50e52, :1346 @ feb46ee8).
+		if containerWraps && (floatStart > 0 || floatEnd > 0) && line.Width-line.HangWidth > lineAvailableInline && exclusionSpace != nil {
 			clearedBfc := exclusionSpace.ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcBlockOrigin+blockOffset), wdm).Float64()
 			blockOffset = clearedBfc - bfcBlockOrigin
 			lineInlineOffset = 0
@@ -1120,8 +1126,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		}
 		// GetLineClampState's kTextOverflowEllipsis case
 		// (inline/inline_layout_algorithm.cc:353-356 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the line overflows its
-		// opportunity in a block that truncates overflowing text. Floats
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :370-373 @ feb46ee8): the
+		// line, without the spaces that hang (LineInfo::HasOverflow,
+		// inline/line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8),
+		// overflows its opportunity in a block that truncates overflowing text. Floats
 		// placed on this line narrowed the opportunity to
 		// lineAvailableInline; lineVisualInline does not see them.
 		var truncator *LineTruncator
@@ -1130,7 +1138,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			if floatsPlacedOnLine && lineAvailableInline < opportunity {
 				opportunity = lineAvailableInline
 			}
-			if line.Width > opportunity+offsetToFitEpsilon {
+			if line.Width-line.HangWidth > opportunity+offsetToFitEpsilon {
 				lineStyle := bla.style
 				if isFirstLineForBox {
 					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
