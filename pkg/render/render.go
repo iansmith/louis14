@@ -6419,15 +6419,22 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 		r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
 	}
 	if geometry.central && ((layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
+		// The mark is an upright glyph: its baseline is its own font's
+		// vertical origin below the top of its cell, as in the upright
+		// loop of drawTextSegment. A mark of several clusters is drawn as
+		// one row, on its first cluster's.
 		markAdvance = 0
-		for _, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
+		markOffsetY := 0.0
+		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
 			markAdvance += c.Advance
+			if i == 0 {
+				markOffsetY = c.OffsetY
+			}
 		}
 		markX := screenX + max(0, layout.CentralBaselineUnderSide(float64(annotH))-markW/2)
-		markAscent := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
 		drawMark = func(inline float64) {
 			r.setColor(layer.TextEmphasisColor)
-			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markAscent, markInputs)
+			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
 			r.setColor(layer.TextColor)
 		}
 	}
