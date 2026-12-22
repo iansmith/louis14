@@ -69,3 +69,17 @@ func TestSVGText_LengthAdjustSpacingAndGlyphsPainted(t *testing.T) {
 	wantPixel(t, img, 50, 18, canvasGreen, "the glyphs' last row")
 	wantPixel(t, img, 50, 22, canvasWhite, "below the glyphs")
 }
+
+// The shadows of a letter-spaced text are spaced as its glyphs are, with a
+// blur and without: a shadow paints the same glyphs at an offset
+// (the shadows are a draw looper on the paint flags the text is drawn
+// with, paint/text_painter.cc:221-227). The shadows here are 30px below
+// glyphs that are not painted.
+func TestSVGText_LetterSpacingShadow(t *testing.T) {
+	for _, blur := range []string{"0", "2px"} {
+		img := renderSVGImageContent(t, `<text y="16" fill="none" style="font:20px Ahem;letter-spacing:20px;text-shadow:0 30px `+blur+` green">XX</text>`)
+		wantPixel(t, img, 10, 40, canvasGreen, "blur "+blur+": the first glyph's shadow")
+		wantPixel(t, img, 50, 40, canvasGreen, "blur "+blur+": the second glyph's shadow")
+		wantPixel(t, img, 30, 40, canvasWhite, "blur "+blur+": the gap between the shadows")
+	}
+}
