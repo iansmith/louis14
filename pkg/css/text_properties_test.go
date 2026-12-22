@@ -374,6 +374,9 @@ func TestTextPropertiesWithSubstitutedFunctions(t *testing.T) {
 		"--w: 5px; text-indent: calc(var(--w) * sibling-index())":          {"text-indent", "10px"},
 		"text-indent: sibling-index()":                                     {"text-indent", "7px"},
 		"text-indent: calc(sibling-index() * 10px) bogus":                  {"text-indent", "7px"},
+		// Only a tree-counting function itself defers to the integer.
+		"text-indent: calc(sibling-inedx() * 10px)": {"text-indent", "7px"},
+		"text-indent: url('sibling-a.png')":         {"text-indent", "7px"},
 	} {
 		t.Run(declared, func(t *testing.T) {
 			styles := cascadeHTML(t, fmt.Sprintf(
