@@ -509,34 +509,35 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetcher images.ImageFetcher, fontSelector css.FontSelector) map[*html.Node]*css.Style {
 	doc.ProcessScheduledShadowTreeCreationsNow()
 	doc.UpdateUseShadowTreesIfNeeded()
-	resetImageLayoutDispositions(doc.Root, doc.BaseDir, fetcher)
+	resetImageLayoutDispositions(doc, doc.Root, vpWidth, vpHeight, fetcher)
 	styles := css.ApplyStylesToDocumentWithFontSelector(doc, vpWidth, vpHeight, fontSelector)
 	css.AdjustImageFallbackHostStylesInTree(doc.Root, styles)
 	return styles
 }
 
-// resetImageLayoutDispositions sets every <img> under root, shadow trees
-// included, to primary content when its image is potentially available and to fallback content
+// resetImageLayoutDispositions chooses the image of every <img> under root,
+// shadow trees included, for the viewport (css.SelectSourceURL), then sets
+// the <img> to primary content when its image is potentially available and to fallback content
 // otherwise. Mirrors HTMLImageElement::ResetLayoutDisposition
 // (html_image_element.cc:1066-1088 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520): EnsurePrimaryContent when
 // ImageLoader::ImageIsPotentiallyAvailable, else
 // EnsureCollapsedOrFallbackContent (kCollapsed is not ported). louis14 lays
 // out statically, so the disposition is recomputed on every layout pass
-// rather than on load completion; the pass is idempotent. src is completed
-// against baseDir before the availability check, as
+// rather than on load completion; the pass is idempotent. The URL is completed
+// against the document's base before the availability check, as
 // ImageLoader::ImageSourceToKURL does (image_loader.cc:746 @ the same SHA).
-func resetImageLayoutDispositions(root *html.Node, baseDir string, fetcher images.ImageFetcher) {
+func resetImageLayoutDispositions(doc *html.Document, root *html.Node, vpWidth, vpHeight float64, fetcher images.ImageFetcher) {
 	if root.Type == html.ElementNode && root.TagName == "img" {
-		src, _ := root.GetAttribute("src")
-		if images.ImageIsPotentiallyAvailable(urlpkg.CompleteURL(src, baseDir), fetcher) {
+		css.SelectSourceURL(doc, root, vpWidth, vpHeight)
+		if images.ImageIsPotentiallyAvailable(urlpkg.CompleteURL(root.ImageSourceURL(), doc.BaseDir), fetcher) {
 			root.LayoutDisposition = html.LayoutDispositionPrimaryContent
 		} else {
 			root.LayoutDisposition = html.LayoutDispositionFallbackContent
 		}
 	}
 	root.ForEachShadowIncludingChild(func(c *html.Node) {
-		resetImageLayoutDispositions(c, baseDir, fetcher)
+		resetImageLayoutDispositions(doc, c, vpWidth, vpHeight, fetcher)
 	})
 }
 

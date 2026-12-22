@@ -1,14 +1,36 @@
 package js
 
-import "testing"
+import (
+	"fmt"
+	"testing"
+
+	"louis14/std/net"
+)
 
 // An <img>'s request follows its srcset and parent <picture>: it fires load
 // for the selected candidate, currentSrc names it, and a change of src,
 // srcset, sizes or a <source>'s srcset, sizes, media or type selects again
 // (HTMLImageElement::ParseAttribute, HTMLSourceElement::ParseAttribute).
 func TestImageSourceSelectionFromScript(t *testing.T) {
-	a, b := pngDataURL(t, 1, 1), pngDataURL(t, 2, 2)
-	got := runMarkupScript(t, New(), `<picture><source id="s" srcset="`+a+`"><img id="p"></picture>`, `
+	// b is fetched rather than inlined: a data: candidate denser than the one
+	// sizes picks costs no download and would replace it.
+	a, b := pngDataURL(t, 1, 1), "lou1213-b.png"
+	data, _, err := net.DecodeDataURL(pngDataURL(t, 2, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	engine := New()
+	engine.SetImageFetcher(func(uri string) ([]byte, error) {
+		if uri == b {
+			return data, nil
+		}
+		if net.IsDataURL(uri) {
+			body, _, err := net.DecodeDataURL(uri)
+			return body, err
+		}
+		return nil, fmt.Errorf("404: %s", uri)
+	})
+	got := runMarkupScript(t, engine, `<picture><source id="s" srcset="`+a+`"><img id="p"></picture>`, `
 var a = "`+a+`", b = "`+b+`";
 function name(u) { return u === a ? "a" : u === b ? "b" : JSON.stringify(u); }
 var p = document.getElementById("p"), s = document.getElementById("s");
@@ -25,7 +47,7 @@ log("resized " + name(w.currentSrc));
 log("picture " + name(p.currentSrc));
 s.srcset = b;
 log("source srcset " + name(p.currentSrc));
-s.media = "(max-width: 1px)";
+s.media = "(min-width: 100000px)";
 log("source media " + name(p.currentSrc));
 s.removeAttribute("media");
 s.type = "image/nope";

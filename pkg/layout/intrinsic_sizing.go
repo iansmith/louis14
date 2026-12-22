@@ -6,6 +6,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
@@ -187,7 +188,10 @@ const (
 	brokenImageHeight = 16
 )
 
-// getImgIntrinsicInfo returns an <img>'s natural size. Its src is completed
+// getImgIntrinsicInfo returns an <img>'s natural size: its selected image's,
+// divided by the density it was selected at (LayoutImageResource::
+// GetNaturalDimensions, core/layout/layout_image_resource.cc:166-167 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The image's URL is completed
 // against the owning document's base (Style.BaseDir) before it is fetched,
 // as Blink's ImageLoader::ImageSourceToKURL does with
 // resolver_document.CompleteURL(src)
@@ -208,6 +212,11 @@ func getImgIntrinsicInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizin
 		src = urlpkg.CompleteURL(src, s.BaseDir)
 	}
 	info, _ := imageNaturalSizingInfo(src, ctx.ImageFetcher, styleImageOrientation(node.Style()))
+	if ratio := node.DOMNode.ImageDevicePixelRatio(); ratio != 1 {
+		// A 0x candidate's size is infinite, saturated as a LayoutUnit is.
+		info.Size.Width = min(info.Size.Width*float64(ratio), layoutunit.IntMax)
+		info.Size.Height = min(info.Size.Height*float64(ratio), layoutunit.IntMax)
+	}
 	return info
 }
 

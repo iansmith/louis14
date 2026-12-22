@@ -33,6 +33,7 @@ func TestSelectSourceURL(t *testing.T) {
 		{"media matches", `<picture><source srcset="s.png" media="(max-width: 900px)"><img src="a.png"></picture>`, "s.png", 1},
 		{"empty media", `<picture><source srcset="s.png" media=""><img></picture>`, "s.png", 1},
 		{"source with no usable candidate", `<picture><source srcset="s.png 1q"><img src="a.png"></picture>`, "a.png", 1},
+		{"denser data: candidate costs no download", `<img srcset="a.png 1x, data:,x 2x">`, "data:,x", 0.5},
 		{"source sizes", `<picture><source srcset="s.png 100w, t.png 200w" sizes="100px"><img sizes="10px"></picture>`, "s.png", 1},
 	} {
 		doc, err := html.Parse(`<!DOCTYPE html><body>` + tc.body)

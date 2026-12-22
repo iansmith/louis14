@@ -78,7 +78,8 @@ func TestSizesAttributeParser(t *testing.T) {
 		{"max(10px, 2em, 30px)", 32, 32},
 		{"clamp(100px, 50vw, 200px)", 200, 200},
 		{"calc((100px + 20px) * 2 - 40px / 4)", 230, 230},
-		{"calc(10px - 20px), 7px", 7, 7},
+		// A negative result clamps to 0 (SizesMathFunctionParser::Calculate).
+		{"calc(10px - 20px), 7px", 0, 0},
 		{"var(--a), 7px", 7, 7},
 		// sizes=auto on no lazy image is the explicit fallback, else 100vw.
 		{"auto", 500, 500.5},
