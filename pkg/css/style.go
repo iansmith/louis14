@@ -4501,8 +4501,20 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
 
 // expandFontProperty expands the font shorthand.
 // Format: [style] [variant] [weight] size[/line-height] family[, family...]
+//
+// It reads the value as CSS Syntax tokens, as ConsumeFont does
+// (core/css/properties/shorthands/shorthands_custom.cc:3094 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3214 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); a longhand is set to the text of
+// its component values as written.
 func expandFontProperty(style *Style, value string) {
-	parts := strings.Fields(value)
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	// peek is the next token as written, "" at the end.
+	peek := func() string {
+		token := stream.Peek()
+		return stream.StringRangeAt(token.start, token.end-token.start)
+	}
 	// font resets every font-variant longhand to normal; its value can set
 	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
 	// properties/shorthands/shorthands_custom.cc:3163-3229 @
@@ -4512,71 +4524,137 @@ func expandFontProperty(style *Style, value string) {
 			style.Set(lh, "normal")
 		}
 	}
-	if len(parts) < 2 {
+	state := stream.Save()
+	first := peek()
+	consumeComponentText(stream)
+	if stream.AtEnd() {
 		// A system font: only the font-variant longhands, which a pending
 		// system font value leaves at normal, are set (ConsumeSystemFont,
 		// shorthands_custom.cc:3081-3092 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if len(parts) == 1 && isSystemFontKeyword(asciiToLower(parts[0])) {
+		if isSystemFontKeyword(asciiToLower(first)) {
 			resetFontVariant()
 		}
 		return
 	}
+	stream.Restore(state)
 
-	i := 0
 	// Skip optional font-style
-	if i < len(parts) && (parts[i] == "italic" || parts[i] == "oblique" || parts[i] == "normal") {
-		style.Set("font-style", parts[i])
-		i++
+	var fontStyle, fontWeight string
+	if t := peek(); t == "italic" || t == "oblique" || t == "normal" {
+		fontStyle = consumeComponentText(stream)
 	}
 	// Optional font-variant: font-variant-caps
-	smallCaps := i < len(parts) && parts[i] == "small-caps"
+	smallCaps := peek() == "small-caps"
 	if smallCaps {
-		i++
+		consumeComponentText(stream)
 	}
 	// Skip optional font-weight
-	if i < len(parts) {
-		switch parts[i] {
-		case "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800", "900":
-			style.Set("font-weight", parts[i])
-			i++
-		}
+	switch peek() {
+	case "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800", "900":
+		fontWeight = consumeComponentText(stream)
 	}
 	// Optional font-stretch, keywords only: ConsumeFont takes it with
 	// css_parsing_utils::ConsumeFontStretchKeywordOnly and sets the
 	// longhand to `normal` when the value has none
 	// (core/css/properties/shorthands/shorthands_custom.cc:3146-3148,
 	// :3235-3238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if i < len(parts) && IsFontStretchKeyword(parts[i]) && parts[i] != "normal" {
-		style.Set("font-stretch", parts[i])
-		i++
+	fontStretch := "normal"
+	if t := peek(); IsFontStretchKeyword(t) && t != "normal" {
+		fontStretch = consumeComponentText(stream)
+	}
+	// Next should be size[/line-height]. The size is one component value of a
+	// kind that can be a size.
+	switch stream.Peek().GetType() {
+	case IdentToken, NumberToken, PercentageToken, DimensionToken, FunctionToken:
+	default:
+		return
+	}
+	size := consumeComponentText(stream)
+	// CSS spec: font shorthand resets line-height to normal when not
+	// explicitly specified (CSS Fonts 4 §4).
+	lineHeight := "normal"
+	if ConsumeSlashIncludingWhitespace(stream) {
+		if lineHeight = consumeLineHeight(stream); lineHeight == "" {
+			return
+		}
+	}
+	// A value without a size, a line-height after its slash, or a family is
+	// invalid and sets no longhand, and so is one with a delimiter where the
+	// family should start (ConsumeFont returns false,
+	// shorthands_custom.cc:3239-3284 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A family rejected further in
+	// is left to validateDeclaredLonghand, which in a literal declaration drops
+	// only font-family (LOU-841).
+	if token := stream.Peek(); stream.AtEnd() || token.GetType() == CommaToken || AtDelimiter(token, '/') {
+		return
+	}
+	// The family is the rest of the value.
+	familyStart := stream.LookAheadOffset()
+	stream.SkipUntilPeekedTypeIs()
+	family := stream.StringRangeAt(familyStart, stream.LookAheadOffset()-familyStart)
+
+	if fontStyle != "" {
+		style.Set("font-style", fontStyle)
+	}
+	if fontWeight != "" {
+		style.Set("font-weight", fontWeight)
+	}
+	style.Set("font-stretch", fontStretch)
+	style.Set("font-size", size)
+	style.Set("line-height", lineHeight)
+	style.Set("font-family", strings.TrimRight(family, cssWhitespace))
+	resetFontVariant()
+	if smallCaps {
+		style.Set("font-variant-caps", "small-caps")
+	}
+}
+
+// consumeComponentText consumes the next component value, a token or a whole
+// block, and the white space after it, and returns it as written; "" at the
+// end of the stream.
+func consumeComponentText(stream *CSSParserTokenStream) string {
+	if stream.AtEnd() {
+		return ""
+	}
+	start := stream.LookAheadOffset()
+	if stream.Peek().GetBlockType() == BlockStart {
+		stream.skipBlock()
 	} else {
-		style.Set("font-stretch", "normal")
+		stream.Consume()
 	}
-	// Next should be size[/line-height]
-	if i < len(parts) {
-		sizeStr := parts[i]
-		if idx := strings.Index(sizeStr, "/"); idx >= 0 {
-			style.Set("font-size", sizeStr[:idx])
-			style.Set("line-height", sizeStr[idx+1:])
-		} else {
-			style.Set("font-size", sizeStr)
-			// CSS spec: font shorthand resets line-height to normal when
-			// not explicitly specified (CSS Fonts 4 §4).
-			style.Set("line-height", "normal")
-		}
-		i++
+	text := stream.StringRangeAt(start, stream.Offset()-start)
+	stream.ConsumeWhitespace()
+	return text
+}
+
+// consumeLineHeight mirrors blink::css_parsing_utils::ConsumeLineHeight
+// (core/css/properties/css_parsing_utils.cc:6234-6248 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :6196-6211 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): `normal`, a non-negative
+// <number> or a non-negative <length-percentage>. It returns the line-height
+// as written, or "" with the stream unmoved.
+func consumeLineHeight(stream *CSSParserTokenStream) string {
+	// Not Blink's rule: louis14 types fewer units and functions than Blink, so
+	// a non-negative dimension whose unit it does not type (rex, ric, ...) is
+	// also taken, and so is any function, as the line-height longhand takes it:
+	// sibling-index() is resolved in the cascade, and no list names it, if() or
+	// a custom function.
+	token := stream.Peek()
+	asWritten := token.GetType() == FunctionToken ||
+		token.GetType() == DimensionToken && token.NumericValue() >= 0 &&
+			unitTypeToUnitCategory(token.Unit()) == UnitCategoryOther
+
+	state := stream.Save()
+	ok := asWritten || ConsumeIfIdent(stream, "normal") ||
+		ConsumeNumber(stream, ValueRangeNonNegative) != nil ||
+		ConsumeLength(stream, ValueRangeNonNegative) != nil ||
+		ConsumePercent(stream, ValueRangeNonNegative) != nil
+	stream.Restore(state)
+	if !ok {
+		return ""
 	}
-	// Remaining is font-family; a value without one is invalid and resets
-	// nothing.
-	if i < len(parts) {
-		family := strings.Join(parts[i:], " ")
-		style.Set("font-family", family)
-		resetFontVariant()
-		if smallCaps {
-			style.Set("font-variant-caps", "small-caps")
-		}
-	}
+	return consumeComponentText(stream)
 }
 
 // Phase 19: Enhanced color with alpha channel
