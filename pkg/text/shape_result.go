@@ -23,6 +23,10 @@ type ShapeResultGlyph struct {
 	CharacterIndex int
 	// Advance is the glyph's advance along the line in unsnapped pixels.
 	Advance float64
+	// xOffset is the x offset HarfBuzz gave the glyph, in pixels, until
+	// its run is committed: insertRun folds it into the advances
+	// (foldXOffsets) and clears it.
+	xOffset float64
 }
 
 // ShapeResultRun is a stretch of text shaped with one font: Blink's
@@ -59,9 +63,46 @@ type ShapeResult struct {
 	Width float64
 }
 
+// foldXOffsets moves the x offset of each spacing glyph of a run about to
+// be committed into its own advance and the advance of the nearest spacing
+// glyph before it, so that the advances alone say where the glyph is
+// drawn. glyphs are in visual order. Blink keeps the offset with the glyph
+// (shape_result.cc:1564-1567 and GlyphDataCollection's offsets_,
+// shape_result_run.h:257-294, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and draws the glyphs of a shape
+// result; louis14's glyphs have advances only, and mazarin draws each box's
+// text again from the box's start, where an offset from a glyph of the box
+// before is lost. HarfBuzz gives a kerning pair as such an offset when it
+// applies the kern table (half the kern on each glyph), which it does to
+// Liberation Serif's " A" when the text also holds a character the font
+// lacks. Every glyph's place and the run's width are unchanged.
+//
+// It runs on a committed run, so only glyphs the font keeps exchange
+// advance: a glyph that goes on to the next font takes nothing with it
+// (the last font's run keeps its .notdef glyphs, which then take part). A
+// mark keeps its zero advance; its offset is dropped, as is that of a
+// glyph with no spacing glyph before it in the run.
+func foldXOffsets(glyphs []ShapeResultGlyph) {
+	prev := -1 // the nearest spacing glyph before i
+	for i := range glyphs {
+		offset := glyphs[i].xOffset
+		glyphs[i].xOffset = 0
+		if glyphs[i].Advance == 0 {
+			continue
+		}
+		if offset != 0 && prev >= 0 {
+			glyphs[prev].Advance += offset
+			glyphs[i].Advance -= offset
+		}
+		prev = i
+	}
+}
+
 // insertRun adds run, keeping the runs sorted by their start
-// (ShapeResult::InsertRun, shape_result.cc:1582).
+// (ShapeResult::InsertRun, shape_result.cc:1582). It folds the glyphs' x
+// offsets into their advances first (foldXOffsets).
 func (r *ShapeResult) insertRun(run ShapeResultRun) {
+	foldXOffsets(run.Glyphs)
 	for _, g := range run.Glyphs {
 		run.Width += g.Advance
 	}

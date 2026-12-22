@@ -381,7 +381,12 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 		var all []ShapeResultGlyph
 		for _, sp := range spans {
 			if sp.backward != backward {
+				// No longer in visual order, which foldXOffsets reads the
+				// x offsets in: they are dropped.
 				slices.Reverse(sp.glyphs)
+				for i := range sp.glyphs {
+					sp.glyphs[i].xOffset = 0
+				}
 			}
 			if len(spans) == 1 {
 				return sp.glyphs, backward
@@ -395,39 +400,6 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 // unopenedAdvanceRatio is the advance, in ems per byte of text, estimated
 // for a font that cannot be opened.
 const unopenedAdvanceRatio = 0.6
-
-// foldXOffsets moves the x offset of each spacing glyph of shaped into its
-// own advance and the advance of the nearest spacing glyph before it in
-// glyphs, so that the advances alone say where the glyph is drawn. Blink
-// keeps the offset with the glyph (shape_result.cc:1564-1567 and
-// GlyphDataCollection's offsets_, shape_result_run.h:257-294, both @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and draws the glyphs of a shape
-// result; louis14's glyphs have advances only, and mazarin draws each box's
-// text again from the box's start, where an offset from a glyph of the box
-// before is lost. HarfBuzz gives a kerning pair as such an offset when it
-// applies the kern table (half the kern on each glyph), which it does to
-// Liberation Serif's " A" when the text also holds a character the font
-// lacks. The glyph's place and the text's width are unchanged.
-//
-// Nothing is folded from or into a .notdef glyph: font fallback replaces
-// it (extractShapeResults), so its advance is not this font's to change,
-// and the glyphs the font keeps must still add up to their own width. A
-// mark keeps its zero advance; its offset is dropped, as is that of a
-// glyph with no spacing glyph before it.
-func foldXOffsets(glyphs []ShapeResultGlyph, shaped []textshape.ShapedGlyph) {
-	prev := -1 // the nearest spacing glyph before i
-	for i, g := range shaped {
-		if g.XAdvance == 0 {
-			continue
-		}
-		if g.XOffset != 0 && g.GID != 0 && prev >= 0 && shaped[prev].GID != 0 {
-			offset := float64(g.XOffset) / 64.0
-			glyphs[prev].Advance += offset
-			glyphs[i].Advance -= offset
-		}
-		prev = i
-	}
-}
 
 // horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
 // features; a glyph advances by its horizontal advance.
@@ -449,9 +421,8 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		}
 		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
 		for i, g := range run.Glyphs {
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0}
+			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0, xOffset: float64(g.XOffset) / 64.0}
 		}
-		foldXOffsets(glyphs, run.Glyphs)
 		return glyphs, true
 	}}
 }
