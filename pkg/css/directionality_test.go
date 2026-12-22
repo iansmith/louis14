@@ -45,12 +45,36 @@ func TestDirAutoWithNoStrongCharacterIsLTR(t *testing.T) {
 		{"bdi with dir=ltr",
 			`<div dir=rtl><bdi id=t dir=ltr>ש</bdi></div>`, "blue"},
 	})
-	t.Run("the dir=auto hint sets direction ltr", func(t *testing.T) {
-		style := styleByID(t, cascadeHTML(t, `<div dir=rtl><p id=t dir=auto>123</p></div>`, nil), "t")
-		if got, _ := style.Get("direction"); got != "ltr" {
-			t.Errorf("direction = %q, want ltr", got)
-		}
-	})
+}
+
+// An HTML element in the auto state gets its directionality as the direction
+// presentational hint, a <bdi> with no valid dir included (StyleResolver::
+// MatchPresentationalHints, core/css/resolver/style_resolver.cc:1255-1263 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the bdi's unicode-bidi stays
+// the UA sheet's isolate.
+func TestDirectionAutoPresentationalHint(t *testing.T) {
+	for _, c := range []struct{ name, page, direction string }{
+		{"dir=auto with no strong character, in rtl",
+			`<div dir=rtl><p id=t dir=auto>123</p></div>`, "ltr"},
+		{"bdi takes its first strong character",
+			`<div dir=ltr><bdi id=t>ש</bdi></div>`, "rtl"},
+		{"bdi with no strong character, in rtl",
+			`<div dir=rtl><bdi id=t>123</bdi></div>`, "ltr"},
+		{"bdi with an invalid dir",
+			`<div dir=ltr><bdi id=t dir=foo>ש</bdi></div>`, "rtl"},
+		{"author CSS wins over the hint",
+			`<style>#t { direction: ltr }</style><bdi id=t>ש</bdi>`, "ltr"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			style := styleByID(t, cascadeHTML(t, c.page, nil), "t")
+			if got, _ := style.Get("direction"); got != c.direction {
+				t.Errorf("direction = %q, want %q", got, c.direction)
+			}
+			if got, _ := style.Get("unicode-bidi"); got != "isolate" {
+				t.Errorf("unicode-bidi = %q, want isolate", got)
+			}
+		})
+	}
 }
 
 // Only an HTML element sets a directionality boundary: bdi, script, style
