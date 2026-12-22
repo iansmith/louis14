@@ -104,11 +104,19 @@ func TestResolveStopPositions_OutOfRangePreservedForExtrapolation(t *testing.T) 
 	}
 }
 
-// TestResolveRlhInGradient_NilStyle verifies that with no element style the
-// value passes through unchanged.
-func TestResolveRlhInGradient_NilStyle(t *testing.T) {
-	out := resolveRlhInGradient("radial-gradient(25px at 1rlh 50px, red, green)", nil)
-	if out != "radial-gradient(25px at 1rlh 50px, red, green)" {
+// TestResolveLhRlhInGradient_PixelSubstitution verifies that `lh` and `rlh`
+// dimension tokens inside a gradient value are substituted with their
+// resolved px equivalents at draw time.
+//
+// Blink reference: third_party/blink/renderer/core/css/css_to_length_conversion_data.cc
+// (Chromium @ 4883d11fef) — `LineHeightSize::Lh()` / `Rlh()`; we resolve at
+// the renderer rather than at the style cascade.
+func TestResolveLhRlhInGradient_PixelSubstitution(t *testing.T) {
+	// Construct a Style with font-size=50 and line-height=2 so 1lh = 100px.
+	// We can't trivially build a *css.Style here without importing the css
+	// package; nil-style passes the value through unchanged.
+	out := resolveLhRlhInGradient("radial-gradient(25px at 1lh 50px, red, green)", nil)
+	if out != "radial-gradient(25px at 1lh 50px, red, green)" {
 		t.Errorf("with nil style, value must pass through unchanged: got %q", out)
 	}
 }

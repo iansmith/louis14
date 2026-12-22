@@ -188,7 +188,7 @@ func splitStopPositionTokens(s string) []string {
 		} else if c == ')' {
 			depth--
 			cur.WriteByte(c)
-		} else if (c == ' ' || c == '\t') && depth == 0 {
+		} else if strings.IndexByte(" \t\n\r\f", c) >= 0 && depth == 0 {
 			if cur.Len() > 0 {
 				out = append(out, cur.String())
 				cur.Reset()
@@ -233,11 +233,17 @@ func singleStopFromToken(base gradientStop, tok string, style *css.Style) (gradi
 // container units as viewport units, which is right only outside a query
 // container, and louis14 cannot tell here: they stay unresolved.
 func resolveGradientLength(tok string, style *css.Style) (float64, bool) {
-	stream := css.NewCSSParserTokenStream(tok)
-	if strings.HasPrefix(stream.Peek().Unit(), "cq") || css.ConsumeLength(stream, css.ValueRangeAll) == nil {
+	if hasContainerUnit(tok) || css.ConsumeLength(css.NewCSSParserTokenStream(tok), css.ValueRangeAll) == nil {
 		return 0, false
 	}
 	return style.GetLengthForVal(tok)
+}
+
+// hasContainerUnit reports whether a length or a math function uses a
+// container unit: of what they can spell, only cqw, cqi and the like hold
+// "cq".
+func hasContainerUnit(tok string) bool {
+	return strings.Contains(strings.ToLower(tok), "cq")
 }
 
 // resolveGradientLengthPercentage resolves a <length-percentage> of a
@@ -709,24 +715,29 @@ func (r *Renderer) fillSolidGradient(s gradientStop, x, y, w, h float64) {
 	}
 }
 
-// resolveRlhInGradient substitutes `<n>rlh` dimension tokens in the gradient
-// value string with px: css's length resolution, which every other unit goes
-// through, takes rlh as a constant. We only substitute when the suffix is
-// preceded by a number, matching CSS dimension-token syntax.
+// resolveLhRlhInGradient substitutes `<n>lh` and `<n>rlh` dimension tokens in
+// the gradient value string with their resolved px equivalents based on the
+// supplied element style. Other `lh`/`rlh` occurrences (e.g. within identifier
+// names) are not touched — we only substitute when the suffix is preceded by
+// a number, matching CSS dimension-token syntax.
 //
 // Blink reference: third_party/blink/renderer/core/css/css_to_length_conversion_data.cc
-// (Chromium @ 4883d11fef) — `LineHeightSize::Rlh()`.
-func resolveRlhInGradient(val string, style *css.Style) string {
+// (Chromium @ 4883d11fef) — `LineHeightSize::Lh()` / `LineHeightSize::Rlh()`
+// resolve `lh`/`rlh` against the element's font + line-height; in louis14 we
+// resolve at parse time by textual substitution.
+func resolveLhRlhInGradient(val string, style *css.Style) string {
 	if style == nil {
 		return val
 	}
-	if !strings.Contains(val, "rlh") {
+	if !strings.Contains(val, "lh") {
 		return val
 	}
-	// We don't currently have a cheap root-style accessor at the renderer;
-	// fall back to the element's line-height (which matches the spec for the
-	// root element itself, and for elements inheriting its line-height).
-	rlh := style.GetLineHeight()
+	lh := style.GetLineHeight()
+	// For rlh we want the root element's line-height. In louis14 we don't
+	// currently have a cheap root-style accessor at the renderer; fall back
+	// to the same line-height (which matches the spec for the root element
+	// itself, and is the common case in our line-height tests).
+	rlh := lh
 	var out strings.Builder
 	i := 0
 	for i < len(val) {
@@ -747,11 +758,24 @@ func resolveRlhInGradient(val string, style *css.Style) string {
 		}
 		numStr := val[i : i+end]
 		num, err := strconv.ParseFloat(numStr, 64)
-		if rest := val[i+end:]; err == nil && strings.HasPrefix(rest, "rlh") && !isUnitContinuation(rest, 3) {
+		if err != nil {
+			out.WriteString(numStr)
+			i += end
+			continue
+		}
+		// Check unit suffix: rlh has priority over lh because it includes lh
+		// as a substring.
+		rest := val[i+end:]
+		switch {
+		case strings.HasPrefix(rest, "rlh") && !isUnitContinuation(rest, 3):
 			out.WriteString(strconv.FormatFloat(num*rlh, 'f', -1, 64))
 			out.WriteString("px")
 			i += end + 3
-		} else {
+		case strings.HasPrefix(rest, "lh") && !isUnitContinuation(rest, 2):
+			out.WriteString(strconv.FormatFloat(num*lh, 'f', -1, 64))
+			out.WriteString("px")
+			i += end + 2
+		default:
 			out.WriteString(numStr)
 			i += end
 		}
@@ -825,7 +849,7 @@ func (r *Renderer) drawGradient(gradVal string, x, y, w, h float64, style *css.S
 	if style == nil {
 		style = css.NewStyle() // no element: the initial style
 	}
-	resolved := resolveRlhInGradient(gradVal, style)
+	resolved := resolveLhRlhInGradient(gradVal, style)
 	lower := strings.ToLower(strings.TrimSpace(resolved))
 	switch {
 	case strings.HasPrefix(lower, "linear-gradient(") || strings.HasPrefix(lower, "repeating-linear-gradient("):
@@ -932,7 +956,7 @@ tokens:
 		case isRadiusToken(tok, style):
 			lengthTokens = append(lengthTokens, tok)
 			matched = true
-		case isDimensionLikeToken(tok):
+		case isDimensionLikeToken(tok) || css.IsMathFunction(tok):
 			unknownLengths++
 			matched = true
 		case !matched:
@@ -968,9 +992,11 @@ tokens:
 // isRadiusToken reports whether tok is written as a radius: a
 // <length-percentage>, or the bare number louis14 takes as px.
 func isRadiusToken(tok string, style *css.Style) bool {
-	// A math function is a radius even if it does not evaluate.
+	// A math function is a radius even if it does not evaluate. A radius
+	// with a container unit is unreadable; stops and positions evaluate a
+	// math function holding one against the viewport.
 	if css.IsMathFunction(tok) {
-		return true
+		return !hasContainerUnit(tok)
 	}
 	if _, ok := resolveGradientLengthPercentage(tok, 0, style); ok {
 		return true

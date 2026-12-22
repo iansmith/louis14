@@ -50,6 +50,8 @@ func TestGradientStopLengthUnits(t *testing.T) {
 		{"1em 3em", []float64{20, 60}},
 		{"calc(1em + 1px) calc(2em)", []float64{21, 40}},
 		{"5px calc(2em)", []float64{5, 40}},
+		// Any CSS white space separates them.
+		{"1em\n3em", []float64{20, 60}},
 	} {
 		stops := parseColorStops("green "+tc.pos, gradientUnitsStyle())
 		if len(stops) != len(tc.want) {
@@ -75,6 +77,16 @@ func TestGradientStopRejectsNonLengths(t *testing.T) {
 		if len(stops) != 1 || stops[0].posIsSet {
 			t.Errorf("%q: got %+v, want one stop with no position", pos, stops)
 		}
+	}
+}
+
+// A computed line-height of 0 makes 1lh zero.
+func TestGradientZeroLineHeight(t *testing.T) {
+	style := gradientUnitsStyle()
+	style.Set("line-height", "0px")
+	img := paintGradient("linear-gradient(to right, red 1lh, green 0)", style)
+	if got, want := img.RGBAAt(10, 50), (color.RGBA{0, 128, 0, 255}); got != want {
+		t.Errorf("pixel (10,50) = %v, want %v", got, want)
 	}
 }
 
@@ -132,6 +144,10 @@ func TestRadialGradientLengthSizes(t *testing.T) {
 		{"50% 1foo", 141.42, 70.71},
 		// A container unit is unreadable: louis14 has no query containers.
 		{"50cqi 30px", 30, 30},
+		{"calc(10cqw) 30px", 30, 30},
+		// A declaration keeps its line breaks.
+		{"circle\nclosest-side", 50, 50},
+		{"50px\r\n25px", 50, 25},
 	} {
 		_, _, rx, ry, _, ok, _ := parseRadialGradient(
 			"radial-gradient("+tc.config+", green, red)", 200, 100, gradientUnitsStyle())
