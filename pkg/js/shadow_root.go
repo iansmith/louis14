@@ -202,14 +202,26 @@ func (e *elementAccessor) assignedSlotForBinding() goja.Value {
 	return goja.Null()
 }
 
+// recalcSlotAssignmentsAround brings slot assignment up to date in the
+// shadow tree node is in and in those its host is in, outwards: the trees
+// whose slots a reader starting at node can meet on the way to the document.
+// No Blink analog for the set of roots: Blink recalculates the roots marked
+// dirty (SlotAssignmentEngine::RecalcSlotAssignments, core/dom/
+// slot_assignment_engine.cc:43-56 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no dirty flag (see
+// html.SlotAssignment), so the reader names the roots it depends on.
+func recalcSlotAssignmentsAround(node *html.Node) {
+	for root := node.ContainingShadowRoot(); root != nil; root = root.Host().ContainingShadowRoot() {
+		root.GetSlotAssignment().RecalcAssignment()
+	}
+}
+
 // assignedNodesForBinding is HTMLSlotElement::AssignedNodesForBinding
 // (html/html_slot_element.cc:163-168), for a call with an optional
 // {flatten} dictionary. A slot assigned to a slot is a child of the host, so
 // the trees a slot is flattened through are its own and those its host is in.
 func (e *elementAccessor) assignedNodesForBinding(call goja.FunctionCall) []*html.Node {
-	for root := e.node.ContainingShadowRoot(); root != nil; root = root.Host().ContainingShadowRoot() {
-		root.GetSlotAssignment().RecalcAssignment()
-	}
+	recalcSlotAssignmentsAround(e.node)
 	if len(call.Arguments) > 0 && !goja.IsNull(call.Arguments[0]) && !goja.IsUndefined(call.Arguments[0]) {
 		if flatten := call.Arguments[0].ToObject(e.ctx.vm).Get("flatten"); flatten != nil && flatten.ToBoolean() {
 			return e.node.FlattenedAssignedNodes()
@@ -223,11 +235,19 @@ func (e *elementAccessor) assignedNodesForBinding(call goja.FunctionCall) []*htm
 // <template> its contents
 // (ContainerNode::EnsurePreInsertionValidity and
 // IsHostIncludingInclusiveAncestorOfThis, dom/container_node.cc:213-238).
-// The other checks, of the node types, are not ported.
+// Of the checks of the node types only the one of a document is ported: it
+// is never a child (ChildTypeAllowed, dom/container_node.cc:324-331 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) ensurePreInsertionValidity(parent *html.Node, nodes ...*html.Node) {
 	for _, node := range nodes {
 		if node.ContainsIncludingHostElements(parent) {
 			ctx.throwNamedError("HierarchyRequestError", "The new child element contains the parent.")
+		}
+		// A document's root node: of the parentless nodes that are their
+		// own NodeDocument, the other is a <template>'s contents, a
+		// DocumentFragment.
+		if node.Parent == nil && !node.IsDocumentFragment() && node.NodeDocument() == node {
+			ctx.throwNamedError("HierarchyRequestError", "Nodes of type '#document' may not be inserted inside this node.")
 		}
 	}
 }

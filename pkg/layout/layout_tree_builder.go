@@ -1583,10 +1583,13 @@ func quoteSourceStyle(own, fallback *css.Style) *css.Style {
 // BasicQuotesData — curly U+201C/U+201D/U+2018/U+2019 (layout_quote.cc:89-93
 // @ Chromium 906a32d8634edf17db094507908f439bd9b52de5; the resolution order
 // there is author `quotes` → locale table → basic pair, and louis14 models
-// the locale step as the basic pair, which is exact for English).
+// the locale step as the basic pair, which is exact for English). `auto`,
+// the initial value, is an unset `quotes`: ComputedStyle::Quotes() is null
+// for it (LayoutQuote::GetQuotesData, core/layout/layout_quote.cc:143-154 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (b *LayoutTreeBuilder) quotesFor(style *css.Style) []string {
 	if style != nil {
-		if q, ok := style.Get("quotes"); ok {
+		if q, ok := style.Get("quotes"); ok && !strings.EqualFold(strings.TrimSpace(q), "auto") {
 			return b.parseQuotes(q)
 		}
 	}

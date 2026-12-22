@@ -85,7 +85,11 @@ const (
 // either a configured PaintFlags with a solid color, or a PaintFlags
 // holding a Skia shader produced by the paint server's ApplyShader.
 type svgPaintResolution struct {
-	mode   svgPaintMode
+	mode svgPaintMode
+	// color is the colour of an svgPaintSolid resolution, the fill-opacity
+	// or stroke-opacity folded into its alpha: what the draw context's
+	// colour was set from.
+	color  css.Color
 	shader paintShader
 }
 
@@ -102,20 +106,26 @@ type svgPaintResolution struct {
 func (op *svgObjectPainter) applyFill() svgPaintResolution {
 	if op.style == nil {
 		// Default: opaque black, fill-rule nonzero.
-		setDCColor(op.dc, css.Color{A: 1.0})
-		op.dc.SetFillRule(textshape.FillRuleWinding)
-		return svgPaintResolution{mode: svgPaintSolid}
+		black := css.Color{A: 1.0}
+		setDCColor(op.dc, black)
+		setDCFillRule(op.dc, nil)
+		return svgPaintResolution{mode: svgPaintSolid, color: black}
 	}
 	paint := op.style.GetFill()
 	opacity := op.style.GetFillOpacity()
 	// fill-rule applies regardless of which paint we end up using.
-	switch op.style.GetFillRule() {
-	case css.SVGFillRuleEvenOdd:
-		op.dc.SetFillRule(textshape.FillRuleEvenOdd)
-	default:
-		op.dc.SetFillRule(textshape.FillRuleWinding)
-	}
+	setDCFillRule(op.dc, op.style)
 	return op.resolvePaint(paint, opacity, true)
+}
+
+// setDCFillRule sets the draw context's fill rule from style's fill-rule;
+// a nil style takes the initial value, nonzero.
+func setDCFillRule(dc textshape.DrawContext, style *css.Style) {
+	if style != nil && style.GetFillRule() == css.SVGFillRuleEvenOdd {
+		dc.SetFillRule(textshape.FillRuleEvenOdd)
+		return
+	}
+	dc.SetFillRule(textshape.FillRuleWinding)
 }
 
 // applyStroke pushes stroke geometry parameters (stroke-width,
@@ -196,7 +206,7 @@ func (op *svgObjectPainter) resolvePaint(paint css.SVGPaint, opacity float64, is
 			return svgPaintResolution{mode: svgPaintSkip}
 		}
 		setDCColor(op.dc, c)
-		return svgPaintResolution{mode: svgPaintSolid}
+		return svgPaintResolution{mode: svgPaintSolid, color: c}
 	case css.SVGPaintServer:
 		// Phase 4: look up the server in the registry. On hit, build
 		// the per-pixel shader. On miss, fall back to paint.Fallback

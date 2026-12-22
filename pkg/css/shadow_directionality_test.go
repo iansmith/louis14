@@ -9,11 +9,7 @@ import "testing"
 // nodes (Element::ResolveAutoDirectionality, :6416-6507, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestDirectionalityAcrossTheShadowBoundary(t *testing.T) {
-	const rules = `<style>
-		#t { color: red }
-		#t:dir(rtl) { color: green }
-		#t:dir(ltr) { color: blue }
-	</style>`
+	const rules = `<style>#t { color: red }</style>` + dirColorRules
 	for _, c := range []struct {
 		name, page, shadow, want string
 	}{

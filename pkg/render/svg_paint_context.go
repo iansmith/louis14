@@ -80,6 +80,12 @@ type svgPaintContext struct {
 	// existing CSS gradient code (gradient.go) reaches the target
 	// image directly.
 	Renderer *Renderer
+
+	// SelectionRenderer is the renderer whose selection SVG text is painted
+	// with: the renderer the paint walk started in. An effect buffer's
+	// context keeps it (newSVGEffectSource copies the context), as the
+	// buffer's own renderer has no selection.
+	SelectionRenderer *Renderer
 }
 
 // setDCColor sets the draw context's color from a css.Color, premultiplied like
@@ -100,11 +106,12 @@ func setDCColor(dc textshape.DrawContext, c css.Color) {
 // effects.
 func newBufferPaintContext(tmpR *Renderer, viewport geometry.SizeF, deviceFromUser geometry.AffineTransform, resources *svg.SVGResourceRegistry) *svgPaintContext {
 	return &svgPaintContext{
-		dc:               tmpR.dc,
-		viewport:         geometry.NewRectF(0, 0, viewport.Width, viewport.Height),
-		CurrentTransform: geometry.Identity(),
-		DeviceFromUser:   deviceFromUser,
-		Resources:        resources,
-		Renderer:         tmpR,
+		dc:                tmpR.dc,
+		viewport:          geometry.NewRectF(0, 0, viewport.Width, viewport.Height),
+		CurrentTransform:  geometry.Identity(),
+		DeviceFromUser:    deviceFromUser,
+		Resources:         resources,
+		Renderer:          tmpR,
+		SelectionRenderer: tmpR,
 	}
 }

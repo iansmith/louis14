@@ -141,6 +141,13 @@ func notoSerifUpright(t *testing.T, size float64) (*Font, float64) {
 	return DefaultFontConfig().NewFontForPath(serif), h
 }
 
+// ascentFallback is the vertical origin of every glyph of a font without
+// vertical metrics: the font's rounded ascent (ascentDescentWithHacks).
+func ascentFallback(fontPath string, size float64) float64 {
+	ascent, _ := ascentDescentWithHacks(typefaceForPath(fontPath), size)
+	return ascent
+}
+
 // A cluster of a shape result is the characters its glyphs stand for
 // together, with the glyphs' advance (ShapeResult::ForEachGraphemeClusters,
 // platform/fonts/shaping/shape_result.cc:872-955 @
@@ -151,6 +158,8 @@ func notoSerifUpright(t *testing.T, size float64) (*Font, float64) {
 func TestShapeResultClusters_UprightVertical(t *testing.T) {
 	const size = 20
 	f, h := notoSerifUpright(t, size)
+	// Noto Serif has no vhea: every glyph's vertical origin is its ascent.
+	o := ascentFallback(bundled("NotoSerif-Regular.ttf"), size)
 	liga := []textshape.FontFeature{ff("liga", 1)}
 	for _, tc := range []struct {
 		name, text string
@@ -158,10 +167,10 @@ func TestShapeResultClusters_UprightVertical(t *testing.T) {
 		want       []ShapeResultCluster
 	}{
 		{"empty", "", nil, nil},
-		{"no features", "ffi", nil, []ShapeResultCluster{{0, 1, h}, {1, 2, h}, {2, 3, h}}},
-		{"liga 1", "ffi", liga, []ShapeResultCluster{{0, 3, h}}},
-		{"liga 1, then a letter", "ffix", liga, []ShapeResultCluster{{0, 3, h}, {3, 4, h}}},
-		{"combining mark", "e\u0301x", nil, []ShapeResultCluster{{0, 3, h}, {3, 4, h}}},
+		{"no features", "ffi", nil, []ShapeResultCluster{{0, 1, h, o}, {1, 2, h, o}, {2, 3, h, o}}},
+		{"liga 1", "ffi", liga, []ShapeResultCluster{{0, 3, h, o}}},
+		{"liga 1, then a letter", "ffix", liga, []ShapeResultCluster{{0, 3, h, o}, {3, 4, h, o}}},
+		{"combining mark", "e\u0301x", nil, []ShapeResultCluster{{0, 3, h, o}, {3, 4, h, o}}},
 	} {
 		if got := f.ShapeUprightVertical(tc.text, size, tc.features).Clusters(); !slices.Equal(got, tc.want) {
 			t.Errorf("%s: clusters of %q = %v, want %v", tc.name, tc.text, got, tc.want)
@@ -180,7 +189,7 @@ func TestShapeResultClusters_RightToLeft(t *testing.T) {
 	if a <= 0 || b <= 0 || a == b {
 		t.Fatalf("test premise: alef and bet advance by %v and %v, want two different advances", a, b)
 	}
-	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{0, 2, a}, {2, 4, b}}; !slices.Equal(got, want) {
+	if got, want := rtl(alef+bet).Clusters(), []ShapeResultCluster{{0, 2, a, 0}, {2, 4, b, 0}}; !slices.Equal(got, want) {
 		t.Errorf("clusters = %v, want %v", got, want)
 	}
 }

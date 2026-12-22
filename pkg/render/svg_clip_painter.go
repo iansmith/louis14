@@ -199,8 +199,16 @@ func (r *Renderer) applySVGClipPathOnSVGShape(pctx *svgPaintContext, refBoxUser 
 	if r == nil || pctx == nil || pctx.Resources == nil || clipPathReferenceID == "" {
 		return false
 	}
+	// A reference that does not resolve to a <clipPath> clips nothing
+	// (ClipPathClipper::LocalClipPathBoundingBox has no box then,
+	// core/paint/clip_path_clipper.cc:432-441 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a <clipPath> with no
+	// content clips everything away.
 	clipper, ok := pctx.Resources.LookupClipper(clipPathReferenceID)
-	if !ok || clipper == nil || !clipper.HasContent() {
+	if !ok || clipper == nil {
+		return false
+	}
+	if !clipper.HasContent() {
 		pctx.dc.DrawRectangle(0, 0, 0, 0)
 		pctx.dc.Clip()
 		return true

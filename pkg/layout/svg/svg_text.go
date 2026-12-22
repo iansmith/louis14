@@ -19,7 +19,7 @@ import (
 // attributes position (SvgTextLayoutAttributesBuilder,
 // SvgTextLayoutAlgorithm).
 //
-// Left out: textLength, painting a rotate, <textPath> (a
+// Left out: painting a rotate, <textPath> (a
 // <text> with one in it is not an SVGText, NewSVGText), baseline-shift and
 // the bidi text chunks (InlineNode::FindSvgTextChunks,
 // layout/inline/inline_node.cc:1166-1211).
@@ -94,14 +94,19 @@ type SVGTextFragment struct {
 	NodeOffsets []int
 
 	// InlineSize, Ascent and Descent are the advance of the text shaped on
-	// its own and the height of its font above and below the baseline. X
-	// and Y are the start of its baseline in user units, and Angle its
+	// its own, with its letter-spacing and word-spacing, and the height of
+	// its font above and below the baseline. X and Y are the start of its baseline in user units, and Angle its
 	// rotation in degrees, which is not painted yet. SVGText.Layout sets
 	// them all.
 	InlineSize      float64
 	Ascent, Descent float64
 	X, Y            float64
 	Angle           float64
+
+	// LengthAdjustScale is how much lengthAdjust="spacingAndGlyphs"
+	// stretches the fragment along the line from its start, 1 when it does
+	// not (TextFragmentRareData::length_adjust_scale). InlineSize has it.
+	LengthAdjustScale float64
 }
 
 // Rect is the box of the fragment: its inline size by its font's ascent
@@ -123,7 +128,7 @@ func (f *SVGTextFragment) Rect() geometry.RectF {
 // the painter is the measurer and lays the text out before it paints.
 type SVGTextMeasurer interface {
 	// Advance is the inline size of text shaped on its own in style's
-	// font.
+	// font, with style's letter-spacing and word-spacing.
 	Advance(text string, style *css.Style) float64
 	// FontHeight is the ascent and descent of style's primary font.
 	FontHeight(style *css.Style) (ascent, descent float64)
@@ -447,7 +452,8 @@ func (b *svgInlineItemsBuilder) exitBlock() {
 
 // splitTextIntoSegments cuts the text items of an SVG text into fragments:
 // one for each item, and within an item a new one before every character
-// that has an x, y, dx or dy. Mirrors LineBreaker::
+// that has an x, y, dx or dy, and before every character of an element with
+// a textLength that adjusts the spacing only. Mirrors LineBreaker::
 // SplitTextIntoSegments and ShouldCreateNewSvgSegment (layout/inline/
 // line_breaker.cc:1512-1601), with the test of LineBreaker's constructor
 // for whether any item needs cutting (:501-514).
@@ -461,7 +467,19 @@ func (b *svgInlineItemsBuilder) exitBlock() {
 // shaping.
 func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []svgTextSource, nodeData *SvgInlineNodeData) []SVGTextFragment {
 	charDataList := nodeData.CharacterDataList
-	needsSVGSegmentation := !(len(charDataList) == 0 || (len(charDataList) == 1 && charDataList[0].Index == 0))
+	needsSVGSegmentation := len(nodeData.TextLengthRangeList) > 0 ||
+		!(len(charDataList) == 0 || (len(charDataList) == 1 && charDataList[0].Index == 0))
+	// inTextLengthSpacing reports whether the addressable character at
+	// index is in a textLength range whose glyphs keep their size.
+	inTextLengthSpacing := func(index int) bool {
+		for _, textLengthRange := range nodeData.TextLengthRangeList {
+			if textLengthRange.LengthAdjust != SVGLengthAdjustSpacingAndGlyphs &&
+				textLengthRange.StartIndex <= index && index <= textLengthRange.EndIndex {
+				return true
+			}
+		}
+		return false
+	}
 	resolvedIterator := NewResolvedTextLayoutAttributesIterator(charDataList)
 	// svgAddressableOffset is the index of the addressable character after
 	// the one being looked at.
@@ -497,7 +515,8 @@ func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []
 				offset += size
 				svgAddressableOffset++
 				charData := resolvedIterator.AdvanceTo(svgAddressableOffset)
-				shouldSplit = shouldSplit || charData.HasX() || charData.HasY() || charData.HasDx() || charData.HasDy()
+				shouldSplit = shouldSplit || inTextLengthSpacing(svgAddressableOffset) ||
+					charData.HasX() || charData.HasY() || charData.HasDx() || charData.HasDy()
 			}
 			if shouldSplit {
 				addFragment(segmentStart, offset)
@@ -515,10 +534,10 @@ func splitTextIntoSegments(textContent string, items []SVGInlineItem, sources []
 func (t *SVGText) Layout(measurer SVGTextMeasurer) {
 	for i := range t.Fragments {
 		f := &t.Fragments[i]
-		// letter-spacing and word-spacing are not in it: no SVG text is
-		// painted with them.
 		f.InlineSize = measurer.Advance(f.Text, f.Style)
 		f.Ascent, f.Descent = measurer.FontHeight(f.Style)
+		// The algorithm does not write to a fragment without text.
+		f.LengthAdjustScale = 1
 	}
 	t.box = NewSvgTextLayoutAlgorithm(t.nodeData).Layout(t.Fragments)
 }

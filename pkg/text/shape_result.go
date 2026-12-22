@@ -23,6 +23,14 @@ type ShapeResultGlyph struct {
 	CharacterIndex int
 	// Advance is the glyph's advance along the line in unsnapped pixels.
 	Advance float64
+	// OffsetY is, for a glyph of an upright vertical shape, the distance
+	// down the line from the top of the glyph's cell to its baseline: the
+	// y of HarfBuzzRunGlyphData's offset, which is minus the glyph's
+	// vertical origin (HarfBuzzGetGlyphVerticalOrigin, shaping/
+	// harfbuzz_face.cc:271-291 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// 0 in a horizontal shape: louis14 keeps no
+	// GPOS offsets, mazarin applies them when it draws the text.
+	OffsetY float64
 }
 
 // ShapeResultRun is a stretch of text shaped with one font: Blink's
@@ -142,10 +150,11 @@ var emphasisMarkFontPaths sync.Map
 // ShapeResultCluster is a cluster of a shape result: the smallest group of
 // characters and glyphs that shaping does not break down further. Start and
 // End are byte offsets of the shaped text, Advance the sum of the glyphs'
-// advances.
+// advances, OffsetY the first glyph's (ShapeResultGlyph.OffsetY).
 type ShapeResultCluster struct {
 	Start, End int
 	Advance    float64
+	OffsetY    float64
 }
 
 // Clusters returns the result's clusters in the text's order, whatever the
@@ -172,7 +181,7 @@ func (r *ShapeResult) Clusters() []ShapeResultCluster {
 				}
 				clusters[n-1].End = g.CharacterIndex
 			}
-			clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: run.EndIndex(), Advance: g.Advance})
+			clusters = append(clusters, ShapeResultCluster{Start: g.CharacterIndex, End: run.EndIndex(), Advance: g.Advance, OffsetY: g.OffsetY})
 		}
 	}
 	return clusters

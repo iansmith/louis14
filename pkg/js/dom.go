@@ -188,6 +188,8 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	registerStyleSheetsAPI(ctx, docObj)
 
 	vm.Set("document", docObj)
+	// So that a Node argument can be the document (unwrapNodeOrDocument).
+	ctx.documentProxies[doc] = docObj
 	registerCustomElements(ctx)
 
 	// HTML5 named access: elements with an id attribute are exposed as
@@ -446,7 +448,8 @@ func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 	return win
 }
 
-// unwrapNode extracts the *html.Node from a goja value that wraps an elementAccessor.
+// unwrapNode extracts the *html.Node from a goja value that wraps an
+// elementAccessor. A document is not one: see unwrapNodeOrDocument.
 func (ctx *domContext) unwrapNode(val goja.Value) *html.Node {
 	if val == nil || goja.IsNull(val) || goja.IsUndefined(val) {
 		return nil
@@ -884,14 +887,10 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		})
 	case "contains":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) == 0 {
-				return vm.ToValue(false)
-			}
-			other := e.ctx.unwrapNode(call.Arguments[0])
-			if other == nil {
-				return vm.ToValue(false)
-			}
-			return vm.ToValue(e.node.Contains(other))
+			// `boolean contains(Node? other)` (core/dom/node.idl:71 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			other := e.ctx.nodeArgument("contains", call.Arguments, 0, true)
+			return vm.ToValue(other != nil && e.node.Contains(other))
 		})
 	case "hasChildNodes":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {

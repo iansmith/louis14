@@ -12,10 +12,7 @@ import (
 func (e *Engine) registerXMLSerializer(ctx *domContext) {
 	constructor := e.vm.ToValue(func(goja.ConstructorCall) *goja.Object { return nil }).ToObject(e.vm)
 	_ = constructor.Get("prototype").ToObject(e.vm).Set("serializeToString", func(call goja.FunctionCall) goja.Value {
-		root := ctx.unwrapNode(call.Argument(0))
-		if root == nil && call.Argument(0).StrictEquals(e.vm.Get("document")) {
-			root = ctx.doc.Root
-		}
+		root := ctx.unwrapNodeOrDocument(call.Argument(0))
 		if root == nil {
 			panic(e.vm.NewTypeError("Failed to execute 'serializeToString' on 'XMLSerializer': parameter 1 is not of type 'Node'."))
 		}

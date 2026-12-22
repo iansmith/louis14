@@ -1,5 +1,5 @@
 # wpt 07f0c2f18b29993422f371703de9d46d3eef3784
-# Rows with status identical are omitted (12872 files). Regenerate the full mapping with scripts/wpt-audit.py.
+# Rows with status identical are omitted (16142 files). Regenerate the full mapping with scripts/wpt-audit.py.
 local_path	status	upstream_path	local_blob	upstream_blob
 pkg/visualtest/testdata/wpt-css2/backgrounds/background-color-001.xht	no-upstream		7c1340686183571ee385afd1bffb0386961001fc	
 pkg/visualtest/testdata/wpt-css2/backgrounds/background-color-002-ref.xht	no-upstream		12bd20e49ce7d71bd75df012189b1a4b7153ca6a	
@@ -119,7 +119,7 @@ pkg/visualtest/testdata/wpt-css3/css-align/place-items-002.html	no-upstream		842
 pkg/visualtest/testdata/wpt-css3/css-align/place-self-001-ref.html	no-upstream		58b12ee8fafbd3ab8a050aba850edf3dda82d15c	
 pkg/visualtest/testdata/wpt-css3/css-align/place-self-001.html	no-upstream		5bf1975765d3969d1d0ad32db9142c2963df2405	
 pkg/visualtest/testdata/wpt-css3/css-animations/keyframes-parse-001-ref.html	no-upstream		a46c9ff0221d2dc1512bf4a22b15184e8c650add	
-pkg/visualtest/testdata/wpt-css3/css-animations/keyframes-parse-001.html	no-upstream		70fe64682c5c33fb32c2e539e4a237c477cc1560	
+pkg/visualtest/testdata/wpt-css3/css-animations/keyframes-parse-001.html	no-upstream		fd1e84c3b4a46c49dcf1273122482c58cc3fa77d	
 pkg/visualtest/testdata/wpt-css3/css-backgrounds/background-origin-border-001-ref.html	no-upstream		fc4ba93b32c435cc836c357faee9ad90cc954bad	
 pkg/visualtest/testdata/wpt-css3/css-backgrounds/background-origin-border-001.html	no-upstream		2c43bd43bb47710b52ff6758f45acb9e907cd95f	
 pkg/visualtest/testdata/wpt-css3/css-backgrounds/background-origin-content-001-ref.html	no-upstream		ed7ef964dcc6e6128b4120d92aaf6aeb14c40d07	
@@ -224,9 +224,9 @@ pkg/visualtest/testdata/wpt-css3/css-inline/line-height-pct-001-ref.html	no-upst
 pkg/visualtest/testdata/wpt-css3/css-inline/line-height-pct-001.html	no-upstream		68a8e4ce77bdcdeb74d8a9ac0c3cbf21720379fa	
 pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-bottom-001-ref.html	no-upstream		28ab139450ecc2aad3abe63857b2d523c33df441	
 pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-bottom-001.html	no-upstream		7fed4728e8dda1148e75215055804d2482a104b1	
-pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-length-001-ref.html	no-upstream		12661b0e3cca5c93fc1a4b15881c80da14132ecd	
+pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-length-001-ref.html	no-upstream		d1b4019cc295d8082965d0a6cddc388282eb93b1	
 pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-length-001.html	no-upstream		edebee0111b5eca557d96689c0356359b2d2d9d6	
-pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-middle-001-ref.html	no-upstream		7b9f2fd0cade7d6a5d41ba63fb9afb27599f4a6b	
+pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-middle-001-ref.html	no-upstream		964de60f1026cf6e3fd9d83911c316b0bea23a29	
 pkg/visualtest/testdata/wpt-css3/css-inline/vertical-align-middle-001.html	no-upstream		4afb2434f6d7bdf0ae32bbf5f31a4d0ab35c5340	
 pkg/visualtest/testdata/wpt-css3/css-lists/list-style-position-inside-001-ref.html	no-upstream		3c0d7a35885c9694a80caa05065e059cc39adc0f	
 pkg/visualtest/testdata/wpt-css3/css-lists/list-style-position-inside-001.html	no-upstream		6b34febf8f08d1313df10dacb88ff4140964c918	

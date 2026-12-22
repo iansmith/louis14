@@ -389,6 +389,17 @@ var (
 	treeScopedNames = [...]treeScopedName{animationNameScope, listStyleTypeScope, contentScope}
 )
 
+// treeScopedNameOf returns the treeScopedName of longhand, nil when its
+// value holds no such names.
+func treeScopedNameOf(longhand string) *treeScopedName {
+	for i := range treeScopedNames {
+		if treeScopedNames[i].longhand == longhand {
+			return &treeScopedNames[i]
+		}
+	}
+	return nil
+}
+
 // recordNameScope records in style that rule, or the style attribute when
 // nil, has just set property. A CSS-wide keyword names nothing, so its
 // declaration is not recorded and the earlier record is deleted: the value
@@ -434,13 +445,21 @@ func (c *elementRuleCollector) takeNameScope(style *Style, name treeScopedName) 
 	return c.scopeFromTreeOrder(uint16(treeOrder)), true
 }
 
-// takeAnimationNameScope takes out of style the tree scope of its animation
-// names, the element's own when no declaration gave them.
+// takeAnimationNameScope moves from the key of the cascade into style, and
+// returns, the tree scope of its animation names: the one `inherit` took
+// with the names when no declaration gave them, and else the element's own.
 func (c *elementRuleCollector) takeAnimationNameScope(style *Style) *html.TreeScope {
-	if scope, ok := c.takeNameScope(style, animationNameScope); ok {
-		return scope
+	scope, ok := c.takeNameScope(style, animationNameScope)
+	switch {
+	case ok:
+		style.animationNameInherited = false
+	case style.animationNameInherited:
+		return style.animationNameTreeScope
+	default:
+		scope = c.scopeFromTreeOrder(c.elementTreeOrder)
 	}
-	return c.scopeFromTreeOrder(c.elementTreeOrder)
+	style.animationNameTreeScope = scope
+	return scope
 }
 
 // takeCounterStyleNameScopes moves from the keys of the cascade into style
@@ -448,11 +467,10 @@ func (c *elementRuleCollector) takeAnimationNameScope(style *Style) *html.TreeSc
 // content, for the ones an author declaration gave: the others keep what
 // style has, the scope inherited or none.
 func (c *elementRuleCollector) takeCounterStyleNameScopes(style *Style) {
-	if scope, ok := c.takeNameScope(style, listStyleTypeScope); ok {
-		style.listStyleTypeTreeScope = scope
-	}
-	if scope, ok := c.takeNameScope(style, contentScope); ok {
-		style.contentTreeScope = scope
+	for _, name := range [...]treeScopedName{listStyleTypeScope, contentScope} {
+		if scope, ok := c.takeNameScope(style, name); ok {
+			*style.counterStyleNameScope(name.longhand) = scope
+		}
 	}
 }
 
