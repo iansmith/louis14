@@ -352,3 +352,22 @@ func TestSelectNodeErrors(t *testing.T) {
 		rejects(() => range.selectNode({}), "TypeError", "plain object");
 	`)
 }
+
+// TestRangeDocumentBoundary: the document is a Node, so selectNodeContents,
+// setStart and setEnd take it (`Node node`, core/dom/range.idl:36-45 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and it reads back as itself.
+func TestRangeDocumentBoundary(t *testing.T) {
+	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
+		var range = document.createRange();
+		range.selectNodeContents(document);
+		check(range.startContainer, document, "selectNodeContents start container");
+		check(range.endContainer, document, "selectNodeContents end container");
+		range = document.createRange();
+		range.setStart(document, 0);
+		range.setEnd(document, 1);
+		check(range.startContainer, document, "setStart container");
+		check(range.startOffset, 0, "setStart offset");
+		check(range.endContainer, document, "setEnd container");
+		check(range.endOffset, 1, "setEnd offset");
+	`)
+}
