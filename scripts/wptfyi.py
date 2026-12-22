@@ -1,8 +1,9 @@
-"""Chrome and Edge results from a cached wpt.fyi run, for wpt-inventory.py and wpt-gate.py.
+"""Chrome results from a cached wpt.fyi run, for wpt-inventory.py and wpt-gate.py.
 
 The cache is a directory with one <section>.json per section (CSS2.json for css2), each the
 response of
-  https://wpt.fyi/api/search?run_ids=<chrome-stable>,<edge-stable>&q=/css/<section>/
+  https://wpt.fyi/api/search?run_ids=<chrome-stable>&q=/css/<section>/
+Any runs after Chrome's in run_ids are ignored: louis14's reference is Chrome alone.
 It also needs a file for every section MOVED_UPSTREAM names, which the corpus may not have;
 check() tells whether it has them.
 """
@@ -59,21 +60,21 @@ def _status(legacy):
 
 @functools.lru_cache(maxsize=None)
 def load(fyi_dir, section):
-    """Return {wpt path: [chrome, edge]} for a section; empty when the cache has no file for it.
+    """Return {wpt path: Chrome's result} for a section; empty when the cache has no file for it.
 
-    Each result is "PASS", "FAIL:<wpt.fyi status>", or None when that browser has no result.
+    A result is "PASS", "FAIL:<wpt.fyi status>", or None when Chrome has none.
     """
     path = _cache_file(fyi_dir, section)
     if not os.path.exists(path):
         return {}
     with open(path) as f:
-        return {r["test"]: [_status(x) for x in r["legacy_status"]] for r in json.load(f)["results"]}
+        return {r["test"]: _status(r["legacy_status"][0]) for r in json.load(f)["results"]}
 
 
 def lookup(fyi_dir, section, fail_line):
-    """Return (wpt.fyi path, load() value) for a fail-list entry; the value is None without a row.
+    """Return (wpt.fyi path, Chrome's result) for a fail-list entry; the result is None without one.
 
-    A test upstream moved (MOVED_UPSTREAM) that has no row in its own section takes the row of
+    A test upstream moved (MOVED_UPSTREAM) that has no result in its own section takes that of
     the section it went to. Raises CacheError when the cache has no file for that section.
     """
     path = wpt_path(section, fail_line)
@@ -88,18 +89,13 @@ def lookup(fyi_dir, section, fail_line):
     return path, result
 
 
-def blink_fails(result):
-    """True when Chrome or Edge has a non-passing result; `result` is a load() value or None."""
-    return any(r and r != "PASS" for r in result or ())
-
-
 def verdict(result):
-    """Classify a load() value (None when wpt.fyi has no row for the test).
+    """Classify a result from lookup().
 
-    "chrome-fails": Chrome or Edge fails it, so Blink does and it is not ours to fix.
-    "unknown": neither browser has a result.
-    "chrome-passes": neither fails it and at least one has a result.
+    "chrome-fails": Blink fails it too, so it is not ours to fix.
+    "chrome-passes": it is ours to pass.
+    "unknown": wpt.fyi has no Chrome result.
     """
-    if blink_fails(result):
-        return "chrome-fails"
-    return "chrome-passes" if result and any(result) else "unknown"
+    if result is None:
+        return "unknown"
+    return "chrome-passes" if result == "PASS" else "chrome-fails"

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""wpt-inventory.py — the WPT work queue: every failing reftest with Chrome's and Edge's result.
+"""wpt-inventory.py — the WPT work queue: every failing reftest with Chrome's result.
 
 usage: wpt-inventory.py [--label L] <sweep-dir> <wptfyi-dir> <out.json> [<previous inventory.json>]
 
@@ -7,14 +7,14 @@ usage: wpt-inventory.py [--label L] <sweep-dir> <wptfyi-dir> <out.json> [<previo
 matching -out.txt files. The label defaults to "base", the one scratch/baseline-<sha>
 directories use. <wptfyi-dir> is the wpt.fyi cache (see wptfyi.py).
 
-Disposition: Chrome or Edge fails the test → skip-chrome-fails; otherwise todo. A previous
+Disposition: Chrome fails the test → skip-chrome-fails; otherwise todo. A previous
 inventory's ticketed:<LOU-N> is carried over while the test fails, and its fixed:<PR> once the
 test passes. A previously failing test that the sweep did not see pass (skipped, removed, or
 run as an expected failure) keeps its disposition and is marked NOT-PASSING. The work is done when no test is todo or ticketed. The
 sweep must cover every section of the previous inventory.
 
 Tests listed in pkg/visualtest/expected_failures.txt (XFAIL) are included, and the manifest is
-audited: an entry is reported when Chrome and Edge now pass the test, when wpt.fyi has no
+audited: an entry is reported when Chrome now passes the test, when wpt.fyi has no
 result for it, or when the sweep never ran it (which needs the -out.txt files).
 """
 import argparse
@@ -47,7 +47,7 @@ XFAIL_MANIFEST = os.path.join(
 
 # What is wrong with a manifest entry: a wptfyi.verdict() other than chrome-fails, or never-ran.
 XFAIL_PROBLEMS = {
-    "chrome-passes": "Chrome and Edge pass it: remove the entry and fix the test",
+    "chrome-passes": "Chrome passes it: remove the entry and fix the test",
     "unknown": "no wpt.fyi result: check that the test still exists upstream, or that "
                "wptfyi.MOVED_UPSTREAM covers its move to another section",
     "never-ran": "the sweep never ran it: no such reftest in the corpus",
@@ -101,9 +101,8 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
             npass = prev_sections[sec]["pass"] + prev_sections[sec]["fail"] - len(louis)
         todo = skip = 0
         for t in sorted(louis):
-            path, result = wptfyi.lookup(fyi, sec, t)
-            chrome, edge = result or (None, None)
-            disp = "skip-chrome-fails" if wptfyi.blink_fails(result) else "todo"
+            path, chrome = wptfyi.lookup(fyi, sec, t)
+            disp = "skip-chrome-fails" if wptfyi.verdict(chrome) == "chrome-fails" else "todo"
             p = prev.get((sec, t))
             if p and p["disposition"].startswith("ticketed") and disp == "todo":
                 disp = p["disposition"]
@@ -112,8 +111,8 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
             elif disp == "todo":
                 todo += 1
             tests.append({"section": sec, "test": t, "louis14": louis[t], "wpt_path": path,
-                          "chrome": chrome or "absent", "edge": edge or "absent",
-                          "disposition": disp, "campaign": sec, "area": AREA.get(sec, "?")})
+                          "chrome": chrome or "absent", "disposition": disp,
+                          "campaign": sec, "area": AREA.get(sec, "?")})
         sections[sec] = {"pass": npass, "fail": len(louis), "todo": todo, "skip": skip,
                          "area": AREA.get(sec, "?")}
 

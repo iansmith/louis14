@@ -15,7 +15,7 @@ usage: wpt-gate.py [--base-tree DIR] [--wptfyi DIR] [--out DIR] <tree> <section>
   --out        where the branch's sweep goes (default: scratch/gate-<branch>-<head>)
 
 Exit status:
-  0  no new failure, or only on tests Chrome or Edge fails (listed: say why in the PR)
+  0  no new failure, or only on tests Chrome fails (listed: say why in the PR)
   1  a new failure on a test Chrome passes or wpt.fyi does not list, which also fails alone;
      or a test that passed at the merge-base and did not run on the branch
      A test that passed and is now listed in expected_failures.txt is a new failure. A failing
@@ -41,7 +41,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 # would take longer than the sweep. Past this many they count as regressions unconfirmed.
 MAX_RERUNS = 20
 VERDICT_TEXT = {  # by wptfyi.verdict()
-    "chrome-fails": "Chrome or Edge fails it",
+    "chrome-fails": "Chrome fails it",
     "chrome-passes": "Chrome passes it",
     "unknown": "not on wpt.fyi",
 }
