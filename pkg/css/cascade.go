@@ -743,8 +743,8 @@ type revertLayerResolver struct {
 	// the substitution yields goes back to the start of that declaration's
 	// layer (resolveSubstitutedKeywords).
 	deferred map[string]deferredRevertLayer
-	// sawVar is true once a declaration with a var() was applied to a
-	// property that is not a custom one.
+	// sawVar is true once a declaration with a var() that may yield a
+	// CSS-wide keyword was applied to a property that is not a custom one.
 	sawVar bool
 	// substituted holds, for each property whose var()
 	// resolveSubstitutedKeywords replaced by the keyword it yielded, the
@@ -782,10 +782,10 @@ func (d *deferredRevertLayer) find(value string) *deferredRevertLayer {
 
 // deferRevertLayer notes that the declaration of property just applied, of
 // a layer that began with the style start, has in value a var() to
-// substitute.
+// substitute that may yield a CSS-wide keyword (namesCSSWideKeyword).
 func (r *revertLayerResolver) deferRevertLayer(property, value string, start allShorthandRevertSnapshot) {
 	// A custom property's keyword is resolveCSSWideKeywords's.
-	if !containsVarFunction(value) || strings.HasPrefix(property, "--") {
+	if strings.HasPrefix(property, "--") || !containsVarFunction(value) || !namesCSSWideKeyword(value) {
 		return
 	}
 	r.sawVar = true
@@ -869,6 +869,9 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		hasVar := containsVarFunction(value)
 		keyword := ""
 		if hasVar {
+			if !namesCSSWideKeyword(value) {
+				continue
+			}
 			if *lookup == nil {
 				*lookup = computedSubstitutionLookup(s, parent)
 			}
@@ -914,6 +917,11 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		}
 		// The value gone back to is the declaration below's.
 		restored := s.Properties[prop]
+		if !deferred && restored == value {
+			// A declaration that was not noted went back to itself (one a
+			// shorthand handed its var() to): another round would too.
+			continue
+		}
 		if !containsVarFunction(restored) {
 			delete(r.deferred, prop)
 			continue
@@ -926,6 +934,18 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		again = true
 	}
 	return again
+}
+
+// namesCSSWideKeyword is true when value's own text names a CSS-wide
+// keyword, as a var() fallback does. Only then can substituting its var()
+// yield one: a custom property's value is never a CSS-wide keyword, its own,
+// declared or yielded by a var(), being resolved for it
+// (resolveCSSWideKeywords, computedSubstitutionLookup). A value that only
+// refers to custom properties, the common case, is so left to be
+// substituted when read without a lookup being built for it.
+func namesCSSWideKeyword(value string) bool {
+	lower := asciiToLower(value)
+	return slices.ContainsFunc(cssWideKeywords[:], func(keyword string) bool { return strings.Contains(lower, keyword) })
 }
 
 // computedSubstitutionLookup is substitutionLookup with each of style's own
@@ -1269,8 +1289,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 
 	// Every declaration is cascaded and the custom properties are final:
 	// resolve pending substitutions before the CSS-wide keywords they may
-	// yield, and the var() of scoped names that yield one
-	// (resolveSubstitutedKeywords).
+	// yield, and each var() that yields one (resolveSubstitutedKeywords).
 	layers.resolveSubstitutedKeywords(parent, layerSnap)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide

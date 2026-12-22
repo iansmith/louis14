@@ -3546,6 +3546,15 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 				return
 			}
 			applyInitialOrUnset(s, prop, "initial")
+		case "inherit":
+			// A custom property's var() that yielded `inherit`: the
+			// keyword as if declared, for resolveInheritValues, and not
+			// the var() for a descendant to inherit. One that only read
+			// the `inherit` an `unset` custom property is left with here
+			// keeps its var(), to read that property's inherited value.
+			if isCustom && namesCSSWideKeyword(val) {
+				s.Set(prop, "inherit")
+			}
 		case "unset":
 			if isCustom {
 				// CSS Custom Properties §2.2: custom properties are inherited
@@ -4447,12 +4456,14 @@ func expandBorderSideProperty(style *Style, property, value string) {
 // "İnitial" (U+0130) for `initial`.
 func cssWideKeyword(value string) (string, bool) {
 	kw := asciiToLower(strings.Trim(value, cssWhitespace))
-	switch kw {
-	case "inherit", "initial", "unset", "revert", "revert-layer":
+	if slices.Contains(cssWideKeywords[:], kw) {
 		return kw, true
 	}
 	return "", false
 }
+
+// cssWideKeywords are the CSS-wide keywords, lowercased.
+var cssWideKeywords = [...]string{"inherit", "initial", "unset", "revert", "revert-layer"}
 
 // setLonghandsToCSSWideKeyword sets every longhand to value when value is a
 // CSS-wide keyword (initial, inherit, unset, revert, revert-layer), the only
