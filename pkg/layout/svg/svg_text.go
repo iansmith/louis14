@@ -102,6 +102,11 @@ type SVGTextFragment struct {
 	Ascent, Descent float64
 	X, Y            float64
 	Angle           float64
+
+	// LengthAdjustScale is how much lengthAdjust="spacingAndGlyphs"
+	// stretches the fragment along the line from its start, 1 when it does
+	// not (TextFragmentRareData::length_adjust_scale). InlineSize has it.
+	LengthAdjustScale float64
 }
 
 // Rect is the box of the fragment: its inline size by its font's ascent

@@ -1,0 +1,71 @@
+package render_test
+
+import (
+	"image"
+	"testing"
+)
+
+// LOU-1278: textLength, lengthAdjust, letter-spacing and word-spacing on SVG
+// text. Every Blink reference in this file is under core/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. The texts are in Ahem at 20px:
+// every glyph but the space is a 20×20 square, 16 above the baseline.
+
+const svgTextAhem20 = `y="16" fill="green" style="font:20px Ahem`
+
+// wantGlyphColumns checks, on the row through the glyphs' middle, that the
+// columns of green are green and those of white are white. It returns the
+// rendering.
+func wantGlyphColumns(t *testing.T, body string, green, white []int) *image.RGBA {
+	t.Helper()
+	img := renderSVGImageContent(t, body)
+	for _, x := range green {
+		wantPixel(t, img, x, 10, canvasGreen, body+": a glyph")
+	}
+	for _, x := range white {
+		wantPixel(t, img, x, 10, canvasWhite, body+": a gap")
+	}
+	return img
+}
+
+// letter-spacing is added after each character of an SVG text as of any
+// text (ShapeResultSpacing::ComputeSpacing, platform/fonts/shaping/
+// shape_result_spacing.cc:103-136, on the line breaker's spacing_,
+// layout/inline/line_breaker.cc:497), and the text after it goes on from
+// the fragment's advance with it.
+func TestSVGText_LetterSpacing(t *testing.T) {
+	wantGlyphColumns(t, `<text `+svgTextAhem20+`;letter-spacing:20px">XX<tspan>X</tspan></text>`,
+		[]int{2, 18, 42, 58, 82, 98}, []int{22, 38, 62, 78, 102})
+}
+
+// word-spacing is added after each space.
+func TestSVGText_WordSpacing(t *testing.T) {
+	wantGlyphColumns(t, `<text `+svgTextAhem20+`;word-spacing:20px">X X</text>`,
+		[]int{2, 18, 62, 78}, []int{22, 38, 42, 58, 82})
+}
+
+// A letter-spaced character with an x of its own: the fragments before and
+// after the cut keep their spacing.
+func TestSVGText_LetterSpacingWithPositions(t *testing.T) {
+	wantGlyphColumns(t, `<text x="0 60" `+svgTextAhem20+`;letter-spacing:10px">XXX</text>`,
+		[]int{2, 18, 62, 78, 92, 108}, []int{22, 58, 82, 88, 112})
+}
+
+// textLength spreads the characters to the length
+// (SvgTextLayoutAlgorithm::ResolveTextLength, layout/svg/
+// svg_text_layout_algorithm.cc:263-423): 100 for three 20px glyphs is a gap
+// of 20 between them.
+func TestSVGText_TextLengthPainted(t *testing.T) {
+	wantGlyphColumns(t, `<text textLength="100" `+svgTextAhem20+`">XXX</text>`,
+		[]int{2, 18, 42, 58, 82, 98}, []int{22, 38, 62, 78, 102})
+}
+
+// lengthAdjust="spacingAndGlyphs" scales the glyphs along the line from the
+// fragment's start (FragmentItem::BuildSvgTransformForLengthAdjust,
+// layout/inline/fragment_item.cc:666-690): two 20px glyphs from 10 are 80
+// wide for a textLength of 80, and their height stays.
+func TestSVGText_LengthAdjustSpacingAndGlyphsPainted(t *testing.T) {
+	body := `<text x="10" textLength="80" lengthAdjust="spacingAndGlyphs" ` + svgTextAhem20 + `">XX</text>`
+	img := wantGlyphColumns(t, body, []int{12, 48, 52, 88}, []int{8, 92})
+	wantPixel(t, img, 50, 18, canvasGreen, "the glyphs' last row")
+	wantPixel(t, img, 50, 22, canvasWhite, "below the glyphs")
+}
