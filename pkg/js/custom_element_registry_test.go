@@ -178,3 +178,33 @@ func TestCustomElementConstructorThrows(t *testing.T) {
 		t.Errorf("got %q", got)
 	}
 }
+
+// Range.surroundContents is [CEReactions] (core/dom/range.idl:48 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a newParent it upgrades is
+// constructed when the whole method is done, with the contents in it and the
+// range around it. A call that is not inside that scope, a constructor's own
+// appendChild included, still upgrades before it returns.
+func TestCustomElementReactionsSurroundContents(t *testing.T) {
+	const markup = `<div id="to"><i></i><b></b></div>`
+	const setup = `
+		var to = document.getElementById("to"), range = document.createRange();
+		range.setStart(to, 0); range.setEnd(to, 2);
+		var wrapper = document.createElement("x-w"), inner = document.createElement("x-i"), late = document.createElement("x-i");
+		customElements.define("x-i", class extends HTMLElement { constructor() { super(); log("inner"); } });
+	`
+	for _, tc := range []struct{ name, script, want string }{
+		{"surroundContents", `customElements.define("x-w", class extends HTMLElement { constructor() { super();
+				log([this.childNodes.length, this.parentNode.id, range.startContainer.id, range.startOffset, range.endOffset].join()); } });
+			range.surroundContents(wrapper); log("returned")`, "2,to,to,0,1;returned;"},
+		{"a constructor's appendChild", `customElements.define("x-w", class extends HTMLElement { constructor() { super(); this.appendChild(inner); log("appended"); } });
+			range.surroundContents(wrapper); log("returned")`, "inner;appended;returned;"},
+		{"appendChild and insertBefore", `to.appendChild(inner); log("appended"); to.insertBefore(late, inner); log("inserted")`, "inner;appended;inner;inserted;"},
+		{"after surroundContents throws", `try { range.surroundContents(document); } catch (e) { log(e.name); }
+			to.appendChild(inner); log("appended")`, "InvalidNodeTypeError;inner;appended;"},
+	} {
+		if got := runMarkupScript(t, New(), markup, setup+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
