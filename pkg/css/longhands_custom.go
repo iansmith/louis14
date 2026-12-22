@@ -144,12 +144,12 @@ func parseTextIndent(stream *CSSParserTokenStream) (string, bool) {
 				length = value.CssText()
 				continue
 			}
-			// A function with a tree-counting one in it is the length:
-			// parseDeclaredLonghand has checked it with the integer in
-			// its place.
+			// A function that is no length as written is the length if it
+			// is one with integers for the tree-counting functions in it.
 			if stream.Peek().GetType() == FunctionToken {
 				text := consumeComponentText(stream)
-				if !containsFoldASCII(text, "sibling-") {
+				placed := replaceTreeCountingFunctions(text, 1, 1)
+				if ConsumeLengthOrPercent(NewCSSParserTokenStream(placed), ValueRangeAll) == nil {
 					return "", false
 				}
 				length = strings.TrimRight(text, cssWhitespace)
