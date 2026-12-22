@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"strconv"
 	"strings"
 )
@@ -67,7 +68,10 @@ func parseDeclaredLonghand(property, value string) (string, bool) {
 	}
 	parsed, ok := parseLonghandValue(property, placed)
 	if placed != value {
-		parsed = value
+		// Where the property's parser also reads it as written, it is put
+		// in the order it serializes in.
+		written, _ := parseLonghandValue(property, value)
+		parsed = cmp.Or(written, value)
 	}
 	if !ok && env {
 		return "unset", true
@@ -138,6 +142,17 @@ func parseTextIndent(stream *CSSParserTokenStream) (string, bool) {
 		if length == "" {
 			if value := ConsumeLengthOrPercent(stream, ValueRangeAll); value != nil {
 				length = value.CssText()
+				continue
+			}
+			// A function with a tree-counting one in it is the length:
+			// parseDeclaredLonghand has checked it with the integer in
+			// its place.
+			if stream.Peek().GetType() == FunctionToken {
+				text := consumeComponentText(stream)
+				if !containsFoldASCII(text, "sibling-") {
+					return "", false
+				}
+				length = strings.TrimRight(text, cssWhitespace)
 				continue
 			}
 		}

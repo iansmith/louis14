@@ -343,6 +343,15 @@ func TestTextIndentBesideKeywords(t *testing.T) {
 	}
 }
 
+// A declared value with sibling-index() serializes in the property's order.
+func TestTextIndentWithSiblingIndexIsDeclaredInOrder(t *testing.T) {
+	const declared = "hanging calc(sibling-index() * 10px)"
+	want := "calc(sibling-index() * 10px) hanging"
+	if got, _ := parseDeclaredLonghand("text-indent", declared); got != want {
+		t.Errorf("text-indent: %s is declared as %q, want %q", declared, got, want)
+	}
+}
+
 // An env() or a tree-counting function is valid wherever the value it stands
 // for is, so the declaration is checked with what it gives and is kept. A
 // value they cannot make valid is still dropped, leaving the inherited one.
