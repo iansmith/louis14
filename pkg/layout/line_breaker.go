@@ -459,12 +459,13 @@ func (lb *LineBreaker) itemIndexAt(offset int) int {
 // iterator is then set for the style the tag turns to; the caller here sets
 // it for the style of the text before.
 func (lb *LineBreaker) autoWrapsAt(offset int) bool {
-	return lb.autoWrapsAfterItemAt(lb.itemIndexAt(offset-1), offset)
+	return lb.autoWrapsAfterItemAt(lb.itemIndexAt(offset-1), offset, offset)
 }
 
 // autoWrapsAfterItemAt is autoWrapsAt for the item i whose text holds the
-// character before offset, -1 when there is none.
-func (lb *LineBreaker) autoWrapsAfterItemAt(i, offset int) bool {
+// character before offset, -1 when there is none. afterControls is the offset
+// after the bidi controls at offset that no item has.
+func (lb *LineBreaker) autoWrapsAfterItemAt(i, offset, afterControls int) bool {
 	if i < 0 || lb.autoWrapAfterItem(i) {
 		return true
 	}
@@ -474,7 +475,7 @@ func (lb *LineBreaker) autoWrapsAfterItemAt(i, offset int) bool {
 	last, _ := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
 	afterSpace := text.IsBreakableSpace(last)
 	items := lb.itemsData.Items
-	for j := i + 1; j < len(items) && items[j].StartOffset == offset; j++ {
+	for j := i + 1; j < len(items) && items[j].StartOffset <= afterControls; j++ {
 		switch items[j].Type {
 		case InlineItemOpenTag:
 		case InlineItemCloseTag:
@@ -803,13 +804,14 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		return true
 	}
 	after := lb.itemsData.TextContent[textStart:]
+	afterControls := textStart
 	if lb.mode == LineBreakerMinContent {
 		// HandleTextForFastMinContent asks at the end of the text item, before
-		// the bidi controls that follow it, so that they join it to the next
-		// text except after a space (core/layout/inline/line_breaker.cc:
-		// 1924-1949 @ a9f50e52, :1965-1990 @ feb46ee8). Only the min-content
-		// pass meets them: StripBidiControls comes after it.
-		textStart -= bidiControlsBefore(lb.itemsData.TextContent, textStart)
+		// the bidi controls that follow it (core/layout/inline/
+		// line_breaker.cc:1924-1949 @ a9f50e52, :1965-1990 @ feb46ee8).
+		// Only the min-content pass meets them: StripBidiControls comes
+		// after it.
+		textStart = lb.beforeBidiControls(textStart)
 		if textStart == 0 {
 			return true
 		}
@@ -819,7 +821,7 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if i >= 0 {
 		style = lb.itemsData.Items[i].Style
 	}
-	if !lb.autoWrapsAfterItemAt(i, textStart) {
+	if !lb.autoWrapsAfterItemAt(i, textStart, afterControls) {
 		return false
 	}
 	content := lb.itemsData.TextContent
@@ -853,7 +855,12 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	}
 	settings := lb.lineBreakSettingsFor(style)
 	if !inColumn {
-		return lb.breakIterator(settings).IsBreakable(textStart)
+		it := lb.breakIterator(settings)
+		// HandleBidiControlItem asks again after the control an element's
+		// start or end wrote (line_breaker.cc:3034-3081 @ feb46ee8;
+		// :3000-3041 @ a9f50e52 does so only at an element's end).
+		return it.IsBreakable(textStart) ||
+			(afterControls > textStart && !lb.isRubyColumnControl(afterControls) && it.IsBreakable(afterControls))
 	}
 	if breakable, ok := lb.breakableAfterRubyColumn[textStart]; ok {
 		return breakable
@@ -934,10 +941,36 @@ func (lb *LineBreaker) closeTagBreaksBefore(i int) bool {
 	return text.IsBreakableSpace(first) && (!cssPreservesWhitespace(items[i].Style) || text.IsBreakableSpace(last))
 }
 
-// bidiControlsBefore returns the length of the bidi controls that end right
-// before offset in content.
-func bidiControlsBefore(content string, offset int) int {
-	return offset - len(strings.TrimRightFunc(content[:offset], isBidiControlChar))
+// beforeBidiControls returns the offset before the bidi controls that end
+// right before offset and that no item has: those that an element's start or
+// end wrote (appendOpaque), not those in its text.
+func (lb *LineBreaker) beforeBidiControls(offset int) int {
+	for offset > 0 {
+		r, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
+		if !isBidiControlChar(r) || lb.itemIndexAt(offset-1) >= 0 {
+			break
+		}
+		offset -= size
+	}
+	return offset
+}
+
+// isRubyColumnControl reports whether the bidi control that ends at offset is
+// the one the start or end of a ruby column wrote. Blink has it in the
+// column's own item, not in a kBidiControl item.
+func (lb *LineBreaker) isRubyColumnControl(offset int) bool {
+	items := lb.itemsData.Items
+	_, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:offset])
+	start := offset - size
+	for i := sort.Search(len(items), func(j int) bool { return items[j].StartOffset >= start }); i < len(items) && items[i].StartOffset <= offset; i++ {
+		// The control is before the item that opens a column, and after the
+		// one that closes it (openRubyColumn, closeOrStripRubyColumn).
+		if items[i].Type == InlineItemOpenRubyColumn && items[i].StartOffset == offset ||
+			items[i].Type == InlineItemCloseRubyColumn && items[i].StartOffset == start {
+			return true
+		}
+	}
+	return false
 }
 
 // rubyBaseTextEnd returns the offset where the base text of column ends,
