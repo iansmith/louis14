@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
@@ -558,23 +559,50 @@ func TestExclusionSpace_LastFloatBlockStart(t *testing.T) {
 	}
 }
 
-// Nested new formatting contexts that do not fit beside a float are laid out
-// once each, not once per opportunity: that would double the work at every
-// level. No Blink analog: Blink's layout cache saves the extra layouts.
-func TestNewFC_NestedBelowFloatsStayLinear(t *testing.T) {
-	for _, container := range []string{"", "columns:2;height:1000px"} {
-		runs := func(depth int) int64 {
-			src := `<!DOCTYPE html><body><div style="` + container + `">` +
-				strings.Repeat(`<div style="float:left;width:50px;height:20px"></div><div style="overflow:hidden;width:100%">`, depth) +
-				"x" + strings.Repeat(`</div>`, depth) + `</div>`
-			before := layoutAlgorithmRuns.Load()
-			layoutRootTestHTML(t, src)
-			return layoutAlgorithmRuns.Load() - before
-		}
-		r4, r8, r12 := runs(4), runs(8), runs(12)
-		if r12-r8 != r8-r4 {
-			t.Errorf("%q: layout runs at depths 4, 8, 12 = %d, %d, %d; want equal steps (linear in the depth)", container, r4, r8, r12)
-		}
+// Nested new formatting contexts whose inline size does not depend on the
+// layout opportunity are laid out once each, not once per opportunity: that
+// would multiply the work at every level. No Blink analog: Blink's layout cache
+// saves the extra layouts.
+func TestNewFC_NestedBesideFloatsStayLinear(t *testing.T) {
+	belowFloat := func(int) string {
+		return `<div style="float:left;width:50px;height:20px"></div><div style="overflow:hidden;width:100%">`
+	}
+	const floats = `<div style="float:left;width:10px;height:10px"></div>` +
+		`<div style="float:left;clear:left;width:20px;height:10px"></div>` +
+		`<div style="float:left;clear:left;width:30px;height:10px"></div>`
+	besideFloats := func(level int) string {
+		return floats + fmt.Sprintf(`<div style="overflow:hidden;width:%dpx">`, 700-40*level)
+	}
+	marginBesideFloats := func(int) string {
+		return floats + `<div style="overflow:hidden;margin-left:40px">`
+	}
+	for _, tt := range []struct {
+		name, container string
+		open            func(level int) string
+	}{
+		{"too wide for the space beside a float", "", belowFloat},
+		{"too wide for the space beside a float, in columns", "columns:2;height:1000px", belowFloat},
+		{"taller than the space above the next floats", "", besideFloats},
+		{"narrowed only within its margin", "", marginBesideFloats},
+		{"taller than the space above the next floats, in columns", "columns:1;height:1000px", besideFloats},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			runs := func(depth int) int64 {
+				var src strings.Builder
+				src.WriteString(`<!DOCTYPE html><body><div style="` + tt.container + `">`)
+				for level := range depth {
+					src.WriteString(tt.open(level))
+				}
+				src.WriteString(`<div style="height:100px"></div>` + strings.Repeat(`</div>`, depth+1))
+				before := layoutAlgorithmRuns.Load()
+				layoutRootTestHTML(t, src.String())
+				return layoutAlgorithmRuns.Load() - before
+			}
+			r4, r8, r12 := runs(4), runs(8), runs(12)
+			if r12-r8 != r8-r4 {
+				t.Errorf("layout runs at depths 4, 8, 12 = %d, %d, %d; want equal steps (linear in the depth)", r4, r8, r12)
+			}
+		})
 	}
 }
 
@@ -710,6 +738,17 @@ func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 			fragRect{80, 0, 20, 60}},
 		{"auto-width flow-root narrows beside a float further down", "ltr", "100px", []marginSpec{floatSpec("", "left", "20px", "20px"), floatSpec("", "left", "60px", "50px", "clear", "left"), flowRootSpec("box", "auto", "60px")},
 			fragRect{60, 0, 40, 60}},
+		// Each opportunity is tried in turn: in the next one the child may be
+		// less tall, and fit above the floats further down.
+		{"flow-root narrows only as far as it fits", "ltr", "100px", []marginSpec{floatSpec("", "left", "20px", "20px"), floatSpec("", "left", "60px", "40px", "clear", "left"), floatSpec("", "left", "80px", "50px", "clear", "left"), flowRootSpec("box", "auto", "auto", "aspect-ratio", "1")},
+			fragRect{60, 0, 40, 40}},
+		{"flow-root narrows only as far as it fits, floats on both sides", "ltr", "100px", []marginSpec{floatSpec("", "left", "10px", "20px"), floatSpec("", "right", "30px", "40px", "clear", "left"), floatSpec("", "left", "70px", "50px", "clear", "both"), flowRootSpec("box", "auto", "auto", "aspect-ratio", "1")},
+			fragRect{10, 0, 60, 60}},
+		// Margins are LayoutUnits: 3.3px is 3.296875px.
+		{"auto-width flow-root with a fractional margin fills the space beside a float", "ltr", "100px", []marginSpec{floatSpec("", "right", "30.3px", "20px"), flowRootSpec("box", "auto", "10px", "margin-left", "3.3px")},
+			fragRect{3.296875, 0, 66.40625, 10}},
+		{"auto-width flow-root fills the space beside a float with a fractional margin", "ltr", "100px", []marginSpec{floatSpec("", "left", "60px", "20px", "margin-right", "3.3px"), flowRootSpec("box", "auto", "10px")},
+			fragRect{63.296875, 0, 36.703125, 10}},
 		// A margin box of negative height takes no space (CreateExclusionArea,
 		// floats_utils.cc:161-166 @ feb46ee808ab, :155-160 @ a9f50e522efa).
 		{"auto-width flow-root after a float with a negative-height margin box", "ltr", "100px", []marginSpec{floatSpec("", "left", "100px", "20px", "margin-right", "-30px"), floatSpec("", "right", "150px", "20px", "margin-bottom", "-30px"), flowRootSpec("box", "auto", "60px")},
