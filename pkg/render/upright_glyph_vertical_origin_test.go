@@ -38,4 +38,15 @@ func TestUprightGlyphDrawnAtItsFontsVerticalOrigin(t *testing.T) {
 			t.Errorf("upright X ink rows %d-%d, want 20-69", top, bottom)
 		}
 	})
+	// An emphasis mark of an upright line is drawn the same way: its ink is
+	// on the rows of the same character set as the ruby text of the marked
+	// character.
+	t.Run("emphasis mark", func(t *testing.T) {
+		const style = upright + ";color:white"
+		markTop, markBottom := rows(style+";text-emphasis:'&#x56fd;' black", "X")
+		rubyTop, rubyBottom := rows(style, `<ruby>X<rt style="color:black">&#x56fd;</rt></ruby>`)
+		if markTop != rubyTop || markBottom != rubyBottom {
+			t.Errorf("mark ink rows %d-%d, want those of the ruby text, %d-%d", markTop, markBottom, rubyTop, rubyBottom)
+		}
+	})
 }
