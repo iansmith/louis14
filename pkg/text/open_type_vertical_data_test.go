@@ -77,7 +77,7 @@ func TestOpenTypeVerticalData_AdvanceHeight(t *testing.T) {
 		tagVhea: metricsHeaderTable(4),
 		tagVmtx: longMetricsTable(1024, 0, 256, 40000),
 	}))
-	v.SetScaleAndFallbackMetrics(80.0/1024, 99)
+	v.SetScaleAndFallbackMetrics(80.0/1024, 0, 99)
 	if !v.IsOpenType() || !v.HasVerticalMetrics() {
 		t.Fatalf("IsOpenType, HasVerticalMetrics = %v, %v; want true, true", v.IsOpenType(), v.HasVerticalMetrics())
 	}
@@ -129,7 +129,7 @@ func TestOpenTypeVerticalData_LoadMetricsGates(t *testing.T) {
 		tables := full()
 		tc.edit(tables)
 		v := newOpenTypeVerticalData(tableGetter(tables))
-		v.SetScaleAndFallbackMetrics(1, 99)
+		v.SetScaleAndFallbackMetrics(1, 0, 99)
 		if v.HasVerticalMetrics() {
 			t.Errorf("%s: HasVerticalMetrics = true, want false", tc.name)
 		}

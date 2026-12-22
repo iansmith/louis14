@@ -38,7 +38,8 @@ func (h harfBuzzFace) UnitsPerEmFromHeadTable() int {
 //
 //   - size_per_unit_ = platform_data.size() / UnitsPerEmFromHeadTable()
 //     (:71-77), at the font's exact size;
-//   - height_fallback_ = lroundf(ascent) + lroundf(descent) (:69), from
+//   - ascent_fallback_ = ascent (:66) and
+//     height_fallback_ = lroundf(ascent) + lroundf(descent) (:69), from
 //     FontMetrics::AscentDescentWithHacks called with no ascent/descent
 //     override (:64-65) — ascentDescentWithHacks, the FreeType face
 //     ascender/descender Skia reports. Not louis14's line metrics
@@ -59,13 +60,37 @@ func (h harfBuzzFace) VerticalData() openTypeVerticalData {
 	t := typefaceForPath(p.fontPath)
 	if !t.loaded {
 		var v openTypeVerticalData
-		v.SetScaleAndFallbackMetrics(0, int(FontAscentFromFont(p.size, p.fontPath, nil)+FontDescentFromFont(p.size, p.fontPath, nil)))
+		ascent := FontAscentFromFont(p.size, p.fontPath, nil)
+		v.SetScaleAndFallbackMetrics(0, ascent, int(ascent+FontDescentFromFont(p.size, p.fontPath, nil)))
 		return v
 	}
 	v := *t.vertical
 	// platform_data.size() is the size the face is instantiated at.
 	size := EffectiveFontSize(p.fontPath, p.size)
 	ascent, descent := ascentDescentWithHacks(t, size)
-	v.SetScaleAndFallbackMetrics(size/float64(t.upem), int(ascent+descent))
+	v.SetScaleAndFallbackMetrics(size/float64(t.upem), ascent, int(ascent+descent))
 	return v
+}
+
+// glyphBoundsY returns the function that gives the top of a glyph's bounds
+// at the scale of v, the face's VerticalData: negative above the baseline,
+// the y() of the SkRect SkFontGetBoundsForGlyph fills in for
+// OpenTypeVerticalData::GetVerticalTranslationsForGlyphs (platform/fonts/
+// opentype/open_type_vertical_data.cc:349-350 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reads it for a font with
+// vmtx and no VORG.
+//
+// louis14 reads the glyph's yMax from the glyf table and scales it, without
+// hinting or rounding out to pixels; a glyph with no outline there (and
+// every glyph of a CFF font) has empty bounds. What Skia's bounds are at
+// Chrome's font settings was not checked: no font louis14 bundles has vmtx
+// without VORG.
+func (h harfBuzzFace) glyphBoundsY(v openTypeVerticalData) func(Glyph) float64 {
+	yMax := typefaceForPath(h.platformData.fontPath).glyphYMax
+	return func(g Glyph) float64 {
+		if int(g) >= len(yMax) {
+			return 0
+		}
+		return -float64(yMax[g]) * v.sizePerUnit
+	}
 }

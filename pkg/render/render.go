@@ -5510,11 +5510,13 @@ func uprightAdvanceExtent(clusters []uprightCluster, layer *PaintLayer, includeT
 }
 
 // uprightCluster is a cell of upright text in a vertical line: the
-// characters of a cluster of its shape, in logical order, and the distance
-// the cell advances down the line.
+// characters of a cluster of its shape, in logical order, the distance the
+// cell advances down the line, and the distance from the top of the cell
+// down to the baseline its glyphs are drawn on (text.ShapeResultGlyph.OffsetY).
 type uprightCluster struct {
 	text    string
 	advance float64
+	offsetY float64
 }
 
 // uprightVerticalClusters returns the cells drawTextSegment's own
@@ -5556,7 +5558,7 @@ func uprightVerticalClusters(layer *PaintLayer, str string, font *text.Font) []u
 	clusters := make([]uprightCluster, len(shaped))
 	for i, c := range shaped {
 		s := str[c.Start:c.End]
-		clusters[i] = uprightCluster{text: s, advance: c.Advance + layer.LetterSpacing*float64(utf8.RuneCountInString(s))}
+		clusters[i] = uprightCluster{text: s, advance: c.Advance + layer.LetterSpacing*float64(utf8.RuneCountInString(s)), offsetY: c.OffsetY}
 	}
 	if rtl {
 		slices.Reverse(clusters)
@@ -6076,7 +6078,12 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 			if xOffset < 0 {
 				xOffset = 0
 			}
-			r.drawTextStr(c.text, fontID, box.X+xOffset, y+ascent, in)
+			// The baseline is the glyph's own font's vertical origin below
+			// the top of the cell, not the primary font's ascent
+			// (OpenTypeVerticalData::GetVerticalTranslationsForGlyphs,
+			// platform/fonts/opentype/open_type_vertical_data.cc:303-358 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			r.drawTextStr(c.text, fontID, box.X+xOffset, y+c.offsetY, in)
 			y += c.advance
 		}
 		if layer.TextEmphasisMark != "" {

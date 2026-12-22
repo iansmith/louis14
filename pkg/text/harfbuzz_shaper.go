@@ -424,7 +424,10 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 
 // uprightVerticalGlyphShaper shapes upright text of a vertical writing mode
 // top to bottom with the style's features; a glyph advances by its font's
-// vertical advance (UprightVerticalAdvances). Blink adds no vertical
+// vertical advance (UprightVerticalAdvances) and is offset down the line by
+// its font's vertical origin (GetVerticalTranslationsForGlyph; its x, half
+// the glyph's advance width, is not kept: paint centres the cluster's
+// measured width on the central baseline). Blink adds no vertical
 // feature of its own: it sets the buffer direction (RangeContext::
 // HarfBuzzDirection, platform/fonts/shaping/harfbuzz_shaper.cc:250-260;
 // hb_buffer_set_direction, :341) and hands the description's features to
@@ -435,11 +438,11 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 // Blink inserts ahead of the description's (:324-337) and louis14 adds at
 // paint (render.Renderer.shapeFeatures).
 func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
-	verticalData := func(fontPath string) openTypeVerticalData {
-		return fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace().VerticalData()
+	face := func(fontPath string) harfBuzzFace {
+		return fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace()
 	}
 	return glyphShaper{unopenedAdvance: func(fontPath string, _ rune) float64 {
-		return verticalData(fontPath).AdvanceHeight(0)
+		return face(fontPath).VerticalData().AdvanceHeight(0)
 	}, shape: func(fontPath, text string, _ bool) ([]ShapeResultGlyph, bool) {
 		m := openFont(fontPath, fontSize)
 		if m.FontID < 0 {
@@ -449,10 +452,17 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		if err != nil {
 			return nil, false
 		}
-		vd := verticalData(fontPath)
+		vd := face(fontPath).VerticalData()
+		boundsY := face(fontPath).glyphBoundsY(vd)
 		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
 		for i, g := range run.Glyphs {
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: vd.AdvanceHeight(Glyph(g.GID))}
+			// HarfBuzz subtracts the glyph's vertical origin, minus this
+			// translation (HarfBuzzGetGlyphVerticalOrigin, platform/fonts/
+			// shaping/harfbuzz_face.cc:271-291 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), from its offset,
+			// which the shape result keeps with y down.
+			_, translationY := vd.GetVerticalTranslationsForGlyph(Glyph(g.GID), boundsY)
+			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: vd.AdvanceHeight(Glyph(g.GID)), OffsetY: -translationY}
 		}
 		return glyphs, true
 	}}
