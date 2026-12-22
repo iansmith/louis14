@@ -169,7 +169,7 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			`<?xml version="1.0" encoding="iso-8859-1"?>`+
 				`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">`+
 				"<!-- caf\xe9 -->\n"+
-				`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n"),
+				`<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n"),
 		// louis14's SVG image path does not yet draw this one (pkg/html keeps
 		// a name's prefix), so it keeps the raster loader's drawing.
 		drawsBlue("prefixed element names are still drawn",

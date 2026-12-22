@@ -1,6 +1,7 @@
 package images
 
 import (
+	"image/color"
 	"math"
 	"testing"
 )
@@ -71,6 +72,29 @@ func TestSVGSizingInfoRootAttributes(t *testing.T) {
 	}
 }
 
+// checkHalfBlueRaster decodes svg and checks for a 96x48 raster, blue on its
+// left half and right on its right.
+func checkHalfBlueRaster(t *testing.T, name, svg string, right color.RGBA) {
+	t.Helper()
+	img, err := DecodeImageBytes([]byte(svg))
+	if err != nil {
+		t.Errorf("%s: %v", name, err)
+		return
+	}
+	if b := img.Bounds(); b.Dx() != 96 || b.Dy() != 48 {
+		t.Errorf("%s: raster %dx%d, want 96x48", name, b.Dx(), b.Dy())
+		return
+	}
+	for _, p := range []struct {
+		x    int
+		want color.RGBA
+	}{{40, color.RGBA{B: 255, A: 255}}, {60, right}} {
+		if got := color.RGBAModel.Convert(img.At(p.x, 24)); got != p.want {
+			t.Errorf("%s: pixel (%d,24) = %v, want %v", name, p.x, got, p.want)
+		}
+	}
+}
+
 // The raster decoding reads the same root size and viewBox: each of these is
 // 96x48 with its left half blue.
 func TestRasterizeSVGRootSize(t *testing.T) {
@@ -79,21 +103,34 @@ func TestRasterizeSVGRootSize(t *testing.T) {
 		{"picas", `width="6pc" height="3pc"`},
 		{"viewBox with commas", `width="96" height="48" viewBox="0,0,8,4"`},
 	} {
-		img, err := DecodeImageBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" ` + tc.root +
-			`><rect width="50%" height="100%" fill="blue"/></svg>`))
-		if err != nil {
-			t.Errorf("%s: %v", tc.name, err)
-			continue
-		}
-		if b := img.Bounds(); b.Dx() != 96 || b.Dy() != 48 {
-			t.Errorf("%s: raster %dx%d, want 96x48", tc.name, b.Dx(), b.Dy())
-			continue
-		}
-		if _, _, b, a := img.At(40, 24).RGBA(); b != 0xffff || a != 0xffff {
-			t.Errorf("%s: the left half is not blue", tc.name)
-		}
-		if _, _, _, a := img.At(60, 24).RGBA(); a != 0 {
-			t.Errorf("%s: the right half is painted", tc.name)
-		}
+		checkHalfBlueRaster(t, tc.name, `<svg xmlns="http://www.w3.org/2000/svg" `+tc.root+
+			`><rect width="50%" height="100%" fill="blue"/></svg>`, color.RGBA{})
+	}
+}
+
+// Whatever precedes the root <svg>, the raster decoding reads and rewrites the
+// root: each of these is 96x48, blue on the left of its lime background.
+func TestRasterizeSVGAfterProlog(t *testing.T) {
+	for _, tc := range []struct{ name, prolog string }{
+		{"XML declaration", `<?xml version="1.0"?>`},
+		{"doctype", `<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">`},
+		{"comment holding a >", `<!-- a > b -->`},
+	} {
+		checkHalfBlueRaster(t, tc.name, tc.prolog+
+			`<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" style="background: lime">`+
+			`<rect width="50%" height="100%" fill="blue"/></svg>`, color.RGBA{G: 255, A: 255})
+	}
+}
+
+// Each side of the raster is bounded whatever size the document names, keeping
+// its proportions: 2000cm x 1cm is 75591x38 CSS px.
+func TestRasterizeSVGBoundsTheRaster(t *testing.T) {
+	img, err := DecodeImageBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="2000cm" height="1cm">` +
+		`<rect width="100%" height="100%" fill="blue"/></svg>`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b := img.Bounds(); b.Dx() != 8192 || b.Dy() != 4 {
+		t.Errorf("raster %dx%d, want 8192x4", b.Dx(), b.Dy())
 	}
 }
