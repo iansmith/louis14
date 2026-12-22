@@ -173,6 +173,10 @@ func TestLineBreakerOpportunityBetweenItems(t *testing.T) {
 		// A break-all item whose first segment does not fit starts a line
 		// where the iterator allows a break before it.
 		{"break-all after a span", `<div style="width:25px;word-break:break-all"><span>aa</span>b</div>`, 20},
+		// No opportunity before a break-all item that continues a word:
+		// it stays on the line, also when the line is exactly full.
+		{"break-all glued, line full", `<div style="width:20px"><span>aa</span><span style="word-break:break-all">b</span></div>`, 10},
+		{"break-all glued, line not full", `<div style="width:25px"><span>aa</span><span style="word-break:break-all">b</span></div>`, 10},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -207,5 +211,52 @@ func TestLineBreakerBreaksAfterAtomicInline(t *testing.T) {
 				t.Errorf("height %v, want a second line under the first (%v)", w.Height, one.Height)
 			}
 		})
+	}
+}
+
+// A soft hyphen that ends a text item is a break point of that item, taken
+// with a hyphen; between two items the line does not end after a soft
+// hyphen, since no hyphen would be shown there (see
+// startsAfterBreakOpportunity).
+func TestLineBreakerSoftHyphenAtItemEnd(t *testing.T) {
+	const page = `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`
+	// "abcdef-" ends the line; the inline-block is on a second one.
+	r := oofPageRects(t, page+`<div style="width:30px">abcdef&shy;`+
+		`<span id="b" style="display:inline-block;width:20px;height:10px"></span></div>`)
+	if b := r["b"]; len(b) != 1 || b[0].x != 0 || b[0].y < 10 {
+		t.Errorf("inline-block after abcdef&shy;: %+v, want it at the start of a second line", b)
+	}
+	// "abc" + soft hyphen + "def" in another item: 60px in 40px, and no
+	// opportunity that could show a hyphen, so one overflowing line.
+	root := layoutRootTestHTML(t, page+`<div id="w" style="width:40px">abc&shy;<b>def</b></div>`)
+	if w := findBoxByID(root, "w"); w == nil || w.Height != 10 {
+		t.Errorf("abc&shy;<b>def</b> in 40px: #w %v, want one line 10 tall", w != nil && w.Height == 10)
+	}
+}
+
+// The line may break before an atomic inline whatever the text before it
+// ends with (CanBreakAfter, core/layout/inline/line_breaker.cc:1232-1248 @
+// a9f50e52): when the nowrap span does not fit, the line ends after "(",
+// the last opportunity, and the inline-block starts the second line.
+func TestLineBreakerBreaksBeforeAtomicInline(t *testing.T) {
+	r := oofPageRects(t, `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`+
+		`<div style="width:80px">aaa (<span style="white-space:nowrap">`+
+		`<span id="b" style="display:inline-block;width:20px;height:10px"></span>bbbbbbb</span></div>`)
+	if b := r["b"]; len(b) != 1 || b[0].x != 0 || b[0].y < 10 {
+		t.Errorf("inline-block: %+v, want it at the start of a second line", b)
+	}
+}
+
+// The min-content size of a word glued to a break-all item holds the first
+// segment of that item: "foo." of foo + .bar.
+func TestLineBreakerMinContentOfGluedBreakAll(t *testing.T) {
+	root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`+
+		`<div id="m" style="width:min-content"><span>foo</span><span style="word-break:break-all">.bar</span></div>`)
+	m := findBoxByID(root, "m")
+	if m == nil {
+		t.Fatal("#m not found")
+	}
+	if m.Width != 40 {
+		t.Errorf("min-content %v, want 40", m.Width)
 	}
 }

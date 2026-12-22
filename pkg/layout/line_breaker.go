@@ -713,17 +713,15 @@ func (lb *LineBreaker) breakSegments(it *text.LazyLineBreakIterator, textStart, 
 //
 // It is Blink's break_iterator_.IsBreakable over the one text_content_
 // (ComputeCanBreakAfter, core/layout/inline/line_breaker.cc:270-275 @
-// a9f50e52; CanBreakAfter, :1210-1235): the answer comes from the
-// characters around the offset, with no regard to which InlineItem or DOM
-// element produced them, zero-width OpenTag/CloseTag items included. The
-// iterator is set for the style of the text before the offset, the current
-// style when Blink asks. The exceptions are whether that style wraps
-// (autoWrapsAt), a ruby column that closes at the offset
-// (rubyColumnClosingAt), and an atomic inline before the offset, after
-// which the line may always break (CanBreakAfterAtomicInline) unless it
-// ends the annotation of that column. Before an
-// atomic inline the iterator decides: it contributes U+FFFC to
-// TextContent, class CB in UAX #14.
+// a9f50e52; CanBreakAfter, line_breaker.cc:1210-1248 @ a9f50e52): the
+// answer comes from the characters around the offset, with no regard to
+// which InlineItem or DOM element produced them, zero-width
+// OpenTag/CloseTag items included. The iterator is set for the style of the
+// text before the offset, the current style when Blink asks. The exceptions
+// are whether that style wraps (autoWrapsAt), a ruby column that closes at
+// the offset (rubyColumnClosingAt), an atomic inline on either side of the
+// offset, where the line may always break, and a soft hyphen before it,
+// where a line does not end.
 func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if textStart <= 0 {
 		return true
@@ -736,17 +734,36 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if !lb.autoWrapsAfterItemAt(i, textStart) {
 		return false
 	}
+	content := lb.itemsData.TextContent
 	column, inColumn := lb.rubyColumnClosingAt(textStart)
-	if i >= 0 && lb.itemsData.Items[i].Type == InlineItemAtomicInline && !(inColumn && column.HasAnnotation()) {
-		// CanBreakAfterAtomicInline: the line may break after an atomic
-		// inline whatever follows it (line_breaker.cc:1168-1187 @
-		// a9f50e52). One that ends a ruby annotation is not on the line:
-		// the column's base text is asked about, below. Not ported: the
-		// sticky images quirk, and a text combine, which is asked as text.
-		return true
+	if !(inColumn && column.HasAnnotation()) {
+		// The line may break after an atomic inline whatever follows it
+		// (CanBreakAfterAtomicInline, line_breaker.cc:1168-1187 @
+		// a9f50e52), where the style at the atomic inline itself wraps:
+		// in a span that does not, the iterator is asked at the close tag
+		// (HandleCloseTag, line_breaker.cc:4061-4062 @ a9f50e52). And it
+		// may break before one whatever the text before it ends with
+		// (CanBreakAfter, line_breaker.cc:1232-1248 @ a9f50e52). One that
+		// ends a ruby annotation is not on the
+		// line: the column's base text is asked about, below. Not ported:
+		// the sticky images quirk, and a text combine, which is asked as
+		// text.
+		if i >= 0 && lb.itemsData.Items[i].Type == InlineItemAtomicInline && lb.autoWrapAfterItem(i) {
+			return true
+		}
+		if j := lb.itemIndexAt(textStart); j >= 0 && lb.itemsData.Items[j].Type == InlineItemAtomicInline {
+			return true
+		}
+	}
+	if strings.HasSuffix(content[:textStart], "\u00AD") {
+		// A line that ends at a soft hyphen shows a hyphen, which only
+		// breakTextAtSoftHyphen accounts for, inside a text item and at
+		// its end. Blink breaks after a soft hyphen wherever the iterator
+		// allows; here a line does not end after one that the next item's
+		// text follows.
+		return false
 	}
 	settings := lb.lineBreakSettingsFor(style)
-	content := lb.itemsData.TextContent
 	if !inColumn {
 		return lb.breakIterator(settings).IsBreakable(textStart)
 	}
@@ -1602,9 +1619,15 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	// hyphen when taken.
 	var breaks []breakPoint
 	offset := 0
-	for _, word := range words[:len(words)-1] {
+	for i, word := range words {
 		offset += len(word)
-		breaks = append(breaks, breakPoint{byteOffset: offset, isSoftHyph: strings.HasSuffix(word, "\u00AD")})
+		isSoftHyph := strings.HasSuffix(word, "\u00AD")
+		// The end of the text is a break point only for the hyphen it
+		// shows there: whether the line may break after other text is the
+		// next item's question.
+		if i < len(words)-1 || isSoftHyph {
+			breaks = append(breaks, breakPoint{byteOffset: offset, isSoftHyph: isSoftHyph})
+		}
 	}
 
 	// Try each break point, finding the last one that fits.
@@ -1657,6 +1680,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 					InlineSize: totalWidth,
 					HasHyphen:  bp.isSoftHyph,
 				})
+				line.HasContent = true
 				lb.position += totalWidth
 				line.Width = lb.position
 				lb.currentTextOffset = textStart + bp.byteOffset
@@ -1664,17 +1688,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 			}
 			// No break points at all — force entire content.
 			fullWidth := measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
-			line.Results = append(line.Results, InlineItemResult{
-				Item:       item,
-				ItemIndex:  lb.currentItemIndex,
-				TextStart:  textStart,
-				TextEnd:    textEnd,
-				InlineSize: fullWidth,
-			})
-			lb.position += fullWidth
-			line.Width = lb.position
-			lb.currentTextOffset = textEnd
-			return false
+			return lb.addWholeText(item, line, textStart, textEnd, fullWidth)
 		}
 		return true
 	}
@@ -1693,10 +1707,11 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		InlineSize: totalWidth,
 		HasHyphen:  bestIsShy,
 	})
+	line.HasContent = true
 	lb.position += totalWidth
 	line.Width = lb.position
 	lb.currentTextOffset = textStart + bestBreak
-	// A break point is inside the text: more remains.
+	// More text remains, or a soft hyphen ends the text: the line ends.
 	return true
 }
 
@@ -1887,6 +1902,21 @@ func findAutoHyphenPoints(word string) []int {
 	return points
 }
 
+// endLineBeforeText ends a line that has content before the text at
+// textStart, which breaks with settings and does not fit after that
+// content. Breaking at every character, or with an opportunity before the
+// text, the line ends before it; else it ends at its last opportunity, as
+// in breakTextAtWord. It reports false, changing nothing, when the text
+// continues a glued run that starts the line: that overflows on it.
+func (lb *LineBreaker) endLineBeforeText(line *LineInfo, textStart int, settings lineBreakSettings) bool {
+	isContinuation := settings.breakType != text.LineBreakBreakCharacter && !lb.startsAfterBreakOpportunity(textStart)
+	if isContinuation && lb.gluedRunStartsLine(line, textStart) {
+		return false
+	}
+	lb.endLineBeforeItem(line, isContinuation)
+	return true
+}
+
 // breakTextAtCharacter fills the line with text broken at the opportunities
 // of settings, whose break type is text.LineBreakBreakAll (word-break:
 // break-all, between letters but not where UAX #14 prohibits, as before a
@@ -1909,10 +1939,12 @@ func (lb *LineBreaker) breakTextAtCharacter(
 	// line.Results does not end the line before its first real content
 	// (in-tree callers never reach here with remaining<=0 and an open tag,
 	// but the keying must not drift from the placed-content model).
-	if remaining <= 0 && line.HasContent {
+	if remaining <= 0 && line.HasContent && lb.endLineBeforeText(line, textStart, settings) {
 		return true
 	}
 
+	// Taken after endLineBeforeText, which sets the shared iterator for
+	// other text.
 	it := lb.breakIterator(settings)
 	content := lb.itemsData.TextContent
 
@@ -1961,20 +1993,10 @@ func (lb *LineBreaker) breakTextAtCharacter(
 			}
 			if line.HasContent {
 				// The first segment does not fit after what is on the
-				// line. Breaking at every character, or with an
-				// opportunity before the text, the line ends before it;
-				// else it ends at its last opportunity, as in
-				// breakTextAtWord, and a glued run that starts the line
-				// overflows.
-				if settings.breakType == text.LineBreakBreakCharacter || lb.startsAfterBreakOpportunity(textStart) {
-					lb.endLineBeforeItem(line, false)
+				// line.
+				if lb.endLineBeforeText(line, textStart, settings) {
 					return true
 				}
-				if !lb.gluedRunStartsLine(line, textStart) {
-					lb.endLineBeforeItem(line, true)
-					return true
-				}
-				// Those questions set the shared iterator for other text.
 				it = lb.breakIterator(settings)
 			}
 		}
