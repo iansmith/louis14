@@ -117,7 +117,9 @@ func TestInitialOnNewlyInheritedProperty(t *testing.T) {
 		"font-optical-sizing":     "none",
 		"font-size-adjust":        "0.5",
 		"font-variant-caps":       "small-caps",
-		"text-wrap":               "balance",
+		"text-wrap-mode":          "nowrap",
+		"text-wrap-style":         "balance",
+		"white-space-collapse":    "preserve",
 		"word-wrap":               "break-word",
 	}
 	parentDecls, childDecls := "", ""

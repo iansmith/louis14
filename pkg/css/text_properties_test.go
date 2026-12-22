@@ -25,6 +25,15 @@ func textPropertyStyle(t *testing.T, property, declared string) *Style {
 // textPropertyValid maps each property to its accepted values, declared to
 // computed.
 var textPropertyValid = map[string][][2]string{
+	"white-space-collapse": {
+		{"collapse", "collapse"}, {"preserve", "preserve"},
+		{"preserve-breaks", "preserve-breaks"}, {"Break-Spaces", "break-spaces"},
+	},
+	"text-wrap-mode": {{"wrap", "wrap"}, {"NOWRAP", "nowrap"}},
+	"text-wrap-style": {
+		{"auto", "auto"}, {"balance", "balance"}, {"stable", "stable"},
+		{"pretty", "pretty"},
+	},
 	"text-justify": {
 		{"auto", "auto"}, {"none", "none"}, {"inter-word", "inter-word"},
 		{"inter-character", "inter-character"}, {"Inter-Word", "inter-word"},
@@ -88,7 +97,13 @@ var textPropertyValid = map[string][][2]string{
 }
 
 var textPropertyInvalid = map[string][]string{
-	"text-justify": {"normal", "auto none", "inter-character inter-word", "10px"},
+	"white-space-collapse": {
+		"auto", "none", "collapse preserve", "preserve preserve-breaks",
+		"delicious collapse", "5px",
+	},
+	"text-wrap-mode":  {"auto", "normal", "none", "balance", "pretty", "stable", "wrap nowrap"},
+	"text-wrap-style": {"normal", "none", "wrap", "nowrap", "balance stable"},
+	"text-justify":    {"normal", "auto none", "inter-character inter-word", "10px"},
 	"text-indent": {
 		"auto", "hanging", "each-line", "10", "10px hanging 20px",
 		"hanging 20% hanging", "each-line each-line", "10px 20px",
@@ -156,6 +171,21 @@ var textPropertyCases = map[string]struct {
 	declared string
 	want     any
 }{
+	"white-space-collapse": {
+		get:      func(s *Style) any { return s.GetWhiteSpaceCollapse() },
+		initial:  WhiteSpaceCollapseCollapse,
+		declared: "preserve", want: WhiteSpaceCollapsePreserve,
+	},
+	"text-wrap-mode": {
+		get:      func(s *Style) any { return s.GetTextWrapMode() },
+		initial:  TextWrapModeWrap,
+		declared: "nowrap", want: TextWrapModeNowrap,
+	},
+	"text-wrap-style": {
+		get:      func(s *Style) any { return s.GetTextWrapStyle() },
+		initial:  TextWrapStyleAuto,
+		declared: "balance", want: TextWrapStyleBalance,
+	},
 	"text-justify": {
 		get:      func(s *Style) any { return s.GetTextJustify() },
 		initial:  TextJustifyAuto,

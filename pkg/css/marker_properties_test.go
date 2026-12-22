@@ -51,6 +51,13 @@ func TestMarkerAllowedProperty_MissingProperties(t *testing.T) {
 		{"marker-line-break.html", "line-break", true},
 		{"marker-text-decoration-skip-ink.html", "text-decoration-skip-ink", true},
 		{"marker-text-decoration-skip-ink.html/skip-spaces", "text-decoration-skip-spaces", true},
+		// white-space and the three longhands of it and text-wrap are
+		// valid_for_marker (css_properties.json5:8261-8307 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		{"white-space/shorthand", "white-space", true},
+		{"white-space/collapse", "white-space-collapse", true},
+		{"white-space/wrap-mode", "text-wrap-mode", true},
+		{"white-space/wrap-style", "text-wrap-style", true},
 	}
 
 	for _, tc := range cases {

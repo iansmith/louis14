@@ -48,7 +48,7 @@ var inheritedNonInitialValues = map[string]string{
 	"text-shadow":                 "1px 1px red",
 	"text-transform":              "uppercase",
 	"visibility":                  "hidden",
-	"white-space":                 "pre",
+	"white-space-collapse":        "preserve",
 	"widows":                      "5",
 	"word-break":                  "break-all",
 	"word-spacing":                "3px",
@@ -103,7 +103,8 @@ var inheritedNonInitialValues = map[string]string{
 	"text-anchor":             "middle",
 	"text-underline-offset":   "2px",
 	"text-underline-position": "under",
-	"text-wrap":               "nowrap",
+	"text-wrap-mode":          "nowrap",
+	"text-wrap-style":         "balance",
 	"word-wrap":               "break-word",
 }
 
