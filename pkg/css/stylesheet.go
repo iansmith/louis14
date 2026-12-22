@@ -1337,6 +1337,9 @@ func isValidSelector(s string) bool {
 	if _, inHas := scanPseudoElements(s); inHas {
 		return false
 	}
+	if strings.ContainsAny(s, ">+~") && hasDoubledCombinator(tokenizeSelector(s)) {
+		return false
+	}
 	return !namesInvalidPseudoElement(s)
 }
 
@@ -2256,6 +2259,9 @@ func isValidComplexSelector(s string) bool {
 	// Walk compound selectors split by descendant/child/sibling combinators.
 	// We don't need a full AST — just validate each compound's tokens.
 	tokens := tokenizeSelector(s)
+	if hasDoubledCombinator(tokens) {
+		return false
+	}
 	for _, t := range tokens {
 		t = trimCSSSpace(t)
 		if t == "" || t == ">" || t == "+" || t == "~" {
@@ -3787,6 +3793,10 @@ func parseSelector(selectorStr string) Selector {
 
 	// Tokenize the selector
 	tokens := tokenizeSelector(selectorStr)
+	if hasDoubledCombinator(tokens) {
+		// Invalid: no compound, which matches no element.
+		return Selector{Raw: selectorStr}
+	}
 
 	// Build selector parts and combinators
 	currentPart := ""
@@ -3970,12 +3980,41 @@ func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (i
 	return specificity
 }
 
+// hasDoubledCombinator reports whether two written combinators come in
+// tokens, tokenizeSelector's, with no compound between them. A combinator
+// is followed by a compound (CSSSelectorParser::ConsumePartialComplexSelector,
+// reached from ConsumeComplexSelector, css_selector_parser.cc:880-889 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so such a selector is invalid.
+func hasDoubledCombinator(tokens []string) bool {
+	afterCombinator := false
+	for _, token := range tokens {
+		switch token {
+		case ">", "+", "~":
+			if afterCombinator {
+				return true
+			}
+			afterCombinator = true
+		case " ":
+		default:
+			afterCombinator = false
+		}
+	}
+	return false
+}
+
 // tokenizeSelector splits a selector into tokens (handling combinators)
 func tokenizeSelector(s string) []string {
 	tokens := make([]string, 0)
 	start := 0
 	walkTopLevel(s, func(i int) bool {
 		ch := s[i]
+		// Any whitespace token is the descendant combinator
+		// (CSSSelectorParser::ConsumeCombinator,
+		// css_selector_parser.cc:2120-2126 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if isCSSWhitespace(ch) {
+			ch = ' '
+		}
 		if ch != '>' && ch != '+' && ch != '~' && ch != ' ' {
 			return true
 		}
@@ -4145,7 +4184,20 @@ func parseSelectorPart(s string) SelectorPart {
 				return false
 			})
 			if j > i {
-				part.PseudoClasses = append(part.PseudoClasses, s[i:j])
+				// The name is an ident or function token matched ASCII
+				// case-insensitively (CSSSelectorParser::ConsumePseudo,
+				// css_selector_parser.cc:1597-1608 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): escapes
+				// resolved and lower-cased here, once, for every reader of
+				// PseudoClasses.
+				nameEnd := min(identEnd(s, i, func(c byte) bool { return c == '(' }), j)
+				pc := s[i:j]
+				// A name with an escaped parenthesis stays as written: it
+				// names no pseudo-class, and must not read as a function.
+				if name := asciiToLower(unescapeName(s[i:nameEnd])); name != s[i:nameEnd] && !strings.ContainsAny(name, "()") {
+					pc = name + s[nameEnd:j]
+				}
+				part.PseudoClasses = append(part.PseudoClasses, pc)
 			}
 			i = j
 		} else if s[i] == '[' {
