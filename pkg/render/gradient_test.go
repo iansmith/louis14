@@ -77,7 +77,7 @@ func TestParseLinearGradient_DegenerateRepeating(t *testing.T) {
 	}
 }
 
-// TestNormalizeStops_OutOfRangePreservedForExtrapolation verifies that
+// TestResolveStopPositions_OutOfRangePreservedForExtrapolation verifies that
 // out-of-range stop positions (pos < 0 or pos > lineLen) are KEPT in the
 // normalized stop list — the painter extrapolates colors outside the
 // visible region per CSS Images 3 §3.5 + §3.6. Clipping happens at the
@@ -86,7 +86,7 @@ func TestParseLinearGradient_DegenerateRepeating(t *testing.T) {
 // Blink reference: third_party/blink/renderer/core/css/css_gradient_value.cc
 // (Chromium @ 4883d11fef) — `CSSGradientValue::NormalizeAndAddStops` retains
 // stops with position < 0 and > 1; the renderer interpolates between them.
-func TestNormalizeStops_OutOfRangePreservedForExtrapolation(t *testing.T) {
+func TestResolveStopPositions_OutOfRangePreservedForExtrapolation(t *testing.T) {
 	// conic-gradient(orange -50% -25%, black -25% 25%, ...) — first stops
 	// are at fractional turns < 0. They must survive normalization.
 	stops := []gradientStop{
@@ -95,7 +95,7 @@ func TestNormalizeStops_OutOfRangePreservedForExtrapolation(t *testing.T) {
 		{r: 0, g: 0, b: 0, a: 1, pos: -0.25, posIsSet: true},
 		{r: 0, g: 0, b: 0, a: 1, pos: 0.25, posIsSet: true},
 	}
-	normalizeStops(stops, 1.0)
+	resolveStopPositions(stops, 1.0, css.NewStyle())
 	if stops[0].pos != -0.50 {
 		t.Errorf("stop[0].pos: got %v, want -0.50", stops[0].pos)
 	}
@@ -104,19 +104,11 @@ func TestNormalizeStops_OutOfRangePreservedForExtrapolation(t *testing.T) {
 	}
 }
 
-// TestResolveLhRlhInGradient_PixelSubstitution verifies that `lh` and `rlh`
-// dimension tokens inside a gradient value are substituted with their
-// resolved px equivalents at draw time.
-//
-// Blink reference: third_party/blink/renderer/core/css/css_to_length_conversion_data.cc
-// (Chromium @ 4883d11fef) — `LineHeightSize::Lh()` / `Rlh()`; we resolve at
-// the renderer rather than at the style cascade.
-func TestResolveLhRlhInGradient_PixelSubstitution(t *testing.T) {
-	// Construct a Style with font-size=50 and line-height=2 so 1lh = 100px.
-	// We can't trivially build a *css.Style here without importing the css
-	// package; nil-style passes the value through unchanged.
-	out := resolveLhRlhInGradient("radial-gradient(25px at 1lh 50px, red, green)", nil)
-	if out != "radial-gradient(25px at 1lh 50px, red, green)" {
+// TestResolveRlhInGradient_NilStyle verifies that with no element style the
+// value passes through unchanged.
+func TestResolveRlhInGradient_NilStyle(t *testing.T) {
+	out := resolveRlhInGradient("radial-gradient(25px at 1rlh 50px, red, green)", nil)
+	if out != "radial-gradient(25px at 1rlh 50px, red, green)" {
 		t.Errorf("with nil style, value must pass through unchanged: got %q", out)
 	}
 }

@@ -46,7 +46,6 @@ func TestGradientStopLengthUnits(t *testing.T) {
 		{"6pc", []float64{96}},
 		{"10vw", []float64{80}},
 		{"10vh", []float64{60}},
-		{"10cqw", []float64{80}},
 		// Two positions make two stops.
 		{"1em 3em", []float64{20, 60}},
 		{"calc(1em + 1px) calc(2em)", []float64{21, 40}},
@@ -66,9 +65,12 @@ func TestGradientStopLengthUnits(t *testing.T) {
 	}
 }
 
-// A position that is not a <length-percentage> leaves the stop unpositioned.
+// A position that is not a <length-percentage> louis14 can resolve leaves the
+// stop unpositioned. The container units are among them: css reads them as
+// viewport units, wrongly inside a query container
+// (css-images/radial-gradient-container-relative-units-001..004).
 func TestGradientStopRejectsNonLengths(t *testing.T) {
-	for _, pos := range []string{"2foo", "5", "2dppx", "96dpi", "5 ex"} {
+	for _, pos := range []string{"2foo", "5", "2dppx", "96dpi", "5 ex", "10cqw", "10CQMIN"} {
 		stops := parseColorStops("green "+pos, gradientUnitsStyle())
 		if len(stops) != 1 || stops[0].posIsSet {
 			t.Errorf("%q: got %+v, want one stop with no position", pos, stops)
@@ -125,6 +127,11 @@ func TestRadialGradientLengthSizes(t *testing.T) {
 		{"50% 25%", 100, 25},
 		{"ellipse 50px 0px", 50, 0},
 		{"circle 0em", 0, 0},
+		// With an unreadable second radius, a percentage still leaves the
+		// default size (farthest-corner).
+		{"50% 1foo", 141.42, 70.71},
+		// A container unit is unreadable: louis14 has no query containers.
+		{"50cqi 30px", 30, 30},
 	} {
 		_, _, rx, ry, _, ok, _ := parseRadialGradient(
 			"radial-gradient("+tc.config+", green, red)", 200, 100, gradientUnitsStyle())
@@ -145,6 +152,8 @@ func TestGradientLengthPositions(t *testing.T) {
 		{"left 2em", 0, 40},
 		{"2em", 40, 50},
 		{"calc(50% + 1em) 25%", 120, 25},
+		// An unreadable container unit leaves its axis centred.
+		{"50cqw 30px", 100, 30},
 	} {
 		radialX, radialY, _, _, _, radialOK, _ := parseRadialGradient(
 			"radial-gradient(at "+tc.position+", green, red)", 200, 100, gradientUnitsStyle())
