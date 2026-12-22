@@ -73,3 +73,27 @@ func TestTextAfterFallbackRunStartsAtSameOffsetInSpan(t *testing.T) {
 		t.Errorf("the text before the span is %v wide, want %v", got, want)
 	}
 }
+
+// A glyph a feature places by itself keeps its advances: palt gives "（" a
+// shorter advance and an x offset, the same wherever the glyph stands, and
+// paint applies that offset again when it shapes a box that starts with it.
+func TestSinglePositioningOffsetIsNotFolded(t *testing.T) {
+	style := makeStyle("display", "block", "font-family", "Noto Sans CJK SC", "font-size", "32px", "font-feature-settings", `"palt"`)
+	font := resolveFont(style, text.DefaultFontConfig())
+	features := text.GetFontFeatures(style)
+
+	const first, second = "あ", "（"
+	plain := font.Shape(second, nil, 32, nil).Width
+	alone := font.Shape(second, nil, 32, features).Width
+	if alone >= plain {
+		t.Fatalf("palt does not shorten %q: %v with it, %v without", second, alone, plain)
+	}
+	want := font.Shape(first, nil, 32, features).Width
+	both := font.Shape(first+second, nil, 32, features)
+	if got := advanceBefore(both, len(first)); got != want {
+		t.Errorf("%q advances %v before %q, %v alone", first, got, second, want)
+	}
+	if got := both.Width; got != want+alone {
+		t.Errorf("width %v, want %v", got, want+alone)
+	}
+}
