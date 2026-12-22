@@ -168,6 +168,15 @@ type LineInfo struct {
 	// (width_to_rewind > 0, core/layout/inline/line_breaker.cc:4096-4102 @
 	// a9f50e52, :4165-4171 @ feb46ee8).
 	spacesBeforeFloat int
+	// spacesOverflow is true when the spaces that end the line do not hang but
+	// overflow it, with no opportunity to go back to
+	// (nonOverflowingHangWidth).
+	spacesOverflow bool
+	// continuesAtStart is true when a negative start edge took a min-content
+	// line that was over back to its start, so that text goes on there
+	// (HandleOpenTag, core/layout/inline/line_breaker.cc:3955-3964 @ a9f50e52,
+	// :4024-4033 @ feb46ee8).
+	continuesAtStart bool
 	// TextAlignLastJustify is true when text-align was overridden to "justify"
 	// by the text-align-last property. Unlike text-align: justify, which falls
 	// back to start on the last line, text-align-last: justify expands even the
@@ -212,6 +221,17 @@ type LineInfo struct {
 	// this line, in order. Consumed by UpdateRubyColumnInlinePositions
 	// + RubyBlockPositionCalculator during inline layout.
 	RubyColumns []*InlineItemResultRubyColumn
+}
+
+// nonOverflowingHangWidth returns the part of the line's width that does not
+// make it overflow its opportunity: the spaces that hang, except where
+// HandleOverflow found no opportunity before them (LineInfo::SetHasOverflow,
+// core/layout/inline/line_breaker.cc:4258 @ a9f50e52, :4327 @ feb46ee8).
+func (line *LineInfo) nonOverflowingHangWidth() float64 {
+	if line.spacesOverflow {
+		return 0
+	}
+	return line.HangWidth
 }
 
 // GetTextAlign is blink::LineInfo::GetTextAlign for a ruby line
@@ -1050,6 +1070,8 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	line.Results = line.Results[:0]
 	line.trailingSpacesStart = 0
 	line.spacesBeforeFloat = 0
+	line.spacesOverflow = false
+	line.continuesAtStart = false
 	line.Width = 0
 	line.AvailableWidth = lb.availableWidth
 	line.HasForcedBreak = false
@@ -1427,6 +1449,7 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 	// cannot overflow (InlineItemsBuilder::ExitBlock, core/layout/inline/
 	// inline_items_builder.cc:1645 @ a9f50e52, :1641 @ feb46ee8).
 	endsBlock := !cssPreservesWhitespace(item.Style) && isCSSWhitespaceOnly(content[start:])
+	spacesEnd := trailingSpacesEnd(content[:item.EndOffset], start, item.Style)
 	var end int
 	trailing := remaining < 0
 	switch {
@@ -1440,6 +1463,7 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 				return true, true
 			}
 			afterCloseTag := line.Results[len(line.Results)-1].Item.Type == InlineItemCloseTag
+			trails := text.IsBreakableSpace(first) && lb.openTagsCloseAfterSpaces(line, start)
 			if start == item.StartOffset && lb.closeTagBreaksBefore(lb.currentItemIndex) {
 				// The line keeps the opportunity it has after the close tag.
 				// One collapsible space goes with it; what follows, U+3000
@@ -1448,10 +1472,9 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 					lb.currentTextOffset = start + size
 					return true, true
 				}
-			} else if text.IsBreakableSpace(first) && lb.canBreakBeforeOpenTags(line) {
-				// The spaces and the open tags before them are trailable, so
-				// nothing moves to the next line (rewindOverflow).
-				end = trailingSpacesEnd(content[:item.EndOffset], start, item.Style)
+			} else if trails && lb.canBreakBeforeOpenTags(line) {
+				// Nothing moves to the next line (rewindOverflow).
+				end = spacesEnd
 				trailing = true
 				break
 			} else if lb.rewindToBreakOpportunity(line) {
@@ -1464,19 +1487,24 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 			breakAnywhere := settings
 			breakAnywhere.breakType = text.LineBreakBreakCharacter
 			if settings.breakAnywhereIfOverflow && !afterCloseTag && lb.breakIterator(breakAnywhere).IsBreakable(start) {
+				if trails {
+					end = spacesEnd
+					trailing = true
+					break
+				}
 				lb.endLineBeforeItem(line, false)
 				return true, true
 			}
+			line.spacesOverflow = true
 		}
 		// Spaces that text follows without an opportunity (U+3000 before "!")
 		// do not end the line.
-		runEnd := trailingSpacesEnd(content[:item.EndOffset], start, item.Style)
-		if remaining > 0 || (runEnd < item.EndOffset && !lb.startsAfterBreakOpportunity(runEnd)) {
+		if remaining > 0 || (spacesEnd < item.EndOffset && !lb.startsAfterBreakOpportunity(spacesEnd)) {
 			return false, false
 		}
 		end = lb.lineEndInSpaces(item, start, start, remaining, settings)
 	case lb.endsInHangingSpaces(line, settings):
-		end = trailingSpacesEnd(content[:item.EndOffset], start, item.Style)
+		end = spacesEnd
 	default:
 		// More than spaces overflows.
 		return false, false
@@ -1528,6 +1556,34 @@ func (lb *LineBreaker) endsInTrailingSpaces(line *LineInfo) bool {
 func (lb *LineBreaker) canBreakBeforeOpenTags(line *LineInfo) bool {
 	i := trailingOpenTagsStart(line)
 	return i > 0 && lb.resultCanBreakAfter(line, i-1)
+}
+
+// openTagsCloseAfterSpaces reports whether the open tags that end the line, if
+// any, are trailable with the current item's spaces at start: they are closed
+// again before anything but spaces and floats (open_tag_count in
+// RewindOverflow, core/layout/inline/line_breaker.cc:4324-4420 @ a9f50e52,
+// :4393-4489 @ feb46ee8).
+func (lb *LineBreaker) openTagsCloseAfterSpaces(line *LineInfo, start int) bool {
+	open := len(line.Results) - trailingOpenTagsStart(line)
+	for _, item := range lb.itemsData.Items[lb.currentItemIndex:] {
+		if open == 0 {
+			return true
+		}
+		switch item.Type {
+		case InlineItemText:
+			if strings.TrimLeftFunc(lb.itemsData.TextContent[max(start, item.StartOffset):item.EndOffset], text.IsBreakableSpace) != "" {
+				return false
+			}
+		case InlineItemOpenTag:
+			open++
+		case InlineItemCloseTag:
+			open--
+		case InlineItemFloat:
+		default:
+			return false
+		}
+	}
+	return open == 0
 }
 
 // endsInHangingSpaces reports whether the line is over in all but the spaces
@@ -1982,7 +2038,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	// (LOU-883). (Forcing inclusion here instead regressed
 	// css-text-decor/text-emphasis-punctuation-1.html.)
 	isContinuation := len(line.Results) > 0 && !lb.startsAfterBreakOpportunity(textStart)
-	glueForcible := isContinuation && lb.gluedRunStartsLine(line, textStart)
+	glueForcible := isContinuation && lb.gluedRunStartsLine(line, textStart) || line.continuesAtStart && lb.position == 0
 
 	// If remaining space is effectively zero and the line already has content,
 	// don't even try to fit the first word — end the line immediately.
@@ -2707,7 +2763,11 @@ func (lb *LineBreaker) handleOpenTag(item *InlineItem, line *LineInfo) {
 
 	// Add inline-start margin + border + padding.
 	startEdge := margins.InlineStart + border.InlineStart + padding.InlineStart
+	wasPastStart := lb.position > 0
 	lb.position += startEdge
+	if lb.mode == LineBreakerMinContent && wasPastStart && lb.position <= 0 {
+		line.continuesAtStart = true
+	}
 	// The line's width follows the position, as for a close tag: an open
 	// tag that ends a line (before a forced break, where
 	// RewindTrailingOpenTags is skipped, inline/line_breaker.cc:2563-2568
