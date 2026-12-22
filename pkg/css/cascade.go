@@ -2486,8 +2486,12 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if resolveDirectionAwareProperties(finalStyle) {
 		resolvePseudoInheritKeyword(finalStyle, inheritParents)
 	}
-	// text-align: match-parent computes against the inheritance parent too.
-	applyTextAlignValue(finalStyle, pendingParent, isRootElement(node))
+	// text-align computes against the inheritance parent too. A pseudo-element
+	// is never the document element, even the root's: Blink resolves it with the
+	// PseudoElement as the element (PseudoElement::CustomStyleForLayoutObject,
+	// core/dom/pseudo_element.cc:374 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :387 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	applyTextAlignValue(finalStyle, pendingParent, false)
 	// sibling-index() / sibling-count() resolve against the originating
 	// element, before the font step (resolveTreeCountingFunctions).
 	resolveTreeCountingFunctions(node, finalStyle)
@@ -3324,10 +3328,13 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 	}
 }
 
-// applyTextAlignValue computes the text-align values that depend on parent,
-// the style inherited from (nil: the initial style). Mirrors Blink's
-// TextAlign::ApplyValue (core/css/properties/longhands/longhands_custom.cc:9819
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :10015 @
+// applyTextAlignValue finishes the computed value of text-align, against
+// parent, the style inherited from (nil: the initial style). A value var()
+// substitution leaves empty is invalid at computed-value time, so it computes
+// to the parent's value, and whitespace left around a keyword is dropped. The
+// values that depend on the parent mirror Blink's TextAlign::ApplyValue
+// (core/css/properties/longhands/longhands_custom.cc:9819 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :10015 @
 // feb46ee808abee961e9321277b70b55697d3f8ad):
 //   - match-parent and -webkit-match-parent compute to the parent's value, with
 //     start and end made left or right by the parent's direction; on the
@@ -3340,18 +3347,19 @@ func applyTextAlignValue(style, parent *Style, isRoot bool) {
 	if !ok {
 		return
 	}
-	internalCenter := false
-	// var() substitution can leave whitespace around the keyword, on this
-	// value and on the parent's.
-	switch asciiToLower(strings.Trim(value, cssWhitespace)) {
-	case "-internal-center":
-		internalCenter = true
+	trimmed := strings.Trim(value, cssWhitespace)
+	keyword := asciiToLower(trimmed)
+	switch keyword {
+	case "", "-internal-center":
 	case "match-parent", "-webkit-match-parent":
 		if isRoot {
 			style.Set("text-align", "start")
 			return
 		}
 	default:
+		if trimmed != value {
+			style.Set("text-align", trimmed)
+		}
 		return
 	}
 	if parent == nil {
@@ -3361,13 +3369,13 @@ func applyTextAlignValue(style, parent *Style, isRoot bool) {
 	if !ok {
 		computed = nonDefaultInitialValues["text-align"]
 	}
-	computed = strings.Trim(computed, cssWhitespace)
 	left, right := "left", "right"
 	if parent.GetDirection() == DirectionRTL {
 		left, right = right, left
 	}
 	switch parentKeyword := asciiToLower(computed); {
-	case internalCenter:
+	case keyword == "": // the parent's value as it is
+	case keyword == "-internal-center":
 		// -internal-center on the parent too is a th inside a th, built
 		// without the cascade having computed the outer one.
 		if parentKeyword == "start" || parentKeyword == "-internal-center" {
