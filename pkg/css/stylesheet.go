@@ -1337,6 +1337,9 @@ func isValidSelector(s string) bool {
 	if _, inHas := scanPseudoElements(s); inHas {
 		return false
 	}
+	if strings.ContainsAny(s, ">+~") && hasDoubledCombinator(tokenizeSelector(s)) {
+		return false
+	}
 	return !namesInvalidPseudoElement(s)
 }
 
@@ -2256,6 +2259,9 @@ func isValidComplexSelector(s string) bool {
 	// Walk compound selectors split by descendant/child/sibling combinators.
 	// We don't need a full AST — just validate each compound's tokens.
 	tokens := tokenizeSelector(s)
+	if hasDoubledCombinator(tokens) {
+		return false
+	}
 	for _, t := range tokens {
 		t = trimCSSSpace(t)
 		if t == "" || t == ">" || t == "+" || t == "~" {
@@ -3787,27 +3793,20 @@ func parseSelector(selectorStr string) Selector {
 
 	// Tokenize the selector
 	tokens := tokenizeSelector(selectorStr)
+	if hasDoubledCombinator(tokens) {
+		// Invalid: no compound, which matches no element.
+		return Selector{Raw: selectorStr}
+	}
 
 	// Build selector parts and combinators
 	currentPart := ""
-	// afterCombinator: a written combinator came since the last compound.
-	afterCombinator := false
 	for _, token := range tokens {
 		switch token {
 		case ">", "+", "~":
 			if currentPart != "" {
 				parts = append(parts, parseSelectorPart(currentPart))
 				currentPart = ""
-			} else if afterCombinator {
-				// A combinator is followed by a compound
-				// (CSSSelectorParser::ConsumePartialComplexSelector,
-				// reached from ConsumeComplexSelector,
-				// css_selector_parser.cc:880-889 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a second one
-				// makes the selector invalid, which matches no element.
-				return Selector{Raw: selectorStr}
 			}
-			afterCombinator = true
 			// If last combinator was a space (descendant), replace it with the explicit combinator
 			// This handles "A > B" being tokenized as ["A", " ", ">", " ", "B"]
 			comb, _ := combinatorOf(token[0])
@@ -3826,7 +3825,6 @@ func parseSelector(selectorStr string) Selector {
 			}
 		default:
 			currentPart += token
-			afterCombinator = false
 		}
 	}
 
@@ -3980,6 +3978,28 @@ func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (i
 		specificity += 1
 	}
 	return specificity
+}
+
+// hasDoubledCombinator reports whether two written combinators come in
+// tokens, tokenizeSelector's, with no compound between them. A combinator
+// is followed by a compound (CSSSelectorParser::ConsumePartialComplexSelector,
+// reached from ConsumeComplexSelector, css_selector_parser.cc:880-889 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so such a selector is invalid.
+func hasDoubledCombinator(tokens []string) bool {
+	afterCombinator := false
+	for _, token := range tokens {
+		switch token {
+		case ">", "+", "~":
+			if afterCombinator {
+				return true
+			}
+			afterCombinator = true
+		case " ":
+		default:
+			afterCombinator = false
+		}
+	}
+	return false
 }
 
 // tokenizeSelector splits a selector into tokens (handling combinators)
@@ -4172,7 +4192,9 @@ func parseSelectorPart(s string) SelectorPart {
 				// PseudoClasses.
 				nameEnd := min(identEnd(s, i, func(c byte) bool { return c == '(' }), j)
 				pc := s[i:j]
-				if name := asciiToLower(unescapeName(s[i:nameEnd])); name != s[i:nameEnd] {
+				// A name with an escaped parenthesis stays as written: it
+				// names no pseudo-class, and must not read as a function.
+				if name := asciiToLower(unescapeName(s[i:nameEnd])); name != s[i:nameEnd] && !strings.ContainsAny(name, "()") {
 					pc = name + s[nameEnd:j]
 				}
 				part.PseudoClasses = append(part.PseudoClasses, pc)

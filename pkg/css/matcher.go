@@ -146,12 +146,14 @@ type nestedSelectorKey struct {
 
 // nestedArgument is a functional pseudo-class argument (:is/:where/:not)
 // parsed into its branches, whether a branch has one of the pseudo-elements
-// matchesIsLike voids the whole list for (containsPseudoElementArg), and
-// whether a branch names any pseudo-element.
+// matchesIsLike voids the whole list for (containsPseudoElementArg),
+// whether a branch names any pseudo-element, and whether a branch is
+// invalid (it has no compound), which only a forgiving list survives.
 type nestedArgument struct {
 	branches           []Selector
 	hasPseudoElement   bool
 	namesPseudoElement bool
+	hasInvalidBranch   bool
 }
 
 // nestedArgumentKey is what a parseNestedArgument parse depends on.
@@ -175,6 +177,7 @@ func parseNestedArgument(arg string, ctx matchContext) nestedArgument {
 		if sel != "" {
 			branch := parseNestedSelectorUncached(sel, ctx.namespaces, ctx.resistDefaultNamespace && i == len(branches)-1)
 			a.namesPseudoElement = a.namesPseudoElement || branch.namesPseudoElement()
+			a.hasInvalidBranch = a.hasInvalidBranch || len(branch.Parts) == 0
 			a.branches = append(a.branches, branch)
 		}
 	}
@@ -1268,11 +1271,12 @@ func matchesIsLike(node *html.Node, arg string, ctx matchContext) bool {
 // d4ecdfed88f962439247c2ad36b8fe47805b1520). A pseudo-element in the
 // argument makes :not() invalid (it disallows them and its list is not
 // forgiving, css_selector_parser.cc:1632-1635 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it matches nothing.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it matches nothing; so does
+// a branch that is no selector.
 func checkPseudoNot(node *html.Node, arg string, ctx matchContext) bool {
 	ctx.resistDefaultNamespace = true // css_selector_parser.cc:1712 @ d4ecdfed88f9
 	parsed := parseNestedArgument(arg, ctx)
-	return !parsed.namesPseudoElement && !matchesAnyInList(node, parsed.branches, ctx)
+	return !parsed.namesPseudoElement && !parsed.hasInvalidBranch && !matchesAnyInList(node, parsed.branches, ctx)
 }
 
 // containsPseudoElementArg returns true if any selector in the list contains a
