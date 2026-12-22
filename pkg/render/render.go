@@ -612,10 +612,13 @@ func (r *Renderer) beginPaintPass(viewportW, viewportH float64) {
 // newChildRenderer returns a renderer painting into buf for an offscreen
 // effect or resource buffer (a filter source, a mask, a clip), sharing the
 // paint pass's external SVG cache, so a filter nested there fetches and
-// builds its documents once with the rest of the paint.
+// builds its documents once with the rest of the paint, and its fonts, so
+// text there is painted in the faces it was laid out in, the page's
+// @font-face faces included.
 func (r *Renderer) newChildRenderer(buf *image.RGBA) *Renderer {
 	c := NewRendererForImage(buf)
 	c.externalSVG = r.externalSVGs()
+	c.fonts = r.fonts
 	return c
 }
 
@@ -1484,7 +1487,9 @@ func outsetByReach(filter *filters.Filter, rect image.Rectangle) (image.Rectangl
 }
 
 // maxEffectBufferDimension caps an offscreen effect buffer's width and
-// height, in device pixels; a larger one paints without the effect.
+// height, in device pixels; a larger one paints without the effect, or, for
+// SVG content painted as a group or in a shader, in several buffers
+// (forEachSVGEffectBuffer).
 const maxEffectBufferDimension = 4000
 
 // effectBufferUsable reports whether an offscreen effect buffer w×h is

@@ -375,41 +375,39 @@ func (s solidColorShader) SampleAt(userX, userY float64) css.Color { return css.
 // in one colour, as for a shape's paint server (fillPathWithShader).
 func (tp *svgTextPainter) paintWithShader(shader paintShader, userBBox geometry.RectF, draw func(textshape.DrawContext)) {
 	pctx := tp.ctx
-	toDevice, buffer, ok := svgEffectBufferRect(pctx, userBBox)
-	if !ok {
-		return
-	}
-	// The shader is sampled in user space, through the matrix's affine part
-	// (svgEffectBufferRect).
-	toBuffer := geometry.Translate(float64(-buffer.Min.X), float64(-buffer.Min.Y))
-	userFromBuffer, ok := toBuffer.Compose(geometry.AffineTransformFromTransform(toDevice)).Invert()
-	if !ok {
-		return
-	}
-
-	buf := image.NewRGBA(image.Rect(0, 0, buffer.Dx(), buffer.Dy()))
-	coverage := pctx.dc.NewChildContext(buf)
-	coverage.Translate(float64(-buffer.Min.X), float64(-buffer.Min.Y))
-	multiplyDCHomography(coverage, projectiveHomography(toDevice))
-	coverage.SetColor(color.RGBA{R: 255, G: 255, B: 255, A: 255})
-	draw(coverage)
-
-	for py := 0; py < buf.Rect.Dy(); py++ {
-		for px := 0; px < buf.Rect.Dx(); px++ {
-			i := buf.PixOffset(px, py)
-			cov := buf.Pix[i+3]
-			if cov == 0 {
-				continue
-			}
-			user := userFromBuffer.MapPoint(geometry.PointF{X: float64(px) + 0.5, Y: float64(py) + 0.5})
-			c := shader.SampleAt(user.X, user.Y)
-			c.A *= float64(cov) / 255
-			pm := premultipliedRGBA(c)
-			buf.Pix[i+0], buf.Pix[i+1], buf.Pix[i+2], buf.Pix[i+3] = pm.R, pm.G, pm.B, pm.A
+	forEachSVGEffectBuffer(pctx, userBBox, func(toDevice geometry.Transform, buffer image.Rectangle) {
+		// The shader is sampled in user space, through the matrix's affine
+		// part (forEachSVGEffectBuffer).
+		toBuffer := geometry.Translate(float64(-buffer.Min.X), float64(-buffer.Min.Y))
+		userFromBuffer, ok := toBuffer.Compose(geometry.AffineTransformFromTransform(toDevice)).Invert()
+		if !ok {
+			return
 		}
-	}
-	pctx.dc.ClearPath()
-	compositeEffectBufferOnto(pctx.dc, toDevice, buf, buffer.Min.X, buffer.Min.Y)
+
+		buf := image.NewRGBA(image.Rect(0, 0, buffer.Dx(), buffer.Dy()))
+		coverage := pctx.dc.NewChildContext(buf)
+		coverage.Translate(float64(-buffer.Min.X), float64(-buffer.Min.Y))
+		multiplyDCHomography(coverage, projectiveHomography(toDevice))
+		coverage.SetColor(color.RGBA{R: 255, G: 255, B: 255, A: 255})
+		draw(coverage)
+
+		for py := 0; py < buf.Rect.Dy(); py++ {
+			for px := 0; px < buf.Rect.Dx(); px++ {
+				i := buf.PixOffset(px, py)
+				cov := buf.Pix[i+3]
+				if cov == 0 {
+					continue
+				}
+				user := userFromBuffer.MapPoint(geometry.PointF{X: float64(px) + 0.5, Y: float64(py) + 0.5})
+				c := shader.SampleAt(user.X, user.Y)
+				c.A *= float64(cov) / 255
+				pm := premultipliedRGBA(c)
+				buf.Pix[i+0], buf.Pix[i+1], buf.Pix[i+2], buf.Pix[i+3] = pm.R, pm.G, pm.B, pm.A
+			}
+		}
+		pctx.dc.ClearPath()
+		compositeEffectBufferOnto(pctx.dc, toDevice, buf, buffer.Min.X, buffer.Min.Y)
+	})
 }
 
 // paintGlyphBoxStrokeRing fills the ring between the outer rect

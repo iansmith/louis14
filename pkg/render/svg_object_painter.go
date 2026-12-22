@@ -107,19 +107,24 @@ func (op *svgObjectPainter) applyFill() svgPaintResolution {
 	if op.style == nil {
 		// Default: opaque black, fill-rule nonzero.
 		setDCColor(op.dc, css.Color{A: 1.0})
-		op.dc.SetFillRule(textshape.FillRuleWinding)
+		setDCFillRule(op.dc, nil)
 		return svgPaintResolution{mode: svgPaintSolid}
 	}
 	paint := op.style.GetFill()
 	opacity := op.style.GetFillOpacity()
 	// fill-rule applies regardless of which paint we end up using.
-	switch op.style.GetFillRule() {
-	case css.SVGFillRuleEvenOdd:
-		op.dc.SetFillRule(textshape.FillRuleEvenOdd)
-	default:
-		op.dc.SetFillRule(textshape.FillRuleWinding)
-	}
+	setDCFillRule(op.dc, op.style)
 	return op.resolvePaint(paint, opacity, true)
+}
+
+// setDCFillRule sets the draw context's fill rule from style's fill-rule;
+// a nil style takes the initial value, nonzero.
+func setDCFillRule(dc textshape.DrawContext, style *css.Style) {
+	if style != nil && style.GetFillRule() == css.SVGFillRuleEvenOdd {
+		dc.SetFillRule(textshape.FillRuleEvenOdd)
+		return
+	}
+	dc.SetFillRule(textshape.FillRuleWinding)
 }
 
 // applyStroke pushes stroke geometry parameters (stroke-width,
