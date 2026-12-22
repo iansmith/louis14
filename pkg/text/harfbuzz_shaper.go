@@ -396,12 +396,10 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 // for a font that cannot be opened.
 const unopenedAdvanceRatio = 0.6
 
-// horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
-// features; a glyph advances by its horizontal advance.
-//
-// A spacing glyph's x offset is moved into its own advance and the advance
-// of the glyph before it, when that one is a spacing glyph too, so that the
-// advances alone say where the glyph is drawn. Blink keeps the offset with
+// foldXOffsets moves the x offset of each spacing glyph of shaped into its
+// own advance and the advance of the glyph before it in glyphs, when that
+// one is a spacing glyph too, so that the advances alone say where the
+// glyph is drawn. Blink keeps the offset with
 // the glyph (shape_result.cc:1564-1567 and GlyphDataCollection's offsets_,
 // shape_result_run.h:257-294, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and draws the glyphs of a shape
@@ -413,6 +411,18 @@ const unopenedAdvanceRatio = 0.6
 // a character the font lacks. The glyph's place and the text's width are
 // unchanged; a mark keeps its zero advance and its offset is dropped, as
 // is that of a run's first glyph.
+func foldXOffsets(glyphs []ShapeResultGlyph, shaped []textshape.ShapedGlyph) {
+	for i, g := range shaped {
+		if i > 0 && g.XOffset != 0 && g.XAdvance != 0 && shaped[i-1].XAdvance != 0 {
+			offset := float64(g.XOffset) / 64.0
+			glyphs[i-1].Advance += offset
+			glyphs[i].Advance -= offset
+		}
+	}
+}
+
+// horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
+// features; a glyph advances by its horizontal advance.
 func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
 	return glyphShaper{unopenedAdvance: func(_ string, c rune) float64 {
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
@@ -432,14 +442,8 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
 		for i, g := range run.Glyphs {
 			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0}
-			// Fold a spacing glyph's x offset into the advances (see
-			// the function's comment).
-			if i > 0 && g.XOffset != 0 && g.XAdvance != 0 && run.Glyphs[i-1].XAdvance != 0 {
-				offset := float64(g.XOffset) / 64.0
-				glyphs[i-1].Advance += offset
-				glyphs[i].Advance -= offset
-			}
 		}
+		foldXOffsets(glyphs, run.Glyphs)
 		return glyphs, true
 	}}
 }
