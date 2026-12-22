@@ -95,7 +95,7 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 		{"auto", "en", "", "XX <b>II</b> YY", 4, []string{"XX II ", "YY"}},
 		{"manual", "en", "white-space:pre-wrap", "XX <b>II</b> YY", 2, []string{"XX II ", "YY"}},
 		{"manual", "en", "", "XX<b> II YY</b>", 2, []string{"XX II ", "YY"}},
-		{"manual", "en", "", "YY XX<b> YY</b>", 5, []string{"YY XX", " YY"}},
+		{"manual", "en", "", "YY XX<b> YY</b>", 5, []string{"YY XX ", "YY"}},
 		{"auto", "en", "", "YY XX<b> YY</b>", 5, []string{"YY ", "XX YY"}},
 		{"auto", "en", "", "YY XX<b>II YY</b>", 5, []string{"YY ", "XXII ", "YY"}},
 		// The line goes back to an opportunity in an earlier item.
@@ -113,8 +113,8 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 		// before a space after a close tag.
 		{"auto", "en", "white-space:pre-wrap;overflow-wrap:anywhere", "XX<b> YY</b> ZZ", 2, []string{"XX", " ", "YY ", "ZZ"}},
 		{"auto", "en", "white-space:pre-wrap;overflow-wrap:anywhere", "XX<b>I</b> <b>I!Y</b>", 3, []string{"XXI ", "I!Y"}},
-		// An open bracket ends the line before a later item's space.
-		{"manual", "en", "", "XX(<b> Y</b>", 3, []string{"XX(", " Y"}},
+		// A later item's space stays on a line that is exactly full.
+		{"manual", "en", "", "XX(<b> Y</b>", 3, []string{"XX( ", "Y"}},
 		// Text with soft hyphens.
 		{"manual", "en", "", "XX~XX III XX", 5, []string{"XX~XX ", "III ", "XX"}},
 		{"auto", "en", "", "XX~XX III XX", 5, []string{"XX~XX III ", "XX"}},
@@ -310,6 +310,21 @@ func TestBreaksAroundSpacesBetweenItems(t *testing.T) {
 		{"hyphens:auto", 2, "日日<b> </b>", 2, 1},
 		{"hyphens:auto;white-space:pre-wrap", 3, "日日 <b> </b>", 3, 1},
 		{"hyphens:auto;white-space:pre-wrap", 3, "日日 <b> </b>X", 3, 2},
+		{"hyphens:auto;white-space:pre-wrap", 2, "日日<b> </b>", 2, 2},
+		{"hyphens:auto;white-space:pre-wrap", 2, "<X>XX</X><b> </b>", 2, 1},
+		{"hyphens:auto;white-space:pre-wrap", 2, "X<X>XX</X><b> </b>", 2, 2},
+		{"hyphens:auto;white-space:pre-wrap", 3, "X<X>XX</X><b> </b>", 3, 1},
+		{"hyphens:auto", 4, "日XXI<b> </b><X>XX</X>", 4, 2},
+
+		// After a word too long for the line, U+3000 of the next item hangs
+		// with the spaces (HandleOverflow leaves the line in kTrailing,
+		// core/layout/inline/line_breaker.cc:4284-4287 @ a9f50e52, :4353-4356
+		// @ feb46ee8). In the word's own item it does not.
+		{"", 3, "XXXX <b>I</b>", 3, 1},
+		{"", 3, "XXXX<b> </b>I", 3, 1},
+		{"white-space:pre-wrap", 3, "XXXX <b>I</b>", 3, 1},
+		{"", 3, "ZZ XXXX <b>I</b>", 3, 2},
+		{"", 3, "XXXX I", 3, 2},
 	})
 }
 
@@ -324,6 +339,7 @@ func TestBreaksAroundSpacesAndOutOfFlow(t *testing.T) {
 		{"", 3, "日日<A><N>YYY</N>", 3, 2},
 		{"white-space:pre-wrap", 3, "日日  <A> ", 3, 2},
 		{"white-space:pre-wrap", 3, "日日 <b> </b><A> ", 3, 2},
+		{"", 3, "XXXX <A>I", 3, 2},
 	})
 }
 
@@ -336,6 +352,20 @@ func TestBreaksAroundSpacesAndFloats(t *testing.T) {
 		{"", 3, "日日<b> </b><F><N>YYY</N>", 3, 3},
 		// The line stays beside the float when only its spaces do not fit.
 		{"", 3, "<F>XXI", 3, 1},
+		{"", 3, "<F><div>XXI</div>", 3, 1},
+		{"", 3, "<F><div>XXI</div>I", 3, 2},
+		{"", 3, "XXXX <F>I", 3, 1},
+		// The float took the room of the spaces, and the text before them still
+		// ends the line there (HandleOverflow breaks the text again,
+		// core/layout/inline/line_breaker.cc:4128-4174 @ a9f50e52, :4197-4243
+		// @ feb46ee8).
+		{"", 4, "<X>XX</X>X <F><N>YYY</N>", 4, 2},
+		{"", 4, "<b>日日</b>X <F><N>YYY</N>", 4, 2},
+		// A float as wide as the block goes below the last line, and adds no
+		// line of its own.
+		{"", 1, "X<F>", 1, 1},
+		{"", 1, "日日<F>", 1, 2},
+		{"", 1, "XX<br><F>", 1, 1},
 	})
 }
 
