@@ -4532,6 +4532,12 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
 	return true
 }
 
+// fontResetOnlyLonghands are the longhands of font, the font-variant ones
+// aside, that no value of it can give a value.
+var fontResetOnlyLonghands = slices.DeleteFunc(slices.Clone(shorthandLonghands["font"]), func(lh string) bool {
+	return slices.Contains(fontSerialized, lh) || slices.Contains(shorthandLonghands["font-variant"], lh)
+})
+
 // expandFontProperty expands the font shorthand.
 // Format: [style] [variant] [weight] size[/line-height] family[, family...]
 //
@@ -4548,25 +4554,32 @@ func expandFontProperty(style *Style, value string) {
 		token := stream.Peek()
 		return stream.StringRangeAt(token.start, token.end-token.start)
 	}
-	// font resets every font-variant longhand to normal; its value can set
-	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
-	// properties/shorthands/shorthands_custom.cc:3163-3229 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	resetFontVariant := func() {
+	// font resets the longhands its value cannot set, and every font-variant
+	// longhand, of which the value can set font-variant-caps alone, to
+	// small-caps (ConsumeFont, core/css/properties/shorthands/
+	// shorthands_custom.cc:3163-3229 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3283-3349 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). The others are set to the
+	// initial keyword, which the cascade computes and CSSOM serialization
+	// leaves out.
+	resetLonghands := func() {
 		for _, lh := range shorthandLonghands["font-variant"] {
 			style.Set(lh, "normal")
+		}
+		for _, lh := range fontResetOnlyLonghands {
+			style.Set(lh, "initial")
 		}
 	}
 	state := stream.Save()
 	first := peek()
 	consumeComponentText(stream)
 	if stream.AtEnd() {
-		// A system font: only the font-variant longhands, which a pending
-		// system font value leaves at normal, are set (ConsumeSystemFont,
+		// A system font: only the longhands a pending system font value
+		// leaves at their initial value are set (ConsumeSystemFont,
 		// shorthands_custom.cc:3081-3092 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if isSystemFontKeyword(asciiToLower(first)) {
-			resetFontVariant()
+			resetLonghands()
 		}
 		return
 	}
@@ -4637,7 +4650,7 @@ func expandFontProperty(style *Style, value string) {
 	style.Set("font-size", size)
 	style.Set("line-height", lineHeight)
 	style.Set("font-family", strings.TrimRight(family, cssWhitespace))
-	resetFontVariant()
+	resetLonghands()
 	if smallCaps {
 		style.Set("font-variant-caps", "small-caps")
 	}

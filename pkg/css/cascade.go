@@ -1075,15 +1075,17 @@ func (r *revertLayerResolver) recordSubstitution(prop, value string) {
 // Otherwise only the pending substitutions a var() shorthand in a keyframe
 // leaves are resolved. parent and lastLayer are resolveSubstitutedKeywords's.
 func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style, lastLayer allShorthandRevertSnapshot) {
-	if !r.restoreAnimatedSubstitutions() {
+	if r.restoreAnimatedSubstitutions() {
+		r.resolveSubstitutedKeywords(parent, lastLayer)
+		// What was just replaced may hold `initial`, `unset`, `revert` or
+		// `revert-layer`. `inherit` is resolved later, as the cascade's.
+		resolveCSSWideKeywordsOf(r.style, r.substituted, r.origin, lastLayer)
+		computeLegacyKeywords(r.style, parent)
+	} else {
 		r.resolvePendingSubstitutions(parent)
-		return
 	}
-	r.resolveSubstitutedKeywords(parent, lastLayer)
-	// What was just replaced may hold `initial`, `unset`, `revert` or
-	// `revert-layer`. `inherit` is resolved later, as the cascade's.
-	resolveCSSWideKeywordsOf(r.style, r.substituted, r.origin, lastLayer)
-	computeLegacyKeywords(r.style, parent)
+	// So may a keyframe value with no underlying value to stand in for it.
+	resolveCSSWideKeywordsOf(r.style, r.style.activeInterpolationsForAnimations, r.origin, lastLayer)
 }
 
 // restoreAnimatedSubstitutions reports whether an animation animates a
