@@ -10,11 +10,19 @@ import (
 
 // Traversal property methods on elementAccessor
 
-func (e *elementAccessor) firstChild() goja.Value {
-	if len(e.node.Children) == 0 {
-		return goja.Null()
+// firstChild returns node's first child, nil when it has none.
+func firstChild(node *html.Node) *html.Node {
+	if len(node.Children) == 0 {
+		return nil
 	}
-	return e.ctx.elementProxy(e.node.Children[0])
+	return node.Children[0]
+}
+
+func (e *elementAccessor) firstChild() goja.Value {
+	if first := firstChild(e.node); first != nil {
+		return e.ctx.elementProxy(first)
+	}
+	return goja.Null()
 }
 
 func (e *elementAccessor) lastChild() goja.Value {
