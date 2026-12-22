@@ -1,0 +1,121 @@
+package layout
+
+import (
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+)
+
+// collectedTextForTest returns the text content collected for a block
+// holding content as its one text node.
+func collectedTextForTest(t *testing.T, content string) string {
+	t.Helper()
+	div := makeNode("div", makeTextNode(content))
+	return collectForNodes(t, div, map[*html.Node]*css.Style{div: makeStyle("display", "block")}).TextContent
+}
+
+// White-space collapsing takes space, LF, tab and CR only
+// (Character::IsCollapsibleSpace, platform/text/character.h:150-153 @
+// a9f50e52, which InlineItemsBuilder::AppendCollapseWhitespace tests,
+// core/layout/inline/inline_items_builder.cc:508-648 @ a9f50e52). U+3000,
+// U+2003 and U+00A0 are ordinary characters to it: runs of them stay, and
+// they do not merge with a collapsible space beside them.
+func TestOtherSpacesAreNotCollapsed(t *testing.T) {
+	for _, r := range "\u3000\u2003\u00A0" {
+		sp := string(r)
+		for _, content := range []string{"X" + sp + sp + "X", sp + "X", "X" + sp, "X" + sp + " " + sp + "X"} {
+			if got := collectedTextForTest(t, content); got != content {
+				t.Errorf("text content of %q = %q, want it unchanged", content, got)
+			}
+		}
+	}
+	// The collapsible spaces around them still collapse to one.
+	if got := collectedTextForTest(t, "X \t\u3000 \n X"); got != "X \u3000 X" {
+		t.Errorf("text content = %q, want %q", got, "X \u3000 X")
+	}
+}
+
+// Each U+3000 or U+2003 of a run takes its advance. One that starts the
+// line is not skipped as a leading collapsible space is
+// (LineBreaker::HandleText skips leading spaces only for IsBreakableSpace,
+// core/layout/inline/line_breaker.cc:186-188 and :1336-1351 @ a9f50e52),
+// and a U+2003 or U+00A0 that ends the line is not removed as a trailing
+// collapsible space is (U+3000 hangs there: see
+// TestHangingSpaceIsSpaceOrIdeographicSpace).
+func TestOtherSpacesKeepTheirAdvance(t *testing.T) {
+	x, xx := singleItemWidth(t, "X"), singleItemWidth(t, "XX")
+	for _, r := range "\u3000\u2003\u00A0" {
+		sp := string(r)
+		one := singleItemWidth(t, "X"+sp+"X")
+		advance := one - xx
+		if advance <= 0 {
+			t.Fatalf("%U: advance %v, want > 0", r, advance)
+		}
+		if got := singleItemWidth(t, "X"+sp+sp+"X") - one; got != advance {
+			t.Errorf("%U: the second of two adds %v, want its advance %v", r, got, advance)
+		}
+		if got := singleItemWidth(t, sp+"X") - x; got != advance {
+			t.Errorf("%U at the line start adds %v, want its advance %v", r, got, advance)
+		}
+		if got := singleItemWidth(t, "X"+sp) - x; r != '\u3000' && got != advance {
+			t.Errorf("%U at the line end adds %v, want its advance %v", r, got, advance)
+		}
+	}
+}
+
+// Text that holds only U+3000, U+2003 or U+00A0 is content: between two
+// blocks it gets an anonymous block, and alone in a block it gives the
+// block inline content. Only text of collapsible white space is left out:
+// Text::TextLayoutObjectIsNeeded makes a LayoutText for any text that is
+// not ContainsOnlyWhitespaceOrEmpty (core/dom/text.cc:294-295 @ a9f50e52;
+// CharacterData::ContainsOnlyWhitespaceOrEmpty, core/dom/character_data.cc:
+// 185-187 @ a9f50e52, asks the string, whose white space is ASCII only).
+func TestTextOfOtherSpacesIsNotDropped(t *testing.T) {
+	block := makeStyle("display", "block", "font-size", "16px")
+	// anonymousBlocks counts the anonymous blocks made for content between
+	// two blocks.
+	anonymousBlocks := func(content string) (n int) {
+		p1 := makeNode("p", makeTextNode("a"))
+		p2 := makeNode("p", makeTextNode("b"))
+		div := makeNode("div", p1, makeTextNode(content), p2)
+		tree := buildTestTree(div, map[*html.Node]*css.Style{div: block, p1: block, p2: block})
+		for _, child := range tree.Children() {
+			if child.IsAnonymous() && !child.IsText() {
+				n++
+			}
+		}
+		return n
+	}
+	for _, sp := range []string{"\u3000", "\u2003", "\u00A0", "\u3000\u3000", " \u3000 "} {
+		if n := anonymousBlocks(sp); n != 1 {
+			t.Errorf("%q between two blocks: %d anonymous blocks, want 1", sp, n)
+		}
+		alone := makeNode("div", makeTextNode(sp))
+		aloneTree := buildTestTree(alone, map[*html.Node]*css.Style{alone: block})
+		if !hasOnlyInlineChildren(aloneTree) {
+			t.Errorf("a block holding only %q has no inline content", sp)
+		}
+	}
+	// Collapsible white space between two blocks still gets no box.
+	if n := anonymousBlocks(" \n\t "); n != 0 {
+		t.Errorf("collapsible white space between two blocks: %d anonymous blocks, want 0", n)
+	}
+}
+
+// At the end of a line a space and the ideographic space hang; no other
+// space separator does (IsHangingSpace, core/layout/inline/line_info.cc:
+// 17-19 @ a9f50e52, with Character::IsOtherSpaceSeparator,
+// platform/text/character.h:155-158 @ a9f50e52).
+func TestHangingSpaceIsSpaceOrIdeographicSpace(t *testing.T) {
+	for _, r := range " \u3000" {
+		if !isHangingSpace(r) {
+			t.Errorf("isHangingSpace(%U) = false, want true", r)
+		}
+	}
+	for _, r := range "\u2003\u00A0\u1680\u2009X" {
+		if isHangingSpace(r) {
+			t.Errorf("isHangingSpace(%U) = true, want false", r)
+		}
+	}
+}
