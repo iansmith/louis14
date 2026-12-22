@@ -77,7 +77,7 @@ func TestParseLinearGradient_DegenerateRepeating(t *testing.T) {
 	}
 }
 
-// TestNormalizeStops_OutOfRangePreservedForExtrapolation verifies that
+// TestResolveStopPositions_OutOfRangePreservedForExtrapolation verifies that
 // out-of-range stop positions (pos < 0 or pos > lineLen) are KEPT in the
 // normalized stop list — the painter extrapolates colors outside the
 // visible region per CSS Images 3 §3.5 + §3.6. Clipping happens at the
@@ -86,7 +86,7 @@ func TestParseLinearGradient_DegenerateRepeating(t *testing.T) {
 // Blink reference: third_party/blink/renderer/core/css/css_gradient_value.cc
 // (Chromium @ 4883d11fef) — `CSSGradientValue::NormalizeAndAddStops` retains
 // stops with position < 0 and > 1; the renderer interpolates between them.
-func TestNormalizeStops_OutOfRangePreservedForExtrapolation(t *testing.T) {
+func TestResolveStopPositions_OutOfRangePreservedForExtrapolation(t *testing.T) {
 	// conic-gradient(orange -50% -25%, black -25% 25%, ...) — first stops
 	// are at fractional turns < 0. They must survive normalization.
 	stops := []gradientStop{
@@ -95,7 +95,7 @@ func TestNormalizeStops_OutOfRangePreservedForExtrapolation(t *testing.T) {
 		{r: 0, g: 0, b: 0, a: 1, pos: -0.25, posIsSet: true},
 		{r: 0, g: 0, b: 0, a: 1, pos: 0.25, posIsSet: true},
 	}
-	normalizeStops(stops, 1.0)
+	resolveStopPositions(stops, 1.0, css.NewStyle())
 	if stops[0].pos != -0.50 {
 		t.Errorf("stop[0].pos: got %v, want -0.50", stops[0].pos)
 	}

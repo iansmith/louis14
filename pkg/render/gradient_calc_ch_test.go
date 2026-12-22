@@ -1,11 +1,8 @@
 package render
 
 import (
-	"image"
 	"image/color"
 	"testing"
-
-	"mazarin/textshape"
 
 	"louis14/pkg/css"
 )
@@ -32,9 +29,7 @@ func TestGradientMathUsesElementConversionData(t *testing.T) {
 		// Circle centre at calc(10% + 2ch) = 50px: (50,50) is inside.
 		{"radial centre", "radial-gradient(circle 5px at calc(10% + 2ch) 50%, red 99%, blue 100%)", 50, 50},
 	} {
-		target := image.NewRGBA(image.Rect(0, 0, 100, 100))
-		r := &Renderer{dc: textshape.NewDrawContextForImage(target, newProvider()), target: target}
-		r.drawGradient(tc.grad, 0, 0, 100, 100, style)
+		target := paintGradient(tc.grad, style)
 		if got := target.RGBAAt(tc.x, tc.y); !approxColor(got, red, 8) {
 			t.Errorf("%s: pixel (%d,%d) = %v, want red", tc.name, tc.x, tc.y, got)
 		}

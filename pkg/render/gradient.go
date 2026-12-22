@@ -42,13 +42,8 @@ func parseLinearGradient(val string, style *css.Style) (direction gradientDirect
 	} else {
 		return gradientDirection{}, nil, false, false
 	}
-	inner := val[prefixLen:]
-	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
-		inner = inner[:idx]
-	}
-	inner = strings.TrimSpace(inner)
 
-	args := css.SplitTopLevelCommas(inner)
+	args := gradientArguments(val, prefixLen)
 	if len(args) == 0 {
 		return gradientDirection{}, nil, false, false
 	}
@@ -114,6 +109,20 @@ func parseLinearGradient(val string, style *css.Style) (direction gradientDirect
 	return direction, stops, true, repeating
 }
 
+// gradientArguments splits the arguments of a gradient function whose name and
+// "(" are the first prefixLen bytes of val. Every CSS white space becomes a
+// space, so that whatever splits or matches on " " reads a line break or a tab
+// as the tokenizer does.
+func gradientArguments(val string, prefixLen int) []string {
+	inner := val[prefixLen:]
+	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
+		inner = inner[:idx]
+	}
+	return css.SplitTopLevelCommas(cssWhitespaceToSpace.Replace(inner))
+}
+
+var cssWhitespaceToSpace = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ", "\f", " ")
+
 // resolveStopColor resolves a color stop's <color> into a stop carrying that
 // color (position unset). currentcolor — bare, or referenced inside a color
 // function such as color-mix() — resolves against the element's
@@ -155,32 +164,20 @@ func parseColorStops(s string, style *css.Style) []gradientStop {
 		return []gradientStop{base}
 	}
 
-	// Math functions cover the whole position token (a calc/min/max/clamp
-	// call is one token even though strings.Fields would split inside it).
-	// Handle the single-position calc case before falling through to the
-	// fields-based two-token split.
-	if css.IsMathFunction(posStr) {
-		base.calcExpr = posStr
-		base.posIsSet = true
-		return []gradientStop{base}
-	}
-
-	// Try to split posStr into two position tokens. We split on whitespace
-	// and accept either one or two tokens; anything else falls back to
-	// treating the whole token as a single position (existing behavior).
+	// One position, or two making two stops; anything else leaves the stop
+	// unpositioned.
 	posTokens := splitStopPositionTokens(posStr)
-	if len(posTokens) == 2 {
-		s1, ok1 := singleStopFromToken(base, posTokens[0])
-		s2, ok2 := singleStopFromToken(base, posTokens[1])
+	switch len(posTokens) {
+	case 1:
+		if stop, ok := singleStopFromToken(base, posTokens[0], style); ok {
+			return []gradientStop{stop}
+		}
+	case 2:
+		s1, ok1 := singleStopFromToken(base, posTokens[0], style)
+		s2, ok2 := singleStopFromToken(base, posTokens[1], style)
 		if ok1 && ok2 {
 			return []gradientStop{s1, s2}
 		}
-	}
-
-	if pos, ok, isPct := parseStopPosition(posStr); ok {
-		base.pos = pos
-		base.posIsSet = true
-		base.isPercent = isPct
 	}
 	return []gradientStop{base}
 }
@@ -216,23 +213,58 @@ func splitStopPositionTokens(s string) []string {
 }
 
 // singleStopFromToken builds a gradientStop from a base color and a single
-// position token (which may be a calc/min/max/clamp call or a plain value).
-func singleStopFromToken(base gradientStop, tok string) (gradientStop, bool) {
-	tok = strings.TrimSpace(tok)
+// position token. A length resolves here; a percentage or a math function
+// (which may hold one) waits for the gradient line's length
+// (resolveStopPositions). As CSSGradientValue::AddStops
+// (core/css/css_gradient_value.cc:695-720 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func singleStopFromToken(base gradientStop, tok string, style *css.Style) (gradientStop, bool) {
+	s := base
+	s.posIsSet = true
 	if css.IsMathFunction(tok) {
-		s := base
 		s.calcExpr = tok
-		s.posIsSet = true
 		return s, true
 	}
-	if pos, ok, isPct := parseStopPosition(tok); ok {
-		s := base
-		s.pos = pos
-		s.posIsSet = true
-		s.isPercent = isPct
+	if pct, ok := css.ParsePercentage(tok); ok {
+		s.pos, s.isPercent = pct, true
+		return s, true
+	}
+	if px, ok := resolveGradientLength(tok, style); ok {
+		s.pos = px
 		return s, true
 	}
 	return gradientStop{}, false
+}
+
+// resolveGradientLength resolves a <length> of a gradient through the
+// element's conversion data. GetLengthForVal also reads a <resolution>, for
+// media queries, so ConsumeLength decides what is a length. css reads the
+// container units as viewport units, which is right only outside a query
+// container, and louis14 cannot tell here: they stay unresolved.
+func resolveGradientLength(tok string, style *css.Style) (float64, bool) {
+	if hasContainerUnit(tok) || css.ConsumeLength(css.NewCSSParserTokenStream(tok), css.ValueRangeAll) == nil {
+		return 0, false
+	}
+	return style.GetLengthForVal(tok)
+}
+
+// hasContainerUnit reports whether a length or a math function uses a
+// container unit: of what they can spell, only cqw, cqi and the like hold
+// "cq".
+func hasContainerUnit(tok string) bool {
+	return strings.Contains(strings.ToLower(tok), "cq")
+}
+
+// resolveGradientLengthPercentage resolves a <length-percentage> of a
+// gradient, percentages of percentBase.
+func resolveGradientLengthPercentage(tok string, percentBase float64, style *css.Style) (float64, bool) {
+	if css.IsMathFunction(tok) {
+		return style.EvalMathWithBase(tok, percentBase)
+	}
+	if pct, ok := css.ParsePercentage(tok); ok {
+		return pct / 100 * percentBase, true
+	}
+	return resolveGradientLength(tok, style)
 }
 
 // parseColorStop parses a single color stop like "green 25px", "red 50%",
@@ -247,30 +279,12 @@ func parseColorStop(s string, style *css.Style) (gradientStop, bool) {
 	return stops[0], true
 }
 
-// parseStopPosition parses "25px", "50%", "0" as a stop position.
-// For percentage values, returns the percentage (0-100) and isPercent=true.
-// For pixel values, returns the pixel value and isPercent=false.
-func parseStopPosition(s string) (pos float64, ok bool, isPercent bool) {
-	s = strings.TrimSpace(s)
-	if s == "0" {
-		return 0, true, false
-	}
-	if strings.HasSuffix(s, "px") {
-		if f, err := strconv.ParseFloat(strings.TrimSuffix(s, "px"), 64); err == nil {
-			return f, true, false
-		}
-	}
-	if strings.HasSuffix(s, "%") {
-		if f, err := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64); err == nil {
-			return f, true, true
-		}
-	}
-	return 0, false, false
-}
-
-// resolveStopPositions fills in unspecified stop positions by interpolation.
-// Math-function stops resolve through style's (non-nil) conversion data, as
-// Blink resolves gradient lengths with the element's
+// resolveStopPositions resolves the stops of a gradient line of lineLen
+// (CSS Images 3 §3.4): percentages and math functions, then the unspecified
+// positions by interpolation, then the monotonic clamp. Stops outside
+// [0, lineLen] are kept, for the painter to extrapolate. Math-function stops
+// resolve through style's (non-nil) conversion data, as Blink resolves
+// gradient lengths with the element's
 // CSSToLengthConversionData (core/css/css_to_length_conversion_data.cc:
 // 117-126 @ 5992657f556bcd9d207a4aca187488462f027cab).
 func resolveStopPositions(stops []gradientStop, lineLen float64, style *css.Style) {
@@ -856,66 +870,6 @@ func (r *Renderer) drawGradient(gradVal string, x, y, w, h float64, style *css.S
 	}
 }
 
-// normalizeStops applies CSS Images 3 §3.5 + §3.6 color-stop normalization
-// to a list of stops: monotonic-clamp, distribute-unspecified, fill-end-stops.
-// Positions are interpreted as gradient-line offsets in pixels (already
-// resolved against any axis length). Out-of-range stops (pos < 0 or
-// pos > lineLen) are LEFT in the normalized list so the painter can
-// extrapolate; only the visible region is clipped at draw time.
-//
-// Blink reference: third_party/blink/renderer/core/css/css_gradient_value.cc
-// (Chromium @ 4883d11fef) — `CSSGradientValue::AddStops` calls
-// `NormalizeAndAddStops` which performs the same monotonic clamp + span
-// resolution.
-func normalizeStops(stops []gradientStop, lineLen float64) {
-	if len(stops) == 0 {
-		return
-	}
-	// Resolve percentages first.
-	for i := range stops {
-		if stops[i].posIsSet && stops[i].isPercent {
-			stops[i].pos = stops[i].pos / 100.0 * lineLen
-			stops[i].isPercent = false
-		}
-	}
-	if !stops[0].posIsSet {
-		stops[0].pos = 0
-		stops[0].posIsSet = true
-	}
-	n := len(stops)
-	if !stops[n-1].posIsSet {
-		stops[n-1].pos = lineLen
-		stops[n-1].posIsSet = true
-	}
-	// Fill intermediate stops by linear interpolation between surrounding
-	// positioned stops. CSS Images 3 §3.5.2.
-	i := 1
-	for i < n-1 {
-		if stops[i].posIsSet {
-			i++
-			continue
-		}
-		j := i + 1
-		for j < n && !stops[j].posIsSet {
-			j++
-		}
-		start := stops[i-1].pos
-		end := stops[j].pos
-		count := j - (i - 1)
-		for k := i; k < j; k++ {
-			stops[k].pos = start + (end-start)*float64(k-(i-1))/float64(count)
-			stops[k].posIsSet = true
-		}
-		i = j
-	}
-	// Monotonic clamp: enforce non-decreasing positions.
-	for k := 1; k < n; k++ {
-		if stops[k].pos < stops[k-1].pos {
-			stops[k].pos = stops[k-1].pos
-		}
-	}
-}
-
 // parseRadialGradient parses radial-gradient(...) / repeating-radial-gradient(...).
 // Returns center (cx, cy), radii (rx, ry), the stop list (raw, pre-normalization),
 // the repeating flag, and ok.
@@ -934,25 +888,10 @@ func parseRadialGradient(val string, boxW, boxH float64, style *css.Style) (cx, 
 	} else {
 		return 0, 0, 0, 0, nil, false, false
 	}
-	inner := val[prefixLen:]
-	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
-		inner = inner[:idx]
-	}
-	inner = strings.TrimSpace(inner)
-	args := css.SplitTopLevelCommas(inner)
+	args := gradientArguments(val, prefixLen)
 	if len(args) < 2 {
 		return 0, 0, 0, 0, nil, false, false
 	}
-
-	// Defaults: ellipse, farthest-corner, center.
-	shape := "ellipse"
-	size := "farthest-corner"
-	cxFrac := 0.5
-	cyFrac := 0.5
-	cxPx := math.NaN()
-	cyPx := math.NaN()
-	rxExplicit := 0.0
-	ryExplicit := 0.0
 
 	first := strings.TrimSpace(args[0])
 	stopsStart := 0
@@ -960,17 +899,9 @@ func parseRadialGradient(val string, boxW, boxH float64, style *css.Style) (cx, 
 	// color stop. Try to detect by looking for shape/size keywords or
 	// length-only tokens and "at <position>".
 	configPart, posPart := splitOnAtKeyword(first)
-	parsedConfig := false
-	if configPart != "" {
-		if parseRadialConfigPart(configPart, &shape, &size, &rxExplicit, &ryExplicit) {
-			parsedConfig = true
-		}
-	}
-	if posPart != "" {
-		parseRadialPositionPart(posPart, boxW, boxH, &cxFrac, &cyFrac, &cxPx, &cyPx, style)
-		parsedConfig = true
-	}
-	if parsedConfig {
+	cx, cy = parseRadialPositionPart(posPart, boxW, boxH, style)
+	rx, ry, parsedConfig := parseRadialConfigPart(configPart, cx, cy, boxW, boxH, style)
+	if parsedConfig || posPart != "" {
 		stopsStart = 1
 	}
 
@@ -986,29 +917,6 @@ func parseRadialGradient(val string, boxW, boxH float64, style *css.Style) (cx, 
 	}
 	if len(stops) < 2 {
 		return 0, 0, 0, 0, nil, false, false
-	}
-
-	// Resolve center to px.
-	if !math.IsNaN(cxPx) {
-		cx = cxPx
-	} else {
-		cx = cxFrac * boxW
-	}
-	if !math.IsNaN(cyPx) {
-		cy = cyPx
-	} else {
-		cy = cyFrac * boxH
-	}
-
-	// Resolve radii.
-	if rxExplicit > 0 {
-		rx = rxExplicit
-		ry = ryExplicit
-		if ry == 0 {
-			ry = rx
-		}
-	} else {
-		rx, ry = computeRadialRadii(shape, size, cx, cy, boxW, boxH)
 	}
 
 	return cx, cy, rx, ry, stops, true, repeating
@@ -1029,78 +937,97 @@ func splitOnAtKeyword(s string) (config, pos string) {
 }
 
 // parseRadialConfigPart parses the shape/size/explicit-radii portion of a
-// radial-gradient first argument (i.e. the part before " at ").
-// Returns true if any shape/size/length was consumed.
-func parseRadialConfigPart(config string, shape, size *string, rx, ry *float64) bool {
-	tokens := strings.Fields(config)
-	if len(tokens) == 0 {
-		return false
-	}
-	sizeKw := map[string]bool{
-		"closest-side":    true,
-		"farthest-side":   true,
-		"closest-corner":  true,
-		"farthest-corner": true,
-	}
+// radial-gradient first argument (i.e. the part before " at ") into the radii
+// of the ending shape centred at (cx, cy) in the boxW x boxH box. With
+// nothing to read, those are the default ellipse to the farthest corner.
+// matched reports that a shape, size or length was consumed.
+func parseRadialConfigPart(config string, cx, cy, boxW, boxH float64, style *css.Style) (rx, ry float64, matched bool) {
+	shape, size := "ellipse", "farthest-corner"
 	var lengthTokens []string
-	hasShapeOrSize := false
-	// We accumulate any unrecognized dimension tokens (e.g. `50cqi`, `50em`
-	// at a render that doesn't resolve those) as "unknown length" so the
-	// caller can fall back to a size keyword rather than misinterpreting
-	// the syntax. This mirrors Blink's behavior of dropping unresolvable
-	// units to the size-keyword default rather than rejecting the gradient.
+	// A dimension of a unit that does not resolve is counted, so that a
+	// size keyword applies rather than a misreading of the syntax.
 	unknownLengths := 0
-	for _, tok := range tokens {
+tokens:
+	for _, tok := range splitStopPositionTokens(config) {
 		switch {
-		case tok == "circle":
-			*shape = "circle"
-			hasShapeOrSize = true
-		case tok == "ellipse":
-			*shape = "ellipse"
-			hasShapeOrSize = true
-		case sizeKw[tok]:
-			*size = tok
-			hasShapeOrSize = true
-		case strings.HasSuffix(tok, "px") || strings.HasSuffix(tok, "%"):
+		case tok == "circle" || tok == "ellipse":
+			shape = tok
+			matched = true
+		case tok == "closest-side" || tok == "farthest-side" ||
+			tok == "closest-corner" || tok == "farthest-corner":
+			size = tok
+			matched = true
+		case isRadiusToken(tok, style):
 			lengthTokens = append(lengthTokens, tok)
-			hasShapeOrSize = true
-		default:
-			if _, err := strconv.ParseFloat(tok, 64); err == nil {
-				lengthTokens = append(lengthTokens, tok+"px")
-				hasShapeOrSize = true
-			} else if isDimensionLikeToken(tok) {
-				// Looks like a dimension we don't resolve (cqi, cqh, em,
-				// etc.). Count it but don't append; we'll fall back to a
-				// keyword shape if no resolved length is present.
-				unknownLengths++
-				hasShapeOrSize = true
-			} else {
-				if !hasShapeOrSize {
-					return false
-				}
-			}
+			matched = true
+		case isDimensionLikeToken(tok) || css.IsMathFunction(tok):
+			unknownLengths++
+			matched = true
+		case !matched:
+			break tokens // not a shape or size: a color stop
 		}
 	}
-	if len(lengthTokens) == 1 && unknownLengths == 0 {
-		*shape = "circle"
-		*size = ""
-		*rx = parseRadialLength(lengthTokens[0])
-		*ry = *rx
-	} else if len(lengthTokens) == 1 && unknownLengths >= 1 {
-		// One resolved + one unresolved length: fall back to using the
-		// resolved length on both axes so the gradient still has a
-		// reasonable shape. Best-effort; the true intent would require
-		// resolving the unresolvable unit (container query, etc.).
-		*size = ""
-		*rx = parseRadialLength(lengthTokens[0])
-		*ry = *rx
-	} else if len(lengthTokens) == 2 {
-		*shape = "ellipse"
-		*size = ""
-		*rx = parseRadialLength(lengthTokens[0])
-		*ry = parseRadialLength(lengthTokens[1])
+	switch len(lengthTokens) {
+	case 1:
+		// Beside an unresolved second length, the shape stays and the
+		// resolved one serves both axes.
+		if unknownLengths == 0 {
+			shape = "circle"
+		}
+		size = ""
+		// A single radius is a <length>: a percentage leaves the default size.
+		if _, isPercent := css.ParsePercentage(lengthTokens[0]); !isPercent {
+			if r, ok := resolveRadialRadius(lengthTokens[0], boxW, style); ok {
+				return r, r, matched
+			}
+		}
+	case 2:
+		shape, size = "ellipse", ""
+		x, okX := resolveRadialRadius(lengthTokens[0], boxW, style)
+		y, okY := resolveRadialRadius(lengthTokens[1], boxH, style)
+		if okX && okY {
+			return x, y, matched
+		}
 	}
-	return hasShapeOrSize
+	rx, ry = computeRadialRadii(shape, size, cx, cy, boxW, boxH)
+	return rx, ry, matched
+}
+
+// isRadiusToken reports whether tok is written as a radius: a
+// <length-percentage>, or the bare number louis14 takes as px.
+func isRadiusToken(tok string, style *css.Style) bool {
+	// A math function is a radius even if it does not evaluate. A radius
+	// with a container unit is unreadable; stops and positions evaluate a
+	// math function holding one against the viewport.
+	if css.IsMathFunction(tok) {
+		return !hasContainerUnit(tok)
+	}
+	if _, ok := resolveGradientLengthPercentage(tok, 0, style); ok {
+		return true
+	}
+	_, err := strconv.ParseFloat(tok, 64)
+	return err == nil
+}
+
+// resolveRadialRadius resolves one explicit radius: a percentage of
+// widthOrHeight, else a length, a math result clamped to be non-negative
+// (ResolveRadius, core/css/css_gradient_value.cc:1826-1842). A negative
+// literal does not parse (ConsumeRadialGradient,
+// core/css/properties/css_parsing_utils.cc:3205-3225), both
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Blink rejects only math mixing
+// lengths and percentages; louis14 rejects any math holding a percentage.
+func resolveRadialRadius(tok string, widthOrHeight float64, style *css.Style) (float64, bool) {
+	if v, err := strconv.ParseFloat(tok, 64); err == nil {
+		return v, v >= 0
+	}
+	if css.IsMathFunctionWithPercent(tok) {
+		return 0, false
+	}
+	v, ok := resolveGradientLengthPercentage(tok, widthOrHeight, style)
+	if css.IsMathFunction(tok) {
+		v = math.Max(v, 0)
+	}
+	return v, ok && v >= 0
 }
 
 // isDimensionLikeToken returns true if s syntactically looks like a CSS
@@ -1123,105 +1050,42 @@ func isDimensionLikeToken(s string) bool {
 	return true
 }
 
-// parseRadialLength parses "50px" or "50%". Percentages are returned as
-// negative numbers to mark them; caller resolves against box dimensions.
-// Used only when an explicit radius is present.
-func parseRadialLength(s string) float64 {
-	if strings.HasSuffix(s, "px") {
-		v, _ := strconv.ParseFloat(strings.TrimSuffix(s, "px"), 64)
-		return v
-	}
-	if strings.HasSuffix(s, "%") {
-		v, _ := strconv.ParseFloat(strings.TrimSuffix(s, "%"), 64)
-		return -v
-	}
-	v, _ := strconv.ParseFloat(s, 64)
-	return v
-}
-
-// parseRadialPositionPart parses the "<position>" token after the "at"
-// keyword. Sets the px-form (cxPx/cyPx) when an explicit px is given; sets
-// the fraction-form (cxFrac/cyFrac) for percentages or keywords. The
-// disambiguation between "px-form" and "fraction-form" is the same one used
-// by Blink's GradientPosition resolution.
-func parseRadialPositionPart(pos string, boxW, boxH float64, cxFrac, cyFrac *float64, cxPx, cyPx *float64, style *css.Style) {
+// parseRadialPositionPart resolves the <position> after "at" to a point in
+// the boxW x boxH box, as PositionFromValue
+// (core/css/css_gradient_value.cc:839-902 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An axis it cannot read stays
+// centred.
+func parseRadialPositionPart(pos string, boxW, boxH float64, style *css.Style) (x, y float64) {
+	x, y = boxW/2, boxH/2
 	// splitStopPositionTokens keeps a paren-balanced math call together as
 	// one token so `calc(50px + 50%) calc(100% - 30px)` parses as two
 	// tokens, not five.
 	tokens := splitStopPositionTokens(pos)
-	if len(tokens) == 0 {
-		return
-	}
-	set := func(tok string, isX bool) {
+	// A side keyword names its own axis; any other token is of the axis it
+	// is given for. "center" reads as neither, and both axes start centred.
+	set := func(tok string, edgeDistance float64, axis *float64) {
 		switch tok {
-		case "center":
-			if isX {
-				*cxFrac = 0.5
-			} else {
-				*cyFrac = 0.5
-			}
 		case "left":
-			*cxFrac = 0
+			x = 0
 		case "right":
-			*cxFrac = 1
+			x = boxW
 		case "top":
-			*cyFrac = 0
+			y = 0
 		case "bottom":
-			*cyFrac = 1
+			y = boxH
 		default:
-			if css.IsMathFunction(tok) {
-				// Resolve calc/min/max/clamp against the axis size in pixels;
-				// store as the px-form so the caller treats it as resolved.
-				axis := boxW
-				if !isX {
-					axis = boxH
-				}
-				if v, ok := style.EvalMathWithBase(tok, axis); ok {
-					if isX {
-						*cxPx = v
-					} else {
-						*cyPx = v
-					}
-				}
-				return
-			}
-			if strings.HasSuffix(tok, "%") {
-				v, err := strconv.ParseFloat(strings.TrimSuffix(tok, "%"), 64)
-				if err == nil {
-					if isX {
-						*cxFrac = v / 100.0
-					} else {
-						*cyFrac = v / 100.0
-					}
-				}
-			} else if strings.HasSuffix(tok, "px") {
-				v, err := strconv.ParseFloat(strings.TrimSuffix(tok, "px"), 64)
-				if err == nil {
-					if isX {
-						*cxPx = v
-					} else {
-						*cyPx = v
-					}
-				}
+			if v, ok := resolveGradientLengthPercentage(tok, edgeDistance, style); ok {
+				*axis = v
 			}
 		}
 	}
-	if len(tokens) == 1 {
-		t := tokens[0]
-		if t == "center" {
-			*cxFrac = 0.5
-			*cyFrac = 0.5
-		} else if t == "top" || t == "bottom" {
-			set(t, false)
-			*cxFrac = 0.5
-		} else {
-			set(t, true)
-			*cyFrac = 0.5
-		}
-		return
+	if len(tokens) > 0 {
+		set(tokens[0], boxW, &x)
 	}
-	set(tokens[0], true)
-	set(tokens[1], false)
+	if len(tokens) > 1 {
+		set(tokens[1], boxH, &y)
+	}
+	return x, y
 }
 
 // computeRadialRadii returns rx, ry for the given size keyword. Cx/cy are
@@ -1239,12 +1103,14 @@ func parseRadialPositionPart(pos string, boxW, boxH float64, cxFrac, cyFrac *flo
 //
 // where (x, y) is the offset from center to the chosen corner and
 // `aspect = sideX / sideY` (using the closest-side rectangle for
-// closest-corner, farthest-side rectangle for farthest-corner).
+// closest-corner, farthest-side rectangle for farthest-corner). The distance
+// to a side is absolute, for a centre outside the box (RadiusToSide,
+// css_gradient_value.cc:1846-1864 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func computeRadialRadii(shape, size string, cx, cy, boxW, boxH float64) (rx, ry float64) {
-	dLeft := cx
-	dRight := boxW - cx
-	dTop := cy
-	dBottom := boxH - cy
+	dLeft := math.Abs(cx)
+	dRight := math.Abs(boxW - cx)
+	dTop := math.Abs(cy)
+	dBottom := math.Abs(boxH - cy)
 	switch size {
 	case "closest-side":
 		if shape == "circle" {
@@ -1316,7 +1182,7 @@ func (r *Renderer) drawRadialGradient(gradVal string, x, y, w, h float64, style 
 
 	// Resolve stops against rx (the principal radius). For repeating,
 	// percentages still resolve against rx, then the pattern cycles.
-	normalizeStops(stops, rx)
+	resolveStopPositions(stops, rx, style)
 
 	var repeatLen float64
 	if repeating {
@@ -1415,23 +1281,15 @@ func parseConicGradient(val string, boxW, boxH float64, style *css.Style) (cx, c
 	} else {
 		return 0, 0, 0, nil, false, false
 	}
-	inner := val[prefixLen:]
-	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
-		inner = inner[:idx]
-	}
-	inner = strings.TrimSpace(inner)
 	// A single color stop with two positions ("green 0 0") already yields
 	// the two stops the grammar requires, so the stop count is checked after
 	// expansion below, not on the raw argument count.
-	args := css.SplitTopLevelCommas(inner)
+	args := gradientArguments(val, prefixLen)
 	if len(args) == 0 {
 		return 0, 0, 0, nil, false, false
 	}
 
-	cxFrac := 0.5
-	cyFrac := 0.5
-	cxPx := math.NaN()
-	cyPx := math.NaN()
+	cx, cy = boxW/2, boxH/2
 	fromDeg = 0
 
 	first := strings.TrimSpace(args[0])
@@ -1454,12 +1312,7 @@ func parseConicGradient(val string, boxW, boxH float64, style *css.Style) (cx, c
 				remaining = ""
 			}
 		}
-		if strings.HasPrefix(remaining, "at ") {
-			remaining = strings.TrimSpace(remaining[3:])
-			parseRadialPositionPart(remaining, boxW, boxH, &cxFrac, &cyFrac, &cxPx, &cyPx, style)
-		} else if remaining != "" {
-			parseRadialPositionPart(remaining, boxW, boxH, &cxFrac, &cyFrac, &cxPx, &cyPx, style)
-		}
+		cx, cy = parseRadialPositionPart(strings.TrimPrefix(remaining, "at "), boxW, boxH, style)
 		stopsStart = 1
 	}
 
@@ -1479,16 +1332,6 @@ func parseConicGradient(val string, boxW, boxH float64, style *css.Style) (cx, c
 		return 0, 0, 0, nil, false, false
 	}
 
-	if !math.IsNaN(cxPx) {
-		cx = cxPx
-	} else {
-		cx = cxFrac * boxW
-	}
-	if !math.IsNaN(cyPx) {
-		cy = cyPx
-	} else {
-		cy = cyFrac * boxH
-	}
 	return cx, cy, fromDeg, stops, true, repeating
 }
 
@@ -1593,7 +1436,7 @@ func (r *Renderer) drawConicGradient(gradVal string, x, y, w, h float64, style *
 	cy += y
 
 	// Stop positions are already in fraction-of-turn units; "lineLen" = 1.
-	normalizeStops(stops, 1.0)
+	resolveStopPositions(stops, 1.0, style)
 
 	var repeatLen float64
 	if repeating {
