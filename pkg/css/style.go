@@ -188,7 +188,8 @@ type Style struct {
 	// declaredLengths holds the element's own values that
 	// absolutizeComputedLengths rewrote, by property; an inherited value has
 	// none. No Blink analog: Blink runs the cascade again when a transitioned
-	// font changes what a length computes to (recomputeLengths). Shared by
+	// or ::first-line font changes what a length computes to
+	// (recomputeLengths, usedSpacing). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -6932,10 +6933,16 @@ func (s *Style) GetWordSpacing() float64 {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) usedSpacing(property string) float64 {
 	// Unset and normal are zero without measuring the font size.
-	if val, ok := s.Get(property); !ok || val == "normal" {
+	val, ok := s.Get(property)
+	if !ok || val == "normal" {
 		return 0
 	}
-	spacing, _ := s.ResolveLengthPercentage(property, s.GetFontSize())
+	// The element's own lengths are of the font the style has now: layout
+	// gives a style the ::first-line font without running the cascade again.
+	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
+		val = length.declared
+	}
+	spacing, _ := computeLengthOrPercentage(val, s.cssToLengthConversionDataWithPercentBase(s.GetFontSize(), true))
 	return spacing
 }
 

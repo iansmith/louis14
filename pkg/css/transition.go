@@ -184,11 +184,6 @@ func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
 		_, ok := interpolateTransformList(from, to, 0.5, styleConversionData(base))
 		return ok
 	}
-	// From `normal` to a zero length is no change.
-	from, to = spacingPixels(prop, from), spacingPixels(prop, to)
-	if from == to {
-		return false
-	}
 	if isColorProperty(prop) {
 		_, ok1 := ParseColor(from)
 		_, ok2 := ParseColor(to)
@@ -746,15 +741,16 @@ func calculateBeforeChangeValue(state *transitionUpdateState, property string) s
 	return transitionValue(baseStyle, property)
 }
 
-// transitionValue is style's value of property for a transition. The initial
-// `normal` of letter-spacing and word-spacing, which a Style may hold by
-// holding nothing, is written out.
+// transitionValue is style's value of property for a transition. For
+// letter-spacing and word-spacing, `normal`, which a Style may also hold by
+// holding nothing, is the zero pixels it is to a transition (spacingPixels);
+// the computed value stays `normal`.
 func transitionValue(style *Style, property string) string {
 	value := strings.TrimSpace(style.Properties[property])
 	if value == "" && isSpacingProperty(property) {
-		return absentPropertyInitialValues[property]
+		value = absentPropertyInitialValues[property]
 	}
-	return value
+	return spacingPixels(property, value)
 }
 
 // maybeApplyPendingTransitionUpdate applies update to animatingElement's
@@ -903,7 +899,9 @@ func rebuildTransitionedStyle(node *html.Node, style, parentStyle *Style) map[st
 // recomputeLengths computes again, against style's font as it now stands, the
 // lengths that absolutizeComputedLengths computed from node's own values, and
 // returns the properties it changed with the values they had (nil for none).
-// A property that node's animations or transitions set keeps that value.
+// A property that node's transitions set keeps that value. An animation's
+// value is node's own here, as the cascade applies it before computing the
+// lengths, so it is computed again with the rest.
 //
 // Blink needs no such step: a transition of a font property is applied with
 // the other high priority properties, before the font is built, so every
@@ -921,8 +919,7 @@ func recomputeLengths(node *html.Node, style *Style) map[string]string {
 		previous := style.Properties[p.property]
 		// A value written since absolutizeComputedLengths is not computed
 		// from the declared one.
-		if !ok || previous != length.computed ||
-			style.activeInterpolationsForAnimations[p.property] || hasTransitionValue(node, p.property) {
+		if !ok || previous != length.computed || hasTransitionValue(node, p.property) {
 			continue
 		}
 		computed, _ := computeLengthComponents(style, length.declared, p.round)
