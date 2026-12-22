@@ -156,12 +156,19 @@ func (es *ExclusionSpace) FindAvailableInlineSize(blockOffset, blockExtent, cont
 // inline-end edge of the start-side exclusions and the inline-start edge of
 // the end-side exclusions that overlap the given block range, with whether
 // each side has one. An exclusion past the BFC container's edge still
-// counts. When blockExtent is 0, the range is the single offset blockOffset.
+// counts; one with no inline size does not (Blink's ExclusionSpaceInternal::
+// DerivedGeometry::Add returns early for it, exclusions/exclusion_space.cc:
+// 355-356 @ feb46ee808abee961e9321277b70b55697d3f8ad, :337-338 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). When blockExtent is 0, the range
+// is the single offset blockOffset.
 func (es *ExclusionSpace) exclusionEdges(blockOffset, blockExtent float64) (startEdge float64, hasStart bool, endEdge float64, hasEnd bool) {
 	if es == nil {
 		return
 	}
 	for _, e := range es.exclusions {
+		if e.InlineSize <= 0 {
+			continue
+		}
 		if blockExtent > 0 {
 			if blockOffset >= e.BlockEnd() || blockOffset+blockExtent <= e.BlockOffset {
 				continue
@@ -239,11 +246,22 @@ func (es *ExclusionSpace) FindFloatPosition(side css.FloatType, floatInlineSize,
 // coordinates and returns the result as offsets relative to the content box
 // at [bfcInlineOrigin, bfcInlineOrigin+contentInlineSize] in BFC space.
 //
-// This is the BFC-to-local conversion companion to FindAvailableInlineSize.
 // For BFC roots (bfcInlineOrigin=0, content inline size = the BFC
-// container's) it returns the same values as a direct
-// FindAvailableInlineSize call. The BFC container's inline size does not
-// bound the result, so its parameter is unused.
+// container's) whose floats fit in them it returns the same values as a
+// direct FindAvailableInlineSize call. The last parameter, the BFC
+// container's inline size, is unused.
+//
+// Floats that reach past the content box leave an empty opportunity, not a
+// negative one: at the box's inline-start edge for an inline-end float, at
+// the float's end edge for an inline-start one, whose localEnd is then
+// negative. This is the collapse to the dominant side of Blink's
+// CreateLayoutOpportunity for a shelf (exclusions/exclusion_space.cc:144-149
+// @ feb46ee808abee961e9321277b70b55697d3f8ad; a9f50e522efa collapses to the
+// line-left edge in RTL too, :141-146); louis14's coordinates are logical, so
+// that side is always inline-start. Only floats of the two sides that cross
+// leave a negative remainder: there is no opportunity between them (Blink
+// removes such a shelf, is_closed_off, exclusion_space.cc:569-589 @
+// feb46ee808ab, :551-571 @ a9f50e522efa).
 func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInlineOrigin, contentInlineSize, _ float64) (localStart, localEnd float64) {
 	// Only exclusions narrow the content box, on either side. The BFC
 	// container's own edges are not exclusions: a content box that
@@ -258,52 +276,83 @@ func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInl
 	if hasEnd {
 		localEnd = max(0, bfcInlineOrigin+contentInlineSize-endEdge)
 	}
+	// Unless the two sides cross, the remainder is not negative.
+	if !hasStart || !hasEnd || startEdge <= endEdge {
+		localEnd = min(localEnd, contentInlineSize-localStart)
+	}
 	return localStart, localEnd
 }
 
-// FindFloatPositionLocal finds the block offset where a float of the given
-// size can be placed, accounting for the containing block's BFC offset.
-// contentInlineSize is the containing block's content width. The exclusion
-// space is queried in BFC-absolute coordinates and the available-space check
-// is clamped to the content area at [bfcInlineOrigin, bfcInlineOrigin+contentInlineSize].
+// FindFloatPositionLocal finds the block offset where a box of the given
+// margin-box size (a float, or a new formatting context) can be placed in the
+// content box at [bfcInlineOrigin, bfcInlineOrigin+contentInlineSize] in BFC
+// space: the first at or below startBlockOffset with a layout opportunity at
+// least as wide as the box, or as wide as the whole content box, where a box
+// wider than its container "pretends that it fits". Mirrors Blink's
+// ExclusionSpaceInternal::DerivedGeometry::FindLayoutOpportunity
+// (exclusions/exclusion_space.cc:646-676 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :628-657 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Unlike FindLayoutOpportunity, the search looks at the box's whole block
+// extent, as LayoutNewFormattingContext does by rejecting an opportunity
+// shorter than the box (block_layout_algorithm.cc:2197 @ feb46ee808ab,
+// :2180 @ a9f50e522efa).
 func (es *ExclusionSpace) FindFloatPositionLocal(side css.FloatType, floatInlineSize, floatBlockSize, contentInlineSize, startBlockOffset, bfcInlineOrigin, bfcContainerInlineSize float64) float64 {
-	if es == nil || contentInlineSize <= 0 {
+	if es == nil {
 		return startBlockOffset
 	}
+	// A negative available size counts as zero. Blink leaves its meaning open
+	// (the TODO in FindLayoutOpportunity) but clamps it where no float is
+	// left to pass (exclusion_space.h:64-69 @ feb46ee808ab, :59-64 @
+	// a9f50e522efa). Block layout never passes one.
+	contentInlineSize = max(0, contentInlineSize)
 
-	currentBlock := startBlockOffset
-
-	for attempt := 0; attempt < 100; attempt++ {
-		localStart, localEnd := es.FindLocalFloatOffsets(currentBlock, floatBlockSize, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
-		remaining := contentInlineSize - localStart - localEnd
-
-		if floatInlineSize <= remaining {
-			return currentBlock
-		}
-
-		nextBlock := currentBlock + 1
-		foundNext := false
-		for _, e := range es.exclusions {
-			if e.BlockEnd() > currentBlock {
-				if !foundNext || e.BlockEnd() < nextBlock {
-					nextBlock = e.BlockEnd()
-					foundNext = true
-				}
+	fits := func(space *ExclusionSpace, blockOffset float64) bool {
+		localStart, localEnd := space.FindLocalFloatOffsets(blockOffset, floatBlockSize, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
+		isWholeWidth := localStart == 0 && localEnd == 0
+		// A negative remainder is no opportunity, even for an empty box.
+		return isWholeWidth || max(0, floatInlineSize) <= contentInlineSize-localStart-localEnd
+	}
+	// find is the search in space. A wider opportunity can only start where
+	// an exclusion ends, and below all of them the whole width is free.
+	find := func(space *ExclusionSpace, blockOffset float64) float64 {
+		for !fits(space, blockOffset) {
+			next := space.nextBlockEnd(blockOffset)
+			if math.IsInf(next, 1) {
+				break // Only for offsets that are not finite.
 			}
+			blockOffset = next
 		}
-
-		if !foundNext {
-			return currentBlock
-		}
-
-		currentBlock = nextBlock
-
-		if currentBlock > startBlockOffset+10000 {
-			return startBlockOffset
-		}
+		return blockOffset
 	}
 
-	return currentBlock
+	// Where some of the exclusions leave no room, all of them leave none. So
+	// first go past the latest exclusion of each side, together, in the order
+	// they were added: mostly block order, so this passes a long stack of
+	// floats in one go. It only saves time; the search below decides.
+	var latest [2]Exclusion // Indexed by ExclusionSide.
+	latestSpace := &ExclusionSpace{exclusions: latest[:]}
+	currentBlock := startBlockOffset
+	for _, e := range es.exclusions {
+		if e.BlockEnd() > currentBlock {
+			latest[e.Side] = e
+			currentBlock = find(latestSpace, currentBlock)
+		}
+	}
+	return find(es, currentBlock)
+}
+
+// nextBlockEnd returns the first block-end of an exclusion below
+// blockOffset, +Inf when there is none.
+func (es *ExclusionSpace) nextBlockEnd(blockOffset float64) float64 {
+	next := math.Inf(1)
+	for _, e := range es.exclusions {
+		if blockEnd := e.BlockEnd(); blockEnd > blockOffset {
+			next = min(next, blockEnd)
+		}
+	}
+	return next
 }
 
 // IsEmpty returns true if there are no exclusions.
