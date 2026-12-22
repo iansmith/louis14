@@ -557,7 +557,7 @@ func applyUserAgentStyles(node *html.Node, style *Style) {
 		// ancestor explicitly sets text-align: end/right/etc., the th's
 		// text-align inherits that value rather than being forced to center.
 		// The `-internal-center` sentinel marks this UA-defaulted state; it
-		// is resolved post-cascade in ApplyInheritedProperties below.
+		// is resolved post-cascade by applyTextAlignValue.
 		// Mirrors Blink's HTMLBodyElement/ComputedStyle handling of
 		// `-internal-center` at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 		style.Set("text-align", "-internal-center")
@@ -2486,6 +2486,12 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if resolveDirectionAwareProperties(finalStyle) {
 		resolvePseudoInheritKeyword(finalStyle, inheritParents)
 	}
+	// text-align computes against the inheritance parent too. A pseudo-element
+	// is never the document element, even the root's: Blink resolves it with the
+	// PseudoElement as the element (PseudoElement::CustomStyleForLayoutObject,
+	// core/dom/pseudo_element.cc:374 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :387 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	applyTextAlignValue(finalStyle, pendingParent, false)
 	// sibling-index() / sibling-count() resolve against the originating
 	// element, before the font step (resolveTreeCountingFunctions).
 	resolveTreeCountingFunctions(node, finalStyle)
@@ -3273,6 +3279,9 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 		return
 	}
 	parentStyle := styles[parent]
+	// Deferred: match-parent may come from a var() naming an inherited custom
+	// property, copied below.
+	defer applyTextAlignValue(style, parentStyle, isRootElement(node))
 
 	// font-size computes against fontParentStyle (CSS Fonts 4 §2.5) — the
 	// initial style for the root — so this runs before the nil-parent
@@ -3317,27 +3326,67 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 			}
 		}
 	}
+}
 
-	// HTML 15.3.4: resolve the `-internal-center` sentinel applied by the UA
-	// stylesheet to `<th>`. If the inherited (= parent's computed) text-align
-	// is `start` (the initial value), the th's text-align becomes `center`.
-	// Otherwise it inherits the parent's explicit value. This makes
-	// `text-align: end` on a containing table propagate to th cells rather
-	// than being overridden by the UA default. Mirrors Blink's html.css rule
-	// `th { text-align: -internal-center; }` and its post-cascade resolution
-	// at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	if val, ok := style.Get("text-align"); ok && val == "-internal-center" {
-		parentTA, _ := parentStyle.Get("text-align")
-		// Treat unset / explicit `start` / `-internal-center` (from a
-		// nested th inside a th — pathological but defensible) all as
-		// "parent at initial value".
-		switch parentTA {
-		case "", "start", "-internal-center":
-			style.Set("text-align", "center")
-		default:
-			style.Set("text-align", parentTA)
-		}
+// applyTextAlignValue finishes the computed value of text-align, against
+// parent, the style inherited from (nil: the initial style). A value var()
+// substitution leaves empty is invalid at computed-value time, so it computes
+// to the parent's value, and whitespace left around a keyword is dropped. The
+// values that depend on the parent mirror Blink's TextAlign::ApplyValue
+// (core/css/properties/longhands/longhands_custom.cc:9819 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :10015 @
+// feb46ee808abee961e9321277b70b55697d3f8ad):
+//   - match-parent and -webkit-match-parent compute to the parent's value, with
+//     start and end made left or right by the parent's direction; on the
+//     document element (isRoot), to start.
+//   - -internal-center, from html.css's `th` rule (HTML 15.3.4), computes to the
+//     parent's value if that is not the initial `start`, else to center. So
+//     `text-align: end` on a table reaches its th cells.
+func applyTextAlignValue(style, parent *Style, isRoot bool) {
+	value, ok := style.Get("text-align")
+	if !ok {
+		return
 	}
+	trimmed := strings.Trim(value, cssWhitespace)
+	keyword := asciiToLower(trimmed)
+	switch keyword {
+	case "", "-internal-center":
+	case "match-parent", "-webkit-match-parent":
+		if isRoot {
+			style.Set("text-align", "start")
+			return
+		}
+	default:
+		if trimmed != value {
+			style.Set("text-align", trimmed)
+		}
+		return
+	}
+	if parent == nil {
+		parent = NewStyle()
+	}
+	computed, ok := parent.Get("text-align")
+	if !ok {
+		computed = nonDefaultInitialValues["text-align"]
+	}
+	left, right := "left", "right"
+	if parent.GetDirection() == DirectionRTL {
+		left, right = right, left
+	}
+	switch parentKeyword := asciiToLower(computed); {
+	case keyword == "": // the parent's value as it is
+	case keyword == "-internal-center":
+		// -internal-center on the parent too is a th inside a th, built
+		// without the cascade having computed the outer one.
+		if parentKeyword == "start" || parentKeyword == "-internal-center" {
+			computed = "center"
+		}
+	case parentKeyword == "start":
+		computed = left
+	case parentKeyword == "end":
+		computed = right
+	}
+	style.Set("text-align", computed)
 }
 
 // ApplyInheritedFrom copies inheritable CSS properties from a parent style to
