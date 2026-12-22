@@ -3884,12 +3884,16 @@ func convertOutlineOffset(px float64) float64 {
 	return abs
 }
 
-// isPxLiteral reports whether val is a single px <dimension> (not a math
-// function) — a length that is already its own computed value.
+// isPxLiteral reports whether val is a single px <dimension> — a length that is
+// already its own computed value. A function, or a second component beside the
+// dimension, still has to be computed.
 func isPxLiteral(val string) bool {
-	v := strings.TrimSpace(val)
+	v := strings.Trim(val, cssWhitespace)
+	if strings.ContainsAny(v, cssWhitespace+"(") {
+		return false
+	}
 	units := dimensionUnits(v)
-	return !IsMathFunction(v) && len(units) == 1 && units[0] == "px"
+	return len(units) == 1 && units[0] == "px"
 }
 
 // applyStylesToNode recursively applies styles to a node and its children
