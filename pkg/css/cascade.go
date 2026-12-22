@@ -746,6 +746,13 @@ type revertLayerResolver struct {
 	// sawVar is true once a declaration with a var() was applied to a
 	// property that is not a custom one.
 	sawVar bool
+	// node is the element attr() reads its attributes from, a
+	// pseudo-element's originating one
+	// (StyleCascade::ResolveAttrInto's GetUltimateOriginatingElementOrSelf,
+	// core/css/resolver/style_cascade.cc:2424 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2470 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	node *html.Node
 	// substituted holds, for each property a declaration with a var() won,
 	// that declaration as it was before resolveSubstitutedKeywords and the
 	// keyword passes replaced any of them.
@@ -849,35 +856,39 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 	// Each round resolves what the one before went back to, at least one
 	// layer further down.
 	r.resolvePendingSubstitutions(parent)
-	if !r.sawVar {
-		return
-	}
 	// The custom properties are the same in every round.
 	var lookup *Style
-	for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer, &lookup); round++ {
-		r.resolvePendingSubstitutions(parent)
+	if r.sawVar {
+		for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer, &lookup); round++ {
+			r.resolvePendingSubstitutions(parent)
+		}
 	}
 	r.parseSubstitutedLonghands(parent, lookup)
 }
 
-// parseSubstitutedLonghands parses what var() gives each longhand of
-// longhandValueParsers, which no parser could check before: a var() that
-// fails, or a value that does not parse, leaves the property unset
+// parseSubstitutedLonghands parses what var() and attr() give each longhand
+// of longhandValueParsers, which no parser could check before: a
+// substitution that fails, or a value that does not parse, leaves the
+// property unset
 // (StyleCascade::Resolve, core/css/resolver/style_cascade.cc:372-374 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *revertLayerResolver) parseSubstitutedLonghands(parent, lookup *Style) {
 	s := r.style
 	for property := range longhandValueParsers {
 		value, ok := s.Properties[property]
-		if !ok || !containsVarFunction(value) {
+		if !ok || !containsVarFunction(value) && !containsAttrFunction(value) {
 			continue
 		}
 		if lookup == nil {
 			lookup = computedSubstitutionLookup(s, parent)
 		}
 		computed := "unset"
-		if resolved, failed := lookup.substituteVarAndEnv(value); !failed {
-			if parsed, ok := parseDeclaredLonghand(property, resolved); ok {
+		if resolved, failed := substituteDeclaredValue(lookup, r.node, value); !failed {
+			// An attr() fallback can yield a CSS-wide keyword, which the
+			// keyword pass that follows resolves.
+			if keyword, wide := cssWideKeyword(resolved); wide {
+				computed = keyword
+			} else if parsed, ok := parseDeclaredLonghand(property, resolved); ok {
 				computed = parsed
 			}
 		}
@@ -1127,8 +1138,9 @@ func (r *revertLayerResolver) forgetSubstitution(property string) {
 	delete(r.substituted, property)
 }
 
-func newRevertLayerResolver(style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
+func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
 	return &revertLayerResolver{
+		node:   node,
 		style:  style,
 		origin: origin,
 		starts: map[cascadeLayerKey]allShorthandRevertSnapshot{},
@@ -1322,7 +1334,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// `all` would expand to) silently drop, preserving user-browsing-history
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	layers := newRevertLayerResolver(finalStyle, revertSnap)
+	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
 	applyRules := func(rules []Rule, important bool, rank int8) {
 		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
@@ -2403,7 +2415,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// — the inheritance-only initialisation above is the closest analog —
 	// so this snapshot is the inherited-only baseline.
 	pseudoOriginSnap := snapshotForAllRevert(finalStyle)
-	layers := newRevertLayerResolver(finalStyle, pseudoOriginSnap)
+	layers := newRevertLayerResolver(node, finalStyle, pseudoOriginSnap)
 
 	// Apply rules in order (normal declarations first). Within a rule, `all`
 	// runs before sibling longhand declarations so author idiom
@@ -3730,7 +3742,7 @@ func (r *revertLayerResolver) resolvePendingSubstitutions(parent *Style) {
 		key := shorthand + "\x00" + value
 		longhands, done := expanded[key]
 		if !done {
-			longhands = expandPendingSubstitution(lookup, shorthand, value)
+			longhands = expandPendingSubstitution(lookup, r.node, shorthand, value)
 			expanded[key] = longhands
 		}
 		lv, set := longhands[prop]
@@ -3777,12 +3789,26 @@ func substitutionLookup(style, parent *Style) *Style {
 	return lookup
 }
 
+// substituteDeclaredValue substitutes var() and env() from lookup, then
+// attr() from node's attributes, in a declared value that is parsed
+// afterwards, as StyleCascade::ResolveTokensInto does all three
+// (core/css/resolver/style_cascade.cc:1665-1694 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1703-1732 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). failed is substituteVarAndEnv's.
+func substituteDeclaredValue(lookup *Style, node *html.Node, value string) (resolved string, failed bool) {
+	resolved, failed = lookup.substituteVarAndEnv(value)
+	if node != nil && node.Type == html.ElementNode {
+		resolved = resolveAttrInValue(resolved, node)
+	}
+	return resolved, failed
+}
+
 // expandPendingSubstitution substitutes and expands one shorthand value
 // into its longhands' values, nil when it is invalid at computed-value time:
 // a var() that fails to resolve or stays unresolved (a cycle), a value the
 // shorthand rejects, or a longhand a declared value would reject.
-func expandPendingSubstitution(lookup *Style, shorthand, value string) map[string]string {
-	resolved, failed := lookup.substituteVarAndEnv(value)
+func expandPendingSubstitution(lookup *Style, node *html.Node, shorthand, value string) map[string]string {
+	resolved, failed := substituteDeclaredValue(lookup, node, value)
 	if failed || containsVarFunction(resolved) {
 		return nil
 	}

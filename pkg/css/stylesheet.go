@@ -5029,8 +5029,8 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		expandShorthand(style, property, value)
 
 		// Copy all expanded properties to declarations, validating each.
-		for k, v := range style.Properties {
-			v, ok := validateDeclaredLonghand(k, v)
+		for _, k := range expandedDeclarationKeys(style, property) {
+			v, ok := validateDeclaredLonghand(k, style.Properties[k])
 			if !ok {
 				continue
 			}
@@ -5048,6 +5048,27 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 	}
 
 	return result
+}
+
+// expandedDeclarationKeys lists the keys expandShorthand set on style for
+// property: its declarationKeys among them, in the order a block serializes
+// them, then any other, sorted.
+func expandedDeclarationKeys(style *Style, property string) []string {
+	keys := make([]string, 0, len(style.Properties))
+	for _, key := range declarationKeys(property) {
+		if _, set := style.Properties[key]; set {
+			keys = append(keys, key)
+		}
+	}
+	if known := len(keys); known < len(style.Properties) {
+		for key := range style.Properties {
+			if !slices.Contains(keys[:known], key) {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys[known:])
+	}
+	return keys
 }
 
 // isLengthProperty returns true for CSS properties that expect length values

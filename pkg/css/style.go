@@ -2570,14 +2570,15 @@ func expandShorthand(style *Style, property, value string) {
 	}
 	// If value contains var(), skip shorthand expansion for most properties
 	// (var() will be resolved later when the property is read).
-	// Case-insensitive per CSS Syntax §4.3.10.
-	if containsVarFunction(value) {
-		if isVarDeferredShorthand[property] {
-			for _, lh := range shorthandLonghands[property] {
-				style.Set(storageKey(lh), pendingSubstitutionValue(property, value))
-			}
-			return
+	// Case-insensitive per CSS Syntax §4.3.10. white-space and text-wrap
+	// defer for attr() too: their longhands are only known once it is
+	// substituted.
+	if isVarDeferredShorthand[property] &&
+		(containsVarFunction(value) || isWrappingShorthand(property) && containsAttrFunction(value)) {
+		for _, lh := range shorthandLonghands[property] {
+			style.Set(storageKey(lh), pendingSubstitutionValue(property, value))
 		}
+		return
 	}
 	// CSS Values 5 §11.5: if value contains a typed attr() function, defer
 	// shorthand expansion. attr() is resolved at cascade time via

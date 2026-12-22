@@ -3,6 +3,8 @@ package css
 import (
 	"fmt"
 	"testing"
+
+	"louis14/pkg/html"
 )
 
 // attr() is substituted as var() is, before the value is parsed, whether
@@ -15,22 +17,40 @@ func TestAttrSubstitution(t *testing.T) {
 		"--n: attr(data-len type(<length>)); text-indent: var(--n)": {"text-indent", "9px"},
 		"text-indent: var(--none, attr(data-len type(<length>)))":   {"text-indent", "9px"},
 		"--n: attr(data-int type(<integer>)); tab-size: var(--n)":   {"tab-size", "5"},
-		"white-space: attr(data-ws)":                                {"white-space", "pre"},
-		"--w: attr(data-ws); white-space: var(--w)":                 {"white-space", "pre"},
-		"text-wrap: attr(data-wrap)":                                {"text-wrap-style", "balance"},
+		"--w: attr(data-none, pre); white-space: var(--w)":          {"white-space", "pre"},
+		"text-wrap: attr(data-none, balance)":                       {"text-wrap-style", "balance"},
 		"--n: attr(data-len type(<length>)); margin: var(--n)":      {"margin-left", "9px"},
 		"tab-size: var(--none, attr(data-none type(<integer>)))":    {"tab-size", "3"},
 		"white-space: attr(data-none)":                              {"white-space", "pre-line"},
 		"white-space: attr(data-none, nowrap)":                      {"white-space", "nowrap"},
+		"tab-size: attr(data-none, initial)":                        {"tab-size", "8"},
+		"tab-size: var(--none, attr(data-none, initial))":           {"tab-size", "8"},
 	} {
 		t.Run(declared, func(t *testing.T) {
 			styles := cascadeHTML(t, fmt.Sprintf(
-				`<div style="tab-size: 3; white-space: pre-line"><p id="t" data-len="9px" data-int="5" data-ws="pre" data-wrap="balance" style="%s">x</p></div>`, declared), nil)
+				`<div style="tab-size: 3; white-space: pre-line"><p id="t" data-len="9px" data-int="5" style="%s">x</p></div>`, declared), nil)
 			s := styleByID(t, styles, "t")
 			if got, _ := s.Get(want.property); got != want.computed {
 				t.Errorf("%s = %q, want %q", want.property, got, want.computed)
 			}
 			assertNoPendingSubstitution(t, "<p>", s)
 		})
+	}
+}
+
+// A pseudo-element's attr() reads its originating element's attributes
+// (StyleCascade::ResolveAttrInto, core/css/resolver/style_cascade.cc:2424 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2470 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestAttrSubstitutionOnPseudoElement(t *testing.T) {
+	doc, err := html.Parse(`<style>#t::before { content: ""; text-indent: attr(data-len type(<length>)) }</style><p id="t" data-len="9px">x</p>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	styles := ApplyStylesToDocument(doc, 800, 600)
+	node := doc.Root.ElementByID("t")
+	before := ComputePseudoElementStyle(node, "before", ParseDocumentStylesheets(doc), 800, 600, styles[node])
+	if got, _ := before.Get("text-indent"); got != "9px" {
+		t.Errorf("text-indent = %q, want 9px", got)
 	}
 }
