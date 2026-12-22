@@ -604,3 +604,102 @@ func TestInsertBeforeItselfOrASibling(t *testing.T) {
 		}
 	}
 }
+
+// focusB is a script that focuses b of siblingMutationSetup.
+const focusB = `b.setAttribute("tabindex", "0"); b.focus(); `
+
+// A node that an insertion moves is removed from its old parent first, with
+// the removal steps: the focused element of the moved subtree loses the
+// focus, as for removeChild. CollectChildrenAndRemoveFromOldParent calls
+// Node::remove (core/dom/container_node.cc:182), as do the several-node
+// InsertBefore (:491), ReplaceChild (:706) and AppendChildren (:1177), and
+// ReplaceChild of one node calls RemoveChild itself (:794);
+// ContainerNode::RemoveChild calls Document::RemoveFocusedElementOfSubtree
+// (:982 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestMovedNodeRunsRemovalSteps(t *testing.T) {
+	for _, tc := range []struct{ name, move string }{
+		{"appendChild", `o.appendChild(b)`},
+		{"appendChild to the same parent", `p.appendChild(b)`},
+		{"appendChild of an ancestor", `o.appendChild(p)`},
+		{"insertBefore", `p.insertBefore(b, a)`},
+		{"insertBefore null", `o.insertBefore(b, null)`},
+		{"insertBefore itself", `p.insertBefore(b, b)`},
+		{"replaceChild", `p.replaceChild(b, a)`},
+		{"replaceChild itself", `p.replaceChild(b, b)`},
+		{"replaceChild in another parent", `o.appendChild(x); o.replaceChild(b, x)`},
+		{"append", `o.append(b)`},
+		{"append with another", `o.append(x, b)`},
+		{"prepend", `p.prepend(b)`},
+		{"prepend in another parent", `o.prepend(b)`},
+		{"before", `a.before(b)`},
+		{"before itself", `b.before(b)`},
+		{"after", `c.after(b)`},
+		{"after itself", `b.after(b)`},
+		{"replaceWith", `a.replaceWith(b)`},
+		{"replaceWith itself", `b.replaceWith(b)`},
+		{"replaceChildren", `o.replaceChildren(b)`},
+		{"replaceChildren of the same parent", `p.replaceChildren(b)`},
+	} {
+		got := runMarkupScript(t, New(), siblingMutationMarkup, siblingMutationSetup+`
+			`+focusB+`
+			log(document.activeElement === b && p.matches(":focus-within"));
+			`+tc.move+`;
+			log(document.activeElement.tagName + "," + b.matches(":focus") + "," + p.matches(":focus-within") + "," + o.matches(":focus-within"))`)
+		if want := "true;BODY,false,false,false;"; got != want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, want)
+		}
+	}
+}
+
+// A node that is not moved keeps the focus: a rejected insertion, and a
+// removeChild of a node that is not a child (ContainerNode::RemoveChild
+// checks the parent before the focus, core/dom/container_node.cc:973-982 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestRejectedMoveKeepsFocus(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"removeChild of a node that is not a child", `log(thrown(function() { o.removeChild(b); }))`, "NotFoundError;"},
+		{"insertBefore a node that is not a child", `log(thrown(function() { p.insertBefore(b, o); }))`, "NotFoundError;"},
+		{"appendChild into a descendant", `log(thrown(function() { b.appendChild(p); }))`, "HierarchyRequestError;"},
+		{"insertBefore a value that is not a node", `log(thrown(function() { o.insertBefore(b, "a"); }))`, "TypeError;"},
+	} {
+		got := runMarkupScript(t, New(), siblingMutationMarkup, siblingMutationSetup+focusB+tc.script+`; log((document.activeElement === b) + "," + tags())`)
+		if want := tc.want + "true,A,B,C;"; got != want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, want)
+		}
+	}
+}
+
+// The Node arguments of insertBefore, appendChild, replaceChild, removeChild
+// and contains are converted as their IDL types say (core/dom/
+// node.idl:71-80 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a value that
+// is not a Node throws TypeError, null and undefined included unless the
+// type is `Node?`, and so does a missing argument, none being optional.
+func TestNodeArgumentConversion(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"insertBefore a string", `log(thrown(function() { p.insertBefore(x, "b"); }) + "," + tags())`, "TypeError,A,B,C;"},
+		{"insertBefore an object", `log(thrown(function() { p.insertBefore(x, {}); }) + "," + tags())`, "TypeError,A,B,C;"},
+		{"insertBefore a number", `log(thrown(function() { p.insertBefore(x, 0); }) + "," + tags())`, "TypeError,A,B,C;"},
+		{"insertBefore without a reference", `log(thrown(function() { p.insertBefore(x); }) + "," + tags())`, "TypeError,A,B,C;"},
+		{"insertBefore null", `p.insertBefore(x, null); log(tags())`, "A,B,C,X;"},
+		{"insertBefore undefined", `p.insertBefore(x, undefined); log(tags())`, "A,B,C,X;"},
+		{"insertBefore the document", `log(thrown(function() { p.insertBefore(x, document); }) + "," + tags())`, "NotFoundError,A,B,C;"},
+		{"insertBefore of a string", `log(thrown(function() { p.insertBefore("x", a); }) + "," + thrown(function() { p.insertBefore(null, a); }) + "," + tags())`, "TypeError,TypeError,A,B,C;"},
+		{"appendChild", `log([thrown(function() { p.appendChild("x"); }), thrown(function() { p.appendChild({}); }),
+			thrown(function() { p.appendChild(null); }), thrown(function() { p.appendChild(); })].join() + "," + tags())`, "TypeError,TypeError,TypeError,TypeError,A,B,C;"},
+		{"appendChild of the document", `log(thrown(function() { p.appendChild(document); }) + "," + thrown(function() { x.appendChild(document); }) + "," + x.childNodes.length)`,
+			"HierarchyRequestError,HierarchyRequestError,0;"},
+		{"replaceChild", `log([thrown(function() { p.replaceChild(x, "a"); }), thrown(function() { p.replaceChild(x, {}); }),
+			thrown(function() { p.replaceChild(x, null); }), thrown(function() { p.replaceChild(x); }),
+			thrown(function() { p.replaceChild("x", a); })].join() + "," + tags())`, "TypeError,TypeError,TypeError,TypeError,TypeError,A,B,C;"},
+		{"removeChild", `log([thrown(function() { p.removeChild("a"); }), thrown(function() { p.removeChild({}); }),
+			thrown(function() { p.removeChild(null); }), thrown(function() { p.removeChild(); }),
+			thrown(function() { p.removeChild(document); })].join() + "," + tags())`, "TypeError,TypeError,TypeError,TypeError,NotFoundError,A,B,C;"},
+		{"contains", `log([thrown(function() { p.contains("a"); }), thrown(function() { p.contains({}); }), thrown(function() { p.contains(); }),
+			p.contains(null), p.contains(undefined), p.contains(document), p.contains(a), p.contains(p), p.contains(o)].join())`,
+			"TypeError,TypeError,TypeError,false,false,false,true,true,false;"},
+	} {
+		if got := runMarkupScript(t, New(), siblingMutationMarkup, siblingMutationSetup+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
