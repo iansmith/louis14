@@ -55,7 +55,8 @@ func TestWhitespaceCombinatorInPseudoClassArgument(t *testing.T) {
 // A pseudo-class name is an ident or function token matched ASCII
 // case-insensitively (CSSSelectorParser::ConsumePseudo,
 // css_selector_parser.cc:1597-1608; CSSSelector::UpdatePseudoType lower-cases
-// it, core/css/css_selector.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// it, core/css/css_selector.cc:979-988 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestPseudoClassNamesAreCaseInsensitive(t *testing.T) {
 	checkPseudoClassArgumentMatches(t, []pseudoClassArgumentCase{
 		{"div:NOT(#a-b)", "a-b", false},
@@ -72,6 +73,9 @@ func TestPseudoClassNamesAreCaseInsensitive(t *testing.T) {
 		{"div:\\48 as(.a)", "a-b", true},
 		// A :has() in a :has() argument is invalid however it is written.
 		{"section:has(div:HAS(.a))", "outer", false},
+		// An escaped parenthesis is part of the name, which names no
+		// pseudo-class: no function.
+		{"section:is\\(\\.a\\)", "outer", false},
 	})
 	if got, want := parseSelector("div:NOT(#a-b)").Specificity, parseSelector("div:not(#a-b)").Specificity; got != want {
 		t.Errorf("specificity of div:NOT(#a-b): %d, want %d", got, want)
@@ -92,7 +96,26 @@ func TestDoubledCombinatorIsInvalid(t *testing.T) {
 		{"span:is(.a > > .b)", "a-b", false},
 		{"section > > p", "a-b", false},
 		{".a > > .b", "a-b", false},
+		// :not() is not forgiving: with an invalid argument it is invalid.
+		{"span:not(.a > > .b)", "b-in-p", false},
 	})
+	// The rule is dropped, and @supports selector() is false.
+	for _, sel := range []string{".a > > .b", "a + > b", ".a >> .b", "> > .b"} {
+		if isValidSelector(sel) {
+			t.Errorf("isValidSelector(%q): true, want false", sel)
+		}
+		if isValidComplexSelector(sel) {
+			t.Errorf("isValidComplexSelector(%q): true, want false", sel)
+		}
+	}
+	for _, sel := range []string{".a > .b", ".a\n>\n.b", ".a ~ .b + .c"} {
+		if !isValidSelector(sel) {
+			t.Errorf("isValidSelector(%q): false, want true", sel)
+		}
+		if !isValidComplexSelector(sel) {
+			t.Errorf("isValidComplexSelector(%q): false, want true", sel)
+		}
+	}
 }
 
 // :has() takes an unforgiving list: one invalid relative selector makes the
