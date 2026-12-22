@@ -3854,6 +3854,12 @@ var computedLengthProperties = []struct {
 	{"text-indent", nil},
 	{"text-underline-offset", nil},
 	{"border-spacing", nil},
+	// ConvertSpacing (core/css/resolver/style_builder_converter.cc:2805-2813
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad; :2785 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a child inherits the
+	// lengths, and the percentage for its own font size.
+	{"letter-spacing", nil},
+	{"word-spacing", nil},
 }
 
 // absolutizeComputedLengths rewrites each <length> component of the

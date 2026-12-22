@@ -3170,9 +3170,11 @@ func allShorthandCovers(prop string) bool {
 // and equals its getter's absent-property fallback. It lists the properties a
 // reader has needed so far, not every property.
 var absentPropertyInitialValues = map[string]string{
-	"opacity":   "1",
-	"scale":     "none",
-	"transform": "none",
+	"letter-spacing": nonDefaultInitialValues["letter-spacing"],
+	"opacity":        "1",
+	"scale":          "none",
+	"transform":      "none",
+	"word-spacing":   nonDefaultInitialValues["word-spacing"],
 }
 
 // nonDefaultInitialValues maps CSS longhand properties whose `initial` /
@@ -6904,20 +6906,28 @@ func (s *Style) GetTextUnderlinePosition() TextUnderlinePosition {
 
 // Phase 20: Additional text properties
 
-// GetLetterSpacing returns the letter-spacing value in pixels (default: 0)
+// GetLetterSpacing returns the used letter-spacing in pixels, 0 for normal.
 func (s *Style) GetLetterSpacing() float64 {
-	if spacing, ok := s.GetLength("letter-spacing"); ok {
-		return spacing
-	}
-	return 0.0
+	return s.usedSpacing("letter-spacing")
 }
 
-// GetWordSpacing returns the word-spacing value in pixels (default: 0)
+// GetWordSpacing returns the used word-spacing in pixels, 0 for normal.
 func (s *Style) GetWordSpacing() float64 {
-	if spacing, ok := s.GetLength("word-spacing"); ok {
-		return spacing
+	return s.usedSpacing("word-spacing")
+}
+
+// usedSpacing resolves letter-spacing or word-spacing, a percentage being of
+// the computed font size, not the one font-size-adjust gives:
+// FontDescription::LetterSpacing and WordSpacing
+// (platform/fonts/font_description.cc:205-231 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) usedSpacing(property string) float64 {
+	// Unset and normal are zero without measuring the font size.
+	if val, ok := s.Get(property); !ok || val == "normal" {
+		return 0
 	}
-	return 0.0
+	spacing, _ := s.ResolveLengthPercentage(property, s.GetFontSize())
+	return spacing
 }
 
 // TextTransform represents the text-transform property value
