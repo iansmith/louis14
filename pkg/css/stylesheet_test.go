@@ -303,3 +303,18 @@ func TestTrailingBackslashIsReplacementChar(t *testing.T) {
 		t.Errorf(`#a\ parts = %+v, want id "a\uFFFD"`, sel.Parts)
 	}
 }
+
+// An expanded shorthand's longhands are kept in the shorthand's order.
+func TestShorthandDeclarationOrder(t *testing.T) {
+	for declared, want := range map[string]string{
+		"white-space: pre; color: red":        "white-space-collapse: preserve; text-wrap-mode: nowrap; color: red;",
+		"margin: 1px 2px 3px 4px; color: red": "margin-top: 1px; margin-right: 2px; margin-bottom: 3px; margin-left: 4px; color: red;",
+	} {
+		for range 200 {
+			if got := parseDeclarations(declared).cssText(); got != want {
+				t.Errorf("%s: cssText() = %q, want %q", declared, got, want)
+				break
+			}
+		}
+	}
+}
