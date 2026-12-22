@@ -677,6 +677,8 @@ func TestBlockLayout_BoxesWiderThanContainer(t *testing.T) {
 // cases for block margins and columns.
 func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 	smallFloat := func(id string) marginSpec { return floatSpec(id, "left", "10px", "10px") }
+	// margin is an empty block with a block-start margin.
+	margin := func(size string) marginSpec { return ms("", props("margin-top", size)) }
 	for _, tt := range []struct {
 		name, direction, width string
 		boxes                  []marginSpec
@@ -818,6 +820,60 @@ func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 		// 19.99px is 19.984375px, which does not clear the float.
 		{"margin that ends just above the float to clear", "ltr", "100px", []marginSpec{floatSpec("", "left", "10px", "20px"), ms("box", props("clear", "left", "margin-top", "19.99px", "height", "5px"))},
 			fragRect{0, 20, 100, 5}},
+		// Clearance past a float that waits for its block's offset settles that
+		// offset at the margins before the cleared child, whose own margin then
+		// has no effect (HasClearancePastAdjoiningFloats in HandleInflow and
+		// HandleNewFormattingContext, block_layout_algorithm.cc:2327-2356 and
+		// :1891-1898 @ feb46ee808ab, :2310-2339 and :1874-1881 @ a9f50e522efa).
+		{"clears a float after a margin", "ltr", "100px", []marginSpec{ms("", nil, margin("50px"), smallFloat(""), ms("box", props("clear", "left", "margin-top", "100px", "height", "5px")))},
+			fragRect{0, 60, 100, 5}},
+		{"block whose child clears a float after a margin", "ltr", "100px", []marginSpec{ms("box", nil, margin("50px"), smallFloat(""), ms("", props("clear", "left", "height", "5px")))},
+			fragRect{0, 50, 100, 15}},
+		{"flow-root that clears a float after a margin", "ltr", "100px", []marginSpec{ms("", nil, margin("50px"), smallFloat(""), flowRootSpec("box", "30px", "5px", "clear", "left"))},
+			fragRect{0, 60, 30, 5}},
+		{"block whose empty child clears a float after a margin", "ltr", "100px", []marginSpec{ms("box", nil, margin("50px"), smallFloat(""), ms("", props("clear", "left", "margin-top", "-5px", "margin-bottom", "25px")))},
+			fragRect{0, 50, 100, 35}},
+		{"below an empty child that clears a float in a block with a margin", "ltr", "100px", []marginSpec{ms("", nil, ms("", props("margin-top", "50px"), smallFloat("")), ms("", props("clear", "left"))), ms("box", props("height", "10px"))},
+			fragRect{0, 60, 100, 10}},
+		// So does clearance past a float outside the block, when the child's
+		// margins do not reach past it (FinishInflow, :2475-2483 @ feb46ee808ab,
+		// :2457-2465 @ a9f50e522efa). A `clear` that moves nothing leaves the
+		// margins collapsing.
+		{"block whose child clears a float before the block", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "60px"), ms("box", nil, margin("20px"), ms("", props("clear", "left", "margin-top", "30px", "height", "5px")))},
+			fragRect{0, 20, 100, 45}},
+		{"float in a block whose child clears one before the block", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "60px"), ms("", nil, margin("20px"), floatSpec("box", "right", "10px", "10px"), ms("", props("clear", "left", "height", "5px")))},
+			fragRect{90, 20, 10, 10}},
+		{"float in a block whose child has a margin past the float to clear", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "20px"), ms("", nil, floatSpec("box", "right", "10px", "10px"), ms("", props("clear", "left", "margin-top", "30px", "height", "5px")))},
+			fragRect{90, 30, 10, 10}},
+		{"block whose empty child has a margin past the float to clear", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "60px"), ms("box", nil, margin("20px"), ms("", props("clear", "left", "margin-top", "70px")))},
+			fragRect{0, 70, 100, 0}},
+		// The margins that collapse up through the child count as its own.
+		{"clears a float with a margin inside", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "30px"), ms("box", props("clear", "left"), ms("", props("margin-top", "5px", "height", "5px")))},
+			fragRect{0, 30, 100, 5}},
+		{"margin inside that reaches past the float to clear", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "30px"), ms("box", props("clear", "left", "margin-top", "20px"), ms("", props("margin-top", "40px", "height", "5px")))},
+			fragRect{0, 40, 100, 5}},
+		// A block that has a size, but nothing in it to settle its offset, is
+		// itself moved by the margins in it (FinishLayout, :1306-1318 and
+		// :1430-1441 @ feb46ee808ab, :1307-1319 and :1409-1420 @
+		// a9f50e522efa). They collapse through one without a size.
+		{"block with a height, a margin and a float", "ltr", "100px", []marginSpec{ms("box", props("height", "100px"), margin("20px"), smallFloat(""))},
+			fragRect{0, 20, 100, 100}},
+		{"float in a block with a height and a margin", "ltr", "100px", []marginSpec{ms("", props("height", "100px"), margin("20px"), smallFloat("box"))},
+			fragRect{0, 20, 10, 10}},
+		{"float in a block with a min-height and a margin", "ltr", "100px", []marginSpec{ms("", props("min-height", "100px"), margin("20px"), smallFloat("box"))},
+			fragRect{0, 20, 10, 10}},
+		{"block with padding below a margin and a float", "ltr", "100px", []marginSpec{ms("box", props("padding-bottom", "10px"), margin("20px"), smallFloat(""))},
+			fragRect{0, 20, 100, 10}},
+		{"below a zero-height block with a margin and a float", "ltr", "100px", []marginSpec{ms("", props("height", "0px"), margin("20px"), smallFloat("")), ms("box", props("height", "10px"))},
+			fragRect{0, 20, 100, 10}},
+		// The static position of an out-of-flow box leaves out the margins that
+		// move its block, and an inline-level one is beside the floats there
+		// (HandleOutOfFlowPositioned, :1671-1703 @ feb46ee808ab, :1656-1688 @
+		// a9f50e522efa).
+		{"inline-level abspos after a margin and a float", "ltr", "100px", []marginSpec{ms("", props("position", "relative"), ms("", nil, margin("20px"), smallFloat(""), ms("box", props("position", "absolute", "display", "inline", "width", "5px", "height", "5px")), ms("", props("height", "10px"))))},
+			fragRect{10, 20, 5, 5}},
+		{"abspos after a margin", "ltr", "100px", []marginSpec{ms("", props("position", "relative"), ms("", nil, margin("20px"), ms("box", props("position", "absolute", "width", "5px", "height", "5px")), ms("", props("height", "10px"))))},
+			fragRect{0, 20, 5, 5}},
 	} {
 		t.Run(tt.direction+" "+tt.width+" "+tt.name, func(t *testing.T) {
 			checkBoxesInContainer(t, tt.direction, tt.width, tt.boxes, map[string][]fragRect{"box": {tt.want}})
