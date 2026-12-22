@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -256,21 +257,9 @@ func TestIdeographicSpacesOfNowrapTextHaveToFit(t *testing.T) {
 
 // Where a line breaks around spaces when their neighbors are other inline
 // items: the opportunity belongs to the item before the spaces, to the spaces
-// or to a ruby column, not only to the text the spaces are in. Every want is
-// measured in Chrome 159 (Ahem, sizes in characters; width 0 is min-content;
-// N is nowrap text, R a ruby with ruby-text, r one without).
+// or to a ruby column, not only to the text the spaces are in.
 func TestBreaksAroundSpacesBetweenItems(t *testing.T) {
-	notation := strings.NewReplacer("I", "\u3000",
-		"<N>", `<span style="white-space:nowrap">`, "</N>", "</span>",
-		"<R>", "<ruby>", "</R>", `<rt style="font-size:0">z</rt></ruby>`,
-		"<r>", "<ruby>", "</r>", "</ruby>")
-	for _, c := range []struct {
-		style      string
-		width      float64
-		content    string
-		wantWidth  float64
-		wantHeight float64
-	}{
+	checkSpaceBreaks(t, []spaceBreakCase{
 		// A min-content line ends in its trailing spaces, whatever follows
 		// them (HandleTextForFastMinContent, core/layout/inline/
 		// line_breaker.cc:1843-2017 @ a9f50e52, :1884-2058 @ feb46ee8).
@@ -314,20 +303,121 @@ func TestBreaksAroundSpacesBetweenItems(t *testing.T) {
 		{"", 4, "<b>XX</b>I <R>YYY</R>", 4, 2},
 		{"", 4, "<R>XX</R> <R>YYY</R>", 4, 2},
 		{"", 5, "<b>XX</b> <R>YY</R>ZZ", 5, 2},
-	} {
+
+		// Hyphenated spaces that do not fit hang when nothing before them can
+		// move to the next line, and at the end of a block the collapsible
+		// ones are gone.
+		{"hyphens:auto", 2, "日日<b> </b>", 2, 1},
+		{"hyphens:auto;white-space:pre-wrap", 3, "日日 <b> </b>", 3, 1},
+		{"hyphens:auto;white-space:pre-wrap", 3, "日日 <b> </b>X", 3, 2},
+	})
+}
+
+// An out-of-flow box sits on a line at an offset only. The line can go back
+// to it, and it ends a line that has only spaces left to take (BreakLine,
+// core/layout/inline/line_breaker.cc:1099 @ a9f50e52, :1114 @ feb46ee8).
+func TestBreaksAroundSpacesAndOutOfFlow(t *testing.T) {
+	checkSpaceBreaks(t, []spaceBreakCase{
+		{"", 4, "<R>日日</R><A><N>YYY</N>", 4, 2},
+		{"", 4, "<X>XX</X><A><N>YYY</N>", 4, 2},
+		{"", 3, "XX<b> </b><A><N>YYY</N>", 3, 2},
+		{"", 3, "日日<A><N>YYY</N>", 3, 2},
+		{"white-space:pre-wrap", 3, "日日  <A> ", 3, 2},
+		{"white-space:pre-wrap", 3, "日日 <b> </b><A> ", 3, 2},
+	})
+}
+
+// A float takes room from its line, but neither ends it nor moves from it.
+func TestBreaksAroundSpacesAndFloats(t *testing.T) {
+	checkSpaceBreaks(t, []spaceBreakCase{
+		{"hyphens:auto", 3, "<b>日日</b><F> <N>YYY</N>", 3, 2},
+		{"hyphens:auto", 3, "<X>XX</X><F> YYY", 3, 2},
+		{"", 3, "<R>日日</R><F><N>YYY</N>", 3, 2},
+		{"", 3, "日日<b> </b><F><N>YYY</N>", 3, 3},
+		// The line stays beside the float when only its spaces do not fit.
+		{"", 3, "<F>XXI", 3, 1},
+	})
+}
+
+// The inline edges of a box count on the line that has its first or last
+// character, and a collapsible space is one: a box that starts with it starts
+// on the line before the break (HandleTextForFastMinContent,
+// core/layout/inline/line_breaker.cc:1843-2017 @ a9f50e52, :1884-2058 @
+// feb46ee8). Reduced from css-sizing/clone-intrinsic-size.html and
+// css-sizing/slice-intrinsic-size.html.
+func TestMinContentCountsInlineEdgesAroundSpaces(t *testing.T) {
+	checkSpaceBreaks(t, []spaceBreakCase{
+		{"", 0, "<S>aaa</S><S> aaa</S>", 5.8, 2},
+		{"", 0, "<S>aaa</S>aa<S> aaa</S>", 7.8, 2},
+		{"", 0, "aaa aa<S> aaa </S>", 3.4, 3},
+		{"", 0, "日日<S> aaa</S>", 3, 3},
+		{"", 0, "日日 <S>Ia</S>", 2.4, 2},
+		{"", 0, "<S>aaa </S><S>aaa</S>", 4.4, 2},
+		{"", 0, "<S>aaa</S> <S>aaa</S>", 4.4, 2},
+		{"", 0, "<E>aaa</E><E> aaa</E>", 5.2, 2},
+		{"", 0, "<E>aaa </E><E>aaa</E>", 5.2, 2},
+		{"", 0, "<E>aaa</E> <E>aaa</E>", 5.2, 2},
+		// A negative margin takes from the line, down to nothing.
+		{"", 0, "<M>日日</M> <M></M>", 0, 2},
+		{"", 0, "<M>日日</M> <M>日日</M>", 1, 2},
+	})
+}
+
+// spaceBreakCase is a block width characters wide (0 for min-content), and
+// its size in characters in Chrome 159. The content stands for: I U+3000;
+// <N> a nowrap span; <R> a ruby with an empty ruby-text and <r> one without;
+// <X> an inline-block; <A> an absolutely positioned box; <F> a float one
+// character wide; <S> and <E> spans with a start or end edge; <M> a span with
+// a negative start margin.
+type spaceBreakCase struct {
+	style      string
+	width      float64
+	content    string
+	wantWidth  float64
+	wantHeight float64
+}
+
+var spaceBreakNotation = strings.NewReplacer("I", "\u3000",
+	"<N>", `<span style="white-space:nowrap">`, "</N>", "</span>",
+	"<R>", "<ruby>", "</R>", `<rt style="font-size:0">z</rt></ruby>`,
+	"<r>", "<ruby>", "</r>", "</ruby>",
+	"<X>", `<span style="display:inline-block">`, "</X>", "</span>",
+	"<A>", `<span style="position:absolute">q</span>`,
+	"<F>", `<span style="float:left">q</span>`,
+	"<S>", `<span style="margin-left:3px;border-left:5px solid;padding-left:6px">`, "</S>", "</span>",
+	"<E>", `<span style="margin-right:4px;border-right:8px solid;padding-right:10px">`, "</E>", "</span>",
+	"<M>", `<span style="margin-left:-10px">`, "</M>", "</span>")
+
+// checkSpaceBreaks lays out each case on its own, for a few
+// seconds at most: a line breaker that goes back too far never ends, or panics.
+func checkSpaceBreaks(t *testing.T, cases []spaceBreakCase) {
+	t.Helper()
+	const timeout = 5 * time.Second
+	for _, c := range cases {
 		width := "min-content"
 		if c.width > 0 {
 			width = fmt.Sprintf("%gpx", c.width*10)
 		}
-		root := layoutRootTestHTML(t, `<!DOCTYPE html><html lang="en"><body style="margin:0;font:10px/1 Ahem">`+
-			`<div id="m" style="width:`+width+`;`+c.style+`">`+notation.Replace(c.content)+`</div>`)
-		m := findBoxByID(root, "m")
-		if m == nil {
-			t.Fatal("#m not found")
+		page := `<!DOCTYPE html><html lang="en"><body style="margin:0;font:10px/1 Ahem">` +
+			`<div id="m" style="width:` + width + `;` + c.style + `">` + spaceBreakNotation.Replace(c.content) + `</div>`
+		done := make(chan string, 1)
+		go func() {
+			defer func() {
+				if p := recover(); p != nil {
+					done <- fmt.Sprintf("panic: %v", p)
+				}
+			}()
+			m := findBoxByID(layoutRootTestHTML(t, page), "m")
+			done <- fmt.Sprintf("%.4gx%.4g", m.Width/10, m.Height/10)
+		}()
+		var got string
+		select {
+		case got = <-done:
+		case <-time.After(timeout):
+			got = "layout does not end"
 		}
-		if m.Width != c.wantWidth*10 || m.Height != c.wantHeight*10 {
-			t.Errorf("%q, %s, width %v: %vx%v, want %vx%v", c.content, c.style, c.width,
-				m.Width/10, m.Height/10, c.wantWidth, c.wantHeight)
+		if want := fmt.Sprintf("%.4gx%.4g", c.wantWidth, c.wantHeight); got != want {
+			t.Errorf("%q, %s, width %v: %s, want %s", c.content, c.style, c.width, got, want)
 		}
 	}
 }
