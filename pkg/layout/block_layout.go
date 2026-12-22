@@ -591,15 +591,15 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		expectBfcBlockOffset(strut)
 		firstNonEmptyChild = false
 	}
-	// nextBorderEdge is the offset in the content box past the pending
+	// nextBorderEdge is the offset in the content box past strut, the pending
 	// margins, which move the block itself while its offset is unresolved
 	// (Blink's NextBorderEdge, or ExpectedBfcBlockOffset).
-	nextBorderEdge := func() float64 {
+	nextBorderEdge := func(strut MarginStrut) float64 {
 		if isBfcBlockOffsetUnresolved() {
-			expectBfcBlockOffset(prevMarginStrut)
+			expectBfcBlockOffset(strut)
 			return blockCursor
 		}
-		return blockCursor + prevMarginStrut.Resolve()
+		return blockCursor + strut.Resolve()
 	}
 
 	var firstChildBaseline float64    // Baseline of the first in-flow block child (for propagation).
@@ -857,7 +857,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				if tok, ok := entry.Token.(*InlineBreakToken); ok {
 					startIdx, startTextOffset = tok.Start.ItemIndex, tok.Start.TextOffset
 				}
-				lineTop := nextBorderEdge()
+				lineTop := nextBorderEdge(prevMarginStrut)
 				prevES := bla.containerBuilder.GetExclusionSpace()
 				var inlineContext InlineChildLayoutContext
 				end, es, ascent, lastBaselineOff, hasLineBaseline, lineBreakToken := bla.layoutInlineChildren(wdm, contentInlineSize, prevES, bfcBlockOrigin, bfcInlineOrigin, bfcContainerInlineSize, startIdx, startTextOffset, inlineSegment{
@@ -907,10 +907,12 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// Collect absolutely positioned elements for deferred layout.
 			childPos := childStyle.GetPosition()
 			if childPos == css.PositionAbsolute || childPos == css.PositionFixed {
-				// Static block offset includes any pending collapsed margin from preceding siblings.
-				// The abs-pos element's in-flow position would be after the resolved margin, just
-				// like the next in-flow sibling. CSS §10.6.4: static position uses the hypothetical
-				// in-flow position.
+				// The static position is past the pending margins, where the
+				// next in-flow sibling's would be (CSS 2.1 §10.6.4). They
+				// move this block instead while its offset is unresolved
+				// (HandleOutOfFlowPositioned, block_layout_algorithm.cc:
+				// 1656-1688 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+				// :1671-1703 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 				//
 				// The static position is fragment-local: Blink records
 				// previous_inflow_position.logical_block_offset with no
@@ -918,7 +920,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is made
 				// stitched only for a fragmentainer descendant, at its
 				// containing block (AdjustFragmentainerDescendant).
-				staticBlockOffset := blockCursor + prevMarginStrut.Resolve()
+				staticBlockOffset := nextBorderEdge(prevMarginStrut)
 
 				// Static inline offset: block-level abspos starts at inline-start
 				// (0), before the justify-self shift below.
@@ -935,8 +937,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					// same coordinate system the enclosing block uses when
 					// placing in-flow inline content (mirrors inline_layout.go
 					// line-start recomputation after placing floats).
-					// staticBlockOffset has the pending margins already.
-					expectBfcBlockOffset(MarginStrut{})
 					bfcBlock := bfcBlockOrigin + staticBlockOffset
 					floatStartOff, _ := bla.containerBuilder.GetExclusionSpace().FindLocalFloatOffsets(bfcBlock, 0, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
 					if floatStartOff > 0 {
@@ -986,7 +986,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// floats (CSS 2.1 §10.6.7); hasOwnFloats is already true for
 			// BFC roots (initialized from IsNewFormattingContext).
 			if childStyle.IsFloating() {
-				floatOrigin := nextBorderEdge()
+				floatOrigin := nextBorderEdge(prevMarginStrut)
 				bla.handleFloat(child, entry.BlockToken(), incomingBreakToken, bfcBlockOrigin+floatOrigin,
 					contentInlineSize, childAvailableBlock, bfcBlockOrigin, bfcInlineOrigin,
 					bfcContainerInlineSize)
@@ -1069,54 +1069,61 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				}
 			}
 
-			// Handle clear property.
-			// CSS 2.1 §8.3.1: The element is placed so its border edge is at or below
-			// the bottom outer edge of all relevant floats. The clearance amount is
-			// max(0, floatEnd - (blockCursor + collapsedMargin)). If the collapsed
-			// margin already places the element past the float, clearance = 0, but
-			// the clear property still inhibits parent-child margin collapsing.
-			hasClearance := false
-			// isPushedByFloats: clearance or a float drop actually moved the
-			// child down — Blink's is_pushed_by_floats, set only when
-			// clearance past floats applies (block_layout_algorithm.cc:
-			// 2326-2337 @ a9f50e522efa). Unlike hasClearance it stays false
-			// when `clear` inserts no gap.
+			// collapsedWithChild is the pending strut collapsed with the
+			// child's block-start margin and childStrut, the margins that
+			// collapse up through its block-start, or through all of a
+			// self-collapsing child (Steps 1-3 below).
+			collapsedWithChild := func(childStrut MarginStrut) MarginStrut {
+				strut := prevMarginStrut
+				strut.Append(childMargins.BlockStart)
+				strut.AppendStrut(childStrut)
+				return strut
+			}
+
+			// isPushedByFloats: the child has clearance, or was dropped below
+			// a float (Blink's is_pushed_by_floats).
 			isPushedByFloats := false
-			// The cursor and strut before clearance was applied, and the
-			// content offset clearance moved the child to: a self-collapsing
-			// child re-decides its clearance once its margin strut is known.
-			var preClearanceCursor, clearanceOffset float64
-			var preClearanceStrut MarginStrut
-			clearType := childStyle.Clear(cbDirection)
-			if clearType != css.ClearNone && !bla.containerBuilder.GetExclusionSpace().IsEmpty() {
-				// The margins are added below: with clearance they stay in
-				// this block.
-				expectBfcBlockOffset(MarginStrut{})
-				bfcCursor := layoutunit.FromFloat64Round(bfcBlockOrigin + blockCursor)
-				clearance := bla.containerBuilder.GetExclusionSpace().ClearanceOffset(clearType, bfcCursor, wdm)
-				if bfcCursor.Less(clearance) {
-					// Convert BFC-relative cleared position to local coordinates.
-					clearedBlock := clearance.Float64() - bfcBlockOrigin
-					// There are floats to be cleared. Compute where the element
-					// would land naturally via its collapsed margin.
-					tempStrut := prevMarginStrut
-					tempStrut.Append(childMargins.BlockStart)
-					tentativeBlockOff := blockCursor + tempStrut.Resolve()
-					if layoutunit.FromFloat64Round(bfcBlockOrigin + tentativeBlockOff).Less(clearance) {
-						// Margin alone is insufficient; inject clearance gap.
-						// Set blockCursor so that blockCursor + childMargins.BlockStart
-						// = clearedBlock after the strut is reset and the child's
-						// block-start margin is re-appended at step 1 below.
-						preClearanceCursor, preClearanceStrut = blockCursor, prevMarginStrut
-						clearanceOffset = clearedBlock
-						blockCursor = clearedBlock - childMargins.BlockStart
-						prevMarginStrut = MarginStrut{} // consumed by clearance
-						isPushedByFloats = true
-					}
-					// Whether or not a gap was inserted, the clear property
-					// inhibits parent-child margin collapsing (CSS 2.1 §8.3.1).
-					hasClearance = true
+			// Handle clear property (CSS 2.1 §9.5.2). applyClearance puts the
+			// child's border edge at the end of the floats it clears, if its
+			// margins, childStrut included, leave it above there. Clearance
+			// separates the margins before the child from its own, which
+			// settles this block's offset. Without clearance, `clear` changes
+			// nothing. Asked again once the layout tells childStrut (HandleInflow,
+			// FinishInflow and ApplyClearance, block_layout_algorithm.cc:
+			// 2310-2339, :2447-2465, :188-196 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2327-2356,
+			// :2465-2483, :160-168 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+			applyClearance := func(childStrut MarginStrut) {}
+			if clearType := childStyle.Clear(cbDirection); clearType != css.ClearNone {
+				// The child may clear floats that its margins would otherwise
+				// take down with this block. It has clearance then, whatever
+				// its margins are (HasClearancePastAdjoiningFloats,
+				// block_layout_algorithm.cc:160-167 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :132-139 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				clearsAdjoiningFloats := isBfcBlockOffsetUnresolved() &&
+					bla.containerBuilder.GetExclusionSpace().clearsAddedSince(initialExclusionSpace, clearType, wdm)
+				if clearsAdjoiningFloats {
+					resolveBfcBlockOffset(prevMarginStrut)
+					prevMarginStrut = MarginStrut{}
 				}
+				expectBfcBlockOffset(MarginStrut{})
+				unclearedCursor, unclearedStrut, wasFirstNonEmptyChild := blockCursor, prevMarginStrut, firstNonEmptyChild
+				bfcCursor := bfcBlockOrigin + blockCursor
+				clearance := bla.containerBuilder.GetExclusionSpace().ClearanceOffset(clearType, layoutunit.MinValue, wdm)
+				applyClearance = func(childStrut MarginStrut) {
+					blockCursor, prevMarginStrut, firstNonEmptyChild = unclearedCursor, unclearedStrut, wasFirstNonEmptyChild
+					margin := collapsedWithChild(childStrut).Resolve()
+					isPushedByFloats = clearsAdjoiningFloats || layoutunit.FromFloat64Round(bfcCursor+margin).Less(clearance)
+					if isPushedByFloats {
+						resolveBfcBlockOffset(prevMarginStrut)
+						prevMarginStrut = MarginStrut{}
+						// The child's margins, collapsed below, take it from
+						// here to the clearance offset.
+						blockCursor = clearance.Float64() - bfcBlockOrigin - collapsedWithChild(childStrut).Resolve()
+					}
+				}
+				applyClearance(MarginStrut{})
 			}
 
 			// Build constraint space for this child.
@@ -1133,11 +1140,8 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// edge, as in Blink (FragmentainerOffsetAtBfc + bfc_block_offset,
 			// block_layout_algorithm.cc:3156-3158, :3619-3633 @ a9f50e522efa).
 			var childBlockOffset float64
-			isAdjoiningBlockStart := func() bool {
-				return isBfcBlockOffsetUnresolved() && !hasClearance && !isPushedByFloats
-			}
 			borderEdgeAt := func(collapsed MarginStrut) float64 {
-				if isAdjoiningBlockStart() {
+				if isBfcBlockOffsetUnresolved() {
 					return blockCursor
 				}
 				if isChildNewFC {
@@ -1147,29 +1151,13 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				}
 				return blockCursor + collapsed.Resolve()
 			}
-			// collapsedWithChild is the pending strut collapsed with the
-			// child's block-start margin and the margins collapsing up through
-			// its block-start (Steps 1-2 below).
-			collapsedWithChild := func(childPropagated MarginStrut) MarginStrut {
-				strut := prevMarginStrut
-				strut.Append(childMargins.BlockStart)
-				if !childPropagated.IsEmpty() {
-					strut.AppendStrut(childPropagated)
-				}
-				return strut
-			}
 			// childBlockOffset is the child's border edge in this block's
 			// content box past the pending strut collapsed with its own
 			// margin: Blink's child_bfc_offset_estimate, which a drop below
 			// floats moves to the start of the layout opportunity that fits
 			// (child_bfc_offset; block_layout_algorithm.cc:1854-1861,
 			// :2228-2229 @ a9f50e522efa). A drop never re-adds the margin.
-			childBlockOffset = blockCursor
-			if isAdjoiningBlockStart() {
-				expectBfcBlockOffset(collapsedWithChild(MarginStrut{}))
-			} else {
-				childBlockOffset += collapsedWithChild(MarginStrut{}).Resolve()
-			}
+			childBlockOffset = nextBorderEdge(collapsedWithChild(MarginStrut{}))
 			// childBfcBlockOffset is the offset a child in this formatting
 			// context is laid out at. The child adds the margins that collapse
 			// up through its own block-start.
@@ -1183,7 +1171,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			var opportunities newFCOpportunities
 			useOpportunity := func(o newFCOpportunity) {
 				if o.blockOffset > opportunity.blockOffset {
-					if isAdjoiningBlockStart() {
+					if isBfcBlockOffsetUnresolved() {
 						// A child pushed down no longer collapses its margin
 						// with this block's: the floats before it move back,
 						// and the search starts again from there without the
@@ -1414,6 +1402,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 
 			// Recursively lay out the child.
 			childResult := layoutElement(bla.ctx, child, childSpace)
+			// A new formatting context passes no margins up; one that a float
+			// drop moved stays there.
+			if !isChildNewFC {
+				applyClearance(childResult.PropagatedTopMargin)
+			}
 
 			// Margins collapsing up through the child's block-start move its
 			// border edge, which is known only now: lay it out once more at
@@ -1484,8 +1477,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// Step 1: Append child's block-start margin to the strut.
 			// Step 2: Include any propagated top margin from the child
 			// (recursive parent-child collapsing).
-			prevMarginStrut = collapsedWithChild(childResult.PropagatedTopMargin)
-
 			// Step 3: Check if margins collapse through this element.
 			// CSS 2.1 §8.3.1: margins collapse through a self-collapsing
 			// child, which its own algorithm reports (LayoutResult::
@@ -1497,34 +1488,17 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			childLogical := NewLogicalFragment(wdm, childResult.Fragment)
 			childBlockSize := childLogical.BlockSize()
 			isSelfCollapsing := childResult.IsSelfCollapsing
-			if isSelfCollapsing {
+			if !isSelfCollapsing {
+				prevMarginStrut = collapsedWithChild(childResult.PropagatedTopMargin)
+			} else {
 				// The margins collapsing through the child's content join
 				// the strut now, before the child is positioned and broken
 				// before: Blink passes the strut into the child and positions
 				// it by the EndMarginStrut it reads back
 				// (PositionSelfCollapsingChildWithParentBfc,
 				// block_layout_algorithm.cc:3066-3081 @ a9f50e522efa).
-				prevMarginStrut.AppendStrut(childResult.EndMarginStrut)
-				if isPushedByFloats {
-					// A self-collapsing child gets clearance only when its
-					// hypothetical border edge, past every margin collapsed
-					// up to it, is above the floats (FinishInflow,
-					// block_layout_algorithm.cc:2440-2454). With clearance,
-					// the margins before it separate from its own, and the
-					// cursor is set so that its own strut lands it at the
-					// clearance offset (ComputeInflowPosition, :2900-2950;
-					// relayout with a strut of its block-start margin only,
-					// :2496-2515 @ a9f50e522efa).
-					unclearedStrut := preClearanceStrut
-					unclearedStrut.Append(childMargins.BlockStart)
-					unclearedStrut.AppendStrut(childResult.EndMarginStrut)
-					if preClearanceCursor+unclearedStrut.Resolve() >= clearanceOffset {
-						blockCursor, prevMarginStrut = preClearanceCursor, unclearedStrut
-						isPushedByFloats = false
-					} else {
-						blockCursor = clearanceOffset - prevMarginStrut.Resolve()
-					}
-				}
+				applyClearance(childResult.EndMarginStrut)
+				prevMarginStrut = collapsedWithChild(childResult.EndMarginStrut)
 				// Its floats were placed where it was estimated to be, before
 				// the margins after them were known. Lay it out again where
 				// it resolves: the floats may fit elsewhere there. Mirrors
@@ -1534,7 +1508,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				// :3066-3081 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
 				// with this block's own BFC block-offset unresolved the
 				// floats wait for it.
-				if !isAdjoiningBlockStart() && !child.IsBlockInInline() {
+				if !isBfcBlockOffsetUnresolved() && !child.IsBlockInInline() {
 					resolvedEdge := borderEdgeAt(prevMarginStrut)
 					if resolved := bfcBlockOrigin + resolvedEdge; resolved != childBfcBlockOffset && hasFloatingDescendant(childResult.Fragment) {
 						childBfcBlockOffset = resolved
@@ -1552,12 +1526,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// a9f50e522efa); a resumed child moves past.
 			if bla.space.HasBlockFragmentation {
 
-				// A child that clearance or a float drop moved down is
+				// A child with clearance, or dropped below a float, is
 				// separated from the container even when it is the first
 				// child (Blink: IsPushedByFloats() in has_container_separation,
 				// block_layout_algorithm.cc:1994-1997 and :2622-2625 @
-				// a9f50e522efa). A `clear` that inserted no gap does not
-				// separate it.
+				// a9f50e522efa).
 				hasContainerSeparation := hasBreakOpportunityBeforeNextChild || isPushedByFloats
 				// Steps 1-2 have collapsed the child's margins into the strut.
 				fragOff := bla.fragmentainerOffsetForChildren + borderEdgeAt(prevMarginStrut)
@@ -1625,10 +1598,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// through it, unknown at childBfcBlockOffset, put it. Its own
 			// propagated margin is in the space it returns already.
 			if !isChildNewFC && childResult.ExclusionSpace != nil {
-				resolved := bfcBlockOrigin + borderEdgeAt(prevMarginStrut)
-				if !isSelfCollapsing {
-					resolved -= childResult.PropagatedTopMargin.Resolve()
-				}
+				resolved := bfcBlockOrigin + borderEdgeAt(prevMarginStrut) - childResult.PropagatedTopMargin.Resolve()
 				bla.containerBuilder.SetExclusionSpace(childResult.ExclusionSpace.offsetAddedSince(
 					bla.containerBuilder.GetExclusionSpace(), resolved-childBfcBlockOffset))
 			}
@@ -1653,7 +1623,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 
 			// Step 5: Handle parent-child top margin collapsing.
 			// CSS 2.1 §8.3.1: parent-child collapsing requires that the
-			// child has no clearance (a `clear` value, or a float drop).
+			// child has no clearance and was not dropped below a float.
 			// Step 6: Normal margin resolution: the child's border edge
 			// (Blink LogicalFromBfcOffsets of child_bfc_offset,
 			// block_layout_algorithm.cc:2016-2018 @ a9f50e522efa). A child
@@ -1665,13 +1635,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// (PositionSelfCollapsingChildWithParentBfc, :3066-3081),
 			// propagates nothing and leaves the cursor where it was
 			// (ComputeInflowPosition, :2894-2898).
-			var actualChildBlockOff float64
-			if isAdjoiningBlockStart() {
-				if !isSelfCollapsing {
-					resolveBfcBlockOffset(prevMarginStrut)
-				}
-			} else {
-				actualChildBlockOff = borderEdgeAt(prevMarginStrut)
+			actualChildBlockOff := borderEdgeAt(prevMarginStrut)
+			if !isSelfCollapsing {
+				resolveBfcBlockOffset(prevMarginStrut)
 			}
 			childOffset := LogicalOffset{
 				InlineOffset: childInlineOffset,
@@ -1699,16 +1665,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					LogicalOffset{InlineOffset: childInlineOffset, BlockOffset: actualChildBlockOff}, relativeOffset)
 			}
 
-			// A self-collapsing child cleared past floats resolves this
-			// block's BFC block-offset (has_clearance_past_adjoining_floats
-			// forces it, FinishInflow, block_layout_algorithm.cc:2436-2465):
-			// later children no longer adjoin its block-start. With actual
-			// clearance its end margin strut also stays inside this block
-			// (ComputeInflowPosition :3044-3047, FinishLayout :1287-1294 @
-			// a9f50e522efa).
-			if !isSelfCollapsing || hasClearance {
-				firstNonEmptyChild = false
-			}
 			selfCollapsingChildHadClearance = isSelfCollapsing &&
 				(isPushedByFloats || selfCollapsingChildHadClearance)
 			// A block-in-inline line counts toward orphans and widows, as a
@@ -1834,10 +1790,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		}
 	}
 
-	// A block whose offset is still unresolved collapses through: the parent
-	// places it.
-	expectBfcBlockOffset(MarginStrut{})
-
 	// CSS 2.1 §8.3.1: The bottom margin of an in-flow block box with a
 	// 'height' of 'auto' collapses with its last child's bottom margin if
 	// the box has no bottom border and no bottom padding. When block-size
@@ -1853,7 +1805,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// adds the end margin strut whether or not the box breaks,
 	// block_layout_algorithm.cc:1298-1349 @ a9f50e522efa).
 	breaksBeforeEnd := bla.containerBuilder.HasInflowChildBreakInside() && !bla.containerBuilder.FoundColumnSpanner()
-	if !breaksBeforeEnd {
+	// While this block's offset is unresolved the strut may still move the
+	// block: whether it does depends on the block-size, below.
+	if !breaksBeforeEnd && !isBfcBlockOffsetUnresolved() {
 		// The strut is reset even when it resolves to nothing: a
 		// discarding strut (DiscardMargins) must not leak out as the end
 		// margin strut, or it would discard the next sibling's margin.
@@ -2016,6 +1970,20 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	if !hasFragmentBlockSize {
 		fragmentBlockSize = finalBlockSize + geom.BlockBorderPadding()
 	}
+	// Every margin so far adjoins this block's block-start. They move the
+	// block if it has a block-size or a column spanner interrupted it, and
+	// otherwise collapse through it: the parent places it (FinishLayout,
+	// block_layout_algorithm.cc:1409-1420 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1430-1441 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if isBfcBlockOffsetUnresolved() {
+		if fragmentBlockSize != 0 || bla.containerBuilder.FoundColumnSpanner() {
+			resolveBfcBlockOffset(prevMarginStrut)
+			prevMarginStrut = MarginStrut{}
+		} else {
+			expectBfcBlockOffset(MarginStrut{})
+		}
+	}
 	didBreakSelf := finish.DidBreakSelf
 	selfBreakShortage := finish.SpaceShortage
 
@@ -2152,9 +2120,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// (block_layout_algorithm.cc:1406-1420, :1455-1462 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A replaced element is not
 	// laid out by Blink's block algorithm and never self-collapses.
-	result.IsSelfCollapsing = !bla.space.IsNewFormattingContext && !bla.space.BreakToken.IsBreakInside() &&
-		!bla.node.IsReplaced() && firstNonEmptyChild && fragmentBlockSize == 0 &&
-		!bla.containerBuilder.FoundColumnSpanner()
+	result.IsSelfCollapsing = isBfcBlockOffsetUnresolved() && !bla.node.IsReplaced()
 
 	// The outgoing break token, built from the builder's break state
 	// (Blink BoxFragmentBuilder::ToBoxFragment → BlockBreakToken::Create,

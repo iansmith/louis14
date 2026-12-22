@@ -4,6 +4,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 	"math"
+	"slices"
 )
 
 // ExclusionSide indicates which logical side of the inline axis a float
@@ -206,34 +207,35 @@ func (es *ExclusionSpace) ClearanceOffset(clearType css.ClearType, currentBlockO
 
 	maxBlockEnd := currentBlockOffset.Float64()
 	for _, e := range es.exclusions {
-		shouldClear := false
-		switch clearType {
-		case css.ClearLeft:
-			// clear:left clears floats on the line-left side.
-			// float:left also goes to line-left. In LTR, line-left = inline-start.
-			// In RTL, line-left = inline-end.
-			if IsInlineStartFloat(css.FloatLeft, wdm) {
-				shouldClear = e.Side == ExclusionInlineStart
-			} else {
-				shouldClear = e.Side == ExclusionInlineEnd
-			}
-		case css.ClearRight:
-			// clear:right clears floats on the line-right side.
-			if IsInlineStartFloat(css.FloatRight, wdm) {
-				shouldClear = e.Side == ExclusionInlineStart
-			} else {
-				shouldClear = e.Side == ExclusionInlineEnd
-			}
-		case css.ClearBoth:
-			shouldClear = true
-		}
-
-		if shouldClear && e.BlockEnd() > maxBlockEnd {
-			maxBlockEnd = e.BlockEnd()
+		if isClearedBy(e.Side, clearType, wdm) {
+			maxBlockEnd = max(maxBlockEnd, e.BlockEnd())
 		}
 	}
 
 	return layoutunit.FromFloat64Round(maxBlockEnd)
+}
+
+// isClearedBy reports whether clearType clears the floats on side: `clear` is
+// physical, as float:left and float:right are.
+func isClearedBy(side ExclusionSide, clearType css.ClearType, wdm WritingDirectionMode) bool {
+	switch clearType {
+	case css.ClearLeft:
+		return side == PhysicalFloatToExclusionSide(css.FloatLeft, wdm)
+	case css.ClearRight:
+		return side == PhysicalFloatToExclusionSide(css.FloatRight, wdm)
+	}
+	return clearType == css.ClearBoth
+}
+
+// clearsAddedSince reports whether clearType clears a float added to es since
+// earlier, a space it grew from.
+func (es *ExclusionSpace) clearsAddedSince(earlier *ExclusionSpace, clearType css.ClearType, wdm WritingDirectionMode) bool {
+	if es == nil {
+		return false
+	}
+	return slices.ContainsFunc(es.exclusions[earlier.count():], func(e Exclusion) bool {
+		return isClearedBy(e.Side, clearType, wdm)
+	})
 }
 
 // FindFloatPosition finds the block offset where a float of the given size
@@ -491,25 +493,17 @@ func (es *ExclusionSpace) SetHasBreakInsideFloat(side ExclusionSide) *ExclusionS
 
 // NeedsClearancePastFragmentainer reports whether clearType clears past a
 // float that broke before or inside, i.e. past the fragmentainer end.
-// clear:left/right are physical; they map to the side float:left/right
-// takes in wdm. Mirrors Blink's
+// Mirrors Blink's
 // ExclusionSpace::NeedsClearancePastFragmentainer (exclusion_space.h:
 // 161-181 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (es *ExclusionSpace) NeedsClearancePastFragmentainer(clearType css.ClearType, wdm WritingDirectionMode) bool {
 	if es == nil {
 		return false
 	}
-	brokeOn := func(physical css.FloatType) bool {
-		side := PhysicalFloatToExclusionSide(physical, wdm)
-		return es.hasBreakInsideFloat[side] || es.hasBreakBeforeFloat[side]
-	}
-	switch clearType {
-	case css.ClearLeft:
-		return brokeOn(css.FloatLeft)
-	case css.ClearRight:
-		return brokeOn(css.FloatRight)
-	case css.ClearBoth:
-		return brokeOn(css.FloatLeft) || brokeOn(css.FloatRight)
+	for _, side := range []ExclusionSide{ExclusionInlineStart, ExclusionInlineEnd} {
+		if isClearedBy(side, clearType, wdm) && (es.hasBreakInsideFloat[side] || es.hasBreakBeforeFloat[side]) {
+			return true
+		}
 	}
 	return false
 }
