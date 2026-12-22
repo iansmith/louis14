@@ -658,10 +658,8 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 		// matches the argument. Per Selectors 4 §15, directionality follows
 		// the HTML "directionality of an element" algorithm.
 		//
-		// elementDirectionality resolves it: a valid dir=ltr|rtl, dir=auto's
-		// first strong character (else inheritance), inheritance from the
-		// ancestors, default LTR. Any value other than ltr/rtl on the
-		// pseudo-class argument never matches (per the spec).
+		// elementDirectionality resolves it. Any value other than ltr/rtl on
+		// the pseudo-class argument never matches (per the spec).
 		arg := strings.ToLower(strings.TrimSpace(functionalPseudoArg(pc, "dir(")))
 		switch arg {
 		case "ltr":
@@ -724,92 +722,106 @@ func toValidDirValue(dir string) string {
 	return ""
 }
 
-// elementDirectionality returns the element's directionality per the HTML
+// elementDirectionality returns the element's directionality as Blink
+// caches it (Element::CachedDirectionality, which :dir() reads,
+// core/css/selector_checker.cc:2997 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), following the HTML
 // "directionality of an element" algorithm
 // (https://html.spec.whatwg.org/#the-directionality):
 //
-//  1. If the element has a `dir` attribute of `ltr` or `rtl`, use it.
-//  2. If the element has `dir=auto`, derive direction from a first-strong-
-//     directional-character scan over descendant text content (HTML
-//     "auto directionality" algorithm). If no strong character is found,
-//     the element's own directionality is the parent's directionality (or
-//     LTR as document default).
-//  3. Otherwise (no `dir`, or an invalid value), inherit from the parent
-//     element; document default is LTR.
+//  1. An HTML element with dir=ltr or dir=rtl has that directionality.
+//  2. An HTML element in the auto state (hasDirectionAuto) has that of the
+//     first strong character autoDirectionality finds, and ltr when it
+//     finds none, whatever its ancestors are
+//     (HTMLElement::CalculateAndAdjustAutoDirectionality,
+//     core/html/html_element.cc:3690-3716 @ a9f50e52).
+//  3. Any other element takes its parent's, ltr with no parent: an HTML
+//     element with no valid dir, and every element of another namespace,
+//     whose dir attribute sets no directionality
+//     (HTMLElement::ElementAffectsDirectionality and
+//     ElementInheritsDirectionality, core/html/html_element.cc:3662-3669,
+//     core/html/html_element.h:185-187 @ a9f50e52; OnDirAttrChanged is
+//     HTMLElement's, core/html/html_element.cc:4181-4241 @ a9f50e52).
 //
 // The parent of the child of a shadow root is the host: the search goes
 // along parent nodes and from a shadow root to its host, so an element
 // assigned to a slot takes its own parent's directionality and not the
-// slot's.
+// slot's (Element::ParentDirectionality, core/dom/element.cc:6260-6271 @
+// a9f50e52).
 //
-// Mirrors Blink's Element::ParentDirectionality and
-// ResolveAutoDirectionality (core/dom/element.cc:6260-6271, 6416-6507 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with
-// HTMLElement::CalculateAndAdjustAutoDirectionality
-// (core/html/html_element.cc:3690-3716 @ a9f50e52). Without
-// the per-element cache and invalidation graph Blink keeps — louis14's static
-// renderer recomputes per :dir() query, which is correct but O(descendants)
-// per match. For the WPT selectors corpus this is fine.
+// Not ported: an <input type=tel> with no valid dir does not inherit
+// (ElementAffectsDirectionality), and a text control in the auto state reads
+// its value and not its text (ResolveAutoDirectionality,
+// core/dom/element.cc:6417-6420 @ a9f50e52). Nor the per-element cache and
+// invalidation graph Blink keeps: louis14 recomputes per :dir() query, which
+// is O(descendants) per match.
 func elementDirectionality(node *html.Node) Direction {
 	for n := node; n != nil; n = n.ParentOrShadowHostNode() {
-		if n.Type != html.ElementNode {
+		if !isHTMLElement(n) {
 			continue
 		}
-		dirAttr, ok := n.GetAttribute("dir")
-		if !ok {
-			continue
-		}
-		switch toValidDirValue(dirAttr) {
-		case "ltr":
+		switch dir := readDirAttr(n).value; {
+		case dir == "ltr":
 			return DirectionLTR
-		case "rtl":
+		case dir == "rtl":
 			return DirectionRTL
-		case "auto":
-			if dir, found := autoDirectionality(n); found {
-				return dir
-			}
-			// No strong-direction character found: continue walking
-			// ancestors; if none give an answer, default LTR.
+		case hasDirectionAuto(n, dir):
+			// ltr when no strong character is found.
+			direction, _ := autoDirectionality(n)
+			return direction
 		}
-		// Invalid values (e.g. "foopy"): inherit from ancestor.
+		// No valid dir: the parent's directionality.
 	}
 	return DirectionLTR
+}
+
+// isHTMLElement reports whether n is an element in the HTML namespace
+// (Node::IsHTMLElement, core/dom/node.h:414-416 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isHTMLElement(n *html.Node) bool {
+	return n.Type == html.ElementNode && n.NamespaceURI() == html.XHTMLNamespaceURI
+}
+
+// hasDirectionAuto reports whether n, an HTML element whose valid dir
+// keyword is dir, is in the auto state: dir=auto, or a <bdi> with no valid
+// dir (HTMLElement::HasDirectionAuto, core/html/html_element.cc:3671-3677 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasDirectionAuto(n *html.Node, dir string) bool {
+	return dir == "auto" || (dir == "" && n.TagName == "bdi")
 }
 
 // autoDirectionality scans the element's descendant text content for the
 // first character with a strong Unicode bidi class (L, R, or AL) and returns
 // the corresponding direction. Per HTML "auto directionality" algorithm
 // (https://html.spec.whatwg.org/#auto-directionality), descendant subtrees
-// rooted at a `bdi`, `script`, `style`, `textarea` element, or any element
-// that itself has a valid `dir` attribute (other than the starting
-// element; ElementAffectsDirectionality, core/html/html_element.cc:
-// 3662-3669 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) are skipped. An
-// invalid dir is no boundary: its text counts. Returns (_, false) if no
-// strong character is found.
+// rooted at an HTML `bdi`, `script`, `style` or `textarea` element, or at an
+// HTML element that itself has a valid `dir` attribute, are skipped. An
+// element of another namespace is no boundary, whatever its name and its
+// dir, and neither is an invalid dir: their text counts. Returns
+// (ltr, false) if no strong character is found; elementDirectionality takes
+// that ltr.
 //
 // A slot of a shadow tree found on the way ends the search with the
 // directionality of the host, and when root is such a slot with assigned
 // nodes, the search is in those and not in its children.
 //
 // Mirrors Blink's Element::ResolveAutoDirectionality (core/dom/element.cc:
-// 6416-6507 @ a9f50e52). Uses golang.org/x/text/unicode/bidi for the class
-// lookup.
+// 6416-6507 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Uses
+// golang.org/x/text/unicode/bidi for the class lookup.
 func autoDirectionality(root *html.Node) (Direction, bool) {
 	// includeInTraversal is the lambda of that name in
-	// ResolveAutoDirectionality (core/dom/element.cc:6422-6442 @ a9f50e52).
+	// ResolveAutoDirectionality (core/dom/element.cc:6422-6442 @ a9f50e52):
+	// its HasTagName tests are of HTML names, and it reads dir on an HTML
+	// element only.
 	includeInTraversal := func(n *html.Node) bool {
-		// Skip descendant subtrees that contribute their own
-		// directionality boundary (HTML spec).
+		if !isHTMLElement(n) {
+			return true
+		}
 		switch n.TagName {
 		case "bdi", "script", "style", "textarea":
 			return false
 		}
-		// Only a valid dir sets a boundary
-		// (HTMLElement::ElementAffectsDirectionality,
-		// core/html/html_element.cc:3662-3669 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		dir, has := n.GetAttribute("dir")
-		return !has || toValidDirValue(dir) == ""
+		return readDirAttr(n).value == ""
 	}
 	var walk func(n *html.Node, isRoot bool) (Direction, bool)
 	walk = func(n *html.Node, isRoot bool) (Direction, bool) {
@@ -845,7 +857,7 @@ func autoDirectionality(root *html.Node) (Direction, bool) {
 	}
 	if assigned := root.AssignedNodes(); len(assigned) > 0 {
 		for _, slotted := range assigned {
-			if slotted.Type == html.ElementNode && !includeInTraversal(slotted) {
+			if !includeInTraversal(slotted) {
 				continue
 			}
 			// An assigned element is the root of its own search.

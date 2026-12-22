@@ -390,7 +390,10 @@ func TestDirPseudoClass(t *testing.T) {
 	// <div dir="foopy"> — invalid value, inherits from parent (rtl)
 	invalidDiv := mkDiv(root, "foopy")
 
-	// <div dir="auto"> with no strong character falls through to inherit rtl
+	// <div dir="auto"> with no strong character is ltr, whatever its parent
+	// (HTMLElement::CalculateAndAdjustAutoDirectionality,
+	// core/html/html_element.cc:3690-3716 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
 	autoDiv := mkDiv(root, "auto")
 
 	// Orphan element with no dir, no parent → default ltr
@@ -406,7 +409,7 @@ func TestDirPseudoClass(t *testing.T) {
 		{"explicit-ltr-child-of-rtl", ltrDiv, true, false},
 		{"inherit-from-rtl-parent", inheritDiv, false, true},
 		{"invalid-dir-inherits-rtl", invalidDiv, false, true},
-		{"auto-inherits-rtl", autoDiv, false, true},
+		{"auto-no-strong-character-is-ltr", autoDiv, true, false},
 		{"orphan-default-ltr", orphan, true, false},
 	}
 	for _, tc := range cases {
@@ -471,7 +474,7 @@ func TestDirPseudoClass_Auto(t *testing.T) {
 	bdi := mkElem(div4, "bdi", nil)
 	mkText(bdi, "a")
 	mkText(div4, "ת")
-	// div5 dir=auto with only whitespace → falls back to parent (none) → ltr
+	// div5 dir=auto with only whitespace → no strong character → ltr
 	div5 := mkElem(nil, "div", map[string]string{"dir": "auto"})
 	mkText(div5, "   \n\t")
 
@@ -971,19 +974,14 @@ func TestRuleSelectorListKeepsEscapedComma(t *testing.T) {
 // and a dir=auto walk skips only descendants whose dir is valid (or <bdi>,
 // ElementAffectsDirectionality, :3662-3669): an invalid dir's text counts.
 func TestDirPseudoClassExactDirValue(t *testing.T) {
-	const css = `<style>b:dir(rtl) { color: green } b:dir(ltr) { color: blue }</style>`
-	for _, tc := range []struct{ html, want string }{
-		{`<div dir=" rtl "><b id="t"></b></div>`, "blue"},
-		{`<div dir="RTL"><b id="t"></b></div>`, "green"},
-		{`<div dir="auto"><span dir="foo">ת</span><b id="t"></b></div>`, "green"},
-		{`<div dir="auto"><span dir=" ltr ">ת</span><b id="t"></b></div>`, "green"},
-		{`<div dir="auto"><span dir="ltr">ת</span>a<b id="t"></b></div>`, "blue"},
-		{`<div dir="ltr"><b id="t" dir=" auto ">ת</b></div>`, "blue"},
-	} {
-		if got, _ := styleByID(t, cascadeHTML(t, css+tc.html, nil), "t").Get("color"); got != tc.want {
-			t.Errorf("%s: color = %q, want %q", tc.html, got, tc.want)
-		}
-	}
+	wantDirColor(t, []dirColorCase{
+		{"a padded value is invalid", `<div dir=" rtl "><b id="t"></b></div>`, "blue"},
+		{"case is ignored", `<div dir="RTL"><b id="t"></b></div>`, "green"},
+		{"an invalid dir is no boundary", `<div dir="auto"><span dir="foo">ת</span><b id="t"></b></div>`, "green"},
+		{"a padded dir is no boundary", `<div dir="auto"><span dir=" ltr ">ת</span><b id="t"></b></div>`, "green"},
+		{"a valid dir is a boundary", `<div dir="auto"><span dir="ltr">ת</span>a<b id="t"></b></div>`, "blue"},
+		{"a padded auto is invalid", `<div dir="ltr"><b id="t" dir=" auto ">ת</b></div>`, "blue"},
+	})
 }
 
 // The dir presentational hint reads dir as :dir() does: a padded value is
