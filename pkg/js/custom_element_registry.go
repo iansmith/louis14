@@ -13,8 +13,8 @@ import (
 // Autonomous custom elements. Every Blink reference in this file is under
 // third_party/blink/renderer/ @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 //
-// Not ported: the reactions (connectedCallback and the others of
-// CustomElementReactionStack), whenDefined, customized built-in elements and
+// Of the reactions only the upgrade is ported. Not ported: connectedCallback
+// and the other callbacks, whenDefined, customized built-in elements and
 // scoped registries. A custom element extends HTMLElement; the interfaces of
 // the built-in elements have no constructor here.
 
@@ -39,6 +39,10 @@ type customElementRegistry struct {
 	// upgraded holds the elements whose upgrade has begun, whether it failed
 	// or not: their CustomElementState is kFailed or kCustom.
 	upgraded map[*html.Node]bool
+	// currentScope is the CEReactionsScope that reactions wait in, nil when
+	// there is none (CEReactionsScope::Current).
+	currentScope  *ceReactionsScope
+	reactionStack customElementReactionStack
 	// htmlElementPrototype is HTMLElement.prototype, where the prototype
 	// chain of a custom element's class ends. A lookup that gets to it finds
 	// the built-in members of the element it is for (builtInMember), as
@@ -186,10 +190,10 @@ func (r *customElementRegistry) upgradeClone(clone *html.Node) {
 	}
 }
 
-// upgradeCandidates upgrades the elements of the roots' subtrees that have a
-// definition, in shadow-including tree order (CollectCandidates, core/html/
-// custom/custom_element_registry.cc:381-408). They are collected first, as a
-// constructor may change the tree.
+// upgradeCandidates enqueues the upgrade of the elements of the roots'
+// subtrees that have a definition, in shadow-including tree order
+// (CollectCandidates, core/html/custom/custom_element_registry.cc:381-408).
+// They are collected first, as a constructor may change the tree.
 func (r *customElementRegistry) upgradeCandidates(roots ...*html.Node) {
 	if len(r.byName) == 0 {
 		return
@@ -206,8 +210,90 @@ func (r *customElementRegistry) upgradeCandidates(roots ...*html.Node) {
 		collect(root)
 	}
 	for _, element := range candidates {
-		r.upgrade(element)
+		r.enqueueUpgradeReaction(element)
 	}
+}
+
+// enqueueUpgradeReaction upgrades element when the current CEReactionsScope
+// closes, or now when there is none (CustomElementDefinition::
+// EnqueueUpgradeReaction, core/html/custom/custom_element_definition.cc:
+// 271-274 @ feb46ee808abee961e9321277b70b55697d3f8ad and :270-273 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, through CustomElement::Enqueue,
+// custom_element.cc:208-224 and :216-232). Blink's backup element queue is
+// not ported.
+func (r *customElementRegistry) enqueueUpgradeReaction(element *html.Node) {
+	if r.currentScope != nil {
+		r.currentScope.enqueueToCurrentQueue(element)
+		return
+	}
+	r.upgrade(element)
+}
+
+// ceReactionsScope is open for the length of a [CEReactions] operation, whose
+// reactions wait until it closes. Only Range.surroundContents opens one.
+// Mirrors CEReactionsScope (core/html/custom/ce_reactions_scope.cc:18-49 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type ceReactionsScope struct {
+	registry *customElementRegistry
+	prev     *ceReactionsScope
+	// enqueued reports that the scope has pushed an element queue.
+	enqueued bool
+}
+
+// openCEReactionsScope makes a scope the current one, until its close.
+func (r *customElementRegistry) openCEReactionsScope() *ceReactionsScope {
+	r.currentScope = &ceReactionsScope{registry: r, prev: r.currentScope}
+	return r.currentScope
+}
+
+func (s *ceReactionsScope) enqueueToCurrentQueue(element *html.Node) {
+	if !s.enqueued {
+		s.registry.reactionStack.push()
+		s.enqueued = true
+	}
+	s.registry.reactionStack.enqueueToCurrentQueue(element)
+}
+
+// close runs the reactions that wait in the scope, as ~CEReactionsScope does
+// when the operation returns or throws, so the caller defers it.
+func (s *ceReactionsScope) close() {
+	r := s.registry
+	// In Blink each [CEReactions] method that a constructor calls opens a
+	// scope of its own, so its reactions run before it returns. Most open
+	// none here: no scope is current while the reactions run.
+	r.currentScope = nil
+	if s.enqueued {
+		r.reactionStack.popInvokingReactions(r.upgrade)
+	}
+	r.currentScope = s.prev
+}
+
+// customElementReactionStack is the stack of element queues
+// (CustomElementReactionStack, core/html/custom/
+// custom_element_reaction_stack.cc:38-66 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The one reaction ported is the
+// upgrade, which runs at most once, so a queue holds its elements alone.
+type customElementReactionStack [][]*html.Node
+
+func (s *customElementReactionStack) push() {
+	*s = append(*s, nil)
+}
+
+func (s *customElementReactionStack) enqueueToCurrentQueue(element *html.Node) {
+	top := len(*s) - 1
+	(*s)[top] = append((*s)[top], element)
+}
+
+// popInvokingReactions calls invoke for each element of the current queue and
+// removes the queue. A queue that invoke pushes is popped before it returns.
+func (s *customElementReactionStack) popInvokingReactions(invoke func(*html.Node)) {
+	top := len(*s) - 1
+	for _, element := range (*s)[top] {
+		invoke(element)
+	}
+	*s = (*s)[:top]
 }
 
 // definitionFor returns the definition for an element's name.

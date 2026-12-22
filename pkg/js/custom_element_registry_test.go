@@ -1,6 +1,12 @@
 package js
 
-import "testing"
+import (
+	"testing"
+
+	"louis14/pkg/html"
+
+	"github.com/dop251/goja"
+)
 
 // define upgrades the elements of the name that are in the document, in
 // shadow-including tree order, and those inserted or created later
@@ -176,5 +182,62 @@ func TestCustomElementConstructorThrows(t *testing.T) {
 	}
 	if got := getTextContent(doc.Root.ElementByID("log")); got != "2,X-B,0" {
 		t.Errorf("got %q", got)
+	}
+}
+
+// Range.surroundContents is [CEReactions] (core/dom/range.idl:48 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a newParent it upgrades is
+// constructed when the whole method is done, with the contents in it and the
+// range around it. A call that is not inside that scope, a constructor's own
+// appendChild included, still upgrades before it returns.
+func TestCustomElementReactionsSurroundContents(t *testing.T) {
+	const markup = `<div id="to"><i></i><b></b></div>`
+	const setup = `
+		var to = document.getElementById("to"), range = document.createRange();
+		range.setStart(to, 0); range.setEnd(to, 2);
+		var wrapper = document.createElement("x-w"), inner = document.createElement("x-i"), late = document.createElement("x-i");
+		customElements.define("x-i", class extends HTMLElement { constructor() { super(); log("inner"); } });
+	`
+	for _, tc := range []struct{ name, script, want string }{
+		{"surroundContents", `customElements.define("x-w", class extends HTMLElement { constructor() { super();
+				log([this.childNodes.length, this.parentNode.id, range.startContainer.id, range.startOffset, range.endOffset].join()); } });
+			range.surroundContents(wrapper); log("returned")`, "2,to,to,0,1;returned;"},
+		{"a constructor's appendChild", `customElements.define("x-w", class extends HTMLElement { constructor() { super(); this.appendChild(inner); log("appended"); } });
+			range.surroundContents(wrapper); log("returned")`, "inner;appended;returned;"},
+		{"appendChild and insertBefore", `to.appendChild(inner); log("appended"); to.insertBefore(late, inner); log("inserted")`, "inner;appended;inner;inserted;"},
+		{"after surroundContents throws", `try { range.surroundContents(document); } catch (e) { log(e.name); }
+			to.appendChild(inner); log("appended")`, "InvalidNodeTypeError;inner;appended;"},
+	} {
+		if got := runMarkupScript(t, New(), markup, setup+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
+
+// A scope runs the reactions it holds when its operation throws too
+// (~CEReactionsScope, core/html/custom/ce_reactions_scope.cc:32-40 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). No script can make
+// surroundContents throw with an upgrade waiting: with an element as
+// newParent, nothing fails after its insertion. So the operation here is one
+// of the test's own.
+func TestCEReactionsScopeRunsReactionsOnThrow(t *testing.T) {
+	engine := New()
+	engine.vm.Set("insertAndThrow", func(call goja.FunctionCall) goja.Value {
+		ctx := engine.ctx
+		defer ctx.customElements.openCEReactionsScope().close()
+		ctx.insertNodesBefore(ctx.unwrapNode(call.Argument(0)), []*html.Node{ctx.unwrapNode(call.Argument(1))}, nil)
+		engine.vm.RunString(`log("inserted")`)
+		ctx.throwNamedError("HierarchyRequestError", "thrown after the insertion")
+		return nil
+	})
+	got := runMarkupScript(t, engine, `<div id="to"></div>`, `
+		var to = document.getElementById("to"), wrapper = document.createElement("x-w");
+		customElements.define("x-w", class extends HTMLElement { constructor() { super(); log("made in " + this.parentNode.id); } });
+		try { insertAndThrow(to, wrapper); } catch (e) { log(e.name); }
+	`)
+	if want := "inserted;made in to;HierarchyRequestError;"; got != want {
+		t.Errorf("got %q, want %q", got, want)
 	}
 }

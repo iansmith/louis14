@@ -252,3 +252,235 @@ func TestLiveRangeFollowsInsertion(t *testing.T) {
 		}
 	}
 }
+
+// surroundContents throws InvalidNodeTypeError for a document or document
+// fragment newParent and leaves the tree alone (DOM Range surroundContents,
+// step 2).
+func TestSurroundContentsNewParentType(t *testing.T) {
+	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
+		var div = document.querySelector("div");
+		var range = document.createRange();
+		range.selectNodeContents(div);
+		throws(function() { range.surroundContents(document); }, "InvalidNodeTypeError", "surroundContents(document)");
+		throws(function() { range.surroundContents(document.createDocumentFragment()); }, "InvalidNodeTypeError", "surroundContents(fragment)");
+		check(div.childNodes.length, 1, "children of the range's container");
+		check(div.textContent, "x", "text of the range's container");
+	`)
+}
+
+// surroundContents throws HierarchyRequestError when Range::insertNode
+// (core/dom/range.cc:851 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :857 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) cannot put newParent at the
+// range's start: a document takes no text and only one element, and a node
+// cannot go into itself.
+func TestSurroundContentsInsertValidity(t *testing.T) {
+	runDatasetScript(t, `<section><div>x</div></section>`, checkAndThrowsScript+`
+		var root = document.documentElement;
+		var div = document.querySelector("div"), section = div.parentNode;
+
+		var range = document.createRange();
+		range.setStart(document, 0);
+		range.setEnd(document, 0);
+		throws(function() { range.surroundContents(document.createElement("p")); }, "HierarchyRequestError", "a second element in the document");
+		throws(function() { range.surroundContents(document.createTextNode("t")); }, "HierarchyRequestError", "text in the document");
+		check(document.documentElement, root, "document element");
+
+		range.selectNodeContents(div);
+		throws(function() { range.surroundContents(div); }, "HierarchyRequestError", "the container itself");
+		check(div.parentNode, section, "parent of the container");
+
+		range.selectNodeContents(document);
+		var p = document.createElement("p");
+		range.surroundContents(p);
+		check(root.parentNode, p, "the document takes the one element");
+	`)
+}
+
+// rangeStateScript is checkAndThrowsScript with tree, which writes a subtree
+// as name[children] (name is the id where there is one), and bounds, which
+// writes a range's two boundary points.
+const rangeStateScript = checkAndThrowsScript + `
+	function name(n) { return n.id || n.nodeName.toLowerCase(); }
+	function tree(n) {
+		if (n.nodeName === "#text") return '"' + n.data + '"';
+		return name(n) + "[" + Array.prototype.map.call(n.childNodes, tree).join(" ") + "]";
+	}
+	function bounds(r) {
+		return name(r.startContainer) + "," + r.startOffset + " " + name(r.endContainer) + "," + r.endOffset;
+	}
+	function rangeOver(c, start, end) {
+		var r = document.createRange();
+		r.setStart(c, start);
+		r.setEnd(c, end);
+		return r;
+	}
+	function $(id) { return document.getElementById(id); }
+`
+
+// A newParent that contains the range's container is emptied, which leaves
+// the range at (newParent, 0), where it cannot be inserted
+// (Range::surroundContents steps 4 and 5, core/dom/range.cc:1349-1359 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1374-1384 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSurroundContentsAncestorNewParent(t *testing.T) {
+	runDatasetScript(t, `<div id="outer"><p id="inner"><b id="x"></b><b id="y"></b></p></div>`, rangeStateScript+`
+		var outer = $("outer"), inner = $("inner"), top = outer.parentNode;
+		var range = rangeOver(inner, 0, 1);
+		throws(function() { range.surroundContents(outer); }, "HierarchyRequestError", "surroundContents(ancestor)");
+		check(outer.parentNode, top, "parent of the ancestor");
+		check(tree(outer), "outer[]", "the ancestor");
+		check(tree(inner), "inner[y[]]", "the old container");
+		check(bounds(range), "outer,0 outer,0", "range");
+	`)
+}
+
+// The range's container as newParent is emptied, and the range with it.
+func TestSurroundContentsContainerNewParent(t *testing.T) {
+	runDatasetScript(t, `<div id="c"><b id="x"></b><b id="y"></b></div>`, rangeStateScript+`
+		var c = $("c"), top = c.parentNode;
+		var range = rangeOver(c, 1, 2);
+		throws(function() { range.surroundContents(c); }, "HierarchyRequestError", "surroundContents(container)");
+		check(c.parentNode, top, "parent of the container");
+		check(tree(c), "c[]", "the container");
+		check(bounds(range), "c,0 c,0", "range");
+	`)
+}
+
+// A text node is inserted at the range start and then takes no children
+// (Range::surroundContents step 6 and Node::appendChild,
+// core/dom/range.cc:1361-1364 and core/dom/node.cc:840-850 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1386-1389 and
+// :821-830 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSurroundContentsTextNewParent(t *testing.T) {
+	runDatasetScript(t, `<div id="c"><b id="a"></b><b id="b"></b><b id="d"></b></div>`, rangeStateScript+`
+		var c = $("c"), text = document.createTextNode("t");
+		var range = rangeOver(c, 1, 2);
+		throws(function() { range.surroundContents(text); }, "HierarchyRequestError", "surroundContents(text)");
+		check(tree(c), 'c[a[] "t" d[]]', "tree");
+		check(text.childNodes.length, 0, "children of the text node");
+		check(bounds(range), "c,1 c,2", "range");
+	`)
+}
+
+// surroundContents moves every live range and the selection as its own DOM
+// mutations do.
+func TestSurroundContentsMovesOtherRanges(t *testing.T) {
+	runDatasetScript(t, `<div id="c"><b id="a"></b><b id="b">x</b><b id="d"></b><b id="e"></b></div>`, rangeStateScript+`
+		var c = $("c"), wrapper = document.createElement("div");
+		wrapper.id = "w";
+		var range = rangeOver(c, 1, 3), other = rangeOver(c, 2, 4), inside = rangeOver($("b"), 0, 1);
+		getSelection().selectAllChildren(c);
+		var selected = getSelection().getRangeAt(0);
+		range.surroundContents(wrapper);
+		check(tree(c), 'c[a[] w[b["x"] d[]] e[]]', "tree");
+		check(bounds(range), "c,1 c,2", "range");
+		check(bounds(other), "c,1 c,3", "another range");
+		check(bounds(selected), "c,0 c,3", "selection");
+		check(bounds(inside), "c,1 c,1", "a range inside the extracted contents");
+	`)
+}
+
+// Removing newParent from before the range start moves the start back before
+// newParent is inserted there (Range::insertNode, core/dom/range.cc:851-958 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :857-969 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestSurroundContentsEarlierSiblingNewParent(t *testing.T) {
+	runDatasetScript(t, `<div id="c"><b id="n"></b><b id="a"></b><b id="b"></b></div>`, rangeStateScript+`
+		var c = $("c");
+		var range = rangeOver(c, 1, 2);
+		range.surroundContents($("n"));
+		check(tree(c), "c[n[a[]] b[]]", "tree");
+		check(bounds(range), "c,0 c,1", "range");
+	`)
+}
+
+// newParent may be inside the extracted contents, as in WPT
+// first-letter-of-html-root-refcrash.html.
+func TestSurroundContentsNewParentInContents(t *testing.T) {
+	runDatasetScript(t, `<div id="h"><div id="w"><b id="n"></b></div></div>`, rangeStateScript+`
+		var h = $("h"), w = $("w");
+		var range = rangeOver(h, 0, 1);
+		range.surroundContents($("n"));
+		check(tree(h), "h[n[w[]]]", "tree");
+		check(bounds(range), "h,0 h,1", "range");
+	`)
+}
+
+// The step 1 check comes before the step 2 one, and neither touches the tree.
+// Boundary points in two text nodes of one parent pass both. Splitting text is
+// not supported, so (unlike DOM) they are left alone.
+func TestSurroundContentsPartiallySelected(t *testing.T) {
+	runDatasetScript(t, `<div id="h"><p id="p">ab<br>cd</p><p id="q"><b></b></p></div>`, rangeStateScript+`
+		var h = $("h"), p = $("p"), before = tree(h);
+		var range = document.createRange();
+		range.setStart(p, 0);
+		range.setEnd($("q"), 1);
+		throws(function() { range.surroundContents(document.createElement("div")); }, "InvalidStateError", "two containers");
+		throws(function() { range.surroundContents(document); }, "InvalidStateError", "two containers, document newParent");
+		check(tree(h), before, "tree");
+		check(bounds(range), "p,0 q,1", "range");
+
+		var first = p.firstChild, last = p.lastChild;
+		range.setStart(first, 1);
+		range.setEnd(last, 1);
+		range.surroundContents(document.createElement("div"));
+		check(tree(h), before, "tree after text boundaries");
+		check(range.startContainer === first && range.endContainer === last, true, "containers after text boundaries");
+		check(range.startOffset + " " + range.endOffset, "1 1", "offsets after text boundaries");
+	`)
+}
+
+// A range from getRangeAt is live for surroundContents after the selection
+// has let it go.
+func TestSurroundContentsDeselectedRange(t *testing.T) {
+	runDatasetScript(t, `<div id="outer"><p id="inner"><b></b></p></div>`, rangeStateScript+`
+		var outer = $("outer");
+		getSelection().collapse($("inner"), 0);
+		var range = getSelection().getRangeAt(0);
+		getSelection().removeAllRanges();
+		throws(function() { range.surroundContents(outer); }, "HierarchyRequestError", "surroundContents(ancestor)");
+		check(tree(outer), "outer[]", "the ancestor");
+		check(bounds(range), "outer,0 outer,0", "range");
+	`)
+}
+
+// setStart and setEnd do not collapse a range as Range::CollapseIfNeeded
+// (core/dom/range.cc:291 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :287 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) does, so a range here can lack a
+// boundary, or have its two out of order or in two trees. Blink has no such
+// range, and surroundContents leaves it alone. In order, it still refuses a
+// partially selected element.
+func TestSurroundContentsUncollapsedRange(t *testing.T) {
+	runDatasetScript(t, `<div id="h"><p id="a"><b></b></p><p id="b"><b></b></p></div>`, rangeStateScript+`
+		var h = $("h"), a = $("a"), b = $("b"), before = tree(h);
+		function leftAlone(range, message) {
+			range.surroundContents(document.createElement("div"));
+			check(tree(h), before, message);
+		}
+		var range = document.createRange();
+		range.setStart(b, 0);
+		leftAlone(range, "no end");
+		range.selectNodeContents(a);
+		range.setStart(b, 0);
+		leftAlone(range, "start moved past the end");
+		range.selectNodeContents(b);
+		range.setEnd(a, 0);
+		leftAlone(range, "end moved before the start");
+		range.setStart(h, 1);
+		range.setEnd(a, 0);
+		leftAlone(range, "end inside the child before the start");
+		range.selectNodeContents(a);
+		range.setEnd(document.createElement("div"), 0);
+		leftAlone(range, "boundaries in two trees");
+
+		function partial(start, startOffset, end, endOffset, message) {
+			var range = document.createRange();
+			range.setStart(start, startOffset);
+			range.setEnd(end, endOffset);
+			throws(function() { range.surroundContents(document.createElement("div")); }, "InvalidStateError", message);
+			check(tree(h), before, message);
+		}
+		partial(a, 0, h, 1, "start inside the child before the end");
+		partial(h, 0, a, 0, "end inside the child after the start");
+	`)
+}

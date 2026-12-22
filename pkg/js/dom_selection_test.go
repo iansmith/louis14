@@ -283,3 +283,105 @@ func TestSettingATextareaValueMovesTheSelectionOut(t *testing.T) {
 		t.Errorf("selection = %+v, want collapsed at (textarea, 0)", sel)
 	}
 }
+
+// TestSelectNode: Range#selectNode(node) puts the start before node and the
+// end after it, both in node's parent (Range::selectNode,
+// core/dom/range.cc:1191-1233 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestSelectNode(t *testing.T) {
+	doc := parseHTML(t, `<p id="p"><i>a</i><b id="b">two</b><u>c</u></p>`)
+	engine := New()
+	doc.Scripts = append(doc.Scripts, checkAndThrowsScript+`
+		var p = document.getElementById("p");
+		var b = document.getElementById("b");
+		var range = document.createRange();
+		check("selectNode" in range, true, "has selectNode");
+		function selects(node, parent, start, what) {
+			range.selectNode(node);
+			check(range.startContainer, parent, what + " start container");
+			check(range.startOffset, start, what + " start offset");
+			check(range.endContainer, parent, what + " end container");
+			check(range.endOffset, start + 1, what + " end offset");
+		}
+		selects(b.firstChild, b, 0, "text node");
+		selects(p.firstChild, p, 0, "first child");
+		selects(p.lastChild, p, 2, "last child");
+		selects(document.documentElement, document, 0, "document element");
+		// A parent is all it takes: the tree need not be in the document.
+		var detached = document.createElement("div");
+		detached.appendChild(document.createElement("span"));
+		selects(detached.firstChild, detached, 0, "child of a detached element");
+		selects(b, p, 1, "element with siblings");
+		getSelection().addRange(range);
+	`)
+	if err := engine.Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	p := doc.Root.ElementByID("p")
+	sel := engine.CurrentSelection()
+	if sel == nil {
+		t.Fatal("CurrentSelection() returned nil after addRange")
+	}
+	if sel.StartContainer != p || sel.StartOffset != 1 || sel.EndContainer != p || sel.EndOffset != 2 {
+		t.Errorf("selection = (%v,%d)-(%v,%d), want (#p,1)-(#p,2)",
+			sel.StartContainer, sel.StartOffset, sel.EndContainer, sel.EndOffset)
+	}
+}
+
+// TestSelectNodeErrors: a node with no parent, which a document and a
+// document fragment always are, throws InvalidNodeTypeError, and a value
+// that is not a Node throws TypeError; neither moves the range.
+func TestSelectNodeErrors(t *testing.T) {
+	runDatasetScript(t, `<div id="d">x</div>`, checkAndThrowsScript+`
+		var d = document.getElementById("d");
+		var range = document.createRange();
+		range.selectNodeContents(d);
+		function rejects(fn, name, what) {
+			throws(fn, name, what);
+			check(range.startContainer, d, what + " start container");
+			check(range.startOffset, 0, what + " start offset");
+			check(range.endContainer, d, what + " end container");
+			check(range.endOffset, 1, what + " end offset");
+		}
+		rejects(() => range.selectNode(document.createElement("div")), "InvalidNodeTypeError", "detached element");
+		rejects(() => range.selectNode(document.createTextNode("t")), "InvalidNodeTypeError", "detached text node");
+		rejects(() => range.selectNode(document.createDocumentFragment()), "InvalidNodeTypeError", "document fragment");
+		rejects(() => range.selectNode(document), "InvalidNodeTypeError", "document");
+		rejects(() => range.selectNode(), "TypeError", "no argument");
+		rejects(() => range.selectNode(null), "TypeError", "null");
+		rejects(() => range.selectNode({}), "TypeError", "plain object");
+	`)
+}
+
+// TestRangeDocumentBoundary: the document is a Node, so selectNodeContents,
+// setStart and setEnd take it (`Node node`, core/dom/range.idl:28-36 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and it reads back as itself.
+func TestRangeDocumentBoundary(t *testing.T) {
+	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
+		var range = document.createRange();
+		range.selectNodeContents(document);
+		check(range.startContainer, document, "selectNodeContents start container");
+		check(range.endContainer, document, "selectNodeContents end container");
+		range = document.createRange();
+		range.setStart(document, 0);
+		range.setEnd(document, 1);
+		check(range.startContainer, document, "setStart container");
+		check(range.startOffset, 0, "setStart offset");
+		check(range.endContainer, document, "setEnd container");
+		check(range.endOffset, 1, "setEnd offset");
+	`)
+}
+
+// The Selection methods that take a Node take the document, which a Range's
+// boundary container can be.
+func TestSelectionTakesDocument(t *testing.T) {
+	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
+		var selection = window.getSelection();
+		selection.collapse(document, 0);
+		check(selection.getRangeAt(0).startContainer, document, "collapse container");
+		selection.selectAllChildren(document);
+		var range = selection.getRangeAt(0);
+		check(range.endContainer, document, "selectAllChildren container");
+		check(range.startOffset, 0, "selectAllChildren start offset");
+		check(range.endOffset, 1, "selectAllChildren end offset");
+	`)
+}
