@@ -392,3 +392,204 @@ func TestBlockLayout_RightFloatInPaddedNonBFC(t *testing.T) {
 		t.Errorf("flow-root sibling width: got %v, want 130", got)
 	}
 }
+
+// floatExclusion is the exclusion of a float whose margin box is at
+// (inlineOffset, blockOffset) and has the given size.
+func floatExclusion(side ExclusionSide, inlineOffset, blockOffset, inlineSize, blockSize float64) Exclusion {
+	return Exclusion{InlineOffset: inlineOffset, BlockOffset: blockOffset,
+		InlineSize: inlineSize, BlockSize: blockSize, Side: side}
+}
+
+// A box goes to the first layout opportunity that is at least as wide as
+// it, or that is the whole available width at the origin line offset, which
+// "pretends that it fits" (Blink ExclusionSpaceInternal::DerivedGeometry::
+// FindLayoutOpportunity, exclusions/exclusion_space.cc:646-676 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :628-658 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestExclusionSpace_FindFloatPositionLocal(t *testing.T) {
+	const start, end = ExclusionInlineStart, ExclusionInlineEnd
+	// 120 floats side by side, each 1px taller than the one before.
+	var staircase []Exclusion
+	for i := range 120 {
+		staircase = append(staircase, floatExclusion(start, float64(10*i), 0, 10, float64(i+1)))
+	}
+	tests := []struct {
+		name                          string
+		exclusions                    []Exclusion
+		inlineSize, blockSize         float64
+		contentInlineSize, startBlock float64
+		bfcInlineOrigin               float64
+		want                          float64
+	}{
+		// A zero-width content box: inline-start floats leave no room at
+		// the origin, inline-end ones lie outside the box.
+		{name: "zero width, below an inline-start float",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 20)},
+			inlineSize: 10, blockSize: 20, want: 20},
+		{name: "zero width, below two inline-start floats",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 20), floatExclusion(start, 0, 20, 10, 20)},
+			inlineSize: 10, blockSize: 20, want: 40},
+		{name: "zero width, beside an inline-end float",
+			exclusions: []Exclusion{floatExclusion(end, -10, 0, 10, 20)},
+			inlineSize: 10, blockSize: 20, want: 0},
+		{name: "zero width, zero-width box beside an inline-start float",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 20)},
+			inlineSize: 0, blockSize: 20, want: 0},
+		{name: "zero width, zero-width box between crossed floats",
+			exclusions: []Exclusion{floatExclusion(end, -10, 0, 10, 20), floatExclusion(start, 0, 0, 10, 20)},
+			inlineSize: 0, blockSize: 30, want: 20},
+
+		// A box wider than its non-zero content box.
+		{name: "too wide, below an inline-start float",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 20)},
+			inlineSize: 150, blockSize: 20, contentInlineSize: 100, want: 20},
+		{name: "too wide, below an inline-end float",
+			exclusions: []Exclusion{floatExclusion(end, 90, 0, 10, 20)},
+			inlineSize: 150, blockSize: 20, contentInlineSize: 100, want: 20},
+		{name: "zero-width box beside a float wider than the content box",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 150, 20)},
+			inlineSize: 0, blockSize: 20, contentInlineSize: 100, want: 0},
+
+		// Exclusions that are not beside the box at its offset.
+		{name: "too wide, inline-start float further down",
+			exclusions: []Exclusion{floatExclusion(start, 0, 100, 10, 50)},
+			inlineSize: 150, blockSize: 20, contentInlineSize: 100, want: 0},
+		{name: "too wide, inline-end float further down",
+			exclusions: []Exclusion{floatExclusion(end, 90, 100, 10, 50)},
+			inlineSize: 150, blockSize: 20, contentInlineSize: 100, want: 0},
+		{name: "zero width, inline-start float further down",
+			exclusions: []Exclusion{floatExclusion(start, 0, 100, 10, 50)},
+			inlineSize: 10, blockSize: 20, want: 0},
+		{name: "too wide, inline-start float before the content box",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 40, 50)},
+			inlineSize: 80, blockSize: 20, contentInlineSize: 40, bfcInlineOrigin: 60, want: 0},
+		{name: "too wide, inline-end float past the content box",
+			exclusions: []Exclusion{floatExclusion(end, 160, 0, 40, 50)},
+			inlineSize: 80, blockSize: 20, contentInlineSize: 40, bfcInlineOrigin: 100, want: 0},
+
+		// Not FindLayoutOpportunity's rule but that of the new formatting
+		// contexts louis14 places with the same search: the opportunity
+		// must be tall enough too (LayoutNewFormattingContext,
+		// block_layout_algorithm.cc:2197 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		{name: "too wide, and too tall to end above the float further down",
+			exclusions: []Exclusion{floatExclusion(start, 0, 100, 10, 50)},
+			inlineSize: 150, blockSize: 150, contentInlineSize: 100, want: 150},
+
+		// An exclusion with no inline size affects no opportunity.
+		{name: "float with no inline size",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 150, 20), floatExclusion(start, 150, 0, 0, 50)},
+			inlineSize: 80, blockSize: 30, contentInlineSize: 100, want: 20},
+
+		// The search ends only below every exclusion.
+		{name: "very tall float",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 12000)},
+			inlineSize: 100, blockSize: 20, contentInlineSize: 100, want: 12000},
+		{name: "many floats of different heights", exclusions: staircase,
+			inlineSize: 2000, blockSize: 20, contentInlineSize: 2000, want: 120},
+
+		// A negative available size counts as zero.
+		{name: "negative width, below an inline-start float",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 20)},
+			inlineSize: 10, blockSize: 20, contentInlineSize: -5, want: 20},
+		{name: "negative width, float further up",
+			exclusions: []Exclusion{floatExclusion(start, 0, 0, 10, 20)},
+			inlineSize: 10, blockSize: 20, contentInlineSize: -5, startBlock: 30, want: 30},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			es := &ExclusionSpace{exclusions: tt.exclusions}
+			// Neither the side nor the BFC container's inline size takes
+			// part in the search.
+			got := es.FindFloatPositionLocal(css.FloatLeft, tt.inlineSize, tt.blockSize,
+				tt.contentInlineSize, tt.startBlock, tt.bfcInlineOrigin, 0)
+			if got != tt.want {
+				t.Errorf("block offset: got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+// An opportunity that floats reduce to less than nothing collapses to its
+// inline-start edge (Blink's CreateLayoutOpportunity for a shelf,
+// exclusions/exclusion_space.cc:144-149 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, where the dominant side is the
+// line-left one in LTR and the line-right one in RTL).
+func TestExclusionSpace_FindLocalFloatOffsets_Collapsed(t *testing.T) {
+	const start, end = ExclusionInlineStart, ExclusionInlineEnd
+	tests := []struct {
+		name               string
+		exclusions         []Exclusion
+		contentInlineSize  float64
+		wantStart, wantEnd float64
+	}{
+		{"inline-end float before a zero-width box",
+			[]Exclusion{floatExclusion(end, -10, 0, 10, 20)}, 0, 0, 0},
+		{"inline-end float wider than the box",
+			[]Exclusion{floatExclusion(end, -50, 0, 150, 20)}, 100, 0, 100},
+		{"inline-start float past a zero-width box",
+			[]Exclusion{floatExclusion(start, 0, 0, 10, 20)}, 0, 10, -10},
+		{"inline-start float wider than the box",
+			[]Exclusion{floatExclusion(start, 0, 0, 150, 20)}, 100, 150, -50},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			es := &ExclusionSpace{exclusions: tt.exclusions}
+			gotStart, gotEnd := es.FindLocalFloatOffsets(0, 20, 0, tt.contentInlineSize, 0)
+			if gotStart != tt.wantStart || gotEnd != tt.wantEnd {
+				t.Errorf("offsets: got (%v, %v), want (%v, %v)", gotStart, gotEnd, tt.wantStart, tt.wantEnd)
+			}
+		})
+	}
+}
+
+// Floats and new formatting contexts in containers narrower than they are.
+// The border boxes, relative to the container, are Chrome 158's.
+func TestBlockLayout_BoxesWiderThanContainer(t *testing.T) {
+	float := func(id, side, width, height string) marginSpec {
+		return ms(id, props("float", side, "width", width, "height", height))
+	}
+	flowRoot := func(id, width, height string) marginSpec {
+		return ms(id, props("display", "flow-root", "width", width, "height", height))
+	}
+	left := func(id string) marginSpec { return float(id, "left", "10px", "20px") }
+	right := func(id string) marginSpec { return float(id, "right", "10px", "20px") }
+	for _, tt := range []struct {
+		name, direction, width string
+		boxes                  []marginSpec
+		want                   map[string][]fragRect
+	}{
+		{"left floats", "ltr", "0", []marginSpec{left("a"), left("b"), left("c")},
+			map[string][]fragRect{"a": {{0, 0, 10, 20}}, "b": {{0, 20, 10, 20}}, "c": {{0, 40, 10, 20}}}},
+		{"right floats", "ltr", "0", []marginSpec{right("a"), right("b"), right("c")},
+			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{-10, 0, 10, 20}}, "c": {{-10, 0, 10, 20}}}},
+		{"left floats", "rtl", "0", []marginSpec{left("a"), left("b"), left("c")},
+			map[string][]fragRect{"a": {{0, 0, 10, 20}}, "b": {{0, 0, 10, 20}}, "c": {{0, 0, 10, 20}}}},
+		{"right floats", "rtl", "0", []marginSpec{right("a"), right("b"), right("c")},
+			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{-10, 20, 10, 20}}, "c": {{-10, 40, 10, 20}}}},
+		{"floats on both sides", "ltr", "0", []marginSpec{right("a"), left("b"), left("c"), right("d")},
+			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{0, 0, 10, 20}}, "c": {{0, 20, 10, 20}}, "d": {{-10, 40, 10, 20}}}},
+		{"flow-root after a left float", "ltr", "0", []marginSpec{left("a"), flowRoot("b", "10px", "30px")},
+			map[string][]fragRect{"a": {{0, 0, 10, 20}}, "b": {{0, 20, 10, 30}}}},
+		{"flow-root after a right float", "ltr", "0", []marginSpec{right("a"), flowRoot("b", "10px", "30px")},
+			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{0, 0, 10, 30}}}},
+		{"zero-width flow-root after a left float", "ltr", "0", []marginSpec{left("a"), flowRoot("b", "0", "30px")},
+			map[string][]fragRect{"a": {{0, 0, 10, 20}}, "b": {{10, 0, 0, 30}}}},
+		{"zero-width flow-root after crossed floats", "ltr", "0", []marginSpec{right("a"), left("b"), flowRoot("c", "0", "30px")},
+			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{0, 0, 10, 20}}, "c": {{0, 20, 0, 30}}}},
+		{"left then right float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), float("b", "right", "150px", "20px")},
+			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{-50, 20, 150, 20}}}},
+		{"zero-width right float after a left float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), float("b", "right", "0", "20px")},
+			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{150, 0, 0, 20}}}},
+		{"float after a zero-width float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), float("b", "left", "0", "50px"), float("c", "left", "80px", "30px")},
+			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{150, 0, 0, 50}}, "c": {{0, 20, 80, 30}}}},
+		{"zero-width flow-root after a left float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), flowRoot("b", "0", "30px")},
+			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{150, 0, 0, 30}}}},
+	} {
+		t.Run(tt.direction+" "+tt.width+" "+tt.name, func(t *testing.T) {
+			fragment, ids := layoutInFlowRoot(t, ms("container",
+				props("display", "flow-root", "direction", tt.direction, "width", tt.width), tt.boxes...))
+			checkRectsFrom(t, borderBoxRectsByID(fragment, ids), tt.want, "Chrome 158")
+		})
+	}
+}
