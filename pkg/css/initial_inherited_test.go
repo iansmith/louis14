@@ -138,24 +138,27 @@ func TestInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
 	}
 }
 
-// A var() whose own text names no CSS-wide keyword cannot yield one (a
-// custom property's value is never one: its own keyword is resolved for
-// it), so the cascade does not substitute it and no declaration is noted.
-func TestVarThatNamesNoKeywordIsNotNotedForTheKeywordPass(t *testing.T) {
+// A var() can yield a CSS-wide keyword only when its own text, or that of
+// a custom property it refers to, names one; any other is left for the
+// read, and the cascade builds no lookup for it.
+func TestMayYieldCSSWideKeyword(t *testing.T) {
+	style, parent := NewStyle(), NewStyle()
+	style.Set("--own", "var(--inherited)")
+	style.Set("--cycle", "var(--cycle) 1px")
+	parent.Set("--inherited", "var(--u, Unset)")
+	parent.Set("--fg", "green")
 	for value, want := range map[string]bool{
 		"var(--fg)":                   false,
 		"1px var(--w) solid":          false,
+		"var(--cycle)":                false,
 		"var(--u, initial)":           true,
 		"var(--u, Revert-Layer)":      true,
 		"var(--u, var(--v, INHERIT))": true,
-		"var(--u, unset)":             true,
+		"var(--inherited)":            true,
+		"var(--fg) var(--own)":        true,
 	} {
-		style := NewStyle()
-		style.Set("color", value)
-		r := newRevertLayerResolver(style, nil)
-		r.deferRevertLayer("color", value, nil)
-		if _, noted := r.deferred["color"]; noted != want || r.sawVar != want {
-			t.Errorf("color: %s is noted: %t (sawVar %t), want %t", value, noted, r.sawVar, want)
+		if got := mayYieldCSSWideKeyword(value, style, parent, nil); got != want {
+			t.Errorf("mayYieldCSSWideKeyword(%q) = %t, want %t", value, got, want)
 		}
 	}
 }

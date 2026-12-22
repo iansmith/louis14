@@ -743,8 +743,8 @@ type revertLayerResolver struct {
 	// the substitution yields goes back to the start of that declaration's
 	// layer (resolveSubstitutedKeywords).
 	deferred map[string]deferredRevertLayer
-	// sawVar is true once a declaration with a var() that may yield a
-	// CSS-wide keyword was applied to a property that is not a custom one.
+	// sawVar is true once a declaration with a var() was applied to a
+	// property that is not a custom one.
 	sawVar bool
 	// substituted holds, for each property whose var()
 	// resolveSubstitutedKeywords replaced by the keyword it yielded, the
@@ -782,10 +782,10 @@ func (d *deferredRevertLayer) find(value string) *deferredRevertLayer {
 
 // deferRevertLayer notes that the declaration of property just applied, of
 // a layer that began with the style start, has in value a var() to
-// substitute that may yield a CSS-wide keyword (namesCSSWideKeyword).
+// substitute.
 func (r *revertLayerResolver) deferRevertLayer(property, value string, start allShorthandRevertSnapshot) {
 	// A custom property's keyword is resolveCSSWideKeywords's.
-	if strings.HasPrefix(property, "--") || !containsVarFunction(value) || !namesCSSWideKeyword(value) {
+	if strings.HasPrefix(property, "--") || !containsVarFunction(value) {
 		return
 	}
 	r.sawVar = true
@@ -869,7 +869,7 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		hasVar := containsVarFunction(value)
 		keyword := ""
 		if hasVar {
-			if !namesCSSWideKeyword(value) {
+			if !mayYieldCSSWideKeyword(value, s, parent, nil) {
 				continue
 			}
 			if *lookup == nil {
@@ -936,16 +936,36 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 	return again
 }
 
-// namesCSSWideKeyword is true when value's own text names a CSS-wide
-// keyword, as a var() fallback does. Only then can substituting its var()
-// yield one: a custom property's value is never a CSS-wide keyword, its own,
-// declared or yielded by a var(), being resolved for it
-// (resolveCSSWideKeywords, computedSubstitutionLookup). A value that only
-// refers to custom properties, the common case, is so left to be
-// substituted when read without a lookup being built for it.
-func namesCSSWideKeyword(value string) bool {
+// mayYieldCSSWideKeyword is false when substituting value's var() cannot
+// yield a CSS-wide keyword: neither its own text names one, as a var()
+// fallback does, nor that of a custom property it refers to, style's own or
+// one inherited from parent, which is inherited as declared and substituted
+// again here. A value that only refers to plain custom properties, the
+// common case, is so left to be substituted when read without a lookup
+// being built for it. seen holds the custom properties looked at, nil for
+// the first call.
+func mayYieldCSSWideKeyword(value string, style, parent *Style, seen map[string]bool) bool {
 	lower := asciiToLower(value)
-	return slices.ContainsFunc(cssWideKeywords[:], func(keyword string) bool { return strings.Contains(lower, keyword) })
+	if slices.ContainsFunc(cssWideKeywords[:], func(keyword string) bool { return strings.Contains(lower, keyword) }) {
+		return true
+	}
+	for _, name := range varReferenceNames(value) {
+		if seen[name] {
+			continue
+		}
+		if seen == nil {
+			seen = make(map[string]bool)
+		}
+		seen[name] = true
+		referenced, ok := style.Properties[name]
+		if !ok && parent != nil {
+			referenced, ok = parent.Properties[name]
+		}
+		if ok && mayYieldCSSWideKeyword(referenced, style, parent, seen) {
+			return true
+		}
+	}
+	return false
 }
 
 // computedSubstitutionLookup is substitutionLookup with each of style's own
