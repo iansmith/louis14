@@ -315,6 +315,10 @@ func TestBreaksAroundSpacesBetweenItems(t *testing.T) {
 		{"hyphens:auto;white-space:pre-wrap", 2, "X<X>XX</X><b> </b>", 2, 2},
 		{"hyphens:auto;white-space:pre-wrap", 3, "X<X>XX</X><b> </b>", 3, 1},
 		{"hyphens:auto", 4, "日XXI<b> </b><X>XX</X>", 4, 2},
+		// A tag before them stays only when it closes again before the text.
+		{"hyphens:auto;line-break:anywhere;white-space:pre-wrap", 2, "XX<b> YY</b>", 2, 3},
+		{"hyphens:auto;line-break:anywhere;white-space:pre-wrap", 4, "XX I<b> II YY</b>", 4, 3},
+		{"hyphens:auto;line-break:anywhere;white-space:pre-wrap", 2, "XX<b> </b>YYYY", 2, 3},
 
 		// After a word too long for the line, U+3000 of the next item hangs
 		// with the spaces (HandleOverflow leaves the line in kTrailing,
@@ -355,6 +359,12 @@ func TestBreaksAroundSpacesAndFloats(t *testing.T) {
 		{"", 3, "<F><div>XXI</div>", 3, 1},
 		{"", 3, "<F><div>XXI</div>I", 3, 2},
 		{"", 3, "XXXX <F>I", 3, 1},
+		// Hyphenated spaces that do not fit overflow instead, and take the line
+		// below the float (SetHasOverflow in HandleOverflow, core/layout/inline/
+		// line_breaker.cc:4258 @ a9f50e52, :4327 @ feb46ee8).
+		{"white-space:pre-wrap", 4, "<F><N>YYY</N> XX", 4, 2},
+		{"hyphens:auto;white-space:pre-wrap", 4, "<F><N>YYY</N> XX", 4, 3},
+		{"hyphens:auto;white-space:pre-wrap", 4, "<F><N>YYY</N><b> XX</b>", 4, 3},
 		// The float took the room of the spaces, and the text before them still
 		// ends the line there (HandleOverflow breaks the text again,
 		// core/layout/inline/line_breaker.cc:4128-4174 @ a9f50e52, :4197-4243
@@ -390,6 +400,13 @@ func TestMinContentCountsInlineEdgesAroundSpaces(t *testing.T) {
 		// A negative margin takes from the line, down to nothing.
 		{"", 0, "<M>日日</M> <M></M>", 0, 2},
 		{"", 0, "<M>日日</M> <M>日日</M>", 1, 2},
+		// One that takes a line that was over back to its start makes it go on
+		// (HandleOpenTag, core/layout/inline/line_breaker.cc:3955-3964 @
+		// a9f50e52, :4024-4033 @ feb46ee8).
+		{"", 0, "日日<M>XX</M>", 2, 2},
+		{"", 0, "日日<M>XXX XX</M>", 3, 3},
+		{"", 0, "日日日<M>XI</M>", 2, 2},
+		{"", 0, "XXX <M>XX</M>", 3, 2},
 	})
 }
 
