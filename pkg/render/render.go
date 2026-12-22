@@ -6706,20 +6706,7 @@ func (r *Renderer) drawTextShadows(layer *PaintLayer, text string, box *layout.B
 		} else {
 			// No blur: just draw text at offset position with shadow color.
 			r.setColor(shadow.Color)
-			if layer.LetterSpacing != 0 || layer.WordSpacing != 0 {
-				x := box.X + shadow.OffsetX
-				baselineY := box.Y + ascent + shadow.OffsetY
-				for _, ch := range text {
-					r.drawTextStr(string(ch), fontID, x, baselineY, layer.featureInputs())
-					charW := r.measureTextStr(string(ch), fontID, layer.featureInputs())
-					x += charW + layer.LetterSpacing
-					if ch == ' ' {
-						x += layer.WordSpacing
-					}
-				}
-			} else {
-				r.drawTextStr(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer.featureInputs())
-			}
+			r.drawTextStrWithSpacing(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer)
 		}
 	}
 	// Restore text color for actual text drawing.
@@ -6730,7 +6717,7 @@ func (r *Renderer) drawTextShadows(layer *PaintLayer, text string, box *layout.B
 // by drawing text into an offscreen buffer, applying box blur, then compositing.
 func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, shadow css.TextShadow) {
 	// Measure text to determine buffer size.
-	textWidth := r.measureTextStr(text, fontID, layer.featureInputs())
+	textWidth := r.measureSegmentAdvance(text, fontID, layer)
 	metrics := r.dc.GetFontMetrics(fontID)
 	textHeight := float64(metrics.Ascent-metrics.Descent) / 64.0
 
@@ -6744,7 +6731,7 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	if bw <= 0 || bh <= 0 || bw > 2000 || bh > 2000 {
 		// Fallback: draw without blur.
 		r.setColor(shadow.Color)
-		r.drawTextStr(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer.featureInputs())
+		r.drawTextStrWithSpacing(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer)
 		return
 	}
 
@@ -6752,7 +6739,7 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
 	childDC := r.dc.NewChildContext(buf)
 	childDC.SetColor(premultipliedRGBA(shadow.Color))
-	r.drawTextRuns(childDC, text, fontID, extendStart, extend+ascent, layer.featureInputs())
+	r.drawTextRunsWithSpacing(childDC, text, fontID, extendStart, extend+ascent, layer)
 
 	// Apply 3-pass box blur (approximates Gaussian blur).
 	blurRadius := int(math.Round(sigma))
