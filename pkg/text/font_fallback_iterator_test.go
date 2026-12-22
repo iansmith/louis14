@@ -151,7 +151,11 @@ func TestChooseHintIndex(t *testing.T) {
 // standardAndFixedLists returns a serif list of normal weight and a bold
 // monospace one: the two columns of genericFontFamilySettings.
 func standardAndFixedLists() (standard, fixed *FontFallbackList) {
-	fc := DefaultFontConfig()
+	return standardAndFixedListsOf(DefaultFontConfig())
+}
+
+// standardAndFixedListsOf returns standardAndFixedLists' lists for fc.
+func standardAndFixedListsOf(fc FontConfig) (standard, fixed *FontFallbackList) {
 	return fc.newFontFallbackList("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto),
 		fc.newFontFallbackList("monospace", weightOf(700), true, false, true, css.FontSynthesisStyleAuto)
 }
@@ -221,6 +225,19 @@ func TestFontContainsCharacterUnknownForFontThatDoesNotOpen(t *testing.T) {
 	}
 	if !fontContainsCharacter(missing, 'a') {
 		t.Error("a font that does not open has no glyph for a, want unknown: taken to have it")
+	}
+	// The row of the content language is asked before the others only for
+	// what its font is known to have, so that a font that does not open
+	// does not take every character of the text from the font after it.
+	if _, known := fontCoverage(missing, 'a'); known {
+		t.Error("the coverage of a font that does not open is known")
+	}
+	serif := bundled("LiberationSerif-Regular.ttf")
+	if contains, known := fontCoverage(serif, 'a'); !contains || !known {
+		t.Errorf("coverage of Liberation Serif for a = %t, known %t, want both", contains, known)
+	}
+	if contains, known := fontCoverage(serif, '\u4EBA'); contains || !known {
+		t.Errorf("coverage of Liberation Serif for U+4EBA = %t, known %t, want known not to have it", contains, known)
 	}
 	if _, kept := fontCoverageCache.Load(fontCoverageKey{missing, 'a'}); kept {
 		t.Error("the answer for a font that does not open is kept")
@@ -356,25 +373,38 @@ func TestFontFallbackListFontFaceFamilyHidesBundledFamilyOfItsName(t *testing.T)
 // the fonts of that language before the others. So in Japanese, Chinese or
 // Korean text a character Liberation has too, U+25CF or a Latin letter,
 // comes from the CJK font; without a language, or in English, it stays
-// Liberation's (LOU-1203).
+// Liberation's (LOU-1203). fontconfig compares the language subtag alone
+// (FcLangCompare, third_party/fontconfig/src/src/fclang.c:329-363 @
+// fontconfig d62c2ab2, the revision of DEPS:2179-2180 @ a9f50e52): a script
+// or region subtag changes nothing, and "und" is no language. The pattern
+// has no family, so a monospace text has the same font.
 func TestFallbackFontForCharacterByLocale(t *testing.T) {
-	list := func(locale string) *FontFallbackList {
-		return DefaultFontConfig().WithLocale(locale).newFontFallbackList("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
-	}
-	cjk, liberation := bundled("NotoSansCJKsc-Regular.otf"), bundled("LiberationSerif-Regular.ttf")
-	for _, tc := range []struct{ locale, want string }{
-		{"ja", cjk}, {"ja-JP", cjk}, {"zh", cjk}, {"zh-TW", cjk}, {"ko", cjk},
-		{"", liberation}, {"en", liberation}, {"th", liberation},
+	cjk, cjkBold := bundled("NotoSansCJKsc-Regular.otf"), bundled("NotoSansCJKsc-Bold.otf")
+	liberation, liberationMono := bundled("LiberationSerif-Regular.ttf"), bundled("LiberationMono-Bold.ttf")
+	for _, tc := range []struct {
+		locale string
+		cjk    bool
+	}{
+		{"ja", true}, {"ja-JP", true}, {"JA-Latn", true}, {"zh", true}, {"zh-TW", true}, {"zh-Hani", true}, {"ko", true}, {"yue", true},
+		{"", false}, {"en", false}, {"th", false}, {"und-Hani", false}, {"wuu", false},
 	} {
-		l := list(tc.locale)
+		standard, fixed := standardAndFixedListsOf(DefaultFontConfig().WithLocale(tc.locale))
+		want, wantFixed := liberation, liberationMono
+		if tc.cjk {
+			want, wantFixed = cjk, cjkBold
+		}
 		for _, c := range []rune{'\u25CF', 'a'} {
-			if got := l.fallbackFontForCharacter(c); got != tc.want {
-				t.Errorf("locale %q: fallback for %U = %q, want %q", tc.locale, c, got, tc.want)
+			if got := standard.fallbackFontForCharacter(c); got != want {
+				t.Errorf("locale %q: fallback for %U = %q, want %q", tc.locale, c, got, want)
+			}
+			if got := fixed.fallbackFontForCharacter(c); got != wantFixed {
+				t.Errorf("locale %q: monospace bold fallback for %U = %q, want %q", tc.locale, c, got, wantFixed)
 			}
 		}
 	}
 	// A character the language's font lacks still has the next font's.
-	if got := list("ja").fallbackFontForCharacter('\u05D0'); got != liberation {
+	standard, _ := standardAndFixedListsOf(DefaultFontConfig().WithLocale("ja"))
+	if got := standard.fallbackFontForCharacter('\u05D0'); got != liberation {
 		t.Errorf("locale ja: fallback for U+05D0 = %q, want Liberation Serif", got)
 	}
 }
