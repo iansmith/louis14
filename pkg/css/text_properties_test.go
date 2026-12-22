@@ -311,21 +311,33 @@ func TestTextPropertiesFromVar(t *testing.T) {
 	}
 }
 
-// The layout engine's text-indent accessors read the length, whatever
-// keywords stand beside it.
-func TestTextIndentLengthBesideKeywords(t *testing.T) {
-	px := textPropertyStyle(t, "text-indent", "each-line 1em hanging")
-	if got := px.ResolveTextIndent(200); got != 40 {
-		t.Errorf("ResolveTextIndent = %v, want 40", got)
-	}
-	if got := px.ResolveTextIndentIntrinsic(); got != 40 {
-		t.Errorf("ResolveTextIndentIntrinsic = %v, want 40", got)
-	}
-	percent := textPropertyStyle(t, "text-indent", "20% each-line")
-	if got := percent.ResolveTextIndent(200); got != 40 {
-		t.Errorf("ResolveTextIndent = %v, want 40", got)
-	}
-	if got := percent.ResolveTextIndentIntrinsic(); got != 0 {
-		t.Errorf("ResolveTextIndentIntrinsic = %v, want 0", got)
+// ResolveTextIndent and ResolveTextIndentIntrinsic answer for the first
+// formatted line, the only one the layout engine indents: hanging leaves it
+// alone, each-line does not (ShouldApplyTextIndent, core/layout/inline/
+// line_breaker.cc:45-55 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :46-56 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). ResolveTextIndentLength is the
+// length, for the lines that do take it.
+func TestTextIndentBesideKeywords(t *testing.T) {
+	type resolved struct{ length, intrinsicLength, firstLine, intrinsic float64 }
+	for declared, want := range map[string]resolved{
+		"1em":                     {40, 40, 40, 40},
+		"1em each-line":           {40, 40, 40, 40},
+		"20% each-line":           {40, 0, 40, 0},
+		"3ch hanging":             {60, 60, 0, 0},
+		"each-line 1em hanging":   {40, 40, 0, 0},
+		"calc(20% + 1em) hanging": {80, 40, 0, 0},
+	} {
+		t.Run(declared, func(t *testing.T) {
+			s := textPropertyStyle(t, "text-indent", declared)
+			got := resolved{
+				s.ResolveTextIndentLength(200, false),
+				s.ResolveTextIndentLength(0, true),
+				s.ResolveTextIndent(200),
+				s.ResolveTextIndentIntrinsic(),
+			}
+			if got != want {
+				t.Errorf("resolved = %+v, want %+v", got, want)
+			}
+		})
 	}
 }

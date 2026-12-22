@@ -7506,27 +7506,38 @@ func (s *Style) GetTextIndent() (float64, bool) {
 	return 0, false
 }
 
-// ResolveTextIndent resolves text-indent against the containing block's
-// inline-size. Handles length (`5em`), percentage (`50%`), and math functions
-// with percent (`calc(50% - 3px)`, `min(10%, 2ch)`). Returns 0 for
-// unset/auto/invalid values.
+// ResolveTextIndent resolves the first formatted line's text-indent against
+// the containing block's inline-size. Handles length (`5em`), percentage
+// (`50%`), and math functions with percent (`calc(50% - 3px)`, `min(10%,
+// 2ch)`). Returns 0 for unset/auto/invalid values, and with `hanging`, which
+// leaves that line alone (LayoutBlock::TextIndentOffset,
+// core/layout/layout_block.cc:365-377 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // Mirrors Blink's resolution at use time
 // (third_party/blink/renderer/core/css/properties/longhands/text_indent.cc).
 func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
-	return s.resolveTextIndent(containingWidth, false)
+	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
+		return 0
+	}
+	return s.ResolveTextIndentLength(containingWidth, false)
 }
 
-// ResolveTextIndentIntrinsic resolves text-indent for intrinsic-sizing
+// ResolveTextIndentIntrinsic is ResolveTextIndent for intrinsic-sizing
 // (min/max-content) contexts. Percent terms (bare or in a math function) resolve
 // to 0 since the containing block's inline-size is unknown. Mirrors Blink's
 // InlineNode::ComputeMinMaxSizes which treats HasPercent text-indent as
 // LayoutUnit() (= 0) and adds the non-percent math-function contribution.
 func (s *Style) ResolveTextIndentIntrinsic() float64 {
-	return s.resolveTextIndent(0, true)
+	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
+		return 0
+	}
+	return s.ResolveTextIndentLength(0, true)
 }
 
-// resolveTextIndent resolves text-indent's length, its keywords aside.
-func (s *Style) resolveTextIndent(percentBase float64, percentResolvesToZero bool) float64 {
+// ResolveTextIndentLength resolves text-indent's length whatever the keywords,
+// for the lines GetTextIndentFlags says take it. percentResolvesToZero is for
+// intrinsic sizing.
+func (s *Style) ResolveTextIndentLength(percentBase float64, percentResolvesToZero bool) float64 {
 	length, _ := s.textIndent()
 	if length == "" {
 		return 0
