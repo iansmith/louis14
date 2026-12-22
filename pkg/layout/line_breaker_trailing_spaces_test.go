@@ -113,6 +113,22 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 	}
 }
 
+// U+3000 hangs only where the text wraps: at the end of nowrap text it has to
+// fit, and that text goes to the next line whole (LineBreaker::HandleText
+// adds the item at its full width, core/layout/inline/line_breaker.cc:
+// 1478-1495 @ a9f50e52; HandleTrailingSpaces returns first thing without
+// auto_wrap_, :2441-2444). Measured in Chrome 158.
+func TestIdeographicSpacesOfNowrapTextHaveToFit(t *testing.T) {
+	block := makeStyle("display", "block", "font-family", "Ahem", "font-size", "10px")
+	inline := makeStyle("display", "inline", "font-family", "Ahem", "font-size", "10px", "white-space", "nowrap")
+	b := makeNode("b", makeTextNode("XX\u3000\u3000\u3000"))
+	div := makeNode("div", makeTextNode("XX "), b)
+	ends, content := lineEndsForTest(t, div, map[*html.Node]*css.Style{div: block, b: inline}, 60)
+	if want := []int{len("XX "), len(content)}; !slices.Equal(ends, want) {
+		t.Errorf("line ends %v, want %v", ends, want)
+	}
+}
+
 // ahemLines returns the text of each line of a block width characters wide,
 // in the notation of TestLineEndsInIdeographicSpaces.
 func ahemLines(t *testing.T, hyphens, lang, declaration, content string, width float64) []string {
