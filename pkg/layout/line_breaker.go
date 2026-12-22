@@ -153,6 +153,15 @@ type LineInfo struct {
 	// prior visible content in O(1) instead of scanning Results.
 	// Mirrors Blink's LineInfo::HasContent().
 	HasContent bool
+	// trailingSpacesStart is the number of results before the line's trailing
+	// spaces while it is sized to min-content, and 0 when it is not in them.
+	trailingSpacesStart int
+	// canBreakInTrailingSpaces is whether the line can break at
+	// trailingSpacesStart, whatever the result before it is: Blink sets
+	// can_break_after on the last result, "even if it was nowrap"
+	// (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2467-2470,
+	// :2512-2513 @ a9f50e52, :2502-2505, :2547-2548 @ feb46ee8).
+	canBreakInTrailingSpaces bool
 	// TextAlignLastJustify is true when text-align was overridden to "justify"
 	// by the text-align-last property. Unlike text-align: justify, which falls
 	// back to start on the last line, text-align-last: justify expands even the
@@ -767,6 +776,18 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	if textStart <= 0 {
 		return true
 	}
+	after := lb.itemsData.TextContent[textStart:]
+	if lb.mode == LineBreakerMinContent {
+		// HandleTextForFastMinContent asks at the end of the text item, before
+		// the bidi controls that follow it, so that they join it to the next
+		// text except after a space (core/layout/inline/line_breaker.cc:
+		// 1924-1949 @ a9f50e52, :1965-1990 @ feb46ee8). Only the min-content
+		// pass meets them: StripBidiControls comes after it.
+		textStart -= bidiControlsBefore(lb.itemsData.TextContent, textStart)
+		if textStart == 0 {
+			return true
+		}
+	}
 	var style *css.Style
 	i := lb.itemIndexAt(textStart - 1)
 	if i >= 0 {
@@ -814,6 +835,7 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	// What the iterator is asked about: the text before the break, and the
 	// text after the column.
 	var before string
+	var breakAt int
 	if column.HasAnnotation() {
 		// CanBreakAfterRubyColumn: the break after a column with ruby-text
 		// is asked in the base text followed by the text after the column,
@@ -826,24 +848,29 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 			return false
 		}
 		before = content[lb.itemsData.Items[column.ColumnStart].EndOffset:at]
+		breakAt = len(before)
 	} else {
 		// A column without ruby-text is laid out as items of the line
 		// (HandleRuby, line_breaker.cc:3328-3331 @ a9f50e52). Blink asks
 		// whether the line may break after its last text item past the
 		// bidi control the column close wrote (CanBreakAfter and
-		// IgnorableBidiControlLength, :1223-1228, :1301-1323). louis14
-		// strips the controls from TextContent (StripBidiControls), so the
-		// control is put back for the question: class CM, it joins the
-		// character before it, and after a space stands for an alphabetic
-		// (UAX #14 LB9, LB10).
+		// IgnorableBidiControlLength, :1223-1228, :1303-1320 @ a9f50e52;
+		// :1238-1263, :1339-1356 @ feb46ee8). louis14 strips the controls
+		// from TextContent (StripBidiControls), so the control is put back
+		// for the question: class CM, it joins the character before it, and
+		// after a space stands for an alphabetic (UAX #14 LB9, LB10).
+		// Min-content asks before the control, as above.
 		_, size := utf8.DecodeLastRuneInString(content[:textStart])
 		before = content[textStart-size:textStart] + "\u2069"
+		breakAt = len(before)
+		if lb.mode == LineBreakerMinContent {
+			breakAt = size
+		}
 	}
 	// The character after the break decides, with the few after it that a
 	// rule may look ahead to: Blink gives its iterator all the text after
 	// the column.
 	const lookahead = 4
-	after := content[textStart:]
 	for i, n := 0, 0; i < len(after); n++ {
 		if n == lookahead {
 			after = after[:i]
@@ -852,12 +879,34 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		_, size := utf8.DecodeRuneInString(after[i:])
 		i += size
 	}
-	breakable := newBreakIterator(before+after, settings).IsBreakable(len(before))
+	breakable := newBreakIterator(before+after, settings).IsBreakable(breakAt)
 	if lb.breakableAfterRubyColumn == nil {
 		lb.breakableAfterRubyColumn = map[int]bool{}
 	}
 	lb.breakableAfterRubyColumn[textStart] = breakable
 	return breakable
+}
+
+// closeTagBreaksBefore reports whether the line may break after the close
+// tag before text item i for the breakable space the item starts with
+// (HandleCloseTag, core/layout/inline/line_breaker.cc:4046-4060 @ a9f50e52,
+// :4115-4129 @ feb46ee8; its last condition, that no open tag follows, holds
+// because item i does).
+func (lb *LineBreaker) closeTagBreaksBefore(i int) bool {
+	items := lb.itemsData.Items
+	if i < 2 || items[i-1].Type != InlineItemCloseTag || !lb.autoWrapAfterItem(i-2) {
+		return false
+	}
+	content := lb.itemsData.TextContent
+	first, _ := utf8.DecodeRuneInString(content[items[i].StartOffset:])
+	last, _ := utf8.DecodeLastRuneInString(content[:items[i].StartOffset])
+	return text.IsBreakableSpace(first) && (!cssPreservesWhitespace(items[i].Style) || text.IsBreakableSpace(last))
+}
+
+// bidiControlsBefore returns the length of the bidi controls that end right
+// before offset in content.
+func bidiControlsBefore(content string, offset int) int {
+	return offset - len(strings.TrimRightFunc(content[:offset], isBidiControlChar))
 }
 
 // rubyBaseTextEnd returns the offset where the base text of column ends,
@@ -871,8 +920,9 @@ func (lb *LineBreaker) rubyBaseTextEnd(column RubyItemIndexes) (at int, empty bo
 // rubyColumnClosingAt returns the ruby column that closes at offset right
 // after the character before offset, which is the column's last. ok is
 // false when there is none, and when another column opens between the two:
-// the Blink code this serves also looks past a column's opening control,
-// but what Chrome does with a space before a ruby is not established here.
+// a line breaks before a column as if its opening control were not there
+// (LineBreaker::CanBreakAfter, core/layout/inline/line_breaker.cc:1238-1261 @
+// feb46ee8; a9f50e52 still asked past that control, :1223-1228).
 func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, ok bool) {
 	if lb.rubyColumnClosing == nil {
 		lb.rubyColumnClosing = map[int]RubyItemIndexes{}
@@ -912,8 +962,12 @@ func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, 
 // (mirroring Blink's IsTrailableItemType treatment in
 // rewindUnbreakableTail), and its trailing space is a break opportunity,
 // so a glued run right after a marker still starts the line for this
-// purpose.
+// purpose. A min-content line that can break in its trailing spaces ends
+// there, whatever follows them.
 func (lb *LineBreaker) gluedRunStartsLine(line *LineInfo, textStart int) bool {
+	if line.trailingSpacesStart > 0 && line.canBreakInTrailingSpaces {
+		return false
+	}
 	head := lb.lastBreakOpportunityAtOrBefore(textStart)
 	for _, res := range line.Results {
 		if res.TextEnd > res.TextStart && !isInsideMarkerItem(res.Item) {
@@ -983,6 +1037,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	}
 
 	line.Results = line.Results[:0]
+	line.trailingSpacesStart = 0
 	line.Width = 0
 	line.AvailableWidth = lb.availableWidth
 	line.HasForcedBreak = false
@@ -1352,16 +1407,24 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 				lb.endLineBeforeItem(line, false)
 				return true, true
 			}
-			if lb.rewindToBreakOpportunity(line) {
+			afterCloseTag := line.Results[len(line.Results)-1].Item.Type == InlineItemCloseTag
+			if start == item.StartOffset && lb.closeTagBreaksBefore(lb.currentItemIndex) {
+				// The line keeps the opportunity it has after the close tag.
+				// One collapsible space goes with it; what follows, U+3000
+				// included, starts the next line.
+				if start+size < item.EndOffset && !cssPreservesWhitespace(item.Style) {
+					lb.currentTextOffset = start + size
+					return true, true
+				}
+			} else if lb.rewindToBreakOpportunity(line) {
 				return true, true
 			}
 			// Broken again at any character, the line ends before the item
 			// (RetryAfterOverflow, :4249-4255 @ a9f50e52, :4318-4324 @
-			// feb46ee8). Not after a close tag, where Chrome 158 hangs the
+			// feb46ee8). Not after a close tag, where Chrome 159 hangs the
 			// space.
 			breakAnywhere := settings
 			breakAnywhere.breakType = text.LineBreakBreakCharacter
-			afterCloseTag := line.Results[len(line.Results)-1].Item.Type == InlineItemCloseTag
 			if settings.breakAnywhereIfOverflow && !afterCloseTag && lb.breakIterator(breakAnywhere).IsBreakable(start) {
 				lb.endLineBeforeItem(line, false)
 				return true, true
@@ -1392,31 +1455,34 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 }
 
 // addMinContentTrailingSpaces ends a min-content line in the spaces of text
-// item at start. The ones that hang get a result with no size that the line
-// can break after; a collapsible space is skipped without one
-// (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2458-2516 @
-// a9f50e52, :2493-2551 @ feb46ee8). It reports whether the line ends in the
-// item.
+// item at start. The ones that hang get a result with no size; a collapsible
+// space is skipped without one (HandleTrailingSpaces,
+// core/layout/inline/line_breaker.cc:2458-2516 @ a9f50e52, :2493-2551 @
+// feb46ee8). It reports whether the line ends in the item.
 func (lb *LineBreaker) addMinContentTrailingSpaces(item *InlineItem, line *LineInfo, start int) (lineEnds bool) {
 	content := lb.itemsData.TextContent
 	end := trailingSpacesEnd(content[:item.EndOffset], start, item.Style)
+	line.canBreakInTrailingSpaces = true
 	if first, _ := utf8.DecodeRuneInString(content[start:]); text.IsOtherSpaceSeparator(first) || cssPreservesWhitespace(item.Style) {
 		lb.addWholeText(item, line, end, end, 0)
-		line.Results[len(line.Results)-1].CanBreakAfter = true
+		next, _ := utf8.DecodeRuneInString(content[end:])
+		line.canBreakInTrailingSpaces = end < len(content) && !isBreakableSpaceOrOtherSeparator(next)
 	}
+	line.trailingSpacesStart = len(line.Results)
 	lb.currentTextOffset = end
 	return end < item.EndOffset
 }
 
-// endsInTrailingSpaces reports whether the line's last content is the result
-// addMinContentTrailingSpaces adds, so that Blink's state would be kTrailing.
+// endsInTrailingSpaces reports whether only open and close tags follow the
+// spaces addMinContentTrailingSpaces found, so that Blink's state would be
+// kTrailing.
 func (lb *LineBreaker) endsInTrailingSpaces(line *LineInfo) bool {
-	for i := len(line.Results) - 1; i >= 0; i-- {
-		if r := line.Results[i]; r.Item.Type != InlineItemOpenTag && r.Item.Type != InlineItemCloseTag {
-			return r.Item.Type == InlineItemText && r.CanBreakAfter
-		}
+	if line.trailingSpacesStart == 0 {
+		return false
 	}
-	return false
+	return !slices.ContainsFunc(line.Results[line.trailingSpacesStart:], func(r InlineItemResult) bool {
+		return r.Item.Type != InlineItemOpenTag && r.Item.Type != InlineItemCloseTag
+	})
 }
 
 // overflowsWithSpaces reports whether the line's last text is spaces none of
@@ -1631,7 +1697,9 @@ func (lb *LineBreaker) breakTextAtPreviousOpportunity(line *LineInfo, i int) boo
 	settings := lb.lineBreakSettingsFor(r.Item.Style)
 	if lb.mode == LineBreakerContent && settings.breakSpace != text.BreakAfterEverySpace {
 		// The text has to get shorter, so the width it is broken at is less
-		// than its own (min_available_width, :4131-4149).
+		// than its own (min_available_width,
+		// core/layout/inline/line_breaker.cc:4131-4149 @ a9f50e52, :4200-4218 @
+		// feb46ee8).
 		available := min(lb.availableWidth-(lb.position-r.InlineSize), r.InlineSize-1)
 		k = lb.lineEndInSpaces(r.Item, r.TextStart, k, available, settings)
 	}
@@ -1656,24 +1724,36 @@ func (lb *LineBreaker) truncateTextResult(r *InlineItemResult, end int) {
 }
 
 // resultCanBreakAfter reports whether the line may break after result i:
-// after text whose next character starts a fresh word, after an atomic
-// inline, and after a close tag when the line could break before it (a
+// after its trailing spaces, after text whose next character starts a fresh
+// word, after an atomic inline, after a ruby column with ruby-text where its
+// base text allows it (CanBreakAfterRubyColumn,
+// core/layout/inline/line_breaker.cc:3640-3665 @ a9f50e52, :3697-3722 @
+// feb46ee8), and after a close tag when the line could break before it (a
 // close tag carries the opportunity of the result it follows); never after
 // an open tag, whose opportunity belongs to the result before it. Mirrors
 // can_break_after as ComputeCanBreakAfter, HandleCloseTag and
 // HandleOpenTag set it (inline/line_breaker.cc:270-274, :3947-4060 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
+	if i+1 == line.trailingSpacesStart {
+		return line.canBreakInTrailingSpaces
+	}
 	r := line.Results[i]
 	switch r.Item.Type {
 	case InlineItemText:
-		return r.CanBreakAfter || r.TextEnd > r.TextStart && lb.startsAfterBreakOpportunity(r.TextEnd)
+		return r.TextEnd > r.TextStart && lb.startsAfterBreakOpportunity(r.TextEnd)
 	case InlineItemCloseTag:
 		return i > 0 && lb.resultCanBreakAfter(line, i-1)
 	case InlineItemAtomicInline:
 		// CanBreakAfterAtomicInline: never where the line does not wrap
 		// (inline/line_breaker.cc:1168-1173).
 		return lb.startsAfterBreakOpportunity(r.TextEnd)
+	case InlineItemOpenRubyColumn:
+		if r.RubyColumn == nil {
+			return false
+		}
+		column := ParseRubyInInlineItems(lb.itemsData.Items, r.ItemIndex)
+		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
 	}
 	return false
 }
@@ -2293,7 +2373,12 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		// has to fit.
 		fits := usedWidth+width <= remaining
 		if !fits {
-			if trimmed := settings.withoutHangingSpaces(segment); trimmed != segment && trimmed != "" {
+			if trimmed := settings.withoutHangingSpaces(segment); trimmed != segment {
+				if trimmed == "" {
+					// All spaces: the first is the text (lineEndInSpaces).
+					_, size := utf8.DecodeRuneInString(segment)
+					trimmed = segment[:size]
+				}
 				fits = usedWidth+measureSegment(trimmed) <= remaining
 			}
 		}
