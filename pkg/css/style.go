@@ -185,6 +185,14 @@ type Style struct {
 	// map (setExplicitInheritance).
 	explicitInheritance map[string]bool
 
+	// declaredLengths holds the element's own values that
+	// absolutizeComputedLengths rewrote, by property; an inherited value has
+	// none. No Blink analog: Blink runs the cascade again when a transitioned
+	// font changes what a length computes to (recomputeLengths). Shared by
+	// reference across Clone() and never mutated: a change replaces the map
+	// (keepDeclaredLength).
+	declaredLengths map[string]declaredLength
+
 	// activeInterpolationsForAnimations is the set of properties the
 	// element's CSS animations set in this style. Mirrors the keys of
 	// CSSAnimationUpdate::ActiveInterpolationsForAnimations()
@@ -451,6 +459,7 @@ func (s *Style) Clone() *Style {
 	}
 	dst.CascadedProps = s.CascadedProps // shared by reference; never mutated post-cascade
 	dst.explicitInheritance = s.explicitInheritance
+	dst.declaredLengths = s.declaredLengths
 	dst.UAShadowHostData = s.UAShadowHostData // shared by reference; never mutated after AdjustHostStyle
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
 	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay

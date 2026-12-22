@@ -184,6 +184,11 @@ func transitionValuesInterpolable(prop, from, to string, base *Style) bool {
 		_, ok := interpolateTransformList(from, to, 0.5, styleConversionData(base))
 		return ok
 	}
+	// From `normal` to a zero length is no change.
+	from, to = spacingPixels(prop, from), spacingPixels(prop, to)
+	if from == to {
+		return false
+	}
 	if isColorProperty(prop) {
 		_, ok1 := ParseColor(from)
 		_, ok2 := ParseColor(to)
@@ -649,7 +654,7 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		return
 	}
 
-	afterChangeValue := strings.TrimSpace(state.afterChangeStyle.Properties[property])
+	afterChangeValue := transitionValue(state.afterChangeStyle, property)
 
 	runningTransition := state.activeTransitions[property]
 	if runningTransition != nil {
@@ -697,7 +702,7 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 	reversingShorteningFactor := 1.0
 	if runningTransition != nil && afterChangeValue == runningTransition.ReversingAdjustedStartValue {
 		// Interrupted transition.
-		if effect, ok := runningTransition.Animation.Effect().(*TransitionEffect); ok {
+		if effect, ok := runningTransitionEffect(runningTransition); ok {
 			if interruptedProgress, ok := effect.progress(); ok {
 				reversingAdjustedStartValue = runningTransition.To
 				reversingShorteningFactor = math.Min(math.Max(
@@ -732,13 +737,24 @@ func calculateBeforeChangeValue(state *transitionUpdateState, property string) s
 	// previous frame if no base style is found.
 	baseStyle := state.oldStyle.baseComputedStyleOrThis()
 	if runningTransition := state.activeTransitions[property]; runningTransition != nil {
-		if effect, ok := runningTransition.Animation.Effect().(*TransitionEffect); ok {
+		if effect, ok := runningTransitionEffect(runningTransition); ok {
 			if value, ok := effect.sample(baseStyle); ok {
 				return value
 			}
 		}
 	}
-	return strings.TrimSpace(baseStyle.Properties[property])
+	return transitionValue(baseStyle, property)
+}
+
+// transitionValue is style's value of property for a transition. The initial
+// `normal` of letter-spacing and word-spacing, which a Style may hold by
+// holding nothing, is written out.
+func transitionValue(style *Style, property string) string {
+	value := strings.TrimSpace(style.Properties[property])
+	if value == "" && isSpacingProperty(property) {
+		return absentPropertyInitialValues[property]
+	}
+	return value
 }
 
 // maybeApplyPendingTransitionUpdate applies update to animatingElement's
@@ -828,10 +844,8 @@ func updateElementTransitions(animatingElement *html.Node, style, afterChangeSty
 // interpolations in StyleCascade::ApplyInterpolations, which sit above every
 // other declaration (CSS Cascade 5 §6.1: transitions override everything).
 //
-// louis14 writes the values after the cascade, so a transitioned font or
-// transform re-builds what the cascade computed from the property
-// (applyFontAndLineHeight, applyTransformConversions); parentStyle is the
-// style the element's font inherits from.
+// parentStyle is the style the element's font inherits from. The returned
+// properties include the lengths recomputed for a transitioned font.
 func applyTransitionInterpolations(animatingElement *html.Node, style, parentStyle *Style) map[string]string {
 	elementAnimations := animatingElement.ElementAnimations
 	if elementAnimations == nil || len(elementAnimations.Transitions) == 0 {
@@ -844,7 +858,7 @@ func applyTransitionInterpolations(animatingElement *html.Node, style, parentSty
 		if style.activeInterpolationsForAnimations[property] {
 			continue
 		}
-		effect, ok := elementAnimations.Transitions[property].Animation.Effect().(*TransitionEffect)
+		effect, ok := runningTransitionEffect(elementAnimations.Transitions[property])
 		if !ok {
 			continue
 		}
@@ -870,11 +884,83 @@ func applyTransitionInterpolations(animatingElement *html.Node, style, parentSty
 	if changed != nil {
 		// Done once for the element: the step is idempotent and the selector
 		// caches fonts. A line-height already computed to px from the
-		// after-change font stays as computed, as for em (LOU-418).
-		applyFontAndLineHeight(style, parentStyle)
-		style.applyTransformConversions()
+		// after-change font stays as computed (LOU-418).
+		maps.Copy(changed, rebuildTransitionedStyle(animatingElement, style, parentStyle))
 	}
 	return changed
+}
+
+// rebuildTransitionedStyle re-builds what the cascade computed from the
+// properties of node's style: louis14 writes transition values after the
+// cascade, so a transitioned font or transform needs it. It returns the
+// lengths recomputeLengths changed.
+func rebuildTransitionedStyle(node *html.Node, style, parentStyle *Style) map[string]string {
+	applyFontAndLineHeight(style, parentStyle)
+	style.applyTransformConversions()
+	return recomputeLengths(node, style)
+}
+
+// recomputeLengths computes again, against style's font as it now stands, the
+// lengths that absolutizeComputedLengths computed from node's own values, and
+// returns the properties it changed with the values they had (nil for none).
+// A property that node's animations or transitions set keeps that value.
+//
+// Blink needs no such step: a transition of a font property is applied with
+// the other high priority properties, before the font is built, so every
+// length applied after it computes against it (StyleCascade::Apply and
+// LookupAndApplyValue, core/css/resolver/style_cascade.cc:297-323 and :959-969
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :294-320 and :993-1003 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func recomputeLengths(node *html.Node, style *Style) map[string]string {
+	if len(style.declaredLengths) == 0 {
+		return nil
+	}
+	var changed map[string]string
+	for _, p := range computedLengthProperties {
+		length, ok := style.declaredLengths[p.property]
+		previous := style.Properties[p.property]
+		// A value written since absolutizeComputedLengths is not computed
+		// from the declared one.
+		if !ok || previous != length.computed ||
+			style.activeInterpolationsForAnimations[p.property] || hasTransitionValue(node, p.property) {
+			continue
+		}
+		computed, _ := computeLengthComponents(style, length.declared, p.round)
+		if computed == previous {
+			continue
+		}
+		if changed == nil {
+			changed = make(map[string]string)
+		}
+		changed[p.property] = previous
+		style.Properties[p.property] = computed
+		style.keepDeclaredLength(p.property, declaredLength{length.declared, computed})
+	}
+	return changed
+}
+
+// hasTransitionValue reports whether a running transition of node gives
+// property a value at its current time.
+func hasTransitionValue(node *html.Node, property string) bool {
+	if node.ElementAnimations == nil {
+		return false
+	}
+	effect, ok := runningTransitionEffect(node.ElementAnimations.Transitions[property])
+	if !ok {
+		return false
+	}
+	_, ok = effect.progress()
+	return ok
+}
+
+// runningTransitionEffect returns the effect of running, and false when there
+// is no running transition.
+func runningTransitionEffect(running *html.RunningTransition) (*TransitionEffect, bool) {
+	if running == nil {
+		return nil, false
+	}
+	effect, ok := running.Animation.Effect().(*TransitionEffect)
+	return effect, ok
 }
 
 // UpdateTransitions runs the CSS transitions of a document style recalc over
@@ -917,11 +1003,9 @@ func UpdateTransitions(doc *html.Document, styles map[*html.Node]*Style) bool {
 			n.ComputedStyle = nil
 			return
 		}
-		for property, previous := range applyTransitionInterpolations(n, style, styles[styleParent(n)]) {
+		if changed := applyTransitionInterpolations(n, style, styles[styleParent(n)]); changed != nil {
 			changedAny = true
-			for _, c := range html.FlatTreeTraversalChildrenOf(n) {
-				propagateInheritedTransitionValue(c, property, strings.TrimSpace(previous), style.Properties[property], styles)
-			}
+			propagateTransitionedValues(n, style, changed, styles)
 		}
 		n.ComputedStyle = style
 	})
@@ -1007,6 +1091,9 @@ func (s *Style) setExplicitInheritance(prop string, inherit bool) {
 // An `inherit` given through a logical longhand counts for the physical
 // longhand it maps to (resolveDirectionAwareProperties).
 //
+// A descendant whose font the value changes has its own lengths recomputed,
+// and those are handed down in turn.
+//
 // No Blink analog for the walk: Blink's children inherit from the parent's
 // animated style in their own cascade.
 func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, styles map[*html.Node]*Style) {
@@ -1034,10 +1121,20 @@ func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, s
 			s.afterChangeStyle = s.Clone()
 		}
 		s.Properties[prop] = val
-		applyFontAndLineHeight(s, styles[styleParent(n)])
-		s.applyTransformConversions()
+		propagateTransitionedValues(n, s, rebuildTransitionedStyle(n, s, styles[styleParent(n)]), styles)
 	}
 	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
 		propagateInheritedTransitionValue(c, prop, newVal, val, styles)
+	}
+}
+
+// propagateTransitionedValues hands the values of changed, the properties of
+// n's style that transitions changed with the values they had, to the
+// descendants of n that inherit them.
+func propagateTransitionedValues(n *html.Node, style *Style, changed map[string]string, styles map[*html.Node]*Style) {
+	for property, previous := range changed {
+		for _, c := range html.FlatTreeTraversalChildrenOf(n) {
+			propagateInheritedTransitionValue(c, property, strings.TrimSpace(previous), style.Properties[property], styles)
+		}
 	}
 }

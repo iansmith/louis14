@@ -933,13 +933,7 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 			return lerpColor(c1, c2, t)
 		}
 	}
-	// normal is zero pixels for letter-spacing and word-spacing:
-	// LengthPropertyFunctions::GetPixelsForKeyword (core/animation/
-	// length_property_functions.cc:123-128 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if prop == "letter-spacing" || prop == "word-spacing" {
-		from, to = spacingKeywordPixels(from), spacingKeywordPixels(to)
-	}
+	from, to = spacingPixels(prop, from), spacingPixels(prop, to)
 	// <length-percentage> interpolation as a (pixels, percent) pair.
 	// Mirrors Blink InterpolableLength::MaybeConvertCSSValue /
 	// Interpolate (core/animation/interpolable_length.cc:58, :651) at
@@ -968,10 +962,19 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	return to
 }
 
-// spacingKeywordPixels writes a letter-spacing or word-spacing keyword as the
-// pixels it interpolates as.
-func spacingKeywordPixels(value string) string {
-	if strings.EqualFold(value, "normal") {
+// isSpacingProperty reports whether prop is letter-spacing or word-spacing.
+func isSpacingProperty(prop string) bool {
+	return prop == "letter-spacing" || prop == "word-spacing"
+}
+
+// spacingPixels returns value as it interpolates for prop: the `normal` of
+// letter-spacing and word-spacing is zero pixels
+// (LengthPropertyFunctions::GetPixelsForKeyword, core/animation/
+// length_property_functions.cc:123-128 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Other values are returned as
+// they are.
+func spacingPixels(prop, value string) string {
+	if isSpacingProperty(prop) && strings.EqualFold(value, "normal") {
 		return "0px"
 	}
 	return value
