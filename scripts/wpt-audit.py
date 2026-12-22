@@ -44,8 +44,9 @@ Usage:
       A file any local file loads (src=, href=, url(), @import) is never moved
       or removed; it is copied to the upstream location instead. Then every
       file the written and identical files load is fetched when it exists
-      upstream but not locally, transitively. All downloads and hash checks
-      happen before anything is changed, and every path touched is staged.
+      upstream but the corpus does not track it, transitively. All downloads
+      and hash checks happen before anything is changed, and every path
+      touched is staged.
       Loads that resolve outside both suites are reported as "dangling", and
       missing files at gitignored paths (the corpus fonts) as "ignored".
       Prints one line per action.
@@ -56,7 +57,10 @@ Usage:
       section the corpus holds only part of, or not at all, is brought in.
       The corpus is what git tracks: an untracked file at an upstream path is
       overwritten with the upstream bytes ("replaced-untracked" when they
-      differ), which is also how a run that was interrupted is finished.
+      differ), here and wherever --apply fetches a file. A run that was
+      interrupted leaves such files, and a second run takes them up; a tracked
+      file it had restored but not staged reads as identical afterwards, so
+      look at git status before committing.
   scripts/wpt-audit.py <wpt-sha> <cache.tsv> --orphans
       list files not at their upstream path (no-upstream, ambiguous, or a
       relocated copy) that nothing loads and that are not reftests:
@@ -670,12 +674,12 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
 
     reported = set()
 
-    def writable(path, up):
+    def writable(path, up, present_ok=True):
         """Whether a write to path can be planned; logs why not, once for a
-        path. An ignored file that is present is in order (the corpus fonts,
-        installed out of band) and is not logged."""
+        path. With present_ok an ignored file that is present is in order
+        (the corpus fonts, installed out of band) and is not logged."""
         if ignored(path):
-            reason = None if os.path.isfile(repo_path(path)) else "ignored"
+            reason = None if present_ok and os.path.isfile(repo_path(path)) else "ignored"
         elif blocked(path):
             reason = "skipped"
         else:
@@ -688,6 +692,11 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
     def write(path, data):
         actions.append(("write", path, data))
         planned[path] = data
+
+    def written_as(status, path, data):
+        """The log status of a write that brings in a file the corpus lacks:
+        status, unless other bytes in an untracked file are lost to it."""
+        return status if content(path) in (None, data) else "replaced-untracked"
 
     for local, status, up, _, ublob in rows:
         if status == "identical":
@@ -725,17 +734,19 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
         local_bytes = content(local)
         if local_bytes is None:
             continue  # already moved or removed
-        if not writable(target, up):
+        if not writable(target, up, present_ok=False):
             continue
         data = upstream_bytes(sha, up, ublob, local)
         there = content(target)
+        # Right bytes in an untracked file still have to be staged.
+        stale = there != data or not in_corpus(target)
         if local in loaded:
             # Some local file loads it: copy, never move or remove.
-            if there != data:
+            if stale:
                 write(target, data)
             log.append(("copied-loaded" if there != data else "kept-loaded", local, target))
         elif there is not None:
-            if there != data:
+            if stale:
                 write(target, data)
             actions.append(("rm", local))
             planned[local] = None
@@ -756,9 +767,8 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
         with concurrent.futures.ThreadPoolExecutor(IMPORT_DOWNLOADS) as pool:
             fetched = pool.map(lambda item: upstream_bytes(sha, item[1], upstream[item[1]], item[0]), fetch)
             for (target, up), data in zip(fetch, fetched):
-                replaces = content(target) not in (None, data)
+                log.append((written_as("imported", target, data), target, up))
                 write(target, data)
-                log.append(("replaced-untracked" if replaces else "imported", target, up))
                 walk.append((target, data))
     seen = set()
     while walk:
@@ -779,8 +789,8 @@ def plan(sha, out_tsv, prefix, excludes, importing=False):
                 continue
             if writable(target, up):
                 tdata = upstream_bytes(sha, up, upstream[up], target)
+                log.append((written_as("fetched", target, tdata), target, up))
                 write(target, tdata)
-                log.append(("fetched", target, up))
                 walk.append((target, tdata))
     return actions, log
 
@@ -801,7 +811,9 @@ def apply(sha, out_tsv, prefix, excludes, importing=False):
         else:
             subprocess.check_call(["git", "rm", "-q", action[1]], cwd=REPO)
     for i in range(0, len(written), 500):
-        subprocess.check_call(["git", "add", "--"] + written[i:i + 500], cwd=REPO)
+        # -f: git add refuses a tracked file in an ignored directory without
+        # it, and writable() has kept untracked ignored paths out of the plan.
+        subprocess.check_call(["git", "add", "-f", "--"] + written[i:i + 500], cwd=REPO)
     for entry in log:
         print("\t".join(entry))
 

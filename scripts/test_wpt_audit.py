@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Unit tests for scripts/wpt-audit.py (LOU-694). Run: python3 scripts/test_wpt_audit.py"""
 
+import contextlib
 import http.client
 import importlib.util
+import io
 import os
 import subprocess
 import tempfile
@@ -167,12 +169,13 @@ class Plan(unittest.TestCase):
         wa.REPO, wa.load_upstream, wa.download, wa.RELOCATIONS = self.saved
         self.tmp.cleanup()
 
-    def put(self, local, data):
+    def put(self, local, data, track=True):
         path = os.path.join(self.repo, local)
         os.makedirs(os.path.dirname(path), exist_ok=True)
         with open(path, "wb") as f:
             f.write(data)
-        subprocess.check_call(["git", "add", "-f", local], cwd=self.repo)
+        if track:
+            subprocess.check_call(["git", "add", "-f", local], cwd=self.repo)
 
     def mkdir(self, local):
         os.makedirs(os.path.join(self.repo, local), exist_ok=True)
@@ -379,9 +382,8 @@ class Plan(unittest.TestCase):
         # What an interrupted run left behind: written, never staged, perhaps
         # cut short. The rerun must write and stage the upstream bytes.
         self.set_upstream({"css/css-a/whole.html": b"WHOLE", "css/css-a/cut.html": b"COMPLETE"})
-        for name, data in (("whole.html", b"WHOLE"), ("cut.html", b"COMP")):
-            with open(os.path.join(self.repo, self.mkdir(C3 + "/css-a"), name), "wb") as f:
-                f.write(data)
+        self.put(C3 + "/css-a/whole.html", b"WHOLE", track=False)
+        self.put(C3 + "/css-a/cut.html", b"COMP", track=False)
         del self.bytes["css/css-a/whole.html"]  # the bytes on disk are right: no download
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
         self.assertEqual(sorted(actions), [("write", C3 + "/css-a/cut.html", b"COMPLETE"),
@@ -392,16 +394,43 @@ class Plan(unittest.TestCase):
         t = b'<link rel=stylesheet href="/css/support/s.css">'
         self.set_upstream({"css/css-a/t.html": t, "css/support/s.css": b"url(img.png)", "css/support/img.png": b"P"})
         self.put(C3 + "/css-a/t.html", t)
-        with open(os.path.join(self.repo, self.mkdir(C3 + "/support"), "s.css"), "wb") as f:
-            f.write(b"url(im")
+        self.put(C3 + "/support/s.css", b"url(im", track=False)
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [])
         self.assertEqual(sorted(actions), [("write", C3 + "/support/img.png", b"P"),
                                            ("write", C3 + "/support/s.css", b"url(img.png)")], log)
+        self.assertIn(("replaced-untracked", C3 + "/support/s.css", "css/support/s.css"), log)
+
+    def test_relocation_onto_an_untracked_copy_stages_it(self):
+        # The run stopped between writing the target and removing the copy.
+        self.set_upstream({"css/css-a/reference/r.html": b"R"})
+        self.put(C3 + "/css-a/r.html", b"R")
+        self.put(C3 + "/css-a/reference/r.html", b"R", track=False)
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
+        self.assertEqual(
+            actions, [("write", C3 + "/css-a/reference/r.html", b"R"), ("rm", C3 + "/css-a/r.html")], log)
+
+    def test_relocation_onto_a_present_ignored_file_is_reported(self):
+        self.ignore("fonts/")
+        self.set_upstream({"css/css-a/fonts/x.css": b"X"})
+        self.put(C3 + "/css-a/x.css", b"X")
+        self.put(C3 + "/css-a/fonts/x.css", b"X", track=False)
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
+        self.assertEqual(
+            (actions, log), ([], [("ignored", C3 + "/css-a/fonts/x.css", "css/css-a/fonts/x.css")]))
+
+    def test_apply_stages_a_tracked_file_in_an_ignored_directory(self):
+        # git add refuses such a path without -f, although the file is tracked.
+        self.ignore("fonts/")
+        self.set_upstream({"css/css-a/fonts/f.otf": b"NEW"})
+        self.put(C3 + "/css-a/fonts/f.otf", b"OLD")
+        with contextlib.redirect_stdout(io.StringIO()):
+            wa.apply("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
+        staged = subprocess.check_output(["git", "show", ":" + C3 + "/css-a/fonts/f.otf"], cwd=self.repo)
+        self.assertEqual(staged, b"NEW")
 
     def test_import_says_when_it_replaces_an_untracked_file(self):
         self.set_upstream({"css/css-a/draft.html": b"UPSTREAM", "css/css-a/new.html": b"N"})
-        with open(os.path.join(self.repo, self.mkdir(C3 + "/css-a"), "draft.html"), "wb") as f:
-            f.write(b"MINE")
+        self.put(C3 + "/css-a/draft.html", b"MINE", track=False)
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
         self.assertEqual(sorted(log), [("imported", C3 + "/css-a/new.html", "css/css-a/new.html"),
                                        ("replaced-untracked", C3 + "/css-a/draft.html", "css/css-a/draft.html")])
