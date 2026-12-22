@@ -25,6 +25,7 @@ var longhandValueParsers = map[string]longhandValueParser{
 	"font-variation-settings": {parse: parseFontVariationSettings, computed: computeFontVariationSettings},
 	"hyphenate-character":     {parse: parseHyphenateCharacter},
 	"hyphenate-limit-chars":   {parse: parseHyphenateLimitChars, computed: computeHyphenateLimitChars},
+	"letter-spacing":          {parse: parseSpacing},
 	"tab-size":                {parse: parseTabSize, computed: computeTabSize},
 	"text-autospace":          {parse: parseKeywordLonghand("text-autospace")},
 	"text-fit":                {parse: parseTextFit, computed: computeTextFit},
@@ -34,6 +35,7 @@ var longhandValueParsers = map[string]longhandValueParser{
 	"text-wrap-mode":          {parse: parseKeywordLonghand("text-wrap-mode")},
 	"text-wrap-style":         {parse: parseKeywordLonghand("text-wrap-style")},
 	"white-space-collapse":    {parse: parseKeywordLonghand("white-space-collapse")},
+	"word-spacing":            {parse: parseSpacing},
 }
 
 // parseLonghandValue parses the whole of value, white space aside, as
@@ -116,6 +118,23 @@ func parseKeywordLonghand(property string) func(*CSSParserTokenStream) (string, 
 		}
 		return consumeKeywordPropertyValue(property, keyword)
 	}
+}
+
+// parseSpacing mirrors css_parsing_utils::ParseSpacing, the parser of
+// letter-spacing and word-spacing (core/css/properties/css_parsing_utils.cc:
+// 9677-9686 @ feb46ee808abee961e9321277b70b55697d3f8ad; :9670-9685 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which puts the percentage behind
+// a flag): `normal | <length-percentage>`. Blink's unitless quirk is for
+// quirks mode, which louis14 does not track.
+func parseSpacing(stream *CSSParserTokenStream) (string, bool) {
+	if ConsumeIfIdent(stream, "normal") {
+		return "normal", true
+	}
+	value := ConsumeLengthOrPercent(stream, ValueRangeAll)
+	if value == nil {
+		return "", false
+	}
+	return value.CssText(), true
 }
 
 // parseTextJustify mirrors TextJustify::ParseSingleValue (:10380-10394 @

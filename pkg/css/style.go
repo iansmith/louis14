@@ -185,6 +185,15 @@ type Style struct {
 	// map (setExplicitInheritance).
 	explicitInheritance map[string]bool
 
+	// declaredLengths holds the element's own values that
+	// absolutizeComputedLengths rewrote, by property; an inherited value has
+	// none. No Blink analog: Blink runs the cascade again when a transitioned
+	// or ::first-line font changes what a length computes to
+	// (recomputeLengths, usedSpacing). Shared by
+	// reference across Clone() and never mutated: a change replaces the map
+	// (keepDeclaredLength).
+	declaredLengths map[string]declaredLength
+
 	// activeInterpolationsForAnimations is the set of properties the
 	// element's CSS animations set in this style. Mirrors the keys of
 	// CSSAnimationUpdate::ActiveInterpolationsForAnimations()
@@ -451,6 +460,7 @@ func (s *Style) Clone() *Style {
 	}
 	dst.CascadedProps = s.CascadedProps // shared by reference; never mutated post-cascade
 	dst.explicitInheritance = s.explicitInheritance
+	dst.declaredLengths = s.declaredLengths
 	dst.UAShadowHostData = s.UAShadowHostData // shared by reference; never mutated after AdjustHostStyle
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
 	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay
@@ -3170,9 +3180,11 @@ func allShorthandCovers(prop string) bool {
 // and equals its getter's absent-property fallback. It lists the properties a
 // reader has needed so far, not every property.
 var absentPropertyInitialValues = map[string]string{
-	"opacity":   "1",
-	"scale":     "none",
-	"transform": "none",
+	"letter-spacing": nonDefaultInitialValues["letter-spacing"],
+	"opacity":        "1",
+	"scale":          "none",
+	"transform":      "none",
+	"word-spacing":   nonDefaultInitialValues["word-spacing"],
 }
 
 // nonDefaultInitialValues maps CSS longhand properties whose `initial` /
@@ -6904,20 +6916,34 @@ func (s *Style) GetTextUnderlinePosition() TextUnderlinePosition {
 
 // Phase 20: Additional text properties
 
-// GetLetterSpacing returns the letter-spacing value in pixels (default: 0)
+// GetLetterSpacing returns the used letter-spacing in pixels, 0 for normal.
 func (s *Style) GetLetterSpacing() float64 {
-	if spacing, ok := s.GetLength("letter-spacing"); ok {
-		return spacing
-	}
-	return 0.0
+	return s.usedSpacing("letter-spacing")
 }
 
-// GetWordSpacing returns the word-spacing value in pixels (default: 0)
+// GetWordSpacing returns the used word-spacing in pixels, 0 for normal.
 func (s *Style) GetWordSpacing() float64 {
-	if spacing, ok := s.GetLength("word-spacing"); ok {
-		return spacing
+	return s.usedSpacing("word-spacing")
+}
+
+// usedSpacing resolves letter-spacing or word-spacing, a percentage being of
+// the computed font size, not the one font-size-adjust gives:
+// FontDescription::LetterSpacing and WordSpacing
+// (platform/fonts/font_description.cc:205-231 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (s *Style) usedSpacing(property string) float64 {
+	// Unset and normal are zero without measuring the font size.
+	val, ok := s.Get(property)
+	if !ok || val == "normal" {
+		return 0
 	}
-	return 0.0
+	// The element's own lengths are of the font the style has now: layout
+	// gives a style the ::first-line font without running the cascade again.
+	if length, ok := s.declaredLengths[property]; ok && length.computed == val {
+		val = length.declared
+	}
+	spacing, _ := computeLengthOrPercentage(val, s.cssToLengthConversionDataWithPercentBase(s.GetFontSize(), true))
+	return spacing
 }
 
 // TextTransform represents the text-transform property value

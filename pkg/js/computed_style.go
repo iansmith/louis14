@@ -150,9 +150,27 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 		}
 		return family
 	},
-	"transform-box": func(s *css.Style) string { return s.GetTransformBox().String() },
-	"text-anchor":   func(s *css.Style) string { return s.GetTextAnchor().String() },
-	"vector-effect": func(s *css.Style) string { return s.VectorEffect().String() },
+	// LetterSpacing:: and WordSpacing::CSSValueFromComputedStyleInternal
+	// (core/css/properties/longhands/longhands_custom.cc:6524-6537 and
+	// :12900-12910 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	"letter-spacing": spacingCSSValue("letter-spacing", "normal"),
+	"word-spacing":   spacingCSSValue("word-spacing", "0px"),
+	"transform-box":  func(s *css.Style) string { return s.GetTransformBox().String() },
+	"text-anchor":    func(s *css.Style) string { return s.GetTextAnchor().String() },
+	"vector-effect":  func(s *css.Style) string { return s.VectorEffect().String() },
+}
+
+// spacingCSSValue serializes letter-spacing or word-spacing, whose fixed zero
+// (unset, normal or a zero length) reads as zero.
+func spacingCSSValue(property, zero string) func(*css.Style) string {
+	return func(s *css.Style) string {
+		switch value, _ := s.Get(property); value {
+		case "", "normal", "0", "0px":
+			return zero
+		default:
+			return value
+		}
+	}
 }
 
 // resolve returns the CSSOM resolved value for a kebab-case property name.

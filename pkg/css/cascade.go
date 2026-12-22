@@ -3854,6 +3854,12 @@ var computedLengthProperties = []struct {
 	{"text-indent", nil},
 	{"text-underline-offset", nil},
 	{"border-spacing", nil},
+	// ConvertSpacing (core/css/resolver/style_builder_converter.cc:2805-2813
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad; :2785 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a child inherits the
+	// lengths, and the percentage for its own font size.
+	{"letter-spacing", nil},
+	{"word-spacing", nil},
 }
 
 // absolutizeComputedLengths rewrites each <length> component of the
@@ -3867,7 +3873,8 @@ var computedLengthProperties = []struct {
 // stay as declared: a percentage resolves at use time (text-indent against the
 // containing block, text-underline-offset against the element's own 1em). The
 // computed white-space and text-wrap are written beside their longhands here
-// too. Idempotent.
+// too. Each value rewritten is kept beside its computed one, for a transition
+// of the font to compute again (recomputeLengths). Idempotent.
 func absolutizeComputedLengths(style *Style) {
 	// First, so that a <number> math function is not taken for a length.
 	computeLonghandValues(style)
@@ -3878,9 +3885,24 @@ func absolutizeComputedLengths(style *Style) {
 			continue
 		}
 		if computed, changed := computeLengthComponents(style, val, p.round); changed {
+			style.keepDeclaredLength(p.property, declaredLength{val, computed})
 			style.Set(p.property, computed)
 		}
 	}
+}
+
+// declaredLength is an element's own value of one of the
+// computedLengthProperties from before absolutizeComputedLengths rewrote it,
+// and the value it was rewritten to.
+type declaredLength struct{ declared, computed string }
+
+// keepDeclaredLength records length for property. The map is shared with the
+// style's clones, so a change replaces it.
+func (s *Style) keepDeclaredLength(property string, length declaredLength) {
+	lengths := make(map[string]declaredLength, len(s.declaredLengths)+1)
+	maps.Copy(lengths, s.declaredLengths)
+	lengths[property] = length
+	s.declaredLengths = lengths
 }
 
 // computeLengthComponents rewrites each space-separated <length> component of
