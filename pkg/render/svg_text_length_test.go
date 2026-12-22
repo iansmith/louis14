@@ -2,6 +2,7 @@ package render_test
 
 import (
 	"image"
+	"image/color"
 	"testing"
 )
 
@@ -92,4 +93,18 @@ func TestSVGText_NegativeLetterSpacingBlurredShadow(t *testing.T) {
 	wantPixel(t, img, 5, 40, canvasGreen, "the first glyph's shadow")
 	wantPixel(t, img, 25, 40, canvasGreen, "the end of the last glyph's shadow")
 	wantPixel(t, img, 36, 40, canvasWhite, "after the shadow")
+}
+
+// A paint server paints a lengthAdjust="spacingAndGlyphs" fragment in the
+// text's user space, not in the fragment's stretched one: the fragment's
+// transform goes on the canvas and its inverse on the shader
+// (TextFragmentPainter::Paint, paint/text_fragment_painter.cc:665-672). The
+// gradient turns from green to blue at x=60, and the two 20px glyphs
+// stretched from 10 to 90 turn with it.
+func TestSVGText_LengthAdjustSpacingAndGlyphsPaintServer(t *testing.T) {
+	img := renderSVGImageContent(t, `<linearGradient id="g" gradientUnits="userSpaceOnUse" x1="0" x2="120" y1="0" y2="0">
+<stop offset="0.5" stop-color="green"/><stop offset="0.5" stop-color="blue"/></linearGradient>
+<text x="10" y="16" textLength="80" lengthAdjust="spacingAndGlyphs" fill="url(#g)" style="font:20px Ahem">XX</text>`)
+	wantPixel(t, img, 40, 10, canvasGreen, "left of the gradient's turn")
+	wantPixel(t, img, 80, 10, color.RGBA{B: 255, A: 255}, "right of the gradient's turn")
 }
