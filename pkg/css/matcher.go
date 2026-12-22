@@ -66,6 +66,10 @@ type matchContext struct {
 	// (SelectorCheckingContext::relative_anchor_element, the same file).
 	relativeAnchor *html.Node
 
+	// siblingWalks records the walks over previous siblings made for the
+	// relative selector being matched; nil when it has none to record.
+	siblingWalks *relativeSiblingWalks
+
 	// treeScope is the tree scope of the sheet the selector is in
 	// (SelectorCheckingContext::tree_scope, the same file); nil outside a
 	// sheet. In a shadow tree's, the selector does not go beyond the host.
@@ -178,9 +182,11 @@ func parseNestedArgument(arg string, ctx matchContext) nestedArgument {
 	return a
 }
 
-// nestedSelectorCache holds parseNestedSelector's and parseNestedArgument's
-// parses (a sync.Map keyed by nestedSelectorKey or nestedArgumentKey); the
-// cascade matches from several goroutines. Parses are only read.
+// nestedSelectorCache holds parseNestedSelector's, parseNestedArgument's and
+// parseHasArgument's parses (a sync.Map keyed by nestedSelectorKey,
+// nestedArgumentKey or hasArgumentKey, whose types keep one's entries from
+// another's); the cascade matches from several goroutines. Parses are only
+// read.
 var nestedSelectorCache sync.Map
 
 // storeNestedParse caches a parse unless the cache is full.
@@ -282,7 +288,7 @@ func matchesCompoundSelector(node *html.Node, selector Selector, partIndex int, 
 
 	case AdjacentSiblingCombinator:
 		// Match immediate previous sibling
-		prevSibling := previousSiblingElement(node, ctx.treeScope)
+		prevSibling := previousSiblingElement(node, ctx.treeScope, ctx.walksFor(&selector))
 		if prevSibling != nil {
 			return matchesCompoundSelector(prevSibling, selector, prevPartIndex, ctx)
 		}
@@ -421,37 +427,34 @@ func matchesAncestor(node *html.Node, selector Selector, partIndex int, ctx matc
 
 // matchesPreviousSibling checks if any previous sibling matches the selector part
 func matchesPreviousSibling(node *html.Node, selector Selector, partIndex int, ctx matchContext) bool {
-	for sibling := previousSiblingElement(node, ctx.treeScope); sibling != nil; sibling = getPreviousSibling(sibling) {
-		if matchesCompoundSelector(sibling, selector, partIndex, ctx) {
+	// PreviousSiblingElement (selector_checker.cc:409-415 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the host of the scope's
+	// tree has no sibling.
+	if isAtShadowHost(node, ctx.treeScope) || node.Parent == nil {
+		return false
+	}
+	// The compounds of a relative selector follow the :has() anchor
+	// element, and its walks are recorded.
+	relative := selector.isRelative()
+	walks := ctx.walksFor(&selector)
+	walk := siblingWalk{node.Parent, partIndex}
+	start, failed := walks.indexOf(node)-1, -1
+	if through, ok := walks.failedThrough(walk); ok {
+		failed = through
+	}
+	siblings := node.Parent.Children
+	for i := start; i > failed; i-- {
+		if siblings[i].Type == html.ElementNode && matchesCompoundSelector(siblings[i], selector, partIndex, ctx) {
 			return true
 		}
-	}
-	return false
-}
-
-// getPreviousSibling returns the previous element sibling of a node
-func getPreviousSibling(node *html.Node) *html.Node {
-	if node.Parent == nil {
-		return nil
-	}
-
-	foundCurrent := false
-	var prevElement *html.Node
-
-	for _, sibling := range node.Parent.Children {
-		if sibling == node {
-			foundCurrent = true
+		if relative && siblings[i] == ctx.relativeAnchor {
 			break
 		}
-		if sibling.Type == html.ElementNode {
-			prevElement = sibling
-		}
 	}
-
-	if foundCurrent {
-		return prevElement
+	if start > failed {
+		walks.setFailedThrough(walk, start)
 	}
-	return nil
+	return false
 }
 
 // matchesPseudoClass checks if a node matches a given pseudo-class.
@@ -1301,6 +1304,89 @@ func splitRelativeSelector(sel string) (CombinatorType, string) {
 	return DescendantCombinator, sel
 }
 
+// isRelative reports whether s is a relative selector parseHasArgument made:
+// its leftmost compound is the relative anchor.
+func (s *Selector) isRelative() bool {
+	return len(s.Parts[0].PseudoClasses) == 1 && s.Parts[0].PseudoClasses[0] == relativeAnchorPseudo
+}
+
+// relativeSiblingWalks records what the steps to previous siblings found
+// while one relative selector is matched for one :has() anchor element: the
+// elements tried come in tree order, and each would walk again over the
+// siblings the one before it walked over. A nil record keeps nothing. No
+// Blink analog: Blink spares the repeated work with its
+// CheckPseudoHasResultCache and CheckPseudoHasFastRejectFilter
+// (core/css/check_pseudo_has_cache_scope.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 does not have.
+type relativeSiblingWalks struct {
+	// failed is, for a walk, the index among the parent's children at and
+	// before which no child matches the compound, as far back as the
+	// anchor.
+	failed map[siblingWalk]int
+
+	// lastNode is the furthest node a step started from and lastIndex its
+	// index among its parent's children: the next one is likely just after.
+	lastNode  *html.Node
+	lastIndex int
+}
+
+// siblingWalk is a walk over the children of parent before some node, for a
+// match of the compound at partIndex of the relative selector.
+type siblingWalk struct {
+	parent    *html.Node
+	partIndex int
+}
+
+// walksFor returns the record for the steps of selector: that of the
+// relative selector being matched, nil for a selector nested in it.
+func (ctx *matchContext) walksFor(selector *Selector) *relativeSiblingWalks {
+	if selector.isRelative() {
+		return ctx.siblingWalks
+	}
+	return nil
+}
+
+// indexOf returns node's index among its parent's children.
+func (w *relativeSiblingWalks) indexOf(node *html.Node) int {
+	if w == nil {
+		return node.IndexInParent()
+	}
+	sameParent := w.lastNode != nil && w.lastNode.Parent == node.Parent
+	if sameParent {
+		// A few nodes ahead: text between two elements.
+		siblings := node.Parent.Children
+		for i := w.lastIndex; i < len(siblings) && i < w.lastIndex+4; i++ {
+			if siblings[i] == node {
+				w.lastNode, w.lastIndex = node, i
+				return i
+			}
+		}
+	}
+	index := node.IndexInParent()
+	if !sameParent || index > w.lastIndex {
+		w.lastNode, w.lastIndex = node, index
+	}
+	return index
+}
+
+func (w *relativeSiblingWalks) failedThrough(walk siblingWalk) (int, bool) {
+	if w == nil {
+		return 0, false
+	}
+	through, ok := w.failed[walk]
+	return through, ok
+}
+
+func (w *relativeSiblingWalks) setFailedThrough(walk siblingWalk, index int) {
+	if w == nil {
+		return
+	}
+	if w.failed == nil {
+		w.failed = make(map[siblingWalk]int)
+	}
+	w.failed[walk] = index
+}
+
 // infiniteDepth and infiniteAdjacentDistance are the relativeSelector limits
 // of a selector with a descendant, or a subsequent-sibling, combinator
 // (kInfiniteDepth and kInfiniteAdjacentDistance,
@@ -1325,10 +1411,14 @@ const (
 type relativeSelector struct {
 	Selector
 	adjacentDistanceLimit, depthLimit int
+
+	// walksSiblings is true when a combinator after the leading one is a
+	// sibling one, whose walks matchesHas records (relativeSiblingWalks).
+	walksSiblings bool
 }
 
-// setLimits derives the limits from the combinators, rightmost first, as
-// the CheckPseudoHasArgumentContext constructor does
+// setLimits derives the limits, and walksSiblings, from the combinators,
+// rightmost first, as the CheckPseudoHasArgumentContext constructor does
 // (core/css/check_pseudo_has_argument_context.cc:246-396 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *relativeSelector) setLimits() {
@@ -1346,8 +1436,10 @@ func (r *relativeSelector) setLimits() {
 			if r.adjacentDistanceLimit != infiniteAdjacentDistance {
 				r.adjacentDistanceLimit++
 			}
+			r.walksSiblings = r.walksSiblings || i > 0
 		case GeneralSiblingCombinator:
 			r.adjacentDistanceLimit = infiniteAdjacentDistance
+			r.walksSiblings = r.walksSiblings || i > 0
 		}
 	}
 }
@@ -1357,7 +1449,8 @@ type hasArgumentKey nestedArgumentKey
 
 // parseHasArgument parses the argument of a :has() into its relative
 // selectors (parseNestedSelectorUncached), leaving out those that do not
-// parse; like parseNestedArgument it is cached whole.
+// parse; like parseNestedArgument it is cached whole. Each Selector keeps
+// the Specificity of the selector as written, which nothing reads.
 func parseHasArgument(arg string, ctx matchContext) []relativeSelector {
 	key := hasArgumentKey{arg, ctx.namespaces.cacheKey(), ctx.resistDefaultNamespace}
 	if a, ok := nestedSelectorCache.Load(key); ok {
@@ -1371,7 +1464,8 @@ func parseHasArgument(arg string, ctx matchContext) []relativeSelector {
 			continue
 		}
 		s := parseNestedSelectorUncached(complex, ctx.namespaces, ctx.resistDefaultNamespace && i == len(selectors)-1)
-		if len(s.Parts) == 0 {
+		// A combinator that joins no two compounds: not a selector.
+		if len(s.Parts) == 0 || len(s.Combinators) != len(s.Parts)-1 {
 			continue
 		}
 		s.Parts = append([]SelectorPart{{PseudoClasses: []string{relativeAnchorPseudo}}}, s.Parts...)
@@ -1394,8 +1488,8 @@ func parseHasArgument(arg string, ctx matchContext) []relativeSelector {
 // (core/css/selector_checker.cc:2116-2275 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the elements
 // CheckPseudoHasArgumentTraversalIterator visits
-// (core/css/check_pseudo_has_argument_context.cc:398-521), without their
-// caches.
+// (core/css/check_pseudo_has_argument_context.cc:398-521 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without their caches.
 //
 // The argument is evaluated with visitedDisallowed: per CSS Selectors 4
 // §6.6.1.1, :link there matches any hyperlink and :visited never matches, to
@@ -1413,19 +1507,29 @@ func matchesHas(anchor *html.Node, arg string, ctx matchContext, matchInShadowTr
 		traversalRoot = shadowRoot.RootNode()
 	}
 	for _, relative := range parseHasArgument(arg, ctx) {
+		ctx.siblingWalks = nil
+		if relative.walksSiblings {
+			ctx.siblingWalks = &relativeSiblingWalks{}
+		}
 		if relative.adjacentDistanceLimit == 0 {
 			if hasMatchingDescendant(traversalRoot, relative.Selector, relative.depthLimit, ctx) {
 				return true
 			}
 			continue
 		}
-		// kInvalidShadowRootTraversalScope
-		// (check_pseudo_has_argument_context.cc:383-395).
-		if matchInShadowTree {
+		// In the shadow tree: kInvalidShadowRootTraversalScope
+		// (check_pseudo_has_argument_context.cc:383-395 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if matchInShadowTree || anchor.Parent == nil {
 			continue
 		}
+		siblings := anchor.Parent.Children
 		distance := 0
-		for sibling := nextSiblingElement(anchor); sibling != nil && distance < relative.adjacentDistanceLimit; sibling = nextSiblingElement(sibling) {
+		for i := anchor.IndexInParent() + 1; i < len(siblings) && distance < relative.adjacentDistanceLimit; i++ {
+			sibling := siblings[i]
+			if sibling.Type != html.ElementNode {
+				continue
+			}
 			distance++
 			// At a fixed distance only that sibling can hold the match.
 			if relative.adjacentDistanceLimit != infiniteAdjacentDistance && distance < relative.adjacentDistanceLimit {
@@ -1441,24 +1545,6 @@ func matchesHas(anchor *html.Node, arg string, ctx matchContext, matchInShadowTr
 		}
 	}
 	return false
-}
-
-// nextSiblingElement returns the element after node among its parent's
-// children, nil when there is none.
-func nextSiblingElement(node *html.Node) *html.Node {
-	if node.Parent == nil {
-		return nil
-	}
-	found := false
-	for _, child := range node.Parent.Children {
-		if found && child.Type == html.ElementNode {
-			return child
-		}
-		if child == node {
-			found = true
-		}
-	}
-	return nil
 }
 
 // hasMatchingDescendant reports whether selector matches a descendant

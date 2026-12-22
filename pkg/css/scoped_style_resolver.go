@@ -154,11 +154,18 @@ func parentElement(element *html.Node, scope *html.TreeScope) *html.Node {
 }
 
 // previousSiblingElement is the element a selector of a sheet in scope goes
-// to from element for its previous sibling. Mirrors PreviousSiblingElement
-// (selector_checker.cc:409-415).
-func previousSiblingElement(element *html.Node, scope *html.TreeScope) *html.Node {
-	if isAtShadowHost(element, scope) {
+// to from element for its previous sibling; walks finds element among its
+// parent's children (relativeSiblingWalks.indexOf; nil: by a scan). Mirrors
+// PreviousSiblingElement (selector_checker.cc:409-415).
+func previousSiblingElement(element *html.Node, scope *html.TreeScope, walks *relativeSiblingWalks) *html.Node {
+	if isAtShadowHost(element, scope) || element.Parent == nil {
 		return nil
 	}
-	return getPreviousSibling(element)
+	siblings := element.Parent.Children
+	for i := walks.indexOf(element) - 1; i >= 0; i-- {
+		if siblings[i].Type == html.ElementNode {
+			return siblings[i]
+		}
+	}
+	return nil
 }

@@ -3913,9 +3913,10 @@ func combinatorOf(c byte) (CombinatorType, bool) {
 // (core/css/css_selector.cc:197-250 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (int, bool)) int {
-	// MaximumSpecificity (css_selector.cc:67-90): relative is for the
+	// MaximumSpecificity (css_selector.cc:67-90 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): relative is for the
 	// relative selectors of :has(), whose leading combinator and anchor
-	// count nothing (kPseudoRelativeAnchor, :240-241).
+	// count nothing (kPseudoRelativeAnchor, :240-241 @ the same).
 	mostSpecific := func(list string, relative bool) int {
 		maxSpec := 0
 		for _, sel := range SplitTopLevelCommas(list) {
@@ -3940,15 +3941,16 @@ func compoundSpecificity(part *SelectorPart, listSpecificity func(sel string) (i
 		switch {
 		case arg != "" && (name == "host" || name == "host-context"):
 			// The pseudo-class's own, and its argument's
-			// (css_selector.cc:204-215).
+			// (css_selector.cc:204-215 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			specificity += 10 + mostSpecific(arg, false)
 		case functional && (name == "is" || name == "not" || name == "has"):
 			// :is(), :not() and :has() take the specificity of their most
-			// specific argument (css_selector.cc:216-222; Selectors 4 §17).
+			// specific argument (css_selector.cc:216-222 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Selectors 4 §17).
 			specificity += mostSpecific(arg, name == "has")
-		case functional && name == "where", pc == nestingParentPseudo, pc == relativeAnchorPseudo:
-			// :where(), a parentless & and the :has() anchor have zero
-			// specificity.
+		case functional && name == "where", pc == nestingParentPseudo:
+			// :where() and a parentless & have zero specificity
 		case functional && (name == "nth-child" || name == "nth-last-child"):
 			// Per CSS Selectors 4 §17, `:nth-child(An+B of S)` adds the
 			// pseudo-class's own 10 (class-tier) plus the maximum

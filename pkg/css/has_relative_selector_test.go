@@ -19,7 +19,7 @@ func TestHasMatchesWholeRelativeSelector(t *testing.T) {
 <div id=grandchild><p><span class=b></span></p></div>
 <div id=child-of-a><p class=a><i><span class=b></span></i></p></div>
 </section>
-<ul>
+<ul id=list>
 <li id=first></li><li id=second class=b><i class=c></i></li><li id=third class=c></li><li id=fourth class=b></li><li id=last></li>
 </ul>`
 	doc, err := html.Parse(page)
@@ -58,9 +58,30 @@ func TestHasMatchesWholeRelativeSelector(t *testing.T) {
 		{"li:has(~ .c + .b)", "third", false},
 		{"li:has(~ .b > .c)", "first", true},
 		{"li:has(~ .b > .c)", "second", false},
+		{"li:has(~ .b ~ .c)", "first", true},
+		{"li:has(~ .b ~ .c)", "second", false},
+		{"li:has(~ .c ~ .b)", "first", true},
+		{"li:has(~ .c ~ .b)", "second", true},
+		{"li:has(~ .c ~ .b)", "third", false},
+		{"li:has(~ .b ~ .b)", "first", true},
+		{"li:has(~ .b ~ .b)", "second", false},
+		{"li:has(~ .c ~ li ~ li)", "second", true},
+		{"li:has(~ .c ~ li ~ li)", "third", false},
+		{"li:has(~ .c + li + li)", "second", true},
+		{"li:has(~ .c + li + .b)", "second", false},
+		{"li:has(+ .c + li ~ li)", "second", true},
+		{"li:has(+ .c + li ~ .b)", "second", false},
+		{"li:has(~ .c ~ li ~ li)", "first", true},
+		{"li:has(~ li > .c ~ li)", "first", false},
+		{"ul:has(.b ~ .b ~ li)", "list", true},
+		{"ul:has(.c ~ .c)", "list", false},
 		// A list matches by any of its selectors.
 		{"div:has(.none, .a .b)", "a-b", true},
 		{"div:has(.none, .a .b)", "only-b", false},
+		// A selector with a combinator that joins nothing is not one.
+		{"div:has(> > .b)", "child", false},
+		{"div:has(.b >)", "child", false},
+		{"div:has(.none, .b >)", "child", false},
 	} {
 		if got := MatchesSelector(doc.Root.ElementByID(tc.id), parseSelector(tc.selector)); got != tc.matches {
 			t.Errorf("%s matches #%s: %v, want %v", tc.selector, tc.id, got, tc.matches)
