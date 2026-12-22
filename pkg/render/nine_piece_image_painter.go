@@ -16,6 +16,7 @@ import (
 	"louis14/pkg/html"
 	"louis14/pkg/images"
 	"louis14/pkg/layout"
+	"louis14/pkg/layout/svg"
 )
 
 // calculateSpaceNeeded mirrors CalculateSpaceNeeded
@@ -141,18 +142,24 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with a zero size is
 	// still a valid image, so it replaces the border too; one that is a
 	// decode error cannot render (StyleFetchedImage::CanRender, :107-109).
-	if svg := loaded.svg; svg != nil {
-		if !hasSVGRootElement(svg) {
+	img := loaded.raster
+	if svgImg := loaded.svg; svgImg != nil {
+		doc := svgDocumentFor(svgImg)
+		if !doc.rooted {
 			return ninePieceImageSource{}, false
 		}
-		size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svg.Sizing), defaultObjectSize)
-		w := min(int(math.Round(size.Width)), maxEffectBufferDimension)
-		h := min(int(math.Round(size.Height)), maxEffectBufferDimension)
-		return ninePieceImageSource{img: r.svgImageForContainer(svg, size, w, h), unzoomedSize: size}, true
+		if doc.drawable {
+			size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(doc.sizing), defaultObjectSize)
+			w := min(int(math.Round(size.Width)), maxEffectBufferDimension)
+			h := min(int(math.Round(size.Height)), maxEffectBufferDimension)
+			return ninePieceImageSource{img: r.svgImageForContainer(svgImg, size, w, h), unzoomedSize: size}, true
+		}
+		// Keep the raster loader's drawing of a document the SVG image path
+		// would paint blank.
+		img, _ = r.loadImageForPaint(layer.BorderImageSource.Data.Absolute, layer.ImageOrientation)
 	}
 	// A raster image is sliced at its oriented size
 	// (image.SizeAsFloat(respect_orientation), :101).
-	img := loaded.raster
 	if img == nil || img.Bounds().Empty() {
 		return ninePieceImageSource{}, false
 	}
@@ -160,32 +167,63 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}}, true
 }
 
-// svgRootVerdicts keeps hasSVGRootElement's answer for each SVG image; the
-// loader shares one *SVGImage per resource body for the life of the process.
-var svgRootVerdicts sync.Map // *images.SVGImage → bool
+// svgDocument is what acquireNinePieceImageSource asks of an SVG image's
+// document.
+type svgDocument struct {
+	// rooted: an <svg> element of the SVG namespace is at its root
+	// (SVGImage::RootElement,
+	// core/svg/graphics/isolated_svg_document_host.cc:208-210 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). SVGImage::DataChanged reports
+	// a decode error without one (core/svg/graphics/svg_image.cc:920-923 @
+	// a9f50e52). A malformed document has none: its element is the <html> of
+	// the error page (core/xml/parser/xml_errors.cc:150-167 @ a9f50e52).
+	rooted bool
+	// drawable: louis14's SVG image path draws it. pkg/html keeps a name's
+	// prefix, so a prefixed <svg:svg> draws nothing there.
+	drawable bool
+	// sizing is the image's, completed with a viewBox
+	// images.GetSVGSizingInfo misses (one written with commas or negative
+	// numbers).
+	sizing images.SVGSizingInfo
+}
 
-// hasSVGRootElement reports whether svg's data makes a document with an <svg>
-// element of the SVG namespace at its root (SVGImage::RootElement,
-// core/svg/graphics/isolated_svg_document_host.cc:208-210 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). SVGImage::DataChanged reports a
-// decode error without one (core/svg/graphics/svg_image.cc:920-923 @
-// a9f50e52). A malformed document has none: its element is the <html> of the
-// error page (core/xml/parser/xml_errors.cc:150-167 @ a9f50e52).
-func hasSVGRootElement(svg *images.SVGImage) bool {
-	if v, ok := svgRootVerdicts.Load(svg); ok {
-		return v.(bool)
+// svgDocuments keeps svgDocumentFor's answer for each SVG image; the loader
+// shares one *SVGImage per resource body for the life of the process.
+var svgDocuments sync.Map // *images.SVGImage → svgDocument
+
+// svgPrefixedTagRE matches the start tag of an svg element with a prefix.
+var svgPrefixedTagRE = regexp.MustCompile(`<[\p{L}_][\p{L}\p{N}_.\-]*:svg[\s/>]`)
+
+func svgDocumentFor(img *images.SVGImage) svgDocument {
+	if v, ok := svgDocuments.Load(img); ok {
+		return v.(svgDocument)
 	}
-	v := isSVGRootedXML(svg.Data())
-	svgRootVerdicts.Store(svg, v)
-	return v
+	root, rooted := svgRootElement(img.Data())
+	doc := svgDocument{
+		rooted:   rooted,
+		drawable: rooted && !svgPrefixedTagRE.Match(img.Data()),
+		sizing:   img.Sizing,
+	}
+	for _, a := range root.Attr {
+		if doc.sizing.HasViewBox || a.Name.Space != "" || a.Name.Local != "viewBox" {
+			continue
+		}
+		if _, _, w, h, ok := svg.ParseViewBox(a.Value); ok {
+			doc.sizing.HasViewBox, doc.sizing.ViewBoxWidth, doc.sizing.ViewBoxHeight = true, w, h
+		}
+	}
+	svgDocuments.Store(img, doc)
+	return doc
 }
 
 // svgEntityDeclRE matches an internal general entity's declaration.
 var svgEntityDeclRE = regexp.MustCompile(`<!ENTITY\s+([^\s%"'>]+)\s+(?:"([^"]*)"|'([^']*)')`)
 
-// isSVGRootedXML is hasSVGRootElement's read of the document. louis14 has no
-// XML tree builder, so it reads for that verdict alone.
-func isSVGRootedXML(data []byte) bool {
+// svgRootElement returns the document's root element, and whether that is an
+// <svg> of the SVG namespace in a well-formed document. louis14 has no XML
+// tree builder, so it reads for this alone. Go's decoder is not libxml2: it
+// rejects XML 1.1, and accepts duplicate attributes and undeclared prefixes.
+func svgRootElement(data []byte) (root xml.StartElement, ok bool) {
 	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\ufeff"))))
 	d.CharsetReader = charset.NewReaderLabel
 	d.Entity = map[string]string{}
@@ -193,10 +231,10 @@ func isSVGRootedXML(data []byte) bool {
 	for {
 		tok, err := d.Token()
 		if err == io.EOF {
-			return seenRoot
+			return root, seenRoot
 		}
 		if err != nil {
-			return false
+			return root, false
 		}
 		switch t := tok.(type) {
 		case xml.Directive:
@@ -205,15 +243,16 @@ func isSVGRootedXML(data []byte) bool {
 			}
 		case xml.StartElement:
 			if seenRoot || t.Name.Space != html.SVGNamespaceURI || t.Name.Local != "svg" {
-				return false
+				return root, false
 			}
 			seenRoot = true
+			root = t.Copy()
 			if d.Skip() != nil { // the root's subtree; the rest is top level
-				return false
+				return root, false
 			}
 		case xml.CharData:
 			if len(bytes.TrimSpace(t)) > 0 {
-				return false
+				return root, false
 			}
 		}
 	}

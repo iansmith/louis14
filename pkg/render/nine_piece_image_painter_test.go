@@ -70,6 +70,15 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			[]ringProbe{{22, 22, lime, "inside the square"}, {28, 28, blue, "past the square"}},
 		},
 		{
+			// The same ratio and square, written with commas and a negative
+			// origin.
+			"viewBox with commas and a negative origin",
+			`height: 0; border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5,-5,10,10">`+
+				`<rect x="-5" y="-5" width="10" height="10" fill="blue"/>`+
+				`<rect x="-5" y="-5" width="2" height="2" fill="lime"/></svg>`) + `) 40`,
+			[]ringProbe{{22, 22, lime, "inside the square"}, {28, 28, blue, "past the square"}},
+		},
+		{
 			// 80 wide, the default height 200 tall: 50% slices 40x100.
 			"width only",
 			`border-image: url(` + borderImageSVG(`width="80"`, "20") + `) 50%`,
@@ -134,20 +143,11 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 				`<!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>`+
 				`<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="&ns_svg;">`+
 				`<rect width="100%" height="100%" fill="blue"/></svg>`),
-		// louis14's SVG image path does not yet read these two documents
-		// (pkg/html keeps a name's prefix; images.GetSVGSizingInfo misses a
-		// viewBox with commas or negative numbers), so they keep the raster
-		// loader's drawing.
+		// louis14's SVG image path does not yet draw this one (pkg/html keeps
+		// a name's prefix), so it keeps the raster loader's drawing.
 		drawsBlue("prefixed element names are still drawn",
 			`<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="10" height="10">`+
 				`<svg:rect width="10" height="10" fill="blue"/></svg:svg>`),
-		{
-			// The 200x100 area tells the SVG's 1:1 ratio from the area's.
-			"viewBox with commas and a negative origin is still drawn",
-			`height: 0; border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5,-5,10,10">`+
-				`<rect x="-5" y="-5" width="10" height="10" fill="blue"/></svg>`) + `) 40`,
-			[]ringProbe{{10, 10, blue, "corner"}},
-		},
 		{
 			// A generated image takes the default object size: 25% of the
 			// 200px height is the 50px corner, all inside the first stop.
