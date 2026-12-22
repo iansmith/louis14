@@ -4720,9 +4720,10 @@ func applyLanguagePresentationalHint(node *html.Node, style *Style) {
 //
 // dir="auto" also sets direction here from the HTML "auto directionality"
 // walk: the first strong character among the descendants (L → ltr; R or
-// AL → rtl), else the ancestors' (elementDirectionality, matcher.go;
-// Element::ResolveAutoDirectionality, core/dom/element.cc:6416-6507 @
-// a9f50e52).
+// AL → rtl), else ltr (elementDirectionality, matcher.go;
+// Element::ResolveAutoDirectionality, core/dom/element.cc:6416-6507;
+// HTMLElement::CalculateAndAdjustAutoDirectionality,
+// core/html/html_element.cc:3690-3716; both @ a9f50e52).
 func applyDirPresentationalHint(node *html.Node, dir dirAttribute, style *Style) {
 	if node.Type != html.ElementNode || !dir.present {
 		return

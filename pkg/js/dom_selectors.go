@@ -1,6 +1,8 @@
 package js
 
 import (
+	"strings"
+
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 
@@ -21,8 +23,18 @@ func queryScope(root *html.Node) *html.Node {
 	return root
 }
 
-// parsedSelectors parses each selector of a selector list.
-func parsedSelectors(selectorStr string) []css.Selector {
+// selectorsToMatch parses a selector list that is about to be matched on
+// root and the nodes of its tree, and first brings up to date the slot
+// assignment a :dir() in it reads (css elementDirectionality), as Blink's
+// selector checker does when it matches :dir() for a script (mode
+// kQueryingRules, core/css/selector_checker.cc:2988-2995 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The test for :dir() is of the
+// text: a selector that only spells it, in a string or an attribute value,
+// costs a recalculation and changes no answer.
+func selectorsToMatch(selectorStr string, root *html.Node) []css.Selector {
+	if strings.Contains(strings.ToLower(selectorStr), ":dir(") {
+		recalcSlotAssignmentsAround(root)
+	}
 	var parsed []css.Selector
 	for _, sel := range css.SplitSelectorGroup(selectorStr) {
 		parsed = append(parsed, css.ParseSelector(sel))
@@ -42,7 +54,7 @@ func querySelectorFn(ctx *domContext, root *html.Node) func(goja.FunctionCall) g
 		if len(call.Arguments) == 0 {
 			panic(ctx.vm.NewTypeError("Failed to execute 'querySelector': 1 argument required"))
 		}
-		selectors, scope := parsedSelectors(call.Arguments[0].String()), queryScope(root)
+		selectors, scope := selectorsToMatch(call.Arguments[0].String(), root), queryScope(root)
 
 		var result *html.Node
 		walkTree(root, func(n *html.Node) bool {
@@ -71,7 +83,7 @@ func querySelectorAllFn(ctx *domContext, root *html.Node) func(goja.FunctionCall
 		if len(call.Arguments) == 0 {
 			panic(ctx.vm.NewTypeError("Failed to execute 'querySelectorAll': 1 argument required"))
 		}
-		selectors, scope := parsedSelectors(call.Arguments[0].String()), queryScope(root)
+		selectors, scope := selectorsToMatch(call.Arguments[0].String(), root), queryScope(root)
 
 		var results []*html.Node
 		walkTree(root, func(n *html.Node) bool {
@@ -97,7 +109,7 @@ func matchesFn(ctx *domContext, node *html.Node) func(goja.FunctionCall) goja.Va
 		if len(call.Arguments) == 0 {
 			panic(ctx.vm.NewTypeError("Failed to execute 'matches': 1 argument required"))
 		}
-		for _, parsed := range parsedSelectors(call.Arguments[0].String()) {
+		for _, parsed := range selectorsToMatch(call.Arguments[0].String(), node) {
 			if css.MatchesSelectorInScope(node, parsed, node) {
 				return ctx.vm.ToValue(true)
 			}
@@ -112,7 +124,7 @@ func closestFn(ctx *domContext, node *html.Node) func(goja.FunctionCall) goja.Va
 		if len(call.Arguments) == 0 {
 			panic(ctx.vm.NewTypeError("Failed to execute 'closest': 1 argument required"))
 		}
-		selectors := parsedSelectors(call.Arguments[0].String())
+		selectors := selectorsToMatch(call.Arguments[0].String(), node)
 		for current := node; current != nil; current = current.Parent {
 			if current.Type != html.ElementNode || current.TagName == "document" {
 				continue
