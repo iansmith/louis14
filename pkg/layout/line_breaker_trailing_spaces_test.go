@@ -48,6 +48,8 @@ func TestIdeographicSpacesAfterCollapsibleSpace(t *testing.T) {
 		// No dictionary, no hyphenation.
 		{"auto", "", "normal", run, 4, ownLine},
 		{"auto", "xx", "normal", run, 4, ownLine},
+		{"auto", "en", "normal", "mention", 5, []string{"men", "tion"}},
+		{"auto", "", "normal", "mention", 5, []string{"mention"}},
 		{"manual", "en", "normal", run, 4, ownLine},
 		{"none", "en", "normal", run, 4, ownLine},
 		{"manual", "en", "normal", "XX II!XX", 4, []string{"XX ", "II!XX"}},
