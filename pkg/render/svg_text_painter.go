@@ -20,9 +20,12 @@ import (
 // fragment's own style from the baseline start SvgTextLayoutAlgorithm gave
 // it. Mirrors TextFragmentPainter::Paint for the text fragment items of a
 // LayoutSVGText (core/paint/text_fragment_painter.cc:410-419, :655-665 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A fragment's rotation is not
-// painted. The fragments paint under the <text>'s effects, its opacity,
-// clip-path and mask (paintWithScopedSVGPaintState).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the fragment's
+// letter-spacing and word-spacing, which Blink's shaper has put in the
+// glyphs' advances (ShapeResultSpacing::ComputeSpacing, platform/fonts/
+// shaping/shape_result_spacing.cc:103-136 @ a9f50e52). A fragment's
+// rotation is not painted. The fragments paint under the <text>'s effects,
+// its opacity, clip-path and mask (paintWithScopedSVGPaintState).
 //
 // Paint order per SVG 1.1 §11.4 (same as svgShapePainter): fill, then
 // stroke. Text-shadow (a CSS property, not SVG-specific) reuses the
@@ -34,6 +37,10 @@ type svgTextPainter struct {
 	text *svg.SVGText
 	// op prepares the fills and strokes of the fragments (paintFragments).
 	op *svgObjectPainter
+	// userFromFragment maps the space the fragment being painted is drawn
+	// in to the text's user space, where a paint server is sampled:
+	// paintFragment sets it to the fragment's lengthAdjust transform.
+	userFromFragment geometry.AffineTransform
 }
 
 // svgTextFont is what drawing text in a style needs: the style's paint
@@ -78,7 +85,7 @@ func (m *svgTextMeasurer) Advance(text string, style *css.Style) float64 {
 	if font.fontID < 0 {
 		return 0
 	}
-	return m.r.measureTextStr(text, font.fontID, font.layer.featureInputs())
+	return m.r.measureSegmentAdvance(text, font.fontID, font.layer)
 }
 
 // FontHeight implements svg.SVGTextMeasurer.
@@ -156,7 +163,10 @@ func (tp *svgTextPainter) paintFragments(measurer *svgTextMeasurer) {
 // bounds; louis14's fragment boxes are advance boxes
 // (SVGTextFragment.Rect), so each is outset by its font size for the ink
 // that leaves it, and the shadows are those of a selected fragment, which
-// has its ::selection's too.
+// has its ::selection's too. A fragment paints under its lengthAdjust
+// transform, shadows included (their draw looper respects transforms,
+// core/paint/text_painter.cc:95-97 @ a9f50e52), so its extent is taken
+// before that transform and mapped through it.
 func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 	rect := tp.text.StrokeBoundingBox()
 	for i := range tp.text.Fragments {
@@ -165,15 +175,28 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 		if font.fontID < 0 {
 			continue
 		}
-		box := fragment.Rect().Outset(font.layer.FontSize + svgGetStrokeWidthOrDefault(fragment.Style))
-		rect = rect.Union(box)
+		lengthAdjust := svgLengthAdjustTransform(fragment)
+		box := fragment.Rect()
+		box.Size.Width /= lengthAdjust.A
+		box = box.Outset(font.layer.FontSize + svgGetStrokeWidthOrDefault(fragment.Style))
+		rect = rect.Union(lengthAdjust.MapRect(box))
 		_, _, _, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, layout.SVGElementDOMNode(fragment.Element), fragment.Style, true)
 		for _, shadow := range shadows {
-			rect = rect.Union(geometry.NewRectF(box.X()+shadow.OffsetX, box.Y()+shadow.OffsetY,
-				box.Width(), box.Height()).Outset(math.Ceil(shadow.Blur / 2 * 3)))
+			rect = rect.Union(lengthAdjust.MapRect(geometry.NewRectF(box.X()+shadow.OffsetX, box.Y()+shadow.OffsetY,
+				box.Width(), box.Height()).Outset(math.Ceil(shadow.Blur / 2 * 3))))
 		}
 	}
 	return rect
+}
+
+// svgLengthAdjustTransform is the transform a fragment paints under:
+// lengthAdjust="spacingAndGlyphs" scales it along the line without moving
+// its start, and any other fragment has the identity. Mirrors
+// FragmentItem::BuildSvgTransformForLengthAdjust (core/layout/inline/
+// fragment_item.cc:666-690 @ a9f50e52).
+func svgLengthAdjustTransform(fragment *svg.SVGTextFragment) geometry.AffineTransform {
+	scale := fragment.LengthAdjustScale
+	return geometry.NewAffineTransform(scale, 0, 0, 1, fragment.X-scale*fragment.X, 0)
 }
 
 // paintFragment executes the shadow -> fill -> stroke sequence for one
@@ -190,6 +213,15 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 // order, in Blink as here.
 func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svgTextFont) {
 	r := tp.ctx.Renderer
+	// The fragment's lengthAdjust transform goes on the canvas and its
+	// inverse on the shader of a paint server (TextFragmentPainter::Paint,
+	// core/paint/text_fragment_painter.cc:665-672 @ a9f50e52), which
+	// paintWithShader samples through userFromFragment.
+	tp.userFromFragment = svgLengthAdjustTransform(fragment)
+	if !tp.userFromFragment.IsIdentity() {
+		guard := pushScopedSVGTransform(tp.ctx, tp.userFromFragment, geometry.RectF{})
+		defer guard.Close()
+	}
 	// originating is what a ::selection rule matches against and what
 	// ComputePseudoElementStyle expects: the text's parent element.
 	originating := layout.SVGElementDOMNode(fragment.Element)
@@ -200,7 +232,7 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 	for _, seg := range segs {
 		segText := fragment.Text[seg.start:seg.end]
 		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, originating, fragment.Style, seg.selected)
-		width := r.measureTextStr(segText, font.fontID, font.layer.featureInputs())
+		width := r.measureSegmentAdvance(segText, font.fontID, font.layer)
 		resolved = append(resolved, resolvedSVGTextSegment{
 			text:        segText,
 			x:           x,
@@ -253,7 +285,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 	r := tp.ctx.Renderer
 	baselineY := fragment.Y
 	drawGlyphs := func(dc textshape.DrawContext) {
-		r.drawTextRuns(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer.featureInputs())
+		r.drawTextRunsWithSpacing(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer)
 	}
 	if tp.ctx.clipPathContent {
 		// <clipPath> content is filled in opaque black, whatever its fill,
@@ -326,8 +358,10 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 		for _, ch := range seg.text {
 			chStr := string(ch)
 			byteOff += len(chStr)
-			end := r.measureTextStr(seg.text[:byteOff], font.fontID, font.layer.featureInputs())
-			adv := end - prevEnd
+			end := r.measureSegmentAdvance(seg.text[:byteOff], font.fontID, font.layer)
+			// The glyph's own advance is without the letter-spacing after
+			// it; a space, which word-spacing follows, is not stroked.
+			adv := end - prevEnd - font.layer.LetterSpacing
 			glyphX := seg.x + prevEnd
 			// A space has an advance but no glyph contour to stroke — Ahem's
 			// "space" glyph (confirmed via font dump) is a zero-contour
@@ -335,8 +369,8 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 			// advance box anyway would draw a ring over blank space no
 			// glyph ever occupied.
 			// The glyph's start in the viewport's space: through the
-			// transforms of the text and its ancestors, which holds while they
-			// translate (the glyphs themselves are not scaled or rotated yet).
+			// transforms of the fragment, the text and its ancestors, which
+			// holds while they translate or scale along the axes.
 			start := tp.ctx.CurrentTransform.MapPoint(geometry.PointF{X: glyphX, Y: baselineY})
 			if adv > 0 && !unicode.IsSpace(ch) && start.X < viewportRight {
 				paintGlyphBoxStrokeRing(dc, glyphX, baselineY-font.ascent, adv, font.ascent+font.descent, half)
@@ -347,7 +381,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 	tp.paintIn(tp.op.resolvePaint(seg.strokePaint, strokeOpacity, false), glyphs.Outset(half), strokeGlyphs)
 }
 
-// paintIn paints what draw draws, within userBBox in the text's user space,
+// paintIn paints what draw draws, within userBBox in the fragment's space,
 // in a prepared fill or stroke paint: in the colour resolvePaint has set on
 // the draw context, in a paint server's shader, or not at all.
 func (tp *svgTextPainter) paintIn(paint svgPaintResolution, userBBox geometry.RectF, draw func(textshape.DrawContext)) {
@@ -376,13 +410,15 @@ func (s solidColorShader) SampleAt(userX, userY float64) css.Color { return css.
 func (tp *svgTextPainter) paintWithShader(shader paintShader, userBBox geometry.RectF, draw func(textshape.DrawContext)) {
 	pctx := tp.ctx
 	forEachSVGEffectBuffer(pctx, userBBox, func(toDevice geometry.Transform, buffer image.Rectangle) {
-		// The shader is sampled in user space, through the matrix's affine
-		// part (forEachSVGEffectBuffer).
+		// The shader is sampled in the text's user space, through the
+		// matrix's affine part (forEachSVGEffectBuffer) and out of the
+		// fragment's own space.
 		toBuffer := geometry.Translate(float64(-buffer.Min.X), float64(-buffer.Min.Y))
-		userFromBuffer, ok := toBuffer.Compose(geometry.AffineTransformFromTransform(toDevice)).Invert()
+		fragmentFromBuffer, ok := toBuffer.Compose(geometry.AffineTransformFromTransform(toDevice)).Invert()
 		if !ok {
 			return
 		}
+		userFromBuffer := tp.userFromFragment.Compose(fragmentFromBuffer)
 
 		buf := image.NewRGBA(image.Rect(0, 0, buffer.Dx(), buffer.Dy()))
 		coverage := pctx.dc.NewChildContext(buf)

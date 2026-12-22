@@ -5387,10 +5387,51 @@ func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decorating
 	}
 }
 
+// drawTextStrWithSpacing draws text on the renderer's context with its
+// baseline origin at (x, baselineY), rounded to a whole pixel as drawTextStr
+// rounds it, and layer's spacing (drawTextRunsWithSpacing).
+func (r *Renderer) drawTextStrWithSpacing(text string, fontID int32, x, baselineY float64, layer *PaintLayer) {
+	r.drawTextRunsWithSpacing(r.dc, text, fontID, x, math.Round(baselineY), layer)
+}
+
+// drawTextRunsWithSpacing draws text on dc with its baseline origin at (x,
+// baselineY) and layer's letter-spacing after each character and
+// word-spacing after each space; measureSegmentAdvance is its advance.
+func (r *Renderer) drawTextRunsWithSpacing(dc textshape.DrawContext, text string, fontID int32, x, baselineY float64, layer *PaintLayer) {
+	switch {
+	case layer.LetterSpacing != 0:
+		// Character-by-character rendering for letter-spacing.
+		for _, ch := range text {
+			r.drawTextRuns(dc, string(ch), fontID, x, baselineY, layer.featureInputs())
+			charW := r.measureTextStr(string(ch), fontID, layer.featureInputs())
+			x += charW + layer.LetterSpacing
+			if ch == ' ' {
+				x += layer.WordSpacing
+			}
+		}
+	case layer.WordSpacing != 0:
+		// Word-by-word rendering for word-spacing only.
+		// Drawing words as units avoids sub-pixel accumulation errors
+		// that occur with per-character rendering.
+		words := strings.Split(text, " ")
+		spaceW := r.measureTextStr(" ", fontID, layer.featureInputs())
+		for i, word := range words {
+			if word != "" {
+				r.drawTextRuns(dc, word, fontID, x, baselineY, layer.featureInputs())
+				x += r.measureTextStr(word, fontID, layer.featureInputs())
+			}
+			if i < len(words)-1 {
+				x += spaceW + layer.WordSpacing
+			}
+		}
+	default:
+		r.drawTextRuns(dc, text, fontID, x, baselineY, layer.featureInputs())
+	}
+}
+
 // measureSegmentAdvance measures the inline-axis advance of text exactly
-// as drawTextSegment's own letter-spacing/word-spacing branch (further
-// below in this file) would draw it — i.e. INCLUDING the per-character
-// layer.LetterSpacing gap after every character (and layer.WordSpacing
+// as drawTextStrWithSpacing (above) draws it — i.e. INCLUDING the
+// per-character layer.LetterSpacing gap after every character (and layer.WordSpacing
 // after every space). Plain measureTextStr only measures glyph advances,
 // which under letter-spacing under-counts the true on-screen width drawn
 // by the character-by-character loop; drawText's segment-splitting (used
@@ -5425,7 +5466,7 @@ func (r *Renderer) measureSegmentVisualWidth(text string, fontID int32, layer *P
 // measureSegmentVisualWidth (includeTrailing=false, drops the final
 // character's own trailing spacing contribution). Plain measureTextStr
 // only measures glyph advances, which under letter-spacing under-counts
-// the true on-screen width drawn by drawTextSegment's character-by-
+// the true on-screen width drawn by drawTextStrWithSpacing's character-by-
 // character loop; falls back to it directly when letter-spacing and
 // word-spacing are both zero (the overwhelmingly common case, where the
 // per-character loop and the whole-string measurement agree exactly) to
@@ -6134,37 +6175,8 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	} else if strings.Contains(text, "\t") {
 		// CSS Text 3 §4.2: tab characters advance to the next tab stop.
 		r.drawTextWithTabs(layer, text, box, fontID, ascent)
-	} else if layer.LetterSpacing != 0 || layer.WordSpacing != 0 {
-		x := box.X
-		baselineY := box.Y + ascent
-		if layer.LetterSpacing != 0 {
-			// Character-by-character rendering for letter-spacing.
-			for _, ch := range text {
-				r.drawTextStr(string(ch), fontID, x, baselineY, layer.featureInputs())
-				charW := r.measureTextStr(string(ch), fontID, layer.featureInputs())
-				x += charW + layer.LetterSpacing
-				if ch == ' ' {
-					x += layer.WordSpacing
-				}
-			}
-		} else {
-			// Word-by-word rendering for word-spacing only.
-			// Drawing words as units avoids sub-pixel accumulation errors
-			// that occur with per-character rendering.
-			words := strings.Split(text, " ")
-			spaceW := r.measureTextStr(" ", fontID, layer.featureInputs())
-			for i, word := range words {
-				if word != "" {
-					r.drawTextStr(word, fontID, x, baselineY, layer.featureInputs())
-					x += r.measureTextStr(word, fontID, layer.featureInputs())
-				}
-				if i < len(words)-1 {
-					x += spaceW + layer.WordSpacing
-				}
-			}
-		}
 	} else {
-		r.drawTextStr(text, fontID, box.X, box.Y+ascent, layer.featureInputs())
+		r.drawTextStrWithSpacing(text, fontID, box.X, box.Y+ascent, layer)
 	}
 
 	// Draw text decoration lines: line-through (after text so it paints over glyphs).
@@ -6694,20 +6706,7 @@ func (r *Renderer) drawTextShadows(layer *PaintLayer, text string, box *layout.B
 		} else {
 			// No blur: just draw text at offset position with shadow color.
 			r.setColor(shadow.Color)
-			if layer.LetterSpacing != 0 || layer.WordSpacing != 0 {
-				x := box.X + shadow.OffsetX
-				baselineY := box.Y + ascent + shadow.OffsetY
-				for _, ch := range text {
-					r.drawTextStr(string(ch), fontID, x, baselineY, layer.featureInputs())
-					charW := r.measureTextStr(string(ch), fontID, layer.featureInputs())
-					x += charW + layer.LetterSpacing
-					if ch == ' ' {
-						x += layer.WordSpacing
-					}
-				}
-			} else {
-				r.drawTextStr(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer.featureInputs())
-			}
+			r.drawTextStrWithSpacing(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer)
 		}
 	}
 	// Restore text color for actual text drawing.
@@ -6717,8 +6716,9 @@ func (r *Renderer) drawTextShadows(layer *PaintLayer, text string, box *layout.B
 // drawBlurredTextShadow renders a single text shadow with Gaussian-like blur
 // by drawing text into an offscreen buffer, applying box blur, then compositing.
 func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, shadow css.TextShadow) {
-	// Measure text to determine buffer size.
-	textWidth := r.measureTextStr(text, fontID, layer.featureInputs())
+	// Measure text to determine buffer size: up to the end of the last
+	// glyph, which a negative letter-spacing after it does not cut.
+	textWidth := r.measureSegmentVisualWidth(text, fontID, layer)
 	metrics := r.dc.GetFontMetrics(fontID)
 	textHeight := float64(metrics.Ascent-metrics.Descent) / 64.0
 
@@ -6732,7 +6732,7 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	if bw <= 0 || bh <= 0 || bw > 2000 || bh > 2000 {
 		// Fallback: draw without blur.
 		r.setColor(shadow.Color)
-		r.drawTextStr(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer.featureInputs())
+		r.drawTextStrWithSpacing(text, fontID, box.X+shadow.OffsetX, box.Y+ascent+shadow.OffsetY, layer)
 		return
 	}
 
@@ -6740,7 +6740,7 @@ func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *la
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
 	childDC := r.dc.NewChildContext(buf)
 	childDC.SetColor(premultipliedRGBA(shadow.Color))
-	r.drawTextRuns(childDC, text, fontID, extendStart, extend+ascent, layer.featureInputs())
+	r.drawTextRunsWithSpacing(childDC, text, fontID, extendStart, extend+ascent, layer)
 
 	// Apply 3-pass box blur (approximates Gaussian blur).
 	blurRadius := int(math.Round(sigma))

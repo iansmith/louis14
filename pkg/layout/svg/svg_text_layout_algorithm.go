@@ -2,6 +2,7 @@ package svg
 
 import (
 	"math"
+	"slices"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
@@ -16,8 +17,8 @@ import (
 // "result" array of the SVG text layout algorithm. Mirrors
 // SvgPerCharacterInfo (layout/svg/svg_text_layout_algorithm.h:71-86),
 // without the fields of what is left out (SvgTextLayoutAlgorithm): hidden,
-// in_text_path, text_length_resolved, baseline_shift, length_adjust_scale
-// and the text length shifts.
+// in_text_path, baseline_shift and text_length_shift_y. Make one with
+// newSvgPerCharacterInfo.
 type svgPerCharacterInfo struct {
 	x, y float64
 	// rotate is the empty value (svgCharacterDataEmptyValue) when the
@@ -33,6 +34,20 @@ type svgPerCharacterInfo struct {
 	inlineSize float64
 	// itemIndex is the index of the character's fragment.
 	itemIndex int
+	// textLengthResolved is set once a textLength has moved the character.
+	textLengthResolved bool
+	// lengthAdjustScale is the scale of lengthAdjust="spacingAndGlyphs" on
+	// the character's fragment, 1 without one.
+	lengthAdjustScale float64
+	// textLengthShiftX is how far textLength has moved the character.
+	textLengthShiftX float64
+}
+
+// newSvgPerCharacterInfo returns the entry of a character of the fragment
+// at itemIndex with nothing set: no rotate, and a lengthAdjust scale of 1
+// (the member initializers, layout/svg/svg_text_layout_algorithm.h:71-86).
+func newSvgPerCharacterInfo(itemIndex int) svgPerCharacterInfo {
+	return svgPerCharacterInfo{rotate: svgCharacterDataEmptyValue(), itemIndex: itemIndex, lengthAdjustScale: 1}
 }
 
 // SvgTextLayoutAlgorithm positions the fragments of one SVG <text>, which
@@ -45,15 +60,14 @@ type svgPerCharacterInfo struct {
 // (layout/inline/fragment_items_builder.cc:444-456).
 //
 // Left out:
-//   - step 5, "Apply 'textLength' attribute" (:239-423) and step 8,
-//     "Position on path" (:604-817), with IsFirstCharacterInTextPath
-//     (:215-220, :477-483) and the <textPath> scope of an anchored chunk
-//     (:517-529);
-//   - the vertical branches (:158-166, :453-455, :543-545, :559-561,
-//     :591-597, :845-853): the painter draws SVG text along the x axis
-//     whatever its writing mode;
-//   - bidi reordering of the items (:124-128): the fragments are in
-//     logical order.
+//   - step 8, "Position on path" (:604-817), with
+//     IsFirstCharacterInTextPath (:215-220, :477-483) and the <textPath>
+//     scope of an anchored chunk (:517-529);
+//   - the vertical branches (:158-166, :292-294, :322-329, :377-386,
+//     :405-411, :453-455, :543-545, :559-561, :591-597, :845-853): the
+//     painter draws SVG text along the x axis whatever its writing mode;
+//   - bidi reordering of the items (:124-128, :362-372): the fragments are
+//     in logical order.
 //
 // no Blink analog for the scaling factor (ScalingFactorAt, :887-891):
 // Blink lays SVG text out in a font scaled to the screen and scales the
@@ -63,6 +77,8 @@ type SvgTextLayoutAlgorithm struct {
 	// characterDataList is the resolved character data of the text
 	// (InlineNode::SvgCharacterDataList).
 	characterDataList []SvgResolvedCharacterData
+	// textLengthRangeList is InlineNode::SvgTextLengthRangeList.
+	textLengthRangeList []SvgTextContentRange
 
 	// result is "result" in the specification, with addressable characters
 	// only, and cssPositions is "CSS_positions".
@@ -73,7 +89,10 @@ type SvgTextLayoutAlgorithm struct {
 // NewSvgTextLayoutAlgorithm returns the algorithm for the text whose
 // SVG-specific data is nodeData.
 func NewSvgTextLayoutAlgorithm(nodeData *SvgInlineNodeData) *SvgTextLayoutAlgorithm {
-	return &SvgTextLayoutAlgorithm{characterDataList: nodeData.CharacterDataList}
+	return &SvgTextLayoutAlgorithm{
+		characterDataList:   nodeData.CharacterDataList,
+		textLengthRangeList: nodeData.TextLengthRangeList,
+	}
 }
 
 // Layout sets the position and angle of each of items, the fragments of the
@@ -108,6 +127,9 @@ func (a *SvgTextLayoutAlgorithm) Layout(items []SVGTextFragment) geometry.RectF 
 	// 4. Adjust positions: dx, dy.
 	a.adjustPositionsDxDy()
 
+	// 5. Apply 'textLength' attribute.
+	a.applyTextLengthAttribute()
+
 	// 6. Adjust positions: x, y.
 	a.adjustPositionsXY()
 
@@ -131,7 +153,7 @@ func (a *SvgTextLayoutAlgorithm) setFlags(items []SVGTextFragment) {
 		if item.Text == "" {
 			continue
 		}
-		info := svgPerCharacterInfo{rotate: svgCharacterDataEmptyValue(), itemIndex: i}
+		info := newSvgPerCharacterInfo(i)
 		// 2.3. If the character at index i corresponds to a typographic
 		// character at the beginning of a line, then set the "anchored
 		// chunk" flag of result[i] to true.
@@ -157,7 +179,9 @@ func (a *SvgTextLayoutAlgorithm) setFlags(items []SVGTextFragment) {
 		// second or later character that corresponds to a typographic
 		// character.
 		for range utf8.RuneCountInString(item.Text) - 1 {
-			a.result = append(a.result, svgPerCharacterInfo{rotate: svgCharacterDataEmptyValue(), middle: true, itemIndex: i})
+			middle := newSvgPerCharacterInfo(i)
+			middle.middle = true
+			a.result = append(a.result, middle)
 			a.cssPositions = append(a.cssPositions, cssPosition)
 		}
 	}
@@ -198,6 +222,111 @@ func (a *SvgTextLayoutAlgorithm) adjustPositionsDxDy() {
 	}
 }
 
+// applyTextLengthAttribute resolves each textLength range, those of an
+// element's descendants before its own. Mirrors ApplyTextLengthAttribute
+// (:239-247).
+func (a *SvgTextLayoutAlgorithm) applyTextLengthAttribute() {
+	// The start indexes of the highest textLength elements that
+	// resolveTextLength has handled.
+	var resolvedDescendantNodeStarts []int
+	for _, textLengthRange := range a.textLengthRangeList {
+		resolvedDescendantNodeStarts = a.resolveTextLength(textLengthRange, resolvedDescendantNodeStarts)
+	}
+}
+
+// resolveTextLength moves the characters of textLengthRange so that they
+// take its textLength, and returns resolvedDescendantNodeStarts with the
+// range's start in place of those of the ranges inside it. Step 2 of
+// "Procedure: resolve text length". Mirrors ResolveTextLength (:261-423).
+func (a *SvgTextLayoutAlgorithm) resolveTextLength(textLengthRange SvgTextContentRange, resolvedDescendantNodeStarts []int) []int {
+	i, jPlus1 := textLengthRange.StartIndex, textLengthRange.EndIndex+1
+	textLength := textLengthRange.TextLength
+	inRange := func(startIndex int) bool { return i <= startIndex && startIndex < jPlus1 }
+	characters := a.result[i:jPlus1]
+
+	// 2.1. Let a = +Infinity and b = −Infinity.
+	// 2.3. For each index k in the range [i, j]: set a = min(a, pos) and
+	// b = max(b, pos + advance). A range is never empty, so step 2.4's
+	// test of a against +Infinity always holds.
+	minPosition, maxPosition := math.Inf(1), math.Inf(-1)
+	for _, info := range characters {
+		minPosition = min(minPosition, info.x)
+		maxPosition = max(maxPosition, info.x+info.inlineSize)
+	}
+	// 2.4.1. Find the distance delta = 'textLength' computed value −
+	// (b − a).
+	delta := textLength - (maxPosition - minPosition)
+
+	var shift float64
+	if textLengthRange.LengthAdjust == SVGLengthAdjustSpacingAndGlyphs {
+		// If the target range contains no glyphs, we do nothing.
+		if minPosition >= maxPosition {
+			return resolvedDescendantNodeStarts
+		}
+		lengthAdjustScale := textLength / (maxPosition - minPosition)
+		for k := range characters {
+			info := &characters[k]
+			originalX := info.x
+			info.x = minPosition + (info.x-minPosition)*lengthAdjustScale
+			info.textLengthShiftX += info.x - originalX
+			if !info.middle && !info.textLengthResolved {
+				info.lengthAdjustScale = lengthAdjustScale
+				info.inlineSize *= lengthAdjustScale
+			}
+			info.textLengthResolved = true
+		}
+		shift = delta
+	} else {
+		// 2.4.2. Find n, the total number of typographic characters in
+		// this node including any descendant nodes that are not resolved
+		// descendant nodes or within a resolved descendant node.
+		n := 0
+		for _, info := range characters {
+			if !info.middle && !info.textLengthResolved {
+				n++
+			}
+		}
+		// 2.4.3. Let n = n + number of resolved descendant nodes − 1.
+		for _, startIndex := range resolvedDescendantNodeStarts {
+			if inRange(startIndex) {
+				n++
+			}
+		}
+		n--
+		// 2.4.4. Find the per-character adjustment small-delta = delta/n:
+		// 0 when the textLength has no adjustable character.
+		characterDelta := 0.0
+		if n != 0 {
+			characterDelta = delta / float64(n)
+		}
+		// 2.4.5. Let shift = 0.
+		// 2.4.6. For each index k in the range [i,j]:
+		for k := range characters {
+			info := &characters[k]
+			// 2.4.6.1. Add shift to the x coordinate of the position in
+			// result[k].
+			info.x += shift
+			info.textLengthShiftX += shift
+			// 2.4.6.2. If the "middle" flag for result[k] is not true and
+			// k is not a character in a resolved descendant node other
+			// than the first character then shift = shift + small-delta.
+			if !info.middle && (slices.Contains(resolvedDescendantNodeStarts, i+k) || !info.textLengthResolved) {
+				shift += characterDelta
+			}
+			info.textLengthResolved = true
+		}
+	}
+	// The characters up to the end of the text chunk move too, which the
+	// specification does not say and the major SVG engines do (:398-412).
+	for k := jPlus1; k < len(a.result) && !a.result[k].anchoredChunk; k++ {
+		a.result[k].x += shift
+	}
+
+	// Remove the entries of the descendant nodes, and register this node.
+	resolvedDescendantNodeStarts = slices.DeleteFunc(resolvedDescendantNodeStarts, inRange)
+	return append(resolvedDescendantNodeStarts, i)
+}
+
 // adjustPositionsXY moves each character to the position its x and y
 // attributes give, plus the shift of its dx and dy and the baseline shift
 // of inline layout. Mirrors AdjustPositionsXY (:425-497).
@@ -213,7 +342,7 @@ func (a *SvgTextLayoutAlgorithm) adjustPositionsXY() {
 		// shift.x = resolved_x[index] − result.x[index].
 		// https://github.com/w3c/svgwg/issues/845
 		if resolve.HasX() {
-			shift.X = resolve.X - a.cssPositions[i].X
+			shift.X = resolve.X - a.cssPositions[i].X - a.result[i].textLengthShiftX
 		}
 		// 3.2. If resolved_y[index] is set, then let
 		// shift.y = resolved_y[index] − result.y[index]. The baseline
@@ -308,9 +437,9 @@ func (a *SvgTextLayoutAlgorithm) applyAnchoring(items []SVGTextFragment) {
 	}
 }
 
-// writeBackToFragmentItems gives each fragment the position of its first
-// character and returns the union of the fragments' boxes. Mirrors
-// WriteBackToFragmentItems (:819-885). Blink stores the box of a fragment,
+// writeBackToFragmentItems gives each fragment the position, the inline
+// size and the lengthAdjust scale of its first character and returns the
+// union of the fragments' boxes. Mirrors WriteBackToFragmentItems (:819-885). Blink stores the box of a fragment,
 // whose top is its ascent above the character's y (:842); louis14 stores
 // the baseline start the painter draws from, and the box is
 // SVGTextFragment.Rect.
@@ -326,6 +455,7 @@ func (a *SvgTextLayoutAlgorithm) writeBackToFragmentItems(items []SVGTextFragmen
 		}
 		item := &items[info.itemIndex]
 		item.X, item.Y = info.x, info.y
+		item.InlineSize, item.LengthAdjustScale = info.inlineSize, info.lengthAdjustScale
 		item.Angle = 0
 		if !isSvgCharacterDataEmptyValue(info.rotate) {
 			item.Angle = info.rotate
