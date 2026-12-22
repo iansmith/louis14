@@ -157,7 +157,16 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	// sliced at its oriented size (image.SizeAsFloat(respect_orientation),
 	// :101).
 	b := img.Bounds()
-	return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}}, true
+	size := geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}
+	if loaded.svg != nil {
+		// The raster loader bounds its raster, so past that bound slices
+		// count in the natural size, where the document gives both sides.
+		w, h, hasW, hasH := loaded.svg.Sizing.NaturalSize()
+		if hasW && hasH && w > 0 && h > 0 && math.Round(math.Max(w, h)) > math.Max(size.Width, size.Height) {
+			size = geometry.SizeF{Width: w, Height: h}
+		}
+	}
+	return ninePieceImageSource{img: img, unzoomedSize: size}, true
 }
 
 // svgNamespacePrefixRE captures a prefix declared for the SVG namespace.

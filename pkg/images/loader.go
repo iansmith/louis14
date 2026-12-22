@@ -260,7 +260,11 @@ func svgLengthPx(value string) (float64, bool) {
 		unit = "px"
 	}
 	px, ok := css.ParseLength(m[1] + unit)
-	return max(0, px), ok
+	// A unit factor can overflow a finite number.
+	if !ok || math.IsInf(px, 0) {
+		return 0, false
+	}
+	return max(0, px), true
 }
 
 // svgListSep separates the numbers of a viewBox: spaces or one comma.
@@ -278,8 +282,11 @@ func svgViewBoxSize(attrs map[string]string) (w, h float64, ok bool) {
 	if m == nil {
 		return 0, 0, false
 	}
-	w, _ = strconv.ParseFloat(m[1], 64)
-	h, _ = strconv.ParseFloat(m[2], 64)
+	w, errW := strconv.ParseFloat(m[1], 64)
+	h, errH := strconv.ParseFloat(m[2], 64)
+	if errW != nil || errH != nil {
+		return 0, 0, false
+	}
 	return w, h, true
 }
 

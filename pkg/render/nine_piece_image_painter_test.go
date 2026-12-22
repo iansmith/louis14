@@ -190,6 +190,13 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 				`<s:rect width="16384" height="16" fill="blue"/><s:rect width="4" height="4" fill="lime"/></svg>`) + `) 4`,
 			[]ringProbe{{37, 37, lime, "inside the square"}},
 		},
+		{
+			// A zero natural side is not a unit to count slices in.
+			"bounded raster drawing with a zero natural side",
+			`border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" width="20000" height="0">`+
+				`<s:rect width="20000" height="150" fill="blue"/></svg>`) + `) 4`,
+			[]ringProbe{{25, 25, blue, "corner"}},
+		},
 		entityKeepsBorder("entity in a paint attribute keeps the border", `fill="&c;"`),
 		entityKeepsBorder("entity in a style attribute keeps the border", `style="fill:&c;"`),
 		{

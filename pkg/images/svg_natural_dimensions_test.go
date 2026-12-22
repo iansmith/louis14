@@ -60,6 +60,7 @@ func TestSVGSizingInfoRootAttributes(t *testing.T) {
 		{name: "sized beside stroke-width", root: `width="20" stroke-width="3" height="10"`, w: 20, h: 10, hasW: true, hasH: true},
 		{name: "viewBox with commas", root: `viewBox="0,0,16,8"`, viewBoxW: 16, viewBoxH: 8},
 		{name: "viewBox with a negative origin", root: `viewBox="-8 -4.5 16, 8"`, viewBoxW: 16, viewBoxH: 8},
+		{name: "viewBox past the float range", root: `viewBox="0 0 1e999 8"`},
 		{name: "viewBox with a negative size", root: `viewBox="0 0 -16 8"`},
 	} {
 		s := GetSVGSizingInfo([]byte(`<svg ` + tc.root + `></svg>`))
