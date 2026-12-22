@@ -80,19 +80,7 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			node := ra.nodeArgument("selectNodeContents", call.Arguments, 1)
 			ra.setStart(node, 0)
-			if node.Type == html.TextNode {
-				// A text/CDATA node has no children — DOM spec offsets into
-				// it are UTF-16 code-unit length, not child count (Range#
-				// selectNodeContents step 4: "If refNode is a CharacterData
-				// node, set end to the length of refNode's data").
-				endOffset := 0
-				for _, r := range node.Text {
-					endOffset += utf16.RuneLen(r)
-				}
-				ra.setEnd(node, endOffset)
-			} else {
-				ra.setEnd(node, len(node.Children))
-			}
+			ra.setEnd(node, lengthOfContents(node))
 			return goja.Undefined()
 		})
 	case "selectNode":
@@ -165,6 +153,8 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 			// Step "empty newParent" (DOM "replace all": removed children
 			// become parentless), then detach it from wherever it lives.
 			ra.ctx.doc.RemoveChildren(newParent)
+			// Range::insertNode's checks, on the tree as Blink has it then.
+			ra.checkInsertNode(container, newParent)
 			if newParent.Parent != nil {
 				newParent.Parent.RemoveChild(newParent)
 			}
@@ -193,6 +183,47 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 		})
 	}
 	return goja.Undefined()
+}
+
+// checkInsertNode throws HierarchyRequestError where Range::insertNode cannot
+// put node at a boundary point in container: node is the container or contains
+// it, or container is a document that cannot take it (core/dom/range.cc:875-916
+// @ feb46ee808abee961e9321277b70b55697d3f8ad; :886-927 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ra *rangeAccessor) checkInsertNode(container, node *html.Node) {
+	throwHierarchy := func(message string) {
+		ra.ctx.throwNamedError("HierarchyRequestError", message)
+	}
+	if node == container {
+		throwHierarchy("Unable to insert a node into a Range starting from the node itself.")
+	}
+	ra.ctx.ensurePreInsertionValidity(container, node)
+	if ra.ctx.documentValue(container) == nil {
+		return
+	}
+	// A document takes one element and no text (Document::CanAcceptChild,
+	// core/dom/document.cc:5561 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+	// :5427 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if node.Type == html.TextNode {
+		throwHierarchy("Nodes of type '#text' may not be inserted inside nodes of type '#document'.")
+	}
+	if documentElement(container) != nil {
+		throwHierarchy("Only one element on document allowed.")
+	}
+}
+
+// lengthOfContents is node's length: the UTF-16 code units of a text node,
+// else its child count (AbstractRange::LengthOfContents,
+// core/dom/abstract_range.cc:21 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lengthOfContents(node *html.Node) int {
+	if node.Type != html.TextNode {
+		return len(node.Children)
+	}
+	length := 0
+	for _, r := range node.Text {
+		length += utf16.RuneLen(r)
+	}
+	return length
 }
 
 // nodeOrDocumentValue is what script sees for node: null for nil, the
@@ -398,17 +429,9 @@ func (sa *selectionAccessor) Get(key string) goja.Value {
 			if len(call.Arguments) > 1 {
 				offset = int(call.Arguments[1].ToInteger())
 			}
-			// The node's length: UTF-16 code units of a text node, else
-			// its child count. Past it the spec throws IndexSizeError;
-			// this file's convention for invalid input is a no-op.
-			length := len(node.Children)
-			if node.Type == html.TextNode {
-				length = 0
-				for _, r := range node.Text {
-					length += utf16.RuneLen(r)
-				}
-			}
-			if offset < 0 || offset > length {
+			// Past the node's length the spec throws IndexSizeError; this
+			// file's convention for invalid input is a no-op.
+			if offset < 0 || offset > lengthOfContents(node) {
 				return goja.Undefined()
 			}
 			sa.setSelection(&html.Range{
