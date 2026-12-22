@@ -10,11 +10,11 @@ import (
 
 // collectChildrenAndRemoveFromOldParent returns the nodes inserting node
 // stands for: a DocumentFragment's children, detached (leaving the
-// fragment empty), or node itself, which html.Node.InsertBefore detaches
-// from its old parent. Mirrors
-// Blink's CollectChildrenAndRemoveFromOldParent (core/dom/container_node.cc:
-// 168-184 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
-// ContainerNode::AppendChild / InsertBefore / ReplaceChild call first.
+// fragment empty), or node itself, which insertNodesBefore removes from its
+// old parent. Mirrors Blink's CollectChildrenAndRemoveFromOldParent
+// (core/dom/container_node.cc:168-184 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which ContainerNode::AppendChild
+// / InsertBefore / ReplaceChild call first.
 func (ctx *domContext) collectChildrenAndRemoveFromOldParent(node *html.Node) []*html.Node {
 	if node.IsDocumentFragment() {
 		nodes := node.Children
@@ -25,11 +25,16 @@ func (ctx *domContext) collectChildrenAndRemoveFromOldParent(node *html.Node) []
 }
 
 // removeNode removes node from its parent, if it has one (Node::remove,
-// core/dom/node.cc:1334-1337 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// core/dom/node.cc:1334-1337 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// with the removal steps of ContainerNode::RemoveChild
+// (core/dom/container_node.cc:966-1033 @ the same SHA), for the page's
+// document. The Node and ParentNode/ChildNode methods that remove or move a
+// node come here.
 func (ctx *domContext) removeNode(node *html.Node) {
 	if node.Parent != nil {
 		// Before the detach, so that the focus leaves the subtree while
-		// its ancestors can still be reached.
+		// its ancestors can still be reached, and their HasFocusWithin bits
+		// cleared.
 		ctx.doc.NotifyNodeDetached(node)
 		node.Parent.RemoveChild(node)
 	}
@@ -113,11 +118,16 @@ func (ctx *domContext) convertNodeUnionsIntoNodes(parent *html.Node, args []goja
 	return nodes
 }
 
-// insertNodesBefore inserts nodes, in order, before ref (nil appends), and
-// upgrades the custom elements in them: a constructor runs when the DOM
-// operation is done (CEReactionsScope).
+// insertNodesBefore inserts nodes, in order, before ref (nil appends), which
+// is not one of them, and upgrades the custom elements in them: a
+// constructor runs when the DOM operation is done (CEReactionsScope). A node
+// that has a parent is removed from it first, as Node::remove does in
+// CollectChildrenAndRemoveFromOldParent (core/dom/container_node.cc:182 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the focus leaves a moved
+// subtree.
 func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, ref *html.Node) {
 	for _, n := range nodes {
+		ctx.removeNode(n)
 		parent.InsertBefore(n, ref)
 	}
 	ctx.customElements.upgradeInserted(nodes)
@@ -163,10 +173,30 @@ func (ctx *domContext) replaceChild(parent *html.Node, nodes []*html.Node, oldCh
 		if next == nodes[0] {
 			next = nextSibling(next)
 		}
+		// Before oldChild, as in Blink (:794, then :816).
 		ctx.removeNode(nodes[0])
 	}
 	ctx.removeNode(oldChild)
 	ctx.insertNodesBefore(parent, nodes, next)
+}
+
+// nodeArgument converts argument index of a call of method, a Node method, to
+// its IDL type: `Node`, or `Node?` when nullable, for which null and
+// undefined give nil. Any other value that is not a Node throws TypeError,
+// and so does a missing argument, none of these methods having an optional
+// one (core/dom/node.idl:71-80 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) nodeArgument(method string, args []goja.Value, index int, nullable bool) *html.Node {
+	if index >= len(args) {
+		panic(ctx.vm.NewTypeError("Failed to execute '%s' on 'Node': %d argument(s) required, but only %d present.", method, index+1, len(args)))
+	}
+	arg := args[index]
+	if nullable && (goja.IsNull(arg) || goja.IsUndefined(arg)) {
+		return nil
+	}
+	if node := ctx.unwrapNode(arg); node != nil {
+		return node
+	}
+	panic(ctx.vm.NewTypeError("Failed to execute '%s' on 'Node': parameter %d is not of type 'Node'.", method, index+1))
 }
 
 // appendChildFn returns a JS function that implements node.appendChild(child).
@@ -176,56 +206,35 @@ func (ctx *domContext) replaceChild(parent *html.Node, nodes []*html.Node, oldCh
 // Element::DidMoveToNewDocument URL re-resolution hook.
 func (e *elementAccessor) appendChildFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) == 0 {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'appendChild': 1 argument required"))
-		}
-		child := e.ctx.unwrapNode(call.Arguments[0])
-		if child == nil {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'appendChild': parameter is not a Node"))
-		}
+		child := e.ctx.nodeArgument("appendChild", call.Arguments, 0, false)
 		e.ctx.ensurePreInsertionValidity(e.node, child)
 		e.ctx.insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(child), nil)
 		return e.ctx.elementProxy(child)
 	}
 }
 
-// removeChildFn returns a JS function that implements node.removeChild(child).
+// removeChildFn returns a JS function that implements node.removeChild(child)
+// (ContainerNode::RemoveChild, core/dom/container_node.cc:966-1033 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a node that is not a child
+// throws NotFoundError before any removal step runs.
 func (e *elementAccessor) removeChildFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) == 0 {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'removeChild': 1 argument required"))
+		child := e.ctx.nodeArgument("removeChild", call.Arguments, 0, false)
+		if child.Parent != e.node {
+			e.ctx.throwNamedError("NotFoundError", "The node to be removed is not a child of this node.")
 		}
-		child := e.ctx.unwrapNode(call.Arguments[0])
-		if child == nil {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'removeChild': parameter is not a Node"))
-		}
-		// Blur focus if the focused element is inside the about-to-be-removed
-		// subtree. Must run BEFORE detach so the ancestor-walk in
-		// SetFocusedElement can reach the still-attached ancestors and
-		// clear their HasFocusWithin bits.
-		e.ctx.doc.NotifyNodeDetached(child)
-		removed := e.node.RemoveChild(child)
-		if removed == nil {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'removeChild': The node to be removed is not a child of this node"))
-		}
-		return e.ctx.elementProxy(removed)
+		e.ctx.removeNode(child)
+		return e.ctx.elementProxy(child)
 	}
 }
 
-// insertBeforeFn returns a JS function that implements node.insertBefore(newNode, refNode).
+// insertBeforeFn returns a JS function that implements
+// node.insertBefore(newNode, refNode): `Node insertBefore(Node node, Node?
+// child)` (core/dom/node.idl:77 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) insertBeforeFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) == 0 {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'insertBefore': 1 argument required"))
-		}
-		newChild := e.ctx.unwrapNode(call.Arguments[0])
-		if newChild == nil {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'insertBefore': parameter 1 is not a Node"))
-		}
-		var refChild *html.Node
-		if len(call.Arguments) > 1 && !goja.IsNull(call.Arguments[1]) && !goja.IsUndefined(call.Arguments[1]) {
-			refChild = e.ctx.unwrapNode(call.Arguments[1])
-		}
+		newChild := e.ctx.nodeArgument("insertBefore", call.Arguments, 0, false)
+		refChild := e.ctx.nodeArgument("insertBefore", call.Arguments, 1, true)
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
 		// Before a DocumentFragment is emptied, as in Blink, where
 		// EnsurePreInsertionValidity precedes
@@ -348,14 +357,8 @@ func (e *elementAccessor) replaceWithFn() func(call goja.FunctionCall) goja.Valu
 // node.idl:79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), neither nullable.
 func (e *elementAccessor) replaceChildFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
-		if len(call.Arguments) < 2 {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'replaceChild': 2 arguments required"))
-		}
-		newChild := e.ctx.unwrapNode(call.Arguments[0])
-		oldChild := e.ctx.unwrapNode(call.Arguments[1])
-		if newChild == nil || oldChild == nil {
-			panic(e.ctx.vm.NewTypeError("Failed to execute 'replaceChild': parameter is not a Node"))
-		}
+		newChild := e.ctx.nodeArgument("replaceChild", call.Arguments, 0, false)
+		oldChild := e.ctx.nodeArgument("replaceChild", call.Arguments, 1, false)
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
 		e.ctx.checkReferenceChildParent(e.node, nil, oldChild)
 		e.ctx.replaceChild(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), oldChild)

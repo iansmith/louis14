@@ -223,11 +223,19 @@ func (e *elementAccessor) assignedNodesForBinding(call goja.FunctionCall) []*htm
 // <template> its contents
 // (ContainerNode::EnsurePreInsertionValidity and
 // IsHostIncludingInclusiveAncestorOfThis, dom/container_node.cc:213-238).
-// The other checks, of the node types, are not ported.
+// Of the checks of the node types only the one of a document is ported: it
+// is never a child (ChildTypeAllowed, dom/container_node.cc:324-331 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) ensurePreInsertionValidity(parent *html.Node, nodes ...*html.Node) {
 	for _, node := range nodes {
 		if node.ContainsIncludingHostElements(parent) {
 			ctx.throwNamedError("HierarchyRequestError", "The new child element contains the parent.")
+		}
+		// A document's root node: of the parentless nodes that are their
+		// own NodeDocument, the other is a <template>'s contents, a
+		// DocumentFragment.
+		if node.Parent == nil && !node.IsDocumentFragment() && node.NodeDocument() == node {
+			ctx.throwNamedError("HierarchyRequestError", "Nodes of type '#document' may not be inserted inside this node.")
 		}
 	}
 }
