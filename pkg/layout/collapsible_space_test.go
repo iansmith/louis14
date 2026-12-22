@@ -97,9 +97,12 @@ func TestTextOfOtherSpacesIsNotDropped(t *testing.T) {
 			t.Errorf("a block holding only %q has no inline content", sp)
 		}
 	}
-	// Collapsible white space between two blocks still gets no box.
-	if n := anonymousBlocks(" \n\t "); n != 0 {
-		t.Errorf("collapsible white space between two blocks: %d anonymous blocks, want 0", n)
+	// White space between two blocks still gets no box: ASCII white space,
+	// which has the form feed and the vertical tab too.
+	for _, ws := range []string{" \n\t\r ", "\f", "\v"} {
+		if n := anonymousBlocks(ws); n != 0 {
+			t.Errorf("%q between two blocks: %d anonymous blocks, want 0", ws, n)
+		}
 	}
 }
 

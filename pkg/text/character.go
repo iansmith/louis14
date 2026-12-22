@@ -11,6 +11,13 @@ func IsCollapsibleSpace(c rune) bool {
 	return c == ' ' || c == '\n' || c == '\t' || c == '\r'
 }
 
+// IsASCIISpace reports whether c is ASCII white space: space, tab, LF, VT,
+// FF or CR. Mirrors WTF's IsASCIISpace (platform/wtf/text/ascii_ctype.h;
+// platform/wtf is not in the pinned local checkout, so no line or SHA).
+func IsASCIISpace(c rune) bool {
+	return c == ' ' || (c >= '\t' && c <= '\r')
+}
+
 // IsOtherSpaceSeparator reports whether c is the other space separator
 // Blink knows, U+3000 IDEOGRAPHIC SPACE: it is not collapsible, and it
 // hangs at the end of a line. Mirrors Character::IsOtherSpaceSeparator

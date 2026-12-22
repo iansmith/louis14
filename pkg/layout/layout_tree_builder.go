@@ -140,7 +140,7 @@ func (b *LayoutTreeBuilder) wrapCombinedText(node *LayoutInputNode) {
 		case combine != nil:
 			combine.addCombinedText(child)
 			continue
-		case !child.IsText() || !isCSSWhitespaceOnly(child.DOMNode.Text):
+		case !child.IsText() || !containsOnlyWhitespaceOrEmpty(child.DOMNode.Text):
 			if children == nil {
 				children = append(make([]*LayoutInputNode, 0, len(node.children)), node.children[:i]...)
 			}
@@ -566,7 +566,7 @@ func (b *LayoutTreeBuilder) propagateFirstLineToFirstInFlowBlock(parent *LayoutI
 		// formatted line. Skip it for first-line propagation so we keep
 		// walking to the actual first in-flow block child.
 		if child.IsText() {
-			if isCSSWhitespaceOnly(child.TextContent()) {
+			if containsOnlyWhitespaceOrEmpty(child.TextContent()) {
 				continue
 			}
 			// Non-whitespace inline content lives directly in this block:
@@ -733,7 +733,7 @@ func (b *LayoutTreeBuilder) expandContentsChildren(contents *html.Node, layoutPa
 // space differs from Blink.
 func createTextLayoutObjectForDisplayContents(textNode *html.Node, contentsStyle, layoutParentStyle *css.Style) *LayoutInputNode {
 	text := &LayoutInputNode{DOMNode: textNode, style: contentsStyle}
-	if contentsStyle == nil || layoutParentStyle == nil || isCSSWhitespaceOnly(textNode.Text) {
+	if contentsStyle == nil || layoutParentStyle == nil || containsOnlyWhitespaceOrEmpty(textNode.Text) {
 		return text
 	}
 	wrapperStyle := css.CreateInheritedDisplayContentsStyleIfNeeded(contentsStyle, layoutParentStyle)
@@ -857,7 +857,7 @@ func (b *LayoutTreeBuilder) wrapAnonymousTableBoxes(
 		// elements). Non-text or non-whitespace content must generate boxes.
 		allWS := true
 		for _, c := range stray {
-			if !c.IsText() || !isCSSWhitespaceOnly(c.TextContent()) {
+			if !c.IsText() || !containsOnlyWhitespaceOrEmpty(c.TextContent()) {
 				allWS = false
 				break
 			}
@@ -1010,7 +1010,7 @@ func (b *LayoutTreeBuilder) generateMissingTableParents(
 			prevInFlowIsTablePart = true
 		case prevInFlowIsTablePart && child.IsText() &&
 			!whiteSpacePreservesBreaks(cmp.Or(child.Style(), parentStyle).GetWhiteSpace()) &&
-			isCSSWhitespaceOnly(child.TextContent()):
+			containsOnlyWhitespaceOrEmpty(child.TextContent()):
 			// No box for this text (see above).
 		default:
 			closeRun()
@@ -1096,7 +1096,7 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 		if isBlockLevel(child) {
 			hasBlock = true
 		} else if child.IsText() {
-			if !isCSSWhitespaceOnly(child.TextContent()) {
+			if !containsOnlyWhitespaceOrEmpty(child.TextContent()) {
 				hasInline = true
 			}
 		} else {
@@ -2751,11 +2751,23 @@ func isWhitespaceOnly(run []*LayoutInputNode) bool {
 		if !child.IsText() {
 			return false
 		}
-		if !isCSSWhitespaceOnly(child.TextContent()) {
+		if !containsOnlyWhitespaceOrEmpty(child.TextContent()) {
 			return false
 		}
 	}
 	return true
+}
+
+// containsOnlyWhitespaceOrEmpty reports whether s is empty or ASCII white
+// space throughout (text.IsASCIISpace): text that needs no box of its own
+// where white space between boxes is dropped. A no-break space, U+3000 or
+// any other Unicode space is content. Mirrors the
+// ContainsOnlyWhitespaceOrEmpty that Text::TextLayoutObjectIsNeeded asks
+// (core/dom/text.cc:294-295 and core/dom/character_data.cc:185-187 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). What white-space collapsing
+// leaves of a text is isCSSWhitespaceOnly's question.
+func containsOnlyWhitespaceOrEmpty(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return !text.IsASCIISpace(r) }) < 0
 }
 
 // isInlineBox reports whether node is a non-atomic inline box (Blink's

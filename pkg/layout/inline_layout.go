@@ -187,6 +187,15 @@ func contentBoxBlockInsets(r *InlineItemResult, wdm WritingDirectionMode) (start
 	return b.BlockStart + sb.BlockStart + pd.BlockStart, b.BlockEnd + sb.BlockEnd + pd.BlockEnd
 }
 
+// isCSSWhitespaceOnly reports whether s holds nothing but collapsible white
+// space (text.IsCollapsibleSpace), the empty string included: text that
+// white-space collapsing leaves nothing of. A no-break space, U+3000 or
+// any other Unicode space is content. Whether a text needs a box at all is
+// containsOnlyWhitespaceOrEmpty's question.
+func isCSSWhitespaceOnly(s string) bool {
+	return strings.IndexFunc(s, func(r rune) bool { return !text.IsCollapsibleSpace(r) }) < 0
+}
+
 // hasOnlyInlineChildren returns true if the block container's children are
 // all inline-level (text nodes, display:inline, display:inline-block, etc.).
 // When true, the container should use an inline formatting context.

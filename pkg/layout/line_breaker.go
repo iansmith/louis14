@@ -16,17 +16,16 @@ import (
 )
 
 // isBreakableSpaceOrOtherSeparator reports whether r, ending a run of text,
-// is left out of the text that has to fit the line: a collapsible space,
-// which the line then drops, or the other space separator (U+3000), which
-// hangs. Mirrors ShapingLineBreaker's IsBreakableSpace, which
-// FindNonHangableEnd walks back over
+// is left out of the text that has to fit the line: a space, tab or LF,
+// which the line then drops where white space collapses, or the other
+// space separator (U+3000), which hangs. Mirrors ShapingLineBreaker's
+// IsBreakableSpace, which FindNonHangableEnd walks back over
 // (platform/fonts/shaping/shaping_line_breaker.cc:37-40 and :69-82 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the same set but for LF is
 // IsBreakableSpaceOrOtherSeparator, core/layout/inline/line_breaker.cc:
-// 190-192 @ same SHA). louis14 stand-in: a CR too, which Blink's set
-// leaves out; the fit tests took the whole collapsible set before.
+// 190-192 @ same SHA).
 func isBreakableSpaceOrOtherSeparator(r rune) bool {
-	return text.IsCollapsibleSpace(r) || text.IsOtherSpaceSeparator(r)
+	return text.IsBreakableSpace(r) || text.IsOtherSpaceSeparator(r)
 }
 
 // cssPreservesWhitespace returns true when the style's white-space value

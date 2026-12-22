@@ -903,7 +903,7 @@ func buildGridChildren(node *LayoutInputNode, parentStyle *css.Style) []*LayoutI
 		hasContent := false
 		for _, n := range textRun {
 			if n.IsText() {
-				if !isCSSWhitespaceOnly(n.TextContent()) {
+				if !containsOnlyWhitespaceOrEmpty(n.TextContent()) {
 					hasContent = true
 					break
 				}
@@ -961,7 +961,7 @@ func buildGridChildren(node *LayoutInputNode, parentStyle *css.Style) []*LayoutI
 func isAnonymousWhitespaceOnly(n *LayoutInputNode) bool {
 	for _, c := range n.Children() {
 		if c.IsText() {
-			if !isCSSWhitespaceOnly(c.TextContent()) {
+			if !containsOnlyWhitespaceOrEmpty(c.TextContent()) {
 				return false
 			}
 		} else {

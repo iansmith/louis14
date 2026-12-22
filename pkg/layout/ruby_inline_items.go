@@ -251,7 +251,7 @@ func rubyStandaloneFormsBase(node *html.Node) bool {
 			// c.Text is the canonical content field (collectTextNode keys off
 			// it); whitespace-collapsing never removes content runes, so a
 			// non-whitespace Text means real base content.
-			if !isCSSWhitespaceOnly(c.Text) {
+			if !containsOnlyWhitespaceOrEmpty(c.Text) {
 				return true
 			}
 		case html.ElementNode:

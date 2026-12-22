@@ -79,8 +79,9 @@ func (h harfBuzzFace) VerticalData() openTypeVerticalData {
 // (HarfBuzzGetGlyph, platform/fonts/shaping/harfbuzz_face.cc:103-113 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 cannot hook in
 // mazzy's shaper: text handed to it to be shaped, measured or drawn goes
-// through this instead. The number of runes, which the shaper's clusters
-// count, is unchanged.
+// through this instead. GlyphForCharacter does not: Blink's asks the font's
+// character map, not HarfBuzz. The number of runes, which the shaper's
+// clusters count, is unchanged.
 func SeparatorsAsSpaces(text string) string {
 	if !strings.ContainsAny(text, "\u2028\u2029") {
 		return text
