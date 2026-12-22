@@ -2,6 +2,7 @@ package text
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"unicode"
 
@@ -243,14 +244,14 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // ::Fixed for a script. standard is a family name resolveBuiltinFamily
 // knows; fixed is a bundled file by weight and slope, a font
 // resolveBuiltinFamily has no family name for, or nil when a monospace
-// font has the standard one too. localeScripts are the scripts of the
-// content languages fontconfig knows the row's font as a font of
-// (LocaleToScriptCodeForFontSelection): see fallbackFontsForLocale.
+// font has the standard one too. languages are the content languages
+// fontconfig knows the row's font as a font of, as language subtags in
+// lower case: see fallbackFontsForLocale.
 type scriptFontFamilies struct {
-	scripts       []string
-	localeScripts []string
-	standard      string
-	fixed         func(bold, italic bool) string
+	scripts   []string
+	languages []string
+	standard  string
+	fixed     func(bold, italic bool) string
 }
 
 // fallbackFonts holds the fonts system fallback has, in the order they are
@@ -278,12 +279,15 @@ var fallbackFonts = []scriptFontFamilies{
 	// tools/docker/Dockerfile). The Simplified Chinese faces alone are
 	// bundled (notoSansCJKPath), so the content language has nothing to
 	// choose among the CJK faces here, but it puts them before Liberation:
-	// each of them has the characters of Japanese, Chinese and Korean, and
-	// is a font of those languages to fontconfig.
+	// each of them has the characters of Japanese, Korean and Chinese, and
+	// is a font of those languages to fontconfig, and of the Chinese
+	// languages fontconfig has an orthography for (fc-lang/cmn.orth,
+	// hak.orth, lzh.orth, nan.orth, yue.orth). That the faces pass each
+	// of those orthographies was not checked against the font files.
 	{
-		scripts:       []string{"Han", "Hiragana", "Katakana", "Hangul"},
-		localeScripts: []string{ScriptKatakanaOrHiragana, ScriptHangul, ScriptSimplifiedHan, ScriptTraditionalHan},
-		standard:      "Noto Sans CJK SC",
+		scripts:   []string{"Han", "Hiragana", "Katakana", "Hangul"},
+		languages: []string{"ja", "ko", "zh", "cmn", "hak", "lzh", "nan", "yue"},
+		standard:  "Noto Sans CJK SC",
 	},
 }
 
@@ -294,15 +298,24 @@ var fallbackFonts = []scriptFontFamilies{
 // linux/font_cache_linux.cc:89-97; CachedFontSet::CreateFcFontSetForLocale,
 // ui/gfx/font_fallback_linux.cc:454-479), and FcFontSort puts the fonts
 // that have the language before every font that has not, ahead of the
-// order of the default families (fontconfig's fcmatch.c ranks FC_LANG over
-// a weakly bound family). Liberation is no font of Japanese, Chinese or
-// Korean; Noto Sans CJK is. A language both have (English: the default
-// locale, when the content has none) or neither has (Thai) leaves the rows
-// in their order, the row of Common first.
+// order of the default families: PRI_LANG is before PRI_FAMILY_WEAK
+// (third_party/fontconfig/src/src/fcmatch.c:321-335 @ fontconfig d62c2ab2,
+// the revision of DEPS:2179-2180 @ the SHA above). A font has the language
+// whatever follows the language subtag of the locale, and "und" is no
+// language (FcLangCompare, src/fclang.c:329-363 @ the same revision).
+// Liberation is no font of Japanese, Chinese or Korean; Noto Sans CJK is.
+// A language both have (English: the default locale, when the content has
+// none) or neither has (Thai) leaves the rows in their order, the row of
+// Common first.
+//
+// The pattern has the language alone, no family and no spacing: a
+// monospace text has the same font, which for the CJK row is the standard
+// one.
 func fallbackFontsForLocale(locale string) *scriptFontFamilies {
-	script := LocaleToScriptCodeForFontSelection(locale)
+	language, _, _ := strings.Cut(locale, "-")
+	language = strings.ToLower(language)
 	for i := range fallbackFonts {
-		if slices.Contains(fallbackFonts[i].localeScripts, script) {
+		if slices.Contains(fallbackFonts[i].languages, language) {
 			return &fallbackFonts[i]
 		}
 	}
@@ -349,7 +362,7 @@ type fontCoverageKey struct {
 	c        rune
 }
 
-// fontCoverageCache holds fontContainsCharacter's answers. The fonts are
+// fontCoverageCache holds fontCoverage's known answers. The fonts are
 // bundled files, whose glyphs do not change, and a new layout has the
 // glyph provider of the one before it (SetTextLayout).
 var fontCoverageCache sync.Map
@@ -369,25 +382,33 @@ var fontCoverageCache sync.Map
 // A font that does not open (openFont; for want of a font slot, say) or
 // does not shape has a coverage nobody knows: it is taken to have c, so
 // that it is handed out and shaping with it finds out, as with a font of
-// the list. The answer is not kept: it is not a fact of the font file, as
-// the kept ones are.
+// the list.
 func fontContainsCharacter(fontPath string, c rune) bool {
+	contains, known := fontCoverage(fontPath, c)
+	return contains || !known
+}
+
+// fontCoverage is whether the font has c and whether that is known: a
+// font of unknown coverage is not said to have c. An unknown answer is not
+// kept: it is not a fact of the font file, as the
+// kept ones are.
+func fontCoverage(fontPath string, c rune) (contains, known bool) {
 	key := fontCoverageKey{fontPath, c}
 	if v, ok := fontCoverageCache.Load(key); ok {
-		return v.(bool)
+		return v.(bool), true
 	}
 	shape := horizontalGlyphShaper(kFallbackCoverageFontSize, nil).shape
 	glyphs, ok := shape(fontPath, string(c), false)
 	if !ok {
-		return true
+		return false, false
 	}
-	contains := len(glyphs) > 0 && !slices.ContainsFunc(glyphs, func(g ShapeResultGlyph) bool { return g.Glyph == 0 })
+	contains = len(glyphs) > 0 && !slices.ContainsFunc(glyphs, func(g ShapeResultGlyph) bool { return g.Glyph == 0 })
 	if contains && c == kIdeographicSpace {
 		space, _ := shape(fontPath, string(kSpace), false)
 		contains = len(space) == 0 || glyphs[0].Glyph != space[0].Glyph
 	}
 	fontCoverageCache.Store(key, contains)
-	return contains
+	return contains, true
 }
 
 // isPrivateUse is Character::IsPrivateUse: the general category Co.
@@ -432,17 +453,25 @@ func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""
 	}
-	first := [...]*scriptFontFamilies{fallbackFontsForLocale(l.fc.locale), genericFontFamilySettings[scriptOf(c)]}
-	for _, row := range first {
-		if row != nil {
-			if font := row.font(l); fontContainsCharacter(font, c) {
-				return font
-			}
+	// The row of the content language is ahead of the others for what
+	// its font is known to have: a font of unknown coverage has its turn
+	// in the order below, where it does not take the character from a
+	// font known to have it that was first before.
+	if row := fallbackFontsForLocale(l.fc.locale); row != nil {
+		font := row.font(l)
+		if contains, _ := fontCoverage(font, c); contains {
+			return font
+		}
+	}
+	scriptRow := genericFontFamilySettings[scriptOf(c)]
+	if scriptRow != nil {
+		if font := scriptRow.font(l); fontContainsCharacter(font, c) {
+			return font
 		}
 	}
 	for i := range fallbackFonts {
 		row := &fallbackFonts[i]
-		if slices.Contains(first[:], row) {
+		if row == scriptRow {
 			continue
 		}
 		if font := row.font(l); fontContainsCharacter(font, c) {
