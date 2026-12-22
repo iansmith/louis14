@@ -171,9 +171,10 @@ func (ctx *domContext) canvasContext2D(canvas *html.Node) *canvasRenderingContex
 	return c
 }
 
-// parseCanvasColor parses a fillStyle color string: a CSS <color>, with
-// currentcolor resolving to the canvas element's computed color, or opaque
-// black when it has none (ParseCanvasColorString /
+// parseCanvasColor parses a canvas color string (a fillStyle or a gradient
+// stop): a CSS <color>, with currentcolor resolving to the canvas element's
+// computed color, or opaque black when it has none or canvas is nil, as it is
+// for CanvasGradient::addColorStop (ParseCanvasColorString /
 // ParseColorOrCurrentColor, modules/canvas/canvas2d @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (ctx *domContext) parseCanvasColor(canvas *html.Node, s string) (css.Color, bool) {

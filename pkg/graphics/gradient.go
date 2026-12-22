@@ -18,6 +18,11 @@ import (
 // SpreadMethod::kPad, PremultipliedAlpha::kUnpremultiplied and
 // DegenerateHandling::kDisallow.
 
+// degenerateThreshold is SkGradientBaseShader::kDegenerateThreshold
+// (SkGradientBaseShader.h:73 @ skia 0426edc17189413179d678b2cb18ba27d97a364b,
+// the revision Chrome 159 builds).
+const degenerateThreshold = 1.0 / (1 << 15)
+
 // Gradient is a linear gradient: its two points and its colour stops.
 type Gradient struct {
 	p0, p1 geometry.PointF
@@ -93,6 +98,14 @@ func FillRectGradient(dst *image.NRGBA, r geometry.RectF, g *Gradient) {
 	stops := g.fillStops()
 	dx, dy := g.p1.X-g.p0.X, g.p1.Y-g.p0.Y
 	length2 := dx*dx + dy*dy
+	// A gradient too short to interpolate is its last colour
+	// (SkShaders::LinearGradient, SkLinearGradient.cpp:96-102, and
+	// SkGradientBaseShader::MakeDegenerateGradient with kClamp,
+	// SkGradientBaseShader.cpp:1106-1123, at the same Skia revision).
+	if length2 <= degenerateThreshold*degenerateThreshold {
+		FillRect(dst, r, stops[len(stops)-1].color)
+		return
+	}
 	// Neighbouring pixels often share t (a row of a vertical gradient).
 	last, c := math.NaN(), color.NRGBA{}
 	forEachCoveredPixel(dst, r, func(x, y int, cov float64) {
