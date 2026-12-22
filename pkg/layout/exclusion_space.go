@@ -84,8 +84,22 @@ type ExclusionSpace struct {
 	// until its BFC block-offset is resolved. Stands in for the adjoining
 	// float types of Blink's ConstraintSpace (AdjoiningObjectTypes,
 	// constraint_space.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only
-	// withFirstAdjoining sets it; spaces grown from this one start without.
+	// forChild sets it, isOffsetForced and isEstimate; spaces grown from
+	// this one start without them.
 	numAdjoining int
+
+	// isOffsetForced: the block this space is passed to is where the margins
+	// collapsing through its block-start put it already, so neither it nor
+	// the floats in it move with them (Blink's ForcedBfcBlockOffset,
+	// constraint_space.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	isOffsetForced bool
+
+	// isEstimate: the layout this space is passed to may be repeated, so a
+	// block in it does not lay a cleared child out again: every level of
+	// nested cleared blocks would double the layouts of the next. It sets
+	// needsRelayout in the space it returns instead. No Blink analog: Blink
+	// passes the clearance offset down.
+	isEstimate, needsRelayout bool
 
 	// hasBreakBeforeFloat records, per side, a float that needs to start
 	// in the next fragmentainer (pushed there whole); hasBreakInsideFloat
@@ -107,6 +121,7 @@ func (es *ExclusionSpace) clone(extraCapacity int) *ExclusionSpace {
 		copy(newES.exclusions, es.exclusions)
 		newES.hasBreakBeforeFloat = es.hasBreakBeforeFloat
 		newES.hasBreakInsideFloat = es.hasBreakInsideFloat
+		newES.needsRelayout = es.needsRelayout
 	}
 	return newES
 }
@@ -478,10 +493,11 @@ func (es *ExclusionSpace) offsetFrom(first int, offset float64) *ExclusionSpace 
 // ones after those move down by offset.
 func (es *ExclusionSpace) takeOverAdded(grown *ExclusionSpace, offset float64) *ExclusionSpace {
 	if grown.count() == es.count() && grown.hasBreakBeforeFloat == es.hasBreakBeforeFloat &&
-		grown.hasBreakInsideFloat == es.hasBreakInsideFloat {
+		grown.hasBreakInsideFloat == es.hasBreakInsideFloat && (es.needsRelayout || !grown.needsRelayout) {
 		return es
 	}
 	newES := grown.clone(0)
+	newES.needsRelayout = newES.needsRelayout || es.needsRelayout
 	for i := copy(newES.exclusions, es.exclusions); i < len(newES.exclusions); i++ {
 		newES.exclusions[i].BlockOffset += offset
 	}
@@ -494,16 +510,27 @@ func (es *ExclusionSpace) firstAdjoining() int {
 	return es.count() - es.numAdjoining
 }
 
-// withFirstAdjoining returns es for a block that the exclusions at index first
-// and later adjoin.
-func (es *ExclusionSpace) withFirstAdjoining(first int) *ExclusionSpace {
-	n := es.count() - first
-	if es.numAdjoining == n {
+// forChild returns es for a child block that the exclusions at index
+// firstAdjoining and later adjoin.
+func (es *ExclusionSpace) forChild(firstAdjoining int, isOffsetForced, isEstimate bool) *ExclusionSpace {
+	n := es.count() - firstAdjoining
+	if es.numAdjoining == n && es.isOffsetForced == isOffsetForced && es.isEstimate == isEstimate && !es.needsRelayout {
 		return es
 	}
 	newES := *es
 	newES.numAdjoining = n
+	newES.isOffsetForced = isOffsetForced
+	newES.isEstimate = isEstimate
+	newES.needsRelayout = false
 	return &newES
+}
+
+// withNeedsRelayout returns es recording that the layout it is returned from
+// was only an estimate.
+func (es *ExclusionSpace) withNeedsRelayout() *ExclusionSpace {
+	newES := es.clone(0)
+	newES.needsRelayout = true
+	return newES
 }
 
 // SetHasBreakBeforeFloat returns a copy recording that a float on side

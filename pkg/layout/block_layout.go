@@ -473,7 +473,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	if es := bla.space.ExclusionSpace; es != nil && !bla.space.IsNewFormattingContext {
 		bla.containerBuilder.SetExclusionSpace(es)
 	} else {
-		bla.containerBuilder.SetExclusionSpace(&ExclusionSpace{})
+		bla.containerBuilder.SetExclusionSpace(&ExclusionSpace{isEstimate: es != nil && es.isEstimate})
 	}
 	// Track whether this element owns any floats (added during its layout).
 	// Used by auto-height-clear: only clear our own floats, not inherited ones.
@@ -564,7 +564,8 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 	// firstAdjoiningFloat is the first float that this block takes along when
 	// the margins collapsing through its block-start move it: one of its own,
 	// or one that its parent holds back for the same reason.
-	firstAdjoiningFloat := bla.containerBuilder.GetExclusionSpace().firstAdjoining()
+	initialExclusionSpace := bla.containerBuilder.GetExclusionSpace()
+	firstAdjoiningFloat := initialExclusionSpace.firstAdjoining()
 	// isBfcBlockOffsetUnresolved: every margin so far adjoins this block's
 	// block-start (Blink's !container_builder_.BfcBlockOffset()).
 	isBfcBlockOffsetUnresolved := func() bool { return firstNonEmptyChild && canPropagateTop }
@@ -584,6 +585,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 		}
 		delta := strut.Resolve() - propagatedTopMargin.Resolve()
 		propagatedTopMargin = strut
+		if initialExclusionSpace.isOffsetForced {
+			return
+		}
 		bfcBlockOrigin += delta
 		bla.containerBuilder.SetExclusionSpace(
 			bla.containerBuilder.GetExclusionSpace().offsetFrom(firstAdjoiningFloat, delta))
@@ -1287,12 +1291,17 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// block_layout_algorithm.cc:3623-3626 @
 			// feb46ee808abee961e9321277b70b55697d3f8ad, :3568-3571 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			//
+			// childOffsetIsForced and childIsEstimate: see ExclusionSpace.
+			childOffsetIsForced := false
+			hasClearInFlow := !isChildNewFC && clearType != css.ClearNone
+			childIsEstimate := initialExclusionSpace.isEstimate || hasClearInFlow
 			exclusionSpaceForChild := func() *ExclusionSpace {
 				es := bla.containerBuilder.GetExclusionSpace()
 				if !isBfcBlockOffsetUnresolved() {
-					return es.withFirstAdjoining(es.count())
+					return es.forChild(es.count(), childOffsetIsForced, childIsEstimate)
 				}
-				return es.withFirstAdjoining(firstAdjoiningFloat)
+				return es.forChild(firstAdjoiningFloat, initialExclusionSpace.isOffsetForced, childIsEstimate)
 			}
 			newChildSpaceBuilder := func(borderEdgeOff float64) *ConstraintSpaceBuilder {
 				b := NewConstraintSpaceBuilder(wdm, childWDM, isChildNewFC).
@@ -1399,6 +1408,15 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 
 				return b
 			}
+			newChildSpace := func(borderEdgeOff float64) ConstraintSpace {
+				space := newChildSpaceBuilder(borderEdgeOff).Build()
+				// A new formatting context shares no floats, but its layout
+				// may be repeated too.
+				if isChildNewFC && childIsEstimate {
+					space.ExclusionSpace = &ExclusionSpace{isEstimate: true}
+				}
+				return space
+			}
 
 			// definiteInlineSize is the child's border-box inline size in the
 			// current opportunity, if known without a layout. An orthogonal
@@ -1407,7 +1425,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				if isOrthogonal {
 					return 0, false
 				}
-				space := newChildSpaceBuilder(childBlockOffset).Build()
+				space := newChildSpace(childBlockOffset)
 				if _, ok := ResolveInlineSize(childStyle, childWDM, space, NodeFragmentGeometry(child, childStyle, childWDM)); !ok {
 					return 0, false
 				}
@@ -1430,13 +1448,14 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			}
 
 			borderEdgeOff := borderEdgeAt(collapsedWithChild(MarginStrut{}))
-			childSpace := newChildSpaceBuilder(borderEdgeOff).Build()
+			childSpace := newChildSpace(borderEdgeOff)
 
 			// Recursively lay out the child.
 			childResult := layoutElement(bla.ctx, child, childSpace)
 			// A new formatting context passes no margins up; one that a float
 			// drop moved stays there.
-			if childMargin := childResult.PropagatedTopMargin; !isChildNewFC && clearType != css.ClearNone && !childMargin.IsEmpty() {
+			if hasClearInFlow {
+				childMargin := childResult.PropagatedTopMargin
 				wasPushedByFloats := isPushedByFloats
 				applyClearance(childMargin, false)
 				// The child was laid out before its clearance took that margin
@@ -1447,15 +1466,23 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				// block_layout_algorithm.cc:3851 @
 				// feb46ee808abee961e9321277b70b55697d3f8ad, :3782 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				// If this layout may itself be repeated, that is left to the
+				// last one.
 				resolvedEdge := nextBorderEdge(collapsedWithChild(childMargin))
 				resolved := bfcBlockOrigin + resolvedEdge - childMargin.Resolve()
-				if (wasPushedByFloats || isPushedByFloats) &&
-					layoutunit.FromFloat64Round(resolved) != layoutunit.FromFloat64Round(childBfcBlockOffset) &&
-					min(resolved, childBfcBlockOffset)+childMargin.Resolve() <
-						bla.containerBuilder.GetExclusionSpace().ClearanceOffset(css.ClearBoth, layoutunit.MinValue, wdm).Float64() {
+				// Any further layout of the child is at its final offset.
+				childIsEstimate = initialExclusionSpace.isEstimate
+				needsRelayout := childResult.ExclusionSpace != nil && childResult.ExclusionSpace.needsRelayout ||
+					(wasPushedByFloats || isPushedByFloats) &&
+						layoutunit.FromFloat64Round(resolved) != layoutunit.FromFloat64Round(childBfcBlockOffset) &&
+						min(resolved, childBfcBlockOffset)+childMargin.Resolve() <
+							bla.containerBuilder.GetExclusionSpace().ClearanceOffset(css.ClearBoth, layoutunit.MinValue, wdm).Float64()
+				if needsRelayout && initialExclusionSpace.isEstimate {
+					bla.containerBuilder.SetExclusionSpace(bla.containerBuilder.GetExclusionSpace().withNeedsRelayout())
+				} else if needsRelayout {
 					childBfcBlockOffset = resolved
 					borderEdgeOff = resolvedEdge
-					childResult = layoutElement(bla.ctx, child, newChildSpaceBuilder(borderEdgeOff).Build())
+					childResult = layoutElement(bla.ctx, child, newChildSpace(borderEdgeOff))
 					applyClearance(childResult.PropagatedTopMargin, false)
 				}
 			}
@@ -1469,7 +1496,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// (block_layout_algorithm.cc:844-849, :2539-2580 @ a9f50e522efa).
 			if bla.space.HasBlockFragmentation && !childIsMonolithic {
 				if resolved := borderEdgeAt(collapsedWithChild(childResult.PropagatedTopMargin)); resolved != borderEdgeOff {
-					childSpace = newChildSpaceBuilder(resolved).Build()
+					childSpace = newChildSpace(resolved)
 					childResult = layoutElement(bla.ctx, child, childSpace)
 				}
 			}
@@ -1497,7 +1524,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						continue
 					}
 				}
-				childSpace = newChildSpaceBuilder(borderEdgeOff).Build()
+				childSpace = newChildSpace(borderEdgeOff)
 				childResult = layoutElement(bla.ctx, child, childSpace)
 			}
 
@@ -1564,7 +1591,8 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					resolvedEdge := borderEdgeAt(prevMarginStrut)
 					if resolved := bfcBlockOrigin + resolvedEdge; resolved != childBfcBlockOffset && hasFloatingDescendant(childResult.Fragment) {
 						childBfcBlockOffset = resolved
-						childResult = layoutElement(bla.ctx, child, newChildSpaceBuilder(resolvedEdge).Build())
+						childOffsetIsForced = true
+						childResult = layoutElement(bla.ctx, child, newChildSpace(resolvedEdge))
 						childLogical = NewLogicalFragment(wdm, childResult.Fragment)
 						childBlockSize = childLogical.BlockSize()
 					}
@@ -1651,7 +1679,11 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// propagated margin is in the space it returns already.
 			// This block's floats stay where it has them: the child knows them
 			// only where they were when it was laid out.
-			if !isChildNewFC && childResult.ExclusionSpace != nil {
+			if isChildNewFC {
+				if childResult.ExclusionSpace != nil && childResult.ExclusionSpace.needsRelayout {
+					bla.containerBuilder.SetExclusionSpace(bla.containerBuilder.GetExclusionSpace().withNeedsRelayout())
+				}
+			} else if childResult.ExclusionSpace != nil {
 				resolved := bfcBlockOrigin + borderEdgeAt(prevMarginStrut) - childResult.PropagatedTopMargin.Resolve()
 				bla.containerBuilder.SetExclusionSpace(bla.containerBuilder.GetExclusionSpace().takeOverAdded(
 					childResult.ExclusionSpace, resolved-childBfcBlockOffset))
