@@ -93,7 +93,7 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 		{"auto", "en", "", "XX <b>II</b> YY", 4, []string{"XX II ", "YY"}},
 		{"manual", "en", "white-space:pre-wrap", "XX <b>II</b> YY", 2, []string{"XX II ", "YY"}},
 		{"manual", "en", "", "XX<b> II YY</b>", 2, []string{"XX II ", "YY"}},
-		{"manual", "en", "", "YY XX<b> YY</b>", 5, []string{"YY XX ", "YY"}},
+		{"manual", "en", "", "YY XX<b> YY</b>", 5, []string{"YY XX", " YY"}},
 		{"auto", "en", "", "YY XX<b> YY</b>", 5, []string{"YY ", "XX YY"}},
 		{"auto", "en", "", "YY XX<b>II YY</b>", 5, []string{"YY ", "XXII ", "YY"}},
 		// The line goes back to an opportunity in an earlier item.
@@ -102,6 +102,17 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 		{"manual", "en", "", "XX I I<b>!X</b>", 4, []string{"XX ", "I I", "!X"}},
 		{"auto", "en", "", "XX I<b> II YY</b>", 4, []string{"XX I", " II ", "YY"}},
 		{"auto", "en", "", "XX I<b>!YY</b>", 4, []string{"XX I", "!YY"}},
+		// A run no break is allowed after does not end the line (U+3000 before
+		// "!").
+		{"manual", "en", "white-space:pre-wrap", "XX<b>I!Y</b>", 2, []string{"XXI!Y"}},
+		{"manual", "en", "white-space:pre-wrap", "ZZ XX<b>I!Y</b>", 5, []string{"ZZ ", "XXI!Y"}},
+		{"auto", "en", "white-space:pre-wrap", "XX <b>I!Y</b>", 3, []string{"XX ", "I!Y"}},
+		// Not one of the spaces fits. The line can break anywhere, but not
+		// before a space after a close tag.
+		{"auto", "en", "white-space:pre-wrap;overflow-wrap:anywhere", "XX<b> YY</b> ZZ", 2, []string{"XX", " ", "YY ", "ZZ"}},
+		{"auto", "en", "white-space:pre-wrap;overflow-wrap:anywhere", "XX<b>I</b> <b>I!Y</b>", 3, []string{"XXI ", "I!Y"}},
+		// An open bracket ends the line before a later item's space.
+		{"manual", "en", "", "XX(<b> Y</b>", 3, []string{"XX(", " Y"}},
 		// Text with soft hyphens.
 		{"manual", "en", "", "XX~XX III XX", 5, []string{"XX~XX ", "III ", "XX"}},
 		{"auto", "en", "", "XX~XX III XX", 5, []string{"XX~XX III ", "XX"}},
@@ -134,37 +145,49 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 // that does not fit ends the line at the opportunity before
 // (is_break_after_any_space makes ShapeLine always use
 // PreviousBreakOpportunity, platform/fonts/shaping/shaping_line_breaker.cc:
-// 383-388 @ a9f50e52, :403-408 @ feb46ee8). Every want is measured in Chrome
-// 158, in the notation of TestLineEndsInIdeographicSpaces.
+// 383-388 @ a9f50e52, :403-408 @ feb46ee8), which for hyphenated text is
+// before the word's spaces (Hyphenate, :147-149 @ a9f50e52, :150-152 @
+// feb46ee8). Every want is measured in Chrome 158, in the notation of
+// TestLineEndsInIdeographicSpaces.
 func TestBreakSpacesHaveToFit(t *testing.T) {
 	for _, c := range []struct {
+		hyphens string
 		style   string // One more declaration.
 		content string
 		width   float64
 		want    []string
 	}{
 		// The space follows another item's text.
-		{"", "XX <b>I Z</b>", 3.5, []string{"XX ", "I Z"}},
-		{"", "YY XX<b> Z</b>", 5.5, []string{"YY ", "XX Z"}},
-		{"", "XX <b>II</b> YY", 5.5, []string{"XX II", " YY"}},
-		{"", "X<b>I</b>I Z", 2.5, []string{"XI", "I ", "Z"}},
+		{"manual", "", "XX <b>I Z</b>", 3.5, []string{"XX ", "I Z"}},
+		{"manual", "", "YY XX<b> Z</b>", 5.5, []string{"YY ", "XX Z"}},
+		{"manual", "", "XX <b>II</b> YY", 5.5, []string{"XX II", " YY"}},
+		{"manual", "", "X<b>I</b>I Z", 2.5, []string{"XI", "I ", "Z"}},
 		// It ends a word.
-		{"", "XX YY ZZ", 5, []string{"XX ", "YY ZZ"}},
-		{"", "XX YY ZZ", 6, []string{"XX YY ", "ZZ"}},
-		{"", "XX <b>YY </b>ZZ", 5.5, []string{"XX ", "YY ZZ"}},
-		{"", " XX YY", 3, []string{" ", "XX ", "YY"}},
-		{"overflow-wrap:anywhere", "X XX YY", 4, []string{"X ", "XX ", "YY"}},
+		{"manual", "", "XX YY ZZ", 5, []string{"XX ", "YY ZZ"}},
+		{"manual", "", "XX YY ZZ", 6, []string{"XX YY ", "ZZ"}},
+		{"manual", "", "XX <b>YY </b>ZZ", 5.5, []string{"XX ", "YY ZZ"}},
+		{"manual", "", " XX YY", 3, []string{" ", "XX ", "YY"}},
+		{"manual", "overflow-wrap:anywhere", "X XX YY", 4, []string{"X ", "XX ", "YY"}},
 		// Text with soft hyphens.
-		{"", "XX~XX YY", 4, []string{"XX~", "XX ", "YY"}},
-		{"", "XX~XX YY", 5, []string{"XX~XX ", "YY"}},
+		{"manual", "", "XX~XX YY", 4, []string{"XX~", "XX ", "YY"}},
+		{"manual", "", "XX~XX YY", 5, []string{"XX~XX ", "YY"}},
 		// Breaks between any two letters.
-		{"word-break:break-all", "XXI YY", 2, []string{"X", "XI", " Y", "Y"}},
-		{"word-break:break-all", "XX YY ZZ", 5, []string{"XX Y", "Y ZZ"}},
-		{"word-break:break-all", "XX<b>Y </b>ZZ", 3, []string{"XX", "Y Z", "Z"}},
+		{"manual", "word-break:break-all", "XXI YY", 2, []string{"X", "XI", " Y", "Y"}},
+		{"manual", "word-break:break-all", "XX YY ZZ", 5, []string{"XX Y", "Y ZZ"}},
+		{"manual", "word-break:break-all", "XX<b>Y </b>ZZ", 3, []string{"XX", "Y Z", "Z"}},
+		// With hyphenation a word ends before its space.
+		{"auto", "", "XX YY ZZ", 4, []string{"XX ", "YY ", "ZZ"}},
+		{"auto", "", "XX YY ZZ", 5, []string{"XX YY", " ZZ"}},
+		{"auto", "", "XXX YYY ZZZ", 7, []string{"XXX YYY", " ZZZ"}},
+		{"auto", "", "XX <b>YY </b>ZZ", 5, []string{"XX YY", " ZZ"}},
+		{"auto", "", "XX~XX YY", 4, []string{"XX~XX", " YY"}},
+		{"auto", "", "XX( <b>Y</b>", 3, []string{"XX(", " Y"}},
+		{"auto", "word-break:break-all", "XX YY ZZ", 5, []string{"XX YY", " ZZ"}},
+		{"auto", "word-break:break-all", "XXI YY", 2, []string{"XX", "I ", "YY"}},
 	} {
-		got := ahemLines(t, "manual", "en", "white-space:break-spaces;"+c.style, c.content, c.width)
+		got := ahemLines(t, c.hyphens, "en", "white-space:break-spaces;"+c.style, c.content, c.width)
 		if !slices.Equal(got, c.want) {
-			t.Errorf("%q, %s, width %v: lines %q, want %q", c.content, c.style, c.width, got, c.want)
+			t.Errorf("%q, hyphens: %s, %s, width %v: lines %q, want %q", c.content, c.hyphens, c.style, c.width, got, c.want)
 		}
 	}
 }
@@ -191,6 +214,13 @@ func TestMinContentOfIdeographicSpaces(t *testing.T) {
 		{"", "YY XX<b> III</b>", 2},
 		{"overflow-wrap:anywhere", "XX I<b>II YYY</b>", 1},
 		{"white-space:pre-wrap", "X II!Y", 4},
+		{"", "XX <b>I!Y</b>", 2},
+		{"", "XX<b> I!Y</b>", 2},
+		{"", "XX <b>I</b>!Y", 2},
+		// U+3000 of the same item hangs too when its word goes on in the next.
+		{"", "XX I<b>!Y</b>", 2},
+		{"", "XX I<b>I!Y</b>", 2},
+		{"", "XX I!Y", 3},
 	} {
 		root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`+
 			`<div id="m" style="width:min-content;`+c.style+`">`+ideographicSpaces.Replace(c.content)+`</div>`)
