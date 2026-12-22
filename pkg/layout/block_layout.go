@@ -1012,7 +1012,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// because the parent's block layout positions children in its own
 			// coordinate system. Mirrors Blink's ComputeMargins which uses
 			// ConstraintSpace().GetWritingDirection() (the parent's).
-			childMargins := resolveSnappedMargins(childStyle, wdm, childAvailableInline)
+			childMargins := ResolveMargins(childStyle, wdm, childAvailableInline)
 			// A resumed child's margins are truncated at the break, except
 			// after a forced break. Mirrors Blink ComputeChildData (block_layout_algorithm.cc:
 			// 2836-2847 @ a9f50e522efa).
@@ -1052,7 +1052,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			if clearType != css.ClearNone && !bla.containerBuilder.GetExclusionSpace().IsEmpty() {
 				bfcCursor := bfcBlockOrigin + blockCursor
 				clearedBlockBfc := bla.containerBuilder.GetExclusionSpace().ClearanceOffset(clearType, layoutunit.FromFloat64Round(bfcCursor), wdm).Float64()
-				if clearedBlockBfc > bfcCursor {
+				if exceeds(clearedBlockBfc, bfcCursor) {
 					// Convert BFC-relative cleared position to local coordinates.
 					clearedBlock := clearedBlockBfc - bfcBlockOrigin
 					// There are floats to be cleared. Compute where the element
@@ -1060,7 +1060,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 					tempStrut := prevMarginStrut
 					tempStrut.Append(childMargins.BlockStart)
 					tentativeBlockOff := blockCursor + tempStrut.Resolve()
-					if clearedBlock > tentativeBlockOff {
+					if exceeds(clearedBlock, tentativeBlockOff) {
 						// Margin alone is insufficient; inject clearance gap.
 						// Set blockCursor so that blockCursor + childMargins.BlockStart
 						// = clearedBlock after the strut is reset and the child's
@@ -2714,12 +2714,12 @@ func (n newFCOpportunities) next(o newFCOpportunity, inlineSize, blockSize float
 	// beside all of them: the child's height may change with its width
 	// (block_layout_algorithm.cc:2197 @ feb46ee808ab, :2180 @ a9f50e522efa).
 	end, childEnd := o.blockOffset+o.blockExtent, o.blockOffset+blockSize
-	for end < childEnd {
+	for exceeds(childEnd, end) {
 		narrowedAt, _ := n.exclusionSpace.firstNarrowingBelow(o.blockOffset, end-o.blockOffset)
-		if narrowedAt >= childEnd {
+		if !exceeds(childEnd, narrowedAt) {
 			break
 		}
-		// max: each step gets further, however the offsets were rounded.
+		// max: narrowedAt can lie less than a LayoutUnit above end.
 		end = min(childEnd, n.exclusionSpace.nextBlockStart(max(end, narrowedAt)))
 		taller := n.at(o.blockOffset, end-o.blockOffset)
 		if taller.startOffset == o.startOffset && taller.endOffset == o.endOffset {
@@ -2737,7 +2737,7 @@ func (n newFCOpportunities) next(o newFCOpportunity, inlineSize, blockSize float
 	// off those before it (block_layout_algorithm.cc:2260-2273 @ feb46ee808ab,
 	// :2243-2256 @ a9f50e522efa).
 	inlineEnd := n.inlineOffset(o, inlineSize) + inlineSize
-	if inlineSize > n.contentInlineSize-o.startOffset-o.endOffset || (o.endOffset != 0 && inlineEnd > n.contentInlineSize-o.endOffset) {
+	if exceeds(inlineSize, n.contentInlineSize-o.startOffset-o.endOffset) || (o.endOffset != 0 && exceeds(inlineEnd, n.contentInlineSize-o.endOffset)) {
 		return below(inlineSize), false
 	}
 	return o, true

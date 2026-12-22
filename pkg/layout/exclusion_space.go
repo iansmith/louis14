@@ -146,6 +146,20 @@ func (es *ExclusionSpace) FindAvailableInlineSize(blockOffset, blockExtent, cont
 	return max(0, startEdge), max(0, containerInlineSize-endEdge)
 }
 
+// exceeds reports whether offset a lies past b by a LayoutUnit or more. Blink
+// compares LayoutUnits; here margins, padding and percentages are not rounded
+// to them, so offsets that are equal in Blink can differ by less. (Not where
+// the roundings of several nested boxes add up to a whole one.)
+func exceeds(a, b float64) bool {
+	return a-b >= layoutunit.Epsilon
+}
+
+// startsBelow reports whether e lies wholly below the given block range, or
+// below the single offset blockOffset when blockExtent is 0.
+func (e Exclusion) startsBelow(blockOffset, blockExtent float64) bool {
+	return exceeds(e.BlockOffset, blockOffset) && !exceeds(blockOffset+blockExtent, e.BlockOffset)
+}
+
 // exclusionEdges returns, in BFC inline coordinates and unclamped, the
 // inline-end edge of the start-side exclusions and the inline-start edge of
 // the end-side exclusions that overlap the given block range, -Inf and +Inf
@@ -161,14 +175,10 @@ func (es *ExclusionSpace) exclusionEdges(blockOffset, blockExtent float64) (star
 		return startEdge, endEdge
 	}
 	for _, e := range es.exclusions {
-		if e.InlineSize <= 0 {
+		if !exceeds(e.InlineSize, 0) {
 			continue
 		}
-		if blockExtent > 0 {
-			if blockOffset >= e.BlockEnd() || blockOffset+blockExtent <= e.BlockOffset {
-				continue
-			}
-		} else if blockOffset < e.BlockOffset || blockOffset >= e.BlockEnd() {
+		if e.startsBelow(blockOffset, blockExtent) || !exceeds(e.BlockEnd(), blockOffset) {
 			continue
 		}
 		switch e.Side {
@@ -250,7 +260,7 @@ func (es *ExclusionSpace) FindFloatPosition(side css.FloatType, floatInlineSize,
 // @ feb46ee808abee961e9321277b70b55697d3f8ad; a9f50e522efa collapses to the
 // line-left edge in RTL too, :141-146); louis14's coordinates are logical, so
 // that side is always inline-start. Only floats of the two sides that cross
-// leave a negative remainder: there is no opportunity between them (Blink
+// leave a negative remainder of a LayoutUnit or more: there is no opportunity between them (Blink
 // removes such a shelf, is_closed_off, exclusion_space.cc:569-589 @
 // feb46ee808ab, :551-571 @ a9f50e522efa).
 func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInlineOrigin, contentInlineSize, _ float64) (localStart, localEnd float64) {
@@ -262,10 +272,16 @@ func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInl
 	// exclusion_space.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	offsets := func(blockExtent float64) (start, end float64, isCrossed bool) {
 		startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
-		return max(0, startEdge-bfcInlineOrigin), max(0, bfcInlineOrigin+contentInlineSize-endEdge), startEdge > endEdge
+		if exceeds(startEdge, bfcInlineOrigin) {
+			start = startEdge - bfcInlineOrigin
+		}
+		if contentEnd := bfcInlineOrigin + contentInlineSize; exceeds(contentEnd, endEdge) {
+			end = contentEnd - endEdge
+		}
+		return start, end, exceeds(startEdge, endEdge)
 	}
 	localStart, localEnd, _ = offsets(blockExtent)
-	if localStart+localEnd <= contentInlineSize {
+	if !exceeds(localStart+localEnd, contentInlineSize) {
 		return localStart, localEnd
 	}
 	// Of Blink's opportunities, only a shelf is ever collapsed, and every
@@ -319,7 +335,7 @@ func (es *ExclusionSpace) hasOpportunity(inlineSize, blockOffset, blockExtent, b
 	localStart, localEnd := es.FindLocalFloatOffsets(blockOffset, blockExtent, bfcInlineOrigin, contentInlineSize, 0)
 	isWholeWidth := localStart == 0 && localEnd == 0
 	// A negative remainder is no opportunity, even for an empty box.
-	if !isWholeWidth && max(0, inlineSize) > contentInlineSize-localStart-localEnd {
+	if !isWholeWidth && exceeds(max(0, inlineSize), contentInlineSize-localStart-localEnd) {
 		return false
 	}
 	return !es.isClosedOffBelow(blockOffset, blockExtent)
@@ -352,16 +368,16 @@ func (es *ExclusionSpace) firstNarrowingBelow(blockOffset, blockExtent float64) 
 	}
 	startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
 	for _, e := range es.exclusions {
-		if e.InlineSize <= 0 || e.BlockOffset <= blockOffset || e.BlockOffset < blockOffset+blockExtent || e.BlockOffset >= first {
+		if !exceeds(e.InlineSize, 0) || !e.startsBelow(blockOffset, blockExtent) || e.BlockOffset >= first {
 			continue
 		}
 		inlineEnd := e.InlineOffset + e.InlineSize
 		if e.Side == ExclusionInlineStart {
-			if inlineEnd > startEdge {
-				first, isClosedOff = e.BlockOffset, e.InlineOffset > endEdge
+			if exceeds(inlineEnd, startEdge) {
+				first, isClosedOff = e.BlockOffset, exceeds(e.InlineOffset, endEdge)
 			}
-		} else if e.InlineOffset < endEdge {
-			first, isClosedOff = e.BlockOffset, inlineEnd < startEdge
+		} else if exceeds(endEdge, e.InlineOffset) {
+			first, isClosedOff = e.BlockOffset, exceeds(startEdge, inlineEnd)
 		}
 	}
 	return first, isClosedOff
