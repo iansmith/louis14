@@ -166,3 +166,27 @@ func TestFontShorthandLineHeightRejected(t *testing.T) {
 		}
 	}
 }
+
+// A function after the slash is taken as written, as the line-height longhand
+// takes it: louis14 resolves or substitutes several kinds of them later, and
+// does not type them all.
+func TestFontShorthandLineHeightFunction(t *testing.T) {
+	for _, function := range []string{
+		"sibling-count()",
+		"progress(5px, 0px, 10px)",
+		"if(style(--a: 1): 2; else: 3)",
+		"--f()",
+	} {
+		got := fontLonghands(ParseInlineStyle("font: 16px/"+function+" serif", &ParserContext{}))
+		if want := ([3]string{"16px", function, "serif"}); got != want {
+			t.Errorf("font: 16px/%s serif: got %q, want %q", function, got, want)
+		}
+	}
+	styles := cascadeHTML(t, `<style>
+		#t { font: 16px/sibling-index() serif; }
+	</style><div><p></p><p></p><div id="t"></div></div>`, nil)
+	got := fontLonghands(styleByID(t, styles, "t"))
+	if want := ([3]string{"16px", "3", "serif"}); got != want {
+		t.Errorf("sibling-index() on a third child: got %q, want %q", got, want)
+	}
+}
