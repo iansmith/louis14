@@ -23,10 +23,9 @@ type ShapeResultGlyph struct {
 	CharacterIndex int
 	// Advance is the glyph's advance along the line in unsnapped pixels.
 	Advance float64
-	// xOffset is the x offset HarfBuzz gave the glyph, in pixels, until
-	// its run is committed: insertRun folds it into the advances
-	// (foldXOffsets) and clears it. The horizontal shaper leaves it zero
-	// when a feature places glyphs by themselves (placesSingleGlyphs).
+	// xOffset is the x offset the glyphs around this one gave it in
+	// shaping (contextualXOffsets), in pixels, until its run is committed:
+	// insertRun folds it into the advances (foldXOffsets) and clears it.
 	xOffset float64
 }
 
@@ -76,9 +75,9 @@ type ShapeResult struct {
 // before is lost. HarfBuzz gives a kerning pair as such an offset when it
 // applies the kern table (half the kern on each glyph), which it does to
 // Liberation Serif's " A" when the text also holds a character the font
-// lacks. Every glyph's place and the run's width are unchanged. Text
-// shaped with a feature that places single glyphs has no offsets to fold
-// (placesSingleGlyphs).
+// lacks. Every glyph's place and the run's width are unchanged. An offset
+// a glyph has by itself is not among these: paint applies it again
+// (contextualXOffsets).
 //
 // It runs on a committed run, so only glyphs the font keeps exchange
 // advance: a glyph that goes on to the next font takes nothing with it

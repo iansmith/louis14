@@ -76,7 +76,8 @@ func TestTextAfterFallbackRunStartsAtSameOffsetInSpan(t *testing.T) {
 
 // A glyph a feature places by itself keeps its advances: palt gives "（" a
 // shorter advance and an x offset, the same wherever the glyph stands, and
-// paint applies that offset again when it shapes a box that starts with it.
+// paint applies that offset again when it shapes a box that starts with it
+// (text.contextualXOffsets).
 func TestSinglePositioningOffsetIsNotFolded(t *testing.T) {
 	style := makeStyle("display", "block", "font-family", "Noto Sans CJK SC", "font-size", "32px", "font-feature-settings", `"palt"`)
 	font := resolveFont(style, text.DefaultFontConfig())

@@ -3,8 +3,6 @@ package text
 import (
 	"slices"
 	"testing"
-
-	"mazarin/textshape"
 )
 
 func advancesOf(glyphs []ShapeResultGlyph) []float64 {
@@ -74,27 +72,5 @@ func TestExtractShapeResultsFoldsOffsetsWithinCommittedRuns(t *testing.T) {
 	}
 	if got := result.Width; got != 7+22+20 {
 		t.Errorf("width %v, want %v", got, 7+22+20)
-	}
-}
-
-func TestPlacesSingleGlyphs(t *testing.T) {
-	feature := func(tag string, value uint32) textshape.FontFeature {
-		return textshape.FontFeature{Tag: [4]byte([]byte(tag)), Value: value}
-	}
-	for _, tc := range []struct {
-		name     string
-		features []textshape.FontFeature
-		want     bool
-	}{
-		{"none", nil, false},
-		{"kerning off", []textshape.FontFeature{feature("kern", 0)}, false},
-		{"palt", []textshape.FontFeature{feature("smcp", 1), feature("palt", 1)}, true},
-		{"halt off", []textshape.FontFeature{feature("halt", 0)}, false},
-		{"palt on then off", []textshape.FontFeature{feature("palt", 1), feature("palt", 0)}, false},
-		{"palt off, halt on", []textshape.FontFeature{feature("halt", 1), feature("palt", 0)}, true},
-	} {
-		if got := placesSingleGlyphs(tc.features); got != tc.want {
-			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
-		}
 	}
 }
