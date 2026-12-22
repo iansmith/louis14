@@ -4,6 +4,9 @@ import (
 	"image"
 	"image/color"
 	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/render"
 )
 
 // LOU-1277: an SVG <text> paints with its fill-opacity and stroke-opacity,
@@ -204,4 +207,57 @@ func TestSVGText_OpacityClipPathAndMask(t *testing.T) {
 		wantPixelWithinOne(t, img, 40, 40, svgTextHalfGreen, "clipped in, masked in")
 		wantPixel(t, img, 60, 40, canvasWhite, "clipped out, masked in")
 	})
+}
+
+// A text painted as a group is painted in the fonts it was laid out in: the
+// page's @font-face faces. Ahem's "X" fills the corner of its em square; a
+// fallback face's does not.
+func TestSVGText_OpacityInPageFontFace(t *testing.T) {
+	forEachSVGTextContent(t, `<style>@font-face { font-family: PageFace; src: url(Ahem.ttf) }</style>`,
+		`fill="green" opacity="0.5" font-family="PageFace"`, func(t *testing.T, img *image.RGBA) {
+			wantPixelWithinOne(t, img, 12, 12, svgTextHalfGreen, "the em square's corner")
+		})
+}
+
+// svgTextHalfBlue is gutterTestBlue at alpha 0.5 over white.
+var svgTextHalfBlue = color.RGBA{128, 128, 255, 255}
+
+// A text painted as a group keeps its ::selection paint, and the group holds
+// the ::selection text shadows: the 20px "X" at (10,10) is selected, and its
+// shadow is 60 to its right.
+func TestSVGText_OpacitySelected(t *testing.T) {
+	for _, c := range svgTextContents {
+		t.Run(c.name, func(t *testing.T) {
+			doc := render.ParsePage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}
+text::selection, tspan::selection { fill: blue; text-shadow: 60px 0 blue }</style>
+<svg width="120" height="120"><text id="t" x="10" y="26" style="font:20px Ahem" fill="green" opacity="0.5">`+c.content+`</text></svg>`)
+			node := doc.Root.ElementByID("t").Children[0]
+			for node.Type != html.TextNode {
+				node = node.Children[0]
+			}
+			doc.Selection = &html.Range{StartContainer: node, StartOffset: 0, EndContainer: node, EndOffset: 1}
+			img, _ := render.RenderDocument(t, doc, 120, 120, render.WithEditingState())
+			wantPixelWithinOne(t, img, 20, 20, svgTextHalfBlue, "the selected glyph")
+			wantPixelWithinOne(t, img, 80, 20, svgTextHalfBlue, "the selection's text shadow")
+			wantPixel(t, img, 50, 20, canvasWhite, "between the glyph and its shadow")
+		})
+	}
+}
+
+// Text in a <clipPath> clips with its glyphs alone, whatever its fill:
+// PrepareSvgPaints fills clip-path content in opaque black and does not
+// stroke it (core/paint/text_painter.cc:239-244 @ a9f50e52).
+func TestSVGText_ClipPathContentIgnoresPaint(t *testing.T) {
+	for _, paint := range []string{`fill-opacity="0"`, `fill="none"`, `fill="url(#missing)"`, `fill="green" stroke="green" stroke-width="20"`} {
+		for _, c := range svgTextContents {
+			t.Run(paint+" "+c.name, func(t *testing.T) {
+				img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}</style>
+<div style="width:120px;height:120px;background:green;clip-path:url(#c)"></div>
+<svg width="0" height="0"><clipPath id="c"><text x="10" y="58" style="font:60px Ahem" `+paint+`>`+c.content+`</text></clipPath></svg>`, 120, 120)
+				wantPixel(t, img, 40, 40, canvasGreen, "inside the glyph")
+				wantPixel(t, img, 5, 40, canvasWhite, "left of the glyph")
+				wantPixel(t, img, 80, 40, canvasWhite, "right of the glyph")
+			})
+		}
+	}
 }
