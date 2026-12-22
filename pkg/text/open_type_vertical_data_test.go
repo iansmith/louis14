@@ -336,3 +336,56 @@ func TestShapeUprightVertical_GlyphOffset(t *testing.T) {
 		}
 	}
 }
+
+// TestHarfBuzzFace_VerticalTranslationFromVmtx (LOU-1300): a font with vmtx
+// and no VORG takes the top of the glyph's bounds, rounded out to whole
+// pixels as SkFontGetBoundsForGlyph does for a font without subpixel
+// positioning (platform/fonts/skia/skia_text_metrics.cc:144-154 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), minus the top side bearing.
+// MPLUS1-Regular_without-cmap14-subset.ttf (WPT css-fonts resource, upem
+// 1000) has two glyphs: glyph 1 with yMax 572 and a top side bearing of 308
+// (the bare one after vmtx's single long metric), and an empty glyph 0 with
+// a top side bearing of -427, whose bounds are empty. Table facts from an
+// independent sfnt read of the file. At 20px: floor(-11.44) - 6.16, and
+// 0 + 8.54.
+func TestHarfBuzzFace_VerticalTranslationFromVmtx(t *testing.T) {
+	path := filepath.Join("..", "visualtest", "testdata", "wpt-css3", "css-fonts", "resources", "vs", "MPLUS1-Regular_without-cmap14-subset.ttf")
+	face := fontPlatformData{fontPath: path, size: 20}.GetHarfBuzzFace()
+	vd := face.VerticalData()
+	if !vd.HasVerticalMetrics() || vd.HasVORG() {
+		t.Fatalf("fixture: HasVerticalMetrics, HasVORG = %v, %v; want true, false", vd.HasVerticalMetrics(), vd.HasVORG())
+	}
+	for _, tc := range []struct {
+		glyph Glyph
+		want  float64
+	}{{1, -18.16}, {0, 8.54}} {
+		if _, y := vd.GetVerticalTranslationsForGlyph(tc.glyph, face.glyphBoundsY(vd)); math.Abs(y-tc.want) > 1e-9 {
+			t.Errorf("glyph %d: translation y = %v, want %v", tc.glyph, y, tc.want)
+		}
+	}
+}
+
+// TestShapeUprightVertical_UnshapedGlyphOffset (LOU-1300): a .notdef glyph
+// louis14 makes itself, for a character outside its font's unicode-range or
+// of a font that cannot be opened, is still offset by its font's vertical
+// origin: Ahem's ascent, 16px at 20px, or the ascent FontAscentFromFont
+// gives for a font that cannot be opened.
+func TestShapeUprightVertical_UnshapedGlyphOffset(t *testing.T) {
+	const missing = "/nonexistent/LOU1300-missing.ttf"
+	shape := shapeRangeWith("a", false, uprightVerticalGlyphShaper(20, nil))
+	for _, tc := range []struct {
+		name string
+		font FontDataForRangeSet
+		want float64
+	}{
+		{"outside the unicode-range", FontDataForRangeSet{fontPath: DefaultFontConfig().Ahem, ranges: []css.UnicodeRange{{From: 'A', To: 'Z'}}}, 16},
+		{"unopenable font", FontDataForRangeSet{fontPath: missing}, FontAscentFromFont(20, missing, nil)},
+	} {
+		if tc.want <= 0 {
+			t.Fatalf("%s: fixture: want an ascent > 0, got %v", tc.name, tc.want)
+		}
+		if glyphs, _ := shape(tc.font, 0, 1); len(glyphs) != 1 || glyphs[0].OffsetY != tc.want {
+			t.Errorf("%s: glyphs = %+v, want one with OffsetY %v", tc.name, glyphs, tc.want)
+		}
+	}
+}
