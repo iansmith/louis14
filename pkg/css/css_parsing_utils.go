@@ -1447,3 +1447,141 @@ func ConsumeIdent(stream *CSSParserTokenStream) (id string, ok bool) {
 	}
 	return asciiToLower(stream.ConsumeIncludingWhitespace().Value()), true
 }
+
+// ConsumeLengthOrPercent mirrors blink::css_parsing_utils::
+// ConsumeLengthOrPercent (css_parsing_utils.cc:1458-1492 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for a style sheet in standards
+// mode: a length, a percentage, or a math function of the two.
+func ConsumeLengthOrPercent(stream *CSSParserTokenStream, valueRange CSSPrimitiveValueRange) CSSPrimitiveValue {
+	switch stream.Peek().GetType() {
+	case DimensionToken, NumberToken:
+		return ConsumeLength(stream, valueRange)
+	case PercentageToken:
+		return ConsumePercent(stream, valueRange)
+	}
+	isLengthOrPercent := func(v *CSSMathFunctionValue) bool {
+		switch v.Category() {
+		case CalcLength, CalcPercent, CalcLengthFunction:
+			return true
+		}
+		return false
+	}
+	if value := consumeMathFunction(stream, valueRange, true, isLengthOrPercent); value != nil {
+		return value
+	}
+	return nil
+}
+
+// consumeString mirrors blink::css_parsing_utils::ConsumeStringAsString
+// (css_parsing_utils.cc:1810-1816 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeString(stream *CSSParserTokenStream) (string, bool) {
+	if stream.Peek().GetType() != StringToken {
+		return "", false
+	}
+	return stream.ConsumeIncludingWhitespace().Value(), true
+}
+
+// consumeHyphenateLimitChars mirrors ConsumeHyphenateLimitChars
+// (css_parsing_utils.cc:8214-8237 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): one to three of
+// `auto | <integer [1,∞]>`.
+func consumeHyphenateLimitChars(stream *CSSParserTokenStream) []string {
+	var list []string
+	for !stream.AtEnd() && len(list) < 3 {
+		if value := ConsumeInteger(stream, 1); value != nil {
+			list = append(list, value.CssText())
+			continue
+		}
+		if ConsumeIfIdent(stream, "auto") {
+			list = append(list, "auto")
+			continue
+		}
+		break
+	}
+	return list
+}
+
+// consumeTextFit mirrors ConsumeTextFit (css_parsing_utils.cc:10087-10119 @
+// feb46ee808abee961e9321277b70b55697d3f8ad):
+// `[none | grow | shrink] [consistent | per-line | per-line-all]?
+// <percentage [0,∞]>?`.
+func consumeTextFit(stream *CSSParserTokenStream) []string {
+	consumeOneOf := func(keywords ...string) (string, bool) {
+		for _, keyword := range keywords {
+			if ConsumeIfIdent(stream, keyword) {
+				return keyword, true
+			}
+		}
+		return "", false
+	}
+	fitType, ok := consumeOneOf(string(TextFitNone), string(TextFitGrow), string(TextFitShrink))
+	if !ok {
+		return nil
+	}
+	list := []string{fitType}
+	if target, ok := consumeOneOf(string(TextFitConsistent), string(TextFitPerLine), string(TextFitPerLineAll)); ok {
+		list = append(list, target)
+	}
+	if percent := ConsumePercent(stream, ValueRangeNonNegative); percent != nil {
+		list = append(list, percent.CssText())
+	}
+	return list
+}
+
+// maxLanguageOverrideLength is kMaxLanguageOverrideLength
+// (css_parsing_utils.cc:134 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+const maxLanguageOverrideLength = 4
+
+// parseFontLanguageOverrideString mirrors ParseFontLanguageOverrideString
+// (css_parsing_utils.cc:6681-6719 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): one to four ASCII characters,
+// trailing spaces stripped.
+func parseFontLanguageOverrideString(stream *CSSParserTokenStream) (string, bool) {
+	languageOverride, ok := consumeString(stream)
+	// Blink counts UTF-16 units; a string of non-ASCII is rejected either way.
+	if !ok || len([]rune(languageOverride)) > maxLanguageOverrideLength {
+		return "", false
+	}
+	languageOverride = strings.TrimRight(languageOverride, cssWhitespace)
+	if languageOverride == "" || strings.ContainsFunc(languageOverride, func(r rune) bool { return r > 0x7f }) {
+		return "", false
+	}
+	return languageOverride, true
+}
+
+// consumeFontVariationTag mirrors ConsumeFontVariationTag (core/css/
+// properties/longhands/longhands_custom.cc:4904-4937 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a tag of four characters from
+// U+0020 to U+007E, then a <number>.
+func consumeFontVariationTag(stream *CSSParserTokenStream) (tag string, value CSSPrimitiveValue, ok bool) {
+	tag, ok = consumeString(stream)
+	const tagNameLength = 4
+	if !ok || len(tag) != tagNameLength ||
+		strings.ContainsFunc(tag, func(r rune) bool { return r < 0x20 || r > 0x7e }) {
+		return "", nil, false
+	}
+	value = ConsumeNumber(stream, ValueRangeAll)
+	return tag, value, value != nil
+}
+
+// fontVariationTag is one consumed `<string> <number>`.
+type fontVariationTag struct {
+	tag   string
+	value CSSPrimitiveValue
+}
+
+// consumeFontVariationList consumes `[<string> <number>]#`
+// (ConsumeCommaSeparatedList over ConsumeFontVariationTag).
+func consumeFontVariationList(stream *CSSParserTokenStream) ([]fontVariationTag, bool) {
+	var list []fontVariationTag
+	for {
+		tag, value, ok := consumeFontVariationTag(stream)
+		if !ok {
+			return nil, false
+		}
+		list = append(list, fontVariationTag{tag, value})
+		if !ConsumeCommaIncludingWhitespace(stream) {
+			return list, true
+		}
+	}
+}

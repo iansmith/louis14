@@ -84,6 +84,16 @@ func TestOutlineWidth_InheritsComputedLength(t *testing.T) {
 	}
 }
 
+// TestComputedLength_MathFunctionBesideAValue: a math function computes to px
+// also when a unitless value follows it, the whole having a single px
+// dimension.
+func TestComputedLength_MathFunctionBesideAValue(t *testing.T) {
+	styles := cascadeHTML(t, `<table id="t" style="border-spacing: calc(1 * 4px) 0"></table>`, nil)
+	if got, _ := styleByID(t, styles, "t").Get("border-spacing"); got != "4px 0" {
+		t.Errorf("border-spacing = %q, want %q", got, "4px 0")
+	}
+}
+
 // TestTabSize_InheritsComputedLength: tab-size is inherited and computes a
 // length to px at style build, so a 32px child of a 16px `tab-size: 2em`
 // parent inherits 32px rather than re-resolving 2em against its own font.

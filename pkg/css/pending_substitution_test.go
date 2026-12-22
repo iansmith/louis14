@@ -207,6 +207,15 @@ func TestPendingSubstitutionRound3(t *testing.T) {
 	}
 }
 
+func assertNoPendingSubstitution(t *testing.T, where string, s *Style) {
+	t.Helper()
+	for property, value := range s.Properties {
+		if _, _, pending := parsePendingSubstitution(value); pending {
+			t.Errorf("%s: %s is left as %q", where, property, value)
+		}
+	}
+}
+
 // TestPendingSubstitutionNeverEscapes: a pending-substitution value never
 // reaches a computed style, from rules, @keyframes or pseudo-elements.
 func TestPendingSubstitutionNeverEscapes(t *testing.T) {
@@ -217,20 +226,13 @@ func TestPendingSubstitutionNeverEscapes(t *testing.T) {
 	styles := ApplyStylesToDocument(doc, 800, 600)
 	sheets := ParseDocumentStylesheets(doc)
 	for n, st := range styles {
-		check := func(where string, s *Style) {
-			for k, v := range s.Properties {
-				if _, _, pending := parsePendingSubstitution(v); pending {
-					t.Errorf("%s keeps a pending value in %s", where, k)
-				}
-			}
-		}
-		check("<"+n.TagName+">", st)
+		assertNoPendingSubstitution(t, "<"+n.TagName+">", st)
 		if id, _ := n.GetAttribute("id"); id == "t" {
 			if got, _ := st.Get("margin-left"); got != "3px" {
 				t.Errorf("@keyframes margin:var(--m): margin-left = %q, want 3px", got)
 			}
 			sel := ComputeHighlightPseudoElementStyle(n, "selection", sheets, 800, 600, nil, st)
-			check("::selection", sel)
+			assertNoPendingSubstitution(t, "::selection", sel)
 			// An own --c:inherit resolves against the originating element's
 			// custom properties.
 			if got, _ := sel.Get("background-color"); got != "green" {

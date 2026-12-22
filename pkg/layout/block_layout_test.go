@@ -23,7 +23,7 @@ func makeNode(tag string, children ...*html.Node) *html.Node {
 func makeStyle(props ...string) *css.Style {
 	s := css.NewStyle()
 	for i := 0; i+1 < len(props); i += 2 {
-		s.Properties[props[i]] = props[i+1]
+		s.Set(props[i], props[i+1])
 	}
 	return s
 }

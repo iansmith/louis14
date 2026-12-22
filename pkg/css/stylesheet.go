@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -3361,7 +3362,11 @@ var supportedCSSProperties = map[string]struct{}{
 	"text-decoration-skip-ink": {},
 	"text-emphasis":            {}, "text-emphasis-color": {}, "text-emphasis-style": {}, "text-emphasis-position": {},
 	"text-indent": {}, "text-transform": {}, "text-shadow": {}, "text-overflow": {},
-	"white-space": {}, "word-break": {}, "word-wrap": {}, "overflow-wrap": {},
+	"text-justify": {}, "text-autospace": {}, "text-spacing-trim": {}, "text-fit": {},
+	"hyphenate-character": {}, "hyphenate-limit-chars": {}, "tab-size": {},
+	"font-language-override": {}, "font-variation-settings": {},
+	"white-space": {}, "white-space-collapse": {}, "text-wrap": {},
+	"text-wrap-mode": {}, "text-wrap-style": {}, "word-break": {}, "word-wrap": {}, "overflow-wrap": {},
 	"writing-mode": {}, "direction": {}, "unicode-bidi": {},
 	// Layout
 	"display":              {},
@@ -4637,6 +4642,86 @@ func declarationKeys(property string) []string {
 	return keys
 }
 
+// DeclarationOrderMatters reports whether, of one block's declarations of
+// the properties a and b, the later can decide a longhand's value: they
+// store a longhand in common (`all` standing for every longhand it covers),
+// or one stores a logical longhand and the other a physical one of its group.
+// A block of longhands reorders for the second alone
+// (MutableCSSPropertyValueSet::FindInsertionPointForID,
+// core/css/css_property_value_set.cc:563-585 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the first is for blocks that
+// store a shorthand whole.
+func DeclarationOrderMatters(a, b string) bool {
+	bKeys := declarationKeys(b)
+	return slices.ContainsFunc(declarationKeys(a), func(x string) bool {
+		return slices.ContainsFunc(bKeys, func(y string) bool {
+			return x == y || x == "all" && allShorthandCovers(y) || y == "all" && allShorthandCovers(x) ||
+				inSameLogicalGroupWithDifferentMappingLogic(x, y)
+		})
+	})
+}
+
+// inSameLogicalGroupWithDifferentMappingLogic reports whether, of the
+// declaration keys a and b, one stores a logical longhand and the other a
+// physical longhand of its group, on any side or axis
+// (CSSProperty::IsInSameLogicalPropertyGroupWithDifferentMappingLogic,
+// core/css/properties/css_property.h:179 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func inSameLogicalGroupWithDifferentMappingLogic(a, b string) bool {
+	if logicalLonghandStorageKeys[a] == "" {
+		a, b = b, a
+	}
+	name, ok := logicalLonghandStorageKeys[a]
+	if !ok {
+		return false
+	}
+	// The inline sides reach all four physical ones over the writing modes
+	// below, the block sides only two, so a block side is looked up as the
+	// inline one.
+	name = strings.Replace(name, "-block-", "-inline-", 1)
+	for _, wm := range []string{"horizontal-tb", "vertical-rl"} {
+		for _, rtl := range []bool{false, true} {
+			if physicalLonghandFor(name, wm, rtl) == b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CompareKeyframePriority orders the properties of one keyframe by which
+// wins where they set the same longhand, the winner greater: a longhand over
+// a shorthand, a physical property over a logical one, a shorthand of fewer
+// longhands over one of more (PropertyResolver::HasLowerPriority,
+// core/animation/string_keyframe.cc:390-409 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Of two shorthands equal in
+// these the one of the earlier name is greater (Web Animations 1, computing
+// keyframes; Blink leaves them in a hash map's order); longhands order by
+// name. `all`, the shorthand of most longhands, is least.
+func CompareKeyframePriority(a, b string) int {
+	rank := func(property string) (tier, expansion int) {
+		property = ResolveCSSPropertyID(property)
+		if property == "all" { // Not in shorthandLonghands.
+			return -1, 0
+		}
+		keys := declarationKeys(property)
+		if len(keys) == 1 {
+			tier += 2
+		}
+		if logicalLonghandStorageKeys[keys[0]] == "" {
+			tier++
+		}
+		return tier, len(keys)
+	}
+	aTier, aExpansion := rank(a)
+	bTier, bExpansion := rank(b)
+	byName := cmp.Compare(a, b)
+	if aExpansion > 1 {
+		byName = -byName
+	}
+	return cmp.Or(cmp.Compare(aTier, bTier), cmp.Compare(bExpansion, aExpansion), byName)
+}
+
 // RemoveDeclaration drops what a declaration of property sets: property
 // itself (a var() shorthand stored whole), and its declarationKeys.
 func (d *DeclarationResult) RemoveDeclaration(property string) {
@@ -4664,6 +4749,9 @@ func (d *DeclarationResult) Value(property string) (string, bool) {
 			return "", true
 		}
 		return v, true
+	}
+	if isWrappingShorthand(property) {
+		return d.wrappingShorthandValue(property), true
 	}
 	if _, ok := shorthandLonghands[property]; ok {
 		return d.serializeShorthand(property), true
@@ -5022,8 +5110,8 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		expandShorthand(style, property, value)
 
 		// Copy all expanded properties to declarations, validating each.
-		for k, v := range style.Properties {
-			v, ok := validateDeclaredLonghand(k, v)
+		for _, k := range expandedDeclarationKeys(style, property) {
+			v, ok := validateDeclaredLonghand(k, style.Properties[k])
 			if !ok {
 				continue
 			}
@@ -5041,6 +5129,27 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 	}
 
 	return result
+}
+
+// expandedDeclarationKeys lists the keys expandShorthand set on style for
+// property: its declarationKeys among them, in the order a block serializes
+// them, then any other, sorted.
+func expandedDeclarationKeys(style *Style, property string) []string {
+	keys := make([]string, 0, len(style.Properties))
+	for _, key := range declarationKeys(property) {
+		if _, set := style.Properties[key]; set {
+			keys = append(keys, key)
+		}
+	}
+	if known := len(keys); known < len(style.Properties) {
+		for key := range style.Properties {
+			if !slices.Contains(keys[:known], key) {
+				keys = append(keys, key)
+			}
+		}
+		slices.Sort(keys[known:])
+	}
+	return keys
 }
 
 // isLengthProperty returns true for CSS properties that expect length values
@@ -5079,6 +5188,11 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		value = strings.TrimSpace(value)
 		return value, isDeferredOrCSSWideValue(value) || strings.EqualFold(value, "auto") ||
 			isQuotedStringValue(value) && CSSStringValue(value) != value
+	case longhandValueParsers[prop].parse != nil:
+		if isDeferredOrCSSWideValue(value) {
+			return value, true
+		}
+		return parseDeclaredLonghand(prop, value)
 	case keywordPropertyValues[prop] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true

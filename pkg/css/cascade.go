@@ -746,17 +746,26 @@ type revertLayerResolver struct {
 	// sawVar is true once a declaration with a var() was applied to a
 	// property that is not a custom one.
 	sawVar bool
-	// substituted holds, for each property whose var()
-	// resolveSubstitutedKeywords replaced by the keyword it yielded, the
-	// declarations replaced, from the one that won down the layers.
-	substituted map[string][]substitutedVar
+	// node is the element attr() reads its attributes from, a
+	// pseudo-element's originating one
+	// (StyleCascade::ResolveAttrInto's GetUltimateOriginatingElementOrSelf,
+	// core/css/resolver/style_cascade.cc:2424 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2470 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	node *html.Node
+	// substituted holds, for each property a declaration with a var() won,
+	// that declaration as it was before resolveSubstitutedKeywords and the
+	// keyword passes replaced any of them.
+	substituted map[string]substitutedVar
 }
 
-// substitutedVar is a declared value with a var(), and for one with counter
-// style names what recordNameScope had recorded for them, under its key;
+// substitutedVar is a declared value with a var(), with the entry deferred
+// held for it, the zero one when there was none, and for a value with counter style
+// names what recordNameScope had recorded for them, under its key;
 // treeOrderKey is empty when there is no record.
 type substitutedVar struct {
 	value                   string
+	deferred                deferredRevertLayer
 	treeOrderKey, treeOrder string
 }
 
@@ -843,16 +852,47 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 			delete(r.deferred, key)
 		}
 	}
+	r.recordVarDeclarations()
 	// Each round resolves what the one before went back to, at least one
 	// layer further down.
-	resolvePendingSubstitutions(r.style, parent)
-	if !r.sawVar {
-		return
-	}
+	r.resolvePendingSubstitutions(parent)
 	// The custom properties are the same in every round.
 	var lookup *Style
-	for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer, &lookup); round++ {
-		resolvePendingSubstitutions(r.style, parent)
+	if r.sawVar {
+		for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer, &lookup); round++ {
+			r.resolvePendingSubstitutions(parent)
+		}
+	}
+	r.parseSubstitutedLonghands(parent, lookup)
+}
+
+// parseSubstitutedLonghands parses what var() and attr() give each longhand
+// of longhandValueParsers, which no parser could check before: a
+// substitution that fails, or a value that does not parse, leaves the
+// property unset
+// (StyleCascade::Resolve, core/css/resolver/style_cascade.cc:372-374 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *revertLayerResolver) parseSubstitutedLonghands(parent, lookup *Style) {
+	s := r.style
+	for property := range longhandValueParsers {
+		value, ok := s.Properties[property]
+		if !ok || !containsVarFunction(value) && !containsAttrFunction(value) {
+			continue
+		}
+		if lookup == nil {
+			lookup = computedSubstitutionLookup(s, parent)
+		}
+		computed := "unset"
+		if resolved, failed := substituteDeclaredValue(lookup, r.node, value); !failed {
+			// An attr() fallback can yield a CSS-wide keyword, which the
+			// keyword pass that follows resolves.
+			if keyword, wide := cssWideKeyword(resolved); wide {
+				computed = keyword
+			} else if parsed, ok := parseDeclaredLonghand(property, resolved); ok {
+				computed = parsed
+			}
+		}
+		s.Properties[property] = computed
 	}
 }
 
@@ -866,9 +906,8 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 			continue
 		}
 		d, deferred := r.deferred[prop]
-		hasVar := containsVarFunction(value)
 		keyword := ""
-		if hasVar {
+		if containsVarFunction(value) {
 			if !mayYieldCSSWideKeyword(value, s, parent, nil) {
 				continue
 			}
@@ -887,18 +926,6 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		// nil for a property with no scoped names, which has no record of
 		// their tree order to keep in step.
 		name := treeScopedNameOf(prop)
-		if hasVar {
-			if r.substituted == nil {
-				r.substituted = make(map[string][]substitutedVar)
-			}
-			replaced := substitutedVar{value: value}
-			if s.counterStyleNameScope(prop) != nil {
-				if treeOrder, ok := s.Properties[name.treeOrderKey]; ok {
-					replaced.treeOrderKey, replaced.treeOrder = name.treeOrderKey, treeOrder
-				}
-			}
-			r.substituted[prop] = append(r.substituted[prop], replaced)
-		}
 		s.Properties[prop] = keyword
 		if keyword != "revert-layer" {
 			if name != nil {
@@ -1019,44 +1046,101 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 	return lookup
 }
 
-// restoreAnimatedSubstitutions runs once the animations are applied. A
-// var() that resolveSubstitutedKeywords replaced by a keyword, the first
-// down the layers that refers to a custom property an animation now
-// animates, is put back to be
-// substituted from the animated value when the property is read, with the
-// record of its names' scope for the caller to take again: Blink has the
-// interpolations of custom properties in the cascade before it substitutes
-// (StyleCascade::ApplyInterpolationMap, core/css/resolver/
-// style_cascade.cc:859-892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// and louis14 applies animations after the cascade.
-func (r *revertLayerResolver) restoreAnimatedSubstitutions() {
-	s := r.style
-	animated := s.activeInterpolationsForAnimations
-	for prop, declarations := range r.substituted {
-		if animated[prop] {
-			continue // the animation gave the property itself a value
-		}
-		i := slices.IndexFunc(declarations, func(replaced substitutedVar) bool {
-			return slices.ContainsFunc(varReferenceNames(replaced.value), func(name string) bool { return animated[name] })
-		})
-		if i < 0 {
+// recordVarDeclarations notes each declared value with a var(), which this
+// pass or a later one may replace, for resolveAnimatedSubstitutions to put
+// back. Nothing is noted for a style with no animation-name, which
+// resolveAnimations leaves alone.
+func (r *revertLayerResolver) recordVarDeclarations() {
+	if _, animates := r.style.Properties["animation-name"]; !animates {
+		return
+	}
+	r.substituted = make(map[string]substitutedVar)
+	for prop, value := range r.style.Properties {
+		if !containsVarFunction(value) {
 			continue
 		}
-		s.Properties[prop] = declarations[i].value
-		if declarations[i].treeOrderKey != "" {
-			s.Properties[declarations[i].treeOrderKey] = declarations[i].treeOrder
+		declared := substitutedVar{value: value, deferred: r.deferred[prop]}
+		if name := treeScopedNameOf(prop); r.style.counterStyleNameScope(prop) != nil {
+			if treeOrder, ok := r.style.Properties[name.treeOrderKey]; ok {
+				declared.treeOrderKey, declared.treeOrder = name.treeOrderKey, treeOrder
+			}
 		}
+		r.substituted[prop] = declared
 	}
 }
 
-// forgetSubstitution leaves property out of restoreAnimatedSubstitutions:
+// resolveAnimatedSubstitutions runs once the animations are applied. Blink
+// has the interpolations of custom properties in the cascade before it
+// substitutes, the pending-substitution values still on their longhands
+// (StyleCascade::ApplyInterpolationMap and ResolvePendingSubstitution,
+// core/css/resolver/style_cascade.cc:859-892 and :1444 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892-925 and :1487 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and louis14 applies animations
+// after the cascade. So when one animates a custom property, each
+// declaration that won with a var() is put back, and the
+// substitution runs again with the CSS-wide keywords it yields this time.
+// Otherwise only the pending substitutions a var() shorthand in a keyframe
+// leaves are resolved. parent and lastLayer are resolveSubstitutedKeywords's.
+func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style, lastLayer allShorthandRevertSnapshot) {
+	if r.restoreAnimatedSubstitutions() {
+		r.resolveSubstitutedKeywords(parent, lastLayer)
+		// What was just replaced may hold `initial`, `unset`, `revert` or
+		// `revert-layer`. `inherit` is resolved later, as the cascade's.
+		resolveCSSWideKeywordsOf(r.style, r.substituted, r.origin, lastLayer)
+		computeLegacyKeywords(r.style, parent)
+	} else {
+		r.resolvePendingSubstitutions(parent)
+	}
+	// So may a keyframe value with no underlying value to stand in for it.
+	resolveCSSWideKeywordsOf(r.style, r.style.activeInterpolationsForAnimations, r.origin, lastLayer)
+}
+
+// restoreAnimatedSubstitutions reports whether an animation animates a
+// custom property. If so it puts each declaration that won back on its
+// property, emptying substituted: any var() may read that custom property,
+// directly or through another.
+func (r *revertLayerResolver) restoreAnimatedSubstitutions() bool {
+	s := r.style
+	animated := s.activeInterpolationsForAnimations
+	if !namesCustomProperty(animated) {
+		return false
+	}
+	substituted := r.substituted
+	r.substituted = nil
+	for prop, winner := range substituted {
+		if animated[prop] {
+			continue // the animation gave the property itself a value
+		}
+		s.Properties[prop] = winner.value
+		if winner.deferred.value != "" {
+			r.deferred[prop] = winner.deferred
+		}
+		if winner.treeOrderKey != "" {
+			s.Properties[winner.treeOrderKey] = winner.treeOrder
+		}
+	}
+	return true
+}
+
+// namesCustomProperty reports whether properties holds a custom property.
+func namesCustomProperty(properties map[string]bool) bool {
+	for property := range properties {
+		if strings.HasPrefix(property, "--") {
+			return true
+		}
+	}
+	return false
+}
+
+// forgetSubstitution leaves property out of resolveAnimatedSubstitutions:
 // a declaration above the author's has set it since.
 func (r *revertLayerResolver) forgetSubstitution(property string) {
 	delete(r.substituted, property)
 }
 
-func newRevertLayerResolver(style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
+func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
 	return &revertLayerResolver{
+		node:   node,
 		style:  style,
 		origin: origin,
 		starts: map[cascadeLayerKey]allShorthandRevertSnapshot{},
@@ -1250,7 +1334,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// `all` would expand to) silently drop, preserving user-browsing-history
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	layers := newRevertLayerResolver(finalStyle, revertSnap)
+	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
 	applyRules := func(rules []Rule, important bool, rank int8) {
 		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
@@ -1376,10 +1460,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	}
 	applyCSSAnimations(finalStyle, parent, anims, importantProps, localTimes)
 	if len(anims) > 0 {
-		layers.restoreAnimatedSubstitutions()
+		layers.resolveAnimatedSubstitutions(parent, layerSnap)
 		collector.takeCounterStyleNameScopes(finalStyle)
-		// A var() shorthand in a keyframe leaves pending longhands.
-		resolvePendingSubstitutions(finalStyle, parent)
 	}
 	if timeline != nil {
 		recordDisplayedStyle(node, baseDisplayNone, finalStyle.GetDisplay() == DisplayNone)
@@ -1515,20 +1597,26 @@ func resolveAttrReferences(node *html.Node, style *Style) {
 //
 // Resolution rules (CSS Values 5 §11.5):
 //  1. Read the attribute from the element.
-//  2. If absent → use fallback. If fallback absent → property becomes invalid (leave as-is).
+//  2. If absent → use fallback.
 //  3. If present → try to parse as the specified type. Success → substitute.
-//     Failure → use fallback. If fallback absent → property becomes invalid (leave as-is).
+//     Failure → use fallback.
 //
-// Returns the value with attr() calls substituted. If any attr() cannot be
-// resolved (absent attribute + no fallback), the original token is left in place
-// so the property becomes invalid at computed-value time (IACVT-like behavior).
+// Returns the value with attr() calls substituted. An attr() that fails with
+// no fallback is cut from the value. Blink instead takes an empty string for
+// one with no type, and makes the declaration invalid for one with a type
+// (StyleCascade::ResolveAttrInto, core/css/resolver/style_cascade.cc:2482-2500
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2531-2550 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func resolveAttrInValue(value string, node *html.Node) string {
-	for iter := 0; iter < 20; iter++ {
+	// Nothing before scanned is left to resolve.
+	scanned := 0
+	for {
 		// Find the next "attr(" occurrence.
-		idx := indexAttrFunction(value)
+		idx := indexAttrFunction(value[scanned:])
 		if idx < 0 {
 			break
 		}
+		idx += scanned
 		// Find the matching closing paren.
 		openParen := idx + 4
 		closeIdx := matchClosingParen(value, openParen)
@@ -1553,50 +1641,39 @@ func resolveAttrInValue(value string, node *html.Node) string {
 			substituted, ok = resolveAttrTyped(attrVal, attrType)
 		}
 		if !ok {
-			// Attribute absent or failed type parse → try fallback.
-			if fallbackRaw == "" {
-				// No fallback: leave the attr() in place so the property is
-				// treated as invalid (the caller can see attr() remained).
-				// Advance past this token to avoid infinite loop.
-				value = value[:idx] + value[closeIdx+1:]
-				continue
-			}
-			substituted = strings.TrimSpace(fallbackRaw)
+			// Attribute absent or failed type parse → the fallback,
+			// empty where there is none.
+			substituted = fallbackRaw
 		}
 
-		// Reconstruct the value with the substitution.
-		var sb strings.Builder
-		sb.WriteString(value[:idx])
-		sb.WriteString(substituted)
-		sb.WriteString(value[closeIdx+1:])
-		value = sb.String()
+		// A fallback is scanned for its own attr(); an attribute's text is
+		// not, and a quote in it must not open a string for the scan.
+		scanned = idx
+		if ok {
+			scanned += len(substituted)
+		}
+		value = value[:idx] + substituted + value[closeIdx+1:]
 	}
 	return value
 }
 
-// indexAttrFunction returns the byte index of the first "attr(" (case-insensitive)
-// in s that is NOT immediately preceded by an ident-continue byte (word boundary),
-// or -1 if not found.
+// indexAttrFunction returns the byte index of the first "attr(" (ASCII
+// case-insensitive) in s that is a function token: outside every string and
+// escape, and not the end of a longer name. -1 if none.
 func indexAttrFunction(s string) int {
-	lower := strings.ToLower(s)
-	start := 0
-	for {
-		i := strings.Index(lower[start:], "attr(")
-		if i < 0 {
-			return -1
-		}
-		absIdx := start + i
-		// Word boundary check: byte before 'a' must not be ident-continue.
-		if absIdx > 0 {
-			prev := s[absIdx-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
-				(prev >= '0' && prev <= '9') || prev == '_' || prev == '-' || prev >= 0x80 {
-				start = absIdx + 5
-				continue
-			}
-		}
-		return absIdx
+	const attr = "attr("
+	if !containsFoldASCII(s, attr) {
+		return -1
 	}
+	idx := -1
+	walkBlocks(s, func(i int, _ blockState) bool {
+		if i+len(attr) > len(s) || !strings.EqualFold(s[i:i+len(attr)], attr) || i > 0 && isNameCodePoint(s[i-1]) {
+			return true
+		}
+		idx = i
+		return false
+	})
+	return idx
 }
 
 // parseAttrArgs parses the inner content of attr(…): returns the attribute
@@ -2333,7 +2410,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// — the inheritance-only initialisation above is the closest analog —
 	// so this snapshot is the inherited-only baseline.
 	pseudoOriginSnap := snapshotForAllRevert(finalStyle)
-	layers := newRevertLayerResolver(finalStyle, pseudoOriginSnap)
+	layers := newRevertLayerResolver(node, finalStyle, pseudoOriginSnap)
 
 	// Apply rules in order (normal declarations first). Within a rule, `all`
 	// runs before sibling longhand declarations so author idiom
@@ -2471,9 +2548,8 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// pseudo-element's computed style (same cascade position as for elements).
 	if anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle))); len(anims) > 0 {
 		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
-		layers.restoreAnimatedSubstitutions()
+		layers.resolveAnimatedSubstitutions(pendingParent, pseudoLayerSnap)
 		collector.takeCounterStyleNameScopes(finalStyle)
-		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}
 
 	// An animated declaration may itself be the `inherit` keyword (e.g.
@@ -2603,6 +2679,7 @@ func markerAllowedProperty(name string) bool {
 	switch name {
 	case "color", "direction", "font", "content",
 		"text-combine-upright", "unicode-bidi", "white-space",
+		"white-space-collapse", "text-wrap-mode", "text-wrap-style",
 		"letter-spacing", "word-spacing", "line-height",
 		"text-shadow", "text-transform", "animation", "transition",
 		"hyphens", "overflow-wrap", "tab-size", "word-break",
@@ -3604,7 +3681,7 @@ var isVarDeferredShorthand = map[string]bool{
 	"border-right": true, "border-bottom": true, "border-left": true,
 	"border-width": true, "border-style": true, "border-color": true,
 	"font": true, "font-variant": true, "flex": true, "flex-flow": true, "list-style": true,
-	"gap": true, "grid-area": true, "grid-row": true,
+	"gap": true, "grid-area": true, "grid-row": true, "white-space": true, "text-wrap": true,
 	"grid-column": true, "grid-template": true, "grid": true, "background": true,
 }
 
@@ -3645,7 +3722,8 @@ func parsePendingSubstitution(v string) (shorthand, value string, ok bool) {
 // applied like a declared one. When the value is invalid at computed-value
 // time (an unresolved or cyclic var(), or an invalid expansion), every
 // longhand is unset; a longhand a valid expansion omits is initial.
-func resolvePendingSubstitutions(style, parent *Style) {
+func (r *revertLayerResolver) resolvePendingSubstitutions(parent *Style) {
+	style := r.style
 	var lookup *Style
 	expanded := map[string]map[string]string{}
 	for prop, v := range style.Properties {
@@ -3659,7 +3737,7 @@ func resolvePendingSubstitutions(style, parent *Style) {
 		key := shorthand + "\x00" + value
 		longhands, done := expanded[key]
 		if !done {
-			longhands = expandPendingSubstitution(lookup, shorthand, value)
+			longhands = expandPendingSubstitution(lookup, r.node, shorthand, value)
 			expanded[key] = longhands
 		}
 		lv, set := longhands[prop]
@@ -3706,12 +3784,26 @@ func substitutionLookup(style, parent *Style) *Style {
 	return lookup
 }
 
+// substituteDeclaredValue substitutes var() and env() from lookup, then
+// attr() from node's attributes, in a declared value that is parsed
+// afterwards, as StyleCascade::ResolveTokensInto does all three
+// (core/css/resolver/style_cascade.cc:1665-1694 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1703-1732 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). failed is substituteVarAndEnv's.
+func substituteDeclaredValue(lookup *Style, node *html.Node, value string) (resolved string, failed bool) {
+	resolved, failed = lookup.substituteVarAndEnv(value)
+	if node != nil && node.Type == html.ElementNode {
+		resolved = resolveAttrInValue(resolved, node)
+	}
+	return resolved, failed
+}
+
 // expandPendingSubstitution substitutes and expands one shorthand value
 // into its longhands' values, nil when it is invalid at computed-value time:
 // a var() that fails to resolve or stays unresolved (a cycle), a value the
 // shorthand rejects, or a longhand a declared value would reject.
-func expandPendingSubstitution(lookup *Style, shorthand, value string) map[string]string {
-	resolved, failed := lookup.substituteVarAndEnv(value)
+func expandPendingSubstitution(lookup *Style, node *html.Node, shorthand, value string) map[string]string {
+	resolved, failed := substituteDeclaredValue(lookup, node, value)
 	if failed || containsVarFunction(resolved) {
 		return nil
 	}
@@ -3758,7 +3850,7 @@ var computedLengthProperties = []struct {
 }{
 	{"outline-offset", convertOutlineOffset},
 	{"outline-width", ClampLineWidth},
-	{"tab-size", nil},
+	{"tab-size", func(px float64) float64 { return math.Max(px, 0) }},
 	{"text-indent", nil},
 	{"text-underline-offset", nil},
 	{"border-spacing", nil},
@@ -3769,12 +3861,17 @@ var computedLengthProperties = []struct {
 // element's own (final) font and viewport, so an inheriting child (by default
 // or through `inherit`) copies the parent's length instead of re-resolving em
 // / ex / ch against its own font (WPT css-ui/outline-008, outline-010).
-// Keywords, bare numbers (a tab-size space count, a unitless 0), unitless math
+// Keywords, bare numbers (a tab-size space count, whose math functions
+// computeLonghandValues resolves first, or a unitless 0), unitless math
 // functions (a <number>) and percentages — bare or inside a math function —
 // stay as declared: a percentage resolves at use time (text-indent against the
-// containing block, text-underline-offset against the element's own 1em).
-// Idempotent.
+// containing block, text-underline-offset against the element's own 1em). The
+// computed white-space and text-wrap are written beside their longhands here
+// too. Idempotent.
 func absolutizeComputedLengths(style *Style) {
+	// First, so that a <number> math function is not taken for a length.
+	computeLonghandValues(style)
+	materializeWrappingShorthands(style)
 	for _, p := range computedLengthProperties {
 		val, ok := style.Get(p.property)
 		if !ok {
@@ -3845,12 +3942,16 @@ func convertOutlineOffset(px float64) float64 {
 	return abs
 }
 
-// isPxLiteral reports whether val is a single px <dimension> (not a math
-// function) — a length that is already its own computed value.
+// isPxLiteral reports whether val is a single px <dimension> — a length that is
+// already its own computed value. A function, or a second component beside the
+// dimension, still has to be computed.
 func isPxLiteral(val string) bool {
-	v := strings.TrimSpace(val)
+	v := strings.Trim(val, cssWhitespace)
+	if strings.ContainsAny(v, cssWhitespace+"(") {
+		return false
+	}
 	units := dimensionUnits(v)
-	return !IsMathFunction(v) && len(units) == 1 && units[0] == "px"
+	return len(units) == 1 && units[0] == "px"
 }
 
 // applyStylesToNode recursively applies styles to a node and its children
@@ -4519,15 +4620,19 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 	}
 	// SVGTextContentElement::CollectStyleForPresentationAttribute
 	// (core/svg/svg_text_content_element.cc:276-303 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): xml:space sets the
+	// longhands of `white-space: pre` or `nowrap`.
 	if space, ok := node.GetAttribute("xml:space"); ok && node.IsSVGElement() &&
 		(node.TagName == "text" || node.TagName == "tspan" || node.TagName == "textpath") {
-		whiteSpace := WhiteSpaceNowrap
+		collapse := WhiteSpaceCollapseCollapse
 		if space == "preserve" {
-			whiteSpace = WhiteSpacePre
+			collapse = WhiteSpaceCollapsePreserve
 		}
-		if _, exists := style.Get("white-space"); !exists {
-			style.Set("white-space", string(whiteSpace))
+		if _, exists := style.Get("white-space-collapse"); !exists {
+			style.Set("white-space-collapse", string(collapse))
+		}
+		if _, exists := style.Get("text-wrap-mode"); !exists {
+			style.Set("text-wrap-mode", string(TextWrapModeNowrap))
 		}
 	}
 	for _, attr := range svgPresentationAttrs {

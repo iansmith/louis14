@@ -468,6 +468,17 @@ func (s *Style) Clone() *Style {
 }
 
 func (s *Style) Get(property string) (string, bool) {
+	// white-space and text-wrap are computed from their longhands. Callers
+	// compare white-space with its keywords, so it is GetWhiteSpace's here,
+	// and the computed value, which names both longhands where no keyword
+	// does, is the one materializeWrappingShorthands writes.
+	if isWrappingShorthand(property) {
+		value, ok := s.wrappingShorthandValue(property)
+		if ok && property == "white-space" {
+			value = string(s.GetWhiteSpace())
+		}
+		return value, ok
+	}
 	val, ok := s.Properties[property]
 	if !ok {
 		return val, ok
@@ -864,6 +875,11 @@ func (s *Style) Set(property, value string) {
 				return // Invalid: "none" mixed with other values
 			}
 		}
+	}
+	// white-space and text-wrap are stored as their longhands.
+	if isWrappingShorthand(property) {
+		expandShorthand(s, property, value)
+		return
 	}
 	s.Properties[property] = value
 }
@@ -2554,14 +2570,15 @@ func expandShorthand(style *Style, property, value string) {
 	}
 	// If value contains var(), skip shorthand expansion for most properties
 	// (var() will be resolved later when the property is read).
-	// Case-insensitive per CSS Syntax §4.3.10.
-	if containsVarFunction(value) {
-		if isVarDeferredShorthand[property] {
-			for _, lh := range shorthandLonghands[property] {
-				style.Set(storageKey(lh), pendingSubstitutionValue(property, value))
-			}
-			return
+	// Case-insensitive per CSS Syntax §4.3.10. white-space and text-wrap
+	// defer for attr() too: their longhands are only known once it is
+	// substituted.
+	if isVarDeferredShorthand[property] &&
+		(containsVarFunction(value) || isWrappingShorthand(property) && containsAttrFunction(value)) {
+		for _, lh := range shorthandLonghands[property] {
+			style.Set(storageKey(lh), pendingSubstitutionValue(property, value))
 		}
+		return
 	}
 	// CSS Values 5 §11.5: if value contains a typed attr() function, defer
 	// shorthand expansion. attr() is resolved at cascade time via
@@ -2812,6 +2829,8 @@ func expandShorthand(style *Style, property, value string) {
 				style.Set("column-height", h)
 			}
 		}
+	case "white-space", "text-wrap":
+		expandWrappingShorthand(style, property, value)
 	case "overflow":
 		// overflow shorthand: 1 or 2 values for overflow-x and overflow-y.
 		// The "overflow" remnant (GetOverflow's fallback) MUST store the full
@@ -3258,7 +3277,14 @@ var nonDefaultInitialValues = map[string]string{
 	"font-optical-sizing":     "auto",
 	"font-size-adjust":        "none",
 	"font-variant-caps":       "normal",
-	"text-wrap":               "normal",
+	"font-language-override":  "normal",
+	"font-variation-settings": "normal",
+	"hyphenate-character":     "auto",
+	"hyphenate-limit-chars":   "auto",
+	"text-autospace":          "no-autospace",
+	"text-fit":                "none",
+	"text-justify":            "auto",
+	"text-spacing-trim":       "normal",
 	"word-wrap":               "normal",
 	// The inherited longhands of the font and list-style shorthands, which a
 	// shorthand (a var() one included) sets to their initial value when its
@@ -3322,7 +3348,9 @@ var nonDefaultInitialValues = map[string]string{
 	"text-shadow":                 "none",          // :6385
 	"text-transform":              "none",          // :6453
 	"visibility":                  "visible",       // :6815
-	"white-space":                 "normal",        // :8021 (white-space-collapse :8029, text-wrap-mode)
+	"white-space-collapse":        "collapse",      // :8029
+	"text-wrap-mode":              "wrap",          // :8053
+	"text-wrap-style":             "auto",          // :8067
 	"widows":                      "2",             // :8081
 	"word-break":                  "normal",        // :8136
 	"word-spacing":                "normal",        // :8150
@@ -3481,6 +3509,12 @@ func applyInitialOrUnset(s *Style, prop, kw string) {
 // Mirrors Blink's CSSRevertValue / CSSRevertLayerValue handling at SHA
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
+	resolveCSSWideKeywordsOf(s, s.Properties, originSnap, layerSnap)
+}
+
+// resolveCSSWideKeywordsOf is resolveCSSWideKeywords for the keys of
+// properties.
+func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSnap, layerSnap allShorthandRevertSnapshot) {
 	// A custom property's var() reads the referenced property's applied
 	// value, so a referenced custom property is resolved first
 	// (StyleCascade::ResolveVarInto -> LookupAndApply,
@@ -3589,7 +3623,7 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 			revertLayerProperty(s, prop, originSnap, layerSnap)
 		}
 	}
-	for prop := range s.Properties {
+	for prop := range properties {
 		resolve(prop)
 	}
 }
@@ -4499,6 +4533,12 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
 	return true
 }
 
+// fontResetOnlyLonghands are the longhands of font, the font-variant ones
+// aside, that no value of it can give a value.
+var fontResetOnlyLonghands = slices.DeleteFunc(slices.Clone(shorthandLonghands["font"]), func(lh string) bool {
+	return slices.Contains(fontSerialized, lh) || slices.Contains(shorthandLonghands["font-variant"], lh)
+})
+
 // expandFontProperty expands the font shorthand.
 // Format: [style] [variant] [weight] size[/line-height] family[, family...]
 //
@@ -4515,25 +4555,32 @@ func expandFontProperty(style *Style, value string) {
 		token := stream.Peek()
 		return stream.StringRangeAt(token.start, token.end-token.start)
 	}
-	// font resets every font-variant longhand to normal; its value can set
-	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
-	// properties/shorthands/shorthands_custom.cc:3163-3229 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	resetFontVariant := func() {
+	// font resets the longhands its value cannot set, and every font-variant
+	// longhand, of which the value can set font-variant-caps alone, to
+	// small-caps (ConsumeFont, core/css/properties/shorthands/
+	// shorthands_custom.cc:3163-3229 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3283-3349 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). The others are set to the
+	// initial keyword, which the cascade computes and CSSOM serialization
+	// leaves out.
+	resetLonghands := func() {
 		for _, lh := range shorthandLonghands["font-variant"] {
 			style.Set(lh, "normal")
+		}
+		for _, lh := range fontResetOnlyLonghands {
+			style.Set(lh, "initial")
 		}
 	}
 	state := stream.Save()
 	first := peek()
 	consumeComponentText(stream)
 	if stream.AtEnd() {
-		// A system font: only the font-variant longhands, which a pending
-		// system font value leaves at normal, are set (ConsumeSystemFont,
+		// A system font: only the longhands a pending system font value
+		// leaves at their initial value are set (ConsumeSystemFont,
 		// shorthands_custom.cc:3081-3092 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if isSystemFontKeyword(asciiToLower(first)) {
-			resetFontVariant()
+			resetLonghands()
 		}
 		return
 	}
@@ -4604,7 +4651,7 @@ func expandFontProperty(style *Style, value string) {
 	style.Set("font-size", size)
 	style.Set("line-height", lineHeight)
 	style.Set("font-family", strings.TrimRight(family, cssWhitespace))
-	resetFontVariant()
+	resetLonghands()
 	if smallCaps {
 		style.Set("font-variant-caps", "small-caps")
 	}
@@ -6931,25 +6978,18 @@ func (ws WhiteSpace) ShouldPreserveWhiteSpaces() bool {
 	return false
 }
 
-// GetWhiteSpace returns the white-space value (default: normal)
+// GetWhiteSpace returns the white-space keyword of white-space-collapse and
+// text-wrap-mode (ComputedStyle::WhiteSpace, core/style/computed_style.h:2317
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). preserve-breaks and
+// break-spaces beside nowrap have none: the keyword is then that of the
+// collapsing, and GetTextWrap says the lines do not wrap.
 func (s *Style) GetWhiteSpace() WhiteSpace {
-	if ws, ok := s.Get("white-space"); ok {
-		switch ws {
-		case "nowrap":
-			return WhiteSpaceNowrap
-		case "pre":
-			return WhiteSpacePre
-		case "pre-wrap":
-			return WhiteSpacePreWrap
-		case "pre-line":
-			return WhiteSpacePreLine
-		case "break-spaces":
-			return WhiteSpaceBreakSpaces
-		case "normal":
-			return WhiteSpaceNormal
-		}
+	collapse := s.GetWhiteSpaceCollapse()
+	if keyword, ok := toWhiteSpace(collapse, s.GetTextWrapMode()); ok {
+		return keyword
 	}
-	return WhiteSpaceNormal
+	keyword, _ := toWhiteSpace(collapse, TextWrapModeWrap)
+	return keyword
 }
 
 // Phase 21: Overflow properties
@@ -7476,12 +7516,9 @@ const (
 // For percentage values (e.g. "50%"), returns (fraction, true) where fraction=0.5;
 // caller must multiply by container width. For length values, returns (pixels, false).
 func (s *Style) GetTextIndent() (float64, bool) {
-	if val, ok := s.Get("text-indent"); ok {
-		trimmed := strings.TrimSpace(val)
-		if strings.HasSuffix(trimmed, "%") {
-			if pct, err := strconv.ParseFloat(strings.TrimSuffix(trimmed, "%"), 64); err == nil {
-				return pct / 100.0, true
-			}
+	if val, _ := s.textIndent(); val != "" {
+		if pct, ok := ParsePercentage(val); ok {
+			return pct / 100.0, true
 		}
 		if length, ok := s.GetLengthForVal(val); ok {
 			return length, false
@@ -7490,24 +7527,44 @@ func (s *Style) GetTextIndent() (float64, bool) {
 	return 0, false
 }
 
-// ResolveTextIndent resolves text-indent against the containing block's
-// inline-size. Handles length (`5em`), percentage (`50%`), and math functions
-// with percent (`calc(50% - 3px)`, `min(10%, 2ch)`). Returns 0 for
-// unset/auto/invalid values.
+// ResolveTextIndent resolves the first formatted line's text-indent against
+// the containing block's inline-size. Handles length (`5em`), percentage
+// (`50%`), and math functions with percent (`calc(50% - 3px)`, `min(10%,
+// 2ch)`). Returns 0 for unset/auto/invalid values, and with `hanging`, which
+// leaves that line alone (LayoutBlock::TextIndentOffset,
+// core/layout/layout_block.cc:365-377 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // Mirrors Blink's resolution at use time
 // (third_party/blink/renderer/core/css/properties/longhands/text_indent.cc).
 func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
-	v, _ := s.resolveLengthOrPercent("text-indent", containingWidth, false)
-	return v
+	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
+		return 0
+	}
+	return s.ResolveTextIndentLength(containingWidth, false)
 }
 
-// ResolveTextIndentIntrinsic resolves text-indent for intrinsic-sizing
+// ResolveTextIndentIntrinsic is ResolveTextIndent for intrinsic-sizing
 // (min/max-content) contexts. Percent terms (bare or in a math function) resolve
-// to 0 since the containing block's inline-size is unknown. Mirrors Blink's
-// InlineNode::ComputeMinMaxSizes which treats HasPercent text-indent as
-// LayoutUnit() (= 0) and adds the non-percent math-function contribution.
+// to 0 since the containing block's inline-size is unknown, and the rest of a
+// math function still counts (LineBreaker's HasPercent() check,
+// core/layout/inline/line_breaker.cc:849-856 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) ResolveTextIndentIntrinsic() float64 {
-	v, _ := s.resolveLengthOrPercent("text-indent", 0, true)
+	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
+		return 0
+	}
+	return s.ResolveTextIndentLength(0, true)
+}
+
+// ResolveTextIndentLength resolves text-indent's length whatever the keywords,
+// for the lines GetTextIndentFlags says take it. percentResolvesToZero is for
+// intrinsic sizing.
+func (s *Style) ResolveTextIndentLength(percentBase float64, percentResolvesToZero bool) float64 {
+	length, _ := s.textIndent()
+	if length == "" {
+		return 0
+	}
+	v, _ := computeLengthOrPercentage(length, s.cssToLengthConversionDataWithPercentBase(percentBase, percentResolvesToZero))
 	return v
 }
 
@@ -12072,11 +12129,14 @@ const (
 	ObjectFitScaleDown
 )
 
-// GetTextWrap returns the text-wrap value (default: "normal").
-// Supported values: "normal", "balance", "pretty", "nowrap", "stable".
+// GetTextWrap answers what callers ask of the text-wrap shorthand: "nowrap"
+// when text-wrap-mode is, else the text-wrap-style, "normal" for auto.
 func (s *Style) GetTextWrap() string {
-	if v, ok := s.Get("text-wrap"); ok {
-		return v
+	if s.GetTextWrapMode() == TextWrapModeNowrap {
+		return "nowrap"
+	}
+	if style := s.GetTextWrapStyle(); style != TextWrapStyleAuto {
+		return string(style)
 	}
 	return "normal"
 }
@@ -12266,13 +12326,17 @@ func (s *Style) GetTabSize() (float64, bool) {
 				return math.Max(num, 0), false
 			}
 		}
-		// Try length first (px, em, etc.)
-		if length, ok2 := s.GetLengthForVal(val); ok2 {
-			return length, true // isLength=true
-		}
-		// Try numeric (character count)
+		// A number (a character count) is tried first, as TabSize::
+		// ParseSingleValue does (core/css/properties/longhands/
+		// longhands_custom.cc:9970-9982 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad),
+		// so a unitless 0 is a count of 0.
 		if num, err := strconv.ParseFloat(val, 64); err == nil {
 			return num, false // isLength=false
+		}
+		// Otherwise a length (px, em, etc.)
+		if length, ok2 := s.GetLengthForVal(val); ok2 {
+			return length, true // isLength=true
 		}
 	}
 	return 8, false // Default: 8 characters

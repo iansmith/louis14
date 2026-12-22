@@ -117,10 +117,16 @@ var cssProperties = append([]cssProperty{
 	{"font-variant-east-asian", true, nil},       // :1628
 	{"font-variant-alternates", true, nil},       // :1669
 	{"font-variant-position", true, nil},         // :1835
+	{"font-language-override", true, nil},        // :1806
+	{"font-variation-settings", true, nil},       // :1786
 	{"line-height", true, nil},                   // :4225
 	{"text-align", true, nil},                    // :6118
 	{"text-align-last", true, nil},               // :6142
 	{"text-indent", true, nil},                   // :6340
+	{"text-justify", true, nil},                  // :6355
+	{"text-autospace", true, nil},                // :6173
+	{"text-spacing-trim", true, nil},             // :6439
+	{"text-fit", true, nil},                      // :7890
 	{"text-transform", true, nil},                // :6453
 	{"text-decoration-line", false, nil},         // :6251
 	{"text-decoration-style", false, nil},        // :6306
@@ -132,7 +138,9 @@ var cssProperties = append([]cssProperty{
 	{"text-underline-position", true, nil},       // :6497
 	{"text-overflow", false, nil},                // :6371
 	{"text-shadow", true, nil},                   // :6385
-	{"text-wrap", true, nil},                     // :8045 Blink shorthand; louis14 stores one value
+	{"white-space-collapse", true, nil},          // :8029
+	{"text-wrap-mode", true, nil},                // :8053
+	{"text-wrap-style", true, nil},               // :8067
 	{"text-combine-upright", true, nil},          // :6213
 	{"text-emphasis-color", true, nil},           // :7830
 	{"text-emphasis-style", true, nil},           // :7865
@@ -142,11 +150,12 @@ var cssProperties = append([]cssProperty{
 	{"ruby-position", true, nil},                 // :7794
 	{"letter-spacing", true, nil},                // :4181
 	{"word-spacing", true, nil},                  // :8150
-	{"white-space", true, nil},                   // :8021 Blink shorthand; louis14 stores one value
 	{"word-break", true, nil},                    // :8136
 	{"overflow-wrap", true, nil},                 // :4870
 	{"word-wrap", true, nil},                     // :10924 alias_for overflow-wrap
 	{"hyphens", true, nil},                       // :3996
+	{"hyphenate-character", true, nil},           // :7412
+	{"hyphenate-limit-chars", true, nil},         // :3950
 	{"tab-size", true, nil},                      // :6101
 	{"vertical-align", false, nil},               // :6713
 	{"writing-mode", true, nil},                  // :1944
@@ -325,6 +334,8 @@ var cssProperties = append([]cssProperty{
 	}},
 	{"animation", false, []string{"animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline", "animation-range-start", "animation-range-end"}}, // :9036
 	{"text-emphasis", false, []string{"text-emphasis-style", "text-emphasis-color"}},                                                            // :10137
+	{"text-wrap", false, []string{"text-wrap-mode", "text-wrap-style"}},                                                                         // :8045
+	{"white-space", false, []string{"white-space-collapse", "text-wrap-mode"}},                                                                  // :8021
 	{"text-decoration", false, []string{"text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"}}, // :10023
 }, logicalLonghands...)
 
