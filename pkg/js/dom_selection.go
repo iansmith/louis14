@@ -334,8 +334,8 @@ func (ra *rangeAccessor) setEnd(node *html.Node, offset int) {
 // :1125-1181 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): no parent, or an
 // attribute, document or document fragment node, of which louis14 has no
 // attribute nodes and a document never has a parent. Its last check, on the
-// type of the root of the node's tree, cannot fail, since only container
-// nodes have children.
+// type of the root of the node's tree, is not ported: it can fail only under
+// a text-node parent, which louis14 does not yet rule out.
 func (ra *rangeAccessor) checkNodeBA(refNode *html.Node) {
 	if refNode.Parent == nil {
 		ra.ctx.throwNamedError("InvalidNodeTypeError", "the given Node has no parent.")
