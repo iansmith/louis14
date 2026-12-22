@@ -43,6 +43,11 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 		return borderImageCase{name, `border-image: url(` + src + `) 40`,
 			[]ringProbe{{10, 10, red, "corner"}}}
 	}
+	// drawsBlue is a source that fills the corner piece with the SVG's blue.
+	drawsBlue := func(name, svg string) borderImageCase {
+		return borderImageCase{name, `border-image: url(` + svgDataURI(svg) + `) 40`,
+			[]ringProbe{{10, 10, blue, "corner"}}}
+	}
 	cases := []borderImageCase{
 		{
 			// Image 200x200; the square is 10% of it, 20 units, and 40
@@ -119,20 +124,28 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			svgDataURI(`<?xml version="1.0"?><error>nope</error>`)),
 		keepsBorder("svg outside the SVG namespace keeps the border",
 			svgDataURI(`<svg width="10" height="10"/>`)),
-		{
-			"prolog, doctype and comment are part of an SVG document",
-			`border-image: url(` + svgDataURI(`<?xml version="1.0" encoding="iso-8859-1"?>`+
+		drawsBlue("prolog, doctype and comment are part of an SVG document",
+			`<?xml version="1.0" encoding="iso-8859-1"?>`+
 				`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">`+
 				"<!-- caf\xe9 -->\n"+
-				`<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n") + `) 40`,
-			[]ringProbe{{10, 10, blue, "corner"}},
-		},
-		{
-			"byte order mark and internal entities are part of an SVG document",
-			`border-image: url(` + svgDataURI("\ufeff"+
+				`<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n"),
+		drawsBlue("byte order mark and internal entities are part of an SVG document",
+			"\ufeff"+
 				`<!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>`+
 				`<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="&ns_svg;">`+
-				`<rect width="100%" height="100%" fill="blue"/></svg>`) + `) 40`,
+				`<rect width="100%" height="100%" fill="blue"/></svg>`),
+		// louis14's SVG image path does not yet read these two documents
+		// (pkg/html keeps a name's prefix; images.GetSVGSizingInfo misses a
+		// viewBox with commas or negative numbers), so they keep the raster
+		// loader's drawing.
+		drawsBlue("prefixed element names are still drawn",
+			`<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="10" height="10">`+
+				`<svg:rect width="10" height="10" fill="blue"/></svg:svg>`),
+		{
+			// The 200x100 area tells the SVG's 1:1 ratio from the area's.
+			"viewBox with commas and a negative origin is still drawn",
+			`height: 0; border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5,-5,10,10">`+
+				`<rect x="-5" y="-5" width="10" height="10" fill="blue"/></svg>`) + `) 40`,
 			[]ringProbe{{10, 10, blue, "corner"}},
 		},
 		{
