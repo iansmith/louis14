@@ -47,3 +47,18 @@ func TestFontShorthandResetsTheLonghandsItCannotSet(t *testing.T) {
 		})
 	}
 }
+
+// An animation leaves no CSS-wide keyword in the computed style where the
+// element has no underlying value: a keyframe's `font` holds `initial` for
+// the longhands its value cannot set.
+func TestKeyframeFontShorthandComputesTheInitialValues(t *testing.T) {
+	for _, frame := range []string{"font: 16px serif", "font-kerning: initial; font-size-adjust: initial"} {
+		src := `<style>@keyframes k { from, to { ` + frame + ` } } #t { animation: k 100s paused }</style><div id="t"></div>`
+		style := styleByID(t, cascadeHTML(t, src, nil), "t")
+		for property, want := range map[string]string{"font-kerning": "auto", "font-size-adjust": "none"} {
+			if got, _ := style.Get(property); got != want {
+				t.Errorf("%s: %s = %q, want %q", frame, property, got, want)
+			}
+		}
+	}
+}
