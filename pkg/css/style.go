@@ -3508,6 +3508,12 @@ func applyInitialOrUnset(s *Style, prop, kw string) {
 // Mirrors Blink's CSSRevertValue / CSSRevertLayerValue handling at SHA
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
+	resolveCSSWideKeywordsOf(s, s.Properties, originSnap, layerSnap)
+}
+
+// resolveCSSWideKeywordsOf is resolveCSSWideKeywords for the keys of
+// properties.
+func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSnap, layerSnap allShorthandRevertSnapshot) {
 	// A custom property's var() reads the referenced property's applied
 	// value, so a referenced custom property is resolved first
 	// (StyleCascade::ResolveVarInto -> LookupAndApply,
@@ -3616,7 +3622,7 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 			revertLayerProperty(s, prop, originSnap, layerSnap)
 		}
 	}
-	for prop := range s.Properties {
+	for prop := range properties {
 		resolve(prop)
 	}
 }

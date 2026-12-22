@@ -747,16 +747,18 @@ type revertLayerResolver struct {
 	// property that is not a custom one.
 	sawVar bool
 	// substituted holds, for each property whose var()
-	// resolveSubstitutedKeywords replaced by the keyword it yielded, the
-	// declarations replaced, from the one that won down the layers.
-	substituted map[string][]substitutedVar
+	// resolveSubstitutedKeywords replaced (a pending substitution, a keyword
+	// yielded or a parsed longhand), the declaration that won, as it was.
+	substituted map[string]substitutedVar
 }
 
-// substitutedVar is a declared value with a var(), and for one with counter
-// style names what recordNameScope had recorded for them, under its key;
+// substitutedVar is a declared value with a var(), with the entry deferred
+// held for it, the zero one when there was none, and for a value with counter style
+// names what recordNameScope had recorded for them, under its key;
 // treeOrderKey is empty when there is no record.
 type substitutedVar struct {
 	value                   string
+	deferred                deferredRevertLayer
 	treeOrderKey, treeOrder string
 }
 
@@ -845,14 +847,14 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 	}
 	// Each round resolves what the one before went back to, at least one
 	// layer further down.
-	resolvePendingSubstitutions(r.style, parent)
+	r.resolvePendingSubstitutions(parent)
 	if !r.sawVar {
 		return
 	}
 	// The custom properties are the same in every round.
 	var lookup *Style
 	for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer, &lookup); round++ {
-		resolvePendingSubstitutions(r.style, parent)
+		r.resolvePendingSubstitutions(parent)
 	}
 	r.parseSubstitutedLonghands(parent, lookup)
 }
@@ -1038,51 +1040,90 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 }
 
 // recordSubstitution notes that the declared value of prop, with a var(), is
-// about to be replaced (restoreAnimatedSubstitutions).
+// about to be replaced (resolveAnimatedSubstitutions). The first one noted
+// is the declaration that won. Nothing is noted for a style with no
+// animation-name, which resolveAnimations leaves alone.
 func (r *revertLayerResolver) recordSubstitution(prop, value string) {
-	if r.substituted == nil {
-		r.substituted = make(map[string][]substitutedVar)
+	if _, animates := r.style.Properties["animation-name"]; !animates {
+		return
 	}
-	replaced := substitutedVar{value: value}
+	if _, noted := r.substituted[prop]; noted {
+		return
+	}
+	if r.substituted == nil {
+		r.substituted = make(map[string]substitutedVar)
+	}
+	replaced := substitutedVar{value: value, deferred: r.deferred[prop]}
 	if name := treeScopedNameOf(prop); r.style.counterStyleNameScope(prop) != nil {
 		if treeOrder, ok := r.style.Properties[name.treeOrderKey]; ok {
 			replaced.treeOrderKey, replaced.treeOrder = name.treeOrderKey, treeOrder
 		}
 	}
-	r.substituted[prop] = append(r.substituted[prop], replaced)
+	r.substituted[prop] = replaced
 }
 
-// restoreAnimatedSubstitutions runs once the animations are applied. A
-// var() that resolveSubstitutedKeywords replaced by a keyword, the first
-// down the layers that refers to a custom property an animation now
-// animates, is put back to be
-// substituted from the animated value when the property is read, with the
-// record of its names' scope for the caller to take again: Blink has the
-// interpolations of custom properties in the cascade before it substitutes
-// (StyleCascade::ApplyInterpolationMap, core/css/resolver/
-// style_cascade.cc:859-892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// and louis14 applies animations after the cascade.
-func (r *revertLayerResolver) restoreAnimatedSubstitutions() {
+// resolveAnimatedSubstitutions runs once the animations are applied. Blink
+// has the interpolations of custom properties in the cascade before it
+// substitutes, the pending-substitution values still on their longhands
+// (StyleCascade::ApplyInterpolationMap and ResolvePendingSubstitution,
+// core/css/resolver/style_cascade.cc:859-892 and :1444 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892-925 and :1487 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and louis14 applies animations
+// after the cascade. So when one animates a custom property, each
+// declaration that won and whose var() was replaced is put back, and the
+// substitution runs again with the CSS-wide keywords it yields this time.
+// Otherwise only the pending substitutions a var() shorthand in a keyframe
+// leaves are resolved. parent and lastLayer are resolveSubstitutedKeywords's.
+func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style, lastLayer allShorthandRevertSnapshot) {
+	if !r.restoreAnimatedSubstitutions() {
+		r.resolvePendingSubstitutions(parent)
+		return
+	}
+	r.resolveSubstitutedKeywords(parent, lastLayer)
+	// What was just replaced may hold `initial`, `unset`, `revert` or
+	// `revert-layer`. `inherit` is resolved later, as the cascade's.
+	resolveCSSWideKeywordsOf(r.style, r.substituted, r.origin, lastLayer)
+	computeLegacyKeywords(r.style, parent)
+}
+
+// restoreAnimatedSubstitutions reports whether an animation animates a
+// custom property. If so it puts each declaration that won back on its
+// property, emptying substituted: any var() may read that custom property,
+// directly or through another.
+func (r *revertLayerResolver) restoreAnimatedSubstitutions() bool {
 	s := r.style
 	animated := s.activeInterpolationsForAnimations
-	for prop, declarations := range r.substituted {
+	if !namesCustomProperty(animated) {
+		return false
+	}
+	substituted := r.substituted
+	r.substituted = nil
+	for prop, winner := range substituted {
 		if animated[prop] {
 			continue // the animation gave the property itself a value
 		}
-		i := slices.IndexFunc(declarations, func(replaced substitutedVar) bool {
-			return slices.ContainsFunc(varReferenceNames(replaced.value), func(name string) bool { return animated[name] })
-		})
-		if i < 0 {
-			continue
+		s.Properties[prop] = winner.value
+		if winner.deferred.value != "" {
+			r.deferred[prop] = winner.deferred
 		}
-		s.Properties[prop] = declarations[i].value
-		if declarations[i].treeOrderKey != "" {
-			s.Properties[declarations[i].treeOrderKey] = declarations[i].treeOrder
+		if winner.treeOrderKey != "" {
+			s.Properties[winner.treeOrderKey] = winner.treeOrder
 		}
 	}
+	return true
 }
 
-// forgetSubstitution leaves property out of restoreAnimatedSubstitutions:
+// namesCustomProperty reports whether properties holds a custom property.
+func namesCustomProperty(properties map[string]bool) bool {
+	for property := range properties {
+		if strings.HasPrefix(property, "--") {
+			return true
+		}
+	}
+	return false
+}
+
+// forgetSubstitution leaves property out of resolveAnimatedSubstitutions:
 // a declaration above the author's has set it since.
 func (r *revertLayerResolver) forgetSubstitution(property string) {
 	delete(r.substituted, property)
@@ -1409,10 +1450,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	}
 	applyCSSAnimations(finalStyle, parent, anims, importantProps, localTimes)
 	if len(anims) > 0 {
-		layers.restoreAnimatedSubstitutions()
+		layers.resolveAnimatedSubstitutions(parent, layerSnap)
 		collector.takeCounterStyleNameScopes(finalStyle)
-		// A var() shorthand in a keyframe leaves pending longhands.
-		resolvePendingSubstitutions(finalStyle, parent)
 	}
 	if timeline != nil {
 		recordDisplayedStyle(node, baseDisplayNone, finalStyle.GetDisplay() == DisplayNone)
@@ -2504,9 +2543,8 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// pseudo-element's computed style (same cascade position as for elements).
 	if anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle))); len(anims) > 0 {
 		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
-		layers.restoreAnimatedSubstitutions()
+		layers.resolveAnimatedSubstitutions(pendingParent, pseudoLayerSnap)
 		collector.takeCounterStyleNameScopes(finalStyle)
-		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}
 
 	// An animated declaration may itself be the `inherit` keyword (e.g.
@@ -3668,8 +3706,8 @@ func parsePendingSubstitution(v string) (shorthand, value string, ok bool) {
 	return strings.Cut(rest, "\x00")
 }
 
-// resolvePendingSubstitutions replaces each pending-substitution longhand
-// with its value from the shorthand: var() and env() substituted against the
+// resolvePendingSubstitutions replaces, and records, each pending-substitution
+// longhand with its value from the shorthand: var() and env() substituted against the
 // element's custom properties (its own over those it inherits from parent),
 // then the shorthand expanded and each longhand validated as a declared value,
 // once per shorthand value (StyleCascade::ResolvePendingSubstitution,
@@ -3679,7 +3717,8 @@ func parsePendingSubstitution(v string) (shorthand, value string, ok bool) {
 // applied like a declared one. When the value is invalid at computed-value
 // time (an unresolved or cyclic var(), or an invalid expansion), every
 // longhand is unset; a longhand a valid expansion omits is initial.
-func resolvePendingSubstitutions(style, parent *Style) {
+func (r *revertLayerResolver) resolvePendingSubstitutions(parent *Style) {
+	style := r.style
 	var lookup *Style
 	expanded := map[string]map[string]string{}
 	for prop, v := range style.Properties {
@@ -3696,6 +3735,7 @@ func resolvePendingSubstitutions(style, parent *Style) {
 			longhands = expandPendingSubstitution(lookup, shorthand, value)
 			expanded[key] = longhands
 		}
+		r.recordSubstitution(prop, v)
 		lv, set := longhands[prop]
 		switch {
 		case longhands == nil:

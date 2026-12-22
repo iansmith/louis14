@@ -183,7 +183,8 @@ iframe { --x: initial; overflow-x: var(--x, unset); animation: k 10s -5s linear 
 }
 
 // The animated value can make the var() declaration invalid at
-// computed-value time, or have it yield a CSS-wide keyword.
+// computed-value time, or have it yield a CSS-wide keyword: here an empty
+// --x leaves the keyword beside the var() alone.
 func TestAnimatedCustomPropertyVarYieldsKeyword(t *testing.T) {
 	for _, tc := range []animatedVarCase{
 		{
@@ -197,7 +198,7 @@ func TestAnimatedCustomPropertyVarYieldsKeyword(t *testing.T) {
 			name:   "invalid, property that is not inherited",
 			parent: "margin: 4px",
 			decls:  "--x: 1px; margin: var(--x)",
-			frame:  "--x: red",
+			frame:  "--x: ;",
 			want:   map[string]string{"margin-top": initialValue(t, "margin-top")},
 		},
 		{
@@ -210,37 +211,44 @@ func TestAnimatedCustomPropertyVarYieldsKeyword(t *testing.T) {
 		{
 			name:   "inherit",
 			parent: "margin: 4px",
-			decls:  "--x: 1px; margin: var(--x, inherit)",
-			frame:  "--x: initial",
+			decls:  "--x: 1px; margin: var(--x) inherit",
+			frame:  "--x: ;",
 			want:   map[string]string{"margin-top": "4px"},
-		},
-		{
-			name:   "inherit, a longhand's var()",
-			parent: "white-space: pre",
-			decls:  "--x: collapse; white-space-collapse: var(--x, inherit)",
-			frame:  "--x: initial",
-			want:   map[string]string{"white-space-collapse": "preserve"},
 		},
 		{
 			name:   "initial",
 			parent: "white-space: pre",
-			decls:  "--x: nowrap; white-space: var(--x, initial)",
-			frame:  "--x: initial",
+			decls:  "--x: nowrap; white-space: var(--x) initial",
+			frame:  "--x: ;",
 			want:   map[string]string{"white-space": "normal"},
 		},
 		{
 			name:   "unset",
-			parent: "white-space: pre",
-			decls:  "--x: nowrap; white-space: var(--x, unset)",
-			frame:  "--x: initial",
-			want:   map[string]string{"white-space": "pre"},
+			parent: "margin: 4px",
+			decls:  "--x: 1px; margin: var(--x) unset",
+			frame:  "--x: ;",
+			want:   map[string]string{"margin-top": initialValue(t, "margin-top")},
 		},
 		{
 			name:  "revert-layer",
 			sheet: "@layer a { .e, .b::before { margin-left: 5px } }",
-			decls: "--x: 1px; margin: var(--x, revert-layer)",
-			frame: "--x: initial",
+			decls: "--x: 1px; margin: var(--x) revert-layer",
+			frame: "--x: ;",
 			want:  map[string]string{"margin-left": "5px"},
+		},
+		{
+			name:   "a keyword the cascade got gives way to the value",
+			parent: "margin: 4px",
+			decls:  "margin: var(--x, inherit)",
+			frame:  "--x: 7px",
+			want:   map[string]string{"margin-top": "7px"},
+		},
+		{
+			name:   "the same for a longhand's var()",
+			parent: "white-space: pre",
+			decls:  "white-space-collapse: var(--x, inherit)",
+			frame:  "--x: preserve-breaks",
+			want:   map[string]string{"white-space-collapse": "preserve-breaks"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) { checkAnimatedVar(t, tc) })
@@ -251,8 +259,8 @@ func TestAnimatedCustomPropertyVarYieldsKeyword(t *testing.T) {
 func TestAnimatedCustomPropertyVarOrderIndependent(t *testing.T) {
 	tc := animatedVarCase{
 		parent: "white-space: pre; padding: 6px",
-		decls:  "--x: nowrap; --y: 1px; white-space-collapse: var(--x); margin: var(--y); padding: var(--y, inherit)",
-		frame:  "--x: preserve; --y: initial",
+		decls:  "--x: nowrap; --y: 1px; white-space-collapse: var(--x); margin: var(--y); padding: var(--y) inherit",
+		frame:  "--x: preserve; --y: ;",
 		want:   map[string]string{"white-space-collapse": "preserve", "margin-top": initialValue(t, "margin-top"), "padding-top": "6px"},
 	}
 	for range 20 {
