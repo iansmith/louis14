@@ -1597,20 +1597,26 @@ func resolveAttrReferences(node *html.Node, style *Style) {
 //
 // Resolution rules (CSS Values 5 §11.5):
 //  1. Read the attribute from the element.
-//  2. If absent → use fallback. If fallback absent → property becomes invalid (leave as-is).
+//  2. If absent → use fallback.
 //  3. If present → try to parse as the specified type. Success → substitute.
-//     Failure → use fallback. If fallback absent → property becomes invalid (leave as-is).
+//     Failure → use fallback.
 //
-// Returns the value with attr() calls substituted. If any attr() cannot be
-// resolved (absent attribute + no fallback), the original token is left in place
-// so the property becomes invalid at computed-value time (IACVT-like behavior).
+// Returns the value with attr() calls substituted. An attr() that fails with
+// no fallback is cut from the value. Blink instead takes an empty string for
+// one with no type, and makes the declaration invalid for one with a type
+// (StyleCascade::ResolveAttrInto, core/css/resolver/style_cascade.cc:2482-2500
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2531-2550 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func resolveAttrInValue(value string, node *html.Node) string {
-	for iter := 0; iter < 20; iter++ {
+	// Nothing before scanned is left to resolve.
+	scanned := 0
+	for {
 		// Find the next "attr(" occurrence.
-		idx := indexAttrFunction(value)
+		idx := indexAttrFunction(value[scanned:])
 		if idx < 0 {
 			break
 		}
+		idx += scanned
 		// Find the matching closing paren.
 		openParen := idx + 4
 		closeIdx := matchClosingParen(value, openParen)
@@ -1635,23 +1641,18 @@ func resolveAttrInValue(value string, node *html.Node) string {
 			substituted, ok = resolveAttrTyped(attrVal, attrType)
 		}
 		if !ok {
-			// Attribute absent or failed type parse → try fallback.
-			if fallbackRaw == "" {
-				// No fallback: leave the attr() in place so the property is
-				// treated as invalid (the caller can see attr() remained).
-				// Advance past this token to avoid infinite loop.
-				value = value[:idx] + value[closeIdx+1:]
-				continue
-			}
-			substituted = strings.TrimSpace(fallbackRaw)
+			// Attribute absent or failed type parse → the fallback,
+			// empty where there is none.
+			substituted = fallbackRaw
 		}
 
-		// Reconstruct the value with the substitution.
-		var sb strings.Builder
-		sb.WriteString(value[:idx])
-		sb.WriteString(substituted)
-		sb.WriteString(value[closeIdx+1:])
-		value = sb.String()
+		// A fallback is scanned for its own attr(); an attribute's text is
+		// not, and a quote in it must not open a string for the scan.
+		scanned = idx
+		if ok {
+			scanned += len(substituted)
+		}
+		value = value[:idx] + substituted + value[closeIdx+1:]
 	}
 	return value
 }

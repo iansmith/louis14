@@ -4697,10 +4697,14 @@ func inSameLogicalGroupWithDifferentMappingLogic(a, b string) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Of two shorthands equal in
 // these the one of the earlier name is greater (Web Animations 1, computing
 // keyframes; Blink leaves them in a hash map's order); longhands order by
-// name.
+// name. `all`, the shorthand of most longhands, is least.
 func CompareKeyframePriority(a, b string) int {
 	rank := func(property string) (tier, expansion int) {
-		keys := declarationKeys(ResolveCSSPropertyID(property))
+		property = ResolveCSSPropertyID(property)
+		if property == "all" { // Not in shorthandLonghands.
+			return -1, 0
+		}
+		keys := declarationKeys(property)
 		if len(keys) == 1 {
 			tier += 2
 		}
