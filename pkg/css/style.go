@@ -486,6 +486,9 @@ func (s *Style) Get(property string) (string, bool) {
 	if varResolutionFailed {
 		return "", false
 	}
+	// What follows is the fallback for a var() the cascade did not resolve
+	// (revertLayerResolver.resolveSubstitutedKeywords): one put back for an
+	// animated custom property, or of a style built without the resolver.
 	// CSS-wide keywords that survive var() substitution are resolved at
 	// computed-value time AFTER the substitution per CSS Variables 1 §3.2:
 	// `var(--foo, unset)` first substitutes (yielding `unset`), then the
@@ -3172,9 +3175,9 @@ var absentPropertyInitialValues = map[string]string{
 //     rather than leaving the property unset (Blink SHA
 //     4883d11fef4a8713e32cd582ecef6dc5457c8c3f, style_cascade.cc).
 //
-// Properties NOT listed here should be non-inheritable with spec-conformant
-// getter fallbacks, so deletion is the correct resolution; ~37 inherited
-// properties still lack an entry (LOU-842).
+// Properties NOT listed here are non-inheritable with spec-conformant
+// getter fallbacks, so deletion is the correct resolution; every inherited
+// property has an entry (TestInitialOnAnInheritedPropertyDoesNotInherit).
 var nonDefaultInitialValues = map[string]string{
 	// CSS Display §2: the initial value of `display` is `inline`. louis14's
 	// GetDisplay returns DisplayBlock when the property is absent (a defensive
@@ -3207,10 +3210,7 @@ var nonDefaultInitialValues = map[string]string{
 	// parent's alignment — making `text-align: initial` wrongly inherit instead
 	// of reset. Required by css-pseudo/marker-content marker-text-align-001,
 	// where `li > div { text-align: initial }` must compute `start` even under
-	// an `end`-aligned `li`. (NOTE: the same latent delete-then-inherit bug
-	// affects EVERY inherited longhand absent from this map under `initial` —
-	// text-indent, letter-/word-spacing, text-transform, white-space, etc.
-	// Tracked separately; entries are added here as each is exercised.)
+	// an `end`-aligned `li`.
 	"text-align": "start",
 	// CSS Ruby 1 §4.3: initial value of `ruby-align` is `space-around`
 	// (css_properties.json5:7761 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b:
@@ -3279,6 +3279,54 @@ var nonDefaultInitialValues = map[string]string{
 	"list-style-image":        "none",
 	"list-style-position":     "outside",
 	"list-style-type":         "disc",
+	// The other inherited properties (css_properties.json5 `inherited:
+	// true`, each with its default_value or, for a typed one, the value
+	// that parses to it @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so
+	// that `initial` sets every inherited property as
+	// StyleBuilder::ApplyProperty does with ApplyInitial
+	// (core/css/resolver/style_builder.cc:104-130 @ the same SHA) and the
+	// inheritance pass leaves it. Each is the value its getter falls back
+	// to when the property is unset.
+	"accent-color":                "auto",          // :2002
+	"border-collapse":             "separate",      // :2491
+	"border-spacing":              "0",             // :6897, :6909 (the two longhands)
+	"caret-animation":             "auto",          // :3005
+	"caret-color":                 "auto",          // :3016
+	"caret-shape":                 "auto",          // :3033
+	"color-interpolation-filters": "linearrgb",     // :3115
+	"cursor":                      "auto",          // :3375
+	"direction":                   "ltr",           // :1393
+	"empty-cells":                 "show",          // :3484
+	"font-synthesis-position":     "auto",          // CSS Fonts 4 §6.5; no Blink longhand
+	"font-synthesis-small-caps":   "auto",          // :1748
+	"font-synthesis-style":        "auto",          // :1730
+	"font-synthesis-weight":       "auto",          // :1712
+	"hyphens":                     "manual",        // :3996
+	"image-orientation":           "from-image",    // :4038
+	"letter-spacing":              "normal",        // :4181
+	"line-break":                  "auto",          // :7433
+	"orphans":                     "2",             // :4766
+	"overflow-wrap":               "normal",        // :4870
+	"quotes":                      "auto",          // :5324
+	"ruby-overhang":               "auto",          // :7772
+	"ruby-position":               "over",          // :7794
+	"tab-size":                    "8",             // :6101
+	"text-combine-upright":        "none",          // :6213
+	"text-decoration-skip-ink":    "auto",          // :6268
+	"text-decoration-skip-spaces": "none",          // :6285
+	"text-emphasis-color":         "currentcolor",  // :7830
+	"text-emphasis-position":      "auto",          // :7851
+	"text-emphasis-style":         "none",          // :7865
+	"text-indent":                 "0",             // :6340
+	"text-orientation":            "mixed",         // :1918
+	"text-shadow":                 "none",          // :6385
+	"text-transform":              "none",          // :6453
+	"visibility":                  "visible",       // :6815
+	"white-space":                 "normal",        // :8021 (white-space-collapse :8029, text-wrap-mode)
+	"widows":                      "2",             // :8081
+	"word-break":                  "normal",        // :8136
+	"word-spacing":                "normal",        // :8150
+	"writing-mode":                "horizontal-tb", // :1944
 }
 
 // applyDeclarationWithVisitedFilter expands `property: value` into `style`,
@@ -3394,8 +3442,9 @@ func snapshotForAllRevert(s *Style) allShorthandRevertSnapshot {
 // applyInitialOrUnset applies `initial` or `unset` (kw) to a non-custom
 // property: `unset` on an inherited property becomes `inherit`, for the
 // inheritance pass to resolve; otherwise the property takes its initial
-// value, stored when its getter's fallback differs from it
-// (nonDefaultInitialValues) and dropped otherwise (CSS Cascade 4 §7.3).
+// value, stored when it has an entry in nonDefaultInitialValues (every
+// inherited property, and those whose getter's fallback differs from it)
+// and dropped otherwise (CSS Cascade 4 §7.3).
 func applyInitialOrUnset(s *Style, prop, kw string) {
 	if kw == "unset" && inheritableProperties[prop] {
 		s.Set(prop, "inherit")
@@ -3440,6 +3489,15 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 	// whether `--a: var(--b)` sees `--b: unset` raw or collapsed. Marking a
 	// property done before its references stops a cycle from recursing.
 	var done map[string]bool // custom properties already resolved
+	// inherits holds the custom properties left with `inherit` for their
+	// own keyword, and those whose var() read one.
+	var inherits map[string]bool
+	markInherits := func(prop string) {
+		if inherits == nil {
+			inherits = make(map[string]bool)
+		}
+		inherits[prop] = true
+	}
 	var resolve func(prop string)
 	resolve = func(prop string) {
 		val, ok := s.Properties[prop]
@@ -3497,6 +3555,18 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 				return
 			}
 			applyInitialOrUnset(s, prop, "initial")
+		case "inherit":
+			// A custom property's var() that yielded `inherit`: the
+			// keyword as if declared, for resolveInheritValues, and not
+			// the var() for a descendant to inherit. One that only read
+			// the `inherit` another custom property is left with here
+			// keeps its var(), to read that property's inherited value.
+			if isCustom {
+				if !slices.ContainsFunc(varReferenceNames(val), func(name string) bool { return inherits[name] }) {
+					s.Set(prop, "inherit")
+				}
+				markInherits(prop)
+			}
 		case "unset":
 			if isCustom {
 				// CSS Custom Properties §2.2: custom properties are inherited
@@ -3505,6 +3575,7 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 				// the post-cascade custom-property inheritance copy in
 				// ApplyInheritedProperties) does the actual lookup.
 				s.Set(prop, "inherit")
+				markInherits(prop)
 				return
 			}
 			applyInitialOrUnset(s, prop, "unset")
@@ -4398,12 +4469,14 @@ func expandBorderSideProperty(style *Style, property, value string) {
 // "İnitial" (U+0130) for `initial`.
 func cssWideKeyword(value string) (string, bool) {
 	kw := asciiToLower(strings.Trim(value, cssWhitespace))
-	switch kw {
-	case "inherit", "initial", "unset", "revert", "revert-layer":
+	if slices.Contains(cssWideKeywords[:], kw) {
 		return kw, true
 	}
 	return "", false
 }
+
+// cssWideKeywords are the CSS-wide keywords, lowercased.
+var cssWideKeywords = [...]string{"inherit", "initial", "unset", "revert", "revert-layer"}
 
 // setLonghandsToCSSWideKeyword sets every longhand to value when value is a
 // CSS-wide keyword (initial, inherit, unset, revert, revert-layer), the only

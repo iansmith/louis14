@@ -365,10 +365,8 @@ func TestVarOfAnAnimatedCustomPropertyOverAVarOfAKeyword(t *testing.T) {
 		li { animation: k 1s }</style><ol><li>a</li></ol>`)
 }
 
-// A var() that yields a CSS-wide keyword is resolved in the cascade only for
-// the properties whose names have a scope; any other keeps its var() to be
-// substituted when read, where `initial` on an inherited property does not
-// take the parent's value.
+// A var() that yields `initial` on an inherited property does not take the
+// parent's value.
 func TestVarOfInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
 	root := shadowPageLayoutRoot(t, `<div style="visibility: hidden"><p style="visibility: var(--u, initial)">a</p></div>`)
 	var visit func(n *LayoutInputNode) bool
