@@ -1656,29 +1656,23 @@ func resolveAttrInValue(value string, node *html.Node) string {
 	return value
 }
 
-// indexAttrFunction returns the byte index of the first "attr(" (case-insensitive)
-// in s that is NOT immediately preceded by an ident-continue byte (word boundary),
-// or -1 if not found.
+// indexAttrFunction returns the byte index of the first "attr(" (ASCII
+// case-insensitive) in s that is a function token: outside every string and
+// escape, and not the end of a longer name. -1 if none.
 func indexAttrFunction(s string) int {
-	lower := strings.ToLower(s)
-	start := 0
-	for {
-		i := strings.Index(lower[start:], "attr(")
-		if i < 0 {
-			return -1
-		}
-		absIdx := start + i
-		// Word boundary check: byte before 'a' must not be ident-continue.
-		if absIdx > 0 {
-			prev := s[absIdx-1]
-			if (prev >= 'a' && prev <= 'z') || (prev >= 'A' && prev <= 'Z') ||
-				(prev >= '0' && prev <= '9') || prev == '_' || prev == '-' || prev >= 0x80 {
-				start = absIdx + 5
-				continue
-			}
-		}
-		return absIdx
+	const attr = "attr("
+	if !containsFoldASCII(s, attr) {
+		return -1
 	}
+	idx := -1
+	walkBlocks(s, func(i int, _ blockState) bool {
+		if i+len(attr) > len(s) || !strings.EqualFold(s[i:i+len(attr)], attr) || i > 0 && isNameCodePoint(s[i-1]) {
+			return true
+		}
+		idx = i
+		return false
+	})
+	return idx
 }
 
 // parseAttrArgs parses the inner content of attr(…): returns the attribute
