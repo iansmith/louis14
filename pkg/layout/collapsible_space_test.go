@@ -38,8 +38,8 @@ func TestOtherSpacesAreNotCollapsed(t *testing.T) {
 
 // Each U+3000 or U+2003 of a run takes its advance. One that starts the
 // line is not skipped as a leading collapsible space is
-// (LineBreaker::HandleText skips leading spaces only for IsBreakableSpace,
-// core/layout/inline/line_breaker.cc:186-188 and :1336-1351 @ a9f50e52),
+// (LineBreaker::HandleText skips one leading uchar::kSpace only,
+// core/layout/inline/line_breaker.cc:1337-1351 @ a9f50e52),
 // and a U+2003 or U+00A0 that ends the line is not removed as a trailing
 // collapsible space is (U+3000 hangs there: see
 // TestHangingSpaceIsSpaceOrIdeographicSpace).
@@ -102,6 +102,10 @@ func TestTextOfOtherSpacesIsNotDropped(t *testing.T) {
 	for _, ws := range []string{" \n\t\r ", "\f", "\v"} {
 		if n := anonymousBlocks(ws); n != 0 {
 			t.Errorf("%q between two blocks: %d anonymous blocks, want 0", ws, n)
+		}
+		alone := makeNode("div", makeTextNode(ws))
+		if hasOnlyInlineChildren(buildTestTree(alone, map[*html.Node]*css.Style{alone: block})) {
+			t.Errorf("a block holding only %q has inline content", ws)
 		}
 	}
 }

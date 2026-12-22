@@ -12,8 +12,10 @@ func IsCollapsibleSpace(c rune) bool {
 }
 
 // IsASCIISpace reports whether c is ASCII white space: space, tab, LF, VT,
-// FF or CR. Mirrors WTF's IsASCIISpace (platform/wtf/text/ascii_ctype.h;
-// platform/wtf is not in the pinned local checkout, so no line or SHA).
+// FF or CR. Mirrors WTF's IsASCIISpace (platform/wtf/text/ascii_ctype.h).
+// Unverified at a9f50e522efa9005e6ec765a9a785c74f5c2c86b: platform/wtf is
+// not in the pinned local checkout, so the set is as layout/svg already
+// had it.
 func IsASCIISpace(c rune) bool {
 	return c == ' ' || (c >= '\t' && c <= '\r')
 }

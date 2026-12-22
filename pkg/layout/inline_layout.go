@@ -207,8 +207,9 @@ func hasOnlyInlineChildren(node *LayoutInputNode) bool {
 	hasContent := false
 	for _, child := range node.Children() {
 		if child.IsText() {
-			// Use CSS-aware trimming: U+00A0 (non-breaking space) is not
-			// collapsible and counts as visible content (CSS 2.1 §16.6.1).
+			// Text of only ASCII white space needs no box
+			// (containsOnlyWhitespaceOrEmpty); U+00A0 (non-breaking space)
+			// or any other space counts as visible content.
 			// Under white-space: pre/pre-wrap/break-spaces, space/tab
 			// characters are NEVER collapsed (CSS Text 3 §16.6.1
 			// white-space-collapse: preserve) — a text node consisting
@@ -235,7 +236,7 @@ func hasOnlyInlineChildren(node *LayoutInputNode) bool {
 				// as content, even though ShouldPreserveWhiteSpaces
 				// is false for pre-line.
 				hasContent = true
-			} else if !isCSSWhitespaceOnly(text) {
+			} else if !containsOnlyWhitespaceOrEmpty(text) {
 				hasContent = true
 			}
 			continue
