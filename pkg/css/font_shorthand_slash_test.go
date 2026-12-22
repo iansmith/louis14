@@ -38,6 +38,11 @@ func TestFontShorthandSlashWhitespace(t *testing.T) {
 		{`12px / 1 Foo\,Bar\/Baz`, [3]string{"12px", "1", `Foo\,Bar\/Baz`}},
 		{"calc(1px + 2px) / 1.2 serif", [3]string{"calc(1px + 2px)", "1.2", "serif"}},
 		{"calc(20px / 2)/calc(40px / 2) serif", [3]string{"calc(20px / 2)", "calc(40px / 2)", "serif"}},
+		// -webkit-calc() is calc(), and function names take either case.
+		{"16px / -webkit-calc(10px + 2px) serif", [3]string{"16px", "-webkit-calc(10px + 2px)", "serif"}},
+		{"16px/CALC(10px + 2px) serif", [3]string{"16px", "CALC(10px + 2px)", "serif"}},
+		// A quoted family name keeps its spaces.
+		{`12px / 1 "A  B"`, [3]string{"12px", "1", `"A  B"`}},
 		// Get substitutes env(): the fallback shows it was one value.
 		{"12px / env(x, 30px) serif", [3]string{"12px", "30px", "serif"}},
 	} {
@@ -47,11 +52,12 @@ func TestFontShorthandSlashWhitespace(t *testing.T) {
 	}
 }
 
-// A slash with no line-height after it, or a value with no family, is
-// invalid: ConsumeFont returns false (shorthands_custom.cc:3249-3286 @
+// A slash with no line-height after it, or a value with no size or no family
+// that parses, is invalid: ConsumeFont returns false
+// (shorthands_custom.cc:3239-3286 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the declaration sets no
 // longhand and an earlier one stands.
-func TestFontShorthandInvalidSlash(t *testing.T) {
+func TestFontShorthandInvalid(t *testing.T) {
 	const earlier = "font: 20px/2 monospace"
 	want := ParseInlineStyle(earlier, &ParserContext{}).Properties
 	for _, font := range []string{
@@ -65,6 +71,13 @@ func TestFontShorthandInvalidSlash(t *testing.T) {
 		"25px / -2px serif",
 		"25px / , serif",
 		"/ 1 serif",
+		"25px / 1 / serif",
+		"25px,serif",
+		"25px, serif",
+		"25px/1, serif",
+		", serif",
+		"25px serif,",
+		`25px "serif" x`,
 	} {
 		// italic and bold would show if the invalid declaration set any
 		// longhand.
