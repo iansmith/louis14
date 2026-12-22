@@ -314,3 +314,47 @@ func TestCounterStyleNameOfAKeyframeFlipsAtTheMidpoint(t *testing.T) {
 		{"after the midpoint", page("-0.75s"), shadow, `D`},
 	}.run(t)
 }
+
+// A var() of a custom property reads that property's computed value: a
+// CSS-wide keyword the custom property's own var() yields is the custom
+// property's, not the keyword of the property that refers to it
+// (StyleCascade::ResolveVarInto applying the custom property first,
+// core/css/resolver/style_cascade.cc:1786-1800 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestVarOfACustomPropertyThatYieldsAKeyword(t *testing.T) {
+	for _, c := range []struct{ name, page, want string }{
+		{"unset on the custom property inherits it",
+			`<style>li { --k: var(--u, unset); list-style-type: var(--k) }</style>
+			<ol style="--k: 'P'; list-style-type: decimal"><li>a</li></ol>`, `P`},
+		{"initial on the custom property makes the var() invalid, and the property inherits",
+			`<style>li { --k: var(--u, initial); list-style-type: var(--k) }</style>
+			<ol style="list-style-type: 'P'"><li>a</li></ol>`, `P`},
+		{"inherit on a custom property the parent has not takes the fallback",
+			`<style>li { --k: var(--u, inherit); list-style-type: var(--k, "F") }</style>
+			<ol style="list-style-type: 'P'"><li>a</li></ol>`, `F`},
+	} {
+		t.Run(c.name, func(t *testing.T) { wantGeneratedTexts(t, c.want, c.page) })
+	}
+}
+
+// The declaration a var() of `revert-layer` goes back to is found whichever
+// declaration of the property was applied last.
+func TestVarOfRevertLayerUnderALosingVar(t *testing.T) {
+	wantGeneratedTexts(t, `Z`, `<style>@layer z, a, b;
+		@layer z { li { list-style-type: "Z" } }
+		@layer a { li { list-style-type: var(--u, revert-layer) } }
+		@layer b { li { list-style-type: var(--v, revert-layer) } ol li { list-style-type: revert-layer } }
+		</style><ol><li>a</li></ol>`)
+}
+
+// The var() put back for an animated custom property is the one of the
+// declaration the keyword came from, with the scope of that declaration.
+func TestVarOfAnAnimatedCustomPropertyUnderRevertLayer(t *testing.T) {
+	wantGeneratedTexts(t, `Z`, `<style>@keyframes k { from, to { --c: "Z" } } @layer a, b;
+		@layer a { li { list-style-type: var(--c, inherit) } }
+		@layer b { li { list-style-type: var(--u, revert-layer) } }
+		li { animation: k 1s }</style><ol><li>a</li></ol>`)
+	wantGeneratedTexts(t, `S`, docFoo+`<div id="host"></div>`,
+		[2]string{"host", shadowFoo + `<style>@keyframes k { from, to { --c: foo } }
+			li { animation: k 1s; list-style-type: var(--c, inherit) }</style><li>a</li>`})
+}
