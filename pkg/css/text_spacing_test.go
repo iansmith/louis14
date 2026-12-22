@@ -176,9 +176,9 @@ func TestTransitionSpacingFromAndToNormal(t *testing.T) {
 		f := newTransitionFixture(t, `<style>
 #t { transition-property: letter-spacing, word-spacing; `+tc.decls+` }
 #t.on { letter-spacing: 10px; word-spacing: 8px; }
-#t.zero { letter-spacing: 0px; word-spacing: 0px; }
+#t.flat { letter-spacing: 0px; word-spacing: 0px; }
 </style><div id="t">x</div>`)
-		f.restyle("zero")
+		f.restyle("flat")
 		for _, property := range []string{"letter-spacing", "word-spacing"} {
 			if running(f.target, property) != nil {
 				t.Errorf("%s: %s: normal to 0px started a transition", tc.name, property)
@@ -203,4 +203,47 @@ func TestTransitionSpacingFromAndToNormal(t *testing.T) {
 			t.Errorf("%s: finished letter-spacing = %q, want normal", tc.name, got)
 		}
 	}
+}
+
+// Layout gives a style the ::first-line font without running the cascade again
+// (pkg/layout's mergeFirstLineStyle): the element's own em spacing is of the
+// font the style then has.
+func TestSpacingFollowsAReplacedFont(t *testing.T) {
+	styles := cascadeHTML(t, `<style>
+#t { font-size: 20px; letter-spacing: .1em; word-spacing: calc(.05em + 2px); }
+</style><div id="t">x</div>`, nil)
+	merged := styleByID(t, styles, "t").Clone()
+	merged.Properties["font-size"] = "40px"
+	merged.UpdateFont(nil)
+	checkSpacing(t, "replaced font", merged, 4, 4)
+}
+
+// An animation's em value is computed against the transitioned font too: Blink
+// applies the animation's value after the font is built.
+func TestTransitionedFontSizeRecomputesAnimatedLength(t *testing.T) {
+	f := newTransitionFixture(t, `<style>
+@keyframes k { from, to { letter-spacing: 1em; } }
+#t { font-size: 20px; animation: k 100s; transition-property: font-size; }
+#t.on { font-size: 40px; }
+</style><div id="t"><div id="c">x</div></div>`)
+	f.restyle("on")
+	f.frames(30)
+	styles := f.recalc()
+	wantLength(t, "half way #t", styles[f.target], "letter-spacing", 30)
+	wantLength(t, "half way #c", styleByID(t, styles, "c"), "letter-spacing", 30)
+}
+
+// `normal` and 0px are one value to a running transition.
+func TestTransitionSpacingKeepsRunningFromZeroToNormal(t *testing.T) {
+	f := newTransitionFixture(t, `<style>
+#t { letter-spacing: 10px; transition-property: letter-spacing; }
+#t.flat { letter-spacing: 0px; }
+#t.normal { letter-spacing: normal; }
+</style><div id="t">x</div>`)
+	f.restyle("flat")
+	f.frames(30)
+	f.restyle("normal")
+	f.frames(15)
+	// Three quarters of the way, not restarted from 5px.
+	wantLength(t, "after normal", f.recalc()[f.target], "letter-spacing", 2.5)
 }
