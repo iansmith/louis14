@@ -36,5 +36,26 @@ func (f TextFit) ScaleFactorLimit() (float64, bool) { return f.limit, f.hasLimit
 
 // GetTextFit returns the text-fit value (ComputedStyle::GetTextFit).
 func (s *Style) GetTextFit() TextFit {
+	if value, ok := s.longhandValue("text-fit"); ok {
+		return convertTextFit(s, value)
+	}
 	return TextFit{fitType: TextFitNone, target: TextFitConsistent}
+}
+
+// convertTextFit converts a parsed text-fit value (StyleBuilderConverter::
+// ConvertTextFit, core/css/resolver/style_builder_converter.cc:4240 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): consumeTextFit's type, then
+// an optional target and percentage.
+func convertTextFit(s *Style, value string) TextFit {
+	stream := NewCSSParserTokenStream(value)
+	fitType, _ := ConsumeIdent(stream)
+	fit := TextFit{fitType: TextFitType(fitType), target: TextFitConsistent}
+	if target, ok := ConsumeIdent(stream); ok {
+		fit.target = TextFitTarget(target)
+	}
+	if percent := ConsumePercent(stream, ValueRangeNonNegative); percent != nil {
+		fit.limit = percent.ComputeValueInCanonicalUnit(s.cssToLengthConversionData()) / 100
+		fit.hasLimit = true
+	}
+	return fit
 }

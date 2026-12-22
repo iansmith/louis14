@@ -3258,6 +3258,14 @@ var nonDefaultInitialValues = map[string]string{
 	"font-optical-sizing":     "auto",
 	"font-size-adjust":        "none",
 	"font-variant-caps":       "normal",
+	"font-language-override":  "normal",
+	"font-variation-settings": "normal",
+	"hyphenate-character":     "auto",
+	"hyphenate-limit-chars":   "auto",
+	"text-autospace":          "no-autospace",
+	"text-fit":                "none",
+	"text-justify":            "auto",
+	"text-spacing-trim":       "normal",
 	"text-wrap":               "normal",
 	"word-wrap":               "normal",
 	// The inherited longhands of the font and list-style shorthands, which a
@@ -7476,12 +7484,9 @@ const (
 // For percentage values (e.g. "50%"), returns (fraction, true) where fraction=0.5;
 // caller must multiply by container width. For length values, returns (pixels, false).
 func (s *Style) GetTextIndent() (float64, bool) {
-	if val, ok := s.Get("text-indent"); ok {
-		trimmed := strings.TrimSpace(val)
-		if strings.HasSuffix(trimmed, "%") {
-			if pct, err := strconv.ParseFloat(strings.TrimSuffix(trimmed, "%"), 64); err == nil {
-				return pct / 100.0, true
-			}
+	if val, _ := s.textIndent(); val != "" {
+		if pct, ok := ParsePercentage(val); ok {
+			return pct / 100.0, true
 		}
 		if length, ok := s.GetLengthForVal(val); ok {
 			return length, false
@@ -7497,8 +7502,7 @@ func (s *Style) GetTextIndent() (float64, bool) {
 // Mirrors Blink's resolution at use time
 // (third_party/blink/renderer/core/css/properties/longhands/text_indent.cc).
 func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
-	v, _ := s.resolveLengthOrPercent("text-indent", containingWidth, false)
-	return v
+	return s.resolveTextIndent(containingWidth, false)
 }
 
 // ResolveTextIndentIntrinsic resolves text-indent for intrinsic-sizing
@@ -7507,7 +7511,16 @@ func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
 // InlineNode::ComputeMinMaxSizes which treats HasPercent text-indent as
 // LayoutUnit() (= 0) and adds the non-percent math-function contribution.
 func (s *Style) ResolveTextIndentIntrinsic() float64 {
-	v, _ := s.resolveLengthOrPercent("text-indent", 0, true)
+	return s.resolveTextIndent(0, true)
+}
+
+// resolveTextIndent resolves text-indent's length, its keywords aside.
+func (s *Style) resolveTextIndent(percentBase float64, percentResolvesToZero bool) float64 {
+	length, _ := s.textIndent()
+	if length == "" {
+		return 0
+	}
+	v, _ := computeLengthOrPercentage(length, s.cssToLengthConversionDataWithPercentBase(percentBase, percentResolvesToZero))
 	return v
 }
 
@@ -12266,13 +12279,14 @@ func (s *Style) GetTabSize() (float64, bool) {
 				return math.Max(num, 0), false
 			}
 		}
-		// Try length first (px, em, etc.)
-		if length, ok2 := s.GetLengthForVal(val); ok2 {
-			return length, true // isLength=true
-		}
-		// Try numeric (character count)
+		// A number (a character count) is tried first, as TabSize::
+		// ParseSingleValue does, so a unitless 0 is a count of 0.
 		if num, err := strconv.ParseFloat(val, 64); err == nil {
 			return num, false // isLength=false
+		}
+		// Otherwise a length (px, em, etc.)
+		if length, ok2 := s.GetLengthForVal(val); ok2 {
+			return length, true // isLength=true
 		}
 	}
 	return 8, false // Default: 8 characters

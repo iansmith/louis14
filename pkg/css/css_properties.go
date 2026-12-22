@@ -117,10 +117,16 @@ var cssProperties = append([]cssProperty{
 	{"font-variant-east-asian", true, nil},       // :1628
 	{"font-variant-alternates", true, nil},       // :1669
 	{"font-variant-position", true, nil},         // :1835
+	{"font-language-override", true, nil},        // :1806
+	{"font-variation-settings", true, nil},       // :1786
 	{"line-height", true, nil},                   // :4225
 	{"text-align", true, nil},                    // :6118
 	{"text-align-last", true, nil},               // :6142
 	{"text-indent", true, nil},                   // :6340
+	{"text-justify", true, nil},                  // :6355
+	{"text-autospace", true, nil},                // :6173
+	{"text-spacing-trim", true, nil},             // :6439
+	{"text-fit", true, nil},                      // :7890
 	{"text-transform", true, nil},                // :6453
 	{"text-decoration-line", false, nil},         // :6251
 	{"text-decoration-style", false, nil},        // :6306
@@ -147,6 +153,8 @@ var cssProperties = append([]cssProperty{
 	{"overflow-wrap", true, nil},                 // :4870
 	{"word-wrap", true, nil},                     // :10924 alias_for overflow-wrap
 	{"hyphens", true, nil},                       // :3996
+	{"hyphenate-character", true, nil},           // :7412
+	{"hyphenate-limit-chars", true, nil},         // :3950
 	{"tab-size", true, nil},                      // :6101
 	{"vertical-align", false, nil},               // :6713
 	{"writing-mode", true, nil},                  // :1944

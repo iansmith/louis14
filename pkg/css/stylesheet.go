@@ -3361,6 +3361,9 @@ var supportedCSSProperties = map[string]struct{}{
 	"text-decoration-skip-ink": {},
 	"text-emphasis":            {}, "text-emphasis-color": {}, "text-emphasis-style": {}, "text-emphasis-position": {},
 	"text-indent": {}, "text-transform": {}, "text-shadow": {}, "text-overflow": {},
+	"text-justify": {}, "text-autospace": {}, "text-spacing-trim": {}, "text-fit": {},
+	"hyphenate-character": {}, "hyphenate-limit-chars": {}, "tab-size": {},
+	"font-language-override": {}, "font-variation-settings": {},
 	"white-space": {}, "word-break": {}, "word-wrap": {}, "overflow-wrap": {},
 	"writing-mode": {}, "direction": {}, "unicode-bidi": {},
 	// Layout
@@ -5079,6 +5082,11 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		value = strings.TrimSpace(value)
 		return value, isDeferredOrCSSWideValue(value) || strings.EqualFold(value, "auto") ||
 			isQuotedStringValue(value) && CSSStringValue(value) != value
+	case longhandValueParsers[prop].parse != nil:
+		if isDeferredOrCSSWideValue(value) {
+			return value, true
+		}
+		return parseLonghandValue(prop, value)
 	case keywordPropertyValues[prop] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true

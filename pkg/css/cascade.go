@@ -854,6 +854,33 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 	for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer, &lookup); round++ {
 		resolvePendingSubstitutions(r.style, parent)
 	}
+	r.parseSubstitutedLonghands(parent, lookup)
+}
+
+// parseSubstitutedLonghands parses what var() gives each longhand of
+// longhandValueParsers, which no parser could check before: a var() that
+// fails, or a value that does not parse, leaves the property unset
+// (StyleCascade::Resolve, core/css/resolver/style_cascade.cc:372-374 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *revertLayerResolver) parseSubstitutedLonghands(parent, lookup *Style) {
+	s := r.style
+	for property := range longhandValueParsers {
+		value, ok := s.Properties[property]
+		if !ok || !containsVarFunction(value) {
+			continue
+		}
+		if lookup == nil {
+			lookup = computedSubstitutionLookup(s, parent)
+		}
+		computed := "unset"
+		if resolved, failed := lookup.substituteVarAndEnv(value); !failed {
+			if parsed, ok := parseLonghandValue(property, resolved); ok {
+				computed = parsed
+			}
+		}
+		r.recordSubstitution(property, value)
+		s.Properties[property] = computed
+	}
 }
 
 // substituteKeywords is one round of resolveSubstitutedKeywords; true when
@@ -888,16 +915,7 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		// their tree order to keep in step.
 		name := treeScopedNameOf(prop)
 		if hasVar {
-			if r.substituted == nil {
-				r.substituted = make(map[string][]substitutedVar)
-			}
-			replaced := substitutedVar{value: value}
-			if s.counterStyleNameScope(prop) != nil {
-				if treeOrder, ok := s.Properties[name.treeOrderKey]; ok {
-					replaced.treeOrderKey, replaced.treeOrder = name.treeOrderKey, treeOrder
-				}
-			}
-			r.substituted[prop] = append(r.substituted[prop], replaced)
+			r.recordSubstitution(prop, value)
 		}
 		s.Properties[prop] = keyword
 		if keyword != "revert-layer" {
@@ -1017,6 +1035,21 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 		resolve(p)
 	}
 	return lookup
+}
+
+// recordSubstitution notes that the declared value of prop, with a var(), is
+// about to be replaced (restoreAnimatedSubstitutions).
+func (r *revertLayerResolver) recordSubstitution(prop, value string) {
+	if r.substituted == nil {
+		r.substituted = make(map[string][]substitutedVar)
+	}
+	replaced := substitutedVar{value: value}
+	if name := treeScopedNameOf(prop); r.style.counterStyleNameScope(prop) != nil {
+		if treeOrder, ok := r.style.Properties[name.treeOrderKey]; ok {
+			replaced.treeOrderKey, replaced.treeOrder = name.treeOrderKey, treeOrder
+		}
+	}
+	r.substituted[prop] = append(r.substituted[prop], replaced)
 }
 
 // restoreAnimatedSubstitutions runs once the animations are applied. A
@@ -3758,7 +3791,7 @@ var computedLengthProperties = []struct {
 }{
 	{"outline-offset", convertOutlineOffset},
 	{"outline-width", ClampLineWidth},
-	{"tab-size", nil},
+	{"tab-size", func(px float64) float64 { return math.Max(px, 0) }},
 	{"text-indent", nil},
 	{"text-underline-offset", nil},
 	{"border-spacing", nil},
@@ -3769,12 +3802,15 @@ var computedLengthProperties = []struct {
 // element's own (final) font and viewport, so an inheriting child (by default
 // or through `inherit`) copies the parent's length instead of re-resolving em
 // / ex / ch against its own font (WPT css-ui/outline-008, outline-010).
-// Keywords, bare numbers (a tab-size space count, a unitless 0), unitless math
+// Keywords, bare numbers (a tab-size space count, whose math functions
+// computeLonghandValues resolves first, or a unitless 0), unitless math
 // functions (a <number>) and percentages — bare or inside a math function —
 // stay as declared: a percentage resolves at use time (text-indent against the
 // containing block, text-underline-offset against the element's own 1em).
 // Idempotent.
 func absolutizeComputedLengths(style *Style) {
+	// First, so that a <number> math function is not taken for a length.
+	computeLonghandValues(style)
 	for _, p := range computedLengthProperties {
 		val, ok := style.Get(p.property)
 		if !ok {

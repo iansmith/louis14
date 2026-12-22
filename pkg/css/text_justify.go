@@ -14,5 +14,8 @@ const (
 // GetTextJustify returns the text-justify value (ComputedStyle::
 // GetTextJustify).
 func (s *Style) GetTextJustify() TextJustify {
+	if value, ok := s.longhandValue("text-justify"); ok {
+		return TextJustify(value)
+	}
 	return TextJustifyAuto
 }
