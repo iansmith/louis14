@@ -188,7 +188,7 @@ func registerDocument(vm *goja.Runtime, doc *html.Document) *domContext {
 	registerStyleSheetsAPI(ctx, docObj)
 
 	vm.Set("document", docObj)
-	// So that a Node argument can be the document (unwrapNode).
+	// So that a Node argument can be the document (unwrapNodeOrDocument).
 	ctx.documentProxies[doc] = docObj
 	registerCustomElements(ctx)
 
@@ -449,8 +449,7 @@ func (ctx *domContext) windowProxy(doc *html.Document) goja.Value {
 }
 
 // unwrapNode extracts the *html.Node from a goja value that wraps an
-// elementAccessor, or is a document: that is its root node. nil for any
-// other value.
+// elementAccessor. A document is not one: see unwrapNodeOrDocument.
 func (ctx *domContext) unwrapNode(val goja.Value) *html.Node {
 	if val == nil || goja.IsNull(val) || goja.IsUndefined(val) {
 		return nil
@@ -460,11 +459,6 @@ func (ctx *domContext) unwrapNode(val goja.Value) *html.Node {
 	for node, cached := range ctx.cache {
 		if cached.SameAs(obj) {
 			return node
-		}
-	}
-	for doc, proxy := range ctx.documentProxies {
-		if proxy.SameAs(obj) {
-			return doc.Root
 		}
 	}
 	return nil

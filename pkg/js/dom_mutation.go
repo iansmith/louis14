@@ -129,6 +129,10 @@ func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, 
 	for _, n := range nodes {
 		ctx.removeNode(n)
 		parent.InsertBefore(n, ref)
+		// No boundary point is after an appended child.
+		if ref != nil {
+			ctx.doc.NotifyNodeInserted(n)
+		}
 	}
 	ctx.customElements.upgradeInserted(nodes)
 }
@@ -173,7 +177,8 @@ func (ctx *domContext) replaceChild(parent *html.Node, nodes []*html.Node, oldCh
 		if next == nodes[0] {
 			next = nextSibling(next)
 		}
-		// Before oldChild, as in Blink (:794, then :816).
+		// Before oldChild, as in Blink (core/dom/container_node.cc:794,
+		// then :816 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		ctx.removeNode(nodes[0])
 	}
 	ctx.removeNode(oldChild)
@@ -185,18 +190,35 @@ func (ctx *domContext) replaceChild(parent *html.Node, nodes []*html.Node, oldCh
 // undefined give nil. Any other value that is not a Node throws TypeError,
 // and so does a missing argument, none of these methods having an optional
 // one (core/dom/node.idl:71-80 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A document is its root node.
 func (ctx *domContext) nodeArgument(method string, args []goja.Value, index int, nullable bool) *html.Node {
 	if index >= len(args) {
-		panic(ctx.vm.NewTypeError("Failed to execute '%s' on 'Node': %d argument(s) required, but only %d present.", method, index+1, len(args)))
+		panic(ctx.vm.NewTypeError("Failed to execute '%s' on 'Node': not enough arguments, only %d present.", method, len(args)))
 	}
 	arg := args[index]
 	if nullable && (goja.IsNull(arg) || goja.IsUndefined(arg)) {
 		return nil
 	}
-	if node := ctx.unwrapNode(arg); node != nil {
+	if node := ctx.unwrapNodeOrDocument(arg); node != nil {
 		return node
 	}
 	panic(ctx.vm.NewTypeError("Failed to execute '%s' on 'Node': parameter %d is not of type 'Node'.", method, index+1))
+}
+
+// unwrapNodeOrDocument is unwrapNode for an argument that may be a document
+// as well: that is its root node.
+func (ctx *domContext) unwrapNodeOrDocument(val goja.Value) *html.Node {
+	if node := ctx.unwrapNode(val); node != nil {
+		return node
+	}
+	if obj, ok := val.(*goja.Object); ok {
+		for doc, proxy := range ctx.documentProxies {
+			if proxy.SameAs(obj) {
+				return doc.Root
+			}
+		}
+	}
+	return nil
 }
 
 // appendChildFn returns a JS function that implements node.appendChild(child).
