@@ -410,6 +410,31 @@ func TestMinContentCountsInlineEdgesAroundSpaces(t *testing.T) {
 	})
 }
 
+// In min-content a bidi control written in the text is part of its word, and
+// so of the inline edge before it; the one an element's start or end writes is
+// asked about after the text before it and again after itself
+// (LineBreaker::HandleTextForFastMinContent and HandleBidiControlItem,
+// core/layout/inline/line_breaker.cc:1843-2017 and :3000-3041 @ a9f50e52,
+// :1884-2058 and :3034-3081 @ feb46ee8). The first are reduced from
+// css-sizing/clone-nowrap-intrinsic-size-bidi.html and
+// css-sizing/slice-nowrap-intrinsic-size-bidi.html.
+func TestMinContentBreaksAroundBidiControls(t *testing.T) {
+	const override, isolate, pop = "\u202E", "\u2068", "\u2069"
+	checkSpaceBreaks(t, []spaceBreakCase{
+		{"white-space:nowrap", 0, "<S>" + override + "abc</S>def", 7.4, 1},
+		{"white-space:nowrap", 0, "<S>" + isolate + "abc" + pop + "</S> def", 8.4, 1},
+		{"", 0, "<S>" + override + "abc</S>def", 7.4, 1},
+		{"", 0, " <S>" + override + "abc</S>def ", 7.4, 1},
+		{"", 0, "XXX <S>" + override + "abc</S>def", 7.4, 2},
+		{"", 0, "<S>" + override + "</S>abc", 4.4, 1},
+		{"", 0, "日<bdi>日</bdi>日", 1, 3},
+		{"white-space:pre-wrap", 0, "日<bdi>日</bdi>日", 1, 3},
+		{"", 0, "<N>日<bdi>日</bdi></N>日", 2, 2},
+		{"", 0, "XXX <bdi>abc</bdi>def", 6, 2},
+		{"", 0, "XXX<bdi> abc</bdi>def", 6, 2},
+	})
+}
+
 // A collapsible space before a forced break, or at the end of the block, is
 // not in the text at all, so it neither overflows nor ends the line
 // (InlineItemsBuilder::AppendForcedBreakCollapseWhitespace and ExitBlock,
