@@ -387,6 +387,10 @@ func TestFallbackFontForCharacterByLocale(t *testing.T) {
 	}{
 		{"ja", true}, {"ja-JP", true}, {"JA-Latn", true}, {"zh", true}, {"zh-TW", true}, {"zh-Hani", true}, {"ko", true}, {"yue", true},
 		{"", false}, {"en", false}, {"th", false}, {"und-Hani", false}, {"wuu", false},
+		// FcLangCompare ends a subtag at "-" alone: ja_JP is no language
+		// fontconfig knows, though it is Japanese to
+		// LocaleToScriptCodeForFontSelection.
+		{"ja_JP", false},
 	} {
 		standard, fixed := standardAndFixedListsOf(DefaultFontConfig().WithLocale(tc.locale))
 		want, wantFixed := liberation, liberationMono
@@ -406,6 +410,30 @@ func TestFallbackFontForCharacterByLocale(t *testing.T) {
 	standard, _ := standardAndFixedListsOf(DefaultFontConfig().WithLocale("ja"))
 	if got := standard.fallbackFontForCharacter('\u05D0'); got != liberation {
 		t.Errorf("locale ja: fallback for U+05D0 = %q, want Liberation Serif", got)
+	}
+}
+
+// The row of the content language is ahead of the others only for what its
+// font is known to have. A font that does not open is of unknown coverage
+// and has its turn in the old order: in Japanese text it does not take a
+// Latin letter from Liberation Mono, the font known to have it, and it is
+// still handed out for an ideograph, the row of whose script it is.
+func TestFallbackFontForCharacterLocaleFontOfUnknownCoverage(t *testing.T) {
+	missing := bundled("NoSuchFont-Regular.ttf")
+	cjkRow := genericFontFamilySettings["Han"]
+	if cjkRow != fallbackFontsForLocale("ja") {
+		t.Fatal("test premise: the row of Han is the row of ja")
+	}
+	fixedWas := cjkRow.fixed
+	cjkRow.fixed = func(bold, italic bool) string { return missing }
+	defer func() { cjkRow.fixed = fixedWas }()
+
+	_, fixed := standardAndFixedListsOf(DefaultFontConfig().WithLocale("ja"))
+	if got, want := fixed.fallbackFontForCharacter('a'), bundled("LiberationMono-Bold.ttf"); got != want {
+		t.Errorf("fallback for a = %q, want %q: the font known to have it", got, want)
+	}
+	if got := fixed.fallbackFontForCharacter('\u4EBA'); got != missing {
+		t.Errorf("fallback for U+4EBA = %q, want the font that does not open: taken to have it", got)
 	}
 }
 

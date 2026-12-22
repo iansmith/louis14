@@ -281,9 +281,15 @@ var fallbackFonts = []scriptFontFamilies{
 	// choose among the CJK faces here, but it puts them before Liberation:
 	// each of them has the characters of Japanese, Korean and Chinese, and
 	// is a font of those languages to fontconfig, and of the Chinese
-	// languages fontconfig has an orthography for (fc-lang/cmn.orth,
-	// hak.orth, lzh.orth, nan.orth, yue.orth). That the faces pass each
-	// of those orthographies was not checked against the font files.
+	// languages fontconfig has an orthography for: cmn, hak and lzh
+	// have zh_tw's, yue has zh_hk's and nan has zh_tw's and en's
+	// (third_party/fontconfig/src/fc-lang/*.orth @ fontconfig d62c2ab2).
+	// The bundled faces have every character of ja.orth, ko.orth,
+	// zh_cn.orth, zh_tw.orth, zh_hk.orth and en.orth (checked with
+	// fontCoverage), and their OS/2 table names more than one CJK code
+	// page, so fontconfig holds them to no single one of these languages
+	// (FcLangSetFromCharSet, src/fclang.c:95-170;
+	// FcLangIsExclusiveFromOs2, :1028-1058, @ the same revision).
 	{
 		scripts:   []string{"Han", "Hiragana", "Katakana", "Hangul"},
 		languages: []string{"ja", "ko", "zh", "cmn", "hak", "lzh", "nan", "yue"},
@@ -301,8 +307,11 @@ var fallbackFonts = []scriptFontFamilies{
 // order of the default families: PRI_LANG is before PRI_FAMILY_WEAK
 // (third_party/fontconfig/src/src/fcmatch.c:321-335 @ fontconfig d62c2ab2,
 // the revision of DEPS:2179-2180 @ the SHA above). A font has the language
-// whatever follows the language subtag of the locale, and "und" is no
-// language (FcLangCompare, src/fclang.c:329-363 @ the same revision).
+// whatever follows the language subtag of the locale, which ends at "-"
+// alone, and "und" is no language (FcLangCompare, src/fclang.c:326-363 @
+// the same revision): Blink hands the tag over as the content wrote it, so
+// ja_JP is no language here, though LocaleToScriptCodeForFontSelection
+// reads it as Japanese.
 // Liberation is no font of Japanese, Chinese or Korean; Noto Sans CJK is.
 // A language both have (English: the default locale, when the content has
 // none) or neither has (Thai) leaves the rows in their order, the row of
