@@ -738,17 +738,18 @@ type revertLayerResolver struct {
 	layer   cascadeLayerKey
 	entered bool
 	start   allShorthandRevertSnapshot
-	// deferred holds, by its key in style, each property a declaration
-	// left with a var() to substitute: a `revert-layer` the substitution
-	// yields goes back to the start of that declaration's layer
-	// (resolveSubstitutedKeywords).
+	// deferred holds each property with scoped names (treeScopedNames)
+	// that a declaration left with a var() to substitute: a `revert-layer`
+	// the substitution yields goes back to the start of that declaration's
+	// layer (resolveSubstitutedKeywords).
 	deferred map[string]deferredRevertLayer
-	// sawVar is true once a declaration with a var() was applied.
+	// sawVar is true once a declaration with a var() was applied to a
+	// property resolveSubstitutedKeywords looks at.
 	sawVar bool
 	// substituted holds, for each property whose var()
 	// resolveSubstitutedKeywords replaced by the keyword it yielded, the
-	// declaration replaced last.
-	substituted map[string]substitutedVar
+	// declarations replaced, from the one that won down the layers.
+	substituted map[string][]substitutedVar
 }
 
 // substitutedVar is a declared value with a var(), and for one with counter
@@ -783,35 +784,41 @@ func (d *deferredRevertLayer) find(value string) *deferredRevertLayer {
 // a layer that began with the style start, has in value a var() to
 // substitute.
 func (r *revertLayerResolver) deferRevertLayer(property, value string, start allShorthandRevertSnapshot) {
-	if strings.HasPrefix(property, "--") || !containsVarFunction(value) {
+	if !containsVarFunction(value) {
+		return
+	}
+	// Only the properties resolveSubstitutedKeywords looks at: property,
+	// or the longhand its pending substitution is left on.
+	name, stored := treeScopedNameOf(property), value
+	if name == nil && isVarDeferredShorthand[property] {
+		if i := slices.IndexFunc(treeScopedNames[:], func(n treeScopedName) bool { return n.shorthand == property }); i >= 0 {
+			name, stored = &treeScopedNames[i], pendingSubstitutionValue(property, value)
+		}
+	}
+	if name == nil {
 		return
 	}
 	r.sawVar = true
-	keys, stored := []string{property}, value
-	if isVarDeferredShorthand[property] {
-		keys, stored = shorthandLonghands[property], pendingSubstitutionValue(property, value)
+	key := name.longhand
+	if r.style.Properties[key] != stored {
+		return // dropped, or not kept as declared
 	}
-	for _, key := range keys {
-		key = storageKey(key)
-		if r.style.Properties[key] != stored {
-			continue // dropped, or not kept as declared
-		}
-		if r.deferred == nil {
-			r.deferred = make(map[string]deferredRevertLayer)
-		}
-		entry := deferredRevertLayer{value: stored, start: start}
-		if below, ok := r.deferred[key]; ok {
-			entry.below = &below
-		}
-		r.deferred[key] = entry
+	if r.deferred == nil {
+		r.deferred = make(map[string]deferredRevertLayer)
 	}
+	entry := deferredRevertLayer{value: stored, start: start}
+	if below, ok := r.deferred[key]; ok {
+		entry.below = &below
+	}
+	r.deferred[key] = entry
 }
 
 // resolveSubstitutedKeywords runs once every declaration is cascaded and the
 // custom properties are final. It resolves the pending substitutions
 // (resolvePendingSubstitutions), then substitutes each var() that yields a
-// CSS-wide keyword, from the custom properties style has and those it
-// inherits from parent: the property then holds the keyword as if declared,
+// CSS-wide keyword in a property whose names have a scope (treeScopedNames),
+// from the custom properties style has and those it inherits from parent:
+// the property then holds the keyword as if declared,
 // for the passes that resolve keywords, and its names no longer the scope of
 // the var() declaration. A `revert-layer` goes back to the layer below the
 // declaration's own, with the scope its names have there, and what it goes
@@ -823,7 +830,10 @@ func (r *revertLayerResolver) deferRevertLayer(property, value string, start all
 // ResolveRevertLayer resolving the value, with GetTreeScope, of the priority
 // gone back to (core/css/resolver/style_cascade.cc:1174-1207, :1524-1574 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A var() that yields anything
-// else is substituted when the property is read (Style.Get).
+// else, or one of any other property, is substituted when the property is
+// read (Style.Get): Blink resolves the keyword in the cascade for every
+// property, which here waits for `initial` on an inherited property to stop
+// inheritance (applyInitialOrUnset drops the property).
 func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLayer allShorthandRevertSnapshot) {
 	for key, d := range r.deferred {
 		value := r.style.Properties[key]
@@ -855,8 +865,11 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 // a property went back to a value that waits for a substitution itself.
 func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allShorthandRevertSnapshot, lookup **Style) (again bool) {
 	s := r.style
-	for prop, value := range s.Properties {
-		if strings.HasPrefix(prop, "--") {
+	for i := range treeScopedNames {
+		name := &treeScopedNames[i]
+		prop := name.longhand
+		value, set := s.Properties[prop]
+		if !set {
 			continue
 		}
 		d, deferred := r.deferred[prop]
@@ -875,10 +888,9 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		if keyword == "" {
 			continue
 		}
-		name := treeScopedNameOf(prop)
 		if hasVar {
 			if r.substituted == nil {
-				r.substituted = make(map[string]substitutedVar)
+				r.substituted = make(map[string][]substitutedVar)
 			}
 			replaced := substitutedVar{value: value}
 			if s.counterStyleNameScope(prop) != nil {
@@ -886,13 +898,11 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 					replaced.treeOrderKey, replaced.treeOrder = name.treeOrderKey, treeOrder
 				}
 			}
-			r.substituted[prop] = replaced
+			r.substituted[prop] = append(r.substituted[prop], replaced)
 		}
 		s.Properties[prop] = keyword
 		if keyword != "revert-layer" {
-			if name != nil {
-				delete(s.Properties, name.treeOrderKey)
-			}
+			delete(s.Properties, name.treeOrderKey)
 			continue
 		}
 		start := lastLayer
@@ -900,10 +910,8 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 			start = d.start
 		}
 		revertLayerProperty(s, prop, r.origin, start)
-		if name != nil {
-			s.Properties[name.treeOrderKey] = keyword
-			revertLayerProperty(s, name.treeOrderKey, r.origin, start)
-		}
+		s.Properties[name.treeOrderKey] = keyword
+		revertLayerProperty(s, name.treeOrderKey, r.origin, start)
 		// The value gone back to is the declaration below's.
 		restored := s.Properties[prop]
 		if !containsVarFunction(restored) {
@@ -959,8 +967,9 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 }
 
 // restoreAnimatedSubstitutions runs once the animations are applied. A
-// var() that resolveSubstitutedKeywords replaced by a keyword, and that
-// refers to a custom property an animation now animates, is put back to be
+// var() that resolveSubstitutedKeywords replaced by a keyword, the first
+// down the layers that refers to a custom property an animation now
+// animates, is put back to be
 // substituted from the animated value when the property is read, with the
 // record of its names' scope for the caller to take again: Blink has the
 // interpolations of custom properties in the cascade before it substitutes
@@ -970,16 +979,19 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 func (r *revertLayerResolver) restoreAnimatedSubstitutions() {
 	s := r.style
 	animated := s.activeInterpolationsForAnimations
-	for prop, replaced := range r.substituted {
+	for prop, declarations := range r.substituted {
 		if animated[prop] {
 			continue // the animation gave the property itself a value
 		}
-		if !slices.ContainsFunc(varReferenceNames(replaced.value), func(name string) bool { return animated[name] }) {
+		i := slices.IndexFunc(declarations, func(replaced substitutedVar) bool {
+			return slices.ContainsFunc(varReferenceNames(replaced.value), func(name string) bool { return animated[name] })
+		})
+		if i < 0 {
 			continue
 		}
-		s.Properties[prop] = replaced.value
-		if replaced.treeOrderKey != "" {
-			s.Properties[replaced.treeOrderKey] = replaced.treeOrder
+		s.Properties[prop] = declarations[i].value
+		if declarations[i].treeOrderKey != "" {
+			s.Properties[declarations[i].treeOrderKey] = declarations[i].treeOrder
 		}
 	}
 }
@@ -1257,7 +1269,8 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 
 	// Every declaration is cascaded and the custom properties are final:
 	// resolve pending substitutions before the CSS-wide keywords they may
-	// yield, and the var() that yield one (resolveSubstitutedKeywords).
+	// yield, and the var() of scoped names that yield one
+	// (resolveSubstitutedKeywords).
 	layers.resolveSubstitutedKeywords(parent, layerSnap)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide
@@ -2357,6 +2370,16 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		delete(finalStyle.Properties, "color")
 	}
 
+	// A CSS-wide keyword left on a root highlight's text-shadow would
+	// resolve against the originating element; with no highlight parent it
+	// is the initial value.
+	if rootHighlight {
+		v, _ := finalStyle.Get("text-shadow")
+		if _, wide := cssWideKeyword(v); wide {
+			delete(finalStyle.Properties, "text-shadow")
+		}
+	}
+
 	// Resolve pending substitutions against the inheritance parent's custom
 	// properties, before the CSS-wide keywords they may yield.
 	pendingParent := highlightParent
@@ -2364,16 +2387,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		pendingParent = parentStyles[0]
 	}
 	layers.resolveSubstitutedKeywords(pendingParent, pseudoLayerSnap)
-
-	// A CSS-wide keyword left on a root highlight's text-shadow, declared
-	// or yielded by a var(), would resolve against the originating element;
-	// with no highlight parent it is the initial value.
-	if rootHighlight {
-		v, _ := finalStyle.Get("text-shadow")
-		if _, wide := cssWideKeyword(v); wide {
-			delete(finalStyle.Properties, "text-shadow")
-		}
-	}
 
 	// Resolve longhand-level CSS-wide keywords for the pseudo-element style.
 	// Same rationale as ComputeStyle: must happen before resolvePseudoInheritKeyword

@@ -3513,13 +3513,7 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 				delete(s.Properties, prop)
 			}
 		case "revert-layer":
-			if snapVal, ok := layerSnap[prop]; ok {
-				s.Set(prop, snapVal)
-			} else if snapVal, ok := originSnap[prop]; ok {
-				s.Set(prop, snapVal)
-			} else {
-				delete(s.Properties, prop)
-			}
+			revertLayerProperty(s, prop, originSnap, layerSnap)
 		}
 	}
 	for prop := range s.Properties {
