@@ -828,17 +828,20 @@ func SplitItemsAtLevelBoundaries(itemsData *InlineItemsData) {
 		if item.Type != InlineItemText {
 			// Non-text items other than floats and out-of-flow items (which
 			// keep their neutral's level, resolveBidiParagraphs): update the
-			// level from RuneLevels if within text, otherwise keep the level
-			// already assigned by ResolveBidiLevels (which uses the paragraph
-			// embedding level for end-of-text items).
-			if item.StartOffset < len(text) && !isBidiNeutralObject(item) {
+			// level from RuneLevels. Other than close tags, items at the end
+			// of the text have no rune there and keep the level already
+			// assigned by ResolveBidiLevels (the paragraph embedding level).
+			if !isBidiNeutralObject(item) {
 				rIdx := runeAtByte[item.StartOffset]
 				if item.Type == InlineItemCloseTag && rIdx > 0 {
 					// CloseTag: use the level of the rune BEFORE the offset
 					// (the last rune of the content being closed). This ensures
 					// the close tag stays with its content during L2 reordering,
-					// matching Blink's behavior where inline boundaries move
-					// with their content in bidi reordering.
+					// as Blink gives trailing close tags the level of the
+					// previous item (InlineItem::SetBidiLevel,
+					// core/layout/inline/inline_item.cc:238-251 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, the same
+					// lines @ feb46ee808abee961e9321277b70b55697d3f8ad).
 					if rIdx-1 < len(itemsData.RuneLevels) {
 						item.BidiLevel = itemsData.RuneLevels[rIdx-1]
 					}
@@ -846,7 +849,6 @@ func SplitItemsAtLevelBoundaries(itemsData *InlineItemsData) {
 					item.BidiLevel = itemsData.RuneLevels[rIdx]
 				}
 			}
-			// Items past end of text keep their BidiLevel from ResolveBidiLevels.
 			newItems = append(newItems, item)
 			continue
 		}
