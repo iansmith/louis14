@@ -105,6 +105,18 @@ func TestCanvasGradientErrors(t *testing.T) {
 	checkPixels(t, bitmap, map[int]color.NRGBA{0: {A: 255}, 99: {A: 255}})
 }
 
+// addColorStop adds to the gradient it is called on, and only to a gradient.
+func TestCanvasGradientAddColorStopThis(t *testing.T) {
+	bitmap := runCanvasScript(t, `
+		var a = horizontal([]), b = horizontal([]);
+		a.addColorStop.call(b, 0, "red");
+		throws(function() { a.addColorStop.call({}, 0, "red"); }, "TypeError", "called on a plain object");
+		fill("lime");
+		fill(b);
+	`)
+	checkPixels(t, bitmap, map[int]color.NRGBA{0: {R: 255, A: 255}})
+}
+
 // A colour string replaces a gradient fillStyle, one that does not parse
 // leaves it, and resetting the context restores black.
 func TestCanvasFillStyleGradient(t *testing.T) {
