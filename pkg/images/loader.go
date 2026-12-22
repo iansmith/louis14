@@ -373,6 +373,10 @@ func preprocessSVGBackground(data []byte) []byte {
 	if color == "" || color == "none" || color == "transparent" {
 		return data
 	}
+	// Either character would break the XML of the fill="..." attribute below.
+	if strings.ContainsAny(color, `"<`) {
+		return data
+	}
 
 	rect := `<rect x="0" y="0" width="100%" height="100%" fill="` + color + `"/>`
 	return []byte(s[:root[1]] + rect + s[root[1]:])
