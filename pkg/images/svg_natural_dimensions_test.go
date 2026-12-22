@@ -146,3 +146,11 @@ func TestRasterizeSVGBoundsTheRaster(t *testing.T) {
 		}
 	}
 }
+
+// A background value holding a double quote cannot be written into a fill
+// attribute: it paints nothing, and the document it came from still decodes.
+func TestRasterizeSVGQuotedRootBackground(t *testing.T) {
+	checkHalfBlueRaster(t, "quoted url", `<svg xmlns="http://www.w3.org/2000/svg" width="96" height="48" `+
+		`style='background: url("a.png") green'>`+
+		`<rect width="50%" height="100%" fill="blue"/></svg>`, color.RGBA{})
+}
