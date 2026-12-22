@@ -808,8 +808,9 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		eased := easing.Evaluate(localFraction, limitRight)
 		v := interpolateValue(prop, lo.value, hi.value, eased, base)
 		// The value of a property that does not interpolate is one of the
-		// two: the question is asked only of those.
-		if v == lo.value {
+		// two, the first up to the midpoint (interpolateValue): the
+		// question is asked only of those.
+		if v == lo.value && (v != hi.value || eased < 0.5) {
 			return v, lo.underlying, true
 		}
 		return v, hi.underlying, true

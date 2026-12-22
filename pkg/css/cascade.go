@@ -745,13 +745,21 @@ type revertLayerResolver struct {
 	deferred map[string]deferredRevertLayer
 	// sawVar is true once a declaration with a var() was applied.
 	sawVar bool
+	// substituted holds the declared value of each property whose var()
+	// resolveSubstitutedKeywords replaced by the keyword it yielded.
+	substituted map[string]string
 }
 
 // deferredRevertLayer is the value a declaration with a var() left a
-// property with, and the style at the start of the declaration's layer.
+// property with, and the style at the start of the declaration's layer:
+// nil when the layer is not known, and `revert-layer` then goes back to the
+// origin below.
 type deferredRevertLayer struct {
 	value string
 	start allShorthandRevertSnapshot
+	// below is the same for the declaration that gave the property the
+	// value it has in start, when that one has a var() too.
+	below *deferredRevertLayer
 }
 
 // deferRevertLayer notes that the declaration of property just applied, of
@@ -774,7 +782,12 @@ func (r *revertLayerResolver) deferRevertLayer(property, value string, start all
 		if r.deferred == nil {
 			r.deferred = make(map[string]deferredRevertLayer)
 		}
-		r.deferred[key] = deferredRevertLayer{stored, start}
+		entry := deferredRevertLayer{value: stored, start: start}
+		if below, ok := r.deferred[key]; ok && start[key] == below.value {
+			entry.below = new(deferredRevertLayer)
+			*entry.below = below
+		}
+		r.deferred[key] = entry
 	}
 }
 
@@ -785,32 +798,46 @@ func (r *revertLayerResolver) deferRevertLayer(property, value string, start all
 // inherits from parent: the property then holds the keyword as if declared,
 // for the passes that resolve keywords, and its names no longer the scope of
 // the var() declaration. A `revert-layer` goes back to the layer below the
-// declaration's own, with the scope its names have there. Mirrors
+// declaration's own, with the scope its names have there, and what it goes
+// back to is resolved in turn. lastLayer is the start of the last layer of
+// the normal declarations, where a `revert-layer` left over goes back to
+// and so one of a declaration whose layer was not noted. Mirrors
 // StyleCascade::Resolve, which substitutes (ResolveSubstitutions) before it
 // asks whether the value is a CSS-wide keyword, and ResolveRevert /
-// ResolveRevertLayer taking the value and GetTreeScope of the priority gone
-// back to (core/css/resolver/style_cascade.cc:1284-1316, :1524-1574 @
+// ResolveRevertLayer resolving the value, with GetTreeScope, of the priority
+// gone back to (core/css/resolver/style_cascade.cc:1174-1207, :1524-1574 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A var() that yields anything
 // else is substituted when the property is read (Style.Get).
-func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style) {
-	s := r.style
+func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLayer allShorthandRevertSnapshot) {
 	for key, d := range r.deferred {
-		if s.Properties[key] != d.value {
+		if r.style.Properties[key] != d.value {
 			delete(r.deferred, key) // a later declaration won
 		}
 	}
-	resolvePendingSubstitutions(s, parent)
+	// Each round resolves what the one before went back to, at least one
+	// layer further down.
+	resolvePendingSubstitutions(r.style, parent)
 	if !r.sawVar {
 		return
 	}
+	for round := 0; round <= len(r.starts) && r.substituteKeywords(parent, lastLayer); round++ {
+		resolvePendingSubstitutions(r.style, parent)
+	}
+}
+
+// substituteKeywords is one round of resolveSubstitutedKeywords; true when
+// a property went back to a value that waits for a substitution itself.
+func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allShorthandRevertSnapshot) (again bool) {
+	s := r.style
 	var lookup *Style
 	for prop, value := range s.Properties {
 		if strings.HasPrefix(prop, "--") {
 			continue
 		}
 		d, deferred := r.deferred[prop]
+		hasVar := containsVarFunction(value)
 		keyword := ""
-		if containsVarFunction(value) {
+		if hasVar {
 			if lookup == nil {
 				lookup = substitutionLookup(s, parent)
 			}
@@ -823,6 +850,12 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style) {
 		if keyword == "" {
 			continue
 		}
+		if _, noted := r.substituted[prop]; hasVar && !noted {
+			if r.substituted == nil {
+				r.substituted = make(map[string]string)
+			}
+			r.substituted[prop] = value
+		}
 		s.Properties[prop] = keyword
 		name := treeScopedNameOf(prop)
 		if keyword != "revert-layer" {
@@ -831,9 +864,7 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style) {
 			}
 			continue
 		}
-		// A declaration whose layer is not known is taken for one of the
-		// last layer, as a `revert-layer` left over is.
-		start := r.start
+		start := lastLayer
 		if deferred {
 			start = d.start
 		}
@@ -841,6 +872,39 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style) {
 		if name != nil {
 			s.Properties[name.treeOrderKey] = keyword
 			revertLayerProperty(s, name.treeOrderKey, r.origin, start)
+		}
+		// The value gone back to is the declaration below's.
+		restored := s.Properties[prop]
+		if !containsVarFunction(restored) {
+			delete(r.deferred, prop)
+			continue
+		}
+		below := deferredRevertLayer{value: restored}
+		if d.below != nil && d.below.value == restored {
+			below = *d.below
+		}
+		r.deferred[prop] = below
+		again = true
+	}
+	return again
+}
+
+// restoreAnimatedSubstitutions runs once the animations are applied. A
+// var() that resolveSubstitutedKeywords replaced by a keyword, and that
+// refers to a custom property an animation now animates, is put back to be
+// substituted from the animated value when the property is read: Blink has
+// the interpolations of custom properties in the cascade before it
+// substitutes (StyleCascade::ApplyInterpolationMap, core/css/resolver/
+// style_cascade.cc:859-892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// and louis14 applies animations after the cascade.
+func (r *revertLayerResolver) restoreAnimatedSubstitutions() {
+	animated := r.style.activeInterpolationsForAnimations
+	for prop, value := range r.substituted {
+		if animated[prop] {
+			continue // the animation gave the property itself a value
+		}
+		if slices.ContainsFunc(varReferenceNames(value), func(name string) bool { return animated[name] }) {
+			r.style.Properties[prop] = value
 		}
 	}
 }
@@ -1113,7 +1177,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// Every declaration is cascaded and the custom properties are final:
 	// resolve pending substitutions before the CSS-wide keywords they may
 	// yield, and the var() that yield one (resolveSubstitutedKeywords).
-	layers.resolveSubstitutedKeywords(parent)
+	layers.resolveSubstitutedKeywords(parent, layerSnap)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide
 	// keywords that may reach the cascaded value as literal strings —
@@ -1165,6 +1229,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	}
 	applyCSSAnimations(finalStyle, parent, anims, importantProps, localTimes)
 	if len(anims) > 0 {
+		layers.restoreAnimatedSubstitutions()
 		// A var() shorthand in a keyframe leaves pending longhands.
 		resolvePendingSubstitutions(finalStyle, parent)
 	}
@@ -2215,7 +2280,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if pendingParent == nil && len(parentStyles) > 0 {
 		pendingParent = parentStyles[0]
 	}
-	layers.resolveSubstitutedKeywords(pendingParent)
+	layers.resolveSubstitutedKeywords(pendingParent, pseudoLayerSnap)
 
 	// A CSS-wide keyword left on a root highlight's text-shadow, declared
 	// or yielded by a var(), would resolve against the originating element;
@@ -2259,6 +2324,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// pseudo-element's computed style (same cascade position as for elements).
 	if anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle))); len(anims) > 0 {
 		applyCSSAnimations(finalStyle, pendingParent, anims, importantProps, nil)
+		layers.restoreAnimatedSubstitutions()
 		resolvePendingSubstitutions(finalStyle, pendingParent)
 	}
 
