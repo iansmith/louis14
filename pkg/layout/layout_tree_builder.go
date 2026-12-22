@@ -566,7 +566,7 @@ func (b *LayoutTreeBuilder) propagateFirstLineToFirstInFlowBlock(parent *LayoutI
 		// formatted line. Skip it for first-line propagation so we keep
 		// walking to the actual first in-flow block child.
 		if child.IsText() {
-			if strings.TrimSpace(child.TextContent()) == "" {
+			if isCSSWhitespaceOnly(child.TextContent()) {
 				continue
 			}
 			// Non-whitespace inline content lives directly in this block:
@@ -857,7 +857,7 @@ func (b *LayoutTreeBuilder) wrapAnonymousTableBoxes(
 		// elements). Non-text or non-whitespace content must generate boxes.
 		allWS := true
 		for _, c := range stray {
-			if !c.IsText() || strings.TrimSpace(c.TextContent()) != "" {
+			if !c.IsText() || !isCSSWhitespaceOnly(c.TextContent()) {
 				allWS = false
 				break
 			}
@@ -1096,7 +1096,7 @@ func (b *LayoutTreeBuilder) maybeWrapAnonymousBlocks(children []*LayoutInputNode
 		if isBlockLevel(child) {
 			hasBlock = true
 		} else if child.IsText() {
-			if strings.TrimSpace(child.TextContent()) != "" {
+			if !isCSSWhitespaceOnly(child.TextContent()) {
 				hasInline = true
 			}
 		} else {
@@ -2751,7 +2751,7 @@ func isWhitespaceOnly(run []*LayoutInputNode) bool {
 		if !child.IsText() {
 			return false
 		}
-		if strings.TrimSpace(child.TextContent()) != "" {
+		if !isCSSWhitespaceOnly(child.TextContent()) {
 			return false
 		}
 	}

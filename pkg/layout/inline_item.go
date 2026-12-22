@@ -5,7 +5,6 @@ import (
 	"louis14/pkg/html"
 	textpkg "louis14/pkg/text"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -707,7 +706,7 @@ func removeTrailingCollapsibleSpace(data *InlineItemsData, text *strings.Builder
 func isAllVerticalScript(content string) bool {
 	sawVerticalScript := false
 	for _, r := range content {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+		if textpkg.IsCollapsibleSpace(r) {
 			continue
 		}
 		if !textpkg.IsVerticalScriptCharacter(r) {
@@ -900,7 +899,7 @@ func collectTextNode(
 				continue
 			}
 
-			if r != '\u00A0' && unicode.IsSpace(r) {
+			if textpkg.IsCollapsibleSpace(r) {
 				if !prevSpace {
 					text.WriteRune(' ')
 					prevSpace = true

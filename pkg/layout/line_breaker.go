@@ -15,11 +15,18 @@ import (
 	"mazarin/textshape"
 )
 
-// isCSSCollapsibleSpace returns true for whitespace characters that CSS
-// considers collapsible (CSS 2.1 §16.6.1). U+00A0 (non-breaking space) is
-// explicitly excluded — it is never collapsed or stripped.
-func isCSSCollapsibleSpace(r rune) bool {
-	return r != '\u00A0' && unicode.IsSpace(r)
+// isBreakableSpaceOrOtherSeparator reports whether r, ending a run of text,
+// is left out of the text that has to fit the line: a collapsible space,
+// which the line then drops, or the other space separator (U+3000), which
+// hangs. Mirrors ShapingLineBreaker's IsBreakableSpace, which
+// FindNonHangableEnd walks back over
+// (platform/fonts/shaping/shaping_line_breaker.cc:37-40 and :69-82 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the same set but for LF is
+// IsBreakableSpaceOrOtherSeparator, core/layout/inline/line_breaker.cc:
+// 190-192 @ same SHA). louis14 stand-in: a CR too, which Blink's set
+// leaves out; the fit tests took the whole collapsible set before.
+func isBreakableSpaceOrOtherSeparator(r rune) bool {
+	return text.IsCollapsibleSpace(r) || text.IsOtherSpaceSeparator(r)
 }
 
 // cssPreservesWhitespace returns true when the style's white-space value
@@ -1077,7 +1084,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); HandleOpenTag (:3947-3998)
 	// leaves that state alone.
 	if !line.HasContent && !cssPreservesWhitespace(item.Style) {
-		trimmed := strings.TrimLeftFunc(content, isCSSCollapsibleSpace)
+		trimmed := strings.TrimLeftFunc(content, text.IsCollapsibleSpace)
 		if len(trimmed) < len(content) {
 			textStart += len(content) - len(trimmed)
 			content = trimmed
@@ -1148,11 +1155,11 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		return lb.addWholeText(item, line, textStart, textEnd, fullWidth)
 	}
 
-	// CSS 2.1 §16.6.1: trailing whitespace is always stripped at end-of-line.
-	// If the text with trailing whitespace doesn't fit but the text without does,
-	// treat it as fitting. finishLine will strip the trailing whitespace anyway.
+	// The spaces that end the line do not have to fit: finishLine removes
+	// the collapsible ones (CSS 2.1 §16.6.1) and U+3000 hangs. If the text
+	// with them doesn't fit but the text without does, treat it as fitting.
 	if lb.mode == LineBreakerContent {
-		stripped := strings.TrimRightFunc(content, isCSSCollapsibleSpace)
+		stripped := strings.TrimRightFunc(content, isBreakableSpaceOrOtherSeparator)
 		if len(stripped) < len(content) {
 			var strippedWidth float64
 			if hasSoftHyphen {
@@ -1525,11 +1532,11 @@ func (lb *LineBreaker) breakTextAtWord(
 		}
 
 		if usedWidth+wordWidth > remaining && (fitted > 0 || line.HasContent) {
-			// CSS 2.1 §16.6.1: trailing collapsible whitespace hangs and does
-			// not contribute to the line's width. If stripping trailing spaces
-			// from this word makes it fit, include it — it would be the last
-			// word on the line, so its trailing space will be stripped.
-			trimmed := strings.TrimRightFunc(word, isCSSCollapsibleSpace)
+			// The spaces that end the line do not have to fit (CSS 2.1
+			// §16.6.1: collapsible ones are removed; U+3000 hangs). If the
+			// word fits without its trailing spaces, include it — it would
+			// be the last word on the line.
+			trimmed := strings.TrimRightFunc(word, isBreakableSpaceOrOtherSeparator)
 			if trimmed != word && trimmed != "" {
 				trimmedWidth := measureWord(trimmed)
 				if letterSpacing != 0 && i > 0 {
@@ -1642,7 +1649,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		// The spaces that end the line hang: the text before them is what
 		// has to fit.
 		totalWidth := segWidth
-		if trimmed := strings.TrimRightFunc(segment, isCSSCollapsibleSpace); len(trimmed) < len(segment) {
+		if trimmed := strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator); len(trimmed) < len(segment) {
 			totalWidth = measureTextContent(trimmed, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 		}
 		if bp.isSoftHyph {
@@ -1776,7 +1783,7 @@ func (lb *LineBreaker) tryAutoHyphenation(
 	// Try to hyphenate the overflowing word.
 	word := words[overflowIdx]
 	// Strip trailing whitespace for hyphenation analysis.
-	cleanWord := strings.TrimRightFunc(word, isCSSCollapsibleSpace)
+	cleanWord := strings.TrimRightFunc(word, isBreakableSpaceOrOtherSeparator)
 	hyphPoints := findAutoHyphenPoints(cleanWord)
 	if len(hyphPoints) == 0 {
 		return nil // no hyphenation points found
@@ -1983,7 +1990,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		// has to fit.
 		fits := usedWidth+width <= remaining
 		if !fits {
-			if trimmed := strings.TrimRightFunc(segment, isCSSCollapsibleSpace); trimmed != segment && trimmed != "" {
+			if trimmed := strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator); trimmed != segment && trimmed != "" {
 				fits = usedWidth+measureSegment(trimmed) <= remaining
 			}
 		}
@@ -2401,7 +2408,7 @@ func (lb *LineBreaker) trailingCollapsibleSpaceWidthIn(line *LineInfo) (width fl
 		}
 		content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 		last, size := utf8.DecodeLastRuneInString(content)
-		if !isCSSCollapsibleSpace(last) || cssPreservesWhitespace(r.Item.Style) {
+		if !text.IsCollapsibleSpace(last) || cssPreservesWhitespace(r.Item.Style) {
 			return 0, true
 		}
 		return r.InlineSize - lb.measureResultText(r, content[:len(content)-size]), true
@@ -2472,7 +2479,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 				return true
 			}
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-			trimmed := strings.TrimRightFunc(content, isCSSCollapsibleSpace)
+			trimmed := strings.TrimRightFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
 				// Re-measure with the same font handleText used for the
 				// initial InlineSize so the width delta stays consistent —
@@ -2512,7 +2519,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 				break
 			}
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-			trimmed := strings.TrimLeftFunc(content, isCSSCollapsibleSpace)
+			trimmed := strings.TrimLeftFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
 				// Re-measure with the same font handleText used for the
 				// initial InlineSize so the width delta stays consistent —
@@ -2595,13 +2602,12 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 }
 
 // isHangingSpace reports whether r hangs at the end of a line: a space or
-// another space separator (line_info.cc's IsHangingSpace, :17-19 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the other space separators are
-// the Zs characters but U+0020 and U+00A0, CSS Text 3 §4.1.2). louis14
-// stand-in: a tab too. Blink's tab is a control item, which hangs whole;
-// louis14 keeps tabs in the text.
+// the other space separator, U+3000 (line_info.cc's IsHangingSpace, :17-19
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 stand-in: a tab
+// too. Blink's tab is a control item, which hangs whole; louis14 keeps
+// tabs in the text.
 func isHangingSpace(r rune) bool {
-	return r == ' ' || r == '\t' || (r != '\u00A0' && unicode.Is(unicode.Zs, r))
+	return r == ' ' || r == '\t' || text.IsOtherSpaceSeparator(r)
 }
 
 // computeTrailingSpaceWidth returns the inline size of the white space that

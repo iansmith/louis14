@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"math"
 	"slices"
-	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -962,7 +961,7 @@ func buildGridChildren(node *LayoutInputNode, parentStyle *css.Style) []*LayoutI
 func isAnonymousWhitespaceOnly(n *LayoutInputNode) bool {
 	for _, c := range n.Children() {
 		if c.IsText() {
-			if strings.TrimSpace(c.TextContent()) != "" {
+			if !isCSSWhitespaceOnly(c.TextContent()) {
 				return false
 			}
 		} else {

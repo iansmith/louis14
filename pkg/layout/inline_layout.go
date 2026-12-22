@@ -11,7 +11,6 @@ import (
 	"slices"
 	"sort"
 	"strings"
-	"unicode"
 )
 
 // countLinesForWidth runs a dry-run line break at the given available width and
@@ -45,20 +44,6 @@ func countLinesForWidth(
 		}
 	}
 	return count
-}
-
-// hasOnlyInlineChildren returns true if the block container's children are
-// all inline-level (text nodes, display:inline, display:inline-block, etc.).
-// When true, the container should use an inline formatting context.
-//
-// CSS 2.1 §9.2.1.1: block containers have either all block-level or all
-// inline-level children. After anonymous block box generation by the layout
-// tree builder, this is always a clean split.
-// isCSSCollapsibleRune returns true for whitespace characters that CSS
-// considers collapsible in normal white-space mode. U+00A0 (non-breaking
-// space) is explicitly excluded — it never collapses (CSS 2.1 §16.6.1).
-func isCSSCollapsibleRune(r rune) bool {
-	return r != '\u00A0' && unicode.IsSpace(r)
 }
 
 // isAtomicBaselineDisplay returns true iff the display type participates in baseline
@@ -202,6 +187,13 @@ func contentBoxBlockInsets(r *InlineItemResult, wdm WritingDirectionMode) (start
 	return b.BlockStart + sb.BlockStart + pd.BlockStart, b.BlockEnd + sb.BlockEnd + pd.BlockEnd
 }
 
+// hasOnlyInlineChildren returns true if the block container's children are
+// all inline-level (text nodes, display:inline, display:inline-block, etc.).
+// When true, the container should use an inline formatting context.
+//
+// CSS 2.1 §9.2.1.1: block containers have either all block-level or all
+// inline-level children. After anonymous block box generation by the layout
+// tree builder, this is always a clean split.
 func hasOnlyInlineChildren(node *LayoutInputNode) bool {
 	hasContent := false
 	for _, child := range node.Children() {
@@ -234,9 +226,7 @@ func hasOnlyInlineChildren(node *LayoutInputNode) bool {
 				// as content, even though ShouldPreserveWhiteSpaces
 				// is false for pre-line.
 				hasContent = true
-			} else if strings.IndexFunc(text, func(r rune) bool {
-				return !isCSSCollapsibleRune(r)
-			}) >= 0 {
+			} else if !isCSSWhitespaceOnly(text) {
 				hasContent = true
 			}
 			continue
@@ -806,7 +796,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					}
 				case InlineItemText:
 					content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-					if strings.TrimFunc(content, isCSSCollapsibleSpace) != "" {
+					if !isCSSWhitespaceOnly(content) {
 						break leading
 					}
 				case InlineItemAtomicInline:
@@ -832,7 +822,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					switch r.Item.Type {
 					case InlineItemText:
 						content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-						if strings.TrimFunc(content, isCSSCollapsibleSpace) != "" {
+						if !isCSSWhitespaceOnly(content) {
 							hasContentAfterFloat = true
 						}
 					case InlineItemAtomicInline:
@@ -3914,7 +3904,7 @@ func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm Writin
 		case InlineItemText:
 			if r.TextEnd > r.TextStart && r.TextEnd <= len(itemsData.TextContent) {
 				content := itemsData.TextContent[r.TextStart:r.TextEnd]
-				if strings.TrimFunc(content, isCSSCollapsibleSpace) != "" {
+				if !isCSSWhitespaceOnly(content) {
 					return false
 				}
 			}

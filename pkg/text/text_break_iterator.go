@@ -218,12 +218,6 @@ func IsBreakableSpace(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n'
 }
 
-// isOtherSpaceSeparator is Character::IsOtherSpaceSeparator
-// (platform/text/character.h:156-158 @ a9f50e52).
-func isOtherSpaceSeparator(r rune) bool {
-	return r == kIdeographicSpace
-}
-
 func isASCIIAlphanumeric(r rune) bool {
 	return '0' <= r && r <= '9' || 'a' <= r && r <= 'z' || 'A' <= r && r <= 'Z'
 }
@@ -492,10 +486,10 @@ func (it *LazyLineBreakIterator) nextBreakablePosition(pos, length int) int {
 				return i
 			}
 		case BreakAfterEverySpace:
-			if context.last.isSpace || isOtherSpaceSeparator(context.last.ch) {
+			if context.last.isSpace || IsOtherSpaceSeparator(context.last.ch) {
 				return i
 			}
-			if (context.current.isSpace || isOtherSpaceSeparator(context.current.ch)) &&
+			if (context.current.isSpace || IsOtherSpaceSeparator(context.current.ch)) &&
 				i+context.currentSize < length {
 				return i + context.currentSize
 			}

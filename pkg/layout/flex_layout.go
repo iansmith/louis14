@@ -2,6 +2,7 @@ package layout
 
 import (
 	"fmt"
+	"louis14/pkg/text"
 	"math"
 	"os"
 	"sort"
@@ -1551,19 +1552,14 @@ func (fla *FlexLayoutAlgorithm) buildFlexChildList() []*LayoutInputNode {
 	return buildFlexChildren(fla.node, fla.style)
 }
 
-// isCSSWhitespaceOnly returns true if s contains only CSS-collapsible whitespace
-// characters (space U+0020, tab U+0009, LF U+000A, CR U+000D). Non-breaking
-// space (U+00A0) and other Unicode spaces are NOT CSS-collapsible.
+// isCSSWhitespaceOnly reports whether s holds nothing but collapsible white
+// space (text.IsCollapsibleSpace), the empty string included: text that
+// gets no box where white space collapses. A no-break space, U+3000 or any
+// other Unicode space is content. Blink's test for the same decision is
+// Text::TextLayoutObjectIsNeeded's ContainsOnlyWhitespaceOrEmpty
+// (core/dom/text.cc:294-295 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isCSSWhitespaceOnly(s string) bool {
-	for _, r := range s {
-		switch r {
-		case ' ', '\t', '\n', '\r':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
+	return strings.IndexFunc(s, func(r rune) bool { return !text.IsCollapsibleSpace(r) }) < 0
 }
 
 // collectItems walks node.Children() and returns flex items (skipping OOF and display:none).
