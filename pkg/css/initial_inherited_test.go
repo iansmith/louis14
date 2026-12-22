@@ -120,15 +120,18 @@ func TestInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
 				styles := cascadeHTML(t, fmt.Sprintf(
 					`<div id="parent" style="%s: %s"><p id="child" style="%s: %s">a</p><p id="plain">b</p></div>`,
 					prop, parentValue, prop, declared), nil)
-				value := func(id string) string {
-					v, _ := styleByID(t, styles, id).Get(prop)
-					return v
+				value := func(id string) (string, bool) {
+					return styleByID(t, styles, id).Get(prop)
 				}
-				if inherited, parent := value("plain"), value("parent"); inherited == "" || inherited != parent {
+				parent, _ := value("parent")
+				if inherited, _ := value("plain"); inherited == "" || inherited != parent {
 					t.Fatalf("an undeclared %s = %q beside the parent's %q: the property is not inherited as declared", prop, inherited, parent)
 				}
-				if got, want := value("child"), nonDefaultInitialValues[prop]; got != want || want == "" {
-					t.Errorf("%s: %s under a parent with %s computes to %q, want the initial value %q", prop, declared, parentValue, got, want)
+				// font-family's initial value is the empty one, so the
+				// value has to be set too.
+				want, stored := nonDefaultInitialValues[prop]
+				if got, set := value("child"); got != want || !set || !stored {
+					t.Errorf("%s: %s under a parent with %s computes to %q (set: %t), want the initial value %q (stored: %t)", prop, declared, parentValue, got, set, want, stored)
 				}
 			})
 		}
