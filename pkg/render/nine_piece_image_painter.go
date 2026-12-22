@@ -2,21 +2,15 @@ package render
 
 import (
 	"bytes"
-	"encoding/xml"
+	"fmt"
 	"image"
-	"io"
 	"math"
 	"regexp"
-	"sync"
-
-	"golang.org/x/net/html/charset"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
-	"louis14/pkg/images"
 	"louis14/pkg/layout"
-	"louis14/pkg/layout/svg"
 )
 
 // calculateSpaceNeeded mirrors CalculateSpaceNeeded
@@ -136,126 +130,54 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	// the style (nine_piece_image_painter.cc:218-219 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	loaded := r.loadFillLayerImage(&css.FillLayer{Image: layer.BorderImageSource}, layer.ImageOrientation)
+	img := loaded.raster
+	if loaded.svg != nil {
+		// The raster loader decides whether an SVG document can render: one
+		// it cannot decode leaves the box border.
+		img, _ = r.loadImageForPaint(layer.BorderImageSource.Data.Absolute, layer.ImageOrientation)
+	}
+	if img == nil || img.Bounds().Empty() {
+		return ninePieceImageSource{}, false
+	}
 	// An SVG image is sized against the default object size and drawn for a
 	// container of that size (StyleFetchedImage::ImageSize and GetImage,
 	// core/style/style_fetched_image.cc @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with a zero size is
-	// still a valid image, so it replaces the border too; one that is a
-	// decode error cannot render (StyleFetchedImage::CanRender, :107-109).
-	img := loaded.raster
-	if svgImg := loaded.svg; svgImg != nil {
-		doc := svgDocumentFor(svgImg)
-		if !doc.rooted {
-			return ninePieceImageSource{}, false
-		}
-		if doc.drawable {
-			size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(doc.sizing), defaultObjectSize)
-			w := min(int(math.Round(size.Width)), maxEffectBufferDimension)
-			h := min(int(math.Round(size.Height)), maxEffectBufferDimension)
-			return ninePieceImageSource{img: r.svgImageForContainer(svgImg, size, w, h), unzoomedSize: size}, true
-		}
-		// Keep the raster loader's drawing of a document the SVG image path
-		// would paint blank.
-		img, _ = r.loadImageForPaint(layer.BorderImageSource.Data.Absolute, layer.ImageOrientation)
+	// still a valid image, so it replaces the border and draws nothing.
+	if svgImg := loaded.svg; svgImg != nil && !svgKeepsRasterDrawing(svgImg.Data()) {
+		size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImg.Sizing), defaultObjectSize)
+		// One factor for both axes caps the raster at the image's aspect
+		// ratio, so slice_scale is the same on both.
+		scale := math.Min(1, maxEffectBufferDimension/math.Max(size.Width, size.Height))
+		w := max(1, int(math.Round(size.Width*scale)))
+		h := max(1, int(math.Round(size.Height*scale)))
+		return ninePieceImageSource{img: r.svgImageForContainer(svgImg, size, w, h), unzoomedSize: size}, true
 	}
-	// A raster image is sliced at its oriented size
-	// (image.SizeAsFloat(respect_orientation), :101).
-	if img == nil || img.Bounds().Empty() {
-		return ninePieceImageSource{}, false
-	}
+	// A raster image, or the raster loader's drawing of an SVG document, is
+	// sliced at its oriented size (image.SizeAsFloat(respect_orientation),
+	// :101).
 	b := img.Bounds()
 	return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}}, true
 }
 
-// svgDocument is what acquireNinePieceImageSource asks of an SVG image's
-// document.
-type svgDocument struct {
-	// rooted: an <svg> element of the SVG namespace is at its root
-	// (SVGImage::RootElement,
-	// core/svg/graphics/isolated_svg_document_host.cc:208-210 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). SVGImage::DataChanged reports
-	// a decode error without one (core/svg/graphics/svg_image.cc:920-923 @
-	// a9f50e52). A malformed document has none: its element is the <html> of
-	// the error page (core/xml/parser/xml_errors.cc:150-167 @ a9f50e52).
-	rooted bool
-	// drawable: louis14's SVG image path draws it. pkg/html keeps a name's
-	// prefix, so a prefixed <svg:svg> draws nothing there.
-	drawable bool
-	// sizing is the image's, completed with a viewBox
-	// images.GetSVGSizingInfo misses (one written with commas or negative
-	// numbers).
-	sizing images.SVGSizingInfo
-}
+// svgNamespacePrefixRE captures a prefix declared for the SVG namespace.
+var svgNamespacePrefixRE = regexp.MustCompile(`\sxmlns:([^\s=]+)\s*=\s*["']` +
+	regexp.QuoteMeta(html.SVGNamespaceURI) + `["']`)
 
-// svgDocuments keeps svgDocumentFor's answer for each SVG image; the loader
-// shares one *SVGImage per resource body for the life of the process.
-var svgDocuments sync.Map // *images.SVGImage → svgDocument
-
-// svgPrefixedTagRE matches the start tag of an svg element with a prefix.
-var svgPrefixedTagRE = regexp.MustCompile(`<[\p{L}_][\p{L}\p{N}_.\-]*:svg[\s/>]`)
-
-func svgDocumentFor(img *images.SVGImage) svgDocument {
-	if v, ok := svgDocuments.Load(img); ok {
-		return v.(svgDocument)
+// svgKeepsRasterDrawing reports a document louis14's SVG image path draws
+// wrongly, so the raster loader's drawing and size are kept: pkg/html keeps a
+// name's prefix, which draws an <svg:rect> as nothing, and expands no DTD
+// entity. A stopgap until SVG images are decoded as XML.
+func svgKeepsRasterDrawing(data []byte) bool {
+	if bytes.Contains(data, []byte("<!ENTITY")) {
+		return true
 	}
-	root, rooted := svgRootElement(img.Data())
-	doc := svgDocument{
-		rooted:   rooted,
-		drawable: rooted && !svgPrefixedTagRE.Match(img.Data()),
-		sizing:   img.Sizing,
-	}
-	for _, a := range root.Attr {
-		if doc.sizing.HasViewBox || a.Name.Space != "" || a.Name.Local != "viewBox" {
-			continue
-		}
-		if _, _, w, h, ok := svg.ParseViewBox(a.Value); ok {
-			doc.sizing.HasViewBox, doc.sizing.ViewBoxWidth, doc.sizing.ViewBoxHeight = true, w, h
+	for _, m := range svgNamespacePrefixRE.FindAllSubmatch(data, -1) {
+		if bytes.Contains(data, fmt.Appendf(nil, "<%s:", m[1])) {
+			return true
 		}
 	}
-	svgDocuments.Store(img, doc)
-	return doc
-}
-
-// svgEntityDeclRE matches an internal general entity's declaration.
-var svgEntityDeclRE = regexp.MustCompile(`<!ENTITY\s+([^\s%"'>]+)\s+(?:"([^"]*)"|'([^']*)')`)
-
-// svgRootElement returns the document's root element, and whether that is an
-// <svg> of the SVG namespace in a well-formed document. louis14 has no XML
-// tree builder, so it reads for this alone. Go's decoder is not libxml2: it
-// rejects XML 1.1, and accepts duplicate attributes and undeclared prefixes.
-func svgRootElement(data []byte) (root xml.StartElement, ok bool) {
-	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\ufeff"))))
-	d.CharsetReader = charset.NewReaderLabel
-	d.Entity = map[string]string{}
-	seenRoot := false
-	for {
-		tok, err := d.Token()
-		if err == io.EOF {
-			return root, seenRoot
-		}
-		if err != nil {
-			return root, false
-		}
-		switch t := tok.(type) {
-		case xml.Directive:
-			for _, m := range svgEntityDeclRE.FindAllSubmatch(t, -1) {
-				d.Entity[string(m[1])] = string(m[2]) + string(m[3])
-			}
-		case xml.StartElement:
-			if seenRoot || t.Name.Space != html.SVGNamespaceURI || t.Name.Local != "svg" {
-				return root, false
-			}
-			seenRoot = true
-			root = t.Copy()
-			if d.Skip() != nil { // the root's subtree; the rest is top level
-				return root, false
-			}
-		case xml.CharData:
-			if len(bytes.TrimSpace(t)) > 0 {
-				return root, false
-			}
-		}
-	}
+	return false
 }
 
 // renderGeneratedImage rasterises a gradient (StyleGeneratedImage →

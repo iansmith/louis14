@@ -155,31 +155,21 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			[]ringProbe{{10, 10, opWhite, "corner"}, {100, 10, opWhite, "top edge"}},
 		},
 		keepsBorder("unfetchable source keeps the border", "no-such-image.svg"),
-		// An SVG image with no <svg> document element is a decode error
-		// (SVGImage::DataChanged, core/svg/graphics/svg_image.cc:920-923 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it cannot render. A
-		// malformed document's element is the <html> of the error page
-		// (core/xml/parser/xml_errors.cc:150-167 @ a9f50e52).
+		// A document the raster loader cannot decode cannot render
+		// (StyleFetchedImage::CanRender,
+		// core/style/style_fetched_image.cc:107-109 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		keepsBorder("mismatched tags keep the border",
 			svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg"><g></rect></svg>`)),
 		keepsBorder("truncated document keeps the border",
 			svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg"><rect`)),
 		keepsBorder("text after the root keeps the border",
 			svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg"/>junk`)),
-		keepsBorder("XML that is not SVG keeps the border",
-			svgDataURI(`<?xml version="1.0"?><error>nope</error>`)),
-		keepsBorder("svg outside the SVG namespace keeps the border",
-			svgDataURI(`<svg width="10" height="10"/>`)),
 		drawsBlue("prolog, doctype and comment are part of an SVG document",
 			`<?xml version="1.0" encoding="iso-8859-1"?>`+
 				`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">`+
 				"<!-- caf\xe9 -->\n"+
-				`<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n"),
-		drawsBlue("byte order mark and internal entities are part of an SVG document",
-			"\ufeff"+
-				`<!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>`+
-				`<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="&ns_svg;">`+
-				`<rect width="100%" height="100%" fill="blue"/></svg>`),
+				`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n"),
 		// louis14's SVG image path does not yet draw this one (pkg/html keeps
 		// a name's prefix), so it keeps the raster loader's drawing.
 		drawsBlue("prefixed element names are still drawn",

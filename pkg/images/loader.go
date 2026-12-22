@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +20,7 @@ import (
 	"github.com/srwiley/oksvg"
 	"github.com/srwiley/rasterx"
 
+	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
 	stdnet "louis14/std/net"
@@ -221,8 +223,65 @@ func isSVGData(data []byte) bool {
 // svgOpenTagRE matches the opening <svg ...> tag to extract root dimensions.
 var svgOpenTagRE = regexp.MustCompile(`(?s)<svg\b([^>]*)>`)
 
-// svgAttrDimRE matches a width or height attribute with an absolute value (single or double quotes).
-var svgAttrDimRE = regexp.MustCompile(`\b(width|height)=["'](\d+(?:\.\d+)?)(?:px)?["']`)
+// svgAttrRE matches one attribute of a start tag, its value quoted either way.
+var svgAttrRE = regexp.MustCompile(`([^\s=/<>"']+)\s*=\s*(?:"([^"]*)"|'([^']*)')`)
+
+// svgTagAttrs returns the attributes of a start tag (tagAttrs is the text
+// between its name and ">") by their exact names.
+func svgTagAttrs(tagAttrs string) map[string]string {
+	attrs := map[string]string{}
+	for _, m := range svgAttrRE.FindAllStringSubmatch(tagAttrs, -1) {
+		attrs[m[1]] = m[2] + m[3]
+	}
+	return attrs
+}
+
+// svgNumber is an unsigned number as SVG attributes write one.
+const svgNumber = `(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?`
+
+// svgRootLengthRE splits a root width or height into its number and unit.
+var svgRootLengthRE = regexp.MustCompile(`(?i)^\s*([+-]?` + svgNumber + `)(px|pt|pc|in|cm|mm|q)?\s*$`)
+
+// svgLengthPx resolves a root width or height in user units or an absolute
+// unit to CSS px, negative values to 0 (SVGSVGElement::IntrinsicWidth and
+// IntrinsicHeight, core/svg/svg_svg_element.cc:629-649, through
+// SVGLengthContext::ConvertValueToUserUnitsUnclamped,
+// core/svg/svg_length_context.cc:163-192 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false for a percentage,
+// which is not a natural size, and for any other value: Blink also resolves
+// font- and viewport-relative units and calc(), which need the root's style.
+func svgLengthPx(value string) (float64, bool) {
+	m := svgRootLengthRE.FindStringSubmatch(value)
+	if m == nil {
+		return 0, false
+	}
+	unit := m[2]
+	if unit == "" {
+		unit = "px"
+	}
+	px, ok := css.ParseLength(m[1] + unit)
+	return max(0, px), ok
+}
+
+// svgListSep separates the numbers of a viewBox: spaces or one comma.
+const svgListSep = `(?:\s*,\s*|\s+)`
+
+// svgViewBoxRE matches a viewBox value and captures its size, which is not
+// negative.
+var svgViewBoxRE = regexp.MustCompile(`^\s*[+-]?` + svgNumber + svgListSep + `[+-]?` + svgNumber + svgListSep +
+	`\+?(` + svgNumber + `)` + svgListSep + `\+?(` + svgNumber + `)\s*$`)
+
+// svgViewBoxSize returns the size of the viewBox in attrs. ok is false
+// without a valid one.
+func svgViewBoxSize(attrs map[string]string) (w, h float64, ok bool) {
+	m := svgViewBoxRE.FindStringSubmatch(attrs["viewBox"])
+	if m == nil {
+		return 0, 0, false
+	}
+	w, _ = strconv.ParseFloat(m[1], 64)
+	h, _ = strconv.ParseFloat(m[2], 64)
+	return w, h, true
+}
 
 // svgPctAttrRE matches width/height percentage attributes on any element (single or double quotes).
 var svgPctAttrRE = regexp.MustCompile(`\b(width|height)=["'](\d+(?:\.\d+)?)%["']`)
@@ -233,31 +292,20 @@ var svgPctAttrRE = regexp.MustCompile(`\b(width|height)=["'](\d+(?:\.\d+)?)%["']
 func preprocessSVGPercentages(data []byte) []byte {
 	s := string(data)
 
-	// Find the root <svg> opening tag.
-	rootMatch := svgOpenTagRE.FindStringSubmatch(s)
-	if rootMatch == nil {
+	if !svgOpenTagRE.MatchString(s) {
 		return data
 	}
-	rootAttrs := rootMatch[1]
 
-	// SVG child element percentages are relative to the viewBox coordinate system,
-	// not to the CSS pixel dimensions. Extract viewBox dimensions first.
-	var baseW, baseH float64
-	vbRE := regexp.MustCompile(`viewBox=["'][\d.]+\s+[\d.]+\s+([\d.]+)\s+([\d.]+)["']`)
-	if m := vbRE.FindStringSubmatch(rootAttrs); m != nil {
-		baseW, _ = strconv.ParseFloat(m[1], 64)
-		baseH, _ = strconv.ParseFloat(m[2], 64)
+	// SVG child element percentages are relative to the viewBox coordinate
+	// system, not to the CSS pixel dimensions; the root's width/height stand
+	// in when there is no viewBox.
+	info := GetSVGSizingInfo(data)
+	baseW, baseH := info.ViewBoxWidth, info.ViewBoxHeight
+	if baseW <= 0 {
+		baseW = info.ExplicitWidth
 	}
-
-	// Fall back to explicit CSS width/height when no viewBox is present.
-	if baseW <= 0 || baseH <= 0 {
-		attrW, attrH := svgRootAttrSize(rootAttrs)
-		if baseW <= 0 {
-			baseW = attrW
-		}
-		if baseH <= 0 {
-			baseH = attrH
-		}
+	if baseH <= 0 {
+		baseH = info.ExplicitHeight
 	}
 
 	// CSS 2.1 §10.3.2 default replaced-element size when intrinsic dimensions
@@ -290,9 +338,6 @@ func preprocessSVGPercentages(data []byte) []byte {
 	return []byte(prefix + body)
 }
 
-// svgRootStyleRE captures the value of a `style` attribute on the root <svg>.
-var svgRootStyleRE = regexp.MustCompile(`(?s)\bstyle\s*=\s*["']([^"']*)["']`)
-
 // svgBackgroundDeclRE matches a `background` or `background-color` declaration
 // in a style attribute, capturing the color value (everything up to ; or end).
 var svgBackgroundDeclRE = regexp.MustCompile(`(?:^|;)\s*background(?:-color)?\s*:\s*([^;]+)`)
@@ -313,13 +358,7 @@ func preprocessSVGBackground(data []byte) []byte {
 	if rootMatch == nil {
 		return data
 	}
-	rootAttrs := rootMatch[1]
-
-	styleMatch := svgRootStyleRE.FindStringSubmatch(rootAttrs)
-	if styleMatch == nil {
-		return data
-	}
-	bgMatch := svgBackgroundDeclRE.FindStringSubmatch(styleMatch[1])
+	bgMatch := svgBackgroundDeclRE.FindStringSubmatch(svgTagAttrs(rootMatch[1])["style"])
 	if bgMatch == nil {
 		return data
 	}
@@ -336,23 +375,6 @@ func preprocessSVGBackground(data []byte) []byte {
 	return []byte(prefix + rect + body)
 }
 
-// svgViewBoxAttrRE detects the presence of a viewBox attribute on the root.
-var svgViewBoxAttrRE = regexp.MustCompile(`\bviewBox\s*=`)
-
-// svgRootAttrSize returns the absolute width/height attributes of the root
-// <svg> (rootAttrs is its attribute text); 0 for an absent or percentage one.
-func svgRootAttrSize(rootAttrs string) (w, h float64) {
-	for _, m := range svgAttrDimRE.FindAllStringSubmatch(rootAttrs, -1) {
-		val, _ := strconv.ParseFloat(m[2], 64)
-		if m[1] == "width" {
-			w = val
-		} else {
-			h = val
-		}
-	}
-	return w, h
-}
-
 // preprocessSVGViewBox synthesizes viewBox="0 0 w h" on the root <svg> when
 // one is absent. oksvg needs a non-zero viewBox to render geometry — without
 // it, `<svg width="100" height="100">` rasterizes empty even with explicit
@@ -363,7 +385,7 @@ func preprocessSVGViewBox(data []byte, w, h float64) []byte {
 	if rootMatch == nil {
 		return data
 	}
-	if svgViewBoxAttrRE.MatchString(rootMatch[1]) {
+	if _, ok := svgTagAttrs(rootMatch[1])["viewBox"]; ok {
 		return data
 	}
 	rootTagEnd := strings.Index(s, ">")
@@ -371,6 +393,24 @@ func preprocessSVGViewBox(data []byte, w, h float64) []byte {
 		return data
 	}
 	return []byte(s[:rootTagEnd] + fmt.Sprintf(` viewBox="0 0 %g %g"`, w, h) + s[rootTagEnd:])
+}
+
+// removeSVGRootSize drops the root's width and height. oksvg needs only the
+// viewBox, which preprocessSVGViewBox has supplied, and fails on a root size
+// in most units.
+func removeSVGRootSize(data []byte) []byte {
+	loc := svgOpenTagRE.FindSubmatchIndex(data)
+	if loc == nil {
+		return data
+	}
+	attrs := svgAttrRE.ReplaceAllFunc(data[loc[2]:loc[3]], func(attr []byte) []byte {
+		switch string(svgAttrRE.FindSubmatch(attr)[1]) {
+		case "width", "height":
+			return nil
+		}
+		return attr
+	})
+	return slices.Concat(data[:loc[2]], attrs, data[loc[3]:])
 }
 
 // parseSVGIcon preprocesses SVG data for oksvg and parses it. vw×vh is the
@@ -392,6 +432,8 @@ func parseSVGIcon(data []byte, vw, vh float64) (*oksvg.SvgIcon, error) {
 	// oksvg doesn't handle percentage width/height on shapes (e.g. width="100%").
 	// Resolve them to absolute values before parsing.
 	data = preprocessSVGPercentages(data)
+
+	data = removeSVGRootSize(data)
 
 	icon, err := oksvg.ReadIconStream(bytes.NewReader(data))
 	if err != nil {
@@ -415,10 +457,8 @@ func drawSVGIcon(icon *oksvg.SvgIcon, w, h int) *image.RGBA {
 // viewBox ratio, or CSS 2.1 §10.3.2's 300×150 default), else the viewBox
 // dimensions.
 func rasterizeSVG(data []byte) (image.Image, error) {
-	var explW, explH float64
-	if rootMatch := svgOpenTagRE.FindSubmatch(data); rootMatch != nil {
-		explW, explH = svgRootAttrSize(string(rootMatch[1]))
-	}
+	info := GetSVGSizingInfo(data)
+	explW, explH := info.ExplicitWidth, info.ExplicitHeight
 	// A viewBox-less SVG is laid out in its explicit size, or the CSS
 	// defaults 300×150.
 	vw, vh := explW, explH
@@ -440,15 +480,18 @@ func rasterizeSVG(data []byte) (image.Image, error) {
 	var w, h int
 	switch {
 	case explW > 0 && explH <= 0 && icon.ViewBox.W > 0 && icon.ViewBox.H > 0:
-		w = int(explW)
+		w = int(math.Round(explW))
 		h = int(explW*icon.ViewBox.H/icon.ViewBox.W + 0.5)
 	case explH > 0 && explW <= 0 && icon.ViewBox.W > 0 && icon.ViewBox.H > 0:
-		h = int(explH)
+		h = int(math.Round(explH))
 		w = int(explH*icon.ViewBox.W/icon.ViewBox.H + 0.5)
 	case explW > 0 || explH > 0:
 		// Both explicit, or one with no viewBox ratio: the missing side
 		// takes CSS 2.1 §10.3.2's default (matching the layout engine).
-		w, h = int(vw), int(vh)
+		// The size rounds as SVGImage::SizeWithConfig does
+		// (core/svg/graphics/svg_image.cc:188-190 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		w, h = int(math.Round(vw)), int(math.Round(vh))
 	}
 	if w <= 0 {
 		w = int(icon.ViewBox.W)
@@ -620,41 +663,19 @@ func (s SVGSizingInfo) partiallySizedWithPreserveAspectRatioNone() bool {
 	return (!s.HasExplicitWidth || !s.HasExplicitHeight) && s.PreserveAspectRatioNone
 }
 
-// svgViewBoxRE matches a viewBox attribute on the root <svg> element.
-var svgViewBoxRE = regexp.MustCompile(`viewBox=["']([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)["']`)
-
-// svgPreserveAspectRatioNoneRE matches preserveAspectRatio="none" on the root.
-var svgPreserveAspectRatioNoneRE = regexp.MustCompile(`\bpreserveAspectRatio\s*=\s*["']\s*none\b`)
-
 // GetSVGSizingInfo parses SVG data to extract explicit width/height and viewBox.
 func GetSVGSizingInfo(data []byte) SVGSizingInfo {
 	var info SVGSizingInfo
-	rootMatch := svgOpenTagRE.FindStringSubmatch(string(data))
+	rootMatch := svgOpenTagRE.FindSubmatch(data)
 	if rootMatch == nil {
 		return info
 	}
-	rootAttrs := rootMatch[1]
-
-	// Extract explicit width/height (absolute values only, not percentages).
-	for _, m := range svgAttrDimRE.FindAllStringSubmatch(rootAttrs, -1) {
-		val, _ := strconv.ParseFloat(m[2], 64)
-		if m[1] == "width" {
-			info.HasExplicitWidth = true
-			info.ExplicitWidth = val
-		} else if m[1] == "height" {
-			info.HasExplicitHeight = true
-			info.ExplicitHeight = val
-		}
-	}
-
-	// Extract viewBox.
-	if m := svgViewBoxRE.FindStringSubmatch(rootAttrs); m != nil {
-		info.HasViewBox = true
-		info.ViewBoxWidth, _ = strconv.ParseFloat(m[3], 64)
-		info.ViewBoxHeight, _ = strconv.ParseFloat(m[4], 64)
-	}
-	info.PreserveAspectRatioNone = svgPreserveAspectRatioNoneRE.MatchString(rootAttrs)
-
+	attrs := svgTagAttrs(string(rootMatch[1]))
+	info.ExplicitWidth, info.HasExplicitWidth = svgLengthPx(attrs["width"])
+	info.ExplicitHeight, info.HasExplicitHeight = svgLengthPx(attrs["height"])
+	info.ViewBoxWidth, info.ViewBoxHeight, info.HasViewBox = svgViewBoxSize(attrs)
+	align := strings.Fields(attrs["preserveAspectRatio"])
+	info.PreserveAspectRatioNone = len(align) > 0 && align[0] == "none"
 	return info
 }
 
