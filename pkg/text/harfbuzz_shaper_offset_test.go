@@ -34,6 +34,10 @@ func TestFoldXOffsets(t *testing.T) {
 		{"first glyph", []ShapeResultGlyph{g(22, -1), g(21, 0)}, []float64{22, 21}},
 		{"first after a mark", []ShapeResultGlyph{g(0, 0), g(22, -1)}, []float64{0, 22}},
 		{"mark", []ShapeResultGlyph{g(22, 0), g(0, -5)}, []float64{22, 0}},
+		// A fold that would leave a spacing glyph without an advance is
+		// not made: such a glyph would read as a mark.
+		{"wider than the glyph before", []ShapeResultGlyph{g(3, 0), g(22, -3)}, []float64{3, 22}},
+		{"wider than the glyph", []ShapeResultGlyph{g(7, 0), g(2, 3)}, []float64{7, 2}},
 	} {
 		foldXOffsets(tc.glyphs)
 		if got := advancesOf(tc.glyphs); !slices.Equal(got, tc.want) {
