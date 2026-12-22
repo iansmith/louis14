@@ -86,7 +86,7 @@ func TestRubyBaseLine_JoinsLineMetrics(t *testing.T) {
 //
 // Chrome 157 aligns them: each annotated case is 40px tall with #a at y 8 and
 // #m at y 11 (top) or 27 (bottom); the one without an annotation is 32px tall
-// with #m at y 3. An atomic inline with its own vertical-align: top is
+// with #m at y 3, which louis14 gives too. An atomic inline with its own vertical-align: top is
 // already placed that way, and so is a whole ruby in a top- or bottom-aligned
 // inline box: the box's vertical-align moves the column
 // (InlineLayoutStateStack::ApplyBaselineShift), and the annotation goes on
@@ -107,8 +107,11 @@ func TestRubyBaseLine_TopBottomAlignedIsNotCountedTwice(t *testing.T) {
 			map[string]fragRect{"c": {0, 0, 400, 40}, "a": {0, 8, 32, 32}, "m": {32, 11, 10, 10}}},
 		{"ruby in a bottom-aligned span", `<span style="vertical-align:bottom"><ruby>` + big + `<rt>x</rt></ruby></span>` + m,
 			map[string]fragRect{"c": {0, 0, 400, 40}, "a": {0, 8, 32, 32}, "m": {32, 27, 10, 10}}},
+		// Chrome's rects: a column without ruby-text is items of the line,
+		// not a ruby sub-line (LineBreaker::HandleRuby, line_breaker.cc
+		// :3328-3331 @ a9f50e52), so the span is top-aligned as anywhere.
 		{"top-aligned span, no annotation", `<ruby><span id="a" style="font-size:32px;vertical-align:top">X</span></ruby>` + m,
-			map[string]fragRect{"c": {0, 0, 400, 29}, "a": {0, 0, 32, 32}, "m": {32, 16, 10, 10}}},
+			map[string]fragRect{"c": {0, 0, 400, 32}, "a": {0, 0, 32, 32}, "m": {32, 3, 10, 10}}},
 		{"top-aligned atomic inline", `<ruby>` + rubyIB("a", 10, 32, "vertical-align:top") + `<rt>x</rt></ruby>` + m,
 			map[string]fragRect{"c": {0, 0, 400, 40}, "a": {0, 8, 10, 32}, "m": {10, 11, 10, 10}}},
 	} {

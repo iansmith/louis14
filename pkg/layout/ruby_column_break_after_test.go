@@ -61,9 +61,11 @@ func TestRubyColumn_SpaceBeforeColumnCloseIsNoBreakOpportunity(t *testing.T) {
 		{"space ends the base of an empty annotation", `<div style="width:60px"><ruby>X <rt></rt></ruby>` + fail + `</div>`, true},
 		// After the control's alphabetic, an ideograph still starts a line,
 		// and so does what is not a letter or a digit, as before (not Ahem
-		// glyphs: the block is too narrow for any font's).
-		{"ideograph after the ruby", `<div style="width:40px"><ruby>X<rt>x</rt> </ruby><span id="a">漢漢漢漢</span></div>`, true},
-		{"East Asian bracket after the ruby", `<div style="width:40px"><ruby>X<rt>x</rt> </ruby><span id="a">「漢漢漢」</span></div>`, true},
+		// glyphs: after the ruby the block has less than 1em left, too
+		// narrow for any font's). #a has no opportunity inside, so that it
+		// stays one box.
+		{"ideograph after the ruby", `<div style="width:30px"><ruby>X<rt>x</rt> </ruby><span id="a">漢</span></div>`, true},
+		{"East Asian bracket after the ruby", `<div style="width:40px"><ruby>X<rt>x</rt> </ruby><span id="a">「漢」</span></div>`, true},
 		{"space after the ruby", `<div style="width:60px"><ruby><rt>x</rt></ruby> ` + fail + `</div>`, true},
 		{"space after a ruby with a base", `<div style="width:60px"><ruby>X<rt>x</rt></ruby> ` + fail + `</div>`, true},
 	} {

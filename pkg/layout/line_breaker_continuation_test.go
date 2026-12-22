@@ -63,10 +63,10 @@ func TestLineBreaker_StartsAfterBreakOpportunity(t *testing.T) {
 		t.Errorf("first text item (start of run) StartOffset=%d: got %v, want true (start of run is always a valid line start)", textStarts[0], got)
 	}
 	if got := lb.startsAfterBreakOpportunity(textStarts[1]); got != false {
-		t.Errorf("\"ppp\" item StartOffset=%d: got %v, want false (no break opportunity — prior char is non-whitespace)", textStarts[1], got)
+		t.Errorf("\"ppp\" item StartOffset=%d: got %v, want false (no break opportunity between two letters)", textStarts[1], got)
 	}
 	if got := lb.startsAfterBreakOpportunity(textStarts[2]); got != false {
-		t.Errorf("trailing \"p\" item StartOffset=%d: got %v, want false (no break opportunity — prior char is non-whitespace)", textStarts[2], got)
+		t.Errorf("trailing \"p\" item StartOffset=%d: got %v, want false (no break opportunity between two letters)", textStarts[2], got)
 	}
 }
 
@@ -233,11 +233,9 @@ func TestLineBreaker_StartsAfterBreakOpportunity_AtomicInline(t *testing.T) {
 
 // TestLineBreaker_StartsAfterBreakOpportunity_ZeroWidthSpace confirms text
 // following U+200B is NOT treated as a continuation: ZERO WIDTH SPACE is
-// UAX#14 class ZW — an invisible explicit break opportunity — but it is
-// absent from Go's unicode.IsSpace and therefore from
-// isCSSCollapsibleSpace, so it needs its own case in
-// isBreakOpportunityRune. NBSP is the control: class GL glue, never a
-// break opportunity.
+// UAX#14 class ZW, an invisible explicit break opportunity, which the break
+// iterator gives. NBSP is the control: class GL glue, never a break
+// opportunity.
 func TestLineBreaker_StartsAfterBreakOpportunity_ZeroWidthSpace(t *testing.T) {
 	itemsData := &InlineItemsData{TextContent: "foo\u200Bbar\u00A0baz"}
 	lb := &LineBreaker{itemsData: itemsData}
