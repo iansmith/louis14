@@ -1,11 +1,8 @@
 package render
 
 import (
-	"image"
 	"image/color"
 	"testing"
-
-	"mazarin/textshape"
 
 	"louis14/pkg/css"
 )
@@ -31,9 +28,7 @@ func TestGradientStopResolvesCurrentColor(t *testing.T) {
 		{"conic", "conic-gradient(currentcolor, CurrentColor)"},
 		{"color-mix", "linear-gradient(color-mix(in srgb, currentcolor 100%, blue), currentcolor)"},
 	} {
-		target := image.NewRGBA(image.Rect(0, 0, 100, 100))
-		r := &Renderer{dc: textshape.NewDrawContextForImage(target, newProvider()), target: target}
-		r.drawGradient(tc.grad, 0, 0, 100, 100, style)
+		target := paintGradient(tc.grad, style)
 		if got := target.RGBAAt(50, 50); !approxColor(got, green, 2) {
 			t.Errorf("%s: pixel (50,50) = %v, want currentcolor %v", tc.name, got, green)
 		}
