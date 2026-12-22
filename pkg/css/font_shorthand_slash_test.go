@@ -113,3 +113,56 @@ func TestFontShorthandSlashWhitespaceAfterVar(t *testing.T) {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
+
+// The value is read as CSS Syntax tokens, so the size, the line-height and
+// the family need no white space between them where CSS needs none, and a
+// comment counts as none of them. A line-height in a unit or function that
+// louis14 does not type is still a line-height.
+func TestFontShorthandTokens(t *testing.T) {
+	for _, c := range []struct {
+		font string
+		want [3]string // font-size, line-height, font-family
+	}{
+		{"16px/2rex serif", [3]string{"16px", "2rex", "serif"}},
+		{"16px/round(23px,5px) serif", [3]string{"16px", "round(23px,5px)", "serif"}},
+		{`16px/1"Helvetica Neue", serif`, [3]string{"16px", "1", `"Helvetica Neue", serif`}},
+		{`16px/1'A B'`, [3]string{"16px", "1", `"A B"`}},
+		{"16px/calc(20px)Ahem, serif", [3]string{"16px", "calc(20px)", "Ahem, serif"}},
+		{`16px"A B"`, [3]string{"16px", "normal", `"A B"`}},
+		{"calc(16px)/1 serif", [3]string{"calc(16px)", "1", "serif"}},
+		{"16px/20px/**/serif", [3]string{"16px", "20px", "serif"}},
+		{"16px/**/ / /**/1 Ahem", [3]string{"16px", "1", "Ahem"}},
+		{"16px/1 Ähem, serif", [3]string{"16px", "1", "Ähem, serif"}},
+		{`16px/1 \,Ahem`, [3]string{"16px", "1", `\,Ahem`}},
+	} {
+		if got := fontLonghands(ParseInlineStyle("font: "+c.font, &ParserContext{})); got != c.want {
+			t.Errorf("font: %q: got %q, want %q", c.font, got, c.want)
+		}
+	}
+}
+
+// A line-height is `normal`, a non-negative number or a non-negative length
+// or percentage (blink::css_parsing_utils::ConsumeLineHeight,
+// core/css/properties/css_parsing_utils.cc:6234-6248 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :6196-6211 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): anything else is invalid, a
+// dimension of another kind that louis14 does type included.
+func TestFontShorthandLineHeightRejected(t *testing.T) {
+	const earlier = "font: 20px/2 monospace"
+	want := ParseInlineStyle(earlier, &ParserContext{}).Properties
+	for _, font := range []string{
+		`25px / "1" serif`,
+		"25px / bold serif",
+		"25px / -1rex serif",
+		"25px / -5% serif",
+		"25px / 2dppx serif",
+		"25px / #fff serif",
+		"25px / (1) serif",
+		`"25px" serif`,
+	} {
+		got := ParseInlineStyle(earlier+"; font: "+font, &ParserContext{}).Properties
+		if !maps.Equal(got, want) {
+			t.Errorf("font: %q: got %v, want the earlier declaration's %v", font, got, want)
+		}
+	}
+}
