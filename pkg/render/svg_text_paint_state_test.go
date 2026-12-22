@@ -3,6 +3,7 @@ package render_test
 import (
 	"image"
 	"image/color"
+	"strings"
 	"testing"
 
 	"louis14/pkg/html"
@@ -209,14 +210,64 @@ func TestSVGText_OpacityClipPathAndMask(t *testing.T) {
 	})
 }
 
-// A text painted as a group is painted in the fonts it was laid out in: the
-// page's @font-face faces. Ahem's "X" fills the corner of its em square; a
-// fallback face's does not.
-func TestSVGText_OpacityInPageFontFace(t *testing.T) {
-	forEachSVGTextContent(t, `<style>@font-face { font-family: PageFace; src: url(Ahem.ttf) }</style>`,
-		`fill="green" opacity="0.5" font-family="PageFace"`, func(t *testing.T, img *image.RGBA) {
-			wantPixelWithinOne(t, img, 12, 12, svgTextHalfGreen, "the em square's corner")
+// A text painted as a group, for its opacity or its mask, is painted in the
+// fonts it was laid out in: the page's @font-face faces. Ahem's "X" fills
+// the corner of its em square; a fallback face's does not.
+func TestSVGText_GroupInPageFontFace(t *testing.T) {
+	const defs = `<style>@font-face { font-family: PageFace; src: url(Ahem.ttf) }</style>
+<mask id="m"><rect width="120" height="120" fill="white"/></mask>`
+	for _, effect := range []string{`opacity="0.5"`, `fill-opacity="0.5"`, `fill-opacity="0.5" mask="url(#m)"`} {
+		for _, c := range svgTextContents {
+			t.Run(effect+" "+c.name, func(t *testing.T) {
+				img := renderSVGImageContent(t, defs+
+					`<text x="10" y="58" style="font:60px PageFace" fill="green" `+effect+`>`+c.content+`</text>`)
+				wantPixelWithinOne(t, img, 12, 12, svgTextHalfGreen, "the em square's first corner")
+				wantPixelWithinOne(t, img, 68, 68, svgTextHalfGreen, "the em square's last corner")
+			})
+		}
+	}
+}
+
+// A text wider than an effect buffer may be (maxEffectBufferDimension, 4000
+// device pixels) is painted whole: 84 glyphs of 50, 4200 wide.
+func TestSVGText_WiderThanAnEffectBuffer(t *testing.T) {
+	glyphs := strings.Repeat("X", 84)
+	for _, effect := range []string{`fill-opacity="0.5"`, `opacity="0.5"`, `fill-opacity="0.5" mask="url(#m)"`} {
+		t.Run(effect, func(t *testing.T) {
+			img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}svg{display:block}</style>
+<svg width="4200" height="60"><mask id="m" maskUnits="userSpaceOnUse" x="0" y="0" width="4200" height="60"><rect width="4200" height="60" fill="white"/></mask>
+<text x="0" y="45" style="font:50px Ahem" fill="green" `+effect+`>`+glyphs+`</text></svg>`, 4200, 60)
+			wantPixelWithinOne(t, img, 25, 25, svgTextHalfGreen, "the first glyph")
+			wantPixelWithinOne(t, img, 3999, 25, svgTextHalfGreen, "the last pixel of a buffer")
+			wantPixelWithinOne(t, img, 4000, 25, svgTextHalfGreen, "the first pixel past a buffer")
+			wantPixelWithinOne(t, img, 4175, 25, svgTextHalfGreen, "the last glyph")
 		})
+	}
+}
+
+// renderGreenBoxClippedBy renders a green 120×120 box with clip-path:
+// url(#c), the <clipPath id="c"> being in svgContent.
+func renderGreenBoxClippedBy(t *testing.T, svgContent string) *image.RGBA {
+	t.Helper()
+	return render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}</style>
+<div style="width:120px;height:120px;background:green;clip-path:url(#c)"></div>
+<svg width="0" height="0">`+svgContent+`</svg>`, 120, 120)
+}
+
+// Shapes in a <clipPath> clip with their geometry, whatever their fill:
+// SVGShapePainter::PaintShape fills clip-path content in opaque black and
+// does not stroke it (core/paint/svg_shape_painter.cc:103-109 @ a9f50e52).
+// Two shapes, so that the clip is painted, not taken as one path.
+func TestSVG_ClipPathContentShapesIgnorePaint(t *testing.T) {
+	for _, paint := range []string{`fill-opacity="0"`, `fill="none"`, `fill="none" stroke="green" stroke-width="20"`} {
+		t.Run(paint, func(t *testing.T) {
+			img := renderGreenBoxClippedBy(t, `<g `+paint+`><clipPath id="c"><rect x="20" y="20" width="10" height="60"/><rect x="40" y="20" width="10" height="60"/></clipPath></g>`)
+			wantPixel(t, img, 25, 40, canvasGreen, "inside the first shape")
+			wantPixel(t, img, 45, 40, canvasGreen, "inside the second shape")
+			wantPixel(t, img, 15, 40, canvasWhite, "left of the shapes")
+			wantPixel(t, img, 55, 40, canvasWhite, "right of the shapes")
+		})
+	}
 }
 
 // svgTextHalfBlue is gutterTestBlue at alpha 0.5 over white.
@@ -251,9 +302,7 @@ func TestSVGText_ClipPathContentIgnoresPaint(t *testing.T) {
 	for _, paint := range []string{`fill-opacity="0"`, `fill="none"`, `fill="url(#missing)"`, `fill="green" stroke="green" stroke-width="20"`} {
 		for _, c := range svgTextContents {
 			t.Run(paint+" "+c.name, func(t *testing.T) {
-				img := render.RenderPage(t, `<!DOCTYPE html><style>body{margin:0}</style>
-<div style="width:120px;height:120px;background:green;clip-path:url(#c)"></div>
-<svg width="0" height="0"><clipPath id="c"><text x="10" y="58" style="font:60px Ahem" `+paint+`>`+c.content+`</text></clipPath></svg>`, 120, 120)
+				img := renderGreenBoxClippedBy(t, `<clipPath id="c"><text x="10" y="58" style="font:60px Ahem" `+paint+`>`+c.content+`</text></clipPath>`)
 				wantPixel(t, img, 40, 40, canvasGreen, "inside the glyph")
 				wantPixel(t, img, 5, 40, canvasWhite, "left of the glyph")
 				wantPixel(t, img, 80, 40, canvasWhite, "right of the glyph")
