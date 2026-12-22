@@ -262,3 +262,55 @@ func TestPseudoElementInheritsAnimationNameWithItsScope(t *testing.T) {
 			`S|x`},
 	}.run(t)
 }
+
+// What a var() of `revert-layer` goes back to may itself wait for a
+// substitution, and may yield `revert-layer` again: each is resolved as the
+// declaration it is (StyleCascade::ResolveRevertLayer calling Resolve on
+// the value found, core/css/resolver/style_cascade.cc:1558-1574 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCounterStyleNameUnderAVarOfRevertLayer(t *testing.T) {
+	hostShadowCases{
+		{"a pending substitution of the layer below",
+			docFoo + `<div id="host"></div>`,
+			shadowFoo + `<style>@layer a, b;
+				@layer a { li { --x: foo; list-style: var(--x) } }
+				@layer b { li { list-style-type: var(--u, revert-layer) } }</style><li>a</li>`, `S`},
+		{"a var() of revert-layer in the layer below",
+			docFoo + `<div id="host"></div>`,
+			shadowFoo + `<style>@layer a, b, c;
+				@layer a { li { list-style-type: foo } }
+				@layer b { li { list-style-type: var(--u, revert-layer) } }
+				@layer c { li { list-style-type: var(--v, revert-layer) } }</style><li>a</li>`, `S`},
+		{"a var() of a name in the layer below, in another scope",
+			docFoo + `<style>#host::part(p) { list-style-type: var(--u, revert-layer) }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { --x: foo; list-style-type: var(--x) }</style><li part="p">a</li>`, `S`},
+	}.run(t)
+}
+
+// A var() that yields a CSS-wide keyword from the element's own custom
+// properties reads the animated value of a custom property an animation
+// animates (the interpolations of custom properties are in the cascade
+// before a var() is substituted, StyleCascade::ApplyInterpolationMap,
+// core/css/resolver/style_cascade.cc:859-892 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestVarOfAnAnimatedCustomPropertyIsNotAKeyword(t *testing.T) {
+	wantGeneratedTexts(t, `Z`, `<style>@keyframes k { from, to { --c: "Z" } }
+		li { animation: k 1s; list-style-type: var(--c, inherit) }</style><ol><li>a</li></ol>`)
+}
+
+// Between a neutral keyframe and one that gives the same name, the name is
+// the underlying one, with its scope, up to the midpoint and the keyframe's
+// from there (the flip of a property that does not interpolate,
+// CSSDefaultInterpolationType, core/animation/interpolation_types_map.cc:
+// 503-504 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCounterStyleNameOfAKeyframeFlipsAtTheMidpoint(t *testing.T) {
+	const shadow = shadowFoo + `<style>li { list-style-type: foo }</style><li part="p">a</li>`
+	page := func(delay string) string {
+		return docFoo + `<style>@keyframes k { to { list-style-type: foo } }
+			#host::part(p) { animation: k 1s linear ` + delay + ` }</style><div id="host"></div>`
+	}
+	hostShadowCases{
+		{"before the midpoint", page("-0.25s"), shadow, `S`},
+		{"after the midpoint", page("-0.75s"), shadow, `D`},
+	}.run(t)
+}
