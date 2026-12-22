@@ -32,9 +32,10 @@ func TestFontShorthandSlashWhitespace(t *testing.T) {
 		{"25px/ 1 Ahem", [3]string{"25px", "1", "Ahem"}},
 		{"25px\n/\t1 Ahem", [3]string{"25px", "1", "Ahem"}},
 		{"bold 32px / 40px Ahem, serif", [3]string{"32px", "40px", "Ahem, serif"}},
-		{"32px / 150% Ahem,serif", [3]string{"32px", "150%", "Ahem,serif"}},
+		{"32px / 150% Ahem,serif", [3]string{"32px", "150%", "Ahem, serif"}},
 		{"32px / NORMAL Times   New Roman", [3]string{"32px", "NORMAL", "Times New Roman"}},
 		{`12px / 1 "Foo / Bar", serif`, [3]string{"12px", "1", `"Foo / Bar", serif`}},
+		{`12px / 1 Foo\,Bar\/Baz`, [3]string{"12px", "1", `Foo\,Bar\/Baz`}},
 		{"calc(1px + 2px) / 1.2 serif", [3]string{"calc(1px + 2px)", "1.2", "serif"}},
 		{"calc(20px / 2)/calc(40px / 2) serif", [3]string{"calc(20px / 2)", "calc(40px / 2)", "serif"}},
 		// Get substitutes env(): the fallback shows it was one value.

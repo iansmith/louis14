@@ -4502,7 +4502,11 @@ func setLonghandsToCSSWideKeyword(style *Style, value string, longhands []string
 // expandFontProperty expands the font shorthand.
 // Format: [style] [variant] [weight] size[/line-height] family[, family...]
 func expandFontProperty(style *Style, value string) {
-	parts := strings.Fields(value)
+	// Component values, so the `/` before line-height takes white space on
+	// either side (ConsumeFont calls ConsumeSlashIncludingWhitespace,
+	// shorthands_custom.cc:3253 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :3373 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	s := newComponentStream(value)
 	// font resets every font-variant longhand to normal; its value can set
 	// font-variant-caps alone, to small-caps (ConsumeFont, core/css/
 	// properties/shorthands/shorthands_custom.cc:3163-3229 @
@@ -4512,71 +4516,91 @@ func expandFontProperty(style *Style, value string) {
 			style.Set(lh, "normal")
 		}
 	}
-	if len(parts) < 2 {
+	if len(s.toks) < 2 {
 		// A system font: only the font-variant longhands, which a pending
 		// system font value leaves at normal, are set (ConsumeSystemFont,
 		// shorthands_custom.cc:3081-3092 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if len(parts) == 1 && isSystemFontKeyword(asciiToLower(parts[0])) {
+		if isSystemFontKeyword(asciiToLower(s.peek())) {
 			resetFontVariant()
 		}
 		return
 	}
 
-	i := 0
 	// Skip optional font-style
-	if i < len(parts) && (parts[i] == "italic" || parts[i] == "oblique" || parts[i] == "normal") {
-		style.Set("font-style", parts[i])
-		i++
+	var fontStyle, fontWeight string
+	if t := s.peek(); t == "italic" || t == "oblique" || t == "normal" {
+		fontStyle = s.consume()
 	}
 	// Optional font-variant: font-variant-caps
-	smallCaps := i < len(parts) && parts[i] == "small-caps"
+	smallCaps := s.peek() == "small-caps"
 	if smallCaps {
-		i++
+		s.consume()
 	}
 	// Skip optional font-weight
-	if i < len(parts) {
-		switch parts[i] {
-		case "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800", "900":
-			style.Set("font-weight", parts[i])
-			i++
-		}
+	switch s.peek() {
+	case "bold", "bolder", "lighter", "100", "200", "300", "400", "500", "600", "700", "800", "900":
+		fontWeight = s.consume()
 	}
 	// Optional font-stretch, keywords only: ConsumeFont takes it with
 	// css_parsing_utils::ConsumeFontStretchKeywordOnly and sets the
 	// longhand to `normal` when the value has none
 	// (core/css/properties/shorthands/shorthands_custom.cc:3146-3148,
 	// :3235-3238 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if i < len(parts) && IsFontStretchKeyword(parts[i]) && parts[i] != "normal" {
-		style.Set("font-stretch", parts[i])
-		i++
-	} else {
-		style.Set("font-stretch", "normal")
+	fontStretch := "normal"
+	if t := s.peek(); IsFontStretchKeyword(t) && t != "normal" {
+		fontStretch = s.consume()
 	}
 	// Next should be size[/line-height]
-	if i < len(parts) {
-		sizeStr := parts[i]
-		if idx := strings.Index(sizeStr, "/"); idx >= 0 {
-			style.Set("font-size", sizeStr[:idx])
-			style.Set("line-height", sizeStr[idx+1:])
-		} else {
-			style.Set("font-size", sizeStr)
-			// CSS spec: font shorthand resets line-height to normal when
-			// not explicitly specified (CSS Fonts 4 §4).
-			style.Set("line-height", "normal")
-		}
-		i++
+	size := s.consume()
+	// CSS spec: font shorthand resets line-height to normal when not
+	// explicitly specified (CSS Fonts 4 §4).
+	lineHeight := "normal"
+	if s.consumeSlash() {
+		lineHeight = s.consume()
 	}
-	// Remaining is font-family; a value without one is invalid and resets
-	// nothing.
-	if i < len(parts) {
-		family := strings.Join(parts[i:], " ")
-		style.Set("font-family", family)
-		resetFontVariant()
-		if smallCaps {
-			style.Set("font-variant-caps", "small-caps")
-		}
+	// Remaining is font-family. A value without a size, a line-height after its
+	// slash, or a family is invalid and sets no longhand (ConsumeFont returns
+	// false, shorthands_custom.cc:3239-3284 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if size == "/" || !isLineHeightToken(lineHeight) || s.atEnd() {
+		return
 	}
+	// The family is the rest of the value as written: rejoined tokens would
+	// put spaces round an escaped `,` or `/` in a name.
+	end := 0
+	for _, tok := range s.toks[:s.pos] {
+		end += strings.Index(value[end:], tok) + len(tok)
+	}
+
+	if fontStyle != "" {
+		style.Set("font-style", fontStyle)
+	}
+	if fontWeight != "" {
+		style.Set("font-weight", fontWeight)
+	}
+	style.Set("font-stretch", fontStretch)
+	style.Set("font-size", size)
+	style.Set("line-height", lineHeight)
+	style.Set("font-family", strings.Join(strings.Fields(value[end:]), " "))
+	resetFontVariant()
+	if smallCaps {
+		style.Set("font-variant-caps", "small-caps")
+	}
+}
+
+// isLineHeightToken reports whether tok can be a <line-height>: `normal`, or a
+// non-negative <number> or <length-percentage> (ConsumeLineHeight,
+// core/css/properties/css_parsing_utils.cc:6234-6248 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An env() or attr() reference is
+// taken as written, to be substituted later.
+func isLineHeightToken(tok string) bool {
+	if containsEnvFunction(tok) || containsAttrFunction(tok) {
+		return true
+	}
+	tok = asciiToLower(tok)
+	// The unitless quirk makes isLengthPercentToken take a <number> too.
+	return tok == "normal" || isLengthPercentToken(tok, true, true)
 }
 
 // Phase 19: Enhanced color with alpha channel
