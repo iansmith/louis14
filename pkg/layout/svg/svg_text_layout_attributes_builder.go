@@ -1,6 +1,7 @@
 package svg
 
 import (
+	"strings"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
@@ -157,6 +158,68 @@ func (s layoutAttributesStack) shouldStartAnchoredChunk() bool {
 	return !isSvgCharacterDataEmptyValue(s.x()) || !isSvgCharacterDataEmptyValue(s.y())
 }
 
+// svgTextLengthContext is an element with a valid textLength that is open,
+// and the index of its first addressable character. Mirrors
+// SVGTextLengthContext (:21-29), with the attribute values
+// SvgTextContentRange keeps.
+type svgTextLengthContext struct {
+	element      ElementAdapter
+	startIndex   int
+	textLength   float64
+	lengthAdjust SVGLengthAdjustType
+}
+
+// camelCaseAttribute returns the attribute of elt whose name in SVG is
+// name, which has capitals. no Blink analog: louis14's HTML parser keeps
+// the name of an SVG element's attribute in lower case, where the HTML
+// specification has it adjusted to the SVG name, so an inline <svg> has the
+// one and an SVG document the other, as for viewBox (svg_root.go,
+// svg_container.go).
+func camelCaseAttribute(elt ElementAdapter, name string) (string, bool) {
+	if value, ok := elt.Attribute(name); ok {
+		return value, true
+	}
+	return elt.Attribute(strings.ToLower(name))
+}
+
+// textLengthContext returns the text length context of elt starting at
+// startIndex, and whether elt has a valid textLength: the attribute is a
+// length above 0. Mirrors HasValidTextLength (:215-230); an attribute that
+// does not parse is the 0 Blink's SVGLength holds then. textLength is a
+// length along the width (svg/svg_text_content_element.cc:44-49), and
+// lengthAdjust is spacing unless it says spacingAndGlyphs (:88-94 of that
+// file).
+func (b *SvgTextLayoutAttributesBuilder) textLengthContext(elt ElementAdapter, style *css.Style, startIndex int) (svgTextLengthContext, bool) {
+	value, ok := camelCaseAttribute(elt, "textLength")
+	if !ok {
+		return svgTextLengthContext{}, false
+	}
+	textLength, ok := svgLengthValue(strings.TrimSpace(value), LengthModeWidth, b.lengthCtx, style)
+	if !ok || !(textLength > 0) {
+		return svgTextLengthContext{}, false
+	}
+	context := svgTextLengthContext{element: elt, startIndex: startIndex, textLength: textLength}
+	if adjust, _ := camelCaseAttribute(elt, "lengthAdjust"); strings.TrimSpace(adjust) == "spacingAndGlyphs" {
+		context.lengthAdjust = SVGLengthAdjustSpacingAndGlyphs
+	}
+	return context, true
+}
+
+// closeTextLength appends the range of the innermost open text length
+// context, which ends before the character at addressableIndex, unless it
+// holds no character (:294-302, :393-399).
+func (b *SvgTextLayoutAttributesBuilder) closeTextLength(context svgTextLengthContext, addressableIndex int) {
+	if context.startIndex == addressableIndex {
+		return
+	}
+	b.textLengthRangeList = append(b.textLengthRangeList, SvgTextContentRange{
+		StartIndex:   context.startIndex,
+		EndIndex:     addressableIndex - 1,
+		TextLength:   context.textLength,
+		LengthAdjust: context.lengthAdjust,
+	})
+}
+
 // hasUpdated reports whether data holds anything (:210-213).
 func hasUpdated(data SvgCharacterData) bool {
 	return data.HasX() || data.HasY() || data.HasDx() || data.HasDy() || data.HasRotate() || data.AnchoredChunk
@@ -171,9 +234,8 @@ func hasUpdated(data SvgCharacterData) bool {
 // SvgTextLayoutAttributesBuilder
 // (layout/svg/svg_text_layout_attributes_builder.h:30-70).
 //
-// Left out, with <textPath> and textLength: the text path and text length
-// range lists and their branches of Build (:247-259, :267-277, :282-302,
-// :315-316, :326-336, :343-355, :393-399).
+// Left out, with <textPath>: the text path range list and its branches of
+// Build (:250-252, :267-273, :282-293, :315-316, :326-336, :343-355).
 type SvgTextLayoutAttributesBuilder struct {
 	// textElement, style and lengthCtx are the <text> element, its
 	// computed style and the length context its attributes resolve in:
@@ -182,8 +244,9 @@ type SvgTextLayoutAttributesBuilder struct {
 	style       *css.Style
 	lengthCtx   SVGLengthContext
 
-	// resolved is the result of Build.
-	resolved []SvgResolvedCharacterData
+	// resolved and textLengthRangeList are the result of Build.
+	resolved            []SvgResolvedCharacterData
+	textLengthRangeList []SvgTextContentRange
 	// ifcTextContentOffsets holds, for each entry of resolved, the offset
 	// of its character in the text content.
 	ifcTextContentOffsets []int
@@ -198,7 +261,9 @@ func NewSvgTextLayoutAttributesBuilder(text ElementAdapter, style *css.Style, le
 }
 
 // isSVGTSpan reports whether a tag item is of a <tspan>, the one inline
-// that has positioning attributes (LayoutObject::IsSVGTSpan, :265, :280).
+// that has positioning attributes (LayoutObject::IsSVGTSpan, :265, :280)
+// and, <textPath> not being laid out, the one that is a text content
+// element with a textLength (HasValidTextLength asks any inline, :274).
 func isSVGTSpan(item SVGInlineItem) bool {
 	return item.Element != nil && item.Element.TagName() == "tspan"
 }
@@ -213,20 +278,31 @@ func isSVGTSpan(item SVGInlineItem) bool {
 // its open tag pushed.
 func (b *SvgTextLayoutAttributesBuilder) Build(ifcTextContent string, items []SVGInlineItem) {
 	var attrStack layoutAttributesStack
+	var textLengthStack []svgTextLengthContext
 	addressableIndex := 0
 	isFirstChar := true
 	horizontal := b.style == nil || !css.IsVerticalWritingMode(b.style)
 
 	attrStack.push(newLayoutAttributesIterator(b.textElement, b.style, b.lengthCtx))
+	if context, ok := b.textLengthContext(b.textElement, b.style, addressableIndex); ok {
+		textLengthStack = append(textLengthStack, context)
+	}
 	for _, item := range items {
 		switch item.Type {
 		case SVGInlineItemOpenTag:
 			if isSVGTSpan(item) {
 				attrStack.push(newLayoutAttributesIterator(item.Element, item.Style, b.lengthCtx))
+				if context, ok := b.textLengthContext(item.Element, item.Style, addressableIndex); ok {
+					textLengthStack = append(textLengthStack, context)
+				}
 			}
 		case SVGInlineItemCloseTag:
 			if isSVGTSpan(item) {
 				attrStack.pop()
+			}
+			if last := len(textLengthStack) - 1; last >= 0 && textLengthStack[last].element == item.Element {
+				b.closeTextLength(textLengthStack[last], addressableIndex)
+				textLengthStack = textLengthStack[:last]
 			}
 		}
 		if item.Type != SVGInlineItemText {
@@ -286,13 +362,17 @@ func (b *SvgTextLayoutAttributesBuilder) Build(ifcTextContent string, items []SV
 			offset += size
 		}
 	}
+	// What is left is the <text>'s own.
+	if len(textLengthStack) > 0 {
+		b.closeTextLength(textLengthStack[0], addressableIndex)
+	}
 }
 
 // CreateSvgInlineNodeData hands over the result of Build. Call it once,
 // after Build (:404-410).
 func (b *SvgTextLayoutAttributesBuilder) CreateSvgInlineNodeData() *SvgInlineNodeData {
-	data := &SvgInlineNodeData{CharacterDataList: b.resolved}
-	b.resolved = nil
+	data := &SvgInlineNodeData{CharacterDataList: b.resolved, TextLengthRangeList: b.textLengthRangeList}
+	b.resolved, b.textLengthRangeList = nil, nil
 	return data
 }
 

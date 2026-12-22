@@ -5387,10 +5387,51 @@ func (r *Renderer) usedFontUnderlineThickness(layer *PaintLayer) func(decorating
 	}
 }
 
+// drawTextStrWithSpacing draws text on the renderer's context with its
+// baseline origin at (x, baselineY), rounded to a whole pixel as drawTextStr
+// rounds it, and layer's spacing (drawTextRunsWithSpacing).
+func (r *Renderer) drawTextStrWithSpacing(text string, fontID int32, x, baselineY float64, layer *PaintLayer) {
+	r.drawTextRunsWithSpacing(r.dc, text, fontID, x, math.Round(baselineY), layer)
+}
+
+// drawTextRunsWithSpacing draws text on dc with its baseline origin at (x,
+// baselineY) and layer's letter-spacing after each character and
+// word-spacing after each space; measureSegmentAdvance is its advance.
+func (r *Renderer) drawTextRunsWithSpacing(dc textshape.DrawContext, text string, fontID int32, x, baselineY float64, layer *PaintLayer) {
+	switch {
+	case layer.LetterSpacing != 0:
+		// Character-by-character rendering for letter-spacing.
+		for _, ch := range text {
+			r.drawTextRuns(dc, string(ch), fontID, x, baselineY, layer.featureInputs())
+			charW := r.measureTextStr(string(ch), fontID, layer.featureInputs())
+			x += charW + layer.LetterSpacing
+			if ch == ' ' {
+				x += layer.WordSpacing
+			}
+		}
+	case layer.WordSpacing != 0:
+		// Word-by-word rendering for word-spacing only.
+		// Drawing words as units avoids sub-pixel accumulation errors
+		// that occur with per-character rendering.
+		words := strings.Split(text, " ")
+		spaceW := r.measureTextStr(" ", fontID, layer.featureInputs())
+		for i, word := range words {
+			if word != "" {
+				r.drawTextRuns(dc, word, fontID, x, baselineY, layer.featureInputs())
+				x += r.measureTextStr(word, fontID, layer.featureInputs())
+			}
+			if i < len(words)-1 {
+				x += spaceW + layer.WordSpacing
+			}
+		}
+	default:
+		r.drawTextRuns(dc, text, fontID, x, baselineY, layer.featureInputs())
+	}
+}
+
 // measureSegmentAdvance measures the inline-axis advance of text exactly
-// as drawTextSegment's own letter-spacing/word-spacing branch (further
-// below in this file) would draw it — i.e. INCLUDING the per-character
-// layer.LetterSpacing gap after every character (and layer.WordSpacing
+// as drawTextStrWithSpacing (above) draws it — i.e. INCLUDING the
+// per-character layer.LetterSpacing gap after every character (and layer.WordSpacing
 // after every space). Plain measureTextStr only measures glyph advances,
 // which under letter-spacing under-counts the true on-screen width drawn
 // by the character-by-character loop; drawText's segment-splitting (used
@@ -5425,7 +5466,7 @@ func (r *Renderer) measureSegmentVisualWidth(text string, fontID int32, layer *P
 // measureSegmentVisualWidth (includeTrailing=false, drops the final
 // character's own trailing spacing contribution). Plain measureTextStr
 // only measures glyph advances, which under letter-spacing under-counts
-// the true on-screen width drawn by drawTextSegment's character-by-
+// the true on-screen width drawn by drawTextStrWithSpacing's character-by-
 // character loop; falls back to it directly when letter-spacing and
 // word-spacing are both zero (the overwhelmingly common case, where the
 // per-character loop and the whole-string measurement agree exactly) to
@@ -6134,37 +6175,8 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	} else if strings.Contains(text, "\t") {
 		// CSS Text 3 §4.2: tab characters advance to the next tab stop.
 		r.drawTextWithTabs(layer, text, box, fontID, ascent)
-	} else if layer.LetterSpacing != 0 || layer.WordSpacing != 0 {
-		x := box.X
-		baselineY := box.Y + ascent
-		if layer.LetterSpacing != 0 {
-			// Character-by-character rendering for letter-spacing.
-			for _, ch := range text {
-				r.drawTextStr(string(ch), fontID, x, baselineY, layer.featureInputs())
-				charW := r.measureTextStr(string(ch), fontID, layer.featureInputs())
-				x += charW + layer.LetterSpacing
-				if ch == ' ' {
-					x += layer.WordSpacing
-				}
-			}
-		} else {
-			// Word-by-word rendering for word-spacing only.
-			// Drawing words as units avoids sub-pixel accumulation errors
-			// that occur with per-character rendering.
-			words := strings.Split(text, " ")
-			spaceW := r.measureTextStr(" ", fontID, layer.featureInputs())
-			for i, word := range words {
-				if word != "" {
-					r.drawTextStr(word, fontID, x, baselineY, layer.featureInputs())
-					x += r.measureTextStr(word, fontID, layer.featureInputs())
-				}
-				if i < len(words)-1 {
-					x += spaceW + layer.WordSpacing
-				}
-			}
-		}
 	} else {
-		r.drawTextStr(text, fontID, box.X, box.Y+ascent, layer.featureInputs())
+		r.drawTextStrWithSpacing(text, fontID, box.X, box.Y+ascent, layer)
 	}
 
 	// Draw text decoration lines: line-through (after text so it paints over glyphs).

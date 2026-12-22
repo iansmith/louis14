@@ -20,9 +20,12 @@ import (
 // fragment's own style from the baseline start SvgTextLayoutAlgorithm gave
 // it. Mirrors TextFragmentPainter::Paint for the text fragment items of a
 // LayoutSVGText (core/paint/text_fragment_painter.cc:410-419, :655-665 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A fragment's rotation is not
-// painted. The fragments paint under the <text>'s effects, its opacity,
-// clip-path and mask (paintWithScopedSVGPaintState).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the fragment's
+// letter-spacing and word-spacing, which Blink's shaper has put in the
+// glyphs' advances (ShapeResultSpacing::ComputeSpacing, platform/fonts/
+// shaping/shape_result_spacing.cc:103-136 @ a9f50e52). A fragment's
+// rotation is not painted. The fragments paint under the <text>'s effects,
+// its opacity, clip-path and mask (paintWithScopedSVGPaintState).
 //
 // Paint order per SVG 1.1 §11.4 (same as svgShapePainter): fill, then
 // stroke. Text-shadow (a CSS property, not SVG-specific) reuses the
@@ -78,7 +81,7 @@ func (m *svgTextMeasurer) Advance(text string, style *css.Style) float64 {
 	if font.fontID < 0 {
 		return 0
 	}
-	return m.r.measureTextStr(text, font.fontID, font.layer.featureInputs())
+	return m.r.measureSegmentAdvance(text, font.fontID, font.layer)
 }
 
 // FontHeight implements svg.SVGTextMeasurer.
@@ -190,6 +193,15 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 // order, in Blink as here.
 func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svgTextFont) {
 	r := tp.ctx.Renderer
+	// lengthAdjust="spacingAndGlyphs" scales the fragment along the line
+	// without moving its start (FragmentItem::
+	// BuildSvgTransformForLengthAdjust, core/layout/inline/
+	// fragment_item.cc:666-690 @ a9f50e52).
+	if scale := fragment.LengthAdjustScale; scale != 1 {
+		lengthAdjust := geometry.NewAffineTransform(scale, 0, 0, 1, fragment.X-scale*fragment.X, 0)
+		guard := pushScopedSVGTransform(tp.ctx, lengthAdjust, geometry.RectF{})
+		defer guard.Close()
+	}
 	// originating is what a ::selection rule matches against and what
 	// ComputePseudoElementStyle expects: the text's parent element.
 	originating := layout.SVGElementDOMNode(fragment.Element)
@@ -200,7 +212,7 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 	for _, seg := range segs {
 		segText := fragment.Text[seg.start:seg.end]
 		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, originating, fragment.Style, seg.selected)
-		width := r.measureTextStr(segText, font.fontID, font.layer.featureInputs())
+		width := r.measureSegmentAdvance(segText, font.fontID, font.layer)
 		resolved = append(resolved, resolvedSVGTextSegment{
 			text:        segText,
 			x:           x,
@@ -253,7 +265,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 	r := tp.ctx.Renderer
 	baselineY := fragment.Y
 	drawGlyphs := func(dc textshape.DrawContext) {
-		r.drawTextRuns(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer.featureInputs())
+		r.drawTextRunsWithSpacing(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer)
 	}
 	if tp.ctx.clipPathContent {
 		// <clipPath> content is filled in opaque black, whatever its fill,
@@ -326,8 +338,10 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 		for _, ch := range seg.text {
 			chStr := string(ch)
 			byteOff += len(chStr)
-			end := r.measureTextStr(seg.text[:byteOff], font.fontID, font.layer.featureInputs())
-			adv := end - prevEnd
+			end := r.measureSegmentAdvance(seg.text[:byteOff], font.fontID, font.layer)
+			// The glyph's own advance is without the letter-spacing after
+			// it; a space, which word-spacing follows, is not stroked.
+			adv := end - prevEnd - font.layer.LetterSpacing
 			glyphX := seg.x + prevEnd
 			// A space has an advance but no glyph contour to stroke — Ahem's
 			// "space" glyph (confirmed via font dump) is a zero-contour
@@ -335,8 +349,8 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 			// advance box anyway would draw a ring over blank space no
 			// glyph ever occupied.
 			// The glyph's start in the viewport's space: through the
-			// transforms of the text and its ancestors, which holds while they
-			// translate (the glyphs themselves are not scaled or rotated yet).
+			// transforms of the fragment, the text and its ancestors, which
+			// holds while they translate or scale along the axes.
 			start := tp.ctx.CurrentTransform.MapPoint(geometry.PointF{X: glyphX, Y: baselineY})
 			if adv > 0 && !unicode.IsSpace(ch) && start.X < viewportRight {
 				paintGlyphBoxStrokeRing(dc, glyphX, baselineY-font.ascent, adv, font.ascent+font.descent, half)
