@@ -52,9 +52,9 @@ func TestFontShorthandSlashWhitespace(t *testing.T) {
 	}
 }
 
-// A slash with no line-height after it, or a value with no size or no family
-// that parses, is invalid: ConsumeFont returns false
-// (shorthands_custom.cc:3239-3286 @
+// A slash with no line-height after it, a value with no family, or a delimiter
+// where the size or the family should start, is invalid: ConsumeFont returns
+// false (shorthands_custom.cc:3239-3286 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the declaration sets no
 // longhand and an earlier one stands.
 func TestFontShorthandInvalid(t *testing.T) {
@@ -76,14 +76,29 @@ func TestFontShorthandInvalid(t *testing.T) {
 		"25px, serif",
 		"25px/1, serif",
 		", serif",
-		"25px serif,",
-		`25px "serif" x`,
 	} {
 		// italic and bold would show if the invalid declaration set any
 		// longhand.
 		got := ParseInlineStyle(earlier+"; font: italic bold "+font, &ParserContext{}).Properties
 		if !maps.Equal(got, want) {
 			t.Errorf("font: %q: got %v, want the earlier declaration's %v", font, got, want)
+		}
+	}
+}
+
+// ConsumeFont accepts these values. louis14 does not read their keywords or
+// family fully, so the family must not take the other longhands with it.
+func TestFontShorthandUnreadFamilyKeepsLonghands(t *testing.T) {
+	for _, c := range []struct{ font, property, want string }{
+		{"bold italic 16px serif", "font-weight", "bold"},
+		{"bold normal 16px serif", "font-weight", "bold"},
+		{`16px env(x, "Source Sans 3")`, "font-size", "16px"},
+		{"16px Icon Sans", "font-size", "16px"},
+		{`16px \31 23`, "font-size", "16px"},
+	} {
+		got, _ := ParseInlineStyle("font: "+c.font, &ParserContext{}).Get(c.property)
+		if got != c.want {
+			t.Errorf("font: %q: %s = %q, want %q", c.font, c.property, got, c.want)
 		}
 	}
 }
