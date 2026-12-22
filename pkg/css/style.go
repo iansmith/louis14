@@ -3225,6 +3225,7 @@ var nonDefaultInitialValues = map[string]string{
 	// css-pseudo/marker-text-align-001 (text-align-last: initial).
 	"caption-side":            "top",
 	"fill":                    "black",
+	"fill-opacity":            "1",
 	"fill-rule":               "nonzero",
 	"shape-rendering":         "auto",
 	"stroke":                  "none",
@@ -3233,6 +3234,7 @@ var nonDefaultInitialValues = map[string]string{
 	"stroke-linecap":          "butt",
 	"stroke-linejoin":         "miter",
 	"stroke-miterlimit":       "4",
+	"stroke-opacity":          "1",
 	"stroke-width":            "1px",
 	"text-anchor":             textAnchorKeywords[TextAnchorStart],
 	"image-rendering":         "auto",

@@ -155,7 +155,8 @@ func (tp *svgTextPainter) paintFragments(measurer *svgTextMeasurer) {
 // (ShadowList::AdjustRectForShadow). Blink's box unites the glyphs' ink
 // bounds; louis14's fragment boxes are advance boxes
 // (SVGTextFragment.Rect), so each is outset by its font size for the ink
-// that leaves it.
+// that leaves it, and the shadows are those of a selected fragment, which
+// has its ::selection's too.
 func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 	rect := tp.text.StrokeBoundingBox()
 	for i := range tp.text.Fragments {
@@ -166,7 +167,8 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 		}
 		box := fragment.Rect().Outset(font.layer.FontSize + svgGetStrokeWidthOrDefault(fragment.Style))
 		rect = rect.Union(box)
-		for _, shadow := range font.layer.TextShadows {
+		_, _, _, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, layout.SVGElementDOMNode(fragment.Element), fragment.Style, true)
+		for _, shadow := range shadows {
 			rect = rect.Union(geometry.NewRectF(box.X()+shadow.OffsetX, box.Y()+shadow.OffsetY,
 				box.Width(), box.Height()).Outset(math.Ceil(shadow.Blur / 2 * 3)))
 		}
@@ -192,12 +194,12 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 	// ComputePseudoElementStyle expects: the text's parent element.
 	originating := layout.SVGElementDOMNode(fragment.Element)
 
-	segs := svgTextSelectionSegments(r, fragment)
+	segs := svgTextSelectionSegments(tp.ctx.SelectionRenderer, fragment)
 	resolved := make([]resolvedSVGTextSegment, 0, len(segs))
 	x := fragment.X
 	for _, seg := range segs {
 		segText := fragment.Text[seg.start:seg.end]
-		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(r, originating, fragment.Style, seg.selected)
+		fillPaint, strokePaint, strokeWidth, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, originating, fragment.Style, seg.selected)
 		width := r.measureTextStr(segText, font.fontID, font.layer.featureInputs())
 		resolved = append(resolved, resolvedSVGTextSegment{
 			text:        segText,
@@ -212,6 +214,10 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 	}
 
 	for _, rs := range resolved {
+		// <clipPath> content clips with its glyphs alone (paintSegmentGlyphs).
+		if tp.ctx.clipPathContent {
+			break
+		}
 		if len(rs.shadows) == 0 {
 			continue
 		}
@@ -246,6 +252,18 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGTextSegment, fragment *svg.SVGTextFragment) {
 	r := tp.ctx.Renderer
 	baselineY := fragment.Y
+	drawGlyphs := func(dc textshape.DrawContext) {
+		r.drawTextRuns(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer.featureInputs())
+	}
+	if tp.ctx.clipPathContent {
+		// <clipPath> content is filled in opaque black, whatever its fill,
+		// and is not stroked (PrepareSvgPaints, core/paint/text_painter.cc:
+		// 239-244 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		setDCColor(tp.ctx.dc, css.Color{A: 1})
+		drawGlyphs(tp.ctx.dc)
+		return
+	}
+
 	// fill-opacity and stroke-opacity are the fragment's own, for a selected
 	// segment too.
 	fillOpacity, strokeOpacity := 1.0, 1.0
@@ -266,9 +284,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 		// colour, like a paint server's.
 		fill = svgPaintResolution{mode: svgPaintShader, shader: solidColorShader(fill.color)}
 	}
-	tp.paintIn(fill, glyphs.Outset(font.layer.FontSize), func(dc textshape.DrawContext) {
-		r.drawTextRuns(dc, seg.text, font.fontID, seg.x, math.Round(baselineY), font.layer.featureInputs())
-	})
+	tp.paintIn(fill, glyphs.Outset(font.layer.FontSize), drawGlyphs)
 
 	if seg.strokeWidth <= 0 || !font.layer.FontAhem {
 		return

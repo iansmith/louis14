@@ -24,8 +24,10 @@ import (
 // (ApplyEffects, :117-125). Blink records the content under these property
 // nodes; louis14 clips the draw context and composites a buffer.
 //
-// The filter (:128-136) is not applied here: the elements that have one
-// dispatch it before their content paints (trySVGFilterDispatch).
+// The filter (:128-136) is not applied here: a container, a shape and an
+// <image> dispatch theirs before their content paints
+// (trySVGFilterDispatch, svgShapePainter.paintWithFilter). A <text>'s filter
+// is not applied yet.
 func paintWithScopedSVGPaintState(pctx *svgPaintContext, style *css.Style, visualRect func() geometry.RectF, referenceBox geometry.RectF, paintContent func(*svgPaintContext)) {
 	if style == nil {
 		paintContent(pctx)

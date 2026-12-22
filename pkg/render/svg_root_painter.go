@@ -66,10 +66,11 @@ func (r *Renderer) paintSVGRoot(layer *PaintLayer) {
 		dc: r.dc,
 		viewport: geometry.NewRectF(0, 0,
 			root.ContainerSize.Width, root.ContainerSize.Height),
-		CurrentTransform: geometry.Identity(),
-		DeviceFromUser:   deviceFromUser,
-		Resources:        root.Resources,
-		Renderer:         r,
+		CurrentTransform:  geometry.Identity(),
+		DeviceFromUser:    deviceFromUser,
+		Resources:         root.Resources,
+		Renderer:          r,
+		SelectionRenderer: r,
 	}
 
 	// Push a scope so the translation + viewBox transform pop cleanly.
