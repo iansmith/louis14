@@ -62,9 +62,11 @@ type sidewaysEmphasisGeometry struct {
 // is the layout TextEmphasisAsRuby gives the marks
 // (ComputeAnnotationOverflow, ruby_utils.cc:770-781, same SHA) and what the
 // WPT references, which draw the marks as ruby, pin; Blink's own paint
-// offset for an upright mark (ShapeResultBloberizer::AddEmphasisMark,
-// platform/fonts/shaping/shape_result_bloberizer.cc:237-264, same SHA,
-// centers the glyph on the offset) was not reproduced against Chrome.
+// offset across the line for an upright mark
+// (ShapeResultBloberizer::AddEmphasisMark, platform/fonts/shaping/
+// shape_result_bloberizer.cc:237-264, same SHA, centers the glyph's bounds
+// on the offset) was not reproduced against Chrome. Along the line the
+// mark is placed as Blink places it (drawVerticalEmphasisMarks).
 func (g sidewaysEmphasisGeometry) screenX(clockwise bool) float64 {
 	if g.central {
 		baseline := g.boxLeft + layout.CentralBaselineUnderSide(g.boxWidth)

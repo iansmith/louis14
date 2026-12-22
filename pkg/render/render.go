@@ -6450,10 +6450,12 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), in no font's ascent
 		// or vertical advance.
 		markX := screenX + max(0, layout.CentralBaselineUnderSide(float64(annotH))-markW/2)
-		glyphCenterY := r.emphasisMarkGlyphCenterY(mark, m)
+		// Measured for the first mark drawn: a fragment none of whose
+		// characters takes a mark needs none.
+		glyphCenterY := sync.OnceValue(func() float64 { return r.emphasisMarkGlyphCenterY(mark, m) })
 		drawMark = func(middle float64) {
 			r.setColor(layer.TextEmphasisColor)
-			r.drawTextStr(mark, emphFontID, markX, box.Y+middle-glyphCenterY, markInputs)
+			r.drawTextStr(mark, emphFontID, markX, box.Y+middle-glyphCenterY(), markInputs)
 			r.setColor(layer.TextColor)
 		}
 	}
@@ -6477,11 +6479,17 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 has no glyph bounds
 // (mazarin draws a string, not a glyph), so the mark is drawn on a whole
 // pixel baseline and the rows with ink are its bounds; a mark without ink
-// has its center on the baseline, as empty bounds do.
+// has its center on the baseline, as empty bounds do. A mark too large for
+// an offscreen buffer (effectBufferUsable) is not drawn to be measured: its
+// center is that of its font's ascent and descent.
 func (r *Renderer) emphasisMarkGlyphCenterY(mark string, m emphasisMark) float64 {
 	// Room for a glyph twice the font's size each way from the origin.
 	pad := int(math.Ceil(2*m.fontSize)) + 1
-	img := image.NewRGBA(image.Rect(0, 0, 2*pad+int(math.Ceil(m.width)), 2*pad))
+	w, h := 2*pad+int(math.Ceil(m.width)), 2*pad
+	if !effectBufferUsable(w, h) {
+		return (m.descent - m.ascent) / 2
+	}
+	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	dc := r.dc.NewChildContext(img)
 	dc.SetColor(color.Black)
 	r.drawTextRuns(dc, mark, m.fontID, float64(pad), float64(pad), m.inputs)

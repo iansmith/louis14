@@ -66,10 +66,14 @@ func TestEmphasisMarkSitsOnMarkFontDescent(t *testing.T) {
 // its reference.
 func TestUprightEmphasisMarkInkIsCenteredOnItsCharacter(t *testing.T) {
 	const middle = 120
-	for _, mark := range []string{"p", "\uFE45", "\u56FD", "\u25CF"} {
-		top, bottom := inkRows(t, `<div style="position:absolute;top:100px;left:100px;writing-mode:vertical-rl;text-orientation:upright;font:40px/40px Ahem;color:white;text-emphasis:'`+mark+`' black">X</div>`)
-		if center := float64(top+bottom+1) / 2; center < middle-0.5 || center > middle+0.5 {
-			t.Errorf("mark %q: ink rows %d-%d, centered on %.1f, want on %d", mark, top, bottom, center, middle)
+	// The character is centered on the same rows as the base of a ruby,
+	// whose one-character ruby text is shorter than it.
+	for _, text := range []string{"X", "<ruby>X<rt>X</rt></ruby>"} {
+		for _, mark := range []string{"p", "\uFE45", "\u56FD", "\u25CF"} {
+			top, bottom := inkRows(t, `<div style="position:absolute;top:100px;left:100px;writing-mode:vertical-rl;text-orientation:upright;font:40px/40px Ahem;color:white;text-emphasis:'`+mark+`' black">`+text+`</div>`)
+			if center := float64(top+bottom+1) / 2; center < middle-0.5 || center > middle+0.5 {
+				t.Errorf("%s, mark %q: ink rows %d-%d, centered on %.1f, want on %d", text, mark, top, bottom, center, middle)
+			}
 		}
 	}
 }
