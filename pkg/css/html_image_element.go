@@ -74,13 +74,23 @@ func sourceSize(element *html.Node, values *MediaValues) float32 {
 	return newSizesAttributeParser(values, sizes).Size()
 }
 
+// decodableImageTypes are the image types pkg/images has a decoder for, SVG
+// apart. Blink asks the same of its own decoders, and a <source> of any other
+// type must lose to the <img>'s own image.
+var decodableImageTypes = map[string]bool{
+	"image/jpeg": true, "image/pjpeg": true, "image/jpg": true,
+	"image/png": true, "image/apng": true, "image/x-png": true,
+	"image/gif": true,
+}
+
 // supportedImageType is HTMLImageElement::SupportedImageType
 // (html_image_element.cc:453) with
 // MIMETypeRegistry::IsSupportedImagePrefixedMIMEType
-// (mime_type_registry.cc:104 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// (mime_type_registry.cc:104 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// for the types louis14 can decode.
 func supportedImageType(contentType string) bool {
 	essence, _, _ := strings.Cut(contentType, ";")
 	essence = strings.ToLower(strings.TrimSpace(essence))
-	return essence == "" || mime.IsSupportedImageMIMEType(essence) ||
+	return essence == "" || decodableImageTypes[essence] ||
 		strings.HasPrefix(essence, "image/") && mime.IsSupportedNonImageMIMEType(essence)
 }

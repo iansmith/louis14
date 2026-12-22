@@ -213,9 +213,14 @@ func getImgIntrinsicInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizin
 	}
 	info, _ := imageNaturalSizingInfo(src, ctx.ImageFetcher, styleImageOrientation(node.Style()))
 	if ratio := node.DOMNode.ImageDevicePixelRatio(); ratio != 1 {
-		// A 0x candidate's size is infinite, saturated as a LayoutUnit is.
-		info.Size.Width = min(info.Size.Width*float64(ratio), layoutunit.IntMax)
-		info.Size.Height = min(info.Size.Height*float64(ratio), layoutunit.IntMax)
+		// A 0x candidate's ratio is infinite: a size saturates as a
+		// LayoutUnit does, and a dimension the image lacks stays 0 (in Blink
+		// 0 times infinity is NaN, which gfx::SizeF clamps to 0).
+		for _, dimension := range []*float64{&info.Size.Width, &info.Size.Height} {
+			if *dimension > 0 {
+				*dimension = min(*dimension*float64(ratio), layoutunit.IntMax)
+			}
+		}
 	}
 	return info
 }

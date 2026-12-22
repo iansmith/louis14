@@ -524,7 +524,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		// (`[CEReactions, Reflect] attribute DOMString media`,
 		// core/html/html_style_element.idl, html_link_element.idl,
 		// html_source_element.idl @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if e.isHTMLElement("style", "link", "source") {
+		if e.reflectsMedia() {
 			media, _ := e.node.GetAttribute("media")
 			return vm.ToValue(media)
 		}
@@ -1318,7 +1318,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		// HTMLSourceElement.media setter: reflects to the media content
 		// attribute. A sheet takes the new list at the next
 		// UpdateActiveStyleSheets.
-		if e.isHTMLElement("style", "link", "source") {
+		if e.reflectsMedia() {
 			e.setAttribute("media", val.String())
 			return true
 		}
@@ -1451,7 +1451,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	case "contentWindow":
 		return true, e.isHTMLElement("iframe", "frame", "object")
 	case "media":
-		return true, e.isHTMLElement("link", "meta", "source", "style")
+		return true, e.reflectsMedia() || e.isHTMLElement("meta")
 	case "srcset", "sizes":
 		return true, e.isHTMLElement("img", "source")
 	case "currentSrc":
@@ -1491,6 +1491,13 @@ func (e *elementAccessor) lacksMember(key string) bool {
 // the tag names.
 func (e *elementAccessor) isHTMLElement(tags ...string) bool {
 	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI && slices.Contains(tags, e.node.TagName)
+}
+
+// reflectsMedia reports whether the node's interface has a media member that
+// reflects the content attribute: <style> (SVG's too), <link> and HTML's
+// <source>.
+func (e *elementAccessor) reflectsMedia() bool {
+	return e.node.TagName == "style" || e.node.TagName == "link" || e.isHTMLElement("source")
 }
 
 // setAttribute sets a content attribute and reacts to the change
