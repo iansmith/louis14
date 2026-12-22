@@ -5090,7 +5090,7 @@ func validateDeclaredLonghand(prop, value string) (string, bool) {
 		if isDeferredOrCSSWideValue(value) {
 			return value, true
 		}
-		return parseLonghandValue(prop, value)
+		return parseDeclaredLonghand(prop, value)
 	case keywordPropertyValues[prop] != nil:
 		if isDeferredOrCSSWideValue(value) {
 			return value, true

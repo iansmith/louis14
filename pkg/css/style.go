@@ -6959,7 +6959,8 @@ func (ws WhiteSpace) ShouldPreserveWhiteSpaces() bool {
 }
 
 // GetWhiteSpace returns the white-space keyword of white-space-collapse and
-// text-wrap-mode (ComputedStyle::WhiteSpace). preserve-breaks and
+// text-wrap-mode (ComputedStyle::WhiteSpace, core/style/computed_style.h:2317
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). preserve-breaks and
 // break-spaces beside nowrap have none: the keyword is then that of the
 // collapsing, and GetTextWrap says the lines do not wrap.
 func (s *Style) GetWhiteSpace() WhiteSpace {
@@ -7524,9 +7525,10 @@ func (s *Style) ResolveTextIndent(containingWidth float64) float64 {
 
 // ResolveTextIndentIntrinsic is ResolveTextIndent for intrinsic-sizing
 // (min/max-content) contexts. Percent terms (bare or in a math function) resolve
-// to 0 since the containing block's inline-size is unknown. Mirrors Blink's
-// InlineNode::ComputeMinMaxSizes which treats HasPercent text-indent as
-// LayoutUnit() (= 0) and adds the non-percent math-function contribution.
+// to 0 since the containing block's inline-size is unknown, and the rest of a
+// math function still counts (LineBreaker's HasPercent() check,
+// core/layout/inline/line_breaker.cc:849-856 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) ResolveTextIndentIntrinsic() float64 {
 	if s.GetTextIndentFlags()&TextIndentHanging != 0 {
 		return 0
@@ -12305,7 +12307,10 @@ func (s *Style) GetTabSize() (float64, bool) {
 			}
 		}
 		// A number (a character count) is tried first, as TabSize::
-		// ParseSingleValue does, so a unitless 0 is a count of 0.
+		// ParseSingleValue does (core/css/properties/longhands/
+		// longhands_custom.cc:9970-9982 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad),
+		// so a unitless 0 is a count of 0.
 		if num, err := strconv.ParseFloat(val, 64); err == nil {
 			return num, false // isLength=false
 		}

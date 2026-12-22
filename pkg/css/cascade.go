@@ -874,7 +874,7 @@ func (r *revertLayerResolver) parseSubstitutedLonghands(parent, lookup *Style) {
 		}
 		computed := "unset"
 		if resolved, failed := lookup.substituteVarAndEnv(value); !failed {
-			if parsed, ok := parseLonghandValue(property, resolved); ok {
+			if parsed, ok := parseDeclaredLonghand(property, resolved); ok {
 				computed = parsed
 			}
 		}

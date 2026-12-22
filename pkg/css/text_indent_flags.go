@@ -15,7 +15,9 @@ const (
 )
 
 // GetTextIndentFlags returns text-indent's hanging and each-line keywords
-// (ComputedStyle::TextIndentFlags). GetTextIndent returns its length.
+// (ComputedStyle::GetTextIndentFlags, core/style/computed_style.h:1309-1312 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). GetTextIndent
+// returns its length.
 func (s *Style) GetTextIndentFlags() TextIndentFlags {
 	_, flags := s.textIndent()
 	return flags

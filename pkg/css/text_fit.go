@@ -34,7 +34,9 @@ func (f TextFit) Target() TextFitTarget { return f.target }
 // false when there is none.
 func (f TextFit) ScaleFactorLimit() (float64, bool) { return f.limit, f.hasLimit }
 
-// GetTextFit returns the text-fit value (ComputedStyle::GetTextFit).
+// GetTextFit returns the text-fit value (ComputedStyle::GetTextFit, text-fit
+// in core/css/css_properties.json5:7890 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetTextFit() TextFit {
 	if value, ok := s.longhandValue("text-fit"); ok {
 		return convertTextFit(s, value)

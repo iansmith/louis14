@@ -47,6 +47,34 @@ func parseLonghandValue(property, value string) (string, bool) {
 	return parsed, true
 }
 
+// parseDeclaredLonghand is parseLonghandValue for a declared value, or for what
+// var() gives one, which may hold what louis14 substitutes apart from the
+// parser.
+func parseDeclaredLonghand(property, value string) (string, bool) {
+	// env() is substituted here, louis14's values being the same for every
+	// element. As with any substitution, a result that does not parse is
+	// invalid at computed-value time: the property is unset.
+	env := containsEnvFunction(value)
+	if env {
+		value = resolveEnvValue(value)
+	}
+	// sibling-index() and sibling-count() are integers that the cascade writes
+	// in (resolveTreeCountingFunctions): the value is checked with one in their
+	// place and kept as declared.
+	placed := value
+	if containsFoldASCII(value, "sibling-") {
+		placed = replaceTreeCountingFunctions(value, 1, 1)
+	}
+	parsed, ok := parseLonghandValue(property, placed)
+	if placed != value {
+		parsed = value
+	}
+	if !ok && env {
+		return "unset", true
+	}
+	return parsed, ok
+}
+
 // longhandValue is s's value of property, one of longhandValueParsers,
 // parsed: false when s has none that parses, and the property then has its
 // initial value.
@@ -71,7 +99,7 @@ func computeLonghandValues(style *Style) {
 	}
 }
 
-// formatCSSNumber serializes a number as Blink's float holds it.
+// formatCSSNumber serializes a number at float precision.
 func formatCSSNumber(value float64) string {
 	return strconv.FormatFloat(float64(float32(value)), 'f', -1, 32)
 }
@@ -86,7 +114,8 @@ func parseKeywordLonghand(property string) func(*CSSParserTokenStream) (string, 
 	}
 }
 
-// parseTextJustify mirrors TextJustify::ParseSingleValue (:10380-10394).
+// parseTextJustify mirrors TextJustify::ParseSingleValue (:10380-10394 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func parseTextJustify(stream *CSSParserTokenStream) (string, bool) {
 	keyword, _ := ConsumeIdent(stream)
 	switch TextJustify(keyword) {
@@ -98,9 +127,11 @@ func parseTextJustify(stream *CSSParserTokenStream) (string, bool) {
 	return "", false
 }
 
-// parseTextIndent mirrors TextIndent::ParseSingleValue (:10274-10321),
+// parseTextIndent mirrors TextIndent::ParseSingleValue (:10274-10321 @
+// feb46ee808abee961e9321277b70b55697d3f8ad),
 // `<length-percentage> && hanging? && each-line?`, and serializes it in the
-// order of TextIndent::CSSValueFromComputedStyleInternal (:10323-10343).
+// order of TextIndent::CSSValueFromComputedStyleInternal (:10323-10343 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func parseTextIndent(stream *CSSParserTokenStream) (string, bool) {
 	var length, hanging, eachLine string
 	for {
@@ -124,7 +155,8 @@ func parseTextIndent(stream *CSSParserTokenStream) (string, bool) {
 }
 
 // parseHyphenateCharacter mirrors HyphenateCharacter::ParseSingleValue
-// (:11510-11518): `auto | <string>`.
+// (:11510-11518 @ feb46ee808abee961e9321277b70b55697d3f8ad):
+// `auto | <string>`.
 func parseHyphenateCharacter(stream *CSSParserTokenStream) (string, bool) {
 	if ConsumeIfIdent(stream, "auto") {
 		return "auto", true
@@ -142,7 +174,8 @@ func parseHyphenateLimitChars(stream *CSSParserTokenStream) (string, bool) {
 }
 
 // computeHyphenateLimitChars mirrors HyphenateLimitChars::
-// CSSValueFromComputedStyleInternal (:5506-5525).
+// CSSValueFromComputedStyleInternal (:5506-5525 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func computeHyphenateLimitChars(style *Style, value string) string {
 	chars := convertHyphenateLimitChars(style, value)
 	if chars.IsAuto() {
@@ -164,7 +197,8 @@ func computeHyphenateLimitChars(style *Style, value string) string {
 	return strings.Join(list, " ")
 }
 
-// parseTabSize mirrors TabSize::ParseSingleValue (:9970-9982):
+// parseTabSize mirrors TabSize::ParseSingleValue (:9970-9982 @
+// feb46ee808abee961e9321277b70b55697d3f8ad):
 // `<number [0,∞]> | <length [0,∞]>`.
 func parseTabSize(stream *CSSParserTokenStream) (string, bool) {
 	if value := ConsumeNumber(stream, ValueRangeNonNegative); value != nil {
@@ -177,8 +211,10 @@ func parseTabSize(stream *CSSParserTokenStream) (string, bool) {
 }
 
 // computeTabSize resolves a <number> math function, which clamps to
-// tab-size's range (StyleBuilderConverter::ConvertLengthOrTabSpaces); a length is
-// computedLengthProperties's.
+// tab-size's range (StyleBuilderConverter::ConvertLengthOrTabSpaces,
+// core/css/resolver/style_builder_converter.cc:2182 @
+// feb46ee808abee961e9321277b70b55697d3f8ad); a length
+// is computedLengthProperties's.
 func computeTabSize(style *Style, value string) string {
 	number := ConsumeNumber(NewCSSParserTokenStream(value), ValueRangeNonNegative)
 	if number == nil {
@@ -222,7 +258,8 @@ func parseFontLanguageOverride(stream *CSSParserTokenStream) (string, bool) {
 }
 
 // parseFontVariationSettings mirrors FontVariationSettings::ParseSingleValue
-// (:4940-4958): `normal | [<string> <number>]#`.
+// (:4940-4958 @ feb46ee808abee961e9321277b70b55697d3f8ad):
+// `normal | [<string> <number>]#`.
 func parseFontVariationSettings(stream *CSSParserTokenStream) (string, bool) {
 	if ConsumeIfIdent(stream, "normal") {
 		return "normal", true

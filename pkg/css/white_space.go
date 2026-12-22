@@ -34,19 +34,23 @@ const (
 )
 
 // GetWhiteSpaceCollapse returns the white-space-collapse value
-// (ComputedStyle::GetWhiteSpaceCollapse).
+// (ComputedStyle::GetWhiteSpaceCollapse, white-space-collapse in
+// core/css/css_properties.json5:8029 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetWhiteSpaceCollapse() WhiteSpaceCollapse {
 	return WhiteSpaceCollapse(s.keywordLonghand("white-space-collapse"))
 }
 
 // GetTextWrapMode returns the text-wrap-mode value (ComputedStyle::
-// GetTextWrapMode).
+// GetTextWrapMode, text-wrap-mode in core/css/css_properties.json5:8053 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetTextWrapMode() TextWrapMode {
 	return TextWrapMode(s.keywordLonghand("text-wrap-mode"))
 }
 
 // GetTextWrapStyle returns the text-wrap-style value (ComputedStyle::
-// GetTextWrapStyle).
+// GetTextWrapStyle, text-wrap-style in core/css/css_properties.json5:8067 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetTextWrapStyle() TextWrapStyle {
 	return TextWrapStyle(s.keywordLonghand("text-wrap-style"))
 }
@@ -105,6 +109,12 @@ func isWrappingShorthand(property string) bool {
 // alone names both longhands; any other value, and every text-wrap one, is
 // consumed by the longhands.
 func expandWrappingShorthand(style *Style, property, value string) {
+	if containsEnvFunction(value) {
+		// As parseDeclaredLonghand: what env() gives that does not parse
+		// leaves the longhands unset.
+		setLonghandsToCSSWideKeyword(style, "unset", shorthandLonghands[property])
+		value = resolveEnvValue(value)
+	}
 	stream := NewCSSParserTokenStream(value)
 	stream.ConsumeWhitespace()
 	var keywords []string

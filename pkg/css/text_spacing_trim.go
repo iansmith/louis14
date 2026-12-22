@@ -13,7 +13,9 @@ const (
 )
 
 // GetTextSpacingTrim returns the text-spacing-trim value
-// (FontDescription::GetTextSpacingTrim).
+// (FontDescription::GetTextSpacingTrim,
+// platform/fonts/font_description.h:261 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetTextSpacingTrim() TextSpacingTrim {
 	if value, ok := s.longhandValue("text-spacing-trim"); ok {
 		return TextSpacingTrim(value)

@@ -10,7 +10,8 @@ import (
 
 // GetHyphenationString returns the hyphenate-character string, and false
 // for auto, which Blink holds as a null string (ComputedStyle::
-// HyphenationString).
+// HyphenationString, core/css/css_properties.json5:7412 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetHyphenationString() (string, bool) {
 	if value, ok := s.longhandValue("hyphenate-character"); ok && value != "auto" {
 		return CSSStringValue(value), true
@@ -30,7 +31,8 @@ const (
 )
 
 // GetTextAutospace returns the text-autospace value (ComputedStyle::
-// TextAutospace).
+// TextAutospace, text-autospace in core/css/css_properties.json5:6173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetTextAutospace() TextAutospace {
 	if value, ok := s.longhandValue("text-autospace"); ok {
 		return TextAutospace(value)
@@ -45,7 +47,9 @@ type FontVariationAxis struct {
 }
 
 // GetFontVariationSettings returns the font-variation-settings axes sorted by
-// tag, nil for normal (Blink FontDescription::VariationSettings).
+// tag, nil for normal (Blink FontDescription::VariationSettings,
+// platform/fonts/font_description.h:352 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetFontVariationSettings() []FontVariationAxis {
 	if value, ok := s.longhandValue("font-variation-settings"); ok {
 		return convertFontVariationSettings(s, value)
@@ -74,7 +78,8 @@ func convertFontVariationSettings(s *Style, value string) []FontVariationAxis {
 
 // GetFontLanguageOverride returns the OpenType language system of
 // font-language-override, "" for normal (Blink FontDescription::
-// FontLanguageOverride).
+// FontLanguageOverride, platform/fonts/font_description.h:355 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetFontLanguageOverride() string {
 	if value, ok := s.longhandValue("font-language-override"); ok && value != "normal" {
 		return CSSStringValue(value)

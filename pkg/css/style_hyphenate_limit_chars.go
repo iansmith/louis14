@@ -19,7 +19,9 @@ func (l StyleHyphenateLimitChars) MinAfterChars() int  { return int(l.minAfterCh
 func (l StyleHyphenateLimitChars) IsAuto() bool { return l == StyleHyphenateLimitChars{} }
 
 // GetHyphenateLimitChars returns the hyphenate-limit-chars value
-// (ComputedStyle::HyphenateLimitChars).
+// (ComputedStyle::HyphenateLimitChars,
+// hyphenate-limit-chars in core/css/css_properties.json5:3950 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (s *Style) GetHyphenateLimitChars() StyleHyphenateLimitChars {
 	if value, ok := s.longhandValue("hyphenate-limit-chars"); ok {
 		return convertHyphenateLimitChars(s, value)
