@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -194,8 +195,10 @@ func TestBreakSpacesHaveToFit(t *testing.T) {
 
 // The min-content size of a word holds the U+3000 after it, but not the space:
 // LineBreaker::HandleTextForFastMinContent takes only breakable spaces off
-// (core/layout/inline/line_breaker.cc:1843-2017 @ a9f50e52). U+3000 of a later
-// item, after a space, hangs with no size (HandleTrailingSpaces, :2498-2510).
+// (core/layout/inline/line_breaker.cc:1843-2017 @ a9f50e52, :1884-2058 @
+// feb46ee8). U+3000 of a later item, after a space, hangs with no size
+// (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2498-2510 @
+// a9f50e52, :2533-2545 @ feb46ee8).
 // Every want is measured in Chrome 158.
 func TestMinContentOfIdeographicSpaces(t *testing.T) {
 	for _, c := range []struct {
@@ -238,7 +241,8 @@ func TestMinContentOfIdeographicSpaces(t *testing.T) {
 // fit, and that text goes to the next line whole (LineBreaker::HandleText
 // adds the item at its full width, core/layout/inline/line_breaker.cc:
 // 1478-1495 @ a9f50e52; HandleTrailingSpaces returns first thing without
-// auto_wrap_, :2441-2444). Measured in Chrome 158.
+// auto_wrap_, core/layout/inline/line_breaker.cc:2441-2444 @ a9f50e52,
+// :2476-2479 @ feb46ee8). Measured in Chrome 158.
 func TestIdeographicSpacesOfNowrapTextHaveToFit(t *testing.T) {
 	block := makeStyle("display", "block", "font-family", "Ahem", "font-size", "10px")
 	inline := makeStyle("display", "inline", "font-family", "Ahem", "font-size", "10px", "white-space", "nowrap")
@@ -247,6 +251,84 @@ func TestIdeographicSpacesOfNowrapTextHaveToFit(t *testing.T) {
 	ends, content := lineEndsForTest(t, div, map[*html.Node]*css.Style{div: block, b: inline}, 60)
 	if want := []int{len("XX "), len(content)}; !slices.Equal(ends, want) {
 		t.Errorf("line ends %v, want %v", ends, want)
+	}
+}
+
+// Where a line breaks around spaces when their neighbors are other inline
+// items: the opportunity belongs to the item before the spaces, to the spaces
+// or to a ruby column, not only to the text the spaces are in. Every want is
+// measured in Chrome 159 (Ahem, sizes in characters; width 0 is min-content;
+// N is nowrap text, R a ruby with ruby-text, r one without).
+func TestBreaksAroundSpacesBetweenItems(t *testing.T) {
+	notation := strings.NewReplacer("I", "\u3000",
+		"<N>", `<span style="white-space:nowrap">`, "</N>", "</span>",
+		"<R>", "<ruby>", "</R>", `<rt style="font-size:0">z</rt></ruby>`,
+		"<r>", "<ruby>", "</r>", "</ruby>")
+	for _, c := range []struct {
+		style      string
+		width      float64
+		content    string
+		wantWidth  float64
+		wantHeight float64
+	}{
+		// A min-content line ends in its trailing spaces, whatever follows
+		// them (HandleTextForFastMinContent, core/layout/inline/
+		// line_breaker.cc:1843-2017 @ a9f50e52, :1884-2058 @ feb46ee8).
+		{"", 0, "<b>XX</b> <N>YY</N>", 2, 2},
+		{"", 0, "<N>XX</N> <N>YYY</N>", 3, 2},
+		{"", 0, "<b>XX</b><i> </i><N>YY</N>", 2, 2},
+		{"", 0, "<R>XX</R> <N>YY</N>", 2, 2},
+		{"white-space:pre-wrap", 0, "<b>XX</b> <N> IYY</N>", 6, 1},
+		// Nowrap spaces give no opportunity.
+		{"", 0, "<N>XX </N>YY", 5, 1},
+
+		// Min-content asks at a ruby without ruby-text as if its bidi
+		// controls were not there.
+		{"", 0, "<r>日日</r>ZZ", 3, 2},
+		{"", 0, "XX <r>日日</r>ZZ", 3, 3},
+		{"", 0, "日日<r>ZZ</r>", 3, 2},
+		{"", 0, "日日<r>ZZ</r>日日", 4, 2},
+
+		// A ruby column with ruby-text can end a line (CanBreakAfterRubyColumn,
+		// core/layout/inline/line_breaker.cc:3640-3665 @ a9f50e52, :3697-3722
+		// @ feb46ee8).
+		{"", 0, "<R>XX</R> <r>YYY</r>", 3, 2},
+		{"", 0, "<R>XX</R> <R>YYY</R>", 3, 2},
+
+		// The space after U+3000 stays on the line when the break goes at any
+		// character: only the first character of the item has to fit.
+		{"word-break:break-all", 3, "<b>XX</b>I YYY", 3, 2},
+
+		// Under hyphens:auto the line ends after the close tag, with one
+		// collapsible space (HandleCloseTag, core/layout/inline/
+		// line_breaker.cc:4046-4060 @ a9f50e52, :4115-4129 @ feb46ee8).
+		{"hyphens:auto", 2, "<b>日日</b> Z", 2, 2},
+		{"hyphens:auto", 2, "<b>日日</b> <b>Z</b>", 2, 2},
+		{"hyphens:auto", 2, "<b>XX</b> I", 2, 2},
+		{"hyphens:auto", 2, "<b>XX</b> I Z", 2, 3},
+		{"hyphens:auto;white-space:pre-wrap", 2, "<b>日日</b> Z", 2, 3},
+		{"hyphens:auto", 2, "<N>XX</N> I", 2, 1},
+
+		// A line may break before a ruby that spaces precede (CanBreakAfter,
+		// core/layout/inline/line_breaker.cc:1238-1261 @ feb46ee8).
+		{"", 4, "<b>XX</b>I <R>YYY</R>", 4, 2},
+		{"", 4, "<R>XX</R> <R>YYY</R>", 4, 2},
+		{"", 5, "<b>XX</b> <R>YY</R>ZZ", 5, 2},
+	} {
+		width := "min-content"
+		if c.width > 0 {
+			width = fmt.Sprintf("%gpx", c.width*10)
+		}
+		root := layoutRootTestHTML(t, `<!DOCTYPE html><html lang="en"><body style="margin:0;font:10px/1 Ahem">`+
+			`<div id="m" style="width:`+width+`;`+c.style+`">`+notation.Replace(c.content)+`</div>`)
+		m := findBoxByID(root, "m")
+		if m == nil {
+			t.Fatal("#m not found")
+		}
+		if m.Width != c.wantWidth*10 || m.Height != c.wantHeight*10 {
+			t.Errorf("%q, %s, width %v: %vx%v, want %vx%v", c.content, c.style, c.width,
+				m.Width/10, m.Height/10, c.wantWidth, c.wantHeight)
+		}
 	}
 }
 
