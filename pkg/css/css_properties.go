@@ -138,7 +138,9 @@ var cssProperties = append([]cssProperty{
 	{"text-underline-position", true, nil},       // :6497
 	{"text-overflow", false, nil},                // :6371
 	{"text-shadow", true, nil},                   // :6385
-	{"text-wrap", true, nil},                     // :8045 Blink shorthand; louis14 stores one value
+	{"white-space-collapse", true, nil},          // :8029
+	{"text-wrap-mode", true, nil},                // :8053
+	{"text-wrap-style", true, nil},               // :8067
 	{"text-combine-upright", true, nil},          // :6213
 	{"text-emphasis-color", true, nil},           // :7830
 	{"text-emphasis-style", true, nil},           // :7865
@@ -148,7 +150,6 @@ var cssProperties = append([]cssProperty{
 	{"ruby-position", true, nil},                 // :7794
 	{"letter-spacing", true, nil},                // :4181
 	{"word-spacing", true, nil},                  // :8150
-	{"white-space", true, nil},                   // :8021 Blink shorthand; louis14 stores one value
 	{"word-break", true, nil},                    // :8136
 	{"overflow-wrap", true, nil},                 // :4870
 	{"word-wrap", true, nil},                     // :10924 alias_for overflow-wrap
@@ -333,6 +334,8 @@ var cssProperties = append([]cssProperty{
 	}},
 	{"animation", false, []string{"animation-duration", "animation-timing-function", "animation-delay", "animation-iteration-count", "animation-direction", "animation-fill-mode", "animation-play-state", "animation-name", "animation-timeline", "animation-range-start", "animation-range-end"}}, // :9036
 	{"text-emphasis", false, []string{"text-emphasis-style", "text-emphasis-color"}},                                                            // :10137
+	{"text-wrap", false, []string{"text-wrap-mode", "text-wrap-style"}},                                                                         // :8045
+	{"white-space", false, []string{"white-space-collapse", "text-wrap-mode"}},                                                                  // :8021
 	{"text-decoration", false, []string{"text-decoration-line", "text-decoration-thickness", "text-decoration-style", "text-decoration-color"}}, // :10023
 }, logicalLonghands...)
 

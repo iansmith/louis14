@@ -2636,6 +2636,7 @@ func markerAllowedProperty(name string) bool {
 	switch name {
 	case "color", "direction", "font", "content",
 		"text-combine-upright", "unicode-bidi", "white-space",
+		"white-space-collapse", "text-wrap-mode", "text-wrap-style",
 		"letter-spacing", "word-spacing", "line-height",
 		"text-shadow", "text-transform", "animation", "transition",
 		"hyphens", "overflow-wrap", "tab-size", "word-break",
@@ -3637,7 +3638,7 @@ var isVarDeferredShorthand = map[string]bool{
 	"border-right": true, "border-bottom": true, "border-left": true,
 	"border-width": true, "border-style": true, "border-color": true,
 	"font": true, "font-variant": true, "flex": true, "flex-flow": true, "list-style": true,
-	"gap": true, "grid-area": true, "grid-row": true,
+	"gap": true, "grid-area": true, "grid-row": true, "white-space": true, "text-wrap": true,
 	"grid-column": true, "grid-template": true, "grid": true, "background": true,
 }
 
@@ -3806,11 +3807,13 @@ var computedLengthProperties = []struct {
 // computeLonghandValues resolves first, or a unitless 0), unitless math
 // functions (a <number>) and percentages — bare or inside a math function —
 // stay as declared: a percentage resolves at use time (text-indent against the
-// containing block, text-underline-offset against the element's own 1em).
-// Idempotent.
+// containing block, text-underline-offset against the element's own 1em). The
+// computed white-space and text-wrap are written beside their longhands here
+// too. Idempotent.
 func absolutizeComputedLengths(style *Style) {
 	// First, so that a <number> math function is not taken for a length.
 	computeLonghandValues(style)
+	materializeWrappingShorthands(style)
 	for _, p := range computedLengthProperties {
 		val, ok := style.Get(p.property)
 		if !ok {
@@ -4555,15 +4558,19 @@ func applySVGPresentationalAttributes(node *html.Node, style *Style) {
 	}
 	// SVGTextContentElement::CollectStyleForPresentationAttribute
 	// (core/svg/svg_text_content_element.cc:276-303 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): xml:space sets the
+	// longhands of `white-space: pre` or `nowrap`.
 	if space, ok := node.GetAttribute("xml:space"); ok && node.IsSVGElement() &&
 		(node.TagName == "text" || node.TagName == "tspan" || node.TagName == "textpath") {
-		whiteSpace := WhiteSpaceNowrap
+		collapse := WhiteSpaceCollapseCollapse
 		if space == "preserve" {
-			whiteSpace = WhiteSpacePre
+			collapse = WhiteSpaceCollapsePreserve
 		}
-		if _, exists := style.Get("white-space"); !exists {
-			style.Set("white-space", string(whiteSpace))
+		if _, exists := style.Get("white-space-collapse"); !exists {
+			style.Set("white-space-collapse", string(collapse))
+		}
+		if _, exists := style.Get("text-wrap-mode"); !exists {
+			style.Set("text-wrap-mode", string(TextWrapModeNowrap))
 		}
 	}
 	for _, attr := range svgPresentationAttrs {

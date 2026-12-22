@@ -3364,7 +3364,8 @@ var supportedCSSProperties = map[string]struct{}{
 	"text-justify": {}, "text-autospace": {}, "text-spacing-trim": {}, "text-fit": {},
 	"hyphenate-character": {}, "hyphenate-limit-chars": {}, "tab-size": {},
 	"font-language-override": {}, "font-variation-settings": {},
-	"white-space": {}, "word-break": {}, "word-wrap": {}, "overflow-wrap": {},
+	"white-space": {}, "white-space-collapse": {}, "text-wrap": {},
+	"text-wrap-mode": {}, "text-wrap-style": {}, "word-break": {}, "word-wrap": {}, "overflow-wrap": {},
 	"writing-mode": {}, "direction": {}, "unicode-bidi": {},
 	// Layout
 	"display":              {},
@@ -4667,6 +4668,9 @@ func (d *DeclarationResult) Value(property string) (string, bool) {
 			return "", true
 		}
 		return v, true
+	}
+	if isWrappingShorthand(property) {
+		return d.wrappingShorthandValue(property), true
 	}
 	if _, ok := shorthandLonghands[property]; ok {
 		return d.serializeShorthand(property), true

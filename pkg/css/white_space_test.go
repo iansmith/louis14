@@ -32,9 +32,10 @@ var (
 	wsPreWrap     = wrapping{"preserve", "wrap", "auto", WhiteSpacePreWrap, "normal"}
 	wsPreLine     = wrapping{"preserve-breaks", "wrap", "auto", WhiteSpacePreLine, "normal"}
 	wsBreakSpaces = wrapping{"break-spaces", "wrap", "auto", WhiteSpaceBreakSpaces, "normal"}
-	// preserve-breaks and nowrap have no white-space keyword: GetWhiteSpace
-	// keeps the collapsing, GetTextWrap the wrapping.
-	wsPreLineNowrap = wrapping{"preserve-breaks", "nowrap", "auto", WhiteSpacePreLine, "nowrap"}
+	// preserve-breaks and break-spaces beside nowrap have no white-space
+	// keyword: GetWhiteSpace keeps the collapsing, GetTextWrap the wrapping.
+	wsPreLineNowrap     = wrapping{"preserve-breaks", "nowrap", "auto", WhiteSpacePreLine, "nowrap"}
+	wsBreakSpacesNowrap = wrapping{"break-spaces", "nowrap", "auto", WhiteSpaceBreakSpaces, "nowrap"}
 
 	// The same beside another text-wrap-style.
 	wsNormalBalance  = wrapping{"collapse", "wrap", "balance", WhiteSpaceNormal, "balance"}
@@ -72,6 +73,7 @@ func TestWhiteSpaceShorthand(t *testing.T) {
 		"preserve-breaks":        {wsPreLine, "pre-line"},
 		"preserve-breaks nowrap": {wsPreLineNowrap, "preserve-breaks nowrap"},
 		"nowrap preserve-breaks": {wsPreLineNowrap, "preserve-breaks nowrap"},
+		"break-spaces nowrap":    {wsBreakSpacesNowrap, "break-spaces nowrap"},
 	} {
 		t.Run(declared, func(t *testing.T) {
 			st := textPropertyStyle(t, "white-space", declared)
@@ -81,8 +83,10 @@ func TestWhiteSpaceShorthand(t *testing.T) {
 			if got := computedShorthand(st, "white-space"); got != tc.serialized {
 				t.Errorf("computed white-space %q, want %q", got, tc.serialized)
 			}
-			if got, ok := st.Get("white-space"); !ok || got != tc.serialized {
-				t.Errorf("Get(white-space) = %q, %t, want %q", got, ok, tc.serialized)
+			// Callers of Get compare the string with the keywords (pkg/layout),
+			// so it is GetWhiteSpace's also where none names both longhands.
+			if got, ok := st.Get("white-space"); !ok || got != string(tc.want.whiteSpace) {
+				t.Errorf("Get(white-space) = %q, %t, want %q", got, ok, tc.want.whiteSpace)
 			}
 			declarations := parseDeclarations("white-space: " + declared)
 			if got, _ := declarations.Value("white-space"); got != tc.serialized {

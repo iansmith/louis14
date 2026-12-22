@@ -18,6 +18,13 @@ var keywordPropertyValues = map[string][]string{
 	// :1627 and :1630 @ feb46ee808abee961e9321277b70b55697d3f8ad.
 	"text-autospace":    {string(TextAutospaceNormal), string(TextAutospaceNoAutospace)},
 	"text-spacing-trim": {string(TextSpacingTrimNormal), string(TextSpacingTrimSpaceAll), string(TextSpacingTrimSpaceFirst), string(TextSpacingTrimTrimStart)},
+	// :1641, :1643 and :1683 @ feb46ee808abee961e9321277b70b55697d3f8ad.
+	"text-wrap-mode":  {string(TextWrapModeWrap), string(TextWrapModeNowrap)},
+	"text-wrap-style": {string(TextWrapStyleAuto), string(TextWrapStyleBalance), string(TextWrapStylePretty), string(TextWrapStyleStable)},
+	"white-space-collapse": {
+		string(WhiteSpaceCollapseCollapse), string(WhiteSpaceCollapsePreserve),
+		string(WhiteSpaceCollapsePreserveBreaks), string(WhiteSpaceCollapseBreakSpaces),
+	},
 	"unicode-bidi": { // :1439-1448
 		"normal", "embed", "bidi-override", "-webkit-isolate", "-webkit-isolate-override", "-webkit-plaintext",
 		"isolate", "isolate-override", "plaintext",

@@ -468,6 +468,17 @@ func (s *Style) Clone() *Style {
 }
 
 func (s *Style) Get(property string) (string, bool) {
+	// white-space and text-wrap are computed from their longhands. Callers
+	// compare white-space with its keywords, so it is GetWhiteSpace's here,
+	// and the computed value, which names both longhands where no keyword
+	// does, is the one materializeWrappingShorthands writes.
+	if isWrappingShorthand(property) {
+		value, ok := s.wrappingShorthandValue(property)
+		if ok && property == "white-space" {
+			value = string(s.GetWhiteSpace())
+		}
+		return value, ok
+	}
 	val, ok := s.Properties[property]
 	if !ok {
 		return val, ok
@@ -864,6 +875,11 @@ func (s *Style) Set(property, value string) {
 				return // Invalid: "none" mixed with other values
 			}
 		}
+	}
+	// white-space and text-wrap are stored as their longhands.
+	if isWrappingShorthand(property) {
+		expandShorthand(s, property, value)
+		return
 	}
 	s.Properties[property] = value
 }
@@ -2812,6 +2828,8 @@ func expandShorthand(style *Style, property, value string) {
 				style.Set("column-height", h)
 			}
 		}
+	case "white-space", "text-wrap":
+		expandWrappingShorthand(style, property, value)
 	case "overflow":
 		// overflow shorthand: 1 or 2 values for overflow-x and overflow-y.
 		// The "overflow" remnant (GetOverflow's fallback) MUST store the full
@@ -3266,7 +3284,6 @@ var nonDefaultInitialValues = map[string]string{
 	"text-fit":                "none",
 	"text-justify":            "auto",
 	"text-spacing-trim":       "normal",
-	"text-wrap":               "normal",
 	"word-wrap":               "normal",
 	// The inherited longhands of the font and list-style shorthands, which a
 	// shorthand (a var() one included) sets to their initial value when its
@@ -3330,7 +3347,9 @@ var nonDefaultInitialValues = map[string]string{
 	"text-shadow":                 "none",          // :6385
 	"text-transform":              "none",          // :6453
 	"visibility":                  "visible",       // :6815
-	"white-space":                 "normal",        // :8021 (white-space-collapse :8029, text-wrap-mode)
+	"white-space-collapse":        "collapse",      // :8029
+	"text-wrap-mode":              "wrap",          // :8053
+	"text-wrap-style":             "auto",          // :8067
 	"widows":                      "2",             // :8081
 	"word-break":                  "normal",        // :8136
 	"word-spacing":                "normal",        // :8150
@@ -6939,25 +6958,17 @@ func (ws WhiteSpace) ShouldPreserveWhiteSpaces() bool {
 	return false
 }
 
-// GetWhiteSpace returns the white-space value (default: normal)
+// GetWhiteSpace returns the white-space keyword of white-space-collapse and
+// text-wrap-mode (ComputedStyle::WhiteSpace). preserve-breaks and
+// break-spaces beside nowrap have none: the keyword is then that of the
+// collapsing, and GetTextWrap says the lines do not wrap.
 func (s *Style) GetWhiteSpace() WhiteSpace {
-	if ws, ok := s.Get("white-space"); ok {
-		switch ws {
-		case "nowrap":
-			return WhiteSpaceNowrap
-		case "pre":
-			return WhiteSpacePre
-		case "pre-wrap":
-			return WhiteSpacePreWrap
-		case "pre-line":
-			return WhiteSpacePreLine
-		case "break-spaces":
-			return WhiteSpaceBreakSpaces
-		case "normal":
-			return WhiteSpaceNormal
-		}
+	collapse := s.GetWhiteSpaceCollapse()
+	if keyword, ok := toWhiteSpace(collapse, s.GetTextWrapMode()); ok {
+		return keyword
 	}
-	return WhiteSpaceNormal
+	keyword, _ := toWhiteSpace(collapse, TextWrapModeWrap)
+	return keyword
 }
 
 // Phase 21: Overflow properties
@@ -12085,11 +12096,14 @@ const (
 	ObjectFitScaleDown
 )
 
-// GetTextWrap returns the text-wrap value (default: "normal").
-// Supported values: "normal", "balance", "pretty", "nowrap", "stable".
+// GetTextWrap answers what callers ask of the text-wrap shorthand: "nowrap"
+// when text-wrap-mode is, else the text-wrap-style, "normal" for auto.
 func (s *Style) GetTextWrap() string {
-	if v, ok := s.Get("text-wrap"); ok {
-		return v
+	if s.GetTextWrapMode() == TextWrapModeNowrap {
+		return "nowrap"
+	}
+	if style := s.GetTextWrapStyle(); style != TextWrapStyleAuto {
+		return string(style)
 	}
 	return "normal"
 }

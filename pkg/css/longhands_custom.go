@@ -30,6 +30,9 @@ var longhandValueParsers = map[string]longhandValueParser{
 	"text-indent":             {parse: parseTextIndent},
 	"text-justify":            {parse: parseTextJustify},
 	"text-spacing-trim":       {parse: parseKeywordLonghand("text-spacing-trim")},
+	"text-wrap-mode":          {parse: parseKeywordLonghand("text-wrap-mode")},
+	"text-wrap-style":         {parse: parseKeywordLonghand("text-wrap-style")},
+	"white-space-collapse":    {parse: parseKeywordLonghand("white-space-collapse")},
 }
 
 // parseLonghandValue parses the whole of value, white space aside, as
