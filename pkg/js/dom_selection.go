@@ -1,6 +1,7 @@
 package js
 
 import (
+	"slices"
 	"strings"
 	"unicode/utf16"
 
@@ -39,7 +40,7 @@ func newRangeProxy(ctx *domContext) *goja.Object {
 	r := &html.Range{}
 	proxy := ctx.vm.NewDynamicObject(&rangeAccessor{ctx: ctx, r: r})
 	ctx.ranges = append(ctx.ranges, rangeEntry{proxy: proxy, r: r})
-	// Register for live-range boundary adjustment on node removal
+	// Register for live-range boundary adjustment on DOM mutations
 	// (Document.LiveRanges — the Blink Document::AttachRange analog).
 	ctx.doc.LiveRanges = append(ctx.doc.LiveRanges, r)
 	return proxy
@@ -70,7 +71,7 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 	case "endOffset":
 		return vm.ToValue(ra.r.EndOffset)
 	case "collapsed":
-		return vm.ToValue(ra.r.StartContainer == ra.r.EndContainer && ra.r.StartOffset == ra.r.EndOffset)
+		return vm.ToValue(ra.collapsed())
 
 	case "selectNodeContents":
 		// Range#selectNodeContents(node): set both boundary points to span
@@ -101,114 +102,127 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 			return goja.Undefined()
 		})
 	case "surroundContents":
-		// Range#surroundContents(newParent) — WHATWG DOM §4.10; mirrors
-		// Blink Range::surroundContents (core/dom/range.cc @ Chromium
-		// 906a32d8634edf17db094507908f439bd9b52de5): extract the range's
-		// contents, empty newParent, insert newParent at the range start,
-		// re-append the extracted contents into it, then select newParent.
-		//
-		// louis14 supports the whole-child-containment shape (both boundary
-		// points in the SAME element container) — the form the DOM spec's
-		// step-1 partial-containment check leaves for element content and
-		// the one first-letter-of-html-root-refcrash.html exercises.
-		// Partial text-node boundaries are not modeled (no extractContents
-		// text splitting yet); those return undefined un-mutated.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			newParent := ra.nodeArgument("surroundContents", call.Arguments, 1)
-			// Step 2: a document or document fragment cannot be newParent
-			// (Range::surroundContents, core/dom/range.cc:1322-1340 @
-			// feb46ee808abee961e9321277b70b55697d3f8ad; :1347-1365 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if ra.ctx.documentValue(newParent) != nil {
-				ra.throwNodeType("#document")
-			}
-			if newParent.IsDocumentFragment() {
-				ra.throwNodeType("#document-fragment")
-			}
-			r := ra.r
-			container := r.StartContainer
-			if container == nil || container != r.EndContainer || container.Type == html.TextNode {
-				return goja.Undefined() // unsupported boundary shape
-			}
-			// Out-of-range boundary offsets are rejected un-mutated (the
-			// DOM spec throws IndexSizeError; this accessor's convention
-			// for unsupported/invalid input is a no-op) — clamping would
-			// silently operate on a DIFFERENT range and mutate the tree.
-			s, e := r.StartOffset, r.EndOffset
-			if s < 0 || e < 0 || s > len(container.Children) ||
-				e > len(container.Children) || s > e {
-				return goja.Undefined()
-			}
-
-			// Step "extract": detach the contained children (newParent may
-			// itself live inside this subtree — the refcrash flow wraps the
-			// head into a style element the head contains).
-			extracted := append([]*html.Node(nil), container.Children[s:e]...)
-			container.Children = append(container.Children[:s:s], container.Children[e:]...)
-			for _, c := range extracted {
-				c.Parent = nil
-				c.SetNodeDocument(container.NodeDocument())
-			}
-
-			// Step "empty newParent" (DOM "replace all": removed children
-			// become parentless), then detach it from wherever it lives.
-			ra.ctx.doc.RemoveChildren(newParent)
-			// Range::insertNode's checks, on the tree as Blink has it then.
-			ra.checkInsertNode(container, newParent)
-			if newParent.Parent != nil {
-				newParent.Parent.RemoveChild(newParent)
-			}
-
-			// Step "insert newParent" at the (collapsed) range start.
-			if s > len(container.Children) {
-				s = len(container.Children)
-			}
-			rest := append([]*html.Node{newParent}, container.Children[s:]...)
-			container.Children = append(container.Children[:s:s], rest...)
-			newParent.Parent = container
-
-			// Step "append the fragment into newParent".
-			for _, c := range extracted {
-				if c == newParent {
-					continue
-				}
-				c.Parent = newParent
-				newParent.Children = append(newParent.Children, c)
-			}
-
-			// Step "select newParent".
-			ra.setStart(container, s)
-			ra.setEnd(container, s+1)
+			ra.surroundContents(ra.nodeArgument("surroundContents", call.Arguments, 1))
 			return goja.Undefined()
 		})
 	}
 	return goja.Undefined()
 }
 
-// checkInsertNode throws HierarchyRequestError where Range::insertNode cannot
-// put node at a boundary point in container: node is the container or contains
-// it, or container is a document that cannot take it (core/dom/range.cc:875-916
-// @ feb46ee808abee961e9321277b70b55697d3f8ad; :886-927 @
+func (ra *rangeAccessor) collapsed() bool {
+	return ra.r.StartContainer == ra.r.EndContainer && ra.r.StartOffset == ra.r.EndOffset
+}
+
+// surroundContents extracts the range's contents, empties newParent, inserts
+// it at the range start, appends the contents to it and selects it. Each step
+// is a DOM mutation, which moves the live range. Mirrors
+// Range::surroundContents (core/dom/range.cc:1301-1368 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; from :1321 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (ra *rangeAccessor) checkInsertNode(container, node *html.Node) {
+//
+// extractContents supports only both boundary points in one container that is
+// not a text node. Text splitting and partial clones are not modeled: other
+// boundaries that pass steps 1 and 2, and offsets that do not fit the
+// container, leave the tree and the range alone.
+func (ra *rangeAccessor) surroundContents(newParent *html.Node) {
+	r := ra.r
+	// 1. A node that is not a text node may not be partially contained.
+	nonText := func(node *html.Node) *html.Node {
+		if node != nil && node.Type == html.TextNode {
+			return node.Parent
+		}
+		return node
+	}
+	if nonText(r.StartContainer) != nonText(r.EndContainer) {
+		ra.ctx.throwNamedError("InvalidStateError", "The Range has partially selected a non-Text node.")
+	}
+	// 2. newParent is not a document or a document fragment.
+	if ra.ctx.documentValue(newParent) != nil {
+		ra.throwNodeType("#document")
+	}
+	if newParent.IsDocumentFragment() {
+		ra.throwNodeType("#document-fragment")
+	}
+	container := r.StartContainer
+	if container == nil || container != r.EndContainer || container.Type == html.TextNode ||
+		r.StartOffset < 0 || r.StartOffset > r.EndOffset || r.EndOffset > len(container.Children) {
+		return // unsupported, so before any mutation
+	}
+	// Blink attaches every Range to its document; one from
+	// Selection#getRangeAt is otherwise live only while it is the selection.
+	if !slices.Contains(ra.ctx.doc.LiveRanges, r) {
+		ra.ctx.doc.LiveRanges = append(ra.ctx.doc.LiveRanges, r)
+	}
+
+	// 3. Extract.
+	fragment := ra.extractContents()
+	// 4. Empty newParent.
+	ra.ctx.doc.RemoveChildren(newParent)
+	// 5. Insert newParent at the range start.
+	ra.insertNode(newParent)
+	// 6. Append the fragment to newParent, which only a container node takes
+	// (Node::appendChild, core/dom/node.cc:840-850 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :821-830 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if newParent.Type == html.TextNode {
+		ra.ctx.throwNamedError("HierarchyRequestError", "This node type does not support this method.")
+	}
+	ra.ctx.ensurePreInsertionValidity(newParent, fragment)
+	ra.ctx.insertNodesBefore(newParent, ra.ctx.collectChildrenAndRemoveFromOldParent(fragment), nil)
+	// 7. Select newParent.
+	ra.selectNode(newParent)
+}
+
+// extractContents moves the range's contents, whole children of one container,
+// into a new fragment. Removing them collapses the live range to where they
+// were (Range::ProcessContents and ProcessContentsBetweenOffsets,
+// core/dom/range.cc:522, :659 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :528, :665 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ra *rangeAccessor) extractContents() *html.Node {
+	r := ra.r
+	container := r.StartContainer
+	fragment := &html.Node{Type: html.DocumentFragmentNode}
+	fragment.SetNodeDocument(container.NodeDocument())
+	ra.ctx.insertNodesBefore(fragment, slices.Clone(container.Children[r.StartOffset:r.EndOffset]), nil)
+	return fragment
+}
+
+// insertNode inserts node, which is not a document fragment, at the start of
+// the range, whose container is not a text node, and makes a collapsed range
+// end after it. Mirrors Range::insertNode (core/dom/range.cc:851-958 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :857-969 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ra *rangeAccessor) insertNode(node *html.Node) {
+	r := ra.r
+	parent := r.StartContainer
 	throwHierarchy := func(message string) {
 		ra.ctx.throwNamedError("HierarchyRequestError", message)
 	}
-	if node == container {
+	if node == parent {
 		throwHierarchy("Unable to insert a node into a Range starting from the node itself.")
 	}
-	ra.ctx.ensurePreInsertionValidity(container, node)
-	if ra.ctx.documentValue(container) == nil {
-		return
+	var ref *html.Node
+	if r.StartOffset < len(parent.Children) {
+		ref = parent.Children[r.StartOffset]
 	}
+	ra.ctx.ensurePreInsertionValidity(parent, node)
 	// A document takes one element and no text (Document::CanAcceptChild,
 	// core/dom/document.cc:5561 @ feb46ee808abee961e9321277b70b55697d3f8ad;
 	// :5427 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if node.Type == html.TextNode {
-		throwHierarchy("Nodes of type '#text' may not be inserted inside nodes of type '#document'.")
+	if ra.ctx.documentValue(parent) != nil {
+		if node.Type == html.TextNode {
+			throwHierarchy("Nodes of type '#text' may not be inserted inside nodes of type '#document'.")
+		}
+		if documentElement(parent) != nil {
+			throwHierarchy("Only one element on document allowed.")
+		}
 	}
-	if documentElement(container) != nil {
-		throwHierarchy("Only one element on document allowed.")
+	// insertBefore takes node out of its old parent, and moves ref on if it
+	// is node itself.
+	ra.ctx.insertBefore(parent, []*html.Node{node}, ref)
+	if ra.collapsed() {
+		ra.setEnd(parent, node.IndexInParent()+1)
 	}
 }
 
