@@ -130,6 +130,45 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 	}
 }
 
+// Under white-space: break-spaces no space hangs, whatever precedes it: one
+// that does not fit ends the line at the opportunity before
+// (is_break_after_any_space makes ShapeLine always use
+// PreviousBreakOpportunity, platform/fonts/shaping/shaping_line_breaker.cc:
+// 383-388 @ a9f50e52, :403-408 @ feb46ee8). Every want is measured in Chrome
+// 158, in the notation of TestLineEndsInIdeographicSpaces.
+func TestBreakSpacesHaveToFit(t *testing.T) {
+	for _, c := range []struct {
+		style   string // One more declaration.
+		content string
+		width   float64
+		want    []string
+	}{
+		// The space follows another item's text.
+		{"", "XX <b>I Z</b>", 3.5, []string{"XX ", "I Z"}},
+		{"", "YY XX<b> Z</b>", 5.5, []string{"YY ", "XX Z"}},
+		{"", "XX <b>II</b> YY", 5.5, []string{"XX II", " YY"}},
+		{"", "X<b>I</b>I Z", 2.5, []string{"XI", "I ", "Z"}},
+		// It ends a word.
+		{"", "XX YY ZZ", 5, []string{"XX ", "YY ZZ"}},
+		{"", "XX YY ZZ", 6, []string{"XX YY ", "ZZ"}},
+		{"", "XX <b>YY </b>ZZ", 5.5, []string{"XX ", "YY ZZ"}},
+		{"", " XX YY", 3, []string{" ", "XX ", "YY"}},
+		{"overflow-wrap:anywhere", "X XX YY", 4, []string{"X ", "XX ", "YY"}},
+		// Text with soft hyphens.
+		{"", "XX~XX YY", 4, []string{"XX~", "XX ", "YY"}},
+		{"", "XX~XX YY", 5, []string{"XX~XX ", "YY"}},
+		// Breaks between any two letters.
+		{"word-break:break-all", "XXI YY", 2, []string{"X", "XI", " Y", "Y"}},
+		{"word-break:break-all", "XX YY ZZ", 5, []string{"XX Y", "Y ZZ"}},
+		{"word-break:break-all", "XX<b>Y </b>ZZ", 3, []string{"XX", "Y Z", "Z"}},
+	} {
+		got := ahemLines(t, "manual", "en", "white-space:break-spaces;"+c.style, c.content, c.width)
+		if !slices.Equal(got, c.want) {
+			t.Errorf("%q, %s, width %v: lines %q, want %q", c.content, c.style, c.width, got, c.want)
+		}
+	}
+}
+
 // The min-content size of a word holds the U+3000 after it, but not the space:
 // LineBreaker::HandleTextForFastMinContent takes only breakable spaces off
 // (core/layout/inline/line_breaker.cc:1843-2017 @ a9f50e52). U+3000 of a later
@@ -186,15 +225,17 @@ var ideographicSpaces = strings.NewReplacer("I", "\u3000", "~", "\u00AD")
 
 // ahemLines returns the text of each line of a block width characters wide,
 // in the notation of TestLineEndsInIdeographicSpaces.
-func ahemLines(t *testing.T, hyphens, lang, declaration, content string, width float64) []string {
+func ahemLines(t *testing.T, hyphens, lang, declarations, content string, width float64) []string {
 	t.Helper()
 	newStyle := func(display string) *css.Style {
 		style := makeStyle("display", display, "font-family", "Ahem", "font-size", "10px", "hyphens", hyphens)
 		if lang != "" {
 			style.Set("-webkit-locale", `"`+lang+`"`)
 		}
-		if property, value, ok := strings.Cut(declaration, ":"); ok {
-			style.Set(property, value)
+		for declaration := range strings.SplitSeq(declarations, ";") {
+			if property, value, ok := strings.Cut(declaration, ":"); ok {
+				style.Set(property, value)
+			}
 		}
 		return style
 	}
