@@ -183,6 +183,20 @@ func TestSVGText_ClipPath(t *testing.T) {
 	}
 }
 
+// A clip-path whose reference does not resolve to a <clipPath> clips
+// nothing, for a <text> and for a shape: ClipPathClipper::
+// LocalClipPathBoundingBox has no box then, so no clip is made
+// (core/paint/clip_path_clipper.cc:432-441 @ a9f50e52).
+func TestSVG_UnresolvedClipPathClipsNothing(t *testing.T) {
+	for _, ref := range []string{"missing", "g"} {
+		forEachSVGTextContent(t, svgTextHalvesGradient, `fill="green" clip-path="url(#`+ref+`)"`, func(t *testing.T, img *image.RGBA) {
+			wantPixel(t, img, 40, 40, canvasGreen, "the text, clip-path: url(#"+ref+")")
+		})
+		img := renderSVGImageContent(t, svgTextHalvesGradient+`<rect x="10" y="10" width="60" height="60" fill="green" clip-path="url(#`+ref+`)"/>`)
+		wantPixel(t, img, 40, 40, canvasGreen, "the rect, clip-path: url(#"+ref+")")
+	}
+}
+
 // The <text>'s mask masks it (ScopedSVGPaintState's SVGMaskPainter::Paint,
 // scoped_svg_paint_state.cc:84-93 @ a9f50e52), in user space and in
 // fractions of the text's object bounding box.
