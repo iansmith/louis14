@@ -88,6 +88,18 @@ func TestCanvasGradientPaintsNothing(t *testing.T) {
 	checkPixels(t, bitmap, map[int]color.NRGBA{0: {G: 255, A: 255}, 40: {G: 255, A: 255}, 99: {G: 255, A: 255}})
 }
 
+// A gradient too short for Skia to interpolate, but not of zero length, is
+// its last colour everywhere.
+func TestCanvasGradientNearlyZeroLength(t *testing.T) {
+	bitmap := runCanvasScript(t, `
+		var g = ctx.createLinearGradient(50, 0, 50.00001, 0);
+		g.addColorStop(1, "blue");
+		g.addColorStop(0, "red");
+		fill(g);
+	`)
+	checkPixels(t, bitmap, map[int]color.NRGBA{0: {B: 255, A: 255}, 99: {B: 255, A: 255}})
+}
+
 // addColorStop and createLinearGradient throw for bad arguments.
 func TestCanvasGradientErrors(t *testing.T) {
 	bitmap := runCanvasScript(t, `
