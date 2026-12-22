@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"encoding/base64"
 	"testing"
 
 	"louis14/pkg/html"
@@ -16,7 +15,7 @@ import (
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The move is a pure refactor:
 // every expectation is the value master produced before it.
 func TestNaturalSizingPinned_LOU623(t *testing.T) {
-	png := "data:image/png;base64," + base64.StdEncoding.EncodeToString(fakeImagePNG(40, 20))
+	png := fakeImageDataURL(40, 20)
 	for _, tc := range []struct {
 		name          string
 		html          string

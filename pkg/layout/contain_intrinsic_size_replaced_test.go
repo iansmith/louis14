@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"encoding/base64"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ import (
 // / BlockSize, layout_box.cc:1271-1340 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestReplacedContainIntrinsicSize(t *testing.T) {
-	png := "data:image/png;base64," + base64.StdEncoding.EncodeToString(fakeImagePNG(40, 20))
+	png := fakeImageDataURL(40, 20)
 	for _, tc := range []struct {
 		name          string
 		html          string
