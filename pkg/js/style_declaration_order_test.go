@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"louis14/pkg/css"
+	"louis14/pkg/html"
 )
 
 // A set through CSSOM must take effect although a later declaration of the
@@ -182,5 +183,36 @@ func TestStyleSetDeclarationOrder(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// The animation channel writes a map of values through set, whose result
+// depends on the order of the calls: the block must not depend on the map's.
+// Within a keyframe a longhand outlasts a shorthand, a physical property a
+// logical one, and a shorthand of fewer longhands one of more
+// (PropertyResolver::HasLowerPriority,
+// core/animation/string_keyframe.cc:390-409 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestMergeInlineStyleKeyframePriority(t *testing.T) {
+	for _, tc := range []struct {
+		style  string
+		values map[string]string
+		want   string
+	}{
+		{"margin: 1px; margin-left: 1px", map[string]string{"margin": "2px", "margin-left": "3px"}, "margin: 2px; margin-left: 3px"},
+		{"", map[string]string{"inset": "1px", "bottom": "2px"}, "inset: 1px; bottom: 2px"},
+		{"", map[string]string{"margin-left": "1px", "margin-inline-start": "2px"}, "margin-inline-start: 2px; margin-left: 1px"},
+		{"", map[string]string{"margin": "1px", "margin-block": "2px"}, "margin-block: 2px; margin: 1px"},
+		{"", map[string]string{"border-width": "1px", "border": "solid"}, "border: solid; border-width: 1px"},
+	} {
+		// Map iteration order differs from run to run.
+		for range 20 {
+			el := &html.Node{Attributes: map[string]string{"style": tc.style}}
+			mergeInlineStyle(el, tc.values)
+			if got := el.Attributes["style"]; got != tc.want {
+				t.Errorf("merge %v into %q = %q, want %q", tc.values, tc.style, got, tc.want)
+				break
+			}
+		}
 	}
 }

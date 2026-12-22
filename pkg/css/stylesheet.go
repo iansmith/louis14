@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"fmt"
 	"slices"
 	"strconv"
@@ -4639,6 +4640,75 @@ func declarationKeys(property string) []string {
 		keys[i] = storageKey(lh)
 	}
 	return keys
+}
+
+// DeclarationOrderMatters reports whether, of one block's declarations of
+// the properties a and b, the later can decide a longhand's value: they
+// store a longhand in common (`all` standing for every longhand it covers),
+// or one stores a logical longhand and the other a physical one of its group.
+// A block of longhands reorders for the second alone
+// (MutableCSSPropertyValueSet::FindInsertionPointForID,
+// core/css/css_property_value_set.cc:563-585 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the first is for blocks that
+// store a shorthand whole.
+func DeclarationOrderMatters(a, b string) bool {
+	bKeys := declarationKeys(b)
+	return slices.ContainsFunc(declarationKeys(a), func(x string) bool {
+		return slices.ContainsFunc(bKeys, func(y string) bool {
+			return x == y || x == "all" && allShorthandCovers(y) || y == "all" && allShorthandCovers(x) ||
+				inSameLogicalGroupWithDifferentMappingLogic(x, y)
+		})
+	})
+}
+
+// inSameLogicalGroupWithDifferentMappingLogic reports whether, of the
+// declaration keys a and b, one stores a logical longhand and the other a
+// physical longhand of its group, on any side or axis
+// (CSSProperty::IsInSameLogicalPropertyGroupWithDifferentMappingLogic,
+// core/css/properties/css_property.h:179 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func inSameLogicalGroupWithDifferentMappingLogic(a, b string) bool {
+	if logicalLonghandStorageKeys[a] == "" {
+		a, b = b, a
+	}
+	name, ok := logicalLonghandStorageKeys[a]
+	if !ok {
+		return false
+	}
+	// The inline sides reach all four physical ones over the writing modes
+	// below, the block sides only two, so a block side is looked up as the
+	// inline one.
+	name = strings.Replace(name, "-block-", "-inline-", 1)
+	for _, wm := range []string{"horizontal-tb", "vertical-rl"} {
+		for _, rtl := range []bool{false, true} {
+			if physicalLonghandFor(name, wm, rtl) == b {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// CompareKeyframePriority orders the properties of one keyframe by which
+// wins where they set the same longhand, the winner greater: a longhand over
+// a shorthand, a physical property over a logical one, a shorthand of fewer
+// longhands over one of more (PropertyResolver::HasLowerPriority,
+// core/animation/string_keyframe.cc:390-409 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Equals compare by name.
+func CompareKeyframePriority(a, b string) int {
+	rank := func(property string) (tier, expansion int) {
+		keys := declarationKeys(ResolveCSSPropertyID(property))
+		if len(keys) == 1 {
+			tier += 2
+		}
+		if logicalLonghandStorageKeys[keys[0]] == "" {
+			tier++
+		}
+		return tier, len(keys)
+	}
+	aTier, aExpansion := rank(a)
+	bTier, bExpansion := rank(b)
+	return cmp.Or(cmp.Compare(aTier, bTier), cmp.Compare(bExpansion, aExpansion), cmp.Compare(a, b))
 }
 
 // RemoveDeclaration drops what a declaration of property sets: property

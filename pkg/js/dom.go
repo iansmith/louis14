@@ -1,6 +1,7 @@
 package js
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -1777,7 +1778,7 @@ type cssDeclaration struct {
 	important   bool
 }
 
-// cssDeclarations is a declaration block in source order, one declaration
+// cssDeclarations is a declaration block in cascade order, one declaration
 // per name.
 type cssDeclarations []cssDeclaration
 
@@ -1821,16 +1822,26 @@ func (d cssDeclarations) get(name string) cssDeclaration {
 	return cssDeclaration{}
 }
 
-// set replaces the declaration named name in place, or appends it.
+// set replaces the declaration named name in place, or appends it. Where a
+// later declaration of the same priority would still decide a longhand of
+// name's (css.DeclarationOrderMatters), the old entry is dropped and the new
+// one appended, so that the set takes effect
+// (MutableCSSPropertyValueSet::SetLonghandProperty,
+// core/css/css_property_value_set.cc:588-625 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (d cssDeclarations) set(name, value string, important bool) cssDeclarations {
 	name = css.ResolveCSSPropertyID(name)
-	for i := range d {
-		if d[i].name == name {
-			d[i].value, d[i].important = value, important
+	decl := cssDeclaration{name, value, important}
+	if i := slices.IndexFunc(d, func(old cssDeclaration) bool { return old.name == name }); i >= 0 {
+		if !slices.ContainsFunc(d[i+1:], func(later cssDeclaration) bool {
+			return later.important == important && css.DeclarationOrderMatters(name, later.name)
+		}) {
+			d[i] = decl
 			return d
 		}
+		d = slices.Delete(d, i, i+1)
 	}
-	return append(d, cssDeclaration{name, value, important})
+	return append(d, decl)
 }
 
 // remove drops the declaration named name.
@@ -1911,10 +1922,11 @@ func mergeInlineStyle(node *html.Node, values map[string]string) {
 		node.Attributes = make(map[string]string)
 	}
 	inline := parseDeclarationList(node.Attributes["style"])
-	for prop, v := range values {
+	// set depends on the order of the calls: the property that wins goes last.
+	for _, prop := range slices.SortedFunc(maps.Keys(values), css.CompareKeyframePriority) {
 		// An inline !important declaration outranks the animation.
 		if !inline.get(prop).important {
-			inline = inline.set(prop, v, false)
+			inline = inline.set(prop, values[prop], false)
 		}
 	}
 	node.Attributes["style"] = serializeInlineStyle(inline)
