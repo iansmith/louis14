@@ -118,27 +118,20 @@ func TestSelectionSurroundContentsAfterNodeRemoval(t *testing.T) {
 	}
 }
 
-// TestInsertDataRejectsOutOfRangeOffsets — CodeRabbit PR#160 finding:
-// CharacterData.insertData must reject offsets outside [0, length] (WHATWG
-// DOM §4.10 "replace data" step 2 throws IndexSizeError; louis14's accessor
-// convention is a no-op return instead of throwing). Without the guard,
-// UTF16OffsetToByteOffset's clamping turned insertData(-1,…) into a prepend
-// and insertData(999,…) into an append.
+// TestInsertDataRejectsOutOfRangeOffsets — CodeRabbit PR#160 finding: an
+// offset outside [0, length] must not turn into a prepend or an append.
+// insertData throws IndexSizeError for one (CharacterData::insertData,
+// core/dom/character_data.cc:95 @ feb46ee808abee961e9321277b70b55697d3f8ad);
+// -1 is 4294967295 as an IDL unsigned long.
 func TestInsertDataRejectsOutOfRangeOffsets(t *testing.T) {
-	doc := parseHTML(t, `<div id="target">ab</div>`)
-	engine := New()
-	doc.Scripts = append(doc.Scripts, `
+	runDatasetScript(t, `<div id="target">ab</div>`, checkAndThrowsScript+`
 		var txt = document.getElementById("target").firstChild;
-		txt.insertData(99, 'X');
-		if (txt.data !== 'ab') throw new Error("offset 99 mutated: " + txt.data);
-		txt.insertData(-1, 'X');
-		if (txt.data !== 'ab') throw new Error("offset -1 mutated: " + txt.data);
+		throws(function() { txt.insertData(99, 'X'); }, "IndexSizeError", "offset 99");
+		throws(function() { txt.insertData(-1, 'X'); }, "IndexSizeError", "offset -1");
+		check(txt.data, "ab", "data after the throws");
 		txt.insertData(2, 'X'); // == length: valid append point
-		if (txt.data !== 'abX') throw new Error("offset 2 failed: " + txt.data);
+		check(txt.data, "abX", "offset 2");
 	`)
-	if err := engine.Execute(doc); err != nil {
-		t.Fatal(err)
-	}
 }
 
 // TestLiveRangeAdjustedOnceWhenAlsoSelection — CodeRabbit PR#160 finding: a
