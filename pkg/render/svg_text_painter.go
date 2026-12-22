@@ -163,7 +163,10 @@ func (tp *svgTextPainter) paintFragments(measurer *svgTextMeasurer) {
 // bounds; louis14's fragment boxes are advance boxes
 // (SVGTextFragment.Rect), so each is outset by its font size for the ink
 // that leaves it, and the shadows are those of a selected fragment, which
-// has its ::selection's too.
+// has its ::selection's too. A fragment paints under its lengthAdjust
+// transform, shadows included (their draw looper respects transforms,
+// core/paint/text_painter.cc:95-97 @ a9f50e52), so its extent is taken
+// before that transform and mapped through it.
 func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 	rect := tp.text.StrokeBoundingBox()
 	for i := range tp.text.Fragments {
@@ -172,15 +175,28 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 		if font.fontID < 0 {
 			continue
 		}
-		box := fragment.Rect().Outset(font.layer.FontSize + svgGetStrokeWidthOrDefault(fragment.Style))
-		rect = rect.Union(box)
+		lengthAdjust := svgLengthAdjustTransform(fragment)
+		box := fragment.Rect()
+		box.Size.Width /= lengthAdjust.A
+		box = box.Outset(font.layer.FontSize + svgGetStrokeWidthOrDefault(fragment.Style))
+		rect = rect.Union(lengthAdjust.MapRect(box))
 		_, _, _, shadows := resolveSVGTextSegmentPaint(tp.ctx.SelectionRenderer, layout.SVGElementDOMNode(fragment.Element), fragment.Style, true)
 		for _, shadow := range shadows {
-			rect = rect.Union(geometry.NewRectF(box.X()+shadow.OffsetX, box.Y()+shadow.OffsetY,
-				box.Width(), box.Height()).Outset(math.Ceil(shadow.Blur / 2 * 3)))
+			rect = rect.Union(lengthAdjust.MapRect(geometry.NewRectF(box.X()+shadow.OffsetX, box.Y()+shadow.OffsetY,
+				box.Width(), box.Height()).Outset(math.Ceil(shadow.Blur / 2 * 3))))
 		}
 	}
 	return rect
+}
+
+// svgLengthAdjustTransform is the transform a fragment paints under:
+// lengthAdjust="spacingAndGlyphs" scales it along the line without moving
+// its start, and any other fragment has the identity. Mirrors
+// FragmentItem::BuildSvgTransformForLengthAdjust (core/layout/inline/
+// fragment_item.cc:666-690 @ a9f50e52).
+func svgLengthAdjustTransform(fragment *svg.SVGTextFragment) geometry.AffineTransform {
+	scale := fragment.LengthAdjustScale
+	return geometry.NewAffineTransform(scale, 0, 0, 1, fragment.X-scale*fragment.X, 0)
 }
 
 // paintFragment executes the shadow -> fill -> stroke sequence for one
@@ -197,17 +213,12 @@ func (tp *svgTextPainter) visualRect(measurer *svgTextMeasurer) geometry.RectF {
 // order, in Blink as here.
 func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svgTextFont) {
 	r := tp.ctx.Renderer
-	// lengthAdjust="spacingAndGlyphs" scales the fragment along the line
-	// without moving its start (FragmentItem::
-	// BuildSvgTransformForLengthAdjust, core/layout/inline/
-	// fragment_item.cc:666-690 @ a9f50e52). The transform goes on the
-	// canvas and its inverse on the shader of a paint server
-	// (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:
-	// 665-672 @ a9f50e52), which paintWithShader samples through
-	// userFromFragment.
-	tp.userFromFragment = geometry.Identity()
-	if scale := fragment.LengthAdjustScale; scale != 1 {
-		tp.userFromFragment = geometry.NewAffineTransform(scale, 0, 0, 1, fragment.X-scale*fragment.X, 0)
+	// The fragment's lengthAdjust transform goes on the canvas and its
+	// inverse on the shader of a paint server (TextFragmentPainter::Paint,
+	// core/paint/text_fragment_painter.cc:665-672 @ a9f50e52), which
+	// paintWithShader samples through userFromFragment.
+	tp.userFromFragment = svgLengthAdjustTransform(fragment)
+	if !tp.userFromFragment.IsIdentity() {
 		guard := pushScopedSVGTransform(tp.ctx, tp.userFromFragment, geometry.RectF{})
 		defer guard.Close()
 	}

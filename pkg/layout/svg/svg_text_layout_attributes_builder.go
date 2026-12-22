@@ -174,7 +174,8 @@ type svgTextLengthContext struct {
 // the name of an SVG element's attribute in lower case, where the HTML
 // specification has it adjusted to the SVG name, so an inline <svg> has the
 // one and an SVG document the other, as for viewBox (svg_root.go,
-// svg_container.go).
+// svg_container.go). LOU-1304 is the parser's missing "adjust SVG
+// attributes" step; this goes with it.
 func camelCaseAttribute(elt ElementAdapter, name string) (string, bool) {
 	if value, ok := elt.Attribute(name); ok {
 		return value, true
