@@ -1,0 +1,129 @@
+package render
+
+// LOU-1327: a border-image source is sized against the border image area
+// (the default object size) by StyleImage::ImageSize and drawn at that size,
+// which is also what border-image-slice counts in. Mirrors
+// NinePieceImagePainter::Paint (core/paint/nine_piece_image_painter.cc:
+// 184-243 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+
+import (
+	"image/color"
+	"testing"
+)
+
+// borderImageSVG is a blue image with a lime side×side square at its origin,
+// in user units: the square's extent in the top-left corner piece shows how
+// many image units that piece was sliced from. root holds the root element's
+// sizing attributes.
+func borderImageSVG(root, side string) string {
+	return svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" ` + root + `>` +
+		`<rect width="100%" height="100%" fill="blue"/>` +
+		`<rect width="` + side + `" height="` + side + `" fill="lime"/></svg>`)
+}
+
+// borderImagePage is a 100x100 div at the page origin with a 50px border,
+// carrying extra declarations.
+func borderImagePage(extra string) string {
+	return `<!DOCTYPE html><body style="margin:0">
+<div style="width:100px; height:100px; border:50px solid red; ` + extra + `"></div>`
+}
+
+func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
+	var (
+		lime = color.RGBA{0, 255, 0, 255}
+		blue = color.RGBA{0, 0, 255, 255}
+		red  = color.RGBA{255, 0, 0, 255}
+	)
+	cases := []struct {
+		name, extra string
+		probes      []ringProbe
+	}{
+		{
+			// Image 200x200; the square is 10% of it, 20 units, and 40
+			// units fill the 50px corner, so the square ends at 25.
+			"no natural size or ratio, number slice",
+			`border-image: url(` + borderImageSVG("", "10%") + `) 40`,
+			[]ringProbe{{22, 22, lime, "inside the square"}, {28, 28, blue, "past the square"}},
+		},
+		{
+			// 25% of 200 is 50 image units: the square ends at 20.
+			"no natural size or ratio, percentage slice",
+			`border-image: url(` + borderImageSVG("", "20") + `) 25%`,
+			[]ringProbe{{17, 17, lime, "inside the square"}, {23, 23, blue, "past the square"}},
+		},
+		{
+			// A 1:1 ratio contained in the 200x100 area: a 100x100 image,
+			// whose 2x2 viewBox square is 20 image units.
+			"viewBox ratio only",
+			`height: 0; border-image: url(` + borderImageSVG(`viewBox="0 0 10 10"`, "2") + `) 40`,
+			[]ringProbe{{22, 22, lime, "inside the square"}, {28, 28, blue, "past the square"}},
+		},
+		{
+			// 80 wide, the default height 200 tall: 50% slices 40x100.
+			"width only",
+			`border-image: url(` + borderImageSVG(`width="80"`, "20") + `) 50%`,
+			[]ringProbe{
+				{22, 7, lime, "inside the square"}, {28, 7, blue, "past the square across"},
+				{22, 13, blue, "past the square down"},
+			},
+		},
+		{
+			// The default width 200 by 60 tall: 50% slices 100x30.
+			"height only",
+			`border-image: url(` + borderImageSVG(`height="60"`, "20") + `) 50%`,
+			[]ringProbe{
+				{7, 30, lime, "inside the square"}, {13, 30, blue, "past the square across"},
+				{7, 36, blue, "past the square down"},
+			},
+		},
+		{
+			// Natural 100x50 whatever the area: 50% slices 50x25.
+			"both natural dimensions",
+			`border-image: url(` + borderImageSVG(`width="100" height="50"`, "20") + `) 50%`,
+			[]ringProbe{{17, 37, lime, "inside the square"}, {23, 37, blue, "past the square across"}},
+		},
+		{
+			// The area includes the 10px outsets, so it is 220x220 and 25%
+			// is 55: the square ends 18px into the corner, which starts at
+			// (10, 10).
+			"outsets are part of the default object size",
+			`margin: 20px; border-image: url(` + borderImageSVG("", "20") + `) 25% / 50px / 10px`,
+			[]ringProbe{{26, 26, lime, "inside the square"}, {29, 29, blue, "past the square"}},
+		},
+		{
+			// SVGImage is drawn at the destination's resolution (Image::Draw
+			// with a src rect): the 5 unit corner slice fills 50px, and the
+			// square's edge at 2.5 units stays sharp at 25px.
+			"scaled piece is drawn from the vector",
+			`border-image: url(` + borderImageSVG(`width="10" height="10"`, "2.5") + `) 50%`,
+			[]ringProbe{{23, 23, lime, "sharp edge, inside"}, {26, 26, blue, "sharp edge, outside"}},
+		},
+		{
+			// A zero natural size is a valid image that draws nothing; the
+			// border is not painted in its place.
+			"zero natural size paints nothing",
+			`border-image: url(` + borderImageSVG(`width="0" height="0"`, "20") + `) 40`,
+			[]ringProbe{{10, 10, opWhite, "corner"}, {100, 10, opWhite, "top edge"}},
+		},
+		{
+			"unfetchable source keeps the border",
+			`border-image: url(no-such-image.svg) 40`,
+			[]ringProbe{{10, 10, red, "corner"}},
+		},
+		{
+			// A generated image takes the default object size: 25% of the
+			// 200px height is the 50px corner, all inside the first stop.
+			"gradient is sized to the area",
+			`border-image: linear-gradient(lime 0 25%, blue 0) 25%`,
+			[]ringProbe{{25, 25, lime, "top-left corner"}, {25, 175, blue, "bottom-left corner"}},
+		},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			img := RenderPage(t, borderImagePage(c.extra), 300, 300)
+			for _, p := range c.probes {
+				opPixel(t, img, p.x, p.y, p.want, p.why)
+			}
+		})
+	}
+}
