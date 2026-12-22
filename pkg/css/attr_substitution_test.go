@@ -71,3 +71,22 @@ func TestAttrInStringIsNotSubstituted(t *testing.T) {
 		}
 	}
 }
+
+// The text an attribute substitutes is not scanned again, so a quote in it
+// does not hide a later attr(); a fallback is, so a nested one resolves.
+// Blink resolves an attribute's own var() and attr() only for a syntax type
+// (StyleCascade::ResolveAttrInto,
+// core/css/resolver/style_cascade.cc:2429-2455 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestAttrSubstitutionScansPastSubstitutedText(t *testing.T) {
+	node := &html.Node{Type: html.ElementNode, Attributes: map[string]string{"data-a": "it's", "data-b": "B", "data-c": "attr(data-b)"}}
+	for _, tc := range []struct{ value, want string }{
+		{"attr(data-a) attr(data-b)", "it's B"},
+		{"attr(data-c) attr(data-b)", "attr(data-b) B"},
+		{"attr(data-x, attr(data-b)) attr(data-a)", "B it's"},
+	} {
+		if got := resolveAttrInValue(tc.value, node); got != tc.want {
+			t.Errorf("resolveAttrInValue(%q) = %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}
