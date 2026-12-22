@@ -410,6 +410,48 @@ func TestMinContentCountsInlineEdgesAroundSpaces(t *testing.T) {
 	})
 }
 
+// A collapsible space before a forced break, or at the end of the block, is
+// not in the text at all, so it neither overflows nor ends the line
+// (InlineItemsBuilder::AppendForcedBreakCollapseWhitespace and ExitBlock,
+// core/layout/inline/inline_items_builder.cc:1218-1225 and :1638-1646 @
+// a9f50e52, :1223-1230 and :1634-1642 @ feb46ee8).
+func TestBreaksAroundSpacesBeforeForcedBreaks(t *testing.T) {
+	checkSpaceBreaks(t, []spaceBreakCase{
+		{"", 0, "XXX I ", 3, 2},
+		{"", 0, "XXX I <br>YY", 3, 3},
+		{"width:max-content", 0, "XXX I ", 5, 1},
+		{"width:max-content", 0, "XXX I <br>YY", 5, 2},
+		{"", 3, "XXX <A><br>YY", 3, 2},
+		{"", 3, "XXX<b> </b><A><br>YY", 3, 2},
+		{"", 3, "XXX <A>", 3, 1},
+		{"", 4, "XXY( <A>", 4, 1},
+		{"white-space:pre-line", 3, "XXX <A>\nYY", 3, 2},
+		{"hyphens:auto", 6, "ZZ XXX<b> </b><br>YY", 6, 2},
+		{"hyphens:auto", 6, "ZZ XXX <br>YY", 6, 2},
+	})
+}
+
+// The last inline edges may overflow at the end of the block or before a
+// forced break, and the line then ends earlier (LineBreaker::BreakLine and
+// HandleForcedLineBreak, core/layout/inline/line_breaker.cc:1030-1034 and
+// :2858-2860 @ a9f50e52, :1045-1049 and :2894-2896 @ feb46ee8). Spaces before
+// those edges hang instead.
+func TestInlineEdgesOverflowAtLineEnd(t *testing.T) {
+	checkSpaceBreaks(t, []spaceBreakCase{
+		{"", 4, "<E>日日</E>", 4, 2},
+		{"", 4, "<E>日日</E><br>X", 4, 3},
+		{"", 4, "<E>日日</E> <E></E>", 4, 2},
+		{"", 7, "XXX <E>XX</E>", 7, 2},
+		{"", 7, "XXX <E>XX </E>", 7, 2},
+		{"", 7, "XXX <E>XX</E><A>", 7, 2},
+		{"", 5, "<E>日日</E><A>", 5, 1},
+		{"", 7, "XXX <E>XI</E>", 7, 1},
+		{"white-space:pre-wrap", 7, "XXX <E>XX </E>", 7, 1},
+		{"", 4, "<E>XXX </E><E>IX</E>", 4, 2},
+		{"line-break:anywhere", 2, "XX<S> </S><E>YYY</E>", 2, 3},
+	})
+}
+
 // spaceBreakCase is a block width characters wide (0 for min-content), and
 // its size in characters in Chrome 159. The content stands for: I U+3000;
 // <N> a nowrap span; <R> a ruby with an empty ruby-text and <r> one without;

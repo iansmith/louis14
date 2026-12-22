@@ -36,6 +36,28 @@ func TestOtherSpacesAreNotCollapsed(t *testing.T) {
 	}
 }
 
+// The collapsible space before a <br>, before a preserved newline that
+// collapses the spaces around it, and at the end of the block is removed from
+// the text; a preserved one stays (InlineItemsBuilder::
+// AppendForcedBreakCollapseWhitespace and ExitBlock, core/layout/inline/
+// inline_items_builder.cc:1218-1225 and :1638-1646 @ a9f50e52, :1223-1230 and
+// :1634-1642 @ feb46ee8).
+func TestSpaceBeforeForcedBreakIsRemoved(t *testing.T) {
+	br := makeNode("br")
+	div := makeNode("div", makeTextNode("X "), br, makeTextNode("Y "))
+	for whiteSpace, want := range map[string]string{"normal": "X\nY", "pre-line": "X\nY", "pre-wrap": "X \nY "} {
+		styles := map[*html.Node]*css.Style{div: makeStyle("display", "block", "white-space", whiteSpace), br: makeStyle("display", "inline", "white-space", whiteSpace)}
+		if got := collectForNodes(t, div, styles).TextContent; got != want {
+			t.Errorf("white-space: %s: text content %q, want %q", whiteSpace, got, want)
+		}
+	}
+	div = makeNode("div", makeTextNode("X \nY "))
+	styles := map[*html.Node]*css.Style{div: makeStyle("display", "block", "white-space", "pre-line")}
+	if got := collectForNodes(t, div, styles).TextContent; got != "X\nY" {
+		t.Errorf("pre-line newline: text content %q, want %q", got, "X\nY")
+	}
+}
+
 // Each U+3000 or U+2003 of a run takes its advance. One that starts the
 // line is not skipped as a leading collapsible space is
 // (LineBreaker::HandleText skips one leading uchar::kSpace only,
