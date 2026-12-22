@@ -102,7 +102,7 @@ var inheritedNonInitialValues = map[string]string{
 // `initial` on an inherited property gives the element the property's
 // initial value, not the parent's: StyleBuilder::ApplyProperty applies a
 // CSSInitialValue with ApplyInitial and only a CSSInheritedValue with
-// ApplyInherit (core/css/resolver/style_builder.cc:179-202 @
+// ApplyInherit (core/css/resolver/style_builder.cc:104-130 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The same holds when a var()
 // yields the keyword, which StyleCascade::Resolve substitutes before it asks
 // for the keyword (core/css/resolver/style_cascade.cc:1174-1207 @
@@ -183,6 +183,31 @@ func TestCustomPropertyVarOfInheritIsResolvedWhereDeclared(t *testing.T) {
 		}
 		if got, _ := styleByID(t, styles, "invalid").Get("border-top-style"); got == "solid" {
 			t.Errorf("%s of a --x with no value = %q, the parent's border style", declaration, got)
+		}
+	}
+}
+
+// The `inherit` a custom property is left with for its own keyword is not a
+// value a var() of that property yields: the var() reads the property's
+// inherited value, whatever keyword its own fallback names
+// (StyleCascade::ResolveVarInto applying the custom property first,
+// core/css/resolver/style_cascade.cc:1786-1800 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestVarOfACustomPropertyWithAKeywordReadsItsInheritedValue(t *testing.T) {
+	for _, own := range []string{
+		"--y: unset; --x: var(--y, initial)",
+		"--y: inherit; --x: var(--y, unset)",
+		"--y: var(--u, inherit); --x: var(--y, initial)",
+		"--y: var(--u, inherit); --z: var(--y); --x: var(--z, initial)",
+	} {
+		styles := cascadeHTML(t, `<div style="--y: green; --x: red; color: blue; border-top-style: dotted">
+			<p id="custom" style="`+own+`">a</p>
+			<p id="color" style="`+own+`; color: var(--x, initial)">a</p>
+			<p id="border" style="`+own+`; border-top-style: var(--x, inherit)">a</p></div>`, nil)
+		for id, prop := range map[string]string{"custom": "--x", "color": "color", "border": "border-top-style"} {
+			if got, _ := styleByID(t, styles, id).Get(prop); got != "green" {
+				t.Errorf("%s: %s = %q, want green, the inherited --y", own, prop, got)
+			}
 		}
 	}
 }
