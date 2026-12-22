@@ -4559,13 +4559,14 @@ func expandFontProperty(style *Style, value string) {
 	if s.consumeSlash() {
 		lineHeight = s.consume()
 	}
-	// A value without a size, a line-height after its slash, or a family that
-	// parses is invalid and sets no longhand (ConsumeFont returns false,
+	// A value without a size, a line-height after its slash, or a family is
+	// invalid and sets no longhand, and so is one with a delimiter where the
+	// size or the family should start (ConsumeFont returns false,
 	// shorthands_custom.cc:3239-3284 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size token is not
-	// validated, so a delimiter standing in for it is rejected here, as is a
-	// second `/`, which the family validator takes for an identifier.
-	if size == "/" || size == "," || s.peek() == "/" || !isLineHeightToken(lineHeight) || s.atEnd() {
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A family rejected further in
+	// is left to validateDeclaredLonghand, which in a literal declaration drops
+	// only font-family (LOU-841).
+	if size == "/" || size == "," || s.peek() == "/" || s.peek() == "," || !isLineHeightToken(lineHeight) || s.atEnd() {
 		return
 	}
 	// The family is the rest of the value as written: rejoined tokens would
@@ -4573,10 +4574,6 @@ func expandFontProperty(style *Style, value string) {
 	end := 0
 	for _, tok := range s.toks[:s.pos] {
 		end += strings.Index(value[end:], tok) + len(tok)
-	}
-	family, ok := normalizeAndValidateFontFamily(value[end:])
-	if !ok {
-		return
 	}
 
 	if fontStyle != "" {
@@ -4588,7 +4585,7 @@ func expandFontProperty(style *Style, value string) {
 	style.Set("font-stretch", fontStretch)
 	style.Set("font-size", size)
 	style.Set("line-height", lineHeight)
-	style.Set("font-family", family)
+	style.Set("font-family", strings.Trim(value[end:], cssWhitespace))
 	resetFontVariant()
 	if smallCaps {
 		style.Set("font-variant-caps", "small-caps")
