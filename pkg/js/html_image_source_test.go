@@ -72,3 +72,18 @@ p.onerror = function () { log("error"); };
 		t.Errorf("log = %q, want load;", got)
 	}
 }
+
+// SVGStyleElement reflects media too, although HTMLSourceElement's media is
+// the HTML element's alone.
+func TestSVGStyleMediaReflects(t *testing.T) {
+	got := runMarkupScript(t, New(), `<svg><style id="s" media="screen"></style></svg>`, `
+var s = document.getElementById("s");
+log("media" in s);
+log(s.media);
+s.media = "print";
+log(s.getAttribute("media"));
+`)
+	if got != "true;screen;print;" {
+		t.Errorf("log = %q, want true;screen;print;", got)
+	}
+}
