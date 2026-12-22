@@ -29,7 +29,7 @@ def load_script(name):
 inventory = load_script("wpt-inventory")
 gate = load_script("wpt-gate")
 
-FYI_PASS, FYI_FAIL = "P", "F"  # wpt.fyi status codes
+FYI_PASS, FYI_FAIL, FYI_NONE = "P", "F", ""  # wpt.fyi status codes
 
 
 def write(path, text):
@@ -57,12 +57,13 @@ def unexpected_pass_line(section, test):
     return f'    x_test.go:1: UNEXPECTED PASS: "{section}/{test}" is listed in expected_failures.txt but now passes'
 
 
-def write_fyi(fyi_dir, section, results):
-    """results: {test path inside the section: (chrome status, edge status)}."""
+def write_fyi(fyi_dir, section, results, browsers=("chrome", "edge")):
+    """results: {test path inside the section: a status for each of the browsers}."""
     rows = [{"test": wptfyi.wpt_path(section, test),
              "legacy_status": [{"passes": 0, "total": 0, "status": s} for s in statuses]}
             for test, statuses in results.items()]
-    write(os.path.join(fyi_dir, wptfyi.cache_name(section) + ".json"), json.dumps({"results": rows}))
+    write(os.path.join(fyi_dir, wptfyi.cache_name(section) + ".json"), json.dumps(
+        {"runs": [{"browser_name": b} for b in browsers], "results": rows}))
 
 
 class WptFyi(unittest.TestCase):
@@ -73,26 +74,47 @@ class WptFyi(unittest.TestCase):
         self.assertEqual(wptfyi.wpt_path("css-grid", "alignment/a.html"), "/css/css-grid/alignment/a.html")
 
     def test_verdict(self):
-        self.assertEqual(wptfyi.verdict(["PASS", "PASS"]), "chrome-passes")
-        self.assertEqual(wptfyi.verdict(["PASS", None]), "chrome-passes")
-        self.assertEqual(wptfyi.verdict(["FAIL:F", "PASS"]), "chrome-fails")
-        self.assertEqual(wptfyi.verdict(["PASS", "FAIL:F"]), "chrome-fails")
-        self.assertEqual(wptfyi.verdict([None, None]), "unknown")
+        self.assertEqual(wptfyi.verdict("PASS"), "chrome-passes")
+        self.assertEqual(wptfyi.verdict("FAIL:F"), "chrome-fails")
         self.assertEqual(wptfyi.verdict(None), "unknown")
+
+    def test_only_chromes_result_is_read(self):
+        with tempfile.TemporaryDirectory() as fyi:
+            write_fyi(fyi, "css-grid", {"edge-fails.html": (FYI_PASS, FYI_FAIL),
+                                        "edge-passes.html": (FYI_FAIL, FYI_PASS),
+                                        "no-chrome.html": (FYI_NONE, FYI_PASS)})
+            want = {"edge-fails.html": "PASS", "edge-passes.html": "FAIL:F", "no-chrome.html": None}
+            self.assertEqual({t: wptfyi.lookup(fyi, "css-grid", t)[1] for t in want}, want)
+
+    def test_chromes_column_is_found_by_its_run(self):
+        with tempfile.TemporaryDirectory() as fyi:
+            write_fyi(fyi, "css-grid", {"edge-fails.html": (FYI_FAIL, FYI_PASS)}, browsers=("edge", "chrome"))
+            self.assertEqual(wptfyi.lookup(fyi, "css-grid", "edge-fails.html")[1], "PASS")
+
+    def test_a_cache_without_a_chrome_run_is_an_error(self):
+        with tempfile.TemporaryDirectory() as fyi:
+            write_fyi(fyi, "css-grid", {"a.html": (FYI_FAIL,)}, browsers=("edge",))
+            with self.assertRaises(wptfyi.CacheError):
+                wptfyi.check(fyi, ["css-grid"])
 
     def test_a_test_upstream_moved_is_found_in_its_new_section(self):
         # Upstream moved the text-overflow tests from css-ui to css-overflow; the corpus keeps
         # them in css-ui, and wpt.fyi has their results under css-overflow only.
         with tempfile.TemporaryDirectory() as fyi:
-            write_fyi(fyi, "css-ui", {"text-overflow-stayed.html": (FYI_PASS, FYI_PASS)})
+            write_fyi(fyi, "css-ui", {"text-overflow-stayed.html": (FYI_PASS, FYI_PASS),
+                                      "text-overflow-no-chrome.html": (FYI_NONE, FYI_PASS)})
             write_fyi(fyi, "css-overflow", {"text-overflow-moved.html": (FYI_PASS, FYI_FAIL),
+                                            "text-overflow-no-chrome.html": (FYI_FAIL, FYI_PASS),
                                             "text-overflow-stayed.html": (FYI_FAIL, FYI_FAIL),
                                             "clip-001.html": (FYI_FAIL, FYI_FAIL)})
             self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-moved.html"),
-                             ("/css/css-overflow/text-overflow-moved.html", ["PASS", "FAIL:F"]))
+                             ("/css/css-overflow/text-overflow-moved.html", "PASS"))
+            # So is one whose old row has no Chrome result.
+            self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-no-chrome.html"),
+                             ("/css/css-overflow/text-overflow-no-chrome.html", "FAIL:F"))
             # A result in the test's own section wins over a same-named test elsewhere.
             self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-stayed.html"),
-                             ("/css/css-ui/text-overflow-stayed.html", ["PASS", "PASS"]))
+                             ("/css/css-ui/text-overflow-stayed.html", "PASS"))
             self.assertEqual(wptfyi.lookup(fyi, "css-ui", "text-overflow-local.html"),
                              ("/css/css-ui/text-overflow-local.html", None))
             # Only the tests upstream moved are followed: a test of our own that shares its
@@ -124,25 +146,26 @@ class XfailAudit(unittest.TestCase):
         self.sweep = os.path.join(self.tmp.name, "sweep")
         self.fyi = os.path.join(self.tmp.name, "fyi")
         write_fyi(self.fyi, "css-ruby", {
-            "blink-fails.html": (FYI_FAIL, FYI_FAIL),
-            "blink-passes.html": (FYI_PASS, FYI_PASS),
+            "chrome-fails.html": (FYI_FAIL, FYI_FAIL),
+            "chrome-passes.html": (FYI_PASS, FYI_PASS),
+            "edge-fails.html": (FYI_PASS, FYI_FAIL),
             "not-a-reftest.html": (FYI_FAIL, FYI_FAIL),
         })
         write(os.path.join(self.sweep, "css-ruby-base-fails.txt"), "")
         # An expected failure the sweep ran is reported as a passing subtest.
         write_lines(os.path.join(self.sweep, "css-ruby-base-out.txt"),
                     [result_line("css-ruby", t, "PASS")
-                     for t in ("blink-fails.html", "blink-passes.html", "gone-upstream.html")])
+                     for t in ("chrome-fails.html", "chrome-passes.html", "gone-upstream.html")])
 
     def audit(self, entries):
         return dict(inventory.audit_xfail(entries, self.fyi, self.sweep, "base"))
 
-    def test_entry_blink_still_fails_is_clean(self):
-        self.assertEqual(self.audit(["css-ruby/blink-fails.html"]), {})
+    def test_entry_chrome_still_fails_is_clean(self):
+        self.assertEqual(self.audit(["css-ruby/chrome-fails.html"]), {})
 
-    def test_entry_blink_now_passes_is_stale(self):
-        self.assertEqual(self.audit(["css-ruby/blink-passes.html"]),
-                         {"css-ruby/blink-passes.html": "chrome-passes"})
+    def test_entry_chrome_now_passes_is_stale(self):
+        self.assertEqual(self.audit(["css-ruby/chrome-passes.html"]),
+                         {"css-ruby/chrome-passes.html": "chrome-passes"})
 
     def test_entry_without_a_wptfyi_result(self):
         self.assertEqual(self.audit(["css-ruby/gone-upstream.html"]),
@@ -189,6 +212,11 @@ class XfailAudit(unittest.TestCase):
         with self.assertRaises(SystemExit):
             inventory.build(self.sweep, self.fyi, None, [], "base")
 
+    def test_a_test_only_edge_fails_is_in_the_queue(self):
+        write_lines(os.path.join(self.sweep, "css-ruby-base-fails.txt"), ["edge-fails.html"])
+        inv = inventory.build(self.sweep, self.fyi, None, [], "base")
+        self.assertEqual([(t["chrome"], t["disposition"]) for t in inv["tests"]], [("PASS", "todo")])
+
     def previous(self, tests, sections=("css-ruby",)):
         return {"sections": {s: {"pass": 1, "fail": 1, "todo": 0, "skip": 0, "area": "box-tree"} for s in sections},
                 "tests": [{"section": "css-ruby", "test": t, "louis14": louis14, "disposition": d}
@@ -223,6 +251,16 @@ class XfailAudit(unittest.TestCase):
         inv = inventory.build(self.sweep, self.fyi, prev, [], "base")
         self.assertEqual([(t["louis14"], t["disposition"]) for t in inv["tests"]], [("NOT-PASSING", "ticketed:LOU-7")])
 
+    def test_a_not_passing_row_without_a_ticket_is_judged_again(self):
+        prev = self.previous({"edge-fails.html": ("FAIL", "skip-chrome-fails"), "chrome-fails.html": ("FAIL", "todo"),
+                              "gone-upstream.html": ("NOT-PASSING", "skip-chrome-fails")})
+        write_lines(os.path.join(self.sweep, "css-ruby-base-out.txt"), [])
+        inv = inventory.build(self.sweep, self.fyi, prev, [], "base")
+        self.assertEqual({t["test"]: (t["louis14"], t["disposition"]) for t in inv["tests"]},
+                         {"edge-fails.html": ("NOT-PASSING", "todo"),
+                          "chrome-fails.html": ("NOT-PASSING", "skip-chrome-fails"),
+                          "gone-upstream.html": ("NOT-PASSING", "skip-chrome-fails")})
+
     def test_rows_of_a_section_no_longer_swept_are_dropped(self):
         prev = self.previous({})
         prev["tests"].append({"section": "css-retired", "test": "r.html", "louis14": "FAIL", "disposition": "todo"})
@@ -238,14 +276,14 @@ class XfailAudit(unittest.TestCase):
         write(os.path.join(self.sweep, "css-ruby-full1-fails.txt"), "red.html\n")
         # An expected failure is a failure, not a pass, though the runner prints PASS for it.
         write_lines(os.path.join(self.sweep, "css-ruby-full1-out.txt"),
-                    [xfail_line("css-ruby", "blink-passes.html"),
-                     result_line("css-ruby", "blink-passes.html", "PASS"),
+                    [xfail_line("css-ruby", "chrome-passes.html"),
+                     result_line("css-ruby", "chrome-passes.html", "PASS"),
                      result_line("css-ruby", "green.html", "PASS"),
                      result_line("css-ruby", "red.html", "FAIL")])
-        inv = inventory.build(self.sweep, self.fyi, None, ["css-ruby/blink-passes.html"], "full1")
+        inv = inventory.build(self.sweep, self.fyi, None, ["css-ruby/chrome-passes.html"], "full1")
         self.assertEqual(inv["sections"]["css-ruby"]["pass"], 1)
-        self.assertEqual([t["test"] for t in inv["tests"]], ["blink-passes.html", "red.html"])
-        self.assertEqual(inv["xfail_audit"], [{"test": "css-ruby/blink-passes.html", "problem": "chrome-passes"}])
+        self.assertEqual([t["test"] for t in inv["tests"]], ["chrome-passes.html", "red.html"])
+        self.assertEqual(inv["xfail_audit"], [{"test": "css-ruby/chrome-passes.html", "problem": "chrome-passes"}])
 
 
 class Gate(unittest.TestCase):
@@ -268,11 +306,12 @@ class Gate(unittest.TestCase):
         self.fyi = os.path.join(self.root, "scratch", "wptfyi-2026-01-01")
         write_fyi(self.fyi, "css-ruby", {
             "a.html": (FYI_PASS, FYI_PASS), "b.html": (FYI_PASS, FYI_PASS), "sub/c.html": (FYI_PASS, FYI_PASS),
-            "blink-fails.html": (FYI_FAIL, FYI_FAIL),
+            "chrome-fails.html": (FYI_FAIL, FYI_FAIL), "edge-fails.html": (FYI_PASS, FYI_FAIL),
         })
         self.baseline = os.path.join(self.root, "scratch", "baseline-" + self.base[:8])
         self.out = os.path.join(self.root, "scratch", "gate-out")
-        self.tests = ["a.html", "b.html", "sub/c.html", "blink-fails.html", "local-only.html", "listed.html"]
+        self.tests = ["a.html", "b.html", "sub/c.html", "chrome-fails.html", "edge-fails.html", "local-only.html",
+                      "listed.html"]
         self.base_xfails = ["listed.html"]  # the merge-base's expected_failures.txt
         self.base_fails = ["a.html"]  # what a sweep of the merge-base tree finds
         self.head_fails = ["a.html"]  # what a sweep of the branch finds
@@ -371,12 +410,12 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 1, report)
         self.assertIn("css-ruby/b.html", report)
 
-    def test_an_expected_failure_blink_also_fails_is_allowed(self):
+    def test_an_expected_failure_chrome_also_fails_is_allowed(self):
         self.base_list("css-ruby", ["a.html"])
-        self.head_xfails.append("blink-fails.html")
+        self.head_xfails.append("chrome-fails.html")
         code, report = self.run_gate()
         self.assertEqual(code, 0, report)
-        self.assertIn("css-ruby/blink-fails.html", report)
+        self.assertIn("css-ruby/chrome-fails.html", report)
 
     def test_a_failing_test_moved_to_the_expected_failures_is_not_fixed(self):
         self.base_list("css-ruby", ["a.html", "b.html"])
@@ -460,26 +499,34 @@ class Gate(unittest.TestCase):
         self.assertEqual(code, 3, report)
         self.assertIn("css-ruby/b.html", report)
 
-    def test_new_failure_blink_also_fails_does_not_fail_the_gate(self):
+    def test_new_failure_chrome_also_fails_does_not_fail_the_gate(self):
         self.base_list("css-ruby", ["a.html"])
-        self.head_fails = ["a.html", "blink-fails.html"]
+        self.head_fails = ["a.html", "chrome-fails.html"]
         code, report = self.run_gate()
         self.assertEqual(code, 0, report)
-        self.assertIn("css-ruby/blink-fails.html", report)
-        self.assertEqual(len(self.sweeps), 1, "a test Blink fails is not rerun")
+        self.assertIn("css-ruby/chrome-fails.html", report)
+        self.assertEqual(len(self.sweeps), 1, "a test Chrome fails is not rerun")
+
+    def test_new_failure_only_edge_also_fails_fails_the_gate(self):
+        self.base_list("css-ruby", ["a.html"])
+        self.head_fails = ["a.html", "edge-fails.html"]
+        self.fails_alone = {"edge-fails.html"}
+        code, report = self.run_gate()
+        self.assertEqual(code, 1, report)
+        self.assertIn("css-ruby/edge-fails.html: Chrome passes it", report)
 
     def moved_upstream(self, moves):
         moved, wptfyi.MOVED_UPSTREAM = wptfyi.MOVED_UPSTREAM, moves
         self.addCleanup(setattr, wptfyi, "MOVED_UPSTREAM", moved)
 
-    def test_new_failure_blink_fails_in_the_section_upstream_moved_it_to(self):
+    def test_new_failure_chrome_fails_in_the_section_upstream_moved_it_to(self):
         self.moved_upstream({"css-ruby": ("css-overflow", "local")})
         write_fyi(self.fyi, "css-overflow", {"local-only.html": (FYI_FAIL, FYI_FAIL)})
         self.base_list("css-ruby", ["a.html"])
         self.head_fails = ["a.html", "local-only.html"]
         code, report = self.run_gate()
         self.assertEqual(code, 0, report)
-        self.assertEqual(len(self.sweeps), 1, "a test Blink fails is not rerun")
+        self.assertEqual(len(self.sweeps), 1, "a test Chrome fails is not rerun")
 
     def test_a_cache_without_the_section_tests_moved_to_is_a_setup_error(self):
         # Found before any sweep runs, and not reported as a regression.
