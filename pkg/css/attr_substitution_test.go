@@ -54,3 +54,20 @@ func TestAttrSubstitutionOnPseudoElement(t *testing.T) {
 		t.Errorf("text-indent = %q, want 9px", got)
 	}
 }
+
+// Only a function token is substituted: attr() in a string is its text.
+func TestAttrInStringIsNotSubstituted(t *testing.T) {
+	const want = `"a attr(data-len) b"`
+	doc, err := html.Parse(`<style>#t, #t::before { content: ""; hyphenate-character: 'a attr(data-len) b' }</style><p id="t" data-len="9px">x</p>`)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	styles := ApplyStylesToDocument(doc, 800, 600)
+	node := doc.Root.ElementByID("t")
+	before := ComputePseudoElementStyle(node, "before", ParseDocumentStylesheets(doc), 800, 600, styles[node])
+	for where, s := range map[string]*Style{"element": styles[node], "::before": before} {
+		if got, _ := s.Get("hyphenate-character"); got != want {
+			t.Errorf("%s: hyphenate-character = %q, want %q", where, got, want)
+		}
+	}
+}
