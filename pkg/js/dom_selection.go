@@ -124,7 +124,8 @@ func (ra *rangeAccessor) collapsed() bool {
 // extractContents supports only both boundary points in one container that is
 // not a text node. Text splitting and partial clones are not modeled: other
 // boundaries that pass steps 1 and 2, and offsets that do not fit the
-// container, leave the tree and the range alone.
+// container, leave the tree and the range alone, and so does a range that
+// Blink could not hold (see inOrder).
 func (ra *rangeAccessor) surroundContents(newParent *html.Node) {
 	r := ra.r
 	// 1. A node that is not a text node may not be partially contained.
@@ -134,7 +135,7 @@ func (ra *rangeAccessor) surroundContents(newParent *html.Node) {
 		}
 		return node
 	}
-	if nonText(r.StartContainer) != nonText(r.EndContainer) {
+	if nonText(r.StartContainer) != nonText(r.EndContainer) && inOrder(r) {
 		ra.ctx.throwNamedError("InvalidStateError", "The Range has partially selected a non-Text node.")
 	}
 	// 2. newParent is not a document or a document fragment.
@@ -149,7 +150,9 @@ func (ra *rangeAccessor) surroundContents(newParent *html.Node) {
 		r.StartOffset < 0 || r.StartOffset > r.EndOffset || r.EndOffset > len(container.Children) {
 		return // unsupported, so before any mutation
 	}
-	// Blink attaches every Range to its document; one from
+	// Blink attaches every Range to its document (Range::Range,
+	// core/dom/range.cc:141-146 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+	// :137-142 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); one from
 	// Selection#getRangeAt is otherwise live only while it is the selection.
 	if !slices.Contains(ra.ctx.doc.LiveRanges, r) {
 		ra.ctx.doc.LiveRanges = append(ra.ctx.doc.LiveRanges, r)
@@ -172,6 +175,32 @@ func (ra *rangeAccessor) surroundContents(newParent *html.Node) {
 	ra.ctx.insertNodesBefore(newParent, ra.ctx.collectChildrenAndRemoveFromOldParent(fragment), nil)
 	// 7. Select newParent.
 	ra.selectNode(newParent)
+}
+
+// inOrder reports whether r has both its boundary points, in one tree, start
+// first. Every Range of Blink's does (Range::CollapseIfNeeded,
+// core/dom/range.cc:291 @ feb46ee808abee961e9321277b70b55697d3f8ad; :287 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); setStart and setEnd here do not
+// collapse a range that would not.
+func inOrder(r *html.Range) bool {
+	if r.StartContainer == nil || r.EndContainer == nil {
+		return false
+	}
+	startRoot, start := boundaryPath(r.StartContainer, r.StartOffset)
+	endRoot, end := boundaryPath(r.EndContainer, r.EndOffset)
+	return startRoot == endRoot && slices.Compare(start, end) <= 0
+}
+
+// boundaryPath is the root of container's tree and the path from it to the
+// boundary point (container, offset): the child indices down to container,
+// then offset. Boundary points of one tree are in the order of their paths.
+func boundaryPath(container *html.Node, offset int) (*html.Node, []int) {
+	path := []int{offset}
+	for ; container.Parent != nil; container = container.Parent {
+		path = append(path, container.IndexInParent())
+	}
+	slices.Reverse(path)
+	return container, path
 }
 
 // extractContents moves the range's contents, whole children of one container,
