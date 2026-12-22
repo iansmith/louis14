@@ -200,3 +200,17 @@ func TestFontUprightVerticalAdvancesFallBackPerCharacter(t *testing.T) {
 		t.Errorf("clusters = %v, want %v: one for each character, in its own font's run", clusters, wantClusters)
 	}
 }
+
+// Two fonts of one font file in different content languages fall back to
+// different fonts, so they do not share cached shaping results.
+func TestFontCacheKeyIDByLocale(t *testing.T) {
+	font := func(locale string) *Font {
+		return DefaultFontConfig().WithLocale(locale).NewFontForPath(bundled("LiberationSans-Regular.ttf"))
+	}
+	if font("ja").cacheKeyID() == font("en").cacheKeyID() {
+		t.Error("the fonts of ja and en text have one cache key")
+	}
+	if font("").cacheKeyID() != font("en").cacheKeyID() {
+		t.Error("the fonts of text without a language and of en text, which fall back alike, have two cache keys")
+	}
+}

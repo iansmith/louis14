@@ -105,9 +105,13 @@ func (f *Font) cacheKeyID() uint32 {
 		}
 	}
 	// The fallback and last resort fonts after the list depend on these
-	// alone: resolveBuiltinFamily reads nothing of the FontConfig.
+	// alone: resolveBuiltinFamily reads nothing of the FontConfig, and
+	// system fallback reads only the content language's row.
 	bold, italic := l.lastFontFace()
 	fmt.Fprintf(&b, "%t%t%t", bold, italic, l.mono)
+	if row := fallbackFontsForLocale(l.fc.locale); row != nil {
+		b.WriteString(row.standard)
+	}
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)
 	if !ok {

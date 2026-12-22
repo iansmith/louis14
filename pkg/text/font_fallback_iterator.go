@@ -2,6 +2,7 @@ package text
 
 import (
 	"slices"
+	"strings"
 	"sync"
 	"unicode"
 
@@ -243,15 +244,19 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // ::Fixed for a script. standard is a family name resolveBuiltinFamily
 // knows; fixed is a bundled file by weight and slope, a font
 // resolveBuiltinFamily has no family name for, or nil when a monospace
-// font has the standard one too.
+// font has the standard one too. languages are the content languages
+// fontconfig knows the row's font as a font of, as language subtags in
+// lower case: see fallbackFontsForLocale.
 type scriptFontFamilies struct {
-	scripts  []string
-	standard string
-	fixed    func(bold, italic bool) string
+	scripts   []string
+	languages []string
+	standard  string
+	fixed     func(bold, italic bool) string
 }
 
 // fallbackFonts holds the fonts system fallback has, in the order they are
-// asked for a character after the row of the character's script: the place
+// asked for a character after the row of the content language
+// (fallbackFontsForLocale) and the row of the character's script: the place
 // of fontconfig's font set sorted for the locale (gfx::CachedFontSet,
 // ui/gfx/font_fallback_linux.cc:454-479). The first row is the row of
 // Common. A font bundled for another script gets its row here.
@@ -272,14 +277,58 @@ var fallbackFonts = []scriptFontFamilies{
 	},
 	// The wpt.fyi runners have Noto Sans CJK from fonts-noto (wpt
 	// tools/docker/Dockerfile). The Simplified Chinese faces alone are
-	// bundled (notoSansCJKPath), so the locale Blink hands fontconfig to
-	// choose among the CJK faces with (font_description.LocaleOrDefault(),
-	// linux/font_cache_linux.cc:89-97, FC_LANG in gfx::CachedFontSet,
-	// ui/gfx/font_fallback_linux.cc:454-479) has nothing to choose here.
+	// bundled (notoSansCJKPath), so the content language has nothing to
+	// choose among the CJK faces here, but it puts them before Liberation:
+	// each of them has the characters of Japanese, Korean and Chinese, and
+	// is a font of those languages to fontconfig, and of the Chinese
+	// languages fontconfig has an orthography for: cmn, hak and lzh
+	// have zh_tw's, yue has zh_hk's and nan has zh_tw's and en's
+	// (third_party/fontconfig/src/fc-lang/*.orth @ fontconfig d62c2ab2).
+	// The bundled faces have every character of ja.orth, ko.orth,
+	// zh_cn.orth, zh_tw.orth, zh_hk.orth and en.orth (checked with
+	// fontCoverage), and their OS/2 table names more than one CJK code
+	// page, so fontconfig holds them to no single one of these languages
+	// (FcLangSetFromCharSet, src/fclang.c:95-170;
+	// FcLangIsExclusiveFromOs2, :1028-1058, @ the same revision).
 	{
-		scripts:  []string{"Han", "Hiragana", "Katakana", "Hangul"},
-		standard: "Noto Sans CJK SC",
+		scripts:   []string{"Han", "Hiragana", "Katakana", "Hangul"},
+		languages: []string{"ja", "ko", "zh", "cmn", "hak", "lzh", "nan", "yue"},
+		standard:  "Noto Sans CJK SC",
 	},
+}
+
+// fallbackFontsForLocale returns the row of fallbackFonts whose font is a
+// font of the content language locale, nil when none is: the row system
+// fallback asks first. Blink hands the description's locale to fontconfig
+// as FC_LANG (font_description.LocaleOrDefault(),
+// linux/font_cache_linux.cc:89-97; CachedFontSet::CreateFcFontSetForLocale,
+// ui/gfx/font_fallback_linux.cc:454-479), and FcFontSort puts the fonts
+// that have the language before every font that has not, ahead of the
+// order of the default families: PRI_LANG is before PRI_FAMILY_WEAK
+// (third_party/fontconfig/src/src/fcmatch.c:321-335 @ fontconfig d62c2ab2,
+// the revision of DEPS:2179-2180 @ the SHA above). A font has the language
+// whatever follows the language subtag of the locale, which ends at "-"
+// alone, and "und" is no language (FcLangCompare, src/fclang.c:326-363 @
+// the same revision): Blink hands the tag over as the content wrote it, so
+// ja_JP is no language here, though LocaleToScriptCodeForFontSelection
+// reads it as Japanese.
+// Liberation is no font of Japanese, Chinese or Korean; Noto Sans CJK is.
+// A language both have (English: the default locale, when the content has
+// none) or neither has (Thai) leaves the rows in their order, the row of
+// Common first.
+//
+// The pattern has the language alone, no family and no spacing: a
+// monospace text has the same font, which for the CJK row is the standard
+// one.
+func fallbackFontsForLocale(locale string) *scriptFontFamilies {
+	language, _, _ := strings.Cut(locale, "-")
+	language = strings.ToLower(language)
+	for i := range fallbackFonts {
+		if slices.Contains(fallbackFonts[i].languages, language) {
+			return &fallbackFonts[i]
+		}
+	}
+	return nil
 }
 
 // genericFontFamilySettings is the per-script fallback family table, the
@@ -287,8 +336,9 @@ var fallbackFonts = []scriptFontFamilies{
 // GenericFontFamilySettings (platform/fonts/generic_font_family_settings.h),
 // the per-script font preferences FontSelector::FamilyNameFromSettings
 // reads (font_selector.cc:72-87). A script without a row has the rows of
-// fallbackFonts in their order, the row of Common first, as a script
-// without a setting has USCRIPT_COMMON's.
+// fallbackFonts in their order, the row of Common first after the content
+// language's (fallbackFontsForLocale), as a script without a setting has
+// USCRIPT_COMMON's.
 var genericFontFamilySettings = func() map[string]*scriptFontFamilies {
 	settings := map[string]*scriptFontFamilies{}
 	for i := range fallbackFonts {
@@ -321,7 +371,7 @@ type fontCoverageKey struct {
 	c        rune
 }
 
-// fontCoverageCache holds fontContainsCharacter's answers. The fonts are
+// fontCoverageCache holds fontCoverage's known answers. The fonts are
 // bundled files, whose glyphs do not change, and a new layout has the
 // glyph provider of the one before it (SetTextLayout).
 var fontCoverageCache sync.Map
@@ -341,25 +391,33 @@ var fontCoverageCache sync.Map
 // A font that does not open (openFont; for want of a font slot, say) or
 // does not shape has a coverage nobody knows: it is taken to have c, so
 // that it is handed out and shaping with it finds out, as with a font of
-// the list. The answer is not kept: it is not a fact of the font file, as
-// the kept ones are.
+// the list.
 func fontContainsCharacter(fontPath string, c rune) bool {
+	contains, known := fontCoverage(fontPath, c)
+	return contains || !known
+}
+
+// fontCoverage is whether the font has c and whether that is known: a
+// font of unknown coverage is not said to have c. An unknown answer is not
+// kept: it is not a fact of the font file, as the
+// kept ones are.
+func fontCoverage(fontPath string, c rune) (contains, known bool) {
 	key := fontCoverageKey{fontPath, c}
 	if v, ok := fontCoverageCache.Load(key); ok {
-		return v.(bool)
+		return v.(bool), true
 	}
 	shape := horizontalGlyphShaper(kFallbackCoverageFontSize, nil).shape
 	glyphs, ok := shape(fontPath, string(c), false)
 	if !ok {
-		return true
+		return false, false
 	}
-	contains := len(glyphs) > 0 && !slices.ContainsFunc(glyphs, func(g ShapeResultGlyph) bool { return g.Glyph == 0 })
+	contains = len(glyphs) > 0 && !slices.ContainsFunc(glyphs, func(g ShapeResultGlyph) bool { return g.Glyph == 0 })
 	if contains && c == kIdeographicSpace {
 		space, _ := shape(fontPath, string(kSpace), false)
 		contains = len(space) == 0 || glyphs[0].Glyph != space[0].Glyph
 	}
 	fontCoverageCache.Store(key, contains)
-	return contains
+	return contains, true
 }
 
 // isPrivateUse is Character::IsPrivateUse: the general category Co.
@@ -373,8 +431,9 @@ func isNonCharacter(c rune) bool {
 
 // fallbackFontForCharacter returns the path of the fallback font for c
 // after the fonts of font-family: the first font that has a glyph for c,
-// of the row genericFontFamilySettings has for c's script and then of the
-// rows of fallbackFonts in their order; "" when none has, and for a
+// of the row of the content language (fallbackFontsForLocale), of the row
+// genericFontFamilySettings has for c's script and then of the rows of
+// fallbackFonts in their order; "" when none has, and for a
 // private use character or a noncharacter
 // (FontCache::FallbackFontForCharacter, font_cache.cc:242-244). After ""
 // the iterator has the last resort font left (Next,
@@ -386,9 +445,12 @@ func isNonCharacter(c rune) bool {
 // charset has the character (FontCache::PlatformFallbackFontForCharacter,
 // linux/font_cache_linux.cc:66-97; gfx::CachedFontSet::GetFallbackFontForChar,
 // ui/gfx/font_fallback_linux.cc:441-451). louis14 has no font manager, only
-// bundled files: the row of the character's script first stands for the
-// locale's sort. CJK punctuation is of the Common script and only the CJK
-// font has it; a script without a font, Thai, has none (LOU-1203).
+// bundled files: the row of the content language first, then the row of
+// the character's script, stand for the locale's sort. So in Japanese text
+// a character Liberation has too, U+25CF, comes from the CJK font, as a
+// Latin letter the list has no glyph for does. CJK punctuation is of the
+// Common script and only the CJK font has it; a script without a font,
+// Thai, has none (LOU-1203).
 //
 // Not ported: the regular face of the description's own family tried first
 // for a bold or italic description (FallbackOnStandardFontStyle,
@@ -399,6 +461,16 @@ func isNonCharacter(c rune) bool {
 func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""
+	}
+	// The row of the content language is ahead of the others for what
+	// its font is known to have: a font of unknown coverage has its turn
+	// in the order below, where it does not take the character from a
+	// font known to have it that was first before.
+	if row := fallbackFontsForLocale(l.fc.locale); row != nil {
+		font := row.font(l)
+		if contains, _ := fontCoverage(font, c); contains {
+			return font
+		}
 	}
 	scriptRow := genericFontFamilySettings[scriptOf(c)]
 	if scriptRow != nil {
