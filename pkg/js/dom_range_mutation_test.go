@@ -267,3 +267,29 @@ func TestSurroundContentsNewParentType(t *testing.T) {
 		check(div.textContent, "x", "text of the range's container");
 	`)
 }
+
+// surroundContents throws HierarchyRequestError when Range::insertNode cannot
+// put newParent at the range's start: a document takes no text and only one
+// element, and a node cannot go into itself.
+func TestSurroundContentsInsertValidity(t *testing.T) {
+	runDatasetScript(t, `<section><div>x</div></section>`, checkAndThrowsScript+`
+		var root = document.documentElement;
+		var div = document.querySelector("div"), section = div.parentNode;
+
+		var range = document.createRange();
+		range.setStart(document, 0);
+		range.setEnd(document, 0);
+		throws(function() { range.surroundContents(document.createElement("p")); }, "HierarchyRequestError", "a second element in the document");
+		throws(function() { range.surroundContents(document.createTextNode("t")); }, "HierarchyRequestError", "text in the document");
+		check(document.documentElement, root, "document element");
+
+		range.selectNodeContents(div);
+		throws(function() { range.surroundContents(div); }, "HierarchyRequestError", "the container itself");
+		check(div.parentNode, section, "parent of the container");
+
+		range.selectNodeContents(document);
+		var p = document.createElement("p");
+		range.surroundContents(p);
+		check(root.parentNode, p, "the document takes the one element");
+	`)
+}
