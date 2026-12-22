@@ -30,7 +30,8 @@ func queryScope(root *html.Node) *html.Node {
 // kQueryingRules, core/css/selector_checker.cc:2988-2995 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The test for :dir() is of the
 // text: a selector that only spells it, in a string or an attribute value,
-// costs a recalculation and changes no answer.
+// costs a recalculation and changes no answer, and a name spelled with an
+// escape is no :dir() to the matcher either.
 func selectorsToMatch(selectorStr string, root *html.Node) []css.Selector {
 	if strings.Contains(strings.ToLower(selectorStr), ":dir(") {
 		recalcSlotAssignmentsAround(root)

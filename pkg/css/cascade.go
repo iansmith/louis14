@@ -4718,34 +4718,28 @@ func applyLanguagePresentationalHint(node *html.Node, style *Style) {
 // mathml_element.cc:35-38, 87-91 @ a9f50e52); other namespaces map nothing.
 // As a presentational hint, author CSS overrides it.
 //
-// dir="auto" also sets direction here from the HTML "auto directionality"
-// walk: the first strong character among the descendants (L → ltr; R or
-// AL → rtl), else ltr (elementDirectionality, matcher.go;
-// Element::ResolveAutoDirectionality, core/dom/element.cc:6416-6507;
-// HTMLElement::CalculateAndAdjustAutoDirectionality,
-// core/html/html_element.cc:3690-3716; both @ a9f50e52).
+// An HTML element in the auto state (hasDirectionAuto: dir="auto", or a
+// <bdi> with no valid dir, whether or not it has the attribute) also gets
+// its directionality as direction: the first strong character among the
+// descendants (L → ltr; R or AL → rtl), else ltr (elementDirectionality,
+// matcher.go; StyleResolver::MatchPresentationalHints,
+// core/css/resolver/style_resolver.cc:1255-1263 @ a9f50e52).
 func applyDirPresentationalHint(node *html.Node, dir dirAttribute, style *Style) {
-	if node.Type != html.ElementNode || !dir.present {
+	if node.Type != html.ElementNode {
 		return
 	}
 	switch node.NamespaceURI() {
 	case html.XHTMLNamespaceURI:
-		switch dir.value {
-		case "ltr", "rtl":
+		switch {
+		case dir.value == "ltr" || dir.value == "rtl":
 			style.Set("direction", dir.value)
-		case "auto":
-			if elementDirectionality(node) == DirectionRTL {
-				style.Set("direction", "rtl")
-			} else {
-				style.Set("direction", "ltr")
-			}
-			if !uaSetsDirAutoBidi(node.TagName) {
+		case hasDirectionAuto(node, dir.value):
+			style.Set("direction", string(elementDirectionality(node)))
+			if dir.value == "auto" && !uaSetsDirAutoBidi(node.TagName) {
 				style.Set("unicode-bidi", unicodeBidiForDirAuto(node))
 			}
-		case "":
-			if node.TagName == "body" {
-				style.Set("direction", "ltr")
-			}
+		case dir.present && node.TagName == "body":
+			style.Set("direction", "ltr")
 		}
 	case html.MathMLNamespaceURI:
 		if dir.value == "ltr" || dir.value == "rtl" {

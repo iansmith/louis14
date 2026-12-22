@@ -764,7 +764,8 @@ func elementDirectionality(node *html.Node) Direction {
 }
 
 // isHTMLElement reports whether n is an element in the HTML namespace
-// (Element::IsHTMLElement).
+// (Node::IsHTMLElement, core/dom/node.h:414-416 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isHTMLElement(n *html.Node) bool {
 	return n.Type == html.ElementNode && n.NamespaceURI() == html.XHTMLNamespaceURI
 }
@@ -784,8 +785,9 @@ func hasDirectionAuto(n *html.Node, dir string) bool {
 // rooted at an HTML `bdi`, `script`, `style` or `textarea` element, or at an
 // HTML element that itself has a valid `dir` attribute, are skipped. An
 // element of another namespace is no boundary, whatever its name and its
-// dir, and neither is an invalid dir: their text counts. Returns (_, false)
-// (ltr, false) if no strong character is found.
+// dir, and neither is an invalid dir: their text counts. Returns
+// (ltr, false) if no strong character is found; elementDirectionality takes
+// that ltr.
 //
 // A slot of a shadow tree found on the way ends the search with the
 // directionality of the host, and when root is such a slot with assigned
