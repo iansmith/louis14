@@ -141,6 +141,35 @@ func TestAnimatedCustomPropertyReachesVarShorthand(t *testing.T) {
 	}
 }
 
+// So does a var() that a pass before the animations replaced with a keyword:
+// one in a custom property that yielded a CSS-wide keyword, and one that
+// yielded a keyword computing to another.
+func TestAnimatedCustomPropertyReachesReplacedVar(t *testing.T) {
+	for _, tc := range []animatedVarCase{
+		{
+			name:  "a custom property that was initial",
+			decls: "--b: var(--x, initial); margin-left: var(--b, 1px)",
+			frame: "--x: 20px",
+			want:  map[string]string{"margin-left": "20px"},
+		},
+		{
+			name:   "a custom property that was inherited",
+			parent: "--b: pre",
+			decls:  "--b: var(--x, inherit); white-space: var(--b)",
+			frame:  "--x: nowrap",
+			want:   map[string]string{"white-space": "nowrap"},
+		},
+		{
+			name:  "a legacy keyword",
+			decls: "--m: tb; writing-mode: var(--m)",
+			frame: "--m: lr",
+			want:  map[string]string{"writing-mode": "horizontal-tb"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkAnimatedVar(t, tc) })
+	}
+}
+
 // What outranks the var() declaration still does once the var() is resolved
 // from the animated value.
 func TestAnimatedCustomPropertyVarShorthandIsOutranked(t *testing.T) {
