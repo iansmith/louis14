@@ -106,9 +106,10 @@ type svgPaintResolution struct {
 func (op *svgObjectPainter) applyFill() svgPaintResolution {
 	if op.style == nil {
 		// Default: opaque black, fill-rule nonzero.
-		setDCColor(op.dc, css.Color{A: 1.0})
+		black := css.Color{A: 1.0}
+		setDCColor(op.dc, black)
 		setDCFillRule(op.dc, nil)
-		return svgPaintResolution{mode: svgPaintSolid}
+		return svgPaintResolution{mode: svgPaintSolid, color: black}
 	}
 	paint := op.style.GetFill()
 	opacity := op.style.GetFillOpacity()
