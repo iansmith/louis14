@@ -1012,7 +1012,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// because the parent's block layout positions children in its own
 			// coordinate system. Mirrors Blink's ComputeMargins which uses
 			// ConstraintSpace().GetWritingDirection() (the parent's).
-			childMargins := ResolveMargins(childStyle, wdm, childAvailableInline)
+			childMargins := resolveSnappedMargins(childStyle, wdm, childAvailableInline)
 			// A resumed child's margins are truncated at the break, except
 			// after a forced break. Mirrors Blink ComputeChildData (block_layout_algorithm.cc:
 			// 2836-2847 @ a9f50e522efa).
@@ -1327,15 +1327,25 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				return b
 			}
 
-			// A definite inline size tells without a layout which opportunities
-			// are too narrow. Blink lays the child out in those too, but its
-			// layout cache saves the work; here nested new formatting contexts
-			// would double it at each level. An orthogonal child's inline size
-			// is not the one that has to fit.
-			if isChildNewFC && !isOrthogonal && !opportunity.isWholeWidth() {
+			// definiteInlineSize is the child's border-box inline size in the
+			// current opportunity, if known without a layout. An orthogonal
+			// child's inline size is not the one that has to fit.
+			definiteInlineSize := func() (float64, bool) {
+				if isOrthogonal {
+					return 0, false
+				}
 				space := newChildSpaceBuilder(childBlockOffset).Build()
-				if _, ok := ResolveInlineSize(childStyle, childWDM, space, NodeFragmentGeometry(child, childStyle, childWDM)); ok {
-					inlineSize := CalculateInitialFragmentGeometry(bla.ctx, child, childStyle, childWDM, space).BorderBoxSize.InlineSize
+				if _, ok := ResolveInlineSize(childStyle, childWDM, space, NodeFragmentGeometry(child, childStyle, childWDM)); !ok {
+					return 0, false
+				}
+				return CalculateInitialFragmentGeometry(bla.ctx, child, childStyle, childWDM, space).BorderBoxSize.InlineSize, true
+			}
+			// Blink lays a new formatting context out in every opportunity it
+			// tries, and its layout cache saves the repeated work. Here nested
+			// ones would multiply it at each level, so opportunities too narrow
+			// for a definite inline size are passed over without a layout.
+			if isChildNewFC && !opportunity.isWholeWidth() {
+				if inlineSize, ok := definiteInlineSize(); ok {
 					for {
 						next, fits := opportunities.next(opportunity, inlineSize, 0)
 						if fits {
@@ -1374,8 +1384,22 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				if fits {
 					break
 				}
+				prevAvailableInline, prevBorderEdge := childInlineForSpace(), borderEdgeOff
 				useOpportunity(next)
-				childSpace = newChildSpaceBuilder(borderEdgeAt(collapsedWithChild(MarginStrut{}))).Build()
+				borderEdgeOff = borderEdgeAt(collapsedWithChild(MarginStrut{}))
+				// Reuse the fragment where the opportunity does not change it:
+				// breaks depend on the border edge, the rest on the available
+				// inline size, or only on the child's own one if that is
+				// definite. A replaced child resolves its own margins too.
+				if borderEdgeOff == prevBorderEdge || !bla.space.HasBlockFragmentation || childIsMonolithic {
+					if childInlineForSpace() == prevAvailableInline {
+						continue
+					}
+					if inlineSize, ok := definiteInlineSize(); ok && !child.IsReplaced() && inlineSize == childLogical.InlineSize() {
+						continue
+					}
+				}
+				childSpace = newChildSpaceBuilder(borderEdgeOff).Build()
 				childResult = layoutElement(bla.ctx, child, childSpace)
 			}
 
@@ -2685,18 +2709,26 @@ func (n newFCOpportunities) next(o newFCOpportunity, inlineSize, blockSize float
 	below := func(minInlineSize float64) newFCOpportunity {
 		return n.find(n.exclusionSpace.nextBlockEnd(o.blockOffset), minInlineSize)
 	}
-	// Floats that start further down cut the opportunity short: Blink skips
-	// one that is not as tall as the child, for the narrower one beside those
-	// floats too (block_layout_algorithm.cc:2197 @ feb46ee808ab, :2180 @
-	// a9f50e522efa).
-	if blockSize > o.blockExtent {
-		taller := n.at(o.blockOffset, blockSize)
-		if taller.startOffset != o.startOffset || taller.endOffset != o.endOffset {
-			if !n.exclusionSpace.hasOpportunity(0, o.blockOffset, blockSize, n.bfcInlineOrigin, n.contentInlineSize) {
-				return below(0), false
-			}
-			return taller, false
+	// Floats that start further down cut the opportunity short. Where the child
+	// is taller, try the one beside the first float that narrows it, not
+	// beside all of them: the child's height may change with its width
+	// (block_layout_algorithm.cc:2197 @ feb46ee808ab, :2180 @ a9f50e522efa).
+	end, childEnd := o.blockOffset+o.blockExtent, o.blockOffset+blockSize
+	for end < childEnd {
+		narrowedAt, _ := n.exclusionSpace.firstNarrowingBelow(o.blockOffset, end-o.blockOffset)
+		if narrowedAt >= childEnd {
+			break
 		}
+		// max: each step gets further, however the offsets were rounded.
+		end = min(childEnd, n.exclusionSpace.nextBlockStart(max(end, narrowedAt)))
+		taller := n.at(o.blockOffset, end-o.blockOffset)
+		if taller.startOffset == o.startOffset && taller.endOffset == o.endOffset {
+			continue // The float is outside the content box.
+		}
+		if !n.exclusionSpace.hasOpportunity(0, taller.blockOffset, taller.blockExtent, n.bfcInlineOrigin, n.contentInlineSize) {
+			return below(0), false
+		}
+		return taller, false
 	}
 	if o.isWholeWidth() {
 		return o, true

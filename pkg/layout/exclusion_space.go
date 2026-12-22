@@ -337,12 +337,20 @@ func (es *ExclusionSpace) hasOpportunity(inlineSize, blockOffset, blockExtent, b
 // feb46ee808abee961e9321277b70b55697d3f8ad; :457-470, :551-571 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (es *ExclusionSpace) isClosedOffBelow(blockOffset, blockExtent float64) bool {
-	startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
-	if math.IsInf(startEdge, -1) && math.IsInf(endEdge, 1) {
-		return false
+	_, isClosedOff := es.firstNarrowingBelow(blockOffset, blockExtent)
+	return isClosedOff
+}
+
+// firstNarrowingBelow returns the block-start of the first exclusion below the
+// given block range to narrow the opportunity beside those in it, +Inf when
+// none does, and whether that exclusion lies wholly past the opportunity's
+// opposite edge.
+func (es *ExclusionSpace) firstNarrowingBelow(blockOffset, blockExtent float64) (first float64, isClosedOff bool) {
+	first = math.Inf(1)
+	if es == nil {
+		return first, false
 	}
-	isClosedOff := false
-	first := math.Inf(1)
+	startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
 	for _, e := range es.exclusions {
 		if e.InlineSize <= 0 || e.BlockOffset <= blockOffset || e.BlockOffset < blockOffset+blockExtent || e.BlockOffset >= first {
 			continue
@@ -356,7 +364,7 @@ func (es *ExclusionSpace) isClosedOffBelow(blockOffset, blockExtent float64) boo
 			first, isClosedOff = e.BlockOffset, inlineEnd < startEdge
 		}
 	}
-	return isClosedOff
+	return first, isClosedOff
 }
 
 // LastFloatBlockStart returns the lowest block-start of the floats, -Inf when
@@ -386,6 +394,18 @@ func (es *ExclusionSpace) nextBlockEnd(blockOffset float64) float64 {
 	for _, e := range es.exclusions {
 		if blockEnd := e.BlockEnd(); blockEnd > blockOffset {
 			next = min(next, blockEnd)
+		}
+	}
+	return next
+}
+
+// nextBlockStart returns the first block-start of an exclusion below
+// blockOffset, +Inf when there is none.
+func (es *ExclusionSpace) nextBlockStart(blockOffset float64) float64 {
+	next := math.Inf(1)
+	for _, e := range es.exclusions {
+		if e.BlockOffset > blockOffset {
+			next = min(next, e.BlockOffset)
 		}
 	}
 	return next

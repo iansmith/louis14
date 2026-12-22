@@ -66,6 +66,18 @@ func findLayoutOpportunityForFloat(uf *UnpositionedFloat, es *ExclusionSpace, ma
 		uf.AvailableSize.InlineSize, blockStart, uf.OriginBfcLineOffset, uf.BfcContainerInlineSize)
 }
 
+// resolveSnappedMargins is ResolveMargins truncated to LayoutUnits, which is
+// what Blink's margins are (FixedPoint(float), layout_unit.h:127 @
+// feb46ee808ab and a9f50e522efa). Unrounded margins would not add up with
+// snapped sizes to the edge of a layout opportunity.
+func resolveSnappedMargins(style *css.Style, wdm WritingDirectionMode, percentageBase float64) LogicalEdges {
+	margins := ResolveMargins(style, wdm, percentageBase)
+	for _, edge := range []*float64{&margins.InlineStart, &margins.InlineEnd, &margins.BlockStart, &margins.BlockEnd} {
+		*edge = layoutunit.FromFloat64Trunc(*edge).Float64()
+	}
+	return margins
+}
+
 // layoutFloat lays the float out in space and tags its fragment as a
 // float. LOU-365 (CodeRabbit 3514362226): the parent-side monolithic tag is
 // for writing-mode roots the float's own layout cannot see (parallel
@@ -90,7 +102,7 @@ func layoutFloatWithoutFragmentation(uf *UnpositionedFloat) {
 		return
 	}
 	uf.LayoutResult = layoutFloat(uf, createConstraintSpaceForFloat(uf, false, false, 0, LogicalEdges{}))
-	uf.Margins = ResolveMargins(uf.Node.Style(), uf.ParentSpace.WritingDirection, uf.PercentageSize.InlineSize)
+	uf.Margins = resolveSnappedMargins(uf.Node.Style(), uf.ParentSpace.WritingDirection, uf.PercentageSize.InlineSize)
 }
 
 // ComputeMarginBoxInlineSizeForUnpositionedFloat returns the float's
@@ -152,7 +164,7 @@ func PositionFloat(uf *UnpositionedFloat, exclusionSpace **ExclusionSpace) Posit
 		result, margins = uf.LayoutResult, uf.Margins
 		opportunityBlockOffset = findLayoutOpportunityForFloat(uf, es, margins, NewLogicalFragment(wdm, result.Fragment))
 	} else {
-		margins = ResolveMargins(style, wdm, uf.PercentageSize.InlineSize)
+		margins = resolveSnappedMargins(style, wdm, uf.PercentageSize.InlineSize)
 		AdjustMarginsForFragmentation(uf.Token, &margins)
 		layout := func(bfcBlockOffset float64) *LayoutResult {
 			return layoutFloat(uf, createConstraintSpaceForFloat(uf, true, isMonolithic,
