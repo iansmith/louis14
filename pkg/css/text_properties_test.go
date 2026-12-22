@@ -341,3 +341,31 @@ func TestTextIndentBesideKeywords(t *testing.T) {
 		})
 	}
 }
+
+// An env() or a tree-counting function is valid wherever the value it stands
+// for is, so the declaration is checked with what it gives and is kept. A
+// value they cannot make valid is still dropped, leaving the inherited one.
+func TestTextPropertiesWithSubstitutedFunctions(t *testing.T) {
+	for declared, want := range map[string]struct{ property, computed string }{
+		"text-indent: env(x, 10px)":                               {"text-indent", "10px"},
+		"tab-size: env(x, 4)":                                     {"tab-size", "4"},
+		"white-space: env(x, pre)":                                {"white-space", "pre"},
+		"text-wrap: env(x, balance)":                              {"text-wrap-style", "balance"},
+		"--v: 6; tab-size: env(x, var(--v))":                      {"tab-size", "6"},
+		"tab-size: env(x, bogus)":                                 {"tab-size", "3"},
+		"text-indent: calc(sibling-index() * 10px)":               {"text-indent", "20px"},
+		"tab-size: sibling-count()":                               {"tab-size", "2"},
+		"--w: 5px; text-indent: calc(var(--w) * sibling-index())": {"text-indent", "10px"},
+		"text-indent: sibling-index()":                            {"text-indent", "7px"},
+		"text-indent: calc(sibling-index() * 10px) bogus":         {"text-indent", "7px"},
+	} {
+		t.Run(declared, func(t *testing.T) {
+			styles := cascadeHTML(t, fmt.Sprintf(
+				`<div style="text-indent: 7px; tab-size: 3"><p></p><p id="t" style="%s">x</p></div>`, declared), nil)
+			s := styleByID(t, styles, "t")
+			if got, _ := s.Get(want.property); got != want.computed {
+				t.Errorf("%s = %q, want %q", want.property, got, want.computed)
+			}
+		})
+	}
+}
