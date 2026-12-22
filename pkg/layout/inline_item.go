@@ -251,7 +251,7 @@ func CollectInlines(node *LayoutInputNode) *InlineItemsData {
 	var b strings.Builder
 	data.enterBlock(&b, node.Style())
 	collectInlinesRecursive(node, data, &b, true, nil)
-	data.exitBidiContext(&b, nil) // Blink's ExitBlock: Exit(nullptr)
+	data.exitBlock(&b)
 	data.opaqueToCollapsing = nil // collection-only
 	data.bidiContext = nil
 	data.TextContent = b.String()
@@ -351,7 +351,7 @@ func collectInlinesRecursive(
 				continue
 			}
 			if !data.IsTextCombine {
-				data.appendForcedBreak(text, child.DOMNode, childStyle)
+				data.appendForcedBreakCollapseWhitespace(text, child.DOMNode, childStyle)
 				continue
 			}
 			// Combined text ignores a forced break: the <br> is set as a
@@ -906,7 +906,7 @@ func collectTextNode(
 						Style:       parentStyle,
 					})
 				}
-				data.appendForcedBreak(text, node, parentStyle)
+				data.appendForcedBreakCollapseWhitespace(text, node, parentStyle)
 				startOffset = text.Len()
 				prevSpace = false
 				continue
@@ -1006,6 +1006,14 @@ func (data *InlineItemsData) enterBlock(text *strings.Builder, style *css.Style)
 	}
 }
 
+// exitBlock closes the block container: its bidi context, then the collapsible
+// space that ends its text (InlineItemsBuilder::ExitBlock, core/layout/inline/
+// inline_items_builder.cc:1639-1646 @ a9f50e52, :1635-1642 @ feb46ee8).
+func (data *InlineItemsData) exitBlock(text *strings.Builder) {
+	data.exitBidiContext(text, nil)
+	removeTrailingCollapsibleSpace(data, text)
+}
+
 // enterBidiContext writes enter and pushes its context (Blink's
 // InlineItemsBuilder::EnterBidiContext, inline_items_builder.cc:1471-1479).
 func (data *InlineItemsData) enterBidiContext(text *strings.Builder, node *LayoutInputNode, enter, exit rune) {
@@ -1038,6 +1046,15 @@ func (data *InlineItemsData) appendForcedBreak(text *strings.Builder, node *html
 	for _, c := range data.bidiContext {
 		data.appendOpaque(text, c.enter)
 	}
+}
+
+// appendForcedBreakCollapseWhitespace appends a forced line break after
+// removing the collapsible space before it (InlineItemsBuilder::
+// AppendForcedBreakCollapseWhitespace, core/layout/inline/
+// inline_items_builder.cc:1218-1225 @ a9f50e52, :1223-1230 @ feb46ee8).
+func (data *InlineItemsData) appendForcedBreakCollapseWhitespace(text *strings.Builder, node *html.Node, style *css.Style) {
+	removeTrailingCollapsibleSpace(data, text)
+	data.appendForcedBreak(text, node, style)
 }
 
 // IsReplacedElement returns true for elements that are replaced
