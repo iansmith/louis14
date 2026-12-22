@@ -50,8 +50,6 @@ func TestGradientStopLengthUnits(t *testing.T) {
 		{"1em 3em", []float64{20, 60}},
 		{"calc(1em + 1px) calc(2em)", []float64{21, 40}},
 		{"5px calc(2em)", []float64{5, 40}},
-		// Any CSS white space separates them.
-		{"1em\n3em", []float64{20, 60}},
 	} {
 		stops := parseColorStops("green "+tc.pos, gradientUnitsStyle())
 		if len(stops) != len(tc.want) {
@@ -77,6 +75,28 @@ func TestGradientStopRejectsNonLengths(t *testing.T) {
 		if len(stops) != 1 || stops[0].posIsSet {
 			t.Errorf("%q: got %+v, want one stop with no position", pos, stops)
 		}
+	}
+}
+
+// The tokenizer reads every CSS white space alike, wherever one appears.
+func TestGradientWhiteSpace(t *testing.T) {
+	style := gradientUnitsStyle()
+
+	_, stops, ok, _ := parseLinearGradient("linear-gradient(to right, green\n1em\t3em, red 0)", style)
+	if !ok || len(stops) != 3 || stops[0].pos != 20 || stops[1].pos != 60 {
+		t.Errorf("linear: ok=%v stops %+v, want green at 20 and 60, then red", ok, stops)
+	}
+
+	cx, cy, rx, ry, _, ok, _ := parseRadialGradient(
+		"radial-gradient(circle closest-side\r\n  at\f30px 40px, green, red)", 200, 100, style)
+	if !ok || cx != 30 || cy != 40 || rx != 30 || ry != 30 {
+		t.Errorf("radial: ok=%v centre (%v,%v) radii (%v,%v), want (30,40) and (30,30)", ok, cx, cy, rx, ry)
+	}
+
+	cx, cy, fromDeg, _, ok, _ := parseConicGradient(
+		"conic-gradient(from\n90deg\nat\n30px 40px, green, red)", 200, 100, style)
+	if !ok || cx != 30 || cy != 40 || fromDeg != 90 {
+		t.Errorf("conic: ok=%v centre (%v,%v) from %v, want (30,40) from 90", ok, cx, cy, fromDeg)
 	}
 }
 
@@ -148,6 +168,10 @@ func TestRadialGradientLengthSizes(t *testing.T) {
 		// A declaration keeps its line breaks.
 		{"circle\nclosest-side", 50, 50},
 		{"50px\r\n25px", 50, 25},
+		// The distance to a side is absolute, for a centre outside the box.
+		{"circle closest-side at -1em 50%", 20, 20},
+		{"closest-side at 250px 120px", 50, 20},
+		{"closest-corner at -20px -10px", 28.28, 14.14},
 	} {
 		_, _, rx, ry, _, ok, _ := parseRadialGradient(
 			"radial-gradient("+tc.config+", green, red)", 200, 100, gradientUnitsStyle())

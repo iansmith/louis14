@@ -42,13 +42,8 @@ func parseLinearGradient(val string, style *css.Style) (direction gradientDirect
 	} else {
 		return gradientDirection{}, nil, false, false
 	}
-	inner := val[prefixLen:]
-	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
-		inner = inner[:idx]
-	}
-	inner = strings.TrimSpace(inner)
 
-	args := css.SplitTopLevelCommas(inner)
+	args := gradientArguments(val, prefixLen)
 	if len(args) == 0 {
 		return gradientDirection{}, nil, false, false
 	}
@@ -113,6 +108,20 @@ func parseLinearGradient(val string, style *css.Style) (direction gradientDirect
 	}
 	return direction, stops, true, repeating
 }
+
+// gradientArguments splits the arguments of a gradient function whose name and
+// "(" are the first prefixLen bytes of val. Every CSS white space becomes a
+// space, so that whatever splits or matches on " " reads a line break or a tab
+// as the tokenizer does.
+func gradientArguments(val string, prefixLen int) []string {
+	inner := val[prefixLen:]
+	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
+		inner = inner[:idx]
+	}
+	return css.SplitTopLevelCommas(cssWhitespaceToSpace.Replace(inner))
+}
+
+var cssWhitespaceToSpace = strings.NewReplacer("\t", " ", "\n", " ", "\r", " ", "\f", " ")
 
 // resolveStopColor resolves a color stop's <color> into a stop carrying that
 // color (position unset). currentcolor — bare, or referenced inside a color
@@ -188,7 +197,7 @@ func splitStopPositionTokens(s string) []string {
 		} else if c == ')' {
 			depth--
 			cur.WriteByte(c)
-		} else if strings.IndexByte(" \t\n\r\f", c) >= 0 && depth == 0 {
+		} else if (c == ' ' || c == '\t') && depth == 0 {
 			if cur.Len() > 0 {
 				out = append(out, cur.String())
 				cur.Reset()
@@ -879,12 +888,7 @@ func parseRadialGradient(val string, boxW, boxH float64, style *css.Style) (cx, 
 	} else {
 		return 0, 0, 0, 0, nil, false, false
 	}
-	inner := val[prefixLen:]
-	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
-		inner = inner[:idx]
-	}
-	inner = strings.TrimSpace(inner)
-	args := css.SplitTopLevelCommas(inner)
+	args := gradientArguments(val, prefixLen)
 	if len(args) < 2 {
 		return 0, 0, 0, 0, nil, false, false
 	}
@@ -1008,9 +1012,10 @@ func isRadiusToken(tok string, style *css.Style) bool {
 // resolveRadialRadius resolves one explicit radius: a percentage of
 // widthOrHeight, else a length, a math result clamped to be non-negative
 // (ResolveRadius, core/css/css_gradient_value.cc:1826-1842). A negative
-// literal and a math function with percentages do not parse
-// (ConsumeRadialGradient, core/css/properties/css_parsing_utils.cc:3205-3225)
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+// literal does not parse (ConsumeRadialGradient,
+// core/css/properties/css_parsing_utils.cc:3205-3225), both
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Blink rejects only math mixing
+// lengths and percentages; louis14 rejects any math holding a percentage.
 func resolveRadialRadius(tok string, widthOrHeight float64, style *css.Style) (float64, bool) {
 	if v, err := strconv.ParseFloat(tok, 64); err == nil {
 		return v, v >= 0
@@ -1098,12 +1103,14 @@ func parseRadialPositionPart(pos string, boxW, boxH float64, style *css.Style) (
 //
 // where (x, y) is the offset from center to the chosen corner and
 // `aspect = sideX / sideY` (using the closest-side rectangle for
-// closest-corner, farthest-side rectangle for farthest-corner).
+// closest-corner, farthest-side rectangle for farthest-corner). The distance
+// to a side is absolute, for a centre outside the box (RadiusToSide,
+// css_gradient_value.cc:1846-1864 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func computeRadialRadii(shape, size string, cx, cy, boxW, boxH float64) (rx, ry float64) {
-	dLeft := cx
-	dRight := boxW - cx
-	dTop := cy
-	dBottom := boxH - cy
+	dLeft := math.Abs(cx)
+	dRight := math.Abs(boxW - cx)
+	dTop := math.Abs(cy)
+	dBottom := math.Abs(boxH - cy)
 	switch size {
 	case "closest-side":
 		if shape == "circle" {
@@ -1274,15 +1281,10 @@ func parseConicGradient(val string, boxW, boxH float64, style *css.Style) (cx, c
 	} else {
 		return 0, 0, 0, nil, false, false
 	}
-	inner := val[prefixLen:]
-	if idx := strings.LastIndex(inner, ")"); idx >= 0 {
-		inner = inner[:idx]
-	}
-	inner = strings.TrimSpace(inner)
 	// A single color stop with two positions ("green 0 0") already yields
 	// the two stops the grammar requires, so the stop count is checked after
 	// expansion below, not on the raw argument count.
-	args := css.SplitTopLevelCommas(inner)
+	args := gradientArguments(val, prefixLen)
 	if len(args) == 0 {
 		return 0, 0, 0, nil, false, false
 	}
