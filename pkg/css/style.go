@@ -4637,17 +4637,16 @@ func consumeComponentText(stream *CSSParserTokenStream) string {
 func consumeLineHeight(stream *CSSParserTokenStream) string {
 	// Not Blink's rule: louis14 types fewer units and functions than Blink, so
 	// a non-negative dimension whose unit it does not type (rex, ric, ...) is
-	// also taken, and so is a function the package knows: a math function
-	// (round(), mod(), ...), env() or attr(). isKnownCSSValueFunction, the one
-	// list with all the math functions, also lets colors and images through.
+	// also taken, and so is any function, as the line-height longhand takes it:
+	// sibling-index() is resolved in the cascade, and no list names it, if() or
+	// a custom function.
 	token := stream.Peek()
-	name := asciiToLower(token.Value())
-	untyped := token.GetType() == DimensionToken && token.NumericValue() >= 0 &&
-		unitTypeToUnitCategory(token.Unit()) == UnitCategoryOther ||
-		token.GetType() == FunctionToken && (isKnownCSSValueFunction(name) || isSupportedMathFunction(name))
+	asWritten := token.GetType() == FunctionToken ||
+		token.GetType() == DimensionToken && token.NumericValue() >= 0 &&
+			unitTypeToUnitCategory(token.Unit()) == UnitCategoryOther
 
 	state := stream.Save()
-	ok := untyped || ConsumeIfIdent(stream, "normal") ||
+	ok := asWritten || ConsumeIfIdent(stream, "normal") ||
 		ConsumeNumber(stream, ValueRangeNonNegative) != nil ||
 		ConsumeLength(stream, ValueRangeNonNegative) != nil ||
 		ConsumePercent(stream, ValueRangeNonNegative) != nil
