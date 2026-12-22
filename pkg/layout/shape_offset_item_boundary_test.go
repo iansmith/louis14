@@ -26,7 +26,7 @@ func advanceBefore(result *text.ShapeResult, end int) (w float64) {
 // the text: HarfBuzz gives the kerning of " A" in Liberation Serif as a
 // shorter space when the text is all in the font, and half of it as an x
 // offset on the "A" when the text also holds a character the font lacks
-// (text.horizontalGlyphShaper folds the offset into the advances).
+// (text.foldXOffsets folds the offset into the advances).
 func TestGlyphOriginIndependentOfFallbackRun(t *testing.T) {
 	style := makeStyle("display", "block", "font-size", "32px")
 	font := resolveFont(style, text.DefaultFontConfig())

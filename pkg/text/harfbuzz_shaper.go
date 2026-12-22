@@ -397,27 +397,35 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 const unopenedAdvanceRatio = 0.6
 
 // foldXOffsets moves the x offset of each spacing glyph of shaped into its
-// own advance and the advance of the glyph before it in glyphs, when that
-// one is a spacing glyph too, so that the advances alone say where the
-// glyph is drawn. Blink keeps the offset with
-// the glyph (shape_result.cc:1564-1567 and GlyphDataCollection's offsets_,
-// shape_result_run.h:257-294, both @
+// own advance and the advance of the nearest spacing glyph before it in
+// glyphs, so that the advances alone say where the glyph is drawn. Blink
+// keeps the offset with the glyph (shape_result.cc:1564-1567 and
+// GlyphDataCollection's offsets_, shape_result_run.h:257-294, both @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and draws the glyphs of a shape
-// result; louis14's glyphs have advances only, and
-// mazarin draws each box's text again from the box's start, where an offset
-// from a glyph of the box before is lost. HarfBuzz gives a kerning pair as
-// such an offset when it applies the kern table (half the kern on each
-// glyph), which it does to Liberation Serif's " A" when the text also holds
-// a character the font lacks. The glyph's place and the text's width are
-// unchanged; a mark keeps its zero advance and its offset is dropped, as
-// is that of a run's first glyph.
+// result; louis14's glyphs have advances only, and mazarin draws each box's
+// text again from the box's start, where an offset from a glyph of the box
+// before is lost. HarfBuzz gives a kerning pair as such an offset when it
+// applies the kern table (half the kern on each glyph), which it does to
+// Liberation Serif's " A" when the text also holds a character the font
+// lacks. The glyph's place and the text's width are unchanged.
+//
+// Nothing is folded from or into a .notdef glyph: font fallback replaces
+// it (extractShapeResults), so its advance is not this font's to change,
+// and the glyphs the font keeps must still add up to their own width. A
+// mark keeps its zero advance; its offset is dropped, as is that of a
+// glyph with no spacing glyph before it.
 func foldXOffsets(glyphs []ShapeResultGlyph, shaped []textshape.ShapedGlyph) {
+	prev := -1 // the nearest spacing glyph before i
 	for i, g := range shaped {
-		if i > 0 && g.XOffset != 0 && g.XAdvance != 0 && shaped[i-1].XAdvance != 0 {
+		if g.XAdvance == 0 {
+			continue
+		}
+		if g.XOffset != 0 && g.GID != 0 && prev >= 0 && shaped[prev].GID != 0 {
 			offset := float64(g.XOffset) / 64.0
-			glyphs[i-1].Advance += offset
+			glyphs[prev].Advance += offset
 			glyphs[i].Advance -= offset
 		}
+		prev = i
 	}
 }
 
