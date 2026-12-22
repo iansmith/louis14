@@ -192,7 +192,10 @@ func TestStyleSetDeclarationOrder(t *testing.T) {
 // logical one, and a shorthand of fewer longhands one of more
 // (PropertyResolver::HasLowerPriority,
 // core/animation/string_keyframe.cc:390-409 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Of two shorthands of as many
+// longhands, the earlier IDL name outlasts the later (Web Animations 1,
+// computing keyframes), which Blink's comparison leaves to the order of a
+// hash map.
 func TestMergeInlineStyleKeyframePriority(t *testing.T) {
 	for _, tc := range []struct {
 		style  string
@@ -204,6 +207,7 @@ func TestMergeInlineStyleKeyframePriority(t *testing.T) {
 		{"", map[string]string{"margin-left": "1px", "margin-inline-start": "2px"}, "margin-inline-start: 2px; margin-left: 1px"},
 		{"", map[string]string{"margin": "1px", "margin-block": "2px"}, "margin-block: 2px; margin: 1px"},
 		{"", map[string]string{"border-width": "1px", "border": "solid"}, "border: solid; border-width: 1px"},
+		{"", map[string]string{"white-space": "pre", "text-wrap": "balance"}, "white-space: pre; text-wrap: balance"},
 	} {
 		// Map iteration order differs from run to run.
 		for range 20 {
