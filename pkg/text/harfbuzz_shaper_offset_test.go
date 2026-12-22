@@ -36,7 +36,7 @@ func TestFoldXOffsets(t *testing.T) {
 		{"mark", []ShapeResultGlyph{g(22, 0), g(0, -5)}, []float64{22, 0}},
 		// A fold that would leave a spacing glyph without an advance is
 		// not made: such a glyph would read as a mark.
-		{"wider than the glyph before", []ShapeResultGlyph{g(3, 0), g(22, -3)}, []float64{3, 22}},
+		{"as wide as the glyph before", []ShapeResultGlyph{g(3, 0), g(22, -3)}, []float64{3, 22}},
 		{"wider than the glyph", []ShapeResultGlyph{g(7, 0), g(2, 3)}, []float64{7, 2}},
 	} {
 		foldXOffsets(tc.glyphs)

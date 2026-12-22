@@ -83,7 +83,8 @@ type ShapeResult struct {
 // advance: a glyph that goes on to the next font takes nothing with it
 // (the last font's run keeps its .notdef glyphs, which then take part). A
 // mark keeps its zero advance; its offset is dropped, as is that of a
-// glyph with no spacing glyph before it in the run.
+// glyph with no spacing glyph before it in the run, and one that would
+// leave either glyph no advance (a spacing glyph must not read as a mark).
 func foldXOffsets(glyphs []ShapeResultGlyph) {
 	prev := -1 // the nearest spacing glyph before i
 	for i := range glyphs {
@@ -92,7 +93,7 @@ func foldXOffsets(glyphs []ShapeResultGlyph) {
 		if glyphs[i].Advance == 0 {
 			continue
 		}
-		if offset != 0 && prev >= 0 {
+		if offset != 0 && prev >= 0 && glyphs[prev].Advance+offset > 0 && glyphs[i].Advance-offset > 0 {
 			glyphs[prev].Advance += offset
 			glyphs[i].Advance -= offset
 		}
