@@ -4694,7 +4694,10 @@ func inSameLogicalGroupWithDifferentMappingLogic(a, b string) bool {
 // a shorthand, a physical property over a logical one, a shorthand of fewer
 // longhands over one of more (PropertyResolver::HasLowerPriority,
 // core/animation/string_keyframe.cc:390-409 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Equals compare by name.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Of two shorthands equal in
+// these the one of the earlier name is greater (Web Animations 1, computing
+// keyframes; Blink leaves them in a hash map's order); longhands order by
+// name.
 func CompareKeyframePriority(a, b string) int {
 	rank := func(property string) (tier, expansion int) {
 		keys := declarationKeys(ResolveCSSPropertyID(property))
@@ -4708,7 +4711,11 @@ func CompareKeyframePriority(a, b string) int {
 	}
 	aTier, aExpansion := rank(a)
 	bTier, bExpansion := rank(b)
-	return cmp.Or(cmp.Compare(aTier, bTier), cmp.Compare(bExpansion, aExpansion), cmp.Compare(a, b))
+	byName := cmp.Compare(a, b)
+	if aExpansion > 1 {
+		byName = -byName
+	}
+	return cmp.Or(cmp.Compare(aTier, bTier), cmp.Compare(bExpansion, aExpansion), byName)
 }
 
 // RemoveDeclaration drops what a declaration of property sets: property
