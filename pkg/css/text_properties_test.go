@@ -1,0 +1,301 @@
+package css
+
+import (
+	"fmt"
+	"reflect"
+	"testing"
+)
+
+// The CSS text properties parse and compute as Blink does. The values are
+// those of WPT css/css-text/parsing/*; where WPT and Blink differ (Chrome
+// fails the subtest), Blink wins. Blink's parsers are the ParseSingleValue
+// methods of core/css/properties/longhands/longhands_custom.cc and the
+// Consume* helpers of core/css/properties/css_parsing_utils.cc @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+
+// textPropertyStyle cascades one element declaring `property: declared` at
+// font-size 40px and returns its style.
+func textPropertyStyle(t *testing.T, property, declared string) *Style {
+	t.Helper()
+	styles := cascadeHTML(t, fmt.Sprintf(
+		`<div id="t" style='font-size: 40px; %s: %s'>x</div>`, property, declared), nil)
+	return styleByID(t, styles, "t")
+}
+
+// textPropertyValid maps each property to its accepted values, declared to
+// computed.
+var textPropertyValid = map[string][][2]string{
+	"text-justify": {
+		{"auto", "auto"}, {"none", "none"}, {"inter-word", "inter-word"},
+		{"inter-character", "inter-character"}, {"Inter-Word", "inter-word"},
+		// The legacy keyword (TextJustify::ParseSingleValue).
+		{"distribute", "inter-character"},
+	},
+	"text-indent": {
+		{"10px", "10px"}, {"20%", "20%"}, {"-30px", "-30px"}, {"-40%", "-40%"},
+		{"10px hanging", "10px hanging"}, {"20% each-line", "20% each-line"},
+		{"hanging 1em", "40px hanging"}, {"each-line 10px", "10px each-line"},
+		{"hanging 20% each-line", "20% hanging each-line"},
+		{"calc(10px - 0.5em)", "-10px"},
+		{"each-line hanging calc(10px + 0.5em)", "30px hanging each-line"},
+		{"10px HANGING", "10px hanging"},
+	},
+	"hyphenate-character": {
+		{"auto", "auto"}, {`"="`, `"="`}, {`"/-/"`, `"/-/"`},
+		{`"\1400"`, "\"᐀\""}, {`""`, `""`},
+	},
+	"hyphenate-limit-chars": {
+		{"auto", "auto"}, {"auto auto", "auto"}, {"auto auto auto", "auto"},
+		{"5", "5"}, {"5 2", "5 2"}, {"5 2 3", "5 2 3"},
+		{"5 2 calc(3.1)", "5 2 3"}, {"auto 2", "auto 2"}, {"auto auto 2", "auto auto 2"},
+		// HyphenateLimitChars::CSSValueFromComputedStyleInternal leaves out
+		// only an auto third value; WPT expects otherwise and Chrome fails it.
+		{"auto 2 2", "auto 2 2"}, {"auto 2 auto", "auto 2"}, {"5 auto auto", "5"},
+	},
+	"tab-size": {
+		{"0", "0"}, {"2.5", "2.5"}, {"0px", "0px"}, {"10px", "10px"},
+		{"calc(10px + 0.5em)", "30px"}, {"calc(10px - 0.5em)", "0px"},
+		{"calc(2 + 3)", "5"}, {"calc(2 - 3)", "0"},
+	},
+	"text-autospace": {
+		{"normal", "normal"}, {"no-autospace", "no-autospace"}, {"Normal", "normal"},
+	},
+	"text-spacing-trim": {
+		{"normal", "normal"}, {"space-all", "space-all"},
+		{"space-first", "space-first"}, {"trim-start", "trim-start"},
+	},
+	"text-fit": {
+		{"none", "none"}, {"grow", "grow"}, {"shrink", "shrink"},
+		{"grow consistent", "grow"}, {"grow per-line", "grow per-line"},
+		{"grow per-line-all", "grow per-line-all"},
+		{"grow per-line 132%", "grow per-line 132%"},
+		{"grow consistent 300%", "grow 300%"}, {"shrink per-line 4%", "shrink per-line 4%"},
+		{"shrink consistent 50%", "shrink 50%"}, {"grow calc(100% + 20%)", "grow 120%"},
+	},
+	"font-language-override": {
+		{"normal", "normal"}, {`"TRK"`, `"TRK"`},
+		// ParseFontLanguageOverrideString strips trailing spaces.
+		{`"SRB "`, `"SRB"`},
+	},
+	"font-variation-settings": {
+		{"normal", "normal"}, {`"wght" 400`, `"wght" 400`},
+		// ConvertFontVariationSettings keeps the last of a tag and sorts by
+		// tag.
+		{`"wght" 400, "wdth" 50`, `"wdth" 50, "wght" 400`},
+		{`"wght" 400, "wght" 700`, `"wght" 700`},
+		{`"wght" -1.5, "XHGT" calc(2 * 3)`, `"XHGT" 6, "wght" -1.5`},
+	},
+}
+
+var textPropertyInvalid = map[string][]string{
+	"text-justify": {"normal", "auto none", "inter-character inter-word", "10px"},
+	"text-indent": {
+		"auto", "hanging", "each-line", "10", "10px hanging 20px",
+		"hanging 20% hanging", "each-line each-line", "10px 20px",
+	},
+	"hyphenate-character": {
+		"normal", "manual", "none", "auto auto", `"-" "="`, "1400", "U+1400",
+	},
+	"hyphenate-limit-chars": {
+		"normal", "1 normal", "none", "1 none", "1.2", "1 1.2", "1 2 1.2",
+		"1 2 3 4", "0", "-1", "1px",
+	},
+	"tab-size": {"-10px", "-20", "30%", "calc(40% + 50px)", "4 4", "auto"},
+	"text-autospace": {
+		"auto", "ideograph-alpha", "insert", "replace", "normal no-autospace", "none",
+	},
+	"text-spacing-trim": {
+		"auto", "trim-both", "trim-all", "none", "allow-end", "trim-auto",
+		"normal space-all",
+	},
+	"text-fit": {
+		"larger", "smaller", "stretch per-line", "grow 150% consistent",
+		"consistent 100%", "grow consistent 1.0", "grow -10%",
+	},
+	"font-language-override": {
+		"TRK", `""`, `"    "`, `"abcde"`, `"ü"`, `normal "TRK"`, "none",
+	},
+	"font-variation-settings": {
+		"wght 400", `"wgh" 400`, `"wghtx" 400`, `"wght"`, `"wght" 400px`,
+		`"wght" 400 "wdth" 50`, `"wght" 400,`, "none", `"wgü" 1`,
+	},
+}
+
+func TestTextPropertyValues(t *testing.T) {
+	for property, values := range textPropertyValid {
+		for _, v := range values {
+			t.Run(property+": "+v[0], func(t *testing.T) {
+				if got, _ := textPropertyStyle(t, property, v[0]).Get(property); got != v[1] {
+					t.Errorf("computed %q, want %q", got, v[1])
+				}
+			})
+		}
+	}
+}
+
+func TestTextPropertyInvalidValues(t *testing.T) {
+	for property, values := range textPropertyInvalid {
+		sample := textPropertyCases[property]
+		for _, v := range values {
+			t.Run(property+": "+v, func(t *testing.T) {
+				// The invalid declaration is dropped, so the valid one before
+				// it stands.
+				st := textPropertyStyle(t, property, sample.declared+"; "+property+": "+v)
+				checkTextProperty(t, st, property, sample.want)
+			})
+		}
+	}
+}
+
+// textPropertyCases gives each property its typed getter, what the getter
+// returns for the initial value, and a non-initial declaration with what the
+// getter returns for that.
+var textPropertyCases = map[string]struct {
+	get      func(*Style) any
+	initial  any
+	declared string
+	want     any
+}{
+	"text-justify": {
+		get:      func(s *Style) any { return s.GetTextJustify() },
+		initial:  TextJustifyAuto,
+		declared: "inter-character", want: TextJustifyInterCharacter,
+	},
+	"text-indent": {
+		get: func(s *Style) any {
+			v, percent := s.GetTextIndent()
+			return fmt.Sprint(v, percent, s.GetTextIndentFlags())
+		},
+		initial:  "0 false 0",
+		declared: "20% hanging each-line", want: fmt.Sprint(0.2, true, TextIndentHanging|TextIndentEachLine),
+	},
+	"hyphenate-character": {
+		get: func(s *Style) any {
+			v, ok := s.GetHyphenationString()
+			return fmt.Sprintf("%q %v", v, ok)
+		},
+		initial:  `"" false`,
+		declared: `"="`, want: `"=" true`,
+	},
+	"hyphenate-limit-chars": {
+		get: func(s *Style) any {
+			v := s.GetHyphenateLimitChars()
+			return [3]int{v.MinWordChars(), v.MinBeforeChars(), v.MinAfterChars()}
+		},
+		initial:  [3]int{},
+		declared: "6 auto 3", want: [3]int{6, 0, 3},
+	},
+	"tab-size": {
+		get: func(s *Style) any {
+			v, isLength := s.GetTabSize()
+			return fmt.Sprint(v, isLength)
+		},
+		initial:  "8 false",
+		declared: "1em", want: "40 true",
+	},
+	"text-autospace": {
+		get:      func(s *Style) any { return s.GetTextAutospace() },
+		initial:  TextAutospaceNoAutospace,
+		declared: "normal", want: TextAutospaceNormal,
+	},
+	"text-spacing-trim": {
+		get:      func(s *Style) any { return s.GetTextSpacingTrim() },
+		initial:  TextSpacingTrimNormal,
+		declared: "trim-start", want: TextSpacingTrimTrimStart,
+	},
+	"text-fit": {
+		get: func(s *Style) any {
+			v := s.GetTextFit()
+			limit, ok := v.ScaleFactorLimit()
+			return fmt.Sprint(v.Type(), " ", v.Target(), " ", limit, " ", ok)
+		},
+		initial:  "none consistent 0 false",
+		declared: "shrink per-line 50%", want: "shrink per-line 0.5 true",
+	},
+	"font-language-override": {
+		get:      func(s *Style) any { return s.GetFontLanguageOverride() },
+		initial:  "",
+		declared: `"TRK"`, want: "TRK",
+	},
+	"font-variation-settings": {
+		get:      func(s *Style) any { return s.GetFontVariationSettings() },
+		initial:  []FontVariationAxis(nil),
+		declared: `"wght" 700, "wdth" 50`, want: []FontVariationAxis{
+			{Tag: "wdth", Value: 50}, {Tag: "wght", Value: 700}},
+	},
+}
+
+func checkTextProperty(t *testing.T, s *Style, property string, want any) {
+	t.Helper()
+	if got := textPropertyCases[property].get(s); !reflect.DeepEqual(got, want) {
+		t.Errorf("%s getter = %#v, want %#v", property, got, want)
+	}
+}
+
+// Every property here is inherited, has its initial value without a
+// declaration, and takes the CSS-wide keywords.
+func TestTextPropertyInheritance(t *testing.T) {
+	for property, sample := range textPropertyCases {
+		t.Run(property, func(t *testing.T) {
+			if !inheritableProperties[property] {
+				t.Errorf("%s is not inherited", property)
+			}
+			if !isSupportedCSSProperty(property) {
+				t.Errorf("%s is not a supported property", property)
+			}
+			styles := cascadeHTML(t, fmt.Sprintf(`<div id="bare">x</div>
+				<div id="parent" style='font-size: 40px; %[1]s: %[2]s'>
+				<p id="plain">x</p>
+				<p id="initial" style="%[1]s: initial">x</p>
+				<p id="unset" style="%[1]s: unset">x</p>
+				<p id="inherit" style="%[1]s: inherit">x</p>
+				<p id="revert" style="%[1]s: revert">x</p></div>`, property, sample.declared), nil)
+			checkTextProperty(t, styleByID(t, styles, "bare"), property, sample.initial)
+			checkTextProperty(t, styleByID(t, styles, "initial"), property, sample.initial)
+			for _, id := range []string{"parent", "plain", "unset", "inherit", "revert"} {
+				t.Run(id, func(t *testing.T) {
+					checkTextProperty(t, styleByID(t, styles, id), property, sample.want)
+				})
+			}
+		})
+	}
+}
+
+// A value from var() is parsed at computed-value time: white space round it is
+// no part of it, and one that does not parse is unset, which inherits.
+func TestTextPropertiesFromVar(t *testing.T) {
+	for property, sample := range textPropertyCases {
+		t.Run(property, func(t *testing.T) {
+			styles := cascadeHTML(t, fmt.Sprintf(`<div style='font-size: 40px; %[1]s: %[2]s'>
+				<p id="bad" style="--v: bogus bogus; %[1]s: var(--v)">x</p>
+				<p id="empty" style="--v:; %[1]s: var(--v)">x</p>
+				<p id="missing" style="%[1]s: var(--nope)">x</p></div>
+				<div id="good" style='font-size: 40px; --v:   %[2]s  ; %[1]s: var(--v)'>x</div>`,
+				property, sample.declared), nil)
+			for _, id := range []string{"good", "bad", "empty", "missing"} {
+				t.Run(id, func(t *testing.T) {
+					checkTextProperty(t, styleByID(t, styles, id), property, sample.want)
+				})
+			}
+		})
+	}
+}
+
+// The layout engine's text-indent accessors read the length, whatever
+// keywords stand beside it.
+func TestTextIndentLengthBesideKeywords(t *testing.T) {
+	px := textPropertyStyle(t, "text-indent", "each-line 1em hanging")
+	if got := px.ResolveTextIndent(200); got != 40 {
+		t.Errorf("ResolveTextIndent = %v, want 40", got)
+	}
+	if got := px.ResolveTextIndentIntrinsic(); got != 40 {
+		t.Errorf("ResolveTextIndentIntrinsic = %v, want 40", got)
+	}
+	percent := textPropertyStyle(t, "text-indent", "20% each-line")
+	if got := percent.ResolveTextIndent(200); got != 40 {
+		t.Errorf("ResolveTextIndent = %v, want 40", got)
+	}
+	if got := percent.ResolveTextIndentIntrinsic(); got != 0 {
+		t.Errorf("ResolveTextIndentIntrinsic = %v, want 0", got)
+	}
+}
