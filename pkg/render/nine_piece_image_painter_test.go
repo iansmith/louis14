@@ -48,6 +48,15 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 		return borderImageCase{name, `border-image: url(` + svgDataURI(svg) + `) 40`,
 			[]ringProbe{{10, 10, blue, "corner"}}}
 	}
+	// entityKeepsBorder is a source whose rect is painted through a DTD
+	// entity, which neither pkg/html nor the raster loader expands, so the
+	// box border paints. Chrome draws it: a known divergence until SVG
+	// images are decoded as XML.
+	entityKeepsBorder := func(name, paint string) borderImageCase {
+		return keepsBorder(name, svgDataURI(`<!DOCTYPE svg [<!ENTITY c "blue">]>`+
+			`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">`+
+			`<rect width="10" height="10" `+paint+`/></svg>`))
+	}
 	cases := []borderImageCase{
 		{
 			// Image 200x200; the square is 10% of it, 20 units, and 40
@@ -76,6 +85,34 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			`height: 0; border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="-5,-5,10,10">`+
 				`<rect x="-5" y="-5" width="10" height="10" fill="blue"/>`+
 				`<rect x="-5" y="-5" width="2" height="2" fill="lime"/></svg>`) + `) 40`,
+			[]ringProbe{{22, 22, lime, "inside the square"}, {28, 28, blue, "past the square"}},
+		},
+		{
+			// Natural 96x48: 50% slices 48x24.
+			"natural size in inches",
+			`border-image: url(` + borderImageSVG(`width="1in" height="0.5in"`, "20") + `) 50%`,
+			[]ringProbe{{15, 35, lime, "inside the square"}, {25, 35, blue, "past the square across"}},
+		},
+		{
+			// The 4000px raster cap takes one factor for both axes, so a
+			// repeated edge tile keeps the image's proportions: the top edge
+			// (40 units tall, scaled to 50px) shows the 40-unit square at
+			// the image's middle 50px wide, centred.
+			"capped raster keeps the aspect ratio",
+			`border-image: url(` + svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg" width="10000" height="100">`+
+				`<rect width="100%" height="100%" fill="blue"/>`+
+				`<rect x="4980" width="40" height="40" fill="lime"/></svg>`) + `) 40 repeat`,
+			[]ringProbe{
+				{80, 25, lime, "inside the square"}, {120, 25, lime, "inside the square"},
+				{70, 25, blue, "left of the square"}, {130, 25, blue, "right of the square"},
+			},
+		},
+		{
+			// A prefix for the SVG namespace that no element uses, as
+			// Inkscape writes, leaves the document to the SVG image path: a
+			// 100x100 image, as "viewBox ratio only".
+			"unused SVG namespace prefix",
+			`height: 0; border-image: url(` + borderImageSVG(`xmlns:svg="http://www.w3.org/2000/svg" viewBox="0 0 10 10"`, "2") + `) 40`,
 			[]ringProbe{{22, 22, lime, "inside the square"}, {28, 28, blue, "past the square"}},
 		},
 		{
@@ -148,6 +185,13 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 		drawsBlue("prefixed element names are still drawn",
 			`<svg:svg xmlns:svg="http://www.w3.org/2000/svg" width="10" height="10">`+
 				`<svg:rect width="10" height="10" fill="blue"/></svg:svg>`),
+		// pkg/html keeps a name's prefix, so the SVG image path draws such a
+		// child as nothing: the raster loader's drawing is kept.
+		drawsBlue("prefixed child element names are still drawn",
+			`<svg xmlns="http://www.w3.org/2000/svg" xmlns:s="http://www.w3.org/2000/svg" width="10" height="10">`+
+				`<s:rect width="10" height="10" fill="blue"/></svg>`),
+		entityKeepsBorder("entity in a paint attribute keeps the border", `fill="&c;"`),
+		entityKeepsBorder("entity in a style attribute keeps the border", `style="fill:&c;"`),
 		{
 			// A generated image takes the default object size: 25% of the
 			// 200px height is the 50px corner, all inside the first stop.

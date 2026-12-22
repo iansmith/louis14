@@ -1,6 +1,9 @@
 package images
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 // SVGImage::GetNaturalDimensions (svg_image.cc:238-264 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) over
@@ -25,6 +28,71 @@ func TestSVGSizingInfoNaturalDimensions(t *testing.T) {
 		rw, rh := s.NaturalRatio()
 		if w != tc.w || h != tc.h || hasW != tc.hasW || hasH != tc.hasH || rw != tc.ratioW || rh != tc.rati {
 			t.Errorf("%s: size (%v,%v,%v,%v) ratio (%v,%v)", tc.name, w, h, hasW, hasH, rw, rh)
+		}
+	}
+}
+
+// The root's width and height are natural when they are absolute lengths,
+// whatever their unit (SVGSVGElement::IntrinsicWidth,
+// core/svg/svg_svg_element.cc:629-649 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), read from the attributes of
+// exactly those names.
+func TestSVGSizingInfoRootAttributes(t *testing.T) {
+	approxEq := func(a, b float64) bool { return math.Abs(a-b) < 1e-9 }
+	for _, tc := range []struct {
+		name, root         string
+		w, h               float64
+		hasW, hasH         bool
+		viewBoxW, viewBoxH float64
+	}{
+		{name: "points and picas", root: `width="72pt" height="2pc"`, w: 96, h: 32, hasW: true, hasH: true},
+		{name: "inches and centimetres", root: `width="0.5in" height="2.54cm"`, w: 48, h: 96, hasW: true, hasH: true},
+		{name: "millimetres and quarter millimetres", root: `width="25.4mm" height="101.6Q"`, w: 96, h: 96, hasW: true, hasH: true},
+		{name: "upper case unit, sign, exponent, spaces", root: `width=" +1E1PX " height='.5in'`, w: 10, h: 48, hasW: true, hasH: true},
+		{name: "percentages", root: `width="100%" height="50%"`},
+		{name: "font relative", root: `width="10em" height="10ex"`},
+		{name: "not a number", root: `width="auto" height="-5"`},
+		{name: "names that only end in width", root: `stroke-width="3" data-height="4"`},
+		{name: "width inside another value", root: `data-x="width='7' height='7'"`},
+		{name: "sized beside stroke-width", root: `width="20" stroke-width="3" height="10"`, w: 20, h: 10, hasW: true, hasH: true},
+		{name: "viewBox with commas", root: `viewBox="0,0,16,8"`, viewBoxW: 16, viewBoxH: 8},
+		{name: "viewBox with a negative origin", root: `viewBox="-8 -4.5 16, 8"`, viewBoxW: 16, viewBoxH: 8},
+		{name: "viewBox with a negative size", root: `viewBox="0 0 -16 8"`},
+	} {
+		s := GetSVGSizingInfo([]byte(`<svg ` + tc.root + `></svg>`))
+		if !approxEq(s.ExplicitWidth, tc.w) || !approxEq(s.ExplicitHeight, tc.h) ||
+			s.HasExplicitWidth != tc.hasW || s.HasExplicitHeight != tc.hasH {
+			t.Errorf("%s: size (%v,%v,%v,%v)", tc.name, s.ExplicitWidth, s.ExplicitHeight, s.HasExplicitWidth, s.HasExplicitHeight)
+		}
+		if s.ViewBoxWidth != tc.viewBoxW || s.ViewBoxHeight != tc.viewBoxH || s.HasViewBox != (tc.viewBoxW > 0) {
+			t.Errorf("%s: viewBox (%v,%v,%v)", tc.name, s.ViewBoxWidth, s.ViewBoxHeight, s.HasViewBox)
+		}
+	}
+}
+
+// The raster decoding reads the same root size and viewBox: each of these is
+// 96x48 with its left half blue.
+func TestRasterizeSVGRootSize(t *testing.T) {
+	for _, tc := range []struct{ name, root string }{
+		{"inches", `width="1in" height="0.5in"`},
+		{"picas", `width="6pc" height="3pc"`},
+		{"viewBox with commas", `width="96" height="48" viewBox="0,0,8,4"`},
+	} {
+		img, err := DecodeImageBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" ` + tc.root +
+			`><rect width="50%" height="100%" fill="blue"/></svg>`))
+		if err != nil {
+			t.Errorf("%s: %v", tc.name, err)
+			continue
+		}
+		if b := img.Bounds(); b.Dx() != 96 || b.Dy() != 48 {
+			t.Errorf("%s: raster %dx%d, want 96x48", tc.name, b.Dx(), b.Dy())
+			continue
+		}
+		if _, _, b, a := img.At(40, 24).RGBA(); b != 0xffff || a != 0xffff {
+			t.Errorf("%s: the left half is not blue", tc.name)
+		}
+		if _, _, _, a := img.At(60, 24).RGBA(); a != 0 {
+			t.Errorf("%s: the right half is painted", tc.name)
 		}
 	}
 }
