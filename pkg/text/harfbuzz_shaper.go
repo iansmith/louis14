@@ -409,9 +409,20 @@ const unopenedAdvanceRatio = 0.6
 // applies that again when it shapes a box that starts with the glyph, so
 // it is not for foldXOffsets; a kerning offset is. Zero for a glyph with
 // no offset or no advance, and for one that cannot be compared: a cluster
-// of several glyphs, or a different glyph when shaped alone.
+// of several glyphs, or a different glyph when shaped alone. The cluster
+// alone is shaped in the script HarfBuzz guesses for it, which for a
+// character of no script may not be the script of the whole text; mazzy
+// does not report the script a text was shaped in.
 func contextualXOffsets(run textshape.ShapedRun, params textshape.ShapingParams) []int32 {
 	var runes []rune // of params.Text, which the clusters index
+	// A cluster's text shaped by itself: its one glyph and that glyph's x
+	// offset; !ok when it did not shape to exactly one glyph.
+	type aloneGlyph struct {
+		gid     uint32
+		xOffset int32
+		ok      bool
+	}
+	var shapedAlone map[string]aloneGlyph
 	offsets := make([]int32, len(run.Glyphs))
 	for i, g := range run.Glyphs {
 		if g.XOffset == 0 || g.XAdvance == 0 {
@@ -419,37 +430,48 @@ func contextualXOffsets(run textshape.ShapedRun, params textshape.ShapingParams)
 		}
 		if runes == nil {
 			runes = []rune(params.Text)
+			shapedAlone = map[string]aloneGlyph{}
 		}
 		// Clusters run one way, so the cluster's other glyphs and the
 		// cluster after it are next to the glyph.
-		end, alone := uint32(len(runes)), true
+		end, soleGlyph := uint32(len(runes)), true
 		for _, k := range [...]int{i - 1, i + 1} {
 			if k < 0 || k >= len(run.Glyphs) {
 				continue
 			}
 			if other := run.Glyphs[k].Cluster; other == g.Cluster {
-				alone = false
+				soleGlyph = false
 			} else if other > g.Cluster {
 				end = min(end, other)
 			}
 		}
-		if !alone || g.Cluster >= end {
+		if !soleGlyph || g.Cluster >= end {
 			continue
 		}
-		single := params
-		single.Text = string(runes[g.Cluster:end])
-		shaped, err := getLayout().ShapeText(single)
-		if err != nil || len(shaped.Glyphs) != 1 || shaped.Glyphs[0].GID != g.GID {
-			continue
+		cluster := string(runes[g.Cluster:end])
+		a, seen := shapedAlone[cluster]
+		if !seen {
+			clusterParams := params
+			clusterParams.Text = cluster
+			if shaped, err := getLayout().ShapeText(clusterParams); err == nil && len(shaped.Glyphs) == 1 {
+				a = aloneGlyph{shaped.Glyphs[0].GID, shaped.Glyphs[0].XOffset, true}
+			}
+			shapedAlone[cluster] = a
 		}
-		offsets[i] = g.XOffset - shaped.Glyphs[0].XOffset
+		if a.ok && a.gid == g.GID {
+			offsets[i] = g.XOffset - a.xOffset
+		}
 	}
 	return offsets
 }
 
 // horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
 // features; a glyph advances by its horizontal advance, and carries the x
-// offset its neighbours gave it (contextualXOffsets) for foldXOffsets.
+// offset its neighbours gave it (contextualXOffsets) for foldXOffsets. Not
+// for a right-to-left shape. There HarfBuzz puts a kerning offset on the
+// later glyph of a pair in text order, so the partner follows it on the
+// line, inside the box the glyph starts, and paint's own shape of that box
+// finds the offset again.
 func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
 	return glyphShaper{unopenedAdvance: func(_ string, c rune) float64 {
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
@@ -466,10 +488,14 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		if err != nil {
 			return nil, false
 		}
-		offsets := contextualXOffsets(run, params)
 		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
 		for i, g := range run.Glyphs {
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0, xOffset: float64(offsets[i]) / 64.0}
+			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0}
+		}
+		if !rtl {
+			for i, offset := range contextualXOffsets(run, params) {
+				glyphs[i].xOffset = float64(offset) / 64.0
+			}
 		}
 		return glyphs, true
 	}}
