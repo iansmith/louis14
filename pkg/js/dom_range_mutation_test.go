@@ -434,3 +434,42 @@ func TestSurroundContentsDeselectedRange(t *testing.T) {
 		check(bounds(range), "outer,0 outer,0", "range");
 	`)
 }
+
+// setStart and setEnd do not collapse a range as Range::CollapseIfNeeded does,
+// so a range here can lack a boundary, or have its two out of order or in two
+// trees. Blink has no such range, and surroundContents leaves it alone. In
+// order, it still refuses a partially selected element.
+func TestSurroundContentsUncollapsedRange(t *testing.T) {
+	runDatasetScript(t, `<div id="h"><p id="a"><b></b></p><p id="b"><b></b></p></div>`, rangeStateScript+`
+		var h = $("h"), a = $("a"), b = $("b"), before = tree(h);
+		function leftAlone(range, message) {
+			range.surroundContents(document.createElement("div"));
+			check(tree(h), before, message);
+		}
+		var range = document.createRange();
+		range.setStart(b, 0);
+		leftAlone(range, "no end");
+		range.selectNodeContents(a);
+		range.setStart(b, 0);
+		leftAlone(range, "start moved past the end");
+		range.selectNodeContents(b);
+		range.setEnd(a, 0);
+		leftAlone(range, "end moved before the start");
+		range.setStart(h, 1);
+		range.setEnd(a, 0);
+		leftAlone(range, "end inside the child before the start");
+		range.selectNodeContents(a);
+		range.setEnd(document.createElement("div"), 0);
+		leftAlone(range, "boundaries in two trees");
+
+		function partial(start, startOffset, end, endOffset, message) {
+			var range = document.createRange();
+			range.setStart(start, startOffset);
+			range.setEnd(end, endOffset);
+			throws(function() { range.surroundContents(document.createElement("div")); }, "InvalidStateError", message);
+			check(tree(h), before, message);
+		}
+		partial(a, 0, h, 1, "start inside the child before the end");
+		partial(h, 0, a, 0, "end inside the child after the start");
+	`)
+}
