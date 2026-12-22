@@ -1,5 +1,7 @@
 package text
 
+import "strings"
+
 // harfBuzzFace is the per-font face that owns the font's vertical data.
 // Mirrors the part of Blink's HarfBuzzFace (platform/fonts/shaping/
 // harfbuzz_face.h @ 5992657f556bcd9d207a4aca187488462f027cab) that
@@ -69,3 +71,21 @@ func (h harfBuzzFace) VerticalData() openTypeVerticalData {
 	v.SetScaleAndFallbackMetrics(size/float64(t.upem), int(ascent+descent))
 	return v
 }
+
+// SeparatorsAsSpaces returns text as HarfBuzz is to see it: U+2028 LINE
+// SEPARATOR and U+2029 PARAGRAPH SEPARATOR are spaces, so that they are
+// shaped and drawn as a space whatever glyph the font has for them. Blink
+// replaces them where HarfBuzz looks a character's glyph up
+// (HarfBuzzGetGlyph, platform/fonts/shaping/harfbuzz_face.cc:103-113 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which louis14 cannot hook in
+// mazzy's shaper: text handed to it to be shaped, measured or drawn goes
+// through this instead. The number of runes, which the shaper's clusters
+// count, is unchanged.
+func SeparatorsAsSpaces(text string) string {
+	if !strings.ContainsAny(text, "\u2028\u2029") {
+		return text
+	}
+	return separatorsToSpaces.Replace(text)
+}
+
+var separatorsToSpaces = strings.NewReplacer("\u2028", " ", "\u2029", " ")

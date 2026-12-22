@@ -406,7 +406,7 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		if m.FontID < 0 {
 			return nil, false
 		}
-		params := textshape.ShapingParams{Text: text, FontID: m.FontID, Features: features}
+		params := textshape.ShapingParams{Text: SeparatorsAsSpaces(text), FontID: m.FontID, Features: features}
 		if rtl {
 			params.Direction = textshape.RTL
 		}
@@ -445,7 +445,7 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		if m.FontID < 0 {
 			return nil, false
 		}
-		run, err := getLayout().ShapeText(textshape.ShapingParams{Text: text, FontID: m.FontID, Direction: textshape.TTB, Features: features})
+		run, err := getLayout().ShapeText(textshape.ShapingParams{Text: SeparatorsAsSpaces(text), FontID: m.FontID, Direction: textshape.TTB, Features: features})
 		if err != nil {
 			return nil, false
 		}
