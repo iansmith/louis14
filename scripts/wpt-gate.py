@@ -16,7 +16,7 @@ usage: wpt-gate.py [--base-tree DIR] [--wptfyi DIR] [--out DIR] <tree> <section>
 
 Exit status:
   0  no new failure, or only on tests Chrome fails (listed: say why in the PR)
-  1  a new failure on a test Chrome passes or wpt.fyi does not list, which also fails alone;
+  1  a new failure on a test Chrome passes or has no wpt.fyi result for, which also fails alone;
      or a test that passed at the merge-base and did not run on the branch
      A test that passed and is now listed in expected_failures.txt is a new failure. A failing
      test with no pass at the merge-base (added by the branch, or skipped before) is listed
@@ -43,7 +43,7 @@ MAX_RERUNS = 20
 VERDICT_TEXT = {  # by wptfyi.verdict()
     "chrome-fails": "Chrome fails it",
     "chrome-passes": "Chrome passes it",
-    "unknown": "not on wpt.fyi",
+    "unknown": "no Chrome result on wpt.fyi",
 }
 
 

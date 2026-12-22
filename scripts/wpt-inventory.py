@@ -10,12 +10,13 @@ directories use. <wptfyi-dir> is the wpt.fyi cache (see wptfyi.py).
 Disposition: Chrome fails the test → skip-chrome-fails; otherwise todo. A previous
 inventory's ticketed:<LOU-N> is carried over while the test fails, and its fixed:<PR> once the
 test passes. A previously failing test that the sweep did not see pass (skipped, removed, or
-run as an expected failure) keeps its disposition and is marked NOT-PASSING. The work is done when no test is todo or ticketed. The
-sweep must cover every section of the previous inventory.
+run as an expected failure) is marked NOT-PASSING; it keeps its disposition, except that a todo
+or skip-chrome-fails is judged again when wpt.fyi has a Chrome result. The work is done when no
+test is todo or ticketed. The sweep must cover every section of the previous inventory.
 
 Tests listed in pkg/visualtest/expected_failures.txt (XFAIL) are included, and the manifest is
 audited: an entry is reported when Chrome now passes the test, when wpt.fyi has no
-result for it, or when the sweep never ran it (which needs the -out.txt files).
+Chrome result for it, or when the sweep never ran it (which needs the -out.txt files).
 """
 import argparse
 import glob
@@ -48,7 +49,7 @@ XFAIL_MANIFEST = os.path.join(
 # What is wrong with a manifest entry: a wptfyi.verdict() other than chrome-fails, or never-ran.
 XFAIL_PROBLEMS = {
     "chrome-passes": "Chrome passes it: remove the entry and fix the test",
-    "unknown": "no wpt.fyi result: check that the test still exists upstream, or that "
+    "unknown": "no Chrome result on wpt.fyi: check that the test still exists upstream, or that "
                "wptfyi.MOVED_UPSTREAM covers its move to another section",
     "never-ran": "the sweep never ran it: no such reftest in the corpus",
 }
@@ -78,6 +79,11 @@ def audit_xfail(xfail, fyi, sweep, label):
     return problems
 
 
+def disposition(chrome):
+    """The disposition of a test that does not pass and has no ticket, by Chrome's result."""
+    return "skip-chrome-fails" if wptfyi.verdict(chrome) == "chrome-fails" else "todo"
+
+
 def build(base, fyi, prev_inventory, xfail, label="base"):
     """Return the inventory for the sweep in `base`; `prev_inventory` may be None."""
     prev_inventory = prev_inventory or {"sections": {}, "tests": []}
@@ -102,7 +108,7 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
         todo = skip = 0
         for t in sorted(louis):
             path, chrome = wptfyi.lookup(fyi, sec, t)
-            disp = "skip-chrome-fails" if wptfyi.verdict(chrome) == "chrome-fails" else "todo"
+            disp = disposition(chrome)
             p = prev.get((sec, t))
             if p and p["disposition"].startswith("ticketed") and disp == "todo":
                 disp = p["disposition"]
@@ -137,6 +143,10 @@ def build(base, fyi, prev_inventory, xfail, label="base"):
             not_passing = ran.get(wptsweep.subtest(sec, test)) != "PASS"
         if not_passing:
             p = dict(p, louis14="NOT-PASSING")
+            path, chrome = wptfyi.lookup(fyi, sec, test)
+            # Without a Chrome result (the test may be gone upstream) the old judgement stands.
+            if chrome and p["disposition"] in ("todo", "skip-chrome-fails"):
+                p.update(wpt_path=path, chrome=chrome, disposition=disposition(chrome))
         else:
             p = dict(p, louis14="PASS")
             if not p["disposition"].startswith(("fixed", "false-pass")):
@@ -165,7 +175,7 @@ def report(inventory):
     not_passing = [t for t in inventory["tests"] if t["louis14"] == "NOT-PASSING"]
     if not_passing:
         print("not failing, but not seen passing either (skipped, removed, or an expected failure "
-              f"when the sweep ran); disposition kept: {len(not_passing)}")
+              f"when the sweep ran): {len(not_passing)}")
         for t in not_passing:
             print(f"  {t['section']}/{t['test']}: {t['disposition']}")
     if inventory["xfail_audit"]:

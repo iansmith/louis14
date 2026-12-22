@@ -57,12 +57,13 @@ def unexpected_pass_line(section, test):
     return f'    x_test.go:1: UNEXPECTED PASS: "{section}/{test}" is listed in expected_failures.txt but now passes'
 
 
-def write_fyi(fyi_dir, section, results):
-    """results: {test path inside the section: (chrome status, edge status)}."""
+def write_fyi(fyi_dir, section, results, browsers=("chrome", "edge")):
+    """results: {test path inside the section: a status for each of the browsers}."""
     rows = [{"test": wptfyi.wpt_path(section, test),
              "legacy_status": [{"passes": 0, "total": 0, "status": s} for s in statuses]}
             for test, statuses in results.items()]
-    write(os.path.join(fyi_dir, wptfyi.cache_name(section) + ".json"), json.dumps({"results": rows}))
+    write(os.path.join(fyi_dir, wptfyi.cache_name(section) + ".json"), json.dumps(
+        {"runs": [{"browser_name": b} for b in browsers], "results": rows}))
 
 
 class WptFyi(unittest.TestCase):
@@ -84,6 +85,17 @@ class WptFyi(unittest.TestCase):
                                         "no-chrome.html": (FYI_NONE, FYI_PASS)})
             want = {"edge-fails.html": "PASS", "edge-passes.html": "FAIL:F", "no-chrome.html": None}
             self.assertEqual({t: wptfyi.lookup(fyi, "css-grid", t)[1] for t in want}, want)
+
+    def test_chromes_column_is_found_by_its_run(self):
+        with tempfile.TemporaryDirectory() as fyi:
+            write_fyi(fyi, "css-grid", {"edge-fails.html": (FYI_FAIL, FYI_PASS)}, browsers=("edge", "chrome"))
+            self.assertEqual(wptfyi.lookup(fyi, "css-grid", "edge-fails.html")[1], "PASS")
+
+    def test_a_cache_without_a_chrome_run_is_an_error(self):
+        with tempfile.TemporaryDirectory() as fyi:
+            write_fyi(fyi, "css-grid", {"a.html": (FYI_FAIL,)}, browsers=("edge",))
+            with self.assertRaises(wptfyi.CacheError):
+                wptfyi.check(fyi, ["css-grid"])
 
     def test_a_test_upstream_moved_is_found_in_its_new_section(self):
         # Upstream moved the text-overflow tests from css-ui to css-overflow; the corpus keeps
@@ -238,6 +250,16 @@ class XfailAudit(unittest.TestCase):
         prev = self.previous({"skipped.html": ("NOT-PASSING", "ticketed:LOU-7")})
         inv = inventory.build(self.sweep, self.fyi, prev, [], "base")
         self.assertEqual([(t["louis14"], t["disposition"]) for t in inv["tests"]], [("NOT-PASSING", "ticketed:LOU-7")])
+
+    def test_a_not_passing_row_without_a_ticket_is_judged_again(self):
+        prev = self.previous({"edge-fails.html": ("FAIL", "skip-chrome-fails"), "chrome-fails.html": ("FAIL", "todo"),
+                              "gone-upstream.html": ("NOT-PASSING", "skip-chrome-fails")})
+        write_lines(os.path.join(self.sweep, "css-ruby-base-out.txt"), [])
+        inv = inventory.build(self.sweep, self.fyi, prev, [], "base")
+        self.assertEqual({t["test"]: (t["louis14"], t["disposition"]) for t in inv["tests"]},
+                         {"edge-fails.html": ("NOT-PASSING", "todo"),
+                          "chrome-fails.html": ("NOT-PASSING", "skip-chrome-fails"),
+                          "gone-upstream.html": ("NOT-PASSING", "skip-chrome-fails")})
 
     def test_rows_of_a_section_no_longer_swept_are_dropped(self):
         prev = self.previous({})

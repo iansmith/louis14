@@ -3,9 +3,10 @@
 The cache is a directory with one <section>.json per section (CSS2.json for css2), each the
 response of
   https://wpt.fyi/api/search?run_ids=<chrome-stable>&q=/css/<section>/
-Any runs after Chrome's in run_ids are ignored: louis14's reference is Chrome alone.
+Each file must hold a Chrome run; other browsers' runs are ignored, as louis14's reference is
+Chrome alone.
 It also needs a file for every section MOVED_UPSTREAM names, which the corpus may not have;
-check() tells whether it has them.
+check() verifies both.
 """
 import functools
 import json
@@ -37,16 +38,19 @@ MOVED_UPSTREAM = {
 
 
 class CacheError(Exception):
-    """The cache lacks the file of a section MOVED_UPSTREAM names."""
+    """The cache lacks the file of a section MOVED_UPSTREAM names, or a file has no Chrome run."""
 
 
 def check(fyi_dir, sections):
     """Raise CacheError unless the cache can answer lookup() for every one of the sections."""
     for section in sections:
+        load(fyi_dir, section)
         moved_to, _ = MOVED_UPSTREAM.get(section, (None, None))
-        if moved_to and not os.path.exists(_cache_file(fyi_dir, moved_to)):
-            raise CacheError(f"{fyi_dir} has no {cache_name(moved_to)}.json, the section upstream "
-                             f"moved tests of {section} to; fetch it like the other sections")
+        if moved_to:
+            if not os.path.exists(_cache_file(fyi_dir, moved_to)):
+                raise CacheError(f"{fyi_dir} has no {cache_name(moved_to)}.json, the section upstream "
+                                 f"moved tests of {section} to; fetch it like the other sections")
+            load(fyi_dir, moved_to)
 
 
 def _status(legacy):
@@ -62,20 +66,25 @@ def _status(legacy):
 def load(fyi_dir, section):
     """Return {wpt path: Chrome's result} for a section; empty when the cache has no file for it.
 
-    A result is "PASS", "FAIL:<wpt.fyi status>", or None when Chrome has none.
+    A result is "PASS", "FAIL:<wpt.fyi status>", or None when Chrome has none. Raises CacheError.
     """
     path = _cache_file(fyi_dir, section)
     if not os.path.exists(path):
         return {}
     with open(path) as f:
-        return {r["test"]: _status(r["legacy_status"][0]) for r in json.load(f)["results"]}
+        response = json.load(f)
+    browsers = [run["browser_name"] for run in response["runs"]]
+    if "chrome" not in browsers:
+        raise CacheError(f"{path} has no Chrome run")
+    chrome = browsers.index("chrome")  # legacy_status is in the order of runs
+    return {r["test"]: _status(r["legacy_status"][chrome]) for r in response["results"]}
 
 
 def lookup(fyi_dir, section, fail_line):
     """Return (wpt.fyi path, Chrome's result) for a fail-list entry; the result is None without one.
 
     A test upstream moved (MOVED_UPSTREAM) that has no result in its own section takes that of
-    the section it went to. Raises CacheError when the cache has no file for that section.
+    the section it went to. Raises CacheError.
     """
     path = wpt_path(section, fail_line)
     result = load(fyi_dir, section).get(path)
