@@ -6716,8 +6716,9 @@ func (r *Renderer) drawTextShadows(layer *PaintLayer, text string, box *layout.B
 // drawBlurredTextShadow renders a single text shadow with Gaussian-like blur
 // by drawing text into an offscreen buffer, applying box blur, then compositing.
 func (r *Renderer) drawBlurredTextShadow(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64, shadow css.TextShadow) {
-	// Measure text to determine buffer size.
-	textWidth := r.measureSegmentAdvance(text, fontID, layer)
+	// Measure text to determine buffer size: up to the end of the last
+	// glyph, which a negative letter-spacing after it does not cut.
+	textWidth := r.measureSegmentVisualWidth(text, fontID, layer)
 	metrics := r.dc.GetFontMetrics(fontID)
 	textHeight := float64(metrics.Ascent-metrics.Descent) / 64.0
 

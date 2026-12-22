@@ -541,6 +541,8 @@ func (t *SVGText) Layout(measurer SVGTextMeasurer) {
 		f := &t.Fragments[i]
 		f.InlineSize = measurer.Advance(f.Text, f.Style)
 		f.Ascent, f.Descent = measurer.FontHeight(f.Style)
+		// The algorithm does not write to a fragment without text.
+		f.LengthAdjustScale = 1
 	}
 	t.box = NewSvgTextLayoutAlgorithm(t.nodeData).Layout(t.Fragments)
 }

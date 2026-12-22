@@ -186,10 +186,10 @@ func camelCaseAttribute(elt ElementAdapter, name string) (string, bool) {
 // startIndex, and whether elt has a valid textLength: the attribute is a
 // length above 0. Mirrors HasValidTextLength (:215-230); an attribute that
 // does not parse is the 0 Blink's SVGLength holds then. textLength is a
-// length along the width (svg/svg_text_content_element.cc:44-49), and
-// lengthAdjust is spacing unless it is exactly spacingAndGlyphs (:88-94 of
-// that file; SVGEnumeration::SetValueAsString,
-// svg/svg_enumeration.cc:51-59).
+// length along the width (SVGAnimatedTextLength,
+// svg/svg_text_content_element.cc:66-72), and lengthAdjust is spacing
+// unless it is exactly spacingAndGlyphs (:90-94 of that file;
+// SVGEnumeration::SetValueAsString, svg/svg_enumeration.cc:51-59).
 func (b *SvgTextLayoutAttributesBuilder) textLengthContext(elt ElementAdapter, style *css.Style, startIndex int) (svgTextLengthContext, bool) {
 	value, ok := camelCaseAttribute(elt, "textLength")
 	if !ok {

@@ -21,7 +21,7 @@ func wantLengthAdjust(t *testing.T, text *SVGText, index int, inlineSize, scale 
 // character (LineBreaker::ShouldCreateNewSvgSegment, layout/inline/
 // line_breaker.cc:1581-1601) and spreads the difference between the length
 // and the text's own advance over the gaps between them: 40 over two
-// (ResolveTextLength, :335-381).
+// (ResolveTextLength, :339-394).
 func TestSVGText_TextLengthSpacing(t *testing.T) {
 	text := layoutFakeText(t, fakeTextElement(map[string]string{"textLength": "70"}, fakeText("abc")),
 		wantFragment{"a", 0, 0}, wantFragment{"b", 30, 0}, wantFragment{"c", 60, 0})
@@ -37,7 +37,7 @@ func TestSVGText_TextLengthSpacingShrinks(t *testing.T) {
 
 // textLength on a <tspan> adjusts its characters only, and the rest of the
 // text chunk moves by the shift the loop ends with, one per-character
-// adjustment for each character of the range (:354-394).
+// adjustment for each character of the range (:373-412).
 func TestSVGText_TextLengthOnTSpan(t *testing.T) {
 	layoutFakeText(t, fakeTextElement(nil, fakeText("a"), fakeTSpan(map[string]string{"textLength": "40"}, fakeText("bc")), fakeText("d")),
 		wantFragment{"a", 0, 0}, wantFragment{"b", 10, 0}, wantFragment{"c", 40, 0}, wantFragment{"d", 70, 0})
@@ -56,7 +56,7 @@ func TestSVGText_TextLengthInvalid(t *testing.T) {
 }
 
 // lengthAdjust="spacingAndGlyphs" does not cut the text: the fragment is
-// scaled along the line to the length (:319-342), which is its inline size
+// scaled along the line to the length (:312-338), which is its inline size
 // then.
 func TestSVGText_TextLengthSpacingAndGlyphs(t *testing.T) {
 	text := layoutFakeText(t, fakeTextElement(map[string]string{"textLength": "60", "lengthAdjust": "spacingAndGlyphs"}, fakeText("abc")),
@@ -80,7 +80,7 @@ func TestSVGText_TextLengthSpacingAndGlyphsOnTSpan(t *testing.T) {
 
 // A <text> with textLength around a <tspan> with one: the <tspan> is
 // resolved first and counts as one character of the <text>'s, whose
-// difference goes to the gaps around it (:354-366, :386-389).
+// difference goes to the gaps around it (:343-353, :387-394).
 func TestSVGText_TextLengthNested(t *testing.T) {
 	tspan := fakeTSpan(map[string]string{"textLength": "30"}, fakeText("bc"))
 	// The <tspan>: b stays at 10, c moves by 10 to 30, and d by 20 to 50.

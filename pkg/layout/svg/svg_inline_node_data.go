@@ -11,7 +11,7 @@ type SvgResolvedCharacterData struct {
 }
 
 // SVGLengthAdjustType is the value of the lengthAdjust attribute. Mirrors
-// Blink's SVGLengthAdjustType (core/svg/svg_text_content_element.h:41-45 @
+// Blink's SVGLengthAdjustType (core/svg/svg_text_content_element.h:37-41 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without its unknown value,
 // which only the DOM interface gives.
 type SVGLengthAdjustType int

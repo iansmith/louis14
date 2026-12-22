@@ -63,10 +63,10 @@ func newSvgPerCharacterInfo(itemIndex int) svgPerCharacterInfo {
 //   - step 8, "Position on path" (:604-817), with
 //     IsFirstCharacterInTextPath (:215-220, :477-483) and the <textPath>
 //     scope of an anchored chunk (:517-529);
-//   - the vertical branches (:158-166, :283-285, :322-328, :371-377,
-//     :400-406, :453-455, :543-545, :559-561, :591-597, :845-853): the
+//   - the vertical branches (:158-166, :292-294, :322-329, :377-386,
+//     :405-411, :453-455, :543-545, :559-561, :591-597, :845-853): the
 //     painter draws SVG text along the x axis whatever its writing mode;
-//   - bidi reordering of the items (:124-128, :361-366): the fragments are
+//   - bidi reordering of the items (:124-128, :362-372): the fragments are
 //     in logical order.
 //
 // no Blink analog for the scaling factor (ScalingFactorAt, :887-891):
@@ -237,7 +237,7 @@ func (a *SvgTextLayoutAlgorithm) applyTextLengthAttribute() {
 // resolveTextLength moves the characters of textLengthRange so that they
 // take its textLength, and returns resolvedDescendantNodeStarts with the
 // range's start in place of those of the ranges inside it. Step 2 of
-// "Procedure: resolve text length". Mirrors ResolveTextLength (:263-423).
+// "Procedure: resolve text length". Mirrors ResolveTextLength (:261-423).
 func (a *SvgTextLayoutAlgorithm) resolveTextLength(textLengthRange SvgTextContentRange, resolvedDescendantNodeStarts []int) []int {
 	i, jPlus1 := textLengthRange.StartIndex, textLengthRange.EndIndex+1
 	textLength := textLengthRange.TextLength
@@ -317,7 +317,7 @@ func (a *SvgTextLayoutAlgorithm) resolveTextLength(textLengthRange SvgTextConten
 		}
 	}
 	// The characters up to the end of the text chunk move too, which the
-	// specification does not say and the major SVG engines do (:395-408).
+	// specification does not say and the major SVG engines do (:398-412).
 	for k := jPlus1; k < len(a.result) && !a.result[k].anchoredChunk; k++ {
 		a.result[k].x += shift
 	}
