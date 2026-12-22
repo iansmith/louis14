@@ -1,0 +1,136 @@
+package css
+
+import (
+	"fmt"
+	"maps"
+	"slices"
+	"testing"
+)
+
+// inheritedNonInitialValues gives each inherited property a value other
+// than its initial one, for a parent to hold.
+var inheritedNonInitialValues = map[string]string{
+	"accent-color":                "red",
+	"border-collapse":             "collapse",
+	"border-spacing":              "5px",
+	"caret-animation":             "manual",
+	"caret-color":                 "red",
+	"caret-shape":                 "bar",
+	"color":                       "red",
+	"color-interpolation-filters": "srgb",
+	"cursor":                      "pointer",
+	"direction":                   "rtl",
+	"empty-cells":                 "hide",
+	"font-size":                   "40px",
+	"font-synthesis-position":     "none",
+	"font-synthesis-small-caps":   "none",
+	"font-synthesis-style":        "none",
+	"font-synthesis-weight":       "none",
+	"hyphens":                     "auto",
+	"image-orientation":           "none",
+	"letter-spacing":              "3px",
+	"line-break":                  "strict",
+	"list-style-type":             "square",
+	"orphans":                     "5",
+	"overflow-wrap":               "anywhere",
+	"quotes":                      "none",
+	"ruby-overhang":               "none",
+	"ruby-position":               "under",
+	"tab-size":                    "4",
+	"text-combine-upright":        "all",
+	"text-decoration-skip-ink":    "none",
+	"text-decoration-skip-spaces": "all",
+	"text-emphasis-color":         "red",
+	"text-emphasis-position":      "under",
+	"text-emphasis-style":         "dot",
+	"text-indent":                 "10px",
+	"text-orientation":            "upright",
+	"text-shadow":                 "1px 1px red",
+	"text-transform":              "uppercase",
+	"visibility":                  "hidden",
+	"white-space":                 "pre",
+	"widows":                      "5",
+	"word-break":                  "break-all",
+	"word-spacing":                "3px",
+	"writing-mode":                "vertical-rl",
+
+	"-webkit-locale":          "'en'",
+	"-webkit-text-fill-color": "red",
+	"caption-side":            "bottom",
+	"color-scheme":            "dark",
+	"fill":                    "red",
+	"fill-opacity":            "0.5",
+	"fill-rule":               "evenodd",
+	"font-family":             "serif",
+	"font-feature-settings":   "'liga' 0",
+	"font-kerning":            "none",
+	"font-optical-sizing":     "none",
+	"font-size-adjust":        "0.5",
+	"font-stretch":            "condensed",
+	"font-style":              "italic",
+	"font-variant-alternates": "historical-forms",
+	"font-variant-caps":       "small-caps",
+	"font-variant-east-asian": "jis78",
+	"font-variant-ligatures":  "none",
+	"font-variant-numeric":    "tabular-nums",
+	"font-variant-position":   "sub",
+	"font-weight":             "bold",
+	"image-rendering":         "pixelated",
+	"line-height":             "3",
+	"list-style-image":        "url(a.png)",
+	"list-style-position":     "inside",
+	"ruby-align":              "center",
+	"scrollbar-color":         "red blue",
+	"shape-rendering":         "crispedges",
+	"stroke":                  "red",
+	"stroke-dasharray":        "5",
+	"stroke-dashoffset":       "5",
+	"stroke-linecap":          "round",
+	"stroke-linejoin":         "round",
+	"stroke-miterlimit":       "2",
+	"stroke-opacity":          "0.5",
+	"stroke-width":            "3px",
+	"text-align":              "end",
+	"text-align-last":         "end",
+	"text-anchor":             "middle",
+	"text-underline-offset":   "2px",
+	"text-underline-position": "under",
+	"text-wrap":               "nowrap",
+	"word-wrap":               "break-word",
+}
+
+// `initial` on an inherited property gives the element the property's
+// initial value, not the parent's: StyleBuilder::ApplyProperty applies a
+// CSSInitialValue with ApplyInitial and only a CSSInheritedValue with
+// ApplyInherit (core/css/resolver/style_builder.cc:179-202 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The same holds when a var()
+// yields the keyword, which StyleCascade::Resolve substitutes before it asks
+// for the keyword (core/css/resolver/style_cascade.cc:1174-1207 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The value wanted is the one
+// nonDefaultInitialValues stores for the property, which this test does not
+// check against the specification.
+func TestInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
+	for _, declared := range []string{"initial", "var(--u, initial)"} {
+		for _, prop := range slices.Sorted(maps.Keys(inheritableProperties)) {
+			t.Run(prop+": "+declared, func(t *testing.T) {
+				parentValue, ok := inheritedNonInitialValues[prop]
+				if !ok {
+					t.Fatalf("inheritedNonInitialValues has no value for the inherited property %s", prop)
+				}
+				styles := cascadeHTML(t, fmt.Sprintf(
+					`<div id="parent" style="%s: %s"><p id="child" style="%s: %s">a</p><p id="plain">b</p></div>`,
+					prop, parentValue, prop, declared), nil)
+				value := func(id string) string {
+					v, _ := styleByID(t, styles, id).Get(prop)
+					return v
+				}
+				if inherited, parent := value("plain"), value("parent"); inherited == "" || inherited != parent {
+					t.Fatalf("an undeclared %s = %q beside the parent's %q: the property is not inherited as declared", prop, inherited, parent)
+				}
+				if got, want := value("child"), nonDefaultInitialValues[prop]; got != want || want == "" {
+					t.Errorf("%s: %s under a parent with %s computes to %q, want the initial value %q", prop, declared, parentValue, got, want)
+				}
+			})
+		}
+	}
+}
