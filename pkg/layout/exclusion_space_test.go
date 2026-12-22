@@ -543,17 +543,29 @@ func TestExclusionSpace_FindLocalFloatOffsets_Collapsed(t *testing.T) {
 	}
 }
 
+// floatSpec is a float of the given size, with more properties if any.
+func floatSpec(id, side, width, height string, more ...string) marginSpec {
+	return ms(id, append(props("float", side, "width", width, "height", height), more...))
+}
+
+// flowRootSpec is a flow-root of the given size, with more properties if any.
+func flowRootSpec(id, width, height string, more ...string) marginSpec {
+	return ms(id, append(props("display", "flow-root", "width", width, "height", height), more...))
+}
+
+// checkBoxesInContainer lays boxes out in a flow-root container and compares
+// their border boxes, relative to the container, with Chrome 158's.
+func checkBoxesInContainer(t *testing.T, direction, width string, boxes []marginSpec, want map[string][]fragRect) {
+	t.Helper()
+	fragment, ids := layoutInFlowRoot(t, ms("container",
+		props("display", "flow-root", "direction", direction, "width", width), boxes...))
+	checkRectsFrom(t, borderBoxRectsByID(fragment, ids), want, "Chrome 158")
+}
+
 // Floats and new formatting contexts in containers narrower than they are.
-// The border boxes, relative to the container, are Chrome 158's.
 func TestBlockLayout_BoxesWiderThanContainer(t *testing.T) {
-	float := func(id, side, width, height string) marginSpec {
-		return ms(id, props("float", side, "width", width, "height", height))
-	}
-	flowRoot := func(id, width, height string) marginSpec {
-		return ms(id, props("display", "flow-root", "width", width, "height", height))
-	}
-	left := func(id string) marginSpec { return float(id, "left", "10px", "20px") }
-	right := func(id string) marginSpec { return float(id, "right", "10px", "20px") }
+	left := func(id string) marginSpec { return floatSpec(id, "left", "10px", "20px") }
+	right := func(id string) marginSpec { return floatSpec(id, "right", "10px", "20px") }
 	for _, tt := range []struct {
 		name, direction, width string
 		boxes                  []marginSpec
@@ -569,27 +581,118 @@ func TestBlockLayout_BoxesWiderThanContainer(t *testing.T) {
 			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{-10, 20, 10, 20}}, "c": {{-10, 40, 10, 20}}}},
 		{"floats on both sides", "ltr", "0", []marginSpec{right("a"), left("b"), left("c"), right("d")},
 			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{0, 0, 10, 20}}, "c": {{0, 20, 10, 20}}, "d": {{-10, 40, 10, 20}}}},
-		{"flow-root after a left float", "ltr", "0", []marginSpec{left("a"), flowRoot("b", "10px", "30px")},
+		{"flow-root after a left float", "ltr", "0", []marginSpec{left("a"), flowRootSpec("b", "10px", "30px")},
 			map[string][]fragRect{"a": {{0, 0, 10, 20}}, "b": {{0, 20, 10, 30}}}},
-		{"flow-root after a right float", "ltr", "0", []marginSpec{right("a"), flowRoot("b", "10px", "30px")},
+		{"flow-root after a right float", "ltr", "0", []marginSpec{right("a"), flowRootSpec("b", "10px", "30px")},
 			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{0, 0, 10, 30}}}},
-		{"zero-width flow-root after a left float", "ltr", "0", []marginSpec{left("a"), flowRoot("b", "0", "30px")},
+		{"zero-width flow-root after a left float", "ltr", "0", []marginSpec{left("a"), flowRootSpec("b", "0", "30px")},
 			map[string][]fragRect{"a": {{0, 0, 10, 20}}, "b": {{10, 0, 0, 30}}}},
-		{"zero-width flow-root after crossed floats", "ltr", "0", []marginSpec{right("a"), left("b"), flowRoot("c", "0", "30px")},
+		{"zero-width flow-root after crossed floats", "ltr", "0", []marginSpec{right("a"), left("b"), flowRootSpec("c", "0", "30px")},
 			map[string][]fragRect{"a": {{-10, 0, 10, 20}}, "b": {{0, 0, 10, 20}}, "c": {{0, 20, 0, 30}}}},
-		{"left then right float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), float("b", "right", "150px", "20px")},
+		{"left then right float", "ltr", "100px", []marginSpec{floatSpec("a", "left", "150px", "20px"), floatSpec("b", "right", "150px", "20px")},
 			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{-50, 20, 150, 20}}}},
-		{"zero-width right float after a left float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), float("b", "right", "0", "20px")},
+		{"zero-width right float after a left float", "ltr", "100px", []marginSpec{floatSpec("a", "left", "150px", "20px"), floatSpec("b", "right", "0", "20px")},
 			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{150, 0, 0, 20}}}},
-		{"float after a zero-width float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), float("b", "left", "0", "50px"), float("c", "left", "80px", "30px")},
+		{"float after a zero-width float", "ltr", "100px", []marginSpec{floatSpec("a", "left", "150px", "20px"), floatSpec("b", "left", "0", "50px"), floatSpec("c", "left", "80px", "30px")},
 			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{150, 0, 0, 50}}, "c": {{0, 20, 80, 30}}}},
-		{"zero-width flow-root after a left float", "ltr", "100px", []marginSpec{float("a", "left", "150px", "20px"), flowRoot("b", "0", "30px")},
+		{"zero-width flow-root after a left float", "ltr", "100px", []marginSpec{floatSpec("a", "left", "150px", "20px"), flowRootSpec("b", "0", "30px")},
 			map[string][]fragRect{"a": {{0, 0, 150, 20}}, "b": {{150, 0, 0, 30}}}},
 	} {
 		t.Run(tt.direction+" "+tt.width+" "+tt.name, func(t *testing.T) {
-			fragment, ids := layoutInFlowRoot(t, ms("container",
-				props("display", "flow-root", "direction", tt.direction, "width", tt.width), tt.boxes...))
-			checkRectsFrom(t, borderBoxRectsByID(fragment, ids), tt.want, "Chrome 158")
+			checkBoxesInContainer(t, tt.direction, tt.width, tt.boxes, tt.want)
+		})
+	}
+}
+
+// Which layout opportunity a float or a new formatting context goes to, and
+// where in it: the border box of "box". TestNewFC_DroppedBelowFloat has the
+// cases for block margins and columns.
+func TestBlockLayout_LayoutOpportunities(t *testing.T) {
+	for _, tt := range []struct {
+		name, direction, width string
+		boxes                  []marginSpec
+		want                   fragRect
+	}{
+		// A float goes no higher than any float before it, in whichever block
+		// that one is (FindLayoutOpportunityForFloat and LastFloatBlockStart,
+		// floats_utils.cc:31-61 @ feb46ee808ab, :31-60 @ a9f50e522efa).
+		{"zero-width float not above one that dropped", "ltr", "40px", []marginSpec{floatSpec("", "right", "100px", "50px"), floatSpec("", "left", "30px", "50px"), floatSpec("box", "left", "0px", "10px")},
+			fragRect{30, 50, 0, 10}},
+		{"float with a negative margin not above an earlier one", "ltr", "100px", []marginSpec{floatSpec("", "left", "150px", "20px"), floatSpec("", "left", "30px", "20px"), floatSpec("box", "left", "10px", "10px", "margin-left", "-10px")},
+			fragRect{20, 20, 10, 10}},
+		{"nested float not above the floats before its block", "ltr", "100px", []marginSpec{floatSpec("", "left", "60px", "20px"), floatSpec("", "left", "150px", "50px"), floatSpec("", "right", "0px", "10px"), ms("", props("margin-left", "60px", "width", "40px"), floatSpec("box", "right", "150px", "10px"))},
+			fragRect{-50, 70, 150, 10}},
+		{"float not above one in an earlier block", "ltr", "100px", []marginSpec{ms("", nil, floatSpec("", "left", "60px", "20px"), floatSpec("", "left", "60px", "50px")), floatSpec("box", "left", "10px", "10px")},
+			fragRect{60, 20, 10, 10}},
+		{"float beside floats further down", "ltr", "100px", []marginSpec{floatSpec("", "left", "60px", "20px"), floatSpec("", "left", "80px", "50px"), floatSpec("box", "left", "0px", "60px")},
+			fragRect{80, 20, 0, 60}},
+		// A new formatting context's margins are measured from the content box,
+		// not from the floats, and its border box stays between the floats
+		// (BlockLayoutAlgorithm::LayoutNewFormattingContext,
+		// block_layout_algorithm.cc:2152-2161 and :2260-2273 @ feb46ee808ab,
+		// :2135-2144 and :2243-2256 @ a9f50e522efa).
+		{"flow-root pulled in by a margin-right, below a left float", "ltr", "100px", []marginSpec{floatSpec("", "left", "150px", "20px"), flowRootSpec("box", "50px", "30px", "margin-right", "-50px")},
+			fragRect{0, 20, 50, 30}},
+		{"flow-root pulled in by a margin-left, below a left float", "ltr", "100px", []marginSpec{floatSpec("", "left", "150px", "20px"), flowRootSpec("box", "50px", "30px", "margin-left", "-60px")},
+			fragRect{-60, 20, 50, 30}},
+		{"flow-root pulled in by a margin-right, below a right float", "ltr", "100px", []marginSpec{floatSpec("", "right", "150px", "20px"), flowRootSpec("box", "50px", "30px", "margin-right", "-50px")},
+			fragRect{0, 20, 50, 30}},
+		{"flow-root pulled in by a margin-left, below a right float", "rtl", "100px", []marginSpec{floatSpec("", "right", "150px", "20px"), flowRootSpec("box", "50px", "30px", "margin-left", "-50px")},
+			fragRect{50, 20, 50, 30}},
+		{"auto-width flow-root widened by its margin, below a left float", "ltr", "100px", []marginSpec{floatSpec("", "left", "150px", "20px"), flowRootSpec("box", "auto", "30px", "margin-left", "-20px")},
+			fragRect{-20, 20, 120, 30}},
+		{"negative margin does not fit a flow-root beside a float that fills the container", "ltr", "100px", []marginSpec{floatSpec("", "left", "100px", "20px"), flowRootSpec("box", "50px", "30px", "margin-right", "-50px")},
+			fragRect{0, 20, 50, 30}},
+		{"negative margin does not fit a flow-root beside a float in a zero-width container", "ltr", "0px", []marginSpec{floatSpec("", "left", "10px", "20px"), flowRootSpec("box", "10px", "30px", "margin-right", "-10px")},
+			fragRect{0, 20, 10, 30}},
+		{"zero-width flow-root with a margin beside a float", "ltr", "100px", []marginSpec{floatSpec("", "left", "150px", "20px"), flowRootSpec("box", "0px", "30px", "margin-left", "5px")},
+			fragRect{150, 0, 0, 30}},
+		{"zero-width flow-root with a margin beside a float", "rtl", "100px", []marginSpec{floatSpec("", "right", "150px", "20px"), flowRootSpec("box", "0px", "30px", "margin-right", "5px")},
+			fragRect{-50, 0, 0, 30}},
+		{"margin reaches past a float", "ltr", "100px", []marginSpec{floatSpec("", "left", "20px", "50px"), flowRootSpec("box", "auto", "30px", "margin-left", "30px")},
+			fragRect{30, 0, 70, 30}},
+		{"negative margin does not reach into a float", "ltr", "100px", []marginSpec{floatSpec("", "left", "30px", "50px"), flowRootSpec("box", "auto", "30px", "margin-left", "-20px")},
+			fragRect{30, 0, 70, 30}},
+		// Its auto margins share the space it was laid out in (:2226-2258 @
+		// feb46ee808ab, :2209-2241 @ a9f50e522efa).
+		{"auto margins beside a float", "ltr", "100px", []marginSpec{floatSpec("", "left", "20px", "50px"), flowRootSpec("box", "40px", "30px", "margin-left", "auto", "margin-right", "auto")},
+			fragRect{40, 0, 40, 30}},
+		{"auto margins and a fixed one beside a float", "ltr", "100px", []marginSpec{floatSpec("", "right", "20px", "50px"), flowRootSpec("box", "40px", "30px", "margin-left", "auto", "margin-right", "10px")},
+			fragRect{40, 0, 40, 30}},
+		{"auto margins below a float", "ltr", "100px", []marginSpec{floatSpec("", "left", "80px", "20px"), flowRootSpec("box", "40px", "30px", "margin-left", "auto", "margin-right", "auto")},
+			fragRect{30, 20, 40, 30}},
+		// It goes to the first opportunity it fits, also in height (:2197 @
+		// feb46ee808ab, :2180 @ a9f50e522efa).
+		{"auto-width flow-root below crossed floats", "ltr", "40px", []marginSpec{floatSpec("", "left", "60px", "50px"), floatSpec("", "right", "30px", "50px"), flowRootSpec("box", "auto", "20px")},
+			fragRect{0, 50, 10, 20}},
+		{"auto-width flow-root below crossed floats, right one first", "ltr", "40px", []marginSpec{floatSpec("", "right", "60px", "50px"), floatSpec("", "left", "30px", "50px"), flowRootSpec("box", "auto", "20px")},
+			fragRect{30, 50, 10, 20}},
+		{"auto-width flow-root below crossed floats", "rtl", "40px", []marginSpec{floatSpec("", "right", "60px", "50px"), floatSpec("", "left", "30px", "50px"), flowRootSpec("box", "auto", "20px")},
+			fragRect{30, 50, 10, 20}},
+		{"zero-width flow-root beside floats further down", "ltr", "100px", []marginSpec{floatSpec("", "left", "60px", "20px"), floatSpec("", "left", "150px", "50px"), flowRootSpec("box", "0px", "60px")},
+			fragRect{150, 0, 0, 60}},
+		{"flow-root exactly filling the space beside floats further down", "ltr", "100px", []marginSpec{floatSpec("", "left", "60px", "20px"), floatSpec("", "left", "80px", "50px"), flowRootSpec("box", "20px", "60px")},
+			fragRect{80, 0, 20, 60}},
+		{"auto-width flow-root narrows beside a float further down", "ltr", "100px", []marginSpec{floatSpec("", "left", "20px", "20px"), floatSpec("", "left", "60px", "50px", "clear", "left"), flowRootSpec("box", "auto", "60px")},
+			fragRect{60, 0, 40, 60}},
+		// A margin box of negative height takes no space (CreateExclusionArea,
+		// floats_utils.cc:161-166 @ feb46ee808ab, :155-160 @ a9f50e522efa).
+		{"auto-width flow-root after a float with a negative-height margin box", "ltr", "100px", []marginSpec{floatSpec("", "left", "100px", "20px", "margin-right", "-30px"), floatSpec("", "right", "150px", "20px", "margin-bottom", "-30px"), flowRootSpec("box", "auto", "60px")},
+			fragRect{0, 20, 100, 60}},
+		// Floats that meet further down close off the space above them
+		// (is_closed_off in DerivedGeometry::Add, exclusion_space.cc:569-589 @
+		// feb46ee808ab, :551-571 @ a9f50e522efa).
+		{"space closed off by a float past it", "ltr", "0px", []marginSpec{floatSpec("", "left", "20px", "50px"), floatSpec("", "right", "60px", "10px"), ms("", props("margin-left", "20px", "width", "40px"), flowRootSpec("box", "10px", "0px", "margin-left", "5px"))},
+			fragRect{25, 60, 10, 0}},
+		{"space closed off by a float past it", "rtl", "0px", []marginSpec{floatSpec("", "right", "20px", "50px"), floatSpec("", "left", "60px", "10px"), ms("", props("direction", "rtl", "margin-right", "20px", "width", "40px"), flowRootSpec("box", "10px", "0px", "margin-right", "5px"))},
+			fragRect{-35, 60, 10, 0}},
+		{"space beside floats further down closed off by a float past it", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "30px"), ms("", props("margin-left", "20px", "width", "10px"), floatSpec("", "left", "30px", "60px"), floatSpec("", "right", "60px", "60px")), flowRootSpec("box", "20px", "50px")},
+			fragRect{0, 150, 20, 50}},
+		{"space kept above a float that overlaps it", "ltr", "100px", []marginSpec{floatSpec("", "right", "100px", "50px"), floatSpec("", "left", "10px", "50px"), floatSpec("", "left", "20px", "30px"), flowRootSpec("box", "auto", "0px")},
+			fragRect{0, 0, 0, 0}},
+	} {
+		t.Run(tt.direction+" "+tt.width+" "+tt.name, func(t *testing.T) {
+			checkBoxesInContainer(t, tt.direction, tt.width, tt.boxes, map[string][]fragRect{"box": {tt.want}})
 		})
 	}
 }
