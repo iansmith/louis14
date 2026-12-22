@@ -958,21 +958,31 @@ func namesCSSWideKeyword(value string) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func computedSubstitutionLookup(style, parent *Style) *Style {
 	lookup := substitutionLookup(style, parent)
-	var keywords map[string]string
-	for p, v := range style.Properties {
-		if !strings.HasPrefix(p, "--") || !containsVarFunction(v) {
-			continue
+	// A custom property is resolved after those its var() refers to, so
+	// that only its own keyword is its keyword; marked done first, a cycle
+	// does not recurse.
+	var done map[string]bool
+	var resolve func(p string)
+	resolve = func(p string) {
+		v, ok := style.Properties[p]
+		if !ok || done[p] || !strings.HasPrefix(p, "--") || !containsVarFunction(v) {
+			return
 		}
-		if resolved, failed := lookup.substituteVarAndEnv(v); !failed {
-			if keyword, wide := cssWideKeyword(resolved); wide {
-				if keywords == nil {
-					keywords = make(map[string]string)
-				}
-				keywords[p] = keyword
-			}
+		if done == nil {
+			done = make(map[string]bool)
 		}
-	}
-	for p, keyword := range keywords {
+		done[p] = true
+		for _, name := range varReferenceNames(v) {
+			resolve(name)
+		}
+		resolved, failed := lookup.substituteVarAndEnv(v)
+		if failed {
+			return
+		}
+		keyword, wide := cssWideKeyword(resolved)
+		if !wide {
+			return
+		}
 		inherited, ok := "", false
 		if parent != nil && keyword != "initial" {
 			inherited, ok = parent.Properties[p]
@@ -982,6 +992,9 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 		} else {
 			delete(lookup.Properties, p)
 		}
+	}
+	for p := range style.Properties {
+		resolve(p)
 	}
 	return lookup
 }

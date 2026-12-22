@@ -3284,7 +3284,7 @@ var nonDefaultInitialValues = map[string]string{
 	// that parses to it @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so
 	// that `initial` sets every inherited property as
 	// StyleBuilder::ApplyProperty does with ApplyInitial
-	// (core/css/resolver/style_builder.cc:179-202 @ the same SHA) and the
+	// (core/css/resolver/style_builder.cc:104-130 @ the same SHA) and the
 	// inheritance pass leaves it. Each is the value its getter falls back
 	// to when the property is unset.
 	"accent-color":                "auto",          // :2002
@@ -3489,6 +3489,15 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 	// whether `--a: var(--b)` sees `--b: unset` raw or collapsed. Marking a
 	// property done before its references stops a cycle from recursing.
 	var done map[string]bool // custom properties already resolved
+	// inherits holds the custom properties left with `inherit` for their
+	// own keyword, and those whose var() read one.
+	var inherits map[string]bool
+	markInherits := func(prop string) {
+		if inherits == nil {
+			inherits = make(map[string]bool)
+		}
+		inherits[prop] = true
+	}
 	var resolve func(prop string)
 	resolve = func(prop string) {
 		val, ok := s.Properties[prop]
@@ -3550,10 +3559,13 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 			// A custom property's var() that yielded `inherit`: the
 			// keyword as if declared, for resolveInheritValues, and not
 			// the var() for a descendant to inherit. One that only read
-			// the `inherit` an `unset` custom property is left with here
+			// the `inherit` another custom property is left with here
 			// keeps its var(), to read that property's inherited value.
-			if isCustom && namesCSSWideKeyword(val) {
-				s.Set(prop, "inherit")
+			if isCustom {
+				if !slices.ContainsFunc(varReferenceNames(val), func(name string) bool { return inherits[name] }) {
+					s.Set(prop, "inherit")
+				}
+				markInherits(prop)
 			}
 		case "unset":
 			if isCustom {
@@ -3563,6 +3575,7 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 				// the post-cascade custom-property inheritance copy in
 				// ApplyInheritedProperties) does the actual lookup.
 				s.Set(prop, "inherit")
+				markInherits(prop)
 				return
 			}
 			applyInitialOrUnset(s, prop, "unset")
