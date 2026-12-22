@@ -48,6 +48,7 @@ var textPropertyValid = map[string][][2]string{
 		{"calc(10px - 0.5em)", "-10px"},
 		{"each-line hanging calc(10px + 0.5em)", "30px hanging each-line"},
 		{"10px HANGING", "10px hanging"},
+		{"calc(1 * 10px) each-line", "10px each-line"},
 	},
 	"hyphenate-character": {
 		{"auto", "auto"}, {`"="`, `"="`}, {`"/-/"`, `"/-/"`},
@@ -354,6 +355,7 @@ func TestTextPropertiesWithSubstitutedFunctions(t *testing.T) {
 		"--v: 6; tab-size: env(x, var(--v))":                      {"tab-size", "6"},
 		"tab-size: env(x, bogus)":                                 {"tab-size", "3"},
 		"text-indent: calc(sibling-index() * 10px)":               {"text-indent", "20px"},
+		"text-indent: calc(sibling-index() * 10px) hanging":       {"text-indent", "20px hanging"},
 		"tab-size: sibling-count()":                               {"tab-size", "2"},
 		"--w: 5px; text-indent: calc(var(--w) * sibling-index())": {"text-indent", "10px"},
 		"text-indent: sibling-index()":                            {"text-indent", "7px"},
