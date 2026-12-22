@@ -89,9 +89,7 @@ func TestMatchesSelector_TypelessTopLevelCompoundTakesDefaultNamespace(t *testin
 // compound `.a` ignores the XHTML default namespace and so matches the SVG
 // element. :nth-child(of) sets no resist of its own (ConsumeNthChildOfSelectors,
 // :2226): at top level its `.a` keeps the default namespace, inside :is()
-// it inherits the resist. Rows avoid non-rightmost compounds inside :has(),
-// which louis14 does not yet match (matchesHas checks only the rightmost
-// compound of each relative argument).
+// it inherits the resist.
 func TestMatchesSelector_ResistDefaultNamespaceSites(t *testing.T) {
 	doc, err := html.Parse(svgContainerDoc)
 	if err != nil {
