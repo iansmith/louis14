@@ -429,7 +429,15 @@ func (es *ExclusionSpace) nextBlockStart(blockOffset float64) float64 {
 
 // IsEmpty returns true if there are no exclusions.
 func (es *ExclusionSpace) IsEmpty() bool {
-	return es == nil || len(es.exclusions) == 0
+	return es.count() == 0
+}
+
+// count returns the number of exclusions, 0 for a nil space.
+func (es *ExclusionSpace) count() int {
+	if es == nil {
+		return 0
+	}
+	return len(es.exclusions)
 }
 
 // OffsetBlockPosition returns a new ExclusionSpace with all exclusion block
@@ -441,12 +449,19 @@ func (es *ExclusionSpace) IsEmpty() bool {
 // at BFC block 20, calling OffsetBlockPosition(20) shifts the float to [-20, 0)
 // in the child's coordinates, so it no longer affects the child's content.
 func (es *ExclusionSpace) OffsetBlockPosition(delta float64) *ExclusionSpace {
-	if es == nil || delta == 0 {
+	return es.offsetAddedSince(nil, -delta)
+}
+
+// offsetAddedSince returns es with the exclusions added to it since earlier,
+// a space it grew from, moved down by offset: those of a block whose BFC
+// block-offset was only estimated when it placed them.
+func (es *ExclusionSpace) offsetAddedSince(earlier *ExclusionSpace, offset float64) *ExclusionSpace {
+	if es == nil || es == earlier || offset == 0 {
 		return es
 	}
 	newES := es.clone(0)
-	for i := range newES.exclusions {
-		newES.exclusions[i].BlockOffset -= delta
+	for i := earlier.count(); i < len(newES.exclusions); i++ {
+		newES.exclusions[i].BlockOffset += offset
 	}
 	return newES
 }
