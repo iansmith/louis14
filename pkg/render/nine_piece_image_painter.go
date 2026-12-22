@@ -1,13 +1,16 @@
 package render
 
 import (
+	"bytes"
+	"fmt"
 	"image"
 	"math"
+	"regexp"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/html"
 	"louis14/pkg/layout"
-	stdnet "louis14/std/net"
 )
 
 // calculateSpaceNeeded mirrors CalculateSpaceNeeded
@@ -60,68 +63,130 @@ func shouldTile(d NinePieceDrawInfo) bool {
 	return !(d.TileRule.Horizontal == css.StretchImageRule && d.TileRule.Vertical == css.StretchImageRule)
 }
 
-// ninePieceImageSource is a decoded border-image source: a raster image or a
-// generated (gradient) image rasterised at the border image area size.
+// ninePieceImageSource is the Image a border-image paints
+// (StyleImage::GetImage at the size StyleImage::ImageSize resolved).
 type ninePieceImageSource struct {
+	// img is nil or empty for a valid image with nothing to draw.
 	img image.Image
-	// unzoomedSize is the image's size in CSS px (louis14 has no zoom, so it
-	// equals the image's pixel size; Blink's slice_scale is then 1).
+	// unzoomedSize is that size, the units border-image-slice counts in
+	// (louis14 has no zoom). img's pixels may be that size rounded or capped;
+	// paintPieces' slice_scale carries the difference.
 	unzoomedSize geometry.SizeF
 }
 
 // paintNinePieceImage paints layer's border-image into rect (the border box)
 // and reports whether it did. Mirrors NinePieceImagePainter::Paint
-// (core/paint/nine_piece_image_painter.cc:180-244 @
+// (core/paint/nine_piece_image_painter.cc:184-243 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), called from
 // BoxPainterBase::PaintBorder (core/paint/box_painter_base.cc:1745-1775):
 // border-image ignores border-radius and replaces the box border.
 func (r *Renderer) paintNinePieceImage(layer *PaintLayer, rect layout.PhysicalRect) bool {
-	x, y, w, h := pixelSnap(rect.Offset.X, rect.Offset.Y, rect.Size.Width, rect.Size.Height)
 	box := layer.Box
 	borderWidths := [4]float64{box.Border.Top, box.Border.Right, box.Border.Bottom, box.Border.Left}
 	o := layer.BorderImage.ImageOutsets(borderWidths)
-	// ToPixelSnappedRect(rect_with_outsets).
-	area := image.Rect(int(math.Round(x-o[3])), int(math.Round(y-o[0])),
-		int(math.Round(x+w+o[1])), int(math.Round(y+h+o[2])))
+	// rect_with_outsets (:207-209): its unsnapped size is the default object
+	// size (:220), its snapped rect is where the pieces go (:151).
+	outsets := toLayoutStrut(css.BoxEdge{Top: o[0], Right: o[1], Bottom: o[2], Left: o[3]})
+	withOutsets := backgroundPaintRect(rect).ExpandEdges(outsets.Top, outsets.Right, outsets.Bottom, outsets.Left)
+	area := geometry.ToPixelSnappedRect(withOutsets)
 	if area.Empty() {
 		return true
 	}
 
-	src, ok := r.acquireNinePieceImageSource(layer, area.Dx(), area.Dy())
+	src, ok := r.acquireNinePieceImageSource(layer, withOutsets.ToRectF().Size)
 	if !ok {
 		return false
 	}
-	r.paintPieces(layer, area, src, [4]int{
-		int(borderWidths[0]), int(borderWidths[1]), int(borderWidths[2]), int(borderWidths[3]),
-	})
+	if src.img != nil && !src.img.Bounds().Empty() {
+		r.paintPieces(layer, area, src, [4]int{
+			int(borderWidths[0]), int(borderWidths[1]), int(borderWidths[2]), int(borderWidths[3]),
+		})
+	}
 	return true
 }
 
-// acquireNinePieceImageSource resolves the StyleImage: a url() is fetched; a
-// generated image is rasterised at the default object size, which for a
-// border image is the border image area (nine_piece_image_painter.cc:216-224).
-func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, areaW, areaH int) (ninePieceImageSource, bool) {
+// acquireNinePieceImageSource resolves the StyleImage against the default
+// object size (ImageSize, then GetImage at that size,
+// nine_piece_image_painter.cc:220-228 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false when there is no
+// image that can render, and the box border paints instead (:204-205).
+func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectSize geometry.SizeF) (ninePieceImageSource, bool) {
 	if layer.BorderImageGenerated != "" {
-		img := r.renderGeneratedImage(layer.BorderImageGenerated, areaW, areaH, layer.Box.Style)
-		return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(areaW), Height: float64(areaH)}}, true
+		// A generated image takes the default object size
+		// (StyleGeneratedImage::ImageSize,
+		// core/style/style_generated_image.cc:83-87 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), its pixels that size
+		// rounded (GeneratedImage::SizeWithConfig,
+		// platform/graphics/generated_image.h:42-44 @ a9f50e52).
+		img := r.renderGeneratedImage(layer.BorderImageGenerated,
+			int(math.Round(defaultObjectSize.Width)), int(math.Round(defaultObjectSize.Height)), layer.Box.Style)
+		return ninePieceImageSource{img: img, unzoomedSize: defaultObjectSize}, true
 	}
 	if layer.BorderImageSource == nil {
 		return ninePieceImageSource{}, false
 	}
-	url := layer.BorderImageSource.Data.Absolute
-	if r.imageFetcher == nil && !stdnet.IsDataURL(url) {
+	// The url() resolves as a fill layer's does (loadFillLayerImage reads only
+	// the Image). The nine-piece painter takes the respect-orientation from
+	// the style (nine_piece_image_painter.cc:218-219 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	loaded := r.loadFillLayerImage(&css.FillLayer{Image: layer.BorderImageSource}, layer.ImageOrientation)
+	img := loaded.raster
+	if loaded.svg != nil {
+		// The raster loader decides whether an SVG document can render: one
+		// it cannot decode leaves the box border.
+		img, _ = r.loadImageForPaint(layer.BorderImageSource.Data.Absolute, layer.ImageOrientation)
+	}
+	if img == nil || img.Bounds().Empty() {
 		return ninePieceImageSource{}, false
 	}
-	// The nine-piece painter resolves the respect-orientation from the
-	// style (nine_piece_image_painter.cc:211-218 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and slices the image at its
-	// oriented size (image.SizeAsFloat(respect_orientation), :97).
-	img, err := r.loadImageForPaint(url, layer.ImageOrientation)
-	if err != nil || img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
-		return ninePieceImageSource{}, false
+	// An SVG image is sized against the default object size and drawn for a
+	// container of that size (StyleFetchedImage::ImageSize and GetImage,
+	// core/style/style_fetched_image.cc @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with a zero size is
+	// still a valid image, so it replaces the border and draws nothing.
+	if svgImg := loaded.svg; svgImg != nil && !svgKeepsRasterDrawing(svgImg.Data()) {
+		size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImg.Sizing), defaultObjectSize)
+		// One factor for both axes caps the raster at the image's aspect
+		// ratio, so slice_scale is the same on both.
+		scale := math.Min(1, maxEffectBufferDimension/math.Max(size.Width, size.Height))
+		w := max(1, int(math.Round(size.Width*scale)))
+		h := max(1, int(math.Round(size.Height*scale)))
+		return ninePieceImageSource{img: r.svgImageForContainer(svgImg, size, w, h), unzoomedSize: size}, true
 	}
+	// A raster image, or the raster loader's drawing of an SVG document, is
+	// sliced at its oriented size (image.SizeAsFloat(respect_orientation),
+	// :101).
 	b := img.Bounds()
-	return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}}, true
+	size := geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}
+	if loaded.svg != nil {
+		// The raster loader bounds its raster, so past that bound slices
+		// count in the natural size, where the document gives both sides.
+		w, h, hasW, hasH := loaded.svg.Sizing.NaturalSize()
+		if hasW && hasH && w > 0 && h > 0 && math.Round(math.Max(w, h)) > math.Max(size.Width, size.Height) {
+			size = geometry.SizeF{Width: w, Height: h}
+		}
+	}
+	return ninePieceImageSource{img: img, unzoomedSize: size}, true
+}
+
+// svgNamespacePrefixRE captures a prefix declared for the SVG namespace.
+var svgNamespacePrefixRE = regexp.MustCompile(`\sxmlns:([^\s=]+)\s*=\s*["']` +
+	regexp.QuoteMeta(html.SVGNamespaceURI) + `["']`)
+
+// svgKeepsRasterDrawing reports a document louis14's SVG image path draws
+// wrongly, so the raster loader's drawing and size are kept: pkg/html keeps a
+// name's prefix, which draws an <svg:rect> as nothing, and expands no DTD
+// entity. A stopgap until SVG images are decoded as XML.
+func svgKeepsRasterDrawing(data []byte) bool {
+	if bytes.Contains(data, []byte("<!ENTITY")) {
+		return true
+	}
+	for _, m := range svgNamespacePrefixRE.FindAllSubmatch(data, -1) {
+		if bytes.Contains(data, fmt.Appendf(nil, "<%s:", m[1])) {
+			return true
+		}
+	}
+	return false
 }
 
 // renderGeneratedImage rasterises a gradient (StyleGeneratedImage →
