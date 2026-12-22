@@ -4,6 +4,8 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
+	"math"
+	"strings"
 	"testing"
 )
 
@@ -467,11 +469,8 @@ func TestExclusionSpace_FindFloatPositionLocal(t *testing.T) {
 			exclusions: []Exclusion{floatExclusion(end, 160, 0, 40, 50)},
 			inlineSize: 80, blockSize: 20, contentInlineSize: 40, bfcInlineOrigin: 100, want: 0},
 
-		// Not FindLayoutOpportunity's rule but that of the new formatting
-		// contexts louis14 places with the same search: the opportunity
-		// must be tall enough too (LayoutNewFormattingContext,
-		// block_layout_algorithm.cc:2197 @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		// Not FindLayoutOpportunity's rule: given a block size, the
+		// opportunity must be that tall too.
 		{name: "too wide, and too tall to end above the float further down",
 			exclusions: []Exclusion{floatExclusion(start, 0, 100, 10, 50)},
 			inlineSize: 150, blockSize: 150, contentInlineSize: 100, want: 150},
@@ -540,6 +539,42 @@ func TestExclusionSpace_FindLocalFloatOffsets_Collapsed(t *testing.T) {
 				t.Errorf("offsets: got (%v, %v), want (%v, %v)", gotStart, gotEnd, tt.wantStart, tt.wantEnd)
 			}
 		})
+	}
+}
+
+// An initial-letter box does not hold later floats down (Blink's
+// ExclusionSpaceInternal::Add returns before last_float_block_start_,
+// exclusion_space.cc:286-333 @ feb46ee808ab, :268-315 @ a9f50e522efa).
+func TestExclusionSpace_LastFloatBlockStart(t *testing.T) {
+	var es *ExclusionSpace
+	if got := es.LastFloatBlockStart(); !math.IsInf(got, -1) {
+		t.Errorf("no floats: got %v, want -Inf", got)
+	}
+	es = es.Add(Exclusion{BlockOffset: 20, InlineSize: 10, BlockSize: 10})
+	es = es.Add(Exclusion{BlockOffset: 10, InlineSize: 10, BlockSize: 10, Side: ExclusionInlineEnd})
+	es = es.Add(Exclusion{BlockOffset: 30, InlineSize: 10, BlockSize: 10, IsInitialLetter: true})
+	if got := es.LastFloatBlockStart(); got != 20 {
+		t.Errorf("got %v, want 20", got)
+	}
+}
+
+// Nested new formatting contexts that do not fit beside a float are laid out
+// once each, not once per opportunity: that would double the work at every
+// level. No Blink analog: Blink's layout cache saves the extra layouts.
+func TestNewFC_NestedBelowFloatsStayLinear(t *testing.T) {
+	for _, container := range []string{"", "columns:2;height:1000px"} {
+		runs := func(depth int) int64 {
+			src := `<!DOCTYPE html><body><div style="` + container + `">` +
+				strings.Repeat(`<div style="float:left;width:50px;height:20px"></div><div style="overflow:hidden;width:100%">`, depth) +
+				"x" + strings.Repeat(`</div>`, depth) + `</div>`
+			before := layoutAlgorithmRuns.Load()
+			layoutRootTestHTML(t, src)
+			return layoutAlgorithmRuns.Load() - before
+		}
+		r4, r8, r12 := runs(4), runs(8), runs(12)
+		if r12-r8 != r8-r4 {
+			t.Errorf("%q: layout runs at depths 4, 8, 12 = %d, %d, %d; want equal steps (linear in the depth)", container, r4, r8, r12)
+		}
 	}
 }
 

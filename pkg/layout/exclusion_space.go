@@ -140,30 +140,25 @@ func (es *ExclusionSpace) InitialLetterClearanceOffset(physicalSide css.FloatTyp
 // Content should be placed starting at startOffset and ending at
 // (containerInlineSize - endOffset).
 func (es *ExclusionSpace) FindAvailableInlineSize(blockOffset, blockExtent, containerInlineSize float64) (startOffset, endOffset float64) {
-	startEdge, hasStart, endEdge, hasEnd := es.exclusionEdges(blockOffset, blockExtent)
-	if hasStart {
-		startOffset = max(0, startEdge)
-	}
-	if hasEnd {
-		// The consumed space from the inline-end edge; stacked end floats
-		// move endEdge inward, so this accumulates.
-		endOffset = max(0, containerInlineSize-endEdge)
-	}
-	return startOffset, endOffset
+	startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
+	// The space consumed from the inline-end edge; stacked end floats move
+	// endEdge inward, so this accumulates.
+	return max(0, startEdge), max(0, containerInlineSize-endEdge)
 }
 
 // exclusionEdges returns, in BFC inline coordinates and unclamped, the
 // inline-end edge of the start-side exclusions and the inline-start edge of
-// the end-side exclusions that overlap the given block range, with whether
-// each side has one. An exclusion past the BFC container's edge still
+// the end-side exclusions that overlap the given block range, -Inf and +Inf
+// for a side without one. An exclusion past the BFC container's edge still
 // counts; one with no inline size does not (Blink's ExclusionSpaceInternal::
 // DerivedGeometry::Add returns early for it, exclusions/exclusion_space.cc:
 // 355-356 @ feb46ee808abee961e9321277b70b55697d3f8ad, :337-338 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). When blockExtent is 0, the range
 // is the single offset blockOffset.
-func (es *ExclusionSpace) exclusionEdges(blockOffset, blockExtent float64) (startEdge float64, hasStart bool, endEdge float64, hasEnd bool) {
+func (es *ExclusionSpace) exclusionEdges(blockOffset, blockExtent float64) (startEdge, endEdge float64) {
+	startEdge, endEdge = math.Inf(-1), math.Inf(1)
 	if es == nil {
-		return
+		return startEdge, endEdge
 	}
 	for _, e := range es.exclusions {
 		if e.InlineSize <= 0 {
@@ -178,16 +173,12 @@ func (es *ExclusionSpace) exclusionEdges(blockOffset, blockExtent float64) (star
 		}
 		switch e.Side {
 		case ExclusionInlineStart:
-			if edge := e.InlineOffset + e.InlineSize; !hasStart || edge > startEdge {
-				startEdge, hasStart = edge, true
-			}
+			startEdge = max(startEdge, e.InlineOffset+e.InlineSize)
 		case ExclusionInlineEnd:
-			if !hasEnd || e.InlineOffset < endEdge {
-				endEdge, hasEnd = e.InlineOffset, true
-			}
+			endEdge = min(endEdge, e.InlineOffset)
 		}
 	}
-	return
+	return startEdge, endEdge
 }
 
 // ClearanceOffset returns the block position needed to clear past floats
@@ -269,16 +260,19 @@ func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInl
 	// as Blink's layout opportunity spans the child available inline size
 	// (ExclusionSpace::FindLayoutOpportunity, layout/exclusions/
 	// exclusion_space.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	startEdge, hasStart, endEdge, hasEnd := es.exclusionEdges(blockOffset, blockExtent)
-	if hasStart {
-		localStart = max(0, startEdge-bfcInlineOrigin)
+	offsets := func(blockExtent float64) (start, end float64, isCrossed bool) {
+		startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
+		return max(0, startEdge-bfcInlineOrigin), max(0, bfcInlineOrigin+contentInlineSize-endEdge), startEdge > endEdge
 	}
-	if hasEnd {
-		localEnd = max(0, bfcInlineOrigin+contentInlineSize-endEdge)
+	localStart, localEnd, _ = offsets(blockExtent)
+	if localStart+localEnd <= contentInlineSize {
+		return localStart, localEnd
 	}
-	// Unless the two sides cross, the remainder is not negative.
-	if !hasStart || !hasEnd || startEdge <= endEdge {
-		localEnd = min(localEnd, contentInlineSize-localStart)
+	// Of Blink's opportunities, only a shelf is ever collapsed, and every
+	// exclusion further down has narrowed it too.
+	localStart, localEnd, isCrossed := offsets(math.Inf(1))
+	if !isCrossed {
+		localEnd = contentInlineSize - localStart
 	}
 	return localStart, localEnd
 }
@@ -294,11 +288,9 @@ func (es *ExclusionSpace) FindLocalFloatOffsets(blockOffset, blockExtent, bfcInl
 // feb46ee808abee961e9321277b70b55697d3f8ad; :628-657 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// Unlike FindLayoutOpportunity, the search looks at the box's whole block
-// extent, as LayoutNewFormattingContext does by rejecting an opportunity
-// shorter than the box (block_layout_algorithm.cc:2197 @ feb46ee808ab,
-// :2180 @ a9f50e522efa).
-func (es *ExclusionSpace) FindFloatPositionLocal(side css.FloatType, floatInlineSize, floatBlockSize, contentInlineSize, startBlockOffset, bfcInlineOrigin, bfcContainerInlineSize float64) float64 {
+// Unlike FindLayoutOpportunity, the search takes a block size too: the
+// opportunity is at least that tall. Block layout passes 0, as Blink does.
+func (es *ExclusionSpace) FindFloatPositionLocal(side css.FloatType, floatInlineSize, floatBlockSize, contentInlineSize, startBlockOffset, bfcInlineOrigin, _ float64) float64 {
 	if es == nil {
 		return startBlockOffset
 	}
@@ -308,39 +300,83 @@ func (es *ExclusionSpace) FindFloatPositionLocal(side css.FloatType, floatInline
 	// a9f50e522efa). Block layout never passes one.
 	contentInlineSize = max(0, contentInlineSize)
 
-	fits := func(space *ExclusionSpace, blockOffset float64) bool {
-		localStart, localEnd := space.FindLocalFloatOffsets(blockOffset, floatBlockSize, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
-		isWholeWidth := localStart == 0 && localEnd == 0
-		// A negative remainder is no opportunity, even for an empty box.
-		return isWholeWidth || max(0, floatInlineSize) <= contentInlineSize-localStart-localEnd
-	}
-	// find is the search in space. A wider opportunity can only start where
-	// an exclusion ends, and below all of them the whole width is free.
-	find := func(space *ExclusionSpace, blockOffset float64) float64 {
-		for !fits(space, blockOffset) {
-			next := space.nextBlockEnd(blockOffset)
-			if math.IsInf(next, 1) {
-				break // Only for offsets that are not finite.
-			}
-			blockOffset = next
+	// A wider opportunity can only start where an exclusion ends, and below
+	// all of them the whole width is free.
+	for !es.hasOpportunity(floatInlineSize, startBlockOffset, floatBlockSize, bfcInlineOrigin, contentInlineSize) {
+		next := es.nextBlockEnd(startBlockOffset)
+		if math.IsInf(next, 1) {
+			break // Only for offsets that are not finite.
 		}
-		return blockOffset
+		startBlockOffset = next
 	}
+	return startBlockOffset
+}
 
-	// Where some of the exclusions leave no room, all of them leave none. So
-	// first go past the latest exclusion of each side, together, in the order
-	// they were added: mostly block order, so this passes a long stack of
-	// floats in one go. It only saves time; the search below decides.
-	var latest [2]Exclusion // Indexed by ExclusionSide.
-	latestSpace := &ExclusionSpace{exclusions: latest[:]}
-	currentBlock := startBlockOffset
+// hasOpportunity reports whether a layout opportunity for a box inlineSize
+// wide starts at blockOffset, at least blockExtent tall, in the content box at
+// [bfcInlineOrigin, bfcInlineOrigin+contentInlineSize].
+func (es *ExclusionSpace) hasOpportunity(inlineSize, blockOffset, blockExtent, bfcInlineOrigin, contentInlineSize float64) bool {
+	localStart, localEnd := es.FindLocalFloatOffsets(blockOffset, blockExtent, bfcInlineOrigin, contentInlineSize, 0)
+	isWholeWidth := localStart == 0 && localEnd == 0
+	// A negative remainder is no opportunity, even for an empty box.
+	if !isWholeWidth && max(0, inlineSize) > contentInlineSize-localStart-localEnd {
+		return false
+	}
+	return !es.isClosedOffBelow(blockOffset, blockExtent)
+}
+
+// isClosedOffBelow reports whether the exclusions further down take away the
+// opportunity beside those in the block range: the first one to narrow it lies
+// wholly past its opposite edge, on either side, which happens to floats of
+// different containing blocks. The shelf is then closed off, and as the
+// exclusion does not overlap it, no closed area is left above the exclusion
+// either. An exclusion that does overlap leaves the opportunity above it,
+// whatever comes further down. Mirrors is_overlapping and is_closed_off in
+// Blink's ExclusionSpaceInternal::DerivedGeometry::Add (exclusions/
+// exclusion_space.cc:475-488, :569-589 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :457-470, :551-571 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (es *ExclusionSpace) isClosedOffBelow(blockOffset, blockExtent float64) bool {
+	startEdge, endEdge := es.exclusionEdges(blockOffset, blockExtent)
+	if math.IsInf(startEdge, -1) && math.IsInf(endEdge, 1) {
+		return false
+	}
+	isClosedOff := false
+	first := math.Inf(1)
 	for _, e := range es.exclusions {
-		if e.BlockEnd() > currentBlock {
-			latest[e.Side] = e
-			currentBlock = find(latestSpace, currentBlock)
+		if e.InlineSize <= 0 || e.BlockOffset <= blockOffset || e.BlockOffset < blockOffset+blockExtent || e.BlockOffset >= first {
+			continue
+		}
+		inlineEnd := e.InlineOffset + e.InlineSize
+		if e.Side == ExclusionInlineStart {
+			if inlineEnd > startEdge {
+				first, isClosedOff = e.BlockOffset, e.InlineOffset > endEdge
+			}
+		} else if e.InlineOffset < endEdge {
+			first, isClosedOff = e.BlockOffset, inlineEnd < startEdge
 		}
 	}
-	return find(es, currentBlock)
+	return isClosedOff
+}
+
+// LastFloatBlockStart returns the lowest block-start of the floats, -Inf when
+// there are none (Blink's LayoutUnit::Min()): no later float may start above
+// it. The floats of nested blocks in the same formatting context count, an
+// initial-letter box does not. Mirrors last_float_block_start_ in Blink's
+// ExclusionSpaceInternal::Add (exclusions/exclusion_space.cc:286-333 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :268-315 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (es *ExclusionSpace) LastFloatBlockStart() float64 {
+	last := math.Inf(-1)
+	if es == nil {
+		return last
+	}
+	for _, e := range es.exclusions {
+		if !e.IsInitialLetter {
+			last = max(last, e.BlockOffset)
+		}
+	}
+	return last
 }
 
 // nextBlockEnd returns the first block-end of an exclusion below

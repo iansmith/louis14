@@ -1127,77 +1127,45 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// before its own margin.
 			childBfcBlockOff := blockCursor + prevMarginStrut.Resolve()
 
-			// Compute available inline for this child, accounting for floats.
-			// floatCheckBlock is BFC-relative so exclusion space queries are correct.
 			isOrthogonal := wdm.IsOrthogonalTo(childWDM)
-			floatCheckBlock := bfcBlockOrigin + blockCursor
-			if isChildNewFC {
-				floatCheckBlock = bfcBlockOrigin + childBlockOffset
+			// CSS 2.1 §9.5: a non-FC block box flows as if floats did not
+			// exist, only its line boxes shorten. A new formatting context goes
+			// to a layout opportunity.
+			var opportunity newFCOpportunity
+			var opportunities newFCOpportunities
+			useOpportunity := func(o newFCOpportunity) {
+				if o.blockOffset > opportunity.blockOffset {
+					childBlockOffset = o.blockOffset - bfcBlockOrigin
+					isPushedByFloats = true
+				}
+				opportunity = o
 			}
-			floatStartOff, floatEndOff := bla.containerBuilder.GetExclusionSpace().FindLocalFloatOffsets(floatCheckBlock, 0, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
-			// CSS 2.1 §9.5: Non-BFC block boxes flow as if floats don't exist;
-			// only their line boxes shorten around floats. So only BFC children
-			// have their available inline-size reduced by float exclusions.
+			if isChildNewFC {
+				opportunities = newFCOpportunities{
+					exclusionSpace:    bla.containerBuilder.GetExclusionSpace(),
+					bfcInlineOrigin:   bfcInlineOrigin,
+					contentInlineSize: contentInlineSize,
+					style:             childStyle,
+					wdm:               wdm,
+					margins:           childMargins,
+				}
+				opportunity.blockOffset = bfcBlockOrigin + childBlockOffset
+				useOpportunity(opportunities.find(opportunity.blockOffset, 0))
+			}
 			// A replaced child resolves its own margins out of the
 			// available inline-size, as Blink's every child does
 			// (ResolveInlineLengthInternal's kStretch, length_utils.cc:46-65
 			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14's other
 			// children take a margin-free available inline-size.
-			spaceMarginInlineSum := childMargins.InlineSum()
-			if child.IsReplaced() {
-				spaceMarginInlineSum = 0
-			}
-			childInlineForSpace := childAvailableInline - spaceMarginInlineSum
-			if isChildNewFC {
-				childInlineForSpace -= floatStartOff + floatEndOff
-			}
-			if childInlineForSpace < 0 {
-				childInlineForSpace = 0
-			}
-
-			// CSS 2.1 §9.5: BFC float avoidance.
-			//
-			// The pre-layout inline-size check uses ResolveInlineSize in the
-			// child's writing mode, which gives the wrong dimension for
-			// orthogonal children (their inline axis is perpendicular to the
-			// parent's float axis). Skip the pre-layout check for orthogonal
-			// children; the post-layout check handles them correctly.
-			if isChildNewFC && !isOrthogonal && (floatStartOff > 0 || floatEndOff > 0) {
-				childGeomForBFC := NodeFragmentGeometry(child, childStyle, childWDM)
-				tmpSpace := NewConstraintSpaceBuilder(wdm, childWDM, isChildNewFC).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetAvailableSize(LogicalSize{
-						InlineSize: contentInlineSize,
-						BlockSize:  Indefinite,
-					}).
-					SetPercentageResolutionSize(LogicalSize{
-						InlineSize: contentInlineSize,
-						BlockSize:  explicitBlockSize,
-					}).
-					SetPercentageResolutionInlineSize(contentInlineSize).
-					Build()
-				if resolvedInline, ok := ResolveInlineSize(childStyle, childWDM, tmpSpace, childGeomForBFC); ok {
-					neededInline := resolvedInline.Float64() + childGeomForBFC.InlineBorderPadding() + childMargins.InlineSum()
-					availBesideFloats := contentInlineSize - floatStartOff - floatEndOff
-					if neededInline > availBesideFloats {
-						// Doesn't fit — find the earliest block position
-						// where the BFC fits alongside remaining floats.
-						// Use FindFloatPositionLocal which iterates through
-						// float boundaries (CSS 2.1 §9.5 Rule 5).
-						newBlockBfc := bla.containerBuilder.GetExclusionSpace().FindFloatPositionLocal(
-							css.FloatLeft, neededInline, 0,
-							contentInlineSize, floatCheckBlock,
-							bfcInlineOrigin, bfcContainerInlineSize)
-						newBlock := newBlockBfc - bfcBlockOrigin
-						if newBlock > childBlockOffset {
-							childBlockOffset = newBlock
-							isPushedByFloats = true
-							floatStartOff, floatEndOff, childInlineForSpace = reQueryFloatsAfterDrop(
-								bla.containerBuilder.GetExclusionSpace(), bfcBlockOrigin+childBlockOffset, 0,
-								bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, spaceMarginInlineSum)
-						}
-					}
+			childInlineForSpace := func() float64 {
+				available := childAvailableInline
+				if isChildNewFC {
+					available = opportunities.childAvailableInlineSize(opportunity)
 				}
+				if child.IsReplaced() {
+					return available
+				}
+				return max(0, available-childMargins.InlineSum())
 			}
 			blockForChild := childAvailableBlock
 			if isOrthogonal {
@@ -1208,9 +1176,9 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// borderEdgeOff is the child's border edge within this block's
 			// content box with every margin collapsing through its
 			// block-start resolved (its fragmentainer offset), and
-			// childInlineForSpace is read at call time (the drop re-queries
-			// it). Blink lays out each
-			// layout opportunity through the same
+			// childInlineForSpace is read at call time (each layout
+			// opportunity changes it). Blink lays out each layout
+			// opportunity through the same
 			// CreateConstraintSpaceForChild (LayoutNewFormattingContext,
 			// block_layout_algorithm.cc:2158-2163 @ a9f50e522efa), so the
 			// re-layout keeps the fragmentation context and the resume token.
@@ -1253,7 +1221,7 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						orthogonalFallbackSize(childWDM, bla.ctx)).
 					SetOrthogonalFallbackBlockSize(orthogonalFallbackBlock).
 					SetAvailableSize(LogicalSize{
-						InlineSize: childInlineForSpace,
+						InlineSize: childInlineForSpace(),
 						BlockSize:  blockForChild,
 					}).
 					SetPercentageResolutionSize(LogicalSize{
@@ -1359,6 +1327,25 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				return b
 			}
 
+			// A definite inline size tells without a layout which opportunities
+			// are too narrow. Blink lays the child out in those too, but its
+			// layout cache saves the work; here nested new formatting contexts
+			// would double it at each level. An orthogonal child's inline size
+			// is not the one that has to fit.
+			if isChildNewFC && !isOrthogonal && !opportunity.isWholeWidth() {
+				space := newChildSpaceBuilder(childBlockOffset).Build()
+				if _, ok := ResolveInlineSize(childStyle, childWDM, space, NodeFragmentGeometry(child, childStyle, childWDM)); ok {
+					inlineSize := CalculateInitialFragmentGeometry(bla.ctx, child, childStyle, childWDM, space).BorderBoxSize.InlineSize
+					for {
+						next, fits := opportunities.next(opportunity, inlineSize, 0)
+						if fits {
+							break
+						}
+						useOpportunity(next)
+					}
+				}
+			}
+
 			borderEdgeOff := borderEdgeAt(collapsedWithChild(MarginStrut{}))
 			childSpace := newChildSpaceBuilder(borderEdgeOff).Build()
 
@@ -1379,6 +1366,19 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				}
 			}
 
+			// A new formatting context is laid out again at each layout
+			// opportunity until it fits one: its size may depend on it.
+			for isChildNewFC {
+				childLogical := NewLogicalFragment(wdm, childResult.Fragment)
+				next, fits := opportunities.next(opportunity, childLogical.InlineSize(), childLogical.BlockSize())
+				if fits {
+					break
+				}
+				useOpportunity(next)
+				childSpace = newChildSpaceBuilder(borderEdgeAt(collapsedWithChild(MarginStrut{}))).Build()
+				childResult = layoutElement(bla.ctx, child, childSpace)
+			}
+
 			// LOU-365 (CodeRabbit 3514362226): supplement the child-side
 			// builder tagging for writing-mode roots the child cannot see.
 			// The space gate above compares full writing modes, but the
@@ -1393,50 +1393,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// Idempotent for children the child-side tag already covered.
 			if childIsMonolithic && childResult != nil && childResult.Fragment != nil {
 				childResult.Fragment.IsMonolithic = true
-			}
-
-			// CSS 2.1 §9.5 Rule 5 / §10.3.3: A new BFC must not overlap
-			// float margin boxes. If the child doesn't fit alongside
-			// floats at the current block position, push it below them.
-			// This check uses NewLogicalFragment(parentWDM, ...) which
-			// correctly maps the child's dimensions to the parent's frame,
-			// so it works for both same-mode and orthogonal children.
-			//
-			// The overlap query uses the BFC's full block extent (margin box)
-			// so that floats further down the block axis are caught — a
-			// zero-extent query at the BFC's top can miss floats whose block
-			// range overlaps the BFC but starts below it. Mirrors Blink's
-			// ExclusionSpace::FindLayoutOpportunity, which uses the full
-			// availability_block_size (cf. exclusion_space.cc).
-			if isChildNewFC {
-				childLogicalTmp := NewLogicalFragment(wdm, childResult.Fragment)
-				bfcBlockExtent := childLogicalTmp.BlockSize()
-				origFloatStartOff, origFloatEndOff := bla.containerBuilder.GetExclusionSpace().FindLocalFloatOffsets(
-					bfcBlockOrigin+childBlockOffset, bfcBlockExtent, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
-				if origFloatStartOff > 0 || origFloatEndOff > 0 {
-					neededInline := childLogicalTmp.InlineSize() + childMargins.InlineSum()
-					availableInline := contentInlineSize - origFloatStartOff - origFloatEndOff
-					if neededInline > availableInline {
-						// Child doesn't fit — find the earliest block position
-						// where the BFC fits alongside remaining floats.
-						newBlockBfc := bla.containerBuilder.GetExclusionSpace().FindFloatPositionLocal(
-							css.FloatLeft, neededInline, bfcBlockExtent,
-							contentInlineSize, bfcBlockOrigin+childBlockOffset,
-							bfcInlineOrigin, bfcContainerInlineSize)
-						newBlock := newBlockBfc - bfcBlockOrigin
-						if newBlock > childBlockOffset {
-							childBlockOffset = newBlock
-							isPushedByFloats = true
-							floatStartOff, floatEndOff, childInlineForSpace = reQueryFloatsAfterDrop(
-								bla.containerBuilder.GetExclusionSpace(), bfcBlockOrigin+childBlockOffset, bfcBlockExtent,
-								bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, spaceMarginInlineSum)
-							// Re-layout at the opportunity with the new
-							// available size.
-							childSpace = newChildSpaceBuilder(childBlockOffset).Build()
-							childResult = layoutElement(bla.ctx, child, childSpace)
-						}
-					}
-				}
 			}
 
 			// A block-in-inline sits inside its inline boxes: it moves with
@@ -1513,22 +1469,6 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 						childBlockSize = childLogical.BlockSize()
 					}
 				}
-			}
-
-			// Step 4: Position child in the inline direction.
-			// CSS 2.1 §9.5: Non-BFC block boxes flow as if floats don't exist.
-			// Only BFC children (isChildNewFC) are offset past floats.
-			// Non-BFC children are positioned at their margin; their line boxes
-			// shorten around floats instead.
-			// CSS 2.1 §10.3.3: If both margin-inline-start and margin-inline-end are auto,
-			// and the element has a definite inline-size, center it.
-			childInlineOffset := childMargins.InlineStart
-			if isChildNewFC {
-				// CSS 2.1 §9.5 / Blink LayoutNewFormattingContext: a new-FC box's
-				// inline margins are measured from the content box and cannot pull
-				// its border box into a line-left float's margin area. A negative
-				// margin is clamped; floatStartOff is not simply added (LOU-327).
-				childInlineOffset = newFCInlineOffsetBesideFloats(childMargins.InlineStart, floatStartOff)
 			}
 
 			// Whether to break before the child, asked for every in-flow
@@ -1611,27 +1551,16 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				bla.containerBuilder.SetExclusionSpace(childResult.ExclusionSpace)
 			}
 
-			rawMargin := childStyle.GetMargin()
-			autoInlineStart, autoInlineEnd, _, _ := PhysicalAutoMarginsToLogical(rawMargin, wdm)
-			if autoInlineStart || autoInlineEnd {
-				childInlineSize := NewLogicalFragment(wdm, childResult.Fragment).InlineSize()
-				// CSS 2.1 §10.3.3: auto margins center within the containing block.
-				// For BFC children, float exclusions reduce the available space (they
-				// must not overlap float margin boxes per §9.5). For non-BFC children,
-				// use the full containing block width — they flow as if floats don't exist.
-				floatStartForMargin, floatEndForMargin := floatStartOff, floatEndOff
-				if !isChildNewFC {
-					floatStartForMargin, floatEndForMargin = 0, 0
-				}
-				remaining := childAvailableInline - childInlineSize - floatStartForMargin - floatEndForMargin
-				if remaining > 0 {
-					if autoInlineStart && autoInlineEnd {
-						childInlineOffset = floatStartForMargin + remaining/2
-					} else if autoInlineStart {
-						childInlineOffset = floatStartForMargin + remaining - childMargins.InlineEnd
-					}
-					// autoEnd && !autoStart: start margin is already used, end absorbs remaining (no change)
-				}
+			// Step 4: Position child in the inline direction.
+			// CSS 2.1 §9.5: a new formatting context sits in its layout
+			// opportunity. Any other block sits at its margins as if floats
+			// did not exist; its line boxes shorten around them instead.
+			// CSS 2.1 §10.3.3: `auto` margins take the free space.
+			var childInlineOffset float64
+			if childInlineSize := childLogical.InlineSize(); isChildNewFC {
+				childInlineOffset = opportunities.inlineOffset(opportunity, childInlineSize)
+			} else {
+				childInlineOffset = resolveInlineAutoMargins(childStyle, wdm, childAvailableInline, childInlineSize, childMargins).InlineStart
 			}
 
 			// The child's relative offset, plus its inline boxes' for a
@@ -2675,53 +2604,111 @@ func determineAlgorithmAndRun(ctx *LayoutContext, node *LayoutInputNode, space C
 	}
 }
 
-// reQueryFloatsAfterDrop re-queries the float offsets for a new-FC child that
-// was just pushed below an intruding float (to dropBlockBfc, the box's new
-// BFC-relative block-start), and returns those offsets plus the resulting
-// available inline-size (margins and float offsets removed, clamped to >= 0).
-//
-// blockExtent is 0 for the pre-layout estimate (the box height isn't known yet)
-// and the laid-out margin-box extent for the post-layout check.
-//
-// Blink's LayoutNewFormattingContext takes the child's inline offset from the
-// chosen opportunity's own LineStartOffset, so a box pushed fully below the
-// float lands in the full-width opportunity (offsets 0) rather than staying at
-// the float-blocked inline position; a float that still overlaps the new block
-// range keeps its (possibly smaller) offset.
-// block_layout_algorithm.cc:2082-2108 @ d694f1edc784ebb2ce84dedde5ae3905d50c14f2.
-func reQueryFloatsAfterDrop(exclusionSpace *ExclusionSpace, dropBlockBfc, blockExtent, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, childMarginInlineSum float64) (floatStartOff, floatEndOff, childInlineForSpace float64) {
-	floatStartOff, floatEndOff = exclusionSpace.FindLocalFloatOffsets(dropBlockBfc, blockExtent, bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize)
-	childInlineForSpace = contentInlineSize - childMarginInlineSum - floatStartOff - floatEndOff
-	if childInlineForSpace < 0 {
-		childInlineForSpace = 0
-	}
-	return floatStartOff, floatEndOff, childInlineForSpace
+// newFCOpportunities finds the layout opportunities of a child that
+// establishes a new formatting context, in the content box at
+// [bfcInlineOrigin, bfcInlineOrigin+contentInlineSize]. It mirrors the loop of
+// Blink's BlockLayoutAlgorithm::LayoutNewFormattingContext
+// (block_layout_algorithm.cc:2080-2302 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :2063-2285 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type newFCOpportunities struct {
+	exclusionSpace    *ExclusionSpace
+	bfcInlineOrigin   float64
+	contentInlineSize float64
+	style             *css.Style           // The child's.
+	wdm               WritingDirectionMode // The container's.
+	margins           LogicalEdges         // The child's, `auto` as 0.
 }
 
-// newFCInlineOffsetBesideFloats returns the line-left inline offset (relative to
-// the container content box) for a new-formatting-context child placed beside
-// line-left floats. floatStartOff is the inline-start opportunity shift imposed
-// by those floats (0 when none intrude on the line-left side).
-//
-// Mirrors Blink BlockLayoutAlgorithm::LayoutNewFormattingContext: when a float
-// reduces the line-left opportunity, the child's inline margins are measured
-// from the content box and cannot pull the BFC border box into the float's
-// margin area:
-//
-//	line_left = max(opportunity.LineStartOffset(),
-//	                origin.line_offset + line_left_margin.ClampNegativeToZero())
-//
-// With floatStartOff > 0 (content edge == 0) this is max(floatStartOff, margin):
-// a negative inline margin is clamped (it cannot escape left across the float)
-// and a positive margin only advances the box past the float once it exceeds
-// the float clearance. With no line-left float (floatStartOff == 0) the raw
-// margin is used, so a negative margin pulls the box left as usual (LOU-327).
-// block_layout_algorithm.cc:2107-2124 @ d694f1edc784ebb2ce84dedde5ae3905d50c14f2.
-func newFCInlineOffsetBesideFloats(marginInlineStart, floatStartOff float64) float64 {
-	if floatStartOff <= 0 || marginInlineStart > floatStartOff {
-		return marginInlineStart
+// newFCOpportunity is the widest opportunity at blockOffset, in BFC
+// coordinates, that is at least blockExtent tall. Floats take startOffset and
+// endOffset from the edges of the content box (FindLocalFloatOffsets).
+type newFCOpportunity struct {
+	blockOffset, blockExtent float64
+	startOffset, endOffset   float64
+}
+
+// isWholeWidth reports whether no float narrows o.
+func (o newFCOpportunity) isWholeWidth() bool {
+	return o.startOffset == 0 && o.endOffset == 0
+}
+
+func (n newFCOpportunities) at(blockOffset, blockExtent float64) newFCOpportunity {
+	o := newFCOpportunity{blockOffset: blockOffset, blockExtent: blockExtent}
+	o.startOffset, o.endOffset = n.exclusionSpace.FindLocalFloatOffsets(blockOffset, blockExtent,
+		n.bfcInlineOrigin, n.contentInlineSize, 0)
+	return o
+}
+
+// find returns the first opportunity at or below blockOffset for a box at
+// least minInlineSize wide.
+func (n newFCOpportunities) find(blockOffset, minInlineSize float64) newFCOpportunity {
+	return n.at(n.exclusionSpace.FindFloatPositionLocal(css.FloatLeft, minInlineSize, 0,
+		n.contentInlineSize, blockOffset, n.bfcInlineOrigin, 0), 0)
+}
+
+// marginEdges returns where o puts the child's edges, from the inline-start
+// edge of the content box. Beside floats the margins still count from the
+// content box: one only matters where it reaches past the float, and a
+// negative one never does.
+// Mirrors block_layout_algorithm.cc:2139-2162 @ feb46ee808ab, :2122-2145 @
+// a9f50e522efa.
+func (n newFCOpportunities) marginEdges(o newFCOpportunity) (start, end float64) {
+	if o.isWholeWidth() {
+		return n.margins.InlineStart, n.contentInlineSize - n.margins.InlineEnd
 	}
-	return floatStartOff
+	return max(o.startOffset, n.margins.InlineStart),
+		n.contentInlineSize - max(o.endOffset, n.margins.InlineEnd)
+}
+
+// childAvailableInlineSize is the child's available inline-size in o, its
+// margins included (block_layout_algorithm.cc:2163-2173 @ feb46ee808ab,
+// :2146-2156 @ a9f50e522efa).
+func (n newFCOpportunities) childAvailableInlineSize(o newFCOpportunity) float64 {
+	start, end := n.marginEdges(o)
+	return max(0, max(0, end-start)+n.margins.InlineSum())
+}
+
+// inlineOffset is the offset in the content box of the child's border box,
+// inlineSize wide, in o. `auto` margins share what is left of o
+// (block_layout_algorithm.cc:2226-2258 @ feb46ee808ab, :2209-2241 @
+// a9f50e522efa).
+func (n newFCOpportunities) inlineOffset(o newFCOpportunity, inlineSize float64) float64 {
+	start, _ := n.marginEdges(o)
+	resolved := resolveInlineAutoMargins(n.style, n.wdm, n.childAvailableInlineSize(o), inlineSize, n.margins)
+	return start + resolved.InlineStart - n.margins.InlineStart
+}
+
+// next reports whether the child's border box of the given size fits in o. If
+// not, it returns the opportunity to try next.
+func (n newFCOpportunities) next(o newFCOpportunity, inlineSize, blockSize float64) (newFCOpportunity, bool) {
+	below := func(minInlineSize float64) newFCOpportunity {
+		return n.find(n.exclusionSpace.nextBlockEnd(o.blockOffset), minInlineSize)
+	}
+	// Floats that start further down cut the opportunity short: Blink skips
+	// one that is not as tall as the child, for the narrower one beside those
+	// floats too (block_layout_algorithm.cc:2197 @ feb46ee808ab, :2180 @
+	// a9f50e522efa).
+	if blockSize > o.blockExtent {
+		taller := n.at(o.blockOffset, blockSize)
+		if taller.startOffset != o.startOffset || taller.endOffset != o.endOffset {
+			if !n.exclusionSpace.hasOpportunity(0, o.blockOffset, blockSize, n.bfcInlineOrigin, n.contentInlineSize) {
+				return below(0), false
+			}
+			return taller, false
+		}
+	}
+	if o.isWholeWidth() {
+		return o, true
+	}
+	// The child must not reach into the floats after it; marginEdges keeps it
+	// off those before it (block_layout_algorithm.cc:2260-2273 @ feb46ee808ab,
+	// :2243-2256 @ a9f50e522efa).
+	inlineEnd := n.inlineOffset(o, inlineSize) + inlineSize
+	if inlineSize > n.contentInlineSize-o.startOffset-o.endOffset || (o.endOffset != 0 && inlineEnd > n.contentInlineSize-o.endOffset) {
+		return below(inlineSize), false
+	}
+	return o, true
 }
 
 // emptyResult returns a zero-sized layout result.
