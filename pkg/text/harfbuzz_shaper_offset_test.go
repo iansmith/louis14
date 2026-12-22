@@ -74,3 +74,30 @@ func TestExtractShapeResultsFoldsOffsetsWithinCommittedRuns(t *testing.T) {
 		t.Errorf("width %v, want %v", got, 7+22+20)
 	}
 }
+
+// A right-to-left shape carries no offsets: HarfBuzz puts a kerning offset
+// on the later glyph of a pair in text order, whose partner is then after
+// it on the line and in its own box more often than not, so paint finds
+// the offset again.
+func TestRightToLeftShapeCarriesNoOffsets(t *testing.T) {
+	const path, text = "../../fonts/LiberationSerif-Regular.ttf", "水 ABCDEF"
+	shape := horizontalGlyphShaper(32, nil).shape
+	carried := func(rtl bool) (n int) {
+		glyphs, ok := shape(path, text, rtl)
+		if !ok {
+			t.Fatalf("cannot shape with %s", path)
+		}
+		for _, g := range glyphs {
+			if g.xOffset != 0 {
+				n++
+			}
+		}
+		return n
+	}
+	if carried(false) == 0 {
+		t.Fatalf("%q carries no offset left to right: the test needs a text that does", text)
+	}
+	if n := carried(true); n != 0 {
+		t.Errorf("%d glyphs carry an offset right to left, want none", n)
+	}
+}
