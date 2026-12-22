@@ -1022,6 +1022,7 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 	// the exception of properties in nonDefaultInitialValues whose getter
 	// default differs from spec.
 	resolveCSSWideKeywords(finalStyle, revertSnap, layerSnap)
+	collector.takeCounterStyleNameScopes(finalStyle)
 	computeLegacyKeywords(finalStyle, parent)
 
 	// User-agent !important declarations also outrank the animation origin,
@@ -1676,11 +1677,7 @@ func DocumentFontFaces(doc *html.Document, viewportWidth, viewportHeight float64
 // sheet (core/css/resolver/scoped_style_resolver.cc:107-112, :141 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func DocumentCounterStyles(doc *html.Document, viewportWidth, viewportHeight float64) []CounterStyleRule {
-	var rules []CounterStyleRule
-	for _, sheet := range ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight) {
-		rules = append(rules, sheet.CounterStyles...)
-	}
-	return rules
+	return counterStyleRules(ActiveDocumentStylesheets(doc, viewportWidth, viewportHeight))
 }
 
 // DocumentStyleSheetContents returns doc's author sheets in tree order (the
@@ -2126,6 +2123,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// (which is `inherit`-specific) so that `unset` first rewrites itself to
 	// `inherit` for inheritable properties before that pass runs.
 	resolveCSSWideKeywords(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
+	collector.takeCounterStyleNameScopes(finalStyle)
 	computeLegacyKeywords(finalStyle, pendingParent)
 
 	// CSS Cascade §7.3: the `inherit` keyword resolves to the parent's computed
@@ -2988,6 +2986,7 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 		if _, hasOwn := style.Get(prop); !hasOwn {
 			if parentVal, ok := parentStyle.Get(prop); ok {
 				style.Set(prop, parentVal)
+				inheritComputedValue(style, parentStyle, prop)
 				// Track that writing-mode was inherited, not explicitly set.
 				if prop == "writing-mode" {
 					style.Set("_writing-mode-inherited", "true")
@@ -3030,6 +3029,7 @@ func ApplyInheritedFrom(child, parent *Style) {
 		if _, hasOwn := child.Get(prop); !hasOwn {
 			if parentVal, ok := parent.Get(prop); ok {
 				child.Set(prop, parentVal)
+				inheritComputedValue(child, parent, prop)
 			}
 		}
 	}

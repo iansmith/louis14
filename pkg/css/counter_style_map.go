@@ -2,18 +2,22 @@ package css
 
 import (
 	"sync"
+
+	"louis14/pkg/html"
 )
 
 // CounterStyleMap maps counter style names to the counter styles of one
 // scope: Blink's CounterStyleMap (core/css/counter_style_map.{h,cc} and
 // ua_counter_style_map.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
-// UA map holds the predefined styles; an author map holds a document's
-// @counter-style rules and falls back to the UA map. louis14 has no user
-// sheets and no shadow tree scopes, so those two are the whole chain
-// (CounterStyleMap::GetAncestorMap, counter_style_map.cc:101-124).
+// UA map holds the predefined styles; an author map holds the
+// @counter-style rules of one tree scope and falls back to the author map
+// of the nearest scope around it that has one, then to the UA map
+// (CounterStyleMap::GetAncestorMap, counter_style_map.cc:101-124). louis14
+// has no user sheets, so there is no user map between the two.
 type CounterStyleMap struct {
-	// ua is true for the UA map, Blink's map with no owner document.
-	ua            bool
+	// ancestor is the map GetAncestorMap finds: nil for the UA map, Blink's
+	// map with no owner document, alone.
+	ancestor      *CounterStyleMap
 	counterStyles map[string]*CounterStyle
 }
 
@@ -22,7 +26,7 @@ type CounterStyleMap struct {
 // CounterStyle is immutable once its map has resolved its references.
 var uaCounterStyleMapMu sync.Mutex
 
-var uaCounterStyleMap = &CounterStyleMap{ua: true, counterStyles: map[string]*CounterStyle{}}
+var uaCounterStyleMap = &CounterStyleMap{counterStyles: map[string]*CounterStyle{}}
 
 // decimalStyle is the 'decimal' counter style, created before anything can
 // ask for a counter style so that a fallback loop reads it without the lock.
@@ -39,9 +43,19 @@ func decimalCounterStyle() *CounterStyle { return decimalStyle }
 // later rule of a name replaces an earlier one (no cascade layers here),
 // and a rule with invalid symbols defines nothing.
 func NewAuthorCounterStyleMap(rules []CounterStyleRule) *CounterStyleMap {
+	return newAuthorCounterStyleMap(rules, nil)
+}
+
+// newAuthorCounterStyleMap is NewAuthorCounterStyleMap for the rules of any
+// tree scope, with the author map its names fall back to; nil when that is
+// the UA map.
+func newAuthorCounterStyleMap(rules []CounterStyleRule, ancestor *CounterStyleMap) *CounterStyleMap {
 	uaCounterStyleMapMu.Lock()
 	defer uaCounterStyleMapMu.Unlock()
-	m := &CounterStyleMap{counterStyles: make(map[string]*CounterStyle, len(rules))}
+	if ancestor == nil {
+		ancestor = uaCounterStyleMap
+	}
+	m := &CounterStyleMap{ancestor: ancestor, counterStyles: make(map[string]*CounterStyle, len(rules))}
 	for i := range rules {
 		if cs := newCounterStyle(&rules[i]); cs != nil {
 			m.counterStyles[rules[i].Name] = cs
@@ -72,8 +86,8 @@ func (m *CounterStyleMap) findCounterStyleAcrossScopes(name string) *CounterStyl
 	if cs, ok := m.counterStyles[name]; ok {
 		return cs
 	}
-	if !m.ua {
-		return uaCounterStyleMap.findCounterStyleAcrossScopes(name)
+	if m.ancestor != nil {
+		return m.ancestor.findCounterStyleAcrossScopes(name)
 	}
 	body, ok := uaCounterStyleRules[name]
 	if !ok {
@@ -136,12 +150,13 @@ func (m *CounterStyleMap) resolveFallbackFor(counterStyle *CounterStyle) {
 	}
 }
 
-// FindCounterStyleAcrossScopes is StyleEngine::FindCounterStyleAcrossScopes
-// (core/css/style_engine.cc:4749-4771 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the counter style a counter()
-// or list-style-type name refers to, 'decimal' when nothing defines it. A
-// nil map is a document with no @counter-style rule. name is as
-// ConsumeCounterStyleName leaves it (counterStyleReference).
+// FindCounterStyleAcrossScopes is the end of StyleEngine::
+// FindCounterStyleAcrossScopes (core/css/style_engine.cc:4749-4771 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with m the map it chose: the
+// counter style a counter() or list-style-type name refers to, 'decimal'
+// when nothing defines it. A nil map is one of no scope with an
+// @counter-style rule. name is as ConsumeCounterStyleName leaves it
+// (counterStyleReference).
 func (m *CounterStyleMap) FindCounterStyleAcrossScopes(name string) *CounterStyle {
 	uaCounterStyleMapMu.Lock()
 	defer uaCounterStyleMapMu.Unlock()
@@ -152,4 +167,78 @@ func (m *CounterStyleMap) FindCounterStyleAcrossScopes(name string) *CounterStyl
 		return cs
 	}
 	return decimalCounterStyle()
+}
+
+// TreeScopeCounterStyleMaps holds the author counter style map of each tree
+// scope of one document, built from the scope's active sheets when first
+// asked for. No Blink type: there each scope's ScopedStyleResolver owns its
+// map (ScopedStyleResolver::AddCounterStyleRules, core/css/resolver/
+// scoped_style_resolver.cc:107-112, and CounterStyleMap::
+// GetAuthorCounterStyleMap, core/css/counter_style_map.cc:40-46, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and the StyleEngine walks them;
+// louis14 keeps no resolver between two questions.
+type TreeScopeCounterStyleMaps struct {
+	documentSheets                []*Stylesheet
+	viewportWidth, viewportHeight float64
+	// maps holds for a scope its author map, or that of the nearest scope
+	// around it that has one: nil when none has. The document's scope has
+	// the key nil.
+	maps map[*html.TreeScope]*CounterStyleMap
+}
+
+// NewTreeScopeCounterStyleMaps returns the maps of a document whose active
+// sheets (ActiveDocumentStylesheets) are documentSheets, in a viewport of
+// the given size.
+func NewTreeScopeCounterStyleMaps(documentSheets []*Stylesheet, viewportWidth, viewportHeight float64) *TreeScopeCounterStyleMaps {
+	return &TreeScopeCounterStyleMaps{
+		documentSheets: documentSheets,
+		viewportWidth:  viewportWidth, viewportHeight: viewportHeight,
+		maps: map[*html.TreeScope]*CounterStyleMap{},
+	}
+}
+
+// FindCounterStyleAcrossScopes is StyleEngine::FindCounterStyleAcrossScopes
+// (core/css/style_engine.cc:4749-4771 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the counter style name refers
+// to in scope, looked up in the author map of scope or of the nearest scope
+// around it that has one. scope is the one of the declaration that gave the
+// name (Style.ListStyleTypeTreeScope); nil is taken for the document's.
+func (s *TreeScopeCounterStyleMaps) FindCounterStyleAcrossScopes(name string, scope *html.TreeScope) *CounterStyle {
+	return s.nearestAuthorCounterStyleMap(scope).FindCounterStyleAcrossScopes(name)
+}
+
+// nearestAuthorCounterStyleMap returns the author map of scope, one made
+// only for a scope whose active sheets hold an @counter-style rule
+// (CounterStyleMap::GetAuthorCounterStyleMap, core/css/counter_style_map.cc:
+// 40-46 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), or else that of the
+// nearest scope around it that has one, which is also the ancestor of
+// scope's own (GetAncestorMap, :101-109); nil when none has.
+func (s *TreeScopeCounterStyleMaps) nearestAuthorCounterStyleMap(scope *html.TreeScope) *CounterStyleMap {
+	if scope != nil && !scope.RootNode().IsShadowRoot() {
+		scope = nil // the document's, under one key
+	}
+	if m, ok := s.maps[scope]; ok {
+		return m
+	}
+	var m *CounterStyleMap
+	if scope != nil {
+		// A shadow tree whose host is in no scope has no parent scope,
+		// and nil is taken for the document's.
+		m = s.nearestAuthorCounterStyleMap(scope.ParentTreeScope())
+	}
+	resolver := treeScopeResolver(scope, s.documentSheets, s.viewportWidth, s.viewportHeight)
+	if rules := counterStyleRules(resolver.activeStyleSheets); len(rules) > 0 {
+		m = newAuthorCounterStyleMap(rules, m)
+	}
+	s.maps[scope] = m
+	return m
+}
+
+// counterStyleRules returns the @counter-style rules of sheets, in order.
+func counterStyleRules(sheets []*Stylesheet) []CounterStyleRule {
+	var rules []CounterStyleRule
+	for _, sheet := range sheets {
+		rules = append(rules, sheet.CounterStyles...)
+	}
+	return rules
 }

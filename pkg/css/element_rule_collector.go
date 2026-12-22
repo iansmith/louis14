@@ -364,45 +364,96 @@ func matchOuterScopeRules(c *elementRuleCollector) {
 	}
 }
 
-// animationNameTreeOrder is the key a style being cascaded holds, beside
-// animation-name, the tree order of the declaration that gave it under: the
-// scope of a ScopedCSSName (core/style/scoped_css_name.h:27-57), which is the
+// treeScopedName is a property whose value holds names that are looked up
+// from the tree scope of the declaration that gave them: the scope of a
+// ScopedCSSName (core/style/scoped_css_name.h:27-57), which is the
 // declaration's (StyleCascade::GetTreeScope, core/css/resolver/
-// style_cascade.cc:988-995 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Kept
-// as a property, it goes back with the name when a `revert-layer` does.
-const animationNameTreeOrder = "-internal-animation-name-tree-order"
+// style_cascade.cc:3076-3085 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type treeScopedName struct {
+	// longhand is the property, and shorthand the one that also sets it,
+	// empty when there is none (`all` sets every one).
+	longhand, shorthand string
+	// treeOrderKey is the key a style being cascaded holds, beside the
+	// longhand, the tree order of that declaration under. Kept as a
+	// property, it goes back with the name when a `revert-layer` does.
+	treeOrderKey string
+}
+
+// treeScopedNames are the names of @keyframes rules and of counter styles
+// (Style.listStyleTypeTreeScope and contentTreeScope).
+var (
+	animationNameScope = treeScopedName{"animation-name", "animation", "-internal-animation-name-tree-order"}
+	listStyleTypeScope = treeScopedName{"list-style-type", "list-style", "-internal-list-style-type-tree-order"}
+	contentScope       = treeScopedName{"content", "", "-internal-content-tree-order"}
+
+	treeScopedNames = [...]treeScopedName{animationNameScope, listStyleTypeScope, contentScope}
+)
 
 // recordNameScope records in style that rule, or the style attribute when
-// nil, has just set property.
+// nil, has just set property. A CSS-wide keyword names nothing, so its
+// declaration is not recorded and the earlier record is deleted: the value
+// the keyword resolves to, inherited or of a UA rule, comes with its own
+// scope or with none. `revert-layer` is recorded as itself, for the record
+// of the layer below to come back with the value.
 func (c *elementRuleCollector) recordNameScope(style *Style, property string, rule *Rule) {
-	switch property {
-	case "animation-name", "animation", "all":
-	default:
-		return
-	}
-	treeOrder := c.elementTreeOrder
-	if rule != nil {
-		if selectorMatchesVisited(rule.Selector) {
+	for i := range treeScopedNames {
+		name := &treeScopedNames[i]
+		if property != name.longhand && property != name.shorthand && property != "all" {
+			continue
+		}
+		if rule != nil && selectorMatchesVisited(rule.Selector) {
 			return // the declaration was dropped (applyDeclarationWithVisitedFilter)
 		}
-		treeOrder = rule.treeOrder
+		switch keyword, _ := cssWideKeyword(style.Properties[name.longhand]); keyword {
+		case "":
+			treeOrder := c.elementTreeOrder
+			if rule != nil {
+				treeOrder = rule.treeOrder
+			}
+			style.Properties[name.treeOrderKey] = strconv.Itoa(int(treeOrder))
+		case "revert-layer":
+			style.Properties[name.treeOrderKey] = keyword
+		default:
+			delete(style.Properties, name.treeOrderKey)
+		}
 	}
-	if style.Properties["animation-name"] == "revert-layer" {
-		style.Properties[animationNameTreeOrder] = "revert-layer"
-		return
+}
+
+// takeNameScope takes out of style the tree scope of the declaration that
+// gave it the names of name; false when no author declaration did.
+func (c *elementRuleCollector) takeNameScope(style *Style, name treeScopedName) (*html.TreeScope, bool) {
+	recorded, ok := style.Properties[name.treeOrderKey]
+	if !ok {
+		return nil, false
 	}
-	style.Properties[animationNameTreeOrder] = strconv.Itoa(int(treeOrder))
+	delete(style.Properties, name.treeOrderKey)
+	treeOrder, err := strconv.ParseUint(recorded, 10, 16)
+	if err != nil {
+		return nil, false // a `revert-layer` that no layer below answered
+	}
+	return c.scopeFromTreeOrder(uint16(treeOrder)), true
 }
 
 // takeAnimationNameScope takes out of style the tree scope of its animation
 // names, the element's own when no declaration gave them.
 func (c *elementRuleCollector) takeAnimationNameScope(style *Style) *html.TreeScope {
-	treeOrder, err := strconv.ParseUint(style.Properties[animationNameTreeOrder], 10, 16)
-	delete(style.Properties, animationNameTreeOrder)
-	if err != nil {
-		return c.scopeFromTreeOrder(c.elementTreeOrder)
+	if scope, ok := c.takeNameScope(style, animationNameScope); ok {
+		return scope
 	}
-	return c.scopeFromTreeOrder(uint16(treeOrder))
+	return c.scopeFromTreeOrder(c.elementTreeOrder)
+}
+
+// takeCounterStyleNameScopes moves from the keys of the cascade into style
+// the tree scopes of the counter style names of its list-style-type and
+// content, for the ones an author declaration gave: the others keep what
+// style has, the scope inherited or none.
+func (c *elementRuleCollector) takeCounterStyleNameScopes(style *Style) {
+	if scope, ok := c.takeNameScope(style, listStyleTypeScope); ok {
+		style.listStyleTypeTreeScope = scope
+	}
+	if scope, ok := c.takeNameScope(style, contentScope); ok {
+		style.contentTreeScope = scope
+	}
 }
 
 // checkIfAnyPseudoElementRuleMatches reports whether an author rule the
