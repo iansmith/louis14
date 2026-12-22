@@ -519,11 +519,12 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return e.ctx.ownedStyleSheet(e.node)
 		}
 	case "media":
-		// HTMLStyleElement.media / HTMLLinkElement.media reflect the media
-		// content attribute (`[CEReactions, Reflect] attribute DOMString
-		// media`, core/html/html_style_element.idl, html_link_element.idl @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if e.node.TagName == "style" || e.node.TagName == "link" {
+		// HTMLStyleElement.media / HTMLLinkElement.media /
+		// HTMLSourceElement.media reflect the media content attribute
+		// (`[CEReactions, Reflect] attribute DOMString media`,
+		// core/html/html_style_element.idl, html_link_element.idl,
+		// html_source_element.idl @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if e.reflectsMedia() {
 			media, _ := e.node.GetAttribute("media")
 			return vm.ToValue(media)
 		}
@@ -613,6 +614,8 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 				return vm.ToValue(typeAttr)
 			}
 			return vm.ToValue("submit")
+		case "source":
+			return vm.ToValue(e.node.Attributes["type"])
 		}
 		return vm.ToValue("")
 	case "value":
@@ -802,7 +805,11 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		return vm.ToValue(e.removeChildFn())
 	case "insertBefore":
 		return vm.ToValue(e.insertBeforeFn())
-	case "name", "content":
+	case "currentSrc":
+		if e.isHTMLElement("img") && e.ctx.engine != nil {
+			return vm.ToValue(e.ctx.engine.currentSrc(e.ctx, e.node))
+		}
+	case "name", "content", "srcset", "sizes":
 		// HTMLTemplateElement::content (html_template_element.idl).
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
@@ -1197,7 +1204,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		e.setAttribute(key, val.String())
 		return true
-	case "name", "content":
+	case "name", "content", "srcset", "sizes":
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember); HTMLTemplateElement's content is read only.
 		if e.isHTMLElement("template") {
@@ -1282,6 +1289,9 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			}
 			e.node.Attributes["type"] = val.String()
 			return true
+		case "source":
+			e.setAttribute("type", val.String())
+			return true
 		}
 		return false
 	case "value":
@@ -1304,10 +1314,11 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		return false
 	case "media":
-		// HTMLStyleElement.media / HTMLLinkElement.media setter: reflects
-		// to the media content attribute. The element's sheet takes the new
-		// list at the next UpdateActiveStyleSheets.
-		if e.node.TagName == "style" || e.node.TagName == "link" {
+		// HTMLStyleElement.media / HTMLLinkElement.media /
+		// HTMLSourceElement.media setter: reflects to the media content
+		// attribute. A sheet takes the new list at the next
+		// UpdateActiveStyleSheets.
+		if e.reflectsMedia() {
 			e.setAttribute("media", val.String())
 			return true
 		}
@@ -1440,7 +1451,11 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	case "contentWindow":
 		return true, e.isHTMLElement("iframe", "frame", "object")
 	case "media":
-		return true, e.isHTMLElement("link", "meta", "source", "style")
+		return true, e.reflectsMedia() || e.isHTMLElement("meta")
+	case "srcset", "sizes":
+		return true, e.isHTMLElement("img", "source")
+	case "currentSrc":
+		return true, e.isHTMLElement("img")
 	case "name":
 		// The interfaces with `[CEReactions, Reflect] attribute DOMString
 		// name` (the .idl files under core/html/, forms/ included, @
@@ -1478,6 +1493,13 @@ func (e *elementAccessor) isHTMLElement(tags ...string) bool {
 	return e.node.Type == html.ElementNode && e.node.NamespaceURI() == html.XHTMLNamespaceURI && slices.Contains(tags, e.node.TagName)
 }
 
+// reflectsMedia reports whether the node's interface has a media member that
+// reflects the content attribute: <style> (SVG's too), <link> and HTML's
+// <source>.
+func (e *elementAccessor) reflectsMedia() bool {
+	return e.node.TagName == "style" || e.node.TagName == "link" || e.isHTMLElement("source")
+}
+
 // setAttribute sets a content attribute and reacts to the change
 // (Element::setAttribute → AttributeChanged).
 func (e *elementAccessor) setAttribute(name, value string) {
@@ -1501,17 +1523,29 @@ func (e *elementAccessor) removeAttribute(name string) {
 }
 
 // attributeChanged reacts to a content attribute change: a <canvas>'s
-// width / height resets it (canvasAttributeChanged); an <img>'s src
-// starts a new image request (Element::AttributeChanged →
-// HTMLImageElement::ParseAttribute kSrcAttr → SelectSourceURL →
-// ImageLoader::UpdateFromElement, html_image_element.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// width / height resets it (canvasAttributeChanged); an <img>'s src, srcset
+// or sizes selects its image again and starts a new request
+// (HTMLImageElement::ParseAttribute, html_image_element.cc:337 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), as a <picture>'s <source>'s
+// srcset, sizes, media or type does for the picture's images
+// (HTMLSourceElement::ParseAttribute, html_source_element.cc:180 →
+// HTMLPictureElement::SourceChanged, html_picture_element.cc:22).
 func (e *elementAccessor) attributeChanged(name string) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
 	case "img":
-		if name == "src" && e.ctx.engine != nil {
+		if (name == "src" || name == "srcset" || name == "sizes") && e.ctx.engine != nil {
 			e.ctx.engine.updateImageFromElement(e.ctx, e.node)
+		}
+	case "source":
+		picture := e.node.Parent
+		if (name == "srcset" || name == "sizes" || name == "media" || name == "type") &&
+			picture.HasHTMLTagName("picture") && e.ctx.engine != nil {
+			for _, child := range picture.Children {
+				if child.HasHTMLTagName("img") {
+					e.ctx.engine.updateImageFromElement(e.ctx, child)
+				}
+			}
 		}
 	case "canvas":
 		e.canvasAttributeChanged(name)

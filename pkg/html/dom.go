@@ -99,6 +99,10 @@ type Node struct {
 	// the disposition drives both style adjustment and the layout object type.
 	LayoutDisposition LayoutDisposition
 
+	// bestFit is the image an <img>'s source selection chose; nil until it
+	// runs. See SetBestFitURLAndDPRFromImageCandidate.
+	bestFit *bestFitImage
+
 	// correspondingElement is the element an instance in a <use> element's
 	// shadow tree was copied from; see CorrespondingElement.
 	correspondingElement *Node
@@ -1183,17 +1187,23 @@ func (n *Node) HasHTMLTagName(tag string) bool {
 	return n != nil && n.Type == ElementNode && n.TagName == tag && n.NamespaceURI() == XHTMLNamespaceURI
 }
 
-// ImageSourceURL returns the URL an element's ImageLoader loads: <img> src,
-// <object> data, <embed> src, <video> poster. Mirrors Element::ImageSourceURL
-// (src; core/dom/element.cc:4222-4224) and its overrides
-// HTMLObjectElement::ImageSourceURL (data; html_object_element.cc:282-284)
-// and HTMLVideoElement::ImageSourceURL (poster; core/html/media/
+// ImageSourceURL returns the URL an element's ImageLoader loads: <img> the
+// image its source selection chose, else src; <object> data, <embed> src,
+// <video> poster. Mirrors Element::ImageSourceURL (src;
+// core/dom/element.cc:4222-4224) and its overrides
+// HTMLObjectElement::ImageSourceURL (data; html_object_element.cc:282-284),
+// HTMLVideoElement::ImageSourceURL (poster; core/html/media/
 // html_video_element.cc:386-392), all @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 has no default poster
-// (default_poster_url_).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and
+// HTMLImageElement::ImageSourceURL (html_image_element.cc:257 @ feb46ee8).
+// louis14 has no default poster (default_poster_url_).
 func (n *Node) ImageSourceURL() string {
 	attr := "src"
 	switch n.TagName {
+	case "img":
+		if n.bestFit != nil && n.bestFit.url != "" {
+			return n.bestFit.url
+		}
 	case "object":
 		attr = "data"
 	case "video":

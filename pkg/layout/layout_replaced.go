@@ -80,8 +80,10 @@ func ComputeNaturalSizingInfo(objectViewBox *css.BasicShapeInset, sizingInfo Phy
 // Blink reads object-fit and object-position from StyleRef(); louis14's paint
 // layers carry those computed values, so the caller passes them.
 //
-// The scale-down branch's ImageDevicePixelRatio rescale (srcset density) is a
-// no-op here: louis14 has no srcset, so every image's device pixel ratio is 1.
+// Paint passes the bitmap's own size, not the natural size layout corrects by
+// ImageDevicePixelRatio (the density srcset selected the image at), so
+// object-fit none and scale-down ignore the density, and the scale-down
+// branch's rescale by 1 / ImageDevicePixelRatio has no counterpart here.
 func ComputeObjectFitAndPositionRect(objectFit css.ObjectFit, objectPosition css.LengthPoint, baseContentRect geometry.PhysicalRect, sizingInfo PhysicalNaturalSizingInfo) geometry.PhysicalRect {
 	if objectFit == css.ObjectFitFill && objectPosition == css.InitialObjectPosition {
 		return baseContentRect

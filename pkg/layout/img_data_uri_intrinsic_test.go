@@ -1,7 +1,6 @@
 package layout
 
 import (
-	"encoding/base64"
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"testing"
@@ -18,7 +17,7 @@ import (
 // ImageFetcher was nil, so the img fell back to the CSS 2.1 §10.3.2 default
 // 300×150 box and the painted image was stretched into it.
 func TestImgDataURIIntrinsicSizeWithoutFetcher(t *testing.T) {
-	src := "data:image/png;base64," + base64.StdEncoding.EncodeToString(fakeImagePNG(40, 20))
+	src := fakeImageDataURL(40, 20)
 	img := makeImgNode(src)
 	container := makeNode("div", img)
 

@@ -2,6 +2,7 @@ package layout
 
 import (
 	"bytes"
+	"encoding/base64"
 	"image"
 	"image/color"
 	"image/png"
@@ -23,6 +24,11 @@ func fakeImagePNG(w, h int) []byte {
 	var buf bytes.Buffer
 	_ = png.Encode(&buf, img)
 	return buf.Bytes()
+}
+
+// fakeImageDataURL is fakeImagePNG(w, h) as a data: URL.
+func fakeImageDataURL(w, h int) string {
+	return "data:image/png;base64," + base64.StdEncoding.EncodeToString(fakeImagePNG(w, h))
 }
 
 // imgContextWithIntrinsic returns a LayoutContext whose ImageFetcher serves a

@@ -4,6 +4,7 @@ import (
 	"math"
 	"strconv"
 
+	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/images"
 	urlpkg "louis14/pkg/url"
@@ -54,20 +55,51 @@ func (e *Engine) registerImageConstructor(ctx *domContext) {
 	})
 }
 
-// updateImageFromElement starts an <img>'s image request: after its src
-// content attribute changed, or for a parsed image before the window load
-// event (startParsedImageLoads). Mirrors ImageLoader::UpdateFromElement →
-// DoUpdateFromElement (image_loader.cc:427-645):
-//   - no src attribute (a null source): no request and no error of its
-//     own; the pending load event is canceled, an error event already
-//     queued by the previous request still fires (:585-628);
+// selectImageSource is HTMLImageElement::SelectSourceURL for node in the
+// document's viewport as of its latest layout, 0x0 before any, as with no
+// frame view.
+func selectImageSource(ctx *domContext, node *html.Node) {
+	var width, height float64
+	if view := ctx.layoutBoxes[ctx.doc.Root]; view != nil {
+		width, height = view.Width, view.Height
+	}
+	css.SelectSourceURL(ctx.doc, node, width, height)
+}
+
+// currentSrc is HTMLImageElement::currentSrc (html_image_element.cc @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the selected image's completed
+// URL once it has loaded, the URL as selected once it has failed, else "".
+func (e *Engine) currentSrc(ctx *domContext, node *html.Node) string {
+	selectImageSource(ctx, node)
+	url := node.ImageSourceURL()
+	if url == "" {
+		return ""
+	}
+	completed := urlpkg.CompleteURL(url, ctx.doc.BaseDir)
+	switch {
+	case !images.ImageLoadIsAttempted(completed, e.imageFetcher):
+		return ""
+	case !images.ImageIsPotentiallyAvailable(completed, e.imageFetcher):
+		return url
+	}
+	return completed
+}
+
+// updateImageFromElement selects an <img>'s image and starts the request for
+// it: after an attribute that selects it changed (attributeChanged), or for a
+// parsed image before the window load event (startParsedImageLoads). Mirrors
+// ImageLoader::UpdateFromElement → DoUpdateFromElement
+// (image_loader.cc:427-645):
+//   - no selected image and no src attribute (a null source): no request and
+//     no error of its own; the pending load event is canceled, an error event
+//     already queued by the previous request still fires (:585-628);
 //   - an empty src: QueuePendingErrorEvent (:586-590);
 //   - otherwise a request: both pending events are canceled, and the
 //     loaded image posts load, a failed one error (ImageNotifyFinished,
 //     :844-864). With no fetcher only data: URLs load; any other source
 //     stays loading, with no event yet.
 //
-// The src is completed against the document's base first
+// The URL is completed against the document's base first
 // (ImageLoader::ImageSourceToKURL, image_loader.cc:746 @
 // d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
@@ -78,12 +110,13 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 	}
 	loader.started = true
 	loader.imageLoaded = false
-	src, hasSrc := node.GetAttribute("src")
-	if hasSrc && src == "" {
+	selectImageSource(ctx, node)
+	src := node.ImageSourceURL()
+	if _, hasSrc := node.GetAttribute("src"); hasSrc && src == "" {
 		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, eventTypeError)
 	}
 	cancelPostedTask(&loader.pendingLoadEvent)
-	if !hasSrc || src == "" {
+	if src == "" {
 		return
 	}
 	cancelPostedTask(&loader.pendingErrorEvent)
