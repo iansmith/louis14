@@ -261,6 +261,10 @@ type glyphShaper struct {
 	// unopenedAdvance is the advance of c in a font that cannot be
 	// opened: an estimate.
 	unopenedAdvance func(fontPath string, c rune) float64
+	// notdefOffsetY is the OffsetY of a .notdef glyph louis14 makes
+	// itself, for a character the font is not shaped for; nil when glyphs
+	// have no offset.
+	notdefOffsetY func(fontPath string) float64
 }
 
 // notdefAdvance is the advance of fontPath's .notdef glyph, for c.
@@ -357,6 +361,10 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 				// is the same for every character unless the font cannot
 				// be opened.
 				notdef, haveNotdef := 0.0, false
+				offsetY := 0.0
+				if shape.notdefOffsetY != nil {
+					offsetY = shape.notdefOffsetY(font.fontPath)
+				}
 				for i, c := range sub {
 					advance := 0.0
 					switch {
@@ -368,7 +376,7 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 						notdef, haveNotdef = shape.notdefAdvance(font.fontPath, c), true
 						advance = notdef
 					}
-					sp.glyphs = append(sp.glyphs, ShapeResultGlyph{CharacterIndex: spanStart + i, Advance: advance})
+					sp.glyphs = append(sp.glyphs, ShapeResultGlyph{CharacterIndex: spanStart + i, Advance: advance, OffsetY: offsetY})
 				}
 			}
 			spans = append(spans, sp)
@@ -441,8 +449,24 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 	face := func(fontPath string) harfBuzzFace {
 		return fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace()
 	}
+	// glyphOffsetY returns the function that gives a glyph of fontPath its
+	// offset down the line. HarfBuzz subtracts the glyph's vertical origin,
+	// minus this translation (HarfBuzzGetGlyphVerticalOrigin,
+	// platform/fonts/shaping/harfbuzz_face.cc:271-291 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), from its offset, which the
+	// shape result keeps with y down.
+	glyphOffsetY := func(f harfBuzzFace, vd openTypeVerticalData) func(Glyph) float64 {
+		boundsY := f.glyphBoundsY(vd)
+		return func(g Glyph) float64 {
+			_, translationY := vd.GetVerticalTranslationsForGlyph(g, boundsY)
+			return -translationY
+		}
+	}
 	return glyphShaper{unopenedAdvance: func(fontPath string, _ rune) float64 {
 		return face(fontPath).VerticalData().AdvanceHeight(0)
+	}, notdefOffsetY: func(fontPath string) float64 {
+		f := face(fontPath)
+		return glyphOffsetY(f, f.VerticalData())(0)
 	}, shape: func(fontPath, text string, _ bool) ([]ShapeResultGlyph, bool) {
 		m := openFont(fontPath, fontSize)
 		if m.FontID < 0 {
@@ -452,17 +476,12 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		if err != nil {
 			return nil, false
 		}
-		vd := face(fontPath).VerticalData()
-		boundsY := face(fontPath).glyphBoundsY(vd)
+		f := face(fontPath)
+		vd := f.VerticalData()
+		offsetY := glyphOffsetY(f, vd)
 		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
 		for i, g := range run.Glyphs {
-			// HarfBuzz subtracts the glyph's vertical origin, minus this
-			// translation (HarfBuzzGetGlyphVerticalOrigin, platform/fonts/
-			// shaping/harfbuzz_face.cc:271-291 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), from its offset,
-			// which the shape result keeps with y down.
-			_, translationY := vd.GetVerticalTranslationsForGlyph(Glyph(g.GID), boundsY)
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: vd.AdvanceHeight(Glyph(g.GID)), OffsetY: -translationY}
+			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: vd.AdvanceHeight(Glyph(g.GID)), OffsetY: offsetY(Glyph(g.GID))}
 		}
 		return glyphs, true
 	}}

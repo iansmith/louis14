@@ -33,6 +33,7 @@ const (
 	tagVhea          = 0x76686561
 	tagVmtx          = 0x766d7478
 	tagVORG          = 0x564f5247
+	tagMaxp          = 0x6d617870
 	tagOS2           = 0x4f532f32
 	maxWOFF2SFNTSize = 30 << 20 // Blink's kMaxDecompressedSize (30MB)
 )

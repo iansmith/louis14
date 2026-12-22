@@ -27,7 +27,8 @@ type ShapeResultGlyph struct {
 	// down the line from the top of the glyph's cell to its baseline: the
 	// y of HarfBuzzRunGlyphData's offset, which is minus the glyph's
 	// vertical origin (HarfBuzzGetGlyphVerticalOrigin, shaping/
-	// harfbuzz_face.cc:271-291). 0 in a horizontal shape: louis14 keeps no
+	// harfbuzz_face.cc:271-291 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// 0 in a horizontal shape: louis14 keeps no
 	// GPOS offsets, mazarin applies them when it draws the text.
 	OffsetY float64
 }

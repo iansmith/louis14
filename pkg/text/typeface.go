@@ -6,6 +6,7 @@ import (
 	"os"
 	"sync"
 
+	"github.com/go-text/typesetting/font"
 	"github.com/go-text/typesetting/font/opentype"
 )
 
@@ -30,11 +31,11 @@ type typeface struct {
 	// -sTypoDescender in font units (typoAscenderAndDescender), 0 when the
 	// font has no OS/2 table that long.
 	typoAscender, typoDescender int
-	// glyphYMax is each glyph's yMax in font units, from the glyf table: the
-	// top of its bounds (harfBuzzFace.glyphBoundsY). Read only for a
-	// font whose vertical origins need it, one with vmtx top side bearings
-	// and no VORG; nil otherwise.
-	glyphYMax []int16
+	// glyphYMax is the top of each glyph's bounds in font units, 0 for a
+	// glyph with none (harfBuzzFace.glyphBoundsY). Read only for a font
+	// whose vertical origins need it, one with vmtx top side bearings and
+	// no VORG; nil otherwise.
+	glyphYMax []float64
 	// loaded reports whether FreeType would load the face: its sfnt
 	// tables parse and head.unitsPerEm is within [16, 16384], the range
 	// sfnt_load_face accepts (src/sfnt/sfobjs.c:977-985, FreeType @
@@ -100,7 +101,7 @@ func (t *typeface) parse(data []byte) {
 	head := get(tagHead)
 	t.vertical = newOpenTypeVerticalData(get)
 	if len(t.vertical.topSideBearings) > 0 {
-		t.glyphYMax = glyphYMaxFromGlyf(head, get(tagLoca), get(tagGlyf))
+		t.glyphYMax = glyphYMaxOf(ld)
 	}
 	t.upem = unitsPerEmFromHead(head)
 	t.loaded = isValidUnitsPerEm(rawUnitsPerEm(head))
@@ -110,39 +111,24 @@ func (t *typeface) parse(data []byte) {
 	t.italic = isItalicFace(head, os2)
 }
 
-// headIndexToLocFormatOffset is the offset of head's int16 indexToLocFormat:
-// 0 for a loca table of uint16 offsets in units of two bytes, 1 for uint32
-// byte offsets. glyfYMaxOffset is the offset of the int16 yMax in a glyf
-// glyph header (numberOfContours, xMin, yMin, xMax, yMax).
-const (
-	headIndexToLocFormatOffset = 50
-	glyfYMaxOffset             = 8
-	sizeofGlyfHeader           = 10
-)
+// maxpNumGlyphsOffset is the offset of the maxp table's uint16 numGlyphs.
+const maxpNumGlyphsOffset = 4
 
-// glyphYMaxFromGlyf returns the yMax of each glyph of a TrueType font, 0 for
-// a glyph without an outline (an empty glyf entry) or whose entry does not
-// fit the table; nil when the font has no usable loca and glyf tables.
-func glyphYMaxFromGlyf(head, loca, glyf []byte) []int16 {
-	if len(head) < headIndexToLocFormatOffset+2 || len(glyf) == 0 {
+// glyphYMaxOf returns the top of the bounds of each of a font's glyphs in
+// font units: of its outline in glyf, CFF or CFF2, or of its bitmap, as
+// go-text reads them; 0 for a glyph with no bounds, and nil when go-text
+// does not load the font.
+func glyphYMaxOf(ld *opentype.Loader) []float64 {
+	maxp := copyOpenTypeTable(ld, tagMaxp)
+	f, err := font.NewFont(ld)
+	if err != nil || len(maxp) < maxpNumGlyphsOffset+2 {
 		return nil
 	}
-	// loca holds uint16 offsets in units of two bytes, or uint32 offsets.
-	offsetSize := 2
-	offset := func(i int) int { return 2 * int(binary.BigEndian.Uint16(loca[offsetSize*i:])) }
-	if i16(head, headIndexToLocFormatOffset) != 0 {
-		offsetSize = 4
-		offset = func(i int) int { return int(binary.BigEndian.Uint32(loca[offsetSize*i:])) }
-	}
-	n := len(loca)/offsetSize - 1
-	if n <= 0 {
-		return nil
-	}
-	yMax := make([]int16, n)
+	face := font.NewFace(f)
+	yMax := make([]float64, binary.BigEndian.Uint16(maxp[maxpNumGlyphsOffset:]))
 	for g := range yMax {
-		start, end := offset(g), offset(g+1)
-		if end-start >= sizeofGlyfHeader && end <= len(glyf) {
-			yMax[g] = int16(i16(glyf, start+glyfYMaxOffset))
+		if extents, ok := face.GlyphExtents(font.GID(g)); ok {
+			yMax[g] = float64(extents.YBearing)
 		}
 	}
 	return yMax

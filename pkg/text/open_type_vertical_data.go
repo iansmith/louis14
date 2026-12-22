@@ -84,8 +84,8 @@ func validateTable(buffer []byte, size, count int) bool {
 // side bearings, the long metrics' and then the bare ones that follow them.
 // Every invalid or missing table returns early with what loaded so far.
 // Mirrors OpenTypeVerticalData::LoadMetrics (open_type_vertical_data.cc:
-// 154-278 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): hhea/hmtx :158-184,
-// vhea :186-200, VORG :202-221, vmtx :223-243, top side bearings :245-277.
+// 157-280 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): hhea/hmtx :158-187,
+// vhea :189-200, VORG :202-221, vmtx :223-243, top side bearings :245-279.
 func (v *openTypeVerticalData) loadMetrics(copyOpenTypeTable func(tag uint32) []byte) {
 	// metricsCount is the header's number of long metrics, 0 when the
 	// header is invalid.
@@ -165,7 +165,7 @@ func (v *openTypeVerticalData) loadMetrics(copyOpenTypeTable func(tag uint32) []
 // SetScaleAndFallbackMetrics sets the font units to pixels scale, and the
 // vertical origin and the advance used when the font has no vertical
 // metrics. Mirrors OpenTypeVerticalData::SetScaleAndFallbackMetrics
-// (open_type_vertical_data.cc:280-286 @
+// (open_type_vertical_data.cc:282-288 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (v *openTypeVerticalData) SetScaleAndFallbackMetrics(sizePerUnit, ascent float64, height int) {
 	v.sizePerUnit = sizePerUnit
@@ -184,7 +184,7 @@ func (v openTypeVerticalData) IsOpenType() bool { return len(v.advanceWidths) > 
 func (v openTypeVerticalData) HasVerticalMetrics() bool { return len(v.advanceHeights) > 0 }
 
 // HasVORG reports whether a VORG table loaded. Mirrors
-// OpenTypeVerticalData::HasVORG (open_type_vertical_data.h:65 @
+// OpenTypeVerticalData::HasVORG (open_type_vertical_data.h:63 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (v openTypeVerticalData) HasVORG() bool { return len(v.vertOriginY) > 0 }
 

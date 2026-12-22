@@ -6422,9 +6422,10 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 		// The mark is an upright glyph: its baseline is its own font's
 		// vertical origin below the top of its cell, as in the upright
 		// loop of drawTextSegment. A mark of several clusters is drawn as
-		// one row, on its first cluster's.
+		// one row, on its first cluster's; a mark that shapes to none, on
+		// the emphasis font's ascent.
 		markAdvance = 0
-		markOffsetY := 0.0
+		markOffsetY := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
 		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
 			markAdvance += c.Advance
 			if i == 0 {
