@@ -27,7 +27,7 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 	for _, c := range []struct {
 		hyphens, lang string
 		style         string // One more declaration.
-		content       string // The text after <b> is in a box of its own.
+		content       string // <b> is an inline box.
 		width         float64
 		want          []string
 	}{
@@ -69,10 +69,10 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 		{"auto", "en", "", "XX I II", 4, []string{"XX I ", "II"}},
 		{"auto", "en", "", "XX I II", 3, []string{"XX I II"}},
 		{"manual", "en", "", "XX I II", 3, []string{"XX ", "I II"}},
-		{"manual", "en", "", "XX III<b>XX", 4, []string{"XX ", "III", "XX"}},
-		{"auto", "en", "", "XX III<b>XX", 4, []string{"XX III", "XX"}},
-		{"manual", "en", "", "XXI I<b>XX", 3, []string{"XXI I", "XX"}},
-		{"auto", "en", "", "XXI I<b>XX", 3, []string{"XXI ", "IXX"}},
+		{"manual", "en", "", "XX III<b>XX</b>", 4, []string{"XX ", "III", "XX"}},
+		{"auto", "en", "", "XX III<b>XX</b>", 4, []string{"XX III", "XX"}},
+		{"manual", "en", "", "XXI I<b>XX</b>", 3, []string{"XXI I", "XX"}},
+		{"auto", "en", "", "XXI I<b>XX</b>", 3, []string{"XXI ", "IXX"}},
 		{"manual", "en", "white-space:pre-wrap", "XX III", 4, []string{"XX III"}},
 		{"manual", "en", "white-space:break-spaces", "XXIII", 3, []string{"XXI", "II"}},
 		// A run that starts with U+3000 hangs whole.
@@ -85,6 +85,23 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 		{"manual", "en", "", "XX I I XX", 7, []string{"XX ", "I I XX"}},
 		{"manual", "en", "", "XX I I XX", 5, []string{"XX ", "I ", "I XX"}},
 		{"manual", "en", "", "XX I I XX", 3, []string{"XX ", "I I ", "XX"}},
+		// The run starts or goes on in the next item (kTrailing).
+		{"manual", "en", "", "XX <b>II</b> YY", 2, []string{"XX II ", "YY"}},
+		{"manual", "en", "", "XX <b>II</b> YY", 3, []string{"XX II ", "YY"}},
+		{"auto", "en", "", "XX <b>II</b> YY", 2, []string{"XX II ", "YY"}},
+		{"auto", "en", "", "XX <b>II</b> YY", 3, []string{"XX ", "II ", "YY"}},
+		{"auto", "en", "", "XX <b>II</b> YY", 4, []string{"XX II ", "YY"}},
+		{"manual", "en", "white-space:pre-wrap", "XX <b>II</b> YY", 2, []string{"XX II ", "YY"}},
+		{"manual", "en", "", "XX<b> II YY</b>", 2, []string{"XX II ", "YY"}},
+		{"manual", "en", "", "YY XX<b> YY</b>", 5, []string{"YY XX ", "YY"}},
+		{"auto", "en", "", "YY XX<b> YY</b>", 5, []string{"YY ", "XX YY"}},
+		{"auto", "en", "", "YY XX<b>II YY</b>", 5, []string{"YY ", "XXII ", "YY"}},
+		// The line goes back to an opportunity in an earlier item.
+		{"manual", "en", "", "XX III X<b>X</b>", 8, []string{"XX ", "III XX"}},
+		{"auto", "en", "", "XX III X<b>X</b>", 8, []string{"XX III ", "XX"}},
+		{"manual", "en", "", "XX I I<b>!X</b>", 4, []string{"XX ", "I I", "!X"}},
+		{"auto", "en", "", "XX I<b> II YY</b>", 4, []string{"XX I", " II ", "YY"}},
+		{"auto", "en", "", "XX I<b>!YY</b>", 4, []string{"XX I", "!YY"}},
 		// Text with soft hyphens.
 		{"manual", "en", "", "XX~XX III XX", 5, []string{"XX~XX ", "III ", "XX"}},
 		{"auto", "en", "", "XX~XX III XX", 5, []string{"XX~XX III ", "XX"}},
@@ -113,6 +130,41 @@ func TestLineEndsInIdeographicSpaces(t *testing.T) {
 	}
 }
 
+// The min-content size of a word holds the U+3000 after it, but not the space:
+// LineBreaker::HandleTextForFastMinContent takes only breakable spaces off
+// (core/layout/inline/line_breaker.cc:1843-2017 @ a9f50e52). U+3000 of a later
+// item, after a space, hangs with no size (HandleTrailingSpaces, :2498-2510).
+// Every want is measured in Chrome 158.
+func TestMinContentOfIdeographicSpaces(t *testing.T) {
+	for _, c := range []struct {
+		style, content string
+		want           float64
+	}{
+		{"", "XX II YY", 2},
+		{"", "XXII YY", 4},
+		{"", "XXI I YY", 3},
+		{"", "XX IIII Y", 4},
+		{"", "X II!Y", 4},
+		{"", "XX<b>II</b> YY", 4},
+		{"", "XX<b> II YY</b>", 2},
+		{"", "X <b>II</b> Y", 1},
+		{"", "X<b> II</b> Y", 1},
+		{"", "YY XX<b> III</b>", 2},
+		{"overflow-wrap:anywhere", "XX I<b>II YYY</b>", 1},
+		{"white-space:pre-wrap", "X II!Y", 4},
+	} {
+		root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`+
+			`<div id="m" style="width:min-content;`+c.style+`">`+ideographicSpaces.Replace(c.content)+`</div>`)
+		m := findBoxByID(root, "m")
+		if m == nil {
+			t.Fatal("#m not found")
+		}
+		if m.Width != c.want*10 {
+			t.Errorf("%q, %s: min-content %v, want %v", c.content, c.style, m.Width/10, c.want)
+		}
+	}
+}
+
 // U+3000 hangs only where the text wraps: at the end of nowrap text it has to
 // fit, and that text goes to the next line whole (LineBreaker::HandleText
 // adds the item at its full width, core/layout/inline/line_breaker.cc:
@@ -129,6 +181,9 @@ func TestIdeographicSpacesOfNowrapTextHaveToFit(t *testing.T) {
 	}
 }
 
+// ideographicSpaces reads the notation of TestLineEndsInIdeographicSpaces.
+var ideographicSpaces = strings.NewReplacer("I", "\u3000", "~", "\u00AD")
+
 // ahemLines returns the text of each line of a block width characters wide,
 // in the notation of TestLineEndsInIdeographicSpaces.
 func ahemLines(t *testing.T, hyphens, lang, declaration, content string, width float64) []string {
@@ -143,12 +198,18 @@ func ahemLines(t *testing.T, hyphens, lang, declaration, content string, width f
 		}
 		return style
 	}
-	before, inBox, hasBox := strings.Cut(strings.NewReplacer("I", "\u3000", "~", "\u00AD").Replace(content), "<b>")
-	children, styles := []*html.Node{makeTextNode(before)}, map[*html.Node]*css.Style{}
-	if hasBox {
-		b := makeNode("b", makeTextNode(inBox))
-		children = append(children, b)
-		styles[b] = newStyle("inline")
+	var children []*html.Node
+	styles := map[*html.Node]*css.Style{}
+	parts := strings.Split(strings.ReplaceAll(ideographicSpaces.Replace(content), "</b>", "<b>"), "<b>")
+	for i, part := range parts {
+		child := makeTextNode(part)
+		if i%2 == 1 {
+			child = makeNode("b", child)
+			styles[child] = newStyle("inline")
+		}
+		if part != "" {
+			children = append(children, child)
+		}
 	}
 	div := makeNode("div", children...)
 	styles[div] = newStyle("block")
