@@ -128,6 +128,11 @@ func (ra *rangeAccessor) collapsed() bool {
 // Blink could not hold (see inOrder).
 func (ra *rangeAccessor) surroundContents(newParent *html.Node) {
 	r := ra.r
+	// [CEReactions] (core/dom/range.idl:48 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad and
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a constructor that the
+	// insertions below upgrade runs when the method is done.
+	defer ra.ctx.customElements.openCEReactionsScope().close()
 	// 1. A node that is not a text node may not be partially contained.
 	nonText := func(node *html.Node) *html.Node {
 		if node != nil && node.Type == html.TextNode {

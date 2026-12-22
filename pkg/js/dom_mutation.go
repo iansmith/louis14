@@ -120,7 +120,8 @@ func (ctx *domContext) convertNodeUnionsIntoNodes(parent *html.Node, args []goja
 
 // insertNodesBefore inserts nodes, in order, before ref (nil appends), which
 // is not one of them, and upgrades the custom elements in them: a
-// constructor runs when the DOM operation is done (CEReactionsScope). A node
+// constructor runs when the insertion is done, or, inside a
+// ceReactionsScope, when that closes. A node
 // that has a parent is removed from it first, as Node::remove does in
 // CollectChildrenAndRemoveFromOldParent (core/dom/container_node.cc:182 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the focus leaves a moved
