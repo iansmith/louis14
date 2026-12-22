@@ -54,12 +54,19 @@ func TestEmphasisMarkSitsOnMarkFontDescent(t *testing.T) {
 //
 // The 40px Ahem character is rows 100-139, so its middle is row 120. Ahem's
 // p is the descent box below the baseline; Ahem has neither U+FE45, the
-// sesame a CJK fallback font draws, nor U+25CF, which the serif fallback
-// draws. Skia draws the glyph at whole pixels and its bounds are whole
-// pixels, so the ink's center is within half a pixel of the middle.
+// sesame, nor U+56FD, which a CJK fallback font with vertical origins
+// draws, nor U+25CF, which the serif fallback draws. Skia draws the glyph
+// at whole pixels and its bounds are whole pixels, so the ink's center is
+// within half a pixel of the middle.
+//
+// The mark is not set in a cell as the ruby text of its character would
+// be: a 20px U+56FD as ruby text is one row further down the line, as
+// Chrome 159 has the marks of css-text-decor/
+// text-emphasis-position-over-left-002.xht one row above the ruby text of
+// its reference.
 func TestUprightEmphasisMarkInkIsCenteredOnItsCharacter(t *testing.T) {
 	const middle = 120
-	for _, mark := range []string{"p", "\uFE45", "\u25CF"} {
+	for _, mark := range []string{"p", "\uFE45", "\u56FD", "\u25CF"} {
 		top, bottom := inkRows(t, `<div style="position:absolute;top:100px;left:100px;writing-mode:vertical-rl;text-orientation:upright;font:40px/40px Ahem;color:white;text-emphasis:'`+mark+`' black">X</div>`)
 		if center := float64(top+bottom+1) / 2; center < middle-0.5 || center > middle+0.5 {
 			t.Errorf("mark %q: ink rows %d-%d, centered on %.1f, want on %d", mark, top, bottom, center, middle)

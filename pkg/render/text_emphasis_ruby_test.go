@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"image"
 	"os"
+	"slices"
 	"strings"
 	"testing"
 
@@ -47,7 +48,37 @@ func TestTextEmphasisOverRubyMatchesNestedRuby(t *testing.T) {
 			if unmarked == src || bytes.Equal(test.Pix, page(unmarked).Pix) {
 				t.Fatal("the test page paints no emphasis marks")
 			}
-			wantImagesWithin(t, test, page(read(name+"-ref.html")), 0, "the nested-ruby reference")
+			ref := page(read(name + "-ref.html"))
+			if !strings.HasPrefix(name, "vertical") {
+				wantImagesWithin(t, test, ref, 0, "the nested-ruby reference")
+				return
+			}
+			// An upright mark is not where the reference's ruby text is
+			// along the line: its ink is centered on its character
+			// (TestUprightEmphasisMarkInkIsCenteredOnItsCharacter).
+			// Across the line, which is what this test is about, each
+			// column holds the reference's ink. The comparison leaves
+			// any distance along the line open, and is exact because
+			// that distance is whole pixels: both glyphs are drawn on
+			// whole pixel baselines.
+			if got, want := columnInk(test), columnInk(ref); !slices.Equal(got, want) {
+				t.Errorf("ink by column differs from the nested-ruby reference:\n got %v\nwant %v", got, want)
+			}
 		})
 	}
+}
+
+// columnInk returns, for each column of img, the darkness of its pixels
+// added up: what a shift of ink by whole pixels along a column leaves
+// unchanged.
+func columnInk(img *image.RGBA) []int {
+	b := img.Bounds()
+	ink := make([]int, b.Dx())
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			c := img.RGBAAt(x, y)
+			ink[x-b.Min.X] += 3*255 - int(c.R) - int(c.G) - int(c.B)
+		}
+	}
+	return ink
 }

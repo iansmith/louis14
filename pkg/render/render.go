@@ -6332,13 +6332,14 @@ func rotate90(dst, src *image.RGBA, cw bool) {
 // a vertical writing mode, whose characters have the advances of
 // characters. On the central baseline a mark that is an upright character
 // (text.IsUprightInMixedVertical), or any mark under text-orientation:
-// upright, is drawn upright, as a ruby annotation would be; other marks are
+// upright, is drawn upright: across the line where a ruby annotation would
+// be, along it with its ink centered on its character. Other marks are
 // rotated with the line. Each rotated mark is drawn into its
 // own small off-screen RGBA at its fractional inline origin, rotated CW/CCW
 // to match the parent's writing mode, and blitted at whole pixels, the way
 // the rotated text path paints a ruby annotation
-// (`pkg/layout/inline_layout_ruby.go:60-83 @ b555e690`), so the marks land
-// where the WPT references' ruby annotations do.
+// (`pkg/layout/inline_layout_ruby.go:60-83 @ b555e690`), so the rotated
+// marks land where the WPT references' ruby annotations do.
 func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []uprightCluster, box *layout.Box) {
 	m, ok := r.emphasisMarkOfLayer(layer)
 	if !ok {
@@ -6370,20 +6371,26 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	// annotation): the buffer is blitted at whole pixels and the fraction
 	// stays inside it. Marks are cached by fraction: in CJK text, where
 	// emphasis is common, advances are whole and the fractions repeat.
-	markSrc := image.NewRGBA(image.Rect(0, 0, annotW, annotH))
-	markDC := r.dc.NewChildContext(markSrc)
-	markDC.SetColor(premultipliedRGBA(layer.TextEmphasisColor))
+	// The buffer is made for the first rotated mark: an upright mark has
+	// none.
+	var markSrc *image.RGBA
+	var markDC textshape.DrawContext
 	marks := map[float64]*image.RGBA{}
 	rotatedMark := func(inlineFrac float64) *image.RGBA {
-		if m, ok := marks[inlineFrac]; ok {
-			return m
+		if rotated, ok := marks[inlineFrac]; ok {
+			return rotated
+		}
+		if markSrc == nil {
+			markSrc = image.NewRGBA(image.Rect(0, 0, annotW, annotH))
+			markDC = r.dc.NewChildContext(markSrc)
+			markDC.SetColor(premultipliedRGBA(layer.TextEmphasisColor))
 		}
 		clear(markSrc.Pix)
 		r.drawTextRuns(markDC, mark, emphFontID, float64(slantStart)+inlineFrac, emphAscent, markInputs)
-		m := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
-		rotate90(m, markSrc, layer.IsSidewaysRL)
-		marks[inlineFrac] = m
-		return m
+		rotated := image.NewRGBA(image.Rect(0, 0, annotH, annotW))
+		rotate90(rotated, markSrc, layer.IsSidewaysRL)
+		marks[inlineFrac] = rotated
+		return rotated
 	}
 
 	// The loop-invariant screen X of the mark buffer, from Blink's
