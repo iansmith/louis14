@@ -1,11 +1,20 @@
 package render
 
 import (
+	"bytes"
+	"encoding/xml"
 	"image"
+	"io"
 	"math"
+	"regexp"
+	"sync"
+
+	"golang.org/x/net/html/charset"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
+	"louis14/pkg/html"
+	"louis14/pkg/images"
 	"louis14/pkg/layout"
 )
 
@@ -109,8 +118,11 @@ func (r *Renderer) paintNinePieceImage(layer *PaintLayer, rect layout.PhysicalRe
 func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectSize geometry.SizeF) (ninePieceImageSource, bool) {
 	if layer.BorderImageGenerated != "" {
 		// A generated image takes the default object size
-		// (StyleGeneratedImage::ImageSize), its pixels that size rounded
-		// (GeneratedImage::SizeWithConfig).
+		// (StyleGeneratedImage::ImageSize,
+		// core/style/style_generated_image.cc:83-87 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), its pixels that size
+		// rounded (GeneratedImage::SizeWithConfig,
+		// platform/graphics/generated_image.h:42-44 @ a9f50e52).
 		img := r.renderGeneratedImage(layer.BorderImageGenerated,
 			int(math.Round(defaultObjectSize.Width)), int(math.Round(defaultObjectSize.Height)), layer.Box.Style)
 		return ninePieceImageSource{img: img, unzoomedSize: defaultObjectSize}, true
@@ -127,8 +139,12 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	// container of that size (StyleFetchedImage::ImageSize and GetImage,
 	// core/style/style_fetched_image.cc @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with a zero size is
-	// still a valid image, so it replaces the border too.
+	// still a valid image, so it replaces the border too; one that is a
+	// decode error cannot render (StyleFetchedImage::CanRender, :107-109).
 	if svg := loaded.svg; svg != nil {
+		if !hasSVGRootElement(svg) {
+			return ninePieceImageSource{}, false
+		}
 		size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svg.Sizing), defaultObjectSize)
 		w := min(int(math.Round(size.Width)), maxEffectBufferDimension)
 		h := min(int(math.Round(size.Height)), maxEffectBufferDimension)
@@ -142,6 +158,65 @@ func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectS
 	}
 	b := img.Bounds()
 	return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(b.Dx()), Height: float64(b.Dy())}}, true
+}
+
+// svgRootVerdicts keeps hasSVGRootElement's answer for each SVG image; the
+// loader shares one *SVGImage per resource body for the life of the process.
+var svgRootVerdicts sync.Map // *images.SVGImage → bool
+
+// hasSVGRootElement reports whether svg's data makes a document with an <svg>
+// element of the SVG namespace at its root (SVGImage::RootElement,
+// core/svg/graphics/isolated_svg_document_host.cc:208-210 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). SVGImage::DataChanged reports a
+// decode error without one (core/svg/graphics/svg_image.cc:920-923 @
+// a9f50e52). A malformed document has none: its element is the <html> of the
+// error page (core/xml/parser/xml_errors.cc:150-167 @ a9f50e52).
+func hasSVGRootElement(svg *images.SVGImage) bool {
+	if v, ok := svgRootVerdicts.Load(svg); ok {
+		return v.(bool)
+	}
+	v := isSVGRootedXML(svg.Data())
+	svgRootVerdicts.Store(svg, v)
+	return v
+}
+
+// svgEntityDeclRE matches an internal general entity's declaration.
+var svgEntityDeclRE = regexp.MustCompile(`<!ENTITY\s+([^\s%"'>]+)\s+(?:"([^"]*)"|'([^']*)')`)
+
+// isSVGRootedXML is hasSVGRootElement's read of the document. louis14 has no
+// XML tree builder, so it reads for that verdict alone.
+func isSVGRootedXML(data []byte) bool {
+	d := xml.NewDecoder(bytes.NewReader(bytes.TrimPrefix(data, []byte("\ufeff"))))
+	d.CharsetReader = charset.NewReaderLabel
+	d.Entity = map[string]string{}
+	seenRoot := false
+	for {
+		tok, err := d.Token()
+		if err == io.EOF {
+			return seenRoot
+		}
+		if err != nil {
+			return false
+		}
+		switch t := tok.(type) {
+		case xml.Directive:
+			for _, m := range svgEntityDeclRE.FindAllSubmatch(t, -1) {
+				d.Entity[string(m[1])] = string(m[2]) + string(m[3])
+			}
+		case xml.StartElement:
+			if seenRoot || t.Name.Space != html.SVGNamespaceURI || t.Name.Local != "svg" {
+				return false
+			}
+			seenRoot = true
+			if d.Skip() != nil { // the root's subtree; the rest is top level
+				return false
+			}
+		case xml.CharData:
+			if len(bytes.TrimSpace(t)) > 0 {
+				return false
+			}
+		}
+	}
 }
 
 // renderGeneratedImage rasterises a gradient (StyleGeneratedImage →

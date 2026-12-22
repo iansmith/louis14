@@ -128,6 +128,14 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			[]ringProbe{{10, 10, blue, "corner"}},
 		},
 		{
+			"byte order mark and internal entities are part of an SVG document",
+			`border-image: url(` + svgDataURI("\ufeff"+
+				`<!DOCTYPE svg [<!ENTITY ns_svg "http://www.w3.org/2000/svg">]>`+
+				`<svg xmlns="http://www.w3.org/2000/svg" xmlns:x="&ns_svg;">`+
+				`<rect width="100%" height="100%" fill="blue"/></svg>`) + `) 40`,
+			[]ringProbe{{10, 10, blue, "corner"}},
+		},
+		{
 			// A generated image takes the default object size: 25% of the
 			// 200px height is the 50px corner, all inside the first stop.
 			"gradient is sized to the area",
