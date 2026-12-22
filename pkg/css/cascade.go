@@ -746,9 +746,9 @@ type revertLayerResolver struct {
 	// sawVar is true once a declaration with a var() was applied to a
 	// property that is not a custom one.
 	sawVar bool
-	// substituted holds, for each property whose var()
-	// resolveSubstitutedKeywords replaced (a pending substitution, a keyword
-	// yielded or a parsed longhand), the declaration that won, as it was.
+	// substituted holds, for each property a declaration with a var() won,
+	// that declaration as it was before resolveSubstitutedKeywords and the
+	// keyword passes replaced any of them.
 	substituted map[string]substitutedVar
 }
 
@@ -845,6 +845,7 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 			delete(r.deferred, key)
 		}
 	}
+	r.recordVarDeclarations()
 	// Each round resolves what the one before went back to, at least one
 	// layer further down.
 	r.resolvePendingSubstitutions(parent)
@@ -880,7 +881,6 @@ func (r *revertLayerResolver) parseSubstitutedLonghands(parent, lookup *Style) {
 				computed = parsed
 			}
 		}
-		r.recordSubstitution(property, value)
 		s.Properties[property] = computed
 	}
 }
@@ -895,9 +895,8 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 			continue
 		}
 		d, deferred := r.deferred[prop]
-		hasVar := containsVarFunction(value)
 		keyword := ""
-		if hasVar {
+		if containsVarFunction(value) {
 			if !mayYieldCSSWideKeyword(value, s, parent, nil) {
 				continue
 			}
@@ -916,9 +915,6 @@ func (r *revertLayerResolver) substituteKeywords(parent *Style, lastLayer allSho
 		// nil for a property with no scoped names, which has no record of
 		// their tree order to keep in step.
 		name := treeScopedNameOf(prop)
-		if hasVar {
-			r.recordSubstitution(prop, value)
-		}
 		s.Properties[prop] = keyword
 		if keyword != "revert-layer" {
 			if name != nil {
@@ -1039,27 +1035,27 @@ func computedSubstitutionLookup(style, parent *Style) *Style {
 	return lookup
 }
 
-// recordSubstitution notes that the declared value of prop, with a var(), is
-// about to be replaced (resolveAnimatedSubstitutions). The first one noted
-// is the declaration that won. Nothing is noted for a style with no
-// animation-name, which resolveAnimations leaves alone.
-func (r *revertLayerResolver) recordSubstitution(prop, value string) {
+// recordVarDeclarations notes each declared value with a var(), which this
+// pass or a later one may replace, for resolveAnimatedSubstitutions to put
+// back. Nothing is noted for a style with no animation-name, which
+// resolveAnimations leaves alone.
+func (r *revertLayerResolver) recordVarDeclarations() {
 	if _, animates := r.style.Properties["animation-name"]; !animates {
 		return
 	}
-	if _, noted := r.substituted[prop]; noted {
-		return
-	}
-	if r.substituted == nil {
-		r.substituted = make(map[string]substitutedVar)
-	}
-	replaced := substitutedVar{value: value, deferred: r.deferred[prop]}
-	if name := treeScopedNameOf(prop); r.style.counterStyleNameScope(prop) != nil {
-		if treeOrder, ok := r.style.Properties[name.treeOrderKey]; ok {
-			replaced.treeOrderKey, replaced.treeOrder = name.treeOrderKey, treeOrder
+	r.substituted = make(map[string]substitutedVar)
+	for prop, value := range r.style.Properties {
+		if !containsVarFunction(value) {
+			continue
 		}
+		declared := substitutedVar{value: value, deferred: r.deferred[prop]}
+		if name := treeScopedNameOf(prop); r.style.counterStyleNameScope(prop) != nil {
+			if treeOrder, ok := r.style.Properties[name.treeOrderKey]; ok {
+				declared.treeOrderKey, declared.treeOrder = name.treeOrderKey, treeOrder
+			}
+		}
+		r.substituted[prop] = declared
 	}
-	r.substituted[prop] = replaced
 }
 
 // resolveAnimatedSubstitutions runs once the animations are applied. Blink
@@ -1070,7 +1066,7 @@ func (r *revertLayerResolver) recordSubstitution(prop, value string) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892-925 and :1487 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), and louis14 applies animations
 // after the cascade. So when one animates a custom property, each
-// declaration that won and whose var() was replaced is put back, and the
+// declaration that won with a var() is put back, and the
 // substitution runs again with the CSS-wide keywords it yields this time.
 // Otherwise only the pending substitutions a var() shorthand in a keyframe
 // leaves are resolved. parent and lastLayer are resolveSubstitutedKeywords's.
@@ -3708,8 +3704,8 @@ func parsePendingSubstitution(v string) (shorthand, value string, ok bool) {
 	return strings.Cut(rest, "\x00")
 }
 
-// resolvePendingSubstitutions replaces, and records, each pending-substitution
-// longhand with its value from the shorthand: var() and env() substituted against the
+// resolvePendingSubstitutions replaces each pending-substitution longhand
+// with its value from the shorthand: var() and env() substituted against the
 // element's custom properties (its own over those it inherits from parent),
 // then the shorthand expanded and each longhand validated as a declared value,
 // once per shorthand value (StyleCascade::ResolvePendingSubstitution,
@@ -3737,7 +3733,6 @@ func (r *revertLayerResolver) resolvePendingSubstitutions(parent *Style) {
 			longhands = expandPendingSubstitution(lookup, shorthand, value)
 			expanded[key] = longhands
 		}
-		r.recordSubstitution(prop, v)
 		lv, set := longhands[prop]
 		switch {
 		case longhands == nil:
