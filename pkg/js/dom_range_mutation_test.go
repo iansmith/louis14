@@ -268,9 +268,11 @@ func TestSurroundContentsNewParentType(t *testing.T) {
 	`)
 }
 
-// surroundContents throws HierarchyRequestError when Range::insertNode cannot
-// put newParent at the range's start: a document takes no text and only one
-// element, and a node cannot go into itself.
+// surroundContents throws HierarchyRequestError when Range::insertNode
+// (core/dom/range.cc:851 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :857 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) cannot put newParent at the
+// range's start: a document takes no text and only one element, and a node
+// cannot go into itself.
 func TestSurroundContentsInsertValidity(t *testing.T) {
 	runDatasetScript(t, `<section><div>x</div></section>`, checkAndThrowsScript+`
 		var root = document.documentElement;
@@ -317,7 +319,9 @@ const rangeStateScript = checkAndThrowsScript + `
 
 // A newParent that contains the range's container is emptied, which leaves
 // the range at (newParent, 0), where it cannot be inserted
-// (Range::surroundContents steps 4 and 5).
+// (Range::surroundContents steps 4 and 5, core/dom/range.cc:1349-1359 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1374-1384 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSurroundContentsAncestorNewParent(t *testing.T) {
 	runDatasetScript(t, `<div id="outer"><p id="inner"><b id="x"></b><b id="y"></b></p></div>`, rangeStateScript+`
 		var outer = $("outer"), inner = $("inner"), top = outer.parentNode;
@@ -343,7 +347,10 @@ func TestSurroundContentsContainerNewParent(t *testing.T) {
 }
 
 // A text node is inserted at the range start and then takes no children
-// (Range::surroundContents step 6, Node::appendChild).
+// (Range::surroundContents step 6 and Node::appendChild,
+// core/dom/range.cc:1361-1364 and core/dom/node.cc:840-850 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1386-1389 and
+// :821-830 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSurroundContentsTextNewParent(t *testing.T) {
 	runDatasetScript(t, `<div id="c"><b id="a"></b><b id="b"></b><b id="d"></b></div>`, rangeStateScript+`
 		var c = $("c"), text = document.createTextNode("t");
@@ -374,7 +381,9 @@ func TestSurroundContentsMovesOtherRanges(t *testing.T) {
 }
 
 // Removing newParent from before the range start moves the start back before
-// newParent is inserted there (Range::insertNode).
+// newParent is inserted there (Range::insertNode, core/dom/range.cc:851-958 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :857-969 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSurroundContentsEarlierSiblingNewParent(t *testing.T) {
 	runDatasetScript(t, `<div id="c"><b id="n"></b><b id="a"></b><b id="b"></b></div>`, rangeStateScript+`
 		var c = $("c");
@@ -435,10 +444,12 @@ func TestSurroundContentsDeselectedRange(t *testing.T) {
 	`)
 }
 
-// setStart and setEnd do not collapse a range as Range::CollapseIfNeeded does,
-// so a range here can lack a boundary, or have its two out of order or in two
-// trees. Blink has no such range, and surroundContents leaves it alone. In
-// order, it still refuses a partially selected element.
+// setStart and setEnd do not collapse a range as Range::CollapseIfNeeded
+// (core/dom/range.cc:291 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :287 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) does, so a range here can lack a
+// boundary, or have its two out of order or in two trees. Blink has no such
+// range, and surroundContents leaves it alone. In order, it still refuses a
+// partially selected element.
 func TestSurroundContentsUncollapsedRange(t *testing.T) {
 	runDatasetScript(t, `<div id="h"><p id="a"><b></b></p><p id="b"><b></b></p></div>`, rangeStateScript+`
 		var h = $("h"), a = $("a"), b = $("b"), before = tree(h);
