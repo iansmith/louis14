@@ -401,9 +401,35 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 // for a font that cannot be opened.
 const unopenedAdvanceRatio = 0.6
 
+// singlePositioningFeatures are the registered features that place one
+// glyph by itself (a GPOS single adjustment), each off unless the author
+// turns it on.
+var singlePositioningFeatures = [...][4]byte{
+	{'p', 'a', 'l', 't'}, {'h', 'a', 'l', 't'}, {'c', 'p', 's', 'p'},
+	{'o', 'p', 'b', 'd'}, {'l', 'f', 'b', 'd'}, {'r', 't', 'b', 'd'},
+}
+
+// placesSingleGlyphs reports whether features turn on a feature that gives
+// a glyph an x offset of its own, the same wherever the glyph stands. Paint
+// applies such an offset again when it shapes a box's text, so it is not
+// one for foldXOffsets, and it cannot be told from a kerning offset on the
+// same glyph: the glyphs then keep their advances as HarfBuzz gave them. A
+// later setting of a tag wins, as in HarfBuzz.
+func placesSingleGlyphs(features []textshape.FontFeature) bool {
+	var on [len(singlePositioningFeatures)]bool
+	for _, f := range features {
+		if i := slices.Index(singlePositioningFeatures[:], f.Tag); i >= 0 {
+			on[i] = f.Value != 0
+		}
+	}
+	return slices.Contains(on[:], true)
+}
+
 // horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
-// features; a glyph advances by its horizontal advance.
+// features; a glyph advances by its horizontal advance, and carries its x
+// offset for foldXOffsets unless a feature places glyphs by themselves.
 func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
+	foldOffsets := !placesSingleGlyphs(features)
 	return glyphShaper{unopenedAdvance: func(_ string, c rune) float64 {
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
 	}, shape: func(fontPath, text string, rtl bool) ([]ShapeResultGlyph, bool) {
@@ -421,7 +447,10 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		}
 		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
 		for i, g := range run.Glyphs {
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0, xOffset: float64(g.XOffset) / 64.0}
+			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0}
+			if foldOffsets {
+				glyphs[i].xOffset = float64(g.XOffset) / 64.0
+			}
 		}
 		return glyphs, true
 	}}

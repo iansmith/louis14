@@ -25,7 +25,8 @@ type ShapeResultGlyph struct {
 	Advance float64
 	// xOffset is the x offset HarfBuzz gave the glyph, in pixels, until
 	// its run is committed: insertRun folds it into the advances
-	// (foldXOffsets) and clears it.
+	// (foldXOffsets) and clears it. The horizontal shaper leaves it zero
+	// when a feature places glyphs by themselves (placesSingleGlyphs).
 	xOffset float64
 }
 
@@ -75,7 +76,9 @@ type ShapeResult struct {
 // before is lost. HarfBuzz gives a kerning pair as such an offset when it
 // applies the kern table (half the kern on each glyph), which it does to
 // Liberation Serif's " A" when the text also holds a character the font
-// lacks. Every glyph's place and the run's width are unchanged.
+// lacks. Every glyph's place and the run's width are unchanged. Text
+// shaped with a feature that places single glyphs has no offsets to fold
+// (placesSingleGlyphs).
 //
 // It runs on a committed run, so only glyphs the font keeps exchange
 // advance: a glyph that goes on to the next font takes nothing with it
@@ -99,8 +102,10 @@ func foldXOffsets(glyphs []ShapeResultGlyph) {
 }
 
 // insertRun adds run, keeping the runs sorted by their start
-// (ShapeResult::InsertRun, shape_result.cc:1582). It folds the glyphs' x
-// offsets into their advances first (foldXOffsets).
+// (ShapeResult::InsertRun, shape_result.cc:1613 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It folds the glyphs' x offsets
+// into their advances first (foldXOffsets), in run.Glyphs itself: the run
+// owns its glyphs from here on.
 func (r *ShapeResult) insertRun(run ShapeResultRun) {
 	foldXOffsets(run.Glyphs)
 	for _, g := range run.Glyphs {
