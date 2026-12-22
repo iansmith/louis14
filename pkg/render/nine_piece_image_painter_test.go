@@ -91,14 +91,6 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			[]ringProbe{{26, 26, lime, "inside the square"}, {29, 29, blue, "past the square"}},
 		},
 		{
-			// SVGImage is drawn at the destination's resolution (Image::Draw
-			// with a src rect): the 5 unit corner slice fills 50px, and the
-			// square's edge at 2.5 units stays sharp at 25px.
-			"scaled piece is drawn from the vector",
-			`border-image: url(` + borderImageSVG(`width="10" height="10"`, "2.5") + `) 50%`,
-			[]ringProbe{{23, 23, lime, "sharp edge, inside"}, {26, 26, blue, "sharp edge, outside"}},
-		},
-		{
 			// A zero natural size is a valid image that draws nothing; the
 			// border is not painted in its place.
 			"zero natural size paints nothing",

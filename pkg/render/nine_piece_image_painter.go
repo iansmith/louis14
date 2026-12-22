@@ -7,7 +7,6 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/layout"
-	stdnet "louis14/std/net"
 )
 
 // calculateSpaceNeeded mirrors CalculateSpaceNeeded
@@ -60,64 +59,85 @@ func shouldTile(d NinePieceDrawInfo) bool {
 	return !(d.TileRule.Horizontal == css.StretchImageRule && d.TileRule.Vertical == css.StretchImageRule)
 }
 
-// ninePieceImageSource is a decoded border-image source: a raster image or a
-// generated (gradient) image rasterised at the border image area size.
+// ninePieceImageSource is the Image a border-image paints
+// (StyleImage::GetImage at the size StyleImage::ImageSize resolved).
 type ninePieceImageSource struct {
+	// img is nil or empty for a valid image with nothing to draw.
 	img image.Image
-	// unzoomedSize is the image's size in CSS px (louis14 has no zoom, so it
-	// equals the image's pixel size; Blink's slice_scale is then 1).
+	// unzoomedSize is that size, the units border-image-slice counts in
+	// (louis14 has no zoom). img's pixels may be that size rounded or capped;
+	// paintPieces' slice_scale carries the difference.
 	unzoomedSize geometry.SizeF
 }
 
 // paintNinePieceImage paints layer's border-image into rect (the border box)
 // and reports whether it did. Mirrors NinePieceImagePainter::Paint
-// (core/paint/nine_piece_image_painter.cc:180-244 @
+// (core/paint/nine_piece_image_painter.cc:184-243 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), called from
 // BoxPainterBase::PaintBorder (core/paint/box_painter_base.cc:1745-1775):
 // border-image ignores border-radius and replaces the box border.
 func (r *Renderer) paintNinePieceImage(layer *PaintLayer, rect layout.PhysicalRect) bool {
-	x, y, w, h := pixelSnap(rect.Offset.X, rect.Offset.Y, rect.Size.Width, rect.Size.Height)
 	box := layer.Box
 	borderWidths := [4]float64{box.Border.Top, box.Border.Right, box.Border.Bottom, box.Border.Left}
 	o := layer.BorderImage.ImageOutsets(borderWidths)
-	// ToPixelSnappedRect(rect_with_outsets).
-	area := image.Rect(int(math.Round(x-o[3])), int(math.Round(y-o[0])),
-		int(math.Round(x+w+o[1])), int(math.Round(y+h+o[2])))
+	// rect_with_outsets (:207-209): its unsnapped size is the default object
+	// size (:220), its snapped rect is where the pieces go (:151).
+	outsets := toLayoutStrut(css.BoxEdge{Top: o[0], Right: o[1], Bottom: o[2], Left: o[3]})
+	withOutsets := backgroundPaintRect(rect).ExpandEdges(outsets.Top, outsets.Right, outsets.Bottom, outsets.Left)
+	area := geometry.ToPixelSnappedRect(withOutsets)
 	if area.Empty() {
 		return true
 	}
 
-	src, ok := r.acquireNinePieceImageSource(layer, area.Dx(), area.Dy())
+	src, ok := r.acquireNinePieceImageSource(layer, withOutsets.ToRectF().Size)
 	if !ok {
 		return false
 	}
-	r.paintPieces(layer, area, src, [4]int{
-		int(borderWidths[0]), int(borderWidths[1]), int(borderWidths[2]), int(borderWidths[3]),
-	})
+	if src.img != nil && !src.img.Bounds().Empty() {
+		r.paintPieces(layer, area, src, [4]int{
+			int(borderWidths[0]), int(borderWidths[1]), int(borderWidths[2]), int(borderWidths[3]),
+		})
+	}
 	return true
 }
 
-// acquireNinePieceImageSource resolves the StyleImage: a url() is fetched; a
-// generated image is rasterised at the default object size, which for a
-// border image is the border image area (nine_piece_image_painter.cc:216-224).
-func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, areaW, areaH int) (ninePieceImageSource, bool) {
+// acquireNinePieceImageSource resolves the StyleImage against the default
+// object size (ImageSize, then GetImage at that size,
+// nine_piece_image_painter.cc:220-228 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false when there is no
+// image that can render, and the box border paints instead (:204-205).
+func (r *Renderer) acquireNinePieceImageSource(layer *PaintLayer, defaultObjectSize geometry.SizeF) (ninePieceImageSource, bool) {
 	if layer.BorderImageGenerated != "" {
-		img := r.renderGeneratedImage(layer.BorderImageGenerated, areaW, areaH, layer.Box.Style)
-		return ninePieceImageSource{img: img, unzoomedSize: geometry.SizeF{Width: float64(areaW), Height: float64(areaH)}}, true
+		// A generated image takes the default object size
+		// (StyleGeneratedImage::ImageSize), its pixels that size rounded
+		// (GeneratedImage::SizeWithConfig).
+		img := r.renderGeneratedImage(layer.BorderImageGenerated,
+			int(math.Round(defaultObjectSize.Width)), int(math.Round(defaultObjectSize.Height)), layer.Box.Style)
+		return ninePieceImageSource{img: img, unzoomedSize: defaultObjectSize}, true
 	}
 	if layer.BorderImageSource == nil {
 		return ninePieceImageSource{}, false
 	}
-	url := layer.BorderImageSource.Data.Absolute
-	if r.imageFetcher == nil && !stdnet.IsDataURL(url) {
-		return ninePieceImageSource{}, false
+	// The url() resolves as a fill layer's does (loadFillLayerImage reads only
+	// the Image). The nine-piece painter takes the respect-orientation from
+	// the style (nine_piece_image_painter.cc:218-219 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	loaded := r.loadFillLayerImage(&css.FillLayer{Image: layer.BorderImageSource}, layer.ImageOrientation)
+	// An SVG image is sized against the default object size and drawn for a
+	// container of that size (StyleFetchedImage::ImageSize and GetImage,
+	// core/style/style_fetched_image.cc @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). One with a zero size is
+	// still a valid image, so it replaces the border too.
+	if svg := loaded.svg; svg != nil {
+		size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svg.Sizing), defaultObjectSize)
+		w := min(int(math.Round(size.Width)), maxEffectBufferDimension)
+		h := min(int(math.Round(size.Height)), maxEffectBufferDimension)
+		return ninePieceImageSource{img: r.svgImageForContainer(svg, size, w, h), unzoomedSize: size}, true
 	}
-	// The nine-piece painter resolves the respect-orientation from the
-	// style (nine_piece_image_painter.cc:211-218 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and slices the image at its
-	// oriented size (image.SizeAsFloat(respect_orientation), :97).
-	img, err := r.loadImageForPaint(url, layer.ImageOrientation)
-	if err != nil || img.Bounds().Dx() == 0 || img.Bounds().Dy() == 0 {
+	// A raster image is sliced at its oriented size
+	// (image.SizeAsFloat(respect_orientation), :101).
+	img := loaded.raster
+	if img == nil || img.Bounds().Empty() {
 		return ninePieceImageSource{}, false
 	}
 	b := img.Bounds()
