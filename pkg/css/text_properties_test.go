@@ -348,18 +348,23 @@ func TestTextIndentBesideKeywords(t *testing.T) {
 // value they cannot make valid is still dropped, leaving the inherited one.
 func TestTextPropertiesWithSubstitutedFunctions(t *testing.T) {
 	for declared, want := range map[string]struct{ property, computed string }{
-		"text-indent: env(x, 10px)":                               {"text-indent", "10px"},
-		"tab-size: env(x, 4)":                                     {"tab-size", "4"},
-		"white-space: env(x, pre)":                                {"white-space", "pre"},
-		"text-wrap: env(x, balance)":                              {"text-wrap-style", "balance"},
-		"--v: 6; tab-size: env(x, var(--v))":                      {"tab-size", "6"},
-		"tab-size: env(x, bogus)":                                 {"tab-size", "3"},
-		"text-indent: calc(sibling-index() * 10px)":               {"text-indent", "20px"},
-		"text-indent: calc(sibling-index() * 10px) hanging":       {"text-indent", "20px hanging"},
-		"tab-size: sibling-count()":                               {"tab-size", "2"},
-		"--w: 5px; text-indent: calc(var(--w) * sibling-index())": {"text-indent", "10px"},
-		"text-indent: sibling-index()":                            {"text-indent", "7px"},
-		"text-indent: calc(sibling-index() * 10px) bogus":         {"text-indent", "7px"},
+		"text-indent: env(x, 10px)":                         {"text-indent", "10px"},
+		"tab-size: env(x, 4)":                               {"tab-size", "4"},
+		"white-space: env(x, pre)":                          {"white-space", "pre"},
+		"text-wrap: env(x, balance)":                        {"text-wrap-style", "balance"},
+		"--v: 6; tab-size: env(x, var(--v))":                {"tab-size", "6"},
+		"tab-size: env(x, bogus)":                           {"tab-size", "3"},
+		"text-indent: calc(sibling-index() * 10px)":         {"text-indent", "20px"},
+		"text-indent: calc(sibling-index() * 10px) hanging": {"text-indent", "20px hanging"},
+		"tab-size: sibling-count()":                         {"tab-size", "2"},
+		// The computed value is in the property's order, not the
+		// declared one.
+		"text-indent: hanging calc(sibling-index() * 10px)":                {"text-indent", "20px hanging"},
+		"text-indent: each-line calc(sibling-index() * 1px) hanging":       {"text-indent", "2px hanging each-line"},
+		"--i: hanging calc(sibling-index() * 10px); text-indent: var(--i)": {"text-indent", "20px hanging"},
+		"--w: 5px; text-indent: calc(var(--w) * sibling-index())":          {"text-indent", "10px"},
+		"text-indent: sibling-index()":                                     {"text-indent", "7px"},
+		"text-indent: calc(sibling-index() * 10px) bogus":                  {"text-indent", "7px"},
 	} {
 		t.Run(declared, func(t *testing.T) {
 			styles := cascadeHTML(t, fmt.Sprintf(
