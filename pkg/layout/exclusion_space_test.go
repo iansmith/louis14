@@ -847,6 +847,51 @@ func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 			fragRect{90, 30, 10, 10}},
 		{"block whose empty child has a margin past the float to clear", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "60px"), ms("box", nil, margin("20px"), ms("", props("clear", "left", "margin-top", "70px")))},
 			fragRect{0, 70, 100, 0}},
+		// A float that waits for its block's offset waits in the blocks nested
+		// there too: their margins move it, and they have clearance past it
+		// (SetAdjoiningObjectTypes in CreateConstraintSpaceForChild,
+		// block_layout_algorithm.cc:3623-3626 @ feb46ee808ab, :3568-3571 @
+		// a9f50e522efa).
+		{"nested child clears its grandparent's float", "ltr", "100px", []marginSpec{ms("", nil, smallFloat(""), ms("", nil, ms("box", props("clear", "left", "margin-top", "30px", "height", "5px"))))},
+			fragRect{0, 10, 100, 5}},
+		{"nested child clears its great-grandparent's float", "ltr", "100px", []marginSpec{ms("", nil, smallFloat(""), ms("", nil, ms("", nil, ms("box", props("clear", "left", "margin-top", "30px", "height", "5px")))))},
+			fragRect{0, 10, 100, 5}},
+		{"nested empty child clears its grandparent's float", "ltr", "100px", []marginSpec{ms("", nil, smallFloat(""), ms("", nil, ms("box", props("clear", "left", "margin-top", "30px"))))},
+			fragRect{0, 10, 100, 0}},
+		{"nested flow-root clears its grandparent's float", "ltr", "100px", []marginSpec{ms("", nil, smallFloat(""), ms("", nil, flowRootSpec("box", "auto", "5px", "clear", "left", "margin-top", "30px")))},
+			fragRect{0, 10, 100, 5}},
+		{"nested child clears its grandparent's float after a margin", "ltr", "100px", []marginSpec{ms("", nil, floatSpec("", "left", "10px", "40px"), ms("", nil, margin("20px"), ms("box", props("clear", "left", "height", "5px"))))},
+			fragRect{0, 60, 100, 5}},
+		{"float whose block's nested child clears it after a margin", "ltr", "100px", []marginSpec{ms("", nil, floatSpec("box", "left", "10px", "40px"), ms("", nil, margin("20px"), ms("", props("clear", "left", "height", "5px"))))},
+			fragRect{0, 20, 10, 40}},
+		{"flow-root beside its grandparent's float, after a margin", "ltr", "100px", []marginSpec{ms("", nil, floatSpec("", "left", "40px", "60px"), ms("", nil, ms("", props("margin-top", "30px", "height", "10px")), flowRootSpec("box", "auto", "10px", "margin-top", "25px")))},
+			fragRect{40, 65, 60, 10}},
+		{"clears its grandparent's float after a block with a margin", "ltr", "100px", []marginSpec{ms("", nil, floatSpec("", "left", "40px", "40px"), ms("", nil, ms("", props("margin-top", "30px", "height", "10px")), ms("box", props("clear", "left", "height", "5px"))))},
+			fragRect{0, 70, 100, 5}},
+		// Clearance puts the block-start of the child's content at the end of
+		// the floats, whatever margins collapse up through it.
+		{"flow-root with a negative margin in a block that clears a float", "ltr", "100px", []marginSpec{ms("", props("padding-top", "1px"), floatSpec("", "left", "40px", "25px"), ms("", props("clear", "left"), flowRootSpec("box", "auto", "20px", "margin-top", "-10px")))},
+			fragRect{0, 26, 100, 20}},
+		{"float in a block with a negative margin in one that clears a float", "ltr", "100px", []marginSpec{ms("", props("padding-top", "1px"), floatSpec("", "left", "40px", "25px"), ms("", props("clear", "left"), ms("", props("margin-top", "-10px", "height", "20px"), smallFloat("box"))))},
+			fragRect{0, 26, 10, 10}},
+		{"float after a block with a negative margin in one that clears a float", "ltr", "100px", []marginSpec{ms("", props("padding-top", "1px"), floatSpec("", "left", "40px", "25px"), ms("", props("clear", "left"), ms("", props("margin-top", "-10px", "height", "5px")), floatSpec("box", "left", "70px", "10px")))},
+			fragRect{0, 31, 70, 10}},
+		{"flow-root after a margin in a block that clears one of two floats", "ltr", "100px", []marginSpec{ms("", props("padding-top", "1px"), floatSpec("", "left", "40px", "25px"), floatSpec("", "right", "40px", "40px"), ms("", props("clear", "left"), ms("", props("margin-top", "30px", "height", "1px")), flowRootSpec("box", "auto", "5px")))},
+			fragRect{0, 32, 60, 5}},
+		// The space keeps this block's own floats where they are, not where
+		// the child knew them before its offset was settled.
+		{"flow-root after a cleared child with a negative margin inside", "ltr", "100px", []marginSpec{ms("", props("padding-top", "1px"), floatSpec("", "left", "40px", "60px"), ms("", nil, margin("20px"), floatSpec("", "right", "10px", "10px"), ms("", props("clear", "left", "margin-top", "70px"), ms("", props("margin-top", "-50px", "height", "5px")))), flowRootSpec("box", "auto", "20px"))},
+			fragRect{0, 66, 100, 20}},
+		// An empty child has clearance if its margins, taken from the start of
+		// its parent's border box, end above the float's end. They then stay
+		// in the parent (FinishInflow, :2465-2483 @ feb46ee808ab, :2447-2465 @
+		// a9f50e522efa).
+		{"block whose last, empty child's margins end where the float to clear does", "ltr", "100px", []marginSpec{ms("box", nil, ms("", props("height", "5px")), floatSpec("", "left", "40px", "20px"), ms("", props("clear", "both"), margin("20px")))},
+			fragRect{0, 0, 100, 25}},
+		{"block with padding whose empty child's margin ends where the float to clear does", "ltr", "100px", []marginSpec{ms("box", props("padding-top", "1px"), floatSpec("", "left", "40px", "20px"), ms("", props("clear", "both", "margin-top", "20px")))},
+			fragRect{0, 0, 100, 21}},
+		{"block whose empty child's margin ends past the float to clear by less than its offset", "ltr", "100px", []marginSpec{ms("box", nil, ms("", props("height", "5px")), floatSpec("", "left", "40px", "20px"), ms("", props("clear", "both", "margin-top", "24px")))},
+			fragRect{0, 0, 100, 29}},
 		// The margins that collapse up through the child count as its own.
 		{"clears a float with a margin inside", "ltr", "100px", []marginSpec{floatSpec("", "left", "40px", "30px"), ms("box", props("clear", "left"), ms("", props("margin-top", "5px", "height", "5px")))},
 			fragRect{0, 30, 100, 5}},
