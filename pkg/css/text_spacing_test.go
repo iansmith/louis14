@@ -1,6 +1,7 @@
 package css
 
 import (
+	"math"
 	"testing"
 
 	"louis14/pkg/html"
@@ -90,5 +91,116 @@ func TestTextSpacingAnimation(t *testing.T) {
 #d { font-size: 20px; animation: k 10s -5s linear; `+tc.decls+` }</style><div id="d">x<div id="c">x</div></div>`, nil)
 		checkSpacing(t, tc.name, styleByID(t, styles, "d"), tc.letter, tc.word)
 		checkSpacing(t, tc.name+", child", styleByID(t, styles, "c"), tc.letter, tc.word)
+	}
+}
+
+// wantLength checks style's px length property to the precision of a frame
+// time.
+func wantLength(t *testing.T, name string, style *Style, property string, want float64) {
+	t.Helper()
+	got, ok := style.GetLength(property)
+	if !ok || math.Abs(got-want) > frameTolerance {
+		t.Errorf("%s: %s = %q, want %vpx", name, property, style.Properties[property], want)
+	}
+}
+
+// A transition of font-size is applied before the lengths that depend on the
+// font are computed: StyleCascade::LookupAndApplyValue dispatches it from
+// ApplyHighPriority, ahead of UpdateFont (core/css/resolver/style_cascade.cc:
+// 959-969 and :312-313 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :993-1003
+// and :309-310 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestTransitionedFontSizeRecomputesLengths(t *testing.T) {
+	f := newTransitionFixture(t, `<style>
+#t { font-size: 20px; letter-spacing: .1em; word-spacing: calc(.05em + 2px); text-indent: 1em;
+  border-spacing: 1em 2px; transition-property: font-size; }
+#t.on { font-size: 40px; }
+#fixed { font-size: 10px; }
+#own { letter-spacing: .5em; }
+#explicit { font-size: 10px; text-indent: inherit; }
+</style><div id="t"><div id="c">x</div><div id="fixed">x</div><div id="own"><div id="deep">x</div></div><div id="explicit">x</div></div>`)
+	check := func(stage string, styles map[*html.Node]*Style, size float64) {
+		t.Helper()
+		style := func(id string) *Style { return styleByID(t, styles, id) }
+		for _, id := range []string{"t", "c"} {
+			wantLength(t, stage+" #"+id, style(id), "letter-spacing", .1*size)
+			wantLength(t, stage+" #"+id, style(id), "word-spacing", .05*size+2)
+			wantLength(t, stage+" #"+id, style(id), "text-indent", size)
+		}
+		if h, v := style("t").GetBorderSpacing(), style("t").GetBorderSpacingV(); math.Abs(h-size) > frameTolerance || v != 2 {
+			t.Errorf("%s: border-spacing = %q, want %vpx 2px", stage, style("t").Properties["border-spacing"], size)
+		}
+		// The child inherits the parent's computed length, whatever its own
+		// font size.
+		wantLength(t, stage+" #fixed", style("fixed"), "letter-spacing", .1*size)
+		wantLength(t, stage+" #explicit", style("explicit"), "text-indent", size)
+		// Its own em follows the font size it inherits.
+		wantLength(t, stage+" #own", style("own"), "letter-spacing", .5*size)
+		wantLength(t, stage+" #deep", style("deep"), "letter-spacing", .5*size)
+	}
+	check("before", f.recalc(), 20)
+	f.restyle("on")
+	f.frames(30) // half of 1s
+	styles := f.recalc()
+	check("half way", styles, 30)
+	// The after-change style keeps the untransitioned font's lengths.
+	afterChange := styles[f.target].AfterChangeStyle()
+	wantLength(t, "after-change", afterChange, "letter-spacing", 4)
+	wantLength(t, "base computed", styles[f.target].baseComputedStyleOrThis(), "letter-spacing", 4)
+	f.frames(40)
+	check("finished", f.recalc(), 40)
+}
+
+// A property with its own transition keeps that transition's value while the
+// font transitions.
+func TestTransitionedFontSizeKeepsOwnTransition(t *testing.T) {
+	f := newTransitionFixture(t, `<style>
+#t { font-size: 20px; letter-spacing: .1em; transition-property: font-size, letter-spacing; }
+#t.on { font-size: 40px; letter-spacing: 1em; }
+</style><div id="t">x</div>`)
+	f.restyle("on")
+	f.frames(30)
+	// Half way from 2px to 40px, not 1em of the 30px font.
+	wantLength(t, "half way", f.recalc()[f.target], "letter-spacing", 21)
+}
+
+// A transition from or to `normal`, declared or initial, runs from or to zero
+// (LengthPropertyFunctions::GetPixelsForKeyword,
+// core/animation/length_property_functions.cc:123-128 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the computed value stays
+// `normal`.
+func TestTransitionSpacingFromAndToNormal(t *testing.T) {
+	for _, tc := range []struct{ name, decls string }{
+		{"declared", "letter-spacing: normal; word-spacing: normal;"},
+		{"initial", ""},
+	} {
+		f := newTransitionFixture(t, `<style>
+#t { transition-property: letter-spacing, word-spacing; `+tc.decls+` }
+#t.on { letter-spacing: 10px; word-spacing: 8px; }
+#t.zero { letter-spacing: 0px; word-spacing: 0px; }
+</style><div id="t">x</div>`)
+		f.restyle("zero")
+		for _, property := range []string{"letter-spacing", "word-spacing"} {
+			if running(f.target, property) != nil {
+				t.Errorf("%s: %s: normal to 0px started a transition", tc.name, property)
+			}
+		}
+		// wantHalfWay checks the values half way through the transition
+		// that the restyle to class starts.
+		wantHalfWay := func(stage, class string) {
+			t.Helper()
+			f.restyle(class)
+			f.frames(30)
+			style := f.recalc()[f.target]
+			wantLength(t, tc.name+", "+stage, style, "letter-spacing", 5)
+			wantLength(t, tc.name+", "+stage, style, "word-spacing", 4)
+			f.frames(40)
+		}
+		f.restyle("")
+		wantHalfWay("from normal", "on")
+		wantHalfWay("to normal", "")
+		style := f.recalc()[f.target]
+		if got := style.Properties["letter-spacing"]; got != "normal" && got != "" {
+			t.Errorf("%s: finished letter-spacing = %q, want normal", tc.name, got)
+		}
 	}
 }
