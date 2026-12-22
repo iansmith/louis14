@@ -695,16 +695,20 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	if idx < 0 {
 		return
 	}
+	d.forEachLiveRange(func(r *Range) { adjustRangeForRemoval(r, removed, parent, idx) })
+}
+
+// forEachLiveRange calls fn with the selection's range, when there is one,
+// and with every script-created range, each once: Selection#addRange stores
+// the same *Range pointer a createRange proxy registered in LiveRanges.
+func (d *Document) forEachLiveRange(fn func(*Range)) {
 	if d.Selection != nil {
-		adjustRangeForRemoval(d.Selection, removed, parent, idx)
+		fn(d.Selection)
 	}
 	for _, r := range d.LiveRanges {
-		if r == d.Selection {
-			// Selection#addRange stores the same *Range pointer a
-			// createRange proxy registered here — adjust it exactly once.
-			continue
+		if r != d.Selection {
+			fn(r)
 		}
-		adjustRangeForRemoval(r, removed, parent, idx)
 	}
 }
 
@@ -735,6 +739,35 @@ func (d *Document) SetTextContent(node *Node, text string) {
 	d.RemoveChildren(node)
 	if text != "" {
 		node.AppendText(text)
+	}
+}
+
+// NotifyNodeInserted must be called by DOM mutation paths after inserted has
+// become a child of its parent: a live range's boundary points in the parent
+// after it move up by one (DOM "insert", the live range steps). In Blink a
+// boundary point is the child before it, so its offset follows
+// (RangeBoundaryPoint::EnsureOffsetIsValid, core/dom/
+// range_boundary_point.h:106-116 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *Document) NotifyNodeInserted(inserted *Node) {
+	if d == nil || d.Selection == nil && len(d.LiveRanges) == 0 {
+		return
+	}
+	parent, idx := inserted.Parent, inserted.IndexInParent()
+	if idx < 0 {
+		return
+	}
+	d.forEachLiveRange(func(r *Range) { adjustRangeForInsertion(r, parent, idx) })
+}
+
+// adjustRangeForInsertion moves the boundary points of r that are in parent
+// after its new child idx up by one.
+func adjustRangeForInsertion(r *Range, parent *Node, idx int) {
+	if r.StartContainer == parent && r.StartOffset > idx {
+		r.StartOffset++
+	}
+	if r.EndContainer == parent && r.EndOffset > idx {
+		r.EndOffset++
 	}
 }
 

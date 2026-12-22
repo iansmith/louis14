@@ -224,3 +224,31 @@ func TestSurroundContentsClearsEmptiedChildParents(t *testing.T) {
 		t.Errorf("emptied child's Parent = <%s>, want nil (stale pointer)", old.Parent.TagName)
 	}
 }
+
+// A live range's boundary points in a parent follow an insertion as well as
+// a removal: those after the inserted child move up by one (DOM "insert",
+// the live range steps; html.Document.NotifyNodeInserted). A node moved inside its parent
+// is removed and then inserted, so a range over all the children keeps them
+// unless the node moves to the end.
+func TestLiveRangeFollowsInsertion(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"move the last child to the front", `p.insertBefore(c, a)`, "0,3;2,2;"},
+		{"prepend the last child", `p.prepend(c)`, "0,3;2,2;"},
+		{"move the first child to the end", `p.appendChild(a)`, "0,2;0,0;"},
+		{"insert a new first child", `p.insertBefore(x, a)`, "0,4;2,2;"},
+		{"insert at the boundary point", `p.insertBefore(x, b)`, "0,4;1,1;"},
+		{"append a new child", `p.append(x)`, "0,3;1,1;"},
+		{"a fragment's children", `var f = document.createDocumentFragment(); f.append(x, "t"); p.prepend(f)`, "0,5;3,3;"},
+		{"replaceChild with the last child", `p.replaceChild(c, a)`, "0,2;0,0;"},
+		{"selection", `getSelection().addRange(all); p.insertBefore(c, a)`, "0,3;2,2;"},
+	} {
+		got := runMarkupScript(t, New(), siblingMutationMarkup, siblingMutationSetup+`
+			var all = document.createRange(); all.selectNodeContents(p);
+			var point = document.createRange(); point.setStart(p, 1); point.setEnd(p, 1);
+			`+tc.script+`;
+			log(all.startOffset + "," + all.endOffset); log(point.startOffset + "," + point.endOffset)`)
+		if got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
+		}
+	}
+}
