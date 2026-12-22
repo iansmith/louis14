@@ -355,3 +355,38 @@ func TestVarOfAnAnimatedCustomPropertyUnderRevertLayer(t *testing.T) {
 		[2]string{"host", shadowFoo + `<style>@keyframes k { from, to { --c: foo } }
 			li { animation: k 1s; list-style-type: var(--c, inherit) }</style><li>a</li>`})
 }
+
+// The var() put back for an animated custom property is the one that refers
+// to it, whichever declaration the keyword it yielded went back to.
+func TestVarOfAnAnimatedCustomPropertyOverAVarOfAKeyword(t *testing.T) {
+	wantGeneratedTexts(t, `Z`, `<style>@keyframes k { from, to { --c: "Z" } } @layer a, b;
+		@layer a { li { list-style-type: var(--u, inherit) } }
+		@layer b { li { list-style-type: var(--c, revert-layer) } }
+		li { animation: k 1s }</style><ol><li>a</li></ol>`)
+}
+
+// A var() that yields a CSS-wide keyword is resolved in the cascade only for
+// the properties whose names have a scope; any other keeps its var() to be
+// substituted when read, where `initial` on an inherited property does not
+// take the parent's value.
+func TestVarOfInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
+	root := shadowPageLayoutRoot(t, `<div style="visibility: hidden"><p style="visibility: var(--u, initial)">a</p></div>`)
+	var visit func(n *LayoutInputNode) bool
+	visit = func(n *LayoutInputNode) bool {
+		if n.TagName() == "p" {
+			if got := n.Style().GetVisibility(); got == "hidden" {
+				t.Errorf("visibility of p = %s, want the initial value", got)
+			}
+			return true
+		}
+		for _, c := range n.Children() {
+			if visit(c) {
+				return true
+			}
+		}
+		return false
+	}
+	if !visit(root) {
+		t.Fatal("no box for p")
+	}
+}
