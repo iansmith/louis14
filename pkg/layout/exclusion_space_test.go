@@ -559,6 +559,48 @@ func TestExclusionSpace_LastFloatBlockStart(t *testing.T) {
 	}
 }
 
+// nestedLayoutRuns returns how many layouts depth nested blocks take in a
+// container with the given style. open is the markup from the start of one
+// level up to and including its open <div>.
+func nestedLayoutRuns(t *testing.T, container string, open func(level int) string, depth int) int64 {
+	t.Helper()
+	var src strings.Builder
+	src.WriteString(`<!DOCTYPE html><body><div style="` + container + `">`)
+	for level := range depth {
+		src.WriteString(open(level))
+	}
+	src.WriteString(`<div style="height:100px"></div>` + strings.Repeat(`</div>`, depth+1))
+	before := layoutAlgorithmRuns.Load()
+	layoutRootTestHTML(t, src.String())
+	return layoutAlgorithmRuns.Load() - before
+}
+
+// A cleared block that the margins in it move is laid out again there, but the
+// layouts do not double at every level of nested ones: 16 levels take at most
+// 4 times those of 8 (quadratic in the depth). No Blink analog: Blink passes
+// the clearance offset down.
+func TestBlockLayout_NestedClearedBlocksStayQuadratic(t *testing.T) {
+	for _, tt := range []struct{ name, open string }{
+		{"margin before the next one", `<div style="clear:left"><div style="margin-top:-5px"></div>`},
+		{"margin on each", `<div style="clear:left;margin-top:-5px">`},
+		{"float in each", `<div style="clear:left;margin-top:-5px"><div style="float:left;width:5px;height:9px"></div>`},
+		{"new formatting context in each", `<div style="clear:left"><div style="margin-top:-5px"></div><div style="display:flow-root"><div style="float:left;width:30px;height:20px"></div>`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			open := func(level int) string {
+				if level > 0 {
+					return tt.open
+				}
+				return `<div style="float:left;width:30px;height:20px"></div><div style="float:right;width:30px;height:90px"></div>` + tt.open
+			}
+			r8, r16 := nestedLayoutRuns(t, "", open, 8), nestedLayoutRuns(t, "", open, 16)
+			if r16 > 4*r8 {
+				t.Errorf("layout runs at depths 8, 16 = %d, %d; want at most 4 times as many", r8, r16)
+			}
+		})
+	}
+}
+
 // Nested new formatting contexts whose inline size does not depend on the
 // layout opportunity are laid out once each, not once per opportunity: that
 // would multiply the work at every level. Nor are blocks laid out again because
@@ -592,17 +634,7 @@ func TestNewFC_NestedBesideFloatsStayLinear(t *testing.T) {
 		{"no new formatting context, margins that move the floats", "", collapsingMargins},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			runs := func(depth int) int64 {
-				var src strings.Builder
-				src.WriteString(`<!DOCTYPE html><body><div style="` + tt.container + `">`)
-				for level := range depth {
-					src.WriteString(tt.open(level))
-				}
-				src.WriteString(`<div style="height:100px"></div>` + strings.Repeat(`</div>`, depth+1))
-				before := layoutAlgorithmRuns.Load()
-				layoutRootTestHTML(t, src.String())
-				return layoutAlgorithmRuns.Load() - before
-			}
+			runs := func(depth int) int64 { return nestedLayoutRuns(t, tt.container, tt.open, depth) }
 			r4, r8, r12 := runs(4), runs(8), runs(12)
 			if r12-r8 != r8-r4 {
 				t.Errorf("layout runs at depths 4, 8, 12 = %d, %d, %d; want equal steps (linear in the depth)", r4, r8, r12)
@@ -811,6 +843,19 @@ func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 			fragRect{80, 50, 10, 40}},
 		{"beside a float in nested self-collapsing blocks", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", props("margin-top", "5px"), ms("", props("margin-top", "10px"), ms("", props("margin-top", "3px"), floatSpec("", "right", "10px", "10px")))), floatSpec("box", "right", "10px", "40px")},
 			fragRect{80, 50, 10, 40}},
+		// Empty blocks are laid out where the margins collapsing through them
+		// put them, and the floats in them fit there (ForcedBfcBlockOffset in
+		// FinishInflow, :2561-2583 @ feb46ee808ab, :2535-2557 @ a9f50e522efa).
+		{"float in nested empty blocks with a negative margin", "ltr", "100px", []marginSpec{ms("", props("height", "30px"), smallFloat("")), ms("", nil, ms("", props("margin-top", "-20px"), smallFloat("box")))},
+			fragRect{0, 10, 10, 10}},
+		{"right float in nested empty blocks with a negative margin", "ltr", "100px", []marginSpec{ms("", props("height", "30px"), smallFloat("")), ms("", nil, ms("", props("margin-top", "-20px"), floatSpec("box", "right", "10px", "20px")))},
+			fragRect{90, 10, 10, 20}},
+		{"float in nested empty blocks does not fit beside one before them", "ltr", "100px", []marginSpec{ms("", props("height", "30px")), floatSpec("", "right", "10px", "35px"), ms("", nil, ms("", props("margin-top", "20px"), floatSpec("box", "left", "95px", "10px")))},
+			fragRect{0, 65, 95, 10}},
+		{"float in nested empty blocks clears one before them", "ltr", "100px", []marginSpec{ms("", props("height", "30px")), floatSpec("", "right", "10px", "35px"), ms("", nil, ms("", props("margin-top", "20px"), floatSpec("box", "left", "9px", "10px", "clear", "right")))},
+			fragRect{0, 65, 9, 10}},
+		{"float in nested empty blocks after a pending margin", "ltr", "100px", []marginSpec{ms("", props("height", "30px", "margin-bottom", "10px")), floatSpec("", "left", "10px", "20px"), ms("", nil, ms("", props("margin-top", "20px"), smallFloat("box")))},
+			fragRect{10, 50, 10, 10}},
 		// A new formatting context pushed down by floats does not collapse its
 		// margin with its parent's (HandleNewFormattingContext,
 		// block_layout_algorithm.cc:1943-2008 @ feb46ee808ab, :1926-1991 @
