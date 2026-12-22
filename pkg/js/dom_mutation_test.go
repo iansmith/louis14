@@ -487,6 +487,19 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 	}
 }
 
+// The document and script the sibling mutation tests start from: p holds a,
+// b and c, o is outside p and x is in no tree. tags() is p's children and
+// thrown(f) the name of the exception f throws.
+const (
+	siblingMutationMarkup = `<div id="p"><a></a><b></b><c></c></div><i id="o"></i>`
+	siblingMutationSetup  = `
+		var p = document.getElementById("p"), o = document.getElementById("o");
+		var a = p.children[0], b = p.children[1], c = p.children[2], x = document.createElement("x");
+		function tags() { return Array.prototype.map.call(p.childNodes, function(n) { return n.nodeType === 3 ? JSON.stringify(n.data) : n.tagName; }).join(); }
+		function thrown(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
+	`
+)
+
 // replaceChild and replaceWith given the replaced node itself, its next
 // sibling or a node that is not a child (ContainerNode::ReplaceChild,
 // core/dom/container_node.cc:672-851; Node::replaceWith with
@@ -494,13 +507,6 @@ func TestInsertingShadowRootInsertsItsChildren(t *testing.T) {
 // CheckReferenceChildParent, container_node.cc:144-162 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestReplaceChildAndReplaceWithEdgeCases(t *testing.T) {
-	const markup = `<div id="p"><a></a><b></b><c></c></div><i id="o"></i>`
-	const setup = `
-		var p = document.getElementById("p"), o = document.getElementById("o");
-		var a = p.children[0], b = p.children[1], c = p.children[2], x = document.createElement("x");
-		function tags() { return Array.prototype.map.call(p.childNodes, function(n) { return n.nodeType === 3 ? JSON.stringify(n.data) : n.tagName; }).join(); }
-		function thrown(f) { try { f(); return "no error"; } catch (e) { return e.name; } }
-	`
 	for _, tc := range []struct{ name, script, want string }{
 		{"replaceChild with itself", `log(p.replaceChild(b, b) === b); log(tags())`, "true;A,B,C;"},
 		{"replaceChild with the next sibling", `log(p.replaceChild(c, b) === b); log(tags() + "," + b.parentNode)`, "true;A,C,null;"},
@@ -523,7 +529,7 @@ func TestReplaceChildAndReplaceWithEdgeCases(t *testing.T) {
 			log(thrown(function() { a.replaceWith(f); }) + "," + f.childNodes.length + "," + a.parentNode + "," + tags())`, "NotFoundError,0,null,C;"},
 		{"replaceWith a node twice", `b.replaceWith(x, a, x); log(tags())`, "A,X,C;"},
 	} {
-		if got := runMarkupScript(t, New(), markup, setup+tc.script); got != tc.want {
+		if got := runMarkupScript(t, New(), siblingMutationMarkup, siblingMutationSetup+tc.script); got != tc.want {
 			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
@@ -554,6 +560,47 @@ func TestFindViableSibling(t *testing.T) {
 		}
 		if got := findViableNextSibling(tc.node, tc.unions); got != tc.next {
 			t.Errorf("%s: findViableNextSibling = %v, want %v", tc.name, got, tc.next)
+		}
+	}
+}
+
+// insertBefore, prepend, before and after given the node itself, a sibling
+// or a reference that is not a child (ContainerNode::InsertBefore,
+// core/dom/container_node.cc:459-565, with CheckReferenceChildParent,
+// :144-162; Node::prepend, before and after with FindViablePreviousSibling
+// and FindViableNextSibling, core/dom/node.cc:846-866 and :999-1077 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestInsertBeforeItselfOrASibling(t *testing.T) {
+	for _, tc := range []struct{ name, script, want string }{
+		{"insertBefore itself", `log(p.insertBefore(b, b) === b); log(tags())`, "true;A,B,C;"},
+		{"insertBefore the last child itself", `p.insertBefore(c, c); log(tags())`, "A,B,C;"},
+		{"insertBefore the next sibling", `p.insertBefore(a, b); log(tags())`, "A,B,C;"},
+		{"insertBefore a node that is not a child", `log(thrown(function() { p.insertBefore(x, o); })); log(tags() + "," + x.parentNode);
+			log(thrown(function() { p.insertBefore(c, x); }) + "," + tags())`,
+			"NotFoundError;A,B,C,null;NotFoundError,A,B,C;"},
+		// The reference is checked before the fragment's children are
+		// collected, so the fragment keeps them.
+		{"insertBefore a fragment and a node that is not a child", `var f = document.createDocumentFragment(); f.appendChild(x);
+			log(thrown(function() { p.insertBefore(f, o); }) + "," + f.childNodes.length + "," + tags())`, "NotFoundError,1,A,B,C;"},
+		{"prepend the first child", `p.prepend(a); log(tags())`, "A,B,C;"},
+		{"prepend the first child and another", `p.prepend(a, x); log(tags())`, "A,X,B,C;"},
+		{"prepend another and the first child", `p.prepend(x, a); log(tags())`, "X,A,B,C;"},
+		{"after itself", `b.after(b); log(tags())`, "A,B,C;"},
+		{"after the next sibling", `b.after(c); log(tags())`, "A,B,C;"},
+		{"after the next sibling and another", `b.after(c, x); log(tags())`, "A,B,C,X;"},
+		{"after another and itself", `b.after(x, b); log(tags())`, "A,X,B,C;"},
+		// The fragment is emptied, so the node after this one is no child of
+		// it when ContainerNode::InsertBefore looks (CheckReferenceChildParent).
+		{"after the fragment the node is in", `var f = document.createDocumentFragment(); f.append(a, b);
+			log(thrown(function() { a.after(f); }) + "," + f.childNodes.length + "," + a.parentNode + "," + tags())`, "NotFoundError,0,null,C;"},
+		{"before itself", `b.before(b); log(tags())`, "A,B,C;"},
+		{"before the previous sibling", `b.before(a); log(tags())`, "A,B,C;"},
+		{"before another and the previous sibling", `b.before(x, a); log(tags())`, "X,A,B,C;"},
+		{"before itself and another", `b.before(b, x); log(tags())`, "A,B,X,C;"},
+		{"before the previous sibling of a later child", `c.before(a); log(tags())`, "B,A,C;"},
+	} {
+		if got := runMarkupScript(t, New(), siblingMutationMarkup, siblingMutationSetup+tc.script); got != tc.want {
+			t.Errorf("%s: got %q, want %q", tc.name, got, tc.want)
 		}
 	}
 }

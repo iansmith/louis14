@@ -123,6 +123,35 @@ func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, 
 	ctx.customElements.upgradeInserted(nodes)
 }
 
+// checkReferenceChildParent throws NotFoundError unless next (the node to
+// insert before) and oldChild (the node to replace), when not nil, are
+// children of parent. Mirrors CheckReferenceChildParent
+// (core/dom/container_node.cc:144-162 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ctx *domContext) checkReferenceChildParent(parent, next, oldChild *html.Node) {
+	if next != nil && next.Parent != parent {
+		ctx.throwNamedError("NotFoundError", "The node before which the new node is to be inserted is not a child of this node.")
+	}
+	if oldChild != nil && oldChild.Parent != parent {
+		ctx.throwNamedError("NotFoundError", "The node to be replaced is not a child of this node.")
+	}
+}
+
+// insertBefore inserts nodes before refChild, which must be a child of
+// parent or nil to append. A single node that is refChild itself goes before
+// its next sibling. Mirrors ContainerNode::InsertBefore
+// (core/dom/container_node.cc:459-513 for nodes and :515-563 for one @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); of its
+// EnsurePreInsertionValidity only CheckReferenceChildParent is here, the
+// rest is for the caller.
+func (ctx *domContext) insertBefore(parent *html.Node, nodes []*html.Node, refChild *html.Node) {
+	ctx.checkReferenceChildParent(parent, refChild, nil)
+	if len(nodes) == 1 && refChild == nodes[0] {
+		refChild = nextSibling(refChild)
+	}
+	ctx.insertNodesBefore(parent, nodes, refChild)
+}
+
 // replaceChild puts nodes in the place of oldChild, a child of parent. A
 // single node may be oldChild itself or a sibling of it. Mirrors
 // ContainerNode::ReplaceChild (core/dom/container_node.cc:672-755 for nodes
@@ -198,7 +227,13 @@ func (e *elementAccessor) insertBeforeFn() func(call goja.FunctionCall) goja.Val
 			refChild = e.ctx.unwrapNode(call.Arguments[1])
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
-		e.ctx.insertNodesBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), refChild)
+		// Before a DocumentFragment is emptied, as in Blink, where
+		// EnsurePreInsertionValidity precedes
+		// CollectChildrenAndRemoveFromOldParent (core/dom/
+		// container_node.cc:527-545 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		e.ctx.checkReferenceChildParent(e.node, refChild, nil)
+		e.ctx.insertBefore(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), refChild)
 		return e.ctx.elementProxy(newChild)
 	}
 }
@@ -240,48 +275,47 @@ func (e *elementAccessor) appendFn() func(call goja.FunctionCall) goja.Value {
 }
 
 // prependFn returns a JS function for element.prepend(...nodes)
-// (Node::prepend, core/dom/node.cc:999 @
+// (Node::prepend, core/dom/node.cc:999-1018 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) prependFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
 		nodes := e.ctx.convertNodeUnionsIntoNodes(e.node, call.Arguments)
-		var firstChild *html.Node
-		if len(e.node.Children) > 0 {
-			firstChild = e.node.Children[0]
-		}
-		e.ctx.insertNodesBefore(e.node, nodes, firstChild)
+		// Read after the conversion, which has taken several nodes out.
+		e.ctx.insertBefore(e.node, nodes, firstChild(e.node))
 		return goja.Undefined()
 	}
 }
 
 // beforeFn returns a JS function for element.before(...nodes) (Node::before,
-// core/dom/node.cc:1040 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// core/dom/node.cc:1040-1058 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) beforeFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
 		if e.node.Parent == nil {
 			return goja.Undefined()
 		}
 		parent := e.node.Parent
-		e.ctx.insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), e.node)
+		viablePreviousSibling := findViablePreviousSibling(e.node, e.ctx.nodeUnions(call.Arguments))
+		nodes := e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments)
+		// Read after the conversion, which has taken several nodes out.
+		refChild := firstChild(parent)
+		if viablePreviousSibling != nil {
+			refChild = nextSibling(viablePreviousSibling)
+		}
+		e.ctx.insertBefore(parent, nodes, refChild)
 		return goja.Undefined()
 	}
 }
 
 // afterFn returns a JS function for element.after(...nodes) (Node::after,
-// core/dom/node.cc:1060 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// core/dom/node.cc:1060-1074 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (e *elementAccessor) afterFn() func(call goja.FunctionCall) goja.Value {
 	return func(call goja.FunctionCall) goja.Value {
 		if e.node.Parent == nil {
 			return goja.Undefined()
 		}
 		parent := e.node.Parent
-		// Find the next sibling to use as reference
-		idx := e.node.IndexInParent()
-		var refNode *html.Node
-		if idx >= 0 && idx+1 < len(parent.Children) {
-			refNode = parent.Children[idx+1]
-		}
-		e.ctx.insertNodesBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), refNode)
+		viableNextSibling := findViableNextSibling(e.node, e.ctx.nodeUnions(call.Arguments))
+		e.ctx.insertBefore(parent, e.ctx.convertNodeUnionsIntoNodes(parent, call.Arguments), viableNextSibling)
 		return goja.Undefined()
 	}
 }
@@ -302,13 +336,8 @@ func (e *elementAccessor) replaceWithFn() func(call goja.FunctionCall) goja.Valu
 		} else {
 			// This node was one of several arguments, and is out already.
 			// So is the viable sibling when both came out of a
-			// DocumentFragment argument (CheckReferenceChildParent,
-			// core/dom/container_node.cc:148-154 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if viableNextSibling != nil && viableNextSibling.Parent != parent {
-				e.ctx.throwNamedError("NotFoundError", "The node before which the new node is to be inserted is not a child of this node.")
-			}
-			e.ctx.insertNodesBefore(parent, nodes, viableNextSibling)
+			// DocumentFragment argument, which insertBefore rejects.
+			e.ctx.insertBefore(parent, nodes, viableNextSibling)
 		}
 		return goja.Undefined()
 	}
@@ -328,11 +357,7 @@ func (e *elementAccessor) replaceChildFn() func(call goja.FunctionCall) goja.Val
 			panic(e.ctx.vm.NewTypeError("Failed to execute 'replaceChild': parameter is not a Node"))
 		}
 		e.ctx.ensurePreInsertionValidity(e.node, newChild)
-		// CheckReferenceChildParent (core/dom/container_node.cc:155-160 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		if oldChild.Parent != e.node {
-			e.ctx.throwNamedError("NotFoundError", "The node to be replaced is not a child of this node.")
-		}
+		e.ctx.checkReferenceChildParent(e.node, nil, oldChild)
 		e.ctx.replaceChild(e.node, e.ctx.collectChildrenAndRemoveFromOldParent(newChild), oldChild)
 		return e.ctx.elementProxy(oldChild)
 	}
