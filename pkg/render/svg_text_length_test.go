@@ -108,3 +108,14 @@ func TestSVGText_LengthAdjustSpacingAndGlyphsPaintServer(t *testing.T) {
 	wantPixel(t, img, 40, 10, canvasGreen, "left of the gradient's turn")
 	wantPixel(t, img, 80, 10, color.RGBA{B: 255, A: 255}, "right of the gradient's turn")
 }
+
+// A shadow is drawn under the fragment's lengthAdjust transform as the
+// glyphs are (the draw looper's shadows respect transforms,
+// paint/text_painter.cc:95-97), so its offset along the line is scaled, and
+// the buffer of a transparent text covers it there: the 10px glyph is
+// stretched to 30, and its shadow, 25px away, is at 75 to 105.
+func TestSVGText_LengthAdjustSpacingAndGlyphsShadowInEffectBuffer(t *testing.T) {
+	img := renderSVGImageContent(t, `<text opacity="0.5" y="16" textLength="30" lengthAdjust="spacingAndGlyphs" fill="none" style="font:10px Ahem;text-shadow:25px 0 green">X</text>`)
+	wantPixel(t, img, 60, 12, canvasWhite, "before the shadow")
+	assertNotWhite(t, img, 100, 12, "the shadow at half opacity")
+}
