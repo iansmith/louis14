@@ -37,6 +37,10 @@ type svgTextPainter struct {
 	text *svg.SVGText
 	// op prepares the fills and strokes of the fragments (paintFragments).
 	op *svgObjectPainter
+	// userFromFragment maps the space the fragment being painted is drawn
+	// in to the text's user space, where a paint server is sampled:
+	// paintFragment sets it to the fragment's lengthAdjust transform.
+	userFromFragment geometry.AffineTransform
 }
 
 // svgTextFont is what drawing text in a style needs: the style's paint
@@ -196,10 +200,15 @@ func (tp *svgTextPainter) paintFragment(fragment *svg.SVGTextFragment, font *svg
 	// lengthAdjust="spacingAndGlyphs" scales the fragment along the line
 	// without moving its start (FragmentItem::
 	// BuildSvgTransformForLengthAdjust, core/layout/inline/
-	// fragment_item.cc:666-690 @ a9f50e52).
+	// fragment_item.cc:666-690 @ a9f50e52). The transform goes on the
+	// canvas and its inverse on the shader of a paint server
+	// (TextFragmentPainter::Paint, core/paint/text_fragment_painter.cc:
+	// 665-672 @ a9f50e52), which paintWithShader samples through
+	// userFromFragment.
+	tp.userFromFragment = geometry.Identity()
 	if scale := fragment.LengthAdjustScale; scale != 1 {
-		lengthAdjust := geometry.NewAffineTransform(scale, 0, 0, 1, fragment.X-scale*fragment.X, 0)
-		guard := pushScopedSVGTransform(tp.ctx, lengthAdjust, geometry.RectF{})
+		tp.userFromFragment = geometry.NewAffineTransform(scale, 0, 0, 1, fragment.X-scale*fragment.X, 0)
+		guard := pushScopedSVGTransform(tp.ctx, tp.userFromFragment, geometry.RectF{})
 		defer guard.Close()
 	}
 	// originating is what a ::selection rule matches against and what
@@ -361,7 +370,7 @@ func (tp *svgTextPainter) paintSegmentGlyphs(font *svgTextFont, seg resolvedSVGT
 	tp.paintIn(tp.op.resolvePaint(seg.strokePaint, strokeOpacity, false), glyphs.Outset(half), strokeGlyphs)
 }
 
-// paintIn paints what draw draws, within userBBox in the text's user space,
+// paintIn paints what draw draws, within userBBox in the fragment's space,
 // in a prepared fill or stroke paint: in the colour resolvePaint has set on
 // the draw context, in a paint server's shader, or not at all.
 func (tp *svgTextPainter) paintIn(paint svgPaintResolution, userBBox geometry.RectF, draw func(textshape.DrawContext)) {
@@ -390,13 +399,15 @@ func (s solidColorShader) SampleAt(userX, userY float64) css.Color { return css.
 func (tp *svgTextPainter) paintWithShader(shader paintShader, userBBox geometry.RectF, draw func(textshape.DrawContext)) {
 	pctx := tp.ctx
 	forEachSVGEffectBuffer(pctx, userBBox, func(toDevice geometry.Transform, buffer image.Rectangle) {
-		// The shader is sampled in user space, through the matrix's affine
-		// part (forEachSVGEffectBuffer).
+		// The shader is sampled in the text's user space, through the
+		// matrix's affine part (forEachSVGEffectBuffer) and out of the
+		// fragment's own space.
 		toBuffer := geometry.Translate(float64(-buffer.Min.X), float64(-buffer.Min.Y))
-		userFromBuffer, ok := toBuffer.Compose(geometry.AffineTransformFromTransform(toDevice)).Invert()
+		fragmentFromBuffer, ok := toBuffer.Compose(geometry.AffineTransformFromTransform(toDevice)).Invert()
 		if !ok {
 			return
 		}
+		userFromBuffer := tp.userFromFragment.Compose(fragmentFromBuffer)
 
 		buf := image.NewRGBA(image.Rect(0, 0, buffer.Dx(), buffer.Dy()))
 		coverage := pctx.dc.NewChildContext(buf)
