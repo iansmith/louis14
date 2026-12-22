@@ -468,10 +468,11 @@ func contextualXOffsets(run textshape.ShapedRun, params textshape.ShapingParams)
 // horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
 // features; a glyph advances by its horizontal advance, and carries the x
 // offset its neighbours gave it (contextualXOffsets) for foldXOffsets. Not
-// for a right-to-left shape. There HarfBuzz puts a kerning offset on the
-// later glyph of a pair in text order, so the partner follows it on the
-// line, inside the box the glyph starts, and paint's own shape of that box
-// finds the offset again.
+// for a right-to-left shape, by its level or by HarfBuzz's guess
+// (glyphsBackward; the clusters are rune indices here, which order the
+// same). There HarfBuzz puts a kerning offset on the later glyph of a pair
+// in text order, so the partner follows it on the line, inside the box the
+// glyph starts, and paint's own shape of that box finds the offset again.
 func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
 	return glyphShaper{unopenedAdvance: func(_ string, c rune) float64 {
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
@@ -492,7 +493,7 @@ func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) g
 		for i, g := range run.Glyphs {
 			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0}
 		}
-		if !rtl {
+		if !glyphsBackward(glyphs, rtl) {
 			for i, offset := range contextualXOffsets(run, params) {
 				glyphs[i].xOffset = float64(offset) / 64.0
 			}
