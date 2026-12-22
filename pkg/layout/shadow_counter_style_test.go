@@ -76,9 +76,7 @@ func TestCounterStyleOfATreeScope(t *testing.T) {
 // core/css/properties/longhands/longhands_custom.cc:3293-3296, all @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestCounterStyleNameIsScopedToItsDeclaration(t *testing.T) {
-	for _, c := range []struct {
-		name, page, shadow, want string
-	}{
+	hostShadowCases{
 		{"a name inherited from the host is the document's",
 			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
 			shadowFoo + `<li>a</li>`, `D`},
@@ -112,21 +110,36 @@ func TestCounterStyleNameIsScopedToItsDeclaration(t *testing.T) {
 		{"a name the list-style shorthand unsets is the inherited one, with its scope",
 			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
 			shadowFoo + `<style>li { list-style: unset }</style><li>a</li>`, `D`},
-	} {
+	}.run(t)
+}
+
+// hostShadowCases are pages whose element of id host gets the shadow tree
+// given, each with the generatedTexts wanted.
+type hostShadowCases []struct {
+	name, page, shadow, want string
+}
+
+func (cases hostShadowCases) run(t *testing.T) {
+	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			wantGeneratedTexts(t, c.want, c.page, [2]string{"host", c.shadow})
 		})
 	}
 }
 
-// wantGeneratedTexts checks the generatedTexts of shadowPageLayoutRoot's
-// tree, joined by "|".
+// wantGeneratedTexts checks generatedTextOf the page.
 func wantGeneratedTexts(t *testing.T, want, page string, shadows ...[2]string) {
 	t.Helper()
-	root := shadowPageLayoutRoot(t, page, shadows...)
-	if got := strings.Join(generatedTexts(root), "|"); got != want {
+	if got := generatedTextOf(t, page, shadows...); got != want {
 		t.Errorf("markers and ::before texts = %s, want %s", got, want)
 	}
+}
+
+// generatedTextOf returns the generatedTexts of shadowPageLayoutRoot's
+// tree, joined by "|".
+func generatedTextOf(t *testing.T, page string, shadows ...[2]string) string {
+	t.Helper()
+	return strings.Join(generatedTexts(shadowPageLayoutRoot(t, page, shadows...)), "|")
 }
 
 // generatedTexts returns the text of each list marker and ::before box under
@@ -143,4 +156,109 @@ func generatedTexts(n *LayoutInputNode) []string {
 		out = append(out, generatedTexts(c)...)
 	}
 	return out
+}
+
+// A name a keyframe gives is one of the tree of its @keyframes rule, not of
+// the declaration of the underlying value (ProcessKeyframesRule making each
+// StringKeyframe with the tree scope FindKeyframesRule found the rule in,
+// core/animation/css/css_animations.cc:418, :574 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCounterStyleNameOfAKeyframe(t *testing.T) {
+	hostShadowCases{
+		{"list-style-type of the document's @keyframes over a shadow tree's value",
+			docFoo + `<style>@keyframes k { from, to { list-style-type: foo } } #host::part(p) { animation: k 1s }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: decimal }</style><li part="p">a</li>`, `D`},
+		{"list-style-type of a shadow tree's @keyframes over the document's value",
+			docFoo + `<div id="host" style="display: list-item; list-style-type: decimal"></div>`,
+			shadowFoo + `<style>@keyframes k { from, to { list-style-type: foo } } :host { animation: k 1s }</style>`, `S`},
+		{"the list-style shorthand of the document's @keyframes",
+			docFoo + `<style>@keyframes k { from, to { list-style: foo } } #host::part(p) { animation: k 1s }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: decimal }</style><li part="p">a</li>`, `D`},
+		{"a keyframe that leaves the property alone leaves the scope alone",
+			docFoo + `<style>@keyframes k { from, to { color: green } } #host::part(p) { animation: k 1s }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: foo }</style><li part="p">a</li>`, `S`},
+	}.run(t)
+}
+
+// The list-style shorthand sets every longhand, the ones its value omits to
+// their initial values (ListStyle::ParseShorthand, core/css/properties/
+// shorthands/shorthands_custom.cc:4233-4267 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): its declaration does not take
+// over a name an earlier one gave.
+func TestListStyleShorthandResetsListStyleType(t *testing.T) {
+	disc := generatedTextOf(t, `<li style="list-style-type: disc">a</li>`)
+	hostShadowCases{
+		{"a position alone",
+			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
+			shadowFoo + `<style>li { list-style-type: foo; list-style: inside }</style><li>a</li>`, disc},
+		{"an image alone",
+			docFoo + `<div id="host"></div>`,
+			shadowFoo + `<li style="list-style-type: foo; list-style: url(none.png)">a</li>`, disc},
+		{"a ::part() rule's shorthand over the shadow tree's name",
+			docFoo + `<style>#host::part(p) { list-style: outside }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: foo }</style><li part="p">a</li>`, disc},
+	}.run(t)
+}
+
+// A CSS-wide keyword that a var() yields, from its fallback, is known only
+// when the var() is substituted, and the value the keyword resolves to comes
+// with the scope of the declaration that gave it, not with the one of the
+// var() declaration (StyleCascade::Resolve substituting before it asks for
+// the keyword, then ResolveRevert and ResolveRevertLayer passing GetTreeScope
+// of the priority gone back to, core/css/resolver/style_cascade.cc:
+// 1524-1574 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCounterStyleNameAVarRevertsTo(t *testing.T) {
+	disc := generatedTextOf(t, `<li style="list-style-type: disc">a</li>`)
+	hostShadowCases{
+		{"list-style-type: var() of revert is the UA rule's value",
+			docFoo + `<div id="host"></div>`,
+			shadowFoo + `<style>ul { list-style-type: var(--u, revert) }</style><ul><li>a</li></ul>`, disc},
+		{"list-style: var() of revert is the inherited name, with its scope",
+			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
+			shadowFoo + `<style>li { list-style: var(--u, revert) }</style><li>a</li>`, `D`},
+		{"list-style: var() of inherit is the inherited name, with its scope",
+			docFoo + `<div id="host" style="list-style-type: foo"></div>`,
+			shadowFoo + `<style>li { list-style: var(--u, inherit) }</style><li>a</li>`, `D`},
+		{"list-style-type: var() of revert-layer is the name of the layer below, with its scope",
+			docFoo + `<style>#host::part(p) { list-style-type: var(--u, revert-layer) }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: foo }</style><li part="p">a</li>`, `S`},
+		{"list-style: var() of revert-layer is the name of the layer below, with its scope",
+			docFoo + `<style>#host::part(p) { list-style: var(--u, revert-layer) }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: foo }</style><li part="p">a</li>`, `S`},
+		{"var() of revert-layer goes back to the layer below its own, not below the last",
+			docFoo + `<div id="host"></div>`,
+			shadowFoo + `<style>@layer a, b, c;
+				@layer a { li { list-style-type: foo } }
+				@layer b { li { list-style-type: var(--u, revert-layer) } }
+				@layer c { li { color: green } }</style><li>a</li>`, `S`},
+		{"var() of revert-layer in the style attribute",
+			docFoo + `<style>#host::part(p) { color: green }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { list-style-type: foo }</style><li part="p" style="list-style-type: var(--u, revert-layer)">a</li>`, `S`},
+		{"content: var() of revert-layer",
+			docFoo + `<style>#host::part(p)::before { content: var(--u, revert-layer) }</style><div id="host"></div>`,
+			shadowFoo + `<style>p { counter-reset: c 3 } p::before { content: counter(c, foo) }</style><p part="p">a</p>`, `S`},
+		{"a var() of a name is of the var() declaration's scope",
+			docFoo + `<style>#host::part(p) { list-style-type: var(--k) }</style><div id="host"></div>`,
+			shadowFoo + `<style>li { --k: foo; list-style-type: foo }</style><li part="p">a</li>`, `D`},
+	}.run(t)
+}
+
+// A pseudo-element's `animation-name: inherit` takes the originating
+// element's names with the scope they have there: ScopedCSSName carries the
+// scope (core/style/scoped_css_name.h:27-57 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and inheritance copies the
+// names as they are.
+func TestPseudoElementInheritsAnimationNameWithItsScope(t *testing.T) {
+	hostShadowCases{
+		{"names a ::part() rule of the document gave the element",
+			`<style>@keyframes k { from, to { list-style-type: "D" } } #host::part(p) { animation-name: k }</style><div id="host"></div>`,
+			`<style>@keyframes k { from, to { list-style-type: "S" } }
+				p::before { display: list-item; content: "x"; animation-name: inherit; animation-duration: 1s }</style><p part="p">a</p>`,
+			`D|x`},
+		{"names a rule of the shadow tree gave a slotted element",
+			`<style>@keyframes k { from, to { list-style-type: "D" } }
+				p::before { display: list-item; content: "x"; animation-name: inherit; animation-duration: 1s }</style><div id="host"><p>a</p></div>`,
+			`<style>@keyframes k { from, to { list-style-type: "S" } } ::slotted(p) { animation-name: k }</style><slot></slot>`,
+			`S|x`},
+	}.run(t)
 }
