@@ -21,6 +21,13 @@ func lineWidthForTest(t *testing.T, parent *html.Node, styles map[*html.Node]*cs
 // fonts of fonts.
 func lineWidthIn(t *testing.T, parent *html.Node, styles map[*html.Node]*css.Style, wdm WritingDirectionMode, fonts text.FontConfig) float64 {
 	t.Helper()
+	return firstLineIn(t, parent, styles, wdm, fonts).Width
+}
+
+// firstLineIn lays out parent's inline content in the writing direction
+// wdm with the fonts of fonts and returns its first line, broken at 800px.
+func firstLineIn(t *testing.T, parent *html.Node, styles map[*html.Node]*css.Style, wdm WritingDirectionMode, fonts text.FontConfig) LineInfo {
+	t.Helper()
 	data := CollectInlines(buildTestTree(parent, styles))
 	space := ConstraintSpace{
 		AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: 800, BlockSize: Indefinite}),
@@ -31,7 +38,7 @@ func lineWidthIn(t *testing.T, parent *html.Node, styles map[*html.Node]*css.Sty
 	if !lb.NextLine(&line) {
 		t.Fatal("no line produced")
 	}
-	return line.Width
+	return line
 }
 
 // kerningSpansWidth lays out <div><span>A</span><span>V</span></div> with
