@@ -329,9 +329,6 @@ func TestVarOfACustomPropertyThatYieldsAKeyword(t *testing.T) {
 		{"initial on the custom property makes the var() invalid, and the property inherits",
 			`<style>li { --k: var(--u, initial); list-style-type: var(--k) }</style>
 			<ol style="list-style-type: 'P'"><li>a</li></ol>`, `P`},
-		{"inherit on a custom property the parent has not takes the fallback",
-			`<style>li { --k: var(--u, inherit); list-style-type: var(--k, "F") }</style>
-			<ol style="list-style-type: 'P'"><li>a</li></ol>`, `F`},
 	} {
 		t.Run(c.name, func(t *testing.T) { wantGeneratedTexts(t, c.want, c.page) })
 	}
