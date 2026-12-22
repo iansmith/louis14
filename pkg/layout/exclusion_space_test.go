@@ -561,7 +561,8 @@ func TestExclusionSpace_LastFloatBlockStart(t *testing.T) {
 
 // Nested new formatting contexts whose inline size does not depend on the
 // layout opportunity are laid out once each, not once per opportunity: that
-// would multiply the work at every level. No Blink analog: Blink's layout cache
+// would multiply the work at every level. Nor are blocks laid out again because
+// their margins move the floats in them. No Blink analog: Blink's layout cache
 // saves the extra layouts.
 func TestNewFC_NestedBesideFloatsStayLinear(t *testing.T) {
 	belowFloat := func(int) string {
@@ -576,6 +577,9 @@ func TestNewFC_NestedBesideFloatsStayLinear(t *testing.T) {
 	marginBesideFloats := func(int) string {
 		return floats + `<div style="overflow:hidden;margin-left:40px">`
 	}
+	collapsingMargins := func(level int) string {
+		return `<div style="float:left;width:10px;height:10px"></div>` + fmt.Sprintf(`<div style="margin-top:%dpx">`, level+1)
+	}
 	for _, tt := range []struct {
 		name, container string
 		open            func(level int) string
@@ -585,6 +589,7 @@ func TestNewFC_NestedBesideFloatsStayLinear(t *testing.T) {
 		{"taller than the space above the next floats", "", besideFloats},
 		{"narrowed only within its margin", "", marginBesideFloats},
 		{"taller than the space above the next floats, in columns", "columns:1;height:1000px", besideFloats},
+		{"no new formatting context, margins that move the floats", "", collapsingMargins},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			runs := func(depth int) int64 {
@@ -671,6 +676,7 @@ func TestBlockLayout_BoxesWiderThanContainer(t *testing.T) {
 // where in it: the border box of "box". TestNewFC_DroppedBelowFloat has the
 // cases for block margins and columns.
 func TestBlockLayout_LayoutOpportunities(t *testing.T) {
+	smallFloat := func(id string) marginSpec { return floatSpec(id, "left", "10px", "10px") }
 	for _, tt := range []struct {
 		name, direction, width string
 		boxes                  []marginSpec
@@ -781,6 +787,37 @@ func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 			fragRect{0, 150, 20, 50}},
 		{"space kept above a float that overlaps it", "ltr", "100px", []marginSpec{floatSpec("", "right", "100px", "50px"), floatSpec("", "left", "10px", "50px"), floatSpec("", "left", "20px", "30px"), flowRootSpec("box", "auto", "0px")},
 			fragRect{0, 0, 0, 0}},
+		// Until the margins that collapse through its block-start are known,
+		// a block's offset, and that of the floats in it, is an estimate. The
+		// floats go where the block ends up (HandleFloat and
+		// NeedsAbortOnBfcBlockOffsetChange, block_layout_algorithm.cc:1748-1754
+		// and :3908-3916 @ feb46ee808ab, :1732-1738 and :3839-3847 @
+		// a9f50e522efa).
+		{"below a float in a block whose margin collapses with the one before", "ltr", "100px", []marginSpec{ms("", props("height", "40px", "margin-bottom", "20px")), ms("", props("height", "10px", "margin-top", "20px"), smallFloat("")), smallFloat("box")},
+			fragRect{0, 70, 10, 10}},
+		{"below a float in a block whose margin collapses with a larger one before", "ltr", "100px", []marginSpec{ms("", props("height", "40px", "margin-bottom", "20px")), ms("", props("height", "10px", "margin-top", "10px"), smallFloat("")), smallFloat("box")},
+			fragRect{0, 70, 10, 10}},
+		{"below a float in a block whose margin collapses with its parent's", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", props("margin-top", "20px"), ms("", props("height", "10px", "margin-top", "20px"), smallFloat("")), smallFloat("box"))},
+			fragRect{0, 70, 10, 10}},
+		{"below a float in a block whose margin collapses with those of two ancestors", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", props("margin-top", "20px"), ms("", props("margin-top", "30px"), ms("", props("height", "10px", "margin-top", "10px"), smallFloat("")))), smallFloat("box")},
+			fragRect{0, 80, 10, 10}},
+		{"beside a float that moves up with its block", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", nil, smallFloat(""), ms("", props("margin-top", "-20px"), smallFloat("box"), ms("", props("height", "60px"))))},
+			fragRect{10, 20, 10, 10}},
+		{"flow-root beside floats that move up with their blocks", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", nil, smallFloat(""), ms("", props("margin-top", "-20px"), smallFloat(""), flowRootSpec("box", "30px", "10px")))},
+			fragRect{20, 20, 30, 10}},
+		{"beside a float in a self-collapsing block", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", nil, ms("", props("margin-top", "10px"), floatSpec("", "right", "10px", "10px"))), floatSpec("box", "right", "10px", "40px")},
+			fragRect{80, 50, 10, 40}},
+		{"beside a float in nested self-collapsing blocks", "ltr", "100px", []marginSpec{ms("", props("height", "40px")), ms("", props("margin-top", "5px"), ms("", props("margin-top", "10px"), ms("", props("margin-top", "3px"), floatSpec("", "right", "10px", "10px")))), floatSpec("box", "right", "10px", "40px")},
+			fragRect{80, 50, 10, 40}},
+		// A new formatting context pushed down by floats does not collapse its
+		// margin with its parent's (HandleNewFormattingContext,
+		// block_layout_algorithm.cc:1943-2008 @ feb46ee808ab, :1926-1991 @
+		// a9f50e522efa).
+		{"flow-root pushed below a float, out of its parent's margin", "ltr", "100px", []marginSpec{ms("", props("height", "40px", "margin-bottom", "5px")), floatSpec("", "left", "50px", "20px"), ms("", props("margin-top", "3px"), flowRootSpec("box", "80px", "10px", "margin-top", "10px"))},
+			fragRect{0, 65, 80, 10}},
+		// 19.99px is 19.984375px, which does not clear the float.
+		{"margin that ends just above the float to clear", "ltr", "100px", []marginSpec{floatSpec("", "left", "10px", "20px"), ms("box", props("clear", "left", "margin-top", "19.99px", "height", "5px"))},
+			fragRect{0, 20, 100, 5}},
 	} {
 		t.Run(tt.direction+" "+tt.width+" "+tt.name, func(t *testing.T) {
 			checkBoxesInContainer(t, tt.direction, tt.width, tt.boxes, map[string][]fragRect{"box": {tt.want}})
