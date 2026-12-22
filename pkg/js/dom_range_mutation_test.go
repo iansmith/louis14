@@ -252,3 +252,18 @@ func TestLiveRangeFollowsInsertion(t *testing.T) {
 		}
 	}
 }
+
+// surroundContents throws InvalidNodeTypeError for a document or document
+// fragment newParent and leaves the tree alone (DOM Range surroundContents,
+// step 2).
+func TestSurroundContentsNewParentType(t *testing.T) {
+	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
+		var div = document.querySelector("div");
+		var range = document.createRange();
+		range.selectNodeContents(div);
+		throws(function() { range.surroundContents(document); }, "InvalidNodeTypeError", "surroundContents(document)");
+		throws(function() { range.surroundContents(document.createDocumentFragment()); }, "InvalidNodeTypeError", "surroundContents(fragment)");
+		check(div.childNodes.length, 1, "children of the range's container");
+		check(div.textContent, "x", "text of the range's container");
+	`)
+}

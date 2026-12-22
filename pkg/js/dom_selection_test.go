@@ -370,3 +370,18 @@ func TestRangeDocumentBoundary(t *testing.T) {
 		check(range.endOffset, 1, "setEnd offset");
 	`)
 }
+
+// The Selection methods that take a Node take the document, which a Range's
+// boundary container can be.
+func TestSelectionTakesDocument(t *testing.T) {
+	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
+		var selection = window.getSelection();
+		selection.collapse(document, 0);
+		check(selection.getRangeAt(0).startContainer, document, "collapse container");
+		selection.selectAllChildren(document);
+		var range = selection.getRangeAt(0);
+		check(range.endContainer, document, "selectAllChildren container");
+		check(range.startOffset, 0, "selectAllChildren start offset");
+		check(range.endOffset, 1, "selectAllChildren end offset");
+	`)
+}
