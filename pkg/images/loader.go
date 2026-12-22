@@ -292,7 +292,8 @@ var svgPctAttrRE = regexp.MustCompile(`\b(width|height)=["'](\d+(?:\.\d+)?)%["']
 func preprocessSVGPercentages(data []byte) []byte {
 	s := string(data)
 
-	if !svgOpenTagRE.MatchString(s) {
+	root := svgOpenTagRE.FindStringIndex(s)
+	if root == nil {
 		return data
 	}
 
@@ -320,9 +321,8 @@ func preprocessSVGPercentages(data []byte) []byte {
 
 	// Replace percentage width/height with resolved coordinate-space values.
 	// Only replace occurrences outside the root <svg> tag.
-	rootTagEnd := strings.Index(s, ">") + 1
-	prefix := s[:rootTagEnd]
-	body := s[rootTagEnd:]
+	prefix := s[:root[1]]
+	body := s[root[1]:]
 
 	body = svgPctAttrRE.ReplaceAllStringFunc(body, func(match string) string {
 		m := svgPctAttrRE.FindStringSubmatch(match)
@@ -354,11 +354,11 @@ var svgBackgroundDeclRE = regexp.MustCompile(`(?:^|;)\s*background(?:-color)?\s*
 func preprocessSVGBackground(data []byte) []byte {
 	s := string(data)
 
-	rootMatch := svgOpenTagRE.FindStringSubmatch(s)
-	if rootMatch == nil {
+	root := svgOpenTagRE.FindStringSubmatchIndex(s)
+	if root == nil {
 		return data
 	}
-	bgMatch := svgBackgroundDeclRE.FindStringSubmatch(svgTagAttrs(rootMatch[1])["style"])
+	bgMatch := svgBackgroundDeclRE.FindStringSubmatch(svgTagAttrs(s[root[2]:root[3]])["style"])
 	if bgMatch == nil {
 		return data
 	}
@@ -367,12 +367,8 @@ func preprocessSVGBackground(data []byte) []byte {
 		return data
 	}
 
-	rootTagEnd := strings.Index(s, ">") + 1
-	prefix := s[:rootTagEnd]
-	body := s[rootTagEnd:]
-
 	rect := `<rect x="0" y="0" width="100%" height="100%" fill="` + color + `"/>`
-	return []byte(prefix + rect + body)
+	return []byte(s[:root[1]] + rect + s[root[1]:])
 }
 
 // preprocessSVGViewBox synthesizes viewBox="0 0 w h" on the root <svg> when
@@ -381,18 +377,14 @@ func preprocessSVGBackground(data []byte) []byte {
 // shapes. w×h is the SVG viewport, so user units stay CSS pixels.
 func preprocessSVGViewBox(data []byte, w, h float64) []byte {
 	s := string(data)
-	rootMatch := svgOpenTagRE.FindStringSubmatch(s)
-	if rootMatch == nil {
+	root := svgOpenTagRE.FindStringSubmatchIndex(s)
+	if root == nil {
 		return data
 	}
-	if _, ok := svgTagAttrs(rootMatch[1])["viewBox"]; ok {
+	if _, ok := svgTagAttrs(s[root[2]:root[3]])["viewBox"]; ok {
 		return data
 	}
-	rootTagEnd := strings.Index(s, ">")
-	if rootTagEnd <= 0 {
-		return data
-	}
-	return []byte(s[:rootTagEnd] + fmt.Sprintf(` viewBox="0 0 %g %g"`, w, h) + s[rootTagEnd:])
+	return []byte(s[:root[3]] + fmt.Sprintf(` viewBox="0 0 %g %g"`, w, h) + s[root[3]:])
 }
 
 // removeSVGRootSize drops the root's width and height. oksvg needs only the
@@ -452,10 +444,15 @@ func drawSVGIcon(icon *oksvg.SvgIcon, w, h int) *image.RGBA {
 	return rgba
 }
 
+// maxSVGRasterDimension bounds each side of the raster an SVG decodes to,
+// since a document may name any size. No Blink analog: Blink draws SVG as
+// vectors.
+const maxSVGRasterDimension = 8192
+
 // rasterizeSVG renders SVG data at its natural size using oksvg: the root's
 // explicit width/height when present (the missing one derived from the
 // viewBox ratio, or CSS 2.1 §10.3.2's 300×150 default), else the viewBox
-// dimensions.
+// dimensions. A size past maxSVGRasterDimension is scaled down to it.
 func rasterizeSVG(data []byte) (image.Image, error) {
 	info := GetSVGSizingInfo(data)
 	explW, explH := info.ExplicitWidth, info.ExplicitHeight
@@ -476,28 +473,28 @@ func rasterizeSVG(data []byte) (image.Image, error) {
 	// Prefer explicit pixel width/height from the root <svg> element over the
 	// viewBox coordinate dimensions. E.g. <svg viewBox="0 0 200 400"
 	// width="50px"> has intrinsic size 50×100, not 200×400. The viewBox only
-	// defines the coordinate space.
-	var w, h int
+	// defines the coordinate space. The size stays a float until it is bounded:
+	// a document may name one past the range of an int.
+	var w, h float64
 	switch {
 	case explW > 0 && explH <= 0 && icon.ViewBox.W > 0 && icon.ViewBox.H > 0:
-		w = int(math.Round(explW))
-		h = int(explW*icon.ViewBox.H/icon.ViewBox.W + 0.5)
+		w, h = explW, explW*icon.ViewBox.H/icon.ViewBox.W
 	case explH > 0 && explW <= 0 && icon.ViewBox.W > 0 && icon.ViewBox.H > 0:
-		h = int(math.Round(explH))
-		w = int(explH*icon.ViewBox.W/icon.ViewBox.H + 0.5)
+		w, h = explH*icon.ViewBox.W/icon.ViewBox.H, explH
 	case explW > 0 || explH > 0:
 		// Both explicit, or one with no viewBox ratio: the missing side
 		// takes CSS 2.1 §10.3.2's default (matching the layout engine).
-		// The size rounds as SVGImage::SizeWithConfig does
-		// (core/svg/graphics/svg_image.cc:188-190 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		w, h = int(math.Round(vw)), int(math.Round(vh))
+		w, h = vw, vh
 	}
+	// The size rounds as SVGImage::SizeWithConfig does
+	// (core/svg/graphics/svg_image.cc:188-190 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	w, h = math.Round(w), math.Round(h)
 	if w <= 0 {
-		w = int(icon.ViewBox.W)
+		w = math.Trunc(icon.ViewBox.W)
 	}
 	if h <= 0 {
-		h = int(icon.ViewBox.H)
+		h = math.Trunc(icon.ViewBox.H)
 	}
 	if w <= 0 {
 		w = 32
@@ -505,7 +502,8 @@ func rasterizeSVG(data []byte) (image.Image, error) {
 	if h <= 0 {
 		h = 32
 	}
-	return drawSVGIcon(icon, w, h), nil
+	scale := min(1, maxSVGRasterDimension/max(w, h))
+	return drawSVGIcon(icon, max(1, int(math.Round(w*scale))), max(1, int(math.Round(h*scale)))), nil
 }
 
 // SVGImage is an SVG document used as an image: it keeps its source so it

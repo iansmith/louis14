@@ -123,14 +123,24 @@ func TestRasterizeSVGAfterProlog(t *testing.T) {
 }
 
 // Each side of the raster is bounded whatever size the document names, keeping
-// its proportions: 2000cm x 1cm is 75591x38 CSS px.
+// its proportions: 2000cm x 1cm is 75591x38 CSS px, and 1e30 is past the range
+// of an int.
 func TestRasterizeSVGBoundsTheRaster(t *testing.T) {
-	img, err := DecodeImageBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" width="2000cm" height="1cm">` +
-		`<rect width="100%" height="100%" fill="blue"/></svg>`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if b := img.Bounds(); b.Dx() != 8192 || b.Dy() != 4 {
-		t.Errorf("raster %dx%d, want 8192x4", b.Dx(), b.Dy())
+	for _, tc := range []struct {
+		root string
+		w, h int
+	}{
+		{`width="2000cm" height="1cm"`, 8192, 4},
+		{`width="1e30" height="1e26"`, 8192, 1},
+	} {
+		img, err := DecodeImageBytes([]byte(`<svg xmlns="http://www.w3.org/2000/svg" ` + tc.root +
+			`><rect width="100%" height="100%" fill="blue"/></svg>`))
+		if err != nil {
+			t.Errorf("%s: %v", tc.root, err)
+			continue
+		}
+		if b := img.Bounds(); b.Dx() != tc.w || b.Dy() != tc.h {
+			t.Errorf("%s: raster %dx%d, want %dx%d", tc.root, b.Dx(), b.Dy(), tc.w, tc.h)
+		}
 	}
 }
