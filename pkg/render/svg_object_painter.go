@@ -85,7 +85,11 @@ const (
 // either a configured PaintFlags with a solid color, or a PaintFlags
 // holding a Skia shader produced by the paint server's ApplyShader.
 type svgPaintResolution struct {
-	mode   svgPaintMode
+	mode svgPaintMode
+	// color is the colour of an svgPaintSolid resolution, the fill-opacity
+	// or stroke-opacity folded into its alpha: what the draw context's
+	// colour was set from.
+	color  css.Color
 	shader paintShader
 }
 
@@ -196,7 +200,7 @@ func (op *svgObjectPainter) resolvePaint(paint css.SVGPaint, opacity float64, is
 			return svgPaintResolution{mode: svgPaintSkip}
 		}
 		setDCColor(op.dc, c)
-		return svgPaintResolution{mode: svgPaintSolid}
+		return svgPaintResolution{mode: svgPaintSolid, color: c}
 	case css.SVGPaintServer:
 		// Phase 4: look up the server in the registry. On hit, build
 		// the per-pixel shader. On miss, fall back to paint.Fallback

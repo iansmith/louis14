@@ -265,7 +265,7 @@ func (sp *svgShapePainter) paintWithSVGMask(masker *svg.SVGResourceMasker, op *s
 	if willStroke && sp.shape.Style != nil {
 		userBBox = userBBox.Outset(sp.shape.Style.GetStrokeWidth())
 	}
-	paintSVGContentWithMask(sp.ctx, masker, userBBox, sp.shape.FillBoundingBox, func(childCtx *svgPaintContext) bool {
+	paintSVGContentAsGroup(sp.ctx, masker, 1, userBBox, sp.shape.FillBoundingBox, func(childCtx *svgPaintContext) bool {
 		childOp := newSVGObjectPainter(childCtx.dc, op.style).withResources(
 			op.resources, op.refBox, op.lengthCtx,
 		)
@@ -295,32 +295,21 @@ func lookupSVGElementMasker(pctx *svgPaintContext, style *css.Style) *svg.SVGRes
 	return masker
 }
 
-// paintSVGContentWithMask paints an SVG element's content (a shape's fill
-// and stroke, an <image>'s image) under masker: paintContent draws it into
-// an offscreen buffer covering userBBox, the content's extent in user
-// space; the mask, resolved against referenceBox (the element's reference
-// box for effects), modulates the buffer, which is composited back. When
-// paintContent reports false, nothing is painted.
-func paintSVGContentWithMask(pctx *svgPaintContext, masker *svg.SVGResourceMasker, userBBox, referenceBox geometry.RectF, paintContent func(*svgPaintContext) bool) {
-	// The content and its mask rasterize in device pixels, through the draw
-	// context's whole matrix (an ancestor CSS transform or perspective
-	// included), so the buffer composites as is. Its device bbox is the part
-	// of the content in front of the camera (projectRectInFront), under the
-	// clip. Paint servers map user space through the matrix's affine part,
-	// which is exact only for an affine matrix (LOU-778).
-	toDevice := drawContextTransform(pctx.dc)
-	deviceBBox, ok := projectRectInFront(toDevice, userBBox)
+// paintSVGContentAsGroup paints an SVG element's content (a shape's fill
+// and stroke, an <image>'s image, a <text>'s fragments) under masker and
+// opacity: paintContent draws it into an offscreen buffer covering userBBox,
+// the content's extent in user space; the mask, resolved against
+// referenceBox (the element's reference box for effects), modulates the
+// buffer, then the opacity does (CSS Masking 1 §3.7: mask, then opacity),
+// and the buffer is composited back. A nil masker masks nothing and an
+// opacity of 1 changes nothing. When paintContent reports false, nothing is
+// painted.
+func paintSVGContentAsGroup(pctx *svgPaintContext, masker *svg.SVGResourceMasker, opacity float64, userBBox, referenceBox geometry.RectF, paintContent func(*svgPaintContext) bool) {
+	toDevice, buffer, ok := svgEffectBufferRect(pctx, userBBox)
 	if !ok {
 		return
 	}
-	buffer := image.Rect(
-		int(math.Floor(deviceBBox.X())), int(math.Floor(deviceBBox.Y())),
-		int(math.Ceil(deviceBBox.Right()))+1, int(math.Ceil(deviceBBox.Bottom()))+1,
-	).Intersect(pctx.dc.ClipBounds())
 	bx, by, bw, bh := buffer.Min.X, buffer.Min.Y, buffer.Dx(), buffer.Dy()
-	if !effectBufferUsable(bw, bh) {
-		return
-	}
 
 	// Render the content into a fresh buffer with the SAME transform stack
 	// the page DC has, so the rasterized geometry pixel-aligns with what
@@ -333,17 +322,44 @@ func paintSVGContentWithMask(pctx *svgPaintContext, masker *svg.SVGResourceMaske
 
 	// Rasterize the mask against the reference box into a buffer aligned
 	// with the content's: the same extent and device-pixel offset (bx, by).
-	maskBuf := pctx.Renderer.rasterizeSVGElementMask(
-		masker, referenceBox, pctx.viewport.Size, bw, bh, bx, by, toDevice,
-	)
-	if maskBuf != nil {
-		applySVGMaskToBuffer(buf, maskBuf, masker.MaskType)
+	// The opacity applies to the masked content.
+	if masker != nil {
+		maskBuf := pctx.Renderer.rasterizeSVGElementMask(
+			masker, referenceBox, pctx.viewport.Size, bw, bh, bx, by, toDevice,
+		)
+		if maskBuf != nil {
+			applySVGMaskToBuffer(buf, maskBuf, masker.MaskType)
+		}
 	}
+	applyConstantAlphaToBuffer(buf, opacity)
 
 	// Composite the masked buffer back at (bx, by), the device position
 	// it was rasterized at. Clear any in-flight path first.
 	pctx.dc.ClearPath()
 	compositeEffectBufferOnto(pctx.dc, toDevice, buf, bx, by)
+}
+
+// svgEffectBufferRect returns the device rectangle of an effect buffer for
+// content whose extent is userBBox in pctx's user space, and the matrix the
+// buffer is rasterized through. The content rasterizes in device pixels,
+// through the draw context's whole matrix (an ancestor CSS transform or
+// perspective included), so the buffer composites as is
+// (compositeEffectBufferOnto). The rectangle is the part of the content in
+// front of the camera (projectRectInFront), under the clip. Paint servers
+// map user space through the matrix's affine part, which is exact only for
+// an affine matrix (LOU-778). It reports false when nothing of the content
+// can be drawn.
+func svgEffectBufferRect(pctx *svgPaintContext, userBBox geometry.RectF) (toDevice geometry.Transform, buffer image.Rectangle, ok bool) {
+	toDevice = drawContextTransform(pctx.dc)
+	deviceBBox, ok := projectRectInFront(toDevice, userBBox)
+	if !ok {
+		return toDevice, image.Rectangle{}, false
+	}
+	buffer = image.Rect(
+		int(math.Floor(deviceBBox.X())), int(math.Floor(deviceBBox.Y())),
+		int(math.Ceil(deviceBBox.Right()))+1, int(math.Ceil(deviceBBox.Bottom()))+1,
+	).Intersect(pctx.dc.ClipBounds())
+	return toDevice, buffer, effectBufferUsable(buffer.Dx(), buffer.Dy())
 }
 
 // compositeEffectBufferOnto draws buf, rasterized through toBuffer (a map

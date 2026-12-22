@@ -67,7 +67,7 @@ func paintSVGImageElement(pctx *svgPaintContext, img *svg.SVGImage) {
 		}
 	}
 	if masker := lookupSVGElementMasker(pctx, style); masker != nil {
-		paintSVGContentWithMask(pctx, masker, box, box, func(pctx *svgPaintContext) bool {
+		paintSVGContentAsGroup(pctx, masker, 1, box, box, func(pctx *svgPaintContext) bool {
 			paintSVGImageForeground(pctx, img)
 			return true
 		})

@@ -581,6 +581,25 @@ func TestSVGTextAnchorAttrMapsToCSS(t *testing.T) {
 	}
 }
 
+// fill-opacity and stroke-opacity are inherited (css_properties.json5:
+// 3520-3524, 6056-6060 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a
+// <tspan> or a shape takes them from its <text> or <g>.
+func TestSVGFillAndStrokeOpacityInherit(t *testing.T) {
+	styles := cascadeHTML(t, `<svg>
+<text fill-opacity="0.5" stroke-opacity="0.25"><tspan id="tspan"/><tspan id="own" fill-opacity="0.75"/></text>
+<g style="fill-opacity: 0.5; stroke-opacity: 0.25"><rect id="rect"/></g>
+<rect id="initial"/>
+</svg>`, nil)
+	for id, want := range map[string][2]float64{
+		"tspan": {0.5, 0.25}, "own": {0.75, 0.25}, "rect": {0.5, 0.25}, "initial": {1, 1},
+	} {
+		style := styleByID(t, styles, id)
+		if got := [2]float64{style.GetFillOpacity(), style.GetStrokeOpacity()}; got != want {
+			t.Errorf("#%s: fill-opacity, stroke-opacity = %v, want %v", id, got, want)
+		}
+	}
+}
+
 // direction, unicode-bidi and writing-mode are presentation attributes of
 // an SVG element (SVGElement::CssPropertyIdForSVGAttributeName,
 // core/svg/svg_element.cc:340, :382, :386 @

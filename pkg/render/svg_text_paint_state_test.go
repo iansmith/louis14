@@ -51,6 +51,18 @@ func TestSVGText_FillOpacity(t *testing.T) {
 	})
 }
 
+// A translucent fill is as translucent when the glyphs are scaled: mazarin
+// then fills their outlines instead of compositing their masks.
+func TestSVGText_FillOpacityTransformed(t *testing.T) {
+	for _, c := range svgTextContents {
+		t.Run(c.name, func(t *testing.T) {
+			img := renderSVGImageContent(t, `<text x="5" y="29" transform="scale(2)" style="font:30px Ahem" fill="green" fill-opacity="0.5">`+c.content+`</text>`)
+			wantPixelWithinOne(t, img, 40, 40, svgTextHalfGreen, "the glyph's middle")
+			wantPixel(t, img, 80, 40, canvasWhite, "right of the glyph")
+		})
+	}
+}
+
 // stroke-opacity multiplies into the stroke colour's alpha
 // (svg_object_painter.cc:136-140, :180 @ a9f50e52; text_painter.cc:309-313).
 // The 10-wide stroke of the Ahem square is the ring from 5 to 15 around it.
