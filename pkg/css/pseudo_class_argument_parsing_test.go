@@ -8,8 +8,8 @@ import (
 
 const pseudoClassArgumentPage = `<section class=a id=outer dir=rtl>
 <div id=a-b><p class=a><span class=b></span></p></div>
-<div id=b-only><span class=b></span></div>
-<div id=a-i-b><p class=a><i><span class=b></span></i></p></div>
+<div id=b-only><span class=b id=b-in-div></span></div>
+<div id=a-i-b><p class=a><i><span class=b id=b-in-p></span></i></p></div>
 </section>`
 
 // pseudoClassArgumentCase is whether selector matches the element with id in
@@ -45,11 +45,10 @@ func TestWhitespaceCombinatorInPseudoClassArgument(t *testing.T) {
 		{"div:has(.a\r\n.b)", "b-only", false},
 		{"div:has(.a\n>\n.b)", "a-b", true},
 		{"div:has(.a\n>\n.b)", "a-i-b", false},
-		{"span:is(.a\n.b)", "a-b", false},
-		{"div:not(.a\t.b)", "a-b", true},
-		{"span:not(div\t.b)", "b-only", true},
-		{"span:is(p\t.b)", "b-only", false},
-		{"span:is(p\n.b, .none)", "a-i-b", true},
+		{"span:is(.a\n.b)", "b-in-p", true},
+		{"span:not(div\t.b)", "b-in-div", false},
+		{"span:is(p\t.b)", "b-in-div", false},
+		{"span:is(p\n.b, .none)", "b-in-p", true},
 	})
 }
 

@@ -3790,13 +3790,24 @@ func parseSelector(selectorStr string) Selector {
 
 	// Build selector parts and combinators
 	currentPart := ""
+	// afterCombinator: a written combinator came since the last compound.
+	afterCombinator := false
 	for _, token := range tokens {
 		switch token {
 		case ">", "+", "~":
 			if currentPart != "" {
 				parts = append(parts, parseSelectorPart(currentPart))
 				currentPart = ""
+			} else if afterCombinator {
+				// A combinator is followed by a compound
+				// (CSSSelectorParser::ConsumePartialComplexSelector,
+				// reached from ConsumeComplexSelector,
+				// css_selector_parser.cc:880-889 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a second one
+				// makes the selector invalid, which matches no element.
+				return Selector{Raw: selectorStr}
 			}
+			afterCombinator = true
 			// If last combinator was a space (descendant), replace it with the explicit combinator
 			// This handles "A > B" being tokenized as ["A", " ", ">", " ", "B"]
 			comb, _ := combinatorOf(token[0])
@@ -3815,6 +3826,7 @@ func parseSelector(selectorStr string) Selector {
 			}
 		default:
 			currentPart += token
+			afterCombinator = false
 		}
 	}
 
@@ -3976,6 +3988,13 @@ func tokenizeSelector(s string) []string {
 	start := 0
 	walkTopLevel(s, func(i int) bool {
 		ch := s[i]
+		// Any whitespace token is the descendant combinator
+		// (CSSSelectorParser::ConsumeCombinator,
+		// css_selector_parser.cc:2120-2126 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if isCSSWhitespace(ch) {
+			ch = ' '
+		}
 		if ch != '>' && ch != '+' && ch != '~' && ch != ' ' {
 			return true
 		}
@@ -4145,7 +4164,18 @@ func parseSelectorPart(s string) SelectorPart {
 				return false
 			})
 			if j > i {
-				part.PseudoClasses = append(part.PseudoClasses, s[i:j])
+				// The name is an ident or function token matched ASCII
+				// case-insensitively (CSSSelectorParser::ConsumePseudo,
+				// css_selector_parser.cc:1597-1608 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): escapes
+				// resolved and lower-cased here, once, for every reader of
+				// PseudoClasses.
+				nameEnd := min(identEnd(s, i, func(c byte) bool { return c == '(' }), j)
+				pc := s[i:j]
+				if name := asciiToLower(unescapeName(s[i:nameEnd])); name != s[i:nameEnd] {
+					pc = name + s[nameEnd:j]
+				}
+				part.PseudoClasses = append(part.PseudoClasses, pc)
 			}
 			i = j
 		} else if s[i] == '[' {

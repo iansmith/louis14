@@ -1314,7 +1314,7 @@ func containsHas(s string) bool {
 		}
 		// Look for `:has(` — only when preceded by selector-context
 		// (not inside an identifier).
-		if c == ':' && i+4 < len(s) && strings.HasPrefix(s[i:], ":has(") {
+		if c == ':' && i+4 < len(s) && strings.EqualFold(s[i:i+5], ":has(") {
 			return true
 		}
 	}
@@ -1490,9 +1490,13 @@ func (r *relativeSelector) setLimits() {
 type hasArgumentKey nestedArgumentKey
 
 // parseHasArgument parses the argument of a :has() into its relative
-// selectors (parseNestedSelectorUncached), leaving out those that do not
-// parse; like parseNestedArgument it is cached whole. Each Selector keeps
-// the Specificity of the selector as written, which nothing reads.
+// selectors (parseNestedSelectorUncached); like parseNestedArgument it is
+// cached whole. The list is not forgiving: one selector that does not parse
+// makes the :has() invalid, which has no relative selector and matches
+// nothing (CSSSelectorParser::ConsumeRelativeSelectorList,
+// css_selector_parser.cc:621-633, and kPseudoHas, :1728-1739 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each Selector keeps the
+// Specificity of the selector as written, which nothing reads.
 func parseHasArgument(arg string, ctx matchContext) []relativeSelector {
 	key := hasArgumentKey{arg, ctx.namespaces.cacheKey(), ctx.resistDefaultNamespace}
 	if a, ok := nestedSelectorCache.Load(key); ok {
@@ -1502,13 +1506,12 @@ func parseHasArgument(arg string, ctx matchContext) []relativeSelector {
 	selectors := SplitTopLevelCommas(arg)
 	for i, sel := range selectors {
 		relation, complex := splitRelativeSelector(sel)
-		if complex == "" {
-			continue
-		}
 		s := parseNestedSelectorUncached(complex, ctx.namespaces, ctx.resistDefaultNamespace && i == len(selectors)-1)
-		// A combinator that joins no two compounds: not a selector.
+		// Empty, or a combinator that joins no two compounds: not a
+		// selector.
 		if len(s.Parts) == 0 || len(s.Combinators) != len(s.Parts)-1 {
-			continue
+			relatives = nil
+			break
 		}
 		s.Parts = append([]SelectorPart{{PseudoClasses: []string{relativeAnchorPseudo}}}, s.Parts...)
 		s.Combinators = append([]CombinatorType{relation}, s.Combinators...)
