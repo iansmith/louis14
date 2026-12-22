@@ -9,73 +9,139 @@ import (
 	"louis14/pkg/html"
 )
 
-// Where a run of U+3000 after "XX " goes when it does not fit, with every
-// want measured in Chrome 158 (Ahem, a character is 1 wide, I stands for
-// U+3000).
+// Where the line ends when a run of spaces with U+3000 in it does not fit,
+// with every want measured in Chrome 158 (Ahem, a character is 1 wide; I
+// stands for U+3000, ~ for a soft hyphen).
 //
 // Without hyphenation ShapingLineBreaker::ShapeLine ends the text before the
-// spaces, LineBreaker::HandleTrailingSpaces skips the one collapsible space
-// and the line is done: the run starts the next line. With it, a break
-// opportunity is the one Hyphenate returns, which has no
-// non_hangable_run_end: the text keeps its space if that fits, and
-// HandleTrailingSpaces finds the U+3000, which hangs
+// run: LineBreaker::HandleTrailingSpaces hangs the whole run if it starts with
+// U+3000, or skips the one collapsible space it starts with, and the line is
+// done. With it, a break opportunity is the one Hyphenate returns, which has
+// no non_hangable_run_end: the text keeps the spaces that fit, and
+// HandleTrailingSpaces goes on from there
 // (platform/fonts/shaping/shaping_line_breaker.cc:142-171, :173-209 and
-// :385-431; core/layout/inline/line_breaker.cc:2426-2533, both @ a9f50e52).
-func TestIdeographicSpacesAfterCollapsibleSpace(t *testing.T) {
+// :377-431; core/layout/inline/line_breaker.cc:2426-2533, both @ a9f50e52).
+func TestLineEndsInIdeographicSpaces(t *testing.T) {
 	const run = "XX IIIIII XX"
 	hangs, ownLine := []string{"XX IIIIII ", "XX"}, []string{"XX ", "IIIIII ", "XX"}
 	for _, c := range []struct {
-		hyphens, lang, whiteSpace string
-		content                   string
-		width                     float64
-		want                      []string
+		hyphens, lang string
+		style         string // One more declaration.
+		content       string // The text after <b> is in a box of its own.
+		width         float64
+		want          []string
 	}{
-		{"auto", "en", "normal", run, 4, hangs},
-		{"auto", "en", "normal", run, 3, hangs},
-		{"auto", "EN-au", "normal", run, 4, hangs},
+		{"auto", "en", "", run, 4, hangs},
+		{"auto", "en", "", run, 3, hangs},
+		{"auto", "EN-au", "", run, 4, hangs},
 		// "XX " with its space does not fit.
-		{"auto", "en", "normal", run, 2.5, ownLine},
-		{"auto", "en", "normal", run, 2, ownLine},
-		{"auto", "en", "normal", "XXXX II XX", 2, []string{"XXXX ", "II ", "XX"}},
-		{"auto", "en", "normal", "X XX III XX", 4, []string{"X XX ", "III ", "XX"}},
-		{"auto", "en", "normal", "X XX III XX", 5, []string{"X XX III ", "XX"}},
+		{"auto", "en", "", run, 2.5, ownLine},
+		{"auto", "en", "", run, 2, ownLine},
+		{"auto", "en", "", "XXXX II XX", 2, []string{"XXXX ", "II ", "XX"}},
+		{"auto", "en", "", "X XX III XX", 4, []string{"X XX ", "III ", "XX"}},
+		{"auto", "en", "", "X XX III XX", 5, []string{"X XX III ", "XX"}},
 		// One collapsible space after the run ends the line.
-		{"auto", "en", "normal", "XX I XX", 4, []string{"XX I ", "XX"}},
-		{"auto", "en", "normal", "XX I II XX", 4, []string{"XX I ", "II ", "XX"}},
-		{"auto", "en", "normal", "XXI I XX", 3, []string{"XXI ", "I ", "XX"}},
+		{"auto", "en", "", "XX I XX", 4, []string{"XX I ", "XX"}},
+		{"auto", "en", "", "XX I II XX", 4, []string{"XX I ", "II ", "XX"}},
+		{"auto", "en", "", "XXI I XX", 3, []string{"XXI ", "I ", "XX"}},
 		// The run hangs without the text no break is allowed before.
-		{"auto", "en", "normal", "XX II!XX", 4, []string{"XX II", "!XX"}},
+		{"auto", "en", "", "XX II!XX", 4, []string{"XX II", "!XX"}},
 		// No dictionary, no hyphenation.
-		{"auto", "", "normal", run, 4, ownLine},
-		{"auto", "xx", "normal", run, 4, ownLine},
-		{"auto", "en", "normal", "mention", 5, []string{"men", "tion"}},
-		{"auto", "", "normal", "mention", 5, []string{"mention"}},
-		{"manual", "en", "normal", run, 4, ownLine},
-		{"none", "en", "normal", run, 4, ownLine},
-		{"manual", "en", "normal", "XX II!XX", 4, []string{"XX ", "II!XX"}},
+		{"auto", "", "", run, 4, ownLine},
+		{"auto", "xx", "", run, 4, ownLine},
+		{"auto", "en", "", "mention", 5, []string{"men", "tion"}},
+		{"auto", "", "", "mention", 5, []string{"mention"}},
+		{"manual", "en", "", run, 4, ownLine},
+		{"none", "en", "", run, 4, ownLine},
+		{"manual", "en", "", "XX II!XX", 4, []string{"XX ", "II!XX"}},
 		// Preserved spaces are not skipped: they hang with the run, which
 		// needs no hyphenation then.
-		{"manual", "en", "pre-wrap", run, 4, hangs},
-		{"manual", "en", "pre-wrap", run, 2, hangs},
-		{"manual", "en", "pre-wrap", "XX  III  XX", 4, []string{"XX  III  ", "XX"}},
-		{"auto", "en", "pre-wrap", "XX I I XX", 2, []string{"XX I I ", "XX"}},
+		{"manual", "en", "white-space:pre-wrap", run, 4, hangs},
+		{"manual", "en", "white-space:pre-wrap", run, 2, hangs},
+		{"manual", "en", "white-space:pre-wrap", "XX  III  XX", 4, []string{"XX  III  ", "XX"}},
+		{"auto", "en", "white-space:pre-wrap", "XX I I XX", 2, []string{"XX I I ", "XX"}},
+		// The run ends the item.
+		{"auto", "en", "", "XX III", 3, []string{"XX III"}},
+		{"auto", "en", "", "XX III", 2, []string{"XX ", "III"}},
+		{"manual", "en", "", "XX III", 4, []string{"XX ", "III"}},
+		{"manual", "en", "", "XX III", 2, []string{"XX ", "III"}},
+		{"manual", "en", "", "XX I", 4, []string{"XX I"}},
+		{"auto", "en", "", "XX I II", 4, []string{"XX I ", "II"}},
+		{"auto", "en", "", "XX I II", 3, []string{"XX I II"}},
+		{"manual", "en", "", "XX I II", 3, []string{"XX ", "I II"}},
+		{"manual", "en", "", "XX III<b>XX", 4, []string{"XX ", "III", "XX"}},
+		{"auto", "en", "", "XX III<b>XX", 4, []string{"XX III", "XX"}},
+		{"manual", "en", "", "XXI I<b>XX", 3, []string{"XXI I", "XX"}},
+		{"auto", "en", "", "XXI I<b>XX", 3, []string{"XXI ", "IXX"}},
+		{"manual", "en", "white-space:pre-wrap", "XX III", 4, []string{"XX III"}},
+		{"manual", "en", "white-space:break-spaces", "XXIII", 3, []string{"XXI", "II"}},
+		// A run that starts with U+3000 hangs whole.
+		{"manual", "en", "", "XXI I XX", 3, []string{"XXI I ", "XX"}},
+		{"manual", "en", "", "XXI I XX", 7, []string{"XXI I ", "XX"}},
+		{"auto", "en", "", "XXI I XX", 2, []string{"XXI I ", "XX"}},
+		{"manual", "en", "", "XXI I!X", 3, []string{"XXI I", "!X"}},
+		// The text ends before the run even when more of it fits.
+		{"manual", "en", "", "XX III XX", 7, []string{"XX ", "III XX"}},
+		{"manual", "en", "", "XX I I XX", 7, []string{"XX ", "I I XX"}},
+		{"manual", "en", "", "XX I I XX", 5, []string{"XX ", "I ", "I XX"}},
+		{"manual", "en", "", "XX I I XX", 3, []string{"XX ", "I I ", "XX"}},
+		// Text with soft hyphens.
+		{"manual", "en", "", "XX~XX III XX", 5, []string{"XX~XX ", "III ", "XX"}},
+		{"auto", "en", "", "XX~XX III XX", 5, []string{"XX~XX III ", "XX"}},
+		{"auto", "en", "", "XX~XX III XX", 4, []string{"XX~XX ", "III ", "XX"}},
+		{"manual", "en", "", "XX III X~X", 4, []string{"XX ", "III ", "X~X"}},
+		{"auto", "en", "", "XX III X~X", 4, []string{"XX III ", "X~X"}},
+		{"manual", "en", "", "XX~XX III", 5, []string{"XX~XX ", "III"}},
+		{"manual", "en", "", "XX~XXIII XX", 4, []string{"XX~XXIII ", "XX"}},
+		// Breaks between any two characters.
+		{"manual", "en", "line-break:anywhere", "XXIII XX", 2, []string{"XXIII ", "XX"}},
+		{"manual", "en", "line-break:anywhere", "XXXXIII XX", 2, []string{"XX", "XXIII ", "XX"}},
+		{"auto", "en", "line-break:anywhere", "XXXXIII XX", 3, []string{"XXX", "XIII ", "XX"}},
+		{"manual", "en", "line-break:anywhere", "XX III XX", 3, []string{"XX ", "III ", "XX"}},
+		{"auto", "en", "line-break:anywhere", "XX III XX", 3, []string{"XX III ", "XX"}},
+		{"auto", "en", "line-break:anywhere", "XXI I XX", 3, []string{"XXI ", "I X", "X"}},
+		{"manual", "en", "line-break:anywhere", "XXI I XX", 3, []string{"XXI I ", "XX"}},
+		{"manual", "en", "word-break:break-all", "XXXXIII XX", 2, []string{"XX", "XXIII ", "XX"}},
+		{"manual", "en", "overflow-wrap:anywhere", "XXXXIII XX", 2, []string{"XX", "XXIII ", "XX"}},
+		{"auto", "en", "overflow-wrap:break-word", "X XX III XX", 3, []string{"X ", "XX III ", "XX"}},
 	} {
-		div := makeNode("div", makeTextNode(strings.ReplaceAll(c.content, "I", "\u3000")))
-		style := makeStyle("display", "block", "font-family", "Ahem", "font-size", "10px",
-			"white-space", c.whiteSpace, "hyphens", c.hyphens)
-		if c.lang != "" {
-			style.Set("-webkit-locale", `"`+c.lang+`"`)
-		}
-		ends, content := lineEndsForTest(t, div, map[*html.Node]*css.Style{div: style}, c.width*10)
-		var got []string
-		start := 0
-		for _, end := range ends {
-			got = append(got, strings.ReplaceAll(content[start:end], "\u3000", "I"))
-			start = end
-		}
+		got := ahemLines(t, c.hyphens, c.lang, c.style, c.content, c.width)
 		if !slices.Equal(got, c.want) {
-			t.Errorf("%q, hyphens: %s, lang=%q, white-space: %s, width %v: lines %q, want %q",
-				c.content, c.hyphens, c.lang, c.whiteSpace, c.width, got, c.want)
+			t.Errorf("%q, hyphens: %s, lang=%q, %s, width %v: lines %q, want %q",
+				c.content, c.hyphens, c.lang, c.style, c.width, got, c.want)
 		}
 	}
+}
+
+// ahemLines returns the text of each line of a block width characters wide,
+// in the notation of TestLineEndsInIdeographicSpaces.
+func ahemLines(t *testing.T, hyphens, lang, declaration, content string, width float64) []string {
+	t.Helper()
+	newStyle := func(display string) *css.Style {
+		style := makeStyle("display", display, "font-family", "Ahem", "font-size", "10px", "hyphens", hyphens)
+		if lang != "" {
+			style.Set("-webkit-locale", `"`+lang+`"`)
+		}
+		if property, value, ok := strings.Cut(declaration, ":"); ok {
+			style.Set(property, value)
+		}
+		return style
+	}
+	before, inBox, hasBox := strings.Cut(strings.NewReplacer("I", "\u3000", "~", "\u00AD").Replace(content), "<b>")
+	children, styles := []*html.Node{makeTextNode(before)}, map[*html.Node]*css.Style{}
+	if hasBox {
+		b := makeNode("b", makeTextNode(inBox))
+		children = append(children, b)
+		styles[b] = newStyle("inline")
+	}
+	div := makeNode("div", children...)
+	styles[div] = newStyle("block")
+	ends, text := lineEndsForTest(t, div, styles, width*10)
+	var lines []string
+	start := 0
+	for _, end := range ends {
+		lines = append(lines, strings.NewReplacer("\u3000", "I", "\u00AD", "~").Replace(text[start:end]))
+		start = end
+	}
+	return lines
 }
