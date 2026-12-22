@@ -4559,11 +4559,13 @@ func expandFontProperty(style *Style, value string) {
 	if s.consumeSlash() {
 		lineHeight = s.consume()
 	}
-	// Remaining is font-family. A value without a size, a line-height after its
-	// slash, or a family is invalid and sets no longhand (ConsumeFont returns
-	// false, shorthands_custom.cc:3239-3284 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if size == "/" || !isLineHeightToken(lineHeight) || s.atEnd() {
+	// A value without a size, a line-height after its slash, or a family that
+	// parses is invalid and sets no longhand (ConsumeFont returns false,
+	// shorthands_custom.cc:3239-3284 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The size token is not
+	// validated, so a delimiter standing in for it is rejected here, as is a
+	// second `/`, which the family validator takes for an identifier.
+	if size == "/" || size == "," || s.peek() == "/" || !isLineHeightToken(lineHeight) || s.atEnd() {
 		return
 	}
 	// The family is the rest of the value as written: rejoined tokens would
@@ -4571,6 +4573,10 @@ func expandFontProperty(style *Style, value string) {
 	end := 0
 	for _, tok := range s.toks[:s.pos] {
 		end += strings.Index(value[end:], tok) + len(tok)
+	}
+	family, ok := normalizeAndValidateFontFamily(value[end:])
+	if !ok {
+		return
 	}
 
 	if fontStyle != "" {
@@ -4582,7 +4588,7 @@ func expandFontProperty(style *Style, value string) {
 	style.Set("font-stretch", fontStretch)
 	style.Set("font-size", size)
 	style.Set("line-height", lineHeight)
-	style.Set("font-family", strings.Join(strings.Fields(value[end:]), " "))
+	style.Set("font-family", family)
 	resetFontVariant()
 	if smallCaps {
 		style.Set("font-variant-caps", "small-caps")
@@ -4599,8 +4605,9 @@ func isLineHeightToken(tok string) bool {
 		return true
 	}
 	tok = asciiToLower(tok)
-	// The unitless quirk makes isLengthPercentToken take a <number> too.
-	return tok == "normal" || isLengthPercentToken(tok, true, true)
+	// isLengthPercentToken does not know `-webkit-calc(`; the unitless quirk
+	// makes it take a <number> too.
+	return tok == "normal" || strings.HasPrefix(tok, "-webkit-calc(") || isLengthPercentToken(tok, true, true)
 }
 
 // Phase 19: Enhanced color with alpha channel
