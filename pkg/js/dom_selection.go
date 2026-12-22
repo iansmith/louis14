@@ -126,12 +126,16 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 		// Partial text-node boundaries are not modeled (no extractContents
 		// text splitting yet); those return undefined un-mutated.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) == 0 {
-				panic(vm.NewTypeError("Failed to execute 'surroundContents' on 'Range': 1 argument required"))
+			newParent := ra.nodeArgument("surroundContents", call.Arguments, 1)
+			// Step 2: a document or document fragment cannot be newParent
+			// (Range::surroundContents, core/dom/range.cc:1322-1340 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad; :1347-1365 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if ra.ctx.documentValue(newParent) != nil {
+				ra.throwNodeType("#document")
 			}
-			newParent := ra.ctx.unwrapNode(call.Arguments[0])
-			if newParent == nil {
-				panic(vm.NewTypeError("Failed to execute 'surroundContents' on 'Range': parameter 1 is not a Node"))
+			if newParent.IsDocumentFragment() {
+				ra.throwNodeType("#document-fragment")
 			}
 			r := ra.r
 			container := r.StartContainer
@@ -198,6 +202,15 @@ func (ctx *domContext) nodeOrDocumentValue(node *html.Node) goja.Value {
 	if node == nil {
 		return goja.Null()
 	}
+	if document := ctx.documentValue(node); document != nil {
+		return document
+	}
+	return ctx.elementProxy(node)
+}
+
+// documentValue is the document object whose root node is node, nil when node
+// is not a document.
+func (ctx *domContext) documentValue(node *html.Node) goja.Value {
 	if node.Parent == nil {
 		for doc, proxy := range ctx.documentProxies {
 			if doc.Root == node {
@@ -205,7 +218,7 @@ func (ctx *domContext) nodeOrDocumentValue(node *html.Node) goja.Value {
 			}
 		}
 	}
-	return ctx.elementProxy(node)
+	return nil
 }
 
 // nodeArgument is the Node that a call of method, a Range method with
@@ -249,8 +262,14 @@ func (ra *rangeAccessor) checkNodeBA(refNode *html.Node) {
 		ra.ctx.throwNamedError("InvalidNodeTypeError", "the given Node has no parent.")
 	}
 	if refNode.IsDocumentFragment() {
-		ra.ctx.throwNamedError("InvalidNodeTypeError", "The node provided is of type '#document-fragment'.")
+		ra.throwNodeType("#document-fragment")
 	}
+}
+
+// throwNodeType throws the InvalidNodeTypeError for a node of a type a Range
+// method does not take.
+func (ra *rangeAccessor) throwNodeType(nodeName string) {
+	ra.ctx.throwNamedError("InvalidNodeTypeError", "The node provided is of type '"+nodeName+"'.")
 }
 
 // setStartBefore mirrors Range::setStartBefore (core/dom/range.cc:1370-1376
@@ -371,7 +390,7 @@ func (sa *selectionAccessor) Get(key string) goja.Value {
 				sa.ctx.doc.Selection = nil
 				return goja.Undefined()
 			}
-			node := sa.ctx.unwrapNode(call.Arguments[0])
+			node := sa.ctx.unwrapNodeOrDocument(call.Arguments[0])
 			if node == nil {
 				panic(vm.NewTypeError("Failed to execute 'collapse' on 'Selection': parameter 1 is not of type 'Node'."))
 			}
@@ -409,7 +428,7 @@ func (sa *selectionAccessor) Get(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				panic(vm.NewTypeError("Failed to execute 'selectAllChildren' on 'Selection': 1 argument required"))
 			}
-			node := sa.ctx.unwrapNode(call.Arguments[0])
+			node := sa.ctx.unwrapNodeOrDocument(call.Arguments[0])
 			if node == nil {
 				panic(vm.NewTypeError("Failed to execute 'selectAllChildren' on 'Selection': parameter 1 is not a Node"))
 			}
