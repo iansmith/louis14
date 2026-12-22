@@ -6197,17 +6197,15 @@ type emphasisMark struct {
 	// fontID is the layer's primary font at the mark's size, fontSize.
 	// The mark is set in the layer's Font, so drawTextRuns and
 	// measureTextStr, given fontID and inputs, draw and measure it in the
-	// font that has its glyph, markFontPath
-	// (Font::GetEmphasisMarkGlyphData shapes the mark,
-	// platform/fonts/font.cc:251-257 @
+	// font that has its glyph (Font::GetEmphasisMarkGlyphData shapes the
+	// mark, platform/fonts/font.cc:251-257 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	fontID       int32
-	fontSize     float64
-	markFontPath string
-	inputs       fontFeatureInputs
-	// ascent and descent are those of markFontPath, the ones layout sizes
-	// the mark with (layout.EmphasisMarkAscentAndDescent); width is the
-	// mark's advance.
+	fontID   int32
+	fontSize float64
+	inputs   fontFeatureInputs
+	// ascent and descent are those of the font that has the mark's
+	// glyph, the ones layout sizes the mark with
+	// (layout.EmphasisMarkAscentAndDescent); width is the mark's advance.
 	ascent, descent, width float64
 }
 
@@ -6225,7 +6223,6 @@ func (r *Renderer) emphasisMarkOfLayer(layer *PaintLayer) (emphasisMark, bool) {
 	if m.fontID < 0 {
 		return m, false
 	}
-	m.markFontPath = r.fontOfLayer(layer).EmphasisMarkFontPath(mark, layer.FontSize)
 	m.ascent, m.descent = layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
 	if m.ascent+m.descent <= 0 {
 		return m, false
@@ -6428,45 +6425,76 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 	screenX := geometry.screenX(layer.IsSidewaysRL)
 	screenXi := int(math.Round(screenX))
 
-	// drawMark draws one mark, which is markAdvance long, from inline on.
-	markAdvance := markW
-	drawMark := func(inline float64) {
+	// drawMark draws the mark of a character whose middle is middle down
+	// the line. A rotated mark's advance is centered on it, as a ruby
+	// annotation is over its base.
+	drawMark := func(middle float64) {
 		// CW marks run top-down from box.Y, CCW marks bottom-up from
 		// box.Y + box.Height.
+		inline := middle - markW/2
 		blitY, frac := rotatedInlineOrigin(layer.IsSidewaysRL, box.Y+inline, box.Y+box.Height-inline, annotW, slantStart)
 		r.dc.DrawImage(rotatedMark(frac), screenXi, blitY)
 	}
 	if geometry.central && ((layer.IsVerticalText && !layer.IsSidewaysRL && !layer.IsSidewaysLR) || strings.ContainsFunc(mark, text.IsUprightInMixedVertical)) {
-		// The mark is an upright glyph: its baseline is its own font's
-		// vertical origin below the top of its cell, as in the upright
-		// loop of drawTextSegment. A mark of several clusters is drawn as
-		// one row, on its first cluster's; a mark that shapes to none, on
-		// the emphasis font's ascent.
-		markAdvance = 0
-		markOffsetY := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
-		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, m.fontSize, layer.FontFeatures).Clusters() {
-			markAdvance += c.Advance
-			if i == 0 {
-				markOffsetY = c.OffsetY
-			}
-		}
+		// An upright mark has the center of its glyph's bounds on the
+		// character's middle: Blink adds the glyph at mid_glyph_offset -
+		// glyph_center.y() (ShapeResultBloberizer::AddEmphasisMark,
+		// platform/fonts/shaping/shape_result_bloberizer.cc:246-263 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), in no font's ascent
+		// or vertical advance.
 		markX := screenX + max(0, layout.CentralBaselineUnderSide(float64(annotH))-markW/2)
-		drawMark = func(inline float64) {
+		glyphCenterY := r.emphasisMarkGlyphCenterY(mark, m)
+		drawMark = func(middle float64) {
 			r.setColor(layer.TextEmphasisColor)
-			r.drawTextStr(mark, emphFontID, markX, box.Y+inline+markOffsetY, markInputs)
+			r.drawTextStr(mark, emphFontID, markX, box.Y+middle-glyphCenterY, markInputs)
 			r.setColor(layer.TextColor)
 		}
 	}
 
-	// A mark is centered over each character that takes one, as a ruby
-	// annotation is over its base.
 	inline := 0.0
 	for _, c := range characters {
 		if ch, _ := utf8.DecodeRuneInString(c.text); canReceiveTextEmphasis(ch) {
-			drawMark(inline + (c.advance-markAdvance)/2)
+			drawMark(inline + c.advance/2)
 		}
 		inline += c.advance
 	}
+}
+
+// emphasisMarkGlyphCenterY is how far below its baseline the center of the
+// ink of mark, drawn as m, is; negative above it. Mirrors the y of the
+// glyph_center ShapeResultBloberizer::FillTextEmphasisGlyphsNG reads from
+// the mark font's BoundsForGlyph (platform/fonts/shaping/
+// shape_result_bloberizer.cc:571-572), bounds Blink rounds out to whole
+// pixels for a font without subpixel positioning (SkFontGetBoundsForGlyph,
+// platform/fonts/skia/skia_text_metrics.cc:148-154), both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. louis14 has no glyph bounds
+// (mazarin draws a string, not a glyph), so the mark is drawn on a whole
+// pixel baseline and the rows with ink are its bounds; a mark without ink
+// has its center on the baseline, as empty bounds do.
+func (r *Renderer) emphasisMarkGlyphCenterY(mark string, m emphasisMark) float64 {
+	// Room for a glyph twice the font's size each way from the origin.
+	pad := int(math.Ceil(2*m.fontSize)) + 1
+	img := image.NewRGBA(image.Rect(0, 0, 2*pad+int(math.Ceil(m.width)), 2*pad))
+	dc := r.dc.NewChildContext(img)
+	dc.SetColor(color.Black)
+	r.drawTextRuns(dc, mark, m.fontID, float64(pad), float64(pad), m.inputs)
+	top, bottom := -1, -1
+	for y := 0; y < img.Rect.Dy(); y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+4*img.Rect.Dx()]
+		for x := 3; x < len(row); x += 4 {
+			if row[x] != 0 {
+				if top < 0 {
+					top = y
+				}
+				bottom = y + 1
+				break
+			}
+		}
+	}
+	if top < 0 {
+		return 0
+	}
+	return float64(top+bottom)/2 - float64(pad)
 }
 
 // smallCapsScale is the ratio of the small-caps glyph size to the normal size.
