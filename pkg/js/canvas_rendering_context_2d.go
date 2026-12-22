@@ -22,8 +22,8 @@ import (
 // draws with (@ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 // HTMLCanvasElement's width / height / getContext
 // (core/html/canvas/html_canvas_element.cc), and CanvasRenderingContext2D's
-// fillStyle / fillRect / drawImage (modules/canvas/canvas2d/
-// canvas_2d_recorder_context.cc). The context draws into the canvas's
+// fillStyle / fillRect / drawImage / createLinearGradient / reset
+// (modules/canvas/canvas2d/canvas_2d_recorder_context.cc). The context draws into the canvas's
 // bitmap (html.Node.CanvasBitmap) through pkg/graphics; HTMLCanvasPainter
 // paints that bitmap (pkg/render).
 
@@ -32,13 +32,20 @@ import (
 type canvasRenderingContext2D struct {
 	canvas    *html.Node
 	object    *goja.Object
-	fillStyle css.Color
+	fillStyle canvasStyle
 }
 
-// reset restores the initial drawing state (CanvasRenderingContext2D::
-// Reset → the default CanvasRenderingContext2DState): fillStyle black.
-func (c *canvasRenderingContext2D) reset() {
-	c.fillStyle = css.Color{A: 1}
+// canvasStyle is Blink's CanvasStyle without patterns: a gradient when one is
+// set, else a color.
+type canvasStyle struct {
+	color    css.Color
+	gradient *canvasGradient
+}
+
+// resetState restores the initial drawing state (Canvas2DRecorderContext::
+// ResetState → the default CanvasRenderingContext2DState): fillStyle black.
+func (c *canvasRenderingContext2D) resetState() {
+	c.fillStyle = canvasStyle{color: css.Color{A: 1}}
 }
 
 // canvasGet answers the HTMLCanvasElement IDL attributes and operations of
@@ -98,7 +105,7 @@ func (e *elementAccessor) canvasAttributeChanged(name string) {
 	}
 	e.node.CanvasBitmap = nil
 	if c := e.ctx.canvasContexts[e.node]; c != nil {
-		c.reset()
+		c.resetState()
 	}
 }
 
@@ -111,20 +118,30 @@ func (ctx *domContext) canvasContext2D(canvas *html.Node) *canvasRenderingContex
 		ctx.canvasContexts = make(map[*html.Node]*canvasRenderingContext2D)
 	}
 	c := &canvasRenderingContext2D{canvas: canvas}
-	c.reset()
+	c.resetState()
 	ctx.canvasContexts[canvas] = c
 	vm := ctx.vm
 	obj := vm.NewObject()
 	c.object = obj
 	_ = obj.Set("canvas", ctx.elementProxy(canvas))
 	_ = obj.DefineAccessorProperty("fillStyle",
-		vm.ToValue(func(goja.FunctionCall) goja.Value { return vm.ToValue(serializeCanvasColor(c.fillStyle)) }),
+		vm.ToValue(func(goja.FunctionCall) goja.Value {
+			// A gradient style reads back as the object itself
+			// (CanvasStyleToV8).
+			if g := c.fillStyle.gradient; g != nil {
+				return g.object
+			}
+			return vm.ToValue(serializeCanvasColor(c.fillStyle.color))
+		}),
 		vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			// setFillStyle: a string that parses as a CSS <color> replaces
-			// the style; anything else is ignored (canvas_2d_recorder_context.
-			// cc:1037).
-			if col, ok := ctx.parseCanvasColor(canvas, call.Argument(0).String()); ok {
-				c.fillStyle = col
+			// setFillStyle (canvas_2d_recorder_context.cc:1066; :1037 at
+			// a9f50e52): a CanvasGradient becomes the style, a string that
+			// parses as a CSS <color> replaces it, anything else is ignored.
+			v := call.Argument(0)
+			if g := toCanvasGradient(v); g != nil {
+				c.fillStyle = canvasStyle{gradient: g}
+			} else if col, ok := ctx.parseCanvasColor(canvas, v.String()); ok {
+				c.fillStyle = canvasStyle{color: col}
 			}
 			return goja.Undefined()
 		}),
@@ -135,6 +152,14 @@ func (ctx *domContext) canvasContext2D(canvas *html.Node) *canvasRenderingContex
 	})
 	_ = obj.Set("drawImage", func(call goja.FunctionCall) goja.Value {
 		c.drawImage(ctx, call)
+		return goja.Undefined()
+	})
+	_ = obj.Set("createLinearGradient", ctx.createLinearGradient)
+	// reset (Canvas2DRecorderContext::ResetInternal, :864-871; :824 at
+	// a9f50e52): the initial state and a cleared canvas.
+	_ = obj.Set("reset", func(goja.FunctionCall) goja.Value {
+		c.resetState()
+		canvas.CanvasBitmap = nil
 		return goja.Undefined()
 	})
 	return c
@@ -169,7 +194,7 @@ func (c *canvasRenderingContext2D) bitmap() *image.NRGBA {
 }
 
 // fillRect mirrors Canvas2DRecorderContext::fillRect
-// (canvas_2d_recorder_context.cc:1707-1760): a rect with a non-finite
+// (canvas_2d_recorder_context.cc:1743; :1707-1760 at a9f50e52): a rect with a non-finite
 // value draws nothing (ValidateRectForCanvas), a negative size extends the
 // other way (AdjustRectForCanvas), and the rect fills with fillStyle,
 // source-over.
@@ -178,9 +203,20 @@ func (c *canvasRenderingContext2D) fillRect(x, y, w, h float64) {
 	if !ok {
 		return
 	}
-	if bm := c.bitmap(); bm != nil {
-		graphics.FillRect(bm, r, color.NRGBA{R: c.fillStyle.R, G: c.fillStyle.G, B: c.fillStyle.B, A: uint8(math.Round(c.fillStyle.A * 255))})
+	bm := c.bitmap()
+	if bm == nil {
+		return
 	}
+	if g := c.fillStyle.gradient; g != nil {
+		graphics.FillRectGradient(bm, r, g.gradient)
+		return
+	}
+	graphics.FillRect(bm, r, canvasNRGBA(c.fillStyle.color))
+}
+
+// canvasNRGBA is c as a canvas bitmap pixel.
+func canvasNRGBA(c css.Color) color.NRGBA {
+	return color.NRGBA{R: c.R, G: c.G, B: c.B, A: uint8(math.Round(c.A * 255))}
 }
 
 // drawImage mirrors Canvas2DRecorderContext::drawImage

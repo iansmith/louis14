@@ -117,6 +117,8 @@ func TestCanvasFillStyleGradient(t *testing.T) {
 		check(ctx.fillStyle, g, "after an object");
 		ctx.fillStyle = "lime";
 		check(ctx.fillStyle, "#00ff00", "after a color");
+		ctx.fillStyle = Object.create(g);
+		check(ctx.fillStyle, "#00ff00", "after an object inheriting from a gradient");
 		ctx.fillStyle = g;
 		c.width = c.width;
 		check(ctx.fillStyle, "#000000", "after setting width");
