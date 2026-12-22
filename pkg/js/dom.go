@@ -6,7 +6,6 @@ import (
 	"strconv"
 	"strings"
 	"unicode"
-	"unicode/utf16"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -647,84 +646,21 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		default:
 			return vm.ToValue("")
 		}
-	case "splitText":
-		// Text.splitText(offset): splits the text node at offset, returns the new node.
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if e.node.Type != html.TextNode || len(call.Arguments) == 0 {
-				return goja.Undefined()
-			}
-			offset := int(call.Arguments[0].ToInteger())
-			runes := []rune(e.node.Text)
-			if offset < 0 || offset > len(runes) {
-				return goja.Undefined()
-			}
-			second := string(runes[offset:])
-			setTextData(e.node, string(runes[:offset]))
-			newNode := &html.Node{
-				Type:    html.TextNode,
-				Text:    second,
-				RawText: second,
-				Parent:  e.node.Parent,
-			}
-			// Insert newNode immediately after e.node in parent's children.
-			if parent := e.node.Parent; parent != nil {
-				for i, child := range parent.Children {
-					if child == e.node {
-						rest := append([]*html.Node{newNode}, parent.Children[i+1:]...)
-						parent.Children = append(parent.Children[:i+1], rest...)
-						break
-					}
-				}
-			}
-			return e.ctx.elementProxy(newNode)
-		})
 	case "data":
 		// CharacterData.data: returns the text content of a Text node.
 		if e.node.Type == html.TextNode {
 			return vm.ToValue(e.node.Text)
 		}
 		return goja.Undefined()
-	case "appendData":
-		// CharacterData.appendData(data): appends the given string to the text node's data.
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if e.node.Type != html.TextNode {
-				return goja.Undefined()
-			}
-			if len(call.Arguments) > 0 {
-				setTextData(e.node, e.node.Text+call.Arguments[0].String())
-			}
-			return goja.Undefined()
-		})
-	case "insertData":
-		// CharacterData.insertData(offset, data): inserts data at the given
-		// UTF-16 code-unit offset (WHATWG DOM §4.10 "replace data" with
-		// count 0; Blink CharacterData::insertData,
-		// core/dom/character_data.cc @ Chromium
-		// 906a32d8634edf17db094507908f439bd9b52de5). WPT
-		// first-letter-punctuation-dynamic.html prepends the letter the
-		// ::first-letter must move to.
-		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if e.node.Type != html.TextNode || len(call.Arguments) < 2 {
-				return goja.Undefined()
-			}
-			// WHATWG DOM "replace data" step 2: offset greater than the
-			// node's length (in UTF-16 code units) throws IndexSizeError —
-			// this accessor's convention is a no-op return. Validate BEFORE
-			// converting: UTF16OffsetToByteOffset clamps, which would turn
-			// an invalid offset into a real prepend/append mutation.
-			offset := int(call.Arguments[0].ToInteger())
-			textLen := 0
-			for _, r := range e.node.Text {
-				textLen += utf16.RuneLen(r)
-			}
-			if offset < 0 || offset > textLen {
-				return goja.Undefined()
-			}
-			byteOff := html.UTF16OffsetToByteOffset(e.node.Text, offset)
-			data := call.Arguments[1].String()
-			setTextData(e.node, e.node.Text[:byteOff]+data+e.node.Text[byteOff:])
-			return goja.Undefined()
-		})
+	case "length":
+		// CharacterData.length, in UTF-16 code units.
+		if e.node.Type == html.TextNode {
+			return vm.ToValue(lengthOfContents(e.node))
+		}
+	case "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData":
+		if e.node.Type == html.TextNode {
+			return e.ctx.characterDataMethod(e.node, key)
+		}
 	case "getAttribute":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			if len(call.Arguments) == 0 {
@@ -1216,7 +1152,14 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		e.setAttribute(key, val.String())
 		return true
 	case "textContent":
-		e.ctx.doc.SetTextContent(e.node, val.String())
+		// Node::setTextContent (core/dom/node.cc:2436 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): null is empty, and a
+		// text node takes the string as its data.
+		if text := nullableString(val); e.node.Type == html.TextNode {
+			e.ctx.setData(e.node, text)
+		} else {
+			e.ctx.doc.SetTextContent(e.node, text)
+		}
 		return true
 	case "innerText":
 		// See the getter comment above. Assigning innerText replaces all
@@ -1265,7 +1208,15 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		return true
 	case "nodeValue", "data":
 		if e.node.Type == html.TextNode {
-			setTextData(e.node, val.String())
+			// data is [LegacyNullToEmptyString], which takes null alone as
+			// empty; nodeValue is `DOMString?`, so undefined is empty too
+			// (CharacterData::setNodeValue, core/dom/character_data.cc:190-192
+			// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+			data := ""
+			if !goja.IsNull(val) && !(key == "nodeValue" && goja.IsUndefined(val)) {
+				data = val.String()
+			}
+			e.ctx.setData(e.node, data)
 		}
 		return true
 	case "src", "poster":
@@ -1425,7 +1376,7 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 	// Members of one interface, not of every node: an event handler
 	// content attribute's scope (compileContentAttributeHandler) and `in`
 	// tell an element that has the member from one that does not.
-	case "splitText", "appendData", "insertData":
+	case "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData":
 		return true, e.node.Type == html.TextNode
 	case "data":
 		return true, e.node.Type == html.TextNode || e.isHTMLElement("object")
@@ -1596,7 +1547,7 @@ func (e *elementAccessor) Keys() []string {
 	}
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
-	for _, key := range []string{"data", "src", "type", "value", "splitText", "appendData", "insertData", "content", "contentDocument", "contentWindow", "name"} {
+	for _, key := range []string{"data", "src", "type", "value", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}
@@ -1621,7 +1572,15 @@ func hasSelectMethod(node *html.Node) bool {
 	return node.Type == html.ElementNode && (node.TagName == "input" || node.TagName == "textarea")
 }
 
-// getTextContent returns the concatenated text content of a node and its descendants.
+// nullableString converts v to an IDL `DOMString?` whose null the caller
+// takes as the empty string: null and undefined give "".
+func nullableString(v goja.Value) string {
+	if goja.IsNull(v) || goja.IsUndefined(v) {
+		return ""
+	}
+	return v.String()
+}
+
 // setTextData sets a CharacterData (text) node's data, keeping RawText
 // coherent: after a script mutation the DOM data IS the original text —
 // Blink has no separate parser-raw copy (CharacterData holds one data
@@ -1635,6 +1594,7 @@ func setTextData(n *html.Node, s string) {
 	n.RawText = s
 }
 
+// getTextContent returns the concatenated text content of a node and its descendants.
 func getTextContent(node *html.Node) string {
 	if node.Type == html.TextNode {
 		return node.Text

@@ -274,6 +274,63 @@ func lengthOfContents(node *html.Node) int {
 	return length
 }
 
+// forEachBoundaryPoint moves both boundary points of the selection's range and
+// of every script-created range to where move puts them. Selection#addRange
+// keeps one *Range in both places, which is moved once.
+func (ctx *domContext) forEachBoundaryPoint(move func(node *html.Node, offset int) (*html.Node, int)) {
+	ranges := ctx.doc.LiveRanges
+	if s := ctx.doc.Selection; s != nil && !slices.Contains(ranges, s) {
+		ranges = append(slices.Clip(ranges), s)
+	}
+	for _, r := range ranges {
+		r.StartContainer, r.StartOffset = move(r.StartContainer, r.StartOffset)
+		r.EndContainer, r.EndOffset = move(r.EndContainer, r.EndOffset)
+	}
+}
+
+// didInsertText moves the boundary points in node after offset along by the
+// inserted length (Range::DidInsertText, core/dom/range.cc:1510-1529 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) didInsertText(node *html.Node, offset, length int) {
+	ctx.forEachBoundaryPoint(func(container *html.Node, at int) (*html.Node, int) {
+		if container == node && at > offset {
+			at += length
+		}
+		return container, at
+	})
+}
+
+// didRemoveText moves the boundary points in node after offset back by the
+// removed length, those in the removed text to offset
+// (Range::DidRemoveText, core/dom/range.cc:1531-1554 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) didRemoveText(node *html.Node, offset, length int) {
+	ctx.forEachBoundaryPoint(func(container *html.Node, at int) (*html.Node, int) {
+		if container == node && at > offset {
+			at = max(offset, at-length)
+		}
+		return container, at
+	})
+}
+
+// didSplitTextNode moves the boundary points past the end of node, just split,
+// into its new next sibling, and the one in the parent just after node past
+// that sibling (Range::DidSplitTextNode, core/dom/range.cc:1590-1613 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (ctx *domContext) didSplitTextNode(node *html.Node) {
+	parent, after, next := node.Parent, node.IndexInParent()+1, nextSibling(node)
+	length := lengthOfContents(node)
+	ctx.forEachBoundaryPoint(func(container *html.Node, at int) (*html.Node, int) {
+		switch {
+		case container == parent && at == after:
+			return container, at + 1
+		case container == node && at > length:
+			return next, at - length
+		}
+		return container, at
+	})
+}
+
 // nodeOrDocumentValue is what script sees for node: null for nil, the
 // document for a document's root node, else the element proxy. It is the
 // reverse of unwrapNodeOrDocument.
