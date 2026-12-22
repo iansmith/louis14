@@ -2,6 +2,7 @@ package text
 
 import (
 	"louis14/pkg/css"
+	"path/filepath"
 	"testing"
 )
 
@@ -59,5 +60,20 @@ func TestHarfBuzzFace_VerticalDataIgnoresAscentOverride(t *testing.T) {
 		"writing-mode", "vertical-rl", "text-orientation", "upright")
 	if f.ZeroWidth != want {
 		t.Errorf("upright ZeroWidth = %v, want the native Height %v (no ascent-override)", f.ZeroWidth, want)
+	}
+}
+
+// The line and paragraph separators are shaped as a space, whatever glyph
+// the font has for them (HarfBuzzGetGlyph, platform/fonts/shaping/
+// harfbuzz_face.cc:103-113 @ a9f50e52; WPT css-fonts/separators.html).
+func TestLineAndParagraphSeparatorsShapeAsSpace(t *testing.T) {
+	fonts := DefaultFontConfig()
+	for _, path := range []string{fonts.Regular, fonts.Ahem} {
+		space, _ := MeasureText("V O", 30, path, nil)
+		for _, sep := range "\u2028\u2029" {
+			if got, _ := MeasureText("V"+string(sep)+"O", 30, path, nil); got != space {
+				t.Errorf("%s: V%UO is %v wide, want the %v of \"V O\"", filepath.Base(path), sep, got, space)
+			}
+		}
 	}
 }
