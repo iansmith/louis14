@@ -6191,37 +6191,61 @@ func (r *Renderer) emHeightAscent(size float64, fontPath string, centralBaseline
 	return text.EmHeightAscent(size, fontPath, centralBaseline)
 }
 
+// emphasisMark is a layer's text-emphasis mark as the emphasis painters
+// (drawTextEmphasis, drawVerticalEmphasisMarks) draw it.
+type emphasisMark struct {
+	// fontID is the layer's primary font at the mark's size, fontSize.
+	// The mark is set in the layer's Font, so drawTextRuns and
+	// measureTextStr, given fontID and inputs, draw and measure it in the
+	// font that has its glyph, markFontPath
+	// (Font::GetEmphasisMarkGlyphData shapes the mark,
+	// platform/fonts/font.cc:251-257 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	fontID       int32
+	fontSize     float64
+	markFontPath string
+	inputs       fontFeatureInputs
+	// ascent and descent are those of markFontPath, the ones layout sizes
+	// the mark with (layout.EmphasisMarkAscentAndDescent); width is the
+	// mark's advance.
+	ascent, descent, width float64
+}
+
+// emphasisMarkOfLayer returns layer's text-emphasis mark, or false for a
+// mark that is not painted: one without a font, which has no glyph
+// (Font::DrawEmphasisMarks, platform/fonts/font.cc:120-122 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) emphasisMarkOfLayer(layer *PaintLayer) (emphasisMark, bool) {
+	mark := layer.TextEmphasisMark
+	m := emphasisMark{
+		fontSize: layout.EmphasisMarkFontSize(layer.FontSize),
+		inputs:   fontFeatureInputs{layer: layer},
+	}
+	m.fontID = r.openFont(r.fontPathForLayer(layer), m.fontSize)
+	if m.fontID < 0 {
+		return m, false
+	}
+	m.markFontPath = r.fontOfLayer(layer).EmphasisMarkFontPath(mark, layer.FontSize)
+	m.ascent, m.descent = layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
+	if m.ascent+m.descent <= 0 {
+		return m, false
+	}
+	m.width = r.measureTextStr(mark, m.fontID, m.inputs)
+	return m, true
+}
+
 // drawTextEmphasis renders text emphasis marks (e.g., dots, circles, sesame)
 // above or below each character. The mark is drawn at ~50% of the text font
 // size, centered horizontally over each glyph.
 func (r *Renderer) drawTextEmphasis(layer *PaintLayer, text string, box *layout.Box, fontID int32, ascent float64) {
-	mark := layer.TextEmphasisMark
-	emphFontSize := layout.EmphasisMarkFontSize(layer.FontSize)
-
-	// Open a font for the emphasis mark at half size.
-	fontPath := r.fontPathForLayer(layer)
-	emphFontID := r.openFont(fontPath, emphFontSize)
-	if emphFontID < 0 {
+	m, ok := r.emphasisMarkOfLayer(layer)
+	if !ok {
 		return
 	}
-
-	// The mark's ascent and descent are those of the font that has its
-	// glyph, the ones layout sizes the mark with
-	// (emphasisMarkOutsetsFromLine). A mark without a font has neither
-	// and is not painted, as in drawVerticalEmphasisMarks.
-	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
-	if emphAscent+emphDescent <= 0 {
-		return
-	}
+	mark, emphFontID, markInputs, markW := layer.TextEmphasisMark, m.fontID, m.inputs, m.width
+	emphAscent, emphDescent := m.ascent, m.descent
 
 	r.setColor(layer.TextEmphasisColor)
-
-	// The mark is set in the layer's Font too, so it is drawn in that
-	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
-	// platform/fonts/font.cc:251-257 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	markInputs := fontFeatureInputs{layer: layer}
-	markW := r.measureTextStr(mark, emphFontID, markInputs)
 
 	// Compute vertical position of the emphasis mark.
 	// TextPainter::SetEmphasisMark (core/paint/text_painter.cc:510-550 @
@@ -6319,24 +6343,13 @@ func rotate90(dst, src *image.RGBA, cw bool) {
 // (`pkg/layout/inline_layout_ruby.go:60-83 @ b555e690`), so the marks land
 // where the WPT references' ruby annotations do.
 func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []uprightCluster, box *layout.Box) {
-	mark := layer.TextEmphasisMark
-	emphFontSize := layout.EmphasisMarkFontSize(layer.FontSize)
-	fontPath := r.fontPathForLayer(layer)
-	emphFontID := r.openFont(fontPath, emphFontSize)
-	if emphFontID < 0 {
+	m, ok := r.emphasisMarkOfLayer(layer)
+	if !ok {
 		return
 	}
-	// Those of the font that has the mark's glyph, as in drawTextEmphasis.
-	emphAscent, emphDescent := layout.EmphasisMarkAscentAndDescent(r.fontOfLayer(layer), mark, layer.FontSize)
-	// The mark is set in the layer's Font too, so it is drawn in that
-	// font (Font::GetEmphasisMarkGlyphData shapes the mark,
-	// platform/fonts/font.cc:251-257 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	markInputs := fontFeatureInputs{layer: layer}
-	markW := r.measureTextStr(mark, emphFontID, markInputs)
-
-	// The buffer's on-screen position comes from Blink's line-relative
-	// geometry (sidewaysEmphasisGeometry.screenX) below.
+	mark, emphFontID, markInputs, markW := layer.TextEmphasisMark, m.fontID, m.inputs, m.width
+	emphAscent, emphDescent := m.ascent, m.descent
+	fontPath := r.fontPathForLayer(layer)
 
 	// The annotation-fragment's WIDTH (advance dimension in horizontal frame,
 	// = HEIGHT in screen after sideways rotation) is markW. Its HEIGHT (block
@@ -6431,7 +6444,7 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 		// the emphasis font's ascent.
 		markAdvance = 0
 		markOffsetY := float64(r.dc.GetFontMetrics(emphFontID).Ascent) / 64
-		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, emphFontSize, layer.FontFeatures).Clusters() {
+		for i, c := range r.fontOfLayer(layer).ShapeUprightVertical(mark, m.fontSize, layer.FontFeatures).Clusters() {
 			markAdvance += c.Advance
 			if i == 0 {
 				markOffsetY = c.OffsetY
