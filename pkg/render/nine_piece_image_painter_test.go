@@ -34,10 +34,16 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 		blue = color.RGBA{0, 0, 255, 255}
 		red  = color.RGBA{255, 0, 0, 255}
 	)
-	cases := []struct {
+	type borderImageCase struct {
 		name, extra string
 		probes      []ringProbe
-	}{
+	}
+	// keepsBorder is a source that cannot render: the box border paints.
+	keepsBorder := func(name, src string) borderImageCase {
+		return borderImageCase{name, `border-image: url(` + src + `) 40`,
+			[]ringProbe{{10, 10, red, "corner"}}}
+	}
+	cases := []borderImageCase{
 		{
 			// Image 200x200; the square is 10% of it, 20 units, and 40
 			// units fill the 50px corner, so the square ends at 25.
@@ -97,10 +103,29 @@ func TestBorderImage_SourceSizedByDefaultObjectSize(t *testing.T) {
 			`border-image: url(` + borderImageSVG(`width="0" height="0"`, "20") + `) 40`,
 			[]ringProbe{{10, 10, opWhite, "corner"}, {100, 10, opWhite, "top edge"}},
 		},
+		keepsBorder("unfetchable source keeps the border", "no-such-image.svg"),
+		// An SVG image with no <svg> document element is a decode error
+		// (SVGImage::DataChanged, core/svg/graphics/svg_image.cc:920-923 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it cannot render. A
+		// malformed document's element is the <html> of the error page
+		// (core/xml/parser/xml_errors.cc:150-167 @ a9f50e52).
+		keepsBorder("mismatched tags keep the border",
+			svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg"><g></rect></svg>`)),
+		keepsBorder("truncated document keeps the border",
+			svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg"><rect`)),
+		keepsBorder("text after the root keeps the border",
+			svgDataURI(`<svg xmlns="http://www.w3.org/2000/svg"/>junk`)),
+		keepsBorder("XML that is not SVG keeps the border",
+			svgDataURI(`<?xml version="1.0"?><error>nope</error>`)),
+		keepsBorder("svg outside the SVG namespace keeps the border",
+			svgDataURI(`<svg width="10" height="10"/>`)),
 		{
-			"unfetchable source keeps the border",
-			`border-image: url(no-such-image.svg) 40`,
-			[]ringProbe{{10, 10, red, "corner"}},
+			"prolog, doctype and comment are part of an SVG document",
+			`border-image: url(` + svgDataURI(`<?xml version="1.0" encoding="iso-8859-1"?>`+
+				`<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">`+
+				"<!-- caf\xe9 -->\n"+
+				`<svg xmlns="http://www.w3.org/2000/svg"><rect width="100%" height="100%" fill="blue"/></svg>`+"\n") + `) 40`,
+			[]ringProbe{{10, 10, blue, "corner"}},
 		},
 		{
 			// A generated image takes the default object size: 25% of the
