@@ -216,6 +216,7 @@ var cssProperties = append([]cssProperty{
 	{"clip-path", false, nil},                    // :3071
 	{"mask-image", false, nil},                   // :7643
 	{"fill", true, nil},                          // :3496
+	{"fill-opacity", true, nil},                  // :3520
 	{"fill-rule", true, nil},                     // :3536
 	{"shape-rendering", true, nil},               // :5888
 	{"stroke", true, nil},                        // :5956
@@ -224,6 +225,7 @@ var cssProperties = append([]cssProperty{
 	{"stroke-linecap", true, nil},                // :6015
 	{"stroke-linejoin", true, nil},               // :6029
 	{"stroke-miterlimit", true, nil},             // :6043
+	{"stroke-opacity", true, nil},                // :6056
 	{"stroke-width", true, nil},                  // :6072
 	{"text-anchor", true, nil},                   // :6162
 	{"vector-effect", false, nil},                // :6703
