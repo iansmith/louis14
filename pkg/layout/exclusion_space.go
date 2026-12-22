@@ -79,6 +79,14 @@ func (e Exclusion) BlockEnd() float64 {
 type ExclusionSpace struct {
 	exclusions []Exclusion
 
+	// numAdjoining is how many of the last exclusions are floats that adjoin
+	// the block-start of the block this space is passed to: they move with it
+	// until its BFC block-offset is resolved. Stands in for the adjoining
+	// float types of Blink's ConstraintSpace (AdjoiningObjectTypes,
+	// constraint_space.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only
+	// withFirstAdjoining sets it; spaces grown from this one start without.
+	numAdjoining int
+
 	// hasBreakBeforeFloat records, per side, a float that needs to start
 	// in the next fragmentainer (pushed there whole); hasBreakInsideFloat
 	// one added here that resumes in the next fragmentainer. Indexed by
@@ -227,13 +235,10 @@ func isClearedBy(side ExclusionSide, clearType css.ClearType, wdm WritingDirecti
 	return clearType == css.ClearBoth
 }
 
-// clearsAddedSince reports whether clearType clears a float added to es since
-// earlier, a space it grew from.
-func (es *ExclusionSpace) clearsAddedSince(earlier *ExclusionSpace, clearType css.ClearType, wdm WritingDirectionMode) bool {
-	if es == nil {
-		return false
-	}
-	return slices.ContainsFunc(es.exclusions[earlier.count():], func(e Exclusion) bool {
+// clearsAnyFrom reports whether clearType clears an exclusion of es at index
+// first or later.
+func (es *ExclusionSpace) clearsAnyFrom(first int, clearType css.ClearType, wdm WritingDirectionMode) bool {
+	return slices.ContainsFunc(es.exclusions[first:], func(e Exclusion) bool {
 		return isClearedBy(e.Side, clearType, wdm)
 	})
 }
@@ -451,21 +456,54 @@ func (es *ExclusionSpace) count() int {
 // at BFC block 20, calling OffsetBlockPosition(20) shifts the float to [-20, 0)
 // in the child's coordinates, so it no longer affects the child's content.
 func (es *ExclusionSpace) OffsetBlockPosition(delta float64) *ExclusionSpace {
-	return es.offsetAddedSince(nil, -delta)
+	return es.offsetFrom(0, -delta)
 }
 
-// offsetAddedSince returns es with the exclusions added to it since earlier,
-// a space it grew from, moved down by offset: those of a block whose BFC
-// block-offset was only estimated when it placed them.
-func (es *ExclusionSpace) offsetAddedSince(earlier *ExclusionSpace, offset float64) *ExclusionSpace {
-	if es == nil || es == earlier || offset == 0 {
+// offsetFrom returns es with the exclusions at index first and later moved
+// down by offset: those of a block whose BFC block-offset was only estimated
+// when they were placed.
+func (es *ExclusionSpace) offsetFrom(first int, offset float64) *ExclusionSpace {
+	if es.count() <= first || offset == 0 {
 		return es
 	}
 	newES := es.clone(0)
-	for i := earlier.count(); i < len(newES.exclusions); i++ {
+	for i := first; i < len(newES.exclusions); i++ {
 		newES.exclusions[i].BlockOffset += offset
 	}
 	return newES
+}
+
+// takeOverAdded returns es with what a child added to it: grown is the space
+// the child's layout returned, which starts with the exclusions of es. The
+// ones after those move down by offset.
+func (es *ExclusionSpace) takeOverAdded(grown *ExclusionSpace, offset float64) *ExclusionSpace {
+	if grown.count() == es.count() && grown.hasBreakBeforeFloat == es.hasBreakBeforeFloat &&
+		grown.hasBreakInsideFloat == es.hasBreakInsideFloat {
+		return es
+	}
+	newES := grown.clone(0)
+	for i := copy(newES.exclusions, es.exclusions); i < len(newES.exclusions); i++ {
+		newES.exclusions[i].BlockOffset += offset
+	}
+	return newES
+}
+
+// firstAdjoining returns the index of the first exclusion that adjoins the
+// block es was passed to, count() if none does.
+func (es *ExclusionSpace) firstAdjoining() int {
+	return es.count() - es.numAdjoining
+}
+
+// withFirstAdjoining returns es for a block that the exclusions at index first
+// and later adjoin.
+func (es *ExclusionSpace) withFirstAdjoining(first int) *ExclusionSpace {
+	n := es.count() - first
+	if es.numAdjoining == n {
+		return es
+	}
+	newES := *es
+	newES.numAdjoining = n
+	return &newES
 }
 
 // SetHasBreakBeforeFloat returns a copy recording that a float on side
