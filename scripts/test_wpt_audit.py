@@ -351,16 +351,13 @@ class Plan(unittest.TestCase):
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [])
         self.assertEqual(actions, [], log)
 
-    def test_directory_prefix_does_not_reach_a_longer_name(self):
-        # css-a without the slash must not take css-ab along, in any pass.
+    def test_import_directory_does_not_reach_a_longer_name(self):
+        # css-a without the slash must not take css-ab along.
         self.set_upstream({"css/css-a/new.html": b"N", "css/css-ab/new.html": b"AB",
                            "css/css-ab/t.html": b"UPSTREAM"})
         self.put(C3 + "/css-ab/t.html", b"LOCAL")
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [], importing=True)
         self.assertEqual(actions, [("write", C3 + "/css-a/new.html", b"N")], log)
-        self.mkdir(C3 + "/css-a")  # --apply takes a prefix for a directory only when it is one
-        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a", [])
-        self.assertEqual(actions, [], log)
 
     def test_import_needs_a_section(self):
         # A suite root as the prefix would bring in every wpt directory.
@@ -389,6 +386,48 @@ class Plan(unittest.TestCase):
         actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
         self.assertEqual(sorted(actions), [("write", C3 + "/css-a/cut.html", b"COMPLETE"),
                                            ("write", C3 + "/css-a/whole.html", b"WHOLE")], log)
+
+    def test_untracked_file_that_a_file_loads_is_taken_up(self):
+        # The same interrupted run, for a file outside the imported directory.
+        t = b'<link rel=stylesheet href="/css/support/s.css">'
+        self.set_upstream({"css/css-a/t.html": t, "css/support/s.css": b"url(img.png)", "css/support/img.png": b"P"})
+        self.put(C3 + "/css-a/t.html", t)
+        with open(os.path.join(self.repo, self.mkdir(C3 + "/support"), "s.css"), "wb") as f:
+            f.write(b"url(im")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [])
+        self.assertEqual(sorted(actions), [("write", C3 + "/support/img.png", b"P"),
+                                           ("write", C3 + "/support/s.css", b"url(img.png)")], log)
+
+    def test_import_says_when_it_replaces_an_untracked_file(self):
+        self.set_upstream({"css/css-a/draft.html": b"UPSTREAM", "css/css-a/new.html": b"N"})
+        with open(os.path.join(self.repo, self.mkdir(C3 + "/css-a"), "draft.html"), "wb") as f:
+            f.write(b"MINE")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(sorted(log), [("imported", C3 + "/css-a/new.html", "css/css-a/new.html"),
+                                       ("replaced-untracked", C3 + "/css-a/draft.html", "css/css-a/draft.html")])
+
+    def test_file_and_directory_in_each_other_s_place(self):
+        # A local directory where upstream has a file, and a local file where
+        # upstream has a directory: nothing can be written there.
+        t = b'<img src="/css/css-b/README"><img src="/css/css-b/support/x.png">'
+        self.set_upstream({"css/css-a/t.html": t, "css/css-b/README": b"R", "css/css-b/support/x.png": b"P",
+                           "css/css-a/reference/r.html": b"REF"})
+        self.put(C3 + "/css-a/t.html", t)
+        self.put(C3 + "/css-a/r.html", b"REF")
+        self.mkdir(C3 + "/css-a/reference/r.html")
+        self.mkdir(C3 + "/css-b/README")
+        self.put(C3 + "/css-b/support", b"a file")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/", [])
+        self.assertEqual(actions, [], log)
+        self.assertEqual(sorted(e[1] for e in log if e[0] == "skipped"),
+                         [C3 + "/css-a/reference/r.html", C3 + "/css-b/README", C3 + "/css-b/support/x.png"])
+
+    def test_one_log_line_for_one_path(self):
+        self.ignore("fonts/")
+        self.set_upstream({"css/css-a/fonts/x.css": b"X"})
+        self.put(C3 + "/css-a/x.css", b"X")
+        actions, log = wa.plan("sha", os.path.join(self.repo, "m.tsv"), C3 + "/css-a/", [], importing=True)
+        self.assertEqual(log, [("ignored", C3 + "/css-a/fonts/x.css", "css/css-a/fonts/x.css")])
 
     def test_import_skips_a_directory_where_upstream_has_a_file(self):
         self.set_upstream({"css/css-a/README": b"R"})
