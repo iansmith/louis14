@@ -188,9 +188,10 @@ func contentBoxBlockInsets(r *InlineItemResult, wdm WritingDirectionMode) (start
 }
 
 // isCSSWhitespaceOnly reports whether s holds nothing but collapsible white
-// space (text.IsCollapsibleSpace), the empty string included: text that
-// white-space collapsing leaves nothing of. A no-break space, U+3000 or
-// any other Unicode space is content. Whether a text needs a box at all is
+// space (text.IsCollapsibleSpace), the empty string included. It is asked
+// of collected text content, where a line's leading and trailing
+// collapsible spaces are removed: a no-break space, U+3000 or any other
+// Unicode space is content. Whether a text node needs a box at all is
 // containsOnlyWhitespaceOrEmpty's question.
 func isCSSWhitespaceOnly(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return !text.IsCollapsibleSpace(r) }) < 0

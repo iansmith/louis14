@@ -126,3 +126,23 @@ func TestHangingSpaceIsSpaceOrIdeographicSpace(t *testing.T) {
 		}
 	}
 }
+
+// A text node of only ASCII white space is one collapsible space to
+// white-space collapsing, its form feeds and vertical tabs included: Blink
+// makes no LayoutText for most such text (Text::TextLayoutObjectIsNeeded,
+// core/dom/text.cc:294-323 @ a9f50e52), so a form feed in it is not
+// content, while one inside other text is.
+func TestWhitespaceOnlyTextNodeIsOneCollapsibleSpace(t *testing.T) {
+	block, inline := makeStyle("display", "block"), makeStyle("display", "inline")
+	for _, ws := range []string{"\f", "\v", " \f ", "\n\v\t"} {
+		span := makeNode("span", makeTextNode("a"))
+		div := makeNode("div", makeTextNode(ws), span)
+		data := collectForNodes(t, div, map[*html.Node]*css.Style{div: block, span: inline})
+		if data.TextContent != " a" {
+			t.Errorf("%q before a span: text content %q, want %q", ws, data.TextContent, " a")
+		}
+	}
+	if got := collectedTextForTest(t, "a\fb"); got != "a\fb" {
+		t.Errorf("text content of %q = %q, want it unchanged", "a\fb", got)
+	}
+}

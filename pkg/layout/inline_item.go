@@ -865,6 +865,19 @@ func collectTextNode(
 			}
 		}
 	} else {
+		// A node of only ASCII white space is one collapsible space, its
+		// form feeds and vertical tabs included. Blink makes no LayoutText
+		// for most such text (Text::TextLayoutObjectIsNeeded,
+		// core/dom/text.cc:294-323 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a form feed in it
+		// is not content; louis14 keeps the node and cannot tell here
+		// which of it Blink keeps (after inline content that does not end
+		// in white space, where Blink would shape the form feed). Where
+		// breaks are preserved Blink always makes the LayoutText.
+		if !preserveNewlines && containsOnlyWhitespaceOrEmpty(content) {
+			content = " "
+		}
+
 		// Collapse whitespace per CSS 2.1 §16.6.1.
 		// - Sequences of spaces/tabs collapse to a single space.
 		// - Newlines collapse to a space (unless preserve-newlines).

@@ -2764,8 +2764,8 @@ func isWhitespaceOnly(run []*LayoutInputNode) bool {
 // any other Unicode space is content. Mirrors the
 // ContainsOnlyWhitespaceOrEmpty that Text::TextLayoutObjectIsNeeded asks
 // (core/dom/text.cc:294-295 and core/dom/character_data.cc:185-187 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). What white-space collapsing
-// leaves of a text is isCSSWhitespaceOnly's question.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Collected text content is
+// isCSSWhitespaceOnly's.
 func containsOnlyWhitespaceOrEmpty(s string) bool {
 	return strings.IndexFunc(s, func(r rune) bool { return !text.IsASCIISpace(r) }) < 0
 }
