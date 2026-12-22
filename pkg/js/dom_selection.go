@@ -10,8 +10,8 @@ import (
 )
 
 // dom_selection.go implements the minimal DOM Selection/Range surface
-// (document.createRange, window.getSelection, Range#selectNodeContents,
-// Range#setStart/setEnd, Selection#addRange/removeAllRanges,
+// (document.createRange, window.getSelection, Range#selectNode,
+// Range#selectNodeContents, Range#setStart/setEnd, Selection#addRange/removeAllRanges,
 // document.activeElement) needed to drive ::selection highlight painting
 // (LOU-344). No single Blink analog — Range/Selection are auto-generated
 // from .idl in Blink; this file mirrors louis14's OWN existing goja-closure
@@ -62,17 +62,11 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 	vm := ra.ctx.vm
 	switch key {
 	case "startContainer":
-		if ra.r.StartContainer == nil {
-			return goja.Null()
-		}
-		return ra.ctx.elementProxy(ra.r.StartContainer)
+		return ra.ctx.nodeOrDocumentValue(ra.r.StartContainer)
 	case "startOffset":
 		return vm.ToValue(ra.r.StartOffset)
 	case "endContainer":
-		if ra.r.EndContainer == nil {
-			return goja.Null()
-		}
-		return ra.ctx.elementProxy(ra.r.EndContainer)
+		return ra.ctx.nodeOrDocumentValue(ra.r.EndContainer)
 	case "endOffset":
 		return vm.ToValue(ra.r.EndOffset)
 	case "collapsed":
@@ -84,16 +78,8 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 		// Range::selectNodeContents (core/dom/range.cc): start = (node, 0),
 		// end = (node, node.childNodes.length).
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) == 0 {
-				panic(vm.NewTypeError("Failed to execute 'selectNodeContents' on 'Range': 1 argument required"))
-			}
-			node := ra.ctx.unwrapNode(call.Arguments[0])
-			if node == nil {
-				panic(vm.NewTypeError("Failed to execute 'selectNodeContents' on 'Range': parameter 1 is not a Node"))
-			}
-			ra.r.StartContainer = node
-			ra.r.StartOffset = 0
-			ra.r.EndContainer = node
+			node := ra.nodeArgument("selectNodeContents", call.Arguments, 1)
+			ra.setStart(node, 0)
 			if node.Type == html.TextNode {
 				// A text/CDATA node has no children — DOM spec offsets into
 				// it are UTF-16 code-unit length, not child count (Range#
@@ -103,36 +89,27 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 				for _, r := range node.Text {
 					endOffset += utf16.RuneLen(r)
 				}
-				ra.r.EndOffset = endOffset
+				ra.setEnd(node, endOffset)
 			} else {
-				ra.r.EndOffset = len(node.Children)
+				ra.setEnd(node, len(node.Children))
 			}
+			return goja.Undefined()
+		})
+	case "selectNode":
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			ra.selectNode(ra.nodeArgument("selectNode", call.Arguments, 1))
 			return goja.Undefined()
 		})
 	case "setStart":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) < 2 {
-				panic(vm.NewTypeError("Failed to execute 'setStart' on 'Range': 2 arguments required"))
-			}
-			node := ra.ctx.unwrapNode(call.Arguments[0])
-			if node == nil {
-				panic(vm.NewTypeError("Failed to execute 'setStart' on 'Range': parameter 1 is not a Node"))
-			}
-			ra.r.StartContainer = node
-			ra.r.StartOffset = int(call.Arguments[1].ToInteger())
+			node := ra.nodeArgument("setStart", call.Arguments, 2)
+			ra.setStart(node, int(call.Arguments[1].ToInteger()))
 			return goja.Undefined()
 		})
 	case "setEnd":
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
-			if len(call.Arguments) < 2 {
-				panic(vm.NewTypeError("Failed to execute 'setEnd' on 'Range': 2 arguments required"))
-			}
-			node := ra.ctx.unwrapNode(call.Arguments[0])
-			if node == nil {
-				panic(vm.NewTypeError("Failed to execute 'setEnd' on 'Range': parameter 1 is not a Node"))
-			}
-			ra.r.EndContainer = node
-			ra.r.EndOffset = int(call.Arguments[1].ToInteger())
+			node := ra.nodeArgument("setEnd", call.Arguments, 2)
+			ra.setEnd(node, int(call.Arguments[1].ToInteger()))
 			return goja.Undefined()
 		})
 	case "surroundContents":
@@ -206,14 +183,103 @@ func (ra *rangeAccessor) Get(key string) goja.Value {
 			}
 
 			// Step "select newParent".
-			r.StartContainer = container
-			r.StartOffset = s
-			r.EndContainer = container
-			r.EndOffset = s + 1
+			ra.setStart(container, s)
+			ra.setEnd(container, s+1)
 			return goja.Undefined()
 		})
 	}
 	return goja.Undefined()
+}
+
+// nodeOrDocumentValue is what script sees for node: null for nil, the
+// document for a document's root node, else the element proxy. It is the
+// reverse of unwrapNodeOrDocument.
+func (ctx *domContext) nodeOrDocumentValue(node *html.Node) goja.Value {
+	if node == nil {
+		return goja.Null()
+	}
+	if node.Parent == nil {
+		for doc, proxy := range ctx.documentProxies {
+			if doc.Root == node {
+				return proxy
+			}
+		}
+	}
+	return ctx.elementProxy(node)
+}
+
+// nodeArgument is the Node that a call of method, a Range method with
+// required arguments, gives first. A document is its root node. A missing
+// argument or a value that is not a Node throws TypeError.
+func (ra *rangeAccessor) nodeArgument(method string, args []goja.Value, required int) *html.Node {
+	if len(args) < required {
+		panic(ra.ctx.vm.NewTypeError("Failed to execute '%s' on 'Range': %d argument(s) required, but only %d present", method, required, len(args)))
+	}
+	node := ra.ctx.unwrapNodeOrDocument(args[0])
+	if node == nil {
+		panic(ra.ctx.vm.NewTypeError("Failed to execute '%s' on 'Range': parameter 1 is not a Node", method))
+	}
+	return node
+}
+
+// setStart and setEnd move one boundary point, as Range::setStart and
+// Range::setEnd do (core/dom/range.cc:208, :239 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :204, :235 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without their offset check
+// (CheckNodeWOffset) or their collapsing of a range whose start has passed
+// its end (CollapseIfNeeded).
+func (ra *rangeAccessor) setStart(node *html.Node, offset int) {
+	ra.r.StartContainer, ra.r.StartOffset = node, offset
+}
+
+func (ra *rangeAccessor) setEnd(node *html.Node, offset int) {
+	ra.r.EndContainer, ra.r.EndOffset = node, offset
+}
+
+// checkNodeBA throws InvalidNodeTypeError for a node that a boundary point
+// cannot be put before or after. Mirrors Range::CheckNodeBA
+// (core/dom/range.cc:1110-1159 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :1125-1181 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): no parent, or an
+// attribute, document or document fragment node, of which louis14 has no
+// attribute nodes and a document never has a parent. Its last check, on the
+// type of the root of the node's tree, cannot fail, since only container
+// nodes have children.
+func (ra *rangeAccessor) checkNodeBA(refNode *html.Node) {
+	if refNode.Parent == nil {
+		ra.ctx.throwNamedError("InvalidNodeTypeError", "the given Node has no parent.")
+	}
+	if refNode.IsDocumentFragment() {
+		ra.ctx.throwNamedError("InvalidNodeTypeError", "The node provided is of type '#document-fragment'.")
+	}
+}
+
+// setStartBefore mirrors Range::setStartBefore (core/dom/range.cc:1370-1376
+// @ feb46ee808abee961e9321277b70b55697d3f8ad; :1395-1401 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ra *rangeAccessor) setStartBefore(refNode *html.Node) {
+	ra.checkNodeBA(refNode)
+	ra.setStart(refNode.Parent, refNode.IndexInParent())
+}
+
+// setEndAfter mirrors Range::setEndAfter (core/dom/range.cc:1183-1189 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1205-1211 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (ra *rangeAccessor) setEndAfter(refNode *html.Node) {
+	ra.checkNodeBA(refNode)
+	ra.setEnd(refNode.Parent, refNode.IndexInParent()+1)
+}
+
+// selectNode mirrors Range::selectNode (core/dom/range.cc:1191-1233 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1213-1248 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The two checks Blink writes out
+// there are CheckNodeBA's first two. Chrome 159 then sets the same two
+// boundary points lazily, relative to the node (RangeBoundaryFastPath, a
+// stable feature); louis14 keeps offsets, so it goes through setStartBefore
+// and setEndAfter as Blink does with the feature off.
+func (ra *rangeAccessor) selectNode(refNode *html.Node) {
+	ra.checkNodeBA(refNode)
+	ra.setStartBefore(refNode)
+	ra.setEndAfter(refNode)
 }
 
 func (ra *rangeAccessor) Set(key string, val goja.Value) bool { return false }
@@ -221,7 +287,7 @@ func (ra *rangeAccessor) Set(key string, val goja.Value) bool { return false }
 func (ra *rangeAccessor) Has(key string) bool {
 	switch key {
 	case "startContainer", "startOffset", "endContainer", "endOffset",
-		"collapsed", "selectNodeContents", "setStart", "setEnd",
+		"collapsed", "selectNode", "selectNodeContents", "setStart", "setEnd",
 		"surroundContents":
 		return true
 	}
@@ -232,7 +298,7 @@ func (ra *rangeAccessor) Delete(key string) bool { return false }
 
 func (ra *rangeAccessor) Keys() []string {
 	return []string{"startContainer", "startOffset", "endContainer", "endOffset",
-		"collapsed", "selectNodeContents", "setStart", "setEnd", "surroundContents"}
+		"collapsed", "selectNode", "selectNodeContents", "setStart", "setEnd", "surroundContents"}
 }
 
 // selectionAccessor implements goja.DynamicObject for window.getSelection().

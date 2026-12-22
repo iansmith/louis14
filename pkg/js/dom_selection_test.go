@@ -285,9 +285,8 @@ func TestSettingATextareaValueMovesTheSelectionOut(t *testing.T) {
 }
 
 // TestSelectNode: Range#selectNode(node) puts the start before node and the
-// end after it, both in node's parent (Range::selectNode through
-// setStartBefore and setEndAfter, core/dom/range.cc:1191-1236 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// end after it, both in node's parent (Range::selectNode,
+// core/dom/range.cc:1191-1233 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestSelectNode(t *testing.T) {
 	doc := parseHTML(t, `<p id="p"><i>a</i><b id="b">two</b><u>c</u></p>`)
 	engine := New()
@@ -354,7 +353,7 @@ func TestSelectNodeErrors(t *testing.T) {
 }
 
 // TestRangeDocumentBoundary: the document is a Node, so selectNodeContents,
-// setStart and setEnd take it (`Node node`, core/dom/range.idl:36-45 @
+// setStart and setEnd take it (`Node node`, core/dom/range.idl:28-36 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and it reads back as itself.
 func TestRangeDocumentBoundary(t *testing.T) {
 	runDatasetScript(t, `<div>x</div>`, checkAndThrowsScript+`
