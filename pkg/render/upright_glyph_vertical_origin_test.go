@@ -39,5 +39,19 @@ func TestUprightGlyphDrawnAtItsFontsVerticalOrigin(t *testing.T) {
 		}
 	})
 	// An emphasis mark of an upright line is not placed by a vertical
-	// origin: TestUprightEmphasisMarkInkIsCenteredOnItsCharacter.
+	// origin: the center of its glyph's bounds is on the middle of its
+	// character (TestUprightEmphasisMarkInkIsCenteredOnItsCharacter). The
+	// same character as the ruby text of the marked one is in a cell on
+	// its vertical origin, here one row further down the line, as Chrome
+	// 159 has the marks of css-text-decor/
+	// text-emphasis-position-over-left-002.xht one row above the ruby text
+	// of its reference.
+	t.Run("emphasis mark", func(t *testing.T) {
+		const style = upright + ";color:white"
+		markTop, markBottom := rows(style+";text-emphasis:'&#x56fd;' black", "X")
+		rubyTop, rubyBottom := rows(style, `<ruby>X<rt style="color:black">&#x56fd;</rt></ruby>`)
+		if markTop != rubyTop-1 || markBottom != rubyBottom-1 {
+			t.Errorf("mark ink rows %d-%d, want one row above those of the ruby text, %d-%d", markTop, markBottom, rubyTop, rubyBottom)
+		}
+	})
 }

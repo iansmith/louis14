@@ -59,20 +59,24 @@ func TestEmphasisMarkSitsOnMarkFontDescent(t *testing.T) {
 // at whole pixels and its bounds are whole pixels, so the ink's center is
 // within half a pixel of the middle.
 //
-// The mark is not set in a cell as the ruby text of its character would
-// be: a 20px U+56FD as ruby text is one row further down the line, as
-// Chrome 159 has the marks of css-text-decor/
-// text-emphasis-position-over-left-002.xht one row above the ruby text of
-// its reference.
+// A character after one that takes no mark, Ahem's full stop, has its mark
+// on its own middle, 40 rows on.
 func TestUprightEmphasisMarkInkIsCenteredOnItsCharacter(t *testing.T) {
 	const middle = 120
-	// The character is centered on the same rows as the base of a ruby,
-	// whose one-character ruby text is shorter than it.
-	for _, text := range []string{"X", "<ruby>X<rt>X</rt></ruby>"} {
+	for _, c := range []struct {
+		text   string
+		middle float64
+	}{
+		{"X", middle},
+		// The base of a ruby, on the same rows: its one-character ruby
+		// text is shorter than it.
+		{"<ruby>X<rt>X</rt></ruby>", middle},
+		{".X", middle + 40},
+	} {
 		for _, mark := range []string{"p", "\uFE45", "\u56FD", "\u25CF"} {
-			top, bottom := inkRows(t, `<div style="position:absolute;top:100px;left:100px;writing-mode:vertical-rl;text-orientation:upright;font:40px/40px Ahem;color:white;text-emphasis:'`+mark+`' black">`+text+`</div>`)
-			if center := float64(top+bottom+1) / 2; center < middle-0.5 || center > middle+0.5 {
-				t.Errorf("%s, mark %q: ink rows %d-%d, centered on %.1f, want on %d", text, mark, top, bottom, center, middle)
+			top, bottom := inkRows(t, `<div style="position:absolute;top:100px;left:100px;writing-mode:vertical-rl;text-orientation:upright;font:40px/40px Ahem;color:white;text-emphasis:'`+mark+`' black">`+c.text+`</div>`)
+			if center := float64(top+bottom+1) / 2; center < c.middle-0.5 || center > c.middle+0.5 {
+				t.Errorf("%s, mark %q: ink rows %d-%d, centered on %.1f, want on %.0f", c.text, mark, top, bottom, center, c.middle)
 			}
 		}
 	}

@@ -6480,22 +6480,23 @@ func (r *Renderer) drawVerticalEmphasisMarks(layer *PaintLayer, characters []upr
 // (mazarin draws a string, not a glyph), so the mark is drawn on a whole
 // pixel baseline and the rows with ink are its bounds; a mark without ink
 // has its center on the baseline, as empty bounds do. A mark too large for
-// an offscreen buffer (effectBufferUsable) is not drawn to be measured: its
-// center is that of its font's ascent and descent.
+// an offscreen buffer (effectBufferUsable), or whose ink runs off the one
+// it is measured in, has the center of its font's ascent and descent.
 func (r *Renderer) emphasisMarkGlyphCenterY(mark string, m emphasisMark) float64 {
 	// Room for a glyph twice the font's size each way from the origin.
 	pad := int(math.Ceil(2*m.fontSize)) + 1
 	w, h := 2*pad+int(math.Ceil(m.width)), 2*pad
+	fallback := (m.descent - m.ascent) / 2
 	if !effectBufferUsable(w, h) {
-		return (m.descent - m.ascent) / 2
+		return fallback
 	}
 	img := image.NewRGBA(image.Rect(0, 0, w, h))
 	dc := r.dc.NewChildContext(img)
 	dc.SetColor(color.Black)
 	r.drawTextRuns(dc, mark, m.fontID, float64(pad), float64(pad), m.inputs)
 	top, bottom := -1, -1
-	for y := 0; y < img.Rect.Dy(); y++ {
-		row := img.Pix[y*img.Stride : y*img.Stride+4*img.Rect.Dx()]
+	for y := 0; y < h; y++ {
+		row := img.Pix[y*img.Stride : y*img.Stride+4*w]
 		for x := 3; x < len(row); x += 4 {
 			if row[x] != 0 {
 				if top < 0 {
@@ -6506,8 +6507,12 @@ func (r *Renderer) emphasisMarkGlyphCenterY(mark string, m emphasisMark) float64
 			}
 		}
 	}
-	if top < 0 {
+	switch {
+	case top < 0:
 		return 0
+	case top == 0 || bottom == h:
+		// The ink runs off the buffer: its rows are not its bounds.
+		return fallback
 	}
 	return float64(top+bottom)/2 - float64(pad)
 }
