@@ -137,3 +137,52 @@ func TestInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
 		}
 	}
 }
+
+// A var() whose own text names no CSS-wide keyword cannot yield one (a
+// custom property's value is never one: its own keyword is resolved for
+// it), so the cascade does not substitute it and no declaration is noted.
+func TestVarThatNamesNoKeywordIsNotNotedForTheKeywordPass(t *testing.T) {
+	for value, want := range map[string]bool{
+		"var(--fg)":                   false,
+		"1px var(--w) solid":          false,
+		"var(--u, initial)":           true,
+		"var(--u, Revert-Layer)":      true,
+		"var(--u, var(--v, INHERIT))": true,
+		"var(--u, unset)":             true,
+	} {
+		style := NewStyle()
+		style.Set("color", value)
+		r := newRevertLayerResolver(style, nil)
+		r.deferRevertLayer("color", value, nil)
+		if _, noted := r.deferred["color"]; noted != want || r.sawVar != want {
+			t.Errorf("color: %s is noted: %t (sawVar %t), want %t", value, noted, r.sawVar, want)
+		}
+	}
+}
+
+// A custom property whose var() yields `inherit` takes the parent's value,
+// and none when the parent has none: it is not left as its var() for a
+// descendant to substitute into a keyword of its own
+// (StyleCascade::Resolve on the custom property,
+// core/css/resolver/style_cascade.cc:1174-1207 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A var() of it is then invalid
+// at computed-value time, in a longhand and in a shorthand alike.
+func TestCustomPropertyVarOfInheritIsResolvedWhereDeclared(t *testing.T) {
+	for _, declaration := range []string{"border-top-style: var(--x)", "border-style: var(--x)"} {
+		styles := cascadeHTML(t, `<div id="outer" style="--x: dotted"><div id="parent" style="border-top-style: solid; --x: var(--u, inherit)">
+			<p id="child" style="`+declaration+`">a</p></div></div>
+			<div id="none" style="border-top-style: solid; --x: var(--u, inherit)"><p id="invalid" style="`+declaration+`">a</p></div>`, nil)
+		if got, _ := styleByID(t, styles, "parent").Get("--x"); got != "dotted" {
+			t.Errorf("--x: var(--u, inherit) under a parent with --x: dotted = %q, want dotted", got)
+		}
+		if got, _ := styleByID(t, styles, "child").Get("border-top-style"); got != "dotted" {
+			t.Errorf("%s with the inherited --x: dotted = %q, want dotted", declaration, got)
+		}
+		if got, set := styleByID(t, styles, "none").Get("--x"); set {
+			t.Errorf("--x: var(--u, inherit) with no --x to inherit = %q, want it unset", got)
+		}
+		if got, _ := styleByID(t, styles, "invalid").Get("border-top-style"); got == "solid" {
+			t.Errorf("%s of a --x with no value = %q, the parent's border style", declaration, got)
+		}
+	}
+}
