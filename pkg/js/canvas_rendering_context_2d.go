@@ -19,7 +19,9 @@ import (
 )
 
 // This file ports the slice of Blink's canvas 2D API the louis14 corpus
-// draws with (@ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+// draws with (lines are at a9f50e522efa9005e6ec765a9a785c74f5c2c86b; where a
+// citation gives two, the first is at Chrome 159's
+// feb46ee808abee961e9321277b70b55697d3f8ad):
 // HTMLCanvasElement's width / height / getContext
 // (core/html/canvas/html_canvas_element.cc), and CanvasRenderingContext2D's
 // fillStyle / fillRect / drawImage / createLinearGradient / reset
@@ -95,6 +97,16 @@ func (e *elementAccessor) canvasSet(key string, val goja.Value) bool {
 	return true
 }
 
+// resetCanvas mirrors Canvas2DRecorderContext::ResetInternal
+// (canvas_2d_recorder_context.cc:864-871; :824 at a9f50e52): the canvas is
+// cleared and its 2D context, if any, returns to the initial drawing state.
+func (ctx *domContext) resetCanvas(canvas *html.Node) {
+	canvas.CanvasBitmap = nil
+	if c := ctx.canvasContexts[canvas]; c != nil {
+		c.resetState()
+	}
+}
+
 // canvasAttributeChanged resets a <canvas> whose width or height was
 // assigned: the bitmap is cleared to the new size and the 2D context's
 // state reset (HTMLCanvasElement::ParseAttribute → OnWidthOrHeightAssigned,
@@ -103,10 +115,7 @@ func (e *elementAccessor) canvasAttributeChanged(name string) {
 	if name != "width" && name != "height" {
 		return
 	}
-	e.node.CanvasBitmap = nil
-	if c := e.ctx.canvasContexts[e.node]; c != nil {
-		c.resetState()
-	}
+	e.ctx.resetCanvas(e.node)
 }
 
 // canvasContext2D returns canvas's 2D context, creating it on first use.
@@ -155,11 +164,8 @@ func (ctx *domContext) canvasContext2D(canvas *html.Node) *canvasRenderingContex
 		return goja.Undefined()
 	})
 	_ = obj.Set("createLinearGradient", ctx.createLinearGradient)
-	// reset (Canvas2DRecorderContext::ResetInternal, :864-871; :824 at
-	// a9f50e52): the initial state and a cleared canvas.
 	_ = obj.Set("reset", func(goja.FunctionCall) goja.Value {
-		c.resetState()
-		canvas.CanvasBitmap = nil
+		ctx.resetCanvas(canvas)
 		return goja.Undefined()
 	})
 	return c

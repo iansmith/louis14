@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"math"
 	"slices"
+	"sort"
 
 	"louis14/pkg/geometry"
 )
@@ -65,9 +66,9 @@ func (g *Gradient) fillStops() []colorStop {
 // unpremultiplied channels interpolate. Where stops share an offset, the
 // last added applies from it on.
 func colorAtPosition(stops []colorStop, t float64) color.NRGBA {
-	i := slices.IndexFunc(stops, func(s colorStop) bool { return float64(s.stop) > t })
+	i := sort.Search(len(stops), func(i int) bool { return float64(stops[i].stop) > t })
 	switch i {
-	case -1:
+	case len(stops):
 		return stops[len(stops)-1].color
 	case 0:
 		return stops[0].color

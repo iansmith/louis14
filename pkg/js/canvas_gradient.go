@@ -24,6 +24,8 @@ type canvasGradient struct {
 }
 
 // canvasGradientSlot keys a CanvasGradient object's own canvasGradient.
+// Unlike in Chrome, Object.getOwnPropertySymbols lists it; a Go-side map from
+// object to gradient would keep every gradient alive as long as the document.
 var canvasGradientSlot = goja.NewSymbol("CanvasGradient")
 
 // toCanvasGradient returns the CanvasGradient v is, or nil.
@@ -60,19 +62,21 @@ func (ctx *domContext) createLinearGradient(call goja.FunctionCall) goja.Value {
 	g := &canvasGradient{object: obj, gradient: graphics.CreateLinearGradient(
 		geometry.PointF{X: v[0], Y: v[1]}, geometry.PointF{X: v[2], Y: v[3]})}
 	_ = obj.DefineDataPropertySymbol(canvasGradientSlot, ctx.vm.ToValue(g), goja.FLAG_FALSE, goja.FLAG_FALSE, goja.FLAG_FALSE)
-	_ = obj.Set("addColorStop", func(call goja.FunctionCall) goja.Value {
-		ctx.addColorStop(g, call)
-		return goja.Undefined()
-	})
+	_ = obj.Set("addColorStop", ctx.addColorStop)
 	return obj
 }
 
 // addColorStop mirrors CanvasGradient::addColorStop (canvas_gradient.cc:
 // 138-159; :137-158 at a9f50e52, which formats the offset in its message
 // differently). The color parses with no canvas element, so currentcolor is
-// opaque black (ParseCanvasColorString, canvas_style.cc:111-125).
-func (ctx *domContext) addColorStop(g *canvasGradient, call goja.FunctionCall) {
+// opaque black (ParseCanvasColorString, canvas_style.cc:111-125). The stop
+// goes to the gradient the method is called on, which must be one.
+func (ctx *domContext) addColorStop(call goja.FunctionCall) goja.Value {
 	const method, iface = "addColorStop", "CanvasGradient"
+	g := toCanvasGradient(call.This)
+	if g == nil {
+		panic(ctx.vm.NewTypeError(fmt.Sprintf("Failed to execute '%s' on '%s': Illegal invocation", method, iface)))
+	}
 	ctx.requireArguments(call, method, iface, 2)
 	offset := ctx.finiteDouble(call.Argument(0), method, iface)
 	s := call.Argument(1).String()
@@ -84,6 +88,7 @@ func (ctx *domContext) addColorStop(g *canvasGradient, call goja.FunctionCall) {
 		ctx.throwNamedError("SyntaxError", fmt.Sprintf("Failed to execute '%s' on '%s': The value provided ('%s') could not be parsed as a color.", method, iface, s))
 	}
 	g.gradient.AddColorStop(offset, canvasNRGBA(c))
+	return goja.Undefined()
 }
 
 // requireArguments throws the bindings' TypeError when call has fewer than n
