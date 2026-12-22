@@ -584,6 +584,19 @@ type lineBreakSettings struct {
 	breakAnywhereIfOverflow bool
 }
 
+// withoutHangingSpaces returns the part of segment, which ends at a break
+// opportunity, that has to fit for the line to end there: the text up to
+// ShapeLine's non_hangable_run_end. Under white-space: break-spaces no space
+// hangs, whatever it follows, and that is all of segment
+// (is_break_after_any_space, platform/fonts/shaping/shaping_line_breaker.cc:
+// 383-388 and :485-488 @ a9f50e52, :403-408 and :505-508 @ feb46ee8).
+func (s lineBreakSettings) withoutHangingSpaces(segment string) string {
+	if s.breakSpace == text.BreakAfterEverySpace {
+		return segment
+	}
+	return strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator)
+}
+
 // newBreakIterator returns a break iterator over content with settings.
 func newBreakIterator(content string, settings lineBreakSettings) *text.LazyLineBreakIterator {
 	it := text.NewLazyLineBreakIterator(content, settings.locale, settings.breakType)
@@ -1726,7 +1739,7 @@ func (lb *LineBreaker) breakTextAtWord(
 			// be the last word on the line. Of an item's words that are
 			// only spaces just the first is included: it follows another
 			// item's text; lineEndInSpaces settles the others.
-			trimmed := strings.TrimRightFunc(word, isBreakableSpaceOrOtherSeparator)
+			trimmed := settings.withoutHangingSpaces(word)
 			if trimmed != word && (trimmed != "" || i == 0) {
 				trimmedWidth := measureWord(trimmed)
 				if letterSpacing != 0 && i > 0 {
@@ -1839,7 +1852,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		// The spaces that end the line hang: the text before them is what
 		// has to fit.
 		totalWidth := segWidth
-		if trimmed := strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator); len(trimmed) < len(segment) {
+		if trimmed := breakAnywhere.withoutHangingSpaces(segment); len(trimmed) < len(segment) {
 			totalWidth = measureTextContent(trimmed, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 		}
 		if bp.isSoftHyph {
@@ -2180,7 +2193,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		// has to fit.
 		fits := usedWidth+width <= remaining
 		if !fits {
-			if trimmed := strings.TrimRightFunc(segment, isBreakableSpaceOrOtherSeparator); trimmed != segment && trimmed != "" {
+			if trimmed := settings.withoutHangingSpaces(segment); trimmed != segment && trimmed != "" {
 				fits = usedWidth+measureSegment(trimmed) <= remaining
 			}
 		}
