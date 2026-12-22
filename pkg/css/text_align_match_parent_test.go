@@ -30,13 +30,13 @@ func TestTextAlign_MatchParent(t *testing.T) {
 		{"-webkit-center", "text-align: -webkit-center", "ltr", "match-parent", "ltr", "-webkit-center"},
 		{"-webkit- spelling", "text-align: end", "ltr", "-webkit-match-parent", "ltr", "right"},
 		{"any ASCII case", "text-align: END", "ltr", "Match-Parent", "ltr", "right"},
-		{"through var()", "text-align: end", "ltr", "var(--m)", "ltr", "right"},
+		{"through an inherited var()", "text-align: end", "ltr", "var(--m)", "ltr", "right"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			styles := cascadeHTML(t, `<html><body>
+			styles := cascadeHTML(t, `<html><body style="--m: match-parent">
 				<div style="`+c.parentStyle+`" dir="`+c.parentDir+`">
-					<div id="child" dir="`+c.childDir+`" style="--m: match-parent; text-align: `+c.child+`">
+					<div id="child" dir="`+c.childDir+`" style="text-align: `+c.child+`">
 						<span id="grandchild">x</span>
 					</div>
 				</div>
