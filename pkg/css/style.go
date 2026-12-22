@@ -325,6 +325,16 @@ type Style struct {
 	// are the ones no @counter-style rule can define.
 	listStyleTypeTreeScope *html.TreeScope
 	contentTreeScope       *html.TreeScope
+
+	// animationNameTreeScope is the tree scope the names of animation-name
+	// are looked up from, that of the declaration that gave them or else
+	// the element's own: the scope of each ScopedCSSName
+	// (core/style/scoped_css_name.h:27-57 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), inherited with the names.
+	// animationNameInherited is true when `inherit` took both from the
+	// parent's style.
+	animationNameTreeScope *html.TreeScope
+	animationNameInherited bool
 }
 
 // currentAnimationFlags is the set of properties a current or in-effect CSS
@@ -452,6 +462,8 @@ func (s *Style) Clone() *Style {
 	dst.currentAnimations = s.currentAnimations
 	dst.listStyleTypeTreeScope = s.listStyleTypeTreeScope
 	dst.contentTreeScope = s.contentTreeScope
+	dst.animationNameTreeScope = s.animationNameTreeScope
+	dst.animationNameInherited = s.animationNameInherited
 	return dst
 }
 
@@ -2668,9 +2680,14 @@ func expandShorthand(style *Style, property, value string) {
 				}
 			}
 		}
+		// Every longhand is set, the ones the value omits to their initial
+		// values (ListStyle::ParseShorthand, core/css/properties/shorthands/
+		// shorthands_custom.cc:4233-4267 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		for _, longhand := range shorthandLonghands[property] {
+			style.Set(longhand, nonDefaultInitialValues[longhand])
+		}
 		foundType := false
-		foundPos := false
-		foundImage := false
 		for _, tok := range listTokens {
 			tok = strings.TrimSpace(tok)
 			if tok == "" {
@@ -2678,24 +2695,20 @@ func expandShorthand(style *Style, property, value string) {
 			}
 			if strings.HasPrefix(tok, "url(") {
 				style.Set("list-style-image", tok)
-				foundImage = true
 			} else if tok == "inside" || tok == "outside" {
 				style.Set("list-style-position", tok)
-				foundPos = true
 			} else if tok == "none" {
+				// The first none is the type's; another leaves the image
+				// none, as it is.
 				if !foundType {
 					style.Set("list-style-type", "none")
 					foundType = true
-				} else if !foundImage {
-					style.Set("list-style-image", "none")
-					foundImage = true
 				}
 			} else {
 				style.Set("list-style-type", tok)
 				foundType = true
 			}
 		}
-		_ = foundPos
 	case "gap":
 		// gap: row-gap, then column-gap, the one value for both;
 		// components are split respecting parentheses, so a calc() is one
@@ -3530,17 +3543,19 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 // CascadeResolver::ResolveRevertLayer pass at SHA 4883d11fef.
 func resolveRevertLayerOnly(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
 	for prop, val := range s.Properties {
-		if val != "revert-layer" {
-			continue
+		if val == "revert-layer" {
+			revertLayerProperty(s, prop, originSnap, layerSnap)
 		}
-		if snapVal, ok := layerSnap[prop]; ok && snapVal != "revert-layer" {
-			s.Set(prop, snapVal)
-			continue
-		}
-		if snapVal, ok := originSnap[prop]; ok {
-			s.Set(prop, snapVal)
-			continue
-		}
+	}
+}
+
+// revertLayerProperty is resolveRevertLayerOnly for the one property prop.
+func revertLayerProperty(s *Style, prop string, originSnap, layerSnap allShorthandRevertSnapshot) {
+	if snapVal, ok := layerSnap[prop]; ok && snapVal != "revert-layer" {
+		s.Set(prop, snapVal)
+	} else if snapVal, ok := originSnap[prop]; ok {
+		s.Set(prop, snapVal)
+	} else {
 		delete(s.Properties, prop)
 	}
 }
@@ -9780,10 +9795,11 @@ func (s *Style) applyTransformConversions() {
 // a counter style name with the name.
 func inheritComputedValue(style, parentStyle *Style, property string) {
 	switch property {
-	case "list-style-type":
-		style.listStyleTypeTreeScope = parentStyle.listStyleTypeTreeScope
-	case "content":
-		style.contentTreeScope = parentStyle.contentTreeScope
+	case "list-style-type", "content":
+		*style.counterStyleNameScope(property) = *parentStyle.counterStyleNameScope(property)
+	case "animation-name":
+		style.animationNameTreeScope = parentStyle.animationNameTreeScope
+		style.animationNameInherited = true
 	case "transform":
 		style.transform = &computedTransform{ops: parentStyle.Transform(), source: style.Properties[property], inherited: true}
 	case "transform-origin":
@@ -11014,6 +11030,19 @@ func (s *Style) ListStyleTypeTreeScope() *html.TreeScope { return s.listStyleTyp
 // ContentTreeScope is ListStyleTypeTreeScope for the counter style names of
 // content's counter() and counters().
 func (s *Style) ContentTreeScope() *html.TreeScope { return s.contentTreeScope }
+
+// counterStyleNameScope returns where s holds the tree scope the counter
+// style names of longhand are looked up from, nil when longhand is neither
+// list-style-type nor content.
+func (s *Style) counterStyleNameScope(longhand string) **html.TreeScope {
+	switch longhand {
+	case "list-style-type":
+		return &s.listStyleTypeTreeScope
+	case "content":
+		return &s.contentTreeScope
+	}
+	return nil
+}
 
 // GetListStyleType returns the list-style-type value (default: disc): a
 // <string>'s value with its quotes stripped and its escapes decoded (so

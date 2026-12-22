@@ -48,6 +48,12 @@ type KeyframeEffect struct {
 	// currentAnimations is the currentAnimationFlags the effect sets on a
 	// style while it is current or in effect.
 	currentAnimations currentAnimationFlags
+	// treeScope is the tree scope of the @keyframes rule, from which the
+	// names in its keyframes' values are looked up: the tree_scope each
+	// StringKeyframe is made with (ProcessKeyframesRule, core/animation/css/
+	// css_animations.cc:418, :574 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). nil is the document's.
+	treeScope *html.TreeScope
 }
 
 // ResolvedAnimation pairs a parsed Timing with the keyframe effect for one
@@ -532,6 +538,11 @@ type cssInterpolationEnvironment struct {
 	// resolving is the custom properties whose interpolation is being
 	// resolved, for cycle detection (CascadeResolver::DetectCycle).
 	resolving map[string]bool
+	// underlying holds the properties to which the last resolveKeyframeStyle
+	// gave the underlying value, of a neutral keyframe or a CSS-wide
+	// keyword: its names have the scope they have in base, not the one of
+	// the effect's @keyframes rule.
+	underlying map[string]bool
 }
 
 // keyframeSample is a keyframe effect at a simple iteration progress.
@@ -597,7 +608,7 @@ func (env *cssInterpolationEnvironment) lookupAndApply(name string) {
 	}
 	env.applied[name] = false
 	env.resolving[name] = true
-	value, ok := env.interpolate(sample.effect, name, sample.progress)
+	value, _, ok := env.interpolate(sample.effect, name, sample.progress)
 	delete(env.resolving, name)
 	if !ok {
 		return
@@ -665,6 +676,7 @@ func (env *cssInterpolationEnvironment) resolve(v string) string {
 // interpolation is the one in the cascade.
 func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64) map[string]string {
 	out := make(map[string]string)
+	env.underlying = nil
 	if eff == nil || len(eff.Keyframes) == 0 {
 		return out
 	}
@@ -683,16 +695,23 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect
 			}
 			continue
 		}
-		if value, ok := env.interpolate(eff, prop, simpleProgress); ok {
+		if value, underlying, ok := env.interpolate(eff, prop, simpleProgress); ok {
 			out[prop] = value
+			if underlying {
+				if env.underlying == nil {
+					env.underlying = make(map[string]bool)
+				}
+				env.underlying[prop] = true
+			}
 		}
 	}
 	return out
 }
 
-// interpolate returns the value of prop in eff at simpleProgress, false when
-// no keyframe yields one.
-func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop string, simpleProgress float64) (string, bool) {
+// interpolate returns the value of prop in eff at simpleProgress, and whether
+// it is the underlying value (of a neutral keyframe or a CSS-wide keyword);
+// ok is false when no keyframe yields a value.
+func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop string, simpleProgress float64) (value string, underlying, ok bool) {
 	base := env.base
 	// Clamp progress into [0,1].
 	simpleProgress = math.Max(0, math.Min(simpleProgress, 1))
@@ -702,10 +721,14 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		offset float64
 		value  string
 		easing TimingFunction
+		// underlying is true for the underlying value.
+		underlying bool
 	}
+	pick := func(kf pkf) (string, bool, bool) { return kf.value, kf.underlying, true }
 	var list []pkf
 	for _, kf := range eff.Keyframes {
 		v, ok := kf.Declarations[prop]
+		underlying := !ok
 		if !ok {
 			// A property's keyframes are those that declare it, with a
 			// neutral keyframe (the underlying value) only at offset 0 or
@@ -740,21 +763,22 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		if _, wide := cssWideKeyword(v); wide && base != nil {
 			if bv, bok := base.Get(prop); bok {
 				v = bv
+				underlying = true
 			}
 		}
-		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing})
+		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing, underlying: underlying})
 	}
 	if len(list) == 0 {
-		return "", false
+		return "", false, false
 	}
 	sort.Slice(list, func(i, j int) bool { return list[i].offset < list[j].offset })
 
 	// Below the first / above the last keyframe: clamp to the endpoint.
 	if simpleProgress <= list[0].offset {
-		return list[0].value, true
+		return pick(list[0])
 	}
 	if simpleProgress >= list[len(list)-1].offset {
-		return list[len(list)-1].value, true
+		return pick(list[len(list)-1])
 	}
 	// Find the bracketing pair [lo, hi] with lo.offset <= p <= hi.offset.
 	for i := 0; i+1 < len(list); i++ {
@@ -763,14 +787,14 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			continue
 		}
 		if hi.offset == lo.offset {
-			return hi.value, true
+			return pick(hi)
 		}
 		// Exactly on a keyframe offset: take that keyframe's value.
 		if simpleProgress == lo.offset {
-			return lo.value, true
+			return pick(lo)
 		}
 		if simpleProgress == hi.offset {
-			return hi.value, true
+			return pick(hi)
 		}
 		// Within the segment: easing maps the local fraction, then
 		// interpolate. The segment easing is the keyframe k_i's easing
@@ -782,9 +806,15 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			easing = LinearTimingFunction{}
 		}
 		eased := easing.Evaluate(localFraction, limitRight)
-		return interpolateValue(prop, lo.value, hi.value, eased, base), true
+		v := interpolateValue(prop, lo.value, hi.value, eased, base)
+		// The value of a property that does not interpolate is one of the
+		// two: the question is asked only of those.
+		if v == lo.value {
+			return v, lo.underlying, true
+		}
+		return v, hi.underlying, true
 	}
-	return "", false
+	return "", false, false
 }
 
 // underlyingValue returns the underlying value of prop, which a neutral
@@ -1165,7 +1195,7 @@ func lerpColor(a, b Color, t float64) string {
 // resolveAnimations reads the 8 animation-* longhands from style, looks up each
 // animation-name in the supplied keyframes maps, and builds a ResolvedAnimation
 // per name. keyframesMaps is searched in order.
-func resolveAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule) []ResolvedAnimation {
+func resolveAnimations(style *Style, keyframesMaps []scopedKeyframes) []ResolvedAnimation {
 	nameStr, ok := style.Get("animation-name")
 	if !ok || strings.TrimSpace(nameStr) == "" {
 		return nil
@@ -1198,16 +1228,13 @@ func resolveAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule) 
 			continue
 		}
 		var frames []KeyframeRule
+		var treeScope *html.TreeScope
 		// CSS Animations §3: duplicate @keyframes names resolve to the LAST
 		// declaration in document order. keyframesMaps is in stylesheet order,
 		// so walk it in reverse and take the first (= last-declared) match.
 		for j := len(keyframesMaps) - 1; j >= 0; j-- {
-			m := keyframesMaps[j]
-			if m == nil {
-				continue
-			}
-			if f, found := m[name]; found {
-				frames = f
+			if f, found := keyframesMaps[j].keyframes[name]; found {
+				frames, treeScope = f, keyframesMaps[j].scope
 				break
 			}
 		}
@@ -1224,6 +1251,7 @@ func resolveAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule) 
 			TimingFunction:    easing,
 		}
 		eff := BuildKeyframeEffect(frames, easing)
+		eff.treeScope = treeScope
 		resolved = append(resolved, ResolvedAnimation{
 			Name:   name,
 			Timing: tm,
@@ -1257,7 +1285,11 @@ func getOr(style *Style, prop, def string) string {
 // samples through calculateAnimationUpdate, which can give an animation the
 // document timeline's time.
 func ApplyAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule, importantProps map[string]bool) {
-	applyCSSAnimations(style, nil, resolveAnimations(style, keyframesMaps), importantProps, nil)
+	scoped := make([]scopedKeyframes, len(keyframesMaps))
+	for i, m := range keyframesMaps {
+		scoped[i].keyframes = m
+	}
+	applyCSSAnimations(style, nil, resolveAnimations(style, scoped), importantProps, nil)
 }
 
 // applyCSSAnimations writes the in-effect keyframe values of anims into style.
@@ -1318,6 +1350,12 @@ func applyCSSAnimations(style, parent *Style, anims []ResolvedAnimation, importa
 				}
 				style.Set(lp, lv)
 				style.setCascadePosition(lp, cascadeRankAnimation)
+				if scope := style.counterStyleNameScope(lp); scope != nil {
+					*scope = sample.effect.treeScope
+					if env.underlying[prop] {
+						*scope = *base.counterStyleNameScope(lp)
+					}
+				}
 				if style.activeInterpolationsForAnimations == nil {
 					style.activeInterpolationsForAnimations = make(map[string]bool)
 				}
@@ -1620,14 +1658,22 @@ func styleAttributeMayAnimate(n *html.Node) bool {
 
 // collectKeyframesMaps returns the @keyframes maps from a set of stylesheets,
 // those of one tree scope, in document order.
-func collectKeyframesMaps(stylesheets []*Stylesheet) []map[string][]KeyframeRule {
-	var maps []map[string][]KeyframeRule
+func collectKeyframesMaps(maps []scopedKeyframes, stylesheets []*Stylesheet, scope *html.TreeScope) []scopedKeyframes {
 	for _, ss := range stylesheets {
 		if ss.Keyframes != nil {
-			maps = append(maps, ss.Keyframes)
+			maps = append(maps, scopedKeyframes{ss.Keyframes, scope})
 		}
 	}
 	return maps
+}
+
+// scopedKeyframes are the @keyframes rules of one sheet, by name, and the
+// tree scope the sheet is in (FindKeyframesRuleResult's rule and tree_scope,
+// core/css/resolver/style_resolver.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a nil scope is the document's.
+type scopedKeyframes struct {
+	keyframes map[string][]KeyframeRule
+	scope     *html.TreeScope
 }
 
 // --- CSS Filter Effects: filter-list interpolation -------------------------

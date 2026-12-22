@@ -88,14 +88,16 @@ func (r *scopedStyleResolver) collectMatchingPartPseudoRules(c *elementRuleColle
 // sheets is it one of the shadow tree element hosts or of its own scope.
 // Mirrors the choice of resolvers in StyleResolver::FindKeyframesRule
 // (resolver/style_resolver.cc:2687-2716).
-func (c *elementRuleCollector) findKeyframesMaps(nameScope *html.TreeScope) []map[string][]KeyframeRule {
+// Each map comes with the tree scope its rules are in.
+func (c *elementRuleCollector) findKeyframesMaps(nameScope *html.TreeScope) []scopedKeyframes {
 	if resolver := treeScopeResolver(nameScope, c.documentSheets, c.viewportWidth, c.viewportHeight); len(resolver.activeStyleSheets) > 0 {
-		return collectKeyframesMaps(resolver.activeStyleSheets)
+		return collectKeyframesMaps(nil, resolver.activeStyleSheets, resolver.scope)
 	}
-	maps := collectKeyframesMaps(scopedResolverFor(c.element, c.documentSheets, c.viewportWidth, c.viewportHeight).activeStyleSheets)
+	own := scopedResolverFor(c.element, c.documentSheets, c.viewportWidth, c.viewportHeight)
+	maps := collectKeyframesMaps(nil, own.activeStyleSheets, own.scope)
 	if hosted := shadowHostResolverFor(c.element, c.viewportWidth, c.viewportHeight); hosted != nil {
 		// resolveAnimations searches from the end.
-		maps = append(maps, collectKeyframesMaps(hosted.activeStyleSheets)...)
+		maps = collectKeyframesMaps(maps, hosted.activeStyleSheets, hosted.scope)
 	}
 	return maps
 }
