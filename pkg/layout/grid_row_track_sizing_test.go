@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Grid rows run the track sizing algorithm (GridLayoutAlgorithm::Layout's
 // CompleteTrackSizingAlgorithm(kForRows, kLayout), grid_layout_algorithm.cc:
@@ -50,6 +53,39 @@ func TestGridRowContributionPercentageHeightIsAuto(t *testing.T) {
 		`<div style="height:30px"></div><div id=b style="height:100%"></div></div></body>`, nil)
 	if b := findBox(fl.root, byID("b")); b == nil || b.Y != 30 || b.Height != 70 {
 		t.Errorf("#b %s, want y=30 height=70", boxDims(b))
+	}
+}
+
+// The same for a percentage block size on an item's descendant: it does not
+// resolve against the grid's definite block size while the row contribution
+// is measured (css-nesting nesting-basic). The auto row stays the grid's
+// 30px, and against the stretched item the descendant is 30px too.
+func TestGridRowContributionPercentageDescendantIsAuto(t *testing.T) {
+	box := `<b id=box style="display:inline-block; width:100%; height:100%"></b>`
+	for _, tc := range []struct{ name, item string }{
+		{"inline-block in an inline box", `<span>` + box + `</span>`},
+		{"inline-block child", box},
+	} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+			`<div style="display:grid; width:30px; height:30px"><section id=item>`+tc.item+`</section></div></body>`, nil)
+		item, b := findBox(fl.root, byID("item")), findBox(fl.root, byID("box"))
+		if item == nil || b == nil || item.Height != 30 || b.Height != 30 {
+			t.Errorf("%s: #item %s, #box %s, want both 30 tall", tc.name, boxDims(item), boxDims(b))
+		}
+	}
+
+	// Two auto rows share the free space as if the box had no height: the
+	// percentage does not take it for the first one.
+	rows := func(box string) (a, b *Box) {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+			`<div style="display:grid; width:30px; height:100px"><section id=a>`+box+`</section>`+
+			`<div id=b style="min-height:10px"></div></div></body>`, nil)
+		return findBox(fl.root, byID("a")), findBox(fl.root, byID("b"))
+	}
+	a, b := rows(box)
+	wantA, wantB := rows(strings.Replace(box, "; height:100%", "", 1))
+	if boxDims(a) != boxDims(wantA) || boxDims(b) != boxDims(wantB) {
+		t.Errorf("auto rows: #a %s, #b %s, want %s and %s", boxDims(a), boxDims(b), boxDims(wantA), boxDims(wantB))
 	}
 }
 
