@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // chrome152 labels expected values probed with getClientRects in Chrome 152
 // (the Claude desktop app's browser pane, Chrome/152.0.7977.167).
@@ -491,6 +494,26 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 	canvas := func(style string) string {
 		return `<canvas id=a width=40 height=10 style="position:absolute;inset:0;` + style + `"></canvas>`
 	}
+	const vertical = "writing-mode:vertical-rl;"
+	// Eight inline-blocks: 400px of content on one line in a horizontal
+	// box (wide) or in a vertical one (tall).
+	items := func(size string) string {
+		return strings.Repeat(`<i style="display:inline-block;`+size+`"></i>`, 8)
+	}
+	wide := func(style string) string { return div("font-size:0;"+style, items("width:50px;height:10px")) }
+	tall := func(style string) string {
+		return div("font-size:0;"+vertical+style, items("width:10px;height:50px"))
+	}
+	control := func(typ, style string) string {
+		return `<input type=` + typ + ` id=a style="position:absolute;inset:0;` + style + `">`
+	}
+	checkbox := func(style string) string { return control("checkbox", "margin:0;"+style) }
+	checkbox10 := func(style string) string { return control("checkbox", "margin:10px;"+style) }
+	radio := func(style string) string { return control("radio", "margin:3px;"+style) }
+	textarea := func(style string) string {
+		return `<textarea id=a style="position:absolute;inset:0;margin:10px;width:auto;height:auto;aspect-ratio:4/1;` +
+			style + `"></textarea>`
+	}
 	for _, tc := range []struct {
 		name, child string
 		want        fragRect
@@ -560,6 +583,61 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"fixed child of a percentage-padded box", `<div style="position:absolute;inset:0;padding:10%"><div id=a style="position:fixed;width:10px;height:10px"></div></div>`, fragRect{20, 20, 10, 10}},
 		{"vertical ratio align-self start", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start"), fragRect{0, 0, 200, 50}},
 		{"vertical ratio align-self start, max-width", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start;max-width:120px"), fragRect{0, 0, 120, 30}},
+
+		// Fit-content takes the margins off the available size, auto ones
+		// being zero (ResolveInlineLengthInternal's kFitContent,
+		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"margins, justify-self start", wide("margin:0 20px;justify-self:start"), fragRect{20, 0, 160, 100}},
+		{"margins, justify-self center", wide("margin:0 20px;justify-self:center"), fragRect{20, 0, 160, 100}},
+		{"margins, fit-content width", wide("margin:0 20px;width:fit-content"), fragRect{20, 0, 160, 100}},
+		{"percentage margins, justify-self start", wide("margin:0 10%;justify-self:start"), fragRect{20, 0, 160, 100}},
+		{"auto margins, justify-self start, wide content", wide("margin:0 auto;justify-self:start"), fragRect{0, 0, 200, 100}},
+		{"vertical margins, align-self start", tall("margin:20px 0;align-self:start"), fragRect{0, 20, 200, 60}},
+		{"vertical margins, align-self center", tall("margin:20px 0;align-self:center"), fragRect{0, 20, 200, 60}},
+		{"vertical margins, fit-content height", tall("margin:20px 0;height:fit-content"), fragRect{0, 20, 200, 60}},
+		{"vertical margins, justify-self start", tall("margin:0 20px;justify-self:start"), fragRect{20, 0, 40, 100}},
+		{"orthogonal margins, justify-self start", wide(vertical+"margin:0 20px;justify-self:start"), fragRect{20, 0, 50, 100}},
+
+		// A checkbox or radio is a 13x13 box with no aspect ratio: Blink's
+		// LayoutBox::DefaultIntrinsicContentInlineSize gives it the theme
+		// part's size (layout_box.cc:1339-1385) and AdjustCheckboxStyle
+		// removes its border and padding (layout_theme.cc:522-532), both @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+		{"checkbox normal", checkbox(""), fragRect{0, 0, 200, 100}},
+		{"checkbox align-self start", checkbox("align-self:start"), fragRect{0, 0, 200, 13}},
+		{"checkbox align-self center", checkbox("align-self:center"), fragRect{0, 43.5, 200, 13}},
+		{"checkbox justify-self start", checkbox("justify-self:start"), fragRect{0, 0, 13, 100}},
+		{"checkbox justify-self center", checkbox("justify-self:center"), fragRect{93.5, 0, 13, 100}},
+		{"checkbox place-self start", checkbox("place-self:start"), fragRect{0, 0, 13, 13}},
+		{"vertical checkbox align-self start", checkbox(vertical + "align-self:start"), fragRect{0, 0, 200, 13}},
+		{"vertical checkbox justify-self start", checkbox(vertical + "justify-self:start"), fragRect{0, 0, 13, 100}},
+		{"radio margins, normal", radio(""), fragRect{3, 3, 194, 94}},
+		{"radio margins, align-self start", radio("align-self:start"), fragRect{3, 3, 194, 13}},
+		{"radio margins, justify-self start", radio("justify-self:start"), fragRect{3, 3, 13, 94}},
+		{"vertical radio margins, normal", radio(vertical), fragRect{3, 3, 194, 94}},
+		{"vertical radio margins, align-self start", radio(vertical + "align-self:start"), fragRect{3, 3, 194, 13}},
+		{"vertical radio margins, justify-self start", radio(vertical + "justify-self:start"), fragRect{3, 3, 13, 94}},
+		{"checkbox margins, normal", checkbox10(""), fragRect{10, 10, 180, 80}},
+		{"checkbox margins, align-self start", checkbox10("align-self:start"), fragRect{10, 10, 180, 13}},
+		{"checkbox margins, justify-self start", checkbox10("justify-self:start"), fragRect{10, 10, 13, 80}},
+		{"vertical checkbox margins, normal", checkbox10(vertical), fragRect{10, 10, 180, 80}},
+		{"vertical checkbox margins, align-self start", checkbox10(vertical + "align-self:start"), fragRect{10, 10, 180, 13}},
+		{"vertical checkbox margins, justify-self start", checkbox10(vertical + "justify-self:start"), fragRect{10, 10, 13, 80}},
+		{"static checkbox", `<input type=checkbox id=a style="margin:0">`, fragRect{0, 0, 13, 13}},
+		{"static radio", `<input type=radio id=a style="margin:0">`, fragRect{0, 0, 13, 13}},
+		{"checkbox with width", `<input type=checkbox id=a style="position:absolute;margin:0;width:50px">`, fragRect{0, 0, 50, 13}},
+		{"checkbox with aspect-ratio", control("checkbox", "margin:10px 20px;aspect-ratio:4/1"), fragRect{20, 10, 160, 40}},
+
+		// An author's aspect-ratio works on a textarea as on any box: the
+		// stretched axis it does not keep follows the ratio.
+		{"textarea ratio normal", textarea(""), fragRect{10, 10, 180, 49.5}},
+		{"textarea ratio align-self start", textarea("align-self:start"), fragRect{10, 10, 180, 49.5}},
+		{"textarea ratio justify-self start", textarea("justify-self:start"), fragRect{10, 10, 302, 80}},
+		{"textarea ratio justify-self stretch", textarea("justify-self:stretch"), fragRect{10, 10, 180, 49.5}},
+		{"textarea ratio align-self stretch", textarea("align-self:stretch"), fragRect{10, 10, 302, 80}},
+		{"vertical textarea ratio normal", textarea(vertical), fragRect{10, 10, 302, 80}},
+		{"vertical textarea ratio align-self start", textarea(vertical + "align-self:start"), fragRect{10, 10, 180, 49.5}},
+		{"vertical textarea ratio justify-self start", textarea(vertical + "justify-self:start"), fragRect{10, 10, 302, 80}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
