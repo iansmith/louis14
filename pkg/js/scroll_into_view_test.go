@@ -314,7 +314,7 @@ func TestFocusScrollsIntoView(t *testing.T) {
 				reset(); id(s).focus({preventScroll: true}); change(id(s)); id(s).focus();
 				var r = rect(id(s)); near((r.top + r.bottom) / 2, 300, s);
 			}
-			again("disabled", function(e) { e.disabled = false; });
+			again("disabled", function(e) { e.removeAttribute("disabled"); });
 			again("hidden", function(e) { e.style.display = ""; });
 			again("inert", function(e) { e.removeAttribute("inert"); });
 			again("div", function(e) { e.setAttribute("tabindex", "0"); });`},

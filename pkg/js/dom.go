@@ -45,6 +45,9 @@ type domContext struct {
 	// engine's layout snapshot again; may be nil.
 	updateLayout func() map[*html.Node]*layout.Box
 
+	// refusedFocus is of the last focus() that Blink refuses, if any.
+	refusedFocus refusedFocus
+
 	// customElements is window.customElements (custom_element_registry.go).
 	customElements *customElementRegistry
 
@@ -1017,7 +1020,8 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		// — the spec actually restricts focusability (tabindex, form controls,
 		// contenteditable, hyperlinks-with-href), but in a static reftest
 		// engine the test author has already asserted the element is
-		// focusable by calling .focus() on it.
+		// focusable by calling .focus() on it. Only the scrolling depends on
+		// it (focusElement).
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			if e.ctx.doc != nil {
 				// FocusOptions.focusVisible (core/dom/focus_options.idl @
@@ -1031,14 +1035,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 					v := options.Get("preventScroll")
 					preventScroll = v != nil && v.ToBoolean()
 				}
-				// The focused element being focused again changes
-				// nothing (Element::Focus, core/dom/element.cc:8745-8747
-				// @ feb46ee808abee961e9321277b70b55697d3f8ad).
-				alreadyFocused := e.ctx.doc.FocusedElement == e.node
-				e.ctx.doc.FocusElement(e.node, suppressFocusVisible, true)
-				if !preventScroll && !alreadyFocused && e.ctx.doc.FocusedElement == e.node {
-					e.ctx.scrollFocusedElementIntoView(e.node)
-				}
+				e.ctx.focusElement(e.node, suppressFocusVisible, preventScroll)
 			}
 			return goja.Undefined()
 		})

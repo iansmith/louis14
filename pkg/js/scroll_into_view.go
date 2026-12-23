@@ -7,7 +7,9 @@ import (
 	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 	"louis14/pkg/layout"
+	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -374,10 +376,8 @@ func enclosingBox(boxes map[*html.Node]*layout.Box, node *html.Node) *layout.Box
 // has no layout object. Mirrors Node::BoundingBoxForScrollIntoView
 // (core/dom/node.cc:1414-1420).
 func (ctx *domContext) scrollTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTarget, bool) {
-	for parent := html.LayoutTreeBuilderTraversalParent(node); parent != nil; parent = html.LayoutTreeBuilderTraversalParent(parent) {
-		if ctx.hidesContents(parent) {
-			return scrollTarget{}, false
-		}
+	if ctx.isInHiddenContents(boxes, node) {
+		return scrollTarget{}, false
 	}
 	container := enclosingBox(boxes, node)
 	if container == nil {
@@ -590,18 +590,57 @@ func (ctx *domContext) updatedScrollTarget(node *html.Node) (boxes map[*html.Nod
 	return boxes, target, ok
 }
 
-// scrollFocusedElementIntoView scrolls for element having been focused.
+// refusedFocus is an element that focus() made the document's focused element
+// although it is not focusable (FocusElement accepts any), and the element
+// that has the focus in Blink, which refuses it.
+type refusedFocus struct{ element, focused *html.Node }
+
+// focusedElement is the document's focused element as Blink has it.
+func (ctx *domContext) focusedElement() *html.Node {
+	if focused := ctx.doc.FocusedElement; focused != ctx.refusedFocus.element {
+		return focused
+	}
+	return ctx.refusedFocus.focused
+}
+
+// focusElement is Element::Focus (core/dom/element.cc:8727-8809). Focusing
+// the focused element again changes nothing (:8745-8747).
+func (ctx *domContext) focusElement(element *html.Node, suppressFocusVisible, preventScroll bool) {
+	focused := ctx.focusedElement()
+	ctx.doc.FocusElement(element, suppressFocusVisible, true)
+	if focused == element || ctx.doc.FocusedElement != element {
+		return
+	}
+	boxes, target, ok := ctx.focusableTarget(element)
+	if !ok {
+		ctx.refusedFocus = refusedFocus{element, focused}
+		return
+	}
+	ctx.refusedFocus = refusedFocus{}
+	if !preventScroll {
+		ctx.scrollFocusedElementIntoView(boxes, element, target)
+	}
+}
+
+// focusableTarget is updatedScrollTarget of an element that is focusable, or
+// false when it is not. Mirrors Element::IsFocusable (core/dom/element.cc:
+// 9287) and Element::IsFocusableStyle (:1002).
+func (ctx *domContext) focusableTarget(element *html.Node) (boxes map[*html.Node]*layout.Box, target scrollTarget, ok bool) {
+	if !html.SupportsFocus(element) || html.IsInert(element) {
+		return nil, scrollTarget{}, false
+	}
+	boxes, target, ok = ctx.updatedScrollTarget(element)
+	return boxes, target, ok && target.style.GetVisibility() == "visible"
+}
+
+// scrollFocusedElementIntoView scrolls for element, whose scroll target in
+// boxes is target, having been focused.
 // Mirrors the scrolling of Element::UpdateSelectionOnFocus
 // (core/dom/element.cc:8993-9059) and of HTMLInputElement's override
 // (core/html/forms/html_input_element.cc:362-391): element itself is
 // scrolled into view, then the caret in a text field, and nothing for an
-// element whose content is a frame. Blink does not get here for an element
-// that is not focusable; louis14 focuses it all the same (FocusElement),
-// without scrolling.
-func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
-	if !html.SupportsFocus(element) || html.IsInert(element) {
-		return
-	}
+// element whose content is a frame.
+func (ctx *domContext) scrollFocusedElementIntoView(boxes map[*html.Node]*layout.Box, element *html.Node, target scrollTarget) {
 	isTextField := element.TagName == "input" && html.IsTextControl(element)
 	if !isTextField && (html.IsTextControl(element) || html.IsRootEditableElement(element)) {
 		// In a <textarea> and in editable content Blink reveals the caret or
@@ -609,13 +648,9 @@ func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
 		// nothing is scrolled.
 		return
 	}
-	boxes, target, ok := ctx.updatedScrollTarget(element)
-	if !ok || target.style.GetVisibility() != "visible" { // Element::IsFocusableStyle
-		return
-	}
 	params := scrollIntoViewParams{alignX: centerIfNeeded, alignY: centerIfNeeded, includeSelf: true}
 	if !isTextField {
-		if ctx.isLayoutEmbeddedContent(element) {
+		if ctx.isLayoutEmbeddedContent(boxes, element) {
 			return
 		}
 		// A box partly in view stays where it is sideways.
@@ -624,6 +659,7 @@ func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
 		return
 	}
 	if scrollRectToVisible(boxes, target.box, target.rect, params) {
+		var ok bool
 		if boxes, target, ok = ctx.updatedScrollTarget(element); !ok {
 			return
 		}
@@ -638,29 +674,60 @@ func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
 // not the image or the fallback content of an <object> or <embed>
 // (HTMLPlugInElement::CreateLayoutObject, core/html/html_plugin_element.cc:
 // 351-367).
-func (ctx *domContext) isLayoutEmbeddedContent(element *html.Node) bool {
+func (ctx *domContext) isLayoutEmbeddedContent(boxes map[*html.Node]*layout.Box, element *html.Node) bool {
 	switch {
 	case element.IsImageType():
 		return false
 	case element.HasHTMLTagName("object"):
-		return !element.HasFallbackContent() || layout.CurrentContentDocument(element, ctx.doc.BaseDir) != nil
+		return !element.HasFallbackContent() || layout.CurrentContentDocument(element, ctx.baseDirOf(boxes, element)) != nil
 	}
 	return element.HasHTMLTagName("iframe") || element.HasHTMLTagName("embed")
+}
+
+// baseDirOf is the BaseDir of the document element, which has been laid out,
+// is in: a frame's, or ctx's.
+func (ctx *domContext) baseDirOf(boxes map[*html.Node]*layout.Box, element *html.Node) string {
+	if box := boxes[element]; box != nil && box.Style != nil {
+		return box.Style.BaseDir
+	}
+	return ctx.doc.BaseDir
+}
+
+// isInHiddenContents reports whether node, or the frame it is in, is among
+// contents that have no layout objects (hidesContents).
+func (ctx *domContext) isInHiddenContents(boxes map[*html.Node]*layout.Box, node *html.Node) bool {
+	for node != nil {
+		parent := html.LayoutTreeBuilderTraversalParent(node)
+		if parent != nil && ctx.hidesContents(boxes, parent) {
+			return true
+		}
+		if view := boxes[node]; parent == nil && view != nil && isViewBox(view) {
+			if owner := scrollParent(boxes, view); owner != nil {
+				parent = owner.Node
+			}
+		}
+		node = parent
+	}
+	return false
 }
 
 // hidesContents reports whether the children of element have no layout objects
 // in Blink: those of a replaced element (LayoutReplaced::CanHaveChildren,
 // core/layout/layout_replaced.h:70), of a text control and of a drop-down
-// <select>. Layout here makes nodes for them all, and boxes for some (those in
-// a <canvas>).
-func (ctx *domContext) hidesContents(element *html.Node) bool {
+// <select>. An <object> shows its own when its image is broken
+// (HTMLObjectElement::RenderFallbackContent, core/html/html_object_element.cc:
+// 298). Layout here makes nodes for them all, and boxes for some (those in a
+// <canvas>).
+func (ctx *domContext) hidesContents(boxes map[*html.Node]*layout.Box, element *html.Node) bool {
 	switch {
 	case !html.IsReplacedElement(element) || element.TagName == "svg":
 		return false
 	case element.TagName == "select":
 		return element.UsesMenuList()
+	case element.TagName == "object" && element.IsImageType():
+		return images.ImageIsPotentiallyAvailable(urlpkg.CompleteURL(element.PlugInURL(), ctx.baseDirOf(boxes, element)), ctx.engine.imageFetcher)
 	case element.TagName == "object":
-		return element.IsImageType() || ctx.isLayoutEmbeddedContent(element)
+		return ctx.isLayoutEmbeddedContent(boxes, element)
 	}
 	return true
 }
