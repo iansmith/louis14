@@ -1091,7 +1091,33 @@ func lengthEndpoint(prop, value string, base *Style) string {
 	if isCustomProperty(prop) { // its calc() stays as written
 		return value
 	}
+	if base != nil && takesNoMathFunction(prop) && IsMathFunctionWithPercent(value) {
+		if px, ok := base.GetLengthForVal(value); ok {
+			return formatPx(clampLength(px))
+		}
+	}
 	return numberText(value, base)
+}
+
+// takesNoMathFunction reports whether louis14's reader of prop parses no math
+// function, so that a comparison with a percentage has to reach it as the
+// pixels GetLengthForVal makes of it, the percentage against the viewport.
+// Only a comparison converts so: a calc() with a percentage, and a blended px +
+// %, stay text these readers do not read. Blink keeps the expression: teaching
+// the readers to evaluate it removes this.
+func takesNoMathFunction(prop string) bool {
+	switch prop {
+	case "background-size", "stroke-dasharray", "stroke-dashoffset", "stroke-width":
+		return true
+	}
+	return false
+}
+
+// clampLength makes NaN zero and saturates an infinity, mirroring
+// CSSValueClampingUtils::ClampLength (core/css/css_value_clamping_utils.cc:
+// 14-20 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func clampLength(v float64) float64 {
+	return math.Max(-math.MaxFloat32, math.Min(math.MaxFloat32, clampDouble(v)))
 }
 
 // displayInterpolableKeywords is the set of display keywords Blink's
@@ -1190,7 +1216,7 @@ func maybeConvertLength(s string, base *Style) (interpolableLength, bool) {
 	}
 	if base != nil {
 		if v, ok := base.GetLengthForVal(s); ok {
-			return interpolableLength{px: v}, true
+			return interpolableLength{px: clampLength(v)}, true
 		}
 	}
 	return interpolableLength{}, false
@@ -1216,6 +1242,7 @@ func maybeConvertMathLength(s string, base *Style) (interpolableLength, bool) {
 	}
 	var length interpolableLength
 	if length.accumulateLengthArray(function.expression, 1) {
+		length.px, length.pct = clampLength(length.px), clampLength(length.pct)
 		return length, true
 	}
 	return interpolableLength{expression: s}, true
@@ -1329,8 +1356,7 @@ func (l interpolableLength) createCSSValue(valueRange CSSPrimitiveValueRange, ex
 // (css_image_slice_interpolation_type.cc:300-302), the intrinsic sizes
 // (css_intrinsic_length_interpolation_type.cc:219), the grid track lists
 // (interpolable_grid_length.cc:79), the alpha values
-// (NumberPropertyFunctions::ClampNumber, number_property_functions.cc:108-146)
-// and the shorthands border-spacing and border-radius, which louis14 holds as
+// (isAlphaProperty) and the shorthands border-spacing and border-radius, which louis14 holds as
 // one value and whose Blink longhands are non-negative. Blink interpolates
 // grid-auto-* discretely; louis14 blends them.
 func lengthValueRange(prop string) CSSPrimitiveValueRange {
@@ -1359,8 +1385,10 @@ func lengthValueRange(prop string) CSSPrimitiveValueRange {
 	return ValueRangeAll
 }
 
-// isAlphaProperty reports whether Blink holds prop as a number in [0, 1].
-// louis14 keeps a percentage of one as written, so it blends as a length.
+// isAlphaProperty reports whether Blink holds prop as a number in [0, 1]
+// (NumberPropertyFunctions::ClampNumber, core/animation/
+// number_property_functions.cc:108-146 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 keeps a percentage of one as written, so it blends as a length.
 func isAlphaProperty(prop string) bool {
 	switch prop {
 	case "fill-opacity", "flood-opacity", "opacity", "stop-opacity", "stroke-opacity":

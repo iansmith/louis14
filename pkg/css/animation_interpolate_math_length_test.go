@@ -361,6 +361,7 @@ func TestKeyframeMathLength_InfiniteTerm(t *testing.T) {
 		from string
 		ok   func(interpolableLength) bool
 	}{
+		{"calc(infinity * 1px)", func(l interpolableLength) bool { return huge(l.px) && l.pct == 0 }},
 		{"calc(infinity * 1px + 10%)", func(l interpolableLength) bool { return huge(l.px) && l.pct == 5 }},
 		{"calc(infinity * 1% + 10px)", func(l interpolableLength) bool { return l.px == 55 && huge(l.pct) }},
 	}
