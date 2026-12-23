@@ -209,35 +209,10 @@ func hwbToRGB(H, W, B float64) (r, g, b float64) {
 		return gray, gray, gray
 	}
 	// Convert full-saturation hue to RGB, then apply whiteness/blackness
-	r, g, b = hslHueToRGB(H)
+	r, g, b = hslToRGB(angleToUnitCircleDegrees(H), 1, 0.5)
 	r = r*(1-W-B) + W
 	g = g*(1-W-B) + W
 	b = b*(1-W-B) + W
-	return
-}
-
-// hslHueToRGB converts a hue angle (0-360) at full saturation (S=1, L=0.5) to RGB [0,1].
-func hslHueToRGB(H float64) (r, g, b float64) {
-	H = math.Mod(H, 360)
-	if H < 0 {
-		H += 360
-	}
-	// At S=1, L=0.5: c=1, m=0
-	x := 1 - math.Abs(math.Mod(H/60, 2)-1)
-	switch {
-	case H < 60:
-		r, g, b = 1, x, 0
-	case H < 120:
-		r, g, b = x, 1, 0
-	case H < 180:
-		r, g, b = 0, 1, x
-	case H < 240:
-		r, g, b = 0, x, 1
-	case H < 300:
-		r, g, b = x, 0, 1
-	default:
-		r, g, b = 1, 0, x
-	}
 	return
 }
 
@@ -253,12 +228,7 @@ func srgbToOKLab(r, g, b float64) (float64, float64, float64) {
 // so the binary-search chroma reduction shares a single implementation with
 // oklchToRGB.
 func oklabToSRGB(L, a, bLab float64) (float64, float64, float64) {
-	C := math.Sqrt(a*a + bLab*bLab)
-	H := math.Atan2(bLab, a) * 180 / math.Pi
-	if H < 0 {
-		H += 360
-	}
-	return oklchToRGB(L, C, H)
+	return oklchToRGB(labToLCH(L, a, bLab))
 }
 
 // parseColorMixWithCurrentColor parses a color-mix() value, resolving any
@@ -305,16 +275,8 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 		return Color{}, false
 	}
 
-	// Parse colorspace: "in srgb", "in oklch", "in hsl", etc.
-	csArg := strings.TrimSpace(args[0])
-	colorspace := "srgb"
-	if strings.HasPrefix(csArg, "in ") {
-		colorspace = strings.TrimSpace(csArg[3:])
-		// Strip hue interpolation method if present (e.g., "oklch shorter hue")
-		if idx := strings.Index(colorspace, " "); idx >= 0 {
-			colorspace = colorspace[:idx]
-		}
-	}
+	// A space that is not known mixes in sRGB.
+	colorspace, hueMethod, _ := consumeColorInterpolationSpace(NewCSSParserTokenStream(strings.TrimSpace(args[0])))
 
 	color1, pct1, ok1 := parseColorWithPercentCC(args[1], currentColorPtr)
 	color2, pct2, ok2 := parseColorWithPercentCC(args[2], currentColorPtr)
@@ -361,41 +323,24 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 		rl, gl, bl := labToLinearSRGB(L, a, bv)
 		rf, gf, bf = linearSRGBToSRGBClamped(rl, gl, bl)
 	case "lch":
-		// CIE LCH cylindrical interpolation with shortest-hue (default).
+		// CIE LCH cylindrical interpolation.
 		// Use clamped (not OkLCh-gamut-mapped) sRGB conversion: see
 		// linearSRGBToSRGBClamped for the rationale.
 		L1, C1, H1 := sRGBToLCH(r1, g1, b1)
 		L2, C2, H2 := sRGBToLCH(r2, g2, b2)
-		// Shorter-hue adjustment per CSS Color 4 §12.4.
-		diff := H2 - H1
-		if diff > 180 {
-			H1 += 360
-		} else if diff < -180 {
-			H2 += 360
-		}
 		L := L1*pct1 + L2*pct2
 		C := C1*pct1 + C2*pct2
-		H := H1*pct1 + H2*pct2
+		H := hueInterpolation(H1, H2, pct1, pct2, hueMethod)
 		hRad := H * math.Pi / 180
 		rl, gl, bl := labToLinearSRGB(L, C*math.Cos(hRad), C*math.Sin(hRad))
 		rf, gf, bf = linearSRGBToSRGBClamped(rl, gl, bl)
 	case "oklch":
-		// OKLCh cylindrical interpolation with shortest-hue (default).
-		L1, la1, lbL1 := srgbToOKLab(r1, g1, b1)
-		L2, la2, lbL2 := srgbToOKLab(r2, g2, b2)
-		C1 := math.Sqrt(la1*la1 + lbL1*lbL1)
-		H1 := math.Atan2(lbL1, la1) * 180 / math.Pi
-		C2 := math.Sqrt(la2*la2 + lbL2*lbL2)
-		H2 := math.Atan2(lbL2, la2) * 180 / math.Pi
-		diff := H2 - H1
-		if diff > 180 {
-			H1 += 360
-		} else if diff < -180 {
-			H2 += 360
-		}
+		// OKLCh cylindrical interpolation.
+		L1, C1, H1 := labToLCH(srgbToOKLab(r1, g1, b1))
+		L2, C2, H2 := labToLCH(srgbToOKLab(r2, g2, b2))
 		L := L1*pct1 + L2*pct2
 		C := C1*pct1 + C2*pct2
-		H := H1*pct1 + H2*pct2
+		H := hueInterpolation(H1, H2, pct1, pct2, hueMethod)
 		hRad := H * math.Pi / 180
 		rf, gf, bf = oklabToSRGB(L, C*math.Cos(hRad), C*math.Sin(hRad))
 	case "oklab":
@@ -408,32 +353,14 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 	case "hsl":
 		h1, s1, l1 := rgbToHSL(r1, g1, b1)
 		h2, s2, l2 := rgbToHSL(r2, g2, b2)
-		diff := h2 - h1
-		if diff > 180 {
-			h1 += 360
-		} else if diff < -180 {
-			h2 += 360
-		}
-		h := math.Mod(h1*pct1+h2*pct2, 360)
-		if h < 0 {
-			h += 360
-		}
+		h := hueInterpolation(h1, h2, pct1, pct2, hueMethod)
 		s := s1*pct1 + s2*pct2
 		l := l1*pct1 + l2*pct2
 		rf, gf, bf = hslToRGB(h, s, l)
 	case "hwb":
 		H1, W1, Bk1 := sRGBToHWB(r1, g1, b1)
 		H2, W2, Bk2 := sRGBToHWB(r2, g2, b2)
-		diff := H2 - H1
-		if diff > 180 {
-			H1 += 360
-		} else if diff < -180 {
-			H2 += 360
-		}
-		H := math.Mod(H1*pct1+H2*pct2, 360)
-		if H < 0 {
-			H += 360
-		}
+		H := hueInterpolation(H1, H2, pct1, pct2, hueMethod)
 		W := W1*pct1 + W2*pct2
 		Bk := Bk1*pct1 + Bk2*pct2
 		rf, gf, bf = hwbToRGB(H, W*100, Bk*100)
@@ -478,6 +405,47 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 	}, true
 }
 
+// angleToUnitCircleDegrees returns the angle, in degrees, from 0 to below 360
+// (platform/graphics/color.cc:153 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func angleToUnitCircleDegrees(angle float64) float64 {
+	angle = math.Mod(angle, 360)
+	if angle < 0 {
+		angle += 360
+	}
+	return angle
+}
+
+// hueInterpolation mixes two hues, in degrees from 0 to below 360, by the hue
+// interpolation method of a color-mix(): Color::HueInterpolation
+// (platform/graphics/color.cc:310-350 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hueInterpolation(hue1, hue2, pct1, pct2 float64, method string) float64 {
+	diff := hue2 - hue1
+	switch method {
+	case "longer":
+		if diff > 0 && diff < 180 {
+			hue1 += 360
+		} else if diff > -180 && diff <= 0 {
+			hue2 += 360
+		}
+	case "increasing":
+		if diff < 0 {
+			hue2 += 360
+		}
+	case "decreasing":
+		if diff > 0 {
+			hue1 += 360
+		}
+	default: // shorter
+		if diff > 180 {
+			hue1 += 360
+		} else if diff < -180 {
+			hue2 += 360
+		}
+	}
+	return angleToUnitCircleDegrees(hue1*pct1 + hue2*pct2)
+}
+
 // rgbToHSL converts sRGB [0,1] to HSL (H in degrees, S and L in [0,1]).
 func rgbToHSL(r, g, b float64) (float64, float64, float64) {
 	max := math.Max(r, math.Max(g, b))
@@ -497,11 +465,7 @@ func rgbToHSL(r, g, b float64) (float64, float64, float64) {
 	case b:
 		h = (r-g)/d + 4
 	}
-	h *= 60
-	if h < 0 {
-		h += 360
-	}
-	return h, s, l
+	return angleToUnitCircleDegrees(h * 60), s, l
 }
 
 // hslToRGB converts HSL (H in degrees, S and L in [0,1]) to sRGB [0,1].
@@ -645,13 +609,15 @@ func sRGBToXYZD65(r, g, b float64) (x, y, z float64) {
 // CSS Color 4 §8; Blink: color.cc `ToLCH()` @
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func sRGBToLCH(r, g, b float64) (L, C, H float64) {
-	L, a, bLab := srgbToLab(r, g, b)
-	C = math.Sqrt(a*a + bLab*bLab)
-	H = math.Atan2(bLab, a) * 180 / math.Pi
-	if H < 0 {
-		H += 360
-	}
-	return
+	return labToLCH(srgbToLab(r, g, b))
+}
+
+// labToLCH converts Lab to LCH or OKLab to OKLCh, with the hue in degrees from
+// 0 to below 360: gfx::LabToLch as Color::ConvertToColorSpace uses it
+// (platform/graphics/color.cc:746-773 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func labToLCH(L, a, b float64) (float64, float64, float64) {
+	return L, math.Sqrt(a*a + b*b), angleToUnitCircleDegrees(math.Atan2(b, a) * 180 / math.Pi)
 }
 
 // sRGBToHWB converts gamma-encoded sRGB [0,1] to HWB (H degrees,

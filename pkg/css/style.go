@@ -4658,32 +4658,11 @@ func parseHSLArgs(inner string) (h, s, l, a float64, ok bool) {
 // alpha in [0,1]) to an sRGB Color. Mirrors CSS Color 4 §5.2's reference
 // HSL → RGB algorithm and Blink's `HSLToRGB` in color.cc.
 func hslToColor(h, s, l, a float64) Color {
-	c := (1 - math.Abs(2*l-1)) * s
-	h = math.Mod(h, 360)
-	if h < 0 {
-		h += 360
-	}
-	x := c * (1 - math.Abs(math.Mod(h/60, 2)-1))
-	m := l - c/2
-	var r1, g1, b1 float64
-	switch {
-	case h < 60:
-		r1, g1, b1 = c, x, 0
-	case h < 120:
-		r1, g1, b1 = x, c, 0
-	case h < 180:
-		r1, g1, b1 = 0, c, x
-	case h < 240:
-		r1, g1, b1 = 0, x, c
-	case h < 300:
-		r1, g1, b1 = x, 0, c
-	default:
-		r1, g1, b1 = c, 0, x
-	}
+	r, g, b := hslToRGB(angleToUnitCircleDegrees(h), s, l)
 	return Color{
-		R: uint8(math.Round((r1 + m) * 255)),
-		G: uint8(math.Round((g1 + m) * 255)),
-		B: uint8(math.Round((b1 + m) * 255)),
+		R: uint8(math.Round(r * 255)),
+		G: uint8(math.Round(g * 255)),
+		B: uint8(math.Round(b * 255)),
 		A: a,
 	}
 }
@@ -5024,12 +5003,6 @@ func isComputableColor(value string) bool {
 	if !strings.Contains(value, "(") {
 		return true
 	}
-	// It mixes in the shorter hue only.
-	if slices.ContainsFunc(NewCSSParserTokenStream(value).tokens, func(token CSSParserToken) bool {
-		return AtIdent(token, "longer") || AtIdent(token, "increasing") || AtIdent(token, "decreasing")
-	}) {
-		return false
-	}
 	ok := true
 	replaceFunctions(value, func(stream *CSSParserTokenStream) (string, bool) {
 		isMath := atMathFunction(stream)
@@ -5216,29 +5189,36 @@ func consumeColorChannelSyntax(stream *CSSParserTokenStream, keywords []string, 
 	return category, category == CalcNumber || category == CalcPercent
 }
 
+// consumeColorInterpolationSpace consumes "in <space> [<method> hue]?":
+// css_parsing_utils::ConsumeColorInterpolationSpace
+// (core/css/properties/css_parsing_utils.cc:2077-2197 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). When ok is false, space and method
+// are what was read before the error.
+func consumeColorInterpolationSpace(stream *CSSParserTokenStream) (space, method string, ok bool) {
+	if !ConsumeIfIdent(stream, "in") {
+		return "", "", false
+	}
+	space, _ = ConsumeIdent(stream)
+	channels, ok := colorSpaceChannels[space]
+	if !ok && space != "rgb" && space != "rgba" && space != "hsla" {
+		channels, ok = colorFunctionChannels[space]
+	}
+	if ok && slices.Contains(channels, "h") && stream.Peek().GetType() == IdentToken {
+		method, _ = ConsumeIdent(stream)
+		ok = slices.Contains([]string{"shorter", "longer", "decreasing", "increasing"}, method) && ConsumeIfIdent(stream, "hue")
+	}
+	return space, method, ok
+}
+
 // consumeColorMixSyntax consumes the arguments of a color-mix():
-// css_parsing_utils::ConsumeColorInterpolationSpace and ConsumeColorMixFunction
-// (core/css/properties/css_parsing_utils.cc:2077-2197 and :2214-2312 @
+// css_parsing_utils::ConsumeColorMixFunction
+// (core/css/properties/css_parsing_utils.cc:2214-2312 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without the check for two 0%,
 // which :2182-2269 @ feb46ee808abee961e9321277b70b55697d3f8ad and Chrome 158 do
 // not have.
 func consumeColorMixSyntax(stream *CSSParserTokenStream) bool {
-	if ConsumeIfIdent(stream, "in") {
-		space, _ := ConsumeIdent(stream)
-		channels, ok := colorSpaceChannels[space]
-		if !ok && space != "rgb" && space != "rgba" && space != "hsla" {
-			channels, ok = colorFunctionChannels[space]
-		}
-		if !ok {
-			return false
-		}
-		if slices.Contains(channels, "h") && stream.Peek().GetType() == IdentToken {
-			method, _ := ConsumeIdent(stream)
-			if !slices.Contains([]string{"shorter", "longer", "decreasing", "increasing"}, method) || !ConsumeIfIdent(stream, "hue") {
-				return false
-			}
-		}
-		if !ConsumeCommaIncludingWhitespace(stream) {
+	if AtIdent(stream.Peek(), "in") {
+		if _, _, ok := consumeColorInterpolationSpace(stream); !ok || !ConsumeCommaIncludingWhitespace(stream) {
 			return false
 		}
 	}
@@ -5940,12 +5920,7 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 			"alpha": alpha,
 		}, true
 	case "lch":
-		L, a, bLab := srgbToLab(r, g, b)
-		C := math.Sqrt(a*a + bLab*bLab)
-		h := math.Atan2(bLab, a) * 180 / math.Pi
-		if h < 0 {
-			h += 360
-		}
+		L, C, h := sRGBToLCH(r, g, b)
 		return map[string]string{
 			"l":     fmt.Sprintf("%g", L),
 			"c":     fmt.Sprintf("%g", C),
@@ -5961,12 +5936,7 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 			"alpha": alpha,
 		}, true
 	case "oklch":
-		L, a, bLab := srgbToOKLab(r, g, b)
-		C := math.Sqrt(a*a + bLab*bLab)
-		h := math.Atan2(bLab, a) * 180 / math.Pi
-		if h < 0 {
-			h += 360
-		}
+		L, C, h := labToLCH(srgbToOKLab(r, g, b))
 		return map[string]string{
 			"l":     fmt.Sprintf("%g", L),
 			"c":     fmt.Sprintf("%g", C),
