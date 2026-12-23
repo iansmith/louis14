@@ -815,7 +815,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			context.lineFloats = kept
 		},
 		available: func() float64 {
-			return max(opportunity.inlineSize()-lineTextIndent, 0)
+			// Below 0 where the indent alone does not fit (position_ starts at
+			// applied_text_indent_, inline/line_breaker.cc:879 @ a9f50e52,
+			// :883 @ feb46ee8).
+			return opportunity.inlineSize() - lineTextIndent
 		},
 	}
 	// The first formatted line is the first line of the inline formatting
