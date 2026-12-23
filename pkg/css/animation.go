@@ -941,8 +941,11 @@ func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 //
 // base is the element's underlying computed style; it supplies the viewport
 // dimensions and font metrics for resolving relative length units. It may be
-// nil (the element.animate() path), in which case only px and percent
-// endpoints interpolate.
+// nil (the element.animate() path), in which case only absolute lengths,
+// percentages and math functions without relative units interpolate.
+//
+// t may leave [0, 1], as a timing function does: a length extrapolates within
+// the property's range, and every other type stops at the endpoint.
 //
 // display with exactly one `none` endpoint flips at the none side's edge
 // (Blink CSSDisplayInterpolationType); see the branch below.
@@ -1164,9 +1167,11 @@ type interpolableLength struct {
 
 // maybeConvertLength converts a <length-percentage> endpoint, mirroring
 // InterpolableLength::MaybeConvertCSSValue (interpolable_length.cc:58) and
-// MaybeConvertLength (:132). base supplies viewport dimensions and font
-// metrics for relative units; with a nil base only absolute lengths and
-// percentages convert.
+// MaybeConvertLength (:132) @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+// base supplies viewport dimensions and font metrics for relative units; with
+// a nil base only absolute lengths, percentages and math functions without
+// relative units convert.
 func maybeConvertLength(s string, base *Style) (interpolableLength, bool) {
 	s = strings.TrimSpace(s)
 	if v, ok := ParsePercentage(s); ok {
@@ -1219,7 +1224,8 @@ func maybeConvertMathLength(s string, base *Style) (interpolableLength, bool) {
 func (l *interpolableLength) accumulateLengthArray(node CSSMathExpressionNode, multiplier float64) bool {
 	// An expression with no percentage is a number of pixels, comparison
 	// functions included: InterpolableLength::CreateLength makes a fixed
-	// length of a CalcLength expression (interpolable_length.cc:449).
+	// length of a CalcLength expression (interpolable_length.cc:449 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if node.Category() == CalcLength {
 		px, ok := node.GetValueIfKnown()
 		l.px += px * multiplier
@@ -1251,9 +1257,12 @@ func (l *interpolableLength) accumulateLengthArray(node CSSMathExpressionNode, m
 }
 
 // interpolate blends the length toward to, mirroring
-// InterpolableLength::MaybeMergeSingles (interpolable_length.cc:274; :267 @
-// feb46ee808abee961e9321277b70b55697d3f8ad) and Interpolate (:651; :644):
-// two arrays blend per unit; otherwise the result is from * (1 - progress) + to * progress.
+// InterpolableLength::MaybeMergeSingles and Interpolate
+// (interpolable_length.cc:274, :651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :267, :644 @ feb46ee808abee961e9321277b70b55697d3f8ad):
+// two arrays blend per unit; otherwise the result is
+// from * (1 - progress) + to * progress.
 func (l interpolableLength) interpolate(to interpolableLength, progress float64) interpolableLength {
 	if l.expression == "" && to.expression == "" {
 		return interpolableLength{px: blendNumber(l.px, to.px, progress), pct: blendNumber(l.pct, to.pct, progress)}
@@ -1272,7 +1281,8 @@ func (l interpolableLength) cssText() string {
 }
 
 // createCSSValue is the length as a computed value, with valueRange applied
-// as InterpolableLength::CreateLength applies it (interpolable_length.cc:449;
+// as InterpolableLength::CreateLength applies it (interpolable_length.cc:449 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 // :442 @ feb46ee808abee961e9321277b70b55697d3f8ad). A px or percentage value
 // is clamped here. A value with both, or an expression, is clamped where it
 // is used (the range of Blink's CalculationValue), which louis14 writes as
@@ -1294,10 +1304,13 @@ func (l interpolableLength) createCSSValue(valueRange CSSPrimitiveValueRange, ex
 // lengthValueRange mirrors LengthPropertyFunctions::GetValueRange
 // (core/animation/length_property_functions.cc:12-51 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the ranges Blink keeps
-// elsewhere for values louis14 blends as one length: font-size
-// (css_font_size_interpolation_type.cc:143) and the corner radii
-// (LengthListPropertyFunctions::GetValueRange,
-// length_list_property_functions.cc:73-100).
+// elsewhere for values louis14 blends as one length, @ the same commit:
+// font-size (css_font_size_interpolation_type.cc:143), the corner radii, rule
+// widths and stroke-dasharray (LengthListPropertyFunctions::GetValueRange,
+// length_list_property_functions.cc:73-100), background-size
+// (size_interpolation_functions.cc:184), border-image widths and outsets
+// (css_border_image_length_box_interpolation_type.cc:403), and
+// border-spacing, a shorthand in Blink whose longhands are non-negative.
 func lengthValueRange(prop string) CSSPrimitiveValueRange {
 	switch prop {
 	case "border-bottom-width", "border-left-width", "border-right-width", "border-top-width",
@@ -1308,7 +1321,9 @@ func lengthValueRange(prop string) CSSPrimitiveValueRange {
 		"-webkit-border-vertical-spacing", "column-gap", "row-gap", "column-width",
 		"column-height", "width", "tab-size",
 		"font-size", "border-bottom-left-radius", "border-bottom-right-radius",
-		"border-top-left-radius", "border-top-right-radius":
+		"border-top-left-radius", "border-top-right-radius", "column-rule-width",
+		"row-rule-width", "stroke-dasharray", "background-size",
+		"border-image-width", "border-image-outset", "border-spacing":
 		return ValueRangeNonNegative
 	}
 	return ValueRangeAll
