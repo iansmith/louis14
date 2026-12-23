@@ -176,8 +176,9 @@ func TestUnicodeRangeSpan(t *testing.T) {
 		// A selector with no character before it is a character like any other.
 		{"a selector first", upper, "\ufe0fAB", 0, 5, []span{{3, false}, {5, true}}},
 		{"a byte that is not UTF-8", upper, "A\xffB", 0, 3, []span{{1, true}, {2, false}, {3, true}}},
-		// The end is inside VS16: its two bytes are read one by one, as
-		// characters outside the range, and the span stops at the end.
+		// Outside the contract, the end cuts VS16 after two of its bytes:
+		// each is read as a character outside the range, and the spans
+		// still stop at the end.
 		{"an end inside a character", upper, "AB\ufe0f", 0, 4, []span{{2, true}, {4, false}}},
 	} {
 		var got []span

@@ -670,9 +670,9 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 
 // unicodeRangeSpan returns the end of the stretch of text[start:end] from
 // start whose characters are all inside font's unicode-range or all outside
-// it, and which of the two; start is below end. A selector stays with the
-// character before it. A font without a unicode-range holds every character,
-// so its text is not walked.
+// it, and which of the two; start is below end, and both are on character
+// boundaries. A selector stays with the character before it. A font without
+// a unicode-range holds every character, so its text is not walked.
 //
 // It is a function of its own for speed: inside shapeRangeWith's closure
 // the code after the shaping call, even when it did not run, slowed this loop
