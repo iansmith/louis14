@@ -99,8 +99,9 @@ func (n *Node) ShouldAppearIndeterminate() bool {
 
 // AddToRadioButtonGroup follows n joining a radio button group, by being
 // inserted or by a change of its name, type or form owner: a checked button
-// takes the group (RadioButtonGroup::Add, radio_button_group_scope.cc). A
-// button neither in a document nor with a form owner is in no group scope
+// takes the group (RadioButtonGroup::Add, radio_button_group_scope.cc:99 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A button neither in a document
+// nor with a form owner is in no group scope
 // (HTMLInputElement::GetRadioButtonGroupScope, :2249, :2330).
 func (n *Node) AddToRadioButtonGroup() {
 	if n.isRadioButton() && n.Checked() && n.inRadioButtonGroupScope() {
@@ -235,7 +236,8 @@ func (n *Node) formOwner() *Node {
 }
 
 // isConnected reports whether n is in a document's tree or in a shadow tree
-// of it (Node::isConnected, core/dom/node.h).
+// of it (Node::isConnected, core/dom/node.h:814 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) isConnected() bool {
 	for {
 		host := n.ParentOrShadowHostNode()

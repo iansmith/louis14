@@ -1286,6 +1286,15 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		}
 		return true
 	case "value":
+		if e.isHTMLElement("progress") {
+			// HTMLProgressElement::setValue (core/html/
+			// html_progress_element.cc:117 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Having the
+			// attribute ends :indeterminate.
+			v := e.ctx.finiteDouble(val, "value", "HTMLProgressElement")
+			e.setAttribute("value", e.ctx.vm.ToValue(max(v, 0)).String())
+			return true
+		}
 		// HTMLInputElement.value / HTMLTextAreaElement.value setter: reflects
 		// to the `value` content attribute for <input> (the DOM value and the
 		// content attribute are kept in sync until the form is reset). For

@@ -296,3 +296,19 @@ func TestParserFormPointerIgnoresForeignFormEndTags(t *testing.T) {
 		states("parsed", "a b c d", "1111");
 	`)
 }
+
+// progress.value reflects to the value attribute, so setting it ends
+// :indeterminate.
+func TestProgressValueEndsIndeterminate(t *testing.T) {
+	runCheckednessScript(t, `<progress id="p"></progress>`, `
+		var p = $("p");
+		throws(function() { p.value = "x"; }, "TypeError", "not a number");
+		throws(function() { p.value = Infinity; }, "TypeError", "not finite");
+		check(p.matches(":indeterminate"), true, "at first");
+		p.value = 0.5;
+		check(p.getAttribute("value"), "0.5", "attribute");
+		check(p.matches(":indeterminate"), false, "value set");
+		p.value = -1;
+		check(p.getAttribute("value"), "0", "negative");
+	`)
+}
