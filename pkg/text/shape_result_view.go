@@ -74,36 +74,36 @@ type ShapeResultViewSegment struct {
 	StartIndex, EndIndex int
 }
 
+// textRange is the text of the segment that its result has. It is not that of
+// the parts, which may miss characters.
+func (s *ShapeResultViewSegment) textRange() (start, end int) {
+	return max(s.StartIndex, s.Result.StartIndex()), min(s.EndIndex, s.Result.EndIndex())
+}
+
 // NewShapeResultView returns the view of segments, which there must be one of
 // at least, one after the other (ShapeResultView::Create,
 // shape_result_view.cc:303, and InitData::Populate). The view starts at the
-// first segment's offset and its characters are numbered on from there; in a
-// right-to-left view of several segments that numbering goes, as Blink's,
-// from the last segment to the first.
+// first segment's offset and its characters are numbered on from there.
+//
+// Unlike here, Blink numbers those of a right-to-left view from the last
+// segment to the first, since it adds the parts in visual order. Then the runs
+// of CreateShapeResult are not in the order of their text, which those of a
+// ShapeResult must be.
 func NewShapeResultView(segments ...ShapeResultViewSegment) *ShapeResultView {
 	first := segments[0]
 	v := &ShapeResultView{direction: first.Result.Direction()}
-	start := max(first.Result.StartIndex(), first.StartIndex)
+	start, _ := first.textRange()
 	if v.isRTL() {
 		v.startIndex = start
 	} else {
 		v.charIndexOffset = start
 	}
-	parts := 0
 	for _, segment := range segments {
-		parts += segment.Result.numParts()
 		v.hasVerticalOffsets = v.hasVerticalOffsets || segment.Result.HasVerticalOffsets()
+		v.populateRunInfoParts(segment)
 	}
-	v.parts = make([]runInfoPart, 0, parts)
-	// Segments are in logical order, parts in visual order.
 	if v.isRTL() {
-		for _, segment := range slices.Backward(segments) {
-			v.populateRunInfoParts(segment)
-		}
-	} else {
-		for _, segment := range segments {
-			v.populateRunInfoParts(segment)
-		}
+		slices.Reverse(v.parts)
 	}
 	return v
 }
@@ -117,29 +117,29 @@ func (r *ShapeResult) View() *ShapeResultView {
 // computeStartEnd returns the text of the part, and false if segment
 // has nothing of it (ShapeResultView::RunInfoPart::ComputeStart and
 // ComputeStartEnd, shape_result_view.h:220-253 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink also keeps start
+// from being before the part's offset in its run, so that an unsigned
+// difference does not wrap; ints need no such limit.
 func (p *runInfoPart) computeStartEnd(segment ShapeResultViewSegment) (start, end int, ok bool) {
 	start = p.startIndex + segment.Result.startIndexOffsetForRun()
-	if segment.Result.Direction() == geometry.DirectionRTL {
-		// A part of a right-to-left view may have an offset greater than its
-		// start index.
-		start = max(start, p.offset)
-	}
 	end = start + p.numCharacters
 	return start, end, p.numCharacters > 0 && start < segment.EndIndex && segment.StartIndex < end
 }
 
-// populateRunInfoParts adds the parts of segment
-// (ShapeResultView::PopulateRunInfoParts).
+// populateRunInfoParts adds the text of segment and its parts, in logical
+// order (ShapeResultView::PopulateRunInfoParts).
 func (v *ShapeResultView) populateRunInfoParts(segment ShapeResultViewSegment) {
-	other := segment.Result
-	// Runs may miss characters, so the count is that of the segment.
-	start := max(segment.StartIndex, other.StartIndex())
+	start, end := segment.textRange()
 	indexDiff := v.startIndex + v.numCharacters - start
-	v.numCharacters += min(segment.EndIndex, other.EndIndex()) - start
+	v.numCharacters += end - start
 
-	for i := range other.numParts() {
-		p := other.part(i)
+	n := segment.Result.numParts()
+	v.parts = slices.Grow(v.parts, n)
+	for i := range n {
+		if v.isRTL() {
+			i = n - 1 - i
+		}
+		p := segment.Result.part(i)
 		partStart, partEnd, ok := p.computeStartEnd(segment)
 		if !ok {
 			continue
@@ -244,6 +244,9 @@ func (v *ShapeResultView) CreateShapeResult() *ShapeResult {
 	result.Runs = make([]ShapeResultRun, 0, len(v.parts))
 	for i := range v.parts {
 		p := &v.parts[i]
+		if len(p.glyphs) == 0 {
+			continue // as SubRange, which has no such run either
+		}
 		run := *p.run
 		run.StartIndex = p.startIndex + v.charIndexOffset
 		run.NumCharacters = p.numCharacters

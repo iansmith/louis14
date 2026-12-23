@@ -587,6 +587,7 @@ func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResul
 		indexDiff = target.EndIndex() - copyStart
 	}
 	target.numCharacters += copyEnd - copyStart
+	target.characterPosition = nil
 
 	sizeBefore := len(target.Runs)
 	for ; runIndex < len(r.Runs); runIndex++ {
@@ -619,7 +620,7 @@ func (r *ShapeResult) SubRange(start, end int) *ShapeResult {
 	return sub
 }
 
-// EnsurePositionData computes what the functions named Cached read
+// EnsurePositionData computes what the functions named Cached read, Width too
 // (ShapeResult::EnsurePositionData and ComputePositionData, shaping/
 // shape_result.cc:2505 and :2294).
 func (r *ShapeResult) EnsurePositionData() {
@@ -661,6 +662,9 @@ func (r *ShapeResult) EnsurePositionData() {
 	}
 	fillTo(r.numCharacters)
 	r.characterPosition = data
+	// CachedOffsetForPosition compares positions with the width. That of a run
+	// whose advances add up to less than zero is not their sum.
+	r.Width = total
 }
 
 // CachedOffsetForPosition returns the offset from the start of the result of
