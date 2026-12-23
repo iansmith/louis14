@@ -182,6 +182,29 @@ func TestKeyframeMathLength_Overshoot(t *testing.T) {
 	}
 }
 
+// A length with a percentage endpoint and no pixels is a percentage, at zero
+// too (InterpolableLength::CreateLength, interpolable_length.cc:500-501 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a percentage max-height of an
+// auto-height parent is ignored, where 0px would collapse the box.
+func TestKeyframeMathLength_ZeroStaysAPercentage(t *testing.T) {
+	cases := []struct {
+		prop, from, to string
+		t              float64
+	}{
+		{"max-height", "10%", "50%", -0.5},
+		{"height", "0%", "50%", -0.5},
+		{"min-height", "calc(5% + 5%)", "50%", -0.5},
+		{"flex-basis", "0%", "100px", -0.5},
+		{"margin-left", "10%", "20%", -1},
+	}
+	base := viewportBase()
+	for _, c := range cases {
+		if got := interpolateValue(c.prop, c.from, c.to, c.t, base); got != "0%" {
+			t.Errorf("%s %s -> %s @%v = %q, want \"0%%\"", c.prop, c.from, c.to, c.t, got)
+		}
+	}
+}
+
 // The other properties Blink keeps non-negative: LengthList
 // (length_list_property_functions.cc:73-100), size
 // (size_interpolation_functions.cc:184) and border-image length box
