@@ -122,9 +122,11 @@ func isStandardizedVariationSequence(c, vs rune) bool {
 // decompose, and a selector from U+E0100 to U+E01EF. Mirrors
 // blink::Character::IsIdeographicVariationSequence (platform/text/
 // character_variation_sequences.cc:472-481 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ideographic is of Unicode 17
+// like Blink's ICU (source/common/unicode/uchar.h:64 @ icu
+// d3c612f4414600bd06a68db89944df130b5bc248); unicode.Ideographic is older.
 func isIdeographicVariationSequence(c, vs rune) bool {
-	return vs >= 0xE0100 && vs <= 0xE01EF && unicode.Is(unicode.Ideographic, c) &&
+	return vs >= 0xE0100 && vs <= 0xE01EF && unicode.Is(ideographic, c) &&
 		len(norm.NFKD.PropertiesString(string(c)).Decomposition()) == 0
 }
 

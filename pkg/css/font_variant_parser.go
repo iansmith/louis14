@@ -162,6 +162,7 @@ func consumeFontVariantKeywords(p *fontVariantKeywordParser, toks []string, alon
 var isFontVariantKeywordLonghand = map[string]bool{
 	"font-variant-caps": true, "font-variant-east-asian": true,
 	"font-variant-ligatures": true, "font-variant-numeric": true,
+	"font-variant-emoji": true,
 }
 
 // consumeFontVariantLonghand parses value as prop, a property in
@@ -178,6 +179,8 @@ func consumeFontVariantLonghand(prop, value string) (string, bool) {
 		return consumeFontVariantKeywords(newFontVariantLigaturesParser(), toks, "normal", "none")
 	case "font-variant-numeric":
 		return consumeFontVariantKeywords(newFontVariantNumericParser(), toks, "normal")
+	case "font-variant-emoji":
+		return consumeFontVariantIdent(toks, fontVariantEmojiKeywords)
 	}
 	return "", false
 }

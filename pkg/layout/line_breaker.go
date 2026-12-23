@@ -5554,6 +5554,9 @@ func canMergeShapingContext(a, b *InlineItem) bool {
 	if a.Style.Locale() != b.Style.Locale() {
 		return false
 	}
+	if a.Style.GetFontVariantEmoji() != b.Style.GetFontVariantEmoji() {
+		return false
+	}
 	if a.Style.GetLetterSpacing() != b.Style.GetLetterSpacing() {
 		return false
 	}
