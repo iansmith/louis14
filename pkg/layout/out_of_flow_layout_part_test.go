@@ -533,6 +533,29 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"ratio with width", empty("aspect-ratio:4/1;width:40px"), fragRect{0, 0, 40, 10}},
 		{"ratio with width, align-self stretch", empty("aspect-ratio:4/1;width:40px;align-self:stretch"), fragRect{0, 0, 40, 100}},
 		{"form control normal", `<button id=a style="position:absolute;inset:0;border:0;padding:0"></button>`, fragRect{0, 0, 200, 100}},
+		// An intrinsic keyword is not an auto size, so nothing stretches it.
+		{"min-content width", box("width:min-content"), fragRect{0, 0, 30, 100}},
+		{"max-content width", box("width:max-content"), fragRect{0, 0, 30, 100}},
+		{"min-content width, margins", box("width:min-content;margin:10px"), fragRect{10, 10, 30, 80}},
+		{"table stretch, min-content width", box("display:table;place-self:stretch;width:min-content"), fragRect{0, 0, 30, 100}},
+		{"vertical min-content height", box("writing-mode:vertical-rl;height:min-content"), fragRect{0, 0, 200, 20}},
+		// A stretched size leaves out the margins, beside a ratio too.
+		{"ratio, min-content height, margins", box("aspect-ratio:4/1;height:min-content;margin:10px"), fragRect{10, 10, 180, 45}},
+		// A ratio box that fits its content in one axis takes that size from
+		// the other axis, stretched, within that axis's min and max.
+		{"ratio justify-self start", empty("aspect-ratio:4/1;justify-self:start"), fragRect{0, 0, 400, 100}},
+		{"ratio justify-self center, margins", empty("aspect-ratio:4/1;justify-self:center;margin:10px"), fragRect{10, 10, 320, 80}},
+		{"ratio justify-self start, max-height", empty("aspect-ratio:4/1;justify-self:start;max-height:40px"), fragRect{0, 0, 160, 40}},
+		{"ratio justify-self start, percentage max-height", empty("aspect-ratio:4/1;justify-self:start;max-height:40%"), fragRect{0, 0, 160, 40}},
+		{"ratio justify-self start, max-width", empty("aspect-ratio:4/1;justify-self:start;max-width:100px"), fragRect{0, 0, 100, 25}},
+		{"ratio justify-self start, width", empty("aspect-ratio:4/1;justify-self:start;width:100px"), fragRect{0, 0, 100, 25}},
+		{"ratio align-self stretch, max-height", empty("aspect-ratio:4/1;align-self:stretch;max-height:40px"), fragRect{0, 0, 160, 40}},
+		{"ratio min-content width", box("aspect-ratio:4/1;width:min-content"), fragRect{0, 0, 400, 100}},
+		{"ratio align-self stretch, min-content width", empty("aspect-ratio:4/1;align-self:stretch;width:min-content"), fragRect{0, 0, 400, 100}},
+		{"ratio justify-self start, min-height", empty("aspect-ratio:4/1;justify-self:start;min-height:150px"), fragRect{0, 0, 600, 150}},
+		{"ratio justify-self start, border and padding", empty("aspect-ratio:4/1;justify-self:start;box-sizing:border-box;border:5px solid;padding:10px"), fragRect{0, 0, 400, 100}},
+		{"vertical ratio align-self start", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start"), fragRect{0, 0, 200, 50}},
+		{"vertical ratio align-self start, max-width", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start;max-width:120px"), fragRect{0, 0, 120, 30}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
