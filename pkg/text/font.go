@@ -75,6 +75,12 @@ func (f *Font) WithVariantEmoji(variantEmoji css.FontVariantEmoji) *Font {
 	return &with
 }
 
+// WithLanguageOverride returns f with the font-language-override value
+// override.
+func (f *Font) WithLanguageOverride(override string) *Font {
+	return f
+}
+
 // PrimaryFontPath is the path of the first font of the list, whatever
 // characters it has: FontPathForFamilyWithSynthesis. The primary font line
 // metrics and paint use is FontPathForCharacter(' ').

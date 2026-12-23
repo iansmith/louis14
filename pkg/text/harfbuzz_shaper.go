@@ -194,6 +194,11 @@ type FontDescription struct {
 	Orientation css.FontOrientation
 }
 
+// getLanguageFromFontDescription is the language text is shaped in with f.
+func getLanguageFromFontDescription(f *Font) string {
+	return f.locale()
+}
+
 // HarfBuzzShaper shapes a text, or ranges of it. The characters around a
 // range are context for it and are not shaped. Mirrors HarfBuzzShaper
 // (harfbuzz_shaper.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
