@@ -734,10 +734,9 @@ type revertLayerResolver struct {
 	// starts holds the style at the start of each layer entered. The normal
 	// pass enters every layer first.
 	starts map[cascadeLayerKey]cascadeStart
-	// layer is the layer being applied, once one was entered, and start its
-	// starts entry: the style before any author rule while none was.
-	layer cascadeLayerKey
-	start cascadeStart
+	// first is the start of the first layer entered, the origin; empty once
+	// that layer has it, or a style attribute was applied before any.
+	first cascadeStart
 	// deferred holds, under its storage key, each property that a declaration
 	// left with a value of resolvesAfterCascade: a `revert-layer` that it is
 	// or yields goes back to the start of that declaration's layer
@@ -1079,33 +1078,28 @@ func (r *revertLayerResolver) forgetSubstitution(property string) {
 }
 
 func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
-	r := &revertLayerResolver{
+	return &revertLayerResolver{
 		node:   node,
 		style:  style,
 		origin: origin,
 		starts: map[cascadeLayerKey]cascadeStart{},
+		first:  cascadeStart{values: origin},
 	}
-	r.start = cascadeStart{values: origin}
-	return r
 }
 
-// enterLayerOf is called before each rule is applied, a pass's rules in
-// cascade order.
-func (r *revertLayerResolver) enterLayerOf(rule *Rule) {
+// enterLayerOf returns the start of rule's layer. It is called before each
+// rule is applied, a pass's rules in cascade order.
+func (r *revertLayerResolver) enterLayerOf(rule *Rule) cascadeStart {
 	layer := cascadeLayerKey{rule.treeOrder, rule.layerPriority}
-	if len(r.starts) > 0 && layer == r.layer {
-		return
-	}
 	start, ok := r.starts[layer]
 	if !ok {
-		// The first layer begins with the origin, unless the style
-		// attribute came before it.
-		if start = r.start; len(r.starts) > 0 || start.values == nil {
+		if start = r.first; start.values == nil {
 			start = r.startHere()
 		}
+		r.first = cascadeStart{}
 		r.starts[layer] = start
 	}
-	r.layer, r.start = layer, start
+	return start
 }
 
 // withImportant returns what an !important `revert-layer` in the style
@@ -1147,11 +1141,11 @@ func (r *revertLayerResolver) withImportant(snap cascadeStart, rules []Rule, col
 func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(rule *Rule, property string)) {
 	for i := range rules {
 		rule := &rules[i]
-		r.enterLayerOf(rule)
+		start := r.enterLayerOf(rule)
 		visitedOnly := selectorMatchesVisited(rule.Selector)
 		applyDeclarationPass(r.style, rule.DeclarationResult, important, importantProps, allowed, func(property, value string) {
 			applyDeclarationWithVisitedFilter(r.style, property, value, visitedOnly)
-			r.deferRevertLayer(property, value, r.start)
+			r.deferRevertLayer(property, value, start)
 			applied(rule, property)
 		})
 	}
@@ -1357,7 +1351,7 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 			preInlineSnap = layers.startHere()
 		}
 		applyInline(false, preInlineSnap, cascadeRankInlineNormal)
-		layers.start = cascadeStart{} // no layer begins with the origin now
+		layers.first = cascadeStart{} // no layer begins with the origin now
 	}
 	applyRules(allRules[outer:], false, cascadeRankInlineNormal)
 
