@@ -622,6 +622,10 @@ func TestBreakAfterOutOfFlowAfterCollapsedSpace(t *testing.T) {
 		{"40px", "", `XXXX ` + back + oof + `Z</>`, "40x20 |0:@0XXXX |10:@-6Z"},
 		{"40px", "", `XXXX ` + back + ` Z</>`, "40x20 |0:@0XXXX |10:@-6Z"},
 		{"40px", "", `XXXX ` + back + ` </>Z`, "40x20 |0:@0XXXX |10:@0Z"},
+		{"60px", "", `XXXXXX <span style="margin-left:6px"> ` + oof + `XXXXXX</>`, "60x20 |0:@0XXXXXX |10:@0XXXXXX"},
+		{"40px", "", `XXXX ` + back + `<b> ` + oof + `</b></>Z`, "40x20 |0:@0XXXX |10:@0Z"},
+		{"40px", "", `XXXX ` + back + ` <b style="margin-left:3px"> ` + oof + `</b></>Z`, "40x20 |0:@0XXXX |10:@0Z"},
+		{"40px", "", `XXXX<br><span style="margin-left:6px"> ` + oof + `</>XXXX Z`, "40x30 |0:@0XXXX |10:@6XXXX |20:@0Z"},
 	})
 }
 

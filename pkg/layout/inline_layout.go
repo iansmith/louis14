@@ -818,13 +818,17 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return max(opportunity.inlineSize()-lineTextIndent, 0)
 		},
 	}
-	if after == nil {
+	// The first formatted line is the first line of the inline formatting
+	// context, never one after a block-in-inline, nor one after a line in an
+	// earlier fragmentainer (LineBreaker::is_first_formatted_line_ and
+	// InlineBreakToken::IsPastFirstFormattedLine, inline/line_breaker.cc:
+	// 478-482 and :4716 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :484-488
+	// and :4784-4785 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	isFirstLine := after == nil && !lb.isPastNonEmptyItem()
+	if isFirstLine {
 		blockOffset += initialLetterAdjust
 	}
 	var line LineInfo
-	// The first formatted line is the first line of the inline formatting
-	// context, never one after a block-in-inline.
-	isFirstLine := after == nil
 	firstLineAscent := -1.0 // the first line's ascent, for the list marker; -1 means not yet set
 	// Whether an in-flow child placed so far left a breakpoint before the
 	// next line, giving it container separation (Blink

@@ -154,8 +154,35 @@ func resolveBidiRunes(runes []rune, baseLevelFn func(content []rune) int) (allLe
 		copy(paraClasses, allClasses[paraStart:paraEnd])
 
 		embLevels := computeEmbeddingLevels(paraRunes, baseLevel, paraClasses)
-		levels := resolveAllLevels(paraClasses, embLevels, baseLevel)
+		// X9: the boundary neutrals and the controls of embeddings and
+		// overrides take no part in the rules after it.
+		ignored := func(i int) bool { return isIgnoredByBidi(allClasses[paraStart+i]) }
+		keptClasses := make([]xbidi.Class, 0, len(paraRunes))
+		keptLevels := make([]int, 0, len(paraRunes))
+		for i, class := range paraClasses {
+			if !ignored(i) {
+				keptClasses = append(keptClasses, class)
+				keptLevels = append(keptLevels, embLevels[i])
+			}
+		}
+		resolved := resolveAllLevels(keptClasses, keptLevels, baseLevel)
+		levels := embLevels
+		for i, k := 0, 0; i < len(levels); i++ {
+			if !ignored(i) {
+				levels[i] = resolved[k]
+				k++
+			}
+		}
 		applyL1(levels, paraRunes, baseLevel)
+		// They get the level of the character after them, those at the end the
+		// paragraph's from applyL1 (adjustWSLevels, third_party/icu/source/
+		// common/ubidi.cpp:2288-2330 @
+		// d3c612f4414600bd06a68db89944df130b5bc248).
+		for i := len(levels) - 2; i >= 0; i-- {
+			if ignored(i) {
+				levels[i] = levels[i+1]
+			}
+		}
 
 		copy(allLevels[paraStart:paraEnd], levels)
 		for i := paraStart; i < paraEnd; i++ {
@@ -165,6 +192,18 @@ func resolveBidiRunes(runes []rune, baseLevelFn func(content []rune) int) (allLe
 		paraStart = paraEnd
 	}
 	return allLevels, paraLevels
+}
+
+// isIgnoredByBidi reports whether characters of a class are removed before the
+// levels are resolved (UAX#9 X9; MASK_BN_EXPLICIT, which the runs of one level
+// skip, third_party/icu/source/common/ubidi.cpp:2775-2777 @
+// d3c612f4414600bd06a68db89944df130b5bc248).
+func isIgnoredByBidi(class xbidi.Class) bool {
+	switch class {
+	case xbidi.BN, xbidi.LRE, xbidi.RLE, xbidi.LRO, xbidi.RLO, xbidi.PDF:
+		return true
+	}
+	return false
 }
 
 // assignItemBidiLevels stamps each InlineItem's BidiLevel and ParagraphLevel
@@ -476,7 +515,7 @@ func resolveNeutralTypes(types []xbidi.Class, level int, sos, eos xbidi.Class) {
 	isNeutral := func(c xbidi.Class) bool {
 		switch c {
 		case xbidi.WS, xbidi.ON, xbidi.B, xbidi.S,
-			xbidi.RLI, xbidi.LRI, xbidi.FSI, xbidi.PDI, xbidi.BN:
+			xbidi.RLI, xbidi.LRI, xbidi.FSI, xbidi.PDI:
 			return true
 		}
 		return false
@@ -570,13 +609,10 @@ func applyL1(levels []int, runes []rune, paraLevel int) {
 		props, _ := xbidi.LookupRune(r)
 		cls := props.Class()
 		switch cls {
-		case xbidi.WS, xbidi.FSI, xbidi.LRI, xbidi.RLI, xbidi.PDI, xbidi.BN:
-			return true
-		// Also include bidi control characters that are treated like WS for L1.
-		case xbidi.LRE, xbidi.RLE, xbidi.LRO, xbidi.RLO, xbidi.PDF:
+		case xbidi.WS, xbidi.FSI, xbidi.LRI, xbidi.RLI, xbidi.PDI:
 			return true
 		}
-		return false
+		return isIgnoredByBidi(cls)
 	}
 
 	// L1 clauses 1-3: Reset levels for B, S types and preceding whitespace.
@@ -899,13 +935,15 @@ func SplitItemsAtLevelBoundaries(itemsData *InlineItemsData) {
 // splitTextItem returns a copy of the text item covering [start, end) at
 // bidi level. Copying the whole struct carries every collection-time
 // annotation (EnclosingPaintGroup, inAnonymousInline, ...) to the pieces;
-// a bidi control after the item comes after its last piece only.
+// a bidi control or a collapsed text after the item comes after its last piece
+// only.
 func splitTextItem(item *InlineItem, start, end, level int) *InlineItem {
 	piece := *item
 	piece.StartOffset = start
 	piece.EndOffset = end
 	piece.BidiLevel = level
 	piece.bidiControlAfter = item.bidiControlAfter && end == item.EndOffset
+	piece.collapsedTextAfter = item.collapsedTextAfter && end == item.EndOffset
 	return &piece
 }
 
@@ -939,21 +977,31 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 		return
 	}
 
+	// The bidi controls the builder wrote are items of the line too, without
+	// room, and keep what is on either side of them apart
+	// (LogicalLineBuilder::CreateLine, core/layout/inline/
+	// logical_line_builder.cc:337-338 @ a9f50e52, :342-343 @ feb46ee8).
+	const control = -1
+	type reorderedItem struct{ result, level int }
+	items := make([]reorderedItem, 0, len(results))
 	maxLevel := 0
 	minOdd := 256
-	level := func(r *InlineItemResult) int {
-		if r.hasOnlyBidiTrailingSpaces {
-			return r.trailingBidiLevel
+	add := func(result, level int) {
+		items = append(items, reorderedItem{result, level})
+		maxLevel = max(maxLevel, level)
+		if level%2 == 1 {
+			minOdd = min(minOdd, level)
 		}
-		return r.Item.BidiLevel
 	}
 	for i := range results {
-		lvl := level(&results[i])
-		if lvl > maxLevel {
-			maxLevel = lvl
+		r := &results[i]
+		if r.hasOnlyBidiTrailingSpaces {
+			add(i, r.trailingBidiLevel)
+		} else {
+			add(i, r.Item.BidiLevel)
 		}
-		if lvl%2 == 1 && lvl < minOdd {
-			minOdd = lvl
+		if r.Item.bidiControlAfter && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) {
+			add(control, r.Item.bidiControlLevel)
 		}
 	}
 
@@ -968,23 +1016,27 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 		return
 	}
 
-	for i := range results {
-		results[i].logicalIndex = i
-	}
 	for lvl := maxLevel; lvl >= minOdd; lvl-- {
-		for i := 0; i < len(results); {
-			if level(&results[i]) >= lvl {
+		for i := 0; i < len(items); {
+			if items[i].level >= lvl {
 				j := i + 1
-				for j < len(results) && level(&results[j]) >= lvl {
+				for j < len(items) && items[j].level >= lvl {
 					j++
 				}
-				for a, b := i, j-1; a < b; a, b = a+1, b-1 {
-					results[a], results[b] = results[b], results[a]
-				}
+				slices.Reverse(items[i:j])
 				i = j
 			} else {
 				i++
 			}
+		}
+	}
+	logical := slices.Clone(results)
+	place := 0
+	for _, item := range items {
+		if item.result != control {
+			results[place] = logical[item.result]
+			results[place].logicalIndex = item.result
+			place++
 		}
 	}
 }

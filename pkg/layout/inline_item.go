@@ -137,6 +137,11 @@ type InlineItem struct {
 	// sets both.
 	bidiControlAfter bool
 	bidiControlLevel int
+
+	// collapsedTextAfter is set when a text whose characters all collapsed
+	// away comes right after the item. In Blink it is an item of its own,
+	// without characters.
+	collapsedTextAfter bool
 }
 
 // Direction is the item's resolved bidi direction, from its BidiLevel.
@@ -981,6 +986,8 @@ func collectTextNode(
 			Node:        node,
 			Style:       parentStyle,
 		})
+	} else if n := len(data.Items); n > 0 && content != "" {
+		data.Items[n-1].collapsedTextAfter = true
 	}
 }
 

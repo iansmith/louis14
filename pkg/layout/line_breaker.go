@@ -1077,8 +1077,8 @@ func (lb *LineBreaker) closeTagBreaksBefore(i int) bool {
 // tag item i for the breakable space that comes next: where the style after
 // the tag allows a break before a space, or where a space comes before the
 // tag too, although the line may not break between two spaces of one text; and
-// not where an open tag comes first (HandleCloseTag, core/layout/inline/
-// line_breaker.cc:4046-4060 @ a9f50e52, :4115-4129 @ feb46ee8).
+// not where an open tag or a bidi control comes first (HandleCloseTag,
+// core/layout/inline/line_breaker.cc:4046-4060 @ a9f50e52, :4115-4129 @ feb46ee8).
 func (lb *LineBreaker) closeTagBreaksBeforeSpace(i int) bool {
 	content, items := lb.itemsData.TextContent, lb.itemsData.Items
 	offset := items[i].EndOffset
@@ -1086,9 +1086,21 @@ func (lb *LineBreaker) closeTagBreaksBeforeSpace(i int) bool {
 	// a9f50e52, :187-189 @ feb46ee8).
 	isSpace := func(c byte) bool { return c == ' ' || c == '\t' }
 	// Blink's text has no collapsible space at its start.
-	return offset > 0 && offset < len(content) && isSpace(content[offset]) && lb.autoWrapAfterItem(i-1) &&
-		(!lb.wrapAfterItem(i).onlyAfterSpace || isSpace(content[offset-1])) &&
-		(i+1 == len(items) || items[i+1].Type != InlineItemOpenTag)
+	if offset == 0 || offset >= len(content) || !isSpace(content[offset]) || !lb.autoWrapAfterItem(i-1) ||
+		lb.wrapAfterItem(i).onlyAfterSpace && !isSpace(content[offset-1]) ||
+		i+1 < len(items) && items[i+1].Type == InlineItemOpenTag {
+		return false
+	}
+	for _, item := range items[i:] {
+		if item.EndOffset > offset {
+			break
+		}
+		if item.bidiControlAfter {
+			// The next character is the control.
+			return false
+		}
+	}
+	return true
 }
 
 // beforeBidiControls returns the offset before the bidi controls that end
@@ -2904,6 +2916,20 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 		if i == 0 {
 			return lb.afterLeadingFloats
 		}
+		if r.Item.Type == InlineItemOutOfFlow && lb.followsCollapsedText(line, i) {
+			// The text before the box is a result without an opportunity, so
+			// the box asks the iterator itself, which starts with the line and
+			// has no break there (break_iterator_.SetStartOffset, :550 @
+			// a9f50e52, :557 @ feb46ee8). A space that starts the paragraph is
+			// not in Blink's text (AppendCollapseWhitespace, core/layout/inline/
+			// inline_items_builder.cc:885-889 @ a9f50e52, :889-893 @ feb46ee8).
+			lineText := lb.itemsData.TextContent[line.Results[0].Item.StartOffset:r.TextEnd]
+			if strings.TrimLeftFunc(lineText, text.IsCollapsibleSpace) == "" {
+				return false
+			}
+			item := lb.itemsData.Items[r.ItemIndex-1]
+			return lb.autoWrapAfterItem(r.ItemIndex-1) && lb.breakIterator(lb.lineBreakSettingsFor(item.Style)).IsBreakable(r.TextEnd)
+		}
 		if r.carriesBreak == carriedBreakUnknown {
 			r.carriesBreak = carriedBreakNo
 			if lb.resultCanBreakAfter(line, i-1) || r.Item.Type == InlineItemCloseTag && lb.closeTagBreaksBeforeSpace(r.ItemIndex) {
@@ -4010,6 +4036,25 @@ func (lb *LineBreaker) isEmptyResult(r *InlineItemResult) bool {
 	return false
 }
 
+// isPastNonEmptyItem reports whether an item before the place the line breaker
+// is at makes a line box: a line before it is not empty
+// (LineInfo::IsEmptyLine).
+func (lb *LineBreaker) isPastNonEmptyItem() bool {
+	for i, item := range lb.itemsData.Items[:min(lb.currentItemIndex+1, len(lb.itemsData.Items))] {
+		end := item.EndOffset
+		if i == lb.currentItemIndex {
+			if item.Type != InlineItemText || lb.currentTextOffset <= item.StartOffset {
+				break
+			}
+			end = lb.currentTextOffset
+		}
+		if !lb.isEmptyResult(&InlineItemResult{Item: item, TextStart: item.StartOffset, TextEnd: end}) {
+			return true
+		}
+	}
+	return false
+}
+
 // floatAncestorInlineEndSize is the size of the end edges of the inline
 // boxes that close after a float with nothing between, which it needs room
 // for. itemIndex is the item after the float. Mirrors
@@ -4626,17 +4671,35 @@ func (lb *LineBreaker) rewindTrailingOpenTags(line *LineInfo) {
 
 // rewindableOpenTagsStart returns the number of results before the open tags
 // that move to the next line: those that end the line, from the last one that
-// starts a bidi context. The control before that tag is a result of Blink's
-// line and ends the search; it stays on the line, and so do the tags before
-// it.
+// starts a bidi context or follows text that collapsed away. The control or the
+// empty text before that tag is a result of Blink's line and ends the search;
+// it stays on the line, and so do the tags before it.
 func (lb *LineBreaker) rewindableOpenTagsStart(line *LineInfo) int {
 	start := trailingOpenTagsStart(line)
-	for end := len(line.Results) - 1; end > start; end-- {
-		if i := line.Results[end].ItemIndex; lb.itemsData.Items[i-1].bidiControlAfter {
+	for end := len(line.Results); end > start; end-- {
+		if lb.followsCollapsedText(line, end) || end < len(line.Results) && lb.itemsData.Items[line.Results[end].ItemIndex-1].bidiControlAfter {
 			return end
 		}
 	}
 	return start
+}
+
+// followsCollapsedText reports whether the item before result i of the line,
+// or before the place the line is at when i is their number, is text that
+// collapsed away. Blink's line has an empty result for it (HandleEmptyText and
+// HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2034-2042 and
+// :2525-2530 @ a9f50e52, :2075-2084 and :2560-2565 @ feb46ee8); here it has
+// none.
+func (lb *LineBreaker) followsCollapsedText(line *LineInfo, i int) bool {
+	next := lb.currentItemIndex
+	if i < len(line.Results) {
+		next = line.Results[i].ItemIndex
+	}
+	if i == 0 || next == 0 {
+		return false
+	}
+	before := lb.itemsData.Items[next-1]
+	return before.collapsedTextAfter || line.Results[i-1].ItemIndex < next-1 && before.Type == InlineItemText
 }
 
 // trailingOpenTagsStart returns the number of results before the open tags
