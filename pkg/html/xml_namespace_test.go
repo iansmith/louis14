@@ -29,7 +29,8 @@ func elementByID(t *testing.T, root *Node, id string) *Node {
 // An XML element's namespace is the one its prefix, or the default namespace,
 // is declared as in scope; its local name is the name after the prefix
 // (XMLDocumentParser::StartElementNs, core/xml/parser/xml_document_parser.cc:1070
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Outside the XHTML, SVG and
+// MathML namespaces TagName holds the namespace too (see Node.TagName).
 func TestXMLElementNamespaces(t *testing.T) {
 	doc := parseXHTML(t, `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:html="http://www.w3.org/1999/xhtml">
 <body>
@@ -49,14 +50,14 @@ func TestXMLElementNamespaces(t *testing.T) {
 	for _, tc := range []struct{ id, tag, ns string }{
 		{"default", "p", XHTMLNamespaceURI},
 		{"prefixed", "p", XHTMLNamespaceURI},
-		{"other", "p", "http://www.example.com/ns"},
-		{"inherited", "span", "http://www.example.com/ns"},
-		{"none", "p", ""},
-		{"none-child", "span", ""},
+		{"other", "{http://www.example.com/ns}p", "http://www.example.com/ns"},
+		{"inherited", "{http://www.example.com/ns}span", "http://www.example.com/ns"},
+		{"none", "{}p", ""},
+		{"none-child", "{}span", ""},
 		{"after", "p", XHTMLNamespaceURI},
-		{"self", "b", "urn:self"},
-		{"outofscope", "a:b", ""},
-		{"undeclared", "u:v", ""},
+		{"self", "{urn:self}b", "urn:self"},
+		{"outofscope", "{}a:b", ""},
+		{"undeclared", "{}u:v", ""},
 		{"unknown-svg", "svg", XHTMLNamespaceURI},
 		{"svg", "svg", SVGNamespaceURI},
 		{"rect", "rect", SVGNamespaceURI},
@@ -237,5 +238,30 @@ func TestHTMLDoctypeDeclaresNoEntities(t *testing.T) {
 	}
 	if got, _ := elementByID(t, doc.Root, "b").GetAttribute("title"); got != "&e;" {
 		t.Errorf("attribute = %q, want &e;", got)
+	}
+}
+
+// No check for a built-in element matches one of another namespace with the
+// same local name, and it keeps its qualified name.
+func TestForeignElementTagNames(t *testing.T) {
+	doc := parseXHTML(t, `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:x="urn:x">
+<body><x:br id="br"/><circle id="circle" xmlns="urn:x"/><math id="math" xmlns="http://www.w3.org/1998/Math/MathML"/></body>
+</html>`)
+	for _, tc := range []struct{ id, tag, name string }{
+		{"br", "{urn:x}br", "x:br"},
+		{"circle", "{urn:x}circle", "circle"},
+		{"math", "math", "math"},
+	} {
+		n := elementByID(t, doc.Root, tc.id)
+		for _, m := range []*Node{n, n.CloneNode(true)} {
+			if m.TagName != tc.tag || m.QualifiedName() != tc.name {
+				t.Errorf("#%s: TagName %q and name %q, want %q and %q", tc.id, m.TagName, m.QualifiedName(), tc.tag, tc.name)
+			}
+		}
+	}
+	// An HTML serialization names it by its qualified name too.
+	body := elementByID(t, doc.Root, "br").Parent
+	if got, want := body.Serialize(), `<x:br id="br"></x:br><circle id="circle" xmlns="urn:x"></circle><math id="math" xmlns="http://www.w3.org/1998/Math/MathML"></math>`; got != want {
+		t.Errorf("serialized %q, want %q", got, want)
 	}
 }
