@@ -358,3 +358,56 @@ func TestFlexLayoutOfRatioItemKeywordLimitsHoldTheTransferredOnes(t *testing.T) 
 			followedDiv("aspect-ratio:1/1;min-height:100px;max-width:max-content", text), 100, 100),
 	})
 }
+
+// A keyword main size of an aspect-ratio item is its specified size
+// suggestion (ResolveMainInlineLength, ResolveMainBlockLength), so the
+// automatic minimum does not hold the item to its longer content (LOU-1335).
+// Rects from Chrome 158 headless.
+func TestFlexAutomaticMinimumOfRatioItemKeywordMainSize(t *testing.T) {
+	text := "XXXXXXXXXX"
+	row := "width:300px;height:200px;"
+	inRow := func(name, style string, w float64) flexFollowerCase {
+		return flexFollowerCase{name, row, followedDiv(style, text),
+			fragRect{0, 0, 300, 200}, fragRect{0, 0, w, 30}, fragRect{300, 0, 10, 10}}
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		inRow("width against a max cross size", "aspect-ratio:2/1;max-height:30px;width:max-content", 60),
+		inRow("width against a square ratio", "aspect-ratio:1/1;max-height:30px;width:max-content", 30),
+		inRow("max-content width", "aspect-ratio:2/1;height:30px;width:max-content", 60),
+		inRow("min-content width", "aspect-ratio:2/1;height:30px;width:min-content", 60),
+		{"column height", "flex-direction:column;width:300px;height:5px;",
+			followedDiv("align-self:flex-start;aspect-ratio:4/1;width:40px;height:max-content", "XXXX XXXX XXXX XXXX"),
+			fragRect{0, 0, 300, 5}, fragRect{0, 0, 40, 10}, fragRect{300, 0, 10, 10}},
+	})
+}
+
+// A keyword min or max height of an aspect-ratio item is the height its ratio
+// transfers from its width, as its flex base size is (BlockSizeFunc for
+// kContent), not the height of its content (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexKeywordBlockLimitsOfRatioItem(t *testing.T) {
+	const ratio = "align-self:flex-start;aspect-ratio:1/1;"
+	const container = "flex-direction:column;width:300px;"
+	column := func(name, style string, w, h float64) flexFollowerCase {
+		return flexFollowerCase{name, container, followedDiv(style, "XX"),
+			fragRect{0, 0, 300, h}, fragRect{0, 0, w, h}, fragRect{300, 0, 10, 10}}
+	}
+	square := func(name, style string, side float64) flexFollowerCase {
+		return column(name, style, side, side)
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		square("max-content max", ratio+"max-height:max-content", 20),
+		square("min width", ratio+"min-width:100px;max-height:max-content", 100),
+		square("min-content max", ratio+"min-width:100px;max-height:min-content", 100),
+		square("fit-content max", ratio+"min-width:100px;max-height:fit-content", 100),
+		square("width", ratio+"width:100px;max-height:max-content", 100),
+		square("overflow hidden", ratio+"min-width:100px;max-height:max-content;overflow:hidden", 100),
+		square("stretched", "aspect-ratio:1/1;max-height:max-content", 300),
+		square("border-box", ratio+"max-height:max-content;padding:5px 7px;box-sizing:border-box", 34),
+		column("padding", ratio+"min-width:100px;max-height:max-content;padding:5px 7px", 114, 110),
+		square("max-content min", ratio+"width:100px;min-height:max-content;flex:0 0 0", 100),
+		square("fit-content min", ratio+"width:100px;min-height:fit-content;flex:0 0 0", 100),
+		{"shorter container", container + "height:5px;", followedDiv(ratio+"max-height:max-content", "XX"),
+			fragRect{0, 0, 300, 5}, fragRect{0, 0, 20, 20}, fragRect{300, 0, 10, 10}},
+	})
+}
