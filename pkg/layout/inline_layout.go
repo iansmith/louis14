@@ -387,6 +387,7 @@ func (o lineOpportunity) inlineSize() float64 { return max(o.inlineEnd-o.inlineS
 func nextLineOpportunity(space *ExclusionSpace, blockStart, blockEnd, inlineStart, inlineEnd float64) (o lineOpportunity, ok bool) {
 	for {
 		for !math.IsInf(blockEnd, 1) {
+			countLineWork(1)
 			end := math.Inf(1)
 			for _, e := range space.exclusions {
 				if e.BlockOffset > blockEnd && e.BlockEnd() > blockStart {

@@ -18,7 +18,8 @@ import (
 // start, one at the end and borders on both sides; <m> a span with margins and
 // <M-8> one with a negative end margin; <ib w> an inline-block w wide; <LD> and
 // <FL> floats on the left, <C> one that clears them, <RD> and <F3> floats on
-// the right, and <LR> one on each side.
+// the right, and <LR> one on each side. The boxes of the elements of class q
+// follow, as [x,y,width,height].
 type linePositionCase struct {
 	width, style, content, want string
 }
@@ -51,6 +52,9 @@ func checkLinePositions(t *testing.T, cases []linePositionCase) {
 	}
 }
 
+// rightToLeftMark is U+200F, &rlm; in the contents. It has no width.
+const rightToLeftMark = "\u200F"
+
 // linePositions returns the size of m and the positions of the characters in
 // it, in the notation of linePositionCase. Each character is 10 wide.
 func linePositions(m *Box) string {
@@ -60,7 +64,7 @@ func linePositions(m *Box) string {
 	}
 	var chars []char
 	for _, b := range collectTextBoxes(m, nil) {
-		for i, r := range []rune(b.Text) {
+		for i, r := range []rune(strings.ReplaceAll(b.Text, rightToLeftMark, "")) {
 			if !strings.ContainsRune(" \n\u00A0\u3000", r) {
 				chars = append(chars, char{math.Round(b.X + float64(i)*10), math.Round(b.Y), r})
 			}
@@ -81,7 +85,31 @@ func linePositions(m *Box) string {
 		}
 		s.WriteRune(c.r)
 	}
+	for _, q := range markedBoxes(m) {
+		s.WriteString(q)
+	}
 	return s.String()
+}
+
+// markedBoxes returns the boxes under m of the elements of class q, in the
+// notation of linePositionCase. An element without a width has no box.
+func markedBoxes(m *Box) []string {
+	var boxes []string
+	var walk func(b *Box)
+	walk = func(b *Box) {
+		if b.Node != nil && b.Text == "" && b.Width >= 0.5 {
+			if class, _ := b.Node.GetAttribute("class"); class == "q" {
+				x, y := math.Round(b.X), math.Round(b.Y)
+				boxes = append(boxes, fmt.Sprintf(" [%g,%g,%g,%g]", x, y, math.Round(b.X+b.Width)-x, math.Round(b.Y+b.Height)-y))
+			}
+		}
+		for _, child := range b.Children {
+			walk(child)
+		}
+	}
+	walk(m)
+	slices.Sort(boxes)
+	return slices.Compact(boxes)
 }
 
 // TestTrailingSpacesEndLinePositions checks where a line ends when spaces that
@@ -290,6 +318,254 @@ func TestAnnotationsBesideFloats(t *testing.T) {
 		page := ahemBlockPage("width:200px;"+c.style, fmt.Sprintf(floats, c.floatHeight)+c.content)
 		if got := describeLayout(t, page, linePositions); !strings.Contains(got, c.want) {
 			t.Errorf("%s %s after a float %d high:\n got %s\nwant %s", c.content, c.style, c.floatHeight, got, c.want)
+		}
+	}
+}
+
+// TestFirstLineHeightBesideFloats checks that a line goes on to the next
+// layout opportunity by its height in the first-line style (the box states of
+// InlineLayoutAlgorithm::CreateLine have the line's style, inline/
+// inline_layout_algorithm.cc:1330-1361 and :1399-1420 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1343-1374 and :1412-1433 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestFirstLineHeightBesideFloats(t *testing.T) {
+	const (
+		floats200 = `<i style="float:left;width:50px;height:20px"></i><i style="float:left;clear:left;width:190px;height:100px"></i>`
+		floats100 = `<i style="float:left;width:50px;height:20px"></i><i style="float:left;clear:left;width:90px;height:100px"></i>`
+		floats2   = `<i style="float:left;width:50px;height:20px"></i><i style="float:left;clear:left;width:60px;height:20px"></i>`
+	)
+	block := func(style, firstLine, floats, content string) string {
+		return `<style>.g{` + style + `}.g::first-line{` + firstLine + `}</style>` + floats + `<div class=g>` + content + `</div>`
+	}
+	checkLinePositions(t, []linePositionCase{
+		{"200px", "", block("line-height:40px", "line-height:10px", floats200, `XX YY`), "200x10 |0:@50XX@80YY"},
+		{"200px", "", block("font-size:20px;line-height:2", "font-size:10px;line-height:1", floats200, `XX YY`), "200x10 |0:@50XX@80YY"},
+		{"200px", "", block("line-height:40px", "line-height:10px", floats200, `XX <span>YY</span>`), "200x10 |0:@50XX@80YY"},
+		{"100px", "", block("line-height:40px", "line-height:10px", floats100, `XX <span>YYYY</span> ZZ`), "100x160 |0:@50XX |135:@0YYYY@50ZZ"},
+		{"100px", "", block("line-height:40px", "line-height:10px", floats100, `<span>XX YYYY</span> ZZ`), "100x160 |0:@50XX |135:@0YYYY@50ZZ"},
+		{"200px", "", block("line-height:10px", "line-height:40px", floats200, `XX YY`), "200x160 |135:@0XX@30YY"},
+		{"200px", "", block("line-height:10px", "line-height:20px", floats200, `<span style="line-height:40px">XX</span> YY`), "200x160 |135:@0XX@30YY"},
+		{"200px", "", block("line-height:40px", "line-height:10px", floats200, `XX <span style="line-height:40px">YY</span>`), "200x160 |135:@0XX@30YY"},
+		{"100px", "", block("line-height:10px", "line-height:30px", floats2, `XX <span>YY</span> ZZ`), "100x50 |10:@60XX |30:@60YY |40:@0ZZ"},
+	})
+}
+
+// TestPlaintextLines checks that a line whose own base direction is not its
+// container's (LineBreaker::ComputeBaseDirection, inline/line_breaker.cc:
+// 641-675 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159; the
+// paragraph's bidi levels @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) hangs its
+// spaces, indents its text and places its out-of-flow boxes in that direction
+// (AdjustLineOffsetForHanging, inline/inline_layout_algorithm.cc:315-323, the
+// text-indent :492-493 and PlaceOutOfFlowObjects :804 @ feb46ee8).
+func TestPlaintextLines(t *testing.T) {
+	const (
+		ltr     = "unicode-bidi:plaintext;"
+		rtl     = "direction:rtl;" + ltr
+		preWrap = "white-space:pre-wrap;"
+		abs     = `<i class=q style="position:absolute;width:5px;height:5px"></i>`
+		block   = `<b class=q style="position:absolute;display:block;width:5px;height:5px"></b>`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"40px", rtl + preWrap, `XX YY`, "40x20 |0:@0XX |10:@0YY"},
+		{"40px", rtl + preWrap + "text-align:left", `XX YY`, "40x20 |0:@0XX |10:@0YY"},
+		{"40px", rtl + preWrap + "text-align:center", `XX YY`, "40x20 |0:@10XX |10:@10YY"},
+		{"40px", rtl + preWrap + "text-align:right", `XX YY`, "40x20 |0:@20XX |10:@20YY"},
+		{"40px", rtl, `XXIYY`, "40x20 |0:@0XX |10:@0YY"},
+		{"40px", rtl + preWrap, `XX YY<br>&rlm;XX YY`, "40x40 |0:@0XX |10:@0YY |20:@20XX |30:@20YY"},
+		{"40px", rtl + preWrap, `&rlm;XX YY<br>XX YY`, "40x40 |0:@20XX |10:@20YY |20:@0XX |30:@0YY"},
+		{"40px", ltr + preWrap, `&rlm;XX YY`, "40x20 |0:@20XX |10:@20YY"},
+		{"40px", ltr + preWrap + "text-align:left", `&rlm;XX YY`, "40x20 |0:@0XX |10:@0YY"},
+		{"40px", ltr + preWrap + "text-align:center", `&rlm;XX YY`, "40x20 |0:@10XX |10:@10YY"},
+		{"40px", ltr, `&rlm;XXIYY`, "40x20 |0:@20XX |10:@20YY"},
+
+		{"200px", rtl + "text-indent:10px", `XX YY`, "200x10 |0:@10XX@40YY"},
+		{"200px", ltr + "text-indent:10px", `&rlm;XX YY`, "200x10 |0:@140XX@170YY"},
+		{"200px", ltr + "text-indent:10px;text-align:center", `&rlm;XX YY`, "200x10 |0:@70XX@100YY"},
+		{"200px", ltr + "text-indent:10px;text-align:left", `&rlm;XX YY`, "200x10 |0:@0XX@30YY"},
+		{"200px", rtl + "text-indent:10px;text-align:right", `XX YY`, "200x10 |0:@150XX@180YY"},
+		{"200px", "direction:rtl;text-indent:10px", `XX YY`, "200x10 |0:@140XX@170YY"},
+		{"50px", rtl + "text-indent:10px", `XX YY`, "50x20 |0:@10XX |10:@0YY"},
+		{"50px", ltr + "text-indent:10px", `&rlm;XX YY`, "50x20 |0:@20XX |10:@30YY"},
+		{"60px", rtl + "text-indent:10px;text-align:justify", `X Y YYYY`, "60x20 |0:@10X@50Y |10:@0YYYY"},
+
+		{"200px", rtl + "position:relative", `XX` + abs, "200x10 |0:@0XX [20,0,5,5]"},
+		{"200px", ltr + "position:relative", `&rlm;XX` + abs, "200x10 |0:@180XX [175,0,5,5]"},
+		{"200px", ltr + "position:relative", `&rlm;XX` + abs + `YY`, "200x10 |0:@160XXYY [180,0,5,5]"},
+		{"200px", rtl + "position:relative", `XX` + block + `YY`, "200x10 |0:@0XXYY [195,10,5,5]"},
+		{"200px", ltr + "position:relative", `&rlm;XX` + block + `YY`, "200x10 |0:@160XXYY [0,10,5,5]"},
+	})
+}
+
+// TestPlaintextLineInlineEdges checks that an inline box has the edges of its
+// own direction on a line whose base direction is not its container's
+// (UpdateAfterReorder and BoxData::UpdateFragmentEdges, core/layout/inline/
+// inline_box_state.cc:595 and :702-734 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :690-722 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, Chrome 159).
+func TestPlaintextLineInlineEdges(t *testing.T) {
+	const (
+		ltr     = "unicode-bidi:plaintext"
+		rtl     = "direction:rtl;" + ltr
+		uneven  = `<span class=q style="border:solid;border-width:0 3px 0 1px;padding:0 10px 0 4px;margin:0 5px 0 7px">`
+		borders = `<span class=q style="border:solid;border-width:0 3px 0 1px">`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"200px", rtl, `<span class=q style="border:2px solid;padding:0 10px;margin:0 5px">XX</>`, "200x10 |0:@17XX [5,-2,44,14]"},
+		{"200px", rtl, uneven + `XX</>`, "200x10 |0:@12XX [7,0,38,10]"},
+		{"200px", ltr, uneven + `&rlm;XX</>`, "200x10 |0:@162XX [157,0,38,10]"},
+		{"200px", ltr, uneven + `XX</>`, "200x10 |0:@12XX [7,0,38,10]"},
+		{"200px", rtl, uneven + `&rlm;XX</>`, "200x10 |0:@162XX [157,0,38,10]"},
+		{"200px", rtl, borders + `XX<br>&rlm;XX</>`, "200x20 |0:@0XX |10:@180XX [0,0,23,10] [179,10,21,10]"},
+		{"200px", ltr, borders + `XX<br>&rlm;XX</>`, "200x20 |0:@1XX |10:@177XX [0,0,21,10] [177,10,23,10]"},
+		{"200px", rtl, `XX ` + borders + `YY</> &rlm;ZZ`, "200x10 |0:@0XX@31YY@64ZZ [30,0,24,10]"},
+		{"40px", ltr, borders + `&rlm;XX YY</>`, "40x20 |0:@20XX |10:@17YY [17,10,23,10] [19,0,21,10]"},
+		{"40px", rtl, borders + `XX YY</>`, "40x20 |0:@0XX |10:@1YY [0,0,23,10] [0,10,21,10]"},
+	})
+}
+
+// TestBreakSpacesInRTL checks that a space of break-spaces text that a line
+// ends after is not a trailing space, which bidi would move to the end of the
+// line (BreakText leaves trailing_whitespace_ kNone when it breaks inside the
+// text, inline/line_breaker.cc:1640-1800, and SplitTrailingBidiPreservedSpace
+// then returns, :2800-2803 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :2764-2767 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, Chrome 159).
+func TestBreakSpacesInRTL(t *testing.T) {
+	const style = "direction:rtl;white-space:break-spaces;"
+	checkLinePositions(t, []linePositionCase{
+		{"40px", style, `XX YY`, "40x20 |0:@10XX |10:@20YY"},
+		{"40px", style, `XXIYY`, "40x20 |0:@10XX |10:@20YY"},
+		{"40px", style, `XX  YY`, "40x20 |0:@0XX |10:@20YY"},
+		{"40px", style, `XX   YY`, "40x20 |0:@0XX |10:@20YY"},
+		{"40px", style, `XXX YY`, "40x20 |0:@0XXX |10:@20YY"},
+		{"40px", style, `XXXX YY`, "40x20 |0:@-10XXXX |10:@20YY"},
+		{"40px", "unicode-bidi:plaintext;white-space:break-spaces", `&rlm;XX YY`, "40x20 |0:@10XX |10:@20YY"},
+		{"40px", style, `XX <span>YY</span>`, "40x20 |0:@20XX |10:@20YY"},
+		{"40px", style, `<span>XX </span>YY`, "40x20 |0:@20XX |10:@20YY"},
+		{"40px", style, `XX <br>YY`, "40x20 |0:@20XX |10:@20YY"},
+		{"40px", style, `XX `, "40x10 |0:@20XX"},
+		{"40px", style + "word-break:break-all", `XX YYYY`, "40x20 |0:@0XX@30Y |10:@10YYY"},
+		{"40px", style + "line-break:anywhere", `XX  YYYY`, "40x20 |0:@20XX |10:@0YYYY"},
+		{"40px", style + "overflow-wrap:anywhere", `XXXXX YY`, "40x20 |0:@0XXXX |10:@0X@20YY"},
+		{"40px", style + "unicode-bidi:plaintext", `XX YY`, "40x20 |0:@0XX |10:@0YY"},
+	})
+}
+
+// TestJustifiedSpaces checks which spaces a justified line widens: U+00A0 as
+// U+0020, and U+3000 on both sides (JustificationContext::CheckOpportunity,
+// platform/text/justification_opportunity.cc:39-133 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestJustifiedSpaces(t *testing.T) {
+	const justify = "text-align:justify"
+	checkLinePositions(t, []linePositionCase{
+		{"60px", justify, `XIYXX YY`, "60x20 |0:@0X@30YXX |10:@0YY"},
+		{"60px", justify, `XIY Z XXXX`, "60x20 |0:@0X@27Y@50Z |10:@0XXXX"},
+		{"60px", justify, `XIIY XXXX`, "60x20 |0:@0X@50Y |10:@0XXXX"},
+		{"60px", justify, `XI<span>Y</span> Z XXXX`, "60x20 |0:@0X@27Y@50Z |10:@0XXXX"},
+		{"60px", justify + ";direction:rtl", `XIY Z XXXX`, "60x20 |0:@0X@27Y@50Z |10:@20XXXX"},
+		{"60px", "text-align-last:justify", `XIY`, "60x10 |0:@0X@50Y"},
+		{"60px", justify + ";white-space:pre-wrap", `XIY  XXXX`, "60x20 |0:@0X@50Y |10:@0XXXX"},
+		{"60px", justify, `X&nbsp;Y XXXX`, "60x20 |0:@0X@50Y |10:@0XXXX"},
+		{"60px", justify, `XIあ XXXX`, "60x20 |0:@0X@50あ |10:@0XXXX"},
+		{"60px", justify, `X YI XXXX`, "60x20 |0:@0X@50Y |10:@0XXXX"},
+		{"60px", justify, `XIY<br>ZZ`, "60x20 |0:@0X@20Y |10:@0ZZ"},
+		{"40px", justify + ";direction:rtl;unicode-bidi:plaintext", `XIY YY YY`, "40x30 |0:@0X@30Y |10:@0YY |20:@0YY"},
+		{"50px", justify + ";unicode-bidi:plaintext", `&rlm;XX Y YYY`, "50x20 |0:@0XX@40Y |10:@20YYY"},
+	})
+}
+
+// TestTrailingSpacesBesideBidiControls checks that a bidi control between the
+// line's content and spaces that hang does not end the line, and that the
+// spaces end it before the text after them (HandleBidiControlItem, core/
+// layout/inline/line_breaker.cc:3035-3080 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159, :3000 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTrailingSpacesBesideBidiControls(t *testing.T) {
+	const (
+		oof     = `<i style="position:absolute"></i>`
+		isolate = `<span style="unicode-bidi:isolate">`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"50px", "", `XXXXXX<B>` + oof + isolate + ` </></>`, "50x10 |0:@0XXXXXX"},
+		{"50px", "", `XXXXX<B>` + oof + isolate + ` </></>`, "50x10 |0:@0XXXXX"},
+		{"50px", "", `XXXXX<B>` + oof + `<span style="unicode-bidi:embed"> </></>`, "50x10 |0:@0XXXXX"},
+		{"50px", "", `XXXXX<B>` + oof + `<span style="unicode-bidi:bidi-override"> </></>`, "50x10 |0:@0XXXXX"},
+		{"50px", "", `XXXXX<B>` + isolate + oof + ` </></>`, "50x10 |0:@0XXXXX"},
+		{"50px", "", `XXXXX<B>` + oof + isolate + ` Y</></>`, "50x20 |0:@0XXXXX |10:@0Y"},
+		{"50px", "", `XXXXX<B>` + isolate + ` </></>`, "50x10 |0:@0XXXXX"},
+		{"50px", "", `XXXXX <B>` + oof + isolate + `Y</></>`, "50x20 |0:@0XXXXX |10:@4Y"},
+
+		{"30px", "direction:rtl", `XX<span style="border-right:6px solid"><span style="direction:rtl;unicode-bidi:embed"> YY</></>`, "30x20 |0:@4XX |10:@10YY"},
+		{"30px", "", `XX<span style="border-left:12px solid">` + isolate + ` YY</></>`, "30x20 |0:@0XX |10:@0YY"},
+		{"30px", "", `XX<span style="border-left:12px solid"><span> YY</></>`, "30x20 |0:@0XX |10:@12YY"},
+		{"30px", "", `XX<span style="border-left:6px solid">` + isolate + ` YY</></>`, "30x20 |0:@0XX |10:@0YY"},
+	})
+}
+
+// TestFloatAfterNegativeEdge checks that a float after an open tag is pushed
+// after the line when it does not fit, also when the tag's edges take the line
+// back: only floats before any content are positioned regardless
+// (LineBreaker::HandleFloat and ShouldPushFloatAfterLine, inline/
+// line_breaker.cc:3727-3842 and :3673 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3784-3906 and :3730-3768 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestFloatAfterNegativeEdge(t *testing.T) {
+	float := func(edge, float string) string {
+		return `<span style="` + edge + `"><i class=q style="height:30px;` + float + `"></i>`
+	}
+	const back, left40 = "margin-left:-6px", "float:left;width:40px"
+	checkLinePositions(t, []linePositionCase{
+		{"30px", "", float(back, left40) + `<b class=q style="display:inline-block;width:20px;height:10px;vertical-align:top"></b></> XXX`, "30x50 |40:@0XXX [-6,0,20,10] [0,10,40,30]"},
+		{"30px", "", float(back, left40) + `XX</> XXX`, "30x50 |0:@-6XX |40:@0XXX [0,10,40,30]"},
+		{"30px", "", float(back, "float:right;width:40px") + `XX</> XXX`, "30x50 |0:@-6XX |40:@0XXX [-10,10,40,30]"},
+		{"30px", "", float(back, "float:left;width:30px") + `XX</> XXX`, "30x40 |0:@24XX |30:@0XXX [0,0,30,30]"},
+		{"30px", "", float(back, "float:left;width:26px") + `XX</> XXX`, "30x40 |0:@20XX |30:@0XXX [0,0,26,30]"},
+		{"30px", "", float(back, "float:left;width:34px") + `XX</> XXX`, "30x40 |0:@28XX |30:@0XXX [0,0,34,30]"},
+		{"30px", "", float("margin-left:6px", left40) + `XX</> XXX`, "30x50 |0:@6XX |40:@0XXX [0,10,40,30]"},
+		{"30px", "", float("padding-left:6px", left40) + `XX</> XXX`, "30x50 |0:@6XX |40:@0XXX [0,10,40,30]"},
+	})
+}
+
+// TestLineBreakingWorkGrowsLinearly breaks a line of n items and one of 2n:
+// each item, or each layout opportunity, may be looked at a few times, not once
+// for every other one. A line that overflows keeps its items on it, so each
+// new one used to start a search through all of them.
+func TestLineBreakingWorkGrowsLinearly(t *testing.T) {
+	const n = 100
+	steppedFloats := func(n int) string {
+		var b strings.Builder
+		for i := range n {
+			fmt.Fprintf(&b, `<div style="float:left;clear:left;width:%dpx;height:3px"></div>`, 900-i%50)
+		}
+		return b.String() + strings.Repeat("X", 60)
+	}
+	repeat := func(before, each, after string) func(int) string {
+		return func(n int) string { return before + strings.Repeat(each, n) + strings.Repeat(after, n) }
+	}
+	for _, c := range []struct {
+		name, style string
+		content     func(n int) string
+	}{
+		{"a word of many spans", "width:100px", repeat("", "<span>X</span>", "")},
+		{"spans that do not wrap", "width:100px;white-space:nowrap", repeat("", "<span>X</span>", "")},
+		{"spans and spaces that do not wrap", "width:100px;white-space:nowrap", repeat("", "<span>X</span> ", "")},
+		{"atomic inlines that do not wrap", "width:100px;white-space:nowrap", repeat("", `<span style="display:inline-block;width:20px"></span>`, "")},
+		{"empty spans after an overflowing word", "width:40px", repeat("XXXXXXXX", "<b></b>", "")},
+		{"nested spans around an overflowing word", "width:40px", repeat("XX ", "<b>X", "</b>")},
+		{"floats narrower and narrower beside a long word", "width:1000px", steppedFloats},
+		{"floats before the text", "width:1000px", func(n int) string {
+			return strings.Repeat(`<span style="float:left;width:3px;height:3px"></span>`, n) + "X"
+		}},
+		{"floats after a word that overflows", "width:40px", repeat("XXXXXXXX", `<span style="float:left;width:3px;height:3px"></span>`, "")},
+	} {
+		work := func(n int) (steps int) {
+			lineWork = &steps
+			defer func() { lineWork = nil }()
+			describeLayout(t, ahemBlockPage(c.style, c.content(n)), func(*Box) string { return "" })
+			return steps
+		}
+		if once, twice := work(n), work(2*n); once < n || twice > 3*once {
+			t.Errorf("%s: %d steps for %d, %d for %d", c.name, once, n, twice, 2*n)
 		}
 	}
 }

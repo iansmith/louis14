@@ -884,6 +884,7 @@ func isLineEdgeItem(t InlineItemType) bool {
 // offset, where the line may always break, and a soft hyphen before it,
 // where a line does not end.
 func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
+	countLineWork(1)
 	if textStart <= 0 {
 		return true
 	}
@@ -1649,6 +1650,18 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	return lineEnds
 }
 
+// lineWork, where a test sets it, counts what breaking lines looks at: results
+// of the line, offsets in the text and layout opportunities. No Blink analog:
+// it shows how the work grows with the content, which the time a test takes
+// does not show reliably.
+var lineWork *int
+
+func countLineWork(n int) {
+	if lineWork != nil {
+		*lineWork += n
+	}
+}
+
 // lineBreakState is the state of a line (LineBreakState, core/layout/inline/
 // line_breaker.h:160-175 @ a9f50e52, :165-180 @ feb46ee8).
 type lineBreakState int
@@ -1664,6 +1677,7 @@ const (
 
 // positionAtStart returns the position before the line's first result.
 func (lb *LineBreaker) positionAtStart(line *LineInfo) float64 {
+	countLineWork(len(line.Results))
 	position := lb.position
 	for i := range line.Results {
 		position -= line.Results[i].InlineSize + line.Results[i].atomicMargins()
@@ -1694,6 +1708,7 @@ func (lb *LineBreaker) lineBreakState(line *LineInfo) lineBreakState {
 		if state == lineBreakOverflow && lb.resultCanBreakAfter(line, i-1) {
 			state = lineBreakTrailing
 		}
+		countLineWork(1)
 		before := position
 		position += r.InlineSize + r.atomicMargins()
 		switch {
@@ -2718,6 +2733,7 @@ func (lb *LineBreaker) truncateTextResult(r *InlineItemResult, end int) {
 // HandleOpenTag set it (inline/line_breaker.cc:270-274, :3947-4060 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
+	countLineWork(1)
 	if i+1 == line.trailingSpacesStart {
 		return line.canBreakInTrailingSpaces
 	}
@@ -3802,6 +3818,7 @@ func (lb *LineBreaker) leadingFloats(line *LineInfo, current *ExclusionSpace) (i
 // InlineItem::IsEmptyItem (inline/inline_item.h:134, inline/inline_item.cc:
 // 116-151 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (lb *LineBreaker) isEmptyResult(r *InlineItemResult) bool {
+	countLineWork(1)
 	switch r.Item.Type {
 	case InlineItemFloat, InlineItemOutOfFlow:
 		return true
