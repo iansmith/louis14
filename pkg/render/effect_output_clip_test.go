@@ -436,20 +436,31 @@ func TestFirstLineGroupKeepsItsZOrderedContent(t *testing.T) {
 	}
 }
 
+// box80 is an 80px square, atomic80 an inline-level one.
+func box80(style, content string) string {
+	return `<div style="width:80px;height:80px;` + style + `">` + content + `</div>`
+}
+
+func atomic80(style string) string {
+	return box80("display:inline-block;vertical-align:top;"+style, "")
+}
+
+// checkBlueOnTop checks that the top left 80px square of the body content is
+// blue in its center.
+func checkBlueOnTop(t *testing.T, content string) {
+	t.Helper()
+	page := `<!DOCTYPE html><html><style>.first-line::first-line{opacity:.999}</style><body style="margin:0">` + content + `</body></html>`
+	checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
+}
+
 // TestZOrderListsPaintInTreeOrder — a layer, also one that moves with its
 // out-of-flow box, is filed by its z-index only where z-index applies, and
 // layers of equal z-index paint in tree order, sibling flex and grid items in
 // the order of the `order` property. A frame's document and a ::first-line
 // group are in no z-order list: they paint with the content they are in.
 func TestZOrderListsPaintInTreeOrder(t *testing.T) {
-	box := func(style, content string) string {
-		return `<div style="width:80px;height:80px;` + style + `">` + content + `</div>`
-	}
-	atomic := func(style string) string {
-		return box("display:inline-block;vertical-align:top;"+style, "")
-	}
 	inline := func(contentStyle string) string {
-		return `<span style="position:relative">` + atomic(contentStyle) + `</span>`
+		return `<span style="position:relative">` + atomic80(contentStyle) + `</span>`
 	}
 	frame := func(color string) string {
 		return `<iframe style="display:block;border:0;width:80px;height:80px" ` +
@@ -458,47 +469,89 @@ func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 	for _, tc := range []struct {
 		name, html string
 	}{
-		{"z-index on a static box", box("opacity:.999", box("position:absolute;background:red",
-			box("opacity:.999;z-index:-1;background:blue", "")))},
-		{"equal negative z-index", box("position:relative", box("position:absolute;z-index:-1;background:red", "")+
-			box("position:fixed;top:0;left:0;z-index:-1", box("position:fixed;background:blue", "")))},
-		{"equal positive z-index", box("position:relative", box("position:absolute;z-index:1;background:red", "")+
-			box("position:fixed;top:0;left:0;z-index:1", box("position:fixed;top:0;left:0;z-index:2;background:blue", "")))},
-		{"flex items", box("display:flex;position:relative;z-index:0", box("position:fixed;top:0;left:0;background:red", "")+
-			box("position:relative;flex:none;background:blue", ""))},
-		{"reordered flex items", box("display:flex", box("position:relative;flex:none;z-index:1;order:2;background:blue", "")+
-			box("position:relative;flex:none;z-index:1;order:1;margin-right:-80px;background:red", ""))},
-		{"content of reordered grid items", box("display:grid", box("grid-area:1/1;order:2", box("position:relative;z-index:1;background:blue", ""))+
-			box("grid-area:1/1;order:1", box("position:relative;z-index:1;background:red", "")))},
-		{"nested content of reordered flex items", box("display:flex", box("flex:none;order:2", box("", box("position:relative;background:red", "")))+
-			box("flex:none;order:1;margin-right:-80px", box("", box("position:relative;background:blue", ""))))},
-		{"out-of-flow child with an order", box("display:flex;position:relative", box("position:absolute;order:1;background:red", "")+
-			box("position:relative;flex:none;background:blue", ""))},
-		{"beside a reordered item", box("position:relative;z-index:0", box("position:absolute;background:red", "")+
-			box("position:fixed;top:0;left:0", box("position:fixed;background:blue", ""))+
-			box("display:grid", box("position:relative;order:1", "")))},
-		{"z-index on a grid item", box("display:grid", box("grid-area:1/1;opacity:.999;z-index:1;background:blue", "")+
-			box("grid-area:1/1;position:relative;background:red", ""))},
-		{"inline layer in a reordered flex item", box("display:flex", box("position:relative;flex:none;order:2;background:blue", inline(""))+
-			box("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
-		{"inline layers in reordered flex items", box("display:flex", box("flex:none;order:2", inline("background:blue"))+
-			box("flex:none;order:1;margin-right:-80px", inline("background:red")))},
-		{"content of inline layers in reordered flex items", box("display:flex", box("flex:none;order:2", inline("position:relative;background:blue"))+
-			box("flex:none;order:1;margin-right:-80px", inline("position:relative;background:red")))},
-		{"frame in a flex item", box("display:flex", box("position:relative;flex:none;background:red", frame("blue")))},
-		{"frame in a reordered flex item", box("display:flex", box("position:relative;flex:none;order:2;background:red", frame("blue"))+
-			box("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
-		{"first line of a flex item", box("display:flex", `<div class="first-line" style="position:relative;flex:none;width:80px;height:80px;background:red">`+
-			atomic("background:blue")+`</div>`)},
-		{"frame after a positioned box", box("position:relative;background:blue", "") + box("margin-top:-80px", frame("red"))},
+		{"z-index on a static box", box80("opacity:.999", box80("position:absolute;background:red",
+			box80("opacity:.999;z-index:-1;background:blue", "")))},
+		{"equal negative z-index", box80("position:relative", box80("position:absolute;z-index:-1;background:red", "")+
+			box80("position:fixed;top:0;left:0;z-index:-1", box80("position:fixed;background:blue", "")))},
+		{"equal positive z-index", box80("position:relative", box80("position:absolute;z-index:1;background:red", "")+
+			box80("position:fixed;top:0;left:0;z-index:1", box80("position:fixed;top:0;left:0;z-index:2;background:blue", "")))},
+		{"flex items", box80("display:flex;position:relative;z-index:0", box80("position:fixed;top:0;left:0;background:red", "")+
+			box80("position:relative;flex:none;background:blue", ""))},
+		{"reordered flex items", box80("display:flex", box80("position:relative;flex:none;z-index:1;order:2;background:blue", "")+
+			box80("position:relative;flex:none;z-index:1;order:1;margin-right:-80px;background:red", ""))},
+		{"content of reordered grid items", box80("display:grid", box80("grid-area:1/1;order:2", box80("position:relative;z-index:1;background:blue", ""))+
+			box80("grid-area:1/1;order:1", box80("position:relative;z-index:1;background:red", "")))},
+		{"nested content of reordered flex items", box80("display:flex", box80("flex:none;order:2", box80("", box80("position:relative;background:red", "")))+
+			box80("flex:none;order:1;margin-right:-80px", box80("", box80("position:relative;background:blue", ""))))},
+		{"out-of-flow child with an order", box80("display:flex;position:relative", box80("position:absolute;order:1;background:red", "")+
+			box80("position:relative;flex:none;background:blue", ""))},
+		{"beside a reordered item", box80("position:relative;z-index:0", box80("position:absolute;background:red", "")+
+			box80("position:fixed;top:0;left:0", box80("position:fixed;background:blue", ""))+
+			box80("display:grid", box80("position:relative;order:1", "")))},
+		{"z-index on a grid item", box80("display:grid", box80("grid-area:1/1;opacity:.999;z-index:1;background:blue", "")+
+			box80("grid-area:1/1;position:relative;background:red", ""))},
+		{"inline layer in a reordered flex item", box80("display:flex", box80("position:relative;flex:none;order:2;background:blue", inline(""))+
+			box80("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
+		{"inline layers in reordered flex items", box80("display:flex", box80("flex:none;order:2", inline("background:blue"))+
+			box80("flex:none;order:1;margin-right:-80px", inline("background:red")))},
+		{"content of inline layers in reordered flex items", box80("display:flex", box80("flex:none;order:2", inline("position:relative;background:blue"))+
+			box80("flex:none;order:1;margin-right:-80px", inline("position:relative;background:red")))},
+		{"frame in a flex item", box80("display:flex", box80("position:relative;flex:none;background:red", frame("blue")))},
+		{"frame in a reordered flex item", box80("display:flex", box80("position:relative;flex:none;order:2;background:red", frame("blue"))+
+			box80("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
+		{"first line of a flex item", box80("display:flex", `<div class="first-line" style="position:relative;flex:none;width:80px;height:80px;background:red">`+
+			atomic80("background:blue")+`</div>`)},
+		{"frame after a positioned box", box80("position:relative;background:blue", "") + box80("margin-top:-80px", frame("red"))},
 		{"frames in reordered flex items", `<div style="display:flex"><div>` + frame("blue") +
 			`</div><div style="order:-1;margin-right:-80px">` + frame("red") + `</div></div>`},
-		{"first line after a positioned box", box("position:relative;background:blue", "") +
-			`<div class="first-line" style="margin-top:-80px">` + atomic("background:red") + `</div>`},
+		{"first line after a positioned box", box80("position:relative;background:blue", "") +
+			`<div class="first-line" style="margin-top:-80px">` + atomic80("background:red") + `</div>`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			page := `<!DOCTYPE html><html><style>.first-line::first-line{opacity:.999}</style><body style="margin:0">` + tc.html + `</body></html>`
-			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
+			checkBlueOnTop(t, tc.html)
+		})
+	}
+}
+
+// TestInlineWithoutLayerPaintsAsContent — a property that makes a stacking
+// context but gives a non-atomic inline no paint layer
+// (LayoutInline::LayerTypeRequired, core/layout/layout_inline.cc:847-854 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :760-767 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) changes nothing in its painting:
+// its boxes are content of the layer they are in, and the layers inside it
+// belong to the stacking context around it.
+func TestInlineWithoutLayerPaintsAsContent(t *testing.T) {
+	for _, property := range []string{
+		"backface-visibility:hidden", "transform-style:preserve-3d", "contain:paint", "contain:layout", "will-change:transform",
+	} {
+		inline := func(style, content string) string {
+			return `<span style="` + property + `;` + style + `">` + content + `</span>`
+		}
+		for _, tc := range []struct {
+			name, html string
+		}{
+			{"in a flex item", box80("display:flex", box80("position:relative;flex:none;background:red",
+				inline("padding:0 80px 80px 0;background:blue", "")))},
+			{"in a block", box80("position:relative;background:red", inline("padding:0 80px 80px 0;background:blue", ""))},
+			{"after a positioned box", box80("position:relative;background:blue", "") +
+				box80("margin-top:-80px", inline("", atomic80("background:red")))},
+			{"fixed content", box80("position:relative;background:red",
+				inline("padding:1px;background:blue", box80("position:fixed;top:0;left:0;z-index:1;background:blue", ""))+
+					box80("position:absolute;top:0;left:0;background:red", ""))},
+			{"content behind the stacking context", box80("position:relative;z-index:0",
+				inline("padding:1px;background:blue", box80("position:absolute;top:0;left:0;z-index:-1;background:red", ""))+
+					box80("background:blue", ""))},
+			{"outline over later content", box80("position:relative",
+				inline("outline:80px solid blue", atomic80("width:1px"))+atomic80("width:79px;background:red"))},
+		} {
+			t.Run(property+"/"+tc.name, func(t *testing.T) {
+				checkBlueOnTop(t, tc.html)
+			})
+		}
+		t.Run(property+"/once in a 3D rendering context", func(t *testing.T) {
+			page := `<!DOCTYPE html><html><body style="margin:0">` + box80("transform-style:preserve-3d",
+				inline("padding:0 80px 80px 0;background:rgba(0,0,255,.5)", "")) + `</body></html>`
+			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, halfBlue, "the half-transparent inline"}})
 		})
 	}
 }
