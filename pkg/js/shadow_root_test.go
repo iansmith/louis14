@@ -222,10 +222,11 @@ func TestInsertingShadowRootRunsRemovalSteps(t *testing.T) {
 
 // Images and handler attributes of a shadow tree work as in the document.
 func TestImageLoadInShadowTree(t *testing.T) {
+	const src = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
 	doc := parseHTML(t, `<body><div id="host"></div></body>`)
 	doc.Scripts = append(doc.Scripts, `
 		var host = document.getElementById("host"), loads = "";
-		host.attachShadow({mode: "open", clonable: true}).innerHTML = '<img onload="loads += this.id" id="a" src="`+onePixelImage+`">';
+		host.attachShadow({mode: "open", clonable: true}).innerHTML = '<img onload="loads += this.id" id="a" src="`+src+`">';
 		var clone = host.cloneNode(true);
 		clone.shadowRoot.firstChild.id = "b";
 		document.body.appendChild(clone);

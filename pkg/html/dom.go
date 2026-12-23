@@ -1418,13 +1418,10 @@ func (n *Node) HasFallbackContent() bool {
 	})
 }
 
-// HTMLSpaces are the characters HTML counts as white space (IsHTMLSpace).
-const HTMLSpaces = " \t\n\f\r"
-
 // stripLeadingAndTrailingHTMLSpaces trims HTML ASCII whitespace. Mirrors
 // WTF's StripLeadingAndTrailingHtmlSpaces.
 func stripLeadingAndTrailingHTMLSpaces(s string) string {
-	return strings.Trim(s, HTMLSpaces)
+	return strings.Trim(s, " \t\n\f\r")
 }
 
 // AltText returns the text an <img> represents when its image is not shown,

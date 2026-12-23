@@ -2,16 +2,11 @@ package layout
 
 import (
 	"math"
-	"slices"
-	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
-	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/html"
 	"louis14/pkg/text"
-
-	"golang.org/x/text/unicode/bidi"
 )
 
 // ScrollbarMode mirrors mojom::blink::ScrollbarMode, the three answers of
@@ -86,103 +81,6 @@ func (v *LayoutView) PrimaryFontHeight(style *css.Style) float64 {
 	fontSize, _, _, _, _ := fontPropsFromStyle(style)
 	ascent, descent := lineRelativeAscentDescent(fontSize, resolvePrimaryFontPath(style, v.fonts), v.fonts.Registry, false)
 	return ascent + descent
-}
-
-// FontHeight is the ascent and descent of the primary font of style in lines
-// with the writing direction wdm, toward their block-start and block-end; with
-// leading, those the inline box of style takes up in them
-// (InlineBoxState::ComputeTextMetrics, core/layout/inline/inline_box_state.cc:
-// 109 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-func (v *LayoutView) FontHeight(style *css.Style, wdm WritingDirectionMode, leading bool) text.FontHeight {
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	fontPath, isCentral := resolvePrimaryFontPath(style, v.fonts), wdm.UsesCentralBaselineWithStyle(style)
-	var height text.FontHeight
-	if leading {
-		height.Ascent, height.Descent = leadingAscentDescent(fontSize, fontPath, style.GetLineHeight(), v.fonts.Registry, wdm, isCentral)
-	} else {
-		height.Ascent, height.Descent = blockAscentDescent(fontSize, fontPath, v.fonts.Registry, wdm, isCentral)
-	}
-	return height
-}
-
-// BaselineShift is how far, toward the block-end, the vertical-align of an
-// inline with style moves it from the baseline of the one around it, with
-// parentStyle; 0 for top and bottom, which align it to the line. Mirrors
-// InlineLayoutStateStack::ApplyBaselineShift (inline_box_state.cc:1165 @
-// feb46ee808abee961e9321277b70b55697d3f8ad) for a box without boxes in it.
-func (v *LayoutView) BaselineShift(style, parentStyle *css.Style, wdm WritingDirectionMode) float64 {
-	switch style.GetVerticalAlign() {
-	case css.VerticalAlignSub:
-		return parentFontSize(parentStyle).DivInt(5).Add(layoutunit.New(1)).Float64()
-	case css.VerticalAlignSuper:
-		return -parentFontSize(parentStyle).DivInt(3).Add(layoutunit.New(1)).Float64()
-	case css.VerticalAlignLength:
-		return -style.GetVerticalAlignOffset()
-	case css.VerticalAlignMiddle:
-		own := v.FontHeight(style, wdm, true)
-		state := InlineLayoutStateStack{fonts: v.fonts}
-		return (own.Ascent-own.Descent)/2 - state.xHeight(parentStyle)/2
-	case css.VerticalAlignTextTop:
-		return v.FontHeight(style, wdm, true).Ascent - v.FontHeight(parentStyle, wdm, false).Ascent
-	case css.VerticalAlignTextBottom:
-		return v.FontHeight(parentStyle, wdm, false).Descent - v.FontHeight(style, wdm, true).Descent
-	}
-	return 0
-}
-
-// SpaceWidth is the width of a space in the font of style, without its
-// letter-spacing and word-spacing (ComputedStyle::GetFont()->SpaceWidth()).
-func (v *LayoutView) SpaceWidth(style *css.Style) float64 {
-	return v.textWidth(" ", style, 0, 0)
-}
-
-// TextWidth is the width of s set in style, with its letter-spacing between
-// the characters and its word-spacing.
-func (v *LayoutView) TextWidth(s string, style *css.Style) float64 {
-	return v.textWidth(s, style, style.GetLetterSpacing(), style.GetWordSpacing())
-}
-
-func (v *LayoutView) textWidth(s string, style *css.Style, letterSpacing, wordSpacing float64) float64 {
-	fontSize, _, _, _, _ := fontPropsFromStyle(style)
-	return measureTextContent(s, fontSize, resolveFont(style, v.fonts), text.GetFontFeatures(style), letterSpacing, wordSpacing,
-		measurementOrientation(style, NewWritingDirectionMode(style)))
-}
-
-// InlineBidiControls returns the control characters that Blink puts into the
-// text content around an inline with style, or, when isBlock, around all of a
-// block's (InlineItemsBuilder::EnterInline and EnterBlock,
-// core/layout/inline/inline_items_builder.cc:1543, :1488 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func InlineBidiControls(style *css.Style, isBlock bool) (enter, exit []rune) {
-	var text strings.Builder
-	var data InlineItemsData
-	if isBlock {
-		data.enterBlock(&text, style)
-	} else {
-		data.enterInline(&text, nil, style)
-	}
-	for _, context := range data.bidiContext {
-		enter = append(enter, context.enter)
-		exit = append([]rune{context.exit}, exit...)
-	}
-	return enter, exit
-}
-
-// HasRightToLeft reports whether text has a right-to-left character or a
-// control character for one: whether, in a left-to-right block, Blink's
-// BidiParagraph::IsUnidirectional (platform/text/bidi_paragraph.h:47 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) is false. Arabic digits count too,
-// also where ICU takes text with them and no neutral character for all
-// left-to-right.
-func HasRightToLeft(text []rune) bool {
-	return slices.ContainsFunc(text, func(char rune) bool {
-		properties, _ := bidi.LookupRune(char)
-		switch properties.Class() {
-		case bidi.R, bidi.AL, bidi.AN, bidi.RLE, bidi.RLO, bidi.RLI:
-			return true
-		}
-		return false
-	})
 }
 
 // PropagateStyleToViewport runs StyleResolver::PropagateStyleToViewport
