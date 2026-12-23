@@ -842,12 +842,15 @@ func CalculateInitialFragmentGeometry(
 	if wdm.IsVertical() {
 		minInlineProp = "min-height"
 	}
-	// Blink returns a flex item's fixed inline size as it is (:606-608):
-	// flex layout has limited it already, by lengths and by min-content,
-	// max-content and fit-content, an aspect-ratio box's from its ratio.
-	// Limiting it again here would undo that: a length max-width alone would
-	// cut down an item its larger keyword min-width holds wider. Only a
-	// limit flex layout does not read is still applied here.
+	// Blink returns a flex item's fixed inline size as it is
+	// (ComputeInlineSizeForFragment, length_utils.cc:606-608 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :608-610 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad): flex layout has limited it
+	// already, by lengths and by min-content, max-content and fit-content, an
+	// aspect-ratio box's from its ratio. Limiting it again here would undo
+	// that: a length max-width alone would cut down an item its larger keyword
+	// min-width holds wider. Only a limit flex layout does not read is still
+	// applied here.
 	flexLimited := space.IsFixedInlineSize && space.IsInsideFlexibleBox
 	for _, prop := range []string{minInlineProp, maxInlineProp} {
 		val, _ := style.Get(prop)

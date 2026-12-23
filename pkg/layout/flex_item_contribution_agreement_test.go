@@ -333,8 +333,8 @@ func TestFlexLayoutOfOrthogonalRatioItemPercentageHeight(t *testing.T) {
 		across("height", vertical+"aspect-ratio:1/1;height:50%", 50, 50),
 		across("height, wide ratio", vertical+"aspect-ratio:2/1;height:100%", 200, 100),
 		across("height, no align-self", "writing-mode:vertical-rl;aspect-ratio:1/1;height:50%", 50, 50),
-		shrinkWrappedCase("height, container takes the item's width", "height:100px;",
-			followedDiv(vertical+"aspect-ratio:1/1;height:50%", ""), 50, 100),
+		{"height, definite container height", "height:100px;", followedDiv(vertical+"aspect-ratio:1/1;height:50%", ""),
+			fragRect{0, 0, 50, 100}, fragRect{0, 0, 50, 50}, fragRect{50, 0, 10, 10}},
 	})
 }
 
