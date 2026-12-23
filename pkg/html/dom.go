@@ -422,7 +422,9 @@ type Document struct {
 	ViewportWidth int                // From <meta name="viewport" content="width=...">
 	MIMEType      string             // The type the document was parsed as, in lower case; "" = not known
 	// IsXML says the XML rules built the document, by its MIME type or,
-	// without one, its <?xml prolog (Document::IsXMLDocument).
+	// without one, its <?xml prolog (Document::IsXMLDocument,
+	// core/dom/document.h:628 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :656 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	IsXML bool
 
 	// BaseDir is the document's base directory for resolving relative
@@ -817,6 +819,26 @@ func (d *Document) forEachLiveRange(fn func(*Range)) {
 			fn(r)
 		}
 	}
+}
+
+// GetDocument returns the document n belongs to, whether or not n is in it.
+// NodeDocument gives its root node, which for a <template>'s contents is the
+// content itself; here they take their <template>'s for the inert template
+// document, which is an HTMLDocument only if that one is
+// (Document::EnsureTemplateDocument, core/dom/document.cc:9059-9083 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :9260-9284 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). nil when NodeDocument is.
+// Mirrors Node::GetDocument (core/dom/node.h:796 @ a9f50e52, :784 @
+// feb46ee8).
+func (n *Node) GetDocument() *Document {
+	root := n.NodeDocument()
+	for root != nil && root.templateHost != nil {
+		root = root.templateHost.NodeDocument()
+	}
+	if root == nil {
+		return nil
+	}
+	return root.treeScope.document
 }
 
 // RemoveChildren removes all of node's children. Mirrors

@@ -1333,19 +1333,25 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 // (HTMLTreeBuilder::AdjustedCurrentStackItem,
 // core/html/parser/html_tree_builder.cc:1295 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). Blink gives an XML document's
-// fragment the namespaces in scope at context instead
+// feb46ee808abee961e9321277b70b55697d3f8ad). xmlDocument says context is in
+// an XML document, where no start tag breaks out of foreign content and the
+// namespace is the default one in scope at context (xmlFragmentContext).
+//
+// Blink parses such a fragment with the XML parser
 // (XMLDocumentParser::ParseDocumentFragment,
-// core/xml/parser/xml_document_parser.cc:541 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :562 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), which is the same for an
-// element whose default namespace is its own. xmlDocument says context is in
-// an XML document: no start tag breaks out of its foreign content there, as
-// the HTML tree builder's does.
+// core/xml/parser/xml_document_parser.cc:541 @ a9f50e52, :562 @ feb46ee8).
+// louis14 has no XML fragment parser and keeps the HTML tree builder's
+// integration points: in a <foreignObject>, <desc>, <title> or MathML text
+// element it makes HTML elements, where Blink's stay in the default
+// namespace. Nor does it read a prefix or an xmlns attribute written in the
+// fragment, and an <svg> or <math> there takes that namespace by its name.
 func ParseFragmentInContext(htmlContent string, context *Node, xmlDocument bool) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.setXML(false) // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
+	if xmlDocument {
+		context = xmlFragmentContext(context)
+	}
 	parser.fragmentContext = context
 	parser.htmlStartTagsBreakOut = !xmlDocument && context != nil &&
 		context.NamespaceURI() != XHTMLNamespaceURI
@@ -1362,6 +1368,37 @@ func ParseFragmentInContext(htmlContent string, context *Node, xmlDocument bool)
 	}
 	doc.Root.Children = nil
 	return children, nil
+}
+
+// xmlFragmentContext returns the element whose namespace is the default one
+// in scope at context, in an XML document: the nearest of context and its
+// ancestors to set it, by its own name, written without a prefix, or else by
+// an xmlns attribute; an element in no namespace when none does. A shadow
+// root's context is its host. Mirrors XMLDocumentParser's fragment
+// constructor (core/xml/parser/xml_document_parser.cc:896-943 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :918-965 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func xmlFragmentContext(context *Node) *Node {
+	if context != nil && context.Type == ShadowRootNode {
+		context = context.ParentOrShadowHostNode()
+	}
+	for e := context.asElement(); e != nil; e = e.Parent.asElement() {
+		if e.prefix == "" && e.NamespaceURI() != "" {
+			return e
+		}
+		if uri, ok := e.Attributes[xmlnsAttribute]; ok {
+			return elementInNamespace(uri)
+		}
+	}
+	return elementInNamespace("")
+}
+
+// elementInNamespace returns a nameless element that stands for the
+// namespace ns as a fragment's context.
+func elementInNamespace(ns string) *Node {
+	n := &Node{Type: ElementNode}
+	n.SetNamespaceURI(ns)
+	return n
 }
 
 // parseViewportWidth extracts the width value from a viewport meta content string.
