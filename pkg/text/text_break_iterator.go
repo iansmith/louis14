@@ -131,6 +131,18 @@ func lineBreakClassOf(r rune) lineBreakClass {
 	return lineBreakXX
 }
 
+// firstOfLineBreakClass returns the first character of class, one that has
+// characters.
+func firstOfLineBreakClass(class lineBreakClass) rune {
+	return lineBreakClassRanges[slices.IndexFunc(lineBreakClassRanges, func(r lineBreakClassRange) bool {
+		return r.class == class
+	})].lo
+}
+
+// firstCJCharacter is the first character of line break class CJ. Comparing
+// with it first spares most text the search of lineBreakClassOf.
+var firstCJCharacter = firstOfLineBreakClass(lineBreakCJ)
+
 // breakAllLineBreakClassTable is Blink's kBreakAllLineBreakClassTable
 // (platform/text/text_break_iterator.cc:48-110 @ a9f50e52), the break
 // opportunities word-break: break-all adds. A row is the class of the
@@ -761,8 +773,7 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (rune, lineBreakSe
 			return r, lineBreakSetPOX
 		}
 	default:
-		// U+3041 is the first character of class CJ.
-		if rules&lineBreakCJAsID != 0 && r >= 0x3041 && lineBreakClassOf(r) == lineBreakCJ {
+		if rules&lineBreakCJAsID != 0 && r >= firstCJCharacter && lineBreakClassOf(r) == lineBreakCJ {
 			return representativeID, lineBreakSetNone
 		}
 	}

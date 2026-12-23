@@ -229,6 +229,10 @@ func rangeTable(bounds ...uint16) *unicode.RangeTable {
 	return table
 }
 
+// firstSACharacter is the first character of line break class SA. Comparing
+// with it first spares most text the search of lineBreakClassOf.
+var firstSACharacter = firstOfLineBreakClass(lineBreakSA)
+
 // dictionaryBreakEngineFor returns the engine that handles c, nil for a
 // character that needs no dictionary or whose script has none
 // (RuleBasedBreakIterator::getLanguageBreakEngine, common/rbbi.cpp:1207; its
@@ -236,8 +240,7 @@ func rangeTable(bounds ...uint16) *unicode.RangeTable {
 // engine are those of its script that are of line break class SA, as each
 // engine's setCharacters has them (:206-208, :449-451, :647-651, :839-841).
 func dictionaryBreakEngineFor(c rune) *dictionaryBreakEngine {
-	// U+0E01 is the first character of class SA.
-	if c < 0x0E01 || lineBreakClassOf(c) != lineBreakSA {
+	if c < firstSACharacter || lineBreakClassOf(c) != lineBreakSA {
 		return nil
 	}
 	return dictionaryBreakEngines[language.LookupScript(c)]
