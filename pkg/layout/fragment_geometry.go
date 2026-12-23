@@ -216,6 +216,16 @@ func IsIntrinsicKeyword(val string) bool {
 	return false
 }
 
+// isBareSizingKeyword reports whether val is an unprefixed intrinsic sizing
+// keyword, the ones flex layout limits its items by.
+func isBareSizingKeyword(val string) bool {
+	switch val {
+	case "min-content", "max-content", "fit-content":
+		return true
+	}
+	return false
+}
+
 // ResolveIntrinsicInlineSize resolves an intrinsic sizing keyword for inline-size
 // given pre-computed MinMaxSizes. Returns the content-box inline-size.
 func ResolveIntrinsicInlineSize(keyword string, minMax MinMaxSizes, available float64) float64 {
@@ -828,64 +838,79 @@ func CalculateInitialFragmentGeometry(
 	if wdm.IsVertical() {
 		maxInlineProp = "max-height"
 	}
-	if maxInlineVal, ok := style.Get(maxInlineProp); ok && IsIntrinsicKeyword(maxInlineVal) {
-		// Intrinsic keyword min/max constraints must see the element's
-		// CONTENT intrinsic sizes (its children's contributions), not the
-		// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
-		// path returns explicitInline for both min/max when width is set,
-		// which would defeat the constraint.
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
-		if available < 0 {
-			available = 0
-		}
-		maxInline := ResolveIntrinsicInlineSize(maxInlineVal, minMax, available)
-		if contentInline > maxInline {
-			contentInline = maxInline
-		}
-	} else if ok && css.IsFitContentFunction(maxInlineVal) {
-		// fit-content(<length-percentage>) as max-inline-size.
-		// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-		maxInline := ResolveFitContentInlineSize(maxInlineVal, style, minMax, cbInline)
-		if contentInline > maxInline {
-			contentInline = maxInline
-		}
-	} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, lengthGeom); ok {
-		mi := maxInline.Float64() - inlineScrollbar
-		if contentInline > mi {
-			contentInline = mi
-		}
-	}
-
-	// Resolve min-inline-size second (min wins over max per CSS 2.1 §10.4).
 	minInlineProp := "min-width"
 	if wdm.IsVertical() {
 		minInlineProp = "min-height"
 	}
-	minInline := ResolveMinInlineSize(style, wdm, space, lengthGeom).Float64() - inlineScrollbar
-	if minInlineVal, ok := style.Get(minInlineProp); ok && IsIntrinsicKeyword(minInlineVal) {
-		// Intrinsic keyword min/max constraints must see the element's
-		// CONTENT intrinsic sizes (its children's contributions), not the
-		// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
-		// path returns explicitInline for both min/max when width is set,
-		// which would defeat the constraint.
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
-		if available < 0 {
-			available = 0
+	// Blink returns a flex item's fixed inline size as it is (:606-608):
+	// flex layout has limited it already, by lengths and by min-content,
+	// max-content and fit-content, an aspect-ratio box's from its ratio.
+	// Limiting it again here would undo that: a length max-width alone would
+	// cut down an item its larger keyword min-width holds wider. Only a
+	// limit flex layout does not read is still applied here.
+	flexLimited := space.IsFixedInlineSize && space.IsInsideFlexibleBox
+	for _, prop := range []string{minInlineProp, maxInlineProp} {
+		val, _ := style.Get(prop)
+		if css.IsFitContentFunction(val) || IsIntrinsicKeyword(val) && !isBareSizingKeyword(val) {
+			flexLimited = false
 		}
-		minInline = ResolveIntrinsicInlineSize(minInlineVal, minMax, available)
-	} else if ok && css.IsFitContentFunction(minInlineVal) {
-		// fit-content(<length-percentage>) as min-inline-size.
-		// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
-		minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-		minInline = ResolveFitContentInlineSize(minInlineVal, style, minMax, cbInline)
 	}
-	if contentInline < minInline {
-		contentInline = minInline
+	if !flexLimited {
+		if maxInlineVal, ok := style.Get(maxInlineProp); ok && IsIntrinsicKeyword(maxInlineVal) {
+			// Intrinsic keyword min/max constraints must see the element's
+			// CONTENT intrinsic sizes (its children's contributions), not the
+			// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
+			// path returns explicitInline for both min/max when width is set,
+			// which would defeat the constraint.
+			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
+			available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
+			if available < 0 {
+				available = 0
+			}
+			maxInline := ResolveIntrinsicInlineSize(maxInlineVal, minMax, available)
+			if contentInline > maxInline {
+				contentInline = maxInline
+			}
+		} else if ok && css.IsFitContentFunction(maxInlineVal) {
+			// fit-content(<length-percentage>) as max-inline-size.
+			// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
+			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
+			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
+			maxInline := ResolveFitContentInlineSize(maxInlineVal, style, minMax, cbInline)
+			if contentInline > maxInline {
+				contentInline = maxInline
+			}
+		} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, lengthGeom); ok {
+			mi := maxInline.Float64() - inlineScrollbar
+			if contentInline > mi {
+				contentInline = mi
+			}
+		}
+
+		// Resolve min-inline-size second (min wins over max per CSS 2.1 §10.4).
+		minInline := ResolveMinInlineSize(style, wdm, space, lengthGeom).Float64() - inlineScrollbar
+		if minInlineVal, ok := style.Get(minInlineProp); ok && IsIntrinsicKeyword(minInlineVal) {
+			// Intrinsic keyword min/max constraints must see the element's
+			// CONTENT intrinsic sizes (its children's contributions), not the
+			// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
+			// path returns explicitInline for both min/max when width is set,
+			// which would defeat the constraint.
+			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
+			available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
+			if available < 0 {
+				available = 0
+			}
+			minInline = ResolveIntrinsicInlineSize(minInlineVal, minMax, available)
+		} else if ok && css.IsFitContentFunction(minInlineVal) {
+			// fit-content(<length-percentage>) as min-inline-size.
+			// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
+			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
+			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
+			minInline = ResolveFitContentInlineSize(minInlineVal, style, minMax, cbInline)
+		}
+		if contentInline < minInline {
+			contentInline = minInline
+		}
 	}
 	borderBoxInline = contentInline + geom.InlineBorderPadding()
 

@@ -1670,6 +1670,10 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 			itemSizingSpace, flexBasis, isRow, containerCrossSize, hasDefiniteCross, contentInlineSize,
 			containerMainSize, hasDefiniteMain)
 
+		// Compute CSS max main size for §9.7 freeze loop.
+		maxMainSize := fla.itemMaxMainSize(child, childStyle, childWDM, childGeom,
+			itemSizingSpace, isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
+
 		// Per CSS Flexbox §9.2 step 4: "The hypothetical main size is the item's
 		// flex base size clamped according to its used min and max main sizes
 		// (and flooring the content box size at zero)." The "used min" includes the
@@ -1678,36 +1682,7 @@ func (fla *FlexLayoutAlgorithm) collectItems(
 		// size in §9.7 step 3, and makes wrap decisions respect auto-min properly.
 		// Growing items (flex-basis:0, flex-grow>0) are unaffected because §9.7
 		// step 1 starts target main size at flex-base, not hypothetical.
-		hyp := fla.clampMainSizeWithMin(flexBasis, minMainSize, childStyle, childWDM, childGeom,
-			itemSizingSpace, isRow)
-
-		// Compute CSS max main size for §9.7 freeze loop.
-		// Must dispatch to the correct axis function based on mainIsItemInline,
-		// since for orthogonal items the flex main axis may be the item's block axis.
-		mainIsItemInlineForMax := computeMainIsItemInline(wdm, childWDM, isRow)
-		maxMainSize := Indefinite
-		if mainIsItemInlineForMax {
-			if max, ok := ResolveMaxInlineSize(childStyle, childWDM, itemSizingSpace, childGeom); ok {
-				maxMainSize = max.Float64()
-			}
-		} else {
-			if max, ok := ResolveMaxBlockSize(childStyle, childWDM, itemSizingSpace, childGeom); ok {
-				maxMainSize = max.Float64()
-			}
-		}
-		// Handle intrinsic keywords for max main size (e.g., max-height: min-content).
-		if maxMainSize == Indefinite {
-			maxMainSize = fla.resolveIntrinsicMaxMain(child, childStyle, childWDM, childGeom,
-				itemSizingSpace, isRow, mainIsItemInlineForMax, contentInlineSize)
-		}
-
-		// Clamp the hypothetical main size by the intrinsic max main size
-		// (which may have been resolved from min-content, max-content keywords).
-		// clampMainSizeWithMin only handles length/percentage max values, so
-		// intrinsic keywords need this additional clamp.
-		if maxMainSize != Indefinite && hyp > maxMainSize {
-			hyp = maxMainSize
-		}
+		hyp := clampMainSizeToMinAndMax(flexBasis, minMainSize, maxMainSize)
 
 		// Detect auto margins for §8.1 alignment.
 		itemMainIsInline := computeMainIsItemInline(wdm, childWDM, isRow)
@@ -2198,7 +2173,10 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 	space := csb.Build()
 	if mainIsItemInline {
 		if ignoreMainSize {
-			return computeContentMinMaxSizes(fla.ctx, child, space)
+			sizes := computeContentMinMaxSizes(fla.ctx, child, space)
+			// Reached with no definite cross size (contentMainSizes).
+			clampToRatioTransferredLimits(style, childWDM, space, childGeom, &sizes)
+			return sizes
 		}
 		return ComputeMinMaxSizes(fla.ctx, child, space)
 	}
@@ -2206,6 +2184,34 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 	result := layoutElement(fla.ctx, child, space)
 	lf := NewLogicalFragment(childWDM, result.Fragment)
 	return singleMinMaxSize(lf.BlockSize() - childGeom.BlockBorderPadding())
+}
+
+// itemMaxMainSize is an item's content-box max main size, intrinsic keywords
+// included, or Indefinite where it has none. It limits both the flexed size and
+// the automatic minimum (ConstructAndAppendFlexItems,
+// flex/flex_layout_algorithm.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (fla *FlexLayoutAlgorithm) itemMaxMainSize(
+	child *LayoutInputNode,
+	style *css.Style,
+	childWDM WritingDirectionMode,
+	childGeom FragmentGeometry,
+	space ConstraintSpace,
+	isRow bool,
+	contentInlineSize float64,
+	containerCrossSize float64,
+	hasDefiniteCross bool,
+) float64 {
+	// The main axis may be the item's block axis (an orthogonal item).
+	mainIsItemInline := computeMainIsItemInline(fla.space.WritingDirection, childWDM, isRow)
+	resolveMax := ResolveMaxBlockSize
+	if mainIsItemInline {
+		resolveMax = ResolveMaxInlineSize
+	}
+	if v, ok := resolveMax(style, childWDM, space, childGeom); ok {
+		return v.Float64()
+	}
+	return fla.resolveIntrinsicMaxMain(child, style, childWDM, childGeom, space,
+		isRow, mainIsItemInline, contentInlineSize, containerCrossSize, hasDefiniteCross)
 }
 
 // resolveIntrinsicMaxMain resolves intrinsic keywords (min-content, max-content,
@@ -2220,6 +2226,8 @@ func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
 	isRow bool,
 	mainIsItemInline bool,
 	contentInlineSize float64,
+	containerCrossSize float64,
+	hasDefiniteCross bool,
 ) float64 {
 	containerIsVertical := fla.space.WritingDirection.IsVertical()
 	var maxProp string
@@ -2241,18 +2249,13 @@ func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
 		return Indefinite
 	}
 	val = strings.TrimSpace(val)
-	if val != "min-content" && val != "max-content" && val != "fit-content" {
+	if !isBareSizingKeyword(val) {
 		return Indefinite
 	}
 
 	if mainIsItemInline {
-		childSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
-			SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-			SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
-			SetAvailableSize(geomLogicalToOld(space.AvailableSize)).
-			SetPercentageResolutionInlineSize(space.PercentageResolutionInlineSize).
-			Build()
-		mm := ComputeMinMaxSizes(fla.ctx, child, childSpace)
+		mm := fla.itemKeywordInlineSizes(child, style, childWDM, childGeom, space,
+			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
 		switch val {
 		case "min-content":
 			return mm.MinContent
@@ -2279,39 +2282,15 @@ func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
 	return Indefinite
 }
 
-// clampMainSizeWithMin clamps a size by a given minimum and the CSS max main
-// size constraint. Used to compute the hypothetical main size per CSS Flexbox
-// §9.2 step 4. The caller passes the full §4.5 effective minimum (including the
-// content-based automatic minimum when min-width/min-height is auto).
-func (fla *FlexLayoutAlgorithm) clampMainSizeWithMin(
-	basis float64,
-	minMain float64,
-	style *css.Style,
-	childWDM WritingDirectionMode,
-	childGeom FragmentGeometry,
-	space ConstraintSpace,
-	isRow bool,
-) float64 {
-	result := basis
-	if result < minMain {
-		result = minMain
+// clampMainSizeToMinAndMax holds a main size to an item's used limits, where
+// maxMain is Indefinite for none. The minimum wins over a smaller maximum, as
+// in main_axis_min_max_sizes.ClampSizeToMinAndMax (flex/flex_item.h:47-48 and
+// flex/line_flexer.cc:159 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func clampMainSizeToMinAndMax(size, minMain, maxMain float64) float64 {
+	if maxMain == Indefinite {
+		maxMain = math.Inf(1)
 	}
-	if isRow {
-		if maxLU, ok := ResolveMaxInlineSize(style, childWDM, space, childGeom); ok {
-			max := maxLU.Float64()
-			if result > max {
-				result = max
-			}
-		}
-	} else {
-		if maxLU, ok := ResolveMaxBlockSize(style, childWDM, space, childGeom); ok {
-			max := maxLU.Float64()
-			if result > max {
-				result = max
-			}
-		}
-	}
-	return result
+	return MinMaxSizes{MinContent: minMain, MaxContent: maxMain}.ClampSizeToMinAndMax(size)
 }
 
 // resolveItemCrossMargins returns the total cross-axis margin sum for a flex item.
@@ -2322,29 +2301,6 @@ func resolveItemCrossMargins(style *css.Style, wdm WritingDirectionMode, contain
 		return margins.BlockSum()
 	}
 	return margins.InlineSum()
-}
-
-// clampMainSize clamps the flex-basis by min/max main size constraints.
-// Kept for backward compatibility; new code uses clampMainSizeWithMin.
-func (fla *FlexLayoutAlgorithm) clampMainSize(
-	basis float64,
-	child *LayoutInputNode,
-	style *css.Style,
-	childWDM WritingDirectionMode,
-	childGeom FragmentGeometry,
-	parentWDM WritingDirectionMode,
-	contentInlineSize float64,
-	containerMainSize float64,
-	isRow bool,
-) float64 {
-	parentSpace := NewConstraintSpaceBuilder(parentWDM, childWDM, false).
-		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-		SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
-		SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize}).
-		SetPercentageResolutionInlineSize(contentInlineSize).
-		Build()
-	minMain := fla.flexItemMinMain(child, style, childWDM, childGeom, parentSpace, basis, isRow, 0, false, contentInlineSize, 0, false)
-	return fla.clampMainSizeWithMin(basis, minMain, style, childWDM, childGeom, parentSpace, isRow)
 }
 
 // buildFlexLines distributes items into lines based on flex-wrap.
@@ -2622,13 +2578,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexibleLengths(
 			if item.frozen {
 				continue
 			}
-			clamped := item.resolvedMain
-			if clamped < item.minMain {
-				clamped = item.minMain
-			}
-			if item.maxMain != Indefinite && clamped > item.maxMain {
-				clamped = item.maxMain
-			}
+			clamped := clampMainSizeToMinAndMax(item.resolvedMain, item.minMain, item.maxMain)
 			if clamped < 0 {
 				clamped = 0
 			}
@@ -2753,7 +2703,7 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		}
 		b.SetAvailableSize(avail)
 		b.SetPercentageResolutionSize(LogicalSize{
-			InlineSize: mainSize,
+			InlineSize: fla.childPercentageSize.InlineSize,
 			BlockSize:  pctBlockSize,
 		})
 		b.SetPercentageResolutionInlineSize(contentInlineSize)
@@ -3285,8 +3235,42 @@ func (fla *FlexLayoutAlgorithm) itemDefiniteCrossSize(
 	return max(min(cross, maxCross), minCross), true
 }
 
+// itemKeywordInlineSizes is what an item's min-content, max-content and
+// fit-content min and max main lengths resolve against on its inline axis:
+// for a ratio box with a definite cross size the size the ratio transfers
+// from it, else its content sizes, never its own inline-size
+// (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1026-1040 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (fla *FlexLayoutAlgorithm) itemKeywordInlineSizes(
+	child *LayoutInputNode,
+	style *css.Style,
+	childWDM WritingDirectionMode,
+	childGeom FragmentGeometry,
+	space ConstraintSpace,
+	contentInlineSize float64,
+	containerCrossSize float64,
+	hasDefiniteCross bool,
+	isRow bool,
+) MinMaxSizes {
+	if ar := boxAspectRatio(fla.ctx, child, style); !child.IsReplaced() && isUsableAspectRatio(ar) {
+		if cross, ok := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
+			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow); ok {
+			return singleMinMaxSize(itemRatioMainSize(style, childWDM, childGeom, ar, true, cross))
+		}
+	}
+	childSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
+		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
+		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
+		SetAvailableSize(geomLogicalToOld(space.AvailableSize)).
+		SetPercentageResolutionInlineSize(space.PercentageResolutionInlineSize).
+		Build()
+	return computeContentMinMaxSizes(fla.ctx, child, childSpace)
+}
+
 // itemMinMaxInlineSizes is an item's content-box min and max inline lengths,
-// intrinsic keywords included, in space (ComputeMinMaxInlineSizes with
+// intrinsic keywords included, in space, whose definite available inline
+// size a fit-content length shrinks to (ComputeMinMaxInlineSizes with
 // TransferredSizesMode::kIgnore, as in BlockSizeFunc, flex/
 // flex_layout_algorithm.cc:930-935 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -3299,8 +3283,13 @@ func (fla *FlexLayoutAlgorithm) itemMinMaxInlineSizes(
 ) MinMaxSizes {
 	prop := logicalInlineSizeProperty(childWDM)
 	content := lazyOnce(func() MinMaxSizes { return computeContentMinMaxSizes(fla.ctx, child, space) })
+	available := float64(Indefinite)
+	if v := space.AvailableSize.InlineSize.Float64(); !isIndefiniteInlineSize(v) {
+		margins := ResolveMargins(style, childWDM, space.PercentageResolutionInlineSize)
+		available = max(0, v-margins.InlineSum()-childGeom.InlineBorderPadding())
+	}
 	return computeMinMaxInlineSizes(style, childWDM, space, childGeom,
-		"min-"+prop, "max-"+prop, content, fitContentModeNormal, false)
+		"min-"+prop, "max-"+prop, content, fitContentModeNormal, available, false)
 }
 
 // itemRatioCrossSize is the content-box cross size a ratio item's main size is
@@ -3527,20 +3516,15 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	if v, ok := style.Get(minProp); ok && v != "" && v != "auto" {
 		v = strings.TrimSpace(v)
 		// Handle intrinsic keywords (min-content, max-content, fit-content).
-		if v == "min-content" || v == "max-content" || v == "fit-content" {
+		if isBareSizingKeyword(v) {
 			// Per CSS Sizing 3 §5.1, min-content in the block axis is equivalent
 			// to auto. For flex items, auto triggers the §4.5 automatic minimum
 			// size algorithm, so we fall through to that code below.
 			if v == "min-content" && !mainIsItemInline {
 				// Fall through to §4.5 automatic minimum size below.
 			} else if mainIsItemInline {
-				childSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
-					SetAvailableSize(geomLogicalToOld(space.AvailableSize)).
-					SetPercentageResolutionInlineSize(space.PercentageResolutionInlineSize).
-					Build()
-				mm := ComputeMinMaxSizes(fla.ctx, child, childSpace)
+				mm := fla.itemKeywordInlineSizes(child, style, childWDM, childGeom, space,
+					contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
 				switch v {
 				case "min-content":
 					return mm.MinContent
@@ -3582,6 +3566,16 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		return 0
 	}
 
+	// The item's min and max lengths resolve against childPercentageSize
+	// (BuildSpaceForFlexBasis and BuildSpaceForLayout,
+	// flex/flex_layout_algorithm.cc:685-697, :720, :802 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	limitSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
+		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
+		SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
+		SetPercentageResolutionSize(fla.childPercentageSize).
+		SetPercentageResolutionInlineSize(contentInlineSize).
+		Build()
 	// §4.5 Content size suggestion: min-content size in the main axis. A
 	// replaced item's is ComputeReplacedSize's main size in its layout space,
 	// the same as its flex basis: MinMaxSizesFunc(kContent) and
@@ -3625,6 +3619,13 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 			SetPercentageResolutionInlineSize(fla.space.PercentageResolutionInlineSize).
 			Build()
 		mm := computeContentMinMaxSizes(fla.ctx, child, minContentSpace)
+		// With no definite cross size, a ratio item's min-content size is
+		// held to the limits its ratio transfers (block_node.cc:
+		// 1100-1112 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if _, definite := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
+			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow); !definite {
+			clampToRatioTransferredLimits(style, childWDM, limitSpace, childGeom, &mm)
+		}
 		contentSuggestion = mm.MinContent
 	} else {
 		// Main axis = item's block axis: block-direction minimum via layout.
@@ -3725,16 +3726,6 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		}
 	}
 
-	// The item's min and max lengths resolve against childPercentageSize
-	// (BuildSpaceForFlexBasis and BuildSpaceForLayout,
-	// flex/flex_layout_algorithm.cc:685-697, :720, :802 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	limitSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
-		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-		SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
-		SetPercentageResolutionSize(fla.childPercentageSize).
-		SetPercentageResolutionInlineSize(contentInlineSize).
-		Build()
 	// §4.5 Transferred size suggestion, for a non-replaced item with a CSS
 	// aspect-ratio and a definite cross size.
 	transferredSuggestion := -1.0
@@ -3784,12 +3775,9 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	}
 
 	// §4.5: "In all cases, the size is capped by the item's max main size property, if definite."
-	resolveMaxMain := ResolveMaxBlockSize
-	if mainIsItemInline {
-		resolveMaxMain = ResolveMaxInlineSize
-	}
-	if maxMain, hasMax := resolveMaxMain(style, childWDM, limitSpace, childGeom); hasMax {
-		autoMin = min(autoMin, maxMain.Float64())
+	if maxMain := fla.itemMaxMainSize(child, style, childWDM, childGeom, limitSpace,
+		isRow, contentInlineSize, containerCrossSize, hasDefiniteCross); maxMain != Indefinite {
+		autoMin = min(autoMin, maxMain)
 	}
 
 	if autoMin < 0 {
@@ -3862,7 +3850,12 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not collectItems'
 			// itemSizingSpace: its IsInsideFlexibleBox would skip calc()
 			// min/max lengths (LOU-820).
+			availCross := LogicalSize{InlineSize: line.crossSize, BlockSize: Indefinite}
+			if isRow {
+				availCross = LogicalSize{InlineSize: Indefinite, BlockSize: line.crossSize}
+			}
 			itemSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, item.wdm, true).
+				SetAvailableSize(availCross).
 				SetPercentageResolutionSize(fla.childPercentageSize).
 				SetPercentageResolutionInlineSize(contentInlineSize).
 				Build()
@@ -3878,16 +3871,8 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 					}
 				}
 			} else {
-				minInlineItem := ResolveMinInlineSize(item.style, item.wdm, itemSpace, item.geom).Float64()
-				if stretchContent < minInlineItem {
-					stretchContent = minInlineItem
-				}
-				if maxInlineItemLU, hasMax := ResolveMaxInlineSize(item.style, item.wdm, itemSpace, item.geom); hasMax {
-					maxInlineItem := maxInlineItemLU.Float64()
-					if stretchContent > maxInlineItem {
-						stretchContent = maxInlineItem
-					}
-				}
+				stretchContent = fla.itemMinMaxInlineSizes(item.node, item.style, item.wdm, item.geom, itemSpace).
+					ClampSizeToMinAndMax(stretchContent)
 			}
 			// The layout space fixes the flexed main size and stretches the
 			// cross axis, an aspect-ratio item's included (BuildSpaceForLayout,
