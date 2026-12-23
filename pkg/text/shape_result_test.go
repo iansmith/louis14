@@ -590,3 +590,34 @@ func TestShapeResultCopyKeepsVerticalOffsets(t *testing.T) {
 		t.Error("a copy or a view of a result with vertical offsets has none")
 	}
 }
+
+// The width is that of the positions, also when the advances of a run add up
+// to less than zero (ComputePositionData, shape_result.cc:2294 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, sets width_). No Blink case.
+func TestShapeResultEnsurePositionDataSetsWidth(t *testing.T) {
+	result := newShapeResult(0, 2, geometry.DirectionLTR)
+	for i, advance := range []float64{10, -2} {
+		result.insertRun(ShapeResultRun{StartIndex: i, NumCharacters: 1, Glyphs: []ShapeResultGlyph{{Glyph: 1, CharacterIndex: i, Advance: advance}}})
+	}
+	result.EnsurePositionData()
+	if result.Width != 8 {
+		t.Errorf("width %v, want 8", result.Width)
+	}
+}
+
+// Text copied to a result that has position data gets its own. No Blink case.
+func TestShapeResultCopyRangeAfterPositionData(t *testing.T) {
+	const text = "Hello world"
+	for _, direction := range bothDirections {
+		whole := shapeText(latinFont(), text, direction, 0, -1)
+		target := newShapeResult(0, 0, direction)
+		whole.CopyRange(0, 5, target)
+		target.EnsurePositionData()
+		whole.CopyRange(5, len(text), target)
+		target.EnsurePositionData()
+		whole.EnsurePositionData()
+		if !slices.Equal(target.characterPosition, whole.characterPosition) {
+			t.Errorf("direction %v: position data of %d characters differs from that of the whole", direction, len(target.characterPosition))
+		}
+	}
+}

@@ -3,6 +3,7 @@ package text
 import (
 	"math"
 	"reflect"
+	"slices"
 	"testing"
 
 	"louis14/pkg/geometry"
@@ -32,9 +33,18 @@ func checkView(t *testing.T, view *ShapeResultView, want *ShapeResult, start int
 	}
 	created := view.CreateShapeResult()
 	checkConsistency(t, created)
-	if got, want := visualGlyphs(created), visualGlyphs(want); !reflect.DeepEqual(got, want) {
-		t.Errorf("CreateShapeResult: glyphs %v, want %v", got, want)
+	if got, want := allGlyphs(created), allGlyphs(want); created.StartIndex() != start || !slices.Equal(got, want) {
+		t.Errorf("CreateShapeResult: from %d, glyphs %+v, want from %d, %+v", created.StartIndex(), got, start, want)
 	}
+}
+
+// allGlyphs is the glyphs of the result from left to right, with their
+// offsets and break data.
+func allGlyphs(r *ShapeResult) (glyphs []ShapeResultGlyph) {
+	for i := range r.Runs {
+		glyphs = append(glyphs, r.visualRun(i).Glyphs...)
+	}
+	return glyphs
 }
 
 // LatinSingleView and ArabicSingleView.
@@ -163,19 +173,46 @@ func TestShapeResultViewComposite(t *testing.T) {
 }
 
 // A right-to-left view of two segments has the first segment's glyphs on the
-// right. Its characters are numbered from the last segment on, as in Blink
-// (ShapeResultView::CreateViewsForResult, shape_result_view.cc:194-345 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), so there is no ShapeResult to
-// compare with. No Blink case.
+// right, and its characters are numbered from the first segment on: the view
+// of all the text in two segments is as the text's result. No Blink case.
 func TestShapeResultViewCompositeRightToLeft(t *testing.T) {
 	const hebrew = "\u05D0\u05D1 \u05D2\u05D3"
 	result := shapeText(latinFont(), hebrew, geometry.DirectionRTL, 0, -1)
 	view := NewShapeResultView(ShapeResultViewSegment{result, 0, 5}, ShapeResultViewSegment{result, 5, len(hebrew)})
-	if got, want := visualGlyphs(view), visualGlyphs(result); !reflect.DeepEqual(got, want) {
-		t.Errorf("glyphs %v, want %v", got, want)
+	checkView(t, view, result, 0)
+}
+
+// A view of a view of two segments, the second of which starts further on in
+// its run than in the view, has the glyphs of both. No Blink case.
+func TestShapeResultViewOfCompositeView(t *testing.T) {
+	for _, direction := range bothDirections {
+		result1 := shapeText(latinFont(), "abcdefgh", direction, 0, -1)
+		result2 := shapeText(latinFont(), "12345678901234567890", direction, 0, -1)
+		want := newShapeResult(0, 0, direction)
+		result1.CopyRange(0, 3, want)
+		result2.CopyRange(10, 15, want)
+		view := NewShapeResultView(ShapeResultViewSegment{result1, 0, 3}, ShapeResultViewSegment{result2, 10, 15})
+		checkView(t, view, want, 0)
+		checkView(t, NewShapeResultView(ShapeResultViewSegment{view, 0, 8}), want, 0)
+		checkView(t, NewShapeResultView(ShapeResultViewSegment{view, 2, 6}), want.SubRange(2, 6), 2)
 	}
-	if view.NumCharacters() != len(hebrew) || !nearlyEqual(view.Width(), result.Width) {
-		t.Errorf("%d characters, width %v, want %d and %v", view.NumCharacters(), view.Width(), len(hebrew), result.Width)
+}
+
+// The result made of a view of the inside of a ligature has no glyph and is
+// not safe to break before, as the SubRange. No Blink case.
+func TestShapeResultViewInsideLigature(t *testing.T) {
+	const text = "ffi"
+	result := shapeText(ligatureFont(), text, geometry.DirectionLTR, 0, -1)
+	if result.NumGlyphs() != 1 {
+		t.Fatalf("%d glyphs for %q, want a ligature", result.NumGlyphs(), text)
+	}
+	view := NewShapeResultView(ShapeResultViewSegment{result, 1, 3})
+	created := view.CreateShapeResult()
+	if created.NumCharacters() != 2 || len(created.Runs) != 0 {
+		t.Fatalf("%d characters in %d runs, want 2 and none", created.NumCharacters(), len(created.Runs))
+	}
+	if created.IsStartSafeToBreak() {
+		t.Error("the inside of a ligature is safe to break before")
 	}
 }
 
