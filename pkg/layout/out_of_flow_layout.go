@@ -475,8 +475,9 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 	autoInlineStart, autoInlineEnd, autoBlockStart, autoBlockEnd :=
 		PhysicalAutoMarginsToLogical(rawMargin, wdm)
 
-	// Child's border+padding in the CB's directions.
-	childGeom := NodeFragmentGeometry(child, childStyle, childWDM)
+	// Child's border+padding in the CB's directions. Percentage padding
+	// resolves against the containing block's inline size.
+	childGeom := NodeFragmentGeometry(child, childStyle, childWDM, cbInline)
 	parallel := wdm.IsVertical() == childWDM.IsVertical()
 	var childBPInline, childBPBlock float64
 	if parallel {
@@ -734,7 +735,10 @@ func oofAutoSizeBehavior(position ItemPosition, hasAutoInset, keepsOwnSize bool)
 // (content-based) sizing and therefore should not stretch to fill the IMCB
 // when both insets are specified. Tables follow CSS 2 §17.5 table sizing,
 // independent of the inset-based stretch-fit rule for block-level non-replaced
-// elements. Mirrors Blink's node.IsTable() gates on `normal` stretch.
+// elements. Mirrors the node.IsTable() test of Blink's auto_size_behavior
+// (out_of_flow_layout_part.cc:2471 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2601 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func isNonStretchableDisplay(style *css.Style) bool {
 	return isTableDisplay(style.GetDisplay())
 }
