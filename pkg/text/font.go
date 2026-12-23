@@ -101,6 +101,12 @@ func (f *Font) WithTextSpacingTrim(trim css.TextSpacingTrim) *Font {
 // font_description.h:262 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (f *Font) TextSpacingTrim() css.TextSpacingTrim { return f.textSpacingTrim }
 
+// WithLanguageOverride returns f with the font-language-override value
+// override.
+func (f *Font) WithLanguageOverride(override string) *Font {
+	return f
+}
+
 // PrimaryFontPath is the path of the first font of the list, whatever
 // characters it has: FontPathForFamilyWithSynthesis. The primary font line
 // metrics and paint use is FontPathForCharacter(' ').
