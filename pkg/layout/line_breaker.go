@@ -97,8 +97,8 @@ type InlineItemResult struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
 	hyphenInlineSize float64
 	// carriesBreak is whether the line may break after this close tag,
-	// out-of-flow box or ruby column with an empty base, which carries the opportunity of the result before it,
-	// once resultCanBreakAfter has looked.
+	// out-of-flow box or ruby column with an empty base, which carries the
+	// opportunity of the result before it, once resultCanBreakAfter has looked.
 	carriesBreak carriedBreak
 	// RubyColumn is non-nil when this result is a ruby column produced
 	// by LineBreaker.handleRuby. Mirrors Blink's
