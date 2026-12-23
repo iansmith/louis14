@@ -312,6 +312,19 @@ func TestHarfBuzzDirection(t *testing.T) {
 	}
 }
 
+// In a text with a right-to-left run a left-to-right run is shaped from left
+// to right whatever its script: here digits, whose script is that of the
+// Hebrew before them. No Blink case.
+func TestShapeDirectionRunsOfMixedText(t *testing.T) {
+	const hebrew, digits = "\u05D0 ", "1(2)7"
+	const text = hebrew + digits
+	runs := []DirectionRun{{End: len(hebrew), RTL: true}, {Start: len(hebrew), End: len(text)}}
+	got := latinFont().Shape(text, runs, testFontSize, nil).SubRange(len(hebrew), len(text))
+	if want := shapeText(latinFont(), digits, geometry.DirectionLTR, 0, -1); !reflect.DeepEqual(visualGlyphs(got), visualGlyphs(want)) {
+		t.Errorf("glyphs %v, want %v", visualGlyphs(got), visualGlyphs(want))
+	}
+}
+
 // SplitUntilNextCaseChange. No Blink case.
 func TestSplitUntilNextCaseChange(t *testing.T) {
 	const text = "xxabCDe"

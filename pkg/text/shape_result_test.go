@@ -621,3 +621,24 @@ func TestShapeResultCopyRangeAfterPositionData(t *testing.T) {
 		}
 	}
 }
+
+// A range is limited to the text of the result, also when that does not start
+// at 0, and one outside of it is empty. No Blink case.
+func TestShapeResultRangeLimitedToText(t *testing.T) {
+	const text = "hello world"
+	for _, direction := range bothDirections {
+		result := shapeText(latinFont(), text, direction, 2, 8)
+		for _, tc := range []struct{ start, end, wantStart, wantEnd int }{
+			{0, 11, 2, 8}, {0, 4, 2, 4}, {5, 11, 5, 8}, {9, 11, 9, 9}, {0, 1, 2, 2},
+		} {
+			sub := result.SubRange(tc.start, tc.end)
+			if sub.StartIndex() != tc.wantStart {
+				t.Errorf("direction %v: SubRange %d-%d starts at %d, want %d", direction, tc.start, tc.end, sub.StartIndex(), tc.wantStart)
+			}
+			checkCopyOf(t, sub, result, tc.wantStart, tc.wantEnd)
+			checkView(t, NewShapeResultView(ShapeResultViewSegment{result, tc.start, tc.end}), sub, tc.wantStart)
+		}
+		view := NewShapeResultView(ShapeResultViewSegment{result, 3, 5}, ShapeResultViewSegment{result, 9, 11})
+		checkView(t, view, result.SubRange(3, 5), 3)
+	}
+}
