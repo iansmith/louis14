@@ -320,6 +320,14 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			again("div", function(e) { e.setAttribute("tabindex", "0"); });`},
 		{"already focused, after an element that is not focusable", `<p id="other">x</p>` + page, `
 			id("target").focus(); window.scrollTo(0, 0); id("other").focus(); id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"already focused, after a blur() of the element that is not focusable", betweenFillers(`<a id="target" href="#">x</a><p id="other">x</p>`), `
+			id("target").focus(); id("other").focus(); id("other").blur(); reset(); id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"focused again after a blur()", betweenFillers(`<a id="target" href="#">x</a><p id="other">x</p>`), `
+			id("target").focus(); id("other").focus(); id("target").blur(); reset();` + centered},
+		{"focused again after an iframe", `<iframe id="frame"></iframe>` + betweenFillers(`<a id="target" href="#">x</a>`), `
+			id("target").focus(); id("frame").focus(); check(document.activeElement, id("frame"), "focused"); reset();` + centered},
+		{"area of an image", `<img usemap="#map" width="50" height="50">` + betweenFillers(`<map name="map"><area id="target" href="#"></map>`), `
+			id("target").focus(); check(offsets(), "0,0", "offset"); check(document.activeElement, id("target"), "focused");`},
 		{"an element that is not focusable", viewTarget("", ""), `id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"a scroller around it", `<div id="inner" style="overflow: hidden; height: 100px"><div style="height: 500px"></div>
 <div id="target" tabindex="0" style="height: 20px"></div><div style="height: 500px"></div></div>`, `
@@ -358,6 +366,160 @@ func TestFocusScrollsIntoView(t *testing.T) {
 		{"editable element, preventScroll", betweenFillers(`<div id="target" contenteditable style="height: 30px"></div>`), `
 			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");`},
 	})
+}
+
+// focus() leaves the focus and the scroll offsets alone when the element is
+// not focusable, and focuses what stands in for a <label> or a shadow host
+// (Element::Focus, IsFocusable, IsFocusableStyle and GetFocusableArea,
+// core/dom/element.cc:8304, :8853, :1048 and :8216 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :8727, :9287, :1002 and :8629 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; HTMLLabelElement::Focus,
+// core/html/forms/html_label_element.cc:334). #t, below
+// the view, is focused while #before has the focus; want is the id of what then
+// has it (host>element in a shadow tree) and whether the page scrolled. All
+// values are Chrome 159's.
+func TestFocusChecksFocusability(t *testing.T) {
+	const (
+		refused = "before still"
+		focused = "t scrolled"
+		still   = "t still"
+		image   = `<img usemap="#m" width="50" height="50">`
+		area    = `<map name="m"><area id="t" href="#"></map>`
+		tall    = `<p style="height: 500px">x</p>`
+		wide    = `<p style="width: 500px; margin: 0">x</p>`
+		listen  = `id("t").addEventListener("focus", function() {});`
+	)
+	scroller := func(overflow, content string) string {
+		return `<div id="t" style="width: 50px; height: 50px; overflow: ` + overflow + `">` + content + `</div>`
+	}
+	shadow := func(host, options, content string) string {
+		return host + `.attachShadow({mode: "open"` + options + `}).innerHTML = '` + content + `';`
+	}
+	const delegates, inner = `, delegatesFocus: true`, `id("t").shadowRoot.getElementById`
+
+	var cases []scrollIntoViewCase
+	for _, tc := range []struct{ html, script, want string }{
+		// Element::SupportsFocus and its overrides.
+		{`<div id="t">x</div>`, "", refused},
+		{`<div id="t">x</div>`, listen, refused},
+		{`<div id="t" tabindex="2147483647">x</div>`, "", focused},
+		{`<div id="t" tabindex="99999999999">x</div>`, "", refused},
+		{`<dialog id="t" open>x</dialog>`, "", focused},
+		{`<dialog id="t">x</dialog>`, "", refused},
+		{`<select size="3"><option id="t" tabindex="0">x</select>`, "", focused},
+		{`<select><option id="t" tabindex="0">x</select>`, "", refused},
+		{`<iframe id="t" tabindex="-1"></iframe>`, "", still},
+		{`<iframe id="t" style="visibility: hidden"></iframe>`, "", refused},
+
+		// Element::IsFocusableStyle.
+		{`<button id="t" style="display: contents">x</button>`, "", refused},
+		{`<button id="t" style="visibility: hidden">x</button>`, "", refused},
+		{`<div style="visibility: hidden"><button id="t" style="visibility: visible">x</button></div>`, "", focused},
+		{`<div inert><p><button id="t">x</button></p></div>`, "", refused},
+		{`<input id="t" type="hidden" tabindex="0">`, "", refused},
+
+		// As it is before :focus matches.
+		{`<style>a:not(:focus) { display: none }</style><a id="t" href="#">x</a>`, "", refused},
+		{`<style>a { visibility: hidden } a:focus { visibility: visible }</style><a id="t" href="#">x</a>`, "", refused},
+		{`<style>a:focus { display: none }</style><a id="t" href="#">x</a>`, "", still},
+		{`<style>a:focus { position: absolute; top: 0 }</style><a id="t" href="#">x</a>`, "", still},
+
+		// In a <canvas> the style is enough.
+		{`<canvas><button id="t">x</button></canvas>`, "", still},
+		{`<canvas><p><i id="t" tabindex="0">x</i></p></canvas>`, "", still},
+		{`<canvas><iframe id="t"></iframe></canvas>`, "", still},
+		{`<canvas><svg><rect id="t" tabindex="0"/></svg></canvas>`, "", still},
+		{`<canvas><button id="t" style="visibility: hidden">x</button></canvas>`, "", refused},
+		{`<canvas><button id="t" inert>x</button></canvas>`, "", refused},
+		{`<canvas><b id="t" tabindex="0" style="display: contents">x</b></canvas>`, "", refused},
+		{`<canvas><div style="display: none"><button id="t">x</button></div></canvas>`, "", refused},
+		{`<canvas style="display: none"><button id="t">x</button></canvas>`, "", refused},
+		{`<canvas style="visibility: hidden"><button id="t" style="visibility: visible">x</button></canvas>`, "", refused},
+		{`<canvas>` + scroller("auto", tall) + `</canvas>`, "", refused},
+
+		// HTMLMediaElement needs no style.
+		{`<video id="t"></video>`, "", refused},
+		{`<video id="t" controls inert></video>`, "", focused},
+		{`<video id="t" controls style="visibility: hidden"></video>`, "", focused},
+		{`<video id="t" tabindex="0" style="display: none"></video>`, "", still},
+		{`<video><button id="t">x</button></video>`, "", refused},
+
+		// HTMLPlugInElement: one showing a document, or as any other element.
+		{`<object id="t"></object>`, "", still},
+		{`<object id="t">fallback</object>`, "", refused},
+		{`<object id="t" type="image/png" data="x.png"></object>`, "", refused},
+		{`<object id="t" type="application/x-foo" data="x.foo"></object>`, "", refused},
+		{`<embed id="t">`, "", refused},
+		{`<embed id="t" src="x.png">`, "", refused},
+		{`<embed id="t" type="application/x-foo" src="x.foo">`, "", refused},
+
+		// CanBeKeyboardFocusableScroller.
+		{scroller("auto", tall), "", focused},
+		{scroller("hidden auto", tall), "", focused},
+		{scroller("scroll", wide), "", focused},
+		{scroller("auto", tall+`<button>x</button>`), "", focused},
+		{scroller("auto", "x"), "", refused},
+		{scroller("hidden", tall), "", refused},
+		{scroller("auto hidden", tall), "", refused},
+		{`<fieldset id="t" style="height: 50px; overflow: auto">` + tall + `</fieldset>`, "", refused},
+		{`<div inert>` + scroller("auto", tall) + `</div>`, "", refused},
+
+		// SVG: rendered graphics elements, which a listener makes focusable.
+		{`<svg><rect id="t" tabindex="0" width="50" height="50"/></svg>`, "", focused},
+		{`<svg><rect id="t" width="50" height="50"/></svg>`, "", refused},
+		{`<svg><rect id="t" width="50" height="50"/></svg>`, listen, focused},
+		{`<svg><rect id="t" width="50" height="50" onfocus="1"/></svg>`, "", focused},
+		{`<svg><rect id="t" width="50" height="50"/></svg>`, `id("t").addEventListener("click", function() {});`, refused},
+		{`<svg><defs><rect id="t" tabindex="0" width="50" height="50"/></defs></svg>`, listen, refused},
+		{`<svg><symbol><a id="t" href="#">x</a></symbol></svg>`, "", refused},
+		{`<svg><marker><g><rect id="t" tabindex="0"/></g></marker></svg>`, "", refused},
+		{`<svg><title id="t" tabindex="0">x</title></svg>`, "", refused},
+
+		// HTMLAreaElement: as the image of its map, which is scrolled into view.
+		{image + area, "", focused},
+		{image + `<map id="m" style="display: none"><p><area id="t" tabindex="0" inert></p></map>`, "", focused},
+		{image + `<map name="m"><area id="t" href="#" tabindex="-1"></map>`, "", refused},
+		{image + `<map name="m"><area id="t"></map>`, "", refused},
+		{image + `<map name="M"><area id="t" href="#"></map>`, "", refused},
+		{image + `<map name="m"><map name="n"><area id="t" href="#"></map></map>`, "", refused},
+		{`<img usemap="m" width="50" height="50">` + area, "", refused},
+		{`<img usemap="#m" width="50" height="50" style="visibility: hidden">` + area, "", refused},
+		{`<img usemap="#m" width="50" height="50" inert>` + area, "", refused},
+		{`<img usemap="#m" style="display: none">` + image + area, "", refused},
+		{area, "", refused},
+		{`<area id="t" href="#">`, "", refused},
+
+		// HTMLLabelElement::Focus.
+		{`<label id="t" for="c">x</label><input id="c">`, "", "c scrolled"},
+		{`<label id="t" for="c" style="display: none">x</label><input id="c">`, "", "c scrolled"},
+		{`<label id="t"><input type="hidden"><input id="c"></label>`, "", "c scrolled"},
+		{`<label id="t" tabindex="0" for="c">x</label><input id="c">`, "", focused},
+		{`<label id="t" for="c"><input></label><div id="c" tabindex="0">x</div>`, "", refused},
+		{`<label id="t" for="c">x</label><input id="c" disabled>`, "", refused},
+		{`<label id="t">x</label>`, "", refused},
+
+		// Element::GetFocusableArea.
+		{`<div id="t" tabindex="0"></div>`, shadow(`id("t")`, delegates, `<b>x</b><input id="c"><input id="d">`), "t>c scrolled"},
+		{`<div id="t"></div>`, shadow(`id("t")`, delegates, `<input id="c"><input id="d" autofocus disabled><input id="e" autofocus>`), "t>e scrolled"},
+		{`<div id="t"></div>`, shadow(`id("t")`, delegates, `<label><input id="c"></label>`), "t>c scrolled"},
+		{`<div id="t" style="display: contents"></div>`, shadow(`id("t")`, delegates, `<iframe id="c"></iframe>`), "t>c still"},
+		{`<div id="t"></div>`, shadow(`id("t")`, delegates, `<div id="n"></div>`) + shadow(inner+`("n")`, delegates, `<input id="c">`), "t>n>c scrolled"},
+		{`<div id="t"></div>`, shadow(`id("t")`, delegates, `<input id="c"><input id="d">`) +
+			inner + `("d").focus({preventScroll: true});`, "t>d still"},
+		{`<div id="t" tabindex="0"><button>x</button></div>`, shadow(`id("t")`, delegates, `<slot></slot>`), refused},
+		{`<div id="t"></div>`, shadow(`id("t")`, "", `<input id="c">`), refused},
+		{`<div id="t" tabindex="0"></div>`, shadow(`id("t")`, "", `<input id="c">`), focused},
+	} {
+		cases = append(cases, scrollIntoViewCase{tc.html + tc.script, `<button id="before">x</button>` + betweenFillers(tc.html), `
+			id("before").focus();` + tc.script + `
+			id("t").focus();
+			var focused = document.activeElement, ids = focused.id;
+			while (focused.shadowRoot && focused.shadowRoot.activeElement) {
+				focused = focused.shadowRoot.activeElement; ids += ">" + focused.id;
+			}
+			check(ids + (window.scrollY > 0 ? " scrolled" : " still"), "` + tc.want + `", "focus()");`})
+	}
+	runScrollIntoViewCases(t, cases)
 }
 
 // An inline element without content has a place too (LayoutInline::
