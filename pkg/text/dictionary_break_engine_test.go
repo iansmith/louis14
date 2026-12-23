@@ -193,6 +193,23 @@ func TestDictionaryLineBreaksShortRun(t *testing.T) {
 	}
 }
 
+// The dictionaries see only the text from the iterator's start offset, as
+// ICU sees only what Blink hands it (text_break_iterator.h:237-240 @
+// a9f50e52): มา three times is divided, but the two left after the first are
+// a run too short to divide. Blink's LineBreaker sets the offset to the start
+// of each line (line_breaker.cc:550 @ a9f50e52); louis14's does not yet.
+func TestDictionaryLineBreaksFromStartOffset(t *testing.T) {
+	const text = "มามามา"
+	it := NewLazyLineBreakIterator(text, "th", LineBreakNormal)
+	// From the start of the text; SetStartOffset must drop these breaks.
+	checkIteratorLineBreaks(t, it, text, "มา•มา•มา")
+	at := len("มา")
+	it.SetStartOffset(at)
+	if got := it.NextBreakOpportunity(at); got != len(text) {
+		t.Errorf("NextBreakOpportunity after the start offset = %d, want the end of the text, %d", got, len(text))
+	}
+}
+
 // No line breaks before a combining mark, whatever the dictionary says, in
 // text that is no word of it either (fMarkSet, dictbe.cpp:360-365 @
 // d578f2e8), nor between a run of a script and a mark of another. break-all

@@ -483,7 +483,8 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		// characters of the others.
 		return notoSansCJKPath(dir, bold)
 	// A family for each script: those fontconfig finds for the script on the
-	// wpt.fyi runners, which have fonts-noto (see fallbackFonts).
+	// wpt.fyi runners, which have fonts-noto (see fallbackFonts). Some
+	// have no row there yet: these names still find them.
 	case "noto kufi arabic":
 		return notoPath(dir, "KufiArabic", ".ttf", bold)
 	case "noto sans devanagari":

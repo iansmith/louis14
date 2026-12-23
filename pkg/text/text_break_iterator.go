@@ -361,8 +361,8 @@ func NewLazyLineBreakIterator(text, locale string, breakType LineBreakType) *Laz
 func (it *LazyLineBreakIterator) StartOffset() int { return it.startOffset }
 
 // SetStartOffset makes the iterator disregard the text before offset: no
-// rule looks back past it. It also bounds the text the UAX #14 rules are
-// run over, which is all of it from the start offset.
+// rule looks back past it. It also bounds the text the UAX #14 rules and the
+// dictionaries are run over, which is all of it from the start offset.
 func (it *LazyLineBreakIterator) SetStartOffset(offset int) {
 	if offset < 0 || offset > len(it.text) {
 		panic("text: LazyLineBreakIterator start offset out of range")
