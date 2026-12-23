@@ -824,6 +824,12 @@ func applyLineBreakSetRules(runes []rune, sets []lineBreakSet, rules lineBreakRu
 			breakBefore[i] = true
 		case rules&lineBreakIdeographHyphen != 0 && class == lineBreakHH && isIdeograph(before):
 			breakBefore[i] = true
+		// ^($HY | $HH) $CM* ($ALPlus | $HL) (:319) applies wherever a match can
+		// start, so a hyphen that follows a break keeps the letter after it.
+		case rules&lineBreakIdeographHyphen != 0 && last == lineBreakHH && breakBefore[before] &&
+			slices.Contains([]lineBreakClass{lineBreakAL, lineBreakAI, lineBreakSG, lineBreakXX,
+				lineBreakSA, lineBreakHL}, class):
+			breakBefore[i] = false
 		// $PR $CM* ($ID | $EB | $EM) and ($ID | $EB | $EM) $CM* $PO
 		// (:372-373) do not keep what only stands as ID.
 		case last == lineBreakPR && standsAsIdeograph(i),
