@@ -277,8 +277,9 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	// namespace (Document::createElementNS, core/dom/document.cc @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a script-built SVG
 	// element is styled as a parsed one is. A qualified name "p:l" gives the
-	// prefix p and local name l, a prefix needing a namespace
-	// (Document::CreateQualifiedName, same file). Names are lowercased,
+	// prefix p and local name l, and the namespace must suit them
+	// (Document::CreateQualifiedName, document.cc:1462 @ a9f50e52, :1556 @
+	// feb46ee8). Names are lowercased,
 	// element identity in the renderer being by lowercase tag name
 	// (matching the tokenizer).
 	docObj.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
@@ -286,11 +287,12 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 			panic(vm.NewTypeError("Failed to execute 'createElementNS' on 'Document': 2 arguments required"))
 		}
 		ns := nullableString(call.Arguments[0])
-		qname := strings.ToLower(call.Arguments[1].String())
+		qname := call.Arguments[1].String()
 		prefix, local := html.SplitQualifiedName(qname)
-		if prefix != "" && ns == "" {
-			ctx.throwNamedError("NamespaceError", "Failed to execute 'createElementNS' on 'Document': The namespace URI provided ('') is not valid for the qualified name provided ('"+qname+"').")
+		if !html.HasValidNamespaceForElements(prefix, local, ns) {
+			ctx.throwNamedError("NamespaceError", "Failed to execute 'createElementNS' on 'Document': The namespace URI provided ('"+ns+"') is not valid for the qualified name provided ('"+qname+"').")
 		}
+		prefix, local = strings.ToLower(prefix), strings.ToLower(local)
 		if ns == html.XHTMLNamespaceURI {
 			element := newElement(local)
 			if prefix != "" {

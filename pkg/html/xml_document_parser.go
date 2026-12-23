@@ -3,7 +3,8 @@ package html
 import "slices"
 
 // The XML side of element creation, mirroring Blink's XMLDocumentParser
-// (core/xml/parser/xml_document_parser.cc). louis14 has no XML tree builder,
+// (core/xml/parser/xml_document_parser.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has no XML tree builder,
 // so Parser calls these in XML mode.
 
 // startElementNs names node, whose TagName is still the qualified name of its

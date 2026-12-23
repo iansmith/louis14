@@ -126,7 +126,8 @@ type Node struct {
 	namespaceURI string
 
 	// prefix is the element's namespace prefix, "" when it has none; TagName
-	// is the local name. Mirrors Blink Element::tag_name_'s prefix.
+	// is the local name. Mirrors the prefix of Blink's Element::tag_name_
+	// (core/dom/element.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	prefix string
 
 	// xmlnsDeclarations is true on an element the XML parser made, whose
@@ -257,7 +258,9 @@ func (n *Node) SetPrefix(prefix string) {
 }
 
 // QualifiedName is the element's local name after its prefix and a colon,
-// if it has one (QualifiedName::ToString; what Element::tagName builds on).
+// if it has one (Element::nodeName, core/dom/element.cc:4191 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4275 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *Node) QualifiedName() string {
 	return joinQualifiedName(n.prefix, n.TagName)
 }
@@ -277,6 +280,24 @@ func SplitQualifiedName(name string) (prefix, local string) {
 		return "", name
 	}
 	return prefix, local
+}
+
+// HasValidNamespaceForElements reports whether createElementNS may make an
+// element with this prefix and local name in namespace, "" for none: a prefix
+// needs a namespace, and the reserved prefixes xml and xmlns and the XMLNS
+// namespace go only with each other (Document::HasValidNamespaceForElements,
+// core/dom/document.cc:1778 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1885
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func HasValidNamespaceForElements(prefix, local, namespace string) bool {
+	switch {
+	case prefix != "" && namespace == "":
+		return false
+	case prefix == "xml" && namespace != xmlNamespaceURI:
+		return false
+	case prefix == xmlnsAttribute || prefix == "" && local == xmlnsAttribute:
+		return namespace == xmlnsNamespaceURI
+	}
+	return namespace != xmlnsNamespaceURI
 }
 
 // ScrollOffset is a scroll offset in CSSOM View coordinates: how far the

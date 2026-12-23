@@ -9,7 +9,8 @@ import (
 
 // TestOfTypeSelectorsCompareExpandedNames: an element's type is its local
 // name and namespace, never its prefix (NthIndexData::NthOfTypeIndex,
-// core/dom/nth_index_cache.cc; WPT selectors/of-type-selectors.xhtml).
+// core/dom/nth_index_cache.cc:316 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// WPT selectors/of-type-selectors.xhtml).
 func TestOfTypeSelectorsCompareExpandedNames(t *testing.T) {
 	doc, err := html.ParseDocument(`<div xmlns="http://www.w3.org/1999/xhtml" xmlns:html="http://www.w3.org/1999/xhtml"><p>0</p><p>1</p><html:p>2</html:p><p xmlns="http://www.example.com/ns">3</p><p xmlns="">4</p></div>`,
 		"application/xhtml+xml", nil, nil)

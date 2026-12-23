@@ -27,7 +27,8 @@ func elementByID(t *testing.T, root *Node, id string) *Node {
 
 // An XML element's namespace is the one its prefix, or the default namespace,
 // is declared as in scope; its local name is the name after the prefix
-// (XMLDocumentParser::StartElementNs, core/xml/parser/xml_document_parser.cc).
+// (XMLDocumentParser::StartElementNs, core/xml/parser/xml_document_parser.cc:1070
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestXMLElementNamespaces(t *testing.T) {
 	doc := parseXHTML(t, `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:html="http://www.w3.org/1999/xhtml">
 <body>
@@ -98,7 +99,8 @@ func TestHTMLDocumentIgnoresXMLNS(t *testing.T) {
 // A prefixed XHTML script or style is that element, and a script or link in
 // a foreign namespace is not (Blink creates HTMLScriptElement,
 // HTMLStyleElement and HTMLLinkElement from the qualified name's local name
-// and namespace).
+// and namespace: Document::CreateRawElement, core/dom/document.cc:1295 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestXMLScriptAndStyleByNamespace(t *testing.T) {
 	doc, err := ParseDocument(`<html xmlns="http://www.w3.org/1999/xhtml" xmlns:h="http://www.w3.org/1999/xhtml">
 <head>
@@ -141,7 +143,8 @@ func TestPrefixedElementCloneAndSerialize(t *testing.T) {
 
 // XMLSerializer keeps a prefix the context namespace does not already give
 // the element (MarkupAccumulator::AppendStartTagOpen,
-// core/editing/serializers/markup_accumulator.cc).
+// core/editing/serializers/markup_accumulator.cc:286 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSerializeXMLPrefixedElements(t *testing.T) {
 	doc := parseXHTML(t, `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:h="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg"><body id="body"><h:p>a</h:p><s:rect id="rect"/></body></html>`)
 	const (

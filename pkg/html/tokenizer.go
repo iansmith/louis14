@@ -197,7 +197,8 @@ func (t *Tokenizer) readTag() (Token, error) {
 func (t *Tokenizer) readTagName() string {
 	start := t.pos
 	// An XML name may be prefixed; louis14's HTML tokenizer ends a tag name
-	// at a colon (a divergence: Blink's keeps it in the name).
+	// at a colon (a divergence: Blink's keeps it in the name,
+	// html_tokenizer.cc:403 @ a9f50e52, :399 @ feb46ee8).
 	for t.pos < len(t.input) && (isTagNameChar(t.input[t.pos]) || t.xml && t.input[t.pos] == ':') {
 		t.pos++
 	}

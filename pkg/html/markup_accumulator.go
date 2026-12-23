@@ -7,10 +7,12 @@ import (
 )
 
 // Namespace URIs of the attribute prefixes the parser's "adjust foreign
-// attributes" step binds (xlink_names and xml_names kNamespaceURI).
+// attributes" step binds (xlink_names and xml_names kNamespaceURI), and of
+// namespace declarations (xmlns_names kNamespaceURI).
 const (
 	XLinkNamespaceURI = "http://www.w3.org/1999/xlink"
 	xmlNamespaceURI   = "http://www.w3.org/XML/1998/namespace"
+	xmlnsNamespaceURI = "http://www.w3.org/2000/xmlns/"
 )
 
 // xmlnsAttribute is the attribute that declares an element's default
@@ -58,8 +60,10 @@ type markupAccumulator struct {
 }
 
 // namespaceContext is what is in scope of the node being serialized
-// (MarkupAccumulator::NamespaceContext, markup_accumulator.cc:89-178). A
-// child gets a copy (PushNamespaces).
+// (MarkupAccumulator::NamespaceContext, markup_accumulator.cc:89-172 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :91-174 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A child gets a copy
+// (PushNamespaces).
 type namespaceContext struct {
 	// contextNamespace is the default namespace, "" for none.
 	contextNamespace string
@@ -90,7 +94,8 @@ func (c *namespaceContext) lookup(prefix string) (string, bool) {
 // preferredPrefix returns the prefix to write for namespace, preferred if it
 // can be, or "" when one has to be generated
 // (MarkupAccumulator::RetrievePreferredPrefixString,
-// markup_accumulator.cc:530-575).
+// markup_accumulator.cc:530-572 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :534-576 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c *namespaceContext) preferredPrefix(namespace, preferred string) string {
 	current, bound := c.lookup(preferred)
 	if preferred != "" && bound && current == namespace {
@@ -112,7 +117,8 @@ func (c *namespaceContext) preferredPrefix(namespace, preferred string) string {
 
 // serializeNodeWithNamespaces serializes node in context, its parent's
 // (MarkupAccumulator::SerializeNodesWithNamespaces,
-// markup_accumulator.cc:698-763).
+// markup_accumulator.cc:698-763 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :703-768 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (a *markupAccumulator) serializeNodeWithNamespaces(node *Node, context namespaceContext) {
 	switch node.Type {
 	case TextNode:
@@ -203,8 +209,8 @@ func (n *Node) declaresNamespaces() bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :289 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (a *markupAccumulator) appendStartTagOpen(element *Node, attrs []string, context *namespaceContext) (name string, ignoreNamespaceDefinitionAttribute bool) {
-	// RecordNamespaceInformation (:117-140): the element's xmlns:prefix
-	// declarations are in scope for it and its subtree, and its xmlns
+	// RecordNamespaceInformation (:116-134 @ a9f50e52, :118-136 @ feb46ee8):
+	// the element's xmlns:prefix declarations are in scope for it and its subtree, and its xmlns
 	// attribute is its local default namespace.
 	if element.declaresNamespaces() {
 		for _, attr := range attrs {
@@ -292,7 +298,8 @@ var xmlAttributeValueReplacer = strings.NewReplacer("\t", "&#9;", "\n", "&#10;",
 
 // generatePrefix binds to namespace a prefix not yet bound in context, ns1,
 // ns2, …, and returns it (MarkupAccumulator::GeneratePrefix,
-// markup_accumulator.cc:584-599).
+// markup_accumulator.cc:584-599 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :588-602 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (a *markupAccumulator) generatePrefix(context *namespaceContext, namespace string) string {
 	for {
 		a.prefixIndex++
