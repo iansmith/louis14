@@ -206,3 +206,66 @@ func TestInlineEdgesBesideFloats(t *testing.T) {
 		{"90px", "", `<ib 60></><M-8><ib 35></></>`, "90x12"},
 	})
 }
+
+// TestHyphenatedSpacesOverflow checks that text with hyphenation whose spaces
+// have no break opportunity in or right after them overflows the line instead
+// of hanging them (word_end in ShapingLineBreaker::Hyphenate, platform/fonts/
+// shaping/shaping_line_breaker.cc:142-170 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :145-175 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestHyphenatedSpacesOverflow(t *testing.T) {
+	const style = "hyphens:auto;white-space:pre-wrap"
+	checkLinePositions(t, []linePositionCase{
+		{"20px", style, `XXI<b>!Y</b>`, "20x10 |0:@0XX@30!Y"},
+		{"10px", style, `XX<b>I</b>!Y`, "10x10 |0:@0XX@30!Y"},
+		{"30px", style, `XX<b>II</b>! Y`, "30x20 |0:@0XX@40! |10:@0Y"},
+		{"30px", style, `XX<b>I</b> <b>I!Y</b>`, "30x20 |0:@0XX |10:@10!Y"},
+	})
+}
+
+// TestHyphenatedSpacesHang checks that spaces after a word that text with
+// hyphenation can break after hang, and end the line, also across inline boxes
+// and beside floats (HandleOverflow, core/layout/inline/line_breaker.cc:
+// 4069-4295 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4138-4364 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestHyphenatedSpacesHang(t *testing.T) {
+	const preWrap = "hyphens:auto;white-space:pre-wrap"
+	checkLinePositions(t, []linePositionCase{
+		{"10px", "hyphens:auto", `XXI<n> X</>`, "10x20 |0:@0XX |10:@0X"},
+		{"40px", "hyphens:auto", `XXI<n> X</>`, "40x20 |0:@0XX |10:@0X"},
+		{"10px", preWrap, `XX <n> X</>`, "10x20 |0:@0XX |10:@0X"},
+		{"35px", preWrap, `日日 <b> </b> X`, "35x20 |0:@0日日 |10:@0X"},
+		{"40px", preWrap, `日日<b> </b> <b> </b>X`, "40x20 |0:@0日日 |10:@0X"},
+		{"35px", preWrap, `XX<b> </b> IX`, "35x20 |0:@0XX |10:@10X"},
+		{"35px", preWrap + ";overflow-wrap:anywhere", `XX<b> </b> IX`, "35x20 |0:@0XX |10:@0X"},
+	})
+}
+
+// TestBreakAfterCloseTagBeforeSpace checks that a line can break between a
+// close tag and the space after it, but not before spaces that end it or that
+// start it (HandleCloseTag, core/layout/inline/line_breaker.cc:4046-4060 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4115-4129 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestBreakAfterCloseTagBeforeSpace(t *testing.T) {
+	const q = `<span style="float:left">q</>`
+	checkLinePositions(t, []linePositionCase{
+		{"45px", "hyphens:auto", `日日<b> X</b>` + q + `<b> </b>XX`, "45x20 |0:@0日日@30X |10:@0qXX"},
+		{"30px", "", `日日<b> </b><b> </b>`, "30x10 |0:@0日日"},
+		{"40px", "", `日日<b></b>  <b></b><b>  </b><b></b>`, "40x10 |0:@0日日"},
+		{"10px", "", `日日<b>  </b><b>  </b>I<b>  </b>I`, "10x20 |0:@0日 |10:@0日"},
+		{"30px", "", `<m>X YYX</>` + q + `<br>`, "30x20 |0:@5X |10:@0YYX |20:@0q"},
+		{"35px", "", `<b style="padding:0 4px">` + q + `</b> XY`, "35x10 |0:@0q@18XY"},
+		{"40px", "overflow-wrap:anywhere", `<b><b>XX</b></b><b style="margin:0 9px">` + q + ` XXX</b>`, "40x20 |0:@0qXX |10:@0XXX"},
+	})
+}
+
+// TestOverflowBeforeRubyColumn checks that a line whose content is too wide
+// already ends at an earlier opportunity when a ruby follows, and not before
+// the ruby (HandleOverflowIfNeeded in HandleRuby, core/layout/inline/
+// line_breaker.cc:3480 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3531 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestOverflowBeforeRubyColumn(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"30px", "word-break:break-all", `<span style="padding-right:10px">XX</><span style="padding-left:10px"> </><ruby>YYY<rt style="font-size:10px">ZZZ</rt></ruby>`, "30x40 |0:@0X |10:@0X |20:@0ZZZ |30:@0YYY"},
+	})
+}
