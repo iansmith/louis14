@@ -9,12 +9,6 @@ import "testing"
 // none and louis14's user-agent border does. Only the container's width is
 // checked: the control's own box still keeps a square ratio in louis14.
 func TestPercentageSizedToggleControlKeepsMinContentContribution(t *testing.T) {
-	containers := []struct{ name, style string }{
-		{"flex", "display:flex;width:min-content"},
-		{"block", "width:min-content"},
-		{"inline-block", "display:inline-block;width:min-content"},
-		{"float", "float:left;width:min-content"},
-	}
 	cases := []struct {
 		item  string
 		width float64
@@ -35,7 +29,7 @@ func TestPercentageSizedToggleControlKeepsMinContentContribution(t *testing.T) {
 	}
 	for _, kind := range []string{"checkbox", "radio"} {
 		for _, tc := range cases {
-			for _, c := range containers {
+			for _, c := range minContentContainers {
 				t.Run(kind+"/"+tc.item+"/"+c.name, func(t *testing.T) {
 					got := oofPageRects(t, ahemPage+`<div id=w style="`+c.style+`">`+
 						`<input type=`+kind+` style="margin:0;border:0;padding:0;`+tc.item+`"></div>`)
