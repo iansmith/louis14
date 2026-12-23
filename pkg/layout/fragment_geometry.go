@@ -340,7 +340,10 @@ func ResolveMargins(style *css.Style, wdm WritingDirectionMode, containingBlockI
 		return LogicalEdges{}
 	}
 
-	return ToLogicalEdges(physicalEdges(style.GetAllMarginsForWidth(containingBlockInlineSize)), wdm)
+	// A percentage of an indefinite inline-size is a percentage of zero
+	// (ComputePhysicalMargins, length_utils.h:465-481 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	return ToLogicalEdges(physicalEdges(style.GetAllMarginsForWidth(max(0, containingBlockInlineSize))), wdm)
 }
 
 // resolveInlineAutoMargins resolves a laid-out box's `auto` inline margins
