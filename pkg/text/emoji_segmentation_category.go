@@ -29,7 +29,10 @@ const (
 	emojiCategoryTagBase
 	emojiCategoryTagSequence
 	emojiCategoryTagTerm
-	// emojiCategoryNone: any other character. Blink's kMaxCategory.
+	// emojiCategoryNone: any other character. Mirrors
+	// EmojiSegmentationCategory::kMaxCategory
+	// (platform/text/emoji_segmentation_category.h:32 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	emojiCategoryNone
 )
 
@@ -68,9 +71,9 @@ func getEmojiSegmentationCategory(ch rune) emojiSegmentationCategory {
 		return emojiCategoryTagTerm
 	case unicode.Is(emojiModifierBase, ch):
 		return emojiCategoryEmojiModifierBase
-	case ch >= 0x1F3FB && ch <= 0x1F3FF: // Character::IsModifier
+	case isEmojiModifier(ch):
 		return emojiCategoryEmojiModifier
-	case ch >= 0x1F1E6 && ch <= 0x1F1FF: // Character::IsRegionalIndicator
+	case isRegionalIndicator(ch):
 		return emojiCategoryRegionalIndicator
 	case unicode.Is(emojiPresentation, ch):
 		return emojiCategoryEmojiEmojiPresentation
@@ -87,6 +90,18 @@ func getEmojiSegmentationCategory(ch rune) emojiSegmentationCategory {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func isEmojiKeycapBase(ch rune) bool {
 	return ch >= '0' && ch <= '9' || ch == '#' || ch == '*'
+}
+
+// isEmojiModifier mirrors IsModifier (platform/text/character.h:232-234 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isEmojiModifier(ch rune) bool {
+	return ch >= 0x1F3FB && ch <= 0x1F3FF
+}
+
+// isRegionalIndicator mirrors IsRegionalIndicator (platform/text/character.h:231
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func isRegionalIndicator(ch rune) bool {
+	return ch >= 0x1F1E6 && ch <= 0x1F1FF
 }
 
 // isEmojiTagSequence reports a tag digit or a tag small letter. Mirrors

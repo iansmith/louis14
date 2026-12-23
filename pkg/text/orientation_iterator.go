@@ -25,8 +25,9 @@ type OrientationIterator struct {
 	// emojiZWJVerticalOrientation is Blink's runtime feature
 	// EmojiZWJVerticalOrientation, enabled in feb46ee8: a zero width joiner,
 	// and an emoji it joins to another, stay in the run of the emoji before
-	// them. Temporary: only OrientationRuns turns it off, until the shaper cuts
-	// text with RunSegmenter.
+	// them. Without it Grapheme_Extend is also that of Go's Unicode version, by
+	// isGraphemeExtendedForLayout. Temporary: only OrientationRuns turns it off;
+	// remove both when the shaper cuts text with RunSegmenter.
 	emojiZWJVerticalOrientation bool
 }
 
@@ -69,13 +70,10 @@ func (it *OrientationIterator) Consume() (limit int, orientation RenderOrientati
 // ExtendsGraphemeCluster (platform/fonts/orientation_iterator.cc:20-34 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (it *OrientationIterator) extendsGraphemeCluster(r, clusterBase rune, afterZWJ bool) bool {
-	if isGraphemeExtended(r) {
-		return true
-	}
 	if !it.emojiZWJVerticalOrientation {
-		return false
+		return isGraphemeExtendedForLayout(r)
 	}
-	return r == zeroWidthJoiner ||
+	return isGraphemeExtended(r) || r == zeroWidthJoiner ||
 		afterZWJ && isExtendedPictographic(r) && isExtendedPictographic(clusterBase)
 }
 
@@ -86,7 +84,7 @@ type OrientationRun struct {
 }
 
 // OrientationRuns returns the runs of text, without Blink's
-// EmojiZWJVerticalOrientation: layout measures text by these runs, and the
+// EmojiZWJVerticalOrientation and by Go's Unicode version: layout measures text by these runs, and the
 // shaper must cut it at the same places first.
 func OrientationRuns(text string) []OrientationRun {
 	var runs []OrientationRun
@@ -109,11 +107,18 @@ func IsUprightInMixedVertical(r rune) bool {
 	return unicode.Is(uprightInMixedVertical, r)
 }
 
-// isGraphemeExtended reports the Unicode property Grapheme_Extend, which
-// UAX #44 derives from these three (Character::IsGraphemeExtended,
-// platform/text/character.h:193-196 @
+// isGraphemeExtended mirrors IsGraphemeExtended
+// (platform/text/character.h:211-214 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; 193-196 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isGraphemeExtended(r rune) bool {
+	return unicode.Is(graphemeExtend, r)
+}
+
+// isGraphemeExtendedForLayout reports the property Grapheme_Extend in the
+// Unicode version of Go, older than that of the tables here. UAX #44 derives
+// it from these three. Temporary: see emojiZWJVerticalOrientation.
+func isGraphemeExtendedForLayout(r rune) bool {
 	const first = 0x300 // no character before it has the property
 	return r >= first && unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
 }

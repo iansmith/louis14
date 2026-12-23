@@ -28,7 +28,9 @@ const (
 	maxBrackets = 32
 
 	// firstSurrogate bounds the characters of a unicodeBitSet. Mirrors
-	// ScriptData::kFirstSurrogate.
+	// ScriptData::kFirstSurrogate (platform/fonts/script_run_iterator.h:121 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; 118 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	firstSurrogate = 0xD800
 )
 
@@ -44,7 +46,9 @@ const (
 )
 
 // unicodeBitSet is a set of characters below firstSurrogate. Mirrors
-// ScriptData::UnicodeBitSet. A nil set is empty.
+// ScriptData::UnicodeBitSet (platform/fonts/script_run_iterator.h:122 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; 119 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A nil set is empty.
 type unicodeBitSet [firstSurrogate / 64]uint64
 
 func (s *unicodeBitSet) set(ch rune) { s[ch/64] |= 1 << (ch % 64) }
@@ -92,7 +96,9 @@ type icuScriptData struct {
 	bitsCache sync.Map // of language.Script to *unicodeBitSet
 }
 
-// icuScriptDataInstance mirrors IcuScriptData::Instance.
+// icuScriptDataInstance mirrors IcuScriptData::Instance
+// (platform/fonts/script_run_iterator.cc:228-232 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 var icuScriptDataInstance icuScriptData
 
 // scriptForOpenType returns the script of ch, with Hiragana for Katakana:
@@ -164,12 +170,14 @@ func (*icuScriptData) getScripts(ch rune, dst []language.Script) []language.Scri
 		}
 		// Ignore common.
 		dst = append(dst, extensions...)
-		preferFirstNotLatin(dst)
+		putPreferredFirst(dst, extensions)
 	case language.Inherited:
-		// Inherited, the preferred script, and then the others.
+		// Inherited, the preferred script, and then the others. The first
+		// extension leaves its place to inherited and goes to the end.
 		dst = append(dst, language.Inherited)
-		dst = append(dst, extensions...)
-		preferFirstNotLatin(dst[1:])
+		dst = append(dst, extensions[1:]...)
+		dst = append(dst, extensions[0])
+		putPreferredFirst(dst[1:], extensions)
 	default:
 		dst = append(dst, extensions...)
 		i := slices.Index(dst, primary)
@@ -182,15 +190,18 @@ func (*icuScriptData) getScripts(ch rune, dst []language.Script) []language.Scri
 	return dst
 }
 
-// preferFirstNotLatin puts the script with the lowest UScriptCode that is not
-// Latin in front of scripts, which are in the order of their codes: only a
-// leading Latin has to move. Stands for the loops of IcuScriptData::GetScripts
-// that swap a lower code to the front
-// (platform/fonts/script_run_iterator.cc:196-200, :212-216 @
+// putPreferredFirst swaps the preferred one of scripts to the front: the one
+// that comes first in order, which holds them in the order of ICU's
+// UScriptCode, but Latin only if it is the last to be looked at. Mirrors the
+// loops of IcuScriptData::GetScripts
+// (platform/fonts/script_run_iterator.cc:196-200, 212-216 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func preferFirstNotLatin(scripts []language.Script) {
-	if len(scripts) > 1 && scripts[0] == language.Latin {
-		scripts[0], scripts[1] = scripts[1], scripts[0]
+func putPreferredFirst(scripts, order []language.Script) {
+	for i := 1; i < len(scripts); i++ {
+		if scripts[0] == language.Latin ||
+			slices.Index(order, scripts[i]) < slices.Index(order, scripts[0]) {
+			scripts[0], scripts[i] = scripts[i], scripts[0]
+		}
 	}
 }
 

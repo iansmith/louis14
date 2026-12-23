@@ -80,6 +80,8 @@ import (
 		property(dir, "DerivedCombiningClass.txt", combiningClasses...))
 	writeRangeTable(&out, "changesWhenUppercased", "holds the characters with the property Changes_When_Uppercased",
 		property(dir, "DerivedCoreProperties.txt", "Changes_When_Uppercased"))
+	writeRangeTable(&out, "graphemeExtend", "holds the characters with the property Grapheme_Extend",
+		property(dir, "DerivedCoreProperties.txt", "Grapheme_Extend"))
 
 	source, err := format.Source(out.Bytes())
 	if err != nil {
