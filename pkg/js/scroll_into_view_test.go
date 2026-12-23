@@ -23,6 +23,9 @@ function near(got, want, what, within) {
 }
 `
 
+// bareViewStyle begins a page with no scrollbars and no body margin.
+const bareViewStyle = `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>`
+
 // scrollIntoViewCase is a page, laid out at 800x600 with no scrollbars and
 // no body margin, and the script that checks it.
 type scrollIntoViewCase struct{ name, page, script string }
@@ -31,7 +34,7 @@ func runScrollIntoViewCases(t *testing.T, cases []scrollIntoViewCase) {
 	t.Helper()
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			runWithLayout(t, `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>`+tc.page, scrollIntoViewPrelude+tc.script)
+			runWithLayout(t, bareViewStyle+tc.page, scrollIntoViewPrelude+tc.script)
 		})
 	}
 }
@@ -196,6 +199,10 @@ func TestScrollIntoViewTargets(t *testing.T) {
 			["input", "textarea", "img"].forEach(function(s) {
 				id(s).appendChild(document.createElement("b")).scrollIntoView(); check(offsets(), "0,0", "in " + s);
 			});`},
+		{"in a frame in an element that shows none of its contents", betweenFillers(`<canvas><iframe id="frame" srcdoc="<button>x</button>"></iframe></canvas>`), `
+			id("frame").contentDocument.querySelector("button").scrollIntoView(); check(offsets(), "0,0", "offsets");`},
+		{"in the fallback of an object whose image is broken", betweenFillers(`<object type="image/png" data="data:image/png;base64,AAAA"><a id="target">x</a></object>`), `
+			id("target").scrollIntoView(); near(rect(id("target")).top, 0, "top");`},
 		{"an inline is all its lines", betweenFillers(`<div style="font: 20px/100px sans-serif"><span id="target">a<br>b<br>c</span></div>`), `
 			id("target").scrollIntoView({block: "start"}); near(rect(id("target")).top, 0, "start");
 			// rect is the first line's; the third is 200px further down.
@@ -246,11 +253,11 @@ func TestScrollIntoViewFromFrame(t *testing.T) {
 		{"a frame with no height", "", "0", 700, 1005},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, _ := runPageWithFrames(t, `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
+			doc, _ := runPageWithFrames(t, bareViewStyle+`
 <div style="height: 1000px"></div>
 <iframe id="frame" src="child.html" style="display: block; border: 5px solid; width: 200px; height: `+tc.frameHeight+`"></iframe>
 <div style="height: 3000px"></div>`, map[string]string{
-				"child.html": `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
+				"child.html": bareViewStyle + `
 <div style="height: 700px"></div><div id="target" style="` + tc.style + `height: 20px"></div><div style="height: 700px"></div>
 <script>document.getElementById("target").scrollIntoView();</script>`,
 			})
@@ -261,6 +268,24 @@ func TestScrollIntoViewFromFrame(t *testing.T) {
 				t.Errorf("the page is scrolled to %v, want %v", got, tc.pageY)
 			}
 		})
+	}
+}
+
+// An <object> showing a document hides its fallback and does not scroll into
+// view when it is focused, also when its URL is relative to a frame's document
+// and not to the page's.
+func TestScrollToObjectInFrame(t *testing.T) {
+	doc, _ := runPageWithFrames(t, bareViewStyle+betweenFillers(`<iframe id="frame" src="sub/a.html"></iframe>`)+`
+<script>`+scrollIntoViewPrelude+`
+var frame = id("frame").contentDocument;
+frame.getElementById("object").focus(); check(offsets(), "0,0", "focus()");
+frame.getElementById("fallback").scrollIntoView(); check(offsets(), "0,0", "scrollIntoView()");
+</script>`, map[string]string{
+		"sub/a.html": `<!DOCTYPE html><div style="height: 700px"></div><object id="object" tabindex="0" data="b.html"><a id="fallback">x</a></object>`,
+		"sub/b.html": `<!DOCTYPE html>shown`,
+	})
+	if got := frameDocument(t, doc, "frame").Root.ScrollOffset.Y; got != 0 {
+		t.Errorf("the frame is scrolled to %v, want 0", got)
 	}
 }
 
@@ -283,6 +308,18 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			check(document.activeElement, id("target"), "focused");`},
 		{"already focused", page, `
 			id("target").focus(); window.scrollTo(0, 0); id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"focusable only the second time", betweenFillers(`<button id="disabled" disabled>x</button><button id="hidden" style="display: none">x</button>
+<button id="inert" inert>x</button><div id="div">x</div>`), `
+			function again(s, change) {
+				reset(); id(s).focus({preventScroll: true}); change(id(s)); id(s).focus();
+				var r = rect(id(s)); near((r.top + r.bottom) / 2, 300, s);
+			}
+			again("disabled", function(e) { e.disabled = false; });
+			again("hidden", function(e) { e.style.display = ""; });
+			again("inert", function(e) { e.removeAttribute("inert"); });
+			again("div", function(e) { e.setAttribute("tabindex", "0"); });`},
+		{"already focused, after an element that is not focusable", `<p id="other">x</p>` + page, `
+			id("target").focus(); window.scrollTo(0, 0); id("other").focus(); id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"an element that is not focusable", viewTarget("", ""), `id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"a scroller around it", `<div id="inner" style="overflow: hidden; height: 100px"><div style="height: 500px"></div>
 <div id="target" tabindex="0" style="height: 20px"></div><div style="height: 500px"></div></div>`, `
