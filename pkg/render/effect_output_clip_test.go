@@ -1,0 +1,268 @@
+package render_test
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/render"
+)
+
+// The out-of-flow children the tests in this file put in an effect box: a
+// 250x50 blue absolute row and a 50x250 green fixed column, which overlap in
+// the top left 50x50.
+const (
+	oofAbsolute = `<div style="position:absolute;top:0;left:0;width:250px;height:50px;background:blue"></div>`
+	oofFixed    = `<div style="position:fixed;top:0;left:0;width:50px;height:250px;background:rgb(0,128,0)"></div>`
+	oofBoth     = oofAbsolute + oofFixed
+)
+
+// effectOutputClipPage nests a 200px clip that contains absolute and fixed
+// boxes, a 100px clip that contains neither, a 150px red box with effectStyle,
+// and children.
+func effectOutputClipPage(clipStyle, effectStyle, children string) string {
+	return fmt.Sprintf(`<!DOCTYPE html><html><body style="margin:0">`+
+		`<div style="overflow:hidden;width:200px;height:200px;transform:translateX(0)">`+
+		`<div style="overflow:hidden;width:100px;height:100px;%s">`+
+		`<div style="width:150px;height:150px;background:red;%s">%s</div>`+
+		`</div></div></body></html>`, clipStyle, effectStyle, children)
+}
+
+// colorSample is an expected color at a point.
+type colorSample struct {
+	x, y  int
+	want  color.RGBA
+	where string
+}
+
+func checkSamples(t *testing.T, img *image.RGBA, samples []colorSample) {
+	t.Helper()
+	for _, s := range samples {
+		sampleColorClose(t, img, s.x, s.y, s.want.R, s.want.G, s.want.B, 2, s.where)
+	}
+}
+
+// absAt, fixedAt and overlapAt sample a point only the absolute box covers, a
+// point only the fixed box covers, and one both cover. The 100px clip leaves
+// out the first two.
+func absAt(c color.RGBA) colorSample {
+	return colorSample{150, 25, c, "in the absolute box's row, right of the 100px clip"}
+}
+
+func fixedAt(c color.RGBA) colorSample {
+	return colorSample{25, 150, c, "in the fixed box's column, below the 100px clip"}
+}
+
+func overlapAt(c color.RGBA) colorSample {
+	return colorSample{25, 25, c, "in the top left 50x50 of both boxes"}
+}
+
+func oofSamples(abs, fixed, overlap color.RGBA) []colorSample {
+	return []colorSample{absAt(abs), fixedAt(fixed), overlapAt(overlap)}
+}
+
+// groupClipped is what holds whatever the out-of-flow children do: the effect
+// box has the color content inside the 100px clip only, and nothing paints
+// outside the 200px clip.
+func groupClipped(content color.RGBA) []colorSample {
+	return []colorSample{
+		{75, 75, content, "the effect box inside the 100px clip"},
+		{120, 75, white, "the effect box right of the 100px clip"},
+		{75, 120, white, "the effect box below the 100px clip"},
+		{150, 220, white, "outside every clip"},
+		{220, 25, white, "the absolute box outside the 200px clip"},
+		{25, 220, white, "the fixed box outside the 200px clip"},
+	}
+}
+
+var (
+	halfRed   = color.RGBA{255, 128, 128, 255}
+	halfBlue  = color.RGBA{128, 128, 255, 255}
+	halfGreen = color.RGBA{128, 192, 128, 255}
+)
+
+// TestEffectOutputClip_OutOfFlowEscapesInnerClip: an effect follows the
+// stacking context, a clip the containing block. An absolute or fixed box
+// inside an effect box is in its group, but under the clips of its own
+// containing block only; the effect then has no output clip, and the clips
+// apply to its contents one by one (FragmentPaintPropertyTreeBuilder::
+// EffectCanUseCurrentClipAsOutputClip and UpdateOutOfFlowContext,
+// core/paint/paint_property_tree_builder.cc:1998-2033, :3974 @
+// feb46ee808abee961e9321277b70b55697d3f8ad (Chrome 159); the first is at
+// :1856-1892 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The rest of the
+// group stays under the inner clip. WPT css-color/clip-opacity-out-of-flow.
+// out_of_flow_clip_test.go covers a clip on the effect box itself.
+func TestEffectOutputClip_OutOfFlowEscapesInnerClip(t *testing.T) {
+	quarterBlue, quarterGreen := color.RGBA{191, 191, 255, 255}, color.RGBA{191, 223, 191, 255}
+	for _, tc := range []struct {
+		name, clip, effect, children string
+		content                      color.RGBA // the effect box's color
+		samples                      []colorSample
+	}{
+		{name: "absolute only", effect: "opacity:0.5", children: oofAbsolute, content: halfRed,
+			samples: oofSamples(halfBlue, white, halfBlue)},
+		{name: "fixed only", effect: "opacity:0.5", children: oofFixed, content: halfRed,
+			samples: oofSamples(white, halfGreen, halfGreen)},
+		{name: "both", effect: "opacity:0.5", children: oofBoth, content: halfRed,
+			samples: oofSamples(halfBlue, halfGreen, halfGreen)},
+		{name: "below a plain descendant", effect: "opacity:0.5", children: `<div><div>` + oofBoth + `</div></div>`, content: halfRed,
+			samples: oofSamples(halfBlue, halfGreen, halfGreen)},
+		{name: "rounded inner clip", clip: "border-radius:50px", effect: "opacity:0.5", children: oofAbsolute, content: halfRed,
+			samples: []colorSample{
+				absAt(halfBlue),
+				{2, 2, halfBlue, "the absolute box at the clip's rounded corner"},
+				{97, 97, white, "the effect box at the clip's rounded corner"},
+			}},
+		// The positioned box contains the absolute child, not the fixed one.
+		{name: "relative effect box", effect: "opacity:0.5;position:relative", children: oofBoth, content: halfRed,
+			samples: oofSamples(white, halfGreen, halfGreen)},
+		// A transform contains both.
+		{name: "transformed effect box", effect: "opacity:0.5;transform:translateX(0)", children: oofBoth, content: halfRed,
+			samples: oofSamples(white, white, halfGreen)},
+		{name: "nested opacity", effect: "opacity:0.5", children: `<div style="opacity:0.5">` + oofBoth + `</div>`, content: halfRed,
+			samples: []colorSample{absAt(quarterBlue), fixedAt(quarterGreen)}},
+		{name: "clip and opacity inside the group", effect: "opacity:0.5", content: halfRed,
+			children: `<div style="overflow:hidden;width:20px;height:20px">` +
+				`<div style="opacity:0.5;width:60px;height:60px;background:white">` + oofAbsolute + `</div></div>`,
+			samples: []colorSample{absAt(quarterBlue), {10, 55, halfRed, "the inner group outside its 20px clip"}}},
+		// The transformed box isolates the blending: lighten over its
+		// transparent group is the source color.
+		{name: "mix-blend-mode", effect: "mix-blend-mode:lighten", children: oofBoth, content: canvasRed,
+			samples: oofSamples(gutterTestBlue, canvasGreen, canvasGreen)},
+		{name: "opacity and mix-blend-mode", effect: "opacity:0.5;mix-blend-mode:lighten", children: oofBoth, content: halfRed,
+			samples: oofSamples(halfBlue, halfGreen, halfGreen)},
+		{name: "isolated for a blended child", effect: "opacity:0.5", content: halfRed,
+			children: `<div style="mix-blend-mode:lighten;width:10px;height:10px"></div>` + oofBoth,
+			samples:  oofSamples(halfBlue, halfGreen, halfGreen)},
+		// A stacking context without an effect: only the clip rule applies.
+		{name: "z-index alone", effect: "position:relative;z-index:0", children: oofFixed, content: canvasRed,
+			samples: []colorSample{fixedAt(canvasGreen)}},
+		// An effect at opacity 1 (NeedsEffectIgnoringClipPathAnd2DScale:
+		// a direct compositing reason).
+		{name: "will-change: opacity", effect: "will-change:opacity", children: oofBoth, content: canvasRed,
+			samples: oofSamples(gutterTestBlue, canvasGreen, canvasGreen)},
+		// A filter contains both, so both stay under the inner clip.
+		{name: "filter", effect: "filter:opacity(0.5)", children: oofBoth, content: halfRed,
+			samples: oofSamples(white, white, halfGreen)},
+		// ClipPathClip and MaskClip become the clip of the absolute and fixed
+		// contexts too, with the current clip as their parent
+		// (paint_property_tree_builder.cc:2969, :2445 @ feb46ee8): the
+		// children stay under the inner clip though it does not contain them.
+		{name: "clip-path", effect: "clip-path:inset(0)", children: oofBoth, content: canvasRed,
+			samples: oofSamples(white, white, canvasGreen)},
+		{name: "clip-path and opacity", effect: "opacity:0.5;clip-path:inset(0)", children: oofBoth, content: halfRed,
+			samples: oofSamples(white, white, halfGreen)},
+		{name: "mask", effect: "mask-image:linear-gradient(black,black)", children: oofBoth, content: canvasRed,
+			samples: oofSamples(white, white, canvasGreen)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			img := render.RenderPage(t, effectOutputClipPage(tc.clip, tc.effect, tc.children), 300, 300)
+			checkSamples(t, img, append(groupClipped(tc.content), tc.samples...))
+		})
+	}
+}
+
+// TestEffectOutputClip_EachChildUnderItsOwnContainersClips: the absolute and
+// the fixed box of one group have different containing blocks, each with a
+// clip of its own.
+func TestEffectOutputClip_EachChildUnderItsOwnContainersClips(t *testing.T) {
+	const page = `<!DOCTYPE html><html><body style="margin:0">` +
+		`<div style="overflow:hidden;width:200px;height:200px;transform:translateX(0)">` +
+		`<div style="overflow:hidden;width:160px;height:120px;position:relative">` +
+		`<div style="overflow:hidden;width:100px;height:100px">` +
+		`<div style="opacity:0.5;width:150px;height:150px;background:red">` + oofBoth + `</div>` +
+		`</div></div></div></body></html>`
+	checkSamples(t, render.RenderPage(t, page, 300, 300), append(groupClipped(halfRed),
+		absAt(halfBlue),
+		colorSample{180, 25, white, "the absolute box past its containing block's 160px clip"},
+		fixedAt(halfGreen),
+	))
+}
+
+// TestEffectOutputClip_InlineAndPseudo: the group of an inline box, and a
+// fixed pseudo-element, whose stacking context is its originating element.
+func TestEffectOutputClip_InlineAndPseudo(t *testing.T) {
+	t.Run("inline", func(t *testing.T) {
+		img := render.RenderPage(t, effectOutputClipPage("", "", `<span style="opacity:0.5">x`+oofBoth+`</span>`), 300, 300)
+		checkSamples(t, img, []colorSample{
+			{75, 75, canvasRed, "the block behind the group"},
+			absAt(halfBlue),
+			fixedAt(halfGreen),
+		})
+	})
+	t.Run("pseudo-element", func(t *testing.T) {
+		img := render.RenderPage(t, `<style>.g::before{content:"";position:fixed;top:0;left:0;width:50px;height:250px;background:rgb(0,128,0)}</style>`+
+			`<body style="margin:0"><div style="overflow:hidden;width:100px;height:100px">`+
+			`<div class=g style="opacity:0.5;width:150px;height:150px;background:red"></div></div>`, 300, 300)
+		checkSamples(t, img, []colorSample{
+			{75, 75, halfRed, "the effect box"},
+			fixedAt(halfGreen),
+		})
+	})
+}
+
+// TestEffectOutputClip_LaterContentStaysClipped: ending the clips for a group
+// must not unclip what paints after it.
+func TestEffectOutputClip_LaterContentStaysClipped(t *testing.T) {
+	const page = `<!DOCTYPE html><html><body style="margin:0">` +
+		`<div style="overflow:hidden;width:100px;height:100px;position:relative;z-index:0">` +
+		`<div style="opacity:0.5;width:150px;height:50px;background:red">` + oofFixed + `</div>` +
+		`<div style="position:relative;z-index:1;width:150px;height:150px;background:blue"></div>` +
+		`</div></body></html>`
+	checkSamples(t, render.RenderPage(t, page, 300, 300), []colorSample{
+		fixedAt(halfGreen),
+		{75, 75, gutterTestBlue, "later z-index child inside the clip"},
+		{120, 75, white, "later z-index child outside the clip"},
+		{75, 120, white, "later z-index child below the clip"},
+	})
+}
+
+// TestEffectOutputClip_ScrolledClip: a scrolled inner clip moves the group's
+// in-flow content, not the boxes whose containing block is outside it.
+func TestEffectOutputClip_ScrolledClip(t *testing.T) {
+	const page = `<!DOCTYPE html><html><body style="margin:0">` +
+		`<div id=s style="overflow:hidden;width:100px;height:100px">` +
+		`<div style="opacity:0.5;width:80px;height:300px;background:red">` + oofBoth + `</div>` +
+		`<div style="height:300px"></div></div></body></html>`
+	checkSamples(t, renderScrolled(t, page, html.ScrollOffset{Y: 220}), []colorSample{
+		{70, 70, halfRed, "the scrolled effect box"},
+		{70, 90, white, "below the scrolled effect box"},
+		absAt(halfBlue),
+		fixedAt(halfGreen),
+	})
+}
+
+// TestEffectOutputClip_In3DContext: the group is a unit of a 3D rendering
+// context, whose root contains the absolute child, below a flat clip.
+func TestEffectOutputClip_In3DContext(t *testing.T) {
+	const page = `<!DOCTYPE html><html><body style="margin:0">` +
+		`<div style="transform-style:preserve-3d;width:200px;height:200px">` +
+		`<div style="overflow:hidden;width:100px;height:100px">` +
+		`<div style="opacity:0.5;width:150px;height:150px;background:red">` + oofAbsolute + `</div>` +
+		`</div></div></body></html>`
+	checkSamples(t, render.RenderPage(t, page, 300, 300), []colorSample{
+		{75, 75, halfRed, "the effect box inside the clip"},
+		{120, 75, white, "the effect box outside the clip"},
+		absAt(halfBlue),
+	})
+}
+
+// TestFixedBoxPaintsInAncestorStackingContext: a fixed box is z-ordered in
+// its nearest ancestor stacking context, whatever its containing block is
+// (PaintLayer::AncestorStackingContext, core/paint/paint_layer.cc:663 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The effect of that context applies
+// to the fixed box because of this.
+func TestFixedBoxPaintsInAncestorStackingContext(t *testing.T) {
+	const page = `<!DOCTYPE html><html><body style="margin:0">` +
+		`<div style="position:relative;z-index:1;width:10px;height:10px">` +
+		`<div style="position:fixed;z-index:10;top:0;left:0;width:100px;height:100px;background:red"></div></div>` +
+		`<div style="position:absolute;z-index:2;top:50px;left:0;width:100px;height:100px;background:blue"></div>` +
+		`</body></html>`
+	checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{
+		{50, 25, canvasRed, "fixed box alone"},
+		{50, 75, gutterTestBlue, "z-index 2 over the fixed box of the z-index 1 context"},
+	})
+}
