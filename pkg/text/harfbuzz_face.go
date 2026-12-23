@@ -322,7 +322,7 @@ func (d *harfBuzzFontData) harfBuzzGetGlyph(c, variationSelector rune, mode vari
 func unmatchedCharacters(registry *FontRegistry, fontPath, text string, mode variationSelectorMode) []int {
 	useFontVariantEmoji := useFontVariantEmojiVariationSelector(mode)
 	if shouldIgnoreVariationSelector(mode) ||
-		!useFontVariantEmoji && !strings.ContainsFunc(text, isUnicodeVariationSelector) {
+		!useFontVariantEmoji && !containsVariationSelector(text) {
 		return nil
 	}
 	var unmatched []int

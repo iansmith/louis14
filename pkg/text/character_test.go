@@ -1,6 +1,9 @@
 package text
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Only space, LF, tab and CR collapse (Character::IsCollapsibleSpace,
 // platform/text/character.h:150-153 @ a9f50e52): no other Unicode space
@@ -58,6 +61,21 @@ func TestIsUnicodeVariationSelector(t *testing.T) {
 	for _, c := range []rune{0, 'a', 0x180A, 0x180E, 0xFDFF, 0xFE10, 0xE00FF, 0xE01F0} {
 		if isUnicodeVariationSelector(c) {
 			t.Errorf("isUnicodeVariationSelector(%U) = true, want false", c)
+		}
+	}
+}
+
+// containsVariationSelector agrees with isUnicodeVariationSelector over the
+// characters of a text, whatever bytes it skips.
+func TestContainsVariationSelector(t *testing.T) {
+	for _, text := range []string{
+		"", "plain", "caf\u00e9", "\u2603", "\u0fff\u1000\u180a\u180e", "\u6f22\u5b57", "\ufdff\ufe10", "\U0001f600", "\U000e00ff\U000e01f0",
+		// Not UTF-8: a first byte without the bytes after it.
+		"\xe1", "\xef\xb8", "\xf3\xa0\x84",
+		"\u180b", "a\u180d", "\u2603\ufe0f", "\ufe00z", "\u845b\U000e0100", "x\U000e01efy",
+	} {
+		if got, want := containsVariationSelector(text), strings.ContainsFunc(text, isUnicodeVariationSelector); got != want {
+			t.Errorf("containsVariationSelector(%+q) = %t, want %t", text, got, want)
 		}
 	}
 }

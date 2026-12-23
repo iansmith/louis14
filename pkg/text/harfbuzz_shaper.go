@@ -637,16 +637,7 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 		// The glyphs of each stretch, in logical order of the stretches.
 		var spans [][]ShapeResultGlyph
 		for spanStart := start; spanStart < end; {
-			first, size := utf8.DecodeRuneInString(text[spanStart:end])
-			inRange := font.Contains(first)
-			spanEnd := spanStart + size
-			for spanEnd < end {
-				c, size := utf8.DecodeRuneInString(text[spanEnd:end])
-				if font.Contains(c) != inRange && !isUnicodeVariationSelector(c) {
-					break
-				}
-				spanEnd += size
-			}
+			spanEnd, inRange := unicodeRangeSpan(font, text, spanStart, end)
 			var glyphs []ShapeResultGlyph
 			shaped := false
 			if inRange {
@@ -675,6 +666,33 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 		}
 		return slices.Concat(spans...)
 	}
+}
+
+// unicodeRangeSpan returns the end of the stretch of text[start:end] from
+// start whose characters are all inside font's unicode-range or all outside
+// it, and which of the two. A selector stays with the character before it. A
+// font without a unicode-range holds every character, so its text is not
+// walked.
+//
+// It is a function of its own for speed: inside shapeRangeWith's closure
+// the code after the shaping call, even when it did not run, slowed this loop
+// over every character by 3% of the time of a page of plain text. Measure
+// before moving it back.
+func unicodeRangeSpan(font FontDataForRangeSet, text string, start, end int) (spanEnd int, inRange bool) {
+	if font.IsEntireRange() {
+		return end, true
+	}
+	first, size := utf8.DecodeRuneInString(text[start:end])
+	inRange = font.Contains(first)
+	spanEnd = start + size
+	for spanEnd < end {
+		c, size := utf8.DecodeRuneInString(text[spanEnd:end])
+		if font.Contains(c) != inRange && !isUnicodeVariationSelector(c) {
+			break
+		}
+		spanEnd += size
+	}
+	return spanEnd, inRange
 }
 
 // setUnmatchedGlyphs makes the glyphs of each cluster with an unmatched

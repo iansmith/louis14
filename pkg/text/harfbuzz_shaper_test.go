@@ -153,6 +153,35 @@ func TestShapeSegmentKeepsFaceToItsUnicodeRange(t *testing.T) {
 	}
 }
 
+// The stretches shapeRangeWith shapes one by one: a selector stays with the
+// character before it, and a font without a unicode-range has one stretch.
+func TestUnicodeRangeSpan(t *testing.T) {
+	const text = "ABcdE\ufe0fFg\ufe0fH"
+	upper := FontDataForRangeSet{fontPath: "A1", ranges: []css.UnicodeRange{{From: 'A', To: 'Z'}}}
+	type span struct {
+		end     int
+		inRange bool
+	}
+	spansOf := func(font FontDataForRangeSet, start, end int) (spans []span) {
+		for start < end {
+			var s span
+			s.end, s.inRange = unicodeRangeSpan(font, text, start, end)
+			spans, start = append(spans, s), s.end
+		}
+		return spans
+	}
+	// AB | cd | E VS16 F | g VS16 | H
+	if got, want := spansOf(upper, 0, len(text)), []span{{2, true}, {4, false}, {9, true}, {13, false}, {14, true}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("spans in a font of A-Z = %v, want %v", got, want)
+	}
+	if got, want := spansOf(upper, 1, 3), []span{{2, true}, {3, false}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("spans of text[1:3] = %v, want %v", got, want)
+	}
+	if got, want := spansOf(FontDataForRangeSet{fontPath: "A1"}, 1, 12), []span{{12, true}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("spans in a font without a unicode-range = %v, want %v", got, want)
+	}
+}
+
 // A right-to-left stretch's glyphs come in descending cluster order; the
 // text of a slice of them is read from the other end (ComputeSlice,
 // harfbuzz_shaper.cc:360-407 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).

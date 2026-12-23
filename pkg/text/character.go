@@ -2,6 +2,7 @@ package text
 
 import (
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/unicode/norm"
 )
@@ -69,6 +70,24 @@ func IsDefaultIgnorable(c rune) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func isUnicodeVariationSelector(c rune) bool {
 	return c >= 0x180B && c <= 0x180D || c >= 0xFE00 && c <= 0xFE0F || c >= 0xE0100 && c <= 0xE01EF
+}
+
+// containsVariationSelector reports whether text has a variation selector.
+// A character is decoded only at a byte the UTF-8 form of a selector starts
+// with (0xE1 for U+180B to U+180D, 0xEF for U+FE00 to U+FE0F, 0xF3 for
+// U+E0100 to U+E01EF): every text that is shaped passes through here.
+//
+// no Blink analog: Blink meets the selectors in HarfBuzz's glyph lookups.
+func containsVariationSelector(text string) bool {
+	for i := 0; i < len(text); i++ {
+		switch text[i] {
+		case 0xE1, 0xEF, 0xF3:
+			if c, _ := utf8.DecodeRuneInString(text[i:]); isUnicodeVariationSelector(c) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // isUnicodeEmojiVariationSelector reports whether c is the selector of the
