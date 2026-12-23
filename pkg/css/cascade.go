@@ -3823,7 +3823,7 @@ func computeLengthComponents(style *Style, val string, round func(float64) float
 		if round != nil {
 			px = round(px)
 		}
-		if s := fmt.Sprintf("%gpx", px); s != part {
+		if s := formatPx(px); s != part {
 			parts[i], changed = s, true
 		}
 	}
@@ -5008,7 +5008,7 @@ func computeMathLengthTerms(style *Style, v string) string {
 		rest = rest[at+len(tok):]
 		if units := dimensionUnits(tok); len(units) == 1 && units[0] != "%" {
 			if px, ok := style.GetLengthForVal(tok); ok {
-				tok = fmt.Sprintf("%gpx", px)
+				tok = formatPx(px)
 			}
 		}
 		b.WriteString(tok)
