@@ -421,6 +421,9 @@ type Document struct {
 	Scripts       []string           // JavaScript from <script> tags
 	ViewportWidth int                // From <meta name="viewport" content="width=...">
 	MIMEType      string             // The type the document was parsed as, in lower case; "" = not known
+	// IsXML says the XML rules built the document, by its MIME type or,
+	// without one, its <?xml prolog (Document::IsXMLDocument).
+	IsXML bool
 
 	// BaseDir is the document's base directory for resolving relative
 	// `url()` references inside CSS values, mirroring Blink's
@@ -1302,7 +1305,9 @@ func (n *Node) HasHTMLTagName(tag string) bool {
 }
 
 // HasSVGTagName reports whether n is the SVG element named tag
-// (Element::HasTagName with an SVG qualified name; see Node.TagName).
+// (Element::HasTagName with an SVG qualified name, core/dom/element.h:698 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :738 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; see Node.TagName).
 func (n *Node) HasSVGTagName(tag string) bool {
 	return n.IsSVGElement() && n.TagName == tag
 }

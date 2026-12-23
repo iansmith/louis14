@@ -41,11 +41,12 @@ func sameRender(t *testing.T, a, b string) bool {
 }
 
 // An element is the built-in one of its name only in that element's
-// namespace (Node::HasTagName compares the namespace as well as the local
-// name, core/dom/node.cc; HTMLElementFactory and SVGElementFactory make
-// elements by qualified name), so an element of another namespace is an
-// unknown element whatever its local name, and an SVG layout object is made
-// for SVG elements alone.
+// namespace (Element::HasTagName compares the namespace as well as the local
+// name, core/dom/element.h:689 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :729 @ feb46ee808abee961e9321277b70b55697d3f8ad; HTMLElementFactory and
+// SVGElementFactory make elements by qualified name), so an element of another
+// namespace is an unknown element whatever its local name, and an SVG layout
+// object is made for SVG elements alone.
 func TestForeignElementsAreNotBuiltInOnes(t *testing.T) {
 	const circle = ` cx="50" cy="50" r="40" fill="red"/>`
 	const xhtmlSVGBox = `<svg style="display:block"><div style="width:50px;height:50px;background:`
@@ -82,8 +83,10 @@ document.body.insertBefore(document.createElementNS("urn:ex", "br"), document.bo
 }
 
 // A type selector matches an element of any namespace by its local name
-// (SelectorChecker MatchesTagName, core/css/selector_checker.cc), so these
-// foreign elements are the green boxes their rules make them.
+// (SelectorChecker MatchesTagName, core/css/selector_checker.cc:162 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :164 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so these foreign elements are
+// the green boxes their rules make them.
 func TestTypeSelectorsMatchForeignElements(t *testing.T) {
 	const box = ` { display: block; width: 50px; height: 50px; background: green }`
 	want := xhtmlDoc(`<div style="width:50px;height:50px;background:green"></div>`)
@@ -99,9 +102,11 @@ func TestTypeSelectorsMatchForeignElements(t *testing.T) {
 // SVG elements a script writes through innerHTML are parsed in the context of
 // their <svg>, in the SVG namespace (the adjusted current node,
 // HTMLTreeBuilder::AdjustedCurrentStackItem,
-// core/html/parser/html_tree_builder.cc; an XHTML document gets it from the
-// context's default namespace, XMLDocumentParser::ParseDocumentFragment), and
-// paint.
+// core/html/parser/html_tree_builder.cc:1295 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; an XHTML document gets it from the
+// context's default namespace, XMLDocumentParser::ParseDocumentFragment,
+// core/xml/parser/xml_document_parser.cc:541 and :562), and paint.
 func TestSVGInnerHTMLPaints(t *testing.T) {
 	const rect = `<rect width="50" height="50" fill="green"/>`
 	// setInner is svg, closed, and a script setting the innerHTML of the

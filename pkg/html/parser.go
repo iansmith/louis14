@@ -47,6 +47,19 @@ type Parser struct {
 	// core/html/html_template_element.cc:112-115 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	overrideInsertionTargets map[*Node]*Node
+
+	// htmlStartTagsBreakOut is set for a fragment the HTML tree builder
+	// parses in a context outside the XHTML namespace, where an HTML start
+	// tag leaves the foreign content (see isForeignContentBreakoutStartTag).
+	// A fragment in an HTML context does not model that for the foreign
+	// elements it opens itself, as a whole document does not (LOU-437
+	// decision L7).
+	htmlStartTagsBreakOut bool
+	// startTagIsHTML is set while such a fragment's start tag is an HTML one:
+	// a breakout tag, or a tag that arrives while another element is open.
+	// The adjusted current node is the one the tag arrives at, so it stays
+	// HTML when its implied end tags close that element.
+	startTagIsHTML bool
 }
 
 func NewParser(html string) *Parser {
@@ -60,7 +73,7 @@ func NewParser(html string) *Parser {
 
 // setXML makes the parser one of XML or of HTML.
 func (p *Parser) setXML(isXML bool) {
-	p.isXML, p.tokenizer.xml = isXML, isXML
+	p.isXML, p.tokenizer.xml, p.doc.IsXML = isXML, isXML, isXML
 }
 
 func (p *Parser) Parse() (*Document, error) {
@@ -155,6 +168,14 @@ func (p *Parser) Parse() (*Document, error) {
 					}
 					continue
 				}
+			}
+
+			// An HTML start tag in a fragment's foreign content pops out of it
+			// before the HTML rules take it.
+			breakout := p.htmlStartTagsBreakOut && isForeignContentBreakoutStartTag(node)
+			p.startTagIsHTML = breakout || p.htmlStartTagsBreakOut && p.currentParent() != p.doc.Root
+			if breakout {
+				p.popUntil(isForeignContentScopeMarker)
 			}
 
 			// Auto-close <p> when a block-level element is encountered inside it
@@ -353,8 +374,9 @@ func (p *Parser) Parse() (*Document, error) {
 // :1949-2005 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where html, head
 // and body tags make no element (InsertHTMLHtmlStartTagInBody,
 // html_construction_site.cc:624-632; the body and head cases of
-// ProcessStartTagForInBody, :795-805, :1177-1185). ParseFragment is given
-// no context element: every fragment is parsed as "in body".
+// ProcessStartTagForInBody, :795-805, :1177-1185). louis14 parses every
+// fragment as "in body": a context element decides only the namespace of its
+// elements (insertElement).
 func (p *Parser) parentForStartTag(node *Node) *Node {
 	switch {
 	case p.isXML:
@@ -687,6 +709,18 @@ func (p *Parser) closeTag(tagName string) {
 			}
 		}
 		return
+	}
+	// In foreign content an end tag closes the nearest element of its local
+	// name, up to the first HTML element, from where the HTML rules take it
+	// (HTMLTreeBuilder::ProcessTokenInForeignContent, html_tree_builder.cc:
+	// 3025 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3136 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). The </br> and </p> that
+	// break out of foreign content are not modelled.
+	for i := len(p.stack) - 1; i >= 1 && p.stack[i].NamespaceURI() != XHTMLNamespaceURI; i-- {
+		if p.stack[i].LocalName() == tagName {
+			p.popUntilPopped(i)
+			return
+		}
 	}
 	// Per HTML5 §12.2.6: </html> and </body> end tags should not actually
 	// remove the element from the stack in most contexts. Ignoring them
@@ -1290,7 +1324,7 @@ func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFe
 // HTML fragments"): its nodes are the direct children of the parse root,
 // leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
-	return ParseFragmentInContext(htmlContent, nil)
+	return ParseFragmentInContext(htmlContent, nil, false)
 }
 
 // ParseFragmentInContext is ParseFragment for the fragment that goes into
@@ -1301,13 +1335,20 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). Blink gives an XML document's
 // fragment the namespaces in scope at context instead
-// (XMLDocumentParser::ParseDocumentFragment), which is the same for an
-// element whose default namespace is its own.
-func ParseFragmentInContext(htmlContent string, context *Node) ([]*Node, error) {
+// (XMLDocumentParser::ParseDocumentFragment,
+// core/xml/parser/xml_document_parser.cc:541 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :562 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which is the same for an
+// element whose default namespace is its own. xmlDocument says context is in
+// an XML document: no start tag breaks out of its foreign content there, as
+// the HTML tree builder's does.
+func ParseFragmentInContext(htmlContent string, context *Node, xmlDocument bool) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.setXML(false) // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
 	parser.fragmentContext = context
+	parser.htmlStartTagsBreakOut = !xmlDocument && context != nil &&
+		context.NamespaceURI() != XHTMLNamespaceURI
 	doc, err := parser.Parse()
 	if err != nil {
 		return nil, err
@@ -1425,9 +1466,10 @@ func stripCDATA(s string) string {
 func (p *Parser) insertElement(node, parent *Node) {
 	if !p.isXML {
 		// The adjusted current node: a fragment's context element stands in
-		// for the parse root.
+		// for the parse root, except for an HTML start tag in its foreign
+		// content.
 		current := parent
-		if p.fragmentContext != nil && parent == p.doc.Root {
+		if p.fragmentContext != nil && parent == p.doc.Root && !p.startTagIsHTML {
 			current = p.fragmentContext
 		}
 		node.SetNamespaceURI(namespaceForInsertedElement(node.TagName, current))
@@ -1498,9 +1540,9 @@ func (p *Parser) attachDeclarativeShadowRoot(node, parent *Node) bool {
 // HTML (HTMLConstructionSite::InsertHTMLElement,
 // html_construction_site.cc:1059).
 //
-// Not modelled (LOU-437 decision L7): the "breakout" that pops foreign
-// content for HTML start tags such as <div> or <p> directly inside <svg>.
-// Tag names arrive lowercased
+// The "breakout" that pops foreign content for HTML start tags such as <div>
+// or <p> is modelled only for a fragment in a foreign context (see
+// htmlStartTagsBreakOut; LOU-437 decision L7). Tag names arrive lowercased
 // from the tokenizer, so SVG's foreignObject is "foreignobject".
 func namespaceForInsertedElement(tag string, parent *Node) string {
 	if parent != nil && parent.Type == ElementNode && parent.NamespaceURI() != XHTMLNamespaceURI &&
@@ -1514,6 +1556,40 @@ func namespaceForInsertedElement(tag string, parent *Node) string {
 		return SVGNamespaceURI
 	}
 	return XHTMLNamespaceURI
+}
+
+// isForeignContentBreakoutStartTag reports whether node, named and
+// attributed as its start tag wrote it, is one of the HTML elements that leave
+// foreign content: HTMLTreeBuilder::IsForeignContentBreakoutStartTag
+// (core/html/parser/html_tree_builder.h:83-140 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), the first start-tag cases of
+// ProcessTokenInForeignContent (html_tree_builder.cc:3049-3098 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isForeignContentBreakoutStartTag(node *Node) bool {
+	switch node.TagName {
+	case "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div",
+		"dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+		"hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p",
+		"pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup",
+		"table", "tt", "u", "ul", "var":
+		return true
+	case "font":
+		for _, name := range []string{"color", "face", "size"} {
+			if _, ok := node.Attributes[name]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isForeignContentScopeMarker reports whether a breakout stops at n: the
+// HTMLElementStack::PopUntilForeignContentScopeMarker test
+// (IsForeignContentScopeMarker, core/html/parser/html_element_stack.cc:138 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :139 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isForeignContentScopeMarker(n *Node) bool {
+	return n.NamespaceURI() == XHTMLNamespaceURI || isHTMLIntegrationPoint(n) || isMathMLTextIntegrationPoint(n)
 }
 
 // shouldProcessTokenInForeignContent reports whether a start tag under the

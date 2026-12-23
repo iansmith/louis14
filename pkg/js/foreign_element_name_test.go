@@ -9,7 +9,9 @@ import (
 // The names a script reads of an element in no HTML, SVG or MathML namespace
 // are its own: localName is the local name, tagName and nodeName the
 // qualified name, upper-cased for an HTML element alone (Element::nodeName,
-// core/dom/element.cc), and both serializations write the qualified name.
+// core/dom/element.cc:4191 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4275 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and both serializations write the
+// qualified name.
 func TestForeignElementNames(t *testing.T) {
 	got := runMarkupScript(t, New(), `<div id="box"></div>`, `
 		var serializer = new XMLSerializer();

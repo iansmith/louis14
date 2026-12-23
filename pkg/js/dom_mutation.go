@@ -281,7 +281,7 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 	}
 
 	// Parse as fragment, in this element's context
-	children, err := html.ParseFragmentInContext(htmlStr, e.node)
+	children, err := html.ParseFragmentInContext(htmlStr, e.node, e.ctx.doc.IsXML)
 	if err != nil {
 		return
 	}

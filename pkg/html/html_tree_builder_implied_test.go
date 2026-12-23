@@ -322,8 +322,8 @@ func TestHTMLTreeBuilder_XMLPrologTextImpliesNoBody(t *testing.T) {
 // (HTMLTreeBuilder::ProcessTokenInForeignContent,
 // core/html/parser/html_tree_builder.cc:3025 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3136 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). In a whole document louis14
-// does not model that breakout (LOU-437 decision L7).
+// feb46ee808abee961e9321277b70b55697d3f8ad). Elsewhere louis14 does not
+// model that breakout (LOU-437 decision L7).
 func TestHTMLTreeBuilder_FragmentInForeignContext(t *testing.T) {
 	for _, tc := range []struct{ name, namespace, content, want string }{
 		{"siblings in a namespace", "urn:x", `<a>1</a><c>2</c>`, "{urn:x}a('1') {urn:x}c('2')"},
@@ -334,11 +334,12 @@ func TestHTMLTreeBuilder_FragmentInForeignContext(t *testing.T) {
 		{"HTML start tag pops foreign elements", SVGNamespaceURI, `<g><g><div></div></g></g>`, "s:g(s:g) div"},
 		{"HTML start tag in a namespace", "urn:x", `<a>1</a><b>2</b>`, "{urn:x}a('1') b('2')"},
 		{"font", SVGNamespaceURI, `<font></font><font color="red"></font>`, "s:font font"},
+		{"a block closes the paragraph that broke out", SVGNamespaceURI, `<p><section></section><g></g>`, "p section s:g"},
 		{"integration point", SVGNamespaceURI, `<foreignObject><div></div></foreignObject>`, "s:foreignobject(div)"},
 	} {
 		context := &Node{Type: ElementNode, TagName: "host"}
 		context.SetNamespaceURI(tc.namespace)
-		nodes, err := ParseFragmentInContext(tc.content, context)
+		nodes, err := ParseFragmentInContext(tc.content, context, false)
 		if err != nil {
 			t.Fatal(err)
 		}
