@@ -233,8 +233,17 @@ func TestRadioGroupsOfParserAssociatedForms(t *testing.T) {
 		<input id="d" type="radio" name="m" checked>
 		<div><form id="f"></div><input id="e" type="radio" name="k" checked></form>
 		<input id="y" type="radio" name="k">
+		<input id="u" type="radio" name="p" checked>
+		<table><form id="g"><tr><td><input id="v" type="radio" name="p" checked></td></tr></form></table>
+		<div id="w"><form></div><input id="r" type="radio" name="q" checked></form>
+		<input id="s" type="radio" name="q" checked>
 	`, `
-		states("parsed", "a b c d", "1111");
+		states("parsed", "a b c d u v r s", "11111111");
+		// An input left behind by its form joins the group of those with none.
+		$("g").remove();
+		states("form removed", "u v", "01");
+		$("w").innerHTML = "";
+		states("form removed with innerHTML", "r s", "10");
 		// The table takes its forms and their radios with it.
 		document.body.appendChild($("t"));
 		$("x").checked = true;

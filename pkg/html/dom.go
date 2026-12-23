@@ -812,7 +812,6 @@ func (d *Document) NotifyNodeDetached(removed *Node) {
 	// Node.RemoveChild (innerHTML, replaceChildren), so the removal steps
 	// of the subtree's elements run here as well.
 	removed.RemovedFromFlatTree()
-	removed.partParserForms()
 	// Document::RemoveFocusedElementOfSubtree (core/dom/document.cc:5742 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the focused element may be
 	// in a shadow tree of the removed subtree.
@@ -886,11 +885,17 @@ func (d *Document) RemoveChildren(node *Node) {
 		d.NotifyNodeDetached(node.Children[i])
 	}
 	document := node.NodeDocument()
-	for _, c := range node.Children {
+	removed := node.Children
+	for _, c := range removed {
 		c.Parent = nil
 		c.detachedFrom = document
 	}
 	node.Children = nil
+	// Once all are out, so that a button rejoining its group cannot uncheck
+	// one that is also leaving.
+	for _, c := range removed {
+		c.partParserForms()
+	}
 }
 
 // SetTextContent replaces all of node's children with one text node holding
@@ -1056,6 +1061,7 @@ func (n *Node) RemoveChild(child *Node) *Node {
 			n.Children = append(n.Children[:i], n.Children[i+1:]...)
 			child.Parent = nil
 			child.detachedFrom = n.NodeDocument()
+			child.partParserForms()
 			return child
 		}
 	}

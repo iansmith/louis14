@@ -8,7 +8,8 @@ import (
 // The checkedness of an <input> (HTMLInputElement, core/html/forms/
 // html_input_element.cc; line numbers are @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b and then @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad, or one number where the two
+// agree).
 //
 // Until something dirties it, the checkedness is the presence of the checked
 // attribute, so a node the parser or a constructor makes needs no setting up.
@@ -115,7 +116,11 @@ func (n *Node) inRadioButtonGroupScope() bool {
 // ends the parser's say in its form owner (ListedElement::
 // FormAttributeChanged, core/html/forms/listed_element.cc:423 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (n *Node) FormAttributeChanged() {
+func (n *Node) FormAttributeChanged() { n.resetParserForm() }
+
+// resetParserForm drops the form owner the parser gave n, which then joins
+// the radio button group that leaves it in.
+func (n *Node) resetParserForm() {
 	n.parserForm = nil
 	n.AddToRadioButtonGroup()
 }
@@ -185,19 +190,20 @@ func (n *Node) checkedInRestOfRadioGroup() iter.Seq[*Node] {
 }
 
 // partParserForms follows the detaching of n's subtree: an input and the form
-// the parser gave it lose the association when only one of them goes
-// (ListedElement::RemovedFrom and ::FormRemovedFromTree,
-// core/html/forms/listed_element.cc:212, :272 @
+// the parser gave it lose the association when only one of them is in it, and
+// the input joins the radio button group that leaves it in (ListedElement::
+// RemovedFrom, ::FormRemovedFromTree and ::ResetFormOwner,
+// core/html/forms/listed_element.cc:212, :272, :378 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *Node) partParserForms() {
 	var walk func(*Node)
 	walk = func(node *Node) {
 		if node.parserForm != nil && !n.IsShadowIncludingInclusiveAncestorOf(node.parserForm) {
-			node.parserForm = nil
+			node.resetParserForm()
 		}
 		for _, input := range node.parserInputs {
-			if !n.IsShadowIncludingInclusiveAncestorOf(input) {
-				input.parserForm = nil
+			if input.parserForm == node && !n.IsShadowIncludingInclusiveAncestorOf(input) {
+				input.resetParserForm()
 			}
 		}
 		node.ForEachShadowIncludingChild(walk)

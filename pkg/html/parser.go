@@ -49,8 +49,12 @@ type Parser struct {
 	overrideInsertionTargets map[*Node]*Node
 	// formElement is the form element pointer
 	// (HTMLConstructionSite::form_): the form that takes the inputs parsed
-	// until its end tag, wherever the tree puts them. A fragment or an XML
-	// document has none.
+	// until its end tag, wherever the tree puts them. An XML document has
+	// none, and neither does a fragment: its forms are not connected, so
+	// Blink associates nothing with them either
+	// (ListedElement::AssociateByParser, core/html/forms/listed_element.cc:
+	// 226 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :279 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	formElement *Node
 
 	// xmlFragment is set for a fragment of an XML document, where a start
