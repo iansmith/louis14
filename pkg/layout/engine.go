@@ -179,12 +179,12 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 	// the root's relative offset.
 	shiftViewFixedBoxes(rootBox, scrollDX-rootRelative.X, scrollDY-rootRelative.Y)
 
-	// Phase 8: Apply sticky offsets. Louis14 is a static renderer (scroll=0);
-	// sticky elements that are above their top/left inset threshold are pushed
-	// into the viewport. Mirrors Blink's StickyPositionScrollingConstraints
+	// Phase 8: Apply sticky offsets. The boxes are where the scroll offsets
+	// put them; sticky elements that are above their top/left inset threshold
+	// are pushed into their scrollport. Mirrors Blink's StickyPositionScrollingConstraints
 	// computation, applied post-layout because absolute positions are not known
 	// until the full box tree is built.
-	applyStickyOffsets(rootBox, ctx.layoutViewContentRect())
+	applyStickyOffsets(rootBox, stickyScrollport{})
 	le.lastStyles = computedStyles
 	le.lastNodeBoxes = buildNodeBoxIndex([]*Box{rootBox})
 
@@ -209,7 +209,7 @@ func (le *LayoutEngine) NodeBoxes() map[*html.Node]*Box {
 // are skipped. When an element produces multiple fragments (split inlines,
 // continuations), the first one encountered wins. A document's view, the
 // top-level one and each frame's, is indexed by its Document node
-// (Box.frameView).
+// (Box.FrameView).
 func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 	idx := make(map[*html.Node]*Box)
 	var walk func(*Box)
@@ -222,7 +222,7 @@ func buildNodeBoxIndex(boxes []*Box) map[*html.Node]*Box {
 				idx[b.Node] = b
 			}
 		}
-		if view := b.frameView(); view != nil {
+		if view := b.FrameView(); view != nil {
 			idx[view.Node] = view
 		}
 		for _, c := range b.Children {
@@ -719,7 +719,7 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 		childAbsX := contentX + childLink.Offset.LeftF64()
 		childAbsY := contentY + childLink.Offset.TopF64()
 		childBox := fragmentToBox(childLink.Fragment, box, childAbsX, childAbsY)
-		if view := childBox.frameView(); view != nil {
+		if view := childBox.FrameView(); view != nil {
 			// The root of a frame's document: layoutNestedDocument placed
 			// it scrolled, with the boxes its view contains.
 			dx, dy := ScrolledContentOffset(view.ScrollOffset)
@@ -731,8 +731,8 @@ func fragmentToBox(frag *PhysicalFragment, parent *Box, absX, absY float64) *Box
 	return box
 }
 
-// stickyScrollport holds the scrollport rect for a sticky scroll container.
-// At scroll=0, the scrollport top-left is (0,0) for any scroll container.
+// stickyScrollport holds the scrollport rect for a sticky scroll container,
+// in page coordinates.
 type stickyScrollport struct {
 	x, y, width, height float64
 }
@@ -756,12 +756,12 @@ func stickyContainingBlock(box *Box) (x, y, width, height float64) {
 }
 
 // computeStickyOffset computes the sticky push delta (dx, dy) for a sticky box
-// within its scroll container's scrollport. At scroll=0, the scrollport's
-// top-left is at (spX, spY) in document coordinates.
+// within its scroll container's scrollport sp. The box and sp are in page
+// coordinates, the box already moved by the scroll offsets.
 //
 // Mirrors Blink's StickyPositionScrollingConstraints::ComputeStickyOffset @
 // third_party/blink/renderer/core/paint/sticky_position_scrolling_constraints.cc
-// (Chromium SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), simplified for scroll=0.
+// (Chromium SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), simplified.
 func computeStickyOffset(box *Box, sp stickyScrollport) (dx, dy float64) {
 	if box.Style == nil {
 		return 0, 0
@@ -827,10 +827,10 @@ func computeStickyOffset(box *Box, sp stickyScrollport) (dx, dy float64) {
 	return dx, dy
 }
 
-// frameView returns the box of the view b is the document element's box
+// FrameView returns the box of the view b is the document element's box
 // in — the LayoutView's, which carries the view's scroll offset and range
 // and whose node is the Document node — or nil for any other box.
-func (b *Box) frameView() *Box {
+func (b *Box) FrameView() *Box {
 	if root := b.LayoutNode; root.IsDocumentElement() {
 		if view := root.LayoutView(); view != nil {
 			return view.ScrollBox()
@@ -868,28 +868,41 @@ func shiftBox(box *Box, dx, dy float64) {
 	}
 }
 
-// applyStickyOffsets walks the box tree and applies sticky positioning offsets
-// for a static (scroll=0) renderer. The scroll container is the nearest
-// overflow:auto/scroll ancestor, or the viewport's content box viewContent
-// (layoutViewContentRect) if none exists.
+// ViewScrollport returns the scrollport of the view b is the document
+// element's box in — the view's overflow clip rect, which leaves out its
+// scrollbars and gutters and does not move with the scroll, at the view's
+// place in the page: the content box of a frame's owner, or the page's
+// origin — and whether b is a document element's box at all.
+func (b *Box) ViewScrollport() (PhysicalRect, bool) {
+	if b.FrameView() == nil {
+		return PhysicalRect{}, false
+	}
+	clip := b.LayoutNode.LayoutView().OverflowClipRect()
+	if owner := b.Parent; owner != nil {
+		clip.Offset.X += owner.X + owner.Border.Left + owner.Padding.Left
+		clip.Offset.Y += owner.Y + owner.Border.Top + owner.Padding.Top
+	}
+	return clip, true
+}
+
+// applyStickyOffsets walks the box tree, the boxes already moved by their
+// scrollers' offsets, and applies sticky positioning offsets. scrollport is
+// that of box's nearest scroll container: a box's own when IsScrollContainer,
+// else the view's of the document box is in (ViewScrollport), frames'
+// documents included. Mirrors PaintLayer::ContainingScrollContainerLayer
+// (core/paint/paint_layer.cc:275-292 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which stops at scroll
+// containers and at the view's layer.
 //
 // This mirrors Blink's paint-time sticky offset application from
 // PaintLayer::ApplyTransform (paint_layer.cc), adapted for post-layout box-tree
 // traversal in louis14's static rendering model.
-func applyStickyOffsets(box *Box, viewContent PhysicalRect) {
-	applyStickyOffsetsWithScrollport(box, stickyScrollport{
-		x:      viewContent.Offset.X,
-		y:      viewContent.Offset.Y,
-		width:  viewContent.Size.Width,
-		height: viewContent.Size.Height,
-	})
-}
-
-// applyStickyOffsetsWithScrollport recursively walks the box tree, passing the
-// nearest scroll container's scrollport to sticky descendants.
-func applyStickyOffsetsWithScrollport(box *Box, scrollport stickyScrollport) {
+func applyStickyOffsets(box *Box, scrollport stickyScrollport) {
 	if box == nil {
 		return
+	}
+	if view, ok := box.ViewScrollport(); ok {
+		scrollport = stickyScrollport{x: view.Offset.X, y: view.Offset.Y, width: view.Size.Width, height: view.Size.Height}
 	}
 
 	// Apply sticky offset to this element before processing children.
@@ -901,7 +914,7 @@ func applyStickyOffsetsWithScrollport(box *Box, scrollport stickyScrollport) {
 	}
 
 	// Determine scrollport for children. If this box is a scroll container,
-	// the children's sticky scrollport is this box's content area (at scroll=0).
+	// the children's sticky scrollport is this box's content area.
 	childScrollport := scrollport
 	if box.IsScrollContainer() {
 		// Content area: border-box minus border and padding.
@@ -914,7 +927,7 @@ func applyStickyOffsetsWithScrollport(box *Box, scrollport stickyScrollport) {
 	}
 
 	for _, child := range box.Children {
-		applyStickyOffsetsWithScrollport(child, childScrollport)
+		applyStickyOffsets(child, childScrollport)
 	}
 }
 

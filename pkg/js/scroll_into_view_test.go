@@ -1,6 +1,9 @@
 package js
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // scrollIntoViewPrelude has the helpers the scripts below share. offsets
 // reads the scroll offsets of the window and of the elements named, as
@@ -139,7 +142,7 @@ func TestScrollIntoViewBubbles(t *testing.T) {
 <div style="height: 3000px"></div>`, `
 			id("target").scrollIntoView(); check(offsets("inner"), "0,0 0,700", "offsets");`},
 		{"a fixed target does not scroll the view", `<div style="height: 3000px"></div>
-<div style="position: fixed; top: 100px; height: 50px; overflow: hidden" id="inner"><div style="height: 300px"></div><div id="target" style="height: 10px"></div><div style="height: 300px"></div></div>`, `
+<div style="position: fixed; top: 100px; width: 100px; height: 50px; overflow: hidden" id="inner"><div style="height: 300px"></div><div id="target" style="height: 10px"></div><div style="height: 300px"></div></div>`, `
 			id("inner").scrollIntoView(); check(offsets("inner"), "0,0 0,0", "fixed box");
 			id("target").scrollIntoView(); check(offsets("inner"), "0,0 0,300", "in a fixed box");`},
 		{"overflow clip does not scroll", `<div id="inner" style="overflow: clip; height: 100px"><div style="height: 700px"></div><div id="target" style="height: 20px"></div></div>
@@ -262,6 +265,14 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			id("target").focus(); near(window.scrollY, 1710, "offset");`},
 		{"editable element", betweenFillers(`<div id="target" contenteditable style="height: 3000px; line-height: 20px"></div>`), `
 			id("target").focus(); near(window.scrollY, 1710, "offset");`},
+		// The caret between narrow and wide letters goes to the middle of
+		// the box.
+		{"caret within a text", `<style>div { font-size: 20px; white-space: nowrap }</style>
+<div id="target" contenteditable style="width: 100px; height: 30px; overflow: hidden">` + strings.Repeat("i", 60) + strings.Repeat("W", 60) + `</div>
+<div id="narrow" style="position: absolute">` + strings.Repeat("i", 60) + `</div>`, `
+			getSelection().collapse(id("target").firstChild, 60);
+			id("target").blur(); // the selection focused it
+			id("target").focus(); near(id("target").scrollLeft, id("narrow").offsetWidth - 50, "offset");`},
 		{"editable element, preventScroll", betweenFillers(`<div id="target" contenteditable style="height: 30px"></div>`), `
 			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");`},
 	})

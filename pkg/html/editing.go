@@ -70,6 +70,72 @@ func (d *Document) FocusElement(element *Node, suppressFocusVisible, updateSelec
 	}
 }
 
+// SupportsFocus reports whether element is one that can take focus, whether
+// or not it is rendered: an enabled form control, a link, the summary of a
+// <details>, a media element with controls, an element with a tabindex or an
+// editing host. Mirrors Element::SupportsFocus (core/dom/element.cc:8864-8884
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and its overrides:
+// HTMLFormControlElement's (html/forms/html_form_control_element.cc:344-347),
+// HTMLAnchorElementBase's (html/html_anchor_element.cc:100-106),
+// HTMLSummaryElement's (html/html_summary_element.cc:169-182) and
+// HTMLMediaElement's (html/media/html_media_element.cc:765-778). Not ported:
+// a scroll container without focusable content, which the keyboard can focus.
+func SupportsFocus(element *Node) bool {
+	if element.NamespaceURI() == XHTMLNamespaceURI {
+		switch element.TagName {
+		case "button", "input", "select", "textarea":
+			return isFocusableFormControl(element)
+		case "a", "area":
+			if _, isLink := element.GetAttribute("href"); isLink && !IsEditable(element) {
+				return true
+			}
+		case "summary":
+			if isMainSummary(element) {
+				return true
+			}
+		case "audio", "video":
+			if _, controls := element.GetAttribute("controls"); controls {
+				return true
+			}
+		}
+	}
+	if root := element.GetShadowRoot(); root != nil && root.DelegatesFocus() {
+		return false
+	}
+	tabIndex, _ := element.GetAttribute("tabindex")
+	return startsWithHTMLInteger(tabIndex) || IsRootEditableElement(element)
+}
+
+// isMainSummary reports whether summary is the first <summary> child of a
+// <details> (HTMLSummaryElement::IsMainSummary, core/html/html_summary_element.cc:
+// 169-174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isMainSummary(summary *Node) bool {
+	details := summary.Parent
+	if details == nil || details.TagName != "details" {
+		return false
+	}
+	for _, child := range details.Children {
+		if child.Type == ElementNode && child.TagName == "summary" {
+			return child == summary
+		}
+	}
+	return false
+}
+
+// startsWithHTMLInteger reports whether HTML's rules for parsing integers
+// read a number from s: white space, a sign and a digit, whatever follows
+// (ParseHTMLInteger, core/html/parser/html_parser_idioms.cc:143-173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func startsWithHTMLInteger(s string) bool {
+	for s != "" && isHTMLSpace(s[0]) {
+		s = s[1:]
+	}
+	if s != "" && (s[0] == '-' || s[0] == '+') {
+		s = s[1:]
+	}
+	return s != "" && s[0] >= '0' && s[0] <= '9'
+}
+
 // UpdateSelectionOnFocus places the selection for an element that has just
 // been focused: a root editable element gets a caret at its first position,
 // unless the selection is already in it. Mirrors Blink's

@@ -214,14 +214,10 @@ func (v *LayoutView) WritingDirection() WritingDirectionMode {
 // scrollable area and the requested scroll offset clamped to it, and
 // returns the scrolled content offset. document is the Document node, the
 // LayoutView's node.
-//
-// The viewport-defining element still scrolls its own contents in louis14,
-// so they are not the view's to scroll (layoutViewScrollableOverflow's nil
-// viewport).
 func (v *LayoutView) updateScrollBox(document *html.Node, requested html.ScrollOffset, root *PhysicalFragment, rootOffset, rootRelative PhysicalOffset, rootWDM WritingDirectionMode) (dx, dy float64) {
 	v.scrollBox = &Box{Node: document, Width: v.size.Width, Height: v.size.Height}
 	area := newLayoutViewScrollableArea(v.OverflowClipRect(), v.ComputeScrollbars(IncludeScrollbarGutter),
-		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM, nil))
+		layoutViewScrollableOverflow(v, root, rootOffset, rootRelative, rootWDM))
 	return area.applyTo(v.scrollBox, requested)
 }
 

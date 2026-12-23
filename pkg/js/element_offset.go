@@ -18,10 +18,10 @@ import (
 // chain Blink sums up to the offsetParent (AdjustedPositionRelativeTo) is the
 // difference of two absolute positions (relative and sticky offsets are in
 // the boxes, as in Blink's locations), with the scroll offsets a scroller
-// translated its contents by added back. Not ported: an inline element's
-// offsets (its line boxes have no entry in the node→box index, so it reads
-// 0 and null), an inline offsetParent (its first line box's top left), and
-// the effective-zoom stop and zoom adjustment.
+// translated its contents by added back. Not ported: the offsets of
+// an inline element with no box (0 and null), an inline offsetParent (its
+// first line box's top left), and the effective-zoom stop and zoom
+// adjustment.
 
 // offsetLayout brings layout up to date and returns the node→box index and
 // the element's box; box is nil without a layout updater or a box.
@@ -78,8 +78,8 @@ func offsetParent(box *layout.Box) *html.Node {
 // Blink's locations are unscrolled: the scroll offsets of the scrollers from
 // box's container up to and including parent are added back.
 func (e *elementAccessor) offsetPoint(boxes map[*html.Node]*layout.Box, box *layout.Box, parent *html.Node) (x, y float64) {
-	// Only body and the LayoutView (louis14 has none) read zero; the
-	// document element, with no offsetParent, reads its location.
+	// Only body and the LayoutView, which is no element's box, read zero;
+	// the document element, with no offsetParent, reads its location.
 	if isBodyElement(box.Node) {
 		return 0, 0
 	}
@@ -94,6 +94,11 @@ func (e *elementAccessor) offsetPoint(boxes map[*html.Node]*layout.Box, box *lay
 	}
 	switch {
 	case pbox == nil:
+		// Relative to the canvas, which the view scrolls.
+		if view := boxes[e.ctx.doc.Root]; view != nil {
+			dx, dy := layout.ScrolledContentOffset(view.ScrollOffset)
+			x, y = x+dx, y+dy
+		}
 		return x, y
 	case isBodyElement(parent) && pbox.Position == css.PositionStatic:
 		if root := boxes[documentElement(e.ctx.doc.Root)]; root != nil {

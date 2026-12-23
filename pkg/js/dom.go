@@ -976,6 +976,23 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return goja.Undefined()
 		})
 
+	case "scrollIntoView":
+		// Returns undefined where Blink returns a promise, as scrollTo.
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			e.scrollIntoView(scrollIntoViewArgument(vm, call.Argument(0)))
+			return goja.Undefined()
+		})
+
+	case "scrollIntoViewIfNeeded":
+		// scrollIntoViewIfNeeded(optional boolean centerIfNeeded = true)
+		// (core/dom/element.idl:173 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
+			center := call.Argument(0)
+			e.scrollIntoViewIfNeeded(goja.IsUndefined(center) || center.ToBoolean())
+			return goja.Undefined()
+		})
+
 	case "offsetParent", "offsetTop", "offsetLeft", "offsetWidth", "offsetHeight":
 		// HTMLElement attributes (html_element.idl): undefined on SVG and
 		// MathML elements.
@@ -1005,13 +1022,23 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			if e.ctx.doc != nil {
 				// FocusOptions.focusVisible (core/dom/focus_options.idl @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				suppressFocusVisible := false
+				suppressFocusVisible, preventScroll := false, false
 				if arg := call.Argument(0); !goja.IsUndefined(arg) && !goja.IsNull(arg) {
-					if v := arg.ToObject(vm).Get("focusVisible"); v != nil && !goja.IsUndefined(v) && !v.ToBoolean() {
+					options := arg.ToObject(vm)
+					if v := options.Get("focusVisible"); v != nil && !goja.IsUndefined(v) && !v.ToBoolean() {
 						suppressFocusVisible = true
 					}
+					v := options.Get("preventScroll")
+					preventScroll = v != nil && v.ToBoolean()
 				}
+				// The focused element being focused again changes
+				// nothing (Element::Focus, core/dom/element.cc:8745-8747
+				// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+				alreadyFocused := e.ctx.doc.FocusedElement == e.node
 				e.ctx.doc.FocusElement(e.node, suppressFocusVisible, true)
+				if !preventScroll && !alreadyFocused && e.ctx.doc.FocusedElement == e.node {
+					e.ctx.scrollFocusedElementIntoView(e.node)
+				}
 			}
 			return goja.Undefined()
 		})
@@ -1404,7 +1431,7 @@ func (e *elementAccessor) Has(key string) bool {
 		"getElementsByTagName", "getElementsByClassName",
 		"onload", "onerror",
 		"focus", "blur",
-		"scrollLeft", "scrollTop", "scrollTo", "scrollWidth", "scrollHeight",
+		"scrollLeft", "scrollTop", "scrollTo", "scrollIntoView", "scrollIntoViewIfNeeded", "scrollWidth", "scrollHeight",
 		"getBoundingClientRect", "getClientRects",
 		"animate", "getAnimations", "addEventListener", "removeEventListener":
 		return true

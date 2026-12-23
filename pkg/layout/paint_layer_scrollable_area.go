@@ -47,10 +47,11 @@ type PaintLayerScrollableArea struct {
 
 // NewPaintLayerScrollableArea returns the scrollable area of fragment, or
 // nil if fragment is not a scroll container (only a scroll container has
-// one, LayoutBox::GetScrollableArea).
+// one, LayoutBox::GetScrollableArea). The viewport-defining element is not:
+// the LayoutView scrolls its contents (newLayoutViewScrollableArea).
 func NewPaintLayerScrollableArea(fragment *PhysicalFragment) *PaintLayerScrollableArea {
 	if fragment == nil || !fragment.IsCSSBox() || fragment.Style == nil ||
-		!isScrollContainerBox(fragment.Style, fragment.Node) {
+		!isScrollContainerObject(fragment.Style, fragment.Node, fragment.LayoutNode) {
 		return nil
 	}
 	a := &PaintLayerScrollableArea{fragment: fragment}
@@ -272,10 +273,16 @@ func scrollbarExistence(node *LayoutInputNode, style *css.Style) (horizontal, ve
 // for its overflow: not when it is the viewport-defining element, whose
 // overflow — and so whose scrollbars — are the viewport's. Mirrors
 // CanHaveOverflowScrollbars (core/paint/paint_layer_scrollable_area.cc:
-// 1409-1411 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A nil node (a
-// style-only caller) is not the viewport-defining element.
+// 1409-1411 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is also the
+// term LayoutBlock::RespectsCSSOverflow adds (core/layout/layout_block.cc:
+// 166-170, same SHA; :115-119 @ feb46ee808abee961e9321277b70b55697d3f8ad),
+// which respectsCSSOverflow, given a style and a DOM node, cannot test: that
+// element is no scroll container and does not clip. A nil node (a
+// style-only caller, an anonymous box) is not the viewport-defining element,
+// and neither is one laid out in no view (without layoutRootInView): it has
+// no viewport to give its overflow to.
 func canHaveOverflowScrollbars(node *LayoutInputNode) bool {
-	return node == nil || node != node.ViewportDefiningElement()
+	return node == nil || node.DocumentElement().LayoutView() == nil || node != node.ViewportDefiningElement()
 }
 
 // neverHasScrollbars reports whether node's box has no scrollbars whatever
