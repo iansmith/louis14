@@ -63,7 +63,9 @@ func TestKeyframeMathLength_PercentBaseIsTakenAtLayout(t *testing.T) {
 // The two readers of a width or height: ResolveLengthPercentage, which takes
 // percentages of the containing block, and GetLength, which has none to take
 // them of and estimates from the viewport. GetLength reads the number it read
-// at 3f282ce9, where the blend was those pixels (the estimated column).
+// at 3f282ce9, where the blend was those pixels (the estimated column). So past
+// an endpoint the value is held, as it was there: an extrapolated expression
+// would estimate to another number.
 func TestKeyframeMathLength_SizeReaders(t *testing.T) {
 	cases := []struct {
 		from, to  string
@@ -79,8 +81,13 @@ func TestKeyframeMathLength_SizeReaders(t *testing.T) {
 		{"min(10%, 300px)", "100px", 0.25, 40, 85},
 		{"min(10%, 300px)", "100px", 0.75, 80, 95},
 		{"clamp(10px, 50%, 80px)", "0px", 0.5, 40, 40},
-		{"min(50%, 300px)", "100px", 1.25, 100, 50},
-		{"max(10%, 200px)", "10px", 1.25, 0, 0},
+		{"min(50%, 300px)", "100px", -0.25, 100, 300},
+		{"min(50%, 300px)", "100px", 1.25, 100, 100},
+		{"max(10%, 200px)", "10px", 1.25, 10, 10},
+		// Zero pixels beside the percentage, as in a box collapsing to 0.
+		{"0px", "min(100%, 600px)", 0.5, 100, 300},
+		{"min(50%, 300px)", "0px", 0.5, 50, 150},
+		{"min(10%, 20%)", "0px", 0.25, 15, 60},
 	}
 	for _, prop := range []string{"width", "height"} {
 		for _, c := range cases {
@@ -138,9 +145,7 @@ func TestKeyframeMathLength_AsAtMergeBase(t *testing.T) {
 		{offList, "min(50%, 300px)", "100px", [4]string{"min(50%, 300px)", "250px", "150px", "100px"}, true},
 		{offList, "100px", "max(10%, 200px)", [4]string{"100px", "125px", "175px", "max(10%, 200px)"}, true},
 		{offList, "min(10%, 20%)", "30px", [4]string{"min(10%, 20%)", "67.5px", "42.5px", "30px"}, true},
-		// A table cell reads a calc() of percentages alone as a percentage, so
-		// a blend that is one is not written.
-		{all, "min(10%, 20%)", "0px", [4]string{"min(10%, 20%)", "60px", "20px", "0px"}, true},
+		{offList, "min(10%, 20%)", "0px", [4]string{"min(10%, 20%)", "60px", "20px", "0px"}, true},
 	}
 	base := viewportBase()
 	for _, c := range cases {
@@ -169,6 +174,16 @@ func TestKeyframeMathLength_AsAtMergeBase(t *testing.T) {
 		if got := interpolateValue(c.prop, c.from, c.to, 0.25, base); got != c.quarter {
 			t.Errorf("%s %s -> %s @0.25 = %q, want %q", c.prop, c.from, c.to, got, c.quarter)
 		}
+	}
+}
+
+// The one output for a property other than width and height that differs from
+// 3f282ce9: a calc() around nested comparisons did not parse there, so it was discrete. It parses now,
+// authored or blended.
+func TestKeyframeMathLength_NestedComparisonInCalcParses(t *testing.T) {
+	got := interpolateValue("margin-left", "calc(min(10px, max(1px, 2px)) + 1px)", "100px", 0.25, viewportBase())
+	if got != "27.25px" {
+		t.Errorf("margin-left = %q, want \"27.25px\"", got)
 	}
 }
 
@@ -310,10 +325,11 @@ func TestKeyframeMathLength_NilBase(t *testing.T) {
 	}
 }
 
-// A timing function that leaves [0, 1] extrapolates a width or height, which
-// stays non-negative
-// (core/animation/length_property_functions.cc:12-51 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A timing function that leaves [0, 1] extrapolates a px or % width or height,
+// which stays non-negative (core/animation/length_property_functions.cc:12-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It holds the endpoint of a
+// comparison, unlike Blink, which extrapolates the expression: GetLength's
+// estimate of one would not be the number read at 3f282ce9.
 func TestKeyframeMathLength_Overshoot(t *testing.T) {
 	cases := []struct {
 		name, from, to string
@@ -322,8 +338,8 @@ func TestKeyframeMathLength_Overshoot(t *testing.T) {
 		{"px past the end", "10px", "110px", 1.25, 135},
 		{"px below zero", "10px", "110px", -0.25, 0},
 		{"percent past the end", "10%", "50%", 1.25, 120},
-		{"expression past the end", "min(50px, 30%)", "max(75%, 100px)", 1.25, 175},
-		{"expression below zero", "min(50px, 30%)", "max(75%, 100px)", -0.75, 0},
+		{"expression past the end", "min(50px, 30%)", "max(75%, 100px)", 1.25, 150},
+		{"expression below zero", "min(50px, 30%)", "max(75%, 100px)", -0.75, 50},
 	}
 	base := viewportBase()
 	for _, c := range cases {
