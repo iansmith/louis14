@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // flexFollowerCase is a floated flex container around item, which has id i, and
 // the rects of the container, of the item and of a 10x10 float after the
@@ -14,11 +17,21 @@ type flexFollowerCase struct {
 // its container took from it, so that the content after the container does not
 // overlap it.
 func checkFlexItemAndFollower(t *testing.T, cases []flexFollowerCase) {
+	checkFlexAndFollower(t, "float:left;", cases)
+}
+
+// checkBlockFlexItemAndFollower is checkFlexItemAndFollower for a block-level
+// container, which takes its width from the 400px around it.
+func checkBlockFlexItemAndFollower(t *testing.T, cases []flexFollowerCase) {
+	checkFlexAndFollower(t, "", cases)
+}
+
+func checkFlexAndFollower(t *testing.T, flow string, cases []flexFollowerCase) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := oofPageRects(t, ahemPage+`<div style="display:flow-root;width:400px">`+
-				`<div id=c style="float:left;display:flex;`+tc.container+`">`+tc.item+`</div>`+
-				`<div id=f style="float:left;width:10px;height:10px"></div></div>`)
+				`<div id=c style="`+flow+`display:flex;`+tc.container+`">`+tc.item+`</div>`+
+				`<div id=f style="`+flow+`width:10px;height:10px"></div></div>`)
 			for id, rects := range got {
 				got[id] = rects[:1] // the rest are the line boxes of its text
 			}
@@ -452,4 +465,126 @@ func TestFlexKeywordLimitsOfStretchedReplacedItem(t *testing.T) {
 		sized("min-width min-content", canvas("min-width:min-content;flex:0 0 0"), 100, 50),
 		sized("svg with a viewBox", `<svg id=i viewBox="0 0 2 1" style="max-width:fit-content;flex:1"></svg>`, 100, 50),
 	})
+}
+
+// inlineBoxes is two 30x20 inline-blocks: 60px of max-content width.
+var inlineBoxes = strings.Repeat(styledDiv("display:inline-block;width:30px;height:20px", ""), 2)
+
+// blockCase is a case of checkBlockFlexItemAndFollower, whose follower is below
+// its container.
+func blockCase(name, container, item string, cw, ch float64, i fragRect) flexFollowerCase {
+	return flexFollowerCase{name, container, item, fragRect{0, 0, cw, ch}, i, fragRect{0, ch, 10, 10}}
+}
+
+// An item is measured in the space it is laid out in: a shrink-to-fit width is
+// no percentage base, and an orthogonal item takes none (BuildSpaceForLayout)
+// (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexContentSizeKeepsTheContainersPercentageBase(t *testing.T) {
+	const wrapping = "flex-direction:column;flex-wrap:wrap;"
+	block := styledDiv("width:40px;height:30px", "")
+	half := followedDiv("max-width:50%", inlineBoxes)
+	checkBlockFlexItemAndFollower(t, []flexFollowerCase{
+		blockCase("orthogonal item", "", followedDiv("writing-mode:vertical-rl;overflow:hidden;max-width:50%", block),
+			400, 30, fragRect{0, 0, 40, 30}),
+		blockCase("wrapping column", wrapping, half, 400, 22, fragRect{0, 0, 200, 22}),
+		blockCase("wrapping column with a height", wrapping+"height:100px;", half, 400, 100, fragRect{0, 0, 200, 22}),
+	})
+}
+
+// A percentage block size is indefinite while the content of an item in an
+// auto-height flexbox is measured (child_percentage_size_) (LOU-1335). Rects
+// from Chrome 158 headless.
+func TestFlexKeywordWidthOfRatioItemWithIndefiniteMaxHeight(t *testing.T) {
+	var cases []flexFollowerCase
+	for _, v := range []string{"max-content", "min-content", "fit-content"} {
+		cases = append(cases, blockCase(v, "", followedDiv("aspect-ratio:1;width:"+v+";max-height:100%",
+			styledDiv("width:30px;height:20px", "")), 400, 30, fragRect{0, 0, 30, 30}))
+	}
+	checkBlockFlexItemAndFollower(t, cases)
+}
+
+// The keyword min-height of an orthogonal replaced item is its natural inline
+// size (ComputeReplacedSize with the inline lengths ignored) (LOU-1335). Rects
+// from Chrome 158 headless.
+func TestFlexKeywordLimitsOfOrthogonalReplacedItem(t *testing.T) {
+	var cases []flexFollowerCase
+	for _, v := range []string{"max-content", "min-content", "fit-content"} {
+		cases = append(cases, blockCase("min-height "+v, "",
+			`<canvas id=i width=30 height=50 style="writing-mode:vertical-rl;height:20px;min-height:`+v+`"></canvas>`,
+			400, 50, fragRect{0, 0, 30, 50}))
+	}
+	checkBlockFlexItemAndFollower(t, cases)
+}
+
+// A wrapping column stretches no item before its lines, so a replaced item's
+// flex basis comes from its natural size (BuildSpaceForLayout) (LOU-1335).
+// Rects from Chrome 158 headless.
+func TestFlexBaseSizeOfReplacedItemInWrappingColumn(t *testing.T) {
+	const wrapping = "flex-direction:column;flex-wrap:wrap;align-items:normal;"
+	canvas := `<canvas id=i width=30 height=50></canvas>`
+	wide := `<canvas id=i width=40 height=20></canvas>` + styledDiv("width:10px;height:30px", "")
+	checkBlockFlexItemAndFollower(t, []flexFollowerCase{
+		blockCase("canvas", wrapping, canvas, 400, 50, fragRect{0, 0, 400, 50}),
+		blockCase("canvas with a height", wrapping+"height:100px;", canvas, 400, 100, fragRect{0, 0, 400, 50}),
+		blockCase("beside a sibling", wrapping, wide, 400, 50, fragRect{0, 0, 400, 20}),
+	})
+}
+
+// A column flexbox measures a ratio item with its block size indefinite
+// (IsInitialBlockSizeIndefinite), so its height gives its content width nothing
+// (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexContentSizeOfColumnRatioItemIgnoresItsHeight(t *testing.T) {
+	const column = "flex-direction:column;"
+	const content = "aspect-ratio:3/1;height:30px;flex-basis:content;overflow:hidden;align-self:flex-start"
+	const limited = "aspect-ratio:3/1;height:30px;min-width:20px;flex:1 1 0;align-self:flex-start"
+	checkBlockFlexItemAndFollower(t, []flexFollowerCase{
+		blockCase("content basis, empty", column, followedDiv(content, ""), 400, 0, fragRect{0, 0, 0, 0}),
+		blockCase("content basis", column, followedDiv(content, "XX"), 400, 20.0/3, fragRect{0, 0, 20, 20.0 / 3}),
+		blockCase("min-width", column, followedDiv(limited, ""), 400, 20.0/3, fragRect{0, 0, 20, 20.0 / 3}),
+	})
+}
+
+// The content of an orthogonal ratio item is measured at the cross size it
+// takes, and a keyword flex-basis transfers through its ratio as an auto one
+// does (BlockSizeFunc, MinMaxSizesFunc) (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexContentSizeOfOrthogonalRatioItem(t *testing.T) {
+	const column = "flex-direction:column;height:160px;width:90px;"
+	var cases []flexFollowerCase
+	for _, basis := range []string{"max-content", "min-content", "fit-content", "content", "auto"} {
+		style := "writing-mode:vertical-rl;flex-basis:" + basis + ";aspect-ratio:"
+		cases = append(cases,
+			blockCase("row "+basis, "height:100px;", followedDiv(style+"1/2", inlineBoxes), 400, 100, fragRect{0, 0, 50, 100}),
+			flexFollowerCase{"column " + basis, column, followedDiv(style+"3/1", inlineBoxes),
+				fragRect{0, 0, 90, 160}, fragRect{0, 0, 90, 30}, fragRect{0, 160, 10, 10}})
+	}
+	checkBlockFlexItemAndFollower(t, cases)
+}
+
+// In a vertical-rl flexbox a percentage max-width does not shrink an item's
+// keyword width below the width it takes (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexKeywordWidthWithPercentageMaxInVerticalContainer(t *testing.T) {
+	const column = "flex-direction:column;writing-mode:vertical-rl;"
+	var cases []flexFollowerCase
+	for _, v := range []string{"max-content", "min-content", "fit-content"} {
+		item := followedDiv("width:"+v+";max-width:50%", styledDiv("width:40px;height:30px", ""))
+		cases = append(cases,
+			flexFollowerCase{"column " + v, column, item, fragRect{0, 0, 40, 30}, fragRect{0, 0, 40, 30}, fragRect{0, 30, 10, 10}},
+			flexFollowerCase{"column with a width " + v, column + "width:200px;", item,
+				fragRect{0, 0, 200, 30}, fragRect{160, 0, 40, 30}, fragRect{0, 30, 10, 10}},
+			flexFollowerCase{"row " + v, "writing-mode:vertical-rl;", item, fragRect{0, 0, 40, 30}, fragRect{0, 0, 40, 30}, fragRect{0, 30, 10, 10}})
+	}
+	checkBlockFlexItemAndFollower(t, cases)
+}
+
+// A sizing keyword is ASCII case-insensitive, so it keeps the automatic minimum
+// written in any case (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexMinSizeKeywordInAnyCase(t *testing.T) {
+	var cases []flexFollowerCase
+	for _, v := range []string{"MIN-CONTENT", "Max-Content", "FIT-CONTENT"} {
+		cases = append(cases, blockCase(v, "flex-direction:column;height:40px;",
+			followedDiv("aspect-ratio:1;min-height:"+v, ""), 400, 40, fragRect{0, 0, 400, 400}))
+	}
+	checkBlockFlexItemAndFollower(t, cases)
 }
