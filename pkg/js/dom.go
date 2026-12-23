@@ -640,7 +640,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.hasInterfaceMember(key) {
 			return vm.ToValue(html.ContentEditable(e.node))
 		}
-	case "controls", "disabled", "inert":
+	case "controls", "disabled", "inert", "open":
 		// Reflected boolean attributes of the interfaces that have them
 		// (interfaceMember).
 		if e.hasInterfaceMember(key) {
@@ -1300,7 +1300,7 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 			return true
 		}
 		return false
-	case "tabIndex", "contentEditable", "controls", "disabled", "inert":
+	case "tabIndex", "contentEditable", "controls", "disabled", "inert", "open":
 		if !e.hasInterfaceMember(key) {
 			break // script's own, on any other node
 		}
@@ -1497,11 +1497,13 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		return true, e.reflectsMedia() || e.isHTMLElement("meta")
 	case "srcset", "sizes":
 		return true, e.isHTMLElement("img", "source")
-	// The members that decide whether an element takes focus
-	// (html.SupportsFocus): Element's, HTMLElement's, HTMLMediaElement's,
-	// HTMLHyperlinkElementUtils' and the form controls' (the .idl files under
-	// core/ @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and
-	// <base> and disabled of <link> and <style> are not ported.
+	// The members that decide whether an element takes focus (what
+	// html.SupportsFocus reads, and open, whether the contents of a <dialog>
+	// have boxes): Element's, HTMLElement's, HTMLMediaElement's,
+	// HTMLHyperlinkElementUtils', the form controls', HTMLDetailsElement's and
+	// HTMLDialogElement's (the .idl files under core/ @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). href of <link> and <base>
+	// and disabled of <link> and <style> are not ported.
 	case "tabIndex":
 		return true, e.node.Type == html.ElementNode
 	case "contentEditable", "inert":
@@ -1512,6 +1514,8 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 		return true, e.isHTMLElement("a", "area")
 	case "disabled":
 		return true, e.isHTMLElement("button", "fieldset", "input", "optgroup", "option", "select", "textarea")
+	case "open":
+		return true, e.isHTMLElement("details", "dialog")
 	case "currentSrc":
 		return true, e.isHTMLElement("img")
 	case "name":
@@ -1706,7 +1710,7 @@ func (e *elementAccessor) Keys() []string {
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
 	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name",
-		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled"} {
+		"tabIndex", "contentEditable", "inert", "controls", "href", "disabled", "open"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}
