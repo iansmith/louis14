@@ -2684,7 +2684,8 @@ func (r *Renderer) paintDescendantPhase(child *PaintLayer, phase PaintPhase) {
 	// layout/layout_box.cc:556-563 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
 	// its background must not drop to the parent's step-3 background phase
 	// and paint under in-flow text that precedes it in DOM order.
-	if isSelfPaintingFlowChild(child) {
+	// A unit of the 3D rendering context being drawn paints only as that unit.
+	if paintsAsLayer(child) || r.context3D != nil && r.context3D.units[child] {
 		if phase == PhaseForeground {
 			r.paintLayer(child)
 		}

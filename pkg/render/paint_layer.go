@@ -652,7 +652,7 @@ func ancestorStackingContext(node *html.Node, idx layerIndex, ancestorSCs ancest
 	if ok {
 		return found
 	}
-	if layers := idx[parent]; len(layers) > 0 && layers[0].Box.CreatesStackingContext() {
+	if layers := idx[parent]; len(layers) > 0 && hasStackingContextLayer(layers[0].Box) {
 		found.fragments = layers
 	} else {
 		found = ancestorStackingContext(parent, idx, ancestorSCs)
@@ -1709,8 +1709,12 @@ func moveOutsideMarkerToFront(children []*layout.Box) []*layout.Box {
 // A LayoutInline's layer joins the z-order list of the stacking context that
 // collects it — the enclosing group's when that one is a stacking context —
 // by its z-index (addToZOrderList), and sorts there by the inline's DOM
-// index. A synthetic ::first-line group has no layer in Blink: it paints with
-// the content of parentLayer, the layer the first line is in.
+// index. A synthetic ::first-line group has no layer in Blink, where
+// ::first-line is only a style of its block's first line
+// (LayoutObject::FirstLineStyleWithoutFallback, core/layout/layout_object.cc:
+// 4856-4880 @ feb46ee808abee961e9321277b70b55697d3f8ad; :4320-4345 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it paints with the content of
+// parentLayer, the layer the first line is in.
 func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups map[*layout.InlineItem]*PaintLayer) *PaintLayer {
 	if g, ok := groups[item]; ok {
 		return g
@@ -1772,6 +1776,31 @@ func (g *PaintLayer) addInlineBoxFragment(frag *layout.Box) {
 // fragmentRect is a box's border box as an enclosing PhysicalRect.
 func fragmentRect(b *layout.Box) geometry.PhysicalRect {
 	return geometry.PhysicalRectEnclosingRect(boxRectF(b))
+}
+
+// isInlineWithoutLayer reports whether box is a box fragment of a non-atomic
+// inline that has no paint layer (LayoutInline::LayerTypeRequired, core/layout/
+// layout_inline.cc:847-854 @ feb46ee808abee961e9321277b70b55697d3f8ad; :760-767
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It paints as content of the
+// layer it is in, whatever its style.
+func isInlineWithoutLayer(box *layout.Box) bool {
+	return box.LayoutNode == nil &&
+		!layout.IsTransformableBox(box.Style, box.Node) && !layout.IsInlinePaintGroup(box.Style, box.Node)
+}
+
+// paintsAsLayer reports whether the flow child c paints through paintLayer,
+// not in the phases of the layer it is in.
+func paintsAsLayer(c *PaintLayer) bool {
+	return isSelfPaintingFlowChild(c) && !isInlineWithoutLayer(c.Box)
+}
+
+// hasStackingContextLayer reports whether box is a stacking context of the
+// paint tree: only one with a layer collects layers
+// (PaintLayer::AncestorStackingContext, core/paint/paint_layer.cc:663-670 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :651-658 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasStackingContextLayer(box *layout.Box) bool {
+	return box.CreatesStackingContext() && !isInlineWithoutLayer(box)
 }
 
 // isLayoutInline reports whether the layer is a non-atomic inline's
@@ -1933,7 +1962,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 					// opacity, a filter, ...) keeps its own effects and
 					// collects its own stacking descendants.
 					childLayer.Opacity = 1.0
-					if child.CreatesStackingContext() {
+					if hasStackingContextLayer(child) {
 						memberSC = childLayer
 					}
 				} else {
@@ -2006,7 +2035,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		}
 
 		if !isPositioned {
-			if child.CreatesStackingContext() {
+			if hasStackingContextLayer(child) {
 				// Non-positioned elements that create stacking contexts (due to
 				// transform, opacity, will-change, contain:layout/paint, etc.)
 				// paint at CSS 2.1 Appendix E step 6 in DOM order, or by
@@ -2350,6 +2379,10 @@ func nodeWithDOMIndex(n *layout.LayoutInputNode, index int) *layout.LayoutInputN
 
 // enclosingLayerNodes returns the nodes from the root down to node that have
 // a paint layer: a layer's ancestors in Blink's PaintLayer tree, and itself.
+// There an object has a layer if its LayerTypeRequired says so
+// (LayoutBoxModelObject::StyleDidChange, core/layout/
+// layout_box_model_object.cc:203-215 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :194-206 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // tableBoxHasLayer's answer holds for any box here: only a replaced box's
 // differs, and that has no layers inside.
 func enclosingLayerNodes(node *layout.LayoutInputNode) []*layout.LayoutInputNode {
@@ -2464,13 +2497,13 @@ func (layer *PaintLayer) hasFilterThatMovesPixels() bool {
 // whether it is a self-painting layer: PaintLayerPaintOrderIterator(this,
 // kAllChildren) and IsSelfPaintingLayer (paint_layer.cc:2201-2206 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A flow child is self-painting when
-// paintDescendantPhase paints it through paintLayer (isSelfPaintingFlowChild).
+// paintDescendantPhase paints it through paintLayer (paintsAsLayer).
 func (layer *PaintLayer) forEachChild(f func(c *PaintLayer, selfPainting bool)) {
 	for _, c := range layer.NegativeZ {
 		f(c, true)
 	}
 	for _, c := range layer.FlowChildren {
-		f(c, isSelfPaintingFlowChild(c))
+		f(c, paintsAsLayer(c))
 	}
 	for _, list := range [][]*PaintLayer{layer.FloatChildren, layer.AutoZero, layer.PositiveZ} {
 		for _, c := range list {
