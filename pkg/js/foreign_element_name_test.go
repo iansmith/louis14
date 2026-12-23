@@ -1,6 +1,8 @@
 package js
 
 import (
+	"fmt"
+	"slices"
 	"testing"
 
 	"louis14/pkg/html"
@@ -215,4 +217,90 @@ write("detached-prefixed", document.createElementNS(S, "s:svg"));`)
 			t.Errorf("%s: <p> in namespace %q, want %q", id, got, want)
 		}
 	}
+}
+
+// elementTree lists the element descendants of root in tree order, each as
+// its local name, namespace and parent's local name.
+func elementTree(root *html.Node) []string {
+	var rows []string
+	walkTree(root, func(e *html.Node) bool {
+		if e != root {
+			rows = append(rows, fmt.Sprintf("%s %q in %s", e.LocalName(), e.NamespaceURI(), e.Parent.LocalName()))
+		}
+		return false
+	})
+	return rows
+}
+
+// An XML document's fragment takes the namespace an xmlns attribute in it
+// declares, for that element and its descendants (XMLDocumentParser), whatever
+// the context's is.
+func TestInnerHTMLInXMLDocumentReadsXmlnsAttribute(t *testing.T) {
+	doc := parseHTML(t, `<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><body><svg xmlns="http://www.w3.org/2000/svg"><g id="g"/></svg><div id="d"/></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+var src = '<div xmlns="http://www.w3.org/1999/xhtml"><b></b></div><x xmlns="urn:d"><y></y></x><z xmlns=""><w></w></z><a></a>';
+document.getElementById("g").innerHTML = src;
+document.getElementById("d").innerHTML = src;`)
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	for id, context := range map[string]struct{ name, namespace string }{
+		"g": {"g", html.SVGNamespaceURI},
+		"d": {"div", html.XHTMLNamespaceURI},
+	} {
+		want := []string{
+			fmt.Sprintf("div %q in %s", html.XHTMLNamespaceURI, context.name),
+			fmt.Sprintf("b %q in div", html.XHTMLNamespaceURI),
+			fmt.Sprintf(`x "urn:d" in %s`, context.name),
+			`y "urn:d" in x`,
+			fmt.Sprintf(`z "" in %s`, context.name),
+			`w "" in z`,
+			fmt.Sprintf("a %q in %s", context.namespace, context.name),
+		}
+		if got := elementTree(doc.Root.ElementByID(id)); !slices.Equal(got, want) {
+			t.Errorf("%s:\ngot  %q\nwant %q", id, got, want)
+		}
+	}
+}
+
+// A shadow root's innerHTML has the host as its context element
+// (ParseHTMLFragment), so a host outside HTML gives the fragment its own
+// namespace.
+func TestShadowRootInnerHTMLParsesInHostContext(t *testing.T) {
+	doc := parseHTML(t, `<body id="body"></body>`)
+	doc.Scripts = append(doc.Scripts, `
+["urn:x", "http://www.w3.org/2000/svg"].forEach(function (namespace) {
+	var host = document.body.appendChild(document.createElementNS(namespace, "div"));
+	host.attachShadow({mode: "open"}).innerHTML = "<foo></foo><b></b>";
+});`)
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	hosts := doc.Root.ElementByID("body").Children
+	for i, namespace := range []string{"urn:x", html.SVGNamespaceURI} {
+		root := hosts[i].GetShadowRoot().RootNode()
+		want := []string{
+			fmt.Sprintf("foo %q in ", namespace),
+			fmt.Sprintf("b %q in ", html.XHTMLNamespaceURI),
+		}
+		if got := elementTree(root); !slices.Equal(got, want) {
+			t.Errorf("%s host:\ngot  %q\nwant %q", namespace, got, want)
+		}
+	}
+}
+
+// localName, tagName and nodeName give an SVG element the case the parser's
+// "adjust SVG tag name" table gives it.
+func TestScriptNamesKeepSVGCase(t *testing.T) {
+	runDatasetScript(t, `<body><svg id="s"><linearGradient></linearGradient><foreignObject></foreignObject></svg><foreignObject></foreignObject></body>`, checkAndThrowsScript+`
+		function names(e, local, tag) {
+			check([e.localName, e.tagName, e.nodeName].join(), [local, tag, tag].join(), local);
+		}
+		var s = document.getElementById("s");
+		names(s.firstElementChild, "linearGradient", "linearGradient");
+		names(s.lastElementChild, "foreignObject", "foreignObject");
+		names(document.body.lastElementChild, "foreignobject", "FOREIGNOBJECT");
+		names(document.createElementNS("http://www.w3.org/2000/svg", "clipPath"), "clipPath", "clipPath");
+	`)
 }
