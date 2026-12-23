@@ -3905,11 +3905,8 @@ func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Sty
 	// CSSToLengthConversionData's LineHeightSize still holds the parent's, so lh
 	// here resolves against the parent's line-height.
 	applyFontAndLineHeight(style, fontParentStyle(node, styles))
-	// CSS UI 4 §4.3 (outline-offset, outline-width), CSS Text 3 §4.2 / §8.1
-	// (tab-size, text-indent), CSS Text Decor 4 (text-underline-offset) and
-	// CSS 2.1 §17.6.1 (border-spacing) compute lengths to absolute values,
-	// so compute them now that the font is final (@container rules
-	// included); an inheriting child then copies the px value.
+	// The font is final here (@container rules included), so compute the
+	// computedLengthProperties' lengths against it.
 	absolutizeComputedLengths(style)
 	// transform and transform-origin compute their lengths to absolute
 	// values at the same point (StyleBuilderConverter).
