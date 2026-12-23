@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Grid rows run the track sizing algorithm (GridLayoutAlgorithm::Layout's
 // CompleteTrackSizingAlgorithm(kForRows, kLayout), grid_layout_algorithm.cc:
@@ -50,6 +53,39 @@ func TestGridRowContributionPercentageHeightIsAuto(t *testing.T) {
 		`<div style="height:30px"></div><div id=b style="height:100%"></div></div></body>`, nil)
 	if b := findBox(fl.root, byID("b")); b == nil || b.Y != 30 || b.Height != 70 {
 		t.Errorf("#b %s, want y=30 height=70", boxDims(b))
+	}
+}
+
+// The same for a percentage block size on an item's descendant: it does not
+// resolve against the grid's definite block size while the row contribution
+// is measured (css-nesting nesting-basic). The auto row stays the grid's
+// 30px, and against the stretched item the descendant is 30px too.
+func TestGridRowContributionPercentageDescendantIsAuto(t *testing.T) {
+	box := `<b id=box style="display:inline-block; width:100%; height:100%"></b>`
+	for _, tc := range []struct{ name, item string }{
+		{"inline-block in an inline box", `<span>` + box + `</span>`},
+		{"inline-block child", box},
+	} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+			`<div style="display:grid; width:30px; height:30px"><section id=item>`+tc.item+`</section></div></body>`, nil)
+		item, b := findBox(fl.root, byID("item")), findBox(fl.root, byID("box"))
+		if item == nil || b == nil || item.Height != 30 || b.Height != 30 {
+			t.Errorf("%s: #item %s, #box %s, want both 30 tall", tc.name, boxDims(item), boxDims(b))
+		}
+	}
+
+	// Two auto rows share the free space as if the box had no height: the
+	// percentage does not take it for the first one.
+	rows := func(box string) (a, b *Box) {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+			`<div style="display:grid; width:30px; height:100px"><section id=a>`+box+`</section>`+
+			`<div id=b style="min-height:10px"></div></div></body>`, nil)
+		return findBox(fl.root, byID("a")), findBox(fl.root, byID("b"))
+	}
+	a, b := rows(box)
+	wantA, wantB := rows(strings.Replace(box, "; height:100%", "", 1))
+	if boxDims(a) != boxDims(wantA) || boxDims(b) != boxDims(wantB) {
+		t.Errorf("auto rows: #a %s, #b %s, want %s and %s", boxDims(a), boxDims(b), boxDims(wantA), boxDims(wantB))
 	}
 }
 
@@ -252,6 +288,67 @@ func TestGapResolutionAlignmentAndChildBlockSizes(t *testing.T) {
 		fl := layoutFallbackHTML(t, `<!DOCTYPE html><style>`+tc.css+`</style><body style="margin:0; font-size:0">`+tc.html+`</body>`, nil)
 		if b := findBox(fl.root, byID(tc.id)); b == nil || !tc.check(b) {
 			t.Errorf("%s: #%s %s, want %s", tc.name, tc.id, boxDims(b), tc.want)
+		}
+	}
+}
+
+// An item that is not laid out again keeps the layout its row was measured
+// from: nothing in it stays sized to the whole grid. A fieldset's anonymous
+// content box is handed the fieldset's percentage size, block children
+// included, and none of it grows the fieldset's row either.
+func TestGridRowContributionPercentageDescendantKeptLayout(t *testing.T) {
+	const box = `<b id=box style="display:inline-block; width:10px; height:100%"></b>`
+	for _, tc := range []struct{ name, grid, item, content string }{
+		{"start", "align-items:start", "section", box},
+		{"baseline", "align-items:baseline; grid-template-columns:50px 50px", "section", box},
+		{"stretched in an empty row", "align-content:start; font-size:0; line-height:0", "section", box},
+		{"fieldset, block child", "align-items:start", "fieldset", `<div id=box style="height:100%"></div>`},
+		{"fieldset, inline child", "align-items:start", "fieldset", box},
+		{"fieldset, under a block child", "align-items:start", "fieldset", `<div>` + box + `</div>`},
+	} {
+		lay := func(content string) string {
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+				`<div style="display:grid; width:100px; height:100px; `+tc.grid+`">`+
+				`<`+tc.item+` id=a>`+content+`</`+tc.item+`><div id=b style="min-height:10px">b</div></div></body>`, nil)
+			return boxDims(findBox(fl.root, byID("a"))) + " " + boxDims(findBox(fl.root, byID("b"))) +
+				" " + boxDims(findBox(fl.root, byID("box")))
+		}
+		if got, want := lay(tc.content), lay(strings.Replace(tc.content, "height:100%", "", 1)); got != want {
+			t.Errorf("%s: #a #b #box %s, want %s", tc.name, got, want)
+		}
+	}
+}
+
+// Which items are measured again: those whose first-pass layout may depend
+// on the percentage resolution block size. #item's own size counts too.
+func TestGridItemDependsOnPercentageBlockSize(t *testing.T) {
+	const pct = `<b style="display:inline-block; height:50%"></b>`
+	for _, tc := range []struct {
+		name, style, content string
+		want                 bool
+	}{
+		{"fixed heights", "", `<b style="display:inline-block; height:5px"></b><div style="height:5px"></div>`, false},
+		{"own min-height", "min-height:50%", ``, true},
+		{"under a fixed height", "height:20px", pct, false},
+		{"an inline box's own height", "", `<span style="height:50%">x</span>`, false},
+		{"a replaced inline's height", "", `<canvas style="height:50%"></canvas>`, true},
+		{"inline child", "", `<b style="display:inline-block; max-height:50%"></b>`, true},
+		{"calc", "", `<b style="display:inline-block; height:calc(50% + 1px)"></b>`, true},
+		{"inside an inline box", "", `<span><i>` + pct + `</i></span>`, true},
+		{"inside an atomic inline", "", `<i style="display:inline-block">` + pct + `</i>`, true},
+		{"float", "", `<div style="float:left; height:50%"></div>`, true},
+		{"block child", "", `<div style="height:50%"></div>`, false},
+		{"under a block child", "", `<div>` + pct + `</div>`, false},
+		{"grid items", "", `<i style="display:inline-grid"><b style="height:50%"></b></i>`, false},
+		{"out of flow", "", `<div style="position:absolute; height:50%"></div>`, false},
+	} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><div style="display:grid"><section id=item style="`+tc.style+`">`+tc.content+`</section></div>`, nil)
+		item := findBox(fl.root, byID("item"))
+		if item == nil || item.LayoutNode == nil {
+			t.Fatalf("%s: no #item", tc.name)
+		}
+		if got := gridItemDependsOnPercentageBlockSize(item.LayoutNode, WritingDirectionMode{}); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
 	}
 }
