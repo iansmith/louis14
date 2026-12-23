@@ -2017,10 +2017,10 @@ func (fla *FlexLayoutAlgorithm) contentMainSizes(
 ) MinMaxSizes {
 	mainIsItemInline := computeMainIsItemInline(parentWDM, childWDM, isRow)
 	// §9.2 aspect-ratio fallback: an item with an aspect ratio (CSS or
-	// intrinsic) and a definite cross size (itemDefiniteCrossSize) takes its
-	// main size from the two.
+	// intrinsic) and a cross size known before layout (itemRatioCrossSize)
+	// takes its main size from the two.
 	if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
-		if cross, ok := fla.itemDefiniteCrossSize(child, style, childWDM, childGeom,
+		if cross, ok := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
 			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow); ok {
 			return singleMinMaxSize(itemRatioMainSize(style, childWDM, childGeom, ar, mainIsItemInline, cross))
 		}
@@ -2772,35 +2772,17 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		b.SetIsBlockSizeOverride(true)
 	} else {
 		// Main axis = parent block. Cross axis = parent inline.
-		crossInlineContent := contentInlineSize
+		// The available inline size is border-box (the ConstraintSpace
+		// convention, and the used size where IsFixedInlineSize) with the
+		// item's cross margins taken out. crossSize, a line's or a stretched
+		// item's, is the content box inside both; the container's content box
+		// still holds the margins. Blink passes the line's cross size as the
+		// available inline size (BuildSpaceForLayout,
+		// flex/flex_layout_algorithm.cc:748-750 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		availInline := max(0, contentInlineSize-item.crossMarginSum())
 		if crossSize != Indefinite {
-			crossInlineContent = crossSize
-		}
-		// For non-fixed cross items (wrapping column flex), subtract cross margins
-		// from the available inline-size so fit-content sizing respects the margin box.
-		// For column flex, available inline-size is the cross content size.
-		// AvailableSize is always border-box per ConstraintSpace convention.
-		// When IsFixedInlineSize is set, CalculateInitialFragmentGeometry uses
-		// AvailableSize.InlineSize directly as the border-box inline-size.
-		// crossInlineContent is content-box when coming from crossSize (stretch/line),
-		// or the container's content-box inline-size otherwise. For fixed cross items,
-		// convert content-box to border-box by adding the item's cross border+padding.
-		availInline := crossInlineContent
-		if crossIsFixed && crossSize != Indefinite {
-			// crossInlineContent = crossSize (content-box). Convert to border-box.
-			var crossBPInline float64
-			if item.mainIsItemInline {
-				crossBPInline = item.geom.BlockBorderPadding()
-			} else {
-				crossBPInline = item.geom.InlineBorderPadding()
-			}
-			availInline += crossBPInline
-		}
-		if !crossIsFixed {
-			availInline -= item.crossMarginSum()
-			if availInline < 0 {
-				availInline = 0
-			}
+			availInline = crossSize + item.crossBorderPadding()
 		}
 		avail := LogicalSize{
 			InlineSize: availInline,
@@ -3298,6 +3280,48 @@ func (fla *FlexLayoutAlgorithm) itemDefiniteCrossSize(
 	return max(cross, minCross), true
 }
 
+// itemRatioCrossSize is the content-box cross size a ratio item's main size is
+// transferred from: its definite one (itemDefiniteCrossSize), else, for a
+// non-replaced item whose main axis is its block axis, the inline size of its
+// initial geometry, fit-content where it has no other: BlockSizeFunc over
+// InlineSizeFunc (flex/flex_layout_algorithm.cc:884-888, :901-912 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false where neither
+// holds; cross is then the min cross size.
+func (fla *FlexLayoutAlgorithm) itemRatioCrossSize(
+	child *LayoutInputNode,
+	style *css.Style,
+	childWDM WritingDirectionMode,
+	childGeom FragmentGeometry,
+	contentInlineSize float64,
+	containerCrossSize float64,
+	hasDefiniteCross bool,
+	isRow bool,
+) (cross float64, ok bool) {
+	cross, ok = fla.itemDefiniteCrossSize(child, style, childWDM, childGeom,
+		contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
+	parentWDM := fla.space.WritingDirection
+	if ok || child.IsReplaced() || computeMainIsItemInline(parentWDM, childWDM, isRow) {
+		return cross, ok
+	}
+	// The item's inline axis is the flexbox's cross axis.
+	avail := LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}
+	margins := resolveItemCrossMargins(style, childWDM, contentInlineSize, false)
+	if !isRow {
+		avail.InlineSize = max(0, contentInlineSize-margins)
+	} else if hasDefiniteCross {
+		avail.BlockSize = max(0, containerCrossSize-margins)
+	}
+	space := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
+		SetInlineAutoBehavior(AutoSizeBehaviorFitContent).
+		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
+		SetAvailableSize(avail).
+		SetPercentageResolutionSize(fla.childPercentageSize).
+		SetPercentageResolutionInlineSize(contentInlineSize).
+		Build()
+	geom := CalculateInitialFragmentGeometry(fla.ctx, child, style, childWDM, space)
+	return max(0, geom.BorderBoxSize.InlineSize-childGeom.InlineBorderPadding()), true
+}
+
 // getAlignSelf returns the effective align-self for an item.
 func (fla *FlexLayoutAlgorithm) getAlignSelf(style *css.Style, alignItems string) string {
 	if style == nil {
@@ -3683,7 +3707,7 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	transferredSuggestion := -1.0
 	if !isReplaced {
 		if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
-			crossContentSize, ok := fla.itemDefiniteCrossSize(child, style, childWDM, childGeom,
+			crossContentSize, ok := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
 				contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
 			if !ok {
 				// A definite min cross size transfers where the cross size does not.

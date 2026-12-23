@@ -909,7 +909,12 @@ func CalculateInitialFragmentGeometry(
 	// if box-sizing: content-box (default), it applies to the content-box.
 	if ar := style.GetAspectRatio(); ar.IsSet && ar.Width > 0 && ar.Height > 0 {
 		ratio := ar.Width / ar.Height
-		if borderBoxBlock == Indefinite {
+		// While a flex item's content size is measured its block size is
+		// indefinite, so its ratio gives its content no percentage base
+		// (ComputeInitialBlockSizeForFragment with
+		// IsInitialBlockSizeIndefinite, length_utils.cc:929-941 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if borderBoxBlock == Indefinite && !space.IsContentSuggestionLayout {
 			var resolvedBlock float64
 			if style.GetBoxSizing() == "border-box" {
 				// Ratio applies to border-box dimensions directly.
@@ -933,7 +938,7 @@ func CalculateInitialFragmentGeometry(
 				resolvedBlock = contentBlock + geom.BlockBorderPadding()
 			}
 			borderBoxBlock = resolvedBlock
-		} else if inlineSizeIsAuto && mayTransferAspectRatioToInline(blockVal, space) {
+		} else if borderBoxBlock != Indefinite && inlineSizeIsAuto && mayTransferAspectRatioToInline(blockVal, space) {
 			// CSS Sizing 4 §5.1: reverse direction — derive inline from block
 			// when inline-size is auto and block-size is definite.
 			if style.GetBoxSizing() == "border-box" {

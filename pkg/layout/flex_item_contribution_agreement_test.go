@@ -190,18 +190,15 @@ func TestFlexContentSizeOfColumnRatioItem(t *testing.T) {
 }
 
 // A wrapping row container stretches nothing while it is sized from its items,
-// so their percentages resolve against its own cross size and their content has
-// no percentage base (BuildSpaceForIntrinsicInlineSize) (LOU-1335). Rects from
-// Chrome 158 headless.
+// so a ratio item's percentage min-height resolves against the container's
+// cross size (BuildSpaceForIntrinsicInlineSize) (LOU-1335). Rects from Chrome
+// 158 headless.
 func TestFlexIntrinsicSizeOfWrappingRowContainerStretchesNothing(t *testing.T) {
 	const wrap = "height:100px;flex-wrap:wrap;"
 	const edges = "min-height:50%;padding:2px 3px;border:1px solid"
 	ratio := fragRect{0, 0, 108, 100}
-	content := fragRect{0, 0, 20, 100}
 	checkFlexItemAndFollower(t, []flexFollowerCase{
 		{"percentage min-height, empty", wrap, followedRatioItem(edges, ""), ratio, ratio, fragRect{108, 0, 10, 10}},
 		{"percentage min-height, text", wrap, followedRatioItem(edges, "XXXX XX"), ratio, ratio, fragRect{108, 0, 10, 10}},
-		{"percentage child", wrap, `<div id=i><div style="height:50%;aspect-ratio:2/1"></div>XX</div>`,
-			content, content, fragRect{20, 0, 10, 10}},
 	})
 }

@@ -981,7 +981,15 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		// percentage resolution block-size.
 		// A replaced item has no descendants: its own percentages keep
 		// resolving against the container's cross size.
-		if willStretch && !child.IsReplaced() {
+		// A wrapping container stretches nothing here
+		// (BuildSpaceForIntrinsicInlineSize, flex/
+		// flex_layout_algorithm.cc:672-682 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a ratio item's own
+		// percentage block lengths, which its ratio turns into its
+		// contribution, keep the container's cross size as their base. Other
+		// items pass the stretched size on to their descendants, as their
+		// flex base size does.
+		if willStretch && !child.IsReplaced() && !(canWrap && isUsableAspectRatio(childStyle.GetAspectRatio())) {
 			crossContent := containerCrossContent - childGeom.BlockBorderPadding() - childMargins.BlockSum()
 			if crossContent < 0 {
 				crossContent = 0
