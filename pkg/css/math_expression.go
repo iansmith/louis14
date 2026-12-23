@@ -484,9 +484,10 @@ func extractNestedMathCall(tokens []string, pos int) (string, int, bool) {
 	if depth != 0 {
 		return "", 0, false
 	}
-	// Rebuild the call. We insert spaces between tokens — calc/min/max/
-	// clamp don't care about whitespace beyond +/- operator delimiters,
-	// which we preserve by always interposing a space.
+	// Rebuild the call. +/- are operators only between spaces, so tokens are
+	// joined with one. Not between a function name and its `(`, where a space
+	// would stop it being a function, nor between a sign and its number: after
+	// `(` or `,` a +/- token is a sign.
 	var sb strings.Builder
 	sb.WriteString(head)
 	sb.WriteString("(")
@@ -497,9 +498,12 @@ func extractNestedMathCall(tokens []string, pos int) (string, int, bool) {
 		t := tokens[i]
 		if !first && t != ")" && t != "," {
 			// Need a space separator before each non-closing token,
-			// except right after `(` or `,`.
+			// except right after `(`, `,` or a sign, or between a function
+			// name and its `(`.
 			prev := tokens[i-1]
-			if prev != "(" && prev != "," {
+			opens := func(s string) bool { return s == "(" || s == "," }
+			sign := (prev == "+" || prev == "-") && opens(tokens[i-2])
+			if !opens(prev) && !sign && !(t == "(" && mathFunctionNames[prev]) {
 				sb.WriteString(" ")
 			}
 		}
