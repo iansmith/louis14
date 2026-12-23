@@ -1,0 +1,277 @@
+package css
+
+import (
+	"maps"
+	"strings"
+	"testing"
+)
+
+// The declarations and rules expected in this file are the ones Chrome
+// 158.0.8127.88 keeps of each sheet or style attribute, read through the
+// CSSOM. They are written as louis14 stores them: nested selectors
+// expanded, strings in double quotes, a comment as a space.
+
+// declarationText is a declaration block as `property:value` items in
+// order, `!important` marked by a trailing `!`. It leaves out unknown
+// properties, which louis14 stores but never applies.
+func declarationText(d *DeclarationResult) string {
+	items := make([]string, 0, len(d.Order))
+	for _, property := range d.Order {
+		if !isSupportedCSSProperty(property) {
+			continue
+		}
+		item := property + ":" + d.Declarations[property]
+		if d.Important[property] {
+			item += "!"
+		}
+		items = append(items, item)
+	}
+	return strings.Join(items, ";")
+}
+
+// describeRules is rules in order, as `selector{declarations}`. Neighbouring
+// rules with one selector are written as one, and a rule with nothing to
+// apply is left out: neither makes a difference to the cascade.
+func describeRules(rules []Rule) string {
+	var blocks []string
+	last := ""
+	for _, rule := range rules {
+		declarations := declarationText(rule.DeclarationResult)
+		if declarations == "" {
+			continue
+		}
+		if n := len(blocks); n > 0 && rule.Selector.Raw == last {
+			blocks[n-1] = strings.TrimSuffix(blocks[n-1], "}") + ";" + declarations + "}"
+			continue
+		}
+		last = rule.Selector.Raw
+		blocks = append(blocks, last+"{"+declarations+"}")
+	}
+	return strings.Join(blocks, " ")
+}
+
+// flatRulesText is describeRules of a sheet.
+func flatRulesText(t *testing.T, sheet string) string {
+	t.Helper()
+	return describeRules(mustParseSheet(t, sheet, nil).Rules)
+}
+
+// TestBracedDeclarationValue checks which values holding a top-level `{}`
+// block are valid for a standard property: the block has to be the whole
+// value, and the value has to hold an arbitrary substitution function
+// (ConsumeUnparsedValue's restricted_value, core/css/parser/
+// css_variable_parser.cc:529-684 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestBracedDeclarationValue(t *testing.T) {
+	check := func(value, want string) {
+		t.Helper()
+		if got, want := flatRulesText(t, "p { color: red; color: "+value+"; width: 1px }"), "p{"+want+"}"; got != want {
+			t.Errorf("rule body, color: %s\n got %s\nwant %s", value, got, want)
+		}
+		if got := declarationText(parseInlineDeclarations("color: red; color: "+value+"; width: 1px", nil)); got != want {
+			t.Errorf("style attribute, color: %s\n got %s\nwant %s", value, got, want)
+		}
+	}
+
+	valid := []string{
+		"{ [ var(--a) ] }",
+		"{var(--a)}",
+		"{ var(--a); x }",
+		"{ '}' var(--a) }",
+		"{ url(}) var(--a) }",
+		`{ \} var(--a) }`,
+		"{ ! var(--a) }",
+		"{ {} var(--a) }",
+		"{ VAR(--a) }",
+		"{ attr(x) }",
+		"var(--a){}",
+		"{}var(--a)",
+		"([{;}] var(--a))",
+		"[{ var(--a) ; }]",
+		"var(--a, {})",
+		"var(--a, x {} y)",
+	}
+	for _, value := range valid {
+		stored := strings.ReplaceAll(value, "'", `"`)
+		check(value, "color:"+stored+";width:1px")
+		got := flatRulesText(t, "p { color: red; a { top: 0 } color: "+value+"}")
+		if want := "p{color:red} :is(p) a{top:0} p{color:" + stored + "}"; got != want {
+			t.Errorf("last in a rule body, color: %s\n got %s\nwant %s", value, got, want)
+		}
+	}
+
+	invalid := []string{
+		"{}",
+		"red {}",
+		"{} red",
+		"var(--a) {}",
+		"{} var(--a)",
+		"{ [ var(--a) ] } ",
+		"{var(--a)} x",
+		"{var(--a)}{}",
+		"{var(--a)} !important",
+		"{var(--a)}!foo",
+		"{var(--a)}!important x",
+		"{ ; }",
+		"{ 'var(--a)' }",
+		"{ xvar(--a) }",
+		"{ ) var(--a) }",
+		"{ var(1px) }",
+		"{ var(--a) var(1px) }",
+		"calc(var(--a)) {}",
+		"inherit {}",
+		"{ 'x\n var(--a) }",
+	}
+	for _, value := range invalid {
+		check(value, "color:red;width:1px")
+	}
+}
+
+// TestBlockContents checks how a rule body divides into declarations and
+// nested rules, and where parsing resumes after an invalid item
+// (CSSParserImpl::ConsumeBlockContents, core/css/parser/
+// css_parser_impl.cc:3035-3165 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestBlockContents(t *testing.T) {
+	for _, tc := range []struct{ name, sheet, want string }{
+		// The declaration's end.
+		{"block last in the body", "p{color:red;color:{var(--a)}}", "p{color:{var(--a)}}"},
+		{"whitespace after the last block", "p{color:red;color:{var(--a)} }", "p{color:red}"},
+		{"comments around the block", "p{color:red;color:/**/{/*}*/var(--a)}/**//**/;}", "p{color:{ var(--a)}}"},
+		{"comment before a block", "p{color:red;color:var(--a)/**/{};}", "p{color:var(--a){}}"},
+		{"important", "p{color:{var(--a)}!important}", "p{color:{var(--a)}!}"},
+		{"spaces in important", "p{color:{var(--a)}/**/! important ;}", "p{color:{var(--a)}!}"},
+		{"alias", "p{-webkit-transform:{ var(--a) }}", "p{transform:{ var(--a) }}"},
+		{"case and escapes in the name", `p{C\6flor:{ var(--a) }}`, "p{color:{ var(--a) }}"},
+		{"unknown property", "p{foo:{ var(--a) };width:1px}", "p{width:1px}"},
+
+		// Resuming after an invalid declaration that holds a block.
+		{"no semicolon after an empty block", "p{color:{} width:1px}", "p{width:1px}"},
+		{"no semicolon after a block", "p{color:red;color:{var(--a)} width:1px; height:2px}", "p{color:red;width:1px;height:2px}"},
+		{"nested rule after a block", "p{color:red;color:{var(--a)} a:hover{width:1px} height:2px}",
+			"p{color:red} :is(p) a:hover{width:1px} p{height:2px}"},
+		{"nested rule after a declaration", "p{color:{var(--a)}; a:hover{width:1px} height:2px}",
+			"p{color:{var(--a)}} :is(p) a:hover{width:1px} p{height:2px}"},
+		{"invalid declaration before a nested rule", "p{width:12 .a{top:0} height:2px}", "p{height:2px}"},
+
+		// Nested rules that start as a declaration does.
+		{"type and pseudo-class", "p{a:hover{top:0} height:2px}", ":is(p) a:hover{top:0} p{height:2px}"},
+		{"functional pseudo-class", "p{div:is(.x) {top:0} height:2px}", ":is(p) div:is(.x){top:0} p{height:2px}"},
+		{"property name as type", "p{color:hover{width:var(--a)} height:2px}", ":is(p) color:hover{width:var(--a)} p{height:2px}"},
+		{"brace in an attribute", "p{[a='{']{top:0} height:2px}", ":is(p) [a='{']{top:0} p{height:2px}"},
+		{"custom property name with no colon", "p{--x .a{top:0} height:2px}", ":is(p) --x .a{top:0} p{height:2px}"},
+
+		// Custom properties take any block.
+		{"custom property", "p{--x: { a; b };--y: a {b} c;height:2px}", "p{--x:{ a; b };--y:a {b} c;height:2px}"},
+		{"custom property like a selector", "p{--x:hover {width:1px} height: 2px; width: 3px}",
+			"p{--x:hover {width:1px} height: 2px;width:3px}"},
+
+		// Items that are neither.
+		{"no prelude", "p{{top:0} height:2px}", "p{height:2px}"},
+		{"no colon", "p{width 12 {top:0} height:2px}", "p{height:2px}"},
+		{"function first", "p{f(x) {width:1px} height:2px;width:3px}", "p{width:3px}"},
+		{"semicolon in a prelude's block", "p{a[b;c] {top:0} height:2px}", "p{height:2px}"},
+		{"stray closer", "p{) a{top:0} height:2px}", "p{height:2px}"},
+		{"unknown at-rule", "p{@foo {top:0} height:2px}", "p{height:2px}"},
+		{"at-rule statement", "p{@foo a:b;height:2px}", "p{height:2px}"},
+
+		// End of input closes every block.
+		{"unclosed value", "p{color:red;color:{ var(--a) ", "p{color:{ var(--a) }}"},
+		{"unclosed value, two blocks", "p{color:red;color:{ [ var(--a) ", "p{color:{ [ var(--a) ]}}"},
+		{"unclosed value, no reference", "p{color:red;color:{ ", "p{color:red}"},
+		{"unclosed nested rule", "p{color:red;a{width:1px", "p{color:red} :is(p) a{width:1px}"},
+		{"unclosed prelude", "p{color:red;a:hover", "p{color:red}"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := flatRulesText(t, tc.sheet); got != tc.want {
+				t.Errorf("%s\n got %s\nwant %s", tc.sheet, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestNestedGroupRuleContents checks that a group rule in a style rule
+// keeps its declarations and nested rules in source order
+// (CSSParserImpl::ConsumeRuleListOrNestedDeclarationList, core/css/parser/
+// css_parser_impl.cc:3174-3219 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// while one directly in @scope holds a plain rule list.
+func TestNestedGroupRuleContents(t *testing.T) {
+	const inner = "color:{ var(--a) };width:1px;a:hover{top:0} height:2px"
+	const want = "p{color:{ var(--a) };width:1px} :is(p) a:hover{top:0} p{height:2px}"
+	for prelude, inGroup := range map[string]func(Rule) bool{
+		"@media all":        func(r Rule) bool { return len(r.MediaQueries) == 1 },
+		"@supports (top:0)": func(Rule) bool { return true }, // evaluated at parse time
+		"@layer x":          func(r Rule) bool { return r.LayerName == "x" },
+	} {
+		rules := mustParseSheet(t, "p{"+prelude+"{"+inner+"}}", nil).Rules
+		if got := describeRules(rules); got != want {
+			t.Errorf("%s\n got %s\nwant %s", prelude, got, want)
+		}
+		for _, rule := range rules {
+			if !inGroup(rule) {
+				t.Errorf("%s: rule %s left its group", prelude, rule.Selector.Raw)
+			}
+		}
+	}
+	for _, body := range []string{"color:red;b{top:0}", "color:{var(--a)};b{top:0}", "--x:hover{top:0}"} {
+		sheet := "@scope (.a){@media all{" + body + " c{top:1px}}}"
+		if got, want := flatRulesText(t, sheet), "*|*& c{top:1px}"; got != want {
+			t.Errorf("%s\n got %s\nwant %s", sheet, got, want)
+		}
+	}
+}
+
+// TestDeclarationListBlocks checks the blocks that hold declarations only:
+// an item that looks like a nested rule runs to its `;`.
+func TestDeclarationListBlocks(t *testing.T) {
+	for style, want := range map[string]string{
+		"color:{var(--a)} width:1px;height:2px": "height:2px",
+		"a:hover{top:0} width:1px;height:2px":   "height:2px",
+		"color:red;color:{ [ var(--a)":          "color:{ [ var(--a)]}",
+	} {
+		if got := declarationText(parseInlineDeclarations(style, nil)); got != want {
+			t.Errorf("style=%q\n got %s\nwant %s", style, got, want)
+		}
+	}
+	sheet := mustParseSheet(t, "@keyframes k{from{color:{ var(--a) };a{b:c} width:1px;height:2px}}", nil)
+	got := sheet.Keyframes["k"][0].Declarations
+	if want := map[string]string{"color": "{ var(--a) }", "height": "2px"}; !maps.Equal(got, want) {
+		t.Errorf("keyframe\n got %v\nwant %v", got, want)
+	}
+}
+
+// TestBracedValueInvalidAtComputedValueTime checks that a valid braced value is
+// invalid at computed-value time, whether or not its variable is defined,
+// so the inherited color wins over the earlier declaration.
+func TestBracedValueInvalidAtComputedValueTime(t *testing.T) {
+	for _, declarations := range []string{
+		"color:red;color:{ [ var(--a) ] }",
+		"--a:red;color:red;color:{ var(--a) }",
+		"--a:red;color:red;color:{var(--a)}!important",
+	} {
+		src := "<style>div{color:green} p{" + declarations + "}</style><div><p id=t>x</p></div>"
+		if got := colorOf(t, cascadeHTML(t, src, nil), "t"); got != "green" {
+			t.Errorf("p{%s}: color %q, want the inherited green", declarations, got)
+		}
+	}
+}
+
+// TestDeclarationIsNoSelector checks that the text of a declaration, which
+// ConsumeBlockContents retries as a nested rule's prelude, is no selector:
+// a number is no selector token, and a `:` needs its pseudo-class name
+// right after it (CSSSelectorParser::ConsumePseudo, core/css/parser/
+// css_selector_parser.cc:1586-1600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestDeclarationIsNoSelector(t *testing.T) {
+	for _, sel := range []string{
+		"width 12", "width:12 .a", "width: 12px", "a 50%", ".5 a", "color: a", "color:", "color: :hover",
+	} {
+		if isValidSelector(sel) {
+			t.Errorf("%q is a valid selector", sel)
+		}
+	}
+	for _, sel := range []string{
+		`.\31 2 a`, `#a1`, ".a-1", ".a1:hover", "a::before", "a:nth-child(2n + 1)", "[a='1'] b", "a:lang(de)", `a:\68over`,
+	} {
+		if !isValidSelector(sel) {
+			t.Errorf("%q is not a valid selector", sel)
+		}
+	}
+}
