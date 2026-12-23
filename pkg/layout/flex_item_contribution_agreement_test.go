@@ -536,11 +536,11 @@ func TestFlexBaseSizeOfReplacedItemInWrappingColumn(t *testing.T) {
 func TestFlexContentSizeOfColumnRatioItemIgnoresItsHeight(t *testing.T) {
 	const column = "flex-direction:column;"
 	const content = "aspect-ratio:3/1;height:30px;flex-basis:content;overflow:hidden;align-self:flex-start"
-	const limited = "aspect-ratio:3/1;height:30px;min-width:20px;flex:1 1 0;align-self:flex-start"
+	const limited = "aspect-ratio:3/1;height:30px;min-width:30px;flex:1 1 0;align-self:flex-start"
 	checkBlockFlexItemAndFollower(t, []flexFollowerCase{
 		blockCase("content basis, empty", column, followedDiv(content, ""), 400, 0, fragRect{0, 0, 0, 0}),
-		blockCase("content basis", column, followedDiv(content, "XX"), 400, 20.0/3, fragRect{0, 0, 20, 20.0 / 3}),
-		blockCase("min-width", column, followedDiv(limited, ""), 400, 20.0/3, fragRect{0, 0, 20, 20.0 / 3}),
+		blockCase("content basis", column, followedDiv(content, "XXX"), 400, 10, fragRect{0, 0, 30, 10}),
+		blockCase("min-width", column, followedDiv(limited, ""), 400, 10, fragRect{0, 0, 30, 10}),
 	})
 }
 
@@ -586,5 +586,23 @@ func TestFlexMinSizeKeywordInAnyCase(t *testing.T) {
 		cases = append(cases, blockCase(v, "flex-direction:column;height:40px;",
 			followedDiv("aspect-ratio:1;min-height:"+v, ""), 400, 40, fragRect{0, 0, 400, 400}))
 	}
+	checkBlockFlexItemAndFollower(t, cases)
+}
+
+// The line is what a `stretch` height fills, and no percentage base for an
+// item a sizing keyword keeps from stretching (LOU-1335). Rects from Chrome
+// 158 headless.
+func TestFlexRowItemKeywordCrossSizeAgainstTheLine(t *testing.T) {
+	block := styledDiv("width:40px;height:30px", "")
+	beside := styledDiv("width:10px;height:50px", "")
+	var cases []flexFollowerCase
+	for _, v := range []string{"stretch", "-webkit-fill-available"} {
+		cases = append(cases, blockCase(v, "", followedDiv("height:"+v, block)+beside,
+			400, 50, fragRect{0, 0, 40, 50}))
+	}
+	cases = append(cases, blockCase("max-content with a percentage maximum", "",
+		followedDiv("height:max-content;max-height:50%", block), 400, 30, fragRect{0, 0, 40, 30}))
+	cases = append(cases, blockCase("a percentage that does not stretch", "",
+		followedDiv("height:50%", block)+beside, 400, 50, fragRect{0, 0, 40, 30}))
 	checkBlockFlexItemAndFollower(t, cases)
 }
