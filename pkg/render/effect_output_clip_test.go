@@ -467,7 +467,7 @@ func checkBlueOnTop(t *testing.T, content string) {
 // group are in no z-order list: they paint with the content they are in.
 func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 	inline := func(contentStyle string) string {
-		return `<span style="position:relative">` + atomic80(contentStyle) + `</span>`
+		return spanWith("position:relative")("", atomic80(contentStyle))
 	}
 	frame := func(color string) string {
 		return `<iframe style="display:block;border:0;width:80px;height:80px" ` +
@@ -526,7 +526,8 @@ const inlineListItem = "display:inline list-item;list-style:none;"
 // TestInlineListItemLayerPaintsInTreeOrder — the layer of an inline list item
 // is filed at the item's place in the document and holds the item's content.
 func TestInlineListItemLayerPaintsInTreeOrder(t *testing.T) {
-	for _, property := range []string{"opacity:.999", "isolation:isolate", "filter:brightness(1)", "clip-path:inset(0)"} {
+	strut40, relative := atomic80("height:40px"), spanWith("position:relative")
+	for _, property := range []string{"opacity:.999", "isolation:isolate", "filter:brightness(1)", "clip-path:inset(-200px)"} {
 		item := spanWith(inlineListItem + property)
 		for _, tc := range []struct {
 			name, html string
@@ -545,11 +546,31 @@ func TestInlineListItemLayerPaintsInTreeOrder(t *testing.T) {
 				box80("position:absolute;top:0;left:0;background:blue", "")))},
 			{"nested", box80("position:relative", item("background:red",
 				item("background:red;padding:1px", "")+atomic80("margin-left:-2px;background:blue")))},
+			{"on two lines, under a positioned descendant", box80("position:relative", item("padding:40px 0;background:red",
+				box80("position:absolute;background:blue", "")+strut40+"<br>"+strut40))},
+			{"on two lines, under a relatively positioned child", item("padding:40px 0;background:red",
+				relative("", atomic80("height:20px")+"<br>"+atomic80("margin-top:-20px;background:blue")))},
+			{"in an inline layer, under a positioned child", relative("",
+				item("background:red;padding:0 80px 80px 0", relative("", atomic80("margin-right:-80px;background:blue"))))},
+			{"with a transform", item("padding:0 80px 80px 0;background:blue;transform:translateX(100px)", "")},
+			{"content of one with a transform", item("background:red;transform:translateX(100px)", atomic80("background:blue"))},
+			{"content larger than the item, with a blending child", item("background:red", atomic80("background:blue")+
+				atomic80("width:10px;height:10px;mix-blend-mode:multiply"))},
 		} {
 			t.Run(property+"/"+tc.name, func(t *testing.T) {
 				checkBlueOnTop(t, tc.html)
 			})
 		}
+	}
+}
+
+// TestReplacedInlineListItemIsTransformed — a replaced element or form control
+// is a box whatever its display, so a transform applies to it.
+func TestReplacedInlineListItemIsTransformed(t *testing.T) {
+	for _, element := range []string{"canvas", "iframe", "button"} {
+		t.Run(element, func(t *testing.T) {
+			checkBlueOnTop(t, box80("", "<"+element+` style="`+inlineListItem+`border:0;margin-left:80px;transform:translateX(-80px);width:80px;height:80px;background:blue"></`+element+">"))
+		})
 	}
 }
 
