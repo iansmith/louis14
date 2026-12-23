@@ -51,8 +51,18 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	// Blink does not lay out as LayoutReplaced, takes the other boxes' path
 	// under a percentage inline-size: its content sizes answer for that
 	// (contentMinimumInlineSize).
-	if node.IsReplaced() && (compressesAsReplaced(node.DOMNode, style) || !hasPercentLogicalWidth(style, wdm)) {
-		return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
+	if node.IsReplaced() {
+		if compressesAsReplaced(node.DOMNode, style) || !hasPercentLogicalWidth(style, wdm) {
+			return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
+		}
+		// A percentage min or max inline-size beside it does not resolve: a
+		// child's contribution has no percentage resolution inline-size
+		// (MinMaxConstraintSpaceBuilder::SetPercentageResolutionBlockSize,
+		// constraint_space_builder.h:743-745 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; used at
+		// block_layout_algorithm.cc:443-447 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		space.PercentageResolutionSize.InlineSize = layoutunit.IndefiniteSize
 	}
 
 	// A resolvable main length is the contribution, clamped by the min and
