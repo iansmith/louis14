@@ -46,3 +46,90 @@ func TestIsDefaultIgnorable(t *testing.T) {
 		}
 	}
 }
+
+// Character::IsUnicodeVariationSelector (platform/text/character.h:81 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestIsUnicodeVariationSelector(t *testing.T) {
+	for _, c := range []rune{0x180B, 0x180D, 0xFE00, 0xFE0F, 0xE0100, 0xE01EF} {
+		if !isUnicodeVariationSelector(c) {
+			t.Errorf("isUnicodeVariationSelector(%U) = false, want true", c)
+		}
+	}
+	for _, c := range []rune{0, 'a', 0x180A, 0x180E, 0xFDFF, 0xFE10, 0xE00FF, 0xE01F0} {
+		if isUnicodeVariationSelector(c) {
+			t.Errorf("isUnicodeVariationSelector(%U) = true, want false", c)
+		}
+	}
+}
+
+// The three kinds of variation sequence (platform/text/
+// character_variation_sequences.cc:447-487 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestIsVariationSequence(t *testing.T) {
+	const (
+		emojiSequence = 1 << iota
+		standardized
+		ideographic
+	)
+	for _, tc := range []struct {
+		c, vs rune
+		want  int
+	}{
+		{'1', 0xFE0F, emojiSequence},
+		{'1', 0xFE0E, emojiSequence},
+		{0x1FAE8, 0xFE0E, emojiSequence}, // any emoji, listed in emoji-variation-sequences.txt or not
+		{'a', 0xFE0F, 0},
+		{0x4E00, 0xFE0F, 0},
+		{0x2205, 0xFE00, standardized},
+		{0x2205, 0xFE01, 0},
+		{0xFF01, 0xFE01, standardized},
+		{0x1820, 0x180B, standardized},
+		{0x4FAE, 0xFE00, standardized},
+		{0x8279, 0xFE01, standardized},
+		{0x8279, 0xE0100, ideographic},
+		{0x3402, 0xE01EF, ideographic},
+		{0x4E00, 0xE01F0, 0},
+		{'A', 0xE0100, 0},
+		{0xF900, 0xE0100, 0}, // canonically decomposable
+		{0x3038, 0xE0100, 0}, // compatibly decomposable
+		{0x2205, 0, 0},
+		{'1', 0, 0},
+	} {
+		got := 0
+		if isEmojiVariationSequence(tc.c, tc.vs) {
+			got |= emojiSequence
+		}
+		if isStandardizedVariationSequence(tc.c, tc.vs) {
+			got |= standardized
+		}
+		if isIdeographicVariationSequence(tc.c, tc.vs) {
+			got |= ideographic
+		}
+		if got != tc.want {
+			t.Errorf("%U %U: kinds %03b, want %03b", tc.c, tc.vs, got, tc.want)
+		}
+		if isVariationSequence(tc.c, tc.vs) != (tc.want != 0) {
+			t.Errorf("isVariationSequence(%U, %U) = %v", tc.c, tc.vs, tc.want == 0)
+		}
+	}
+}
+
+// Character::IsEmojiTextDefault and IsEmojiEmojiDefault (platform/text/
+// character_emoji.cc:320-330 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEmojiDefaultPresentation(t *testing.T) {
+	for _, tc := range []struct {
+		c           rune
+		text, emoji bool
+	}{
+		{'1', true, false}, {'#', true, false}, {0xA9, true, false}, {0x2139, true, false},
+		{0x1FAE8, false, true}, {0x2614, false, true},
+		{'a', false, false}, {0x20E3, false, false}, {0xFE0F, false, false},
+	} {
+		if got := isEmojiTextDefault(tc.c); got != tc.text {
+			t.Errorf("isEmojiTextDefault(%U) = %v", tc.c, got)
+		}
+		if got := isEmojiEmojiDefault(tc.c); got != tc.emoji {
+			t.Errorf("isEmojiEmojiDefault(%U) = %v", tc.c, got)
+		}
+	}
+}

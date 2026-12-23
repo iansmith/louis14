@@ -43,11 +43,16 @@ type FontFallbackIterator struct {
 	// entire range, by path: Blink keys it by SkTypeface::uniqueID (:87-95).
 	uniqueFontDataForRangeSetsReturned map[string]struct{}
 	firstCandidate                     *FontDataForRangeSet
+	fontFallbackPriority               FontFallbackPriority
 }
 
-func newFontFallbackIterator(list *FontFallbackList) *FontFallbackIterator {
+// Reset starts over with the first font of the list.
+func (it *FontFallbackIterator) Reset() {}
+
+func newFontFallbackIterator(list *FontFallbackList, fallbackPriority FontFallbackPriority) *FontFallbackIterator {
 	return &FontFallbackIterator{
 		fontFallbackList:                   list,
+		fontFallbackPriority:               fallbackPriority,
 		previouslyAskedFor:                 map[rune]struct{}{},
 		uniqueFontDataForRangeSetsReturned: map[string]struct{}{},
 	}
@@ -188,7 +193,7 @@ func (it *FontFallbackIterator) uniqueSystemFontForHintList(hintList []rune) str
 		return ""
 	}
 	it.previouslyAskedFor[hint] = struct{}{}
-	return it.fontFallbackList.fallbackFontForCharacter(hint)
+	return it.fontFallbackList.fallbackFontForCharacter(hint, FontFallbackPriorityText)
 }
 
 // scriptOf returns the name of c's Unicode script, "" for a character
@@ -458,7 +463,7 @@ func isNonCharacter(c rune) bool {
 // found (linux/font_cache_linux.cc:104-136): a bold description has the
 // font's bold face here, which Blink at this SHA has only when fontconfig
 // finds it. Its synthetic italic is paint's (SyntheticItalic).
-func (l *FontFallbackList) fallbackFontForCharacter(c rune) string {
+func (l *FontFallbackList) fallbackFontForCharacter(c rune, fallbackPriority FontFallbackPriority) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""
 	}

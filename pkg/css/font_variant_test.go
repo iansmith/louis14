@@ -164,3 +164,22 @@ func TestFontVariantLonghands(t *testing.T) {
 		}
 	}
 }
+
+func TestGetFontVariantEmoji(t *testing.T) {
+	for value, want := range map[string]FontVariantEmoji{
+		"":        FontVariantEmojiNormal,
+		"normal":  FontVariantEmojiNormal,
+		"text":    FontVariantEmojiText,
+		"emoji":   FontVariantEmojiEmoji,
+		"unicode": FontVariantEmojiUnicode,
+		"UNICODE": FontVariantEmojiUnicode,
+	} {
+		s := NewStyle()
+		if value != "" {
+			s.Set("font-variant-emoji", value)
+		}
+		if got := s.GetFontVariantEmoji(); got != want {
+			t.Errorf("font-variant-emoji: %q = %v, want %v", value, got, want)
+		}
+	}
+}

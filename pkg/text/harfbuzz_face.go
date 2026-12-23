@@ -122,3 +122,21 @@ func (h harfBuzzFace) glyphBoundsY(v openTypeVerticalData) func(Glyph) float64 {
 		return math.Floor(-yMax[g] * v.sizePerUnit)
 	}
 }
+
+// kUnmatchedVsGlyphId is the glyph of a character whose font has it, but not
+// with its variation selector.
+const kUnmatchedVsGlyphId uint32 = 0xFFFFFFFF
+
+// harfBuzzFontData holds what harfBuzzGetGlyph reads of a font.
+type harfBuzzFontData struct{}
+
+// harfBuzzFontDataForPath returns the data of the font at fontPath, nil when
+// it cannot be read. registry holds the @font-face fonts.
+func harfBuzzFontDataForPath(registry *FontRegistry, fontPath string) *harfBuzzFontData {
+	return &harfBuzzFontData{}
+}
+
+// harfBuzzGetGlyph is HarfBuzzGetGlyph.
+func (d *harfBuzzFontData) harfBuzzGetGlyph(unicode, variationSelector rune, mode variationSelectorMode) (glyph uint32, ok bool) {
+	return 0, false
+}

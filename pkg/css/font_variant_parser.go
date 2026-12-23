@@ -63,6 +63,24 @@ var (
 	fontVariantEmojiKeywords = []string{"normal", "text", "emoji", "unicode"}
 )
 
+// FontVariantEmoji enumerates the font-variant-emoji values: Blink's
+// FontVariantEmoji (platform/fonts/font_variant_emoji.h:11-16 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type FontVariantEmoji uint8
+
+const (
+	FontVariantEmojiNormal FontVariantEmoji = iota
+	FontVariantEmojiText
+	FontVariantEmojiEmoji
+	FontVariantEmojiUnicode
+)
+
+// GetFontVariantEmoji returns the font-variant-emoji value (CSS Fonts 4
+// §6.12; initial: normal).
+func (s *Style) GetFontVariantEmoji() FontVariantEmoji {
+	return FontVariantEmojiNormal
+}
+
 func newFontVariantKeywordParser(groups [][]string) *fontVariantKeywordParser {
 	return &fontVariantKeywordParser{groups: groups, values: make([]string, len(groups))}
 }

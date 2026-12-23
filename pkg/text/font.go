@@ -37,6 +37,8 @@ type Font struct {
 	fontFallbackList *FontFallbackList
 	// keyID is cacheKeyID's result, 0 until asked for.
 	keyID uint32
+	// variantEmoji is FontDescription::VariantEmoji.
+	variantEmoji css.FontVariantEmoji
 }
 
 // NewFont returns the Font of a font-family value and the style's font
@@ -56,8 +58,14 @@ func (fc FontConfig) NewFontForPath(fontPath string) *Font {
 
 // CreateFontFallbackIterator returns the iterator HarfBuzzShaper walks the
 // font's list with (Font::CreateFontFallbackIterator).
-func (f *Font) CreateFontFallbackIterator() *FontFallbackIterator {
-	return newFontFallbackIterator(f.fontFallbackList)
+func (f *Font) CreateFontFallbackIterator(fallbackPriority FontFallbackPriority) *FontFallbackIterator {
+	return newFontFallbackIterator(f.fontFallbackList, fallbackPriority)
+}
+
+// WithVariantEmoji returns f with the font-variant-emoji value variantEmoji
+// (FontDescription::SetVariantEmoji).
+func (f *Font) WithVariantEmoji(variantEmoji css.FontVariantEmoji) *Font {
+	return f
 }
 
 // PrimaryFontPath is the path of the first font of the list, whatever

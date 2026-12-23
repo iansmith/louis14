@@ -77,3 +77,100 @@ func TestLineAndParagraphSeparatorsShapeAsSpace(t *testing.T) {
 		}
 	}
 }
+
+// glyphKind is what harfBuzzGetGlyph answers.
+type glyphKind string
+
+const (
+	none      glyphKind = "none"      // false: the font has no glyph
+	found     glyphKind = "found"     // the font's glyph
+	unmatched glyphKind = "unmatched" // kUnmatchedVsGlyphId
+)
+
+func glyphKindOf(data *harfBuzzFontData, c, vs rune, mode variationSelectorMode) glyphKind {
+	switch glyph, ok := data.harfBuzzGetGlyph(c, vs, mode); {
+	case !ok || glyph == 0:
+		return none
+	case glyph == kUnmatchedVsGlyphId:
+		return unmatched
+	}
+	return found
+}
+
+// Each branch of HarfBuzzGetGlyph (platform/fonts/shaping/harfbuzz_face.cc:
+// 88-229), after the cases of harfbuzz_face_test.cc:104-250 beside it, both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func TestHarfBuzzGetGlyph(t *testing.T) {
+	const noVs = 0
+	for _, tc := range []struct {
+		name string
+		file string
+		c    string
+		vs   rune
+		mode variationSelectorMode
+		want glyphKind
+	}{
+		{"sequence in cmap 14", cjkFontWithVs, mugwort, 0xFE00, kUseSpecifiedVariationSelector, found},
+		{"sequence in cmap 14, selectors ignored", cjkFontWithVs, mugwort, 0xFE00, kIgnoreVariationSelector, found},
+		{"ideographic sequence with the default glyph", cjkFontWithVs, mugwort, 0xE0100, kUseSpecifiedVariationSelector, found},
+		{"math sequence in cmap 14", mathFontWithVs, emptySet, 0xFE00, kUseSpecifiedVariationSelector, found},
+		{"base character only", cjkFontWithBaseCharOnly, mugwort, 0xFE00, kUseSpecifiedVariationSelector, unmatched},
+		{"base character only, ideographic", cjkFontWithBaseCharOnly, mugwort, 0xE0101, kUseSpecifiedVariationSelector, unmatched},
+		{"base character only, math", mathFontWithBaseCharOnly, emptySet, 0xFE00, kUseSpecifiedVariationSelector, unmatched},
+		{"base character only, selectors ignored", cjkFontWithBaseCharOnly, mugwort, 0xFE00, kIgnoreVariationSelector, none},
+		{"base character only, no selector", cjkFontWithBaseCharOnly, mugwort, noVs, kUseSpecifiedVariationSelector, found},
+		{"no sequence", cjkFontWithBaseCharOnly, mugwort, 0xFE05, kUseSpecifiedVariationSelector, none},
+		{"no base character", mathFontWithVs, "\uFF01", 0xFE01, kUseSpecifiedVariationSelector, none},
+
+		{"emoji forced on a monochrome font", monoEmojiFont, shakingFace, noVs, kForceVariationSelector16, unmatched},
+		{"emoji forced on a colour font", colorEmojiFont, shakingFace, noVs, kForceVariationSelector16, found},
+		{"text forced on a monochrome font", monoEmojiFont, shakingFace, noVs, kForceVariationSelector15, found},
+		{"text forced on a colour font", colorEmojiFont, shakingFace, noVs, kForceVariationSelector15, unmatched},
+		{"default emoji on a monochrome font", monoEmojiFont, shakingFace, noVs, kUseUnicodeDefaultPresentation, unmatched},
+		{"default emoji on a colour font", colorEmojiFont, shakingFace, noVs, kUseUnicodeDefaultPresentation, found},
+		{"default text on a monochrome font", monoEmojiFont, infoSource, noVs, kUseUnicodeDefaultPresentation, found},
+		{"default text on a colour font", colorEmojiFont, infoSource, noVs, kUseUnicodeDefaultPresentation, unmatched},
+		{"no selector on a colour font", colorEmojiFont, infoSource, noVs, kUseSpecifiedVariationSelector, found},
+
+		{"selector before the property, monochrome", monoEmojiFont, shakingFace, variationSelector15, kForceVariationSelector16, found},
+		{"selector before the property, colour", colorEmojiFont, shakingFace, variationSelector15, kForceVariationSelector16, unmatched},
+
+		// Without a cmap 14 the colour tables tell the presentation.
+		{"right presentation without cmap 14", emojiFontWithBaseCharOnly, shakingFace, variationSelector15, kUseSpecifiedVariationSelector, found},
+		{"wrong presentation without cmap 14", emojiFontWithBaseCharOnly, shakingFace, variationSelector16, kUseSpecifiedVariationSelector, unmatched},
+	} {
+		_, paths, fc := variationSequenceFonts(t, tc.file)
+		data := harfBuzzFontDataForPath(fc.Registry, paths[0])
+		if data == nil {
+			t.Fatalf("%s: no font data", tc.file)
+		}
+		got := glyphKindOf(data, []rune(tc.c)[0], tc.vs, tc.mode)
+		if got != tc.want {
+			t.Errorf("%s: got %s, want %s", tc.name, got, tc.want)
+		}
+	}
+}
+
+// Letters, spaces and the separators are no emoji, so the property leaves
+// them; a digit is an emoji character, so Blink looks it up with the forced
+// selector too (Character::IsEmoji, harfbuzz_face.cc:138-141 @ the same SHA).
+func TestHarfBuzzGetGlyphOfTextWithFontVariantEmoji(t *testing.T) {
+	data := harfBuzzFontDataForPath(nil, bundled("LiberationSerif-Regular.ttf"))
+	if data == nil {
+		t.Fatal("no font data")
+	}
+	for _, mode := range []variationSelectorMode{kUseSpecifiedVariationSelector, kForceVariationSelector15, kForceVariationSelector16, kUseUnicodeDefaultPresentation} {
+		for _, c := range "a \u03B1\u2028" {
+			if got := glyphKindOf(data, c, 0, mode); got != found {
+				t.Errorf("mode %d: glyph of %U %s, want found", mode, c, got)
+			}
+		}
+		want := found
+		if mode == kForceVariationSelector16 {
+			want = unmatched
+		}
+		if got := glyphKindOf(data, '1', 0, mode); got != want {
+			t.Errorf("mode %d: glyph of 1 %s, want %s", mode, got, want)
+		}
+	}
+}

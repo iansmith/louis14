@@ -56,3 +56,31 @@ func IsDefaultIgnorable(c rune) bool {
 	}
 	return unicode.In(c, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
+
+// isUnicodeVariationSelector reports whether c is a variation selector.
+// Mirrors blink::Character::IsUnicodeVariationSelector (platform/text/
+// character.h:81 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// unicode::isUnicodeVariationSelector, :93 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isUnicodeVariationSelector(c rune) bool { return false }
+
+// isEmojiTextDefault reports an emoji shown as text unless U+FE0F follows it.
+func isEmojiTextDefault(c rune) bool { return false }
+
+// isEmojiEmojiDefault reports an emoji shown as an emoji unless U+FE0E
+// follows it.
+func isEmojiEmojiDefault(c rune) bool { return false }
+
+// isEmojiVariationSequence reports an emoji with U+FE0E or U+FE0F.
+func isEmojiVariationSequence(c, vs rune) bool { return false }
+
+// isStandardizedVariationSequence reports a sequence of StandardizedVariants.
+func isStandardizedVariationSequence(c, vs rune) bool { return false }
+
+// isIdeographicVariationSequence reports an ideograph with a selector of
+// UTS #37.
+func isIdeographicVariationSequence(c, vs rune) bool { return false }
+
+// isVariationSequence reports whether c with the variation selector vs is a
+// sequence of any kind.
+func isVariationSequence(c, vs rune) bool { return false }

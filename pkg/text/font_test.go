@@ -20,7 +20,7 @@ func runFonts(r *ShapeResult) []string {
 // MeasureText has it.
 func TestFontShapeSingleRunMatchesMeasureText(t *testing.T) {
 	fc := DefaultFontConfig()
-	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	f := newTestFont(fc, "serif")
 	const s = "Hello, world"
 	r := f.Shape(s, nil, 20, nil)
 	if len(r.Runs) != 1 || r.Runs[0].FontPath != f.PrimaryFontPath() || r.Runs[0].NumCharacters != len(s) {
@@ -90,7 +90,7 @@ func TestFontShapeUnicodeRangeFace(t *testing.T) {
 		t.Fatal(err)
 	}
 	serif := bundled("LiberationSerif-Regular.ttf")
-	f := fc.NewFont("lou1126-amp, serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	f := newTestFont(fc, "lou1126-amp, serif")
 	r := f.Shape("a&b", nil, 20, nil)
 	if got := runFonts(r); len(got) != 3 || got[0] != serif || got[1] != amp || got[2] != serif {
 		t.Fatalf("run fonts = %v, want serif, the U+26 face, serif", got)
@@ -106,7 +106,7 @@ func TestFontShapeUnicodeRangeFace(t *testing.T) {
 // that font's .notdef — what shaping with the one font gave.
 func TestFontShapeNotdefInFirstFont(t *testing.T) {
 	fc := DefaultFontConfig()
-	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	f := newTestFont(fc, "serif")
 	const s = "a\u0E01b"
 	r := f.Shape(s, nil, 20, nil)
 	for _, run := range r.Runs {
@@ -124,7 +124,7 @@ func TestFontShapeNotdefInFirstFont(t *testing.T) {
 // with one font that is MeasureTextVerticalFromFont.
 func TestFontMeasureTextVertical(t *testing.T) {
 	fc := DefaultFontConfig()
-	f := fc.NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	f := newTestFont(fc, "serif")
 	want, _ := MeasureTextVerticalFromFont("abc", 20, f.PrimaryFontPath())
 	if got := f.MeasureTextVertical("abc", 20, nil); got != want {
 		t.Errorf("serif: MeasureTextVertical = %v, want %v", got, want)
@@ -212,5 +212,27 @@ func TestFontCacheKeyIDByLocale(t *testing.T) {
 	}
 	if font("").cacheKeyID() != font("en").cacheKeyID() {
 		t.Error("the fonts of text without a language and of en text, which fall back alike, have two cache keys")
+	}
+}
+
+// Two fonts that differ in font-variant-emoji alone choose different fonts
+// for an emoji, so they do not share cached shaping results.
+func TestFontCacheKeyIDByVariantEmoji(t *testing.T) {
+	font := func() *Font { return DefaultFontConfig().NewFontForPath(bundled("LiberationSans-Regular.ttf")) }
+	ids := map[uint32]css.FontVariantEmoji{}
+	for _, v := range []css.FontVariantEmoji{css.FontVariantEmojiNormal, css.FontVariantEmojiText, css.FontVariantEmojiEmoji, css.FontVariantEmojiUnicode} {
+		id := font().WithVariantEmoji(v).cacheKeyID()
+		if other, ok := ids[id]; ok {
+			t.Errorf("the fonts of font-variant-emoji %v and %v have one cache key", v, other)
+		}
+		ids[id] = v
+	}
+	f := font()
+	normal := f.cacheKeyID()
+	if f.WithVariantEmoji(css.FontVariantEmojiEmoji).cacheKeyID() == normal {
+		t.Error("WithVariantEmoji kept the cache key of the font it was made from")
+	}
+	if f.cacheKeyID() != normal || font().cacheKeyID() != normal || font().WithVariantEmoji(css.FontVariantEmojiNormal).cacheKeyID() != normal {
+		t.Error("a font without the property and one with normal have two cache keys")
 	}
 }

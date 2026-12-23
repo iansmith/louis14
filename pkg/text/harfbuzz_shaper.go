@@ -25,6 +25,7 @@ type reshapeQueueItemAction int
 const (
 	kReshapeQueueNextFont reshapeQueueItemAction = iota
 	kReshapeQueueRange
+	kReshapeQueueReset
 )
 
 // reshapeQueueItem is Blink's ReshapeQueueItem: a stretch of text to shape
@@ -42,7 +43,11 @@ type fallbackFontStage int
 
 const (
 	kIntermediate fallbackFontStage = iota
+	kIntermediateWithVs
+	kIntermediateIgnoreVs
 	kLast
+	kLastWithVs
+	kLastIgnoreVs
 )
 
 // canvasRotationInVertical is how the canvas is turned to draw a run of
@@ -73,7 +78,7 @@ func canvasRotationForRun(orientation css.FontOrientation, renderOrientation Ren
 // offset of its cluster in text: descending in RTL and BTT. A character
 // outside font's unicode-range has glyph 0. ShapeRange (:312 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) with the buffer it fills.
-type shapeRangeFunc func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script) []ShapeResultGlyph
+type shapeRangeFunc func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode) []ShapeResultGlyph
 
 // isBackward is HB_DIRECTION_IS_BACKWARD.
 func isBackward(direction textshape.Direction) bool {
@@ -222,7 +227,7 @@ func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription
 	horizontal := horizontalGlyphShaper(description.Size, description.Features)
 	return &rangeContext{
 		font: font, orientation: description.Orientation, fontSize: description.Size,
-		shapeRange: shapeRangeWith(s.text, font.locale(), horizontal, upright),
+		shapeRange: shapeRangeWith(s.text, font.locale(), font.fontFallbackList.fc.Registry, horizontal, upright),
 	}
 }
 
@@ -248,7 +253,7 @@ func (s *HarfBuzzShaper) shapeSegments(rc *rangeContext, segments []RunSegmenter
 // there, han kerning, variation selectors, emoji font priority and
 // incremental font transfer.
 func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRange, result *ShapeResult) {
-	fallbackIterator := rc.font.CreateFontFallbackIterator()
+	fallbackIterator := rc.font.CreateFontFallbackIterator(applyFontVariantEmojiOnFallbackPriority(segment.FontFallbackPriority, rc.font.variantEmoji))
 	rc.reshapeQueue = append(rc.reshapeQueue[:0],
 		reshapeQueueItem{action: kReshapeQueueNextFont},
 		reshapeQueueItem{action: kReshapeQueueRange, startIndex: segment.Start, numCharacters: segment.End - segment.Start},
@@ -284,9 +289,13 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 		// The queue item may reach outside the range to shape.
 		shapeStart := max(rc.start, currentQueueItem.startIndex)
 		shapeEnd := min(rc.end, currentQueueItem.startIndex+currentQueueItem.numCharacters)
-		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script)
-		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, stage, result)
+		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, kUseSpecifiedVariationSelector)
+		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, &stage, result)
 	}
+}
+
+func applyFontVariantEmojiOnFallbackPriority(curr FontFallbackPriority, fontVariantEmoji css.FontVariantEmoji) FontFallbackPriority {
+	return curr
 }
 
 // splitUntilNextCaseChange cuts item, which was taken from the front of
@@ -329,7 +338,7 @@ func (s *HarfBuzzShaper) collectFallbackHintChars(reshapeQueue []reshapeQueueIte
 
 // queueCharacters queues text[start:end] for the next font, behind the one
 // mark for it that a pass over the queue adds (QueueCharacters, :450-469).
-func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, start, end int) {
+func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, start, end int, stage fallbackFontStage) {
 	if !*fontCycleQueued {
 		*reshapeQueue = append(*reshapeQueue, reshapeQueueItem{action: kReshapeQueueNextFont})
 		*fontCycleQueued = true
@@ -348,12 +357,12 @@ func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, st
 //
 // Not ported: the fast path for 64 glyphs and more without .notdef
 // (:650-658), which commits the same run, and kUnmatchedVSGlyphId.
-func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage fallbackFontStage, result *ShapeResult) {
+func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage *fallbackFontStage, result *ShapeResult) {
 	numGlyphs := len(glyphs)
 	if numGlyphs == 0 {
 		return
 	}
-	isLast := stage == kLast
+	isLast := *stage == kLast
 	backward := isBackward(rc.harfBuzzDirection(canvasRotation, script))
 
 	// slice is ComputeSlice (:360-407): the text of glyphs [old, new).
@@ -382,7 +391,7 @@ func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *
 	}
 	queue := func(oldGlyphIndex, newGlyphIndex int) {
 		start, end := slice(oldGlyphIndex, newGlyphIndex)
-		queueCharacters(&rc.reshapeQueue, fontCycleQueued, start, end)
+		queueCharacters(&rc.reshapeQueue, fontCycleQueued, start, end, *stage)
 	}
 
 	type clusterResult int
@@ -546,8 +555,8 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 // advancing by the shaper's estimate when it is the last font's: the
 // unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
 // text and this leaves unrounded per character.
-func shapeRangeWith(text, locale string, horizontal, upright glyphShaper) shapeRangeFunc {
-	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script) []ShapeResultGlyph {
+func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upright glyphShaper) shapeRangeFunc {
+	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script, mode variationSelectorMode) []ShapeResultGlyph {
 		shaper := horizontal
 		if direction == textshape.TTB || direction == textshape.BTT {
 			shaper = upright

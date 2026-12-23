@@ -27,7 +27,7 @@ type fakeFonts struct {
 func (f *fakeFonts) advance(fontPath string) float64 { return float64(fontPath[len(fontPath)-1] - '0') }
 
 func (f *fakeFonts) shapeRange(text string) shapeRangeFunc {
-	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, _ language.Script) []ShapeResultGlyph {
+	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, _ language.Script, _ variationSelectorMode) []ShapeResultGlyph {
 		f.shaped = append(f.shaped, font.fontPath+":"+text[start:end])
 		var glyphs []ShapeResultGlyph
 		for i, c := range text[start:end] {
@@ -184,7 +184,8 @@ func TestExtractShapeResultsClusterWithOneNotdefGlyphIsNotdef(t *testing.T) {
 	rc := &rangeContext{end: len(text)}
 	queued := false
 	result := &ShapeResult{}
-	NewHarfBuzzShaper(text).extractShapeResults(rc, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, kIntermediate, result)
+	stage := kIntermediate
+	NewHarfBuzzShaper(text).extractShapeResults(rc, &queued, len(text), FontDataForRangeSet{fontPath: "A1"}, glyphs, language.Latin, canvasRotationRegular, &stage, result)
 	queue := rc.reshapeQueue
 
 	wantQueue := []reshapeQueueItem{{action: kReshapeQueueNextFont}, {kReshapeQueueRange, 1, 1}}
@@ -234,7 +235,7 @@ func TestShapeRangeWithStretchesInOneDirection(t *testing.T) {
 	font := FontDataForRangeSet{fontPath: "f1", ranges: []css.UnicodeRange{{From: 'A', To: 'z'}}}
 	for _, text := range []string{"ab-XY", "--ab", "ab--XY-cd"} {
 		for _, direction := range []textshape.Direction{textshape.LTR, textshape.RTL, textshape.TTB, textshape.BTT} {
-			glyphs := shapeRangeWith(text, "en", shaper, shaper)(font, 0, len(text), direction, language.Latin)
+			glyphs := shapeRangeWith(text, "en", nil, shaper, shaper)(font, 0, len(text), direction, language.Latin, kUseSpecifiedVariationSelector)
 			if isBackward(direction) {
 				slices.Reverse(glyphs)
 			}

@@ -23,6 +23,12 @@ const (
 	FontFallbackPriorityInvalid
 )
 
+func isNonTextFallbackPriority(p FontFallbackPriority) bool { return false }
+
+func hasVsFallbackPriority(p FontFallbackPriority) bool { return false }
+
+func isEmojiPresentationEmoji(p FontFallbackPriority) bool { return false }
+
 // SymbolsIterator cuts text into runs of one FontFallbackPriority. It never
 // returns FontFallbackPriorityEmojiText, which is Text here. Mirrors
 // SymbolsIterator (platform/fonts/symbols_iterator.h:40 @
