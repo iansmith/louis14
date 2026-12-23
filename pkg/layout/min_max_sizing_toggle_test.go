@@ -30,6 +30,8 @@ func TestPercentageSizedToggleControlKeepsMinContentContribution(t *testing.T) {
 		// Without the native appearance there is no size to keep.
 		{"appearance:none;width:100%", 0},
 		{"-webkit-appearance:none;max-width:100%", 0},
+		{"appearance:NONE;width:100%", 0},
+		{"-webkit-appearance:None;max-width:100%", 0},
 	}
 	for _, kind := range []string{"checkbox", "radio"} {
 		for _, tc := range cases {
