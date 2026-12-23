@@ -4,7 +4,7 @@ import "testing"
 
 // A row flex container's intrinsic size adds up its items' min/max-content
 // contributions, and each contribution is clamped by the item's own min and
-// max sizes (LOU-1312). Sizes from Chrome 158 headless.
+// max sizes (LOU-1335). Sizes from Chrome 158 headless.
 func TestFlexIntrinsicContributionIsClampedByItemMinMax(t *testing.T) {
 	canvas := func(style string) string { return `<canvas width=40 height=10 style="` + style + `"></canvas>` }
 	for _, tc := range []struct {
@@ -33,7 +33,7 @@ func TestFlexIntrinsicContributionIsClampedByItemMinMax(t *testing.T) {
 
 // A percentage min or max width is unset in the intrinsic size, a
 // min-content or max-content one holds there, and a wrapping container's
-// min-content size takes each contribution as it is (LOU-1312). Sizes from
+// min-content size takes each contribution as it is (LOU-1335). Sizes from
 // Chrome 158 headless.
 func TestFlexIntrinsicContributionOfPercentageAndKeywordSizes(t *testing.T) {
 	div := func(style, text string) string { return `<div style="` + style + `">` + text + `</div>` }
@@ -55,6 +55,9 @@ func TestFlexIntrinsicContributionOfPercentageAndKeywordSizes(t *testing.T) {
 		{"vertical aspect-ratio under max-height min-content", vertical, div("width:20px;height:40px;max-height:min-content;aspect-ratio:2/1", ""), 20, 10, 0},
 		{"auto ratio takes the content box", "", div("box-sizing:border-box;padding:0 5px;aspect-ratio:auto 2/1;height:20px;width:100px;max-width:min-content", ""), 50, 20, 0},
 		{"bare ratio takes the border box", "", div("box-sizing:border-box;padding:0 5px;aspect-ratio:2/1;height:20px;width:100px;max-width:min-content", ""), 40, 20, 0},
+		{"border-box flex basis", "", div("flex:0 0 70px;box-sizing:border-box;padding:0 10px", "XX"), 70, 10, 40},
+		{"border-box calc flex basis", "", div("flex-shrink:0;flex-basis:calc(60px + 10px);box-sizing:border-box;padding:0 10px", "XX"), 70, 10, 40},
+		{"vertical border-box flex basis", vertical, div("flex:0 0 70px;box-sizing:border-box;padding:10px 0", "XX"), 10, 70, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			wrapped := tc.wrapped
