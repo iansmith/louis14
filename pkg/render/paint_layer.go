@@ -105,10 +105,6 @@ type PaintLayer struct {
 	// members of a LayoutInline's layer: the layer itself when it is one,
 	// else the one enclosing it.
 	inlineMembersBackdropRoot *PaintLayer
-	// listItemNode is the node of an inline list item's layer, whose box, a
-	// box fragment of the item, has neither LayoutNode nor DOMIndex. Nil for
-	// any other layer. Set by buildPaintSubtree; see isInlineListItem.
-	listItemNode *layout.LayoutInputNode
 
 	// Overflow clip (pre-computed from Style):
 	HasClip  bool
@@ -460,9 +456,9 @@ func BuildPaintTree(root *layout.Box) *PaintLayer {
 		return nil
 	}
 	rootLayer := newPaintLayer(root)
-	groups := map[*layout.InlineItem]*PaintLayer{}
+	groups := &inlinePaintGroups{layers: map[*layout.InlineItem]*PaintLayer{}, listItems: map[*html.Node]*layout.InlineItem{}}
 	buildPaintSubtree(root, rootLayer, rootLayer, nil, groups)
-	for _, g := range groups {
+	for _, g := range groups.layers {
 		g.finalizeInlineLayer()
 	}
 	// Re-home z-ordered layers to their nearest stacking-context-creating
@@ -1354,7 +1350,12 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	// consumed the transform. Mirrors Blink's LayoutText which has no
 	// TransformPropertyTreeNode. Same suppression pattern as background-color
 	// above (line 594: `if box.Text == ""`).
-	if layout.IsTransformableBox(s, box.Node) && box.Text == "" {
+	//
+	// IsTransformableBox is true for an inline list item, which is a
+	// LayoutInline and so has no transform either; see isInlineListItem.
+	// layout.IsLayoutInline does not do here: it is also true for a replaced
+	// element or form control with that display, which is a box.
+	if layout.IsTransformableBox(s, box.Node) && box.Text == "" && !isInlineListItem(box) {
 		// ComputedStyle::ApplyTransform without the origin: the translate,
 		// rotate and scale properties, then the transform list, with
 		// percentages against the border box.
@@ -1719,8 +1720,8 @@ func moveOutsideMarkerToFront(children []*layout.Box) []*layout.Box {
 // 4856-4880 @ feb46ee808abee961e9321277b70b55697d3f8ad; :4320-4345 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it paints with the content of
 // parentLayer, the layer the first line is in.
-func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups map[*layout.InlineItem]*PaintLayer) *PaintLayer {
-	if g, ok := groups[item]; ok {
+func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) *PaintLayer {
+	if g, ok := groups.layers[item]; ok {
 		return g
 	}
 	s := item.Style
@@ -1739,10 +1740,10 @@ func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, pare
 	}
 	g := newPaintLayer(box)
 	g.inlinePaintGroup = item
-	groups[item] = g
+	groups.layers[item] = g
 	sc, backdropRoot := currentSC, currentBackdropRoot
-	if item.EnclosingPaintGroup != nil {
-		outer := ensureInlinePaintGroup(item.EnclosingPaintGroup, container, parentLayer, currentSC, currentBackdropRoot, groups)
+	if enclosing := groups.enclosing(item, container); enclosing != nil {
+		outer := ensureInlinePaintGroup(enclosing, container, parentLayer, currentSC, currentBackdropRoot, groups)
 		sc, backdropRoot = outer.inlineMembersSC, outer.inlineMembersBackdropRoot
 	}
 	g.inlineMembersSC = sc
@@ -1804,14 +1805,78 @@ func isInlineWithoutLayer(box *layout.Box) bool {
 // item (LayoutInlineListItem, a LayoutInline: core/layout/list/
 // layout_inline_list_item.h:14 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
-// layout.IsInlinePaintGroup is false for every list item, so inline layout
-// stamps no Box.PaintGroup for one, and each of its box fragments stands in
-// for the item's layer on that line. Once IsInlinePaintGroup goes by
-// layout.IsLayoutInline, a list item has a group like any other inline, and
-// this function, enclosingListItemLayer, inlineBoxNode and
-// PaintLayer.listItemNode can go.
+// layout.IsTransformableBox is true for every list item, which makes
+// layout.IsInlinePaintGroup false, so inline layout makes no paint group of
+// one; inlinePaintGroups does. With IsTransformableBox false for a
+// LayoutInlineListItem, one has a group like any other inline, and this
+// function, inlineBoxNode and all of inlinePaintGroups but layers can go.
 func isInlineListItem(box *layout.Box) bool {
-	return box.LayoutNode == nil && isInlineBoxFragment(box) && box.Style.IsInlineBoxListItem()
+	return box.LayoutNode == nil && !box.IsLineBox && box.Text == "" && box.Node != nil && box.Style.IsInlineBoxListItem()
+}
+
+// inlinePaintGroups are the inline paint groups of a paint tree being built.
+type inlinePaintGroups struct {
+	layers map[*layout.InlineItem]*PaintLayer
+	// listItems are the groups of the inline list items met so far, which
+	// layout does not make; see isInlineListItem.
+	listItems map[*html.Node]*layout.InlineItem
+}
+
+// groupOf returns the paint group box is a member of, nil if there is none.
+func (g *inlinePaintGroups) groupOf(box *layout.Box) *layout.InlineItem {
+	if isInlineListItem(box) && g.listItems[box.Node] == nil && hasStackingContextLayer(box) {
+		g.addListItem(box)
+	}
+	return g.innermost(box.Node, box.PaintGroup, box.Parent)
+}
+
+// addListItem makes the paint group of the inline list item that box is the
+// first box fragment of.
+func (g *inlinePaintGroups) addListItem(box *layout.Box) {
+	block := containingLayoutNode(box)
+	if block == nil {
+		return
+	}
+	n := inlineBoxNode(block, box.Node)
+	if n == nil {
+		return
+	}
+	g.listItems[box.Node] = &layout.InlineItem{
+		Type: layout.InlineItemOpenTag, Node: box.Node, Style: n.Style(), DOMIndex: n.DOMIndex,
+		EnclosingPaintGroup: box.PaintGroup,
+	}
+}
+
+// enclosing returns the paint group around item, an inline in container.
+func (g *inlinePaintGroups) enclosing(item *layout.InlineItem, container *layout.Box) *layout.InlineItem {
+	if item.Node == nil {
+		return item.EnclosingPaintGroup
+	}
+	return g.innermost(html.LayoutTreeBuilderTraversalParent(item.Node), item.EnclosingPaintGroup, container)
+}
+
+// innermost returns the paint group of n, a node in container's inline
+// formatting context: group, which layout found, or that of an inline list
+// item inside group.
+func (g *inlinePaintGroups) innermost(n *html.Node, group *layout.InlineItem, container *layout.Box) *layout.InlineItem {
+	if len(g.listItems) == 0 {
+		return group
+	}
+	var stop *html.Node
+	for ; container != nil && stop == nil; container = container.Parent {
+		if container.LayoutNode != nil {
+			stop = container.LayoutNode.DOMNode
+		}
+	}
+	for ; n != nil && n != stop; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if group != nil && n == group.Node {
+			return group
+		}
+		if item := g.listItems[n]; item != nil {
+			return item
+		}
+	}
+	return group
 }
 
 // paintsAsLayer reports whether the flow child c paints through paintLayer,
@@ -1948,24 +2013,7 @@ func noteCompositingDescendants(childLayer, enclosingSC, currentBackdropRoot *Pa
 	return currentBackdropRoot
 }
 
-// enclosingListItemLayer returns the innermost of layers, the layers of a
-// line's inline list items so far in tree order, that child is content of; nil
-// if there is none. A list item's content has no Box.PaintGroup: it follows the
-// item's box as its sibling.
-func enclosingListItemLayer(layers []*PaintLayer, child *layout.Box) *PaintLayer {
-	for _, item := range slices.Backward(layers) {
-		if child.Text == "" && child.Node == item.Box.Node {
-			continue // another box fragment of the item itself
-		}
-		if isInclusiveAncestor(item.Box.Node, child.Node) {
-			return item
-		}
-	}
-	return nil
-}
-
-func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups map[*layout.InlineItem]*PaintLayer) {
-	var listItemLayers []*PaintLayer
+func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) {
 	for _, child := range paintOrderChildren(box) {
 		if child.Style == nil {
 			// Unstyled box (line box, text run) — no PaintLayer.
@@ -1982,13 +2030,8 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		// resolving every fragment and inline-contained float of the
 		// LayoutInline to the same self-painting PaintLayer.
 		parent, sc, backdropRoot := parentLayer, currentSC, currentBackdropRoot
-		listItem := enclosingListItemLayer(listItemLayers, child)
-		if listItem != nil {
-			parent, sc, backdropRoot = listItem, listItem.inlineMembersSC, listItem.inlineMembersBackdropRoot
-		}
-		// A group around the list item owns the item's layer, not its content.
-		if child.PaintGroup != nil && (listItem == nil || isInclusiveAncestor(listItem.Box.Node, child.PaintGroup.Node)) {
-			groupLayer := ensureInlinePaintGroup(child.PaintGroup, box, parent, sc, backdropRoot, groups)
+		if group := groups.groupOf(child); group != nil {
+			groupLayer := ensureInlinePaintGroup(group, box, parentLayer, currentSC, currentBackdropRoot, groups)
 			groupSC := groupLayer.inlineMembersSC
 			// The inline's own fragments (its per-line box fragments and text,
 			// which carry its style) paint inside its layer and must not
@@ -1998,8 +2041,8 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			// the first-line text/atomic fragments each carry the merged
 			// ::first-line opacity, so every one must drop to 1.0 and let the
 			// group composite it once.
-			firstLine := child.PaintGroup.Node == nil
-			ownFragment := firstLine || child.IsOwnPaintGroupFragment()
+			firstLine := group.Node == nil
+			ownFragment := firstLine || child.Node == group.Node
 			if ownFragment {
 				childLayer := newPaintLayer(child)
 				memberSC := groupSC
@@ -2107,13 +2150,6 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				} else {
 					sc.addToZOrderList(childLayer)
-					if isInlineListItem(child) {
-						childLayer.inlineMembersSC, childLayer.inlineMembersBackdropRoot = childLayer, childBackdropRoot
-						if block := containingLayoutNode(child); block != nil {
-							childLayer.listItemNode = inlineBoxNode(block, child.Node)
-						}
-						listItemLayers = append(listItemLayers, childLayer)
-					}
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				}
 			} else if isFloat(child) {
@@ -2402,9 +2438,6 @@ func compareOrder(first, second *layout.LayoutInputNode) int {
 
 // layerNode returns the node of layer's box, nil if it has none.
 func layerNode(layer *PaintLayer) *layout.LayoutInputNode {
-	if layer.listItemNode != nil {
-		return layer.listItemNode
-	}
 	if !layer.isLayoutInline() {
 		return layer.Box.LayoutNode
 	}
@@ -2487,13 +2520,7 @@ func sortByTreeOrder(list []*PaintLayer) {
 	if len(list) < 2 {
 		return
 	}
-	domIndex := func(l *PaintLayer) int {
-		if l.listItemNode != nil {
-			return l.listItemNode.DOMIndex
-		}
-		return l.Box.DOMIndex
-	}
-	slices.SortStableFunc(list, func(a, b *PaintLayer) int { return cmp.Compare(domIndex(a), domIndex(b)) })
+	slices.SortStableFunc(list, func(a, b *PaintLayer) int { return cmp.Compare(a.Box.DOMIndex, b.Box.DOMIndex) })
 	if !slices.ContainsFunc(list, func(l *PaintLayer) bool { return hasOrderedAncestor(layerNode(l)) }) {
 		return
 	}
