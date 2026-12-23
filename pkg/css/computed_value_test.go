@@ -391,8 +391,7 @@ func TestMathInColorChannels(t *testing.T) {
 	}
 	for _, color := range []string{
 		"rgb(1 2 3 / sin(1))", "rgba(1, 2, 3, sin(1))", "color(srgb 1 0 0 / sin(1))", "oklab(from red calc(l + 1) a b)",
-		"hsl(calc(10deg + 20deg) 100% 50%)", "color(from red display-p3-linear r g b)", "color-mix(in hsl longer hue, red, blue)",
-		"COLOR-MIX(IN OKLCH INCREASING HUE, RED, BLUE)",
+		"hsl(calc(10deg + 20deg) 100% 50%)", "color(from red display-p3-linear r g b)",
 		// In a nested colour.
 		"color-mix(in srgb, hsl(calc(10deg + 20deg) 100% 50%), blue)", "color-mix(hsl(calc(10deg + 20deg) 100% 50%), blue)",
 		"color-mix(in srgb, color-mix(in srgb, rgb(1 2 3 / sin(1)), red), blue)", "rgb(from hsl(calc(10deg + 20deg) 100% 50%) r g b)",
@@ -403,6 +402,32 @@ func TestMathInColorChannels(t *testing.T) {
 		for _, border := range []string{"border:7px solid lime;border:1px solid " + color, "--c:" + color + ";border:1px solid var(--c)"} {
 			cases = append(cases, computedValueCase{"#t{color:rgb(0,100,50);" + border + "}", "t border-top-color", "rgba(0,100,50,1)"},
 				computedValueCase{"#t{color:rgb(0,100,50);" + border + "}", "t border-top-width", "1px"})
+		}
+	}
+	checkComputedValues(t, cases)
+}
+
+// color-mix() goes round the hue circle as its hue interpolation method says, in
+// a longhand and in a shorthand. The values are those of Chrome 158.
+func TestColorMixHueInterpolationMethod(t *testing.T) {
+	var cases []computedValueCase
+	for _, tc := range []struct{ color, want string }{
+		{"color-mix(in hsl shorter hue, red, lime)", "rgba(255,255,0,1)"}, {"color-mix(in hsl longer hue, red, lime)", "rgba(0,0,255,1)"},
+		{"color-mix(in hsl increasing hue, red, lime)", "rgba(255,255,0,1)"}, {"color-mix(in hsl increasing hue, lime, red)", "rgba(0,0,255,1)"},
+		{"color-mix(in hsl decreasing hue, lime, red)", "rgba(255,255,0,1)"}, {"color-mix(in hsl decreasing hue, red, lime)", "rgba(0,0,255,1)"},
+		{"color-mix(in hsl longer hue, red, red)", "rgba(0,255,255,1)"}, {"color-mix(in hsl increasing hue, red, red)", "rgba(255,0,0,1)"},
+		{"color-mix(in hsl decreasing hue, red 30%, blue)", "rgba(153,0,255,1)"}, {"color-mix(in hsl longer hue, red 30%, blue)", "rgba(0,255,204,1)"},
+		{"color-mix(in hwb increasing hue, blue, red)", "rgba(255,0,255,1)"}, {"color-mix(in hwb longer hue, blue, red)", "rgba(0,255,0,1)"},
+		{"color-mix(in lch decreasing hue, rgb(200 100 50), rgb(50 100 200))", "rgba(194,64,143,1)"},
+		{"color-mix(in lch increasing hue, rgb(200 100 50), rgb(50 100 200))", "rgba(0,138,88,1)"},
+		{"color-mix(in oklch decreasing hue, rgb(200 100 50), rgb(50 100 200))", "rgba(171,79,156,1)"},
+		{"COLOR-MIX(IN HSL INCREASING HUE, RED, LIME)", "rgba(255,255,0,1)"},
+		{"color-mix(in srgb, blue, color-mix(in hsl longer hue, red, lime))", "rgba(0,0,255,1)"},
+		{"rgb(from color-mix(in hwb increasing hue, red, lime) r g b)", "rgba(255,255,0,1)"},
+	} {
+		css := "#t{background-color:" + tc.color + ";border:1px solid " + tc.color + ";outline:1px solid " + tc.color + "}"
+		for _, property := range []string{"background-color", "border-top-color", "outline-color"} {
+			cases = append(cases, computedValueCase{css, "t " + property, tc.want})
 		}
 	}
 	checkComputedValues(t, cases)
