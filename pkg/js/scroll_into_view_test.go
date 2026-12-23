@@ -241,6 +241,13 @@ func TestScrollIntoViewTargets(t *testing.T) {
 <p style="margin: 0">a<br>b<br>c<br><a id="target">d</a><a id="empty"></a>e</p></div>`), `
 			id("target").scrollIntoView(); near(window.scrollY, 2500 + 250 - 12, "target", 6);
 			reset(); id("empty").scrollIntoView(); near(window.scrollY, 2500 + 250 - 12, "empty", 6);`},
+		// \xe9 is é in Latin-1, and invalid UTF-8.
+		{"an empty inline beside invalid UTF-8", betweenFillers("<div>caf\xe9 <a id='target'></a><b id='b'>noir</b></div>"), `
+			id("target").scrollIntoView(); near(rect(id("b")).top, 0, "top");`},
+		// Must not take time quadratic in the number of spans: a script that
+		// runs for longer than defaultTaskBudget is stopped, and fails.
+		{"thousands of empty inlines", betweenFillers(`<div>ab<span id="target">` + strings.Repeat("<span></span>", 6000) + `</span><b id="b">cd</b></div>`), `
+			id("target").scrollIntoView(); near(rect(id("b")).top, 0, "top");`},
 		{"in a shadow tree", betweenFillers(`<div id="host"></div>`), `
 			var root = id("host").attachShadow({mode: "open"});
 			root.innerHTML = '<div style="height: 100px"></div><p style="margin: 0; height: 10px"></p>';
