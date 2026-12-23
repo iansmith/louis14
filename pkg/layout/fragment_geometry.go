@@ -774,11 +774,6 @@ func CalculateInitialFragmentGeometry(
 	lengthGeom := geom.borderPadding()
 	inlineScrollbar := geom.InlineScrollbarSum()
 
-	// Lazy cache for content-based MinMaxSizes — used by min/max-inline-size
-	// intrinsic keyword resolution (which must bypass the explicit-inline-size
-	// short-circuit) and computed at most once per element.
-	var contentMinMaxCache *MinMaxSizes
-
 	// --- Resolve inline-size (produces border-box) ---
 	var borderBoxInline float64
 	inlineSizeIsAuto := false // true if inline-size was not explicitly set
@@ -887,61 +882,49 @@ func CalculateInitialFragmentGeometry(
 		}
 	}
 	if !flexLimited {
-		if maxInlineVal, ok := style.Get(maxInlineProp); ok && IsIntrinsicKeyword(maxInlineVal) {
-			// Intrinsic keyword min/max constraints must see the element's
-			// CONTENT intrinsic sizes (its children's contributions), not the
-			// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
-			// path returns explicitInline for both min/max when width is set,
-			// which would defeat the constraint.
-			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-			available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
-			if available < 0 {
-				available = 0
+		// Keyword limits resolve against the box's content sizes, not its
+		// explicit inline-size: min_max_sizes_func(kContent)
+		// (ResolveInlineLengthInternal, length_utils.cc:110-114 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), which
+		// BlockNode::ComputeMinMaxSizes answers with the ratio's size for an
+		// aspect-ratio box with a definite block size (block_node.cc:1030-1041
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1027-1038 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). They are the sizes the
+		// box's contribution is limited by (lazyContentSizes).
+		var contentSizes *MinMaxSizes
+		keywordLimit := func(val string) (float64, bool) {
+			isKeyword := IsIntrinsicKeyword(val)
+			if !isKeyword && !css.IsFitContentFunction(val) {
+				return 0, false
 			}
-			maxInline := ResolveIntrinsicInlineSize(maxInlineVal, minMax, available)
-			if contentInline > maxInline {
-				contentInline = maxInline
+			if contentSizes == nil {
+				_, keywordSizes := lazyContentSizes(ctx, node, space, geom, false)
+				sizes := keywordSizes()
+				contentSizes = &sizes
 			}
-		} else if ok && css.IsFitContentFunction(maxInlineVal) {
-			// fit-content(<length-percentage>) as max-inline-size.
-			// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
-			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
+			if isKeyword {
+				available := max(0, space.AvailableSize.InlineSize.Float64()-geom.InlineBorderPadding())
+				return ResolveIntrinsicInlineSize(val, *contentSizes, available), true
+			}
 			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-			maxInline := ResolveFitContentInlineSize(maxInlineVal, style, minMax, cbInline)
-			if contentInline > maxInline {
-				contentInline = maxInline
-			}
+			return ResolveFitContentInlineSize(val, style, *contentSizes, cbInline), true
+		}
+
+		maxInlineVal, _ := style.Get(maxInlineProp)
+		if limit, ok := keywordLimit(maxInlineVal); ok {
+			contentInline = min(contentInline, limit)
 		} else if maxInline, ok := ResolveMaxInlineSize(style, wdm, space, lengthGeom); ok {
-			mi := maxInline.Float64() - inlineScrollbar
-			if contentInline > mi {
-				contentInline = mi
-			}
+			contentInline = min(contentInline, maxInline.Float64()-inlineScrollbar)
 		}
 
 		// Resolve min-inline-size second (min wins over max per CSS 2.1 §10.4).
 		minInline := ResolveMinInlineSize(style, wdm, space, lengthGeom).Float64() - inlineScrollbar
-		if minInlineVal, ok := style.Get(minInlineProp); ok && IsIntrinsicKeyword(minInlineVal) {
-			// Intrinsic keyword min/max constraints must see the element's
-			// CONTENT intrinsic sizes (its children's contributions), not the
-			// element's clamped explicit inline-size. ComputeMinMaxSizes's fast
-			// path returns explicitInline for both min/max when width is set,
-			// which would defeat the constraint.
-			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-			available := space.AvailableSize.InlineSize.Float64() - geom.InlineBorderPadding()
-			if available < 0 {
-				available = 0
-			}
-			minInline = ResolveIntrinsicInlineSize(minInlineVal, minMax, available)
-		} else if ok && css.IsFitContentFunction(minInlineVal) {
-			// fit-content(<length-percentage>) as min-inline-size.
-			// Must use content-based MinMaxSizes (same reason as bare intrinsic keywords above).
-			minMax := computeContentMinMaxOnce(ctx, node, space, &contentMinMaxCache)
-			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-			minInline = ResolveFitContentInlineSize(minInlineVal, style, minMax, cbInline)
+		minInlineVal, _ := style.Get(minInlineProp)
+		if limit, ok := keywordLimit(minInlineVal); ok {
+			minInline = limit
 		}
-		if contentInline < minInline {
-			contentInline = minInline
-		}
+		contentInline = max(contentInline, minInline)
 	}
 	borderBoxInline = contentInline + geom.InlineBorderPadding()
 
@@ -1078,21 +1061,6 @@ func mayTransferAspectRatioToInline(blockVal string, space ConstraintSpace) bool
 		return space.BlockAutoBehavior == AutoSizeBehaviorStretchExplicit
 	}
 	return true
-}
-
-// computeContentMinMaxOnce lazily computes content-based MinMaxSizes (bypassing
-// the explicit-inline-size short-circuit), caching the result. Used by min/max
-// inline-size intrinsic-keyword resolution, which must see the element's
-// children's intrinsic sizes — the standard ComputeMinMaxSizes fast-path would
-// clamp both ends to the element's own explicit inline-size and the constraint
-// would have no effect.
-func computeContentMinMaxOnce(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, cache **MinMaxSizes) MinMaxSizes {
-	if *cache != nil {
-		return **cache
-	}
-	mm := computeContentMinMaxSizes(ctx, node, space)
-	*cache = &mm
-	return mm
 }
 
 // resolveFitContentArgInline resolves the argument of a fit-content(<L>) value
