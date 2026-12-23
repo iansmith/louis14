@@ -401,6 +401,21 @@ func ComputeTransferredMinMaxInlineSizes(aspectRatio LogicalSize, blockMinMax Mi
 	return transferred
 }
 
+// ComputeTransferredMinMaxBlockSizes transfers the inline min/max sizes
+// through aspectRatio. Mirrors Blink's ComputeTransferredMinMaxBlockSizes
+// (length_utils.cc:717-736 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ComputeTransferredMinMaxBlockSizes(aspectRatio LogicalSize, inlineMinMax MinMaxSizes, bp LogicalEdges, borderBox bool) MinMaxSizes {
+	transferred := MinMaxSizes{MinContent: 0, MaxContent: replacedLengthLayoutMax}
+	if inlineMinMax.MinContent > 0 {
+		transferred.MinContent = BlockSizeFromAspectRatio(bp, aspectRatio, borderBox, inlineMinMax.MinContent)
+	}
+	if inlineMinMax.MaxContent != replacedLengthLayoutMax {
+		transferred.MaxContent = BlockSizeFromAspectRatio(bp, aspectRatio, borderBox, inlineMinMax.MaxContent)
+	}
+	transferred.MaxContent = max(transferred.MaxContent, transferred.MinContent)
+	return transferred
+}
+
 // logicalAspectRatio converts a physical width:height ratio to the logical
 // inline:block ratio of wdm.
 func logicalAspectRatio(width, height float64, wdm WritingDirectionMode) LogicalSize {
