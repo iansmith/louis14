@@ -91,6 +91,11 @@ type InlineItemResult struct {
 	// HasHyphen indicates the text was broken at a soft hyphen (U+00AD) or
 	// auto-hyphenation point and a visible "-" should be appended at the end.
 	HasHyphen bool
+	// hyphenInlineSize is the inline size of that "-", which InlineSize
+	// includes and the text does not (InlineItemResult::hyphen,
+	// core/layout/inline/inline_item_result.h:135 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
+	hyphenInlineSize float64
 	// carriesBreak is whether the line may break after this close tag or
 	// out-of-flow box, which carries the opportunity of the result before it,
 	// once resultCanBreakAfter has looked.
@@ -3171,6 +3176,10 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			return false
 		}
 		column := ParseRubyInInlineItems(lb.itemsData.Items, r.ItemIndex)
+		// An empty base has no character to break after.
+		if _, empty := lb.rubyBaseTextEnd(column); empty {
+			return false
+		}
 		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
 	}
 	return false
@@ -3512,17 +3521,18 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 			// Force content onto the line — use the first break point.
 			if len(breaks) > 0 {
 				bp := breaks[0]
-				totalWidth := measureTextContent(content[:bp.byteOffset], fontSize, font, features, letterSpacing, wordSpacing, orientation)
-				if bp.isSoftHyph {
-					totalWidth += hyphenWidth
+				if !bp.isSoftHyph {
+					hyphenWidth = 0
 				}
+				totalWidth := measureTextContent(content[:bp.byteOffset], fontSize, font, features, letterSpacing, wordSpacing, orientation) + hyphenWidth
 				line.Results = append(line.Results, InlineItemResult{
-					Item:       item,
-					ItemIndex:  lb.currentItemIndex,
-					TextStart:  textStart,
-					TextEnd:    textStart + bp.byteOffset,
-					InlineSize: totalWidth,
-					HasHyphen:  bp.isSoftHyph,
+					Item:             item,
+					ItemIndex:        lb.currentItemIndex,
+					TextStart:        textStart,
+					TextEnd:          textStart + bp.byteOffset,
+					InlineSize:       totalWidth,
+					HasHyphen:        bp.isSoftHyph,
+					hyphenInlineSize: hyphenWidth,
 				})
 				line.HasContent = true
 				lb.position += totalWidth
@@ -3538,18 +3548,19 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	}
 
 	// Break at bestBreak.
-	totalWidth := bestWidth
-	if bestIsShy {
-		totalWidth += hyphenWidth
+	if !bestIsShy {
+		hyphenWidth = 0
 	}
+	totalWidth := bestWidth + hyphenWidth
 
 	line.Results = append(line.Results, InlineItemResult{
-		Item:       item,
-		ItemIndex:  lb.currentItemIndex,
-		TextStart:  textStart,
-		TextEnd:    textStart + bestBreak,
-		InlineSize: totalWidth,
-		HasHyphen:  bestIsShy,
+		Item:             item,
+		ItemIndex:        lb.currentItemIndex,
+		TextStart:        textStart,
+		TextEnd:          textStart + bestBreak,
+		InlineSize:       totalWidth,
+		HasHyphen:        bestIsShy,
+		hyphenInlineSize: hyphenWidth,
 	})
 	line.HasContent = true
 	lb.position += totalWidth
@@ -3672,12 +3683,13 @@ func (lb *LineBreaker) tryAutoHyphenation(
 
 	result := true
 	line.Results = append(line.Results, InlineItemResult{
-		Item:       item,
-		ItemIndex:  lb.currentItemIndex,
-		TextStart:  textStart,
-		TextEnd:    breakOffset,
-		InlineSize: totalInlineSize,
-		HasHyphen:  true,
+		Item:             item,
+		ItemIndex:        lb.currentItemIndex,
+		TextStart:        textStart,
+		TextEnd:          breakOffset,
+		InlineSize:       totalInlineSize,
+		HasHyphen:        true,
+		hyphenInlineSize: hyphenWidth,
 	})
 	lb.position += totalInlineSize
 	line.Width = lb.position
@@ -4472,17 +4484,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 			trimmed := strings.TrimRightFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
-				// Re-measure with the same font handleText used for the
-				// initial InlineSize so the width delta stays consistent —
-				// the ::first-line-merged font on the first line (WI-1).
-				measureStyle := lb.measuringStyle(r.Item)
-				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-				font := lb.fontFor(measureStyle)
-				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureTextContent(trimmed, fontSize, font, features, measureStyle.GetLetterSpacing(), measureStyle.GetWordSpacing(), lb.measurementOrientation(measureStyle))
-				line.Width -= (r.InlineSize - newWidth)
-				r.InlineSize = newWidth
-				r.TextEnd = r.TextStart + len(trimmed)
+				lb.trimResultText(line, r, r.TextStart, r.TextStart+len(trimmed))
 				if len(trimmed) == 0 {
 					continue // trimmed to empty — keep scanning for more trailing space
 				}
@@ -4494,6 +4496,14 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 		}
 	}
 	return false
+}
+
+// trimResultText narrows text result r of line to the text from start to end,
+// measured in the font handleText measured the result in.
+func (lb *LineBreaker) trimResultText(line *LineInfo, r *InlineItemResult, start, end int) {
+	size := lb.measureResultText(r, lb.itemsData.TextContent[start:end]) + r.hyphenInlineSize
+	line.Width -= r.InlineSize - size
+	r.TextStart, r.TextEnd, r.InlineSize = start, end, size
 }
 
 // finishLine applies trailing whitespace trimming and sets final line properties.
@@ -4512,17 +4522,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 			trimmed := strings.TrimLeftFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
-				// Re-measure with the same font handleText used for the
-				// initial InlineSize so the width delta stays consistent —
-				// the ::first-line-merged font on the first line (WI-1).
-				measureStyle := lb.measuringStyle(r.Item)
-				fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
-				font := lb.fontFor(measureStyle)
-				features := text.GetFontFeatures(measureStyle)
-				newWidth := measureTextContent(trimmed, fontSize, font, features, measureStyle.GetLetterSpacing(), measureStyle.GetWordSpacing(), lb.measurementOrientation(measureStyle))
-				line.Width -= (r.InlineSize - newWidth)
-				r.InlineSize = newWidth
-				r.TextStart = r.TextStart + (len(content) - len(trimmed))
+				lb.trimResultText(line, r, r.TextEnd-len(trimmed), r.TextEnd)
 			}
 			break
 		}
@@ -4853,13 +4853,17 @@ func isHangingSpace(r rune) bool {
 
 // computeTrailingSpaceWidth returns the inline size of the white space that
 // hangs at the end of line. Mirrors LineInfo::ComputeTrailingSpaceWidth
-// (inline/line_info.cc:287-407 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
-// walking the results backwards:
+// (inline/line_info.cc:291-416 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+// and feb46ee808abee961e9321277b70b55697d3f8ad), walking the results
+// backwards:
 //
 //   - results opaque to white-space collapsing (tags, floats, out-of-flow
-//     boxes) are passed over; a control item or a text result that is all
-//     spaces hangs whole and the walk goes on; a text result that ends in
-//     spaces hangs by them and ends the walk; anything else ends it.
+//     boxes, and ruby columns, whose open item InlineItemsBuilder::
+//     EnterInline appends with AppendOpaque,
+//     inline/inline_items_builder.cc:1597 @ a9f50e52, :1593 @ feb46ee8) are
+//     passed over; a control item or a text result that is all spaces hangs
+//     whole and the walk goes on; a text result that ends in spaces hangs by
+//     them and ends the walk; anything else ends it.
 //   - collapsible white space always hangs (louis14's finishLine has
 //     already taken the collapsible spaces off the line; what is left is the
 //     other space separators).
@@ -4877,7 +4881,7 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) (trailingSpaces
 		trailingItemWidth, willContinue := 0.0, false
 		endOffset = r.TextEnd
 		switch r.Item.Type {
-		case InlineItemOpenTag, InlineItemCloseTag, InlineItemFloat, InlineItemOutOfFlow:
+		case InlineItemOpenTag, InlineItemCloseTag, InlineItemFloat, InlineItemOutOfFlow, InlineItemOpenRubyColumn:
 			continue
 		case InlineItemControl:
 			trailingItemWidth, willContinue = r.InlineSize, true
@@ -5198,6 +5202,8 @@ func (lb *LineBreaker) applyCrossSpanKerning(line *LineInfo) {
 			if wordSpacing != 0 {
 				segmentWidth += wordSpacing * float64(strings.Count(content, " "))
 			}
+
+			segmentWidth += r.hyphenInlineSize
 
 			line.Width += segmentWidth - r.InlineSize
 			r.InlineSize = segmentWidth

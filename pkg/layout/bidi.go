@@ -1022,6 +1022,27 @@ func (r *InlineItemResult) isEmptyText() bool {
 	return r.Item.Type == InlineItemText && r.TextEnd <= r.TextStart
 }
 
+// reorderRubyBases reorders the base lines of the line's ruby columns to visual
+// order. Blink reorders their items with the line's, which they are items of
+// (LogicalLineBuilder::PlaceRubyColumn, core/layout/inline/
+// logical_line_builder.cc:550-635 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :555-640 @ feb46ee808abee961e9321277b70b55697d3f8ad). A base line with an
+// inline box keeps its order: subLineEmitter reads a box as what is between its
+// tags.
+func (line *LineInfo) reorderRubyBases() {
+	for i := range line.Results {
+		column := line.Results[i].RubyColumn
+		if column == nil {
+			continue
+		}
+		base := column.BaseLine
+		if !slices.ContainsFunc(base.Results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
+			ReorderLineVisual(base.Results, base.BaseDirection.level())
+		}
+		base.reorderRubyBases()
+	}
+}
+
 // ReorderLineVisual reorders a line's InlineItemResults from logical order
 // to visual order using the UAX#9 L2 algorithm. paragraphLevel is the
 // paragraph embedding level (0 for LTR, 1 for RTL).

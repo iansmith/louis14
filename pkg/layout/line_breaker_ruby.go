@@ -174,10 +174,14 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 		baseInlineStartMargin: -overhang.Start,
 	}
 
+	// The result's text is the base's and the annotation's (text_offset,
+	// line_breaker.cc:3607 @ a9f50e52, :3664 @ feb46ee8).
 	resultSize := column.resultInlineSize(rubySize)
 	line.Results = append(line.Results, InlineItemResult{
 		Item:               item,
 		ItemIndex:          lb.currentItemIndex,
+		TextStart:          item.StartOffset,
+		TextEnd:            lb.itemsData.Items[idx.ColumnEnd].StartOffset,
 		InlineSize:         resultSize,
 		RubyColumn:         column,
 		CanBreakAfter:      true,
