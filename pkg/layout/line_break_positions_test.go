@@ -396,17 +396,47 @@ func TestPlaintextLines(t *testing.T) {
 	})
 }
 
+// TestOutOfFlowStaticPosition checks that an absolutely positioned inline
+// without insets is where its line puts it: after the alignment, the indent and
+// the floats, and on the edge its justify-self names (InlineLayoutAlgorithm::
+// PlaceOutOfFlowObjects, inline/inline_layout_algorithm.cc:760 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :769 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159, and FragmentBuilder::
+// AddOutOfFlowInlineChildCandidate, core/layout/fragment_builder.cc:545-590 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestOutOfFlowStaticPosition(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"200px", "position:relative;text-align:center", `XX<i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@90XX [110,0,5,5]"},
+		{"200px", "position:relative;text-align:right", `XX<i class=q style="position:absolute;width:5px;height:5px"></i>YY`, "200x10 |0:@160XXYY [180,0,5,5]"},
+		{"200px", "position:relative;text-align:right", `XX<br><i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@180XX [200,10,5,5]"},
+		{"200px", "position:relative;text-indent:20px", `XX<i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@20XX [40,0,5,5]"},
+		{"200px", "position:relative;", `<i style="float:left;width:20px;height:10px"></i>XX<i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@20XX [40,0,5,5]"},
+		{"200px", "position:relative;", `<i style="float:left;width:20px;height:10px"></i><i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x0 [20,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;text-align:left", `XX<i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@0XX [-5,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;text-indent:20px", `&rlm;XX<i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@160XX [155,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;text-align:center", `&rlm;XX<i class=q style="position:absolute;width:5px;height:5px"></i>YY`, "200x10 |0:@80XXYY [100,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;unicode-bidi:plaintext", `<i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x0 [195,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;unicode-bidi:plaintext", `&rlm;XX<br><i class=q style="position:absolute;width:5px;height:5px"></i>`, "200x10 |0:@180XX [0,10,5,5]"},
+		{"200px", "position:relative;text-align:center", `XX<i class=q style="position:absolute;width:5px;height:5px;justify-self:center"></i>YY`, "200x10 |0:@80XXYY [98,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;text-align:center", `&rlm;XX<i class=q style="position:absolute;width:5px;height:5px;justify-self:end"></i>YY`, "200x10 |0:@80XXYY [95,0,5,5]"},
+		{"200px", "position:relative;direction:rtl;text-align:center", `&rlm;XX<i class=q style="position:absolute;width:5px;height:5px;justify-self:self-end;direction:ltr"></i>YY`, "200x10 |0:@80XXYY [95,0,5,5]"},
+		{"200px", "position:relative;unicode-bidi:plaintext;text-align:center", `&rlm;XX<i class=q style="position:absolute;width:5px;height:5px;justify-self:self-start"></i>YY`, "200x10 |0:@80XXYY [100,0,5,5]"},
+	})
+}
+
 // TestPlaintextLineInlineEdges checks that an inline box has the edges of its
-// own direction on a line whose base direction is not its container's
-// (UpdateAfterReorder and BoxData::UpdateFragmentEdges, core/layout/inline/
-// inline_box_state.cc:595 and :702-734 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :690-722 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, Chrome 159).
+// own direction, whatever the direction of its line and of its container
+// (InlineLayoutStateStack::AddBoxData and BoxData::UpdateFragmentEdges, inline/
+// inline_box_state.cc:595-600 and :837-853 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159, :583-588 and :825-841 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestPlaintextLineInlineEdges(t *testing.T) {
 	const (
+		unevenEdges = "border:solid;border-width:0 3px 0 1px;padding:0 10px 0 4px;margin:0 5px 0 7px"
+
 		ltr     = "unicode-bidi:plaintext"
 		rtl     = "direction:rtl;" + ltr
-		uneven  = `<span class=q style="border:solid;border-width:0 3px 0 1px;padding:0 10px 0 4px;margin:0 5px 0 7px">`
+		uneven  = `<span class=q style="` + unevenEdges + `">`
 		borders = `<span class=q style="border:solid;border-width:0 3px 0 1px">`
 	)
 	checkLinePositions(t, []linePositionCase{
@@ -420,13 +450,19 @@ func TestPlaintextLineInlineEdges(t *testing.T) {
 		{"200px", rtl, `XX ` + borders + `YY</> &rlm;ZZ`, "200x10 |0:@0XX@31YY@64ZZ [30,0,24,10]"},
 		{"40px", ltr, borders + `&rlm;XX YY</>`, "40x20 |0:@20XX |10:@17YY [17,10,23,10] [19,0,21,10]"},
 		{"40px", rtl, borders + `XX YY</>`, "40x20 |0:@0XX |10:@1YY [0,0,23,10] [0,10,21,10]"},
+
+		{"50px", "", `A <span class=q style="direction:rtl;` + unevenEdges + `">XX YYYY ZZ</> B`, "50x50 |0:@0A |10:@0XX |20:@0YYYY |30:@12ZZ |40:@0B [0,10,33,10] [0,20,40,10] [7,30,25,10]"},
+		{"50px", "direction:rtl", `A <span class=q style="direction:ltr;` + unevenEdges + `">XX YYYY ZZ</> B`, "50x50 |0:@40A |10:@30XX |20:@10YYYY |30:@12ZZ |40:@40B [10,20,40,10] [12,30,33,10] [25,10,25,10]"},
+		{"50px", "", `A <span class=q style="direction:rtl;border:solid;border-width:0;border-inline-end-width:7px">XX YYYY ZZ</> B`, "50x30 |0:@0A@20XX |10:@0YYYY |20:@7ZZ@37B [0,10,40,10] [0,20,27,10] [20,0,20,10]"},
 	})
 }
 
 // TestBreakSpacesInRTL checks that a space of break-spaces text that a line
 // ends after is not a trailing space, which bidi would move to the end of the
 // line (BreakText leaves trailing_whitespace_ kNone when it breaks inside the
-// text, inline/line_breaker.cc:1640-1800, and SplitTrailingBidiPreservedSpace
+// text, inline/line_breaker.cc:1778-1791 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1737-1750 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and SplitTrailingBidiPreservedSpace
 // then returns, :2800-2803 @ feb46ee808abee961e9321277b70b55697d3f8ad,
 // :2764-2767 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, Chrome 159).
 func TestBreakSpacesInRTL(t *testing.T) {
@@ -471,6 +507,14 @@ func TestJustifiedSpaces(t *testing.T) {
 		{"60px", justify, `XIY<br>ZZ`, "60x20 |0:@0X@20Y |10:@0ZZ"},
 		{"40px", justify + ";direction:rtl;unicode-bidi:plaintext", `XIY YY YY`, "40x30 |0:@0X@30Y |10:@0YY |20:@0YY"},
 		{"50px", justify + ";unicode-bidi:plaintext", `&rlm;XX Y YYY`, "50x20 |0:@0XX@40Y |10:@20YYY"},
+
+		{"60px", justify + ";direction:rtl", `X IY ZZZZ`, "60x20 |0:@0X@43Y |10:@20ZZZZ"},
+		{"60px", justify + ";direction:rtl", `XX YYYY`, "60x20 |0:@40XX |10:@20YYYY"},
+		{"60px", justify + ";text-align-last:justify", `X Y<br>YYYY`, "60x20 |0:@0X@50Y |10:@0YYYY"},
+		{"60px", justify, `<span style="direction:rtl;unicode-bidi:bidi-override">XX Y</> ZZZZ`, "60x20 |0:@0Y@40XX |10:@0ZZZZ"},
+		{"60px", justify, `<span style="direction:rtl;unicode-bidi:bidi-override">XI Y</> ZZZZ`, "60x20 |0:@0Y@43X |10:@0ZZZZ"},
+		{"60px", justify + ";text-indent:10px", `X Y ZZZZ`, "60x20 |0:@10X@50Y |10:@0ZZZZ"},
+		{"100px", justify + ";position:relative", `X <i class=q style="position:absolute;width:5px;height:5px"></i>YY ZZZZZZZZ`, "100x20 |0:@0X@80YY |10:@0ZZZZZZZZ [80,0,5,5]"},
 	})
 }
 
@@ -499,6 +543,20 @@ func TestTrailingSpacesBesideBidiControls(t *testing.T) {
 		{"30px", "", `XX<span style="border-left:12px solid">` + isolate + ` YY</></>`, "30x20 |0:@0XX |10:@0YY"},
 		{"30px", "", `XX<span style="border-left:12px solid"><span> YY</></>`, "30x20 |0:@0XX |10:@12YY"},
 		{"30px", "", `XX<span style="border-left:6px solid">` + isolate + ` YY</></>`, "30x20 |0:@0XX |10:@0YY"},
+
+		{"30px", "direction:rtl", `XX<span style="border-right:6px solid"><span style="direction:ltr;unicode-bidi:embed"> YY</></>`, "30x20 |0:@4XX |10:@10YY"},
+		{"30px", "direction:rtl", `XX<span style="border-right:6px solid"><span style="unicode-bidi:isolate"> YY</></>`, "30x20 |0:@10XX |10:@10YY"},
+		{"30px", "direction:rtl", `XX<span style="border-right:6px solid"><span> YY</></>`, "30x20 |0:@10XX |10:@10YY"},
+		{"30px", "direction:rtl", `XX<span style="direction:rtl;unicode-bidi:embed;border-right:6px solid"> </>YY`, "30x20 |0:@4XX |10:@10YY"},
+		{"30px", "direction:rtl", `XX<span style="direction:rtl;unicode-bidi:embed;border-right:6px solid"> YY</>`, "30x20 |0:@10XX |10:@10YY"},
+		{"30px", "direction:rtl", `XX<span style="direction:rtl;unicode-bidi:isolate;border-right:6px solid"> </>YY`, "30x20 |0:@4XX |10:@10YY"},
+		{"30px", "direction:rtl", `XX<span style="direction:ltr;unicode-bidi:isolate;border:solid;border-width:0 6px 0 3px"> </>YY`, "30x20 |0:@1XX |10:@10YY"},
+		{"30px", "direction:rtl", `<span style="direction:rtl;unicode-bidi:embed">XX<span style="direction:rtl;unicode-bidi:isolate;border-right:6px solid"> </></>YY`, "30x20 |0:@10XX |10:@10YY"},
+		{"30px", "direction:rtl", `<span style="direction:ltr;unicode-bidi:embed">XX<span style="border-right:6px solid"> </></>YY`, "30x20 |0:@4XX |10:@10YY"},
+		{"50px", "", `XXXXX <span style="border-left:12px solid"><span style="unicode-bidi:isolate"><span style="unicode-bidi:isolate"> Y</></></>`, "50x20 |0:@0XXXXX |10:@0Y"},
+		{"50px", "", `XXX<span style="border-left:30px solid"><span style="unicode-bidi:isolate"><span style="unicode-bidi:isolate"> Y</></></>`, "50x20 |0:@0XXX |10:@0Y"},
+		{"50px", "", `XXX<span style="border-left:30px solid"><span style="unicode-bidi:isolate"><span style="border-left:5px solid"> Y</></></>`, "50x20 |0:@0XXX |10:@5Y"},
+		{"50px", "", `XXX<span style="border-left:30px solid"><span style="border-left:5px solid"><span style="unicode-bidi:isolate"> Y</></></>`, "50x20 |0:@0XXX |10:@0Y"},
 	})
 }
 
