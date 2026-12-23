@@ -963,16 +963,10 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 		childBP := childGeom.InlineBorderPadding()
 		childMargins := ResolveMargins(childStyle, childWDM, 0)
 
-		// Determine if this item will stretch in the cross axis: Blink's
-		// DoesItemStretch (flex/flex_layout_algorithm.cc:645-663 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose cross size
-		// property is the container's block one, whatever the item's
-		// writing mode. Not itemStretchesInCrossAxis: it reads align-items
-		// raw, where normal must count as stretch.
+		// Determine if this item will stretch in the cross axis, as layout
+		// does (doesItemStretch).
 		crossSize := logicalBlockSizeValue(childStyle, wdm)
-		_, _, autoStart, autoEnd := getItemAutoMargins(childStyle, wdm, isRow)
-		willStretch := isRow && hasDefiniteCross && (crossSize == "" || crossSize == "auto") &&
-			fla.getAlignSelf(childStyle, fla.getAlignItems()) == "stretch" && !autoStart && !autoEnd
+		willStretch := isRow && hasDefiniteCross && fla.doesItemStretch(childStyle, isRow)
 
 		// CSS Flexbox §9.8: When a stretched flex item's cross-size is definite,
 		// descendants with percentage heights should resolve against it.
