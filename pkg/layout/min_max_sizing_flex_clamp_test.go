@@ -30,3 +30,49 @@ func TestFlexIntrinsicContributionIsClampedByItemMinMax(t *testing.T) {
 		})
 	}
 }
+
+// A percentage min or max width is unset in the intrinsic size, a
+// min-content or max-content one holds there, and a wrapping container's
+// min-content size takes each contribution as it is (LOU-1312). Sizes from
+// Chrome 158 headless.
+func TestFlexIntrinsicContributionOfPercentageAndKeywordSizes(t *testing.T) {
+	div := func(style, text string) string { return `<div style="` + style + `">` + text + `</div>` }
+	const vertical = "writing-mode:vertical-rl;"
+	for _, tc := range []struct {
+		name, wrapper, item    string
+		width, height, wrapped float64 // wrapped: the wrapping width, if it differs
+	}{
+		{"percentage max-width", "", div("width:10px;max-width:50%", "XX"), 10, 10, 0},
+		{"percentage max-width, no shrink", "", div("max-width:50%;flex:none", "XXXX"), 40, 10, 0},
+		{"percentage width", "", div("width:50%", "XXXX"), 40, 10, 0},
+		{"vertical percentage max-height", vertical, div("height:10px;max-height:50%", "XX"), 10, 10, 0},
+		{"flex basis over content", "", div("flex:0 0 70px", "XX"), 70, 10, 20},
+		{"width max-content", "", div("width:max-content", "XX XXXX"), 70, 10, 0},
+		{"width min-content", "", div("width:min-content", "XX XXXX"), 40, 20, 0},
+		{"vertical height max-content", vertical, div("height:max-content", "XX XXXX"), 10, 70, 0},
+		{"min-width max-content over width", "", div("flex:1 0 auto;width:10px;min-width:max-content", "XXXX"), 40, 10, 0},
+		{"aspect-ratio under max-width min-content", "", div("width:10px;max-width:min-content;aspect-ratio:2/1;height:20px", ""), 10, 20, 0},
+		{"vertical aspect-ratio under max-height min-content", vertical, div("width:20px;height:40px;max-height:min-content;aspect-ratio:2/1", ""), 20, 10, 0},
+		{"auto ratio takes the content box", "", div("box-sizing:border-box;padding:0 5px;aspect-ratio:auto 2/1;height:20px;width:100px;max-width:min-content", ""), 50, 20, 0},
+		{"bare ratio takes the border box", "", div("box-sizing:border-box;padding:0 5px;aspect-ratio:2/1;height:20px;width:100px;max-width:min-content", ""), 40, 20, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wrapped := tc.wrapped
+			if wrapped == 0 {
+				wrapped = tc.width
+			}
+			for _, c := range []struct {
+				style string
+				width float64
+			}{
+				{"width:max-content", tc.width},
+				{"width:min-content", tc.width},
+				{"width:min-content;flex-wrap:wrap", wrapped},
+			} {
+				got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0;font:10px/1 Ahem">`+
+					`<div id=w style="display:flex;`+c.style+`;`+tc.wrapper+`">`+tc.item+`</div>`)
+				checkRectsFrom(t, got, map[string][]fragRect{"w": {{0, 0, c.width, tc.height}}}, "Chrome 158, "+c.style)
+			}
+		})
+	}
+}
