@@ -5224,6 +5224,12 @@ func findTopLevelSpace(s string) int {
 // substituting component identifiers with concrete numbers and forwarding to
 // ParseColor.
 func resolveRelativeComponents(funcName, space, baseStr, components string, currentColor Color) (Color, bool) {
+	// Reject a function or colour space without a relative form before parsing
+	// the base: the caller parses the base again as part of what else the value
+	// may be, and that doubles the time at each nesting level.
+	if _, ok := relativeComponentBindings(funcName, space, Color{}); !ok {
+		return Color{}, false
+	}
 	base, ok := ParseColorWithCurrentColor(baseStr, currentColor)
 	if !ok {
 		return Color{}, false
@@ -5234,10 +5240,7 @@ func resolveRelativeComponents(funcName, space, baseStr, components string, curr
 	// formatted literal in the syntax that ParseColor expects (e.g. "0.5",
 	// "120deg"). Alpha is bound as "alpha" via the slash position; we surface
 	// the base alpha for the slash-substitution case.
-	compMap, ok := relativeComponentBindings(funcName, space, base)
-	if !ok {
-		return Color{}, false
-	}
+	compMap, _ := relativeComponentBindings(funcName, space, base)
 
 	// Substitute component idents in the token list and rebuild the
 	// concrete-form color string. The substituted output is what ParseColor
