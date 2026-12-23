@@ -156,6 +156,11 @@ func TestScrollIntoViewBubbles(t *testing.T) {
 			id("target").scrollIntoView({inline: "nearest"}); check(offsets("inner"), "0,0 -500,0", "nearest");
 			id("inner").scrollTo(0, 0);
 			id("target").scrollIntoView({inline: "start"}); check(offsets("inner"), "0,0 -580,0", "start");`},
+		// Its own offset, 0,200 in Chrome 159, has no place to be kept yet.
+		{"a scrolling fieldset", betweenFillers(`<fieldset style="margin: 0; padding: 0; border: 0; overflow: auto; height: 50px">
+<div style="height: 200px"></div><div id="target" style="height: 20px"></div><div style="height: 200px"></div></fieldset>`), `
+			id("target").scrollIntoView({container: "nearest"}); check(offsets(), "0,0", "nearest");
+			id("target").scrollIntoView(); check(offsets(), "0,2000", "offsets");`},
 		{"hidden root", `<style>html { overflow: hidden }</style>` + viewTarget("", ""), `
 			id("target").scrollIntoView(); check(offsets(), "300,2000", "offsets");
 			check(document.documentElement.scrollTop, 2000, "document.documentElement.scrollTop");`},
@@ -181,6 +186,16 @@ func TestScrollIntoViewTargets(t *testing.T) {
 			id("none").scrollIntoView(); id("none").scrollIntoViewIfNeeded(); check(offsets(), "0,0", "none");
 			id("contents").scrollIntoView(); check(offsets(), "0,0", "contents");
 			document.createElement("div").scrollIntoView(); check(offsets(), "0,0", "not connected");`},
+		// The contents of these elements have no layout objects. A loaded
+		// <object> hides its fallback.
+		{"in an element that shows none of its contents", betweenFillers(`<canvas><button id="canvas">x</button></canvas><video><b id="video">x</b></video>
+<audio controls><b id="audio">x</b></audio><select><option>0<option id="menu">1</select>
+<select multiple size="1"><option>0<option id="multiple">1</select><input id="input"><textarea id="textarea"></textarea><img id="img" src="x.png">
+<object data="` + pngDataURL(t, 1, 1) + `"><b id="object">x</b></object>`), `
+			["canvas", "video", "audio", "menu", "multiple", "object"].forEach(function(s) { id(s).scrollIntoView(); check(offsets(), "0,0", s); });
+			["input", "textarea", "img"].forEach(function(s) {
+				id(s).appendChild(document.createElement("b")).scrollIntoView(); check(offsets(), "0,0", "in " + s);
+			});`},
 		{"an inline is all its lines", betweenFillers(`<div style="font: 20px/100px sans-serif"><span id="target">a<br>b<br>c</span></div>`), `
 			id("target").scrollIntoView({block: "start"}); near(rect(id("target")).top, 0, "start");
 			// rect is the first line's; the third is 200px further down.
@@ -202,6 +217,11 @@ func TestScrollIntoViewTargets(t *testing.T) {
 		// runs for longer than defaultTaskBudget is stopped, and fails.
 		{"thousands of empty inlines", betweenFillers(`<div>ab<span id="target">` + strings.Repeat("<span></span>", 6000) + `</span><b id="b">cd</b></div>`), `
 			id("target").scrollIntoView(); near(rect(id("b")).top, 0, "top");`},
+		// Blink does not allow a second element in a document
+		// (Document::CanAcceptChild).
+		{"a script put an element before the root", viewTarget("", ""), `
+			document.documentElement.before(document.createElement("p"));
+			id("target").scrollIntoView(); check(offsets(), "300,2000", "offsets");`},
 		{"in a shadow tree", betweenFillers(`<div id="host"></div>`), `
 			var root = id("host").attachShadow({mode: "open"});
 			root.innerHTML = '<div style="height: 100px"></div><p style="margin: 0; height: 10px"></p>';
@@ -215,20 +235,21 @@ func TestScrollIntoViewTargets(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :238 and :286 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestScrollIntoViewFromFrame(t *testing.T) {
-	const page = `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
-<div style="height: 1000px"></div>
-<iframe id="frame" src="child.html" style="display: block; border: 5px solid; width: 200px; height: 100px"></iframe>
-<div style="height: 3000px"></div>`
 	for _, tc := range []struct {
 		name, style   string
+		frameHeight   string
 		frameY, pageY float64 // vertical scroll offsets
 	}{
-		{"in flow", "", 700, 1005},
+		{"in flow", "", "100px", 700, 1005},
 		// The scroll stops at the frame a box is fixed to.
-		{"fixed to the frame", "position: fixed; top: 0; ", 0, 0},
+		{"fixed to the frame", "position: fixed; top: 0; ", "100px", 0, 0},
+		{"a frame with no height", "", "0", 700, 1005},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			doc, _ := runPageWithFrames(t, page, map[string]string{
+			doc, _ := runPageWithFrames(t, `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
+<div style="height: 1000px"></div>
+<iframe id="frame" src="child.html" style="display: block; border: 5px solid; width: 200px; height: `+tc.frameHeight+`"></iframe>
+<div style="height: 3000px"></div>`, map[string]string{
 				"child.html": `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
 <div style="height: 700px"></div><div id="target" style="` + tc.style + `height: 20px"></div><div style="height: 700px"></div>
 <script>document.getElementById("target").scrollIntoView();</script>`,
@@ -273,6 +294,8 @@ func TestFocusScrollsIntoView(t *testing.T) {
 		{"SVG link", betweenFillers(`<svg style="display: block" width="100" height="100"><a id="target" href="#"><rect width="100" height="100"/></a></svg>`), `
 			id("target").focus(); check(offsets(), "0,1750", "offset");`},
 		{"link", betweenFillers(`<a id="target" href="#">x</a>`), centered},
+		{"button in a canvas", betweenFillers(`<canvas><button id="target">x</button></canvas>`), `
+			id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"anchor without href", betweenFillers(`<a id="target">x</a>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"text field", betweenFillers(`<input id="target">`), centered},
 		// Then the caret, when the field is larger than the view.

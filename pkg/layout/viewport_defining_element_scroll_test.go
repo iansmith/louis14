@@ -1,7 +1,9 @@
 package layout
 
 import (
+	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
@@ -185,5 +187,33 @@ func TestFrameViewScrollStickyAndFixed(t *testing.T) {
 				t.Errorf("#fixed at y %v, want 37, 7 below the frame's top", got)
 			}
 		})
+	}
+}
+
+// Layout asks of every box whether it is the viewport-defining element, so the
+// answer must not depend on the size of the page. A <body> with no layout
+// object is the case where looking for it visits every other one.
+func TestViewportDefiningElementLookupTime(t *testing.T) {
+	const children = 5000
+	lookup := func(body string) time.Duration {
+		page := styledPage("", body, strings.Repeat(`<div style="overflow: hidden"></div>`, children))
+		doc, boxes := layoutScrolledPage(t, page, html.ScrollOffset{})
+		_, bodyNode := documentElementAndBody(t, doc)
+		best := time.Hour
+		for range 3 {
+			start := time.Now()
+			for _, child := range bodyNode.Children {
+				if !canHaveOverflowScrollbars(boxes[child].LayoutNode) {
+					t.Fatal("a child of the body is the viewport-defining element")
+				}
+			}
+			best = min(best, time.Since(start))
+		}
+		return best
+	}
+	// Visiting every object takes over 100 times as long.
+	normal, none := lookup(""), lookup("display: contents")
+	if none > 25*max(normal, time.Millisecond) {
+		t.Errorf("%d lookups take %v with a body without a layout object, %v with one", children, none, normal)
 	}
 }

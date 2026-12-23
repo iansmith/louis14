@@ -60,7 +60,8 @@ func TestUpdateSelectionOnFocus(t *testing.T) {
 // (ListedElement::UpdateAncestorDisabledState,
 // core/html/forms/listed_element.cc:692-720 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and an SVG link
-// (SVGAElement::SupportsFocus, core/svg/svg_a_element.cc:250-265).
+// (SVGAElement::SupportsFocus, core/svg/svg_a_element.cc:250-265 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestSupportsFocus(t *testing.T) {
 	for _, tc := range []struct {
 		name, src string
