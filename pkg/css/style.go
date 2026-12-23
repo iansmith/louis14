@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"slices"
@@ -637,45 +638,42 @@ func (s *Style) Set(property, value string) {
 		expandShorthand(s, property, value)
 		return
 	}
+	if strings.HasSuffix(property, "-radius") && slices.Contains(borderRadiusLonghands, property) {
+		s.spreadBorderRadius()
+	}
 	s.Properties[property] = value
 }
 
 // borderRadiusLonghands are the corners, top left first and clockwise.
 var borderRadiusLonghands = shorthandLonghands["border-radius"]
 
-// holdsPendingBorderRadius reports whether border-radius's value is a pending
-// substitution that every corner holds too. If a later declaration has given a
-// corner another value, the corners alone count and the whole value is dropped.
-func (s *Style) holdsPendingBorderRadius() bool {
-	radius := s.Properties["border-radius"]
-	if !strings.HasPrefix(radius, pendingSubstitutionPrefix) {
-		return false
-	}
-	if !s.cornersHold(radius) {
-		delete(s.Properties, "border-radius")
-		return false
-	}
-	return true
-}
-
-// dropRepeatedCorners drops the corners when a pending border-radius became
-// one value, which is then held whole, as a literal one is. With a CSS-wide
-// keyword they stay: `inherit` reads the parent's own corners.
-func (s *Style) dropRepeatedCorners() {
-	radius := s.Properties["border-radius"]
-	if _, wide := cssWideKeyword(radius); wide || !s.cornersHold(radius) {
+// spreadBorderRadius moves a border-radius held whole onto the corners, for one
+// of them to take a value of its own.
+func (s *Style) spreadBorderRadius() {
+	radius, whole := s.Properties["border-radius"]
+	if !whole {
 		return
 	}
+	delete(s.Properties, "border-radius")
 	for _, corner := range borderRadiusLonghands {
-		delete(s.Properties, corner)
+		if _, set := s.Properties[corner]; !set {
+			s.Properties[corner] = radius
+		}
 	}
 }
 
-// cornersHold reports whether every corner's value is radius.
-func (s *Style) cornersHold(radius string) bool {
-	return !slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool {
-		return s.Properties[corner] != radius
-	})
+// holdBorderRadiusWhole is the reverse of spreadBorderRadius: corners that all
+// have the same one value, which a substitution or an animation gave them,
+// are held as a literal border-radius of that value is
+// (expandBorderRadiusProperty). Reports whether they are now.
+func (s *Style) holdBorderRadiusWhole() bool {
+	radius := s.Properties[borderRadiusLonghands[0]]
+	if _, wide := cssWideKeyword(radius); wide || len(splitShorthandParts(radius)) != 1 ||
+		slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return s.Properties[corner] != radius }) {
+		return false
+	}
+	expandBorderRadiusProperty(s, radius)
+	return true
 }
 
 func (s *Style) GetLength(property string) (float64, bool) {
@@ -2395,6 +2393,10 @@ func expandShorthand(style *Style, property, value string) {
 		expandSides(style, "border-", value, strings.TrimPrefix(property, "border"))
 	case "border-radius":
 		expandBorderRadiusProperty(style, value)
+	case "border-top-left-radius", "border-top-right-radius", "border-bottom-right-radius", "border-bottom-left-radius":
+		if _, wide := cssWideKeyword(value); wide || references.attr || isValidLonghandValue(property, value) {
+			style.Set(property, value)
+		}
 	case "background":
 		expandBackgroundProperty(style, value)
 	case "font":
@@ -2632,13 +2634,10 @@ func expandShorthand(style *Style, property, value string) {
 	case "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block":
 		// <start> [<end>]: one value sets both.
 		parts := splitShorthandParts(value)
-		if len(parts) == 0 {
+		if len(parts) == 0 || len(parts) > 2 {
 			return
 		}
-		end := parts[0]
-		if len(parts) >= 2 {
-			end = parts[1]
-		}
+		end := parts[len(parts)-1]
 		style.Set("_"+property+"-start", parts[0])
 		style.Set("_"+property+"-end", end)
 	case "border-inline", "border-block":
@@ -2886,26 +2885,49 @@ func expandAllShorthand(style *Style, value string) {
 // allShorthandCovers reports whether `all` sets prop: every longhand but
 // direction and unicode-bidi, whose initial values come from the document
 // language and bidi context, not CSS (CSS Cascade 4 §6.3). A logical
-// longhand's internal storage key counts as the longhand.
+// longhand's internal storage key counts as the longhand, and border-radius,
+// which holds the corners' value when it is one, as they do.
 func allShorthandCovers(prop string) bool {
 	prop = longhandOfStorageKey(prop)
-	return cssLonghandProperties[prop] && prop != "direction" && prop != "unicode-bidi"
+	return (cssLonghandProperties[prop] || prop == "border-radius") && prop != "direction" && prop != "unicode-bidi"
 }
 
 // absentPropertyInitialValues is the initial value, as text, of properties
 // that Style keeps at their initial value by not holding them, for a reader
 // that needs the value itself: the underlying value of an animation
 // (cssInterpolationEnvironment.underlyingValue). Each is
-// ComputedStyleInitialValues' (InitialOpacity, InitialTransform, InitialScale;
+// ComputedStyleInitialValues' (InitialOpacity, InitialTransform, InitialScale,
+// InitialBorderTopLeftRadius;
 // core/css/css_properties.json5 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
 // and equals its getter's absent-property fallback. It lists the properties a
 // reader has needed so far, not every property.
 var absentPropertyInitialValues = map[string]string{
-	"letter-spacing": nonDefaultInitialValues["letter-spacing"],
-	"opacity":        "1",
-	"scale":          "none",
-	"transform":      "none",
-	"word-spacing":   nonDefaultInitialValues["word-spacing"],
+	"border-bottom-left-radius":  "0px",
+	"border-bottom-right-radius": "0px",
+	"border-bottom-width":        "3px",
+	"border-left-width":          "3px",
+	"border-right-width":         "3px",
+	"border-top-left-radius":     "0px",
+	"border-top-right-radius":    "0px",
+	"border-top-width":           "3px",
+	"flex-grow":                  "0",
+	"flex-shrink":                "1",
+	"margin-bottom":              "0px",
+	"margin-left":                "0px",
+	"margin-right":               "0px",
+	"margin-top":                 "0px",
+	"letter-spacing":             nonDefaultInitialValues["letter-spacing"],
+	"opacity":                    "1",
+	"order":                      "0",
+	"outline-offset":             "0px",
+	"outline-width":              "3px",
+	"padding-bottom":             "0px",
+	"padding-left":               "0px",
+	"padding-right":              "0px",
+	"padding-top":                "0px",
+	"scale":                      "none",
+	"transform":                  "none",
+	"word-spacing":               nonDefaultInitialValues["word-spacing"],
 }
 
 // nonDefaultInitialValues maps CSS longhand properties whose `initial` /
@@ -3218,6 +3240,12 @@ func snapshotForAllRevert(s *Style) allShorthandRevertSnapshot {
 	for k, v := range s.Properties {
 		snap[k] = v
 	}
+	if radius, whole := snap["border-radius"]; whole {
+		// Each corner reverts on its own.
+		for _, corner := range borderRadiusLonghands {
+			snap[corner] = radius
+		}
+	}
 	return snap
 }
 
@@ -3350,38 +3378,39 @@ func revertedLayerValue(prop string, originSnap, layerSnap allShorthandRevertSna
 // Format: "3px solid blue" — order of components is not significant.
 // CSS-wide keywords are handled by expandShorthand before this runs.
 func expandOutlineShorthand(style *Style, value string) {
-	// Reset all outline sub-properties to initial values
-	style.Set("outline-width", "3px") // medium = 3px
-	style.Set("outline-style", "none")
-	style.Set("outline-color", "auto") // CSS UI 4 §4.4 initial value
-
-	// Tokenize while keeping balanced parens together so that calc() etc.
-	// survive as a single token.
-	parts := tokenizeShorthand(value)
-	widthSet := false
-	for _, part := range parts {
-		if part == "none" {
-			style.Set("outline-style", "none")
-		} else if part == "auto" || part == "solid" || part == "dotted" || part == "dashed" || part == "double" ||
-			part == "groove" || part == "ridge" || part == "inset" || part == "outset" {
-			// CSS UI 4 §4: `auto` is a valid outline-style, painted as
-			// Blink's focus ring (drawFocusRing in pkg/render).
-			style.Set("outline-style", part)
-		} else if bw, ok := borderWidthKeyword(part); ok {
-			style.Set("outline-width", bw)
-			widthSet = true
-		} else if _, ok := ParseLength(part); ok {
-			style.Set("outline-width", part)
-			widthSet = true
-		} else if !widthSet && strings.HasPrefix(part, "calc(") {
-			// A calc() that ParseLength cannot take is still a length.
-			style.Set("outline-width", part)
-			widthSet = true
-		} else if part != "" {
-			// Assume it's a color
-			style.Set("outline-color", part)
-		}
+	width, outlineStyle, color, ok := lineShorthandComponents(value,
+		// CSS UI 4 §4: `auto` is a valid outline-style, painted as Blink's
+		// focus ring (drawFocusRing in pkg/render), and `hidden` is not.
+		func(part string) bool { return part == "auto" || part != "hidden" && isLineStyleKeyword(part) },
+		// A calc() that ParseLength cannot take is still a length.
+		func(part string) bool { return strings.HasPrefix(part, "calc(") })
+	if !ok {
+		return
 	}
+	style.Set("outline-width", cmp.Or(width, "3px")) // medium
+	style.Set("outline-style", cmp.Or(outlineStyle, "none"))
+	style.Set("outline-color", cmp.Or(color, "auto")) // CSS UI 4 §4.4 initial value
+}
+
+// lineShorthandComponents returns the width, style and colour of value, that of
+// a border or outline shorthand, "" for one left out; ok is false when it gives
+// one twice. isWidth, if any, takes the widths that ParseLength does not.
+func lineShorthandComponents(value string, isStyle, isWidth func(string) bool) (width, lineStyle, color string, ok bool) {
+	for _, part := range splitShorthandParts(value) {
+		component, text := &color, part
+		if isStyle(part) {
+			component = &lineStyle
+		} else if keyword, ok := borderWidthKeyword(part); ok {
+			component, text = &width, keyword
+		} else if _, ok := ParseLength(part); ok || isWidth != nil && isWidth(part) {
+			component = &width
+		}
+		if *component != "" {
+			return "", "", "", false
+		}
+		*component = text
+	}
+	return width, lineStyle, color, true
 }
 
 // tokenizeShorthand splits a CSS shorthand value into top-level tokens while
@@ -3815,6 +3844,15 @@ func expandBorderRadiusProperty(style *Style, value string) {
 		vParts = nil // no vertical set = same as horizontal
 	}
 
+	// One invalid value makes the whole declaration invalid.
+	if _, wide := cssWideKeyword(value); !wide {
+		for _, part := range slices.Concat(hParts, vParts) {
+			if !isValidLonghandValue("border-radius", part) {
+				return
+			}
+		}
+	}
+
 	// Expand 1-4 values to exactly 4 per CSS spec (TL, TR, BR, BL pattern).
 	hExpanded := expandFourValues(hParts)
 	var vExpanded [4]string
@@ -3822,26 +3860,23 @@ func expandBorderRadiusProperty(style *Style, value string) {
 		vExpanded = expandFourValues(vParts)
 	}
 
-	if hExpanded == [4]string{} {
+	if hExpanded == [4]string{} || vParts != nil && vExpanded == [4]string{} {
 		return // no valid values
 	}
 
 	if vParts == nil && len(hParts) == 1 {
 		// Single value, no slash — store as shorthand for backward compat
 		style.Set("border-radius", hParts[0])
-		// Corners are read before the whole value, so those an earlier var()
-		// left pending go. Literal corners stay, and win over it.
+		// Corners are read before the whole value, so the earlier ones go.
 		for _, corner := range borderRadiusLonghands {
-			if strings.HasPrefix(style.Properties[corner], pendingSubstitutionPrefix) {
-				delete(style.Properties, corner)
-			}
+			delete(style.Properties, corner)
 		}
 		return
 	}
 
 	// Store per-corner as "Rx Ry" two-value or just "Rx" single-value
 	for i, prop := range borderRadiusLonghands {
-		if vParts != nil && vExpanded[i] != "" {
+		if vParts != nil {
 			style.Set(prop, hExpanded[i]+" "+vExpanded[i])
 		} else {
 			style.Set(prop, hExpanded[i])
@@ -3931,6 +3966,11 @@ func expandSides(style *Style, prefix, value, suffix string) {
 	if len(parts) == 0 || len(parts) > len(physicalSides) {
 		return
 	}
+	for _, part := range parts {
+		if IsMathFunction(part) && !isValidLonghandValue(prefix+physicalSides[0]+suffix, part) {
+			return
+		}
+	}
 	for i, part := range expandFourValues(parts) {
 		style.Set(prefix+physicalSides[i]+suffix, part)
 	}
@@ -3952,26 +3992,23 @@ func borderWidthKeyword(val string) (string, bool) {
 // expandBorderSides expands the value of border, border-<side> or a
 // flow-relative one of them ("1px solid black") for each of sides, the
 // prefixes of the longhands to set ("border-top", "_border-inline-start").
-// What the value leaves out gets its initial value.
+// What the value leaves out gets its initial value. One with a component given
+// twice or a width that is none sets nothing, as an invalid one
+// (ConsumeBorderShorthand, core/css/properties/css_parsing_utils.cc:2778-2823 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 // IMPORTANT: Store ONLY longhands (border-top-width, etc.), NOT intermediate
 // shorthand keys (border-width, border-style, border-color). Storing shorthands
 // causes them to be re-expanded by the cascade when iterating rule.Declarations,
 // which may overwrite longhands set by later declarations in the same rule
 // (e.g. border-width: 40px 20px 60px 30px appearing after border: 0px solid).
 func expandBorderSides(style *Style, value string, sides ...string) {
-	width, lineStyle, color := "3px", "none", "currentcolor" // medium = 3px
-	for _, part := range splitShorthandParts(value) {
-		if bw, ok := borderWidthKeyword(part); ok {
-			width = bw
-		} else if _, ok := ParseLength(part); ok {
-			// Width (px, em, mm, or bare number)
-			width = part
-		} else if isLineStyleKeyword(part) {
-			lineStyle = part
-		} else {
-			color = part
-		}
+	width, lineStyle, color, ok := lineShorthandComponents(value, isLineStyleKeyword, nil)
+	if !ok || width != "" && !isValidLonghandValue("border-top-width", width) {
+		return
 	}
+	width = cmp.Or(width, "3px") // medium
+	lineStyle = cmp.Or(lineStyle, "none")
+	color = cmp.Or(color, "currentcolor")
 	for _, side := range sides {
 		style.Set(side+"-width", width)
 		style.Set(side+"-style", lineStyle)
@@ -3979,65 +4016,64 @@ func expandBorderSides(style *Style, value string, sides ...string) {
 	}
 }
 
-// expandFlexProperty expands the flex shorthand.
-// CSS spec: flex: none | [ <flex-grow> <flex-shrink>? || <flex-basis> ]
-// Keywords: "none" = "0 0 auto", "auto" = "1 1 auto" (CSS-wide keywords are
-// handled by expandShorthand before this runs).
-// IMPORTANT: When omitted from shorthand, flex-grow defaults to 1, flex-basis defaults to 0
-// (different from individual property defaults of 0 and auto)
+// expandFlexProperty expands the flex shorthand:
+// none | [ <flex-grow> <flex-shrink>? || <flex-basis> ]. CSS-wide keywords are
+// handled by expandShorthand before this runs. Mirrors Flex::ParseShorthand
+// (core/css/properties/shorthands/shorthands_custom.cc:2949-3035 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with which an omitted grow or
+// shrink is 1 and an omitted basis 0.
 func expandFlexProperty(style *Style, value string) {
-	value = strings.TrimSpace(value)
-	switch value {
-	case "none":
-		style.Set("flex-grow", "0")
-		style.Set("flex-shrink", "0")
-		style.Set("flex-basis", "auto")
-		return
-	case "auto":
-		style.Set("flex-grow", "1")
-		style.Set("flex-shrink", "1")
-		style.Set("flex-basis", "auto")
-		return
-	}
-
+	var grow, shrink, basis string
 	parts := splitShorthandParts(value)
-	// Default shorthand values (different from individual property defaults!)
-	grow, shrink, basis := "1", "1", "0"
-
-	switch len(parts) {
-	case 1:
-		// Could be a number (flex-grow) or a length/keyword (flex-basis)
-		if isFlexNumber(parts[0]) {
-			grow = parts[0]
-			basis = "0"
-		} else {
-			basis = parts[0]
-		}
-	case 2:
-		// flex-grow flex-shrink OR flex-grow flex-basis
-		grow = parts[0]
-		if isFlexNumber(parts[1]) {
-			shrink = parts[1]
-			basis = "0"
-		} else {
-			basis = parts[1]
-		}
-	case 3:
-		// flex-grow flex-shrink flex-basis
-		grow = parts[0]
-		shrink = parts[1]
-		basis = parts[2]
+	if len(parts) == 1 && strings.EqualFold(parts[0], "none") {
+		grow, shrink, basis = "0", "0", "auto"
+		parts = nil
+	} else if len(parts) == 0 {
+		return
 	}
-
-	style.Set("flex-grow", grow)
-	style.Set("flex-shrink", shrink)
-	style.Set("flex-basis", basis)
+	for _, part := range parts {
+		switch number := isFlexNumber(part); {
+		case number && grow == "":
+			grow = part
+		case number && shrink == "":
+			shrink = part
+		case basis == "" && isValidLonghandValue("flex-basis", part): // of the numbers, only a literal zero
+			basis = part
+			if grow != "" && shrink == "" {
+				// The basis does not come between the two.
+				shrink = "1"
+			}
+		default:
+			return
+		}
+	}
+	style.Set("flex-grow", cmp.Or(grow, "1"))
+	style.Set("flex-shrink", cmp.Or(shrink, "1"))
+	style.Set("flex-basis", cmp.Or(basis, "0"))
 }
 
-// isFlexNumber returns true if the value is a unitless number (for flex-grow/flex-shrink)
+// isFlexNumber returns true if the value is a unitless number (for flex-grow/flex-shrink),
+// a math function of that type included.
 func isFlexNumber(val string) bool {
-	_, err := strconv.ParseFloat(val, 64)
-	return err == nil && !strings.ContainsAny(val, "%")
+	number, ok := parseNumberValue(val, ValueRangeNonNegative, (*CSSMathFunctionValue).IsNumber, initialConversionData)
+	return ok && number >= 0
+}
+
+// parseNumberValue parses a <number> or a math function that accept takes,
+// which is clamped to valueRange; ctx resolves the relative lengths in one
+// (CSSPrimitiveValue::ComputeNumber, core/css/css_primitive_value.cc:377-384 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseNumberValue(val string, valueRange CSSPrimitiveValueRange, accept func(*CSSMathFunctionValue) bool, ctx func() calcContext) (float64, bool) {
+	if f, err := strconv.ParseFloat(val, 64); err == nil {
+		return f, true
+	}
+	if IsMathFunction(val) {
+		stream := NewCSSParserTokenStream(val)
+		if v := consumeMathFunction(stream, valueRange, true, accept); v != nil && stream.AtEnd() {
+			return v.ComputeNumber(ctx())
+		}
+	}
+	return 0, false
 }
 
 // expandFlexFlowProperty expands flex-flow shorthand into flex-direction and flex-wrap.
@@ -8433,7 +8469,7 @@ func (s *Style) IsSafeAlignContent() bool {
 // GetFlexGrow returns the flex-grow value (default: 0)
 func (s *Style) GetFlexGrow() float64 {
 	if val, ok := s.Get("flex-grow"); ok {
-		if f, err := strconv.ParseFloat(val, 64); err == nil && f >= 0 {
+		if f, ok := parseNumberValue(val, ValueRangeNonNegative, (*CSSMathFunctionValue).IsNumber, s.cssToLengthConversionData); ok && f >= 0 {
 			return f
 		}
 	}
@@ -8443,7 +8479,7 @@ func (s *Style) GetFlexGrow() float64 {
 // GetFlexShrink returns the flex-shrink value (default: 1)
 func (s *Style) GetFlexShrink() float64 {
 	if val, ok := s.Get("flex-shrink"); ok {
-		if f, err := strconv.ParseFloat(val, 64); err == nil && f >= 0 {
+		if f, ok := parseNumberValue(val, ValueRangeNonNegative, (*CSSMathFunctionValue).IsNumber, s.cssToLengthConversionData); ok && f >= 0 {
 			return f
 		}
 	}
@@ -9609,23 +9645,11 @@ func parseScaleFactor(val string, ctx calcContext) (float64, bool) {
 	if pct, ok := ParsePercentage(val); ok {
 		return pct / 100, true
 	}
-	if num, err := strconv.ParseFloat(strings.TrimSpace(val), 64); err == nil {
-		return num, true
-	}
-	// A math function: CSSPrimitiveValue::ComputeNumber
-	// (core/css/css_primitive_value.cc:377-384 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The grammar is
-	// ConsumeNumberOrPercent's (Scale::ParseSingleValue,
+	// The grammar is ConsumeNumberOrPercent's (Scale::ParseSingleValue,
 	// core/css/properties/longhands/longhands_custom.cc:8777-8790 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if IsMathFunction(val) {
-		stream := NewCSSParserTokenStream(strings.TrimSpace(val))
-		numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
-		if v := consumeMathFunction(stream, ValueRangeAll, true, numberOrPercent); v != nil && stream.AtEnd() {
-			return v.ComputeNumber(ctx)
-		}
-	}
-	return 0, false
+	numberOrPercent := func(v *CSSMathFunctionValue) bool { return v.IsNumber() || v.Category() == CalcPercent }
+	return parseNumberValue(strings.TrimSpace(val), ValueRangeAll, numberOrPercent, func() calcContext { return ctx })
 }
 
 // parseAngle parses an angle value and returns degrees, or nil on failure.

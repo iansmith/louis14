@@ -19,7 +19,7 @@ type longhandValueParser struct {
 
 // longhandValueParsers are the longhands checked with the token-stream
 // consumers, at parse time (validateDeclaredLonghand) or, for a value with a
-// var() or attr(), at computed-value time (parseSubstitutedLonghands).
+// var() or attr(), at computed-value time (parseSubstitutedValue).
 var longhandValueParsers = map[string]longhandValueParser{
 	"font-language-override":  {parse: parseFontLanguageOverride},
 	"font-variation-settings": {parse: parseFontVariationSettings, computed: computeFontVariationSettings},

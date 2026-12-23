@@ -867,14 +867,20 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *revertLayerResolver) substitute() {
 	s := r.style
-	r.cascade.applyCustomProperties(s)
-	wholeRadius := s.holdsPendingBorderRadius()
-	// The body writes prop and its treeOrderKey only, which has nothing to
-	// substitute.
+	// The corners hold a pending border-radius too.
+	pendingRadius := strings.HasPrefix(s.Properties["border-radius"], pendingSubstitutionPrefix)
+	if pendingRadius {
+		delete(s.Properties, "border-radius")
+	}
+	var pending []string
 	for prop, value := range s.Properties {
-		if isCustomProperty(prop) || !containsSubstitutionFunction(value) {
-			continue
+		if !isCustomProperty(prop) && containsSubstitutionFunction(value) {
+			pending = append(pending, prop)
 		}
+	}
+	slices.Sort(pending)
+	for _, prop := range pending {
+		value := s.Properties[prop]
 		// nil for a property with no scoped names, which has no record of
 		// their tree order to keep in step.
 		name := treeScopedNameOf(prop)
@@ -899,9 +905,12 @@ func (r *revertLayerResolver) substitute() {
 			}
 		}
 	}
-	if wholeRadius {
-		s.dropRepeatedCorners()
+	if pendingRadius {
+		s.holdBorderRadiusWhole()
 	}
+	// The custom properties come last, as in StyleCascade::ApplyMatchResult
+	// (style_cascade.cc:807-849 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	r.cascade.applyCustomProperties(s)
 }
 
 // recordVarDeclarations notes each declared value to substitute, which
@@ -942,6 +951,13 @@ func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style) {
 	s := r.style
 	animated := s.activeInterpolationsForAnimations
 	if namesCustomProperty(animated) {
+		substitutesRadius := slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool {
+			_, substituted := r.substituted[corner]
+			return substituted
+		})
+		if substitutesRadius {
+			s.spreadBorderRadius() // applyCSSAnimations may hold it whole
+		}
 		for prop, winner := range r.substituted {
 			if animated[prop] {
 				continue // the animation gave the property itself a value
@@ -952,6 +968,9 @@ func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style) {
 			}
 		}
 		r.substitute()
+		if substitutesRadius {
+			s.holdBorderRadiusWhole()
+		}
 		// What was just substituted may hold `initial`, `unset` or `revert`.
 		// `inherit` is resolved later, as the cascade's.
 		resolveCSSWideKeywordsOf(s, r.substituted, r.origin, r.lastLayer)
@@ -1303,12 +1322,6 @@ func computeStyle(node *html.Node, stylesheets []*Stylesheet, viewport styleView
 		recordDisplayedStyle(node, baseDisplayNone, finalStyle.GetDisplay() == DisplayNone)
 	}
 
-	// CSS Values 5 §11.5: resolve typed attr() references in property values.
-	// attr() in non-content properties (e.g. background-color, width) must be
-	// substituted at cascade time because Style.Get() does not have element access.
-	// This mirrors Blink's StyleCascade::ResolveAttr() in style_cascade.cc at
-	// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f, which reads the element's
-	// attribute and substitutes the typed value into the property's token list.
 	resolveAttrReferences(node, finalStyle)
 	// sibling-index() / sibling-count() resolve for this element, also
 	// before inheritance (resolveTreeCountingFunctions).
@@ -1392,33 +1405,16 @@ func collectFontFeatureValues(stylesheets []*Stylesheet) []FontFeatureValuesRule
 	return out
 }
 
-// resolveAttrReferences resolves CSS Values 5 §11.5 typed attr() references
-// in all property values of style for the given node. Typed attr() appears in
-// non-content properties such as background-color, width, color, etc. and must
-// be resolved at cascade time because Style.Get() has no element access.
-//
-// Mirrors Blink's StyleCascade::ResolveAttr() in style_cascade.cc which reads
-// the element attribute, parses it as the declared type, and substitutes the
-// result (or fallback) into the property's token list at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-//
-// For each property whose stored value contains "attr(", this function calls
-// resolveAttrInValue() to substitute the attribute value and rewrites the
-// property in-place. Properties without attr() are not touched.
-//
-// Scope: typed attr() only. The legacy content: attr(name) path is handled
-// separately in ParseContentValues / layout_tree_builder.go.
+// resolveAttrReferences resolves the typed attr() references (CSS Values 5
+// §11.5) in the `content` of node's style. An attr() in any other property is
+// substituted in the cascade (styleCascade.resolveVariableReference), and the
+// legacy attr(name) of `content` by ParseContentValues.
 func resolveAttrReferences(node *html.Node, style *Style) {
 	if node == nil || node.Type != html.ElementNode {
 		return
 	}
-	for prop, val := range style.Properties {
-		if strings.Contains(val, "attr(") {
-			resolved := resolveAttrInValue(val, node)
-			if resolved != val {
-				style.Properties[prop] = resolved
-			}
-		}
+	if content := style.Properties["content"]; strings.Contains(content, "attr(") {
+		style.Properties["content"] = resolveAttrInValue(content, node)
 	}
 }
 
@@ -3001,7 +2997,11 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 			// Look up parent's computed style
 			if parent := styleParent(node); parent != nil {
 				if parentStyle, ok := styles[parent]; ok {
-					if parentVal, ok := parentStyle.Get(property); ok {
+					parentVal, ok := parentStyle.Get(property)
+					if !ok && slices.Contains(borderRadiusLonghands, property) {
+						parentVal, ok = parentStyle.Get("border-radius") // held whole (expandBorderRadiusProperty)
+					}
+					if ok {
 						style.Set(property, parentVal)
 						inheritComputedValue(style, parentStyle, property)
 						continue
@@ -3446,9 +3446,17 @@ func physicalLonghandFor(logical, wm string, rtl bool) string {
 	return ""
 }
 
+// resolveDirectionAwareProperty returns the physical longhand that a logical
+// one is for the element's writing-mode and direction.
+func (s *Style) resolveDirectionAwareProperty(logical string) string {
+	wm, _ := s.Get("writing-mode")
+	dir, _ := s.Get("direction")
+	return physicalLonghandFor(logical, wm, dir == "rtl")
+}
+
 // resolveDirectionAwareProperties maps each logical longhand onto its
 // physical longhand for the element's computed writing-mode and direction,
-// where it wins when the physical longhand is unset or was set earlier in
+// where it wins unless the physical longhand was declared later in
 // cascade order, as if the logical declaration had been applied to the
 // physical longhand where it cascaded (StyleCascade resolving
 // direction-aware properties @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -3458,22 +3466,17 @@ func physicalLonghandFor(logical, wm string, rtl bool) string {
 // reports that, for applyStylesToNode to resolve (resolveInheritKeywords).
 // The storage keys are dropped.
 func resolveDirectionAwareProperties(style *Style) (carriedInherit bool) {
-	var wm, dir string
 	for key := range style.Properties {
-		if logicalLonghandStorageKeys[key] == "" {
+		logical := logicalLonghandStorageKeys[key]
+		if logical == "" {
 			continue
-		}
-		if wm == "" {
-			wm, _ = style.Get("writing-mode")
-			dir, _ = style.Get("direction")
-			if wm == "" {
-				wm = "horizontal-tb"
-			}
 		}
 		value := style.Properties[key]
 		delete(style.Properties, key)
-		physical := physicalLonghandFor(logicalLonghandStorageKeys[key], wm, dir == "rtl")
-		if _, set := style.Properties[physical]; set && !style.cascadePositions[key].after(style.cascadePositions[physical]) {
+		physical := style.resolveDirectionAwareProperty(logical)
+		// A physical longhand declared later wins with no value too: one that
+		// `unset`, or a substitution that is invalid, took away.
+		if position, declared := style.cascadePositions[physical]; declared && !style.cascadePositions[key].after(position) {
 			continue
 		}
 		kw, _ := cssWideKeyword(value)

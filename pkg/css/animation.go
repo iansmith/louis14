@@ -1,6 +1,7 @@
 package css
 
 import (
+	"maps"
 	"math"
 	"slices"
 	"sort"
@@ -381,8 +382,11 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 					easing = parseTimingFunction(v)
 					continue
 				}
-				decls[p] = v
+				// A script's keyframes skip the declaration parser, which
+				// resolves a stylesheet's aliases.
+				decls[ResolveCSSPropertyID(p)] = v
 			}
+			spreadKeyframeBorderRadius(decls)
 			raws = append(raws, rawKF{offset: off, decls: decls, easing: easing})
 		}
 	}
@@ -402,9 +406,6 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 			kf.Easing = r.easing
 		}
 		for p, v := range r.decls {
-			// A script's keyframes skip the declaration parser, which
-			// resolves a stylesheet's aliases.
-			p = ResolveCSSPropertyID(p)
 			kf.Declarations[p] = v
 			eff.Properties[p] = true
 			eff.currentAnimations |= currentAnimationFlagsByProperty[p]
@@ -440,6 +441,56 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 		eff.Keyframes = append(eff.Keyframes, *byOffset[off])
 	}
 	return eff
+}
+
+// spreadKeyframeBorderRadius replaces a border-radius that a keyframe's
+// declarations hold whole by its corners, the properties that Blink animates.
+// It exists only because a border-radius of one value is held whole instead of
+// on the corners (expandBorderRadiusProperty). The follow-up of LOU-1330 that
+// always expands border-radius to its corners, together with the fragment
+// corners in paint_layer.go, removes it, with spreadBorderRadius,
+// holdBorderRadiusWhole and the other special cases of "border-radius" in this
+// file, cascade.go and style.go.
+func spreadKeyframeBorderRadius(declarations map[string]string) {
+	radius, whole := declarations["border-radius"]
+	if !whole {
+		return
+	}
+	delete(declarations, "border-radius")
+	for _, corner := range borderRadiusLonghands {
+		// A whole value that is not the corner's own pending one was declared
+		// after it.
+		if own, set := declarations[corner]; !set || strings.HasPrefix(own, pendingSubstitutionPrefix) {
+			declarations[corner] = radius
+		}
+	}
+}
+
+// setLogicalPropertyResolutionContext maps the logical longhands in eff's
+// keyframes onto their physical ones for style's writing-mode and direction.
+// In a keyframe that declares both, the logical one wins: a keyframe does not
+// hold the order of its declarations, by which Blink decides. Mirrors
+// ProcessKeyframesRule and
+// KeyframeEffectModelBase::SetLogicalPropertyResolutionContext
+// (core/animation/css/css_animations.cc:458-463,
+// core/animation/keyframe_effect_model.cc:486-501 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (eff *KeyframeEffect) setLogicalPropertyResolutionContext(style *Style) {
+	for key := range eff.Properties {
+		logical, ok := logicalLonghandStorageKeys[key]
+		if !ok {
+			continue
+		}
+		physical := style.resolveDirectionAwareProperty(logical)
+		delete(eff.Properties, key)
+		eff.Properties[physical] = true
+		for _, keyframe := range eff.Keyframes {
+			if value, ok := keyframe.Declarations[key]; ok {
+				delete(keyframe.Declarations, key)
+				keyframe.Declarations[physical] = value
+			}
+		}
+	}
 }
 
 // parseKeyframeOffset parses a keyframe selector ("from", "to", "50%") into an
@@ -534,7 +585,7 @@ type cssInterpolationEnvironment struct {
 	// underlying holds the properties to which the last resolveKeyframeStyle
 	// gave the underlying value, of a neutral keyframe or `revert-layer`: its
 	// names have the scope they have in base, not the one of the effect's
-	// @keyframes rule.
+	// @keyframes rule. One that base does not hold has no value in the result.
 	underlying map[string]bool
 }
 
@@ -625,14 +676,15 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect
 			}
 			continue
 		}
-		if value, underlying, ok := env.interpolate(eff, prop, simpleProgress); ok {
+		value, underlying, ok := env.interpolate(eff, prop, simpleProgress)
+		if ok {
 			out[prop] = value
-			if underlying {
-				if env.underlying == nil {
-					env.underlying = make(map[string]bool)
-				}
-				env.underlying[prop] = true
+		}
+		if underlying {
+			if env.underlying == nil {
+				env.underlying = make(map[string]bool)
 			}
+			env.underlying[prop] = true
 		}
 	}
 	return out
@@ -640,7 +692,7 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect
 
 // interpolate returns the value of prop in eff at simpleProgress, and whether
 // it is the underlying value (of a neutral keyframe or `revert-layer`); ok is
-// false when no keyframe yields a value.
+// false when no keyframe yields a value, or that underlying value is not known.
 func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop string, simpleProgress float64) (value string, underlying, ok bool) {
 	base := env.base
 	// Clamp progress into [0,1].
@@ -651,15 +703,17 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		offset float64
 		value  string
 		easing TimingFunction
-		// underlying is true for the underlying value.
-		underlying bool
+		// underlying is true for the underlying value. known is false when
+		// base holds none and its text is not known here: the property is
+		// left as it is.
+		underlying, known bool
 	}
-	pick := func(kf pkf) (string, bool, bool) { return kf.value, kf.underlying, true }
+	pick := func(kf pkf) (string, bool, bool) { return kf.value, kf.underlying, kf.known }
 	var list []pkf
 	for _, kf := range eff.Keyframes {
-		v, ok := kf.Declarations[prop]
-		underlying := !ok
-		if !ok {
+		v, known := kf.Declarations[prop]
+		underlying := !known
+		if underlying {
 			// A property's keyframes are those that declare it, with a
 			// neutral keyframe (the underlying value) only at offset 0 or
 			// 1 when its first or last keyframe is not there. eff holds a
@@ -668,12 +722,10 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			// PropertySpecificKeyframeGroup::AddSyntheticKeyframeIfRequired
 			// (core/animation/keyframe_effect_model.cc:509-553, :846-865 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if kf.Offset != 0 && kf.Offset != 1 {
+			if base == nil || kf.Offset != 0 && kf.Offset != 1 {
 				continue
 			}
-			if v, ok = env.underlyingValue(prop); !ok {
-				continue
-			}
+			v, known = env.underlyingValue(prop)
 		}
 		v = env.resolve(prop, v)
 		// `revert-layer` removes the animation origin: it is the value from
@@ -681,11 +733,9 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		// passes that resolve a declared one.
 		if keyword, _ := cssWideKeyword(v); keyword == "revert-layer" && base != nil {
 			underlying = true
-			if v, ok = env.baseValue(prop); !ok {
-				v = "unset"
-			}
+			v, known = env.underlyingValue(prop)
 		}
-		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing, underlying: underlying})
+		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing, underlying: underlying, known: known})
 	}
 	if len(list) == 0 {
 		return "", false, false
@@ -726,7 +776,17 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		}
 		eased := easing.Evaluate(localFraction, limitRight)
 		from, to := env.keywordValue(prop, lo.value), env.keywordValue(prop, hi.value)
-		v := interpolateValue(prop, from, to, eased, base)
+		var v string
+		if isCustomProperty(prop) {
+			// An unregistered one (louis14 registers none) has no
+			// interpolation type but the discrete default
+			// (InterpolationTypesMap::Get,
+			// core/animation/interpolation_types_map.cc:110-114, :503-504 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			v = flipAtMidpoint(from, to, eased)
+		} else {
+			v = interpolateValue(prop, from, to, eased, base)
+		}
 		// The value of a property that does not interpolate is one of the
 		// two, the first up to the midpoint (interpolateValue).
 		switch {
@@ -742,24 +802,23 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 
 // underlyingValue returns the underlying value of prop, which a neutral
 // keyframe (one that does not declare prop) takes: the base style's value, or
-// the property's initial value when the base style does not hold the property
-// and absentPropertyInitialValues has it. false with no base style, or when the
-// initial value is not known here. Mirrors
+// the property's initial value when the base style does not hold the property:
+// the text absentPropertyInitialValues has for it. When that has none, or the
+// property is inherited, it is `unset`, and known is false. Mirrors
 // CSSInterpolationType::MaybeConvertSingleInternal returning
 // MaybeConvertNeutral for a keyframe with no value, over the underlying value
 // CSSInterpolationType::MaybeConvertUnderlyingValue reads from the base
 // ComputedStyle, which holds every property
 // (core/animation/css_interpolation_type.cc:251-252, :414-419 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (env *cssInterpolationEnvironment) underlyingValue(prop string) (string, bool) {
-	if env.base == nil {
-		return "", false
-	}
+func (env *cssInterpolationEnvironment) underlyingValue(prop string) (value string, known bool) {
 	if v, ok := env.baseValue(prop); ok {
 		return v, true
 	}
-	v, ok := absentPropertyInitialValues[prop]
-	return v, ok
+	if initial, ok := absentPropertyInitialValues[prop]; ok && !inheritableProperties[prop] {
+		return initial, true
+	}
+	return "unset", false
 }
 
 // baseValue is the value of prop in base, which does not hold a custom
@@ -896,6 +955,7 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 		}
 	}
 	from, to = spacingPixels(prop, from), spacingPixels(prop, to)
+	from, to = numberText(from, base), numberText(to, base)
 	// <length-percentage> interpolation as a (pixels, percent) pair.
 	// Mirrors Blink InterpolableLength::MaybeConvertCSSValue /
 	// Interpolate (core/animation/interpolable_length.cc:58, :651) at
@@ -911,13 +971,23 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f
 	// (third_party/blink/renderer/core/animation/css_number_interpolation_type.cc).
 	if v, ok := interpolateBareNumber(from, to, t); ok {
+		if prop == "order" || prop == "z-index" {
+			// ClampNumber (core/animation/number_property_functions.cc:139-142
+			// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			number, _ := parseBareNumber(v)
+			return formatNum(roundHalfTowardsPositiveInfinity(number))
+		}
 		return v
 	}
-	// Discrete fallback for unsupported value types: flip at the midpoint.
-	// Mirrors Blink FlipPrimitiveInterpolation
-	// (core/animation/primitive_interpolation.h:142 @
-	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f): fraction < 0.5 -> start,
-	// else end.
+	// Discrete fallback for unsupported value types.
+	return flipAtMidpoint(from, to, t)
+}
+
+// flipAtMidpoint mirrors Blink FlipPrimitiveInterpolation
+// (core/animation/primitive_interpolation.h:142 @
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f): fraction < 0.5 -> start, else
+// end.
+func flipAtMidpoint(from, to string, t float64) string {
 	if t < 0.5 {
 		return from
 	}
@@ -951,6 +1021,16 @@ var displayInterpolableKeywords = map[string]bool{
 	"grid": true, "grid-lanes": true, "inline": true, "inline-block": true,
 	"inline-flex": true, "inline-grid": true, "list-item": true, "none": true,
 	"table": true, "table-row": true,
+}
+
+// numberText is value, computed when it is a math function of type <number>.
+func numberText(value string, base *Style) string {
+	if IsMathFunction(value) {
+		if number, ok := parseNumberValue(value, ValueRangeAll, (*CSSMathFunctionValue).IsNumber, func() calcContext { return styleConversionData(base) }); ok {
+			return formatNum(number)
+		}
+	}
+	return value
 }
 
 // interpolateBareNumber linearly interpolates between two bare CSS <number>
@@ -1234,6 +1314,7 @@ func resolveAnimations(style *Style, keyframesMaps []scopedKeyframes) []Resolved
 		}
 		eff := BuildKeyframeEffect(frames, easing)
 		eff.treeScope = treeScope
+		eff.setLogicalPropertyResolutionContext(style)
 		resolved = append(resolved, ResolvedAnimation{
 			Name:   name,
 			Timing: tm,
@@ -1282,9 +1363,27 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	if len(anims) == 0 {
 		return
 	}
+	// The keyframes' properties are physical ones
+	// (setLogicalPropertyResolutionContext).
+	for key, logical := range logicalLonghandStorageKeys {
+		if importantProps[key] {
+			importantProps[style.resolveDirectionAwareProperty(logical)] = true
+		}
+	}
+	if importantProps["border-radius"] {
+		for _, corner := range borderRadiusLonghands {
+			importantProps[corner] = true
+		}
+	}
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style)
+	if _, ok := base.Get("font-size"); !ok && cascade.parent != nil {
+		// The keyframes' font-relative lengths read an inherited one too.
+		if fontSize, ok := cascade.parent.Get("font-size"); ok {
+			base.Set("font-size", fontSize)
+		}
+	}
 	env := newCSSInterpolationEnvironment(base, cascade)
 	// CSS Animations selects keyframes by the SIMPLE iteration progress and
 	// applies each keyframe segment's own easing within the segment (the
@@ -1314,8 +1413,11 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	}
 	for _, sample := range samples {
 		values := env.resolveKeyframeStyle(sample.effect, sample.progress)
-		for prop, val := range values {
-			if importantProps != nil && importantProps[prop] {
+		// In this order `overflow`, which is held whole too, comes before its
+		// longhands, which win.
+		for _, prop := range slices.Sorted(maps.Keys(values)) {
+			val := values[prop]
+			if importantProps[prop] {
 				continue
 			}
 			// expandShorthand may expand `prop` into longhands; an animated
@@ -1335,42 +1437,48 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 						*scope = *base.counterStyleNameScope(lp)
 					}
 				}
-				if style.activeInterpolationsForAnimations == nil {
-					style.activeInterpolationsForAnimations = make(map[string]bool)
-				}
-				// A shorthand held whole gives its longhands their value too.
-				for _, key := range declarationKeys(lp) {
-					if !importantProps[key] {
-						style.activeInterpolationsForAnimations[key] = true
-					}
-				}
-				style.activeInterpolationsForAnimations[lp] = true
+				style.setActiveInterpolation(lp, importantProps)
 			}
+		}
+		for prop := range env.underlying {
+			if _, held := values[prop]; held || importantProps[prop] {
+				continue
+			}
+			// It stays without a value, also when an animated custom
+			// property would give its declaration one
+			// (resolveAnimatedSubstitutions).
+			style.setActiveInterpolation(prop, importantProps)
+		}
+		if values[borderRadiusLonghands[0]] != "" && style.holdBorderRadiusWhole() {
+			style.setActiveInterpolation("border-radius", importantProps)
 		}
 	}
 }
 
+// setActiveInterpolation adds property, a storage key that an animation gave
+// its value, to activeInterpolationsForAnimations.
+func (s *Style) setActiveInterpolation(property string, importantProps map[string]bool) {
+	if s.activeInterpolationsForAnimations == nil {
+		s.activeInterpolationsForAnimations = make(map[string]bool)
+	}
+	// A shorthand held whole gives its longhands their value too.
+	for _, key := range declarationKeys(property) {
+		if !importantProps[key] {
+			s.activeInterpolationsForAnimations[key] = true
+		}
+	}
+	s.activeInterpolationsForAnimations[property] = true
+}
+
 // underlyingAnimationStyle is the underlying style a neutral keyframe reads
 // (ResolveKeyframeStyle's base): a clone of style with its logical
-// longhands mapped onto their physical ones, and each mapped value also
-// under the logical longhand's storage key, so a keyframe of either name
-// finds its underlying value through the direction-aware mapping, as Blink
-// resolves it in the cascade (CSSProperty::ResolveDirectionAwareProperty @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// longhands mapped onto their physical ones, as the keyframes' are
+// (setLogicalPropertyResolutionContext), and border-radius onto its corners.
 func underlyingAnimationStyle(style *Style) *Style {
 	base := style.Clone()
 	base.cascadePositions = style.cascadePositions
 	resolveDirectionAwareProperties(base)
-	wm, _ := base.Get("writing-mode")
-	dir, _ := base.Get("direction")
-	if wm == "" {
-		wm = "horizontal-tb"
-	}
-	for key, logical := range logicalLonghandStorageKeys {
-		if v, ok := base.Properties[physicalLonghandFor(logical, wm, dir == "rtl")]; ok {
-			base.Properties[key] = v
-		}
-	}
+	base.spreadBorderRadius()
 	return base
 }
 

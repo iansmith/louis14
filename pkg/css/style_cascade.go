@@ -1,6 +1,9 @@
 package css
 
 import (
+	"maps"
+	"math"
+	"slices"
 	"strings"
 
 	"louis14/pkg/html"
@@ -93,8 +96,21 @@ func containsSubstitutionFunction(value string) bool {
 	if strings.HasPrefix(value, pendingSubstitutionPrefix) {
 		return true
 	}
-	found := scanSubstitutionFunctions(value)
-	return found.varOrEnv || found.attr
+	if !mayHoldVarOrEnv(value) && !containsFoldASCII(value, "attr(") {
+		return false
+	}
+	for tokenizer := NewCSSTokenizer(value); ; {
+		token := tokenizer.TokenizeSingle()
+		if token.IsEOF() {
+			return false
+		}
+		if token.GetType() == FunctionToken {
+			switch asciiToLower(token.Value()) {
+			case "var", "env", "attr":
+				return true
+			}
+		}
+	}
 }
 
 // mayHoldVarOrEnv reports whether value has the text of a var() or env(): a
@@ -108,6 +124,12 @@ func mayHoldVarOrEnv(value string) bool {
 func inheritCustomProperties(style, parent *Style) {
 	if parent == nil {
 		return
+	}
+	if len(parent.Properties) > 2*len(style.Properties) {
+		// Most of parent's are custom ones then: make room for them at once.
+		properties := make(map[string]string, len(parent.Properties)+len(style.Properties))
+		maps.Copy(properties, style.Properties)
+		style.Properties = properties
 	}
 	for name, value := range parent.Properties {
 		if !isCustomProperty(name) {
@@ -126,6 +148,9 @@ func inheritCustomProperties(style, parent *Style) {
 // declarations, which louis14 has already picked by applying them in cascade
 // order.
 type styleCascade struct {
+	// style is the element's; it has the writing-mode and direction that map
+	// logical longhands.
+	style *Style
 	// declared is the cascaded value of each custom property the element
 	// declares.
 	declared map[string]string
@@ -173,7 +198,7 @@ func newStyleCascade(style, parent *Style, revert *revertLayerResolver) *styleCa
 	if revert == nil {
 		revert = &revertLayerResolver{}
 	}
-	c := &styleCascade{parent: parent, revert: revert}
+	c := &styleCascade{style: style, parent: parent, revert: revert}
 	for property, value := range style.Properties {
 		if isCustomProperty(property) {
 			if c.declared == nil {
@@ -194,9 +219,22 @@ func (c *styleCascade) setInterpolations(interpolate func(name string) (string, 
 }
 
 // applyCustomProperties leaves in style the computed value of each custom
-// property the element declares: what its descendants inherit.
+// property the element declares: what its descendants inherit. Which of the
+// attr() and var() in a cycle through an attribute are invalid depends on the
+// order, in Blink that of a hash map.
 func (c *styleCascade) applyCustomProperties(style *Style) {
-	for name := range c.declared {
+	names := make([]string, 0, len(c.declared))
+	for name, value := range c.declared {
+		if _, wide := cssWideKeyword(value); c.interpolate == nil && !wide && !containsSubstitutionFunction(value) {
+			// A value on its own computes to itself.
+			style.setExplicitInheritance(name, false)
+			style.Properties[name] = value
+			continue
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	for _, name := range names {
 		computed := c.lookupAndApply(name)
 		style.setExplicitInheritance(name, computed.inherited)
 		if computed.set {
@@ -218,7 +256,7 @@ func (c *styleCascade) lookupAndApply(name string) customPropertyValue {
 	}
 	computed := c.resolveCustomProperty(name)
 	if c.applied == nil {
-		c.applied = make(map[string]customPropertyValue)
+		c.applied = make(map[string]customPropertyValue, len(c.declared))
 	}
 	c.applied[name] = computed
 	return computed
@@ -247,19 +285,20 @@ func (c *styleCascade) inherited(name string) customPropertyValue {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1208, :1567-1630 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
-	c.resolver.lock(name)
-	defer c.resolver.unlock()
-
 	value, set := c.declared[name]
 	declaration := c.revert.deferred[name].find(value)
+	animated := false
 	if c.interpolate != nil {
-		if animated, ok := c.interpolate(name); ok {
-			value, set, declaration = animated, true, nil
+		if interpolated, ok := c.interpolate(name); ok {
+			value, set, declaration, animated = interpolated, true, nil, true
 		}
 	}
 	for set {
-		computed, ok := c.resolveVariableData(value)
-		if !ok || c.resolver.inCycle() {
+		computed, ok := c.resolveAcyclic(name, value)
+		if !ok && animated {
+			break // a `revert` keyframe to an invalid value, as in resolve
+		}
+		if !ok {
 			return customPropertyValue{value: guaranteedInvalid, set: true}
 		}
 		keyword, wide := cssWideKeyword(computed)
@@ -282,6 +321,16 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 	return c.inherited(name)
 }
 
+// resolveAcyclic is resolveVariableData for a value of the custom property
+// name; ok is false too when the value makes name part of a cycle.
+func (c *styleCascade) resolveAcyclic(name, value string) (resolved string, ok bool) {
+	c.resolver.lock(cycleNode{name: name})
+	defer c.resolver.unlock()
+
+	resolved, ok = c.resolveVariableData(value)
+	return resolved, ok && !c.resolver.inCycle()
+}
+
 // resolve returns the value the declared one gives property, a longhand under
 // its storage key or a keyframe's custom property, once its references are
 // substituted: a CSS-wide keyword (`unset` when it is invalid at
@@ -299,7 +348,11 @@ func (c *styleCascade) resolve(property, value string) string {
 		return value
 	}
 	if isCustomProperty(property) {
-		if resolved, ok := c.resolveVariableData(value); ok {
+		// A keyframe in a cycle is unset, and leaves the others as they are
+		// (CSSInterpolationType::MaybeConvertCustomPropertyDeclaration,
+		// core/animation/css_interpolation_type.cc:328-337 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if resolved, ok := c.resolveAcyclic(property, value); ok {
 			return resolved
 		}
 		return "unset"
@@ -308,15 +361,12 @@ func (c *styleCascade) resolve(property, value string) string {
 }
 
 // resolveVariableReference is resolve for a longhand's own value. attr() is
-// substituted here only for a property whose parser needs the result, and
-// copied for the others, which resolveAttrReferences and
-// ParseContentValues read it from. Mirrors
+// copied in `content`, where ParseContentValues reads it. Mirrors
 // StyleCascade::ResolveVariableReference (core/css/resolver/
 // style_cascade.cc:1406-1442 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :1449-1485 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c *styleCascade) resolveVariableReference(property, value string) string {
-	_, readsAttr := longhandValueParsers[property]
-	resolved, ok := c.substituteForParser(value, !readsAttr)
+	resolved, ok := c.substituteForParser(value, property == "content")
 	if !ok {
 		return "unset"
 	}
@@ -365,6 +415,13 @@ func (c *styleCascade) resolvePendingSubstitution(property, pending, shorthand, 
 	if parsed, ok := substituted.longhands[property]; ok {
 		return parsed
 	}
+	// The longhands of a logical shorthand are logical, and a keyframe's
+	// property is not (setLogicalPropertyResolutionContext).
+	for longhand, parsed := range substituted.longhands {
+		if logical := logicalLonghandStorageKeys[longhand]; logical != "" && c.style.resolveDirectionAwareProperty(logical) == property {
+			return parsed
+		}
+	}
 	return "initial"
 }
 
@@ -379,12 +436,22 @@ func parseSubstitutedValue(property, value string) map[string]string {
 	if _, important, ok := SplitPriority(value); !ok || important || len(SplitDeclarations(value)) != 1 {
 		return nil
 	}
+	// The keywords on their own are the callers'; among other components
+	// they are not a value of any property.
+	if slices.ContainsFunc(splitShorthandParts(value), func(part string) bool { _, wide := cssWideKeyword(part); return wide }) {
+		return nil
+	}
 	parsed := parseDeclarations(property + ": " + value)
 	if len(parsed.Order) == 0 {
 		return nil
 	}
-	if pendingSubstitutionKeys(property) == nil {
-		return parsed.Declarations
+	for longhand, declared := range parsed.Declarations {
+		if !isValidLonghandValue(longhand, declared) {
+			return nil
+		}
+	}
+	if !slices.ContainsFunc(pendingSubstitutionKeys(property), func(key string) bool { _, kept := parsed.Declarations[key]; return !kept }) {
+		return parsed.Declarations // a longhand, or one with none dropped
 	}
 	expanded := NewStyle()
 	expandShorthand(expanded, property, value)
@@ -403,6 +470,120 @@ func parseSubstitutedValue(property, value string) map[string]string {
 	}
 	return parsed.Declarations
 }
+
+// longhandGrammar is what a longhand takes: one of keywords (any keyword, when
+// they are nil), or what consume reads.
+type longhandGrammar struct {
+	keywords []string
+	consume  func(*CSSParserTokenStream) bool
+}
+
+// isValidLonghandValue reports whether value is one that property, a
+// storage key, takes. parseDeclarations keeps some that are not, which a
+// literal declaration then loses where the value is used; a substituted one
+// has to be invalid here, for the whole shorthand or keyframe it is in. True
+// for a property that neither longhandGrammars nor supportsOnlyValueCheck
+// has, and for a function that is neither a math function nor a colour.
+func isValidLonghandValue(property, value string) bool {
+	property = longhandOfStorageKey(property)
+	grammar, ok := longhandGrammars[property]
+	if !ok {
+		if physical := physicalLonghandFor(property, "", false); physical != "" {
+			property = physical
+			grammar, ok = longhandGrammars[property]
+		}
+	}
+	if !ok {
+		// expandOutlineShorthand gives `auto` when there is no colour.
+		return property == "outline-color" && value == "auto" || supportsOnlyValueCheck(property, value)
+	}
+	if slices.Contains(grammar.keywords, value) {
+		return true
+	}
+	if containsFoldASCII(value, "sibling-") {
+		value = replaceTreeCountingFunctions(value, 1, 1)
+	}
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	switch token := stream.Peek(); token.GetType() {
+	case IdentToken:
+		keyword := asciiToLower(strings.Trim(value, cssWhitespace))
+		if grammar.keywords == nil {
+			return !strings.ContainsAny(keyword, cssWhitespace)
+		}
+		return slices.Contains(grammar.keywords, keyword)
+	case FunctionToken:
+		if name := asciiToLower(token.Value()); !isSupportedMathFunction(name) {
+			return !isColorFunctionHead(name)
+		}
+	}
+	return grammar.consume != nil && grammar.consume(stream) && stream.Peek().IsEOF()
+}
+
+// longhandGrammars has the grammar of a longhand's
+// Longhand::ParseSingleValue (core/css/properties/longhands/
+// longhands_custom.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the
+// physical one for a flow-relative pair. The properties of
+// longhandValueParsers have theirs there.
+var longhandGrammars = func() map[string]longhandGrammar {
+	length := func(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
+		return func(stream *CSSParserTokenStream) bool { return ConsumeLength(stream, valueRange) != nil }
+	}
+	lengthOrPercent := func(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
+		return func(stream *CSSParserTokenStream) bool { return ConsumeLengthOrPercent(stream, valueRange) != nil }
+	}
+	number := func(stream *CSSParserTokenStream) bool { return ConsumeNumber(stream, ValueRangeNonNegative) != nil }
+	integer := func(stream *CSSParserTokenStream) bool { return ConsumeInteger(stream, -math.MaxFloat64) != nil }
+	radii := func(stream *CSSParserTokenStream) bool {
+		radius := lengthOrPercent(ValueRangeNonNegative)
+		return radius(stream) && (stream.Peek().IsEOF() || radius(stream))
+	}
+	keywords := func(names string) []string { return strings.Fields(names) }
+
+	grammars := make(map[string]longhandGrammar)
+	for _, group := range []struct {
+		properties string
+		grammar    longhandGrammar
+	}{
+		{"margin-top margin-right margin-bottom margin-left top right bottom left",
+			longhandGrammar{keywords("auto"), lengthOrPercent(ValueRangeAll)}},
+		{"vertical-align", longhandGrammar{nil, lengthOrPercent(ValueRangeAll)}},
+		{"text-underline-offset", longhandGrammar{keywords("auto"), lengthOrPercent(ValueRangeAll)}},
+		{"text-decoration-thickness", longhandGrammar{keywords("auto from-font"), lengthOrPercent(ValueRangeAll)}},
+		{"padding-top padding-right padding-bottom padding-left",
+			longhandGrammar{keywords(""), lengthOrPercent(ValueRangeNonNegative)}},
+		{"width height min-width min-height max-width max-height",
+			longhandGrammar{nil, lengthOrPercent(ValueRangeNonNegative)}},
+		{"font-size", longhandGrammar{
+			keywords("xx-small x-small small medium large x-large xx-large xxx-large smaller larger -webkit-xxx-large math"),
+			lengthOrPercent(ValueRangeNonNegative)}},
+		{"flex-basis",
+			longhandGrammar{keywords("auto content min-content max-content fit-content stretch"), lengthOrPercent(ValueRangeNonNegative)}},
+		{"row-gap column-gap",
+			longhandGrammar{keywords("normal"), lengthOrPercent(ValueRangeNonNegative)}},
+		{"border-top-width border-right-width border-bottom-width border-left-width outline-width",
+			longhandGrammar{keywords("thin medium thick"), length(ValueRangeNonNegative)}},
+		{"line-height", longhandGrammar{keywords("normal"), func(stream *CSSParserTokenStream) bool {
+			return number(stream) || lengthOrPercent(ValueRangeNonNegative)(stream)
+		}}},
+		{"column-width", longhandGrammar{keywords("auto"), length(ValueRangeNonNegative)}},
+		{"outline-offset", longhandGrammar{keywords(""), length(ValueRangeAll)}},
+		{"flex-grow flex-shrink", longhandGrammar{keywords(""), number}},
+		{"order", longhandGrammar{keywords(""), integer}},
+		{"z-index", longhandGrammar{keywords("auto"), integer}},
+		{strings.Join(borderRadiusLonghands[:], " ") + " border-radius", longhandGrammar{keywords(""), radii}},
+		{"border-top-style border-right-style border-bottom-style border-left-style",
+			longhandGrammar{keywords("none hidden inset groove outset ridge dotted dashed solid double"), nil}},
+		{"outline-style",
+			longhandGrammar{keywords("auto none inset groove outset ridge dotted dashed solid double"), nil}},
+		{"overflow-x overflow-y", longhandGrammar{keywords("visible hidden clip scroll auto overlay"), nil}},
+	} {
+		for _, property := range strings.Fields(group.properties) {
+			grammars[property] = group.grammar
+		}
+	}
+	return grammars
+}()
 
 // resolveVariableData substitutes every var(), env() and attr() in value; ok
 // is false when one fails or the result is longer than maxVariableBytes. An
@@ -509,7 +690,7 @@ func (c *styleCascade) resolveVarInto(stream *CSSParserTokenStream, out *tokenSe
 	// A custom property on the stack is not computed yet: it has no value
 	// for this var(), and is invalid.
 	value := guaranteedInvalid
-	if !c.resolver.detectCycle(name) {
+	if !c.resolver.detectCycle(cycleNode{name: name}) {
 		value = c.lookupAndApply(name).value
 	}
 	if c.resolver.inCycle() {
@@ -568,6 +749,12 @@ func (c *styleCascade) resolveAttrInto(stream *CSSParserTokenStream, out *tokenS
 	start := stream.Offset()
 	stream.SkipUntilPeekedTypeIs(CommaToken)
 	name, attrType, _ := parseAttrArgs(strings.TrimSpace(stream.StringRangeAt(start, stream.Offset()-start)))
+	node := cycleNode{name: name, attribute: true}
+	if c.resolver.detectCycle(node) {
+		return false
+	}
+	c.resolver.lock(node)
+	defer c.resolver.unlock()
 	attribute, present := c.revert.node.Attributes[name]
 	isString := attrType == rawStringAttrType
 	if present && isString {
