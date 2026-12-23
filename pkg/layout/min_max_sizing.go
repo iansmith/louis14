@@ -920,20 +920,25 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 				maxIsHyp := cantMove(maxContrib)
 				if minIsHyp || maxIsHyp {
 					// Hypothetical main size = flex base size clamped by
-					// min/max main, intrinsic keywords included, and no less
-					// than the automatic minimum size: Blink's intrinsic pass
-					// takes it from ConstructAndAppendFlexItems, the layout
-					// algorithm's own (flex/flex_layout_algorithm.cc:806,
-					// :1040, :2850-2897 @
+					// min/max main, intrinsic keywords included, and where
+					// min main is auto no less than the automatic minimum
+					// size: Blink's intrinsic pass takes it from
+					// ConstructAndAppendFlexItems, the layout algorithm's own
+					// (flex/flex_layout_algorithm.cc:806, :1040, :2850-2897;
+					// ShouldApplyAutoMinSize, :422-440 @
 					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 					clamped := MinMaxSizes{MinContent: flexBasis, MaxContent: flexBasis}
 					applyMinMaxInlineSizes(child, childWDM, childSpace, childGeom, &clamped, func() MinMaxSizes {
 						return keywordContentSizes(ctx, child, childSpace, false)
 					})
-					fla := NewFlexLayoutAlgorithm(ctx, node, space)
-					fla.childPercentageSize = childPct
-					hyp := max(clamped.MaxContent, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, childSpace,
-						flexBasis, isRow, containerCrossContent, hasDefiniteCross, Indefinite, 0, false))
+					hyp := clamped.MaxContent
+					minProp := "min-" + logicalInlineSizeProperty(childWDM)
+					if v, _ := childStyle.Get(minProp); v == "" || v == "auto" {
+						fla := NewFlexLayoutAlgorithm(ctx, node, space)
+						fla.childPercentageSize = childPct
+						hyp = max(hyp, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, childSpace,
+							flexBasis, isRow, containerCrossContent, hasDefiniteCross, Indefinite, 0, false))
+					}
 					if minIsHyp {
 						childMin = hyp + outerExtra
 					}
