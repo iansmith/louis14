@@ -361,12 +361,6 @@ func (p *Parser) Parse() (*Document, error) {
 			if token.TagName == "pre" {
 				p.commentSeenInPre = false
 			}
-			// A </form> resets the form element pointer
-			// (HTMLTreeBuilder::ProcessEndTagForInBody, html_tree_builder.cc:
-			// 2174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if token.TagName == "form" && !p.parsingTemplateContents() {
-				p.formElement = nil
-			}
 			// Pop stack until we find the matching tag
 			p.closeTag(token.TagName)
 		}
@@ -739,6 +733,12 @@ func (p *Parser) closeTag(tagName string) {
 			p.popUntilPopped(i)
 			return
 		}
+	}
+	// A </form> the HTML rules take resets the form element pointer
+	// (HTMLTreeBuilder::ProcessEndTagForInBody, html_tree_builder.cc:2174 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if tagName == "form" && !p.parsingTemplateContents() {
+		p.formElement = nil
 	}
 	// Per HTML5 §12.2.6: </html> and </body> end tags should not actually
 	// remove the element from the stack in most contexts. Ignoring them

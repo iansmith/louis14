@@ -277,3 +277,22 @@ func TestParserFormPointerIgnoresShadowRootTemplates(t *testing.T) {
 		states("parsed", "a b c d", "1111");
 	`)
 }
+
+// A </form> that closes an SVG or MathML element of that name is none of the
+// HTML form's business.
+func TestParserFormPointerIgnoresForeignFormEndTags(t *testing.T) {
+	runCheckednessScript(t, `
+		<table><form><tr><td>
+			<svg><form></form></svg>
+			<input id="a" type="radio" name="n" checked>
+		</td></tr></form></table>
+		<input id="b" type="radio" name="n" checked>
+		<table><form><tr><td>
+			<math><form></form></math>
+			<input id="c" type="radio" name="m" checked>
+		</td></tr></form></table>
+		<input id="d" type="radio" name="m" checked>
+	`, `
+		states("parsed", "a b c d", "1111");
+	`)
+}
