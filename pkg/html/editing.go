@@ -17,19 +17,29 @@ func IsEditable(node *Node) bool {
 		if e.Type != ElementNode {
 			continue
 		}
-		v, ok := e.GetAttribute("contenteditable")
-		if !ok {
-			continue
-		}
-		switch strings.ToLower(strings.TrimSpace(v)) {
-		case "", "true", "plaintext-only":
+		switch ContentEditable(e) {
+		case "true", "plaintext-only":
 			return true
 		case "false":
 			return false
 		}
-		// An invalid value inherits from the parent.
 	}
 	return false
+}
+
+// ContentEditable returns the state of element's contenteditable attribute:
+// "true", "false", "plaintext-only" or, without a valid value, "inherit".
+// Mirrors HTMLElement::contentEditable (core/html/html_element.cc:1148-1180 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ContentEditable(element *Node) string {
+	value, has := element.GetAttribute("contenteditable")
+	switch value = strings.ToLower(value); {
+	case has && value == "":
+		return "true"
+	case value == "true", value == "false", value == "plaintext-only":
+		return value
+	}
+	return "inherit"
 }
 
 // RootEditableElementOf returns the outermost editable element containing
@@ -227,6 +237,34 @@ func firstHTMLChild(parent *Node, tag string) *Node {
 func isMainSummary(summary *Node) bool {
 	details := summary.Parent
 	return details.HasHTMLTagName("details") && firstHTMLChild(details, "summary") == summary
+}
+
+// TabIndex is Element::tabIndex (core/dom/element.cc:850-862, with the
+// overrides of DefaultTabIndex under core/html/ and core/svg/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :919 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): the tabindex attribute or, without
+// a valid one, 0 for an element that is made to take focus and -1 for others.
+func TabIndex(element *Node) int {
+	attribute, _ := element.GetAttribute("tabindex")
+	if value, ok := ParseHTMLInteger(attribute); ok {
+		return value
+	}
+	switch element.NamespaceURI() {
+	case XHTMLNamespaceURI:
+		switch element.TagName {
+		case "a", "area", "audio", "button", "frame", "iframe", "input", "object", "select", "textarea", "video":
+			return 0
+		case "summary":
+			if isMainSummary(element) {
+				return 0
+			}
+		}
+	case SVGNamespaceURI:
+		if element.TagName == "a" {
+			return 0
+		}
+	}
+	return -1
 }
 
 // ParseHTMLInteger implements HTML's rules for parsing integers: white space, a

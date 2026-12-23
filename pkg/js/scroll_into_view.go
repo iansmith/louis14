@@ -650,10 +650,8 @@ func (ctx *domContext) isFocusable(boxes map[*html.Node]*layout.Box, element *ht
 	case element.HasHTMLTagName("area"):
 		// HTMLAreaElement::IsFocusableStyle (core/html/html_area_element.cc:
 		// 212-226): that of the image, and Element::tabIndex.
-		tabIndex, _ := element.GetAttribute("tabindex")
-		index, _ := html.ParseHTMLInteger(tabIndex)
 		image := areaImage(element)
-		return supportsFocus && index >= 0 && image != nil && ctx.isFocusableStyle(boxes, image)
+		return supportsFocus && html.TabIndex(element) >= 0 && image != nil && ctx.isFocusableStyle(boxes, image)
 	case element.HasHTMLTagName("object"), element.HasHTMLTagName("embed"):
 		// HTMLPlugInElement::IsFocusableStyle (core/html/html_plugin_element.cc:
 		// 644-656). Of what plugin_is_available_ says there is only a frame.
@@ -666,7 +664,7 @@ func (ctx *domContext) isFocusable(boxes map[*html.Node]*layout.Box, element *ht
 
 // isFocusableStyle reports whether element is rendered and its style lets it
 // take focus: it is visible and not inert. Mirrors Element::IsFocusableStyle
-// (core/dom/element.cc:1002-1085, :1048 @
+// (core/dom/element.cc:1002-1085, :933 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and ComputedStyle::IsFocusable.
 // What is in a <canvas> has no layout object, but takes focus if it would have
 // one and the canvas could. Without a layout only inertness is known.
@@ -758,7 +756,7 @@ func areaImage(area *html.Node) *html.Node {
 }
 
 // labeledControl returns the control of a <label>, or nil. Mirrors
-// HTMLLabelElement::Control (core/html/forms/html_label_element.cc:62-108).
+// HTMLLabelElement::Control (core/html/forms/html_label_element.cc:62-115).
 // Form-associated custom elements are not supported.
 func labeledControl(label *html.Node) *html.Node {
 	id, ok := label.GetAttribute("for")

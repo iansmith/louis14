@@ -411,6 +411,8 @@ func TestFocusChecksFocusability(t *testing.T) {
 		{`<iframe id="t" tabindex="-1"></iframe>`, "", still},
 		{`<iframe id="t" style="visibility: hidden"></iframe>`, "", refused},
 
+		{`<div id="t" contenteditable=" true ">x</div>`, "", refused},
+
 		// As the properties that reflect these attributes say.
 		{`<div id="t">x</div>`, `id("t").tabIndex = -1;`, focused},
 		{`<a id="t">x</a>`, `id("t").href = "#";`, focused},
@@ -567,6 +569,8 @@ func TestFocusabilityProperties(t *testing.T) {
 			for (var key in tags) tags[key].forEach(function(tag) {
 				var e = document.createElement(tag), what = tag + "." + key;
 				check(e[key], false, what); check(key in e, true, what + " in");
+				var keys = []; for (var k in e) keys.push(k);
+				check(keys.indexOf(key) >= 0, true, what + " for in");
 				e[key] = 1; check(e.getAttribute(key), "", what + " set"); check(e[key], true, what + " true");
 				e[key] = 0; check(e.hasAttribute(key), false, what + " unset");
 			});
