@@ -384,7 +384,9 @@ func applyMinMaxInlineSizes(ctx *LayoutContext, node *LayoutInputNode, wdm Writi
 // feb46ee808abee961e9321277b70b55697d3f8ad). available is the content-box
 // size a fit-content min or max length shrinks to (:122-147), Indefinite in
 // an intrinsic contribution, where mode decides instead. A table never
-// shrinks below its min-intrinsic size, its content min-content (:793-796; :795-798 at 159).
+// shrinks below its min-intrinsic size, its content min-content (:793-796 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :795-798 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 // Not ported here: the aspect-ratio transfer (louis14 transfers it into the content
 // sizes, transferAspectRatioSizes), LOU-827.
 func computeMinMaxInlineSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, minProp, maxProp string, content func() MinMaxSizes, mode fitContentMode, available float64, isTable bool) MinMaxSizes {

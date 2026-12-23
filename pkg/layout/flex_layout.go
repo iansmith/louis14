@@ -2216,65 +2216,42 @@ func (fla *FlexLayoutAlgorithm) itemMaxMainSize(
 	if v, ok := resolveMax(style, childWDM, space, childGeom); ok {
 		return v.Float64()
 	}
-	return fla.resolveIntrinsicMaxMain(child, style, childWDM, childGeom, space,
-		isRow, mainIsItemInline, contentInlineSize, containerCrossSize, hasDefiniteCross)
+	val, _ := style.Get("max-" + flexMainSizeProperty(fla.space.WritingDirection, isRow))
+	val = strings.ToLower(strings.TrimSpace(val))
+	if !isBareSizingKeyword(val) {
+		return Indefinite
+	}
+	return fla.keywordMainLimit(val, child, style, childWDM, childGeom, space,
+		isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
 }
 
-// resolveIntrinsicMaxMain resolves intrinsic keywords (min-content, max-content,
-// fit-content) for the max main size property (max-width / max-height).
-// Returns Indefinite if the property is not an intrinsic keyword.
-func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
+// keywordMainLimit is the content-box size the keyword v (min-content,
+// max-content, fit-content) of an item's min or max main size property
+// resolves to.
+func (fla *FlexLayoutAlgorithm) keywordMainLimit(
+	v string,
 	child *LayoutInputNode,
 	style *css.Style,
 	childWDM WritingDirectionMode,
 	childGeom FragmentGeometry,
 	space ConstraintSpace,
 	isRow bool,
-	mainIsItemInline bool,
 	contentInlineSize float64,
 	containerCrossSize float64,
 	hasDefiniteCross bool,
 ) float64 {
-	containerIsVertical := fla.space.WritingDirection.IsVertical()
-	var maxProp string
-	if isRow {
-		if containerIsVertical {
-			maxProp = "max-height"
-		} else {
-			maxProp = "max-width"
-		}
-	} else {
-		if containerIsVertical {
-			maxProp = "max-width"
-		} else {
-			maxProp = "max-height"
-		}
-	}
-	val, ok := style.Get(maxProp)
-	if !ok {
-		return Indefinite
-	}
-	val = strings.ToLower(strings.TrimSpace(val))
-	if !isBareSizingKeyword(val) {
-		return Indefinite
-	}
-
-	if mainIsItemInline {
-		mm := fla.itemKeywordInlineSizes(child, style, childWDM, childGeom, space,
+	if computeMainIsItemInline(fla.space.WritingDirection, childWDM, isRow) {
+		sizes := fla.itemKeywordInlineSizes(child, style, childWDM, childGeom, space,
 			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
-		switch val {
-		case "min-content":
-			return mm.MinContent
-		case "max-content", "fit-content":
-			return mm.MaxContent
+		if v == "min-content" {
+			return sizes.MinContent
 		}
-	} else {
-		// Every block keyword is the item's content size (BlockSizeFunc for
-		// kContent), as for its flex base size.
-		return fla.contentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
-			contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true).MaxContent
+		return sizes.MaxContent
 	}
-	return Indefinite
+	// Every block keyword is the item's content size (BlockSizeFunc for
+	// kContent), as for its flex base size.
+	return fla.contentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
+		contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true).MaxContent
 }
 
 // clampMainSizeToMinAndMax holds a main size to an item's used limits, where
@@ -3543,56 +3520,28 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	hasDefiniteMain bool,
 ) float64 {
 	// Check if min-size is explicitly set (non-auto).
-	// The CSS property controlling the flex main axis depends on the CONTAINER's
-	// writing mode (same logic as flexItemExplicitMin), while the resolve function
-	// depends on the ITEM's writing mode via mainIsItemInline.
+	// The main-axis property follows the CONTAINER's writing mode, the resolve
+	// function the ITEM's, via mainIsItemInline.
 	mainIsItemInline := computeMainIsItemInline(fla.space.WritingDirection, childWDM, isRow)
-	containerIsVertical := fla.space.WritingDirection.IsVertical()
-
-	var minProp string
-	if isRow {
-		if containerIsVertical {
-			minProp = "min-height" // VRL row: main = physical height
-		} else {
-			minProp = "min-width" // HTB row: main = physical width
-		}
-	} else {
-		if containerIsVertical {
-			minProp = "min-width" // VRL column: main = physical width
-		} else {
-			minProp = "min-height" // HTB column: main = physical height
-		}
-	}
+	mainProp := flexMainSizeProperty(fla.space.WritingDirection, isRow)
+	minProp := "min-" + mainProp
 
 	if !isAutoSizeValue(style, minProp) {
 		v, _ := style.Get(minProp)
 		v = strings.ToLower(strings.TrimSpace(v))
-		// Handle intrinsic keywords (min-content, max-content, fit-content).
-		if isBareSizingKeyword(v) {
-			// Per CSS Sizing 3 §5.1, min-content in the block axis is equivalent
-			// to auto. For flex items, auto triggers the §4.5 automatic minimum
-			// size algorithm, so we fall through to that code below.
-			if v == "min-content" && !mainIsItemInline {
-				// Fall through to §4.5 automatic minimum size below.
-			} else if mainIsItemInline {
-				mm := fla.itemKeywordInlineSizes(child, style, childWDM, childGeom, space,
-					contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
-				switch v {
-				case "min-content":
-					return mm.MinContent
-				case "max-content", "fit-content":
-					return mm.MaxContent
-				}
-			} else {
-				return fla.contentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
-					contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true).MaxContent
-			}
-		} else {
+		switch {
+		case !isBareSizingKeyword(v):
 			if mainIsItemInline {
 				return ResolveMinInlineSize(style, childWDM, space, childGeom).Float64()
 			}
 			return ResolveMinBlockSize(style, childWDM, space, childGeom).Float64()
+		case v != "min-content" || mainIsItemInline:
+			return fla.keywordMainLimit(v, child, style, childWDM, childGeom, space,
+				isRow, contentInlineSize, containerCrossSize, hasDefiniteCross)
 		}
+		// Per CSS Sizing 3 §5.1, min-content in the block axis is equivalent
+		// to auto. For flex items, auto triggers the §4.5 automatic minimum
+		// size algorithm, so it falls through to that code below.
 	}
 
 	// §4.5: min-size is auto (default). The automatic minimum size is the
@@ -3727,11 +3676,7 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	// Per §9.8, percentage main sizes on flex items resolve against the container's
 	// definite main size, so we pass it for percentage resolution.
 	specifiedSuggestion := -1.0
-	mainSizeProperty := logicalBlockSizeProperty(childWDM)
-	if mainIsItemInline {
-		mainSizeProperty = logicalInlineSizeProperty(childWDM)
-	}
-	if v, _ := style.Get(mainSizeProperty); IsIntrinsicKeyword(v) {
+	if v, _ := style.Get(mainProp); IsIntrinsicKeyword(v) {
 		specifiedSuggestion = fla.keywordMainSize(v, child, style, childWDM, childGeom, contentInlineSize,
 			containerMainSize, hasDefiniteMain, containerCrossSize, hasDefiniteCross, isRow)
 	} else {
@@ -3830,10 +3775,16 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 // cross size: its block size in a row container, its inline size in a
 // column one.
 func flexCrossSizeProperty(wdm WritingDirectionMode, isRow bool) string {
+	return flexMainSizeProperty(wdm, !isRow)
+}
+
+// flexMainSizeProperty is the physical size property of the flexbox's main
+// axis, in the container's writing mode wdm.
+func flexMainSizeProperty(wdm WritingDirectionMode, isRow bool) string {
 	if isRow {
-		return logicalBlockSizeProperty(wdm)
+		return logicalInlineSizeProperty(wdm)
 	}
-	return logicalInlineSizeProperty(wdm)
+	return logicalBlockSizeProperty(wdm)
 }
 
 // lineIsPercentageBase reports whether the line's cross size is the
