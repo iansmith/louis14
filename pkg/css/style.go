@@ -962,10 +962,12 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 		ctx.percentBase, ctx.percentResolvesToZero = 0, false
 		length, ok := EvalMathFunction(val, ctx)
 		if math.IsNaN(length) {
-			// Censored for the whole function, so a nested NaN propagates:
-			// CSSMathFunctionValue::ClampToPermittedRange →
-			// CensorNaNToZero (css_math_function_value.cc:191 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			// Censored once, for the whole function, not per operand, as
+			// CSSMathFunctionValue::ClampToPermittedRange → CensorNaNToZero
+			// does (css_math_function_value.cc:191 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). evalMinMaxCtx (min,
+			// max), evalClampCtx and evalSignCtx can still drop a nested NaN
+			// before this point (math_expression.go).
 			length = 0
 		}
 		return length, ok

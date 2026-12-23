@@ -248,10 +248,8 @@ func TestEvalMathFunction_FunctionInArgumentInsideCalc(t *testing.T) {
 	}
 }
 
-// A math function that evaluates to NaN is censored to 0 once, at the top
-// level, for every length (CSSMathFunctionValue::ClampToPermittedRange →
-// CensorNaNToZero, css_math_function_value.cc:191 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a nested NaN propagates.
+// A NaN math length is censored to 0 (see parseLengthFullWithCh), including
+// one nested in calc().
 func TestMathFunction_NaNLengthIsZero(t *testing.T) {
 	for _, val := range []string{
 		"calc(0px * infinity)",
