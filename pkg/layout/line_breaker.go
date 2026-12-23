@@ -96,8 +96,8 @@ type InlineItemResult struct {
 	// core/layout/inline/inline_item_result.h:135 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
 	hyphenInlineSize float64
-	// carriesBreak is whether the line may break after this close tag or
-	// out-of-flow box, which carries the opportunity of the result before it,
+	// carriesBreak is whether the line may break after this close tag,
+	// out-of-flow box or ruby column with an empty base, which carries the opportunity of the result before it,
 	// once resultCanBreakAfter has looked.
 	carriesBreak carriedBreak
 	// RubyColumn is non-nil when this result is a ruby column produced
@@ -3154,13 +3154,7 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			item := lb.itemsData.Items[r.ItemIndex-1]
 			return lb.autoWrapAfterItem(r.ItemIndex-1) && lb.breakIterator(lb.lineBreakSettingsFor(item.Style)).IsBreakable(r.TextEnd)
 		}
-		if r.carriesBreak == carriedBreakUnknown {
-			r.carriesBreak = carriedBreakNo
-			if lb.resultCanBreakAfter(line, i-1) || r.Item.Type == InlineItemCloseTag && lb.closeTagBreaksBeforeSpace(r.ItemIndex) {
-				r.carriesBreak = carriedBreakYes
-			}
-		}
-		return r.carriesBreak == carriedBreakYes
+		return lb.carriesBreakBefore(line, i)
 	case InlineItemFloat:
 		// "Allow to break after leading floats" (HandleFloat,
 		// inline/line_breaker.cc:3802-3806 @ feb46ee8).
@@ -3176,13 +3170,29 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			return false
 		}
 		column := ParseRubyInInlineItems(lb.itemsData.Items, r.ItemIndex)
-		// An empty base has no character to break after.
 		if _, empty := lb.rubyBaseTextEnd(column); empty {
-			return false
+			// An empty base has no character to break after: the opportunity
+			// is that of the result before the column.
+			return i > 0 && lb.carriesBreakBefore(line, i)
 		}
 		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
 	}
 	return false
+}
+
+// carriesBreakBefore reports whether the line can break after result i, which
+// has no character of its own to break after, because it can break after the
+// result before it. A close tag can also have an opportunity itself
+// (closeTagBreaksBeforeSpace).
+func (lb *LineBreaker) carriesBreakBefore(line *LineInfo, i int) bool {
+	r := &line.Results[i]
+	if r.carriesBreak == carriedBreakUnknown {
+		r.carriesBreak = carriedBreakNo
+		if lb.resultCanBreakAfter(line, i-1) || r.Item.Type == InlineItemCloseTag && lb.closeTagBreaksBeforeSpace(r.ItemIndex) {
+			r.carriesBreak = carriedBreakYes
+		}
+	}
+	return r.carriesBreak == carriedBreakYes
 }
 
 // canBreakAtBidiControl reports whether the line may break after the bidi
@@ -3269,7 +3279,10 @@ func (lb *LineBreaker) breakTextAtWord(
 	// endLineBeforeItem rewinds to the line's last break opportunity
 	// (LOU-883). (Forcing inclusion here instead regressed
 	// css-text-decor/text-emphasis-punctuation-1.html.)
-	isContinuation := len(line.Results) > 0 && !lb.startsAfterBreakOpportunity(textStart)
+	// Neither can the line break where its own text starts, after a ruby column
+	// with an empty base: the iterator starts there (SetStartOffset, :550 @
+	// a9f50e52, :557 @ feb46ee8).
+	isContinuation := len(line.Results) > 0 && (textStart == line.textStart() || !lb.startsAfterBreakOpportunity(textStart))
 	glueForcible := isContinuation && lb.gluedRunStartsLine(line, textStart) || line.continuesAtStart && lb.position == 0
 
 	// If remaining space is effectively zero and the line already has content,
@@ -4876,10 +4889,13 @@ func isHangingSpace(r rune) bool {
 // It reads the line and changes nothing in it. endOffset is where the text
 // before that white space ends (end_offset_out).
 func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) (trailingSpacesWidth float64, endOffset int) {
+	if len(line.Results) == 0 {
+		return 0, 0
+	}
 	for i := len(line.Results) - 1; i >= 0; i-- {
 		r := &line.Results[i]
 		trailingItemWidth, willContinue := 0.0, false
-		endOffset = r.TextEnd
+		endOffset := r.TextEnd
 		switch r.Item.Type {
 		case InlineItemOpenTag, InlineItemCloseTag, InlineItemFloat, InlineItemOutOfFlow, InlineItemOpenRubyColumn:
 			continue
@@ -4897,7 +4913,13 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) (trailingSpaces
 				endOffset = r.TextStart
 			default:
 				endOffset = r.TextStart + len(trimmed)
-				trailingItemWidth = min(max(r.InlineSize-lb.measureResultText(r, trimmed), 0), r.InlineSize)
+				size := r.InlineSize
+				if strings.Contains(trimmed, "\t") && !strings.Contains(content[len(trimmed):], "\t") {
+					// A tab is measured as a glyph here: what it is wider
+					// by in the result is not the spaces'.
+					size = lb.measureResultText(r, content)
+				}
+				trailingItemWidth = min(max(size-lb.measureResultText(r, trimmed), 0), r.InlineSize)
 			}
 		}
 		if trailingItemWidth != 0 {
@@ -4922,10 +4944,11 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) (trailingSpaces
 			}
 		}
 		if !willContinue {
-			break
+			return trailingSpacesWidth, endOffset
 		}
 	}
-	return trailingSpacesWidth, endOffset
+	// Only trailing spaces.
+	return trailingSpacesWidth, line.textStart()
 }
 
 // measureResultText measures content, a part of text result r's text, in
