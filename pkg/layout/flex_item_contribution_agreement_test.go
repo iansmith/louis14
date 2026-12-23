@@ -195,6 +195,9 @@ func TestFlexContentSizeOfColumnRatioItem(t *testing.T) {
 		{"max-width, not stretched", column + "width:100px;align-items:flex-start;",
 			followedRatioItem("max-width:20px;"+edges+"flex:0 0 0", "XX XX"),
 			fragRect{0, 0, 100, 16}, fragRect{0, 0, 28, 16}, fragRect{100, 0, 10, 10}},
+		{"max-width keyword, stretched", column + "width:100px;",
+			followedRatioItem("max-width:min-content;flex:0 0 0", "XX XX"),
+			fragRect{0, 0, 100, 10}, fragRect{0, 0, 20, 10}, fragRect{100, 0, 10, 10}},
 	})
 }
 
