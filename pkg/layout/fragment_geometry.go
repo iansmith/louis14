@@ -231,7 +231,11 @@ func isBareSizingKeyword(val string) bool {
 // isAutoSizeValue reports whether the computed value of the sizing property
 // prop is auto: it holds no length, no percentage (on its own or in a math
 // function) and no intrinsic keyword. The cascade keeps `AUTO` and an invalid
-// value as written, which Blink's parser reads as auto or drops.
+// value as written; Blink's parser matches keywords whatever their case and
+// drops a declaration it cannot parse (CssValueKeywordID and
+// CSSPropertyParser::ParseValue, css/parser/css_property_parser.cc:388-406,
+// :75-98 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the 159 pin has no such
+// file here).
 func isAutoSizeValue(style *css.Style, prop string) bool {
 	if _, ok := style.GetLength(prop); ok {
 		return false
@@ -240,8 +244,14 @@ func isAutoSizeValue(style *css.Style, prop string) bool {
 		return false
 	}
 	v, _ := style.Get(prop)
+	return !isKeywordOrPercentMath(v)
+}
+
+// isKeywordOrPercentMath reports whether the sizing value v is an intrinsic
+// keyword or a math function holding a percentage.
+func isKeywordOrPercentMath(v string) bool {
 	v = strings.ToLower(strings.TrimSpace(v))
-	return !IsIntrinsicKeyword(v) && !css.IsMathFunctionWithPercent(v)
+	return IsIntrinsicKeyword(v) || css.IsMathFunctionWithPercent(v)
 }
 
 // ResolveIntrinsicInlineSize resolves an intrinsic sizing keyword for inline-size

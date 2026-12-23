@@ -1846,6 +1846,11 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 			contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, basisVal == "content").MaxContent
 	}
 
+	if keyword := strings.ToLower(basisVal); isBareSizingKeyword(keyword) {
+		return fla.keywordMainSize(keyword, child, style, childWDM, childGeom, contentInlineSize,
+			containerMainSize, hasDefiniteMain, containerCrossSize, hasDefiniteCross, isRow)
+	}
+
 	// Numeric flex-basis (non-negative lengths/percentages only).
 	parentSpace := NewConstraintSpaceBuilder(parentWDM, parentWDM, false).
 		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
@@ -2065,7 +2070,7 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 			// (BuildSpaceForLayout's inline auto behaviour); a centered item
 			// is fit-content, so a natural size stays.
 			autoBehavior := AutoSizeBehaviorFitContent
-			if fla.doesItemStretch(style, isRow) {
+			if fla.stretchesToDefiniteCross(style, isRow, hasDefiniteCross) {
 				autoBehavior = AutoSizeBehaviorStretchImplicit
 			}
 			basisSpace := fla.crossConstraintSpace(parentWDM, childWDM,
@@ -2092,8 +2097,7 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 		basisSpace := fla.crossConstraintSpace(parentWDM, childWDM,
 			contentInlineSize, containerCrossSize, isRow, hasDefiniteCross, AutoSizeBehaviorFitContent)
 		basisSpace.BlockAutoBehavior = blockAuto
-		size := ComputeReplacedSize(fla.ctx, child, basisSpace, ReplacedSizeModeIgnoreInlineLengths)
-		return singleMinMaxSize(max(0, size.InlineSize-childGeom.InlineBorderPadding()))
+		return singleMinMaxSize(replacedContentInlineSize(fla.ctx, child, basisSpace, childGeom))
 	}
 	// When main = item's block axis, cross-axis margins (inline margins)
 	// reduce available inline space for layout.
@@ -2120,12 +2124,9 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 	// padding/sizing in descendants resolves against the stretched size during
 	// flex basis computation. This matches the spec assertion: "Item's stretched
 	// size is used for laying out descendants when determining flex base size."
-	stretchedCrossForBasis := Indefinite
-	if fla.stretchesToDefiniteCross(style, isRow, hasDefiniteCross) {
-		stretchedCrossForBasis = containerCrossSize
-		if parentWDM.IsOrthogonalTo(childWDM) {
-			parentBlockSize = containerCrossSize
-		}
+	stretched := fla.stretchesToDefiniteCross(style, isRow, hasDefiniteCross)
+	if stretched && parentWDM.IsOrthogonalTo(childWDM) {
+		parentBlockSize = containerCrossSize
 	}
 	if !mainIsItemInline {
 		// CSS Sizing 3 §5.1: The max-content block size is the block size
@@ -2134,31 +2135,8 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 		// shrink-to-fit width so that percentage padding on descendants
 		// resolves against the item's actual width rather than the container's
 		// cross-axis size.
-		if !fla.stretchesToDefiniteCross(style, isRow, hasDefiniteCross) {
-			if _, hasExplicitInline := ResolveInlineSize(style, childWDM,
-				NewConstraintSpaceBuilder(parentWDM, childWDM, false).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: Indefinite}).
-					SetPercentageResolutionSize(LogicalSize{InlineSize: availInline}).
-					SetPercentageResolutionInlineSize(contentInlineSize).
-					Build(), childGeom); !hasExplicitInline {
-				mmSpace := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
-					SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: Indefinite}).
-					SetPercentageResolutionSize(LogicalSize{InlineSize: availInline}).
-					SetPercentageResolutionInlineSize(contentInlineSize).
-					Build()
-				mm := computeContentMinMaxSizes(fla.ctx, child, mmSpace)
-				// computeContentMinMaxSizes returns content-box sizes.
-				// AvailableSize.InlineSize is border-box, so add border+padding.
-				fitContentInline := mm.MaxContent + childGeom.InlineBorderPadding()
-				if fitContentInline > availInline {
-					fitContentInline = availInline
-				}
-				availInline = fitContentInline
-			}
-		}
+		availInline = fla.shrinkToFitInline(child, style, childWDM, childGeom, availInline,
+			contentInlineSize, isRow, hasDefiniteCross)
 	}
 	// CSS Flexbox §9.8: When the item will be stretched, its cross-size is
 	// treated as definite. Pass it as PercentageResolutionSize.BlockSize so
@@ -2172,23 +2150,23 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 	// a definite value, and `measureBlockMinMax` then propagates that
 	// resolved cross-size to descendants). Mirror Blink's
 	// FlexLayoutAlgorithm::BuildSpaceForFlexBasis.
-	pctBlock := float64(0)
-	if stretchedCrossForBasis != Indefinite {
-		pctBlock = stretchedCrossForBasis
-	} else if hasDefiniteCross && fla.hasExplicitPercentCrossSize(style, parentWDM, isRow) {
+	// The sizes here are the flexbox's (child_percentage_size_), and a column
+	// flexbox's cross size is an inline size, no base for a block percentage.
+	pctBlock := float64(Indefinite)
+	if isRow && (stretched || hasDefiniteCross && fla.hasExplicitPercentCrossSize(style, parentWDM, isRow)) {
 		pctBlock = containerCrossSize
 	}
 	csb := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
 		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
 		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
 		SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: parentBlockSize}).
-		SetPercentageResolutionSize(LogicalSize{InlineSize: availInline, BlockSize: pctBlock}).
+		SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: pctBlock}).
 		SetPercentageResolutionInlineSize(contentInlineSize)
 	// CSS Flexbox §9.8: When the stretched cross-size is definite for flex
 	// basis computation, fix the item's cross dimension in the constraint
 	// space. For orthogonal items this swaps to IsFixedInlineSize, ensuring
 	// the item uses the definite stretched size instead of shrink-to-fit.
-	if stretchedCrossForBasis != Indefinite {
+	if stretched {
 		csb.SetIsFixedBlockSize(true)
 	}
 	if ignoreMainSize && !mainIsItemInline {
@@ -2272,7 +2250,7 @@ func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
 	if !ok {
 		return Indefinite
 	}
-	val = strings.TrimSpace(val)
+	val = strings.ToLower(strings.TrimSpace(val))
 	if !isBareSizingKeyword(val) {
 		return Indefinite
 	}
@@ -2696,9 +2674,12 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		// the container's definite cross size, else the line's; with
 		// neither the base stays indefinite (not a definite 0) so percent
 		// (max-)heights are ignored in the measure pass. The line's size is
-		// no base for the cross size of an item that does not stretch to
-		// it: a percentage there stays auto. Mirrors Blink's
-		// BuildSpaceForLayout (flex/flex_layout_algorithm.cc:697-805 @
+		// no base for an item whose own cross size is a sizing keyword or a
+		// percentage, which does not stretch to it: its cross percentages
+		// stay unresolved. 100% keeps the line: the parser stores `stretch`
+		// as that, and `stretch` fills the line.
+		// Mirrors Blink's BuildSpaceForLayout
+		// (flex/flex_layout_algorithm.cc:697-805 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		availCross, pctBlockSize := float64(Indefinite), float64(Indefinite)
 		if fla.hasDefiniteCross {
@@ -2706,7 +2687,7 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		}
 		if crossSize != Indefinite {
 			availCross = crossSize
-			if !fla.hasDefiniteCross && (crossIsFixed || !fla.hasExplicitPercentCrossSize(item.style, parentWDM, isRow)) {
+			if !fla.hasDefiniteCross && (crossIsFixed || fla.lineIsPercentageBase(item.style, parentWDM, isRow)) {
 				pctBlockSize = crossSize
 			}
 		}
@@ -3306,7 +3287,18 @@ func (fla *FlexLayoutAlgorithm) itemMinMaxInlineSizes(
 	space ConstraintSpace,
 ) MinMaxSizes {
 	prop := logicalInlineSizeProperty(childWDM)
-	content := lazyOnce(func() MinMaxSizes { return computeContentMinMaxSizes(fla.ctx, child, space) })
+	content := lazyOnce(func() MinMaxSizes {
+		if child.IsReplaced() {
+			// The inline sizes asked for here are cross sizes, so the
+			// item's block axis is the main one, which no auto size
+			// stretches along.
+			replacedSpace := space
+			replacedSpace.InlineAutoBehavior = AutoSizeBehaviorFitContent
+			replacedSpace.BlockAutoBehavior = AutoSizeBehaviorFitContent
+			return singleMinMaxSize(replacedContentInlineSize(fla.ctx, child, replacedSpace, childGeom))
+		}
+		return computeContentMinMaxSizes(fla.ctx, child, space)
+	})
 	available := float64(Indefinite)
 	if v := space.AvailableSize.InlineSize.Float64(); !isIndefiniteInlineSize(v) {
 		margins := ResolveMargins(style, childWDM, space.PercentageResolutionInlineSize)
@@ -3355,12 +3347,18 @@ func (fla *FlexLayoutAlgorithm) itemRatioCrossSize(
 	if !propertyHasPercent(style, logicalBlockSizeProperty(childWDM)) {
 		percentage.BlockSize = Indefinite
 	}
+	// A column flexbox measures the item with its initial block size
+	// indefinite, so its block size gives it no inline size
+	// (IsInitialBlockSizeIndefinite, flex/flex_layout_algorithm.cc:
+	// 778-788, :871-872 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// IsContentSuggestionLayout is louis14's flag for that.
 	space := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
 		SetInlineAutoBehavior(AutoSizeBehaviorFitContent).
 		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
 		SetAvailableSize(avail).
 		SetPercentageResolutionSize(percentage).
 		SetPercentageResolutionInlineSize(contentInlineSize).
+		SetIsContentSuggestionLayout(!isRow).
 		Build()
 	geom := CalculateInitialFragmentGeometry(fla.ctx, child, style, childWDM, space)
 	return max(0, geom.BorderBoxSize.InlineSize-childGeom.InlineBorderPadding()), true
@@ -3554,7 +3552,7 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 
 	if !isAutoSizeValue(style, minProp) {
 		v, _ := style.Get(minProp)
-		v = strings.TrimSpace(v)
+		v = strings.ToLower(strings.TrimSpace(v))
 		// Handle intrinsic keywords (min-content, max-content, fit-content).
 		if isBareSizingKeyword(v) {
 			// Per CSS Sizing 3 §5.1, min-content in the block axis is equivalent
@@ -3612,6 +3610,16 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	// 1023-1026 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink has no
 	// separate transferred size suggestion for it.
 	isReplaced := child.DOMNode != nil && IsReplacedElement(child.DOMNode)
+	// A non-replaced ratio item's cross size, for both its suggestions.
+	var ratio css.AspectRatio
+	ratioCross, ratioCrossOK := 0.0, false
+	if !isReplaced {
+		if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
+			ratio = ar
+			ratioCross, ratioCrossOK = fla.itemRatioCrossSize(child, style, childWDM, childGeom,
+				contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
+		}
+	}
 	contentSuggestion := -1.0
 	if isReplaced {
 		contentSuggestion = fla.itemContentMainSizes(child, style, childWDM, childGeom,
@@ -3650,8 +3658,7 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		// held to the limits its ratio transfers (block_node.cc:
 		// 1093-1108 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1114-1129
 		// @ feb46ee808abee961e9321277b70b55697d3f8ad).
-		if _, definite := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
-			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow); !definite {
+		if isUsableAspectRatio(ratio) && !ratioCrossOK {
 			clampToRatioTransferredLimits(style, childWDM, limitSpace, childGeom, &mm)
 		}
 		contentSuggestion = mm.MinContent
@@ -3665,42 +3672,30 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		// max-content inline size (shrink-to-fit width). For column flex items
 		// without explicit inline-size, compute the shrink-to-fit width first
 		// so that percentage padding on descendants resolves correctly.
-		containerInlineSize := space.AvailableSize.InlineSize.Float64()
-		// Only use shrink-to-fit for items that won't stretch to the container
-		// cross-size. Stretch items use the full container width, so their
-		// content suggestion should be computed at that width.
-		if !fla.stretchesToDefiniteCross(style, isRow, hasDefiniteCross) {
-			if _, hasExplicitInline := ResolveInlineSize(style, childWDM,
-				NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetAvailableSize(LogicalSize{InlineSize: containerInlineSize, BlockSize: Indefinite}).
-					SetPercentageResolutionSize(LogicalSize{InlineSize: containerInlineSize}).
-					SetPercentageResolutionInlineSize(contentInlineSize).
-					Build(), childGeom); !hasExplicitInline {
-				mmSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, true).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
-					SetAvailableSize(LogicalSize{InlineSize: containerInlineSize, BlockSize: Indefinite}).
-					SetPercentageResolutionSize(LogicalSize{InlineSize: containerInlineSize}).
-					SetPercentageResolutionInlineSize(contentInlineSize).
-					Build()
-				mm := computeContentMinMaxSizes(fla.ctx, child, mmSpace)
-				// computeContentMinMaxSizes returns content-box sizes.
-				// AvailableSize.InlineSize is border-box, so add border+padding.
-				fitContentInline := mm.MaxContent + childGeom.InlineBorderPadding()
-				if fitContentInline > containerInlineSize {
-					fitContentInline = containerInlineSize
-				}
-				containerInlineSize = fitContentInline
-			}
-		}
-		colMinSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, true).
+		colMinBuilder := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, true).
 			SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-			SetAvailableSize(LogicalSize{InlineSize: containerInlineSize, BlockSize: Indefinite}).
-			SetPercentageResolutionSize(LogicalSize{InlineSize: containerInlineSize, BlockSize: Indefinite}).
-			SetPercentageResolutionInlineSize(containerInlineSize).
-			SetIsContentSuggestionLayout(true).
-			Build()
+			SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
+			SetPercentageResolutionInlineSize(contentInlineSize).
+			SetIsContentSuggestionLayout(true)
+		// A ratio item's content is as wide as the cross size its ratio
+		// transfers from (BlockSizeFunc for kIntrinsic over
+		// BuildSpaceForLayout, flex/flex_layout_algorithm.cc:890-944 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		cross := ratioCross + childGeom.InlineBorderPadding()
+		switch {
+		case !ratioCrossOK:
+			availInline := fla.shrinkToFitInline(child, style, childWDM, childGeom,
+				space.AvailableSize.InlineSize.Float64(), contentInlineSize, isRow, hasDefiniteCross)
+			colMinBuilder.SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: Indefinite})
+		case fla.space.WritingDirection.IsOrthogonalTo(childWDM):
+			// The builder swaps the axes of an orthogonal child.
+			colMinBuilder.SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: cross}).
+				SetIsFixedBlockSize(true)
+		default:
+			colMinBuilder.SetAvailableSize(LogicalSize{InlineSize: cross, BlockSize: Indefinite}).
+				SetIsFixedInlineSize(true)
+		}
+		colMinSpace := colMinBuilder.Build()
 		// IntrinsicBlockSize is the content's natural block-size before
 		// min/max/explicit constraints: the fragment's BlockSize includes an
 		// explicit CSS height (e.g. height:50px), but the content size
@@ -3764,31 +3759,24 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	// §4.5 Transferred size suggestion, for a non-replaced item with a CSS
 	// aspect-ratio and a definite cross size.
 	transferredSuggestion := -1.0
-	if !isReplaced {
-		if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
-			// The content a layout measured is held to the limits the ratio
-			// transfers from the item's inline ones (BlockSizeFunc for
-			// kIntrinsic, flex/flex_layout_algorithm.cc:930-941 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if !mainIsItemInline {
-				inline := fla.itemMinMaxInlineSizes(child, style, childWDM, childGeom, limitSpace)
-				bp := childGeom.BorderBoxPadding()
-				inline.MinContent += bp.InlineSum()
-				inline.MaxContent += bp.InlineSum()
-				block := ComputeTransferredMinMaxBlockSizes(logicalAspectRatio(ar.Width, ar.Height, childWDM),
-					inline, bp, boxSizingForAspectRatio(style))
-				contentSuggestion = block.ClampSizeToMinAndMax(contentSuggestion+bp.BlockSum()) - bp.BlockSum()
-			}
+	if isUsableAspectRatio(ratio) {
+		// The content a layout measured is held to the limits the ratio
+		// transfers from the item's inline ones (BlockSizeFunc for
+		// kIntrinsic, flex/flex_layout_algorithm.cc:930-941 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if !mainIsItemInline {
+			inline := fla.itemMinMaxInlineSizes(child, style, childWDM, childGeom, limitSpace)
+			bp := childGeom.BorderBoxPadding()
+			inline.MinContent += bp.InlineSum()
+			inline.MaxContent += bp.InlineSum()
+			block := ComputeTransferredMinMaxBlockSizes(logicalAspectRatio(ratio.Width, ratio.Height, childWDM),
+				inline, bp, boxSizingForAspectRatio(style))
+			contentSuggestion = block.ClampSizeToMinAndMax(contentSuggestion+bp.BlockSum()) - bp.BlockSum()
+		}
 
-			crossContentSize, ok := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
-				contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
-			if !ok {
-				// A definite min cross size transfers where the cross size does not.
-				ok = crossContentSize > 0
-			}
-			if ok {
-				transferredSuggestion = itemRatioMainSize(style, childWDM, childGeom, ar, mainIsItemInline, crossContentSize)
-			}
+		// A definite min cross size transfers where the cross size does not.
+		if ratioCrossOK || ratioCross > 0 {
+			transferredSuggestion = itemRatioMainSize(style, childWDM, childGeom, ratio, mainIsItemInline, ratioCross)
 		}
 	}
 
@@ -3829,6 +3817,17 @@ func flexCrossSizeProperty(wdm WritingDirectionMode, isRow bool) string {
 		return logicalBlockSizeProperty(wdm)
 	}
 	return logicalInlineSizeProperty(wdm)
+}
+
+// lineIsPercentageBase reports whether the line's cross size is the
+// percentage base of an item that does not stretch to it.
+func (fla *FlexLayoutAlgorithm) lineIsPercentageBase(style *css.Style, wdm WritingDirectionMode, isRow bool) bool {
+	prop := flexCrossSizeProperty(wdm, isRow)
+	if pct, ok := style.GetPercentage(prop); ok {
+		return pct == 100
+	}
+	v, _ := style.Get(prop)
+	return !isKeywordOrPercentMath(v)
 }
 
 // hasExplicitPercentCrossSize reports whether the item's cross-axis size
@@ -3927,4 +3926,41 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 			}
 		}
 	}
+}
+
+// shrinkToFitInline is the available inline size an item's block size is
+// measured at, out of available: its fit-content inline size where its own
+// inline axis gives it that, else all of available, for an item with an
+// inline size, one that stretches, and an orthogonal one, whose inline size
+// comes from the other axis. It is no percentage base: that stays the
+// flexbox's (child_percentage_size_, BuildSpaceForLayout,
+// flex/flex_layout_algorithm.cc:720, :802 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (fla *FlexLayoutAlgorithm) shrinkToFitInline(
+	child *LayoutInputNode,
+	style *css.Style,
+	childWDM WritingDirectionMode,
+	childGeom FragmentGeometry,
+	available float64,
+	contentInlineSize float64,
+	isRow bool,
+	hasDefiniteCross bool,
+) float64 {
+	parentWDM := fla.space.WritingDirection
+	if parentWDM.IsOrthogonalTo(childWDM) || fla.stretchesToDefiniteCross(style, isRow, hasDefiniteCross) {
+		return available
+	}
+	space := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
+		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
+		SetAvailableSize(LogicalSize{InlineSize: available, BlockSize: Indefinite}).
+		SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
+		SetPercentageResolutionInlineSize(contentInlineSize).
+		Build()
+	if _, ok := ResolveInlineSize(style, childWDM, space, childGeom); ok {
+		return available
+	}
+	// computeContentMinMaxSizes returns content-box sizes; available is a
+	// border-box one.
+	mm := computeContentMinMaxSizes(fla.ctx, child, space)
+	return min(available, mm.MaxContent+childGeom.InlineBorderPadding())
 }

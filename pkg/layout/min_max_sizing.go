@@ -142,11 +142,30 @@ func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space 
 	if !isUsableAspectRatio(style.GetAspectRatio()) {
 		return
 	}
-	if blockSize, ok := ResolveBlockSize(style, wdm, space, geom); ok {
+	if blockSize, ok := resolveRatioBlockSize(style, wdm, space, geom); ok {
 		inline := transferBlockContentSize(style, wdm, geom, blockSize.Float64())
 		*sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
 	}
 	clampToRatioTransferredLimits(style, wdm, space, geom, sizes)
+}
+
+// replacedContentInlineSize is the content-box inline size of a replaced box
+// in space, its inline lengths ignored: its content size on that axis
+// (BlockNode::ComputeMinMaxSizes, block_node.cc:1023-1026 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func replacedContentInlineSize(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry) float64 {
+	size := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths)
+	return max(0, size.InlineSize-geom.BorderBoxPadding().InlineSum())
+}
+
+// resolveRatioBlockSize is the content-box block-size a box's preferred
+// aspect ratio transfers from. Content suggestion layout leaves the box's own
+// block-size out, as in resolveInitialBorderBoxBlockSize.
+func resolveRatioBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
+	if space.IsContentSuggestionLayout {
+		return layoutunit.LayoutUnit{}, false
+	}
+	return ResolveBlockSize(style, wdm, space, geom)
 }
 
 // transferBlockContentSize is the content-box inline-size a box's preferred
@@ -230,7 +249,7 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 	// Whether the inline-size is the one the aspect ratio transfers from a
 	// definite block-size, stretched or specified.
 	fromRatio := false
-	_, hasBlock := ResolveBlockSize(style, wdm, space, geom)
+	_, hasBlock := resolveRatioBlockSize(style, wdm, space, geom)
 	if isUsableAspectRatio(style.GetAspectRatio()) && (hasBlock || stretched) {
 		_, hasInline := ResolveInlineSize(style, wdm, space, geom)
 		fromRatio = !hasInline || hasPercentLogicalWidth(style, wdm)
@@ -843,7 +862,7 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 		// is_intrinsic, length_utils.cc:1702-1706 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		replacedGeom := replacedFragmentGeometry(style, wdm, space)
-		inlineSize := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths).InlineSize - replacedGeom.BorderBoxPadding().InlineSum()
+		inlineSize := replacedContentInlineSize(ctx, node, space, replacedGeom)
 		sizes := MinMaxSizes{MinContent: inlineSize, MaxContent: inlineSize}
 		if minSize, ok := contentMinimumInlineSize(node, wdm, replacedGeom); ok {
 			sizes.MinContent = minSize
