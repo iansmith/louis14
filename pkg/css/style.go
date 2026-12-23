@@ -3087,6 +3087,7 @@ var nonDefaultInitialValues = map[string]string{
 	"font-variant-east-asian": "normal",
 	"font-variant-alternates": "normal",
 	"font-variant-position":   "normal",
+	"font-variant-emoji":      "normal",
 	"font-kerning":            "auto",
 	"font-feature-settings":   "normal",
 	"line-height":             "normal",

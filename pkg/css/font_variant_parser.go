@@ -63,6 +63,32 @@ var (
 	fontVariantEmojiKeywords = []string{"normal", "text", "emoji", "unicode"}
 )
 
+// FontVariantEmoji enumerates the font-variant-emoji values: Blink's
+// FontVariantEmoji (platform/fonts/font_variant_emoji.h:11-16 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type FontVariantEmoji uint8
+
+const (
+	FontVariantEmojiNormal FontVariantEmoji = iota
+	FontVariantEmojiText
+	FontVariantEmojiEmoji
+	FontVariantEmojiUnicode
+)
+
+// GetFontVariantEmoji returns the font-variant-emoji value (CSS Fonts 4
+// §6.12; initial: normal).
+func (s *Style) GetFontVariantEmoji() FontVariantEmoji {
+	switch s.fontVariantKeywords("font-variant-emoji") {
+	case "text":
+		return FontVariantEmojiText
+	case "emoji":
+		return FontVariantEmojiEmoji
+	case "unicode":
+		return FontVariantEmojiUnicode
+	}
+	return FontVariantEmojiNormal
+}
+
 func newFontVariantKeywordParser(groups [][]string) *fontVariantKeywordParser {
 	return &fontVariantKeywordParser{groups: groups, values: make([]string, len(groups))}
 }
@@ -136,6 +162,7 @@ func consumeFontVariantKeywords(p *fontVariantKeywordParser, toks []string, alon
 var isFontVariantKeywordLonghand = map[string]bool{
 	"font-variant-caps": true, "font-variant-east-asian": true,
 	"font-variant-ligatures": true, "font-variant-numeric": true,
+	"font-variant-emoji": true,
 }
 
 // consumeFontVariantLonghand parses value as prop, a property in
@@ -152,6 +179,8 @@ func consumeFontVariantLonghand(prop, value string) (string, bool) {
 		return consumeFontVariantKeywords(newFontVariantLigaturesParser(), toks, "normal", "none")
 	case "font-variant-numeric":
 		return consumeFontVariantKeywords(newFontVariantNumericParser(), toks, "normal")
+	case "font-variant-emoji":
+		return consumeFontVariantIdent(toks, fontVariantEmojiKeywords)
 	}
 	return "", false
 }
