@@ -187,6 +187,11 @@ func TestHangingSpacesInAlignment(t *testing.T) {
 		{"50px", "direction:rtl", `YXI XX`, "50x20 |0:@30YX |10:@30XX"},
 		{"50px", "direction:rtl;white-space:pre-wrap", `XXXX<b>  </b>X`, "50x20 |0:@10XXXX |10:@40X"},
 		{"50px", "direction:rtl;white-space:pre-wrap", `XX XX  X`, "50x20 |0:@0XX@30XX |10:@40X"},
+		{"60px", "white-space:pre-wrap;text-align:center", `XXX&shy; YYYY`, "60x20 |0:@10XXX- |10:@10YYYY"},
+		{"50px", "white-space:pre-wrap;text-align:right", `XXXX&shy; YYYY`, "50x20 |0:@0XXXX- |10:@10YYYY"},
+		{"60px", "white-space:pre-wrap;direction:rtl", `XXX&shy; YYYY`, "60x20 |0:@20XXX- |10:@20YYYY"},
+		{"min-content", "white-space:pre-wrap", `XXX&shy; X`, "40x20 |0:@0XXX- |10:@0X"},
+		{"min-content", "white-space:pre-wrap;word-break:break-all", `X&shy;X X`, "20x20 |0:@0XX |10:@0X"},
 	})
 }
 
@@ -207,6 +212,8 @@ func TestInlineEdgesAfterBidiReorder(t *testing.T) {
 		{"80px", "", `X<bdo dir=rtl>X<E>YY</>X</bdo>`, "80x10 |0:@0XXYY@46X"},
 		{"80px", "direction:rtl", `X <S>YY XX</> Y`, "80x20 |0:@4X@30YY@60XX |10:@70Y"},
 		{"60px", "direction:rtl;white-space:pre-wrap", `XX  <S>YY</>`, "60x20 |0:@40XX |10:@40YY"},
+		{"90px", "", `<ruby><bdo dir=rtl><S>YX</></bdo><rt></rt></ruby>`, "90x10 |0:@6XY"},
+		{"90px", "", `<ruby><bdo dir=rtl><E>YX</></bdo><rt></rt></ruby>`, "90x10 |0:@0XY"},
 	})
 }
 
@@ -353,6 +360,7 @@ func TestPaddingAfterEmptyRubyColumn(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
 		{"50px", "", `XX XX<ruby><rt></rt></ruby><S></>`, "50x10 |0:@0XX@30XX"},
 		{"20px", "", `<ib 20></><ruby><rt></rt></ruby><S></>`, "20x12"},
+		{"40px", "", `<ruby><ruby>X </ruby><rt></rt></ruby><ruby><rt>a</rt></ruby>YXX`, "40x15 |0:@20a |5:@0X@25YXX"},
 	})
 }
 
@@ -386,6 +394,32 @@ func TestOverflowAtSoftHyphen(t *testing.T) {
 		{"40px", "", `<S>XXY&shy;YY</>`, "40x20 |0:@6XXY- |10:@0YY"},
 		{"40px", "overflow-wrap:anywhere", `XX<span>YYYY&shy;YY</>`, "40x20 |0:@0XXYY |10:@0YYYY"},
 		{"20px", "", `<ruby><rt></rt></ruby>XXXX&shy;YY`, "20x20 |0:@0XXXX- |10:@0YY"},
+		{"30px", "", `<FL>X&shy;Y<b>XX</b>`, "30x30 |10:@0X- |20:@0YXX"},
+		{"30px", "", `<FL>X&shy;Y<S>!</>`, "30x30 |10:@0X- |20:@0Y@16!"},
+		{"90px", "", `<ruby><ruby>X<E>!</>XX !</ruby><rt></rt></ruby>XXX&shy;`, "90x20 |0:@0X!@26XX@56! |10:@0XXX"},
+	})
+}
+
+// TestSoftHyphenAtTextEnd checks that text that overflows at a soft hyphen the
+// block or a forced break follows is not hyphenated (BreakLine and
+// HandleForcedLineBreak, core/layout/inline/line_breaker.cc:1035-1037 and
+// 2933-2935 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1050-1052 and
+// :2969-2971 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159), but the
+// min-content width counts its hyphen.
+func TestSoftHyphenAtTextEnd(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"1px", "", `x<ruby>a&shy;</ruby>`, "1x10 |0:@0xa"},
+		{"1px", "", `xa&shy;`, "1x10 |0:@0xa"},
+		{"20px", "", `XXX&shy; `, "20x10 |0:@0XXX"},
+		{"20px", "", `XXX&shy;<b> </b>`, "20x10 |0:@0XXX"},
+		{"20px", "", `XXX&shy;<bdi></bdi>`, "20x10 |0:@0XXX"},
+		{"20px", "", `XX XXX&shy;<b> </b>`, "20x20 |0:@0XX |10:@0XXX"},
+		{"20px", "", `<FL>XXX&shy;`, "20x20 |10:@0XXX"},
+		{"20px", "", `XXX&shy;YYY&shy;`, "20x20 |0:@0XXX- |10:@0YYY"},
+		{"20px", "", `xab&shy;<br>X`, "20x20 |0:@0xab |10:@0X"},
+		{"20px", "white-space:pre-line", `xab&shy;&#10;X`, "20x20 |0:@0xab |10:@0X"},
+		{"min-content", "", `XXX&shy;<b></b>`, "40x10 |0:@0XXX"},
+		{"min-content", "", `XX&shy;<b>X</b>`, "30x10 |0:@0XXX"},
 	})
 }
 
@@ -402,6 +436,9 @@ func TestTabStopsAfterText(t *testing.T) {
 		{"60px", "white-space:break-spaces", `XX&#9;<ruby>XX<rt></rt></ruby>`, "60x20 |0:@0XX |10:@0XX"},
 		{"60px", "white-space:pre-wrap;word-break:break-all", `X&#9;Y&#9;Z`, "60x30 |0:@0X |10:@0Y |20:@0Z"},
 		{"60px", "white-space:break-spaces;overflow-wrap:anywhere", `X&#9;Y&#9;Z`, "60x50 |0:@0X |20:@0Y |40:@0Z"},
+		{"60px", "white-space:pre-wrap;tab-size:4;text-align:right", `XX&#9;Y&#9;ZZZ`, "60x20 |0:@10XX@50Y |10:@30ZZZ"},
+		{"60px", "white-space:pre-wrap;tab-size:4;text-align:justify", `&#9;XX&#9;XXY`, "60x20 |0:@40XX |10:@0XXY"},
+		{"45px", "white-space:pre-wrap;tab-size:4", `&#9;Y&#9;<b> </b>X`, "45x30 |10:@0Y |20:@0X"},
 	})
 }
 
@@ -848,6 +885,9 @@ func TestBreakAfterBidiControl(t *testing.T) {
 		{"40px", "", `XX ` + tag + embed + `XXXX</></>`, "40x20 |0:@0XX |10:@5XXXX"},
 		{"40px", "", `XX ` + tag + embed + tag + `漢漢</></></>`, "40x20 |0:@0XX |10:@5漢漢"},
 		{"40px", "", `XXX-` + back + embed + `X X</></>`, "40x20 |0:@0XXX- |10:@0X@20X"},
+		{"60px", "", `<bdo dir=rtl>!</bdo><ruby>XXXX</ruby>XX`, "60x10 |0:@0!XXXXXX"},
+		{"60px", "", `<bdo dir=rtl>!</bdo><ruby>XXXX<rt></rt></ruby>XX`, "60x10 |0:@0!XXXXXX"},
+		{"75px", "", `<PW><ruby><bdo dir=rtl>XX </bdo><rt></rt></ruby>!</>XXXX`, "75x10 |0:@10XX!XXXX"},
 		// The tag before the control does not fit, and nothing before it has
 		// an opportunity.
 		{"40px", "", `漢漢漢漢` + tag + embed + `XXXX</></>`, "40x30 |0:@0漢漢漢 |10:@0漢 |20:@0XXXX"},
@@ -951,6 +991,26 @@ func TestOpaqueItemsInReordering(t *testing.T) {
 		{"100px", "direction:rtl", back + `Y`, "100x10 |0:@90Y"},
 		{"100px", "direction:rtl", back + `<span style="margin-right:-3px">Y</>`, "100x10 |0:@93Y"},
 		{"30px", "direction:rtl", `XX<S><b></b> </>YY`, "30x20 |0:@10XX |10:@10YY"},
+	})
+}
+
+// TestRubyColumnInReordering checks where a ruby column goes on a reordered
+// line: the bidi control that opens a column with an annotation is not on the
+// line, and the one that closes it is (LogicalLineBuilder::PlaceRubyColumn and
+// HandleItemResults, core/layout/inline/logical_line_builder.cc:550-635 and
+// :337-338 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :555-640 and :342-343 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestRubyColumnInReordering(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"90px", "direction:rtl", `XX<ruby>PQ<rt></rt></ruby>`, "90x10 |0:@50XXPQ"},
+		{"90px", "direction:rtl", `XX<b><ruby>PQ<rt></rt></ruby></b>`, "90x10 |0:@50XXPQ"},
+		{"90px", "direction:rtl", `XX<ruby>PQ</ruby>`, "90x10 |0:@50PQXX"},
+		{"90px", "direction:rtl", `<ruby>PQ<rt></rt></ruby>XX`, "90x10 |0:@50XXPQ"},
+		{"90px", "direction:rtl", `<ruby>PQ</ruby>XX`, "90x10 |0:@50XXPQ"},
+		{"90px", "direction:rtl", `<ruby>PQ<rt></rt></ruby><bdo dir=ltr>RS</bdo>`, "90x10 |0:@50RSPQ"},
+		{"90px", "direction:rtl", `<bdo dir=ltr>RS</bdo><ruby>PQ<rt></rt></ruby>`, "90x10 |0:@50PQRS"},
+		{"90px", "direction:rtl", `XX<ruby>PQ<rt></rt></ruby><ruby>RS<rt></rt></ruby>`, "90x10 |0:@30RSXXPQ"},
+		{"90px", "direction:rtl", `<bdi>XX</bdi><ruby>PQ<rt></rt></ruby>YY`, "90x10 |0:@30YYPQXX"},
 	})
 }
 
