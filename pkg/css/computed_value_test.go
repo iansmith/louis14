@@ -45,6 +45,10 @@ func checkComputedValues(t *testing.T, cases []computedValueCase) {
 	}
 }
 
+func computedColor(c Color) string {
+	return fmt.Sprintf("rgba(%d,%d,%d,%g)", c.R, c.G, c.B, c.A)
+}
+
 // computedValue is style's value of property as getComputedStyle writes it, a
 // colour as rgba() and an absent value as the initial one.
 func computedValue(style *Style, property string) string {
@@ -62,6 +66,8 @@ func computedValue(style *Style, property string) string {
 		return fmt.Sprint(style.GetFlexGrow())
 	case "flex-shrink":
 		return fmt.Sprint(style.GetFlexShrink())
+	case "color":
+		return computedColor(style.GetColor())
 	}
 	value, ok := style.Get(property)
 	switch {
@@ -72,7 +78,7 @@ func computedValue(style *Style, property string) string {
 			value = "currentcolor"
 		}
 		if c, ok := ParseColorWithCurrentColor(value, style.GetColor()); ok {
-			return fmt.Sprintf("rgba(%d,%d,%d,%g)", c.R, c.G, c.B, c.A)
+			return computedColor(c)
 		}
 		return value
 	case !ok && (strings.HasPrefix(property, "margin-") || strings.HasPrefix(property, "padding-")):
@@ -261,6 +267,28 @@ func TestLineShorthandColors(t *testing.T) {
 		}
 	}
 	checkComputedValues(t, cases)
+}
+
+// A light-dark() inside a colour is the colour of the element's color-scheme,
+// and currentcolor in the color property the inherited color: the initial black
+// in the root, rgb(0,100,50) in #t and its ::before.
+func TestNestedLightDark(t *testing.T) {
+	const open = "#p{color:rgb(0,100,50)} #t{color-scheme:dark;"
+	checkComputedValues(t, []computedValueCase{
+		{open + `background-color:alpha(from light-dark(red, blue) / .5)}`, "t background-color", "rgba(0,0,255,0.5)"},
+		{open + `background-color:alpha(from light-dark(red, currentcolor) / .5)}`, "t background-color", "rgba(0,100,50,0.5)"},
+		{open + `background-color:light-dark(red, alpha(from Light-Dark(red, blue) / .5))}`, "t background-color", "rgba(0,0,255,0.5)"},
+		{open + `background-color:lime;background-color:rgb(from light-dark(red, blue) r g b)}`, "t background-color", "rgba(0,0,255,1)"},
+		{open + `--c:light-dark(red, blue);border:1px solid color-mix(var(--c), lime)}`, "t border-top-color", "rgba(0,170,191,1)"},
+		{open + `--c:alpha(from light-dark(red, blue) / .5);background-color:var(--c)}`, "t background-color", "rgba(0,0,255,0.5)"},
+		{open + `color:alpha(from light-dark(red, currentcolor) / .5)}`, "t color", "rgba(0,100,50,0.5)"},
+		{open + `color:color-mix(light-dark(red, blue), currentcolor)}`, "t color", "rgba(0,89,157,1)"},
+		{`#t{background-color:alpha(from light-dark(red, blue) / .5)}`, "t background-color", "rgba(255,0,0,0.5)"},
+		{`:root{color:alpha(from currentcolor / .5)}`, "t color", "rgba(0,0,0,0.5)"},
+		{`:root{color:color-mix(red, currentcolor)}`, "t color", "rgba(99,0,0,1)"},
+		{open + `} #t::before{content:"";color:alpha(from currentcolor / .5)}`, "b color", "rgba(0,100,50,0.5)"},
+		{open + `} #t::before{content:"";color:color-mix(light-dark(red, blue), currentcolor)}`, "b color", "rgba(0,89,157,1)"},
+	})
 }
 
 // finishesWithin runs f and reports whether it ended within limit. Nothing can
