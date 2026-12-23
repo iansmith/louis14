@@ -376,14 +376,12 @@ func clampNegativeToZero(s geometry.PhysicalSize) geometry.PhysicalSize {
 	}
 }
 
-// resolveFillSizeLength resolves one set background-size component: louis14's
-// BackgroundSize stores a percentage negated and a length in pixels (auto is
-// HasWidth / HasHeight false).
-func resolveFillSizeLength(v float64, area geometry.LayoutUnit) geometry.LayoutUnit {
-	if v < 0 {
-		return layoutunit.ResolvePercent(area, -v)
-	}
-	return layoutunit.FromFloat64Trunc(v)
+// resolveFillSizeLength resolves one set background-size component against
+// the positioning area, a fixed length or percentage through ValueForLength
+// (CalculateFillTileSize, background_image_geometry.cc:406 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The range is non-negative.
+func resolveFillSizeLength(l css.Length, area geometry.LayoutUnit) geometry.LayoutUnit {
+	return layoutunit.Max(l.MinimumValueForLength(area), layoutunit.Zero)
 }
 
 // calculateFillTileSize mirrors background_image_geometry.cc:406-523.
