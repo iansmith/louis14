@@ -274,3 +274,25 @@ func TestRemovedSpaceBeforeAnEmptyRubyColumn(t *testing.T) {
 		}
 	}
 }
+
+// In combined text a <br> is set as a space that is not collapsible, which
+// Blink appends with AppendTextItem (core/layout/inline/
+// inline_items_builder.cc:834-836 and :297-309 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): nothing collapses into it or
+// takes it back, a newline beside U+200B after it included.
+func TestBreakInCombinedTextIsNotCollapsible(t *testing.T) {
+	for after, want := range map[string]string{
+		"\n\u200Bb": "a \u200Bb",
+		" b":        "a  b",
+		"":          "a ",
+	} {
+		children := []*html.Node{makeTextNode("a"), makeNode("br")}
+		if after != "" {
+			children = append(children, makeTextNode(after))
+		}
+		span := combinedTextTree([]string{"writing-mode", "vertical-rl"}, []string{"text-combine-upright", "all"}, children...)
+		if got := CollectInlines(span.Children()[0]).TextContent; got != want {
+			t.Errorf("text content with %q after the <br> = %q, want %q", after, got, want)
+		}
+	}
+}
