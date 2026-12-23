@@ -941,8 +941,9 @@ func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 //
 // base is the element's underlying computed style; it supplies the viewport
 // dimensions and font metrics for resolving relative length units. It may be
-// nil (the element.animate() path), in which case only absolute lengths,
-// percentages and math functions without relative units interpolate.
+// nil (the element.animate() path), in which case only px lengths,
+// percentages and math functions that have a percentage and no relative unit
+// interpolate.
 //
 // t may leave [0, 1], as a timing function does: a length extrapolates within
 // the property's range, and every other type stops at the endpoint.
@@ -964,9 +965,9 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 		return to
 	}
 	if t < 0 || t > 1 {
-		// A timing function may leave [0, 1]. A length extrapolates, as
-		// InterpolableLength::Interpolate blends at any progress; louis14
-		// stops every other type at the endpoint.
+		// A timing function may leave [0, 1]. A length extrapolates (see
+		// interpolableLength.interpolate); louis14 stops every other type at
+		// the endpoint.
 		if v, ok := interpolatePropertyLength(prop, lengthEndpoint(prop, from, base), lengthEndpoint(prop, to, base), t, base); ok {
 			return v
 		}
@@ -1161,6 +1162,8 @@ func parseBareNumber(s string) (float64, bool) {
 // expression is held as that text.
 type interpolableLength struct {
 	px, pct float64
+	// hasPct records a percentage in the length array, zero or not.
+	hasPct bool
 	// expression is the math function, or "" for a length array.
 	expression string
 }
@@ -1170,12 +1173,12 @@ type interpolableLength struct {
 // MaybeConvertLength (:132) @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 // base supplies viewport dimensions and font metrics for relative units; with
-// a nil base only absolute lengths, percentages and math functions without
-// relative units convert.
+// a nil base only px lengths, percentages and math functions that have a
+// percentage and no relative unit convert.
 func maybeConvertLength(s string, base *Style) (interpolableLength, bool) {
 	s = strings.TrimSpace(s)
 	if v, ok := ParsePercentage(s); ok {
-		return interpolableLength{pct: v}, true
+		return interpolableLength{pct: v, hasPct: true}, true
 	}
 	if v, ok := parsePxOrZero(s); ok {
 		return interpolableLength{px: v}, true
@@ -1235,6 +1238,7 @@ func (l *interpolableLength) accumulateLengthArray(node CSSMathExpressionNode, m
 	case *CSSMathExpressionNumericLiteral:
 		if node.Category() == CalcPercent {
 			l.pct += node.DoubleValue() * multiplier
+			l.hasPct = true
 			return true
 		}
 	case *CSSMathExpressionOperation:
@@ -1265,17 +1269,26 @@ func (l *interpolableLength) accumulateLengthArray(node CSSMathExpressionNode, m
 // from * (1 - progress) + to * progress.
 func (l interpolableLength) interpolate(to interpolableLength, progress float64) interpolableLength {
 	if l.expression == "" && to.expression == "" {
-		return interpolableLength{px: blendNumber(l.px, to.px, progress), pct: blendNumber(l.pct, to.pct, progress)}
+		return interpolableLength{px: blendNumber(l.px, to.px, progress), pct: blendNumber(l.pct, to.pct, progress),
+			hasPct: l.hasPct || to.hasPct}
 	}
 	return interpolableLength{expression: "calc(" + l.cssText() + " * " + formatNum(1-progress) +
 		" + " + to.cssText() + " * " + formatNum(progress) + ")"}
 }
 
 // cssText is the length as a CSS value, which is also how it stands in an
-// expression (InterpolableLength::AsExpression).
+// expression (InterpolableLength::AsExpression, interpolable_length.cc:540 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :533 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (l interpolableLength) cssText() string {
 	if l.expression != "" {
 		return l.expression
+	}
+	// With no pixels, a length that has a percentage is one even at zero
+	// (InterpolableLength::CreateLength, interpolable_length.cc:500-501 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if l.hasPct && l.px == 0 && l.pct == 0 {
+		return "0%"
 	}
 	return lengthCSSText(Length{Fixed: l.px, Percent: l.pct})
 }
