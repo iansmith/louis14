@@ -422,6 +422,8 @@ func TestFocusChecksFocusability(t *testing.T) {
 		{`<fieldset id="f" disabled><input id="t"></fieldset>`, `id("f").disabled = false;`, focused},
 		{`<div id="i" inert><input id="t"></div>`, `id("i").inert = false;`, focused},
 		{`<div id="i"><input id="t"></div>`, `id("i").inert = true;`, refused},
+		{`<dialog id="d"><input id="t"></dialog>`, `id("d").open = true;`, focused},
+		{`<dialog id="d" open><input id="t"></dialog>`, `id("d").open = false;`, refused},
 
 		// Element::IsFocusableStyle.
 		{`<button id="t" style="display: contents">x</button>`, "", refused},
@@ -560,11 +562,12 @@ func TestFocusabilityProperties(t *testing.T) {
 			t.setAttribute("contenteditable", "x"); check(t.contentEditable, "inherit", "invalid");
 			t.contentEditable = "inherit"; check(t.hasAttribute("contenteditable"), false, "inherit");
 			throws(function() { t.contentEditable = "x"; }, "SyntaxError", "invalid value");`},
-		{"every interface with disabled, controls, href and inert", page, `
+		{"every interface with them", page, `
 			var tags = {
 				disabled: ["button", "fieldset", "input", "optgroup", "option", "select", "textarea"],
 				controls: ["audio", "video"],
 				inert: ["a", "button", "div", "input", "video"],
+				open: ["details", "dialog"],
 			};
 			for (var key in tags) tags[key].forEach(function(tag) {
 				var e = document.createElement(tag), what = tag + "." + key;
@@ -580,7 +583,7 @@ func TestFocusabilityProperties(t *testing.T) {
 			});`},
 		{"an element without them", page, `
 			var t = id("t");
-			["disabled", "controls", "href"].forEach(function(key) {
+			["disabled", "controls", "href", "open"].forEach(function(key) {
 				check(key in t, false, key + " in");
 				t[key] = true; check(t[key], true, key); check(t.hasAttribute(key), false, key + " attribute");
 			});`},
