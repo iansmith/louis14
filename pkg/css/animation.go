@@ -1330,8 +1330,9 @@ func (l interpolableLength) createCSSValue(valueRange CSSPrimitiveValueRange, ex
 // (css_intrinsic_length_interpolation_type.cc:219), the grid track lists
 // (interpolable_grid_length.cc:79), the alpha values
 // (NumberPropertyFunctions::ClampNumber, number_property_functions.cc:108-146)
-// and border-spacing, a shorthand in Blink whose longhands are non-negative.
-// Blink interpolates grid-auto-* discretely; louis14 blends them.
+// and the shorthands border-spacing and border-radius, which louis14 holds as
+// one value and whose Blink longhands are non-negative. Blink interpolates
+// grid-auto-* discretely; louis14 blends them.
 func lengthValueRange(prop string) CSSPrimitiveValueRange {
 	if isAlphaProperty(prop) {
 		return ValueRangeNonNegative
@@ -1348,10 +1349,11 @@ func lengthValueRange(prop string) CSSPrimitiveValueRange {
 		"border-top-left-radius", "border-top-right-radius", "column-rule-width",
 		"row-rule-width", "stroke-dasharray", "background-size",
 		"border-image-width", "border-image-outset", "border-spacing",
-		"border-image-slice", "font-stretch", "contain-intrinsic-width",
-		"contain-intrinsic-height", "contain-intrinsic-inline-size",
-		"contain-intrinsic-block-size", "grid-template-columns",
-		"grid-template-rows", "grid-auto-columns", "grid-auto-rows":
+		"border-radius", "border-image-slice", "font-stretch",
+		"contain-intrinsic-width", "contain-intrinsic-height",
+		"contain-intrinsic-inline-size", "contain-intrinsic-block-size",
+		"grid-template-columns", "grid-template-rows", "grid-auto-columns",
+		"grid-auto-rows":
 		return ValueRangeNonNegative
 	}
 	return ValueRangeAll
