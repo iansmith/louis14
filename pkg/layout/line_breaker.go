@@ -446,11 +446,13 @@ type currentWrap struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), less line-break:
 	// after-white-space, which louis14 does not parse.
 	onlyAfterSpace bool
+	// style is the current style itself.
+	style *css.Style
 }
 
 func currentWrapOf(style *css.Style) currentWrap {
 	wrap := shouldAutoWrap(style)
-	return currentWrap{autoWrap: wrap, onlyAfterSpace: wrap && cssPreservesWhitespace(style)}
+	return currentWrap{autoWrap: wrap, onlyAfterSpace: wrap && cssPreservesWhitespace(style), style: style}
 }
 
 // wrapAfterItem returns the current style's wrapping once item i is handled.
@@ -1031,21 +1033,38 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	// The character after the break decides, with the few after it that a
 	// rule may look ahead to: Blink gives its iterator all the text after
 	// the column.
-	const lookahead = 4
-	for i, n := 0, 0; i < len(after); n++ {
-		if n == lookahead {
-			after = after[:i]
-			break
-		}
-		_, size := utf8.DecodeRuneInString(after[i:])
-		i += size
-	}
-	breakable := newBreakIterator(before+after, settings).IsBreakable(breakAt)
+	breakable := newBreakIterator(before+firstBreakContext(after), settings).IsBreakable(breakAt)
 	if lb.breakableAfterRubyColumn == nil {
 		lb.breakableAfterRubyColumn = map[int]bool{}
 	}
 	lb.breakableAfterRubyColumn[textStart] = breakable
 	return breakable
+}
+
+// breakContext is how many characters on either side of an offset the rules of
+// UAX #14 are given when only a part of the text is asked about.
+const breakContext = 4
+
+// firstBreakContext returns the characters s starts with, breakContext at most.
+func firstBreakContext(s string) string {
+	for i, n := 0, 0; i < len(s); n++ {
+		if n == breakContext {
+			return s[:i]
+		}
+		_, size := utf8.DecodeRuneInString(s[i:])
+		i += size
+	}
+	return s
+}
+
+// lastBreakContext returns the characters s ends with, breakContext at most.
+func lastBreakContext(s string) string {
+	start := len(s)
+	for n := 0; start > 0 && n < breakContext; n++ {
+		_, size := utf8.DecodeLastRuneInString(s[:start])
+		start -= size
+	}
+	return s[start:]
 }
 
 // opensRubyColumnAfter reports whether a ruby column opens at offset, with
@@ -1091,16 +1110,7 @@ func (lb *LineBreaker) closeTagBreaksBeforeSpace(i int) bool {
 		i+1 < len(items) && items[i+1].Type == InlineItemOpenTag {
 		return false
 	}
-	for _, item := range items[i:] {
-		if item.EndOffset > offset {
-			break
-		}
-		if item.bidiControlAfter {
-			// The next character is the control.
-			return false
-		}
-	}
-	return true
+	return !items[i].bidiControlNext
 }
 
 // beforeBidiControls returns the offset before the bidi controls that end
@@ -2909,9 +2919,13 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			return false
 		}
 	}
+	if r.Item.bidiControlAfter && r.Item.bidiControlNext && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) && lb.canBreakAtBidiControl(line, r, true) {
+		return true
+	}
 	switch r.Item.Type {
 	case InlineItemText:
-		return r.TextEnd > r.TextStart && lb.startsAfterBreakOpportunity(r.TextEnd)
+		return r.TextEnd > r.TextStart && lb.startsAfterBreakOpportunity(r.TextEnd) &&
+			(r.TextEnd < r.Item.EndOffset || !r.Item.bidiControlNext || lb.canBreakAtBidiControl(line, r, false))
 	case InlineItemCloseTag, InlineItemOutOfFlow:
 		if i == 0 {
 			return lb.afterLeadingFloats
@@ -2923,7 +2937,7 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			// a9f50e52, :557 @ feb46ee8). A space that starts the paragraph is
 			// not in Blink's text (AppendCollapseWhitespace, core/layout/inline/
 			// inline_items_builder.cc:885-889 @ a9f50e52, :889-893 @ feb46ee8).
-			lineText := lb.itemsData.TextContent[line.Results[0].Item.StartOffset:r.TextEnd]
+			lineText := lb.itemsData.TextContent[line.textStart():r.TextEnd]
 			if strings.TrimLeftFunc(lineText, text.IsCollapsibleSpace) == "" {
 				return false
 			}
@@ -2955,6 +2969,39 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
 	}
 	return false
+}
+
+// canBreakAtBidiControl reports whether the line may break after the bidi
+// control that is the next character after result r, or else before it.
+// Blink's text has the control (class CM: it joins the character before it, and
+// after a space stands for an alphabetic, UAX #14 LB9 and LB10), as an item of
+// its own with its own opportunity (HandleBidiControlItem, core/layout/inline/
+// line_breaker.cc:3034-3081 @ feb46ee8; :3000-3041 @ a9f50e52 asks only at the
+// end of an element). Here it is stripped (StripBidiControls), and put back for
+// the question.
+func (lb *LineBreaker) canBreakAtBidiControl(line *LineInfo, r *InlineItemResult, after bool) bool {
+	i := r.ItemIndex
+	wrap := lb.wrapAfterItem(i)
+	if after && !wrap.autoWrap {
+		return false
+	}
+	const control = "\u2069"
+	content, items := lb.itemsData.TextContent, lb.itemsData.Items
+	end := items[i].EndOffset
+	// The iterator starts with the line.
+	before := lastBreakContext(content[line.textStart():end])
+	if strings.HasSuffix(before, "\u00AD") {
+		return false
+	}
+	breakAt := len(before)
+	before += control
+	if after {
+		breakAt = len(before)
+		if i+1 < len(items) && items[i+1].StartOffset == items[i+1].EndOffset && items[i+1].bidiControlNext {
+			before += control
+		}
+	}
+	return newBreakIterator(before+firstBreakContext(content[end:]), lb.lineBreakSettingsFor(wrap.style)).IsBreakable(breakAt)
 }
 
 // breakTextAtWord finds a break point within a text item.
@@ -3902,7 +3949,14 @@ func (lb *LineBreaker) handleAtomicInline(item *InlineItem, line *LineInfo) bool
 		// auto_wrap_ @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An
 		// inside marker trailing the line must wrap with the atomic (same
 		// no-break contract as the text path in breakTextAtWord).
-		if lb.autoWrapsAt(item.StartOffset) {
+		//
+		// Where a bidi control comes between, the text before it ends at the
+		// control, not at the atomic (TryGetAtomicInlineItemAfter,
+		// line_breaker.cc:1278-1301 @ a9f50e52, :1314-1337 @ feb46ee8): the
+		// opportunities on the line decide.
+		before := lb.itemIndexAt(item.StartOffset - 1)
+		atControl := before >= 0 && lb.itemsData.Items[before].bidiControlNext
+		if !atControl && lb.autoWrapsAt(item.StartOffset) {
 			lb.rewindUnbreakableTail(line)
 			return true
 		}
@@ -4265,6 +4319,16 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 
 	line.HasOverflow = lb.mode == LineBreakerContent && lb.overflows(line)
 
+	// Wrap before trailing open tags, except after a forced break, and before
+	// looking at the trailing spaces (RemoveTrailingCollapsibleSpace,
+	// inline/line_breaker.cc:2564-2569 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2600-2605 @ feb46ee8). A ruby
+	// sub-breaker lays out one line of its column only, so a rewound item would
+	// be dropped: it does not rewind.
+	if !line.HasForcedBreak && lb.parent == nil {
+		lb.rewindTrailingOpenTags(line)
+	}
+
 	// A ruby base line keeps its trailing space: the line that holds the
 	// column removes it, and only where the column ends that line
 	// (disable_trailing_whitespace_collapsing_, inline/line_breaker.cc:920-927
@@ -4299,15 +4363,6 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 	// lands, gate cross-span kerning on the LTR-paragraph-no-bidi case where
 	// it's safe.
 	lb.applyCrossSpanKerning(line)
-
-	// Wrap before trailing open tags, except after a forced break
-	// (RemoveTrailingCollapsibleSpace, inline/line_breaker.cc:2563-2568 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A ruby sub-breaker lays out
-	// one line of its column only, so a rewound item would be dropped: it does
-	// not rewind.
-	if !line.HasForcedBreak && lb.parent == nil {
-		lb.rewindTrailingOpenTags(line)
-	}
 
 	// Mark as last line if we've consumed all items.
 	if lb.currentItemIndex >= len(lb.itemsData.Items) {
@@ -4671,17 +4726,28 @@ func (lb *LineBreaker) rewindTrailingOpenTags(line *LineInfo) {
 
 // rewindableOpenTagsStart returns the number of results before the open tags
 // that move to the next line: those that end the line, from the last one that
-// starts a bidi context or follows text that collapsed away. The control or the
-// empty text before that tag is a result of Blink's line and ends the search;
-// it stays on the line, and so do the tags before it.
+// starts a bidi context or follows text that collapsed away, or none where the
+// line breaks at the control after the last tag. The control or the empty text
+// is a result of Blink's line and ends the search; it stays on the line, and so
+// do the tags before it.
 func (lb *LineBreaker) rewindableOpenTagsStart(line *LineInfo) int {
 	start := trailingOpenTagsStart(line)
 	for end := len(line.Results); end > start; end-- {
-		if lb.followsCollapsedText(line, end) || end < len(line.Results) && lb.itemsData.Items[line.Results[end].ItemIndex-1].bidiControlAfter {
+		if lb.followsCollapsedText(line, end) ||
+			end < len(line.Results) && lb.itemsData.Items[line.Results[end].ItemIndex-1].bidiControlAfter ||
+			end == len(line.Results) && lb.resultCanBreakAfter(line, end-1) {
 			return end
 		}
 	}
 	return start
+}
+
+// textStart returns the offset the line's first result starts at.
+func (line *LineInfo) textStart() int {
+	if first := &line.Results[0]; first.Item.Type == InlineItemText {
+		return first.TextStart
+	}
+	return line.Results[0].Item.StartOffset
 }
 
 // followsCollapsedText reports whether the item before result i of the line,

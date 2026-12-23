@@ -945,6 +945,21 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			break
 		}
 
+		// A relayout breaks before the predetermined line, before anything is
+		// laid out for it: a line of nothing but floats or out-of-flow boxes
+		// in front of it goes along, and so do the floats that start it.
+		// Mirrors the early-break branch of BlockLayoutAlgorithm::Layout
+		// (block_layout_algorithm.cc:1074-1089 @ a9f50e522efa):
+		// AddBreakBeforeChild with perfect appeal, then
+		// ConsumeRemainingFragmentainerSpace (the caller's
+		// setBreakingSize). No space shortage is propagated.
+		if bla.space.HasKnownFragmentainerBlockSize() &&
+			bla.earlyBreak != nil && IsEarlyBreakTarget(bla.earlyBreak, bla.containerBuilder, nil) {
+			bla.containerBuilder.ClampBreakAppeal(bla.earlyBreak.GetBreakAppeal())
+			breakBeforeLine(createInlineBreakToken(inlineNode, lineStartIdx, lineStartTextOffset))
+			break
+		}
+
 		line.TextAlign = textAlign
 
 		// CSS Text §9.7: text-align-last controls alignment of the last line
@@ -1314,19 +1329,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// Only check when we have a real (non-indefinite) fragmentainer block-size and
 		// this is NOT the initial balancing pass (which runs unconstrained to measure
 		// total content height).
-		// A relayout breaks before the predetermined line. Mirrors the
-		// early-break branch of BlockLayoutAlgorithm::Layout
-		// (block_layout_algorithm.cc:1074-1089 @ a9f50e522efa):
-		// AddBreakBeforeChild with perfect appeal, then
-		// ConsumeRemainingFragmentainerSpace (the caller's
-		// setBreakingSize). No space shortage is propagated.
-		if bla.space.HasKnownFragmentainerBlockSize() &&
-			bla.earlyBreak != nil && IsEarlyBreakTarget(bla.earlyBreak, bla.containerBuilder, nil) {
-			bla.containerBuilder.ClampBreakAppeal(bla.earlyBreak.GetBreakAppeal())
-			breakBeforeLine(createInlineBreakToken(inlineNode, lineStartIdx, lineStartTextOffset))
-			break
-		}
-
+		//
 		// The line aborted (a <br> needing clearance past the
 		// fragmentainer): there is no fragment to move past, so break
 		// before it, without considering orphans and widows, and retry it

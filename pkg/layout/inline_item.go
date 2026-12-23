@@ -138,6 +138,11 @@ type InlineItem struct {
 	bidiControlAfter bool
 	bidiControlLevel int
 
+	// bidiControlNext is set when the next character after the item in Blink's
+	// text is a bidi control that is an item of its own there, right after the
+	// item or after others without characters. StripBidiControls sets it.
+	bidiControlNext bool
+
 	// collapsedTextAfter is set when a text whose characters all collapsed
 	// away comes right after the item. In Blink it is an item of its own,
 	// without characters.

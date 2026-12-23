@@ -663,6 +663,9 @@ func TestBreakAfterBidiControl(t *testing.T) {
 		{"40px", "", `漢漢` + tag + `<i style="float:left;width:3px;height:5px"></i>` + embed + `XXXX</></>`, "40x20 |0:@3漢漢 |10:@0XXXX"},
 		// At the start of a line only what comes after the control counts.
 		{"40px", "", `XXXX<br>` + tag + embed + wideBox + `</></>`, "40x30 |0:@0XXXX"},
+		// An atomic inline after the control gives the text before it no
+		// opportunity.
+		{"40px", "", `漢漢<n>` + tag + embed + box + `</></></>Y`, "40x30 |0:@0漢 |10:@0漢 |20:@0Y"},
 	})
 }
 

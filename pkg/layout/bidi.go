@@ -849,6 +849,7 @@ func StripBidiControls(itemsData *InlineItemsData) {
 			}
 		}
 	}
+	setBidiControlNext(itemsData)
 
 	itemsData.TextContent = stripped.String()
 	itemsData.RuneLevels = strippedLevels
@@ -857,6 +858,35 @@ func StripBidiControls(itemsData *InlineItemsData) {
 	for _, item := range itemsData.Items {
 		item.StartOffset = offsetMap[item.StartOffset]
 		item.EndOffset = offsetMap[item.EndOffset]
+	}
+}
+
+// setBidiControlNext sets bidiControlNext on the items, whose offsets still
+// count the controls.
+func setBidiControlNext(itemsData *InlineItemsData) {
+	items := itemsData.Items
+	next, controlNext := len(itemsData.TextContent), false
+	for i := len(items) - 1; i >= 0; i-- {
+		item := items[i]
+		if item.EndOffset < next {
+			// The control before a ruby column, and the one after it, are part
+			// of the column's own items in Blink.
+			start, end := item.EndOffset, next
+			if item.Type == InlineItemCloseRubyColumn {
+				_, size := utf8.DecodeRuneInString(itemsData.TextContent[start:])
+				start += size
+			}
+			if i+1 < len(items) && items[i+1].Type == InlineItemOpenRubyColumn {
+				_, size := utf8.DecodeLastRuneInString(itemsData.TextContent[:end])
+				end -= size
+			}
+			controlNext = start < end
+		}
+		item.bidiControlNext = controlNext
+		if item.StartOffset < item.EndOffset || item.Type == InlineItemOpenRubyColumn || item.Type == InlineItemCloseRubyColumn {
+			controlNext = false
+		}
+		next = item.StartOffset
 	}
 }
 
@@ -943,6 +973,7 @@ func splitTextItem(item *InlineItem, start, end, level int) *InlineItem {
 	piece.EndOffset = end
 	piece.BidiLevel = level
 	piece.bidiControlAfter = item.bidiControlAfter && end == item.EndOffset
+	piece.bidiControlNext = item.bidiControlNext && end == item.EndOffset
 	piece.collapsedTextAfter = item.collapsedTextAfter && end == item.EndOffset
 	return &piece
 }
