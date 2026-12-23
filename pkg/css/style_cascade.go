@@ -585,8 +585,8 @@ type longhandGrammar struct {
 // storage key, takes. parseDeclarations keeps some that are not, which a
 // literal declaration then loses where the value is used; a substituted one
 // has to be invalid here, for the whole shorthand or keyframe it is in. True
-// for a property that neither longhandGrammars nor supportsOnlyValueCheck
-// has, and for a function that is neither a math function nor a colour.
+// for a property that is no colour and that neither longhandGrammars nor
+// supportsOnlyValueCheck has, and for a function that is neither a math function nor a colour.
 func isValidLonghandValue(property, value string) bool {
 	property = longhandOfStorageKey(property)
 	grammar, ok := longhandGrammars[property]
@@ -597,6 +597,9 @@ func isValidLonghandValue(property, value string) bool {
 		}
 	}
 	if !ok {
+		if isColorProperty(property) {
+			return isValidColorValue(value)
+		}
 		// expandOutlineShorthand gives `auto` when there is no colour.
 		return property == "outline-color" && value == "auto" || supportsOnlyValueCheck(property, value)
 	}
@@ -704,6 +707,13 @@ var longhandGrammars = func() map[string]longhandGrammar {
 // (replaceTreeCountingFunctions).
 var unportedMathFunctions = strings.Fields("sin cos tan asin acos atan atan2 anchor anchor-size calc-size round mod rem " +
 	"pow sqrt hypot log exp progress media-progress container-progress random")
+
+// startsMathFunction reports whether value starts with a math function.
+func startsMathFunction(value string) bool {
+	name, _, found := strings.Cut(value, "(")
+	name = asciiToLower(name)
+	return found && (isSupportedMathFunction(name) || slices.Contains(unportedMathFunctions, name))
+}
 
 // unportedLengthUnits are the length units that unitTypeToUnitCategory does
 // not have.

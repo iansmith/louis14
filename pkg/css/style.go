@@ -1612,7 +1612,7 @@ func (s *Style) borderWidth(style BorderStyle, property string) float64 {
 		return initialBorderWidth
 	}
 	w, _ := s.GetLengthForVal(v)
-	return w
+	return max(0, w) // CSS Values 4 §10.12: a math function is clamped
 }
 
 // isInitialValueKeyword reports whether a non-inherited property's stored
@@ -3377,9 +3377,7 @@ func expandOutlineShorthand(style *Style, value string) {
 	width, outlineStyle, color, ok := lineShorthandComponents(value,
 		// CSS UI 4 §4: `auto` is a valid outline-style, painted as Blink's
 		// focus ring (drawFocusRing in pkg/render), and `hidden` is not.
-		func(part string) bool { return part == "auto" || part != "hidden" && isLineStyleKeyword(part) },
-		// A calc() that ParseLength cannot take is still a length.
-		func(part string) bool { return strings.HasPrefix(part, "calc(") })
+		func(part string) bool { return part == "auto" || part != "hidden" && isLineStyleKeyword(part) })
 	if !ok {
 		return
 	}
@@ -3389,18 +3387,21 @@ func expandOutlineShorthand(style *Style, value string) {
 }
 
 // lineShorthandComponents returns the width, style and colour of value, that of
-// a border or outline shorthand, "" for one left out; ok is false when it gives
-// one twice. isStyle is given a part in lower case; isWidth, if any, takes the
-// widths that ParseLength does not.
-func lineShorthandComponents(value string, isStyle, isWidth func(string) bool) (width, lineStyle, color string, ok bool) {
+// a border or outline shorthand, "" for one left out; ok is false when a part is
+// none of them or it gives one twice. isStyle is given a part in lower case.
+// Mirrors ConsumeBorderShorthand (core/css/properties/css_parsing_utils.cc:
+// 2778-2823 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lineShorthandComponents(value string, isStyle func(string) bool) (width, lineStyle, color string, ok bool) {
 	for _, part := range splitShorthandParts(value) {
 		component, text := &color, part
 		if keyword := asciiToLower(part); isStyle(keyword) {
 			component, text = &lineStyle, keyword
 		} else if bw, ok := borderWidthKeyword(keyword); ok {
 			component, text = &width, bw
-		} else if _, ok := ParseLength(part); ok || isWidth != nil && isWidth(part) {
-			component = &width
+		} else if _, isLength := ParseLength(keyword); (isLength || startsMathFunction(keyword)) && isValidLonghandValue("border-top-width", keyword) {
+			component, text = &width, keyword
+		} else if !isValidColorValue(part) {
+			return "", "", "", false
 		}
 		if *component != "" {
 			return "", "", "", false
@@ -3963,9 +3964,15 @@ func expandSides(style *Style, prefix, value, suffix string) {
 	if len(parts) == 0 || len(parts) > len(physicalSides) {
 		return
 	}
-	for _, part := range parts {
-		if IsMathFunction(part) && !isValidLonghandValue(prefix+physicalSides[0]+suffix, part) {
+	for i, part := range parts {
+		if !strings.Contains(part, "(") {
+			continue
+		}
+		if !isValidLonghandValue(prefix+physicalSides[0]+suffix, part) {
 			return
+		}
+		if startsMathFunction(part) {
+			parts[i] = asciiToLower(part) // the only case IsMathFunction knows
 		}
 	}
 	for i, part := range expandFourValues(parts) {
@@ -3989,18 +3996,16 @@ func borderWidthKeyword(val string) (string, bool) {
 // expandBorderSides expands the value of border, border-<side> or a
 // flow-relative one of them ("1px solid black") for each of sides, the
 // prefixes of the longhands to set ("border-top", "_border-inline-start").
-// What the value leaves out gets its initial value. One with a component given
-// twice or a width that is none sets nothing, as an invalid one
-// (ConsumeBorderShorthand, core/css/properties/css_parsing_utils.cc:2778-2823 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// What the value leaves out gets its initial value; one that
+// lineShorthandComponents does not take sets nothing.
 // IMPORTANT: Store ONLY longhands (border-top-width, etc.), NOT intermediate
 // shorthand keys (border-width, border-style, border-color). Storing shorthands
 // causes them to be re-expanded by the cascade when iterating rule.Declarations,
 // which may overwrite longhands set by later declarations in the same rule
 // (e.g. border-width: 40px 20px 60px 30px appearing after border: 0px solid).
 func expandBorderSides(style *Style, value string, sides ...string) {
-	width, lineStyle, color, ok := lineShorthandComponents(value, isLineStyleKeyword, nil)
-	if !ok || width != "" && !isValidLonghandValue("border-top-width", width) {
+	width, lineStyle, color, ok := lineShorthandComponents(value, isLineStyleKeyword)
+	if !ok {
 		return
 	}
 	width = cmp.Or(width, "3px") // medium
