@@ -471,3 +471,126 @@ func TestSeparateTokens(t *testing.T) {
 		}
 	}
 }
+
+// cornerRadii is what #t rounds the corners of a 100px square to: top left, top
+// right, bottom right and bottom left.
+func cornerRadii(t *testing.T, styles map[*html.Node]*Style) [4]float64 {
+	t.Helper()
+	var radii [4]float64
+	for i, corner := range styleByID(t, styles, "t").GetBorderRadiiResolved(100, 100) {
+		radii[i] = corner.Rx
+	}
+	return radii
+}
+
+// border-radius is declared whole when it has one value, and its corners win or
+// lose against it in cascade order, inherit and animate like any longhands.
+func TestBorderRadiusCascade(t *testing.T) {
+	const vars = `#t{--r:10px; --z:0px} `
+	for _, tc := range []struct {
+		name, css string
+		want      [4]float64
+	}{
+		{"one value", vars + `#t{border-radius:var(--r)}`, [4]float64{10, 10, 10, 10}},
+		{"a percentage", `#t{--r:20%; border-radius:var(--r)}`, [4]float64{20, 20, 20, 20}},
+		{"env()", `#t{border-radius:env(nope,10px)}`, [4]float64{10, 10, 10, 10}},
+		{"two values", vars + `#t{border-radius:var(--r) 4px}`, [4]float64{10, 4, 10, 4}},
+		{"over an earlier value", `#t{border-radius:5px; border-radius:var(--no,4px)}`, [4]float64{4, 4, 4, 4}},
+		{"zero over an earlier value", vars + `#t{border-radius:5px} #t#t{border-radius:var(--z)}`, [4]float64{}},
+		{"invalid over an earlier value", `#t{border-radius:5px} #t#t{border-radius:var(--no)}`, [4]float64{}},
+		{"a keyword over an earlier value", `#t{border-radius:5px} #t#t{border-radius:var(--no,initial)}`, [4]float64{}},
+		{"under a later value", vars + `#t{border-radius:var(--r)} #t#t{border-radius:5px}`, [4]float64{5, 5, 5, 5}},
+		{"under a later corner", vars + `#t{border-radius:var(--r)} #t#t{border-top-left-radius:1px}`, [4]float64{1, 10, 10, 10}},
+		{"a corner under a later value", vars + `#t{border-top-left-radius:1px} #t#t{border-radius:var(--r)}`, [4]float64{10, 10, 10, 10}},
+		{"revert-layer", `@layer a{#t{border-radius:5px}} @layer b{#t{border-radius:7px} #t#t{border-radius:var(--no,revert-layer)}}`, [4]float64{5, 5, 5, 5}},
+		{"literals: a corner over one value", `#t{border-radius:5px} #t#t{border-top-left-radius:0}`, [4]float64{0, 5, 5, 5}},
+		{"literals: one value over a corner", `#t{border-top-left-radius:1px} #t#t{border-radius:5px}`, [4]float64{5, 5, 5, 5}},
+		{"literals: a corner reverts", `@layer a{#t{border-radius:5px}} @layer b{#t{border-radius:7px; border-top-left-radius:revert-layer}}`, [4]float64{5, 7, 7, 7}},
+		{"a keyframe", `@keyframes k{from,to{border-radius:var(--r)}} ` + vars + `#t{border-radius:5px; animation:k 10s -5s linear}`, [4]float64{10, 10, 10, 10}},
+		{"a literal keyframe", `@keyframes k{from,to{border-radius:3px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{3, 3, 3, 3}},
+		{"a literal keyframe and an animated variable", `@keyframes k{from,to{border-radius:3px; --r:6px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{3, 3, 3, 3}},
+		{"an animated variable", `@keyframes k{from,to{--r:6px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{6, 6, 6, 6}},
+		{"an animated variable beside a corner's keyframe", `@keyframes k{from,to{--r:6px; border-top-left-radius:1px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{1, 6, 6, 6}},
+		{"important over a keyframe", `@keyframes k{from,to{border-radius:3px}} ` + vars + `#t{border-radius:var(--r)!important; animation:k 10s -5s linear}`, [4]float64{10, 10, 10, 10}},
+		{"an important corner over a keyframe", `@keyframes k{from,to{border-radius:3px}} #t{border-top-left-radius:1px!important; animation:k 10s -5s linear}`, [4]float64{1, 3, 3, 3}},
+		{"important over a corner's keyframe", `@keyframes k{from,to{border-top-left-radius:3px}} #t{border-radius:5px!important; animation:k 10s -5s linear}`, [4]float64{5, 5, 5, 5}},
+		{"a corner's keyframe over one value", `@keyframes k{to{border-top-left-radius:20px}} #t{border-radius:10px; animation:k 10s -5s linear}`, [4]float64{15, 10, 10, 10}},
+		{"inherit", `#p{border-radius:7px} #t{border-radius:inherit}`, [4]float64{7, 7, 7, 7}},
+		{"a corner inherits", `#p{border-radius:7px} #t{border-top-left-radius:inherit}`, [4]float64{7, 0, 0, 0}},
+		{"inherit from a var()", `#p{--r:7px; border-radius:var(--r)} #t{border-radius:inherit}`, [4]float64{7, 7, 7, 7}},
+		{"inherit in a fallback", `#p{border-radius:7px} #t{border-radius:var(--no,inherit)}`, [4]float64{7, 7, 7, 7}},
+	} {
+		styles := cascadeHTML(t, `<style>`+tc.css+`</style><div id="p"><div id="t">a</div></div>`, nil)
+		if got := cornerRadii(t, styles); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// The radius halfway from 10px to 20px, by the shorthand's transition or a
+// corner's.
+func TestBorderRadiusTransition(t *testing.T) {
+	const corners = `border-top-left-radius:10px; border-top-right-radius:10px; border-bottom-right-radius:10px; border-bottom-left-radius:10px`
+	for _, tc := range []struct {
+		name, before, after, property string
+		want                          [4]float64
+	}{
+		{"the shorthand", `border-radius:10px`, `border-radius:20px`, "border-radius", [4]float64{15, 15, 15, 15}},
+		{"the shorthand from var()", `--r:10px; border-radius:var(--r)`, `--r:20px; border-radius:var(--r)`, "border-radius", [4]float64{15, 15, 15, 15}},
+		{"all", `border-radius:10px`, `border-radius:20px`, "all", [4]float64{15, 15, 15, 15}},
+		{"a corner", corners, strings.ReplaceAll(corners, "10px", "20px"), "border-top-left-radius", [4]float64{15, 20, 20, 20}},
+		{"a corner of the shorthand", `border-radius:10px`, `border-radius:20px`, "border-top-left-radius", [4]float64{15, 20, 20, 20}},
+	} {
+		doc, err := html.Parse(`<style>.a{` + tc.before + `} .b{` + tc.after + `; transition:` + tc.property + ` 1000s steps(2, start)}</style><div id="t" class="a">a</div>`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prev := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, nil)
+		for node := range prev {
+			if id, _ := node.GetAttribute("id"); id == "t" {
+				node.Attributes["class"] = "b"
+			}
+		}
+		styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, nil)
+		updateTransitionsFrom(doc, styles, prev)
+		if got := cornerRadii(t, styles); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+// What getComputedStyle reads whole is there when a var() gave it.
+func TestVarInShorthandsStoredWhole(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"border-radius", `#t{--v:10px; border-radius:var(--v)}`, "border-radius", "10px"},
+		{"overflow", `#t{--v:hidden; overflow:var(--v)}`, "overflow", "hidden"},
+		{"overflow with two values", `#t{--v:hidden; overflow:var(--v) scroll}`, "overflow", "hidden scroll"},
+		{"overflow with a fallback", `#t{overflow:var(--no,clip)}`, "overflow-y", "clip"},
+	})
+}
+
+// A function with spaces in it is one component of a shorthand.
+func TestShorthandComponentsWithSpaces(t *testing.T) {
+	const color, length = "rgba(0, 0, 0, 0.5)", "calc(1px + 2px)"
+	for _, tc := range []struct{ shorthand, value, component, longhand, want string }{
+		{"border", "20px solid %s", color, "border-left-color", color},
+		{"border", "20px solid %s", color, "border-left-width", "20px"},
+		{"border-left", "20px solid %s", color, "border-left-color", color},
+		{"border-color", "red %s", color, "border-left-color", color},
+		{"border-inline", "20px solid %s", color, "border-left-color", color},
+		{"border-inline-start", "20px solid %s", color, "border-left-color", color},
+		{"text-emphasis", "dot %s", color, "text-emphasis-color", color},
+		{"inset", "0 %s", length, "left", length},
+		{"margin-inline", "0 %s", length, "margin-right", length},
+		{"flex", "1 1 %s", length, "flex-basis", length},
+	} {
+		literal := fmt.Sprintf(tc.value, tc.component)
+		checkCascadeCases(t, []cascadeCase{
+			{tc.shorthand, `#t{` + tc.shorthand + `:` + literal + `}`, tc.longhand, tc.want},
+			{tc.shorthand + " with var()", `#t{--c:` + tc.component + `; ` + tc.shorthand + `:` + fmt.Sprintf(tc.value, "var(--c)") + `}`, tc.longhand, tc.want},
+		})
+	}
+	checkCascadeCases(t, []cascadeCase{
+		{"text-emphasis with a parenthesis in a string", `#t{text-emphasis:"(" red}`, "text-emphasis-color", "red"},
+	})
+}
