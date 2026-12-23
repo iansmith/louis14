@@ -960,7 +960,15 @@ func parseLengthFullWithCh(val string, ctx calcContext) (float64, bool) {
 	// percentage resolution size go through Style.EvalMathWithBase.
 	if IsMathFunction(val) {
 		ctx.percentBase, ctx.percentResolvesToZero = 0, false
-		return EvalMathFunction(val, ctx)
+		length, ok := EvalMathFunction(val, ctx)
+		if math.IsNaN(length) {
+			// Censored for the whole function, so a nested NaN propagates:
+			// CSSMathFunctionValue::ClampToPermittedRange →
+			// CensorNaNToZero (css_math_function_value.cc:191 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			length = 0
+		}
+		return length, ok
 	}
 	// Unit names match ASCII case-insensitively: CSSPrimitiveValue::
 	// StringToUnitType (css_primitive_value.h:451) looks them up in a trie
