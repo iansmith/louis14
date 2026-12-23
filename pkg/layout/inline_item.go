@@ -796,7 +796,7 @@ func applyCollectionTextTransform(content string, style *css.Style) string {
 
 // shouldRemoveNewline says whether a collapsible newline between before and
 // after is removed rather than made a space: beside a ZERO WIDTH SPACE
-// (ShouldRemoveNewline, core/layout/inline/inline_items_builder.cc:104-184 @
+// (ShouldRemoveNewline, core/layout/inline/inline_items_builder.cc:104-163 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, whose East Asian Width rules are
 // compiled out).
 func shouldRemoveNewline(before, after string) bool {
@@ -932,7 +932,7 @@ func collectTextNode(
 		// in white space, where Blink would shape the form feed). Where
 		// breaks are preserved Blink always makes the LayoutText.
 		if !preserveNewlines && containsOnlyWhitespaceOrEmpty(content) {
-			if strings.ContainsAny(content, "\n\r") {
+			if strings.Contains(content, "\n") {
 				content = "\n"
 			} else {
 				content = " "
@@ -972,7 +972,10 @@ func collectTextNode(
 
 			after := strings.TrimLeftFunc(rest, inRun)
 			run := rest[:len(rest)-len(after)]
-			newline := !preserveNewlines && strings.ContainsAny(run, "\n\r")
+			// Only a line feed is a segment break, a carriage return is not
+			// (MoveToEndOfCollapsibleSpaces, inline_items_builder.cc:201-214
+			// @ a9f50e52).
+			newline := !preserveNewlines && strings.Contains(run, "\n")
 
 			// What starts the node meets the end of the text before it.
 			collapsed := false
