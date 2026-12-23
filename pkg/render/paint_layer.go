@@ -1861,7 +1861,7 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGr
 	if firstLine != nil && group == firstLine.item {
 		group = firstLine.inlineAround(n)
 	}
-	if inner := g.innermost(n, group, box.Parent); inner != group && !g.isInRubyText(box, inner.Node) {
+	if inner := g.innermost(n, group, box.Parent); inner != group && !g.isInRubyText(box, n, inner.Node) {
 		group = inner
 	}
 	if firstLine == nil || group != nil && box.Text == "" && box.Node == group.Node {
@@ -1876,20 +1876,19 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGr
 	return firstLine.in(group)
 }
 
-// isInRubyText reports whether box, a fragment in the inline list item, is text
-// or an inline's box fragment in a ruby-text box in the item. Such a fragment is
-// in no layer around the ruby-text box: LayoutObject::PaintingLayer goes from
-// there to the containing block, not to the parent (core/layout/
-// layout_object.cc:1340-1344 @ feb46ee808abee961e9321277b70b55697d3f8ad;
-// :1218-1222 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). As in layout's
-// subLinePlacement.paintGroup, an atomic inline is in them.
-func (g *inlinePaintGroups) isInRubyText(box *layout.Box, item *html.Node) bool {
-	if box.LayoutNode != nil {
-		return false
-	}
-	for n := box.Node; n != nil && n != item; n = html.LayoutTreeBuilderTraversalParent(n) {
+// isInRubyText reports whether box, a fragment of the node n in the inline list
+// item, is in a ruby-text box in the item and is neither positioned nor a
+// stacking context. Such a fragment is in no layer around the ruby-text box:
+// LayoutObject::PaintingLayer goes from there to the containing block, not to
+// the parent (core/layout/layout_object.cc:1340-1344 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1218-1222 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Unlike in Blink, the layers in such
+// an atomic inline are not in the item's layer either.
+func (g *inlinePaintGroups) isInRubyText(box *layout.Box, n, item *html.Node) bool {
+	for ; n != nil && n != item; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if g.rubyTexts[n] {
-			return true
+			isPositioned := box.Position != css.PositionStatic && box.Position != ""
+			return box.LayoutNode == nil || !isPositioned && !box.CreatesStackingContext()
 		}
 	}
 	return false
