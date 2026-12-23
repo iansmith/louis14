@@ -731,10 +731,10 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (tailored rune, no
 
 const zeroWidthJoiner = '\u200D'
 
-// isLineBreakCombiningMark says whether the rules attach r to the
+// IsLineBreakCombiningMark says whether the rules attach r to the
 // character before it (LB9): class CM, the joiner, and the marks of class
 // SA (LB1).
-func isLineBreakCombiningMark(r rune) bool {
+func IsLineBreakCombiningMark(r rune) bool {
 	switch lineBreakClassOf(r) {
 	case lineBreakCM, lineBreakZWJ:
 		return true
@@ -779,14 +779,14 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	// no break after a joiner (LB8a).
 	for _, i := range excluded {
 		before := i - 1
-		for before > 0 && isLineBreakCombiningMark(runes[before]) {
+		for before > 0 && IsLineBreakCombiningMark(runes[before]) {
 			before--
 		}
 		if before >= 0 && lineBreakClassOf(runes[before]) == lineBreakPR && runes[i-1] != zeroWidthJoiner {
 			breakBefore[i] = true
 		}
 		after := i + 1
-		for after < len(runes) && isLineBreakCombiningMark(runes[after]) {
+		for after < len(runes) && IsLineBreakCombiningMark(runes[after]) {
 			after++
 		}
 		if after < len(runes) && lineBreakClassOf(runes[after]) == lineBreakPO && runes[after-1] != zeroWidthJoiner {

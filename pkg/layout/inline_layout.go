@@ -1147,17 +1147,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return c
 		}
 		addLineOOF := func(c OutOfFlowCandidate) { queuedLineOOF = append(queuedLineOOF, lineRelative(c)) }
-		for _, r := range line.Results {
-			if r.Item.Type != InlineItemFloat {
-				continue
-			}
-			// The line breaker positioned the floats that fit
-			// (LineBreaker.handleFloat); those it pushed after the
-			// line are positioned at its block-end below.
-			if pf, ok := pendingFloats[r.Item]; ok && !r.PositionedFloat && r.HasUnpositionedFloats {
-				floatsAfterLine = append(floatsAfterLine, pf)
-			}
-		}
 		// The OOF candidates' static positions follow the line's visual order
 		// (after bidi reordering), walked from the line's start side: the
 		// inline offset is the extent of the items before an OOF, and a
@@ -1199,6 +1188,21 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// before positioning. Mirrors Blink's BidiReorder step in
 		// InlineLayoutAlgorithm::CreateLine.
 		ReorderLineVisual(line.Results, line.BaseDirection.level())
+		// In visual order, as PlaceFloatingObjects goes through line_box after
+		// BidiReorder: right to left, the last float pushed is placed first
+		// (inline/inline_layout_algorithm.cc:875-886 @ a9f50e52, :886-897 @
+		// feb46ee8).
+		for _, r := range line.Results {
+			if r.Item.Type != InlineItemFloat {
+				continue
+			}
+			// The line breaker positioned the floats that fit
+			// (LineBreaker.handleFloat); those it pushed after the
+			// line are positioned at its block-end below.
+			if pf, ok := pendingFloats[r.Item]; ok && !r.PositionedFloat && r.HasUnpositionedFloats {
+				floatsAfterLine = append(floatsAfterLine, pf)
+			}
+		}
 		placeInlineBoxEdges(line.Results, len(openInlineStack))
 		if line.TextAlign == "justify" {
 			line.justify(lineAvailableInline, itemsData.TextContent)
@@ -2895,7 +2899,7 @@ func createLineBoxEx(
 		positions[0] = alignOffset
 		for i := range line.Results {
 			r := &line.Results[i]
-			positions[i+1] = positions[i] + r.InlineSize + r.atomicMargins()
+			positions[i+1] = positions[i] + r.advance()
 		}
 		boxes := lineInlineBoxes(line.Results, order, len(enteringSpanStack))
 		var spans []spanEntry

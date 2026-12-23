@@ -995,6 +995,31 @@ func (d Direction) level() int {
 	return 0
 }
 
+// opaqueBidiLevel marks the items of a line that are opaque to reordering
+// (kOpaqueBidiLevel, core/layout/inline/logical_line_builder.cc:703
+// @ a9f50e52, :708 @ feb46ee8).
+const opaqueBidiLevel = 0xff
+
+// isOpaqueToBidiReordering reports whether r is an inline box's tag, or a text
+// without characters, which has no place on Blink's line
+// (LogicalLineItem::IsOpaqueToBidiReordering, core/layout/inline/
+// logical_line_item.h:181-195 @ a9f50e52; LogicalLineBuilder::
+// HandleItemResults, logical_line_builder.cc:219-227 @ feb46ee8).
+func (r *InlineItemResult) isOpaqueToBidiReordering() bool {
+	return r.isInlineBoxTag() || r.isEmptyText()
+}
+
+// isInlineBoxTag reports whether r is the open or close tag of an inline box.
+func (r *InlineItemResult) isInlineBoxTag() bool {
+	return r.Item.Type == InlineItemOpenTag || r.Item.Type == InlineItemCloseTag
+}
+
+// isEmptyText reports whether r is a text without characters, or whose
+// characters all collapsed.
+func (r *InlineItemResult) isEmptyText() bool {
+	return r.Item.Type == InlineItemText && r.TextEnd <= r.TextStart
+}
+
 // ReorderLineVisual reorders a line's InlineItemResults from logical order
 // to visual order using the UAX#9 L2 algorithm. paragraphLevel is the
 // paragraph embedding level (0 for LTR, 1 for RTL).
@@ -1015,24 +1040,34 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 	const control = -1
 	type reorderedItem struct{ result, level int }
 	items := make([]reorderedItem, 0, len(results))
-	maxLevel := 0
-	minOdd := 256
-	add := func(result, level int) {
-		items = append(items, reorderedItem{result, level})
-		maxLevel = max(maxLevel, level)
-		if level%2 == 1 {
-			minOdd = min(minOdd, level)
-		}
-	}
 	for i := range results {
 		r := &results[i]
-		if r.hasOnlyBidiTrailingSpaces {
-			add(i, r.trailingBidiLevel)
-		} else {
-			add(i, r.Item.BidiLevel)
+		level := r.Item.BidiLevel
+		switch {
+		case r.isOpaqueToBidiReordering():
+			level = opaqueBidiLevel
+		case r.hasOnlyBidiTrailingSpaces:
+			level = paragraphLevel
 		}
+		items = append(items, reorderedItem{i, level})
 		if r.Item.bidiControlAfter && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) {
-			add(control, r.Item.bidiControlLevel)
+			items = append(items, reorderedItem{control, r.Item.bidiControlLevel})
+		}
+	}
+	// Opaque items take the level of what comes next, and the paragraph's at
+	// the end of the line (LogicalLineBuilder::BidiReorder, core/layout/inline/
+	// logical_line_builder.cc:738-750 @ feb46ee8).
+	maxLevel := 0
+	minOdd := 256
+	nextLevel := paragraphLevel
+	for i := range slices.Backward(items) {
+		if items[i].level == opaqueBidiLevel {
+			items[i].level = nextLevel
+		}
+		nextLevel = items[i].level
+		maxLevel = max(maxLevel, nextLevel)
+		if nextLevel%2 == 1 {
+			minOdd = min(minOdd, nextLevel)
 		}
 	}
 
@@ -1122,8 +1157,7 @@ func lineInlineBoxes(results []InlineItemResult, order []int, entering int) []li
 func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 	order := logicalOrder(results)
 	isRTL := func(r InlineItemResult) bool {
-		isTag := r.Item.Type == InlineItemOpenTag || r.Item.Type == InlineItemCloseTag
-		return isTag && r.Item.Style != nil && inlineBoxWritingDirection(r.Item.Style, WritingModeHorizontalTB).IsRTL()
+		return r.isInlineBoxTag() && r.Item.Style != nil && inlineBoxWritingDirection(r.Item.Style, WritingModeHorizontalTB).IsRTL()
 	}
 	if slices.IsSorted(order) && !slices.ContainsFunc(results, isRTL) {
 		return
@@ -1133,12 +1167,8 @@ func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 	before := make([][]int, len(results))
 	after := make([][]int, len(results))
 	content := make([]bool, len(results))
-	isTag := func(i int) bool {
-		t := results[i].Item.Type
-		return t == InlineItemOpenTag || t == InlineItemCloseTag
-	}
 	for i := range results {
-		content[i] = !isTag(i)
+		content[i] = !results[i].isOpaqueToBidiReordering()
 	}
 	boxes := lineInlineBoxes(results, order, entering)
 	for _, box := range slices.Backward(boxes) {
@@ -1156,13 +1186,18 @@ func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 			}
 		}
 		if last < 0 {
-			// An empty box takes the place of its open tag.
+			// An empty box takes the place of its open tag. One without
+			// edges is nothing to the boxes around it: Blink has no
+			// placeholder for it on the line (InlineLayoutStateStack::
+			// OnOpenTag, core/layout/inline/inline_box_state.cc:385-387
+			// @ a9f50e52).
 			first = order[max(box.openTag, 0)]
 			if box.openTag < 0 {
 				first = order[box.closeTag]
 			}
 			last = first
-			content[first] = true
+			hasEdge := func(tag int) bool { return tag >= 0 && results[order[tag]].InlineSize != 0 }
+			content[first] = hasEdge(left) || hasEdge(right)
 		}
 		if left >= 0 {
 			before[first] = append(before[first], order[left])
@@ -1182,7 +1217,7 @@ func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 		for _, tag := range slices.Backward(before[i]) {
 			place(tag)
 		}
-		if !isTag(i) {
+		if !results[i].isInlineBoxTag() {
 			place(i)
 		}
 		for _, tag := range after[i] {
