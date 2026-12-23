@@ -130,13 +130,25 @@ func TestFlexLayoutOfRatioItemTransfersThroughItsBoxSizing(t *testing.T) {
 	})
 }
 
-// A calc() cross size is not auto, so the item does not stretch, and its
-// percentage has nothing to resolve against while the container takes its cross
-// size from the item (LOU-1335). Rects from Chrome 158 headless.
-func TestFlexLayoutOfCalcCrossSizeInAnAutoCrossContainer(t *testing.T) {
+// A math function with a percentage is not auto, so the item does not stretch,
+// and while the container takes its cross size from the item the percentage has
+// nothing to resolve against, so the size is that of the content (LOU-1335).
+// Rects from Chrome 158 headless.
+func TestFlexLayoutOfPercentageMathCrossSizeInAnAutoCrossContainer(t *testing.T) {
 	checkbox := `<input type=checkbox id=i style="margin:0;border:0;padding:0;width:calc(50% + 2px)">`
 	r := fragRect{0, 0, 13, 13}
+	// The sibling gives the line a cross size the item must not take.
+	sized := func(name, container, size string, item fragRect) flexFollowerCase {
+		return flexFollowerCase{name, container,
+			`<div id=i style="height:` + size + `">XX XX</div>` + styledDiv("height:40px;width:5px", ""),
+			fragRect{0, 0, 55, 40}, item, fragRect{55, 0, 10, 10}}
+	}
+	line := fragRect{0, 0, 50, 10}
 	checkFlexItemAndFollower(t, []flexFollowerCase{
 		{"checkbox, fixed main size", "writing-mode:vertical-rl;height:13px;", checkbox, r, r, fragRect{13, 0, 10, 10}},
+		sized("calc()", "", "calc(50% + 2px)", line),
+		sized("min()", "", "min(50%, 30px)", line),
+		sized("min(), wrapping", "flex-wrap:wrap;", "min(50%, 30px)", line),
+		sized("calc(), centered", "align-items:center;", "calc(50% + 2px)", fragRect{0, 15, 50, 10}),
 	})
 }
