@@ -27,6 +27,7 @@ func TestBorderWidth_ComputedIsWholePixels(t *testing.T) {
 		{"calc(1px + 0.5px)", 1},           // a math function is rounded as a whole
 		{"calc(0.5px - 1px)", 0},           // and clamped to its range first
 		{"calc(infinity * 1px)", 33554431}, // LayoutUnit::Max().ToInt()
+		{"calc(0px * infinity)", 0},        // NaN is censored to zero
 	} {
 		styles := cascadeHTML(t, `<style>#d { font-size: 10px; border: solid; border-width: `+c.width+` }</style><div id="d"></div>`, nil)
 		d := styleByID(t, styles, "d")
