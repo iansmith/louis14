@@ -89,8 +89,9 @@ type PaintLayer struct {
 	inlineBoxFragments []*layout.Box
 	// linesBoundingBox is LayoutInline::PhysicalLinesBoundingBox
 	// (layout_inline.cc:658-673 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-	// the union of inlineBoxFragments, skipping zero-size ones. Set by
-	// finalizeInlineLayer once the paint tree is built.
+	// the union of inlineBoxFragments, skipping zero-size ones, which
+	// finalizeInlineLayer adds once the paint tree is built, and for an
+	// inline list item of the blocks in it, which addBlockInInline adds.
 	linesBoundingBox geometry.PhysicalRect
 	// linesBox is a copy of a LayoutInline layer's box with
 	// linesBoundingBox as its border box and the inline's border and
@@ -1795,10 +1796,16 @@ func isInlineWithoutLayer(box *layout.Box) bool {
 	if layout.IsTransformableBox(box.Style, box.Node) {
 		// A box fragment's position is always static, the inline's own is not
 		// known here.
-		return isInlineListItem(box) &&
-			!box.Style.HasGroupingProperty(box.Style.HasBoxReflect()) && !box.Style.ShouldCompositeForCurrentAnimations()
+		return isInlineListItem(box) && !needsGroupingLayer(box.Style)
 	}
 	return !layout.IsInlinePaintGroup(box.Style, box.Node)
+}
+
+// needsGroupingLayer reports whether an inline with style s has a paint layer
+// whatever its position: the CreatesGroup and animation terms of
+// LayoutInline::LayerTypeRequired.
+func needsGroupingLayer(s *css.Style) bool {
+	return s.HasGroupingProperty(s.HasBoxReflect()) || s.ShouldCompositeForCurrentAnimations()
 }
 
 // isInlineListItem reports whether box is a box fragment of an inline list
@@ -1809,7 +1816,9 @@ func isInlineWithoutLayer(box *layout.Box) bool {
 // layout.IsInlinePaintGroup false, so inline layout makes no paint group of
 // one; inlinePaintGroups does. With IsTransformableBox false for a
 // LayoutInlineListItem, one has a group like any other inline, and this
-// function, inlineBoxNode and all of inlinePaintGroups but layers can go.
+// function, inlineBoxNode, the anonymous box functions below and all of
+// inlinePaintGroups but layers can go. addBlockInInline is then to cover every
+// inline with a layer.
 func isInlineListItem(box *layout.Box) bool {
 	return box.LayoutNode == nil && !box.IsLineBox && box.Text == "" && box.Node != nil && box.Style.IsInlineBoxListItem()
 }
@@ -1827,18 +1836,66 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box) *layout.InlineItem {
 	if isInlineListItem(box) && g.listItems[box.Node] == nil && hasStackingContextLayer(box) {
 		g.addListItem(box)
 	}
-	return g.innermost(box.Node, box.PaintGroup, box.Parent)
+	if len(g.listItems) == 0 {
+		return box.PaintGroup
+	}
+	n := box.Node
+	if isAnonymousBox(box) {
+		n = anonymousBoxParent(box)
+	}
+	return g.innermost(n, box.PaintGroup, box.Parent)
+}
+
+// isAnonymousBox reports whether box is that of an anonymous node, such as the
+// one of blocks in an inline.
+func isAnonymousBox(box *layout.Box) bool {
+	return box.Node == nil && !box.IsLineBox && box.Text == ""
+}
+
+// isAnonymousBoxInInline reports whether box is an anonymous box that is
+// itself content of an inline: that of blocks in it, or an inline-level one,
+// such as the table around a table cell.
+func isAnonymousBoxInInline(box *layout.Box) bool {
+	return box.IsBlockInInline || isAnonymousBox(box) && box.Parent != nil && box.Parent.IsLineBox
+}
+
+// anonymousBoxParent returns the DOM node an anonymous box is in, nil if it is
+// not known. The box may not have its layout node, but its content does.
+func anonymousBoxParent(box *layout.Box) *html.Node {
+	for box.LayoutNode == nil {
+		if len(box.Children) == 0 {
+			return nil
+		}
+		box = box.Children[0]
+	}
+	return nearestDOMNode(box.LayoutNode.Parent())
+}
+
+// addBlockInInline records box, the one of blocks in item's inline, for every
+// inline list item around it: the item's box fragment on their line, which
+// layout does not make, is as large (InlineLayoutStateStack::OnBlockInInline,
+// core/layout/inline/inline_box_state.cc:472-489 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :481-498 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (g *inlinePaintGroups) addBlockInInline(item *layout.InlineItem, box *layout.Box) {
+	for ; item != nil; item = g.enclosing(item, box.Parent) {
+		if item == g.listItems[item.Node] {
+			layer := g.layers[item]
+			layer.linesBoundingBox = layer.linesBoundingBox.UniteIfNonZero(fragmentRect(box))
+		}
+	}
 }
 
 // addListItem makes the paint group of the inline list item that box is the
-// first box fragment of.
+// first box fragment of, if the item needs one: box may only have the opacity
+// of ::first-line.
 func (g *inlinePaintGroups) addListItem(box *layout.Box) {
 	block := containingLayoutNode(box)
 	if block == nil {
 		return
 	}
 	n := inlineBoxNode(block, box.Node)
-	if n == nil {
+	if n == nil || !needsGroupingLayer(n.Style()) {
 		return
 	}
 	g.listItems[box.Node] = &layout.InlineItem{
@@ -1849,7 +1906,7 @@ func (g *inlinePaintGroups) addListItem(box *layout.Box) {
 
 // enclosing returns the paint group around item, an inline in container.
 func (g *inlinePaintGroups) enclosing(item *layout.InlineItem, container *layout.Box) *layout.InlineItem {
-	if item.Node == nil {
+	if item.Node == nil || len(g.listItems) == 0 {
 		return item.EnclosingPaintGroup
 	}
 	return g.innermost(html.LayoutTreeBuilderTraversalParent(item.Node), item.EnclosingPaintGroup, container)
@@ -1859,14 +1916,16 @@ func (g *inlinePaintGroups) enclosing(item *layout.InlineItem, container *layout
 // formatting context: group, which layout found, or that of an inline list
 // item inside group.
 func (g *inlinePaintGroups) innermost(n *html.Node, group *layout.InlineItem, container *layout.Box) *layout.InlineItem {
-	if len(g.listItems) == 0 {
-		return group
+	for container != nil && container.LayoutNode == nil {
+		if isAnonymousBoxInInline(container) {
+			// That box is in the inline's layer, and n with it.
+			return group
+		}
+		container = container.Parent
 	}
 	var stop *html.Node
-	for ; container != nil && stop == nil; container = container.Parent {
-		if container.LayoutNode != nil {
-			stop = container.LayoutNode.DOMNode
-		}
+	if container != nil {
+		stop = nearestDOMNode(container.LayoutNode)
 	}
 	for ; n != nil && n != stop; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if group != nil && n == group.Node {
@@ -1931,8 +1990,8 @@ func (layer *PaintLayer) linesOrBorderBox() *layout.Box {
 	return layer.Box
 }
 
-// finalizeInlineLayer sets a LayoutInline layer's linesBoundingBox from its
-// box fragments, then resolves its border radii against it, the rect its
+// finalizeInlineLayer adds a LayoutInline layer's box fragments to its
+// linesBoundingBox, then resolves its border radii against it, the rect its
 // contoured backdrop-filter bounds are built from
 // (PaintLayer::BackdropFilterBounds, paint_layer.cc:2072-2078 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). newPaintLayer resolved them
@@ -2080,6 +2139,9 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			// resolving every fragment and inline-contained float of the
 			// LayoutInline to the inline's self-painting PaintLayer.
 			parent, sc, backdropRoot = groupLayer, groupSC, groupLayer.inlineMembersBackdropRoot
+			if child.IsBlockInInline {
+				groups.addBlockInInline(group, child)
+			}
 		}
 		// Text fragments (LayoutNode==nil with Text set) carry their parent
 		// element's Style so the renderer can resolve font/color. The
@@ -2445,6 +2507,17 @@ func layerNode(layer *PaintLayer) *layout.LayoutInputNode {
 	// from the inline's containing block.
 	if block := containingLayoutNode(layer.Box); block != nil {
 		return nodeWithDOMIndex(block, layer.Box.DOMIndex)
+	}
+	return nil
+}
+
+// nearestDOMNode returns the DOM node of n or of its nearest ancestor that has
+// one; anonymous nodes have none.
+func nearestDOMNode(n *layout.LayoutInputNode) *html.Node {
+	for ; n != nil; n = n.Parent() {
+		if n.DOMNode != nil {
+			return n.DOMNode
+		}
 	}
 	return nil
 }

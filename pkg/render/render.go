@@ -2342,10 +2342,8 @@ func (r *Renderer) layoutParentBox(box *layout.Box) *layout.Box {
 		return nil
 	}
 	if lin := box.LayoutNode; lin != nil {
-		for p := lin.Parent(); p != nil; p = p.Parent() {
-			if p.DOMNode != nil && !p.IsAnonymous() {
-				return r.nodeBoxIndex[p.DOMNode]
-			}
+		if n := nearestDOMNode(lin.Parent()); n != nil {
+			return r.nodeBoxIndex[n]
 		}
 	}
 	return r.nodeBoxIndex[html.LayoutTreeBuilderTraversalParent(box.Node)]
