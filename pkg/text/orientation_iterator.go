@@ -22,22 +22,11 @@ const (
 type OrientationIterator struct {
 	text   string
 	offset int
-	// emojiZWJVerticalOrientation is Blink's runtime feature
-	// EmojiZWJVerticalOrientation, enabled in feb46ee8: a zero width joiner,
-	// and an emoji it joins to another, stay in the run of the emoji before
-	// them. Without it Grapheme_Extend is also that of Go's Unicode version, by
-	// isGraphemeExtendedForLayout. Temporary: only OrientationRuns turns it off;
-	// remove both when the shaper cuts text with RunSegmenter.
-	emojiZWJVerticalOrientation bool
 }
 
 // NewOrientationIterator returns an iterator over the runs of text.
 func NewOrientationIterator(text string) *OrientationIterator {
-	return newOrientationIterator(text, true)
-}
-
-func newOrientationIterator(text string, emojiZWJVerticalOrientation bool) *OrientationIterator {
-	return &OrientationIterator{text: text, emojiZWJVerticalOrientation: emojiZWJVerticalOrientation}
+	return &OrientationIterator{text: text}
 }
 
 // Consume returns the end of the next run, a byte offset, and its
@@ -47,7 +36,7 @@ func (it *OrientationIterator) Consume() (limit int, orientation RenderOrientati
 	var clusterBase rune
 	afterZWJ := false
 	for i, r := range it.text[it.offset:] {
-		if !ok || !it.extendsGraphemeCluster(r, clusterBase, afterZWJ) {
+		if !ok || !extendsGraphemeCluster(r, clusterBase, afterZWJ) {
 			clusterBase = r
 			next := OrientationRotateSideways
 			if IsUprightInMixedVertical(r) {
@@ -69,10 +58,7 @@ func (it *OrientationIterator) Consume() (limit int, orientation RenderOrientati
 // that clusterBase started, by the rules GB9 and GB11 of UAX #29. Mirrors
 // ExtendsGraphemeCluster (platform/fonts/orientation_iterator.cc:20-34 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func (it *OrientationIterator) extendsGraphemeCluster(r, clusterBase rune, afterZWJ bool) bool {
-	if !it.emojiZWJVerticalOrientation {
-		return isGraphemeExtendedForLayout(r)
-	}
+func extendsGraphemeCluster(r, clusterBase rune, afterZWJ bool) bool {
 	return isGraphemeExtended(r) || r == zeroWidthJoiner ||
 		afterZWJ && isExtendedPictographic(r) && isExtendedPictographic(clusterBase)
 }
@@ -83,13 +69,11 @@ type OrientationRun struct {
 	Orientation RenderOrientation
 }
 
-// OrientationRuns returns the runs of text, without Blink's
-// EmojiZWJVerticalOrientation and by Go's Unicode version: layout measures
-// text by these runs, and the shaper must cut it at the same places first.
+// OrientationRuns returns the runs of an OrientationIterator over text.
 func OrientationRuns(text string) []OrientationRun {
 	var runs []OrientationRun
 	start := 0
-	for it := newOrientationIterator(text, false); ; {
+	for it := NewOrientationIterator(text); ; {
 		limit, orientation, ok := it.Consume()
 		if !ok {
 			return runs
@@ -113,12 +97,4 @@ func IsUprightInMixedVertical(r rune) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isGraphemeExtended(r rune) bool {
 	return unicode.Is(graphemeExtend, r)
-}
-
-// isGraphemeExtendedForLayout reports the property Grapheme_Extend in the
-// Unicode version of Go, older than that of the tables here. UAX #44 derives
-// it from these three. Temporary: see emojiZWJVerticalOrientation.
-func isGraphemeExtendedForLayout(r rune) bool {
-	const first = 0x300 // no character before it has the property
-	return r >= first && unicode.In(r, unicode.Mn, unicode.Me, unicode.Other_Grapheme_Extend)
 }

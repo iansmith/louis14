@@ -275,14 +275,19 @@ func TestFontShapeCJKPunctuationFallsBackByCoverage(t *testing.T) {
 	}
 }
 
-// The hint character of a Thai character and an ideograph is the Thai one,
-// the first with a script of its own (HarfBuzzShaper::CollectFallbackHintChars
-// stops there, shaping/harfbuzz_shaper.cc:837-840 @ a9f50e52). No font has
-// it, so system fallback is over for this shaping: the last resort font
-// follows and then the first font again (Next, :136-157), and the ideograph
-// is .notdef too, though the CJK font has it. That is Blink's behaviour
-// where no Thai font is installed, and louis14's before the fallback font
-// was chosen by coverage: this test keeps it so.
+// The hint character of a Thai character and a reference mark, which is of no
+// script and so in the same segment, is the Thai one, the first with a script
+// of its own (HarfBuzzShaper::CollectFallbackHintChars stops there,
+// shaping/harfbuzz_shaper.cc:837-840 @ a9f50e52). No font has it, so system
+// fallback is over for this segment: the last resort font follows and then
+// the first font again (Next, :136-157), and the reference mark is .notdef
+// too, though the CJK font has it. That is Blink's behaviour where no Thai
+// font is installed, and louis14's before the fallback font was chosen by
+// coverage: this test keeps it so.
+//
+// An ideograph is a segment of its own, with its own iterator (ShapeSegment,
+// shaping/harfbuzz_shaper.cc:893 @ feb46ee808abee961e9321277b70b55697d3f8ad),
+// so the Thai character does not keep it from its font.
 func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 	f := DefaultFontConfig().NewFont("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
 	serif := bundled("LiberationSerif-Regular.ttf")
@@ -294,12 +299,25 @@ func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 	if got := nextPaths(f.CreateFontFallbackIterator(), "\u0E01"); !slices.Equal(got, want) {
 		t.Errorf("fonts = %v\nwant    %v", got, want)
 	}
-	r := f.Shape("\u0E01\u4EBA", nil, 20, nil)
+	const referenceMark = '\u203B'
+	cjk := bundled("NotoSansCJKsc-Regular.otf")
+	if GlyphForCharacter(cjk, 20, referenceMark) == 0 {
+		t.Fatalf("%s has no glyph for %U", filepath.Base(cjk), referenceMark)
+	}
+	r := f.Shape("\u0E01"+string(referenceMark), nil, 20, nil)
 	if got, want := runFonts(r), []string{serif}; !slices.Equal(got, want) {
 		t.Errorf("run fonts = %v, want %v", got, want)
 	}
 	if got, want := glyphIDs(r), []uint32{0, 0}; !slices.Equal(got, want) {
 		t.Errorf("glyphs = %v, want .notdef twice", got)
+	}
+
+	r = f.Shape("\u0E01\u4EBA", nil, 20, nil)
+	if got, want := runFonts(r), []string{serif, cjk}; !slices.Equal(got, want) {
+		t.Errorf("run fonts of two segments = %v, want %v", got, want)
+	}
+	if got := glyphIDs(r); len(got) != 2 || got[0] != 0 || got[1] == 0 {
+		t.Errorf("glyphs of two segments = %v, want .notdef and the ideograph", got)
 	}
 }
 

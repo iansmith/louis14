@@ -2,7 +2,14 @@ package text
 
 import (
 	"slices"
+	"strings"
+	"unicode"
 	"unicode/utf8"
+
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+
+	"github.com/go-text/typesetting/language"
 
 	"mazarin/textshape"
 )
@@ -38,54 +45,228 @@ const (
 	kLast
 )
 
-// shapeRangeFunc shapes text[start:end] with font and returns its glyphs in
-// visual order, each with the byte offset of its cluster in text, and
-// whether that order is backward — descending clusters, the direction of
-// HarfBuzz's buffer (hb_buffer_get_direction). A character outside font's
-// unicode-range has glyph 0. HarfBuzzShaper::ShapeRange (:311-358) with the
-// buffer it fills.
-type shapeRangeFunc func(font FontDataForRangeSet, start, end int) (glyphs []ShapeResultGlyph, backward bool)
+// canvasRotationInVertical is how the canvas is turned to draw a run of
+// vertical text: CanvasRotationInVertical (platform/fonts/
+// canvas_rotation_in_vertical.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the oblique forms.
+type canvasRotationInVertical uint8
 
-// harfBuzzShaper shapes a text with the fonts of a FontFallbackIterator:
-// Blink's HarfBuzzShaper for one segment, a stretch of one direction (and,
-// in Blink, one script and orientation).
-type harfBuzzShaper struct {
-	text       string
-	shapeRange shapeRangeFunc
-	// spaceGlyph returns font's glyph for a space
-	// (SimpleFontData::SpaceGlyph); nil when ideographic spaces are not
-	// looked for.
-	spaceGlyph func(font FontDataForRangeSet) uint32
+const (
+	canvasRotationRegular canvasRotationInVertical = iota
+	canvasRotationUpright
+)
+
+// isUpright is IsCanvasRotationInVerticalUpright.
+func (c canvasRotationInVertical) isUpright() bool { return c == canvasRotationUpright }
+
+// canvasRotationForRun is CanvasRotationForRun (:471-489).
+func canvasRotationForRun(orientation css.FontOrientation, renderOrientation RenderOrientation) canvasRotationInVertical {
+	if orientation == css.FontOrientationVerticalUpright ||
+		orientation == css.FontOrientationVerticalMixed && renderOrientation == OrientationKeep {
+		return canvasRotationUpright
+	}
+	return canvasRotationRegular
 }
 
-// shapeSegment shapes text[start:end] into result
-// (HarfBuzzShaper::ShapeSegment, :982-1141). The queue starts with the mark
-// for the first font and the whole stretch. Each stretch is shaped with the
+// shapeRangeFunc shapes text[start:end], text of one script, with font in
+// direction and returns its glyphs in visual order, each with the byte
+// offset of its cluster in text: descending in RTL and BTT. A character
+// outside font's unicode-range has glyph 0. ShapeRange (:312 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) with the buffer it fills.
+type shapeRangeFunc func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script) []ShapeResultGlyph
+
+// isBackward is HB_DIRECTION_IS_BACKWARD.
+func isBackward(direction textshape.Direction) bool {
+	return direction == textshape.RTL || direction == textshape.BTT
+}
+
+// rangeContext is what the segments of one call of Shape share: RangeContext
+// (:227 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+type rangeContext struct {
+	font          *Font
+	textDirection geometry.Direction
+	// directionOfScript makes each segment take the direction of its script
+	// instead of textDirection.
+	//
+	// no Blink analog: Blink always knows the bidi level of a text. Callers
+	// of Font.Shape that give no right-to-left DirectionRun may not.
+	directionOfScript bool
+	// start and end are the text to shape. A segment may be longer.
+	start, end   int
+	orientation  css.FontOrientation
+	reshapeQueue []reshapeQueueItem
+
+	shapeRange shapeRangeFunc
+	// fontSize is the size to look a font's space glyph up at.
+	fontSize float64
+}
+
+// harfBuzzDirection is RangeContext::HarfBuzzDirection.
+func (rc *rangeContext) harfBuzzDirection(canvasRotation canvasRotationInVertical, script language.Script) textshape.Direction {
+	rtl := rc.textDirection == geometry.DirectionRTL
+	if canvasRotation.isUpright() {
+		if rtl {
+			return textshape.BTT
+		}
+		return textshape.TTB
+	}
+	if rtl || rc.directionOfScript && isRightToLeftScript(script) {
+		return textshape.RTL
+	}
+	return textshape.LTR
+}
+
+// isRightToLeftScript reports whether horizontal text of script runs right
+// to left: getHorizontalDirection of go-text/typesetting v0.3.4
+// (harfbuzz/harfbuzz.go:52), HarfBuzz's hb_script_get_horizontal_direction,
+// which it does not export.
+func isRightToLeftScript(script language.Script) bool {
+	switch script {
+	case language.Arabic, language.Hebrew, language.Syriac, language.Thaana,
+		language.Cypriot, language.Kharoshthi, language.Phoenician, language.Nko,
+		language.Lydian, language.Avestan, language.Imperial_Aramaic,
+		language.Inscriptional_Pahlavi, language.Inscriptional_Parthian,
+		language.Old_South_Arabian, language.Old_Turkic, language.Samaritan,
+		language.Mandaic, language.Meroitic_Cursive, language.Meroitic_Hieroglyphs,
+		language.Manichaean, language.Mende_Kikakui, language.Nabataean,
+		language.Old_North_Arabian, language.Palmyrene, language.Psalter_Pahlavi,
+		language.Hatran, language.Adlam, language.Hanifi_Rohingya,
+		language.Old_Sogdian, language.Sogdian, language.Elymaic,
+		language.Chorasmian, language.Yezidi:
+		return true
+	}
+	return false
+}
+
+// FontDescription is what the shaper needs of a style besides the Font:
+// Blink's FontDescription, which a louis14 Font does not hold.
+type FontDescription struct {
+	Size float64
+	// Features apply to the whole text: their Start and End must be 0. The
+	// shaper gives HarfBuzz only the text around a range, in which they would
+	// name other characters.
+	Features    []textshape.FontFeature
+	Orientation css.FontOrientation
+}
+
+// HarfBuzzShaper shapes a text, or ranges of it. The characters around a
+// range are context for it and are not shaped. Mirrors HarfBuzzShaper
+// (harfbuzz_shaper.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Not ported: ShapeOptions, which only han kerning reads.
+type HarfBuzzShaper struct {
+	text string
+	// is8Bit is String::Is8Bit: the text has no character after U+00FF.
+	is8Bit bool
+}
+
+// NewHarfBuzzShaper returns a shaper of text.
+func NewHarfBuzzShaper(text string) *HarfBuzzShaper {
+	is8Bit := true
+	for _, c := range text {
+		if c > unicode.MaxLatin1 {
+			is8Bit = false
+			break
+		}
+	}
+	return &HarfBuzzShaper{text: text, is8Bit: is8Bit}
+}
+
+// Shape shapes text[start:end] with font (HarfBuzzShaper::Shape, :1091 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *HarfBuzzShaper) Shape(font *Font, description FontDescription, direction geometry.Direction, start, end int) *ShapeResult {
+	return s.ShapeSegments(font, description, direction, start, end, s.segments(description.Orientation, start, end))
+}
+
+// ShapeSegments shapes text[start:end], which is that of segments or, when
+// there is only one, may be a part of it (HarfBuzzShaper::Shape with one or
+// more RunSegmenterRanges, :1138 and :1168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (s *HarfBuzzShaper) ShapeSegments(font *Font, description FontDescription, direction geometry.Direction, start, end int, segments []RunSegmenterRange) *ShapeResult {
+	result := newShapeResult(start, end-start, direction)
+	rc := s.newRangeContext(font, description)
+	rc.textDirection, rc.start, rc.end = direction, start, end
+	s.shapeSegments(rc, segments, result)
+	return result
+}
+
+// segments returns the text's segments up to the end of text[start:end]. They
+// depend on the whole text, whatever the range; shapeSegments skips those
+// before it. Blink takes 8-bit text for
+// horizontal; the check of the orientation makes sure of it.
+func (s *HarfBuzzShaper) segments(orientation css.FontOrientation, start, end int) []RunSegmenterRange {
+	if s.is8Bit && orientation == css.FontOrientationHorizontal {
+		return []RunSegmenterRange{{Start: start, End: end, Script: language.Latin}}
+	}
+	var segments []RunSegmenterRange
+	segmenter := NewRunSegmenter(s.text, orientation)
+	for {
+		segment, ok := segmenter.Consume()
+		if !ok {
+			return segments
+		}
+		segments = append(segments, segment)
+		if segment.End >= end {
+			return segments
+		}
+	}
+}
+
+// newRangeContext returns the context to shape with font in; the range and
+// the direction are the caller's to set.
+func (s *HarfBuzzShaper) newRangeContext(font *Font, description FontDescription) *rangeContext {
+	var upright glyphShaper
+	if description.Orientation != css.FontOrientationHorizontal {
+		upright = uprightVerticalGlyphShaper(description.Size, description.Features)
+	}
+	horizontal := horizontalGlyphShaper(description.Size, description.Features)
+	return &rangeContext{
+		font: font, orientation: description.Orientation, fontSize: description.Size,
+		shapeRange: shapeRangeWith(s.text, font.locale(), horizontal, upright),
+	}
+}
+
+// shapeSegments shapes the part of each segment inside the context's range
+// into result.
+func (s *HarfBuzzShaper) shapeSegments(rc *rangeContext, segments []RunSegmenterRange, result *ShapeResult) {
+	for _, segment := range segments {
+		if rc.start < segment.End && rc.end > segment.Start {
+			s.shapeSegment(rc, segment, result)
+		}
+	}
+}
+
+// shapeSegment shapes the part of segment inside the context's range into
+// result (HarfBuzzShaper::ShapeSegment, :893 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The queue starts with the mark
+// for the first font and the whole segment. Each stretch is shaped with the
 // current font; what the font has no glyph for is queued again behind one
 // mark for the next font (extractShapeResults), until the iterator is at
 // its last font, whose .notdef glyphs stay.
 //
-// Not ported: small-caps splitting (:1047-1067, :1082-1088), han kerning
-// (:1103-1115, :1129-1141), variation selectors and emoji font priority.
-func (s *harfBuzzShaper) shapeSegment(start, end int, fallbackIterator *FontFallbackIterator, result *ShapeResult) {
-	if start >= end {
-		return
-	}
-	reshapeQueue := []reshapeQueueItem{
-		{action: kReshapeQueueNextFont},
-		{action: kReshapeQueueRange, startIndex: start, numCharacters: end - start},
-	}
+// Not ported: small capitals, for which only splitUntilNextCaseChange is
+// there, han kerning, variation selectors, emoji font priority and
+// incremental font transfer.
+func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRange, result *ShapeResult) {
+	fallbackIterator := rc.font.CreateFontFallbackIterator()
+	rc.reshapeQueue = append(rc.reshapeQueue[:0],
+		reshapeQueueItem{action: kReshapeQueueNextFont},
+		reshapeQueueItem{action: kReshapeQueueRange, startIndex: segment.Start, numCharacters: segment.End - segment.Start},
+	)
+	canvasRotation := canvasRotationForRun(rc.orientation, segment.RenderOrientation)
+	direction := rc.harfBuzzDirection(canvasRotation, segment.Script)
 	fontCycleQueued := false
 	var fallbackCharsHint []rune
 	var currentFontDataForRangeSet FontDataForRangeSet
 	stage := kIntermediate
-	for len(reshapeQueue) > 0 {
-		currentQueueItem := reshapeQueue[0]
-		reshapeQueue = reshapeQueue[1:]
+	// The items before next are taken from the queue.
+	for next := 0; next < len(rc.reshapeQueue); {
+		currentQueueItem := rc.reshapeQueue[next]
+		next++
 
 		if currentQueueItem.action != kReshapeQueueRange {
 			var ok bool
-			fallbackCharsHint, ok = s.collectFallbackHintChars(reshapeQueue, fallbackIterator.NeedsHintList(), fallbackCharsHint)
+			fallbackCharsHint, ok = s.collectFallbackHintChars(rc.reshapeQueue[next:], fallbackIterator.NeedsHintList(), fallbackCharsHint)
 			if !ok {
 				break
 			}
@@ -100,9 +281,26 @@ func (s *harfBuzzShaper) shapeSegment(start, end int, fallbackIterator *FontFall
 		if !fallbackIterator.HasNext() {
 			stage = kLast
 		}
-		glyphs, backward := s.shapeRange(currentFontDataForRangeSet, currentQueueItem.startIndex, currentQueueItem.startIndex+currentQueueItem.numCharacters)
-		s.extractShapeResults(&reshapeQueue, &fontCycleQueued, currentQueueItem, currentFontDataForRangeSet, glyphs, backward, stage, result)
+		// The queue item may reach outside the range to shape.
+		shapeStart := max(rc.start, currentQueueItem.startIndex)
+		shapeEnd := min(rc.end, currentQueueItem.startIndex+currentQueueItem.numCharacters)
+		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script)
+		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, stage, result)
 	}
+}
+
+// splitUntilNextCaseChange cuts item, which was taken from the front of
+// queue, where the case of its characters changes, puts the rest back and
+// returns the behavior of what is left in item (SplitUntilNextCaseChange,
+// :770 @ feb46ee808abee961e9321277b70b55697d3f8ad). Nothing calls it before
+// the shaper synthesizes small capitals.
+func splitUntilNextCaseChange(text string, queue *[]reshapeQueueItem, item *reshapeQueueItem) SmallCapsBehavior {
+	limit, behavior, _ := NewSmallCapsIterator(text[item.startIndex : item.startIndex+item.numCharacters]).Consume()
+	if limit > 0 && limit < item.numCharacters {
+		*queue = slices.Insert(*queue, 0, reshapeQueueItem{kReshapeQueueRange, item.startIndex + limit, item.numCharacters - limit})
+		item.numCharacters = limit
+	}
+	return behavior
 }
 
 // collectFallbackHintChars gathers the characters of the stretches queued
@@ -110,7 +308,7 @@ func (s *harfBuzzShaper) shapeSegment(start, end int, fallbackIterator *FontFall
 // by; false when there are none. Without needsHintList it stops at the
 // first character that has a script of its own, which is all system
 // fallback needs (HarfBuzzShaper::CollectFallbackHintChars, :789-845).
-func (s *harfBuzzShaper) collectFallbackHintChars(reshapeQueue []reshapeQueueItem, needsHintList bool, hint []rune) ([]rune, bool) {
+func (s *HarfBuzzShaper) collectFallbackHintChars(reshapeQueue []reshapeQueueItem, needsHintList bool, hint []rune) ([]rune, bool) {
 	if len(reshapeQueue) == 0 {
 		return hint, false
 	}
@@ -139,23 +337,24 @@ func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, st
 	*reshapeQueue = append(*reshapeQueue, reshapeQueueItem{action: kReshapeQueueRange, startIndex: start, numCharacters: end - start})
 }
 
-// extractShapeResults goes through the glyphs of one shaped stretch cluster
-// by cluster. A cluster is .notdef when any of its glyphs is glyph 0, or is
-// the space glyph standing for U+3000 in a font that is not the last
-// (:680-697). Each run of consecutive shaped clusters is committed to
-// result as a ShapeResultRun in currentFont; each run of .notdef clusters is
-// queued for the next font, or committed too when currentFont is the last
-// (HarfBuzzShaper::ExtractShapeResults, :627-787; CommitGlyphs, :509-556).
+// extractShapeResults goes through the glyphs of one shaped stretch, whose
+// text ends at shapeEnd, cluster by cluster. A cluster is .notdef when any of
+// its glyphs is glyph 0, or is the space glyph standing for U+3000 in a font
+// that is not the last (:680-697). Each run of consecutive shaped clusters is
+// committed to result as a ShapeResultRun in currentFont; each run of .notdef
+// clusters is queued for the next font, or committed too when currentFont is
+// the last (HarfBuzzShaper::ExtractShapeResults, :627-787; CommitGlyphs,
+// :509-556).
 //
 // Not ported: the fast path for 64 glyphs and more without .notdef
 // (:650-658), which commits the same run, and kUnmatchedVSGlyphId.
-func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, currentQueueItem reshapeQueueItem, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, backward bool, stage fallbackFontStage, result *ShapeResult) {
+func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage fallbackFontStage, result *ShapeResult) {
 	numGlyphs := len(glyphs)
 	if numGlyphs == 0 {
 		return
 	}
 	isLast := stage == kLast
-	shapeEnd := currentQueueItem.startIndex + currentQueueItem.numCharacters
+	backward := isBackward(rc.harfBuzzDirection(canvasRotation, script))
 
 	// slice is ComputeSlice (:360-407): the text of glyphs [old, new).
 	slice := func(oldGlyphIndex, newGlyphIndex int) (start, end int) {
@@ -176,13 +375,14 @@ func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, f
 		start, end := slice(oldGlyphIndex, newGlyphIndex)
 		result.insertRun(ShapeResultRun{
 			FontPath: currentFont.fontPath, StartIndex: start, NumCharacters: end - start, RTL: backward,
+			script: script, canvasRotation: canvasRotation,
 			// The slices committed from one stretch do not overlap.
 			Glyphs: glyphs[oldGlyphIndex:newGlyphIndex:newGlyphIndex],
 		})
 	}
 	queue := func(oldGlyphIndex, newGlyphIndex int) {
 		start, end := slice(oldGlyphIndex, newGlyphIndex)
-		queueCharacters(reshapeQueue, fontCycleQueued, start, end)
+		queueCharacters(&rc.reshapeQueue, fontCycleQueued, start, end)
 	}
 
 	type clusterResult int
@@ -195,20 +395,15 @@ func (s *harfBuzzShaper) extractShapeResults(reshapeQueue *[]reshapeQueueItem, f
 	previousCluster, currentCluster := 0, 0
 	lastChangeGlyphIndex, previousClusterStartGlyphIndex := 0, 0
 
-	var spaceGlyph uint32
-	if s.spaceGlyph != nil && !isLast {
-		spaceGlyph = s.spaceGlyph(currentFont)
-	}
 	for glyphIndex, glyph := range glyphs {
 		previousCluster = currentCluster
 		currentCluster = glyph.CharacterIndex
 		glyphResult := kShaped
 		if glyph.Glyph == 0 {
 			glyphResult = kNotDef
-		} else if spaceGlyph != 0 && glyph.Glyph == spaceGlyph {
-			if c, _ := utf8.DecodeRuneInString(s.text[currentCluster:]); c == kIdeographicSpace {
-				glyphResult = kNotDef
-			}
+		} else if !isLast && strings.HasPrefix(s.text[currentCluster:], string(kIdeographicSpace)) &&
+			glyph.Glyph == uint32(GlyphForCharacter(currentFont.fontPath, rc.fontSize, kSpace)) {
+			glyphResult = kNotDef
 		}
 
 		if currentCluster != previousCluster {
@@ -253,18 +448,27 @@ const notdefProbe = "\uFFFF"
 // glyphShaper is how one kind of text — horizontal, or upright in a
 // vertical writing mode — is shaped with one font.
 type glyphShaper struct {
-	// shape shapes a stretch of text and returns each glyph's id, the rune
-	// index of its cluster within the stretch (mazzy's
-	// ShapedGlyph.Cluster) and its advance in pixels; false when the font
-	// cannot be opened or shaped with.
-	shape func(fontPath, text string, rtl bool) ([]ShapeResultGlyph, bool)
+	// shapeItem shapes the item of params, whose font it sets, and returns
+	// each glyph with the rune index of its cluster within the params' text
+	// (mazarin's ShapedGlyph.Cluster) as its CharacterIndex; false when the
+	// font cannot be opened or shaped with.
+	shapeItem func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool)
 	// unopenedAdvance is the advance of c in a font that cannot be
 	// opened: an estimate.
 	unopenedAdvance func(fontPath string, c rune) float64
-	// notdefOffsetY is the OffsetY of a .notdef glyph louis14 makes
-	// itself, for a character the font is not shaped for; nil when glyphs
-	// have no offset.
-	notdefOffsetY func(fontPath string) float64
+	// notdefOffset is the offset of a .notdef glyph louis14 makes itself,
+	// for a character the font is not shaped for; nil when it has none.
+	notdefOffset func(fontPath string) (x, y float64)
+}
+
+// shape shapes text, all of one direction, without context: HarfBuzz guesses
+// the script and the language, and unless rtl is set the direction too.
+func (s glyphShaper) shape(fontPath, text string, rtl bool) ([]ShapeResultGlyph, bool) {
+	params := textshape.ShapingParams{Text: text}
+	if rtl {
+		params.Direction = textshape.RTL
+	}
+	return s.shapeItem(fontPath, params)
 }
 
 // notdefAdvance is the advance of fontPath's .notdef glyph, for c.
@@ -277,7 +481,7 @@ func (s glyphShaper) notdefAdvance(fontPath string, c rune) float64 {
 
 // glyphsBackward reports whether glyphs, shaped for a stretch whose bidi
 // level makes it right-to-left or not (rtl), are in descending cluster
-// order. mazzy's shaper lets HarfBuzz guess the direction of a stretch that
+// order. glyphShaper.shape lets HarfBuzz guess the direction of a stretch that
 // is not right-to-left by its level, and does not say what it guessed: Arabic
 // in a stretch taken for left-to-right still comes back last cluster first.
 // Glyphs of one cluster have the level's direction.
@@ -306,7 +510,31 @@ func glyphsAtByteOffsets(glyphs []ShapeResultGlyph, sub string, start int) []Sha
 	return glyphs
 }
 
-// shapeRangeWith returns the shapeRangeFunc of text that shapes with shape.
+// kMaxContext is the number of characters before and after a range that
+// HarfBuzz looks at (hb_buffer_t::CONTEXT_LENGTH).
+const kMaxContext = 5
+
+// withContext returns the item text[start:end] as ShapingParams, with the
+// characters HarfBuzz looks at around it, and the byte offset params.Text
+// starts at.
+func withContext(text string, start, end int) (params textshape.ShapingParams, textStart int) {
+	textStart, textEnd := start, end
+	for ; params.ItemOffset < kMaxContext && textStart > 0; params.ItemOffset++ {
+		_, size := utf8.DecodeLastRuneInString(text[:textStart])
+		textStart -= size
+	}
+	for i := 0; i < kMaxContext && textEnd < len(text); i++ {
+		_, size := utf8.DecodeRuneInString(text[textEnd:])
+		textEnd += size
+	}
+	params.Text = text[textStart:textEnd]
+	params.ItemLength = utf8.RuneCountInString(text[start:end])
+	return params, textStart
+}
+
+// shapeRangeWith returns the shapeRangeFunc of text, which is in the language
+// of locale. It shapes with upright in a vertical direction, else with
+// horizontal.
 //
 // A character outside the font's unicode-range gets glyph 0 with the font's
 // .notdef advance, without being shaped: Blink enforces the range where
@@ -318,21 +546,14 @@ func glyphsAtByteOffsets(glyphs []ShapeResultGlyph, sub string, start int) []Sha
 // advancing by the shaper's estimate when it is the last font's: the
 // unopenedAdvanceRatio estimate, which measureWidth rounds over the whole
 // text and this leaves unrounded per character.
-//
-// The stretches of one call are returned in one direction, the first shaped
-// stretch's: a stretch HarfBuzz shaped the other way (glyphsBackward) is
-// reversed, so the clusters of the whole range run one way, as
-// extractShapeResults needs.
-func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
-	return func(font FontDataForRangeSet, start, end int) ([]ShapeResultGlyph, bool) {
-		// The stretches in logical order, each with its glyphs in the
-		// order shaping gave them, which backward tells.
-		type span struct {
-			glyphs   []ShapeResultGlyph
-			backward bool
+func shapeRangeWith(text, locale string, horizontal, upright glyphShaper) shapeRangeFunc {
+	return func(font FontDataForRangeSet, start, end int, direction textshape.Direction, script language.Script) []ShapeResultGlyph {
+		shaper := horizontal
+		if direction == textshape.TTB || direction == textshape.BTT {
+			shaper = upright
 		}
-		var spans []span
-		backward, haveDirection := rtl, false
+		// The glyphs of each stretch, in logical order of the stretches.
+		var spans [][]ShapeResultGlyph
 		for spanStart := start; spanStart < end; {
 			first, size := utf8.DecodeRuneInString(text[spanStart:end])
 			inRange := font.Contains(first)
@@ -344,98 +565,109 @@ func shapeRangeWith(text string, rtl bool, shape glyphShaper) shapeRangeFunc {
 				}
 				spanEnd += size
 			}
-			sub := text[spanStart:spanEnd]
-			sp := span{}
+			var glyphs []ShapeResultGlyph
 			shaped := false
 			if inRange {
-				if sp.glyphs, shaped = shape.shape(font.fontPath, sub, rtl); shaped {
-					sp.glyphs = glyphsAtByteOffsets(sp.glyphs, sub, spanStart)
-					sp.backward = glyphsBackward(sp.glyphs, rtl)
-					if !haveDirection {
-						backward, haveDirection = sp.backward, true
-					}
+				params, textStart := withContext(text, spanStart, spanEnd)
+				params.Direction, params.ExplicitDirection = direction, true
+				params.Script, params.Language = textshape.Script(script), locale
+				if glyphs, shaped = shaper.shapeItem(font.fontPath, params); shaped {
+					glyphs = glyphsAtByteOffsets(glyphs, params.Text, textStart)
 				}
 			}
 			if !shaped {
-				// .notdef glyphs made here, in logical order. The advance
-				// is the same for every character unless the font cannot
-				// be opened.
-				notdef, haveNotdef := 0.0, false
-				offsetY := 0.0
-				if shape.notdefOffsetY != nil {
-					offsetY = shape.notdefOffsetY(font.fontPath)
-				}
-				for i, c := range sub {
-					advance := 0.0
-					switch {
-					case inRange:
-						advance = shape.unopenedAdvance(font.fontPath, c)
-					case haveNotdef:
-						advance = notdef
-					default:
-						notdef, haveNotdef = shape.notdefAdvance(font.fontPath, c), true
-						advance = notdef
-					}
-					sp.glyphs = append(sp.glyphs, ShapeResultGlyph{CharacterIndex: spanStart + i, Advance: advance, OffsetY: offsetY})
+				glyphs = shaper.notdefGlyphs(font.fontPath, text[spanStart:spanEnd], spanStart, !inRange)
+				if isBackward(direction) {
+					slices.Reverse(glyphs)
 				}
 			}
-			spans = append(spans, sp)
+			if spanStart == start && spanEnd == end {
+				return glyphs
+			}
+			spans = append(spans, glyphs)
 			spanStart = spanEnd
 		}
-		// Visual order: backward, the later text comes first.
-		if backward {
+		if isBackward(direction) {
 			slices.Reverse(spans)
 		}
-		var all []ShapeResultGlyph
-		for _, sp := range spans {
-			if sp.backward != backward {
-				slices.Reverse(sp.glyphs)
-			}
-			if len(spans) == 1 {
-				return sp.glyphs, backward
-			}
-			all = append(all, sp.glyphs...)
-		}
-		return all, backward
+		return slices.Concat(spans...)
 	}
+}
+
+// notdefGlyphs returns a .notdef glyph for each character of sub, which
+// starts at byte start of the text, in logical order. The advance is that of
+// the font at fontPath if it is known to open, else the estimate for each
+// character.
+func (s glyphShaper) notdefGlyphs(fontPath, sub string, start int, opens bool) []ShapeResultGlyph {
+	var notdef ShapeResultGlyph
+	if s.notdefOffset != nil {
+		notdef.OffsetX, notdef.OffsetY = s.notdefOffset(fontPath)
+	}
+	if opens {
+		first, _ := utf8.DecodeRuneInString(sub)
+		notdef.Advance = s.notdefAdvance(fontPath, first)
+	}
+	glyphs := make([]ShapeResultGlyph, 0, len(sub))
+	for i, c := range sub {
+		notdef.CharacterIndex = start + i
+		if !opens {
+			notdef.Advance = s.unopenedAdvance(fontPath, c)
+		}
+		glyphs = append(glyphs, notdef)
+	}
+	return glyphs
 }
 
 // unopenedAdvanceRatio is the advance, in ems per byte of text, estimated
 // for a font that cannot be opened.
 const unopenedAdvanceRatio = 0.6
 
+// shapeItem shapes the item of params with the font at fontPath, as a
+// glyphShaper's shapeItem does, and gives the glyphs the advances and offsets
+// of HarfBuzz along a horizontal line.
+func shapeItem(fontPath string, fontSize float64, features []textshape.FontFeature, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
+	m := openFont(fontPath, fontSize)
+	if m.FontID < 0 {
+		return nil, false
+	}
+	params.FontID, params.Features = m.FontID, features
+	params.Text = SeparatorsAsSpaces(params.Text)
+	run, err := getLayout().ShapeText(params)
+	if err != nil {
+		return nil, false
+	}
+	glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
+	for i := range run.Glyphs {
+		// Set field by field: a literal is built apart and copied.
+		from, to := &run.Glyphs[i], &glyphs[i]
+		to.Glyph, to.CharacterIndex = from.GID, int(from.Cluster)
+		to.unsafeToBreakBefore = from.UnsafeToBreak
+		to.Advance = harfBuzzPositionToFloat(from.XAdvance)
+		to.OffsetX, to.OffsetY = harfBuzzPositionToFloat(from.XOffset), -harfBuzzPositionToFloat(from.YOffset)
+	}
+	return glyphs, true
+}
+
 // horizontalGlyphShaper shapes with HarfBuzz at fontSize with the style's
 // features; a glyph advances by its horizontal advance.
 func horizontalGlyphShaper(fontSize float64, features []textshape.FontFeature) glyphShaper {
 	return glyphShaper{unopenedAdvance: func(_ string, c rune) float64 {
 		return fontSize * unopenedAdvanceRatio * float64(utf8.RuneLen(c))
-	}, shape: func(fontPath, text string, rtl bool) ([]ShapeResultGlyph, bool) {
-		m := openFont(fontPath, fontSize)
-		if m.FontID < 0 {
-			return nil, false
-		}
-		params := textshape.ShapingParams{Text: SeparatorsAsSpaces(text), FontID: m.FontID, Features: features}
-		if rtl {
-			params.Direction = textshape.RTL
-		}
-		run, err := getLayout().ShapeText(params)
-		if err != nil {
-			return nil, false
-		}
-		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
-		for i, g := range run.Glyphs {
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: float64(g.XAdvance) / 64.0}
-		}
-		return glyphs, true
+	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
+		return shapeItem(fontPath, fontSize, features, params)
 	}}
 }
 
+// harfBuzzPositionToFloat is HarfBuzzPositionToFloat, for mazarin's 26.6
+// numbers.
+func harfBuzzPositionToFloat(value int32) float64 { return float64(value) / 64 }
+
 // uprightVerticalGlyphShaper shapes upright text of a vertical writing mode
 // top to bottom with the style's features; a glyph advances by its font's
-// vertical advance (UprightVerticalAdvances) and is offset down the line by
-// its font's vertical origin (GetVerticalTranslationsForGlyph; its x, half
-// the glyph's advance width, is not kept: paint centres the cluster's
-// measured width on the central baseline). Blink adds no vertical
+// vertical advance (UprightVerticalAdvances) and is offset by its font's
+// vertical origin (GetVerticalTranslationsForGlyph; paint does not read the
+// x, half the glyph's advance width: it centres the cluster's measured width
+// on the central baseline). Blink adds no vertical
 // feature of its own: it sets the buffer direction (RangeContext::
 // HarfBuzzDirection, platform/fonts/shaping/harfbuzz_shaper.cc:250-260;
 // hb_buffer_set_direction, :341) and hands the description's features to
@@ -449,39 +681,39 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 	face := func(fontPath string) harfBuzzFace {
 		return fontPlatformData{fontPath: fontPath, size: fontSize}.GetHarfBuzzFace()
 	}
-	// glyphOffsetY returns the function that gives a glyph of fontPath its
-	// offset down the line. HarfBuzz subtracts the glyph's vertical origin,
-	// minus this translation (HarfBuzzGetGlyphVerticalOrigin,
+	// glyphOffset returns the function that gives a glyph of fontPath its
+	// offset. HarfBuzz subtracts the glyph's vertical origin, minus this
+	// translation (HarfBuzzGetGlyphVerticalOrigin,
 	// platform/fonts/shaping/harfbuzz_face.cc:271-291 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), from its offset, which the
 	// shape result keeps with y down.
-	glyphOffsetY := func(f harfBuzzFace, vd openTypeVerticalData) func(Glyph) float64 {
+	glyphOffset := func(f harfBuzzFace, vd openTypeVerticalData) func(Glyph) (x, y float64) {
 		boundsY := f.glyphBoundsY(vd)
-		return func(g Glyph) float64 {
-			_, translationY := vd.GetVerticalTranslationsForGlyph(g, boundsY)
-			return -translationY
+		return func(g Glyph) (x, y float64) {
+			translationX, translationY := vd.GetVerticalTranslationsForGlyph(g, boundsY)
+			return translationX, -translationY
 		}
 	}
 	return glyphShaper{unopenedAdvance: func(fontPath string, _ rune) float64 {
 		return face(fontPath).VerticalData().AdvanceHeight(0)
-	}, notdefOffsetY: func(fontPath string) float64 {
+	}, notdefOffset: func(fontPath string) (x, y float64) {
 		f := face(fontPath)
-		return glyphOffsetY(f, f.VerticalData())(0)
-	}, shape: func(fontPath, text string, _ bool) ([]ShapeResultGlyph, bool) {
-		m := openFont(fontPath, fontSize)
-		if m.FontID < 0 {
-			return nil, false
+		return glyphOffset(f, f.VerticalData())(0)
+	}, shapeItem: func(fontPath string, params textshape.ShapingParams) ([]ShapeResultGlyph, bool) {
+		if params.Direction != textshape.BTT {
+			params.Direction = textshape.TTB
 		}
-		run, err := getLayout().ShapeText(textshape.ShapingParams{Text: SeparatorsAsSpaces(text), FontID: m.FontID, Direction: textshape.TTB, Features: features})
-		if err != nil {
+		glyphs, ok := shapeItem(fontPath, fontSize, features, params)
+		if !ok {
 			return nil, false
 		}
 		f := face(fontPath)
 		vd := f.VerticalData()
-		offsetY := glyphOffsetY(f, vd)
-		glyphs := make([]ShapeResultGlyph, len(run.Glyphs))
-		for i, g := range run.Glyphs {
-			glyphs[i] = ShapeResultGlyph{Glyph: g.GID, CharacterIndex: int(g.Cluster), Advance: vd.AdvanceHeight(Glyph(g.GID)), OffsetY: offsetY(Glyph(g.GID))}
+		offset := glyphOffset(f, vd)
+		for i := range glyphs {
+			g := &glyphs[i]
+			g.Advance = vd.AdvanceHeight(Glyph(g.Glyph))
+			g.OffsetX, g.OffsetY = offset(Glyph(g.Glyph))
 		}
 		return glyphs, true
 	}}
