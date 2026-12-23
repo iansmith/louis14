@@ -102,7 +102,7 @@ type InlineItem struct {
 	// endCollapsibleNewline says that the collapsible space ending a text
 	// item stands for white space holding a newline, which the segment break
 	// rules may still remove (InlineItem::IsEndCollapsibleNewline, Blink
-	// inline_item.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// inline/inline_item.h:244 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	endCollapsibleNewline bool
 
 	// BidiLevel is the resolved bidirectional embedding level (0 = LTR).
