@@ -1598,6 +1598,9 @@ func (s *Style) GetBorderWidth() BoxEdge {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 const initialBorderWidth = 3.0
 
+// mediumBorderWidth is the keyword medium as the longhands store it.
+var mediumBorderWidth = fmt.Sprintf("%gpx", initialBorderWidth)
+
 // borderWidth returns the used width of a border side: 0 when its style is
 // none or hidden (ComputedStyle::BorderWidth, core/style/computed_style.h:585-590
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), else the side's computed
@@ -2933,12 +2936,12 @@ func allShorthandCovers(prop string) bool {
 var absentPropertyInitialValues = map[string]string{
 	"border-bottom-left-radius":  "0px",
 	"border-bottom-right-radius": "0px",
-	"border-bottom-width":        "3px",
-	"border-left-width":          "3px",
-	"border-right-width":         "3px",
+	"border-bottom-width":        mediumBorderWidth,
+	"border-left-width":          mediumBorderWidth,
+	"border-right-width":         mediumBorderWidth,
 	"border-top-left-radius":     "0px",
 	"border-top-right-radius":    "0px",
-	"border-top-width":           "3px",
+	"border-top-width":           mediumBorderWidth,
 	"flex-grow":                  "0",
 	"flex-shrink":                "1",
 	"margin-bottom":              "0px",
@@ -2949,7 +2952,7 @@ var absentPropertyInitialValues = map[string]string{
 	"opacity":                    "1",
 	"order":                      "0",
 	"outline-offset":             "0px",
-	"outline-width":              "3px",
+	"outline-width":              mediumBorderWidth,
 	"padding-bottom":             "0px",
 	"padding-left":               "0px",
 	"padding-right":              "0px",
@@ -3381,7 +3384,7 @@ func expandOutlineShorthand(style *Style, value string) {
 	if !ok {
 		return
 	}
-	style.Set("outline-width", cmp.Or(width, "3px")) // medium
+	style.Set("outline-width", cmp.Or(width, mediumBorderWidth))
 	style.Set("outline-style", cmp.Or(outlineStyle, "none"))
 	style.Set("outline-color", cmp.Or(color, "auto")) // CSS UI 4 §4.4 initial value
 }
@@ -3692,7 +3695,7 @@ func (s *Style) GetColumnRuleWidth() float64 {
 		case "thin":
 			return 1
 		case "medium":
-			return 3
+			return initialBorderWidth
 		case "thick":
 			return 5
 		}
@@ -3750,7 +3753,7 @@ func (s *Style) GetOutlineWidth() float64 {
 		case "thin":
 			return 1
 		case "medium":
-			return 3
+			return initialBorderWidth
 		case "thick":
 			return 5
 		}
@@ -3758,7 +3761,7 @@ func (s *Style) GetOutlineWidth() float64 {
 			return ClampLineWidth(px)
 		}
 	}
-	return 3 // default medium = 3px
+	return initialBorderWidth
 }
 
 // ClampLineWidth rounds a computed line width to its used integer value:
@@ -3986,7 +3989,7 @@ func borderWidthKeyword(val string) (string, bool) {
 	case "thin":
 		return "1px", true
 	case "medium":
-		return "3px", true
+		return mediumBorderWidth, true
 	case "thick":
 		return "5px", true
 	}
@@ -4008,7 +4011,7 @@ func expandBorderSides(style *Style, value string, sides ...string) {
 	if !ok {
 		return
 	}
-	width = cmp.Or(width, "3px") // medium
+	width = cmp.Or(width, mediumBorderWidth)
 	lineStyle = cmp.Or(lineStyle, "none")
 	color = cmp.Or(color, "currentcolor")
 	for _, side := range sides {
@@ -4853,6 +4856,9 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 	if strings.EqualFold(colorStr, "currentcolor") {
 		return currentColor, true
 	}
+	if c, ok, isUnresolved := parseUnresolvedColorFunction(colorStr, currentColor); isUnresolved {
+		return c, ok
+	}
 	if c, ok := parseRelativeColor(colorStr, currentColor); ok {
 		return c, true
 	}
@@ -4864,7 +4870,7 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 	// late-resolution paths @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	lower := strings.ToLower(colorStr)
 	if strings.HasPrefix(lower, "color-mix(") && strings.HasSuffix(lower, ")") {
-		return parseColorMixWithCurrentColor(colorStr, currentColor)
+		return parseColorMixWithCurrentColor(resolveNestedColorFunctions(colorStr, currentColor), currentColor)
 	}
 	if strings.HasPrefix(lower, "contrast-color(") && strings.HasSuffix(lower, ")") {
 		inner := strings.TrimSpace(colorStr[len("contrast-color(") : len(colorStr)-1])
@@ -4885,7 +4891,224 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 		}
 		return ParseColorWithCurrentColor(operand, currentColor)
 	}
-	return ParseColor(colorStr)
+	return parseNonRelativeColor(colorStr)
+}
+
+// parseUnresolvedColorFunction parses value when it is an alpha(), or a
+// color-mix() that names no colour space, which mixes in the default one, oklab
+// (ColorInterpolationSpace, core/css/properties/css_parsing_utils.cc:2045-2056 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). isUnresolved reports whether it is
+// one of them, ok whether it is valid. Where Blink keeps a StyleColor::
+// UnresolvedColorFunction, louis14 resolves it against currentColor.
+func parseUnresolvedColorFunction(value string, currentColor Color) (c Color, ok, isUnresolved bool) {
+	// Without tokenizing every colour.
+	switch name, arguments, _ := strings.Cut(value, "("); asciiToLower(name) {
+	case "alpha":
+	case "color-mix":
+		if strings.HasPrefix(arguments, "in ") {
+			return Color{}, false, false
+		}
+	default:
+		return Color{}, false, false
+	}
+	stream := NewCSSParserTokenStream(value)
+	consume := peekUnresolvedColorFunction(stream)
+	if consume == nil {
+		return Color{}, false, false
+	}
+	guard := NewRestoringBlockGuard(stream)
+	stream.ConsumeWhitespace()
+	c, ok = consume(stream, currentColor)
+	if !ok || !guard.Release() || !stream.AtEnd() {
+		return Color{}, false, true
+	}
+	return c, true, true
+}
+
+// peekUnresolvedColorFunction returns what consumes the arguments of the
+// function at the head of the stream, nil when parseUnresolvedColorFunction
+// does not take it.
+func peekUnresolvedColorFunction(stream *CSSParserTokenStream) func(*CSSParserTokenStream, Color) (Color, bool) {
+	if stream.Peek().GetType() != FunctionToken {
+		return nil
+	}
+	switch asciiToLower(stream.Peek().Value()) {
+	case "alpha":
+		return consumeRelativeAlphaFunction
+	case "color-mix":
+		defer stream.Restore(stream.Save())
+		stream.index++
+		stream.ConsumeWhitespace()
+		if !ConsumeIfIdent(stream, "in") {
+			return consumeColorMixFunction
+		}
+	}
+	return nil
+}
+
+// resolveNestedColorFunctions replaces the functions in value, a color-mix(),
+// that parseUnresolvedColorFunction takes by the colour they are, an invalid
+// one by transparent as parseColorMixWithCurrentColor does, which would not
+// resolve a currentcolor in them.
+func resolveNestedColorFunctions(value string, currentColor Color) string {
+	if strings.Count(value, "(") == 1 {
+		return value // nothing is nested
+	}
+	stream := NewCSSParserTokenStream(value)
+	var resolved strings.Builder
+	copied := 0
+	for !stream.Peek().IsEOF() {
+		if peekUnresolvedColorFunction(stream) == nil {
+			stream.index++
+			continue
+		}
+		resolved.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
+		c, _ := consumeColor(stream, currentColor)
+		resolved.WriteString(" " + formatColorAsRGBA(c) + " ")
+		copied = stream.Offset()
+	}
+	resolved.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
+	return resolved.String()
+}
+
+// consumeColor consumes the token or the function at the head of the stream
+// and reports whether it is a colour (css_parsing_utils::ConsumeColor,
+// core/css/properties/css_parsing_utils.cc:2420 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, which consumes nothing else).
+func consumeColor(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
+	return ParseColorWithCurrentColor(consumeComponentText(stream), currentColor)
+}
+
+// consumeRelativeAlphaFunction consumes the arguments of an alpha(): the origin
+// colour with another alpha. It mirrors
+// ColorFunctionParser::ConsumeRelativeAlphaFunction
+// (core/css/properties/css_color_function_parser.cc:690-734 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), which requires the alpha as
+// Chrome 158 does, unlike :737-781 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// and StyleColor::UnresolvedAlphaColor::Resolve (core/css/style_color.cc:250-280
+// @ feb46ee8).
+func consumeRelativeAlphaFunction(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
+	if !ConsumeIfIdent(stream, "from") {
+		return Color{}, false
+	}
+	origin, ok := consumeColor(stream, currentColor)
+	if !ok || !ConsumeSlashIncludingWhitespace(stream) {
+		return Color{}, false
+	}
+	// The keyword alpha is the origin's, also inside a math function.
+	first, copied := stream.index, stream.LookAheadOffset()
+	stream.SkipUntilPeekedTypeIs()
+	var alpha strings.Builder
+	for _, token := range stream.tokens[first:stream.index] {
+		if AtIdent(token, "alpha") {
+			alpha.WriteString(stream.StringRangeAt(copied, token.start-copied))
+			fmt.Fprintf(&alpha, " %g ", origin.A)
+			copied = token.end
+		}
+	}
+	alpha.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
+	origin.A, ok = parseAlphaChannel(alpha.String(), origin.A)
+	return origin, ok
+}
+
+// parseAlphaChannel parses the alpha of a colour function, clamped to [0, 1]
+// (ColorFunctionParser::ConsumeAlpha,
+// core/css/properties/css_color_function_parser.cc:277-315 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). none is 0: Color has no missing
+// components. Math that louis14 cannot evaluate is fallback.
+func parseAlphaChannel(value string, fallback float64) (alpha float64, ok bool) {
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	alpha = fallback
+	if number := ConsumeNumber(stream, ValueRangeAll); number != nil {
+		alpha = number.ComputeValueInCanonicalUnit(initialConversionData())
+	} else if percentage := ConsumePercent(stream, ValueRangeAll); percentage != nil {
+		alpha = percentage.ComputeValueInCanonicalUnit(initialConversionData()) / 100
+	} else if ConsumeIfIdent(stream, "none") {
+		alpha = 0
+	} else if !startsMathFunction(strings.TrimSpace(value)) || !consumeUnportedMath(stream) {
+		return 0, false
+	}
+	return colorClamp01(clampDouble(alpha)), stream.AtEnd()
+}
+
+// consumeColorMixFunction consumes the arguments of a color-mix() that names no
+// colour space: css_parsing_utils::ConsumeColorMixFunction
+// (core/css/properties/css_parsing_utils.cc:2213-2268 @
+// feb46ee808abee961e9321277b70b55697d3f8ad),
+// CSSColorMixValue::NormalizePercentages (core/css/css_color_mix_value.cc:22-59
+// @ feb46ee8) and Color::FromColorMix, which mixes premultiplied colours
+// (platform/graphics/color.cc:295-307 and :520-560 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeColorMixFunction(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
+	c1, p1, ok := consumeColorMixItem(stream, currentColor)
+	if !ok || !ConsumeCommaIncludingWhitespace(stream) {
+		return Color{}, false
+	}
+	c2, p2, ok := consumeColorMixItem(stream, currentColor)
+	if !ok {
+		return Color{}, false
+	}
+	switch {
+	case p1 < 0 && p2 < 0:
+		p1, p2 = 0.5, 0.5
+	case p1 < 0:
+		p1 = 1 - p2
+	case p2 < 0:
+		p2 = 1 - p1
+	}
+	alphaMultiplier := math.Min(p1+p2, 1)
+	if alphaMultiplier == 0 {
+		p1, p2 = 0.5, 0.5
+	}
+	// What each colour weighs, its alpha premultiplied.
+	w1, w2 := c1.A*p1/(p1+p2), c2.A*p2/(p1+p2)
+	alpha := w1 + w2
+	if alpha == 0 {
+		return Color{}, true
+	}
+	l1, a1, b1 := srgbToOKLab(float64(c1.R)/255, float64(c1.G)/255, float64(c1.B)/255)
+	l2, a2, b2 := srgbToOKLab(float64(c2.R)/255, float64(c2.G)/255, float64(c2.B)/255)
+	r, g, b := linearSRGBToSRGBClamped(oklabToLinearSRGB((l1*w1+l2*w2)/alpha, (a1*w1+a2*w2)/alpha, (b1*w1+b2*w2)/alpha))
+	return Color{
+		R: uint8(math.Round(r * 255)),
+		G: uint8(math.Round(g * 255)),
+		B: uint8(math.Round(b * 255)),
+		A: alpha * alphaMultiplier,
+	}, true
+}
+
+// consumeColorMixItem consumes an argument of color-mix(), <color> &&
+// <percentage [0,100]>? (css_parsing_utils.cc:2182-2210 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), with the percentage of
+// consumeColorMixPercentage.
+func consumeColorMixItem(stream *CSSParserTokenStream, currentColor Color) (c Color, percentage float64, ok bool) {
+	start := stream.Save()
+	if percentage, ok = consumeColorMixPercentage(stream); !ok {
+		return Color{}, 0, false
+	}
+	percentageFirst := stream.Save() != start
+	if c, ok = consumeColor(stream, currentColor); ok && !percentageFirst {
+		percentage, ok = consumeColorMixPercentage(stream)
+	}
+	return c, percentage, ok
+}
+
+// consumeColorMixPercentage consumes the percentage at the head of the stream,
+// if any, as a fraction: -1 when there is none or louis14 cannot evaluate it.
+// Only a literal is invalid outside [0, 1]; math is clamped.
+func consumeColorMixPercentage(stream *CSSParserTokenStream) (fraction float64, ok bool) {
+	percentage := ConsumePercent(stream, ValueRangeAll)
+	if percentage == nil {
+		if startsMathFunction(stream.Peek().Value() + "(") {
+			consumeUnportedMath(stream)
+		}
+		return -1, true
+	}
+	fraction = clampDouble(percentage.ComputeValueInCanonicalUnit(initialConversionData())) / 100
+	clamped := colorClamp01(fraction)
+	_, isLiteral := percentage.(*CSSNumericLiteralValue)
+	return clamped, !isLiteral || fraction == clamped
 }
 
 // parseRelativeColor attempts to parse a CSS Color 5 §4 relative-color form
@@ -4980,12 +5203,8 @@ func findTopLevelSpace(s string) int {
 // substituting component identifiers with concrete numbers and forwarding to
 // ParseColor.
 func resolveRelativeComponents(funcName, space, baseStr, components string, currentColor Color) (Color, bool) {
-	var base Color
-	if strings.EqualFold(baseStr, "currentcolor") {
-		base = currentColor
-	} else if c, ok := ParseColor(baseStr); ok {
-		base = c
-	} else {
+	base, ok := ParseColorWithCurrentColor(baseStr, currentColor)
+	if !ok {
 		return Color{}, false
 	}
 
@@ -5380,9 +5599,8 @@ func contrastColorFor(base Color) Color {
 func ParseColor(colorStr string) (Color, bool) {
 	colorStr = strings.TrimSpace(colorStr)
 
-	// Reject quoted values — CSS color values are never strings
-	if strings.HasPrefix(colorStr, "'") || strings.HasPrefix(colorStr, "\"") {
-		return Color{}, false
+	if c, ok, isUnresolved := parseUnresolvedColorFunction(colorStr, Color{}); isUnresolved {
+		return c, ok
 	}
 
 	// CSS Color 5 §4 relative-color form `<func>(from <base> ...)`. Only
@@ -5391,6 +5609,18 @@ func ParseColor(colorStr string) (Color, bool) {
 	// paint_layer.go via ParseColorWithCurrentColor.
 	if c, ok := parseRelativeColor(colorStr, Color{}); ok {
 		return c, true
+	}
+	return parseNonRelativeColor(colorStr)
+}
+
+// parseNonRelativeColor is ParseColor for a trimmed value that
+// parseRelativeColor and parseUnresolvedColorFunction do not take. Its callers
+// have tried them, and trying them again at every level of a nested colour
+// would take exponential time.
+func parseNonRelativeColor(colorStr string) (Color, bool) {
+	// Reject quoted values — CSS color values are never strings
+	if strings.HasPrefix(colorStr, "'") || strings.HasPrefix(colorStr, "\"") {
+		return Color{}, false
 	}
 
 	colorStr = strings.ToLower(colorStr)
@@ -5663,8 +5893,18 @@ func ParseColor(colorStr string) (Color, bool) {
 	if color, ok := systemColors[colorStr]; ok {
 		return color, true
 	}
-	if colorStr == "-webkit-focus-ring-color" {
+	// The keywords of ResolveQuirkOrLinkOrFocusRingColor
+	// (core/css/resolver/style_builder_converter.cc:170-184 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; core/css/css_value_keywords.json5:
+	// 228-229 @ same SHA and @ feb46ee808abee961e9321277b70b55697d3f8ad). Every
+	// link is unvisited.
+	switch colorStr {
+	case "-webkit-focus-ring-color":
 		return focusRingColor, true
+	case "-webkit-link":
+		return systemColors["linktext"], true
+	case "-webkit-activelink":
+		return systemColors["activetext"], true
 	}
 	return Color{}, false
 }
