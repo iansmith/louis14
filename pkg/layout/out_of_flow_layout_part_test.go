@@ -586,7 +586,8 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 
 		// Fit-content takes the margins off the available size, auto ones
 		// being zero (ResolveInlineLengthInternal's kFitContent,
-		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+		// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
 		{"margins, justify-self start", wide("margin:0 20px;justify-self:start"), fragRect{20, 0, 160, 100}},
 		{"margins, justify-self center", wide("margin:0 20px;justify-self:center"), fragRect{20, 0, 160, 100}},
 		{"margins, fit-content width", wide("margin:0 20px;width:fit-content"), fragRect{20, 0, 160, 100}},
@@ -602,7 +603,9 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		// LayoutBox::DefaultIntrinsicContentInlineSize gives it the theme
 		// part's size (layout_box.cc:1339-1385) and AdjustCheckboxStyle
 		// removes its border and padding (layout_theme.cc:522-532), both @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; layout_box.cc:1248-1294 and
+		// layout_theme.cc:527-537 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad.
 		{"checkbox normal", checkbox(""), fragRect{0, 0, 200, 100}},
 		{"checkbox align-self start", checkbox("align-self:start"), fragRect{0, 0, 200, 13}},
 		{"checkbox align-self center", checkbox("align-self:center"), fragRect{0, 43.5, 200, 13}},
@@ -644,7 +647,8 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		// A form control's stretched size stays within its min and max, which
 		// ComputeOofInlineDimensions and ComputeOofBlockDimensions apply to
 		// the auto size (absolute_utils.cc:619-753, :755-874 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :622-757,
+		// :759-878 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 		{"checkbox max-width", checkbox("max-width:60px"), fragRect{0, 0, 60, 100}},
 		{"checkbox percentage max-height", checkbox("max-height:40%"), fragRect{0, 0, 200, 40}},
 		{"checkbox min-width", checkbox("min-width:250px"), fragRect{0, 0, 250, 100}},
@@ -676,8 +680,10 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 // absolute_utils.cc:619-753 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :622-757 @ feb46ee808abee961e9321277b70b55697d3f8ad, passing
 // Length::MinIntrinsic() to ComputeMinMaxInlineSizes, length_utils.cc:758-800
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each box has aspect-ratio 1/10
-// in a 200x100 containing block, so a stretched height transfers a 10px width.
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :760-802 @ feb46ee808abee961e9321277b70b55697d3f8ad). Each box has
+// aspect-ratio 1/10 in a 200x100 containing block, so a stretched height
+// transfers a 10px width.
 func TestOOFAspectRatioAutomaticMinimum(t *testing.T) {
 	box := func(style, content string) string {
 		return `<div id=a style="position:absolute;aspect-ratio:1/10;` + style + `">` + content + `</div>`

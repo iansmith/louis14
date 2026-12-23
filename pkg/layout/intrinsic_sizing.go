@@ -143,7 +143,8 @@ func compressesAsReplaced(node *html.Node) bool {
 // :1248-1338 @ feb46ee808abee961e9321277b70b55697d3f8ad). Blink's theme
 // resets the control's border and padding
 // (LayoutTheme::AdjustCheckboxStyle and AdjustRadioStyle,
-// layout_theme.cc:522-545 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so its
+// layout_theme.cc:522-544 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :527-564 @ feb46ee808abee961e9321277b70b55697d3f8ad), so its
 // border box is the theme part. louis14 paints the control with a user-agent
 // border, so the natural content size is what that border and any padding
 // leave of it.

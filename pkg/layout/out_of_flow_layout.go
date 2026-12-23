@@ -522,8 +522,9 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 	// stretches; auto margins are zero for this step (CSS 2.1 §10.3.7), as
 	// ResolveMargins has them (ResolveInlineLengthInternal's kStretch and
 	// kFitContent, length_utils.cc:46-69, :117-147, and
-	// ResolveBlockLengthInternal's kStretch, :178-199 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// ResolveBlockLengthInternal's kStretch, :178-199; all three at the same
+	// lines @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+	// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	availInline := max(childBPInline, imcb.InlineSize()-childMargins.InlineSum())
 	availBlock := cbBlock
 	if cbBlock != Indefinite {
@@ -584,7 +585,8 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		// A stretched inline size gives way when may_apply_aspect_ratio
 		// holds, or to a size keyword (ComputeOofInlineDimensions,
 		// absolute_utils.cc:619-753 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :622-757 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if mayTransferAspectRatioToInline(logicalBlockSizeValue(childStyle, childWDM), own) ||
 			hasSizeKeyword(childStyle, logicalInlineSizeProperty(childWDM)) {
 			*fixInline = false
@@ -601,10 +603,14 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 			}
 		}
 		// An implicitly stretched block size is left to the ratio too
-		// (CanComputeBlockSizeWithoutLayout, :427-453), and fits its content
+		// (CanComputeBlockSizeWithoutLayout, absolute_utils.cc:427-452 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :429-454 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), and fits its content
 		// where the ratio may apply (may_apply_aspect_ratio,
-		// ComputeBlockSizeForFragmentInternal, length_utils.cc:830-843),
-		// which ComputeReplacedSize reads from the auto behavior.
+		// ComputeBlockSizeForFragmentInternal, length_utils.cc:825-843 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :827-845 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), which ComputeReplacedSize reads
+		// from the auto behavior.
 		if own.BlockAutoBehavior == AutoSizeBehaviorStretchImplicit {
 			*fixBlock = false
 			setOwnBlockAutoBehavior(AutoSizeBehaviorFitContent)
