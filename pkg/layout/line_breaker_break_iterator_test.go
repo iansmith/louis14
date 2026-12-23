@@ -260,3 +260,59 @@ func TestLineBreakerMinContentOfGluedBreakAll(t *testing.T) {
 		t.Errorf("min-content %v, want 40", m.Width)
 	}
 }
+
+// Every result records the index of its item, so that a line can go back to
+// it (LineBreaker::AddItem, core/layout/inline/line_breaker.cc:575-593 @
+// a9f50e52, :582-597 @ feb46ee8).
+func TestResultsRecordTheirItemIndex(t *testing.T) {
+	styles := map[*html.Node]*css.Style{}
+	styled := func(tag, content string, props ...string) *html.Node {
+		n := makeNode(tag, makeTextNode(content))
+		styles[n] = makeStyle(append(props, "font-size", "10px")...)
+		return n
+	}
+	rt := styled("rt", "h", "display", "ruby-text")
+	ruby := styled("ruby", "g", "display", "ruby")
+	ruby.Children = append(ruby.Children, rt)
+	rt.Parent = ruby
+	p := styled("p", "f", "display", "block")
+	split := styled("b", "e", "display", "inline")
+	split.Children = append(split.Children, p)
+	p.Parent = split
+	br := makeNode("br")
+	styles[br] = makeStyle("display", "inline")
+	div := makeNode("div", makeTextNode("a\t"),
+		styled("b", " b", "display", "inline"),
+		styled("i", "c", "display", "inline-block"),
+		styled("i", "d", "display", "block", "float", "left"),
+		styled("i", "e", "display", "block", "position", "absolute"),
+		ruby, br, split,
+		makeTextNode("j"))
+	styles[div] = makeStyle("display", "block", "font-size", "10px", "white-space", "pre-wrap")
+
+	ctx := testContext()
+	ctx.FontConfig = text.DefaultFontConfig()
+	data := CollectInlines(buildTestTree(div, styles))
+	seen := map[InlineItemType]bool{}
+	for _, mode := range []LineBreakerMode{LineBreakerContent, LineBreakerMinContent, LineBreakerMaxContent} {
+		lb := NewLineBreaker(data, ctx, ConstraintSpace{
+			AvailableSize:    oldLogicalToGeom(LogicalSize{InlineSize: 200, BlockSize: Indefinite}),
+			WritingDirection: WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR},
+		}, ctx.FontConfig, mode)
+		var line LineInfo
+		for lb.NextLine(&line) {
+			for _, r := range line.Results {
+				seen[r.Item.Type] = true
+				if data.Items[r.ItemIndex] != r.Item {
+					t.Errorf("mode %v: result of item type %v has index %d, of another item", mode, r.Item.Type, r.ItemIndex)
+				}
+			}
+		}
+	}
+	for _, want := range []InlineItemType{InlineItemText, InlineItemOpenTag, InlineItemCloseTag, InlineItemAtomicInline,
+		InlineItemFloat, InlineItemControl, InlineItemOutOfFlow, InlineItemOpenRubyColumn, InlineItemBlockInInline} {
+		if !seen[want] {
+			t.Errorf("no result of item type %v", want)
+		}
+	}
+}

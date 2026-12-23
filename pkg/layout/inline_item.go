@@ -5,7 +5,6 @@ import (
 	"louis14/pkg/html"
 	textpkg "louis14/pkg/text"
 	"strings"
-	"unicode"
 	"unicode/utf8"
 )
 
@@ -24,7 +23,8 @@ const (
 	InlineItemAtomicInline
 	// InlineItemFloat is a float within inline content.
 	InlineItemFloat
-	// InlineItemControl is a control character (forced line break, tab).
+	// InlineItemControl is a control character: a forced line break or the
+	// break opportunity of a <wbr> (InlineItem.TextType tells which).
 	InlineItemControl
 	// InlineItemOutOfFlow is an absolutely or fixed positioned element
 	// within inline content. It is not part of the normal flow but its
@@ -60,12 +60,27 @@ const (
 	InlineItemBlockInInline
 )
 
+// TextItemType tells control items apart. Ported from Blink's TextItemType
+// (inline/text_item_type.h:11-30 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type TextItemType int
+
+const (
+	// TextItemNormal is any item that is not a control character.
+	TextItemNormal TextItemType = iota
+	// TextItemForcedLineBreak is a preserved newline or a <br>.
+	TextItemForcedLineBreak
+	// TextItemFlowControl is another control: a <wbr>'s zero-width space.
+	TextItemFlowControl
+)
+
 // InlineItem is a segment of inline content within a formatting context.
 // Items reference ranges within InlineItemsData.TextContent.
 //
 // Ported from Blink's InlineItem (inline_item.h).
 type InlineItem struct {
 	Type InlineItemType
+	// TextType is the kind of control an InlineItemControl is.
+	TextType TextItemType
 
 	// StartOffset and EndOffset are byte offsets into TextContent.
 	StartOffset int
@@ -114,6 +129,29 @@ type InlineItem struct {
 	// null via Parent() (:4324-4328, :4398-4400). Set at collection time;
 	// the flat item list loses the layout-tree parent chain.
 	inAnonymousInline bool
+
+	// bidiControlAfter is set when the builder wrote a bidi control right
+	// after the item (appendOpaque). In Blink the control is an item of its own
+	// (InlineItem::kBidiControl, core/layout/inline/inline_item.h:43 @
+	// a9f50e52); StripBidiControls, which removes it here, sets it.
+	bidiControlAfter bool
+
+	// bidiControlOnLine is set when bidi controls follow the item's result on
+	// Blink's line, and bidiControlLevel is the lowest of their levels
+	// (setBidiControlLevels).
+	bidiControlOnLine bool
+	bidiControlLevel  int
+
+	// bidiControlNext is set when the next character after the item in Blink's
+	// text is a bidi control that is an item of its own there, right after the
+	// item or after others without characters. StripBidiControls sets it.
+	bidiControlNext bool
+
+	// collapsedTextAfter is set when a text whose characters all collapsed
+	// away comes right after the item. In Blink it is an item of its own,
+	// without characters (HandleEmptyText, core/layout/inline/
+	// line_breaker.cc:2034 @ a9f50e52, :2075 @ feb46ee8).
+	collapsedTextAfter bool
 }
 
 // Direction is the item's resolved bidi direction, from its BidiLevel.
@@ -252,7 +290,7 @@ func CollectInlines(node *LayoutInputNode) *InlineItemsData {
 	var b strings.Builder
 	data.enterBlock(&b, node.Style())
 	collectInlinesRecursive(node, data, &b, true, nil)
-	data.exitBidiContext(&b, nil) // Blink's ExitBlock: Exit(nullptr)
+	data.exitBlock(&b)
 	data.opaqueToCollapsing = nil // collection-only
 	data.bidiContext = nil
 	data.TextContent = b.String()
@@ -352,7 +390,7 @@ func collectInlinesRecursive(
 				continue
 			}
 			if !data.IsTextCombine {
-				data.appendForcedBreak(text, child.DOMNode, childStyle)
+				data.appendForcedBreakCollapseWhitespace(text, child.DOMNode, childStyle)
 				continue
 			}
 			// Combined text ignores a forced break: the <br> is set as a
@@ -361,6 +399,24 @@ func collectInlinesRecursive(
 			start := text.Len()
 			text.WriteByte(' ')
 			data.Items = append(data.Items, &InlineItem{Type: InlineItemText, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: node.Style()})
+			continue
+		}
+
+		// A <wbr> is a LayoutText too: a break opportunity, or a character
+		// of combined text (InlineItemsBuilder::AppendText, core/layout/
+		// inline/inline_items_builder.cc:610-622 @ a9f50e52, :613-625 @
+		// feb46ee8).
+		if child.DOMNode != nil && child.DOMNode.TagName == "wbr" {
+			itemType, textType := InlineItemControl, TextItemFlowControl
+			start := text.Len()
+			if data.IsTextCombine {
+				itemType, textType = InlineItemText, TextItemNormal
+				childStyle = node.Style()
+				text.WriteRune(zeroWidthSpace)
+			} else {
+				data.appendOpaque(text, zeroWidthSpace)
+			}
+			data.Items = append(data.Items, &InlineItem{Type: itemType, TextType: textType, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: childStyle})
 			continue
 		}
 
@@ -397,7 +453,7 @@ func collectInlinesRecursive(
 			(display == css.DisplayInlineListItem && !childStyle.IsInlineBoxListItem()) {
 			// Atomic inline — represented as U+FFFC.
 			offset := text.Len()
-			text.WriteRune('\uFFFC')
+			text.WriteRune(objectReplacementCharacter)
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemAtomicInline,
 				StartOffset: offset,
@@ -416,7 +472,7 @@ func collectInlinesRecursive(
 		// inline-level when inline.
 		if html.IsReplacedOrFormControl(child.DOMNode) {
 			offset := text.Len()
-			text.WriteRune('\uFFFC')
+			text.WriteRune(objectReplacementCharacter)
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemAtomicInline,
 				StartOffset: offset,
@@ -438,7 +494,7 @@ func collectInlinesRecursive(
 			childWDM := NewWritingDirectionMode(childStyle)
 			if childWDM.IsOrthogonalTo(parentWDM) {
 				offset := text.Len()
-				text.WriteRune('\uFFFC')
+				text.WriteRune(objectReplacementCharacter)
 				data.Items = append(data.Items, &InlineItem{
 					Type:        InlineItemAtomicInline,
 					StartOffset: offset,
@@ -614,7 +670,7 @@ func lastNonEmptyItemIsBlockInInline(data *InlineItemsData) bool {
 func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *strings.Builder) {
 	removeTrailingCollapsibleSpace(data, text)
 	offset := text.Len()
-	text.WriteRune('\uFFFC')
+	text.WriteRune(objectReplacementCharacter)
 	data.Items = append(data.Items, &InlineItem{
 		Type:        InlineItemBlockInInline,
 		StartOffset: offset,
@@ -624,19 +680,24 @@ func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *
 	})
 }
 
-// appendOpaque writes a bidi control the builder injects and records it as
-// opaque to whitespace collapsing, like Blink's AppendOpaque kBidiControl
-// items (core/layout/inline/inline_items_builder.cc:1356-1370 @
+// zeroWidthSpace is the text of a <wbr>.
+const zeroWidthSpace = '\u200B'
+
+// appendOpaque writes a control the builder injects, a bidi control or a
+// <wbr>'s zero-width space, and records it as opaque to whitespace
+// collapsing, like Blink's AppendOpaque items (core/layout/inline/
+// inline_items_builder.cc:1356-1370 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (data *InlineItemsData) appendOpaque(text *strings.Builder, r rune) {
 	data.opaqueToCollapsing = append(data.opaqueToCollapsing, text.Len())
 	text.WriteRune(r)
 }
 
-// lastNonEmptyItem returns the last item with text content, or nil.
+// lastNonEmptyItem returns the last item with text content that is not opaque
+// to whitespace collapsing, or nil.
 func lastNonEmptyItem(data *InlineItemsData) *InlineItem {
 	for i := len(data.Items) - 1; i >= 0; i-- {
-		if item := data.Items[i]; item.StartOffset != item.EndOffset {
+		if item := data.Items[i]; item.StartOffset != item.EndOffset && item.TextType != TextItemFlowControl {
 			return item
 		}
 	}
@@ -707,7 +768,7 @@ func removeTrailingCollapsibleSpace(data *InlineItemsData, text *strings.Builder
 func isAllVerticalScript(content string) bool {
 	sawVerticalScript := false
 	for _, r := range content {
-		if r == ' ' || r == '\t' || r == '\n' || r == '\r' {
+		if textpkg.IsCollapsibleSpace(r) {
 			continue
 		}
 		if !textpkg.IsVerticalScriptCharacter(r) {
@@ -866,6 +927,19 @@ func collectTextNode(
 			}
 		}
 	} else {
+		// A node of only ASCII white space is one collapsible space, its
+		// form feeds and vertical tabs included. Blink makes no LayoutText
+		// for most such text (Text::TextLayoutObjectIsNeeded,
+		// core/dom/text.cc:294-323 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a form feed in it
+		// is not content; louis14 keeps the node and cannot tell here
+		// which of it Blink keeps (after inline content that does not end
+		// in white space, where Blink would shape the form feed). Where
+		// breaks are preserved Blink always makes the LayoutText.
+		if !preserveNewlines && containsOnlyWhitespaceOrEmpty(content) {
+			content = " "
+		}
+
 		// Collapse whitespace per CSS 2.1 §16.6.1.
 		// - Sequences of spaces/tabs collapse to a single space.
 		// - Newlines collapse to a space (unless preserve-newlines).
@@ -894,13 +968,13 @@ func collectTextNode(
 						Style:       parentStyle,
 					})
 				}
-				data.appendForcedBreak(text, node, parentStyle)
+				data.appendForcedBreakCollapseWhitespace(text, node, parentStyle)
 				startOffset = text.Len()
 				prevSpace = false
 				continue
 			}
 
-			if r != '\u00A0' && unicode.IsSpace(r) {
+			if textpkg.IsCollapsibleSpace(r) {
 				if !prevSpace {
 					text.WriteRune(' ')
 					prevSpace = true
@@ -922,8 +996,20 @@ func collectTextNode(
 			Node:        node,
 			Style:       parentStyle,
 		})
+	} else if n := len(data.Items); n > 0 && content != "" {
+		data.Items[n-1].collapsedTextAfter = true
 	}
 }
+
+const (
+	// objectReplacementCharacter stands for an atomic inline in the text.
+	objectReplacementCharacter = '\uFFFC'
+	// The bidi controls LRI, RLI, FSI and PDI.
+	leftToRightIsolate    = '\u2066'
+	rightToLeftIsolate    = '\u2067'
+	firstStrongIsolate    = '\u2068'
+	popDirectionalIsolate = '\u2069'
+)
 
 // bidiControls returns the controls that open and close a box's bidi
 // contexts for its unicode-bidi and direction, outermost first, per the CSS
@@ -949,9 +1035,9 @@ func bidiControls(style *css.Style) []bidiContext {
 		}
 		return ltr
 	}
-	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'} // LRO/RLO … PDF
-	isolate := bidiContext{enter: pick('\u2066', '\u2067'), exit: '\u2069'}  // LRI/RLI … PDI
-	firstStrong := bidiContext{enter: '\u2068', exit: '\u2069'}              // FSI … PDI
+	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'}                                 // LRO/RLO … PDF
+	isolate := bidiContext{enter: pick(leftToRightIsolate, rightToLeftIsolate), exit: popDirectionalIsolate} // LRI/RLI … PDI
+	firstStrong := bidiContext{enter: firstStrongIsolate, exit: popDirectionalIsolate}                       // FSI … PDI
 	switch v {
 	case "plaintext":
 		return []bidiContext{firstStrong}
@@ -994,6 +1080,14 @@ func (data *InlineItemsData) enterBlock(text *strings.Builder, style *css.Style)
 	}
 }
 
+// exitBlock closes the block container: its bidi context, then the collapsible
+// space that ends its text (InlineItemsBuilder::ExitBlock, core/layout/inline/
+// inline_items_builder.cc:1639-1646 @ a9f50e52, :1635-1642 @ feb46ee8).
+func (data *InlineItemsData) exitBlock(text *strings.Builder) {
+	data.exitBidiContext(text, nil)
+	removeTrailingCollapsibleSpace(data, text)
+}
+
 // enterBidiContext writes enter and pushes its context (Blink's
 // InlineItemsBuilder::EnterBidiContext, inline_items_builder.cc:1471-1479).
 func (data *InlineItemsData) enterBidiContext(text *strings.Builder, node *LayoutInputNode, enter, exit rune) {
@@ -1022,10 +1116,19 @@ func (data *InlineItemsData) appendForcedBreak(text *strings.Builder, node *html
 	}
 	start := text.Len()
 	text.WriteByte('\n')
-	data.Items = append(data.Items, &InlineItem{Type: InlineItemControl, StartOffset: start, EndOffset: text.Len(), Node: node, Style: style})
+	data.Items = append(data.Items, &InlineItem{Type: InlineItemControl, TextType: TextItemForcedLineBreak, StartOffset: start, EndOffset: text.Len(), Node: node, Style: style})
 	for _, c := range data.bidiContext {
 		data.appendOpaque(text, c.enter)
 	}
+}
+
+// appendForcedBreakCollapseWhitespace appends a forced line break after
+// removing the collapsible space before it (InlineItemsBuilder::
+// AppendForcedBreakCollapseWhitespace, core/layout/inline/
+// inline_items_builder.cc:1218-1225 @ a9f50e52, :1223-1230 @ feb46ee8).
+func (data *InlineItemsData) appendForcedBreakCollapseWhitespace(text *strings.Builder, node *html.Node, style *css.Style) {
+	removeTrailingCollapsibleSpace(data, text)
+	data.appendForcedBreak(text, node, style)
 }
 
 // IsReplacedElement returns true for elements that are replaced

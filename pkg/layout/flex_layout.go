@@ -1475,13 +1475,13 @@ func buildFlexChildren(node *LayoutInputNode, parentStyle *css.Style) []*LayoutI
 		// Drop whitespace-only runs per CSS Flexbox §4: "A sequence of child
 		// text content that contains only white space (i.e., characters that
 		// can be affected by the white-space property) is not rendered."
-		// Only CSS-collapsible whitespace (U+0020 space, U+0009 tab,
-		// U+000A LF, U+000D CR) is dropped. Non-breaking space (U+00A0)
-		// is NOT collapsible and must create an anonymous flex item.
+		// Only ASCII white space is dropped (containsOnlyWhitespaceOrEmpty).
+		// A no-break space (U+00A0) or U+3000 is content and must create
+		// an anonymous flex item.
 		hasContent := false
 		for _, n := range textRun {
 			if n.IsText() {
-				if !isCSSWhitespaceOnly(n.TextContent()) {
+				if !containsOnlyWhitespaceOrEmpty(n.TextContent()) {
 					hasContent = true
 					break
 				}
@@ -1545,21 +1545,6 @@ func buildFlexChildren(node *LayoutInputNode, parentStyle *css.Style) []*LayoutI
 // buildFlexChildList wraps the standalone buildFlexChildren for the algorithm.
 func (fla *FlexLayoutAlgorithm) buildFlexChildList() []*LayoutInputNode {
 	return buildFlexChildren(fla.node, fla.style)
-}
-
-// isCSSWhitespaceOnly returns true if s contains only CSS-collapsible whitespace
-// characters (space U+0020, tab U+0009, LF U+000A, CR U+000D). Non-breaking
-// space (U+00A0) and other Unicode spaces are NOT CSS-collapsible.
-func isCSSWhitespaceOnly(s string) bool {
-	for _, r := range s {
-		switch r {
-		case ' ', '\t', '\n', '\r':
-			continue
-		default:
-			return false
-		}
-	}
-	return true
 }
 
 // collectItems walks node.Children() and returns flex items (skipping OOF and display:none).

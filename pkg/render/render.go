@@ -4549,7 +4549,7 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 	r.drawTextRuns(r.dc, text, fontID, x, math.Round(y), in)
 }
 
-// drawTextRuns draws text on dc with its baseline origin at (x, y), each of
+// drawTextRuns draws content on dc with its baseline origin at (x, y), each of
 // its runs in the run's own font (fontRuns), one after the other. Mirrors
 // Font::DrawText handing the fragment's shape result to
 // ShapeResultBloberizer::FillGlyphsNG, which adds each glyph with its run's
@@ -4558,8 +4558,9 @@ func (r *Renderer) drawTextStr(text string, fontID int32, x, y float64, in fontF
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 has the rasterizer
 // shape each run's text again in the run's font: mazarin draws a string in
 // one font, not a list of glyphs.
-func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID int32, x, y float64, in fontFeatureInputs) {
-	draw := func(text string, fontID int32, x float64) {
+func (r *Renderer) drawTextRuns(dc textshape.DrawContext, content string, fontID int32, x, y float64, in fontFeatureInputs) {
+	draw := func(run string, fontID int32, x float64) {
+		run = text.SeparatorsAsSpaces(run)
 		if skewX := r.syntheticItalicSkewX(fontID, in.layer); skewX != 0 {
 			// The glyphs are slanted about the baseline, where the pen
 			// runs, so each glyph's origin stays where it is.
@@ -4568,18 +4569,18 @@ func (r *Renderer) drawTextRuns(dc textshape.DrawContext, text string, fontID in
 			dc.MultiplyMatrix(1, 0, skewX, 1, -skewX*y+slantedPenOffset(dc), 0)
 		}
 		if features := r.shapeFeatures(fontID, in); len(features) > 0 {
-			dc.DrawTextWithFeatures(text, fontID, x, y, features)
+			dc.DrawTextWithFeatures(run, fontID, x, y, features)
 		} else {
-			dc.DrawText(text, fontID, x, y)
+			dc.DrawText(run, fontID, x, y)
 		}
 	}
-	runs := r.fontRuns(text, fontID, in)
+	runs := r.fontRuns(content, fontID, in)
 	if len(runs) == 0 {
-		draw(text, fontID, x)
+		draw(content, fontID, x)
 		return
 	}
 	for i, run := range runs {
-		sub := text[run.start:run.end]
+		sub := content[run.start:run.end]
 		draw(sub, run.fontID, x)
 		if i < len(runs)-1 {
 			x += r.measureInFont(sub, run.fontID, in)
@@ -4668,12 +4669,14 @@ func (r *Renderer) measureTextStr(text string, fontID int32, in fontFeatureInput
 	return w
 }
 
-// measureInFont measures text in the one font fontID.
-func (r *Renderer) measureInFont(text string, fontID int32, in fontFeatureInputs) float64 {
+// measureInFont measures run in the one font fontID, as drawTextRuns draws
+// it.
+func (r *Renderer) measureInFont(run string, fontID int32, in fontFeatureInputs) float64 {
+	run = text.SeparatorsAsSpaces(run)
 	if features := r.shapeFeatures(fontID, in); len(features) > 0 {
-		return r.dc.MeasureTextWithFeatures(text, fontID, features)
+		return r.dc.MeasureTextWithFeatures(run, fontID, features)
 	}
-	return r.dc.MeasureText(text, fontID)
+	return r.dc.MeasureText(run, fontID)
 }
 
 // shapeResultCovers reports whether result is the shape result of a text of

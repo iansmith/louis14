@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 // LOU-885. Open tags are trailable while a line breaks, but a line never
 // ends with them: LineBreaker::RewindTrailingOpenTags moves trailing open
@@ -50,14 +53,19 @@ func TestRewindTrailingOpenTags(t *testing.T) {
 	})
 }
 
-// A line that ends where an opening punctuation mark was retracted (LB14,
-// retractTrailingOpenPunct) must not end with the open tag before it.
-func TestRewindTrailingOpenTagsAfterOpenPunctRetract(t *testing.T) {
+// A line may end after an opening bracket that a space follows, and the open
+// tag before the bracket then stays with it: LazyLineBreakIterator breaks
+// after a run of spaces without asking ICU (NextBreakablePosition,
+// platform/text/text_break_iterator.cc:283-291 @ a9f50e52, :302-310 @
+// feb46ee8), so LB14 does not hold across the space. Measured in Chrome 159.
+func TestRewindTrailingOpenTagsAfterOpenPunct(t *testing.T) {
 	src := `<!DOCTYPE html><body style="margin:0"><div style="width:70px;font:10px/1 Ahem">foo ` +
 		`<span id="t" style="` + rewindEdges + `">( bar</span></div>`
-	r := oofPageRects(t, src)["t"]
-	if len(r) == 0 || r[0].y == 0 {
-		t.Errorf("span fragments = %+v, want none on line 1 (its open tag moves with the retracted \"(\")", r)
+	rects := oofPageRects(t, src)["t"]
+	for _, want := range []fragRect{{43, 0, 21, 10}, {0, 10, 48, 10}} {
+		if !slices.Contains(rects, want) {
+			t.Errorf("span fragments = %+v, want %+v", rects, want)
+		}
 	}
 }
 

@@ -1,6 +1,7 @@
 package text
 
 import (
+	"slices"
 	"sort"
 	"strings"
 	"unicode"
@@ -158,7 +159,8 @@ var breakAllLineBreakClassTable = [lineBreakClassCount][lineBreakClassCount/8 + 
 }
 
 const (
-	softHyphen = '\u00AD'
+	// SoftHyphen is invisible but where a line breaks after it.
+	SoftHyphen = '\u00AD'
 	hyphen     = '\u2010'
 	enDash     = '\u2013'
 )
@@ -216,12 +218,6 @@ func shouldKeepAfterKeepAll(lastLast, last, next rune) bool {
 // (text_break_iterator.h:203-205 @ a9f50e52).
 func IsBreakableSpace(r rune) bool {
 	return r == ' ' || r == '\t' || r == '\n'
-}
-
-// isOtherSpaceSeparator is Character::IsOtherSpaceSeparator
-// (platform/text/character.h:156-158 @ a9f50e52).
-func isOtherSpaceSeparator(r rune) bool {
-	return r == kIdeographicSpace
 }
 
 func isASCIIAlphanumeric(r rune) bool {
@@ -317,7 +313,7 @@ func (c *lineBreakContext) shouldBreakFast(disableSoftHyphen bool) fastBreakResu
 		if fastLineBreakTable[lastCh-fastLineBreakMinChar][ch2/8]&(1<<(ch2%8)) == 0 {
 			return fastNoBreak
 		}
-		if disableSoftHyphen && lastCh == softHyphen {
+		if disableSoftHyphen && lastCh == SoftHyphen {
 			return fastNoBreak
 		}
 		return fastCanBreak
@@ -492,10 +488,10 @@ func (it *LazyLineBreakIterator) nextBreakablePosition(pos, length int) int {
 				return i
 			}
 		case BreakAfterEverySpace:
-			if context.last.isSpace || isOtherSpaceSeparator(context.last.ch) {
+			if context.last.isSpace || IsOtherSpaceSeparator(context.last.ch) {
 				return i
 			}
-			if (context.current.isSpace || isOtherSpaceSeparator(context.current.ch)) &&
+			if (context.current.isSpace || IsOtherSpaceSeparator(context.current.ch)) &&
 				i+context.currentSize < length {
 				return i + context.currentSize
 			}
@@ -560,7 +556,7 @@ func (it *LazyLineBreakIterator) followingLineBreak(i int) int {
 		if !it.lineBreaks[i-it.startOffset] {
 			continue
 		}
-		if it.disableSoftHyphen && strings.HasSuffix(it.text[:i], string(softHyphen)) {
+		if it.disableSoftHyphen && strings.HasSuffix(it.text[:i], string(SoftHyphen)) {
 			continue
 		}
 		break
@@ -736,10 +732,10 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (tailored rune, no
 
 const zeroWidthJoiner = '\u200D'
 
-// isLineBreakCombiningMark says whether the rules attach r to the
+// IsLineBreakCombiningMark says whether the rules attach r to the
 // character before it (LB9): class CM, the joiner, and the marks of class
 // SA (LB1).
-func isLineBreakCombiningMark(r rune) bool {
+func IsLineBreakCombiningMark(r rune) bool {
 	switch lineBreakClassOf(r) {
 	case lineBreakCM, lineBreakZWJ:
 		return true
@@ -784,14 +780,14 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	// no break after a joiner (LB8a).
 	for _, i := range excluded {
 		before := i - 1
-		for before > 0 && isLineBreakCombiningMark(runes[before]) {
+		for before > 0 && IsLineBreakCombiningMark(runes[before]) {
 			before--
 		}
 		if before >= 0 && lineBreakClassOf(runes[before]) == lineBreakPR && runes[i-1] != zeroWidthJoiner {
 			breakBefore[i] = true
 		}
 		after := i + 1
-		for after < len(runes) && isLineBreakCombiningMark(runes[after]) {
+		for after < len(runes) && IsLineBreakCombiningMark(runes[after]) {
 			after++
 		}
 		if after < len(runes) && lineBreakClassOf(runes[after]) == lineBreakPO && runes[after-1] != zeroWidthJoiner {
@@ -807,4 +803,33 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	}
 	breaks[len(text)] = true
 	return breaks
+}
+
+// hyphenationLanguages are the languages Chromium has a hyphenation
+// dictionary for, by the language subtag alone: the hyph-<locale>.hyb files
+// of its hyphen-data component, and the languages HyphenationMinikin maps to
+// one (CreateLocaleFallbackMap, platform/text/hyphenation/
+// hyphenation_minikin.cc:197-265 @ a9f50e52), as "no" to nb and "am" to
+// und-ethi.
+var hyphenationLanguages = strings.Fields(`af am as be bg bn byn cs cu cy da de el
+	en es et eu fr ga gez gl gu hi hr hu hy it ka kn la lt lv ml mn mr nb nl
+	nn no or pa pt ru sk sl sq sv ta te ti tk uk wal`)
+
+// hyphenationScripts are the scripts with a dictionary for text of an
+// undetermined language, "und-Deva".
+var hyphenationScripts = strings.Fields("beng deva ethi gujr guru knda mlym orya taml telu")
+
+// HasHyphenation reports whether text of locale is hyphenated under hyphens:
+// auto: whether LayoutLocale::GetHyphenation is not null, which is whether
+// HyphenationMinikin::MapLocale gives a locale with a dictionary
+// (platform/text/hyphenation/hyphenation_minikin.cc:268-299 @ a9f50e52;
+// :269-300 @ feb46ee8). It drops subtags from the end until it finds a
+// mapped locale or one subtag is left.
+func HasHyphenation(locale string) bool {
+	language, rest, _ := strings.Cut(strings.ToLower(locale), "-")
+	if language == "und" {
+		script, _, _ := strings.Cut(rest, "-")
+		return slices.Contains(hyphenationScripts, script)
+	}
+	return slices.Contains(hyphenationLanguages, language)
 }

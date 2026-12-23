@@ -569,7 +569,7 @@ func measureWidth(text string, fontSize float64, fontPath string, features []tex
 		return w
 	}
 	adv, err := getLayout().MeasureText(textshape.ShapingParams{
-		Text:     text,
+		Text:     SeparatorsAsSpaces(text),
 		FontID:   m.FontID,
 		Features: features,
 	})

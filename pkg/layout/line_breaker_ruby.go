@@ -152,10 +152,13 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 	// break after (line_breaker.cc:3377-3405, :4090-4102 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the line ends before
 	// the column where it may break there, else at its last opportunity,
-	// else the column overflows on it.
+	// else the column overflows on it. A line that starts with the column has
+	// no opportunity but the one after its leading floats.
 	remaining := lb.availableWidth - lb.position
 	if rubySize > remaining+overhang.Start && len(line.Results) > 0 && lb.mode != LineBreakerMaxContent {
-		if lb.canBreakBeforeRubyColumn(item) || lb.rewindToBreakOpportunity(line) {
+		startsLine := !line.HasContent || lb.beforeBidiControls(item.StartOffset) <= line.textStart()
+		if startsLine && lb.breakAfterLeadingFloats(line) ||
+			!startsLine && (lb.canBreakBeforeRubyColumn(item) || lb.rewindToBreakOpportunity(line)) {
 			return true
 		}
 	}
@@ -174,10 +177,14 @@ func (lb *LineBreaker) handleRuby(item *InlineItem, line *LineInfo) bool {
 		baseInlineStartMargin: -overhang.Start,
 	}
 
+	// The result's text is the base's and the annotation's (text_offset,
+	// line_breaker.cc:3607 @ a9f50e52, :3664 @ feb46ee8).
 	resultSize := column.resultInlineSize(rubySize)
 	line.Results = append(line.Results, InlineItemResult{
 		Item:               item,
 		ItemIndex:          lb.currentItemIndex,
+		TextStart:          item.StartOffset,
+		TextEnd:            lb.itemsData.Items[idx.ColumnEnd].StartOffset,
 		InlineSize:         resultSize,
 		RubyColumn:         column,
 		CanBreakAfter:      true,

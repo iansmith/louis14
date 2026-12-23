@@ -305,11 +305,6 @@ func (b *svgInlineItemsBuilder) appendTag(itemType SVGInlineItemType, elt Elemen
 	b.sources = append(b.sources, svgTextSource{})
 }
 
-// isASCIISpace mirrors WTF's IsASCIISpace: space, tab, LF, VT, FF and CR.
-func isASCIISpace(c byte) bool {
-	return c == ' ' || (c >= '\t' && c <= '\r')
-}
-
 // svgTextLayoutObjectIsNeeded reports whether the text node whose data is
 // data has a layout object under a <text>. Mirrors
 // Text::TextLayoutObjectIsNeeded (dom/text.cc:279-324) for a parent that is
@@ -321,7 +316,7 @@ func svgTextLayoutObjectIsNeeded(data string, whiteSpace css.WhiteSpace, parentI
 		return false
 	}
 	for i := 0; i < len(data); i++ {
-		if !isASCIISpace(data[i]) {
+		if !texts.IsASCIISpace(rune(data[i])) {
 			return true
 		}
 	}
@@ -371,7 +366,7 @@ func (b *svgInlineItemsBuilder) appendText(child SVGChildNode, parent ElementAda
 		return
 	}
 	*previousInFlow = svgPreviousInFlowText
-	if isASCIISpace(data[len(data)-1]) {
+	if texts.IsASCIISpace(rune(data[len(data)-1])) {
 		*previousInFlow = svgPreviousInFlowTextEndingWithWhiteSpace
 	}
 
@@ -415,8 +410,8 @@ func offsetsInCollapsedText(raw, collapsed string) []int {
 	offsets := make([]int, 0, len(raw)+1)
 	next := 0
 	for i := 0; i < len(raw); i++ {
-		if i > 0 && isASCIISpace(raw[i]) && isASCIISpace(raw[i-1]) &&
-			(next >= len(collapsed) || !isASCIISpace(collapsed[next])) {
+		if i > 0 && texts.IsASCIISpace(rune(raw[i])) && texts.IsASCIISpace(rune(raw[i-1])) &&
+			(next >= len(collapsed) || !texts.IsASCIISpace(rune(collapsed[next]))) {
 			offsets = append(offsets, offsets[i-1])
 			continue
 		}
