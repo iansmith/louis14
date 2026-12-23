@@ -2682,6 +2682,7 @@ func (lb *LineBreaker) indentOverflows(line *LineInfo) bool {
 	}
 	hasFloat := false
 	for i := range line.Results {
+		countLineWork(1)
 		switch r := &line.Results[i]; r.Item.Type {
 		case InlineItemFloat:
 			hasFloat = hasFloat || r.PositionedFloat

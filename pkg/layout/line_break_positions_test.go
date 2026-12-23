@@ -548,6 +548,24 @@ func TestJustifiedSpaces(t *testing.T) {
 	})
 }
 
+// TestJustifiedInvalidUTF8 checks that a byte that is not UTF-8 in justified
+// text is laid out as the U+FFFD it is shown as, though it is shorter.
+func TestJustifiedInvalidUTF8(t *testing.T) {
+	const content = "X \xe9\xe9\xe9 Y ZZZZ"
+	for _, style := range []string{
+		"width:80px",
+		"height:80px;writing-mode:vertical-rl",
+		"height:80px;writing-mode:vertical-rl;text-orientation:upright",
+	} {
+		style += ";white-space:pre-wrap;text-align:justify"
+		got := describeLayout(t, ahemBlockPage(style, content), linePositions)
+		want := describeLayout(t, ahemBlockPage(style, strings.ReplaceAll(content, "\xe9", "\uFFFD")), linePositions)
+		if got != want {
+			t.Errorf("%s:\n got %s\nwant %s", style, got, want)
+		}
+	}
+}
+
 // TestTrailingSpacesBesideBidiControls checks that a bidi control between the
 // line's content and spaces that hang does not end the line, and that the
 // spaces end it before the text after them (HandleBidiControlItem, core/
@@ -1138,6 +1156,8 @@ func TestLineBreakingWorkGrowsLinearly(t *testing.T) {
 		{"ruby and text that do not wrap", "width:100px;white-space:nowrap", repeat("", "<ruby>XX<rt>ZZZZZZ</rt></ruby>X", "")},
 		{"marks at the line's start", "width:5px", func(n int) string { return "X<br>" + strings.Repeat("\u0301", n) + "<span>X</span>" }},
 		{"spaces of a justified line", "width:9000px;text-align-last:justify", repeat("", "X ", "")},
+		{"marks each on a line of its own", "width:5px;line-break:anywhere", repeat("", "<span>\u1038</span>", "")},
+		{"empty spans and atomic inlines after a text-indent that does not fit", "width:100px;text-indent:200px;white-space:nowrap", repeat("", "<b></b>", `<span style="display:inline-block"></span>`)},
 		{"floats after a word that overflows", "width:40px", repeat("XXXXXXXX", `<span style="float:left;width:3px;height:3px"></span>`, "")},
 	} {
 		work := func(n int) (steps int) {
