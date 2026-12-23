@@ -445,6 +445,13 @@ func atomic80(style string) string {
 	return box80("display:inline-block;vertical-align:top;"+style, "")
 }
 
+// spanWith returns a builder of spans that all have the declaration property.
+func spanWith(property string) func(style, content string) string {
+	return func(style, content string) string {
+		return `<span style="` + property + `;` + style + `">` + content + `</span>`
+	}
+}
+
 // checkBlueOnTop checks that the top left 80px square of the body content is
 // blue in its center.
 func checkBlueOnTop(t *testing.T, content string) {
@@ -513,6 +520,39 @@ func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 	}
 }
 
+// inlineListItem makes an inline a list item, a LayoutInline still.
+const inlineListItem = "display:inline list-item;list-style:none;"
+
+// TestInlineListItemLayerPaintsInTreeOrder — the layer of an inline list item
+// is filed at the item's place in the document and holds the item's content.
+func TestInlineListItemLayerPaintsInTreeOrder(t *testing.T) {
+	for _, property := range []string{"opacity:.999", "isolation:isolate", "filter:brightness(1)", "clip-path:inset(0)"} {
+		item := spanWith(inlineListItem + property)
+		for _, tc := range []struct {
+			name, html string
+		}{
+			{"in a flex item", box80("display:flex", box80("position:relative;flex:none;background:red",
+				item("padding:0 80px 80px 0;background:blue", "")))},
+			{"in a block", box80("position:relative;background:red", item("padding:0 80px 80px 0;background:blue", ""))},
+			{"after a positioned box", box80("position:relative", box80("position:absolute;background:red", "")+
+				item("padding:0 80px 80px 0;background:blue", ""))},
+			{"before a positioned box", box80("position:relative", item("padding:0 80px 80px 0;background:red", "")+
+				box80("position:absolute;top:0;left:0;background:blue", ""))},
+			{"in reordered flex items", box80("display:flex", box80("flex:none;order:2", item("padding:0 80px 80px 0;background:blue", ""))+
+				box80("flex:none;order:1;margin-right:-80px", item("padding:0 80px 80px 0;background:red", "")))},
+			{"under its own content", box80("position:relative", item("background:red", atomic80("background:blue")))},
+			{"under a positioned descendant", box80("position:relative", item("padding:0 80px 80px 0;background:red",
+				box80("position:absolute;top:0;left:0;background:blue", "")))},
+			{"nested", box80("position:relative", item("background:red",
+				item("background:red;padding:1px", "")+atomic80("margin-left:-2px;background:blue")))},
+		} {
+			t.Run(property+"/"+tc.name, func(t *testing.T) {
+				checkBlueOnTop(t, tc.html)
+			})
+		}
+	}
+}
+
 // TestInlineWithoutLayerPaintsAsContent — a property that makes a stacking
 // context but gives a non-atomic inline no paint layer
 // (LayoutInline::LayerTypeRequired, core/layout/layout_inline.cc:847-854 @
@@ -523,10 +563,10 @@ func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 func TestInlineWithoutLayerPaintsAsContent(t *testing.T) {
 	for _, property := range []string{
 		"backface-visibility:hidden", "transform-style:preserve-3d", "contain:paint", "contain:layout", "will-change:transform",
+		inlineListItem + "backface-visibility:hidden", inlineListItem + "contain:paint", inlineListItem + "will-change:transform",
+		inlineListItem + "transform-style:preserve-3d",
 	} {
-		inline := func(style, content string) string {
-			return `<span style="` + property + `;` + style + `">` + content + `</span>`
-		}
+		inline := spanWith(property)
 		for _, tc := range []struct {
 			name, html string
 		}{
