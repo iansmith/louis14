@@ -11415,20 +11415,22 @@ func (s *Style) GetBackgroundSize() BackgroundSize {
 }
 
 // ComputedBackgroundSize serializes the computed background-size, one item
-// per comma. Mirrors BackgroundSize::CSSValueFromComputedStyleInternal over
-// ComputedStyleUtils::ValueForFillSize (core/css/properties/
-// computed_style_utils.cc:256 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// A math function with a percentage reads as written: louis14 does not
-// serialize a CalculationValue.
+// per background layer. The images count the layers, and the size list is
+// repeated or cut to match (FillLayer::CullEmptyLayers and
+// FillUnsetProperties, core/style/fill_layer.cc:356 and :209). Mirrors
+// ComputedStyleUtils::BackgroundSizeOrMaskSize over ValueForFillSize
+// (core/css/properties/computed_style_utils.cc:277 and :256), all @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. A math function with a
+// percentage reads as written: louis14 does not serialize a CalculationValue.
 func (s *Style) ComputedBackgroundSize() string {
-	val, ok := s.Get("background-size")
-	if !ok {
-		return "auto"
+	sizes := []string{"auto"}
+	if val, ok := s.Get("background-size"); ok {
+		sizes = SplitTopLevelCommas(val)
 	}
 	ctx := s.cssToLengthConversionData()
-	items := SplitTopLevelCommas(val)
-	for i, item := range items {
-		items[i] = valueForFillSize(item, ctx)
+	items := make([]string, s.backgroundLayerCount())
+	for i := range items {
+		items[i] = valueForFillSize(sizes[i%len(sizes)], ctx)
 	}
 	return strings.Join(items, ", ")
 }
@@ -11509,10 +11511,16 @@ func (s *Style) GetBackgroundOrigin() BackgroundOriginType {
 	return BackgroundOriginPaddingBox
 }
 
+// backgroundLayerCount is the number of background-image items, one if there
+// are none.
+func (s *Style) backgroundLayerCount() int {
+	val, _ := s.Get("background-image")
+	return len(SplitTopLevelCommas(val))
+}
+
 // GetBackgroundColorClip returns the background-clip value for background-color.
 // Per CSS spec, this is the clip of the bottom-most image layer, cycling clip values.
 func (s *Style) GetBackgroundColorClip() BackgroundClipType {
-	imgVal, _ := s.Get("background-image")
 	clipVal, clipOK := s.Get("background-clip")
 	if !clipOK {
 		return BackgroundClipBorderBox
@@ -11523,14 +11531,8 @@ func (s *Style) GetBackgroundColorClip() BackgroundClipType {
 		return BackgroundClipBorderBox
 	}
 
-	// Determine layer count from background-image (or 1 if absent).
-	layerCount := 1
-	if imgVal != "" && imgVal != "none" {
-		layerCount = len(SplitTopLevelCommas(imgVal))
-	}
-
-	// The bottom layer's clip is at index (layerCount-1) % len(clipParts).
-	idx := (layerCount - 1) % len(clipParts)
+	// The bottom layer's clip is at index (layers-1) % len(clipParts).
+	idx := (s.backgroundLayerCount() - 1) % len(clipParts)
 	if c, ok := parseClipValue(clipParts[idx]); ok {
 		return c
 	}
