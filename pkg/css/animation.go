@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -1222,10 +1223,19 @@ func maybeConvertLength(s string, base *Style) (interpolableLength, bool) {
 	return interpolableLength{}, false
 }
 
+// exponentNumber matches a number written with an exponent, unit excluded.
+var exponentNumber = regexp.MustCompile(`(?:\d*\.)?\d+[eE][+-]?\d+`)
+
 // maybeConvertMathLength converts a math function with a percentage. Its
 // relative lengths are resolved against base, as they are in the computed
 // value Blink converts.
 func maybeConvertMathLength(s string, base *Style) (interpolableLength, bool) {
+	// louis14's text evaluator does not read an exponent inside the calc() that
+	// interpolate writes, so write such a number out.
+	s = exponentNumber.ReplaceAllStringFunc(s, func(number string) string {
+		v, _ := strconv.ParseFloat(number, 64) // out of range is ±Inf or 0
+		return formatNum(clampLength(v))
+	})
 	if base != nil {
 		s = computeMathLengthTerms(base, s)
 	} else {
@@ -1244,6 +1254,12 @@ func maybeConvertMathLength(s string, base *Style) (interpolableLength, bool) {
 	if length.accumulateLengthArray(function.expression, 1) {
 		length.px, length.pct = clampLength(length.px), clampLength(length.pct)
 		return length, true
+	}
+	// Some math functions (pi, mod()) louis14's text evaluator cannot read at
+	// all. Writing one out would lose the value, so it is not interpolable.
+	// Blink keeps the parsed tree and has no such case.
+	if _, ok := convertLength("calc("+s+" * 1)", initialConversionData()); !ok {
+		return interpolableLength{}, false
 	}
 	return interpolableLength{expression: s}, true
 }
