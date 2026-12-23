@@ -298,8 +298,6 @@ func (r *ShapeResult) positionsForOffsets(textLen int) []float64 {
 	return cum
 }
 
-// Below, shape_result.cc is that of feb46ee808abee961e9321277b70b55697d3f8ad.
-//
 // Not ported, because louis14 has no use for them yet: the compact forms of
 // glyphs and positions, the functions that compute a position without the
 // position data, and ink bounds.
@@ -424,7 +422,8 @@ func (r *ShapeResultRun) mergeIfPossible(other *ShapeResultRun) bool {
 
 // nextSafeToBreakOffset returns the first character of the run from offset
 // on that is safe to break before, or the end of the run
-// (ShapeResultRun::NextSafeToBreakOffset, shaping/shape_result.cc:139).
+// (ShapeResultRun::NextSafeToBreakOffset, shaping/shape_result.cc:139 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
 	for i := range r.Glyphs {
 		g := &r.Glyphs[i]
@@ -441,8 +440,10 @@ func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
 // previousSafeToBreakOffset returns the last character of glyphs, of a run
 // of the direction rtl, up to offset that is safe to break before; ok is
 // false if there is none (ShapeResultRun::PreviousSafeToBreakOffset,
-// shaping/shape_result.cc:168, and find_safe_break of ShapeResultView::
-// RunInfoPart::PreviousSafeToBreakOffset, shaping/shape_result_view.cc:43 @
+// shaping/shape_result.cc:168 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, and find_safe_break of
+// ShapeResultView::RunInfoPart::PreviousSafeToBreakOffset,
+// shaping/shape_result_view.cc:43 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func previousSafeToBreakOffset(glyphs []ShapeResultGlyph, rtl bool, offset int) (index int, ok bool) {
 	for i := range glyphs {
@@ -469,7 +470,8 @@ func (r *ShapeResultRun) previousSafeToBreakOffset(offset int) int {
 
 // IsStartSafeToBreak reports whether the text before the result could be
 // broken off without shaping the result's again
-// (ShapeResult::IsStartSafeToBreak, shaping/shape_result.cc:592).
+// (ShapeResult::IsStartSafeToBreak, shaping/shape_result.cc:592 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) IsStartSafeToBreak() bool {
 	// Empty is likely a SubRange in the middle of a cluster or a ligature.
 	if len(r.Runs) == 0 {
@@ -486,7 +488,8 @@ func (r *ShapeResult) IsStartSafeToBreak() bool {
 
 // NextSafeToBreakOffset returns the first offset from index on where the
 // text can be broken without shaping it again
-// (ShapeResult::NextSafeToBreakOffset, shaping/shape_result.cc:621).
+// (ShapeResult::NextSafeToBreakOffset, shaping/shape_result.cc:621 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) NextSafeToBreakOffset(index int) int {
 	for i := range r.Runs {
 		run := r.visualRun(i)
@@ -509,7 +512,8 @@ func (r *ShapeResult) NextSafeToBreakOffset(index int) int {
 
 // PreviousSafeToBreakOffset returns the last offset up to index where the
 // text can be broken without shaping it again
-// (ShapeResult::PreviousSafeToBreakOffset, shaping/shape_result.cc:647).
+// (ShapeResult::PreviousSafeToBreakOffset, shaping/shape_result.cc:647 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) PreviousSafeToBreakOffset(index int) int {
 	for i := len(r.Runs) - 1; i >= 0; i-- {
 		run := r.visualRun(i)
@@ -532,8 +536,9 @@ func (r *ShapeResult) PreviousSafeToBreakOffset(index int) int {
 
 // AddUnsafeToBreak marks the characters at offsets, which are sorted, as not
 // safe to break before (ShapeResult::AddUnsafeToBreak, shaping/
-// shape_result.cc:674 and :707). It must be called before the position data
-// is computed.
+// shape_result.cc:674 and :707 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). It must be called before
+// the position data is computed.
 func (r *ShapeResult) AddUnsafeToBreak(offsets []int) {
 	for i := range r.Runs {
 		run := &r.Runs[i]
@@ -556,14 +561,16 @@ type ShapeRange struct {
 // CopyRange adds the glyphs of the characters from start to before end at
 // the end of target. An empty target takes the characters' offsets; else
 // they are renumbered to follow those of target
-// (ShapeResult::CopyRangeInternal, shaping/shape_result.cc:1921).
+// (ShapeResult::CopyRangeInternal, shaping/shape_result.cc:1921 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CopyRange(start, end int, target *ShapeResult) {
 	first := sort.Search(len(r.Runs), func(i int) bool { return r.Runs[i].EndIndex() > start })
 	r.copyRangeFrom(first, start, end, target)
 }
 
 // CopyRanges copies ranges, which are in logical order and do not overlap
-// (ShapeResult::CopyRanges, shaping/shape_result.cc:1885).
+// (ShapeResult::CopyRanges, shaping/shape_result.cc:1885 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CopyRanges(ranges []ShapeRange) {
 	run := 0
 	for _, rg := range ranges {
@@ -576,8 +583,10 @@ func (r *ShapeResult) CopyRanges(ranges []ShapeRange) {
 //
 // Blink adds the runs of a right-to-left result from the last character on,
 // to put them before those of target (ReorderRtlRuns); here both are in
-// logical order whatever the direction. Only the run Blink adds first may be
-// merged, with the last of target's.
+// logical order whatever the direction. Only the first run of the range may
+// be merged, with the last of target's. In a right-to-left result Blink tries
+// the last run of the range instead, so it can keep a run more of the same
+// glyphs.
 func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResult) int {
 	start, end = textRange(r, start, end)
 	indexDiff := 0
@@ -589,7 +598,7 @@ func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResul
 	target.numCharacters += end - start
 	target.characterPosition = nil
 
-	sizeBefore := len(target.Runs)
+	shouldMerge := len(target.Runs) != 0
 	for ; runIndex < len(r.Runs); runIndex++ {
 		run := &r.Runs[runIndex]
 		if run.StartIndex >= end {
@@ -601,10 +610,11 @@ func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResul
 		if sub, ok := run.createSubRun(max(start, run.StartIndex), min(end, run.EndIndex()), indexDiff); ok {
 			target.hasVerticalOffsets = target.hasVerticalOffsets || r.hasVerticalOffsets
 			target.Width += sub.Width
-			if len(target.Runs) != sizeBefore || sizeBefore == 0 || !target.Runs[sizeBefore-1].mergeIfPossible(&sub) {
+			if !shouldMerge || !target.Runs[len(target.Runs)-1].mergeIfPossible(&sub) {
 				target.Runs = append(target.Runs, sub)
 			}
 		}
+		shouldMerge = false
 		if end <= run.EndIndex() {
 			break
 		}
@@ -613,7 +623,8 @@ func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResul
 }
 
 // SubRange returns the result of the characters from start to before end
-// (ShapeResult::SubRange, shaping/shape_result.cc:2014).
+// (ShapeResult::SubRange, shaping/shape_result.cc:2014 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) SubRange(start, end int) *ShapeResult {
 	sub := newShapeResult(0, 0, r.direction)
 	r.CopyRange(start, end, sub)
@@ -622,7 +633,8 @@ func (r *ShapeResult) SubRange(start, end int) *ShapeResult {
 
 // EnsurePositionData computes what the functions named Cached read, Width too
 // (ShapeResult::EnsurePositionData and ComputePositionData, shaping/
-// shape_result.cc:2505 and :2294).
+// shape_result.cc:2505 and :2294 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) EnsurePositionData() {
 	if r.characterPosition != nil {
 		return
@@ -669,9 +681,11 @@ func (r *ShapeResult) EnsurePositionData() {
 
 // CachedOffsetForPosition returns the offset from the start of the result of
 // the character at x (ShapeResult::CachedOffsetForPosition, shaping/
-// shape_result.cc:2541). Blink returns the offset nearest to x among those
-// of one position, which can be inside a cluster; here that could be inside
-// the UTF-8 form of a character, so it is the cluster's start.
+// shape_result.cc:2541 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Blink returns the offset
+// nearest to x among those of one position, which can be inside a cluster;
+// here that could be inside the UTF-8 form of a character, so it is the
+// cluster's start.
 func (r *ShapeResult) CachedOffsetForPosition(x layoutunit.LayoutUnit) int {
 	length := r.numCharacters
 	if x.Raw() <= 0 {
@@ -710,7 +724,8 @@ func (r *ShapeResult) logicalOffset(visual int) int {
 // CachedPositionForOffset returns the position of the start of the character
 // at offset from the start of the result: its right edge in a right-to-left
 // result (ShapeResult::CachedPositionForOffset, shaping/
-// shape_result.cc:2607).
+// shape_result.cc:2607 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CachedPositionForOffset(offset int) layoutunit.LayoutUnit {
 	data := r.characterPosition
 	visual := offset
@@ -732,7 +747,8 @@ func (r *ShapeResult) CachedPositionForOffset(offset int) layoutunit.LayoutUnit 
 }
 
 // CachedWidth returns the width of the characters from the byte offset start
-// to before end (ShapeResult::CachedWidth, shaping/shape_result.cc:2649).
+// to before end (ShapeResult::CachedWidth, shaping/shape_result.cc:2649 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CachedWidth(start, end int) layoutunit.LayoutUnit {
 	startPosition := r.CachedPositionForOffset(start - r.startIndex)
 	endPosition := r.CachedPositionForOffset(end - r.startIndex)
@@ -743,7 +759,8 @@ func (r *ShapeResult) CachedWidth(start, end int) layoutunit.LayoutUnit {
 }
 
 // CachedNextSafeToBreakOffset is NextSafeToBreakOffset by the position data
-// (ShapeResult::CachedNextSafeToBreakOffset, shaping/shape_result.cc:2660).
+// (ShapeResult::CachedNextSafeToBreakOffset, shaping/shape_result.cc:2660 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CachedNextSafeToBreakOffset(offset int) int {
 	if r.isRTL() {
 		return r.NextSafeToBreakOffset(offset)
@@ -758,7 +775,8 @@ func (r *ShapeResult) CachedNextSafeToBreakOffset(offset int) int {
 
 // CachedPreviousSafeToBreakOffset is PreviousSafeToBreakOffset by the
 // position data (ShapeResult::CachedPreviousSafeToBreakOffset, shaping/
-// shape_result.cc:2686).
+// shape_result.cc:2686 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) CachedPreviousSafeToBreakOffset(offset int) int {
 	if r.isRTL() {
 		return r.PreviousSafeToBreakOffset(offset)

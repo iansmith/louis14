@@ -141,7 +141,10 @@ func isRightToLeftScript(script language.Script) bool {
 // FontDescription is what the shaper needs of a style besides the Font:
 // Blink's FontDescription, which a louis14 Font does not hold.
 type FontDescription struct {
-	Size        float64
+	Size float64
+	// Features apply to the whole text: their Start and End must be 0. The
+	// shaper gives HarfBuzz only the text around a range, in which they would
+	// name other characters.
 	Features    []textshape.FontFeature
 	Orientation css.FontOrientation
 }

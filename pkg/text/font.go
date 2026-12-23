@@ -131,13 +131,15 @@ func (f *Font) locale() string {
 	return defaultLocale
 }
 
-// defaultLocale is LayoutLocale::GetDefault, the language of the browser.
+// defaultLocale is LayoutLocale::GetDefault (platform/text/layout_locale.h:35
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the language of the browser.
 const defaultLocale = "en"
 
 // shape shapes text with f's fonts, each direction run of runs on its own
-// (HarfBuzzShaper::Shape for each). A text without a right-to-left run takes
-// the direction of its scripts: callers that do not know the direction give
-// no runs, or left-to-right ones.
+// (HarfBuzzShaper::Shape for each, shaping/harfbuzz_shaper.cc:1091 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A text without a
+// right-to-left run takes the direction of its scripts: callers that do not
+// know the direction give no runs, or left-to-right ones.
 func (f *Font) shape(text string, runs []DirectionRun, description FontDescription) *ShapeResult {
 	if text == "" {
 		return &ShapeResult{}
