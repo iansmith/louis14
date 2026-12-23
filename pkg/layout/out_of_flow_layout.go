@@ -571,7 +571,8 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 			*fixInline = false
 			// The content-based inline size of a ratio box is the one its
 			// stretched block size transfers, within the block size's min and
-			// max; the box applies its inline min and max to a fixed size.
+			// max. A box laid out as replaced has its inline min and max
+			// applied below; any other applies them to a fixed size itself.
 			if *fixBlock && isAutoSizeInDirection(childStyle, childWDM, true) {
 				block := clampDefiniteBorderBoxBlock(childStyle, childWDM, own, childGeom, *ownAvailBlock)
 				*ownAvailInline = InlineSizeFromAspectRatio(childGeom.BorderBoxPadding(),
@@ -591,10 +592,27 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		}
 	}
 
-	// A box louis14 lays out as replaced takes its own margins off the
-	// available size (ComputeReplacedSize), so an axis that is not fixed gets
-	// the whole IMCB.
+	// A box louis14 lays out as replaced takes a fixed size as given, so its
+	// min and max apply here: Blink's form controls are not replaced, and
+	// ComputeOofInlineDimensions and ComputeOofBlockDimensions clamp their
+	// auto size (absolute_utils.cc:619-753, :755-874 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :622-757, :759-878 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). ComputeReplacedSize takes the
+	// box's own margins off the available size, so an axis that is not fixed
+	// gets the whole IMCB.
 	if child.IsReplaced() {
+		if useFixedInline || useFixedBlock {
+			inlineMinMax, blockMinMax := replacedMinMaxSizes(p.ctx, child, csb.Build())
+			if !parallel {
+				inlineMinMax, blockMinMax = blockMinMax, inlineMinMax
+			}
+			if useFixedInline {
+				availInline = inlineMinMax.ClampSizeToMinAndMax(availInline)
+			}
+			if useFixedBlock {
+				availBlock = blockMinMax.ClampSizeToMinAndMax(availBlock)
+			}
+		}
 		if !useFixedInline {
 			availInline = imcb.InlineSize()
 		}

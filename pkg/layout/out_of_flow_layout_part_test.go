@@ -652,6 +652,9 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"vertical checkbox max-width and max-height", checkbox(vertical + "max-width:60px;max-height:40px"), fragRect{0, 0, 60, 40}},
 		{"checkbox min-content max-width", checkbox("max-width:min-content"), fragRect{0, 0, 13, 100}},
 		{"checkbox min-content max-height", checkbox("max-height:min-content"), fragRect{0, 0, 200, 13}},
+		// The content size of a box with an aspect-ratio comes from the ratio,
+		// so its own size is no content-based limit.
+		{"checkbox ratio min-content max-width", checkbox("place-self:stretch;aspect-ratio:4/1;max-width:min-content"), fragRect{0, 0, 200, 100}},
 		{"textarea max-width and max-height", textarea("aspect-ratio:auto;border:0;padding:0;max-width:60px;max-height:40px"), fragRect{10, 10, 60, 40}},
 		{"textarea ratio max-width", textarea("border:0;padding:0;max-width:100px"), fragRect{10, 10, 100, 25}},
 		{"vertical textarea ratio min-height", textarea(vertical + "justify-self:stretch;border:0;padding:0;min-height:80px"), fragRect{10, 10, 180, 80}},
