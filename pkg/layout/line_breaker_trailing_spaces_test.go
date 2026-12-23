@@ -329,6 +329,22 @@ func TestBreaksAroundSpacesBetweenItems(t *testing.T) {
 		{"white-space:pre-wrap", 3, "XXXX <b>I</b>", 3, 1},
 		{"", 3, "ZZ XXXX <b>I</b>", 3, 2},
 		{"", 3, "XXXX I", 3, 2},
+
+		// A ruby stays on the line of the nowrap text before it, and U+3000 or a
+		// preserved space after a tag still hangs.
+		{"", 3, "<N>XXX</N><r>日日</r>日日", 3, 2},
+		{"", 3, "<N>X X</N><r>日日</r> 日", 3, 2},
+		{"", 3, "I<N>X X</N><r>日日</r> 日", 3, 3},
+		{"hyphens:auto", 3, "日XI<b></b>I", 3, 1},
+		{"hyphens:auto;white-space:pre-wrap", 4, "<R>XX</R><X>XX</X><A><b> </b>", 4, 1},
+
+		// An inline-block takes a break before it from wrapping text directly
+		// before it, whatever that ends in, and from nothing else (CanBreakAfter
+		// and TryGetAtomicInlineItemAfter, core/layout/inline/line_breaker.cc:
+		// 1229-1248 and :1278-1301 @ a9f50e52, :1265-1284 and :1314-1337 @
+		// feb46ee8).
+		{"", 3.5, "(<N>&nbsp;</N><E><X>X</X></E>", 3.5, 1},
+		{"", 4, "XX (<E><X>X</X></E>", 4, 2},
 	})
 }
 
@@ -344,6 +360,12 @@ func TestBreaksAroundSpacesAndOutOfFlow(t *testing.T) {
 		{"white-space:pre-wrap", 3, "日日  <A> ", 3, 2},
 		{"white-space:pre-wrap", 3, "日日 <b> </b><A> ", 3, 2},
 		{"", 3, "XXXX <A>I", 3, 2},
+		// An out-of-flow box takes over the opportunity of the item before it, or
+		// the lack of one (HandleOutOfFlowPositioned, core/layout/inline/
+		// line_breaker.cc:3909-3922 @ a9f50e52, :3978-3991 @ feb46ee8). U+3000
+		// before it hangs only where the text wraps.
+		{"", 3, "XX<A><S></S>", 3, 1},
+		{"", 2, "<N>XXI<A>XX</N>", 2, 1},
 	})
 }
 
@@ -376,6 +398,30 @@ func TestBreaksAroundSpacesAndFloats(t *testing.T) {
 		{"", 1, "X<F>", 1, 1},
 		{"", 1, "日日<F>", 1, 2},
 		{"", 1, "XX<br><F>", 1, 1},
+		// Text that does not fit beside the floats goes below them, one float at
+		// a time (InlineLayoutAlgorithm::Layout, core/layout/inline/
+		// inline_layout_algorithm.cc:1330-1361 @ a9f50e52, :1343-1374 @
+		// feb46ee8).
+		{"", 2, "<Fqq><F>日日X", 2, 3},
+		{"hyphens:auto", 2, "<Fqq><F><b>日日</b><b> </b>X", 2, 4},
+		{"hyphens:auto", 2, "<Fqq>I", 2, 2},
+		{"hyphens:auto;white-space:pre-wrap", 2, " <Fqq> <Fr>I", 2, 3},
+		{"hyphens:auto;white-space:pre-wrap", 2, "<Fqq><b> X</b><b> X</b><b> X</b><Fqq>", 2, 5},
+		{"", 5, "XXI<Fqq><Fqq><N>YYY</N><r>日日</r><N>X X</N>", 5, 4},
+		{"white-space:break-spaces", 4, "<Fqq>日  <N>X X</N><r>日日</r>", 4, 4},
+		{"white-space:break-spaces", 3, "<N>YYY</N><Fr><F><r>日日</r>XX ", 3, 3},
+		// A float among the spaces that end a line, or after them.
+		{"", 4, "<F>X<F>XXI YY", 4, 3},
+		{"hyphens:auto", 5, "<r>日日</r>XXI<Fr>I", 5, 1},
+		{"hyphens:auto", 3, "<N>X X</N><r>日日</r><Fr>I", 3, 2},
+		{"hyphens:auto;white-space:pre-wrap", 3, "<X>XX</X><F> ", 3, 1},
+		{"hyphens:auto;white-space:pre-wrap", 4, "<Fr>日日<b> </b><Fqq> ", 4, 1},
+		{"hyphens:auto;white-space:pre-wrap", 3, "<R>XX</R><Fr>I IX YYY", 3, 3},
+		{"hyphens:auto;white-space:pre-wrap", 4, "<Fr><b>日日</b><b> </b><Fqq> YYY", 4, 3},
+		{"hyphens:auto;white-space:pre-wrap", 3, "<Fqq><X>XX</X><F> ", 3, 2},
+		{"white-space:break-spaces", 4, "<R>XX</R><Fr>XXXYY", 4, 1},
+		{"white-space:break-spaces", 2, "<N>YYY</N><r>日日</r><F> ", 2, 2},
+		{"white-space:break-spaces", 4, "<R>XX</R><Fr><N>X X</N>  ", 4, 2},
 	})
 }
 
@@ -407,6 +453,21 @@ func TestMinContentCountsInlineEdgesAroundSpaces(t *testing.T) {
 		{"", 0, "日日<M>XXX XX</M>", 3, 3},
 		{"", 0, "日日日<M>XI</M>", 2, 2},
 		{"", 0, "XXX <M>XX</M>", 3, 2},
+		{"", 0, "X <M>XXX </M><M>IX</M>", 2, 3},
+		{"", 0, "<M>XXX </M><M>IX</M>", 2, 2},
+		{"", 0, "<M>aaa </M> <M>Ia</M>", 2, 2},
+		{"", 0, " 日日日Ia<M> </M>", 1, 4},
+		// Preserved spaces belong to the word they follow: the edges after them
+		// count with it, and the ones before the next word do not.
+		{"", 0, "<E>aaaa a</E>", 6.2, 2},
+		{"white-space:pre-wrap", 0, "XX YYY ", 3, 2},
+		{"white-space:pre-wrap", 0, "<S>aa </S>b", 3.4, 2},
+		{"white-space:pre-wrap", 0, "<S>XX </S><N>YYY</N>", 3.4, 2},
+		{"white-space:pre-wrap", 0, "aaa <P>Ia</P>", 4, 2},
+		{"white-space:pre-wrap", 0, "日日<M>aaa </M>", 3, 2},
+		{"white-space:pre-wrap", 0, "<r>日日</r>XXX ", 4, 2},
+		{"white-space:pre-wrap", 0, "日日 <b>I</b>", 1, 2},
+		{"hyphens:auto;white-space:pre-wrap", 0, "<r>日日</r>XX <F>I日日", 3, 4},
 	})
 }
 
@@ -474,15 +535,46 @@ func TestInlineEdgesOverflowAtLineEnd(t *testing.T) {
 		{"white-space:pre-wrap", 7, "XXX <E>XX </E>", 7, 1},
 		{"", 4, "<E>XXX </E><E>IX</E>", 4, 2},
 		{"line-break:anywhere", 2, "XX<S> </S><E>YYY</E>", 2, 3},
+		// The text before those edges breaks before its hanging spaces, and the
+		// line goes on over them to the forced break (HandleOverflow leaves the
+		// line in kTrailing, core/layout/inline/line_breaker.cc:4128-4174 @
+		// a9f50e52, :4197-4243 @ feb46ee8).
+		{"", 4, "<E>XXI</E><br>YY", 4, 2},
+		{"white-space:pre-wrap", 4, "<E>XX </E><br>YY", 4, 2},
+		{"white-space:pre-wrap", 4, "<E>XX </E>\nYY", 4, 2},
+		// A box that starts after the last opportunity moves with its content.
+		{"", 3.2, "日日 <S><E>Ia</E></S>", 3.2, 3},
+		{"white-space:pre-wrap", 4, `日日 <S><span style="margin:0 7px"></span>日日 </S>X`, 4, 3},
+		{"white-space:pre-wrap", 4, `<E><S><E></E></S> </E><span style="margin:0 7px"> aa </span><S><E>Ia</E> aaa</S>`, 4, 5},
+		{"white-space:pre-wrap", 9, "<P> aaa </P><S><E><P>日日 </P> 日</E></S><S><E><E>日日</E></E></S>", 9, 4},
 	})
+}
+
+// A line may be wider than its room by less than one LayoutUnit, 1/64 px:
+// Blink rounds the sizes to it and allows one more when it asks whether the
+// line fits (LineBreaker::AvailableWidthToFit, core/layout/inline/
+// line_breaker.h:308-310 @ a9f50e52, :313-315 @ feb46ee8). A box as wide as its
+// content therefore holds it on one line.
+func TestShrinkToFitBoxHoldsItsContentOnOneLine(t *testing.T) {
+	for _, content := range []string{
+		`XXXX XX-<span style="padding:0 3.37px">日XX</span>`,
+		`XXXX XX <span style="padding:0 3.37px">日XX</span>`,
+	} {
+		m := findBoxByID(layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+			`<div id="m" style="display:inline-block;font:11.3px/1 Ahem;padding:0 1.1px">`+content+`</div>`), "m")
+		if m.Height >= 2*11 {
+			t.Errorf("%q: %v high, want one line", content, m.Height)
+		}
+	}
 }
 
 // spaceBreakCase is a block width characters wide (0 for min-content), and
 // its size in characters in Chrome 159. The content stands for: I U+3000;
 // <N> a nowrap span; <R> a ruby with an empty ruby-text and <r> one without;
-// <X> an inline-block; <A> an absolutely positioned box; <F> a float one
-// character wide; <S> and <E> spans with a start or end edge; <M> a span with
-// a negative start margin.
+// <X> an inline-block; <A> an absolutely positioned box; <F> and <Fr> floats
+// one character wide on the left and right, <Fqq> one of two characters on the
+// left; <S> and <E> spans with a start or end edge; <P> one with a padding of a
+// character on both sides; <M> a span with a negative start margin.
 type spaceBreakCase struct {
 	style      string
 	width      float64
@@ -498,9 +590,12 @@ var spaceBreakNotation = strings.NewReplacer("I", "\u3000",
 	"<X>", `<span style="display:inline-block">`, "</X>", "</span>",
 	"<A>", `<span style="position:absolute">q</span>`,
 	"<F>", `<span style="float:left">q</span>`,
+	"<Fr>", `<span style="float:right">q</span>`,
+	"<Fqq>", `<span style="float:left">qq</span>`,
 	"<S>", `<span style="margin-left:3px;border-left:5px solid;padding-left:6px">`, "</S>", "</span>",
 	"<E>", `<span style="margin-right:4px;border-right:8px solid;padding-right:10px">`, "</E>", "</span>",
-	"<M>", `<span style="margin-left:-10px">`, "</M>", "</span>")
+	"<M>", `<span style="margin-left:-10px">`, "</M>", "</span>",
+	"<P>", `<span style="padding:0 10px">`, "</P>", "</span>")
 
 // checkSpaceBreaks lays out each case on its own, for a few
 // seconds at most: a line breaker that goes back too far never ends, or panics.
