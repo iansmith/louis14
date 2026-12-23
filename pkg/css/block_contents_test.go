@@ -292,7 +292,7 @@ func TestURLTokensInRules(t *testing.T) {
 func TestManyURLsParseInLinearTime(t *testing.T) {
 	const urls, limit = 40_000, 500 * time.Millisecond
 	for _, url := range []string{"url({) ", `\"url(}) `, `\41 url() `, "url(a b{}) ", "url( "} {
-		value := strings.Repeat(url, urls)
+		value := "/**/" + strings.Repeat(url, urls) // the comment gets StripComments to scan
 		for _, sheet := range []string{
 			"p{--x:" + value + "}", "p{--x:" + value, "p{@media all{--x:" + value + ";}color:red}", "@supports not (foo:" + value + ") {}",
 		} {

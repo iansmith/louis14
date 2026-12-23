@@ -357,8 +357,8 @@ type Stylesheet struct {
 	RuleTexts []string
 }
 
-// StripComments removes all /* ... */ comments from CSS source, while
-// preserving string literals (comments inside strings are not stripped).
+// StripComments removes all /* ... */ comments from CSS source. A `/*` inside
+// a string or an unquoted url() starts none.
 //
 // A run of comments is replaced with a single space, or with nothing
 // beside a brace, so that adjacent tokens don't fuse together — e.g.
@@ -376,10 +376,18 @@ type Stylesheet struct {
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f, which never bridges between CDO
 // and CDC — they are emitted as solo tokens regardless of context.
 func StripComments(css string) string {
+	if !strings.Contains(css, "/*") {
+		return css
+	}
 	var b strings.Builder
 	b.Grow(len(css))
 	i := 0
 	for i < len(css) {
+		if n, _ := nameTokenLen(css, i); n > 0 {
+			b.WriteString(css[i : i+n])
+			i += n
+			continue
+		}
 		if css[i] == '"' || css[i] == '\'' {
 			end, _ := stringTokenEnd(css, i)
 			b.WriteString(css[i : end+1])
@@ -412,13 +420,11 @@ func StripComments(css string) string {
 }
 
 // besideBrace reports whether the comments css[start:end] follow a `}` token
-// or are followed by a `{` token. A backslash before the brace, or before
-// the comments that the `{` would then follow, could make it part of an
-// escape.
+// or are followed by a `{` token. A `}` after a backslash could be part of
+// an escape.
 func besideBrace(css string, start, end int) bool {
-	escaped := func(i int) bool { return i > 0 && css[i-1] == '\\' }
-	return start > 0 && css[start-1] == '}' && !escaped(start-1) ||
-		end < len(css) && css[end] == '{' && !escaped(start)
+	return start > 0 && css[start-1] == '}' && (start == 1 || css[start-2] != '\\') ||
+		end < len(css) && css[end] == '{'
 }
 
 // stripTopLevelCDOTokens replaces CDO `<!--` and CDC `-->` tokens with a
