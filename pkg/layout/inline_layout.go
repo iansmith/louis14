@@ -3082,9 +3082,8 @@ func createLineBoxEx(
 			// Blink widens the glyphs' advances within the line's one shape
 			// result (JustifyResults); louis14 draws each text fragment as it
 			// is shaped, so a justified item is a fragment for each piece.
-			for _, piece := range r.textPieces(func(textContent string) float64 {
-				return measureTextContent(textContent, fontSize, resolveFont(rStyle, fonts), text.GetFontFeatures(rStyle),
-					rStyle.GetLetterSpacing(), rStyle.GetWordSpacing(), measurementOrientation(rStyle, wdm))
+			for _, piece := range r.textPieces(func(content string) []float64 {
+				return textPositions(resolveFont(rStyle, fonts), content, fontSize, text.GetFontFeatures(rStyle), measurementOrientation(rStyle, wdm))
 			}, itemsData.TextContent) {
 				// CSS Text 3 §5.2: a soft hyphen (U+00AD) shows only where
 				// the line breaks at it, as a "-".
@@ -3895,7 +3894,8 @@ func (line *LineInfo) justify(availableInline float64, textContent string) {
 	// item, until none are left (JustifyResults, ShapeResult::
 	// ApplySpacingOrExpansion, platform/fonts/shaping/shape_result.cc:
 	// 1116-1169 @ feb46ee8, and ShapeResultSpacing::
-	// FinalizeComputeExpansion, shape_result_spacing.cc:180-196).
+	// FinalizeComputeExpansion, shape_result_spacing.cc:
+	// 181-197 @ feb46ee8).
 	expansion := space / float64(count)
 	context.isAfterOpportunity = true
 	for _, i := range order {
@@ -3917,9 +3917,6 @@ func (line *LineInfo) justify(availableInline float64, textContent string) {
 	}
 	line.Width += space
 }
-
-// objectReplacementCharacter stands for an atomic inline in the text.
-const objectReplacementCharacter = '\uFFFC'
 
 // justificationContext is blink::JustificationContext (platform/text/
 // justification_opportunity.h, .cc:39-133 @
@@ -3961,9 +3958,11 @@ type textPiece struct {
 
 // textPieces cuts the text of r at the characters justification widens: such
 // a character is a piece, with the space added to it, and so is the text
-// between two of them. measure measures text of the item. The pieces of the
-// text before justification keep the widths they had within it.
-func (r *InlineItemResult) textPieces(measure func(text string) float64, textContent string) []textPiece {
+// between two of them. positions gives the positions in text of the item
+// (textPositions), from one shape result, as in ShapeResult::
+// ApplySpacingOrExpansion (platform/fonts/shaping/shape_result.cc:992 @
+// a9f50e52, :1116 @ feb46ee8): the pieces keep the widths they had in the text.
+func (r *InlineItemResult) textPieces(positions func(text string) []float64, textContent string) []textPiece {
 	if len(r.expansions) == 0 {
 		return []textPiece{{r.TextStart, r.TextEnd, 0, r.InlineSize}}
 	}
@@ -3971,30 +3970,43 @@ func (r *InlineItemResult) textPieces(measure func(text string) float64, textCon
 	for _, e := range r.expansions {
 		unexpanded -= e.inlineSize
 	}
-	letterSpacing := r.EffectiveStyle().GetLetterSpacing()
+	style := r.EffectiveStyle()
+	letterSpacing, wordSpacing := style.GetLetterSpacing(), style.GetWordSpacing()
 	content := textContent[r.TextStart:r.TextEnd]
-	// A tab is as wide as its place on the line made it, which measure
+	shaped := strings.NewReplacer("\u00AD", "", "\t", "").Replace(content)
+	countLineWork(len(shaped))
+	shapedPositions := positions(shaped)
+	// A tab is as wide as its place on the line made it, which positions
 	// does not know: the tabs share what the rest of the text leaves.
 	tabSize := 0.0
 	if tabs := strings.Count(content, "\t"); tabs > 0 {
-		tabSize = (unexpanded - measure(strings.ReplaceAll(content, "\t", ""))) / float64(tabs)
+		rest := shapedPositions[len(shaped)] + letterSpacing*float64(max(runeLen(shaped)-1, 0)) + wordSpacing*float64(strings.Count(shaped, " "))
+		tabSize = (unexpanded - rest) / float64(tabs)
 	}
 	// offsetAt is the advance of the text before offset, with the letter
-	// spacing that follows it.
+	// spacing that follows it. It is asked in text order, and goes on from
+	// the offset before.
+	next, shapedOffset, spacing := r.TextStart, 0, 0.0
 	offsetAt := func(offset int) float64 {
-		switch offset {
-		case r.TextStart:
-			return 0
-		case r.TextEnd:
+		if offset == r.TextEnd {
 			return unexpanded
 		}
-		before := textContent[r.TextStart:offset]
-		countLineWork(len(before))
-		tabs := strings.Count(before, "\t")
-		if tabs > 0 {
-			before = strings.ReplaceAll(before, "\t", "")
+		for _, c := range textContent[next:offset] {
+			countLineWork(1)
+			switch c {
+			case '\t':
+				spacing += tabSize
+				continue
+			case '\u00AD':
+				continue
+			case ' ':
+				spacing += wordSpacing
+			}
+			spacing += letterSpacing
+			shapedOffset += utf8.RuneLen(c)
 		}
-		return min(measure(before)+letterSpacing+float64(tabs)*tabSize, unexpanded)
+		next = offset
+		return min(shapedPositions[shapedOffset]+spacing, unexpanded)
 	}
 	var pieces []textPiece
 	start, startOffset, inlineOffset := r.TextStart, 0.0, 0.0

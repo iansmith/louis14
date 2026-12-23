@@ -448,7 +448,7 @@ func collectInlinesRecursive(
 			(display == css.DisplayInlineListItem && !childStyle.IsInlineBoxListItem()) {
 			// Atomic inline — represented as U+FFFC.
 			offset := text.Len()
-			text.WriteRune('\uFFFC')
+			text.WriteRune(objectReplacementCharacter)
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemAtomicInline,
 				StartOffset: offset,
@@ -467,7 +467,7 @@ func collectInlinesRecursive(
 		// inline-level when inline.
 		if html.IsReplacedOrFormControl(child.DOMNode) {
 			offset := text.Len()
-			text.WriteRune('\uFFFC')
+			text.WriteRune(objectReplacementCharacter)
 			data.Items = append(data.Items, &InlineItem{
 				Type:        InlineItemAtomicInline,
 				StartOffset: offset,
@@ -489,7 +489,7 @@ func collectInlinesRecursive(
 			childWDM := NewWritingDirectionMode(childStyle)
 			if childWDM.IsOrthogonalTo(parentWDM) {
 				offset := text.Len()
-				text.WriteRune('\uFFFC')
+				text.WriteRune(objectReplacementCharacter)
 				data.Items = append(data.Items, &InlineItem{
 					Type:        InlineItemAtomicInline,
 					StartOffset: offset,
@@ -665,7 +665,7 @@ func lastNonEmptyItemIsBlockInInline(data *InlineItemsData) bool {
 func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *strings.Builder) {
 	removeTrailingCollapsibleSpace(data, text)
 	offset := text.Len()
-	text.WriteRune('\uFFFC')
+	text.WriteRune(objectReplacementCharacter)
 	data.Items = append(data.Items, &InlineItem{
 		Type:        InlineItemBlockInInline,
 		StartOffset: offset,
@@ -996,6 +996,15 @@ func collectTextNode(
 	}
 }
 
+const (
+	// objectReplacementCharacter stands for an atomic inline in the text.
+	objectReplacementCharacter = '\uFFFC'
+	// firstStrongIsolate and popDirectionalIsolate are the bidi controls FSI
+	// and PDI.
+	firstStrongIsolate    = '\u2068'
+	popDirectionalIsolate = '\u2069'
+)
+
 // bidiControls returns the controls that open and close a box's bidi
 // contexts for its unicode-bidi and direction, outermost first, per the CSS
 // Writing Modes §2.4 injection table (Blink's EnterInline, core/layout/
@@ -1020,9 +1029,9 @@ func bidiControls(style *css.Style) []bidiContext {
 		}
 		return ltr
 	}
-	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'} // LRO/RLO … PDF
-	isolate := bidiContext{enter: pick('\u2066', '\u2067'), exit: '\u2069'}  // LRI/RLI … PDI
-	firstStrong := bidiContext{enter: '\u2068', exit: '\u2069'}              // FSI … PDI
+	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'}             // LRO/RLO … PDF
+	isolate := bidiContext{enter: pick('\u2066', '\u2067'), exit: popDirectionalIsolate} // LRI/RLI … PDI
+	firstStrong := bidiContext{enter: firstStrongIsolate, exit: popDirectionalIsolate}   // FSI … PDI
 	switch v {
 	case "plaintext":
 		return []bidiContext{firstStrong}

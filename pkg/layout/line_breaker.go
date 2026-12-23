@@ -356,6 +356,8 @@ type LineBreaker struct {
 	currentTextOffset int
 	// lineStartOffset is where the line's text starts in the text content.
 	lineStartOffset int
+	// lineStartMarksEnd is where the combining marks that start the line end.
+	lineStartMarksEnd int
 	// Current inline position on the line being built.
 	position float64
 	// Whether we've finished all items.
@@ -880,14 +882,8 @@ func (lb *LineBreaker) nextBreakOpportunity(it *text.LazyLineBreakIterator, sett
 // text, and joins them to the character before the line.
 func (lb *LineBreaker) joinsMarksAtLineStart(offset int, settings lineBreakSettings) bool {
 	content := lb.itemsData.TextContent
-	if lb.lineStartOffset == 0 || offset <= lb.lineStartOffset || settings.breakType == text.LineBreakBreakCharacter {
+	if lb.lineStartOffset == 0 || offset <= lb.lineStartOffset || offset > lb.lineStartMarksEnd || settings.breakType == text.LineBreakBreakCharacter {
 		return false
-	}
-	for _, r := range content[lb.lineStartOffset:offset] {
-		countLineWork(1)
-		if !text.IsLineBreakCombiningMark(r) {
-			return false
-		}
 	}
 	before := lastBreakContext(content[lb.lineStartOffset:offset])
 	return !newBreakIterator(before+firstBreakContext(content[offset:]), settings).IsBreakable(len(before))
@@ -1021,7 +1017,7 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 	atTag := i >= 0 && !lb.autoWrapAfterItem(i)
 	if !inColumn && atTag && lb.opensRubyColumnAfter(i, afterControls) {
 		_, size := utf8.DecodeLastRuneInString(content[:textStart])
-		return newBreakIterator(content[textStart-size:textStart]+"\u2068", settings).IsBreakable(size)
+		return newBreakIterator(content[textStart-size:textStart]+string(firstStrongIsolate), settings).IsBreakable(size)
 	}
 	if !inColumn {
 		if lb.joinsMarksAtLineStart(textStart, settings) {
@@ -1066,7 +1062,7 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 		// after a space stands for an alphabetic (UAX #14 LB9, LB10).
 		// Min-content asks before the control, as above.
 		_, size := utf8.DecodeLastRuneInString(content[:textStart])
-		before = content[textStart-size:textStart] + "\u2069"
+		before = content[textStart-size:textStart] + string(popDirectionalIsolate)
 		breakAt = len(before)
 		if lb.mode == LineBreakerMinContent || atTag {
 			breakAt = size
@@ -1450,6 +1446,14 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	lb.lineStartOffset = lb.currentTextOffset
 	if lb.currentItemIndex < len(lb.itemsData.Items) {
 		lb.lineStartOffset = max(lb.lineStartOffset, lb.itemsData.Items[lb.currentItemIndex].StartOffset)
+	}
+	lb.lineStartMarksEnd = lb.lineStartOffset
+	for _, r := range lb.itemsData.TextContent[lb.lineStartOffset:] {
+		countLineWork(1)
+		if !text.IsLineBreakCombiningMark(r) {
+			break
+		}
+		lb.lineStartMarksEnd += utf8.RuneLen(r)
 	}
 	lb.known.reset()
 	lb.overrideBreakAnywhere = false
@@ -1886,10 +1890,10 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	return lineEnds
 }
 
-// lineWork, where a test sets it, counts what breaking lines looks at: results
-// of the line, offsets in the text and layout opportunities. No Blink analog:
-// it shows how the work grows with the content, which the time a test takes
-// does not show reliably.
+// lineWork, where a test sets it, counts what laying out lines looks at:
+// results of the line, characters and offsets in the text, and layout
+// opportunities. No Blink analog: it shows how the work grows with the
+// content, which the time a test takes does not show reliably.
 var lineWork *int
 
 func countLineWork(n int) {
@@ -3153,7 +3157,7 @@ func (lb *LineBreaker) canBreakAtBidiControl(line *LineInfo, r *InlineItemResult
 	if after && !wrap.autoWrap {
 		return false
 	}
-	const control = "\u2069"
+	const control = string(popDirectionalIsolate)
 	content, items := lb.itemsData.TextContent, lb.itemsData.Items
 	end := items[i].EndOffset
 	// The iterator starts with the line.
@@ -5365,6 +5369,43 @@ func measureRun(font *text.Font, s string, fontSize float64, features []textshap
 		}
 	}
 	return font.MeasureText(s, fontSize, features).Float64()
+}
+
+// textPositions returns, for the offset of each character of s and for its
+// end, how wide the text before it is within s: measureRun of all of them
+// from one shape result (ShapeResult::PositionForOffset, platform/fonts/
+// shaping/shape_result.cc:695 @ a9f50e52, :815 @ feb46ee8).
+func textPositions(font *text.Font, s string, fontSize float64, features []textshape.FontFeature, orientation css.FontOrientation) []float64 {
+	positions := make([]float64, len(s)+1)
+	if fontSize == 0 {
+		return positions
+	}
+	switch orientation {
+	case css.FontOrientationVerticalUpright:
+		advances := font.UprightVerticalAdvances(s, fontSize, features)
+		position, n := 0.0, 0
+		for i := range s {
+			positions[i] = position
+			position += advances[n]
+			n++
+		}
+		positions[len(s)] = position
+		return positions
+	case css.FontOrientationVerticalMixed:
+		if strings.ContainsFunc(s, text.IsUprightInMixedVertical) {
+			for _, run := range text.OrientationRuns(s) {
+				start := positions[run.Start]
+				for i, position := range textPositions(font, s[run.Start:run.End], fontSize, features, glyphOrientation(run.Orientation)) {
+					positions[run.Start+i] = start + position
+				}
+			}
+			return positions
+		}
+	}
+	for i, position := range font.ShapeAdvances(s, nil, fontSize, features).End {
+		positions[i] = position.Float64()
+	}
+	return positions
 }
 
 // resolvePrimaryFontPath returns the path of the style's primary font

@@ -72,7 +72,7 @@ func resolveBidiParagraphs(itemsData *InlineItemsData, baseLevelFn func(content 
 		runes = append(runes, original[next:at]...)
 		next = at
 		neutrals = append(neutrals, neutral{item, len(runes)})
-		runes = append(runes, '\uFFFC')
+		runes = append(runes, objectReplacementCharacter)
 	}
 	if len(neutrals) > 0 {
 		runes = append(runes, original[next:]...)
@@ -714,7 +714,7 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
 			}
 
-		case '\u2068': // FSI
+		case firstStrongIsolate:
 			levels[i] = cur.level
 			dir := determineFSIDirection(runes[i+1:])
 			var newLevel int
@@ -727,7 +727,7 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
 			}
 
-		case '\u2069': // PDI
+		case popDirectionalIsolate:
 			for len(stack) > 1 {
 				top := stack[len(stack)-1]
 				stack = stack[:len(stack)-1]
@@ -756,9 +756,9 @@ func determineFSIDirection(runes []rune) int {
 	isolateDepth := 0
 	for _, r := range runes {
 		switch r {
-		case '\u2066', '\u2067', '\u2068':
+		case '\u2066', '\u2067', firstStrongIsolate:
 			isolateDepth++
-		case '\u2069':
+		case popDirectionalIsolate:
 			if isolateDepth > 0 {
 				isolateDepth--
 			} else {
@@ -783,7 +783,7 @@ func determineFSIDirection(runes []rune) int {
 // isBidiControlChar returns true for Unicode bidi formatting characters.
 func isBidiControlChar(r rune) bool {
 	return (r >= '\u202A' && r <= '\u202E') || // LRE, RLE, PDF, LRO, RLO
-		(r >= '\u2066' && r <= '\u2069') // LRI, RLI, FSI, PDI
+		(r >= '\u2066' && r <= popDirectionalIsolate) // LRI, RLI, FSI, PDI
 }
 
 // StripBidiControls removes bidi control characters from TextContent,
