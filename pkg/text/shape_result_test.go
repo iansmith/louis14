@@ -151,6 +151,7 @@ func composed(font *Font, direction geometry.Direction, texts ...string) *ShapeR
 		}
 		result.Width += part.Width
 		result.numCharacters += part.numCharacters
+		result.hasVerticalOffsets = result.hasVerticalOffsets || part.hasVerticalOffsets
 	}
 	return result
 }
@@ -217,7 +218,9 @@ var copyRangeTexts = []struct {
 }
 
 // ShapeResultCopyRangeTest.Split: a result cut anywhere and copied together
-// again is the result.
+// again is the result. The number of runs is not in Blink's test: a run cut in
+// two is joined, except in a right-to-left result of several runs
+// (copyRangeFrom).
 func TestShapeResultCopyRangeSplit(t *testing.T) {
 	arab := arabicFont(t)
 	for _, tc := range copyRangeTexts {
@@ -231,8 +234,13 @@ func TestShapeResultCopyRangeSplit(t *testing.T) {
 			checkCopyOf(t, whole, result, 0, at)
 			result.CopyRange(at, len(tc.text), whole)
 			checkCopyOf(t, whole, result, 0, len(tc.text))
-			if got, want := len(whole.Runs), len(result.Runs); got != want {
-				t.Errorf("%+q cut at %d: %d runs, want the parts of a run joined into %d", tc.text, cut, got, want)
+			want := len(result.Runs)
+			atRunStart := slices.ContainsFunc(result.Runs, func(run ShapeResultRun) bool { return run.StartIndex == at })
+			if result.isRTL() && want > 1 && !atRunStart {
+				want++
+			}
+			if got := len(whole.Runs); got != want {
+				t.Errorf("%+q cut at %d: %d runs, want %d", tc.text, cut, got, want)
 			}
 		}
 	}
@@ -653,19 +661,24 @@ func TestShapeResultRangeLimitedToText(t *testing.T) {
 	}
 }
 
-// Only the first run of a range is merged with the last of the target: the
-// runs after it stay as they are in the source (should_merge of
+// One run of a range at most is merged with one of the target (should_merge of
 // ShapeResult::CopyRangeInternal, shape_result.cc:1948 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). No Blink case; right to left,
-// that it is the first in logical order is louis14's own (copyRangeFrom).
-func TestShapeResultCopyRangeMergesFirstRunOnly(t *testing.T) {
-	for _, direction := range bothDirections {
-		source := composed(latinFont(), direction, "abcd", "ef")
+// feb46ee808abee961e9321277b70b55697d3f8ad); right to left, none here
+// (copyRangeFrom). No Blink case.
+func TestShapeResultCopyRangeMergesOneRun(t *testing.T) {
+	for _, tc := range []struct {
+		direction geometry.Direction
+		runs      int
+	}{
+		{geometry.DirectionLTR, 2},
+		{geometry.DirectionRTL, 3},
+	} {
+		source := composed(latinFont(), tc.direction, "abcd", "ef")
 		target := source.SubRange(0, 2)
 		source.CopyRange(2, 6, target)
 		checkCopyOf(t, target, source, 0, 6)
-		if got, want := len(target.Runs), len(source.Runs); got != want {
-			t.Errorf("direction %v: %d runs, want the source's %d", direction, got, want)
+		if got := len(target.Runs); got != tc.runs {
+			t.Errorf("direction %v: %d runs, want %d", tc.direction, got, tc.runs)
 		}
 	}
 }
