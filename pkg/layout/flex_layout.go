@@ -3189,8 +3189,7 @@ func (fla *FlexLayoutAlgorithm) doesItemStretch(style *css.Style, isRow bool) bo
 	if crossAS || crossAE || fla.getAlignSelf(style, fla.getAlignItems()) != "stretch" {
 		return false
 	}
-	v, _ := style.Get(flexCrossSizeProperty(wdm, isRow))
-	return v == "" || v == "auto"
+	return isAutoSizeValue(style, flexCrossSizeProperty(wdm, isRow))
 }
 
 // stretchesToDefiniteCross is Blink's WillChildCrossSizeBeContainerCrossSize:
@@ -3250,11 +3249,13 @@ func (fla *FlexLayoutAlgorithm) itemDefiniteCrossSize(
 
 // itemKeywordInlineSizes is what an item's min-content, max-content and
 // fit-content min and max main lengths resolve against on its inline axis:
-// for a ratio box with a definite cross size the size the ratio transfers
-// from it, else its content sizes, never its own inline-size
+// for a replaced box its one size in its layout space, the stretched cross
+// size included, and for a ratio box with a definite cross size the size the
+// ratio transfers from it, else its content sizes, never its own inline-size
 // (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1026-1040 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad; a replaced box's, :1023-1026
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (fla *FlexLayoutAlgorithm) itemKeywordInlineSizes(
 	child *LayoutInputNode,
 	style *css.Style,
@@ -3266,7 +3267,11 @@ func (fla *FlexLayoutAlgorithm) itemKeywordInlineSizes(
 	hasDefiniteCross bool,
 	isRow bool,
 ) MinMaxSizes {
-	if ar := boxAspectRatio(fla.ctx, child, style); !child.IsReplaced() && isUsableAspectRatio(ar) {
+	if child.IsReplaced() {
+		return fla.itemContentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
+			contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, false)
+	}
+	if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
 		if cross, ok := fla.itemRatioCrossSize(child, style, childWDM, childGeom,
 			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow); ok {
 			return singleMinMaxSize(itemRatioMainSize(style, childWDM, childGeom, ar, true, cross))
@@ -3283,9 +3288,7 @@ func (fla *FlexLayoutAlgorithm) itemKeywordInlineSizes(
 	// the limits its ratio transfers (BlockNode::ComputeMinMaxSizes,
 	// block_node.cc:1093-1108 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
 	// :1114-1129 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-	if !child.IsReplaced() {
-		clampToRatioTransferredLimits(style, childWDM, space, childGeom, &sizes)
-	}
+	clampToRatioTransferredLimits(style, childWDM, space, childGeom, &sizes)
 	return sizes
 }
 
@@ -3549,7 +3552,8 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		}
 	}
 
-	if v, ok := style.Get(minProp); ok && v != "" && v != "auto" {
+	if !isAutoSizeValue(style, minProp) {
+		v, _ := style.Get(minProp)
 		v = strings.TrimSpace(v)
 		// Handle intrinsic keywords (min-content, max-content, fit-content).
 		if isBareSizingKeyword(v) {

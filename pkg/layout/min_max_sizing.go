@@ -196,8 +196,7 @@ func ratioContentSize(style *css.Style, wdm WritingDirectionMode, geom FragmentG
 
 // hasAutoMinInlineSize reports whether the min inline-size is auto.
 func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
-	v, _ := style.Get("min-" + logicalInlineSizeProperty(wdm))
-	return v == "" || v == "auto"
+	return isAutoSizeValue(style, "min-"+logicalInlineSizeProperty(wdm))
 }
 
 // flexItemContribution is the content-box min/max-content contribution of a

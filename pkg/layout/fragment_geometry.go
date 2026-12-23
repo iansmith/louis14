@@ -1,6 +1,8 @@
 package layout
 
 import (
+	"strings"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
 )
@@ -224,6 +226,22 @@ func isBareSizingKeyword(val string) bool {
 		return true
 	}
 	return false
+}
+
+// isAutoSizeValue reports whether the computed value of the sizing property
+// prop is auto: it holds no length, no percentage (on its own or in a math
+// function) and no intrinsic keyword. The cascade keeps `AUTO` and an invalid
+// value as written, which Blink's parser reads as auto or drops.
+func isAutoSizeValue(style *css.Style, prop string) bool {
+	if _, ok := style.GetLength(prop); ok {
+		return false
+	}
+	if _, ok := style.GetPercentage(prop); ok {
+		return false
+	}
+	v, _ := style.Get(prop)
+	v = strings.ToLower(strings.TrimSpace(v))
+	return !IsIntrinsicKeyword(v) && !css.IsMathFunctionWithPercent(v)
 }
 
 // ResolveIntrinsicInlineSize resolves an intrinsic sizing keyword for inline-size
