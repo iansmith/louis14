@@ -1138,7 +1138,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 					applySVGMaskToBuffer(freshBuf, maskBuf, masker.MaskType)
 					// CSS Masking 1 §3.7 rendering order: filter → mask →
 					// opacity → composite.
-					compositeBufferWithOpacityOnto(r.target, freshBuf, bx, by, r.effectOpacity(layer))
+					r.drawBufferWithOpacity(freshBuf, bx, by, r.effectOpacity(layer))
 					return
 				}
 			}
@@ -1817,7 +1817,7 @@ func (r *Renderer) sampleBackdrop(region, box image.Rectangle, mapping filters.M
 
 // paintLayerIsolated renders a stacking-context layer's full subtree into an
 // offscreen buffer initialised to transparent black, then alpha-composites
-// the buffer onto r.target with normal (source-over) compositing. The buffer
+// the buffer through r.dc with normal (source-over) compositing. The buffer
 // is sized to cover both the layer's own box and the union of all descendant
 // border boxes, so an overflowing blended descendant still paints its full
 // extent inside the isolation group.
@@ -1882,14 +1882,25 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
 	r.paintOnCanvas(buf, func() { r.paintLayerContentDirectNoOpacityGroup(layer) })
 
-	// Alpha-composite the isolated buffer onto r.target with source-over
-	// (DrawImage), modulating by the layer's opacity since the inner paint
-	// skipped the PushGroup wrap.
-	if r.effectOpacity(layer) < 1.0 {
-		compositeBufferWithOpacityOnto(r.target, buf, 0, 0, r.effectOpacity(layer))
-	} else {
-		r.dc.DrawImage(buf, bx, by)
-	}
+	r.drawBufferWithOpacity(buf, bx, by, r.effectOpacity(layer))
+}
+
+// drawBufferWithOpacity draws buf, painted in the local space of the draw
+// context, with its corner at (x, y) and modulated by opacity: under the
+// context's matrix and clip and into its open opacity group. It scales buf's
+// pixels in place. Blink enters an
+// effect's output clip and transform space before it pushes the effect's
+// SaveLayerAlphaOp (ConversionContext::StartEffect, platform/graphics/
+// compositing/paint_chunks_to_cc_layer.cc:719-786 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :674-734 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *Renderer) drawBufferWithOpacity(buf *image.RGBA, x, y int, opacity float64) {
+	applyConstantAlphaToBuffer(buf, opacity)
+	// Under a rotation or a scale DrawImage adds the image's own origin to
+	// (x, y), so it is drawn from (0, 0).
+	src := *buf
+	src.Rect = src.Rect.Sub(src.Rect.Min)
+	r.dc.DrawImage(&src, x, y)
 }
 
 // paintLayerContentDirectNoOpacityGroup paints layer's content in its clip and

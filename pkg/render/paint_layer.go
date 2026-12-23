@@ -3,6 +3,7 @@ package render
 import (
 	"louis14/pkg/graphics/filters"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -554,7 +555,7 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 		return
 	}
 	idx := buildLayerIndex(root)
-	ancestorSCs := make(layerIndex)
+	ancestorSCs := make(ancestorSCCache)
 
 	// For each z-ordered layer, compute its correct z-order parent
 	// (nearest ancestor in the flat tree whose layer creates a stacking context)
@@ -598,8 +599,9 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 // layout puts an out-of-flow box under its containing block, but its stacking
 // context is the nearest one up the flat tree, whatever contains it. Its clips
 // still come from the containing block (enterLocalBorderBoxClip). A layer
-// already under a fragment of its stacking context stays there.
-func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx, ancestorSCs layerIndex) []*PaintLayer {
+// already under a fragment of its stacking context, or whose box is inside one,
+// stays there.
+func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx layerIndex, ancestorSCs ancestorSCCache) []*PaintLayer {
 	if len(zlist) == 0 {
 		return zlist
 	}
@@ -610,39 +612,55 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx, ancestorSCs lay
 			filtered = append(filtered, child)
 			continue
 		}
-		fragments := ancestorStackingContext(child.Box.Node, idx, ancestorSCs)
-		if len(fragments) == 0 || fragments[0].Box.Node == parent.Box.Node {
+		ancestor := ancestorStackingContext(child.Box.Node, idx, ancestorSCs)
+		hoisted := isOutOfFlow(child.Box) || ancestor.throughOutOfFlow
+		if !hoisted || len(ancestor.fragments) == 0 || ancestor.fragments[0].Box.Node == parent.Box.Node ||
+			slices.ContainsFunc(ancestor.fragments, func(f *PaintLayer) bool { return containingBlockWithin(child.Box, f.Box) }) {
 			filtered = append(filtered, child)
 			continue
 		}
-		sc := fragmentInColumnOf(child.Box, fragments)
+		sc := fragmentInColumnOf(child.Box, ancestor.fragments)
 		sc.addToZOrderList(child)
 		noteReparentedCompositing(child, sc, idx)
 	}
 	return filtered
 }
 
-// ancestorStackingContext returns the layers of node's nearest flat tree
-// ancestor that creates a stacking context, none for the root one. The
-// ancestor chain is the layout tree's: a slotted node's parent is its slot
-// (LayoutTreeBuilderTraversal::Parent, core/dom/
-// layout_tree_builder_traversal.cc:53-63 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ancestorSCs caches the answer for
-// the children of each node.
-func ancestorStackingContext(node *html.Node, idx, ancestorSCs layerIndex) []*PaintLayer {
+// ancestorSC is what ancestorStackingContext finds: the layers of the stacking
+// context, none for the root one, and whether an absolute or fixed box lies
+// between it and the node.
+type ancestorSC struct {
+	fragments        []*PaintLayer
+	throughOutOfFlow bool
+}
+
+// ancestorSCCache maps a node to the ancestorSC of its children.
+type ancestorSCCache map[*html.Node]ancestorSC
+
+// ancestorStackingContext returns node's nearest flat tree ancestor that
+// creates a stacking context. The ancestor chain is the layout tree's: a
+// slotted node's parent is its slot (LayoutTreeBuilderTraversal::Parent,
+// core/dom/layout_tree_builder_traversal.cc:53-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ancestorStackingContext(node *html.Node, idx layerIndex, ancestorSCs ancestorSCCache) ancestorSC {
 	parent := html.LayoutTreeBuilderTraversalParent(node)
 	if parent == nil {
-		return nil
+		return ancestorSC{}
 	}
-	if fragments, ok := ancestorSCs[parent]; ok {
-		return fragments
+	found, ok := ancestorSCs[parent]
+	if ok {
+		return found
 	}
-	fragments := idx[parent]
-	if len(fragments) == 0 || !fragments[0].Box.CreatesStackingContext() {
-		fragments = ancestorStackingContext(parent, idx, ancestorSCs)
+	if layers := idx[parent]; len(layers) > 0 && layers[0].Box.CreatesStackingContext() {
+		found.fragments = layers
+	} else {
+		found = ancestorStackingContext(parent, idx, ancestorSCs)
+		if len(layers) > 0 && isOutOfFlow(layers[0].Box) {
+			found.throughOutOfFlow = true
+		}
 	}
-	ancestorSCs[parent] = fragments
-	return fragments
+	ancestorSCs[parent] = found
+	return found
 }
 
 // fragmentInColumnOf returns the one of an element's fragments that is in the
