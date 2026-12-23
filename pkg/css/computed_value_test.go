@@ -81,7 +81,7 @@ func computedValue(style *Style, property string) string {
 		return map[string]string{
 			"left": "auto", "top": "auto", "z-index": "auto", "text-underline-offset": "auto", "column-gap": "normal", "line-height": "normal",
 			"font-size": "16px", "outline-width": "3px", "overflow-x": "visible", "overflow-y": "visible",
-			"border-top-style": "none", "border-left-style": "none",
+			"border-top-style": "none", "border-left-style": "none", "outline-style": "none",
 		}[property]
 	case property == "order" || property == "z-index" || value == "0":
 		return value
@@ -184,6 +184,124 @@ func TestLineShorthandComponents(t *testing.T) {
 		{`#t{--x:10%;border-inline-start:var(--x) solid}`, "t border-left-style", "none"},
 		{`#t{border:calc(1px - 5px) solid red}`, "t border-top-width", "0px"},
 	})
+}
+
+// A border or outline shorthand takes every colour that Blink does, written out
+// or through var(), and keeps its width and style. #t's color is currentcolor;
+// Chrome 158's oklab() is given in the sRGB of louis14's Color.
+func TestLineShorthandColors(t *testing.T) {
+	const open = "#t{color:rgb(0,100,50);"
+	lines := []struct{ shorthand, longhand string }{{"border", "border-top"}, {"border-left", "border-left"}, {"outline", "outline"}}
+	var cases []computedValueCase
+	for _, tc := range []struct{ color, want string }{
+		{"-webkit-link", "rgba(0,0,238,1)"},
+		{"-WEBKIT-ActiveLink", "rgba(255,0,0,1)"},
+		{"alpha(from red / .5)", "rgba(255,0,0,0.5)"},
+		{"ALPHA(FROM red/50%)", "rgba(255,0,0,0.5)"},
+		{"alpha(from red / none)", "rgba(255,0,0,0)"},
+		{"alpha(from red / 2)", "rgba(255,0,0,1)"},
+		{"alpha(from red / -1)", "rgba(255,0,0,0)"},
+		{"alpha(from red / calc(10% + 40%))", "rgba(255,0,0,0.5)"},
+		{"alpha(from rgb(0 128 0 / .4) / alpha)", "rgba(0,128,0,0.4)"},
+		{"alpha(from rgb(0 128 0 / .4) / calc(Alpha * .5))", "rgba(0,128,0,0.2)"},
+		{"alpha(from red / min(alpha, .3))", "rgba(255,0,0,0.3)"},
+		{"alpha(from red / calc(sin(90deg)))", "rgba(255,0,0,1)"},
+		{"alpha(from currentcolor / .5)", "rgba(0,100,50,0.5)"},
+		{"alpha(from -webkit-link / .5)", "rgba(0,0,238,0.5)"},
+		{"alpha(from alpha(from red / .5) / calc(alpha / 2))", "rgba(255,0,0,0.25)"},
+		{"alpha(from color-mix(red, blue) / .5)", "rgba(140,83,162,0.5)"},
+		{"color-mix(red, blue)", "rgba(140,83,162,1)"},
+		{"COLOR-MIX(30% RED, Blue)", "rgba(93,75,200,1)"},
+		{"color-mix(red, blue 30%)", "rgba(186,77,121,1)"},
+		{"color-mix(red calc(10% + 20%), blue)", "rgba(93,75,200,1)"},
+		{"color-mix(red calc(-10%), blue)", "rgba(0,0,255,1)"},
+		{"color-mix(red calc(50% * sin(90deg)), blue)", "rgba(140,83,162,1)"},
+		{"color-mix(30%red,blue)", "rgba(93,75,200,1)"},
+		{"color-mix(red 30%, blue 30%)", "rgba(140,83,162,0.6)"},
+		{"color-mix(red 0%, blue 0%)", "rgba(140,83,162,0)"},
+		{"color-mix(rgb(255 0 0 / .5), blue)", "rgba(101,78,194,0.75)"},
+		{"color-mix(transparent 25%, red)", "rgba(255,0,0,0.75)"},
+		{"color-mix(red, currentcolor)", "rgba(156,90,39,1)"},
+		{"color-mix(-webkit-link, lime)", "rgba(0,166,182,1)"},
+		{"color-mix(color-mix(red, blue), lime)", "rgba(125,174,131,1)"},
+		{"color-mix(in srgb, currentcolor, color-mix(red, blue))", "rgba(70,92,106,1)"},
+		{"color-mix(in srgb, alpha(from currentcolor / 1), blue)", "rgba(0,50,153,1)"},
+		{"rgb(from color-mix(red, currentcolor) r g b)", "rgba(156,90,39,1)"},
+		{"rgb(from alpha(from currentcolor / .5) r g b / alpha)", "rgba(0,100,50,0.5)"},
+		{"contrast-color(-webkit-link)", "rgba(255,255,255,1)"},
+	} {
+		for _, line := range lines {
+			for _, css := range []string{
+				open + line.shorthand + ":1px dotted " + tc.color + "}",
+				open + "--c:" + tc.color + ";" + line.shorthand + ":1px dotted var(--c)}",
+			} {
+				cases = append(cases, computedValueCase{css, "t " + line.longhand + "-width", "1px"},
+					computedValueCase{css, "t " + line.longhand + "-style", "dotted"},
+					computedValueCase{css, "t " + line.longhand + "-color", tc.want})
+			}
+		}
+	}
+	for _, color := range []string{
+		"-webkit-text", "-internal-light-dark(red, blue)",
+		"alpha(from red)", "alpha(red / .5)", "alpha(from red .5)", "alpha(from red /)", "alpha(from foo / .5)",
+		"alpha(from red / 1px)", "alpha(from red / r)", "alpha(from red / alpha%)", "alpha(from red / calc(alpha + 20%))",
+		"alpha(from red / .5 .5)", "alpha(from red / foo(sin(1)))", "alpha()",
+		"color-mix(red)", "color-mix(red, blue, lime)", "color-mix(red blue)", "color-mix(foo, blue)", "color-mix(red, blue,)",
+		"color-mix(red -10%, blue)", "color-mix(110% red, blue)", "color-mix(red 30, blue)", "color-mix(10% red 20%, blue)",
+	} {
+		for _, line := range lines {
+			literal := open + line.shorthand + ":2px dotted red;" + line.shorthand + ":1px solid " + color + "}"
+			substituted := open + "--c:" + color + ";" + line.shorthand + ":1px solid var(--c)}"
+			cases = append(cases, computedValueCase{literal, "t " + line.longhand + "-width", "2px"},
+				computedValueCase{literal, "t " + line.longhand + "-style", "dotted"},
+				computedValueCase{literal, "t " + line.longhand + "-color", "rgba(255,0,0,1)"},
+				computedValueCase{substituted, "t " + line.longhand + "-style", "none"},
+				computedValueCase{substituted, "t " + line.longhand + "-color", "rgba(0,100,50,1)"})
+		}
+	}
+	checkComputedValues(t, cases)
+}
+
+// finishesWithin runs f and reports whether it ended within limit. Nothing can
+// stop f, so a test must not go on after false.
+func finishesWithin(limit time.Duration, f func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		f()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(limit):
+		return false
+	}
+}
+
+// A nested colour, valid or not, does not take time exponential in its depth.
+func TestNestedColorsAreNotExponential(t *testing.T) {
+	const depth = 200
+	for _, level := range []struct{ open, close string }{
+		{"alpha(from ", " / .5)"},
+		{"color-mix(", ", red)"},
+		{"color-mix(in srgb, ", ", red)"},
+		{"rgb(from alpha(from ", " / .5) r g b)"},
+		{"color-mix(in srgb, color-mix(", ", foo), red)"},
+	} {
+		for _, inner := range []string{"blue", "foo"} {
+			value := strings.Repeat(level.open, depth) + inner + strings.Repeat(level.close, depth)
+			doc, err := html.Parse(`<!DOCTYPE html><style>#t{border:1px solid ` + value + `;--c:` + value + `;outline:1px solid var(--c)}</style><p id=t>`)
+			if err != nil {
+				t.Fatalf("html.Parse: %v", err)
+			}
+			if !finishesWithin(20*time.Second, func() {
+				ParseColorWithCurrentColor(value, Color{})
+				ApplyStylesToDocument(doc, 800, 600)
+			}) {
+				t.Fatalf("%s…%s…%s, %d deep, takes more than 20s", level.open, inner, level.close, depth)
+			}
+		}
+	}
 }
 
 // A function of the wrong type makes a box shorthand invalid, and one of the
@@ -480,16 +598,12 @@ func TestRevertLayerOfPresentationAttribute(t *testing.T) {
 		if err != nil {
 			t.Fatalf("html.Parse: %v", err)
 		}
-		computed := make(chan map[*html.Node]*Style, 1)
-		go func() { computed <- ApplyStylesToDocument(doc, 800, 600) }()
-		select {
-		case styles := <-computed:
-			if got := computedValue(styleByID(t, styles, "t"), tc.property); got != tc.want {
-				t.Errorf("%s %s: %s = %q, want %q", tc.css, tc.element, tc.property, got, tc.want)
-			}
-		case <-time.After(10 * time.Second):
-			// Nothing can stop the goroutine, so no more rows.
+		var styles map[*html.Node]*Style
+		if !finishesWithin(10*time.Second, func() { styles = ApplyStylesToDocument(doc, 800, 600) }) {
 			t.Fatalf("%s %s: %s never computed", tc.css, tc.element, tc.property)
+		}
+		if got := computedValue(styleByID(t, styles, "t"), tc.property); got != tc.want {
+			t.Errorf("%s %s: %s = %q, want %q", tc.css, tc.element, tc.property, got, tc.want)
 		}
 	}
 }
