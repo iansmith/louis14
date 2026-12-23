@@ -122,12 +122,73 @@ func TestBracedDeclarationValue(t *testing.T) {
 		"{ ) var(--a) }",
 		"{ var(1px) }",
 		"{ var(--a) var(1px) }",
+		"{ var(--a) env(1px) }",
+		"{ attr(1px) }",
 		"calc(var(--a)) {}",
 		"inherit {}",
 		"{ 'x\n var(--a) }",
 	}
 	for _, value := range invalid {
 		check(value, "color:red;width:1px", false)
+	}
+}
+
+// TestSubstitutionFunctionArguments checks the arguments of the arbitrary
+// substitution functions in a standard property's value, inside a `{}` block
+// and outside one (ConsumeVariableReference, ConsumeEnvVariableReference,
+// ConsumeAttributeReference, ConsumeIf and ConsumeCustomFunction,
+// core/css/parser/css_variable_parser.cc:169-418 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 158's CSS.supports()
+// gives these results.
+func TestSubstitutionFunctionArguments(t *testing.T) {
+	check := func(value string, valid bool) {
+		t.Helper()
+		for _, value := range []string{value, "{" + value + "}"} {
+			want := "color:red"
+			if valid {
+				want = "color:" + value
+			}
+			if got := declarationText(parseInlineDeclarations("color: red; color: "+value, nil)); got != want {
+				t.Errorf("color: %s\n got %s\nwant %s", value, got, want)
+			}
+		}
+	}
+
+	for _, tc := range []struct {
+		function       string
+		valid, invalid []string
+	}{
+		{"var",
+			[]string{"--b", " --b ", "--b,", "--b, ", `--b,\;`, "--b,{;}", "--b,var(--c)"},
+			[]string{"", "1px", "--", "--b c", "--b,;", "--b,!", "--b,]", "--b,var(1px)", "--b,'\n", "--b,url(a b)"}},
+		{"env",
+			[]string{"b", "b 1 2, 3", "b,"},
+			[]string{"", "1px", "b 1.5", "b -1", "b c", "b,;"}},
+		{"attr",
+			[]string{"b", "b,", "b,1", "b px", "b px , 1", "b foo", "b %", "b number", "b raw-string",
+				"b type(*)", "b type(<color>)", "b type( <length># | foo+ | <color> ) , 1"},
+			[]string{"", "1px", "b,;", "b % ,1", "b number ", "b raw-string ,1", "b px px", "b 1px", "b foo(1)",
+				"b type()", "b type(<url>)", "b type(<junk>)", "b type(inherit)", "b type(default)",
+				"b type(<transform-list>+)", "b type(< length>)", "b type(<length> <color>)", "b type(<LENGTH>)",
+				"b type(* c)"}},
+		{"if",
+			[]string{"media(print): 1", "media(junk junk): 1; else: 2;", "else:", "ELSE: 1", "(b): 1",
+				"style(--b: c) and (media(print)): 1;"},
+			[]string{"", "else", "b: 1", "else: 1; 2", "not media(print): !"}},
+		{"--f",
+			[]string{"", "1,2", "{a,b}", "{a},{ b }", "({})"},
+			[]string{",", "1,", "1,,2", "{}", "{a} b", "a {b}", "--b:1", ";", "a!"}},
+	} {
+		for _, args := range tc.valid {
+			check("var(--a) "+tc.function+"("+args+")", true)
+		}
+		for _, args := range tc.invalid {
+			check("var(--a) "+tc.function+"("+args+")", false)
+		}
+	}
+
+	for _, value := range []string{`\" var(1px)`, "var(--a) )", "var(--a) url(a b)", "foo(var(1px)) var(--a)"} {
+		check(value, false)
 	}
 }
 

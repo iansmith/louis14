@@ -360,9 +360,10 @@ type Stylesheet struct {
 // StripComments removes all /* ... */ comments from CSS source, while
 // preserving string literals (comments inside strings are not stripped).
 //
-// Each comment is replaced with a single space so that adjacent tokens
-// don't fuse together — e.g. `rgb(10/* x */175)` becomes `rgb(10 175)`,
-// matching CSS Syntax §4 where comments act as token-stream whitespace.
+// A run of comments is replaced with a single space, or with nothing
+// beside a brace, so that adjacent tokens don't fuse together — e.g.
+// `rgb(10/* x */175)` becomes `rgb(10 175)`, matching CSS Syntax §4 where
+// comments act as token-stream whitespace.
 //
 // CDO `<!--` and CDC `-->` are NOT treated as comment delimiters here. Per
 // CSS Syntax §4.3.4 they are individual tokens (CDO-token / CDC-token); the
@@ -881,22 +882,30 @@ func hasTopLevelBlock(stream *CSSParserTokenStream) bool {
 	return stream.Peek().GetType() == LeftBraceToken
 }
 
-// startsCustomPropertyDeclaration reports whether a style rule's text
+// ruleStartsCustomPropertyDeclaration reports whether a style rule's text
 // starts as a custom property's declaration does, which voids the rule
-// (CSSVariableParser::StartsCustomPropertyDeclaration, core/css/parser/
-// css_variable_parser.cc:45-55, called at css_parser_impl.cc:2917 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3062 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func startsCustomPropertyDeclaration(rule string) bool {
+// (css_parser_impl.cc:2917 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3062
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func ruleStartsCustomPropertyDeclaration(rule string) bool {
 	rule = trimLeadingWS(rule)
 	if rule == "" || rule[0] != '-' && rule[0] != '\\' {
 		return false
 	}
 	prelude, _, _ := strings.Cut(rule, "{")
-	stream := NewCSSParserTokenStream(prelude)
+	return startsCustomPropertyDeclaration(NewCSSParserTokenStream(prelude))
+}
+
+// startsCustomPropertyDeclaration mirrors
+// CSSVariableParser::StartsCustomPropertyDeclaration (core/css/parser/
+// css_variable_parser.cc:45-55 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): whether a custom property's
+// name and a colon come next. The stream stays where it is.
+func startsCustomPropertyDeclaration(stream *CSSParserTokenStream) bool {
 	if tok := stream.Peek(); tok.GetType() != IdentToken || !isValidVariableName(tok.Value()) {
 		return false
 	}
+	state := stream.Save()
+	defer stream.Restore(state)
 	stream.ConsumeIncludingWhitespace()
 	return stream.Peek().GetType() == ColonToken
 }
@@ -911,9 +920,8 @@ func startsCustomPropertyDeclaration(rule string) bool {
 // must_contain_variable_reference and restricted_value).
 func consumeUnparsedDeclaration(stream *CSSParserTokenStream) bool {
 	stream.ConsumeWhitespace()
-	start := stream.LookAheadOffset()
-	hasReferences, ok := consumeUnparsedValue(stream)
-	if !ok || !hasReferences || hasInvalidVarReference(stream.StringRangeAt(start, stream.Offset()-start)) {
+	hasReferences, ok := consumeUnparsedValue(stream, true, EOFToken)
+	if !ok || !hasReferences {
 		return false
 	}
 	if ConsumeIfDelimiter(stream, '!') && !ConsumeIfIdent(stream, "important") {
@@ -923,30 +931,34 @@ func consumeUnparsedDeclaration(stream *CSSParserTokenStream) bool {
 }
 
 // consumeUnparsedValue consumes a <declaration-value>, up to a top-level
-// `;` or `!`, and reports whether it holds an arbitrary substitution
-// function, and whether it is valid (ConsumeUnparsedValue, core/css/parser/
-// css_variable_parser.cc:529-684 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// with restricted_value). A top-level `{}` block has to be the whole value:
+// `;`, `!` or stopType, and reports whether it holds an arbitrary
+// substitution function, and whether it is valid, those functions' arguments
+// included (ConsumeUnparsedValue, core/css/parser/
+// css_variable_parser.cc:529-684 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// With restrictedValue, a top-level `{}` block has to be the whole value:
 // any other token beside it, whitespace included, makes the value invalid.
 // The substitution functions are not counted.
 //
-// The arguments of the functions are not checked here;
-// hasInvalidVarReference checks those of var().
-func consumeUnparsedValue(stream *CSSParserTokenStream) (hasReferences, ok bool) {
+// Blink reads on after an error to get past the declaration; the callers
+// here leave the stream's position unused then.
+func consumeUnparsedValue(stream *CSSParserTokenStream, restrictedValue bool, stopType CSSParserTokenType) (hasReferences, ok bool) {
 	blockStack := 0
 	topLevelComponentValues, hasTopLevelBrace := 0, false
 	for !stream.Peek().IsEOF() {
 		tok := stream.Peek()
-		if isSubstitutionFunction(tok) {
+		if consumeArguments := substitutionFunctionArguments(tok); consumeArguments != nil {
 			hasReferences = true
-			stream.skipBlock()
+			if !consumeArguments(stream) {
+				return hasReferences, false
+			}
 			continue
 		}
 		if !isTokenAllowedForAnyValue(tok) {
 			return hasReferences, false
 		}
 		atTopLevel := blockStack == 0
-		if atTopLevel && (tok.GetBlockType() == BlockEnd || tok.GetType() == SemicolonToken || AtDelimiter(tok, '!')) {
+		if atTopLevel && (tok.GetBlockType() == BlockEnd || tok.GetType() == stopType ||
+			tok.GetType() == SemicolonToken || AtDelimiter(tok, '!')) {
 			return hasReferences, true
 		}
 		switch tok.GetBlockType() {
@@ -955,7 +967,7 @@ func consumeUnparsedValue(stream *CSSParserTokenStream) (hasReferences, ok bool)
 		case BlockEnd:
 			blockStack--
 		}
-		if atTopLevel {
+		if restrictedValue && atTopLevel {
 			topLevelComponentValues++
 			hasTopLevelBrace = hasTopLevelBrace || tok.GetType() == LeftBraceToken
 			if hasTopLevelBrace && topLevelComponentValues > 1 {
@@ -967,20 +979,245 @@ func consumeUnparsedValue(stream *CSSParserTokenStream) (hasReferences, ok bool)
 	return hasReferences, true
 }
 
-// isSubstitutionFunction reports whether tok starts an arbitrary
-// substitution function (the function switch in ConsumeUnparsedValue,
-// css_variable_parser.cc:553-627 @
+// substitutionFunctionArguments returns the function that consumes the
+// arbitrary substitution function tok starts and reports whether its
+// arguments are valid, or nil if tok starts none (the function switch in
+// ConsumeUnparsedValue, css_variable_parser.cc:553-627 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; inherit() is behind
 // CSSInheritFunction, not stable).
-func isSubstitutionFunction(tok CSSParserToken) bool {
+func substitutionFunctionArguments(tok CSSParserToken) func(*CSSParserTokenStream) bool {
 	if tok.GetType() != FunctionToken {
+		return nil
+	}
+	switch asciiToLower(tok.Value()) {
+	case "var":
+		return consumeVariableReference
+	case "env":
+		return consumeEnvVariableReference
+	case "attr":
+		return consumeAttributeReference
+	case "if":
+		return consumeIf
+	}
+	if isValidVariableName(tok.Value()) { // an author's --function()
+		return consumeCustomFunction
+	}
+	return nil
+}
+
+// consumeDeclarationValueToEnd consumes a function's last
+// <declaration-value>, which may be empty, and reports whether it is valid
+// and reaches the end of the block.
+func consumeDeclarationValueToEnd(stream *CSSParserTokenStream) bool {
+	_, ok := consumeUnparsedValue(stream, false, EOFToken)
+	return ok && stream.AtEnd()
+}
+
+// consumeFallback consumes what may follow a substitution function's first
+// argument: nothing, or a comma and a fallback, which may be empty.
+func consumeFallback(stream *CSSParserTokenStream) bool {
+	return stream.AtEnd() || ConsumeCommaIncludingWhitespace(stream) && consumeDeclarationValueToEnd(stream)
+}
+
+// consumeVariableReference mirrors ConsumeVariableReference
+// (css_variable_parser.cc:161-200 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a var() function. Its ident()
+// branch is behind CSSIdentFunction, not stable.
+func consumeVariableReference(stream *CSSParserTokenStream) bool {
+	defer NewBlockGuard(stream).Close()
+	stream.ConsumeWhitespace()
+	name := stream.ConsumeIncludingWhitespace()
+	return name.GetType() == IdentToken && isValidVariableName(name.Value()) && consumeFallback(stream)
+}
+
+// consumeEnvVariableReference mirrors ConsumeEnvVariableReference
+// (css_variable_parser.cc:202-248 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an env() function.
+func consumeEnvVariableReference(stream *CSSParserTokenStream) bool {
+	defer NewBlockGuard(stream).Close()
+	stream.ConsumeWhitespace()
+	if stream.Peek().GetType() != IdentToken {
 		return false
 	}
-	switch strings.ToLower(tok.Value()) {
-	case "var", "env", "attr", "if":
+	stream.ConsumeIncludingWhitespace()
+	// The indices of a multi-dimensional variable.
+	for stream.Peek().GetType() == NumberToken {
+		index := stream.ConsumeIncludingWhitespace()
+		if index.GetNumericValueType() != IntegerValueType || index.NumericValue() < 0 {
+			return false
+		}
+	}
+	return consumeFallback(stream)
+}
+
+// consumeAttributeReference mirrors ConsumeAttributeReference
+// (css_variable_parser.cc:255-292 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an attr() function.
+func consumeAttributeReference(stream *CSSParserTokenStream) bool {
+	defer NewBlockGuard(stream).Close()
+	stream.ConsumeWhitespace()
+	if stream.Peek().GetType() != IdentToken {
+		return false
+	}
+	stream.ConsumeIncludingWhitespace()
+	consumeAttrType(stream)
+	return consumeFallback(stream)
+}
+
+// consumeAttrType mirrors CSSAttrType::Consume (core/css/
+// css_attr_type.cc:55-79 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it
+// consumes attr()'s type, or nothing if there is no valid one. As there,
+// whitespace after `raw-string`, `number` and `%` stays in the stream.
+func consumeAttrType(stream *CSSParserTokenStream) {
+	switch tok := stream.Peek(); {
+	case AtDelimiter(tok, '%'), tok.GetType() == IdentToken && (tok.Value() == "raw-string" || tok.Value() == "number"):
+		stream.Consume()
+	case tok.GetType() == IdentToken:
+		// Any other name is a unit, if perhaps an unknown one.
+		stream.ConsumeIncludingWhitespace()
+	case tok.GetType() == FunctionToken && asciiToLower(tok.Value()) == "type":
+		guard := NewRestoringBlockGuard(stream)
+		defer guard.Close()
+		stream.ConsumeWhitespace()
+		if consumeAttrSyntax(stream) && guard.Release() {
+			stream.ConsumeWhitespace()
+		}
+	}
+}
+
+// consumeAttrSyntax consumes the <syntax> in attr()'s type() and reports
+// whether it is valid (CSSSyntaxDefinition::Consume, core/css/
+// css_syntax_definition.cc:284-305 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, without <url>, which
+// CSSAttrType::Consume rejects).
+func consumeAttrSyntax(stream *CSSParserTokenStream) bool {
+	if ConsumeIfDelimiter(stream, '*') {
 		return true
 	}
-	return isValidVariableName(tok.Value()) // an author's --function()
+	for {
+		if !consumeAttrSyntaxComponent(stream) {
+			return false
+		}
+		if !ConsumeIfDelimiter(stream, '|') {
+			return true
+		}
+	}
+}
+
+// consumeAttrSyntaxComponent mirrors ConsumeSyntaxComponent
+// (css_syntax_definition.cc:146-169, with ConsumeSyntaxSingleComponent at
+// :116-144 and ConsumeSyntaxMultiplier at :35-47 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeAttrSyntaxComponent(stream *CSSParserTokenStream) bool {
+	isType := AtDelimiter(stream.Peek(), '<')
+	if isType {
+		stream.Consume()
+	}
+	name := stream.Consume()
+	if name.GetType() != IdentToken {
+		return false
+	}
+	if isType {
+		if !slices.Contains(attrSyntaxTypeNames, name.Value()) || !AtDelimiter(stream.Peek(), '>') {
+			return false
+		}
+		stream.Consume()
+	} else if !isCustomIdent(name) {
+		return false
+	}
+	hasMultiplier := ConsumeIfDelimiter(stream, '#') || ConsumeIfDelimiter(stream, '+')
+	stream.ConsumeWhitespace()
+	return !(isType && name.Value() == "transform-list" && hasMultiplier)
+}
+
+// attrSyntaxTypeNames are the <syntax-type-name>s, `url` excepted
+// (ConsumeTypeName, css_syntax_definition.cc:49-114 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var attrSyntaxTypeNames = []string{
+	"angle", "color", "custom-ident", "image", "integer", "length",
+	"length-percentage", "number", "percentage", "resolution", "string",
+	"time", "transform-function", "transform-list",
+}
+
+// consumeIf mirrors ConsumeIf (css_variable_parser.cc:303-332 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an if() function.
+func consumeIf(stream *CSSParserTokenStream) bool {
+	defer NewBlockGuard(stream).Close()
+	parser := ConditionalParser{leaves: ifConditionLeaves{}}
+	stream.ConsumeWhitespace()
+	// CSSIfParser::ConsumeIfCondition (css_if_parser.cc:109-118).
+	for ConsumeIfIdent(stream, "else") || parser.ConsumeCondition(stream, ParseModeNormal) != nil {
+		if stream.Peek().GetType() != ColonToken {
+			return false
+		}
+		stream.ConsumeIncludingWhitespace()
+		if _, ok := consumeUnparsedValue(stream, false, EOFToken); !ok {
+			return false
+		}
+		if stream.AtEnd() {
+			return true
+		}
+		if stream.Peek().GetType() != SemicolonToken {
+			return false
+		}
+		stream.ConsumeIncludingWhitespace()
+		if stream.AtEnd() {
+			return true
+		}
+	}
+	return false
+}
+
+// ifConditionLeaves stands for CSSIfParser's overrides of ConditionalParser
+// (core/css/parser/css_if_parser.cc:22-105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) where only a condition's syntax
+// matters. There are no leaves outside a function, and a test that
+// ConsumeFunction does not know is a valid <general-enclosed>, so it need
+// know none.
+type ifConditionLeaves struct{}
+
+func (ifConditionLeaves) ConsumeLeaf(*CSSParserTokenStream) ConditionalExpNode     { return nil }
+func (ifConditionLeaves) ConsumeFunction(*CSSParserTokenStream) ConditionalExpNode { return nil }
+
+// consumeCustomFunction mirrors ConsumeCustomFunction
+// (css_variable_parser.cc:363-418 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an author's --function(). An
+// argument with a comma or a `{}` block in it has to be wrapped in a block.
+func consumeCustomFunction(stream *CSSParserTokenStream) bool {
+	defer NewBlockGuard(stream).Close()
+	stream.ConsumeWhitespace()
+	for !stream.AtEnd() {
+		if !consumeCustomFunctionArgument(stream) {
+			return false
+		}
+		if stream.AtEnd() {
+			return true
+		}
+		if !ConsumeCommaIncludingWhitespace(stream) || stream.AtEnd() || stream.Peek().GetType() == CommaToken {
+			return false
+		}
+	}
+	return true
+}
+
+// consumeCustomFunctionArgument consumes one argument of an author's
+// function, up to a comma, and reports whether it is valid.
+func consumeCustomFunctionArgument(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() == LeftBraceToken {
+		defer NewBlockGuard(stream).Close()
+		stream.ConsumeWhitespace()
+		if stream.AtEnd() {
+			return false
+		}
+		_, ok := consumeUnparsedValue(stream, false, EOFToken)
+		return ok
+	}
+	// Reserved for named arguments.
+	if startsCustomPropertyDeclaration(stream) {
+		return false
+	}
+	_, ok := consumeUnparsedValue(stream, true, CommaToken)
+	return ok
 }
 
 // ParseStylesheet parses CSS stylesheet content into rules. ctx carries
@@ -1326,7 +1563,7 @@ func blockCloser(opener byte) byte {
 func splitRulesAt(css string, starts *[]int) []string {
 	rules := make([]string, 0)
 	emit := func(text string, from int) {
-		if startsCustomPropertyDeclaration(text) {
+		if ruleStartsCustomPropertyDeclaration(text) {
 			return
 		}
 		rules = append(rules, text)
@@ -3092,10 +3329,8 @@ func consumeSupportsDecl(inner string) (result bool, ok bool) {
 		if !isValidCustomPropertyValue(value) {
 			return false, true
 		}
-		// Custom-property values still need the var() name + fallback shape
-		// check because a malformed `var(1px)` inside a custom-property
-		// declaration is also a parse error per CSS Variables §3.
-		if containsVarFunction(value) && hasInvalidVarReference(value) {
+		// isValidCustomPropertyValue does not check a var()'s arguments.
+		if hasInvalidSubstitution(value) {
 			return false, true
 		}
 		return true, true
@@ -3135,14 +3370,8 @@ func consumeSupportsDecl(inner string) (result bool, ok bool) {
 		return false, false
 	}
 
-	// CSS Variables §3 declaration-value rules also apply inside @supports:
-	// any var() reference whose name is malformed (`var(1px)`) or whose
-	// fallback contains a top-level `;` / bare `!` makes the wrapping
-	// declaration invalid → the @supports condition evaluates false. Mirrors
-	// Blink's CSSSupportsParser::ConsumeSupportsDecl path which routes through
-	// CSSParserImpl::ConsumeDeclaration and inherits its var() validation at
-	// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	if containsVarFunction(value) && hasInvalidVarReference(value) {
+	// A declaration that is invalid when it is parsed is not supported.
+	if hasInvalidSubstitution(value) {
 		return false, true
 	}
 
@@ -5107,14 +5336,10 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 			}
 		}
 
-		// CSS Variables §3: a var() reference's first argument must itself be a
-		// valid custom-property name. A malformed name (e.g. `var(--, fallback)`
-		// where `--` is not a legal name) makes the entire declaration invalid
-		// regardless of which property it's on. Reject before the value can
-		// overwrite an earlier valid declaration. Use the RAW (pre-unescape)
-		// form so escape sequences inside the name (e.g. `var(--foo\27 d, …)`)
-		// validate against the source tokens, not the unescaped string.
-		if containsVarFunction(rawValue) && hasInvalidVarReference(rawValue) {
+		// Drop the declaration before it can replace an earlier valid one. The
+		// check takes the raw value, as an unescaped name (`var(--foo\27 d)`)
+		// may no longer be one.
+		if hasInvalidSubstitution(rawValue) {
 			continue
 		}
 
@@ -6044,59 +6269,12 @@ func isValidCustomPropertyName(name string) bool {
 	return true
 }
 
-// hasInvalidVarReference reports whether value contains any var() function
-// call that violates the CSS Variables §3 production:
-//
-//  1. The first argument (the substring before the first top-level comma
-//     inside the var() parens) MUST be a valid <custom-property-name>.
-//  2. The fallback (everything after the first comma) MUST itself be a valid
-//     <declaration-value> — i.e. no top-level <semicolon-token>, no top-level
-//     bare <delim-token> `!`, and all brackets balanced. The fallback is
-//     declared as `<declaration-value>?` in the grammar, so it inherits the
-//     same shape rules a custom-property value follows.
-//
-// Either violation makes the entire enclosing declaration invalid at parse
-// time and the parser must discard it. Mirrors Blink's
-// CSSVariableParser::ConsumeVariableReference + ConsumeUnparsedDeclaration
-// at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f, which fail fast on a
-// malformed name token AND validate the fallback's token stream in one pass.
-func hasInvalidVarReference(value string) bool {
-	for i := 0; i < len(value); i++ {
-		ch := value[i]
-		if ch == '"' || ch == '\'' {
-			i, _ = stringTokenEnd(value, i)
-			continue
-		}
-		if ch == '(' && isVarFunctionAt(value, i) {
-			n := indexTopLevel(value[i+1:], ')')
-			if n < 0 {
-				// Unmatched var() paren — value is invalid regardless.
-				return true
-			}
-			end := i + 1 + n
-			inner := value[i+1 : end]
-			name := inner
-			if commaIdx := indexTopLevel(inner, ','); commaIdx >= 0 {
-				name = inner[:commaIdx]
-			}
-			name = strings.TrimSpace(name)
-			if !isValidCustomPropertyName(name) {
-				return true
-			}
-			// Validate the fallback as a <declaration-value>: top-level `;`
-			// and top-level bare `!` are illegal (CSS Variables §3). The
-			// existing custom-property token walker enforces these rules and
-			// recurses into nested var() fallbacks for free.
-			if commaIdx := indexTopLevel(inner, ','); commaIdx >= 0 {
-				fallback := strings.TrimSpace(inner[commaIdx+1:])
-				if fallback != "" && !isValidDeclarationValueTokens(fallback, true) {
-					return true
-				}
-			}
-			i = end
-		}
-	}
-	return false
+// hasInvalidSubstitution reports whether value, without its priority, holds
+// a var() and is not a valid <declaration-value>, the arguments of all its
+// arbitrary substitution functions included. That voids the declaration when
+// it is parsed. hasInvalidBlock checks a standard property's `{}` blocks.
+func hasInvalidSubstitution(value string) bool {
+	return containsVarFunction(value) && !consumeDeclarationValueToEnd(NewCSSParserTokenStream(value))
 }
 
 // isValidCustomPropertyValue reports whether value is a syntactically valid
@@ -6111,12 +6289,7 @@ func hasInvalidVarReference(value string) bool {
 //     loop strips !important first, so any remaining "!" outside string/paren
 //     scope at top level is banned)
 //
-// The rule is applied recursively to each var() fallback (the part after the
-// first comma): a fallback is itself a declaration value, so a top-level
-// <semicolon-token> inside it is also banned. This matches Chromium's
-// CSSVariableParser behavior at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f
-// — see test variable-declaration-12.html which encodes
-// `--a: var(--b,;)` as invalid because the fallback's `;` is top-level.
+// The arguments of a var() are left to hasInvalidSubstitution.
 //
 // Returns true for the empty string; an empty value is rejected upstream
 // (parseDeclarations skips empty values before this is called).
@@ -6131,15 +6304,13 @@ func isValidCustomPropertyValue(value string) bool {
 		// `variable-declaration-26` and `variable-reference-03`.
 		return true
 	}
-	return isValidDeclarationValueTokens(value, true)
+	return isValidDeclarationValueTokens(value)
 }
 
-// isValidDeclarationValueTokens walks a CSS token stream and checks the
-// custom-property declaration-value rules (matched brackets, no top-level
-// `;`, no top-level bare `!`, recursive check of var() fallbacks). When
-// topLevel is true the outer top-level checks apply; when false (recursing
-// into a var() fallback) the same rules apply to that fallback.
-func isValidDeclarationValueTokens(s string, topLevel bool) bool {
+// isValidDeclarationValueTokens checks the custom-property declaration-value
+// rules on s: matched brackets, no top-level `;` and no top-level bare `!`.
+// hasInvalidSubstitution checks the arguments of var().
+func isValidDeclarationValueTokens(s string) bool {
 	parenDepth := 0
 	bracketDepth := 0
 	braceDepth := 0
@@ -6155,26 +6326,6 @@ func isValidDeclarationValueTokens(s string, topLevel bool) bool {
 			}
 			i = end + 1
 		case '(':
-			// If the function name preceding `(` is `var` (case-insensitive),
-			// validate the fallback recursively against the same rules.
-			if isVarFunctionAt(s, i) {
-				end := matchClosingParen(s, i)
-				if end < 0 {
-					return false
-				}
-				inner := s[i+1 : end]
-				// Split on first top-level comma — fallback is everything
-				// after it. Per CSS Variables §3 the fallback is itself a
-				// declaration value, so apply the same rules to it.
-				if commaIdx := indexTopLevel(inner, ','); commaIdx >= 0 {
-					fallback := strings.TrimSpace(inner[commaIdx+1:])
-					if fallback != "" && !isValidDeclarationValueTokens(fallback, true) {
-						return false
-					}
-				}
-				i = end + 1
-				continue
-			}
 			parenDepth++
 			i++
 		case ')':
@@ -6202,12 +6353,12 @@ func isValidDeclarationValueTokens(s string, topLevel bool) bool {
 			braceDepth--
 			i++
 		case ';':
-			if topLevel && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
+			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
 				return false
 			}
 			i++
 		case '!':
-			if topLevel && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
+			if parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
 				return false
 			}
 			i++
@@ -6275,7 +6426,7 @@ func isVarFunctionAt(s string, openIdx int) bool {
 // "` MUST stay invalid so the earlier `color: green` survives). Likewise
 // `url(...)` with an unterminated body becomes a `<bad-url-token>`
 // (variable-reference-034) — we leave the unclosed paren in place when
-// it's part of a url() so hasInvalidVarReference / isValidImageValue
+// it's part of a url() so hasInvalidSubstitution / isValidImageValue
 // still see the parse error.
 //
 // Tracks open delimiters on a stack so nested structures are closed
