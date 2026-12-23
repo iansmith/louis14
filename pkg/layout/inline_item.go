@@ -23,7 +23,8 @@ const (
 	InlineItemAtomicInline
 	// InlineItemFloat is a float within inline content.
 	InlineItemFloat
-	// InlineItemControl is a control character (forced line break, tab).
+	// InlineItemControl is a control character: a forced line break or the
+	// break opportunity of a <wbr> (InlineItem.TextType tells which).
 	InlineItemControl
 	// InlineItemOutOfFlow is an absolutely or fixed positioned element
 	// within inline content. It is not part of the normal flow but its
@@ -59,12 +60,27 @@ const (
 	InlineItemBlockInInline
 )
 
+// TextItemType tells control items apart. Ported from Blink's TextItemType
+// (inline/text_item_type.h:11-30 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type TextItemType int
+
+const (
+	// TextItemNormal is any item that is not a control character.
+	TextItemNormal TextItemType = iota
+	// TextItemForcedLineBreak is a preserved newline or a <br>.
+	TextItemForcedLineBreak
+	// TextItemFlowControl is another control: a <wbr>'s zero-width space.
+	TextItemFlowControl
+)
+
 // InlineItem is a segment of inline content within a formatting context.
 // Items reference ranges within InlineItemsData.TextContent.
 //
 // Ported from Blink's InlineItem (inline_item.h).
 type InlineItem struct {
 	Type InlineItemType
+	// TextType is the kind of control an InlineItemControl is.
+	TextType TextItemType
 
 	// StartOffset and EndOffset are byte offsets into TextContent.
 	StartOffset int
@@ -363,6 +379,24 @@ func collectInlinesRecursive(
 			continue
 		}
 
+		// A <wbr> is a LayoutText too: a break opportunity, or a character
+		// of combined text (InlineItemsBuilder::AppendText, core/layout/
+		// inline/inline_items_builder.cc:610-622 @ a9f50e52, :613-625 @
+		// feb46ee8).
+		if child.DOMNode != nil && child.DOMNode.TagName == "wbr" {
+			itemType, textType := InlineItemControl, TextItemFlowControl
+			start := text.Len()
+			if data.IsTextCombine {
+				itemType, textType = InlineItemText, TextItemNormal
+				childStyle = node.Style()
+				text.WriteRune(zeroWidthSpace)
+			} else {
+				data.appendOpaque(text, zeroWidthSpace)
+			}
+			data.Items = append(data.Items, &InlineItem{Type: itemType, TextType: textType, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: childStyle})
+			continue
+		}
+
 		// Floats within inline content.
 		if childStyle.IsFloating() {
 			offset := text.Len()
@@ -623,19 +657,24 @@ func appendBlockInInline(wrapper *LayoutInputNode, data *InlineItemsData, text *
 	})
 }
 
-// appendOpaque writes a bidi control the builder injects and records it as
-// opaque to whitespace collapsing, like Blink's AppendOpaque kBidiControl
-// items (core/layout/inline/inline_items_builder.cc:1356-1370 @
+// zeroWidthSpace is the text of a <wbr>.
+const zeroWidthSpace = '\u200B'
+
+// appendOpaque writes a control the builder injects, a bidi control or a
+// <wbr>'s zero-width space, and records it as opaque to whitespace
+// collapsing, like Blink's AppendOpaque items (core/layout/inline/
+// inline_items_builder.cc:1356-1370 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (data *InlineItemsData) appendOpaque(text *strings.Builder, r rune) {
 	data.opaqueToCollapsing = append(data.opaqueToCollapsing, text.Len())
 	text.WriteRune(r)
 }
 
-// lastNonEmptyItem returns the last item with text content, or nil.
+// lastNonEmptyItem returns the last item with text content that is not opaque
+// to whitespace collapsing, or nil.
 func lastNonEmptyItem(data *InlineItemsData) *InlineItem {
 	for i := len(data.Items) - 1; i >= 0; i-- {
-		if item := data.Items[i]; item.StartOffset != item.EndOffset {
+		if item := data.Items[i]; item.StartOffset != item.EndOffset && item.TextType != TextItemFlowControl {
 			return item
 		}
 	}
@@ -1042,7 +1081,7 @@ func (data *InlineItemsData) appendForcedBreak(text *strings.Builder, node *html
 	}
 	start := text.Len()
 	text.WriteByte('\n')
-	data.Items = append(data.Items, &InlineItem{Type: InlineItemControl, StartOffset: start, EndOffset: text.Len(), Node: node, Style: style})
+	data.Items = append(data.Items, &InlineItem{Type: InlineItemControl, TextType: TextItemForcedLineBreak, StartOffset: start, EndOffset: text.Len(), Node: node, Style: style})
 	for _, c := range data.bidiContext {
 		data.appendOpaque(text, c.enter)
 	}

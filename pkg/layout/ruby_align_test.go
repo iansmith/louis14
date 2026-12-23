@@ -153,11 +153,12 @@ func TestApplyRubyAlign_LineEdges(t *testing.T) {
 		style := css.NewStyle()
 		style.Set("ruby-align", rubyAlign)
 		l := &LineInfo{
-			Results:       []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: style}, TextStart: 0, TextEnd: len(textContent)}},
-			Width:         60,
-			LineStyle:     style,
-			IsRubyBase:    true,
-			BaseDirection: dir,
+			Results:             []InlineItemResult{{Item: &InlineItem{Type: InlineItemText, Style: style}, TextStart: 0, TextEnd: len(textContent)}},
+			Width:               60,
+			LineStyle:           style,
+			IsRubyBase:          true,
+			BaseDirection:       dir,
+			endOffsetForJustify: len(textContent),
 		}
 		l.TextAlign = l.GetTextAlign()
 		return l

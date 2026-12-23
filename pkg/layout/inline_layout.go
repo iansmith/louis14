@@ -362,6 +362,72 @@ func computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInline
 	return
 }
 
+// lineOpportunity is a layout opportunity for a line, in BFC coordinates: the
+// inline extent the floats leave the line from blockStart to blockEnd (Blink's
+// LayoutOpportunity, exclusions/layout_opportunity.h @ a9f50e52).
+type lineOpportunity struct {
+	blockStart, blockEnd   float64
+	inlineStart, inlineEnd float64
+}
+
+func (o lineOpportunity) inlineSize() float64 { return max(o.inlineEnd-o.inlineStart, 0) }
+
+// nextLineOpportunity returns the layout opportunity after the one from
+// blockStart to blockEnd for a line that has inlineStart to inlineEnd
+// available, or with blockEnd == blockStart the first one from there on. ok is
+// false after the last.
+//
+// Mirrors the order ExclusionSpaceInternal::IterateAllLayoutOpportunities
+// visits them in (exclusions/exclusion_space.cc:698 @ feb46ee8): at each block
+// offset where floats end, the areas that later floats close off, each longer
+// and no wider than the one before, then the one that never ends, unless
+// floats of the two sides close that off as well. One floats leave no inline
+// size is an opportunity too; only an area lying wholly outside the available
+// size is not (Intersects, exclusions/exclusion_space.cc:102-109 @ feb46ee8).
+func nextLineOpportunity(space *ExclusionSpace, blockStart, blockEnd, inlineStart, inlineEnd float64) (o lineOpportunity, ok bool) {
+	for {
+		for !math.IsInf(blockEnd, 1) {
+			end := math.Inf(1)
+			for _, e := range space.exclusions {
+				if e.BlockOffset > blockEnd && e.BlockEnd() > blockStart {
+					end = min(end, e.BlockOffset)
+				}
+			}
+			blockEnd = end
+			left, right := math.Inf(-1), math.Inf(1)
+			for _, e := range space.exclusions {
+				if e.BlockOffset >= blockEnd || e.BlockEnd() <= blockStart {
+					continue
+				}
+				switch e.Side {
+				case ExclusionInlineStart:
+					left = max(left, e.InlineOffset+e.InlineSize)
+				case ExclusionInlineEnd:
+					right = min(right, e.InlineOffset)
+				}
+			}
+			if left > right {
+				break
+			}
+			if !math.IsInf(blockEnd, 1) && (right < inlineStart || left > inlineEnd) {
+				continue
+			}
+			start := max(left, inlineStart)
+			return lineOpportunity{blockStart, blockEnd, start, max(min(right, inlineEnd), start)}, true
+		}
+		next := math.Inf(1)
+		for _, e := range space.exclusions {
+			if e.BlockEnd() > blockStart {
+				next = min(next, e.BlockEnd())
+			}
+		}
+		if math.IsInf(next, 1) {
+			return lineOpportunity{}, false
+		}
+		blockStart, blockEnd = next, next
+	}
+}
+
 // layoutInlineChildren handles inline formatting context for a block container.
 // It collects inline content, breaks it into lines, and adds line box fragments
 // to the builder. Break tokens of floats that broke before or inside go to
@@ -427,6 +493,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// (No-op for a drop initial letter, where initialLetterAdjust is 0.)
 		if pf.isInitialLetter {
 			floatOriginBFC -= initialLetterAdjust
+		} else {
+			floatOriginBFC = max(floatOriginBFC, lastFloatBlockStart(es))
 		}
 		pf.unpositioned.OriginBfcBlockOffset = floatOriginBFC
 		return bla.placeInlineFloat(pf.item, pf.itemIndex, pf.unpositioned, es, bfcBlockOrigin, bfcInlineOrigin, context)
@@ -542,58 +610,36 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// A raised initial letter shifts only the inline formatting context's
 	// first run of lines.
 	blockOffset := segment.blockStart
-	// lineBoundsBFC is the line's inline extent in BFC coordinates at the
-	// current block offset and exclusion space.
-	lineBoundsBFC := func() (start, end float64) {
-		floatStart, floatEnd := exclusionSpace.FindAvailableInlineSize(bfcBlockOrigin+blockOffset, 0, bfcContainerInlineSize)
-		return computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, floatStart, floatEnd)
+	// lineOpportunityAt is the widest opportunity space has at the current
+	// block offset, of no known block-end.
+	lineOpportunityAt := func(space *ExclusionSpace) lineOpportunity {
+		block := bfcBlockOrigin + blockOffset
+		floatStart, floatEnd := space.FindAvailableInlineSize(block, 0, bfcContainerInlineSize)
+		start, end := computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, floatStart, floatEnd)
+		return lineOpportunity{block, block, start, end}
 	}
+	// opportunity is the layout opportunity of the line being broken (Blink's
+	// LineBreaker::line_opportunity_).
+	var opportunity lineOpportunity
+	// retryOpportunity is the opportunity of the next pass, when the same
+	// line is broken again in another one.
+	var retryOpportunity *lineOpportunity
+	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
+	retryAfterFloats := false
 	// lineTextIndent is the text-indent taken off the line being broken.
 	lineTextIndent := 0.0
-	// lineOpportunityWidth is the inline size of the line's layout
-	// opportunity at the current exclusion space (Blink's
-	// LineLayoutOpportunity::AvailableFloatInlineSize, which nowrap does not
-	// widen).
-	lineOpportunityWidth := func() float64 {
-		start, end := lineBoundsBFC()
-		return max(end-start, 0)
-	}
-	// moveToNextOpportunity moves the line below the first floats beside it
-	// that make room when they end. It reports whether there are any.
-	moveToNextOpportunity := func() bool {
-		width := lineOpportunityWidth()
-		start := blockOffset
-		for lineOpportunityWidth() <= width {
-			end := math.Inf(1)
-			for _, e := range exclusionSpace.exclusions {
-				if e.BlockOffset <= bfcBlockOrigin+blockOffset {
-					if b := e.BlockEnd() - bfcBlockOrigin; b > blockOffset {
-						end = min(end, b)
-					}
-				}
-			}
-			if math.IsInf(end, 1) {
-				break
-			}
-			blockOffset = end
-		}
-		return blockOffset > start
-	}
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
 			if !ok {
 				return false
 			}
-			// Not ported: the retry without the trailing collapsible
-			// space, and the block-start edge alignment test (louis14's
-			// exclusion space keeps no LastFloatBlockStart).
 			lineTopBFC := bfcBlockOrigin + blockOffset
-			canFitFloat := position+pf.marginBoxInlineSize <= lineOpportunityWidth()-lineTextIndent
+			canFitFloat := position+pf.marginBoxInlineSize <= opportunity.inlineSize()-lineTextIndent+layoutunit.Epsilon
 			clearType := pf.unpositioned.ClearType()
 			isMovedByClearance := clearType != css.ClearNone &&
 				exclusionSpace.ClearanceOffset(clearType, layoutunit.FromFloat64Round(lineTopBFC), wdm).Float64() > lineTopBFC
-			return !canFitFloat || isMovedByClearance
+			return !canFitFloat || lastFloatBlockStart(exclusionSpace) > lineTopBFC || isMovedByClearance
 		},
 		position: func(item *InlineItem) (*ExclusionSpace, bool) {
 			pf, ok := pendingFloats[item]
@@ -603,12 +649,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			before := exclusionSpace
 			exclusionSpace, _ = placeFloat(pf, bfcBlockOrigin+blockOffset, exclusionSpace)
 			lb.space.ExclusionSpace = exclusionSpace
+			opportunity = lineOpportunityAt(exclusionSpace) // UpdateLineOpportunity
 			delete(pendingFloats, item)
 			return before, true
 		},
 		rewind: func(before *ExclusionSpace, item *InlineItem) {
 			exclusionSpace = before
 			lb.space.ExclusionSpace = before
+			opportunity = lineOpportunityAt(before)
 			from := floats[item].itemIndex
 			kept := context.lineFloats[:0]
 			for _, f := range context.lineFloats {
@@ -622,7 +670,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			context.lineFloats = kept
 		},
 		available: func() float64 {
-			return max(lineOpportunityWidth()-lineTextIndent, 0)
+			return max(opportunity.inlineSize()-lineTextIndent, 0)
 		},
 	}
 	if after == nil {
@@ -707,43 +755,17 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// differs from the BFC container), we compute the intersection of the
 		// block's content area and the float-free region in BFC coordinates,
 		// then convert to local coordinates.
-		floatStart, floatEnd := 0.0, 0.0
-		bfcBlock := bfcBlockOrigin + blockOffset
-		if exclusionSpace != nil {
-			floatStart, floatEnd = exclusionSpace.FindAvailableInlineSize(bfcBlock, 0, bfcContainerInlineSize)
+		if retryOpportunity != nil {
+			opportunity, retryOpportunity = *retryOpportunity, nil
+		} else {
+			opportunity = lineOpportunityAt(exclusionSpace)
 		}
-
-		lineStartBFC, lineEndBFC := computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, floatStart, floatEnd)
-		lineInlineOffsetFromFloat := lineStartBFC - bfcInlineOrigin // local offset
-		lineAvailableInline := lineEndBFC - lineStartBFC
-		if lineAvailableInline < 0 {
-			lineAvailableInline = 0
-		}
-
-		blockOffsetBeforeClearance := blockOffset
-		// CSS 2.1 §9.5: if floats consume all available inline space,
-		// clear past them before generating the line. This avoids
-		// force-fitting content into zero-width space and then clearing,
-		// which produces incorrect line breaks. Not gated on containerWraps:
-		// whether Blink's AllLayoutOpportunities offers a zero-width
-		// opportunity to a nowrap line is not traced.
-		for lineAvailableInline < 1 && exclusionSpace != nil && (floatStart > 0 || floatEnd > 0) && moveToNextOpportunity() {
-			bfcBlock = bfcBlockOrigin + blockOffset
-			floatStart, floatEnd = exclusionSpace.FindAvailableInlineSize(bfcBlock, 0, bfcContainerInlineSize)
-			lineStartBFC, lineEndBFC = computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, floatStart, floatEnd)
-			lineInlineOffsetFromFloat = lineStartBFC - bfcInlineOrigin
-			lineAvailableInline = lineEndBFC - lineStartBFC
-			if lineAvailableInline < 0 {
-				lineAvailableInline = 0
-			}
-		}
-		if lineAvailableInline < 1 {
-			lineAvailableInline = 1
-		}
-
-		// lineVisualInline is the container width used for text alignment
-		// and line box sizing.
-		lineVisualInline := lineAvailableInline
+		// passOpportunity is the one the pass started with; opportunity
+		// narrows with the floats the line places.
+		passOpportunity := opportunity
+		lb.afterLeadingFloats, retryAfterFloats = retryAfterFloats, false
+		lineInlineOffsetFromFloat := opportunity.inlineStart - bfcInlineOrigin // local offset
+		lineAvailableInline := opportunity.inlineSize()
 
 		// Set available width for the line breaker, including text-indent on first line.
 		lineTextIndent = 0
@@ -767,11 +789,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
 		lb.space.ExclusionSpace = exclusionSpace
 
-		lineOpportunityWidthAtStart := lineOpportunityWidth()
 		if !lb.NextLine(&line) {
-			// No line is left to clear the floats, so the content ends above
-			// them.
-			blockOffset = blockOffsetBeforeClearance
 			break
 		}
 		// A block-in-inline line ends this run of lines: the block is the
@@ -806,90 +824,63 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			continue
 		}
 
-		// CSS 2.1 §9.5.2: shortened line box push-down. The line breaker
-		// positioned the floats that start this line (no content before
-		// them) and broke the rest beside them; when even the first piece
-		// of content after them does not fit beside them, the line goes
-		// below the floats and is broken again there. Blink positions such
-		// leading floats before breaking the line and moves the line to the
-		// next layout opportunity (PositionLeadingFloats; the opportunity
-		// loop of InlineLayoutAlgorithm::Layout, inline/
-		// inline_layout_algorithm.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		// A ruby column ends the leading floats (:1763-1769 @ feb46ee8).
-		if containerWraps && exclusionSpace != nil {
-			firstLeadingFloatIdx, lastLeadingFloatIdx := -1, -1
-		leading:
-			for i, r := range line.Results {
-				switch r.Item.Type {
-				case InlineItemFloat:
-					if r.PositionedFloat {
-						if firstLeadingFloatIdx < 0 {
-							firstLeadingFloatIdx = i
-						}
-						lastLeadingFloatIdx = i
-					}
-				case InlineItemText:
-					content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-					if !isCSSWhitespaceOnly(content) {
-						break leading
-					}
-				case InlineItemAtomicInline, InlineItemOpenRubyColumn:
-					break leading
+		// CSS 2.1 §9.5: a line that overflows beside floats is broken again
+		// at the next opportunity, where it may have more room
+		// (InlineLayoutAlgorithm::Layout, inline/inline_layout_algorithm.cc:
+		// 1330-1361 @ a9f50e52, :1343-1374 @ feb46ee8). The opportunities
+		// are those beside the floats that start the line, which Blink
+		// positions first (PositionLeadingFloats); the line overflows the
+		// room left by all the floats on it, as LineBreaker.
+		// availableWidthToFit measures it. A float that starts the line and
+		// did not fit at its top may reach into it: the line moves on from
+		// an opportunity it is taller than, too (:1470-1477 @ feb46ee8).
+		if len(line.Results) > 0 {
+			leading, leadingSpace := lb.leadingFloats(&line, exclusionSpace)
+			canBreakAfterFloats := lb.afterLeadingFloats
+			if leading > 0 {
+				canBreakAfterFloats = lb.resultCanBreakAfter(&line, leading-1)
+			}
+			// retry breaks what follows the leading floats again in
+			// another opportunity, undoing any float placed among it.
+			retry := func(o lineOpportunity) {
+				lb.rewind(&line, leading)
+				retryOpportunity, retryAfterFloats = &o, canBreakAfterFloats
+				if o.blockStart != passOpportunity.blockStart {
+					blockOffset = o.blockStart - bfcBlockOrigin
 				}
 			}
-
-			if lastLeadingFloatIdx >= 0 && lastLeadingFloatIdx+1 < len(line.Results) {
-				contentAfterFloatWidth := 0.0
-				hasContentAfterFloat := false
-				for _, r := range line.Results[lastLeadingFloatIdx+1:] {
-					if r.Item.Type == InlineItemFloat || r.Item.Type == InlineItemOutOfFlow {
-						continue
-					}
-					contentAfterFloatWidth += r.InlineSize
-					switch r.Item.Type {
-					case InlineItemText:
-						content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
-						if !isCSSWhitespaceOnly(content) {
-							hasContentAfterFloat = true
-						}
-					case InlineItemAtomicInline, InlineItemOpenRubyColumn:
-						hasContentAfterFloat = true
-					}
-				}
-
-				shortenedAvail := max(lineOpportunityWidth()-lineTextIndent, 0)
-				if hasContentAfterFloat && contentAfterFloatWidth-line.nonOverflowingHangWidth() > shortenedAvail {
-					// The content after the leading floats goes back to
-					// the item stream, undoing any float placed among it.
-					lb.rewind(&line, lastLeadingFloatIdx+1)
-
-					// Past the floats placed here; a float that broke
-					// before takes no space in this fragmentainer, so the
-					// line stays where it is (LineBreaker::HandleFloat
-					// returns before UpdateLineOpportunity, inline/
-					// line_breaker.cc:3834-3836 @ a9f50e522efa).
-					if exclusionSpace != line.Results[firstLeadingFloatIdx].ExclusionSpaceBeforePositionFloat {
-						moveToNextOpportunity()
-					}
+			current := passOpportunity
+			next := func() (lineOpportunity, bool) {
+				return nextLineOpportunity(leadingSpace, current.blockStart, current.blockEnd, bfcInlineOrigin, bfcInlineOrigin+contentInlineSize)
+			}
+			if current.blockEnd == current.blockStart {
+				current, _ = next()
+				if current.blockStart != passOpportunity.blockStart {
+					retry(current)
 					continue
 				}
 			}
-		}
-
-		// A line that overflows beside floats is broken again at the next
-		// opportunity, where it may have more room (InlineLayoutAlgorithm::
-		// Layout, inline/inline_layout_algorithm.cc:1330-1361 @ a9f50e52,
-		// :1343-1374 @ feb46ee8). It is measured against the room left by the
-		// floats on the line itself, as LineBreaker.availableWidthToFit does.
-		if containerWraps && len(line.Results) > 0 && lineOpportunityWidthAtStart < contentInlineSize &&
-			line.Width-line.nonOverflowingHangWidth() > lineOpportunityWidth()-lineTextIndent+layoutunit.Epsilon {
-			lb.rewind(&line, 0)
-			if moveToNextOpportunity() {
-				continue
+			if containerWraps && line.HasOverflow && current.inlineSize() < contentInlineSize {
+				if o, ok := next(); ok {
+					retry(o)
+					continue
+				}
+				// The last opportunity: "Just let the line to overflow in
+				// that case."
 			}
-			// The last opportunity: "Just let the line to overflow in that
-			// case."
-			lb.NextLine(&line)
+			if !math.IsInf(current.blockEnd, 1) {
+				lineStyle := bla.style
+				if isFirstLine && bla.node.FirstLineStyle != nil {
+					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
+				}
+				ascent, descent, _ := computeLineMetricsEx(&line, wdm, fonts, wdm.UsesCentralBaselineWithStyle(bla.style), lineStyle, itemsData.TextContent, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
+					if o, ok := next(); ok {
+						retry(o)
+						continue
+					}
+				}
+			}
 		}
 
 		line.TextAlign = textAlign
@@ -937,7 +928,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			lineInlineOffset += textIndent
 			lineAvailableInline -= textIndent
 			appliedTextIndent = textIndent
-			lineVisualInline -= textIndent
 			isFirstLine = false
 		} else {
 			isFirstLine = false
@@ -1045,6 +1035,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// before positioning. Mirrors Blink's BidiReorder step in
 		// InlineLayoutAlgorithm::CreateLine.
 		ReorderLineVisual(line.Results, lineParagraphLevel)
+		placeInlineBoxEdges(line.Results, wdm.Dir, len(openInlineStack))
 		lineDir := DirectionFromLevel(lineParagraphLevel)
 		hasInflowOnLine := false
 		for i := range line.Results {
@@ -1089,12 +1080,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// UpdateLineOpportunity, inline/line_breaker.cc:3844-3857 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		if floatsPlacedOnLine && exclusionSpace != nil {
-			newStartBFC, newEndBFC := lineBoundsBFC()
-			lineInlineOffset = newStartBFC - bfcInlineOrigin + appliedTextIndent
-			lineAvailableInline = newEndBFC - newStartBFC - appliedTextIndent
-			if lineAvailableInline < 0 {
-				lineAvailableInline = 0
-			}
+			lineInlineOffset = opportunity.inlineStart - bfcInlineOrigin + appliedTextIndent
+			lineAvailableInline = max(opportunity.inlineEnd-opportunity.inlineStart-appliedTextIndent, 0)
 		}
 
 		// Use the effective direction for this line's box construction.
@@ -1138,25 +1125,19 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :370-373 @ feb46ee8): the
 		// line, without the spaces that hang (LineInfo::HasOverflow,
 		// inline/line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8),
-		// overflows its opportunity in a block that truncates overflowing text. Floats
-		// placed on this line narrowed the opportunity to
-		// lineAvailableInline; lineVisualInline does not see them.
+		// overflows its opportunity in a block that truncates overflowing text.
 		var truncator *LineTruncator
 		if !line.IsBlockInInline && shouldTruncateOverflowingText {
-			opportunity := lineVisualInline
-			if floatsPlacedOnLine && lineAvailableInline < opportunity {
-				opportunity = lineAvailableInline
-			}
-			if line.Width-line.nonOverflowingHangWidth() > opportunity+offsetToFitEpsilon {
+			if line.Width-line.nonOverflowingHangWidth() > lineAvailableInline+offsetToFitEpsilon {
 				lineStyle := bla.style
 				if isFirstLineForBox {
 					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
 				}
-				truncator = NewLineTruncator(lineStyle, opportunity, line.BaseDirection, fonts)
+				truncator = NewLineTruncator(lineStyle, lineAvailableInline, line.BaseDirection, fonts)
 			}
 		}
 		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
-			itemsData, &line, effectiveWDM, lineVisualInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator,
+			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator,
 		)
 		// no Blink analog for the line box type: a zero-height line stands
 		// in for PhysicalLineBoxFragment::IsEmptyLineBox.
@@ -1322,7 +1303,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// from the other edge of the line's available width.
 		lineBoxInlineOffset := lineInlineOffset + lineOffsetForTextAlign
 		if wdm.IsRTL() {
-			lineBoxInlineOffset = lineInlineOffset + lineVisualInline - lineOffsetForTextAlign -
+			lineBoxInlineOffset = lineInlineOffset + lineAvailableInline - lineOffsetForTextAlign -
 				ToLogicalSize(geomSizeToOld(lineFragment.Size), wdm.WM).InlineSize
 		}
 		lineOffset := LogicalOffset{
@@ -1503,6 +1484,23 @@ func (bla *BlockLayoutAlgorithm) placeInlineFloat(
 		positioned: positioned,
 	})
 	return es, positioned.BreakBeforeToken == nil
+}
+
+// lastFloatBlockStart is the lowest block start of the floats in es, above
+// which no later float goes, or -Inf without one
+// (ExclusionSpace::LastFloatBlockStart, core/layout/exclusions/
+// exclusion_space.h:195 @ a9f50e52; kept by Add, exclusion_space.cc:314-315 @
+// a9f50e52, :332-333 @ feb46ee8).
+func lastFloatBlockStart(es *ExclusionSpace) float64 {
+	start := math.Inf(-1)
+	if es != nil {
+		for _, e := range es.exclusions {
+			if !e.IsInitialLetter {
+				start = max(start, e.BlockOffset)
+			}
+		}
+	}
+	return start
 }
 
 // commitLineFloats adds the floats positioned for the kept line to the
@@ -2489,6 +2487,13 @@ func createLineBoxEx(
 
 	// Step 2: Compute text-align offset.
 	alignOffset := computeTextAlignOffset(line, availableInline, wdm)
+	if line.BaseDirection == DirectionRTL {
+		// Spaces that hang off the line-left edge are placed before the
+		// line's offset (AdjustLineOffsetForHanging, inline/
+		// inline_layout_algorithm.cc:303-311 @ a9f50e52, :315-323 @
+		// feb46ee8).
+		alignOffset -= line.HangWidth
+	}
 
 	// Step 2a: text-align: justify — compute per-gap expansion to distribute
 	// the slack between content end and the line's inline-end edge across
@@ -2512,7 +2517,7 @@ func createLineBoxEx(
 		(!line.IsLastLine || line.TextAlignLastJustify) &&
 		!line.HasForcedBreak
 	if justifyActive {
-		slack := availableInline - line.Width
+		slack := availableInline - line.widthForAlignment()
 		if slack > 0 {
 			gaps := countJustifyOpportunities(line, itemsData.TextContent)
 			if gaps > 0 {
@@ -2651,24 +2656,21 @@ func createLineBoxEx(
 	// Any span still in the stack at end-of-line has its fragment on this
 	// line emitted with isLastFragment=false (no IE edges). Mirrors Blink's
 	// InlineLayoutStateStack persistence across NGInlineLayoutAlgorithm
-	// iterations. This pass walks the line in visual order, where a
-	// reordered box's close tag can come before its open tag, so it does not
-	// say which boxes the next line starts in: the caller's
-	// advanceOpenInlineStack does.
+	// iterations. The caller's advanceOpenInlineStack says which boxes the
+	// next line starts in.
+	//
 	// pendingBg buffers the inline box fragments produced by emit below so
-	// each is added to the line box at its OpenTag's position in item order
+	// each is added to the line box before the first of its items on the line
 	// (the positioning loop flushes them). The line box paints in insertion
 	// order, as Blink's BoxFragmentPainter::PaintInlineItems paints fragment
 	// items in order (core/paint/box_fragment_painter.cc:1984-2016 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): an inline box's decorations
 	// paint after the line's earlier text and before its own content
 	// (InlineBoxFragmentPainter::Paint, own background first, then
-	// descendants). line.Results is in visual order, where an RTL span's
-	// CloseTag precedes its content, so a fragment is placed at its span's
-	// first tag in that order (firstTagIndex) — ahead of all its content, as
-	// Blink's box item precedes its descendant items whatever the bidi
-	// order. CloseTag fires innermost-first, so ties are broken by open
-	// order: ancestor inline backgrounds paint behind descendant ones.
+	// descendants). line.Results is in visual order, so a fragment goes before
+	// the leftmost of its items, as Blink's box item precedes its descendant
+	// items whatever the bidi order. Ties are broken by the order the boxes
+	// open in: ancestor inline backgrounds paint behind descendant ones.
 	type pendingBgFrag struct {
 		frag           *PhysicalFragment
 		offset         LogicalOffset
@@ -2677,54 +2679,35 @@ func createLineBoxEx(
 		itemIndex      int
 	}
 	var pendingBg []pendingBgFrag
-	firstTagIndex := make(map[*html.Node]int)
-	for i := range line.Results {
-		switch it := line.Results[i].Item; it.Type {
-		case InlineItemOpenTag, InlineItemCloseTag:
-			if _, seen := firstTagIndex[it.Node]; !seen {
-				firstTagIndex[it.Node] = i
-			}
-		}
-	}
+	order := logicalOrder(line.Results)
+	// relativeOffsets is, for each of line.Results, the sum of the relative
+	// offsets of the inline boxes it is in: every line item inside an inline
+	// box moves by that box's relative offset. Mirrors Blink's
+	// InlineLayoutStateStack::ApplyRelativePositioning
+	// (inline/inline_box_state.cc:961-973 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	relativeOffsets := make([]LogicalOffset, len(line.Results))
 	{
 		type spanEntry struct {
 			// itemIndex is the line.Results index the span's fragment is
-			// added at; -1 for a span entering from a prior line.
+			// added at.
 			itemIndex       int
 			item            *InlineItem
 			style           *css.Style
 			node            *html.Node
-			borderStart     float64
 			isFirstFragment bool
 			isLastFragment  bool
 			// baselineShift is how far vertical-align moves the span's box
 			// fragment from the baseline (lineBaselineShifts).
 			baselineShift float64
-			openSeq       int // monotonically increasing push order: ancestor-before-descendant, earlier-sibling-first
+			// openSeq is the span's place in lineInlineBoxes: ancestors
+			// before descendants, earlier siblings first.
+			openSeq int
 			// cumulativeRelativeOffset is this span's relative offset plus
 			// all open ancestor spans' (ApplyRelativePositioning).
 			cumulativeRelativeOffset LogicalOffset
 		}
-		var spanStack []spanEntry
-		// openSeqCounter assigns a unique, monotonically increasing index to each
-		// span as it is pushed. Spans entering from prior lines (outermost) are
-		// pushed first, then OpenTags in source order — so a lower openSeq is
-		// always an ancestor or earlier sibling of a higher one.
-		openSeqCounter := 0
-		// pushSpan opens span inside the innermost open span, accumulating
-		// the relative offsets.
-		pushSpan := func(span spanEntry) {
-			var parent spanEntry
-			if n := len(spanStack); n > 0 {
-				parent = spanStack[n-1]
-			}
-			span.cumulativeRelativeOffset = parent.cumulativeRelativeOffset.Add(
-				ComputeRelativeOffsetForInline(wdm, relativeAvailableSize, span.style))
-			span.openSeq = openSeqCounter
-			openSeqCounter++
-			spanStack = append(spanStack, span)
-		}
-		emit := func(span spanEntry, endPos float64) {
+		emit := func(span spanEntry, fragStart, fragEnd float64) {
 			// Emit a fragment when there is something to paint OR when the span
 			// establishes a containing block for positioned descendants.
 			// Positioned inlines (relative/sticky), filtered inlines, and
@@ -2745,9 +2728,6 @@ func createLineBoxEx(
 			// Padding resolves against the containing block's inline size,
 			// as the line breaker resolved it (percentageMarginBase).
 			geom := ComputeFragmentGeometry(span.style, wdm, relativeAvailableSize.InlineSize)
-			// Save original inline-end edges before suppression.
-			origIEBorder := geom.Border.InlineEnd
-			origIEPadding := geom.Padding.InlineEnd
 			if !span.isFirstFragment {
 				geom.Border.InlineStart = 0
 				geom.Padding.InlineStart = 0
@@ -2761,11 +2741,6 @@ func createLineBoxEx(
 			// - Non-first: no IS border/padding, border-box start = content start
 			// - Last-fragment: border-box right = content_end + IE border + padding
 			// - Non-last: border-box right = content_end
-			fragStart := span.borderStart
-			fragEnd := endPos
-			if span.isLastFragment {
-				fragEnd += origIEBorder + origIEPadding
-			}
 			spanInlineSize := fragEnd - fragStart
 			if spanInlineSize < 0 {
 				spanInlineSize = 0
@@ -2864,72 +2839,94 @@ func createLineBoxEx(
 			})
 		}
 
-		// Pre-populate with spans opened on prior lines. These enter the line
-		// at the content-area start (alignOffset) with no inline-start
-		// border/padding (they are non-first-line fragments).
-		for k, item := range enteringSpanStack {
-			if item == nil || item.Style == nil {
-				continue
-			}
-			pushSpan(spanEntry{
-				itemIndex:       -1,
-				item:            item,
-				style:           item.Style,
-				node:            item.Node,
-				borderStart:     alignOffset,
-				isFirstFragment: false,
-				isLastFragment:  false,
-				baselineShift:   baselineShifts.enteringBox(k),
-			})
-		}
-
-		trackPos := alignOffset
+		// Add the boxes' runs: contiguous stretches of the line in visual
+		// order. A box the bidi reordering splits has more than one, and its
+		// line-right edge is on the last (InlineLayoutStateStack::
+		// UpdateBoxDataFragmentRange and BoxData::UpdateFragmentEdges,
+		// inline/inline_box_state.cc:736-792, :837-853 @ feb46ee8).
+		positions := make([]float64, len(line.Results)+1)
+		positions[0] = alignOffset
 		for i := range line.Results {
 			r := &line.Results[i]
-			// CSS Pseudo 4 §3.2: ::first-line style overrides apply to
-			// inline spans (and their backgrounds) on the first line; use
-			// the per-result effective style so background-color/border on
-			// open/close-tag fragments reflect the first-line override.
-			effStyle := r.EffectiveStyle()
-			switch r.Item.Type {
-			case InlineItemOpenTag:
-				if effStyle != nil {
-					pushSpan(spanEntry{
-						itemIndex:       firstTagIndex[r.Item.Node],
-						item:            r.Item,
-						style:           effStyle,
-						node:            r.Item.Node,
-						borderStart:     trackPos + r.Margins.InlineStart,
-						isFirstFragment: true,
-						isLastFragment:  false, // set by its CloseTag
-						baselineShift:   baselineShifts.result(i),
-					})
-				}
-			case InlineItemCloseTag:
-				if len(spanStack) > 0 && effStyle != nil {
-					span := spanStack[len(spanStack)-1]
-					spanStack = spanStack[:len(spanStack)-1]
-					// The closing fragment carries the inline-end
-					// border/padding, also for a span entering from a prior
-					// line.
-					span.isLastFragment = true
-					emit(span, trackPos)
-				}
-			case InlineItemAtomicInline:
-				// Atomic inlines advance by margin+size+margin (no default advance).
-				trackPos += r.Margins.InlineStart + r.InlineSize + r.Margins.InlineEnd
+			positions[i+1] = positions[i] + r.InlineSize + r.atomicMargins()
+		}
+		boxes := lineInlineBoxes(line.Results, order, len(enteringSpanStack))
+		var spans []spanEntry
+		var open []int
+		for k, box := range boxes {
+			for len(open) > 0 && boxes[open[len(open)-1]].end <= box.start-1 {
+				open = open[:len(open)-1]
+			}
+			span := spanEntry{openSeq: k}
+			if box.openTag >= 0 {
+				i := order[box.openTag]
+				span.item = line.Results[i].Item
+				// CSS Pseudo 4 §3.2: ::first-line style overrides apply to
+				// inline spans (and their backgrounds) on the first line.
+				span.style = line.Results[i].EffectiveStyle()
+				span.baselineShift = baselineShifts.result(i)
+			} else if item := enteringSpanStack[k]; item != nil {
+				span.item, span.style = item, item.Style
+				span.baselineShift = baselineShifts.enteringBox(k)
+			}
+			if len(open) > 0 {
+				span.cumulativeRelativeOffset = spans[open[len(open)-1]].cumulativeRelativeOffset
+			}
+			if span.style != nil {
+				span.node = span.item.Node
+				span.cumulativeRelativeOffset = span.cumulativeRelativeOffset.Add(
+					ComputeRelativeOffsetForInline(wdm, relativeAvailableSize, span.style))
+			}
+			spans = append(spans, span)
+			open = append(open, k)
+			for _, i := range order[box.start:box.end] {
+				relativeOffsets[i] = span.cumulativeRelativeOffset
+			}
+			if span.style == nil || !inlineBoxPaintsOrContains(span.style, span.node) {
 				continue
 			}
-			trackPos += r.InlineSize
-		}
-
-		// Emit synthetic fragments for spans still open at end-of-line.
-		for _, span := range spanStack {
-			emit(span, trackPos)
+			places := make([]int, 0, box.end-box.start+2)
+			for li := max(box.start-1, 0); li < min(box.end+1, len(order)); li++ {
+				if li >= box.start && li < box.end || li == box.openTag || li == box.closeTag {
+					places = append(places, order[li])
+				}
+			}
+			slices.Sort(places)
+			for first := 0; first < len(places); {
+				last := first
+				for last+1 < len(places) && places[last+1] == places[last]+1 {
+					last++
+				}
+				run := span
+				run.itemIndex = places[first]
+				start, end := places[first], places[last]+1
+				first = last + 1
+				fragStart, fragEnd := positions[start], positions[end]
+				ltr := wdm.Dir == DirectionLTR
+				run.isFirstFragment = box.openTag >= 0 && (ltr && order[box.openTag] == start || !ltr && order[box.openTag] == end-1)
+				run.isLastFragment = box.closeTag >= 0 && (ltr && order[box.closeTag] == end-1 || !ltr && order[box.closeTag] == start)
+				if run.isFirstFragment {
+					margin := line.Results[order[box.openTag]].Margins.InlineStart
+					if ltr {
+						fragStart += margin
+					} else {
+						fragEnd -= margin
+					}
+				}
+				if run.isLastFragment {
+					margin := line.Results[order[box.closeTag]].Margins.InlineEnd
+					if ltr {
+						fragEnd -= margin
+					} else {
+						fragStart += margin
+					}
+				}
+				emit(run, fragStart, fragEnd)
+			}
 		}
 
 		// Flush order: item index, then open order (lowest openSeq first,
-		// ancestor-first; openSeq is unique per push).
+		// ancestor-first; the fragments of one span share it).
 		sort.SliceStable(pendingBg, func(a, b int) bool {
 			if pendingBg[a].itemIndex != pendingBg[b].itemIndex {
 				return pendingBg[a].itemIndex < pendingBg[b].itemIndex
@@ -2950,52 +2947,17 @@ func createLineBoxEx(
 	// Position each item within the line: on the line's baseline (maxAscent
 	// from the line's block-start), moved by its vertical-align shift
 	// (baselineShifts, from computeLineMetricsEx).
-	//
-	// relativeOffset is the sum of the relative offsets of the inline boxes
-	// open at the current item: every line item inside an inline box moves
-	// by that box's relative offset, so items in nested boxes move by the
-	// sum. Mirrors Blink's InlineLayoutStateStack::ApplyRelativePositioning
-	// (inline/inline_box_state.cc:961-973 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). relativeOffsetStack holds
-	// the offset outside each open box, restored at its CloseTag.
-	var relativeOffset LogicalOffset
-	var relativeOffsetStack []LogicalOffset
-	pushInlineBox := func(style *css.Style) {
-		relativeOffsetStack = append(relativeOffsetStack, relativeOffset)
-		relativeOffset = relativeOffset.Add(ComputeRelativeOffsetForInline(wdm, relativeAvailableSize, style))
-	}
-	// Pre-populate with spans opened on prior lines so their relative
-	// offsets continue to affect this line's descendant fragments.
-	for _, item := range enteringSpanStack {
-		if item == nil || item.Style == nil {
-			relativeOffsetStack = append(relativeOffsetStack, relativeOffset)
-			continue
-		}
-		pushInlineBox(item.Style)
-	}
 	inlinePos := alignOffset
 	for i := range line.Results {
 		flushInlineBoxFragments(i)
 		r := &line.Results[i]
+		relativeOffset := relativeOffsets[i]
 		// CSS Pseudo 4 §3.2: ::first-line style overrides apply to font/
 		// color/vertical-align on this line; consult EffectiveStyle() so a
 		// shared InlineItem also appearing on later lines still uses its
 		// original style there.
 		rStyle := r.EffectiveStyle()
 		switch r.Item.Type {
-		case InlineItemOpenTag:
-			if rStyle != nil {
-				// Push the span's relative offset onto the cumulative stack
-				// so descendant text/atomic-inline fragments inherit it.
-				pushInlineBox(rStyle)
-			}
-		case InlineItemCloseTag:
-			if rStyle != nil {
-				if n := len(relativeOffsetStack); n > 0 {
-					relativeOffset = relativeOffsetStack[n-1]
-					relativeOffsetStack = relativeOffsetStack[:n-1]
-				}
-			}
 		case InlineItemText:
 			content := itemsData.TextContent[r.TextStart:r.TextEnd]
 			if len(content) == 0 {
@@ -3112,14 +3074,19 @@ func createLineBoxEx(
 				spaceWidth := measureTextContent(" ", fontSize, font, features, letterSpacing, 0, orientation)
 				piecePos := inlinePos
 				pieces := strings.Split(content, " ")
+				hanging := strings.Count(itemsData.TextContent[min(r.TextEnd, max(r.TextStart, line.endOffsetForJustify)):r.TextEnd], " ")
 				for i, piece := range pieces {
 					pieceWidth := measureTextContent(piece, fontSize, font, features, letterSpacing, 0, orientation)
 					if i > 0 {
 						// Emit a "space" fragment for inter-word painting
 						// continuity (carries any decoration). Empty content
 						// is fine — emitTextFragment short-circuits.
-						emitTextFragment(" ", spaceWidth+justifyExpansion+wordSpacing, piecePos)
-						piecePos += spaceWidth + justifyExpansion + wordSpacing
+						advance := spaceWidth + wordSpacing
+						if i < len(pieces)-hanging {
+							advance += justifyExpansion
+						}
+						emitTextFragment(" ", advance, piecePos)
+						piecePos += advance
 					}
 					emitTextFragment(piece, pieceWidth, piecePos)
 					piecePos += pieceWidth
@@ -3264,9 +3231,7 @@ func createLineBoxEx(
 	// Hanging white space is outside the line box: the box is narrower by
 	// it, and in an RTL line, where it hangs off the line-left edge, the
 	// box starts after it (InlineLayoutAlgorithm::CreateLine, :378-387,
-	// with AdjustLineOffsetForHanging, :304-311, same SHA). The hang does
-	// not move the line: text-align still places the line by its whole
-	// width (Blink's LineInfo::WidthForAlignment is not ported).
+	// with AdjustLineOffsetForHanging, :303-311, same SHA).
 	lineOffset := alignOffset
 	if line.HangWidth != 0 {
 		inlineSize = max(inlineSize-line.HangWidth, 0)
@@ -3797,7 +3762,7 @@ func countJustifyOpportunities(line *LineInfo, textContent string) int {
 		if r.TextEnd <= r.TextStart || r.TextEnd > len(textContent) {
 			continue
 		}
-		n += strings.Count(textContent[r.TextStart:r.TextEnd], " ")
+		n += strings.Count(textContent[r.TextStart:max(r.TextStart, min(r.TextEnd, line.endOffsetForJustify))], " ")
 	}
 	return n
 }
@@ -3813,7 +3778,7 @@ func countJustifyOpportunities(line *LineInfo, textContent string) int {
 // is what makes a `direction:rtl; width:0` inline-block (the WPT outside-
 // marker idiom) hang its content to the left.
 func computeTextAlignOffset(line *LineInfo, availableInline float64, wdm WritingDirectionMode) float64 {
-	space := availableInline - line.Width
+	space := availableInline - line.widthForAlignment()
 	isLTR := !wdm.IsRTL()
 
 	align := line.TextAlign
