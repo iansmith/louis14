@@ -148,3 +148,29 @@ func TestElementOffsetHTMLOnly(t *testing.T) {
 		});
 	`)
 }
+
+// The scroll offset of an element whose overflow is the viewport's: the
+// document element reads and sets the view's, a body has no box to scroll,
+// and offsetTop does not see either.
+func TestViewportDefiningElementScrollOffset(t *testing.T) {
+	const tall = `<div style="height: 3000px"></div><div id="target" style="height: 10px"></div>`
+	runScrollIntoViewCases(t, []scrollIntoViewCase{
+		{"hidden root", `<style>html { overflow: hidden }</style>` + tall, `
+			document.documentElement.scrollTop = 500; check(window.scrollY, 500, "scrollTop");
+			document.documentElement.scrollTo(0, 5000); check(window.scrollY, 2410, "scrollTo");
+			check(document.documentElement.scrollHeight, 3010, "scrollHeight");
+			check(document.documentElement.offsetTop, 0, "html.offsetTop");
+			check(document.body.offsetTop, 0, "body.offsetTop");
+			check(id("target").offsetTop, 3000, "target.offsetTop");`},
+		{"hidden body", `<style>body { overflow: hidden; height: 100px }</style>` + tall, `
+			document.body.scrollTop = 500; check(document.body.scrollTop, 0, "body.scrollTop");
+			document.body.scrollTo(0, 500); check(document.body.scrollTop, 0, "body.scrollTo");
+			check(window.scrollY, 0, "window");
+			window.scrollTo(0, 500); check(window.scrollY, 500, "window.scrollTo");
+			check(id("target").offsetTop, 3000, "target.offsetTop");`},
+		{"hidden root and body", `<style>html { overflow: hidden } body { overflow: hidden; height: 100px }</style>` + tall, `
+			document.body.scrollTop = 500; check(document.body.scrollTop, 500, "body.scrollTop");
+			check(window.scrollY, 0, "window");
+			check(id("target").offsetTop, 3000, "target.offsetTop");`},
+	})
+}

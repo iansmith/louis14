@@ -1,0 +1,268 @@
+package js
+
+import "testing"
+
+// scrollIntoViewPrelude has the helpers the scripts below share. offsets
+// reads the scroll offsets of the window and of the elements named, as
+// "x,y x,y ...".
+const scrollIntoViewPrelude = checkAndThrowsScript + `
+function id(s) { return document.getElementById(s); }
+function offsets() {
+	var s = window.scrollX + "," + window.scrollY;
+	for (var i = 0; i < arguments.length; i++) s += " " + id(arguments[i]).scrollLeft + "," + id(arguments[i]).scrollTop;
+	return s;
+}
+function rect(e) { return e.getClientRects()[0]; }
+function reset() { window.scrollTo(0, 0); }
+function near(got, want, what) { if (Math.abs(got - want) > 1) throw new Error(what + ": got " + got + ", want " + want + " within 1"); }
+`
+
+// scrollIntoViewCase is a page, laid out at 800x600 with no scrollbars and
+// no body margin, and the script that checks it.
+type scrollIntoViewCase struct{ name, page, script string }
+
+func runScrollIntoViewCases(t *testing.T, cases []scrollIntoViewCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			runWithLayout(t, `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>`+tc.page, scrollIntoViewPrelude+tc.script)
+		})
+	}
+}
+
+// viewTarget is a 3000x4000 page with a 100x50 #target at (1000, 2000),
+// given extra attributes and style.
+func viewTarget(attributes, style string) string {
+	return `<div style="width: 3000px; height: 4000px"></div><div id="target" ` + attributes +
+		` style="position: absolute; left: 1000px; top: 2000px; width: 100px; height: 50px; ` + style + `"></div>`
+}
+
+// betweenFillers puts element 2000px down a page, with as much below it.
+func betweenFillers(element string) string {
+	const filler = `<div style="height: 2000px"></div>`
+	return filler + element + filler
+}
+
+// Element.scrollIntoView and scrollIntoViewIfNeeded in the view alone, 800x600:
+// how each argument aligns the box (Element::scrollIntoView,
+// core/dom/element.cc:2237 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :2349 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// Element::scrollIntoViewIfNeeded, :2454 and :2459;
+// ResolveToPhysicalAlignment and GetScrollOffsetToExpose,
+// core/scroll/scroll_into_view_util.cc:539 and :646, :711 and :818).
+func TestScrollIntoViewAlignment(t *testing.T) {
+	page := viewTarget("", "")
+	runScrollIntoViewCases(t, []scrollIntoViewCase{
+		{"no argument is block start, inline nearest", page, `
+			id("target").scrollIntoView(); check(offsets(), "300,2000", "offset");`},
+		{"undefined and null are the default options", page, `
+			id("target").scrollIntoView(undefined); check(offsets(), "300,2000", "undefined"); reset();
+			id("target").scrollIntoView(null); check(offsets(), "300,2000", "null");`},
+		{"booleans", page, `
+			id("target").scrollIntoView(true); check(offsets(), "300,2000", "true"); reset();
+			id("target").scrollIntoView(false); check(offsets(), "300,1450", "false");`},
+		{"other primitives convert to a boolean", page, `
+			id("target").scrollIntoView(0); check(offsets(), "300,1450", "0"); reset();
+			id("target").scrollIntoView("x"); check(offsets(), "300,2000", "x");`},
+		{"options", page, `
+			function to(options) { reset(); id("target").scrollIntoView(options); return offsets(); }
+			check(to({}), "300,2000", "{}");
+			check(to({block: "auto", inline: "auto"}), "300,2000", "auto");
+			check(to({block: "start", inline: "start"}), "1000,2000", "start");
+			check(to({block: "center", inline: "center"}), "650,1725", "center");
+			check(to({block: "end", inline: "end"}), "300,1450", "end");
+			check(to({block: "nearest", inline: "nearest"}), "300,1450", "nearest");
+			check(to({behavior: "smooth"}), "300,2000", "behavior");`},
+		{"a bad enum value throws a TypeError and scrolls nothing", page, `
+			["block", "inline", "behavior", "container"].forEach(function(member) {
+				var options = {}; options[member] = "top";
+				throws(function() { id("target").scrollIntoView(options); }, "TypeError", member);
+			});
+			check(offsets(), "0,0", "offset");`},
+		{"nearest keeps a visible box in place and uses the closest edge", page, `
+			window.scrollTo(500, 1700); id("target").scrollIntoView({block: "nearest"});
+			check(offsets(), "500,1700", "visible");
+			window.scrollTo(2000, 3000); id("target").scrollIntoView({block: "nearest"});
+			check(offsets(), "1000,2000", "before");`},
+		{"scrollIntoViewIfNeeded", page, `
+			id("target").scrollIntoViewIfNeeded(); check(offsets(), "650,1725", "hidden is centered");
+			window.scrollTo(500, 1700); id("target").scrollIntoViewIfNeeded(); check(offsets(), "500,1700", "visible");
+			window.scrollTo(1050, 1425); id("target").scrollIntoViewIfNeeded(); check(offsets(), "1000,1450", "partly visible");
+			reset(); id("target").scrollIntoViewIfNeeded(false); check(offsets(), "300,1450", "false");
+			reset(); id("target").scrollIntoViewIfNeeded(undefined); check(offsets(), "650,1725", "undefined");`},
+		{"clamped to the scroll range", `<div style="height: 1000px"></div><div id="target" style="height: 10px"></div>`, `
+			id("target").scrollIntoView(); check(offsets(), "0,410", "offset");`},
+		{"start in right-to-left text is the right edge", viewTarget("", "direction: rtl"), `
+			id("target").scrollIntoView({inline: "start"}); check(offsets(), "300,2000", "start");
+			id("target").scrollIntoView({inline: "end"}); check(offsets(), "1000,2000", "end");`},
+		{"block is horizontal in a vertical writing mode", viewTarget("", "writing-mode: vertical-rl"), `
+			id("target").scrollIntoView(); check(offsets(), "300,1450", "default"); reset();
+			id("target").scrollIntoView({block: "end", inline: "start"}); check(offsets(), "1000,2000", "end, start");`},
+	})
+}
+
+// The scroll bubbles up the containing block chain, and each scroller scrolls
+// by what the ones inside it left to do (GetScrollParent and
+// PerformBubblingScrollIntoViewWithResult, core/scroll/
+// scroll_into_view_util.cc:86 and :163 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :238 and :316 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; PaintLayerScrollableArea::
+// ScrollIntoView, core/paint/paint_layer_scrollable_area.cc:2523 and :2548).
+func TestScrollIntoViewBubbles(t *testing.T) {
+	const nested = `<div style="height: 1000px"></div>
+<div id="outer" style="overflow: hidden; border: 5px solid; width: 300px; height: 200px">
+ <div style="height: 500px"></div>
+ <div id="inner" style="overflow: hidden; border: 3px solid; width: 200px; height: 100px">
+  <div style="height: 400px"></div><div id="target" style="height: 20px"></div><div style="height: 400px"></div>
+ </div><div style="height: 500px"></div>
+</div><div style="height: 3000px"></div>`
+	runScrollIntoViewCases(t, []scrollIntoViewCase{
+		// inner's contents start 503px down outer's; the page's outer at 1005.
+		{"nested scrollers", nested, `
+			id("target").scrollIntoView(); check(offsets("outer", "inner"), "0,1005 0,503 0,400", "offsets");`},
+		{"container nearest scrolls the nearest scroller only", nested, `
+			id("target").scrollIntoView({container: "nearest"}); check(offsets("outer", "inner"), "0,0 0,0 0,400", "nearest");
+			id("target").scrollIntoView({container: "all"}); check(offsets("outer", "inner"), "0,1005 0,503 0,400", "all");`},
+		{"a scroller does not scroll itself", nested, `
+			id("inner").scrollTo(0, 50); id("inner").scrollIntoView();
+			check(offsets("outer", "inner"), "0,1005 0,500 0,50", "offsets");`},
+		{"what a clamped scroller left is scrolled by the view", `<div style="height: 1000px"></div>
+<div id="inner" style="overflow: hidden; height: 100px"><div style="height: 180px"></div><div id="target" style="height: 20px"></div></div>
+<div style="height: 3000px"></div>`, `
+			id("target").scrollIntoView(); check(offsets("inner"), "0,1080 0,100", "offsets");`},
+		{"an absolutely positioned target skips a scroller that does not contain it", `<div id="inner" style="overflow: hidden; height: 100px">
+ <div style="height: 2000px"></div><div id="target" style="position: absolute; height: 20px"></div><div style="height: 2000px"></div></div>
+<div style="height: 6000px"></div>`, `
+			id("target").scrollIntoView(); check(offsets("inner"), "0,2000 0,0", "offsets");`},
+		{"an absolutely positioned target scrolls a scroller that contains it", `<div id="inner" style="position: relative; overflow: hidden; height: 100px">
+ <div style="height: 2000px"></div><div id="target" style="position: absolute; top: 700px; height: 20px"></div></div>
+<div style="height: 3000px"></div>`, `
+			id("target").scrollIntoView(); check(offsets("inner"), "0,0 0,700", "offsets");`},
+		{"a fixed target does not scroll the view", `<div style="height: 3000px"></div>
+<div style="position: fixed; top: 100px; height: 50px; overflow: hidden" id="inner"><div style="height: 300px"></div><div id="target" style="height: 10px"></div><div style="height: 300px"></div></div>`, `
+			id("inner").scrollIntoView(); check(offsets("inner"), "0,0 0,0", "fixed box");
+			id("target").scrollIntoView(); check(offsets("inner"), "0,0 0,300", "in a fixed box");`},
+		{"overflow clip does not scroll", `<div id="inner" style="overflow: clip; height: 100px"><div style="height: 700px"></div><div id="target" style="height: 20px"></div></div>
+<div style="height: 3000px"></div>`, `
+			id("target").scrollIntoView(); check(offsets("inner"), "0,700 0,0", "offsets");`},
+		{"negative offsets of a right-to-left scroller", `<div id="inner" style="direction: rtl; overflow: hidden; position: relative; width: 100px; height: 100px">
+ <div style="width: 1000px; height: 10px"></div><div id="target" style="position: absolute; left: -500px; top: 0; width: 20px; height: 20px"></div></div>`, `
+			id("target").scrollIntoView({inline: "nearest"}); check(offsets("inner"), "0,0 -500,0", "nearest");
+			id("inner").scrollTo(0, 0);
+			id("target").scrollIntoView({inline: "start"}); check(offsets("inner"), "0,0 -580,0", "start");`},
+		{"hidden root", `<style>html { overflow: hidden }</style>` + viewTarget("", ""), `
+			id("target").scrollIntoView(); check(offsets(), "300,2000", "offsets");
+			check(document.documentElement.scrollTop, 2000, "document.documentElement.scrollTop");`},
+		{"hidden body, visible root", `<style>body { overflow: hidden }</style>` + viewTarget("", ""), `
+			id("target").scrollIntoView(); check(offsets(), "300,2000", "offsets");
+			check(document.body.scrollTop, 0, "document.body.scrollTop");`},
+		{"a contained body is its own scroller", `<style>body { overflow: hidden; contain: paint; height: 100px }</style>
+<div style="height: 500px"></div><div id="target" style="height: 20px"></div><div style="height: 500px"></div>`, `
+			id("target").scrollIntoView(); check(offsets(), "0,0", "offsets");
+			check(document.body.scrollTop, 500, "document.body.scrollTop");`},
+	})
+}
+
+// What is scrolled into view for an element that is not one box
+// (LayoutInline::AnchorPhysicalLocation and
+// AbsoluteBoundingBoxRectHandlingEmptyInline, core/layout/
+// layout_inline.cc:467-501 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :521-555 @ feb46ee808abee961e9321277b70b55697d3f8ad), and nothing for one
+// with no layout object.
+func TestScrollIntoViewTargets(t *testing.T) {
+	runScrollIntoViewCases(t, []scrollIntoViewCase{
+		{"no box", betweenFillers(`<div id="none" style="display: none"></div><div id="contents" style="display: contents"><div>x</div></div>`), `
+			id("none").scrollIntoView(); id("none").scrollIntoViewIfNeeded(); check(offsets(), "0,0", "none");
+			id("contents").scrollIntoView(); check(offsets(), "0,0", "contents");
+			document.createElement("div").scrollIntoView(); check(offsets(), "0,0", "not connected");`},
+		{"an inline is all its lines", betweenFillers(`<div style="font: 20px/100px sans-serif"><span id="target">a<br>b<br>c</span></div>`), `
+			id("target").scrollIntoView({block: "start"}); near(rect(id("target")).top, 0, "start");
+			// rect is the first line's; the third is 200px further down.
+			id("target").scrollIntoView({block: "end"}); near(rect(id("target")).bottom + 200, 600, "end");`},
+		{"an inline with only an inline inside", betweenFillers(`<div><span id="target"><b id="b">x</b></span></div>`), `
+			id("target").scrollIntoView(); near(rect(id("b")).top, 0, "top");`},
+		{"an inline around a block", betweenFillers(`<span id="target"><div style="height: 50px"></div></span>`), `
+			id("target").scrollIntoView(); check(offsets(), "0,2000", "offsets");`},
+		{"an empty inline is where its next sibling is", betweenFillers(`<div><a id="target"></a><img style="width: 10px; height: 100px; vertical-align: top"></div>`), `
+			id("target").scrollIntoView(); check(offsets(), "0,2000", "offsets");`},
+		{"in a shadow tree", betweenFillers(`<div id="host"></div>`), `
+			var root = id("host").attachShadow({mode: "open"});
+			root.innerHTML = '<div style="height: 100px"></div><p style="margin: 0; height: 10px"></p>';
+			root.querySelector("p").scrollIntoView(); check(offsets(), "0,2100", "offsets");`},
+	})
+}
+
+// A frame's scroll goes on in the page that holds the frame, from the frame's
+// own view (GetScrollParent and AdjustRectAndParamsForParentFrame,
+// core/scroll/scroll_into_view_util.cc:86 and :134 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :238 and :286 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestScrollIntoViewFromFrame(t *testing.T) {
+	const page = `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
+<div style="height: 1000px"></div>
+<iframe id="frame" src="child.html" style="display: block; border: 5px solid; width: 200px; height: 100px"></iframe>
+<div style="height: 3000px"></div>`
+	for _, tc := range []struct {
+		name, style   string
+		frameY, pageY float64 // vertical scroll offsets
+	}{
+		{"in flow", "", 700, 1005},
+		// The scroll stops at the frame a box is fixed to.
+		{"fixed to the frame", "position: fixed; top: 0; ", 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, _ := runPageWithFrames(t, page, map[string]string{
+				"child.html": `<!DOCTYPE html><style>html { scrollbar-width: none } body { margin: 0 }</style>
+<div style="height: 700px"></div><div id="target" style="` + tc.style + `height: 20px"></div><div style="height: 700px"></div>
+<script>document.getElementById("target").scrollIntoView();</script>`,
+			})
+			if got := frameDocument(t, doc, "frame").Root.ScrollOffset.Y; got != tc.frameY {
+				t.Errorf("the frame is scrolled to %v, want %v", got, tc.frameY)
+			}
+			if got := doc.Root.ScrollOffset.Y; got != tc.pageY {
+				t.Errorf("the page is scrolled to %v, want %v", got, tc.pageY)
+			}
+		})
+	}
+}
+
+// focus() scrolls the element it focuses into view: centered when it is out of
+// view, not at all when it is in view, only vertically when it sticks out
+// sideways (Element::UpdateSelectionOnFocus, core/dom/element.cc:8559 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :8993 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestFocusScrollsIntoView(t *testing.T) {
+	page := viewTarget(`tabindex="1"`, "")
+	const centered = `
+			id("target").focus(); var r = rect(id("target"));
+			near((r.top + r.bottom) / 2, 300, "middle");`
+	runScrollIntoViewCases(t, []scrollIntoViewCase{
+		{"out of view", page, `id("target").focus(); check(offsets(), "650,1725", "offset");`},
+		{"in view", page, `window.scrollTo(500, 1700); id("target").focus(); check(offsets(), "500,1700", "offset");`},
+		{"partly in view", page, `window.scrollTo(1050, 1425); id("target").focus(); check(offsets(), "1050,1450", "offset");`},
+		{"preventScroll", page, `
+			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");
+			check(document.activeElement, id("target"), "focused");`},
+		{"already focused", page, `
+			id("target").focus(); window.scrollTo(0, 0); id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"an element that is not focusable", viewTarget("", ""), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"a scroller around it", `<div id="inner" style="overflow: hidden; height: 100px"><div style="height: 500px"></div>
+<div id="target" tabindex="0" style="height: 20px"></div><div style="height: 500px"></div></div>`, `
+			id("target").focus(); check(offsets("inner"), "0,0 0,460", "offsets");`},
+		{"button", betweenFillers(`<button id="target">x</button>`), centered},
+		{"disabled button", betweenFillers(`<button id="target" disabled>x</button>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"link", betweenFillers(`<a id="target" href="#">x</a>`), centered},
+		{"anchor without href", betweenFillers(`<a id="target">x</a>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"text field", betweenFillers(`<input id="target">`), centered},
+		{"select() does not scroll", betweenFillers(`<textarea id="target"></textarea>`), `id("target").select(); check(offsets(), "0,0", "offset");`},
+		{"iframe", betweenFillers(`<iframe id="target"></iframe>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		// The caret is revealed, not the box: a tall box ends up with its
+		// first line in the middle.
+		{"textarea", betweenFillers(`<textarea id="target" style="display: block; margin: 0; border: 0; padding: 0; height: 1000px; line-height: 20px"></textarea>`), `
+			id("target").focus(); near(window.scrollY, 1710, "offset");`},
+		{"editable element", betweenFillers(`<div id="target" contenteditable style="height: 3000px; line-height: 20px"></div>`), `
+			id("target").focus(); near(window.scrollY, 1710, "offset");`},
+		{"editable element, preventScroll", betweenFillers(`<div id="target" contenteditable style="height: 30px"></div>`), `
+			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");`},
+	})
+}
