@@ -242,11 +242,10 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // scriptFontFamilies is a row of fallbackFonts: the scripts it is the row
 // of and their fonts, Blink's GenericFontFamilySettings::Standard and
 // ::Fixed for a script. standard is a family name resolveBuiltinFamily
-// knows; fixed is a bundled file by weight and slope, a font
-// resolveBuiltinFamily has no family name for, or nil when a monospace
-// font has the standard one too. languages are the content languages
-// fontconfig knows the row's font as a font of, as language subtags in
-// lower case: see fallbackFontsForLocale.
+// knows; fixed is a bundled file by weight and slope, or nil when a
+// monospace font has the standard one too. languages are the content
+// languages fontconfig knows the row's font as a font of, as language
+// subtags in lower case: see fallbackFontsForLocale.
 type scriptFontFamilies struct {
 	scripts   []string
 	languages []string

@@ -7,7 +7,7 @@ import (
 )
 
 // The generic monospace family, and Courier and Courier New with it, is
-// Liberation Mono in each of its four faces (LOU-1315; see
+// Liberation Mono in each of its four faces (LOU-1210; see
 // resolveBuiltinFamily).
 func TestMonospaceFamilyIsLiberationMono(t *testing.T) {
 	fc := DefaultFontConfig()
