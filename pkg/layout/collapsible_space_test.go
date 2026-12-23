@@ -257,3 +257,20 @@ func TestNewlineBesideZeroWidthSpaceIsRemoved(t *testing.T) {
 		t.Errorf("pre-line: text content %q, want %q", got, want)
 	}
 }
+
+// Taking back the space moves what follows it, the isolate that opens an
+// empty ruby column too, which is stripped from there
+// (InlineItemsBuilderTemplate::ExitInline, core/layout/inline/
+// inline_items_builder.cc:1653-1671 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestRemovedSpaceBeforeAnEmptyRubyColumn(t *testing.T) {
+	for markup, same := range map[string]string{
+		"<ruby>a<rt>x&#x200B; </rt>\n</ruby>c":          "<ruby>a<rt>x&#x200B;</rt></ruby>c",
+		"<ruby>a&#x200B; <rt></rt>\n</ruby>c":           "<ruby>a&#x200B;<rt></rt></ruby>c",
+		"<ruby>a<rt>x&#x200B; </rt>\n<rt></rt></ruby>c": "<ruby>a<rt>x&#x200B;</rt><rt></rt></ruby>c",
+	} {
+		got, want := collectedTextOfHTML(t, markup, "normal"), collectedTextOfHTML(t, same, "normal")
+		if got != want {
+			t.Errorf("text content of %q = %q, want %q", markup, got, want)
+		}
+	}
+}
