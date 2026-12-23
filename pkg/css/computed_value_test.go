@@ -168,6 +168,36 @@ func TestLineStyleKeywordsMatchInAnyCase(t *testing.T) {
 	})
 }
 
+// A part of a border or outline shorthand is a width, a style or a colour, and
+// invalid when it is none of them: a math function is a width whatever its
+// value and the case of its name.
+func TestLineShorthandComponents(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{border:CALC(2px + 3PX) solid red}`, "t border-top-width", "5px"},
+		{`#t{--x:MIN(4px, 5px);border:var(--x) solid red}`, "t border-top-width", "4px"},
+		{`#t{border:calc(1px / 0) solid red}`, "t border-top-color", "rgba(255,0,0,1)"},
+		{`#t{border-inline:MIN(4px, 5px) solid red}`, "t border-left-width", "4px"},
+		{`#t{outline:CALC(2px + 3PX) solid red}`, "t outline-width", "5px"},
+		{`#t{outline:lime MIN(4px, 5px) dotted}`, "t outline-color", "rgba(0,255,0,1)"},
+		{`#t{outline:1px solid red;outline:calc(1px * 2px) solid lime}`, "t outline-color", "rgba(255,0,0,1)"},
+		{`#t{border-inline-start:1px solid red;border-inline-start:foo solid}`, "t border-left-color", "rgba(255,0,0,1)"},
+		{`#t{--x:10%;border-inline-start:var(--x) solid}`, "t border-left-style", "none"},
+		{`#t{border:calc(1px - 5px) solid red}`, "t border-top-width", "0px"},
+	})
+}
+
+// A function of the wrong type makes a box shorthand invalid, and one of the
+// right type is evaluated whatever the case of its name.
+func TestBoxShorthandChecksFunctions(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{border:1px solid;border-width:CALC(2px + 3PX) 1px}`, "t border-top-width", "5px"},
+		{`#t{border:1px solid lime;border-color:max(2px, 3px) red}`, "t border-left-color", "rgba(0,255,0,1)"},
+		{`#t{border:1px solid lime;border-color:MIN(4px, 5px) red}`, "t border-left-color", "rgba(0,255,0,1)"},
+		{`#t{border:1px solid;border-width:5px rgb(1 2 3 / 50%)}`, "t border-top-width", "1px"},
+		{`#t{border:1px solid;border-style:rgb(1 2 3 / 50%) dotted}`, "t border-top-style", "solid"},
+	})
+}
+
 // attr() is substituted with its fallback in a longhand, a shorthand and a
 // keyframe, and is invalid without a value; a fallback that is not used is
 // not looked into. A number is no length.
