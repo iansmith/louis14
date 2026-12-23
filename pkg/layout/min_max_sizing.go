@@ -189,8 +189,9 @@ func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
 // (flex/flex_layout_algorithm.cc:2843-2844), over the space of
 // BuildSpaceForIntrinsicInlineSize (:672-683), where such an item's auto
 // block-size is stretch-explicit (@ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// It also returns the item's keyword sizes over space (lazyContentSizes),
-// which the contribution's own steps share.
+// It also returns the item's keyword sizes over space, which the
+// contribution's own steps share: lazyContentSizes, except for an item that
+// takes its inline-size from a stretched block-size.
 func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry, stretchAvailable float64) (MinMaxSizes, func() MinMaxSizes) {
 	style := child.Style()
 	wdm := space.WritingDirection
@@ -227,6 +228,13 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 			max(geom.BlockBorderPadding(), stretchAvailable-margins.BlockSum()))
 		inline := ratioContentInlineSize(style, wdm, geom, borderBoxBlock)
 		sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
+		// The stretched box's content sizes are the transferred size too
+		// (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1026-1040 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), so a min-content,
+		// max-content or fit-content min or max inline-size resolves to it.
+		transferred := sizes
+		contentSizes = func() MinMaxSizes { return transferred }
 		applyMinMaxInlineSizes(ctx, child, wdm, space, geom, &sizes, contentSizes)
 	} else {
 		sizes = computeMinMaxSizesOfGeometry(ctx, child, space, geom, contentSizes)

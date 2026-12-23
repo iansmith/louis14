@@ -111,8 +111,9 @@ func isCheckboxOrRadio(node *html.Node) bool {
 
 // hasToggleThemePart reports whether node is a checkbox or radio button its
 // theme part draws and sizes, an EffectiveAppearance of kCheckbox or kRadio
-// (LayoutBox::DefaultIntrinsicContentInlineSize, layout_box.cc:1366-1374 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 does not alias the
+// (LayoutBox::DefaultIntrinsicContentInlineSize, layout_box.cc:1366-1375 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1275-1284 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). louis14 does not alias the
 // prefixed property, so both are read.
 func hasToggleThemePart(node *html.Node, style *css.Style) bool {
 	if !isCheckboxOrRadio(node) {
@@ -129,10 +130,12 @@ func hasToggleThemePart(node *html.Node, style *css.Style) bool {
 // compressesAsReplaced reports whether a percentage inline-size or max
 // inline-size compresses node's min-content contribution as it does a
 // replaced box's. It does for what Blink lays out as LayoutReplaced, which
-// louis14's form controls are not (an image button is), and for a checkbox
-// or radio button without its theme part, which has no size to keep: Blink
-// gives that one no intrinsic size, which louis14's natural size does not
-// model.
+// louis14's form controls are not (an image button is, a LayoutImage:
+// ImageInputType::CreateLayoutObject, html/forms/image_input_type.cc:106-113 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and for a checkbox or radio
+// button without its theme part (hasToggleThemePart), which has no size to
+// keep: Blink gives that one no intrinsic size, which louis14's natural size
+// does not model.
 func compressesAsReplaced(node *html.Node, style *css.Style) bool {
 	return !html.IsSemiReplacedElementTag(node.TagName) ||
 		node.TagName == "input" && html.InputTypeName(node) == "image" ||
