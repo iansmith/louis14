@@ -35,6 +35,11 @@ func TestComputedStyle_BackgroundSize(t *testing.T) {
 		{"", "calc(10px + 0.5em) auto", "30px"},
 		{"", "calc(10px - 0.5em) auto", "0px"},
 		{"", "max(1em, 5px) min(3px, 4px)", "40px 3px"},
+		{"", "10px\f20px", "10px 20px"},
+		// A non-finite math result still reads as a length.
+		{"", "calc(infinity * 1px)", "33554431px"},
+		{"", "calc(-infinity * 1px)", "0px"},
+		{"", "calc(NaN * 1px)", "0px"},
 		{two, "2% 3%, contain", "2% 3%, contain"},
 		{two, "1em, auto 1em", "40px, auto 40px"},
 		{"", "2% 3%, contain", "2% 3%"},

@@ -11615,7 +11615,11 @@ func fillSizeLength(tok string, ctx calcContext) (Length, bool) {
 		v, err := strconv.ParseFloat(tok, 64)
 		return Length{}, err == nil && v == 0
 	}
-	l.Fixed = max(l.Fixed, 0)
+	// NaN is zero and an infinity is bounded by what a LayoutUnit holds.
+	// Blink's CSS length range ends two pixels short of that
+	// (CSSPrimitiveValue::ClampToCSSLengthRange, css_primitive_value.cc:46-66
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	l.Fixed = max(0, min(clampDouble(l.Fixed), layoutunit.IntMax))
 	return l, true
 }
 
@@ -13797,7 +13801,7 @@ func splitTopLevelFields(s string) []string {
 	start := -1
 	for i := 0; i < len(s); i++ {
 		c := s[i]
-		isSpace := c == ' ' || c == '\t' || c == '\n' || c == '\r'
+		isSpace := isCSSWhitespace(c)
 		switch {
 		case c == '"' || c == '\'':
 			if start < 0 {
