@@ -227,6 +227,17 @@ func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
 	return isAutoSizeValue(style, "min-"+logicalInlineSizeProperty(wdm))
 }
 
+// ratioAutomaticMinInlineSize is the content-box automatic minimum inline-size
+// of a box with a preferred aspect ratio: its content's min-content, no more
+// than its max inline-size (css-sizing-4 #aspect-ratio-minimum). measured and
+// contentSizes are lazyContentSizes', and whether the box has the minimum at
+// all is the caller's to decide.
+func ratioAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, measured, contentSizes func() MinMaxSizes) float64 {
+	floor := singleMinMaxSize(measured().MinContent)
+	applyMinMaxInlineSizes(ctx, node, wdm, space, geom, &floor, contentSizes)
+	return floor.MinContent
+}
+
 // flexItemContribution is the content-box min/max-content contribution of a
 // flex item whose inline axis is the container's. stretchAvailable is the
 // container's content cross size for an item that stretches to it (a
@@ -302,16 +313,12 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 		}
 	}
 
-	// The automatic minimum of a ratio box is its content's min-content,
-	// no more than its max inline-size (css-sizing-4 #aspect-ratio-minimum;
-	// ComputeMinAndMaxContentContributionInternal, length_utils.cc:429-432 @
+	// The automatic minimum of a ratio box
+	// (ComputeMinAndMaxContentContributionInternal, length_utils.cc:429-432 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :431-434 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	if fromRatio && hasAutoMinInlineSize(style, wdm) && !isOverflowValueScrollableAlong(style, wdm.IsHorizontal()) {
-		content := measured().MinContent
-		floor := MinMaxSizes{MinContent: content, MaxContent: content}
-		applyMinMaxInlineSizes(ctx, child, wdm, space, geom, &floor, contentSizes)
-		sizes.Encompass(floor.MinContent)
+		sizes.Encompass(ratioAutomaticMinInlineSize(ctx, child, wdm, space, geom, measured, contentSizes))
 	}
 	return sizes, contentSizes
 }

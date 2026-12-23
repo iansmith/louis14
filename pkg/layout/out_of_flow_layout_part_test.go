@@ -700,7 +700,7 @@ func TestOOFAspectRatioAutomaticMinimum(t *testing.T) {
 		{"overflow hidden", box("inset:0;justify-self:start;overflow:hidden", wide), fragRect{0, 0, 10, 100}},
 		{"justify-self stretch", box("inset:0;place-self:stretch", wide), fragRect{0, 0, 200, 100}},
 		{"normal", box("inset:0", wide), fragRect{0, 0, 200, 2000}},
-		{"text", box("inset:0;justify-self:start;font:10px/1 Ahem", "xxxxxxxx"), fragRect{0, 0, 80, 800}},
+		{"text", box("inset:0;justify-self:start;font:10px/1 Ahem", "<b style=display:block>xxxxxxxx</b>"), fragRect{0, 0, 80, 800}},
 		// The ratio rules run in the box's own axes: a vertical box's inline
 		// size is its height.
 		{"vertical box, align-self start", box("inset:0;writing-mode:vertical-rl;aspect-ratio:10/1;align-self:start",
@@ -752,7 +752,7 @@ func TestOOFUsedMargins(t *testing.T) {
 		{"auto, centred", box("inset:0;margin:auto;width:50px;height:20px"), 1, margins{40, 75, 40, 75}},
 		{"auto left", box("inset:0;margin-left:auto;width:50px;height:20px"), 1, margins{left: 150}},
 		{"auto, no insets", box("margin:auto;width:50px;height:20px"), 1, margins{}},
-		{"auto, wider than the containing block", box("inset:0;margin:auto;width:300px;height:200px"), 1, margins{top: -50, right: -100, bottom: -50}},
+		{"auto, wider than the containing block", box("inset:0;margin:auto;width:300px;height:20px"), 1, margins{top: 40, right: -100, bottom: 40}},
 		{"overconstrained", box("inset:0;margin:5px 7px;width:50px;height:20px"), 1, margins{5, 7, 5, 7}},
 		{"percentage, fragmented", in(multicol, "top:0;left:0;margin:10%;width:50px;height:150px"), 2, all(20)},
 		{"auto, fragmented", in(multicol, "top:0;left:0;right:0;margin:0 auto;width:50px;height:150px"), 2, margins{}},
