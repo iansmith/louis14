@@ -449,6 +449,20 @@ func TestColorMixMissingHue(t *testing.T) {
 	})
 }
 
+// A relative colour written in the interpolation space of a color-mix() has the
+// hue that its channel gives, also when it is gray; that of a gray origin is
+// missing.
+func TestColorMixRelativeHue(t *testing.T) {
+	checkComputedColors(t, []computedColorCase{
+		{"color-mix(in hsl, hsl(from red h 0% l), blue)", "rgba(191,64,191,1)"}, {"color-mix(in hsl longer hue, #ff0014, hsla(from orange h 0% l))", "rgba(64,155,191,1)"},
+		{"color-mix(in hsl, hsl(from green 120 0% 50%), orange)", "rgba(150,191,64,1)"}, {"color-mix(in hwb, hwb(from red h 40% 60%) 20%, blue)", "rgba(102,20,224,1)"},
+		{"color-mix(in lch, lch(from red l 0 h), blue)", "rgba(185,23,118,1)"}, {"color-mix(in lch longer hue, blue, lch(from red l c none))", "rgba(0,120,0,1)"},
+		{"color-mix(in oklch, orange, oklch(from red l 0 h))", "rgba(205,146,113,1)"},
+		{"color-mix(in hsl, hsl(from gray h 100% l), blue)", "rgba(0,0,255,1)"}, {"color-mix(in lch, lch(from gray l 40 h), blue)", "rgba(108,71,222,1)"},
+		{"color-mix(in oklch, oklch(from gray l 0.1 h), orange)", "rgba(210,141,43,1)"}, {"color-mix(in hwb longer hue, hwb(from gray h w b), blue)", "rgba(192,192,64,1)"},
+	})
+}
+
 // checkComputedColors compares colors in a longhand and in two shorthands.
 func checkComputedColors(t *testing.T, colors []computedColorCase) {
 	t.Helper()
@@ -516,6 +530,7 @@ func TestNestedColorsAreNotExponential(t *testing.T) {
 		{"contrast-color(from ", " (r))"},
 		{"hsl(from ", " calc(h + 1) s l)"},
 		{"color-mix(in srgb, hsl(from ", " calc(h + 1) s l), red)"},
+		{"color-mix(in srgb, hsl(from ", " h s l) 200%, red)"},
 	} {
 		for _, inner := range []string{"blue", "foo"} {
 			value := strings.Repeat(level.open, depth) + inner + strings.Repeat(level.close, depth)
