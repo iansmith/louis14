@@ -452,17 +452,23 @@ func spanWith(property string) func(style, content string) string {
 	}
 }
 
-// firstLine is a block with an opacity on ::first-line (see checkBlueOnTop).
+// firstLine is a block with an opacity on ::first-line (see firstLinesPage).
 func firstLine(style, content string) string {
 	return `<div class="first-line" style="` + style + `">` + content + `</div>`
+}
+
+// firstLinesPage is a page with content in its body, where ::first-line of a
+// firstLine block has the opacity.
+func firstLinesPage(opacity, content string) string {
+	return `<!DOCTYPE html><html><style>.first-line::first-line{opacity:` + opacity +
+		`}.on-red::first-line{background:red}</style><body style="margin:0">` + content + `</body></html>`
 }
 
 // checkBlueOnTop checks that the top left 80px square of the body content is
 // blue in its center.
 func checkBlueOnTop(t *testing.T, content string) {
 	t.Helper()
-	page := `<!DOCTYPE html><html><style>.first-line::first-line{opacity:.999}.on-red::first-line{background:red}</style><body style="margin:0">` + content + `</body></html>`
-	checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
+	checkSamples(t, render.RenderPage(t, firstLinesPage(".999", content), 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
 }
 
 // TestZOrderListsPaintInTreeOrder — a layer, also one that moves with its
@@ -612,6 +618,8 @@ func TestInlineOnTransparentFirstLinePaintsUnderItsContent(t *testing.T) {
 				inline("opacity:1;background:red", atomic80("background:blue")) + `</div>`},
 			{"background after a ruby", firstLine("", "x<ruby>"+atomic80("background:red")+"<rt>a</rt></ruby>"+
 				inline("margin-left:-80px;padding:0 80px 80px 0;background:blue", ""))},
+			{"background before the text of a float", firstLine("float:left;font:80px/80px Ahem;color:blue",
+				inline("margin-right:-80px;padding-right:80px;background:red", "")+"x")},
 		} {
 			t.Run(display+"/"+tc.name, func(t *testing.T) {
 				checkBlueOnTop(t, tc.html)
@@ -654,6 +662,29 @@ func TestInlineLayerOnTransparentFirstLineKeepsItsContent(t *testing.T) {
 	} {
 		t.Run("filter:invert(1)/"+tc.name, func(t *testing.T) {
 			checkBlueOnTop(t, tc.html)
+		})
+	}
+}
+
+// TestInlineOpacityOnTransparentFirstLineAppliesAlone — the opacity of
+// ::first-line does not apply inside an inline with an opacity: not to the text
+// of an inline list item with one, nor to a ruby annotation, which paints
+// outside the inlines around its ruby.
+func TestInlineOpacityOnTransparentFirstLineAppliesAlone(t *testing.T) {
+	const text = "font:80px/80px Ahem;color:blue"
+	for _, tc := range []struct {
+		name, html string
+		want       color.RGBA
+	}{
+		{"inline", spanWith("opacity:.5")(text, "x"), halfBlue},
+		// The border gives the item a box fragment, which its layer needs.
+		{"inline list item", spanWith(inlineListItem+"opacity:.5")(text+";border-right:1px solid", "x"), halfBlue},
+		// The last x puts something in the paint group of ::first-line.
+		{"ruby annotation", spanWith("opacity:.5")("", `<ruby>`+atomic80("")+`<rt style="`+text+`">x</rt></ruby>`) + "x", gutterTestBlue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := firstLinesPage(".5", firstLine("", tc.html))
+			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, tc.want, "the text"}})
 		})
 	}
 }
