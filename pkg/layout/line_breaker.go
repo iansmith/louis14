@@ -884,6 +884,7 @@ func (lb *LineBreaker) joinsMarksAtLineStart(offset int, settings lineBreakSetti
 		return false
 	}
 	for _, r := range content[lb.lineStartOffset:offset] {
+		countLineWork(1)
 		if !text.IsLineBreakCombiningMark(r) {
 			return false
 		}

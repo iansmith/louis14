@@ -1136,6 +1136,8 @@ func TestLineBreakingWorkGrowsLinearly(t *testing.T) {
 			return strings.Repeat(`<span style="float:left;width:3px;height:3px"></span>`, n) + "X"
 		}},
 		{"ruby and text that do not wrap", "width:100px;white-space:nowrap", repeat("", "<ruby>XX<rt>ZZZZZZ</rt></ruby>X", "")},
+		{"marks at the line's start", "width:5px", func(n int) string { return "X<br>" + strings.Repeat("\u0301", n) + "<span>X</span>" }},
+		{"spaces of a justified line", "width:9000px;text-align-last:justify", repeat("", "X ", "")},
 		{"floats after a word that overflows", "width:40px", repeat("XXXXXXXX", `<span style="float:left;width:3px;height:3px"></span>`, "")},
 	} {
 		work := func(n int) (steps int) {

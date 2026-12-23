@@ -3989,6 +3989,7 @@ func (r *InlineItemResult) textPieces(measure func(text string) float64, textCon
 			return unexpanded
 		}
 		before := textContent[r.TextStart:offset]
+		countLineWork(len(before))
 		tabs := strings.Count(before, "\t")
 		if tabs > 0 {
 			before = strings.ReplaceAll(before, "\t", "")
