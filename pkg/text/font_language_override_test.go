@@ -20,9 +20,9 @@ func TestGetLanguageFromFontDescription(t *testing.T) {
 	}{
 		{"normal", "", "tr"},
 		{"dflt", "dflt", "tr"},
-		{"three letters, padded with a space", "TRK", "trk-x-hbot-54524b20"},
+		{"three letters, padded with a space", "TRK", "x-hbot-54524b20"},
 		{"four letters", "IPPH", "x-hbot-49505048"},
-		{"unknown", "ZZZ", "zzz-x-hbot-5a5a5a20"},
+		{"unknown", "ZZZ", "x-hbot-5a5a5a20"},
 		{"two letters", "QQ", "x-hbot-51512020"},
 		{"language of two language systems", "BAL", "krc"},
 		{"language with a region", "ZHTM", "zh-MO"},

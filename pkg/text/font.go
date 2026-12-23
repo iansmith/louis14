@@ -41,6 +41,9 @@ type Font struct {
 	// not in the shaper's FontDescription because the fonts text is shaped
 	// with depend on it, so it is part of cacheKeyID.
 	variantEmoji css.FontVariantEmoji
+	// languageOverride is FontDescription::FontLanguageOverride, "" for
+	// normal. It selects glyphs, so it is part of cacheKeyID.
+	languageOverride string
 }
 
 // NewFont returns the Font of a font-family value and the style's font
@@ -76,9 +79,16 @@ func (f *Font) WithVariantEmoji(variantEmoji css.FontVariantEmoji) *Font {
 }
 
 // WithLanguageOverride returns f with the font-language-override value
-// override.
+// override, an OpenType language system tag or "" for normal
+// (FontDescription::SetFontLanguageOverride, platform/fonts/
+// font_description.h:456 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (f *Font) WithLanguageOverride(override string) *Font {
-	return f
+	if f.languageOverride == override {
+		return f
+	}
+	with := *f
+	with.languageOverride, with.keyID = override, 0
+	return &with
 }
 
 // PrimaryFontPath is the path of the first font of the list, whatever
@@ -135,6 +145,8 @@ func (f *Font) cacheKeyID() uint32 {
 	bold, italic := l.lastFontFace()
 	fmt.Fprintf(&b, "%t%t%t%d", bold, italic, l.mono, f.variantEmoji)
 	b.WriteString(f.locale())
+	b.WriteByte('\x03')
+	b.WriteString(f.languageOverride)
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)
 	if !ok {

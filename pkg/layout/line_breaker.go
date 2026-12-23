@@ -5626,7 +5626,8 @@ func resolveFont(style *css.Style, fonts text.FontConfig) *text.Font {
 	family, _ := style.Get("font-family")
 	synth := style.GetFontSynthesis()
 	return fonts.WithFontSizeAdjust(!style.GetFontSizeAdjust().None).WithLocale(style.Locale()).NewFont(family, request, mono, ahem, synth.Weight, synth.Style).
-		WithVariantEmoji(style.GetFontVariantEmoji())
+		WithVariantEmoji(style.GetFontVariantEmoji()).
+		WithLanguageOverride(style.GetFontLanguageOverride())
 }
 
 // textShapeResult is the shape result a text fragment of content keeps
