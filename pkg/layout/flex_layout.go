@@ -3323,11 +3323,19 @@ func (fla *FlexLayoutAlgorithm) itemRatioCrossSize(
 	} else if hasDefiniteCross {
 		avail.BlockSize = max(0, containerCrossSize-margins)
 	}
+	// Only the item's own percentage block size takes the flexbox's base. With
+	// any other the space carries none, or nodeChildBlockSizes would forward it
+	// to the item's content (CalculateChildPercentageSize,
+	// length_utils.cc:1810-1828 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	percentage := fla.childPercentageSize
+	if !propertyHasPercent(style, logicalBlockSizeProperty(childWDM)) {
+		percentage.BlockSize = Indefinite
+	}
 	space := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
 		SetInlineAutoBehavior(AutoSizeBehaviorFitContent).
 		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, fla.ctx)).
 		SetAvailableSize(avail).
-		SetPercentageResolutionSize(fla.childPercentageSize).
+		SetPercentageResolutionSize(percentage).
 		SetPercentageResolutionInlineSize(contentInlineSize).
 		Build()
 	geom := CalculateInitialFragmentGeometry(fla.ctx, child, style, childWDM, space)
@@ -3355,6 +3363,13 @@ func (fla *FlexLayoutAlgorithm) getAlignSelf(style *css.Style, alignItems string
 		v = stripOverflowKeyword(v)
 		if v != "auto" && v != "" {
 			switch v {
+			case "normal":
+				// Stretch for a flex item, whatever align-items holds
+				// (ComputedStyle::ResolvedAlignSelf,
+				// style/computed_style.cc:517-535 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :545-560 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				return "stretch"
 			case "stretch", "flex-start", "flex-end", "center", "baseline",
 				"start", "end", "self-start", "self-end", "last baseline":
 				return v

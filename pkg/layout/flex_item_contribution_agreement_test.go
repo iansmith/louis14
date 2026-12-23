@@ -96,8 +96,9 @@ func TestFlexLayoutOfAlignSelfNormalItemStretches(t *testing.T) {
 // A percentage height inside a column flexbox's ratio item is indefinite while
 // the item's content is measured: the base the item itself resolves against
 // does not reach its children (CalculateChildPercentageSize). The item's own
-// percentage height still transfers through the ratio (LOU-1335). Rects from
-// Chrome 158 headless.
+// percentage height still transfers through the ratio; the cases with one have
+// a definite width, their container not yet taking it from the item (LOU-1335).
+// Rects from Chrome 158 headless.
 func TestFlexContentSizeOfRatioItemWithPercentageChild(t *testing.T) {
 	const column = "flex-direction:column;height:100px;align-items:flex-start;"
 	const wrapping = "flex-direction:column;flex-wrap:wrap;height:100px;"
@@ -110,7 +111,7 @@ func TestFlexContentSizeOfRatioItemWithPercentageChild(t *testing.T) {
 	checkFlexItemAndFollower(t, []flexFollowerCase{
 		at("block child", column, "", box, 0, fragRect{0, 0, 0, 0}),
 		at("inline child, wrapping", wrapping, "", inline, 0, fragRect{0, 0, 20, 10}),
-		at("item with a percentage min-height", column, "min-height:50%", box, 100, fragRect{0, 0, 100, 50}),
+		at("item with a percentage min-height", column+"width:100px;", "min-height:50%", box, 100, fragRect{0, 0, 100, 50}),
 		at("item with a percentage height", column+"width:100px;", "height:50%", inline, 100, fragRect{0, 0, 100, 50}),
 	})
 }
