@@ -171,3 +171,48 @@ write("page", "created-by-page", document.createElementNS(S, "svg"));
 		})
 	}
 }
+
+// An XML document's fragment takes the default namespace in scope at its
+// context, which an element written with a prefix does not set
+// (XMLDocumentParser's fragment constructor,
+// core/xml/parser/xml_document_parser.cc:896-943 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :918-965 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestInnerHTMLInXMLDocumentTakesDefaultNamespace(t *testing.T) {
+	doc := parseHTML(t, `<?xml version="1.0"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:s="http://www.w3.org/2000/svg"><body>
+<s:svg id="prefixed"/><svg xmlns="http://www.w3.org/2000/svg"><s:g id="prefixed-in-svg"/></svg><s:g id="declaring" xmlns="urn:d"/>
+<div id="host"/><div id="out"/></body></html>`)
+	doc.Scripts = append(doc.Scripts, `
+var S = "http://www.w3.org/2000/svg", out = document.getElementById("out");
+function write(id, context) {
+	context.innerHTML = "<p></p>";
+	var p = context.firstChild;
+	p.setAttribute("id", "in-" + id);
+	out.appendChild(p);
+}
+function child(namespace, name) { return document.body.appendChild(document.createElementNS(namespace, name)); }
+["prefixed", "prefixed-in-svg", "declaring"].forEach(function (id) { write(id, document.getElementById(id)); });
+write("created-prefixed", child("urn:x", "a:b"));
+write("created-null", child(null, "x"));
+write("shadow", document.getElementById("host").attachShadow({mode: "open"}));
+write("detached-prefixed", document.createElementNS(S, "s:svg"));`)
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	for id, want := range map[string]string{
+		"prefixed":          html.XHTMLNamespaceURI,
+		"prefixed-in-svg":   html.SVGNamespaceURI,
+		"declaring":         "urn:d",
+		"created-prefixed":  html.XHTMLNamespaceURI,
+		"created-null":      html.XHTMLNamespaceURI,
+		"shadow":            html.XHTMLNamespaceURI,
+		"detached-prefixed": "",
+	} {
+		if p := doc.Root.ElementByID("in-" + id); p == nil {
+			t.Errorf("%s: no <p>", id)
+		} else if got := p.NamespaceURI(); got != want {
+			t.Errorf("%s: <p> in namespace %q, want %q", id, got, want)
+		}
+	}
+}
