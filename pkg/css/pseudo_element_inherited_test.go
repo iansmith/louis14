@@ -45,7 +45,7 @@ func TestPseudoElementInheritsEveryInheritedProperty(t *testing.T) {
 	if node == nil {
 		t.Fatal("originating element not found")
 	}
-	pseudo := computePseudoElementStyle(node, "before", nil, 800, 600, nil, parent)
+	pseudo := computePseudoElementStyle(node, "before", nil, 800, 600, nil, nil, parent)
 	for prop, val := range want {
 		if got, _ := pseudo.Get(prop); got != val {
 			t.Errorf("::before %s = %q, want %q (inherited from originating element)", prop, got, val)

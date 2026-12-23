@@ -144,8 +144,24 @@ func inheritCustomProperties(style, parent *Style) {
 		}
 		if _, own := style.Properties[name]; !own {
 			style.Properties[name] = value
+			if parent.animationTainted[name] {
+				style.setAnimationTainted(name, true)
+			}
 		}
 	}
+}
+
+// setAnimationTainted records whether the value of the custom property name is
+// animation-tainted (Style.animationTainted). For a style being cascaded.
+func (s *Style) setAnimationTainted(name string, tainted bool) {
+	if !tainted {
+		delete(s.animationTainted, name)
+		return
+	}
+	if s.animationTainted == nil {
+		s.animationTainted = make(map[string]bool)
+	}
+	s.animationTainted[name] = true
 }
 
 // styleCascade resolves the custom properties of one element and what
@@ -170,8 +186,17 @@ type styleCascade struct {
 	// interpolate returns the value an animation gives a custom property, ok
 	// false when none does; nil while no animation is applied.
 	interpolate func(name string) (value string, ok bool)
+	// transitions is the values that running transitions give custom
+	// properties, nil while none is applied.
+	transitions map[string]string
 
 	resolver cascadeResolver
+	// property is the one a value is being resolved of
+	// (CascadeResolver::CurrentProperty).
+	property string
+	// tainted is whether an animation-tainted value was substituted in the
+	// custom property being computed (TokenSequence::is_animation_tainted_).
+	tainted bool
 	// applied is the custom properties computed so far
 	// (CascadePriority::IsAlreadyApplied).
 	applied map[string]customPropertyValue
@@ -192,10 +217,10 @@ type substitutedShorthand struct {
 
 // customPropertyValue is the computed value of a custom property; set is
 // false when it is neither declared nor inherited, and inherited true when
-// the element takes what its parent has.
+// the element takes what its parent has. tainted is Style.animationTainted.
 type customPropertyValue struct {
-	value          string
-	set, inherited bool
+	value                   string
+	set, inherited, tainted bool
 }
 
 // newStyleCascade returns the cascade of an element whose cascaded custom
@@ -225,14 +250,25 @@ func (c *styleCascade) setInterpolations(interpolate func(name string) (string, 
 	c.interpolate, c.applied, c.shorthands = interpolate, nil, nil
 }
 
+// setTransitions is setInterpolations for the values running transitions have
+// now.
+func (c *styleCascade) setTransitions(values map[string]string) {
+	c.transitions, c.applied, c.shorthands = values, nil, nil
+}
+
 // applyCustomProperties leaves in style the computed value of each custom
-// property the element declares: what its descendants inherit. Which of the
-// attr() and var() in a cycle through an attribute are invalid depends on the
-// order, in Blink that of a hash map.
+// property the element declares or transitions: what its descendants inherit.
+// Which of the attr() and var() in a cycle through an attribute are invalid
+// depends on the order, in Blink that of a hash map.
 func (c *styleCascade) applyCustomProperties(style *Style) {
 	names := make([]string, 0, len(c.declared))
+	for name := range c.transitions {
+		if _, declared := c.declared[name]; !declared {
+			names = append(names, name)
+		}
+	}
 	for name, value := range c.declared {
-		if c.interpolate == nil && isLiteralValue(value) {
+		if c.interpolate == nil && c.transitions == nil && isLiteralValue(value) {
 			// A value on its own computes to itself.
 			style.setExplicitInheritance(name, false)
 			style.Properties[name] = value
@@ -244,6 +280,7 @@ func (c *styleCascade) applyCustomProperties(style *Style) {
 	for _, name := range names {
 		computed := c.lookupAndApply(name)
 		style.setExplicitInheritance(name, computed.inherited)
+		style.setAnimationTainted(name, computed.tainted)
 		if computed.set {
 			style.Properties[name] = computed.value
 		} else {
@@ -261,7 +298,11 @@ func (c *styleCascade) lookupAndApply(name string) customPropertyValue {
 	if computed, done := c.applied[name]; done {
 		return computed
 	}
+	property, tainted := c.property, c.tainted
+	c.property, c.tainted = name, false
 	computed := c.resolveCustomProperty(name)
+	computed.tainted = computed.tainted || c.tainted
+	c.property, c.tainted = property, tainted
 	if c.applied == nil {
 		c.applied = make(map[string]customPropertyValue, len(c.declared))
 	}
@@ -278,7 +319,7 @@ func (c *styleCascade) inherited(name string) customPropertyValue {
 		return customPropertyValue{inherited: true}
 	}
 	value, set := c.parent.Properties[name]
-	return customPropertyValue{value, set, true}
+	return customPropertyValue{value: value, set: set, inherited: true, tainted: c.parent.animationTainted[name]}
 }
 
 // resolveCustomProperty computes the custom property name. It is
@@ -295,11 +336,16 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 	value, set := c.declared[name]
 	declaration := c.revert.deferred[name].find(value)
 	animated := false
+	if transitioned, ok := c.transitions[name]; ok {
+		value, set, declaration, animated = transitioned, true, nil, true
+	}
+	// A property that is being animated does not transition.
 	if c.interpolate != nil {
 		if interpolated, ok := c.interpolate(name); ok {
 			value, set, declaration, animated = interpolated, true, nil, true
 		}
 	}
+	c.tainted = animated
 	for set {
 		computed, ok := c.resolveAcyclic(name, value)
 		if !ok && animated {
@@ -348,6 +394,7 @@ func (c *styleCascade) resolveAcyclic(name, value string) (resolved string, ok b
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :375-443 and :1353-1390 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c *styleCascade) resolve(property, value string) string {
+	c.property = property
 	if shorthand, declared, pending := parsePendingSubstitution(value); pending {
 		return c.resolvePendingSubstitution(property, value, shorthand, declared)
 	}
@@ -694,13 +741,26 @@ func (c *styleCascade) resolveVarInto(stream *CSSParserTokenStream, out *tokenSe
 	// for this var(), and is invalid.
 	value := guaranteedInvalid
 	if !c.resolver.detectCycle(cycleNode{name: name}) {
-		value = c.lookupAndApply(name).value
+		if computed := c.lookupAndApply(name); c.allowSubstitution(computed) {
+			value = computed.value
+			c.tainted = c.tainted || computed.tainted
+		}
 	}
 	if c.resolver.inCycle() {
 		// Either name is on the stack, or what it refers to is.
 		return false
 	}
 	return c.appendDataWithFallback(stream, value, out)
+}
+
+// allowSubstitution reports whether a var() may take the value computed: one
+// that is animation-tainted is invalid in the animation and transition
+// properties, though not in a custom property that they use
+// (CascadeResolver::AllowSubstitution, core/css/resolver/
+// cascade_resolver.cc:20-29 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :21-30 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) allowSubstitution(computed customPropertyValue) bool {
+	return !computed.tainted || !isAnimationAffectingProperty(c.property)
 }
 
 // resolveEnvInto appends what the env() stream is in stands for. No variable

@@ -259,6 +259,20 @@ type Style struct {
 	// font-family is not set (core/css/resolver/font_builder.cc:647).
 	fontSelector FontSelector
 
+	// resolver is what the document's cascade resolved this element's style
+	// with, for UpdateTransitions to resolve it again; nil for a style built
+	// outside that cascade.
+	resolver *styleResolver
+
+	// animationTainted holds the custom properties whose computed value an
+	// animation or transition gave, or was substituted from such a value: a
+	// var() of one is invalid in the animation and transition properties
+	// (CSSVariableData::IsAnimationTainted, core/css/css_variable_data.h:102 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// CSS Variables 1 §2.2). Shared by reference across Clone(); never
+	// mutated post-cascade.
+	animationTainted map[string]bool
+
 	// scopeFrame is the element's styleScopeFrame from the cascade pass,
 	// kept so its pseudo-elements match within it, as Blink recalcs a
 	// pseudo-element within its originating element's StyleScopeFrame
@@ -7433,6 +7447,8 @@ func copyStyleResolutionContext(dst, src *Style) {
 	dst.FontFeatureValues = src.FontFeatureValues // shared by reference; never mutated post-cascade
 	dst.HasAuthorHighlightColors = src.HasAuthorHighlightColors
 	dst.fontSelector = src.fontSelector
+	dst.resolver = src.resolver
+	dst.animationTainted = src.animationTainted
 	dst.remFontSize = src.remFontSize
 }
 

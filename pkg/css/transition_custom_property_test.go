@@ -8,7 +8,7 @@ import "testing"
 // custom property, on the pseudo-elements, in a shorthand and in another custom
 // property. Blink applies the interpolations of a transition and cascades the
 // declared values again on top of them (StyleResolver::ApplyAnimatedStyle,
-// core/css/resolver/style_resolver.cc:2512-2604, and
+// core/css/resolver/style_resolver.cc:2565-2671, and
 // StyleCascade::AddInterpolations, core/css/resolver/style_cascade.cc:287-301,
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //

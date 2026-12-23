@@ -31,6 +31,14 @@ import (
 // core/animation/css/css_animations.cc:3235-3290); the second applies the
 // values, carrying each one down to the descendants that inherit it.
 //
+// A var() can read a custom property from any declaration of the element and
+// its descendants, so the value of a custom property's transition is not
+// written over the style: the element's style is resolved again with the
+// value in its cascade, and then its descendants' are, from the parent's down
+// (transitionedStyle). Blink too cascades an element's declarations again
+// with the interpolations added (StyleResolver::ApplyAnimatedStyle,
+// core/css/resolver/style_resolver.cc:2565-2671).
+//
 // Differences from Blink, all recorded in the PR that introduced this file:
 //
 //   - A name in transition-property matches a computed-style key: a physical
@@ -50,12 +58,6 @@ import (
 //     number or a color, as if it were registered with that syntax. Blink
 //     starts no transition for an unregistered custom property unless
 //     transition-behavior allows a discrete one (:2578-2580, :2651-2657).
-//   - A custom property carried down to a descendant
-//     (propagateInheritedTransitionValue) reaches the descendant's longhands
-//     that hold var(), which substitute when read, but not a shorthand that
-//     holds var(): that one was expanded in the cascade
-//     (resolvePendingSubstitutions) and keeps the after-change value. Blink
-//     computes the descendant's style from the ancestor's animated style.
 //   - The cascade stores the `transition` shorthand unexpanded (as it did
 //     before this port), so the transition list is read from the longhands
 //     when transition-property is set and from the shorthand otherwise; a
@@ -840,6 +842,9 @@ func updateElementTransitions(animatingElement *html.Node, style, afterChangeSty
 // interpolations in StyleCascade::ApplyInterpolations, which sit above every
 // other declaration (CSS Cascade 5 §6.1: transitions override everything).
 //
+// A custom property's value is not written here: style has been resolved with
+// it in its cascade (resolveWithTransitions).
+//
 // parentStyle is the style the element's font inherits from. The returned
 // properties include the lengths recomputed for a transitioned font.
 func applyTransitionInterpolations(animatingElement *html.Node, style, parentStyle *Style) map[string]string {
@@ -849,16 +854,10 @@ func applyTransitionInterpolations(animatingElement *html.Node, style, parentSty
 	}
 	var changed map[string]string
 	for _, property := range elementAnimations.TransitionProperties() {
-		// Properties being animated by animations don't get values from
-		// transitions applied.
-		if style.activeInterpolationsForAnimations[property] {
+		if isCustomProperty(property) {
 			continue
 		}
-		effect, ok := runningTransitionEffect(elementAnimations.Transitions[property])
-		if !ok {
-			continue
-		}
-		value, ok := effect.sample(style)
+		value, ok := activeTransitionValue(elementAnimations.Transitions[property], property, style)
 		if !ok {
 			continue
 		}
@@ -868,7 +867,9 @@ func applyTransitionInterpolations(animatingElement *html.Node, style, parentSty
 		}
 		if changed == nil {
 			changed = make(map[string]string)
-			style.baseComputedStyle = style.Clone()
+			if style.baseComputedStyle == nil {
+				style.baseComputedStyle = style.Clone()
+			}
 			if style.afterChangeStyle == nil {
 				// No ancestor's transition reached this style either.
 				style.afterChangeStyle = style.baseComputedStyle
@@ -884,6 +885,89 @@ func applyTransitionInterpolations(animatingElement *html.Node, style, parentSty
 		maps.Copy(changed, rebuildTransitionedStyle(animatingElement, style, parentStyle))
 	}
 	return changed
+}
+
+// activeTransitionValue returns the value running, a transition of property,
+// gives it now, style being the element's. ok is false when it gives none:
+// it is not in effect, or an animation gives the property its value.
+func activeTransitionValue(running *html.RunningTransition, property string, style *Style) (value string, ok bool) {
+	if style.activeInterpolationsForAnimations[property] {
+		return "", false
+	}
+	effect, ok := runningTransitionEffect(running)
+	if !ok {
+		return "", false
+	}
+	return effect.sample(style)
+}
+
+// customPropertyTransitions returns the values that animatingElement's running
+// transitions of custom properties have now, nil for none. style is the
+// element's.
+func customPropertyTransitions(animatingElement *html.Node, style *Style) map[string]string {
+	if animatingElement.ElementAnimations == nil {
+		return nil
+	}
+	var values map[string]string
+	for property, running := range animatingElement.ElementAnimations.Transitions {
+		if !isCustomProperty(property) {
+			continue
+		}
+		if value, ok := activeTransitionValue(running, property, style); ok {
+			if values == nil {
+				values = make(map[string]string)
+			}
+			values[property] = value
+		}
+	}
+	return values
+}
+
+// resolveWithTransitions returns the style that resolve gives animatingElement
+// when its cascade has the values of the element's running transitions of
+// custom properties. style is the element's without them, the new one's base
+// computed style, and is returned when there are none.
+func resolveWithTransitions(animatingElement *html.Node, style *Style, resolve func(transitions map[string]string) *Style) *Style {
+	transitions := customPropertyTransitions(animatingElement, style)
+	if transitions == nil {
+		return style
+	}
+	transitioned := resolve(transitions)
+	transitioned.baseComputedStyle = style
+	return transitioned
+}
+
+// transitionedStyle returns the style of n with the running transitions of
+// custom properties in its cascade, or style, n's, when there are none that
+// can change it. The style is resolved again when the parent's was
+// (parentResolvedAgain), for what n inherits, and when n is displayed and has
+// such a transition of its own.
+func transitionedStyle(n *html.Node, style *Style, styles map[*html.Node]*Style, parentResolvedAgain, displayed bool) *Style {
+	if style.resolver == nil {
+		return style
+	}
+	resolve := func(transitions map[string]string) *Style {
+		resolved := style.resolver.resolveStyle(n, styles, style.scopeFrame, transitions)
+		resolved.BaseDir = style.BaseDir
+		if style.UAShadowHostData != nil {
+			AdjustHostStyle(n, resolved)
+		}
+		return resolved
+	}
+	transitioned := style
+	if parentResolvedAgain {
+		transitioned = resolve(nil)
+	}
+	if displayed {
+		transitioned = resolveWithTransitions(n, transitioned, resolve)
+	}
+	if transitioned != style {
+		transitioned.afterChangeStyle = style.afterChangeStyle
+		if transitioned.afterChangeStyle == nil {
+			transitioned.afterChangeStyle = style
+		}
+	}
+	return transitioned
 }
 
 // rebuildTransitionedStyle re-builds what the cascade computed from the
@@ -993,16 +1077,30 @@ func UpdateTransitions(doc *html.Document, styles map[*html.Node]*Style) bool {
 		updateElementTransitions(n, style, style, doc)
 	})
 	// Second walk, top-down: the transitions' values, inherited downwards,
-	// and the stored style.
+	// and the stored style. resolvedAgain is the elements that
+	// transitionedStyle gave another style.
 	changedAny := false
+	var resolvedAgain map[*html.Node]bool
 	forEachStyledElement(doc.Root, styles, true, func(n *html.Node, style *Style, displayed, _ bool) {
+		parentResolvedAgain := resolvedAgain != nil && resolvedAgain[styleParent(n)]
+		if transitioned := transitionedStyle(n, style, styles, parentResolvedAgain, displayed); transitioned != style {
+			style = transitioned
+			styles[n] = style
+			if resolvedAgain == nil {
+				resolvedAgain = make(map[*html.Node]bool)
+			}
+			resolvedAgain[n] = true
+			changedAny = true
+		}
 		if !displayed {
 			n.ComputedStyle = nil
 			return
 		}
 		if changed := applyTransitionInterpolations(n, style, styles[styleParent(n)]); changed != nil {
 			changedAny = true
-			propagateTransitionedValues(n, style, changed, styles)
+			if !resolvedAgain[n] { // or the descendants' styles are resolved from this one
+				propagateTransitionedValues(n, style, changed, styles)
+			}
 		}
 		n.ComputedStyle = style
 	})
@@ -1047,6 +1145,20 @@ func forEachStyledElement(n *html.Node, styles map[*html.Node]*Style, displayed 
 func UpdatePseudoElementTransitions(doc *html.Document, originating *html.Node, pseudoID string, style, afterChangeStyle, parentStyle *Style) {
 	pseudo := originating.EnsurePseudoElement(pseudoID)
 	updateElementTransitions(pseudo, style, afterChangeStyle, doc)
+	if resolver := parentStyle.resolver; resolver != nil {
+		transitioned := resolveWithTransitions(pseudo, style, func(transitions map[string]string) *Style {
+			return computePseudoElementStyle(originating, pseudoID, resolver.stylesheets, style.ViewportWidth, style.ViewportHeight, transitions, nil, parentStyle)
+		})
+		if transitioned != style {
+			// style is the caller's, so the new one takes its place.
+			base := *style
+			if afterChangeStyle == style {
+				afterChangeStyle = &base
+			}
+			*style = *transitioned
+			style.baseComputedStyle, style.afterChangeStyle = &base, afterChangeStyle
+		}
+	}
 	applyTransitionInterpolations(pseudo, style, parentStyle)
 	pseudo.ComputedStyle = style
 }
@@ -1074,10 +1186,8 @@ func (s *Style) setExplicitInheritance(prop string, inherit bool) {
 // after-change value with the transitioned value on the descendants that
 // inherit it and still carry the inherited after-change value. A descendant
 // inherits prop when its cascaded value is an explicit `inherit`
-// (Style.explicitInheritance) or, for a property that inherits by default (a
-// custom property included, as in the cascade: louis14 has no registered
-// `inherits: false` property), when it has no cascaded declaration for it
-// (Style.CascadedProps). Any other
+// (Style.explicitInheritance) or, for a property that inherits by default,
+// when it has no cascaded declaration for it (Style.CascadedProps). Any other
 // descendant ends the walk for its subtree, exactly like real inheritance: a
 // property that does not inherit by default goes no further than the chain
 // of explicit `inherit`s, however equal a descendant's own value happens to
@@ -1099,7 +1209,7 @@ func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, s
 	}
 	if s := styles[n]; s != nil {
 		if !s.explicitInheritance[prop] {
-			if !inheritableProperties[prop] && !strings.HasPrefix(prop, "--") {
+			if !inheritableProperties[prop] {
 				return
 			}
 			// nil CascadedProps means the declaration record was not

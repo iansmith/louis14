@@ -1530,6 +1530,9 @@ func (s *Style) setActiveInterpolation(property string, importantProps map[strin
 		}
 	}
 	s.activeInterpolationsForAnimations[property] = true
+	if isCustomProperty(property) {
+		s.setAnimationTainted(property, true)
+	}
 }
 
 // underlyingAnimationStyle is the underlying style a neutral keyframe reads
@@ -1553,7 +1556,8 @@ func underlyingAnimationStyle(style *Style) *Style {
 // CSSAnimations::MaybeApplyPendingUpdate that applies its result (:2322-2420),
 // all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Blink applies the update
 // after the element's style is resolved, and nothing in between reads the
-// animations, so louis14 does both here.
+// animations, so louis14 does both here. An element whose style is resolved
+// again for a transition (transitionedStyle) is updated again with it.
 //
 // Each name in the animation-name list is matched against the running
 // animations by name and name_index (:1877-1883, :1907-1919):
