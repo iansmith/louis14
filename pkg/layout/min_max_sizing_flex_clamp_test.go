@@ -130,6 +130,92 @@ func TestTableCellKeywordWidthKeepsContentSizes(t *testing.T) {
 	}
 }
 
+// A table's intrinsic inline size is never under its columns' min-content,
+// which its aspect ratio does not transfer into (LOU-1335). Sizes from
+// Chrome 158 headless.
+func TestIntrinsicSizeOfRatioTableKeepsColumnMinimum(t *testing.T) {
+	for _, tc := range []struct {
+		name, style   string
+		width, height float64
+	}{
+		{"width and height", "width:5px;height:10px;", 80, 10},
+		{"ratio transfers less than the columns", "width:5px;height:100px;", 80, 100},
+		{"height", "height:10px;", 80, 10},
+	} {
+		table := `<table style="border-spacing:0;aspect-ratio:1/1;` + tc.style +
+			`"><tr><td style="padding:0">XXXXXXXX</td></tr></table>`
+		for _, wrapper := range []string{"display:inline-block", "display:flex;width:max-content"} {
+			t.Run(tc.name+" in "+wrapper, func(t *testing.T) {
+				got := oofPageRects(t, ahemPage+`<div id=w style="`+wrapper+`">`+table+`</div>`)
+				checkRectsFrom(t, got, map[string][]fragRect{"w": {{0, 0, tc.width, tc.height}}}, "Chrome 158")
+			})
+		}
+	}
+}
+
+// An item with an aspect ratio that does not stretch takes nothing from the
+// container's cross size in its automatic minimum, and a calc() padding's
+// length part is counted once (LOU-1335). Sizes from Chrome 158 headless.
+func TestFlexIntrinsicContributionOfUnstretchedRatioAndCalcPadding(t *testing.T) {
+	const calc = "padding-left:calc(10px + 1%);padding-right:calc(10px + 1%);box-sizing:border-box;"
+	checkFlexContributions(t, []flexContributionCase{
+		{"align-items flex-start", "height:100px;align-items:flex-start;", styledDiv("flex:0 0 10px;aspect-ratio:2/1", "XX"), 20, 100, 0},
+		{"wrapping container", "height:100px;flex-wrap:wrap;", styledDiv("flex:0 0 10px;aspect-ratio:2/1", "XX"), 20, 100, 0},
+		{"calc padding", "", styledDiv(calc+"flex-grow:1;width:100px", "X"), 100, 10, 0},
+		{"calc padding and ratio", "height:40px;", styledDiv(calc+"aspect-ratio:2/1", "X"), 80, 40, 30},
+	})
+
+	got := oofPageRects(t, ahemPage+
+		`<div id=w style="display:flex;writing-mode:vertical-rl;height:max-content;width:100px;align-items:flex-start">`+
+		styledDiv("flex:0 0 10px;aspect-ratio:1/2", "XX")+`</div>`)
+	checkRectsFrom(t, got, map[string][]fragRect{"w": {{0, 0, 100, 20}}}, "Chrome 158, vertical")
+}
+
+// A stretched replaced item's percentage min and max heights resolve against
+// the container's height, not what is left of it inside the item's margins,
+// border and padding (LOU-1335). Sizes from Chrome 158 headless.
+func TestFlexIntrinsicContributionOfReplacedPercentageHeights(t *testing.T) {
+	checkFlexContributions(t, []flexContributionCase{
+		{"max-height, padding", "height:100px;", styledCanvas("max-height:50%;padding:10px 0"), 200, 100, 40},
+		{"max-height, margin", "height:100px;", styledCanvas("max-height:50%;margin:10px 0"), 200, 100, 40},
+		{"max-height, border", "height:100px;", styledCanvas("max-height:50%;border:5px solid"), 210, 100, 50},
+		{"max-height, border-box", "height:100px;", styledCanvas("max-height:50%;padding:10px 0;box-sizing:border-box"), 120, 100, 40},
+		{"min-height, margin", "height:100px;", styledCanvas("min-height:50%;margin:40px 0"), 200, 100, 0},
+		{"min-height, padding", "height:100px;", styledCanvas("min-height:50%;padding:30px 0"), 200, 100, 0},
+	})
+}
+
+// An item stretches only where its alignment resolves to stretch with no
+// auto cross margin and its cross size is auto (DoesItemStretch), so only
+// there does its aspect ratio or natural ratio transfer from the container's
+// cross size (LOU-1335). Sizes from Chrome 158 headless.
+func TestFlexIntrinsicContributionStretchesOnlyStretchedItems(t *testing.T) {
+	const h = "height:100px;"
+	ratio := func(style string) string { return styledDiv("aspect-ratio:2/1;"+style, "X") }
+	checkFlexContributions(t, []flexContributionCase{
+		{"align-items normal", h + "align-items:normal;", ratio(""), 200, 100, 10},
+		{"align-items normal, canvas", h + "align-items:normal;", styledCanvas(""), 400, 100, 40},
+		{"auto margins", h, ratio("margin:auto 0"), 10, 100, 0},
+		{"auto margins, canvas", h, styledCanvas("margin:auto 0"), 40, 100, 0},
+		{"auto margin-top", h, ratio("margin-top:auto"), 10, 100, 0},
+		{"height min-content", h, ratio("height:min-content"), 10, 100, 0},
+		{"height min-content, canvas", h, styledCanvas("height:min-content"), 40, 100, 0},
+		{"orthogonal, auto margins", h, styledDiv("writing-mode:vertical-rl;aspect-ratio:2/1;margin:auto 0", ""), 0, 100, 0},
+		{"orthogonal, explicit height", h, styledDiv("writing-mode:vertical-rl;aspect-ratio:2/1;height:20px", ""), 40, 100, 0},
+	})
+
+	got := oofPageRects(t, ahemPage+
+		`<div id=w style="display:flex;writing-mode:vertical-rl;height:max-content;width:100px">`+
+		styledDiv("aspect-ratio:1/2;margin:0 auto", "X")+`</div>`)
+	checkRectsFrom(t, got, map[string][]fragRect{"w": {{0, 0, 100, 10}}}, "Chrome 158, vertical")
+
+	// A wrapping container stretches no orthogonal item before its lines.
+	got = oofPageRects(t, ahemPage+
+		`<div id=w style="display:flex;width:min-content;flex-wrap:wrap;height:100px">`+
+		styledDiv("writing-mode:vertical-rl;aspect-ratio:2/1", "")+`</div>`)
+	checkRectsFrom(t, got, map[string][]fragRect{"w": {{0, 0, 0, 100}}}, "Chrome 158, orthogonal wrap")
+}
+
 type flexContributionCase struct {
 	name, wrapper, item    string
 	width, height, wrapped float64 // wrapped: the wrapping width, if it differs
