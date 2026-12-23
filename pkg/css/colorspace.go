@@ -2,6 +2,7 @@ package css
 
 import (
 	"math"
+	"slices"
 	"strings"
 )
 
@@ -278,8 +279,8 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 	// A space that is not known mixes in sRGB.
 	colorspace, hueMethod, _ := consumeColorInterpolationSpace(NewCSSParserTokenStream(strings.TrimSpace(args[0])))
 
-	color1, pct1, ok1 := parseColorWithPercentCC(args[1], currentColorPtr)
-	color2, pct2, ok2 := parseColorWithPercentCC(args[2], currentColorPtr)
+	color1, text1, pct1, ok1 := parseColorWithPercentCC(args[1], currentColorPtr)
+	color2, text2, pct2, ok2 := parseColorWithPercentCC(args[2], currentColorPtr)
 	if !ok1 || !ok2 {
 		return Color{}, false
 	}
@@ -309,6 +310,25 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 	r1, g1, b1 := float64(color1.R)/255, float64(color1.G)/255, float64(color1.B)/255
 	r2, g2, b2 := float64(color2.R)/255, float64(color2.G)/255, float64(color2.B)/255
 
+	// mixHues mixes the hues of the two colors. A missing hue is that of the other
+	// color, as in Color::SubstituteMissingParameters
+	// (platform/graphics/color.cc:478-515 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :505-542 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	mixHues := func(hue1, hue2 float64, powerless1, powerless2 bool) float64 {
+		hue1, missing1 := hueForInterpolation(text1, colorspace, hue1, powerless1)
+		hue2, missing2 := hueForInterpolation(text2, colorspace, hue2, powerless2)
+		switch {
+		case missing1 && missing2:
+			return 0
+		case missing1:
+			hue1 = hue2
+		case missing2:
+			hue2 = hue1
+		}
+		return hueInterpolation(hue1, hue2, pct1, pct2, hueMethod)
+	}
+
 	var rf, gf, bf float64
 	switch colorspace {
 	case "lab":
@@ -330,7 +350,7 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 		L2, C2, H2 := sRGBToLCH(r2, g2, b2)
 		L := L1*pct1 + L2*pct2
 		C := C1*pct1 + C2*pct2
-		H := hueInterpolation(H1, H2, pct1, pct2, hueMethod)
+		H := mixHues(H1, H2, C1 <= achromaticChromaThreshold, C2 <= achromaticChromaThreshold)
 		hRad := H * math.Pi / 180
 		rl, gl, bl := labToLinearSRGB(L, C*math.Cos(hRad), C*math.Sin(hRad))
 		rf, gf, bf = linearSRGBToSRGBClamped(rl, gl, bl)
@@ -340,7 +360,7 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 		L2, C2, H2 := labToLCH(srgbToOKLab(r2, g2, b2))
 		L := L1*pct1 + L2*pct2
 		C := C1*pct1 + C2*pct2
-		H := hueInterpolation(H1, H2, pct1, pct2, hueMethod)
+		H := mixHues(H1, H2, C1 <= achromaticChromaThreshold, C2 <= achromaticChromaThreshold)
 		hRad := H * math.Pi / 180
 		rf, gf, bf = oklabToSRGB(L, C*math.Cos(hRad), C*math.Sin(hRad))
 	case "oklab":
@@ -353,14 +373,14 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 	case "hsl":
 		h1, s1, l1 := rgbToHSL(r1, g1, b1)
 		h2, s2, l2 := rgbToHSL(r2, g2, b2)
-		h := hueInterpolation(h1, h2, pct1, pct2, hueMethod)
+		h := mixHues(h1, h2, s1 == 0, s2 == 0)
 		s := s1*pct1 + s2*pct2
 		l := l1*pct1 + l2*pct2
 		rf, gf, bf = hslToRGB(h, s, l)
 	case "hwb":
 		H1, W1, Bk1 := sRGBToHWB(r1, g1, b1)
 		H2, W2, Bk2 := sRGBToHWB(r2, g2, b2)
-		H := hueInterpolation(H1, H2, pct1, pct2, hueMethod)
+		H := mixHues(H1, H2, W1+Bk1 >= 1, W2+Bk2 >= 1)
 		W := W1*pct1 + W2*pct2
 		Bk := Bk1*pct1 + Bk2*pct2
 		rf, gf, bf = hwbToRGB(H, W*100, Bk*100)
@@ -413,6 +433,37 @@ func angleToUnitCircleDegrees(angle float64) float64 {
 		angle += 360
 	}
 	return angle
+}
+
+// achromaticChromaThreshold is the chroma up to which the hue of a color in lch
+// or oklch is powerless: kAchromaticChromaThreshold
+// (platform/graphics/color.cc:66 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :67
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+const achromaticChromaThreshold = 0.02
+
+// hueForInterpolation returns the hue, in degrees from 0 to below 360, that an
+// operand of color-mix() has in a polar color space, and whether it is missing. An
+// operand written in that space keeps its written hue, missing only if it is none.
+// For any other, hue is its hue converted to the space, missing if powerless.
+// Color::ConvertToColorSpaceForInterpolation and Color::ConvertToColorSpace
+// (platform/graphics/color.cc:817-821 and 758-807 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :844-848 and 785-834 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func hueForInterpolation(operand, space string, hue float64, powerless bool) (float64, bool) {
+	name, _, _ := strings.Cut(operand, "(")
+	if !strings.EqualFold(name, space) && (space != "hsl" || !strings.EqualFold(name, "hsla")) {
+		return hue, powerless
+	}
+	operand, _ = computeColorMath(strings.ToLower(operand))
+	_, arguments, _ := strings.Cut(strings.TrimSuffix(operand, ")"), "(")
+	channels, _ := parseSpaceSeparatedColorArgs(strings.ReplaceAll(arguments, ",", " "))
+	index := slices.Index(colorFunctionChannels[space], "h")
+	if len(channels) > index && channels[0] != "from" {
+		if written, ok := parseHueDegreesValidated(channels[index]); ok {
+			return angleToUnitCircleDegrees(written), channels[index] == "none"
+		}
+	}
+	return hue, powerless
 }
 
 // hueInterpolation mixes two hues, in degrees from 0 to below 360, by the hue
@@ -519,14 +570,16 @@ func resolveLightDark(value string, dark bool) (string, bool) {
 
 // parseColorWithPercentCC parses an operand of color-mix(), a color and its
 // percentage in either order (consumeColorMixItem): pct is a fraction, -1 if not
-// specified. ok is false when it is not one; a color that is none is transparent.
-func parseColorWithPercentCC(s string, currentColorPtr *Color) (c Color, pct float64, ok bool) {
+// specified, and text the color as written. ok is false when it is not one; a color
+// that is none is transparent.
+func parseColorWithPercentCC(s string, currentColorPtr *Color) (c Color, text string, pct float64, ok bool) {
 	stream := NewCSSParserTokenStream(s)
 	stream.ConsumeWhitespace()
 	c, pct, ok = consumeColorMixItem(stream, func(stream *CSSParserTokenStream) (Color, bool) {
-		return parseColorMixOperand(consumeComponentText(stream), currentColorPtr), true
+		text = consumeComponentText(stream)
+		return parseColorMixOperand(text, currentColorPtr), true
 	})
-	return c, pct, ok && stream.AtEnd()
+	return c, text, pct, ok && stream.AtEnd()
 }
 
 // parseColorMixOperand parses the color of an operand of color-mix(), resolving
@@ -608,8 +661,15 @@ func sRGBToXYZD65(r, g, b float64) (x, y, z float64) {
 // XYZ-D50 (Bradford) → Lab chain, then converts rectangular Lab to polar LCH.
 // CSS Color 4 §8; Blink: color.cc `ToLCH()` @
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+//
+// A gray has no chroma. srgbToLab gives it up to 0.028, as the white of its
+// matrices is not quite its white point: more than achromaticChromaThreshold.
 func sRGBToLCH(r, g, b float64) (L, C, H float64) {
-	return labToLCH(srgbToLab(r, g, b))
+	L, C, H = labToLCH(srgbToLab(r, g, b))
+	if r == g && g == b {
+		C, H = 0, 0
+	}
+	return L, C, H
 }
 
 // labToLCH converts Lab to LCH or OKLab to OKLCh, with the hue in degrees from
