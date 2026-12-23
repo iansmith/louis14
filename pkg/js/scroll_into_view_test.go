@@ -463,3 +463,41 @@ func TestFocusRevealsCaretPlace(t *testing.T) {
 	}
 	runScrollIntoViewCases(t, cases)
 }
+
+// The caret in content that has no text of its own, whose text the parser or
+// a pseudo-element changes, or that a position cannot be in. want is where the
+// window is scrolled to for each place, all Chrome 159's values.
+func TestFocusRevealsCaretInSpecialContent(t *testing.T) {
+	var cases []scrollIntoViewCase
+	for _, tc := range []struct{ name, style, html, places, want string }{
+		// An empty editable block has a line all the same.
+		{"empty block", "", ``, `[t, 0]`, "601,1720"},
+		// At the top of its line: layout gives the empty block no line, so on the
+		// baseline it is 14px lower than in Chrome, and the caret with it.
+		{"empty inline-block", "display: inline-block; width: 50px; vertical-align: top", ``, `[t, 0]`, "601,1720"},
+		{"only a comment", "white-space: pre-wrap", `<!---->`, `[t, 0]`, "601,1720"},
+		// The white space of the page's source, which the style preserves.
+		{"line break before a text", "white-space: pre-wrap", "\na", `[t, 0], [t.firstChild, 0], [t.firstChild, 2]`, "601,1720 601,1720 621,1760"},
+		{"line break before a text, pre-line", "white-space: pre-line", "\na", `[t, 0], [t.firstChild, 2]`, "601,1720 621,1760"},
+		{"only a line break", "white-space: pre-wrap", "\n", `[t, 0]`, "601,1720"},
+		{"tab before a text", "white-space: pre-wrap", "\ta", `[t, 0]`, "601,1720"},
+		// The content of a pseudo-element has no place for the caret.
+		{"only a pseudo-element", "height: 50px", `</div><style>#target:empty::before { content: "Type" }</style><div>`, `[t, 0]`, "601,1720"},
+		{"paragraph with only a pseudo-element", "", `<style>p { margin: 0 } .g::before { content: "xx" }</style><p>x</p><p class="g"></p>`,
+			`[t, 2], [t.lastChild, 0]`, "601,1760 601,1760"},
+		{"paragraph with only a block pseudo-element", "", `<style>p { margin: 0 } .g::before { content: "xx"; display: block }</style><p>x</p><p class="g"></p>`,
+			`[t, 2], [t.lastChild, 0]`, "601,1760 601,1760"},
+		// A caret is only before or after a text control that is not focused.
+		{"after a textarea", "", `ab<textarea style="width: 50px; height: 50px"></textarea>cd`, `[t, 2]`, "696,1735"},
+		{"beside a textarea", "", `<textarea style="width: 50px; height: 50px">x</textarea>`, `[t, 0], [t, 1]`, "601,1735 656,1735"},
+		{"ruby base", "", `<ruby>ab<rt>c</rt></ruby>`, `[t, 0], [t.firstChild.firstChild, 1], [t.firstChild.firstChild, 2]`, "601,1720 621,1720 641,1720"},
+		{"letter-spacing", "letter-spacing: 60px; width: 900px", `abcdefgh`, `[t.firstChild, 0], [t.firstChild, 1], [t.firstChild, 7]`, "601,1720 681,1720 1161,1720"},
+		{"word-spacing", "word-spacing: 100px; width: 600px", `a b c d`, `[t.firstChild, 1], [t.firstChild, 2], [t.firstChild, 6]`, "621,1720 741,1720 1021,1720"},
+	} {
+		cases = append(cases, scrollIntoViewCase{tc.name, betweenFillers(`<style>body { width: 3000px }</style>
+<div id="target" contenteditable style="margin-left: 1000px; width: 250px; font: 20px/40px Ahem; ` + tc.style + `">` + tc.html + `</div>`), `
+			var t = id("target");
+			check([` + tc.places + `].map(function(place) { focusAt(place[0], place[1]); return offsets(); }).join(" "), "` + tc.want + `", "offsets");`})
+	}
+	runScrollIntoViewCases(t, cases)
+}
