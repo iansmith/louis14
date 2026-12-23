@@ -666,3 +666,108 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		})
 	}
 }
+
+// TestOOFAspectRatioAutomaticMinimum pins the content-based automatic
+// minimum of an abspos box whose aspect ratio may apply: it fits its content,
+// or its block size is specified or stretched. Where its min inline-size is
+// auto and its inline overflow visible, the box is no narrower than its
+// min-content, up to its max inline-size, whatever its own inline-size
+// (apply_automatic_min_size in ComputeOofInlineDimensions,
+// absolute_utils.cc:619-753 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :622-757 @ feb46ee808abee961e9321277b70b55697d3f8ad, passing
+// Length::MinIntrinsic() to ComputeMinMaxInlineSizes, length_utils.cc:758-800
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each box has aspect-ratio 1/10
+// in a 200x100 containing block, so a stretched height transfers a 10px width.
+func TestOOFAspectRatioAutomaticMinimum(t *testing.T) {
+	box := func(style, content string) string {
+		return `<div id=a style="position:absolute;aspect-ratio:1/10;` + style + `">` + content + `</div>`
+	}
+	const wide = `<i style="display:block;width:150px;height:10px"></i>`
+	for _, tc := range []struct {
+		name, child string
+		want        fragRect
+	}{
+		{"justify-self start", box("inset:0;justify-self:start", wide), fragRect{0, 0, 150, 1500}},
+		{"justify-self center", box("inset:0;justify-self:center", wide), fragRect{25, 0, 150, 1500}},
+		{"specified height", box("inset:0;height:100px", wide), fragRect{0, 0, 150, 100}},
+		{"specified height, no insets", box("height:100px", wide), fragRect{0, 0, 150, 100}},
+		{"align-self stretch", box("inset:0;align-self:stretch", wide), fragRect{0, 0, 150, 100}},
+		{"specified width below min-content", box("inset:0;justify-self:start;width:40px", wide), fragRect{0, 0, 150, 1500}},
+		{"min-content width", box("inset:0;justify-self:start;width:min-content", wide), fragRect{0, 0, 150, 1500}},
+		{"border and padding", box("inset:0;justify-self:start;border:5px solid;padding:0 3px", wide), fragRect{0, 0, 166, 1510}},
+		{"max-width", box("inset:0;justify-self:start;max-width:50px", wide), fragRect{0, 0, 50, 500}},
+		{"min-width", box("inset:0;justify-self:start;min-width:20px", wide), fragRect{0, 0, 20, 200}},
+		{"overflow hidden", box("inset:0;justify-self:start;overflow:hidden", wide), fragRect{0, 0, 10, 100}},
+		{"justify-self stretch", box("inset:0;place-self:stretch", wide), fragRect{0, 0, 200, 100}},
+		{"normal", box("inset:0", wide), fragRect{0, 0, 200, 2000}},
+		{"text", box("inset:0;justify-self:start;font:10px/1 Ahem", "xxxxxxxx"), fragRect{0, 0, 80, 800}},
+		// The ratio rules run in the box's own axes: a vertical box's inline
+		// size is its height.
+		{"vertical box, align-self start", box("inset:0;writing-mode:vertical-rl;aspect-ratio:10/1;align-self:start",
+			`<i style="display:block;width:10px;height:150px"></i>`), fragRect{0, 0, 1500, 150}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
+				`<div style="position:relative;width:200px;height:100px">`+tc.child+`</div>`)
+			checkRectsFrom(t, got, map[string][]fragRect{"a": {tc.want}}, chrome158)
+		})
+	}
+}
+
+// TestOOFUsedMargins pins the margins an abspos box records, which
+// getComputedStyle reports, on every fragment. They are the used values
+// ComputeMargins resolved, not the ones a layout of the box derives from the
+// space it was given (LayoutCandidates' AddResult passing
+// node_dimensions.margins to SetMargins, out_of_flow_layout_part.cc:1239-1247
+// and box_fragment_builder.cc:219-224 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; out_of_flow_layout_part.cc:
+// 1301-1308 and box_fragment_builder.cc:232-236 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A box laid out again in a
+// fragmentainer is added without them, so it records its style's margins
+// resolved against its containing block, auto ones zero
+// (BlockNode::UpdateMarginPaddingInfoIfNeeded over GenerateFragment's
+// percentage resolution size, block_node.cc:1504-1520 and
+// out_of_flow_layout_part.cc:2818 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// block_node.cc:1531-1547 and out_of_flow_layout_part.cc:3001 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestOOFUsedMargins(t *testing.T) {
+	in := func(containerStyle, style string) string {
+		return `<div style="` + containerStyle + `"><div style="position:relative;width:200px;height:100px">` +
+			`<div id=a style="position:absolute;` + style + `"></div></div></div>`
+	}
+	box := func(style string) string { return in("", style) }
+	// Two 200px columns, so the 150px box breaks once.
+	const multicol = "column-count:2;column-gap:0;column-fill:auto;width:400px;height:100px"
+	type margins struct{ top, right, bottom, left float64 }
+	all := func(m float64) margins { return margins{m, m, m, m} }
+	for _, tc := range []struct {
+		name, body string
+		fragments  int
+		want       margins
+	}{
+		{"percentage, sized", box("inset:0;margin:10%;width:50px;height:20px"), 1, all(20)},
+		{"percentage, stretched", box("inset:0;margin:10%"), 1, all(20)},
+		{"percentage, fit-content", box("inset:0;margin:10%;place-self:start"), 1, all(20)},
+		{"percentage, table", box("inset:0;margin:10%;display:table"), 1, all(20)},
+		{"auto, centred", box("inset:0;margin:auto;width:50px;height:20px"), 1, margins{40, 75, 40, 75}},
+		{"auto left", box("inset:0;margin-left:auto;width:50px;height:20px"), 1, margins{left: 150}},
+		{"auto, no insets", box("margin:auto;width:50px;height:20px"), 1, margins{}},
+		{"auto, wider than the containing block", box("inset:0;margin:auto;width:300px;height:200px"), 1, margins{top: -50, right: -100, bottom: -50}},
+		{"overconstrained", box("inset:0;margin:5px 7px;width:50px;height:20px"), 1, margins{5, 7, 5, 7}},
+		{"percentage, fragmented", in(multicol, "top:0;left:0;margin:10%;width:50px;height:150px"), 2, all(20)},
+		{"auto, fragmented", in(multicol, "top:0;left:0;right:0;margin:0 auto;width:50px;height:150px"), 2, margins{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := oofPageBoxes(t, `<!DOCTYPE html><body style="margin:0">`+tc.body)["a"]
+			if len(boxes) != tc.fragments {
+				t.Fatalf("#a has %d boxes, want %d", len(boxes), tc.fragments)
+			}
+			for i, b := range boxes {
+				got := margins{b.Margin.Top, b.Margin.Right, b.Margin.Bottom, b.Margin.Left}
+				if got != tc.want {
+					t.Errorf("fragment %d margins = %+v, want %+v (Chrome 158 getComputedStyle)", i, got, tc.want)
+				}
+			}
+		})
+	}
+}

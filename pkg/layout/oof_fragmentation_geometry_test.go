@@ -13,16 +13,29 @@ import (
 // box-tree order.
 func oofPageRects(t *testing.T, src string) map[string][]fragRect {
 	t.Helper()
+	out := map[string][]fragRect{}
+	for id, boxes := range oofPageBoxes(t, src) {
+		for _, b := range boxes {
+			out[id] = append(out[id], fragRect{b.X, b.Y, b.Width, b.Height})
+		}
+	}
+	return out
+}
+
+// oofPageBoxes lays src out in an 800x600 viewport and returns, per element
+// id, every box the element generated, in tree order.
+func oofPageBoxes(t *testing.T, src string) map[string][]*Box {
+	t.Helper()
 	doc, err := html.Parse(src)
 	if err != nil {
 		t.Fatalf("html.Parse: %v", err)
 	}
-	out := map[string][]fragRect{}
+	out := map[string][]*Box{}
 	var walk func(b *Box)
 	walk = func(b *Box) {
 		if b.Node != nil && b.Node.Type == html.ElementNode {
 			if id, ok := b.Node.GetAttribute("id"); ok {
-				out[id] = append(out[id], fragRect{b.X, b.Y, b.Width, b.Height})
+				out[id] = append(out[id], b)
 			}
 		}
 		for _, c := range b.Children {
