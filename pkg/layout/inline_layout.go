@@ -558,6 +558,27 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		start, end := lineBoundsBFC()
 		return max(end-start, 0)
 	}
+	// moveToNextOpportunity moves the line below the first floats beside it
+	// that make room when they end. It reports whether there are any.
+	moveToNextOpportunity := func() bool {
+		width := lineOpportunityWidth()
+		start := blockOffset
+		for lineOpportunityWidth() <= width {
+			end := math.Inf(1)
+			for _, e := range exclusionSpace.exclusions {
+				if e.BlockOffset <= bfcBlockOrigin+blockOffset {
+					if b := e.BlockEnd() - bfcBlockOrigin; b > blockOffset {
+						end = min(end, b)
+					}
+				}
+			}
+			if math.IsInf(end, 1) {
+				break
+			}
+			blockOffset = end
+		}
+		return blockOffset > start
+	}
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
@@ -706,18 +727,14 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// which produces incorrect line breaks. Not gated on containerWraps:
 		// whether Blink's AllLayoutOpportunities offers a zero-width
 		// opportunity to a nowrap line is not traced.
-		if lineAvailableInline < 1 && exclusionSpace != nil && (floatStart > 0 || floatEnd > 0) {
-			clearedBlock := exclusionSpace.ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcBlock), wdm).Float64()
-			if clearedBlock > bfcBlock {
-				blockOffset = clearedBlock - bfcBlockOrigin
-				bfcBlock = clearedBlock
-				floatStart, floatEnd = exclusionSpace.FindAvailableInlineSize(bfcBlock, 0, bfcContainerInlineSize)
-				lineStartBFC, lineEndBFC = computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, floatStart, floatEnd)
-				lineInlineOffsetFromFloat = lineStartBFC - bfcInlineOrigin
-				lineAvailableInline = lineEndBFC - lineStartBFC
-				if lineAvailableInline < 0 {
-					lineAvailableInline = 0
-				}
+		for lineAvailableInline < 1 && exclusionSpace != nil && (floatStart > 0 || floatEnd > 0) && moveToNextOpportunity() {
+			bfcBlock = bfcBlockOrigin + blockOffset
+			floatStart, floatEnd = exclusionSpace.FindAvailableInlineSize(bfcBlock, 0, bfcContainerInlineSize)
+			lineStartBFC, lineEndBFC = computeLineBoundsBFC(bfcInlineOrigin, contentInlineSize, bfcContainerInlineSize, floatStart, floatEnd)
+			lineInlineOffsetFromFloat = lineStartBFC - bfcInlineOrigin
+			lineAvailableInline = lineEndBFC - lineStartBFC
+			if lineAvailableInline < 0 {
+				lineAvailableInline = 0
 			}
 		}
 		if lineAvailableInline < 1 {
@@ -750,6 +767,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// (inline/line_breaker.cc:492 @ a9f50e522efa).
 		lb.space.ExclusionSpace = exclusionSpace
 
+		lineOpportunityWidthAtStart := lineOpportunityWidth()
 		if !lb.NextLine(&line) {
 			// No line is left to clear the floats, so the content ends above
 			// them.
@@ -797,6 +815,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// next layout opportunity (PositionLeadingFloats; the opportunity
 		// loop of InlineLayoutAlgorithm::Layout, inline/
 		// inline_layout_algorithm.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// A ruby column ends the leading floats (:1763-1769 @ feb46ee8).
 		if containerWraps && exclusionSpace != nil {
 			firstLeadingFloatIdx, lastLeadingFloatIdx := -1, -1
 		leading:
@@ -814,19 +833,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					if !isCSSWhitespaceOnly(content) {
 						break leading
 					}
-				case InlineItemAtomicInline:
+				case InlineItemAtomicInline, InlineItemOpenRubyColumn:
 					break leading
 				}
 			}
 
 			if lastLeadingFloatIdx >= 0 && lastLeadingFloatIdx+1 < len(line.Results) {
-				leadingFloatInline := 0.0
-				for _, r := range line.Results[:lastLeadingFloatIdx+1] {
-					if r.PositionedFloat {
-						leadingFloatInline += floats[r.Item].marginBoxInlineSize
-					}
-				}
-
 				contentAfterFloatWidth := 0.0
 				hasContentAfterFloat := false
 				for _, r := range line.Results[lastLeadingFloatIdx+1:] {
@@ -840,16 +852,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 						if !isCSSWhitespaceOnly(content) {
 							hasContentAfterFloat = true
 						}
-					case InlineItemAtomicInline:
+					case InlineItemAtomicInline, InlineItemOpenRubyColumn:
 						hasContentAfterFloat = true
 					}
 				}
 
-				shortenedAvail := lineAvailableInline - leadingFloatInline
-				if shortenedAvail < 0 {
-					shortenedAvail = 0
-				}
-
+				shortenedAvail := max(lineOpportunityWidth()-lineTextIndent, 0)
 				if hasContentAfterFloat && contentAfterFloatWidth-line.nonOverflowingHangWidth() > shortenedAvail {
 					// The content after the leading floats goes back to
 					// the item stream, undoing any float placed among it.
@@ -861,14 +869,27 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 					// returns before UpdateLineOpportunity, inline/
 					// line_breaker.cc:3834-3836 @ a9f50e522efa).
 					if exclusionSpace != line.Results[firstLeadingFloatIdx].ExclusionSpaceBeforePositionFloat {
-						clearedBfc := exclusionSpace.ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcBlockOrigin+blockOffset), wdm).Float64()
-						if clearedBfc > bfcBlockOrigin+blockOffset {
-							blockOffset = clearedBfc - bfcBlockOrigin
-						}
+						moveToNextOpportunity()
 					}
 					continue
 				}
 			}
+		}
+
+		// A line that overflows beside floats is broken again at the next
+		// opportunity, where it may have more room (InlineLayoutAlgorithm::
+		// Layout, inline/inline_layout_algorithm.cc:1330-1361 @ a9f50e52,
+		// :1343-1374 @ feb46ee8). It is measured against the room left by the
+		// floats on the line itself, as LineBreaker.availableWidthToFit does.
+		if containerWraps && len(line.Results) > 0 && lineOpportunityWidthAtStart < contentInlineSize &&
+			line.Width-line.nonOverflowingHangWidth() > lineOpportunityWidth()-lineTextIndent+layoutunit.Epsilon {
+			lb.rewind(&line, 0)
+			if moveToNextOpportunity() {
+				continue
+			}
+			// The last opportunity: "Just let the line to overflow in that
+			// case."
+			lb.NextLine(&line)
 		}
 
 		line.TextAlign = textAlign
@@ -920,18 +941,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			isFirstLine = false
 		} else {
 			isFirstLine = false
-		}
-
-		// CSS 2.1 §9.5: if the line content doesn't fit beside the float,
-		// shift the block offset below the float and use the full width. Spaces
-		// that hang do not count (LineInfo::HasOverflow, core/layout/inline/
-		// inline_layout_algorithm.cc:1333 @ a9f50e52, :1346 @ feb46ee8).
-		if containerWraps && (floatStart > 0 || floatEnd > 0) && line.Width-line.nonOverflowingHangWidth() > lineAvailableInline && exclusionSpace != nil {
-			clearedBfc := exclusionSpace.ClearanceOffset(css.ClearBoth, layoutunit.FromFloat64Round(bfcBlockOrigin+blockOffset), wdm).Float64()
-			blockOffset = clearedBfc - bfcBlockOrigin
-			lineInlineOffset = 0
-			lineAvailableInline = contentInlineSize
-			lineVisualInline = contentInlineSize
 		}
 
 		// Determine the paragraph level for this line. For plaintext mode,
@@ -2417,9 +2426,9 @@ func createLineBoxEx(
 	//	annotation_metrics = calculator.AnnotationMetrics();
 	//
 	// The columns are those of line.Results, not line.RubyColumns: the line
-	// breaker's rewinds (LineBreaker.rewind, retractTrailingOpenPunct)
-	// shorten line.Results without trimming line.RubyColumns, so a column
-	// that has moved to the next line would otherwise still grow this one.
+	// breaker's rewinds (LineBreaker.rewind) shorten line.Results without
+	// trimming line.RubyColumns, so a column that has moved to the next line
+	// would otherwise still grow this one.
 	var rbpc RubyBlockPositionCalculator
 	if len(line.RubyColumns) > 0 {
 		builder := logicalRubyColumnBuilder{

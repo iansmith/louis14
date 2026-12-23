@@ -56,8 +56,8 @@ func TestRewindTrailingOpenTags(t *testing.T) {
 // A line may end after an opening bracket that a space follows, and the open
 // tag before the bracket then stays with it: LazyLineBreakIterator breaks
 // after a run of spaces without asking ICU (NextBreakablePosition,
-// platform/text/text_break_iterator.cc:283-291 @ a9f50e52, :302-310 @ feb46ee8), so LB14 does not hold
-// across the space. Measured in Chrome 159.
+// platform/text/text_break_iterator.cc:283-291 @ a9f50e52, :302-310 @
+// feb46ee8), so LB14 does not hold across the space. Measured in Chrome 159.
 func TestRewindTrailingOpenTagsAfterOpenPunct(t *testing.T) {
 	src := `<!DOCTYPE html><body style="margin:0"><div style="width:70px;font:10px/1 Ahem">foo ` +
 		`<span id="t" style="` + rewindEdges + `">( bar</span></div>`
