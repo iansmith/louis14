@@ -22,9 +22,9 @@ import "testing"
 //   - A space after the `</ruby>` is outside the column, and the line may
 //     break before it (HandleCloseTag, :4046-4059).
 //
-// The expectations are derived from that code, not measured in Chrome.
-// Chrome 159 passes css-multicol/multicol-fill-balance-031.html, which needs
-// each "FAIL" to stay on the line of its empty-base ruby.
+// The expectations are measured in Chrome 159.0.8154.59. It passes
+// css-multicol/multicol-fill-balance-031.html too, which needs each "FAIL" to
+// stay on the line of its empty-base ruby.
 //
 // Each case is in a `font: 16px/1 Ahem` block, where a line is 16 tall, or
 // 24 with an 8px annotation above it. Only the line #a is on is checked: it
@@ -50,8 +50,8 @@ func TestRubyColumn_SpaceBeforeColumnCloseIsNoBreakOpportunity(t *testing.T) {
 		// (#a is its annotation here), its space and the text go to the
 		// second line together.
 		{"an earlier opportunity is taken", `<div style="width:90px">XX <ruby><rt id="a">x</rt> </ruby>FAIL</div>`, true},
-		// No text on the line has an opportunity: all of it overflows.
-		{"glued text before the ruby too", `<div style="width:70px">AAA<ruby>X<rt>x</rt> </ruby>` + fail + `</div>`, false},
+		// Text before the ruby does not take the opportunity after it away.
+		{"glued text before the ruby too", `<div style="width:70px">AAA<ruby>X<rt>x</rt> </ruby>` + fail + `</div>`, true},
 		// The break after a column with ruby-text is asked of its base text:
 		// a space that ends the annotation is not asked at all, and one
 		// that ends the base is an opportunity (CanBreakAfterRubyColumn).

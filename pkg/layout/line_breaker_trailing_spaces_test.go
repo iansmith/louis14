@@ -597,34 +597,47 @@ var spaceBreakNotation = strings.NewReplacer("I", "\u3000",
 	"<M>", `<span style="margin-left:-10px">`, "</M>", "</span>",
 	"<P>", `<span style="padding:0 10px">`, "</P>", "</span>")
 
-// checkSpaceBreaks lays out each case on its own, for a few
-// seconds at most: a line breaker that goes back too far never ends, or panics.
-func checkSpaceBreaks(t *testing.T, cases []spaceBreakCase) {
+// ahemBlockPage returns a page with one block, #m, of 10px Ahem.
+func ahemBlockPage(style, content string) string {
+	return `<!DOCTYPE html><html lang="en"><body style="margin:0;font:10px/1 Ahem">` +
+		`<div id="m" style="` + style + `">` + content + `</div>`
+}
+
+// describeLayout lays out page and returns what describe says of its #m. It
+// takes a few seconds at most: a line breaker that goes back too far never
+// ends, or panics.
+func describeLayout(t *testing.T, page string, describe func(m *Box) string) string {
 	t.Helper()
 	const timeout = 5 * time.Second
+	done := make(chan string, 1)
+	go func() {
+		defer func() {
+			if p := recover(); p != nil {
+				done <- fmt.Sprintf("panic: %v", p)
+			}
+		}()
+		done <- describe(findBoxByID(layoutRootTestHTML(t, page), "m"))
+	}()
+	select {
+	case got := <-done:
+		return got
+	case <-time.After(timeout):
+		return "layout does not end"
+	}
+}
+
+// checkSpaceBreaks lays out each case on its own.
+func checkSpaceBreaks(t *testing.T, cases []spaceBreakCase) {
+	t.Helper()
 	for _, c := range cases {
 		width := "min-content"
 		if c.width > 0 {
 			width = fmt.Sprintf("%gpx", c.width*10)
 		}
-		page := `<!DOCTYPE html><html lang="en"><body style="margin:0;font:10px/1 Ahem">` +
-			`<div id="m" style="width:` + width + `;` + c.style + `">` + spaceBreakNotation.Replace(c.content) + `</div>`
-		done := make(chan string, 1)
-		go func() {
-			defer func() {
-				if p := recover(); p != nil {
-					done <- fmt.Sprintf("panic: %v", p)
-				}
-			}()
-			m := findBoxByID(layoutRootTestHTML(t, page), "m")
-			done <- fmt.Sprintf("%.4gx%.4g", m.Width/10, m.Height/10)
-		}()
-		var got string
-		select {
-		case got = <-done:
-		case <-time.After(timeout):
-			got = "layout does not end"
-		}
+		page := ahemBlockPage("width:"+width+";"+c.style, spaceBreakNotation.Replace(c.content))
+		got := describeLayout(t, page, func(m *Box) string {
+			return fmt.Sprintf("%.4gx%.4g", m.Width/10, m.Height/10)
+		})
 		if want := fmt.Sprintf("%.4gx%.4g", c.wantWidth, c.wantHeight); got != want {
 			t.Errorf("%q, %s, width %v: %s, want %s", c.content, c.style, c.width, got, want)
 		}
