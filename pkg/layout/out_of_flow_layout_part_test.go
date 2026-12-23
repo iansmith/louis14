@@ -640,6 +640,21 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"vertical textarea ratio normal", textarea(vertical), fragRect{10, 10, 302, 80}},
 		{"vertical textarea ratio align-self start", textarea(vertical + "align-self:start"), fragRect{10, 10, 180, 49.5}},
 		{"vertical textarea ratio justify-self start", textarea(vertical + "justify-self:start"), fragRect{10, 10, 302, 80}},
+
+		// A form control's stretched size stays within its min and max, which
+		// ComputeOofInlineDimensions and ComputeOofBlockDimensions apply to
+		// the auto size (absolute_utils.cc:619-753, :755-874 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{"checkbox max-width", checkbox("max-width:60px"), fragRect{0, 0, 60, 100}},
+		{"checkbox percentage max-height", checkbox("max-height:40%"), fragRect{0, 0, 200, 40}},
+		{"checkbox min-width", checkbox("min-width:250px"), fragRect{0, 0, 250, 100}},
+		{"radio min-height", control("radio", "margin:0;min-height:150px"), fragRect{0, 0, 200, 150}},
+		{"vertical checkbox max-width and max-height", checkbox(vertical + "max-width:60px;max-height:40px"), fragRect{0, 0, 60, 40}},
+		{"checkbox min-content max-width", checkbox("max-width:min-content"), fragRect{0, 0, 13, 100}},
+		{"checkbox min-content max-height", checkbox("max-height:min-content"), fragRect{0, 0, 200, 13}},
+		{"textarea max-width and max-height", textarea("aspect-ratio:auto;border:0;padding:0;max-width:60px;max-height:40px"), fragRect{10, 10, 60, 40}},
+		{"textarea ratio max-width", textarea("border:0;padding:0;max-width:100px"), fragRect{10, 10, 100, 25}},
+		{"vertical textarea ratio min-height", textarea(vertical + "justify-self:stretch;border:0;padding:0;min-height:80px"), fragRect{10, 10, 180, 80}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
