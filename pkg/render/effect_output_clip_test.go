@@ -267,6 +267,80 @@ func TestFixedBoxPaintsInAncestorStackingContext(t *testing.T) {
 	})
 }
 
+// TestOutOfFlowBoxKeepsItsZOrderedContent — a z-ordered layer inside an
+// out-of-flow box has the stacking context that box is in, so it paints over
+// the box and under the same effects (PaintLayer::AncestorStackingContext, as
+// above, for both layers).
+func TestOutOfFlowBoxKeepsItsZOrderedContent(t *testing.T) {
+	const (
+		size  = `width:80px;height:80px;`
+		green = size + `background:rgb(0,128,0)`
+	)
+	contexts := []struct {
+		name, style string
+		want        color.RGBA
+	}{
+		{"z-index", "position:relative;z-index:1", canvasGreen},
+		{"opacity", "opacity:.5", halfGreen},
+	}
+	children := []struct{ name, html string }{
+		{"relative", `<div style="position:relative;` + green + `"></div>`},
+		{"relative z-index", `<div style="position:relative;z-index:1;` + green + `"></div>`},
+		{"transform", `<div style="transform:translateX(0);` + green + `"></div>`},
+		{"below a static box", `<div><div style="position:relative;` + green + `"></div></div>`},
+		{"inline", `<span style="position:relative"><span style="display:inline-block;` + green + `"></span></span>`},
+		{"in a nested absolute box", `<div style="position:absolute;top:0;left:0;` + size + `background:blue">` +
+			`<div style="position:relative;` + green + `"></div></div>`},
+	}
+	for _, context := range contexts {
+		for _, position := range []string{"absolute", "fixed"} {
+			for _, child := range children {
+				t.Run(context.name+"/"+position+"/"+child.name, func(t *testing.T) {
+					page := fmt.Sprintf(`<!DOCTYPE html><html><body style="margin:0"><div style="%s">`+
+						`<div style="position:%s;left:100px;top:0;%sbackground:red">%s</div></div></body></html>`,
+						context.style, position, size, child.html)
+					checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{
+						{140, 40, context.want, "the content of the out-of-flow box"},
+					})
+				})
+			}
+		}
+	}
+}
+
+// TestOutOfFlowBoxInColumnPaintsInItsFragment — an absolute box in the second
+// column of a multicol container is z-ordered in the fragment of its stacking
+// context that is in that column, as in-flow content is, so it gets that
+// fragment's effect: the clip-path of the first one would clip it out, and the
+// transform of the first one would move it.
+func TestOutOfFlowBoxInColumnPaintsInItsFragment(t *testing.T) {
+	for _, tc := range []struct {
+		name, style  string
+		boxX, childX int
+	}{
+		{"no effect", "z-index:1", 170, 120},
+		{"clip-path", "clip-path:inset(0)", 170, 120},
+		{"transform", "transform:scale(.5);transform-origin:0 0", 135, 110},
+	} {
+		for _, position := range []string{"static", "relative", "absolute"} {
+			t.Run(tc.name+"/"+position, func(t *testing.T) {
+				page := fmt.Sprintf(`<!DOCTYPE html><html><body style="margin:0">`+
+					`<div style="columns:2;column-gap:0;column-fill:auto;width:200px;height:100px">`+
+					`<div style="position:relative;%s"><div style="height:100px"></div>`+
+					`<div style="position:relative;height:80px">`+
+					`<div style="position:%s;width:80px;height:80px;background:blue">`+
+					`<div style="position:relative;width:40px;height:80px;background:rgb(0,128,0)"></div>`+
+					`</div></div></div></div></body></html>`, tc.style, position)
+				checkSamples(t, render.RenderPage(t, page, 300, 200), []colorSample{
+					{tc.boxX, 20, gutterTestBlue, "the box in the second column"},
+					{tc.childX, 20, canvasGreen, "its child in the second column"},
+					{40, 20, white, "the first column"},
+				})
+			})
+		}
+	}
+}
+
 // TestEffectOutputClip_FrameKeepsItsClip — a fixed box in an effect of a
 // frame's document leaves the clips inside the document, but not the view's
 // clip, which keeps it off the scrollbar gutters, the frame's content box or a
