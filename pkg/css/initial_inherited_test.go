@@ -224,19 +224,19 @@ func TestVarOfACustomPropertyWithAKeywordReadsItsInheritedValue(t *testing.T) {
 	}
 }
 
-// A var() that names no CSS-wide keyword still yields one when a custom
-// property it refers to does: custom properties are inherited as declared,
-// so an inherited `--x: var(--y, initial)` is substituted again from the
-// element's own --y. The keyword is resolved in the cascade and is not read
-// as the property's value. (Blink computes --x where it is declared, so the
-// element inherits circle; that is LOU-1302's follow-up.)
-func TestVarOfAnInheritedCustomPropertyThatNamesAKeywordIsResolved(t *testing.T) {
+// A custom property is computed where it is declared, so an inherited
+// `--x: var(--y, initial)` holds the parent's circle whatever --y is on the
+// element. circle is a list-style-type; it is no visibility, which is left
+// inherited (StyleCascade::ResolveCustomProperty and Resolve,
+// core/css/resolver/style_cascade.cc:1349 and :372-374 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestInheritedCustomPropertyIsNotSubstitutedAgain(t *testing.T) {
 	styles := cascadeHTML(t, `<ul style="--y: circle; --x: var(--y, initial); list-style-type: square; visibility: hidden">
 		<li id="item" style="--y: initial; list-style-type: var(--x); visibility: var(--x)">a</li></ul>`, nil)
 	item := styleByID(t, styles, "item")
-	for _, prop := range []string{"list-style-type", "visibility"} {
-		if got, _ := item.Get(prop); got != nonDefaultInitialValues[prop] {
-			t.Errorf("%s: var(--x) of an inherited --x: var(--y, initial) = %q, want the initial value %q", prop, got, nonDefaultInitialValues[prop])
+	for prop, want := range map[string]string{"list-style-type": "circle", "visibility": "hidden"} {
+		if got, _ := item.Get(prop); got != want {
+			t.Errorf("%s: var(--x) of an inherited --x: var(--y, initial) = %q, want %q", prop, got, want)
 		}
 	}
 }

@@ -1,0 +1,333 @@
+package css
+
+import (
+	"fmt"
+	"maps"
+	"strings"
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// Every value wanted in this file is the one Chrome 158 computes for the
+// same markup.
+
+// cascadeCase is a target element, #t (class t), in a parent, #p; css styles
+// both, and want is the value of prop on #t.
+type cascadeCase struct {
+	name, css, prop, want string
+}
+
+func checkCascadeCases(t *testing.T, cases []cascadeCase) {
+	t.Helper()
+	for _, tc := range cases {
+		styles := cascadeHTML(t, `<style>`+tc.css+`</style><div id="p"><div id="t" class="t">a</div></div>`, nil)
+		if got, _ := styleByID(t, styles, "t").Get(tc.prop); got != tc.want {
+			t.Errorf("%s: %s = %q, want %q", tc.name, tc.prop, got, tc.want)
+		}
+	}
+}
+
+// A custom property is computed on the element that declares it, and its
+// children inherit the computed value: what they set does not change it
+// (StyleCascade::ResolveCustomProperty,
+// core/css/resolver/style_cascade.cc:1349 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1392 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestCustomPropertyIsComputedWhereDeclared(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"the child sets the property referred to", `#p{--y:1px; --x:var(--y)} #t{--y:2px}`, "--x", "1px"},
+		{"a var() of it", `#p{--y:1px; --x:var(--y)} #t{--y:2px; margin-left:var(--x)}`, "margin-left", "1px"},
+		{"a shorthand's var() of it", `#p{--y:1px; --x:var(--y)} #t{--y:2px; margin:var(--x)}`, "margin-left", "1px"},
+		{"its fallback was used at the parent", `#p{--x:var(--y,1px)} #t{--y:2px; margin-left:var(--x,3px)}`, "margin-left", "1px"},
+		{"invalid at the parent stays invalid", `#p{--x:var(--y)} #t{--y:2px; margin-left:var(--x,3px)}`, "margin-left", "3px"},
+		{"env()", `#p{--x:env(nope,1px)}`, "--x", "1px"},
+		{"env() without a value is invalid", `#p{--x:env(nope)} #t{margin-left:var(--x,3px)}`, "margin-left", "3px"},
+		{"an element's own keyword inherits", `#p{--y:1px; --x:var(--y)} #t{--y:2px; --x:unset; margin-left:var(--x)}`, "margin-left", "1px"},
+	})
+}
+
+// A cycle makes every custom property in it invalid at computed-value time,
+// and only those: one that points at the cycle uses its fallback. A fallback
+// that is not used is not looked into, so it closes no cycle
+// (CascadeResolver::DetectCycle and InCycle,
+// core/css/resolver/cascade_resolver.cc, with StyleCascade::ResolveVarInto,
+// core/css/resolver/style_cascade.cc:1775 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestCustomPropertyCycles(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"two properties", `#t{--a:var(--b); --b:var(--a); margin-left:var(--a,1px)}`, "margin-left", "1px"},
+		{"two properties with fallbacks", `#t{--a:var(--b,2px); --b:var(--a,3px); margin-left:var(--a,1px)}`, "margin-left", "1px"},
+		{"three properties", `#t{--a:var(--b); --b:var(--c); --c:var(--a); margin-left:var(--b,1px)}`, "margin-left", "1px"},
+		{"one that points at the cycle", `#t{--a:var(--b); --b:var(--a); --c:var(--a,1px)}`, "--c", "1px"},
+		{"one that points at a self-reference", `#t{--a:var(--a,2px); --c:var(--a,1px)}`, "--c", "1px"},
+		{"a cycle through a used fallback", `#t{--a:var(--nope,var(--a)); margin-left:var(--a,1px)}`, "margin-left", "1px"},
+		{"no cycle through an unused fallback", `#t{--e:1px; --a:var(--e,var(--a)); margin-left:var(--a,2px)}`, "margin-left", "1px"},
+		{"the cycle hides the inherited value", `#p{--a:4px} #t{--a:var(--b); --b:var(--a); margin-left:var(--a,1px)}`, "margin-left", "1px"},
+		{"no cycle between the parent's and the child's", `#p{--c:var(--a,1px)} #t{--a:var(--c)}`, "--a", "1px"},
+	})
+}
+
+// The text substituted keeps the token boundaries, an empty value is a
+// value, and the names are case-sensitive (StyleCascade::TokenSequence,
+// core/css/resolver/style_cascade.cc:1070-1140 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestCustomPropertySubstitutedText(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"tokens do not fuse", `#t{--p:P; --x:var(--p)var(--p)}`, "--x", "P/**/P"},
+		{"numbers do not fuse", `#t{--A:1; --a:2; --x:var(--A)var(--a)}`, "--x", "1/**/2"},
+		{"an empty value", `#t{--e:; --x:[var(--e)]}`, "--x", "[]"},
+		{"an empty value is not the fallback", `#t{--e:; --x:a var(--e,zz)b}`, "--x", "a b"},
+		{"a var() in a string is text", `#t{--p:P; --x:"var(--p)" var(--p)}`, "--x", `"var(--p)" P`},
+	})
+}
+
+// An env() name is case-sensitive, and an unknown one with no fallback is
+// invalid at computed-value time (StyleCascade::ResolveEnvInto,
+// core/css/resolver/style_cascade.cc:2382 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; the names set are
+// core/css/style_environment_variables.cc:22-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEnvSubstitution(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"a known name", `#t{margin-left:env(safe-area-inset-top,9px)}`, "margin-left", "0px"},
+		{"a maximum inset", `#t{margin-left:env(safe-area-max-inset-bottom,9px)}`, "margin-left", "0px"},
+		{"another case", `#t{margin-left:env(SAFE-AREA-INSET-TOP,9px)}`, "margin-left", "9px"},
+		{"a name that is not set", `#t{margin-left:env(titlebar-area-x,7px)}`, "margin-left", "7px"},
+		{"a fallback with env()", `#t{margin-left:env(nope,env(nope2,7px))}`, "margin-left", "7px"},
+		{"a shorthand is pending", `#t{margin-left:1px} #t#t{margin:env(nope,5px) 3px}`, "margin-left", "3px"},
+		{"an invalid shorthand unsets", `#t{margin-left:1px} #t#t{margin:env(nope)}`, "margin-left", initialValue(t, "margin-left")},
+	})
+}
+
+// shorthandSamples holds a value of each shorthand that sets its longhands
+// to other values than their initial ones.
+var shorthandSamples = map[string]string{
+	"animation":              "k 2s linear 1s infinite reverse both paused",
+	"background":             "green url(a.png) no-repeat 1px 2px / 3px 4px padding-box content-box fixed",
+	"border":                 "4px dashed green",
+	"border-block":           "4px dashed green",
+	"border-block-end":       "4px dashed green",
+	"border-block-start":     "4px dashed green",
+	"border-bottom":          "4px dashed green",
+	"border-color":           "green blue red lime",
+	"border-image":           "url(a.png) 1 / 2px / 3px round",
+	"border-inline":          "4px dashed green",
+	"border-inline-end":      "4px dashed green",
+	"border-inline-start":    "4px dashed green",
+	"border-left":            "4px dashed green",
+	"border-radius":          "1px 2px 3px 4px / 5px",
+	"border-right":           "4px dashed green",
+	"border-style":           "solid dashed dotted double",
+	"border-top":             "4px dashed green",
+	"border-width":           "1px 2px 3px 4px",
+	"column-rule":            "4px dashed green",
+	"columns":                "3 20px",
+	"contain-intrinsic-size": "1px 2px",
+	"flex":                   "2 3 4px",
+	"flex-flow":              "column wrap",
+	"font":                   "italic small-caps bold condensed 20px/2 serif",
+	"font-synthesis":         "none",
+	"font-variant":           "small-caps tabular-nums",
+	"gap":                    "1px 2px",
+	"grid":                   "1px / 2px",
+	"grid-area":              "1 / 2 / 3 / 4",
+	"grid-column":            "1 / 2",
+	"grid-row":               "1 / 2",
+	"grid-template":          "1px / 2px",
+	"inset":                  "1px 2px 3px 4px",
+	"inset-block":            "1px 2px",
+	"inset-inline":           "1px 2px",
+	"list-style":             "square inside url(a.png)",
+	"margin":                 "1px 2px 3px 4px",
+	"margin-block":           "1px 2px",
+	"margin-inline":          "1px 2px",
+	"outline":                "4px dashed green",
+	"padding":                "1px 2px 3px 4px",
+	"padding-block":          "1px 2px",
+	"padding-inline":         "1px 2px",
+	"place-content":          "center end",
+	"place-items":            "center end",
+	"place-self":             "center end",
+	"text-decoration":        "underline 2px wavy green",
+	"text-emphasis":          "open dot green",
+	"text-wrap":              "balance",
+	"white-space":            "pre",
+}
+
+// Every shorthand whose value holds var() is pending until the substitution
+// and then sets each longhand as the literal value does, also over an
+// earlier declaration (StyleCascade::ResolvePendingSubstitution,
+// core/css/resolver/style_cascade.cc:1444 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1487 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestEveryShorthandIsPending(t *testing.T) {
+	computed := func(css string) *Style {
+		return styleByID(t, cascadeHTML(t, `<div id="t" style="`+css+`">a</div>`, nil), "t")
+	}
+	unset := computed("")
+	for shorthand := range shorthandLonghands {
+		sample, ok := shorthandSamples[shorthand]
+		if !ok {
+			t.Errorf("%s has no value in shorthandSamples", shorthand)
+			continue
+		}
+		literal := computed(shorthand + ": " + sample)
+		if maps.Equal(literal.Properties, unset.Properties) {
+			t.Errorf("%s: %s sets nothing", shorthand, sample)
+		}
+		viaVar := computed("--v: " + sample + "; " + shorthand + ": var(--v)")
+		// Every property is compared, since a logical longhand is computed
+		// under its physical name.
+		properties := maps.Clone(literal.Properties)
+		maps.Copy(properties, viaVar.Properties)
+		delete(properties, "--v")
+		for property := range properties {
+			want, got := computedOrInitial(literal, property), computedOrInitial(viaVar, property)
+			if got != want {
+				t.Errorf("%s: var(--v) with --v: %s: %s = %q, want %q (as the literal)", shorthand, sample, property, got, want)
+			}
+		}
+	}
+}
+
+// What a pending shorthand leaves when the substitution is invalid or yields
+// a CSS-wide keyword, and what outranks it.
+func TestPendingShorthandCascade(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"revert-layer through outline", `@layer a{#t{outline:4px solid red}} @layer b{#t{outline:var(--nope,revert-layer)}}`, "outline-width", "4px"},
+		{"an invalid outline", `#t{outline:4px solid red} #t#t{outline:var(--nope)}`, "outline-style", initialValue(t, "outline-style")},
+		{"a later longhand", `#t{--v:1px; inset:var(--v); left:2px}`, "left", "2px"},
+		{"transition", `#t{--v:margin-left 3s; transition:var(--v)}`, "transition", "margin-left 3s"},
+		{"all", `#t{margin-left:4px} #t#t{all:var(--nope)}`, "margin-left", initialValue(t, "margin-left")},
+		{"all with a keyword", `#p{margin-left:4px} #t{all:var(--nope,inherit)}`, "margin-left", "4px"},
+	})
+}
+
+// A var() in a :visited rule is substituted like any other, also when no
+// other declaration of the element has one. getComputedStyle reads Properties
+// (pkg/js/computed_style.go), so the value is there and not only in Get.
+func TestVisitedRuleVarIsResolved(t *testing.T) {
+	for _, tc := range []struct{ declaration, prop, want string }{
+		{"color: var(--c)", "color", "green"},
+		{"color: var(--nope, initial)", "color", nonDefaultInitialValues["color"]},
+		{"outline: medium solid var(--c)", "outline-color", "green"},
+		{"outline-color: var(--c)", "outline-color", "green"},
+		{"border: medium solid var(--c)", "border-left-color", "green"},
+		{"border-inline: medium solid var(--c)", "border-left-color", "green"},
+		{"border-block: medium solid var(--c)", "border-top-color", "green"},
+		{"border-inline-start-color: var(--c)", "border-left-color", "green"},
+		{"column-rule: medium solid var(--c)", "column-rule-color", "green"},
+		{"text-decoration: solid underline var(--c)", "text-decoration-color", "green"},
+	} {
+		styles := cascadeHTML(t, `<style>#p{--c:green; color:red} #t{color:red} #t:visited{`+tc.declaration+`}</style>
+			<div id="p"><a id="t" href="">a</a></div>`, nil)
+		if got := styleByID(t, styles, "t").Properties[tc.prop]; got != tc.want {
+			t.Errorf(":visited {%s}: %s = %q, want %q", tc.declaration, tc.prop, got, tc.want)
+		}
+	}
+}
+
+// A CSS-wide keyword a substitution yields for a custom property is applied
+// as if it were declared.
+func TestCustomPropertyKeywords(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"initial", `#t{--i:initial; margin-left:var(--i,1px)}`, "margin-left", "1px"},
+		{"initial from a fallback", `#p{--i:2px} #t{--i:var(--nope,initial); margin-left:var(--i,1px)}`, "margin-left", "1px"},
+		{"inherit from a fallback", `#p{--i:2px} #t{--i:var(--nope,inherit); margin-left:var(--i,1px)}`, "margin-left", "2px"},
+		{"unset from a fallback", `#p{--i:2px} #t{--i:var(--nope,unset); margin-left:var(--i,1px)}`, "margin-left", "2px"},
+		{"revert from a fallback", `#p{--i:2px} #t{--i:var(--nope,revert); margin-left:var(--i,1px)}`, "margin-left", "2px"},
+		{"revert inherits", `#p{--i:2px} #t{--i:1px} #t#t{--i:revert}`, "--i", "2px"},
+		{"a keyword in a longer value is text", `#t{--i:var(--nope,initial) 1px}`, "--i", "initial 1px"},
+		{"revert-layer from a fallback", `@layer a{#t{--q:1px}} @layer b{#t{--q:var(--nope,revert-layer)}}`, "--q", "1px"},
+		{"the layer below has a var()", `@layer a{#t{--y:1px; --q:var(--y)}} @layer b{#t{--q:var(--nope,revert-layer)}}`, "--q", "1px"},
+	})
+}
+
+// computedOrInitial is st's value of longhand. An absent longhand is its
+// initial value, which a var() shorthand may set explicitly so that an
+// inherited longhand does not inherit.
+func computedOrInitial(st *Style, longhand string) string {
+	if v, ok := st.Get(longhand); ok {
+		return v
+	}
+	return nonDefaultInitialValues[longhand]
+}
+
+// The text a substitution may give is limited to
+// CSSVariableData::kMaxVariableBytes (core/css/css_variable_data.h:158 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so properties that each double
+// the one before do not expand without end.
+func TestSubstitutionLengthLimit(t *testing.T) {
+	var css strings.Builder
+	css.WriteString("--x0: aaaaaaaaaaaaaaaa;")
+	for i := 1; i <= 60; i++ {
+		fmt.Fprintf(&css, "--x%d: var(--x%d) var(--x%d);", i, i-1, i-1)
+	}
+	styles := cascadeHTML(t, `<div id="t" style="`+css.String()+` margin-left: var(--x60, 1px)">a</div>`, nil)
+	style := styleByID(t, styles, "t")
+	if got, _ := style.Get("--x10"); len(got) != 1024*17-1 {
+		t.Errorf("--x10 has %d bytes, want %d", len(got), 1024*17-1)
+	}
+	if got, _ := style.Get("margin-left"); got != "1px" {
+		t.Errorf("margin-left = %q, want 1px, the fallback for a value over the limit", got)
+	}
+}
+
+// A pseudo-element inherits the computed custom properties of its
+// originating element and computes its own.
+func TestPseudoElementCustomProperties(t *testing.T) {
+	src := `<style>#c{--y:1px; --x:var(--y); --w:3px}
+		#c::before{content:"x"; --y:2px; margin-left:var(--x); margin-right:var(--y); --w:revert; padding-left:var(--w)}
+		#c::selection{--c:var(--d); --d:var(--c); background-color:var(--c, green)}</style><div id="c">y</div>`
+	doc, err := html.Parse(src)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	c := doc.Root.ElementByID("c")
+	originating := styleByID(t, ApplyStylesToDocument(doc, 800, 600), "c")
+	sheets := ParseDocumentStylesheets(doc)
+	for _, tc := range []struct{ pseudo, prop, want string }{
+		{"before", "margin-left", "1px"},
+		{"before", "margin-right", "2px"},
+		{"before", "padding-left", "3px"},
+		{"selection", "background-color", "green"},
+	} {
+		pseudo := ComputePseudoElementStyle(c, tc.pseudo, sheets, 800, 600, originating)
+		if got, _ := pseudo.Get(tc.prop); got != tc.want {
+			t.Errorf("::%s %s = %q, want %q", tc.pseudo, tc.prop, got, tc.want)
+		}
+	}
+}
+
+// A custom property that refers to an animated one follows it, and one an
+// animation puts in a cycle is invalid
+// (StyleCascade::ApplyInterpolationMap,
+// core/css/resolver/style_cascade.cc:859 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestAnimatedCustomPropertyIsRead(t *testing.T) {
+	for _, tc := range []animatedVarCase{
+		{
+			name:  "through one that is not animated",
+			decls: "--a: 1px; --b: var(--a); margin-left: var(--b)",
+			frame: "--a: 2px",
+			want:  map[string]string{"--b": "2px", "margin-left": "2px"},
+		},
+		{
+			name:  "a cycle the animation closes",
+			decls: "--a: 1px; --b: var(--a); margin-left: var(--b, 3px)",
+			frame: "--a: var(--b)",
+			want:  map[string]string{"margin-left": "3px"},
+		},
+		{
+			name:   "an inherited one is computed",
+			parent: "--a: 1px; --b: var(--a)",
+			decls:  "margin-left: var(--b)",
+			frame:  "--a: 2px",
+			want:   map[string]string{"margin-left": "1px"},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) { checkAnimatedVar(t, tc) })
+	}
+}

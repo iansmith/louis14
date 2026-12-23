@@ -75,17 +75,9 @@ func TestPendingSubstitutionMatchesLiteral(t *testing.T) {
 	} {
 		literal := computed(`.b{` + tc.shorthand + `:` + tc.value + `}`)
 		viaVar := computed(`.a{` + tc.earlier + `} .b{--v:` + tc.value + `; ` + tc.shorthand + `:var(--v)}`)
-		// An absent longhand is its initial value, which the var() form may
-		// set explicitly so that an inherited longhand does not inherit.
-		value := func(st *Style, lh string) string {
-			if v, ok := st.Get(lh); ok {
-				return v
-			}
-			return nonDefaultInitialValues[lh]
-		}
 		for _, lh := range shorthandLonghands[tc.shorthand] {
-			want := value(literal, lh)
-			if got := value(viaVar, lh); got != want {
+			want := computedOrInitial(literal, lh)
+			if got := computedOrInitial(viaVar, lh); got != want {
 				t.Errorf("%s: var(--v) with --v:%s: %s = %q, want %q (as the literal)", tc.shorthand, tc.value, lh, got, want)
 			}
 		}
@@ -99,36 +91,27 @@ func TestPendingSubstitutionMatchesLiteral(t *testing.T) {
 // the longhand, then CSS-wide keywords and inheritance follow, @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestPendingSubstitutionResolvedBeforeKeywordsAndInheritance(t *testing.T) {
-	initial := func(prop string) string {
-		v, _ := styleByID(t, cascadeHTML(t, `<div id="f"></div>`, nil), "f").Get(prop)
-		return v
-	}
-	for _, tc := range []struct{ name, css, prop, want string }{
+	checkCascadeCases(t, []cascadeCase{
 		// A CSS-wide keyword from a var() fallback is applied, not stored.
 		{"fallback inherit (font)", `#p{font-size:30px} #t{font:var(--nope, inherit)}`, "font-size", "30px"},
 		{"fallback inherit (margin)", `#p{margin-left:7px} #t{margin:var(--nope, inherit)}`, "margin-left", "7px"},
-		{"fallback initial", `#t{margin-left:5px} #t.t{margin:var(--nope, initial)}`, "margin-left", initial("margin-left")},
-		{"fallback unset", `#t{margin-left:5px} #t.t{margin:var(--nope, unset)}`, "margin-left", initial("margin-left")},
+		{"fallback initial", `#t{margin-left:5px} #t.t{margin:var(--nope, initial)}`, "margin-left", initialValue(t, "margin-left")},
+		{"fallback unset", `#t{margin-left:5px} #t.t{margin:var(--nope, unset)}`, "margin-left", initialValue(t, "margin-left")},
 		// Invalid at computed-value time is unset: inherited properties
 		// inherit, others take their initial value.
 		{"IACVT inherits an inherited longhand", `#p{font-size:30px} #t{font:var(--nope)}`, "font-size", "30px"},
-		{"IACVT resets a non-inherited longhand", `#t{margin-left:5px} #t.t{margin:var(--nope)}`, "margin-left", initial("margin-left")},
+		{"IACVT resets a non-inherited longhand", `#t{margin-left:5px} #t.t{margin:var(--nope)}`, "margin-left", initialValue(t, "margin-left")},
 		// A cycle (--a ↔ --b) leaves var() unresolved: IACVT, never a fresh
 		// pending value.
 		{"cycle is IACVT", `#p{font-size:30px} #t{--a:var(--b); --b:var(--a); font:var(--a)}`, "font-size", "30px"},
 		// A substituted longhand is validated as a declared value: an
 		// invalid color makes the whole declaration IACVT.
-		{"invalid substituted color is IACVT", `#t{border:5px solid red} #t.t{--c:1px solid notacolor; border:var(--c)}`, "border-left-width", initial("border-left-width")},
-		{"invalid substituted color resets the color too", `#t{border:5px solid red} #t.t{--c:1px solid notacolor; border:var(--c)}`, "border-left-color", initial("border-left-color")},
+		{"invalid substituted color is IACVT", `#t{border:5px solid red} #t.t{--c:1px solid notacolor; border:var(--c)}`, "border-left-width", initialValue(t, "border-left-width")},
+		{"invalid substituted color resets the color too", `#t{border:5px solid red} #t.t{--c:1px solid notacolor; border:var(--c)}`, "border-left-color", initialValue(t, "border-left-color")},
 		// The @container second pass follows the same rules.
 		{"@container IACVT inherits", `#p{font-size:30px; container-type:inline-size; width:500px} #t{font-size:10px} @container (min-width: 100px) { #t{font:var(--nope)} }`, "font-size", "30px"},
 		{"@container fallback inherit", `#p{font-size:30px; container-type:inline-size; width:500px} #t{font-size:10px} @container (min-width: 100px) { #t{font:var(--nope, inherit)} }`, "font-size", "30px"},
-	} {
-		st := styleByID(t, cascadeHTML(t, `<style>`+tc.css+`</style><div id="p"><div id="t" class="t"></div></div>`, nil), "t")
-		if got, _ := st.Get(tc.prop); got != tc.want {
-			t.Errorf("%s: %s = %q, want %q", tc.name, tc.prop, got, tc.want)
-		}
-	}
+	})
 
 	// The cascaded-property record sees the resolved state: an IACVT
 	// inherited longhand is inherited, not cascaded, so it does not block
@@ -175,36 +158,27 @@ func TestPendingSubstitutionPseudoElements(t *testing.T) {
 // cascading at the shorthand's place; StyleCascade::Apply @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestPendingSubstitutionRound3(t *testing.T) {
-	fresh := func(prop string) string {
-		v, _ := styleByID(t, cascadeHTML(t, `<div id="f"></div>`, nil), "f").Get(prop)
-		return v
-	}
-	for _, tc := range []struct{ name, css, inline, prop, want string }{
+	checkCascadeCases(t, []cascadeCase{
 		// An omitted longhand takes its initial value, not the parent's.
-		{"omitted inherited longhand is initial, not inherited", `#p{font-style:italic} #t{--f:12px serif; font:var(--f)}`, ``, "font-style", "normal"},
+		{"omitted inherited longhand is initial, not inherited", `#p{font-style:italic} #t{--f:12px serif; font:var(--f)}`, "font-style", "normal"},
 		// @container: a custom property's unset inherits; an own inherit
 		// substitutes the parent's value; revert and revert-layer apply.
-		{"@container --x:unset inherits", `#p{--x:7px; container-type:inline-size; width:500px} #t{--x:1px; margin-left:var(--x)} @container (min-width: 100px) { #t{--x:unset} }`, ``, "margin-left", "7px"},
-		{"@container own --c:inherit", `#p{--c:green; container-type:inline-size; width:500px} #t{--c:red} @container (min-width: 100px) { #t{--c:inherit; background:var(--c)} }`, ``, "background-color", "green"},
-		{"@container all:revert", `#p{container-type:inline-size; width:500px} #t{margin-left:5px} @container (min-width: 100px) { #t{all:revert} }`, ``, "margin-left", fresh("margin-left")},
+		{"@container --x:unset inherits", `#p{--x:7px; container-type:inline-size; width:500px} #t{--x:1px; margin-left:var(--x)} @container (min-width: 100px) { #t{--x:unset} }`, "margin-left", "7px"},
+		{"@container own --c:inherit", `#p{--c:green; container-type:inline-size; width:500px} #t{--c:red} @container (min-width: 100px) { #t{--c:inherit; background:var(--c)} }`, "background-color", "green"},
+		{"@container all:revert", `#p{container-type:inline-size; width:500px} #t{margin-left:5px} @container (min-width: 100px) { #t{all:revert} }`, "margin-left", initialValue(t, "margin-left")},
 		// Substituted values pass the declared-value checks.
-		{"negative gap is IACVT", `#t{row-gap:3px} #t.t{--g:-5px; gap:var(--g)}`, ``, "row-gap", fresh("row-gap")},
-		{"unitless margin is IACVT", `#t{margin-left:3px} #t.t{--m:5; margin:var(--m)}`, ``, "margin-left", fresh("margin-left")},
+		{"negative gap is IACVT", `#t{row-gap:3px} #t.t{--g:-5px; gap:var(--g)}`, "row-gap", initialValue(t, "row-gap")},
+		{"unitless margin is IACVT", `#t{margin-left:3px} #t.t{--m:5; margin:var(--m)}`, "margin-left", initialValue(t, "margin-left")},
 		// An own custom property's revert (no lower origin) is the
 		// guaranteed-invalid value: the fallback applies.
-		{"own --m:revert uses the fallback", `#t{--m:revert; margin:var(--m, 4px)}`, ``, "margin-left", "4px"},
+		{"own --m:revert uses the fallback", `#t{--m:revert; margin:var(--m, 4px)}`, "margin-left", "4px"},
 		// The pending longhands cascade at the shorthand's place.
-		{"later physical longhand beats an earlier var() shorthand", `#t{--x:1px; margin:var(--x)} #t.t{margin-left:7px}`, ``, "margin-left", "7px"},
-		{"later border-left-color beats an earlier var() border", `#t{--c:red; border:1px solid var(--c)} #t.t{border-left-color:green}`, ``, "border-left-color", "green"},
-		{"important longhand beats a later var() shorthand", `#t{margin-left:7px !important} #t.t{--x:1px; margin:var(--x)}`, ``, "margin-left", "7px"},
-		{"higher-layer longhand beats a lower-layer var() shorthand", `@layer a { #t{--m:3px; margin:var(--m)} } #t{margin-left:5px}`, ``, "margin-left", "5px"},
-		{"animated longhand beats an author var() shorthand", `#t{--x:1px; margin:var(--x); animation:a 10s paused} @keyframes a{from,to{margin-left:5px}}`, ``, "margin-left", "5px"},
-	} {
-		st := styleByID(t, cascadeHTML(t, `<style>`+tc.css+`</style><div id="p"><div id="t" class="t" style="`+tc.inline+`"></div></div>`, nil), "t")
-		if got, _ := st.Get(tc.prop); got != tc.want {
-			t.Errorf("%s: %s = %q, want %q", tc.name, tc.prop, got, tc.want)
-		}
-	}
+		{"later physical longhand beats an earlier var() shorthand", `#t{--x:1px; margin:var(--x)} #t.t{margin-left:7px}`, "margin-left", "7px"},
+		{"later border-left-color beats an earlier var() border", `#t{--c:red; border:1px solid var(--c)} #t.t{border-left-color:green}`, "border-left-color", "green"},
+		{"important longhand beats a later var() shorthand", `#t{margin-left:7px !important} #t.t{--x:1px; margin:var(--x)}`, "margin-left", "7px"},
+		{"higher-layer longhand beats a lower-layer var() shorthand", `@layer a { #t{--m:3px; margin:var(--m)} } #t{margin-left:5px}`, "margin-left", "5px"},
+		{"animated longhand beats an author var() shorthand", `#t{--x:1px; margin:var(--x); animation:a 10s paused} @keyframes a{from,to{margin-left:5px}}`, "margin-left", "5px"},
+	})
 }
 
 func assertNoPendingSubstitution(t *testing.T, where string, s *Style) {
