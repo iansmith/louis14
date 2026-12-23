@@ -22,6 +22,9 @@ func TestSupportsCondition(t *testing.T) {
 		{"empty value invalid", "(margin: )", false},
 		{"empty parens invalid", "()", false},
 		{"trailing semi invalid", "(margin: 0;)", false},
+		{"trailing semi after a block", "(color: {var(--a)};)", false},
+		{"declaration after a block", "(color: {var(--a)}; margin: 0)", false},
+		{"block in an unknown property", "(foo: {var(--a)})", false},
 
 		// at-supports-006 — extra parens
 		{"double-wrapped", "((margin: 0))", true},

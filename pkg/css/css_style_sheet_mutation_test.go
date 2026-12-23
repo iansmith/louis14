@@ -69,6 +69,10 @@ func TestInsertRuleErrors(t *testing.T) {
 		{"p {}", "div", 0, "SyntaxError"},  // EOF before the block
 		{"", "@import;", 0, "SyntaxError"}, // no URI: ConsumeImportRule's null rule
 		{"p {}", "", 0, "SyntaxError"},
+		// A rule starting as a custom property's declaration is no rule.
+		{"p {}", "--x:hover {}", 0, "SyntaxError"},
+		{"p {}", "--x :hover {}", 0, "SyntaxError"},
+		{"p {}", "a, --x:hover {}", 0, ""},
 		// @import only before every rule but @import / leading @layer.
 		{"p {}", "@import url(a.css);", 1, "HierarchyRequestError"},
 		{"@import url(a.css);", "p {}", 0, "HierarchyRequestError"},

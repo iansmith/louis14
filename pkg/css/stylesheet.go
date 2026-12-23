@@ -584,10 +584,6 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 			continue
 		}
 
-		if startsCustomPropertyDeclaration(part) {
-			continue
-		}
-
 		// Regular selector block — emit segments in SOURCE ORDER so the
 		// cascade sees declarations and nested rules at their authored
 		// position. Per CSS Nesting 1 §3.3, declarations after a nested
@@ -674,9 +670,7 @@ func anchorScopeBody(segments []bodySegment) []bodySegment {
 			// feb46ee808abee961e9321277b70b55697d3f8ad).
 			var rules []bodySegment
 			for _, rule := range splitRules(seg.Text[brace+1 : end]) {
-				if !startsCustomPropertyDeclaration(rule) {
-					rules = append(rules, bodySegment{Text: strings.TrimSpace(rule)})
-				}
+				rules = append(rules, bodySegment{Text: strings.TrimSpace(rule)})
 			}
 			var b strings.Builder
 			b.WriteString(seg.Text[:brace+1])
@@ -894,7 +888,7 @@ func hasTopLevelBlock(stream *CSSParserTokenStream) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3062 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func startsCustomPropertyDeclaration(rule string) bool {
-	rule = trimCSSSpace(rule)
+	rule = trimLeadingWS(rule)
 	if rule == "" || rule[0] != '-' && rule[0] != '\\' {
 		return false
 	}
@@ -1112,8 +1106,7 @@ func (a *allowedRules) update(kind ruleKind) {
 // keep reports whether the parser keeps the top-level rule text, and
 // updates the ordering state for it: a rule it drops is a null rule
 // (CSSParserImpl::ConsumeRuleList appends only the rules it parsed,
-// css_parser_impl.cc:748-793): a rule isValidTopLevelRule rejects, a style
-// rule that starts as a custom property's declaration does, or an
+// css_parser_impl.cc:748-793): a rule isValidTopLevelRule rejects, or an
 // @import / @namespace the ordering no longer allows. A known at-rule
 // counts as parsed even if its prelude is invalid: louis14 does not
 // validate every at-rule prelude. A kept @namespace is recorded in sheet
@@ -1123,7 +1116,7 @@ func (a *allowedRules) update(kind ruleKind) {
 // judged with its prefix declared. voided is whether the rule is dropped
 // for naming a prefix the sheet does not declare (topLevelRuleResolves).
 func (a *allowedRules) keep(text string, sheet *Stylesheet) (kept, voided bool) {
-	if !isValidTopLevelRule(text) || startsCustomPropertyDeclaration(text) {
+	if !isValidTopLevelRule(text) {
 		return false, false
 	}
 	if !topLevelRuleResolves(text, sheet.selectorNamespaces()) {
@@ -1310,6 +1303,9 @@ func dispatchAtRuleIntoStylesheet(ruleStr string, ss *Stylesheet) []Rule {
 // `[` blocks are tracked as Blink's tokenizer tracks them: an unclosed `[`
 // in a prelude runs to end of input, so `[} { ... }` swallows the rest of
 // the sheet (TestStrayCloseBraceJoinsNextPrelude).
+//
+// A style rule that starts as a custom property's declaration does is no
+// rule (startsCustomPropertyDeclaration), so it is left out.
 func splitRules(css string) []string {
 	return splitRulesAt(css, nil)
 }
@@ -1330,6 +1326,9 @@ func blockCloser(opener byte) byte {
 func splitRulesAt(css string, starts *[]int) []string {
 	rules := make([]string, 0)
 	emit := func(text string, from int) {
+		if startsCustomPropertyDeclaration(text) {
+			return
+		}
 		rules = append(rules, text)
 		if starts != nil {
 			for from < len(css) && isCSSWhitespace(css[from]) {
@@ -2270,18 +2269,17 @@ func consumeSupportsInParens(s string, namespaces *sheetNamespaces) (supportsRes
 		if !ok {
 			return supportsParseFailure, s
 		}
-		inner := strings.TrimSpace(body)
 
 		// First try as `( <supports-condition> )` — a nested grouping,
 		// whatever its first token is (`(selector(a) and selector(b))`,
 		// or one feature function). A block that is not wholly a
 		// condition falls through to the productions below.
-		if res, rest := consumeSupportsCondition(inner, namespaces); res != supportsParseFailure && strings.TrimSpace(rest) == "" {
+		if res, rest := consumeSupportsCondition(body, namespaces); res != supportsParseFailure && strings.TrimSpace(rest) == "" {
 			return res, after
 		}
 
 		// Then as `<supports-decl>`.
-		if res, ok := consumeSupportsDecl(inner); ok {
+		if res, ok := consumeSupportsDecl(body); ok {
 			if res {
 				return supportsTrue, after
 			}
@@ -3037,16 +3035,15 @@ func walkBlocks(s string, f func(i int, b blockState) bool) blockState {
 //
 // Per CSS Syntax §5.4.6: a declaration is `<ident-token> S* : S* <component-
 // value>+ ['!' <important>]`. The <component-value>+ value cannot contain a
-// top-level <colon-token>, top-level <semicolon-token>, top-level `{`/`}`, or
+// top-level <colon-token>, top-level <semicolon-token>, or
 // unmatched `(`/`[`/`)`/`]` — those break the production. A trailing semicolon
 // means the input contains MORE than one declaration — invalid as a single
 // <supports-decl>. Mirrors Blink's
 // CSSParserImpl::ConsumeDeclaration at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+//
+// inner is untrimmed: whitespace beside a top-level `{}` block makes the
+// value invalid (hasInvalidBlock).
 func consumeSupportsDecl(inner string) (result bool, ok bool) {
-	inner = strings.TrimSpace(inner)
-	if inner == "" {
-		return false, false
-	}
 	colon := strings.Index(inner, ":")
 	if colon <= 0 {
 		return false, false
@@ -3111,6 +3108,12 @@ func consumeSupportsDecl(inner string) (result bool, ok bool) {
 	if value == "" {
 		return false, false
 	}
+	// The checks below do not know the rules of a top-level `{}` block; the
+	// declaration parser does. hasInvalidBlock also finds a `;` after it.
+	if untrimmed := inner[colon+1:]; hasTopLevelBlock(NewCSSParserTokenStream(untrimmed)) {
+		return isSupportedCSSProperty(property) && !hasInvalidBlock(untrimmed) &&
+			len(parseDeclarations(inner).Declarations) > 0, true
+	}
 
 	// Strip optional `!important` priority flag from the value tail before the
 	// value-syntax check. Per CSS Syntax §5.4.6 the only legal priority is
@@ -3127,10 +3130,7 @@ func consumeSupportsDecl(inner string) (result bool, ok bool) {
 	}
 
 	// Validate the value is a syntactically well-formed <declaration-value>:
-	// no top-level `;` / `:`, and all `(`/`[`/`{` paired. (`{...}` blocks are
-	// allowed at top level — CSS Syntax §5.4.6 permits any `<simple-block>` as
-	// a `<component-value>`, so test cases like
-	// `@supports (color: { [ var(--a) ] })` must parse as a single block.)
+	// no top-level `;` / `:`, and all `(`/`[`/`{` paired.
 	if !isValidDeclarationValue(value) {
 		return false, false
 	}
@@ -3327,10 +3327,8 @@ func lastTopLevelBang(s string) int {
 // isValidDeclarationValue reports whether s is a well-formed CSS
 // <declaration-value> — a sequence of component-values with no top-level
 // <colon-token> or <semicolon-token>, and with every `(`, `[`, and `{`
-// matched. Per CSS Syntax §5.4.6 a `<simple-block>` (parens, brackets, OR
-// braces) is itself a `<component-value>`, so balanced top-level `{...}` is
-// permitted — e.g. `@supports (color: { [ var(--a) ] })` parses as a single
-// brace-block component-value. Mirrors Blink's
+// matched (consumeSupportsDecl hands a value with a top-level `{` to the
+// declaration parser first). Mirrors Blink's
 // CSSParserTokenStream::ConsumeDeclarationValue acceptance criteria at
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func isValidDeclarationValue(s string) bool {

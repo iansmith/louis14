@@ -61,9 +61,13 @@ func flatRulesText(t *testing.T, sheet string) string {
 // value, and the value has to hold an arbitrary substitution function
 // (ConsumeUnparsedValue's restricted_value, core/css/parser/
 // css_variable_parser.cc:529-684 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// @supports tests the same declaration.
 func TestBracedDeclarationValue(t *testing.T) {
-	check := func(value, want string) {
+	check := func(value, want string, supported bool) {
 		t.Helper()
+		if got := evaluateSupportsCondition("(color: "+value+")", nil); got != supported {
+			t.Errorf("@supports (color: %s): %v, want %v", value, got, supported)
+		}
 		if got, want := flatRulesText(t, "p { color: red; color: "+value+"; width: 1px }"), "p{"+want+"}"; got != want {
 			t.Errorf("rule body, color: %s\n got %s\nwant %s", value, got, want)
 		}
@@ -93,7 +97,7 @@ func TestBracedDeclarationValue(t *testing.T) {
 	}
 	for _, value := range valid {
 		stored := strings.ReplaceAll(value, "'", `"`)
-		check(value, "color:"+stored+";width:1px")
+		check(value, "color:"+stored+";width:1px", true)
 		got := flatRulesText(t, "p { color: red; a { top: 0 } color: "+value+"}")
 		if want := "p{color:red} :is(p) a{top:0} p{color:" + stored + "}"; got != want {
 			t.Errorf("last in a rule body, color: %s\n got %s\nwant %s", value, got, want)
@@ -123,7 +127,7 @@ func TestBracedDeclarationValue(t *testing.T) {
 		"{ 'x\n var(--a) }",
 	}
 	for _, value := range invalid {
-		check(value, "color:red;width:1px")
+		check(value, "color:red;width:1px", false)
 	}
 }
 
@@ -282,8 +286,14 @@ func TestDeclarationIsNoSelector(t *testing.T) {
 
 // TestCustomPropertyIsNoRule checks that a style rule starting as a custom
 // property's declaration is no rule of the sheet, in the cascade or the
-// CSSOM.
+// CSSOM (TestInsertRuleErrors has insertRule). The type selector `--x` with a
+// nested `&:hover` is one.
 func TestCustomPropertyIsNoRule(t *testing.T) {
+	nested := flatRulesText(t, "--x{&:hover{top:0}} @media all{--x{&:hover{top:1px}}} @layer{--x{&:hover{top:2px}}}")
+	if want := ":is(--x):hover{top:0;top:1px;top:2px}"; nested != want {
+		t.Errorf("nested rules\n got %s\nwant %s", nested, want)
+	}
+
 	sheet := mustParseSheet(t, "--x:hover{top:0} a{top:1px} @media all{--x:hover{top:0} b{top:1px}}", nil)
 	if got, want := describeRules(sheet.Rules), "a{top:1px} b{top:1px}"; got != want {
 		t.Errorf("rules\n got %s\nwant %s", got, want)
