@@ -330,9 +330,10 @@ func (c *lineBreakContext) shouldBreakFast(disableSoftHyphen bool) fastBreakResu
 //
 // The pair table answers for the characters up to U+00FF, and the rules of
 // UAX #14 for the others. Blink asks ICU's line break iterator for those;
-// here the go-text segmenter applies them. See lineBreakRules and
-// tailoredLineBreakCharacter for how ICU's tailorings are had and which
-// are not, and uax14LineBreaks for the scripts ICU breaks by dictionary.
+// here the go-text segmenter applies them. See lineBreakRules,
+// tailoredLineBreakCharacter and applyLineBreakSetRules for how ICU's
+// tailorings are had, and uax14LineBreaks for the scripts ICU breaks by
+// dictionary.
 type LazyLineBreakIterator struct {
 	text              string
 	locale            string
@@ -610,17 +611,29 @@ const (
 	// A break before the iteration marks (line_loose.txt:65-66,
 	// line_loose_cj.txt:74-75).
 	lineBreakBeforeIterationMarks
-	// A break before the centered punctuation of class NS
-	// (line_loose_cj.txt:74-75).
+	// A break before the centered punctuation: that of class NS
+	// (line_loose_cj.txt:74-75), and U+FF01 and U+FF1F, taken out of
+	// class EX (:58-59).
 	lineBreakBeforeCenteredPunctuation
+	// A break between two characters of class IN (line_loose.txt:346,
+	// line_loose_cj.txt:359).
+	lineBreakBetweenInseparables
+	// A break between an ideograph and a hyphen of class HH, as U+2010
+	// and U+2013 (line_loose_cj.txt:338-339).
+	lineBreakIdeographHyphen
+	// A break before the East Asian postfixes and after the East Asian
+	// prefixes (line_loose_cj.txt:78-81).
+	lineBreakAroundEastAsianAffixes
 
 	lineBreakRulesStrict   lineBreakRules = 0
 	lineBreakRulesStrictCJ                = lineBreakCJQuotes
 	lineBreakRulesNormal                  = lineBreakCJAsID
 	lineBreakRulesNormalCJ                = lineBreakRulesNormal | lineBreakCJQuotes | lineBreakBeforeWaveDash
-	lineBreakRulesLoose                   = lineBreakCJAsID | lineBreakBeforeIterationMarks
-	lineBreakRulesLooseCJ                 = lineBreakRulesNormalCJ | lineBreakBeforeIterationMarks |
-		lineBreakBeforeCenteredPunctuation
+	lineBreakRulesLoose                   = lineBreakCJAsID | lineBreakBeforeIterationMarks |
+		lineBreakBetweenInseparables
+	lineBreakRulesLooseCJ = lineBreakRulesNormalCJ | lineBreakRulesLoose |
+		lineBreakBeforeCenteredPunctuation | lineBreakIdeographHyphen |
+		lineBreakAroundEastAsianAffixes
 )
 
 // lineBreakRules returns the rules of the locale and strictness, as the
@@ -678,56 +691,154 @@ const (
 	representativeCL        = '}'
 )
 
+// lineBreakSet is a set of characters that the tailored rule files take out
+// of their Line_Break class, and so name apart from it in their rules.
+type lineBreakSet uint8
+
+const (
+	lineBreakSetNone lineBreakSet = iota
+	// $NSX and $EXX, which no rule names (line_loose_cj.txt:58-59,
+	// :74-75).
+	lineBreakSetNSX
+	// $PRX, which only the end of a number names (:80, :388-389).
+	lineBreakSetPRX
+	// $POX, which the rules name as $PO but for LB23a, the end of LB25 and
+	// LB27 (:78, :372-373, :388-389, :398-399).
+	lineBreakSetPOX
+)
+
 // tailoredLineBreakCharacter returns the character that the strict rules
-// break around as the given rules break around r, and whether r is one
-// the rules take out of class NS. ICU's tailored rule files differ from
-// line.txt by moving characters from one class to another, so the
-// untailored engine gives their answers on a text where each such
-// character is replaced by one of its new class.
+// break around as the given rules break around r, and the set the rules put
+// r in. ICU's tailored rule files differ from line.txt by moving characters
+// from one class to another, so the untailored engine gives their answers on
+// a text where each such character is replaced by one of its new class.
 //
-// The characters taken out of NS are in no class in ICU's rules, and stand
-// here as ID, which differs by two rules that uax14LineBreaks undoes.
+// Where no class of line.txt is what the files make of a character, its set
+// says so, and applyLineBreakSetRules has the rules that the stand-in does
+// not give: a character of $NSX or $PRX stands as ID, one of $POX as itself.
 //
-// Not applied, for want of a class to move the characters to: the breaks
-// line_loose.txt:346 allows between two characters of class IN, and those
-// line_loose_cj.txt allows around U+FF01 and U+FF1F (:58-59), the East
-// Asian PO and PR characters (:78-81), and between an ideograph and a
-// hyphen (:338-339) (all @ d578f2e8).
-func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (tailored rune, nonStarterExcluded bool) {
-	if rules == lineBreakRulesStrict || r < 0x2000 {
-		return r, false
+// All line numbers are of the files at d578f2e8.
+func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (rune, lineBreakSet) {
+	// U+00A4 CURRENCY SIGN is the first character the rules tailor.
+	if rules == lineBreakRulesStrict || r < 0x00A4 {
+		return r, lineBreakSetNone
 	}
 	switch r {
 	case '\u201C':
 		if rules&lineBreakCJQuotes != 0 {
-			return representativeOP, false
+			return representativeOP, lineBreakSetNone
 		}
 	case '\u201D':
 		if rules&lineBreakCJQuotes != 0 {
-			return representativeCL, false
+			return representativeCL, lineBreakSetNone
 		}
 	case '\u301C', '\u30A0':
 		if rules&lineBreakBeforeWaveDash != 0 {
-			return representativeID, true
+			return representativeID, lineBreakSetNSX
 		}
 	case '\u3005', '\u303B', '\u309D', '\u309E', '\u30FD', '\u30FE':
 		if rules&lineBreakBeforeIterationMarks != 0 {
-			return representativeID, true
+			return representativeID, lineBreakSetNSX
 		}
 	case '\u203C', '\u2047', '\u2048', '\u2049':
 		if rules&lineBreakBeforeCenteredPunctuation != 0 {
-			return representativeNeutralID, true
+			return representativeNeutralID, lineBreakSetNSX
 		}
-	case '\u30FB', '\uFF1A', '\uFF1B', '\uFF65':
+	case '\u30FB', '\uFF01', '\uFF1A', '\uFF1B', '\uFF1F', '\uFF65':
 		if rules&lineBreakBeforeCenteredPunctuation != 0 {
-			return representativeID, true
+			return representativeID, lineBreakSetNSX
+		}
+	case '\u00A4', '\u00B1', '\u20AC', '\u2116', '\uFE69', '\uFF04', '\uFFE1', '\uFFE5', '\uFFE6':
+		if rules&lineBreakAroundEastAsianAffixes != 0 {
+			if unicode.Is(eastAsianWide, r) {
+				return representativeID, lineBreakSetPRX
+			}
+			return representativeNeutralID, lineBreakSetPRX
+		}
+	case '\u00B0', '\u2030', '\u2032', '\u2033', '\u2035', '\u2103', '\u2109', '\uFE6A', '\uFF05', '\uFFE0':
+		if rules&lineBreakAroundEastAsianAffixes != 0 {
+			return r, lineBreakSetPOX
 		}
 	default:
-		if rules&lineBreakCJAsID != 0 && lineBreakClassOf(r) == lineBreakCJ {
-			return representativeID, false
+		// U+3041 is the first character of class CJ.
+		if rules&lineBreakCJAsID != 0 && r >= 0x3041 && lineBreakClassOf(r) == lineBreakCJ {
+			return representativeID, lineBreakSetNone
 		}
 	}
-	return r, false
+	return r, lineBreakSetNone
+}
+
+// lineBreakBaseAt returns the index of the character that the one at i is
+// part of: i itself, or that of the character a combining mark is attached
+// to (LB9).
+func lineBreakBaseAt(runes []rune, i int) int {
+	for i > 0 && IsLineBreakCombiningMark(runes[i]) {
+		i--
+	}
+	return i
+}
+
+// endsLineBreakNumber says whether the characters up to the one at i, which
+// is no combining mark, end a number as LB25 reads it:
+// NU (NU | SY | IS)* (CL | CP)?.
+func endsLineBreakNumber(runes []rune, i int) bool {
+	if class := lineBreakClassOf(runes[i]); class == lineBreakCL || class == lineBreakCP {
+		i--
+	}
+	for ; i >= 0; i-- {
+		i = lineBreakBaseAt(runes, i)
+		switch lineBreakClassOf(runes[i]) {
+		case lineBreakNU:
+			return true
+		case lineBreakSY, lineBreakIS:
+		default:
+			return false
+		}
+	}
+	return false
+}
+
+// applyLineBreakSetRules sets breakBefore, the answers of the strict rules
+// on the stand-ins, to those of the tailored files where the two differ:
+// between two characters of which the files name one apart from the class
+// its stand-in has, or a pair that line.txt keeps and they do not. runes and
+// sets are what tailoredLineBreakCharacter returned for the text.
+func applyLineBreakSetRules(runes []rune, sets []lineBreakSet, rules lineBreakRules, breakBefore []bool) {
+	// An ID of no set: an ideograph, not a stand-in for something else.
+	isIdeograph := func(i int) bool {
+		return sets[i] == lineBreakSetNone && lineBreakClassOf(runes[i]) == lineBreakID
+	}
+	// Stood as ID, but not one: LB23a does not hold for it.
+	standsAsIdeograph := func(i int) bool {
+		return sets[i] == lineBreakSetNSX || sets[i] == lineBreakSetPRX
+	}
+	for i := 1; i < len(runes); i++ {
+		// No break after a joiner (LB8a), nor before a combining mark.
+		if runes[i-1] == zeroWidthJoiner || IsLineBreakCombiningMark(runes[i]) {
+			continue
+		}
+		before := lineBreakBaseAt(runes, i-1)
+		last, class := lineBreakClassOf(runes[before]), lineBreakClassOf(runes[i])
+		switch {
+		case rules&lineBreakBetweenInseparables != 0 && last == lineBreakIN && class == lineBreakIN:
+			breakBefore[i] = true
+		case rules&lineBreakIdeographHyphen != 0 && class == lineBreakHH && isIdeograph(before):
+			breakBefore[i] = true
+		// $PR $CM* ($ID | $EB | $EM) and ($ID | $EB | $EM) $CM* $PO
+		// (:372-373) do not keep what only stands as ID.
+		case last == lineBreakPR && standsAsIdeograph(i),
+			class == lineBreakPO && standsAsIdeograph(before):
+			breakBefore[i] = true
+		// (:388-389).
+		case sets[i] == lineBreakSetPRX && endsLineBreakNumber(runes, before):
+			breakBefore[i] = false
+		case sets[i] == lineBreakSetPOX && (isIdeograph(before) || // LB23a
+			slices.Contains([]lineBreakClass{lineBreakEB, lineBreakEM, // LB23a
+				lineBreakJL, lineBreakJV, lineBreakJT, lineBreakH2, lineBreakH3}, last) || // LB27
+			endsLineBreakNumber(runes, before)): // LB25
+			breakBefore[i] = true
+		}
+	}
 }
 
 const zeroWidthJoiner = '\u200D'
@@ -757,13 +868,13 @@ func IsLineBreakCombiningMark(r rune) bool {
 // others.
 func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	runes := []rune(text)
-	var excluded []int // indexes of the characters taken out of class NS
+	sets := make([]lineBreakSet, len(runes))
+	// Whether applyLineBreakSetRules can change an answer: two of its rules
+	// are about classes alone, the others about a character in a set.
+	setRules := rules&(lineBreakBetweenInseparables|lineBreakIdeographHyphen) != 0
 	for i, r := range runes {
-		tailored, nonStarterExcluded := tailoredLineBreakCharacter(r, rules)
-		runes[i] = tailored
-		if nonStarterExcluded {
-			excluded = append(excluded, i)
-		}
+		runes[i], sets[i] = tailoredLineBreakCharacter(r, rules)
+		setRules = setRules || sets[i] != lineBreakSetNone
 	}
 	var seg segmenter.Segmenter
 	seg.Init(runes)
@@ -772,27 +883,8 @@ func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 		line := lines.Line()
 		breakBefore[line.Offset+len(line.Text)] = true
 	}
-	// A character taken out of NS stood as ID, and the two rules that name
-	// ID do not hold for it: no break between a numeric prefix and an
-	// ideograph, nor between an ideograph and a numeric postfix (LB23a;
-	// line_loose.txt:358-359 @ d578f2e8), combining marks aside. No
-	// character of those classes is one the rules replace. There is still
-	// no break after a joiner (LB8a).
-	for _, i := range excluded {
-		before := i - 1
-		for before > 0 && IsLineBreakCombiningMark(runes[before]) {
-			before--
-		}
-		if before >= 0 && lineBreakClassOf(runes[before]) == lineBreakPR && runes[i-1] != zeroWidthJoiner {
-			breakBefore[i] = true
-		}
-		after := i + 1
-		for after < len(runes) && IsLineBreakCombiningMark(runes[after]) {
-			after++
-		}
-		if after < len(runes) && lineBreakClassOf(runes[after]) == lineBreakPO && runes[after-1] != zeroWidthJoiner {
-			breakBefore[after] = true
-		}
+	if setRules {
+		applyLineBreakSetRules(runes, sets, rules, breakBefore)
 	}
 
 	breaks := make([]bool, len(text)+1)
