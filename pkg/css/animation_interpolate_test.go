@@ -241,15 +241,15 @@ func TestKeyframeVar_ResolvesAgainstElementStyle(t *testing.T) {
 }
 
 // A var() with no value and no fallback makes the keyframe value invalid at
-// computed-value time; it then behaves as `unset`, which a keyframe resolves
-// to the underlying value (StyleCascade::Resolve returns CSSUnsetValue for
-// it).
-func TestKeyframeVar_InvalidAtComputedValueTimeIsUnderlying(t *testing.T) {
+// computed-value time; it then behaves as `unset` (StyleCascade::Resolve
+// returns CSSUnsetValue for it), not as the underlying value: the
+// cascade computes opacity to 1.
+func TestKeyframeVar_InvalidAtComputedValueTimeIsUnset(t *testing.T) {
 	base := NewStyle()
 	base.Set("opacity", "0.25")
 	got := sampleKeyframes(t, "opacity", "var(--missing)", "var(--missing)", 0.5, base)
-	if got != "0.25" {
-		t.Errorf("opacity = %q, want the underlying 0.25", got)
+	if got != "unset" {
+		t.Errorf("opacity = %q, want unset", got)
 	}
 }
 
@@ -353,14 +353,14 @@ div { --a: 70px !important; width: 50px; animation: k 10s -5s linear; }
 // time, so the keyframe value is `unset`, not the literal var() text
 // (StyleCascade::ResolveVarInto's CascadeResolver::DetectCycle,
 // style_cascade.cc:1789-1797 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func TestKeyframeVar_CycleIsUnderlying(t *testing.T) {
+func TestKeyframeVar_CycleIsUnset(t *testing.T) {
 	base := NewStyle()
 	base.Set("--a", "var(--b)")
 	base.Set("--b", "var(--a)")
 	base.Set("opacity", "0.25")
 	got := sampleKeyframes(t, "opacity", "var(--a)", "var(--a)", 0.5, base)
-	if got != "0.25" {
-		t.Errorf("opacity = %q, want the underlying 0.25", got)
+	if got != "unset" {
+		t.Errorf("opacity = %q, want unset", got)
 	}
 }
 
@@ -533,5 +533,25 @@ div { opacity: 0.9; animation: k linear 2s -0.5s paused; }
 </style><div></div>`)
 	if got := opacityOf(t, s); got != 0.25 {
 		t.Errorf("opacity = %v, want 0.25 (0 to 1, not through the underlying 0.9)", got)
+	}
+}
+
+// A keyword at one end of an interpolation is the value it stands for.
+func TestKeyframeCSSWideKeywordsInterpolate(t *testing.T) {
+	for _, tc := range []struct{ prop, from, to, want string }{
+		{"margin-left", "inherit", "10px", "15px"},
+		{"margin-left", "revert-layer", "10px", "7px"},
+		{"opacity", "initial", "0", "0.5"},
+		{"letter-spacing", "unset", "10px", "15px"},
+		{"letter-spacing", "initial", "10px", "5px"},
+	} {
+		s := styleOfSoleDiv(t, `<style>
+@keyframes k { from { `+tc.prop+`: `+tc.from+` } to { `+tc.prop+`: `+tc.to+` } }
+body { margin-left: 20px; letter-spacing: 20px }
+div { margin-left: 4px; letter-spacing: 4px; opacity: 0.25; animation: k 100s linear -50s }
+</style><body><div></div></body>`)
+		if got, _ := s.Get(tc.prop); got != tc.want {
+			t.Errorf("%s from %s to %s at half: %q, want %q", tc.prop, tc.from, tc.to, got, tc.want)
+		}
 	}
 }

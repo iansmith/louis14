@@ -102,17 +102,15 @@ func TestTextAlign_EmptyAfterSubstitution(t *testing.T) {
 		{"th, inherited start", `<body style="text-align: start">` + th, "center"},
 		{"th, inherited end", `<body style="text-align: end">` + th, "end"},
 		{"under right", `<body style="text-align: right"><div id="e" style="text-align: var(--none,)"><span id="c">x</span></div>`, "right"},
-		{"no parent style", `<html id="e" style="text-align: var(--none,)"><body id="c">`, "start"},
+		// The initial value, start, which a Style holds by holding nothing.
+		{"no parent style", `<html id="e" style="text-align: var(--none,)"><body id="c">`, ""},
 		{"keyword before an empty fallback", `<div id="e" style="text-align: center var(--none,)"><span id="c">x</span></div>`, "center"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			styles := cascadeHTML(t, c.src, nil)
+			wantProperty(t, styleByID(t, styles, "e"), "text-align", c.want)
 			// The computed value is what descendants inherit.
-			for _, id := range []string{"e", "c"} {
-				if got := computedOrInitial(styleByID(t, styles, id), "text-align"); got != c.want {
-					t.Errorf("text-align of #%s = %q, want %q", id, got, c.want)
-				}
-			}
+			wantProperty(t, styleByID(t, styles, "c"), "text-align", c.want)
 		})
 	}
 }

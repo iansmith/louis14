@@ -373,3 +373,76 @@ func TestAnimatedCustomPropertyIsRead(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) { checkAnimatedVar(t, tc) })
 	}
 }
+
+// Values put side by side by a substitution stay separate tokens for the
+// parser of the property, while a custom property shows the comment put
+// between them (StyleCascade::TokenSequence, core/css/resolver/
+// style_cascade.cc:1070-1199 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestAdjacentSubstitutionsInPropertyValues(t *testing.T) {
+	const vars = `#t{--a:1px; --b:2px; --c:red; --n:3; --h:120; --s:100%; --l:50%; --joined:var(--a)var(--b)} `
+	checkCascadeCases(t, []cascadeCase{
+		{"border", vars + `#t{border:var(--a)solid var(--c)}`, "border-left-width", "1px"},
+		{"margin", vars + `#t{margin:var(--a)var(--b)}`, "margin-right", "2px"},
+		{"gap", vars + `#t{gap:var(--a)var(--b)}`, "column-gap", "2px"},
+		{"a longhand", vars + `#t{color:hsl(var(--h)var(--s)var(--l))}`, "color", "hsl(120 100% 50%)"},
+		{"through a custom property", vars + `#t{margin:var(--joined)}`, "margin-right", "2px"},
+		{"the custom property itself", vars, "--joined", "1px/**/2px"},
+		{"a number and a unit do not make a length", vars + `#t{outline:solid; outline-width:var(--n)px}`, "outline-width", initialValue(t, "outline-width")},
+	})
+}
+
+// A var() in a string is text, and url(var(--x)) is a bad-url token, which no
+// property takes (CSSTokenizer::ConsumeUrlToken, core/css/parser/
+// css_tokenizer.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestVarInStringsAndURLs(t *testing.T) {
+	checkCascadeCases(t, []cascadeCase{
+		{"a quoted url in a shorthand", `#t{background:url("var(--u)") red}`, "background-color", "red"},
+		{"its image", `#t{background:url("var(--u)") red}`, "background-image", `url("var(--u)")`},
+		{"beside a var()", `#t{--c:red; background:url("var(--u)") var(--c)}`, "background-color", "red"},
+		{"its image beside a var()", `#t{--c:red; background:url("var(--u)") var(--c)}`, "background-image", `url("var(--u)")`},
+		{"a longhand", `#t{background-image:url("var(--u)")}`, "background-image", `url("var(--u)")`},
+		{"a family name", `#t{font:12px "var(--x)"}`, "font-size", "12px"},
+		{"a family name from a custom property", `#t{--f:12px "var(--x)"; font:var(--f)}`, "font-size", "12px"},
+		{"a bad url in a shorthand", `#t{--u:x.png; background:blue; background:url(var(--u)) red}`, "background-color", "blue"},
+		{"a bad url in a longhand", `#t{--u:x.png; background-image:none; background-image:url(var(--u))}`, "background-image", "none"},
+		{"a bad url beside a var()", `#t{--u:x.png; --c:red; background:blue; background:url(var(--u)) var(--c)}`, "background-color", "blue"},
+	})
+	// Such a shorthand is not pending, or no longer once substituted.
+	styles := cascadeHTML(t, `<div id="t" style='font:12px "var(--x)"; list-style:url("var(--u)") inside; --f:12px "env(x)"'><p id="c" style="font:var(--f)"></p></div>`, nil)
+	for _, id := range []string{"t", "c"} {
+		assertNoPendingSubstitution(t, "#"+id, styleByID(t, styles, id))
+	}
+}
+
+// A CSS-wide keyword in a keyframe, declared or given by a substitution, is
+// the one of the animation origin: only `revert-layer` is the value from
+// before the animation (StyleCascade::Resolve through
+// CSSInterpolationEnvironment::Resolve,
+// core/animation/css_interpolation_environment.cc:14-25 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestKeyframeCSSWideKeywords(t *testing.T) {
+	const parent, decls = "color: green; --z: parent", "color: red; opacity: 0.25; margin-left: 4px; --z: own; --a: var(--b); --b: var(--a); --fs: 12px; font: italic 700 9px Q"
+	for _, tc := range []animatedVarCase{
+		{name: "initial", frame: "opacity: initial; margin-left: initial; --z: initial",
+			want: map[string]string{"opacity": initialValue(t, "opacity"), "margin-left": initialValue(t, "margin-left"), "--z": ""}},
+		{name: "unset", frame: "color: unset; margin-left: unset; --z: unset",
+			want: map[string]string{"color": "green", "margin-left": initialValue(t, "margin-left"), "--z": "parent"}},
+		{name: "inherit", frame: "color: inherit; --z: inherit",
+			want: map[string]string{"color": "green", "--z": "parent"}},
+		{name: "revert", frame: "color: revert; margin-left: revert; --z: revert",
+			want: map[string]string{"color": "green", "margin-left": initialValue(t, "margin-left"), "--z": "parent"}},
+		{name: "revert-layer", frame: "color: revert-layer; margin-left: revert-layer; --z: revert-layer",
+			want: map[string]string{"color": "red", "margin-left": "4px", "--z": "own"}},
+		{name: "invalid at computed-value time", frame: "color: var(--nope); margin-left: var(--nope); --z: var(--nope)",
+			want: map[string]string{"color": "green", "margin-left": initialValue(t, "margin-left"), "--z": "parent"}},
+		{name: "a cycle", frame: "color: var(--a); opacity: var(--a)",
+			want: map[string]string{"color": "green", "opacity": initialValue(t, "opacity")}},
+		{name: "a longhand the shorthand omits", frame: "font: var(--fs)/3 serif",
+			want: map[string]string{"font-style": "normal", "font-weight": "normal", "font-size": "12px"}},
+		{name: "an invalid shorthand", frame: "margin: var(--nope)",
+			want: map[string]string{"margin-left": initialValue(t, "margin-left")}},
+	} {
+		tc.parent, tc.decls = parent, decls
+		t.Run(tc.name, func(t *testing.T) { checkAnimatedVar(t, tc) })
+	}
+}
