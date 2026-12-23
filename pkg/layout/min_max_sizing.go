@@ -67,14 +67,6 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 	// against (min_max_sizes_func(kContent)).
 	content := result
 
-	// Apply fit-content(<length-percentage>) as the inline-size when set.
-	// CSS Sizing 3 §5.1.5: used size = min(max-content, max(min-content, resolved-arg)).
-	// Cyclic-percentage arguments (where the % would reference the element's own
-	// not-yet-known size) are treated per intrinsic-contribution rules:
-	//   • min-content contribution: treat % as 0  → result = content min-content
-	//   • max-content contribution: treat % as ∞  → result = content max-content
-	// In both cases the raw content {MinContent, MaxContent} is correct — no
-	// clamping is applied. Only non-percentage lengths are clamped.
 	// A min-content or max-content main length is that content size for
 	// both contributions (the keyword cases of
 	// ResolveInlineLengthInternal, length_utils.cc:117-147 @
@@ -86,6 +78,14 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 	case "max-content":
 		result.MinContent = result.MaxContent
 	default:
+		// Apply fit-content(<length-percentage>) as the inline-size when set.
+		// CSS Sizing 3 §5.1.5: used size = min(max-content, max(min-content, resolved-arg)).
+		// Cyclic-percentage arguments (where the % would reference the element's own
+		// not-yet-known size) are treated per intrinsic-contribution rules:
+		//   • min-content contribution: treat % as 0  → result = content min-content
+		//   • max-content contribution: treat % as ∞  → result = content max-content
+		// In both cases the raw content {MinContent, MaxContent} is correct — no
+		// clamping is applied. Only non-percentage lengths are clamped.
 		if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
 			// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
 			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
@@ -197,8 +197,8 @@ func applyMinMaxInlineSizes(node *LayoutInputNode, wdm WritingDirectionMode, spa
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the available inline-size
 // indefinite, as in an intrinsic contribution. A table never shrinks below
 // its min-intrinsic size, its content min-content (:793-796). Not ported
-// here: the aspect-ratio transfer (louis14 applies it in
-// computeMinMaxSizesImpl), LOU-827.
+// here: the aspect-ratio transfer (louis14 transfers it into the content
+// sizes, transferAspectRatioSizes), LOU-827.
 func computeMinMaxInlineSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, minProp, maxProp string, content func() MinMaxSizes, mode fitContentMode, isTable bool) MinMaxSizes {
 	minSize, ok := resolveIntrinsicInlineLength(style, minProp, content, mode, true)
 	if !ok {
@@ -1107,21 +1107,19 @@ func resolveFlexBasisForIntrinsic(
 	if fbv.IsPercent {
 		return 0, true
 	}
-	if fbv.IsCalc {
-		if resolved, ok := childStyle.EvalMathWithBase(fbv.CalcExpr, 0); ok {
-			if resolved < 0 {
-				resolved = 0
-			}
-			return resolved, false
-		}
-		return 0, true
-	}
-
 	basis := fbv.Length
-	if basis < 0 {
-		basis = 0
+	if fbv.IsCalc {
+		resolved, ok := childStyle.EvalMathWithBase(fbv.CalcExpr, 0)
+		if !ok {
+			return 0, true
+		}
+		basis = resolved
 	}
-	return basis, false
+	// A length basis is a size under box-sizing, as a width is: the flex
+	// base size is content-box, floored at zero
+	// (ResolveInlineLengthInternal, length_utils.cc:104-107 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	return applyBoxSizingInline(childStyle, childGeom, basis), false
 }
 
 // measureBlockMinMax computes min/max content sizes for a node with
