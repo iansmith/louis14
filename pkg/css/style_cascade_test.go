@@ -525,6 +525,39 @@ func TestBorderRadiusCascade(t *testing.T) {
 	}
 }
 
+// border-radius animates by its corners, however many values each keyframe
+// gives it and whether they have var(). Halfway through each animation.
+func TestBorderRadiusKeyframes(t *testing.T) {
+	const vars = `#t{--w:10px; --z:0px; animation:k 2s -1s linear paused} `
+	for _, tc := range []struct {
+		name, css string
+		want      [4]float64
+	}{
+		{"one value to one value", vars + `@keyframes k{from{border-radius:0px} to{border-radius:10px}}`, [4]float64{5, 5, 5, 5}},
+		{"one value to var()", vars + `@keyframes k{from{border-radius:0px} to{border-radius:var(--w)}}`, [4]float64{5, 5, 5, 5}},
+		{"var() to one value", vars + `@keyframes k{from{border-radius:var(--w)} to{border-radius:0px}}`, [4]float64{5, 5, 5, 5}},
+		{"var() to var()", vars + `@keyframes k{from{border-radius:var(--z)} to{border-radius:var(--w)}}`, [4]float64{5, 5, 5, 5}},
+		{"one value to several", vars + `@keyframes k{from{border-radius:0px} to{border-radius:10px 20px}}`, [4]float64{5, 10, 5, 10}},
+		{"several with var() to one value", vars + `@keyframes k{from{border-radius:var(--w) 20px} to{border-radius:0px}}`, [4]float64{5, 10, 5, 10}},
+		{"one value to a corner", vars + `@keyframes k{from{border-radius:4px} to{border-top-left-radius:10px}}`, [4]float64{7, 2, 2, 2}},
+		{"from one value", vars + `#t{border-radius:4px} @keyframes k{to{border-radius:10px}}`, [4]float64{7, 7, 7, 7}},
+		{"from one value to var()", vars + `#t{border-radius:4px} @keyframes k{to{border-radius:var(--w)}}`, [4]float64{7, 7, 7, 7}},
+		{"from several values", vars + `#t{border-radius:4px 2px} @keyframes k{to{border-radius:10px}}`, [4]float64{7, 6, 7, 6}},
+		{"from corners to var()", vars + `#t{border-top-left-radius:4px; border-bottom-right-radius:2px} @keyframes k{to{border-radius:var(--w)}}`, [4]float64{7, 5, 6, 5}},
+		{"over several values", vars + `#t{border-radius:3px 2px} @keyframes k{from{border-radius:0px} to{border-radius:10px}}`, [4]float64{5, 5, 5, 5}},
+		{"under an important value", vars + `#t{border-radius:3px!important} @keyframes k{from{border-radius:0px} to{border-radius:var(--w)}}`, [4]float64{3, 3, 3, 3}},
+		{"under important values", vars + `#t{border-radius:3px 2px!important} @keyframes k{from{border-radius:0px} to{border-radius:10px}}`, [4]float64{3, 2, 3, 2}},
+		{"under an important corner", vars + `#t{border-top-left-radius:3px!important} @keyframes k{from{border-radius:0px} to{border-radius:var(--w)}}`, [4]float64{3, 5, 5, 5}},
+		{"under four important corners", vars + `#t{border-top-left-radius:3px!important; border-top-right-radius:3px!important; border-bottom-right-radius:3px!important; border-bottom-left-radius:3px!important} @keyframes k{from{border-radius:0px} to{border-radius:var(--w)}}`, [4]float64{3, 3, 3, 3}},
+		{"in two rules of one offset", vars + `@keyframes k{from{border-radius:0px} to{border-top-left-radius:20px} to{border-radius:10px}}`, [4]float64{5, 5, 5, 5}},
+	} {
+		styles := cascadeHTML(t, `<style>`+tc.css+`</style><div id="p"><div id="t">a</div></div>`, nil)
+		if got := cornerRadii(t, styles); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
 // The radius halfway from 10px to 20px, by the shorthand's transition or a
 // corner's.
 func TestBorderRadiusTransition(t *testing.T) {
@@ -536,6 +569,7 @@ func TestBorderRadiusTransition(t *testing.T) {
 		{"the shorthand", `border-radius:10px`, `border-radius:20px`, "border-radius", [4]float64{15, 15, 15, 15}},
 		{"the shorthand from var()", `--r:10px; border-radius:var(--r)`, `--r:20px; border-radius:var(--r)`, "border-radius", [4]float64{15, 15, 15, 15}},
 		{"all", `border-radius:10px`, `border-radius:20px`, "all", [4]float64{15, 15, 15, 15}},
+		{"the shorthand to var()", `border-radius:10px`, `--r:20px; border-radius:var(--r)`, "border-radius", [4]float64{15, 15, 15, 15}},
 		{"a corner", corners, strings.ReplaceAll(corners, "10px", "20px"), "border-top-left-radius", [4]float64{15, 20, 20, 20}},
 	} {
 		f := newTransitionFixture(t, `<style>#t.a{`+tc.before+`} #t.b{`+tc.after+`; transition-property:`+tc.property+`; transition-timing-function:steps(2, start)}</style><div id="t" class="a">a</div>`)

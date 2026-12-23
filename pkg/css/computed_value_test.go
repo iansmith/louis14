@@ -1,0 +1,280 @@
+package css
+
+import (
+	"fmt"
+	"slices"
+	"strings"
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// computedValueCase is a style sheet for computedValueBody, an element of it
+// (#g, #p, #t, #c, #a, or "b" for #t::before) with a property, and the value
+// that Chrome 158 computes for it.
+type computedValueCase struct {
+	css, target, want string
+}
+
+// #t goes from class t to class "t on" when the sheet has a rule for .on.
+const computedValueBody = `<style>* {border-style: solid; outline-style: solid} #t::before {content: "x"}</style>
+	<div id="g"><div id="p"><div id="t" class="t" data-l="6" data-n="2">a<div id="c">b</div><a id="a" href="http://unvisited.invalid/">l</a></div></div></div>`
+
+func checkComputedValues(t *testing.T, cases []computedValueCase) {
+	t.Helper()
+	for _, tc := range cases {
+		doc, err := html.Parse(`<!DOCTYPE html>` + strings.Replace(computedValueBody, `</style>`, `</style><style>`+tc.css+`</style>`, 1))
+		if err != nil {
+			t.Fatalf("html.Parse: %v", err)
+		}
+		f := &transitionFixture{t: t, doc: doc, target: doc.Root.ElementByID("t")}
+		styles := f.recalc()
+		if strings.Contains(tc.css, ".on") {
+			f.target.Attributes["class"] = "t on"
+			styles = f.recalc()
+		}
+		id, property, _ := strings.Cut(tc.target, " ")
+		style := styles[doc.Root.ElementByID(id)]
+		if id == "b" {
+			style = ComputePseudoElementStyle(f.target, "before", ParseDocumentStylesheets(doc), 800, 600, styles[f.target])
+		}
+		if got := computedValue(style, property); got != tc.want {
+			t.Errorf("%s: %s = %q, want %q", tc.css, tc.target, got, tc.want)
+		}
+	}
+}
+
+// computedValue is style's value of property as getComputedStyle writes it, a
+// colour as rgba() and an absent value as the initial one.
+func computedValue(style *Style, property string) string {
+	if corner := slices.Index(borderRadiusLonghands, property); corner >= 0 {
+		return fmt.Sprintf("%gpx", style.GetBorderRadiiResolved(100, 100)[corner].Rx)
+	}
+	switch property {
+	case "border-top-width":
+		return fmt.Sprintf("%gpx", style.GetBorderWidth().Top)
+	case "border-left-width":
+		return fmt.Sprintf("%gpx", style.GetBorderWidth().Left)
+	case "flex-grow":
+		return fmt.Sprint(style.GetFlexGrow())
+	case "flex-shrink":
+		return fmt.Sprint(style.GetFlexShrink())
+	}
+	value, ok := style.Get(property)
+	switch {
+	case strings.HasPrefix(property, "--"):
+		return value
+	case strings.HasSuffix(property, "-color"):
+		if !ok {
+			value = "currentcolor"
+		}
+		if c, ok := ParseColorWithCurrentColor(value, style.GetColor()); ok {
+			return fmt.Sprintf("rgba(%d,%d,%d,%g)", c.R, c.G, c.B, c.A)
+		}
+		return value
+	case !ok:
+		return map[string]string{
+			"margin-left": "0px", "margin-top": "0px", "padding-left": "0px", "padding-top": "0px", "padding-bottom": "0px",
+			"left": "auto", "top": "auto", "z-index": "auto", "text-underline-offset": "auto", "column-gap": "normal", "line-height": "normal",
+			"font-size": "16px", "outline-width": "3px", "overflow-x": "visible", "overflow-y": "visible",
+			"border-top-style": "none", "border-left-style": "none",
+		}[property]
+	case property == "order" || property == "z-index" || value == "0":
+		return value
+	}
+	if length, ok := style.GetLength(property); ok {
+		return fmt.Sprintf("%gpx", length)
+	}
+	return value
+}
+
+// A substituted value that the property does not take is invalid at
+// computed-value time, for every longhand of a shorthand, and a component
+// keeps its place among the others.
+func TestSubstitutedValuesAreChecked(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{border-width:2px 8px calc(0 + 1em)}`, "t border-top-width", "3px"},
+		{`#t{--x:2px 8px calc(0 + 1em);border-width:var(--x)}`, "t border-top-width", "3px"},
+		{`#t{padding-block:1px 2px 3px}`, "t padding-bottom", "0px"},
+		{`#t{--x:1px 2px 3px;padding-block:var(--x)}`, "t padding-bottom", "0px"},
+		{`#t{--x:1px 2px 3px;margin-inline:var(--x)}`, "t margin-left", "0px"},
+		{`#t{--x:1px 2px 3px;inset-inline:var(--x)}`, "t left", "auto"},
+		{`#t{--x:red;font-size:var(--x)}`, "t font-size", "16px"},
+		{`a{flex:auto 2 3}`, "a flex-shrink", "3"},
+		{`a{flex:3px 2}`, "a flex-shrink", "1"},
+		{`a{flex:2 3px 4}`, "a flex-grow", "0"},
+		{`a{flex:2 3 4}`, "a flex-shrink", "1"},
+		{`a{flex:1px 2px 3px 1 4px}`, "a flex-grow", "0"},
+		{`a{--a:1px 2px 3px;flex:var(--a) 1 4px}`, "a flex-grow", "0"},
+		{`#t{--x:5px;text-decoration-color:var(--x)}`, "t text-decoration-color", "rgba(0,0,0,1)"},
+		{`#t{--x:5px;outline-color:var(--x)}`, "t outline-color", "rgba(0,0,0,1)"},
+		{`#g{--l3:5px} #p{--c2:var(--l2, var(--c2,));--l2:var(--l3)} #t{text-decoration-color:var(--c2)}`, "t text-decoration-color", "rgba(0,0,0,1)"},
+		{`#g{text-underline-offset:1px} #t{--l:block 1em;text-underline-offset:var(--l)}`, "t text-underline-offset", "1px"},
+		{`#g{--l:block 1em} *{text-underline-offset:var(--l)}`, "t text-underline-offset", "auto"},
+		{`#t{--c1:#00f; overflow:var(--c1)}`, "t overflow-y", "visible"},
+		{`#t{--c1:solid; overflow:var(--c1)}`, "t overflow-y", "visible"},
+		{`#c{--l3:1px;--l2:3px; --l1:0px; border-left:calc(var(--l1, 5px) + var(--l3)) solid var(--l2)}`, "c border-left-width", "0px"},
+		{`#t{--l3:0px; border-left:var(--l3) solid var(--l3, #00f)}`, "t border-left-style", "none"},
+		{`@layer a{#t::before{border-left-color:var(--no); border:calc(0 + 5px) dotted rgba(0, 0, 0, 0.5)}}`, "b border-left-color", "rgba(0,0,0,1)"},
+		{`#a{--c2:currentcolor; border-width:1px 1px 1px var(--c2)}`, "a border-left-width", "3px"},
+		{`#g{--n1:0; --k1:solid} #t::before{flex:1 var(--n1) var(--k1, inherit)}`, "b flex-shrink", "1"},
+		{`@layer a{*{border-left:var(--l1) solid rgb(1, 2, 3)}} #p{--l1:env(nope); --l1:attr(data-n type(<number>), 2)}`, "t border-left-color", "rgba(0,0,0,1)"},
+		{`*{border-left:var(--l1) solid rgb(1, 2, 3)} #p{--l1:2}`, "t border-left-width", "0px"},
+		{`#p{--a:rgb(1, 2, 3);padding-block:var(--a)}`, "p padding-top", "0px"},
+		{`#g{--l2:none 1em} div{border-top-width:var(--l2, 2px)}`, "p border-top-width", "3px"},
+		{`#t{--a:2px;outline:3px solid var(--a)}`, "t outline-width", "3px"},
+		{`#t{--a:lime;line-height:calc(var(--a) * 2)}`, "t line-height", "normal"},
+		{`#t{--a:rgb(1, 2, 3);padding:var(--a)}`, "t padding-top", "0px"},
+		{`#t{--a:rgb(1, 2, 3);margin:var(--a)}`, "t margin-top", "0px"},
+		{`#p{--k:clip} #t{border-style:var(--k)}`, "t border-top-style", "none"},
+		{`#p{--k:auto} #t{border:3px solid;border-top-style:var(--k);border-left:3px var(--k);outline:3px var(--k)}`, "t border-top-style", "none"},
+	})
+}
+
+// attr() is substituted with its fallback in a longhand, a shorthand and a
+// keyframe, and is invalid without a value; a fallback that is not used is
+// not looked into. A number is no length.
+func TestAttrFallbacks(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{padding:0px attr(data-no px, attr(data-no px, attr(data-l px, 4px))) 1em}`, "t padding-left", "0px"},
+		{`@keyframes k{50%{padding:0px attr(data-no px, attr(data-no px, 4px)) 1em}} #t{animation:k 4s -3s linear paused}`, "t padding-left", "0px"},
+		{`@keyframes k{50%{padding:0px attr(data-no px, 4px) 1em}} #t{animation:k 4s -3s linear paused}`, "t padding-left", "2px"},
+		{`@keyframes k{50%{padding-left:attr(data-no px, attr(data-no px, 4px))}} #t{animation:k 4s -3s linear paused}`, "t padding-left", "0px"},
+		{`#t{padding-left:attr(data-no px, attr(data-no px, 4px))}`, "t padding-left", "0px"},
+		{`#t{--l3:attr(data-no px, var(--l1));gap:8px attr(data-no px, var(--l3,))}`, "t column-gap", "normal"},
+		{`#t{padding-left:attr(data-n px, var(--nope))}`, "t padding-left", "2px"},
+		{`#t{text-underline-offset:var(--l2, attr(data-n type(<number>), 2));row-gap:var(--l2, attr(data-n type(<number>), 2))}`, "t text-underline-offset", "auto"},
+		{`#t{text-underline-offset:var(--l2, 2);row-gap:var(--l2, 2)}`, "t text-underline-offset", "auto"},
+		{`#t{text-underline-offset:attr(data-n type(<number>), 2);row-gap:attr(data-n type(<number>), 2)}`, "t text-underline-offset", "auto"},
+		{`#t{text-underline-offset:attr(data-n type(<length>), 2);row-gap:attr(data-no px, 2)}`, "t text-underline-offset", "auto"},
+		{`div{border-top-width:var(--l2, attr(data-n type(<number>), 2))}`, "p border-top-width", "3px"},
+		{`div{border-top-width:attr(data-n type(<number>), 2)}`, "p border-top-width", "3px"},
+		{`#a,#t{ top:attr(data-l px);}`, "a top", "auto"},
+		{`#t{margin-left:5px} #t{ margin-left:attr(data-zz px)}`, "t margin-left", "0px"},
+	})
+}
+
+// What a keyframe interpolates from and to: calc() numbers, inherited values
+// and font sizes, the initial value of a property the element does not set, an
+// integer property's rounding, the physical longhand of a logical one, and the
+// declaration that wins in the cascade.
+func TestKeyframeValues(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`@keyframes k{to{margin:0;margin-inline:5px}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "2.5px"},
+		{`@keyframes k{to{margin-left:1px;margin-inline-start:5px}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "2.5px"},
+		{`@keyframes k{to{margin:var(--z,1px);margin-inline:var(--z,5px)}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "2.5px"},
+		{`@keyframes k{from{margin:0;margin-inline-start:5px} to{margin:1px}} #t{animation:k 4s 0s linear paused}`, "t margin-left", "5px"},
+		{`#t{margin-inline-start:revert !important} @keyframes k{to{margin-left:3px}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "0px"},
+		{`#t{margin-left:unset !important} @keyframes k{to{margin-inline-start:3px}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "0px"},
+		{`@keyframes k{to{border:7px solid lime}} #t::before{animation:k 4s -2s linear paused}`, "b border-top-width", "5px"},
+		{`#p{--l2:1px} @keyframes k{to{inset:var(--l2) 0 calc(5px + 0)}} #t{animation:k 4s -3s linear paused}`, "t left", "auto"},
+		{`@keyframes k{from{padding:13px 2px; padding-block:0px} to{color:red}} #p{animation:k 4s -2s linear paused}`, "p padding-top", "0px"},
+		{`@keyframes k{from{padding:var(--l3) 2px; padding-block:0px} to{color:red}} #p{--l3:13px;animation:k 4s -2s linear paused}`, "p padding-top", "0px"},
+		{`@keyframes k{from{margin-left:8px; margin-inline:0} to{color:red}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "0px"},
+		{`div{all:inherit} @keyframes k{to{border-width:5px 1px 2px}} #t{animation:k 4s -2s linear paused}`, "t border-left-width", "2px"},
+		{`div{all:inherit} @keyframes k{to{border-width:var(--l3) 1px 2px}} #t{--l3:5px;animation:k 4s -2s linear paused}`, "t border-left-width", "2px"},
+		{`div{all:inherit} @keyframes k{to{border-width:var(--l3, inherit) 1px 2px}} #t{animation:k 4s -2s linear paused}`, "c border-left-width", "3px"},
+		{`@keyframes k{from{margin-inline:0} to{margin-left:8px}} #t{animation:k 4s -2s linear paused}`, "t margin-left", "4px"},
+		{`@keyframes k{from{margin-inline:4px} to{margin-left:var(--a)}} #t{--a:8px;margin-inline:2px;animation:k 4s -2s linear paused}`, "t margin-left", "6px"},
+		{`#g{font-size:10px} #p{padding:1px} @keyframes k{to{padding:2em}} #p{animation:k 4s -2s linear paused}`, "p padding-top", "10.5px"},
+		{`#g{font-size:10px;--a:2em} #p{padding:1px} @keyframes k{to{padding:var(--a)}} #p{animation:k 4s -2s linear paused}`, "p padding-top", "10.5px"},
+		{`#g{font-size:10px} @keyframes k{to{padding:2em}} #p{animation:k 4s -2s linear paused}`, "p padding-top", "10px"},
+		{`#g{font-size:0} #p{padding:1px} @keyframes k{to{padding:2em}} #p{animation:k 4s -2s linear paused}`, "p padding-top", "0.5px"},
+		{`#g{color:rgb(0,0,200)} @keyframes k{to{color:rgb(200,0,0)}} #p{animation:k 4s -2s linear paused}`, "p text-decoration-color", "rgba(100,0,100,1)"},
+		{`#g{letter-spacing:3px} @keyframes k{to{letter-spacing:5px}} #p{animation:k 4s -1s linear paused}`, "p letter-spacing", "3.5px"},
+		{`#g{word-spacing:3px} @keyframes k{to{word-spacing:5px}} #p{animation:k 4s -1s linear paused}`, "p word-spacing", "3.5px"},
+		{`#g{text-indent:3px} @keyframes k{to{text-indent:7px}} #p{animation:k 4s -1s linear paused}`, "p text-indent", "4px"},
+		{`#g{line-height:3px} @keyframes k{to{line-height:7px}} #p{animation:k 4s -1s linear paused}`, "p line-height", "4px"},
+		{`#g{font-size:10px} @keyframes k{to{font-size:20px}} #p{animation:k 4s -1s linear paused}`, "p font-size", "12.5px"},
+		{`#g{font-size:10px} @keyframes k{to{font-size:2em}} #p{animation:k 4s -1s linear paused}`, "p font-size", "12.5px"},
+		{`#g{font-size:10px} @keyframes k{from{margin-top:1em} to{margin-top:2em}} #p{animation:k 4s -2s linear paused}`, "p margin-top", "15px"},
+		{`@keyframes k{to{ flex:calc(1 * 2) 0.5 3px;}} #t{animation:k 4s -2s linear paused}`, "t flex-grow", "1"},
+		{`@keyframes k{to{ flex-grow:calc(1 * 2)}} #t{animation:k 4s -2s linear paused}`, "t flex-grow", "1"},
+		{`@keyframes k{to{ flex-grow:calc(var(--n) * 2)}} #t{--n:1;animation:k 4s -2s linear paused}`, "t flex-grow", "1"},
+		{`@keyframes k{from{order:1;z-index:1}} #t{animation:k 4s -2s linear paused}`, "t z-index", "auto"},
+		{`@keyframes k{from{order:-1;z-index:-1} to{z-index:-2;order:-2}} #t{animation:k 4s -2s linear paused}`, "t order", "-1"},
+		{`@keyframes k{from{order:1;z-index:1} to{z-index:10;order:10}} #t{animation:k 4s -1s linear paused}`, "t order", "3"},
+		{`#t{order:1;transition:order 100s steps(2,start)} #t.on{order:4}`, "t order", "3"},
+		{`@keyframes k{from{flex-grow:calc(1 * 2);flex-shrink:calc(4);opacity:calc(.5)}} #t{animation:k 4s -2s linear paused}`, "t flex-grow", "1"},
+	})
+}
+
+// A custom property that an animation sets is read by the declarations below
+// the animation, not by the ones it replaces, flips at the midpoint, and in a
+// cycle is as unset.
+func TestKeyframesAndCustomProperties(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{--l1:3px} #t::before{--l2:var(--l1, unset)} @keyframes k{from{--l1:1px}} #t{animation:k 4s -2s linear paused}`, "b --l2", "3px"},
+		{`#t{--l2:1px;border-radius:var(--l2)} @keyframes k{to{border-top-right-radius:1px;--l2:5px}} #t{animation:k 4s -3s linear paused}`, "t border-top-left-radius", "5px"},
+		{`#t{--l1:3px} #t::before{--l2:var(--l1, unset)} @keyframes k{from{--l1:var(--l2)}} #t::before{animation:k 4s -2s linear paused}`, "b --l1", "3px"},
+		{`#t{--l1:3px} #t::before{--l2:var(--l1, 7px)} @keyframes k{from{--l1:var(--l2)}} #t::before{animation:k 4s -2s linear paused}`, "b --l1", "3px"},
+		{`#t{--l1:3px;animation:k 4s -2s linear paused} #t::before{--l2:var(--l1, unset)} #t::before{animation:inherit} @keyframes k{from{--l1:var(--l2)}}`, "b --l1", "3px"},
+		{`#t{left:var(--k1)} @keyframes k{from{left:4px} to{--k1:8px}} #t{animation:k 4s -3s linear paused}`, "t left", "auto"},
+		{`#t{overflow:var(--k1)} @keyframes k{from{overflow:auto} to{--k1:hidden}} #t{animation:k 4s -3s linear paused}`, "t overflow-x", "visible"},
+		{`#t{margin:var(--k1)} @keyframes k{from{margin-left:4px} to{--k1:8px}} #t{animation:k 4s -3s linear paused}`, "t margin-left", "1px"},
+		{`#g{text-underline-offset:1px} #t{--l:2px;text-underline-offset:var(--l)} @keyframes k{to{--l:block 1em}} #t{animation:k 4s -2s linear paused}`, "t text-underline-offset", "1px"},
+		{`#g{text-underline-offset:1px} @keyframes k{from,to{text-underline-offset:var(--l)}} #t{--l:block 1em;animation:k 4s -2s linear paused}`, "t text-underline-offset", "1px"},
+		{`#g{--l:1px;--k1:block} *{text-underline-offset:var(--l)} @keyframes k{to{--l:var(--k1) 1em}} #t{animation:k 4s -2s linear paused}`, "t text-underline-offset", "1px"},
+		{`#p{--l1:P} @keyframes k{to{--l1:var(--l1)}} #t{animation:k 4s -1s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} @keyframes k{to{--l1:var(--l1)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} @keyframes k{from,to{--l1:var(--l1)}} #t{animation:k 4s -1s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} @keyframes k{from{--l1:F} to{--l1:var(--l1)}} #t{animation:k 4s -1s linear paused}`, "t --l1", "F"},
+		{`#p{--l1:P} @keyframes k{from{--l1:var(--l1)} to{--l1:F}} #t{animation:k 4s -3s linear paused}`, "t --l1", "F"},
+		{`#p{--l1:P} @keyframes k{from,to{--l1:var(--l1,FB)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} @keyframes k{to{--l1:var(--l2);--l2:var(--l1)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} #t{--l2:var(--l1)} @keyframes k{to{--l1:var(--l2)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} #t{--l1:T} @keyframes k{to{--l1:var(--l1)}} #t{animation:k 4s -1s linear paused}`, "t --l1", "T"},
+		{`#p{--l1:P} #t{--l1:T} @keyframes k{to{--l1:var(--l1)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} #t{--l1:T} @keyframes k{from{--l1:F} to{--l1:var(--l1)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} #t{--l1:T} @keyframes k{from{--l1:var(--l1)} to{--l1:F}} #t{animation:k 4s -3s linear paused}`, "t --l1", "F"},
+		{`#p{--l1:P} #t{--l1:T} @keyframes k{to{--l1:var(--l2);--l2:var(--l1)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} #t{--l1:T} #t{--l2:var(--l1)} @keyframes k{to{--l1:var(--l2)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+		{`#p{--l1:P} #t{--l1:T} #t{--l2:var(--l1)} @keyframes k{from,to{--l1:var(--l2)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+	})
+}
+
+// A border-radius and its corners win or lose against each other corner by
+// corner, however the shorthand is written, inherited, reverted or animated.
+func TestBorderRadiusAndItsCorners(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{border-radius:3px solid red}`, "t border-top-left-radius", "0px"},
+		{`#t{border-radius:3px / 2px / 1px}`, "t border-top-left-radius", "0px"},
+		{`#t{border-radius:calc(0 + 3px)}`, "t border-top-left-radius", "0px"},
+		{`#t{--l2:1px;border-radius:var(--l2)} @keyframes k{from{border-top-left-radius:5px}} #t{animation:k 4s -2s linear paused}`, "t border-top-left-radius", "3px"},
+		{`#g{--l1:13px} #t{all:inherit} @keyframes k{from{border-top-left-radius:var(--l1)} to{margin:var(--s1)}} #t{animation:k 4s -3s linear paused}`, "t border-top-left-radius", "3.25px"},
+		{`#p{--s1:3px solid red} #t{border-radius:var(--s1, 3px)}`, "t border-top-left-radius", "0px"},
+		{`@keyframes k{from{border-top-left-radius:2em} to{border-radius:8px}} #t{animation:k 4s -2s linear paused}`, "t border-top-right-radius", "4px"},
+		{`@keyframes k{from{border-top-left-radius:3px} to{border-radius:var(--a); border-radius:0}} #p{--a:8px;animation:k 4s -1s linear paused}`, "p border-top-left-radius", "2.25px"},
+		{`@keyframes k{from{border-top-left-radius:3px} to{border-radius:8px; border-radius:0}} #p{--a:8px;animation:k 4s -1s linear paused}`, "p border-top-left-radius", "2.25px"},
+		{`#t{--l2:2px} div{border-radius:var(--l2)} #c{all:inherit}`, "c border-top-left-radius", "2px"},
+		{`#t{border-radius:2px} #c{all:inherit}`, "c border-top-left-radius", "2px"},
+		{`#t{border-radius:2px} #c{border-radius:4px 5px;all:inherit}`, "c border-top-left-radius", "2px"},
+		{`#t{border-radius:1em; border-bottom-right-radius:attr(data-l px, 4px)}`, "t border-top-left-radius", "16px"},
+		{`#t{border-radius:1em; border-bottom-right-radius:4px}`, "t border-top-left-radius", "16px"},
+		{`#t{--a:4px;border-radius:1em; border-bottom-right-radius:var(--a)}`, "t border-top-left-radius", "16px"},
+		{`#t{border-radius:1em; border-bottom-right-radius:var(--no)}`, "t border-bottom-right-radius", "0px"},
+		{`#t{border-radius:2px} #c{border-radius:inherit}`, "c border-top-left-radius", "2px"},
+		{`#t{--a:2px;border-radius:var(--a)} #c{border-radius:inherit}`, "c border-top-left-radius", "2px"},
+		{`#t{border-radius:2px} #c{border-top-left-radius:inherit}`, "c border-top-left-radius", "2px"},
+		{`div{border-radius:3px;} @keyframes k{from{ border-bottom-right-radius:2px}} #t{animation:k 4s -2s linear paused}`, "t border-top-left-radius", "3px"},
+		{`div{border-radius:3px;} @keyframes k{from{ border-bottom-right-radius:attr(data-n px, 2px)}} #t{animation:k 4s -2s linear paused}`, "t border-top-left-radius", "3px"},
+		{`#p{border-radius:8px;} #p{all:unset}`, "p border-top-left-radius", "0px"},
+		{`*{all:inherit;} #p{ border-radius:8px;}`, "t border-top-left-radius", "8px"},
+		{`#p{ border-radius:8px;} #p{all:unset !important} #t{border-radius:inherit}`, "p border-top-left-radius", "0px"},
+		{`#t{border-radius:5px;border-top-left-radius:0}`, "t border-top-left-radius", "0px"},
+		{`#t{border-radius:5px;border-top-left-radius:2px}`, "t border-top-right-radius", "5px"},
+		{`#t{border-radius:5px;border-top-left-radius:2px;border-radius:6px}`, "t border-top-left-radius", "6px"},
+		{`#t{border-top-left-radius:2px;border-radius:6px}`, "t border-top-left-radius", "6px"},
+		{`#t{border-radius:5px} #t{border-radius:inherit}`, "t border-top-left-radius", "0px"},
+		{`#t{border-radius:5px} #t{border-radius:initial}`, "t border-top-left-radius", "0px"},
+		{`#p{border-radius:5px} #t{border-radius:inherit;border-top-left-radius:1px}`, "t border-top-right-radius", "5px"},
+		{`@layer a{#t{border-radius:5px}} @layer b{#t{border-top-left-radius:1px;}} @layer c{#t{border-radius:revert-layer}}`, "t border-top-right-radius", "5px"},
+		{`#t{border-radius:5px} #t{all:unset}`, "t border-top-left-radius", "0px"},
+		{`#t{border-top-left-radius:2px !important;} div#t{border-radius:5px}`, "t border-top-right-radius", "5px"},
+		{`#t{border-radius:5px;border-top-left-radius:var(--no)}`, "t border-top-left-radius", "0px"},
+		{`#p{--l:3px} #t{border-radius:5px;border-top-left-radius:var(--l)}`, "t border-top-right-radius", "5px"},
+		{`@layer a{#t{border-radius:5px}} @layer b{#t{border-top-left-radius:1px;border-radius:var(--no,revert-layer)}}`, "t border-top-left-radius", "5px"},
+		{`#t{border-radius:5px;animation:k 4s -2s linear paused} @keyframes k{to{border-top-left-radius:1px}}`, "t border-top-left-radius", "3px"},
+		{`#t{border-radius:5px !important;border-top-left-radius:1px}`, "t border-top-left-radius", "5px"},
+	})
+}

@@ -214,11 +214,11 @@ func TestVarOfACustomPropertyWithAKeywordReadsItsInheritedValue(t *testing.T) {
 		"--y: var(--u, inherit); --x: var(--y, initial)",
 		"--y: var(--u, inherit); --z: var(--y); --x: var(--z, initial)",
 	} {
-		styles := cascadeHTML(t, `<div style="--y: green; --x: red; color: blue; border-top-style: dotted">
+		styles := cascadeHTML(t, `<div style="--y: green; --x: red; color: blue; border-top-color: red">
 			<p id="custom" style="`+own+`">a</p>
 			<p id="color" style="`+own+`; color: var(--x, initial)">a</p>
-			<p id="border" style="`+own+`; border-top-style: var(--x, inherit)">a</p></div>`, nil)
-		for id, prop := range map[string]string{"custom": "--x", "color": "color", "border": "border-top-style"} {
+			<p id="border" style="`+own+`; border-top-color: var(--x, inherit)">a</p></div>`, nil)
+		for id, prop := range map[string]string{"custom": "--x", "color": "color", "border": "border-top-color"} {
 			if got, _ := styleByID(t, styles, id).Get(prop); got != "green" {
 				t.Errorf("%s: %s = %q, want green, the inherited --y", own, prop, got)
 			}
