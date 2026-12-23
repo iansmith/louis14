@@ -82,6 +82,26 @@ func TestKeyframeMathLength_AgainstOtherForms(t *testing.T) {
 	}
 }
 
+// A length of 1000000px or more stays readable inside the expression.
+func TestKeyframeMathLength_LargeLengths(t *testing.T) {
+	cases := []struct {
+		from string
+		want float64 // half way to 10px, against 200px
+	}{
+		{"max(10%, 999999px)", 500004.5},
+		{"max(10%, 1000000px)", 500005},
+		{"min(100%, 9999999px)", 105},
+		{"max(10%, 100000em)", 800005}, // 1600000px at 16px
+	}
+	base := viewportBase()
+	for _, c := range cases {
+		t.Run(c.from, func(t *testing.T) {
+			got := sampleKeyframes(t, "width", c.from, "10px", 0.5, base)
+			assertUsedLength(t, "width", got, base, 200, c.want)
+		})
+	}
+}
+
 // A relative unit inside an endpoint is the element's, as in Blink's computed
 // value: it is resolved against base when the endpoint is converted.
 func TestKeyframeMathLength_RelativeUnitResolvesAgainstElement(t *testing.T) {
