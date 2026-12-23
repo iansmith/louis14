@@ -2072,7 +2072,7 @@ func (tla *TableLayoutAlgorithm) computeColumnWidths(
 	content := func() MinMaxSizes {
 		return MinMaxSizes{MinContent: grid.MinContent + spacing, MaxContent: grid.MaxContent + spacing}
 	}
-	sizes := computeMinMaxInlineSizes(tla.style, wdm, tla.space, geom, minProp, maxProp, content, fitContentModeNormal, true)
+	sizes := computeMinMaxInlineSizes(tla.style, wdm, tla.space, geom, minProp, maxProp, content, fitContentModeNormal, Indefinite, true)
 	used := sizes.ClampSizeToMinAndMax(extent + spacing)
 	// Never below the captions' min-content contributions (border-box),
 	// taken against the table's content box (:248-250).

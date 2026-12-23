@@ -401,6 +401,22 @@ func ComputeTransferredMinMaxInlineSizes(aspectRatio LogicalSize, blockMinMax Mi
 	return transferred
 }
 
+// ComputeTransferredMinMaxBlockSizes transfers the inline min/max sizes
+// through aspectRatio. Mirrors Blink's ComputeTransferredMinMaxBlockSizes
+// (length_utils.cc:717-736 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :719-738 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func ComputeTransferredMinMaxBlockSizes(aspectRatio LogicalSize, inlineMinMax MinMaxSizes, bp LogicalEdges, borderBox bool) MinMaxSizes {
+	transferred := MinMaxSizes{MinContent: 0, MaxContent: replacedLengthLayoutMax}
+	if inlineMinMax.MinContent > 0 {
+		transferred.MinContent = BlockSizeFromAspectRatio(bp, aspectRatio, borderBox, inlineMinMax.MinContent)
+	}
+	if inlineMinMax.MaxContent != replacedLengthLayoutMax {
+		transferred.MaxContent = BlockSizeFromAspectRatio(bp, aspectRatio, borderBox, inlineMinMax.MaxContent)
+	}
+	transferred.MaxContent = max(transferred.MaxContent, transferred.MinContent)
+	return transferred
+}
+
 // logicalAspectRatio converts a physical width:height ratio to the logical
 // inline:block ratio of wdm.
 func logicalAspectRatio(width, height float64, wdm WritingDirectionMode) LogicalSize {
@@ -773,7 +789,16 @@ func ComputeMinAndMaxContentContributionForReplaced(ctx *LayoutContext, node *La
 	r := newReplacedLengthResolver(style, space)
 	size := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeNormal).InlineSize
 	result := MinMaxSizes{MinContent: size, MaxContent: size}
-	if propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-")) {
+	// A form control keeps its size under a percentage max inline-size.
+	// Blink lays none out as LayoutReplaced (LayoutInputNode::IsReplaced,
+	// layout_input_node.h:77 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// :95 @ feb46ee808abee961e9321277b70b55697d3f8ad), so theirs is the
+	// contribution of any other box (ComputeMinAndMaxContentContribution,
+	// length_utils.cc:458-480 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :460-480 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad), where a percentage that
+	// does not resolve compresses nothing.
+	if compressesAsReplaced(node.DOMNode, style) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
 		result.MinContent = r.resolveInline(r.inlineProperty("min-"), replacedLengthTypeMin, replacedLengthAuto,
 			func() float64 { return r.bp.InlineSum() })
 		if result.MinContent == Indefinite {
