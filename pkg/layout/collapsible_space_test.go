@@ -195,7 +195,7 @@ func collectedTextOfHTML(t *testing.T, markup, whiteSpace string) string {
 // A collapsible newline beside a ZERO WIDTH SPACE is removed, not made a
 // space, the spaces and tabs around it with it, also when the two are in
 // different text nodes (ShouldRemoveNewline and InlineItemsBuilder::
-// AppendCollapseWhitespace, core/layout/inline/inline_items_builder.cc:104-171
+// AppendCollapseWhitespace, core/layout/inline/inline_items_builder.cc:104-163
 // and :802-1002 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestNewlineBesideZeroWidthSpaceIsRemoved(t *testing.T) {
 	const zwsp = "\u200B"
@@ -230,6 +230,11 @@ func TestNewlineBesideZeroWidthSpaceIsRemoved(t *testing.T) {
 		"a " + zwsp + "b":           "a " + zwsp + "b",
 		"a" + zwsp + " \t b":        "a" + zwsp + " b",
 		"<span>a </span> &#x200B;b": "a " + zwsp + "b",
+		// Only a line feed is a segment break
+		// (MoveToEndOfCollapsibleSpaces, :201-214): a carriage return
+		// from a character reference is a space.
+		"a&#x200B;&#13;b": "a" + zwsp + " b",
+		"<span>a&#x200B;</span>&#13;<span>b</span>": "a" + zwsp + " b",
 		// Away from U+200B a newline is a space.
 		"a\nb": "a b",
 		// Reading the source changes nothing about form feeds: the parser
