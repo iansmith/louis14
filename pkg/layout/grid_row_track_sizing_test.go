@@ -326,7 +326,7 @@ func TestGridItemDependsOnPercentageBlockSize(t *testing.T) {
 		{"own min-height", "min-height:50%", ``, true},
 		{"under a fixed height", "height:20px", pct, false},
 		{"an inline box's own height", "", `<span style="height:50%">x</span>`, false},
-		{"a replaced inline's height", "", `<img style="height:50%">`, true},
+		{"a replaced inline's height", "", `<canvas style="height:50%"></canvas>`, true},
 		{"inline child", "", `<b style="display:inline-block; max-height:50%"></b>`, true},
 		{"calc", "", `<b style="display:inline-block; height:calc(50% + 1px)"></b>`, true},
 		{"inside an inline box", "", `<span><i>` + pct + `</i></span>`, true},

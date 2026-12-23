@@ -869,20 +869,30 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1507 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). The first-pass layout, which
 // was given the grid's definite block size, stands in for that measure
-// unless it may depend on it (gridItemDependsOnPercentageBlockSize); then
-// the item is laid out again, storing nothing on the box.
+// unless it may depend on it (gridItemDependsOnPercentageBlockSize).
+//
+// An item with a percentage block size of its own is then only measured: it
+// is laid out against its row afterwards. One whose lines alone depend on it
+// is laid out again and keeps that layout, in which nothing is sized to the
+// whole grid: the baselines read it, and it is final for a non-stretched
+// item and for a row of size 0. An item spanning no intrinsic or flexible
+// row is not measured, and keeps its first-pass layout.
 func (gla *GridLayoutAlgorithm) layoutRowContribution(colSizes []float64, colGap float64, hasExplicitBlock bool) rowContributionFunc {
 	wdm := gla.space.WritingDirection
 	return func(item *gridItem) (float64, LogicalEdges) {
 		if hasExplicitBlock && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
-			return gla.measureItemAtColumns(item, colSizes, colGap), item.margins
+			if gridItemHasPercentageSize(item.style, logicalBlockSizeProperty(wdm)) {
+				return gla.measureItemAtColumns(item, colSizes, colGap), item.margins
+			}
+			item.result, _ = gla.layoutItemAtColumns(item, colSizes, colGap, Indefinite)
 		}
 		return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
 	}
 }
 
 // rowContributionFunc gives a parallel item's block size and margins for
-// its row contribution.
+// its row contribution. It may replace the item's layout
+// (layoutRowContribution).
 type rowContributionFunc func(*gridItem) (float64, LogicalEdges)
 
 // gridItemHasPercentageSize reports whether the size property prop, or its
@@ -897,28 +907,34 @@ func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 }
 
 // gridItemDependsOnPercentageBlockSize reports whether node's layout may
-// depend on the percentage resolution block size it is given. Blink's layout
-// cache asks PhysicalFragment::DependsOnPercentageBlockSize
-// (physical_fragment.cc:742-773 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a standards-mode box
-// reads its own style only: its children get an indefinite percentage size.
-// louis14's inline layout (newLineSpace) instead gives an auto-height
-// block's percentage size on to the inline-level boxes of its lines, so
-// those are read too.
+// depend on the percentage resolution block size it is given: node, or an
+// inline-level or floating box in its lines at any depth of such boxes, has
+// a percentage block size that reaches it. Blink's layout cache asks
+// PhysicalFragment::DependsOnPercentageBlockSize (physical_fragment.cc:
+// 742-773 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a
+// standards-mode box reads its own style only: its children get an
+// indefinite percentage size. louis14's inline layout (newLineSpace) instead
+// gives an auto-height block's percentage size on to the inline-level boxes
+// of its lines, so those are read too.
 func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
 	prop := logicalBlockSizeProperty(wdm)
-	return gridItemHasPercentageSize(node.Style(), prop) || hasPercentageSizeInLines(node, prop)
-}
-
-// hasPercentageSizeInLines reports whether an inline-level or floating box
-// in node's lines, at any depth of such boxes, has a percentage block size.
-func hasPercentageSizeInLines(node *LayoutInputNode, prop string) bool {
+	style := node.Style()
+	// A block size does not apply to an inline box; on another box a length
+	// is what the percentages inside it resolve against.
+	if !isInlineBox(node) {
+		if gridItemHasPercentageSize(style, prop) {
+			return true
+		}
+		if _, fixed := style.GetLength(prop); fixed {
+			return false
+		}
+	}
 	for _, child := range node.Children() {
-		style := child.Style()
-		if child.IsText() || style == nil || style.HasOutOfFlowPosition() || isBlockLevel(child) {
+		childStyle := child.Style()
+		if child.IsText() || childStyle == nil || childStyle.HasOutOfFlowPosition() || isBlockLevel(child) {
 			continue
 		}
-		if gridItemHasPercentageSize(style, prop) || hasPercentageSizeInLines(child, prop) {
+		if gridItemDependsOnPercentageBlockSize(child, wdm) {
 			return true
 		}
 	}
@@ -960,13 +976,29 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 	// grid_layout_algorithm.cc:1263-1281 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for the baseline shims.
 	setTrackSpanProperties(items, sets, false)
+	sized := func(item *gridItem) bool {
+		return item.rows.spansIntrinsicTrack || item.rows.spansFlexibleTrack
+	}
+	// The parallel items are measured first: a measure may replace the
+	// layout the baselines are read from.
+	type contribution struct {
+		blockSize float64
+		margins   LogicalEdges
+	}
+	parallel := make(map[*gridItem]contribution, len(items))
+	for _, item := range items {
+		if sized(item) && !wdm.IsOrthogonalTo(NewWritingDirectionMode(item.style)) {
+			blockSize, margins := parallelBlock(item)
+			parallel[item] = contribution{blockSize, margins}
+		}
+	}
 	baselines := gla.computeGridItemBaselines(items, false, len(sets))
 	var sizing []*gridSizingItem
 	for _, item := range items {
-		it := &gridSizingItem{item: item, start: item.rowStart, end: min(item.rowEnd, len(sets))}
-		if !item.rows.spansIntrinsicTrack && !item.rows.spansFlexibleTrack {
+		if !sized(item) {
 			continue
 		}
+		it := &gridSizingItem{item: item, start: item.rowStart, end: min(item.rowEnd, len(sets))}
 		// edges (border, padding and margins, the automatic minimum) count no
 		// scrollbar; the contributions do (see gridItemInlineContribution).
 		// The contributions count a baseline-aligned item's shim; the
@@ -996,7 +1028,8 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 			it.minContent, it.maxContent = mm.MinContent+contribEdges+minShim, mm.MaxContent+contribEdges+maxShim
 			it.minShim, it.maxShim = minShim, maxShim
 		} else {
-			blockSize, margins := parallelBlock(item)
+			c := parallel[item]
+			blockSize, margins := c.blockSize, c.margins
 			edges = ComputeBorders(item.node, item.style, wdm).BlockSum() + ComputePadding(item.node, item.style, wdm).BlockSum() +
 				margins.BlockStart + margins.BlockEnd
 			// BlockContributionSize: the shim of the item's laid-out
