@@ -196,6 +196,10 @@ func TestKeyframeMathLength_ZeroStaysAPercentage(t *testing.T) {
 		{"min-height", "calc(5% + 5%)", "50%", -0.5},
 		{"flex-basis", "0%", "100px", -0.5},
 		{"margin-left", "10%", "20%", -1},
+		// css_font_stretch_interpolation_type.cc:98-106 and
+		// css_image_slice_interpolation_type.cc:300-302.
+		{"font-stretch", "50%", "200%", -0.5},
+		{"border-image-slice", "10%", "20%", -2},
 	}
 	base := viewportBase()
 	for _, c := range cases {
@@ -205,19 +209,68 @@ func TestKeyframeMathLength_ZeroStaysAPercentage(t *testing.T) {
 	}
 }
 
-// The other properties Blink keeps non-negative: LengthList
+// The other properties louis14 blends as one length that Blink keeps
+// non-negative, @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b: LengthList
 // (length_list_property_functions.cc:73-100), size
-// (size_interpolation_functions.cc:184) and border-image length box
-// (css_border_image_length_box_interpolation_type.cc:403) types, @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and border-spacing, which louis14
-// stores as one value.
+// (size_interpolation_functions.cc:184), border-image length box
+// (css_border_image_length_box_interpolation_type.cc:403), intrinsic length
+// (css_intrinsic_length_interpolation_type.cc:219) and grid track list
+// (interpolable_grid_length.cc:79) types, and border-spacing, which louis14
+// stores as one value. Blink interpolates grid-auto-* discretely; louis14
+// blends them.
 func TestKeyframeMathLength_OvershootStaysNonNegative(t *testing.T) {
 	for _, prop := range []string{
 		"background-size", "border-image-outset", "border-image-width",
 		"border-spacing", "column-rule-width", "row-rule-width", "stroke-dasharray",
+		"contain-intrinsic-width", "contain-intrinsic-height",
+		"contain-intrinsic-inline-size", "contain-intrinsic-block-size",
+		"grid-template-columns", "grid-template-rows",
+		"grid-auto-columns", "grid-auto-rows",
 	} {
 		if got := interpolateValue(prop, "1px", "11px", -0.5, viewportBase()); got != "0px" {
 			t.Errorf("%s = %q, want \"0px\"", prop, got)
+		}
+	}
+}
+
+// An alpha value is a number in [0, 1] to Blink
+// (NumberPropertyFunctions::ClampNumber,
+// core/animation/number_property_functions.cc:108-146 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 keeps a percentage of one
+// as written, so it stays within 0% and 100%.
+func TestKeyframeMathLength_OvershootingAlphaPercentage(t *testing.T) {
+	for _, prop := range []string{"fill-opacity", "flood-opacity", "opacity", "stop-opacity", "stroke-opacity"} {
+		for _, c := range []struct {
+			t    float64
+			want string
+		}{{-0.5, "0%"}, {1.5, "100%"}} {
+			if got := interpolateValue(prop, "20%", "80%", c.t, viewportBase()); got != c.want {
+				t.Errorf("%s @%v = %q, want %q", prop, c.t, got, c.want)
+			}
+		}
+	}
+}
+
+// A corner radius from 10px to 50%, on a 200x100 box: at progress p the
+// horizontal radius is 10*(1-p) + 100*p and the vertical one 10*(1-p) + 50*p,
+// each no less than zero.
+func TestKeyframeMathLength_CornerRadius(t *testing.T) {
+	cases := []struct {
+		t, rx, ry float64
+	}{
+		{0.5, 55, 30},
+		{1.25, 122.5, 60},
+		{-0.5, 0, 0},
+	}
+	for _, c := range cases {
+		style := viewportBase()
+		value := interpolateValue("border-top-left-radius", "10px", "50%", c.t, style)
+		style.Set("border-top-left-radius", value)
+		if got := style.GetBorderRadiusCornersResolved(200, 100).TopLeft; !approxEq(got, c.rx) {
+			t.Errorf("@%v: circular radius of %q = %v, want %v", c.t, value, got, c.rx)
+		}
+		if got := style.GetBorderRadiiResolved(200, 100)[0]; !approxEq(got.Rx, c.rx) || !approxEq(got.Ry, c.ry) {
+			t.Errorf("@%v: elliptical radius of %q = %v x %v, want %v x %v", c.t, value, got.Rx, got.Ry, c.rx, c.ry)
 		}
 	}
 }
