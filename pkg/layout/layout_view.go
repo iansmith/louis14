@@ -6,6 +6,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
+	"louis14/pkg/text"
 )
 
 // ScrollbarMode mirrors mojom::blink::ScrollbarMode, the three answers of
@@ -58,6 +59,8 @@ type LayoutView struct {
 	// scrollBox is the view's box, which carries its scroll offset and
 	// range (updateScrollBox; NodeBoxes keys it by the Document node).
 	scrollBox *Box
+	// fonts is the font configuration the document was laid out with.
+	fonts text.FontConfig
 }
 
 // LayoutView returns the view of the document n is the document element
@@ -67,6 +70,17 @@ func (n *LayoutInputNode) LayoutView() *LayoutView {
 		return nil
 	}
 	return n.layoutView
+}
+
+// PrimaryFontHeight is the height of the primary font of style, one of an
+// element in v's document: ComputedStyle::GetFont()->PrimaryFont()->
+// GetFontMetrics().Height(), its ascent and descent without the line gap
+// (platform/fonts/font_metrics.h:126 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (v *LayoutView) PrimaryFontHeight(style *css.Style) float64 {
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	ascent, descent := lineRelativeAscentDescent(fontSize, resolvePrimaryFontPath(style, v.fonts), v.fonts.Registry, false)
+	return ascent + descent
 }
 
 // PropagateStyleToViewport runs StyleResolver::PropagateStyleToViewport
@@ -92,6 +106,7 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 		heightIsAuto:   ctx.ViewportHeightIsAuto,
 		hideScrollbars: ctx.HideScrollbars,
 		style:          PropagateStyleToViewport(root),
+		fonts:          ctx.FontConfig,
 	}
 	if !isOutermostMainFrame {
 		if body := root.FirstBodyElement(); body != nil && body.Style() != nil {

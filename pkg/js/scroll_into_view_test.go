@@ -260,7 +260,7 @@ const onePixelImage = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAA
 // view, not at all when it is in view, only vertically when it sticks out
 // sideways (Element::UpdateSelectionOnFocus, core/dom/element.cc:8559 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :8993 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad). All cases pass in Chrome 159.
 func TestFocusScrollsIntoView(t *testing.T) {
 	page := viewTarget(`tabindex="1"`, "")
 	const centered = `
@@ -359,6 +359,9 @@ func TestFocusScrollsIntoView(t *testing.T) {
 		// The caret beside a box in a line is at the bottom of the line.
 		{"caret before an image and a text", betweenFillers(`<div id="target" contenteditable style="line-height: 20px"><p style="margin: 0"><img src="` + onePixelImage + `" style="display: block; height: 2000px">text</p></div>`), `
 			near(focusAt(id("target"), 0), 1709, "offset");`},
+		// It is as tall as the font without its line gap, 18px here.
+		{"caret before an image, in a font with a line gap", betweenFillers(`<div id="target" contenteditable style="font: 400px 'Liberation Serif'"><img src="` + onePixelImage + `" style="display: block; height: 2000px"></div>`), `
+			near(focusAt(id("target"), 0), 1922, "offset");`},
 		{"caret before an image in the first of many lines", betweenFillers(`<div id="target" contenteditable style="line-height: 20px"><p style="margin: 0"><img src="` + onePixelImage + `" style="height: 100px; vertical-align: top"><br>` + strings.Repeat("a<br>", 100) + `</p></div>`), `
 			near(focusAt(id("target"), 0), 1750, "offset");`},
 		{"caret after the last line breaks", betweenFillers(`<pre id="target" contenteditable style="margin: 0; line-height: 20px">a` + strings.Repeat("\n", 100) + `</pre>`), `
@@ -366,9 +369,18 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			near(focusAt(id("target"), 1), 3690, "after the text");
 			near(focusAt(id("target").firstChild, 100), 3690, "before the last break");
 			near(focusAt(id("target").firstChild, 101), 3690, "at the end of the text");`},
-		{"caret after the last line breaks of a textarea", betweenFillers(`<textarea id="target" style="display: block; margin: 0; border: 0; padding: 0; height: 3000px; line-height: 20px"></textarea>`), `
+		{"caret after the last line breaks of a textarea", betweenFillers(`<textarea id="target" style="display: block; margin: 0; border: 0; padding: 0; height: 3000px; line-height: 20px; white-space: pre-wrap"></textarea>`), `
+			id("target").focus({preventScroll: true});
 			id("target").value = "a" + "\n".repeat(100);
+			id("target").blur();
 			id("target").focus(); near(window.scrollY, 3710, "offset");`},
+		// An empty inline is where it would have text.
+		{"empty editable inline", betweenFillers(`<div style="line-height: 20px"><img src="` + onePixelImage + `" style="display: block; height: 500px">x <span id="target" contenteditable></span> y</div>`), `
+			id("target").focus(); near(window.scrollY, 2210, "offset");`},
+		{"empty editable inline after a line break", betweenFillers(`<div style="line-height: 20px">` + strings.Repeat("x<br>", 25) + `<span id="target" contenteditable></span></div>`), `
+			id("target").focus(); near(window.scrollY, 2210, "offset");`},
+		{"caret in an empty inline-block after a line break", betweenFillers(`<div id="target" contenteditable style="line-height: 20px">` + strings.Repeat("x<br>", 25) + `<span style="display: inline-block; width: 100px; height: 20px"></span></div>`), `
+			near(focusAt(id("target"), 50), 2210, "before"); near(focusAt(id("target").lastChild, 0), 2210, "inside");`},
 		// A text control has its own selection, whatever the page's is.
 		{"page selected around a textarea", betweenFillers(`<textarea id="target" style="display: block; margin: 0; border: 0; padding: 0; height: 3000px; line-height: 20px">` + strings.Repeat("a\n", 100) + `</textarea>`), `
 			getSelection().selectAllChildren(document.body);
