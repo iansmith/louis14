@@ -282,7 +282,8 @@ func scrollbarExistence(node *LayoutInputNode, style *css.Style) (horizontal, ve
 // and neither is one laid out in no view (without layoutRootInView): it has
 // no viewport to give its overflow to.
 func canHaveOverflowScrollbars(node *LayoutInputNode) bool {
-	return node == nil || node.DocumentElement().LayoutView() == nil || node != node.ViewportDefiningElement()
+	view := node.DocumentElement().LayoutView()
+	return view == nil || node != view.viewportDefiningElement
 }
 
 // neverHasScrollbars reports whether node's box has no scrollbars whatever

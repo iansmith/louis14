@@ -205,11 +205,16 @@ func scrollRectToVisible(boxes map[*html.Node]*layout.Box, start *layout.Box, re
 			rect.Size.Height = 1
 		}
 		view := isViewBox(box)
-		// A box with no node, the anonymous content box of a scrolling
-		// fieldset, has nowhere to keep an offset.
-		if (view || (box.IsScrollContainer() && box.Node != nil)) && (params.includeSelf || box != start) {
-			rect = scrollIntoView(boxes, box, rect, params)
-			scrolled = scrolled || box.Node.ScrollOffset != box.ScrollOffset
+		if (view || box.IsScrollContainer()) && (params.includeSelf || box != start) {
+			var offset html.ScrollOffset
+			offset, rect = scrollIntoView(boxes, box, rect, params)
+			// A box with no node, the anonymous content box of a scrolling
+			// fieldset, has nowhere to keep its offset yet. The scrollers
+			// around it scroll as if it had.
+			if box.Node != nil {
+				box.Node.ScrollOffset = offset
+				scrolled = scrolled || offset != box.ScrollOffset
+			}
 			if params.nearestContainer {
 				return scrolled
 			}
@@ -221,13 +226,13 @@ func scrollRectToVisible(boxes map[*html.Node]*layout.Box, start *layout.Box, re
 	return scrolled
 }
 
-// scrollIntoView scrolls scroller, a scroll container's box or a view's, to
-// align rect in it, and returns the part of rect in the scrollport after
-// that. Mirrors PaintLayerScrollableArea::ScrollIntoView
+// scrollIntoView returns the offset that aligns rect in scroller, a scroll
+// container's box or a view's, and the part of rect in the scrollport at that
+// offset. Mirrors PaintLayerScrollableArea::ScrollIntoView
 // (core/paint/paint_layer_scrollable_area.cc:2548-2615) and, for the page's
 // view, RootFrameViewport::ScrollIntoView
 // (core/frame/root_frame_viewport.cc:378-419).
-func scrollIntoView(boxes map[*html.Node]*layout.Box, scroller *layout.Box, rect geometry.RectF, params scrollIntoViewParams) geometry.RectF {
+func scrollIntoView(boxes map[*html.Node]*layout.Box, scroller *layout.Box, rect geometry.RectF, params scrollIntoViewParams) (html.ScrollOffset, geometry.RectF) {
 	scrollport := scrollportOf(boxes, scroller)
 	oldX, oldY := layout.ScrolledContentOffset(scroller.ScrollOffset)
 	target := func(old, delta, lo, hi float64) float64 {
@@ -239,34 +244,53 @@ func scrollIntoView(boxes map[*html.Node]*layout.Box, scroller *layout.Box, rect
 		Y: target(oldY, scrollDeltaToExpose(params.alignY, scrollport.Y(), scrollport.Bottom(), rect.Y(), rect.Bottom()),
 			scroller.MinimumScrollOffset.Y, scroller.MaximumScrollOffset.Y),
 	}
-	scroller.Node.ScrollOffset = offset
 	newX, newY := layout.ScrolledContentOffset(offset)
 	rect.Origin.X -= newX - oldX
 	rect.Origin.Y -= newY - oldY
 	if isViewBox(scroller) && scrollParent(boxes, scroller) == nil {
-		return rect
+		return offset, rect
 	}
 	left, top := max(rect.X(), scrollport.X()), max(rect.Y(), scrollport.Y())
 	right, bottom := min(rect.Right(), scrollport.Right()), min(rect.Bottom(), scrollport.Bottom())
 	if right <= left || bottom <= top {
 		if scrollport.IsEmpty() {
-			// PhysicalRect::Intersect (core/layout/geometry/physical_rect.cc:116).
-			return geometry.NewRectF(scroller.X, scroller.Y, 0, 0)
+			// PhysicalRect::Intersect (core/layout/geometry/physical_rect.cc:116)
+			// makes it the scroller's origin.
+			origin := borderBoxRect(scroller).Origin
+			if isViewBox(scroller) { // which has no place of its own
+				origin = scrollport.Origin
+			}
+			return offset, geometry.RectF{Origin: origin}
 		}
 		// Clipped away entirely: the outer scrollers show where it is.
-		return rect
+		return offset, rect
 	}
-	return geometry.NewRectF(left, top, right-left, bottom-top)
+	return offset, geometry.NewRectF(left, top, right-left, bottom-top)
 }
 
 // scrollportOf returns the rect scroller's contents are visible in, its
 // scrollbars left out (LayoutContentRect), in page coordinates.
 func scrollportOf(boxes map[*html.Node]*layout.Box, scroller *layout.Box) geometry.RectF {
 	if isViewBox(scroller) {
-		view, _ := boxes[documentElement(scroller.Node)].ViewScrollport()
+		root := rootBox(boxes, scroller)
+		if root == nil {
+			return borderBoxRect(scroller)
+		}
+		view, _ := root.ViewScrollport()
 		return geometry.NewRectF(view.Offset.X, view.Offset.Y, view.Size.Width, view.Size.Height)
 	}
 	return insetBorderBoxRect(scroller, scroller.Border, scroller.Scrollbar)
+}
+
+// rootBox is the box of the document element of view, a view's box. A script
+// can put an element before it in the document, so it need not be the first.
+func rootBox(boxes map[*html.Node]*layout.Box, view *layout.Box) *layout.Box {
+	for _, child := range view.Node.Children {
+		if box := boxes[child]; box != nil && box.FrameView() == view {
+			return box
+		}
+	}
+	return nil
 }
 
 func borderBoxRect(box *layout.Box) geometry.RectF {
@@ -309,7 +333,10 @@ func isFixedToFrame(box *layout.Box) bool {
 // (core/scroll/scroll_into_view_util.cc:238-275).
 func scrollParent(boxes map[*html.Node]*layout.Box, box *layout.Box) *layout.Box {
 	if isViewBox(box) {
-		return boxes[documentElement(box.Node)].Parent
+		if root := rootBox(boxes, box); root != nil {
+			return root.Parent
+		}
+		return nil
 	}
 	// A box whose container is the view is a child of the document
 	// element's box.
@@ -344,8 +371,14 @@ func enclosingBox(boxes map[*html.Node]*layout.Box, node *html.Node) *layout.Box
 }
 
 // scrollTargetOf returns node's scroll target in a layout, or false when node
-// has no layout object. Mirrors Node::BoundingBoxForScrollIntoView (core/dom/node.cc:1414-1420).
-func scrollTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTarget, bool) {
+// has no layout object. Mirrors Node::BoundingBoxForScrollIntoView
+// (core/dom/node.cc:1414-1420).
+func (ctx *domContext) scrollTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTarget, bool) {
+	for parent := html.LayoutTreeBuilderTraversalParent(node); parent != nil; parent = html.LayoutTreeBuilderTraversalParent(parent) {
+		if ctx.hidesContents(parent) {
+			return scrollTarget{}, false
+		}
+	}
 	container := enclosingBox(boxes, node)
 	if container == nil {
 		return scrollTarget{}, false
@@ -553,7 +586,7 @@ func (ctx *domContext) updatedScrollTarget(node *html.Node) (boxes map[*html.Nod
 		return nil, scrollTarget{}, false
 	}
 	boxes = ctx.updateLayout()
-	target, ok = scrollTargetOf(boxes, node)
+	target, ok = ctx.scrollTargetOf(boxes, node)
 	return boxes, target, ok
 }
 
@@ -615,11 +648,28 @@ func (ctx *domContext) isLayoutEmbeddedContent(element *html.Node) bool {
 	return element.HasHTMLTagName("iframe") || element.HasHTMLTagName("embed")
 }
 
+// hidesContents reports whether the children of element have no layout objects
+// in Blink: those of a replaced element (LayoutReplaced::CanHaveChildren,
+// core/layout/layout_replaced.h:70), of a text control and of a drop-down
+// <select>. Layout here makes nodes for them all, and boxes for some (those in
+// a <canvas>).
+func (ctx *domContext) hidesContents(element *html.Node) bool {
+	switch {
+	case !html.IsReplacedElement(element) || element.TagName == "svg":
+		return false
+	case element.TagName == "select":
+		return element.UsesMenuList()
+	case element.TagName == "object":
+		return element.IsImageType() || ctx.isLayoutEmbeddedContent(element)
+	}
+	return true
+}
+
 // innerEditorCaretRect is the caret at the start of the inner editor of an
-// <input> whose box is box, at whole pixels: in the middle
-// of the content box, as tall as the font, and 1px wide
-// (LocalFrameView::BarCaretWidth). louis14 lays out no text in an <input>, so
-// it is the caret of an empty line. Mirrors LayoutBoxModelObject::
+// <input> whose box is box, at whole pixels: in the middle of the content box,
+// as tall as the font, and 1px wide (LocalFrameView::BarCaretWidth). louis14
+// lays out no text in an <input>, so it is the caret of an empty line. Mirrors
+// LayoutBoxModelObject::
 // LocalCaretRectForEmptyElement (core/layout/layout_box_model_object.cc:
 // 849-965).
 func innerEditorCaretRect(box *layout.Box) geometry.RectF {

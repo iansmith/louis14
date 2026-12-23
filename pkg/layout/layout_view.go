@@ -61,6 +61,9 @@ type LayoutView struct {
 	scrollBox *Box
 	// fonts is the font configuration the document was laid out with.
 	fonts text.FontConfig
+	// viewportDefiningElement is the document's ViewportDefiningElement,
+	// kept because layout compares every box with it.
+	viewportDefiningElement *LayoutInputNode
 }
 
 // LayoutView returns the view of the document n is the document element
@@ -107,13 +110,15 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 		hideScrollbars: ctx.HideScrollbars,
 		style:          PropagateStyleToViewport(root),
 		fonts:          ctx.FontConfig,
+
+		viewportDefiningElement: root.ViewportDefiningElement(),
 	}
 	if !isOutermostMainFrame {
 		if body := root.FirstBodyElement(); body != nil && body.Style() != nil {
 			v.placeVerticalScrollbarOnLeft = placeVerticalScrollbarOnLeft(NewWritingDirectionMode(body.Style()))
 		}
 	}
-	v.calculateScrollbarModes(ctx, root)
+	v.calculateScrollbarModes(ctx)
 	v.hasHorizontalScrollbar = v.horizontalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
 	v.hasVerticalScrollbar = v.verticalMode == ScrollbarModeAlwaysOn && !v.hideScrollbars
 	return v
@@ -136,13 +141,13 @@ func newLayoutView(ctx *LayoutContext, root *LayoutInputNode, isOutermostMainFra
 // view cannot have scrollbars at all, so the first is never reached, and
 // louis14 parses every nested document as HTML, so a frame's document
 // element is never an <svg>.
-func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext, root *LayoutInputNode) {
+func (v *LayoutView) calculateScrollbarModes(ctx *LayoutContext) {
 	if ctx.FrameViewCannotHaveScrollbars {
 		v.horizontalMode, v.verticalMode = ScrollbarModeAlwaysOff, ScrollbarModeAlwaysOff
 		return
 	}
 	v.horizontalMode, v.verticalMode = ScrollbarModeAuto, ScrollbarModeAuto
-	viewport := root.ViewportDefiningElement()
+	viewport := v.viewportDefiningElement
 	if viewport == nil || viewport.Style() == nil {
 		return
 	}

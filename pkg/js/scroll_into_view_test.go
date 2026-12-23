@@ -191,7 +191,7 @@ func TestScrollIntoViewTargets(t *testing.T) {
 		{"in an element that shows none of its contents", betweenFillers(`<canvas><button id="canvas">x</button></canvas><video><b id="video">x</b></video>
 <audio controls><b id="audio">x</b></audio><select><option>0<option id="menu">1</select>
 <select multiple size="1"><option>0<option id="multiple">1</select><input id="input"><textarea id="textarea"></textarea><img id="img" src="x.png">
-<object data="` + pngDataURL(t, 1, 1) + `"><b id="object">x</b></object>`), `
+<object type="image/png" data="` + pngDataURL(t, 1, 1) + `"><b id="object">x</b></object>`), `
 			["canvas", "video", "audio", "menu", "multiple", "object"].forEach(function(s) { id(s).scrollIntoView(); check(offsets(), "0,0", s); });
 			["input", "textarea", "img"].forEach(function(s) {
 				id(s).appendChild(document.createElement("b")).scrollIntoView(); check(offsets(), "0,0", "in " + s);
