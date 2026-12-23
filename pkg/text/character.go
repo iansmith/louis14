@@ -1,6 +1,10 @@
 package text
 
-import "unicode"
+import (
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
+)
 
 // IsCollapsibleSpace reports whether c is a collapsible white space
 // character of CSS Text 3 §4.1 (space, LF, tab, CR): the characters
@@ -57,30 +61,76 @@ func IsDefaultIgnorable(c rune) bool {
 	return unicode.In(c, unicode.Cf, unicode.Variation_Selector, unicode.Other_Default_Ignorable_Code_Point)
 }
 
-// isUnicodeVariationSelector reports whether c is a variation selector.
+// isUnicodeVariationSelector reports whether c is a variation selector: one
+// of the first three Mongolian ones or of VARIATION SELECTOR-1 to -256.
 // Mirrors blink::Character::IsUnicodeVariationSelector (platform/text/
 // character.h:81 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
-// unicode::isUnicodeVariationSelector, :93 @
+// unicode::IsUnicodeVariationSelector, :93 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
-func isUnicodeVariationSelector(c rune) bool { return false }
+func isUnicodeVariationSelector(c rune) bool {
+	return c >= 0x180B && c <= 0x180D || c >= 0xFE00 && c <= 0xFE0F || c >= 0xE0100 && c <= 0xE01EF
+}
 
-// isEmojiTextDefault reports an emoji shown as text unless U+FE0F follows it.
-func isEmojiTextDefault(c rune) bool { return false }
+// isUnicodeEmojiVariationSelector reports whether c is the selector of the
+// text or of the emoji presentation. Mirrors
+// blink::Character::IsUnicodeEmojiVariationSelector (platform/text/
+// character.h:91 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// unicode::IsUnicodeEmojiVariationSelector, :104 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isUnicodeEmojiVariationSelector(c rune) bool {
+	return c == variationSelector15 || c == variationSelector16
+}
 
-// isEmojiEmojiDefault reports an emoji shown as an emoji unless U+FE0E
-// follows it.
-func isEmojiEmojiDefault(c rune) bool { return false }
+// isEmoji reports whether c has the property Emoji, as the ASCII digits do.
+// Mirrors blink::Character::IsEmoji (platform/text/character_emoji.cc:320-322
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isEmoji(c rune) bool { return unicode.Is(emoji, c) }
 
-// isEmojiVariationSequence reports an emoji with U+FE0E or U+FE0F.
-func isEmojiVariationSequence(c, vs rune) bool { return false }
+// isEmojiTextDefault reports whether c is an emoji shown as text unless
+// U+FE0F follows it. Mirrors blink::Character::IsEmojiTextDefault
+// (platform/text/character_emoji.cc:323-326 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isEmojiTextDefault(c rune) bool { return isEmoji(c) && !isEmojiEmojiDefault(c) }
 
-// isStandardizedVariationSequence reports a sequence of StandardizedVariants.
-func isStandardizedVariationSequence(c, vs rune) bool { return false }
+// isEmojiEmojiDefault reports whether c is an emoji shown as an emoji unless
+// U+FE0E follows it. Mirrors blink::Character::IsEmojiEmojiDefault
+// (platform/text/character_emoji.cc:328-330 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isEmojiEmojiDefault(c rune) bool { return unicode.Is(emojiPresentation, c) }
 
-// isIdeographicVariationSequence reports an ideograph with a selector of
-// UTS #37.
-func isIdeographicVariationSequence(c, vs rune) bool { return false }
+// isEmojiVariationSequence reports whether c is an emoji and vs one of its
+// two selectors. Mirrors blink::Character::IsEmojiVariationSequence
+// (platform/text/character_variation_sequences.cc:463-465 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isEmojiVariationSequence(c, vs rune) bool {
+	return isUnicodeEmojiVariationSelector(vs) && isEmoji(c)
+}
 
-// isVariationSequence reports whether c with the variation selector vs is a
-// sequence of any kind.
-func isVariationSequence(c, vs rune) bool { return false }
+// isStandardizedVariationSequence reports whether c with the selector vs is
+// in StandardizedVariants.txt. Mirrors
+// blink::Character::IsStandardizedVariationSequence (platform/text/
+// character_variation_sequences.cc:447-461 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isStandardizedVariationSequence(c, vs rune) bool {
+	characters, ok := standardizedVariationSequences[vs]
+	return ok && unicode.Is(characters, c)
+}
+
+// isIdeographicVariationSequence reports whether c with the selector vs is an
+// Ideographic Variation Sequence of UTS #37: an ideograph that does not
+// decompose, and a selector from U+E0100 to U+E01EF. Mirrors
+// blink::Character::IsIdeographicVariationSequence (platform/text/
+// character_variation_sequences.cc:472-481 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isIdeographicVariationSequence(c, vs rune) bool {
+	return vs >= 0xE0100 && vs <= 0xE01EF && unicode.Is(unicode.Ideographic, c) &&
+		len(norm.NFKD.PropertiesString(string(c)).Decomposition()) == 0
+}
+
+// isVariationSequence reports whether c with the selector vs is a variation
+// sequence of any kind. Mirrors blink::Character::IsVariationSequence
+// (platform/text/character_variation_sequences.cc:483-487 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isVariationSequence(c, vs rune) bool {
+	return isEmojiVariationSequence(c, vs) || isStandardizedVariationSequence(c, vs) || isIdeographicVariationSequence(c, vs)
+}

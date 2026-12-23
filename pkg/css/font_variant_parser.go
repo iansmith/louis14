@@ -78,6 +78,14 @@ const (
 // GetFontVariantEmoji returns the font-variant-emoji value (CSS Fonts 4
 // §6.12; initial: normal).
 func (s *Style) GetFontVariantEmoji() FontVariantEmoji {
+	switch s.fontVariantKeywords("font-variant-emoji") {
+	case "text":
+		return FontVariantEmojiText
+	case "emoji":
+		return FontVariantEmojiEmoji
+	case "unicode":
+		return FontVariantEmojiUnicode
+	}
 	return FontVariantEmojiNormal
 }
 

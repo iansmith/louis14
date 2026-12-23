@@ -37,7 +37,9 @@ type Font struct {
 	fontFallbackList *FontFallbackList
 	// keyID is cacheKeyID's result, 0 until asked for.
 	keyID uint32
-	// variantEmoji is FontDescription::VariantEmoji.
+	// variantEmoji is FontDescription::VariantEmoji. It is on the Font and
+	// not in the shaper's FontDescription because the fonts text is shaped
+	// with depend on it, so it is part of cacheKeyID.
 	variantEmoji css.FontVariantEmoji
 }
 
@@ -65,7 +67,12 @@ func (f *Font) CreateFontFallbackIterator(fallbackPriority FontFallbackPriority)
 // WithVariantEmoji returns f with the font-variant-emoji value variantEmoji
 // (FontDescription::SetVariantEmoji).
 func (f *Font) WithVariantEmoji(variantEmoji css.FontVariantEmoji) *Font {
-	return f
+	if f.variantEmoji == variantEmoji {
+		return f
+	}
+	with := *f
+	with.variantEmoji, with.keyID = variantEmoji, 0
+	return &with
 }
 
 // PrimaryFontPath is the path of the first font of the list, whatever
@@ -89,8 +96,9 @@ var (
 
 // cacheKeyID stands for every font the shaper can reach from f, in caches
 // of shaping results: the fonts of the whole list with their ranges, and
-// what the fallback and last resort fonts after it depend on. Two Fonts
-// with one id shape alike.
+// what the fallback and last resort fonts after it and the choice among
+// them all (font-variant-emoji) depend on. Two Fonts with one id shape
+// alike.
 //
 // no Blink analog: Blink caches a ShapeResult on the Font's FontFallbackList
 // (ShapeCache), which louis14 makes anew for each Font.
@@ -119,7 +127,7 @@ func (f *Font) cacheKeyID() uint32 {
 	// system fallback reads only the language's row. The language selects
 	// glyphs of a font too.
 	bold, italic := l.lastFontFace()
-	fmt.Fprintf(&b, "%t%t%t", bold, italic, l.mono)
+	fmt.Fprintf(&b, "%t%t%t%d", bold, italic, l.mono, f.variantEmoji)
 	b.WriteString(f.locale())
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)

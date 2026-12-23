@@ -18,8 +18,9 @@ import (
 // third_party/blink/renderer/platform/fonts/shaping/harfbuzz_shaper.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b unless another file is named.
 
-// reshapeQueueItemAction is Blink's ReshapeQueueItemAction. Not ported:
-// kReshapeQueueReset, the second pass that ignores variation selectors.
+// reshapeQueueItemAction is Blink's ReshapeQueueItemAction (:202-206).
+// kReshapeQueueReset starts the second pass over the fonts, which ignores
+// variation selectors.
 type reshapeQueueItemAction int
 
 const (
@@ -29,16 +30,20 @@ const (
 )
 
 // reshapeQueueItem is Blink's ReshapeQueueItem: a stretch of text to shape
-// with the current font, or the mark to go on to the next font.
+// with the current font, or the mark to go on to the next font or to start
+// over.
 type reshapeQueueItem struct {
 	action        reshapeQueueItemAction
 	startIndex    int
 	numCharacters int
 }
 
-// fallbackFontStage is HarfBuzzShaper::FallbackFontStage without its
-// variation selector stages: kLast is the last font, whose .notdef glyphs
-// are kept.
+// fallbackFontStage is HarfBuzzShaper::FallbackFontStage (harfbuzz_shaper.h:
+// 115-128 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the names are those @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The Last stages are of the last
+// font, whose .notdef glyphs are kept. The WithVs ones have met a character
+// whose variation no font had yet (kUnmatchedVsGlyphId): a second pass, the
+// IgnoreVs ones, takes the first font that has the character.
 type fallbackFontStage int
 
 const (
@@ -49,6 +54,41 @@ const (
 	kLastWithVs
 	kLastIgnoreVs
 )
+
+// isLastFontToShape is IsLastFontToShape (:413 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, as the lines of the next three):
+// kLastWithVs is not the last, a second pass follows.
+func isLastFontToShape(stage fallbackFontStage) bool {
+	return stage == kLast || stage == kLastIgnoreVs
+}
+
+// stageNeedsQueueReset is StageNeedsQueueReset (:419).
+func stageNeedsQueueReset(stage fallbackFontStage) bool { return stage == kLastWithVs }
+
+// changeStageToLast is ChangeStageToLast (:424).
+func changeStageToLast(stage fallbackFontStage) fallbackFontStage {
+	switch stage {
+	case kIntermediate:
+		return kLast
+	case kIntermediateWithVs:
+		return kLastWithVs
+	case kIntermediateIgnoreVs:
+		return kLastIgnoreVs
+	}
+	return stage
+}
+
+// changeStageToVs is ChangeStageToVs (:438). The second pass has no
+// unmatched characters.
+func changeStageToVs(stage fallbackFontStage) fallbackFontStage {
+	switch stage {
+	case kIntermediate, kIntermediateWithVs:
+		return kIntermediateWithVs
+	case kLast, kLastWithVs:
+		return kLastWithVs
+	}
+	panic("text: a variation selector was not ignored in the second pass")
+}
 
 // canvasRotationInVertical is how the canvas is turned to draw a run of
 // vertical text: CanvasRotationInVertical (platform/fonts/
@@ -249,9 +289,12 @@ func (s *HarfBuzzShaper) shapeSegments(rc *rangeContext, segments []RunSegmenter
 // mark for the next font (extractShapeResults), until the iterator is at
 // its last font, whose .notdef glyphs stay.
 //
+// When a font has a character but not in its variation, and no font of the
+// first pass has it, a second pass starts at the first font again and ignores
+// the selectors and font-variant-emoji.
+//
 // Not ported: small capitals, for which only splitUntilNextCaseChange is
-// there, han kerning, variation selectors, emoji font priority and
-// incremental font transfer.
+// there, han kerning and incremental font transfer.
 func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRange, result *ShapeResult) {
 	fallbackIterator := rc.font.CreateFontFallbackIterator(applyFontVariantEmojiOnFallbackPriority(segment.FontFallbackPriority, rc.font.variantEmoji))
 	rc.reshapeQueue = append(rc.reshapeQueue[:0],
@@ -264,12 +307,17 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 	var fallbackCharsHint []rune
 	var currentFontDataForRangeSet FontDataForRangeSet
 	stage := kIntermediate
+	mode := getVariationSelectorModeFromFontVariantEmoji(rc.font.variantEmoji)
 	// The items before next are taken from the queue.
 	for next := 0; next < len(rc.reshapeQueue); {
 		currentQueueItem := rc.reshapeQueue[next]
 		next++
 
 		if currentQueueItem.action != kReshapeQueueRange {
+			if currentQueueItem.action == kReshapeQueueReset {
+				fallbackIterator.Reset()
+				stage, mode = kIntermediateIgnoreVs, kIgnoreVariationSelector
+			}
 			var ok bool
 			fallbackCharsHint, ok = s.collectFallbackHintChars(rc.reshapeQueue[next:], fallbackIterator.NeedsHintList(), fallbackCharsHint)
 			if !ok {
@@ -284,17 +332,29 @@ func (s *HarfBuzzShaper) shapeSegment(rc *rangeContext, segment RunSegmenterRang
 		}
 
 		if !fallbackIterator.HasNext() {
-			stage = kLast
+			stage = changeStageToLast(stage)
 		}
 		// The queue item may reach outside the range to shape.
 		shapeStart := max(rc.start, currentQueueItem.startIndex)
 		shapeEnd := min(rc.end, currentQueueItem.startIndex+currentQueueItem.numCharacters)
-		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, kUseSpecifiedVariationSelector)
+		glyphs := rc.shapeRange(currentFontDataForRangeSet, shapeStart, shapeEnd, direction, segment.Script, mode)
 		s.extractShapeResults(rc, &fontCycleQueued, shapeEnd, currentFontDataForRangeSet, glyphs, segment.Script, canvasRotation, &stage, result)
 	}
 }
 
+// applyFontVariantEmojiOnFallbackPriority returns the priority of a segment
+// whose own is curr with font-variant-emoji applied: selectors in the text go
+// before the property. Mirrors ApplyFontVariantEmojiOnFallbackPriority
+// (:184-198; :186-200 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func applyFontVariantEmojiOnFallbackPriority(curr FontFallbackPriority, fontVariantEmoji css.FontVariantEmoji) FontFallbackPriority {
+	if !hasVsFallbackPriority(curr) {
+		switch fontVariantEmoji {
+		case css.FontVariantEmojiEmoji:
+			return FontFallbackPriorityEmojiEmoji
+		case css.FontVariantEmojiText:
+			return FontFallbackPriorityText
+		}
+	}
 	return curr
 }
 
@@ -337,10 +397,15 @@ func (s *HarfBuzzShaper) collectFallbackHintChars(reshapeQueue []reshapeQueueIte
 }
 
 // queueCharacters queues text[start:end] for the next font, behind the one
-// mark for it that a pass over the queue adds (QueueCharacters, :450-469).
+// mark for it that a pass over the queue adds, or after the last font for the
+// second pass (QueueCharacters, :450-469).
 func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, start, end int, stage fallbackFontStage) {
 	if !*fontCycleQueued {
-		*reshapeQueue = append(*reshapeQueue, reshapeQueueItem{action: kReshapeQueueNextFont})
+		action := kReshapeQueueNextFont
+		if stageNeedsQueueReset(stage) {
+			action = kReshapeQueueReset
+		}
+		*reshapeQueue = append(*reshapeQueue, reshapeQueueItem{action: action})
 		*fontCycleQueued = true
 	}
 	*reshapeQueue = append(*reshapeQueue, reshapeQueueItem{action: kReshapeQueueRange, startIndex: start, numCharacters: end - start})
@@ -348,21 +413,22 @@ func queueCharacters(reshapeQueue *[]reshapeQueueItem, fontCycleQueued *bool, st
 
 // extractShapeResults goes through the glyphs of one shaped stretch, whose
 // text ends at shapeEnd, cluster by cluster. A cluster is .notdef when any of
-// its glyphs is glyph 0, or is the space glyph standing for U+3000 in a font
-// that is not the last (:680-697). Each run of consecutive shaped clusters is
+// its glyphs is glyph 0, is the space glyph standing for U+3000 in a font
+// that is not the last, or is kUnmatchedVsGlyphId, which also moves stage on
+// (:680-697). Each run of consecutive shaped clusters is
 // committed to result as a ShapeResultRun in currentFont; each run of .notdef
 // clusters is queued for the next font, or committed too when currentFont is
 // the last (HarfBuzzShaper::ExtractShapeResults, :627-787; CommitGlyphs,
 // :509-556).
 //
 // Not ported: the fast path for 64 glyphs and more without .notdef
-// (:650-658), which commits the same run, and kUnmatchedVSGlyphId.
+// (:650-658), which commits the same run.
 func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage *fallbackFontStage, result *ShapeResult) {
 	numGlyphs := len(glyphs)
 	if numGlyphs == 0 {
 		return
 	}
-	isLast := *stage == kLast
+	isLast := func() bool { return isLastFontToShape(*stage) }
 	backward := isBackward(rc.harfBuzzDirection(canvasRotation, script))
 
 	// slice is ComputeSlice (:360-407): the text of glyphs [old, new).
@@ -410,14 +476,17 @@ func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *
 		glyphResult := kShaped
 		if glyph.Glyph == 0 {
 			glyphResult = kNotDef
-		} else if !isLast && strings.HasPrefix(s.text[currentCluster:], string(kIdeographicSpace)) &&
+		} else if !isLast() && strings.HasPrefix(s.text[currentCluster:], string(kIdeographicSpace)) &&
 			glyph.Glyph == uint32(GlyphForCharacter(currentFont.fontPath, rc.fontSize, kSpace)) {
+			glyphResult = kNotDef
+		} else if glyph.Glyph == kUnmatchedVsGlyphId {
+			*stage = changeStageToVs(*stage)
 			glyphResult = kNotDef
 		}
 
 		if currentCluster != previousCluster {
 			if previousClusterResult != currentClusterResult && previousClusterResult != kUnknown {
-				if currentClusterResult == kShaped && !isLast {
+				if currentClusterResult == kShaped && !isLast() {
 					queue(lastChangeGlyphIndex, previousClusterStartGlyphIndex)
 				} else {
 					commit(lastChangeGlyphIndex, previousClusterStartGlyphIndex)
@@ -435,7 +504,7 @@ func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *
 	}
 
 	// End of the run.
-	if currentClusterResult != previousClusterResult && previousClusterResult != kUnknown && !isLast {
+	if currentClusterResult != previousClusterResult && previousClusterResult != kUnknown && !isLast() {
 		if currentClusterResult == kShaped {
 			queue(lastChangeGlyphIndex, previousClusterStartGlyphIndex)
 			commit(previousClusterStartGlyphIndex, numGlyphs)
@@ -443,7 +512,7 @@ func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *
 			commit(lastChangeGlyphIndex, previousClusterStartGlyphIndex)
 			queue(previousClusterStartGlyphIndex, numGlyphs)
 		}
-	} else if currentClusterResult == kNotDef && !isLast {
+	} else if currentClusterResult == kNotDef && !isLast() {
 		queue(lastChangeGlyphIndex, numGlyphs)
 	} else {
 		commit(lastChangeGlyphIndex, numGlyphs)
@@ -549,7 +618,11 @@ func withContext(text string, start, end int) (params textshape.ShapingParams, t
 // .notdef advance, without being shaped: Blink enforces the range where
 // HarfBuzz looks a character's glyph up (HarfBuzzFace::GetScaledFont with
 // the range set, :343-345), which louis14 cannot hook in mazzy's shaper, so
-// the stretches inside the range are shaped one by one.
+// the stretches inside the range are shaped one by one. A selector belongs to
+// the character before it, whose range alone counts. For want of the same
+// hook the characters whose glyph is kUnmatchedVsGlyphId are found apart from
+// the shaping, for which registry is asked for the @font-face fonts
+// (unmatchedCharacters).
 //
 // A font that cannot be opened has no glyphs: every character is .notdef,
 // advancing by the shaper's estimate when it is the last font's: the
@@ -569,7 +642,7 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 			spanEnd := spanStart + size
 			for spanEnd < end {
 				c, size := utf8.DecodeRuneInString(text[spanEnd:end])
-				if font.Contains(c) != inRange {
+				if font.Contains(c) != inRange && !isUnicodeVariationSelector(c) {
 					break
 				}
 				spanEnd += size
@@ -582,6 +655,7 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 				params.Script, params.Language = textshape.Script(script), locale
 				if glyphs, shaped = shaper.shapeItem(font.fontPath, params); shaped {
 					glyphs = glyphsAtByteOffsets(glyphs, params.Text, textStart)
+					setUnmatchedGlyphs(glyphs, unmatchedCharacters(registry, font.fontPath, text[spanStart:spanEnd], mode), spanStart, isBackward(direction))
 				}
 			}
 			if !shaped {
@@ -600,6 +674,32 @@ func shapeRangeWith(text, locale string, registry *FontRegistry, horizontal, upr
 			slices.Reverse(spans)
 		}
 		return slices.Concat(spans...)
+	}
+}
+
+// setUnmatchedGlyphs makes the glyphs of each cluster with an unmatched
+// character kUnmatchedVsGlyphId. unmatched holds the characters' offsets,
+// ascending, from byte start of the text.
+func setUnmatchedGlyphs(glyphs []ShapeResultGlyph, unmatched []int, start int, backward bool) {
+	if len(unmatched) == 0 {
+		return
+	}
+	// From the end of the text to its start: a cluster has the characters
+	// from its own offset up to the cluster after it.
+	cluster, clusterUnmatched := -1, false
+	for i := range glyphs {
+		if !backward {
+			i = len(glyphs) - 1 - i
+		}
+		if g := &glyphs[i]; g.CharacterIndex != cluster {
+			cluster, clusterUnmatched = g.CharacterIndex, false
+			for len(unmatched) > 0 && start+unmatched[len(unmatched)-1] >= cluster {
+				unmatched, clusterUnmatched = unmatched[:len(unmatched)-1], true
+			}
+		}
+		if clusterUnmatched {
+			glyphs[i].Glyph = kUnmatchedVsGlyphId
+		}
 	}
 }
 

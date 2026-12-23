@@ -1,6 +1,9 @@
 package text
 
 import (
+	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
@@ -15,14 +18,14 @@ import (
 // font_fallback_iterator.cc.
 
 // fallbackStage is FontFallbackIterator::FallbackStage
-// (font_fallback_iterator.h:72-80). Not ported: kFallbackPriorityFonts
-// (emoji and symbol priority fonts) and kPreferencesFonts, which Blink
-// itself never enters.
+// (font_fallback_iterator.h:72-80). Not ported: kPreferencesFonts, which
+// Blink itself never enters.
 type fallbackStage int
 
 const (
 	kFontGroupFonts fallbackStage = iota
 	kSegmentedFace
+	kFallbackPriorityFonts
 	kSystemFonts
 	kFirstCandidateForNotdefGlyph
 	kOutOfLuck
@@ -46,9 +49,6 @@ type FontFallbackIterator struct {
 	fontFallbackPriority               FontFallbackPriority
 }
 
-// Reset starts over with the first font of the list.
-func (it *FontFallbackIterator) Reset() {}
-
 func newFontFallbackIterator(list *FontFallbackList, fallbackPriority FontFallbackPriority) *FontFallbackIterator {
 	return &FontFallbackIterator{
 		fontFallbackList:                   list,
@@ -56,6 +56,12 @@ func newFontFallbackIterator(list *FontFallbackList, fallbackPriority FontFallba
 		previouslyAskedFor:                 map[rune]struct{}{},
 		uniqueFontDataForRangeSetsReturned: map[string]struct{}{},
 	}
+}
+
+// Reset starts over with the first font of the list, for a second pass over
+// the same text (FontFallbackIterator::Reset, :28-36).
+func (it *FontFallbackIterator) Reset() {
+	*it = *newFontFallbackIterator(it.fontFallbackList, it.fontFallbackPriority)
 }
 
 // HasNext reports whether Next has a font left to return (:37 of the
@@ -109,6 +115,10 @@ func (it *FontFallbackIterator) Next(hintList []rune) FontDataForRangeSet {
 	switch it.fallbackStage {
 	case kOutOfLuck:
 		return FontDataForRangeSet{}
+	case kFallbackPriorityFonts:
+		// Only one: system fallback for each character is next.
+		it.fallbackStage = kSystemFonts
+		return it.uniqueOrNext(FontDataForRangeSet{fontPath: it.fallbackPriorityFont(hintList[0])}, hintList)
 	case kSystemFonts:
 		if systemFont := it.uniqueSystemFontForHintList(hintList); systemFont != "" {
 			return it.uniqueOrNext(FontDataForRangeSet{fontPath: systemFont}, hintList)
@@ -127,6 +137,9 @@ func (it *FontFallbackIterator) Next(hintList []rune) FontDataForRangeSet {
 	data := it.fontFallbackList.FontDataAt(it.currentFontDataIndex)
 	if data == nil {
 		it.fallbackStage = kSystemFonts
+		if isNonTextFallbackPriority(it.fontFallbackPriority) {
+			it.fallbackStage = kFallbackPriorityFonts
+		}
 		return it.Next(hintList)
 	}
 	if !data.segmented {
@@ -161,6 +174,13 @@ func rangeSetContributesForHint(hintList []rune, segmentedFace FontDataForRangeS
 		}
 	}
 	return false
+}
+
+// fallbackPriorityFont returns the fallback font for hint in the
+// presentation the segment asks for, "" when there is none
+// (FontFallbackIterator::FallbackPriorityFont, :232-239).
+func (it *FontFallbackIterator) fallbackPriorityFont(hint rune) string {
+	return it.fontFallbackList.fallbackFontForCharacter(hint, it.fontFallbackPriority)
 }
 
 // chooseHintIndex picks the character of hintList to ask system fallback
@@ -438,8 +458,8 @@ func isNonCharacter(c rune) bool {
 // after the fonts of font-family: the first font that has a glyph for c,
 // of the row of the content language (fallbackFontsForLocale), of the row
 // genericFontFamilySettings has for c's script and then of the rows of
-// fallbackFonts in their order; "" when none has, and for a
-// private use character or a noncharacter
+// fallbackFonts in their order, and the colour emoji font last; "" when none
+// has, and for a private use character or a noncharacter
 // (FontCache::FallbackFontForCharacter, font_cache.cc:242-244). After ""
 // the iterator has the last resort font left (Next,
 // font_fallback_iterator.cc:136-157).
@@ -457,6 +477,12 @@ func isNonCharacter(c rune) bool {
 // Common script and only the CJK font has it; a script without a font,
 // Thai, has none (LOU-1203).
 //
+// For an emoji presentation the character asked for is U+1F46A FAMILY,
+// whatever c is, in the hope of an emoji font
+// (linux/font_cache_linux.cc:71-77), and the locale is und-Zsye (:91-94;
+// kColorEmojiLocale, font_cache.cc:82), for which fontconfig has the colour
+// emoji font first.
+//
 // Not ported: the regular face of the description's own family tried first
 // for a bold or italic description (FallbackOnStandardFontStyle,
 // linux/font_cache_linux.cc:79-87), and the synthetic bold of the font
@@ -466,6 +492,12 @@ func isNonCharacter(c rune) bool {
 func (l *FontFallbackList) fallbackFontForCharacter(c rune, fallbackPriority FontFallbackPriority) string {
 	if isPrivateUse(c) || isNonCharacter(c) {
 		return ""
+	}
+	if isEmojiPresentationEmoji(fallbackPriority) {
+		c = kFamily
+		if font := colorEmojiFontFor(c); font != "" {
+			return font
+		}
 	}
 	// The row of the content language is ahead of the others for what
 	// its font is known to have: a font of unknown coverage has its turn
@@ -492,5 +524,50 @@ func (l *FontFallbackList) fallbackFontForCharacter(c rune, fallbackPriority Fon
 			return font
 		}
 	}
-	return ""
+	// Last, as the font of no language: fontconfig's order has colour fonts
+	// too (CreateFcFontSetForLocale, ui/gfx/font_fallback_linux.cc:454-479).
+	return colorEmojiFontFor(c)
+}
+
+// kFamily is uchar::kFamily, U+1F46A FAMILY (its use:
+// linux/font_cache_linux.cc:76).
+const kFamily rune = 0x1F46A
+
+// colorEmojiFontFor returns the path of the bundled Noto Color Emoji, "" when
+// it has no glyph for c, is not in this checkout or cannot be opened. Its
+// character map is asked first: the file is large, and most characters no
+// other font has are not in it.
+func colorEmojiFontFor(c rune) string {
+	fontPath := filepath.Join(defaultFontsDir(), "NotoColorEmoji-Regular.ttf")
+	data := harfBuzzFontDataForPath(nil, fontPath)
+	if data == nil {
+		return ""
+	}
+	if _, ok := data.nominalGlyph(c); !ok || registerColorEmojiFont(fontPath) != nil {
+		return ""
+	}
+	return fontPath
+}
+
+var (
+	registerColorEmojiFontOnce sync.Once
+	registerColorEmojiFontErr  error
+)
+
+// registerColorEmojiFont registers the file at fontPath with the
+// GlyphProvider, once: the provider opens a font by its family, and of the
+// files finds only those fonts/fonts.csv lists.
+func registerColorEmojiFont(fontPath string) error {
+	registerColorEmojiFontOnce.Do(func() {
+		data, err := os.ReadFile(fontPath)
+		if err == nil {
+			family, variant := FontPathToFamilyVariant(fontPath)
+			err = registerFontBuffer(CurrentProvider(), family, variant, data)
+		}
+		if err != nil {
+			log.Printf("[font] %s: %v", fontPath, err)
+		}
+		registerColorEmojiFontErr = err
+	})
+	return registerColorEmojiFontErr
 }
