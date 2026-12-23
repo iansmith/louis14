@@ -4,6 +4,11 @@ import (
 	"slices"
 	"unicode/utf8"
 
+	"louis14/pkg/css"
+	"louis14/pkg/geometry"
+
+	"github.com/go-text/typesetting/language"
+
 	"mazarin/textshape"
 )
 
@@ -485,4 +490,93 @@ func uprightVerticalGlyphShaper(fontSize float64, features []textshape.FontFeatu
 		}
 		return glyphs, true
 	}}
+}
+
+// canvasRotationInVertical is how the canvas is turned to draw a run of
+// vertical text: CanvasRotationInVertical (platform/fonts/
+// canvas_rotation_in_vertical.h). Not ported: the oblique forms.
+type canvasRotationInVertical uint8
+
+const (
+	canvasRotationRegular canvasRotationInVertical = iota
+	canvasRotationUpright
+)
+
+// isUpright is IsCanvasRotationInVerticalUpright.
+func (c canvasRotationInVertical) isUpright() bool { return c == canvasRotationUpright }
+
+// rangeContext is what the segments of one call of Shape share: RangeContext
+// (:227 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+type rangeContext struct {
+	font          *Font
+	textDirection geometry.Direction
+	// directionOfScript makes each segment take the direction of its script
+	// instead of textDirection.
+	//
+	// no Blink analog: Blink always knows the bidi level of a text. Callers
+	// of Font.Shape without a DirectionRun do not.
+	directionOfScript bool
+	// start and end are the text to shape. A segment may be longer.
+	start, end   int
+	orientation  css.FontOrientation
+	reshapeQueue []reshapeQueueItem
+
+	shapeRange shapeRangeFunc
+	// fontSize is the size to look a font's space glyph up at.
+	fontSize float64
+}
+
+// FontDescription is what the shaper needs of a style besides the Font:
+// Blink's FontDescription, which a louis14 Font does not hold.
+type FontDescription struct {
+	Size        float64
+	Features    []textshape.FontFeature
+	Orientation css.FontOrientation
+}
+
+// HarfBuzzShaper shapes a text, or ranges of it. The characters around a
+// range are context for it and are not shaped. Mirrors HarfBuzzShaper
+// (harfbuzz_shaper.h).
+//
+// Not ported: ShapeOptions, which only han kerning reads.
+type HarfBuzzShaper struct {
+	text string
+	// is8Bit is String::Is8Bit: the text has no character after U+00FF.
+	is8Bit bool
+}
+
+func NewHarfBuzzShaper(text string) *HarfBuzzShaper { return &HarfBuzzShaper{text: text} }
+
+func (s *HarfBuzzShaper) Shape(font *Font, description FontDescription, direction geometry.Direction, start, end int) *ShapeResult {
+	// LOU-1303: not implemented yet.
+	return newShapeResult(start, end-start, direction)
+}
+
+func (s *HarfBuzzShaper) ShapeSegments(font *Font, description FontDescription, direction geometry.Direction, start, end int, segments []RunSegmenterRange) *ShapeResult {
+	// LOU-1303: not implemented yet.
+	return newShapeResult(start, end-start, direction)
+}
+
+func (s *HarfBuzzShaper) segments(orientation css.FontOrientation, start, end int) []RunSegmenterRange {
+	// LOU-1303: not implemented yet.
+	return nil
+}
+
+func (s *HarfBuzzShaper) extractShapeResults(rc *rangeContext, fontCycleQueued *bool, shapeEnd int, currentFont FontDataForRangeSet, glyphs []ShapeResultGlyph, script language.Script, canvasRotation canvasRotationInVertical, stage fallbackFontStage, result *ShapeResult) {
+	// LOU-1303: not implemented yet.
+}
+
+func (rc *rangeContext) harfBuzzDirection(canvasRotation canvasRotationInVertical, script language.Script) textshape.Direction {
+	// LOU-1303: not implemented yet.
+	return 0
+}
+
+func splitUntilNextCaseChange(text string, queue *[]reshapeQueueItem, item *reshapeQueueItem) SmallCapsBehavior {
+	// LOU-1303: not implemented yet.
+	return SmallCapsSameCase
+}
+
+func withContext(text string, start, end int) (params textshape.ShapingParams, textStart int) {
+	// LOU-1303: not implemented yet.
+	return textshape.ShapingParams{}, 0
 }
