@@ -21,6 +21,16 @@ function reset() { window.scrollTo(0, 0); }
 // returns where the window is then.
 function focusAt(node, offset) {
 	getSelection().collapse(node, offset);
+	return refocus();
+}
+// focusWith is focusAt with a selection from offset i in a to j in b.
+function focusWith(a, i, b, j) {
+	var range = document.createRange();
+	range.setStart(a, i); range.setEnd(b, j);
+	getSelection().removeAllRanges(); getSelection().addRange(range);
+	return refocus();
+}
+function refocus() {
 	id("target").blur(); reset(); // the selection focused it
 	id("target").focus(); return window.scrollY;
 }
@@ -308,6 +318,48 @@ func TestFocusScrollsIntoView(t *testing.T) {
 		{"caret in a later column", betweenFillers(`<div style="columns: 2; column-fill: auto; height: 2000px; line-height: 1000px">
 <p id="target" contenteditable style="margin: 0">a<br>b<br>c<br>d</p></div>`), `
 			near(focusAt(id("target").lastChild, 1), 3200, "offset");`},
+		// The place in the text is kept across what layout leaves out of its
+		// boxes: a line's trailing space, a line break, a soft hyphen.
+		{"caret below wrapped lines", betweenFillers(`<div id="target" contenteditable style="width: 1em; font-size: 20px; line-height: 20px">` + strings.Repeat("aaaa ", 150) + `</div>`), `
+			near(focusAt(id("target").firstChild, 5 * 74 + 1), 2000 + 74 * 20 - 290, "offset");`},
+		{"caret below preserved line breaks", betweenFillers(`<pre id="target" contenteditable style="margin: 0; line-height: 20px">` + strings.Repeat(" a\n", 100) + strings.Repeat("\n", 100) + `a</pre>`), `
+			var t = id("target").firstChild;
+			near(focusAt(t, 3 * 99), 2000 + 99 * 20 - 290, "in the text");
+			near(focusAt(t, 3 * 100 + 50), 2000 + 150 * 20 - 290, "in an empty line");
+			near(focusAt(t, 3 * 100 + 100), 2000 + 200 * 20 - 290, "in the last line");`},
+		{"caret above the first text", betweenFillers(`<pre id="target" contenteditable style="margin: 0; line-height: 20px">x` + strings.Repeat("\n", 100) + `a</pre>`), `
+			id("target").firstChild.data = id("target").firstChild.data.slice(1);
+			near(focusAt(id("target").firstChild, 10), 2000 + 10 * 20 - 290, "offset");`},
+		{"caret after soft hyphens", betweenFillers(`<div id="target" contenteditable style="line-height: 20px">` + strings.Repeat("a&shy;", 30) + ` ` + strings.Repeat("a", 200) + `</div>`), `
+			near(focusAt(id("target").firstChild, 2 * 29), 1710, "offset");`},
+		// The place between two lines that nothing separates is in the second.
+		{"caret at a break within a word", betweenFillers(`<div id="target" contenteditable style="width: 20px; word-break: break-all; font: 20px/20px Ahem">abcdef</div>`), `
+			var lines = id("target").offsetHeight / 20, perLine = 6 / lines;
+			near(focusAt(id("target").firstChild, perLine), 1730, "second line");
+			near(focusAt(id("target").firstChild, 6), 2000 + (lines - 1) * 20 - 290, "end");`},
+		// A range is revealed as a whole, not its start.
+		{"selected range", betweenFillers(`<style>p { margin: 0; height: 1000px; line-height: 20px }</style>
+<div id="target" contenteditable><p>abc</p><p>def</p><p style="line-height: 0"><img src="x.png" style="width: 10px; height: 100px"></p></div>`), `
+			var t = id("target"), p = t.children;
+			near(focusWith(p[0].firstChild, 1, p[1].firstChild, 2), 2210, "two texts");
+			near(focusWith(t, 0, t, 2), 2210, "two blocks");
+			near(focusWith(p[1].firstChild, 0, p[1].firstChild, 2), 2710, "the second text");
+			near(focusWith(t, 1, t, 3), 3250, "a text and an image");
+			near(focusWith(p[0].firstChild, 3, p[1].firstChild, 0), 1710, "no character");`},
+		{"selected range sideways", `<div id="target" contenteditable style="width: 100px; height: 30px; overflow: hidden; white-space: nowrap; font-size: 20px">` + strings.Repeat("W", 60) + `</div>
+<div id="wide" style="position: absolute; font-size: 20px">WWWWWWWWWW</div>`, `
+			var text = id("target").firstChild, ten = id("wide").offsetWidth;
+			focusWith(text, 20, text, 22);
+			near(id("target").scrollLeft, 2.1 * ten - 50, "offset", 2);`},
+		{"object showing its fallback", betweenFillers(`<object id="target" tabindex="0" style="display: block; height: 100px">fallback</object>`), centered},
+		{"object showing an image", betweenFillers(`<object id="target" tabindex="0" data="x.png" style="display: block; height: 100px"></object>`), centered},
+		{"embed showing an image", betweenFillers(`<embed id="target" tabindex="0" src="x.png" style="display: block; height: 100px">`), centered},
+		{"object without fallback", betweenFillers(`<object id="target" tabindex="0" type="text/html"> <param name="a"></object>`), `
+			id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"embed", betweenFillers(`<embed id="target" tabindex="0">`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"inert", betweenFillers(`<button id="target" inert>x</button>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"in an inert element", betweenFillers(`<div inert><p><button id="target">x</button></p></div>`), `
+			id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"editable element, preventScroll", betweenFillers(`<div id="target" contenteditable style="height: 30px"></div>`), `
 			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");`},
 	})

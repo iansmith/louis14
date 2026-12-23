@@ -1,8 +1,9 @@
 package js
 
 import (
-	"math"
 	"slices"
+	"strings"
+	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -387,17 +388,20 @@ func fragmentsOf(box *layout.Box) []*layout.Box {
 	for root.Parent != nil {
 		root = root.Parent
 	}
-	var walk func(*layout.Box)
-	walk = func(b *layout.Box) {
-		for _, child := range b.Children {
-			if child != box && child.LayoutNode == box.LayoutNode {
-				fragments = append(fragments, child)
-			}
-			walk(child)
+	forEachBox(root.Children, func(b *layout.Box) {
+		if b != box && b.LayoutNode == box.LayoutNode {
+			fragments = append(fragments, b)
 		}
-	}
-	walk(root)
+	})
 	return fragments
+}
+
+// forEachBox calls visit for boxes and all the boxes in them, in tree order.
+func forEachBox(boxes []*layout.Box, visit func(*layout.Box)) {
+	for _, box := range boxes {
+		visit(box)
+		forEachBox(box.Children, visit)
+	}
 }
 
 // findLayoutObject returns the layout object of node below parent, or nil.
@@ -464,15 +468,15 @@ func isLayoutDescendant(n, ancestor *html.Node) bool {
 // (core/layout/layout_inline.cc:521-542). A <br> has no box in louis14, so an
 // inline before one is taken to be at the start of the block.
 func anchorPhysicalLocation(boxes map[*html.Node]*layout.Box, containers []*layout.Box, object *layout.LayoutInputNode) (x, y float64) {
-	if first, _ := textBoxAt(containers, object.DOMNode, 0); first != nil {
-		return first.X, first.Y
+	if texts := textBoxesOf(containers, object.DOMNode); len(texts) > 0 {
+		return texts[0].X, texts[0].Y
 	}
 	parent := object.Parent()
 	if next := nextLayoutObject(object); next != nil {
 		switch box := boxes[next.DOMNode]; {
 		case next.IsText():
-			if first, _ := textBoxAt(containers, next.DOMNode, 0); first != nil {
-				return first.X, first.Y
+			if texts := textBoxesOf(containers, next.DOMNode); len(texts) > 0 {
+				return texts[0].X, texts[0].Y
 			}
 		case isInlineObject(next):
 			return anchorPhysicalLocation(boxes, containers, next)
@@ -579,22 +583,18 @@ func (ctx *domContext) updatedScrollTarget(node *html.Node) (boxes map[*html.Nod
 // get here for an element that is not focusable; louis14 focuses it all the
 // same (FocusElement), without scrolling.
 func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
-	if !html.SupportsFocus(element) {
+	if !html.SupportsFocus(element) || html.IsInert(element) {
 		return
-	}
-	hasCaret := html.IsRootEditableElement(element) || html.IsTextControl(element)
-	switch element.TagName {
-	case "iframe", "object", "embed":
-		if !hasCaret {
-			return
-		}
 	}
 	boxes, target, ok := ctx.updatedScrollTarget(element)
 	if !ok || target.style.GetVisibility() != "visible" { // Element::IsFocusableStyle
 		return
 	}
 	params := scrollIntoViewParams{alignX: centerIfNeeded, alignY: centerIfNeeded, includeSelf: true}
-	if !hasCaret {
+	if !html.IsRootEditableElement(element) && !html.IsTextControl(element) {
+		if ctx.isLayoutEmbeddedContent(element) {
+			return
+		}
 		// A box partly in view stays where it is sideways.
 		params.alignX.rectPartial = noScroll
 		scrollRectToVisible(boxes, target.box, target.rect, params)
@@ -607,8 +607,36 @@ func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
 	}
 	// FrameSelection::RevealSelection with its default alignment
 	// (core/editing/frame_selection.cc:1441-1478, frame_selection.h:317-319).
-	box, rect := caretRect(boxes, target, element, ctx.doc.Selection)
+	box, rect := selectionRectToScroll(boxes, target, element, ctx.doc.Selection)
 	scrollRectToVisible(boxes, box, rect, params)
+}
+
+// isLayoutEmbeddedContent reports whether the layout object of element, which
+// has been laid out, is a LayoutEmbeddedContent: a frame's or a plug-in's, and
+// not the image or the fallback content of an <object> or <embed>
+// (HTMLPlugInElement::CreateLayoutObject, core/html/html_plugin_element.cc:
+// 351-367).
+func (ctx *domContext) isLayoutEmbeddedContent(element *html.Node) bool {
+	switch {
+	case element.IsImageType():
+		return false
+	case element.HasHTMLTagName("object"):
+		return !element.HasFallbackContent() || layout.CurrentContentDocument(element, ctx.doc.BaseDir) != nil
+	}
+	return element.HasHTMLTagName("iframe") || element.HasHTMLTagName("embed")
+}
+
+// selectionRectToScroll is the rect to reveal for selection in element, whose
+// scroll target is target, and the box to scroll from: around the characters
+// and images of a range, else the caret at its start. Mirrors
+// FrameSelection::ComputeRectToScroll (core/editing/frame_selection.cc:
+// 1426-1438).
+func selectionRectToScroll(boxes map[*html.Node]*layout.Box, target scrollTarget, element *html.Node, selection *html.Range) (*layout.Box, geometry.RectF) {
+	box, rect := caretRect(boxes, target, element, selection)
+	if bounds := selectionBounds(target.fragments, selection); !bounds.IsEmpty() {
+		rect = bounds
+	}
+	return box, rect
 }
 
 // caretRect is the rect of the caret at the start of selection, or at the
@@ -625,8 +653,8 @@ func caretRect(boxes map[*html.Node]*layout.Box, target scrollTarget, element *h
 		node, offset = selection.StartContainer, selection.StartOffset
 	}
 	if node.Type == html.TextNode {
-		if text, before := textBoxAt(target.fragments, node, html.UTF16OffsetToByteOffset(node.Text, offset)); text != nil {
-			return text.Parent, caretBeside(text, before)
+		if box, rect := caretInText(target.fragments, node, html.UTF16OffsetToByteOffset(node.Text, offset)); box != nil {
+			return box, rect
 		}
 		node, offset = node.Parent, node.IndexInParent() // collapsed white space
 	}
@@ -674,12 +702,13 @@ const caretWidth = 1
 // containers, and the box it is in: beside node's text or, without any, its
 // box; nil when it has neither.
 func caretAtEdge(boxes map[*html.Node]*layout.Box, containers []*layout.Box, node *html.Node, end bool) (*layout.Box, geometry.RectF) {
-	offset, edge := 0, 0.0
+	texts := textBoxesOf(containers, node)
+	edge, at := 0.0, 0
 	if end {
-		offset, edge = math.MaxInt, 1
+		edge, at = 1, len(texts)-1
 	}
-	if text, before := textBoxAt(containers, node, offset); text != nil {
-		return text.Parent, caretBeside(text, before)
+	if len(texts) > 0 {
+		return texts[at].Parent, caretBeside(texts[at], edge)
 	}
 	box := boxes[node]
 	switch {
@@ -694,13 +723,25 @@ func caretAtEdge(boxes map[*html.Node]*layout.Box, containers []*layout.Box, nod
 // caretBeside is the caret in box, a text box or an atomic one, with the
 // fraction before of it before the caret. It is as tall as the box.
 func caretBeside(box *layout.Box, before float64) geometry.RectF {
+	rect := inlinePart(box, before, before)
+	if box.IsVerticalText {
+		rect.Size.Height = caretWidth
+	} else {
+		rect.Size.Width = caretWidth
+	}
+	return rect
+}
+
+// inlinePart is the part of box, a text box or an atomic one, between two
+// places along its line, each the fraction of the box before it.
+func inlinePart(box *layout.Box, from, to float64) geometry.RectF {
 	if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
-		before = 1 - before
+		from, to = 1-to, 1-from
 	}
 	if box.IsVerticalText {
-		return geometry.NewRectF(box.X, box.Y+before*box.Height, box.Width, caretWidth)
+		return geometry.NewRectF(box.X, box.Y+from*box.Height, box.Width, (to-from)*box.Height)
 	}
-	return geometry.NewRectF(box.X+before*box.Width, box.Y, caretWidth, box.Height)
+	return geometry.NewRectF(box.X+from*box.Width, box.Y, (to-from)*box.Width, box.Height)
 }
 
 // caretInEmptyBlock is the caret at the start of the first line of a block
@@ -712,30 +753,207 @@ func caretInEmptyBlock(content geometry.RectF, style *css.Style) geometry.RectF 
 	return geometry.NewRectF(content.X(), content.Y(), caretWidth, style.GetLineHeight())
 }
 
-// textBoxAt returns the text box in containers that shows the text of node, a
-// text node or an element, at the byte offset, the last one past the end, and
-// how far into the box that is, 0 to 1; nil when node has none. White space
-// layout collapsed shifts the place (see caretAtTextOffset in pkg/render).
-func textBoxAt(containers []*layout.Box, node *html.Node, offset int) (text *layout.Box, before float64) {
-	var visit func([]*layout.Box) bool
-	visit = func(boxes []*layout.Box) bool {
-		for _, box := range boxes {
-			if box.Text != "" && box.TextNode != nil && isLayoutDescendant(box.TextNode, node) {
-				text, before = box, 1
-				if offset <= len(box.Text) {
-					before = advanceBefore(box, offset)
-					return true
-				}
-				offset -= len(box.Text)
+// caretInText is the caret at the byte offset in node, a text node, and the
+// box it is in; nil when no text box of containers shows node. Between two
+// lines that nothing separates it is in the second.
+func caretInText(containers []*layout.Box, node *html.Node, offset int) (*layout.Box, geometry.RectF) {
+	texts := mapTextBoxes(textBoxesOf(containers, node), node)
+	if len(texts) == 0 {
+		return nil, geometry.RectF{}
+	}
+	text := texts[0]
+	for _, next := range texts[1:] {
+		if next.start() <= offset {
+			text = next
+		}
+	}
+	// An empty line has no text box: it is as many lines away from this one
+	// as there are line breaks in between.
+	lines := 0
+	switch {
+	case !preservesBreaks(text.box.Style):
+	case offset < text.start():
+		lines = -strings.Count(node.Text[offset:text.start()], "\n")
+	case offset > text.end():
+		lines = strings.Count(node.Text[text.end():offset], "\n")
+	}
+	if line := lineFrom(text.box, lines); lines != 0 && line != nil {
+		return line, caretInEmptyBlock(borderBoxRect(line), text.box.Style)
+	}
+	return text.box.Parent, caretBeside(text.box, text.before(offset))
+}
+
+// lineFrom is the line box that many lines after the one text is in, or nil.
+func lineFrom(text *layout.Box, lines int) *layout.Box {
+	line := lineBoxOf(text)
+	if line == nil || line.Parent == nil {
+		return nil
+	}
+	siblings := line.Parent.Children
+	if i := slices.Index(siblings, line) + lines; i >= 0 && i < len(siblings) && siblings[i].IsLineBox {
+		return siblings[i]
+	}
+	return nil
+}
+
+// lineBoxOf is the line box that box is in, or nil.
+func lineBoxOf(box *layout.Box) *layout.Box {
+	for box != nil && !box.IsLineBox {
+		box = box.Parent
+	}
+	return box
+}
+
+// preservesBreaks reports whether style keeps the line breaks of a text
+// (ComputedStyle::ShouldPreserveBreaks, core/style/computed_style.h:2337).
+func preservesBreaks(style *css.Style) bool {
+	return style.GetWhiteSpaceCollapse() != css.WhiteSpaceCollapseCollapse
+}
+
+// selectionBounds is the rect around the part of selection that containers
+// show: its characters, as tall as their lines, and its replaced elements.
+// Empty when it has none of either, as when it is a caret. Mirrors
+// LayoutSelection::AbsoluteSelectionBounds
+// (core/editing/layout_selection.cc:1002-1021).
+func selectionBounds(containers []*layout.Box, selection *html.Range) geometry.RectF {
+	var bounds geometry.RectF
+	if selection == nil || (&rangeAccessor{r: selection}).collapsed() || !inOrder(selection) {
+		return bounds
+	}
+	root, start := boundaryPath(selection.StartContainer, selection.StartOffset)
+	_, end := boundaryPath(selection.EndContainer, selection.EndOffset)
+	selected := func(node *html.Node) bool { // in part at least
+		nodeRoot, path := boundaryPath(node, 0)
+		return nodeRoot == root && slices.Compare(path, end) < 0 && (node == selection.StartContainer || slices.Compare(start, path) <= 0)
+	}
+
+	var nodes []*html.Node // the text nodes of texts, in order
+	texts := map[*html.Node][]*layout.Box{}
+	forEachBox(containers, func(box *layout.Box) {
+		switch node := box.TextNode; {
+		case box.Text != "" && node != nil:
+			if texts[node] == nil {
+				nodes = append(nodes, node)
 			}
-			if visit(box.Children) {
-				return true
+			texts[node] = append(texts[node], box)
+		case box.Node != nil && html.IsReplacedElement(box.Node) && selected(box.Node):
+			bounds = bounds.Union(borderBoxRect(box))
+		}
+	})
+	for _, node := range nodes {
+		if !selected(node) {
+			continue
+		}
+		from, to := 0, len(node.Text)
+		if node == selection.StartContainer {
+			from = html.UTF16OffsetToByteOffset(node.Text, selection.StartOffset)
+		}
+		if node == selection.EndContainer {
+			to = html.UTF16OffsetToByteOffset(node.Text, selection.EndOffset)
+		}
+		for _, text := range mapTextBoxes(texts[node], node) {
+			bounds = bounds.Union(text.selectionRect(from, to))
+		}
+	}
+	return bounds
+}
+
+// textBoxesOf returns the text boxes in containers, in order, that show text
+// of node, a text node or an element.
+func textBoxesOf(containers []*layout.Box, node *html.Node) (texts []*layout.Box) {
+	forEachBox(containers, func(box *layout.Box) {
+		if box.Text != "" && box.TextNode != nil && isLayoutDescendant(box.TextNode, node) {
+			texts = append(texts, box)
+		}
+	})
+	return texts
+}
+
+// mappedTextBox is a text box with the place of its characters in the text of
+// its node: offsets has the byte offset there of each byte of the box's text
+// in logical order, a character's first for all of its bytes, and last that of
+// the end of the box.
+type mappedTextBox struct {
+	box     *layout.Box
+	offsets []int
+}
+
+func (t mappedTextBox) start() int { return t.offsets[0] }
+func (t mappedTextBox) end() int   { return t.offsets[len(t.offsets)-1] }
+
+// before is how much of the box is before offset in its node's text, 0 to 1.
+func (t mappedTextBox) before(offset int) float64 {
+	i, _ := slices.BinarySearch(t.offsets, offset)
+	return advanceBefore(t.box, i)
+}
+
+// selectionRect is the rect of the characters from one offset in the node's
+// text to another, as tall as the line: empty without any. Mirrors
+// InlineCursor::CurrentLocalSelectionRectForText.
+func (t mappedTextBox) selectionRect(from, to int) geometry.RectF {
+	if from >= t.end() || to <= t.start() {
+		return geometry.RectF{}
+	}
+	rect := inlinePart(t.box, t.before(from), t.before(to))
+	line := lineBoxOf(t.box)
+	switch {
+	case rect.IsEmpty() || line == nil:
+		return rect
+	case t.box.IsVerticalText:
+		return rect.Union(geometry.NewRectF(line.X, rect.Y(), line.Width, rect.Height()))
+	}
+	return rect.Union(geometry.NewRectF(rect.X(), line.Y, rect.Width(), line.Height))
+}
+
+// mapTextBoxes returns boxes, those that show node, a text node, with the
+// place of each in its text. Stands in for Blink's
+// OffsetMapping (core/layout/inline/offset_mapping.h), which louis14 lacks, by
+// following the text along the boxes: layout leaves out of them collapsed
+// white space, line breaks and soft hyphens, and adds hyphens.
+func mapTextBoxes(boxes []*layout.Box, node *html.Node) []mappedTextBox {
+	var texts []mappedTextBox
+	offset := 0
+	for _, box := range boxes {
+		if len(texts) > 0 && offset == len(node.Text) {
+			break // the part of a truncated text that is left, a second time
+		}
+		text := box.Text
+		if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
+			text = layout.ReverseAndMirrorRunes(text)
+		}
+		offsets := make([]int, 0, len(text)+1)
+		for _, char := range text {
+			var start int
+			start, offset = findCharacter(node.Text, offset, char, preservesBreaks(box.Style))
+			for range utf8.RuneLen(char) {
+				offsets = append(offsets, start)
 			}
 		}
-		return false
+		texts = append(texts, mappedTextBox{box, append(offsets, offset)})
 	}
-	visit(containers)
-	return text, before
+	return texts
+}
+
+// findCharacter returns where char, the next character of a text box, starts
+// and ends in text, at or after offset. The two are the same for one that
+// layout added.
+func findCharacter(text string, offset int, char rune, preservesBreaks bool) (start, end int) {
+	const softHyphen = '\u00AD'
+	isHyphen := char == '-' || char == '\u2010'
+	for {
+		next, size := utf8.DecodeRuneInString(text[offset:]) // size 0 at the end
+		isSpace := strings.ContainsRune(html.HTMLSpaces, next)
+		switch {
+		case next == char, char == ' ' && isSpace && !(preservesBreaks && next == '\n'), isHyphen && next == softHyphen:
+			return offset, offset + size
+		case isSpace, next == softHyphen: // left out
+			offset += size
+		case char == ' ', isHyphen: // added
+			return offset, offset
+		default: // another by text-transform, or the end of the text
+			return offset, offset + size
+		}
+	}
 }
 
 // advanceBefore is how much of the advance of text, a text box, is before the

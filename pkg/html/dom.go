@@ -1405,10 +1405,26 @@ func (n *Node) ImageSourceURL() string {
 	return v
 }
 
+// HasFallbackContent reports whether an <object> has content to show in place
+// of its data: anything but white space and <param>s. Mirrors
+// HTMLObjectElement::HasFallbackContent (core/html/html_object_element.cc:
+// 140-153 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) HasFallbackContent() bool {
+	return slices.ContainsFunc(n.Children, func(child *Node) bool {
+		if child.Type == TextNode {
+			return !isHTMLSpaceOnly(child.Text)
+		}
+		return !child.HasHTMLTagName("param")
+	})
+}
+
+// HTMLSpaces are the characters HTML counts as white space (IsHTMLSpace).
+const HTMLSpaces = " \t\n\f\r"
+
 // stripLeadingAndTrailingHTMLSpaces trims HTML ASCII whitespace. Mirrors
 // WTF's StripLeadingAndTrailingHtmlSpaces.
 func stripLeadingAndTrailingHTMLSpaces(s string) string {
-	return strings.Trim(s, " \t\n\f\r")
+	return strings.Trim(s, HTMLSpaces)
 }
 
 // AltText returns the text an <img> represents when its image is not shown,

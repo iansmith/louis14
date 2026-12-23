@@ -110,6 +110,21 @@ func SupportsFocus(element *Node) bool {
 	return startsWithHTMLInteger(tabIndex) || IsRootEditableElement(element)
 }
 
+// IsInert reports whether element is inert: it, or an element it is in, has
+// the inert attribute (Element::IsInertRoot, core/dom/element.cc:13213 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :13765 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, which ComputedStyle::IsInert
+// inherits down the flat tree). The interactivity property and what a modal
+// dialog makes inert are not supported.
+func IsInert(element *Node) bool {
+	for ; element != nil; element = FlatTreeTraversalParent(element) {
+		if _, inert := element.GetAttribute("inert"); inert && element.NamespaceURI() == XHTMLNamespaceURI {
+			return true
+		}
+	}
+	return false
+}
+
 // hasHref reports whether an SVG element has a reference, an empty one
 // included (HrefString().IsNull(), core/svg/svg_a_element.cc:97 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -137,7 +152,8 @@ func hasDisabledFieldsetAncestor(control *Node) bool {
 }
 
 // firstHTMLChild returns parent's first child that is the HTML element named
-// tag, or nil (Traversal<HTMLElement type>::FirstChild).
+// tag, or nil (Traversal<ElementType>::FirstChild, core/dom/
+// element_traversal.h:96 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func firstHTMLChild(parent *Node, tag string) *Node {
 	for _, child := range parent.Children {
 		if child.HasHTMLTagName(tag) {

@@ -74,6 +74,9 @@ func TestSupportsFocus(t *testing.T) {
 		{"its second legend", `<fieldset disabled><legend></legend><legend><button id=t></button></legend></fieldset>`, false},
 		{"a legend further in", `<fieldset disabled><div><legend><button id=t></button></legend></div></fieldset>`, false},
 		{"legend of a fieldset in a disabled one", `<fieldset disabled><fieldset disabled><legend><button id=t></button></legend></fieldset></fieldset>`, false},
+		// HTMLFieldSetElement::IsDisabledFormControl is false whatever its
+		// attribute (html/forms/html_field_set_element.cc:240-245).
+		{"disabled fieldset with a tabindex", `<fieldset id=t disabled tabindex=0></fieldset>`, true},
 		{"link in a disabled fieldset", `<fieldset disabled><a id=t href="#"></a></fieldset>`, true},
 		{"SVG link", `<svg><a id=t href="#"></a></svg>`, true},
 		{"SVG link with xlink:href", `<svg><a id=t xlink:href="#"></a></svg>`, true},
