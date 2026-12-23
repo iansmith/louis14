@@ -305,6 +305,19 @@ func TestOverflowBeforeRubyColumn(t *testing.T) {
 	})
 }
 
+// TestOverflowAfterEmptyRubyColumn checks that text that does not wrap stays on
+// the line of the empty ruby column before it: a base without text has nothing
+// to break after (CanBreakAfterRubyColumn, core/layout/inline/
+// line_breaker.cc:3640-3665 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :3697-3722 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestOverflowAfterEmptyRubyColumn(t *testing.T) {
+	const nowrap = "white-space:nowrap"
+	checkLinePositions(t, []linePositionCase{
+		{"45px", nowrap, `<ruby><rt></rt></ruby>YYYYY ZZ`, "45x10 |0:@0YYYYY@60ZZ"},
+		{"45px", nowrap, `<br><ruby><rt></rt></ruby><b>YYYYY</b>`, "45x20 |10:@0YYYYY"},
+	})
+}
+
 // TestAnnotationsBesideFloats checks that a line with annotations goes on to
 // the next layout opportunity when it is taller with them than the one beside
 // the floats, so that they do not reach into a float (InlineLayoutAlgorithm::
@@ -552,9 +565,9 @@ func TestJustifiedSpaces(t *testing.T) {
 // that ends a line with spaces after it, or in it, hang as those spaces do, and
 // that nothing of the column is justified: its items are opaque to white-space
 // collapsing, so LineInfo::ComputeTrailingSpaceWidth goes on past it
-// (core/layout/inline/line_info.cc:291-411 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :287-407 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, Chrome 159).
+// (core/layout/inline/line_info.cc:291-416 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
 func TestRubyColumnAtJustifiedLineEnd(t *testing.T) {
 	const preWrap = "white-space:pre-wrap;text-align:"
 	checkLinePositions(t, []linePositionCase{
