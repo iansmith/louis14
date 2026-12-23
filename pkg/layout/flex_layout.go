@@ -1828,27 +1828,10 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 				if explicit, ok := ResolveInlineSize(style, childWDM, itemSpace, childGeom); ok {
 					return explicit.Float64()
 				}
-				// A keyword main size resolves against the item's content
-				// sizes (ResolveMainInlineLength, resolve_main_length,
-				// flex/flex_layout_algorithm.cc:955-1010 and
-				// ResolveInlineLengthInternal, length_utils.cc:117-150 @
-				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A keyword
-				// block size is the content size below.
+				// A keyword block size is the content size below.
 				if v, _ := style.Get(logicalInlineSizeProperty(childWDM)); IsIntrinsicKeyword(v) {
-					sizes := fla.contentMainSizes(child, style, childWDM, childGeom, parentWDM,
-						contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true)
-					// fit-content's available size: a row container's inline
-					// size, a column one's main size (its items are
-					// orthogonal here), max-content where that is indefinite.
-					outer := ResolveMargins(style, childWDM, contentInlineSize).InlineSum() + childGeom.InlineBorderPadding()
-					available := sizes.MaxContent
-					switch {
-					case isRow:
-						available = contentInlineSize - outer
-					case hasDefiniteMain:
-						available = containerMainSize - outer
-					}
-					return ResolveIntrinsicInlineSize(v, sizes, max(0, available))
+					return fla.keywordMainSize(v, child, style, childWDM, childGeom, contentInlineSize,
+						containerMainSize, hasDefiniteMain, containerCrossSize, hasDefiniteCross, isRow)
 				}
 			} else {
 				if explicit, ok := ResolveBlockSize(style, childWDM, itemSpace, childGeom); ok {
@@ -1957,6 +1940,47 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 	// Fallback: use max-content.
 	return fla.itemContentMainSizes(child, style, childWDM, childGeom, parentWDM,
 		contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, false).MaxContent
+}
+
+// keywordMainSize is the content-box main size the keyword v (min-content,
+// max-content, fit-content) of an item's main size property resolves to, for
+// its flex base size and its specified size suggestion (resolve_main_length
+// and specified_size_suggestion through ResolveMainInlineLength or
+// ResolveMainBlockLength, flex/flex_layout_algorithm.cc:955-1010, :1040-1062
+// and length_utils.cc:117-150, :249-255 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In the block axis every keyword
+// is the content size.
+func (fla *FlexLayoutAlgorithm) keywordMainSize(
+	v string,
+	child *LayoutInputNode,
+	style *css.Style,
+	childWDM WritingDirectionMode,
+	childGeom FragmentGeometry,
+	contentInlineSize float64,
+	containerMainSize float64,
+	hasDefiniteMain bool,
+	containerCrossSize float64,
+	hasDefiniteCross bool,
+	isRow bool,
+) float64 {
+	parentWDM := fla.space.WritingDirection
+	sizes := fla.contentMainSizes(child, style, childWDM, childGeom, parentWDM,
+		contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true)
+	if !computeMainIsItemInline(parentWDM, childWDM, isRow) {
+		return sizes.MaxContent
+	}
+	// fit-content's available size: a row container's inline size, a column
+	// one's main size (its items are orthogonal here), max-content where that
+	// is indefinite.
+	outer := ResolveMargins(style, childWDM, contentInlineSize).InlineSum() + childGeom.InlineBorderPadding()
+	available := sizes.MaxContent
+	switch {
+	case isRow:
+		available = contentInlineSize - outer
+	case hasDefiniteMain:
+		available = containerMainSize - outer
+	}
+	return ResolveIntrinsicInlineSize(v, sizes, max(0, available))
 }
 
 // contentMainSizes is a flex item's content sizes in the main axis. The
@@ -2263,21 +2287,10 @@ func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
 			return mm.MaxContent
 		}
 	} else {
-		// Block-axis intrinsic keyword: lay out the item to determine its content block-size.
-		containerInlineSize := space.AvailableSize.InlineSize.Float64()
-		minBlockSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, true).
-			SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-			SetAvailableSize(LogicalSize{InlineSize: containerInlineSize, BlockSize: Indefinite}).
-			SetPercentageResolutionSize(LogicalSize{InlineSize: containerInlineSize}).
-			SetPercentageResolutionInlineSize(containerInlineSize).
-			SetIsContentSuggestionLayout(true).
-			Build()
-		result := layoutElement(fla.ctx, child, minBlockSpace)
-		blockContent := result.IntrinsicBlockSize
-		if blockContent < 0 {
-			blockContent = 0
-		}
-		return blockContent
+		// Every block keyword is the item's content size (BlockSizeFunc for
+		// kContent), as for its flex base size.
+		return fla.contentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
+			contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true).MaxContent
 	}
 	return Indefinite
 }
@@ -3555,21 +3568,8 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 					return mm.MaxContent
 				}
 			} else {
-				containerInlineSize := space.AvailableSize.InlineSize.Float64()
-				minBlockSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, true).
-					SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-					SetAvailableSize(LogicalSize{InlineSize: containerInlineSize, BlockSize: Indefinite}).
-					SetPercentageResolutionSize(LogicalSize{InlineSize: containerInlineSize}).
-					SetPercentageResolutionInlineSize(containerInlineSize).
-					SetIsContentSuggestionLayout(true).
-					Build()
-				result := layoutElement(fla.ctx, child, minBlockSpace)
-				lf := NewLogicalFragment(childWDM, result.Fragment)
-				blockContent := lf.BlockSize() - childGeom.BlockBorderPadding()
-				if blockContent < 0 {
-					blockContent = 0
-				}
-				return blockContent
+				return fla.contentMainSizes(child, style, childWDM, childGeom, fla.space.WritingDirection,
+					contentInlineSize, isRow, containerCrossSize, hasDefiniteCross, true).MaxContent
 			}
 		} else {
 			if mainIsItemInline {
@@ -3712,7 +3712,14 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	// Per §9.8, percentage main sizes on flex items resolve against the container's
 	// definite main size, so we pass it for percentage resolution.
 	specifiedSuggestion := -1.0
-	{
+	mainSizeProperty := logicalBlockSizeProperty(childWDM)
+	if mainIsItemInline {
+		mainSizeProperty = logicalInlineSizeProperty(childWDM)
+	}
+	if v, _ := style.Get(mainSizeProperty); IsIntrinsicKeyword(v) {
+		specifiedSuggestion = fla.keywordMainSize(v, child, style, childWDM, childGeom, contentInlineSize,
+			containerMainSize, hasDefiniteMain, containerCrossSize, hasDefiniteCross, isRow)
+	} else {
 		// Default to the Indefinite sentinel (not the float64 zero value):
 		// IsBlockSizeIndefinite() checks BlockSize < 0, so a 0.0 would be
 		// treated as DEFINITE and resolve a percentage main-size (e.g.
