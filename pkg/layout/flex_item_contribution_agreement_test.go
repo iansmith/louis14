@@ -318,3 +318,43 @@ func TestFlexLayoutOfRatioItemHoldsItsTransferredLimits(t *testing.T) {
 		along("min-height", "aspect-ratio:1/1;flex:0 1 10px;min-height:40px", 40, 40),
 	})
 }
+
+// A row flexbox's cross axis is its block axis whatever an item's writing mode,
+// so an orthogonal item's percentage height resolves against the flexbox's
+// definite height before layout (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexLayoutOfOrthogonalRatioItemPercentageHeight(t *testing.T) {
+	const definite = "width:300px;height:100px;"
+	const vertical = "writing-mode:vertical-rl;align-self:flex-start;"
+	across := func(name, style string, w, h float64) flexFollowerCase {
+		return flexFollowerCase{name, definite, followedDiv(style, ""),
+			fragRect{0, 0, 300, 100}, fragRect{0, 0, w, h}, fragRect{300, 0, 10, 10}}
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		across("height", vertical+"aspect-ratio:1/1;height:50%", 50, 50),
+		across("height, wide ratio", vertical+"aspect-ratio:2/1;height:100%", 200, 100),
+		across("height, no align-self", "writing-mode:vertical-rl;aspect-ratio:1/1;height:50%", 50, 50),
+		shrinkWrappedCase("height, container takes the item's width", "height:100px;",
+			followedDiv(vertical+"aspect-ratio:1/1;height:50%", ""), 50, 100),
+	})
+}
+
+// A keyword min or max width of a ratio item with no definite cross size is a
+// content size held to the limits its ratio transfers from min-height and
+// max-height (BlockNode::ComputeMinMaxSizes) (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexLayoutOfRatioItemKeywordLimitsHoldTheTransferredOnes(t *testing.T) {
+	const definite = "width:300px;"
+	across := func(name, style, text string, side float64) flexFollowerCase {
+		return flexFollowerCase{name, definite, followedDiv("aspect-ratio:1/1;"+style, text),
+			fragRect{0, 0, 300, side}, fragRect{0, 0, side, side}, fragRect{300, 0, 10, 10}}
+	}
+	const text = "XX"
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		across("max-content maximum under min-height", "min-height:100px;max-width:max-content", text, 100),
+		across("fit-content maximum under min-height", "min-height:100px;max-width:fit-content", text, 100),
+		across("min-content maximum under min-height", "min-height:100px;max-width:min-content", text, 100),
+		across("max-content minimum over max-height", "max-height:30px;min-width:max-content", "XXXXXXXXXX", 30),
+		shrinkWrappedCase("shrink-wrapped", "",
+			followedDiv("aspect-ratio:1/1;min-height:100px;max-width:max-content", text), 100, 100),
+	})
+}
