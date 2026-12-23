@@ -268,6 +268,18 @@ func (n *Node) LocalName() string {
 	return strings.TrimPrefix(n.TagName, n.tagNameNamespace())
 }
 
+// AdjustedLocalName is n's local name as the parser created it, which XML
+// serialization writes and a script reads: an SVG element's name has the case
+// of the "adjust SVG tag name" table.
+func (n *Node) AdjustedLocalName() string {
+	if n.namespaceURI == SVGNamespaceURI {
+		if name, ok := svgTagNameCase[n.TagName]; ok {
+			return name
+		}
+	}
+	return n.LocalName()
+}
+
 // NamespaceURI returns the element's namespace URI; XHTMLNamespaceURI when
 // none was set and "" for the null namespace. Mirrors Blink
 // Element::namespaceURI (core/dom/element.h:701 @
@@ -293,6 +305,11 @@ func (n *Node) SetPrefix(prefix string) {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *Node) QualifiedName() string {
 	return joinQualifiedName(n.prefix, n.LocalName())
+}
+
+// AdjustedQualifiedName is QualifiedName with AdjustedLocalName.
+func (n *Node) AdjustedQualifiedName() string {
+	return joinQualifiedName(n.prefix, n.AdjustedLocalName())
 }
 
 func joinQualifiedName(prefix, local string) string {

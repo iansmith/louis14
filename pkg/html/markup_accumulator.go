@@ -222,7 +222,7 @@ func (a *markupAccumulator) appendStartTagOpen(element *Node, attrs []string, co
 	localDefault, hasLocalDefault := element.Attributes[xmlnsAttribute]
 
 	open := func(prefix string) string {
-		name := joinQualifiedName(prefix, xmlLocalName(element))
+		name := joinQualifiedName(prefix, element.AdjustedLocalName())
 		a.markup.WriteByte('<')
 		a.markup.WriteString(name)
 		return name
@@ -339,17 +339,6 @@ func foreignAttributeName(element *Node, name string) (prefix, local, namespace 
 		}
 	}
 	return "", name, ""
-}
-
-// xmlLocalName is element's local name as the parser created it: an SVG
-// element's name has the case of the "adjust SVG tag name" table.
-func xmlLocalName(element *Node) string {
-	if element.namespaceURI == SVGNamespaceURI {
-		if name, ok := svgTagNameCase[element.TagName]; ok {
-			return name
-		}
-	}
-	return element.LocalName()
 }
 
 // xmlAttributeLocalName is the name of element's attribute attr as the

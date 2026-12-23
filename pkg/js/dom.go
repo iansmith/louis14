@@ -579,7 +579,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.node.Type != html.ElementNode {
 			return goja.Undefined()
 		}
-		return vm.ToValue(e.node.LocalName())
+		return vm.ToValue(e.node.AdjustedLocalName())
 	case "id":
 		id, _ := e.node.GetAttribute("id")
 		return vm.ToValue(id)
@@ -1528,7 +1528,7 @@ func elementNodeName(n *html.Node) string {
 	if n.NamespaceURI() == html.XHTMLNamespaceURI {
 		return strings.ToUpper(n.QualifiedName())
 	}
-	return n.QualifiedName()
+	return n.AdjustedQualifiedName()
 }
 
 // newElementNode returns a detached element not created by the parser, as

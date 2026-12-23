@@ -48,6 +48,9 @@ type Parser struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	overrideInsertionTargets map[*Node]*Node
 
+	// xmlFragment is set for a fragment of an XML document, where a start
+	// tag's xmlns attribute gives its namespace.
+	xmlFragment bool
 	// htmlStartTagsBreakOut is set for a fragment the HTML tree builder
 	// parses in a context outside the XHTML namespace, where an HTML start
 	// tag leaves the foreign content (see isForeignContentBreakoutStartTag).
@@ -1333,9 +1336,12 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 // (HTMLTreeBuilder::AdjustedCurrentStackItem,
 // core/html/parser/html_tree_builder.cc:1295 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). xmlDocument says context is in
-// an XML document, where no start tag breaks out of foreign content and the
-// namespace is the default one in scope at context (xmlFragmentContext).
+// feb46ee808abee961e9321277b70b55697d3f8ad). A shadow root's context is its
+// host (ParseHTMLFragment, core/html/parser/fragment_parser.cc:213 @
+// a9f50e52, :242 @ feb46ee8). xmlDocument says context is in an XML
+// document, where no start tag breaks out of foreign content and the
+// namespace is the default one in scope: an xmlns attribute's in the
+// fragment, or else context's (xmlFragmentContext).
 //
 // Blink parses such a fragment with the XML parser
 // (XMLDocumentParser::ParseDocumentFragment,
@@ -1343,12 +1349,16 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 // louis14 has no XML fragment parser and keeps the HTML tree builder's
 // integration points: in a <foreignObject>, <desc>, <title> or MathML text
 // element it makes HTML elements, where Blink's stay in the default
-// namespace. Nor does it read a prefix or an xmlns attribute written in the
-// fragment, and an <svg> or <math> there takes that namespace by its name.
+// namespace. Nor does it read a prefix written in the fragment, and an <svg>
+// or <math> there without an xmlns takes that namespace by its name.
 func ParseFragmentInContext(htmlContent string, context *Node, xmlDocument bool) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.setXML(false) // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
+	parser.xmlFragment = xmlDocument
+	if context != nil && context.Type == ShadowRootNode {
+		context = context.ParentOrShadowHostNode()
+	}
 	if xmlDocument {
 		context = xmlFragmentContext(context)
 	}
@@ -1373,15 +1383,12 @@ func ParseFragmentInContext(htmlContent string, context *Node, xmlDocument bool)
 // xmlFragmentContext returns the element whose namespace is the default one
 // in scope at context, in an XML document: the nearest of context and its
 // ancestors to set it, by its own name, written without a prefix, or else by
-// an xmlns attribute; an element in no namespace when none does. A shadow
-// root's context is its host. Mirrors XMLDocumentParser's fragment
-// constructor (core/xml/parser/xml_document_parser.cc:896-943 @
+// an xmlns attribute; an element in no namespace when none does. Mirrors
+// XMLDocumentParser's fragment constructor
+// (core/xml/parser/xml_document_parser.cc:896-943 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :918-965 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func xmlFragmentContext(context *Node) *Node {
-	if context != nil && context.Type == ShadowRootNode {
-		context = context.ParentOrShadowHostNode()
-	}
 	for e := context.asElement(); e != nil; e = e.Parent.asElement() {
 		if e.prefix == "" && e.NamespaceURI() != "" {
 			return e
@@ -1509,7 +1516,11 @@ func (p *Parser) insertElement(node, parent *Node) {
 		if p.fragmentContext != nil && parent == p.doc.Root && !p.startTagIsHTML {
 			current = p.fragmentContext
 		}
-		node.SetNamespaceURI(namespaceForInsertedElement(node.TagName, current))
+		namespace := namespaceForInsertedElement(node.TagName, current)
+		if uri, ok := node.Attributes[xmlnsAttribute]; ok && p.xmlFragment {
+			namespace = uri
+		}
+		node.SetNamespaceURI(namespace)
 	}
 	p.insertionTarget(parent).AddChild(node)
 }
