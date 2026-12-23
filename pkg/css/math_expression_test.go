@@ -220,3 +220,25 @@ func TestIsMathFunction(t *testing.T) {
 		}
 	}
 }
+
+// extractNestedMathCall rebuilds a comparison function found inside calc()
+// from its tokens; a function among its arguments must come out as one.
+func TestEvalMathFunction_FunctionInArgumentInsideCalc(t *testing.T) {
+	cases := []struct {
+		expr string
+		want float64
+	}{
+		{"calc(min(30px, calc(10px)) * 0.5)", 5},
+		{"calc(min(max(10%, 30px), 40px) * 0.5)", 15},
+		{"calc(min(10px + max(1px, 2px), 40px) * 0.5)", 6},
+		{"calc(min(10px, 2 * (3px + 4px)) * 0.5)", 5},
+		{"calc(min(40px, abs(-10px)) * 0.5)", 5},
+		{"calc(min(sign(-3px), sign(2px)) * 10px)", -10},
+	}
+	ctx := calcContext{fontSize: 16, percentBase: 200, chScale: 0.5}
+	for _, c := range cases {
+		if got, ok := EvalMathFunction(c.expr, ctx); !ok || got != c.want {
+			t.Errorf("EvalMathFunction(%q) = %v, %v; want %v, true", c.expr, got, ok, c.want)
+		}
+	}
+}
