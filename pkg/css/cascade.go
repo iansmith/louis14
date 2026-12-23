@@ -1142,8 +1142,13 @@ func (r *revertLayerResolver) applyRules(rules []Rule, important bool, important
 	for i := range rules {
 		rule := &rules[i]
 		start := r.enterLayerOf(rule)
-		visitedOnly := selectorMatchesVisited(rule.Selector)
-		applyDeclarationPass(r.style, rule.DeclarationResult, important, importantProps, allowed, func(property, value string) {
+		visitedOnly, takes := selectorMatchesVisited(rule.Selector), allowed
+		if visitedOnly {
+			takes = func(property string) bool {
+				return setsVisitedAllowed(property) && (allowed == nil || allowed(property))
+			}
+		}
+		applyDeclarationPass(r.style, rule.DeclarationResult, important, importantProps, takes, func(property, value string) {
 			applyDeclarationWithVisitedFilter(r.style, property, value, visitedOnly)
 			r.deferRevertLayer(property, value, start)
 			applied(rule, property)

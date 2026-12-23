@@ -3143,10 +3143,10 @@ var nonDefaultInitialValues = map[string]string{
 
 // applyDeclarationWithVisitedFilter expands `property: value` into `style`,
 // but if `visitedOnly` is true (the rule's selector contains `:visited`),
-// only the visitedAllowedProperties subset of resulting longhands is kept.
-// Used by ComputeStyle to gate every declaration from a `:visited`-matched
-// rule per CSS Selectors 4 §17.2, including the longhands a `:visited`-scoped
-// `all` shorthand would otherwise touch.
+// only the visitedAllowedProperties subset of resulting longhands is kept
+// (CSS Selectors 4 §17.2). applyRules has dropped the declarations that set
+// none of them (setsVisitedAllowed); this drops the others of a shorthand
+// like `border`, or of `all`.
 //
 // Implementation: when visitedOnly is true, expand into a fresh temp style,
 // then copy only the visited-allowed longhands to the destination.
@@ -3162,13 +3162,6 @@ func applyDeclarationWithVisitedFilter(style *Style, property, value string, vis
 		expandShorthand(style, property, value)
 		return
 	}
-	// Fast path: a single-longhand declaration whose property is not in the
-	// visited-allowed set is dropped entirely without invoking the expander.
-	if property != "all" && !shorthandProducesVisitedLonghand(property) {
-		if !visitedAllowed(property) {
-			return
-		}
-	}
 	tmp := &Style{Properties: make(map[string]string)}
 	expandShorthand(tmp, property, value)
 	for k, v := range tmp.Properties {
@@ -3178,13 +3171,13 @@ func applyDeclarationWithVisitedFilter(style *Style, property, value string, vis
 	}
 }
 
-// shorthandProducesVisitedLonghand returns true for shorthand property names
-// whose expansion can touch one or more visited-allowed longhands. Used by
-// applyDeclarationWithVisitedFilter to decide whether the temp-style detour
-// is worth taking. `all` is always included; any other shorthand qualifies
-// when one of its longhands (shorthandLonghands) is visited-allowed.
-func shorthandProducesVisitedLonghand(property string) bool {
-	if property == "all" {
+// setsVisitedAllowed reports whether a declaration of property sets a
+// longhand that is visitedAllowed. A `:visited` rule's others are not in the
+// cascade at all, as with the CSSProperty::kVisited filter of AddLinkFilter
+// (core/css/resolver/cascade_expansion.cc:40-53 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func setsVisitedAllowed(property string) bool {
+	if property == "all" || visitedAllowed(property) {
 		return true
 	}
 	for _, lh := range shorthandLonghands[property] {
@@ -3397,14 +3390,15 @@ func expandOutlineShorthand(style *Style, value string) {
 
 // lineShorthandComponents returns the width, style and colour of value, that of
 // a border or outline shorthand, "" for one left out; ok is false when it gives
-// one twice. isWidth, if any, takes the widths that ParseLength does not.
+// one twice. isStyle is given a part in lower case; isWidth, if any, takes the
+// widths that ParseLength does not.
 func lineShorthandComponents(value string, isStyle, isWidth func(string) bool) (width, lineStyle, color string, ok bool) {
 	for _, part := range splitShorthandParts(value) {
 		component, text := &color, part
-		if isStyle(part) {
-			component = &lineStyle
-		} else if keyword, ok := borderWidthKeyword(part); ok {
-			component, text = &width, keyword
+		if keyword := asciiToLower(part); isStyle(keyword) {
+			component, text = &lineStyle, keyword
+		} else if bw, ok := borderWidthKeyword(keyword); ok {
+			component, text = &width, bw
 		} else if _, ok := ParseLength(part); ok || isWidth != nil && isWidth(part) {
 			component = &width
 		}
@@ -3463,8 +3457,8 @@ func expandColumnRuleShorthand(style *Style, value string) {
 
 	parts := strings.Fields(value)
 	for _, part := range parts {
-		if isLineStyleKeyword(part) {
-			style.Set("column-rule-style", part)
+		if keyword := asciiToLower(part); isLineStyleKeyword(keyword) {
+			style.Set("column-rule-style", keyword)
 		} else if bw, ok := borderWidthKeyword(part); ok {
 			style.Set("column-rule-width", bw)
 		} else if _, ok := ParseLength(part); ok {

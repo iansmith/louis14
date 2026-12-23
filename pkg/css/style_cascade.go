@@ -630,13 +630,21 @@ func isValidLonghandValue(property, value string) bool {
 // longhandValueParsers have theirs there.
 var longhandGrammars = func() map[string]longhandGrammar {
 	length := func(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
-		return func(stream *CSSParserTokenStream) bool { return ConsumeLength(stream, valueRange) != nil }
+		return func(stream *CSSParserTokenStream) bool {
+			return ConsumeLength(stream, valueRange) != nil || consumeUnportedMath(stream)
+		}
 	}
 	lengthOrPercent := func(valueRange CSSPrimitiveValueRange) func(*CSSParserTokenStream) bool {
-		return func(stream *CSSParserTokenStream) bool { return ConsumeLengthOrPercent(stream, valueRange) != nil }
+		return func(stream *CSSParserTokenStream) bool {
+			return ConsumeLengthOrPercent(stream, valueRange) != nil || consumeUnportedMath(stream)
+		}
 	}
-	number := func(stream *CSSParserTokenStream) bool { return ConsumeNumber(stream, ValueRangeNonNegative) != nil }
-	integer := func(stream *CSSParserTokenStream) bool { return ConsumeInteger(stream, -math.MaxFloat64) != nil }
+	number := func(stream *CSSParserTokenStream) bool {
+		return ConsumeNumber(stream, ValueRangeNonNegative) != nil || consumeUnportedMath(stream)
+	}
+	integer := func(stream *CSSParserTokenStream) bool {
+		return ConsumeInteger(stream, -math.MaxFloat64) != nil || consumeUnportedMath(stream)
+	}
 	radii := func(stream *CSSParserTokenStream) bool {
 		radius := lengthOrPercent(ValueRangeNonNegative)
 		return radius(stream) && (stream.Peek().IsEOF() || radius(stream))
@@ -667,7 +675,7 @@ var longhandGrammars = func() map[string]longhandGrammar {
 		{"border-top-width border-right-width border-bottom-width border-left-width outline-width",
 			longhandGrammar{keywords("thin medium thick"), length(ValueRangeNonNegative)}},
 		{"line-height", longhandGrammar{keywords("normal"), func(stream *CSSParserTokenStream) bool {
-			return number(stream) || lengthOrPercent(ValueRangeNonNegative)(stream)
+			return ConsumeNumber(stream, ValueRangeNonNegative) != nil || lengthOrPercent(ValueRangeNonNegative)(stream)
 		}}},
 		{"column-width", longhandGrammar{keywords("auto"), length(ValueRangeNonNegative)}},
 		{"outline-offset", longhandGrammar{keywords(""), length(ValueRangeAll)}},
@@ -687,6 +695,70 @@ var longhandGrammars = func() map[string]longhandGrammar {
 	}
 	return grammars
 }()
+
+// unportedMathFunctions are the math functions that
+// CSSMathExpressionNodeParser::IsSupportedMathFunction
+// (core/css/css_math_expression_node.cc:4377-4418 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) takes and isSupportedMathFunction
+// does not. sibling-count() and sibling-index() are numbers by then
+// (replaceTreeCountingFunctions).
+var unportedMathFunctions = strings.Fields("sin cos tan asin acos atan atan2 anchor anchor-size calc-size round mod rem " +
+	"pow sqrt hypot log exp progress media-progress container-progress random")
+
+// unportedLengthUnits are the length units that unitTypeToUnitCategory does
+// not have.
+var unportedLengthUnits = strings.Fields("rex rch ric rcap")
+
+// consumeUnportedMath consumes the math function at the head of the stream
+// when hasUnportedMath: whether it is a value cannot be told.
+func consumeUnportedMath(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != FunctionToken || !hasUnportedMath(stream) {
+		return false
+	}
+	stream.skipBlock()
+	stream.ConsumeWhitespace()
+	return true
+}
+
+// hasUnportedMath reports whether the math function at the head of the stream
+// uses what CSSMathExpressionNodeParser refuses because louis14 has not ported
+// it: one of unportedMathFunctions or unportedLengthUnits, or a division by
+// anything but a number, which takes CSSMathType
+// (core/css/css_math_expression_node.h:108-180 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasUnportedMath(stream *CSSParserTokenStream) bool {
+	end := stream.blockEnd[stream.index]
+	divisorEnd := 0 // where what the last `/` divides by ends
+	for i := stream.index; i < end; i++ {
+		switch token := stream.tokens[i]; token.GetType() {
+		case DelimiterToken:
+			if token.Delimiter() != '/' {
+				continue
+			}
+			divisor := i + 1
+			if stream.tokens[divisor].GetType() == WhitespaceToken {
+				divisor++
+			}
+			divisorEnd = max(divisorEnd, divisor+1)
+			if stream.tokens[divisor].GetBlockType() == BlockStart {
+				divisorEnd = max(divisorEnd, stream.blockEnd[divisor])
+			}
+		case FunctionToken:
+			if slices.Contains(unportedMathFunctions, asciiToLower(token.Value())) {
+				return true
+			}
+		case DimensionToken:
+			if i < divisorEnd || slices.Contains(unportedLengthUnits, token.Unit()) {
+				return true
+			}
+		case PercentageToken:
+			if i < divisorEnd {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // resolveVariableData substitutes every var(), env() and attr() in value; ok
 // is false when one fails or the result is longer than maxVariableBytes. An
