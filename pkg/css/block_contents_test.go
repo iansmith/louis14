@@ -241,9 +241,11 @@ func TestURLTokensInRules(t *testing.T) {
 
 	for _, url := range []string{
 		"url(a{b.png)", "url(a}b.png)", "url(a[b.png)", "URL(a{b.png)", "url( a{b.png )", `url(\){)`, `url("a{b.png")`,
+		"url(a/**/b.png)", "url(a/*b.png)", // no comment starts in a url token
 	} {
 		decl := "background-image:" + url
 		check("p{"+decl+"} q{color:red}", "p{"+decl+"} q{color:red}")
+		check("p{--x:"+url+";top:0} q{color:red}", "p{--x:"+url+";top:0} q{color:red}")
 		check("p{"+decl+"} --> q{color:red}", "p{"+decl+"} q{color:red}") // the `-->` is at the top level
 		check("p{q{"+decl+"}color:red}", ":is(p) q{"+decl+"} p{color:red}")
 		check("@media all{p{"+decl+"}q{color:red}}", "p{"+decl+"} q{color:red}")
@@ -269,6 +271,7 @@ func TestURLTokensInRules(t *testing.T) {
 		`\"url`, `\@url`, `\41 url`, `\\url`, `a\ url`, "#url", "@url", "1url", ".5url", "1e3url", "-url", "--url",
 	} {
 		check("p{color:red;foo:"+name+"({);top:1px}", "p{color:red}")
+		check("p{color:red;foo:"+name+"(/*{*/);top:1px}", "p{color:red;top:1px}")
 		check("p{color:red;foo:"+name+"(});top:1px} --> q{top:0}", "p{color:red;top:1px} q{top:0}")
 		check("p{--x:1;--x:"+name+"({", "p{--x:"+unescapeCSS(name)+"({})}") // stored with its escapes resolved
 		check("p "+name+"(}) {top:0} q{color:red}", "q{color:red}")
