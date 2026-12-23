@@ -48,19 +48,21 @@ func isFloatAtFragmentainerStart(fragmentainerOffset, marginBlockStart float64) 
 // findLayoutOpportunityForFloat returns the BFC block offset of the float's
 // margin box: the highest position at or below its origin, past any
 // clearance, where its margin box fits beside the floats already placed.
-// Mirrors Blink's FindLayoutOpportunityForFloat (floats_utils.cc:40-58);
-// louis14's exclusion space has no top-edge-alignment bookkeeping
-// (LastFloatBlockStart) and searches with the margin-box block-size too.
+// No float starts above an earlier one (AdjustToTopEdgeAlignmentRule), and only
+// its inline size has to fit: a float further down may overlap it. Mirrors
+// Blink's FindLayoutOpportunityForFloat (floats_utils.cc:31-61 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :31-60 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func findLayoutOpportunityForFloat(uf *UnpositionedFloat, es *ExclusionSpace, margins LogicalEdges, fragment LogicalFragment) float64 {
 	wdm := uf.ParentSpace.WritingDirection
-	blockStart := uf.OriginBfcBlockOffset
+	blockStart := max(uf.OriginBfcBlockOffset, es.LastFloatBlockStart())
 	if clearType := uf.ClearType(); clearType != css.ClearNone {
 		blockStart = max(blockStart,
 			es.ClearanceOffset(clearType, layoutunit.FromFloat64Round(blockStart), wdm).Float64())
 	}
 	blockStart = max(blockStart, es.InitialLetterClearanceOffset(uf.FloatSide(), wdm))
 	return es.FindFloatPositionLocal(uf.FloatSide(),
-		fragment.InlineSize()+margins.InlineSum(), fragment.BlockSize()+margins.BlockSum(),
+		fragment.InlineSize()+margins.InlineSum(), 0,
 		uf.AvailableSize.InlineSize, blockStart, uf.OriginBfcLineOffset, uf.BfcContainerInlineSize)
 }
 
@@ -236,9 +238,7 @@ func PositionFloat(uf *UnpositionedFloat, exclusionSpace **ExclusionSpace) Posit
 	} else {
 		// The float's inline position. float:left/right are physical;
 		// placement works in inline-start/end, swapped in RTL.
-		floatInlineSize := margins.InlineSum() + fragment.InlineSize()
-		floatBlockSize := margins.BlockSum() + fragment.BlockSize()
-		localStartOff, localEndOff := es.FindLocalFloatOffsets(opportunityBlockOffset, floatBlockSize,
+		localStartOff, localEndOff := es.FindLocalFloatOffsets(opportunityBlockOffset, 0,
 			uf.OriginBfcLineOffset, uf.AvailableSize.InlineSize, uf.BfcContainerInlineSize)
 		positioned.BfcLineOffset = uf.OriginBfcLineOffset + floatBorderBoxInlineOffset(exclusionSide,
 			uf.AvailableSize.InlineSize, localStartOff, localEndOff, margins, fragment.InlineSize())
@@ -248,10 +248,12 @@ func PositionFloat(uf *UnpositionedFloat, exclusionSpace **ExclusionSpace) Posit
 		// fragmentainer too, so nothing clearing it fits here
 		// (:412-424).
 		es = es.Add(Exclusion{
-			InlineOffset:    positioned.BfcLineOffset - margins.InlineStart,
-			BlockOffset:     opportunityBlockOffset,
-			InlineSize:      floatInlineSize,
-			BlockSize:       floatBlockSize,
+			InlineOffset: positioned.BfcLineOffset - margins.InlineStart,
+			BlockOffset:  opportunityBlockOffset,
+			// Clamped as in Blink's CreateExclusionArea (floats_utils.cc:
+			// 161-166 @ feb46ee808ab, :155-160 @ a9f50e522efa).
+			InlineSize:      max(0, fragment.InlineSize()+margins.InlineSum()),
+			BlockSize:       max(0, fragment.BlockSize()+margins.BlockSum()),
 			Side:            exclusionSide,
 			IsInitialLetter: style.GetInitialLetter().Set,
 		})

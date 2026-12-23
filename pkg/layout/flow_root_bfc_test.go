@@ -218,11 +218,10 @@ func TestFlowRoot_ContainsChildFloats(t *testing.T) {
 //	  <span style="display:flow-root; border:1px solid">x</span>
 //	</div>
 //
-// Blink analog: BlockLayoutAlgorithm::Layout places a new-FC child using
-// ExclusionSpace::FindAvailableInlineSize to get floatStartOff, then adds
-// it to childInlineOffset.
-// third_party/blink/renderer/core/layout/block_layout_algorithm.cc @
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f
+// Blink analog: BlockLayoutAlgorithm::LayoutNewFormattingContext places the
+// child in a layout opportunity (block_layout_algorithm.cc:2080-2302 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :2063-2285 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFlowRoot_AvoidsAdjacentFloat(t *testing.T) {
 	t.Run("display-flow-root-001-float-avoidance", func(t *testing.T) {
 		// outer (display:block, 400px wide, border:1px) contains:
