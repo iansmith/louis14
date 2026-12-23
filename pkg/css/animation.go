@@ -386,7 +386,6 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 				// resolves a stylesheet's aliases.
 				decls[ResolveCSSPropertyID(p)] = v
 			}
-			spreadKeyframeBorderRadius(decls)
 			raws = append(raws, rawKF{offset: off, decls: decls, easing: easing})
 		}
 	}
@@ -443,45 +442,55 @@ func BuildKeyframeEffect(frames []KeyframeRule, defaultEasing TimingFunction) *K
 	return eff
 }
 
-// spreadKeyframeBorderRadius replaces a border-radius that a keyframe's
-// declarations hold whole by its corners, the properties that Blink animates.
+// spreadKeyframeBorderRadius returns frames, the rules of a @keyframes, with a
+// border-radius that a keyframe holds whole replaced by its corners, the
+// properties that Blink animates.
 // It exists only because a border-radius of one value is held whole instead of
 // on the corners (expandBorderRadiusProperty). The follow-up of LOU-1330 that
 // always expands border-radius to its corners, together with the fragment
 // corners in paint_layer.go, removes it, with spreadBorderRadius,
 // holdBorderRadiusWhole and the other special cases of "border-radius" in this
 // file, cascade.go and style.go.
-func spreadKeyframeBorderRadius(declarations map[string]string) {
-	radius, whole := declarations["border-radius"]
-	if !whole {
-		return
-	}
-	delete(declarations, "border-radius")
-	for _, corner := range borderRadiusLonghands {
-		// A whole value that is not the corner's own pending one was declared
-		// after it.
-		if own, set := declarations[corner]; !set || strings.HasPrefix(own, pendingSubstitutionPrefix) {
-			declarations[corner] = radius
+func spreadKeyframeBorderRadius(frames []KeyframeRule) []KeyframeRule {
+	spread := frames
+	for i, frame := range frames {
+		radius, whole := frame.Declarations["border-radius"]
+		if !whole {
+			continue
 		}
+		if &spread[0] == &frames[0] {
+			spread = slices.Clone(frames) // the sheet's own
+		}
+		declarations := maps.Clone(frame.Declarations)
+		delete(declarations, "border-radius")
+		for _, corner := range borderRadiusLonghands {
+			// A whole value that is not the corner's own pending one was
+			// declared after it.
+			if own, set := declarations[corner]; !set || strings.HasPrefix(own, pendingSubstitutionPrefix) {
+				declarations[corner] = radius
+			}
+		}
+		spread[i].Declarations = declarations
 	}
+	return spread
 }
 
 // setLogicalPropertyResolutionContext maps the logical longhands in eff's
-// keyframes onto their physical ones for style's writing-mode and direction.
-// In a keyframe that declares both, the logical one wins: a keyframe does not
+// keyframes onto their physical ones for the element's writing-mode and
+// direction. In a keyframe that declares both, the logical one wins: a keyframe does not
 // hold the order of its declarations, by which Blink decides. Mirrors
 // ProcessKeyframesRule and
 // KeyframeEffectModelBase::SetLogicalPropertyResolutionContext
 // (core/animation/css/css_animations.cc:458-463,
 // core/animation/keyframe_effect_model.cc:486-501 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (eff *KeyframeEffect) setLogicalPropertyResolutionContext(style *Style) {
+func (eff *KeyframeEffect) setLogicalPropertyResolutionContext(cascade *styleCascade) {
 	for key := range eff.Properties {
 		logical, ok := logicalLonghandStorageKeys[key]
 		if !ok {
 			continue
 		}
-		physical := style.resolveDirectionAwareProperty(logical)
+		physical := cascade.resolveDirectionAwareProperty(logical)
 		delete(eff.Properties, key)
 		eff.Properties[physical] = true
 		for _, keyframe := range eff.Keyframes {
@@ -737,7 +746,7 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		// `revert-layer` removes the animation origin: it is the value from
 		// before the animations. Every other CSS-wide keyword stays, for the
 		// passes that resolve a declared one.
-		if keyword, _ := cssWideKeyword(v); keyword == "revert-layer" && base != nil {
+		if isRevertLayer(v) && base != nil {
 			underlying = true
 			v, known = env.underlyingValue(prop)
 		}
@@ -896,7 +905,7 @@ func (env *cssInterpolationEnvironment) keywordValue(prop, value string) string 
 		return value
 	}
 	if keyword == "revert" {
-		if origin, ok := env.cascade.revert.origin[prop]; ok {
+		if origin, ok := env.cascade.revert.originValue(prop); ok {
 			return origin
 		}
 		keyword = "unset"
@@ -1309,10 +1318,11 @@ func lerpColor(a, b Color, t float64) string {
 		strconv.Itoa(int(bl)) + ", " + strconv.FormatFloat(alpha, 'g', -1, 64) + ")"
 }
 
-// resolveAnimations reads the 8 animation-* longhands from style, looks up each
-// animation-name in the supplied keyframes maps, and builds a ResolvedAnimation
-// per name. keyframesMaps is searched in order.
-func resolveAnimations(style *Style, keyframesMaps []scopedKeyframes) []ResolvedAnimation {
+// resolveAnimations reads the 8 animation-* longhands from cascade's style,
+// looks up each animation-name in the supplied keyframes maps, and builds a
+// ResolvedAnimation per name. keyframesMaps is searched in order.
+func resolveAnimations(cascade *styleCascade, keyframesMaps []scopedKeyframes) []ResolvedAnimation {
+	style := cascade.style
 	nameStr, ok := style.Get("animation-name")
 	if !ok || strings.TrimSpace(nameStr) == "" {
 		return nil
@@ -1367,9 +1377,9 @@ func resolveAnimations(style *Style, keyframesMaps []scopedKeyframes) []Resolved
 			Fill:              parseFillMode(at(fillModes, i, "none")),
 			TimingFunction:    easing,
 		}
-		eff := BuildKeyframeEffect(frames, easing)
+		eff := BuildKeyframeEffect(spreadKeyframeBorderRadius(frames), easing)
 		eff.treeScope = treeScope
-		eff.setLogicalPropertyResolutionContext(style)
+		eff.setLogicalPropertyResolutionContext(cascade)
 		resolved = append(resolved, ResolvedAnimation{
 			Name:   name,
 			Timing: tm,
@@ -1407,7 +1417,8 @@ func ApplyAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule, im
 	for i, m := range keyframesMaps {
 		scoped[i].keyframes = m
 	}
-	applyCSSAnimations(style, newStyleCascade(style, nil, nil), resolveAnimations(style, scoped), importantProps, nil)
+	cascade := newStyleCascade(style, nil, nil)
+	applyCSSAnimations(style, cascade, resolveAnimations(cascade, scoped), importantProps, nil)
 }
 
 // applyCSSAnimations writes the in-effect keyframe values of anims into style.
@@ -1422,7 +1433,7 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	// (setLogicalPropertyResolutionContext).
 	for key, logical := range logicalLonghandStorageKeys {
 		if importantProps[key] {
-			importantProps[style.resolveDirectionAwareProperty(logical)] = true
+			importantProps[cascade.resolveDirectionAwareProperty(logical)] = true
 		}
 	}
 	if importantProps["border-radius"] {
@@ -1432,7 +1443,7 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	}
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
-	base := underlyingAnimationStyle(style)
+	base := underlyingAnimationStyle(style, cascade)
 	if _, ok := base.Get("font-size"); !ok && cascade.parent != nil {
 		// The keyframes' font-relative lengths read an inherited one too.
 		if fontSize, ok := cascade.parent.Get("font-size"); ok {
@@ -1539,9 +1550,14 @@ func (s *Style) setActiveInterpolation(property string, importantProps map[strin
 // (ResolveKeyframeStyle's base): a clone of style with its logical
 // longhands mapped onto their physical ones, as the keyframes' are
 // (setLogicalPropertyResolutionContext), and border-radius onto its corners.
-func underlyingAnimationStyle(style *Style) *Style {
+func underlyingAnimationStyle(style *Style, cascade *styleCascade) *Style {
 	base := style.Clone()
 	base.cascadePositions = style.cascadePositions
+	for _, property := range []string{"writing-mode", "direction"} {
+		if value := cascade.flowDirection(property); value != "" {
+			base.Set(property, value)
+		}
+	}
 	resolveDirectionAwareProperties(base)
 	base.spreadBorderRadius()
 	return base

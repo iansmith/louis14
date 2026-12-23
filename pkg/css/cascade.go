@@ -719,10 +719,11 @@ type cascadeLayerKey struct {
 
 // revertLayerResolver resolves the `revert-layer` values a layer's rules
 // leave in style as the cascade goes from layer to layer: each stands for
-// the value the layers below gave the property (CSS Cascade 5 §6.1.3), so it
-// must be gone before the next layer applies. The layers below are those of
-// the normal declarations' order, for an !important declaration too, and
-// the layers of an inner tree scope are below those of an outer one. Mirrors
+// the value the layers below gave the property (CSS Cascade 5 §6.1.3), and is
+// resolved once every declaration is applied (substitute). The layers below
+// are those of the normal declarations' order, for an !important declaration
+// too, and the layers of an inner tree scope are below those of an outer one.
+// Mirrors
 // StyleCascade::ResolveRevertLayer (core/css/resolver/style_cascade.cc:
 // 1558-1574 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which searches the
 // declarations of the property instead.
@@ -732,20 +733,16 @@ type revertLayerResolver struct {
 	origin allShorthandRevertSnapshot
 	// starts holds the style at the start of each layer entered. The normal
 	// pass enters every layer first.
-	starts map[cascadeLayerKey]allShorthandRevertSnapshot
-	// layer is the layer being applied, and start its starts entry: the
-	// style before any author rule while no layer was entered.
-	layer   cascadeLayerKey
-	entered bool
-	start   allShorthandRevertSnapshot
+	starts map[cascadeLayerKey]cascadeStart
+	// layer is the layer being applied, once one was entered, and start its
+	// starts entry: the style before any author rule while none was.
+	layer cascadeLayerKey
+	start cascadeStart
 	// deferred holds, under its storage key, each property that a declaration
-	// left with a value to substitute: a `revert-layer` the substitution
-	// yields goes back to the start of that declaration's layer
-	// (revertStart).
+	// left with a value of resolvesAfterCascade: a `revert-layer` that it is
+	// or yields goes back to the start of that declaration's layer
+	// (belowLayer).
 	deferred map[string]*deferredRevertLayer
-	// lastLayer is the start of the last layer of the normal declarations,
-	// which a `revert-layer` of a declaration not in deferred goes back to.
-	lastLayer allShorthandRevertSnapshot
 	// cascade substitutes, once every declaration is applied
 	// (resolveSubstitutedKeywords).
 	cascade *styleCascade
@@ -773,11 +770,26 @@ type substitutedVar struct {
 	treeOrderKey, treeOrder string
 }
 
-// deferredRevertLayer is the value to substitute that a declaration left a
-// property with, and the style at the start of the declaration's layer.
+// cascadeStart is what the cascade held at the start of a layer: the values
+// of the style, with revertLayerResolver.deferred and Style.cascadePositions
+// for the declarations they are of.
+type cascadeStart struct {
+	values    allShorthandRevertSnapshot
+	deferred  map[string]*deferredRevertLayer
+	positions map[string]cascadePosition
+}
+
+// startHere is the cascadeStart of a layer that begins now.
+func (r *revertLayerResolver) startHere() cascadeStart {
+	return cascadeStart{snapshotForAllRevert(r.style), maps.Clone(r.deferred), maps.Clone(r.style.cascadePositions)}
+}
+
+// deferredRevertLayer is the value of resolvesAfterCascade that a declaration
+// left a property with, and the start of the declaration's layer. The
+// declarations that start holds were all applied before this one.
 type deferredRevertLayer struct {
 	value string
-	start allShorthandRevertSnapshot
+	start cascadeStart
 	// below is the same for the last such declaration applied to the
 	// property before this one, nil when there is none.
 	below *deferredRevertLayer
@@ -792,20 +804,23 @@ func (d *deferredRevertLayer) find(value string) *deferredRevertLayer {
 }
 
 // deferRevertLayer notes that the declaration of property just applied, of
-// a layer that began with the style start, has in value something to
-// substitute.
-func (r *revertLayerResolver) deferRevertLayer(property, value string, start allShorthandRevertSnapshot) {
-	if !containsSubstitutionFunction(value) {
+// a layer that began with start, is of a value that resolvesAfterCascade.
+func (r *revertLayerResolver) deferRevertLayer(property, value string, start cascadeStart) {
+	substitutes := containsSubstitutionFunction(value)
+	if !substitutes && !isRevertLayer(value) {
 		return
 	}
-	// The keys the declaration is left under: property's own, or those of
-	// the longhands its pending substitution is left on.
-	keys, stored := pendingSubstitutionKeys(property), pendingSubstitutionValue(property, value)
-	if keys == nil {
-		keys, stored = []string{storageKey(property)}, value
+	keys, left := []string{storageKey(property)}, value
+	if held := pendingSubstitutionKeys(property); held != nil && !strings.HasPrefix(value, pendingSubstitutionPrefix) {
+		keys = held
+		if substitutes {
+			left = pendingSubstitutionValue(property, value)
+		}
 	}
 	for _, key := range keys {
-		if r.style.Properties[key] != stored {
+		stored := r.style.Properties[key]
+		// Some shorthands leave the keyword in lower case.
+		if stored != left && (substitutes || !isRevertLayer(stored)) {
 			continue // dropped, or not kept as declared
 		}
 		if r.deferred == nil {
@@ -815,42 +830,77 @@ func (r *revertLayerResolver) deferRevertLayer(property, value string, start all
 	}
 }
 
-// revertStart is the style that a `revert-layer` which value, property's
-// cascaded value, yields goes back to: the start of the layer of the
-// declaration that left it, d. When d is nil that layer is not known and is
-// taken to be the last; a value the style already held there is one of the
-// layers below, and goes back to the origin.
-func (r *revertLayerResolver) revertStart(property, value string, d *deferredRevertLayer) allShorthandRevertSnapshot {
-	switch {
-	case d != nil:
-		return d.start
-	case r.lastLayer[property] == value:
-		return nil
-	}
-	return r.lastLayer
+// resolvesAfterCascade reports whether value, a declared one, is resolved
+// only once every declaration is applied (substitute): it has something to
+// substitute, or it is a `revert-layer`, which may go back to such a value or
+// to a declaration of the property's direction-aware counterpart, which the
+// computed writing-mode and direction decide.
+func resolvesAfterCascade(value string) bool {
+	return isRevertLayer(value) || containsSubstitutionFunction(value)
 }
 
-// belowLayer is the value a `revert-layer` that goes back to start, a
-// revertStart, gives property, set being false when nothing declares it, and
-// the entry of the declaration that value is of. d is revertStart's. Mirrors
-// StyleCascade::ResolveRevertLayer (core/css/resolver/
-// style_cascade.cc:1558-1574 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
-// :1593-1630 @ feb46ee808abee961e9321277b70b55697d3f8ad).
-func (r *revertLayerResolver) belowLayer(property string, start allShorthandRevertSnapshot, d *deferredRevertLayer) (restored string, set bool, below *deferredRevertLayer) {
-	restored, set = revertedLayerValue(property, r.origin, start)
-	if d != nil {
-		below = d.below.find(restored)
+// isTreeOrderKey reports whether key is a treeScopedName's treeOrderKey, a
+// `revert-layer` under which goes back with the name's.
+func isTreeOrderKey(key string) bool {
+	return slices.ContainsFunc(treeScopedNames[:], func(name treeScopedName) bool { return name.treeOrderKey == key })
+}
+
+// belowLayer is the value a `revert-layer` that is or comes of the
+// declaration d gives property, set being false when nothing below d's layer
+// declares it, and the entry of the declaration that value is of. A nil d is
+// a declaration of the origin, the presentation attributes with the user
+// agent's: as an attribute is only used where the user agent has no value,
+// nothing is below it. Every other step is to a declaration applied before d,
+// so following the values ends. Mirrors StyleCascade::ResolveRevertLayer
+// (core/css/resolver/style_cascade.cc:1558-1574 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1593-1630 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), where it is `unset` when
+// CascadeMap::FindRevertLayer finds nothing.
+func (r *revertLayerResolver) belowLayer(property string, d *deferredRevertLayer) (restored string, set bool, below *deferredRevertLayer) {
+	if d == nil {
+		return "", false, nil
 	}
-	return restored, set, below
+	key, restored, set := r.declarationIn(d.start, property)
+	if !set {
+		_, restored, set = r.declarationIn(cascadeStart{values: r.origin}, property)
+		return restored, set, nil
+	}
+	return restored, set, d.start.deferred[key].find(restored)
+}
+
+// originValue is the value `revert` gives property, false when it is as if
+// not declared. A value to substitute and a CSS-wide keyword are a
+// presentation attribute's, which `revert` passes over:
+// TargetOriginForRevert (core/css/resolver/style_cascade.cc:179-193 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) goes from the author origin to
+// the user's.
+func (r *revertLayerResolver) originValue(property string) (string, bool) {
+	_, value, set := r.declarationIn(cascadeStart{values: r.origin}, property)
+	_, wide := cssWideKeyword(value)
+	return value, set && !wide && !containsSubstitutionFunction(value)
+}
+
+// declarationIn returns the value property, a storage key, has in start and
+// the key it is under: its own, or that of its direction-aware counterpart
+// when that is declared later, as the two are one property to the cascade
+// (StyleCascade::ResolveSurrogate, core/css/resolver/style_cascade.cc:
+// 3096-3106 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3163-3173 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *revertLayerResolver) declarationIn(start cascadeStart, property string) (key, value string, set bool) {
+	value, set = start.values[property]
+	counterpart := r.cascade.directionAwareCounterpart(property)
+	if other, declared := start.values[counterpart]; declared && (!set || start.positions[counterpart].after(start.positions[property])) {
+		return counterpart, other, true
+	}
+	return property, value, set
 }
 
 // resolveSubstitutedKeywords runs once every declaration is cascaded. It
 // computes the element's custom properties, with those it inherits from
 // parent, and substitutes the var(), env() and attr() of every other
-// property (substitute). lastLayer is revertLayerResolver.lastLayer.
-func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLayer allShorthandRevertSnapshot) {
+// property (substitute).
+func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style) {
 	r.recordVarDeclarations()
-	r.lastLayer = lastLayer
 	r.cascade = newStyleCascade(r.style, parent, r)
 	r.substitute()
 }
@@ -877,17 +927,29 @@ func (r *revertLayerResolver) substitute() {
 	}
 	var pending []string
 	for prop, value := range s.Properties {
-		if !isCustomProperty(prop) && containsSubstitutionFunction(value) {
+		if !isCustomProperty(prop) && resolvesAfterCascade(value) && !isTreeOrderKey(prop) {
 			pending = append(pending, prop)
 		}
 	}
-	slices.Sort(pending)
+	// The writing-mode and direction come first, for the others'
+	// directionAwareCounterpart (StyleCascade::ApplyCascadeAffecting,
+	// core/css/resolver/style_cascade.cc:611-652 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	slices.SortFunc(pending, func(a, b string) int {
+		if first := setsFlowDirection(a); first != setsFlowDirection(b) {
+			if first {
+				return -1
+			}
+			return 1
+		}
+		return strings.Compare(a, b)
+	})
 	for _, prop := range pending {
 		value := s.Properties[prop]
 		// nil for a property with no scoped names, which has no record of
 		// their tree order to keep in step.
 		name := treeScopedNameOf(prop)
-		for d, set := r.deferred[prop].find(value), true; set && containsSubstitutionFunction(value); {
+		for d, set := r.deferred[prop].find(value), true; set && resolvesAfterCascade(value); {
 			computed := r.cascade.resolve(prop, value)
 			keyword, wide := cssWideKeyword(computed)
 			s.Properties[prop] = computed
@@ -897,15 +959,11 @@ func (r *revertLayerResolver) substitute() {
 				}
 				break
 			}
-			start := r.revertStart(prop, value, d)
-			if value, set, d = r.belowLayer(prop, start, d); set {
-				s.Set(prop, value)
-			} else {
-				delete(s.Properties, prop)
+			if name != nil && d != nil {
+				revertLayerProperty(s, name.treeOrderKey, r.origin, d.start.values)
 			}
-			if name != nil {
-				revertLayerProperty(s, name.treeOrderKey, r.origin, start)
-			}
+			value, set, d = r.belowLayer(prop, d)
+			s.setReverted(prop, value, set)
 		}
 	}
 	if pendingRadius {
@@ -916,12 +974,12 @@ func (r *revertLayerResolver) substitute() {
 	r.cascade.applyCustomProperties(s)
 }
 
-// recordVarDeclarations notes each declared value to substitute, which
-// substitute or a later pass may replace, for resolveAnimatedSubstitutions to
-// put back. Nothing is noted for a style that no animation or transition can
-// give a value, nor for the animation and transition properties, which are
-// not applied again (the kNotAnimation filter of
-// StyleResolver::ApplyAnimatedStyle, core/css/resolver/
+// recordVarDeclarations notes each declared value of resolvesAfterCascade,
+// which substitute or a later pass may replace, for
+// resolveAnimatedSubstitutions to put back. Nothing is noted for a style that
+// no animation or transition can give a value, nor for the animation and
+// transition properties, which are not applied again (the kNotAnimation
+// filter of StyleResolver::ApplyAnimatedStyle, core/css/resolver/
 // style_resolver.cc:2634 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *revertLayerResolver) recordVarDeclarations() {
 	if _, animates := r.style.Properties["animation-name"]; !animates && r.transitions == nil {
@@ -929,7 +987,7 @@ func (r *revertLayerResolver) recordVarDeclarations() {
 	}
 	r.substituted = make(map[string]substitutedVar)
 	for prop, value := range r.style.Properties {
-		if isCustomProperty(prop) || isAnimationAffectingProperty(prop) || !containsSubstitutionFunction(value) {
+		if isCustomProperty(prop) || isAnimationAffectingProperty(prop) || !resolvesAfterCascade(value) || isTreeOrderKey(prop) {
 			continue
 		}
 		declared := substitutedVar{value: value}
@@ -997,11 +1055,11 @@ func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style) {
 		}
 		// What was just substituted may hold `initial`, `unset` or `revert`.
 		// `inherit` is resolved later, as the cascade's.
-		resolveCSSWideKeywordsOf(s, r.substituted, r.origin, r.lastLayer)
+		resolveCSSWideKeywordsOf(s, r.substituted, r)
 		computeLegacyKeywords(s, parent)
 	}
 	// So may a keyframe's value.
-	resolveCSSWideKeywordsOf(s, animated, r.origin, r.lastLayer)
+	resolveCSSWideKeywordsOf(s, animated, r)
 }
 
 // namesCustomProperty reports whether properties holds a custom property.
@@ -1021,46 +1079,42 @@ func (r *revertLayerResolver) forgetSubstitution(property string) {
 }
 
 func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
-	return &revertLayerResolver{
+	r := &revertLayerResolver{
 		node:   node,
 		style:  style,
 		origin: origin,
-		starts: map[cascadeLayerKey]allShorthandRevertSnapshot{},
-		start:  snapshotForAllRevert(style),
+		starts: map[cascadeLayerKey]cascadeStart{},
 	}
+	r.start = cascadeStart{values: origin}
+	return r
 }
 
 // enterLayerOf is called before each rule is applied, a pass's rules in
 // cascade order.
 func (r *revertLayerResolver) enterLayerOf(rule *Rule) {
 	layer := cascadeLayerKey{rule.treeOrder, rule.layerPriority}
-	if r.entered && layer == r.layer {
+	if len(r.starts) > 0 && layer == r.layer {
 		return
 	}
-	r.leaveLayer()
 	start, ok := r.starts[layer]
 	if !ok {
-		start = snapshotForAllRevert(r.style)
+		// The first layer begins with the origin, unless the style
+		// attribute came before it.
+		if start = r.start; len(r.starts) > 0 || start.values == nil {
+			start = r.startHere()
+		}
 		r.starts[layer] = start
 	}
-	r.layer, r.entered, r.start = layer, true, start
-}
-
-// leaveLayer ends the pass over the layer entered last.
-func (r *revertLayerResolver) leaveLayer() {
-	if r.entered {
-		resolveRevertLayerOnly(r.style, r.origin, r.start)
-		r.entered = false
-	}
+	r.layer, r.start = layer, start
 }
 
 // withImportant returns what an !important `revert-layer` in the style
-// attribute goes back to: snap, the style the normal declarations of the
-// rules left before it, with the !important ones of the element's own tree
+// attribute goes back to: snap, what the normal declarations of the rules
+// left before it, with the !important ones of the element's own tree
 // scope. They lose to the attribute's but are in layers below it;
 // those of any other rule that loses to it are not. rules are in
 // importantCascadeOrder.
-func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rules []Rule, collector *elementRuleCollector) allShorthandRevertSnapshot {
+func (r *revertLayerResolver) withImportant(snap cascadeStart, rules []Rule, collector *elementRuleCollector) cascadeStart {
 	var own []Rule
 	for _, rule := range rules {
 		if rule.treeOrder == collector.elementTreeOrder {
@@ -1070,16 +1124,25 @@ func (r *revertLayerResolver) withImportant(snap allShorthandRevertSnapshot, rul
 	if len(own) == 0 {
 		return snap
 	}
-	below := revertLayerResolver{style: &Style{Properties: maps.Clone(snap)}, origin: r.origin, starts: r.starts}
+	below := revertLayerResolver{
+		style: &Style{
+			Properties:       maps.Clone(snap.values),
+			cascadePositions: maps.Clone(snap.positions),
+			cascadeSeq:       r.style.cascadeSeq,
+		},
+		origin:   r.origin,
+		starts:   r.starts,
+		deferred: maps.Clone(snap.deferred),
+	}
 	below.applyRules(own, true, map[string]bool{}, nil, func(rule *Rule, property string) {
+		below.style.setCascadePosition(property, cascadeRankAuthorImportant)
 		collector.recordNameScope(below.style, property, rule)
 	})
-	return snapshotForAllRevert(below.style)
+	return below.startHere()
 }
 
 // applyRules applies one pass over rules, in cascade order: the important
-// declarations or the others, of the properties allowed takes. `revert-layer`
-// in a layer's rules is resolved before the next layer's apply. applied is
+// declarations or the others, of the properties allowed takes. applied is
 // called for each property set, with the rule that set it.
 func (r *revertLayerResolver) applyRules(rules []Rule, important bool, importantProps map[string]bool, allowed func(string) bool, applied func(rule *Rule, property string)) {
 	for i := range rules {
@@ -1092,7 +1155,6 @@ func (r *revertLayerResolver) applyRules(rules []Rule, important bool, important
 			applied(rule, property)
 		})
 	}
-	r.leaveLayer()
 }
 
 // cascadeOrderLess orders two matched rules of one tree scope for the
@@ -1263,14 +1325,22 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	if styleAttr, ok := node.GetAttribute("style"); ok {
 		inline = parseInlineDeclarations(styleAttr, r.ctx)
 	}
-	var preInlineSnap allShorthandRevertSnapshot
-	applyInline := func(important bool, layerSnap allShorthandRevertSnapshot, rank int8) {
+	// The snapshot is only for a value that goes back to it.
+	inlineReverts := false
+	if inline != nil {
+		for _, value := range inline.Declarations {
+			if inlineReverts = resolvesAfterCascade(value); inlineReverts {
+				break
+			}
+		}
+	}
+	var preInlineSnap cascadeStart
+	applyInline := func(important bool, layerSnap cascadeStart, rank int8) {
 		applyInlineDeclarations(finalStyle, inline, important, importantProps, func(property string) {
 			finalStyle.setCascadePosition(property, rank)
 			collector.recordNameScope(finalStyle, property, nil)
 			layers.deferRevertLayer(property, inline.Declarations[property], layerSnap)
 		})
-		resolveRevertLayerOnly(finalStyle, revertSnap, layerSnap)
 	}
 
 	// The normal declarations come first, so that the resolver has the start
@@ -1282,12 +1352,12 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 		outer = len(allRules)
 	}
 	applyRules(allRules[:outer], false, cascadeRankAuthorNormal)
-	// Any entry left over below (e.g. revert-layer where no layer was
-	// active) goes to the start of the last layer.
-	layerSnap := layers.start
 	if inline != nil {
-		preInlineSnap = snapshotForAllRevert(finalStyle)
+		if inlineReverts {
+			preInlineSnap = layers.startHere()
+		}
 		applyInline(false, preInlineSnap, cascadeRankInlineNormal)
+		layers.start = cascadeStart{} // no layer begins with the origin now
 	}
 	applyRules(allRules[outer:], false, cascadeRankInlineNormal)
 
@@ -1302,13 +1372,17 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	}
 	applyRules(importantRules[:inner], true, cascadeRankAuthorImportant)
 	if inline != nil && len(inline.Important) > 0 {
-		applyInline(true, layers.withImportant(preInlineSnap, importantRules, &collector), cascadeRankInlineImportant)
+		below := preInlineSnap
+		if inlineReverts {
+			below = layers.withImportant(preInlineSnap, importantRules, &collector)
+		}
+		applyInline(true, below, cascadeRankInlineImportant)
 	}
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
 	// Every declaration is cascaded: compute the custom properties, and
 	// substitute them before the CSS-wide keywords they may yield.
-	layers.resolveSubstitutedKeywords(parent, layerSnap)
+	layers.resolveSubstitutedKeywords(parent)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide
 	// keywords that may reach the cascaded value as literal strings —
@@ -1318,14 +1392,13 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// resolveInheritValues once the parent style is available.
 	//
 	// `revert` replays the UA + presentational-attribute snapshot taken
-	// before author rules ran. `revert-layer` replays the most-recent
-	// prior-layer snapshot taken during the layer iteration above. `unset`
+	// before author rules ran. `revert-layer` was resolved above. `unset`
 	// behaves as `inherit` for inheritable properties (handled in
 	// resolveInheritValues) or as `initial` otherwise. `initial` deletes
 	// the property so the getter fallback returns the initial value, with
 	// the exception of properties in nonDefaultInitialValues: every
 	// inherited property, and those whose getter default differs from spec.
-	resolveCSSWideKeywords(finalStyle, revertSnap, layerSnap)
+	resolveCSSWideKeywords(finalStyle, layers)
 	collector.takeCounterStyleNameScopes(finalStyle)
 	computeLegacyKeywords(finalStyle, parent)
 
@@ -1353,7 +1426,7 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// declarations / inline style) into finalStyle by this point. With a
 	// timeline, calculateAnimationUpdate supplies each animation's local
 	// time; without one every animation samples at 0, as ApplyAnimations does.
-	anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
+	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
 	var localTimes []float64
 	baseDisplayNone := finalStyle.GetDisplay() == DisplayNone
 	if timeline != nil {
@@ -2319,7 +2392,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 		})
 	}
 	applyRules(allRules, false, cascadeRankAuthorNormal)
-	pseudoLayerSnap := layers.start
 	applyRules(importantCascadeOrder(allRules), true, cascadeRankAuthorImportant)
 
 	// CSS Pseudo-4 §4.4: the ::marker pseudo-element only accepts the
@@ -2399,7 +2471,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if pendingParent == nil && len(parentStyles) > 0 {
 		pendingParent = parentStyles[0]
 	}
-	layers.resolveSubstitutedKeywords(originating, pseudoLayerSnap)
+	layers.resolveSubstitutedKeywords(originating)
 	inheritCustomProperties(finalStyle, originating)
 
 	// A CSS-wide keyword left on a root highlight's text-shadow, declared or
@@ -2415,7 +2487,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// Same rationale as ComputeStyle: must happen before resolvePseudoInheritKeyword
 	// (which is `inherit`-specific) so that `unset` first rewrites itself to
 	// `inherit` for inheritable properties before that pass runs.
-	resolveCSSWideKeywords(finalStyle, pseudoOriginSnap, pseudoLayerSnap)
+	resolveCSSWideKeywords(finalStyle, layers)
 	collector.takeCounterStyleNameScopes(finalStyle)
 	computeLegacyKeywords(finalStyle, pendingParent)
 
@@ -2441,7 +2513,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
-	anims := resolveAnimations(finalStyle, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
+	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
 	if layers.applyInterpolations(anims, importantProps, nil, pendingParent) {
 		collector.takeCounterStyleNameScopes(finalStyle)
 	}

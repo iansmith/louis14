@@ -3314,23 +3314,21 @@ func applyInitialOrUnset(s *Style, prop, kw string) {
 //     the work, mirroring Blink's CSSUnsetValue handling that defers to
 //     either inherit or initial based on the property metadata.
 //   - `revert`: roll back to the prior cascade origin (UA + presentational
-//     attributes — every value below the author origin). `originSnap` carries
-//     that baseline.
-//   - `revert-layer`: roll back the current cascade layer's contribution.
-//     `layerSnap` carries the most-recent-prior-layer snapshot the layer
-//     iterator captured during author-origin application. When no prior
-//     layer existed, falls back to `originSnap` so the property reverts to
-//     UA (which matches Chrome's behavior for layerless `revert-layer`).
+//     attributes — every value below the author origin), which layers has
+//     (revertLayerResolver.originValue).
+//   - `revert-layer`: the cascade has rolled back every other one
+//     (revertLayerResolver.substitute). What is left is a presentational
+//     attribute's, which has nothing below it.
 //
 // Mirrors Blink's CSSRevertValue / CSSRevertLayerValue handling at SHA
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
-	resolveCSSWideKeywordsOf(s, s.Properties, originSnap, layerSnap)
+func resolveCSSWideKeywords(s *Style, layers *revertLayerResolver) {
+	resolveCSSWideKeywordsOf(s, s.Properties, layers)
 }
 
 // resolveCSSWideKeywordsOf is resolveCSSWideKeywords for the keys of
 // properties.
-func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSnap, layerSnap allShorthandRevertSnapshot) {
+func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, layers *revertLayerResolver) {
 	for prop := range properties {
 		val, ok := s.Properties[prop]
 		if !ok || isCustomProperty(prop) {
@@ -3346,56 +3344,37 @@ func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSn
 		case "initial", "unset":
 			applyInitialOrUnset(s, prop, keyword)
 		case "revert":
-			if snapVal, ok := originSnap[prop]; ok {
-				s.Set(prop, snapVal)
-			} else {
-				delete(s.Properties, prop)
-			}
+			value, set := layers.originValue(prop)
+			s.setReverted(prop, value, set)
 		case "revert-layer":
-			revertLayerProperty(s, prop, originSnap, layerSnap)
+			s.setReverted(prop, "", false) // a presentation attribute's
 		}
 	}
 }
 
-// resolveRevertLayerOnly rolls back any property currently holding the
-// literal `revert-layer` sentinel to the value captured in `layerSnap`
-// (start-of-layer baseline). Falls back to `originSnap` (UA + presentational
-// attribute baseline) when the property was not present at the layer
-// boundary, mirroring CSS Cascade 5 §6.1.3's "as if the property had not
-// been declared in this layer" semantics — when there was nothing to revert
-// to within layers, `revert-layer` reduces to `revert`.
-//
-// Called at each cascade-layer boundary in ComputeStyle so chained
-// revert-layer across layers (revert-layer-007) and revert-layer-into-
-// previous-layer scenarios (revert-layer-001 / -003 / -005) resolve to
-// the layer's cascaded value, not to a downstream layer's literal
-// `revert-layer` sentinel. Mirrors Blink's per-layer
-// CascadeResolver::ResolveRevertLayer pass at SHA 4883d11fef.
-func resolveRevertLayerOnly(s *Style, originSnap, layerSnap allShorthandRevertSnapshot) {
-	for prop, val := range s.Properties {
-		if val == "revert-layer" {
-			revertLayerProperty(s, prop, originSnap, layerSnap)
-		}
+// setReverted gives the property stored under key the value it is rolled back
+// to, or leaves it as if not declared when set is false. A logical longhand
+// is then `unset`, which its physical one must take
+// (resolveDirectionAwareProperties).
+func (s *Style) setReverted(key, value string, set bool) {
+	switch {
+	case set:
+		s.Set(key, value)
+	case logicalLonghandStorageKeys[key] != "":
+		s.Properties[key] = "unset"
+	default:
+		delete(s.Properties, key)
 	}
 }
 
-// revertLayerProperty is resolveRevertLayerOnly for the one property prop.
+// revertLayerProperty rolls prop back to its value in layerSnap, the start of
+// a layer, or to that in originSnap when it was not declared there.
 func revertLayerProperty(s *Style, prop string, originSnap, layerSnap allShorthandRevertSnapshot) {
-	if value, ok := revertedLayerValue(prop, originSnap, layerSnap); ok {
-		s.Set(prop, value)
-	} else {
-		delete(s.Properties, prop)
+	value, set := layerSnap[prop]
+	if !set {
+		value, set = originSnap[prop]
 	}
-}
-
-// revertedLayerValue is the value revertLayerProperty gives prop, false when
-// nothing below the layer declares it.
-func revertedLayerValue(prop string, originSnap, layerSnap allShorthandRevertSnapshot) (string, bool) {
-	if value, ok := layerSnap[prop]; ok && value != "revert-layer" {
-		return value, true
-	}
-	value, ok := originSnap[prop]
-	return value, ok
+	s.setReverted(prop, value, set)
 }
 
 // expandOutlineShorthand parses the outline shorthand into outline-width, outline-style, outline-color.
@@ -4131,6 +4110,11 @@ func cssWideKeyword(value string) (string, bool) {
 		return kw, true
 	}
 	return "", false
+}
+
+// isRevertLayer reports whether value is the CSS-wide keyword `revert-layer`.
+func isRevertLayer(value string) bool {
+	return len(value) >= len("revert-layer") && strings.EqualFold(strings.Trim(value, cssWhitespace), "revert-layer")
 }
 
 // cssWideKeywords are the CSS-wide keywords, lowercased.

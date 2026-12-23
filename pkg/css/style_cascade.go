@@ -93,6 +93,9 @@ func scanSubstitutionFunctions(value string) (found substitutionFunctions) {
 // attr(), and so is parsed once they are substituted. A longhand's pending
 // substitution always does.
 func containsSubstitutionFunction(value string) bool {
+	if strings.IndexByte(value, '(') < 0 {
+		return false
+	}
 	if strings.HasPrefix(value, pendingSubstitutionPrefix) {
 		return true
 	}
@@ -172,7 +175,7 @@ func (s *Style) setAnimationTainted(name string, tainted bool) {
 // order.
 type styleCascade struct {
 	// style is the element's; it has the writing-mode and direction that map
-	// logical longhands.
+	// logical longhands (resolveDirectionAwareProperty).
 	style *Style
 	// declared is the cascaded value of each custom property the element
 	// declares.
@@ -227,10 +230,10 @@ type customPropertyValue struct {
 // properties are in style and that inherits from parent. revert is nil when
 // the declarations below style's are not known.
 func newStyleCascade(style, parent *Style, revert *revertLayerResolver) *styleCascade {
-	if revert == nil {
-		revert = &revertLayerResolver{}
-	}
 	c := &styleCascade{style: style, parent: parent, revert: revert}
+	if revert == nil {
+		c.revert = &revertLayerResolver{cascade: c}
+	}
 	for property, value := range style.Properties {
 		if isCustomProperty(property) {
 			if c.declared == nil {
@@ -363,8 +366,9 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 			return customPropertyValue{value: guaranteedInvalid, set: true}
 		case "revert":
 			value, set = c.revert.origin[name]
+			declaration = nil
 		case "revert-layer":
-			value, set, declaration = c.revert.belowLayer(name, c.revert.revertStart(name, value, declaration), declaration)
+			value, set, declaration = c.revert.belowLayer(name, declaration)
 		default:
 			set = false
 		}
@@ -470,13 +474,62 @@ func (c *styleCascade) resolvePendingSubstitution(property, pending, shorthand, 
 		return parsed
 	}
 	// The longhands of a logical shorthand are logical, and a keyframe's
-	// property is not (setLogicalPropertyResolutionContext).
-	for longhand, parsed := range substituted.longhands {
-		if logical := logicalLonghandStorageKeys[longhand]; logical != "" && c.style.resolveDirectionAwareProperty(logical) == property {
-			return parsed
-		}
+	// property is physical (setLogicalPropertyResolutionContext).
+	if parsed, ok := substituted.longhands[c.directionAwareCounterpart(property)]; ok {
+		return parsed
 	}
 	return "initial"
+}
+
+// resolveDirectionAwareProperty returns the physical longhand that a logical
+// one is for the element's computed writing-mode and direction, which may
+// still be inherited or a keyword in style.
+func (c *styleCascade) resolveDirectionAwareProperty(logical string) string {
+	return physicalLonghandFor(logical, c.flowDirection("writing-mode"), c.flowDirection("direction") == "rtl")
+}
+
+// setsFlowDirection reports whether property is one of those
+// resolveDirectionAwareProperty reads.
+func setsFlowDirection(property string) bool {
+	return property == "writing-mode" || property == "direction"
+}
+
+// flowDirection is the computed value of property, writing-mode or direction,
+// "" for the initial one.
+func (c *styleCascade) flowDirection(property string) string {
+	value, set := c.style.Get(property)
+	switch keyword, _ := cssWideKeyword(value); keyword {
+	case "":
+	case "initial":
+		return ""
+	case "revert":
+		value, set = c.revert.originValue(property)
+	default:
+		set = false
+	}
+	if !set && c.parent != nil {
+		value, _ = c.parent.Get(property)
+	}
+	return value
+}
+
+// directionAwareCounterpart returns the storage key of the longhand that is
+// the same property as key's for the element's writing-mode and direction:
+// the physical one of a logical longhand, or the logical one of a physical
+// longhand. It is "" for a property that has none.
+func (c *styleCascade) directionAwareCounterpart(key string) string {
+	if logical := logicalLonghandStorageKeys[key]; logical != "" {
+		return c.resolveDirectionAwareProperty(logical)
+	}
+	if directionAwareTargets[key] {
+		writingMode, rtl := c.flowDirection("writing-mode"), c.flowDirection("direction") == "rtl"
+		for counterpart, logical := range logicalLonghandStorageKeys {
+			if physicalLonghandFor(logical, writingMode, rtl) == key {
+				return counterpart
+			}
+		}
+	}
+	return ""
 }
 
 // parseSubstitutedValue parses the text a substitution gave property, a
