@@ -1522,13 +1522,15 @@ func assignColumnIndices(rows []tableRow) int {
 // synthesizes row and section fragments without a row/section algorithm whose
 // ChildAvailableSize (CalculateChildAvailableSize, length_utils.cc) would carry
 // this; it is the basis for the chromium bug 1227884 relative insets, a
-// LayoutUnit like the row it stands for.
+// LayoutUnit like the row it stands for. A negative length is zero, as Blink
+// clamps a calc() to its property's range; unclamped, -1px would read as
+// Indefinite.
 func specifiedBlockSize(style *css.Style, wdm WritingDirectionMode) float64 {
 	if style == nil {
 		return Indefinite
 	}
 	if v, ok := style.GetLength(logicalBlockSizeProperty(wdm)); ok {
-		return truncateLength(v)
+		return max(0, truncateLength(v))
 	}
 	return Indefinite
 }

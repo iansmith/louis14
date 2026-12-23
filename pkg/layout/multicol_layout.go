@@ -541,11 +541,13 @@ func (mla *MulticolLayoutAlgorithm) hasRowHeight() bool {
 }
 
 // rowHeight mirrors Blink's RowHeight() (column_layout_algorithm.h:267). When
-// column-height is non-auto it returns the CSS value; otherwise the remaining
-// content block-size (which the caller guarantees is positive via hasRowHeight).
+// column-height is non-auto it returns the CSS value, a LayoutUnit
+// (column_layout_algorithm.h:241 and :246 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); otherwise the remaining content
+// block-size (which the caller guarantees is positive via hasRowHeight).
 func (mla *MulticolLayoutAlgorithm) rowHeight() float64 {
 	if !mla.hasAutoColumnHeight() {
-		return mla.style.GetColumnHeight()
+		return truncateLength(mla.style.GetColumnHeight())
 	}
 	return mla.remainingContentBlockSize
 }
