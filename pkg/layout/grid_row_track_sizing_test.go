@@ -291,3 +291,34 @@ func TestGapResolutionAlignmentAndChildBlockSizes(t *testing.T) {
 		}
 	}
 }
+
+// Which items are measured again: those whose first-pass layout may depend
+// on the percentage resolution block size. #item's own size counts too.
+func TestGridItemDependsOnPercentageBlockSize(t *testing.T) {
+	const pct = `<b style="display:inline-block; height:50%"></b>`
+	for _, tc := range []struct {
+		name, style, content string
+		want                 bool
+	}{
+		{"fixed heights", "", `<b style="display:inline-block; height:5px"></b><div style="height:5px"></div>`, false},
+		{"own min-height", "min-height:50%", ``, true},
+		{"inline child", "", `<b style="display:inline-block; max-height:50%"></b>`, true},
+		{"calc", "", `<b style="display:inline-block; height:calc(50% + 1px)"></b>`, true},
+		{"inside an inline box", "", `<span><i>` + pct + `</i></span>`, true},
+		{"inside an atomic inline", "", `<i style="display:inline-block">` + pct + `</i>`, true},
+		{"float", "", `<div style="float:left; height:50%"></div>`, true},
+		{"block child", "", `<div style="height:50%"></div>`, false},
+		{"under a block child", "", `<div>` + pct + `</div>`, false},
+		{"grid items", "", `<i style="display:inline-grid"><b style="height:50%"></b></i>`, false},
+		{"out of flow", "", `<div style="position:absolute; height:50%"></div>`, false},
+	} {
+		fl := layoutFallbackHTML(t, `<!DOCTYPE html><div style="display:grid"><section id=item style="`+tc.style+`">`+tc.content+`</section></div>`, nil)
+		item := findBox(fl.root, byID("item"))
+		if item == nil || item.LayoutNode == nil {
+			t.Fatalf("%s: no #item", tc.name)
+		}
+		if got := gridItemDependsOnPercentageBlockSize(item.LayoutNode, WritingDirectionMode{}); got != tc.want {
+			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

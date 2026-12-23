@@ -863,28 +863,21 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 }
 
 // layoutRowContribution is how layout measures a parallel item's block
-// size for its row contribution: its first-pass layout at its columns'
-// size, unless that resolved a percentage block size (block-size, or its
-// min or max) against the grid's definite block size; then it is laid out
-// again at its columns with its grid area's block size indefinite, as
-// Blink measures it (CreateConstraintSpaceForMeasure,
+// size for its row contribution: at its columns' size, with its grid area's
+// block size indefinite (CreateConstraintSpaceForMeasure,
 // grid_layout_algorithm.cc:1460-1500 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), storing nothing on the box.
-// The re-measures are cached per item for the pass.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1507 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The first-pass layout, which
+// was given the grid's definite block size, stands in for that measure
+// unless it may depend on it (gridItemDependsOnPercentageBlockSize); then
+// the item is laid out again, storing nothing on the box.
 func (gla *GridLayoutAlgorithm) layoutRowContribution(colSizes []float64, colGap float64, hasExplicitBlock bool) rowContributionFunc {
 	wdm := gla.space.WritingDirection
-	blockProp := logicalBlockSizeProperty(wdm)
-	remeasured := map[*gridItem]float64{}
 	return func(item *gridItem) (float64, LogicalEdges) {
-		if !hasExplicitBlock || !gridItemHasPercentageSize(item.style, blockProp) {
-			return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
+		if hasExplicitBlock && gridItemDependsOnPercentageBlockSize(item.node, wdm) {
+			return gla.measureItemAtColumns(item, colSizes, colGap), item.margins
 		}
-		if b, ok := remeasured[item]; ok {
-			return b, item.margins
-		}
-		b := gla.measureItemAtColumns(item, colSizes, colGap)
-		remeasured[item] = b
-		return b, item.margins
+		return NewLogicalFragment(wdm, item.result.Fragment).BlockSize(), item.margins
 	}
 }
 
@@ -896,7 +889,36 @@ type rowContributionFunc func(*gridItem) (float64, LogicalEdges)
 // min or max, is a percentage (or calc() with one).
 func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 	for _, p := range []string{prop, "min-" + prop, "max-" + prop} {
-		if v, ok := style.Get(p); ok && (strings.HasSuffix(strings.TrimSpace(v), "%") || css.IsMathFunctionWithPercent(v)) {
+		if propertyHasPercent(style, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// gridItemDependsOnPercentageBlockSize reports whether node's layout may
+// depend on the percentage resolution block size it is given. Blink's layout
+// cache asks PhysicalFragment::DependsOnPercentageBlockSize
+// (physical_fragment.cc:742-773 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a standards-mode box
+// reads its own style only: its children get an indefinite percentage size.
+// louis14's inline layout (newLineSpace) instead gives an auto-height
+// block's percentage size on to the inline-level boxes of its lines, so
+// those are read too.
+func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
+	prop := logicalBlockSizeProperty(wdm)
+	return gridItemHasPercentageSize(node.Style(), prop) || hasPercentageSizeInLines(node, prop)
+}
+
+// hasPercentageSizeInLines reports whether an inline-level or floating box
+// in node's lines, at any depth of such boxes, has a percentage block size.
+func hasPercentageSizeInLines(node *LayoutInputNode, prop string) bool {
+	for _, child := range node.Children() {
+		style := child.Style()
+		if child.IsText() || style == nil || style.HasOutOfFlowPosition() || isBlockLevel(child) {
+			continue
+		}
+		if gridItemHasPercentageSize(style, prop) || hasPercentageSizeInLines(child, prop) {
 			return true
 		}
 	}
@@ -1013,7 +1035,7 @@ func gridItemIsAutoLike(style *css.Style, prop string) bool {
 	case "", "auto", "fit-content", "-webkit-fit-content", "stretch", "-webkit-fill-available":
 		return true
 	}
-	return strings.HasSuffix(main, "%") || css.IsMathFunctionWithPercent(main)
+	return valueHasPercent(main)
 }
 
 // gridItemMinimum is an auto-like item's minimum contribution when its
@@ -1033,7 +1055,7 @@ func gridItemMinimum(it *gridSizingItem, style *css.Style, containerWDM WritingD
 	case v == "max-content" || v == "-webkit-max-content", v == "fit-content" || v == "-webkit-fit-content":
 		// fit-content against an indefinite available size is max-content.
 		return it.maxContent, false
-	case strings.HasSuffix(v, "%") || css.IsMathFunctionWithPercent(v):
+	case valueHasPercent(v):
 		return edges, false
 	}
 	geom := ComputeFragmentGeometry(style, containerWDM)
