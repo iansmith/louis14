@@ -341,6 +341,81 @@ func TestOutOfFlowBoxInColumnPaintsInItsFragment(t *testing.T) {
 	}
 }
 
+// TestIsolatedGroupCompositesInItsSpace — an effect box with a blending
+// descendant, or an SVG mask, draws its group under the transform, the clip and
+// the opacity group around it (see drawBufferWithOpacity).
+func TestIsolatedGroupCompositesInItsSpace(t *testing.T) {
+	const blend = `<div style="mix-blend-mode:multiply;width:10px;height:10px"></div>`
+	const mask = `<svg width="0" height="0" style="position:absolute"><mask id="m" style="mask-type:alpha">` +
+		`<rect width="200" height="200"/></mask></svg>`
+	group := func(style, content string) string {
+		return `<div style="opacity:.5;width:80px;height:80px;background:red;` + style + `">` + content + `</div>`
+	}
+	type testCase struct {
+		name, html string
+		samples    []colorSample
+	}
+	cases := []testCase{
+		{"blend/fixed child", `<div style="transform:translate(100px,50px)"><div style="overflow:hidden;width:50px;height:50px">` +
+			group("", blend+`<div style="position:fixed;top:0;left:0;width:70px;height:20px;background:blue"></div>`) + `</div></div>`,
+			[]colorSample{
+				{165, 60, halfBlue, "the fixed box outside the clip"},
+				{130, 90, halfRed, "the group's box inside the clip"},
+			}},
+	}
+	for _, effect := range []struct{ name, box string }{
+		{"blend", group("", blend)},
+		{"mask", group("mask-image:url(#m)", "")},
+	} {
+		cases = append(cases,
+			testCase{effect.name + "/transform", `<div style="transform:translate(100px,50px)">` + effect.box + `</div>`, []colorSample{
+				{140, 110, halfRed, "the moved group"},
+				{40, 20, white, "the group's place without the transform"},
+			}},
+			testCase{effect.name + "/rotation", `<div style="transform:rotate(45deg);width:80px;height:80px;margin:50px">` + effect.box + `</div>`, []colorSample{
+				{90, 90, halfRed, "the middle of the rotated group"},
+				{90, 40, halfRed, "its top corner"},
+				{54, 54, white, "outside it, in its box before the rotation"},
+			}},
+			testCase{effect.name + "/clip", `<div style="overflow:hidden;width:50px;height:50px">` + effect.box + `</div>`, []colorSample{
+				{30, 30, halfRed, "inside the clip"},
+				{65, 30, white, "right of the clip"},
+			}},
+			testCase{effect.name + "/opacity", `<div style="opacity:.5">` + effect.box + `</div>`, []colorSample{
+				{40, 40, color.RGBA{255, 191, 191, 255}, "the group in a half opaque group"},
+			}},
+			testCase{effect.name + "/isolated group", `<div style="position:relative;z-index:0;margin:100px 0 0 100px">` + blend + effect.box + `</div>`, []colorSample{
+				{140, 150, halfRed, "the group in an isolated group away from the origin"},
+			}},
+		)
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			page := `<!DOCTYPE html><html><body style="margin:0">` + mask + tc.html + `</body></html>`
+			checkSamples(t, render.RenderPage(t, page, 200, 200), tc.samples)
+		})
+	}
+}
+
+// TestFirstLineGroupKeepsItsZOrderedContent — a z-ordered layer inside the
+// ::first-line stays in the first line's opacity group, unless its containing
+// block is outside it.
+func TestFirstLineGroupKeepsItsZOrderedContent(t *testing.T) {
+	for _, style := range []string{"position:relative", "transform:translateX(0)", "position:absolute;top:0;left:0"} {
+		t.Run(style, func(t *testing.T) {
+			page := `<!DOCTYPE html><html><head><style>p{margin:0}p::first-line{opacity:.5}</style></head>` +
+				`<body style="margin:0"><div style="position:relative;z-index:0"><p>` +
+				`<span style="position:relative;display:inline-block;width:80px;height:80px;background:red">` +
+				`<span style="display:block;` + style + `;width:40px;height:40px;background:blue"></span>` +
+				`</span></p></div></body></html>`
+			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{
+				{20, 20, halfBlue, "the z-ordered child"},
+				{60, 60, halfRed, "the inline-block"},
+			})
+		})
+	}
+}
+
 // TestEffectOutputClip_FrameKeepsItsClip — a fixed box in an effect of a
 // frame's document leaves the clips inside the document, but not the view's
 // clip, which keeps it off the scrollbar gutters, the frame's content box or a
