@@ -856,6 +856,18 @@ func TestBlockLayout_LayoutOpportunities(t *testing.T) {
 			fragRect{0, 65, 9, 10}},
 		{"float in nested empty blocks after a pending margin", "ltr", "100px", []marginSpec{ms("", props("height", "30px", "margin-bottom", "10px")), floatSpec("", "left", "10px", "20px"), ms("", nil, ms("", props("margin-top", "20px"), smallFloat("box")))},
 			fragRect{10, 50, 10, 10}},
+		{"float in a cleared block in an empty one, below the float it clears", "ltr", "100px", []marginSpec{floatSpec("", "left", "10px", "5px"), ms("", props("height", "30px")), ms("", nil, ms("", props("clear", "left", "margin-top", "-20px"), smallFloat("box")))},
+			fragRect{0, 10, 10, 10}},
+		{"float in a cleared block in an empty one, held down by the float it clears", "ltr", "100px", []marginSpec{floatSpec("", "left", "10px", "15px"), ms("", props("height", "30px")), ms("", nil, ms("", props("clear", "left", "margin-top", "-20px"), smallFloat("box")))},
+			fragRect{0, 15, 10, 10}},
+		{"float after a block whose margin clears the float, moved back up by a later margin", "ltr", "100px", []marginSpec{floatSpec("", "left", "10px", "45px"), ms("", props("height", "30px")), ms("", nil, ms("", props("clear", "left", "margin-top", "20px")), ms("", props("margin-top", "-15px"), smallFloat("box")))},
+			fragRect{10, 35, 10, 10}},
+		{"float in a block whose child's margin clears the float, moved back up by its own", "ltr", "100px", []marginSpec{floatSpec("", "left", "60px", "45px"), ms("", props("height", "30px")), ms("", nil, ms("", props("clear", "both", "margin-top", "10px", "margin-bottom", "-10px"), ms("", props("margin-top", "20px"), smallFloat("box"))))},
+			fragRect{60, 40, 10, 10}},
+		{"float held down in a cleared empty block with a negative margin inside", "ltr", "100px", []marginSpec{floatSpec("", "right", "95px", "5px"), ms("", props("clear", "both"), ms("", props("margin-top", "-20px"), smallFloat("box")))},
+			fragRect{0, 5, 10, 10}},
+		{"float held down in an empty block whose margins cancel out", "ltr", "100px", []marginSpec{floatSpec("", "right", "95px", "5px"), ms("", props("margin-top", "20px"), ms("", props("margin-top", "-20px"), smallFloat("box")))},
+			fragRect{0, 5, 10, 10}},
 		// A new formatting context pushed down by floats does not collapse its
 		// margin with its parent's (HandleNewFormattingContext,
 		// block_layout_algorithm.cc:1943-2008 @ feb46ee808ab, :1926-1991 @
