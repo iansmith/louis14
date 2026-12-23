@@ -53,13 +53,7 @@ func TestTableCellCalcExpressionHeight(t *testing.T) {
 // A width blended from a comparison (LOU-865) keeps an expression, and like an
 // authored one it is no percentage to a cell, also when none of it is pixels.
 func TestCellPercentageInlineSize_InterpolatedComparison(t *testing.T) {
-	base := css.NewStyle()
-	base.ViewportWidth, base.ViewportHeight = 800, 600
-	effect := css.BuildKeyframeEffect([]css.KeyframeRule{
-		{Stop: "from", Declarations: map[string]string{"width": "min(10%, 20%)"}},
-		{Stop: "to", Declarations: map[string]string{"width": "0px"}},
-	}, nil)
-	blend := css.ResolveKeyframeStyle(effect, 0.25, base)["width"]
+	blend := blendKeyframes("width", "min(10%, 20%)", "0px", 0.25)
 	if !css.IsMathFunctionWithPercent(blend) {
 		t.Fatalf("width %q is not an expression with a percentage", blend)
 	}
