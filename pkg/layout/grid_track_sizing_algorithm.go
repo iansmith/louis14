@@ -872,11 +872,12 @@ func (gla *GridLayoutAlgorithm) stretchesAutoTracks(prop string) bool {
 // unless it may depend on it (gridItemDependsOnPercentageBlockSize).
 //
 // An item with a percentage block size of its own is then only measured: it
-// is laid out against its row afterwards. One whose lines alone depend on it
-// is laid out again and keeps that layout, in which nothing is sized to the
-// whole grid: the baselines read it, and it is final for a non-stretched
-// item and for a row of size 0. An item spanning no intrinsic or flexible
-// row is not measured, and keeps its first-pass layout.
+// keeps its first-pass layout here, and the final loop in Layout lays it out
+// against its row only for a plain percentage or a stretched item. An item
+// without one is laid out again and keeps that layout, in which nothing is
+// sized to the whole grid: the baselines read it, and it is final for a
+// non-stretched item and for a row of size 0. An item spanning no intrinsic
+// or flexible row is not measured, and keeps its first-pass layout.
 func (gla *GridLayoutAlgorithm) layoutRowContribution(colSizes []float64, colGap float64, hasExplicitBlock bool) rowContributionFunc {
 	wdm := gla.space.WritingDirection
 	return func(item *gridItem) (float64, LogicalEdges) {
@@ -909,7 +910,9 @@ func gridItemHasPercentageSize(style *css.Style, prop string) bool {
 // gridItemDependsOnPercentageBlockSize reports whether node's layout may
 // depend on the percentage resolution block size it is given: node, or an
 // inline-level or floating box in its lines at any depth of such boxes, has
-// a percentage block size that reaches it. Blink's layout cache asks
+// a percentage block size that reaches it. A fieldset's anonymous content box
+// is handed the fieldset's percentage size and hands it to its block children
+// too, so those are read as well. Blink's layout cache asks
 // PhysicalFragment::DependsOnPercentageBlockSize (physical_fragment.cc:
 // 742-773 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a
 // standards-mode box reads its own style only: its children get an
@@ -929,9 +932,11 @@ func gridItemDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDire
 			return false
 		}
 	}
+	contentBox := node.IsAnonymousFieldsetContentBox()
 	for _, child := range node.Children() {
 		childStyle := child.Style()
-		if child.IsText() || childStyle == nil || childStyle.HasOutOfFlowPosition() || isBlockLevel(child) {
+		if child.IsText() || childStyle == nil || childStyle.HasOutOfFlowPosition() ||
+			isBlockLevel(child) && !contentBox && !child.IsAnonymousFieldsetContentBox() {
 			continue
 		}
 		if gridItemDependsOnPercentageBlockSize(child, wdm) {
