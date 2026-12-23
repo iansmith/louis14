@@ -619,7 +619,8 @@ const (
 	// line_loose_cj.txt:359).
 	lineBreakBetweenInseparables
 	// A break between an ideograph and a hyphen of class HH, as U+2010
-	// and U+2013 (line_loose_cj.txt:338-339).
+	// and U+2013 (line_loose_cj.txt:338-339), nor, after a break, between
+	// such a hyphen and the letter after it (:319).
 	lineBreakIdeographHyphen
 	// A break before the East Asian postfixes and after the East Asian
 	// prefixes (line_loose_cj.txt:78-81).
@@ -801,8 +802,9 @@ func endsLineBreakNumber(runes []rune, i int) bool {
 // applyLineBreakSetRules sets breakBefore, the answers of the strict rules
 // on the stand-ins, to those of the tailored files where the two differ:
 // between two characters of which the files name one apart from the class
-// its stand-in has, or a pair that line.txt keeps and they do not. runes and
-// sets are what tailoredLineBreakCharacter returned for the text.
+// its stand-in has, or a pair that one of line.txt and they keeps and the
+// other does not. runes and sets are what tailoredLineBreakCharacter
+// returned for the text.
 func applyLineBreakSetRules(runes []rune, sets []lineBreakSet, rules lineBreakRules, breakBefore []bool) {
 	// An ID of no set: an ideograph, not a stand-in for something else.
 	isIdeograph := func(i int) bool {
@@ -824,18 +826,20 @@ func applyLineBreakSetRules(runes []rune, sets []lineBreakSet, rules lineBreakRu
 			breakBefore[i] = true
 		case rules&lineBreakIdeographHyphen != 0 && class == lineBreakHH && isIdeograph(before):
 			breakBefore[i] = true
-		// ^($HY | $HH) $CM* ($ALPlus | $HL) (:319) applies wherever a match can
-		// start, so a hyphen that follows a break keeps the letter after it.
+		// ^($HY | $HH) $CM* ($ALPlus | $HL) (line_loose_cj.txt:319 @ d578f2e8)
+		// applies wherever a match can start, so a hyphen that follows a break
+		// keeps the letter after it.
 		case rules&lineBreakIdeographHyphen != 0 && last == lineBreakHH && breakBefore[before] &&
 			slices.Contains([]lineBreakClass{lineBreakAL, lineBreakAI, lineBreakSG, lineBreakXX,
 				lineBreakSA, lineBreakHL}, class):
 			breakBefore[i] = false
 		// $PR $CM* ($ID | $EB | $EM) and ($ID | $EB | $EM) $CM* $PO
-		// (:372-373) do not keep what only stands as ID.
+		// (line_loose_cj.txt:372-373 @ d578f2e8) do not keep what only stands
+		// as ID.
 		case last == lineBreakPR && standsAsIdeograph(i),
 			class == lineBreakPO && standsAsIdeograph(before):
 			breakBefore[i] = true
-		// (:388-389).
+		// LB25 (line_loose_cj.txt:388-389 @ d578f2e8).
 		case sets[i] == lineBreakSetPRX && endsLineBreakNumber(runes, before):
 			breakBefore[i] = false
 		case sets[i] == lineBreakSetPOX && (isIdeograph(before) || // LB23a
@@ -875,8 +879,9 @@ func IsLineBreakCombiningMark(r rune) bool {
 func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	runes := []rune(text)
 	sets := make([]lineBreakSet, len(runes))
-	// Whether applyLineBreakSetRules can change an answer: two of its rules
-	// are about classes alone, the others about a character in a set.
+	// Whether applyLineBreakSetRules can change an answer: its rules for
+	// inseparables and hyphens are about classes alone, the others about a
+	// character in a set.
 	setRules := rules&(lineBreakBetweenInseparables|lineBreakIdeographHyphen) != 0
 	for i, r := range runes {
 		runes[i], sets[i] = tailoredLineBreakCharacter(r, rules)
