@@ -11394,12 +11394,11 @@ func backgroundEdgeOrigin(edge string) BackgroundEdgeOrigin {
 
 // BackgroundSize represents a parsed background-size value
 type BackgroundSize struct {
-	// Width and Height are a length in pixels, or a percentage stored
-	// negated (resolved at paint), when HasWidth / HasHeight; otherwise
-	// that dimension is auto. A 0 length is not auto: Blink's FillSize
-	// keeps a LengthSize whose auto is distinct (fill_layer.h @
+	// Width and Height are the lengths when HasWidth / HasHeight; otherwise
+	// that dimension is auto. A 0 length is not auto: Blink's FillSize keeps
+	// a LengthSize whose auto is distinct (fill_layer.h @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	Width, Height       float64
+	Width, Height       Length
 	HasWidth, HasHeight bool
 	Cover               bool
 	Contain             bool
@@ -11412,8 +11411,55 @@ func (s *Style) GetBackgroundSize() BackgroundSize {
 	if !ok {
 		return BackgroundSize{} // auto auto
 	}
-	size, _ := parseSizeValue(val, s.GetLengthForVal)
+	size, _ := parseSizeValue(val, s.cssToLengthConversionData())
 	return size
+}
+
+// ComputedBackgroundSize serializes the computed background-size, one item
+// per comma. Mirrors BackgroundSize::CSSValueFromComputedStyleInternal over
+// ComputedStyleUtils::ValueForFillSize (core/css/properties/
+// computed_style_utils.cc:256 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// A math function with a percentage reads as written: louis14 does not
+// serialize a CalculationValue.
+func (s *Style) ComputedBackgroundSize() string {
+	val, ok := s.Get("background-size")
+	if !ok {
+		return "auto"
+	}
+	ctx := s.cssToLengthConversionData()
+	items := SplitTopLevelCommas(val)
+	for i, item := range items {
+		items[i] = valueForFillSize(item, ctx)
+	}
+	return strings.Join(items, ", ")
+}
+
+// valueForFillSize serializes one background-size item: a keyword, the width
+// alone when the height is auto, or the width and height.
+func valueForFillSize(item string, ctx calcContext) string {
+	size, _ := parseSizeValue(item, ctx)
+	switch {
+	case size.Cover:
+		return "cover"
+	case size.Contain:
+		return "contain"
+	}
+	parts := splitTopLevelFields(item)
+	component := func(i int, l Length, set bool) string {
+		if !set {
+			return "auto"
+		}
+		// A Length does not tell 0% from 0px.
+		if pct, ok := ParsePercentage(parts[i]); ok {
+			return formatNum(pct) + "%"
+		}
+		return lengthCSSText(l)
+	}
+	width := component(0, size.Width, size.HasWidth)
+	if !size.HasHeight {
+		return width
+	}
+	return width + " " + component(1, size.Height, true)
 }
 
 // BackgroundClipType represents the background-clip property value
@@ -11527,11 +11573,14 @@ func parseRepeatValue(val string) (BackgroundRepeat, bool) {
 	return ExpandRepeatShorthand(val), true
 }
 
-// parseSizeValue parses a single background-size value, length resolving
-// a length component; set is false for auto (or an empty value).
-func parseSizeValue(val string, length func(string) (float64, bool)) (size BackgroundSize, set bool) {
+// parseSizeValue parses a single background-size value; set is false for
+// auto (or an empty value). Mirrors ConsumeBackgroundSize
+// (core/css/properties/css_parsing_utils.cc:5182 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and CSSToStyleMap::MapFillSize
+// (core/css/resolver/css_to_style_map.cc:155).
+func parseSizeValue(val string, ctx calcContext) (size BackgroundSize, set bool) {
 	val = strings.TrimSpace(val)
-	switch val {
+	switch strings.ToLower(val) {
 	case "cover":
 		return BackgroundSize{Cover: true}, true
 	case "contain":
@@ -11539,30 +11588,37 @@ func parseSizeValue(val string, length func(string) (float64, bool)) (size Backg
 	case "auto", "":
 		return BackgroundSize{}, false
 	}
-	return parseBackgroundSizeComponents(val, length)
+	return parseBackgroundSizeComponents(val, ctx)
 }
 
 // parseBackgroundSizeComponents parses a one- or two-value length/percentage
-// background-size, length resolving a length component; a missing second
-// value or `auto` leaves that dimension auto. set reports whether any
-// component is a length or percentage. A percentage is stored negated.
-func parseBackgroundSizeComponents(val string, length func(string) (float64, bool)) (size BackgroundSize, set bool) {
-	parts := strings.Fields(val)
-	component := func(i int) (v float64, ok bool) {
-		if i >= len(parts) || parts[i] == "auto" {
-			return 0, false
+// background-size; a missing second value or `auto` leaves that dimension
+// auto. set reports whether any component is a length or percentage.
+func parseBackgroundSizeComponents(val string, ctx calcContext) (size BackgroundSize, set bool) {
+	parts := splitTopLevelFields(val)
+	component := func(i int) (Length, bool) {
+		if i >= len(parts) {
+			return Length{}, false
 		}
-		if l, ok := length(parts[i]); ok {
-			return l, true
-		}
-		if pct, ok := ParsePercentage(parts[i]); ok {
-			return -pct, true
-		}
-		return 0, false
+		return fillSizeLength(parts[i], ctx)
 	}
 	size.Width, size.HasWidth = component(0)
 	size.Height, size.HasHeight = component(1)
 	return size, size.HasWidth || size.HasHeight
+}
+
+// fillSizeLength converts one background-size component; ok is false for
+// auto. The range is non-negative: a math function below zero is zero
+// (CalculationValue::Evaluate, platform/geometry/calculation_value.cc:49-51
+// @ feb46ee808abee961e9321277b70b55697d3f8ad). One with a percentage is
+// clamped where it is resolved.
+func fillSizeLength(tok string, ctx calcContext) (Length, bool) {
+	if strings.EqualFold(tok, "auto") {
+		return Length{}, false
+	}
+	l, ok := convertLength(tok, ctx)
+	l.Fixed = max(l.Fixed, 0)
+	return l, ok
 }
 
 // parseClipValue parses a single background-clip value.
@@ -11671,7 +11727,7 @@ func (s *Style) GetBackgroundLayers() *FillLayer {
 
 		// Size
 		if i < len(sizeParts) {
-			if sz, ok := parseSizeValue(sizeParts[i], s.GetLengthForVal); ok {
+			if sz, ok := parseSizeValue(sizeParts[i], ctx); ok {
 				layer.Size = sz
 				layer.SizeSet = true
 			}

@@ -158,6 +158,8 @@ var cssValueFromComputedStyle = map[string]func(*css.Style) string{
 	"transform-box":  func(s *css.Style) string { return s.GetTransformBox().String() },
 	"text-anchor":    func(s *css.Style) string { return s.GetTextAnchor().String() },
 	"vector-effect":  func(s *css.Style) string { return s.VectorEffect().String() },
+
+	"background-size": (*css.Style).ComputedBackgroundSize,
 }
 
 // spacingCSSValue serializes letter-spacing or word-spacing, whose fixed zero
