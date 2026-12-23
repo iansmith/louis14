@@ -62,6 +62,7 @@ func TestFlexIntrinsicContributionHasTheAutomaticMinimum(t *testing.T) {
 		{"percentage width is no suggestion", "", div("flex:0 0 0;width:10%", "XXXX"), 40, 10, 0},
 		{"max-width caps it", "", div("flex:0 0 0;max-width:30px", "XXXX"), 30, 10, 0},
 		{"min-width zero", "", div("flex:0 0 0;min-width:0", "XXXX"), 0, 10, 40},
+		{"explicit max-content minimum replaces it", "", div("flex:0 0 70px;width:100px;min-width:max-content", "XX XXXX"), 70, 10, 100},
 		{"scroll container", "", div("flex:0 0 0;overflow:hidden", "XXXX"), 0, 10, 40},
 		{"overflow clip", "", div("flex:0 0 0;overflow:clip", "XXXX"), 40, 10, 0},
 		{"canvas", "", `<canvas width=40 height=10 style="flex:0 0 0"></canvas>`, 40, 10, 0},
