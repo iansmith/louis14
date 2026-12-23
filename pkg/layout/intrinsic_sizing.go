@@ -153,7 +153,7 @@ func toggleNaturalDimensions(style *css.Style) NaturalSizingInfo {
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{})
 	}
 	const themePartSize = 13
-	border, padding := style.GetBorderWidth(), style.GetPadding()
+	border, padding := style.GetBorderWidth(), lengthEdges(style.GetPadding())
 	return MakeSizeNaturalSizingInfo(geometry.SizeF{
 		Width:  max(0, themePartSize-border.Left-border.Right-padding.Left-padding.Right),
 		Height: max(0, themePartSize-border.Top-border.Bottom-padding.Top-padding.Bottom),

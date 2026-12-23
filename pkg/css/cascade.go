@@ -3823,7 +3823,7 @@ func computeLengthComponents(style *Style, val string, round func(float64) float
 		if round != nil {
 			px = round(px)
 		}
-		if s := fmt.Sprintf("%gpx", px); s != part {
+		if s := formatPx(px); s != part {
 			parts[i], changed = s, true
 		}
 	}
@@ -4116,7 +4116,17 @@ func evaluateContainerQueryLevel(node *html.Node, cq *ContainerQuery, styles map
 
 		// Found a matching container — evaluate conditions against its width
 		widthStr, _ := ancestorStyle.Get("width")
-		containerWidth, _ := ParseLength(widthStr)
+		containerWidth, ok := ParseLength(widthStr)
+		// Blink queries the container's laid-out size
+		// (ContainerQueryEvaluator::SizeContainerChanged,
+		// core/css/container_query_evaluator.cc:362-377, called from layout,
+		// core/layout/block_node.cc:501-505 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the style stands
+		// in for it, and a math function with a percentage, which a blended
+		// width can be, is estimated as GetLength estimates it.
+		if !ok && IsMathFunctionWithPercent(widthStr) {
+			containerWidth, _ = ancestorStyle.GetLengthForVal(widthStr)
+		}
 
 		for _, cond := range cq.Conditions {
 			condValue, _ := ParseLength(cond.Value)
@@ -5008,7 +5018,7 @@ func computeMathLengthTerms(style *Style, v string) string {
 		rest = rest[at+len(tok):]
 		if units := dimensionUnits(tok); len(units) == 1 && units[0] != "%" {
 			if px, ok := style.GetLengthForVal(tok); ok {
-				tok = fmt.Sprintf("%gpx", px)
+				tok = formatPx(px)
 			}
 		}
 		b.WriteString(tok)

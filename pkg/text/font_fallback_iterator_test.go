@@ -162,6 +162,25 @@ func standardAndFixedListsOf(fc FontConfig) (standard, fixed *FontFallbackList) 
 		fc.newFontFallbackList("monospace", weightOf(700), true, false, true, css.FontSynthesisStyleAuto)
 }
 
+// checkFallbackFonts checks the fallback font for each character of text in
+// content of the locale: standard in the list of normal weight, fixed in the
+// bold monospace one.
+func checkFallbackFonts(t *testing.T, locale, text, standard, fixed string) {
+	t.Helper()
+	standardList, fixedList := standardAndFixedListsOf(DefaultFontConfig().WithLocale(locale))
+	for _, c := range text {
+		if got := standardList.fallbackFontForCharacter(c, FontFallbackPriorityText); got != standard {
+			t.Errorf("locale %q: fallback for %U = %q, want %q", locale, c, got, standard)
+		}
+		if got := fixedList.fallbackFontForCharacter(c, FontFallbackPriorityText); got != fixed {
+			t.Errorf("locale %q: monospace bold fallback for %U = %q, want %q", locale, c, got, fixed)
+		}
+	}
+}
+
+// noFontCharacter is a character no bundled font has a glyph for: Bengali ka.
+const noFontCharacter = '\u0995'
+
 // A character the font of the Common row has a glyph for falls back to it,
 // the fixed one, Liberation Mono, for a monospace font: the row of the
 // character's script comes first, a script without a row has the row of
@@ -201,12 +220,12 @@ func TestFallbackFontForCharacterByCoverage(t *testing.T) {
 }
 
 // A character no bundled font has a glyph for has no fallback font: there
-// is no Thai font. Nor has a private use character or a noncharacter
+// is no Bengali font. Nor has a private use character or a noncharacter
 // (FontCache::FallbackFontForCharacter, font_cache.cc:242-244 @ a9f50e52),
 // whatever the fonts have at it.
 func TestFallbackFontForCharacterNoFont(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
-	for _, c := range []rune{'\u0E01', '\uE000', '\U000F0000', '\uFFFE', '\uFDD0'} {
+	for _, c := range []rune{noFontCharacter, '\uE000', '\U000F0000', '\uFFFE', '\uFDD0'} {
 		if got := standard.fallbackFontForCharacter(c, FontFallbackPriorityText); got != "" {
 			t.Errorf("fallback for %U = %q, want none", c, got)
 		}
@@ -277,19 +296,19 @@ func TestFontShapeCJKPunctuationFallsBackByCoverage(t *testing.T) {
 	}
 }
 
-// The hint character of a Thai character and a reference mark, which is of no
-// script and so in the same segment, is the Thai one, the first with a script
-// of its own (HarfBuzzShaper::CollectFallbackHintChars stops there,
+// The hint character of a Bengali character and a reference mark, which is of
+// no script and so in the same segment, is the Bengali one, the first with a
+// script of its own (HarfBuzzShaper::CollectFallbackHintChars stops there,
 // shaping/harfbuzz_shaper.cc:837-840 @ a9f50e52). No font has it, so system
 // fallback is over for this segment: the last resort font follows and then
 // the first font again (Next, :136-157), and the reference mark is .notdef
-// too, though the CJK font has it. That is Blink's behaviour where no Thai
+// too, though the CJK font has it. That is Blink's behaviour where no Bengali
 // font is installed, and louis14's before the fallback font was chosen by
 // coverage: this test keeps it so.
 //
 // An ideograph is a segment of its own, with its own iterator (ShapeSegment,
 // shaping/harfbuzz_shaper.cc:893 @ feb46ee808abee961e9321277b70b55697d3f8ad),
-// so the Thai character does not keep it from its font.
+// so the Bengali character does not keep it from its font.
 func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 	f := newTestFont(DefaultFontConfig(), "serif")
 	serif := bundled("LiberationSerif-Regular.ttf")
@@ -298,7 +317,7 @@ func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 		bundled("LiberationSans-Regular.ttf"), // the last resort font
 		serif,                                 // first candidate, for .notdef
 	}
-	if got := nextPaths(f.CreateFontFallbackIterator(FontFallbackPriorityText), "\u0E01"); !slices.Equal(got, want) {
+	if got := nextPaths(f.CreateFontFallbackIterator(FontFallbackPriorityText), string(noFontCharacter)); !slices.Equal(got, want) {
 		t.Errorf("fonts = %v\nwant    %v", got, want)
 	}
 	const referenceMark = '\u203B'
@@ -306,7 +325,7 @@ func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 	if GlyphForCharacter(cjk, 20, referenceMark) == 0 {
 		t.Fatalf("%s has no glyph for %U", filepath.Base(cjk), referenceMark)
 	}
-	r := f.Shape("\u0E01"+string(referenceMark), nil, 20, nil)
+	r := f.Shape(string(noFontCharacter)+string(referenceMark), nil, 20, nil)
 	if got, want := runFonts(r), []string{serif}; !slices.Equal(got, want) {
 		t.Errorf("run fonts = %v, want %v", got, want)
 	}
@@ -314,7 +333,7 @@ func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
 		t.Errorf("glyphs = %v, want .notdef twice", got)
 	}
 
-	r = f.Shape("\u0E01\u4EBA", nil, 20, nil)
+	r = f.Shape(string(noFontCharacter)+"\u4EBA", nil, 20, nil)
 	if got, want := runFonts(r), []string{serif, cjk}; !slices.Equal(got, want) {
 		t.Errorf("run fonts of two segments = %v, want %v", got, want)
 	}
@@ -406,25 +425,18 @@ func TestFallbackFontForCharacterByLocale(t *testing.T) {
 		cjk    bool
 	}{
 		{"ja", true}, {"ja-JP", true}, {"JA-Latn", true}, {"zh", true}, {"zh-TW", true}, {"zh-Hani", true}, {"ko", true}, {"yue", true},
+		// The Thai font, asked first for "th", has neither character.
 		{"", false}, {"en", false}, {"th", false}, {"und-Hani", false}, {"wuu", false},
 		// FcLangCompare ends a subtag at "-" alone: ja_JP is no language
 		// fontconfig knows, though it is Japanese to
 		// LocaleToScriptCodeForFontSelection.
 		{"ja_JP", false},
 	} {
-		standard, fixed := standardAndFixedListsOf(DefaultFontConfig().WithLocale(tc.locale))
 		want, wantFixed := liberation, liberationMono
 		if tc.cjk {
 			want, wantFixed = cjk, cjkBold
 		}
-		for _, c := range []rune{'\u25CF', 'a'} {
-			if got := standard.fallbackFontForCharacter(c, FontFallbackPriorityText); got != want {
-				t.Errorf("locale %q: fallback for %U = %q, want %q", tc.locale, c, got, want)
-			}
-			if got := fixed.fallbackFontForCharacter(c, FontFallbackPriorityText); got != wantFixed {
-				t.Errorf("locale %q: monospace bold fallback for %U = %q, want %q", tc.locale, c, got, wantFixed)
-			}
-		}
+		checkFallbackFonts(t, tc.locale, "\u25CFa", want, wantFixed)
 	}
 	// A character the language's font lacks still has the next font's.
 	standard, _ := standardAndFixedListsOf(DefaultFontConfig().WithLocale("ja"))

@@ -1841,65 +1841,46 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 		SetPercentageResolutionSize(LogicalSize{InlineSize: contentInlineSize}).
 		SetPercentageResolutionInlineSize(contentInlineSize).
 		Build()
+	// A numeric basis is a LayoutUnit before box-sizing takes the border and
+	// padding out of it (ResolveInlineLengthInternal, length_utils.cc:79-107 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	borderPadding := childGeom.BlockBorderPadding()
+	if isRow {
+		borderPadding = childGeom.InlineBorderPadding()
+	}
+	contentBasis := func(v float64) float64 {
+		v = truncateLength(v)
+		if style.GetBoxSizing() == "border-box" {
+			v = max(0, v-borderPadding)
+		}
+		return v
+	}
 	if isRow {
 		// Resolve as inline-size against the container.
 		if v, ok := style.GetLength("flex-basis"); ok && v >= 0 {
-			result := v
-			if style.GetBoxSizing() == "border-box" {
-				result -= childGeom.InlineBorderPadding()
-				if result < 0 {
-					result = 0
-				}
-			}
-			return result
+			return contentBasis(v)
 		}
 		if pct, ok := style.GetPercentage("flex-basis"); ok {
 			result := layoutunit.ResolvePercent(
 				layoutunit.FromFloat64Round(contentInlineSize), pct).Float64()
-			if style.GetBoxSizing() == "border-box" {
-				result -= childGeom.InlineBorderPadding()
-				if result < 0 {
-					result = 0
-				}
-			}
-			return result
+			return contentBasis(result)
 		}
 		// Handle math functions with percentages, e.g. calc(50% - 10px).
 		if rawBasis, ok := style.Get("flex-basis"); ok && css.IsMathFunctionWithPercent(rawBasis) {
 			if v, ok := style.EvalMathWithBase(rawBasis, contentInlineSize); ok && v >= 0 {
-				result := v
-				if style.GetBoxSizing() == "border-box" {
-					result -= childGeom.InlineBorderPadding()
-					if result < 0 {
-						result = 0
-					}
-				}
-				return result
+				return contentBasis(v)
 			}
 		}
 	} else {
 		// Resolve as block-size.
 		if v, ok := style.GetLength("flex-basis"); ok && v >= 0 {
-			result := v
-			if style.GetBoxSizing() == "border-box" {
-				result -= childGeom.BlockBorderPadding()
-				if result < 0 {
-					result = 0
-				}
-			}
-			return result
+			return contentBasis(v)
 		}
 		if pct, ok := style.GetPercentage("flex-basis"); ok {
 			if hasDefiniteMain {
 				result := layoutunit.ResolvePercent(
 					layoutunit.FromFloat64Round(containerMainSize), pct).Float64()
-				if style.GetBoxSizing() == "border-box" {
-					result -= childGeom.BlockBorderPadding()
-					if result < 0 {
-						result = 0
-					}
-				}
-				return result
+				return contentBasis(result)
 			}
 			// Per CSS Flexbox §7.2: a percentage main-size on a flex item
 			// whose container's main size is indefinite is treated as
@@ -1912,14 +1893,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 		// Handle math functions with percentages for column flex.
 		if rawBasis, ok := style.Get("flex-basis"); ok && css.IsMathFunctionWithPercent(rawBasis) && hasDefiniteMain {
 			if v, ok := style.EvalMathWithBase(rawBasis, containerMainSize); ok && v >= 0 {
-				result := v
-				if style.GetBoxSizing() == "border-box" {
-					result -= childGeom.BlockBorderPadding()
-					if result < 0 {
-						result = 0
-					}
-				}
-				return result
+				return contentBasis(v)
 			}
 		}
 	}
@@ -3426,14 +3400,14 @@ func (fla *FlexLayoutAlgorithm) getAlignContent() string {
 // resolveGaps returns the main and cross gaps: column-gap between the items
 // of a row flexbox and row-gap between its lines, the other way round for a
 // column one; a percentage row gap against an indefinite block size is 0
-// (css.Style.ResolveGap).
+// (css.Style.ResolveGap), as LayoutUnits.
 func (fla *FlexLayoutAlgorithm) resolveGaps(isRow bool, contentInlineSize float64, contentBlockSize float64, hasDefiniteBlock bool) (mainGap, crossGap float64) {
 	rowBase := float64(Indefinite)
 	if hasDefiniteBlock {
 		rowBase = contentBlockSize
 	}
-	rowGap, _ := fla.style.ResolveGap("row-gap", rowBase)
-	colGap, _ := fla.style.ResolveGap("column-gap", contentInlineSize)
+	rowGap := resolveGap(fla.style, "row-gap", rowBase)
+	colGap := resolveGap(fla.style, "column-gap", contentInlineSize)
 	if isRow {
 		return colGap, rowGap
 	}

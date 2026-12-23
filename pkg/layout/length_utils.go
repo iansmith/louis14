@@ -77,14 +77,45 @@ func anonymousChildAvailableBlockSize(space ConstraintSpace, node *LayoutInputNo
 	return blockSize
 }
 
+// css.Style returns a length's float value; the layout algorithms take it as
+// a LayoutUnit (truncateLength), as Blink's length_utils converts
+// ComputedStyle's. What is summed against a truncated size has to be
+// truncated too, or content that fits exactly no longer does.
+
+// resolveGap is css.Style.ResolveGap as a LayoutUnit, 0 when normal (ResolveColumnGapLength
+// and ResolveRowGapLength, length_utils.cc:1348-1368 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func resolveGap(style *css.Style, prop string, base float64) float64 {
+	gap, _ := style.ResolveGap(prop, base)
+	return truncateLength(gap)
+}
+
+// columnGapForMulticol and rowGapForMulticol are the gaps between a
+// multicol's columns and between its column rows, 1em when normal
+// (ResolveColumnGapForMulticol and ResolveRowGapForMulticol,
+// length_utils.cc:1356-1374 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func columnGapForMulticol(style *css.Style, base float64) float64 {
+	return truncateLength(style.GetColumnGapMulticolWithBase(base))
+}
+
+func rowGapForMulticol(style *css.Style, base float64) float64 {
+	return truncateLength(style.GetRowGapMulticolWithBase(base))
+}
+
+// columnWidth is column-width, 0 when auto (ResolveUsedColumnCount,
+// length_utils.cc:1311-1321 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func columnWidth(style *css.Style) float64 {
+	return truncateLength(style.GetColumnWidth())
+}
+
 // ColumnInlineProgression is the inline offset from one column of a
 // multicol container with style to the next: the used column inline-size
 // plus the column gap, both resolved against availableSize (the multicol's
 // content inline-size). Mirrors Blink's ColumnInlineProgression
 // (length_utils.cc:1400-1404 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func ColumnInlineProgression(style *css.Style, availableSize float64) float64 {
-	gap := style.GetColumnGapMulticolWithBase(availableSize)
-	_, columnInlineSize := resolveColumnCount(availableSize, style.GetColumnCount(), style.GetColumnWidth(), gap)
+	gap := columnGapForMulticol(style, availableSize)
+	_, columnInlineSize := resolveColumnCount(availableSize, style.GetColumnCount(), columnWidth(style), gap)
 	return columnInlineSize + gap
 }
 
@@ -528,7 +559,8 @@ func replacedIntrinsicSize(style *css.Style, info NaturalSizingInfo, wdm Writing
 // whole; contained is false when inline-size containment does not apply.
 // Mirrors LayoutBox::OverrideIntrinsicContentInlineSize (layout_box.cc:
 // 1271-1302 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), indefinite without
-// a length, together with GetOverrideIntrinsicSize's zero for a contained
+// a length, its pixels truncated to LayoutUnit (:1299, :1333), together with
+// GetOverrideIntrinsicSize's zero for a contained
 // axis without one; the inline axis is width in a horizontal writing mode
 // (ComputedStyle::ContainIntrinsicInlineSize). louis14 wires it into
 // replaced sizing and the intrinsic inline sizes (measureNodeContentMinMax);
@@ -542,7 +574,7 @@ func overrideIntrinsicContentInlineSize(style *css.Style, wdm WritingDirectionMo
 	} else {
 		size, hasLength = style.ContainIntrinsicWidth()
 	}
-	return size, hasLength, true
+	return truncateLength(size), hasLength, true
 }
 
 // overrideIntrinsicContentBlockSize is overrideIntrinsicContentInlineSize
@@ -557,7 +589,7 @@ func overrideIntrinsicContentBlockSize(style *css.Style, wdm WritingDirectionMod
 	} else {
 		size, _ = style.ContainIntrinsicHeight()
 	}
-	return size, true
+	return truncateLength(size), true
 }
 
 // replacedDefaultNaturalSize is the 300x150 default natural size, logical.

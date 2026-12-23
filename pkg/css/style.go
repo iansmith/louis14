@@ -10,6 +10,7 @@ import (
 	"sync"
 	"unicode"
 
+	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/graphics"
 	"louis14/pkg/html"
 )
@@ -8849,10 +8850,19 @@ func (s *Style) GetLineHeight() float64 {
 	if lh, ok := s.GetLengthForVal(val); ok {
 		return lh
 	}
-	// Try as a unitless multiplier (e.g., "1.5" means 1.5 × font-size)
+	// Try as a unitless multiplier (e.g., "1.5" means 1.5 × font-size). Blink
+	// holds a number as a percent Length (StyleBuilderConverter::
+	// ConvertLineHeight, core/css/resolver/style_builder_converter.cc:
+	// 2205-2209), which ComputedLineHeightAsFixed evaluates against the font
+	// size rounded to a LayoutUnit, truncating the product
+	// (core/style/computed_style.cc:2451-2452; MinimumValueForLengthInternal,
+	// platform/geometry/length_functions.cc:60-69), all @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
 	val = strings.TrimSpace(val)
 	if num, err := strconv.ParseFloat(val, 64); err == nil && num > 0 {
-		return num * s.GetFontSize()
+		fontSize := float32(layoutunit.FromFloat64Round(float64(float32(s.GetFontSize()))).Float64())
+		product := fontSize * float32(clampToFloat(num*100)) / 100
+		return layoutunit.FromFloat64Trunc(min(float64(product), layoutunit.MaxValue.Float64())).Float64()
 	}
 	// Try as a percentage (e.g., "150%" means 1.5 × font-size)
 	if pct, ok := ParsePercentage(val); ok {

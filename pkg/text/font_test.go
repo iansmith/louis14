@@ -107,7 +107,7 @@ func TestFontShapeUnicodeRangeFace(t *testing.T) {
 func TestFontShapeNotdefInFirstFont(t *testing.T) {
 	fc := DefaultFontConfig()
 	f := newTestFont(fc, "serif")
-	const s = "a\u0E01b"
+	const s = "a" + string(noFontCharacter) + "b"
 	r := f.Shape(s, nil, 20, nil)
 	for _, run := range r.Runs {
 		if run.FontPath != f.PrimaryFontPath() {
@@ -137,12 +137,12 @@ func TestFontMeasureTextVertical(t *testing.T) {
 	}
 }
 
-// Arabic no bundled font has, in a text not marked right-to-left: HarfBuzz
-// shapes it right-to-left all the same, and every character is the first
-// font's .notdef, as wide as shaping with the one font has it.
-func TestFontShapeArabicWithoutDirectionRun(t *testing.T) {
+// Syriac, which no bundled font has, in a text not marked right-to-left:
+// HarfBuzz shapes it right-to-left all the same, and every character is the
+// first font's .notdef, as wide as shaping with the one font has it.
+func TestFontShapeSyriacWithoutDirectionRun(t *testing.T) {
 	fc := DefaultFontConfig()
-	for _, s := range []string{"\u0627\u0644 ", "a\u0627\u0644 ", "\u0627\u0644b "} {
+	for _, s := range []string{"\u0710\u0720 ", "a\u0710\u0720 ", "\u0710\u0720b "} {
 		f := fc.NewFontForPath(fc.Ahem)
 		r := f.Shape(s, nil, 20, nil)
 		for _, run := range r.Runs {
