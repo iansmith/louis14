@@ -499,18 +499,23 @@ func (l *PaintLayer) outlineRects() []geometry.RectF {
 	return rects
 }
 
-// buildLayerIndex builds a map from html.Node to PaintLayer for lookup
-// during post-passes. Only the first layer per node is stored.
-func buildLayerIndex(root *PaintLayer) map[*html.Node]*PaintLayer {
-	idx := make(map[*html.Node]*PaintLayer)
+// layerIndex maps a node to its layers in paint tree order: one per box
+// fragment, or the one layer of a self-painting inline (inlinePaintGroup).
+type layerIndex map[*html.Node][]*PaintLayer
+
+// buildLayerIndex indexes the layers under root for lookup during
+// post-passes.
+func buildLayerIndex(root *PaintLayer) layerIndex {
+	idx := make(layerIndex)
 	var collect func(*PaintLayer)
 	collect = func(l *PaintLayer) {
 		if l == nil || l.Box == nil {
 			return
 		}
 		if l.Box.Node != nil {
-			if _, ok := idx[l.Box.Node]; !ok {
-				idx[l.Box.Node] = l
+			fragments := idx[l.Box.Node]
+			if len(fragments) == 0 || l.Box.LayoutNode != nil && fragments[0].inlinePaintGroup == nil {
+				idx[l.Box.Node] = append(fragments, l)
 			}
 		}
 		for _, c := range l.NegativeZ {
@@ -549,6 +554,7 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 		return
 	}
 	idx := buildLayerIndex(root)
+	ancestorSCs := make(layerIndex)
 
 	// For each z-ordered layer, compute its correct z-order parent
 	// (nearest ancestor in the flat tree whose layer creates a stacking context)
@@ -560,9 +566,9 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 		}
 
 		// Process and potentially reparent z-list children.
-		parent.NegativeZ = reparentZList(parent.NegativeZ, parent, idx)
-		parent.AutoZero = reparentZList(parent.AutoZero, parent, idx)
-		parent.PositiveZ = reparentZList(parent.PositiveZ, parent, idx)
+		parent.NegativeZ = reparentZList(parent.NegativeZ, parent, idx, ancestorSCs)
+		parent.AutoZero = reparentZList(parent.AutoZero, parent, idx, ancestorSCs)
+		parent.PositiveZ = reparentZList(parent.PositiveZ, parent, idx, ancestorSCs)
 
 		// Recurse into all children.
 		for _, c := range parent.NegativeZ {
@@ -588,11 +594,12 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 // context parent if they were hoisted past it. Returns the filtered list
 // for the current parent (entries that belong elsewhere are removed).
 //
-// Only absolute and fixed children are reparented: layout puts them under
-// their containing block, but their stacking context is the nearest one up the
-// flat tree, whatever contains them. Their clips still come from the containing
-// block (enterLocalBorderBoxClip).
-func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*PaintLayer) []*PaintLayer {
+// Only an absolute or fixed layer, and the z-ordered layers inside it, move:
+// layout puts an out-of-flow box under its containing block, but its stacking
+// context is the nearest one up the flat tree, whatever contains it. Its clips
+// still come from the containing block (enterLocalBorderBoxClip). A layer
+// already under a fragment of its stacking context stays there.
+func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx, ancestorSCs layerIndex) []*PaintLayer {
 	if len(zlist) == 0 {
 		return zlist
 	}
@@ -603,40 +610,60 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*
 			filtered = append(filtered, child)
 			continue
 		}
-
-		// Every other z-ordered layer is in flow, so buildPaintSubtree
-		// already met it under its own fragment's stacking context; the node
-		// index holds only an element's first fragment and would merge a
-		// fragmented stacking context's later fragments into its first.
-		if !isOutOfFlow(child.Box) {
+		fragments := ancestorStackingContext(child.Box.Node, idx, ancestorSCs)
+		if len(fragments) == 0 || fragments[0].Box.Node == parent.Box.Node {
 			filtered = append(filtered, child)
 			continue
 		}
-
-		// Find the correct z-order parent by walking the flat tree
-		// ancestor chain (the layout tree's: a slotted node's parent is
-		// its slot, LayoutTreeBuilderTraversal::Parent, core/dom/
-		// layout_tree_builder_traversal.cc:53-63 @ a9f50e52) until we
-		// find a layer that creates a stacking context.
-		correctParent := parent
-		for n := html.LayoutTreeBuilderTraversalParent(child.Box.Node); n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
-			if ancestorLayer, ok := idx[n]; ok && ancestorLayer.Box.CreatesStackingContext() {
-				correctParent = ancestorLayer
-				break
-			}
-		}
-
-		// If the child belongs in a different parent, move it there.
-		if correctParent != parent {
-			correctParent.addToZOrderList(child)
-			noteReparentedCompositing(child, correctParent, idx)
-			// Do NOT add to filtered — this entry is moved elsewhere.
-		} else {
-			// Child stays in current parent.
-			filtered = append(filtered, child)
-		}
+		sc := fragmentInColumnOf(child.Box, fragments)
+		sc.addToZOrderList(child)
+		noteReparentedCompositing(child, sc, idx)
 	}
 	return filtered
+}
+
+// ancestorStackingContext returns the layers of node's nearest flat tree
+// ancestor that creates a stacking context, none for the root one. The
+// ancestor chain is the layout tree's: a slotted node's parent is its slot
+// (LayoutTreeBuilderTraversal::Parent, core/dom/
+// layout_tree_builder_traversal.cc:53-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ancestorSCs caches the answer for
+// the children of each node.
+func ancestorStackingContext(node *html.Node, idx, ancestorSCs layerIndex) []*PaintLayer {
+	parent := html.LayoutTreeBuilderTraversalParent(node)
+	if parent == nil {
+		return nil
+	}
+	if fragments, ok := ancestorSCs[parent]; ok {
+		return fragments
+	}
+	fragments := idx[parent]
+	if len(fragments) == 0 || !fragments[0].Box.CreatesStackingContext() {
+		fragments = ancestorStackingContext(parent, idx, ancestorSCs)
+	}
+	ancestorSCs[parent] = fragments
+	return fragments
+}
+
+// fragmentInColumnOf returns the one of an element's fragments that is in the
+// innermost multicol column around box that holds any, else the first. No Blink
+// analog: there an element has one PaintLayer, and its object a FragmentData
+// per fragment (core/layout/layout_object.h:2934 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func fragmentInColumnOf(box *layout.Box, fragments []*PaintLayer) *PaintLayer {
+	if len(fragments) > 1 {
+		for column := box.Parent; column != nil; column = column.Parent {
+			if !column.IsColumnBox {
+				continue
+			}
+			for _, f := range fragments {
+				if containingBlockWithin(f.Box, column) {
+					return f
+				}
+			}
+		}
+	}
+	return fragments[0]
 }
 
 // noteReparentedCompositing redoes, for a layer reparentZList moved under sc,
@@ -647,7 +674,7 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*
 // parented there from the start, so its effect node's ancestry already says
 // this. The flags set on the old parent stay (an extra isolation, no change
 // in output).
-func noteReparentedCompositing(child, sc *PaintLayer, idx map[*html.Node]*PaintLayer) {
+func noteReparentedCompositing(child, sc *PaintLayer, idx layerIndex) {
 	root := enclosingBackdropRoot(sc, idx)
 	noteCompositingDescendants(child, sc, root)
 	if root != nil && !child.IsBackdropRoot && hasUnrootedBackdropFilter(child) {
@@ -658,13 +685,13 @@ func noteReparentedCompositing(child, sc *PaintLayer, idx map[*html.Node]*PaintL
 // enclosingBackdropRoot returns sc when it is a backdrop root, else the
 // layer of sc's nearest flat tree ancestor that is one; nil for the root's
 // implicit backdrop root.
-func enclosingBackdropRoot(sc *PaintLayer, idx map[*html.Node]*PaintLayer) *PaintLayer {
+func enclosingBackdropRoot(sc *PaintLayer, idx layerIndex) *PaintLayer {
 	if sc.IsBackdropRoot {
 		return sc
 	}
 	for n := sc.Box.Node; n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
-		if l, ok := idx[n]; ok && l != sc && l.IsBackdropRoot {
-			return l
+		if fragments := idx[n]; len(fragments) > 0 && fragments[0].IsBackdropRoot {
+			return fragments[0]
 		}
 	}
 	return nil
@@ -2535,13 +2562,13 @@ func outOfFlowDescendantsContainedBy(l *PaintLayer, clipper *layout.Box) bool {
 	return contained
 }
 
-// containingBlockWithin reports whether the out-of-flow box's containing
-// block is clipper or a box inside it. Layout parents an out-of-flow box under
-// its containing block, so that is oof.Parent. Blink tracks the same thing
-// with flags up its layer tree.
-func containingBlockWithin(oof, clipper *layout.Box) bool {
-	for a := oof.Parent; a != nil; a = a.Parent {
-		if a == clipper {
+// containingBlockWithin reports whether box's containing block is container or
+// a box inside it. Layout parents a box, an out-of-flow one too, under its
+// containing block, so that is box.Parent. Blink tracks the same thing with
+// flags up its layer tree.
+func containingBlockWithin(box, container *layout.Box) bool {
+	for a := box.Parent; a != nil; a = a.Parent {
+		if a == container {
 			return true
 		}
 	}

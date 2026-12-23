@@ -3,7 +3,6 @@ package render
 import (
 	"testing"
 
-	"louis14/pkg/html"
 	"louis14/pkg/layout"
 )
 
@@ -19,7 +18,7 @@ func TestEnclosingBackdropRoot_ThroughTheShadowRoot(t *testing.T) {
 	inner := doc.Root.ElementByID("host").GetShadowRoot().GetElementByID("sc")
 	sc := &PaintLayer{Box: &layout.Box{Node: inner}}
 	root := &PaintLayer{Box: &layout.Box{Node: outer}, IsBackdropRoot: true}
-	if got := enclosingBackdropRoot(sc, map[*html.Node]*PaintLayer{outer: root, inner: sc}); got != root {
+	if got := enclosingBackdropRoot(sc, layerIndex{outer: {root}, inner: {sc}}); got != root {
 		t.Errorf("enclosingBackdropRoot = %v, want the layer of #outer", got)
 	}
 }
