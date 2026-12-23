@@ -836,19 +836,10 @@ func StripBidiControls(itemsData *InlineItemsData) {
 	}
 	offsetMap[len(text)] = newOff
 
-	runeAtByte := runeIndexByByte(text)
 	for i, item := range itemsData.Items {
-		next := len(text)
-		if i+1 < len(itemsData.Items) {
-			next = itemsData.Items[i+1].StartOffset
-		}
-		if next > item.EndOffset {
-			item.bidiControlAfter = true
-			if itemsData.RuneLevels != nil {
-				item.bidiControlLevel = itemsData.RuneLevels[runeAtByte[item.EndOffset]]
-			}
-		}
+		item.bidiControlAfter = itemsData.startOfItem(i+1) > item.EndOffset
 	}
+	setBidiControlLevels(itemsData)
 	setBidiControlNext(itemsData)
 
 	itemsData.TextContent = stripped.String()
@@ -858,6 +849,76 @@ func StripBidiControls(itemsData *InlineItemsData) {
 	for _, item := range itemsData.Items {
 		item.StartOffset = offsetMap[item.StartOffset]
 		item.EndOffset = offsetMap[item.EndOffset]
+	}
+}
+
+// startOfItem returns the offset item i starts at, the end of the text after the
+// last one.
+func (d *InlineItemsData) startOfItem(i int) int {
+	if i < len(d.Items) {
+		return d.Items[i].StartOffset
+	}
+	return len(d.TextContent)
+}
+
+// opensAnnotatedColumn reports whether item i opens a ruby column with
+// ruby-text.
+func (d *InlineItemsData) opensAnnotatedColumn(i int) bool {
+	return i < len(d.Items) && d.Items[i].Type == InlineItemOpenRubyColumn && ParseRubyInInlineItems(d.Items, i).HasAnnotation()
+}
+
+// setBidiControlLevels sets bidiControlOnLine and bidiControlLevel on the
+// items, whose offsets still count the controls. The control that opens a ruby
+// column with an annotation is not on Blink's line, which has the column's base
+// and annotation there; the one that closes it is, as both are of a column
+// without an annotation (LogicalLineBuilder::PlaceRubyColumn and CreateLine,
+// core/layout/inline/logical_line_builder.cc:550-635, :337-338 @ a9f50e52,
+// :555-640, :342-343 @ feb46ee8).
+func setBidiControlLevels(itemsData *InlineItemsData) {
+	if itemsData.RuneLevels == nil {
+		return
+	}
+	items := itemsData.Items
+	runeAtByte := runeIndexByByte(itemsData.TextContent)
+	// holder is the last item with a result on the line being built. A column
+	// with an annotation has one result, of the item that opens it.
+	var holder *InlineItem
+	var columns []*InlineItem // the open columns, nil without an annotation
+	for i, item := range items {
+		switch item.Type {
+		case InlineItemOpenRubyColumn:
+			var column *InlineItem
+			if itemsData.opensAnnotatedColumn(i) {
+				column = item
+			}
+			columns = append(columns, column)
+		case InlineItemRubyLinePlaceholder:
+			// The base and the annotation are lines of their own.
+			if n := len(columns); n > 0 && columns[n-1] != nil {
+				holder = nil
+			}
+		case InlineItemCloseRubyColumn:
+			if n := len(columns); n > 0 {
+				if columns[n-1] != nil {
+					holder = columns[n-1]
+				}
+				columns = columns[:n-1]
+			}
+		default:
+			holder = item
+		}
+		first, end := runeAtByte[item.EndOffset], runeAtByte[itemsData.startOfItem(i+1)]
+		if first < end && itemsData.opensAnnotatedColumn(i+1) {
+			end--
+		}
+		if holder == nil || first >= end {
+			continue
+		}
+		level := slices.Min(itemsData.RuneLevels[first:end])
+		if holder.bidiControlOnLine {
+			level = min(level, holder.bidiControlLevel)
+		}
+		holder.bidiControlOnLine, holder.bidiControlLevel = true, level
 	}
 }
 
@@ -975,6 +1036,7 @@ func splitTextItem(item *InlineItem, start, end, level int) *InlineItem {
 	piece.EndOffset = end
 	piece.BidiLevel = level
 	piece.bidiControlAfter = item.bidiControlAfter && end == item.EndOffset
+	piece.bidiControlOnLine = item.bidiControlOnLine && end == item.EndOffset
 	piece.bidiControlNext = item.bidiControlNext && end == item.EndOffset
 	piece.collapsedTextAfter = item.collapsedTextAfter && end == item.EndOffset
 	return &piece
@@ -1016,6 +1078,12 @@ func (r *InlineItemResult) isInlineBoxTag() bool {
 	return r.Item.Type == InlineItemOpenTag || r.Item.Type == InlineItemCloseTag
 }
 
+// isRTLInlineBox reports whether r is a tag of an inline box whose own direction
+// is RTL.
+func (r *InlineItemResult) isRTLInlineBox() bool {
+	return r.isInlineBoxTag() && r.Item.Style != nil && inlineBoxWritingDirection(r.Item.Style, WritingModeHorizontalTB).IsRTL()
+}
+
 // isEmptyText reports whether r is a text without characters, or whose
 // characters all collapsed.
 func (r *InlineItemResult) isEmptyText() bool {
@@ -1036,10 +1104,38 @@ func (line *LineInfo) reorderRubyBases() {
 			continue
 		}
 		base := column.BaseLine
-		if !slices.ContainsFunc(base.Results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
+		if slices.ContainsFunc(base.Results, func(r InlineItemResult) bool { return r.isInlineBoxTag() }) {
+			exchangeRTLBoxEdges(base.Results)
+		} else {
 			ReorderLineVisual(base.Results, base.BaseDirection.level())
 		}
 		base.reorderRubyBases()
+	}
+}
+
+// exchangeRTLBoxEdges gives the open tag of each inline box whose own direction
+// is RTL, which starts the box on a line in logical order, the room of the
+// box's line-left edge, and its close tag that of the line-right one
+// (placeInlineBoxEdges).
+func exchangeRTLBoxEdges(results []InlineItemResult) {
+	var open []*InlineItemResult
+	for i := range results {
+		r := &results[i]
+		switch r.Item.Type {
+		case InlineItemOpenTag:
+			open = append(open, r)
+		case InlineItemCloseTag:
+			n := len(open)
+			if n == 0 {
+				continue
+			}
+			tag := open[n-1]
+			open = open[:n-1]
+			if tag.isRTLInlineBox() {
+				tag.InlineSize, r.InlineSize = r.InlineSize, tag.InlineSize
+				tag.Margins.InlineStart, r.Margins.InlineEnd = r.Margins.InlineEnd, tag.Margins.InlineStart
+			}
+		}
 	}
 }
 
@@ -1073,7 +1169,7 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 			level = paragraphLevel
 		}
 		items = append(items, reorderedItem{i, level})
-		if r.Item.bidiControlAfter && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) {
+		if r.Item.bidiControlOnLine && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) {
 			items = append(items, reorderedItem{control, r.Item.bidiControlLevel})
 		}
 	}
@@ -1179,10 +1275,7 @@ func lineInlineBoxes(results []InlineItemResult, order []int, entering int) []li
 // (BoxData::UpdateFragmentEdges, the same file :837-853 @ feb46ee8).
 func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 	order := logicalOrder(results)
-	isRTL := func(r InlineItemResult) bool {
-		return r.isInlineBoxTag() && r.Item.Style != nil && inlineBoxWritingDirection(r.Item.Style, WritingModeHorizontalTB).IsRTL()
-	}
-	if slices.IsSorted(order) && !slices.ContainsFunc(results, isRTL) {
+	if slices.IsSorted(order) && !slices.ContainsFunc(results, func(r InlineItemResult) bool { return r.isRTLInlineBox() }) {
 		return
 	}
 	// before and after hold the tags that go around each place of the line;
@@ -1199,7 +1292,7 @@ func placeInlineBoxEdges(results []InlineItemResult, entering int) {
 		if left < 0 && right < 0 {
 			continue
 		}
-		if isRTL(results[order[max(left, right)]]) {
+		if results[order[max(left, right)]].isRTLInlineBox() {
 			left, right = right, left
 		}
 		first, last := len(results), -1

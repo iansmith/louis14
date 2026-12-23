@@ -60,18 +60,36 @@ func checkLinePositions(t *testing.T, cases []linePositionCase) {
 const rightToLeftMark = "\u200F"
 
 // linePositions returns the size of m and the positions of the characters in
-// it, in the notation of linePositionCase. Each character is 10 wide.
+// it, in the notation of linePositionCase. Each character is 10 wide, but a tab
+// goes to its next stop from the start of the line's first text.
 func linePositions(m *Box) string {
 	type char struct {
 		x, y float64
 		r    rune
 	}
 	var chars []char
-	for _, b := range collectTextBoxes(m, nil) {
-		for i, r := range []rune(strings.ReplaceAll(b.Text, rightToLeftMark, "")) {
+	boxes := collectTextBoxes(m, nil)
+	lineStarts := map[float64]float64{}
+	for _, b := range boxes {
+		if start, ok := lineStarts[b.Y]; !ok || b.X < start {
+			lineStarts[b.Y] = b.X
+		}
+	}
+	for _, b := range boxes {
+		x := b.X
+		for _, r := range strings.ReplaceAll(b.Text, rightToLeftMark, "") {
 			if !strings.ContainsRune(" \t\n\u00A0\u3000", r) {
-				chars = append(chars, char{math.Round(b.X + float64(i)*10), math.Round(b.Y), r})
+				chars = append(chars, char{math.Round(x), math.Round(b.Y), r})
 			}
+			advance := 10.0
+			if r == '\t' {
+				stop, isLength := b.Style.GetTabSize()
+				if !isLength {
+					stop *= 10
+				}
+				advance = stop - math.Mod(x-lineStarts[b.Y], stop)
+			}
+			x += advance
 		}
 	}
 	slices.SortStableFunc(chars, func(a, b char) int {
@@ -418,6 +436,9 @@ func TestSoftHyphenAtTextEnd(t *testing.T) {
 		{"20px", "", `XXX&shy;YYY&shy;`, "20x20 |0:@0XXX- |10:@0YYY"},
 		{"20px", "", `xab&shy;<br>X`, "20x20 |0:@0xab |10:@0X"},
 		{"20px", "white-space:pre-line", `xab&shy;&#10;X`, "20x20 |0:@0xab |10:@0X"},
+		{"20px", "", `XXX&shy; &shy; `, "20x20 |0:@0XXX-"},
+		{"20px", "", `XXX&shy;<ruby></ruby>`, "20x10 |0:@0XXX"},
+		{"20px", "", `XXX&shy;<ruby><rt></rt></ruby>`, "20x20 |0:@0XXX-"},
 		{"min-content", "", `XXX&shy;<b></b>`, "40x10 |0:@0XXX"},
 		{"min-content", "", `XX&shy;<b>X</b>`, "30x10 |0:@0XXX"},
 	})

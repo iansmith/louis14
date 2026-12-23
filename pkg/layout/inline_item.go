@@ -131,12 +131,16 @@ type InlineItem struct {
 	inAnonymousInline bool
 
 	// bidiControlAfter is set when the builder wrote a bidi control right
-	// after the item (appendOpaque), and bidiControlLevel is the level of the
-	// first such control. In Blink the control is an item of its own
+	// after the item (appendOpaque). In Blink the control is an item of its own
 	// (InlineItem::kBidiControl, core/layout/inline/inline_item.h:43 @
-	// a9f50e52); StripBidiControls, which removes it here, sets both.
+	// a9f50e52); StripBidiControls, which removes it here, sets it.
 	bidiControlAfter bool
-	bidiControlLevel int
+
+	// bidiControlOnLine is set when bidi controls follow the item's result on
+	// Blink's line, and bidiControlLevel is the lowest of their levels
+	// (setBidiControlLevels).
+	bidiControlOnLine bool
+	bidiControlLevel  int
 
 	// bidiControlNext is set when the next character after the item in Blink's
 	// text is a bidi control that is an item of its own there, right after the

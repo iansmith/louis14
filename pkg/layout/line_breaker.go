@@ -743,6 +743,12 @@ func (s lineBreakSettings) withoutBreakableSpaces(segment string) string {
 	return strings.TrimRightFunc(segment, text.IsBreakableSpace)
 }
 
+// endsInSoftHyphen reports whether a line that ends after segment shows the
+// hyphen of the soft hyphen at its end.
+func (s lineBreakSettings) endsInSoftHyphen(segment string) bool {
+	return s.softHyphen && strings.HasSuffix(segment, string(text.SoftHyphen))
+}
+
 // endsWordsBeforeSpaces reports whether the break opportunity after a word is
 // before its spaces, which then start the next line when they do not fit: with
 // hyphenation it is the end Hyphenate finds for the word (word_end,
@@ -1064,6 +1070,14 @@ func (lb *LineBreaker) startsAfterBreakOpportunity(textStart int) bool {
 			return false
 		}
 		before = content[lb.itemsData.Items[column.ColumnStart].EndOffset:at]
+		// The control that ends an element or a column without ruby-text in
+		// the base is base text in Blink. StripBidiControls removed it.
+		for j := column.BaseEnd - 1; j > column.ColumnStart && lb.itemsData.Items[j].EndOffset == at; j-- {
+			if lb.itemsData.Items[j].bidiControlAfter {
+				before += string(popDirectionalIsolate)
+				break
+			}
+		}
 		breakAt = len(before)
 	} else {
 		// A column without ruby-text is laid out as items of the line
@@ -1366,12 +1380,21 @@ func (lb *LineBreaker) gluedRunStartsLine(line *LineInfo, textStart int) bool {
 		lb.known.gluedEnd, lb.known.gluedResults = line.Results[i].TextStart, i
 	}
 	// A tag or an out-of-flow box can have an opportunity that the text does
-	// not: one asked for with the style there, or beside a bidi control.
+	// not: one asked for with the style there, or beside a bidi control. So can
+	// a text, at a soft hyphen that fits with its hyphen.
 	for ; lb.known.gluedResults < len(line.Results); lb.known.gluedResults++ {
 		countLineWork(1)
-		switch line.Results[lb.known.gluedResults].Item.Type {
+		switch r := &line.Results[lb.known.gluedResults]; r.Item.Type {
 		case InlineItemOpenTag, InlineItemCloseTag, InlineItemOutOfFlow:
 			if lb.resultCanBreakAfter(line, lb.known.gluedResults) {
+				return false
+			}
+		case InlineItemText:
+			if !strings.Contains(lb.itemsData.TextContent[r.TextStart:r.TextEnd], string(text.SoftHyphen)) {
+				continue
+			}
+			available := lb.availableWidth - lb.positionBefore(line, lb.known.gluedResults)
+			if at, _ := lb.lastSoftHyphenThatFits(r, r.TextStart, r.TextEnd, available); at.isSoftHyph {
 				return false
 			}
 		}
@@ -1414,7 +1437,7 @@ func (lb *LineBreaker) rubyColumnHolding(offset int) int {
 			switch item.Type {
 			case InlineItemOpenRubyColumn:
 				// A column without ruby-text is items of the line.
-				if ParseRubyInInlineItems(items, j).HasAnnotation() {
+				if lb.itemsData.opensAnnotatedColumn(j) {
 					open = append(open, j)
 				} else {
 					open = append(open, -1)
@@ -1758,7 +1781,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	// Tab stops are at multiples of (tab-size × space-width) or (tab-size px).
 	hasSoftHyphen := strings.Contains(content, string(text.SoftHyphen))
 	if strings.Contains(content, "\t") && item.Style != nil {
-		fullWidth = lb.measureTextWithTabs(lb.position, content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
+		fullWidth = lb.measureTextWithTabs(item, lb.position, content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 	} else if hasSoftHyphen {
 		// Soft hyphens are zero-width — measure without them.
 		fullWidth = measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
@@ -1835,7 +1858,9 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		stripped := strings.TrimRightFunc(content, isTrailingSpace)
 		if len(stripped) < len(content) {
 			var strippedWidth float64
-			if hasSoftHyphen {
+			if strings.Contains(stripped, "\t") {
+				strippedWidth = lb.measureItemTextFrom(item, lb.position, stripped)
+			} else if hasSoftHyphen {
 				strippedWidth = measureTextContent(stripped, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 			} else {
 				strippedWidth = measureRun(font, stripped, fontSize, features, orientation)
@@ -1855,7 +1880,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 					end = lb.lineEndInSpaces(item, textStart, textEnd, remaining, settings)
 				}
 				if end < textEnd {
-					fullWidth = lb.measureItemText(item, lb.itemsData.TextContent[textStart:end])
+					fullWidth = lb.measureItemTextFrom(item, lb.position, lb.itemsData.TextContent[textStart:end])
 				}
 				lb.addWholeText(item, line, textStart, end, fullWidth)
 				return end < textEnd
@@ -1892,9 +1917,8 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	// (kBreakAll). Those two fill the line segment by segment. Otherwise
 	// the line breaks at the last opportunity that fits, and at any
 	// character only when it would overflow (breakAnywhereIfOverflow).
-	// What starts a min-content line is sized word by word at once; a soft
-	// hyphen needs its hyphen, which only the breaking below adds.
-	if lb.mode == LineBreakerMinContent && !line.HasContent && lb.position == 0 && !(hasSoftHyphen && settings.softHyphen) {
+	// What starts a min-content line is sized word by word at once.
+	if lb.mode == LineBreakerMinContent && !line.HasContent && lb.position == 0 {
 		return lb.addMinContentWords(item, line, textStart, textEnd, settings)
 	}
 	var lineEnds bool
@@ -1926,9 +1950,35 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		return lb.endMinContentWord(item, line)
 	}
 	if lineEnds && lb.mode == LineBreakerContent && !breakSpaces {
-		return lb.handleTrailingSpaces(item, line, remaining, settings)
+		lineEnds = lb.handleTrailingSpaces(item, line, remaining, settings)
+		lb.splitSpacesAfterHyphen(line, settings)
 	}
 	return lineEnds
+}
+
+// splitSpacesAfterHyphen makes the spaces after the hyphen that ends the line's
+// text a result of their own, as they are in Blink, where the text ends before
+// them (non_hangable_run_end, platform/fonts/shaping/shaping_line_breaker.cc:
+// 485-488 @ a9f50e52, :505-508 @ feb46ee8, and HandleTrailingSpaces,
+// core/layout/inline/line_breaker.cc:2426-2534 @ a9f50e52, :2461-2569 @
+// feb46ee8).
+func (lb *LineBreaker) splitSpacesAfterHyphen(line *LineInfo, settings lineBreakSettings) {
+	i := len(line.Results) - 1
+	if i < 0 || !line.Results[i].HasHyphen {
+		return
+	}
+	r := &line.Results[i]
+	word := settings.withoutBreakableSpaces(lb.itemsData.TextContent[r.TextStart:r.TextEnd])
+	end := r.TextStart + len(word)
+	if end == r.TextEnd {
+		return
+	}
+	lb.known.cut(i)
+	spaces := *r
+	spaces.TextStart, spaces.HasHyphen, spaces.hyphenInlineSize = end, false, 0
+	r.TextEnd, r.InlineSize = end, lb.measureResultText(r, word)+r.hyphenInlineSize
+	spaces.InlineSize -= r.InlineSize
+	line.Results = append(line.Results, spaces)
 }
 
 // lineWork, where a test sets it, counts what laying out lines looks at:
@@ -2102,7 +2152,7 @@ func isTrailableItemType(t InlineItemType) bool {
 // whether the line ends in the item.
 func (lb *LineBreaker) addMinContentWords(item *InlineItem, line *LineInfo, textStart, textEnd int, settings lineBreakSettings) (lineEnds bool) {
 	content := lb.itemsData.TextContent
-	canBreakAfter := lb.startsAfterBreakOpportunity(textEnd)
+	canBreakAfter := lb.canBreakAfterMinContentWord(settings, textEnd)
 	forcedBreakFollows := strings.HasPrefix(content[textEnd:], "\n")
 	it := lb.breakIterator(settings)
 	size, end := 0.0, textStart
@@ -2111,12 +2161,29 @@ func (lb *LineBreaker) addMinContentWords(item *InlineItem, line *LineInfo, text
 		if next == textEnd && end > textStart && !canBreakAfter && !forcedBreakFollows {
 			break
 		}
-		size = max(size, lb.measureItemText(item, settings.withoutBreakableSpaces(content[end:next])))
+		word := settings.withoutBreakableSpaces(content[end:next])
+		wordSize := lb.measureItemText(item, word)
+		if (next < textEnd || canBreakAfter) && settings.endsInSoftHyphen(word) {
+			wordSize += lb.measureItemText(item, "-")
+		}
+		size = max(size, wordSize)
 		end = next
 	}
 	lb.addWholeText(item, line, textStart, textStart+len(settings.withoutBreakableSpaces(content[textStart:end])), size)
 	lb.currentTextOffset = end
 	return lb.endMinContentWord(item, line)
+}
+
+// canBreakAfterMinContentWord reports whether a min-content line can break
+// after the text that ends at end. It can after a soft hyphen, whose hyphen is
+// in the size of the word (HandleTextForFastMinContent, core/layout/inline/
+// line_breaker.cc:1965-2010 @ a9f50e52, :2006-2051 @ feb46ee8).
+func (lb *LineBreaker) canBreakAfterMinContentWord(settings lineBreakSettings, end int) bool {
+	content := lb.itemsData.TextContent
+	if settings.endsInSoftHyphen(content[:end]) {
+		return end == len(content) || lb.breakIterator(settings).IsBreakable(end)
+	}
+	return lb.startsAfterBreakOpportunity(end)
 }
 
 // endMinContentWord ends the min-content line's text at a word of text item,
@@ -2126,7 +2193,7 @@ func (lb *LineBreaker) addMinContentWords(item *InlineItem, line *LineInfo, text
 // the line ends in the item.
 func (lb *LineBreaker) endMinContentWord(item *InlineItem, line *LineInfo) (lineEnds bool) {
 	end := lb.currentTextOffset
-	if end == item.EndOffset && !lb.startsAfterBreakOpportunity(end) {
+	if end == item.EndOffset && !lb.canBreakAfterMinContentWord(lb.lineBreakSettingsFor(item.Style), end) {
 		return false
 	}
 	lb.setTrailingSpacesStart(line, true)
@@ -2148,7 +2215,7 @@ func (lb *LineBreaker) excludeWordSpaces(line *LineInfo, r *InlineItemResult, se
 	if len(word) == r.TextEnd-r.TextStart {
 		return
 	}
-	size := lb.measureResultText(r, word)
+	size := lb.measureResultText(r, word) + r.hyphenInlineSize
 	lb.known.cut(len(line.Results) - 1)
 	lb.position -= r.InlineSize - size
 	line.Width = lb.position
@@ -3117,7 +3184,12 @@ func (lb *LineBreaker) lastSoftHyphenThatFits(r *InlineItemResult, from, to int,
 			hyphenWidth = lb.measureResultText(r, "-")
 		}
 		end := from + at + len(hyphen)
-		if lb.measureResultText(r, content[r.TextStart:end])+hyphenWidth <= min(available, r.InlineSize-1) {
+		// The text gets shorter; its hyphen can take the room of what it lost
+		// (available_width and available_width_with_hyphens in BreakText,
+		// core/layout/inline/line_breaker.cc:1705-1720 @ a9f50e52, :1745-1761
+		// @ feb46ee8).
+		size := lb.measureResultText(r, content[r.TextStart:end])
+		if size <= r.InlineSize-1 && size+hyphenWidth <= available {
 			return breakPoint{byteOffset: end, isSoftHyph: true}, hyphenWidth
 		}
 		to = from + at
@@ -3305,8 +3377,16 @@ func (lb *LineBreaker) canBreakAtBidiControl(line *LineInfo, r *InlineItemResult
 	before += control
 	if after {
 		breakAt = len(before)
-		if i+1 < len(items) && items[i+1].StartOffset == items[i+1].EndOffset && items[i+1].bidiControlNext {
-			before += control
+		// The next control: an item of its own, or the one a ruby column's
+		// start or end wrote.
+		for _, next := range items[i+1:] {
+			if next.StartOffset < next.EndOffset {
+				break
+			}
+			if next.bidiControlNext || next.Type == InlineItemOpenRubyColumn || next.Type == InlineItemCloseRubyColumn {
+				before += control
+				break
+			}
 		}
 	}
 	return newBreakIterator(before+firstBreakContext(content[end:]), lb.lineBreakSettingsFor(wrap.style)).IsBreakable(breakAt)
@@ -3397,7 +3477,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	// measureWord measures a word, stripping soft hyphens (zero-width).
 	measureWord := func(word string) float64 {
 		if strings.Contains(word, "\t") {
-			return lb.measureTextWithTabs(lb.position+usedWidth, word, fontSize, font, features, letterSpacing, wordSpacing, orientation)
+			return lb.measureTextWithTabs(item, lb.position+usedWidth, word, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 		}
 		return measureTextContent(word, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 	}
@@ -3577,11 +3657,13 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	offset := 0
 	for i, word := range words {
 		offset += len(word)
-		isSoftHyph := strings.HasSuffix(word, string(text.SoftHyphen))
+		isSoftHyph := breakAnywhere.endsInSoftHyphen(word)
 		// The end of the text is a break point only for the hyphen it
 		// shows there: whether the line may break after other text is the
 		// next item's question.
 		if i < len(words)-1 || isSoftHyph {
+			// The hyphen of a soft hyphen that spaces follow is before them.
+			isSoftHyph = isSoftHyph || breakAnywhere.endsInSoftHyphen(breakAnywhere.withoutBreakableSpaces(word))
 			breaks = append(breaks, breakPoint{byteOffset: offset, isSoftHyph: isSoftHyph})
 		}
 	}
@@ -3627,6 +3709,10 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 			// Force content onto the line — use the first break point.
 			if len(breaks) > 0 {
 				bp := breaks[0]
+				if bp.isSoftHyph && lb.mode == LineBreakerContent && lb.softHyphenEndsText(textStart+bp.byteOffset) {
+					return lb.addWholeText(item, line, textStart, textEnd,
+						measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation))
+				}
 				if !bp.isSoftHyph {
 					hyphenWidth = 0
 				}
@@ -3674,6 +3760,32 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	line.Width = lb.position
 	lb.currentTextOffset = textStart + bestBreak
 	// More text remains, or a soft hyphen ends the text: the line ends.
+	return true
+}
+
+// softHyphenEndsText reports whether the block or a forced break follows the
+// soft hyphen before offset: the line does not end at it, and shows no hyphen
+// (BreakLine and HandleForcedLineBreak, core/layout/inline/line_breaker.cc:
+// 1035-1037 and :2933-2935 @ a9f50e52, :1050-1052 and :2969-2971 @ feb46ee8).
+// Only more soft hyphens, then spaces, can stand between them; the spaces can
+// be before offset. A ruby column with ruby-text is content too, though it can
+// be empty.
+func (lb *LineBreaker) softHyphenEndsText(offset int) bool {
+	content := lb.itemsData.TextContent
+	isSpace := func(r rune) bool { return r != '\n' && text.IsBreakableSpace(r) }
+	hyphenEnd := len(strings.TrimRightFunc(content[:offset], isSpace))
+	after := strings.TrimLeft(content[hyphenEnd:], string(text.SoftHyphen))
+	after = strings.TrimLeftFunc(after, isSpace)
+	if after != "" && after[0] != '\n' {
+		return false
+	}
+	end := len(content) - len(after)
+	items := lb.itemsData.Items
+	for i := sort.Search(len(items), func(j int) bool { return items[j].StartOffset >= offset }); i < len(items) && items[i].StartOffset <= end; i++ {
+		if lb.itemsData.opensAnnotatedColumn(i) {
+			return false
+		}
+	}
 	return true
 }
 
@@ -3927,7 +4039,7 @@ func (lb *LineBreaker) breakTextAtCharacter(
 	usedWidth := 0.0
 	measureSegment := func(segment string) float64 {
 		if strings.Contains(segment, "\t") {
-			return lb.measureTextWithTabs(lb.position+usedWidth, segment, fontSize, font, features, letterSpacing, 0, orientation)
+			return lb.measureTextWithTabs(item, lb.position+usedWidth, segment, fontSize, font, features, letterSpacing, 0, orientation)
 		}
 		width := measureRun(font, segment, fontSize, features, orientation)
 		if letterSpacing != 0 {
@@ -3985,12 +4097,21 @@ func (lb *LineBreaker) breakTextAtCharacter(
 		}
 	}
 
+	// A word sized to min-content has the hyphen it shows.
+	hyphenWidth := 0.0
+	if lb.mode == LineBreakerMinContent && settings.endsInSoftHyphen(settings.withoutBreakableSpaces(content[textStart:breakOffset])) &&
+		(breakOffset < textEnd || lb.canBreakAfterMinContentWord(settings, textEnd)) {
+		hyphenWidth = lb.measureItemText(item, "-")
+		usedWidth += hyphenWidth
+	}
 	line.Results = append(line.Results, InlineItemResult{
-		Item:       item,
-		ItemIndex:  lb.currentItemIndex,
-		TextStart:  textStart,
-		TextEnd:    breakOffset,
-		InlineSize: usedWidth,
+		Item:             item,
+		ItemIndex:        lb.currentItemIndex,
+		TextStart:        textStart,
+		TextEnd:          breakOffset,
+		InlineSize:       usedWidth,
+		HasHyphen:        hyphenWidth > 0,
+		hyphenInlineSize: hyphenWidth,
 	})
 	line.HasContent = true
 	lb.position += usedWidth
@@ -5016,13 +5137,11 @@ func (lb *LineBreaker) computeTrailingSpaceWidth(line *LineInfo) (trailingSpaces
 				endOffset = r.TextStart
 			default:
 				endOffset = r.TextStart + len(trimmed)
-				size := r.InlineSize
-				if strings.Contains(trimmed, "\t") && !strings.Contains(content[len(trimmed):], "\t") {
-					// A tab is measured as a glyph here: what it is wider
-					// by in the result is not the spaces'.
-					size = lb.measureResultText(r, content)
+				start := 0.0
+				if strings.Contains(trimmed, "\t") {
+					start = lb.positionBefore(line, i)
 				}
-				trailingItemWidth = min(max(size-lb.measureResultText(r, trimmed), 0), r.InlineSize)
+				trailingItemWidth = min(max(r.InlineSize-lb.measureItemTextFrom(r.Item, start, trimmed), 0), r.InlineSize)
 			}
 		}
 		if trailingItemWidth != 0 {
@@ -5065,6 +5184,16 @@ func (lb *LineBreaker) measureResultText(r *InlineItemResult, content string) fl
 // measureItemText is measureResultText for text of item that is not yet a
 // result of the line.
 func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64 {
+	return lb.measureItemContent(item, 0, content, false)
+}
+
+// measureItemTextFrom is measureItemText for text at start on the line, whose
+// tabs go to their tab stops.
+func (lb *LineBreaker) measureItemTextFrom(item *InlineItem, start float64, content string) float64 {
+	return lb.measureItemContent(item, start, content, strings.Contains(content, "\t"))
+}
+
+func (lb *LineBreaker) measureItemContent(item *InlineItem, start float64, content string, tabs bool) float64 {
 	measureStyle := lb.measuringStyle(item)
 	fontSize, _, _, _, _ := fontPropsFromStyle(measureStyle)
 	font := lb.fontFor(measureStyle)
@@ -5075,6 +5204,9 @@ func (lb *LineBreaker) measureItemText(item *InlineItem, content string) float64
 		wordSpacing = measureStyle.GetWordSpacing()
 	}
 	orientation := lb.measurementOrientation(item.Style)
+	if tabs {
+		return lb.measureTextWithTabs(item, start, content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
+	}
 	return measureTextContent(content, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 }
 
@@ -5612,8 +5744,9 @@ var unshapedCharacters = strings.NewReplacer("\t", "", "\n", "", string(text.Sof
 // measureTextWithTabs computes the inline size of text containing tab characters.
 // CSS Text 3 §4.2: a tab character advances to the next tab stop, where tab
 // stops are at multiples of (tab-size × space-width) or (tab-size in px) from
-// the start of the line. The text starts at start.
+// the start of the line. The text, which is of item, starts at start.
 func (lb *LineBreaker) measureTextWithTabs(
+	item *InlineItem,
 	start float64,
 	content string,
 	fontSize float64,
@@ -5625,8 +5758,8 @@ func (lb *LineBreaker) measureTextWithTabs(
 	// Compute tab stop interval in pixels.
 	tabSizeVal := 8.0
 	tabSizeIsLength := false
-	if lb.itemsData.Items[lb.currentItemIndex].Style != nil {
-		tabSizeVal, tabSizeIsLength = lb.itemsData.Items[lb.currentItemIndex].Style.GetTabSize()
+	if item.Style != nil {
+		tabSizeVal, tabSizeIsLength = item.Style.GetTabSize()
 	}
 
 	var tabStopPx float64
