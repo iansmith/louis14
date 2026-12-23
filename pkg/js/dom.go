@@ -45,9 +45,6 @@ type domContext struct {
 	// engine's layout snapshot again; may be nil.
 	updateLayout func() map[*html.Node]*layout.Box
 
-	// refusedFocus is of the last focus() that Blink refuses, if any.
-	refusedFocus refusedFocus
-
 	// customElements is window.customElements (custom_element_registry.go).
 	customElements *customElementRegistry
 
@@ -1016,12 +1013,8 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		// (third_party/blink/renderer/core/dom/element.cc Focus(), then
 		// document.cc SetFocusedElement). Selectors 4 §9.4: focus on a
 		// descendant flips :focus-within true on all ancestors via the bit
-		// chain SetFocusedElement maintains. We accept the call on any element
-		// — the spec actually restricts focusability (tabindex, form controls,
-		// contenteditable, hyperlinks-with-href), but in a static reftest
-		// engine the test author has already asserted the element is
-		// focusable by calling .focus() on it. Only the scrolling depends on
-		// it (focusElement).
+		// chain SetFocusedElement maintains. focusElement refuses an element
+		// that is not focusable, as Blink does.
 		return vm.ToValue(func(call goja.FunctionCall) goja.Value {
 			if e.ctx.doc != nil {
 				// FocusOptions.focusVisible (core/dom/focus_options.idl @

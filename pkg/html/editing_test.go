@@ -111,7 +111,7 @@ func TestSupportsFocus(t *testing.T) {
 		{"tabindex with two signs", `<p id=t tabindex="+-3"></p>`, false},
 		{"tabindex without digits", `<p id=t tabindex="- 3"></p>`, false},
 	} {
-		if got := SupportsFocus(editingTestDoc(t, tc.src).Root.ElementByID("t")); got != tc.want {
+		if got := SupportsFocus(editingTestDoc(t, tc.src).Root.ElementByID("t"), false, false); got != tc.want {
 			t.Errorf("%s: SupportsFocus = %v, want %v", tc.name, got, tc.want)
 		}
 	}

@@ -1,6 +1,9 @@
 package html
 
-import "strings"
+import (
+	"strconv"
+	"strings"
+)
 
 // IsEditable reports whether node is editable content: its nearest
 // element, or that element's nearest ancestor, with a contenteditable
@@ -57,8 +60,8 @@ func IsRootEditableElement(node *Node) bool {
 // SelectionBehaviorOnFocus::kNone does. suppressFocusVisible is
 // FocusOptions.focusVisible: false, which keeps :focus-visible from matching
 // for this focus (SelectorChecker::MatchesFocusVisiblePseudoClass,
-// core/css/selector_checker.cc:3846-3852). Any element is accepted: louis14
-// does not check focusability.
+// core/css/selector_checker.cc:3846-3852). The caller asks first whether
+// element is focusable (SupportsFocus), which takes its layout object.
 func (d *Document) FocusElement(element *Node, suppressFocusVisible, updateSelection bool) {
 	d.SetFocusedElement(element)
 	if element == nil || d.FocusedElement != element {
@@ -71,43 +74,98 @@ func (d *Document) FocusElement(element *Node, suppressFocusVisible, updateSelec
 }
 
 // SupportsFocus reports whether element is one that can take focus, whether
-// or not it is rendered: an enabled form control, a link, the summary of a
-// <details>, a media element with controls, an element with a tabindex or an
-// editing host. Mirrors Element::SupportsFocus (core/dom/element.cc:8864-8884
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and its overrides:
-// HTMLFormControlElement's (html/forms/html_form_control_element.cc:344-347),
-// HTMLAnchorElementBase's (html/html_anchor_element.cc:100-106),
-// HTMLSummaryElement's (html/html_summary_element.cc:169-182),
-// HTMLMediaElement's (html/media/html_media_element.cc:765-778) and
-// SVGAElement's (svg/svg_a_element.cc:250-265). Not ported:
-// a scroll container without focusable content, which the keyboard can focus.
-func SupportsFocus(element *Node) bool {
-	if element.HasSVGTagName("a") && hasHref(element) && !IsEditable(element) {
-		return true
-	}
-	if element.NamespaceURI() == XHTMLNamespaceURI {
+// or not it is rendered. Mirrors Element::SupportsFocus (core/dom/element.cc:
+// 8864-8884 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :9298 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and its overrides, which are the
+// same at both commits (the lines below are of a9f50e52).
+//
+// What this package does not know is passed in: hasFocusEventListeners is
+// SVGElement::HasFocusEventListeners (svg/svg_element.cc:902-907), and
+// isKeyboardFocusableScroller is Element::CanBeKeyboardFocusableScroller
+// (dom/element.cc:8701). HTMLPlugInElement's override, which is always true, is
+// the caller's too: its IsFocusableStyle asks for the answer given here.
+func SupportsFocus(element *Node, hasFocusEventListeners, isKeyboardFocusableScroller bool) bool {
+	switch element.NamespaceURI() {
+	case XHTMLNamespaceURI:
 		switch element.TagName {
+		// html/forms/html_form_control_element.cc:344-347.
 		case "button", "input", "select", "textarea":
 			return isFocusableFormControl(element) && !hasDisabledFieldsetAncestor(element)
+		// html/forms/html_option_element.cc:142-167, html/forms/
+		// html_opt_group_element.cc:82-88.
+		case "option", "optgroup":
+			if isDisabledOption(element) || isInMenuList(element) {
+				return false
+			}
+		// html/html_anchor_element.cc:100-106.
 		case "a", "area":
 			if _, isLink := element.GetAttribute("href"); isLink && !IsEditable(element) {
 				return true
 			}
+		// html/html_summary_element.cc:169-182.
 		case "summary":
 			if isMainSummary(element) {
 				return true
 			}
+		// html/media/html_media_element.cc:765-778.
 		case "audio", "video":
 			if _, controls := element.GetAttribute("controls"); controls {
 				return true
 			}
+		// html/html_dialog_element.h:113, html/html_frame_element_base.h:72.
+		case "dialog", "iframe", "frame":
+			return true
+		}
+	// svg/svg_element.h:274, svg/svg_graphics_element.h:68-77, svg/
+	// svg_a_element.cc:250-265.
+	case SVGNamespaceURI:
+		if !isSVGGraphicsElement(element) {
+			return false
+		}
+		if hasFocusEventListeners || element.TagName == "a" && hasHref(element) && !IsEditable(element) {
+			return true
 		}
 	}
 	if root := element.GetShadowRoot(); root != nil && root.DelegatesFocus() {
 		return false
 	}
 	tabIndex, _ := element.GetAttribute("tabindex")
-	return startsWithHTMLInteger(tabIndex) || IsRootEditableElement(element)
+	_, hasTabIndex := ParseHTMLInteger(tabIndex)
+	return hasTabIndex || IsRootEditableElement(element) || isKeyboardFocusableScroller
+}
+
+// isDisabledOption reports whether an <option> or <optgroup> is disabled.
+// Mirrors HTMLOptionElement::IsDisabledFormControl (core/html/forms/
+// html_option_element.cc:537-542) and HTMLOptGroupElement's (core/html/forms/
+// html_opt_group_element.cc:66-68), both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func isDisabledOption(element *Node) bool {
+	_, disabled := element.GetAttribute("disabled")
+	return disabled || element.TagName == "option" && element.Parent.HasHTMLTagName("optgroup") && isDisabledOption(element.Parent)
+}
+
+// isInMenuList reports whether the <select> an <option> or <optgroup> is in is
+// a drop-down (OwnerSelectElement and UsesMenuList).
+func isInMenuList(element *Node) bool {
+	for n := element.Parent; n != nil; n = n.Parent {
+		if n.HasHTMLTagName("select") {
+			return n.UsesMenuList()
+		}
+	}
+	return false
+}
+
+// isSVGGraphicsElement reports whether the SVG element's class inherits
+// SVGGraphicsElement (core/svg/svg_graphics_element.h:34 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isSVGGraphicsElement(element *Node) bool {
+	switch element.TagName {
+	case "a", "defs", "foreignobject", "g", "image", "svg", "switch", "symbol", "use",
+		"circle", "ellipse", "line", "path", "polygon", "polyline", "rect", // SVGGeometryElement
+		"text", "textpath", "tspan": // SVGTextContentElement
+		return true
+	}
+	return false
 }
 
 // IsInert reports whether element is inert: it, or an element it is in, has
@@ -171,18 +229,24 @@ func isMainSummary(summary *Node) bool {
 	return details.HasHTMLTagName("details") && firstHTMLChild(details, "summary") == summary
 }
 
-// startsWithHTMLInteger reports whether HTML's rules for parsing integers
-// read a number from s: white space, a sign and a digit, whatever follows
-// (ParseHTMLInteger, core/html/parser/html_parser_idioms.cc:143-173 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func startsWithHTMLInteger(s string) bool {
+// ParseHTMLInteger implements HTML's rules for parsing integers: white space, a
+// sign and digits, whatever follows. It fails without digits and for a number
+// that does not fit in 32 bits. Mirrors ParseHTMLInteger (core/html/parser/
+// html_parser_idioms.cc:143-173 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// the same @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func ParseHTMLInteger(s string) (int, bool) {
 	for s != "" && isHTMLSpace(s[0]) {
 		s = s[1:]
 	}
+	end := 0
 	if s != "" && (s[0] == '-' || s[0] == '+') {
-		s = s[1:]
+		end++
 	}
-	return s != "" && s[0] >= '0' && s[0] <= '9'
+	for end < len(s) && s[end] >= '0' && s[end] <= '9' {
+		end++
+	}
+	value, err := strconv.ParseInt(s[:end], 10, 32)
+	return int(value), err == nil
 }
 
 // UpdateSelectionOnFocus places the selection for an element that has just

@@ -2,6 +2,7 @@ package js
 
 import (
 	"slices"
+	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
@@ -379,6 +380,12 @@ func (ctx *domContext) scrollTargetOf(boxes map[*html.Node]*layout.Box, node *ht
 	if ctx.isInHiddenContents(boxes, node) {
 		return scrollTarget{}, false
 	}
+	return layoutTargetOf(boxes, node)
+}
+
+// layoutTargetOf is scrollTargetOf without the check for contents that Blink
+// does not render (hidesContents).
+func layoutTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTarget, bool) {
 	container := enclosingBox(boxes, node)
 	if container == nil {
 		return scrollTarget{}, false
@@ -590,47 +597,236 @@ func (ctx *domContext) updatedScrollTarget(node *html.Node) (boxes map[*html.Nod
 	return boxes, target, ok
 }
 
-// refusedFocus is an element that focus() made the document's focused element
-// although it is not focusable (FocusElement accepts any), and the element
-// that has the focus in Blink, which refuses it.
-type refusedFocus struct{ element, focused *html.Node }
-
-// focusedElement is the document's focused element as Blink has it.
-func (ctx *domContext) focusedElement() *html.Node {
-	if focused := ctx.doc.FocusedElement; focused != ctx.refusedFocus.element {
-		return focused
-	}
-	return ctx.refusedFocus.focused
-}
-
-// focusElement is Element::Focus (core/dom/element.cc:8727-8809). Focusing
-// the focused element again changes nothing (:8745-8747).
+// focusElement is Element::Focus (core/dom/element.cc:8727-8809, :8304-8390 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It does nothing for the focused
+// element, and for one that is not focusable in the layout as it is before
+// :focus matches; a <label> passes the focus on to its control
+// (HTMLLabelElement::Focus, core/html/forms/html_label_element.cc:334-353,
+// :310 @ a9f50e52) and a shadow host to an element in its tree
+// (focusableArea).
 func (ctx *domContext) focusElement(element *html.Node, suppressFocusVisible, preventScroll bool) {
-	focused := ctx.focusedElement()
+	if ctx.doc.FocusedElement == element || element.TreeScope().GetDocument() == nil {
+		return
+	}
+	var boxes map[*html.Node]*layout.Box
+	if ctx.updateLayout != nil {
+		boxes = ctx.updateLayout()
+	}
+	for !ctx.isFocusable(boxes, element) {
+		if element.HasHTMLTagName("label") {
+			element = labeledControl(element)
+		} else {
+			element = ctx.focusableArea(boxes, element)
+		}
+		if element == nil || element == ctx.doc.FocusedElement {
+			return
+		}
+	}
 	ctx.doc.FocusElement(element, suppressFocusVisible, true)
-	if focused == element || ctx.doc.FocusedElement != element {
+	if preventScroll {
 		return
 	}
-	boxes, target, ok := ctx.focusableTarget(element)
-	if !ok {
-		ctx.refusedFocus = refusedFocus{element, focused}
-		return
+	// HTMLAreaElement::UpdateSelectionOnFocus (core/html/html_area_element.cc:
+	// 247-258) scrolls the image.
+	if element.HasHTMLTagName("area") {
+		element = areaImage(element)
 	}
-	ctx.refusedFocus = refusedFocus{}
-	if !preventScroll {
+	if boxes, target, ok := ctx.updatedScrollTarget(element); ok {
 		ctx.scrollFocusedElementIntoView(boxes, element, target)
 	}
 }
 
-// focusableTarget is updatedScrollTarget of an element that is focusable, or
-// false when it is not. Mirrors Element::IsFocusable (core/dom/element.cc:
-// 9287) and Element::IsFocusableStyle (:1002).
-func (ctx *domContext) focusableTarget(element *html.Node) (boxes map[*html.Node]*layout.Box, target scrollTarget, ok bool) {
-	if !html.SupportsFocus(element) || html.IsInert(element) {
-		return nil, scrollTarget{}, false
+// isFocusable reports whether element, which is connected, can take focus in
+// the layout with boxes. Mirrors Element::IsFocusable (core/dom/element.cc:
+// 9287-9296, :8853-8862 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+// asks SupportsFocus and IsFocusableStyle, and the overrides of the latter.
+func (ctx *domContext) isFocusable(boxes map[*html.Node]*layout.Box, element *html.Node) bool {
+	supportsFocus := html.SupportsFocus(element, ctx.hasFocusEventListeners(element), ctx.isKeyboardFocusableScroller(boxes, element))
+	switch {
+	case element.HasHTMLTagName("audio"), element.HasHTMLTagName("video"):
+		// HTMLMediaElement::IsFocusableState (core/html/media/
+		// html_media_element.cc:790-796) asks for no style.
+		return supportsFocus
+	case element.HasHTMLTagName("area"):
+		// HTMLAreaElement::IsFocusableStyle (core/html/html_area_element.cc:
+		// 212-226): that of the image, and Element::tabIndex.
+		tabIndex, _ := element.GetAttribute("tabindex")
+		index, _ := html.ParseHTMLInteger(tabIndex)
+		image := areaImage(element)
+		return supportsFocus && index >= 0 && image != nil && ctx.isFocusableStyle(boxes, image)
+	case element.HasHTMLTagName("object"), element.HasHTMLTagName("embed"):
+		// HTMLPlugInElement::IsFocusableStyle (core/html/html_plugin_element.cc:
+		// 644-656). Of what plugin_is_available_ says there is only a frame.
+		supportsFocus = supportsFocus || ctx.isLayoutEmbeddedContent(boxes, element) &&
+			element.GetObjectContentType() == html.ObjectContentTypeFrame &&
+			(element.TagName == "object" || element.PlugInURL() != "")
 	}
-	boxes, target, ok = ctx.updatedScrollTarget(element)
-	return boxes, target, ok && target.style.GetVisibility() == "visible"
+	return supportsFocus && ctx.isFocusableStyle(boxes, element)
+}
+
+// isFocusableStyle reports whether element is rendered and its style lets it
+// take focus: it is visible and not inert. Mirrors Element::IsFocusableStyle
+// (core/dom/element.cc:1002-1085, :1048 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and ComputedStyle::IsFocusable.
+// What is in a <canvas> has no layout object, but takes focus if it would have
+// one and the canvas could. Without a layout only inertness is known.
+func (ctx *domContext) isFocusableStyle(boxes map[*html.Node]*layout.Box, element *html.Node) bool {
+	if html.IsInert(element) {
+		return false
+	}
+	if ctx.updateLayout == nil {
+		return true
+	}
+	target, ok := layoutTargetOf(boxes, element)
+	if !ok || target.style.GetVisibility() != "visible" {
+		return false
+	}
+	if !ctx.isInHiddenContents(boxes, element) {
+		return !isNonRendered(element)
+	}
+	for n := html.FlatTreeTraversalParent(element); n != nil; n = html.FlatTreeTraversalParent(n) {
+		if n.HasHTMLTagName("canvas") {
+			canvas, ok := ctx.scrollTargetOf(boxes, n)
+			return ok && canvas.style.GetVisibility() == "visible"
+		}
+	}
+	return false
+}
+
+// isNonRendered reports whether an SVG element is, or is in, one that is never
+// rendered itself. Mirrors SVGGraphicsElement::IsNonRendered (core/svg/
+// svg_graphics_element.cc:87-99 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
+// which looks for a LayoutSVGHiddenContainer.
+func isNonRendered(element *html.Node) bool {
+	for ; element.IsSVGElement(); element = html.FlatTreeTraversalParent(element) {
+		switch element.TagName {
+		case "defs", "symbol", "marker", "clippath", "mask", "pattern", "lineargradient", "radialgradient", "filter":
+			return true
+		}
+	}
+	return false
+}
+
+// hasFocusEventListeners mirrors SVGElement::HasFocusEventListeners
+// (core/svg/svg_element.cc:902-907 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// The content attributes of these events are no listeners in louis14
+// (eventHandlerContentAttributes).
+func (ctx *domContext) hasFocusEventListeners(element *html.Node) bool {
+	return slices.ContainsFunc([]string{"focusin", "focusout", "focus", "blur"}, func(typ string) bool {
+		_, hasHandler := element.GetAttribute("on" + typ)
+		return hasHandler || ctx.hasEventListeners(element, typ)
+	})
+}
+
+// isKeyboardFocusableScroller reports whether element has a layout object that
+// the user can scroll. Mirrors Element::CanBeKeyboardFocusableScroller
+// (core/dom/element.cc:9135, :8701 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b)
+// and LayoutBox::IsUserScrollable (core/layout/layout_box_hot.cc:67-70, same
+// SHA).
+func (ctx *domContext) isKeyboardFocusableScroller(boxes map[*html.Node]*layout.Box, element *html.Node) bool {
+	box := boxes[element]
+	if box == nil || !box.IsScrollContainer() || ctx.isInHiddenContents(boxes, element) {
+		return false
+	}
+	scrolls := func(overflow css.OverflowType) bool {
+		return overflow == css.OverflowAuto || overflow == css.OverflowScroll
+	}
+	return box.MinimumScrollOffset.X != box.MaximumScrollOffset.X && scrolls(box.Style.GetOverflowX()) ||
+		box.MinimumScrollOffset.Y != box.MaximumScrollOffset.Y && scrolls(box.Style.GetOverflowY())
+}
+
+// areaImage returns the image an <area> is of, or nil: the first in the
+// document that uses the map the area is in. Mirrors
+// HTMLAreaElement::ImageElement (core/html/html_area_element.cc:193-198) and
+// HTMLMapElement::ImageElement and MatchesUseMap (core/html/html_map_element.cc:
+// 61-83).
+func areaImage(area *html.Node) *html.Node {
+	mapElement := area.Parent
+	for mapElement != nil && !mapElement.HasHTMLTagName("map") {
+		mapElement = mapElement.Parent
+	}
+	if mapElement == nil {
+		return nil
+	}
+	name, _ := mapElement.GetAttribute("name")
+	name = strings.TrimPrefix(name, "#")
+	id, _ := mapElement.GetAttribute("id")
+	return firstMatch(area.TreeScope().GetDocument().Root, func(image *html.Node) bool {
+		useMap, _ := image.GetAttribute("usemap")
+		return image.HasHTMLTagName("img") && len(useMap) > 1 && (useMap[1:] == name || useMap[1:] == id)
+	})
+}
+
+// labeledControl returns the control of a <label>, or nil. Mirrors
+// HTMLLabelElement::Control (core/html/forms/html_label_element.cc:62-108).
+// Form-associated custom elements are not supported.
+func labeledControl(label *html.Node) *html.Node {
+	id, ok := label.GetAttribute("for")
+	if !ok {
+		return firstMatch(label, isLabelable)
+	}
+	if control := label.TreeScope().GetElementByID(id); control != nil && isLabelable(control) {
+		return control
+	}
+	return nil
+}
+
+// isLabelable mirrors HTMLElement::IsLabelable and its overrides.
+func isLabelable(element *html.Node) bool {
+	if element.NamespaceURI() != html.XHTMLNamespaceURI {
+		return false
+	}
+	switch element.TagName {
+	case "input":
+		return html.InputTypeName(element) != "hidden"
+	case "button", "meter", "output", "progress", "select", "textarea":
+		return true
+	}
+	return false
+}
+
+// focusableArea returns the element that takes the focus for element, which is
+// not focusable: for a shadow host that delegates focus, the focused element
+// if that is in it, else the first in its tree with autofocus that is
+// focusable, or else the first that is. Nil if there is none. Mirrors
+// Element::GetFocusableArea and GetFocusDelegate (core/dom/element.cc:
+// 8629-8705, :8216-8287 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and
+// ContainerNode::GetAutofocusDelegate (core/dom/container_node.cc:1902-1929,
+// :1873 @ a9f50e52).
+func (ctx *domContext) focusableArea(boxes map[*html.Node]*layout.Box, element *html.Node) *html.Node {
+	root := element.GetShadowRoot()
+	if root == nil || !root.DelegatesFocus() {
+		return nil
+	}
+	if focused := ctx.doc.FocusedElement; focused != nil && element.IsShadowIncludingInclusiveAncestorOf(focused) {
+		return focused
+	}
+	var area *html.Node
+	take := func(descendant *html.Node) bool {
+		if area = descendant; !ctx.isFocusable(boxes, descendant) {
+			area = ctx.focusableArea(boxes, descendant)
+		}
+		return area != nil
+	}
+	if !walkTree(root.RootNode(), func(descendant *html.Node) bool {
+		_, autofocus := descendant.GetAttribute("autofocus")
+		return autofocus && take(descendant)
+	}) {
+		walkTree(root.RootNode(), take)
+	}
+	return area
+}
+
+// firstMatch returns the first element in root's tree, in tree order, that
+// matches, or nil.
+func firstMatch(root *html.Node, matches func(*html.Node) bool) (match *html.Node) {
+	walkTree(root, func(element *html.Node) bool {
+		if matches(element) {
+			match = element
+		}
+		return match != nil
+	})
+	return match
 }
 
 // scrollFocusedElementIntoView scrolls for element, whose scroll target in
