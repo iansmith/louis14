@@ -2,7 +2,6 @@ package layout
 
 import (
 	"sort"
-	"strings"
 
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
@@ -2174,24 +2173,7 @@ func (tla *TableLayoutAlgorithm) addCaptionResult(builder *BoxFragmentBuilder, w
 // core/style/computed_style.h:2105-2111 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (tla *TableLayoutAlgorithm) logicalBorderSpacing() (inlineSpacing, blockSpacing float64) {
-	val, ok := tla.style.Get("border-spacing")
-	if !ok {
-		return 0, 0
-	}
-	parts := strings.Fields(val)
-	if len(parts) >= 1 {
-		if v, ok := tla.style.GetLengthForVal(parts[0]); ok {
-			inlineSpacing = truncateLength(v)
-		}
-	}
-	if len(parts) >= 2 {
-		if v, ok := tla.style.GetLengthForVal(parts[1]); ok {
-			blockSpacing = truncateLength(v)
-		}
-	} else {
-		blockSpacing = inlineSpacing // single value applies to both
-	}
-	return
+	return truncateLength(tla.style.GetBorderSpacing()), truncateLength(tla.style.GetBorderSpacingV())
 }
 
 // parseIntAttr parses an integer from an HTML attribute value.
