@@ -57,6 +57,14 @@ func flatRulesText(t *testing.T, sheet string) string {
 	return describeRules(mustParseSheet(t, sheet, nil).Rules)
 }
 
+// checkFlatRules checks flatRulesText of a sheet.
+func checkFlatRules(t *testing.T, sheet, want string) {
+	t.Helper()
+	if got := flatRulesText(t, sheet); got != want {
+		t.Errorf("%s\n got %s\nwant %s", sheet, got, want)
+	}
+}
+
 // TestBracedDeclarationValue checks which values holding a top-level `{}`
 // block are valid for a standard property: the block has to be the whole
 // value, and the value has to hold an arbitrary substitution function
@@ -218,6 +226,7 @@ func TestEscapesAndURLsInValues(t *testing.T) {
 		`--x:1;--x:\{`:                                          `--x:\{`,
 		`--x:1;--x:a\"b`:                                        `--x:a\"b`,
 		`--x:1;--x:\!`:                                          `--x:\!`,
+		`content:"\!" '{'`:                                      `content:"!" "{"`,
 		`--x:url(a\)`:                                           `--x:url(a\))`,
 	} {
 		if got := declarationText(parseInlineDeclarations(style, nil)); got != want {
@@ -234,14 +243,12 @@ func TestEscapesAndURLsInValues(t *testing.T) {
 func TestURLTokensInRules(t *testing.T) {
 	check := func(sheet, want string) {
 		t.Helper()
-		if got := flatRulesText(t, sheet); got != want {
-			t.Errorf("%s\n got %s\nwant %s", sheet, got, want)
-		}
+		checkFlatRules(t, sheet, want)
 	}
 
 	for _, url := range []string{
 		"url(a{b.png)", "url(a}b.png)", "url(a[b.png)", "URL(a{b.png)", "url( a{b.png )", `url(\){)`, `url("a{b.png")`,
-		"url(a/**/b.png)", "url(a/*b.png)", // no comment starts in a url token
+		"url(a{b}.png)", "url(a/**/b.png)", "url(a/*b.png)", // no comment starts in a url token
 	} {
 		decl := "background-image:" + url
 		check("p{"+decl+"} q{color:red}", "p{"+decl+"} q{color:red}")
@@ -280,9 +287,97 @@ func TestURLTokensInRules(t *testing.T) {
 	// Each of these ends in a name that is just `url`, which starts a
 	// <url-token>.
 	for _, name := range []string{
-		`u\72l`, `u\72 l`, `\url`, "a url", `"a"url`, "1.url", "%url", "5%url", "+url", "-->url", "\\\nurl",
+		`u\72l`, `u\72 l`, `\url`, "a url", `"a"url`, "1.url", "%url", "5%url", "+url", "-->url", "<!--url", "\\\nurl",
 	} {
 		check("p{color:red;foo:"+name+"({);top:1px}", "p{color:red;top:1px}")
+	}
+}
+
+// TestCommentAfterColon checks that a comment right after a `:` leaves the
+// pseudo-class or pseudo-element name right after it, as the tokenizer makes
+// no token of a comment (CSSTokenizer::NextToken, core/css/parser/
+// css_tokenizer.cc:204-213 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Whitespace there still voids the selector.
+func TestCommentAfterColon(t *testing.T) {
+	for sheet, want := range map[string]string{
+		"a:/**/hover{top:0}":             "a:hover{top:0}",
+		"a:/* x *//**/not(b){top:0}":     "a:not(b){top:0}",
+		`a:/**/\hover{top:0}`:            `a:\hover{top:0}`,
+		"a:hover,b:/* x */focus{top:0}":  "a:hover{top:0} b:focus{top:0}",
+		":/**/:/**/before{top:0}":        "::before{top:0}",
+		"@media all{a:/**/hover{top:0}}": "a:hover{top:0}",
+		"p{a:/**/hover{top:0}}":          ":is(p) a:hover{top:0}",
+		"a:/**/ hover{top:0} q{top:0}":   "q{top:0}",
+		"a: /**/hover{top:0} q{top:0}":   "q{top:0}",
+		"p{top:/**/0}":                   "p{top:0}",
+		`p{--x:a\:/**/b;--y:":/**/b"}`:   `p{--x:a\: b;--y:":/**/b"}`,
+	} {
+		checkFlatRules(t, sheet, want)
+	}
+}
+
+// TestInvalidStandardValues checks values that are invalid for a standard
+// property whatever its grammar: no grammar has a `{}` block or a closer of
+// no block, and an escaped `!` is part of a name, `\!var(--a)` no var().
+// Chrome 158 keeps and drops the same declarations.
+func TestInvalidStandardValues(t *testing.T) {
+	for _, property := range []string{"width", "color", "margin-top", "z-index", "text-align", "transform"} {
+		check := func(value string, valid bool) {
+			t.Helper()
+			decl, want := property+":"+value, "p{top:1px}"
+			if valid {
+				want = "p{" + decl + ";top:1px}"
+			}
+			checkFlatRules(t, "p{"+decl+";top:1px}", want)
+			if got := evaluateSupportsCondition("("+decl+")", nil); got != valid {
+				t.Errorf("@supports (%s): %v, want %v", decl, got, valid)
+			}
+		}
+		for _, value := range []string{
+			"calc({1px})", "expression(function(){return 1}())", "foo([{}])", `calc({"var(--a)"})`,
+			`\!`, `a\!b`, `\21 `, `1\!`, `\!(1px)`, `\!var(--a)`, `\21 var(--a)`, `foo(1) \!`, `\;var(--a)`,
+		} {
+			check(value, false)
+		}
+		for _, value := range []string{"calc({var(--a)})", "foo({1px}) attr(a)", `\! var(--a)`, `foo(\!) env(a)`} {
+			check(value, true)
+		}
+		// The `}` is in the unclosed block, so the rule runs on.
+		for _, value := range []string{"(", "[", "({", "(1px", "foo(", "1px["} {
+			checkFlatRules(t, "p{top:1px;"+property+":"+value+"}", "p{top:1px}")
+		}
+	}
+}
+
+// TestCDOAndCDCInValues checks that a name after `<!--` or `-->` does not
+// start with its dashes: they are part of the <CDO-token> or <CDC-token>
+// (CSSTokenizer::NextToken, core/css/parser/css_tokenizer.cc:194-201, and
+// HyphenMinus, :89-103 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestCDOAndCDCInValues(t *testing.T) {
+	for _, value := range []string{"var(--a)<!--url({)", "var(--a)-->url({)", "var(--a) <!--url(a}b)"} {
+		decl := "color:" + value
+		if got := declarationText(parseInlineDeclarations(decl, nil)); got != decl {
+			t.Errorf("style attribute\n got %s\nwant %s", got, decl)
+		}
+		sheet := "p{" + decl + ";--x:" + value + ";top:0} q{top:0}"
+		checkFlatRules(t, sheet, sheet)
+	}
+}
+
+// TestBackslashAtEndOfInput checks that a `\` that ends the input escapes
+// U+FFFD (ConsumeEscape, core/css/parser/css_parser_idioms.cc:27-56 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not the token that closes what
+// is still open.
+func TestBackslashAtEndOfInput(t *testing.T) {
+	for sheet, want := range map[string]string{
+		`p{--x:url(a\`:           "p{--x:url(a\uFFFD)}",
+		`p{--x:url(\`:            "p{--x:url(\uFFFD)}",
+		`p{--x:url(a\\`:          `p{--x:url(a\\)}`,
+		`p{--x:a\`:               "p{--x:a\uFFFD}",
+		`p{--x:[\`:               "p{--x:[\uFFFD]}",
+		`p{color:var(--a,url(a\`: "p{color:var(--a,url(a\uFFFD))}",
+	} {
+		checkFlatRules(t, sheet, want)
 	}
 }
 
@@ -334,6 +429,9 @@ func TestBlockContents(t *testing.T) {
 			"p{color:red} :is(p) a:hover{width:1px} p{height:2px}"},
 		{"nested rule after a declaration", "p{color:{var(--a)}; a:hover{width:1px} height:2px}",
 			"p{color:{var(--a)}} :is(p) a:hover{width:1px} p{height:2px}"},
+		{"closer of no open block", "p{color:red;foo:({)};top:1px}", "p{color:red}"},
+		{"closer of no open block, in brackets", "p{color:red;foo:[{]};top:1px}", "p{color:red}"},
+		{"closer of an outer block", "p{color:red;foo:({)});top:1px} q{top:0}", "p{color:red;top:1px} q{top:0}"},
 		{"invalid declaration before a nested rule", "p{width:12 .a{top:0} height:2px}", "p{height:2px}"},
 
 		// Nested rules that start as a declaration does.
