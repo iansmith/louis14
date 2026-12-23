@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"strings"
@@ -204,10 +205,23 @@ func TestPendingShorthandCascade(t *testing.T) {
 	})
 }
 
+// checkVisitedCases checks what is in the Properties of #t, a visited link:
+// getComputedStyle reads them (pkg/js/computed_style.go), so a value has to be
+// there and not only in Get.
+func checkVisitedCases(t *testing.T, cases []cascadeCase) {
+	t.Helper()
+	for _, tc := range cases {
+		styles := cascadeHTML(t, `<style>#p{--c:green; color:red} `+tc.css+`</style><div id="p"><a id="t" href="">a</a></div>`, nil)
+		if got := styleByID(t, styles, "t").Properties[tc.prop]; got != tc.want {
+			t.Errorf("%s: %s = %q, want %q", cmp.Or(tc.name, tc.css), tc.prop, got, tc.want)
+		}
+	}
+}
+
 // A var() in a :visited rule is substituted like any other, also when no
-// other declaration of the element has one. getComputedStyle reads Properties
-// (pkg/js/computed_style.go), so the value is there and not only in Get.
+// other declaration of the element has one.
 func TestVisitedRuleVarIsResolved(t *testing.T) {
+	var cases []cascadeCase
 	for _, tc := range []struct{ declaration, prop, want string }{
 		{"color: var(--c)", "color", "green"},
 		{"color: var(--nope, initial)", "color", nonDefaultInitialValues["color"]},
@@ -220,12 +234,23 @@ func TestVisitedRuleVarIsResolved(t *testing.T) {
 		{"column-rule: medium solid var(--c)", "column-rule-color", "green"},
 		{"text-decoration: solid underline var(--c)", "text-decoration-color", "green"},
 	} {
-		styles := cascadeHTML(t, `<style>#p{--c:green; color:red} #t{color:red} #t:visited{`+tc.declaration+`}</style>
-			<div id="p"><a id="t" href="">a</a></div>`, nil)
-		if got := styleByID(t, styles, "t").Properties[tc.prop]; got != tc.want {
-			t.Errorf(":visited {%s}: %s = %q, want %q", tc.declaration, tc.prop, got, tc.want)
-		}
+		cases = append(cases, cascadeCase{css: `#t{color:red} #t:visited{` + tc.declaration + `}`, prop: tc.prop, want: tc.want})
 	}
+	checkVisitedCases(t, cases)
+}
+
+// What a :visited rule may not set does not override what the other rules do,
+// whichever of a logical and a physical longhand each of them names.
+func TestVisitedRuleDropsDeclarations(t *testing.T) {
+	checkVisitedCases(t, []cascadeCase{
+		{css: `#t{margin-inline-start: 10px} #t:visited{margin-left: 5px}`, prop: "margin-left", want: "10px"},
+		{css: `#t{margin-left: 10px} #t:visited{margin-inline-start: 5px}`, prop: "margin-left", want: "10px"},
+		{css: `#t{padding-inline: 10px} #t:visited{padding: 5px}`, prop: "padding-left", want: "10px"},
+		{css: `#t{padding-inline: 10px} #t:visited{--v: 5px; padding: var(--v)}`, prop: "padding-left", want: "10px"},
+		{css: `#t{inline-size: 10px} #t:visited{width: 5px}`, prop: "width", want: "10px"},
+		{css: `#t{border-inline-start: 10px solid red} #t:visited{border: 5px dotted blue}`, prop: "border-left-width", want: "10px"},
+		{css: `#t{border-inline-start: 10px solid red} #t:visited{border: 5px dotted blue}`, prop: "border-left-color", want: "blue"},
+	})
 }
 
 // A CSS-wide keyword a substitution yields for a custom property is applied

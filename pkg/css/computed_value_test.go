@@ -135,6 +135,39 @@ func TestSubstitutedValuesAreChecked(t *testing.T) {
 	})
 }
 
+// A math function is a value of the property when its type is one the property
+// takes, whatever the types and functions inside it, and only then.
+func TestMathFunctionsAreChecked(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{--x:4px;font-size:calc(16px + var(--x) * (800px - 320px) / 480px)}`, "t font-size", "20px"},
+		{`#t{--x:4px;font-size:clamp(1px, calc(16px + var(--x) * (800px - 320px) / 480px), 90px)}`, "t font-size", "20px"},
+		{`#t{margin:calc(4px * (800px - 320px) / 480px)}`, "t margin-top", "4px"},
+		{`#t{border-radius:calc(4px * (800px - 320px) / 480px)}`, "t border-top-left-radius", "4px"},
+		{`#t{--x:4px;border-top-width:calc(var(--x) * (8px / 4px))}`, "t border-top-width", "8px"},
+		{`#t{--x:calc(100px * (200px / 100px));padding-left:var(--x)}`, "t padding-left", "200px"},
+		{`#t{--x:2px;padding-left:min(var(--x) * (8px / 4px), 9px)}`, "t padding-left", "4px"},
+		{`#t{padding:calc(1px * pow(2,3)) 2px}`, "t padding-left", "2px"},
+		{`#t{margin:calc(1rch + 1px) 2px}`, "t margin-left", "2px"},
+		{`#t{--x:calc(2px * (8px / 4px)) 3px;padding-left:var(--x)}`, "t padding-left", "0px"},
+		{`#t{--x:4px;margin-left:calc(var(--x) * 8px)}`, "t margin-left", "0px"},
+		{`#t{--x:2px;padding-left:calc(var(--x) * 4px / 2)}`, "t padding-left", "0px"},
+		{`#t{--x:2px;padding-left:calc(var(--x) * foo(1))}`, "t padding-left", "0px"},
+		{`#t{--x:2zz;padding-left:calc(var(--x) * 2)}`, "t padding-left", "0px"},
+	})
+}
+
+// The keywords of a border or outline shorthand match in any case.
+func TestLineStyleKeywordsMatchInAnyCase(t *testing.T) {
+	checkComputedValues(t, []computedValueCase{
+		{`#t{border:1px SOLID red}`, "t border-top-width", "1px"},
+		{`#t{border:1px solid red;border:2px Dashed blue}`, "t border-top-style", "dashed"},
+		{`#t{border-inline-start:2px DOTTED red}`, "t border-left-style", "dotted"},
+		{`#t{--x:SOLID;border:1px var(--x) red}`, "t border-top-color", "rgba(255,0,0,1)"},
+		{`#t{outline:1px SOLID red}`, "t outline-width", "1px"},
+		{`#t{outline:AUTO 2px}`, "t outline-width", "2px"},
+	})
+}
+
 // attr() is substituted with its fallback in a longhand, a shorthand and a
 // keyframe, and is invalid without a value; a fallback that is not used is
 // not looked into. A number is no length.
