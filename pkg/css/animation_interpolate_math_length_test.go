@@ -1,0 +1,211 @@
+package css
+
+import (
+	"fmt"
+	"testing"
+
+	"louis14/pkg/html"
+)
+
+// LOU-865: a <length-percentage> endpoint that is a math function with no
+// px + % form keeps its expression while it is interpolated, so its
+// percentages are taken of the real percentage base at layout. Mirrors Blink
+// InterpolableLength (core/animation/interpolable_length.cc @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): MaybeConvertCSSValue (:58),
+// MaybeMergeSingles (:274), Interpolate (:651; :644 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and CreateLength (:449; :442),
+// and LengthPropertyFunctions::GetValueRange
+// (core/animation/length_property_functions.cc:12-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+
+// assertUsedLength checks the used value of the <length-percentage> value
+// against percentBase, resolved as layout resolves a property.
+func assertUsedLength(t *testing.T, label, value string, base *Style, percentBase, want float64) {
+	t.Helper()
+	got, ok := computeLengthOrPercentage(value, base.cssToLengthConversionDataWithPercentBase(percentBase, true))
+	if !ok {
+		t.Fatalf("%s = %q does not resolve against %vpx", label, value, percentBase)
+	}
+	if !approxEq(got, want) {
+		t.Errorf("%s = %q, used %vpx against %vpx, want %vpx", label, value, got, percentBase, want)
+	}
+}
+
+// The endpoints of WPT css-values/min-max-percentage-length-interpolation, in
+// its 200px container.
+func TestKeyframeMathLength_WPTEndpoints(t *testing.T) {
+	progress := [4]float64{0, 0.25, 0.5, 1}
+	cases := []struct {
+		prop, from, to string
+		want           [4]float64 // used value at each progress
+	}{
+		{"width", "min(50px, 30%)", "max(75%, 100px)", [4]float64{50, 75, 100, 150}},
+		{"height", "min(75%, 160px)", "max(50px, 20%)", [4]float64{150, 125, 100, 50}},
+	}
+	base := viewportBase()
+	for _, c := range cases {
+		for i, want := range c.want {
+			got := sampleKeyframes(t, c.prop, c.from, c.to, progress[i], base)
+			assertUsedLength(t, fmt.Sprintf("%s @%v", c.prop, progress[i]), got, base, 200, want)
+		}
+	}
+}
+
+// The percentage stays a percentage: another percentage base gives another
+// used value.
+func TestKeyframeMathLength_PercentBaseIsTakenAtLayout(t *testing.T) {
+	base := viewportBase()
+	got := sampleKeyframes(t, "width", "min(50px, 30%)", "max(75%, 100px)", 0.5, base)
+	assertUsedLength(t, "width", got, base, 100, 65)
+	assertUsedLength(t, "width", got, base, 1000, 400)
+}
+
+func TestKeyframeMathLength_AgainstOtherForms(t *testing.T) {
+	cases := []struct {
+		name, from, to string
+		want           float64 // at half progress, against 200px
+	}{
+		{"max against px", "max(50%, 10px)", "20px", 60},
+		{"min against percent", "min(50px, 30%)", "10%", 35},
+		{"max against calc", "max(10px, 50%)", "calc(20% + 10px)", 75},
+		{"clamp", "clamp(10px, 50%, 80px)", "0px", 40},
+		{"nested", "min(max(10%, 30px), calc(max(5%, 1px) * 4))", "50px", 40},
+		{"unitless zero", "0", "max(10px, 50%)", 50},
+	}
+	base := viewportBase()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := sampleKeyframes(t, "width", c.from, c.to, 0.5, base)
+			assertUsedLength(t, c.name, got, base, 200, c.want)
+		})
+	}
+}
+
+// A relative unit inside an endpoint is the element's, as in Blink's computed
+// value: it is resolved against base when the endpoint is converted.
+func TestKeyframeMathLength_RelativeUnitResolvesAgainstElement(t *testing.T) {
+	base := viewportBase()
+	base.Set("font-size", "20px")
+	got := sampleKeyframes(t, "width", "max(2em, 10%)", "0px", 0.5, base)
+	// Another font size no longer reaches the value.
+	other := viewportBase()
+	other.Set("font-size", "40px")
+	assertUsedLength(t, "width", got, other, 200, 20)
+	assertUsedLength(t, "width", got, other, 1000, 50)
+}
+
+// An expression with a px + % form is blended per unit (Blink's
+// AccumulateLengthArray).
+func TestKeyframeMathLength_LinearCalcBlendsPerUnit(t *testing.T) {
+	cases := []struct{ name, from, to, want string }{
+		{"sum", "calc(10px + 20%)", "calc(30px + 40%)", "calc(20px + 30%)"},
+		{"difference", "calc(100% - 20px)", "0px", "calc(-10px + 50%)"},
+		{"product", "calc((10% + 4px) * 2)", "0px", "calc(4px + 10%)"},
+		{"comparison of lengths only", "calc(max(2em, 30px) + 20%)", "0px", "calc(20px + 10%)"},
+		// InterpolableLength::MaybeMergeSingles: the result has a percentage
+		// when either side does.
+		{"zero percent is kept", "0%", "100px", "calc(50px + 0%)"},
+	}
+	base := viewportBase()
+	base.Set("font-size", "20px")
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := sampleKeyframes(t, "margin-left", c.from, c.to, 0.5, base); got != c.want {
+				t.Errorf("%s -> %s = %q, want %q", c.from, c.to, got, c.want)
+			}
+		})
+	}
+}
+
+// An interpolated expression is an endpoint in turn: a transition interrupted
+// part way starts from it.
+func TestKeyframeMathLength_ResultInterpolatesAgain(t *testing.T) {
+	base := viewportBase()
+	half := sampleKeyframes(t, "width", "min(50px, 30%)", "max(75%, 100px)", 0.5, base)
+	got := sampleKeyframes(t, "width", half, "10px", 0.5, base)
+	assertUsedLength(t, "width", got, base, 200, 55)
+}
+
+func TestKeyframeMathLength_NilBase(t *testing.T) {
+	got := sampleKeyframes(t, "width", "min(50px, 30%)", "10px", 0.5, nil)
+	assertUsedLength(t, "width", got, viewportBase(), 200, 30)
+	// An em needs a style to resolve against: discrete.
+	const from = "max(2em, 10%)"
+	if got := sampleKeyframes(t, "width", from, "10px", 0.25, nil); got != from {
+		t.Errorf("width = %q, want the discrete from value %q", got, from)
+	}
+}
+
+// A timing function that leaves [0, 1] extrapolates a length; the property's
+// range applies to the result.
+func TestKeyframeMathLength_Overshoot(t *testing.T) {
+	cases := []struct {
+		name, prop, from, to string
+		t, want              float64 // against 200px
+	}{
+		{"px past the end", "width", "10px", "110px", 1.25, 135},
+		{"px below zero on width", "width", "10px", "110px", -0.25, 0},
+		{"px below zero on margin", "margin-left", "10px", "110px", -0.25, -15},
+		{"percent below zero on padding", "padding-left", "10%", "50%", -0.5, 0},
+		{"px and percent below zero on width", "width", "10px", "50%", -0.5, 0},
+		{"expression past the end", "width", "min(50px, 30%)", "max(75%, 100px)", 1.25, 175},
+		{"expression below zero on width", "width", "min(50px, 30%)", "max(75%, 100px)", -0.75, 0},
+		{"expression below zero on margin", "margin-left", "min(50px, 30%)", "max(75%, 100px)", -0.75, -25},
+	}
+	base := viewportBase()
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := interpolateValue(c.prop, c.from, c.to, c.t, base)
+			assertUsedLength(t, c.name, got, base, 200, c.want)
+		})
+	}
+}
+
+// The overshoot reaches the value through a keyframe's timing function:
+// cubic-bezier(0, -1, 1, -1) is at -0.625 half way.
+func TestKeyframeMathLength_OvershootingEasing(t *testing.T) {
+	eff := BuildKeyframeEffect([]KeyframeRule{
+		{Stop: "from", Declarations: map[string]string{"margin-left": "10px", "animation-timing-function": "cubic-bezier(0, -1, 1, -1)"}},
+		{Stop: "to", Declarations: map[string]string{"margin-left": "110px"}},
+	}, nil)
+	if got := ResolveKeyframeStyle(eff, 0.5, viewportBase())["margin-left"]; got != "-52.5px" {
+		t.Errorf("margin-left = %q, want \"-52.5px\"", got)
+	}
+}
+
+// A keyword endpoint is still discrete.
+func TestKeyframeMathLength_DiscreteAndOtherTypes(t *testing.T) {
+	base := viewportBase()
+	cases := []struct {
+		prop, from, to string
+		t              float64
+		want           string
+	}{
+		{"width", "auto", "max(10px, 50%)", 0.25, "auto"},
+		{"width", "auto", "max(10px, 50%)", 0.75, "max(10px, 50%)"},
+		{"width", "min(50px, 30%)", "auto", 0.25, "min(50px, 30%)"},
+		{"width", "auto", "10px", -0.25, "auto"},
+		{"width", "auto", "10px", 1.25, "10px"},
+		{"color", "red", "blue", -0.25, "red"},
+	}
+	for _, c := range cases {
+		if got := interpolateValue(c.prop, c.from, c.to, c.t, base); got != c.want {
+			t.Errorf("%s %s -> %s @%v = %q, want %q", c.prop, c.from, c.to, c.t, got, c.want)
+		}
+	}
+}
+
+func TestTransitionMathLength(t *testing.T) {
+	mk := func(width string) *Style {
+		s := viewportBase()
+		s.Properties["width"] = width
+		return s
+	}
+	n := &html.Node{Type: html.ElementNode, TagName: "div"}
+	after := mk("max(75%, 100px)")
+	after.Properties["transition"] = "width 100s linear -50s"
+	styles := map[*html.Node]*Style{n: after}
+	updateTransitionsFrom(documentOf(n), styles, map[*html.Node]*Style{n: mk("min(50px, 30%)")})
+	got := styles[n].Properties["width"]
+	assertUsedLength(t, "width", got, styles[n], 200, 100)
+}
