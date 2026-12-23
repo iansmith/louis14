@@ -149,13 +149,19 @@ func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space 
 	clampToRatioTransferredLimits(style, wdm, space, geom, sizes)
 }
 
-// replacedContentInlineSize is the content-box inline size of a replaced box
-// in space, its inline lengths ignored: its content size on that axis
+// replacedContentSizes are the content-box min-content and max-content inline
+// sizes of a replaced box in space, its inline lengths ignored
 // (BlockNode::ComputeMinMaxSizes, block_node.cc:1023-1026 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func replacedContentInlineSize(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry) float64 {
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1020-1023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A control under a percentage
+// inline-size takes its min-content from contentMinimumInlineSize.
+func replacedContentSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace, geom FragmentGeometry) MinMaxSizes {
 	size := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths)
-	return max(0, size.InlineSize-geom.BorderBoxPadding().InlineSum())
+	sizes := singleMinMaxSize(max(0, size.InlineSize-geom.InlineBorderPadding()))
+	if minSize, ok := contentMinimumInlineSize(node, space.WritingDirection, geom); ok {
+		sizes.MinContent = minSize
+	}
+	return sizes
 }
 
 // resolveRatioBlockSize is the content-box block-size a box's preferred
@@ -861,13 +867,7 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 		// block_node.cc:1020-1027; CalculateInitialFragmentGeometry with
 		// is_intrinsic, length_utils.cc:1702-1706 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		replacedGeom := replacedFragmentGeometry(style, wdm, space)
-		inlineSize := replacedContentInlineSize(ctx, node, space, replacedGeom)
-		sizes := MinMaxSizes{MinContent: inlineSize, MaxContent: inlineSize}
-		if minSize, ok := contentMinimumInlineSize(node, wdm, replacedGeom); ok {
-			sizes.MinContent = minSize
-		}
-		return sizes
+		return replacedContentSizes(ctx, node, space, replacedFragmentGeometry(style, wdm, space))
 	}
 
 	// CSS Contain 1 §4.2: size containment treats the element as if it had

@@ -2038,11 +2038,12 @@ func singleMinMaxSize(size float64) MinMaxSizes {
 	return MinMaxSizes{MinContent: size, MaxContent: size}
 }
 
-// itemContentMainSizes returns the content sizes in the main axis; a replaced
-// item's, and a block-axis size, are one size. For replaced elements, returns
-// intrinsic dimensions directly to avoid CSS min/max clamping — the flex
-// algorithm applies min/max separately when computing the hypothetical main
-// size (§9.2 step 3). ignoreMainSize (no Blink analog; see contentMainSizes)
+// itemContentMainSizes returns the content sizes in the main axis; a block-axis
+// size is one size, and so is a replaced item's but for the min-content of a
+// control under a percentage width (replacedContentSizes). For replaced
+// elements, returns intrinsic dimensions directly to avoid CSS min/max
+// clamping — the flex algorithm applies min/max separately when computing the
+// hypothetical main size (§9.2 step 3). ignoreMainSize (no Blink analog; see contentMainSizes)
 // measures the content without the item's own main size.
 func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 	child *LayoutInputNode,
@@ -2097,7 +2098,7 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 		basisSpace := fla.crossConstraintSpace(parentWDM, childWDM,
 			contentInlineSize, containerCrossSize, isRow, hasDefiniteCross, AutoSizeBehaviorFitContent)
 		basisSpace.BlockAutoBehavior = blockAuto
-		return singleMinMaxSize(replacedContentInlineSize(fla.ctx, child, basisSpace, childGeom))
+		return replacedContentSizes(fla.ctx, child, basisSpace, childGeom)
 	}
 	// When main = item's block axis, cross-axis margins (inline margins)
 	// reduce available inline space for layout.
@@ -3230,7 +3231,7 @@ func (fla *FlexLayoutAlgorithm) itemDefiniteCrossSize(
 
 // itemKeywordInlineSizes is what an item's min-content, max-content and
 // fit-content min and max main lengths resolve against on its inline axis:
-// for a replaced box its one size in its layout space, the stretched cross
+// for a replaced box its content sizes in its layout space, the stretched cross
 // size included, and for a ratio box with a definite cross size the size the
 // ratio transfers from it, else its content sizes, never its own inline-size
 // (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
@@ -3288,16 +3289,15 @@ func (fla *FlexLayoutAlgorithm) itemMinMaxInlineSizes(
 ) MinMaxSizes {
 	prop := logicalInlineSizeProperty(childWDM)
 	content := lazyOnce(func() MinMaxSizes {
+		contentSpace := space
 		if child.IsReplaced() {
 			// The inline sizes asked for here are cross sizes, so the
 			// item's block axis is the main one, which no auto size
 			// stretches along.
-			replacedSpace := space
-			replacedSpace.InlineAutoBehavior = AutoSizeBehaviorFitContent
-			replacedSpace.BlockAutoBehavior = AutoSizeBehaviorFitContent
-			return singleMinMaxSize(replacedContentInlineSize(fla.ctx, child, replacedSpace, childGeom))
+			contentSpace.InlineAutoBehavior = AutoSizeBehaviorFitContent
+			contentSpace.BlockAutoBehavior = AutoSizeBehaviorFitContent
 		}
-		return computeContentMinMaxSizes(fla.ctx, child, space)
+		return computeContentMinMaxSizes(fla.ctx, child, contentSpace)
 	})
 	available := float64(Indefinite)
 	if v := space.AvailableSize.InlineSize.Float64(); !isIndefiniteInlineSize(v) {
