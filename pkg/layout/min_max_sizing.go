@@ -2,6 +2,7 @@ package layout
 
 import (
 	"louis14/pkg/css"
+	"louis14/pkg/geometry/layoutunit"
 	"math"
 	"slices"
 	"strings"
@@ -67,32 +68,21 @@ func computeMinMaxSizesImpl(ctx *LayoutContext, node *LayoutInputNode, space Con
 	// against (min_max_sizes_func(kContent)).
 	content := result
 
-	// A min-content or max-content main length is that content size for
-	// both contributions (the keyword cases of
-	// ResolveInlineLengthInternal, length_utils.cc:117-147 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// Apply fit-content(<length-percentage>) as the inline-size when set.
+	// CSS Sizing 3 §5.1.5: used size = min(max-content, max(min-content, resolved-arg)).
+	// Cyclic-percentage arguments (where the % would reference the element's own
+	// not-yet-known size) are treated per intrinsic-contribution rules:
+	//   • min-content contribution: treat % as 0  → result = content min-content
+	//   • max-content contribution: treat % as ∞  → result = content max-content
+	// In both cases the raw content {MinContent, MaxContent} is correct — no
+	// clamping is applied. Only non-percentage lengths are clamped.
 	inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
-	switch strings.TrimSpace(inlineVal) {
-	case "min-content":
-		result.MaxContent = result.MinContent
-	case "max-content":
-		result.MinContent = result.MaxContent
-	default:
-		// Apply fit-content(<length-percentage>) as the inline-size when set.
-		// CSS Sizing 3 §5.1.5: used size = min(max-content, max(min-content, resolved-arg)).
-		// Cyclic-percentage arguments (where the % would reference the element's own
-		// not-yet-known size) are treated per intrinsic-contribution rules:
-		//   • min-content contribution: treat % as 0  → result = content min-content
-		//   • max-content contribution: treat % as ∞  → result = content max-content
-		// In both cases the raw content {MinContent, MaxContent} is correct — no
-		// clamping is applied. Only non-percentage lengths are clamped.
-		if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
-			// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
-			cbInline := space.PercentageResolutionSize.InlineSize.Float64()
-			clamped := ResolveFitContentInlineSize(inlineVal, style, result, cbInline)
-			result.MinContent = clamped
-			result.MaxContent = clamped
-		}
+	if css.IsFitContentFunction(inlineVal) && !css.FitContentArgHasPercent(inlineVal) {
+		// Non-cyclic fixed-length argument: apply formula to both min and max contributions.
+		cbInline := space.PercentageResolutionSize.InlineSize.Float64()
+		clamped := ResolveFitContentInlineSize(inlineVal, style, result, cbInline)
+		result.MinContent = clamped
+		result.MaxContent = clamped
 	}
 
 	applyMinMaxInlineSizes(node, wdm, space, geom, &result, func() MinMaxSizes { return content })
@@ -118,20 +108,17 @@ func keywordContentSizes(ctx *LayoutContext, node *LayoutInputNode, space Constr
 // transferAspectRatioSizes replaces or clamps a non-replaced box's content
 // sizes with those its preferred aspect ratio transfers from its block-size,
 // min-block-size and max-block-size. This mirrors Blink's
-// BlockNode::ComputeMinMaxSizes, which accounts for aspect-ratio before the
-// min and max inline constraints apply.
+// BlockNode::ComputeMinMaxSizes (block_node.cc:1025-1042 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which accounts for aspect-ratio
+// before the min and max inline constraints apply.
 func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry, sizes *MinMaxSizes) {
-	ar := style.GetAspectRatio()
-	if !ar.IsSet || ar.Width <= 0 || ar.Height <= 0 {
+	if !isUsableAspectRatio(style.GetAspectRatio()) {
 		return
 	}
-	bp := geom.BorderBoxPadding()
-	ratio := logicalAspectRatio(ar.Width, ar.Height, wdm)
-	borderBox := boxSizingForAspectRatio(style)
 	// transfer converts a content-box block-size into a content-box
 	// inline-size.
 	transfer := func(blockSize float64) float64 {
-		return InlineSizeFromAspectRatio(bp, ratio, borderBox, blockSize+bp.BlockSum()) - bp.InlineSum()
+		return ratioContentInlineSize(style, wdm, geom, blockSize+geom.BlockBorderPadding())
 	}
 
 	if blockSize, ok := ResolveBlockSize(style, wdm, space, geom); ok {
@@ -144,6 +131,101 @@ func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space 
 	if maxBlock, ok := ResolveMaxBlockSize(style, wdm, space, geom); ok {
 		sizes.Constrain(transfer(maxBlock.Float64()))
 	}
+}
+
+// isUsableAspectRatio reports whether ar is set with both terms positive.
+func isUsableAspectRatio(ar css.AspectRatio) bool {
+	return ar.IsSet && ar.Width > 0 && ar.Height > 0
+}
+
+// ratioContentInlineSize is the content-box inline-size style's preferred
+// aspect ratio transfers from a border-box block-size.
+func ratioContentInlineSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, borderBoxBlock float64) float64 {
+	ar := style.GetAspectRatio()
+	bp := geom.BorderBoxPadding()
+	ratio := logicalAspectRatio(ar.Width, ar.Height, wdm)
+	return InlineSizeFromAspectRatio(bp, ratio, boxSizingForAspectRatio(style), borderBoxBlock) - bp.InlineSum()
+}
+
+// hasAutoMinInlineSize reports whether the min inline-size is auto.
+func hasAutoMinInlineSize(style *css.Style, wdm WritingDirectionMode) bool {
+	v, _ := style.Get("min-" + logicalInlineSizeProperty(wdm))
+	return v == "" || v == "auto"
+}
+
+// flexItemContribution is the content-box min/max-content contribution of a
+// flex item whose inline axis is the container's. stretchAvailable is the
+// container's content cross size for an item that stretches to it (a
+// single-line row container's), else Indefinite. Mirrors
+// ComputeMinAndMaxContentContribution as
+// FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer calls it
+// (flex/flex_layout_algorithm.cc:2843-2844), over the space of
+// BuildSpaceForIntrinsicInlineSize (:672-683), where such an item's auto
+// block-size is stretch-explicit (@ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space ConstraintSpace, stretchAvailable float64) MinMaxSizes {
+	stretched := stretchAvailable != Indefinite
+	if child.IsReplaced() {
+		if stretched {
+			// ComputeReplacedSize takes the margins off the available size.
+			space.BlockAutoBehavior = AutoSizeBehaviorStretchExplicit
+			space.AvailableSize.BlockSize = layoutunit.FromFloat64Round(stretchAvailable)
+		}
+		return ComputeMinMaxSizes(ctx, child, space)
+	}
+
+	style := child.Style()
+	wdm := space.WritingDirection
+	geom := NodeFragmentGeometry(child, style, wdm)
+	contentSizes := lazyOnce(func() MinMaxSizes {
+		return keywordContentSizes(ctx, child, space, false)
+	})
+
+	// Whether the inline-size is the one the aspect ratio transfers from a
+	// definite block-size, stretched or specified.
+	fromRatio := false
+	_, hasBlock := ResolveBlockSize(style, wdm, space, geom)
+	if isUsableAspectRatio(style.GetAspectRatio()) && (hasBlock || stretched) {
+		_, hasInline := ResolveInlineSize(style, wdm, space, geom)
+		fromRatio = !hasInline || hasPercentLogicalWidth(style, wdm)
+	}
+
+	var sizes MinMaxSizes
+	if fromRatio && !hasBlock {
+		// The item's own percentage min and max block-sizes resolve against
+		// the container's cross size.
+		own := space
+		own.PercentageResolutionSize.BlockSize = layoutunit.FromFloat64Round(stretchAvailable)
+		margins := ResolveMargins(style, wdm, 0)
+		borderBoxBlock := clampDefiniteBorderBoxBlock(style, wdm, own, geom,
+			max(geom.BlockBorderPadding(), stretchAvailable-margins.BlockSum()))
+		inline := ratioContentInlineSize(style, wdm, geom, borderBoxBlock)
+		sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
+		applyMinMaxInlineSizes(child, wdm, space, geom, &sizes, contentSizes)
+	} else {
+		sizes = ComputeMinMaxSizes(ctx, child, space)
+		// A min-content or max-content inline-size is that content size for
+		// both contributions (ResolveInlineLengthInternal,
+		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		inlineVal, _ := style.Get(logicalInlineSizeProperty(wdm))
+		switch strings.TrimSpace(inlineVal) {
+		case "min-content":
+			sizes.MaxContent = sizes.MinContent
+		case "max-content":
+			sizes.MinContent = sizes.MaxContent
+		}
+	}
+
+	// The automatic minimum of a ratio box is its content's min-content,
+	// no more than its max inline-size (css-sizing-4 #aspect-ratio-minimum;
+	// ComputeMinAndMaxContentContributionInternal, length_utils.cc:429-432 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if fromRatio && hasAutoMinInlineSize(style, wdm) && !isOverflowValueScrollableAlong(style, wdm.IsHorizontal()) {
+		content := measureNodeContentMinMax(child, ctx, style, wdm, space, false).MinContent
+		floor := MinMaxSizes{MinContent: content, MaxContent: content}
+		applyMinMaxInlineSizes(child, wdm, space, geom, &floor, contentSizes)
+		sizes.Encompass(floor.MinContent)
+	}
+	return sizes
 }
 
 // fitContentMode is Blink's FitContentMode (length_utils.h:68-73 @
@@ -847,25 +929,25 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 				Build()
 		}
 
-		// Check for aspect-ratio transfer from definite cross-size.
-		// For row flex with definite height, items with aspect-ratio that
-		// will stretch get their inline size from cross × ratio.
+		// A single-line row container stretches an item's auto block-size
+		// before its contribution is taken.
+		stretchAvailable := float64(Indefinite)
+		if willStretch && !canWrap {
+			stretchAvailable = containerCrossContent
+		}
+
+		// An orthogonal item that stretches to a definite cross-size takes
+		// its inline contribution from its aspect ratio.
 		transferred := false
 		var childMin, childMax float64
-		if willStretch && isRow && hasDefiniteCross {
+		if willStretch && wdm.IsOrthogonalTo(childWDM) {
 			// A replaced item's natural ratio wins over `auto && <ratio>`.
 			ar := boxAspectRatio(ctx, child, childStyle)
-			hasAR := ar.IsSet && ar.Width > 0 && ar.Height > 0
-
-			if hasAR {
+			if isUsableAspectRatio(ar) {
 				// Cross content size = container cross - item cross border/padding/margins.
-				crossContent := containerCrossContent - childGeom.BlockBorderPadding() - childMargins.BlockSum()
-				if crossContent < 0 {
-					crossContent = 0
-				}
+				crossContent := max(0, containerCrossContent-childGeom.BlockBorderPadding()-childMargins.BlockSum())
 				// Transfer: inline = cross × (width/height).
-				inlineContent := crossContent * ar.Width / ar.Height
-				childMin = inlineContent + childBP + childMargins.InlineSum()
+				childMin = crossContent*ar.Width/ar.Height + childBP + childMargins.InlineSum()
 				childMax = childMin
 				transferred = true
 			}
@@ -892,7 +974,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 				// FlexLayoutAlgorithm::ComputeMinMaxSizeOfRowContainer,
 				// flex/flex_layout_algorithm.cc:2843-2844 @
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-				contrib := ComputeMinMaxSizes(ctx, child, childSpace)
+				contrib := flexItemContribution(ctx, child, childSpace, stretchAvailable)
 				minContrib := contrib.MinContent
 				maxContrib := contrib.MaxContent
 
@@ -932,8 +1014,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 						return keywordContentSizes(ctx, child, childSpace, false)
 					})
 					hyp := clamped.MaxContent
-					minProp := "min-" + logicalInlineSizeProperty(childWDM)
-					if v, _ := childStyle.Get(minProp); v == "" || v == "auto" {
+					if hasAutoMinInlineSize(childStyle, childWDM) {
 						fla := NewFlexLayoutAlgorithm(ctx, node, space)
 						fla.childPercentageSize = childPct
 						hyp = max(hyp, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, childSpace,
@@ -957,7 +1038,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 					childMin = oMin
 					childMax = oMax
 				} else {
-					childMM := ComputeMinMaxSizes(ctx, child, childSpace)
+					childMM := flexItemContribution(ctx, child, childSpace, Indefinite)
 					childMin = childMM.MinContent + childBP + childMargins.InlineSum()
 					childMax = childMM.MaxContent + childBP + childMargins.InlineSum()
 				}
