@@ -1014,22 +1014,36 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return lineInlineOffset + offsetForTextAlign
 		}
 
-		// CSS 2.1 §9.4.2: a line box that contains only out-of-flow
-		// candidates (and possibly collapsible whitespace that contributes
-		// nothing to the line) should not generate a line box. Record the
-		// OOF candidates at the current block offset and continue without
-		// advancing. This matches Blink's behavior where a trailing line
-		// after a <br> containing only positioned content collapses away.
+		// CSS 2.1 §9.4.2: a line that holds no in-flow content is an empty
+		// line. Its line box has the box fragments of the inline boxes on
+		// it and nothing else, and it takes no space: it is no first line,
+		// it has no baseline and what follows starts where it does
+		// (LineInfo::IsEmptyLine; InlineLayoutAlgorithm::CreateLine returns
+		// after CreateBoxFragments, inline/inline_layout_algorithm.cc:567-572
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :576-581 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if lineHasOnlyOutOfFlow(&line, itemsData, wdm, lineSpace.PercentageResolutionInlineSize) {
 			// The base items of a ruby without ruby-text are this line's
 			// own (forEachLineItemResult); a column with ruby-text never
 			// reaches here, as it makes lineHasOnlyOutOfFlow false.
+			emptyLine := line
+			emptyLine.Results = make([]InlineItemResult, 0, len(line.Results))
 			forEachLineItemResult(line.Results, func(r *InlineItemResult) bool {
+				emptyLine.Results = append(emptyLine.Results, *r)
+				return true
+			})
+			lineFragment, _, _, lineOffsetForTextAlign, _ := createLineBoxEx(
+				itemsData, &emptyLine, effectiveWDM, lineAvailableInline, fonts, wdm.UsesCentralBaselineWithStyle(bla.style),
+				bla.containerBuilder.ChildAvailableSize(), bla.style, openInlineStack, nil, isFirstLine, atomicInlineContainers, nil, true,
+			)
+			lineOffset := LogicalOffset{InlineOffset: lineBoxInlineOffset(lineOffsetForTextAlign, 0), BlockOffset: blockOffset}
+			for i := range emptyLine.Results {
+				r := &emptyLine.Results[i]
 				if r.Item.Type == InlineItemOutOfFlow && r.Item.LayoutNode != nil {
 					// The line is empty, wherever text-align puts it.
 					offset := 0.0
 					if r.Item.Style != nil && r.Item.Style.IsOriginalDisplayInlineType() {
-						offset = lineBoxInlineOffset(computeTextAlignOffset(&line, lineAvailableInline, effectiveWDM), 0)
+						offset = lineOffset.InlineOffset
 					}
 					bla.containerBuilder.AddOutOfFlowCandidate(inlineOOFCandidate(
 						r.Item, wdm, offset, blockOffset, positionedInlineMap[r.Item],
@@ -1040,8 +1054,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 						delete(pendingFloats, r.Item)
 					}
 				}
-				return true
-			})
+			}
+			// Blink adds the line box of every empty line. One without a
+			// box fragment says nothing here.
+			if len(lineFragment.Children) > 0 {
+				bla.containerBuilder.AddChild(lineFragment, lineOffset)
+			}
 			continue
 		}
 
@@ -1302,16 +1320,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			}
 		}
 		lineFragment, lineHeight, lineAscent, lineOffsetForTextAlign, lineOOFCandidates := createLineBoxEx(
-			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator,
+			itemsData, &line, effectiveWDM, lineAvailableInline, fonts, centralBaseline, relativeAvailableSize, bla.style, openInlineStack, firstLineBgStyle, isFirstLineForCreate, atomicInlineContainers, truncator, false,
 		)
-		// no Blink analog for the line box type: a zero-height line stands
-		// in for PhysicalLineBoxFragment::IsEmptyLineBox.
-		isEmptyLineBox := lineHeight == 0
-		clearanceAfterLine, lineStatus := 0.0, LayoutResultSuccess
-		if !isEmptyLineBox {
-			clearanceAfterLine, lineStatus = addAnyClearanceAfterLine(
-				lb.space, lastLogicalItem, bfcBlockOrigin+blockOffset+lineHeight)
-		}
+		clearanceAfterLine, lineStatus := addAnyClearanceAfterLine(
+			lb.space, lastLogicalItem, bfcBlockOrigin+blockOffset+lineHeight)
 		// The break-between value and container separation of a break
 		// before this line (BreakBeforeChildIfNeeded's inputs, below). A
 		// line pushed down by floats is separated from the container
@@ -1328,7 +1340,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// (block_layout_algorithm.cc:3144-3170 with
 		// CalculateBreakBetweenValue, fragmentation_utils.cc:133-136 @
 		// a9f50e522efa).
-		if bla.space.HasBlockFragmentation && !isEmptyLineBox && hasBreakOpportunityBeforeNextChild &&
+		if bla.space.HasBlockFragmentation && hasBreakOpportunityBeforeNextChild &&
 			IsForcedBreakValue(bla.space, breakBetween) {
 			breakBeforeLine(createInlineBreakToken(inlineNode, lineStartIdx, lineStartTextOffset))
 			inlineBreakToken.IsForcedBreak = true
@@ -1395,7 +1407,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				appealBefore := CalculateBreakAppealBeforeWithStatus(
 					bla.space, LayoutResultSuccess, breakBetween, hasContainerSeparation,
 					IsBreakableAtStartOfResumedContainerWithFirstForNode(bla.space, lineFragment.IsFirstForNode()))
-				if bla.breakBeforeLine(&appealBefore, shortage, isEmptyLineBox) {
+				if bla.breakBeforeLine(&appealBefore, shortage) {
 					bla.containerBuilder.SetBreakAppeal(appealBefore)
 					// Breaking before the line reports how much more
 					// space it needed (BreakBeforeChild →
@@ -1439,15 +1451,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// Every line box with content gives one, even at 0
 		// (PropagateBaselineFromLineBox, block_layout_algorithm.cc:3700-3730
 		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, skips only empty line
-		// boxes). louis14 marks empty line boxes by zero height, so a
-		// zero-height line with content still counts.
-		if !isEmptyLineBox || line.HasContent {
-			if !hasLineBaseline {
-				firstBaselineOffset = blockOffset + lineAscent
-			}
-			lastBaselineOffset = blockOffset + lineAscent
-			hasLineBaseline = true
+		// boxes, which do not reach here).
+		if !hasLineBaseline {
+			firstBaselineOffset = blockOffset + lineAscent
 		}
+		lastBaselineOffset = blockOffset + lineAscent
+		hasLineBaseline = true
 
 		// text-align moves the line box.
 		lineBoxInlineSize := ToLogicalSize(geomSizeToOld(lineFragment.Size), wdm.WM).InlineSize
@@ -1458,8 +1467,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// The line is kept: its floats go in with it, before it.
 		bla.commitLineFloats(context, bfcBlockOrigin, bfcInlineOrigin)
 		bla.containerBuilder.AddChild(lineFragment, lineOffset)
-		if bla.space.HasBlockFragmentation && !isEmptyLineBox {
-			// Count the line for orphans / widows unless it is empty.
+		if bla.space.HasBlockFragmentation {
+			// Count the line for orphans / widows; an empty one is not
+			// counted and does not reach here.
 			// Mirrors FragmentBuilder::PropagateFromFragment
 			// (fragment_builder.cc:487-492 @ a9f50e522efa).
 			bla.containerBuilder.SetLineCount(bla.containerBuilder.LineCount() + 1)
@@ -1975,7 +1985,7 @@ func createInlineBreakToken(node *LayoutInputNode, lineStartIdx, lineStartTextOf
 // block's child walk, not among the lines). Not
 // ported: the BR clear=all status check and text-box-trim's
 // fragmentainer-end exception.
-func (bla *BlockLayoutAlgorithm) breakBeforeLine(appealBefore *BreakAppeal, shortage float64, isEmptyLineBox bool) bool {
+func (bla *BlockLayoutAlgorithm) breakBeforeLine(appealBefore *BreakAppeal, shortage float64) bool {
 	if bla.firstOverflowingLine == 0 && bla.space.BlockFragmentationType == FragmentColumn {
 		// The first overflowing line reports its shortage before knowing
 		// whether breaking here violates orphans / widows; the line finally
@@ -2005,7 +2015,7 @@ func (bla *BlockLayoutAlgorithm) breakBeforeLine(appealBefore *BreakAppeal, shor
 		// Enough lines before the break. Keep laying out lines until there
 		// are enough after it for widows (empty lines do not count).
 		widowsFound := lineCount - bla.firstOverflowingLine + 1
-		if widowsFound < bla.style.GetWidows() || isEmptyLineBox {
+		if widowsFound < bla.style.GetWidows() {
 			return false
 		}
 	}
@@ -2515,7 +2525,7 @@ func createLineBox(
 	availableInline float64,
 	fonts text.FontConfig,
 ) (*PhysicalFragment, float64, float64) {
-	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil)
+	frag, h, a, _, _ := createLineBoxEx(itemsData, line, wdm, availableInline, fonts, wdm.UsesCentralBaseline(), LogicalSize{}, nil, nil, nil, true, nil, nil, false)
 	return frag, h, a
 }
 
@@ -2531,6 +2541,9 @@ func createLineBox(
 // inline-start border/padding, last-line gets inline-end, middle lines get
 // neither), and positioned inlines need a fragment per line so descendant
 // abspos children can derive their inline containing block from the union.
+//
+// On an empty line (isEmptyLine: lineHasOnlyOutOfFlow) the line box holds
+// inline box fragments alone, and neither it nor they have a block size.
 func createLineBoxEx(
 	itemsData *InlineItemsData,
 	line *LineInfo,
@@ -2545,6 +2558,7 @@ func createLineBoxEx(
 	isFirstLine bool,
 	atomicInlineContainers map[*InlineItem]AtomicInlineContainers,
 	truncator *LineTruncator,
+	isEmptyLine bool,
 ) (*PhysicalFragment, float64, float64, float64, []OutOfFlowCandidate) { // returns (fragment, lineHeight, maxAscent, lineOffsetForTextAlign, oofCandidates)
 	// Step 1: Compute line height from font metrics of all items.
 	//
@@ -2563,7 +2577,9 @@ func createLineBoxEx(
 	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
-	if lineHeight <= 0 && parentStyle == nil {
+	if isEmptyLine {
+		maxAscent, maxDescent, lineHeight = 0, 0, 0
+	} else if lineHeight <= 0 && parentStyle == nil {
 		// No style context at all — use UA-default font metrics so the line box
 		// has a visible height. When parentStyle is non-nil the strut height was
 		// computed from the element's own font-size; a zero result is correct
@@ -2835,7 +2851,27 @@ func createLineBoxEx(
 			if spanFontBox {
 				spanContentBlock = spanTextHeight
 			}
+			// Anchor: a font box sits on the baseline (maxAscent − spanAscent)
+			// — the same place the text pass puts this span's text fragments
+			// (blockPos = maxAscent − ascent), so band and glyph font boxes
+			// coincide; a line box fills the line from its top.
+			//
+			// CSS 2.1 §10.8.1: vertical-align moves the inline box (including
+			// its background) with its content: its placeholder is the first
+			// of the items InlineLayoutStateStack::ApplyBaselineShift moves.
 			spanBlockSize := blockOverhang + spanContentBlock + geom.Padding.BlockEnd + geom.Border.BlockEnd
+			spanBlockOffset := -blockOverhang
+			if spanFontBox {
+				spanBlockOffset += maxAscent - spanAscent + span.baselineShift
+			}
+			if isEmptyLine {
+				// A box on an empty line has no block size, borders and
+				// padding or not, and starts at the baseline
+				// (AddBoxFragmentPlaceholder, inline/inline_box_state.cc:
+				// 514-536 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, from
+				// :506 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+				spanBlockSize, spanBlockOffset = 0, span.baselineShift
+			}
 			// Inline span background fragments must paint in flow order (behind
 			// text), not via the z-index paint step which would paint ON TOP of
 			// text. Reset the copy's position to static for paint purposes.
@@ -2868,21 +2904,6 @@ func createLineBoxEx(
 				} else {
 					bgFrag.PaintGroup = span.item.EnclosingPaintGroup
 				}
-			}
-			// Anchor the band's content top at maxAscent − spanAscent — the
-			// same place the text pass puts this span's text fragments
-			// (blockPos = maxAscent − ascent), so band and glyph font boxes
-			// coincide.
-			//
-			// CSS 2.1 §10.8.1: vertical-align moves the inline box (including
-			// its background) with its content: its placeholder is the first
-			// of the items InlineLayoutStateStack::ApplyBaselineShift moves.
-			//
-			// Anchor: a font box sits on the baseline (maxAscent − spanAscent);
-			// a line box fills the line from its top.
-			spanBlockOffset := -blockOverhang
-			if spanFontBox {
-				spanBlockOffset += maxAscent - spanAscent + span.baselineShift
 			}
 			pendingBg = append(pendingBg, pendingBgFrag{
 				frag: bgFrag,
@@ -3028,7 +3049,7 @@ func createLineBoxEx(
 		rStyle := r.EffectiveStyle()
 		switch r.Item.Type {
 		case InlineItemText:
-			if r.TextStart == r.TextEnd {
+			if r.TextStart == r.TextEnd || isEmptyLine {
 				inlinePos += r.InlineSize
 				continue
 			}
@@ -3271,6 +3292,7 @@ func createLineBoxEx(
 	}
 
 	result := lineBuilder.Build()
+	result.Fragment.IsEmptyLineBox = isEmptyLine
 	return result.Fragment, lineHeight, maxAscent, lineOffset, lineOOFCandidates
 }
 
@@ -4257,11 +4279,12 @@ func forEachLineItemResult(results []InlineItemResult, fn func(r *InlineItemResu
 // are positioned separately in Phase 1c, not by line layout), and
 // collapsible whitespace are ignored for this determination.
 //
-// Such lines should not generate a line box: they would otherwise add a
-// line-height's worth of empty space, and — for inline-block baseline
-// propagation (CSS 2.1 §10.8.1) — would incorrectly shift the "last in-flow
-// line box" to a trailing empty line. Mirrors Blink's suppression of trailing
-// line boxes that contain only positioned content after a forced break.
+// Such a line is empty (Blink's LineInfo::IsEmptyLine, set by the line
+// breaker when nothing on it creates a line box, inline/line_breaker.cc:972 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :987 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): it adds no space and has no
+// baseline, which would otherwise move the "last in-flow line box" of an
+// inline-block (CSS 2.1 §10.8.1) to a trailing empty line.
 //
 // The empty-line path in layoutInlineChildren relies on a true result never
 // covering a column with ruby-text: it surfaces OOFs and places floats from

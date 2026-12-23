@@ -710,6 +710,14 @@ type PhysicalFragment struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	HasHanging bool
 
+	// IsEmptyLineBox is set on the line box of a line without in-flow
+	// content: PhysicalLineBoxFragment::IsEmptyLineBox
+	// (LineBoxFragmentBuilder::SetIsEmptyLineBox, called at inline/
+	// inline_layout_algorithm.cc:1492 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1505 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	IsEmptyLineBox bool
+
 	// IsEllipsis marks the text fragment of a text-overflow ellipsis.
 	// Mirrors Blink's FragmentItem::IsEllipsis (StyleVariant
 	// kStandardEllipsis / kFirstLineEllipsis).
