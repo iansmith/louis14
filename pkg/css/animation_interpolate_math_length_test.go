@@ -71,6 +71,7 @@ func TestKeyframeMathLength_AgainstOtherForms(t *testing.T) {
 		{"clamp", "clamp(10px, 50%, 80px)", "0px", 40},
 		{"nested", "min(max(10%, 30px), calc(max(5%, 1px) * 4))", "50px", 40},
 		{"unitless zero", "0", "max(10px, 50%)", 50},
+		{"negative argument after a comma", "min(50%, -1em)", "20px", 2},
 	}
 	base := viewportBase()
 	for _, c := range cases {
@@ -158,6 +159,23 @@ func TestKeyframeMathLength_Overshoot(t *testing.T) {
 			got := interpolateValue(c.prop, c.from, c.to, c.t, base)
 			assertUsedLength(t, c.name, got, base, 200, c.want)
 		})
+	}
+}
+
+// The other properties Blink keeps non-negative: LengthList
+// (length_list_property_functions.cc:73-100), size
+// (size_interpolation_functions.cc:184) and border-image length box
+// (css_border_image_length_box_interpolation_type.cc:403) types, @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and border-spacing, which louis14
+// stores as one value.
+func TestKeyframeMathLength_OvershootStaysNonNegative(t *testing.T) {
+	for _, prop := range []string{
+		"background-size", "border-image-outset", "border-image-width",
+		"border-spacing", "column-rule-width", "row-rule-width", "stroke-dasharray",
+	} {
+		if got := interpolateValue(prop, "1px", "11px", -0.5, viewportBase()); got != "0px" {
+			t.Errorf("%s = %q, want \"0px\"", prop, got)
+		}
 	}
 }
 

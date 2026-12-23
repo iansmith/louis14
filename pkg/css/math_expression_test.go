@@ -234,6 +234,11 @@ func TestEvalMathFunction_FunctionInArgumentInsideCalc(t *testing.T) {
 		{"calc(min(10px, 2 * (3px + 4px)) * 0.5)", 5},
 		{"calc(min(40px, abs(-10px)) * 0.5)", 5},
 		{"calc(min(sign(-3px), sign(2px)) * 10px)", -10},
+		// A sign after `(` or `,` belongs to the number that follows.
+		{"calc(min(50px, -1px) * 0.5)", -0.5},
+		{"calc(max(10%, -5px) * 0.5)", 10},
+		{"calc(min(10px, +5px) * 0.5)", 2.5},
+		{"calc(min(+5px, 10px) * 0.5)", 2.5},
 	}
 	ctx := calcContext{fontSize: 16, percentBase: 200, chScale: 0.5}
 	for _, c := range cases {
