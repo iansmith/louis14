@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -605,4 +606,32 @@ func TestFlexRowItemKeywordCrossSizeAgainstTheLine(t *testing.T) {
 	cases = append(cases, blockCase("a percentage that does not stretch", "",
 		followedDiv("height:50%", block)+beside, 400, 50, fragRect{0, 0, 40, 30}))
 	checkBlockFlexItemAndFollower(t, cases)
+}
+
+// The keyword min and max widths of a control that a percentage width
+// compresses take the smaller min-content its container was sized from
+// (ContentMinimumInlineSize) (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexKeywordLimitsOfPercentageWidthControl(t *testing.T) {
+	const bare = "margin:0;padding:0;border:0;height:10px;width:50%;"
+	var cases []flexFollowerCase
+	for _, control := range []struct{ name, tag string }{
+		{"text input", `<input id=i type=text style="%s">`},
+		{"textarea", `<textarea id=i style="%s"></textarea>`},
+		{"range", `<input id=i type=range style="%s">`},
+		{"select", `<select id=i style="%s"><option>XXX</option></select>`},
+		{"file input", `<input id=i type=file style="%s">`},
+	} {
+		sized := func(limit, style string, w float64) flexFollowerCase {
+			cw := w + 7 // the square beside the item
+			return flexFollowerCase{control.name + " " + limit, "",
+				fmt.Sprintf(control.tag, bare+style) + styledDiv("width:7px;height:7px", ""),
+				fragRect{0, 0, cw, 10}, fragRect{0, 0, w, 10}, fragRect{cw, 0, 10, 10}}
+		}
+		cases = append(cases,
+			sized("max-width", "max-width:min-content;flex:0 0 70px", 0),
+			sized("min-width", "min-width:min-content;flex:0 0 70px", 70),
+			sized("min-width over the basis", "min-width:min-content;flex:0 0 3px", 3),
+		)
+	}
+	checkFlexItemAndFollower(t, cases)
 }
