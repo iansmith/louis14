@@ -385,25 +385,39 @@ func StripComments(css string) string {
 			i = end + 1
 			continue
 		}
-		if i+1 < len(css) && css[i] == '/' && css[i+1] == '*' {
-			// Skip until */, replacing the comment with a single space so
-			// adjacent tokens stay separated (CSS Syntax §4).
-			b.WriteByte(' ')
-			i += 2
-			for i < len(css) {
-				if i+1 < len(css) && css[i] == '*' && css[i+1] == '/' {
-					i += 2
-					break
+		if strings.HasPrefix(css[i:], "/*") {
+			start := i
+			for strings.HasPrefix(css[i:], "/*") {
+				if n := strings.Index(css[i+2:], "*/"); n >= 0 {
+					i += n + 4
+				} else {
+					i = len(css) // unterminated
 				}
-				i++
 			}
-			// If we reached end of input, the comment was unterminated — just stop
+			// A space in place of the comments keeps the tokens around
+			// them apart (CSS Syntax §4). Beside a brace nothing can merge,
+			// and a space would count as a token of the value: it makes the
+			// block in `color: {var(--a)}/**/;` no longer the whole value
+			// (consumeUnparsedValue).
+			if !besideBrace(css, start, i) {
+				b.WriteByte(' ')
+			}
 		} else {
 			b.WriteByte(css[i])
 			i++
 		}
 	}
 	return b.String()
+}
+
+// besideBrace reports whether the comments css[start:end] follow a `}` token
+// or are followed by a `{` token. A backslash before the brace, or before
+// the comments that the `{` would then follow, could make it part of an
+// escape.
+func besideBrace(css string, start, end int) bool {
+	escaped := func(i int) bool { return i > 0 && css[i-1] == '\\' }
+	return start > 0 && css[start-1] == '}' && !escaped(start-1) ||
+		end < len(css) && css[end] == '{' && !escaped(start)
 }
 
 // stripTopLevelCDOTokens replaces CDO `<!--` and CDC `-->` tokens with a
@@ -530,18 +544,13 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 				//   .test-11 { @layer { & { decls } } }
 				// becomes
 				//   @layer { :is(.test-11) { decls } }
-				flatDecls, nestedParts := separateDeclsAndNested(body)
-				var innerBlock strings.Builder
-				if strings.TrimSpace(flatDecls) != "" {
-					innerBlock.WriteString(parentSelector)
-					innerBlock.WriteString(" { ")
-					innerBlock.WriteString(flatDecls)
-					// On its own line: a trailing bad string's newline,
-					// trimmed away with the declarations, must still end it.
-					innerBlock.WriteString("\n}\n")
-				}
-				// Recurse for any nested rules inside the at-rule body.
-				innerBlock.WriteString(expandNesting(nestedParts, parentSelector))
+				//
+				// Its declarations and nested rules keep their source order
+				// (CSSParserImpl::ConsumeRuleListOrNestedDeclarationList,
+				// css_parser_impl.cc:3174-3219 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3323-3368 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad).
+				//
 				// @layer's prelude is an <ident> and never references &;
 				// @media / @supports / @container preludes are queries and
 				// don't either, but a blanket resolve is harmless.
@@ -551,7 +560,7 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 				}
 				result.WriteString(resolvedSel)
 				result.WriteString(" { ")
-				result.WriteString(innerBlock.String())
+				writeBodySegments(&result, splitBodySegments(body), parentSelector, parentSelector)
 				result.WriteString("}\n")
 			} else {
 				// Top-level at-rule: still recurse into the body so any
@@ -572,6 +581,10 @@ func expandNestingParts(css string, parentSelector string, parts *[]expandedPart
 		if strings.HasPrefix(sel, "@") {
 			result.WriteString(part)
 			result.WriteByte('\n')
+			continue
+		}
+
+		if startsCustomPropertyDeclaration(part) {
 			continue
 		}
 
@@ -653,9 +666,21 @@ func anchorScopeBody(segments []bodySegment) []bodySegment {
 			if !ok {
 				continue
 			}
+			// A group rule directly in @scope holds a plain rule list, with
+			// no declarations of its own: the nesting type is kScope
+			// (CSSParserImpl::ConsumeRuleListOrNestedDeclarationList,
+			// css_parser_impl.cc:3182-3218 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3331-3367 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
+			var rules []bodySegment
+			for _, rule := range splitRules(seg.Text[brace+1 : end]) {
+				if !startsCustomPropertyDeclaration(rule) {
+					rules = append(rules, bodySegment{Text: strings.TrimSpace(rule)})
+				}
+			}
 			var b strings.Builder
 			b.WriteString(seg.Text[:brace+1])
-			for _, inner := range anchorScopeBody(splitBodySegments(seg.Text[brace+1 : end])) {
+			for _, inner := range anchorScopeBody(rules) {
 				b.WriteString(inner.Text)
 				b.WriteByte('\n')
 			}
@@ -746,119 +771,222 @@ type bodySegment struct {
 	Text    string // trimmed segment content
 }
 
-// splitBodySegments walks a CSS rule body and returns its top-level
-// segments in source order. A run of consecutive flat declarations
-// collapses into a single isDecls segment; each nested block (selector
-// or at-rule) becomes its own segment. Used by expandNesting to preserve
-// the interleaving between flat declarations and nested rules — required
-// by CSS Nesting 1 §3.3 ("declarations after a nested rule apply as if
-// in a separate style rule") so that, e.g.,
+// splitBodySegments divides a rule body into its declarations and nested
+// rules, in source order: a run of consecutive declarations is one isDecls
+// segment, each nested rule (selector or at-rule) is a segment of its own.
+// expandNesting relies on the order: declarations after a nested rule act
+// as a separate style rule (CSS Nesting 1 §3.3), so that
 //
 //	.x { & { color: red; } color: green; }
 //
-// emits `:is(.x) { color: red }` BEFORE `.x { color: green }`, letting
-// `color: green` win on source-order at equal specificity.
+// becomes `:is(.x) { color: red }` BEFORE `.x { color: green }`, and
+// `color: green` wins.
+//
+// It is CSSParserImpl::ConsumeBlockContents (core/css/parser/
+// css_parser_impl.cc:3035-3165 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :3184-3314 @ feb46ee808abee961e9321277b70b55697d3f8ad) with a nesting
+// type other than kNone. Unlike Blink, it only finds where each item ends:
+// parseDeclarations then validates a declaration, and isValidSelector a
+// nested rule's prelude. Parsing resumes after the block of an invalid
+// rule, as Blink's does (invalid_rule_error).
 func splitBodySegments(body string) []bodySegment {
+	if !strings.Contains(body, "{") {
+		// No block: declarations only, which parseDeclarations splits.
+		if body = strings.TrimSpace(body); body == "" {
+			return nil
+		}
+		return []bodySegment{{isDecls: true, Text: body}}
+	}
+
 	var segments []bodySegment
 	var declRun strings.Builder
-
 	flushDecls := func() {
-		if trimmed := strings.TrimSpace(declRun.String()); trimmed != "" {
-			segments = append(segments, bodySegment{isDecls: true, Text: trimmed})
+		if declRun.Len() > 0 {
+			segments = append(segments, bodySegment{isDecls: true, Text: declRun.String()})
+			declRun.Reset()
 		}
-		declRun.Reset()
 	}
 
-	depth := 0
-	start := 0
-	nestedBlockStart := -1
-
-	for i := 0; i < len(body); i++ {
-		ch := body[i]
-		if ch == '"' || ch == '\'' {
-			i, _ = stringTokenEnd(body, i)
+	stream := NewCSSParserTokenStream(body)
+	for !stream.AtEnd() {
+		start := stream.LookAheadOffset()
+		text := func() string { return stream.StringRangeAt(start, stream.Offset()-start) }
+		switch stream.Peek().GetType() {
+		case WhitespaceToken, SemicolonToken:
+			stream.Consume()
+			continue
+		case LeftBraceToken:
+			// A rule with no prelude is invalid.
+			stream.skipBlock()
+			continue
+		case FunctionToken:
+			// Neither a declaration nor a rule: error recovery.
+			stream.SkipUntilPeekedTypeIs(SemicolonToken)
+			continue
+		case IdentToken:
+			state := stream.Save()
+			if consumeDeclaration(stream) {
+				declRun.WriteString(text())
+				declRun.WriteByte(';')
+				continue
+			}
+			// Retry as a nested rule.
+			stream.Restore(state)
+		}
+		stream.SkipUntilPeekedTypeIs(LeftBraceToken, SemicolonToken)
+		if stream.Peek().GetType() != LeftBraceToken {
+			// An at-rule with no block, none of which is allowed here, or a
+			// prelude with no rule.
 			continue
 		}
-		switch ch {
-		case '{':
-			if depth == 0 {
-				nestedBlockStart = start
-			}
-			depth++
-		case '}':
-			depth--
-			if depth == 0 && nestedBlockStart >= 0 {
-				// Flush any pending declarations before emitting the nested block.
-				flushDecls()
-				segments = append(segments, bodySegment{
-					isDecls: false,
-					Text:    strings.TrimSpace(body[nestedBlockStart : i+1]),
-				})
-				start = i + 1
-				nestedBlockStart = -1
-			}
-		case ';':
-			if depth == 0 {
-				declRun.WriteString(body[start : i+1])
-				start = i + 1
-			}
-		}
-	}
-	if remaining := strings.TrimSpace(body[start:]); remaining != "" && depth == 0 {
-		declRun.WriteString(remaining)
+		stream.skipBlock()
+		flushDecls()
+		segments = append(segments, bodySegment{Text: text()})
 	}
 	flushDecls()
-
 	return segments
 }
 
-// separateDeclsAndNested splits a CSS rule body into:
-// - flatDecls: property declarations (no nested blocks)
-// - nestedParts: string containing all nested rule blocks (selector { ... } or @media { ... })
-func separateDeclsAndNested(body string) (flatDecls, nestedParts string) {
-	var decls strings.Builder
-	var nested strings.Builder
+// consumeDeclaration consumes a declaration, up to its `;` or the end of
+// the block, and reports true; it reports false, leaving the stream
+// anywhere, when the tokens may be a nested rule instead
+// (CSSParserImpl::ConsumeDeclaration, css_parser_impl.cc:3308-3432 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3463-3587 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The next token is an ident.
+//
+// Only a declaration with a top-level `{}` block has to be valid here:
+// without one there is no nested rule to retry it as, and parseDeclarations
+// drops it if it is invalid.
+func consumeDeclaration(stream *CSSParserTokenStream) bool {
+	name := stream.ConsumeIncludingWhitespace().Value()
+	if stream.Peek().GetType() != ColonToken {
+		return false
+	}
+	stream.Consume()
+	if isValidVariableName(name) {
+		// Never a rule, even if the value is invalid
+		// (custom_property_ambiguity in CSSParserImpl::ConsumeStyleRule,
+		// css_parser_impl.cc:2911-2965 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		stream.SkipUntilPeekedTypeIs(SemicolonToken)
+		return true
+	}
+	if !hasTopLevelBlock(stream) {
+		stream.SkipUntilPeekedTypeIs(SemicolonToken)
+		return true
+	}
+	return isSupportedCSSProperty(name) && consumeUnparsedDeclaration(stream)
+}
 
-	depth := 0
-	start := 0
-	nestedBlockStart := -1 // tracks start of a nested block (selector position)
+// hasTopLevelBlock reports whether the stream has a `{}` block before the
+// next `;`, outside every other block. The stream stays where it is.
+func hasTopLevelBlock(stream *CSSParserTokenStream) bool {
+	state := stream.Save()
+	defer stream.Restore(state)
+	stream.SkipUntilPeekedTypeIs(LeftBraceToken, SemicolonToken)
+	return stream.Peek().GetType() == LeftBraceToken
+}
 
-	for i := 0; i < len(body); i++ {
-		ch := body[i]
-		if ch == '"' || ch == '\'' {
-			i, _ = stringTokenEnd(body, i)
+// startsCustomPropertyDeclaration reports whether a style rule's text
+// starts as a custom property's declaration does, which voids the rule
+// (CSSVariableParser::StartsCustomPropertyDeclaration, core/css/parser/
+// css_variable_parser.cc:45-55, called at css_parser_impl.cc:2917 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3062 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func startsCustomPropertyDeclaration(rule string) bool {
+	rule = trimCSSSpace(rule)
+	if rule == "" || rule[0] != '-' && rule[0] != '\\' {
+		return false
+	}
+	prelude, _, _ := strings.Cut(rule, "{")
+	stream := NewCSSParserTokenStream(prelude)
+	if tok := stream.Peek(); tok.GetType() != IdentToken || !isValidVariableName(tok.Value()) {
+		return false
+	}
+	stream.ConsumeIncludingWhitespace()
+	return stream.Peek().GetType() == ColonToken
+}
+
+// consumeUnparsedDeclaration consumes a standard property's value that
+// holds an arbitrary substitution function, with its priority, and reports
+// whether it is valid: the value is kept as written until computed-value
+// time (CSSVariableParser::ConsumeUnparsedDeclaration, core/css/parser/
+// css_variable_parser.cc:686-738, called by CSSPropertyParser::
+// ParseValueStart, css_property_parser.cc:217-225 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, with
+// must_contain_variable_reference and restricted_value).
+func consumeUnparsedDeclaration(stream *CSSParserTokenStream) bool {
+	stream.ConsumeWhitespace()
+	start := stream.LookAheadOffset()
+	hasReferences, ok := consumeUnparsedValue(stream)
+	if !ok || !hasReferences || hasInvalidVarReference(stream.StringRangeAt(start, stream.Offset()-start)) {
+		return false
+	}
+	if ConsumeIfDelimiter(stream, '!') && !ConsumeIfIdent(stream, "important") {
+		return false
+	}
+	return stream.AtEnd() || stream.Peek().GetType() == SemicolonToken
+}
+
+// consumeUnparsedValue consumes a <declaration-value>, up to a top-level
+// `;` or `!`, and reports whether it holds an arbitrary substitution
+// function, and whether it is valid (ConsumeUnparsedValue, core/css/parser/
+// css_variable_parser.cc:529-684 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// with restricted_value). A top-level `{}` block has to be the whole value:
+// any other token beside it, whitespace included, makes the value invalid.
+// The substitution functions are not counted.
+//
+// The arguments of the functions are not checked here;
+// hasInvalidVarReference checks those of var().
+func consumeUnparsedValue(stream *CSSParserTokenStream) (hasReferences, ok bool) {
+	blockStack := 0
+	topLevelComponentValues, hasTopLevelBrace := 0, false
+	for !stream.Peek().IsEOF() {
+		tok := stream.Peek()
+		if isSubstitutionFunction(tok) {
+			hasReferences = true
+			stream.skipBlock()
 			continue
 		}
-		switch ch {
-		case '{':
-			if depth == 0 {
-				// Record where this nested block starts (from the last start)
-				nestedBlockStart = start
-			}
-			depth++
-		case '}':
-			depth--
-			if depth == 0 && nestedBlockStart >= 0 {
-				// Write the entire nested block (selector + body + closing brace) to nested
-				nested.WriteString(strings.TrimSpace(body[nestedBlockStart : i+1]))
-				nested.WriteByte('\n')
-				start = i + 1
-				nestedBlockStart = -1
-			}
-		case ';':
-			if depth == 0 {
-				// This is a flat declaration
-				decls.WriteString(body[start : i+1])
-				start = i + 1
+		if !isTokenAllowedForAnyValue(tok) {
+			return hasReferences, false
+		}
+		atTopLevel := blockStack == 0
+		if atTopLevel && (tok.GetBlockType() == BlockEnd || tok.GetType() == SemicolonToken || AtDelimiter(tok, '!')) {
+			return hasReferences, true
+		}
+		switch tok.GetBlockType() {
+		case BlockStart:
+			blockStack++
+		case BlockEnd:
+			blockStack--
+		}
+		if atTopLevel {
+			topLevelComponentValues++
+			hasTopLevelBrace = hasTopLevelBrace || tok.GetType() == LeftBraceToken
+			if hasTopLevelBrace && topLevelComponentValues > 1 {
+				return hasReferences, false
 			}
 		}
+		stream.index++ // ConsumeRaw
 	}
-	// Remaining content (unterminated declaration without semicolon)
-	if remaining := strings.TrimSpace(body[start:]); remaining != "" && depth == 0 {
-		decls.WriteString(remaining)
-	}
+	return hasReferences, true
+}
 
-	return decls.String(), nested.String()
+// isSubstitutionFunction reports whether tok starts an arbitrary
+// substitution function (the function switch in ConsumeUnparsedValue,
+// css_variable_parser.cc:553-627 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; inherit() is behind
+// CSSInheritFunction, not stable).
+func isSubstitutionFunction(tok CSSParserToken) bool {
+	if tok.GetType() != FunctionToken {
+		return false
+	}
+	switch strings.ToLower(tok.Value()) {
+	case "var", "env", "attr", "if":
+		return true
+	}
+	return isValidVariableName(tok.Value()) // an author's --function()
 }
 
 // ParseStylesheet parses CSS stylesheet content into rules. ctx carries
@@ -984,7 +1112,8 @@ func (a *allowedRules) update(kind ruleKind) {
 // keep reports whether the parser keeps the top-level rule text, and
 // updates the ordering state for it: a rule it drops is a null rule
 // (CSSParserImpl::ConsumeRuleList appends only the rules it parsed,
-// css_parser_impl.cc:748-793): a rule isValidTopLevelRule rejects, or an
+// css_parser_impl.cc:748-793): a rule isValidTopLevelRule rejects, a style
+// rule that starts as a custom property's declaration does, or an
 // @import / @namespace the ordering no longer allows. A known at-rule
 // counts as parsed even if its prelude is invalid: louis14 does not
 // validate every at-rule prelude. A kept @namespace is recorded in sheet
@@ -994,7 +1123,7 @@ func (a *allowedRules) update(kind ruleKind) {
 // judged with its prefix declared. voided is whether the rule is dropped
 // for naming a prefix the sheet does not declare (topLevelRuleResolves).
 func (a *allowedRules) keep(text string, sheet *Stylesheet) (kept, voided bool) {
-	if !isValidTopLevelRule(text) {
+	if !isValidTopLevelRule(text) || startsCustomPropertyDeclaration(text) {
 		return false, false
 	}
 	if !topLevelRuleResolves(text, sheet.selectorNamespaces()) {
@@ -1341,7 +1470,45 @@ func isValidSelector(s string) bool {
 	if strings.ContainsAny(s, ">+~") && hasDoubledCombinator(tokenizeSelector(s)) {
 		return false
 	}
-	return !namesInvalidPseudoElement(s)
+	return !hasNonSelectorToken(s) && !namesInvalidPseudoElement(s)
+}
+
+// hasNonSelectorToken reports whether s has, outside every block, a token
+// no selector takes, or a `:` with no pseudo-class or pseudo-element name
+// right after it (CSSSelectorParser::ConsumeSimpleSelector, core/css/
+// parser/css_selector_parser.cc:1416-1436, ConsumePseudo, :1586-1600 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasNonSelectorToken(s string) bool {
+	stream := NewCSSParserTokenStream(s)
+	for !stream.AtEnd() {
+		switch tok := stream.Peek(); tok.GetType() {
+		case WhitespaceToken, IdentToken, HashToken, CommaToken:
+			stream.Consume()
+		case DelimiterToken:
+			if strings.IndexByte(".*|&>+~", tok.Delimiter()) < 0 {
+				return true
+			}
+			stream.Consume()
+		case LeftBracketToken:
+			stream.skipBlock()
+		case ColonToken:
+			stream.Consume()
+			if stream.Peek().GetType() == ColonToken {
+				stream.Consume()
+			}
+			switch stream.Peek().GetType() {
+			case IdentToken:
+				stream.Consume()
+			case FunctionToken:
+				stream.skipBlock()
+			default:
+				return true
+			}
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 // namesInvalidPseudoElement reports whether sel has, outside every :is() and
@@ -4402,6 +4569,10 @@ func splitDeclarationParts(declStr string) []string {
 			i, _ = stringTokenEnd(declStr, i)
 			continue
 		}
+		if ch == '\\' {
+			i++ // an escaped `{` or `;` is part of an ident
+			continue
+		}
 		// CSS Syntax §5.4.6: a `<declaration-value>` may contain any
 		// `<simple-block>` (parens, brackets, OR braces) and a `<function>`
 		// (which is parens-delimited). A top-level `;` inside any of those
@@ -4782,6 +4953,19 @@ func (d *DeclarationResult) Remove(property string) {
 	d.Order = slices.DeleteFunc(d.Order, func(p string) bool { return p == property })
 }
 
+// hasInvalidBlock reports whether value, a standard property's, has a
+// top-level `{}` block where it is not valid. No property's grammar has a
+// block, so the value has to be valid with an arbitrary substitution
+// function in it (consumeUnparsedDeclaration). value is untrimmed, as
+// whitespace beside the block makes it invalid.
+func hasInvalidBlock(value string) bool {
+	if !strings.Contains(value, "{") {
+		return false
+	}
+	stream := NewCSSParserTokenStream(closeUnmatchedTokens(value))
+	return hasTopLevelBlock(stream) && !(consumeUnparsedDeclaration(stream) && stream.AtEnd())
+}
+
 // parseDeclarations parses CSS declarations into a map.
 // Invalid declarations are silently skipped (error recovery).
 // When dropImportant is true, !important declarations are discarded entirely
@@ -4796,11 +4980,6 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 	parts := splitDeclarationParts(declStr)
 
 	for _, part := range parts {
-		part = strings.TrimSpace(part)
-		if part == "" {
-			continue
-		}
-
 		// Split property: value at first colon
 		colonPos := strings.Index(part, ":")
 		if colonPos == -1 {
@@ -4821,11 +5000,20 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		// 028/029/033/035 (the "implicitly closed due to EOF" suite).
 		rawValue = closeUnmatchedTokens(rawValue)
 
-		// Unescape CSS escape sequences in both property and value
-		// An alias is the property it is an alias for, resolved before the
-		// value is unescaped, so `-webkit-filter` keeps url() escapes as
-		// `filter` does.
-		property := ResolveCSSPropertyID(unescapeName(rawProperty))
+		// A standard property's name is ASCII case-insensitive
+		// (UnresolvedCSSPropertyID, core/css/parser/
+		// css_property_parser.cc:329-377 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An alias is the
+		// property it is an alias for, resolved before the value is
+		// unescaped, so `-webkit-filter` keeps url() escapes as `filter`
+		// does.
+		property := unescapeName(rawProperty)
+		if !strings.HasPrefix(property, "--") {
+			property = ResolveCSSPropertyID(asciiToLower(property))
+			if strings.Contains(rawProperty, "{") || hasInvalidBlock(part[colonPos+1:]) {
+				continue
+			}
+		}
 		// IMPORTANT: Don't unescape the quotes property value here, as it needs special handling
 		// in parseQuotes (layout.go) to preserve the quote string structure
 		var value string
@@ -4850,7 +5038,7 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 
 		// Skip properties that start with invalid characters
 		// (valid CSS properties start with a letter or hyphen)
-		if property[0] != '-' && (property[0] < 'a' || property[0] > 'z') && (property[0] < 'A' || property[0] > 'Z') {
+		if property[0] != '-' && (property[0] < 'a' || property[0] > 'z') {
 			continue
 		}
 
@@ -6102,6 +6290,8 @@ func closeUnmatchedTokens(s string) string {
 	for i := 0; i < len(s); i++ {
 		ch := s[i]
 		switch ch {
+		case '\\':
+			i++ // an escaped bracket or quote is part of an ident
 		case '"', '\'':
 			// CSS Syntax §4.3.5: a raw newline inside a string ends the
 			// string-token as a `<bad-string-token>`, a parse error.

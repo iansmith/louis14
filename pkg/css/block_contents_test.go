@@ -79,6 +79,7 @@ func TestBracedDeclarationValue(t *testing.T) {
 		"{ '}' var(--a) }",
 		"{ url(}) var(--a) }",
 		`{ \} var(--a) }`,
+		`{ \{ var(--a) }`,
 		"{ ! var(--a) }",
 		"{ {} var(--a) }",
 		"{ VAR(--a) }",
@@ -256,12 +257,14 @@ func TestBracedValueInvalidAtComputedValueTime(t *testing.T) {
 
 // TestDeclarationIsNoSelector checks that the text of a declaration, which
 // ConsumeBlockContents retries as a nested rule's prelude, is no selector:
-// a number is no selector token, and a `:` needs its pseudo-class name
-// right after it (CSSSelectorParser::ConsumePseudo, core/css/parser/
-// css_selector_parser.cc:1586-1600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// it has a token no selector takes, or a `:` without its pseudo-class name
+// right after it (CSSSelectorParser::ConsumeSimpleSelector and
+// ConsumePseudo, core/css/parser/css_selector_parser.cc:1416-1436 and
+// :1586-1600 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestDeclarationIsNoSelector(t *testing.T) {
 	for _, sel := range []string{
 		"width 12", "width:12 .a", "width: 12px", "a 50%", ".5 a", "color: a", "color:", "color: :hover",
+		"color:red!x", "a % b", "a $ b", "a = b", "a / b", "a < b", "a @x b", "a 'x' b", "a url(x)", "a:url(x)", "a f(x)", "a (b)",
 	} {
 		if isValidSelector(sel) {
 			t.Errorf("%q is a valid selector", sel)
@@ -269,9 +272,23 @@ func TestDeclarationIsNoSelector(t *testing.T) {
 	}
 	for _, sel := range []string{
 		`.\31 2 a`, `#a1`, ".a-1", ".a1:hover", "a::before", "a:nth-child(2n + 1)", "[a='1'] b", "a:lang(de)", `a:\68over`,
+		"*|a", "|a", "&.b", "a>b+c~d", "a:is(1, .b)", "\u00e9 b",
 	} {
 		if !isValidSelector(sel) {
 			t.Errorf("%q is not a valid selector", sel)
 		}
+	}
+}
+
+// TestCustomPropertyIsNoRule checks that a style rule starting as a custom
+// property's declaration is no rule of the sheet, in the cascade or the
+// CSSOM.
+func TestCustomPropertyIsNoRule(t *testing.T) {
+	sheet := mustParseSheet(t, "--x:hover{top:0} a{top:1px} @media all{--x:hover{top:0} b{top:1px}}", nil)
+	if got, want := describeRules(sheet.Rules), "a{top:1px} b{top:1px}"; got != want {
+		t.Errorf("rules\n got %s\nwant %s", got, want)
+	}
+	if len(sheet.RuleTexts) != 2 {
+		t.Errorf("%d top-level rules, want 2: %q", len(sheet.RuleTexts), sheet.RuleTexts)
 	}
 }
