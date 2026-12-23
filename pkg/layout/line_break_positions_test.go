@@ -548,6 +548,62 @@ func TestJustifiedSpaces(t *testing.T) {
 	})
 }
 
+// TestRubyColumnAtJustifiedLineEnd checks that the spaces before a ruby column
+// that ends a line with spaces after it, or in it, hang as those spaces do, and
+// that nothing of the column is justified: its items are opaque to white-space
+// collapsing, so LineInfo::ComputeTrailingSpaceWidth goes on past it
+// (core/layout/inline/line_info.cc:291-411 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :287-407 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, Chrome 159).
+func TestRubyColumnAtJustifiedLineEnd(t *testing.T) {
+	const preWrap = "white-space:pre-wrap;text-align:"
+	checkLinePositions(t, []linePositionCase{
+		{"100px", preWrap + "justify", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@0X@70Y@90XX |10:@0ZZZZZZ"},
+		{"100px", preWrap + "justify", `X Y <span><ruby>XX<rt></rt></ruby></span> ZZZZZZ`, "100x20 |0:@0X@70Y@90XX |10:@0ZZZZZZ"},
+		{"100px", "text-align:justify", `X Y <ruby>XXI<rt></rt></ruby>ZZZZZZ`, "100x20 |0:@0X@60Y@80XX |10:@0ZZZZZZ"},
+		{"100px", "text-align:justify", `X Y <ruby>X XXI<rt></rt></ruby>ZZZZZZ`, "100x20 |0:@0X@40Y@60X@80XX |10:@0ZZZZZZ"},
+		{"100px", preWrap + "justify", `X Y <ruby>XX <rt></rt></ruby>ZZZZZZ`, "100x20 |0:@0X@60Y@80XX |10:@0ZZZZZZ"},
+		{"100px", preWrap + "justify", `X Y XX <ruby>X<rt></rt></ruby> <b>ZZZZZZ</b>`, "100x20 |0:@0X@35Y@70XX@100X |10:@0ZZZZZZ"},
+		{"100px", preWrap + "justify", `<ruby>XX<rt></rt></ruby> ZZZZZZZZ`, "100x20 |0:@0XX |10:@0ZZZZZZZZ"},
+		{"100px", preWrap + "right", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@50X@70Y@90XX |10:@40ZZZZZZ"},
+		{"100px", preWrap + "center", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@25X@45Y@65XX |10:@20ZZZZZZ"},
+		{"100px", "text-align:right", `X Y <ruby>XXI<rt></rt></ruby>ZZZZZZ`, "100x20 |0:@40X@60Y@80XX |10:@40ZZZZZZ"},
+	})
+}
+
+// TestJustifiedRubyBase checks that the base of a ruby column in a justified
+// line is justified with the line (SetupItemJustificationOpportunity and
+// JustifyResults, core/layout/inline/justification_utils.cc:38-79 and :116-179
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159), and that in a
+// right-to-left line its text is in visual order.
+func TestJustifiedRubyBase(t *testing.T) {
+	const justify, rtl = "text-align:justify", ";direction:rtl"
+	checkLinePositions(t, []linePositionCase{
+		{"113px", justify, `X <ruby>XX B<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@31XX@72B@103Y |10:@0ZZZZZZZZ"},
+		{"113px", justify, `X <ruby>A <b>XX B</b><rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@23A@47XX@80B@103Y |10:@0ZZZZZZZZ"},
+		{"113px", justify, `X <ruby><ruby>XX B<rt></rt></ruby> C<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@23XX@57B@80C@103Y |10:@0ZZZZZZZZ"},
+		{"113px", justify, `X <ruby>IXXI<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@43XX@103Y |10:@0ZZZZZZZZ"},
+		{"113px", justify + ";white-space:break-spaces", `X Y <ruby>XX <rt></rt></ruby> ZZZZZZZZ`, "113x20 |0:@0X@31Y@62XX |10:@0ZZZZZZZZ"},
+		{"113px", justify + rtl, `X <ruby>XX B<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@31XX@72B@103Y |10:@33ZZZZZZZZ"},
+		{"113px", justify + rtl, `X <ruby><b>XX</b> B<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@31XX@72B@103Y |10:@33ZZZZZZZZ"},
+		{"113px", justify + rtl, `X <ruby>XXIB<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@28XX@75B@103Y |10:@33ZZZZZZZZ"},
+		{"113px", justify + rtl, `X <ruby>XXI<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@73XX@103Y |10:@33ZZZZZZZZ"},
+	})
+}
+
+// TestJustifiedTabAndHyphen checks that the hyphen a line ends in is not part
+// of the text whose tabs share what the rest of the text leaves. The tabs here
+// are as wide as a character.
+func TestJustifiedTabAndHyphen(t *testing.T) {
+	const style = "text-align:justify;white-space:pre-wrap"
+	checkLinePositions(t, []linePositionCase{
+		{"200px", style, `X Y XXX&#9;Z XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@38Y@75XXX@133Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style + ";tab-size:1", `X Y&#9;Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@57Y@113Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style + ";tab-size:1", `XIY&#9;Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ`, "200x20 |0:@0X@75Y@123Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+		{"200px", style + ";tab-size:1", `X Y&#9;<b>Z&#9;XX&shy;ZZZZZZZZZZZZZZZZZZZZ</b>`, "200x20 |0:@0X@57Y@113Z@170XX- |10:@0ZZZZZZZZZZZZZZZZZZZZ"},
+	})
+}
+
 // TestJustifiedInvalidUTF8 checks that a byte that is not UTF-8 in justified
 // text is laid out as the U+FFFD it is shown as, though it is shorter.
 func TestJustifiedInvalidUTF8(t *testing.T) {
