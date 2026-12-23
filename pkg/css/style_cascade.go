@@ -705,8 +705,15 @@ var longhandGrammars = func() map[string]longhandGrammar {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) takes and isSupportedMathFunction
 // does not. sibling-count() and sibling-index() are numbers by then
 // (replaceTreeCountingFunctions).
-var unportedMathFunctions = strings.Fields("sin cos tan asin acos atan atan2 anchor anchor-size calc-size round mod rem " +
-	"pow sqrt hypot log exp progress media-progress container-progress random")
+var unportedMathFunctions = func() []string {
+	unported := strings.Fields("anchor anchor-size calc-size media-progress container-progress")
+	for name := range mathFunctionArguments {
+		if !isSupportedMathFunction(name) && !strings.HasPrefix(name, "sibling-") {
+			unported = append(unported, name)
+		}
+	}
+	return unported
+}()
 
 // startsMathFunction reports whether value starts with a math function.
 func startsMathFunction(value string) bool {

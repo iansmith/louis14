@@ -1,7 +1,6 @@
 package css
 
 import (
-	"fmt"
 	"math"
 	"strings"
 )
@@ -317,8 +316,11 @@ func parseColorMixInner(val string, currentColorPtr *Color) (Color, bool) {
 		}
 	}
 
-	color1, pct1 := parseColorWithPercentCC(strings.TrimSpace(args[1]), currentColorPtr)
-	color2, pct2 := parseColorWithPercentCC(strings.TrimSpace(args[2]), currentColorPtr)
+	color1, pct1, ok1 := parseColorWithPercentCC(args[1], currentColorPtr)
+	color2, pct2, ok2 := parseColorWithPercentCC(args[2], currentColorPtr)
+	if !ok1 || !ok2 {
+		return Color{}, false
+	}
 
 	// Default percentages: 50/50
 	if pct1 < 0 && pct2 < 0 {
@@ -551,36 +553,25 @@ func resolveLightDark(value string, dark bool) (string, bool) {
 	return strings.TrimSpace(operands[idx]), true
 }
 
-// parseColorWithPercent parses a color token optionally followed by a percentage
-// (e.g., "red 30%" or "blue"). Returns (color, percentage) where percentage is
-// -1 if not specified.
-func parseColorWithPercent(s string) (Color, float64) {
-	return parseColorWithPercentCC(s, nil)
+// parseColorWithPercentCC parses an operand of color-mix(), a color and its
+// percentage in either order (consumeColorMixItem): pct is a fraction, -1 if not
+// specified. ok is false when it is not one; a color that is none is transparent.
+func parseColorWithPercentCC(s string, currentColorPtr *Color) (c Color, pct float64, ok bool) {
+	stream := NewCSSParserTokenStream(s)
+	stream.ConsumeWhitespace()
+	c, pct, ok = consumeColorMixItem(stream, func(stream *CSSParserTokenStream) (Color, bool) {
+		return parseColorMixOperand(consumeComponentText(stream), currentColorPtr), true
+	})
+	return c, pct, ok && stream.AtEnd()
 }
 
-// parseColorWithPercentCC is like parseColorWithPercent but resolves
+// parseColorMixOperand parses the color of an operand of color-mix(), resolving
 // "currentcolor" tokens when currentColorPtr is non-nil. Used by
 // parseColorMixInner to support color-mix() containing currentcolor.
-func parseColorWithPercentCC(s string, currentColorPtr *Color) (Color, float64) {
-	pct := -1.0
-	colorStr := s
-
-	// Check if the string ends with a percentage like "30%"
-	if idx := strings.LastIndex(s, " "); idx >= 0 {
-		maybePct := strings.TrimSpace(s[idx+1:])
-		if strings.HasSuffix(maybePct, "%") {
-			var p float64
-			n, _ := fmt.Sscanf(maybePct, "%f%%", &p)
-			if n == 1 {
-				pct = p / 100.0
-				colorStr = strings.TrimSpace(s[:idx])
-			}
-		}
-	}
-
+func parseColorMixOperand(colorStr string, currentColorPtr *Color) Color {
 	// Resolve "currentcolor" if a known currentColor is available.
 	if currentColorPtr != nil && strings.EqualFold(colorStr, "currentcolor") {
-		return *currentColorPtr, pct
+		return *currentColorPtr
 	}
 
 	// Nested color-mix() as an operand: propagate the currentColor down so
@@ -594,17 +585,17 @@ func parseColorWithPercentCC(s string, currentColorPtr *Color) (Color, float64) 
 		lower := strings.ToLower(colorStr)
 		if strings.HasPrefix(lower, "color-mix(") && strings.HasSuffix(lower, ")") {
 			if c, ok := parseColorMixInner(colorStr, currentColorPtr); ok {
-				return c, pct
+				return c
 			}
-			return Color{}, pct
+			return Color{}
 		}
 	}
 
 	c, ok := ParseColor(colorStr)
 	if !ok {
-		return Color{}, pct
+		return Color{}
 	}
-	return c, pct
+	return c
 }
 
 // linearSRGBToSRGBClamped converts a linear-light sRGB triple to gamma-encoded

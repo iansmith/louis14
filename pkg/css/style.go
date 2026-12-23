@@ -3390,8 +3390,9 @@ func expandOutlineShorthand(style *Style, value string) {
 }
 
 // lineShorthandComponents returns the width, style and colour of value, that of
-// a border or outline shorthand, "" for one left out; ok is false when a part is
-// none of them or it gives one twice. isStyle is given a part in lower case.
+// a border or outline shorthand, "" for one left out and for a colour that
+// louis14 cannot compute; ok is false when a part is none of them or it gives one
+// twice. isStyle is given a part in lower case.
 // Mirrors ConsumeBorderShorthand (core/css/properties/css_parsing_utils.cc:
 // 2778-2823 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func lineShorthandComponents(value string, isStyle func(string) bool) (width, lineStyle, color string, ok bool) {
@@ -3403,7 +3404,7 @@ func lineShorthandComponents(value string, isStyle func(string) bool) (width, li
 			component, text = &width, bw
 		} else if _, isLength := ParseLength(keyword); (isLength || startsMathFunction(keyword)) && isValidLonghandValue("border-top-width", keyword) {
 			component, text = &width, keyword
-		} else if !isValidColorValue(part) {
+		} else if !isDeferredOrCSSWideValue(part) && !isColorSyntax(part) {
 			return "", "", "", false
 		}
 		if *component != "" {
@@ -3411,6 +3412,10 @@ func lineShorthandComponents(value string, isStyle func(string) bool) (width, li
 		}
 		*component = text
 	}
+	if !isDeferredOrCSSWideValue(color) && !isComputableColor(color) {
+		color = ""
+	}
+
 	return width, lineStyle, color, true
 }
 
@@ -5000,6 +5005,638 @@ func consumeColor(stream *CSSParserTokenStream, currentColor Color) (Color, bool
 	return ParseColorWithCurrentColor(consumeComponentText(stream), currentColor)
 }
 
+// isColorSyntax reports whether value is a <color> by Blink's grammar, one that
+// louis14 cannot compute included.
+func isColorSyntax(value string) bool {
+	if !strings.ContainsAny(value, "(/ \t\n\v\f\r") { // one token: without tokenizing it
+		_, ok := ParseColorWithCurrentColor(value, Color{})
+		return ok
+	}
+	stream := NewCSSParserTokenStream(value)
+	stream.ConsumeWhitespace()
+	return consumeColorSyntax(stream) && stream.AtEnd()
+}
+
+// isComputableColor reports whether louis14 can compute value, a colour by
+// isColorSyntax. ParseColor does not tell: it reads some that it cannot compute
+// as another colour.
+func isComputableColor(value string) bool {
+	if !strings.Contains(value, "(") {
+		return true
+	}
+	// It mixes in the shorter hue only.
+	if slices.ContainsFunc(NewCSSParserTokenStream(value).tokens, func(token CSSParserToken) bool {
+		return AtIdent(token, "longer") || AtIdent(token, "increasing") || AtIdent(token, "decreasing")
+	}) {
+		return false
+	}
+	ok := true
+	replaceFunctions(value, func(stream *CSSParserTokenStream) (string, bool) {
+		isMath := atMathFunction(stream)
+		function := consumeComponentText(stream)
+		if isMath || !ok {
+			return "", true // no colour is in it
+		}
+		// The colours in it are looked at on their own.
+		function = replaceFunctions(asciiToLower(function), func(stream *CSSParserTokenStream) (string, bool) {
+			if stream.Save() == 0 {
+				return "", false
+			}
+			isMath := atMathFunction(stream)
+			argument := consumeComponentText(stream)
+			if !isMath {
+				argument = "red"
+			}
+			return argument, true
+		})
+		_, isColor := ParseColorWithCurrentColor(function, Color{})
+		_, isComputed := computeColorMath(function)
+		ok = isColor && isComputed
+		return "", false
+	})
+	return ok
+}
+
+// atMathFunction reports whether one of mathFunctionArguments is at the head of
+// the stream.
+func atMathFunction(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != FunctionToken {
+		return false
+	}
+	_, isMath := mathFunctionArguments[asciiToLower(stream.Peek().Value())]
+	return isMath
+}
+
+// consumeColorSyntax consumes the <color> at the head of the stream without
+// computing it: css_parsing_utils::ConsumeColor
+// (core/css/properties/css_parsing_utils.cc:2420-2484 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). When there is none, it leaves the
+// stream anywhere in the component.
+func consumeColorSyntax(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != FunctionToken {
+		_, ok := consumeColor(stream, Color{})
+		return ok
+	}
+	name := asciiToLower(stream.Peek().Value())
+	guard := NewBlockGuard(stream)
+	stream.ConsumeWhitespace()
+	ok := false
+	switch name {
+	case "color-mix":
+		ok = consumeColorMixSyntax(stream)
+	case "alpha": // consumeRelativeAlphaFunction
+		ok = ConsumeIfIdent(stream, "from") && consumeColorSyntax(stream) && ConsumeSlashIncludingWhitespace(stream)
+		if ok {
+			_, ok = consumeColorChannelSyntax(stream, []string{"alpha"}, false)
+		}
+	case "contrast-color": // ConsumeContrastColorFunction, css_parsing_utils.cc:2328-2351 @ a9f50e52
+		ok = consumeColorSyntax(stream)
+	case "light-dark": // ConsumeLightDark, css_parsing_utils.cc:889-918 @ a9f50e52
+		ok = consumeColorSyntax(stream) && ConsumeCommaIncludingWhitespace(stream) && consumeColorSyntax(stream)
+	default:
+		ok = consumeFunctionalColorSyntax(stream, name)
+	}
+	ok = ok && stream.AtEnd()
+	guard.Close()
+	stream.ConsumeWhitespace()
+	return ok
+}
+
+// colorFunctionChannels are the channels of each function that
+// IsValidColorFunction (core/css/properties/css_color_function_parser.cc:29-45 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) has, but for color().
+var colorFunctionChannels = map[string][]string{
+	"rgb": {"r", "g", "b"}, "rgba": {"r", "g", "b"}, "hsl": {"h", "s", "l"}, "hsla": {"h", "s", "l"}, "hwb": {"h", "w", "b"},
+	"lab": {"l", "a", "b"}, "oklab": {"l", "a", "b"}, "lch": {"l", "c", "h"}, "oklch": {"l", "c", "h"},
+}
+
+// colorSpaceChannels are the channels of each color space of color():
+// ColorSpaceFromColorSpaceArgument
+// (core/css/properties/css_color_function_parser.cc:71-105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without the rec2100 ones, which
+// Chrome does not enable.
+var colorSpaceChannels = map[string][]string{
+	"srgb": {"r", "g", "b"}, "srgb-linear": {"r", "g", "b"}, "display-p3": {"r", "g", "b"}, "display-p3-linear": {"r", "g", "b"},
+	"a98-rgb": {"r", "g", "b"}, "prophoto-rgb": {"r", "g", "b"}, "rec2020": {"r", "g", "b"},
+	"xyz": {"x", "y", "z"}, "xyz-d50": {"x", "y", "z"}, "xyz-d65": {"x", "y", "z"},
+}
+
+// consumeFunctionalColorSyntax consumes the arguments of the function called
+// name when it is color() or one of colorFunctionChannels:
+// ColorFunctionParser::ConsumeFunctionalSyntaxColor
+// (core/css/properties/css_color_function_parser.cc:521-735 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeFunctionalColorSyntax(stream *CSSParserTokenStream, name string) bool {
+	channels, ok := colorFunctionChannels[name]
+	if !ok && name != "color" {
+		return false
+	}
+	isRelative := ConsumeIfIdent(stream, "from")
+	if isRelative && !consumeColorSyntax(stream) {
+		return false
+	}
+	if name == "color" {
+		space, _ := ConsumeIdent(stream)
+		if channels, ok = colorSpaceChannels[space]; !ok {
+			return false
+		}
+	}
+	var keywords []string // the channels a relative colour can name
+	if isRelative {
+		keywords = append(slices.Clone(channels), "alpha")
+	}
+	var categories [3]CalculationResultCategory
+	var commas [2]bool
+	for i, channel := range channels {
+		if categories[i], ok = consumeColorChannelSyntax(stream, keywords, channel == "h"); !ok {
+			return false
+		}
+		if i < len(commas) {
+			commas[i] = ConsumeCommaIncludingWhitespace(stream)
+		}
+	}
+	if commas[0] != commas[1] {
+		return false
+	}
+	if !commas[0] {
+		if ConsumeSlashIncludingWhitespace(stream) {
+			_, ok = consumeColorChannelSyntax(stream, keywords, false)
+		}
+		return ok
+	}
+	// The legacy syntax, which has no none.
+	if isRelative {
+		return false
+	}
+	switch name {
+	case "rgb", "rgba":
+		ok = categories[0] != CalcIdent && categories[0] == categories[1] && categories[1] == categories[2]
+	case "hsl", "hsla":
+		ok = categories[0] != CalcIdent && categories[1] == CalcPercent && categories[2] == CalcPercent
+	default:
+		return false
+	}
+	if ok && ConsumeCommaIncludingWhitespace(stream) {
+		var alpha CalculationResultCategory
+		alpha, ok = consumeColorChannelSyntax(stream, nil, false)
+		ok = ok && alpha != CalcIdent
+	}
+	return ok
+}
+
+// consumeColorChannelSyntax consumes a channel or the alpha of a colour function
+// and returns its category, CalcIdent for none. keywords are the channels it can
+// name, nil unless the colour is relative. Mirrors ColorFunctionParser's
+// ConsumeRelativeColorChannel, ConsumeChannel and ConsumeAlpha
+// (core/css/properties/css_color_function_parser.cc:123-165 and :248-354 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeColorChannelSyntax(stream *CSSParserTokenStream, keywords []string, isHue bool) (CalculationResultCategory, bool) {
+	category := CalcOther
+	switch token := stream.Peek(); token.GetType() {
+	case IdentToken:
+		id, _ := ConsumeIdent(stream)
+		if id == "none" {
+			return CalcIdent, true
+		}
+		return CalcNumber, slices.Contains(keywords, id)
+	case NumberToken, PercentageToken, DimensionToken:
+		category = numericTokenCategory(stream.ConsumeIncludingWhitespace())
+	case FunctionToken:
+		parser := mathTypeParser{stream: stream, keywords: keywords}
+		category = parser.consumeMathFunction()
+		// ConsumeMathFunctionAngle does not allow percentages
+		// (css_parsing_utils.cc:1572-1586 @ a9f50e52).
+		if category == CalcAngle && parser.hasPercentage && keywords == nil {
+			return CalcOther, false
+		}
+	}
+	if isHue {
+		return category, category == CalcNumber || category == CalcAngle
+	}
+	return category, category == CalcNumber || category == CalcPercent
+}
+
+// consumeColorMixSyntax consumes the arguments of a color-mix():
+// css_parsing_utils::ConsumeColorInterpolationSpace and ConsumeColorMixFunction
+// (core/css/properties/css_parsing_utils.cc:2077-2197 and :2214-2312 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), without the check for two 0%,
+// which :2182-2269 @ feb46ee808abee961e9321277b70b55697d3f8ad and Chrome 158 do
+// not have.
+func consumeColorMixSyntax(stream *CSSParserTokenStream) bool {
+	if ConsumeIfIdent(stream, "in") {
+		space, _ := ConsumeIdent(stream)
+		channels, ok := colorSpaceChannels[space]
+		if !ok && space != "rgb" && space != "rgba" && space != "hsla" {
+			channels, ok = colorFunctionChannels[space]
+		}
+		if !ok {
+			return false
+		}
+		if slices.Contains(channels, "h") && stream.Peek().GetType() == IdentToken {
+			method, _ := ConsumeIdent(stream)
+			if !slices.Contains([]string{"shorter", "longer", "decreasing", "increasing"}, method) || !ConsumeIfIdent(stream, "hue") {
+				return false
+			}
+		}
+		if !ConsumeCommaIncludingWhitespace(stream) {
+			return false
+		}
+	}
+	consume := func(stream *CSSParserTokenStream) (Color, bool) { return Color{}, consumeColorSyntax(stream) }
+	if _, _, ok := consumeColorMixItem(stream, consume); !ok || !ConsumeCommaIncludingWhitespace(stream) {
+		return false
+	}
+	_, _, ok := consumeColorMixItem(stream, consume)
+	return ok
+}
+
+// cssMathType is blink::CSSMathType (core/css/css_math_expression_node.h:108-180
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the type of a calculation, the
+// power of each base unit it has. The zero value is a number.
+type cssMathType struct {
+	powers      [CalcOther]int            // by base category; never CalcNumber
+	percentHint CalculationResultCategory // what percentages resolve against, CalcNumber if unknown
+}
+
+// newCSSMathType mirrors CSSMathType::CSSMathType(CalculationResultCategory)
+// (css_math_expression_node.cc:284-293 @ a9f50e52).
+func newCSSMathType(category CalculationResultCategory) cssMathType {
+	var t cssMathType
+	switch category {
+	case CalcNumber:
+		return t
+	case CalcLengthFunction:
+		category, t.percentHint = CalcLength, CalcLength
+	case CalcPercentAngle:
+		category, t.percentHint = CalcAngle, CalcAngle
+	}
+	t.powers[category] = 1
+	return t
+}
+
+// category mirrors CSSMathType::Category (css_math_expression_node.cc:368-446 @
+// a9f50e52).
+func (t cssMathType) category() CalculationResultCategory {
+	base, sum := CalcPercent, t.powers[CalcPercent]
+	for i, power := range t.powers {
+		if category := CalculationResultCategory(i); power != 0 && category != CalcPercent {
+			if base != CalcPercent {
+				return CalcIntermediate
+			}
+			base = category
+			sum += power
+		}
+	}
+	switch {
+	case sum == 0:
+		return CalcNumber
+	case sum != 1:
+		return CalcIntermediate
+	case t.percentHint == CalcNumber:
+		return base
+	case base == CalcLength:
+		return CalcLengthFunction
+	case base == CalcAngle:
+		return CalcPercentAngle
+	}
+	return CalcOther
+}
+
+// withHint mirrors CSSMathType::ApplyHint (css_math_expression_node.cc:452-467 @
+// a9f50e52).
+func (t cssMathType) withHint(hint CalculationResultCategory) cssMathType {
+	if t.percentHint == CalcNumber && hint != CalcNumber {
+		t.percentHint = hint
+		t.powers[hint] += t.powers[CalcPercent]
+		t.powers[CalcPercent] = 0
+	}
+	return t
+}
+
+// plus is the type of a sum or a difference: operator+(CSSMathType, CSSMathType)
+// (css_math_expression_node.cc:469-548 @ a9f50e52).
+func (t cssMathType) plus(other cssMathType) (cssMathType, bool) {
+	t, other = t.withHint(other.percentHint), other.withHint(t.percentHint)
+	if t == other {
+		return t, true
+	}
+	for _, hint := range []CalculationResultCategory{CalcLength, CalcAngle, CalcTime, CalcFrequency, CalcResolution} {
+		if hinted := t.withHint(hint); hinted == other.withHint(hint) {
+			return hinted, true
+		}
+	}
+	return cssMathType{}, false
+}
+
+// times is the type of a product, or of a quotient when power is -1:
+// operator*(CSSMathType, CSSMathType) (css_math_expression_node.cc:550-578 @
+// a9f50e52).
+func (t cssMathType) times(other cssMathType, power int) (cssMathType, bool) {
+	t, other = t.withHint(other.percentHint), other.withHint(t.percentHint)
+	for i := range t.powers {
+		t.powers[i] += power * other.powers[i]
+	}
+	return t, t.percentHint == other.percentHint
+}
+
+// mathOperand is what mathTypeParser knows of a CSSMathExpressionNode.
+type mathOperand struct {
+	cssMathType
+	// isEager is CanEagerlySimplify (css_math_expression_node.cc:722-743 @
+	// a9f50e52): Blink holds it as a literal with a canonical value.
+	isEager bool
+}
+
+// numericTokenCategory is the category of a number, a percentage or a dimension:
+// CalcOther for a unit that math does not take. It adds to unitCategory the units
+// that one lacks.
+func numericTokenCategory(token CSSParserToken) CalculationResultCategory {
+	if token.GetType() == PercentageToken {
+		return CalcPercent
+	}
+	switch unit := token.Unit(); unit {
+	case "deg", "grad", "rad", "turn":
+		return CalcAngle
+	case "s", "ms":
+		return CalcTime
+	case "hz", "khz":
+		return CalcFrequency
+	default:
+		if slices.Contains(unportedLengthUnits, unit) {
+			return CalcLength
+		}
+		return unitCategory(unit)
+	}
+}
+
+// mathTypeParser finds the type of a math function without evaluating it, so
+// that it takes all those of CSSMathExpressionNodeParser
+// (core/css/css_math_expression_node.cc:4377-5262 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) that a colour can have, unlike
+// louis14's.
+type mathTypeParser struct {
+	stream        *CSSParserTokenStream
+	keywords      []string // that are numbers: the channels of a relative colour
+	hasPercentage bool     // a percentage was consumed
+}
+
+// consumeMathFunction consumes the math function at the head of the stream and
+// returns its category, CalcOther when there is none or it is invalid.
+func (p *mathTypeParser) consumeMathFunction() CalculationResultCategory {
+	if p.stream.Peek().GetType() == FunctionToken {
+		if operand, _, ok := p.parseValueTerm(0); ok {
+			return operand.category()
+		}
+	}
+	return CalcOther
+}
+
+// parseValueExpression mirrors ParseValueExpression and
+// ParseAdditiveValueExpression (css_math_expression_node.cc:5156-5245 @
+// a9f50e52).
+func (p *mathTypeParser) parseValueExpression(depth int) (mathOperand, bool) {
+	depth++
+	if depth > kMaxExpressionDepth {
+		return mathOperand{}, false
+	}
+	result, spaceAfter, ok := p.parseMultiplicativeExpression(depth)
+	for ok {
+		op := parseCSSArithmeticOperator(p.stream.Peek())
+		if op != CSSMathOperatorAdd && op != CSSMathOperatorSubtract {
+			break
+		}
+		p.stream.Consume()
+		if !spaceAfter || p.stream.Peek().GetType() != WhitespaceToken {
+			return mathOperand{}, false
+		}
+		p.stream.ConsumeWhitespace()
+		var right mathOperand
+		if right, spaceAfter, ok = p.parseMultiplicativeExpression(depth); ok {
+			result.cssMathType, ok = result.plus(right.cssMathType)
+			ok = ok && result.category() != CalcOther
+			result.isEager = result.isEager && right.isEager
+		}
+	}
+	return result, ok
+}
+
+// parseMultiplicativeExpression mirrors ParseValueMultiplicativeExpression
+// (css_math_expression_node.cc:5091-5154 @ a9f50e52). spaceAfter is whether
+// white space followed it.
+func (p *mathTypeParser) parseMultiplicativeExpression(depth int) (result mathOperand, spaceAfter, ok bool) {
+	result, spaceAfter, ok = p.parseValueTerm(depth)
+	for ok {
+		power := 1
+		switch parseCSSArithmeticOperator(p.stream.Peek()) {
+		case CSSMathOperatorMultiply:
+		case CSSMathOperatorDivide:
+			power = -1
+		default:
+			return result, spaceAfter, true
+		}
+		p.stream.ConsumeIncludingWhitespace()
+		var right mathOperand
+		if right, spaceAfter, ok = p.parseValueTerm(depth); ok {
+			// Only a product with a number is a literal
+			// (CreateArithmeticOperationSimplified).
+			result.isEager = result.isEager && right.isEager &&
+				(right.category() == CalcNumber || power == 1 && result.category() == CalcNumber)
+			result.cssMathType, ok = result.times(right.cssMathType, power)
+			ok = ok && result.category() != CalcOther
+		}
+	}
+	return result, spaceAfter, false
+}
+
+// parseValueTerm mirrors ParseValue and ParseValueTerm
+// (css_math_expression_node.cc:4945-5020 and :5045-5089 @ a9f50e52). spaceAfter
+// is whether white space followed it.
+func (p *mathTypeParser) parseValueTerm(depth int) (result mathOperand, spaceAfter, ok bool) {
+	token := p.stream.Peek()
+	switch token.GetType() {
+	case FunctionToken, LeftParenthesisToken:
+		name := "calc"
+		if token.GetType() == FunctionToken {
+			name = asciiToLower(token.Value())
+		}
+		guard := NewBlockGuard(p.stream)
+		p.stream.ConsumeWhitespace()
+		result, ok = p.parseMathFunction(name, depth)
+		ok = ok && p.stream.AtEnd()
+		guard.Close()
+	case IdentToken:
+		p.stream.Consume()
+		switch id := asciiToLower(token.Value()); id {
+		case "infinity", "-infinity", "nan", "pi", "e":
+			result.isEager, ok = true, true
+		default:
+			ok = slices.Contains(p.keywords, id)
+		}
+	case NumberToken, PercentageToken, DimensionToken:
+		p.stream.Consume()
+		category := numericTokenCategory(token)
+		if ok = category != CalcOther; ok {
+			_, isAbsolute := absoluteLengthUnitPx(token.Unit())
+			result = mathOperand{newCSSMathType(category), category != CalcPercent && (category != CalcLength || isAbsolute)}
+			p.hasPercentage = p.hasPercentage || category == CalcPercent
+		}
+	}
+	spaceAfter = p.stream.Peek().GetType() == WhitespaceToken
+	p.stream.ConsumeWhitespace()
+	return result, spaceAfter, ok
+}
+
+// mathFunctionArguments are the fewest and the most calculations that each math
+// function takes (ParseMathFunction, css_math_expression_node.cc:4683-4942 @
+// a9f50e52). It leaves out anchor(), anchor-size() and calc-size(), which are no
+// part of a colour, and media-progress() and container-progress(), which Chrome
+// 158 does not take there.
+var mathFunctionArguments = map[string][2]int{
+	"calc": {1, 1}, "-webkit-calc": {1, 1}, "min": {1, math.MaxInt}, "max": {1, math.MaxInt}, "clamp": {3, 3},
+	"round": {1, 2}, "mod": {2, 2}, "rem": {2, 2}, "random": {2, 3}, "progress": {3, 3},
+	"sin": {1, 1}, "cos": {1, 1}, "tan": {1, 1}, "asin": {1, 1}, "acos": {1, 1}, "atan": {1, 1}, "atan2": {2, 2},
+	"pow": {2, 2}, "sqrt": {1, 1}, "hypot": {1, kMaxExpressionDepth}, "log": {1, 2}, "exp": {1, 1},
+	"abs": {1, 1}, "sign": {1, 1}, "sibling-index": {0, 0}, "sibling-count": {0, 0},
+}
+
+// parseMathFunction mirrors ParseMathFunction (css_math_expression_node.cc:
+// 4683-4942 @ a9f50e52); the caller checks that the arguments end there.
+func (p *mathTypeParser) parseMathFunction(name string, depth int) (mathOperand, bool) {
+	count, ok := mathFunctionArguments[name]
+	if !ok {
+		return mathOperand{}, false
+	}
+	hasOption := false // an argument that is no calculation comes first
+	switch name {
+	case "round": // ParseRoundingStrategy, css_math_expression_node.cc:5022-5043 @ a9f50e52
+		hasOption = slices.ContainsFunc([]string{"nearest", "up", "down", "to-zero"}, func(strategy string) bool {
+			return ConsumeIfIdent(p.stream, strategy)
+		})
+	case "random":
+		hasOption = consumeRandomCacheKey(p.stream)
+	}
+	if hasOption && !ConsumeCommaIncludingWhitespace(p.stream) {
+		return mathOperand{}, false
+	}
+	var operands []mathOperand
+	parsed := 0
+	for ; !p.stream.AtEnd() && parsed < count[1]; parsed++ {
+		if parsed > 0 && !ConsumeCommaIncludingWhitespace(p.stream) {
+			return mathOperand{}, false
+		}
+		if name == "clamp" && parsed != 1 && ConsumeIfIdent(p.stream, "none") {
+			continue // no bound
+		}
+		operand, ok := p.parseValueExpression(depth)
+		if !ok {
+			return mathOperand{}, false
+		}
+		operands = append(operands, operand)
+	}
+	if parsed < count[0] {
+		return mathOperand{}, false
+	}
+	return mathFunctionType(name, operands)
+}
+
+// mathFunctionType returns the type of a math function of operands, which
+// mathFunctionArguments allows; ok is false when it does not take their types.
+// Mirrors CSSMathExpressionOperation's CreateComparisonFunction,
+// CanonicalizeRoundArguments, CreateTrigonometricFunction,
+// CreateSteppedValueFunction, CreateExponentialFunction and
+// CreateSignRelatedFunction (css_math_expression_node.cc:1896-2265 @ a9f50e52).
+func mathFunctionType(name string, operands []mathOperand) (result mathOperand, ok bool) {
+	if len(operands) == 0 {
+		return mathOperand{}, true // sibling-index() or sibling-count()
+	}
+	first := operands[0].category()
+	sum, isEager := first, operands[0].isEager
+	sameCategory := true
+	for _, operand := range operands[1:] {
+		sum = addSubtractCategory(sum, operand.category()) // DetermineComparisonCategory
+		isEager = isEager && operand.isEager
+		sameCategory = sameCategory && operand.category() == first
+	}
+	category := sum
+	switch name {
+	case "calc", "-webkit-calc", "min", "max", "clamp", "mod", "rem":
+		if len(operands) == 1 {
+			return operands[0], true
+		}
+		ok = true
+	case "random":
+		ok, isEager = true, false
+	case "round":
+		ok = len(operands) == 2 || first == CalcNumber
+	case "sin", "cos", "tan":
+		category, ok = CalcNumber, first == CalcNumber || first == CalcAngle
+	case "asin", "acos", "atan":
+		category, ok = CalcAngle, first == CalcNumber
+	case "atan2":
+		category, ok = CalcAngle, sameCategory
+	case "pow", "log":
+		ok = sum == CalcNumber
+	case "sqrt":
+		ok = first != CalcIntermediate && (first == CalcNumber || !isEager)
+	case "exp":
+		category, ok = CalcNumber, first != CalcIntermediate && (first == CalcNumber || !isEager)
+	case "hypot", "abs":
+		ok = first != CalcIntermediate
+	case "sign":
+		category, ok = CalcNumber, first != CalcIntermediate
+	case "progress": // ParseProgressNotation, css_math_expression_node.cc:4519-4600 @ a9f50e52
+		category, ok = CalcNumber, first != CalcIntermediate && sameCategory
+	}
+	if !ok || category == CalcOther {
+		return mathOperand{}, false
+	}
+	return mathOperand{newCSSMathType(category), isEager}, true
+}
+
+// consumeRandomCacheKey consumes the <random-value-sharing> at the head of the
+// arguments of random(), if there is one: RandomCacheKey::Parse
+// (core/css/css_math_expression_node.cc:5661-5728 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func consumeRandomCacheKey(stream *CSSParserTokenStream) bool {
+	if stream.Peek().GetType() != IdentToken {
+		return false
+	}
+	if start := stream.Save(); stream.Peek().Value() == "fixed" {
+		stream.ConsumeIncludingWhitespace()
+		if stream.Peek().GetType() == NumberToken {
+			value := stream.ConsumeIncludingWhitespace().NumericValue()
+			if value >= 0 && value <= 1 {
+				return true
+			}
+		} else if category := (&mathTypeParser{stream: stream}).consumeMathFunction(); category == CalcNumber {
+			return true
+		}
+		stream.Restore(start)
+		return false
+	}
+	if ConsumeIfIdent(stream, "auto") {
+		return true
+	}
+	var name, elementScoped, uaIdent bool
+	for stream.Peek().GetType() == IdentToken {
+		var part *bool
+		switch value := stream.Peek().Value(); {
+		case strings.HasPrefix(value, "--"):
+			part = &name
+		case value == "element-scoped":
+			part = &elementScoped
+		case value == "property-scoped", value == "property-index-scoped", strings.HasPrefix(value, "ua-"):
+			part = &uaIdent
+		}
+		if part == nil || *part {
+			break
+		}
+		*part = true
+		stream.ConsumeIncludingWhitespace()
+	}
+	return name || elementScoped || uaIdent
+}
+
 // consumeRelativeAlphaFunction consumes the arguments of an alpha(): the origin
 // colour with another alpha. It mirrors
 // ColorFunctionParser::ConsumeRelativeAlphaFunction
@@ -5047,7 +5684,7 @@ func parseAlphaChannel(value string, fallback float64) (alpha float64, ok bool) 
 		alpha = percentage.ComputeValueInCanonicalUnit(initialConversionData()) / 100
 	} else if ConsumeIfIdent(stream, "none") {
 		alpha = 0
-	} else if !startsMathFunction(strings.TrimSpace(value)) || !consumeUnportedMath(stream) {
+	} else if category := (&mathTypeParser{stream: stream}).consumeMathFunction(); category != CalcNumber && category != CalcPercent {
 		return 0, false
 	}
 	return colorClamp01(clampDouble(alpha)), stream.AtEnd()
@@ -5062,11 +5699,12 @@ func parseAlphaChannel(value string, fallback float64) (alpha float64, ok bool) 
 // (platform/graphics/color.cc:295-307 and :520-560 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func consumeColorMixFunction(stream *CSSParserTokenStream, currentColor Color) (Color, bool) {
-	c1, p1, ok := consumeColorMixItem(stream, currentColor)
+	consume := func(stream *CSSParserTokenStream) (Color, bool) { return consumeColor(stream, currentColor) }
+	c1, p1, ok := consumeColorMixItem(stream, consume)
 	if !ok || !ConsumeCommaIncludingWhitespace(stream) {
 		return Color{}, false
 	}
-	c2, p2, ok := consumeColorMixItem(stream, currentColor)
+	c2, p2, ok := consumeColorMixItem(stream, consume)
 	if !ok {
 		return Color{}, false
 	}
@@ -5103,13 +5741,13 @@ func consumeColorMixFunction(stream *CSSParserTokenStream, currentColor Color) (
 // <percentage [0,100]>? (css_parsing_utils.cc:2182-2210 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), with the percentage of
 // consumeColorMixPercentage.
-func consumeColorMixItem(stream *CSSParserTokenStream, currentColor Color) (c Color, percentage float64, ok bool) {
+func consumeColorMixItem(stream *CSSParserTokenStream, consume func(*CSSParserTokenStream) (Color, bool)) (c Color, percentage float64, ok bool) {
 	start := stream.Save()
 	if percentage, ok = consumeColorMixPercentage(stream); !ok {
 		return Color{}, 0, false
 	}
 	percentageFirst := stream.Save() != start
-	if c, ok = consumeColor(stream, currentColor); ok && !percentageFirst {
+	if c, ok = consume(stream); ok && !percentageFirst {
 		percentage, ok = consumeColorMixPercentage(stream)
 	}
 	return c, percentage, ok
@@ -5121,10 +5759,11 @@ func consumeColorMixItem(stream *CSSParserTokenStream, currentColor Color) (c Co
 func consumeColorMixPercentage(stream *CSSParserTokenStream) (fraction float64, ok bool) {
 	percentage := ConsumePercent(stream, ValueRangeAll)
 	if percentage == nil {
-		if startsMathFunction(stream.Peek().Value() + "(") {
-			consumeUnportedMath(stream)
+		if !atMathFunction(stream) {
+			return -1, true
 		}
-		return -1, true
+		category := (&mathTypeParser{stream: stream}).consumeMathFunction()
+		return -1, category == CalcPercent
 	}
 	fraction = clampDouble(percentage.ComputeValueInCanonicalUnit(initialConversionData())) / 100
 	clamped := colorClamp01(fraction)
@@ -5637,6 +6276,40 @@ func ParseColor(colorStr string) (Color, bool) {
 	return parseNonRelativeColor(colorStr)
 }
 
+// computeColorMath replaces each math function among the arguments of colorStr, a
+// colour function in lower case, by its value (ColorFunctionParser::ConsumeChannel,
+// core/css/properties/css_color_function_parser.cc:123-165 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false when louis14 cannot
+// evaluate one.
+func computeColorMath(colorStr string) (computed string, ok bool) {
+	name, arguments, _ := strings.Cut(colorStr, "(")
+	if !strings.Contains(arguments, "(") {
+		return colorStr, true
+	}
+	if _, isColorFunction := colorFunctionChannels[name]; !isColorFunction && name != "color" {
+		return colorStr, true
+	}
+	ok = true
+	computed = replaceFunctions(colorStr, func(stream *CSSParserTokenStream) (string, bool) {
+		if stream.Save() == 0 {
+			return "", false // the colour function
+		}
+		if !atMathFunction(stream) {
+			return consumeComponentText(stream), true
+		}
+		channel, unit := ConsumeNumber(stream, ValueRangeAll), ""
+		if channel == nil {
+			channel, unit = ConsumePercent(stream, ValueRangeAll), "%"
+		}
+		if channel == nil {
+			ok = false
+			return "", false
+		}
+		return formatNum(clampDouble(channel.ComputeValueInCanonicalUnit(initialConversionData()))) + unit, true
+	})
+	return computed, ok
+}
+
 // parseNonRelativeColor is ParseColor for a trimmed value that
 // parseRelativeColor and parseUnresolvedColorFunction do not take. Its callers
 // have tried them, and trying them again at every level of a nested colour
@@ -5648,6 +6321,9 @@ func parseNonRelativeColor(colorStr string) (Color, bool) {
 	}
 
 	colorStr = strings.ToLower(colorStr)
+	if computed, ok := computeColorMath(colorStr); ok {
+		colorStr = computed
+	}
 
 	// Handle transparent
 	if colorStr == "transparent" {

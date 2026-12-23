@@ -206,12 +206,11 @@ func SplitGradientColorStop(s string) (colorStr, posStr string) {
 // set recognized by css.ParseColor.
 func isColorFunctionHead(head string) bool {
 	switch head {
-	case "rgb", "rgba", "hsl", "hsla", "hwb",
-		"lab", "lch", "oklab", "oklch",
-		"color", "color-mix", "device-cmyk":
+	case "color", "color-mix", "device-cmyk":
 		return true
 	}
-	return false
+	_, ok := colorFunctionChannels[head]
+	return ok
 }
 
 // ConvertPixelOffsetsToPercentages converts pixel-based offsets to percentages
