@@ -2,6 +2,7 @@ package css
 
 import (
 	"fmt"
+	"math"
 	"testing"
 
 	"louis14/pkg/html"
@@ -322,4 +323,52 @@ func TestTransitionMathLength(t *testing.T) {
 	updateTransitionsFrom(documentOf(n), styles, map[*html.Node]*Style{n: mk("min(50px, 30%)")})
 	got := styles[n].Properties["width"]
 	assertUsedLength(t, "width", got, styles[n], 200, 100)
+}
+
+// The readers of these properties take no math function, so a blended
+// comparison with a percentage reaches them as pixels.
+func TestKeyframeMathLength_ReadersWithoutMathFunctions(t *testing.T) {
+	const want = 104 // half way from 200px, which 10% does not exceed here, to 8px
+	readers := []struct {
+		prop string
+		read func(*Style) float64
+	}{
+		{"stroke-width", (*Style).GetStrokeWidth},
+		{"stroke-dashoffset", (*Style).GetStrokeDashOffset},
+		{"stroke-dasharray", func(s *Style) float64 {
+			if dashes := s.GetStrokeDashArray(); len(dashes) == 1 {
+				return dashes[0]
+			}
+			return 0
+		}},
+		{"background-size", func(s *Style) float64 { return s.GetBackgroundSize().Width }},
+	}
+	for _, r := range readers {
+		s := viewportBase()
+		s.Set(r.prop, sampleKeyframes(t, r.prop, "max(10%, 200px)", "8px", 0.5, s))
+		if got := r.read(s); got != want {
+			t.Errorf("%s: %q reads as %v, want %v", r.prop, s.Properties[r.prop], got, want)
+		}
+	}
+}
+
+// An infinite term saturates, as CSSValueClampingUtils::ClampLength makes it
+// (core/css/css_value_clamping_utils.cc:14-20 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the blend is still a length.
+func TestKeyframeMathLength_InfiniteTerm(t *testing.T) {
+	huge := func(v float64) bool { return v > math.MaxFloat32/4 && v <= math.MaxFloat32 }
+	cases := []struct {
+		from string
+		ok   func(interpolableLength) bool
+	}{
+		{"calc(infinity * 1px + 10%)", func(l interpolableLength) bool { return huge(l.px) && l.pct == 5 }},
+		{"calc(infinity * 1% + 10px)", func(l interpolableLength) bool { return l.px == 55 && huge(l.pct) }},
+	}
+	base := viewportBase()
+	for _, c := range cases {
+		got := sampleKeyframes(t, "width", c.from, "100px", 0.5, base)
+		if length, ok := maybeConvertLength(got, base); !ok || !c.ok(length) {
+			t.Errorf("%s blended to %q, want the infinite term saturated", c.from, got)
+		}
+	}
 }
