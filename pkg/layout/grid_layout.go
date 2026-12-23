@@ -79,8 +79,8 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 	if hasExplicitBlock {
 		rowBlockBase = explicitBlockSize
 	}
-	rowGap, _ := gla.style.ResolveGap("row-gap", rowBlockBase)
-	colGap, _ := gla.style.ResolveGap("column-gap", contentInlineSize)
+	rowGap := resolveGap(gla.style, "row-gap", rowBlockBase)
+	colGap := resolveGap(gla.style, "column-gap", contentInlineSize)
 	tree := gla.buildGridSizingTree(contentInlineSize, explicitBlockSize, false)
 	items, oofChildren := tree.items, tree.oofChildren
 	colTracks, rowTracks := tree.colTracks, tree.rowTracks
@@ -135,7 +135,7 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 			// A percentage row gap resolves against that contained size
 			// (grid_available_size_).
 			rowAvailable = gla.clampBlockSize(containedIntrinsicBlockSize, wdm, geom)
-			rowGap, _ = gla.style.ResolveGap("row-gap", rowAvailable)
+			rowGap = resolveGap(gla.style, "row-gap", rowAvailable)
 		}
 	}
 	// The first pass (CompleteTrackSizingAlgorithm(kForRows, kLayout),
@@ -172,7 +172,7 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 	}
 	if needsAdditionalPass {
 		if rowAvailable == Indefinite {
-			rowGap, _ = gla.style.ResolveGap("row-gap", resolvedBlockSize)
+			rowGap = resolveGap(gla.style, "row-gap", resolvedBlockSize)
 		}
 		rowSizes = gla.computeRowSizes(rowTracks, resolvedBlockSize, rowMinAvailable, rowGap, items,
 			gla.layoutRowContribution(colSizes, colGap, hasExplicitBlock))
@@ -401,8 +401,8 @@ func (gla *GridLayoutAlgorithm) buildGridSizingTree(contentInlineSize, explicitB
 	if explicitBlockSize > 0 {
 		blockBase = explicitBlockSize
 	}
-	rowGap, _ := gla.style.ResolveGap("row-gap", blockBase)
-	colGap, _ := gla.style.ResolveGap("column-gap", contentInlineSize)
+	rowGap := resolveGap(gla.style, "row-gap", blockBase)
+	colGap := resolveGap(gla.style, "column-gap", contentInlineSize)
 	autoFlow := gla.style.GetGridAutoFlow()
 
 	// Parse grid-template-areas for named area placement.
@@ -770,6 +770,9 @@ func (gla *GridLayoutAlgorithm) extendTracks(tracks []css.GridTrack, n int, auto
 }
 
 // expandAutoFillFit expands auto-fill/auto-fit tracks based on available space.
+// The repetitions are counted with the track sizes as LayoutUnits
+// (CalculateAutomaticRepetitions, grid_layout_utils.cc:185 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) expandAutoFillFit(tracks []css.GridTrack, availableSize, gap float64) []css.GridTrack {
 	if len(tracks) == 0 {
 		return tracks
@@ -782,9 +785,9 @@ func (gla *GridLayoutAlgorithm) expandAutoFillFit(tracks []css.GridTrack, availa
 			templateSize := 0.0
 			for _, at := range t.AutoTemplate {
 				if at.Size > 0 {
-					templateSize += at.Size
+					templateSize += truncateLength(at.Size)
 				} else if at.MinSize > 0 {
-					templateSize += at.MinSize
+					templateSize += truncateLength(at.MinSize)
 				}
 			}
 			if templateSize <= 0 {

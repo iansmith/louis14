@@ -581,7 +581,7 @@ func measureMulticolMinMax(node *LayoutInputNode, ctx *LayoutContext, space Cons
 	}
 
 	// 2. column-width min/max rules (cla.cc:458-471).
-	colWidth := style.GetColumnWidth() // 0 means auto
+	colWidth := columnWidth(style) // 0 means auto
 	hasAutoColumnWidth := colWidth == 0
 	if !hasAutoColumnWidth {
 		result.MinContent = math.Min(result.MinContent, colWidth)
@@ -596,7 +596,7 @@ func measureMulticolMinMax(node *LayoutInputNode, ctx *LayoutContext, space Cons
 	}
 	// cla.cc:477 ResolveColumnGapForMulticol(Style(), LayoutUnit()):
 	// percentage gaps resolve against a zero base during intrinsic sizing.
-	gap := style.GetColumnGapMulticolWithBase(0)
+	gap := columnGapForMulticol(style, 0)
 	gapExtra := gap * float64(count-1)
 	// column-count (and therefore column-gap) is ignored for min-content when
 	// column-width is specified (cla.cc:480-486).
@@ -956,7 +956,7 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 	if isRow {
 		gapProp = "column-gap"
 	}
-	mainGap, _ := style.ResolveGap(gapProp, Indefinite)
+	mainGap := resolveGap(style, gapProp, Indefinite)
 
 	var sumMin, sumMax float64
 	var maxMin, maxMax float64
@@ -1293,7 +1293,7 @@ func measureGridMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 	gla := NewGridLayoutAlgorithm(ctx, node, space)
 	contained := style.ShouldApplySizeContainment() || style.ShouldApplyInlineSizeContainment()
 	tree := gla.buildGridSizingTree(0, 0, contained)
-	colGap, _ := gla.style.ResolveGap("column-gap", Indefinite)
+	colGap := resolveGap(gla.style, "column-gap", Indefinite)
 	// The sets are built and the items measured once, then sized under
 	// both constraints, so a nested grid is not measured twice per level.
 	sets := newGridSets(tree.colTracks, gridIndefinite)

@@ -94,13 +94,15 @@ func gridBreadthOfType(t css.GridTrackBreadthType) (gridBreadth, bool) {
 // percentage resolves against a definite available size and is auto
 // otherwise, and a flexible minimum is auto. A minmax() bound is its
 // breadth type when it has one (auto, min-content, max-content), else its
-// length.
+// length. Every length is taken as a LayoutUnit (InitializeSets'
+// MinimumValueForLength, grid_track_collection.cc:1216-1243 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func newGridTrackSize(t css.GridTrack, available float64) gridTrackSize {
-	fixed := func(l float64) gridBreadth { return gridBreadth{kind: gridBreadthFixed, length: l} }
+	fixed := func(l float64) gridBreadth { return gridBreadth{kind: gridBreadthFixed, length: truncateLength(l)} }
 	auto := gridBreadth{kind: gridBreadthAuto}
 	switch {
 	case t.IsFitContent:
-		return gridTrackSize{min: auto, isFitContent: true, fitContent: t.FitContentMax}
+		return gridTrackSize{min: auto, isFitContent: true, fitContent: truncateLength(t.FitContentMax)}
 	case t.IsMinMax:
 		s := gridTrackSize{min: fixed(t.MinSize)}
 		if b, ok := gridBreadthOfType(t.MinBreadthType); ok {
@@ -1137,7 +1139,7 @@ func (gla *GridLayoutAlgorithm) measureBlockSizeDependentColumns(tree gridSizing
 		rowAvailable = gla.clampBlockSizeAround(b.Float64(), b.Float64(), wdm, geom)
 	}
 	rowMinAvailable := max(0, ResolveMinBlockSize(gla.style, wdm, gla.space, geom).Float64())
-	rowGap, _ := gla.style.ResolveGap("row-gap", rowAvailable)
+	rowGap := resolveGap(gla.style, "row-gap", rowAvailable)
 	rowSets := newGridSets(tree.rowTracks, columnAvailable(rowAvailable))
 	rowItems := gla.rowSizingItems(rowSets, tree.items, func(item *gridItem) (float64, LogicalEdges) {
 		// Measured once per item and column span across both constraints.
