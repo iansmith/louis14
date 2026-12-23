@@ -18,7 +18,8 @@ import (
 // start, one at the end and borders on both sides; <m> a span with margins and
 // <M-8> one with a negative end margin; <ib w> an inline-block w wide; <LD> and
 // <FL> floats on the left, <C> one that clears them, <RD> and <F3> floats on
-// the right, and <LR> one on each side. The boxes of the elements of class q
+// the right, <L1> and <R2> a narrow float on each side, and <LR> the two of
+// them. The boxes of the elements of class q
 // follow, as [x,y,width,height].
 type linePositionCase struct {
 	width, style, content, want string
@@ -34,11 +35,14 @@ var linePositionNotation = strings.NewReplacer("I", "\u3000", "</>", "</span>",
 	"<M-8>", `<span style="margin-right:-8px">`,
 	"<ib 60>", `<span style="display:inline-block;width:60px;height:10px">`,
 	"<ib 35>", `<span style="display:inline-block;width:35px;height:10px">`,
+	"<ib 20>", `<span style="display:inline-block;width:20px;height:10px">`,
 	"<LD>", `<div style="float:left;width:20px;height:15px"></div>`,
 	"<FL>", `<span style="float:left;width:20px;height:10px"></span>`,
 	"<C>", `<span style="float:left;clear:left;width:10px;height:15px"></span>`,
 	"<RD>", `<div style="float:right;width:25px;height:12px"></div>`,
 	"<F3>", `<span style="float:right;width:30px;height:20px"></span>`,
+	"<L1>", `<div style="float:left;width:10px;height:10px"></div>`,
+	"<R2>", `<div style="float:right;width:20px;height:25px"></div>`,
 	"<LR>", `<div style="float:left;width:10px;height:10px"></div><div style="float:right;width:20px;height:25px"></div>`)
 
 // checkLinePositions lays out each case on its own.
@@ -929,6 +933,168 @@ func TestFloatAfterNegativeEdge(t *testing.T) {
 		{"30px", "", float(back, "float:left;width:34px") + `XX</> XXX`, "30x40 |0:@28XX |30:@0XXX [0,0,34,30]"},
 		{"30px", "", float("margin-left:6px", left40) + `XX</> XXX`, "30x50 |0:@6XX |40:@0XXX [0,10,40,30]"},
 		{"30px", "", float("padding-left:6px", left40) + `XX</> XXX`, "30x50 |0:@6XX |40:@0XXX [0,10,40,30]"},
+	})
+}
+
+// TestRewoundLineKeepsItsTags moves tags and atomic inlines to the next line with
+// the space after them, or leaves them (RewindTrailingOpenTags, core/layout/
+// inline/line_breaker.cc:2536-2560 @ a9f50e52, :2571-2596 @ feb46ee8, and
+// HandleTrailingSpaces, :2426-2534 / :2461-2569).
+func TestRewoundLineKeepsItsTags(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"60px", "", `XXXX <span><FL> X</>`, "60x20 |0:@20XXXX |10:@0X"},
+		{"60px", "", `XXXX <span><b><FL> X</b></>`, "60x20 |0:@20XXXX |10:@0X"},
+		{"40px", "", `X <m> <ib 35>X</></>`, "40x20 |0:@0X |10:@5X"},
+		{"40px", "text-align:right", `X <m> <ib 35>X</></>`, "40x20 |0:@30X |10:@30X"},
+		{"40px", "", `X <S><b> <ib 35>X</></b></>`, "40x20 |0:@0X |10:@6X"},
+		{"40px", "", `X <S> <b><ib 35>X</></b></>`, "40x20 |0:@0X |10:@6X"},
+		{"min-content", "", `<ib 20>XX</><S> Y</>`, "20x20 |0:@0XX |10:@6Y"},
+		{"min-content", "", `<ib 20>XX</><S><S> Y</></>`, "22x20 |0:@0XX |10:@12Y"},
+		{"min-content", "", `<ib 20>XX</><b></b><S> Y</>`, "20x20 |0:@0XX |10:@6Y"},
+		{"min-content", "", `<n><ib 20>XX</></>I<S> Y</>`, "20x20 |0:@0XX |10:@6Y"},
+		{"min-content", "", `XX<S> Y</>`, "26x20 |0:@0XX |10:@0Y"},
+		{"min-content", "", `<ib 20>XX</><S>I Y</>`, "26x20 |0:@0XX |10:@0Y"},
+		{"20px", "", `<PW>XXX </><m> Y</>`, "20x20 |0:@0XXX |10:@0Y"},
+		{"20px", "", `<PW>XXX  </><S> Y</>`, "20x20 |0:@0XXX |10:@0Y"},
+		{"30px", "", `<PW>XXX </><S> Y</>`, "30x20 |0:@0XXX |10:@6Y"},
+		{"20px", "", `XXX<S> Y</>`, "20x20 |0:@0XXX |10:@0Y"},
+	})
+}
+
+// TestTextBrokenAgainBeforeItsSpaces overflows after text that ends in spaces: the text
+// is broken again and the line ends in those spaces (HandleOverflow, core/
+// layout/inline/line_breaker.cc:4131-4174 @ a9f50e52, :4200-4243 @ feb46ee8).
+func TestTextBrokenAgainBeforeItsSpaces(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"60px", "", `<m>XX YXX </><m><FL>Y</>`, "60x30 |0:@5XX |10:@20YXX |20:@0Y"},
+		{"73px", "", `X YY <S>X <M-8></>Y</>`, "73x20 |0:@0X@20YY@56X |10:@0Y"},
+		{"40px", "", `<B>X <M-8>X <F3></></>X`, "40x20 |0:@4X@24X |10:@0X"},
+		{"60px", "word-spacing:5px", `<RD>XX <B><C>Y</>`, "60x20 |0:@10XX |10:@10Y"},
+		{"20px", "", `<m>X X </><S><F3>X</>`, "20x50 |0:@5X |10:@0X |40:@0X"},
+		{"30px", "", `<B>X X </><M-8><C>X</>`, "30x30 |0:@4X |10:@10X |20:@10X"},
+		{"73px", "", `<LD><B>X XXXX </><m><F3>X</>`, "73x30 |0:@24X |10:@20XXXX |20:@0X"},
+		{"40px", "", `X<B><m>X </><S><F3>Y</></>`, "40x40 |0:@0X@19X |30:@0Y"},
+		{"60px", "", `XXX<B></><M-8> X<b> <F3></b></>X`, "60x20 |0:@0XXX@48X |10:@0X"},
+		{"45px", "word-break:break-all", `<PW>X  </> <PW> Y</>`, "45x20 |0:@0X |10:@0Y"},
+		{"min-content", "overflow-wrap:anywhere", `XXX <n>Y</>`, "10x40 |0:@0X |10:@0X |20:@0X |30:@0Y"},
+		{"min-content", "word-break:break-all", `XYY<n>X</>`, "10x40 |0:@0X |10:@0Y |20:@0Y |30:@0X"},
+	})
+}
+
+// TestRetryWithOverflowWrap overflows without an opportunity, so that the line is broken
+// a second time with break-word (override_break_anywhere_ in HandleOverflow and
+// RetryAfterOverflow, core/layout/inline/line_breaker.cc:4249-4255 and
+// :4299-4320 @ a9f50e52, :4318-4324 and :4368-4389 @ feb46ee8).
+func TestRetryWithOverflowWrap(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"20px", "overflow-wrap:anywhere", `XX<S> <ib 20>X</></>`, "20x20 |0:@0XX |10:@6X"},
+		{"20px", "", `XX<S> <ib 20>X</></>`, "20x20 |0:@0XX |10:@0X"},
+		{"70px", "overflow-wrap:anywhere", `<n>XX XXXX</><S><B> </>X</>`, "70x20 |0:@0XX@30XXXX |10:@14X"},
+		{"70px", "overflow-wrap:anywhere", `XXXXXXX<S> <br></>`, "70x20 |0:@0XXXXXXX"},
+		{"70px", "", `XXXXXXX<S> <br></>`, "70x10 |0:@0XXXXXXX"},
+		{"70px", "overflow-wrap:anywhere", `XXXXXXX<S> </><br>`, "70x20 |0:@0XXXXXXX"},
+		{"70px", "overflow-wrap:anywhere", `XXXXXXX<S> <b>X</b></>`, "70x20 |0:@0XXXXXXX |10:@6X"},
+		{"70px", "overflow-wrap:anywhere", `XXXXXXX<S> </>X`, "70x20 |0:@0XXXXXXX |10:@0X"},
+		{"60px", "overflow-wrap:anywhere", `XXXXXXX<S> <br></>`, "60x20 |0:@0XXXXXX |10:@0X"},
+	})
+}
+
+// TestIdeographicSpaceAtTheLineEnd breaks lines at U+3000, which hangs only where the
+// line ends in it by HandleTrailingSpaces, not where BreakText cuts the text
+// after it (core/layout/inline/line_breaker.cc:1737-1750 and :2471-2515 @
+// a9f50e52, :1778-1791 and :2506-2550 @ feb46ee8).
+func TestIdeographicSpaceAtTheLineEnd(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"30px", "white-space:pre-wrap", ` I<n>IXXI</>`, "30x20 |10:@20XX"},
+		{"30px", "white-space:pre-wrap", ` II<n>IXX</>`, "30x20 |10:@30XX"},
+		{"40px", "white-space:pre-wrap", `X I<n>IXX</>`, "40x20 |0:@0X |10:@10XX"},
+		{"30px", "word-break:break-all;white-space:pre-wrap", ` I<n> &nbsp;</>XXXX`, "30x30 |10:@30X |20:@0XXX"},
+		{"40px", "white-space:pre-wrap", ` I<n> &nbsp;</>XXXX`, "40x20 |10:@30XXXX"},
+		{"70px", "", `YX I<n>IXXXX</>`, "70x20 |0:@0YX |10:@20XXXX"},
+		{"20px", "", `YX I<n>IXXXX</>`, "20x20 |0:@0YX |10:@20XXXX"},
+		{"min-content", "", `YX I<n>I &nbsp;</> XXX`, "30x30 |0:@0YX |20:@0XXX"},
+		{"min-content", "", `YX <S>I<n>I &nbsp;</> </>XXX`, "30x30 |0:@0YX |20:@0XXX"},
+		{"min-content", "", `YX I<n>IX</> XXX`, "30x30 |0:@0YX |10:@20X |20:@0XXX"},
+		{"min-content", "", `YX <S>I<n>IXX</></> XXX`, "30x30 |0:@0YX |10:@26XX |20:@0XXX"},
+		{"min-content", "", `YX II<n>IXXXX</>`, "50x20 |0:@0YX |10:@30XXXX"},
+		{"min-content", "", `YX I<n> XXXX</>`, "40x20 |0:@0YX |10:@20XXXX"},
+		{"min-content", "", `YX<br>I<n>IXXXX</> XXX`, "60x30 |0:@0YX |10:@20XXXX |20:@0XXX"},
+		{"80px", "text-align:justify", `XX YX <b></b>IXXX`, "80x20 |0:@0XX@35YX |10:@0XXX"},
+		{"80px", "text-align:right", `XX Y<S>X </>IXXX`, "80x20 |0:@4XX@34Y@50X |10:@50XXX"},
+		{"80px", "text-align:right", `XXXXXXX<b>IXXX</b>`, "80x20 |0:@0XXXXXXX |10:@50XXX"},
+		{"80px", "text-align:right", `XXXXXX <b>IIXXX</b>`, "80x20 |0:@0XXXXXX |10:@50XXX"},
+		{"80px", "text-align:right", `XXXXXX <b>I IXXX</b>`, "80x20 |0:@20XXXXXX |10:@50XXX"},
+		{"80px", "white-space:pre-line;text-align:right", `XXXXXX<b>IXXX</b>`, "80x20 |0:@10XXXXXX |10:@50XXX"},
+		{"80px", "white-space:pre-wrap;text-align:right", `XXXXXX<b>IXXX</b>`, "80x20 |0:@20XXXXXX |10:@50XXX"},
+		{"60px", "text-align:center", `XXX <S>IXXX</>`, "60x20 |0:@2XXX |10:@15XXX"},
+		{"60px", "text-align:right", `XXXX<n> </>IXXX`, "60x20 |0:@0XXXX |10:@30XXX"},
+		{"60px", "direction:rtl", `XXX <S>IXXX</>`, "60x20 |0:@10XXX |10:@30XXX"},
+		{"60px", "text-align:right;word-break:break-all", `XXXXX<b>IXXX</b>`, "60x20 |0:@0XXXXX |10:@30XXX"},
+		{"60px", "text-align:right", `Y<span>IX</>YYXXXXXXXX`, "60x20 |0:@50Y |10:@0XYYXXXXXXXX"},
+		{"90px", "", `XXXXXX <S>XX YY<E>I I</></>`, "90x20 |0:@0XXXXXX |10:@6XX@36YY"},
+		{"90px", "", `XXXXXX <S>XX YY<E>I I</></>Z`, "90x30 |0:@0XXXXXX |10:@6XX@36YY |20:@0Z"},
+		{"90px", "", `XXXXXX <m>XX YY<E>I I</></>`, "90x20 |0:@0XXXXXX |10:@5XX@35YY"},
+		{"90px", "", `XXXXXX <S>XX YY<E>III</></>`, "90x30 |0:@0XXXXXX |10:@6XX |20:@0YY"},
+	})
+}
+
+// TestTextIndentWiderThanTheRoom indents a line beside floats by more than the room
+// they leave: position_ starts at the indent, so the line overflows from the
+// start (core/layout/inline/line_breaker.cc:879 @ a9f50e52, :883 @ feb46ee8).
+func TestTextIndentWiderThanTheRoom(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "text-indent:15px", `<LR><br>X`, "40x30 |20:@0X"},
+		{"40px", "text-indent:15px", `<LR><n><br></>X`, "40x30 |20:@0X"},
+		{"40px", "text-indent:15px", `<LR><br><F3><m> X </>XXX XX YY`, "40x85 |45:@5X |55:@0XXX |65:@0XX |75:@0YY"},
+		{"40px", "text-indent:5px", `<LR><br>X`, "40x20 |10:@0X"},
+		{"20px", "text-indent:15px", `<LR><br>X`, "20x55 |45:@0X"},
+		{"20px", "text-indent:15px", `<LR><B> <n><br></></>X`, "20x45 |35:@0X"},
+		{"20px", "text-indent:15px", `<LR><B><n><br></></>X`, "20x55 |45:@0X"},
+		{"40px", "text-indent:15px", `<LR><B> <n>X</></>X`, "40x35 |25:@0X@14X"},
+		{"40px", "text-indent:15px", `<LR><n>X</>X`, "40x35 |25:@15XX"},
+		{"30px", "text-indent:15px", `<LD><PW> X</>`, "30x20 |10:@20X"},
+		{"30px", "text-indent:15px", `<LD><PW> <br>X</>`, "30x30 |20:@0X"},
+		{"30px", "text-indent:15px", `<LD> <S><PW><C> X</> X</>`, "30x30 |10:@20X |20:@10X"},
+		{"60px", "text-indent:15px", `<LR><FL><PW>  X</>`, "60x20 |10:@0X"},
+		{"60px", "text-indent:15px", `<LR><FL><PW>  <E>X  </>XX</> XX YYXX`, "60x50 |10:@0X |20:@0XX |30:@0XX |40:@0YYXX"},
+		{"20px", "text-indent:15px", `<LD><PW> XX YYX  </>XXX`, "20x45 |15:@0XX |25:@0YYX |35:@0XXX"},
+		{"30px", "text-indent:15px", `<LD>IX`, "30x35 |25:@0X"},
+	})
+}
+
+// TestOverflowBesideFloats has lines that do not fit beside floats, through empty tags,
+// preserved spaces and negative margins, and move below them or stay
+// (HandleText and HandleOverflow, core/layout/inline/line_breaker.cc:1355-1372
+// and :4069-4295 @ a9f50e52, :1391-1408 and :4138-4364 @ feb46ee8).
+func TestOverflowBesideFloats(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "white-space:pre-wrap", `<R2><span style="margin:0 25px"></> X`, "40x20 |10:@0X"},
+		{"40px", "white-space:pre-wrap", `<R2><span style="margin:0 25px"></>  X`, "40x20 |10:@0X"},
+		{"40px", "white-space:pre-wrap", `<R2><span style="margin:0 25px"><F3></>  X`, "40x20 |10:@0X"},
+		{"40px", "white-space:pre-wrap", `<R2><span style="margin:0 25px"></> `, "40x10"},
+		{"40px", "white-space:pre-wrap", `<R2><span style="margin:0 15px"></> X`, "40x20 |10:@0X"},
+		{"30px", "white-space:pre-wrap", `<LR><m><F3></> X`, "30x20 |10:@0X"},
+		{"30px", "white-space:pre-wrap", `<LR><m> X</>`, "30x35 |25:@0X"},
+		{"45px", "white-space:break-spaces", `<C><M-8>XXX </> `, "45x25 |15:@0XXX"},
+		{"45px", "white-space:break-spaces", `<C><M-8>XXX </>X`, "45x25 |15:@0XXX@32X"},
+		{"45px", "white-space:break-spaces", `<C><M-8>XXX </> X`, "45x35 |15:@0XXX |25:@0X"},
+		{"max-content", "white-space:break-spaces", `<L1><M-8>XX</>`, "22x20 |10:@0XX"},
+		{"max-content", "white-space:break-spaces", `<L1>YX <M-8>XX YY </>`, "92x20 |0:@10YX@40XX |10:@0YY"},
+		{"max-content", "", `<LR><M-8></>`, "30x10"},
+		{"73px", "", `<RD><M-8></><FL>X<F3>XXX`, "73x22 |12:@0XXXX"},
+		{"73px", "", `<RD><S></><FL>X<F3>XXX`, "73x22 |12:@0XXXX"},
+		{"53px", "", `<RD><M-8></>X<F3>XXX`, "53x22 |12:@0XXXX"},
+		{"73px", "", `<RD><FL>X<F3>XXX`, "73x22 |12:@0XXXX"},
+		{"45px", "", `<F3>X<S><M-8> </></>Y`, "45x20 |0:@0X |10:@0Y"},
+		{"45px", "", `<F3>X<S><M-8> </> Y</>X`, "45x30 |0:@0X |20:@0YX"},
+		{"45px", "", `<F3>X<S><M-8> </></>YYYYY`, "45x30 |0:@0X |20:@0YYYYY"},
+		{"45px", "", `<F3>X<S> </>Y`, "45x30 |20:@0X@26Y"},
+		{"45px", "", `<F3>XX<M-8> </>Y`, "45x30 |20:@0XX@22Y"},
+		{"45px", "white-space:break-spaces", `<R2>X<M-8>X </>`, "45x35 |25:@0XX"},
+		{"45px", "white-space:break-spaces", `<R2>X<M-8>X<b> </b></>`, "45x10 |0:@0XX"},
+		{"45px", "white-space:break-spaces", `<R2>XX<M-8> </>`, "45x10 |0:@0XX"},
+		{"45px", "white-space:break-spaces", `<R2>XX<M-8> </>Y`, "45x20 |0:@0XX |10:@0Y"},
+		{"45px", "white-space:break-spaces", `<R2>XX<M-8>  </>Y`, "45x35 |25:@0XX@32Y"},
 	})
 }
 
