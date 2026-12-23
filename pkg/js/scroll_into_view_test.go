@@ -253,6 +253,9 @@ func TestScrollIntoViewFromFrame(t *testing.T) {
 	}
 }
 
+// onePixelImage is the URL of an image to stretch.
+const onePixelImage = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
+
 // focus() scrolls the element it focuses into view: centered when it is out of
 // view, not at all when it is in view, only vertically when it sticks out
 // sideways (Element::UpdateSelectionOnFocus, core/dom/element.cc:8559 @
@@ -307,7 +310,7 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			near(focusAt(t, 1), 2710, "before the second text");
 			near(focusAt(t, 2), 3710, "before an empty block");
 			near(focusAt(t.children[2], 0), 3710, "in an empty block");
-			near(focusAt(t.children[3], 1), 4750, "after an image");
+			near(focusAt(t.children[3], 1), 4709, "after an image");
 			t.lastChild.remove(); t.lastChild.remove();
 			near(focusAt(t, 2), 2710, "at the end");`},
 		{"caret before a line break", betweenFillers(`<div id="target" contenteditable style="line-height: 1000px">a<br>b</div>`), `
@@ -320,7 +323,7 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			near(focusAt(id("target").lastChild, 1), 3200, "offset");`},
 		// The place in the text is kept across what layout leaves out of its
 		// boxes: a line's trailing space, a line break, a soft hyphen.
-		{"caret below wrapped lines", betweenFillers(`<div id="target" contenteditable style="width: 1em; font-size: 20px; line-height: 20px">` + strings.Repeat("aaaa ", 150) + `</div>`), `
+		{"caret below wrapped lines", betweenFillers(`<div id="target" contenteditable style="width: 1em; overflow-wrap: normal; font-size: 20px; line-height: 20px">` + strings.Repeat("aaaa ", 150) + `</div>`), `
 			near(focusAt(id("target").firstChild, 5 * 74 + 1), 2000 + 74 * 20 - 290, "offset");`},
 		{"caret below preserved line breaks", betweenFillers(`<pre id="target" contenteditable style="margin: 0; line-height: 20px">` + strings.Repeat(" a\n", 100) + strings.Repeat("\n", 100) + `a</pre>`), `
 			var t = id("target").firstChild;
@@ -337,20 +340,48 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			var lines = id("target").offsetHeight / 20, perLine = 6 / lines;
 			near(focusAt(id("target").firstChild, perLine), 1730, "second line");
 			near(focusAt(id("target").firstChild, 6), 2000 + (lines - 1) * 20 - 290, "end");`},
-		// A range is revealed as a whole, not its start.
+		// A range is revealed as a whole, not its start: what of it the boxes
+		// around it do not clip, and nothing when that is nothing.
 		{"selected range", betweenFillers(`<style>p { margin: 0; height: 1000px; line-height: 20px }</style>
-<div id="target" contenteditable><p>abc</p><p>def</p><p style="line-height: 0"><img src="x.png" style="width: 10px; height: 100px"></p></div>`), `
+<div id="target" contenteditable><p>abc</p><p>def</p><p style="line-height: 0"><img src="` + onePixelImage + `" style="width: 10px; height: 100px"></p></div>`), `
 			var t = id("target"), p = t.children;
 			near(focusWith(p[0].firstChild, 1, p[1].firstChild, 2), 2210, "two texts");
 			near(focusWith(t, 0, t, 2), 2210, "two blocks");
 			near(focusWith(p[1].firstChild, 0, p[1].firstChild, 2), 2710, "the second text");
 			near(focusWith(t, 1, t, 3), 3250, "a text and an image");
-			near(focusWith(p[0].firstChild, 3, p[1].firstChild, 0), 1710, "no character");`},
+			near(focusWith(p[0].firstChild, 3, p[1].firstChild, 0), 0, "no character");`},
 		{"selected range sideways", `<div id="target" contenteditable style="width: 100px; height: 30px; overflow: hidden; white-space: nowrap; font-size: 20px">` + strings.Repeat("W", 60) + `</div>
 <div id="wide" style="position: absolute; font-size: 20px">WWWWWWWWWW</div>`, `
 			var text = id("target").firstChild, ten = id("wide").offsetWidth;
-			focusWith(text, 20, text, 22);
-			near(id("target").scrollLeft, 2.1 * ten - 50, "offset", 2);`},
+			focusWith(text, 20, text, 22); check(id("target").scrollLeft, 0, "a range out of view");
+			focusWith(text, 3, text, 22); check(id("target").scrollLeft, 0, "a range partly in view");
+			focusAt(text, 20); near(id("target").scrollLeft, 2 * ten - 50, "a caret", 2);`},
+		// The caret beside a box in a line is at the bottom of the line.
+		{"caret before an image and a text", betweenFillers(`<div id="target" contenteditable style="line-height: 20px"><p style="margin: 0"><img src="` + onePixelImage + `" style="display: block; height: 2000px">text</p></div>`), `
+			near(focusAt(id("target"), 0), 1709, "offset");`},
+		{"caret before an image in the first of many lines", betweenFillers(`<div id="target" contenteditable style="line-height: 20px"><p style="margin: 0"><img src="` + onePixelImage + `" style="height: 100px; vertical-align: top"><br>` + strings.Repeat("a<br>", 100) + `</p></div>`), `
+			near(focusAt(id("target"), 0), 1750, "offset");`},
+		{"caret after the last line breaks", betweenFillers(`<pre id="target" contenteditable style="margin: 0; line-height: 20px">a` + strings.Repeat("\n", 100) + `</pre>`), `
+			near(focusAt(id("target"), 0), 1710, "before the text");
+			near(focusAt(id("target"), 1), 3690, "after the text");
+			near(focusAt(id("target").firstChild, 100), 3690, "before the last break");
+			near(focusAt(id("target").firstChild, 101), 3690, "at the end of the text");`},
+		{"caret after the last line breaks of a textarea", betweenFillers(`<textarea id="target" style="display: block; margin: 0; border: 0; padding: 0; height: 3000px; line-height: 20px"></textarea>`), `
+			id("target").value = "a" + "\n".repeat(100);
+			id("target").focus(); near(window.scrollY, 3710, "offset");`},
+		// A text control has its own selection, whatever the page's is.
+		{"page selected around a textarea", betweenFillers(`<textarea id="target" style="display: block; margin: 0; border: 0; padding: 0; height: 3000px; line-height: 20px">` + strings.Repeat("a\n", 100) + `</textarea>`), `
+			getSelection().selectAllChildren(document.body);
+			id("target").focus(); near(window.scrollY, 1710, "offset");`},
+		{"empty vertical-rl element", `<div id="target" contenteditable style="writing-mode: vertical-rl; width: 3000px; height: 100px; line-height: 20px"></div>`, `
+			id("target").focus(); check(offsets(), "2200,0", "offset");`},
+		{"caret after a tall image in vertical-rl", `<div id="target" contenteditable style="writing-mode: vertical-rl; width: 100px; height: 3000px"><img src="` + onePixelImage + `" style="width: 20px; height: 2000px"></div>`, `
+			near(focusAt(id("target"), 1), 1700, "offset");`},
+		{"caret beside a tall image in sideways-lr", `<div id="target" contenteditable style="writing-mode: sideways-lr; width: 100px; height: 3000px"><img src="` + onePixelImage + `" style="width: 20px; height: 2000px"></div>`, `
+			near(focusAt(id("target"), 0), 2400, "before"); near(focusAt(id("target"), 1), 701, "after");`},
+		{"caret in a blank line of a later column", betweenFillers(`<div style="columns: 2; column-fill: auto; height: 1000px"><pre id="target" contenteditable style="margin: 0; line-height: 20px">` + strings.Repeat("a\n", 50) + strings.Repeat("\n", 40) + `</pre></div>`), `
+			near(focusAt(id("target").firstChild, 105), 1810, "sixth line of the column");
+			near(focusAt(id("target").firstChild, 130), 2310, "thirty-first line of the column");`},
 		{"object showing its fallback", betweenFillers(`<object id="target" tabindex="0" style="display: block; height: 100px">fallback</object>`), centered},
 		{"object showing an image", betweenFillers(`<object id="target" tabindex="0" data="x.png" style="display: block; height: 100px"></object>`), centered},
 		{"embed showing an image", betweenFillers(`<embed id="target" tabindex="0" src="x.png" style="display: block; height: 100px">`), centered},
@@ -363,4 +394,60 @@ func TestFocusScrollsIntoView(t *testing.T) {
 		{"editable element, preventScroll", betweenFillers(`<div id="target" contenteditable style="height: 30px"></div>`), `
 			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");`},
 	})
+}
+
+// Where the caret is, for each kind of content beside it, writing mode and
+// column. The caret before, inside and after the content is centered in the
+// view; want has its middle for each, from the top left corner of the block's
+// content box. In the second column all of it is further along the line, by
+// the column's size. All values are Chrome 159's, in both columns.
+func TestFocusRevealsCaretPlace(t *testing.T) {
+	contents := []struct{ name, html, places string }{
+		{"text", `aaaa`, `[t.firstChild, 0], [t.firstChild, 2], [t.firstChild, 4]`},
+		{"image", `<img src="` + onePixelImage + `" style="width: 100px; height: 60px">`,
+			`[t, 0], [t.firstChild, 0], [t, 1]`},
+		{"br", `aa<br>aa`, `[t, 1], [t.childNodes[1], 0], [t, 2]`},
+		{"empty block", `<div>aa</div><div style="block-size: 40px"></div><div>aa</div>`, `[t, 1], [t.childNodes[1], 0], [t, 2]`},
+		// The parser drops the first line break of a <pre>.
+		{"breaks at the start", "\n\n\naa", `[t.firstChild, 0], [t.firstChild, 1], [t.firstChild, 2]`},
+		{"breaks at the end", "aa\n\n", `[t.firstChild, 2], [t.firstChild, 3], [t.firstChild, 4]`},
+	}
+	var cases []scrollIntoViewCase
+	for _, mode := range []struct {
+		name         string
+		secondColumn string    // how much further on the second column is
+		want         [6]string // for each of contents, three places
+	}{
+		{"horizontal-tb", "[200, 0]", [6]string{
+			"[1,20], [41,20], [81,20]", "[1,37], [1,37], [100,37]", "[41,20], [41,20], [1,60]",
+			"[1,60], [1,60], [1,100]", "[1,20], [1,60], [1,100]", "[41,20], [1,60], [1,60]"}},
+		{"vertical-rl", "[0, 200]", [6]string{
+			"[180,1], [180,41], [180,81]", "[150,1], [150,1], [150,60]", "[180,41], [180,41], [140,1]",
+			"[140,1], [140,1], [100,1]", "[180,1], [140,1], [100,1]", "[180,41], [140,1], [140,1]"}},
+		{"vertical-lr", "[0, 200]", [6]string{
+			"[20,1], [20,41], [20,81]", "[50,1], [50,1], [50,60]", "[20,41], [20,41], [60,1]",
+			"[60,1], [60,1], [100,1]", "[20,1], [60,1], [100,1]", "[20,41], [60,1], [60,1]"}},
+		{"sideways-lr", "[0, -200]", [6]string{
+			"[20,400], [20,361], [20,321]", "[57,400], [57,400], [57,341]", "[20,361], [20,361], [60,400]",
+			"[60,400], [60,400], [100,400]", "[20,400], [60,400], [100,400]", "[20,361], [60,400], [60,400]"}},
+	} {
+		for _, column := range []struct{ name, style, lead, shift string }{
+			{"one column", "", "", "[0, 0]"},
+			{"second column", "columns: 2; column-gap: 0; column-fill: auto", `<div style="block-size: 200px"></div>`, mode.secondColumn},
+		} {
+			for i, content := range contents {
+				cases = append(cases, scrollIntoViewCase{mode.name + "/" + column.name + "/" + content.name,
+					`<div style="width: 4000px; height: 4000px"></div>
+<div style="position: absolute; left: 1000px; top: 1000px; inline-size: 400px; block-size: 200px; writing-mode: ` + mode.name + `; ` + column.style + `">` + column.lead +
+						`<pre id="target" contenteditable style="margin: 0; font: 20px/40px Ahem">` + content.html + `</pre></div>`, `
+			var t = id("target"), want = [` + mode.want[i] + `], shift = ` + column.shift + `;
+			[` + content.places + `].forEach(function(place, i) {
+				var y = focusAt(place[0], place[1]);
+				near(window.scrollX + 400, 1000 + want[i][0] + shift[0], "place " + i + ", x");
+				near(y + 300, 1000 + want[i][1] + shift[1], "place " + i + ", y");
+			});`})
+			}
+		}
+	}
+	runScrollIntoViewCases(t, cases)
 }
