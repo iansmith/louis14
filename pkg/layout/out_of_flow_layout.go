@@ -420,8 +420,8 @@ type OffsetInfo struct {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the IMCB math of
 // absolute_utils.cc: build an Inset-Modified Containing Block (IMCB) from
 // the resolved insets + static position + alignment; lay out the child with
-// an available-size derived from that IMCB when both insets are specified
-// and the size is auto; then resolve margins and final insets via
+// an available size derived from that IMCB, fixed to it where the auto
+// behavior stretches an auto size; then resolve margins and final insets via
 // ComputeMargins / ComputeInsets. ok is false for a candidate without style.
 //
 // The IMCB math runs in CB-padding-box coordinates. Static positions from
@@ -530,31 +530,15 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		SetInlineAutoBehavior(inlineAuto).
 		SetBlockAutoBehavior(blockAuto)
 
-	// A stretched auto size is fixed here to the IMCB minus the non-auto
-	// margins (auto margins are zero for this step, CSS 2.1 §10.3.7). A
-	// replaced box is left to ComputeReplacedSize, which reads the auto
-	// behaviors and also applies min/max and the natural ratio.
-	useFixedInline := !replaced && inlineAuto != AutoSizeBehaviorFitContent &&
-		isAutoSizeInDirection(childStyle, wdm, true)
-	useFixedBlock := !replaced && blockAuto != AutoSizeBehaviorFitContent && cbBlock != Indefinite &&
-		isAutoSizeInDirection(childStyle, wdm, false)
-
-	// An implicit stretch gives way to an aspect-ratio, in the box's own
-	// axes: its block size always (CanComputeBlockSizeWithoutLayout,
-	// absolute_utils.cc:427-453), its inline size when may_apply_aspect_ratio
-	// holds (ComputeOofInlineDimensions, :619-753 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if (useFixedInline || useFixedBlock) && boxAspectRatio(p.ctx, child, childStyle).IsSet {
-		own := csb.Build() // the behaviors in the box's own axes
-		blockVal, _ := childStyle.Get(logicalBlockSizeProperty(childWDM))
-		yieldInline := mayTransferAspectRatioToInline(blockVal, own)
-		yieldBlock := own.BlockAutoBehavior == AutoSizeBehaviorStretchImplicit
-		if !parallel {
-			yieldInline, yieldBlock = yieldBlock, yieldInline
-		}
-		useFixedInline = useFixedInline && !yieldInline
-		useFixedBlock = useFixedBlock && !yieldBlock
-	}
+	// A stretched auto size is the IMCB minus the non-auto margins (auto
+	// margins are zero for this step, CSS 2.1 §10.3.7), and is fixed to it
+	// unless an aspect-ratio decides it instead. A replaced box is left to
+	// ComputeReplacedSize, which reads the auto behaviors and also applies
+	// min/max and the natural ratio.
+	useFixedInline := !replaced &&
+		oofSizeStretches(childStyle, wdm, true, inlineAuto)
+	useFixedBlock := !replaced && cbBlock != Indefinite &&
+		oofSizeStretches(childStyle, wdm, false, blockAuto)
 
 	if useFixedInline {
 		mStart := childMargins.InlineStart
@@ -586,6 +570,44 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 			contentBlock = 0
 		}
 		availBlock = contentBlock + childBPBlock
+	}
+
+	var ratio css.AspectRatio
+	if useFixedInline || useFixedBlock {
+		ratio = boxAspectRatio(p.ctx, child, childStyle)
+	}
+	if ratio.IsSet {
+		// The ratio rules run in the box's own axes.
+		own := csb.Build()
+		fixInline, fixBlock := &useFixedInline, &useFixedBlock
+		ownAvailInline, ownAvailBlock := &availInline, &availBlock
+		if !parallel {
+			fixInline, fixBlock = fixBlock, fixInline
+			ownAvailInline, ownAvailBlock = ownAvailBlock, ownAvailInline
+		}
+		// A stretched inline size gives way when may_apply_aspect_ratio
+		// holds, or to a size keyword (ComputeOofInlineDimensions,
+		// absolute_utils.cc:619-753 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if mayTransferAspectRatioToInline(logicalBlockSizeValue(childStyle, childWDM), own) ||
+			hasSizeKeyword(childStyle, logicalInlineSizeProperty(childWDM)) {
+			*fixInline = false
+			// The content-based inline size of a ratio box is the one its
+			// stretched block size transfers, within the block size's min and
+			// max; the box applies its inline min and max to a fixed size.
+			if *fixBlock && isAutoSizeInDirection(childStyle, childWDM, true) {
+				block := clampDefiniteBorderBoxBlock(childStyle, childWDM, own, childGeom, *ownAvailBlock)
+				*ownAvailInline = InlineSizeFromAspectRatio(childGeom.BorderBoxPadding(),
+					logicalAspectRatio(ratio.Width, ratio.Height, childWDM),
+					boxSizingForAspectRatio(childStyle), block)
+				*fixInline = true
+			}
+		}
+		// An implicitly stretched block size is left to the ratio too
+		// (CanComputeBlockSizeWithoutLayout, :427-453).
+		if own.BlockAutoBehavior == AutoSizeBehaviorStretchImplicit {
+			*fixBlock = false
+		}
 	}
 
 	csb.SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: availBlock})
@@ -717,6 +739,31 @@ func isNonStretchableDisplay(style *css.Style) bool {
 	return isTableDisplay(style.GetDisplay())
 }
 
+// hasSizeKeyword reports whether the size property names a content-based
+// size, which an auto size behaviour never stretches.
+func hasSizeKeyword(style *css.Style, prop string) bool {
+	val, _ := style.Get(prop)
+	return IsIntrinsicKeyword(val) || css.IsFitContentFunction(val)
+}
+
+// oofSizeStretches reports whether the size in one of the containing
+// block's axes (inline or block) fills the inset-modified containing
+// block: an auto size under a stretching auto size behaviour.
+func oofSizeStretches(style *css.Style, cbWDM WritingDirectionMode, inline bool, behavior AutoSizeBehavior) bool {
+	return behavior != AutoSizeBehaviorFitContent &&
+		isAutoSizeInDirection(style, cbWDM, inline) &&
+		!hasSizeKeyword(style, logicalSizeProperty(cbWDM, inline))
+}
+
+// logicalSizeProperty is the physical property that is the size in wdm's
+// inline or block axis.
+func logicalSizeProperty(wdm WritingDirectionMode, inline bool) string {
+	if inline {
+		return logicalInlineSizeProperty(wdm)
+	}
+	return logicalBlockSizeProperty(wdm)
+}
+
 // isAutoSizeInDirection checks if the child element has auto size in the
 // given direction of the containing block's writing mode.
 // If inline is true, checks the CB's inline axis; otherwise the block axis.
@@ -725,15 +772,7 @@ func isAutoSizeInDirection(childStyle interface {
 	GetLength(string) (float64, bool)
 	GetPercentage(string) (float64, bool)
 }, cbWDM WritingDirectionMode, inline bool) bool {
-	// Determine the physical CSS property that controls this axis.
-	var prop string
-	if inline {
-		// CB's inline axis: width in HTB, height in vertical.
-		prop = logicalInlineSizeProperty(cbWDM)
-	} else {
-		// CB's block axis: height in HTB, width in vertical.
-		prop = logicalBlockSizeProperty(cbWDM)
-	}
+	prop := logicalSizeProperty(cbWDM, inline)
 
 	if _, ok := childStyle.GetLength(prop); ok {
 		return false
