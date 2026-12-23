@@ -306,8 +306,8 @@ func TestOverflowBeforeRubyColumn(t *testing.T) {
 }
 
 // TestOverflowAfterEmptyRubyColumn checks that text that does not wrap stays on
-// the line of the empty ruby column before it: a base without text has nothing
-// to break after (CanBreakAfterRubyColumn, core/layout/inline/
+// the line of the empty ruby column before it, and that text that wraps takes
+// the column to its line (CanBreakAfterRubyColumn, core/layout/inline/
 // line_breaker.cc:3640-3665 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :3697-3722 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
 func TestOverflowAfterEmptyRubyColumn(t *testing.T) {
@@ -315,6 +315,8 @@ func TestOverflowAfterEmptyRubyColumn(t *testing.T) {
 	checkLinePositions(t, []linePositionCase{
 		{"45px", nowrap, `<ruby><rt></rt></ruby>YYYYY ZZ`, "45x10 |0:@0YYYYY@60ZZ"},
 		{"45px", nowrap, `<br><ruby><rt></rt></ruby><b>YYYYY</b>`, "45x20 |10:@0YYYYY"},
+		{"30px", "", `AA <ruby><rt></rt></ruby>XXXX`, "30x20 |0:@0AA |10:@0XXXX"},
+		{"30px", "", `<ruby>A<rt></rt></ruby> <ruby><rt></rt></ruby>XXXX`, "30x20 |0:@0A |10:@0XXXX"},
 	})
 }
 
@@ -578,6 +580,8 @@ func TestRubyColumnAtJustifiedLineEnd(t *testing.T) {
 		{"100px", preWrap + "justify", `X Y <ruby>XX <rt></rt></ruby>ZZZZZZ`, "100x20 |0:@0X@60Y@80XX |10:@0ZZZZZZ"},
 		{"100px", preWrap + "justify", `X Y XX <ruby>X<rt></rt></ruby> <b>ZZZZZZ</b>`, "100x20 |0:@0X@35Y@70XX@100X |10:@0ZZZZZZ"},
 		{"100px", preWrap + "justify", `<ruby>XX<rt></rt></ruby> ZZZZZZZZ`, "100x20 |0:@0XX |10:@0ZZZZZZZZ"},
+		{"100px", preWrap + "justify", `<ruby>AAAAAAAA <rt></rt>XX B<rt></rt></ruby> ZZZZZZZZ`, "100x30 |0:@0AAAAAAAA |10:@0XX@30B |20:@0ZZZZZZZZ"},
+		{"100px", "text-align:justify", `<ruby>AAAAAAAA <rt></rt>XX B&#x3000;<rt></rt></ruby>ZZZZZZZZ`, "100x30 |0:@0AAAAAAAA |10:@0XX@30B |20:@0ZZZZZZZZ"},
 		{"100px", preWrap + "right", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@50X@70Y@90XX |10:@40ZZZZZZ"},
 		{"100px", preWrap + "center", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@25X@45Y@65XX |10:@20ZZZZZZ"},
 		{"100px", "text-align:right", `X Y <ruby>XXI<rt></rt></ruby>ZZZZZZ`, "100x20 |0:@40X@60Y@80XX |10:@40ZZZZZZ"},
@@ -601,6 +605,19 @@ func TestJustifiedRubyBase(t *testing.T) {
 		{"113px", justify + rtl, `X <ruby><b>XX</b> B<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@31XX@72B@103Y |10:@33ZZZZZZZZ"},
 		{"113px", justify + rtl, `X <ruby>XXIB<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@28XX@75B@103Y |10:@33ZZZZZZZZ"},
 		{"113px", justify + rtl, `X <ruby>XXI<rt></rt></ruby> Y ZZZZZZZZ`, "113x20 |0:@0X@73XX@103Y |10:@33ZZZZZZZZ"},
+	})
+}
+
+// TestJustifiedTabBeforeSpace checks that what hangs at the end of a line is
+// its last space, and nothing of the tab before that
+// (LineInfo::ComputeTrailingSpaceWidth, core/layout/inline/line_info.cc:291-416
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestJustifiedTabBeforeSpace(t *testing.T) {
+	const style = "white-space:pre-wrap;text-align:justify"
+	checkLinePositions(t, []linePositionCase{
+		{"100px", style, `XXX&#9;B <b>CC</b>`, "100x20 |0:@0XXX@90B |10:@0CC"},
+		{"300px", style, `XXX&#9;B <b>ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ</b>`, "300x20 |0:@0XXX@290B |10:@0ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ"},
 	})
 }
 
