@@ -873,7 +873,12 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 				if isFirstLine && bla.node.FirstLineStyle != nil {
 					lineStyle = mergeFirstLineStyle(bla.style, bla.node.FirstLineStyle, fonts)
 				}
-				ascent, descent, _ := computeLineMetricsEx(&line, wdm, fonts, wdm.UsesCentralBaselineWithStyle(bla.style), lineStyle, itemsData.TextContent, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+				centralBaseline := wdm.UsesCentralBaselineWithStyle(bla.style)
+				ascent, descent, baselineShifts := computeLineMetricsEx(&line, wdm, fonts, centralBaseline, lineStyle, itemsData.TextContent, openInlineStack, bla.containerBuilder.ChildAvailableSize().InlineSize)
+				// "Also include the ruby annotations so that they don't
+				// intersect with any floats" (:1399-1420 @ a9f50e52,
+				// :1412-1433 @ feb46ee8).
+				growLineForAnnotations(&line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &ascent, &descent)
 				if layoutunit.FromFloat64Round(ascent+descent).Float64() > layoutunit.FromFloat64Round(current.blockEnd-current.blockStart).Float64() {
 					if o, ok := next(); ok {
 						retry(o)
@@ -2404,72 +2409,9 @@ func createLineBoxEx(
 		lineStyle = mergeFirstLineStyle(parentStyle, firstLineStyle, fonts)
 	}
 	maxAscent, maxDescent, baselineShifts := computeLineMetricsEx(line, wdm, fonts, centralBaseline, lineStyle, itemsData.TextContent, enteringSpanStack, relativeAvailableSize.InlineSize)
-	// The line box before annotations grow it: Blink's line_box_metrics,
-	// which ruby lines are placed against and the atomic inlines of a ruby
-	// base are aligned in (see rubyLineBoxMetrics).
-	rubyLineBox := rubyLineBoxMetrics{ascent: maxAscent, descent: maxDescent}
 	var lineOOFCandidates []OutOfFlowCandidate
 
-	// Grow the line to hold its ruby annotations: the over ones are stacked
-	// on the line-over side of the base, level by level, and the
-	// `ruby-position: under` ones on the line-under side
-	// (blink::InlineLayoutAlgorithm::CreateLine, core/layout/inline/
-	// inline_layout_algorithm.cc:409-435 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-	//
-	//	RubyBlockPositionCalculator calculator;
-	//	calculator.GroupLines(column_list)
-	//	    .PlaceLines(*line_box, line_box_metrics)
-	//	    .AddLinesTo(*line_container);
-	//	annotation_metrics = calculator.AnnotationMetrics();
-	//
-	// The columns are those of line.Results, not line.RubyColumns: the line
-	// breaker's rewinds (LineBreaker.rewind) shorten line.Results without
-	// trimming line.RubyColumns, so a column that has moved to the next line
-	// would otherwise still grow this one.
-	var rbpc RubyBlockPositionCalculator
-	if len(line.RubyColumns) > 0 {
-		builder := logicalRubyColumnBuilder{
-			lineBoxMetrics:  rubyLineBox,
-			wdm:             wdm,
-			fonts:           fonts,
-			centralBaseline: centralBaseline,
-			textContent:     itemsData.TextContent,
-		}
-		columnList, unannotated := builder.build(line, baselineShifts)
-		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, rubyLineBox.lineRelative(wdm)).AnnotationMetrics()
-		// Where each column's annotations end, for the text-emphasis marks
-		// on its base (`calculator.UpdateColumnLayoutAnnotationMetrics(
-		// column_list)`, inline_layout_algorithm.cc:418-420, same SHA).
-		rbpc.UpdateColumnLayoutAnnotationMetrics(columnList)
-
-		// Mirror Blink's `ComputeAnnotationOverflow` at
-		// `core/layout/inline/ruby_utils.cc:748-810 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
-		// occupy existing half-leading first; the line grows only
-		// by the amount they overflow the side they are on.
-		// Under tall line-heights, the annotation fits inside the
-		// natural leading and the line does not grow at all.
-		//
-		// annoAsc is measured from the baseline: the em height of the
-		// base items of the line's first-level over ruby columns plus
-		// the ruby lines above it (PlaceLines). If it exceeds the
-		// line-over side, grow that side by the deficit (growLineSides:
-		// maxAscent, or maxDescent in vertical-lr). annoDesc is the same
-		// on the line-under side, where Blink carries the deficit to the
-		// next line or the end of the block as the line's block-end
-		// annotation overflow (InlineLayoutAlgorithm::
-		// SetAnnotationOverflow, inline_layout_algorithm.cc:981-1016,
-		// same SHA); louis14 grows the line box on both sides.
-		growLineSides(annoAsc, annoDesc, wdm, &maxAscent, &maxDescent)
-	}
-
-	// CSS Text Decor 3 §3.4: text-emphasis marks occupy block-axis space
-	// like ruby annotations — the line grows only by the amount the mark
-	// overflows the existing half-leading, the same rule as the ruby block
-	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
-	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc, itemsData.TextContent)
-	growLineSides(emphasisOver, emphasisUnder, wdm, &maxAscent, &maxDescent)
+	rbpc, rubyLineBox := growLineForAnnotations(line, wdm, fonts, centralBaseline, itemsData.TextContent, baselineShifts, &maxAscent, &maxDescent)
 
 	lineHeight := maxAscent + maxDescent
 	if lineHeight <= 0 && parentStyle == nil {
@@ -3385,6 +3327,79 @@ func leadingAscentDescent(fontSize float64, fontPath string, lineHeight float64,
 // a text fragment's left edge.
 func CentralBaselineUnderSide(height float64) float64 {
 	return math.Floor(height / 2)
+}
+
+// growLineForAnnotations grows a line's metrics (computeLineMetricsEx's) to
+// hold its ruby annotations and text-emphasis marks. The line's height is
+// then what Blink calls its total block size, with the overflow of the
+// annotations (LineInfo::ComputeTotalBlockSize, inline/line_info.cc:536-544 @
+// a9f50e52, :525-533 @ feb46ee8). It returns where the ruby lines are, and the
+// line box before it grew: Blink's line_box_metrics, which ruby lines are
+// placed against and the atomic inlines of a ruby base are aligned in (see
+// rubyLineBoxMetrics).
+func growLineForAnnotations(line *LineInfo, wdm WritingDirectionMode, fonts text.FontConfig, centralBaseline bool, textContent string, baselineShifts lineBaselineShifts, maxAscent, maxDescent *float64) (rbpc RubyBlockPositionCalculator, lineBox rubyLineBoxMetrics) {
+	lineBox = rubyLineBoxMetrics{ascent: *maxAscent, descent: *maxDescent}
+
+	// Grow the line to hold its ruby annotations: the over ones are stacked
+	// on the line-over side of the base, level by level, and the
+	// `ruby-position: under` ones on the line-under side
+	// (blink::InlineLayoutAlgorithm::CreateLine, core/layout/inline/
+	// inline_layout_algorithm.cc:409-435 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+	//
+	//	RubyBlockPositionCalculator calculator;
+	//	calculator.GroupLines(column_list)
+	//	    .PlaceLines(*line_box, line_box_metrics)
+	//	    .AddLinesTo(*line_container);
+	//	annotation_metrics = calculator.AnnotationMetrics();
+	//
+	// The columns are those of line.Results, not line.RubyColumns: the line
+	// breaker's rewinds (LineBreaker.rewind) shorten line.Results without
+	// trimming line.RubyColumns, so a column that has moved to the next line
+	// would otherwise still grow this one.
+	if len(line.RubyColumns) > 0 {
+		builder := logicalRubyColumnBuilder{
+			lineBoxMetrics:  lineBox,
+			wdm:             wdm,
+			fonts:           fonts,
+			centralBaseline: centralBaseline,
+			textContent:     textContent,
+		}
+		columnList, unannotated := builder.build(line, baselineShifts)
+		annoAsc, annoDesc := rbpc.GroupLines(columnList).PlaceLines(unannotated, lineBox.lineRelative(wdm)).AnnotationMetrics()
+		// Where each column's annotations end, for the text-emphasis marks
+		// on its base (`calculator.UpdateColumnLayoutAnnotationMetrics(
+		// column_list)`, inline_layout_algorithm.cc:418-420, same SHA).
+		rbpc.UpdateColumnLayoutAnnotationMetrics(columnList)
+
+		// Mirror Blink's `ComputeAnnotationOverflow` at
+		// `core/layout/inline/ruby_utils.cc:748-810 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b`: the annotations
+		// occupy existing half-leading first; the line grows only
+		// by the amount they overflow the side they are on.
+		// Under tall line-heights, the annotation fits inside the
+		// natural leading and the line does not grow at all.
+		//
+		// annoAsc is measured from the baseline: the em height of the
+		// base items of the line's first-level over ruby columns plus
+		// the ruby lines above it (PlaceLines). If it exceeds the
+		// line-over side, grow that side by the deficit (growLineSides:
+		// maxAscent, or maxDescent in vertical-lr). annoDesc is the same
+		// on the line-under side, where Blink carries the deficit to the
+		// next line or the end of the block as the line's block-end
+		// annotation overflow (InlineLayoutAlgorithm::
+		// SetAnnotationOverflow, inline_layout_algorithm.cc:981-1016,
+		// same SHA); louis14 grows the line box on both sides.
+		growLineSides(annoAsc, annoDesc, wdm, maxAscent, maxDescent)
+	}
+
+	// CSS Text Decor 3 §3.4: text-emphasis marks occupy block-axis space
+	// like ruby annotations — the line grows only by the amount the mark
+	// overflows the existing half-leading, the same rule as the ruby block
+	// above, on the side the marks are on — see emphasisMarkOutsetsFromLine.
+	emphasisOver, emphasisUnder := emphasisMarkOutsetsFromLine(line, wdm, fonts, centralBaseline, &rbpc, textContent)
+	growLineSides(emphasisOver, emphasisUnder, wdm, maxAscent, maxDescent)
+	return rbpc, lineBox
 }
 
 // growLineSides grows the line's metrics so that over fits between the
