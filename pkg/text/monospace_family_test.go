@@ -6,10 +6,9 @@ import (
 	"louis14/pkg/text/fontselection"
 )
 
-// The generic monospace family is Liberation Mono in each of its four faces,
-// its advance 0.6em as that of the font Chrome has for monospace on the
-// wpt.fyi Linux runners (LOU-1315). Courier New is bound to it there as a
-// metric-compatible replacement, and louis14 has no other face of Courier.
+// The generic monospace family, and Courier and Courier New with it, is
+// Liberation Mono in each of its four faces (LOU-1315; see
+// resolveBuiltinFamily).
 func TestMonospaceFamilyIsLiberationMono(t *testing.T) {
 	fc := DefaultFontConfig()
 	italic := slopeRequest(true)

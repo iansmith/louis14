@@ -160,12 +160,17 @@ func TestFontShapeSyriacWithoutDirectionRun(t *testing.T) {
 // A letter of a monospace text that the monospace font lacks is set in the
 // monospace fallback font, Liberation Mono, not in the proportional last
 // resort font: the fixed font of genericFontFamilySettings, whatever the
-// letter's script.
+// letter's script. The configured monospace font is one with Latin alone, and
+// the family is one with no face here, so that the text is set in it.
 func TestFontShapeMonospaceFallsBackToMonospace(t *testing.T) {
 	fc := DefaultFontConfig()
-	mono := fc.FontPathForFamilyWithSynthesis("monospace", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
+	fc.Monospace = bundled("AtkinsonHyperlegibleMono-Regular.otf")
+	mono := fc.FontPathForFamilyWithSynthesis("consolas", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
+	if mono != fc.Monospace {
+		t.Fatalf("test premise: the font of consolas is %q, want the monospace font", mono)
+	}
 	liberationMono := bundled("LiberationMono-Regular.ttf")
-	f := fc.NewFont("monospace", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
+	f := fc.NewFont("consolas", fontselection.NormalRequest, true, false, true, css.FontSynthesisStyleAuto)
 	for _, c := range []rune{'\u05E9', '\u03B1', '\u0436'} { // Hebrew shin, Greek alpha, Cyrillic zhe
 		if GlyphForCharacter(mono, 20, c) != 0 || GlyphForCharacter(liberationMono, 20, c) == 0 {
 			t.Fatalf("test premise: %U is in Liberation Mono and not in the monospace font", c)

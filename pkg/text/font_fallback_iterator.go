@@ -263,11 +263,9 @@ type scriptFontFamilies struct {
 var fallbackFonts = []scriptFontFamilies{
 	// The standard font is Chrome's default, Times New Roman, which the
 	// bundled Liberation Serif stands for. The fixed font is Liberation
-	// Mono: the "monospace" family is Atkinson Hyperlegible Mono here, the
-	// font a monospace text is in already, which has Latin alone;
-	// Liberation Mono is the monospace font fontconfig gives Chrome on the
-	// wpt.fyi runners for a Greek, Cyrillic or Hebrew character, at the
-	// same advance.
+	// Mono, the font of the "monospace" family here (resolveBuiltinFamily):
+	// a monospace text whose own font lacks a Greek, Cyrillic or Hebrew
+	// character has it from there, at the advance of monospace.
 	{
 		scripts:  []string{kScriptCommon},
 		standard: css.StandardFontFamily,

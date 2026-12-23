@@ -372,7 +372,7 @@ func TestFontFallbackListIsLazy(t *testing.T) {
 	if l.familyIndex != 1 || len(l.fontList) != 1 {
 		t.Errorf("after FontDataAt(0): familyIndex %d, %d fonts; want 1 and 1", l.familyIndex, len(l.fontList))
 	}
-	if d := l.FontDataAt(1); d == nil || d.faces[0].fontPath != bundled("AtkinsonHyperlegibleMono-Regular.otf") {
+	if d := l.FontDataAt(1); d == nil || d.faces[0].fontPath != bundled("LiberationMono-Regular.ttf") {
 		t.Fatalf("FontDataAt(1) = %+v, want the monospace font (the unknown family has none)", d)
 	}
 	if d := l.FontDataAt(2); d == nil || d.faces[0].fontPath != bundled("LiberationSerif-Regular.ttf") {
