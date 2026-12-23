@@ -456,7 +456,7 @@ func spanWith(property string) func(style, content string) string {
 // blue in its center.
 func checkBlueOnTop(t *testing.T, content string) {
 	t.Helper()
-	page := `<!DOCTYPE html><html><style>.first-line::first-line{opacity:.999}</style><body style="margin:0">` + content + `</body></html>`
+	page := `<!DOCTYPE html><html><style>.first-line::first-line{opacity:.999}.on-red::first-line{background:red}</style><body style="margin:0">` + content + `</body></html>`
 	checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
 }
 
@@ -576,6 +576,50 @@ func TestInlineListItemLayerPaintsInTreeOrder(t *testing.T) {
 func TestInlineListItemOnTransparentFirstLineHasNoLayer(t *testing.T) {
 	item := spanWith(inlineListItem)("background:red", atomic80("height:1px")+"<br>"+atomic80("background:red"))
 	checkBlueOnTop(t, `<div class="first-line">`+item+`</div>`+box80("margin-top:-80px", atomic80("background:blue")))
+}
+
+// TestInlineListItemEffectEndsWithTheItemInAColumn — a multicol column that
+// starts with a block in an inline list item is not in the item: the filter
+// does not apply to the content after the item.
+func TestInlineListItemEffectEndsWithTheItemInAColumn(t *testing.T) {
+	item := spanWith(inlineListItem + "filter:invert(1)")
+	checkBlueOnTop(t, box80("columns:2;column-gap:0;column-fill:auto;width:160px;margin-left:-80px",
+		item("", atomic80("")+box80("height:1px", ""))+atomic80("height:79px;background:blue")))
+}
+
+// TestInlineOnTransparentFirstLinePaintsUnderItsContent — the opacity of
+// ::first-line makes no layer of an inline on the line: the inline's background
+// stays under its content and above the background of ::first-line.
+func TestInlineOnTransparentFirstLinePaintsUnderItsContent(t *testing.T) {
+	for _, display := range []string{"", inlineListItem} {
+		inline := spanWith(display)
+		for _, tc := range []struct{ name, html string }{
+			{"background", `<div class="first-line">` + inline("background:red", atomic80("background:blue")) + `</div>`},
+			{"background, on two lines", `<div class="first-line" style="height:80px">` +
+				inline("background:red", atomic80("background:blue")+"<br>"+atomic80("height:1px")) + `</div>`},
+			{"background in a positioned box", box80("position:relative;background:red",
+				`<div class="first-line">`+inline("background:red", atomic80("background:blue"))+`</div>`)},
+			{"background over that of ::first-line", `<div class="first-line on-red">` +
+				inline("padding:0 80px 80px 0;background:blue", "") + `</div>`},
+			{"background and one of ::first-line", `<div class="first-line on-red">` +
+				inline("background:red", atomic80("background:blue")) + `</div>`},
+			{"background and an opacity of its own", `<div class="first-line on-red">` +
+				inline("opacity:1;background:red", atomic80("background:blue")) + `</div>`},
+		} {
+			t.Run(display+"/"+tc.name, func(t *testing.T) {
+				checkBlueOnTop(t, tc.html)
+			})
+		}
+	}
+}
+
+// TestPositionedBoxInInlineLayerOnTransparentFirstLine — an absolutely
+// positioned box in an inline with a filter gets the filter, though the
+// inline's text before it paints in the group of ::first-line.
+func TestPositionedBoxInInlineLayerOnTransparentFirstLine(t *testing.T) {
+	inline := spanWith("filter:invert(1)")
+	checkBlueOnTop(t, box80("position:relative", `<div class="first-line">`+
+		inline("", "x"+box80("position:absolute;top:0;left:0;background:yellow", ""))+`</div>`))
 }
 
 // TestMaskedInlineListItemShowsItsBlocks — the mask of an inline list item
