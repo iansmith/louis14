@@ -106,8 +106,24 @@ func newShapeResult(startIndex, numCharacters int, direction geometry.Direction)
 // reading order is, a glyph of the same cluster as the one before it is not,
 // and any other is if HarfBuzz says so.
 func (r *ShapeResultRun) computeGlyphPositions() (hasVerticalOffsets bool) {
-	// LOU-1303: not implemented yet.
-	return
+	hasVerticalOffsets = r.canvasRotation.isUpright()
+	total := 0.0
+	for i := range r.Glyphs {
+		g := &r.Glyphs[i]
+		before := i - 1
+		if r.RTL {
+			before = i + 1
+		}
+		if before < 0 || before >= len(r.Glyphs) {
+			g.unsafeToBreakBefore = false
+		} else if r.Glyphs[before].CharacterIndex == g.CharacterIndex {
+			g.unsafeToBreakBefore = true
+		}
+		total += g.Advance
+		hasVerticalOffsets = hasVerticalOffsets || g.OffsetY != 0
+	}
+	r.Width = max(0, total)
+	return hasVerticalOffsets
 }
 
 // insertRun adds run, whose glyphs are as the shaper returned them, keeping
@@ -115,13 +131,11 @@ func (r *ShapeResultRun) computeGlyphPositions() (hasVerticalOffsets bool) {
 // shape_result.cc:1770 and :1801 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (r *ShapeResult) insertRun(run ShapeResultRun) {
-	for _, g := range run.Glyphs {
-		run.Width += g.Advance
+	if run.computeGlyphPositions() {
+		r.hasVerticalOffsets = true
 	}
 	i := sort.Search(len(r.Runs), func(i int) bool { return r.Runs[i].StartIndex > run.StartIndex })
-	r.Runs = append(r.Runs, ShapeResultRun{})
-	copy(r.Runs[i+1:], r.Runs[i:])
-	r.Runs[i] = run
+	r.Runs = slices.Insert(r.Runs, i, run)
 	r.Width += run.Width
 }
 
@@ -135,16 +149,16 @@ func (r *ShapeResult) SnappedWidth() layoutunit.LayoutUnit { return shapeWidthSn
 func (r *ShapeResult) UsedFonts() []string {
 	var used []string
 	for i := range r.Runs {
-		if path := r.Runs[i].FontPath; !slices.Contains(used, path) {
-			used = append(used, path)
-		}
+		used = appendUnique(used, r.Runs[i].FontPath)
 	}
 	return used
 }
 
 func appendUnique(paths []string, path string) []string {
-	// LOU-1303: not implemented yet.
-	return nil
+	if slices.Contains(paths, path) {
+		return paths
+	}
+	return append(paths, path)
 }
 
 // EmphasisMarkFontPath returns the path of the font a text-emphasis mark
@@ -316,44 +330,61 @@ func (r *ShapeResult) Direction() geometry.Direction { return r.direction }
 
 // HasVerticalOffsets reports whether a glyph of the result may be drawn off
 // the baseline.
-func (r *ShapeResult) HasVerticalOffsets() bool {
-	// LOU-1303: not implemented yet.
-	return false
-}
+func (r *ShapeResult) HasVerticalOffsets() bool { return r.hasVerticalOffsets }
 
 // NumGlyphs is the number of glyphs in the result (ShapeResult::NumGlyphs).
 func (r *ShapeResult) NumGlyphs() (n int) {
-	// LOU-1303: not implemented yet.
-	return
+	for i := range r.Runs {
+		n += len(r.Runs[i].Glyphs)
+	}
+	return n
 }
 
 func (r *ShapeResult) isRTL() bool { return r.direction == geometry.DirectionRTL }
 
 // visualRun returns the i-th run from the left: runs_[i] in Blink.
 func (r *ShapeResult) visualRun(i int) *ShapeResultRun {
-	// LOU-1303: not implemented yet.
-	return &ShapeResultRun{}
+	if r.isRTL() {
+		i = len(r.Runs) - 1 - i
+	}
+	return &r.Runs[i]
 }
 
 // findGlyphDataRange returns the glyphs, in visual order, of the characters
 // from start to before end (GlyphDataRange::FindGlyphDataRange, shaping/
 // glyph_data_range.cc:58-103 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func findGlyphDataRange(glyphs []ShapeResultGlyph, rtl bool, start, end int) []ShapeResultGlyph {
-	// LOU-1303: not implemented yet.
-	return nil
+	n := len(glyphs)
+	// before returns the number of glyphs of the characters before c.
+	before := func(c int) int {
+		if rtl {
+			return n - sort.Search(n, func(i int) bool { return glyphs[i].CharacterIndex < c })
+		}
+		return sort.Search(n, func(i int) bool { return glyphs[i].CharacterIndex >= c })
+	}
+	from, to := before(start), before(end)
+	if rtl {
+		from, to = n-to, n-from
+	}
+	return glyphs[from:to:to]
 }
 
 // sumAdvances is the width of glyphs.
 func sumAdvances(glyphs []ShapeResultGlyph) (width float64) {
-	// LOU-1303: not implemented yet.
-	return
+	for i := range glyphs {
+		width += glyphs[i].Advance
+	}
+	return width
 }
 
 // copyGlyphs returns a copy of glyphs with indexDiff added to their
 // character indexes.
 func copyGlyphs(glyphs []ShapeResultGlyph, indexDiff int) []ShapeResultGlyph {
-	// LOU-1303: not implemented yet.
-	return nil
+	glyphs = slices.Clone(glyphs)
+	for i := range glyphs {
+		glyphs[i].CharacterIndex += indexDiff
+	}
+	return glyphs
 }
 
 // createSubRun returns the part of the run for the characters from start to
@@ -361,8 +392,15 @@ func copyGlyphs(glyphs []ShapeResultGlyph, indexDiff int) []ShapeResultGlyph {
 // (ShapeResultRun::CreateSubRun, shaping/shape_result_run.h:139 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *ShapeResultRun) createSubRun(start, end, indexDiff int) (sub ShapeResultRun, ok bool) {
-	// LOU-1303: not implemented yet.
-	return
+	glyphs := findGlyphDataRange(r.Glyphs, r.RTL, start, end)
+	if len(glyphs) == 0 {
+		return ShapeResultRun{}, false
+	}
+	sub = *r
+	sub.StartIndex, sub.NumCharacters = start+indexDiff, end-start
+	sub.Glyphs = copyGlyphs(glyphs, indexDiff)
+	sub.Width = sumAdvances(glyphs)
+	return sub, true
 }
 
 // mergeIfPossible adds other at the end of the run's text if one run can
@@ -370,16 +408,34 @@ func (r *ShapeResultRun) createSubRun(start, end, indexDiff int) (sub ShapeResul
 // CanMerge, shaping/shape_result_run.h:168 and :200 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *ShapeResultRun) mergeIfPossible(other *ShapeResultRun) bool {
-	// LOU-1303: not implemented yet.
-	return false
+	if r.EndIndex() != other.StartIndex || r.canvasRotation != other.canvasRotation ||
+		r.FontPath != other.FontPath || r.RTL != other.RTL || r.script != other.script {
+		return false
+	}
+	if r.RTL {
+		r.Glyphs = slices.Concat(other.Glyphs, r.Glyphs)
+	} else {
+		r.Glyphs = append(r.Glyphs, other.Glyphs...)
+	}
+	r.NumCharacters += other.NumCharacters
+	r.Width += other.Width
+	return true
 }
 
 // nextSafeToBreakOffset returns the first character of the run from offset
 // on that is safe to break before, or the end of the run
 // (ShapeResultRun::NextSafeToBreakOffset, shaping/shape_result.cc:139).
 func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	for i := range r.Glyphs {
+		g := &r.Glyphs[i]
+		if r.RTL {
+			g = &r.Glyphs[len(r.Glyphs)-1-i]
+		}
+		if !g.unsafeToBreakBefore && g.CharacterIndex >= offset {
+			return g.CharacterIndex
+		}
+	}
+	return r.EndIndex()
 }
 
 // previousSafeToBreakOffset returns the last character of glyphs, of a run
@@ -389,37 +445,89 @@ func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
 // RunInfoPart::PreviousSafeToBreakOffset, shaping/shape_result_view.cc:43 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func previousSafeToBreakOffset(glyphs []ShapeResultGlyph, rtl bool, offset int) (index int, ok bool) {
-	// LOU-1303: not implemented yet.
-	return
+	for i := range glyphs {
+		g := &glyphs[i]
+		if !rtl {
+			g = &glyphs[len(glyphs)-1-i]
+		}
+		if !g.unsafeToBreakBefore && g.CharacterIndex <= offset {
+			return g.CharacterIndex, true
+		}
+	}
+	return 0, false
 }
 
 func (r *ShapeResultRun) previousSafeToBreakOffset(offset int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	if offset >= r.EndIndex() {
+		return r.EndIndex()
+	}
+	if index, ok := previousSafeToBreakOffset(r.Glyphs, r.RTL, offset); ok {
+		return index
+	}
+	return r.StartIndex
 }
 
 // IsStartSafeToBreak reports whether the text before the result could be
 // broken off without shaping the result's again
 // (ShapeResult::IsStartSafeToBreak, shaping/shape_result.cc:592).
 func (r *ShapeResult) IsStartSafeToBreak() bool {
-	// LOU-1303: not implemented yet.
-	return false
+	// Empty is likely a SubRange in the middle of a cluster or a ligature.
+	if len(r.Runs) == 0 {
+		return false
+	}
+	run := &r.Runs[0]
+	first := &run.Glyphs[0]
+	if run.RTL {
+		first = &run.Glyphs[len(run.Glyphs)-1]
+	}
+	// If the glyph of the first character is missing, it is not safe.
+	return !first.unsafeToBreakBefore && first.CharacterIndex == r.startIndex
 }
 
 // NextSafeToBreakOffset returns the first offset from index on where the
 // text can be broken without shaping it again
 // (ShapeResult::NextSafeToBreakOffset, shaping/shape_result.cc:621).
 func (r *ShapeResult) NextSafeToBreakOffset(index int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	for i := range r.Runs {
+		run := r.visualRun(i)
+		if index >= run.StartIndex {
+			if index < run.EndIndex() {
+				return run.nextSafeToBreakOffset(index)
+			}
+			if r.isRTL() {
+				if i == 0 {
+					return run.EndIndex()
+				}
+				return r.visualRun(i - 1).StartIndex
+			}
+		} else if !r.isRTL() {
+			return run.StartIndex
+		}
+	}
+	return r.EndIndex()
 }
 
 // PreviousSafeToBreakOffset returns the last offset up to index where the
 // text can be broken without shaping it again
 // (ShapeResult::PreviousSafeToBreakOffset, shaping/shape_result.cc:647).
 func (r *ShapeResult) PreviousSafeToBreakOffset(index int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	for i := len(r.Runs) - 1; i >= 0; i-- {
+		run := r.visualRun(i)
+		if index >= run.StartIndex {
+			if index <= run.EndIndex() {
+				return run.previousSafeToBreakOffset(index)
+			}
+			if !r.isRTL() {
+				return run.EndIndex()
+			}
+		} else if r.isRTL() {
+			if i == len(r.Runs)-1 {
+				return run.StartIndex
+			}
+			return r.visualRun(i + 1).EndIndex()
+		}
+	}
+	return r.startIndex
 }
 
 // AddUnsafeToBreak marks the characters at offsets, which are sorted, as not
@@ -427,7 +535,14 @@ func (r *ShapeResult) PreviousSafeToBreakOffset(index int) int {
 // shape_result.cc:674 and :707). It must be called before the position data
 // is computed.
 func (r *ShapeResult) AddUnsafeToBreak(offsets []int) {
-	// LOU-1303: not implemented yet.
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		for j := range run.Glyphs {
+			if _, found := slices.BinarySearch(offsets, run.Glyphs[j].CharacterIndex); found {
+				run.Glyphs[j].unsafeToBreakBefore = true
+			}
+		}
+	}
 }
 
 // ShapeRange is a range of characters to copy, and the result to copy it to:
@@ -443,13 +558,17 @@ type ShapeRange struct {
 // they are renumbered to follow those of target
 // (ShapeResult::CopyRangeInternal, shaping/shape_result.cc:1921).
 func (r *ShapeResult) CopyRange(start, end int, target *ShapeResult) {
-	// LOU-1303: not implemented yet.
+	first := sort.Search(len(r.Runs), func(i int) bool { return r.Runs[i].EndIndex() > start })
+	r.copyRangeFrom(first, start, end, target)
 }
 
 // CopyRanges copies ranges, which are in logical order and do not overlap
 // (ShapeResult::CopyRanges, shaping/shape_result.cc:1885).
 func (r *ShapeResult) CopyRanges(ranges []ShapeRange) {
-	// LOU-1303: not implemented yet.
+	run := 0
+	for _, rg := range ranges {
+		run = r.copyRangeFrom(run, rg.Start, rg.End, rg.Target)
+	}
 }
 
 // copyRangeFrom is CopyRange, looking at the runs from runIndex on. It
@@ -460,22 +579,88 @@ func (r *ShapeResult) CopyRanges(ranges []ShapeRange) {
 // logical order whatever the direction. Only the run Blink adds first may be
 // merged, with the last of target's.
 func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResult) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	copyStart, copyEnd := max(start, r.startIndex), min(end, r.EndIndex())
+	indexDiff := 0
+	if target.numCharacters == 0 {
+		target.startIndex = start
+	} else {
+		indexDiff = target.EndIndex() - copyStart
+	}
+	target.numCharacters += copyEnd - copyStart
+
+	sizeBefore := len(target.Runs)
+	for ; runIndex < len(r.Runs); runIndex++ {
+		run := &r.Runs[runIndex]
+		if run.StartIndex >= end {
+			break
+		}
+		if run.EndIndex() <= start {
+			continue
+		}
+		if sub, ok := run.createSubRun(max(start, run.StartIndex), min(end, run.EndIndex()), indexDiff); ok {
+			target.hasVerticalOffsets = target.hasVerticalOffsets || r.hasVerticalOffsets
+			target.Width += sub.Width
+			if len(target.Runs) != sizeBefore || sizeBefore == 0 || !target.Runs[sizeBefore-1].mergeIfPossible(&sub) {
+				target.Runs = append(target.Runs, sub)
+			}
+		}
+		if end <= run.EndIndex() {
+			break
+		}
+	}
+	return runIndex
 }
 
 // SubRange returns the result of the characters from start to before end
 // (ShapeResult::SubRange, shaping/shape_result.cc:2014).
 func (r *ShapeResult) SubRange(start, end int) *ShapeResult {
-	// LOU-1303: not implemented yet.
-	return &ShapeResult{}
+	sub := newShapeResult(0, 0, r.direction)
+	r.CopyRange(start, end, sub)
+	return sub
 }
 
 // EnsurePositionData computes what the functions named Cached read
 // (ShapeResult::EnsurePositionData and ComputePositionData, shaping/
 // shape_result.cc:2505 and :2294).
 func (r *ShapeResult) EnsurePositionData() {
-	// LOU-1303: not implemented yet.
+	if r.characterPosition != nil {
+		return
+	}
+	data := make([]shapeResultCharacterData, r.numCharacters)
+	total := 0.0
+	next := 0 // the first visual offset without data
+	var lastX layoutunit.LayoutUnit
+	// Characters without a glyph are where the one before them in logical
+	// order is: the last in a left-to-right result, else the next.
+	fillTo := func(end int) {
+		x := lastX
+		if r.isRTL() {
+			x = layoutunit.FromFloat64Ceil(total)
+		}
+		for ; next < end; next++ {
+			data[next] = shapeResultCharacterData{xPosition: x}
+		}
+	}
+	for i := range r.Runs {
+		run := r.visualRun(i)
+		for j := range run.Glyphs {
+			g := &run.Glyphs[j]
+			index := g.CharacterIndex - r.startIndex
+			if r.isRTL() {
+				index = r.numCharacters - index - 1
+			}
+			// The glyphs of a cluster after its first change nothing.
+			if next <= index {
+				fillTo(index)
+				lastX = layoutunit.FromFloat64Ceil(total)
+				data[index] = shapeResultCharacterData{xPosition: lastX, isClusterBase: true, safeToBreakBefore: !g.unsafeToBreakBefore}
+				next = index + 1
+			}
+			total += g.Advance
+		}
+	}
+	fillTo(r.numCharacters)
+	r.characterPosition = data
 }
 
 // CachedOffsetForPosition returns the offset from the start of the result of
@@ -484,14 +669,38 @@ func (r *ShapeResult) EnsurePositionData() {
 // of one position, which can be inside a cluster; here that could be inside
 // the UTF-8 form of a character, so it is the cluster's start.
 func (r *ShapeResult) CachedOffsetForPosition(x layoutunit.LayoutUnit) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	length := r.numCharacters
+	if x.Raw() <= 0 {
+		return r.logicalOffset(0)
+	}
+	if x.Float64() >= r.Width {
+		return r.logicalOffset(length)
+	}
+	data := r.characterPosition
+	// The last visual offset at or before x; the first is at 0.
+	i := sort.Search(length, func(i int) bool { return x.Less(data[i].xPosition) }) - 1
+	if !r.isRTL() {
+		for i > 0 && !data[i].isClusterBase {
+			i--
+		}
+		return i
+	}
+	if data[i].xPosition == x {
+		// The border belongs to the logical next character.
+		for i > 0 && !data[i-1].isClusterBase {
+			i--
+		}
+		return length - i
+	}
+	return length - i - 1
 }
 
 // logicalOffset is the offset of the character boundary at a visual offset.
 func (r *ShapeResult) logicalOffset(visual int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	if r.isRTL() {
+		return r.numCharacters - visual
+	}
+	return visual
 }
 
 // CachedPositionForOffset returns the position of the start of the character
@@ -499,28 +708,65 @@ func (r *ShapeResult) logicalOffset(visual int) int {
 // result (ShapeResult::CachedPositionForOffset, shaping/
 // shape_result.cc:2607).
 func (r *ShapeResult) CachedPositionForOffset(offset int) layoutunit.LayoutUnit {
-	// LOU-1303: not implemented yet.
-	return layoutunit.LayoutUnit{}
+	data := r.characterPosition
+	visual := offset
+	if r.isRTL() {
+		if offset >= r.numCharacters {
+			return layoutunit.LayoutUnit{}
+		}
+		// The left edge of the character to the right of the cluster.
+		visual = r.numCharacters - offset - 1
+		for visual < len(data) && !data[visual].isClusterBase {
+			visual++
+		}
+		visual++
+	}
+	if visual < len(data) {
+		return data[visual].xPosition
+	}
+	return layoutunit.FromFloat64Ceil(r.Width)
 }
 
 // CachedWidth returns the width of the characters from the byte offset start
 // to before end (ShapeResult::CachedWidth, shaping/shape_result.cc:2649).
 func (r *ShapeResult) CachedWidth(start, end int) layoutunit.LayoutUnit {
-	// LOU-1303: not implemented yet.
-	return layoutunit.LayoutUnit{}
+	startPosition := r.CachedPositionForOffset(start - r.startIndex)
+	endPosition := r.CachedPositionForOffset(end - r.startIndex)
+	if r.isRTL() {
+		return startPosition.Sub(endPosition)
+	}
+	return endPosition.Sub(startPosition)
 }
 
 // CachedNextSafeToBreakOffset is NextSafeToBreakOffset by the position data
 // (ShapeResult::CachedNextSafeToBreakOffset, shaping/shape_result.cc:2660).
 func (r *ShapeResult) CachedNextSafeToBreakOffset(offset int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	if r.isRTL() {
+		return r.NextSafeToBreakOffset(offset)
+	}
+	for i := offset - r.startIndex; i < r.numCharacters; i++ {
+		if r.characterPosition[i].safeToBreakBefore {
+			return r.startIndex + i
+		}
+	}
+	return r.EndIndex()
 }
 
 // CachedPreviousSafeToBreakOffset is PreviousSafeToBreakOffset by the
 // position data (ShapeResult::CachedPreviousSafeToBreakOffset, shaping/
 // shape_result.cc:2686).
 func (r *ShapeResult) CachedPreviousSafeToBreakOffset(offset int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	if r.isRTL() {
+		return r.PreviousSafeToBreakOffset(offset)
+	}
+	// The end of the result is always safe.
+	if offset >= r.EndIndex() {
+		return r.EndIndex()
+	}
+	for i := offset - r.startIndex; i >= 0; i-- {
+		if r.characterPosition[i].safeToBreakBefore {
+			return r.startIndex + i
+		}
+	}
+	return r.startIndex
 }

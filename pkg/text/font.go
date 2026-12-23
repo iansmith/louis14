@@ -2,6 +2,7 @@ package text
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -9,6 +10,7 @@ import (
 	"unicode/utf8"
 
 	"louis14/pkg/css"
+	"louis14/pkg/geometry"
 	"louis14/pkg/geometry/layoutunit"
 	"louis14/pkg/text/fontselection"
 
@@ -106,12 +108,11 @@ func (f *Font) cacheKeyID() uint32 {
 	}
 	// The fallback and last resort fonts after the list depend on these
 	// alone: resolveBuiltinFamily reads nothing of the FontConfig, and
-	// system fallback reads only the content language's row.
+	// system fallback reads only the language's row. The language selects
+	// glyphs of a font too.
 	bold, italic := l.lastFontFace()
 	fmt.Fprintf(&b, "%t%t%t", bold, italic, l.mono)
-	if row := fallbackFontsForLocale(l.fc.locale); row != nil {
-		b.WriteString(row.standard)
-	}
+	b.WriteString(f.locale())
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)
 	if !ok {
@@ -121,39 +122,48 @@ func (f *Font) cacheKeyID() uint32 {
 	return f.keyID
 }
 
-// shape shapes text with f's fonts: each direction run of runs is a
-// segment (HarfBuzzShaper::Shape, shaping/harfbuzz_shaper.cc:1143, whose
-// segments RunSegmenter
-// also cuts by script and orientation, which louis14 leaves to HarfBuzz).
-// No runs is one left-to-right segment.
-func (f *Font) shape(text string, runs []DirectionRun, shape glyphShaper) *ShapeResult {
-	result := &ShapeResult{}
+// locale is the language text is shaped in: FontDescription::LocaleOrDefault
+// (font_description.h).
+func (f *Font) locale() string {
+	if locale := f.fontFallbackList.fc.locale; locale != "" {
+		return locale
+	}
+	return defaultLocale
+}
+
+// defaultLocale is LayoutLocale::GetDefault, the language of the browser.
+const defaultLocale = "en"
+
+// shape shapes text with f's fonts, each direction run of runs on its own
+// (HarfBuzzShaper::Shape for each). A run that is not right-to-left, and a
+// text without runs, takes the direction of its script: callers that do not
+// know the direction say left-to-right.
+func (f *Font) shape(text string, runs []DirectionRun, description FontDescription) *ShapeResult {
 	if text == "" {
-		return result
+		return &ShapeResult{}
 	}
 	if len(runs) == 0 {
 		runs = []DirectionRun{{Start: 0, End: len(text)}}
 	}
-	var spaceGlyph func(font FontDataForRangeSet) uint32
-	if strings.ContainsRune(text, kIdeographicSpace) {
-		spaceGlyphs := map[string]uint32{}
-		spaceGlyph = func(font FontDataForRangeSet) uint32 {
-			g, ok := spaceGlyphs[font.fontPath]
-			if !ok {
-				if glyphs, shaped := shape.shape(font.fontPath, " ", false); shaped && len(glyphs) > 0 {
-					g = glyphs[0].Glyph
-				}
-				spaceGlyphs[font.fontPath] = g
-			}
-			return g
-		}
+	direction := geometry.DirectionRTL
+	if slices.ContainsFunc(runs, func(r DirectionRun) bool { return !r.RTL }) {
+		direction = geometry.DirectionLTR
 	}
+	result := newShapeResult(0, len(text), direction)
+	shaper := NewHarfBuzzShaper(text)
+	segments := shaper.segments(description.Orientation, 0, len(text))
+	rc := shaper.newRangeContext(f, description)
+	rc.directionOfScript = true
 	for _, r := range runs {
 		if r.Start < 0 || r.End > len(text) || r.Start >= r.End {
 			continue
 		}
-		shaper := harfBuzzShaper{text: text, shapeRange: shapeRangeWith(text, r.RTL, shape), spaceGlyph: spaceGlyph}
-		shaper.shapeSegment(r.Start, r.End, f.CreateFontFallbackIterator(), result)
+		rc.start, rc.end = r.Start, r.End
+		rc.textDirection = geometry.DirectionLTR
+		if r.RTL {
+			rc.textDirection = geometry.DirectionRTL
+		}
+		shaper.shapeSegments(rc, segments, result)
 	}
 	return result
 }
@@ -162,7 +172,7 @@ func (f *Font) shape(text string, runs []DirectionRun, shape glyphShaper) *Shape
 // character in the first of f's fonts that has a glyph for it. runs are
 // the text's direction runs, none meaning left-to-right.
 func (f *Font) Shape(text string, runs []DirectionRun, fontSize float64, features []textshape.FontFeature) *ShapeResult {
-	return f.shape(text, runs, horizontalGlyphShaper(fontSize, features))
+	return f.shape(text, runs, FontDescription{Size: fontSize, Features: features})
 }
 
 // ShapeUprightVertical shapes upright text of a vertical writing mode, top
@@ -170,7 +180,7 @@ func (f *Font) Shape(text string, runs []DirectionRun, fontSize float64, feature
 // glyphs' vertical advances (UprightVerticalAdvances), in each run's own
 // font.
 func (f *Font) ShapeUprightVertical(text string, fontSize float64, features []textshape.FontFeature) *ShapeResult {
-	return f.shape(text, nil, uprightVerticalGlyphShaper(fontSize, features))
+	return f.shape(text, nil, FontDescription{Size: fontSize, Features: features, Orientation: css.FontOrientationVerticalUpright})
 }
 
 // UprightVerticalAdvances returns the vertical advance of each rune of

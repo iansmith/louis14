@@ -1,6 +1,9 @@
 package text
 
 import (
+	"math"
+	"slices"
+
 	"louis14/pkg/geometry"
 )
 
@@ -78,15 +81,37 @@ type ShapeResultViewSegment struct {
 // right-to-left view of several segments that numbering goes, as Blink's,
 // from the last segment to the first.
 func NewShapeResultView(segments ...ShapeResultViewSegment) *ShapeResultView {
-	// LOU-1303: not implemented yet.
-	return &ShapeResultView{}
+	first := segments[0]
+	v := &ShapeResultView{direction: first.Result.Direction()}
+	start := max(first.Result.StartIndex(), first.StartIndex)
+	if v.isRTL() {
+		v.startIndex = start
+	} else {
+		v.charIndexOffset = start
+	}
+	parts := 0
+	for _, segment := range segments {
+		parts += segment.Result.numParts()
+		v.hasVerticalOffsets = v.hasVerticalOffsets || segment.Result.HasVerticalOffsets()
+	}
+	v.parts = make([]runInfoPart, 0, parts)
+	// Segments are in logical order, parts in visual order.
+	if v.isRTL() {
+		for _, segment := range slices.Backward(segments) {
+			v.populateRunInfoParts(segment)
+		}
+	} else {
+		for _, segment := range segments {
+			v.populateRunInfoParts(segment)
+		}
+	}
+	return v
 }
 
 // View returns the view of the whole result
 // (ShapeResultView::Create(const ShapeResult*)).
 func (r *ShapeResult) View() *ShapeResultView {
-	// LOU-1303: not implemented yet.
-	return &ShapeResultView{}
+	return NewShapeResultView(ShapeResultViewSegment{r, 0, math.MaxInt})
 }
 
 // computeStartEnd returns the text of the part, and false if segment
@@ -94,90 +119,140 @@ func (r *ShapeResult) View() *ShapeResultView {
 // ComputeStartEnd, shape_result_view.h:220-253 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (p *runInfoPart) computeStartEnd(segment ShapeResultViewSegment) (start, end int, ok bool) {
-	// LOU-1303: not implemented yet.
-	return
+	start = p.startIndex + segment.Result.startIndexOffsetForRun()
+	if segment.Result.Direction() == geometry.DirectionRTL {
+		// A part of a right-to-left view may have an offset greater than its
+		// start index.
+		start = max(start, p.offset)
+	}
+	end = start + p.numCharacters
+	return start, end, p.numCharacters > 0 && start < segment.EndIndex && segment.StartIndex < end
 }
 
 // populateRunInfoParts adds the parts of segment
 // (ShapeResultView::PopulateRunInfoParts).
 func (v *ShapeResultView) populateRunInfoParts(segment ShapeResultViewSegment) {
-	// LOU-1303: not implemented yet.
+	other := segment.Result
+	// Runs may miss characters, so the count is that of the segment.
+	start := max(segment.StartIndex, other.StartIndex())
+	indexDiff := v.startIndex + v.numCharacters - start
+	v.numCharacters += min(segment.EndIndex, other.EndIndex()) - start
+
+	for i := range other.numParts() {
+		p := other.part(i)
+		partStart, partEnd, ok := p.computeStartEnd(segment)
+		if !ok {
+			continue
+		}
+		rangeStart := max(segment.StartIndex, partStart)
+		rangeEnd := min(segment.EndIndex, partEnd)
+		p.startIndex = rangeStart + indexDiff
+		p.offset += rangeStart - partStart
+		p.numCharacters = rangeEnd - rangeStart
+		if rangeStart != partStart || rangeEnd != partEnd {
+			from := p.run.StartIndex + p.offset
+			p.glyphs = findGlyphDataRange(p.glyphs, p.run.RTL, from, from+p.numCharacters)
+			p.width = sumAdvances(p.glyphs)
+		}
+		v.width += p.width
+		v.parts = append(v.parts, p)
+	}
 }
 
-func (v *ShapeResultView) isRTL() bool {
-	// LOU-1303: not implemented yet.
-	return false
-}
+func (v *ShapeResultView) isRTL() bool { return v.direction == geometry.DirectionRTL }
 
 // StartIndex is the byte offset the view's text starts at.
-func (v *ShapeResultView) StartIndex() int {
-	// LOU-1303: not implemented yet.
-	return 0
-}
+func (v *ShapeResultView) StartIndex() int { return v.startIndex + v.charIndexOffset }
 
 // EndIndex is the byte offset after the view's text.
-func (v *ShapeResultView) EndIndex() int {
-	// LOU-1303: not implemented yet.
-	return 0
-}
+func (v *ShapeResultView) EndIndex() int { return v.StartIndex() + v.numCharacters }
 
 // NumCharacters is the length of the view's text in bytes.
-func (v *ShapeResultView) NumCharacters() int {
-	// LOU-1303: not implemented yet.
-	return 0
-}
+func (v *ShapeResultView) NumCharacters() int { return v.numCharacters }
 
 // Width is the sum of the advances of the view's glyphs.
-func (v *ShapeResultView) Width() float64 {
-	// LOU-1303: not implemented yet.
-	return 0
-}
+func (v *ShapeResultView) Width() float64 { return v.width }
 
 // Direction is the direction of the view's runs.
-func (v *ShapeResultView) Direction() geometry.Direction {
-	// LOU-1303: not implemented yet.
-	return 0
-}
+func (v *ShapeResultView) Direction() geometry.Direction { return v.direction }
 
 // HasVerticalOffsets reports whether a glyph of the view may be drawn off the
 // baseline.
-func (v *ShapeResultView) HasVerticalOffsets() bool {
-	// LOU-1303: not implemented yet.
-	return false
-}
+func (v *ShapeResultView) HasVerticalOffsets() bool { return v.hasVerticalOffsets }
 
 // NumGlyphs is the number of glyphs of the view (ShapeResultView::NumGlyphs).
 func (v *ShapeResultView) NumGlyphs() (n int) {
-	// LOU-1303: not implemented yet.
-	return
+	for i := range v.parts {
+		n += len(v.parts[i].glyphs)
+	}
+	return n
 }
 
 // UsedFonts returns the paths of the fonts the view's text is set in, each
 // once, from left to right (ShapeResultView::UsedFonts).
 func (v *ShapeResultView) UsedFonts() []string {
-	// LOU-1303: not implemented yet.
-	return nil
+	var used []string
+	for i := range v.parts {
+		used = appendUnique(used, v.parts[i].run.FontPath)
+	}
+	return used
 }
 
 // characterIndexOffset is added to the character index of the part's glyphs
 // to give that of the view (ShapeResultView::
 // CharacterIndexOffsetForGlyphData).
 func (v *ShapeResultView) characterIndexOffset(p *runInfoPart) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	return p.startIndex + v.charIndexOffset - p.offset - p.run.StartIndex
 }
 
 // PreviousSafeToBreakOffset returns the last offset up to index where the
 // text can be broken without shaping it again
 // (ShapeResultView::PreviousSafeToBreakOffset).
 func (v *ShapeResultView) PreviousSafeToBreakOffset(index int) int {
-	// LOU-1303: not implemented yet.
-	return 0
+	for i := len(v.parts) - 1; i >= 0; i-- {
+		p := &v.parts[i]
+		start := p.startIndex + v.charIndexOffset
+		end := start + p.numCharacters
+		if index >= start {
+			if index < end {
+				diff := v.characterIndexOffset(p)
+				if safe, ok := previousSafeToBreakOffset(p.glyphs, p.run.RTL, index-diff); ok {
+					return safe + diff
+				}
+				return start
+			}
+			if index == end || !v.isRTL() {
+				return end
+			}
+		} else if v.isRTL() {
+			if i == len(v.parts)-1 {
+				return p.startIndex
+			}
+			previous := &v.parts[i+1]
+			return previous.startIndex + previous.numCharacters
+		}
+	}
+	return v.StartIndex()
 }
 
 // CreateShapeResult returns a shape result of its own with the view's glyphs
 // (ShapeResultView::CreateShapeResult).
 func (v *ShapeResultView) CreateShapeResult() *ShapeResult {
-	// LOU-1303: not implemented yet.
-	return &ShapeResult{}
+	result := newShapeResult(v.StartIndex(), v.numCharacters, v.direction)
+	result.hasVerticalOffsets = v.hasVerticalOffsets
+	result.Width = v.width
+	result.Runs = make([]ShapeResultRun, 0, len(v.parts))
+	for i := range v.parts {
+		p := &v.parts[i]
+		run := *p.run
+		run.StartIndex = p.startIndex + v.charIndexOffset
+		run.NumCharacters = p.numCharacters
+		run.Width = p.width
+		run.Glyphs = copyGlyphs(p.glyphs, v.characterIndexOffset(p))
+		result.Runs = append(result.Runs, run)
+	}
+	if v.isRTL() {
+		slices.Reverse(result.Runs)
+	}
+	return result
 }
