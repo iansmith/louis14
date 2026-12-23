@@ -17,6 +17,8 @@ type computedValueCase struct {
 	css, target, want string
 }
 
+type computedColorCase struct{ color, want string }
+
 // #t goes from class t to class "t on" when the sheet has a rule for .on.
 const computedValueBody = `<style>* {border-style: solid; outline-style: solid} #t::before {content: "x"}</style>
 	<div id="g"><div id="p"><div id="t" class="t" data-l="6" data-n="2">a<div id="c">b</div><a id="a" href="http://unvisited.invalid/">l</a></div></div><ul id="u"></ul></div>`
@@ -199,7 +201,7 @@ func TestLineShorthandColors(t *testing.T) {
 	const open = "#t{color:rgb(0,100,50);"
 	lines := []struct{ shorthand, longhand string }{{"border", "border-top"}, {"border-left", "border-left"}, {"outline", "outline"}}
 	var cases []computedValueCase
-	for _, tc := range []struct{ color, want string }{
+	for _, tc := range []computedColorCase{
 		{"-webkit-link", "rgba(0,0,238,1)"},
 		{"-WEBKIT-ActiveLink", "rgba(255,0,0,1)"},
 		{"alpha(from red / .5)", "rgba(255,0,0,0.5)"},
@@ -305,7 +307,7 @@ func TestLineShorthandColorSyntax(t *testing.T) {
 		valid = append(valid, "hsl("+hue+" 100% 50%)", "hsl("+hue+", 100%, 50%)", "hsla("+hue+", 100%, 50%, .5)")
 	}
 	// Those louis14 can compute: #t is a first child.
-	computed := []struct{ color, want string }{
+	computed := []computedColorCase{
 		{"alpha(from red / calc(sibling-index() * .1))", "rgba(255,0,0,0.1)"},
 		{"alpha(from red / sibling-index())", "rgba(255,0,0,1)"},
 		{"color-mix(red calc(sibling-index() * 10%), blue)", "rgba(41,48,237,1)"},
@@ -375,7 +377,7 @@ func TestLineShorthandColorSyntax(t *testing.T) {
 // either.
 func TestMathInColorChannels(t *testing.T) {
 	var cases []computedValueCase
-	for _, tc := range []struct{ color, want string }{
+	for _, tc := range []computedColorCase{
 		{"rgb(1 2 3 / calc(10 + 20))", "rgba(1,2,3,1)"}, {"rgba(1, 2, 3, calc(1 / 2))", "rgba(1,2,3,0.5)"},
 		{"rgb(1 2 3/calc(1 / 2))", "rgba(1,2,3,0.5)"}, {"rgb(max(1, 2), 0, 0)", "rgba(2,0,0,1)"},
 		{"rgb(calc(10% + 20%) 0 0)", "rgba(77,0,0,1)"}, {"hsl(calc(10 + 20) 100% 50%)", "rgba(255,128,0,1)"},
@@ -410,8 +412,7 @@ func TestMathInColorChannels(t *testing.T) {
 // color-mix() goes round the hue circle as its hue interpolation method says, in
 // a longhand and in a shorthand. The values are those of Chrome 158.
 func TestColorMixHueInterpolationMethod(t *testing.T) {
-	var cases []computedValueCase
-	for _, tc := range []struct{ color, want string }{
+	checkComputedColors(t, []computedColorCase{
 		{"color-mix(in hsl shorter hue, red, lime)", "rgba(255,255,0,1)"}, {"color-mix(in hsl longer hue, red, lime)", "rgba(0,0,255,1)"},
 		{"color-mix(in hsl increasing hue, red, lime)", "rgba(255,255,0,1)"}, {"color-mix(in hsl increasing hue, lime, red)", "rgba(0,0,255,1)"},
 		{"color-mix(in hsl decreasing hue, lime, red)", "rgba(255,255,0,1)"}, {"color-mix(in hsl decreasing hue, red, lime)", "rgba(0,0,255,1)"},
@@ -424,7 +425,35 @@ func TestColorMixHueInterpolationMethod(t *testing.T) {
 		{"COLOR-MIX(IN HSL INCREASING HUE, RED, LIME)", "rgba(255,255,0,1)"},
 		{"color-mix(in srgb, blue, color-mix(in hsl longer hue, red, lime))", "rgba(0,0,255,1)"},
 		{"rgb(from color-mix(in hwb increasing hue, red, lime) r g b)", "rgba(255,255,0,1)"},
-	} {
+	})
+}
+
+// In color-mix(), an achromatic colour that is converted to the interpolation
+// space has no hue, and neither has one written with none: the mix has the hue of
+// the other colour, or 0 when both are missing. A colour written in that space
+// keeps its hue. The values are those of Chrome 158.
+func TestColorMixMissingHue(t *testing.T) {
+	checkComputedColors(t, []computedColorCase{
+		{"color-mix(in hsl increasing hue, white, #ff0014)", "rgba(223,159,164,1)"}, {"color-mix(in hsl decreasing hue, #ff0014, white)", "rgba(223,159,164,1)"},
+		{"color-mix(in hsl decreasing hue, blue, gray)", "rgba(64,64,191,1)"}, {"color-mix(in hsl longer hue, white, blue)", "rgba(223,223,159,1)"},
+		{"color-mix(in hsl, gray, blue)", "rgba(64,64,191,1)"}, {"color-mix(in hwb longer hue, black, blue)", "rgba(128,128,0,1)"},
+		{"color-mix(in lch increasing hue, white, red)", "rgba(255,159,128,1)"}, {"color-mix(in lch decreasing hue, red, black)", "rgba(122,27,11,1)"},
+		{"color-mix(in lch longer hue, blue, white)", "rgba(116,173,42,1)"}, {"color-mix(in lch, gray, blue)", "rgba(110,79,192,1)"},
+		{"color-mix(in oklch decreasing hue, red, gray)", "rgba(198,99,86,1)"},
+		{"color-mix(in hsl increasing hue, hsl(none 0% 50%), #ff0014)", "rgba(191,64,74,1)"}, {"color-mix(in lch, lch(50 0 none), red)", "rgba(195,93,67,1)"},
+		{"color-mix(in hsl longer hue, gray, hsl(none 100% 50%))", "rgba(191,64,64,1)"}, {"color-mix(in oklch longer hue, rgb(128 128 135), gray)", "rgba(131,127,128,1)"},
+		{"color-mix(in lch decreasing hue, red, lch(from gray l c h))", "rgba(200,97,71,1)"},
+		{"color-mix(in hsl increasing hue, #ff0014, hsl(0 0% 50%))", "rgba(191,64,69,1)"}, {"color-mix(in hsl, HSLA(200, 0%, 50%, 1), red)", "rgba(149,64,191,1)"},
+		{"color-mix(in hsl, red, hsl(calc(100 + 100) 0% 50%))", "rgba(149,64,191,1)"}, {"color-mix(in lch, lch(50 0 200), red)", "rgba(94,136,35,1)"},
+		{"color-mix(in oklch, oklch(0.6 0 0) 50%, red)", "rgba(197,96,108,1)"},
+	})
+}
+
+// checkComputedColors compares colors in a longhand and in two shorthands.
+func checkComputedColors(t *testing.T, colors []computedColorCase) {
+	t.Helper()
+	var cases []computedValueCase
+	for _, tc := range colors {
 		css := "#t{background-color:" + tc.color + ";border:1px solid " + tc.color + ";outline:1px solid " + tc.color + "}"
 		for _, property := range []string{"background-color", "border-top-color", "outline-color"} {
 			cases = append(cases, computedValueCase{css, "t " + property, tc.want})
