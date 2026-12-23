@@ -23,6 +23,9 @@ func TestOrientationIterator(t *testing.T) {
 		{{"Ａ１©", keep}, {"x", rotate}},
 		{{"ｱｲ", rotate}}, // halfwidth Katakana
 		{{"\u1820", rotate}, {"𠀀", keep}},
+		// Grapheme_Extend of Unicode 17: new characters, one that was none in
+		// Unicode 15, and one that no longer is.
+		{{"国\u1ACF国\u1AE0国\u1B44", keep}, {"\U0001171E", rotate}},
 	} {
 		checkRuns(t, want, consumeOrientation)
 	}
@@ -148,16 +151,17 @@ func TestOrientationIteratorBlinkCases(t *testing.T) {
 	})
 }
 
-// Layout still gets the runs of Blink with EmojiZWJVerticalOrientation
-// disabled. Temporary: this test goes when the shaper takes its runs from
-// RunSegmenter.
-func TestOrientationRunsWithoutEmojiZWJ(t *testing.T) {
-	want := []OrientationRun{
-		{0, 4, OrientationKeep},
-		{4, 7, OrientationRotateSideways},
-		{7, 11, OrientationKeep},
-	}
-	if got := OrientationRuns("👩\u200D👦"); !reflect.DeepEqual(got, want) {
-		t.Errorf("got %v, want %v", got, want)
+// Layout still gets the runs it had: those of Blink with
+// EmojiZWJVerticalOrientation disabled, by the extenders of Unicode 15.
+// Temporary: this test goes when the shaper takes its runs from RunSegmenter.
+func TestOrientationRunsOfLayout(t *testing.T) {
+	for text, want := range map[string][]OrientationRun{
+		"👩\u200D👦": {{0, 4, OrientationKeep}, {4, 7, OrientationRotateSideways}, {7, 11, OrientationKeep}},
+		"国\u1ACE国": {{0, 9, OrientationKeep}},
+		"国\u1ACF国": {{0, 3, OrientationKeep}, {3, 6, OrientationRotateSideways}, {6, 9, OrientationKeep}},
+	} {
+		if got := OrientationRuns(text); !reflect.DeepEqual(got, want) {
+			t.Errorf("%+q: got %v, want %v", text, got, want)
+		}
 	}
 }

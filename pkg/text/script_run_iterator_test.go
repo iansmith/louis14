@@ -612,33 +612,49 @@ func TestIcuScriptDataPairedBrackets(t *testing.T) {
 
 // The order GetScripts gives the scripts of a character
 // (platform/fonts/script_run_iterator.cc:120-217 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
+// feb46ee808abee961e9321277b70b55697d3f8ad): a run that can have several
+// scripts takes the first one it still can.
 func TestIcuScriptDataOrder(t *testing.T) {
 	for _, tc := range []struct {
 		ch   rune
-		want []language.Script // the first of the scripts
-		n    int
+		want []language.Script
 	}{
-		{'a', []language.Script{language.Latin}, 1},
-		{'ア', []language.Script{language.Hiragana}, 1},
-		{0x0378, []language.Script{language.Unknown}, 1},
+		{'a', []language.Script{language.Latin}},
+		{'ア', []language.Script{language.Hiragana}},
+		{0x0378, []language.Script{language.Unknown}},
 		// The script of the character goes before its extensions.
-		{0x0375, []language.Script{language.Greek, language.Coptic}, 2},
-		{0xA8F1, []language.Script{language.Devanagari}, 3},
+		{0x0375, []language.Script{language.Greek, language.Coptic}},
+		{0xA8F1, []language.Script{language.Devanagari, language.Bengali, language.Tulu_Tigalari}},
 		// Common and one extension: Common stays in front.
-		{0x3006, []language.Script{language.Common, language.Han}, 2},
+		{0x3006, []language.Script{language.Common, language.Han}},
 		// Common and more extensions: the lowest UScriptCode that is not Latin.
-		{0x3001, []language.Script{language.Bopomofo}, 7},
-		{0x0964, []language.Script{language.Bengali}, 21},
-		{0x02D7, []language.Script{language.Thai, language.Latin}, 2},
-		// Inherited: the same choice follows it.
-		{0x064B, []language.Script{language.Inherited, language.Arabic, language.Syriac}, 3},
-		{0x0309, []language.Script{language.Inherited, language.Tifinagh, language.Latin}, 3},
+		{0x3001, []language.Script{language.Bopomofo, language.Han, language.Hangul, language.Hiragana, language.Katakana, language.Mongolian, language.Yi}},
+		{0x02D7, []language.Script{language.Thai, language.Latin}},
+		// Inherited: it stays in front. Of its extensions the lowest UScriptCode goes
+		// first, Latin too, and the second lowest last.
+		{0x0303, []language.Script{language.Inherited, language.Latin, language.Thai, language.Glagolitic, language.Sunuwar, language.Syriac}},
+		{0x0305, []language.Script{language.Inherited, language.Coptic, language.Katakana, language.Latin, language.Glagolitic, language.Elbasan, language.Gothic}},
+		{0x0309, []language.Script{language.Inherited, language.Latin, language.Tifinagh}},
+		{0x064B, []language.Script{language.Inherited, language.Arabic, language.Syriac}},
 	} {
-		got := (&icuScriptData{}).getScripts(tc.ch, nil)
-		if len(got) != tc.n || !slices.Equal(got[:len(tc.want)], tc.want) {
-			t.Errorf("U+%04X: got %v, want %d starting with %v", tc.ch, got, tc.n, tc.want)
+		if got := (&icuScriptData{}).getScripts(tc.ch, nil); !slices.Equal(got, tc.want) {
+			t.Errorf("U+%04X: got %v, want %v", tc.ch, got, tc.want)
 		}
+	}
+}
+
+// A Common character takes the first script of the combining mark after it,
+// and a run of several of them the first one that all can have.
+func TestScriptRunIteratorMarksOnCommon(t *testing.T) {
+	for _, run := range []scriptRunCase{
+		{"-\u0303", language.Latin},
+		{"1\u0309", language.Latin},
+		{"◌\u0307◌\u0308", language.Latin},
+		{"◌\u0331◌\u0308", language.Latin},
+		{"◌\u0323◌\u0305", language.Latin},
+		{"◌\u0308◌\u0300", language.Greek},
+	} {
+		checkScriptRuns(t, []scriptRunCase{run})
 	}
 }
 
