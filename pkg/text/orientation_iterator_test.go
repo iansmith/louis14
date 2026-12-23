@@ -3,6 +3,7 @@ package text
 import (
 	"reflect"
 	"testing"
+	"unicode"
 )
 
 // OrientationIterator cuts text where the orientation of its characters
@@ -152,14 +153,19 @@ func TestOrientationIteratorBlinkCases(t *testing.T) {
 }
 
 // Layout still gets the runs it had: those of Blink with
-// EmojiZWJVerticalOrientation disabled, by the extenders of Unicode 15.
-// Temporary: this test goes when the shaper takes its runs from RunSegmenter.
+// EmojiZWJVerticalOrientation disabled, by the extenders of Go's Unicode
+// version. Temporary: this test goes when the shaper takes its runs from
+// RunSegmenter.
 func TestOrientationRunsOfLayout(t *testing.T) {
-	for text, want := range map[string][]OrientationRun{
+	tests := map[string][]OrientationRun{
 		"👩\u200D👦": {{0, 4, OrientationKeep}, {4, 7, OrientationRotateSideways}, {7, 11, OrientationKeep}},
 		"国\u1ACE国": {{0, 9, OrientationKeep}},
-		"国\u1ACF国": {{0, 3, OrientationKeep}, {3, 6, OrientationRotateSideways}, {6, 9, OrientationKeep}},
-	} {
+		"国\u1ACF国": {{0, 9, OrientationKeep}},
+	}
+	if !unicode.Is(unicode.Mn, 0x1ACF) { // not yet in the Unicode 15 of Go 1.26
+		tests["国\u1ACF国"] = []OrientationRun{{0, 3, OrientationKeep}, {3, 6, OrientationRotateSideways}, {6, 9, OrientationKeep}}
+	}
+	for text, want := range tests {
 		if got := OrientationRuns(text); !reflect.DeepEqual(got, want) {
 			t.Errorf("%+q: got %v, want %v", text, got, want)
 		}

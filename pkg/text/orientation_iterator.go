@@ -84,8 +84,8 @@ type OrientationRun struct {
 }
 
 // OrientationRuns returns the runs of text, without Blink's
-// EmojiZWJVerticalOrientation and by Go's Unicode version: layout measures text by these runs, and the
-// shaper must cut it at the same places first.
+// EmojiZWJVerticalOrientation and by Go's Unicode version: layout measures
+// text by these runs, and the shaper must cut it at the same places first.
 func OrientationRuns(text string) []OrientationRun {
 	var runs []OrientationRun
 	start := 0
