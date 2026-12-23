@@ -51,7 +51,7 @@ func TestForcedBreakKeepsBidiContext(t *testing.T) {
 			root, styles := tt.build()
 			tree := buildTestTree(root, styles)
 			bla := &BlockLayoutAlgorithm{node: tree, style: tree.Style()}
-			data, _, _ := bla.collectInlineItems(WritingDirectionMode{Dir: DirectionRTL})
+			data, _ := bla.collectInlineItems(WritingDirectionMode{Dir: DirectionRTL})
 			var checked string
 			for _, item := range data.Items {
 				if item.Type != InlineItemText || item.EndOffset == item.StartOffset {

@@ -40,7 +40,7 @@ func TestTrailingCloseTagBidiLevel(t *testing.T) {
 				div: makeStyle("display", "block"), span: inline, b: inline,
 			})
 			bla := &BlockLayoutAlgorithm{node: tree, style: tree.Style()}
-			data, _, _ := bla.collectInlineItems(WritingDirectionMode{})
+			data, _ := bla.collectInlineItems(WritingDirectionMode{})
 			closeTags := 0
 			for _, item := range data.Items {
 				if item.Type != InlineItemCloseTag {

@@ -31,3 +31,18 @@ func TestIsOtherSpaceSeparator(t *testing.T) {
 		}
 	}
 }
+
+// TestIsDefaultIgnorable checks characters on both sides of the property's
+// boundaries (Default_Ignorable_Code_Point in DerivedCoreProperties.txt).
+func TestIsDefaultIgnorable(t *testing.T) {
+	for _, c := range []rune{0x00AD, 0x034F, 0x061C, 0x200B, 0x200F, 0x202E, 0x2060, 0x2065, 0x3164, 0xFE0F, 0xFEFF, 0xE0001, 0xE0FFF} {
+		if !IsDefaultIgnorable(c) {
+			t.Errorf("IsDefaultIgnorable(%U) = false, want true", c)
+		}
+	}
+	for _, c := range []rune{'a', ' ', 0x00A0, 0x0600, 0x06DD, 0x2028, 0x3000, 0xFFF9, 0xFFFC, 0x110BD, 0x13430} {
+		if IsDefaultIgnorable(c) {
+			t.Errorf("IsDefaultIgnorable(%U) = true, want false", c)
+		}
+	}
+}

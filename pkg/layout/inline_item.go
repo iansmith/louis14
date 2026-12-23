@@ -129,6 +129,14 @@ type InlineItem struct {
 	// null via Parent() (:4324-4328, :4398-4400). Set at collection time;
 	// the flat item list loses the layout-tree parent chain.
 	inAnonymousInline bool
+
+	// bidiControlAfter is set when the builder wrote a bidi control right
+	// after the item (appendOpaque), and bidiControlLevel is the level of the
+	// first such control. In Blink the control is an item of its own
+	// (InlineItem::kBidiControl); StripBidiControls, which removes it here,
+	// sets both.
+	bidiControlAfter bool
+	bidiControlLevel int
 }
 
 // Direction is the item's resolved bidi direction, from its BidiLevel.
