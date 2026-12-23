@@ -696,6 +696,34 @@ func TestInlineOpacityOnTransparentFirstLineAppliesAlone(t *testing.T) {
 	}
 }
 
+// TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity — the opacity of
+// ::first-line applies to an atomic inline on the line on top of its own.
+func TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity(t *testing.T) {
+	atomic := atomic80("background:blue;opacity:.5")
+	for _, tc := range []struct{ name, html string }{
+		{"in the line", atomic},
+		{"in a ruby base", `<ruby>` + atomic + `<rt style="font-size:0">x</rt></ruby>`},
+		{"in a ruby annotation", annotation80("", atomic)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The x puts something in the group of ::first-line.
+			page := firstLinesPage(".999", firstLine("", tc.html+"x"))
+			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, halfBlue, "the atomic inline"}})
+		})
+	}
+}
+
+// TestAtomicInlineOnTransparentFirstLineKeepsItsPaintOrder — an atomic inline
+// with a layer on a line with an opacity on ::first-line paints over the later
+// ones on the line without a layer.
+func TestAtomicInlineOnTransparentFirstLineKeepsItsPaintOrder(t *testing.T) {
+	for _, style := range []string{"position:relative", "opacity:.999", "transform:translateX(0)"} {
+		t.Run(style, func(t *testing.T) {
+			checkBlueOnTop(t, firstLine("", atomic80("background:blue;"+style)+atomic80("background:red;margin-left:-80px")))
+		})
+	}
+}
+
 // TestRubyAnnotationInInlineListItem — a ruby annotation is not in the layers of
 // the inlines around it, an inline list item included, but its own layer is.
 func TestRubyAnnotationInInlineListItem(t *testing.T) {
