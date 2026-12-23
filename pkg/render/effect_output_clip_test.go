@@ -389,6 +389,26 @@ func TestIsolatedGroupCompositesInItsSpace(t *testing.T) {
 			}},
 		)
 	}
+	// Groups and rounded clips inside an isolated group away from the origin,
+	// and inside a backdrop filter's group under a clip away from the origin.
+	const away = `position:absolute;left:60px;top:46px;width:80px;height:80px;`
+	for _, outer := range []struct{ name, open, close string }{
+		{"isolated", `<div style="` + away + `z-index:0">` + blend, `</div>`},
+		{"backdrop filter in a clip", `<div style="` + away + `overflow:hidden"><div style="opacity:.999;backdrop-filter:brightness(1)">`, `</div></div>`},
+	} {
+		cases = append(cases,
+			testCase{outer.name + "/opacity group inside", outer.open + `<div style="width:50px;height:60px;background:red;opacity:.5"></div>` + outer.close, []colorSample{
+				{70, 62, halfRed, "the top left of the opacity group"},
+				{100, 100, halfRed, "its bottom right"},
+				{120, 112, white, "outside it"},
+			}},
+			testCase{outer.name + "/rounded clip inside", outer.open + `<div style="overflow:hidden;border-radius:20px;width:50px;height:50px">` +
+				`<div style="width:50px;height:50px;background:red"></div></div>` + outer.close, []colorSample{
+				{85, 71, canvasRed, "the middle of the rounded clip"},
+				{61, 71, canvasRed, "its left edge"},
+			}},
+		)
+	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			page := `<!DOCTYPE html><html><body style="margin:0">` + mask + tc.html + `</body></html>`
@@ -412,6 +432,46 @@ func TestFirstLineGroupKeepsItsZOrderedContent(t *testing.T) {
 				{20, 20, halfBlue, "the z-ordered child"},
 				{60, 60, halfRed, "the inline-block"},
 			})
+		})
+	}
+}
+
+// TestZOrderListsPaintInTreeOrder — a layer, also one that moves with its
+// out-of-flow box, is filed by its z-index only where z-index applies, and
+// layers of equal z-index paint in tree order, sibling flex and grid items in
+// the order of the `order` property.
+func TestZOrderListsPaintInTreeOrder(t *testing.T) {
+	box := func(style, content string) string {
+		return `<div style="width:80px;height:80px;` + style + `">` + content + `</div>`
+	}
+	for _, tc := range []struct {
+		name, html string
+	}{
+		{"z-index on a static box", box("opacity:.999", box("position:absolute;background:red",
+			box("opacity:.999;z-index:-1;background:blue", "")))},
+		{"equal negative z-index", box("position:relative", box("position:absolute;z-index:-1;background:red", "")+
+			box("position:fixed;top:0;left:0;z-index:-1", box("position:fixed;background:blue", "")))},
+		{"equal positive z-index", box("position:relative", box("position:absolute;z-index:1;background:red", "")+
+			box("position:fixed;top:0;left:0;z-index:1", box("position:fixed;top:0;left:0;z-index:2;background:blue", "")))},
+		{"flex items", box("display:flex;position:relative;z-index:0", box("position:fixed;top:0;left:0;background:red", "")+
+			box("position:relative;flex:none;background:blue", ""))},
+		{"reordered flex items", box("display:flex", box("position:relative;flex:none;z-index:1;order:2;background:blue", "")+
+			box("position:relative;flex:none;z-index:1;order:1;margin-right:-80px;background:red", ""))},
+		{"content of reordered grid items", box("display:grid", box("grid-area:1/1;order:2", box("position:relative;z-index:1;background:blue", ""))+
+			box("grid-area:1/1;order:1", box("position:relative;z-index:1;background:red", "")))},
+		{"nested content of reordered flex items", box("display:flex", box("flex:none;order:2", box("", box("position:relative;background:red", "")))+
+			box("flex:none;order:1;margin-right:-80px", box("", box("position:relative;background:blue", ""))))},
+		{"out-of-flow child with an order", box("display:flex;position:relative", box("position:absolute;order:1;background:red", "")+
+			box("position:relative;flex:none;background:blue", ""))},
+		{"beside a reordered item", box("position:relative;z-index:0", box("position:absolute;background:red", "")+
+			box("position:fixed;top:0;left:0", box("position:fixed;background:blue", ""))+
+			box("display:grid", box("position:relative;order:1", "")))},
+		{"z-index on a grid item", box("display:grid", box("grid-area:1/1;opacity:.999;z-index:1;background:blue", "")+
+			box("grid-area:1/1;position:relative;background:red", ""))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := `<!DOCTYPE html><html><body style="margin:0">` + tc.html + `</body></html>`
+			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
 		})
 	}
 }
