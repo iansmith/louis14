@@ -421,12 +421,13 @@ func TestIsBreakableSpace(t *testing.T) {
 // and tailoredLineBreakCharacter), and how the tailored characters meet
 // the rules about combining marks, the joiner and quotation marks.
 func TestLazyLineBreakIteratorLineBreakRules(t *testing.T) {
-	tests := []struct {
+	type breakCase struct {
 		text       string // with a | at the position asked about
 		locale     string
 		strictness LineBreakStrictness
 		want       bool
-	}{
+	}
+	tests := []breakCase{
 		{"あ|々", "en", LineBreakStrictnessDefault, false},
 		{"あ|々", "en", LineBreakStrictnessLoose, true},
 		{"あ|々", "ja", LineBreakStrictnessLoose, true},
@@ -476,6 +477,114 @@ func TestLazyLineBreakIteratorLineBreakRules(t *testing.T) {
 		// A locale may be written with an underscore, as ICU reads it.
 		{"あ|〜", "zh_CN", LineBreakStrictnessDefault, true},
 		{"”|가", "ko_KR", LineBreakStrictnessStrict, true},
+		// Loose breaks between two characters of class IN, in every
+		// language (line_loose.txt:346, line_loose_cj.txt:359).
+		{"…|…", "ja", LineBreakStrictnessLoose, true},
+		{"…|…", "en", LineBreakStrictnessLoose, true},
+		{"…|…", "ja", LineBreakStrictnessNormal, false},
+		{"…|…", "ja", LineBreakStrictnessStrict, false},
+		{"‥|‥", "ja", LineBreakStrictnessLoose, true},
+		{"‥|‥", "en", LineBreakStrictnessLoose, true},
+		{"‥|‥", "ja", LineBreakStrictnessNormal, false},
+		{"‥|‥", "ja", LineBreakStrictnessStrict, false},
+		{"…\u0301|…", "ja", LineBreakStrictnessLoose, true},
+		{"…\u200D|…", "ja", LineBreakStrictnessLoose, false},
+		{"あ|…", "ja", LineBreakStrictnessLoose, false},
+		{"(|……", "ja", LineBreakStrictnessLoose, false},
+		{"……|)", "ja", LineBreakStrictnessLoose, false},
+		// Loose Chinese and Japanese take U+FF01 and U+FF1F out of class
+		// EX (line_loose_cj.txt:58-59).
+		{"！|？", "ja", LineBreakStrictnessLoose, true},
+		{"a|！", "ja", LineBreakStrictnessLoose, true},
+		{"1|！", "ja", LineBreakStrictnessLoose, true},
+		{"$|！", "ja", LineBreakStrictnessLoose, true},
+		{"！|%", "ja", LineBreakStrictnessLoose, true},
+		{"$\u0301|！", "ja", LineBreakStrictnessLoose, true},
+		{"！\u0301|%", "ja", LineBreakStrictnessLoose, true},
+		{"あ\u200D|！", "ja", LineBreakStrictnessLoose, false},
+		{"(|！", "ja", LineBreakStrictnessLoose, false},
+		{"「|！", "ja", LineBreakStrictnessLoose, false},
+		{"“|！", "ja", LineBreakStrictnessLoose, false},
+		{"！|」", "ja", LineBreakStrictnessLoose, false},
+		{"！|)", "ja", LineBreakStrictnessLoose, false},
+		// An ideograph lets go of a hyphen of class HH
+		// (line_loose_cj.txt:338-339).
+		{"ぁ|‐", "ja", LineBreakStrictnessLoose, true},
+		{"あ\u3099|‐", "ja", LineBreakStrictnessLoose, true},
+		{"あ\u200D|‐", "ja", LineBreakStrictnessLoose, false},
+		{"あ|-", "ja", LineBreakStrictnessLoose, false},
+		{"a|‐", "ja", LineBreakStrictnessLoose, false},
+		{"1|‐", "ja", LineBreakStrictnessLoose, false},
+		{"‼|‐", "ja", LineBreakStrictnessLoose, false},
+		{"€|‐", "ja", LineBreakStrictnessLoose, false},
+		{"“|‐", "ja", LineBreakStrictnessLoose, false},
+		// The hyphen it lets go of then follows a break, so it stays with a
+		// letter after it (LB20a, line_loose_cj.txt:319).
+		{"あ‐|a", "ja", LineBreakStrictnessLoose, false},
+		{"漢–|a", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|א", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|ก", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|§", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐\u0301|a", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|あ", "ja", LineBreakStrictnessLoose, true},
+		{"あ‐|1", "ja", LineBreakStrictnessLoose, true},
+		{"あ‐|a", "ja", LineBreakStrictnessNormal, true},
+		{"あ‐|a", "en", LineBreakStrictnessLoose, true},
+		// The East Asian postfixes are not held by an ideograph, the end of
+		// a number or a Hangul syllable (LB23a, LB25, LB27;
+		// line_loose_cj.txt:78-79).
+		{"1|％", "ja", LineBreakStrictnessLoose, true},
+		{"1,|‰", "ja", LineBreakStrictnessLoose, true},
+		{"1.5|‰", "ja", LineBreakStrictnessLoose, true},
+		{"(1)|‰", "ja", LineBreakStrictnessLoose, true},
+		{"1\u0301|‰", "ja", LineBreakStrictnessLoose, true},
+		{"1\u200D|‰", "ja", LineBreakStrictnessLoose, false},
+		{"€|‰", "ja", LineBreakStrictnessLoose, true},
+		{"々|‰", "ja", LineBreakStrictnessLoose, true},
+		{"a|‰", "ja", LineBreakStrictnessLoose, false},
+		{"‰|a", "ja", LineBreakStrictnessLoose, false},
+		{"‰|1", "ja", LineBreakStrictnessLoose, false},
+		{"(|‰", "ja", LineBreakStrictnessLoose, false},
+		{"“|‰", "ja", LineBreakStrictnessLoose, false},
+		{"‰|)", "ja", LineBreakStrictnessLoose, false},
+		{"1|%", "ja", LineBreakStrictnessLoose, false},
+		{"あ|%", "ja", LineBreakStrictnessLoose, false},
+		{"あ|¢", "ja", LineBreakStrictnessLoose, false},
+		// Nor do the East Asian prefixes hold what follows them, but they
+		// still end a number (line_loose_cj.txt:80-81, :388-389).
+		{"€|a", "ja", LineBreakStrictnessLoose, true},
+		{"€|(1", "ja", LineBreakStrictnessLoose, true},
+		{"€|%", "ja", LineBreakStrictnessLoose, true},
+		{"€|！", "ja", LineBreakStrictnessLoose, true},
+		{"€|々", "ja", LineBreakStrictnessLoose, true},
+		{"€\u0301|あ", "ja", LineBreakStrictnessLoose, true},
+		{"€\u200D|あ", "ja", LineBreakStrictnessLoose, false},
+		{"1|€", "ja", LineBreakStrictnessLoose, false},
+		{"1,|€", "ja", LineBreakStrictnessLoose, false},
+		{"(1)|€", "ja", LineBreakStrictnessLoose, false},
+		{"1”|€", "ja", LineBreakStrictnessLoose, false},
+		{"1\u0301|€", "ja", LineBreakStrictnessLoose, false},
+		{"1|￥", "ja", LineBreakStrictnessLoose, false},
+		{"(|€", "ja", LineBreakStrictnessLoose, false},
+		{"€|)", "ja", LineBreakStrictnessLoose, false},
+		{"€|”", "ja", LineBreakStrictnessLoose, false},
+		{"$|あ", "ja", LineBreakStrictnessLoose, false},
+		{"£|あ", "ja", LineBreakStrictnessLoose, false},
+		{"€|가", "ko", LineBreakStrictnessLoose, true},
+		{"あ|！", "zh-Hans", LineBreakStrictnessLoose, true},
+	}
+	// These break under the loose rules of Chinese and Japanese only.
+	for _, text := range []string{
+		"あ|！", "あ|？", // class EX
+		"あ|‐", "漢|–", // hyphens of class HH
+		"あ|°", "あ|‰", "あ|′", "あ|％", "あ|￠", "1|‰", "가|‰", // postfixes
+		"€|あ", "№|あ", "＄|あ", "￡|あ", "￥|あ", "¤|あ", "±|あ", "€|1", "a|€", // prefixes
+	} {
+		tests = append(tests,
+			breakCase{text, "ja", LineBreakStrictnessLoose, true},
+			breakCase{text, "en", LineBreakStrictnessLoose, false},
+			breakCase{text, "ja", LineBreakStrictnessNormal, false},
+			breakCase{text, "ja", LineBreakStrictnessStrict, false})
 	}
 	for _, tt := range tests {
 		before, after, _ := strings.Cut(tt.text, "|")
