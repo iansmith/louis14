@@ -452,6 +452,11 @@ func spanWith(property string) func(style, content string) string {
 	}
 }
 
+// firstLine is a block with an opacity on ::first-line (see checkBlueOnTop).
+func firstLine(style, content string) string {
+	return `<div class="first-line" style="` + style + `">` + content + `</div>`
+}
+
 // checkBlueOnTop checks that the top left 80px square of the body content is
 // blue in its center.
 func checkBlueOnTop(t *testing.T, content string) {
@@ -506,13 +511,13 @@ func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 		{"frame in a flex item", box80("display:flex", box80("position:relative;flex:none;background:red", frame("blue")))},
 		{"frame in a reordered flex item", box80("display:flex", box80("position:relative;flex:none;order:2;background:red", frame("blue"))+
 			box80("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
-		{"first line of a flex item", box80("display:flex", `<div class="first-line" style="position:relative;flex:none;width:80px;height:80px;background:red">`+
-			atomic80("background:blue")+`</div>`)},
+		{"first line of a flex item", box80("display:flex", firstLine("position:relative;flex:none;width:80px;height:80px;background:red",
+			atomic80("background:blue")))},
 		{"frame after a positioned box", box80("position:relative;background:blue", "") + box80("margin-top:-80px", frame("red"))},
 		{"frames in reordered flex items", `<div style="display:flex"><div>` + frame("blue") +
 			`</div><div style="order:-1;margin-right:-80px">` + frame("red") + `</div></div>`},
 		{"first line after a positioned box", box80("position:relative;background:blue", "") +
-			`<div class="first-line" style="margin-top:-80px">` + atomic80("background:red") + `</div>`},
+			firstLine("margin-top:-80px", atomic80("background:red"))},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkBlueOnTop(t, tc.html)
@@ -575,7 +580,7 @@ func TestInlineListItemLayerPaintsInTreeOrder(t *testing.T) {
 // it, and its later lines stay under the content after them.
 func TestInlineListItemOnTransparentFirstLineHasNoLayer(t *testing.T) {
 	item := spanWith(inlineListItem)("background:red", atomic80("height:1px")+"<br>"+atomic80("background:red"))
-	checkBlueOnTop(t, `<div class="first-line">`+item+`</div>`+box80("margin-top:-80px", atomic80("background:blue")))
+	checkBlueOnTop(t, firstLine("", item)+box80("margin-top:-80px", atomic80("background:blue")))
 }
 
 // TestInlineListItemEffectEndsWithTheItemInAColumn — a multicol column that
@@ -594,17 +599,19 @@ func TestInlineOnTransparentFirstLinePaintsUnderItsContent(t *testing.T) {
 	for _, display := range []string{"", inlineListItem} {
 		inline := spanWith(display)
 		for _, tc := range []struct{ name, html string }{
-			{"background", `<div class="first-line">` + inline("background:red", atomic80("background:blue")) + `</div>`},
-			{"background, on two lines", `<div class="first-line" style="height:80px">` +
-				inline("background:red", atomic80("background:blue")+"<br>"+atomic80("height:1px")) + `</div>`},
+			{"background", firstLine("", inline("background:red", atomic80("background:blue")))},
+			{"background, on two lines", firstLine("height:80px",
+				inline("background:red", atomic80("background:blue")+"<br>"+atomic80("height:1px")))},
 			{"background in a positioned box", box80("position:relative;background:red",
-				`<div class="first-line">`+inline("background:red", atomic80("background:blue"))+`</div>`)},
+				firstLine("", inline("background:red", atomic80("background:blue"))))},
 			{"background over that of ::first-line", `<div class="first-line on-red">` +
 				inline("padding:0 80px 80px 0;background:blue", "") + `</div>`},
 			{"background and one of ::first-line", `<div class="first-line on-red">` +
 				inline("background:red", atomic80("background:blue")) + `</div>`},
 			{"background and an opacity of its own", `<div class="first-line on-red">` +
 				inline("opacity:1;background:red", atomic80("background:blue")) + `</div>`},
+			{"background after a ruby", firstLine("", "x<ruby>"+atomic80("background:red")+"<rt>a</rt></ruby>"+
+				inline("margin-left:-80px;padding:0 80px 80px 0;background:blue", ""))},
 		} {
 			t.Run(display+"/"+tc.name, func(t *testing.T) {
 				checkBlueOnTop(t, tc.html)
@@ -613,13 +620,50 @@ func TestInlineOnTransparentFirstLinePaintsUnderItsContent(t *testing.T) {
 	}
 }
 
-// TestPositionedBoxInInlineLayerOnTransparentFirstLine — an absolutely
-// positioned box in an inline with a filter gets the filter, though the
-// inline's text before it paints in the group of ::first-line.
-func TestPositionedBoxInInlineLayerOnTransparentFirstLine(t *testing.T) {
-	inline := spanWith("filter:invert(1)")
-	checkBlueOnTop(t, box80("position:relative", `<div class="first-line">`+
-		inline("", "x"+box80("position:absolute;top:0;left:0;background:yellow", ""))+`</div>`))
+// TestInlineLayerOnTransparentFirstLineKeepsItsContent — the content of an
+// inline with a layer paints in that layer, on a line with a ::first-line
+// opacity too: over the backgrounds in the layer, at its place in the z-order,
+// and with its effects.
+func TestInlineLayerOnTransparentFirstLineKeepsItsContent(t *testing.T) {
+	blue, inline := atomic80("background:blue"), spanWith("background:red")
+	for _, property := range []string{"position:relative", "position:relative;z-index:0", "isolation:isolate", "filter:brightness(1)"} {
+		layer := spanWith(property)
+		for _, tc := range []struct{ name, html string }{
+			{"over its background", firstLine("", layer("background:red", blue))},
+			{"over the background of an inline in it", firstLine("", layer("", inline("", blue)))},
+			{"over the background of an inline list item in it", firstLine("", layer("", inline(inlineListItem, blue)))},
+			{"after a positioned box", box80("position:relative;background:red", "") + firstLine("margin-top:-80px", layer("", blue))},
+			{"background after a positioned box", box80("position:relative;background:red", "") +
+				firstLine("margin-top:-80px", layer("padding:0 80px 80px 0;background:blue", ""))},
+			{"over the content before it", firstLine("", atomic80("background:red")+layer("", atomic80("margin-left:-80px;background:blue")))},
+			{"under a positioned box", firstLine("", layer("background:red", atomic80("background:red"))) +
+				box80("position:relative;margin-top:-80px;background:blue", "")},
+		} {
+			t.Run(property+"/"+tc.name, func(t *testing.T) {
+				checkBlueOnTop(t, tc.html)
+			})
+		}
+	}
+	inverted := spanWith("filter:invert(1)")
+	for _, tc := range []struct{ name, html string }{
+		{"atomic inline", firstLine("", inverted("", atomic80("background:yellow")))},
+		{"in an inline list item", firstLine("", spanWith(inlineListItem+"filter:invert(1)")("", atomic80("background:yellow")))},
+		{"in an inline in it", firstLine("", inverted("", spanWith("position:relative")("", atomic80("background:yellow"))))},
+		{"positioned box", box80("position:relative", firstLine("",
+			inverted("", "x"+box80("position:absolute;top:0;left:0;background:yellow", ""))))},
+	} {
+		t.Run("filter:invert(1)/"+tc.name, func(t *testing.T) {
+			checkBlueOnTop(t, tc.html)
+		})
+	}
+}
+
+// TestOutlineOfPositionedInlineWithWillChange — the outline of an inline paints
+// over the inline's content, also where the inline has a layer and a property
+// that would make a stacking context of a box.
+func TestOutlineOfPositionedInlineWithWillChange(t *testing.T) {
+	inline := spanWith("position:relative;will-change:transform")
+	checkBlueOnTop(t, inline("outline:60px solid blue;outline-offset:-60px", atomic80("background:red")))
 }
 
 // TestMaskedInlineListItemShowsItsBlocks — the mask of an inline list item
