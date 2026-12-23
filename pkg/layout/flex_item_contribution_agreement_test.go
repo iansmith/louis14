@@ -27,9 +27,20 @@ func checkFlexItemAndFollower(t *testing.T, cases []flexFollowerCase) {
 	}
 }
 
+// followedDiv is the item #i.
+func followedDiv(style, text string) string {
+	return `<div id=i style="` + style + `">` + text + `</div>`
+}
+
 // followedRatioItem is the item #i with a 2/1 aspect ratio.
 func followedRatioItem(style, text string) string {
-	return `<div id=i style="aspect-ratio:2/1;` + style + `">` + text + `</div>`
+	return followedDiv("aspect-ratio:2/1;"+style, text)
+}
+
+// shrinkWrappedCase is a flexFollowerCase whose container takes its item's size.
+func shrinkWrappedCase(name, container, item string, w, h float64) flexFollowerCase {
+	r := fragRect{0, 0, w, h}
+	return flexFollowerCase{name, container, item, r, r, fragRect{w, 0, 10, 10}}
 }
 
 // A keyword width is the flex base size of an item with flex-basis auto
@@ -60,8 +71,7 @@ func TestFlexBaseSizeResolvesKeywordWidth(t *testing.T) {
 // (LOU-1335). Rects from Chrome 158 headless.
 func TestFlexLayoutOfStretchedRatioItemKeepsItsMainSize(t *testing.T) {
 	sized := func(name, container, style string, w, h float64) flexFollowerCase {
-		r := fragRect{0, 0, w, h}
-		return flexFollowerCase{name, container, followedRatioItem(style, "XX"), r, r, fragRect{w, 0, 10, 10}}
+		return shrinkWrappedCase(name, container, followedRatioItem(style, "XX"), w, h)
 	}
 	checkFlexItemAndFollower(t, []flexFollowerCase{
 		sized("wrapping", "height:100px;flex-wrap:wrap;", "", 20, 100),
@@ -180,8 +190,7 @@ func TestFlexContentSizeOfColumnRatioItem(t *testing.T) {
 	const wrap = "flex-direction:column;flex-wrap:wrap;width:100px;"
 	const edges = "padding:2px 3px;border:1px solid;"
 	fitted := func(name, style, text string, w, h float64) flexFollowerCase {
-		r := fragRect{0, 0, w, h}
-		return flexFollowerCase{name, column, followedRatioItem(style, text), r, r, fragRect{w, 0, 10, 10}}
+		return shrinkWrappedCase(name, column, followedRatioItem(style, text), w, h)
 	}
 	narrow := followedRatioItem("max-width:50px;flex:0 0 0", "XXXX XX")
 	half := fragRect{0, 0, 50, 25}
@@ -212,5 +221,66 @@ func TestFlexIntrinsicSizeOfWrappingRowContainerStretchesNothing(t *testing.T) {
 	checkFlexItemAndFollower(t, []flexFollowerCase{
 		{"percentage min-height, empty", wrap, followedRatioItem(edges, ""), ratio, ratio, fragRect{108, 0, 10, 10}},
 		{"percentage min-height, text", wrap, followedRatioItem(edges, "XXXX XX"), ratio, ratio, fragRect{108, 0, 10, 10}},
+	})
+}
+
+// An item's keyword min and max inline sizes hold at the size the flexbox
+// fixes, and the minimum wins over the maximum (ClampSizeToMinAndMax; a fixed
+// inline size is not clamped again, ComputeInlineSizeForFragment) (LOU-1335).
+// Rects from Chrome 158 headless.
+func TestFlexLayoutOfItemHoldsItsKeywordLimits(t *testing.T) {
+	const line = "height:20px;"
+	sized := func(name, container, style, text string, w, h float64) flexFollowerCase {
+		return shrinkWrappedCase(name, container, followedDiv(style, text), w, h)
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		sized("max-width", line, "aspect-ratio:2/1;max-width:min-content", "XX", 40, 20),
+		sized("max-width, tall ratio", line, "aspect-ratio:1/2;max-width:min-content", "XX", 10, 20),
+		sized("min-width over width", line, "aspect-ratio:2/1;width:10px;min-width:min-content", "XX", 40, 20),
+		sized("max-width under width", line, "aspect-ratio:1/1;width:100px;max-width:min-content", "XX", 20, 20),
+		sized("minimum wins", "align-items:flex-start;",
+			"aspect-ratio:1/1;flex:0 1 10px;min-width:min-content;max-width:20px", "XXX XX", 30, 30),
+		sized("column, fit-content minimum", "flex-direction:column;",
+			"aspect-ratio:1/1;flex:0 1 10px;min-width:fit-content;max-width:20px", "XXX XX", 60, 60),
+	})
+}
+
+// A percentage max-width of an item resolves against the flexbox's inner width
+// (child_percentage_size_) (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexLayoutOfRatioItemPercentageMaxWidth(t *testing.T) {
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		{"definite width", "width:400px;", followedDiv("aspect-ratio:1/1;max-width:50%", "XX"),
+			fragRect{0, 0, 400, 20}, fragRect{0, 0, 20, 20}, fragRect{0, 20, 10, 10}},
+		{"auto cross margins", "height:100px;", followedDiv("aspect-ratio:1/1;margin:auto 0;max-width:50%", "XX"),
+			fragRect{0, 0, 20, 100}, fragRect{0, 45, 10, 10}, fragRect{20, 0, 10, 10}},
+	})
+}
+
+// The limits an item's aspect ratio transfers from its min-block-size and
+// max-block-size hold its content-based flex base size and automatic minimum
+// where its main axis is its inline one (ComputeMinMaxSizes,
+// ComputeMinMaxInlineSizesFromAspectRatio) (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexLayoutOfRatioItemHoldsItsTransferredLimits(t *testing.T) {
+	const text = "XX XXX"
+	const vertical = "writing-mode:vertical-rl;height:100px;"
+	const horizontal = "width:100px;"
+	across := func(name, style string, w, h float64) flexFollowerCase {
+		return flexFollowerCase{name, vertical, followedDiv(style, text),
+			fragRect{0, 0, 20, 100}, fragRect{0, 0, w, h}, fragRect{20, 0, 10, 10}}
+	}
+	along := func(name, style string, w, h float64) flexFollowerCase {
+		c := fragRect{0, 0, 100, h}
+		return flexFollowerCase{name, horizontal, followedDiv(style, text),
+			c, fragRect{0, 0, w, h}, fragRect{100, 0, 10, 10}}
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		across("vertical, max-width", "aspect-ratio:1/1;flex:0 1 10px;max-width:20px", 20, 20),
+		across("vertical, max-width, wide ratio", "aspect-ratio:2/1;max-width:20px", 20, 10),
+		across("vertical, content basis", "aspect-ratio:1/1;flex-basis:content;max-width:20px", 20, 20),
+		along("max-height", "aspect-ratio:1/1;max-height:20px", 20, 20),
+		along("max-height, tall ratio", "aspect-ratio:1/2;flex:0 1 10px;max-height:20px", 10, 20),
+		along("max-height, content basis", "aspect-ratio:1/1;flex-basis:content;max-height:20px", 20, 20),
+		along("min-height", "aspect-ratio:1/1;flex:0 1 10px;min-height:40px", 40, 40),
 	})
 }
