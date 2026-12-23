@@ -629,6 +629,83 @@ func TestBreakAfterOutOfFlowAfterCollapsedSpace(t *testing.T) {
 	})
 }
 
+// TestBreakAfterBidiControl checks that the opportunity at the start or end of
+// an embedding is after its bidi control: the tags before the control stay on
+// the line, and the text before it has no opportunity of its own
+// (HandleBidiControlItem, core/layout/inline/line_breaker.cc:3034-3081 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :3000-3041 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b does so only at an element's end;
+// Chrome 159).
+func TestBreakAfterBidiControl(t *testing.T) {
+	const (
+		box     = `<i style="display:inline-block;width:20px;height:5px"></i>`
+		wideBox = `<i style="display:inline-block;width:60px;height:5px"></i>`
+		tag     = `<span style="margin-left:5px">`
+		back    = `<span style="margin-left:-5px">`
+		embed   = `<span style="unicode-bidi:embed">`
+		isolate = `<span style="unicode-bidi:isolate">`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "", box + tag + embed + `XXXX</></>`, "40x20 |10:@0XXXX"},
+		{"40px", "", box + tag + tag + isolate + `XXXX</></></>`, "40x20 |10:@0XXXX"},
+		{"30px", "direction:rtl", box + `<span style="margin:0 5px"><span style="direction:rtl;unicode-bidi:embed">XXX Y</> </>X`, "30x40 |10:@0XXX |20:@20Y |30:@20X"},
+		{"40px", "", `XX-` + tag + `<b></b>` + embed + `XXXX</></>`, "40x20 |0:@0XX- |10:@0XXXX"},
+		{"40px", "", `XX-` + tag + embed + tag + `漢漢</></></>`, "40x20 |0:@0XX- |10:@5漢漢"},
+		{"40px", "", `XX ` + tag + embed + `XXXX</></>`, "40x20 |0:@0XX |10:@5XXXX"},
+		{"40px", "", `XX ` + tag + embed + tag + `漢漢</></></>`, "40x20 |0:@0XX |10:@5漢漢"},
+		{"40px", "", `XXX-` + back + embed + `X X</></>`, "40x20 |0:@0XXX- |10:@0X@20X"},
+		// The tag before the control does not fit, and nothing before it has
+		// an opportunity.
+		{"40px", "", `漢漢漢漢` + tag + embed + `XXXX</></>`, "40x30 |0:@0漢漢漢 |10:@0漢 |20:@0XXXX"},
+		{"40px", "", `漢漢漢漢` + tag + embed + `X X</></>`, "40x30 |0:@0漢漢漢 |10:@0漢@15X |20:@0X"},
+		{"40px", "", `XXX-` + tag + embed + `XXXX</></>`, "40x20 |0:@0XXX- |10:@0XXXX"},
+		{"40px", "", `漢漢<n>` + tag + embed + `XXXX</></></>`, "40x20 |0:@0漢 |10:@0漢@15XXXX"},
+		{"40px", "", `漢漢` + tag + `<i style="float:left;width:3px;height:5px"></i>` + embed + `XXXX</></>`, "40x20 |0:@3漢漢 |10:@0XXXX"},
+		// At the start of a line only what comes after the control counts.
+		{"40px", "", `XXXX<br>` + tag + embed + wideBox + `</></>`, "40x30 |0:@0XXXX"},
+	})
+}
+
+// TestBoxEdgesBeforeTrailingOpenTag checks that an inline box that starts
+// after a line's last space moves to the next line before the levels of the
+// trailing spaces are resolved, so it does not change where the boxes on the
+// line get their edges (RemoveTrailingCollapsibleSpace rewinds the open tags
+// before SplitTrailingBidiPreservedSpace,
+// core/layout/inline/line_breaker.cc:2564-2569, :925-930 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2600-2605 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestBoxEdgesBeforeTrailingOpenTag(t *testing.T) {
+	const (
+		back = `<span style="margin-left:-6px">`
+		pad  = `<span style="padding-right:6px"> </span>`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "direction:rtl;text-align:left", `XXXX` + back + ` XXXX</span>` + pad + `<span>XY</span>`, "40x30 |0:@0XXXX |10:@0XXXX |20:@0XY"},
+		{"40px", "direction:rtl;text-align:left", `XXXX` + back + ` XXXX</span>` + pad + `XY`, "40x30 |0:@0XXXX |10:@0XXXX |20:@0XY"},
+	})
+}
+
+// TestFloatsGoWithLineBrokenBefore checks that the floats that start a line go
+// to the next column with it when orphans and widows move the break before the
+// line: the relayout breaks there before anything of the line is laid out
+// (BlockLayoutAlgorithm::Layout, core/layout/block_layout_algorithm.cc:1074-1089
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Chrome 159).
+func TestFloatsGoWithLineBrokenBefore(t *testing.T) {
+	const (
+		style  = "columns:2;column-gap:5px;column-fill:auto;height:35px"
+		low    = `<i style="float:left;width:30px;height:5px;font-size:5px;line-height:5px">P</i>`
+		second = `<i style="float:right;clear:both;width:30px;height:20px">Q</i>`
+		high   = `<i style="float:left;width:30px;height:15px">P</i>`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"65px", style, `X<br>X<br>` + low + second + `<br>XXXX`, "65x35 |0:@0X@35P |5:@35Q |10:@0X |25:@35XXXX"},
+		{"65px", style, `X<br>X<br>` + low + `<b>Y</b><br>XXXX`, "65x35 |0:@0X@35P |5:@35Y |10:@0X |15:@35XXXX"},
+		{"65px", style, `X<br>X<br>` + high + `Y<br>Z`, "65x35 |0:@0X@35P |10:@0X |15:@35Y |25:@35Z"},
+		// The first line of a block has nothing before it to break after.
+		{"65px", style, `<div style="height:20px"></div><div>` + high + `Y<br>Z</div>`, "65x35 |0:@35Y |10:@35Z |20:@0P"},
+	})
+}
+
 // TestBidiLevelOfBoundaryNeutrals checks that characters of the bidi class BN,
 // which <wbr> and the controls of an embedding are, take no part in resolving
 // the levels, and get the level of the character after them (resolveExplicitLevels
