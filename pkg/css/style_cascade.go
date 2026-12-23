@@ -1,0 +1,665 @@
+package css
+
+import (
+	"strings"
+
+	"louis14/pkg/html"
+)
+
+// maxVariableBytes is the most text a substitution may give; a longer one is
+// invalid at computed-value time (CSSVariableData::kMaxVariableBytes,
+// core/css/css_variable_data.h:158 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const maxVariableBytes = 2097152
+
+// guaranteedInvalid is the guaranteed-invalid value of a custom property, for
+// which var() takes its fallback (CSS Variables 1 §2.2). A custom property
+// that is valid and empty holds emptyVariable instead, as parseDeclarations
+// gives it for `--x:;`.
+const (
+	guaranteedInvalid = ""
+	emptyVariable     = " "
+)
+
+// userAgentVariables are the env() variables set for a page with no safe
+// area, title bar overlay or virtual keyboard
+// (SetDefaultEnvironmentVariables,
+// core/css/style_environment_variables.cc:21-52 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The titlebar-area ones are only
+// set when there is an overlay (:100-107).
+var userAgentVariables = map[string]string{
+	"safe-area-inset-top":        "0px",
+	"safe-area-inset-left":       "0px",
+	"safe-area-inset-bottom":     "0px",
+	"safe-area-inset-right":      "0px",
+	"safe-area-max-inset-top":    "0px",
+	"safe-area-max-inset-left":   "0px",
+	"safe-area-max-inset-bottom": "0px",
+	"safe-area-max-inset-right":  "0px",
+	"keyboard-inset-top":         "0px",
+	"keyboard-inset-left":        "0px",
+	"keyboard-inset-bottom":      "0px",
+	"keyboard-inset-right":       "0px",
+	"keyboard-inset-width":       "0px",
+	"keyboard-inset-height":      "0px",
+	"preferred-text-scale":       "1",
+}
+
+// isCustomProperty reports whether property is a custom one.
+func isCustomProperty(property string) bool { return strings.HasPrefix(property, "--") }
+
+// containsSubstitutionFunction reports whether value holds a var(), env() or
+// attr(), and so is parsed once they are substituted
+// (the must_contain_variable_reference of
+// CSSVariableParser::ConsumeUnparsedDeclaration,
+// core/css/parser/css_variable_parser.cc:686-736 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func containsSubstitutionFunction(value string) bool {
+	return strings.IndexByte(value, '(') >= 0 &&
+		(containsVarFunction(value) || referencesEnv(value) || containsAttrFunction(value))
+}
+
+// referencesEnv is containsEnvFunction without copying a value, which may be
+// a long data URL, that has no "env(" at all.
+func referencesEnv(value string) bool {
+	return containsFoldASCII(value, "env(") && containsEnvFunction(value)
+}
+
+// inheritCustomProperties gives style each custom property of parent that it
+// does not have itself.
+func inheritCustomProperties(style, parent *Style) {
+	if parent == nil {
+		return
+	}
+	for name, value := range parent.Properties {
+		if !isCustomProperty(name) {
+			continue
+		}
+		if _, own := style.Properties[name]; !own {
+			style.Properties[name] = value
+		}
+	}
+}
+
+// styleCascade resolves the custom properties of one element and what
+// refers to them. A custom property is computed on the element that declares
+// it, its var() read there, and its descendants inherit the result. Mirrors
+// StyleCascade (core/css/resolver/style_cascade.cc) for the winning
+// declarations, which louis14 has already picked by applying them in cascade
+// order.
+type styleCascade struct {
+	// declared is the cascaded value of each custom property the element
+	// declares.
+	declared map[string]string
+	// parent holds the computed custom properties the element inherits; nil
+	// for none.
+	parent *Style
+	// revert holds what the `revert` and `revert-layer` that a substitution
+	// gives go back to, and the node attr() reads.
+	revert *revertLayerResolver
+	// interpolate returns the value an animation gives a custom property, ok
+	// false when none does; nil while no animation is applied.
+	interpolate func(name string) (value string, ok bool)
+
+	resolver cascadeResolver
+	// applied is the custom properties computed so far
+	// (CascadePriority::IsAlreadyApplied).
+	applied map[string]customPropertyValue
+	// shorthands caches the longhands of each pending substitution
+	// (CascadeResolver::shorthand_cache_, which keeps the last one only;
+	// core/css/resolver/cascade_resolver.h:193-203 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	shorthands map[string]substitutedShorthand
+}
+
+// substitutedShorthand is what a pending substitution gives: a CSS-wide
+// keyword for every longhand, or the value of each under its storage key. It
+// is zero for one that is invalid at computed-value time.
+type substitutedShorthand struct {
+	keyword   string
+	longhands map[string]string
+}
+
+// customPropertyValue is the computed value of a custom property; set is
+// false when it is neither declared nor inherited, and inherited true when
+// the element takes what its parent has.
+type customPropertyValue struct {
+	value          string
+	set, inherited bool
+}
+
+// newStyleCascade returns the cascade of an element whose cascaded custom
+// properties are in style and that inherits from parent. revert is nil when
+// the declarations below style's are not known.
+func newStyleCascade(style, parent *Style, revert *revertLayerResolver) *styleCascade {
+	if revert == nil {
+		revert = &revertLayerResolver{}
+	}
+	c := &styleCascade{parent: parent, revert: revert}
+	for property, value := range style.Properties {
+		if isCustomProperty(property) {
+			if c.declared == nil {
+				c.declared = make(map[string]string)
+			}
+			c.declared[property] = value
+		}
+	}
+	return c
+}
+
+// setInterpolations has the custom properties computed again, with the values
+// interpolate gives those that are animated
+// (StyleCascade::AddInterpolations, core/css/resolver/style_cascade.cc:290 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (c *styleCascade) setInterpolations(interpolate func(name string) (string, bool)) {
+	c.interpolate, c.applied, c.shorthands = interpolate, nil, nil
+}
+
+// applyCustomProperties leaves in style the computed value of each custom
+// property the element declares: what its descendants inherit.
+func (c *styleCascade) applyCustomProperties(style *Style) {
+	for name := range c.declared {
+		computed := c.lookupAndApply(name)
+		style.setExplicitInheritance(name, computed.inherited)
+		if computed.set {
+			style.Properties[name] = computed.value
+		} else {
+			delete(style.Properties, name)
+		}
+	}
+}
+
+// lookupAndApply computes the custom property name, unless that is done
+// already, and returns its value. Mirrors StyleCascade::LookupAndApply and
+// LookupAndApplyInterpolation (core/css/resolver/style_cascade.cc:940-1024 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :974-1058 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) lookupAndApply(name string) customPropertyValue {
+	if computed, done := c.applied[name]; done {
+		return computed
+	}
+	computed := c.resolveCustomProperty(name)
+	if c.applied == nil {
+		c.applied = make(map[string]customPropertyValue)
+	}
+	c.applied[name] = computed
+	return computed
+}
+
+// inherited is the value of name on the parent, already computed there
+// (StyleCascade::GetInheritedVariableData, core/css/resolver/
+// style_cascade.cc:2556 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2606 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) inherited(name string) customPropertyValue {
+	if c.parent == nil {
+		return customPropertyValue{inherited: true}
+	}
+	value, set := c.parent.Properties[name]
+	return customPropertyValue{value, set, true}
+}
+
+// resolveCustomProperty computes the custom property name. It is
+// guaranteed-invalid when a reference in its value fails or it is part of a
+// cycle; a value that is one CSS-wide keyword, once substituted, is that
+// keyword as if declared. Mirrors StyleCascade::ResolveCustomProperty
+// (core/css/resolver/style_cascade.cc:1349-1404 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1392-1447 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and Resolve and ResolveRevert /
+// ResolveRevertLayer for the keywords (:1174, :1524-1574 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1208, :1567-1630 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
+	c.resolver.lock(name)
+	defer c.resolver.unlock()
+
+	if c.interpolate != nil {
+		if value, animated := c.interpolate(name); animated {
+			if _, wide := cssWideKeyword(value); wide || c.resolver.inCycle() {
+				// Invalid, or a keyword with no underlying value.
+				value = guaranteedInvalid
+			}
+			return customPropertyValue{value: value, set: true}
+		}
+	}
+	value, set := c.declared[name]
+	declaration := c.revert.deferred[name].find(value)
+	for set {
+		computed, ok := c.resolveVariableData(value)
+		if !ok || c.resolver.inCycle() {
+			return customPropertyValue{value: guaranteedInvalid, set: true}
+		}
+		keyword, wide := cssWideKeyword(computed)
+		if !wide {
+			return customPropertyValue{value: computed, set: true}
+		}
+		switch keyword {
+		case "initial":
+			return customPropertyValue{value: guaranteedInvalid, set: true}
+		case "revert":
+			value, set = c.revert.origin[name]
+		case "revert-layer":
+			value, set, declaration = c.revert.belowLayer(name, c.revert.revertStart(name, value, declaration), declaration)
+		default:
+			set = false
+		}
+	}
+	// A custom property inherits, so `unset` is `inherit`, and so is a
+	// `revert` or `revert-layer` with no declaration to go back to.
+	return c.inherited(name)
+}
+
+// resolve returns the value the declared one gives property, a longhand under
+// its storage key or a keyframe's custom property, once its references are substituted: a CSS-wide keyword
+// (`unset` when it is invalid at computed-value time), which is property's as
+// if declared, or a value that has been parsed as a declared one. Mirrors
+// StyleCascade::Resolve for a value with references
+// (core/css/resolver/style_cascade.cc:349-417 and :1310-1347 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :375-443 and :1353-1390 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolve(property, value string) string {
+	if shorthand, declared, pending := parsePendingSubstitution(value); pending {
+		return c.resolvePendingSubstitution(property, value, shorthand, declared)
+	}
+	if !containsSubstitutionFunction(value) {
+		return value
+	}
+	if isCustomProperty(property) {
+		if resolved, ok := c.resolveVariableData(value); ok {
+			return resolved
+		}
+		return "unset"
+	}
+	return c.resolveVariableReference(property, value)
+}
+
+// resolveVariableReference is resolve for a longhand's own value. attr() is
+// substituted here only for a property whose parser needs the result, and
+// copied for the others, which resolveAttrReferences and
+// ParseContentValues read it from. Mirrors
+// StyleCascade::ResolveVariableReference (core/css/resolver/
+// style_cascade.cc:1406-1442 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :1449-1485 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolveVariableReference(property, value string) string {
+	substitute := c.substituteVarAndEnv
+	if _, parsed := longhandValueParsers[property]; parsed {
+		substitute = c.resolveVariableData
+	}
+	resolved, ok := substitute(value)
+	if !ok {
+		return "unset"
+	}
+	if containsAttrFunction(resolved) {
+		return resolved
+	}
+	if keyword, wide := cssWideKeyword(resolved); wide {
+		return keyword
+	}
+	if parsed, ok := parseSubstitutedValue(longhandOfStorageKey(property), resolved)[property]; ok {
+		return parsed
+	}
+	return "unset"
+}
+
+// resolvePendingSubstitution is resolve for a longhand whose shorthand was
+// declared with value; pending is the two as the longhand holds them. A value that is invalid at computed-value time leaves
+// every longhand unset, and a longhand that a valid one omits is initial.
+// Mirrors StyleCascade::ResolvePendingSubstitution
+// (core/css/resolver/style_cascade.cc:1444-1522 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1487-1565 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolvePendingSubstitution(property, pending, shorthand, value string) string {
+	substituted, done := c.shorthands[pending]
+	if !done {
+		if resolved, ok := c.resolveVariableData(value); ok {
+			if keyword, wide := cssWideKeyword(resolved); wide {
+				substituted.keyword = keyword
+			} else {
+				substituted.longhands = parseSubstitutedValue(shorthand, resolved)
+			}
+		}
+		if c.shorthands == nil {
+			c.shorthands = make(map[string]substitutedShorthand)
+		}
+		c.shorthands[pending] = substituted
+	}
+	if substituted.keyword != "" {
+		return substituted.keyword
+	}
+	if substituted.longhands == nil {
+		return "unset"
+	}
+	if parsed, ok := substituted.longhands[property]; ok {
+		return parsed
+	}
+	return "initial"
+}
+
+// parseSubstitutedValue parses the text a substitution gave property, a
+// longhand or a shorthand, as a declared value with the same checks
+// (parseDeclarations), and returns the value of each longhand under its
+// storage key. It returns nil for an invalid one: one that is not a single
+// value (it holds a `;` or a priority), declares nothing, or sets a longhand
+// the checks drop, an invalid colour in border for example. (From a literal
+// declaration parseDeclarations drops only that longhand: LOU-841.)
+func parseSubstitutedValue(property, value string) map[string]string {
+	if _, important, ok := SplitPriority(value); !ok || important || len(SplitDeclarations(value)) != 1 {
+		return nil
+	}
+	parsed := parseDeclarations(property + ": " + value)
+	if len(parsed.Order) == 0 {
+		return nil
+	}
+	if pendingSubstitutionKeys(property) == nil {
+		return parsed.Declarations
+	}
+	expanded := NewStyle()
+	expandShorthand(expanded, property, value)
+	if len(expanded.Properties) == 0 {
+		return nil // `all` with anything but a CSS-wide keyword
+	}
+	for longhand := range expanded.Properties {
+		if _, kept := parsed.Declarations[longhand]; !kept {
+			return nil
+		}
+	}
+	return parsed.Declarations
+}
+
+// resolveVariableData substitutes every var(), env() and attr() in value; ok
+// is false when one fails or the result is longer than maxVariableBytes. An
+// empty result is emptyVariable. Mirrors StyleCascade::ResolveVariableData
+// (core/css/resolver/style_cascade.cc:1645-1663 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1683-1701 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolveVariableData(value string) (resolved string, ok bool) {
+	if !containsSubstitutionFunction(value) {
+		return value, true
+	}
+	if resolved, ok = c.substitute(value, !c.hasAttributes()); !ok {
+		return "", false
+	}
+	if strings.Trim(resolved, cssWhitespace) == "" {
+		resolved = emptyVariable
+	}
+	return resolved, len(resolved) <= maxVariableBytes
+}
+
+// hasAttributes reports whether there is an element for attr() to read.
+func (c *styleCascade) hasAttributes() bool {
+	return c.revert.node != nil && c.revert.node.Type == html.ElementNode
+}
+
+// substituteVarAndEnv substitutes every var() and env() in value.
+func (c *styleCascade) substituteVarAndEnv(value string) (resolved string, ok bool) {
+	if !containsVarFunction(value) && !referencesEnv(value) {
+		return value, true
+	}
+	return c.substitute(value, true)
+}
+
+// substitute returns value with its references substituted, those of attr()
+// only when keepsAttr is false.
+func (c *styleCascade) substitute(value string, keepsAttr bool) (resolved string, ok bool) {
+	out := tokenSequence{keepsAttr: keepsAttr}
+	if !c.resolveTokensInto(NewCSSParserTokenStream(value), &out) {
+		return "", false
+	}
+	return out.text.String(), true
+}
+
+// resolveTokensInto appends the rest of the block stream is in to out, each
+// var(), env() and, unless out keeps it, attr() substituted. After one fails
+// the others are still resolved, so that every cycle through them is found.
+// Mirrors StyleCascade::ResolveTokensInto (core/css/resolver/
+// style_cascade.cc:1665-1735 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :1703-1773 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolveTokensInto(stream *CSSParserTokenStream, out *tokenSequence) bool {
+	success := true
+	nesting := 0
+	for {
+		token := stream.Peek()
+		if token.IsEOF() || token.GetBlockType() == BlockEnd && nesting == 0 {
+			return success
+		}
+		if token.GetType() == FunctionToken {
+			var resolveInto func(*CSSParserTokenStream, *tokenSequence) bool
+			switch asciiToLower(token.Value()) {
+			case "var":
+				resolveInto = c.resolveVarInto
+			case "env":
+				resolveInto = c.resolveEnvInto
+			case "attr":
+				if !out.keepsAttr {
+					resolveInto = c.resolveAttrInto
+				}
+			}
+			if resolveInto != nil {
+				guard := NewBlockGuard(stream)
+				success = resolveInto(stream, out) && success
+				guard.Close()
+				continue
+			}
+		}
+		switch token.GetBlockType() {
+		case BlockStart:
+			nesting++
+		case BlockEnd:
+			nesting--
+		}
+		// The range takes in the comments before the token, and those at the
+		// end of the block are dropped.
+		start := stream.Offset()
+		stream.index++
+		out.appendToken(token, stream.StringRangeAt(start, stream.Offset()-start))
+	}
+}
+
+// resolveVarInto appends what the var() stream is in stands for
+// (StyleCascade::ResolveVarInto, core/css/resolver/style_cascade.cc:1737-1819
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1775-1857 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolveVarInto(stream *CSSParserTokenStream, out *tokenSequence) bool {
+	stream.ConsumeWhitespace()
+	name := stream.ConsumeIncludingWhitespace().Value()
+	// A custom property on the stack is not computed yet: it has no value
+	// for this var(), and is invalid.
+	value := guaranteedInvalid
+	if !c.resolver.detectCycle(name) {
+		value = c.lookupAndApply(name).value
+	}
+	if c.resolver.inCycle() {
+		// Either name is on the stack, or what it refers to is.
+		return false
+	}
+	return c.appendDataWithFallback(stream, value, out)
+}
+
+// resolveEnvInto appends what the env() stream is in stands for. No variable
+// that is set takes the integers that may follow the name
+// (StyleCascade::ResolveEnvInto, core/css/resolver/style_cascade.cc:2331-2375
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2382-2421 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) resolveEnvInto(stream *CSSParserTokenStream, out *tokenSequence) bool {
+	stream.ConsumeWhitespace()
+	value := userAgentVariables[stream.ConsumeIncludingWhitespace().Value()]
+	for stream.Peek().GetType() == NumberToken {
+		stream.ConsumeIncludingWhitespace()
+		value = guaranteedInvalid
+	}
+	return c.appendDataWithFallback(stream, value, out)
+}
+
+// appendDataWithFallback appends value or, when that is guaranteed-invalid,
+// the fallback that stream is at the comma of. The fallback is only resolved
+// when it is used (StyleCascade::AppendDataWithFallback,
+// core/css/resolver/style_cascade.cc:2082-2108 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2128-2154 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (c *styleCascade) appendDataWithFallback(stream *CSSParserTokenStream, value string, out *tokenSequence) bool {
+	if value != guaranteedInvalid {
+		return out.append(value)
+	}
+	if !ConsumeCommaIncludingWhitespace(stream) {
+		return false
+	}
+	return c.resolveFallbackInto(stream, out)
+}
+
+// resolveFallbackInto appends the fallback that is the rest of the function
+// stream is in.
+func (c *styleCascade) resolveFallbackInto(stream *CSSParserTokenStream, out *tokenSequence) bool {
+	fallback := tokenSequence{keepsAttr: out.keepsAttr}
+	return c.resolveTokensInto(stream, &fallback) && out.appendFallback(&fallback)
+}
+
+// resolveAttrInto appends what the attr() stream is in stands for. With no
+// type it is a string, the empty one for want of an attribute and a fallback
+// (StyleCascade::ResolveAttrInto, core/css/resolver/style_cascade.cc:2377-2504
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2423-2552 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). As in resolveAttrInValue, a
+// var(), env() or attr() in the attribute itself is not substituted.
+func (c *styleCascade) resolveAttrInto(stream *CSSParserTokenStream, out *tokenSequence) bool {
+	start := stream.Offset()
+	stream.SkipUntilPeekedTypeIs(CommaToken)
+	name, attrType, _ := parseAttrArgs(strings.TrimSpace(stream.StringRangeAt(start, stream.Offset()-start)))
+	attribute, present := c.revert.node.Attributes[name]
+	isString := attrType == "string"
+	if present && isString {
+		return out.append(serializeString(attribute))
+	}
+	if present {
+		if value, ok := resolveAttrTyped(attribute, attrType); ok {
+			return out.append(value)
+		}
+	}
+	if ConsumeCommaIncludingWhitespace(stream) {
+		return c.resolveFallbackInto(stream, out)
+	}
+	return isString && out.append("''")
+}
+
+// tokenSequence is text put together from tokens, with a comment between two
+// that would read as others side by side. Mirrors StyleCascade::TokenSequence
+// (core/css/resolver/style_cascade.cc:1036-1165 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1070-1199 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+type tokenSequence struct {
+	text strings.Builder
+	// first and last are the tokens the text begins and ends with, comments
+	// included. lastSolid is the last one that is neither whitespace nor a
+	// comment, and solidEnd where it ends in the text.
+	first, last, lastSolid CSSParserToken
+	solidEnd               int
+	// keepsAttr has resolveTokensInto copy an attr() here, not substitute it.
+	keepsAttr bool
+}
+
+// append adds the value of a custom property or environment variable, false
+// when that makes the text too long.
+func (t *tokenSequence) append(value string) bool {
+	if strings.Trim(value, cssWhitespace) == "" {
+		return true
+	}
+	if t.text.Len()+len(value) > maxVariableBytes {
+		return false
+	}
+	var tokens tokenSequence
+	tokens.scan(value)
+	t.add(&tokens, value, tokens.last)
+	return true
+}
+
+// appendFallback adds the text of a fallback, without the whitespace and the
+// comments at its end.
+func (t *tokenSequence) appendFallback(fallback *tokenSequence) bool {
+	if t.text.Len()+fallback.text.Len() > maxVariableBytes {
+		return false
+	}
+	if fallback.solidEnd > 0 {
+		t.add(fallback, fallback.text.String()[:fallback.solidEnd], fallback.lastSolid)
+	}
+	return true
+}
+
+// appendToken adds one token, text being it and the comments before it.
+func (t *tokenSequence) appendToken(token CSSParserToken, text string) {
+	one := tokenSequence{first: token, solidEnd: len(text)}
+	if token.GetType() != WhitespaceToken {
+		one.lastSolid = token
+	} else {
+		one.solidEnd = 0
+	}
+	t.add(&one, text, token)
+}
+
+// add adds text, whose tokens are described by tokens and which ends in last.
+func (t *tokenSequence) add(tokens *tokenSequence, text string, last CSSParserToken) {
+	if t.text.Len() == 0 {
+		t.first = tokens.first
+	} else if needsInsertedComment(t.last, tokens.first) {
+		t.text.WriteString("/**/")
+	}
+	if tokens.solidEnd > 0 {
+		t.lastSolid, t.solidEnd = tokens.lastSolid, t.text.Len()+tokens.solidEnd
+	}
+	t.last = last
+	t.text.WriteString(text)
+}
+
+// scan sets t's tokens to those of text.
+func (t *tokenSequence) scan(text string) {
+	comment := CSSParserToken{tokenType: CommentToken}
+	tokenizer := NewCSSTokenizer(text)
+	end := 0
+	for i := 0; ; i++ {
+		token := tokenizer.TokenizeSingle()
+		if token.IsEOF() {
+			break
+		}
+		if i == 0 {
+			t.first = token
+			if token.start > 0 {
+				t.first = comment
+			}
+		}
+		t.last, end = token, token.end
+		if token.GetType() != WhitespaceToken {
+			t.lastSolid, t.solidEnd = token, token.end
+		}
+	}
+	if end < len(text) {
+		t.last = comment
+	}
+}
+
+// needsInsertedComment reports whether a and b, side by side, would be read
+// as other tokens (NeedsInsertedComment, core/css/parser/
+// css_parser_token.cc:308-350 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func needsInsertedComment(a, b CSSParserToken) bool {
+	aType, bType := a.GetType(), b.GetType()
+	aDelimiter, bDelimiter := a.Delimiter(), b.Delimiter()
+	switch {
+	case aType == IdentToken || aType == AtKeywordToken || aType == HashToken || aType == DimensionToken ||
+		aType == NumberToken || aDelimiter == '#' || aDelimiter == '-':
+		if aType == IdentToken && bType == LeftParenthesisToken {
+			return true
+		}
+		if aType == NumberToken && bType == DelimiterToken {
+			return bDelimiter == '%'
+		}
+		switch bType {
+		case IdentToken, FunctionToken, UrlToken, BadUrlToken, NumberToken, PercentageToken, DimensionToken, CDCToken:
+			return true
+		}
+		return bDelimiter == '-'
+	case aDelimiter == '@':
+		switch bType {
+		case IdentToken, FunctionToken, UrlToken, BadUrlToken, CDCToken:
+			return true
+		}
+		return bDelimiter == '-'
+	case aDelimiter == '.' || aDelimiter == '+':
+		return bType == NumberToken || bType == PercentageToken || bType == DimensionToken
+	}
+	return aDelimiter == '/' && bDelimiter == '*'
+}

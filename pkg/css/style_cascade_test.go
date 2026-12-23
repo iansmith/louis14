@@ -300,6 +300,48 @@ func TestPseudoElementCustomProperties(t *testing.T) {
 	}
 }
 
+// An attr() without a type is a string, empty for want of an attribute and a
+// fallback; one with a type is invalid then. In a pseudo-element it reads the
+// originating element (StyleCascade::ResolveAttrInto,
+// core/css/resolver/style_cascade.cc:2377 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2423 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestAttrInCustomPropertiesAndShorthands(t *testing.T) {
+	src := `<style>
+		#p{--x:1px}
+		#t{--untyped:attr(id); --missing:attr(nope); --quoted:attr(q); --typed:attr(w type(<length>));
+			--nested:a attr(w type(<length>))b; --invalid:attr(nope type(<length>)); --fallback:attr(nope,2px);
+			--var:attr(nope type(<length>), var(--x)); margin-left:var(--invalid, 3px);
+			padding:var(--x) attr(nope type(<length>), 3px)}
+		#t::before{--c:attr(id); content:var(--c)}
+		</style><div id="p"><div id="t" w="5px" q='a"b\c '>a</div></div>`
+	doc, err := html.Parse(src)
+	if err != nil {
+		t.Fatalf("html.Parse: %v", err)
+	}
+	element := styleByID(t, ApplyStylesToDocument(doc, 800, 600), "t")
+	before := ComputePseudoElementStyle(doc.Root.ElementByID("t"), "before", ParseDocumentStylesheets(doc), 800, 600, element)
+	for _, tc := range []struct {
+		style      *Style
+		prop, want string
+	}{
+		{element, "--untyped", `"t"`},
+		{element, "--missing", `''`},
+		{element, "--quoted", `"a\"b\\c "`},
+		{element, "--typed", "5px"},
+		{element, "--nested", "a 5px/**/b"},
+		{element, "--fallback", "2px"},
+		{element, "--var", "1px"},
+		{element, "margin-left", "3px"},
+		{element, "padding-right", "3px"},
+		{before, "content", `"t"`},
+	} {
+		if got, _ := tc.style.Get(tc.prop); got != tc.want {
+			t.Errorf("%s = %q, want %q", tc.prop, got, tc.want)
+		}
+	}
+}
+
 // A custom property that refers to an animated one follows it, and one an
 // animation puts in a cycle is invalid
 // (StyleCascade::ApplyInterpolationMap,

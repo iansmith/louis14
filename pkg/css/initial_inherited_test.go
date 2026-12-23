@@ -147,29 +147,31 @@ func TestInitialOnAnInheritedPropertyDoesNotInherit(t *testing.T) {
 	}
 }
 
-// A var() can yield a CSS-wide keyword only when its own text, or that of
-// a custom property it refers to, names one; any other is left for the
-// read, and the cascade builds no lookup for it.
-func TestMayYieldCSSWideKeyword(t *testing.T) {
-	style, parent := NewStyle(), NewStyle()
-	style.Set("--own", "var(--inherited)")
-	style.Set("--cycle", "var(--cycle) 1px")
-	parent.Set("--inherited", "var(--u, Unset)")
-	parent.Set("--fg", "green")
-	for value, want := range map[string]bool{
-		"var(--fg)":                   false,
-		"1px var(--w) solid":          false,
-		"var(--cycle)":                false,
-		"var(--u, initial)":           true,
-		"var(--u, Revert-Layer)":      true,
-		"var(--u, var(--v, INHERIT))": true,
-		"var(--inherited)":            true,
-		"var(--fg) var(--own)":        true,
+// A var() yields a CSS-wide keyword only when the whole substituted text is
+// one, in any case; a custom property of an ancestor holds its computed
+// value, never a keyword.
+func TestVarYieldsACSSWideKeyword(t *testing.T) {
+	const css = `#p{text-anchor:end; --fg:middle; --inherited:var(--u, Unset)}
+		#t{text-anchor:middle; --own:var(--inherited); --cycle:var(--cycle) start}
+		#t#t{text-anchor:%s}`
+	initial := nonDefaultInitialValues["text-anchor"]
+	var cases []cascadeCase
+	for value, want := range map[string]string{
+		"var(--fg)":                   "middle",
+		"var(--cycle)":                "end",
+		"var(--u, initial)":           initial,
+		"var(--u, Initial)":           initial,
+		"var(--u, Revert-Layer)":      "end",
+		"var(--u, var(--v, INHERIT))": "end",
+		"var(--u, inherit) middle":    "end",
+		"var(--inherited)":            "end",
+		"var(--inherited, middle)":    "middle",
+		"var(--own, initial)":         initial,
+		"var(--fg) var(--own)":        "end",
 	} {
-		if got := mayYieldCSSWideKeyword(value, style, parent, nil); got != want {
-			t.Errorf("mayYieldCSSWideKeyword(%q) = %t, want %t", value, got, want)
-		}
+		cases = append(cases, cascadeCase{value, fmt.Sprintf(css, value), "text-anchor", want})
 	}
+	checkCascadeCases(t, cases)
 }
 
 // A custom property whose var() yields `inherit` takes the parent's value,
@@ -226,15 +228,15 @@ func TestVarOfACustomPropertyWithAKeywordReadsItsInheritedValue(t *testing.T) {
 
 // A custom property is computed where it is declared, so an inherited
 // `--x: var(--y, initial)` holds the parent's circle whatever --y is on the
-// element. circle is a list-style-type; it is no visibility, which is left
+// element. circle is a list-style-type; it is no text-anchor, which is left
 // inherited (StyleCascade::ResolveCustomProperty and Resolve,
 // core/css/resolver/style_cascade.cc:1349 and :372-374 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestInheritedCustomPropertyIsNotSubstitutedAgain(t *testing.T) {
-	styles := cascadeHTML(t, `<ul style="--y: circle; --x: var(--y, initial); list-style-type: square; visibility: hidden">
-		<li id="item" style="--y: initial; list-style-type: var(--x); visibility: var(--x)">a</li></ul>`, nil)
+	styles := cascadeHTML(t, `<ul style="--y: circle; --x: var(--y, initial); list-style-type: square; text-anchor: end">
+		<li id="item" style="--y: initial; list-style-type: var(--x); text-anchor: var(--x)">a</li></ul>`, nil)
 	item := styleByID(t, styles, "item")
-	for prop, want := range map[string]string{"list-style-type": "circle", "visibility": "hidden"} {
+	for prop, want := range map[string]string{"list-style-type": "circle", "text-anchor": "end"} {
 		if got, _ := item.Get(prop); got != want {
 			t.Errorf("%s: var(--x) of an inherited --x: var(--y, initial) = %q, want %q", prop, got, want)
 		}

@@ -65,8 +65,8 @@ func TestLineHeight_InheritsComputedLength(t *testing.T) {
 }
 
 // TestLineHeight_VarFontShorthandInheritsComputedLength: a line-height set by
-// a var() `font` shorthand (pending substitution, resolved in
-// resolvePendingSubstitutions) is absolutized too.
+// a var() `font` shorthand, which the cascade expands after substitution, is
+// absolutized too.
 func TestLineHeight_VarFontShorthandInheritsComputedLength(t *testing.T) {
 	doc, _ := html.Parse(`<style>div { --f: 10px/2em serif; font: var(--f); }
 		span { font-size: 40px; }</style><div><span>x</span></div>`)

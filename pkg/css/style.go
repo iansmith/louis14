@@ -507,9 +507,8 @@ func (s *Style) Get(property string) (string, bool) {
 	if varResolutionFailed {
 		return "", false
 	}
-	// What follows is the fallback for a var() the cascade did not resolve
-	// (revertLayerResolver.resolveSubstitutedKeywords): one put back for an
-	// animated custom property, or of a style built without the resolver.
+	// What follows is for a style built without the cascade, which leaves no
+	// var() (revertLayerResolver.resolveSubstitutedKeywords).
 	// CSS-wide keywords that survive var() substitution are resolved at
 	// computed-value time AFTER the substitution per CSS Variables 1 §3.2:
 	// `var(--foo, unset)` first substitutes (yielding `unset`), then the
@@ -529,7 +528,7 @@ func (s *Style) Get(property string) (string, bool) {
 	if hadVar {
 		trimmed := strings.TrimSpace(val)
 		lower := asciiToLower(trimmed)
-		isCustom := strings.HasPrefix(property, "--")
+		isCustom := isCustomProperty(property)
 		isInherited := isCustom || inheritableProperties[property]
 		switch lower {
 		case "inherit":
@@ -578,71 +577,6 @@ func isResolvedColorValue(value string) bool {
 	return ok
 }
 
-// varReferenceNames returns the custom property name of every var() in value,
-// fallbacks included, in order, each with its escapes resolved
-// (unescapeName).
-func varReferenceNames(value string) []string {
-	var names []string
-	for off := 0; ; {
-		raw, next, ok := nextVarName(value, off)
-		if !ok {
-			return names
-		}
-		if raw != "" {
-			names = append(names, unescapeName(raw))
-		}
-		off = next
-	}
-}
-
-// varReferencesName reports whether a var() in value names name (escapes
-// resolved): a self-reference cycle check that returns at the first match.
-func varReferencesName(value, name string) bool {
-	for off := 0; ; {
-		raw, next, ok := nextVarName(value, off)
-		if !ok {
-			return false
-		}
-		if raw != "" && unescapeName(raw) == name {
-			return true
-		}
-		off = next
-	}
-}
-
-// nextVarName finds the first var() in value at or after off and returns
-// its name as written (escapes unresolved) and the offset to search on
-// from, inside its arguments so a var() in its fallback is found next; ok
-// is false when no var() remains.
-func nextVarName(value string, off int) (raw string, next int, ok bool) {
-	i := indexVarFunction(value[off:])
-	if i < 0 {
-		return "", 0, false
-	}
-	j := off + i + len("var(")
-	for j < len(value) && isCSSWhitespace(value[j]) {
-		j++
-	}
-	return value[j:varNameEnd(value, j)], j, true
-}
-
-// varNameEnd returns the end of the var() name that starts at value[j]:
-// before the first comma, `)` or whitespace that no escape covers. A `\`
-// before a newline is no escape (TwoCharsAreValidEscape,
-// core/css/parser/css_tokenizer.cc:214-215 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func varNameEnd(value string, j int) int {
-	k := j
-	for k < len(value) && value[k] != ',' && value[k] != ')' && !isCSSWhitespace(value[k]) {
-		if n := escapeLen(value, k); n > 0 {
-			k += n
-			continue
-		}
-		k++
-	}
-	return k
-}
-
 // asciiToLower lowercases A-Z to a-z but leaves all other bytes (including
 // non-ASCII UTF-8 sequences) untouched. Used for ASCII-case-insensitive CSS
 // keyword matching where Unicode case folding would over-match.
@@ -667,211 +601,23 @@ func asciiToLower(s string) string {
 	return b.String()
 }
 
-// substituteVarAndEnv substitutes var() references, then env() ones, in a
-// declared value, and reports whether a var() reference failed to resolve
-// (invalid at computed-value time; resolveVarsWithStatus).
-func (s *Style) substituteVarAndEnv(val string) (string, bool) {
-	failed := false
-	if containsVarFunction(val) {
-		val, failed = s.resolveVarsWithStatus(val)
+// substituteVarAndEnv substitutes the var() and env() references of a declared
+// value from s's custom properties, and reports whether that failed: the value
+// is then invalid at computed-value time.
+func (s *Style) substituteVarAndEnv(val string) (resolved string, failed bool) {
+	if !containsVarFunction(val) && !referencesEnv(val) {
+		return val, false
 	}
-	if strings.Contains(val, "env(") {
-		val = resolveEnvValue(val)
-	}
-	return val, failed
+	resolved, ok := newStyleCascade(s, nil, nil).substituteVarAndEnv(val)
+	return resolved, !ok
 }
 
-// resolveVarReferences resolves CSS var() function references in a value
-// string. Supports var(--name) and var(--name, fallback) syntax with nested
-// var() in fallbacks. Function-token name match is ASCII case-insensitive
-// per CSS Syntax §4.3.10. Convenience wrapper around resolveVarsWithStatus
-// that discards the IACVT flag — callers needing IACVT awareness (color /
-// background-color / etc. in Get) use the underlying helper directly.
-func (s *Style) resolveVarReferences(value string) string {
-	resolved, _ := s.resolveVarsWithStatus(value)
-	return resolved
-}
-
-// resolveVarsWithStatus performs var() substitution and reports whether any
-// var() reference resolved to the empty string with no usable fallback. Per
-// CSS Variables 1 §3, such an unresolved reference makes the entire enclosing
-// property invalid at computed-value time (IACVT) — even if the surrounding
-// tokens happen to combine into a syntactically valid value. Mirrors Blink's
-// CSSVariableResolver::ResolveVariableReferences which propagates a
-// "resolution_failed" signal up through the substitution loop at SHA
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-func (s *Style) resolveVarsWithStatus(value string) (string, bool) {
-	iacvt := false
-	for depth := 0; depth < 10; depth++ {
-		idx := indexVarFunction(value)
-		if idx < 0 {
-			break
-		}
-
-		// var()'s `)` is the first one outside every block, string and
-		// escape in its arguments (indexTopLevel).
-		n := indexTopLevel(value[idx+4:], ')')
-		if n < 0 {
-			break // Malformed var() — no closing paren
-		}
-		end := idx + 4 + n
-
-		// The name runs to its own end (varNameEnd, so an escaped trailing
-		// space stays in it); the fallback follows the first top-level comma.
-		content := value[idx+4 : end]
-		nameStart := len(content) - len(strings.TrimLeft(content, " \t\n\r\f"))
-		varName := unescapeName(content[nameStart:varNameEnd(content, nameStart)])
-		fallback := ""
-		hasFallback := false
-		if commaIdx := indexTopLevel(content, ','); commaIdx >= 0 {
-			fallback = strings.TrimSpace(content[commaIdx+1:])
-			hasFallback = true
-		}
-
-		// Look up the custom property (bypass Get to avoid recursion).
-		// The empty-string sentinel ("") encodes the guaranteed-invalid
-		// value installed when a `--x: initial` (or `:unset` on a non-
-		// inheritable custom property) is cascaded. Treat that exactly like
-		// "not defined" so var() picks up the fallback per CSS Variables 1
-		// §3.1. The explicit empty user form `--x: ;` is stored as a single
-		// space token rather than "" by the declaration parser (see
-		// parseDeclarations), so its substitution falls into the
-		// non-empty branch and yields whitespace tokens — required by
-		// variable-reference-03.
-		//
-		// Self-reference cycle (CSS Variables §3 Cycles): if the property's
-		// own value contains a var() pointing back at itself, the property is
-		// in a cycle and resolves to the guaranteed-invalid value, which
-		// triggers fallback selection. Mirrors Blink's
-		// CSSVariableResolver::ResolveVariableTokens cycle-set check at SHA
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f. This catches the
-		// single-property self-cycle (`--a: var(--a)`); multi-property cycles
-		// like a→b→a are not yet detected (out of scope for Theme 1).
-		//
-		// Three substitution outcomes per CSS Variables 1 §3:
-		//   (a) Custom property defined to a non-empty, non-cyclic token list
-		//       → substitute its tokens directly.
-		//   (b) Custom property absent / guaranteed-invalid sentinel / cyclic,
-		//       AND a fallback was provided → substitute the fallback.
-		//   (c) Custom property absent / guaranteed-invalid sentinel / cyclic,
-		//       AND no fallback was provided → the entire declaration is
-		//       invalid at computed-value time. Signal iacvt up to Get so the
-		//       property falls back to its inherited / initial value
-		//       (variable-reference-02, variable-declaration-43/46).
-		resolved := ""
-		propVal, propOK := s.Properties[varName]
-		propCyclic := propOK && varReferencesName(propVal, varName)
-		propUsable := propOK && propVal != "" && !propCyclic
-		switch {
-		case propUsable:
-			resolved = propVal
-		case hasFallback:
-			resolved = fallback
-		default:
-			iacvt = true
-		}
-
-		// Per CSS Variables §3, var() substitution is at the TOKEN level —
-		// not the string level. When the byte immediately after the var()
-		// reference is an ident-continuation character, naive string
-		// concatenation would fuse the resolved value's trailing token with
-		// the following ident (e.g. `var(--b)red` with --b=orange becoming
-		// "orangered" — a valid but wrong color). Insert a single space
-		// between the resolved value and a trailing ident-continuation byte
-		// to preserve the token boundary. Same on the leading side, though
-		// CSS rarely emits an ident immediately before `var(` since `var`
-		// itself is an ident; the leading guard handles edge cases like
-		// `xvar(--b)` which our isVarFunctionAt rejects anyway, so the
-		// trailing guard is the load-bearing one for tests 14/53/54/55.
-		var sb strings.Builder
-		sb.WriteString(value[:idx])
-		if resolved != "" && idx > 0 && isNameCodePoint(value[idx-1]) {
-			sb.WriteByte(' ')
-		}
-		sb.WriteString(resolved)
-		if resolved != "" && end+1 < len(value) && isNameCodePoint(value[end+1]) {
-			sb.WriteByte(' ')
-		}
-		sb.WriteString(value[end+1:])
-		value = sb.String()
-	}
-	return value, iacvt
-}
-
-// resolveEnvValue replaces env(variable-name) and env(variable-name, fallback)
-// with either the known static value or the fallback.
-// In our static renderer (no notch/safe areas), all env() values resolve to 0px.
-// env(name) → "0px"; env(name, fallback) → fallback value.
+// resolveEnvValue substitutes the env() references of val. It returns "",
+// valid for no property, when one is of an unknown variable and has no
+// fallback.
 func resolveEnvValue(val string) string {
-	// Known env() variables and their static values
-	knownEnvVars := map[string]string{
-		"safe-area-inset-top":    "0px",
-		"safe-area-inset-right":  "0px",
-		"safe-area-inset-bottom": "0px",
-		"safe-area-inset-left":   "0px",
-		"titlebar-area-x":        "0px",
-		"titlebar-area-y":        "0px",
-		"titlebar-area-width":    "100%",
-		"titlebar-area-height":   "0px",
-		"keyboard-inset-top":     "0px",
-		"keyboard-inset-right":   "0px",
-		"keyboard-inset-bottom":  "0px",
-		"keyboard-inset-left":    "0px",
-		"keyboard-inset-height":  "0px",
-		"keyboard-inset-width":   "0px",
-	}
-
-	// Replace all env(...) occurrences
-	for i := 0; i < 20; i++ { // limit iterations to prevent infinite loops
-		lower := strings.ToLower(val)
-		start := strings.Index(lower, "env(")
-		if start < 0 {
-			break
-		}
-
-		// Find the matching closing paren (handle nested parens)
-		depth := 0
-		end := start + 4 // position after "env("
-		found := false
-		for end < len(val) {
-			switch val[end] {
-			case '(':
-				depth++
-			case ')':
-				if depth == 0 {
-					found = true
-				} else {
-					depth--
-				}
-			}
-			if found {
-				break
-			}
-			end++
-		}
-		if !found {
-			break // malformed env()
-		}
-
-		inner := strings.TrimSpace(val[start+4 : end])
-
-		// Split on the first top-level comma to get variable name and optional fallback
-		commaIdx := indexTopLevel(inner, ',')
-		varName := strings.ToLower(strings.TrimSpace(inner))
-		fallback := "0px"
-		if commaIdx >= 0 {
-			varName = strings.ToLower(strings.TrimSpace(inner[:commaIdx]))
-			fallback = strings.TrimSpace(inner[commaIdx+1:])
-		}
-
-		resolved := fallback // default: use fallback if present, else "0px"
-		if known, ok := knownEnvVars[varName]; ok {
-			resolved = known
-		}
-
-		val = val[:start] + resolved + val[end+1:]
-	}
-	return val
+	resolved, _ := newStyleCascade(NewStyle(), nil, nil).substituteVarAndEnv(val)
+	return resolved
 }
 
 func (s *Style) Set(property, value string) {
@@ -2569,7 +2315,7 @@ func normalizeVendorPrefixedValue(val string) string {
 // expandShorthand expands shorthand CSS properties into individual properties
 func expandShorthand(style *Style, property, value string) {
 	// Custom properties (--*) are never shorthands — store as-is
-	if strings.HasPrefix(property, "--") {
+	if isCustomProperty(property) {
 		style.Set(property, value)
 		return
 	}
@@ -2578,39 +2324,22 @@ func expandShorthand(style *Style, property, value string) {
 	if longhands, ok := shorthandLonghands[property]; ok && setLonghandsToCSSWideKeyword(style, value, longhands) {
 		return
 	}
-	// If value contains var(), skip shorthand expansion for most properties
-	// (var() will be resolved later when the property is read).
-	// Case-insensitive per CSS Syntax §4.3.10. white-space and text-wrap
-	// defer for attr() too: their longhands are only known once it is
-	// substituted.
-	if isVarDeferredShorthand[property] &&
-		(containsVarFunction(value) || isWrappingShorthand(property) && containsAttrFunction(value)) {
-		for _, lh := range shorthandLonghands[property] {
-			style.Set(storageKey(lh), pendingSubstitutionValue(property, value))
+	// A shorthand with a var(), env() or attr() is expanded once that is
+	// substituted (styleCascade.resolvePendingSubstitution).
+	if containsSubstitutionFunction(value) {
+		if keys := pendingSubstitutionKeys(property); keys != nil {
+			pending := pendingSubstitutionValue(property, value)
+			for _, key := range keys {
+				style.Set(key, pending)
+			}
+			return
 		}
-		return
 	}
-	// CSS Values 5 §11.5: if value contains a typed attr() function, defer
-	// shorthand expansion. attr() is resolved at cascade time via
-	// resolveAttrReferences, which substitutes the element's attribute value
-	// into the property. For shorthands, store the raw value in the most
-	// natural longhand and let resolveAttrReferences rewrite it.
-	if containsAttrFunction(value) {
-		switch property {
-		case "background":
-			// background: attr(name type(<color>)) → defer to background-color
-			style.Set("background-color", value)
-			return
-		case "color", "background-color", "width", "height", "min-width", "max-width",
-			"min-height", "max-height", "margin", "padding", "border-width",
-			"margin-top", "margin-right", "margin-bottom", "margin-left",
-			"padding-top", "padding-right", "padding-bottom", "padding-left",
-			"top", "right", "bottom", "left", "font-size", "line-height",
-			"letter-spacing", "word-spacing", "opacity":
-			// Longhands: store as-is; resolveAttrReferences will substitute.
-			style.Set(property, value)
-			return
-		}
+	// A longhand's own value is parsed then too; until it is, no check below
+	// applies to it, nor to a pending substitution, which reads as a var().
+	if containsVarFunction(value) || referencesEnv(value) {
+		style.Set(storageKey(property), value)
+		return
 	}
 	switch property {
 	case "margin":
@@ -2947,16 +2676,7 @@ func expandShorthand(style *Style, property, value string) {
 		// so would let the cascade re-expand it and race a same-rule
 		// animation-* longhand declaration (declaration order is lost once a
 		// rule's declarations are a map).
-		//
-		// A CSS-wide keyword never reaches here (the shorthandLonghands check
-		// at the top of expandShorthand), and an unresolved var() can't be
-		// decomposed (doing so would freeze the non-name longhands to
-		// defaults before var() resolution).
-		if containsVarFunction(value) {
-			style.Set("animation", value)
-		} else {
-			expandAnimationShorthand(style, value)
-		}
+		expandAnimationShorthand(style, value)
 	case "transition-property", "transition-duration", "transition-timing-function", "transition-delay",
 		"transition-behavior":
 		style.Set(property, value)
@@ -3142,8 +2862,9 @@ func expandAllShorthand(style *Style, value string) {
 	keyword, ok := cssWideKeyword(value)
 	if !ok {
 		// Per spec, the `all` shorthand only accepts CSS-wide keywords; any
-		// other value (including var()) is invalid and the declaration is
-		// dropped. Mirrors Blink's CSSPropertyParser::ParseSingleValue check.
+		// other value is invalid and the declaration is dropped (one to
+		// substitute waits in expandShorthand). Mirrors Blink's
+		// CSSPropertyParser::ParseSingleValue check.
 		return
 	}
 	// Each longhand takes the keyword through expandShorthand, so a logical
@@ -3165,9 +2886,7 @@ func expandAllShorthand(style *Style, value string) {
 // language and bidi context, not CSS (CSS Cascade 4 §6.3). A logical
 // longhand's internal storage key counts as the longhand.
 func allShorthandCovers(prop string) bool {
-	if lh, ok := logicalLonghandStorageKeys[prop]; ok {
-		prop = lh
-	}
+	prop = longhandOfStorageKey(prop)
 	return cssLonghandProperties[prop] && prop != "direction" && prop != "unicode-bidi"
 }
 
@@ -3393,14 +3112,14 @@ func applyDeclarationWithVisitedFilter(style *Style, property, value string, vis
 	// Fast path: a single-longhand declaration whose property is not in the
 	// visited-allowed set is dropped entirely without invoking the expander.
 	if property != "all" && !shorthandProducesVisitedLonghand(property) {
-		if !visitedAllowedProperties[property] {
+		if !visitedAllowed(property) {
 			return
 		}
 	}
 	tmp := &Style{Properties: make(map[string]string)}
 	expandShorthand(tmp, property, value)
 	for k, v := range tmp.Properties {
-		if visitedAllowedProperties[k] {
+		if visitedAllowed(k) {
 			style.Set(k, v)
 		}
 	}
@@ -3416,11 +3135,25 @@ func shorthandProducesVisitedLonghand(property string) bool {
 		return true
 	}
 	for _, lh := range shorthandLonghands[property] {
-		if visitedAllowedProperties[lh] {
+		if visitedAllowed(lh) {
 			return true
 		}
 	}
 	return false
+}
+
+// longhandOfStorageKey is the longhand whose storageKey is key.
+func longhandOfStorageKey(key string) string {
+	if longhand, logical := logicalLonghandStorageKeys[key]; logical {
+		return longhand
+	}
+	return key
+}
+
+// visitedAllowed reports whether the longhand property, by its name or its
+// storage key, is in visitedAllowedProperties.
+func visitedAllowed(property string) bool {
+	return visitedAllowedProperties[longhandOfStorageKey(property)]
 }
 
 // visitedAllowedProperties is the CSS Selectors 4 §17.2 subset of properties
@@ -3430,17 +3163,24 @@ func shorthandProducesVisitedLonghand(property string) bool {
 // set (including non-color longhands reset by `all`) are dropped from
 // `:visited` rules to preserve user-browsing-history privacy.
 var visitedAllowedProperties = map[string]bool{
-	"color":                 true,
-	"background-color":      true,
-	"border-top-color":      true,
-	"border-right-color":    true,
-	"border-bottom-color":   true,
-	"border-left-color":     true,
-	"outline-color":         true,
-	"column-rule-color":     true,
-	"text-decoration-color": true,
-	"text-emphasis-color":   true,
-	"caret-color":           true,
+	"color":               true,
+	"background-color":    true,
+	"border-top-color":    true,
+	"border-right-color":  true,
+	"border-bottom-color": true,
+	"border-left-color":   true,
+	"outline-color":       true,
+	"column-rule-color":   true,
+	// Each logical one has a visited property of its own
+	// (core/css/css_properties.json5:10338-10369 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	"border-block-start-color":  true,
+	"border-block-end-color":    true,
+	"border-inline-start-color": true,
+	"border-inline-end-color":   true,
+	"text-decoration-color":     true,
+	"text-emphasis-color":       true,
+	"caret-color":               true,
 	// -internal-visited-text-fill-color is its visited_property_for
 	// (core/css/css_properties.json5:10468-10469 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
@@ -3527,104 +3267,20 @@ func resolveCSSWideKeywords(s *Style, originSnap, layerSnap allShorthandRevertSn
 // resolveCSSWideKeywordsOf is resolveCSSWideKeywords for the keys of
 // properties.
 func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSnap, layerSnap allShorthandRevertSnapshot) {
-	// A custom property's var() reads the referenced property's applied
-	// value, so a referenced custom property is resolved first
-	// (StyleCascade::ResolveVarInto -> LookupAndApply,
-	// core/css/resolver/style_cascade.cc:1786-1800 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); map order must not decide
-	// whether `--a: var(--b)` sees `--b: unset` raw or collapsed. Marking a
-	// property done before its references stops a cycle from recursing.
-	var done map[string]bool // custom properties already resolved
-	// inherits holds the custom properties left with `inherit` for their
-	// own keyword, and those whose var() read one.
-	var inherits map[string]bool
-	markInherits := func(prop string) {
-		if inherits == nil {
-			inherits = make(map[string]bool)
-		}
-		inherits[prop] = true
-	}
-	var resolve func(prop string)
-	resolve = func(prop string) {
+	for prop := range properties {
 		val, ok := s.Properties[prop]
-		if !ok {
-			return
+		if !ok || isCustomProperty(prop) {
+			continue // styleCascade.applyCustomProperties has computed them
 		}
-		isCustom := strings.HasPrefix(prop, "--")
-		if isCustom {
-			if done[prop] {
-				return
-			}
-			if done == nil {
-				done = make(map[string]bool)
-			}
-			done[prop] = true
-		}
+		keyword, _ := cssWideKeyword(val)
 		// A logical longhand's initial / unset applies to the physical
 		// longhand it maps onto (resolveDirectionAwareProperties).
-		if logicalLonghandStorageKeys[prop] != "" {
-			if kw, _ := cssWideKeyword(val); kw == "initial" || kw == "unset" {
-				return
-			}
+		if logicalLonghandStorageKeys[prop] != "" && (keyword == "initial" || keyword == "unset") {
+			continue
 		}
-
-		// For custom properties, check if the value contains a var() that might
-		// substitute to a CSS-wide keyword. Per Blink's CustomProperty::ApplyValue,
-		// collapse var()-substituted CSS-wide keywords at the declaring element so
-		// the computed value (not the raw token list) is inherited.
-		resolvedVal := val
-		if isCustom && containsVarFunction(val) {
-			for _, name := range varReferenceNames(val) {
-				resolve(name)
-			}
-			resolvedVal = s.resolveVarReferences(val)
-		}
-
-		// Only collapse when the entire substituted value is a lone CSS-wide
-		// keyword, not when it's part of a larger token list.
-		switch asciiToLower(strings.TrimSpace(resolvedVal)) {
-		case "initial":
-			if isCustom {
-				// CSS Custom Properties §3 (Initial Value): the initial value
-				// of any custom property is the guaranteed-invalid value. Per
-				// CSS Variables §3, a var() reference to a guaranteed-invalid
-				// custom property triggers IACVT and uses the var()'s
-				// fallback. Store an empty string sentinel so:
-				//   - resolveVarReferences sees the empty value and uses the
-				//     fallback when one is supplied;
-				//   - the explicit-initial declaration blocks the regular
-				//     custom-property inheritance pass (which would otherwise
-				//     copy the parent's value over this child's intent).
-				// Mirrors Blink's CSSCustomPropertyDeclaration with value
-				// type kInitial at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-				s.Set(prop, "")
-				return
-			}
-			applyInitialOrUnset(s, prop, "initial")
-		case "inherit":
-			// A custom property's var() that yielded `inherit`: the
-			// keyword as if declared, for resolveInheritValues, and not
-			// the var() for a descendant to inherit. One that only read
-			// the `inherit` another custom property is left with here
-			// keeps its var(), to read that property's inherited value.
-			if isCustom {
-				if !slices.ContainsFunc(varReferenceNames(val), func(name string) bool { return inherits[name] }) {
-					s.Set(prop, "inherit")
-				}
-				markInherits(prop)
-			}
-		case "unset":
-			if isCustom {
-				// CSS Custom Properties §2.2: custom properties are inherited
-				// by default. `unset` on an inheritable property behaves as
-				// `inherit`. Rewrite to "inherit" so resolveInheritValues (or
-				// the post-cascade custom-property inheritance copy in
-				// ApplyInheritedProperties) does the actual lookup.
-				s.Set(prop, "inherit")
-				markInherits(prop)
-				return
-			}
-			applyInitialOrUnset(s, prop, "unset")
+		switch keyword {
+		case "initial", "unset":
+			applyInitialOrUnset(s, prop, keyword)
 		case "revert":
 			if snapVal, ok := originSnap[prop]; ok {
 				s.Set(prop, snapVal)
@@ -3634,9 +3290,6 @@ func resolveCSSWideKeywordsOf[V any](s *Style, properties map[string]V, originSn
 		case "revert-layer":
 			revertLayerProperty(s, prop, originSnap, layerSnap)
 		}
-	}
-	for prop := range properties {
-		resolve(prop)
 	}
 }
 
@@ -3664,13 +3317,21 @@ func resolveRevertLayerOnly(s *Style, originSnap, layerSnap allShorthandRevertSn
 
 // revertLayerProperty is resolveRevertLayerOnly for the one property prop.
 func revertLayerProperty(s *Style, prop string, originSnap, layerSnap allShorthandRevertSnapshot) {
-	if snapVal, ok := layerSnap[prop]; ok && snapVal != "revert-layer" {
-		s.Set(prop, snapVal)
-	} else if snapVal, ok := originSnap[prop]; ok {
-		s.Set(prop, snapVal)
+	if value, ok := revertedLayerValue(prop, originSnap, layerSnap); ok {
+		s.Set(prop, value)
 	} else {
 		delete(s.Properties, prop)
 	}
+}
+
+// revertedLayerValue is the value revertLayerProperty gives prop, false when
+// nothing below the layer declares it.
+func revertedLayerValue(prop string, originSnap, layerSnap allShorthandRevertSnapshot) (string, bool) {
+	if value, ok := layerSnap[prop]; ok && value != "revert-layer" {
+		return value, true
+	}
+	value, ok := originSnap[prop]
+	return value, ok
 }
 
 // expandOutlineShorthand parses the outline shorthand into outline-width, outline-style, outline-color.
@@ -3682,10 +3343,8 @@ func expandOutlineShorthand(style *Style, value string) {
 	style.Set("outline-style", "none")
 	style.Set("outline-color", "auto") // CSS UI 4 §4.4 initial value
 
-	// Tokenize while keeping balanced parens together so var() / calc() etc.
-	// survive as a single token. CSS Syntax §4.3.6 specifies that whitespace
-	// outside a function block separates tokens; the simple strings.Fields
-	// path splits `var(--w)` if the value contains internal whitespace.
+	// Tokenize while keeping balanced parens together so that calc() etc.
+	// survive as a single token.
 	parts := tokenizeShorthand(value)
 	widthSet := false
 	for _, part := range parts {
@@ -3702,13 +3361,8 @@ func expandOutlineShorthand(style *Style, value string) {
 		} else if _, ok := ParseLength(part); ok {
 			style.Set("outline-width", part)
 			widthSet = true
-		} else if !widthSet && (strings.HasPrefix(part, "var(") || strings.HasPrefix(part, "calc(")) {
-			// Ambiguous functional value: outline shorthand normally lists
-			// width as a length and color as a color. With no width set yet,
-			// treat the first var()/calc() token as width — typical CSS
-			// patterns use var() for dimensional values in shorthands
-			// (matches Blink's CSSPropertyParser::ParseSingleValue type-coercion
-			// at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+		} else if !widthSet && strings.HasPrefix(part, "calc(") {
+			// A calc() that ParseLength cannot take is still a length.
 			style.Set("outline-width", part)
 			widthSet = true
 		} else if part != "" {
@@ -7870,7 +7524,7 @@ func CreateAnonymousStyleWithDisplay(parent *Style, display string) *Style {
 		// verbatim so var() resolves against the copied --* exactly as it
 		// does on the parent.
 		for prop, val := range parent.Properties {
-			if inheritableProperties[prop] || strings.HasPrefix(prop, "--") {
+			if inheritableProperties[prop] || isCustomProperty(prop) {
 				s.Properties[prop] = val
 				inheritComputedValue(s, parent, prop)
 			}

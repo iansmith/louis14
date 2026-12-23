@@ -107,9 +107,12 @@ func TestTextAlign_EmptyAfterSubstitution(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			styles := cascadeHTML(t, c.src, nil)
-			wantProperty(t, styleByID(t, styles, "e"), "text-align", c.want)
 			// The computed value is what descendants inherit.
-			wantProperty(t, styleByID(t, styles, "c"), "text-align", c.want)
+			for _, id := range []string{"e", "c"} {
+				if got := computedOrInitial(styleByID(t, styles, id), "text-align"); got != c.want {
+					t.Errorf("text-align of #%s = %q, want %q", id, got, c.want)
+				}
+			}
 		})
 	}
 }

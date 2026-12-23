@@ -43,8 +43,6 @@ func TestFontShorthandSlashWhitespace(t *testing.T) {
 		{"16px/CALC(10px + 2px) serif", [3]string{"16px", "CALC(10px + 2px)", "serif"}},
 		// A quoted family name keeps its spaces.
 		{`12px / 1 "A  B"`, [3]string{"12px", "1", `"A  B"`}},
-		// Get substitutes env(): the fallback shows it was one value.
-		{"12px / env(x, 30px) serif", [3]string{"12px", "30px", "serif"}},
 	} {
 		if got := fontLonghands(ParseInlineStyle("font: "+c.font, &ParserContext{})); got != c.want {
 			t.Errorf("font: %q: got %q, want %q", c.font, got, c.want)
@@ -92,7 +90,6 @@ func TestFontShorthandUnreadFamilyKeepsLonghands(t *testing.T) {
 	for _, c := range []struct{ font, property, want string }{
 		{"bold italic 16px serif", "font-weight", "bold"},
 		{"bold normal 16px serif", "font-weight", "bold"},
-		{`16px env(x, "Source Sans 3")`, "font-size", "16px"},
 		{"16px Icon Sans", "font-size", "16px"},
 		{`16px \31 23`, "font-size", "16px"},
 	} {
@@ -103,14 +100,23 @@ func TestFontShorthandUnreadFamilyKeepsLonghands(t *testing.T) {
 	}
 }
 
-// A var() value is tokenised the same once it is substituted.
+// A value with a var() or env() is tokenised the same once the cascade has
+// substituted it.
 func TestFontShorthandSlashWhitespaceAfterVar(t *testing.T) {
-	styles := cascadeHTML(t, `<style>
-		div { --size: 25px; font: var(--size) / 2 Ahem; }
-	</style><div id="t"></div>`, nil)
-	got := fontLonghands(styleByID(t, styles, "t"))
-	if want := ([3]string{"25px", "2", "Ahem"}); got != want {
-		t.Errorf("got %q, want %q", got, want)
+	for _, c := range []struct {
+		font string
+		want [3]string // font-size, line-height, font-family
+	}{
+		{"var(--size) / 2 Ahem", [3]string{"25px", "2", "Ahem"}},
+		{"12px / env(x, 30px) serif", [3]string{"12px", "30px", "serif"}},
+		{`16px env(x, "Source Sans 3")`, [3]string{"16px", "normal", `"Source Sans 3"`}},
+	} {
+		styles := cascadeHTML(t, `<style>
+			div { --size: 25px; font: `+c.font+`; }
+		</style><div id="t"></div>`, nil)
+		if got := fontLonghands(styleByID(t, styles, "t")); got != c.want {
+			t.Errorf("font: %s: got %q, want %q", c.font, got, c.want)
+		}
 	}
 }
 
