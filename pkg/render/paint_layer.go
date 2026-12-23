@@ -1877,13 +1877,14 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGr
 }
 
 // isInRubyText reports whether box, a fragment of the node n in the inline list
-// item, is in a ruby-text box in the item and is neither positioned nor a
-// stacking context. Such a fragment is in no layer around the ruby-text box:
+// item, is in a ruby-text box in the item and is text, a box fragment of an
+// inline, or an atomic inline or float that is neither positioned nor a stacking
+// context. Such a fragment is in no layer around the ruby-text box:
 // LayoutObject::PaintingLayer goes from there to the containing block, not to
 // the parent (core/layout/layout_object.cc:1340-1344 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :1218-1222 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Unlike in Blink, the layers in such
-// an atomic inline are not in the item's layer either.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Unlike in Blink, the layers inside
+// such a box are not in the item's layer either.
 func (g *inlinePaintGroups) isInRubyText(box *layout.Box, n, item *html.Node) bool {
 	for ; n != nil && n != item; n = html.LayoutTreeBuilderTraversalParent(n) {
 		if g.rubyTexts[n] {
@@ -2216,25 +2217,17 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			// which carry its style) paint inside its layer and must not
 			// re-apply the layer's effects: the layer applies them once to the
 			// whole inline. A synthetic ::first-line group (LOU-305) has no DOM
-			// node and owns the alpha of ALL its direct members — the band and
-			// the first-line text/atomic fragments each carry the merged
-			// ::first-line opacity, so every one must drop to 1.0 and let the
-			// group composite it once.
+			// node; its own fragments are the band, text and inlines' box
+			// fragments, whose style has the merged ::first-line opacity.
 			inFirstLine := group.Node == nil
-			ownFragment := inFirstLine || child.Node == group.Node
+			ownFragment := child.Node == group.Node
+			if inFirstLine {
+				ownFragment = child.LayoutNode == nil
+			}
 			if ownFragment {
 				childLayer := newPaintLayer(child)
-				memberSC := groupSC
 				if inFirstLine {
-					// The ::first-line group takes over only the merged
-					// ::first-line opacity. A member that is a stacking
-					// context of its own (an atomic inline with z-index,
-					// opacity, a filter, ...) keeps its own effects and
-					// collects its own stacking descendants.
 					childLayer.Opacity = 1.0
-					if hasStackingContextLayer(child) {
-						memberSC = childLayer
-					}
 				} else {
 					childLayer.clearGroupEffects()
 					if child.Text == "" {
@@ -2247,7 +2240,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 				} else {
 					groupLayer.FlowChildren = append(groupLayer.FlowChildren, childLayer)
 				}
-				buildPaintSubtree(child, childLayer, memberSC, childBackdropRoot, groups)
+				buildPaintSubtree(child, childLayer, groupSC, childBackdropRoot, groups)
 				continue
 			}
 			// Any other member (text, atomic inlines, floats, positioned
