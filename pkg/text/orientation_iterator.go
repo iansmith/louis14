@@ -24,6 +24,10 @@ type OrientationIterator struct {
 }
 
 func NewOrientationIterator(text string) *OrientationIterator {
+	return newOrientationIterator(text, true)
+}
+
+func newOrientationIterator(text string, emojiZWJVerticalOrientation bool) *OrientationIterator {
 	return &OrientationIterator{text: text}
 }
 
