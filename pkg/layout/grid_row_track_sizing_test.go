@@ -292,6 +292,28 @@ func TestGapResolutionAlignmentAndChildBlockSizes(t *testing.T) {
 	}
 }
 
+// An item that is not laid out again keeps the layout its row was measured
+// from: nothing in it stays sized to the whole grid.
+func TestGridRowContributionPercentageDescendantKeptLayout(t *testing.T) {
+	const box = `<b id=box style="display:inline-block; width:10px; height:100%"></b>`
+	for _, tc := range []struct{ name, grid string }{
+		{"start", "align-items:start"},
+		{"baseline", "align-items:baseline; grid-template-columns:50px 50px"},
+		{"stretched in an empty row", "align-content:start; font-size:0; line-height:0"},
+	} {
+		lay := func(box string) string {
+			fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
+				`<div style="display:grid; width:100px; height:100px; `+tc.grid+`">`+
+				`<section id=a>`+box+`</section><div id=b style="min-height:10px">b</div></div></body>`, nil)
+			return boxDims(findBox(fl.root, byID("a"))) + " " + boxDims(findBox(fl.root, byID("b"))) +
+				" " + boxDims(findBox(fl.root, byID("box")))
+		}
+		if got, want := lay(box), lay(strings.Replace(box, "; height:100%", "", 1)); got != want {
+			t.Errorf("%s: #a #b #box %s, want %s", tc.name, got, want)
+		}
+	}
+}
+
 // Which items are measured again: those whose first-pass layout may depend
 // on the percentage resolution block size. #item's own size counts too.
 func TestGridItemDependsOnPercentageBlockSize(t *testing.T) {
@@ -302,6 +324,9 @@ func TestGridItemDependsOnPercentageBlockSize(t *testing.T) {
 	}{
 		{"fixed heights", "", `<b style="display:inline-block; height:5px"></b><div style="height:5px"></div>`, false},
 		{"own min-height", "min-height:50%", ``, true},
+		{"under a fixed height", "height:20px", pct, false},
+		{"an inline box's own height", "", `<span style="height:50%">x</span>`, false},
+		{"a replaced inline's height", "", `<img style="height:50%">`, true},
 		{"inline child", "", `<b style="display:inline-block; max-height:50%"></b>`, true},
 		{"calc", "", `<b style="display:inline-block; height:calc(50% + 1px)"></b>`, true},
 		{"inside an inline box", "", `<span><i>` + pct + `</i></span>`, true},
