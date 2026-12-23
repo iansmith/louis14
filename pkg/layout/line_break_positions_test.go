@@ -669,6 +669,178 @@ func TestBreakAfterBidiControl(t *testing.T) {
 	})
 }
 
+// TestAtomicInlineMarginsMoveToNextLine checks that an atomic inline that moves
+// to the next line takes its margins along: the line it leaves is aligned
+// without them (an InlineItemResult's inline_size includes the margins,
+// LineBreaker::HandleAtomicInline, core/layout/inline/line_breaker.cc:3150 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3189 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestAtomicInlineMarginsMoveToNextLine(t *testing.T) {
+	const box = `<i style="display:inline-block;width:20px;height:5px;margin:0 -4px 0 7px"></i>`
+	checkLinePositions(t, []linePositionCase{
+		{"75px", "text-align:right", `<n>XX` + box + `</><n>` + box + `XX</>`, "75x20 |0:@32XX |10:@55XX"},
+		{"75px", "text-align:center", `<n>XX` + box + `</><n>` + box + `XX</>`, "75x20 |0:@16XX |10:@39XX"},
+		{"60px", "text-align:right", `XX <span style="margin:0 5px">` + box + `</><n>XX` + box + `X</>`, "60x30 |0:@40XX |20:@7XX@50X"},
+	})
+}
+
+// TestMarkAtLineStart checks that a line that starts with combining marks,
+// which &rlm; is one of, does not end after them: Blink's iterator starts with
+// the line, where they stand for a letter (UAX #14 LB10; break_iterator_.
+// SetStartOffset, core/layout/inline/line_breaker.cc:550 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :557 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestMarkAtLineStart(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"17px", "", `XI&rlm;XX`, "17x20 |0:@0X |10:@0XX"},
+		{"17px", "", `XI&rlm;&rlm;XX`, "17x20 |0:@0X |10:@0XX"},
+		{"17px", "", `XI<b>&rlm;</b>XX`, "17x20 |0:@0X |10:@0XX"},
+		{"17px", "", `XI&rlm;X<b>XX</b> X`, "17x30 |0:@0X |10:@0XXX |20:@0X"},
+		{"17px", "white-space:pre-wrap", `XI&rlm;XX`, "17x20 |0:@0X |10:@0XX"},
+		{"20px", "overflow-wrap:break-word", `XYI&rlm;XXX X`, "20x40 |0:@0XY |10:@0XX |20:@0X |30:@0X"},
+	})
+}
+
+// TestNegativeEdgeAfterOverflow checks that a space that does not hang stays on
+// the line when the tags after it bring the position back: neither the space
+// nor a tag, a float or an out-of-flow box ends the line, only the text after
+// them (HandleText and BreakLine, core/layout/inline/line_breaker.cc:1355-1372
+// and :1009-1147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1391-1408 and
+// :1024-1162 @ feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestNegativeEdgeAfterOverflow(t *testing.T) {
+	const (
+		style = "white-space:break-spaces"
+		box   = `<i style="display:inline-block;width:20px;height:5px"></i>`
+		back  = `<b style="margin-left:-20px">`
+		float = `<i style="float:left;width:10px;height:5px"></i>`
+		oof   = `<i style="position:absolute"></i>`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"75px", style, `XXXX YY<b> </b><b style="margin-left:-5px"></b>`, "75x10 |0:@0XXXX@50YY"},
+		{"75px", style, `XXXX YY<b> </b><b style="margin-right:-6px"></b>`, "75x10 |0:@0XXXX@50YY"},
+		{"75px", style, `XXXX YY<b> </b><b style="margin-left:-6px"></b> Z`, "75x20 |0:@0XXXX@50YY |10:@10Z"},
+		{"60px", style, `XXXX` + box + ` ` + back + `</b>`, "60x10 |0:@0XXXX"},
+		{"60px", style, `XXXX` + box + ` ` + back + `Z</b>`, "60x10 |0:@0XXXX@50Z"},
+		{"60px", style, `XXXX` + box + ` ` + back + `</b><br>Z`, "60x20 |0:@0XXXX |10:@0Z"},
+		{"60px", style, `XXXX` + box + ` ` + float + back + `</b>`, "60x10 |0:@0XXXX"},
+		{"60px", style, `XXXXYY<b> </b><i style="position:absolute;width:3px;height:3px"></i>` + back + `</b> Z`, "60x20 |0:@0XXXXYY |10:@0Z"},
+		// The spaces overflow, and the close tag stays with them.
+		{"40px", "", `<PW><span style="margin-right:-6px">XXXXZ  ` + oof + `</> </>X Y ZX`, "40x30 |0:@0XXXXZ |10:@0X@20Y |20:@0ZX"},
+		{"40px", "", `<PW><span style="margin-right:-6px"><n>XXX Z</>  ` + oof + `</> </>X Y ZX`, "40x30 |0:@0XXX@40Z |10:@0X@20Y |20:@0ZX"},
+	})
+}
+
+// TestNegativeLineWidthInAlignment checks that a negative margin that takes a
+// line's width to below 0, or below that of its text, counts in full where the
+// line is aligned (LineInfo::WidthForAlignment, core/layout/inline/
+// line_info.h:157-158 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :157-159 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestNegativeLineWidthInAlignment(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"55px", "direction:rtl", `YY <b style="margin-left:-20px"></b>`, "55x10 |0:@35YY"},
+		{"55px", "direction:rtl", `XXXX YY<b> </b><b style="margin-left:-20px"></b>`, "55x20 |0:@15XXXX |10:@35YY"},
+		{"55px", "text-align:right", `YY<b style="margin-left:-25px"></b>`, "55x10 |0:@60YY"},
+	})
+}
+
+// TestOpaqueItemsInReordering checks that a tag, and text whose characters all
+// collapsed, take the level of what comes after them, and of the paragraph at
+// the end of the line (LogicalLineBuilder::BidiReorder, core/layout/inline/
+// logical_line_builder.cc:734-745 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :738-750 @ feb46ee808abee961e9321277b70b55697d3f8ad; LogicalLineItem::
+// IsOpaqueToBidiReordering, logical_line_item.h:181-195 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Chrome 159).
+func TestOpaqueItemsInReordering(t *testing.T) {
+	const back = `<span style="margin-left:-6px"> </>`
+	checkLinePositions(t, []linePositionCase{
+		{"100px", "direction:rtl", `<span style="margin-left:6px"> </>Y`, "100x10 |0:@90Y"},
+		{"100px", "direction:rtl", back + `Y`, "100x10 |0:@90Y"},
+		{"100px", "direction:rtl", back + `<span style="margin-right:-3px">Y</>`, "100x10 |0:@93Y"},
+		{"30px", "direction:rtl", `XX<S><b></b> </>YY`, "30x20 |0:@10XX |10:@10YY"},
+	})
+}
+
+// TestFloatsAfterRightToLeftLine checks that the floats that do not fit beside
+// a line are placed after it in the line's visual order, so right to left the
+// last one is first (PlaceFloatingObjects goes through the line after
+// BidiReorder, core/layout/inline/inline_layout_algorithm.cc:875-886 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :886-897 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestFloatsAfterRightToLeftLine(t *testing.T) {
+	const (
+		box  = `<i style="display:inline-block;width:30px;height:25px;vertical-align:top"></i>`
+		wide = `<i style="float:%s;width:55px;height:5px"></i>`
+		slim = `<i style="float:%s;width:20px;height:5px"></i>`
+	)
+	wideLeft := box + fmt.Sprintf(wide, "left") + fmt.Sprintf(slim, "right") + `XX`
+	wideRight := box + fmt.Sprintf(wide, "right") + fmt.Sprintf(slim, "left") + `XX`
+	checkLinePositions(t, []linePositionCase{
+		{"45px", "direction:rtl", wideLeft, "45x45 |35:@25XX"},
+		{"45px", "direction:rtl", wideRight, "45x45 |35:@25XX"},
+		{"45px", "", wideLeft, "45x40 |30:@0XX"},
+		{"45px", "", wideRight, "45x40 |30:@20XX"},
+	})
+}
+
+// TestSpaceAfterIdeographicSpace checks that a line whose text is broken at a
+// run of spaces that starts with U+3000 takes the whole run, the collapsible
+// spaces in it too, where a run in an item that fits loses its last one
+// (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2472-2485 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2507-2520 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestSpaceAfterIdeographicSpace(t *testing.T) {
+	const box = `<span class=q style="border:solid;border-width:0 4px">`
+	checkLinePositions(t, []linePositionCase{
+		{"80px", "", box + `X YI ZZZZZZ</>`, "80x20 |0:@4X@24Y |10:@0ZZZZZZ [0,0,54,10] [0,10,64,10]"},
+		{"80px", "", box + `X YII I ZZZZZZ</>`, "80x20 |0:@4X@24Y |10:@0ZZZZZZ [0,0,84,10] [0,10,64,10]"},
+		{"80px", "", box + `X YI <i style="position:absolute"></i>ZZZZZZ</>`, "80x20 |0:@4X@24Y |10:@0ZZZZZZ [0,0,44,10] [0,10,64,10]"},
+		{"80px", "hyphens:auto", box + `X YI ZZZZZZ</>`, "80x20 |0:@4X@24Y |10:@0ZZZZZZ [0,0,44,10] [0,10,64,10]"},
+		{"80px", "text-align:justify", box + `X YI ZZZZZZ</>`, "80x20 |0:@4X@70Y |10:@0ZZZZZZ [0,0,100,10] [0,10,64,10]"},
+		{"65px", "text-align:right", box + `X Y I ZZZZZZ</>`, "65x30 |0:@35X@55Y |20:@1ZZZZZZ [1,20,64,10] [31,0,34,10] [55,10,10,10]"},
+		{"80px", "direction:rtl", box + `X YI ZZZZZZ</>`, "80x20 |0:@46X@66Y |10:@20ZZZZZZ [16,10,64,10] [26,0,54,10]"},
+		{"40px", "", `X` + box + `XI Y</>X`, "40x20 |0:@0X@14X |10:@0Y@14X [0,10,14,10] [10,0,34,10]"},
+	})
+}
+
+// TestTrailingSpacesAfterRewind checks that a line that went back to an earlier
+// opportunity finds out again what spaces it ends in, so that they do not
+// widen when it is justified, where text broken inside has none (Rewind sets
+// trailing_whitespace_ to kUnknown, core/layout/inline/line_breaker.cc:4442 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4511 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestTrailingSpacesAfterRewind(t *testing.T) {
+	const style = "text-align:justify;white-space:break-spaces"
+	checkLinePositions(t, []linePositionCase{
+		{"80px", style, `YY ZXIY<i style="position:absolute"></i>XX`, "80x20 |0:@0YY@50ZX |10:@0YXX"},
+		{"80px", style, `YY ZXIYXX`, "80x20 |0:@0YY@40ZX |10:@0YXX"},
+	})
+}
+
+// TestOpenTagThatWraps checks that an open tag that turns wrapping on gives the
+// text before it no opportunity: HandleOpenTag asks IsPreviousItemOfType after
+// MoveToNextOf, and so looks at the tag itself (core/layout/inline/
+// line_breaker.cc:3988-3996 and :4635-4638 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4057-4066 and :4704-4707 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; Chrome 159).
+func TestOpenTagThatWraps(t *testing.T) {
+	const (
+		oof    = `<i style="position:absolute"></i>`
+		embed  = `<span style="unicode-bidi:embed">`
+		normal = `<span style="white-space:normal">`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"50px", "white-space:nowrap", `<n>YXXXI</><PW></>Y`, "50x10 |0:@0YXXX@50Y"},
+		{"50px", "white-space:nowrap", `YXXXI<PW></>Y`, "50x10 |0:@0YXXX@50Y"},
+		{"50px", "white-space:nowrap", `<n>YXXXI</>` + normal + `</>Y`, "50x10 |0:@0YXXX@50Y"},
+		{"50px", "white-space:nowrap", `<n>YXXXI</><PW>Z</>Y`, "50x10 |0:@0YXXX@50ZY"},
+		{"50px", "white-space:nowrap", `<n>YXXXI</><PW>` + oof + `</>Y`, "50x10 |0:@0YXXX@50Y"},
+		{"50px", "white-space:nowrap", `<n>YXXXI</><PW><i style="display:inline-block;width:5px;height:5px"></i></>Y`, "50x20 |0:@0YXXX |10:@0Y"},
+		// The box and the control after the tag have one.
+		{"60px", "white-space:nowrap", `XXXX <span style="margin-left:-6px;white-space:normal"> ` + oof + `ZZ</>`, "60x20 |0:@0XXXX |10:@0ZZ"},
+		{"40px", "white-space:nowrap", embed + `漢漢</>` + normal + `<span style="margin-left:5px">` + embed + `XXXX</></></>`, "40x20 |0:@0漢漢 |10:@0XXXX"},
+	})
+}
+
 // TestBoxEdgesBeforeTrailingOpenTag checks that an inline box that starts
 // after a line's last space moves to the next line before the levels of the
 // trailing spaces are resolved, so it does not change where the boxes on the
