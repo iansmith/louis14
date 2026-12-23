@@ -82,6 +82,39 @@ func TestFlexLayoutOfStretchedRatioItemKeepsItsMainSize(t *testing.T) {
 	})
 }
 
+// align-self:normal is stretch for a flex item, whatever align-items holds
+// (ResolvedAlignSelf) (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexLayoutOfAlignSelfNormalItemStretches(t *testing.T) {
+	const centred = "height:100px;align-items:center;"
+	const normal = "align-self:normal"
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		shrinkWrappedCase("ratio item", centred, followedRatioItem(normal, "XX"), 200, 100),
+		shrinkWrappedCase("plain item", centred, followedDiv(normal, "XX"), 20, 100),
+	})
+}
+
+// A percentage height inside a column flexbox's ratio item is indefinite while
+// the item's content is measured: the base the item itself resolves against
+// does not reach its children (CalculateChildPercentageSize). The item's own
+// percentage height still transfers through the ratio (LOU-1335). Rects from
+// Chrome 158 headless.
+func TestFlexContentSizeOfRatioItemWithPercentageChild(t *testing.T) {
+	const column = "flex-direction:column;height:100px;align-items:flex-start;"
+	const wrapping = "flex-direction:column;flex-wrap:wrap;height:100px;"
+	const box = `<div style="height:100%;aspect-ratio:2/1"></div>`
+	const inline = `<span style="display:inline-block;height:100%;aspect-ratio:1"></span>`
+	at := func(name, container, style, child string, w float64, item fragRect) flexFollowerCase {
+		return flexFollowerCase{name, container, followedRatioItem(style, child),
+			fragRect{0, 0, w, 100}, item, fragRect{w, 0, 10, 10}}
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		at("block child", column, "", box, 0, fragRect{0, 0, 0, 0}),
+		at("inline child, wrapping", wrapping, "", inline, 0, fragRect{0, 0, 20, 10}),
+		at("item with a percentage min-height", column, "min-height:50%", box, 100, fragRect{0, 0, 100, 50}),
+		at("item with a percentage height", column+"width:100px;", "height:50%", inline, 100, fragRect{0, 0, 100, 50}),
+	})
+}
+
 // An item with an auto cross margin does not stretch (DoesItemStretch), so the
 // container's cross size reaches neither its flex base size nor its automatic
 // minimum (LOU-1335). Rects from Chrome 158 headless.
