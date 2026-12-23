@@ -293,22 +293,27 @@ func TestGapResolutionAlignmentAndChildBlockSizes(t *testing.T) {
 }
 
 // An item that is not laid out again keeps the layout its row was measured
-// from: nothing in it stays sized to the whole grid.
+// from: nothing in it stays sized to the whole grid. A fieldset's anonymous
+// content box is handed the fieldset's percentage size, block children
+// included, and none of it grows the fieldset's row either.
 func TestGridRowContributionPercentageDescendantKeptLayout(t *testing.T) {
 	const box = `<b id=box style="display:inline-block; width:10px; height:100%"></b>`
-	for _, tc := range []struct{ name, grid string }{
-		{"start", "align-items:start"},
-		{"baseline", "align-items:baseline; grid-template-columns:50px 50px"},
-		{"stretched in an empty row", "align-content:start; font-size:0; line-height:0"},
+	for _, tc := range []struct{ name, grid, item, content string }{
+		{"start", "align-items:start", "section", box},
+		{"baseline", "align-items:baseline; grid-template-columns:50px 50px", "section", box},
+		{"stretched in an empty row", "align-content:start; font-size:0; line-height:0", "section", box},
+		{"fieldset, block child", "align-items:start", "fieldset", `<div id=box style="height:100%"></div>`},
+		{"fieldset, inline child", "align-items:start", "fieldset", box},
+		{"fieldset, under a block child", "align-items:start", "fieldset", `<div>` + box + `</div>`},
 	} {
-		lay := func(box string) string {
+		lay := func(content string) string {
 			fl := layoutFallbackHTML(t, `<!DOCTYPE html><body style="margin:0">`+
 				`<div style="display:grid; width:100px; height:100px; `+tc.grid+`">`+
-				`<section id=a>`+box+`</section><div id=b style="min-height:10px">b</div></div></body>`, nil)
+				`<`+tc.item+` id=a>`+content+`</`+tc.item+`><div id=b style="min-height:10px">b</div></div></body>`, nil)
 			return boxDims(findBox(fl.root, byID("a"))) + " " + boxDims(findBox(fl.root, byID("b"))) +
 				" " + boxDims(findBox(fl.root, byID("box")))
 		}
-		if got, want := lay(box), lay(strings.Replace(box, "; height:100%", "", 1)); got != want {
+		if got, want := lay(tc.content), lay(strings.Replace(tc.content, "height:100%", "", 1)); got != want {
 			t.Errorf("%s: #a #b #box %s, want %s", tc.name, got, want)
 		}
 	}
