@@ -171,10 +171,14 @@ func TestFlexLayoutOfColumnItemTakesItsMarginsOnce(t *testing.T) {
 // The content size of a column item with an aspect ratio is the ratio of the
 // inline size it gets (BlockSizeFunc over InlineSizeFunc), and the ratio gives
 // its content no percentage base (ComputeInitialBlockSizeForFragment with
-// IsInitialBlockSizeIndefinite) (LOU-1335). Rects from Chrome 158 headless.
+// IsInitialBlockSizeIndefinite). The content the layout measured is held to the
+// limits the ratio transfers from the inline ones (BlockSizeFunc(kIntrinsic),
+// ComputeTransferredMinMaxBlockSizes) (LOU-1335). Rects from Chrome 158
+// headless.
 func TestFlexContentSizeOfColumnRatioItem(t *testing.T) {
 	const column = "flex-direction:column;"
 	const wrap = "flex-direction:column;flex-wrap:wrap;width:100px;"
+	const edges = "padding:2px 3px;border:1px solid;"
 	fitted := func(name, style, text string, w, h float64) flexFollowerCase {
 		r := fragRect{0, 0, w, h}
 		return flexFollowerCase{name, column, followedRatioItem(style, text), r, r, fragRect{w, 0, 10, 10}}
@@ -186,6 +190,11 @@ func TestFlexContentSizeOfColumnRatioItem(t *testing.T) {
 		fitted("keyword width, zero basis", "width:max-content;flex:0 0 0", "XXXX XX", 70, 35),
 		{"wrapping, max-width", wrap, narrow, fragRect{0, 0, 100, 25}, half, fragRect{100, 0, 10, 10}},
 		{"wrapping, fixed height", wrap + "height:40px;", narrow, fragRect{0, 0, 100, 40}, half, fragRect{100, 0, 10, 10}},
+		fitted("max-width, zero basis", "max-width:20px;flex:0 0 0", "XX XX", 20, 10),
+		fitted("border-box max-width, zero basis", "max-width:28px;box-sizing:border-box;"+edges+"flex:0 0 0", "XX XX", 28, 14),
+		{"max-width, not stretched", column + "width:100px;align-items:flex-start;",
+			followedRatioItem("max-width:20px;"+edges+"flex:0 0 0", "XX XX"),
+			fragRect{0, 0, 100, 16}, fragRect{0, 0, 28, 16}, fragRect{100, 0, 10, 10}},
 	})
 }
 
