@@ -47,7 +47,8 @@ const (
 
 // canvasRotationInVertical is how the canvas is turned to draw a run of
 // vertical text: CanvasRotationInVertical (platform/fonts/
-// canvas_rotation_in_vertical.h). Not ported: the oblique forms.
+// canvas_rotation_in_vertical.h @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not ported: the oblique forms.
 type canvasRotationInVertical uint8
 
 const (
@@ -88,7 +89,7 @@ type rangeContext struct {
 	// instead of textDirection.
 	//
 	// no Blink analog: Blink always knows the bidi level of a text. Callers
-	// of Font.Shape without a DirectionRun do not.
+	// of Font.Shape that give no right-to-left DirectionRun may not.
 	directionOfScript bool
 	// start and end are the text to shape. A segment may be longer.
 	start, end   int
@@ -147,7 +148,7 @@ type FontDescription struct {
 
 // HarfBuzzShaper shapes a text, or ranges of it. The characters around a
 // range are context for it and are not shaped. Mirrors HarfBuzzShaper
-// (harfbuzz_shaper.h).
+// (harfbuzz_shaper.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // Not ported: ShapeOptions, which only han kerning reads.
 type HarfBuzzShaper struct {

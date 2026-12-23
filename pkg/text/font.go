@@ -123,7 +123,7 @@ func (f *Font) cacheKeyID() uint32 {
 }
 
 // locale is the language text is shaped in: FontDescription::LocaleOrDefault
-// (font_description.h).
+// (font_description.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (f *Font) locale() string {
 	if locale := f.fontFallbackList.fc.locale; locale != "" {
 		return locale
@@ -135,9 +135,9 @@ func (f *Font) locale() string {
 const defaultLocale = "en"
 
 // shape shapes text with f's fonts, each direction run of runs on its own
-// (HarfBuzzShaper::Shape for each). A run that is not right-to-left, and a
-// text without runs, takes the direction of its script: callers that do not
-// know the direction say left-to-right.
+// (HarfBuzzShaper::Shape for each). A text without a right-to-left run takes
+// the direction of its scripts: callers that do not know the direction give
+// no runs, or left-to-right ones.
 func (f *Font) shape(text string, runs []DirectionRun, description FontDescription) *ShapeResult {
 	if text == "" {
 		return &ShapeResult{}
@@ -153,7 +153,7 @@ func (f *Font) shape(text string, runs []DirectionRun, description FontDescripti
 	shaper := NewHarfBuzzShaper(text)
 	segments := shaper.segments(description.Orientation, 0, len(text))
 	rc := shaper.newRangeContext(f, description)
-	rc.directionOfScript = true
+	rc.directionOfScript = !slices.ContainsFunc(runs, func(r DirectionRun) bool { return r.RTL })
 	for _, r := range runs {
 		if r.Start < 0 || r.End > len(text) || r.Start >= r.End {
 			continue
@@ -170,7 +170,8 @@ func (f *Font) shape(text string, runs []DirectionRun, description FontDescripti
 
 // Shape shapes text at fontSize with the style's OpenType features, each
 // character in the first of f's fonts that has a glyph for it. runs are
-// the text's direction runs, none meaning left-to-right.
+// the text's direction runs; without a right-to-left one the text takes the
+// direction of its scripts.
 func (f *Font) Shape(text string, runs []DirectionRun, fontSize float64, features []textshape.FontFeature) *ShapeResult {
 	return f.shape(text, runs, FontDescription{Size: fontSize, Features: features})
 }

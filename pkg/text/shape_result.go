@@ -579,14 +579,14 @@ func (r *ShapeResult) CopyRanges(ranges []ShapeRange) {
 // logical order whatever the direction. Only the run Blink adds first may be
 // merged, with the last of target's.
 func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResult) int {
-	copyStart, copyEnd := max(start, r.startIndex), min(end, r.EndIndex())
+	start, end = textRange(r, start, end)
 	indexDiff := 0
 	if target.numCharacters == 0 {
 		target.startIndex = start
 	} else {
-		indexDiff = target.EndIndex() - copyStart
+		indexDiff = target.EndIndex() - start
 	}
-	target.numCharacters += copyEnd - copyStart
+	target.numCharacters += end - start
 	target.characterPosition = nil
 
 	sizeBefore := len(target.Runs)

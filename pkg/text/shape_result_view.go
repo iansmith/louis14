@@ -74,10 +74,12 @@ type ShapeResultViewSegment struct {
 	StartIndex, EndIndex int
 }
 
-// textRange is the text of the segment that its result has. It is not that of
-// the parts, which may miss characters.
-func (s *ShapeResultViewSegment) textRange() (start, end int) {
-	return max(s.StartIndex, s.Result.StartIndex()), min(s.EndIndex, s.Result.EndIndex())
+// textRange limits start and end to the text of source, not to that of its
+// parts, which may miss characters. A range outside of the text becomes an
+// empty one; Blink's callers never give one.
+func textRange(source shapeResultSource, start, end int) (int, int) {
+	start = max(start, source.StartIndex())
+	return start, max(start, min(end, source.EndIndex()))
 }
 
 // NewShapeResultView returns the view of segments, which there must be one of
@@ -92,7 +94,7 @@ func (s *ShapeResultViewSegment) textRange() (start, end int) {
 func NewShapeResultView(segments ...ShapeResultViewSegment) *ShapeResultView {
 	first := segments[0]
 	v := &ShapeResultView{direction: first.Result.Direction()}
-	start, _ := first.textRange()
+	start, _ := textRange(first.Result, first.StartIndex, first.EndIndex)
 	if v.isRTL() {
 		v.startIndex = start
 	} else {
@@ -129,7 +131,7 @@ func (p *runInfoPart) computeStartEnd(segment ShapeResultViewSegment) (start, en
 // populateRunInfoParts adds the text of segment and its parts, in logical
 // order (ShapeResultView::PopulateRunInfoParts).
 func (v *ShapeResultView) populateRunInfoParts(segment ShapeResultViewSegment) {
-	start, end := segment.textRange()
+	start, end := textRange(segment.Result, segment.StartIndex, segment.EndIndex)
 	indexDiff := v.startIndex + v.numCharacters - start
 	v.numCharacters += end - start
 
@@ -144,8 +146,8 @@ func (v *ShapeResultView) populateRunInfoParts(segment ShapeResultViewSegment) {
 		if !ok {
 			continue
 		}
-		rangeStart := max(segment.StartIndex, partStart)
-		rangeEnd := min(segment.EndIndex, partEnd)
+		rangeStart := max(start, partStart)
+		rangeEnd := min(end, partEnd)
 		p.startIndex = rangeStart + indexDiff
 		p.offset += rangeStart - partStart
 		p.numCharacters = rangeEnd - rangeStart
