@@ -4,6 +4,7 @@ import (
 	"maps"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The declarations and rules expected in this file are the ones Chrome
@@ -221,6 +222,87 @@ func TestEscapesAndURLsInValues(t *testing.T) {
 	} {
 		if got := declarationText(parseInlineDeclarations(style, nil)); got != want {
 			t.Errorf("%s\n got %s\nwant %s", style, got, want)
+		}
+	}
+}
+
+// TestURLTokensInRules checks that every scan of a sheet reads the brackets
+// in an unquoted url() as part of its token, valid or bad, and those after
+// any other name that ends in `url` as syntax (CSSTokenizer::
+// ConsumeIdentLikeToken, core/css/parser/css_tokenizer.cc:374-389 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestURLTokensInRules(t *testing.T) {
+	check := func(sheet, want string) {
+		t.Helper()
+		if got := flatRulesText(t, sheet); got != want {
+			t.Errorf("%s\n got %s\nwant %s", sheet, got, want)
+		}
+	}
+
+	for _, url := range []string{
+		"url(a{b.png)", "url(a}b.png)", "url(a[b.png)", "URL(a{b.png)", "url( a{b.png )", `url(\){)`, `url("a{b.png")`,
+	} {
+		decl := "background-image:" + url
+		check("p{"+decl+"} q{color:red}", "p{"+decl+"} q{color:red}")
+		check("p{"+decl+"} --> q{color:red}", "p{"+decl+"} q{color:red}") // the `-->` is at the top level
+		check("p{q{"+decl+"}color:red}", ":is(p) q{"+decl+"} p{color:red}")
+		check("@media all{p{"+decl+"}q{color:red}}", "p{"+decl+"} q{color:red}")
+		check("@import "+url+"; q{color:red}", "q{color:red}")
+		check("@supports not (foo:"+url+") {q{color:red}} p{top:0}", "q{color:red} p{top:0}")
+		check("p "+url+" {top:0} q{color:red}", "q{color:red}")
+		for _, prelude := range []string{"@media all", "@supports (color:red)", "@layer", "@container (width>0px)"} {
+			check("p{"+prelude+"{"+decl+";}color:red;} q{top:0}", "p{"+decl+";color:red} q{top:0}")
+		}
+	}
+
+	// A <bad-url-token> runs to its `)` too, and voids its declaration.
+	for _, url := range []string{"url(a b{)", "url(a b{})", "url(a'{)", "url(a({)"} {
+		check("p{color:red;color:"+url+";top:0} --> q{top:0}", "p{color:red;top:0} q{top:0}")
+		check("p{--x:1;--x:"+url+";top:0} q{top:0}", "p{--x:1;top:0} q{top:0}")
+		check("p "+url+" {top:0} q{color:red}", "q{color:red}")
+		check("p{@media all{background-image:"+url+";}color:red;} q{top:0}", "p{color:red} q{top:0}")
+	}
+
+	// Each of these names only ends in `url`, so the `{` or `}` after its
+	// `(` is syntax.
+	for _, name := range []string{
+		`\"url`, `\@url`, `\41 url`, `\\url`, `a\ url`, "#url", "@url", "1url", ".5url", "1e3url", "-url", "--url",
+	} {
+		check("p{color:red;foo:"+name+"({);top:1px}", "p{color:red}")
+		check("p{color:red;foo:"+name+"(});top:1px} --> q{top:0}", "p{color:red;top:1px} q{top:0}")
+		check("p{--x:1;--x:"+name+"({", "p{--x:"+name+"({})}")
+		check("p "+name+"(}) {top:0} q{color:red}", "q{color:red}")
+	}
+
+	// Each of these ends in a name that is just `url`, which starts a
+	// <url-token>.
+	for _, name := range []string{
+		`u\72l`, `u\72 l`, `\url`, "a url", `"a"url`, "1.url", "%url", "5%url", "+url", "-->url", "\\\nurl",
+	} {
+		check("p{color:red;foo:"+name+"({);top:1px}", "p{color:red;top:1px}")
+	}
+}
+
+// TestManyURLsParseInLinearTime guards the scans of a sheet against reading
+// the text before each url( again: with this many of them that takes
+// seconds, and a scan that reads each byte once takes some 50ms.
+func TestManyURLsParseInLinearTime(t *testing.T) {
+	const urls, limit = 40_000, 500 * time.Millisecond
+	for _, url := range []string{"url({) ", `\"url(}) `, `\41 url() `, "url(a b{}) ", "url( "} {
+		value := strings.Repeat(url, urls)
+		for _, sheet := range []string{
+			"p{--x:" + value + "}", "p{--x:" + value, "p{@media all{--x:" + value + ";}color:red}", "@supports not (foo:" + value + ") {}",
+		} {
+			// The best of three, as another process may hold up one run.
+			took := limit + 1
+			for run := 0; run < 3 && took > limit; run++ {
+				start := time.Now()
+				mustParseSheet(t, sheet, nil)
+				took = min(took, time.Since(start))
+			}
+			if took > limit {
+				t.Fatalf("%d of %q in %.20s...: over %v", urls, url, sheet, limit)
+			}
 		}
 	}
 }
