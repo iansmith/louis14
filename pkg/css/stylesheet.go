@@ -1145,7 +1145,8 @@ func consumeIf(stream *CSSParserTokenStream) bool {
 	defer NewBlockGuard(stream).Close()
 	parser := ConditionalParser{leaves: ifConditionLeaves{}}
 	stream.ConsumeWhitespace()
-	// CSSIfParser::ConsumeIfCondition (css_if_parser.cc:109-118).
+	// CSSIfParser::ConsumeIfCondition (css_if_parser.cc:109-118 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	for ConsumeIfIdent(stream, "else") || parser.ConsumeCondition(stream, ParseModeNormal) != nil {
 		if stream.Peek().GetType() != ColonToken {
 			return false
@@ -3343,11 +3344,10 @@ func consumeSupportsDecl(inner string) (result bool, ok bool) {
 	if value == "" {
 		return false, false
 	}
-	// The checks below do not know the rules of a top-level `{}` block; the
-	// declaration parser does. hasInvalidBlock also finds a `;` after it.
+	// The checks below do not know the rules of a top-level `{}` block.
+	// hasInvalidBlock does, and also finds a `;` after it.
 	if untrimmed := inner[colon+1:]; hasTopLevelBlock(NewCSSParserTokenStream(untrimmed)) {
-		return isSupportedCSSProperty(property) && !hasInvalidBlock(untrimmed) &&
-			len(parseDeclarations(inner).Declarations) > 0, true
+		return isSupportedCSSProperty(property) && !hasInvalidBlock(untrimmed), true
 	}
 
 	// Strip optional `!important` priority flag from the value tail before the
@@ -3503,61 +3503,35 @@ func SplitDeclarations(list string) []string {
 // case-insensitive, whitespace allowed between), and false when the
 // declaration is invalid — any other top-level `!`, or a second annotation
 // (`!important !important`). A `!` inside a function or block belongs to
-// the value (CSSParserImpl::ConsumeImportantAnnotationIfPresent @
+// the value (css_parsing_utils::MaybeConsumeImportant, core/css/properties/
+// css_parsing_utils.cc:10316-10341 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func SplitPriority(value string) (string, bool, bool) {
-	bang := lastTopLevelBang(value)
-	if bang < 0 {
+	if !strings.Contains(value, "!") {
 		return value, false, true
 	}
-	if !strings.EqualFold(strings.TrimSpace(value[bang+1:]), "important") {
+	stream := NewCSSParserTokenStream(value)
+	stream.SkipUntilPeekedTypeIs(DelimiterToken)
+	for !stream.AtEnd() && !AtDelimiter(stream.Peek(), '!') {
+		stream.Consume()
+		stream.SkipUntilPeekedTypeIs(DelimiterToken)
+	}
+	if stream.AtEnd() {
+		return value, false, true
+	}
+	end := stream.LookAheadOffset()
+	stream.ConsumeIncludingWhitespace()
+	if !ConsumeIfIdent(stream, "important") || !stream.AtEnd() {
 		return "", false, false
 	}
-	value = strings.TrimSpace(value[:bang])
-	if lastTopLevelBang(value) >= 0 {
-		return "", false, false
-	}
-	return value, true, true
-}
-
-// lastTopLevelBang returns the index of the last `!` token at the top level
-// (not inside parens, brackets, braces, or string literals, and not part of a
-// CDO `<!--` token per CSS Syntax §4.3.4) of s, or -1 if none.
-func lastTopLevelBang(s string) int {
-	depth := 0
-	last := -1
-	for i := 0; i < len(s); i++ {
-		c := s[i]
-		switch c {
-		case '"', '\'':
-			i, _ = stringTokenEnd(s, i)
-		case '<':
-			// CSS Syntax §4.3.4: `<!--` is a single CDO-token. The `!` inside
-			// is part of the token, not a delim, so it must not register as a
-			// top-level `!` (otherwise `<!important` patterns get rejected).
-			if i+3 < len(s) && s[i+1] == '!' && s[i+2] == '-' && s[i+3] == '-' {
-				i += 3
-			}
-		case '(', '[', '{':
-			depth++
-		case ')', ']', '}':
-			if depth > 0 {
-				depth--
-			}
-		case '!':
-			if depth == 0 {
-				last = i
-			}
-		}
-	}
-	return last
+	return trimCSSSpace(stream.StringRangeAt(0, end)), true, true
 }
 
 // isValidDeclarationValue reports whether s is a well-formed CSS
 // <declaration-value> — a sequence of component-values with no top-level
 // <colon-token> or <semicolon-token>, and with every `(`, `[`, and `{`
-// matched (consumeSupportsDecl hands a value with a top-level `{` to the
-// declaration parser first). Mirrors Blink's
+// matched (consumeSupportsDecl leaves a value with a top-level `{` to
+// hasInvalidBlock). Mirrors Blink's
 // CSSParserTokenStream::ConsumeDeclarationValue acceptance criteria at
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func isValidDeclarationValue(s string) bool {
@@ -4809,6 +4783,9 @@ func splitDeclarationParts(declStr string) []string {
 		// variable-reference-18 / variable-reference-19 and the various
 		// `;` in fallback / simple-block tests.
 		switch ch {
+		case 'u', 'U':
+			i += max(1, urlTokenLen(declStr, i)) - 1
+			continue
 		case '(':
 			parenDepth++
 			continue
@@ -5226,6 +5203,15 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		// well-formed input. Required by variable-reference-025/026/027/
 		// 028/029/033/035 (the "implicitly closed due to EOF" suite).
 		rawValue = closeUnmatchedTokens(rawValue)
+		rawValue, isImportant, ok := SplitPriority(rawValue)
+		if !ok {
+			continue
+		}
+		// CSS Animations §4.1: !important inside @keyframes is invalid — drop
+		// the declaration entirely so it cannot overwrite a prior normal value.
+		if isImportant && skipImportant {
+			continue
+		}
 
 		// A standard property's name is ASCII case-insensitive
 		// (UnresolvedCSSPropertyID, core/css/parser/
@@ -5250,16 +5236,7 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 			value = rawValue
 		}
 
-		// Skip declarations with empty property. An empty value is rejected
-		// for non-custom properties, but CSS Custom Properties §3 explicitly
-		// permits the empty token list — `--a: ;` declares the custom
-		// property and sets it to the empty value (a valid substitution
-		// target that resolves to nothing in var() expansion). Required by
-		// `variable-declaration-26` and `variable-reference-03`.
 		if property == "" {
-			continue
-		}
-		if value == "" && !strings.HasPrefix(rawProperty, "--") {
 			continue
 		}
 
@@ -5269,38 +5246,10 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 			continue
 		}
 
-		// Handle !important: strip it if valid, reject if malformed. The `!`
-		// search MUST be top-level — `!` tokens inside function calls (e.g.
-		// `var(--a, !)`) or simple-blocks (e.g. `(!)`, `[!]`) are part of the
-		// declaration value, not the priority annotation. Using a naive
-		// `strings.Index` would treat `var(--a,(!))` as having a malformed
-		// `!important` and reject the entire declaration, contrary to CSS
-		// Syntax §5.4.6 (priority annotation only fires when `!important`
-		// appears at the top level of the value). Mirrors Blink's
-		// CSSParserImpl::ConsumeImportantAnnotationIfPresent token-stream
-		// scan at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		//
-		// Apply the same strip to rawValue so downstream custom-property
-		// validation doesn't see the priority suffix as a top-level `!`
-		// token. `rawValue` differs from `value` only in unescaped sequences
-		// (escapes can't appear inside the !important suffix), so the same
-		// suffix-locator works for both.
-		value, isImportant, ok := SplitPriority(value)
-		if !ok {
-			continue
-		}
-		if v, _, ok := SplitPriority(rawValue); ok {
-			rawValue = v
-		}
-
-		// CSS Animations §4.1: !important inside @keyframes is invalid — drop
-		// the declaration entirely so it cannot overwrite a prior normal value.
-		if isImportant && skipImportant {
-			continue
-		}
-		// A priority with no value before it (`margin-left: !important`) is
-		// an empty declaration, invalid for a non-custom property
-		// (CSSPropertyParser::ParseValue consumes nothing).
+		// An empty value, perhaps with a priority (`margin-left: !important`),
+		// is invalid for a standard property (CSSPropertyParser::ParseValue
+		// consumes nothing). CSS Custom Properties §3 permits it for a custom
+		// one. Required by variable-declaration-26 and variable-reference-03.
 		if value == "" && !strings.HasPrefix(rawProperty, "--") {
 			continue
 		}
@@ -6325,6 +6274,10 @@ func isValidDeclarationValueTokens(s string) bool {
 				return false
 			}
 			i = end + 1
+		case '\\':
+			i += 2 // an escaped bracket, quote, `;` or `!` is part of an ident
+		case 'u', 'U':
+			i += max(1, urlTokenLen(s, i))
 		case '(':
 			parenDepth++
 			i++
@@ -6412,6 +6365,27 @@ func isVarFunctionAt(s string, openIdx int) bool {
 	return true
 }
 
+// urlTokenLen returns the length of the <url-token> that starts at s[i], or
+// 0 if none does: url( with a string in it is a function, and a
+// <bad-url-token> is none either (CSSTokenizer::ConsumeIdentLikeToken,
+// core/css/parser/css_tokenizer.cc:374-389 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func urlTokenLen(s string, i int) int {
+	const prefix = "url("
+	if len(s)-i < len(prefix) || !strings.EqualFold(s[i:i+len(prefix)], prefix) || i > 0 && isNameCodePoint(s[i-1]) {
+		return 0
+	}
+	start := i + len(prefix)
+	for start < len(s) && isCSSWhitespace(s[start]) {
+		start++
+	}
+	_, n, ok := consumeURLToken(s[start:]) // not ok at a quote
+	if !ok {
+		return 0
+	}
+	return start + n - i
+}
+
 // closeUnmatchedTokens appends synthesized closing tokens for any unmatched
 // `(`, `[`, or `{` in s, so downstream validators see a well-formed token
 // stream. Mirrors CSS Syntax §3.2: when input ends inside a function or
@@ -6423,11 +6397,11 @@ func isVarFunctionAt(s string, openIdx int) bool {
 // quote) becomes a `<bad-string-token>`, which is a parse error that
 // invalidates the entire declaration. Auto-closing a bad-string-token
 // would mask that invalidity (variable-reference-032 — fallback `var(--a,
-// "` MUST stay invalid so the earlier `color: green` survives). Likewise
-// `url(...)` with an unterminated body becomes a `<bad-url-token>`
-// (variable-reference-034) — we leave the unclosed paren in place when
-// it's part of a url() so hasInvalidSubstitution / isValidImageValue
-// still see the parse error.
+// "` MUST stay invalid so the earlier `color: green` survives).
+//
+// End of input also closes a <url-token>, whose brackets are not syntax. A
+// <bad-url-token>'s are read as ordinary ones; it stays bad when closed
+// (variable-reference-034).
 //
 // Tracks open delimiters on a stack so nested structures are closed
 // inside-out — `var(--a, [` is recovered as `var(--a, [])` not
@@ -6441,6 +6415,14 @@ func closeUnmatchedTokens(s string) string {
 		switch ch {
 		case '\\':
 			i++ // an escaped bracket or quote is part of an ident
+		case 'u', 'U':
+			if n := urlTokenLen(s, i); n > 0 {
+				i += n - 1
+				if i == len(s)-1 && (s[i] != ')' || escapeEndsAt(s, i+1)) {
+					// End of input closed it.
+					stack = append(stack, ')')
+				}
+			}
 		case '"', '\'':
 			// CSS Syntax §4.3.5: a raw newline inside a string ends the
 			// string-token as a `<bad-string-token>`, a parse error.

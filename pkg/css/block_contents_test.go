@@ -192,6 +192,39 @@ func TestSubstitutionFunctionArguments(t *testing.T) {
 	}
 }
 
+// TestEscapesAndURLsInValues checks that an escaped code point and an
+// unquoted url() are one token each: no bracket, `;`, quote or `!` in them
+// is syntax, and an escaped `important` is a priority
+// (CSSTokenizer::ConsumeIdentLikeToken, core/css/parser/
+// css_tokenizer.cc:374-389 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// css_parsing_utils::MaybeConsumeImportant, core/css/properties/
+// css_parsing_utils.cc:10316-10341 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 158 keeps and drops the
+// same declarations.
+func TestEscapesAndURLsInValues(t *testing.T) {
+	for style, want := range map[string]string{
+		`color:red;color:var(--a) !\69mportant`:                 "color:var(--a)!",
+		`color:red;color:{var(--a)}!impor\74 ant`:               "color:{var(--a)}!",
+		`color:red;color:var(--a) !important!\69mportant`:       "color:red",
+		`color:red;color:var(--a) \!`:                           `color:var(--a) \!`,
+		`background-image:url({) var(--a);width:1px`:            "background-image:url({) var(--a);width:1px",
+		`background-image:url([) var(--a) !important;width:1px`: "background-image:url([) var(--a)!;width:1px",
+		`background-image:url([) var(--a`:                       "background-image:url([) var(--a)",
+		`--x:url({)`:                                            "--x:url({)",
+		`--x:1;--x:url({`:                                       "--x:url({)",
+		`--x:1;--x:xurl({)`:                                     "--x:1",
+		`--x:1;--x:a\;b`:                                        `--x:a\;b`,
+		`--x:1;--x:\{`:                                          `--x:\{`,
+		`--x:1;--x:a\"b`:                                        `--x:a\"b`,
+		`--x:1;--x:\!`:                                          `--x:\!`,
+		`--x:url(a\)`:                                           `--x:url(a\))`,
+	} {
+		if got := declarationText(parseInlineDeclarations(style, nil)); got != want {
+			t.Errorf("%s\n got %s\nwant %s", style, got, want)
+		}
+	}
+}
+
 // TestBlockContents checks how a rule body divides into declarations and
 // nested rules, and where parsing resumes after an invalid item
 // (CSSParserImpl::ConsumeBlockContents, core/css/parser/
