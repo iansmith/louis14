@@ -86,7 +86,7 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 167, Height: 48})
 	case "input":
 		if isCheckboxOrRadio(node.DOMNode) {
-			return MakeFixedNaturalSizingInfo(geometry.SizeF{Width: 13, Height: 13})
+			return toggleNaturalDimensions(node.Style())
 		}
 		// Text input default: ~173×19 border-box per UA stylesheet; content-box
 		// is 165×11 (minus 2×2px border + 2×(1+2)px padding).
@@ -109,16 +109,13 @@ func isCheckboxOrRadio(node *html.Node) bool {
 	return inputType == "checkbox" || inputType == "radio"
 }
 
-// hasToggleThemePart reports whether node is a checkbox or radio button its
-// theme part draws and sizes, an EffectiveAppearance of kCheckbox or kRadio
+// hasToggleThemePart reports whether the theme part of a checkbox or radio
+// button draws and sizes it, an EffectiveAppearance of kCheckbox or kRadio
 // (LayoutBox::DefaultIntrinsicContentInlineSize, layout_box.cc:1366-1375 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1275-1284 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). louis14 does not alias the
 // prefixed property, so both are read.
-func hasToggleThemePart(node *html.Node, style *css.Style) bool {
-	if !isCheckboxOrRadio(node) {
-		return false
-	}
+func hasToggleThemePart(style *css.Style) bool {
 	for _, property := range []string{"appearance", "-webkit-appearance"} {
 		if v, _ := style.Get(property); strings.EqualFold(v, "none") {
 			return false
@@ -133,14 +130,33 @@ func hasToggleThemePart(node *html.Node, style *css.Style) bool {
 // louis14's form controls are not (an image button is, a LayoutImage:
 // ImageInputType::CreateLayoutObject, html/forms/image_input_type.cc:106-113 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :110-117 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), and for a checkbox or radio
-// button without its theme part (hasToggleThemePart), which has no size to
-// keep: Blink gives that one no intrinsic size, which louis14's natural size
-// does not model.
-func compressesAsReplaced(node *html.Node, style *css.Style) bool {
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func compressesAsReplaced(node *html.Node) bool {
 	return !html.IsSemiReplacedElementTag(node.TagName) ||
-		node.TagName == "input" && html.InputTypeName(node) == "image" ||
-		isCheckboxOrRadio(node) && !hasToggleThemePart(node, style)
+		node.TagName == "input" && html.InputTypeName(node) == "image"
+}
+
+// toggleNaturalDimensions is a checkbox's or radio button's natural size: its
+// theme part's 13x13, without a ratio, and nothing without a theme part
+// (LayoutBox::DefaultIntrinsicContentInlineSize and BlockSize,
+// layout_box.cc:1339-1429 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :1248-1338 @ feb46ee808abee961e9321277b70b55697d3f8ad). Blink's theme
+// resets the control's border and padding
+// (LayoutTheme::AdjustCheckboxStyle and AdjustRadioStyle,
+// layout_theme.cc:522-545 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so its
+// border box is the theme part. louis14 paints the control with a user-agent
+// border, so the natural content size is what that border and any padding
+// leave of it.
+func toggleNaturalDimensions(style *css.Style) NaturalSizingInfo {
+	if !hasToggleThemePart(style) {
+		return MakeSizeNaturalSizingInfo(geometry.SizeF{})
+	}
+	const themePartSize = 13
+	border, padding := style.GetBorderWidth(), style.GetPadding()
+	return MakeSizeNaturalSizingInfo(geometry.SizeF{
+		Width:  max(0, themePartSize-border.Left-border.Right-padding.Left-padding.Right),
+		Height: max(0, themePartSize-border.Top-border.Bottom-padding.Top-padding.Bottom),
+	})
 }
 
 // getCanvasIntrinsicInfo returns a <canvas>'s natural dimensions: its bitmap

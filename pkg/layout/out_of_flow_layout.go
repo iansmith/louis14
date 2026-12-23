@@ -508,17 +508,24 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 	// imcb.BlockSize(), absolute_utils.cc:619-705, :755-874 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a box at a centered
 	// static position gets twice the distance to the nearer edge.
-	availInline := imcb.InlineSize()
+	//
+	// The margins come off it, whether the size fits its content or
+	// stretches; auto margins are zero for this step (CSS 2.1 §10.3.7), as
+	// ResolveMargins has them (ResolveInlineLengthInternal's kStretch and
+	// kFitContent, length_utils.cc:46-69, :117-147, and
+	// ResolveBlockLengthInternal's kStretch, :178-199 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	availInline := max(childBPInline, imcb.InlineSize()-childMargins.InlineSum())
 	availBlock := cbBlock
 	if cbBlock != Indefinite {
-		availBlock = imcb.BlockSize()
+		availBlock = max(childBPBlock, imcb.BlockSize()-childMargins.BlockSum())
 	}
 
 	// Self alignment and the insets decide whether an auto size in each axis
 	// fits its content or stretches. louis14 lays out the form controls as
 	// replaced boxes; Blink does not, so they stretch like other boxes.
-	replaced := child.IsReplaced() && !html.IsSemiReplacedElementTag(child.DOMNode.TagName)
-	keepsOwnSize := child.IsTable() || replaced
+	fullyReplaced := child.IsReplaced() && !html.IsSemiReplacedElementTag(child.DOMNode.TagName)
+	keepsOwnSize := child.IsTable() || fullyReplaced
 	inlineAuto := oofAutoSizeBehavior(alignment.InlineAlignment.Position, imcb.HasAutoInlineInset, keepsOwnSize)
 	blockAuto := oofAutoSizeBehavior(alignment.BlockAlignment.Position, imcb.HasAutoBlockInset, keepsOwnSize)
 
@@ -531,47 +538,14 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		SetInlineAutoBehavior(inlineAuto).
 		SetBlockAutoBehavior(blockAuto)
 
-	// A stretched auto size is the IMCB minus the non-auto margins (auto
-	// margins are zero for this step, CSS 2.1 §10.3.7), and is fixed to it
-	// unless an aspect-ratio decides it instead. A replaced box is left to
+	// A stretched auto size is fixed to the available size unless an
+	// aspect-ratio decides it instead. A replaced box is left to
 	// ComputeReplacedSize, which reads the auto behaviors and also applies
 	// min/max and the natural ratio.
-	useFixedInline := !replaced &&
+	useFixedInline := !fullyReplaced &&
 		oofSizeStretches(childStyle, wdm, true, inlineAuto)
-	useFixedBlock := !replaced && cbBlock != Indefinite &&
+	useFixedBlock := !fullyReplaced && cbBlock != Indefinite &&
 		oofSizeStretches(childStyle, wdm, false, blockAuto)
-
-	if useFixedInline {
-		mStart := childMargins.InlineStart
-		mEnd := childMargins.InlineEnd
-		if autoInlineStart {
-			mStart = 0
-		}
-		if autoInlineEnd {
-			mEnd = 0
-		}
-		contentInline := imcb.InlineSize() - mStart - mEnd - childBPInline
-		if contentInline < 0 {
-			contentInline = 0
-		}
-		availInline = contentInline + childBPInline
-	}
-
-	if useFixedBlock {
-		mStart := childMargins.BlockStart
-		mEnd := childMargins.BlockEnd
-		if autoBlockStart {
-			mStart = 0
-		}
-		if autoBlockEnd {
-			mEnd = 0
-		}
-		contentBlock := imcb.BlockSize() - mStart - mEnd - childBPBlock
-		if contentBlock < 0 {
-			contentBlock = 0
-		}
-		availBlock = contentBlock + childBPBlock
-	}
 
 	var ratio css.AspectRatio
 	if useFixedInline || useFixedBlock {
@@ -582,9 +556,11 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		own := csb.Build()
 		fixInline, fixBlock := &useFixedInline, &useFixedBlock
 		ownAvailInline, ownAvailBlock := &availInline, &availBlock
+		setOwnBlockAutoBehavior := csb.SetBlockAutoBehavior
 		if !parallel {
 			fixInline, fixBlock = fixBlock, fixInline
 			ownAvailInline, ownAvailBlock = ownAvailBlock, ownAvailInline
+			setOwnBlockAutoBehavior = csb.SetInlineAutoBehavior
 		}
 		// A stretched inline size gives way when may_apply_aspect_ratio
 		// holds, or to a size keyword (ComputeOofInlineDimensions,
@@ -605,9 +581,25 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 			}
 		}
 		// An implicitly stretched block size is left to the ratio too
-		// (CanComputeBlockSizeWithoutLayout, :427-453).
+		// (CanComputeBlockSizeWithoutLayout, :427-453), and fits its content
+		// where the ratio may apply (may_apply_aspect_ratio,
+		// ComputeBlockSizeForFragmentInternal, length_utils.cc:830-843),
+		// which ComputeReplacedSize reads from the auto behavior.
 		if own.BlockAutoBehavior == AutoSizeBehaviorStretchImplicit {
 			*fixBlock = false
+			setOwnBlockAutoBehavior(AutoSizeBehaviorFitContent)
+		}
+	}
+
+	// A box louis14 lays out as replaced takes its own margins off the
+	// available size (ComputeReplacedSize), so an axis that is not fixed gets
+	// the whole IMCB.
+	if child.IsReplaced() {
+		if !useFixedInline {
+			availInline = imcb.InlineSize()
+		}
+		if !useFixedBlock && cbBlock != Indefinite {
+			availBlock = imcb.BlockSize()
 		}
 	}
 
@@ -1389,7 +1381,8 @@ func (p *fragmentationContextOOFPart) AddOOFToFragmentainer(n *NodeToLayout, fra
 // GetFragmentainerConstraintSpace (:3154-3181, kBreakAppealLastResort).
 // Divergences: the fragmentainer space is a column one (louis14's only
 // fragmentation context root); the available block-size is the one the OOF
-// was sized with (the CB's, or the IMCB's when stretched) rather than
+// was sized with (the IMCB's, less the margins unless the child takes them
+// off itself; the CB's when indefinite) rather than
 // offset_info.imcb_block_size.
 func (p *fragmentationContextOOFPart) GenerateFragment(n *NodeToLayout, fragmentainerBlockSize float64) *LayoutResult {
 	info := n.offsetInfo

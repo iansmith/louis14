@@ -798,7 +798,7 @@ func ComputeMinAndMaxContentContributionForReplaced(ctx *LayoutContext, node *La
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :460-480 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad), where a percentage that
 	// does not resolve compresses nothing.
-	if compressesAsReplaced(node.DOMNode, style) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
+	if compressesAsReplaced(node.DOMNode) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
 		result.MinContent = r.resolveInline(r.inlineProperty("min-"), replacedLengthTypeMin, replacedLengthAuto,
 			func() float64 { return r.bp.InlineSum() })
 		if result.MinContent == Indefinite {

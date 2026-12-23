@@ -7,7 +7,7 @@ import "testing"
 // neither out as LayoutReplaced (LOU-1335). Widths from Chrome 158 headless.
 // The controls take no border or padding here, as Chrome's theme gives them
 // none and louis14's user-agent border does. Only the container's width is
-// checked: the control's own box still keeps a square ratio in louis14.
+// checked.
 func TestPercentageSizedToggleControlKeepsMinContentContribution(t *testing.T) {
 	cases := []struct {
 		item  string

@@ -53,7 +53,7 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	// under a percentage inline-size: its content sizes answer for that
 	// (contentMinimumInlineSize).
 	if node.IsReplaced() {
-		if compressesAsReplaced(node.DOMNode, style) || !hasPercentLogicalWidth(style, wdm) {
+		if compressesAsReplaced(node.DOMNode) || !hasPercentLogicalWidth(style, wdm) {
 			return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
 		}
 		// A percentage min or max inline-size beside it does not resolve: a

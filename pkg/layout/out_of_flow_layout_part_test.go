@@ -596,7 +596,7 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"vertical margins, align-self center", tall("margin:20px 0;align-self:center"), fragRect{0, 20, 200, 60}},
 		{"vertical margins, fit-content height", tall("margin:20px 0;height:fit-content"), fragRect{0, 20, 200, 60}},
 		{"vertical margins, justify-self start", tall("margin:0 20px;justify-self:start"), fragRect{20, 0, 40, 100}},
-		{"orthogonal margins, justify-self start", wide(vertical+"margin:0 20px;justify-self:start"), fragRect{20, 0, 50, 100}},
+		{"orthogonal margins, justify-self start", wide(vertical + "margin:0 20px;justify-self:start"), fragRect{20, 0, 50, 100}},
 
 		// A checkbox or radio is a 13x13 box with no aspect ratio: Blink's
 		// LayoutBox::DefaultIntrinsicContentInlineSize gives it the theme
@@ -623,8 +623,10 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"vertical checkbox margins, normal", checkbox10(vertical), fragRect{10, 10, 180, 80}},
 		{"vertical checkbox margins, align-self start", checkbox10(vertical + "align-self:start"), fragRect{10, 10, 180, 13}},
 		{"vertical checkbox margins, justify-self start", checkbox10(vertical + "justify-self:start"), fragRect{10, 10, 13, 80}},
-		{"static checkbox", `<input type=checkbox id=a style="margin:0">`, fragRect{0, 0, 13, 13}},
-		{"static radio", `<input type=radio id=a style="margin:0">`, fragRect{0, 0, 13, 13}},
+		// In a line shorter than the control, so that its position does not
+		// depend on the default font.
+		{"static checkbox", `<div style="font:10px/1 Ahem"><input type=checkbox id=a style="margin:0"></div>`, fragRect{0, 0, 13, 13}},
+		{"static radio", `<div style="font:10px/1 Ahem"><input type=radio id=a style="margin:0"></div>`, fragRect{0, 0, 13, 13}},
 		{"checkbox with width", `<input type=checkbox id=a style="position:absolute;margin:0;width:50px">`, fragRect{0, 0, 50, 13}},
 		{"checkbox with aspect-ratio", control("checkbox", "margin:10px 20px;aspect-ratio:4/1"), fragRect{20, 10, 160, 40}},
 
