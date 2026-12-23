@@ -1777,23 +1777,14 @@ func (fla *FlexLayoutAlgorithm) crossConstraintSpace(
 		Build()
 }
 
-// itemEffectiveAspectRatio returns the item's logical aspect ratio (inline /
-// block) from its CSS `aspect-ratio` property, or, when that is unset and the
-// item is a replaced element, from its intrinsic dimensions. The returned
-// ratio is already adjusted for the item's writing mode. IsSet is false when
-// the item has no usable ratio in either source. This is the single predicate
-// the §9.2 transferred-size fallback keys on, so its callers stay in agreement
-// about which items participate in aspect-ratio main-size transfer.
-func (fla *FlexLayoutAlgorithm) itemEffectiveAspectRatio(
-	child *LayoutInputNode, style *css.Style, childWDM WritingDirectionMode,
-) css.AspectRatio {
-	ar := boxAspectRatio(fla.ctx, child, style)
-	// A natural ratio (anything but the style's own) is physical; swap it
-	// into the item's writing mode as the style ratio already is here.
-	if ar != style.GetAspectRatio() && childWDM.IsVertical() {
-		ar.Width, ar.Height = ar.Height, ar.Width
+// itemRatioMainSize is the content-box main size a flex item's preferred
+// aspect ratio ar transfers from its content-box cross size.
+func itemRatioMainSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, ar css.AspectRatio, mainIsItemInline bool, cross float64) float64 {
+	crossBP := geom.InlineBorderPadding()
+	if mainIsItemInline {
+		crossBP = geom.BlockBorderPadding()
 	}
-	return ar
+	return ratioContentSize(style, wdm, geom, ar, mainIsItemInline, cross+crossBP)
 }
 
 // resolveFlexBasis computes the flex-basis content size for an item.
@@ -1834,7 +1825,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 			if !isRow && hasDefiniteMain {
 				pctBlockSize = containerMainSize
 				availBlockSize = containerMainSize
-			} else if fla.itemEffectiveAspectRatio(child, style, childWDM).IsSet {
+			} else if boxAspectRatio(fla.ctx, child, style).IsSet {
 				// Aspect-ratio item, indefinite container main: keep the percentage
 				// base Indefinite (the -1 sentinel), NOT a definite 0.
 				// IsBlockSizeIndefinite() checks PercentageResolutionSize.BlockSize < 0,
@@ -1847,7 +1838,7 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), an unresolvable percentage
 				// main-size must fall through to the content/transferred size — the
 				// item's definite cross-size carried through its ratio. Gating on the
-				// same effective-aspect-ratio predicate the §9.2 fallback keys on keeps
+				// ratio the §9.2 fallback transfers through (boxAspectRatio) keeps
 				// ratio-free items (e.g. plain column `height:100%` divs) on the legacy
 				// 0 base, where the percentage correctly resolves to 0.
 				pctBlockSize = float64(Indefinite)
@@ -2028,14 +2019,10 @@ func (fla *FlexLayoutAlgorithm) contentMainSizes(
 	// §9.2 aspect-ratio fallback: an item with an aspect ratio (CSS or
 	// intrinsic) and a definite cross size (itemDefiniteCrossSize) takes its
 	// main size from the two.
-	if ar := fla.itemEffectiveAspectRatio(child, style, childWDM); ar.IsSet {
+	if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
 		if cross, ok := fla.itemDefiniteCrossSize(child, style, childWDM, childGeom,
 			contentInlineSize, containerCrossSize, hasDefiniteCross, isRow); ok {
-			if mainIsItemInline && ar.Height > 0 {
-				return singleMinMaxSize(cross * ar.Width / ar.Height)
-			} else if !mainIsItemInline && ar.Width > 0 {
-				return singleMinMaxSize(cross * ar.Height / ar.Width)
-			}
+			return singleMinMaxSize(itemRatioMainSize(style, childWDM, childGeom, ar, mainIsItemInline, cross))
 		}
 	}
 	return fla.itemContentMainSizes(child, style, childWDM, childGeom, parentWDM,
@@ -2745,7 +2732,9 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		// the orthogonal fallback inline-size. Percentages resolve against
 		// the container's definite cross size, else the line's; with
 		// neither the base stays indefinite (not a definite 0) so percent
-		// (max-)heights are ignored in the measure pass. Mirrors Blink's
+		// (max-)heights are ignored in the measure pass. The line's size is
+		// no base for the cross size of an item that does not stretch to
+		// it: a percentage there stays auto. Mirrors Blink's
 		// BuildSpaceForLayout (flex/flex_layout_algorithm.cc:697-805 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		availCross, pctBlockSize := float64(Indefinite), float64(Indefinite)
@@ -2754,7 +2743,7 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		}
 		if crossSize != Indefinite {
 			availCross = crossSize
-			if !fla.hasDefiniteCross {
+			if !fla.hasDefiniteCross && (crossIsFixed || !fla.hasExplicitPercentCrossSize(item.style, parentWDM, isRow)) {
 				pctBlockSize = crossSize
 			}
 		}
@@ -3693,7 +3682,7 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	// aspect-ratio and a definite cross size.
 	transferredSuggestion := -1.0
 	if !isReplaced {
-		if ar := boxAspectRatio(fla.ctx, child, style); ar.IsSet && ar.Width > 0 && ar.Height > 0 {
+		if ar := boxAspectRatio(fla.ctx, child, style); isUsableAspectRatio(ar) {
 			crossContentSize, ok := fla.itemDefiniteCrossSize(child, style, childWDM, childGeom,
 				contentInlineSize, containerCrossSize, hasDefiniteCross, isRow)
 			if !ok {
@@ -3701,11 +3690,7 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 				ok = crossContentSize > 0
 			}
 			if ok {
-				if mainIsItemInline {
-					transferredSuggestion = crossContentSize * ar.Width / ar.Height
-				} else {
-					transferredSuggestion = crossContentSize * ar.Height / ar.Width
-				}
+				transferredSuggestion = itemRatioMainSize(style, childWDM, childGeom, ar, mainIsItemInline, crossContentSize)
 			}
 		}
 	}
@@ -3770,10 +3755,10 @@ func flexCrossSizeProperty(wdm WritingDirectionMode, isRow bool) string {
 	return logicalInlineSizeProperty(wdm)
 }
 
-// hasExplicitPercentCrossSize reports whether the item has a percentage
-// (as opposed to length) value on its cross-axis size property. Used to
-// decide whether to propagate the container's cross-size as the percentage
-// resolution basis (CSS Flexbox §9.8 + CSS Sizing 3 §5.1).
+// hasExplicitPercentCrossSize reports whether the item's cross-axis size
+// property holds a percentage, on its own or in a math function. Used to
+// decide which cross size, if any, is the percentage resolution basis of that
+// property (CSS Flexbox §9.8 + CSS Sizing 3 §5.1).
 func (fla *FlexLayoutAlgorithm) hasExplicitPercentCrossSize(style *css.Style, wdm WritingDirectionMode, isRow bool) bool {
 	if style == nil {
 		return false
@@ -3782,7 +3767,8 @@ func (fla *FlexLayoutAlgorithm) hasExplicitPercentCrossSize(style *css.Style, wd
 	if _, ok := style.GetPercentage(prop); ok {
 		return true
 	}
-	return false
+	v, _ := style.Get(prop)
+	return css.IsMathFunctionWithPercent(v)
 }
 
 // stretchFlexItems performs align-self: stretch for all items across all lines.

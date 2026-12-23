@@ -145,7 +145,7 @@ func transferAspectRatioSizes(style *css.Style, wdm WritingDirectionMode, space 
 	// transfer converts a content-box block-size into a content-box
 	// inline-size.
 	transfer := func(blockSize float64) float64 {
-		return ratioContentInlineSize(style, wdm, geom, blockSize+geom.BlockBorderPadding())
+		return ratioContentSize(style, wdm, geom, style.GetAspectRatio(), true, blockSize+geom.BlockBorderPadding())
 	}
 
 	if blockSize, ok := ResolveBlockSize(style, wdm, space, geom); ok {
@@ -165,13 +165,20 @@ func isUsableAspectRatio(ar css.AspectRatio) bool {
 	return ar.IsSet && ar.Width > 0 && ar.Height > 0
 }
 
-// ratioContentInlineSize is the content-box inline-size style's preferred
-// aspect ratio transfers from a border-box block-size.
-func ratioContentInlineSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, borderBoxBlock float64) float64 {
-	ar := style.GetAspectRatio()
+// ratioContentSize is the content-box size, in the axis toInline names, that
+// the preferred aspect ratio ar (physical width / height) transfers from the
+// border-box size of the other axis. The ratio is turned into wdm's logical
+// axes (ComputedStyle::LogicalAspectRatio, computed_style.h:2618-2621 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and relates the border boxes
+// where box-sizing applies to it (boxSizingForAspectRatio).
+func ratioContentSize(style *css.Style, wdm WritingDirectionMode, geom FragmentGeometry, ar css.AspectRatio, toInline bool, otherBorderBox float64) float64 {
 	bp := geom.BorderBoxPadding()
 	ratio := logicalAspectRatio(ar.Width, ar.Height, wdm)
-	return InlineSizeFromAspectRatio(bp, ratio, boxSizingForAspectRatio(style), borderBoxBlock) - bp.InlineSum()
+	borderBox := boxSizingForAspectRatio(style)
+	if toInline {
+		return InlineSizeFromAspectRatio(bp, ratio, borderBox, otherBorderBox) - bp.InlineSum()
+	}
+	return BlockSizeFromAspectRatio(bp, ratio, borderBox, otherBorderBox) - bp.BlockSum()
 }
 
 // hasAutoMinInlineSize reports whether the min inline-size is auto.
@@ -226,7 +233,7 @@ func flexItemContribution(ctx *LayoutContext, child *LayoutInputNode, space Cons
 		margins := ResolveMargins(style, wdm, 0)
 		borderBoxBlock := clampDefiniteBorderBoxBlock(style, wdm, own, geom,
 			max(geom.BlockBorderPadding(), stretchAvailable-margins.BlockSum()))
-		inline := ratioContentInlineSize(style, wdm, geom, borderBoxBlock)
+		inline := ratioContentSize(style, wdm, geom, style.GetAspectRatio(), true, borderBoxBlock)
 		sizes = MinMaxSizes{MinContent: inline, MaxContent: inline}
 		// The stretched box's content sizes are the transferred size too
 		// (BlockNode::ComputeMinMaxSizes, block_node.cc:1029-1043 @
@@ -1010,10 +1017,11 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 			// A replaced item's natural ratio wins over `auto && <ratio>`.
 			ar := boxAspectRatio(ctx, child, childStyle)
 			if isUsableAspectRatio(ar) {
-				// Cross content size = container cross - item cross border/padding/margins.
-				crossContent := max(0, containerCrossContent-childGeom.BlockBorderPadding()-childMargins.BlockSum())
-				// Transfer: inline = cross × (width/height).
-				childMin = crossContent*ar.Width/ar.Height + childBP + childMargins.InlineSum()
+				// The item is orthogonal: the container's cross axis is its
+				// inline one, and the contribution is its block-size.
+				crossContent := max(0, containerCrossContent-childGeom.InlineBorderPadding()-childMargins.InlineSum())
+				childMin = itemRatioMainSize(childStyle, childWDM, childGeom, ar, false, crossContent) +
+					childGeom.BlockBorderPadding() + childMargins.BlockSum()
 				childMax = childMin
 				transferred = true
 			}
