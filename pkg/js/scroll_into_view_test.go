@@ -371,7 +371,7 @@ func TestFocusScrollsIntoView(t *testing.T) {
 // focus() leaves the focus and the scroll offsets alone when the element is
 // not focusable, and focuses what stands in for a <label> or a shadow host
 // (Element::Focus, IsFocusable, IsFocusableStyle and GetFocusableArea,
-// core/dom/element.cc:8304, :8853, :1048 and :8216 @
+// core/dom/element.cc:8304, :8853, :933 and :8216 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :8727, :9287, :1002 and :8629 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; HTMLLabelElement::Focus,
 // core/html/forms/html_label_element.cc:334). #t, below
@@ -410,6 +410,16 @@ func TestFocusChecksFocusability(t *testing.T) {
 		{`<select><option id="t" tabindex="0">x</select>`, "", refused},
 		{`<iframe id="t" tabindex="-1"></iframe>`, "", still},
 		{`<iframe id="t" style="visibility: hidden"></iframe>`, "", refused},
+
+		// As the properties that reflect these attributes say.
+		{`<div id="t">x</div>`, `id("t").tabIndex = -1;`, focused},
+		{`<a id="t">x</a>`, `id("t").href = "#";`, focused},
+		{`<video id="t"></video>`, `id("t").controls = true;`, focused},
+		{`<button id="t" disabled>x</button>`, `id("t").disabled = false;`, focused},
+		{`<button id="t">x</button>`, `id("t").disabled = true;`, refused},
+		{`<fieldset id="f" disabled><input id="t"></fieldset>`, `id("f").disabled = false;`, focused},
+		{`<div id="i" inert><input id="t"></div>`, `id("i").inert = false;`, focused},
+		{`<div id="i"><input id="t"></div>`, `id("i").inert = true;`, refused},
 
 		// Element::IsFocusableStyle.
 		{`<button id="t" style="display: contents">x</button>`, "", refused},
@@ -479,6 +489,7 @@ func TestFocusChecksFocusability(t *testing.T) {
 		{image + area, "", focused},
 		{image + `<map id="m" style="display: none"><p><area id="t" tabindex="0" inert></p></map>`, "", focused},
 		{image + `<map name="m"><area id="t" href="#" tabindex="-1"></map>`, "", refused},
+		{image + `<map name="m"><area id="t" href="#" tabindex="-99999999999"></map>`, "", focused},
 		{image + `<map name="m"><area id="t"></map>`, "", refused},
 		{image + `<map name="M"><area id="t" href="#"></map>`, "", refused},
 		{image + `<map name="m"><map name="n"><area id="t" href="#"></map></map>`, "", refused},
@@ -520,6 +531,56 @@ func TestFocusChecksFocusability(t *testing.T) {
 			check(ids + (window.scrollY > 0 ? " scrolled" : " still"), "` + tc.want + `", "focus()");`})
 	}
 	runScrollIntoViewCases(t, cases)
+}
+
+// The properties that make an element focusable reflect its attributes
+// (Element::setTabIndex, core/dom/element.cc:846-862; HTMLElement::
+// setContentEditable, core/html/html_element.cc:1169-1200; the .idl files under
+// core/html/ have the others: all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// All values are Chrome 159's.
+func TestFocusabilityProperties(t *testing.T) {
+	const page = `<div id="t">x</div><a id="a">x</a><b id="i" tabindex="2">x</b><input id="c">
+		<svg id="s"></svg><details><summary id="m">x</summary><summary id="n">x</summary></details>`
+	runScrollIntoViewCases(t, []scrollIntoViewCase{
+		{"tabIndex", page, `
+			var t = id("t"), s = id("s"), ids = ["t", "a", "i", "c", "s", "m", "n"];
+			check(ids.map(function(e) { return id(e).tabIndex; }).join(), "-1,0,2,0,-1,0,-1", "tabIndex");
+			t.tabIndex = "3x"; check(t.getAttribute("tabindex"), "0", "not a number");
+			t.tabIndex = 4.7; check(t.getAttribute("tabindex"), "4", "a fraction");
+			s.tabIndex = 5; check(s.getAttribute("tabindex"), "5", "SVG");
+			t.setAttribute("tabindex", "99999999999"); check(t.tabIndex, -1, "out of range");`},
+		{"contentEditable", page, `
+			var t = id("t");
+			check(t.contentEditable, "inherit", "no attribute");
+			t.contentEditable = "TRUE"; check(t.getAttribute("contenteditable"), "true", "attribute");
+			t.focus(); check(document.activeElement.id, "t", "focus()");
+			t.setAttribute("contenteditable", ""); check(t.contentEditable, "true", "empty");
+			t.setAttribute("contenteditable", "x"); check(t.contentEditable, "inherit", "invalid");
+			t.contentEditable = "inherit"; check(t.hasAttribute("contenteditable"), false, "inherit");
+			throws(function() { t.contentEditable = "x"; }, "SyntaxError", "invalid value");`},
+		{"every interface with disabled, controls, href and inert", page, `
+			var tags = {
+				disabled: ["button", "fieldset", "input", "optgroup", "option", "select", "textarea"],
+				controls: ["audio", "video"],
+				inert: ["a", "button", "div", "input", "video"],
+			};
+			for (var key in tags) tags[key].forEach(function(tag) {
+				var e = document.createElement(tag), what = tag + "." + key;
+				check(e[key], false, what); check(key in e, true, what + " in");
+				e[key] = 1; check(e.getAttribute(key), "", what + " set"); check(e[key], true, what + " true");
+				e[key] = 0; check(e.hasAttribute(key), false, what + " unset");
+			});
+			["a", "area"].forEach(function(tag) {
+				var e = document.createElement(tag);
+				check(e.href, "", tag + ".href"); e.href = "#x"; check(e.getAttribute("href"), "#x", tag + ".href set");
+			});`},
+		{"an element without them", page, `
+			var t = id("t");
+			["disabled", "controls", "href"].forEach(function(key) {
+				check(key in t, false, key + " in");
+				t[key] = true; check(t[key], true, key); check(t.hasAttribute(key), false, key + " attribute");
+			});`},
+	})
 }
 
 // An inline element without content has a place too (LayoutInline::
