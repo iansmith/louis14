@@ -3771,20 +3771,24 @@ func (s *Style) GetOutlineWidth() float64 {
 	return initialBorderWidth
 }
 
-// ClampLineWidth rounds a computed line width to its used integer value:
-// widths strictly between 0 and 1 round up to 1 so thin lines stay visible;
-// all other widths round down. Mirrors Blink's
-// StyleBuilderConverter::ClampLineWidth (style_builder_converter.cc:1964-1971 @
+// ClampLineWidth rounds a line width to its computed whole-pixel value:
+// widths strictly between 0 and 1 round up to 1 so thin lines stay visible,
+// all others round down, within LayoutUnit's integer range. The length is
+// narrowed to a float first, so 28.999999999999996 is 29. Mirrors Blink's
+// StyleBuilderConverter::ConvertBorderWidth (ComputeLength<float>) →
+// ClampLineWidth (style_builder_converter.cc:1965-1998 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1964-1997 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which border, outline and
-// column-rule widths reach through ConvertBorderWidth.
+// column-rule widths reach.
 func ClampLineWidth(w float64) float64 {
+	w = float64(float32(w))
 	if w <= 0 {
 		return 0
 	}
 	if w < 1 {
 		return 1
 	}
-	return math.Floor(w)
+	return min(math.Floor(w), layoutunit.IntMax)
 }
 
 // GetOutlineColor returns the outline color as RGBA components.

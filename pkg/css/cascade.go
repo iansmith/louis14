@@ -3731,13 +3731,19 @@ func substitutionLookup(style, parent *Style) *Style {
 // border-spacing's -webkit-border-{horizontal,vertical}-spacing longhands
 // through ConvertComputedLength (style_builder_converter.h:478-482;
 // converters named in core/css/css_properties.json5), all @
-// 5992657f556bcd9d207a4aca187488462f027cab.
+// 5992657f556bcd9d207a4aca187488462f027cab. The four border-*-width longhands
+// name outline-width's ConvertBorderWidth too (css_properties.json5:2476,
+// :2643, :2719, :2846 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 var computedLengthProperties = []struct {
 	property string
 	round    func(float64) float64
 }{
 	{"outline-offset", convertOutlineOffset},
 	{"outline-width", ClampLineWidth},
+	{"border-top-width", ClampLineWidth},
+	{"border-right-width", ClampLineWidth},
+	{"border-bottom-width", ClampLineWidth},
+	{"border-left-width", ClampLineWidth},
 	{"tab-size", func(px float64) float64 { return math.Max(px, 0) }},
 	{"text-indent", nil},
 	{"text-underline-offset", nil},
@@ -3797,8 +3803,13 @@ func (s *Style) keepDeclaredLength(property string, length declaredLength) {
 // val to px against style, rounded by round (nil = unrounded), reporting
 // whether any component changed.
 func computeLengthComponents(style *Style, val string, round func(float64) float64) (string, bool) {
-	if round == nil && isPxLiteral(val) { // the common, inherited case
-		return val, false
+	if isPxLiteral(val) { // the common case: inherited, or written as computed
+		if round == nil {
+			return val, false
+		}
+		if px, err := strconv.ParseFloat(strings.TrimSuffix(val, "px"), 64); err == nil && formatPx(round(px)) == val {
+			return val, false
+		}
 	}
 	parts := splitShorthandParts(val)
 	changed := false
