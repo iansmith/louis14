@@ -85,7 +85,7 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 		// is 167×48 (minus 2×1px border + 2×2px padding).
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 167, Height: 48})
 	case "input":
-		if inputType := html.InputTypeName(node.DOMNode); inputType == "checkbox" || inputType == "radio" {
+		if isCheckboxOrRadio(node.DOMNode) {
 			return MakeFixedNaturalSizingInfo(geometry.SizeF{Width: 13, Height: 13})
 		}
 		// Text input default: ~173×19 border-box per UA stylesheet; content-box
@@ -97,6 +97,33 @@ func getNaturalDimensions(ctx *LayoutContext, node *LayoutInputNode) NaturalSizi
 	default:
 		return MakeSizeNaturalSizingInfo(geometry.SizeF{Width: 300, Height: 150})
 	}
+}
+
+// isCheckboxOrRadio reports whether node is an <input> in the checkbox or
+// radio button state.
+func isCheckboxOrRadio(node *html.Node) bool {
+	if node.TagName != "input" {
+		return false
+	}
+	inputType := html.InputTypeName(node)
+	return inputType == "checkbox" || inputType == "radio"
+}
+
+// hasToggleThemePart reports whether node is a checkbox or radio button its
+// theme part draws and sizes, an EffectiveAppearance of kCheckbox or kRadio
+// (LayoutBox::DefaultIntrinsicContentInlineSize, layout_box.cc:1366-1374 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14 does not alias the
+// prefixed property, so both are read.
+func hasToggleThemePart(node *html.Node, style *css.Style) bool {
+	if !isCheckboxOrRadio(node) {
+		return false
+	}
+	for _, property := range []string{"appearance", "-webkit-appearance"} {
+		if v, _ := style.Get(property); v == "none" {
+			return false
+		}
+	}
+	return true
 }
 
 // getCanvasIntrinsicInfo returns a <canvas>'s natural dimensions: its bitmap
