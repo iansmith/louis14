@@ -139,12 +139,18 @@ func checkCopyOf(t *testing.T, got, whole *ShapeResult, start, end int) {
 	}
 }
 
-// composed is a result copied together from the whole results of texts, so
-// that it has several runs.
+// composed is a result with the runs of the whole results of texts one after
+// the other. CopyRange would merge them.
 func composed(font *Font, direction geometry.Direction, texts ...string) *ShapeResult {
 	result := newShapeResult(0, 0, direction)
 	for _, text := range texts {
-		shapeText(font, text, direction, 0, -1).CopyRange(0, len(text), result)
+		part := shapeText(font, text, direction, 0, -1)
+		for i := range part.Runs {
+			run, _ := part.Runs[i].createSubRun(part.Runs[i].StartIndex, part.Runs[i].EndIndex(), result.EndIndex())
+			result.Runs = append(result.Runs, run)
+		}
+		result.Width += part.Width
+		result.numCharacters += part.numCharacters
 	}
 	return result
 }
@@ -163,16 +169,20 @@ func TestShapeResultCopyRanges(t *testing.T) {
 		name   string
 		text   string
 		result *ShapeResult
+		runs   int
 		ranges ranges
 	}{
-		{"CopyRangeLatin", latin, shapeText(latinFont(), latin, geometry.DirectionLTR, 0, -1), latinRanges},
-		{"CopyRangeLatinMultiRun", latin, composed(latinFont(), geometry.DirectionLTR, "Testing ShapeR", "esultIterator", "::CopyRange"), latinRanges},
-		{"CopyRangeLatinMultiRunWithHoles", latin, composed(latinFont(), geometry.DirectionLTR, "Testing ShapeR", "esultIterator", "::CopyRange"), ranges{{4, 17}, {20, 23}, {25, 31}}},
-		{"CopyRangeArabic", arabic, shapeText(arab, arabic, geometry.DirectionRTL, 0, -1), arabicRanges},
-		{"CopyRangeArabicMultiRun", arabic, composed(arab, geometry.DirectionRTL, arabic[:4], arabic[4:18], arabic[18:]), arabicRanges},
+		{"CopyRangeLatin", latin, shapeText(latinFont(), latin, geometry.DirectionLTR, 0, -1), 1, latinRanges},
+		{"CopyRangeLatinMultiRun", latin, composed(latinFont(), geometry.DirectionLTR, "Testing ShapeR", "esultIterator", "::CopyRange"), 3, latinRanges},
+		{"CopyRangeLatinMultiRunWithHoles", latin, composed(latinFont(), geometry.DirectionLTR, "Testing ShapeR", "esultIterator", "::CopyRange"), 3, ranges{{4, 17}, {20, 23}, {25, 31}}},
+		{"CopyRangeArabic", arabic, shapeText(arab, arabic, geometry.DirectionRTL, 0, -1), 1, arabicRanges},
+		{"CopyRangeArabicMultiRun", arabic, composed(arab, geometry.DirectionRTL, arabic[:4], arabic[4:18], arabic[18:]), 3, arabicRanges},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkConsistency(t, tc.result)
+			if got := len(tc.result.Runs); got != tc.runs {
+				t.Errorf("%d runs, want %d", got, tc.runs)
+			}
 			if tc.result.NumCharacters() != len(tc.text) {
 				t.Fatalf("%d characters, want %d", tc.result.NumCharacters(), len(tc.text))
 			}
@@ -640,5 +650,22 @@ func TestShapeResultRangeLimitedToText(t *testing.T) {
 		}
 		view := NewShapeResultView(ShapeResultViewSegment{result, 3, 5}, ShapeResultViewSegment{result, 9, 11})
 		checkView(t, view, result.SubRange(3, 5), 3)
+	}
+}
+
+// Only the first run of a range is merged with the last of the target: the
+// runs after it stay as they are in the source (should_merge of
+// ShapeResult::CopyRangeInternal, shape_result.cc:1948 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). No Blink case; right to left,
+// that it is the first in logical order is louis14's own (copyRangeFrom).
+func TestShapeResultCopyRangeMergesFirstRunOnly(t *testing.T) {
+	for _, direction := range bothDirections {
+		source := composed(latinFont(), direction, "abcd", "ef")
+		target := source.SubRange(0, 2)
+		source.CopyRange(2, 6, target)
+		checkCopyOf(t, target, source, 0, 6)
+		if got, want := len(target.Runs), len(source.Runs); got != want {
+			t.Errorf("direction %v: %d runs, want the source's %d", direction, got, want)
+		}
 	}
 }
