@@ -104,6 +104,11 @@ type InlineItem struct {
 	// rules may still remove (InlineItem::IsEndCollapsibleNewline, Blink
 	// inline/inline_item.h:244 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	endCollapsibleNewline bool
+	// endNotCollapsible says that a space ending a text item is not
+	// collapsible although its style collapses: the one a <br> is set as in
+	// combined text (CollapseType::kNotCollapsible, inline/inline_item.h:307
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	endNotCollapsible bool
 
 	// BidiLevel is the resolved bidirectional embedding level (0 = LTR).
 	BidiLevel int
@@ -400,11 +405,12 @@ func collectInlinesRecursive(
 				continue
 			}
 			// Combined text ignores a forced break: the <br> is set as a
-			// space of the box's text (inline_items_builder.cc:834-836 @
+			// space of the box's text, which is not collapsible
+			// (inline_items_builder.cc:834-836 and :297-309 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			start := text.Len()
 			text.WriteByte(' ')
-			data.Items = append(data.Items, &InlineItem{Type: InlineItemText, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: node.Style()})
+			data.Items = append(data.Items, &InlineItem{Type: InlineItemText, StartOffset: start, EndOffset: text.Len(), Node: child.DOMNode, Style: node.Style(), endNotCollapsible: true})
 			continue
 		}
 
@@ -724,8 +730,9 @@ func lastNonEmptyItem(data *InlineItemsData) *InlineItem {
 // white-space collapses and which ends in a space. Mirrors InlineItemsBuilder's
 // LastItemToCollapseWith, which skips kOpaqueToCollapsing items, and that
 // item's end collapse type (core/layout/inline/inline_items_builder.cc:216-226
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a preserved space's item keeps
-// the default kNotCollapsible (inline_item.h:307 @ same SHA).
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a preserved space's item, and a
+// <br>'s in combined text, keep the default kNotCollapsible
+// (inline_item.h:307 @ same SHA).
 func lastCollapsibleSpace(data *InlineItemsData, text string) (int, bool) {
 	end := len(text)
 	for k := len(data.opaqueToCollapsing) - 1; k >= 0 && end > 0; k-- {
@@ -736,7 +743,7 @@ func lastCollapsibleSpace(data *InlineItemsData, text string) (int, bool) {
 		end -= size
 	}
 	item := lastNonEmptyItem(data)
-	if end == 0 || text[end-1] != ' ' || item == nil || item.EndOffset != end || item.Type != InlineItemText {
+	if end == 0 || text[end-1] != ' ' || item == nil || item.EndOffset != end || item.Type != InlineItemText || item.endNotCollapsible {
 		return 0, false
 	}
 	if item.Style != nil && item.Style.GetWhiteSpace().ShouldPreserveWhiteSpaces() {
