@@ -102,9 +102,9 @@ func TestKeyframeMathLength_LinearCalcBlendsPerUnit(t *testing.T) {
 		{"difference", "calc(100% - 20px)", "0px", "calc(-10px + 50%)"},
 		{"product", "calc((10% + 4px) * 2)", "0px", "calc(4px + 10%)"},
 		{"comparison of lengths only", "calc(max(2em, 30px) + 20%)", "0px", "calc(20px + 10%)"},
-		// InterpolableLength::MaybeMergeSingles: the result has a percentage
-		// when either side does.
-		{"zero percent is kept", "0%", "100px", "calc(50px + 0%)"},
+		// A percentage component of zero leaves pure pixels, as
+		// TestKeyframeLength_ZeroPercentToVwIsPurePixels has it.
+		{"zero percent component is dropped", "0%", "100px", "50px"},
 	}
 	base := viewportBase()
 	base.Set("font-size", "20px")

@@ -954,10 +954,22 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	if from == to {
 		return from
 	}
-	if t <= 0 {
+	if t == 0 {
 		return from
 	}
-	if t >= 1 {
+	if t == 1 {
+		return to
+	}
+	if t < 0 || t > 1 {
+		// A timing function may leave [0, 1]. A length extrapolates, as
+		// InterpolableLength::Interpolate blends at any progress; louis14
+		// stops every other type at the endpoint.
+		if v, ok := interpolatePropertyLength(prop, lengthEndpoint(prop, from, base), lengthEndpoint(prop, to, base), t, base); ok {
+			return v
+		}
+		if t < 0 {
+			return from
+		}
 		return to
 	}
 	// display: no halfway flip when exactly one endpoint is none. Mirrors
@@ -1016,17 +1028,8 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 			return lerpColor(c1, c2, t)
 		}
 	}
-	from, to = spacingPixels(prop, from), spacingPixels(prop, to)
-	if !isCustomProperty(prop) { // its calc() stays as written
-		from, to = numberText(from, base), numberText(to, base)
-	}
-	// <length-percentage> interpolation as a (pixels, percent) pair.
-	// Mirrors Blink InterpolableLength::MaybeConvertCSSValue /
-	// Interpolate (core/animation/interpolable_length.cc:58, :651) at
-	// SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f: each endpoint converts
-	// to per-unit components blended component-wise, with viewport- and
-	// font-relative units resolved to pixels at conversion time.
-	if v, ok := interpolateLengthPair(from, to, t, base); ok {
+	from, to = lengthEndpoint(prop, from, base), lengthEndpoint(prop, to, base)
+	if v, ok := interpolatePropertyLength(prop, from, to, t, base); ok {
 		return v
 	}
 	// <number> interpolation for unitless numeric properties (opacity,
@@ -1074,6 +1077,15 @@ func spacingPixels(prop, value string) string {
 		return "0px"
 	}
 	return value
+}
+
+// lengthEndpoint is value as the length interpolation takes it for prop.
+func lengthEndpoint(prop, value string, base *Style) string {
+	value = spacingPixels(prop, value)
+	if isCustomProperty(prop) { // its calc() stays as written
+		return value
+	}
+	return numberText(value, base)
 }
 
 // displayInterpolableKeywords is the set of display keywords Blink's
@@ -1134,61 +1146,196 @@ func parseBareNumber(s string) (float64, bool) {
 	return v, true
 }
 
-// lengthPair is a <length-percentage> decomposed into a pixel component and a
-// percent component — the louis14 analog of Blink's CSSLengthArray inside
+// interpolableLength is a <length-percentage> endpoint or blend, mirroring
 // InterpolableLength (core/animation/interpolable_length.cc @
-// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f), narrowed to the two component
-// kinds distinguishable at interpolation time: absolute pixels (every
-// resolvable unit collapses here, viewport/font-relative included) and
-// percentages (resolvable only at layout time, kept symbolic).
-type lengthPair struct {
-	px  float64
-	pct float64
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a length array of a pixel and a
+// percentage component, or a math function that has no such form. Relative
+// units are resolved to pixels on conversion, so the array has no other
+// component; the percentage is resolved at layout.
+//
+// Divergence: Blink holds the expression as a CSSMathExpressionNode tree.
+// louis14's computed values are text that layout evaluates, so the
+// expression is held as that text.
+type interpolableLength struct {
+	px, pct float64
+	// expression is the math function, or "" for a length array.
+	expression string
 }
 
-// parseLengthPair converts a CSS <length-percentage> endpoint into a
-// lengthPair. base supplies viewport dimensions and font metrics for
-// relative units; with a nil base only `<number>px`, the unitless `0`, and
-// `<number>%` convert.
-func parseLengthPair(s string, base *Style) (lengthPair, bool) {
+// maybeConvertLength converts a <length-percentage> endpoint, mirroring
+// InterpolableLength::MaybeConvertCSSValue (interpolable_length.cc:58) and
+// MaybeConvertLength (:132). base supplies viewport dimensions and font
+// metrics for relative units; with a nil base only absolute lengths and
+// percentages convert.
+func maybeConvertLength(s string, base *Style) (interpolableLength, bool) {
 	s = strings.TrimSpace(s)
 	if v, ok := ParsePercentage(s); ok {
-		return lengthPair{pct: v}, true
+		return interpolableLength{pct: v}, true
 	}
 	if v, ok := parsePxOrZero(s); ok {
-		return lengthPair{px: v}, true
+		return interpolableLength{px: v}, true
+	}
+	if IsMathFunctionWithPercent(s) {
+		return maybeConvertMathLength(s, base)
 	}
 	if base != nil {
 		if v, ok := base.GetLengthForVal(s); ok {
-			return lengthPair{px: v}, true
+			return interpolableLength{px: v}, true
 		}
 	}
-	return lengthPair{}, false
+	return interpolableLength{}, false
 }
 
-// interpolateLengthPair linearly interpolates between two CSS
-// <length-percentage> values component-wise, mirroring
-// InterpolableLength::Interpolate (core/animation/interpolable_length.cc:651
-// @ 4883d11fef4a8713e32cd582ecef6dc5457c8c3f). Returns false if either input
-// is not a convertible length-percentage.
-func interpolateLengthPair(from, to string, t float64, base *Style) (string, bool) {
-	a, aok := parseLengthPair(from, base)
-	b, bok := parseLengthPair(to, base)
-	if !aok || !bok {
+// maybeConvertMathLength converts a math function with a percentage. Its
+// relative lengths are resolved against base, as they are in the computed
+// value Blink converts.
+func maybeConvertMathLength(s string, base *Style) (interpolableLength, bool) {
+	if base != nil {
+		s = computeMathLengthTerms(base, s)
+	} else {
+		for _, unit := range dimensionUnits(s) {
+			if relativeLengthUnits[unit] {
+				return interpolableLength{}, false
+			}
+		}
+	}
+	stream := NewCSSParserTokenStream(s)
+	function, ok := ConsumeLengthOrPercent(stream, ValueRangeAll).(*CSSMathFunctionValue)
+	if !ok || !stream.AtEnd() {
+		return interpolableLength{}, false
+	}
+	var length interpolableLength
+	if length.accumulateLengthArray(function.expression, 1) {
+		return length, true
+	}
+	return interpolableLength{expression: s}, true
+}
+
+// accumulateLengthArray adds node times multiplier to the length array, and
+// reports false for an expression that has no px + % form, leaving the array
+// partly summed. Mirrors CSSMathExpressionNode::AccumulateLengthArray
+// (css_math_expression_node.cc:1480-1485, :3268-3320 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (l *interpolableLength) accumulateLengthArray(node CSSMathExpressionNode, multiplier float64) bool {
+	// An expression with no percentage is a number of pixels, comparison
+	// functions included: InterpolableLength::CreateLength makes a fixed
+	// length of a CalcLength expression (interpolable_length.cc:449).
+	if node.Category() == CalcLength {
+		px, ok := node.GetValueIfKnown()
+		l.px += px * multiplier
+		return ok
+	}
+	switch node := node.(type) {
+	case *CSSMathExpressionNumericLiteral:
+		if node.Category() == CalcPercent {
+			l.pct += node.DoubleValue() * multiplier
+			return true
+		}
+	case *CSSMathExpressionOperation:
+		switch node.operator {
+		case CSSMathOperatorAdd:
+			return l.accumulateLengthArray(node.operands[0], multiplier) &&
+				l.accumulateLengthArray(node.operands[1], multiplier)
+		case CSSMathOperatorSubtract:
+			return l.accumulateLengthArray(node.operands[0], multiplier) &&
+				l.accumulateLengthArray(node.operands[1], -multiplier)
+		case CSSMathOperatorMultiply:
+			for i, operand := range node.operands {
+				if number, ok := operand.(*CSSMathExpressionNumericLiteral); ok && number.Category() == CalcNumber {
+					return l.accumulateLengthArray(node.operands[1-i], multiplier*number.DoubleValue())
+				}
+			}
+		}
+	}
+	return false
+}
+
+// interpolate blends the length toward to, mirroring
+// InterpolableLength::MaybeMergeSingles (interpolable_length.cc:274; :267 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and Interpolate (:651; :644):
+// two arrays blend per unit; otherwise the result is from * (1 - progress) + to * progress.
+func (l interpolableLength) interpolate(to interpolableLength, progress float64) interpolableLength {
+	if l.expression == "" && to.expression == "" {
+		return interpolableLength{px: blendNumber(l.px, to.px, progress), pct: blendNumber(l.pct, to.pct, progress)}
+	}
+	return interpolableLength{expression: "calc(" + l.cssText() + " * " + formatNum(1-progress) +
+		" + " + to.cssText() + " * " + formatNum(progress) + ")"}
+}
+
+// cssText is the length as a CSS value, which is also how it stands in an
+// expression (InterpolableLength::AsExpression).
+func (l interpolableLength) cssText() string {
+	if l.expression != "" {
+		return l.expression
+	}
+	return lengthCSSText(Length{Fixed: l.px, Percent: l.pct})
+}
+
+// createCSSValue is the length as a computed value, with valueRange applied
+// as InterpolableLength::CreateLength applies it (interpolable_length.cc:449;
+// :442 @ feb46ee808abee961e9321277b70b55697d3f8ad). A px or percentage value
+// is clamped here. A value with both, or an expression, is clamped where it
+// is used (the range of Blink's CalculationValue), which louis14 writes as
+// max(0px, ...) when the progress was extrapolated. Between 0 and 1 the
+// value is a weighted mean of the endpoints, in range where they are, and is
+// left bare.
+func (l interpolableLength) createCSSValue(valueRange CSSPrimitiveValueRange, extrapolated bool) string {
+	if valueRange == ValueRangeNonNegative {
+		switch {
+		case l.expression == "" && (l.px == 0 || l.pct == 0):
+			l.px, l.pct = math.Max(l.px, 0), math.Max(l.pct, 0)
+		case extrapolated && (l.expression != "" || l.px < 0 || l.pct < 0):
+			return "max(0px, " + l.cssText() + ")"
+		}
+	}
+	return l.cssText()
+}
+
+// lengthValueRange mirrors LengthPropertyFunctions::GetValueRange
+// (core/animation/length_property_functions.cc:12-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the ranges Blink keeps
+// elsewhere for values louis14 blends as one length: font-size
+// (css_font_size_interpolation_type.cc:143) and the corner radii
+// (LengthListPropertyFunctions::GetValueRange,
+// length_list_property_functions.cc:73-100).
+func lengthValueRange(prop string) CSSPrimitiveValueRange {
+	switch prop {
+	case "border-bottom-width", "border-left-width", "border-right-width", "border-top-width",
+		"flex-basis", "flow-tolerance", "height", "line-height", "max-height", "max-width",
+		"min-height", "min-width", "outline-width", "padding-bottom", "padding-left",
+		"padding-right", "padding-top", "path-length", "perspective", "r", "rx", "ry",
+		"shape-margin", "stroke-width", "-webkit-border-horizontal-spacing",
+		"-webkit-border-vertical-spacing", "column-gap", "row-gap", "column-width",
+		"column-height", "width", "tab-size",
+		"font-size", "border-bottom-left-radius", "border-bottom-right-radius",
+		"border-top-left-radius", "border-top-right-radius":
+		return ValueRangeNonNegative
+	}
+	return ValueRangeAll
+}
+
+// interpolateLengthPair blends two <length-percentage> values; progress may
+// leave [0, 1]. It reports false when either is not one.
+func interpolateLengthPair(from, to string, progress float64, base *Style) (interpolableLength, bool) {
+	a, ok := maybeConvertLength(from, base)
+	if !ok {
+		return interpolableLength{}, false
+	}
+	b, ok := maybeConvertLength(to, base)
+	if !ok {
+		return interpolableLength{}, false
+	}
+	return a.interpolate(b, progress), true
+}
+
+// interpolatePropertyLength is interpolateLengthPair as the computed value of
+// prop, within the property's range.
+func interpolatePropertyLength(prop, from, to string, progress float64, base *Style) (string, bool) {
+	length, ok := interpolateLengthPair(from, to, progress, base)
+	if !ok {
 		return "", false
 	}
-	r := lengthPair{
-		px:  a.px + (b.px-a.px)*t,
-		pct: a.pct + (b.pct-a.pct)*t,
-	}
-	switch {
-	case r.pct == 0:
-		return formatPx(r.px), true
-	case r.px == 0:
-		return formatNum(r.pct) + "%", true
-	default:
-		return "calc(" + formatPx(r.px) + " + " + formatNum(r.pct) + "%)", true
-	}
+	return length.createCSSValue(lengthValueRange(prop), progress < 0 || progress > 1), true
 }
 
 // interpolateTransformList blends two <transform-list> values, mirroring
