@@ -417,20 +417,18 @@ func TestIsolatedGroupCompositesInItsSpace(t *testing.T) {
 	}
 }
 
-// TestFirstLineGroupKeepsItsZOrderedContent — a z-ordered layer inside the
-// ::first-line stays in the first line's opacity group, unless its containing
-// block is outside it.
-func TestFirstLineGroupKeepsItsZOrderedContent(t *testing.T) {
+// TestFirstLineOpacityLeavesLayersAlone — a layer on a line with an opacity on
+// ::first-line is not in the group of that opacity, nor is a layer inside it:
+// ::first-line makes no layer that could collect them.
+func TestFirstLineOpacityLeavesLayersAlone(t *testing.T) {
 	for _, style := range []string{"position:relative", "transform:translateX(0)", "position:absolute;top:0;left:0"} {
 		t.Run(style, func(t *testing.T) {
-			page := `<!DOCTYPE html><html><head><style>p{margin:0}p::first-line{opacity:.5}</style></head>` +
-				`<body style="margin:0"><div style="position:relative;z-index:0"><p>` +
-				`<span style="position:relative;display:inline-block;width:80px;height:80px;background:red">` +
-				`<span style="display:block;` + style + `;width:40px;height:40px;background:blue"></span>` +
-				`</span></p></div></body></html>`
+			page := firstLinesPage(".5", firstLine("",
+				`<span style="position:relative;display:inline-block;width:80px;height:80px;background:red">`+
+					`<span style="display:block;`+style+`;width:40px;height:40px;background:blue"></span></span>`))
 			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{
-				{20, 20, halfBlue, "the z-ordered child"},
-				{60, 60, halfRed, "the inline-block"},
+				{20, 20, gutterTestBlue, "the z-ordered child"},
+				{60, 60, canvasRed, "the inline-block"},
 			})
 		})
 	}
@@ -696,8 +694,15 @@ func TestInlineOpacityOnTransparentFirstLineAppliesAlone(t *testing.T) {
 	}
 }
 
-// TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity — the opacity of
-// ::first-line applies to an atomic inline on the line on top of its own.
+// TestFirstLineOpacityBringsNoOtherEffect — the effects that do not apply to
+// ::first-line do not apply with an opacity on it either.
+func TestFirstLineOpacityBringsNoOtherEffect(t *testing.T) {
+	checkBlueOnTop(t, `<style>.first-line::first-line{mix-blend-mode:difference}</style>`+
+		box80("background:red", firstLine("font:80px/80px Ahem;color:blue", "x")))
+}
+
+// TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity — an atomic inline with
+// an opacity has that one alone on a line with an opacity on ::first-line.
 func TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity(t *testing.T) {
 	atomic := atomic80("background:blue;opacity:.5")
 	for _, tc := range []struct{ name, html string }{
@@ -707,7 +712,7 @@ func TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// The x puts something in the group of ::first-line.
-			page := firstLinesPage(".999", firstLine("", tc.html+"x"))
+			page := firstLinesPage(".5", firstLine("", tc.html+"x"))
 			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, halfBlue, "the atomic inline"}})
 		})
 	}
@@ -715,12 +720,20 @@ func TestAtomicInlineOnTransparentFirstLineKeepsItsOpacity(t *testing.T) {
 
 // TestAtomicInlineOnTransparentFirstLineKeepsItsPaintOrder — an atomic inline
 // with a layer on a line with an opacity on ::first-line paints over the later
-// ones on the line without a layer.
+// content without one, on the line and after it.
 func TestAtomicInlineOnTransparentFirstLineKeepsItsPaintOrder(t *testing.T) {
+	red := func(style string) string { return atomic80("background:red;" + style) }
 	for _, style := range []string{"position:relative", "opacity:.999", "transform:translateX(0)"} {
-		t.Run(style, func(t *testing.T) {
-			checkBlueOnTop(t, firstLine("", atomic80("background:blue;"+style)+atomic80("background:red;margin-left:-80px")))
-		})
+		blue := atomic80("background:blue;" + style)
+		for _, tc := range []struct{ name, html string }{
+			{"on the line", firstLine("", blue+red("margin-left:-80px"))},
+			{"on the next line", firstLine("width:80px", blue+red("margin-top:-80px"))},
+			{"in the next block", firstLine("", blue) + box80("margin-top:-80px", red(""))},
+		} {
+			t.Run(style+"/"+tc.name, func(t *testing.T) {
+				checkBlueOnTop(t, tc.html)
+			})
+		}
 	}
 }
 
