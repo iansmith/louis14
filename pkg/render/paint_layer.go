@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"louis14/pkg/graphics/filters"
 	"math"
 	"slices"
@@ -833,7 +834,13 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if layer.Position == "" {
 		layer.Position = css.PositionStatic
 	}
-	layer.ZIndex = box.ZIndex
+	// z-index applies only to a positioned box or a flex or grid item
+	// (StyleAdjuster::AdjustComputedStyle, core/css/resolver/
+	// style_adjuster.cc:1264-1271 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+	// :1246-1255 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if layer.Position != css.PositionStatic || (box.Parent != nil && isFlexOrGridContainer(box.Parent.Style)) {
+		layer.ZIndex = box.ZIndex
+	}
 
 	// Overflow clip (or paint containment clip at padding box).
 	// Per CSS Overflow Level 3, overflow-x and overflow-y are independent:
@@ -1614,6 +1621,20 @@ func isFlexContainer(box *layout.Box) bool {
 	return d == css.DisplayFlex || d == css.DisplayInlineFlex
 }
 
+// isFlexOrGridContainer reports whether style's children are flex or grid
+// items: the displays of pkg/layout's
+// Box.layoutParentStyleForcesZIndexToCreateStackingContext.
+func isFlexOrGridContainer(style *css.Style) bool {
+	if style == nil {
+		return false
+	}
+	switch style.GetDisplay() {
+	case css.DisplayFlex, css.DisplayInlineFlex, css.DisplayGrid, css.DisplayInlineGrid:
+		return true
+	}
+	return false
+}
+
 // paintOrderChildren returns the children of box in the order they should
 // be painted. For flex containers, box.Children is already in order-modified
 // document order (sorted by the CSS order property during flex layout).
@@ -1723,17 +1744,13 @@ func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, curr
 }
 
 // addToZOrderList files a stacking-context or positioned child into the
-// z-order list its z-index selects. A child that is not a stacking context
-// is z-index auto and paints at step 6 in tree order.
+// z-order list its z-index selects. One with z-index auto or 0 paints at step
+// 6 in tree order.
 func (sc *PaintLayer) addToZOrderList(child *PaintLayer) {
-	z := 0
-	if child.Box.CreatesStackingContext() {
-		z = child.ZIndex
-	}
 	switch {
-	case z < 0:
+	case child.ZIndex < 0:
 		sc.NegativeZ = append(sc.NegativeZ, child)
-	case z > 0:
+	case child.ZIndex > 0:
 		sc.PositiveZ = append(sc.PositiveZ, child)
 	default:
 		sc.AutoZero = append(sc.AutoZero, child)
@@ -1972,7 +1989,8 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			if child.CreatesStackingContext() {
 				// Non-positioned elements that create stacking contexts (due to
 				// transform, opacity, will-change, contain:layout/paint, etc.)
-				// paint at CSS 2.1 Appendix E step 6 in DOM order, alongside
+				// paint at CSS 2.1 Appendix E step 6 in DOM order, or by
+				// z-index where that applies (a grid item), alongside
 				// positioned z-index:auto descendants. The CSS Stacking spec
 				// (and all browser implementations) treat all z-index:auto
 				// stacking contexts uniformly at step 6 — "flow order" (step 3/5)
@@ -1991,7 +2009,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 					parent.FlowChildren = append(parent.FlowChildren, childLayer)
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				} else {
-					sc.AutoZero = append(sc.AutoZero, childLayer)
+					sc.addToZOrderList(childLayer)
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				}
 			} else if isFloat(child) {
@@ -2237,34 +2255,120 @@ func (layer *PaintLayer) blockUnderDirection() blockUnderDir {
 	return blockUnderRight
 }
 
-// sortZLists sorts NegativeZ and PositiveZ by z-index (ascending). AutoZero
-// is DOMIndex-sorted only when no entry is a flex item: for CSS 2.1 Appendix
-// E step 6 we want tree order on z-index:auto positioned descendants, but
-// flex items paint in order-modified document order per CSS Flexbox §4.3 and
-// their insertion order already reflects that — don't clobber it.
+// childOfFlexboxOrGridParentOrGrandparent returns n if its parent is a flex
+// or grid container, or else its parent if its grandparent is one. Mirrors
+// ChildOfFlexboxOrGridOrGridLanesParentOrGrandparent (core/paint/
+// paint_layer_stacking_node.cc:187-205 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func childOfFlexboxOrGridParentOrGrandparent(n *layout.LayoutInputNode) *layout.LayoutInputNode {
+	for range 2 {
+		parent := n.Parent()
+		if parent == nil {
+			return nil
+		}
+		if isFlexOrGridContainer(parent.Style()) {
+			return n
+		}
+		n = parent
+	}
+	return nil
+}
+
+// compareOrder compares the sibling layers first and second by the `order`
+// property; 0 leaves them in tree order. Mirrors OrderLessThan (core/paint/
+// paint_layer_stacking_node.cc:207-237 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func compareOrder(first, second *layout.LayoutInputNode) int {
+	firstItem := childOfFlexboxOrGridParentOrGrandparent(first)
+	secondItem := childOfFlexboxOrGridParentOrGrandparent(second)
+	if firstItem == nil || secondItem == nil || firstItem.Parent() != secondItem.Parent() {
+		return 0
+	}
+	order := func(item, layer *layout.LayoutInputNode) int {
+		// An out-of-flow child of the container paints as if its order was 0.
+		if item == layer && item.Style().HasOutOfFlowPosition() {
+			return 0
+		}
+		return item.Style().GetOrder()
+	}
+	return cmp.Compare(order(firstItem, first), order(secondItem, second))
+}
+
+// enclosingLayerNodes returns the nodes from the root down to box's own that
+// have a paint layer: the layer's ancestors in Blink's PaintLayer tree.
+// tableBoxHasLayer's answer holds for any box here: only a replaced box's
+// differs, and that has no layers inside.
+func enclosingLayerNodes(box *layout.Box) []*layout.LayoutInputNode {
+	var nodes []*layout.LayoutInputNode
+	for n := box.LayoutNode; n != nil; n = n.Parent() {
+		if n == box.LayoutNode || tableBoxHasLayer(n.Box) {
+			nodes = append(nodes, n)
+		}
+	}
+	slices.Reverse(nodes)
+	return nodes
+}
+
+// sortByTreeOrder puts a z-order list in the order a walk of Blink's
+// PaintLayer tree meets the layers: by DOM index, as the box tree the list is
+// built from has an out-of-flow box among the children of its containing
+// block, with sibling layers in order-modified document order
+// (ForAllChildrenSortedByOrder, core/paint/paint_layer_stacking_node.cc:
+// 259-281 @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func sortByTreeOrder(list []*PaintLayer) {
+	if len(list) < 2 {
+		return
+	}
+	slices.SortStableFunc(list, func(a, b *PaintLayer) int { return cmp.Compare(a.Box.DOMIndex, b.Box.DOMIndex) })
+	if !slices.ContainsFunc(list, func(l *PaintLayer) bool { return hasOrderedAncestor(l.Box.LayoutNode) }) {
+		return
+	}
+	enclosing := make(map[*PaintLayer][]*layout.LayoutInputNode, len(list))
+	for _, l := range list {
+		enclosing[l] = enclosingLayerNodes(l.Box)
+	}
+	slices.SortStableFunc(list, func(a, b *PaintLayer) int {
+		as, bs := enclosing[a], enclosing[b]
+		for i := range min(len(as), len(bs)) {
+			if as[i] != bs[i] {
+				// The sibling layers that a and b are, or are in.
+				return compareOrder(as[i], bs[i])
+			}
+		}
+		return 0
+	})
+}
+
+// hasOrderedAncestor reports whether n or an ancestor has an `order`, the only
+// case in which compareOrder can tell two layers apart.
+func hasOrderedAncestor(n *layout.LayoutInputNode) bool {
+	for ; n != nil; n = n.Parent() {
+		if style := n.Style(); style != nil && style.GetOrder() != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// sortZLists puts each z-order list in tree order, then sorts NegativeZ and
+// PositiveZ by z-index (ascending), so layers of equal z-index stay in tree
+// order (PaintLayerStackingNode::RebuildZOrderLists, core/paint/
+// paint_layer_stacking_node.cc:283-301 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (layer *PaintLayer) sortZLists() {
+	sortByTreeOrder(layer.NegativeZ)
+	sortByTreeOrder(layer.AutoZero)
+	sortByTreeOrder(layer.PositiveZ)
 	sort.SliceStable(layer.NegativeZ, func(i, j int) bool {
 		return layer.NegativeZ[i].ZIndex < layer.NegativeZ[j].ZIndex
 	})
 	sort.SliceStable(layer.PositiveZ, func(i, j int) bool {
 		return layer.PositiveZ[i].ZIndex < layer.PositiveZ[j].ZIndex
 	})
-	hasFlexItem := false
-	for _, entry := range layer.AutoZero {
-		if entry.Box != nil && entry.Box.IsFlexItem() {
-			hasFlexItem = true
-			break
-		}
-	}
-	if !hasFlexItem {
-		sort.SliceStable(layer.AutoZero, func(i, j int) bool {
-			bi, bj := layer.AutoZero[i].Box, layer.AutoZero[j].Box
-			if bi == nil || bj == nil {
-				return false
-			}
-			return bi.DOMIndex < bj.DOMIndex
-		})
-	}
 	for _, child := range layer.NegativeZ {
 		child.sortZLists()
 	}

@@ -963,7 +963,9 @@ func (layer *PaintLayer) paintsMask() bool {
 
 // paintOnCanvas runs paint with the draw context and target set to buf, whose
 // draw context starts with no transform and no clip. The clips outside buf
-// stay marked applied, so nothing painted into it applies them again.
+// stay marked applied, so nothing painted into it applies them again. buf
+// must start at pixel (0, 0): the draw context allocates its opacity groups
+// and clip masks from there.
 func (r *Renderer) paintOnCanvas(buf *image.RGBA, paint func()) {
 	origDC, origTarget := r.dc, r.target
 	r.dc, r.target = origDC.NewChildContext(buf), buf
@@ -1859,14 +1861,7 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	}
 
 	// Render the layer subtree into the buffer (transparent black init).
-	// The buffer is created with world-coordinate bounds so r.target
-	// pixel addressing inside the isolation matches the addressing used
-	// against the outer canvas. blendComposite and other pixel-
-	// level writers compute dst offsets via (dy - dstBounds.Min.Y) and
-	// (dx - dstBounds.Min.X), so a zero-origin buffer would mis-locate
-	// the blender's output by (-bx, -by). Mazarin's NewChildContext
-	// honours arbitrary bounds; no additional Translate is required.
-	buf := image.NewRGBA(image.Rect(bx, by, bx+bw, by+bh))
+	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
 
 	// Inside the isolation, paint WITHOUT the PushGroup/PopGroupWithAlpha
 	// opacity wrap: PushGroup swaps dc.im to a fresh buffer for the
@@ -1880,7 +1875,10 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	// with a constant-alpha layer rather than a separate group surface
 	// for opacity-only stacking contexts (paint_layer_painter.cc @
 	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-	r.paintOnCanvas(buf, func() { r.paintLayerContentDirectNoOpacityGroup(layer) })
+	r.paintOnCanvas(buf, func() {
+		r.dc.Translate(float64(-bx), float64(-by))
+		r.paintLayerContentDirectNoOpacityGroup(layer)
+	})
 
 	r.drawBufferWithOpacity(buf, bx, by, r.effectOpacity(layer))
 }
@@ -1896,11 +1894,7 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *Renderer) drawBufferWithOpacity(buf *image.RGBA, x, y int, opacity float64) {
 	applyConstantAlphaToBuffer(buf, opacity)
-	// Under a rotation or a scale DrawImage adds the image's own origin to
-	// (x, y), so it is drawn from (0, 0).
-	src := *buf
-	src.Rect = src.Rect.Sub(src.Rect.Min)
-	r.dc.DrawImage(&src, x, y)
+	r.dc.DrawImage(buf, x, y)
 }
 
 // paintLayerContentDirectNoOpacityGroup paints layer's content in its clip and
@@ -2019,12 +2013,14 @@ func (r *Renderer) paintIntoEffectLayer(paint func()) (buf, parent *image.RGBA, 
 	// projective one included; the content's near-plane clipping happens as
 	// it paints.
 	dm := drawContextTransform(r.dc)
-	buf = image.NewRGBA(clip)
-	r.paintOnCanvas(buf, func() {
+	// The canvas starts at the origin (paintOnCanvas); the layer is the clip's
+	// part of it.
+	canvas := image.NewRGBA(image.Rectangle{Max: clip.Max})
+	r.paintOnCanvas(canvas, func() {
 		multiplyDCHomography(r.dc, projectiveHomography(dm))
 		paint()
 	})
-	return buf, parent, true
+	return canvas.SubImage(clip).(*image.RGBA), parent, true
 }
 
 // paintsBackdrop reports whether layer paints a backdrop-filter: its own
