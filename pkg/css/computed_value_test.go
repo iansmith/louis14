@@ -269,6 +269,145 @@ func TestLineShorthandColors(t *testing.T) {
 	checkComputedValues(t, cases)
 }
 
+// A border or outline shorthand keeps its width and style when its colour is one
+// that Blink takes and louis14 cannot compute, and is invalid when Blink does
+// not take the colour. Every verdict is Chrome 158's.
+func TestLineShorthandColorSyntax(t *testing.T) {
+	lines := []struct{ shorthand, longhand string }{
+		{"border", "border-top"}, {"border-left", "border-left"}, {"border-inline-start", "border-left"}, {"outline", "outline"},
+	}
+	valid := []string{
+		"hsl(30, 50%, calc(10% + 20%))", "rgb(max(1, 2) 0 0)", "rgb(1 2 3 / max(1, 2))", "rgba(1, 2, 3, max(1, 2))",
+		"hsl(30 max(1, 2) 50%)", "hsl(30 50% max(1, 2))", "hsl(30 50% 50% / max(1, 2))", "color(from red display-p3-linear r g b)",
+		"hsl(from red calc(h + 1) s l)", "hsla(from red calc(h + 1) s l)", "hsl(calc(sibling-index() * 10) 50% 50%)",
+		// The colour functions.
+		"HSL(calc(10)50% 50%/1)", "hsl(calc(30) none none / none)", "hwb(calc(30) 10% 20%)", "lch(50 20 calc(10deg + 20deg))",
+		"oklch(.5 .2 calc(30))", "lab(calc(30) max(1, 2) 3)", "rgb(max(1%, 2%), 0%, 0%)", "rgb(max(1, 2) 0% 0)",
+		"color(xyz max(0, 1) 0 0)", "color(display-p3-linear max(0, 1) 0 0)", "alpha(from hsl(calc(30) 1% 2%) / .5)",
+		"color-mix(hsl(calc(30) 1% 2%) calc(110%), blue)", "color-mix(in hsl longer hue, hsl(calc(30) 1% 2%), blue)",
+		"color-mix(in LCH LONGER HUE, hsl(calc(30) 1% 2%), blue)", "contrast-color(hsl(calc(30) 1% 2%) )",
+		"color-mix(in srgb, red, light-dark(hsl(calc(30) 1% 2%), blue))", "light-dark(hsl(calc(30) 1% 2%) , blue )",
+		// The components of a relative colour.
+		"hsl(from red calc(H + 1) S L / calc(alpha * 50%))", "hsl(from red alpha s l)", "hsl(from red 10deg 10 10%)",
+		"hsl(from red calc(1deg * 1% / 1%) s l)", "hsl(from hsl(calc(30) 1% 2%) calc(h + 1) s l)",
+		"hsl(from currentcolor calc(sin(h)) s l)", "color(from red xyz calc(X) Y z)", "color(from red srgb calc(r / 2) g b / calc(alpha / 2))",
+		// The types of math.
+		"hsl(calc(pi) 50% 50%)", "hsl(calc(10px * 2deg / 1px) 50% 50%)", "hsl(calc(1px / 1%) 50% 50%)",
+		"hsl(calc((1px + 1%) / 1px) 50% 50%)", "hsl(calc(10rcap / 1rex) 50% 50%)", "hsl(calc(10hz / 1khz) 50% 50%)",
+		"hsl(30 calc(1px * 1% / 1px) 50%)", "hsl(calc(max(1px * 1px) / 1px / 1px) 50% 50%)", "hsl(clamp(none, 20, 30) 50% 50%)",
+		"hsl(asin(1) 50% 50%)", "hsl(atan2(1px * 1px, 1px * 1px) 50% 50%)", "hsl(30 pow(2, 3) 50%)", "hsl(30 sqrt(4%) 50%)",
+		"hsl(calc(sqrt(4em) / 1em) 50% 50%)", "hsl(exp(2em) 50% 50%)", "hsl(30 hypot(3%, 4%) 50%)", "hsl(30 log(2, 3) 50%)",
+		"hsl(round(UP, 10deg, 3deg) 50% 50%)", "hsl(round(10.5) 50% 50%)", "hsl(mod(10, 3) 50% 50%)", "hsl(sign(-10px) 50% 50%)",
+		"hsl(abs(-10deg) 50% 50%)", "hsl(30 progress(1px, 0px, 2px) 50%)", "hsl(30 random(1%, 3%) 50%)",
+		"hsl(random(--a element-scoped property-scoped, 1, 3) 50% 50%)", "hsl(random(fixed calc(.5), 1, 3, 1) 50% 50%)",
+	}
+	for _, hue := range []string{"calc(10 + 20)", "calc(30)", "calc(10deg + 20deg)", "calc(.1turn)", "max(10, 20)", "CALC(30)", "sin(1)"} {
+		valid = append(valid, "hsl("+hue+" 100% 50%)", "hsl("+hue+", 100%, 50%)", "hsla("+hue+", 100%, 50%, .5)")
+	}
+	// Those louis14 can compute: #t is a first child.
+	computed := []struct{ color, want string }{
+		{"alpha(from red / calc(sibling-index() * .1))", "rgba(255,0,0,0.1)"},
+		{"alpha(from red / sibling-index())", "rgba(255,0,0,1)"},
+		{"color-mix(red calc(sibling-index() * 10%), blue)", "rgba(41,48,237,1)"},
+	}
+	for _, tc := range computed {
+		valid = append(valid, tc.color)
+	}
+	var cases []computedValueCase
+	for _, line := range lines {
+		width, style, color := "t "+line.longhand+"-width", "t "+line.longhand+"-style", "t "+line.longhand+"-color"
+		for _, tc := range computed {
+			cases = append(cases, computedValueCase{"#t{" + line.shorthand + ":1px dotted " + tc.color + "}", color, tc.want},
+				computedValueCase{"#t{--c:" + tc.color + ";" + line.shorthand + ":1px dotted var(--c)}", color, tc.want})
+		}
+		for _, valid := range valid {
+			literal := "#t{" + line.shorthand + ":7px solid lime;" + line.shorthand + ":1px dotted " + valid + "}"
+			substituted := "#t{--c:" + valid + ";" + line.shorthand + ":1px dotted var(--c)}"
+			cases = append(cases, computedValueCase{literal, width, "1px"}, computedValueCase{literal, style, "dotted"},
+				computedValueCase{substituted, width, "1px"}, computedValueCase{substituted, style, "dotted"})
+		}
+		for _, invalid := range []string{
+			// The colour functions.
+			"color(rec2100-linear max(0, 1) 0 0)", "color(rec2100-pq 1 0 0)", "color(rec2100-hlg 1 0 0)", "color(from red rec2100-pq r g b)",
+			"color(foo max(0, 1) 0 0)", "color(max(0, 1) 0 0)", "color(srgb max(0, 1), 0, 0)", "color(srgb max(0, 1) 0)",
+			"hsl(30, 50%, calc(30))", "hsl(calc(30), none, 50%)", "hsl(calc(30), 100%, 50%, none)", "hsl(calc(30) 100%, 50%)",
+			"hsl(calc(30), 100% 50%)", "hsl(calc(30), 100%, 50% / 1)", "hsl(calc(30) 100% 50% , 1)", "hsl(calc(30) 100% 50% 1)",
+			"hsl(calc(30) 100% 50% /)", "hsl(calc(30) 100% 50% / 1px)", "hsl(calc(30), 100%, 50%,)", "hsl(calc(30) 100%)",
+			"hwb(calc(30), 10%, 20%)", "rgb(max(1, 2), 0%, 0)", "rgb(max(1deg, 2deg) 0 0)", "lch(50 20 calc(10%))", "lab(calc(30deg) 1 2)",
+			"foo(calc(30) 100% 50%)", "device-cmyk(0 1 1 0)", "alpha(from hsl(calc(30px) 1% 2%) / .5)", "alpha(from red / asin(1))",
+			"color-mix(red sin(1), blue)", "color-mix(red calc(sibling-index() * 10), blue)", "color-mix(red calc(1px / 1px), blue)",
+			"color-mix(hypot(10%, 20%) red 10%, blue)", "color-mix(hsl(calc(30) 1% 2%) 110%, blue)", "color-mix(hsl(calc(30) 1% 2%))",
+			"color-mix(in hsl longer, hsl(calc(30) 1% 2%), blue)", "color-mix(in lab longer hue, hsl(calc(30) 1% 2%), blue)",
+			"color-mix(in foo, hsl(calc(30) 1% 2%), blue)", "color-mix(in, hsl(calc(30) 1% 2%), blue)",
+			"color-mix(in rec2100-linear, hsl(calc(30) 1% 2%), blue)", "color-mix(in srgb hsl(calc(30) 1% 2%), blue)",
+			"color-mix(in srgb, hsl(calc(30) 1% 2%), blue, red)", "contrast-color(hsl(calc(30px) 1% 2%))",
+			"contrast-color(hsl(calc(30) 1% 2%) max)", "light-dark(hsl(calc(30px) 1% 2%), blue)", "light-dark(hsl(calc(30) 1% 2%))",
+			"red hsl(calc(30) 100% 50%)", "hsl(calc(30) 100% 50%) hsl(calc(30) 100% 50%)",
+			// The components of a relative colour.
+			"hsl(from red calc(h + 1), s, l)", "hsl(from red calc(h + 10deg) s l)", "hsl(from red calc(h + 1) s)",
+			"hsl(from red calc(h + 1) s l l)", "hsl(from red calc(r + 1) s l)", "hsl(from red 10% s l)", "hsl(from foo calc(h + 1) s l)",
+			"hsl(red calc(h + 1) s l)", "color(from red xyz calc(r) y z)", "color(from red calc(r) g b)", "rgb(calc(r) 0 0)",
+			// The types of math.
+			"hsl(calc(10px) 50% 50%)", "hsl(calc(10%) 50% 50%)", "hsl(calc(1deg + 1%) 50% 50%)", "hsl(calc(1deg * (1% / 1%)) 50% 50%)",
+			"hsl(30 calc(1 + 1%) 50%)", "hsl(calc(10+20) 50% 50%)", "hsl(calc(10 20) 50% 50%)", "hsl(calc() 50% 50%)", "hsl(calc(foo) 50% 50%)",
+			"hsl(calc(10deg * 1deg) 50% 50%)", "hsl(calc(1 / 1deg) 50% 50%)", "hsl(calc(1fr / 1fr) 50% 50%)", "hsl((10) 50% 50%)",
+			"hsl(pi 50% 50%)", "hsl(max(1, ) 50% 50%)", "hsl(max(1 2) 50% 50%)", "hsl(min(10deg, 20) 50% 50%)", "hsl(-webkit-max(10) 50% 50%)",
+			"hsl(max(1px * 1px, 1px * 1px) 50% 50%)", "hsl(clamp(1, none, 2) 50% 50%)", "hsl(clamp((none), 1, 2) 50% 50%)",
+			"hsl(sin(1px) 50% 50%)", "hsl(sin(1, 2) 50% 50%)", "hsl(asin(1deg) 50% 50%)", "hsl(atan2(1px, 2) 50% 50%)",
+			"hsl(30 pow(2px, 3) 50%)", "hsl(sqrt(4deg) 50% 50%)", "hsl(calc(sqrt(4px) / 1px) 50% 50%)", "hsl(exp(1s) 50% 50%)",
+			"hsl(30 hypot() 50%)", "hsl(30 log(2, 3, 4) 50%)", "hsl(round(10deg) 50% 50%)", "hsl(round(foo, 10deg, 3deg) 50% 50%)",
+			"hsl(rem(10) 50% 50%)", "hsl(sign(1px * 1px) 50% 50%)", "hsl(abs(1, 2) 50% 50%)", "hsl(30 progress(1px, 0, 2px) 50%)",
+			"hsl(random(1, 2px) 50% 50%)", "hsl(random(fixed 2, 1, 3) 50% 50%)", "hsl(random(--a auto, 1, 3) 50% 50%)",
+			"hsl(sibling-index(1) 50% 50%)", "hsl(30 anchor(top) 50%)", "hsl(30 calc-size(auto, 3px) 50%)", "hsl(30 media-progress(width, 0px, 100px) 50%)",
+		} {
+			literal := "#t{" + line.shorthand + ":7px solid lime;" + line.shorthand + ":1px dotted " + invalid + "}"
+			cases = append(cases, computedValueCase{literal, width, "7px"}, computedValueCase{literal, style, "solid"},
+				computedValueCase{literal, color, "rgba(0,255,0,1)"},
+				computedValueCase{"#t{--c:" + invalid + ";" + line.shorthand + ":1px dotted var(--c)}", style, "none"})
+		}
+	}
+	checkComputedValues(t, cases)
+}
+
+// Math in a channel or the alpha of a colour function is computed, with the values
+// of Chrome 158, and in a percentage of color-mix(). A border whose colour louis14
+// cannot compute is in currentcolor, not in a colour that Chrome does not have there
+// either.
+func TestMathInColorChannels(t *testing.T) {
+	var cases []computedValueCase
+	for _, tc := range []struct{ color, want string }{
+		{"rgb(1 2 3 / calc(10 + 20))", "rgba(1,2,3,1)"}, {"rgba(1, 2, 3, calc(1 / 2))", "rgba(1,2,3,0.5)"},
+		{"rgb(1 2 3/calc(1 / 2))", "rgba(1,2,3,0.5)"}, {"rgb(max(1, 2), 0, 0)", "rgba(2,0,0,1)"},
+		{"rgb(calc(10% + 20%) 0 0)", "rgba(77,0,0,1)"}, {"hsl(calc(10 + 20) 100% 50%)", "rgba(255,128,0,1)"},
+		{"HSL(CALC(10 + 20), 100%, 50%)", "rgba(255,128,0,1)"},
+		{"hsl(30 50% calc(10 + 20))", "rgba(115,77,38,1)"}, {"hsl(30, 50%, calc(10% + 20%))", "rgba(115,77,38,1)"},
+		{"hwb(30 0% 0% / calc(30))", "rgba(255,128,0,1)"}, {"color(srgb calc(10% + 30%) 0 0)", "rgba(102,0,0,1)"},
+		{"color(srgb 1 0 0 / max(1, 2))", "rgba(255,0,0,1)"},
+		{"color-mix(in srgb, hsl(calc(10 + 20) 100% 50%), blue)", "rgba(128,64,128,1)"},
+		{"color-mix(in srgb, red calc(10% + 20%), blue)", "rgba(77,0,179,1)"}, {"color-mix(in srgb, 30% red, blue)", "rgba(77,0,179,1)"},
+		{"color-mix(in srgb, calc(sibling-index() * 10%) red, blue)", "rgba(26,0,230,1)"},
+	} {
+		cases = append(cases, computedValueCase{"#t{border:1px solid " + tc.color + "}", "t border-top-color", tc.want})
+	}
+	for _, color := range []string{
+		"rgb(1 2 3 / sin(1))", "rgba(1, 2, 3, sin(1))", "color(srgb 1 0 0 / sin(1))", "oklab(from red calc(l + 1) a b)",
+		"hsl(calc(10deg + 20deg) 100% 50%)", "color(from red display-p3-linear r g b)", "color-mix(in hsl longer hue, red, blue)",
+		"COLOR-MIX(IN OKLCH INCREASING HUE, RED, BLUE)",
+		// In a nested colour.
+		"color-mix(in srgb, hsl(calc(10deg + 20deg) 100% 50%), blue)", "color-mix(hsl(calc(10deg + 20deg) 100% 50%), blue)",
+		"color-mix(in srgb, color-mix(in srgb, rgb(1 2 3 / sin(1)), red), blue)", "rgb(from hsl(calc(10deg + 20deg) 100% 50%) r g b)",
+		"light-dark(rgb(1 2 3 / sin(1)), blue)", "light-dark(blue, color(from red display-p3-linear r g b))",
+		"contrast-color(hsl(calc(10deg + 20deg) 100% 50%))", "color-mix(in srgb, color(from red display-p3-linear r g b), blue)",
+		"alpha(from hsl(calc(10deg + 20deg) 100% 50%) / .5)", "color-mix(in srgb, hsl(from red calc(h + 10) s l), blue)",
+	} {
+		for _, border := range []string{"border:7px solid lime;border:1px solid " + color, "--c:" + color + ";border:1px solid var(--c)"} {
+			cases = append(cases, computedValueCase{"#t{color:rgb(0,100,50);" + border + "}", "t border-top-color", "rgba(0,100,50,1)"},
+				computedValueCase{"#t{color:rgb(0,100,50);" + border + "}", "t border-top-width", "1px"})
+		}
+	}
+	checkComputedValues(t, cases)
+}
+
 // A light-dark() inside a colour is the colour of the element's color-scheme,
 // and currentcolor in the color property the inherited color: the initial black
 // in the root, rgb(0,100,50) in #t and its ::before.
@@ -321,6 +460,8 @@ func TestNestedColorsAreNotExponential(t *testing.T) {
 		{"rgb(from light-dark(", ", red) r g b)"},
 		{"light-dark(from ", " (r), red)"},
 		{"contrast-color(from ", " (r))"},
+		{"hsl(from ", " calc(h + 1) s l)"},
+		{"color-mix(in srgb, hsl(from ", " calc(h + 1) s l), red)"},
 	} {
 		for _, inner := range []string{"blue", "foo"} {
 			value := strings.Repeat(level.open, depth) + inner + strings.Repeat(level.close, depth)
