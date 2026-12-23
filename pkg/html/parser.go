@@ -1561,7 +1561,7 @@ func namespaceForInsertedElement(tag string, parent *Node) string {
 // isForeignContentBreakoutStartTag reports whether node, named and
 // attributed as its start tag wrote it, is one of the HTML elements that leave
 // foreign content: HTMLTreeBuilder::IsForeignContentBreakoutStartTag
-// (core/html/parser/html_tree_builder.h:83-140 @
+// (core/html/parser/html_tree_builder.h:83-139 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), the first start-tag cases of
 // ProcessTokenInForeignContent (html_tree_builder.cc:3049-3098 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).

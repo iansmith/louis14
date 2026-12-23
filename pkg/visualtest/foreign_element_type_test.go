@@ -106,7 +106,9 @@ func TestTypeSelectorsMatchForeignElements(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; an XHTML document gets it from the
 // context's default namespace, XMLDocumentParser::ParseDocumentFragment,
-// core/xml/parser/xml_document_parser.cc:541 and :562), and paint.
+// core/xml/parser/xml_document_parser.cc:541 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :562 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and paint.
 func TestSVGInnerHTMLPaints(t *testing.T) {
 	const rect = `<rect width="50" height="50" fill="green"/>`
 	// setInner is svg, closed, and a script setting the innerHTML of the

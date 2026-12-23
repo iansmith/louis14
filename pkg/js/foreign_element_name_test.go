@@ -68,3 +68,19 @@ document.getElementById("log").textContent = s.firstChild.tagName;`)
 		t.Errorf("tagName %q, want %q", got, "span")
 	}
 }
+
+// The shadow host names are matched by local name, whatever the namespace,
+// while a custom element is one of the HTML namespace
+// (html.Node.CanAttachShadowRoot).
+func TestAttachShadowOnForeignElements(t *testing.T) {
+	runShadowScript(t, `
+		for (const [namespace, name] of [["urn:x", "div"], ["urn:x", "a:span"], [null, "div"]]) {
+			var root = document.createElementNS(namespace, name).attachShadow({mode: "open"});
+			check(root.mode, "open", namespace + " " + name);
+		}
+		for (const [namespace, name] of [["urn:x", "video"], ["urn:x", "my-element"], [null, "my-element"]]) {
+			var element = document.createElementNS(namespace, name);
+			throws(() => element.attachShadow({mode: "open"}), "NotSupportedError", namespace + " " + name);
+		}
+	`)
+}
