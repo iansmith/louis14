@@ -439,10 +439,21 @@ func TestFirstLineGroupKeepsItsZOrderedContent(t *testing.T) {
 // TestZOrderListsPaintInTreeOrder — a layer, also one that moves with its
 // out-of-flow box, is filed by its z-index only where z-index applies, and
 // layers of equal z-index paint in tree order, sibling flex and grid items in
-// the order of the `order` property.
+// the order of the `order` property. A frame's document and a ::first-line
+// group are in no z-order list: they paint with the content they are in.
 func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 	box := func(style, content string) string {
 		return `<div style="width:80px;height:80px;` + style + `">` + content + `</div>`
+	}
+	atomic := func(style string) string {
+		return box("display:inline-block;vertical-align:top;"+style, "")
+	}
+	inline := func(contentStyle string) string {
+		return `<span style="position:relative">` + atomic(contentStyle) + `</span>`
+	}
+	frame := func(color string) string {
+		return `<iframe style="display:block;border:0;width:80px;height:80px" ` +
+			`srcdoc="<body style='margin:0;background:` + color + `'></body>"></iframe>`
 	}
 	for _, tc := range []struct {
 		name, html string
@@ -468,9 +479,25 @@ func TestZOrderListsPaintInTreeOrder(t *testing.T) {
 			box("display:grid", box("position:relative;order:1", "")))},
 		{"z-index on a grid item", box("display:grid", box("grid-area:1/1;opacity:.999;z-index:1;background:blue", "")+
 			box("grid-area:1/1;position:relative;background:red", ""))},
+		{"inline layer in a reordered flex item", box("display:flex", box("position:relative;flex:none;order:2;background:blue", inline(""))+
+			box("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
+		{"inline layers in reordered flex items", box("display:flex", box("flex:none;order:2", inline("background:blue"))+
+			box("flex:none;order:1;margin-right:-80px", inline("background:red")))},
+		{"content of inline layers in reordered flex items", box("display:flex", box("flex:none;order:2", inline("position:relative;background:blue"))+
+			box("flex:none;order:1;margin-right:-80px", inline("position:relative;background:red")))},
+		{"frame in a flex item", box("display:flex", box("position:relative;flex:none;background:red", frame("blue")))},
+		{"frame in a reordered flex item", box("display:flex", box("position:relative;flex:none;order:2;background:red", frame("blue"))+
+			box("position:relative;flex:none;order:1;margin-right:-80px;background:red", ""))},
+		{"first line of a flex item", box("display:flex", `<div class="first-line" style="position:relative;flex:none;width:80px;height:80px;background:red">`+
+			atomic("background:blue")+`</div>`)},
+		{"frame after a positioned box", box("position:relative;background:blue", "") + box("margin-top:-80px", frame("red"))},
+		{"frames in reordered flex items", `<div style="display:flex"><div>` + frame("blue") +
+			`</div><div style="order:-1;margin-right:-80px">` + frame("red") + `</div></div>`},
+		{"first line after a positioned box", box("position:relative;background:blue", "") +
+			`<div class="first-line" style="margin-top:-80px">` + atomic("background:red") + `</div>`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			page := `<!DOCTYPE html><html><body style="margin:0">` + tc.html + `</body></html>`
+			page := `<!DOCTYPE html><html><style>.first-line::first-line{opacity:.999}</style><body style="margin:0">` + tc.html + `</body></html>`
 			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, gutterTestBlue, "the blue box, on top"}})
 		})
 	}
