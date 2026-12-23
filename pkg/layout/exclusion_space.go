@@ -84,21 +84,29 @@ type ExclusionSpace struct {
 	// until its BFC block-offset is resolved. Stands in for the adjoining
 	// float types of Blink's ConstraintSpace (AdjoiningObjectTypes,
 	// constraint_space.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Only
-	// forChild sets it, isOffsetForced and isEstimate; spaces grown from
+	// forChild sets it, isOffsetForced and forcedShift; spaces grown from
 	// this one start without them.
 	numAdjoining int
 
 	// isOffsetForced: the block this space is passed to is where the margins
 	// collapsing through its block-start put it already, so neither it nor
 	// the floats in it move with them (Blink's ForcedBfcBlockOffset,
-	// constraint_space.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// constraint_space.h:672 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	isOffsetForced bool
+
+	// forcedShift is how far the forced offset is past the one that the
+	// margins before the block and its own block-start margin give, that is,
+	// what the margins inside it add. 0 unless isOffsetForced. No Blink
+	// analog: Blink passes the margins down. A stand-in that LOU-1328
+	// replaces.
+	forcedShift float64
 
 	// isEstimate: the layout this space is passed to may be repeated, so a
 	// block in it does not lay a cleared child out again: every level of
 	// nested cleared blocks would double the layouts of the next. It sets
-	// needsRelayout in the space it returns instead. No Blink analog: Blink
-	// passes the clearance offset down.
+	// needsRelayout in the space it returns instead. forChild sets it, and
+	// BlockLayoutAlgorithm in the empty space of a new formatting context. No
+	// Blink analog: Blink passes the clearance offset down.
 	isEstimate, needsRelayout bool
 
 	// hasBreakBeforeFloat records, per side, a float that needs to start
@@ -511,15 +519,19 @@ func (es *ExclusionSpace) firstAdjoining() int {
 }
 
 // forChild returns es for a child block that the exclusions at index
-// firstAdjoining and later adjoin.
-func (es *ExclusionSpace) forChild(firstAdjoining int, isOffsetForced, isEstimate bool) *ExclusionSpace {
+// firstAdjoining and later adjoin. forcedShift counts only if isOffsetForced.
+func (es *ExclusionSpace) forChild(firstAdjoining int, isOffsetForced bool, forcedShift float64, isEstimate bool) *ExclusionSpace {
 	n := es.count() - firstAdjoining
-	if es.numAdjoining == n && es.isOffsetForced == isOffsetForced && es.isEstimate == isEstimate && !es.needsRelayout {
+	if !isOffsetForced {
+		forcedShift = 0
+	}
+	if es.numAdjoining == n && es.isOffsetForced == isOffsetForced && es.forcedShift == forcedShift && es.isEstimate == isEstimate && !es.needsRelayout {
 		return es
 	}
 	newES := *es
 	newES.numAdjoining = n
 	newES.isOffsetForced = isOffsetForced
+	newES.forcedShift = forcedShift
 	newES.isEstimate = isEstimate
 	newES.needsRelayout = false
 	return &newES

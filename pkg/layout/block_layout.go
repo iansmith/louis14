@@ -1120,10 +1120,20 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				}
 				expectBfcBlockOffset(MarginStrut{})
 				unclearedCursor, unclearedStrut, wasFirstNonEmptyChild := blockCursor, prevMarginStrut, firstNonEmptyChild
-				bfcCursor := bfcBlockOrigin + blockCursor
+				// Where this block is without the margins collapsing through it.
+				// A forced offset has them in it already (Blink's
+				// BfcBlockOffset() before they resolve it,
+				// block_layout_algorithm.h:200-207, as FinishInflow uses it,
+				// block_layout_algorithm.cc:2443-2454 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				marginlessOrigin := bfcBlockOrigin
+				if isBfcBlockOffsetUnresolved() {
+					marginlessOrigin -= initialExclusionSpace.forcedShift
+				}
+				bfcCursor := marginlessOrigin + blockCursor
 				clearance := bla.containerBuilder.GetExclusionSpace().ClearanceOffset(clearType, layoutunit.MinValue, wdm)
 				// The start of this block's border box.
-				bfcBorderEdge := bfcBlockOrigin - geom.Border.BlockStart - geom.Padding.BlockStart
+				bfcBorderEdge := marginlessOrigin - geom.Border.BlockStart - geom.Padding.BlockStart
 				applyClearance = func(childStrut MarginStrut, isSelfCollapsing bool) {
 					blockCursor, prevMarginStrut, firstNonEmptyChild = unclearedCursor, unclearedStrut, wasFirstNonEmptyChild
 					margin := collapsedWithChild(childStrut).Resolve()
@@ -1292,16 +1302,21 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 			// feb46ee808abee961e9321277b70b55697d3f8ad, :3568-3571 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			//
-			// childOffsetIsForced and childIsEstimate: see ExclusionSpace.
+			// childOffsetIsForced, childForcedShift and childIsEstimate: see
+			// ExclusionSpace. A child adjoining this block's block-start is
+			// at this block's forced offset, with the margins up to its own
+			// border edge no longer inside it.
 			childOffsetIsForced := false
+			childForcedShift := 0.0
 			hasClearInFlow := !isChildNewFC && clearType != css.ClearNone
 			childIsEstimate := initialExclusionSpace.isEstimate || hasClearInFlow
 			exclusionSpaceForChild := func() *ExclusionSpace {
 				es := bla.containerBuilder.GetExclusionSpace()
 				if !isBfcBlockOffsetUnresolved() {
-					return es.forChild(es.count(), childOffsetIsForced, childIsEstimate)
+					return es.forChild(es.count(), childOffsetIsForced, childForcedShift, childIsEstimate)
 				}
-				return es.forChild(firstAdjoiningFloat, initialExclusionSpace.isOffsetForced, childIsEstimate)
+				return es.forChild(firstAdjoiningFloat, initialExclusionSpace.isOffsetForced,
+					initialExclusionSpace.forcedShift-propagatedTopMargin.Resolve(), childIsEstimate)
 			}
 			newChildSpaceBuilder := func(borderEdgeOff float64) *ConstraintSpaceBuilder {
 				b := NewConstraintSpaceBuilder(wdm, childWDM, isChildNewFC).
@@ -1586,10 +1601,25 @@ func (bla *BlockLayoutAlgorithm) Layout() *LayoutResult {
 				// (block_layout_algorithm.cc:2472-2489, :2535-2552,
 				// :3066-3081 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
 				// with this block's own BFC block-offset unresolved the
-				// floats wait for it.
-				if !isBfcBlockOffsetUnresolved() && !child.IsBlockInInline() {
+				// floats wait for it. No Blink analog for a forced offset: a
+				// cleared child is estimated at its clearance, which the
+				// margins inside it can undo; Blink's child has the forced
+				// offset from the start (:3492-3496).
+				if (!isBfcBlockOffsetUnresolved() || initialExclusionSpace.isOffsetForced) && !child.IsBlockInInline() {
 					resolvedEdge := borderEdgeAt(prevMarginStrut)
-					if resolved := bfcBlockOrigin + resolvedEdge; resolved != childBfcBlockOffset && hasFloatingDescendant(childResult.Fragment) {
+					resolved := bfcBlockOrigin + resolvedEdge
+					// Unless its offset was forced, the child moved its floats
+					// by its margins instead of placing them there (see
+					// expectBfcBlockOffset), also if it resolves where it was
+					// estimated to be.
+					movedFloats := !isBfcBlockOffsetUnresolved() && childResult.EndMarginStrut.Resolve() != 0
+					// Its floats all move alike if no earlier float reaches
+					// down to where they were tried, which negative margins
+					// can take above both offsets.
+					mayFitElsewhere := bla.space.HasBlockFragmentation || childResult.EndMarginStrut.NegativeMargin != 0 ||
+						min(resolved, childBfcBlockOffset) < bla.containerBuilder.GetExclusionSpace().ClearanceOffset(css.ClearBoth, layoutunit.MinValue, wdm).Float64()
+					if (resolved != childBfcBlockOffset || movedFloats) && mayFitElsewhere && hasFloatingDescendant(childResult.Fragment) {
+						childForcedShift = resolved - childBfcBlockOffset
 						childBfcBlockOffset = resolved
 						childOffsetIsForced = true
 						childResult = layoutElement(bla.ctx, child, newChildSpace(resolvedEdge))
