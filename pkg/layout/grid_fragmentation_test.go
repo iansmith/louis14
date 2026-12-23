@@ -1,0 +1,468 @@
+package layout
+
+import (
+	"fmt"
+	"slices"
+	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/html"
+)
+
+// Grid block fragmentation (LOU-1163). The expected geometry in this file is
+// worked by hand from GridLayoutAlgorithm::PlaceGridItemsForFragmentation
+// (core/layout/grid/grid_layout_algorithm.cc:1728-2351 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159; :1967-2600 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It was not read off a running
+// Chrome. Line numbers in the comments below are in that file at the Chrome
+// 159 commit, feb46ee808abee961e9321277b70b55697d3f8ad.
+
+// inColumns wraps inner in a multicol of n 100px-wide, 120px-high columns
+// with no gap that fills its columns one after the other.
+func inColumns(n int, inner string) string {
+	return fmt.Sprintf(`<div style="columns:%d; column-gap:0; column-fill:auto; width:%dpx; height:120px">%s</div>`,
+		n, n*100, inner)
+}
+
+// expectFragments lays src out in a body without margins and compares the
+// page rects of every fragment of each id in want.
+func expectFragments(t *testing.T, src string, want map[string][]fragRect) {
+	t.Helper()
+	got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0; font-size:0">`+src+`</body>`)
+	checkRectsFrom(t, got, want, "worked by hand from Blink")
+}
+
+// Rows that all fit in the first column: one fragment, the unfragmented
+// geometry.
+func TestGridFragmentation_RowsAllFit(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid; grid-template-rows:40px 40px">`+
+			`<div id=a></div><div id=b></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 80}},
+			"a": {{0, 0, 100, 40}},
+			"b": {{0, 40, 100, 40}},
+		})
+}
+
+// A grid outside any fragmentation context keeps its geometry.
+func TestGridFragmentation_NotFragmentedOutsideAFragmentationContext(t *testing.T) {
+	expectFragments(t,
+		`<div id=g style="display:grid; width:100px; grid-template-rows:100px 100px 100px">`+
+			`<div id=a></div><div id=b></div><div id=c></div></div>`,
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 300}},
+			"a": {{0, 0, 100, 100}},
+			"b": {{0, 100, 100, 100}},
+			"c": {{0, 200, 100, 100}},
+		})
+}
+
+// The third row starts at the fragmentainer's end: it is content for the next
+// fragment (has_subsequent_children, :1906-1919), and the grid breaks between
+// the rows.
+func TestGridFragmentation_BreakBetweenRows(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid; grid-template-rows:60px 60px 60px">`+
+			`<div id=a></div><div id=b></div><div id=c></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 60}},
+			"a": {{0, 0, 100, 60}},
+			"b": {{0, 60, 100, 60}},
+			"c": {{100, 0, 100, 60}},
+		})
+}
+
+// An item taller than the fragmentainer breaks inside its row; the row after
+// it follows the item's last fragment.
+func TestGridFragmentation_TallItemBreaksInsideRow(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid">`+
+			`<div id=a style="height:200px"></div><div id=b style="height:30px"></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 110}},
+			"a": {{0, 0, 100, 120}, {100, 0, 100, 80}},
+			"b": {{100, 80, 100, 30}},
+		})
+}
+
+// Two items share a row and only one of them breaks: the other has one
+// fragment and is not laid out again in the second fragment.
+func TestGridFragmentation_OnlyOneItemOfTheRowBreaks(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid; grid-template-columns:50px 50px">`+
+			`<div id=a style="height:200px"></div><div id=b style="height:50px"></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 80}},
+			"a": {{0, 0, 50, 120}, {100, 0, 50, 80}},
+			"b": {{50, 0, 50, 50}},
+		})
+}
+
+// A monolithic item that does not fit pushes its whole row to the next
+// fragmentainer (ShiftBreakpointIntoNextFragmentainer adds the distance to
+// row_offset_adjustments, :2097-2134): the breakable item next to it moves
+// too instead of breaking, and the grid grows by the space left behind.
+func TestGridFragmentation_MonolithicItemPushesItsRow(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid; grid-template-columns:50px 50px; grid-template-rows:80px 80px">`+
+			`<div id=a></div><div id=a2></div>`+
+			`<div id=b style="contain:size"></div><div id=c></div></div>`),
+		map[string][]fragRect{
+			"g":  {{0, 0, 100, 120}, {100, 0, 100, 80}},
+			"a":  {{0, 0, 50, 80}},
+			"a2": {{50, 0, 50, 80}},
+			"b":  {{100, 0, 50, 80}},
+			"c":  {{150, 0, 50, 80}},
+		})
+}
+
+// A forced break value on an item breaks between its row and the neighbor
+// (row_break_between: joined per row in PlaceGridItems, :1666-1678, read at
+// :1955-1962), and the grid hands the values at its edges on to its parent
+// (:229-232).
+func TestGridFragmentation_ForcedBreakBetweenRows(t *testing.T) {
+	want := map[string][]fragRect{
+		"g": {{0, 0, 100, 120}, {100, 0, 100, 60}},
+		"a": {{0, 0, 100, 30}},
+		"b": {{100, 0, 100, 30}},
+		"c": {{100, 30, 100, 30}},
+	}
+	t.Run("break-before on an item", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid; grid-template-rows:30px 30px 30px">`+
+				`<div id=a></div><div id=b style="break-before:column"></div><div id=c></div></div>`), want)
+	})
+	t.Run("break-after on an item", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid; grid-template-rows:30px 30px 30px">`+
+				`<div id=a style="break-after:column"></div><div id=b></div><div id=c></div></div>`), want)
+	})
+	t.Run("break-before on the first item moves the grid", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=p style="height:10px"></div>`+
+				`<div id=g style="display:grid; grid-template-rows:30px 30px">`+
+				`<div id=a style="break-before:column"></div><div id=b></div></div>`),
+			map[string][]fragRect{
+				"p": {{0, 0, 100, 10}},
+				"g": {{100, 0, 100, 60}},
+				"a": {{100, 0, 100, 30}},
+				"b": {{100, 30, 100, 30}},
+			})
+	})
+	t.Run("break-after on the last item moves what follows", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid; grid-template-rows:30px 30px">`+
+				`<div id=a></div><div id=b style="break-after:column"></div></div>`+
+				`<div id=n style="height:10px"></div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 60}},
+				"n": {{100, 0, 100, 10}},
+			})
+	})
+}
+
+// An item with break-inside: avoid that would break moves, with its row, to
+// the next fragmentainer: breaking before the row is more appealing.
+func TestGridFragmentation_BreakInsideAvoidItem(t *testing.T) {
+	t.Run("avoid", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid">`+
+				`<div id=a style="height:80px"></div>`+
+				`<div id=b style="height:80px; break-inside:avoid"></div></div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 80}},
+				"a": {{0, 0, 100, 80}},
+				"b": {{100, 0, 100, 80}},
+			})
+	})
+	t.Run("auto breaks inside", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid">`+
+				`<div id=a style="height:80px"></div>`+
+				`<div id=b style="height:80px"></div></div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 40}},
+				"a": {{0, 0, 100, 80}},
+				"b": {{0, 80, 100, 40}, {100, 0, 100, 40}},
+			})
+	})
+}
+
+// The block-start border and padding are in the first fragment only, the
+// block-end ones in the last only (box-decoration-break: slice).
+func TestGridFragmentation_BorderAndPadding(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid; border:5px solid; padding:5px; grid-template-rows:60px 60px 60px">`+
+			`<div id=a></div><div id=b></div><div id=c></div></div>`),
+		map[string][]fragRect{
+			// 10 + 60 + 60 + 60 + 10 = 200: 120 in the first column, 80 in
+			// the second (b's last 10, c's 60, 10 of block-end decoration).
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 80}},
+			"a": {{10, 10, 80, 60}},
+			"b": {{10, 70, 80, 50}, {110, 0, 80, 10}},
+			"c": {{110, 10, 80, 60}},
+		})
+}
+
+// A row gap that ends up at a fragmentainer boundary is suppressed: the next
+// row starts at the top of the next fragmentainer and the grid is shorter by
+// the part of the gap that did not fit.
+func TestGridFragmentation_RowGapAtBreak(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		gap, row int
+		want     map[string][]fragRect
+	}{
+		{"gap starts at the fragmentainer end", 20, 50, map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 50}},
+			"a": {{0, 0, 100, 50}},
+			"b": {{0, 70, 100, 50}},
+			"c": {{100, 0, 100, 50}},
+		}},
+		{"gap straddles the fragmentainer end", 20, 45, map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 45}},
+			"a": {{0, 0, 100, 45}},
+			"b": {{0, 65, 100, 45}},
+			"c": {{100, 0, 100, 45}},
+		}},
+		{"gap inside a fragmentainer is kept", 30, 50, map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 90}},
+			"a": {{0, 0, 100, 50}},
+			"b": {{0, 80, 100, 40}, {100, 0, 100, 10}},
+			"c": {{100, 40, 100, 50}},
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			expectFragments(t, inColumns(2, fmt.Sprintf(
+				`<div id=g style="display:grid; row-gap:%dpx; grid-template-rows:repeat(3, %dpx)">`+
+					`<div id=a></div><div id=b></div><div id=c></div></div>`, tc.gap, tc.row)), tc.want)
+		})
+	}
+}
+
+// Three fragments: the grid resumes twice, and the items that do not fit
+// break inside (breaking inside an auto-height block is as appealing as
+// breaking before its row).
+func TestGridFragmentation_ThreeColumns(t *testing.T) {
+	expectFragments(t, inColumns(3,
+		`<div id=g style="display:grid; grid-template-rows:100px 100px 100px">`+
+			`<div id=a></div><div id=b></div><div id=c></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 120}, {200, 0, 100, 60}},
+			"a": {{0, 0, 100, 100}},
+			"b": {{0, 100, 100, 20}, {100, 0, 100, 80}},
+			"c": {{100, 80, 100, 40}, {200, 0, 100, 60}},
+		})
+}
+
+// gridFragmentRects lists the children of a grid fragment as border-box rects
+// relative to the fragment's content box.
+func gridFragmentRects(result *LayoutResult) []fragRect {
+	var rects []fragRect
+	for _, ch := range result.Fragment.Children {
+		rects = append(rects, fragRect{ch.Offset.Left.Float64(), ch.Offset.Top.Float64(),
+			ch.Fragment.Size.WidthF64(), ch.Fragment.Size.HeightF64()})
+	}
+	return rects
+}
+
+// gridForDirectLayout builds a grid of three 100px rows with one empty item
+// in each, 100px wide.
+func gridForDirectLayout() (*LayoutInputNode, *css.Style) {
+	a, b, c := makeNode("div"), makeNode("div"), makeNode("div")
+	grid := makeNode("div", a, b, c)
+	gridStyle := makeStyle("display", "grid", "grid-template-columns", "100px", "grid-template-rows", "100px 100px 100px")
+	styles := map[*html.Node]*css.Style{grid: gridStyle}
+	for _, item := range []*html.Node{a, b, c} {
+		styles[item] = makeStyle("display", "block")
+	}
+	return buildTestTree(grid, styles), gridStyle
+}
+
+// layoutGridDirect runs the grid algorithm on grid in a 100px-wide space of
+// indefinite block size. With inColumn set the space is a 120px-high column
+// the grid starts at the top of, resuming from token when it is not nil.
+func layoutGridDirect(t *testing.T, grid *LayoutInputNode, inColumn bool, token *BlockBreakToken) *LayoutResult {
+	t.Helper()
+	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
+	b := NewConstraintSpaceBuilder(wdm, wdm, true).
+		SetAvailableSize(LogicalSize{InlineSize: 100, BlockSize: Indefinite}).
+		SetPercentageResolutionSize(LogicalSize{InlineSize: 100, BlockSize: Indefinite})
+	if inColumn {
+		b = b.SetHasBlockFragmentation(true).
+			SetShouldPropagateChildBreakValues(true).
+			SetFragmentainerBlockSize(120).
+			SetFragmentainerOffset(0).
+			SetIsAtFragmentainerStart(true).
+			SetBlockFragmentationType(FragmentColumn).
+			SetBreakToken(token)
+	}
+	result := NewGridLayoutAlgorithm(testContext(), grid, b.Build()).Layout()
+	if result == nil || result.Fragment == nil {
+		t.Fatal("grid layout returned no fragment")
+	}
+	return result
+}
+
+// noBreakToken is checkGridFragment's wantConsumed for a fragment that must
+// carry no break token.
+const noBreakToken = -1.0
+
+// checkGridFragment compares a grid fragment's children, its block size and
+// the block size its break token has consumed (noBreakToken: no token).
+func checkGridFragment(t *testing.T, name string, result *LayoutResult, wantChildren []fragRect, wantBlockSize, wantConsumed float64) {
+	t.Helper()
+	if got := gridFragmentRects(result); !slices.Equal(got, wantChildren) {
+		t.Errorf("%s children = %v, want %v", name, got, wantChildren)
+	}
+	if got := result.Fragment.Size.HeightF64(); got != wantBlockSize {
+		t.Errorf("%s block size = %v, want %v", name, got, wantBlockSize)
+	}
+	switch {
+	case wantConsumed == noBreakToken:
+		if result.BreakToken != nil {
+			t.Errorf("%s has a break token, want none", name)
+		}
+	case result.BreakToken == nil:
+		t.Fatalf("%s has no break token: the grid did not break", name)
+	default:
+		if got := result.BreakToken.ConsumedBlockSize.Float64(); got != wantConsumed {
+			t.Errorf("%s token consumed block size = %v, want %v", name, got, wantConsumed)
+		}
+	}
+}
+
+// A grid resumed from its break token takes its tracks and placement from the
+// token: it sizes nothing again (GridLayoutAlgorithm::LayoutInternal,
+// grid_layout_algorithm.cc:76-94 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// The test changes the row template after the first fragment; a resumed
+// fragment that sized its rows again would follow the new template.
+func TestGridFragmentation_ResumesFromTokenWithoutSizingTracksAgain(t *testing.T) {
+	grid, gridStyle := gridForDirectLayout()
+
+	first := layoutGridDirect(t, grid, true, nil)
+	checkGridFragment(t, "first fragment", first, []fragRect{{0, 0, 100, 100}, {0, 100, 100, 20}}, 120, 120)
+
+	gridStyle.Set("grid-template-rows", "10px 10px 10px")
+	// The new template does reach a layout that sizes the rows.
+	checkGridFragment(t, "grid laid out afresh with the new template", layoutGridDirect(t, grid, false, nil),
+		[]fragRect{{0, 0, 100, 10}, {0, 10, 100, 10}, {0, 20, 100, 10}}, 30, noBreakToken)
+
+	second := layoutGridDirect(t, grid, true, first.BreakToken)
+	checkGridFragment(t, "second fragment", second, []fragRect{{0, 0, 100, 80}, {0, 80, 100, 40}}, 120, 240)
+
+	third := layoutGridDirect(t, grid, true, second.BreakToken)
+	checkGridFragment(t, "third fragment", third, []fragRect{{0, 0, 100, 60}}, 60, noBreakToken)
+}
+
+// Without block fragmentation the grid produces one fragment and no token.
+func TestGridFragmentation_NoTokenOutsideFragmentation(t *testing.T) {
+	grid, _ := gridForDirectLayout()
+	checkGridFragment(t, "unfragmented grid", layoutGridDirect(t, grid, false, nil),
+		[]fragRect{{0, 0, 100, 100}, {0, 100, 100, 100}, {0, 200, 100, 100}}, 300, noBreakToken)
+}
+
+// An item that spans two rows breaks where the fragmentainer ends, whatever
+// happens to the rows it spans.
+func TestGridFragmentation_SpanningItemAcrossBreak(t *testing.T) {
+	t.Run("second row breaks inside", func(t *testing.T) {
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid; grid-template-columns:50px 50px; grid-template-rows:80px 80px">`+
+				`<div id=s style="grid-row:1 / span 2"></div><div id=a></div><div id=b></div></div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 40}},
+				"s": {{0, 0, 50, 120}, {100, 0, 50, 40}},
+				"a": {{50, 0, 50, 80}},
+				"b": {{50, 80, 50, 40}, {150, 0, 50, 40}},
+			})
+	})
+	t.Run("second row is pushed", func(t *testing.T) {
+		// The spanning item keeps the size of its area as the tracks were
+		// sized; pushing the second row does not stretch it
+		// (ShiftBreakpointIntoNextFragmentainer shifts the item offsets and
+		// row_offset_adjustments, not the row sets, :2124-2133).
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid; grid-template-columns:50px 50px; grid-template-rows:80px 80px">`+
+				`<div id=s style="grid-row:1 / span 2"></div><div id=a></div>`+
+				`<div id=b style="contain:size"></div></div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 80}},
+				"s": {{0, 0, 50, 120}, {100, 0, 50, 40}},
+				"a": {{50, 0, 50, 80}},
+				"b": {{150, 0, 50, 80}},
+			})
+	})
+}
+
+// A grid item that is itself a grid fragments like its parent.
+func TestGridFragmentation_NestedGrid(t *testing.T) {
+	expectFragments(t, inColumns(2,
+		`<div id=g style="display:grid">`+
+			`<div id=n style="display:grid; grid-template-rows:60px 60px 60px">`+
+			`<div id=a></div><div id=b></div><div id=c></div></div></div>`),
+		map[string][]fragRect{
+			"g": {{0, 0, 100, 120}, {100, 0, 100, 60}},
+			"n": {{0, 0, 100, 120}, {100, 0, 100, 60}},
+			"a": {{0, 0, 100, 60}},
+			"b": {{0, 60, 100, 60}},
+			"c": {{100, 0, 100, 60}},
+		})
+}
+
+// css-multicol/balance-grid-container reduced: the grid breaks between its
+// rows so the multicol can balance. Half of the 140px of rows is 70px; the
+// 80px monolithic item in the second row does not fit after the first row,
+// and its space shortage (20 + 80 - 70 = 30) stretches the columns to 100px,
+// where the first two rows fill the first column.
+func TestGridFragmentation_BalancedMulticol(t *testing.T) {
+	expectFragments(t,
+		`<div id=mc style="columns:2; column-gap:0; width:200px">`+
+			`<div id=g style="display:grid; grid-template-columns:50px 50px">`+
+			`<div id=a style="height:20px"></div><div id=a2 style="height:20px"></div>`+
+			`<div id=b style="height:20px"></div><div id=b2 style="height:80px; contain:size"></div>`+
+			`<div id=c style="height:40px"></div><div id=c2 style="height:40px"></div>`+
+			`</div></div>`,
+		map[string][]fragRect{
+			"mc": {{0, 0, 200, 100}},
+			"g":  {{0, 0, 100, 100}, {100, 0, 100, 40}},
+			"a":  {{0, 0, 50, 20}},
+			"a2": {{50, 0, 50, 20}},
+			"b":  {{0, 20, 50, 20}},
+			"b2": {{50, 20, 50, 80}},
+			"c":  {{100, 0, 50, 40}},
+			"c2": {{150, 0, 50, 40}},
+		})
+}
+
+// Baseline-aligned items in a row that meets the fragmentainer's end. An
+// empty block's baseline is synthesized from its block-end edge, so the 20px
+// item sits 30px below the 50px item's start.
+func TestGridFragmentation_BaselineAlignedRow(t *testing.T) {
+	const items = `<div id=a style="height:20px"></div><div id=b style="height:50px"></div>`
+	t.Run("unfragmented", func(t *testing.T) {
+		expectFragments(t,
+			`<div id=g style="display:grid; width:100px; grid-template-columns:50px 50px; align-items:baseline">`+
+				items+`</div>`,
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 50}},
+				"a": {{0, 30, 50, 20}},
+				"b": {{50, 0, 50, 50}},
+			})
+	})
+	t.Run("row moves to the next column", func(t *testing.T) {
+		// The row starts at 100. Its 20px item, shifted 30px to the shared
+		// baseline, starts at 130, past the fragmentainer's end at 120, so
+		// there is no room for it: the break goes before the row, and both
+		// items keep their alignment in the second column.
+		expectFragments(t, inColumns(2,
+			`<div id=g style="display:grid; grid-template-columns:50px 50px; align-items:baseline">`+
+				`<div id=f style="grid-column:1 / span 2; height:100px"></div>`+items+`</div>`),
+			map[string][]fragRect{
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 50}},
+				"f": {{0, 0, 100, 100}},
+				"a": {{100, 30, 50, 20}},
+				"b": {{150, 0, 50, 50}},
+			})
+	})
+}
