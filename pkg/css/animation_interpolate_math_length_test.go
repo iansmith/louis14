@@ -375,21 +375,20 @@ func TestKeyframeMathLength_InfiniteTerm(t *testing.T) {
 }
 
 // A blend writes the expression inside a calc(). A comparison louis14 cannot
-// read there converts to pixels, or is discrete where it has no pixels.
+// read there is discrete.
 func TestKeyframeMathLength_TextUnreadableInABlend(t *testing.T) {
 	base := viewportBase()
-	// Each is 100px at the 800px viewport; 80px a quarter of the way to 20px.
-	for _, from := range []string{"min(50%, 1e2px)", "min(5e1%, 100px)"} {
+	// Each is 100px in a 200px block, so 80px a quarter of the way to 20px.
+	for _, from := range []string{"min(50%, 1e2px)", "min(5e1%, 100px)", "min(50%, 1e1em)", "calc(min(50%, 1e2px))"} {
 		got := sampleKeyframes(t, "width", from, "20px", 0.25, base)
 		assertUsedLength(t, from, got, base, 200, 80)
 	}
-	// These record a limit of the text evaluator: once it reads them, they
-	// blend as Blink blends them and belong in the loop above.
-	for _, from := range []string{"min(50%, pi * 10px)", "calc(min(50%, 1e2px))"} {
-		for progress, want := range map[float64]string{0.25: from, 0.75: "20px"} {
-			if got := sampleKeyframes(t, "width", from, "20px", progress, base); got != want {
-				t.Errorf("%s @%v = %q, want %q", from, progress, got, want)
-			}
+	// This records a limit of the text evaluator: once it reads pi, the value
+	// blends as Blink blends it and belongs in the loop above.
+	const unread = "min(50%, pi * 10px)"
+	for progress, want := range map[float64]string{0.25: unread, 0.75: "20px"} {
+		if got := sampleKeyframes(t, "width", unread, "20px", progress, base); got != want {
+			t.Errorf("%s @%v = %q, want %q", unread, progress, got, want)
 		}
 	}
 }
