@@ -554,6 +554,10 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"ratio align-self stretch, min-content width", empty("aspect-ratio:4/1;align-self:stretch;width:min-content"), fragRect{0, 0, 400, 100}},
 		{"ratio justify-self start, min-height", empty("aspect-ratio:4/1;justify-self:start;min-height:150px"), fragRect{0, 0, 600, 150}},
 		{"ratio justify-self start, border and padding", empty("aspect-ratio:4/1;justify-self:start;box-sizing:border-box;border:5px solid;padding:10px"), fragRect{0, 0, 400, 100}},
+		// Percentage padding resolves against the containing block's inline size.
+		{"ratio justify-self start, percentage inline padding", empty("aspect-ratio:4/1;justify-self:start;padding:0 10%"), fragRect{0, 0, 440, 100}},
+		{"ratio justify-self start, percentage block padding", empty("aspect-ratio:4/1;justify-self:start;padding:5% 0"), fragRect{0, 0, 320, 100}},
+		{"fixed child of a percentage-padded box", `<div style="position:absolute;inset:0;padding:10%"><div id=a style="position:fixed;width:10px;height:10px"></div></div>`, fragRect{20, 20, 10, 10}},
 		{"vertical ratio align-self start", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start"), fragRect{0, 0, 200, 50}},
 		{"vertical ratio align-self start, max-width", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start;max-width:120px"), fragRect{0, 0, 120, 30}},
 	} {
