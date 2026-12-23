@@ -655,7 +655,13 @@ func matchesPseudoClass(node *html.Node, pc string, ctx matchContext) bool {
 	case pc == "disabled":
 		return isFormElement(node) && hasAttribute(node, "disabled")
 	case pc == "checked":
-		return isCheckableElement(node) && hasAttribute(node, "checked")
+		// SelectorChecker's kPseudoChecked (core/css/selector_checker.cc:
+		// 2838-2866 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2849-2877 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). <option>'s
+		// selectedness is not ported.
+		return node.ShouldAppearChecked() && !node.ShouldAppearIndeterminate()
+	case pc == "indeterminate":
+		return node.ShouldAppearIndeterminate()
 	case strings.HasPrefix(pc, "dir(") && strings.HasSuffix(pc, ")"):
 		// :dir(ltr) / :dir(rtl) matches if the element's directionality
 		// matches the argument. Per Selectors 4 §15, directionality follows
@@ -1699,14 +1705,6 @@ func isFormElement(node *html.Node) bool {
 		return true
 	}
 	return false
-}
-
-func isCheckableElement(node *html.Node) bool {
-	if node.TagName != "input" {
-		return false
-	}
-	inputType := html.InputTypeName(node)
-	return inputType == "checkbox" || inputType == "radio"
 }
 
 func hasAttribute(node *html.Node, name string) bool {

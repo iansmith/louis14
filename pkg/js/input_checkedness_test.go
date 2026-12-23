@@ -163,6 +163,13 @@ func TestRadioGroupsOnInsertionAndChange(t *testing.T) {
 		states("another form's", "k l", "11");
 		l.removeAttribute("form");
 		states("back to no form", "k l", "01");
+
+		// A radio in no group (detached, with no form) that script checks
+		// unchecks only the first checked one of its name.
+		var loose = document.createElement("div");
+		loose.innerHTML = '<input type="radio" name="z" checked><input type="radio" name="z" checked><input type="radio" name="z">';
+		loose.lastChild.checked = true;
+		check(Array.prototype.map.call(loose.children, function(r) { return r.checked ? "1" : "0"; }).join(""), "011", "no group");
 	`)
 }
 

@@ -130,6 +130,7 @@ func (ctx *domContext) insertNodesBefore(parent *html.Node, nodes []*html.Node, 
 	for _, n := range nodes {
 		ctx.removeNode(n)
 		parent.InsertBefore(n, ref)
+		n.AddSubtreeToRadioButtonGroups()
 		// No boundary point is after an appended child.
 		if ref != nil {
 			ctx.doc.NotifyNodeInserted(n)
@@ -299,6 +300,7 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 	for _, child := range children {
 		child.Parent = container
 		container.Children = append(container.Children, child)
+		child.AddSubtreeToRadioButtonGroups()
 		e.ctx.parseEventHandlerAttributes(child)
 	}
 	e.ctx.customElements.upgradeInserted(children)

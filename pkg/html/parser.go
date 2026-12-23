@@ -1523,6 +1523,11 @@ func (p *Parser) insertElement(node, parent *Node) {
 		node.SetNamespaceURI(namespace)
 	}
 	p.insertionTarget(parent).AddChild(node)
+	// A fragment's radio buttons join their groups when the caller inserts
+	// the fragment.
+	if !p.fragmentMode {
+		node.AddToRadioButtonGroup()
+	}
 }
 
 // insertionTarget is the node that takes what is inserted under parent: for

@@ -632,6 +632,20 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return vm.ToValue(e.node.Attributes["type"])
 		}
 		return vm.ToValue("")
+	case "checked", "defaultChecked", "indeterminate":
+		// HTMLInputElement's (core/html/forms/html_input_element.idl:36-37,
+		// :52 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		if !e.isHTMLElement("input") {
+			return nil
+		}
+		switch key {
+		case "checked":
+			return vm.ToValue(e.node.Checked())
+		case "defaultChecked":
+			_, has := e.node.GetAttribute("checked")
+			return vm.ToValue(has)
+		}
+		return vm.ToValue(e.node.Indeterminate())
 	case "value":
 		// HTMLInputElement.value / HTMLTextAreaElement.value IDL attribute.
 		// For <input>, returns the `value` content attribute (default ""
@@ -1249,17 +1263,28 @@ func (e *elementAccessor) Set(key string, val goja.Value) bool {
 		// 4883d11fef4a — invalid types reflect verbatim so the getter is the
 		// place that normalizes.
 		switch e.node.TagName {
-		case "input", "button", "select":
-			if e.node.Attributes == nil {
-				e.node.Attributes = make(map[string]string)
-			}
-			e.node.Attributes["type"] = val.String()
-			return true
-		case "source":
+		case "input", "button", "select", "source":
 			e.setAttribute("type", val.String())
 			return true
 		}
 		return false
+	case "checked", "defaultChecked", "indeterminate":
+		if !e.isHTMLElement("input") {
+			break // script's own, on any other node
+		}
+		switch on := val.ToBoolean(); key {
+		case "checked":
+			e.node.SetChecked(on)
+		case "indeterminate":
+			e.node.SetIndeterminate(on)
+		case "defaultChecked":
+			if on {
+				e.setAttribute("checked", "")
+			} else {
+				e.removeAttribute("checked")
+			}
+		}
+		return true
 	case "value":
 		// HTMLInputElement.value / HTMLTextAreaElement.value setter: reflects
 		// to the `value` content attribute for <input> (the DOM value and the
@@ -1406,6 +1431,8 @@ func (e *elementAccessor) interfaceMember(key string) (known, has bool) {
 			"script", "select", "source", "style", "textarea", "ul")
 	case "value":
 		return true, e.isHTMLElement("button", "data", "input", "li", "meter", "option", "output", "param", "progress", "select", "textarea")
+	case "checked", "defaultChecked", "indeterminate":
+		return true, e.isHTMLElement("input")
 	case "content":
 		// HTMLTemplateElement's fragment; HTMLMetaElement's is `[CEReactions,
 		// Reflect] attribute DOMString content` (core/html/
@@ -1472,8 +1499,9 @@ func (e *elementAccessor) setAttribute(name, value string) {
 	if e.node.Attributes == nil {
 		e.node.Attributes = make(map[string]string)
 	}
+	_, had := e.node.Attributes[name]
 	e.node.Attributes[name] = value
-	e.attributeChanged(name)
+	e.attributeChanged(name, !had)
 }
 
 // removeAttribute is blink::Element::removeAttribute
@@ -1485,10 +1513,11 @@ func (e *elementAccessor) removeAttribute(name string) {
 		return
 	}
 	delete(e.node.Attributes, name)
-	e.attributeChanged(name)
+	e.attributeChanged(name, false)
 }
 
-// attributeChanged reacts to a content attribute change: a <canvas>'s
+// attributeChanged reacts to a content attribute change, added saying that
+// the element did not have the attribute: a <canvas>'s
 // width / height resets it (canvasAttributeChanged); an <img>'s src, srcset
 // or sizes selects its image again and starts a new request
 // (HTMLImageElement::ParseAttribute, html_image_element.cc:337 @
@@ -1496,7 +1525,7 @@ func (e *elementAccessor) removeAttribute(name string) {
 // srcset, sizes, media or type does for the picture's images
 // (HTMLSourceElement::ParseAttribute, html_source_element.cc:180 →
 // HTMLPictureElement::SourceChanged, html_picture_element.cc:22).
-func (e *elementAccessor) attributeChanged(name string) {
+func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
 	case "img":
@@ -1515,6 +1544,15 @@ func (e *elementAccessor) attributeChanged(name string) {
 		}
 	case "canvas":
 		e.canvasAttributeChanged(name)
+	case "input":
+		switch name {
+		case "checked":
+			if added {
+				e.node.CheckedAttributeAdded()
+			}
+		case "name", "type", "form": // another radio button group
+			e.node.AddToRadioButtonGroup()
+		}
 	}
 }
 
@@ -1575,7 +1613,7 @@ func (e *elementAccessor) Keys() []string {
 	}
 	keys = append(keys, shadowMembers(e.node)...)
 	// The members Has reports for one interface only.
-	for _, key := range []string{"data", "src", "type", "value", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name"} {
+	for _, key := range []string{"data", "src", "type", "value", "checked", "defaultChecked", "indeterminate", "length", "splitText", "substringData", "appendData", "insertData", "deleteData", "replaceData", "content", "contentDocument", "contentWindow", "name"} {
 		if e.hasInterfaceMember(key) {
 			keys = append(keys, key)
 		}
