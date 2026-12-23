@@ -218,3 +218,36 @@ func TestIndeterminate(t *testing.T) {
 		check(matching("a b lone", ":indeterminate"), "001", "one of the group checked");
 	`)
 }
+
+// The parser's form element pointer gives a form owner that is no ancestor,
+// as in a table or after a misnested </div>. It lasts until script parts the
+// two or sets the form attribute.
+func TestRadioGroupsOfParserAssociatedForms(t *testing.T) {
+	runCheckednessScript(t, `
+		<table id="t">
+			<form><tr><td><input id="a" type="radio" name="n" checked></td></tr></form>
+			<form><tr><td><input id="b" type="radio" name="n" checked></td></tr></form>
+		</table>
+		<input id="x" type="radio" name="n">
+		<div><form></div><input id="c" type="radio" name="m" checked></form>
+		<input id="d" type="radio" name="m" checked>
+		<div><form id="f"></div><input id="e" type="radio" name="k" checked></form>
+		<input id="y" type="radio" name="k">
+	`, `
+		states("parsed", "a b c d", "1111");
+		// The table takes its forms and their radios with it.
+		document.body.appendChild($("t"));
+		$("x").checked = true;
+		states("table moved", "a b x", "111");
+		document.body.appendChild($("a"));
+		states("radio moved out", "a b x", "110");
+		$("c").setAttribute("form", "nope");
+		$("c").removeAttribute("form");
+		states("form attribute came and went", "c d", "10");
+		const f = $("f");
+		f.remove();
+		document.body.appendChild(f);
+		$("y").checked = true;
+		states("form moved alone", "e y", "01");
+	`)
+}

@@ -111,6 +111,15 @@ func (n *Node) inRadioButtonGroupScope() bool {
 	return n.isConnected() || n.formOwner() != nil
 }
 
+// FormAttributeChanged follows a change of an input's form attribute, which
+// ends the parser's say in its form owner (ListedElement::
+// FormAttributeChanged, core/html/forms/listed_element.cc:423 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (n *Node) FormAttributeChanged() {
+	n.parserForm = nil
+	n.AddToRadioButtonGroup()
+}
+
 // AddSubtreeToRadioButtonGroups is AddToRadioButtonGroup for n and the
 // elements under it, shadow trees included, after n is inserted
 // (HTMLInputElement::InsertedInto, :1880, :1940). Of the checked buttons of
@@ -175,17 +184,41 @@ func (n *Node) checkedInRestOfRadioGroup() iter.Seq[*Node] {
 	}
 }
 
+// partParserForms follows the detaching of n's subtree: an input and the form
+// the parser gave it lose the association when only one of them goes
+// (ListedElement::RemovedFrom and ::FormRemovedFromTree,
+// core/html/forms/listed_element.cc:212, :272 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (n *Node) partParserForms() {
+	var walk func(*Node)
+	walk = func(node *Node) {
+		if node.parserForm != nil && !n.IsShadowIncludingInclusiveAncestorOf(node.parserForm) {
+			node.parserForm = nil
+		}
+		for _, input := range node.parserInputs {
+			if !n.IsShadowIncludingInclusiveAncestorOf(input) {
+				input.parserForm = nil
+			}
+		}
+		node.ForEachShadowIncludingChild(walk)
+	}
+	walk(n)
+}
+
 // formOwner is the <form> n belongs to: for a connected element with a form
-// attribute the element of its tree with that id, if it is a form, else the
-// nearest ancestor form (ListedElement::ResetFormOwner,
-// core/html/forms/listed_element.cc:313, :378). The parser's form element
-// pointer, which can give a form that is not an ancestor, is not followed.
+// attribute the element of its tree with that id, if it is a form; else the
+// form the parser gave it; else the nearest ancestor form
+// (ListedElement::ResetFormOwner, core/html/forms/listed_element.cc:313,
+// :378).
 func (n *Node) formOwner() *Node {
 	if id, ok := n.Attributes["form"]; ok && n.isConnected() {
 		if form := n.TreeScope().GetElementByID(id); form.HasHTMLTagName("form") {
 			return form
 		}
 		return nil
+	}
+	if n.parserForm != nil {
+		return n.parserForm
 	}
 	for ancestor := n.Parent; ancestor != nil; ancestor = ancestor.Parent {
 		if ancestor.HasHTMLTagName("form") {

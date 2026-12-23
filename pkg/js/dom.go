@@ -1550,7 +1550,9 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 			if added {
 				e.node.CheckedAttributeAdded()
 			}
-		case "name", "type", "form": // another radio button group
+		case "form":
+			e.node.FormAttributeChanged()
+		case "name", "type": // another radio button group
 			e.node.AddToRadioButtonGroup()
 		}
 	}

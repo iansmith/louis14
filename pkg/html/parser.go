@@ -47,6 +47,11 @@ type Parser struct {
 	// core/html/html_template_element.cc:112-115 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	overrideInsertionTargets map[*Node]*Node
+	// formElement is the form element pointer
+	// (HTMLConstructionSite::form_): the form that takes the inputs parsed
+	// until its end tag, wherever the tree puts them. A fragment or an XML
+	// document has none.
+	formElement *Node
 
 	// xmlFragment is set for a fragment of an XML document, where a start
 	// tag's xmlns attribute gives its namespace.
@@ -351,6 +356,12 @@ func (p *Parser) Parse() (*Document, error) {
 			// Reset commentSeenInPre when leaving a <pre> element.
 			if token.TagName == "pre" {
 				p.commentSeenInPre = false
+			}
+			// A </form> resets the form element pointer
+			// (HTMLTreeBuilder::ProcessEndTagForInBody, html_tree_builder.cc:
+			// 2174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+			if token.TagName == "form" && !p.inTemplateContent() {
+				p.formElement = nil
 			}
 			// Pop stack until we find the matching tag
 			p.closeTag(token.TagName)
@@ -1522,11 +1533,36 @@ func (p *Parser) insertElement(node, parent *Node) {
 		}
 		node.SetNamespaceURI(namespace)
 	}
-	p.insertionTarget(parent).AddChild(node)
+	target := p.insertionTarget(parent)
+	p.associateWithFormElement(node, target)
+	target.AddChild(node)
 	// A fragment's radio buttons join their groups when the caller inserts
 	// the fragment.
 	if !p.fragmentMode {
 		node.AddToRadioButtonGroup()
+	}
+}
+
+// associateWithFormElement keeps the form element pointer and gives it the
+// input about to be inserted into target, if the two are then in one tree
+// (which template contents and a shadow root are not) and no form attribute
+// names an owner (HTMLConstructionSite::InsertHTMLFormElement and
+// CreateElement, html_construction_site.cc:970-985, :1455-1486 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (p *Parser) associateWithFormElement(node, target *Node) {
+	if p.fragmentMode || p.isXML {
+		return
+	}
+	switch {
+	case node.HasHTMLTagName("form"):
+		if p.formElement == nil && !p.inTemplateContent() {
+			p.formElement = node
+		}
+	case node.HasHTMLTagName("input") && p.formElement != nil:
+		if _, named := node.Attributes["form"]; !named && target.treeRoot() == p.formElement.treeRoot() {
+			node.parserForm = p.formElement
+			p.formElement.parserInputs = append(p.formElement.parserInputs, node)
+		}
 	}
 }
 
