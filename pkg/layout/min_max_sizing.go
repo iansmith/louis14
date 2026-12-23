@@ -900,44 +900,45 @@ func measureFlexMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constrai
 					childStyle, childWDM, childSpace,
 					childGeom, ctx, child)
 
-				if basisIsContent {
-					// Basis is content-derived: use the contributions directly.
-					childMin = minContrib + outerExtra
-					childMax = maxContrib + outerExtra
-				} else {
-					flexGrow := childStyle.GetFlexGrow()
-					flexShrink := childStyle.GetFlexShrink()
+				childMin = minContrib + outerExtra
+				childMax = maxContrib + outerExtra
 
+				// The conservative algorithm: an item with a definite basis
+				// that can't flex to reach its contribution contributes its
+				// hypothetical main size instead. A wrapping container takes
+				// the min-content contribution as it is, each item being on
+				// its own line there (the is_multi_line_ branch,
+				// flex/flex_layout_algorithm.cc:2860-2863 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				flexGrow := childStyle.GetFlexGrow()
+				flexShrink := childStyle.GetFlexShrink()
+				cantMove := func(size float64) bool {
+					return !basisIsContent &&
+						((flexGrow == 0 && flexBasis < size) || (flexShrink == 0 && flexBasis > size))
+				}
+				minIsHyp := !canWrap && cantMove(minContrib)
+				maxIsHyp := cantMove(maxContrib)
+				if minIsHyp || maxIsHyp {
 					// Hypothetical main size = flex base size clamped by
-					// min/max main, intrinsic keywords included.
+					// min/max main, intrinsic keywords included, and no less
+					// than the automatic minimum size: Blink's intrinsic pass
+					// takes it from ConstructAndAppendFlexItems, the layout
+					// algorithm's own (flex/flex_layout_algorithm.cc:806,
+					// :1040, :2850-2897 @
+					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 					clamped := MinMaxSizes{MinContent: flexBasis, MaxContent: flexBasis}
 					applyMinMaxInlineSizes(child, childWDM, childSpace, childGeom, &clamped, func() MinMaxSizes {
 						return keywordContentSizes(ctx, child, childSpace, false)
 					})
-					hyp := clamped.MaxContent
-
-					// Conservative algorithm: if the item can't flex to reach the
-					// contribution, use its hypothetical main size instead.
-					// Min-content contribution. A wrapping container takes
-					// it as it is, each item being on its own line there
-					// (the is_multi_line_ branch,
-					// flex/flex_layout_algorithm.cc:2860-2863 @
-					// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-					cantGrowMin := flexGrow == 0 && flexBasis < minContrib
-					cantShrinkMin := flexShrink == 0 && flexBasis > minContrib
-					if !canWrap && (cantGrowMin || cantShrinkMin) {
+					fla := NewFlexLayoutAlgorithm(ctx, node, space)
+					fla.childPercentageSize = childPct
+					hyp := max(clamped.MaxContent, fla.flexItemMinMain(child, childStyle, childWDM, childGeom, childSpace,
+						flexBasis, isRow, containerCrossContent, hasDefiniteCross, Indefinite, 0, false))
+					if minIsHyp {
 						childMin = hyp + outerExtra
-					} else {
-						childMin = minContrib + outerExtra
 					}
-
-					// Max-content contribution:
-					cantGrowMax := flexGrow == 0 && flexBasis < maxContrib
-					cantShrinkMax := flexShrink == 0 && flexBasis > maxContrib
-					if cantGrowMax || cantShrinkMax {
+					if maxIsHyp {
 						childMax = hyp + outerExtra
-					} else {
-						childMax = maxContrib + outerExtra
 					}
 				}
 			} else {
