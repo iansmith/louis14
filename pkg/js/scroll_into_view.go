@@ -752,9 +752,9 @@ func newCaretLocator(boxes map[*html.Node]*layout.Box, element *html.Node) *care
 	l.view = rootBox.LayoutNode.LayoutView()
 	forEachBox([]*layout.Box{rootBox}, func(box *layout.Box) {
 		switch {
-		case box.TextNode != nil:
-			if box.Text != "" {
-				l.texts[box.TextNode] = append(l.texts[box.TextNode], box)
+		case box.Text != "":
+			if node := textNodeOf(box); node != nil {
+				l.texts[node] = append(l.texts[node], box)
 			}
 		case box.LayoutNode != nil:
 			l.fragments[box.LayoutNode] = append(l.fragments[box.LayoutNode], box)
@@ -893,6 +893,12 @@ func (l *caretLocator) rootEditableElement(n *html.Node) *html.Node {
 
 func isBreak(n *html.Node) bool { return n.HasHTMLTagName("br") }
 
+// isPseudoElement reports whether n, which may be nil, is a pseudo-element: the
+// layout tree's are elements with its name.
+func isPseudoElement(n *html.Node) bool {
+	return n != nil && (n.IsPseudoElement() || strings.HasPrefix(n.TagName, "::"))
+}
+
 // isText reports whether n's layout object is a LayoutText, which a LayoutBR
 // is too.
 func isText(n *html.Node) bool { return n.Type == html.TextNode || isBreak(n) }
@@ -980,8 +986,9 @@ func (l *caretLocator) blockSize(n *html.Node) (size float64) {
 }
 
 // canContainRangeEndPoint mirrors Node::CanContainRangeEndPoint
-// (core/dom/node.h:594) and its overrides.
-func canContainRangeEndPoint(n *html.Node) bool {
+// (core/dom/node.h:594) and its overrides. The focused control stands for its
+// inner editor.
+func (l *caretLocator) canContainRangeEndPoint(n *html.Node) bool {
 	if n.Type != html.ElementNode {
 		return n.Type == html.TextNode
 	}
@@ -991,6 +998,10 @@ func canContainRangeEndPoint(n *html.Node) bool {
 	switch n.TagName {
 	case "br", "img", "input", "iframe", "frame", "embed", "progress", "meter":
 		return false
+	case "textarea", "select":
+		// HTMLFormControlElementWithState's
+		// (core/html/forms/html_form_control_element_with_state.h:39).
+		return !l.isUserSelectContain(n)
 	case "hr":
 		return len(n.Children) > 0
 	case "object":
@@ -1003,7 +1014,7 @@ func canContainRangeEndPoint(n *html.Node) bool {
 // (core/editing/editing_utilities.cc:1905): a position is only before or after
 // n.
 func (l *caretLocator) ignoresContent(n *html.Node) bool {
-	if !canContainRangeEndPoint(n) {
+	if !l.canContainRangeEndPoint(n) {
 		return true
 	}
 	parent := l.parent(n)
@@ -1012,8 +1023,8 @@ func (l *caretLocator) ignoresContent(n *html.Node) bool {
 
 // canHaveChildrenForEditing mirrors CanHaveChildrenForEditing
 // (core/editing/editing_utilities.h:163).
-func canHaveChildrenForEditing(n *html.Node) bool {
-	return n.Type != html.TextNode && canContainRangeEndPoint(n)
+func (l *caretLocator) canHaveChildrenForEditing(n *html.Node) bool {
+	return n.Type != html.TextNode && l.canContainRangeEndPoint(n)
 }
 
 // lastOffsetForEditing mirrors EditingAlgorithm::LastOffsetForEditing
@@ -1323,17 +1334,16 @@ func (l *caretLocator) hasRenderedDescendants(n *html.Node) bool {
 		rendered = true // its inner editor, or its button
 		return rendered
 	}
-	if l.rootEditableElement(n) == n && l.isLayoutBlockFlow(n) {
-		// A block that has a line even when it is empty (HasLineIfEmpty).
-		contexts := l.contextsOf(l.objects[n])
-		if len(contexts) == 1 && contexts[0].isWholeBlock && len(contexts[0].content) == 0 && !contexts[0].hasFloatsOrOutOfFlow {
-			return rendered
-		}
+	if l.hasLineIfEmpty(n) {
+		return false
 	}
 	var visit func(object *layout.LayoutInputNode) bool
 	visit = func(object *layout.LayoutInputNode) bool {
 		node := object.DOMNode
-		if node != nil && !object.IsAnonymous() && !node.IsPseudoElement() {
+		if isPseudoElement(node) {
+			return false
+		}
+		if node != nil && !object.IsAnonymous() {
 			switch {
 			case isText(node):
 				if l.hasNonCollapsedText(node) {
@@ -1353,6 +1363,21 @@ func (l *caretLocator) hasRenderedDescendants(n *html.Node) bool {
 	return rendered
 }
 
+// hasLineIfEmpty reports whether n is an editable block without content, which
+// has a line all the same: a height, that louis14's layout does not give it.
+// Mirrors LayoutBlock::HasLineIfEmpty (core/layout/layout_block.cc:361), and
+// what HasRenderedNonAnonymousDescendantsWithHeight takes for empty.
+func (l *caretLocator) hasLineIfEmpty(n *html.Node) bool {
+	if l.rootEditableElement(n) != n || !l.isLayoutBlockFlow(n) {
+		return false
+	}
+	contexts := l.contextsOf(l.objects[n])
+	if len(contexts) == 0 {
+		return len(l.objects[n].Children()) == 0
+	}
+	return len(contexts) == 1 && contexts[0].isWholeBlock && len(contexts[0].content) == 0 && !contexts[0].hasFloatsOrOutOfFlow
+}
+
 // endsAreVisuallyDistinct reports whether the places before and after n look
 // different from those at its start and end. Mirrors
 // EndsOfNodeAreVisuallyDistinctPositions (core/editing/visible_units.cc:561).
@@ -1363,7 +1388,7 @@ func (l *caretLocator) endsAreVisuallyDistinct(n *html.Node) bool {
 		return false
 	case !l.isAtomicInline(n):
 		return true
-	case n.HasHTMLTagName("table") || !canHaveChildrenForEditing(n):
+	case n.HasHTMLTagName("table") || !l.canHaveChildrenForEditing(n):
 		return false
 	}
 	box := l.fragments[object][0]
@@ -1565,7 +1590,7 @@ func (l *caretLocator) isCandidate(p position) bool {
 		return false
 	case !l.isLayoutBlock(node):
 		return l.isEditable(node) && l.atEditingBoundary(p)
-	case l.blockSize(node) == 0 && !isBodyElement(node):
+	case l.blockSize(node) == 0 && !isBodyElement(node) && !l.hasLineIfEmpty(node):
 		return false
 	case !l.hasRenderedDescendants(node):
 		return l.atFirstEditingPosition(p)
@@ -1828,7 +1853,11 @@ type inlineLeaf struct {
 	// generated is whether it is in a pseudo-element, which has no position.
 	generated bool
 	style     *css.Style
-	collapsed []bool // whether each byte of a text is
+	// text and offsets are what laidOutText returns for a text node. collapsed
+	// says of each byte of text whether it is collapsed.
+	text      string
+	offsets   []int
+	collapsed []bool
 }
 
 // inlineContextBuilder makes the inlineContexts of a block container from its
@@ -1849,7 +1878,7 @@ type inlineContextBuilder struct {
 // collect adds object and what is in it to the leaves.
 func (b *inlineContextBuilder) collect(object *layout.LayoutInputNode, generated bool) {
 	node := object.DOMNode
-	generated = generated || node != nil && node.IsPseudoElement()
+	generated = generated || isPseudoElement(node)
 	leaf := inlineLeaf{node: node, generated: generated, style: object.Style()}
 	switch {
 	case object.IsMarkerNode() || object.IsText() && !generated && b.l.objects[node] == nil:
@@ -1858,7 +1887,8 @@ func (b *inlineContextBuilder) collect(object *layout.LayoutInputNode, generated
 		leaf.kind = inlineBoundary
 	case object.IsText():
 		leaf.kind = inlineText
-		leaf.collapsed = make([]bool, len(node.Text))
+		leaf.text, leaf.offsets = laidOutText(node, leaf.style)
+		leaf.collapsed = make([]bool, len(leaf.text))
 	case node == nil:
 		return
 	case isBreak(node):
@@ -1926,7 +1956,7 @@ func (b *inlineContextBuilder) collapseWhiteSpace() {
 			last, afterSpace = nil, false
 		default:
 			for i := range leaf.collapsed {
-				char := leaf.node.Text[i]
+				char := leaf.text[i]
 				switch {
 				case char == '\n' && preservesBreaks(leaf.style):
 					endLine()
@@ -2031,9 +2061,9 @@ func (b *inlineContextBuilder) add(context *inlineContext, leaf inlineLeaf) {
 // addText adds the characters of leaf that are not collapsed, and an item for
 // each of its boxes and preserved line breaks.
 func (b *inlineContextBuilder) addText(context *inlineContext, leaf inlineLeaf) {
-	text := leaf.node.Text
-	offsets := make([]int, 0, len(text)+1)
-	var breaks []int // where in text
+	text := leaf.text
+	offsets := make([]int, 0, len(text)+1) // in the text content
+	var breaks []int                       // where in text
 	for i := range len(text) {
 		offsets = append(offsets, len(context.content))
 		switch {
@@ -2049,7 +2079,11 @@ func (b *inlineContextBuilder) addText(context *inlineContext, leaf inlineLeaf) 
 		}
 	}
 	offsets = append(offsets, len(context.content))
-	b.l.inlineNodes[leaf.node] = inlineNode{context, offsets}
+	node := inlineNode{context, make([]int, 0, len(leaf.offsets))}
+	for _, offset := range leaf.offsets {
+		node.offsets = append(node.offsets, offsets[offset])
+	}
+	b.l.inlineNodes[leaf.node] = node
 
 	addBreaks := func(end int) { // those before end
 		for len(breaks) > 0 && breaks[0] < end {
@@ -2058,7 +2092,7 @@ func (b *inlineContextBuilder) addText(context *inlineContext, leaf inlineLeaf) 
 			breaks = breaks[1:]
 		}
 	}
-	for _, mapped := range mapTextBoxes(b.l.texts[leaf.node], leaf.node) {
+	for _, mapped := range mapTextBoxes(b.l.texts[leaf.node], text) {
 		addBreaks(mapped.end())
 		for i, offset := range mapped.offsets {
 			mapped.offsets[i] = offsets[offset]
@@ -2198,7 +2232,7 @@ func (l *caretLocator) inlineAdjustedPosition(p position, upstream bool) (positi
 				return p, upstream
 			}
 		}
-		if !l.isLayoutBlockFlow(node) || !canHaveChildrenForEditing(node) || !l.hasRenderedDescendants(node) {
+		if !l.isLayoutBlockFlow(node) || !l.canHaveChildrenForEditing(node) || !l.hasRenderedDescendants(node) {
 			if l.isAtomicInline(node) {
 				return p, upstream
 			}
@@ -2664,12 +2698,18 @@ func (l *caretLocator) layoutObjectCaretRect(p position) geometry.RectF {
 	object := l.objects[node]
 	style := object.Style()
 	if isText(node) {
+		if box := enclosingBox(l.boxes, node); box != nil && node.Parent.IsSVGElement() {
+			// louis14 has no boxes in an <svg>, so the caret is at its start.
+			rect := borderBoxRect(box)
+			rect.Size.Width = caretWidth
+			return rect
+		}
 		return geometry.RectF{}
 	}
 	first := slices.IndexFunc(object.Children(), func(child *layout.LayoutInputNode) bool {
 		return !child.IsText() || l.objects[child.DOMNode] != nil
 	})
-	isEmpty := first < 0 || object.Children()[first].DOMNode != nil && object.Children()[first].DOMNode.IsPseudoElement()
+	isEmpty := first < 0 || isPseudoElement(object.Children()[first].DOMNode)
 	if isInlineObject(object) {
 		switch boxes := l.inlineBoxes[node]; {
 		case !isEmpty:
@@ -2803,8 +2843,8 @@ func selectionBounds(containers []*layout.Box, selection *html.Range) geometry.R
 	var nodes []*html.Node // the text nodes of texts, in order
 	texts := map[*html.Node][]*layout.Box{}
 	forEachBox(containers, func(box *layout.Box) {
-		switch node := box.TextNode; {
-		case box.Text != "" && node != nil:
+		switch node := textNodeOf(box); {
+		case node != nil:
 			if texts[node] == nil {
 				nodes = append(nodes, node)
 			}
@@ -2824,8 +2864,9 @@ func selectionBounds(containers []*layout.Box, selection *html.Range) geometry.R
 		if node == selection.EndContainer {
 			to = html.UTF16OffsetToByteOffset(node.Text, selection.EndOffset)
 		}
-		for _, text := range mapTextBoxes(texts[node], node) {
-			bounds = bounds.Union(visibleSelectionRect(text.box, text.selectionRect(from, to)))
+		text, offsets := laidOutText(node, texts[node][0].Style)
+		for _, mapped := range mapTextBoxes(texts[node], text) {
+			bounds = bounds.Union(visibleSelectionRect(mapped.box, mapped.selectionRect(offsets[from], offsets[to])))
 		}
 	}
 	return bounds
@@ -2855,11 +2896,36 @@ func visibleSelectionRect(box *layout.Box, rect geometry.RectF) geometry.RectF {
 	return geometry.NewRectF(left, top, math.Floor(right+0.5)-left, math.Floor(bottom+0.5)-top)
 }
 
+// textNodeOf is the text node that box shows, or nil when it is no text box or
+// shows generated text. Layout does not record it in ruby (TextNode); there it
+// is the first with the box's text in it, which can be the wrong one of two.
+func textNodeOf(box *layout.Box) *html.Node {
+	if box.Text == "" {
+		return nil
+	}
+	if box.TextNode != nil {
+		return box.TextNode
+	}
+	ruby := box.Node
+	for ruby != nil && !ruby.HasHTMLTagName("ruby") {
+		ruby = ruby.Parent
+	}
+	if ruby == nil {
+		return nil
+	}
+	for _, child := range box.Node.Children {
+		if child.Type == html.TextNode && strings.Contains(child.Text, box.Text) {
+			return child
+		}
+	}
+	return nil
+}
+
 // textBoxesOf returns the text boxes in containers, in order, that show text
 // of node, a text node or an element.
 func textBoxesOf(containers []*layout.Box, node *html.Node) (texts []*layout.Box) {
 	forEachBox(containers, func(box *layout.Box) {
-		if box.Text != "" && box.TextNode != nil && isLayoutDescendant(box.TextNode, node) {
+		if textNode := textNodeOf(box); textNode != nil && isLayoutDescendant(textNode, node) {
 			texts = append(texts, box)
 		}
 	})
@@ -2923,16 +2989,39 @@ func (t mappedTextBox) writingMode() layout.WritingMode {
 	return writingModeOf(t.box.Style)
 }
 
-// mapTextBoxes returns boxes, those that show node, a text node, with the
-// place of each in its text. Stands in for Blink's
+// laidOutText returns the text that layout takes for node, a text node with
+// style: the page's source where its white space is preserved, not Text, in
+// which the parser has made each run of white space one space. offsets has the
+// place in it of each byte of Text and of its end. Blink's text nodes keep the
+// source, so there both are one.
+func laidOutText(node *html.Node, style *css.Style) (text string, offsets []int) {
+	text = node.Text
+	if preservesBreaks(style) && node.RawText != "" {
+		text = node.RawText
+	}
+	isSource := text != node.Text
+	offsets = make([]int, 0, len(node.Text)+1)
+	at := 0
+	for i := range len(node.Text) {
+		offsets = append(offsets, at)
+		at = min(at+1, len(text))
+		if isSource && node.Text[i] == ' ' {
+			at = len(text) - len(strings.TrimLeft(text[at:], html.HTMLSpaces))
+		}
+	}
+	return text, append(offsets, len(text))
+}
+
+// mapTextBoxes returns boxes, those that show a text node, with the place of
+// each in its text, as laidOutText returns it. Stands in for Blink's
 // OffsetMapping (core/layout/inline/offset_mapping.h:118), which louis14 lacks, by
 // following the text along the boxes: layout leaves out of them collapsed
 // white space, line breaks and soft hyphens, and adds hyphens.
-func mapTextBoxes(boxes []*layout.Box, node *html.Node) []mappedTextBox {
+func mapTextBoxes(boxes []*layout.Box, nodeText string) []mappedTextBox {
 	texts := make([]mappedTextBox, 0, len(boxes))
 	offset := 0
 	for _, box := range boxes {
-		if len(texts) > 0 && offset == len(node.Text) {
+		if len(texts) > 0 && offset == len(nodeText) {
 			break // the part of a truncated text that is left, a second time
 		}
 		text := box.Text
@@ -2943,7 +3032,7 @@ func mapTextBoxes(boxes []*layout.Box, node *html.Node) []mappedTextBox {
 		offsets := make([]int, 0, len(text)+1)
 		for _, char := range text {
 			var start int
-			start, offset = findCharacter(node.Text, offset, char, keepsBreaks)
+			start, offset = findCharacter(nodeText, offset, char, keepsBreaks)
 			for range utf8.RuneLen(char) {
 				offsets = append(offsets, start)
 			}
@@ -2976,21 +3065,26 @@ func findCharacter(text string, offset int, char rune, preservesBreaks bool) (st
 }
 
 // advanceBefore is how much of the advance of text, a text box, is before the
-// byte offset, 0 to 1: that of the clusters before it. A right-to-left box
-// has no glyphs (Box.TextShapeResult), so there all characters count as
-// equally wide.
+// byte offset, 0 to 1: that of the clusters before it, each with the spacing
+// after it, which the box has none of at its end. A right-to-left box has no
+// glyphs (Box.TextShapeResult), so there all characters count as equally wide.
 func advanceBefore(text *layout.Box, offset int) float64 {
 	var before, total float64
 	if text.TextShapeResult != nil {
+		letterSpacing, wordSpacing := text.Style.GetLetterSpacing(), text.Style.GetWordSpacing()
 		for _, cluster := range text.TextShapeResult.Clusters() {
-			total += cluster.Advance
+			total += cluster.Advance + letterSpacing
+			if text.Text[cluster.Start] == ' ' {
+				total += wordSpacing
+			}
 			if cluster.End <= offset {
-				before += cluster.Advance
+				before = total
 			}
 		}
+		total -= letterSpacing
 	}
 	if total <= 0 {
 		return min(float64(offset)/float64(len(text.Text)), 1)
 	}
-	return before / total
+	return min(before/total, 1)
 }
