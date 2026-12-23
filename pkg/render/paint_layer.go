@@ -515,10 +515,10 @@ func buildLayerIndex(root *PaintLayer) layerIndex {
 		if l == nil || l.Box == nil {
 			return
 		}
-		// A fragment of an inline without a layer is no layer of its node. The
-		// text of an inline that has one may come before that layer, in the
-		// synthetic ::first-line group.
-		if l.Box.Node != nil && !isInlineWithoutLayer(l.Box) {
+		// A fragment of an inline is no layer of its node. The text of an inline
+		// that has one may come before that layer, in the synthetic ::first-line
+		// group.
+		if l.Box.Node != nil && !l.isInlineFragment() {
 			fragments := idx[l.Box.Node]
 			if len(fragments) == 0 || l.Box.LayoutNode != nil && fragments[0].inlinePaintGroup == nil {
 				idx[l.Box.Node] = append(fragments, l)
@@ -656,7 +656,7 @@ func ancestorStackingContext(node *html.Node, idx layerIndex, ancestorSCs ancest
 	if ok {
 		return found
 	}
-	if layers := idx[parent]; len(layers) > 0 && hasStackingContextLayer(layers[0].Box) {
+	if layers := idx[parent]; len(layers) > 0 && layers[0].Box.CreatesStackingContext() {
 		found.fragments = layers
 	} else {
 		found = ancestorStackingContext(parent, idx, ancestorSCs)
@@ -1723,7 +1723,7 @@ func moveOutsideMarkerToFront(children []*layout.Box) []*layout.Box {
 // (LayoutObject::FirstLineStyleWithoutFallback, core/layout/layout_object.cc:
 // 4856-4880 @ feb46ee808abee961e9321277b70b55697d3f8ad; :4320-4345 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it paints with the content of
-// parentLayer, the layer the first line is in.
+// the layer it is in, that of the inline it is nested in or else parentLayer.
 func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) *PaintLayer {
 	if g, ok := groups.layers[item]; ok {
 		return g
@@ -1748,7 +1748,7 @@ func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, pare
 	sc, backdropRoot := currentSC, currentBackdropRoot
 	if enclosing := groups.enclosing(item, container); enclosing != nil {
 		outer := ensureInlinePaintGroup(enclosing, container, parentLayer, currentSC, currentBackdropRoot, groups)
-		sc, backdropRoot = outer.inlineMembersSC, outer.inlineMembersBackdropRoot
+		parentLayer, sc, backdropRoot = outer, outer.inlineMembersSC, outer.inlineMembersBackdropRoot
 	}
 	g.inlineMembersSC = sc
 	if g.Box.CreatesStackingContext() {
@@ -1787,24 +1787,24 @@ func fragmentRect(b *layout.Box) geometry.PhysicalRect {
 	return geometry.PhysicalRectEnclosingRect(boxRectF(b))
 }
 
-// isInlineWithoutLayer reports whether box is a box fragment of a non-atomic
-// inline that has no paint layer (LayoutInline::LayerTypeRequired, core/layout/
-// layout_inline.cc:847-854 @ feb46ee808abee961e9321277b70b55697d3f8ad; :760-767
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It paints as content of the
-// layer it is in, whatever its style, which on a first line has the properties
-// of ::first-line too. The fragments of an inline list item count as such even
-// if the item has a layer: layout does not put them in the item's group, and
-// they paint as content of that layer.
-func isInlineWithoutLayer(box *layout.Box) bool {
-	// Not Box.IsOwnPaintGroupFragment: the box of the synthetic ::first-line
-	// group, which has a layer, has no node.
-	return box.LayoutNode == nil && layout.IsLayoutInline(box.Style, box.Node) &&
-		(box.PaintGroup == nil || box.PaintGroup.Node != box.Node)
+// isInlineFragment reports whether box is a box fragment or text of a
+// non-atomic inline. It paints as content of the layer it is in, whatever its
+// style, which on a first line has the properties of ::first-line too.
+func isInlineFragment(box *layout.Box) bool {
+	return box.LayoutNode == nil && layout.IsLayoutInline(box.Style, box.Node)
+}
+
+// isInlineFragment reports whether the layer is that of a fragment of an
+// inline. The layer of an inline that has one is that of its paint group.
+func (layer *PaintLayer) isInlineFragment() bool {
+	return layer.inlinePaintGroup == nil && isInlineFragment(layer.Box)
 }
 
 // needsGroupingLayer reports whether an inline with style s has a paint layer
 // whatever its position: the CreatesGroup and animation terms of
-// LayoutInline::LayerTypeRequired (see isInlineWithoutLayer).
+// LayoutInline::LayerTypeRequired (core/layout/layout_inline.cc:847-854 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :760-767 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func needsGroupingLayer(s *css.Style) bool {
 	return s.HasGroupingProperty(s.HasBoxReflect()) || s.ShouldCompositeForCurrentAnimations()
 }
@@ -1817,9 +1817,9 @@ func needsGroupingLayer(s *css.Style) bool {
 // layout.IsInlinePaintGroup false, so inline layout makes no paint group of
 // one; inlinePaintGroups does. With IsTransformableBox false for a
 // LayoutInlineListItem, one has a group like any other inline, and this
-// function, needsGroupingLayer, inlineBoxNode, the anonymous box functions
-// below and all of inlinePaintGroups but layers and the ::first-line part of
-// groupOf can go. addBlockInInline is then to cover every inline with a layer.
+// function, needsGroupingLayer, inlineBoxNode and all of inlinePaintGroups but
+// layers and the ::first-line part of groupOf can go. addBlockInInline is then
+// to cover every inline with a layer.
 func isInlineListItem(box *layout.Box) bool {
 	return box.LayoutNode == nil && !box.IsLineBox && box.Text == "" && box.Node != nil && box.Style.IsInlineBoxListItem()
 }
@@ -1834,39 +1834,112 @@ type inlinePaintGroups struct {
 
 // groupOf returns the paint group box is a member of, nil if there is none.
 // firstLine is the firstLineGroup of the line box that box is a child of.
-func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *layout.InlineItem) *layout.InlineItem {
+func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGroup) *layout.InlineItem {
 	if isInlineListItem(box) && g.listItems[box.Node] == nil && needsGroupingLayer(box.Style) {
 		g.addListItem(box)
 	}
 	group := box.PaintGroup
-	if group == nil && firstLine != nil && box.Text == "" && isInlineWithoutLayer(box) {
-		// Layout puts the content of the inline in that group, but not the
-		// inline's box fragment, which goes under it.
-		group = firstLine
-	}
-	if len(g.listItems) == 0 {
+	if firstLine == nil && len(g.listItems) == 0 {
 		return group
 	}
 	n := box.Node
 	if isAnonymousBoxInInline(box) {
 		n = anonymousBoxParent(box)
 	}
-	return g.innermost(n, group, box.Parent)
+	if firstLine != nil && group == firstLine.item {
+		group = firstLine.inlineAround(n)
+	}
+	group = g.innermost(n, group, box.Parent)
+	if firstLine != nil && firstLine.has(box, group) {
+		return firstLine.in(group)
+	}
+	return group
+}
+
+// firstLinePaintGroup is the synthetic paint group of a line with an opacity on
+// ::first-line. Layout puts text and atomic inlines straight in item, whatever
+// inlines they are in. Here the members in an inline with a layer make a group
+// of their own in that layer, which they paint in (LayoutObject::PaintingLayer,
+// core/layout/layout_object.cc:1333 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :1211 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Once flPaintGroup in layout's createLineBoxEx nests the groups and gets every
+// member, or there is no such group, this type and firstLineGroup can go.
+type firstLinePaintGroup struct {
+	item *layout.InlineItem
+	// inlines are the paint groups of the inlines on the line, by node.
+	inlines map[*html.Node]*layout.InlineItem
+	// parts are the parts of the group by the paint group they are in: item for
+	// nil, else one nested in one of inlines or in an inline list item's group.
+	parts map[*layout.InlineItem]*layout.InlineItem
 }
 
 // firstLineGroup returns the synthetic ::first-line paint group of box, nil if
-// box is no line box or has none. Once layout puts the box fragments of inlines
-// in it (flPaintGroup in createLineBoxEx), this function can go.
-func firstLineGroup(box *layout.Box) *layout.InlineItem {
+// box is no line box or has none.
+func firstLineGroup(box *layout.Box) *firstLinePaintGroup {
 	if !box.IsLineBox {
 		return nil
 	}
+	i := slices.IndexFunc(box.Children, func(c *layout.Box) bool {
+		return c.PaintGroup != nil && c.PaintGroup.Node == nil
+	})
+	if i < 0 {
+		return nil
+	}
+	item := box.Children[i].PaintGroup
+	f := &firstLinePaintGroup{
+		item:    item,
+		inlines: map[*html.Node]*layout.InlineItem{},
+		parts:   map[*layout.InlineItem]*layout.InlineItem{nil: item},
+	}
 	for _, c := range box.Children {
-		if c.PaintGroup != nil && c.PaintGroup.Node == nil {
-			return c.PaintGroup
+		for g := c.PaintGroup; g != nil && g.Node != nil && f.inlines[g.Node] == nil; g = g.EnclosingPaintGroup {
+			f.inlines[g.Node] = g
+		}
+	}
+	return f
+}
+
+// has reports whether box, a child of the line in the paint group inline, is a
+// member of the group: one layout put there, a box fragment of an inline whose
+// content is there, or content of a ruby. The box fragments of inline itself
+// are not. Neither is anything in an inline with an opacity, as in
+// flPaintGroup.
+func (f *firstLinePaintGroup) has(box *layout.Box, inline *layout.InlineItem) bool {
+	if box.PaintGroup == f.item {
+		return true
+	}
+	if inline != nil && box.Text == "" && box.Node == inline.Node {
+		return false
+	}
+	for g := box.PaintGroup; g != nil; g = g.EnclosingPaintGroup {
+		if g.Style.GetOpacity() < 1 {
+			return false
+		}
+	}
+	return true
+}
+
+// inlineAround returns the paint group of the innermost inline on the line that
+// has one and is n or around it, nil if there is none.
+func (f *firstLinePaintGroup) inlineAround(n *html.Node) *layout.InlineItem {
+	if len(f.inlines) == 0 {
+		return nil
+	}
+	for ; n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if group := f.inlines[n]; group != nil {
+			return group
 		}
 	}
 	return nil
+}
+
+// in returns the part of the group that is in the paint group inline.
+func (f *firstLinePaintGroup) in(inline *layout.InlineItem) *layout.InlineItem {
+	if f.parts[inline] == nil {
+		f.parts[inline] = &layout.InlineItem{Style: f.item.Style, EnclosingPaintGroup: inline}
+	}
+	return f.parts[inline]
 }
 
 // isAnonymousBoxInInline reports whether box is an anonymous box that is
@@ -1958,7 +2031,7 @@ func (g *inlinePaintGroups) innermost(n *html.Node, group *layout.InlineItem, co
 // paintsAsLayer reports whether the flow child c paints through paintLayer,
 // not in the phases of the layer it is in.
 func paintsAsLayer(c *PaintLayer) bool {
-	return isSelfPaintingFlowChild(c) && !isInlineWithoutLayer(c.Box)
+	return isSelfPaintingFlowChild(c) && !c.isInlineFragment()
 }
 
 // hasStackingContextLayer reports whether box is a stacking context of the
@@ -1967,7 +2040,7 @@ func paintsAsLayer(c *PaintLayer) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad; :651-658 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func hasStackingContextLayer(box *layout.Box) bool {
-	return !isInlineWithoutLayer(box) && box.CreatesStackingContext()
+	return !isInlineFragment(box) && box.CreatesStackingContext()
 }
 
 // isLayoutInline reports whether the layer is a non-atomic inline's
