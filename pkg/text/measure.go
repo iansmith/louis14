@@ -333,8 +333,8 @@ var bundledFaceCapabilities = func() (faces [4]fontselection.FontSelectionCapabi
 //
 // no Blink analog: for a family that is not @font-face Blink hands the
 // request to the platform font manager; louis14's bundled families are
-// files, each with these four faces (Noto Sans CJK with the two upright
-// ones: notoSansCJKPath).
+// files, each with these four faces (a Noto family with the upright ones:
+// notoPath).
 func bundledFaceFor(request fontselection.FontSelectionRequest) (bold, italic bool) {
 	face := fontselection.BestMatch(request, bundledFaceCapabilities[:])
 	return face&1 != 0, face&2 != 0
@@ -482,6 +482,24 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 		// The Simplified Chinese faces are bundled, which have the
 		// characters of the others.
 		return notoSansCJKPath(dir, bold)
+	// A family for each script: those fontconfig finds for the script on the
+	// wpt.fyi runners, which have fonts-noto (see fallbackFonts).
+	case "noto kufi arabic":
+		return notoPath(dir, "KufiArabic", ".ttf", bold)
+	case "noto sans devanagari":
+		return notoPath(dir, "SansDevanagari", ".ttf", bold)
+	case "noto serif tibetan":
+		return notoPath(dir, "SerifTibetan", ".ttf", bold)
+	case "noto sans thai":
+		return notoPath(dir, "SansThai", ".ttf", bold)
+	case "noto sans lao":
+		return notoPath(dir, "SansLao", ".ttf", bold)
+	case "noto sans khmer":
+		return notoPath(dir, "SansKhmer", ".ttf", bold)
+	case "noto sans myanmar":
+		return notoPath(dir, "SansMyanmar", ".ttf", bold)
+	case "noto sans tai le":
+		return notoPath(dir, "SansTaiLe", ".ttf", false) // it has no bold face
 	case "courier", "courier new", "liberation mono", "monospace":
 		return atkinsonMonoPath(dir, bold, italic)
 	}
@@ -500,14 +518,21 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 	return ""
 }
 
-// notoSansCJKPath names a Noto Sans CJK face file. The family has no
-// italic face: an italic request takes the upright face of its weight, as
-// fontconfig's match does, and that face is drawn slanted (SyntheticItalic).
+// notoSansCJKPath names a Noto Sans CJK face file.
 func notoSansCJKPath(dir string, bold bool) string {
+	return notoPath(dir, "SansCJKsc", ".otf", bold)
+}
+
+// notoPath names a face file of the Noto family whose files are called name
+// after "Noto". The families have no italic face: an italic request takes the
+// upright face of its weight, as fontconfig's match does, and that face is
+// drawn slanted (SyntheticItalic).
+func notoPath(dir, name, extension string, bold bool) string {
+	variant := "Regular"
 	if bold {
-		return filepath.Join(dir, "NotoSansCJKsc-Bold.otf")
+		variant = "Bold"
 	}
-	return filepath.Join(dir, "NotoSansCJKsc-Regular.otf")
+	return filepath.Join(dir, "Noto"+name+"-"+variant+extension)
 }
 
 func latinModernRomanPath(dir string, bold, italic bool) string {
