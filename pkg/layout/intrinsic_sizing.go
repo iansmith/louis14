@@ -119,7 +119,7 @@ func hasToggleThemePart(node *html.Node, style *css.Style) bool {
 		return false
 	}
 	for _, property := range []string{"appearance", "-webkit-appearance"} {
-		if v, _ := style.Get(property); v == "none" {
+		if v, _ := style.Get(property); strings.EqualFold(v, "none") {
 			return false
 		}
 	}
