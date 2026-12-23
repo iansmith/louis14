@@ -215,13 +215,13 @@ func TestKeyframeMathLength_ZeroStaysAPercentage(t *testing.T) {
 // (size_interpolation_functions.cc:184), border-image length box
 // (css_border_image_length_box_interpolation_type.cc:403), intrinsic length
 // (css_intrinsic_length_interpolation_type.cc:219) and grid track list
-// (interpolable_grid_length.cc:79) types, and border-spacing, which louis14
-// stores as one value. Blink interpolates grid-auto-* discretely; louis14
-// blends them.
+// (interpolable_grid_length.cc:79) types, and the border-spacing and
+// border-radius shorthands, which louis14 stores as one value. Blink
+// interpolates grid-auto-* discretely; louis14 blends them.
 func TestKeyframeMathLength_OvershootStaysNonNegative(t *testing.T) {
 	for _, prop := range []string{
 		"background-size", "border-image-outset", "border-image-width",
-		"border-spacing", "column-rule-width", "row-rule-width", "stroke-dasharray",
+		"border-spacing", "border-radius", "column-rule-width", "row-rule-width", "stroke-dasharray",
 		"contain-intrinsic-width", "contain-intrinsic-height",
 		"contain-intrinsic-inline-size", "contain-intrinsic-block-size",
 		"grid-template-columns", "grid-template-rows",
