@@ -114,6 +114,30 @@ type subLinePlacement struct {
 	// (LogicalLineBuilder::PlaceRubyColumn, inline/logical_line_builder.cc:
 	// 598-616 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	isBaseLine bool
+	// rubyTextOuterGroup is the paint group around the ruby-text box whose
+	// annotation the line is, or is in; nil outside ruby text (paintGroup).
+	rubyTextOuterGroup *InlineItem
+}
+
+// paintGroup is the paint group of a sub-line's fragment whose item is in the
+// group g. A group around a ruby-text box is not its contents':
+// blink::LayoutObject::PaintingLayer goes from ruby-text to its containing
+// block, not to its parent, as "physical fragments and fragment items for
+// ruby-text boxes are not managed by inline parents" (core/layout/
+// layout_object.cc:1218-1222 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :1340-1344, ContainingBox, @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// Content with no layer of its own is therefore in no group of the ruby or of
+// the inline boxes around it. A group inside the box keeps its
+// EnclosingPaintGroup: its layer still nests in the outer ones.
+//
+// placeAtomicInline does not ask: an atomic inline with a layer of its own, or
+// holding one, stays in the outer groups. One with neither stays in them too,
+// where Chrome paints it outside them (not modeled).
+func (p subLinePlacement) paintGroup(g *InlineItem) *InlineItem {
+	if g == p.rubyTextOuterGroup {
+		return nil
+	}
+	return g
 }
 
 // emitRubyColumnFragments emits the fragments of a ruby column: its base
@@ -199,6 +223,11 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 		// logical_line_builder.cc:643-649, :667-668 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), never on a line edge.
 		lineLeft, _, expansion := ApplyRubyAlign(column.InlineSize, false, false, anno, c.textContent)
+		// The line's first item is the ruby-text box's open tag.
+		var outerGroup *InlineItem
+		if len(anno.Results) > 0 {
+			outerGroup = anno.Results[0].Item.EnclosingPaintGroup
+		}
 		// The ruby line's baseline is annotationAscent below its block top
 		// (the ruby line's metrics, RubyLine::UpdateMetrics,
 		// ruby_utils.cc:1385-1404 @
@@ -220,8 +249,9 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 		subLineEmitter{
 			rubyColumnEmitter: c,
 			subLinePlacement: subLinePlacement{
-				blockBaseline:  annotationBlockTop + math.Round(annotationAscent),
-				atomicBaseline: annotationBlockTop + annotationAscent,
+				blockBaseline:      annotationBlockTop + math.Round(annotationAscent),
+				atomicBaseline:     annotationBlockTop + annotationAscent,
+				rubyTextOuterGroup: outerGroup,
 			},
 			justifyExpansion: expansion,
 			relativeOffset:   firstItemRelativeOffset,
@@ -234,12 +264,15 @@ func (c rubyColumnEmitter) emitRubyColumnFragments(
 // ruby sub-line so its matching close tag can emit a box fragment spanning the
 // content between them.
 type openSubLineBox struct {
-	node        *html.Node
+	// item is the box's open tag.
+	item        *InlineItem
 	style       *css.Style
 	startInline float64
 	// outerRelativeOffset is the emitter's relativeOffset outside the box,
 	// restored at its close tag.
 	outerRelativeOffset LogicalOffset
+	// lineIndex is where in the line box the box's content starts.
+	lineIndex int
 }
 
 // subLineEmitter carries the context for emitting the fragments of one ruby
@@ -285,13 +318,14 @@ func (e subLineEmitter) relativeOffsetIn(style *css.Style) LogicalOffset {
 	return e.relativeOffset.Add(ComputeRelativeOffsetForInline(e.wdm, e.atomicInlines.relativeAvailableSize, style))
 }
 
-// add adds a fragment to the line box. Base text carries its item so the
-// line truncator sees it; annotation text does not (inline boxes pass nil).
-func (e subLineEmitter) add(frag *PhysicalFragment, offset LogicalOffset, item *InlineItem, inlineSize float64) {
-	if !e.isBaseLine {
-		item = nil
+// lineItem is the InlineItem the line box's item for item carries: base
+// content has it, so that the line truncator sees it; annotation content does
+// not.
+func (p subLinePlacement) lineItem(item *InlineItem) *InlineItem {
+	if !p.isBaseLine {
+		return nil
 	}
-	e.lineBox.AddChild(LogicalLineItem{Fragment: frag, InlineItem: item, Offset: offset, RelativeOffset: e.relativeOffset, InlineSize: inlineSize})
+	return item
 }
 
 // emitSubLineTextFragments walks a sub-LineInfo's Results and emits a
@@ -301,8 +335,7 @@ func (e subLineEmitter) add(frag *PhysicalFragment, offset LogicalOffset, item *
 //
 // This is a slimmed-down version of the createLineBoxEx text path: no
 // vertical-align stack, no first-letter / first-line styling, no decorating-box
-// metadata. Inline box fragments carry geometry only — backgrounds/borders are
-// not painted here yet (the remaining half of the former Phase 5 TODO).
+// metadata. Inline box fragments carry no BoxData, so no border or padding.
 // Atomic inlines are placed by placeAtomicInline.
 //
 // e.relativeOffset is the relative offset the sub-line starts with, that of
@@ -337,8 +370,9 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 			// its own margin.
 			style := r.EffectiveStyle()
 			boxStack = append(boxStack, openSubLineBox{
-				node: r.Item.Node, style: style, startInline: inlinePos + r.Margins.InlineStart,
+				item: r.Item, style: style, startInline: inlinePos + r.Margins.InlineStart,
 				outerRelativeOffset: e.relativeOffset,
+				lineIndex:           len(*e.lineBox),
 			})
 			e.relativeOffset = e.relativeOffsetIn(style)
 			inlinePos += r.InlineSize
@@ -423,13 +457,9 @@ func (e subLineEmitter) placeAtomicInline(r *InlineItemResult, inlinePos float64
 		relativeOffset := e.relativeOffsetIn(r.Item.Style)
 		r.LayoutResult.Fragment.PaintGroup = r.Item.EnclosingPaintGroup
 		offset := LogicalOffset{InlineOffset: inlinePos, BlockOffset: blockPos}
-		item := r.Item
-		if !e.isBaseLine {
-			item = nil // see add
-		}
 		e.lineBox.AddChild(LogicalLineItem{
 			Fragment:       r.LayoutResult.Fragment,
-			InlineItem:     item,
+			InlineItem:     e.lineItem(r.Item),
 			LayoutResult:   r.LayoutResult,
 			Offset:         offset,
 			RelativeOffset: relativeOffset,
@@ -478,12 +508,13 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHe
 	// Those of the whole item, whichever part content is.
 	annotationMetrics := textEmphasisAnnotationMetrics(style, e.wdm, e.fonts, e.textContent[r.TextStart:r.TextEnd], e.emphasisColumn)
 	for _, segment := range segmentFontOrientation(content, size, style, e.wdm, r.Item.BidiLevel, e.fonts) {
-		e.add(&PhysicalFragment{
+		e.lineBox.AddChild(LogicalLineItem{Fragment: &PhysicalFragment{
 			Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 				InlineSize: segment.size,
 				BlockSize:  textHeight,
 			}, e.wdm.WM)),
 			Type:              FragmentText,
+			PaintGroup:        e.paintGroup(r.Item.EnclosingPaintGroup),
 			TextContent:       segment.text,
 			TextShapeResult:   textShapeResult(segment.text, segment.style, r.Item.BidiLevel, e.fonts),
 			BidiLevel:         r.Item.BidiLevel,
@@ -491,7 +522,7 @@ func (e subLineEmitter) addText(r InlineItemResult, content string, size, textHe
 			Style:             segment.style,
 			WritingDirection:  e.wdm,
 			AnnotationMetrics: annotationMetrics,
-		}, LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, r.Item, segment.size)
+		}, InlineItem: e.lineItem(r.Item), Offset: LogicalOffset{InlineOffset: offset.InlineOffset + segment.offset, BlockOffset: offset.BlockOffset}, RelativeOffset: e.relativeOffset, InlineSize: segment.size})
 	}
 }
 
@@ -552,41 +583,56 @@ func (e subLineEmitter) emitJustifiedText(r InlineItemResult, content string, in
 	return inlinePos + r.InlineSize + expanded
 }
 
-// emitInlineBox pops the innermost open box and, if it paints or establishes a
-// containing block, emits its box fragment — the rect
-// ComputeInlineContainerGeometry resolves an OOF descendant against
-// (LOU-311/LOU-312). Returns the updated stack. BoxData is omitted: these
-// sub-line boxes carry geometry only, no painted background/border yet.
+// emitInlineBox pops the innermost open box and, if inlineBoxPaintsOrContains,
+// emits its box fragment before the box's content: what paints its background,
+// and the rect ComputeInlineContainerGeometry resolves an OOF descendant
+// against (LOU-311/LOU-312). Returns the updated stack. BoxData is omitted, so
+// the box has no border or padding.
 func (e subLineEmitter) emitInlineBox(boxStack []openSubLineBox, inlinePos float64) []openSubLineBox {
 	if len(boxStack) == 0 {
 		return boxStack
 	}
 	ob := boxStack[len(boxStack)-1]
 	boxStack = boxStack[:len(boxStack)-1]
-	if ob.node == nil || ob.style == nil {
+	node := ob.item.Node
+	if node == nil || ob.style == nil {
 		return boxStack
 	}
-	// Gate like the normal inline path (createLineBoxEx): only inlines that
-	// paint or establish a containing block need a fragment.
-	if !hasVisibleInlinePaint(ob.style) && !inlineEstablishesContainingBlock(ob.style) {
+	// Gate like the normal inline path (createLineBoxEx).
+	if !inlineBoxPaintsOrContains(ob.style, node) {
 		return boxStack
+	}
+	// A self-painting box is in its own paint group, as on any line
+	// (createLineBoxEx's span backgrounds).
+	paintGroup := e.paintGroup(ob.item.EnclosingPaintGroup)
+	selfPainting := IsInlinePaintGroup(ob.item.Style, node)
+	if selfPainting {
+		paintGroup = ob.item
 	}
 	// Vertical model from createLineBoxEx (spanContentBlock): fill the line band
 	// when the font is shorter than the line, else a font box on the baseline.
+	// A self-painting box is always its font box, as every inline box is in
+	// Blink (InlineLayoutStateStack::AddBoxFragmentPlaceholder, core/layout/
+	// inline/inline_box_state.cc:503-544 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the band reaches into the
+	// annotation lines, which its layer would paint over.
 	_, boxAscent, boxTextHeight := textFragmentMetrics(ob.style, e.fonts, e.wdm, e.centralBaseline)
 	boxTop, boxBlockSize := e.blockBaseline-boxAscent, boxTextHeight
-	if e.boxBandHeight > 0 && boxTextHeight < e.boxBandHeight {
+	if !selfPainting && e.boxBandHeight > 0 && boxTextHeight < e.boxBandHeight {
 		boxTop, boxBlockSize = e.boxBandTop, e.boxBandHeight
 	}
-	e.add(&PhysicalFragment{
+	// The box goes before its content, which was added first: it paints
+	// under the content when both are in the box's own layer.
+	e.lineBox.InsertChild(ob.lineIndex, LogicalLineItem{Fragment: &PhysicalFragment{
 		Size: oldSizeToGeom(ToPhysicalSize(LogicalSize{
 			InlineSize: inlinePos - ob.startInline,
 			BlockSize:  boxBlockSize,
 		}, e.wdm.WM)),
 		Type:             FragmentBox,
-		Node:             ob.node,
+		PaintGroup:       paintGroup,
+		Node:             node,
 		Style:            ob.style,
 		WritingDirection: e.wdm,
-	}, LogicalOffset{InlineOffset: ob.startInline, BlockOffset: boxTop}, nil, inlinePos-ob.startInline)
+	}, Offset: LogicalOffset{InlineOffset: ob.startInline, BlockOffset: boxTop}, RelativeOffset: e.relativeOffset, InlineSize: inlinePos - ob.startInline})
 	return boxStack
 }
