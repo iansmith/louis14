@@ -20,7 +20,9 @@ import (
 // table/table_layout_algorithm_types.cc:39-53; border-spacing,
 // ComputedStyle::TableBorderSpacing (core/style/computed_style.h:2105-2111);
 // insets, ResolveInset (relative_utils.cc:29-37) and ComputeOutOfFlowInsets
-// (absolute_utils.cc:469-473).
+// (absolute_utils.cc:469-473); number line-heights,
+// ComputedStyle::ComputedLineHeightAsFixed (core/style/computed_style.cc:
+// 2451-2452).
 
 // itemBoxes lays src out in an 800x600 viewport with no body margin and
 // returns the boxes #a0, #a1, ... that items made.
@@ -94,6 +96,9 @@ func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
 		{"table row heights", true, tableColumn + tables(3, "flex:none", `<tr style="height:10.14px"><td style="padding:0;width:10px"></td></tr>`) + `</div>`},
 		{"inline insets", false, `<div style="position:relative;width:87.64px;height:50px"><div style="position:absolute;left:10.49px;right:10.49px">` + items(2, "float:left;width:33.33px;height:10px") + `</div></div>`},
 		{"block insets", true, `<div style="position:relative;width:100px;height:121.39px"><div style="position:absolute;top:10.7px;bottom:10.7px;display:flex;flex-direction:column;flex-wrap:wrap">` + items(3, "flex:none;width:10px;height:33.33px") + `</div></div>`},
+		// Two number line-heights of 1228/64 fit 38.4px's 2457/64.
+		{"number line-height flex column", true, `<div style="` + column + `height:38.4px;font-size:16px">` + items(2, "width:10px;line-height:1.2", "x") + `</div>`},
+		{"number line-height multicol", true, `<div style="column-count:2;column-gap:0;column-fill:auto;width:200px;height:38.4px;font-size:16px;line-height:1.2;orphans:1;widows:1">` + items(2, "", "x") + `</div>`},
 		// Not a wrap: the offset has to cancel the float's width.
 		{"relative inset", true, `<div id="a0" style="float:left;width:10.14px;height:10px"></div><div id="a1" style="float:left;width:10px;height:10px;position:relative;left:-10.14px"></div>`},
 	}
