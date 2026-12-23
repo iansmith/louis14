@@ -275,9 +275,10 @@ func resolveColumnCount(availableInline float64, colCount int, colWidth float64,
 	if N < 1 {
 		N = 1
 	}
-	// LayoutUnit division truncates (ResolveUsedColumnInlineSize,
-	// length_utils.cc:1323-1331 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	W := layoutunit.FromFloat64Trunc(math.Max(0, (availableInline+gap)/float64(N)-gap)).Float64()
+	// Blink truncates W to LayoutUnit here (ResolveUsedColumnInlineSize,
+	// length_utils.cc:1323-1331 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+	// LOU-1371 ports that once LOU-1274 stops the glyph pen flooring.
+	W := math.Max(0, (availableInline+gap)/float64(N)-gap)
 	return N, W
 }
 

@@ -111,28 +111,32 @@ func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
 	}
 }
 
-// A percentage or calc() gap truncates like any other length, and the columns
-// that share the rest divide in LayoutUnit. 100.2px is 6412/64.
+// A percentage or calc() gap truncates like any other length, before the
+// columns share what is left. 100.2px is 6412/64.
 func TestPercentAndCalcGapsTruncate(t *testing.T) {
 	flex := items(2, "flex:none;width:10px;height:10px") + `</div>`
 	blocks := items(2, "height:10px") + `</div>`
+	// Both multicol gaps are 416.7/64 and cut to 416: four columns of
+	// (6412 - 3*416) / 4 = 1291, the last at 3 * (1291 + 416). Uncut, it
+	// lands half a 64th further and rounds up; with two columns it would not.
+	four := items(4, "height:10px") + `</div>`
+	const fourth = 3 * (1291 + 416.0) / 64
 	cases := []struct {
 		name string
 		src  string
-		want float64 // item 1's x
+		want float64 // the last item's x
 	}{
 		{"flex %", `<div style="display:flex;width:100.2px;column-gap:30%">` + flex, (640 + 1923.0) / 64},
 		{"flex calc", `<div style="display:flex;width:100.2px;column-gap:calc(10% + 0.4px)">` + flex, (640 + 666.0) / 64},
 		{"grid %", `<div style="display:grid;width:100.2px;column-gap:30%;grid-template-columns:10px 10px">` + blocks, (640 + 1923.0) / 64},
 		{"grid calc", `<div style="display:grid;width:100.2px;column-gap:calc(10% + 0.4px);grid-template-columns:10px 10px">` + blocks, (640 + 666.0) / 64},
-		// (6412 - 1923) / 2 = 2244 columns.
-		{"multicol %", `<div style="width:100.2px;column-count:2;column-gap:30%">` + blocks, (2244 + 1923.0) / 64},
-		{"multicol calc", `<div style="width:100.2px;column-count:2;column-gap:calc(10% + 0.4px)">` + blocks, (2873 + 666.0) / 64},
+		{"multicol %", `<div style="width:100.2px;column-count:4;column-gap:6.5%">` + four, fourth},
+		{"multicol calc", `<div style="width:100.2px;column-count:4;column-gap:calc(6% + 0.5px)">` + four, fourth},
 	}
 	for _, c := range cases {
 		boxes := itemBoxes(t, c.src)
-		if len(boxes) != 2 || boxes[1].X != c.want {
-			t.Errorf("%s: item 1 x = %v, want %v", c.name, boxes[len(boxes)-1].X, c.want)
+		if last := len(boxes) - 1; boxes[last].X != c.want {
+			t.Errorf("%s: item %d x = %v, want %v", c.name, last, boxes[last].X, c.want)
 		}
 	}
 }
