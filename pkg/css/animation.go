@@ -927,7 +927,7 @@ func (env *cssInterpolationEnvironment) keywordValue(prop, value string) string 
 // readable; Keyframe.Offset is the field).
 func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 
-// interpolateValue interpolates between two CSS values at fraction t in [0,1].
+// interpolateValue interpolates between two CSS values at progress t.
 // The value types supported are those the in-scope reftests exercise:
 //   - <color> (animation-important-002): interpolated in sRGB;
 //   - <filter-value-list> for the filter / backdrop-filter properties
@@ -937,7 +937,9 @@ func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 //   - <transform-list> for the transform property: blended per-operation
 //     per css-transforms §interpolation-of-transforms;
 //   - <length-percentage>: blended as a (pixels, percent) component pair,
-//     with viewport- and font-relative units resolved against base.
+//     or, when an endpoint is a math function with no such form, as an
+//     expression of the two (interpolableLength.interpolate), with viewport-
+//     and font-relative units resolved against base.
 //
 // base is the element's underlying computed style; it supplies the viewport
 // dimensions and font metrics for resolving relative length units. It may be
@@ -1322,9 +1324,18 @@ func (l interpolableLength) createCSSValue(valueRange CSSPrimitiveValueRange, ex
 // widths and stroke-dasharray (LengthListPropertyFunctions::GetValueRange,
 // length_list_property_functions.cc:73-100), background-size
 // (size_interpolation_functions.cc:184), border-image widths and outsets
-// (css_border_image_length_box_interpolation_type.cc:403), and
-// border-spacing, a shorthand in Blink whose longhands are non-negative.
+// (css_border_image_length_box_interpolation_type.cc:403), font-stretch
+// (css_font_stretch_interpolation_type.cc:98-106), border-image-slice
+// (css_image_slice_interpolation_type.cc:300-302), the intrinsic sizes
+// (css_intrinsic_length_interpolation_type.cc:219), the grid track lists
+// (interpolable_grid_length.cc:79), the alpha values
+// (NumberPropertyFunctions::ClampNumber, number_property_functions.cc:108-146)
+// and border-spacing, a shorthand in Blink whose longhands are non-negative.
+// Blink interpolates grid-auto-* discretely; louis14 blends them.
 func lengthValueRange(prop string) CSSPrimitiveValueRange {
+	if isAlphaProperty(prop) {
+		return ValueRangeNonNegative
+	}
 	switch prop {
 	case "border-bottom-width", "border-left-width", "border-right-width", "border-top-width",
 		"flex-basis", "flow-tolerance", "height", "line-height", "max-height", "max-width",
@@ -1336,10 +1347,24 @@ func lengthValueRange(prop string) CSSPrimitiveValueRange {
 		"font-size", "border-bottom-left-radius", "border-bottom-right-radius",
 		"border-top-left-radius", "border-top-right-radius", "column-rule-width",
 		"row-rule-width", "stroke-dasharray", "background-size",
-		"border-image-width", "border-image-outset", "border-spacing":
+		"border-image-width", "border-image-outset", "border-spacing",
+		"border-image-slice", "font-stretch", "contain-intrinsic-width",
+		"contain-intrinsic-height", "contain-intrinsic-inline-size",
+		"contain-intrinsic-block-size", "grid-template-columns",
+		"grid-template-rows", "grid-auto-columns", "grid-auto-rows":
 		return ValueRangeNonNegative
 	}
 	return ValueRangeAll
+}
+
+// isAlphaProperty reports whether Blink holds prop as a number in [0, 1].
+// louis14 keeps a percentage of one as written, so it blends as a length.
+func isAlphaProperty(prop string) bool {
+	switch prop {
+	case "fill-opacity", "flood-opacity", "opacity", "stop-opacity", "stroke-opacity":
+		return true
+	}
+	return false
 }
 
 // interpolateLengthPair blends two <length-percentage> values; progress may
@@ -1362,6 +1387,9 @@ func interpolatePropertyLength(prop, from, to string, progress float64, base *St
 	length, ok := interpolateLengthPair(from, to, progress, base)
 	if !ok {
 		return "", false
+	}
+	if isAlphaProperty(prop) {
+		length.pct = math.Min(length.pct, 100) // the upper end of [0, 1]
 	}
 	return length.createCSSValue(lengthValueRange(prop), progress < 0 || progress > 1), true
 }

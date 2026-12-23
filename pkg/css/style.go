@@ -1968,42 +1968,7 @@ func (s *Style) parseBorderRadiusFirst(property string) float64 {
 // parseBorderRadiusFirstWithRef parses a border-radius value with a reference length for percentage resolution.
 // Per CSS spec: if either component is zero or negative, the corner is not rounded.
 func (s *Style) parseBorderRadiusFirstWithRef(property string, refLen float64) float64 {
-	val, ok := s.Get(property)
-	if !ok {
-		return 0
-	}
-	// splitShorthandParts is paren-aware; strings.Fields would mis-split
-	// `calc(10px + 5%) 0` into `["calc(10px", "+", "5%)", "0"]`.
-	parts := splitShorthandParts(val)
-
-	// Two-value syntax: "25px 0" or "50px -25px" — check both components.
-	if len(parts) == 2 {
-		ctx := s.cssToLengthConversionData()
-		rx := parseBorderRadiusComponent(parts[0], ctx, refLen)
-		ry := parseBorderRadiusComponent(parts[1], ctx, refLen)
-		// If either component is zero or negative, the corner is sharp.
-		// Negative values make the declaration invalid per CSS spec.
-		if rx <= 0 || ry <= 0 {
-			return 0
-		}
-		return rx
-	}
-
-	// Single value: try percentage, then length.
-	if pct, ok := ParsePercentage(val); ok {
-		r := pct / 100 * refLen
-		if r <= 0 {
-			return 0
-		}
-		return r
-	}
-	if r, ok := s.GetLengthForVal(val); ok {
-		if r <= 0 {
-			return 0
-		}
-		return r
-	}
-	return 0
+	return s.parseBorderRadiusEllipticalResolved(property, refLen, refLen).Rx
 }
 
 // parseBorderRadiusComponent parses a single border-radius component (length,
