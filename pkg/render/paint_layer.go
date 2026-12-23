@@ -457,7 +457,11 @@ func BuildPaintTree(root *layout.Box) *PaintLayer {
 		return nil
 	}
 	rootLayer := newPaintLayer(root)
-	groups := &inlinePaintGroups{layers: map[*layout.InlineItem]*PaintLayer{}, listItems: map[*html.Node]*layout.InlineItem{}}
+	groups := &inlinePaintGroups{
+		layers:    map[*layout.InlineItem]*PaintLayer{},
+		listItems: map[*html.Node]*layout.InlineItem{},
+		rubyTexts: map[*html.Node]bool{},
+	}
 	buildPaintSubtree(root, rootLayer, rootLayer, nil, groups)
 	for _, g := range groups.layers {
 		g.finalizeInlineLayer()
@@ -1830,6 +1834,8 @@ type inlinePaintGroups struct {
 	// listItems are the groups of the inline list items met so far, which
 	// layout does not make; see isInlineListItem.
 	listItems map[*html.Node]*layout.InlineItem
+	// rubyTexts are the ruby-text boxes in listItems.
+	rubyTexts map[*html.Node]bool
 }
 
 // groupOf returns the paint group box is a member of, nil if there is none.
@@ -1848,11 +1854,16 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGr
 	n := box.Node
 	if isAnonymousBoxInInline(box) {
 		n = anonymousBoxParent(box)
+	} else if group != nil && group.Node != nil && group.Node.Parent == n {
+		// The letter of ::first-letter: its Node is the element it is in.
+		n = group.Node
 	}
 	if firstLine != nil && group == firstLine.item {
 		group = firstLine.inlineAround(n)
 	}
-	group = g.innermost(n, group, box.Parent)
+	if inner := g.innermost(n, group, box.Parent); inner != group && !g.isInRubyText(box, inner.Node) {
+		group = inner
+	}
 	if firstLine == nil || group != nil && box.Text == "" && box.Node == group.Node {
 		return group
 	}
@@ -1863,6 +1874,25 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGr
 		}
 	}
 	return firstLine.in(group)
+}
+
+// isInRubyText reports whether box, a fragment in the inline list item, is text
+// or an inline's box fragment in a ruby-text box in the item. Such a fragment is
+// in no layer around the ruby-text box: LayoutObject::PaintingLayer goes from
+// there to the containing block, not to the parent (core/layout/
+// layout_object.cc:1340-1344 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :1218-1222 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). As in layout's
+// subLinePlacement.paintGroup, an atomic inline is in them.
+func (g *inlinePaintGroups) isInRubyText(box *layout.Box, item *html.Node) bool {
+	if box.LayoutNode != nil {
+		return false
+	}
+	for n := box.Node; n != nil && n != item; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if g.rubyTexts[n] {
+			return true
+		}
+	}
+	return false
 }
 
 // firstLinePaintGroup is the synthetic paint group of a line with an opacity on
@@ -1980,6 +2010,17 @@ func (g *inlinePaintGroups) addListItem(box *layout.Box) {
 	g.listItems[box.Node] = &layout.InlineItem{
 		Type: layout.InlineItemOpenTag, Node: box.Node, Style: n.Style(), DOMIndex: n.DOMIndex,
 		EnclosingPaintGroup: box.PaintGroup,
+	}
+	g.addRubyTexts(n)
+}
+
+// addRubyTexts records the ruby-text boxes below n.
+func (g *inlinePaintGroups) addRubyTexts(n *layout.LayoutInputNode) {
+	for _, child := range n.Children() {
+		if style := child.Style(); style != nil && style.IsInlineRubyText() {
+			g.rubyTexts[child.DOMNode] = true
+		}
+		g.addRubyTexts(child)
 	}
 }
 
