@@ -84,3 +84,90 @@ func TestAttachShadowOnForeignElements(t *testing.T) {
 		}
 	`)
 }
+
+// innerHTML takes the XML or HTML rules from the context element's node
+// document, however the element is reached (ParseHTMLFragmentInternal,
+// core/html/parser/fragment_parser.cc:72-81 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :68-76 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): a <div> written into an <svg>
+// of an HTML document breaks out into an HTML one, and of an XML document
+// takes the <svg>'s namespace, whatever the document of the running script.
+func TestInnerHTMLFollowsContextNodeDocument(t *testing.T) {
+	const svg = `<svg xmlns="http://www.w3.org/2000/svg"`
+	const body = `<body>` + svg + ` id="s"></svg>` + svg + ` id="r"></svg><div id="h"></div><template id="t">` + svg + `></svg></template></body>`
+	const xmlProlog = `<?xml version="1.0"?>`
+	const xhtml = `<html xmlns="http://www.w3.org/1999/xhtml">`
+
+	// write writes a <div> into an <svg> and moves the <svg> into the page's
+	// #out, noting how it was reached and whose document's rules it takes.
+	const script = `
+var S = "http://www.w3.org/2000/svg";
+function write(rules, reached, el) {
+	el.innerHTML = "<div>x</div>";
+	el.setAttribute("data-rules", rules);
+	el.setAttribute("id", reached);
+	document.getElementById("out").appendChild(el);
+}
+var d = document.getElementById("frame").contentDocument;
+write("frame", "attached", d.getElementById("s"));
+write("frame", "created", d.createElementNS(S, "svg"));
+var removed = d.getElementById("r");
+removed.remove();
+write("frame", "removed", removed);
+var shadow = d.getElementById("h").attachShadow({mode: "open"});
+var empty = '<svg xmlns="' + S + '"></svg>';
+shadow.innerHTML = empty;
+write("frame", "shadow", shadow.firstChild);
+write("frame", "template", d.getElementById("t").content.firstChild);
+var template = d.createElement("template");
+template.innerHTML = empty;
+write("frame", "detached-template", template.content.firstChild);
+var moved = document.createElementNS(S, "svg");
+d.body.appendChild(moved);
+write("frame", "moved-in", moved);
+var movedBack = d.createElementNS(S, "svg");
+document.body.appendChild(movedBack);
+write("page", "moved-to-page", movedBack);
+write("page", "created-by-page", document.createElementNS(S, "svg"));
+`
+	for _, tc := range []struct {
+		name            string
+		page, frame     string
+		pageNS, frameNS string
+	}{
+		{
+			name:    "HTML frame of an XML page",
+			page:    xmlProlog + xhtml + `<body><div id="out"></div><iframe id="frame" src="child"></iframe><script><![CDATA[` + script + `]]></script></body></html>`,
+			frame:   `<!DOCTYPE html>` + body,
+			pageNS:  html.SVGNamespaceURI,
+			frameNS: html.XHTMLNamespaceURI,
+		},
+		{
+			name:    "XML frame of an HTML page",
+			page:    `<!DOCTYPE html><body><div id="out"></div><iframe id="frame" src="child"></iframe><script>` + script + `</script>`,
+			frame:   xmlProlog + xhtml + body + `</html>`,
+			pageNS:  html.XHTMLNamespaceURI,
+			frameNS: html.SVGNamespaceURI,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			doc, _ := runPageWithFrames(t, tc.page, map[string]string{"child": tc.frame})
+			written := doc.Root.ElementByID("out").Children
+			if len(written) != 9 {
+				t.Fatalf("%d <svg>s written, want 9", len(written))
+			}
+			for _, el := range written {
+				reached, _ := el.GetAttribute("id")
+				want := tc.frameNS
+				if rules, _ := el.GetAttribute("data-rules"); rules == "page" {
+					want = tc.pageNS
+				}
+				if len(el.Children) != 1 {
+					t.Errorf("%s: %d children, want 1", reached, len(el.Children))
+				} else if got := el.Children[0].NamespaceURI(); got != want {
+					t.Errorf("%s: <div> in namespace %q, want %q", reached, got, want)
+				}
+			}
+		})
+	}
+}
