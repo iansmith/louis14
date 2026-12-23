@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"cmp"
 	"math"
 
 	"louis14/pkg/css"
@@ -387,61 +388,186 @@ type lineOpportunity struct {
 
 func (o lineOpportunity) inlineSize() float64 { return max(o.inlineEnd-o.inlineStart, 0) }
 
-// nextLineOpportunity returns the layout opportunity after the one from
-// blockStart to blockEnd for a line that has inlineStart to inlineEnd
-// available, or with blockEnd == blockStart the first one from there on. ok is
-// false after the last.
+// lineOpportunities goes through the layout opportunities a line that has
+// inlineStart to inlineEnd available can be broken at again. It keeps its place
+// between them, so that a line does not go through the floats above and beside
+// each opportunity once more.
 //
 // Mirrors the order ExclusionSpaceInternal::IterateAllLayoutOpportunities
 // visits them in (exclusions/exclusion_space.cc:698 @ feb46ee8): at each block
-// offset where floats end, the areas that later floats close off, each longer
-// and no wider than the one before, then the one that never ends, unless
-// floats of the two sides close that off as well. One floats leave no inline
-// size is an opportunity too; only an area lying wholly outside the available
-// size is not (Intersects, exclusions/exclusion_space.cc:102-109 @ feb46ee8).
-func nextLineOpportunity(space *ExclusionSpace, blockStart, blockEnd, inlineStart, inlineEnd float64) (o lineOpportunity, ok bool) {
+// offset where floats end, the areas that later floats close off where they
+// narrow them, each longer and narrower than the one before, then the one that
+// never ends, unless floats of the two sides close that off as well. One floats
+// leave no inline size is an opportunity too; only an area lying wholly outside
+// the available size is not (Intersects, exclusions/exclusion_space.cc:102-109
+// @ feb46ee8).
+type lineOpportunities struct {
+	inlineStart, inlineEnd float64
+
+	space *ExclusionSpace
+	// last is the opportunity next returned last.
+	last lineOpportunity
+	// blockStart is where the opportunities it has come to start. beside are
+	// the floats that start there or before and end after it; below the ones
+	// that start after it, by block offset, of which free takes the first swept
+	// into account. rest is what each of below and all after it
+	// leave of the inline extent.
+	blockStart    float64
+	beside, below []Exclusion
+	rest          []floatFreeExtent
+	swept         int
+	free          floatFreeExtent
+	// above is the inline extent the floats beside the opportunities that
+	// started before these left.
+	above floatFreeExtent
+}
+
+// floatFreeExtent is the inline extent floats leave between them.
+type floatFreeExtent struct{ left, right float64 }
+
+// noFloatsExtent is what no floats leave.
+var noFloatsExtent = floatFreeExtent{math.Inf(-1), math.Inf(1)}
+
+// beside returns what e leaves of f.
+func (f floatFreeExtent) beside(e Exclusion) floatFreeExtent {
+	switch e.Side {
+	case ExclusionInlineStart:
+		f.left = max(f.left, e.InlineOffset+e.InlineSize)
+	case ExclusionInlineEnd:
+		f.right = min(f.right, e.InlineOffset)
+	}
+	return f
+}
+
+// within reports whether f reaches no further than o on either side.
+func (f floatFreeExtent) within(o floatFreeExtent) bool {
+	return f.left >= o.left && f.right <= o.right
+}
+
+// next returns the opportunity in space after o, or the first one from
+// o.blockStart on where o has no block size. ok is false after the last.
+func (l *lineOpportunities) next(space *ExclusionSpace, o lineOpportunity) (_ lineOpportunity, ok bool) {
+	restart := l.space != space || o.blockStart < l.blockStart
+	if restart {
+		l.reset(space)
+	}
+	if restart || l.last != o {
+		l.startAt(o.blockStart)
+		// These are the first the line goes through.
+		l.above = floatFreeExtent{math.Inf(1), math.Inf(-1)}
+	}
+	blockStart, blockEnd := o.blockStart, o.blockEnd
 	for {
 		for !math.IsInf(blockEnd, 1) {
-			countLineWork(1)
-			end := math.Inf(1)
-			for _, e := range space.exclusions {
-				if e.BlockOffset > blockEnd && e.BlockEnd() > blockStart {
-					end = min(end, e.BlockOffset)
-				}
-			}
-			blockEnd = end
-			left, right := math.Inf(-1), math.Inf(1)
-			for _, e := range space.exclusions {
-				if e.BlockOffset >= blockEnd || e.BlockEnd() <= blockStart {
-					continue
-				}
-				switch e.Side {
-				case ExclusionInlineStart:
-					left = max(left, e.InlineOffset+e.InlineSize)
-				case ExclusionInlineEnd:
-					right = min(right, e.InlineOffset)
-				}
-			}
-			if left > right {
+			blockEnd = l.sweep(blockStart, blockEnd)
+			if l.free.left > l.free.right || l.free.within(l.above) {
+				// Closed off, or from here on the same as the ones above,
+				// which reach as far down (is_closed_off and
+				// is_same_as_previous in DerivedGeometry::Add,
+				// exclusions/exclusion_space.cc:570-594 @ feb46ee8).
 				break
 			}
-			if !math.IsInf(blockEnd, 1) && (right < inlineStart || left > inlineEnd) {
+			if !math.IsInf(blockEnd, 1) && (l.free.right < l.inlineStart || l.free.left > l.inlineEnd) {
 				continue
 			}
-			start := max(left, inlineStart)
-			return lineOpportunity{blockStart, blockEnd, start, max(min(right, inlineEnd), start)}, true
+			start := max(l.free.left, l.inlineStart)
+			l.last = lineOpportunity{blockStart, blockEnd, start, max(min(l.free.right, l.inlineEnd), start)}
+			return l.last, true
 		}
-		next := math.Inf(1)
-		for _, e := range space.exclusions {
-			if e.BlockEnd() > blockStart {
-				next = min(next, e.BlockEnd())
-			}
-		}
-		if math.IsInf(next, 1) {
+		blockStart = l.nextBlockEnd()
+		if math.IsInf(blockStart, 1) {
 			return lineOpportunity{}, false
 		}
-		blockStart, blockEnd = next, next
+		blockEnd = blockStart
+		l.startAt(blockStart)
 	}
+}
+
+// reset goes back to before the first float in space.
+func (l *lineOpportunities) reset(space *ExclusionSpace) {
+	l.space, l.beside = space, nil
+	countLineWork(len(space.exclusions))
+	l.below = make([]Exclusion, 0, len(space.exclusions))
+	for _, e := range space.exclusions {
+		// One that takes up no inline space does not count
+		// (DerivedGeometry::Add, exclusions/exclusion_space.cc:355-356 @
+		// feb46ee8, :337-338 @ a9f50e52).
+		if e.InlineSize >= layoutunit.Epsilon {
+			l.below = append(l.below, e)
+		}
+	}
+	slices.SortStableFunc(l.below, func(a, b Exclusion) int { return cmp.Compare(a.BlockOffset, b.BlockOffset) })
+	l.rest = make([]floatFreeExtent, len(l.below))
+	rest := noFloatsExtent
+	for i, e := range slices.Backward(l.below) {
+		rest = rest.beside(e)
+		l.rest[i] = rest
+	}
+}
+
+// startAt moves on to the opportunities that start at blockStart.
+func (l *lineOpportunities) startAt(blockStart float64) {
+	l.blockStart = blockStart
+	above := noFloatsExtent
+	for _, e := range l.beside {
+		above = above.beside(e)
+	}
+	ended := func(e Exclusion) bool { return e.BlockEnd() <= blockStart }
+	countLineWork(len(l.beside))
+	l.beside = slices.DeleteFunc(l.beside, ended)
+	for len(l.below) > 0 && l.below[0].BlockOffset <= blockStart {
+		countLineWork(1)
+		above = above.beside(l.below[0])
+		if !ended(l.below[0]) {
+			l.beside = append(l.beside, l.below[0])
+		}
+		l.below, l.rest = l.below[1:], l.rest[1:]
+	}
+	l.above = above
+	l.swept, l.free = 0, noFloatsExtent
+	for _, e := range l.beside {
+		l.free = l.free.beside(e)
+	}
+}
+
+// sweep takes the floats below into free, down to the first that
+// narrows the area from blockStart to beyond blockEnd, and returns where that
+// one closes it off.
+func (l *lineOpportunities) sweep(blockStart, blockEnd float64) float64 {
+	for ; l.swept < len(l.below); l.swept++ {
+		if l.free.within(l.rest[l.swept]) {
+			break
+		}
+		countLineWork(1)
+		e := l.below[l.swept]
+		if e.BlockEnd() <= blockStart {
+			continue
+		}
+		free := l.free.beside(e)
+		if e.BlockOffset > blockEnd && free != l.free {
+			return e.BlockOffset
+		}
+		l.free = free
+	}
+	return math.Inf(1)
+}
+
+// nextBlockEnd returns the first block offset where one of the floats that have
+// not ended ends.
+func (l *lineOpportunities) nextBlockEnd() float64 {
+	next := math.Inf(1)
+	for _, e := range l.beside {
+		countLineWork(1)
+		next = min(next, e.BlockEnd())
+	}
+	for _, e := range l.below {
+		if e.BlockOffset >= next {
+			break
+		}
+		countLineWork(1)
+		next = min(next, e.BlockEnd())
+	}
+	return next
 }
 
 // layoutInlineChildren handles inline formatting context for a block container.
@@ -641,6 +767,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	// retryOpportunity is the opportunity of the next pass, when the same
 	// line is broken again in another one.
 	var retryOpportunity *lineOpportunity
+	// opportunities are the ones after it.
+	opportunities := lineOpportunities{inlineStart: bfcInlineOrigin, inlineEnd: bfcInlineOrigin + contentInlineSize}
 	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
 	retryAfterFloats := false
 	// lineTextIndent is the text-indent taken off the line being broken.
@@ -934,7 +1062,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			}
 			current := passOpportunity
 			next := func() (lineOpportunity, bool) {
-				return nextLineOpportunity(leadingSpace, current.blockStart, current.blockEnd, bfcInlineOrigin, bfcInlineOrigin+contentInlineSize)
+				return opportunities.next(leadingSpace, current)
 			}
 			if current.blockEnd == current.blockStart {
 				current, _ = next()

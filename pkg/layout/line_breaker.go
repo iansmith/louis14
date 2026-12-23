@@ -93,6 +93,10 @@ type InlineItemResult struct {
 	// HasHyphen indicates the text was broken at a soft hyphen (U+00AD) or
 	// auto-hyphenation point and a visible "-" should be appended at the end.
 	HasHyphen bool
+	// carriesBreak is whether the line may break after this close tag or
+	// out-of-flow box, which carries the opportunity of the result before it,
+	// once resultCanBreakAfter has looked.
+	carriesBreak carriedBreak
 	// RubyColumn is non-nil when this result is a ruby column produced
 	// by LineBreaker.handleRuby. Mirrors Blink's
 	// InlineItemResult::RubyColumn
@@ -351,6 +355,8 @@ type LineBreaker struct {
 	position float64
 	// Whether we've finished all items.
 	done bool
+	// known is what the breaker knows about the results on the line.
+	known knownResults
 
 	// useFirstLineStyle, when true, makes the breaker measure text with the
 	// ::first-line-merged style (firstLineStyle merged over each item's base
@@ -1157,6 +1163,77 @@ func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, 
 	return column, ok
 }
 
+// knownResults is what the breaker found out about the first results on the
+// line, so that a line that keeps its items when they overflow does not look at
+// all of them again for each one that follows. Blink keeps the state in state_
+// and can_break_after on the results (core/layout/inline/line_breaker.h @
+// a9f50e52); here both are read off the results when they are first asked for.
+type knownResults struct {
+	// states are the states of the line before its first result and after each
+	// of the first ones (lineBreakState).
+	states []stateAtPosition
+	// emptyEnd is the number of first results that are known to be empty
+	// (startsWithEmptyResults).
+	emptyEnd int
+	// unbreakableEnd is the number of first results known to have no break
+	// opportunity after them (canBreakAfterFirst).
+	unbreakableEnd int
+	// noBreak is where rewindToBreakOpportunity found no opportunity.
+	noBreak noBreakOpportunity
+	// gluedEnd is an offset in the text that no opportunity separates from
+	// the first text on the line, 0 when none is known (gluedRunStartsLine).
+	gluedEnd int
+}
+
+// stateAtPosition is the state of a line whose results end at position.
+type stateAtPosition struct {
+	state    lineBreakState
+	position float64
+}
+
+// noBreakOpportunity is a search for an opportunity among the first end results
+// that found none, and what else its answer depends on.
+type noBreakOpportunity struct {
+	end               int
+	availableWidth    float64
+	spacesBeforeFloat int
+}
+
+// reset forgets everything, for a line that starts or ends elsewhere.
+func (k *knownResults) reset() {
+	*k = knownResults{states: k.states[:0]}
+}
+
+// cut forgets what is known about the results from n on, which change.
+func (k *knownResults) cut(n int) {
+	k.states = k.states[:min(len(k.states), n+1)]
+	k.emptyEnd = min(k.emptyEnd, n)
+	k.unbreakableEnd = min(k.unbreakableEnd, n)
+	k.noBreak.end = min(k.noBreak.end, n)
+}
+
+// carriedBreak is an InlineItemResult's carriesBreak.
+type carriedBreak uint8
+
+const (
+	carriedBreakUnknown carriedBreak = iota
+	carriedBreakNo
+	carriedBreakYes
+)
+
+// setTrailingSpacesStart starts the line's trailing spaces at its end. The line
+// can break there if canBreak.
+func (lb *LineBreaker) setTrailingSpacesStart(line *LineInfo, canBreak bool) {
+	// The opportunity at the old start, which the results after it carry on,
+	// is gone.
+	from := max(line.trailingSpacesStart-1, 0)
+	lb.known.cut(from)
+	for i := from; i < len(line.Results); i++ {
+		line.Results[i].carriesBreak = carriedBreakUnknown
+	}
+	line.trailingSpacesStart, line.canBreakInTrailingSpaces = len(line.Results), canBreak
+}
+
 // gluedRunStartsLine reports whether the unbreakable run containing
 // textStart began at (or before) the line's own first non-marker text
 // content — i.e. the glued word IS the line, with no earlier break
@@ -1176,24 +1253,33 @@ func (lb *LineBreaker) gluedRunStartsLine(line *LineInfo, textStart int) bool {
 	if line.trailingSpacesStart > 0 && line.canBreakInTrailingSpaces {
 		return false
 	}
-	head := lb.lastBreakOpportunityAtOrBefore(textStart)
-	for _, res := range line.Results {
-		if res.TextEnd > res.TextStart && !isInsideMarkerItem(res.Item) {
-			return head <= res.TextStart
+	first := lb.known.gluedEnd
+	if first == 0 {
+		i := slices.IndexFunc(line.Results, func(r InlineItemResult) bool {
+			countLineWork(1)
+			return r.TextEnd > r.TextStart && !isInsideMarkerItem(r.Item)
+		})
+		if i < 0 {
+			return true
 		}
+		first = line.Results[i].TextStart
 	}
+	if lb.lastBreakOpportunityAtOrBefore(textStart, first) > first {
+		return false
+	}
+	lb.known.gluedEnd = textStart
 	return true
 }
 
 // lastBreakOpportunityAtOrBefore returns the last offset at or before
 // offset that starts after a break opportunity (startsAfterBreakOpportunity),
-// or 0 when the run reaches the start of the text.
+// or one no greater than stop when there is none after stop.
 //
 // A ruby column with ruby-text is stepped over whole: it is one result of
 // the line, with no opportunity inside, and its text holds the
 // annotation's, which is not on the line at all.
-func (lb *LineBreaker) lastBreakOpportunityAtOrBefore(offset int) int {
-	for !lb.startsAfterBreakOpportunity(offset) {
+func (lb *LineBreaker) lastBreakOpportunityAtOrBefore(offset, stop int) int {
+	for offset > stop && !lb.startsAfterBreakOpportunity(offset) {
 		if column := lb.rubyColumnHolding(offset - 1); column >= 0 {
 			offset = lb.itemsData.Items[column].StartOffset
 			continue
@@ -1280,6 +1366,7 @@ func (lb *LineBreaker) NextLine(line *LineInfo) bool {
 	line.LineStyle = nil
 	line.RubyColumns = line.RubyColumns[:0]
 	lb.position = 0
+	lb.known.reset()
 	lb.maybeHaveEndOverhang = false
 
 	// Process items until the line is full or we run out.
@@ -1543,7 +1630,15 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 	// (LineBreaker::HandleText, inline/line_breaker.cc:1378-1384 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	if lb.maybeHaveEndOverhang {
-		lb.position -= lb.commitPendingEndOverhang(item, content, fullWidth, line)
+		if overhang := lb.commitPendingEndOverhang(item, content, fullWidth, line); overhang != 0 {
+			// The column is that much narrower.
+			lb.position -= overhang
+			column := len(line.Results) - 1
+			for line.Results[column].RubyColumn == nil {
+				column--
+			}
+			lb.known.cut(column)
+		}
 	}
 
 	// Check if it fits.
@@ -1727,8 +1822,12 @@ func (lb *LineBreaker) lineBreakState(line *LineInfo) lineBreakState {
 	if lb.mode != LineBreakerContent || lb.position <= lb.availableWidthToFit() {
 		return lineBreakContinue
 	}
-	position := lb.positionAtStart(line)
-	state := lineBreakContinue
+	known := &lb.known
+	if len(known.states) == 0 {
+		known.states = append(known.states, stateAtPosition{lineBreakContinue, lb.positionAtStart(line)})
+	}
+	first := len(known.states) - 1
+	state, position := known.states[first].state, known.states[first].position
 	// The state HandleOverflow leaves, with no opportunity but after result i.
 	overflow := func(i int) lineBreakState {
 		if i >= 0 && lb.resultCanBreakAfter(line, i) {
@@ -1736,8 +1835,8 @@ func (lb *LineBreaker) lineBreakState(line *LineInfo) lineBreakState {
 		}
 		return lineBreakOverflow
 	}
-	available := lb.availableWidthToFitAt(line, 0)
-	for i := range line.Results {
+	available := lb.availableWidthToFitAt(line, first)
+	for i := first; i < len(line.Results); i++ {
 		r := &line.Results[i]
 		if r.PositionedFloat {
 			available = lb.availableWidthToFitAt(line, i+1)
@@ -1802,6 +1901,7 @@ func (lb *LineBreaker) lineBreakState(line *LineInfo) lineBreakState {
 				state = overflow(i - 1)
 			}
 		}
+		known.states = append(known.states, stateAtPosition{state, position})
 	}
 	if state == lineBreakOverflow && lb.resultCanBreakAfter(line, len(line.Results)-1) {
 		return lineBreakTrailing
@@ -1877,8 +1977,7 @@ func (lb *LineBreaker) endMinContentWord(item *InlineItem, line *LineInfo) (line
 	if end == item.EndOffset && !lb.startsAfterBreakOpportunity(end) {
 		return false
 	}
-	line.trailingSpacesStart = len(line.Results)
-	line.canBreakInTrailingSpaces = true
+	lb.setTrailingSpacesStart(line, true)
 	if end == item.EndOffset {
 		return false
 	}
@@ -1898,6 +1997,7 @@ func (lb *LineBreaker) excludeWordSpaces(line *LineInfo, r *InlineItemResult, se
 		return
 	}
 	size := lb.measureResultText(r, word)
+	lb.known.cut(len(line.Results) - 1)
 	lb.position -= r.InlineSize - size
 	line.Width = lb.position
 	r.InlineSize = size
@@ -1928,6 +2028,7 @@ func (lb *LineBreaker) handleTrailingSpaces(item *InlineItem, line *LineInfo, re
 	}
 	content := lb.itemsData.TextContent
 	added := lb.measureResultText(r, content[r.TextStart:end]) - lb.measureResultText(r, content[r.TextStart:r.TextEnd])
+	lb.known.cut(len(line.Results) - 1)
 	r.InlineSize += added
 	lb.position += added
 	line.Width = lb.position
@@ -2064,13 +2165,13 @@ func (lb *LineBreaker) handleSpacesAfterFullLine(item *InlineItem, line *LineInf
 func (lb *LineBreaker) addMinContentTrailingSpaces(item *InlineItem, line *LineInfo, start int) (lineEnds bool) {
 	content := lb.itemsData.TextContent
 	end := trailingSpacesEnd(content[:item.EndOffset], start, item.Style)
-	line.canBreakInTrailingSpaces = true
+	canBreak := true
 	if first, _ := utf8.DecodeRuneInString(content[start:]); text.IsOtherSpaceSeparator(first) || cssPreservesWhitespace(item.Style) {
 		lb.addWholeText(item, line, end, end, 0)
 		next, _ := utf8.DecodeRuneInString(content[end:])
-		line.canBreakInTrailingSpaces = end < len(content) && !isBreakableSpaceOrOtherSeparator(next)
+		canBreak = end < len(content) && !isBreakableSpaceOrOtherSeparator(next)
 	}
-	line.trailingSpacesStart = len(line.Results)
+	lb.setTrailingSpacesStart(line, canBreak)
 	lb.currentTextOffset = end
 	return end < item.EndOffset
 }
@@ -2204,12 +2305,16 @@ func (lb *LineBreaker) endsInSpaces(line *LineInfo, i int) bool {
 	if !isBreakableSpaceOrOtherSeparator(last) {
 		return false
 	}
-	for j := range i {
-		if lb.resultCanBreakAfter(line, j) {
-			return false
-		}
+	return !lb.canBreakAfterFirst(line, i)
+}
+
+// canBreakAfterFirst reports whether there is a break opportunity after one of
+// the first n results of the line.
+func (lb *LineBreaker) canBreakAfterFirst(line *LineInfo, n int) bool {
+	for lb.known.unbreakableEnd < n && !lb.resultCanBreakAfter(line, lb.known.unbreakableEnd) {
+		lb.known.unbreakableEnd++
 	}
-	return true
+	return lb.known.unbreakableEnd < n
 }
 
 // isTrailing reports whether the line has only trailable items left to take
@@ -2447,7 +2552,12 @@ func (lb *LineBreaker) handleOverflowIfNeeded(line *LineInfo) bool {
 func (lb *LineBreaker) rewindToBreakOpportunity(line *LineInfo) bool {
 	widthToRewind := lb.position - lb.availableWidth
 	breakBefore := 0
-	for i := len(line.Results); i > 0; i-- {
+	noBreak := noBreakOpportunity{len(line.Results), lb.availableWidth, line.spacesBeforeFloat}
+	searched := 0
+	if known := lb.known.noBreak; known.availableWidth == noBreak.availableWidth && known.spacesBeforeFloat == noBreak.spacesBeforeFloat {
+		searched = known.end
+	}
+	for i := len(line.Results); i > searched; i-- {
 		if lb.resultCanBreakAfter(line, i-1) {
 			if i >= line.spacesBeforeFloat || widthToRewind <= 0 {
 				lb.rewindOverflow(line, i)
@@ -2455,15 +2565,16 @@ func (lb *LineBreaker) rewindToBreakOpportunity(line *LineInfo) bool {
 			}
 			breakBefore = i
 		}
-		if lb.breakTextAtPreviousOpportunity(line, i-1) {
+		widthToRewind -= line.Results[i-1].InlineSize
+		if lb.breakTextAtPreviousOpportunity(line, i-1, -widthToRewind) {
 			return true
 		}
-		widthToRewind -= line.Results[i-1].InlineSize
 	}
 	if breakBefore > 0 {
 		lb.rewindOverflow(line, breakBefore)
 		return true
 	}
+	lb.known.noBreak = noBreak
 	return false
 }
 
@@ -2528,7 +2639,7 @@ func (lb *LineBreaker) rewindToFit(line *LineInfo, widthToRewind float64) bool {
 			line.Width -= lb.rewind(line, end)
 			return true
 		}
-		if lb.breakTextAtPreviousOpportunity(line, i-1) {
+		if lb.breakTextAtPreviousOpportunity(line, i-1, -widthToRewind) {
 			return true
 		}
 	}
@@ -2686,21 +2797,19 @@ func (lb *LineBreaker) trailingEnd(line *LineInfo, start int) int {
 // (inline/line_breaker.cc:4127-4160 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); the text before the
 // opportunity already fit, so the last opportunity is the one to take.
-func (lb *LineBreaker) breakTextAtPreviousOpportunity(line *LineInfo, i int) bool {
-	r := line.Results[i]
+// available is the inline size there is for the result and what follows it.
+func (lb *LineBreaker) breakTextAtPreviousOpportunity(line *LineInfo, i int, available float64) bool {
+	countLineWork(1)
+	r := &line.Results[i]
 	if r.Item.Type != InlineItemText {
 		return false
 	}
 	_, size := utf8.DecodeLastRuneInString(lb.itemsData.TextContent[:r.TextEnd])
-	k := lb.lastBreakOpportunityAtOrBefore(r.TextEnd - size)
+	k := lb.lastBreakOpportunityAtOrBefore(r.TextEnd-size, r.TextStart)
 	settings := lb.lineBreakSettingsFor(r.Item.Style)
 	hangsSpaces := lb.mode == LineBreakerContent && settings.breakSpace != text.BreakAfterEverySpace
 	if hangsSpaces {
-		available := lb.availableWidth - lb.position
-		for _, after := range line.Results[i:] {
-			available += after.InlineSize
-		}
-		if spaces := lb.spacesPastWord(&r, available); spaces != "" {
+		if spaces := lb.spacesPastWord(r, available); spaces != "" {
 			// Text with hyphenation keeps only the spaces that fit of a run
 			// with U+3000 (lineEndInSpaces), so it does get shorter.
 			shortens := k > r.TextStart && settings.autoHyphenate && !cssPreservesWhitespace(r.Item.Style) && strings.ContainsFunc(spaces, text.IsOtherSpaceSeparator)
@@ -2716,7 +2825,7 @@ func (lb *LineBreaker) breakTextAtPreviousOpportunity(line *LineInfo, i int) boo
 			}
 			return ends
 		}
-		if !settings.autoHyphenate && line.spacesBeforeFloat <= i && lb.isTrailableText(&r, isBreakableSpaceOrOtherSeparator) {
+		if !settings.autoHyphenate && line.spacesBeforeFloat <= i && lb.isTrailableText(r, isBreakableSpaceOrOtherSeparator) {
 			// Nothing but spaces hangs whole, so it does not get shorter.
 			return false
 		}
@@ -2736,7 +2845,8 @@ func (lb *LineBreaker) breakTextAtPreviousOpportunity(line *LineInfo, i int) boo
 		available := min(lb.availableWidth-(lb.position-r.InlineSize), r.InlineSize-1)
 		k = lb.lineEndInSpaces(r.Item, r.TextStart, k, available, settings)
 	}
-	lb.truncateTextResult(&line.Results[i], k)
+	lb.known.cut(i)
+	lb.truncateTextResult(r, k)
 	lb.done = false
 	line.IsLastLine = false
 	line.Width -= before - lb.position
@@ -2774,7 +2884,7 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 	if i+1 == line.trailingSpacesStart {
 		return line.canBreakInTrailingSpaces
 	}
-	r := line.Results[i]
+	r := &line.Results[i]
 	if r.ItemIndex <= lb.beforeLastControl && (r.Item.Type != InlineItemText || r.TextEnd == len(lb.itemsData.TextContent)) {
 		// The end of the text is an opportunity, but comes only after the last
 		// of the bidi controls there: the control has it
@@ -2794,11 +2904,17 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 		if i == 0 {
 			return lb.afterLeadingFloats
 		}
-		return lb.resultCanBreakAfter(line, i-1) || r.Item.Type == InlineItemCloseTag && lb.closeTagBreaksBeforeSpace(r.ItemIndex)
+		if r.carriesBreak == carriedBreakUnknown {
+			r.carriesBreak = carriedBreakNo
+			if lb.resultCanBreakAfter(line, i-1) || r.Item.Type == InlineItemCloseTag && lb.closeTagBreaksBeforeSpace(r.ItemIndex) {
+				r.carriesBreak = carriedBreakYes
+			}
+		}
+		return r.carriesBreak == carriedBreakYes
 	case InlineItemFloat:
 		// "Allow to break after leading floats" (HandleFloat,
 		// inline/line_breaker.cc:3802-3806 @ feb46ee8).
-		return lb.autoWrapAfterItem(r.ItemIndex) && !slices.ContainsFunc(line.Results[:i], func(before InlineItemResult) bool { return !lb.isEmptyResult(&before) })
+		return lb.autoWrapAfterItem(r.ItemIndex) && lb.startsWithEmptyResults(line, i)
 	case InlineItemControl:
 		return r.Item.TextType == TextItemFlowControl
 	case InlineItemAtomicInline:
@@ -3815,17 +3931,21 @@ func (lb *LineBreaker) handleFloat(item *InlineItem, line *LineInfo) {
 		return
 	}
 	r := &line.Results[len(line.Results)-1]
-	pushed := false
-	for _, prev := range line.Results[:len(line.Results)-1] {
-		pushed = pushed || prev.HasUnpositionedFloats
+	// Once one float is pushed, so are all that follow it.
+	last := len(line.Results) - 2
+	for last >= 0 && line.Results[last].Item.Type != InlineItemFloat {
+		countLineWork(1)
+		last--
 	}
-	// Trailing spaces collapse when the line breaks at the float, so the
-	// float fits if it fits without them (ShouldPushFloatAfterLine's retry,
-	// inline/line_breaker.cc:3687-3696 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	position := lb.position + lb.floatAncestorInlineEndSize(lb.currentItemIndex+1) - lb.trailingCollapsibleSpaceWidth(line)
-	leading := !slices.ContainsFunc(line.Results, func(r InlineItemResult) bool { return !lb.isEmptyResult(&r) })
-	if pushed || (!leading && lb.floatContext.shouldPush(item, position)) {
+	push := last >= 0 && line.Results[last].HasUnpositionedFloats
+	if !push && !lb.startsWithEmptyResults(line, len(line.Results)) {
+		// Trailing spaces collapse when the line breaks at the float, so the
+		// float fits if it fits without them (ShouldPushFloatAfterLine's
+		// retry, inline/line_breaker.cc:3687-3696 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		push = lb.floatContext.shouldPush(item, lb.position+lb.floatAncestorInlineEndSize(lb.currentItemIndex+1)-lb.trailingCollapsibleSpaceWidth(line))
+	}
+	if push {
 		r.HasUnpositionedFloats = true
 		return
 	}
@@ -3863,6 +3983,15 @@ func (lb *LineBreaker) leadingFloats(line *LineInfo, current *ExclusionSpace) (i
 		}
 	}
 	return leading, current
+}
+
+// startsWithEmptyResults reports whether the first n results of the line are all
+// empty (isEmptyResult).
+func (lb *LineBreaker) startsWithEmptyResults(line *LineInfo, n int) bool {
+	for lb.known.emptyEnd < n && lb.isEmptyResult(&line.Results[lb.known.emptyEnd]) {
+		lb.known.emptyEnd++
+	}
+	return lb.known.emptyEnd >= n
 }
 
 // isEmptyResult reports whether a result's item makes no line box. Mirrors
@@ -4544,6 +4673,7 @@ func (lb *LineBreaker) rewind(line *LineInfo, end int) float64 {
 	line.IsLastLine = false
 	lb.rewindFloats(line, end)
 	line.Results = line.Results[:end]
+	lb.known.reset()
 	return removed
 }
 
