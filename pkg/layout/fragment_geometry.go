@@ -234,8 +234,8 @@ func isBareSizingKeyword(val string) bool {
 // value as written; Blink's parser matches keywords whatever their case and
 // drops a declaration it cannot parse (CssValueKeywordID and
 // CSSPropertyParser::ParseValue, css/parser/css_property_parser.cc:388-406,
-// :75-98 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the 159 pin has no such
-// file here).
+// :75-98 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :432-450, :75-98 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func isAutoSizeValue(style *css.Style, prop string) bool {
 	if _, ok := style.GetLength(prop); ok {
 		return false
@@ -380,7 +380,8 @@ func ResolveMargins(style *css.Style, wdm WritingDirectionMode, containingBlockI
 
 	// A percentage of an indefinite inline-size is a percentage of zero
 	// (ComputePhysicalMargins, length_utils.h:465-481 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :466-482 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	return ToLogicalEdges(physicalEdges(style.GetAllMarginsForWidth(max(0, containingBlockInlineSize))), wdm)
 }
 
@@ -952,7 +953,8 @@ func CalculateInitialFragmentGeometry(
 		// indefinite, so its ratio gives its content no percentage base
 		// (ComputeInitialBlockSizeForFragment with
 		// IsInitialBlockSizeIndefinite, length_utils.cc:929-941 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :931-943 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if borderBoxBlock == Indefinite && !space.IsContentSuggestionLayout {
 			var resolvedBlock float64
 			if style.GetBoxSizing() == "border-box" {

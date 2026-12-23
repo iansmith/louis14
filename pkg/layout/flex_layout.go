@@ -1953,8 +1953,10 @@ func (fla *FlexLayoutAlgorithm) resolveFlexBasis(
 // and specified_size_suggestion through ResolveMainInlineLength or
 // ResolveMainBlockLength, flex/flex_layout_algorithm.cc:955-1010, :1040-1062
 // and length_utils.cc:117-150, :249-255 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In the block axis every keyword
-// is the content size.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :980-1035, :1065-1087 and the same length_utils.cc lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad). In the block axis every
+// keyword is the content size.
 func (fla *FlexLayoutAlgorithm) keywordMainSize(
 	v string,
 	child *LayoutInputNode,
@@ -2192,7 +2194,8 @@ func (fla *FlexLayoutAlgorithm) itemContentMainSizes(
 // itemMaxMainSize is an item's content-box max main size, intrinsic keywords
 // included, or Indefinite where it has none. It limits both the flexed size and
 // the automatic minimum (ConstructAndAppendFlexItems,
-// flex/flex_layout_algorithm.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// flex/flex_layout_algorithm.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (fla *FlexLayoutAlgorithm) itemMaxMainSize(
 	child *LayoutInputNode,
 	style *css.Style,
@@ -2277,7 +2280,9 @@ func (fla *FlexLayoutAlgorithm) resolveIntrinsicMaxMain(
 // clampMainSizeToMinAndMax holds a main size to an item's used limits, where
 // maxMain is Indefinite for none. The minimum wins over a smaller maximum, as
 // in main_axis_min_max_sizes.ClampSizeToMinAndMax (flex/flex_item.h:47-48 and
-// flex/line_flexer.cc:159 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// flex/line_flexer.cc:159 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// flex_item.h:47-48 and line_flexer.cc:161 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func clampMainSizeToMinAndMax(size, minMain, maxMain float64) float64 {
 	if maxMain == Indefinite {
 		maxMain = math.Inf(1)
@@ -2681,7 +2686,8 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		// as that, and `stretch` fills the line.
 		// Mirrors Blink's BuildSpaceForLayout
 		// (flex/flex_layout_algorithm.cc:697-805 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :718-826 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		availCross, pctBlockSize := float64(Indefinite), float64(Indefinite)
 		if fla.hasDefiniteCross {
 			availCross, pctBlockSize = fla.containerCrossSize, fla.containerCrossSize
@@ -2724,7 +2730,8 @@ func (fla *FlexLayoutAlgorithm) buildItemConstraintSpace(
 		// still holds the margins. Blink passes the line's cross size as the
 		// available inline size (BuildSpaceForLayout,
 		// flex/flex_layout_algorithm.cc:748-750 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :769-771 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		availInline := max(0, contentInlineSize-item.crossMarginSum())
 		if crossSize != Indefinite {
 			availInline = crossSize + item.crossBorderPadding()
@@ -3162,9 +3169,11 @@ func (fla *FlexLayoutAlgorithm) getAlignItems() string {
 // with no auto cross margin, and the computed cross size is auto
 // (DoesItemComputedCrossSizeHaveAuto), so a keyword or unresolvable percentage
 // cross size does not stretch (flex/flex_layout_algorithm.cc:648-663 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the 159 pin has no flex/ directory
-// here). The cross size and the auto margins are the container's cross-axis
-// ones, whatever the item's writing mode (ResolvedAlignSelf, :265-278).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :669-684 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The cross size and the auto
+// margins are the container's cross-axis ones, whatever the item's writing mode
+// (ResolvedAlignSelf, :265-278 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :274-287 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (fla *FlexLayoutAlgorithm) doesItemStretch(style *css.Style, isRow bool) bool {
 	wdm := fla.space.WritingDirection
 	_, _, crossAS, crossAE := getItemAutoMargins(style, wdm, isRow)
@@ -3178,7 +3187,8 @@ func (fla *FlexLayoutAlgorithm) doesItemStretch(style *css.Style, isRow bool) bo
 // an item's layout space stretches its cross axis before the line cross size is
 // known in a single-line flexbox with a definite cross size
 // (flex/flex_layout_algorithm.cc:665-670, BuildSpaceForLayout :767-776 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :686-691, :788-797 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (fla *FlexLayoutAlgorithm) stretchesToDefiniteCross(style *css.Style, isRow, hasDefiniteCross bool) bool {
 	return hasDefiniteCross && fla.getFlexWrap() == "nowrap" && fla.doesItemStretch(style, isRow)
 }
@@ -3278,8 +3288,9 @@ func (fla *FlexLayoutAlgorithm) itemKeywordInlineSizes(
 // intrinsic keywords included, in space, whose definite available inline
 // size a fit-content length shrinks to (ComputeMinMaxInlineSizes with
 // TransferredSizesMode::kIgnore, as in BlockSizeFunc, flex/
-// flex_layout_algorithm.cc:930-935 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// flex_layout_algorithm.cc:930-936 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :955-961 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (fla *FlexLayoutAlgorithm) itemMinMaxInlineSizes(
 	child *LayoutInputNode,
 	style *css.Style,
@@ -3313,7 +3324,8 @@ func (fla *FlexLayoutAlgorithm) itemMinMaxInlineSizes(
 // non-replaced item whose main axis is its block axis, the inline size of its
 // initial geometry, fit-content where it has no other: BlockSizeFunc over
 // InlineSizeFunc (flex/flex_layout_algorithm.cc:884-888, :901-912 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is false where neither
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :909-913, :926-937 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). ok is false where neither
 // holds; cross is then the min cross size.
 func (fla *FlexLayoutAlgorithm) itemRatioCrossSize(
 	child *LayoutInputNode,
@@ -3342,7 +3354,8 @@ func (fla *FlexLayoutAlgorithm) itemRatioCrossSize(
 	// Only the item's own percentage block size takes the flexbox's base. With
 	// any other the space carries none, or nodeChildBlockSizes would forward it
 	// to the item's content (CalculateChildPercentageSize,
-	// length_utils.cc:1810-1828 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// length_utils.cc:1810-1828 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// :1816-1834 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	percentage := fla.childPercentageSize
 	if !propertyHasPercent(style, logicalBlockSizeProperty(childWDM)) {
 		percentage.BlockSize = Indefinite
@@ -3350,7 +3363,8 @@ func (fla *FlexLayoutAlgorithm) itemRatioCrossSize(
 	// A column flexbox measures the item with its initial block size
 	// indefinite, so its block size gives it no inline size
 	// (IsInitialBlockSizeIndefinite, flex/flex_layout_algorithm.cc:
-	// 778-788, :871-872 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// 778-788, :871-872 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// :799-809, :894-895 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 	// IsContentSuggestionLayout is louis14's flag for that.
 	space := NewConstraintSpaceBuilder(parentWDM, childWDM, true).
 		SetInlineAutoBehavior(AutoSizeBehaviorFitContent).
@@ -3594,7 +3608,8 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 	// The item's min and max lengths resolve against childPercentageSize
 	// (BuildSpaceForFlexBasis and BuildSpaceForLayout,
 	// flex/flex_layout_algorithm.cc:685-697, :720, :802 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :706-718, :741, :823 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	limitSpace := NewConstraintSpaceBuilder(fla.space.WritingDirection, childWDM, false).
 		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
 		SetAvailableSize(LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}).
@@ -3680,7 +3695,8 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		// A ratio item's content is as wide as the cross size its ratio
 		// transfers from (BlockSizeFunc for kIntrinsic over
 		// BuildSpaceForLayout, flex/flex_layout_algorithm.cc:890-944 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :915-969 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		cross := ratioCross + childGeom.InlineBorderPadding()
 		switch {
 		case !ratioCrossOK:
@@ -3763,7 +3779,8 @@ func (fla *FlexLayoutAlgorithm) flexItemMinMain(
 		// The content a layout measured is held to the limits the ratio
 		// transfers from the item's inline ones (BlockSizeFunc for
 		// kIntrinsic, flex/flex_layout_algorithm.cc:930-941 @
-		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :955-966 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if !mainIsItemInline {
 			inline := fla.itemMinMaxInlineSizes(child, style, childWDM, childGeom, limitSpace)
 			bp := childGeom.BorderBoxPadding()
@@ -3911,7 +3928,8 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 			// The layout space fixes the flexed main size and stretches the
 			// cross axis, an aspect-ratio item's included (BuildSpaceForLayout,
 			// flex/flex_layout_algorithm.cc:699-797 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Always relayout: even
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :720-818 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad). Always relayout: even
 			// at an unchanged border-box size, the percentage resolution block
 			// size is now definite.
 			cs := fla.buildItemConstraintSpace(item, wdm, contentInlineSize, isRow,
@@ -3935,7 +3953,8 @@ func (fla *FlexLayoutAlgorithm) stretchFlexItems(
 // comes from the other axis. It is no percentage base: that stays the
 // flexbox's (child_percentage_size_, BuildSpaceForLayout,
 // flex/flex_layout_algorithm.cc:720, :802 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :741, :823 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (fla *FlexLayoutAlgorithm) shrinkToFitInline(
 	child *LayoutInputNode,
 	style *css.Style,

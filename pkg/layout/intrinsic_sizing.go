@@ -132,7 +132,8 @@ func hasToggleThemePart(node *html.Node, style *css.Style) bool {
 // replaced box's. It does for what Blink lays out as LayoutReplaced, which
 // louis14's form controls are not (an image button is, a LayoutImage:
 // ImageInputType::CreateLayoutObject, html/forms/image_input_type.cc:106-113 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and for a checkbox or radio
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :110-117 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and for a checkbox or radio
 // button without its theme part (hasToggleThemePart), which has no size to
 // keep: Blink gives that one no intrinsic size, which louis14's natural size
 // does not model.
