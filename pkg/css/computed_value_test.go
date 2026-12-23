@@ -332,6 +332,17 @@ func TestRollbackAcrossLogicalAndPhysical(t *testing.T) {
 	})
 }
 
+// An important revert-layer goes back to the layer below its own, not to one
+// above it that the value text happens to be the same in.
+func TestRevertLayerOfImportantDeclaration(t *testing.T) {
+	const layers = `@layer a,b,c; `
+	checkComputedValues(t, []computedValueCase{
+		{layers + `@layer a{#t{z-index:3}} @layer b{#t{z-index:7} #t{z-index:revert-layer!important}} @layer c{#t{z-index:9}}`, "t z-index", "3"},
+		{layers + `@layer a{#t{z-index:var(--y, revert-layer)}} @layer b{#t{z-index:7} #t{z-index:revert-layer!important}} @layer c{#t{z-index:var(--y, revert-layer)}}`, "t z-index", "auto"},
+		{layers + `@layer a{#t{border-radius:var(--y, revert-layer)}} @layer b{#t{border-radius:7px} #t{border-radius:revert-layer!important}} @layer c{#t{border-radius:var(--y, revert-layer)}}`, "t border-top-left-radius", "0px"},
+	})
+}
+
 // A presentation attribute is below every layer: a revert-layer that its
 // var() yields has nothing to go back to, however many went back to the
 // attribute. Values are Chrome 158's, a colour as it was declared.
@@ -364,6 +375,10 @@ func TestRevertLayerOfPresentationAttribute(t *testing.T) {
 		// `revert` goes below the attributes.
 		{`rect{fill:revert}`, lime, "fill", "red"},
 		{`rect{fill:var(--y, revert)}`, lime, "fill", "red"},
+		{``, `<rect id="t" fill="revert"/>`, "fill", "red"},
+		{`rect{fill:var(--y, revert-layer)}`, `<rect id="t" fill="revert"/>`, "fill", "red"},
+		{`rect{fill:revert}`, `<rect id="t" fill="initial"/>`, "fill", "red"},
+		{`rect{fill:var(--y, revert)}`, `<rect id="t" fill="Revert-Layer"/>`, "fill", "red"},
 		// Through a shorthand.
 		{`rect{all:var(--y, revert-layer)}`, attribute, "fill", "red"},
 		{`rect{all:var(--y, revert-layer)}`, lime, "fill", "lime"},
