@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"strings"
 	"testing"
 
 	"louis14/pkg/css"
@@ -166,5 +167,88 @@ func TestWhitespaceOnlyTextNodeIsOneCollapsibleSpace(t *testing.T) {
 	}
 	if got := collectedTextForTest(t, "a\fb"); got != "a\fb" {
 		t.Errorf("text content of %q = %q, want it unchanged", "a\fb", got)
+	}
+}
+
+// collectedTextOfHTML returns the text content collected for a block of the
+// given white-space holding markup, parsed and styled as a page is: the text
+// nodes carry their source (html.Node.RawText). The items must still index
+// into that text, in order.
+func collectedTextOfHTML(t *testing.T, markup, whiteSpace string) string {
+	t.Helper()
+	doc, err := html.Parse(`<div id="root" style="white-space: ` + whiteSpace + `">` + markup + `</div>`)
+	if err != nil {
+		t.Fatalf("parse %q: %v", markup, err)
+	}
+	root := doc.Root.ElementByID("root")
+	data := collectForNodes(t, root, css.ApplyStylesToDocument(doc, 800, 600))
+	end := 0
+	for _, item := range data.Items {
+		if item.StartOffset < end || item.EndOffset < item.StartOffset || item.EndOffset > len(data.TextContent) {
+			t.Errorf("%q: item [%d, %d) after offset %d of %q", markup, item.StartOffset, item.EndOffset, end, data.TextContent)
+		}
+		end = item.EndOffset
+	}
+	return data.TextContent
+}
+
+// A collapsible newline beside a ZERO WIDTH SPACE is removed, not made a
+// space, the spaces and tabs around it with it, also when the two are in
+// different text nodes (ShouldRemoveNewline and InlineItemsBuilder::
+// AppendCollapseWhitespace, core/layout/inline/inline_items_builder.cc:104-171
+// and :802-1002 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestNewlineBesideZeroWidthSpaceIsRemoved(t *testing.T) {
+	const zwsp = "\u200B"
+	joined := "a" + zwsp + "b"
+	for markup, want := range map[string]string{
+		"a" + zwsp + "\nb":           joined,
+		"a\n" + zwsp + "b":           joined,
+		"a&#x200B;\nb":               joined,
+		"a\n&#x200B;b":               joined,
+		"a" + zwsp + "\r\nb":         joined,
+		"a" + zwsp + " \t\n \t b":    joined,
+		"a \t\n \t" + zwsp + "b":     joined,
+		"<span>a&#x200B;</span>\nb":  joined,
+		"a&#x200B;<span>\nb</span>":  joined,
+		"a\n<span>&#x200B;b</span>":  joined,
+		"<span>a\n</span>&#x200B;b":  joined,
+		"<span>a </span>\n&#x200B;b": joined,
+		"a&#x200B;<span> </span>\nb": joined,
+		// A node of white space alone keeps its newline.
+		"<span>a&#x200B;</span>\n<span>b</span>":  joined,
+		"<span>a</span>\n<span>&#x200B;b</span>":  joined,
+		"<span>a\n</span><span> </span>&#x200B;b": joined,
+		// A <wbr> is a ZERO WIDTH SPACE of the text before what follows it,
+		// but is not of the text node that holds the newline.
+		"a<wbr>\nb": joined,
+		"a\n<wbr>b": "a " + zwsp + "b",
+		// The newline is gone, not collapsed: a space after it in the next
+		// node stands.
+		"a&#x200B;\n<span> b</span>": "a" + zwsp + " b",
+		// Without a newline, a space beside U+200B stays.
+		"a" + zwsp + " b":           "a" + zwsp + " b",
+		"a " + zwsp + "b":           "a " + zwsp + "b",
+		"a" + zwsp + " \t b":        "a" + zwsp + " b",
+		"<span>a </span> &#x200B;b": "a " + zwsp + "b",
+		// Away from U+200B a newline is a space.
+		"a\nb": "a b",
+		// Reading the source changes nothing about form feeds: the parser
+		// makes a space of one written as itself, not of one written as a
+		// reference.
+		"a\fb":    "a b",
+		"a&#12;b": "a\fb",
+	} {
+		got := collectedTextOfHTML(t, markup, "normal")
+		if got != want {
+			t.Errorf("text content of %q = %q, want %q", markup, got, want)
+		}
+	}
+	// A ruby column's text stands between the controls of the ruby.
+	if got := collectedTextOfHTML(t, "<ruby>a&#x200B;\nb</ruby>", "normal"); !strings.Contains(got, joined) {
+		t.Errorf("ruby: text content %q, want it to hold %q", got, joined)
+	}
+	// pre-line preserves the newline.
+	if got, want := collectedTextOfHTML(t, "a&#x200B;\n&#x200B;b", "pre-line"), "a"+zwsp+"\n"+zwsp+"b"; got != want {
+		t.Errorf("pre-line: text content %q, want %q", got, want)
 	}
 }
