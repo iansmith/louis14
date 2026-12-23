@@ -536,8 +536,9 @@ func buildLayerIndex(root *PaintLayer) map[*html.Node]*PaintLayer {
 // reparentZOrderByAncestorSC re-homes z-ordered layers to their nearest
 // stacking-context-creating flat tree ancestor. This corrects out-of-flow
 // children hoisted past that ancestor SC by the layout containing-block rule.
-// Mirrors Blink's PaintLayerStackingNode::AncestorStackingContext semantics
-// (paint_layer_stacking_node.cc at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+// Mirrors PaintLayer::AncestorStackingContext (paint_layer.cc:663 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // Example: a static-position parent `#wc` establishes no containing block,
 // so its absolutely-positioned child hoists to the ICB/root. buildPaintSubtree
@@ -587,11 +588,10 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 // context parent if they were hoisted past it. Returns the filtered list
 // for the current parent (entries that belong elsewhere are removed).
 //
-// Only absolutely-positioned children are reparented. Fixed-positioned
-// children stay where buildPaintSubtree routed them, because fixed-CB
-// semantics place them at the ICB or a fixed-CB ancestor, and the paint
-// layer must respect that layout decision (even if the flat tree parent
-// creates a stacking context).
+// Only absolute and fixed children are reparented: layout puts them under
+// their containing block, but their stacking context is the nearest one up the
+// flat tree, whatever contains them. Their clips still come from the containing
+// block (enterLocalBorderBoxClip).
 func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*PaintLayer) []*PaintLayer {
 	if len(zlist) == 0 {
 		return zlist
@@ -604,14 +604,11 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*
 			continue
 		}
 
-		// Only reparent absolutely-positioned children. Fixed children's
-		// layout CB (which may be an ancestor's fixed-CB or the ICB) takes
-		// precedence over DOM ancestry for paint tree routing. Every other
-		// z-ordered layer is in flow, so buildPaintSubtree already met it
-		// under its own fragment's stacking context; the node index holds
-		// only an element's first fragment and would merge a fragmented
-		// stacking context's later fragments into its first.
-		if child.Box.Position != css.PositionAbsolute {
+		// Every other z-ordered layer is in flow, so buildPaintSubtree
+		// already met it under its own fragment's stacking context; the node
+		// index holds only an element's first fragment and would merge a
+		// fragmented stacking context's later fragments into its first.
+		if !isOutOfFlow(child.Box) {
 			filtered = append(filtered, child)
 			continue
 		}

@@ -115,7 +115,8 @@ type Renderer struct {
 
 	// clipTree is the clip property tree of the box tree being painted;
 	// clipStack holds the clip nodes applied to r.dc, outermost first (nil
-	// for a bracket whose layer has no node). Set per paintBoxes root.
+	// for a bracket whose layer has no node, and for a saved state that is
+	// not a clip node: pushClipBarrier). Set per paintBoxes root.
 	clipTree  *clipTreeBuilder
 	clipStack []*ClipPaintPropertyNode
 
@@ -848,6 +849,7 @@ func (r *Renderer) paintLayer(layer *PaintLayer) {
 	}
 	if r.transformTree != nil && layer.Box != nil {
 		if node := r.transformTree.node(layer.Box); node != nil && node.RenderingContextRoot == layer.Box {
+			defer r.enterLocalBorderBoxClip(layer)()
 			r.paintRenderingContext3D(layer, node)
 			return
 		}
@@ -867,8 +869,14 @@ func (r *Renderer) paintLayerContents(layer *PaintLayer) {
 	if outer, ok := r.enterFrameView(layer); ok {
 		defer func() { r.view = outer }()
 		defer r.view.enterOverflowClip(r)()
+		r.pushClipBarrier()
+		defer r.popClipNode()
 	}
-	defer r.exitClipNodes(r.enterLocalBorderBoxClip(layer))
+	if c := r.context3D; c != nil && layer == c.drawing.layer {
+		// drawPolygon has set up the polygon's clip and projection.
+		r.pushClipBarrier()
+		defer r.popClipNode()
+	}
 	// visibility:hidden suppresses only the layer's own content
 	// (paintLayerContent); its effects, child layers and visible descendants
 	// still paint (LOU-725). A hidden filtered element's filter thus still
@@ -881,6 +889,13 @@ func (r *Renderer) paintLayerContents(layer *PaintLayer) {
 	if r.skipsBackfaceCulledSubtree(layer) {
 		return
 	}
+	if r.needsEffect(layer) && !r.effectCanUseCurrentClipAsOutputClip(layer) {
+		// No output clip: all clips end. The layer enters its own inside the
+		// effect (paintLayerContentDirectNoOpacityGroup).
+		defer r.switchToClip(nil)()
+	} else {
+		defer r.enterLocalBorderBoxClip(layer)()
+	}
 	if r.paintsBackdrop(layer) {
 		r.paintLayerWithBackdrop(layer)
 		return
@@ -888,16 +903,81 @@ func (r *Renderer) paintLayerContents(layer *PaintLayer) {
 	r.paintLayerEffects(layer, r.paintLayerWithFilter)
 }
 
+// needsEffect reports whether layer paints as a group: with opacity, a blend
+// mode, or isolation. Mirrors NeedsEffectIgnoringClipPathAnd2DScale
+// (core/paint/paint_property_tree_builder.cc:1894 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), without the effects whose output
+// clip changes nothing: a mask's contents, absolute and fixed ones included,
+// all paint under its MaskClip, which is under the current clip (UpdateEffect,
+// :2445 @ feb46ee8; :2182 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a
+// box with a filter or a backdrop-filter contains every out-of-flow descendant.
+func (r *Renderer) needsEffect(layer *PaintLayer) bool {
+	return !layer.paintsMask() && (r.hasOpacityOrBlendMode(layer) || layer.isIsolatedGroup())
+}
+
+// hasOpacityOrBlendMode reports whether layer composites with an opacity or a
+// blend mode of its own.
+func (r *Renderer) hasOpacityOrBlendMode(layer *PaintLayer) bool {
+	return r.effectOpacity(layer) < 1 || hasBlendMode(layer)
+}
+
+// isIsolatedGroup reports whether layer paints into a buffer of its own for a
+// descendant that blends or filters its backdrop (paintLayerIsolated).
+//
+// CSS Compositing 1 §8: a stacking context that contains a blended
+// descendant must be rendered as an isolated group — into an offscreen
+// buffer initialised to transparent black — before being alpha-
+// composited onto the canvas. Inside the isolation buffer the blended
+// descendant sees the parent group's own painted content (and only
+// that) as its backdrop, so overflow past the parent's painted area
+// blends against transparent (which per Compositing 1 §10.3 reduces to
+// the source colour) rather than against the canvas underneath.
+// Mirrors Blink's PaintLayer isolation promotion at paint_layer.cc @
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+//
+// CSS Filter Effects 2 §3.5: a Backdrop Root that contains a descendant
+// with backdrop-filter must render its subtree into an isolated buffer
+// so the descendant's backdrop sample is bounded by the backdrop-root
+// rather than reaching out to the canvas underneath. Without this,
+// applyBackdropFilter samples r.target — which holds the full canvas
+// including ancestor content painted before this layer — and the
+// descendant filter is computed against the wrong backdrop. The
+// isolation buffer pre-fills to transparent black, so a descendant's
+// backdrop-filter that samples outside the layer's own painted area
+// sees transparent (not the ancestor canvas). Mirrors Blink's backdrop-
+// root paint-property promotion at effect_paint_property_node.cc @
+// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
+func (layer *PaintLayer) isIsolatedGroup() bool {
+	return layer.HasBlendingDescendant || (layer.IsBackdropRoot && layer.HasBackdropFilterDescendant)
+}
+
+// paintsMask reports whether layer paints through its mask image. A hidden box
+// paints no mask image, so nothing masks its visible descendants:
+// PaintLayerPainter paints the kMask phase only for a layer with visible
+// content (paint_layer_painter.cc:525-531) and BoxFragmentPainter::PaintObject
+// paints the mask only for a visible box (box_fragment_painter.cc:876 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (layer *PaintLayer) paintsMask() bool {
+	return layer.HasMaskImage && layer.Visible
+}
+
+// paintOnCanvas runs paint with the draw context and target set to buf, whose
+// draw context starts with no transform and no clip. The clips outside buf
+// stay marked applied, so nothing painted into it applies them again.
+func (r *Renderer) paintOnCanvas(buf *image.RGBA, paint func()) {
+	origDC, origTarget := r.dc, r.target
+	r.dc, r.target = origDC.NewChildContext(buf), buf
+	r.pushClipBarrier()
+	paint()
+	r.popClipNode()
+	r.dc, r.target = origDC, origTarget
+}
+
 // paintLayerEffects paints layer through its own effects: mask, filter
 // (paintFilter), blending, isolation, transform and opacity.
 func (r *Renderer) paintLayerEffects(layer *PaintLayer, paintFilter func(*PaintLayer)) {
 	// CSS mask-image: render subtree to offscreen buffer, apply mask, composite.
-	// A hidden box paints no mask image, so nothing masks its visible
-	// descendants: PaintLayerPainter paints the kMask phase only for a layer
-	// with visible content (paint_layer_painter.cc:525-531) and
-	// BoxFragmentPainter::PaintObject paints the mask only for a visible box
-	// (box_fragment_painter.cc:876 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if layer.HasMaskImage && layer.Visible {
+	if layer.paintsMask() {
 		r.paintLayerWithMask(layer)
 		return
 	}
@@ -914,34 +994,7 @@ func (r *Renderer) paintLayerEffects(layer *PaintLayer, paintFilter func(*PaintL
 		return
 	}
 
-	// CSS Compositing 1 §8: a stacking context that contains a blended
-	// descendant must be rendered as an isolated group — into an offscreen
-	// buffer initialised to transparent black — before being alpha-
-	// composited onto the canvas. Inside the isolation buffer the blended
-	// descendant sees the parent group's own painted content (and only
-	// that) as its backdrop, so overflow past the parent's painted area
-	// blends against transparent (which per Compositing 1 §10.3 reduces to
-	// the source colour) rather than against the canvas underneath.
-	// Mirrors Blink's PaintLayer isolation promotion at paint_layer.cc @
-	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	if layer.HasBlendingDescendant {
-		r.paintLayerIsolated(layer)
-		return
-	}
-
-	// CSS Filter Effects 2 §3.5: a Backdrop Root that contains a descendant
-	// with backdrop-filter must render its subtree into an isolated buffer
-	// so the descendant's backdrop sample is bounded by the backdrop-root
-	// rather than reaching out to the canvas underneath. Without this,
-	// applyBackdropFilter samples r.target — which holds the full canvas
-	// including ancestor content painted before this layer — and the
-	// descendant filter is computed against the wrong backdrop. The
-	// isolation buffer pre-fills to transparent black, so a descendant's
-	// backdrop-filter that samples outside the layer's own painted area
-	// sees transparent (not the ancestor canvas). Mirrors Blink's backdrop-
-	// root paint-property promotion at effect_paint_property_node.cc @
-	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-	if layer.IsBackdropRoot && layer.HasBackdropFilterDescendant {
+	if layer.isIsolatedGroup() {
 		r.paintLayerIsolated(layer)
 		return
 	}
@@ -961,7 +1014,7 @@ func (r *Renderer) paintLayerEffects(layer *PaintLayer, paintFilter func(*PaintL
 func (r *Renderer) enterLayerTransform(layer *PaintLayer) (singular bool) {
 	r.paintViewBackground(layer)
 	if r.appliesTransform(layer) {
-		r.dc.Push()
+		r.pushClipBarrier()
 		singular = r.applyTransforms(layer) || !r.transformTree.node(layer.Box).Matrix.IsInvertible()
 	}
 	if layer.HasTransformPaint {
@@ -983,7 +1036,7 @@ func (r *Renderer) exitLayerTransform(layer *PaintLayer) {
 		r.transformDepth--
 	}
 	if r.appliesTransform(layer) {
-		r.dc.Pop()
+		r.popClipNode()
 	}
 }
 
@@ -1027,27 +1080,20 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 
 	// Step 1: Render the element to an offscreen buffer.
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
-	origDC := r.dc
-	origTarget := r.target
-	childDC := origDC.NewChildContext(buf)
-	r.dc = childDC
-	r.target = buf
-	r.dc.Translate(float64(-bx), float64(-by))
+	r.paintOnCanvas(buf, func() {
+		r.dc.Translate(float64(-bx), float64(-by))
 
-	// Paint with transforms and opacity in the offscreen buffer.
-	r.enterLayerTransform(layer)
-	if r.effectOpacity(layer) < 1.0 {
-		r.dc.PushGroup()
-		r.paintLayerContent(layer)
-		r.dc.PopGroupWithAlpha(r.effectOpacity(layer))
-	} else {
-		r.paintLayerContent(layer)
-	}
-	r.exitLayerTransform(layer)
-
-	// Restore original context.
-	r.dc = origDC
-	r.target = origTarget
+		// Paint with transforms and opacity in the offscreen buffer.
+		r.enterLayerTransform(layer)
+		if r.effectOpacity(layer) < 1.0 {
+			r.dc.PushGroup()
+			r.paintLayerContent(layer)
+			r.dc.PopGroupWithAlpha(r.effectOpacity(layer))
+		} else {
+			r.paintLayerContent(layer)
+		}
+		r.exitLayerTransform(layer)
+	})
 
 	// Step 2: Generate the mask image.
 	maskVal := layer.MaskImage
@@ -1081,17 +1127,10 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 				// buffer. We re-create `buf` because the existing
 				// one above had opacity baked in via PushGroup.
 				freshBuf := image.NewRGBA(image.Rect(0, 0, bw, bh))
-				freshDC := origDC.NewChildContext(freshBuf)
-				saveDC := r.dc
-				saveTarget := r.target
-				r.dc = freshDC
-				r.target = freshBuf
-				r.dc.Translate(float64(-bx), float64(-by))
-				r.enterLayerTransform(layer)
-				r.paintLayerContent(layer)
-				r.exitLayerTransform(layer)
-				r.dc = saveDC
-				r.target = saveTarget
+				r.paintOnCanvas(freshBuf, func() {
+					r.dc.Translate(float64(-bx), float64(-by))
+					r.paintLayerContentDirectNoOpacityGroup(layer)
+				})
 
 				refBox := boxRectF(box)
 				maskBuf := r.rasterizeSVGMask(masker, refBox, bw, bh, bx, by)
@@ -1112,7 +1151,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 
 		// Create a temporary renderer to draw the gradient into the mask buffer.
 		maskR := &Renderer{
-			dc:           origDC.NewChildContext(maskImg),
+			dc:           r.dc.NewChildContext(maskImg),
 			target:       maskImg,
 			fonts:        r.fonts,
 			imageFetcher: r.imageFetcher,
@@ -1357,20 +1396,13 @@ func (r *Renderer) paintPreparedFilter(layer *PaintLayer, lf *layerFilter, paint
 	clipsOnOutput := layer.needsPixelMovingFilterClipExpander() &&
 		(layer.HasCSSClip || layer.ClipPath != nil) && ownH.IsInvertible()
 	buf := image.NewRGBA(image.Rect(0, 0, bw, bh))
-	origDC := r.dc
-	origTarget := r.target
-	r.dc = origDC.NewChildContext(buf)
-	r.target = buf
-	// Layer pixel (bx, by) is buffer pixel (0, 0); the content paints in
-	// its local space mapped into the layer.
-	r.dc.Translate(float64(-bx), float64(-by))
-	multiplyDCHomography(r.dc, projectiveHomography(paramToLayer))
-	// Ancestors' clips are not on the offscreen draw context, but they stay
-	// marked applied on the shared clip stack (LOU-700 ports per-chunk
-	// clip states).
-	r.paintFilterSourceGraphic(layer, clipsOnOutput)
-	r.dc = origDC
-	r.target = origTarget
+	r.paintOnCanvas(buf, func() {
+		// Layer pixel (bx, by) is buffer pixel (0, 0); the content paints in
+		// its local space mapped into the layer.
+		r.dc.Translate(float64(-bx), float64(-by))
+		multiplyDCHomography(r.dc, projectiveHomography(paramToLayer))
+		r.paintFilterSourceGraphic(layer, clipsOnOutput)
+	})
 
 	// Run the FilterEffect graph and composite the output back at the
 	// filter region origin.
@@ -1835,11 +1867,6 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	// the blender's output by (-bx, -by). Mazarin's NewChildContext
 	// honours arbitrary bounds; no additional Translate is required.
 	buf := image.NewRGBA(image.Rect(bx, by, bx+bw, by+bh))
-	origDC := r.dc
-	origTarget := r.target
-	childDC := origDC.NewChildContext(buf)
-	r.dc = childDC
-	r.target = buf
 
 	// Inside the isolation, paint WITHOUT the PushGroup/PopGroupWithAlpha
 	// opacity wrap: PushGroup swaps dc.im to a fresh buffer for the
@@ -1853,13 +1880,11 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	// with a constant-alpha layer rather than a separate group surface
 	// for opacity-only stacking contexts (paint_layer_painter.cc @
 	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
-	r.paintLayerContentDirectNoOpacityGroup(layer)
+	r.paintOnCanvas(buf, func() { r.paintLayerContentDirectNoOpacityGroup(layer) })
 
-	// Restore original DC and alpha-composite the isolated buffer onto
-	// r.target with source-over (DrawImage), modulating by the layer's
-	// opacity since the inner paint skipped the PushGroup wrap.
-	r.dc = origDC
-	r.target = origTarget
+	// Alpha-composite the isolated buffer onto r.target with source-over
+	// (DrawImage), modulating by the layer's opacity since the inner paint
+	// skipped the PushGroup wrap.
 	if r.effectOpacity(layer) < 1.0 {
 		compositeBufferWithOpacityOnto(r.target, buf, 0, 0, r.effectOpacity(layer))
 	} else {
@@ -1867,23 +1892,16 @@ func (r *Renderer) paintLayerIsolated(layer *PaintLayer) {
 	}
 }
 
-// paintLayerContentDirectNoOpacityGroup mirrors paintLayerContentDirect but
-// skips the PushGroup/PopGroupWithAlpha opacity wrap. The caller (typically
-// paintLayerIsolated) applies the layer's opacity at composite-out time so
-// that r.target stays pointed at the surface the layer is actually painting
-// into — necessary for descendants whose backdrop-filter samples r.target.
-func (r *Renderer) paintLayerContentDirectNoOpacityGroup(layer *PaintLayer) {
-	r.enterLayerTransform(layer)
-
-	r.paintLayerContent(layer)
-
-	r.exitLayerTransform(layer)
-}
-
-// paintLayerContentDirect paints layer's content in its opacity and its
-// transform, the view background included, without paintLayerEffects's
-// branches for mask, filter, blend mode and isolation: its last step, and
-// paintLayerIsolated's fallback for a layer that owns none of those.
+// paintLayerContentDirectNoOpacityGroup paints layer's content in its clip and
+// its transform, the view background included. The caller applies the layer's
+// opacity: around it (paintLayerContentDirect) or at composite-out time
+// (typically paintLayerIsolated), so that r.target stays pointed at the surface
+// the layer is actually painting into — necessary for descendants whose
+// backdrop-filter samples r.target.
+//
+// The clip is entered here, inside the layer's effect, because it is not
+// applied yet when the effect has no output clip
+// (effectCanUseCurrentClipAsOutputClip).
 //
 // A flattened transform that maps the box to a zero-area quad (edge-on,
 // e.g. rotateX(90deg) under the default flat transform-style) makes the
@@ -1895,6 +1913,18 @@ func (r *Renderer) paintLayerContentDirectNoOpacityGroup(layer *PaintLayer) {
 // node_and_ancestors_are_animated_or_invertible, see
 // isLayerTransformSingular). The Push/Pop and transformDepth stay balanced
 // so the paint walk stays consistent.
+func (r *Renderer) paintLayerContentDirectNoOpacityGroup(layer *PaintLayer) {
+	defer r.enterLocalBorderBoxClip(layer)()
+	if transformSingular := r.enterLayerTransform(layer); !transformSingular {
+		r.paintLayerContent(layer)
+	}
+	r.exitLayerTransform(layer)
+}
+
+// paintLayerContentDirect paints layer's content in its opacity and its
+// transform, the view background included, without paintLayerEffects's
+// branches for mask, filter, blend mode and isolation: its last step, and
+// paintLayerIsolated's fallback for a layer that owns none of those.
 //
 // The opacity group (CSS Color 4 §14.2) is outside the transform, as the
 // effect is in Blink: the view background of the document element's
@@ -1907,10 +1937,7 @@ func (r *Renderer) paintLayerContentDirect(layer *PaintLayer) {
 	if opacity < 1.0 {
 		r.dc.PushGroup()
 	}
-	if transformSingular := r.enterLayerTransform(layer); !transformSingular {
-		r.paintLayerContent(layer)
-	}
-	r.exitLayerTransform(layer)
+	r.paintLayerContentDirectNoOpacityGroup(layer)
 	if opacity < 1.0 {
 		r.dc.PopGroupWithAlpha(opacity)
 	}
@@ -1936,8 +1963,7 @@ func hasBlendMode(layer *PaintLayer) bool {
 // CTM). With neither
 // effect, paintContents paints directly.
 func (r *Renderer) paintLayerWithEffect(layer *PaintLayer, paintContents func(*PaintLayer)) {
-	blend := hasBlendMode(layer)
-	if r.effectOpacity(layer) >= 1 && !blend {
+	if !r.hasOpacityOrBlendMode(layer) {
 		paintContents(layer)
 		return
 	}
@@ -1955,7 +1981,7 @@ func (r *Renderer) paintLayerWithEffect(layer *PaintLayer, paintContents func(*P
 
 	// The layer covers the clip in effect here (its bounds; a rounded clip
 	// is not reapplied).
-	if !blend {
+	if !hasBlendMode(layer) {
 		compositeBufferWithOpacityOnto(parent, buf, 0, 0, r.effectOpacity(layer))
 		return
 	}
@@ -1983,12 +2009,10 @@ func (r *Renderer) paintIntoEffectLayer(paint func()) (buf, parent *image.RGBA, 
 	// it paints.
 	dm := drawContextTransform(r.dc)
 	buf = image.NewRGBA(clip)
-	origDC, origTarget := r.dc, r.target
-	r.dc = origDC.NewChildContext(buf)
-	r.target = buf
-	multiplyDCHomography(r.dc, projectiveHomography(dm))
-	paint()
-	r.dc, r.target = origDC, origTarget
+	r.paintOnCanvas(buf, func() {
+		multiplyDCHomography(r.dc, projectiveHomography(dm))
+		paint()
+	})
 	return buf, parent, true
 }
 
@@ -2027,7 +2051,7 @@ func (r *Renderer) paintLayerWithBackdrop(layer *PaintLayer) {
 	applyBackdrop := func() {
 		r.inOwnSpaceAndClips(layer, r.ownLayerProjection(layer), func() { r.applyBackdropFilter(layer, ops) })
 	}
-	if r.effectOpacity(layer) < 1 || hasBlendMode(layer) {
+	if r.hasOpacityOrBlendMode(layer) {
 		canvas := r.target
 		buf, parent, ok := r.paintIntoEffectLayer(func() {
 			layerBuf := r.target
@@ -2394,15 +2418,13 @@ func (r *Renderer) paintLayerContentWithoutOwnClips(layer *PaintLayer) {
 	}
 
 	// Overflow clip using pre-computed rectangle.
-	var overflowClip *ClipPaintPropertyNode
 	if layer.HasClip {
-		overflowClip = r.clipTree.ownClipNode(layer, clipNodeOverflowClip)
-		r.pushClip(layer, clipNodeOverflowClip, overflowClip)
+		r.pushClipNode(layer, clipNodeOverflowClip)
 	}
 
 	// Step 2: Negative z-index stacking contexts.
 	for _, child := range layer.NegativeZ {
-		r.paintZOrderChild(child, overflowClip)
+		r.paintLayer(child)
 	}
 
 	// Step 3: Descendant block backgrounds (non-self-painting subtree).
@@ -2445,12 +2467,12 @@ func (r *Renderer) paintLayerContentWithoutOwnClips(layer *PaintLayer) {
 
 	// Step 6: z-index:auto positioned + z-index:0 SCs.
 	for _, child := range layer.AutoZero {
-		r.paintZOrderChild(child, overflowClip)
+		r.paintLayer(child)
 	}
 
 	// Step 7: Positive z-index stacking contexts.
 	for _, child := range layer.PositiveZ {
-		r.paintZOrderChild(child, overflowClip)
+		r.paintLayer(child)
 	}
 
 	if layer.HasClip {
@@ -2842,7 +2864,12 @@ func (r *Renderer) pushOwnClips(layer *PaintLayer) {
 		r.pushClipNode(layer, clipNodeCssClip)
 	}
 	if layer.ClipPath != nil {
-		r.dc.Push()
+		// UpdateClipPathClip makes this the clip of the absolute and fixed
+		// contexts too (core/paint/paint_property_tree_builder.cc:2969 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad; :2687 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): no descendant leaves it
+		// or the clips above it.
+		r.pushClipBarrier()
 		r.applyClipPath(layer)
 	}
 }
@@ -2850,7 +2877,7 @@ func (r *Renderer) pushOwnClips(layer *PaintLayer) {
 // popOwnClips undoes pushOwnClips.
 func (r *Renderer) popOwnClips(layer *PaintLayer) {
 	if layer.ClipPath != nil {
-		r.dc.Pop()
+		r.popClipNode()
 	}
 	if layer.HasCSSClip {
 		r.popClipNode()

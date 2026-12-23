@@ -266,3 +266,28 @@ func TestFixedBoxPaintsInAncestorStackingContext(t *testing.T) {
 		{50, 75, gutterTestBlue, "z-index 2 over the fixed box of the z-index 1 context"},
 	})
 }
+
+// TestEffectOutputClip_FrameKeepsItsClip — a fixed box in an effect of a
+// frame's document leaves the clips inside the document, but not the view's
+// clip, which keeps it off the scrollbar gutters, the frame's content box or a
+// clip around the frame: the fixed context starts from the view's
+// (FragmentPaintPropertyTreeBuilder::UpdateOutOfFlowContext, core/paint/
+// paint_property_tree_builder.cc:3981-3984 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :3624-3627 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEffectOutputClip_FrameKeepsItsClip(t *testing.T) {
+	const page = `<!DOCTYPE html><html><body style="margin:0">` +
+		`<div style="overflow:hidden;width:150px;height:300px;position:relative;z-index:0">` +
+		`<iframe style="display:block;border:0;width:200px;height:100px" srcdoc="` +
+		`<html style='scrollbar-gutter:stable both-edges'>` +
+		`<body style='margin:0'><div style='overflow:hidden;width:50px;height:50px'>` +
+		`<div style='opacity:.5'><div style='position:fixed;top:0;left:-50px;width:400px;height:400px;background:red'>` +
+		`</div></div></div>"></iframe></div></body></html>`
+	checkSamples(t, render.RenderPage(t, page, 300, 300), []colorSample{
+		{40, 25, halfRed, "inside every clip"},
+		{120, 75, halfRed, "outside the document's clip"},
+		{5, 25, white, "in the view's left gutter"},
+		{175, 75, white, "outside the clip around the frame"},
+		{120, 150, white, "outside the frame"},
+	})
+}
