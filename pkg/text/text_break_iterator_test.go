@@ -518,6 +518,18 @@ func TestLazyLineBreakIteratorLineBreakRules(t *testing.T) {
 		{"‼|‐", "ja", LineBreakStrictnessLoose, false},
 		{"€|‐", "ja", LineBreakStrictnessLoose, false},
 		{"“|‐", "ja", LineBreakStrictnessLoose, false},
+		// The hyphen it lets go of then follows a break, so it stays with a
+		// letter after it (LB20a, line_loose_cj.txt:319).
+		{"あ‐|a", "ja", LineBreakStrictnessLoose, false},
+		{"漢–|a", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|א", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|ก", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|§", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐\u0301|a", "ja", LineBreakStrictnessLoose, false},
+		{"あ‐|あ", "ja", LineBreakStrictnessLoose, true},
+		{"あ‐|1", "ja", LineBreakStrictnessLoose, true},
+		{"あ‐|a", "ja", LineBreakStrictnessNormal, true},
+		{"あ‐|a", "en", LineBreakStrictnessLoose, true},
 		// The East Asian postfixes are not held by an ideograph, the end of
 		// a number or a Hangul syllable (LB23a, LB25, LB27;
 		// line_loose_cj.txt:78-79).
