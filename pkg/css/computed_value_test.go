@@ -319,6 +319,8 @@ func TestNestedColorsAreNotExponential(t *testing.T) {
 		{"color-mix(in srgb, color-mix(", ", foo), red)"},
 		{"alpha(from light-dark(red, ", ") / .5)"},
 		{"rgb(from light-dark(", ", red) r g b)"},
+		{"light-dark(from ", " (r), red)"},
+		{"contrast-color(from ", " (r))"},
 	} {
 		for _, inner := range []string{"blue", "foo"} {
 			value := strings.Repeat(level.open, depth) + inner + strings.Repeat(level.close, depth)
