@@ -266,7 +266,7 @@ func (p *Parser) Parse() (*Document, error) {
 			// (HTMLMetaElement::ProcessContent,
 			// core/html/html_meta_element.cc:673-675 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if p.isElementNamed(node, "meta", false) && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
+			if p.isElementNamed(node, "meta", false) && !p.parsingTemplateContents() {
 				if name, ok := token.Attributes["name"]; ok && strings.EqualFold(name, "viewport") {
 					if content, ok := token.Attributes["content"]; ok {
 						p.doc.ViewportWidth = parseViewportWidth(content)
@@ -364,7 +364,7 @@ func (p *Parser) Parse() (*Document, error) {
 			// A </form> resets the form element pointer
 			// (HTMLTreeBuilder::ProcessEndTagForInBody, html_tree_builder.cc:
 			// 2174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if token.TagName == "form" && !p.inTemplateContent() {
+			if token.TagName == "form" && !p.parsingTemplateContents() {
 				p.formElement = nil
 			}
 			// Pop stack until we find the matching tag
@@ -1559,7 +1559,7 @@ func (p *Parser) associateWithFormElement(node, target *Node) {
 	}
 	switch {
 	case node.HasHTMLTagName("form"):
-		if p.formElement == nil && !p.inTemplateContent() {
+		if p.formElement == nil && !p.parsingTemplateContents() {
 			p.formElement = node
 		}
 	case node.HasHTMLTagName("input") && p.formElement != nil:
@@ -1589,6 +1589,15 @@ func (p *Parser) inTemplateContent() bool {
 	return slices.ContainsFunc(p.stack, func(n *Node) bool {
 		return n.IsHTMLTemplateElement() && p.overrideInsertionTargets[n] == nil
 	})
+}
+
+// parsingTemplateContents reports whether a <template> is open, one that
+// declares a shadow root included (HTMLTreeBuilder::IsParsingTemplateContents,
+// html_tree_builder.h:102 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// Meanwhile the form element pointer stays as it is and a viewport <meta>
+// sets nothing.
+func (p *Parser) parsingTemplateContents() bool {
+	return slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement)
 }
 
 // attachDeclarativeShadowRoot gives parent, the current node, the shadow root

@@ -260,3 +260,20 @@ func TestRadioGroupsOfParserAssociatedForms(t *testing.T) {
 		states("form moved alone", "e y", "01");
 	`)
 }
+
+// Like any template, one that declares a shadow root leaves the parser's form
+// element pointer alone.
+func TestParserFormPointerIgnoresShadowRootTemplates(t *testing.T) {
+	runCheckednessScript(t, `
+		<div><template shadowrootmode="open"><form></template></div>
+		<table><form><tr><td><input id="a" type="radio" name="n" checked></td></tr></form></table>
+		<input id="b" type="radio" name="n" checked>
+		<table><form><tr><td>
+			<div><template shadowrootmode="open"></form></template></div>
+			<input id="c" type="radio" name="m" checked>
+		</td></tr></form></table>
+		<input id="d" type="radio" name="m" checked>
+	`, `
+		states("parsed", "a b c d", "1111");
+	`)
+}
