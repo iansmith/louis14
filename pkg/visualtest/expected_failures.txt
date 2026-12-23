@@ -102,6 +102,5 @@ css-multicol/multicol-width-005.html	Blink-faithful failure: max-content with co
 #     PASSES (wpt.fyi run 4899746574237696, same rev). Verified via the wpt.fyi
 #     search API with those pinned run IDs. Re-check if LOU-978's port makes
 #     one pass.
-css-grid/alignment/grid-baseline-align-001.html	Blink fails, Gecko passes: Chrome 157 F @ wpt.fyi run 5129789854449664, Firefox 160.0 P @ run 4899746574237696 (LOU-986)
 css-grid/alignment/grid-item-mixed-baseline-002.html	Blink fails, Gecko passes: Chrome 157 F @ wpt.fyi run 5129789854449664, Firefox 160.0 P @ run 4899746574237696 (LOU-986)
 css-grid/alignment/grid-item-mixed-baseline-003.html	Blink fails, Gecko passes: Chrome 157 F @ wpt.fyi run 5129789854449664, Firefox 160.0 P @ run 4899746574237696 (LOU-986)

@@ -338,6 +338,12 @@ func (p *OutOfFlowLayoutPart) layoutCandidate(candidate OutOfFlowCandidate) []Ou
 		BlockOffset:  info.Offset.BlockOffset + p.cbOriginInBuilder.BlockOffset,
 	}
 	info.result.Fragment.OutOfFlowContainingNode = candidate.ContainingNode
+	// The box records the margins ComputeMargins resolved, not the ones its
+	// own layout derived from the space it was given (LayoutCandidates passes
+	// node_dimensions.margins to AddResult, out_of_flow_layout_part.cc:
+	// 1239-1247 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1301-1308 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	setFragmentMargins(info.result.Fragment, info.margins, p.containingBlockWDM)
 	p.containerBuilder.AddChild(info.result.Fragment, offset)
 	if p.isInitialColumnBalancingPass {
 		p.containerBuilder.PropagateTallestUnbreakableBlockSize(info.result.TallestUnbreakableBlockSize)
@@ -408,6 +414,9 @@ type OffsetInfo struct {
 	// availableSize is the space's available size, in the containing
 	// block's logical coordinates.
 	availableSize LogicalSize
+	// margins are the used margins, in the containing block's logical
+	// coordinates (Blink's node_dimensions.margins).
+	margins LogicalEdges
 	// result is the unfragmented layout result.
 	result    *LayoutResult
 	childGeom FragmentGeometry
@@ -420,8 +429,8 @@ type OffsetInfo struct {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the IMCB math of
 // absolute_utils.cc: build an Inset-Modified Containing Block (IMCB) from
 // the resolved insets + static position + alignment; lay out the child with
-// an available-size derived from that IMCB when both insets are specified
-// and the size is auto; then resolve margins and final insets via
+// an available size derived from that IMCB, fixed to it where the auto
+// behavior stretches an auto size; then resolve margins and final insets via
 // ComputeMargins / ComputeInsets. ok is false for a candidate without style.
 //
 // The IMCB math runs in CB-padding-box coordinates. Static positions from
@@ -475,8 +484,9 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 	autoInlineStart, autoInlineEnd, autoBlockStart, autoBlockEnd :=
 		PhysicalAutoMarginsToLogical(rawMargin, wdm)
 
-	// Child's border+padding in the CB's directions.
-	childGeom := NodeFragmentGeometry(child, childStyle, childWDM)
+	// Child's border+padding in the CB's directions. Percentage padding
+	// resolves against the containing block's inline size.
+	childGeom := NodeFragmentGeometry(child, childStyle, childWDM, cbInline)
 	parallel := wdm.IsVertical() == childWDM.IsVertical()
 	var childBPInline, childBPBlock float64
 	if parallel {
@@ -489,9 +499,10 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 
 	// IMCB (padding-box coords). align_self_direction defaults to Block —
 	// align-self binds to the block axis in Blink unless explicitly set.
+	alignment := ComputeAlignment(childStyle)
 	imcb := ComputeInsetModifiedContainingBlock(child.IsTable(),
 		LogicalSize{InlineSize: cbInline, BlockSize: cbBlock},
-		ComputeAlignment(childStyle),
+		alignment,
 		oofInsets,
 		staticInlinePad, staticBlockPad,
 		staticInlineBias, staticBlockBias,
@@ -505,94 +516,163 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 	// ComputeOofBlockDimensions resolve against imcb.InlineSize() /
 	// imcb.BlockSize(), absolute_utils.cc:619-705, :755-874 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a box at a centered
-	// static position gets twice the distance to the nearer edge. When both
-	// insets in an axis are specified and the size is auto, the size is
-	// instead fixed to the IMCB minus non-auto margins minus border+padding
-	// (auto margins are zero for this step, per CSS 2.1 §10.3.7).
-	availInline := imcb.InlineSize()
+	// static position gets twice the distance to the nearer edge.
+	//
+	// The margins come off it, whether the size fits its content or
+	// stretches; auto margins are zero for this step (CSS 2.1 §10.3.7), as
+	// ResolveMargins has them (ResolveInlineLengthInternal's kStretch and
+	// kFitContent, length_utils.cc:46-69, :117-147, and
+	// ResolveBlockLengthInternal's kStretch, :178-199; all three at the same
+	// lines @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+	// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	availInline := max(childBPInline, imcb.InlineSize()-childMargins.InlineSum())
 	availBlock := cbBlock
 	if cbBlock != Indefinite {
-		availBlock = imcb.BlockSize()
-	}
-	useFixedInline := false
-	useFixedBlock := false
-
-	// Tables (and inline-tables) are intrinsically sized: auto width/height
-	// means "size to content", not "fill available". Skip the stretched-fit
-	// path so the child's own layout pass determines the size. Auto margins
-	// then absorb leftover space as usual (CSS 2 §17.4 / Align 3 §8.2).
-	// Replaced elements follow CSS 2.2 §10.3.7 / §10.6.5: size is resolved
-	// by ComputeReplacedSize (intrinsic size + ratio + specified sizes),
-	// never by stretch-fit to the IMCB. Mirrors Blink's abs-replaced
-	// dispatch in absolute_utils.cc.
-	// Exception: form controls are semi-replaced (input, textarea, select, button).
-	// They have intrinsic sizes but must stretch when positioned absolutely with
-	// explicit insets and auto width/height (CSS Position §10.3.7, csswg#6789).
-	// Blink does not treat them as LayoutReplaced, so they naturally take the
-	// stretch path; we mirror that by not blocking stretch for semi-replaced elements.
-	stretchable := !isNonStretchableDisplay(childStyle)
-	if child.DOMNode != nil && IsReplacedElement(child.DOMNode) {
-		// Check if this is a semi-replaced element (form control).
-		if !html.IsSemiReplacedElementTag(child.DOMNode.TagName) {
-			stretchable = false
-		}
+		availBlock = max(childBPBlock, imcb.BlockSize()-childMargins.BlockSum())
 	}
 
-	if stretchable && insets.HasInlineStart && insets.HasInlineEnd &&
-		isAutoSizeInDirection(childStyle, wdm, true) {
-		mStart := childMargins.InlineStart
-		mEnd := childMargins.InlineEnd
-		if autoInlineStart {
-			mStart = 0
-		}
-		if autoInlineEnd {
-			mEnd = 0
-		}
-		contentInline := imcb.InlineSize() - mStart - mEnd - childBPInline
-		if contentInline < 0 {
-			contentInline = 0
-		}
-		availInline = contentInline + childBPInline
-		useFixedInline = true
+	// The inset-modified containing block's size, the block-size indefinite
+	// where the containing block's is.
+	imcbSize := LogicalSize{InlineSize: imcb.InlineSize(), BlockSize: cbBlock}
+	if cbBlock != Indefinite {
+		imcbSize.BlockSize = imcb.BlockSize()
 	}
 
-	if stretchable && insets.HasBlockStart && insets.HasBlockEnd && cbBlock != Indefinite &&
-		isAutoSizeInDirection(childStyle, wdm, false) {
-		mStart := childMargins.BlockStart
-		mEnd := childMargins.BlockEnd
-		if autoBlockStart {
-			mStart = 0
-		}
-		if autoBlockEnd {
-			mEnd = 0
-		}
-		contentBlock := imcb.BlockSize() - mStart - mEnd - childBPBlock
-		if contentBlock < 0 {
-			contentBlock = 0
-		}
-		availBlock = contentBlock + childBPBlock
-		useFixedBlock = true
-	}
+	// Self alignment and the insets decide whether an auto size in each axis
+	// fits its content or stretches. louis14 lays out the form controls as
+	// replaced boxes; Blink does not, so they stretch like other boxes.
+	fullyReplaced := child.IsReplaced() && !html.IsSemiReplacedElementTag(child.DOMNode.TagName)
+	keepsOwnSize := child.IsTable() || fullyReplaced
+	inlineAuto := oofAutoSizeBehavior(alignment.InlineAlignment.Position, imcb.HasAutoInlineInset, keepsOwnSize)
+	blockAuto := oofAutoSizeBehavior(alignment.BlockAlignment.Position, imcb.HasAutoBlockInset, keepsOwnSize)
 
 	csb := NewConstraintSpaceBuilder(wdm, childWDM, true).
-		SetAvailableSize(LogicalSize{
-			InlineSize: availInline,
-			BlockSize:  availBlock,
-		}).
 		SetPercentageResolutionSize(LogicalSize{
 			InlineSize: cbInline,
 			BlockSize:  cbBlock,
 		}).
-		SetPercentageResolutionInlineSize(cbInline)
+		SetPercentageResolutionInlineSize(cbInline).
+		SetInlineAutoBehavior(inlineAuto).
+		SetBlockAutoBehavior(blockAuto)
+	// The space the box's content is measured in for its automatic minimum
+	// size: the whole IMCB, under the auto behaviors above.
+	measureCSB := *csb
+
+	// A stretched auto size is fixed to the available size unless an
+	// aspect-ratio decides it instead. A replaced box is left to
+	// ComputeReplacedSize, which reads the auto behaviors and also applies
+	// min/max and the natural ratio.
+	useFixedInline := !fullyReplaced &&
+		oofSizeStretches(childStyle, wdm, true, inlineAuto)
+	useFixedBlock := !fullyReplaced && cbBlock != Indefinite &&
+		oofSizeStretches(childStyle, wdm, false, blockAuto)
+
+	var ratio css.AspectRatio
+	if useFixedInline || useFixedBlock {
+		ratio = boxAspectRatio(p.ctx, child, childStyle)
+	}
+	if ratio.IsSet {
+		// The ratio rules run in the box's own axes.
+		own := csb.Build()
+		fixInline, fixBlock := &useFixedInline, &useFixedBlock
+		ownAvailInline, ownAvailBlock := &availInline, &availBlock
+		setOwnBlockAutoBehavior := csb.SetBlockAutoBehavior
+		if !parallel {
+			fixInline, fixBlock = fixBlock, fixInline
+			ownAvailInline, ownAvailBlock = ownAvailBlock, ownAvailInline
+			setOwnBlockAutoBehavior = csb.SetInlineAutoBehavior
+		}
+		// A stretched inline size gives way when may_apply_aspect_ratio
+		// holds, or to a size keyword (ComputeOofInlineDimensions,
+		// absolute_utils.cc:619-753 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :622-757 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		if mayTransferAspectRatioToInline(logicalBlockSizeValue(childStyle, childWDM), own) ||
+			hasSizeKeyword(childStyle, logicalInlineSizeProperty(childWDM)) {
+			*fixInline = false
+			// The content-based inline size of a ratio box is the one its
+			// stretched block size transfers, within the block size's min and
+			// max. A box laid out as replaced has its inline min and max
+			// applied below; any other applies them to a fixed size itself.
+			if *fixBlock && isAutoSizeInDirection(childStyle, childWDM, true) {
+				block := clampDefiniteBorderBoxBlock(childStyle, childWDM, own, childGeom, *ownAvailBlock)
+				*ownAvailInline = InlineSizeFromAspectRatio(childGeom.BorderBoxPadding(),
+					logicalAspectRatio(ratio.Width, ratio.Height, childWDM),
+					boxSizingForAspectRatio(childStyle), block)
+				*fixInline = true
+			}
+		}
+		// An implicitly stretched block size is left to the ratio too
+		// (CanComputeBlockSizeWithoutLayout, absolute_utils.cc:427-452 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :429-454 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), and fits its content
+		// where the ratio may apply (may_apply_aspect_ratio,
+		// ComputeBlockSizeForFragmentInternal, length_utils.cc:825-843 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :827-845 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad), which ComputeReplacedSize reads
+		// from the auto behavior.
+		if own.BlockAutoBehavior == AutoSizeBehaviorStretchImplicit {
+			*fixBlock = false
+			setOwnBlockAutoBehavior(AutoSizeBehaviorFitContent)
+		}
+	}
+
+	// A box louis14 lays out as replaced takes a fixed size as given, so its
+	// min and max apply here: Blink's form controls are not replaced, and
+	// ComputeOofInlineDimensions and ComputeOofBlockDimensions clamp their
+	// auto size (absolute_utils.cc:619-753, :755-874 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :622-757, :759-878 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). ComputeReplacedSize takes the
+	// box's own margins off the available size, so an axis that is not fixed
+	// gets the whole IMCB.
+	if child.IsReplaced() {
+		if useFixedInline || useFixedBlock {
+			inlineMinMax, blockMinMax := replacedMinMaxSizes(p.ctx, child, csb.Build())
+			if !parallel {
+				inlineMinMax, blockMinMax = blockMinMax, inlineMinMax
+			}
+			if useFixedInline {
+				availInline = inlineMinMax.ClampSizeToMinAndMax(availInline)
+			}
+			if useFixedBlock {
+				availBlock = blockMinMax.ClampSizeToMinAndMax(availBlock)
+			}
+		}
+		if !useFixedInline {
+			availInline = imcbSize.InlineSize
+		}
+		if !useFixedBlock {
+			availBlock = imcbSize.BlockSize
+		}
+	}
+
+	csb.SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: availBlock})
 	if useFixedInline {
 		csb.SetIsFixedInlineSize(true)
 	}
 	if useFixedBlock {
 		csb.SetIsFixedBlockSize(true)
 	}
-	childSpace := csb.Build()
+	childResult := layoutElement(p.ctx, child, csb.Build())
 
-	childResult := layoutElement(p.ctx, child, childSpace)
+	// A ratio box narrower than its content's min-content is laid out again
+	// at that size. A replaced box has no automatic minimum, and a table
+	// layout never goes below its own.
+	if !child.IsReplaced() && !child.IsTable() && isUsableAspectRatio(childStyle.GetAspectRatio()) {
+		measureCSB.SetAvailableSize(imcbSize)
+		minInline := oofAutomaticMinInlineSize(p.ctx, child, childGeom, measureCSB.Build())
+		if NewLogicalFragment(childWDM, childResult.Fragment).InlineSize() < minInline {
+			if parallel {
+				availInline = minInline
+				csb.SetIsFixedInlineSize(true)
+			} else {
+				availBlock = minInline
+				csb.SetIsFixedBlockSize(true)
+			}
+			csb.SetAvailableSize(LogicalSize{InlineSize: availInline, BlockSize: availBlock})
+			childResult = layoutElement(p.ctx, child, csb.Build())
+		}
+	}
 	childLogical := NewLogicalFragment(wdm, childResult.Fragment)
 	usedInline := childLogical.InlineSize()
 	usedBlock := childLogical.BlockSize()
@@ -627,8 +707,10 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 	// not meaningful — fall back to the simple per-case formulas the
 	// pre-IMCB code used (which only consults insets that have values).
 	var finalBlockOffset float64
+	marginStartB, marginEndB := childMargins.BlockStart, childMargins.BlockEnd
 	if cbBlock != Indefinite {
-		marginStartB, marginEndB, appliedAutoB := ComputeMargins(
+		var appliedAutoB bool
+		marginStartB, marginEndB, appliedAutoB = ComputeMargins(
 			imcb.BlockSize(),
 			childMargins.BlockStart, childMargins.BlockEnd,
 			autoBlockStart, autoBlockEnd,
@@ -678,20 +760,122 @@ func (p *OutOfFlowLayoutPart) CalculateOffset(candidate OutOfFlowCandidate) (Off
 		Offset:        LogicalOffset{InlineOffset: finalInlineOffset, BlockOffset: finalBlockOffset},
 		spaceBuilder:  *csb,
 		availableSize: LogicalSize{InlineSize: availInline, BlockSize: availBlock},
-		result:        childResult,
-		childGeom:     childGeom,
-		childWDM:      childWDM,
+		margins: LogicalEdges{
+			InlineStart: marginStartI, InlineEnd: marginEndI,
+			BlockStart: marginStartB, BlockEnd: marginEndB,
+		},
+		result:    childResult,
+		childGeom: childGeom,
+		childWDM:  childWDM,
 	}, true
+}
+
+// oofAutoSizeBehavior is how an absolutely positioned box's auto size in one
+// axis resolves against the inset-modified containing block, given that
+// axis's self alignment. Only `stretch` and `normal` fill it, and `normal`
+// leaves a table or a replaced box (keepsOwnSize) its own size. Mirrors the
+// auto_size_behavior lambda (out_of_flow_layout_part.cc:2458 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, reading GetPosition; :2588 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, reading GetComputedPosition).
+func oofAutoSizeBehavior(position ItemPosition, hasAutoInset, keepsOwnSize bool) AutoSizeBehavior {
+	switch {
+	case hasAutoInset:
+		return AutoSizeBehaviorFitContent
+	case position == ItemPositionStretch:
+		return AutoSizeBehaviorStretchExplicit
+	case position == ItemPositionNormal && !keepsOwnSize:
+		return AutoSizeBehaviorStretchImplicit
+	}
+	return AutoSizeBehaviorFitContent
 }
 
 // isNonStretchableDisplay reports whether a display type has intrinsic
 // (content-based) sizing and therefore should not stretch to fill the IMCB
 // when both insets are specified. Tables follow CSS 2 §17.5 table sizing,
 // independent of the inset-based stretch-fit rule for block-level non-replaced
-// elements. Mirrors Blink's node.IsTable() gate in absolute_utils.cc's
-// ComputeOofBlockDimensions/ComputeOofInlineDimensions.
+// elements. Mirrors the node.IsTable() test of Blink's auto_size_behavior
+// (out_of_flow_layout_part.cc:2471 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2601 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func isNonStretchableDisplay(style *css.Style) bool {
 	return isTableDisplay(style.GetDisplay())
+}
+
+// setFragmentMargins records a box's used margins, given in wdm's logical
+// coordinates, on its fragment, where CSSOM's resolved margins are read from.
+func setFragmentMargins(frag *PhysicalFragment, margins LogicalEdges, wdm WritingDirectionMode) {
+	if frag != nil && frag.BoxData != nil {
+		frag.BoxData.Margin = ToPhysicalEdges(margins, wdm)
+	}
+}
+
+// oofAutomaticMinInlineSize is the border-box inline-size, in its own
+// writing mode, that an absolutely positioned box with a preferred aspect
+// ratio is never narrower than: its content's min-content, no more than its
+// max inline-size. Blink asks for it (an auto_min_length of MinIntrinsic)
+// where the ratio decides the inline-size: a fit-content one whose
+// block-size resolves, or an implicitly stretched one whose block-size also
+// is not auto or is stretched explicitly. An explicit stretch never does, nor
+// does a box whose inline overflow is not visible (ComputeOofInlineDimensions
+// and ComputeMinMaxInlineSizes, absolute_utils.cc:619-753 and
+// length_utils.cc:758-800 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// absolute_utils.cc:622-757 and length_utils.cc:760-802 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). space is the one the content is
+// measured in: the whole inset-modified containing block, under the box's own
+// auto behaviors. It is 0 for a box with no such minimum.
+func oofAutomaticMinInlineSize(ctx *LayoutContext, node *LayoutInputNode, geom FragmentGeometry, space ConstraintSpace) float64 {
+	style := node.Style()
+	wdm := space.WritingDirection
+	overflow := style.GetOverflowX()
+	if wdm.IsVertical() {
+		overflow = style.GetOverflowY()
+	}
+	if overflow != css.OverflowVisible || !hasAutoMinInlineSize(style, wdm) {
+		return 0
+	}
+
+	// The block-size has to resolve (may_apply_aspect_ratio), an auto one
+	// only where it stretches, and the ratio has to decide the inline-size.
+	if isAutoSizeValue(style, logicalBlockSizeProperty(wdm)) {
+		if space.BlockAutoBehavior == AutoSizeBehaviorFitContent ||
+			space.AvailableSize.BlockSize.Float64() == Indefinite {
+			return 0
+		}
+	} else if _, ok := ResolveBlockSize(style, wdm, space, geom); !ok {
+		return 0
+	}
+	if !mayTransferAspectRatioToInline(logicalBlockSizeValue(style, wdm), space) {
+		return 0
+	}
+
+	measured, contentSizes := lazyContentSizes(ctx, node, space, geom, false)
+	return ratioAutomaticMinInlineSize(ctx, node, wdm, space, geom, measured, contentSizes) +
+		geom.InlineBorderPadding()
+}
+
+// hasSizeKeyword reports whether the size property names a content-based
+// size, which an auto size behaviour never stretches.
+func hasSizeKeyword(style *css.Style, prop string) bool {
+	val, _ := style.Get(prop)
+	return IsIntrinsicKeyword(val) || css.IsFitContentFunction(val)
+}
+
+// oofSizeStretches reports whether the size in one of the containing
+// block's axes (inline or block) fills the inset-modified containing
+// block: an auto size under a stretching auto size behaviour.
+func oofSizeStretches(style *css.Style, cbWDM WritingDirectionMode, inline bool, behavior AutoSizeBehavior) bool {
+	return behavior != AutoSizeBehaviorFitContent &&
+		isAutoSizeInDirection(style, cbWDM, inline) &&
+		!hasSizeKeyword(style, logicalSizeProperty(cbWDM, inline))
+}
+
+// logicalSizeProperty is the physical property that is the size in wdm's
+// inline or block axis.
+func logicalSizeProperty(wdm WritingDirectionMode, inline bool) string {
+	if inline {
+		return logicalInlineSizeProperty(wdm)
+	}
+	return logicalBlockSizeProperty(wdm)
 }
 
 // isAutoSizeInDirection checks if the child element has auto size in the
@@ -702,15 +886,7 @@ func isAutoSizeInDirection(childStyle interface {
 	GetLength(string) (float64, bool)
 	GetPercentage(string) (float64, bool)
 }, cbWDM WritingDirectionMode, inline bool) bool {
-	// Determine the physical CSS property that controls this axis.
-	var prop string
-	if inline {
-		// CB's inline axis: width in HTB, height in vertical.
-		prop = logicalInlineSizeProperty(cbWDM)
-	} else {
-		// CB's block axis: height in HTB, width in vertical.
-		prop = logicalBlockSizeProperty(cbWDM)
-	}
+	prop := logicalSizeProperty(cbWDM, inline)
 
 	if _, ok := childStyle.GetLength(prop); ok {
 		return false
@@ -1323,8 +1499,9 @@ func (p *fragmentationContextOOFPart) AddOOFToFragmentainer(n *NodeToLayout, fra
 // GetFragmentainerConstraintSpace (:3154-3181, kBreakAppealLastResort).
 // Divergences: the fragmentainer space is a column one (louis14's only
 // fragmentation context root); the available block-size is the one the OOF
-// was sized with (the CB's, or the IMCB's when stretched) rather than
-// offset_info.imcb_block_size, and the block auto behaviour is not ported.
+// was sized with (the IMCB's, less the margins unless the child takes them
+// off itself; the CB's when indefinite) rather than
+// offset_info.imcb_block_size.
 func (p *fragmentationContextOOFPart) GenerateFragment(n *NodeToLayout, fragmentainerBlockSize float64) *LayoutResult {
 	info := n.offsetInfo
 	csb := info.spaceBuilder
@@ -1347,9 +1524,18 @@ func (p *fragmentationContextOOFPart) GenerateFragment(n *NodeToLayout, fragment
 			n.descendant.Candidate.RequiresContentBeforeBreaking, &csb)
 	}
 	csb.SetBreakToken(n.breakToken)
-	result := layoutElement(p.ctx, node, csb.Build())
+	space := csb.Build()
+	result := layoutElement(p.ctx, node, space)
 	if result != nil && result.Fragment != nil {
 		result.Fragment.OutOfFlowContainingNode = n.descendant.Candidate.ContainingNode
+		// Blink adds this fragment without used margins, so it records the
+		// computed ones, auto as zero
+		// (BlockNode::UpdateMarginPaddingInfoIfNeeded, block_node.cc:1504-1520
+		// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :1531-1547 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad).
+		setFragmentMargins(result.Fragment,
+			ResolveMargins(node.Style(), p.containingBlockWDM, space.PercentageResolutionInlineSize),
+			p.containingBlockWDM)
 	}
 	return result
 }

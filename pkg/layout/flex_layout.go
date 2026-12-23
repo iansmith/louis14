@@ -1214,9 +1214,7 @@ func (fla *FlexLayoutAlgorithm) Layout() *LayoutResult {
 			// items, so the fragment's BoxData.Margin must reflect the
 			// container-WDM logical item.margins after auto-margin absorption.
 			// CSSOM getComputedStyle reads used margins from this field.
-			if item.fragment != nil && item.fragment.BoxData != nil {
-				item.fragment.BoxData.Margin = ToPhysicalEdges(item.margins, wdm)
-			}
+			setFragmentMargins(item.fragment, item.margins, wdm)
 			itemOffset := LogicalOffset{InlineOffset: inlineOff, BlockOffset: blockOff}
 			itemRelativeOffset := builder.relativeOffsetFor(item.fragment)
 			builder.AddChildWithRelativeOffset(item.fragment, itemOffset, itemRelativeOffset)

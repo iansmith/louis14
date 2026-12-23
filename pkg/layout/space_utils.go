@@ -13,7 +13,7 @@ import "louis14/pkg/html"
 // The form controls are IsSemiReplacedElementTag (Blink's separate
 // form-control check, :89-102); <input>, <select> and <textarea> are also
 // replaced in louis14, <button> is not. That check exempts a
-// control with a supported base appearance; louis14 does not parse
+// control with a supported base appearance; this one does not read
 // `appearance`, so no control is exempt.
 func ShouldBlockContainerChildStretchAutoInlineSize(child *LayoutInputNode) bool {
 	if html.IsReplacedOrFormControl(child.DOMNode) {

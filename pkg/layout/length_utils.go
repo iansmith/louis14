@@ -364,6 +364,23 @@ func (r replacedLengthResolver) encompass(mm MinMaxSizes, bpSum float64) MinMaxS
 	return mm
 }
 
+// replacedMinMaxSizes are the border-box min and max sizes of a replaced box
+// laid out in space, its natural size standing in for a content-based limit.
+// A box with an aspect-ratio takes its content size from the ratio, which is
+// not modelled here, so its content-based limits do not apply.
+func replacedMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space ConstraintSpace) (inline, block MinMaxSizes) {
+	style := node.Style()
+	r := newReplacedLengthResolver(style, space)
+	natural := lazyOnce(func() LogicalSize {
+		if style.GetAspectRatio().IsSet {
+			return LogicalSize{InlineSize: Indefinite, BlockSize: Indefinite}
+		}
+		return newReplacedSizer(ctx, node, r).naturalSize
+	})
+	return r.minMaxInline(func() float64 { return natural().InlineSize }),
+		r.minMaxBlock(func() float64 { return natural().BlockSize })
+}
+
 // InlineSizeFromAspectRatio is the border-box inline-size blockSize (also
 // border-box) transfers through aspectRatio. Mirrors Blink's
 // InlineSizeFromAspectRatio (length_utils.cc:288-299 @
@@ -623,12 +640,18 @@ func ComputeReplacedSize(ctx *LayoutContext, node *LayoutInputNode, space Constr
 		frame := ToLogicalSize(PhysicalSize{Width: ctx.ViewportWidth, Height: ctx.ViewportHeight}, r.wdm.WM)
 		return LogicalSize{InlineSize: space.AvailableSize.InlineSize.Float64(), BlockSize: frame.BlockSize}
 	}
+	return newReplacedSizer(ctx, node, r).computeReplacedSizeInternal(mode)
+}
+
+// newReplacedSizer is r with node's aspect ratio and natural size.
+func newReplacedSizer(ctx *LayoutContext, node *LayoutInputNode, r replacedLengthResolver) replacedSizer {
+	style := node.Style()
 	info := GetNaturalSizingInfo(ctx, node)
 	s := replacedSizer{r: r, borderBox: boxSizingForAspectRatio(style)}
 	s.aspectRatio = replacedAspectRatio(style, info, r.wdm)
 	s.noRatio = isEmptyAspectRatio(s.aspectRatio)
 	s.naturalSize, s.hasNaturalSize = computeNormalizedNaturalSize(style, info, r.wdm, r.bp, s.borderBox, s.aspectRatio)
-	return s.computeReplacedSizeInternal(mode)
+	return s
 }
 
 // lazyOnce memoizes f: ComputeReplacedSizeInternal's size functions, and
@@ -798,7 +821,7 @@ func ComputeMinAndMaxContentContributionForReplaced(ctx *LayoutContext, node *La
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :460-480 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad), where a percentage that
 	// does not resolve compresses nothing.
-	if compressesAsReplaced(node.DOMNode, style) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
+	if compressesAsReplaced(node.DOMNode) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
 		result.MinContent = r.resolveInline(r.inlineProperty("min-"), replacedLengthTypeMin, replacedLengthAuto,
 			func() float64 { return r.bp.InlineSum() })
 		if result.MinContent == Indefinite {

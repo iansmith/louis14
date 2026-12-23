@@ -1,6 +1,9 @@
 package layout
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // chrome152 labels expected values probed with getClientRects in Chrome 152
 // (the Claude desktop app's browser pane, Chrome/152.0.7977.167).
@@ -466,6 +469,311 @@ func TestOOFBlockLevelAfterInlineBoxTags(t *testing.T) {
 			got := oofPageRects(t, oofAhemPrefix+
 				`<div style="position:relative;width:200px;height:50px">`+tc.content+`</div>`)
 			checkRectsFrom(t, got, map[string][]fragRect{"a": {{0, tc.y, 20, 20}}}, chrome157)
+		})
+	}
+}
+
+const chrome158 = "Chrome 158 getBoundingClientRect"
+
+// An absolutely positioned box with both insets set fills the
+// inset-modified containing block only under `normal` or `stretch` self
+// alignment in that axis; any other position sizes it to fit its content
+// (the auto_size_behavior lambda, out_of_flow_layout_part.cc:2458 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2588 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). `normal` keeps a table's or
+// replaced element's own size and yields to an aspect ratio; a form control
+// is not replaced for this and still fills. `a` has inset:0 in a 200x100
+// containing block; where it needs content, it holds a 30x20 block.
+func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
+	const content = `<i style="display:block;width:30px;height:20px"></i>`
+	div := func(style, inner string) string {
+		return `<div id=a style="position:absolute;inset:0;` + style + `">` + inner + `</div>`
+	}
+	box := func(style string) string { return div(style, content) }
+	empty := func(style string) string { return div(style, "") }
+	canvas := func(style string) string {
+		return `<canvas id=a width=40 height=10 style="position:absolute;inset:0;` + style + `"></canvas>`
+	}
+	const vertical = "writing-mode:vertical-rl;"
+	// Eight inline-blocks: 400px of content on one line in a horizontal
+	// box (wide) or in a vertical one (tall).
+	items := func(size string) string {
+		return strings.Repeat(`<i style="display:inline-block;`+size+`"></i>`, 8)
+	}
+	wide := func(style string) string { return div("font-size:0;"+style, items("width:50px;height:10px")) }
+	tall := func(style string) string {
+		return div("font-size:0;"+vertical+style, items("width:10px;height:50px"))
+	}
+	control := func(typ, style string) string {
+		return `<input type=` + typ + ` id=a style="position:absolute;inset:0;` + style + `">`
+	}
+	checkbox := func(style string) string { return control("checkbox", "margin:0;"+style) }
+	checkbox10 := func(style string) string { return control("checkbox", "margin:10px;"+style) }
+	radio := func(style string) string { return control("radio", "margin:3px;"+style) }
+	textarea := func(style string) string {
+		return `<textarea id=a style="position:absolute;inset:0;margin:10px;width:auto;height:auto;aspect-ratio:4/1;` +
+			style + `"></textarea>`
+	}
+	for _, tc := range []struct {
+		name, child string
+		want        fragRect
+	}{
+		{"normal", box(""), fragRect{0, 0, 200, 100}},
+		{"align-self stretch", box("align-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"justify-self stretch", box("justify-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"align-self start", box("align-self:start"), fragRect{0, 0, 200, 20}},
+		{"align-self self-start", box("align-self:self-start"), fragRect{0, 0, 200, 20}},
+		{"align-self center", box("align-self:center"), fragRect{0, 40, 200, 20}},
+		{"align-self end", box("align-self:end"), fragRect{0, 80, 200, 20}},
+		{"align-self baseline", box("align-self:baseline"), fragRect{0, 0, 200, 20}},
+		{"justify-self start", box("justify-self:start"), fragRect{0, 0, 30, 100}},
+		{"justify-self center", box("justify-self:center"), fragRect{85, 0, 30, 100}},
+		{"justify-self end", box("justify-self:end"), fragRect{170, 0, 30, 100}},
+		{"justify-self left", box("justify-self:left"), fragRect{0, 0, 30, 100}},
+		{"place-self center", box("place-self:center"), fragRect{85, 40, 30, 20}},
+		{"justify-self start, auto margins", box("justify-self:start;margin:auto"), fragRect{85, 0, 30, 100}},
+		{"vertical child, align-self start", box("writing-mode:vertical-rl;align-self:start"), fragRect{0, 0, 200, 20}},
+		{"vertical child, justify-self start", box("writing-mode:vertical-rl;justify-self:start"), fragRect{0, 0, 30, 100}},
+		{"ratio with min-content height", box("aspect-ratio:4/1;height:min-content"), fragRect{0, 0, 200, 50}},
+		// The ratio rules run in the box's own axes.
+		{"vertical ratio normal", empty("writing-mode:vertical-rl;aspect-ratio:4/1"), fragRect{0, 0, 400, 100}},
+		{"vertical ratio justify-self stretch", empty("writing-mode:vertical-rl;aspect-ratio:4/1;justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"vertical ratio align-self stretch", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:stretch"), fragRect{0, 0, 400, 100}},
+		{"vertical table stretch", box("writing-mode:vertical-rl;display:table;place-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"vertical replaced justify-self stretch", canvas("writing-mode:vertical-rl;justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"table normal", box("display:table"), fragRect{0, 0, 30, 20}},
+		{"table stretch", box("display:table;place-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"replaced normal", canvas(""), fragRect{0, 0, 40, 10}},
+		{"replaced align-self stretch", canvas("align-self:stretch"), fragRect{0, 0, 400, 100}},
+		{"replaced justify-self stretch", canvas("justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"replaced stretch, max-width", canvas("place-self:stretch;max-width:100px"), fragRect{0, 0, 100, 100}},
+		{"replaced stretch, margins", canvas("place-self:stretch;margin:5px"), fragRect{5, 5, 190, 90}},
+		{"ratio normal", empty("aspect-ratio:4/1"), fragRect{0, 0, 200, 50}},
+		{"ratio align-self stretch", empty("aspect-ratio:4/1;align-self:stretch"), fragRect{0, 0, 400, 100}},
+		{"ratio justify-self stretch", empty("aspect-ratio:4/1;justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"ratio both stretch", empty("aspect-ratio:4/1;place-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"ratio with height", empty("aspect-ratio:4/1;height:40px"), fragRect{0, 0, 160, 40}},
+		{"ratio with width", empty("aspect-ratio:4/1;width:40px"), fragRect{0, 0, 40, 10}},
+		{"ratio with width, align-self stretch", empty("aspect-ratio:4/1;width:40px;align-self:stretch"), fragRect{0, 0, 40, 100}},
+		{"form control normal", `<button id=a style="position:absolute;inset:0;border:0;padding:0"></button>`, fragRect{0, 0, 200, 100}},
+		// An intrinsic keyword is not an auto size, so nothing stretches it.
+		{"min-content width", box("width:min-content"), fragRect{0, 0, 30, 100}},
+		{"max-content width", box("width:max-content"), fragRect{0, 0, 30, 100}},
+		{"min-content width, margins", box("width:min-content;margin:10px"), fragRect{10, 10, 30, 80}},
+		{"table stretch, min-content width", box("display:table;place-self:stretch;width:min-content"), fragRect{0, 0, 30, 100}},
+		{"vertical min-content height", box("writing-mode:vertical-rl;height:min-content"), fragRect{0, 0, 200, 20}},
+		// A stretched size leaves out the margins, beside a ratio too.
+		{"ratio, min-content height, margins", box("aspect-ratio:4/1;height:min-content;margin:10px"), fragRect{10, 10, 180, 45}},
+		// A ratio box that fits its content in one axis takes that size from
+		// the other axis, stretched, within that axis's min and max.
+		{"ratio justify-self start", empty("aspect-ratio:4/1;justify-self:start"), fragRect{0, 0, 400, 100}},
+		{"ratio justify-self center, margins", empty("aspect-ratio:4/1;justify-self:center;margin:10px"), fragRect{10, 10, 320, 80}},
+		{"ratio justify-self start, max-height", empty("aspect-ratio:4/1;justify-self:start;max-height:40px"), fragRect{0, 0, 160, 40}},
+		{"ratio justify-self start, percentage max-height", empty("aspect-ratio:4/1;justify-self:start;max-height:40%"), fragRect{0, 0, 160, 40}},
+		{"ratio justify-self start, max-width", empty("aspect-ratio:4/1;justify-self:start;max-width:100px"), fragRect{0, 0, 100, 25}},
+		{"ratio justify-self start, width", empty("aspect-ratio:4/1;justify-self:start;width:100px"), fragRect{0, 0, 100, 25}},
+		{"ratio align-self stretch, max-height", empty("aspect-ratio:4/1;align-self:stretch;max-height:40px"), fragRect{0, 0, 160, 40}},
+		{"ratio min-content width", box("aspect-ratio:4/1;width:min-content"), fragRect{0, 0, 400, 100}},
+		{"ratio align-self stretch, min-content width", empty("aspect-ratio:4/1;align-self:stretch;width:min-content"), fragRect{0, 0, 400, 100}},
+		{"ratio justify-self start, min-height", empty("aspect-ratio:4/1;justify-self:start;min-height:150px"), fragRect{0, 0, 600, 150}},
+		{"ratio justify-self start, border and padding", empty("aspect-ratio:4/1;justify-self:start;box-sizing:border-box;border:5px solid;padding:10px"), fragRect{0, 0, 400, 100}},
+		// Percentage padding resolves against the containing block's inline size.
+		{"ratio justify-self start, percentage inline padding", empty("aspect-ratio:4/1;justify-self:start;padding:0 10%"), fragRect{0, 0, 440, 100}},
+		{"ratio justify-self start, percentage block padding", empty("aspect-ratio:4/1;justify-self:start;padding:5% 0"), fragRect{0, 0, 320, 100}},
+		{"fixed child of a percentage-padded box", `<div style="position:absolute;inset:0;padding:10%"><div id=a style="position:fixed;width:10px;height:10px"></div></div>`, fragRect{20, 20, 10, 10}},
+		{"vertical ratio align-self start", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start"), fragRect{0, 0, 200, 50}},
+		{"vertical ratio align-self start, max-width", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:start;max-width:120px"), fragRect{0, 0, 120, 30}},
+
+		// Fit-content takes the margins off the available size, auto ones
+		// being zero (ResolveInlineLengthInternal's kFitContent,
+		// length_utils.cc:117-147 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+		// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
+		{"margins, justify-self start", wide("margin:0 20px;justify-self:start"), fragRect{20, 0, 160, 100}},
+		{"margins, justify-self center", wide("margin:0 20px;justify-self:center"), fragRect{20, 0, 160, 100}},
+		{"margins, fit-content width", wide("margin:0 20px;width:fit-content"), fragRect{20, 0, 160, 100}},
+		{"percentage margins, justify-self start", wide("margin:0 10%;justify-self:start"), fragRect{20, 0, 160, 100}},
+		{"auto margins, justify-self start, wide content", wide("margin:0 auto;justify-self:start"), fragRect{0, 0, 200, 100}},
+		{"vertical margins, align-self start", tall("margin:20px 0;align-self:start"), fragRect{0, 20, 200, 60}},
+		{"vertical margins, align-self center", tall("margin:20px 0;align-self:center"), fragRect{0, 20, 200, 60}},
+		{"vertical margins, fit-content height", tall("margin:20px 0;height:fit-content"), fragRect{0, 20, 200, 60}},
+		{"vertical margins, justify-self start", tall("margin:0 20px;justify-self:start"), fragRect{20, 0, 40, 100}},
+		{"orthogonal margins, justify-self start", wide(vertical + "margin:0 20px;justify-self:start"), fragRect{20, 0, 50, 100}},
+
+		// A checkbox or radio is a 13x13 box with no aspect ratio: Blink's
+		// LayoutBox::DefaultIntrinsicContentInlineSize gives it the theme
+		// part's size (layout_box.cc:1339-1385) and AdjustCheckboxStyle
+		// removes its border and padding (layout_theme.cc:522-532), both @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; layout_box.cc:1248-1294 and
+		// layout_theme.cc:527-537 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad.
+		{"checkbox normal", checkbox(""), fragRect{0, 0, 200, 100}},
+		{"checkbox align-self start", checkbox("align-self:start"), fragRect{0, 0, 200, 13}},
+		{"checkbox align-self center", checkbox("align-self:center"), fragRect{0, 43.5, 200, 13}},
+		{"checkbox justify-self start", checkbox("justify-self:start"), fragRect{0, 0, 13, 100}},
+		{"checkbox justify-self center", checkbox("justify-self:center"), fragRect{93.5, 0, 13, 100}},
+		{"checkbox place-self start", checkbox("place-self:start"), fragRect{0, 0, 13, 13}},
+		{"vertical checkbox align-self start", checkbox(vertical + "align-self:start"), fragRect{0, 0, 200, 13}},
+		{"vertical checkbox justify-self start", checkbox(vertical + "justify-self:start"), fragRect{0, 0, 13, 100}},
+		{"radio margins, normal", radio(""), fragRect{3, 3, 194, 94}},
+		{"radio margins, align-self start", radio("align-self:start"), fragRect{3, 3, 194, 13}},
+		{"radio margins, justify-self start", radio("justify-self:start"), fragRect{3, 3, 13, 94}},
+		{"vertical radio margins, normal", radio(vertical), fragRect{3, 3, 194, 94}},
+		{"vertical radio margins, align-self start", radio(vertical + "align-self:start"), fragRect{3, 3, 194, 13}},
+		{"vertical radio margins, justify-self start", radio(vertical + "justify-self:start"), fragRect{3, 3, 13, 94}},
+		{"checkbox margins, normal", checkbox10(""), fragRect{10, 10, 180, 80}},
+		{"checkbox margins, align-self start", checkbox10("align-self:start"), fragRect{10, 10, 180, 13}},
+		{"checkbox margins, justify-self start", checkbox10("justify-self:start"), fragRect{10, 10, 13, 80}},
+		{"vertical checkbox margins, normal", checkbox10(vertical), fragRect{10, 10, 180, 80}},
+		{"vertical checkbox margins, align-self start", checkbox10(vertical + "align-self:start"), fragRect{10, 10, 180, 13}},
+		{"vertical checkbox margins, justify-self start", checkbox10(vertical + "justify-self:start"), fragRect{10, 10, 13, 80}},
+		// In a line shorter than the control, so that its position does not
+		// depend on the default font.
+		{"static checkbox", `<div style="font:10px/1 Ahem"><input type=checkbox id=a style="margin:0"></div>`, fragRect{0, 0, 13, 13}},
+		{"static radio", `<div style="font:10px/1 Ahem"><input type=radio id=a style="margin:0"></div>`, fragRect{0, 0, 13, 13}},
+		{"checkbox with width", `<input type=checkbox id=a style="position:absolute;margin:0;width:50px">`, fragRect{0, 0, 50, 13}},
+		{"checkbox with aspect-ratio", control("checkbox", "margin:10px 20px;aspect-ratio:4/1"), fragRect{20, 10, 160, 40}},
+
+		// An author's aspect-ratio works on a textarea as on any box: the
+		// stretched axis it does not keep follows the ratio.
+		{"textarea ratio normal", textarea(""), fragRect{10, 10, 180, 49.5}},
+		{"textarea ratio align-self start", textarea("align-self:start"), fragRect{10, 10, 180, 49.5}},
+		{"textarea ratio justify-self start", textarea("justify-self:start"), fragRect{10, 10, 302, 80}},
+		{"textarea ratio justify-self stretch", textarea("justify-self:stretch"), fragRect{10, 10, 180, 49.5}},
+		{"textarea ratio align-self stretch", textarea("align-self:stretch"), fragRect{10, 10, 302, 80}},
+		{"vertical textarea ratio normal", textarea(vertical), fragRect{10, 10, 302, 80}},
+		{"vertical textarea ratio align-self start", textarea(vertical + "align-self:start"), fragRect{10, 10, 180, 49.5}},
+		{"vertical textarea ratio justify-self start", textarea(vertical + "justify-self:start"), fragRect{10, 10, 302, 80}},
+
+		// A form control's stretched size stays within its min and max, which
+		// ComputeOofInlineDimensions and ComputeOofBlockDimensions apply to
+		// the auto size (absolute_utils.cc:619-753, :755-874 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :622-757,
+		// :759-878 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+		{"checkbox max-width", checkbox("max-width:60px"), fragRect{0, 0, 60, 100}},
+		{"checkbox percentage max-height", checkbox("max-height:40%"), fragRect{0, 0, 200, 40}},
+		{"checkbox min-width", checkbox("min-width:250px"), fragRect{0, 0, 250, 100}},
+		{"radio min-height", control("radio", "margin:0;min-height:150px"), fragRect{0, 0, 200, 150}},
+		{"vertical checkbox max-width and max-height", checkbox(vertical + "max-width:60px;max-height:40px"), fragRect{0, 0, 60, 40}},
+		{"checkbox min-content max-width", checkbox("max-width:min-content"), fragRect{0, 0, 13, 100}},
+		{"checkbox min-content max-height", checkbox("max-height:min-content"), fragRect{0, 0, 200, 13}},
+		// The content size of a box with an aspect-ratio comes from the ratio,
+		// so its own size is no content-based limit.
+		{"checkbox ratio min-content max-width", checkbox("place-self:stretch;aspect-ratio:4/1;max-width:min-content"), fragRect{0, 0, 200, 100}},
+		{"textarea max-width and max-height", textarea("aspect-ratio:auto;border:0;padding:0;max-width:60px;max-height:40px"), fragRect{10, 10, 60, 40}},
+		{"textarea ratio max-width", textarea("border:0;padding:0;max-width:100px"), fragRect{10, 10, 100, 25}},
+		{"vertical textarea ratio min-height", textarea(vertical + "justify-self:stretch;border:0;padding:0;min-height:80px"), fragRect{10, 10, 180, 80}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
+				`<div style="position:relative;width:200px;height:100px">`+tc.child+`</div>`)
+			checkRectsFrom(t, got, map[string][]fragRect{"a": {tc.want}}, chrome158)
+		})
+	}
+}
+
+// TestOOFAspectRatioAutomaticMinimum pins the content-based automatic
+// minimum of an abspos box whose aspect ratio may apply: it fits its content,
+// or its block size is specified or stretched. Where its min inline-size is
+// auto and its inline overflow visible, the box is no narrower than its
+// min-content, up to its max inline-size, whatever its own inline-size
+// (apply_automatic_min_size in ComputeOofInlineDimensions,
+// absolute_utils.cc:619-753 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :622-757 @ feb46ee808abee961e9321277b70b55697d3f8ad, passing
+// Length::MinIntrinsic() to ComputeMinMaxInlineSizes, length_utils.cc:758-800
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// :760-802 @ feb46ee808abee961e9321277b70b55697d3f8ad). Each box has
+// aspect-ratio 1/10 in a 200x100 containing block, so a stretched height
+// transfers a 10px width.
+func TestOOFAspectRatioAutomaticMinimum(t *testing.T) {
+	box := func(style, content string) string {
+		return `<div id=a style="position:absolute;aspect-ratio:1/10;` + style + `">` + content + `</div>`
+	}
+	const wide = `<i style="display:block;width:150px;height:10px"></i>`
+	for _, tc := range []struct {
+		name, child string
+		want        fragRect
+	}{
+		{"justify-self start", box("inset:0;justify-self:start", wide), fragRect{0, 0, 150, 1500}},
+		{"justify-self center", box("inset:0;justify-self:center", wide), fragRect{25, 0, 150, 1500}},
+		{"specified height", box("inset:0;height:100px", wide), fragRect{0, 0, 150, 100}},
+		{"specified height, no insets", box("height:100px", wide), fragRect{0, 0, 150, 100}},
+		{"align-self stretch", box("inset:0;align-self:stretch", wide), fragRect{0, 0, 150, 100}},
+		{"specified width below min-content", box("inset:0;justify-self:start;width:40px", wide), fragRect{0, 0, 150, 1500}},
+		{"min-content width", box("inset:0;justify-self:start;width:min-content", wide), fragRect{0, 0, 150, 1500}},
+		{"border and padding", box("inset:0;justify-self:start;border:5px solid;padding:0 3px", wide), fragRect{0, 0, 166, 1510}},
+		{"max-width", box("inset:0;justify-self:start;max-width:50px", wide), fragRect{0, 0, 50, 500}},
+		{"min-width", box("inset:0;justify-self:start;min-width:20px", wide), fragRect{0, 0, 20, 200}},
+		{"overflow hidden", box("inset:0;justify-self:start;overflow:hidden", wide), fragRect{0, 0, 10, 100}},
+		{"justify-self stretch", box("inset:0;place-self:stretch", wide), fragRect{0, 0, 200, 100}},
+		{"normal", box("inset:0", wide), fragRect{0, 0, 200, 2000}},
+		{"text", box("inset:0;justify-self:start;font:10px/1 Ahem", "<b style=display:block>xxxxxxxx</b>"), fragRect{0, 0, 80, 800}},
+		// The ratio rules run in the box's own axes: a vertical box's inline
+		// size is its height.
+		{"vertical box, align-self start", box("inset:0;writing-mode:vertical-rl;aspect-ratio:10/1;align-self:start",
+			`<i style="display:block;width:10px;height:150px"></i>`), fragRect{0, 0, 1500, 150}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
+				`<div style="position:relative;width:200px;height:100px">`+tc.child+`</div>`)
+			checkRectsFrom(t, got, map[string][]fragRect{"a": {tc.want}}, chrome158)
+		})
+	}
+}
+
+// TestOOFUsedMargins pins the margins an abspos box records, which
+// getComputedStyle reports, on every fragment. They are the used values
+// ComputeMargins resolved, not the ones a layout of the box derives from the
+// space it was given (LayoutCandidates' AddResult passing
+// node_dimensions.margins to SetMargins, out_of_flow_layout_part.cc:1239-1247
+// and box_fragment_builder.cc:219-224 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; out_of_flow_layout_part.cc:
+// 1301-1308 and box_fragment_builder.cc:232-236 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A box laid out again in a
+// fragmentainer is added without them, so it records its style's margins
+// resolved against its containing block, auto ones zero
+// (BlockNode::UpdateMarginPaddingInfoIfNeeded over GenerateFragment's
+// percentage resolution size, block_node.cc:1504-1520 and
+// out_of_flow_layout_part.cc:2818 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+// block_node.cc:1531-1547 and out_of_flow_layout_part.cc:3001 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestOOFUsedMargins(t *testing.T) {
+	in := func(containerStyle, style string) string {
+		return `<div style="` + containerStyle + `"><div style="position:relative;width:200px;height:100px">` +
+			`<div id=a style="position:absolute;` + style + `"></div></div></div>`
+	}
+	box := func(style string) string { return in("", style) }
+	// Two 200px columns, so the 150px box breaks once.
+	const multicol = "column-count:2;column-gap:0;column-fill:auto;width:400px;height:100px"
+	type margins struct{ top, right, bottom, left float64 }
+	all := func(m float64) margins { return margins{m, m, m, m} }
+	for _, tc := range []struct {
+		name, body string
+		fragments  int
+		want       margins
+	}{
+		{"percentage, sized", box("inset:0;margin:10%;width:50px;height:20px"), 1, all(20)},
+		{"percentage, stretched", box("inset:0;margin:10%"), 1, all(20)},
+		{"percentage, fit-content", box("inset:0;margin:10%;place-self:start"), 1, all(20)},
+		{"percentage, table", box("inset:0;margin:10%;display:table"), 1, all(20)},
+		{"auto, centred", box("inset:0;margin:auto;width:50px;height:20px"), 1, margins{40, 75, 40, 75}},
+		{"auto left", box("inset:0;margin-left:auto;width:50px;height:20px"), 1, margins{left: 150}},
+		{"auto, no insets", box("margin:auto;width:50px;height:20px"), 1, margins{}},
+		{"auto, wider than the containing block", box("inset:0;margin:auto;width:300px;height:20px"), 1, margins{top: 40, right: -100, bottom: 40}},
+		{"overconstrained", box("inset:0;margin:5px 7px;width:50px;height:20px"), 1, margins{5, 7, 5, 7}},
+		{"percentage, fragmented", in(multicol, "top:0;left:0;margin:10%;width:50px;height:150px"), 2, all(20)},
+		{"auto, fragmented", in(multicol, "top:0;left:0;right:0;margin:0 auto;width:50px;height:150px"), 2, margins{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := oofPageBoxes(t, `<!DOCTYPE html><body style="margin:0">`+tc.body)["a"]
+			if len(boxes) != tc.fragments {
+				t.Fatalf("#a has %d boxes, want %d", len(boxes), tc.fragments)
+			}
+			for i, b := range boxes {
+				got := margins{b.Margin.Top, b.Margin.Right, b.Margin.Bottom, b.Margin.Left}
+				if got != tc.want {
+					t.Errorf("fragment %d margins = %+v, want %+v (Chrome 158 getComputedStyle)", i, got, tc.want)
+				}
+			}
 		})
 	}
 }
