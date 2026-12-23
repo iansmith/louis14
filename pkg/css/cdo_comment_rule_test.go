@@ -86,26 +86,3 @@ func TestXHTMLStyleComment_KeepsFollowingRule(t *testing.T) {
 			"it no longer matches the element. Parsed rules: %s", describeRules(ss.Rules))
 	}
 }
-
-func describeRules(rules []Rule) string {
-	var b strings.Builder
-	for i, r := range rules {
-		if i > 0 {
-			b.WriteString(" | ")
-		}
-		b.WriteString(r.Selector.Raw)
-		b.WriteString(" {")
-		first := true
-		for k, v := range r.Declarations {
-			if !first {
-				b.WriteString("; ")
-			}
-			b.WriteString(k)
-			b.WriteString(": ")
-			b.WriteString(v)
-			first = false
-		}
-		b.WriteString("}")
-	}
-	return b.String()
-}

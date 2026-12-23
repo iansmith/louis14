@@ -22,6 +22,16 @@ func TestSupportsCondition(t *testing.T) {
 		{"empty value invalid", "(margin: )", false},
 		{"empty parens invalid", "()", false},
 		{"trailing semi invalid", "(margin: 0;)", false},
+		{"trailing semi after a block", "(color: {var(--a)};)", false},
+		{"declaration after a block", "(color: {var(--a)}; margin: 0)", false},
+		{"block in an unknown property", "(foo: {var(--a)})", false},
+		{"env() in a block", "(color:{env(b)})", true},
+		{"if() in a block", "(display:{if(else:block)})", true},
+		{"custom function in a block", "(color:{--f()})", true},
+		{"invalid env() in a block", "(color:{env(1px)})", false},
+		{"escaped priority", `(color:red !\69mportant)`, true},
+		{"escaped priority after a block", `(color:{var(--a)}!\69mportant)`, true},
+		{"escaped semicolon", `(--x:\;)`, true},
 
 		// at-supports-006 — extra parens
 		{"double-wrapped", "((margin: 0))", true},
