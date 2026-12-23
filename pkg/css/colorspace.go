@@ -458,7 +458,7 @@ func hueForInterpolation(operand, space string, hue float64, powerless bool) (fl
 	_, arguments, _ := strings.Cut(strings.TrimSuffix(operand, ")"), "(")
 	channels, _ := parseSpaceSeparatedColorArgs(strings.ReplaceAll(arguments, ",", " "))
 	index := slices.Index(colorFunctionChannels[space], "h")
-	if len(channels) > index && channels[0] != "from" {
+	if len(channels) > index {
 		if written, ok := parseHueDegreesValidated(channels[index]); ok {
 			return angleToUnitCircleDegrees(written), channels[index] == "none"
 		}
@@ -570,13 +570,16 @@ func resolveLightDark(value string, dark bool) (string, bool) {
 
 // parseColorWithPercentCC parses an operand of color-mix(), a color and its
 // percentage in either order (consumeColorMixItem): pct is a fraction, -1 if not
-// specified, and text the color as written. ok is false when it is not one; a color
-// that is none is transparent.
+// specified, and text the color as written, a relative color in its absolute form.
+// ok is false when it is not one; a color that is none is transparent.
 func parseColorWithPercentCC(s string, currentColorPtr *Color) (c Color, text string, pct float64, ok bool) {
 	stream := NewCSSParserTokenStream(s)
 	stream.ConsumeWhitespace()
 	c, pct, ok = consumeColorMixItem(stream, func(stream *CSSParserTokenStream) (Color, bool) {
 		text = consumeComponentText(stream)
+		if absolute, isRelative := absoluteFormOfRelativeColor(text, Color{}); isRelative {
+			text = absolute
+		}
 		return parseColorMixOperand(text, currentColorPtr), true
 	})
 	return c, text, pct, ok && stream.AtEnd()

@@ -5772,10 +5772,21 @@ func consumeColorMixPercentage(stream *CSSParserTokenStream) (fraction float64, 
 // resulting concrete color expression is fed back through ParseColor so the
 // percent semantics and gamut mapping match the absolute-form path exactly.
 func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
+	absolute, isRelative := absoluteFormOfRelativeColor(colorStr, currentColor)
+	if !isRelative {
+		return Color{}, false
+	}
+	return ParseColor(absolute)
+}
+
+// absoluteFormOfRelativeColor returns the concrete color expression of a
+// relative color, empty if its base is not a color. isRelative is false if
+// colorStr does not have the form of one.
+func absoluteFormOfRelativeColor(colorStr string, currentColor Color) (absolute string, isRelative bool) {
 	lower := strings.ToLower(colorStr)
 	openIdx := strings.Index(lower, "(")
 	if openIdx <= 0 || !strings.HasSuffix(lower, ")") {
-		return Color{}, false
+		return "", false
 	}
 	funcName := strings.TrimSpace(lower[:openIdx])
 	inner := strings.TrimSpace(colorStr[openIdx+1 : len(colorStr)-1])
@@ -5783,7 +5794,7 @@ func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
 	// Must begin with `from <base>` (case-insensitive `from` keyword).
 	innerLower := strings.ToLower(inner)
 	if !strings.HasPrefix(innerLower, "from ") && !strings.HasPrefix(innerLower, "from\t") {
-		return Color{}, false
+		return "", false
 	}
 	inner = strings.TrimSpace(inner[4:])
 
@@ -5796,13 +5807,13 @@ func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
 		// must skip balanced parens when locating the next whitespace.
 		baseEnd := findTopLevelSpace(inner)
 		if baseEnd < 0 {
-			return Color{}, false
+			return "", false
 		}
 		baseStr := strings.TrimSpace(inner[:baseEnd])
 		rest := strings.TrimSpace(inner[baseEnd:])
 		spaceEnd := findTopLevelSpace(rest)
 		if spaceEnd < 0 {
-			return Color{}, false
+			return "", false
 		}
 		space = strings.ToLower(strings.TrimSpace(rest[:spaceEnd]))
 		components := strings.TrimSpace(rest[spaceEnd:])
@@ -5812,7 +5823,7 @@ func parseRelativeColor(colorStr string, currentColor Color) (Color, bool) {
 	// rgb/hsl/hwb/lab/lch/oklab/oklch all have shape `<base> c1 c2 c3 [/ a]`.
 	baseEnd := findTopLevelSpace(inner)
 	if baseEnd < 0 {
-		return Color{}, false
+		return "", false
 	}
 	baseStr := strings.TrimSpace(inner[:baseEnd])
 	components := strings.TrimSpace(inner[baseEnd:])
@@ -5839,19 +5850,18 @@ func findTopLevelSpace(s string) int {
 }
 
 // resolveRelativeComponents materialises the base color, decomposes it into
-// the named function's component bindings, then rebuilds the color string by
-// substituting component identifiers with concrete numbers and forwarding to
-// ParseColor.
-func resolveRelativeComponents(funcName, space, baseStr, components string, currentColor Color) (Color, bool) {
+// the named function's component bindings, then rebuilds the color string, for
+// ParseColor, by substituting component identifiers with their literals.
+func resolveRelativeComponents(funcName, space, baseStr, components string, currentColor Color) (absolute string, isRelative bool) {
 	// Reject a function or colour space without a relative form before parsing
 	// the base: the caller parses the base again as part of what else the value
 	// may be, and that doubles the time at each nesting level.
 	if _, ok := relativeComponentBindings(funcName, space, Color{}); !ok {
-		return Color{}, false
+		return "", false
 	}
 	base, ok := ParseColorWithCurrentColor(baseStr, currentColor)
 	if !ok {
-		return Color{}, false
+		return "", true
 	}
 
 	// Decompose base color into the function's native components. Each entry
@@ -5861,22 +5871,14 @@ func resolveRelativeComponents(funcName, space, baseStr, components string, curr
 	// the base alpha for the slash-substitution case.
 	compMap, _ := relativeComponentBindings(funcName, space, base)
 
-	// Substitute component idents in the token list and rebuild the
-	// concrete-form color string. The substituted output is what ParseColor
-	// would have accepted as the absolute form, so percent-or-number,
-	// gamut mapping, and angle handling all flow through one code path.
-	rebuilt, ok := substituteRelativeComponents(funcName, space, components, compMap)
-	if !ok {
-		return Color{}, false
-	}
-	return ParseColor(rebuilt)
+	return substituteRelativeComponents(funcName, space, components, compMap), true
 }
 
 // relativeComponentBindings returns a map from component identifier (lowercase
-// single letter or `alpha`) to its serialised numeric literal for the given
+// single letter or `alpha`) to its serialised literal for the given
 // function/space, sourced from the base color. The output literals are in the
 // syntax the absolute form accepts (numbers for fractions, "<n>deg" for
-// angles) so the substituted string round-trips through ParseColor.
+// angles, none for a powerless hue) so the substituted string round-trips through ParseColor.
 func relativeComponentBindings(funcName, space string, base Color) (map[string]string, bool) {
 	r := float64(base.R) / 255.0
 	g := float64(base.G) / 255.0
@@ -5894,18 +5896,15 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 	case "hsl", "hsla":
 		h, s, l := rgbToHSL(r, g, b)
 		return map[string]string{
-			"h":     fmt.Sprintf("%gdeg", h),
+			"h":     relativeHue(h, s == 0),
 			"s":     fmt.Sprintf("%g%%", s*100),
 			"l":     fmt.Sprintf("%g%%", l*100),
 			"alpha": alpha,
 		}, true
 	case "hwb":
-		// HWB is derived from HSV: W = min(R,G,B), B = 1 - max(R,G,B).
-		hue, _, _ := rgbToHSL(r, g, b)
-		w := math.Min(r, math.Min(g, b))
-		bl := 1 - math.Max(r, math.Max(g, b))
+		hue, w, bl := sRGBToHWB(r, g, b)
 		return map[string]string{
-			"h":     fmt.Sprintf("%gdeg", hue),
+			"h":     relativeHue(hue, w+bl >= 1),
 			"w":     fmt.Sprintf("%g%%", w*100),
 			"b":     fmt.Sprintf("%g%%", bl*100),
 			"alpha": alpha,
@@ -5924,7 +5923,7 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 		return map[string]string{
 			"l":     fmt.Sprintf("%g", L),
 			"c":     fmt.Sprintf("%g", C),
-			"h":     fmt.Sprintf("%gdeg", h),
+			"h":     relativeHue(h, C <= achromaticChromaThreshold),
 			"alpha": alpha,
 		}, true
 	case "oklab":
@@ -5940,7 +5939,7 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 		return map[string]string{
 			"l":     fmt.Sprintf("%g", L),
 			"c":     fmt.Sprintf("%g", C),
-			"h":     fmt.Sprintf("%gdeg", h),
+			"h":     relativeHue(h, C <= achromaticChromaThreshold),
 			"alpha": alpha,
 		}, true
 	case "color":
@@ -6024,28 +6023,29 @@ func relativeComponentBindings(funcName, space string, base Color) (map[string]s
 	return nil, false
 }
 
+// relativeHue returns the literal of the hue of a base color: none if it is
+// powerless, as Color::ConvertToColorSpaceForInterpolation makes it for
+// StyleColor::UnresolvedRelativeColor::Resolve (core/css/style_color.cc:421-439 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; it is 0 in :373-393 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func relativeHue(hue float64, powerless bool) string {
+	if powerless {
+		return "none"
+	}
+	return fmt.Sprintf("%gdeg", hue)
+}
+
 // substituteRelativeComponents replaces bound component identifiers (whole
 // tokens like `r`, `l`, `h`) inside the components string with their
-// numeric literals from compMap, leaving literal numbers/percentages/angles
-// untouched. Returns the rebuilt absolute-form color string ready for
+// literals from compMap, leaving literal numbers/percentages/angles and
+// `none` untouched. Returns the rebuilt absolute-form color string ready for
 // ParseColor.
-func substituteRelativeComponents(funcName, space, components string, compMap map[string]string) (string, bool) {
+func substituteRelativeComponents(funcName, space, components string, compMap map[string]string) string {
 	// Split on top-level whitespace and `/`, keeping the slash as a separator.
 	tokens := splitRelativeTokens(components)
 	for i, tok := range tokens {
-		if tok == "/" {
-			continue
-		}
-		key := strings.ToLower(tok)
-		if v, ok := compMap[key]; ok {
+		if v, ok := compMap[strings.ToLower(tok)]; ok {
 			tokens[i] = v
-			continue
-		}
-		// `none` (CSS Color 4 missing component) → 0 for now. The failing
-		// reftests don't use `none` substitution.
-		if key == "none" {
-			tokens[i] = "0"
-			continue
 		}
 	}
 	var inner strings.Builder
@@ -6054,7 +6054,7 @@ func substituteRelativeComponents(funcName, space, components string, compMap ma
 		inner.WriteByte(' ')
 	}
 	inner.WriteString(strings.Join(tokens, " "))
-	return funcName + "(" + inner.String() + ")", true
+	return funcName + "(" + inner.String() + ")"
 }
 
 // splitRelativeTokens splits a relative-color component list on whitespace
