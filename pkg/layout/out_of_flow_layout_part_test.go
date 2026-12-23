@@ -511,6 +511,13 @@ func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
 		{"justify-self start, auto margins", box("justify-self:start;margin:auto"), fragRect{85, 0, 30, 100}},
 		{"vertical child, align-self start", box("writing-mode:vertical-rl;align-self:start"), fragRect{0, 0, 200, 20}},
 		{"vertical child, justify-self start", box("writing-mode:vertical-rl;justify-self:start"), fragRect{0, 0, 30, 100}},
+		{"ratio with min-content height", box("aspect-ratio:4/1;height:min-content"), fragRect{0, 0, 200, 50}},
+		// The ratio rules run in the box's own axes.
+		{"vertical ratio normal", empty("writing-mode:vertical-rl;aspect-ratio:4/1"), fragRect{0, 0, 400, 100}},
+		{"vertical ratio justify-self stretch", empty("writing-mode:vertical-rl;aspect-ratio:4/1;justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"vertical ratio align-self stretch", empty("writing-mode:vertical-rl;aspect-ratio:4/1;align-self:stretch"), fragRect{0, 0, 400, 100}},
+		{"vertical table stretch", box("writing-mode:vertical-rl;display:table;place-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"vertical replaced justify-self stretch", canvas("writing-mode:vertical-rl;justify-self:stretch"), fragRect{0, 0, 200, 50}},
 		{"table normal", box("display:table"), fragRect{0, 0, 30, 20}},
 		{"table stretch", box("display:table;place-self:stretch"), fragRect{0, 0, 200, 100}},
 		{"replaced normal", canvas(""), fragRect{0, 0, 40, 10}},
