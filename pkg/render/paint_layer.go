@@ -105,6 +105,10 @@ type PaintLayer struct {
 	// members of a LayoutInline's layer: the layer itself when it is one,
 	// else the one enclosing it.
 	inlineMembersBackdropRoot *PaintLayer
+	// listItemNode is the node of an inline list item's layer, whose box, a
+	// box fragment of the item, has neither LayoutNode nor DOMIndex. Nil for
+	// any other layer. Set by buildPaintSubtree; see isInlineListItem.
+	listItemNode *layout.LayoutInputNode
 
 	// Overflow clip (pre-computed from Style):
 	HasClip  bool
@@ -1784,8 +1788,30 @@ func fragmentRect(b *layout.Box) geometry.PhysicalRect {
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It paints as content of the
 // layer it is in, whatever its style.
 func isInlineWithoutLayer(box *layout.Box) bool {
-	return box.LayoutNode == nil &&
-		!layout.IsTransformableBox(box.Style, box.Node) && !layout.IsInlinePaintGroup(box.Style, box.Node)
+	if box.LayoutNode != nil {
+		return false
+	}
+	if layout.IsTransformableBox(box.Style, box.Node) {
+		// A box fragment's position is always static, the inline's own is not
+		// known here.
+		return isInlineListItem(box) &&
+			!box.Style.HasGroupingProperty(box.Style.HasBoxReflect()) && !box.Style.ShouldCompositeForCurrentAnimations()
+	}
+	return !layout.IsInlinePaintGroup(box.Style, box.Node)
+}
+
+// isInlineListItem reports whether box is a box fragment of an inline list
+// item (LayoutInlineListItem, a LayoutInline: core/layout/list/
+// layout_inline_list_item.h:14 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// layout.IsInlinePaintGroup is false for every list item, so inline layout
+// stamps no Box.PaintGroup for one, and each of its box fragments stands in
+// for the item's layer on that line. Once IsInlinePaintGroup goes by
+// layout.IsLayoutInline, a list item has a group like any other inline, and
+// this function, enclosingListItemLayer, inlineBoxNode and
+// PaintLayer.listItemNode can go.
+func isInlineListItem(box *layout.Box) bool {
+	return box.LayoutNode == nil && isInlineBoxFragment(box) && box.Style.IsInlineBoxListItem()
 }
 
 // paintsAsLayer reports whether the flow child c paints through paintLayer,
@@ -1922,7 +1948,24 @@ func noteCompositingDescendants(childLayer, enclosingSC, currentBackdropRoot *Pa
 	return currentBackdropRoot
 }
 
+// enclosingListItemLayer returns the innermost of layers, the layers of a
+// line's inline list items so far in tree order, that child is content of; nil
+// if there is none. A list item's content has no Box.PaintGroup: it follows the
+// item's box as its sibling.
+func enclosingListItemLayer(layers []*PaintLayer, child *layout.Box) *PaintLayer {
+	for _, item := range slices.Backward(layers) {
+		if child.Text == "" && child.Node == item.Box.Node {
+			continue // another box fragment of the item itself
+		}
+		if isInclusiveAncestor(item.Box.Node, child.Node) {
+			return item
+		}
+	}
+	return nil
+}
+
 func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups map[*layout.InlineItem]*PaintLayer) {
+	var listItemLayers []*PaintLayer
 	for _, child := range paintOrderChildren(box) {
 		if child.Style == nil {
 			// Unstyled box (line box, text run) — no PaintLayer.
@@ -1939,8 +1982,13 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		// resolving every fragment and inline-contained float of the
 		// LayoutInline to the same self-painting PaintLayer.
 		parent, sc, backdropRoot := parentLayer, currentSC, currentBackdropRoot
-		if child.PaintGroup != nil {
-			groupLayer := ensureInlinePaintGroup(child.PaintGroup, box, parentLayer, currentSC, currentBackdropRoot, groups)
+		listItem := enclosingListItemLayer(listItemLayers, child)
+		if listItem != nil {
+			parent, sc, backdropRoot = listItem, listItem.inlineMembersSC, listItem.inlineMembersBackdropRoot
+		}
+		// A group around the list item owns the item's layer, not its content.
+		if child.PaintGroup != nil && (listItem == nil || isInclusiveAncestor(listItem.Box.Node, child.PaintGroup.Node)) {
+			groupLayer := ensureInlinePaintGroup(child.PaintGroup, box, parent, sc, backdropRoot, groups)
 			groupSC := groupLayer.inlineMembersSC
 			// The inline's own fragments (its per-line box fragments and text,
 			// which carry its style) paint inside its layer and must not
@@ -2059,6 +2107,13 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				} else {
 					sc.addToZOrderList(childLayer)
+					if isInlineListItem(child) {
+						childLayer.inlineMembersSC, childLayer.inlineMembersBackdropRoot = childLayer, childBackdropRoot
+						if block := containingLayoutNode(child); block != nil {
+							childLayer.listItemNode = inlineBoxNode(block, child.Node)
+						}
+						listItemLayers = append(listItemLayers, childLayer)
+					}
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				}
 			} else if isFloat(child) {
@@ -2347,14 +2402,39 @@ func compareOrder(first, second *layout.LayoutInputNode) int {
 
 // layerNode returns the node of layer's box, nil if it has none.
 func layerNode(layer *PaintLayer) *layout.LayoutInputNode {
+	if layer.listItemNode != nil {
+		return layer.listItemNode
+	}
 	if !layer.isLayoutInline() {
 		return layer.Box.LayoutNode
 	}
 	// A LayoutInline layer's box is synthesized without its node: look that up
 	// from the inline's containing block.
-	for box := layer.Box.Parent; box != nil; box = box.Parent {
+	if block := containingLayoutNode(layer.Box); block != nil {
+		return nodeWithDOMIndex(block, layer.Box.DOMIndex)
+	}
+	return nil
+}
+
+// containingLayoutNode returns the node of box's nearest ancestor that has one.
+func containingLayoutNode(box *layout.Box) *layout.LayoutInputNode {
+	for box = box.Parent; box != nil; box = box.Parent {
 		if box.LayoutNode != nil {
-			return nodeWithDOMIndex(box.LayoutNode, layer.Box.DOMIndex)
+			return box.LayoutNode
+		}
+	}
+	return nil
+}
+
+// inlineBoxNode returns the node below n of the inline dom, nil if there is
+// none.
+func inlineBoxNode(n *layout.LayoutInputNode, dom *html.Node) *layout.LayoutInputNode {
+	for _, child := range n.Children() {
+		if child.DOMNode == dom {
+			return child
+		}
+		if found := inlineBoxNode(child, dom); found != nil {
+			return found
 		}
 	}
 	return nil
@@ -2407,7 +2487,13 @@ func sortByTreeOrder(list []*PaintLayer) {
 	if len(list) < 2 {
 		return
 	}
-	slices.SortStableFunc(list, func(a, b *PaintLayer) int { return cmp.Compare(a.Box.DOMIndex, b.Box.DOMIndex) })
+	domIndex := func(l *PaintLayer) int {
+		if l.listItemNode != nil {
+			return l.listItemNode.DOMIndex
+		}
+		return l.Box.DOMIndex
+	}
+	slices.SortStableFunc(list, func(a, b *PaintLayer) int { return cmp.Compare(domIndex(a), domIndex(b)) })
 	if !slices.ContainsFunc(list, func(l *PaintLayer) bool { return hasOrderedAncestor(layerNode(l)) }) {
 		return
 	}
