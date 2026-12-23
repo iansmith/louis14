@@ -62,7 +62,7 @@ func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
 	tables := func(n int, style, rows string) string {
 		return elements("table", n, "border-spacing:0;"+style, rows)
 	}
-	const tableColumn = `<div style="` + column + `height:30.42px">`
+	const shortColumn = `<div style="` + column + `height:30.42px">`
 	cases := []struct {
 		name string
 		// sameX: the items share a line when they share an x (a column, or a
@@ -92,8 +92,10 @@ func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
 		{"table border-spacing", false, `<div style="width:80.28px">` + tables(2, "float:left;border-spacing:10.07px", `<tr><td style="padding:0"><div style="width:20px;height:10px"></div></td></tr>`) + `</div>`},
 		{"table cell widths", false, `<div style="width:40.28px">` + tables(2, "float:left", `<tr><td style="padding:0;width:10.07px;height:10px"></td><td style="padding:0;width:10.07px"></td></tr>`) + `</div>`},
 		{"table column widths", false, `<div style="width:40.28px">` + tables(2, "float:left", `<col style="width:10.07px"><col style="width:10.07px"><tr><td style="padding:0;height:10px"></td><td style="padding:0"></td></tr>`) + `</div>`},
-		{"table cell heights", true, tableColumn + tables(3, "flex:none", `<tr><td style="padding:0;width:10px;height:10.14px"></td></tr>`) + `</div>`},
-		{"table row heights", true, tableColumn + tables(3, "flex:none", `<tr style="height:10.14px"><td style="padding:0;width:10px"></td></tr>`) + `</div>`},
+		{"table cell heights", true, shortColumn + tables(3, "flex:none", `<tr><td style="padding:0;width:10px;height:10.14px"></td></tr>`) + `</div>`},
+		{"table row heights", true, shortColumn + tables(3, "flex:none", `<tr style="height:10.14px"><td style="padding:0;width:10px"></td></tr>`) + `</div>`},
+		// Three 648/64 multicols fit the 30.42px column.
+		{"multicol column-height", true, shortColumn + items(3, "column-count:1;column-height:10.14px", `<div style="height:1px"></div>`) + `</div>`},
 		{"inline insets", false, `<div style="position:relative;width:87.64px;height:50px"><div style="position:absolute;left:10.49px;right:10.49px">` + items(2, "float:left;width:33.33px;height:10px") + `</div></div>`},
 		{"block insets", true, `<div style="position:relative;width:100px;height:121.39px"><div style="position:absolute;top:10.7px;bottom:10.7px;display:flex;flex-direction:column;flex-wrap:wrap">` + items(3, "flex:none;width:10px;height:33.33px") + `</div></div>`},
 		// Two number line-heights of 1228/64 fit 38.4px's 2457/64.
@@ -188,5 +190,19 @@ func TestTableRowPercentBasisTruncates(t *testing.T) {
 		`<tr style="height:10.14px"><td id="c" style="padding:0;position:relative;top:300%"></td></tr></table>`)
 	if got, want := findBoxByID(root, "c").Y, 3*648.0/64; got != want {
 		t.Errorf("cell y = %v, want %v", got, want)
+	}
+}
+
+// A multicol's column-height is a LayoutUnit (LayoutUnit(Style().
+// ColumnHeight()), column_layout_algorithm.h:241 and :246 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so with no row gap each row
+// starts where a block of the same specified height ends.
+func TestColumnHeightAgreesWithBlockHeights(t *testing.T) {
+	boxes := itemBoxes(t, `<div style="column-count:1;column-height:10.14px;row-gap:0;width:100px">`+items(3, "height:10.14px")+`</div>`)
+	const height = 648.0 / 64
+	for i, b := range boxes {
+		if want := float64(i) * height; b.Y != want || b.Height != height {
+			t.Errorf("block %d: y, height = %v, %v; want %v, %v", i, b.Y, b.Height, want, height)
+		}
 	}
 }

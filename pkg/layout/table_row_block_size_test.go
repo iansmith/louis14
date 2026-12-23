@@ -71,3 +71,34 @@ func TestTableOrthogonalCellBlockSize(t *testing.T) {
 		t.Errorf("row height, cell width x height = %v, %v x %v; want 110, 110 x 110", row.Height, cell.Width, cell.Height)
 	}
 }
+
+// A row height that calc() takes below zero is a fixed height of zero, so
+// the row is constrained and the table's spare height goes to the other row
+// (ComputeMinimumRowBlockSize's IsFixed() branch, table/
+// table_layout_utils.cc:311-315 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). -1px is also Indefinite's value.
+func TestTableRowNegativeCalcHeightConstrainsRow(t *testing.T) {
+	cases := []struct {
+		rowHeight, contentHeight string
+		want                     float64 // the first row's height
+	}{
+		{"0px", "10px", 10},
+		{"calc(-1px)", "10px", 10},
+		{"calc(-1.01px)", "10px", 10},
+		{"calc(-1px)", "10.14px", 648.0 / 64},
+	}
+	for _, c := range cases {
+		t.Run(c.rowHeight+" "+c.contentHeight, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0"><table style="border-spacing:0;height:100px">`+
+				`<tr id="a" style="height:`+c.rowHeight+`"><td style="padding:0"><div style="height:`+c.contentHeight+`"></div></td></tr>`+
+				`<tr id="b"><td style="padding:0"><div style="height:10px"></div></td></tr></table>`)
+			a, b := findBoxByID(root, "a"), findBoxByID(root, "b")
+			if a == nil || b == nil {
+				t.Fatal("missing #a/#b")
+			}
+			if a.Height != c.want || b.Height != 100-c.want {
+				t.Errorf("row heights = %v, %v; want %v, %v", a.Height, b.Height, c.want, 100-c.want)
+			}
+		})
+	}
+}
