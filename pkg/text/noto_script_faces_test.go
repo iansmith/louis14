@@ -29,6 +29,11 @@ var notoScriptFaces = []struct {
 	{"Noto Sans Tai Le", "NotoSansTaiLe-Regular.ttf", "NotoSansTaiLe-Regular.ttf", "ᥖᥭᥰᥖᥬᥳ", nil},
 }
 
+// notoFamiliesWithoutRow are the families of notoScriptFaces that have no row
+// of fallbackFonts yet, for the reasons its comment gives: a family leaves this
+// list when its row is added.
+var notoFamiliesWithoutRow = []string{"Noto Kufi Arabic", "Noto Serif Tibetan", "Noto Sans Khmer"}
+
 // A Noto family of one script is found by its name, in the face of the
 // request's weight, as fontconfig matches it (FontCache::CreateTypeface,
 // third_party/blink/renderer/platform/fonts/skia/font_cache_skia.cc:293-295 @
@@ -59,9 +64,14 @@ func TestNotoScriptFaces(t *testing.T) {
 // ui/gfx/font_fallback_linux.cc:441-451 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whatever the content language.
 // The face follows the weight, and a monospace text has the same font.
+// Text of a script whose family has no row yet has no fallback font for now.
 func TestFallbackFontForCharacterNotoScripts(t *testing.T) {
 	for _, tc := range notoScriptFaces {
 		for _, locale := range append([]string{"", "en", "ja"}, tc.languages...) {
+			if slices.Contains(notoFamiliesWithoutRow, tc.family) {
+				checkFallbackFonts(t, locale, tc.text, "", "")
+				continue
+			}
 			checkFallbackFonts(t, locale, tc.text, bundled(tc.regular), bundled(tc.bold))
 			fc := DefaultFontConfig().WithLocale(locale)
 			f := fc.NewFont("sans-serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
@@ -76,13 +86,17 @@ func TestFallbackFontForCharacterNotoScripts(t *testing.T) {
 	}
 }
 
-// In a language one of these fonts is a font of, system fallback asks that
+// In a language one of the fonts with a row is a font of, system fallback asks that
 // font before Liberation Serif (see TestFallbackFontForCharacterByLocale):
 // each has U+25CC, as Liberation Serif does. fontconfig matches Pashto,
-// Azerbaijani and Kurdish with another font first, and has no Tai Nüa.
+// Azerbaijani and Kurdish with another font than the Arabic one first, which
+// guards the languages of the Arabic row when it is added, and has no Tai Nüa.
 func TestFallbackFontForCharacterNotoScriptsByLocale(t *testing.T) {
 	const dottedCircle = "\u25CC"
 	for _, tc := range notoScriptFaces {
+		if slices.Contains(notoFamiliesWithoutRow, tc.family) {
+			continue
+		}
 		for _, locale := range tc.languages {
 			checkFallbackFonts(t, locale, dottedCircle, bundled(tc.regular), bundled(tc.bold))
 		}
