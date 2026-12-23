@@ -182,3 +182,43 @@ func TestInlineContainingBlockAroundBlockInInline(t *testing.T) {
 	}
 	checkEmptyLineCases(t, cases)
 }
+
+// A line with content is not an empty line, even when it is zero high
+// (PhysicalLineBoxFragment::IsEmptyLineBox is LineInfo::IsEmptyLine, inline/
+// inline_layout_algorithm.cc:1487-1492 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1500-1505 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): its <br> clears floats, a forced
+// break goes before it, and it counts for orphans and widows.
+func TestZeroHeightLineWithContentIsNotEmpty(t *testing.T) {
+	const (
+		tall  = `<i style="display:inline-block;width:20px;height:20px;vertical-align:top"></i>`
+		float = `<div style="float:left;width:30px;height:50px"></div>`
+	)
+	columns := func(style, inside string) string {
+		return `<div style="columns:2;column-gap:0;width:200px;height:50px;column-fill:auto"><div style="font:20px/0 Ahem;` + style + `">` + inside + `</div></div>`
+	}
+	checkEmptyLineCases(t, []emptyLineCase{
+		{"br clears a float after text", `<div style="font:20px/0 Ahem">` + float + `X<br style="clear:both"><b id="b">X</b></div>`,
+			map[string][]fragRect{"b": {{0, 40, 20, 20}}}},
+		{"br alone clears a float", `<div style="font:20px/0 Ahem">` + float + `<br style="clear:both"><b id="b">X</b></div>`,
+			map[string][]fragRect{"b": {{0, 40, 20, 20}}}},
+		{"clearance after the last line", `<div style="font:20px/0 Ahem">` + float + `X<br style="clear:left"></div><div id="d" class="h30"></div>`,
+			map[string][]fragRect{"d": {{0, 50, 800, 30}}}},
+		{"forced break before the line", columns("", `<span><div style="height:10px;break-after:column"></div><b id="b">X</b></span>`),
+			map[string][]fragRect{"b": {{100, -10, 20, 20}}}},
+		{"counts as an orphan", columns("orphans:2;widows:1", `<div style="height:20px"></div><b id="b">X</b><br>`+tall+`<br>`+tall+`<b id="c">X</b>`),
+			map[string][]fragRect{"b": {{0, 10, 20, 20}}, "c": {{120, -10, 20, 20}}}},
+		{"counts as a widow", columns("orphans:1;widows:2", tall+`<br>`+tall+`<br>`+tall+`<b id="b">X</b><br><b id="c">X</b>`),
+			map[string][]fragRect{"b": {{120, -10, 20, 20}}, "c": {{100, 10, 20, 20}}}},
+		// The lines beside a block-in-inline are laid out as runs of their
+		// own.
+		{"ends the margins before a block-in-inline", `<div id="c" style="font:20px/0 Ahem"><span>X<div id="d" class="h30" style="margin:10px 0"></div></span></div>`,
+			map[string][]fragRect{"c": {{0, 0, 800, 40}}, "d": {{0, 10, 800, 30}}}},
+		{"keeps the margins of two block-in-inlines apart", `<div style="font:20px/0 Ahem"><span><div class="h30" style="margin:10px 0"></div>X<div id="d" class="h30" style="margin:10px 0"></div></span></div>`,
+			map[string][]fragRect{"d": {{0, 60, 800, 30}}}},
+		{"baseline of a flex item before a block-in-inline", `<div style="display:flex;align-items:baseline;font:20px/60px Ahem">Y<div style="font:20px/0 Ahem"><span>X<div id="d" class="ahem"><b>X</b></div></span></div></div>`,
+			map[string][]fragRect{"d": {{20, 30, 20, 20}}}},
+		{"no break opportunity after the line", columns("", `<div class="h30"></div><div style="margin-top:5px"><span><b id="b">X</b><div id="d" class="h30" style="margin:10px 0;break-inside:avoid"></div></span></div>`),
+			map[string][]fragRect{"b": {{100, -10, 20, 20}}, "d": {{100, 10, 100, 30}}}},
+	})
+}
