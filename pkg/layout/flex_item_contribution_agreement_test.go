@@ -152,3 +152,56 @@ func TestFlexLayoutOfPercentageMathCrossSizeInAnAutoCrossContainer(t *testing.T)
 		sized("calc(), centered", "align-items:center;", "calc(50% + 2px)", fragRect{0, 15, 50, 10}),
 	})
 }
+
+// A column item that does not stretch takes the line's cross size, or the
+// container's, as its available inline size, which its margins, borders and
+// padding come out of once (BuildSpaceForLayout) (LOU-1335). Rects from
+// Chrome 158 headless.
+func TestFlexLayoutOfColumnItemTakesItsMarginsOnce(t *testing.T) {
+	const edges = "padding:2px 3px;border:1px solid"
+	item := func(style string) string { return `<div id=i style="` + style + `">XXXX XX</div>` }
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		{"fit-content", "flex-direction:column;", item("width:fit-content;" + edges),
+			fragRect{0, 0, 78, 16}, fragRect{0, 0, 78, 16}, fragRect{78, 0, 10, 10}},
+		{"flex-start with margins", "flex-direction:column;align-items:flex-start;", item("margin:0 5px;" + edges),
+			fragRect{0, 0, 88, 16}, fragRect{5, 0, 78, 16}, fragRect{88, 0, 10, 10}},
+	})
+}
+
+// The content size of a column item with an aspect ratio is the ratio of the
+// inline size it gets (BlockSizeFunc over InlineSizeFunc), and the ratio gives
+// its content no percentage base (ComputeInitialBlockSizeForFragment with
+// IsInitialBlockSizeIndefinite) (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexContentSizeOfColumnRatioItem(t *testing.T) {
+	const column = "flex-direction:column;"
+	const wrap = "flex-direction:column;flex-wrap:wrap;width:100px;"
+	fitted := func(name, style, text string, w, h float64) flexFollowerCase {
+		r := fragRect{0, 0, w, h}
+		return flexFollowerCase{name, column, followedRatioItem(style, text), r, r, fragRect{w, 0, 10, 10}}
+	}
+	narrow := followedRatioItem("max-width:50px;flex:0 0 0", "XXXX XX")
+	half := fragRect{0, 0, 50, 25}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		fitted("percentage child", "", `<div style="height:50%;width:50%"></div>XX`, 20, 10),
+		fitted("keyword width, zero basis", "width:max-content;flex:0 0 0", "XXXX XX", 70, 35),
+		{"wrapping, max-width", wrap, narrow, fragRect{0, 0, 100, 25}, half, fragRect{100, 0, 10, 10}},
+		{"wrapping, fixed height", wrap + "height:40px;", narrow, fragRect{0, 0, 100, 40}, half, fragRect{100, 0, 10, 10}},
+	})
+}
+
+// A wrapping row container stretches nothing while it is sized from its items,
+// so their percentages resolve against its own cross size and their content has
+// no percentage base (BuildSpaceForIntrinsicInlineSize) (LOU-1335). Rects from
+// Chrome 158 headless.
+func TestFlexIntrinsicSizeOfWrappingRowContainerStretchesNothing(t *testing.T) {
+	const wrap = "height:100px;flex-wrap:wrap;"
+	const edges = "min-height:50%;padding:2px 3px;border:1px solid"
+	ratio := fragRect{0, 0, 108, 100}
+	content := fragRect{0, 0, 20, 100}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		{"percentage min-height, empty", wrap, followedRatioItem(edges, ""), ratio, ratio, fragRect{108, 0, 10, 10}},
+		{"percentage min-height, text", wrap, followedRatioItem(edges, "XXXX XX"), ratio, ratio, fragRect{108, 0, 10, 10}},
+		{"percentage child", wrap, `<div id=i><div style="height:50%;aspect-ratio:2/1"></div>XX</div>`,
+			content, content, fragRect{20, 0, 10, 10}},
+	})
+}
