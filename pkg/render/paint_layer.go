@@ -98,13 +98,13 @@ type PaintLayer struct {
 	// padding; see linesOrBorderBox. Set by finalizeInlineLayer.
 	linesBox *layout.Box
 	// inlineMembersSC is the stacking context that collects the positioned
-	// and stacking descendants of a LayoutInline's layer: the layer itself
-	// when it is one, otherwise (a relatively or sticky positioned inline
-	// with z-index auto) the stacking context that encloses it.
+	// and stacking descendants of an inline paint group: a LayoutInline's
+	// layer itself when it is one, otherwise (a relatively or sticky
+	// positioned inline with z-index auto, a synthetic ::first-line group)
+	// the one around it.
 	inlineMembersSC *PaintLayer
-	// inlineMembersBackdropRoot is the backdrop root in effect for the
-	// members of a LayoutInline's layer: the layer itself when it is one,
-	// else the one enclosing it.
+	// inlineMembersBackdropRoot is the backdrop root in effect for those
+	// descendants: the layer itself when it is one, else the one around it.
 	inlineMembersBackdropRoot *PaintLayer
 
 	// Overflow clip (pre-computed from Style):
@@ -1727,7 +1727,8 @@ func moveOutsideMarkerToFront(children []*layout.Box) []*layout.Box {
 // (LayoutObject::FirstLineStyleWithoutFallback, core/layout/layout_object.cc:
 // 4856-4880 @ feb46ee808abee961e9321277b70b55697d3f8ad; :4320-4345 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it paints with the content of
-// the layer it is in, that of the inline it is nested in or else parentLayer.
+// the layer it is in, that of the inline it is nested in or else parentLayer,
+// and the layers in it join the z-order lists they would without it.
 func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) *PaintLayer {
 	if g, ok := groups.layers[item]; ok {
 		return g
@@ -1754,16 +1755,20 @@ func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, pare
 		outer := ensureInlinePaintGroup(enclosing, container, parentLayer, currentSC, currentBackdropRoot, groups)
 		parentLayer, sc, backdropRoot = outer, outer.inlineMembersSC, outer.inlineMembersBackdropRoot
 	}
-	g.inlineMembersSC = sc
-	if g.Box.CreatesStackingContext() {
-		g.inlineMembersSC = g
-	}
-	g.inlineMembersBackdropRoot = noteCompositingDescendants(g, sc, backdropRoot)
 	if g.isLayoutInline() {
 		sc.addToZOrderList(g)
+		backdropRoot = noteCompositingDescendants(g, sc, backdropRoot)
+		if g.Box.CreatesStackingContext() {
+			sc = g
+		}
 	} else {
+		// The group is there for the opacity alone: no other effect applies
+		// to ::first-line.
+		g.clearGroupEffects()
+		g.Opacity = s.GetOpacity()
 		parentLayer.FlowChildren = append(parentLayer.FlowChildren, g)
 	}
+	g.inlineMembersSC, g.inlineMembersBackdropRoot = sc, backdropRoot
 	return g
 }
 
@@ -2218,7 +2223,8 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			// re-apply the layer's effects: the layer applies them once to the
 			// whole inline. A synthetic ::first-line group (LOU-305) has no DOM
 			// node; its own fragments are the band, text and inlines' box
-			// fragments, whose style has the merged ::first-line opacity.
+			// fragments, whose style has the merged ::first-line opacity, and
+			// anonymous boxes, which have no effects.
 			inFirstLine := group.Node == nil
 			ownFragment := child.Node == group.Node
 			if inFirstLine {
