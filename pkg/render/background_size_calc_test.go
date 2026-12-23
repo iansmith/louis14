@@ -63,6 +63,7 @@ func TestBackgroundSizeTileSize(t *testing.T) {
 		{"cover", "Cover", image, sz(200, 200)},
 		{"contain", "CONTAIN", image, sz(50, 50)},
 		{"auto", "auto auto", image, sz(32, 32)},
+		{"zero in other spellings", "0.0 +0", image, sz(0, 0)},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -90,6 +91,16 @@ func TestBackgroundSizeTileSizeLayersAndVar(t *testing.T) {
 	}{
 		{"several layers", "background-image: url(a.png), url(b.png); background-size: calc(10px + 5px) 20px, calc(50% - 10px) auto",
 			[]geometry.PhysicalSize{sz(15, 20), sz(90, 90)}},
+		// `auto` is a size a layer specifies (CSSToStyleMap::MapFillSize,
+		// core/css/resolver/css_to_style_map.cc:155 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so no other layer's
+		// replaces it.
+		{"auto item first", "background-image: url(a.png), url(b.png); background-size: auto, 10px",
+			[]geometry.PhysicalSize{sz(32, 32), sz(10, 10)}},
+		{"auto item last", "background-image: url(a.png), url(b.png); background-size: 10px, auto",
+			[]geometry.PhysicalSize{sz(10, 10), sz(32, 32)}},
+		{"size on the second shorthand layer", "background: url(a.png), url(b.png) 0 0 / 10px",
+			[]geometry.PhysicalSize{sz(32, 32), sz(10, 10)}},
 		// LOU-813: a size from var() in the shorthand.
 		{"var zero", "--z: 0; background: url(a.png) no-repeat 0 0 / var(--z)",
 			[]geometry.PhysicalSize{sz(0, 1)}},

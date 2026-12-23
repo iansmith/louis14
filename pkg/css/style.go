@@ -11411,8 +11411,7 @@ func (s *Style) GetBackgroundSize() BackgroundSize {
 	if !ok {
 		return BackgroundSize{} // auto auto
 	}
-	size, _ := parseSizeValue(val, s.cssToLengthConversionData())
-	return size
+	return parseSizeValue(val, s.cssToLengthConversionData())
 }
 
 // ComputedBackgroundSize serializes the computed background-size, one item
@@ -11437,7 +11436,7 @@ func (s *Style) ComputedBackgroundSize() string {
 // valueForFillSize serializes one background-size item: a keyword, the width
 // alone when the height is auto, or the width and height.
 func valueForFillSize(item string, ctx calcContext) string {
-	size, _ := parseSizeValue(item, ctx)
+	size := parseSizeValue(item, ctx)
 	switch {
 	case size.Cover:
 		return "cover"
@@ -11573,28 +11572,19 @@ func parseRepeatValue(val string) (BackgroundRepeat, bool) {
 	return ExpandRepeatShorthand(val), true
 }
 
-// parseSizeValue parses a single background-size value; set is false for
-// auto (or an empty value). Mirrors ConsumeBackgroundSize
+// parseSizeValue parses a single background-size value; a missing second
+// value or `auto` leaves that dimension auto. Mirrors ConsumeBackgroundSize
 // (core/css/properties/css_parsing_utils.cc:5182 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and CSSToStyleMap::MapFillSize
-// (core/css/resolver/css_to_style_map.cc:155).
-func parseSizeValue(val string, ctx calcContext) (size BackgroundSize, set bool) {
-	val = strings.TrimSpace(val)
-	switch strings.ToLower(val) {
+// (core/css/resolver/css_to_style_map.cc:155 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func parseSizeValue(val string, ctx calcContext) (size BackgroundSize) {
+	switch strings.ToLower(strings.TrimSpace(val)) {
 	case "cover":
-		return BackgroundSize{Cover: true}, true
+		return BackgroundSize{Cover: true}
 	case "contain":
-		return BackgroundSize{Contain: true}, true
-	case "auto", "":
-		return BackgroundSize{}, false
+		return BackgroundSize{Contain: true}
 	}
-	return parseBackgroundSizeComponents(val, ctx)
-}
-
-// parseBackgroundSizeComponents parses a one- or two-value length/percentage
-// background-size; a missing second value or `auto` leaves that dimension
-// auto. set reports whether any component is a length or percentage.
-func parseBackgroundSizeComponents(val string, ctx calcContext) (size BackgroundSize, set bool) {
 	parts := splitTopLevelFields(val)
 	component := func(i int) (Length, bool) {
 		if i >= len(parts) {
@@ -11604,7 +11594,7 @@ func parseBackgroundSizeComponents(val string, ctx calcContext) (size Background
 	}
 	size.Width, size.HasWidth = component(0)
 	size.Height, size.HasHeight = component(1)
-	return size, size.HasWidth || size.HasHeight
+	return size
 }
 
 // fillSizeLength converts one background-size component; ok is false for
@@ -11617,8 +11607,14 @@ func fillSizeLength(tok string, ctx calcContext) (Length, bool) {
 		return Length{}, false
 	}
 	l, ok := convertLength(tok, ctx)
+	if !ok {
+		// convertLength takes only the literal "0" as a unitless zero; the
+		// declaration parser takes any spelling of it.
+		v, err := strconv.ParseFloat(tok, 64)
+		return Length{}, err == nil && v == 0
+	}
 	l.Fixed = max(l.Fixed, 0)
-	return l, ok
+	return l, true
 }
 
 // parseClipValue parses a single background-clip value.
@@ -11727,10 +11723,8 @@ func (s *Style) GetBackgroundLayers() *FillLayer {
 
 		// Size
 		if i < len(sizeParts) {
-			if sz, ok := parseSizeValue(sizeParts[i], ctx); ok {
-				layer.Size = sz
-				layer.SizeSet = true
-			}
+			layer.Size = parseSizeValue(sizeParts[i], ctx)
+			layer.SizeSet = true
 		}
 
 		// Clip

@@ -22,6 +22,7 @@ func TestComputedStyle_BackgroundSize(t *testing.T) {
 		{"COVER", "cover"},
 		{"contain", "contain"},
 		{"10px auto", "10px"},
+		{"0.0 +0", "0px 0px"},
 		{"auto 4%", "auto 4%"},
 		{"10px 10px", "10px 10px"},
 		{"0% 0px", "0% 0px"},
