@@ -162,23 +162,33 @@ func TestUnicodeRangeSpan(t *testing.T) {
 		end     int
 		inRange bool
 	}
-	spansOf := func(font FontDataForRangeSet, start, end int) (spans []span) {
-		for start < end {
+	for _, tc := range []struct {
+		name       string
+		font       FontDataForRangeSet
+		text       string
+		start, end int
+		want       []span
+	}{
+		// AB | cd | E VS16 F | g VS16 | H
+		{"a font of A-Z", upper, text, 0, len(text), []span{{2, true}, {4, false}, {9, true}, {13, false}, {14, true}}},
+		{"text[1:3]", upper, text, 1, 3, []span{{2, true}, {3, false}}},
+		{"a font without a unicode-range", FontDataForRangeSet{fontPath: "A1"}, text, 1, 12, []span{{12, true}}},
+		// A selector with no character before it is a character like any other.
+		{"a selector first", upper, "\ufe0fAB", 0, 5, []span{{3, false}, {5, true}}},
+		{"a byte that is not UTF-8", upper, "A\xffB", 0, 3, []span{{1, true}, {2, false}, {3, true}}},
+		// The end is inside VS16: its two bytes are read one by one, as
+		// characters outside the range, and the span stops at the end.
+		{"an end inside a character", upper, "AB\ufe0f", 0, 4, []span{{2, true}, {4, false}}},
+	} {
+		var got []span
+		for start := tc.start; start < tc.end; {
 			var s span
-			s.end, s.inRange = unicodeRangeSpan(font, text, start, end)
-			spans, start = append(spans, s), s.end
+			s.end, s.inRange = unicodeRangeSpan(tc.font, tc.text, start, tc.end)
+			got, start = append(got, s), s.end
 		}
-		return spans
-	}
-	// AB | cd | E VS16 F | g VS16 | H
-	if got, want := spansOf(upper, 0, len(text)), []span{{2, true}, {4, false}, {9, true}, {13, false}, {14, true}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("spans in a font of A-Z = %v, want %v", got, want)
-	}
-	if got, want := spansOf(upper, 1, 3), []span{{2, true}, {3, false}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("spans of text[1:3] = %v, want %v", got, want)
-	}
-	if got, want := spansOf(FontDataForRangeSet{fontPath: "A1"}, 1, 12), []span{{12, true}}; !reflect.DeepEqual(got, want) {
-		t.Errorf("spans in a font without a unicode-range = %v, want %v", got, want)
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: spans = %v, want %v", tc.name, got, tc.want)
+		}
 	}
 }
 

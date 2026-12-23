@@ -77,7 +77,9 @@ func isUnicodeVariationSelector(c rune) bool {
 // with (0xE1 for U+180B to U+180D, 0xEF for U+FE00 to U+FE0F, 0xF3 for
 // U+E0100 to U+E01EF): every text that is shaped passes through here.
 //
-// no Blink analog: Blink meets the selectors in HarfBuzz's glyph lookups.
+// no Blink analog: Blink meets the selectors in HarfBuzz's glyph lookups
+// (HarfBuzzGetGlyph, platform/fonts/shaping/harfbuzz_face.cc:88-229 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func containsVariationSelector(text string) bool {
 	for i := 0; i < len(text); i++ {
 		switch text[i] {

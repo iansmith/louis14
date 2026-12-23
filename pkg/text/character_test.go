@@ -3,6 +3,7 @@ package text
 import (
 	"strings"
 	"testing"
+	"unicode"
 )
 
 // Only space, LF, tab and CR collapse (Character::IsCollapsibleSpace,
@@ -71,11 +72,17 @@ func TestContainsVariationSelector(t *testing.T) {
 	for _, text := range []string{
 		"", "plain", "caf\u00e9", "\u2603", "\u0fff\u1000\u180a\u180e", "\u6f22\u5b57", "\ufdff\ufe10", "\U0001f600", "\U000e00ff\U000e01f0",
 		// Not UTF-8: a first byte without the bytes after it.
-		"\xe1", "\xef\xb8", "\xf3\xa0\x84",
+		"\xe1", "\xef\xb8", "\xf3\xa0\x84", "\xe1\ufe0f", "\xef\u00e9",
 		"\u180b", "a\u180d", "\u2603\ufe0f", "\ufe00z", "\u845b\U000e0100", "x\U000e01efy",
 	} {
 		if got, want := containsVariationSelector(text), strings.ContainsFunc(text, isUnicodeVariationSelector); got != want {
 			t.Errorf("containsVariationSelector(%+q) = %t, want %t", text, got, want)
+		}
+	}
+	// The first bytes it looks for are those of every selector.
+	for c := rune(0); c <= unicode.MaxRune; c++ {
+		if got, want := containsVariationSelector(string(c)), isUnicodeVariationSelector(c); got != want {
+			t.Fatalf("containsVariationSelector(%+q) = %t, want %t", c, got, want)
 		}
 	}
 }
