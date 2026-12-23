@@ -295,6 +295,36 @@ var fallbackFonts = []scriptFontFamilies{
 		languages: []string{"ja", "ko", "zh", "cmn", "hak", "lzh", "nan", "yue"},
 		standard:  "Noto Sans CJK SC",
 	},
+	// A script each, with the font of fonts-noto that fontconfig sorts
+	// first of those with its letters, on the wpt.fyi runners. The languages
+	// are those the font is sorted before all others for, of the languages
+	// fontconfig has an orthography for (fc-lang/*.orth); Tai Nüa (tdd) has
+	// none. The runners' image is Ubuntu 22.04, whose fonts-noto is 20201225
+	// (wpt tools/docker/Dockerfile). The order was worked out with fontconfig
+	// 2.15 over those fonts, not with the revision Chromium bundles, d62c2ab2.
+	//
+	// Three scripts have a bundled font and no row yet. WPT tests pass today
+	// only because their text is blank; with the glyphs drawn they would show
+	// general defects of layout and paint, and fail. The rows, and what each
+	// waits for:
+	//   - Arabic, "Noto Kufi Arabic", for ar, fa, ug, ur, ota, sd, lah and ckb
+	//     (Pashto, Azerbaijani, Kurdish and Punjabi, which may be written in
+	//     Arabic letters, have other fonts first): glyphs painted as they were
+	//     shaped, across inline boxes too (LOU-1292), highlights in visual
+	//     order (LOU-853), and the bidi order of digits in a ruby base.
+	//   - Tibetan, "Noto Serif Tibetan", for bo and dz: letter-spacing per
+	//     cluster (LOU-1293).
+	//   - Khmer, "Noto Sans Khmer", for km: letter-spacing per cluster
+	//     (LOU-1293) and text-justify (LOU-1291).
+	{
+		scripts:   []string{"Devanagari"},
+		languages: []string{"bh", "bho", "hi", "kok", "mr", "ne", "sa", "hne", "mai", "brx", "sat", "doi", "anp", "bhb", "hif", "mag", "raj", "the"},
+		standard:  "Noto Sans Devanagari",
+	},
+	{scripts: []string{"Thai"}, languages: []string{"th"}, standard: "Noto Sans Thai"},
+	{scripts: []string{"Lao"}, languages: []string{"lo"}, standard: "Noto Sans Lao"},
+	{scripts: []string{"Myanmar"}, languages: []string{"my", "mnw", "shn"}, standard: "Noto Sans Myanmar"},
+	{scripts: []string{"Tai_Le"}, standard: "Noto Sans Tai Le"},
 }
 
 // fallbackFontsForLocale returns the row of fallbackFonts whose font is a

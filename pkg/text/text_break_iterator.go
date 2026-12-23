@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -130,6 +131,22 @@ func lineBreakClassOf(r rune) lineBreakClass {
 	}
 	return lineBreakXX
 }
+
+// firstOfLineBreakClass returns the first character of class, which must
+// have characters.
+func firstOfLineBreakClass(class lineBreakClass) rune {
+	i := slices.IndexFunc(lineBreakClassRanges, func(r lineBreakClassRange) bool {
+		return r.class == class
+	})
+	if i < 0 {
+		panic(fmt.Sprintf("text: no character of line break class %d", class))
+	}
+	return lineBreakClassRanges[i].lo
+}
+
+// firstCJCharacter is the first character of line break class CJ. Comparing
+// with it first spares most text the search of lineBreakClassOf.
+var firstCJCharacter = firstOfLineBreakClass(lineBreakCJ)
 
 // breakAllLineBreakClassTable is Blink's kBreakAllLineBreakClassTable
 // (platform/text/text_break_iterator.cc:48-110 @ a9f50e52), the break
@@ -332,8 +349,8 @@ func (c *lineBreakContext) shouldBreakFast(disableSoftHyphen bool) fastBreakResu
 // UAX #14 for the others. Blink asks ICU's line break iterator for those;
 // here the go-text segmenter applies them. See lineBreakRules,
 // tailoredLineBreakCharacter and applyLineBreakSetRules for how ICU's
-// tailorings are had, and uax14LineBreaks for the scripts ICU breaks by
-// dictionary.
+// tailorings are had, and addDictionaryLineBreaks for the scripts it breaks
+// by dictionary.
 type LazyLineBreakIterator struct {
 	text              string
 	locale            string
@@ -361,8 +378,8 @@ func NewLazyLineBreakIterator(text, locale string, breakType LineBreakType) *Laz
 func (it *LazyLineBreakIterator) StartOffset() int { return it.startOffset }
 
 // SetStartOffset makes the iterator disregard the text before offset: no
-// rule looks back past it. It also bounds the text the UAX #14 rules are
-// run over, which is all of it from the start offset.
+// rule looks back past it. It also bounds the text the UAX #14 rules and the
+// dictionaries are run over, which is all of it from the start offset.
 func (it *LazyLineBreakIterator) SetStartOffset(offset int) {
 	if offset < 0 || offset > len(it.text) {
 		panic("text: LazyLineBreakIterator start offset out of range")
@@ -761,8 +778,7 @@ func tailoredLineBreakCharacter(r rune, rules lineBreakRules) (rune, lineBreakSe
 			return r, lineBreakSetPOX
 		}
 	default:
-		// U+3041 is the first character of class CJ.
-		if rules&lineBreakCJAsID != 0 && r >= 0x3041 && lineBreakClassOf(r) == lineBreakCJ {
+		if rules&lineBreakCJAsID != 0 && r >= firstCJCharacter && lineBreakClassOf(r) == lineBreakCJ {
 			return representativeID, lineBreakSetNone
 		}
 	}
@@ -872,31 +888,33 @@ func IsLineBreakCombiningMark(r rune) bool {
 // platform/text/text_break_iterator_icu.cc:735-810 @ a9f50e52): the first
 // offset is never a break and the last always is.
 //
-// Unlike ICU's, it finds no break inside a run of a script written without
-// spaces between words (class SA: Thai, Lao, Khmer, Myanmar): ICU has
-// dictionaries for those, and UAX #14 alone treats their letters as any
-// others.
+// UAX #14 alone treats the letters of the scripts written without spaces
+// between words (class SA) as any others; addDictionaryLineBreaks has the
+// breaks between the words of those ICU has a dictionary for: Thai, Lao,
+// Khmer and Myanmar.
 func uax14LineBreaks(text string, rules lineBreakRules) []bool {
 	runes := []rune(text)
+	standIns := make([]rune, len(runes))
 	sets := make([]lineBreakSet, len(runes))
 	// Whether applyLineBreakSetRules can change an answer: its rules for
 	// inseparables and hyphens are about classes alone, the others about a
 	// character in a set.
 	setRules := rules&(lineBreakBetweenInseparables|lineBreakIdeographHyphen) != 0
 	for i, r := range runes {
-		runes[i], sets[i] = tailoredLineBreakCharacter(r, rules)
+		standIns[i], sets[i] = tailoredLineBreakCharacter(r, rules)
 		setRules = setRules || sets[i] != lineBreakSetNone
 	}
 	var seg segmenter.Segmenter
-	seg.Init(runes)
+	seg.Init(standIns)
 	breakBefore := make([]bool, len(runes)+1)
 	for lines := seg.LineIterator(); lines.Next(); {
 		line := lines.Line()
 		breakBefore[line.Offset+len(line.Text)] = true
 	}
 	if setRules {
-		applyLineBreakSetRules(runes, sets, rules, breakBefore)
+		applyLineBreakSetRules(standIns, sets, rules, breakBefore)
 	}
+	addDictionaryLineBreaks(runes, breakBefore)
 
 	breaks := make([]bool, len(text)+1)
 	i := 0
