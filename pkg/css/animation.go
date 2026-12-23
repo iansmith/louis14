@@ -1323,6 +1323,7 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 			// Expand into a scratch style, then copy only the unprotected keys.
 			tmp := NewStyle()
 			expandShorthand(tmp, prop, val)
+			spreadBorderRadius(tmp.Properties)
 			for lp, lv := range tmp.Properties {
 				if importantProps != nil && importantProps[lp] {
 					continue
@@ -1339,6 +1340,8 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 					style.activeInterpolationsForAnimations = make(map[string]bool)
 				}
 				style.activeInterpolationsForAnimations[lp] = true
+				// border-radius may be held whole too (gatherBorderRadius).
+				style.activeInterpolationsForAnimations[prop] = true
 			}
 		}
 	}
@@ -1355,6 +1358,7 @@ func underlyingAnimationStyle(style *Style) *Style {
 	base := style.Clone()
 	base.cascadePositions = style.cascadePositions
 	resolveDirectionAwareProperties(base)
+	base.gatherBorderRadius()
 	wm, _ := base.Get("writing-mode")
 	dir, _ := base.Get("direction")
 	if wm == "" {

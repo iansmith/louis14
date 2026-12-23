@@ -396,6 +396,7 @@ func parseSubstitutedValue(property, value string) map[string]string {
 			return nil
 		}
 	}
+	spreadBorderRadius(parsed.Declarations)
 	return parsed.Declarations
 }
 

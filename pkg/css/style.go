@@ -640,6 +640,48 @@ func (s *Style) Set(property, value string) {
 	s.Properties[property] = value
 }
 
+// borderRadiusLonghands are the corners, top left first and clockwise.
+var borderRadiusLonghands = shorthandLonghands["border-radius"]
+
+// spreadBorderRadius replaces a border-radius held whole, as a declaration of
+// one value is, by its corners, which are all a style holds while it cascades.
+func spreadBorderRadius(properties map[string]string) {
+	radius, whole := properties["border-radius"]
+	if !whole {
+		return
+	}
+	delete(properties, "border-radius")
+	for _, corner := range borderRadiusLonghands {
+		properties[corner] = radius
+	}
+}
+
+// gatherBorderRadius adds border-radius whole beside corners that all have the
+// one same value: getComputedStyle and a transition of border-radius read it.
+func (s *Style) gatherBorderRadius() {
+	radius := s.Properties[borderRadiusLonghands[0]]
+	for _, corner := range borderRadiusLonghands[1:] {
+		if s.Properties[corner] != radius {
+			return
+		}
+	}
+	if _, wide := cssWideKeyword(radius); !wide && len(splitShorthandParts(radius)) == 1 {
+		s.Properties["border-radius"] = radius
+	}
+}
+
+// cornerRadius is the value of corner, one of borderRadiusLonghands. That is
+// border-radius when the style has no corners, or a transition changed it.
+func (s *Style) cornerRadius(corner string) (string, bool) {
+	value, ok := s.Get(corner)
+	if radius, whole := s.Get("border-radius"); whole {
+		if base := s.baseComputedStyle; !ok || base != nil && base.Properties["border-radius"] != radius {
+			return radius, true
+		}
+	}
+	return value, ok
+}
+
 func (s *Style) GetLength(property string) (float64, bool) {
 	val, ok := s.Get(property)
 	if !ok {
@@ -1850,45 +1892,15 @@ func (s *Style) GetBorderRadiusCorners() BorderRadiusCorners {
 // percentage is resolved as pct * sqrt(width*height) for consistency, but
 // since this returns only horizontal radius, we resolve against width.
 func (s *Style) GetBorderRadiusCornersResolved(boxWidth, boxHeight float64) BorderRadiusCorners {
-	var corners BorderRadiusCorners
-
 	// For percentage resolution of circular border-radius, the spec says:
 	// horizontal radius: percentage of width; vertical radius: percentage of height.
 	// For the simplified single-radius case, we use the respective dimension.
 	// The diagonal reference (sqrt(w²+h²)/sqrt(2)) is NOT correct per spec.
-
-	// Check individual corners first (higher specificity)
-	if r := s.parseBorderRadiusFirstWithRef("border-top-left-radius", boxWidth); r > 0 {
-		corners.TopLeft = r
+	var radii [4]float64
+	for i, corner := range borderRadiusLonghands {
+		radii[i] = s.parseBorderRadiusFirstWithRef(corner, boxWidth)
 	}
-	if r := s.parseBorderRadiusFirstWithRef("border-top-right-radius", boxWidth); r > 0 {
-		corners.TopRight = r
-	}
-	if r := s.parseBorderRadiusFirstWithRef("border-bottom-right-radius", boxWidth); r > 0 {
-		corners.BottomRight = r
-	}
-	if r := s.parseBorderRadiusFirstWithRef("border-bottom-left-radius", boxWidth); r > 0 {
-		corners.BottomLeft = r
-	}
-
-	// If any individual corner was set, return those values
-	if corners.TopLeft > 0 || corners.TopRight > 0 || corners.BottomRight > 0 || corners.BottomLeft > 0 {
-		return corners
-	}
-
-	// Fall back to shorthand border-radius (already expanded by expandShorthand)
-	// Check for percentage in shorthand
-	if val, ok := s.Get("border-radius"); ok {
-		if pct, ok := ParsePercentage(val); ok {
-			r := pct / 100 * boxWidth
-			return BorderRadiusCorners{r, r, r, r}
-		}
-		if r, ok := s.GetLength("border-radius"); ok {
-			return BorderRadiusCorners{r, r, r, r}
-		}
-	}
-
-	return corners // all zeros
+	return BorderRadiusCorners{TopLeft: radii[0], TopRight: radii[1], BottomRight: radii[2], BottomLeft: radii[3]}
 }
 
 // parseBorderRadiusFirst parses a border-radius value, returning the first (horizontal) radius.
@@ -1900,7 +1912,7 @@ func (s *Style) parseBorderRadiusFirst(property string) float64 {
 // parseBorderRadiusFirstWithRef parses a border-radius value with a reference length for percentage resolution.
 // Per CSS spec: if either component is zero or negative, the corner is not rounded.
 func (s *Style) parseBorderRadiusFirstWithRef(property string, refLen float64) float64 {
-	val, ok := s.Get(property)
+	val, ok := s.cornerRadius(property)
 	if !ok {
 		return 0
 	}
@@ -1955,27 +1967,8 @@ func parseBorderRadiusComponent(val string, ctx calcContext, refLen float64) flo
 // Each corner may have different horizontal and vertical radii.
 func (s *Style) GetBorderRadiusCornersElliptical() [4]EllipticalRadius {
 	var corners [4]EllipticalRadius
-	props := [4]string{
-		"border-top-left-radius", "border-top-right-radius",
-		"border-bottom-right-radius", "border-bottom-left-radius",
-	}
-	for i, prop := range props {
+	for i, prop := range borderRadiusLonghands {
 		corners[i] = s.parseBorderRadiusElliptical(prop)
-	}
-	// Check if any was set
-	anySet := false
-	for _, c := range corners {
-		if c.Rx > 0 || c.Ry > 0 {
-			anySet = true
-			break
-		}
-	}
-	if !anySet {
-		if r, ok := s.GetLength("border-radius"); ok {
-			for i := range corners {
-				corners[i] = EllipticalRadius{r, r}
-			}
-		}
 	}
 	return corners
 }
@@ -1992,7 +1985,7 @@ func (s *Style) HasEllipticalBorderRadius() bool {
 }
 
 func (s *Style) parseBorderRadiusElliptical(property string) EllipticalRadius {
-	val, ok := s.Get(property)
+	val, ok := s.cornerRadius(property)
 	if !ok {
 		return EllipticalRadius{}
 	}
@@ -2023,36 +2016,8 @@ func (s *Style) parseBorderRadiusElliptical(property string) EllipticalRadius {
 // result in a sharp (zero) corner.
 func (s *Style) GetBorderRadiiResolved(boxWidth, boxHeight float64) EllipticalRadii {
 	var radii EllipticalRadii
-	props := [4]string{
-		"border-top-left-radius", "border-top-right-radius",
-		"border-bottom-right-radius", "border-bottom-left-radius",
-	}
-	for i, prop := range props {
+	for i, prop := range borderRadiusLonghands {
 		radii[i] = s.parseBorderRadiusEllipticalResolved(prop, boxWidth, boxHeight)
-	}
-	// Check if any was set via individual properties
-	anySet := false
-	for _, c := range radii {
-		if !c.IsZero() {
-			anySet = true
-			break
-		}
-	}
-	if !anySet {
-		// Fall back to shorthand border-radius
-		if val, ok := s.Get("border-radius"); ok {
-			ctx := s.cssToLengthConversionData()
-			rx := parseBorderRadiusComponent(val, ctx, boxWidth)
-			if rx > 0 {
-				// Single-value shorthand: same Rx and Ry
-				// For percentage, Ry resolves against height
-				ry := parseBorderRadiusComponent(val, ctx, boxHeight)
-				if ry > 0 {
-					e := EllipticalRadius{rx, ry}
-					return EllipticalRadii{e, e, e, e}
-				}
-			}
-		}
 	}
 	return radii
 }
@@ -2060,7 +2025,7 @@ func (s *Style) GetBorderRadiiResolved(boxWidth, boxHeight float64) EllipticalRa
 // parseBorderRadiusEllipticalResolved parses a per-corner border-radius value
 // with percentage resolution against the given box dimensions.
 func (s *Style) parseBorderRadiusEllipticalResolved(property string, boxWidth, boxHeight float64) EllipticalRadius {
-	val, ok := s.Get(property)
+	val, ok := s.cornerRadius(property)
 	if !ok {
 		return EllipticalRadius{}
 	}
@@ -2324,6 +2289,12 @@ func expandShorthand(style *Style, property, value string) {
 	if longhands, ok := shorthandLonghands[property]; ok && setLonghandsToCSSWideKeyword(style, value, longhands) {
 		return
 	}
+	// A shorthand stored whole is itself one of the keys that hold its pending
+	// substitution, and is expanded again when its rule applies.
+	if _, _, pending := parsePendingSubstitution(value); pending {
+		style.Set(property, value)
+		return
+	}
 	references := scanSubstitutionFunctions(value)
 	if references.badURL {
 		return // valid for no property
@@ -2340,7 +2311,7 @@ func expandShorthand(style *Style, property, value string) {
 		}
 	}
 	// A longhand's own value is parsed then too; until it is, no check below
-	// applies to it, nor to a pending substitution, which reads as a var().
+	// applies to it.
 	if references.varOrEnv {
 		style.Set(storageKey(property), value)
 		return
@@ -2354,9 +2325,9 @@ func expandShorthand(style *Style, property, value string) {
 		expandBoxProperty(style, "padding", value)
 	case "border":
 		// border: 1px solid black -> border-width/style/color
-		expandBorderProperty(style, value)
+		expandBorderSides(style, value, "border-top", "border-right", "border-bottom", "border-left")
 	case "border-top", "border-right", "border-bottom", "border-left":
-		expandBorderSideProperty(style, property, value)
+		expandBorderSides(style, value, property)
 	case "border-width":
 		expandBorderBoxProperty(style, value, "width")
 	case "border-style":
@@ -2601,7 +2572,7 @@ func expandShorthand(style *Style, property, value string) {
 		style.Set("_"+property, value)
 	case "margin-inline", "margin-block", "padding-inline", "padding-block", "inset-inline", "inset-block":
 		// <start> [<end>]: one value sets both.
-		parts := strings.Fields(value)
+		parts := splitShorthandParts(value)
 		if len(parts) == 0 {
 			return
 		}
@@ -2612,43 +2583,19 @@ func expandShorthand(style *Style, property, value string) {
 		style.Set("_"+property+"-start", parts[0])
 		style.Set("_"+property+"-end", end)
 	case "border-inline":
-		storeBorderLogicalMarker(style, "_border-inline-start", value)
-		storeBorderLogicalMarker(style, "_border-inline-end", value)
+		expandBorderSides(style, value, "_border-inline-start", "_border-inline-end")
 	case "border-block":
-		storeBorderLogicalMarker(style, "_border-block-start", value)
-		storeBorderLogicalMarker(style, "_border-block-end", value)
+		expandBorderSides(style, value, "_border-block-start", "_border-block-end")
 	case "border-inline-start":
-		storeBorderLogicalMarker(style, "_border-inline-start", value)
+		expandBorderSides(style, value, "_border-inline-start")
 	case "border-inline-end":
-		storeBorderLogicalMarker(style, "_border-inline-end", value)
+		expandBorderSides(style, value, "_border-inline-end")
 	case "border-block-start":
-		storeBorderLogicalMarker(style, "_border-block-start", value)
+		expandBorderSides(style, value, "_border-block-start")
 	case "border-block-end":
-		storeBorderLogicalMarker(style, "_border-block-end", value)
+		expandBorderSides(style, value, "_border-block-end")
 	case "inset":
-		parts := strings.Fields(value)
-		switch len(parts) {
-		case 1:
-			style.Set("top", parts[0])
-			style.Set("right", parts[0])
-			style.Set("bottom", parts[0])
-			style.Set("left", parts[0])
-		case 2:
-			style.Set("top", parts[0])
-			style.Set("right", parts[1])
-			style.Set("bottom", parts[0])
-			style.Set("left", parts[1])
-		case 3:
-			style.Set("top", parts[0])
-			style.Set("right", parts[1])
-			style.Set("bottom", parts[2])
-			style.Set("left", parts[1])
-		default:
-			style.Set("top", parts[0])
-			style.Set("right", parts[1])
-			style.Set("bottom", parts[2])
-			style.Set("left", parts[3])
-		}
+		expandSides(style, "", value, "")
 	case "inline-size", "block-size", "min-inline-size", "min-block-size", "max-inline-size", "max-block-size":
 		style.Set("_"+property, normalizeVendorPrefixedValue(value))
 	case "outline":
@@ -2691,7 +2638,7 @@ func expandShorthand(style *Style, property, value string) {
 	case "text-emphasis":
 		// text-emphasis shorthand: <style> || <color>
 		// Either component may appear first; color is detected by ParseColor.
-		parts := strings.Fields(value)
+		parts := splitTopLevelFields(value)
 		if len(parts) == 0 {
 			break
 		}
@@ -3835,11 +3782,7 @@ func expandBorderRadiusProperty(style *Style, value string) {
 	}
 
 	// Store per-corner as "Rx Ry" two-value or just "Rx" single-value
-	corners := [4]string{
-		"border-top-left-radius", "border-top-right-radius",
-		"border-bottom-right-radius", "border-bottom-left-radius",
-	}
-	for i, prop := range corners {
+	for i, prop := range borderRadiusLonghands {
 		if vParts != nil && vExpanded[i] != "" {
 			style.Set(prop, hExpanded[i]+" "+vExpanded[i])
 		} else {
@@ -3926,57 +3869,24 @@ func splitShorthandParts(value string) []string {
 //
 //	"10px 20px 30px" (top h bottom), "10px 20px 30px 40px" (t r b l)
 func expandBoxProperty(style *Style, prefix, value string) {
-	parts := splitShorthandParts(value)
-
-	switch len(parts) {
-	case 1:
-		// All sides the same
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-right", parts[0])
-		style.Set(prefix+"-bottom", parts[0])
-		style.Set(prefix+"-left", parts[0])
-	case 2:
-		// Vertical, horizontal
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-bottom", parts[0])
-		style.Set(prefix+"-right", parts[1])
-		style.Set(prefix+"-left", parts[1])
-	case 3:
-		// Top, horizontal, bottom
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-right", parts[1])
-		style.Set(prefix+"-left", parts[1])
-		style.Set(prefix+"-bottom", parts[2])
-	case 4:
-		// Top, right, bottom, left
-		style.Set(prefix+"-top", parts[0])
-		style.Set(prefix+"-right", parts[1])
-		style.Set(prefix+"-bottom", parts[2])
-		style.Set(prefix+"-left", parts[3])
-	}
+	expandSides(style, prefix+"-", value, "")
 }
 
 // expandBorderBoxProperty expands border-width/style/color shorthand (1-4 values)
 func expandBorderBoxProperty(style *Style, value string, suffix string) {
-	parts := strings.Fields(value)
-	var top, right, bottom, left string
-	switch len(parts) {
-	case 1:
-		top, right, bottom, left = parts[0], parts[0], parts[0], parts[0]
-	case 2:
-		top, bottom = parts[0], parts[0]
-		right, left = parts[1], parts[1]
-	case 3:
-		top, right, left, bottom = parts[0], parts[1], parts[1], parts[2]
-	case 4:
-		top, right, bottom, left = parts[0], parts[1], parts[2], parts[3]
-	default:
+	expandSides(style, "border-", value, "-"+suffix)
+}
+
+// expandSides sets the longhand prefix+side+suffix of each physical side from
+// the 1-4 values of a box shorthand.
+func expandSides(style *Style, prefix, value, suffix string) {
+	parts := splitShorthandParts(value)
+	if len(parts) == 0 || len(parts) > len(physicalSides) {
 		return
 	}
-	style.Set("border-top-"+suffix, top)
-	style.Set("border-right-"+suffix, right)
-	style.Set("border-bottom-"+suffix, bottom)
-	style.Set("border-left-"+suffix, left)
+	for i, part := range expandFourValues(parts) {
+		style.Set(prefix+physicalSides[i]+suffix, part)
+	}
 }
 
 // borderWidthKeyword resolves thin/medium/thick to pixel values.
@@ -3992,51 +3902,33 @@ func borderWidthKeyword(val string) (string, bool) {
 	return "", false
 }
 
-// expandBorderProperty expands border shorthand
-// Format: "1px solid black" or "2px dotted #FF0000"
-// Per CSS spec, shorthand properties reset ALL sub-properties to their initial values,
-// then apply the specified values.
-func expandBorderProperty(style *Style, value string) {
-	// Reset all sub-properties to their initial values first
-	// Initial values: width=medium (3px), style=none, color=currentcolor
-	for _, side := range physicalSides {
-		style.Set("border-"+side+"-width", "3px") // medium = 3px
-		style.Set("border-"+side+"-style", "none")
-		style.Set("border-"+side+"-color", "currentcolor")
-	}
-
-	// Now apply the specified values.
-	// IMPORTANT: Store ONLY longhands (border-top-width, etc.), NOT intermediate
-	// shorthand keys (border-width, border-style, border-color). Storing shorthands
-	// causes them to be re-expanded by the cascade when iterating rule.Declarations,
-	// which may overwrite longhands set by later declarations in the same rule
-	// (e.g. border-width: 40px 20px 60px 30px appearing after border: 0px solid).
-	parts := strings.Fields(value)
-	for _, part := range parts {
+// expandBorderSides expands the value of border, border-<side> or a
+// flow-relative one of them ("1px solid black") for each of sides, the
+// prefixes of the longhands to set ("border-top", "_border-inline-start").
+// What the value leaves out gets its initial value.
+// IMPORTANT: Store ONLY longhands (border-top-width, etc.), NOT intermediate
+// shorthand keys (border-width, border-style, border-color). Storing shorthands
+// causes them to be re-expanded by the cascade when iterating rule.Declarations,
+// which may overwrite longhands set by later declarations in the same rule
+// (e.g. border-width: 40px 20px 60px 30px appearing after border: 0px solid).
+func expandBorderSides(style *Style, value string, sides ...string) {
+	width, lineStyle, color := "3px", "none", "currentcolor" // medium = 3px
+	for _, part := range splitShorthandParts(value) {
 		if bw, ok := borderWidthKeyword(part); ok {
-			style.Set("border-top-width", bw)
-			style.Set("border-right-width", bw)
-			style.Set("border-bottom-width", bw)
-			style.Set("border-left-width", bw)
+			width = bw
 		} else if _, ok := ParseLength(part); ok {
 			// Width (px, em, mm, or bare number)
-			style.Set("border-top-width", part)
-			style.Set("border-right-width", part)
-			style.Set("border-bottom-width", part)
-			style.Set("border-left-width", part)
+			width = part
 		} else if isLineStyleKeyword(part) {
-			// Style
-			style.Set("border-top-style", part)
-			style.Set("border-right-style", part)
-			style.Set("border-bottom-style", part)
-			style.Set("border-left-style", part)
+			lineStyle = part
 		} else {
-			// Color
-			style.Set("border-top-color", part)
-			style.Set("border-right-color", part)
-			style.Set("border-bottom-color", part)
-			style.Set("border-left-color", part)
+			color = part
 		}
+	}
+	for _, side := range sides {
+		style.Set(side+"-width", width)
+		style.Set(side+"-style", lineStyle)
+		style.Set(side+"-color", color)
 	}
 }
 
@@ -4061,7 +3953,7 @@ func expandFlexProperty(style *Style, value string) {
 		return
 	}
 
-	parts := strings.Fields(value)
+	parts := splitShorthandParts(value)
 	// Default shorthand values (different from individual property defaults!)
 	grow, shrink, basis := "1", "1", "0"
 
@@ -4115,61 +4007,6 @@ func expandFlexFlowProperty(style *Style, value string) {
 			style.Set("flex-direction", part)
 		case "nowrap", "wrap", "wrap-reverse":
 			style.Set("flex-wrap", part)
-		}
-	}
-}
-
-// expandBorderSideProperty expands border-top/right/bottom/left shorthands.
-// Per CSS spec, shorthand properties reset ALL sub-properties to their initial values,
-// then apply the specified values.
-// storeBorderLogicalMarker parses a border shorthand value and stores the
-// sub-properties under the given marker prefix (e.g. "_border-inline-start").
-// Unlike expandBorderSideProperty, this does NOT prefix "border-" to the marker.
-func storeBorderLogicalMarker(style *Style, marker, value string) {
-	// Parse the value the same way as expandBorderSideProperty
-	width, borderStyle, color := "3px", "none", "currentcolor"
-	parts := strings.Fields(value)
-	for _, part := range parts {
-		if part == "0" {
-			width = "0"
-		} else if bw, ok := borderWidthKeyword(part); ok {
-			width = bw
-		} else if _, ok := ParseLength(part); ok {
-			width = part
-		} else if isLineStyleKeyword(part) {
-			borderStyle = part
-		} else {
-			color = part
-		}
-	}
-	style.Set(marker+"-width", width)
-	style.Set(marker+"-style", borderStyle)
-	style.Set(marker+"-color", color)
-}
-
-func expandBorderSideProperty(style *Style, property, value string) {
-	// property is "border-top", "border-right", etc.
-	side := strings.TrimPrefix(property, "border-")
-
-	// Reset all sub-properties to their initial values first
-	// Initial values: width=medium (3px), style=none, color=currentcolor
-	style.Set("border-"+side+"-width", "3px") // medium = 3px
-	style.Set("border-"+side+"-style", "none")
-	style.Set("border-"+side+"-color", "currentcolor")
-
-	// Now apply the specified values
-	parts := strings.Fields(value)
-	for _, part := range parts {
-		if part == "0" {
-			style.Set("border-"+side+"-width", "0")
-		} else if bw, ok := borderWidthKeyword(part); ok {
-			style.Set("border-"+side+"-width", bw)
-		} else if _, ok := ParseLength(part); ok {
-			style.Set("border-"+side+"-width", part)
-		} else if isLineStyleKeyword(part) {
-			style.Set("border-"+side+"-style", part)
-		} else {
-			style.Set("border-"+side+"-color", part)
 		}
 	}
 }
