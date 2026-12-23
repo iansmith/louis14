@@ -213,7 +213,8 @@ func TestDictionaryLineBreaksFromStartOffset(t *testing.T) {
 // No line breaks before a combining mark, whatever the dictionary says, in
 // text that is no word of it either (fMarkSet, dictbe.cpp:360-365 @
 // d578f2e8), nor between a run of a script and a mark of another. break-all
-// is another matter: see TestDictionaryLineBreaksByBreakType.
+// is another matter: see TestDictionaryLineBreaksByBreakType. So is a mark
+// after a Thai suffix: see TestDictionaryLineBreaksBeforeMarkAfterThaiSuffix.
 func TestDictionaryLineBreaksNotBeforeMark(t *testing.T) {
 	breakBeforeMark := regexp.MustCompile(`•\p{M}`)
 	for _, text := range []string{
@@ -233,6 +234,13 @@ func TestDictionaryLineBreaksNotBeforeMark(t *testing.T) {
 			}
 		}
 	}
+}
+
+// ICU skips the marks after a word, then looks for PAIYANNOI and MAIYAMOK
+// (dictbe.cpp:360-365, then :371-405, @ d578f2e8), so a mark of the script
+// after such a suffix has a break before it. No word is written so.
+func TestDictionaryLineBreaksBeforeMarkAfterThaiSuffix(t *testing.T) {
+	checkLineBreaks(t, "ภาษาฯๆ•\u0E48•ภาษา•ไทย", "th", LineBreakNormal)
 }
 
 // word-break: keep-all has the dictionaries' breaks: ShouldKeepAfterKeepAll

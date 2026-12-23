@@ -1,6 +1,7 @@
 package text
 
 import (
+	"fmt"
 	"slices"
 	"sort"
 	"strings"
@@ -131,12 +132,16 @@ func lineBreakClassOf(r rune) lineBreakClass {
 	return lineBreakXX
 }
 
-// firstOfLineBreakClass returns the first character of class, one that has
-// characters.
+// firstOfLineBreakClass returns the first character of class, which must
+// have characters.
 func firstOfLineBreakClass(class lineBreakClass) rune {
-	return lineBreakClassRanges[slices.IndexFunc(lineBreakClassRanges, func(r lineBreakClassRange) bool {
+	i := slices.IndexFunc(lineBreakClassRanges, func(r lineBreakClassRange) bool {
 		return r.class == class
-	})].lo
+	})
+	if i < 0 {
+		panic(fmt.Sprintf("text: no character of line break class %d", class))
+	}
+	return lineBreakClassRanges[i].lo
 }
 
 // firstCJCharacter is the first character of line break class CJ. Comparing

@@ -318,6 +318,9 @@ func (e *dictionaryBreakEngine) divideUpDictionaryRange(text []rune, rangeStart 
 			pos++
 		}
 
+		// ICU looks for the suffixes after the marks (:360-365, then
+		// :371-405), so a mark after a suffix has a break before it:
+		// TestDictionaryLineBreaksBeforeMarkAfterThaiSuffix.
 		if e.suffixes && pos < rangeEnd {
 			if candidates, _ := word(0).candidates(text, pos, dictionary); candidates == 0 {
 				pos = skipThaiSuffixes(text, pos)
