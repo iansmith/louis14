@@ -519,8 +519,8 @@ func ResolveKeyframeStyle(eff *KeyframeEffect, simpleProgress float64, base *Sty
 // CSSInterpolationEnvironment (core/animation/css_interpolation_environment.h
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type cssInterpolationEnvironment struct {
-	// base is the underlying (un-animated) style a neutral keyframe and a
-	// CSS-wide keyword read; nil for an effect sampled with no element.
+	// base is the underlying (un-animated) style a neutral keyframe and
+	// `revert-layer` read; nil for an effect sampled with no element.
 	base *Style
 	// cascade computes the custom properties, the animated ones through
 	// interpolateCustomProperty, and substitutes them in a keyframe's
@@ -532,9 +532,9 @@ type cssInterpolationEnvironment struct {
 	// (EffectStack::ActiveInterpolations).
 	interpolations map[string]keyframeSample
 	// underlying holds the properties to which the last resolveKeyframeStyle
-	// gave the underlying value, of a neutral keyframe or a CSS-wide
-	// keyword: its names have the scope they have in base, not the one of
-	// the effect's @keyframes rule.
+	// gave the underlying value, of a neutral keyframe or `revert-layer`: its
+	// names have the scope they have in base, not the one of the effect's
+	// @keyframes rule.
 	underlying map[string]bool
 }
 
@@ -619,9 +619,9 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect
 		}
 		if sample, animated := env.interpolations[prop]; animated {
 			if sample.effect == eff {
-				if computed := env.cascade.lookupAndApply(prop); computed.set {
-					out[prop] = computed.value
-				}
+				// guaranteedInvalid when it has no value: the animation then
+				// takes away the element's own.
+				out[prop] = env.cascade.lookupAndApply(prop).value
 			}
 			continue
 		}
@@ -639,8 +639,8 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect
 }
 
 // interpolate returns the value of prop in eff at simpleProgress, and whether
-// it is the underlying value (of a neutral keyframe or a CSS-wide keyword);
-// ok is false when no keyframe yields a value.
+// it is the underlying value (of a neutral keyframe or `revert-layer`); ok is
+// false when no keyframe yields a value.
 func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop string, simpleProgress float64) (value string, underlying, ok bool) {
 	base := env.base
 	// Clamp progress into [0,1].
@@ -676,24 +676,13 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			}
 		}
 		v = env.resolve(prop, v)
-		// CSS-wide keywords in a keyframe value (`initial`, `inherit`,
-		// `unset`, `revert`, `revert-layer`) resolve against the
-		// underlying cascaded value when the effect is sampled (Web
-		// Animations §3.4.3 / CSS Animations §2.2). For the animation
-		// origin, the underlying value is the value cascaded BEFORE
-		// animations applied — which is exactly `base`. We substitute
-		// here so subsequent interpolation works on real values.
-		//
-		// `revert-layer` in a keyframe rolls back to the value the
-		// property would have without the keyframe's own (animation)
-		// origin, which for the simple cases below is also base.
-		// Mirrors Blink CSSToStyleMap::MapAnimationFromTo +
-		// StyleResolver::ApplyAnimation behavior at SHA
-		// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
-		if _, wide := cssWideKeyword(v); wide && base != nil {
-			if bv, bok := env.baseValue(prop); bok {
-				v = bv
-				underlying = true
+		// `revert-layer` removes the animation origin: it is the value from
+		// before the animations. Every other CSS-wide keyword stays, for the
+		// passes that resolve a declared one.
+		if keyword, _ := cssWideKeyword(v); keyword == "revert-layer" && base != nil {
+			underlying = true
+			if v, ok = env.baseValue(prop); !ok {
+				v = "unset"
 			}
 		}
 		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing, underlying: underlying})
@@ -736,14 +725,17 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			easing = LinearTimingFunction{}
 		}
 		eased := easing.Evaluate(localFraction, limitRight)
-		v := interpolateValue(prop, lo.value, hi.value, eased, base)
+		from, to := env.keywordValue(prop, lo.value), env.keywordValue(prop, hi.value)
+		v := interpolateValue(prop, from, to, eased, base)
 		// The value of a property that does not interpolate is one of the
-		// two, the first up to the midpoint (interpolateValue): the
-		// question is asked only of those.
-		if v == lo.value && (v != hi.value || eased < 0.5) {
-			return v, lo.underlying, true
+		// two, the first up to the midpoint (interpolateValue).
+		switch {
+		case v == from && (v != to || eased < 0.5):
+			return pick(lo)
+		case v == to:
+			return pick(hi)
 		}
-		return v, hi.underlying, true
+		return v, false, true
 	}
 	return "", false, false
 }
@@ -778,6 +770,36 @@ func (env *cssInterpolationEnvironment) baseValue(prop string) (string, bool) {
 	}
 	inherited := env.cascade.inherited(prop)
 	return inherited.value, inherited.set
+}
+
+// keywordValue is the value that value, prop's in a keyframe, interpolates
+// as: what it stands for when it is a CSS-wide keyword, or the keyword itself
+// when that is not known here. Mirrors
+// CSSInterpolationType::MaybeConvertSingleInternal, which converts them
+// all (core/animation/css_interpolation_type.cc:241-316 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (env *cssInterpolationEnvironment) keywordValue(prop, value string) string {
+	keyword, wide := cssWideKeyword(value)
+	if !wide || env.cascade == nil {
+		return value
+	}
+	if keyword == "revert" {
+		if origin, ok := env.cascade.revert.origin[prop]; ok {
+			return origin
+		}
+		keyword = "unset"
+	}
+	if keyword == "inherit" || keyword == "unset" && (inheritableProperties[prop] || isCustomProperty(prop)) {
+		if parent := env.cascade.parent; parent != nil {
+			if inherited, ok := parent.Get(prop); ok {
+				return inherited
+			}
+		}
+	}
+	if initial, ok := initialValueText(prop); ok {
+		return initial
+	}
+	return value
 }
 
 // offsetOrSelf returns the keyframe's offset (helper to keep ResolveKeyframeStyle

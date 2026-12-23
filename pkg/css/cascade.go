@@ -953,7 +953,7 @@ func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style) {
 		resolveCSSWideKeywordsOf(s, r.substituted, r.origin, r.lastLayer)
 		computeLegacyKeywords(s, parent)
 	}
-	// So may a keyframe value with no underlying value to stand in for it.
+	// So may a keyframe's value.
 	resolveCSSWideKeywordsOf(s, animated, r.origin, r.lastLayer)
 }
 
@@ -1427,7 +1427,8 @@ func resolveAttrReferences(node *html.Node, style *Style) {
 //   - attr(<name> type(<integer>))            — typed integer
 //   - attr(<name> type(<percentage>))         — typed percentage
 //   - attr(<name> type(<length-percentage>))  — typed length or percentage
-//   - attr(<name>)                            — no type → string (skip for non-content)
+//   - attr(<name> <unit>), attr(<name> number) — a number, with the unit
+//   - attr(<name>), attr(<name> raw-string)   — string (skip for non-content)
 //   - attr(<name> type(<type>), <fallback>)   — with fallback
 //
 // Resolution rules (CSS Values 5 §11.5):
@@ -1460,7 +1461,7 @@ func resolveAttrInValue(value string, node *html.Node) string {
 		}
 		inner := strings.TrimSpace(value[openParen+1 : closeIdx])
 
-		// Parse the attr() arguments: <name> [type(<type>)]? [, <fallback>]?
+		// Parse the attr() arguments: <name> <attr-type>? [, <fallback>]?
 		attrName, attrType, fallbackRaw := parseAttrArgs(inner)
 
 		// Read the attribute value from the element.
@@ -1512,12 +1513,13 @@ func indexAttrFunction(s string) int {
 }
 
 // parseAttrArgs parses the inner content of attr(…): returns the attribute
-// name, the type string (e.g. "<color>", "<length>", "string"), and the raw
+// name, the lowercased type (e.g. "<color>", "px", rawStringAttrType), and the raw
 // fallback text (everything after the first top-level comma, or "" if absent).
 //
 // Handles:
 //
-//	"data-foo"                          → name="data-foo", type="string", fallback=""
+//	"data-foo"                          → name="data-foo", type="raw-string", fallback=""
+//	"data-foo px"                       → name="data-foo", type="px", fallback=""
 //	"data-foo type(<color>)"            → name="data-foo", type="<color>", fallback=""
 //	"data-foo type(<length>), 100px"    → name="data-foo", type="<length>", fallback="100px"
 //	"data-foo type(<color>), green"     → name="data-foo", type="<color>", fallback="green"
@@ -1529,23 +1531,37 @@ func parseAttrArgs(inner string) (name, attrType, fallback string) {
 		namePart = strings.TrimSpace(inner[:commaIdx])
 		fallback = strings.TrimSpace(inner[commaIdx+1:])
 	}
-	// namePart is "<attrname>" or "<attrname> type(<type>)".
+	// namePart is "<attrname>", or that and a type.
 	// Split on whitespace.
 	spaceIdx := strings.IndexByte(namePart, ' ')
 	if spaceIdx < 0 {
-		return strings.TrimSpace(namePart), "string", fallback
+		return strings.TrimSpace(namePart), rawStringAttrType, fallback
 	}
 	name = strings.TrimSpace(namePart[:spaceIdx])
 	rest := strings.TrimSpace(namePart[spaceIdx+1:])
-	// rest should be "type(<type>)" — extract the inner type token.
-	lrest := strings.ToLower(rest)
-	if strings.HasPrefix(lrest, "type(") && strings.HasSuffix(rest, ")") {
-		attrType = strings.TrimSpace(rest[5 : len(rest)-1])
-	} else {
-		// Unknown syntax — treat as string type.
-		attrType = "string"
+	// rest is "type(<type>)", raw-string or a unit.
+	attrType = asciiToLower(rest)
+	if strings.HasPrefix(attrType, "type(") && strings.HasSuffix(rest, ")") {
+		attrType = strings.TrimSpace(attrType[5 : len(rest)-1])
 	}
 	return name, attrType, fallback
+}
+
+// rawStringAttrType is the type of an attr() that names none
+// (CSSAttrType::GetDefaultValue, core/css/css_attr_type.cc:105-107 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const rawStringAttrType = "raw-string"
+
+// isAttrUnit reports whether attrType, lowercased, is a unit attr() gives a
+// number: `%`, or one of a length, angle, time, frequency or flex value
+// (ConsumeDimensionUnitType, core/css/css_attr_type.cc:23-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isAttrUnit(attrType string) bool {
+	switch attrType {
+	case "%", "deg", "grad", "rad", "turn", "s", "ms", "hz", "khz", "fr":
+		return true
+	}
+	return unitTypeToUnitCategory(attrType) == UnitCategoryLength
 }
 
 // resolveAttrTyped parses attrVal as the CSS type named by attrType and returns
@@ -1557,16 +1573,17 @@ func parseAttrArgs(inner string) (name, attrType, fallback string) {
 //	"<color>"             — parses as a CSS color; returns normalized color if valid.
 //	"<length>"            — parses as a CSS length with unit; must not be a bare number.
 //	"<percentage>"        — parses as a CSS percentage (number%).
-//	"<number>"            — parses as a CSS number (integer or decimal).
+//	"<number>", "number"  — parses as a CSS number (integer or decimal).
 //	"<integer>"           — parses as a CSS integer (whole number only).
 //	"<length-percentage>" — parses as a CSS length or percentage.
-//	"string"              — always valid; returns attrVal as-is.
+//	"raw-string"          — always valid; returns attrVal as-is.
+//	a unit (isAttrUnit)   — parses as a CSS number; returns it with the unit.
 //
 // All other type tokens return ("", false) (unsupported type → fallback).
 func resolveAttrTyped(attrVal, attrType string) (string, bool) {
 	v := strings.TrimSpace(attrVal)
-	switch strings.ToLower(attrType) {
-	case "string", "":
+	switch attrType {
+	case rawStringAttrType:
 		// String type: attr value is used as-is.
 		return v, true
 	case "<color>":
@@ -1586,12 +1603,15 @@ func resolveAttrTyped(attrVal, attrType string) (string, bool) {
 			return resolved, true
 		}
 		return validateCSSPercentage(v)
-	case "<number>":
+	case "<number>", "number":
 		return validateCSSNumber(v)
 	case "<integer>":
 		return validateCSSInteger(v)
 	default:
-		// Unsupported type — return failure so fallback is used.
+		if number, ok := validateCSSNumber(v); ok && isAttrUnit(attrType) {
+			return number + attrType, true
+		}
+		// An unsupported type fails, so that the fallback is used.
 		return "", false
 	}
 }
@@ -1627,7 +1647,7 @@ func validateCSSPercentage(v string) (string, bool) {
 
 // validateCSSNumber checks whether v is a valid CSS <number> (integer or decimal).
 func validateCSSNumber(v string) (string, bool) {
-	if _, err := strconv.ParseFloat(v, 64); err == nil {
+	if token, ok := singleToken(v); ok && token.GetType() == NumberToken {
 		return v, true
 	}
 	return "", false

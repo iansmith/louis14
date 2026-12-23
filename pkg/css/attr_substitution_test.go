@@ -97,10 +97,12 @@ func TestAttrSubstitutionScansPastSubstitutedText(t *testing.T) {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestAttrType(t *testing.T) {
 	styles := cascadeHTML(t, `<style>#t{--px:attr(w px); --percent:attr(w %); --raw:attr(w raw-string);
-		--missing:attr(nope px,7px); --word:attr(q px,7px); --unknown:attr(w bogus,1); margin:attr(w px)}
-		</style><div id="t" w="5" q="a">a</div>`, nil)
+		--missing:attr(nope px,7px); --word:attr(q px,7px); --unknown:attr(w bogus,1);
+		--number:attr(w number); --typed:attr(w type(<Number>)); --infinite:attr(i type(<number>),3); margin:attr(w px)}
+		</style><div id="t" w="5" q="a" i="inf">a</div>`, nil)
 	for prop, want := range map[string]string{
 		"--px": "5px", "--percent": "5%", "--raw": `"5"`, "--missing": "7px", "--word": "7px", "--unknown": "1",
+		"--number": "5", "--typed": "5", "--infinite": "3",
 		"margin-left": "5px",
 	} {
 		if got, _ := styleByID(t, styles, "t").Get(prop); got != want {

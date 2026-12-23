@@ -387,8 +387,13 @@ func TestAdjacentSubstitutionsInPropertyValues(t *testing.T) {
 		{"a longhand", vars + `#t{color:hsl(var(--h)var(--s)var(--l))}`, "color", "hsl(120 100% 50%)"},
 		{"through a custom property", vars + `#t{margin:var(--joined)}`, "margin-right", "2px"},
 		{"the custom property itself", vars, "--joined", "1px/**/2px"},
-		{"a number and a unit do not make a length", vars + `#t{outline:solid; outline-width:var(--n)px}`, "outline-width", initialValue(t, "outline-width")},
+		{"percentages in a shorthand", vars + `#t{margin:var(--s)var(--l)}`, "margin-right", "50%"},
+		{"a function before a keyword", vars + `#t{border:calc(var(--a))var(--c)solid}`, "border-left-style", "solid"},
 	})
+	styles := cascadeHTML(t, `<div id="t" style="--n:3; margin-left:var(--n)px"></div>`, nil)
+	if got := styleByID(t, styles, "t").GetMargin().Left; got != 0 {
+		t.Errorf("a number and a unit make a length: margin-left is %v, want 0", got)
+	}
 }
 
 // A var() in a string is text, and url(var(--x)) is a bad-url token, which no
@@ -444,5 +449,25 @@ func TestKeyframeCSSWideKeywords(t *testing.T) {
 	} {
 		tc.parent, tc.decls = parent, decls
 		t.Run(tc.name, func(t *testing.T) { checkAnimatedVar(t, tc) })
+	}
+}
+
+// Text that is already apart comes back unchanged, but for its comments.
+func TestSeparateTokens(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"", ""},
+		{"red", "red"},
+		{"1px solid red", "1px solid red"},
+		{"hsl(120 100%50%)", "hsl(120 100% 50%)"},
+		{"1px/**/2px", "1px 2px"},
+		{"rgb(1,2,3)solid#f00", "rgb(1,2,3) solid #f00"},
+		{`"a""b"url(c)`, `"a" "b" url(c)`},
+		{"[a]10px[b]", "[a] 10px [b]"},
+		{"1/2", "1/2"},
+		{"-1px", "-1px"},
+	} {
+		if got := separateTokens(tc.value); got != tc.want {
+			t.Errorf("separateTokens(%q) = %q, want %q", tc.value, got, tc.want)
+		}
 	}
 }

@@ -605,10 +605,10 @@ func asciiToLower(s string) string {
 // value from s's custom properties, and reports whether that failed: the value
 // is then invalid at computed-value time.
 func (s *Style) substituteVarAndEnv(val string) (resolved string, failed bool) {
-	if !containsVarFunction(val) && !referencesEnv(val) {
+	if !mayHoldVarOrEnv(val) || !scanSubstitutionFunctions(val).varOrEnv {
 		return val, false
 	}
-	resolved, ok := newStyleCascade(s, nil, nil).substituteVarAndEnv(val)
+	resolved, ok := newStyleCascade(s, nil, nil).substituteForParser(val, true)
 	return resolved, !ok
 }
 
@@ -616,7 +616,7 @@ func (s *Style) substituteVarAndEnv(val string) (resolved string, failed bool) {
 // valid for no property, when one is of an unknown variable and has no
 // fallback.
 func resolveEnvValue(val string) string {
-	resolved, _ := newStyleCascade(NewStyle(), nil, nil).substituteVarAndEnv(val)
+	resolved, _ := newStyleCascade(NewStyle(), nil, nil).substituteForParser(val, true)
 	return resolved
 }
 
@@ -2324,9 +2324,13 @@ func expandShorthand(style *Style, property, value string) {
 	if longhands, ok := shorthandLonghands[property]; ok && setLonghandsToCSSWideKeyword(style, value, longhands) {
 		return
 	}
+	references := scanSubstitutionFunctions(value)
+	if references.badURL {
+		return // valid for no property
+	}
 	// A shorthand with a var(), env() or attr() is expanded once that is
 	// substituted (styleCascade.resolvePendingSubstitution).
-	if containsSubstitutionFunction(value) {
+	if references.varOrEnv || references.attr {
 		if keys := pendingSubstitutionKeys(property); keys != nil {
 			pending := pendingSubstitutionValue(property, value)
 			for _, key := range keys {
@@ -2337,7 +2341,7 @@ func expandShorthand(style *Style, property, value string) {
 	}
 	// A longhand's own value is parsed then too; until it is, no check below
 	// applies to it, nor to a pending substitution, which reads as a var().
-	if containsVarFunction(value) || referencesEnv(value) {
+	if references.varOrEnv {
 		style.Set(storageKey(property), value)
 		return
 	}
@@ -3217,6 +3221,16 @@ func snapshotForAllRevert(s *Style) allShorthandRevertSnapshot {
 		snap[k] = v
 	}
 	return snap
+}
+
+// initialValueText returns the initial value of prop, as text, when
+// nonDefaultInitialValues or absentPropertyInitialValues has it.
+func initialValueText(prop string) (string, bool) {
+	if initial, ok := nonDefaultInitialValues[prop]; ok {
+		return initial, true
+	}
+	initial, ok := absentPropertyInitialValues[prop]
+	return initial, ok
 }
 
 // applyInitialOrUnset applies `initial` or `unset` (kw) to a non-custom
@@ -7520,9 +7534,7 @@ func CreateAnonymousStyleWithDisplay(parent *Style, display string) *Style {
 		// rem lengths) resolve against zeroes or the initial font-size.
 		copyStyleResolutionContext(s, parent)
 		// ComputedStyleBuilder(InitialStyle(), parent_style) (:3610): the
-		// parent's declared inherited values and custom properties, copied
-		// verbatim so var() resolves against the copied --* exactly as it
-		// does on the parent.
+		// parent's inherited values and computed custom properties.
 		for prop, val := range parent.Properties {
 			if inheritableProperties[prop] || isCustomProperty(prop) {
 				s.Properties[prop] = val

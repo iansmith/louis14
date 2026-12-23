@@ -48,21 +48,59 @@ var userAgentVariables = map[string]string{
 // isCustomProperty reports whether property is a custom one.
 func isCustomProperty(property string) bool { return strings.HasPrefix(property, "--") }
 
-// containsSubstitutionFunction reports whether value holds a var(), env() or
-// attr(), and so is parsed once they are substituted
-// (the must_contain_variable_reference of
-// CSSVariableParser::ConsumeUnparsedDeclaration,
-// core/css/parser/css_variable_parser.cc:686-736 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func containsSubstitutionFunction(value string) bool {
-	return strings.IndexByte(value, '(') >= 0 &&
-		(containsVarFunction(value) || referencesEnv(value) || containsAttrFunction(value))
+// substitutionFunctions is what a declared value has that decides whether it
+// is parsed at once, once its references are substituted, or never.
+type substitutionFunctions struct {
+	// varOrEnv and attr are whether it holds a var() or env(), and an attr().
+	varOrEnv, attr bool
+	// badURL is whether it holds a bad-url token, as url(var(--x)) is, which
+	// makes any declaration invalid.
+	badURL bool
 }
 
-// referencesEnv is containsEnvFunction without copying a value, which may be
-// a long data URL, that has no "env(" at all.
-func referencesEnv(value string) bool {
-	return containsFoldASCII(value, "env(") && containsEnvFunction(value)
+// scanSubstitutionFunctions returns what value holds. A var( in a string or a
+// quoted url() is text. badURL is reported only for a value with the text of
+// such a function. Mirrors CSSVariableParser::ConsumeUnparsedDeclaration's
+// must_contain_variable_reference (core/css/parser/css_variable_parser.cc
+// :686-736 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func scanSubstitutionFunctions(value string) (found substitutionFunctions) {
+	if !mayHoldVarOrEnv(value) && !containsFoldASCII(value, "attr(") {
+		return found
+	}
+	for tokenizer := NewCSSTokenizer(value); ; {
+		token := tokenizer.TokenizeSingle()
+		switch token.GetType() {
+		case FunctionToken:
+			switch asciiToLower(token.Value()) {
+			case "var", "env":
+				found.varOrEnv = true
+			case "attr":
+				found.attr = true
+			}
+		case BadUrlToken:
+			found.badURL = true
+		}
+		if token.IsEOF() {
+			return found
+		}
+	}
+}
+
+// containsSubstitutionFunction reports whether value holds a var(), env() or
+// attr(), and so is parsed once they are substituted. A longhand's pending
+// substitution always does.
+func containsSubstitutionFunction(value string) bool {
+	if strings.HasPrefix(value, pendingSubstitutionPrefix) {
+		return true
+	}
+	found := scanSubstitutionFunctions(value)
+	return found.varOrEnv || found.attr
+}
+
+// mayHoldVarOrEnv reports whether value has the text of a var() or env(): a
+// cheap test before scanSubstitutionFunctions.
+func mayHoldVarOrEnv(value string) bool {
+	return containsFoldASCII(value, "var(") || containsFoldASCII(value, "env(")
 }
 
 // inheritCustomProperties gives style each custom property of parent that it
@@ -212,17 +250,13 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 	c.resolver.lock(name)
 	defer c.resolver.unlock()
 
-	if c.interpolate != nil {
-		if value, animated := c.interpolate(name); animated {
-			if _, wide := cssWideKeyword(value); wide || c.resolver.inCycle() {
-				// Invalid, or a keyword with no underlying value.
-				value = guaranteedInvalid
-			}
-			return customPropertyValue{value: value, set: true}
-		}
-	}
 	value, set := c.declared[name]
 	declaration := c.revert.deferred[name].find(value)
+	if c.interpolate != nil {
+		if animated, ok := c.interpolate(name); ok {
+			value, set, declaration = animated, true, nil
+		}
+	}
 	for set {
 		computed, ok := c.resolveVariableData(value)
 		if !ok || c.resolver.inCycle() {
@@ -249,10 +283,11 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 }
 
 // resolve returns the value the declared one gives property, a longhand under
-// its storage key or a keyframe's custom property, once its references are substituted: a CSS-wide keyword
-// (`unset` when it is invalid at computed-value time), which is property's as
-// if declared, or a value that has been parsed as a declared one. Mirrors
-// StyleCascade::Resolve for a value with references
+// its storage key or a keyframe's custom property, once its references are
+// substituted: a CSS-wide keyword (`unset` when it is invalid at
+// computed-value time), which is property's as if declared, or a value that
+// has been parsed as a declared one. Mirrors StyleCascade::Resolve for a
+// value with references
 // (core/css/resolver/style_cascade.cc:349-417 and :1310-1347 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :375-443 and :1353-1390 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
@@ -280,16 +315,13 @@ func (c *styleCascade) resolve(property, value string) string {
 // style_cascade.cc:1406-1442 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :1449-1485 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func (c *styleCascade) resolveVariableReference(property, value string) string {
-	substitute := c.substituteVarAndEnv
-	if _, parsed := longhandValueParsers[property]; parsed {
-		substitute = c.resolveVariableData
-	}
-	resolved, ok := substitute(value)
+	_, readsAttr := longhandValueParsers[property]
+	resolved, ok := c.substituteForParser(value, !readsAttr)
 	if !ok {
 		return "unset"
 	}
-	if containsAttrFunction(resolved) {
-		return resolved
+	if containsSubstitutionFunction(resolved) {
+		return resolved // an attr() left for a later reader
 	}
 	if keyword, wide := cssWideKeyword(resolved); wide {
 		return keyword
@@ -301,8 +333,9 @@ func (c *styleCascade) resolveVariableReference(property, value string) string {
 }
 
 // resolvePendingSubstitution is resolve for a longhand whose shorthand was
-// declared with value; pending is the two as the longhand holds them. A value that is invalid at computed-value time leaves
-// every longhand unset, and a longhand that a valid one omits is initial.
+// declared with value; pending is the two as the longhand holds them. A value
+// that is invalid at computed-value time leaves every longhand unset, and a
+// longhand that a valid one omits is initial.
 // Mirrors StyleCascade::ResolvePendingSubstitution
 // (core/css/resolver/style_cascade.cc:1444-1522 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1487-1565 @
@@ -310,7 +343,8 @@ func (c *styleCascade) resolveVariableReference(property, value string) string {
 func (c *styleCascade) resolvePendingSubstitution(property, pending, shorthand, value string) string {
 	substituted, done := c.shorthands[pending]
 	if !done {
-		if resolved, ok := c.resolveVariableData(value); ok {
+		// An attr() is left when there is no element to read it from.
+		if resolved, ok := c.substituteForParser(value, false); ok && !containsSubstitutionFunction(resolved) {
 			if keyword, wide := cssWideKeyword(resolved); wide {
 				substituted.keyword = keyword
 			} else {
@@ -335,12 +369,12 @@ func (c *styleCascade) resolvePendingSubstitution(property, pending, shorthand, 
 }
 
 // parseSubstitutedValue parses the text a substitution gave property, a
-// longhand or a shorthand, as a declared value with the same checks
-// (parseDeclarations), and returns the value of each longhand under its
-// storage key. It returns nil for an invalid one: one that is not a single
-// value (it holds a `;` or a priority), declares nothing, or sets a longhand
-// the checks drop, an invalid colour in border for example. (From a literal
-// declaration parseDeclarations drops only that longhand: LOU-841.)
+// longhand or a shorthand (substituteForParser), as a declared value with the
+// same checks (parseDeclarations), and returns the value of each longhand
+// under its storage key. It returns nil for an invalid one: one that is not a
+// single value (it holds a `;` or a priority), declares nothing, or sets a
+// longhand the checks drop, an invalid colour in border for example. (From a
+// literal declaration parseDeclarations drops only that longhand: LOU-841.)
 func parseSubstitutedValue(property, value string) map[string]string {
 	if _, important, ok := SplitPriority(value); !ok || important || len(SplitDeclarations(value)) != 1 {
 		return nil
@@ -389,12 +423,18 @@ func (c *styleCascade) hasAttributes() bool {
 	return c.revert.node != nil && c.revert.node.Type == html.ElementNode
 }
 
-// substituteVarAndEnv substitutes every var() and env() in value.
-func (c *styleCascade) substituteVarAndEnv(value string) (resolved string, ok bool) {
-	if !containsVarFunction(value) && !referencesEnv(value) {
+// substituteForParser is resolveVariableData for a value that a property's
+// parser reads, which gets the tokens apart from each other (separateTokens).
+// With keepsAttr an attr() is left as it is.
+func (c *styleCascade) substituteForParser(value string, keepsAttr bool) (resolved string, ok bool) {
+	if !keepsAttr {
+		resolved, ok = c.resolveVariableData(value)
+	} else if scanSubstitutionFunctions(value).varOrEnv {
+		resolved, ok = c.substitute(value, true)
+	} else {
 		return value, true
 	}
-	return c.substitute(value, true)
+	return separateTokens(resolved), ok
 }
 
 // substitute returns value with its references substituted, those of attr()
@@ -513,7 +553,8 @@ func (c *styleCascade) resolveFallbackInto(stream *CSSParserTokenStream, out *to
 }
 
 // resolveAttrInto appends what the attr() stream is in stands for. With no
-// type it is a string, the empty one for want of an attribute and a fallback
+// type, or raw-string, it is a string, the empty one for want of an attribute
+// and a fallback
 // (StyleCascade::ResolveAttrInto, core/css/resolver/style_cascade.cc:2377-2504
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2423-2552 @
 // feb46ee808abee961e9321277b70b55697d3f8ad). As in resolveAttrInValue, a
@@ -523,7 +564,7 @@ func (c *styleCascade) resolveAttrInto(stream *CSSParserTokenStream, out *tokenS
 	stream.SkipUntilPeekedTypeIs(CommaToken)
 	name, attrType, _ := parseAttrArgs(strings.TrimSpace(stream.StringRangeAt(start, stream.Offset()-start)))
 	attribute, present := c.revert.node.Attributes[name]
-	isString := attrType == "string"
+	isString := attrType == rawStringAttrType
 	if present && isString {
 		return out.append(serializeString(attribute))
 	}
@@ -662,4 +703,47 @@ func needsInsertedComment(a, b CSSParserToken) bool {
 		return bType == NumberToken || bType == PercentageToken || bType == DimensionToken
 	}
 	return aDelimiter == '/' && bDelimiter == '*'
+}
+
+// separateTokens returns value with a space for each comment, and one between
+// two component values that touch, as `100%` and `50%` or `)` and `solid` may
+// after a substitution. Blink's parsers read tokens; those here split text.
+func separateTokens(value string) string {
+	var out strings.Builder
+	copied := 0
+	last := CSSParserToken{tokenType: WhitespaceToken}
+	for tokenizer := NewCSSTokenizer(value); ; {
+		token := tokenizer.TokenizeSingle()
+		if token.IsEOF() {
+			out.WriteString(tokenizer.input[copied:last.end])
+			return out.String()
+		}
+		if token.start > last.end || endsComponentValue(last) && startsComponentValue(token) {
+			out.WriteString(tokenizer.input[copied:last.end])
+			out.WriteByte(' ')
+			copied = token.start
+		}
+		last = token
+	}
+}
+
+// endsComponentValue reports whether token is, or closes, a component value.
+func endsComponentValue(token CSSParserToken) bool {
+	switch token.GetType() {
+	case IdentToken, HashToken, StringToken, UrlToken, NumberToken, PercentageToken, DimensionToken,
+		RightParenthesisToken, RightBracketToken:
+		return true
+	}
+	return false
+}
+
+// startsComponentValue reports whether token is, or opens, a component value
+// other than a bare block, which may follow a name it belongs to.
+func startsComponentValue(token CSSParserToken) bool {
+	switch token.GetType() {
+	case IdentToken, FunctionToken, HashToken, StringToken, UrlToken, NumberToken, PercentageToken, DimensionToken,
+		LeftBracketToken:
+		return true
+	}
+	return false
 }
