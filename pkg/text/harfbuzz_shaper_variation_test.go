@@ -243,3 +243,26 @@ func TestShapeVariationSequenceInUnicodeRange(t *testing.T) {
 		t.Errorf("fonts = %v, want the ranged face", got)
 	}
 }
+
+// A character the font may not be used for has one .notdef glyph, whether or
+// not a selector follows: HarfBuzz hides the selector, a default ignorable.
+func TestShapeOutOfRangeVariationSequenceHasOneNotdef(t *testing.T) {
+	_, paths, fc := variationSequenceFonts(t, cjkFontWithVs)
+	shaper := horizontalGlyphShaper(20, nil)
+	text := mugwort + "\uFE00" + mugwort + "\U000E0102"
+	for _, r := range []css.UnicodeRange{{From: 'A', To: 'Z'}, {From: 0xFE00, To: 0xFE0F}} {
+		font := FontDataForRangeSet{fontPath: paths[0], ranges: []css.UnicodeRange{r}}
+		for direction, want := range map[textshape.Direction][]int{textshape.LTR: {0, 6}, textshape.RTL: {6, 0}} {
+			var got []int
+			for _, g := range shapeRangeWith(text, defaultLocale, fc.Registry, shaper, shaper)(font, 0, len(text), direction, language.Han, kUseSpecifiedVariationSelector) {
+				if g.Glyph != 0 {
+					t.Errorf("range %v, direction %v: glyph %+v is not .notdef", r, direction, g)
+				}
+				got = append(got, g.CharacterIndex)
+			}
+			if !slices.Equal(got, want) {
+				t.Errorf("range %v, direction %v: glyphs of the characters at %v, want %v", r, direction, got, want)
+			}
+		}
+	}
+}

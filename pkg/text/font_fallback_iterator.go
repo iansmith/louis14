@@ -538,36 +538,45 @@ const kFamily rune = 0x1F46A
 // character map is asked first: the file is large, and most characters no
 // other font has are not in it.
 func colorEmojiFontFor(c rune) string {
-	fontPath := filepath.Join(defaultFontsDir(), "NotoColorEmoji-Regular.ttf")
-	data := harfBuzzFontDataForPath(nil, fontPath)
+	fontPath, data := bundledColorEmojiFont()
 	if data == nil {
 		return ""
 	}
-	if _, ok := data.nominalGlyph(c); !ok || registerColorEmojiFont(fontPath) != nil {
+	if _, ok := data.nominalGlyph(c); !ok || registerColorEmojiFont() != nil {
 		return ""
 	}
 	return fontPath
 }
 
-var (
-	registerColorEmojiFontOnce sync.Once
-	registerColorEmojiFontErr  error
-)
+// bundledColorEmojiFont returns the path and the data of the Noto Color Emoji
+// of the fonts directory, looked for once.
+var bundledColorEmojiFont = sync.OnceValues(func() (fontPath string, data *harfBuzzFontData) {
+	fontPath = filepath.Join(defaultFontsDir(), "NotoColorEmoji-Regular.ttf")
+	return fontPath, readColorEmojiFont(fontPath)
+})
 
-// registerColorEmojiFont registers the file at fontPath with the
+// readColorEmojiFont returns the data of the font at fontPath. The font is not
+// in the repository: when it cannot be read that is logged, and nil returned.
+func readColorEmojiFont(fontPath string) *harfBuzzFontData {
+	data := harfBuzzFontDataForPath(nil, fontPath)
+	if data == nil {
+		log.Printf("[font] %s cannot be read: emoji have no fallback font", fontPath)
+	}
+	return data
+}
+
+// registerColorEmojiFont registers bundledColorEmojiFont with the
 // GlyphProvider, once: the provider opens a font by its family, and of the
 // files finds only those fonts/fonts.csv lists.
-func registerColorEmojiFont(fontPath string) error {
-	registerColorEmojiFontOnce.Do(func() {
-		data, err := os.ReadFile(fontPath)
-		if err == nil {
-			family, variant := FontPathToFamilyVariant(fontPath)
-			err = registerFontBuffer(CurrentProvider(), family, variant, data)
-		}
-		if err != nil {
-			log.Printf("[font] %s: %v", fontPath, err)
-		}
-		registerColorEmojiFontErr = err
-	})
-	return registerColorEmojiFontErr
-}
+var registerColorEmojiFont = sync.OnceValue(func() error {
+	fontPath, _ := bundledColorEmojiFont()
+	data, err := os.ReadFile(fontPath)
+	if err == nil {
+		family, variant := FontPathToFamilyVariant(fontPath)
+		err = registerFontBuffer(CurrentProvider(), family, variant, data)
+	}
+	if err != nil {
+		log.Printf("[font] %s: %v", fontPath, err)
+	}
+	return err
+})

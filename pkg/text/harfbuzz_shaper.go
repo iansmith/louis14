@@ -703,10 +703,10 @@ func setUnmatchedGlyphs(glyphs []ShapeResultGlyph, unmatched []int, start int, b
 	}
 }
 
-// notdefGlyphs returns a .notdef glyph for each character of sub, which
-// starts at byte start of the text, in logical order. The advance is that of
-// the font at fontPath if it is known to open, else the estimate for each
-// character.
+// notdefGlyphs returns a .notdef glyph for each character of sub but the
+// variation selectors after another, in logical order. sub starts at byte
+// start of the text. The advance is that of the font at fontPath if it is
+// known to open, else the estimate for each character.
 func (s glyphShaper) notdefGlyphs(fontPath, sub string, start int, opens bool) []ShapeResultGlyph {
 	var notdef ShapeResultGlyph
 	if s.notdefOffset != nil {
@@ -718,6 +718,10 @@ func (s glyphShaper) notdefGlyphs(fontPath, sub string, start int, opens bool) [
 	}
 	glyphs := make([]ShapeResultGlyph, 0, len(sub))
 	for i, c := range sub {
+		if i > 0 && isUnicodeVariationSelector(c) {
+			// HarfBuzz hides it (hb_ot_hide_default_ignorables).
+			continue
+		}
 		notdef.CharacterIndex = start + i
 		if !opens {
 			notdef.Advance = s.unopenedAdvance(fontPath, c)

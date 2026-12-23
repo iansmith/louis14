@@ -1,9 +1,11 @@
 package text
 
 import (
+	"log"
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strings"
 	"testing"
 
 	"louis14/pkg/css"
@@ -520,4 +522,19 @@ func TestFallbackFontForCharacterColorEmojiFontIsLast(t *testing.T) {
 // newTestFont is a Font of a font-family list, regular and upright.
 func newTestFont(fc FontConfig, family string) *Font {
 	return fc.NewFont(family, fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+}
+
+// The colour emoji font is not in the repository: a checkout without it says
+// so.
+func TestReadColorEmojiFontLogsMissingFile(t *testing.T) {
+	var out strings.Builder
+	defer log.SetOutput(log.Writer())
+	log.SetOutput(&out)
+	missing := filepath.Join(t.TempDir(), "NotoColorEmoji-Regular.ttf")
+	if readColorEmojiFont(missing) != nil {
+		t.Error("a missing file has data")
+	}
+	if !strings.Contains(out.String(), missing) {
+		t.Errorf("log = %q, want the path %s", out.String(), missing)
+	}
 }
