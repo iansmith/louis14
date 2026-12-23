@@ -1,0 +1,149 @@
+package layout
+
+import "testing"
+
+// emptyLineCase is a page body with inline boxes on an empty line: one that
+// holds no in-flow content, only out-of-flow boxes, floats and collapsible
+// spaces. want is what Chrome 159 measures.
+type emptyLineCase struct {
+	name, body string
+	want       map[string][]fragRect
+}
+
+// relAbs is an inline that contains the absolutely positioned box in it.
+const relAbs = `<span id="s" class="rel"><a id="a" style="top:0;left:0"></a></span>`
+
+func checkEmptyLineCases(t *testing.T, cases []emptyLineCase) {
+	t.Helper()
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := oofPageRects(t, `<!DOCTYPE html><html><head><style>
+				a { position: absolute; width: 20px; height: 10px }
+				.rel { position: relative }
+				.h30 { height: 30px }
+				.ahem { font: 20px/20px Ahem }
+			</style></head><body style="margin:0">`+tc.body+`</body></html>`)
+			checkRectsFrom(t, got, tc.want, "Chrome 159")
+		})
+	}
+}
+
+// An inline box on an empty line gets its box fragment, zero high, where the
+// line is: the line is laid out as any other
+// (InlineLayoutAlgorithm::CreateLine, core/layout/inline/
+// inline_layout_algorithm.cc:558-572 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :567-581 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), only its box fragments have no
+// block size (InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+// inline/inline_box_state.cc:514 @ a9f50e52, :506 @ feb46ee8). So the inline
+// is the containing block of its absolutely positioned descendants there
+// too, instead of an ancestor of the block.
+func TestEmptyLineInlineBoxFragments(t *testing.T) {
+	checkEmptyLineCases(t, []emptyLineCase{
+		{"after a block", `<div style="height:300px"></div>` + relAbs,
+			map[string][]fragRect{"s": {{0, 300, 0, 0}}, "a": {{0, 300, 20, 10}}}},
+		{"no out-of-flow child", `<div class="h30"></div><span id="s" class="rel"></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}}},
+		{"between blocks in an outer inline",
+			`<span><div class="h30"></div>` + relAbs + `<div class="h30"></div></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
+		{"after a line", `<div class="ahem">XX<br>` + relAbs + `</div>`,
+			map[string][]fragRect{"s": {{0, 20, 0, 0}}, "a": {{0, 20, 20, 10}}}},
+		{"spaces around the child", `<div class="h30"></div><span id="s" class="rel">  <a id="a" style="top:0;left:0"></a>  </span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
+		{"ruby without ruby-text", `<div class="h30"></div><ruby id="s" class="rel"><a id="a" style="top:0;left:0"></a></ruby>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
+		{"insets resolve against the empty box",
+			`<div class="h30"></div><div style="padding:5px;border:1px solid"><span id="s" class="rel"><a id="a" style="inset:0;width:auto;height:auto"></a></span></div>`,
+			map[string][]fragRect{"s": {{6, 36, 0, 0}}, "a": {{6, 36, 0, 0}}}},
+		{"filter contains fixed", `<div class="h30"></div><span id="s" style="filter:blur(1px)"><a id="a" style="position:fixed;top:0;left:0"></a></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
+
+		// A paint layer alone gets the box fragment too: it contains no
+		// descendant, but its layer paints them
+		// (LayoutInline::ComputeInitialShouldCreateBoxFragment,
+		// core/layout/layout_inline.cc:179-227 @ a9f50e52, :185 on @
+		// feb46ee8).
+		{"opacity", `<div class="h30"></div><span id="s" style="opacity:.5"><a id="a" style="top:0;left:0"></a></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 0, 20, 10}}}},
+		{"will-change: opacity", `<div class="h30"></div><span id="s" style="will-change:opacity"><a id="a" style="top:0;left:0"></a></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 0, 20, 10}}}},
+		{"outline", `<div class="h30"></div><span id="s" style="outline:5px solid"></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}}},
+
+		// Block-axis borders and padding do not give the box a size.
+		{"block borders", `<div class="h30"></div><span id="s" class="rel" style="border:solid;border-width:5px 0;padding:3px 0"></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}}},
+
+		// The line box has the inline offset of any other line.
+		{"text-indent", `<div style="text-indent:50px">` + relAbs + `</div>`,
+			map[string][]fragRect{"s": {{50, 0, 0, 0}}, "a": {{50, 0, 20, 10}}}},
+		{"text-align: center", `<div style="text-align:center">` + relAbs + `</div>`,
+			map[string][]fragRect{"s": {{400, 0, 0, 0}}, "a": {{400, 0, 20, 10}}}},
+		{"text-align: right", `<div style="text-align:right;width:200px"><span id="s" class="rel"><a id="a" style="top:0;right:0"></a></span></div>`,
+			map[string][]fragRect{"s": {{200, 0, 0, 0}}, "a": {{180, 0, 20, 10}}}},
+		{"rtl", `<div dir="rtl" style="width:200px;text-indent:20px"><span id="s" class="rel"><a id="a" style="top:0;right:0"></a></span></div>`,
+			map[string][]fragRect{"s": {{180, 0, 0, 0}}, "a": {{160, 0, 20, 10}}}},
+		{"beside a float", `<div style="float:left;width:50px;height:50px"></div>` + relAbs,
+			map[string][]fragRect{"s": {{50, 0, 0, 0}}, "a": {{50, 0, 20, 10}}}},
+		{"float inside, after the child", `<span id="s" class="rel"><a id="a" style="top:0;left:0"></a><div style="float:left;width:50px;height:50px"></div></span>`,
+			map[string][]fragRect{"s": {{50, 0, 0, 0}}, "a": {{50, 0, 20, 10}}}},
+		{"vertical-rl", `<div style="writing-mode:vertical-rl;width:300px;height:200px"><div style="width:100px"></div><span id="s" class="rel"><a id="a" style="top:0;right:0"></a></span></div>`,
+			map[string][]fragRect{"s": {{200, 0, 0, 0}}, "a": {{180, 0, 20, 10}}}},
+
+		// The box still moves by relative positioning and vertical-align
+		// (ApplyRelativePositioning; ApplyBaselineShift).
+		{"relative offsets", `<div class="h30"></div><span class="rel" style="top:7px;left:9px"><span id="s" class="rel" style="top:1px;left:2px"><a id="a" style="top:0;left:0"></a></span></span>`,
+			map[string][]fragRect{"s": {{11, 38, 0, 0}}, "a": {{11, 38, 20, 10}}}},
+		{"vertical-align length", `<div class="h30"></div><span style="vertical-align:10px">` + relAbs + `</span>`,
+			map[string][]fragRect{"s": {{0, 20, 0, 0}}, "a": {{0, 20, 20, 10}}}},
+		{"vertical-align: top", `<div class="h30"></div><span id="s" class="rel" style="vertical-align:top"><a id="a" style="top:0;left:0"></a></span>`,
+			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
+
+		// Margins collapse through the line, and it goes where they end.
+		{"collapsed margins", `<div class="h30"></div><div style="margin-top:20px">` + relAbs + `<div style="margin-top:50px;height:1px"></div></div>`,
+			map[string][]fragRect{"s": {{0, 80, 0, 0}}, "a": {{0, 80, 20, 10}}}},
+		{"in a baseline-aligned table cell",
+			`<div style="display:table-cell" class="ahem">` + relAbs + `</div><div style="display:table-cell;font:30px/30px Ahem">X</div>`,
+			map[string][]fragRect{"s": {{0, 24, 0, 0}}, "a": {{0, 24, 20, 10}}}},
+
+		// An empty line starts the containing block of an inline that goes
+		// on, but does not end the one of an inline with content before it
+		// (GatherInlineContainerFragmentsFromItems, inline/
+		// inline_containing_block_utils.cc:105 @ a9f50e52, :124 @ feb46ee8).
+		{"empty first line", `<div class="ahem" style="width:100px"><span class="rel"><a id="a" style="inset:0;width:auto;height:auto"></a><div style="height:40px"></div>XX</span></div>`,
+			map[string][]fragRect{"a": {{0, 0, 40, 60}}}},
+		{"empty last line", `<div class="ahem" style="width:100px"><span class="rel">XX<div style="height:40px"></div><a id="a" style="inset:0;width:auto;height:auto"></a></span></div>`,
+			map[string][]fragRect{"a": {{0, 0, 40, 20}}}},
+	})
+}
+
+// An empty line has no block size, no baseline and no part in the line
+// count, whatever box fragments it holds (PhysicalLineBoxFragment::
+// IsEmptyLineBox's readers: core/layout/fragment_builder.cc:490,
+// block_layout_algorithm.cc:3253 and :3701 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and margins collapse through it.
+func TestEmptyLineBoxTakesNoSpace(t *testing.T) {
+	checkEmptyLineCases(t, []emptyLineCase{
+		{"between blocks", `<div class="h30"></div>` + relAbs + `<div id="d" class="h30"></div>`,
+			map[string][]fragRect{"d": {{0, 30, 800, 30}}}},
+		{"block borders", `<div class="h30"></div><span class="rel" style="border:solid;border-width:5px 0"></span><div id="d" class="h30"></div>`,
+			map[string][]fragRect{"d": {{0, 30, 800, 30}}}},
+		{"after a line", `<div id="p" class="ahem"><b>XX</b><br>` + relAbs + `</div>`,
+			map[string][]fragRect{"p": {{0, 0, 800, 20}}}},
+		{"collapsing through the block", `<div class="h30"></div><div style="margin:20px 0">` + relAbs + `</div><div id="d" style="margin:30px 0;height:10px"></div>`,
+			map[string][]fragRect{"d": {{0, 60, 800, 10}}}},
+		{"collapsing with the block's first child", `<div class="h30"></div><div id="p" style="margin-top:20px">` + relAbs + `<div id="d" style="margin-top:50px;height:10px"></div></div>`,
+			map[string][]fragRect{"p": {{0, 80, 800, 10}}, "d": {{0, 80, 800, 10}}}},
+		{"inline-block baseline", `<div class="ahem">A<span id="i" style="display:inline-block"><b>X</b><br>` + relAbs + `</span></div>`,
+			map[string][]fragRect{"i": {{20, 0, 20, 20}}}},
+		{"inline-block without a baseline", `<div class="ahem">A<span id="i" style="display:inline-block;width:30px;height:30px">` + relAbs + `</span></div>`,
+			map[string][]fragRect{"i": {{20, 0, 30, 30}}}},
+		{"orphans and widows", `<div class="ahem" style="columns:2;column-gap:0;width:200px;orphans:2;widows:2">X<br><b id="b">X</b><br><b id="c">X</b><br>` + relAbs + `</div>`,
+			map[string][]fragRect{"b": {{0, 20, 20, 20}}, "c": {{100, 0, 20, 20}}}},
+
+		// Inline-axis padding makes the line a line with content.
+		{"inline padding is content", `<div class="ahem"><span id="s" class="rel" style="padding-left:5px"><a id="a" style="top:0;left:0"></a></span></div><div id="d" class="h30"></div>`,
+			map[string][]fragRect{"s": {{0, 0, 5, 20}}, "a": {{0, 0, 20, 10}}, "d": {{0, 20, 800, 30}}}},
+	})
+}
