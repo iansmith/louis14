@@ -556,11 +556,40 @@ func TestInlineListItemLayerPaintsInTreeOrder(t *testing.T) {
 			{"content of one with a transform", item("background:red;transform:translateX(100px)", atomic80("background:blue"))},
 			{"content larger than the item, with a blending child", item("background:red", atomic80("background:blue")+
 				atomic80("width:10px;height:10px;mix-blend-mode:multiply"))},
+			{"around an inline with a filter around a block", item("background:red", atomic80("height:1px")+
+				spanWith("filter:invert(1)")("", box80("background:yellow", "")))},
+			{"around a float, after a block", box80("position:relative;margin-bottom:-80px;background:red", "") +
+				item("background:red", atomic80("width:1px;height:1px")+"<br>"+box80("float:left;background:blue", ""))},
+			{"around a table cell", item("background:red;padding:0 80px 80px 0", atomic80("width:1px")+
+				box80("display:table-cell;background:blue", ""))},
 		} {
 			t.Run(property+"/"+tc.name, func(t *testing.T) {
 				checkBlueOnTop(t, tc.html)
 			})
 		}
+	}
+}
+
+// TestInlineListItemOnTransparentFirstLineHasNoLayer — the opacity of
+// ::first-line is not the inline list item's own: the item gets no layer from
+// it, and its later lines stay under the content after them.
+func TestInlineListItemOnTransparentFirstLineHasNoLayer(t *testing.T) {
+	item := spanWith(inlineListItem)("background:red", atomic80("height:1px")+"<br>"+atomic80("background:red"))
+	checkBlueOnTop(t, `<div class="first-line">`+item+`</div>`+box80("margin-top:-80px", atomic80("background:blue")))
+}
+
+// TestMaskedInlineListItemShowsItsBlocks — the mask of an inline list item
+// covers the blocks in it, not only its lines.
+func TestMaskedInlineListItemShowsItsBlocks(t *testing.T) {
+	item := spanWith(inlineListItem + "mask-image:linear-gradient(black,black)")
+	block := atomic80("height:1px") + box80("margin-top:-1px;background:blue", "")
+	for _, tc := range []struct{ name, content string }{
+		{"in the item", block},
+		{"in an inline in the item", spanWith("filter:brightness(1)")("", block)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checkBlueOnTop(t, box80("background:red", item("background:red", tc.content)))
+		})
 	}
 }
 
