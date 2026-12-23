@@ -436,6 +436,11 @@ func stripTopLevelCDOTokens(css string) string {
 	parenDepth := 0
 	bracketDepth := 0
 	for i < len(css) {
+		if n, _ := nameTokenLen(css, i); n > 0 {
+			b.WriteString(css[i : i+n])
+			i += n
+			continue
+		}
 		ch := css[i]
 		switch ch {
 		case '"', '\'':
@@ -1586,14 +1591,11 @@ func splitRulesAt(css string, starts *[]int) []string {
 	start := 0
 
 	for i := 0; i < len(css); i++ {
-		ch := css[i]
-
-		// Handle backslash escapes outside strings (e.g., \} in property values)
-		if ch == '\\' && i+1 < len(css) {
-			i++ // skip escaped character
+		if n, _ := nameTokenLen(css, i); n > 0 {
+			i += n - 1
 			continue
 		}
-
+		ch := css[i]
 		switch ch {
 		case '"', '\'':
 			i, _ = stringTokenEnd(css, i)
@@ -3090,20 +3092,22 @@ func functionalPseudoArg(pc, name string) string {
 	return strings.TrimSuffix(pc[len(name):], ")")
 }
 
-// lastCloseBrace is the index of the last `}` in s outside a string or a
-// comment, -1 if none: the end of a rule's block as Blink's tokenizer sees
-// it, where a `}` inside a string token or a comment is no block end
-// (CSSTokenizer @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A string
-// token's extent is stringTokenEnd's: to its quote or, as a bad string,
-// to a newline.
+// lastCloseBrace is the index of the last `}` in s outside a string, a
+// comment, a url token and an escape, -1 if none: the end of a rule's block
+// as Blink's tokenizer sees it, where a `}` inside a token or a comment is
+// no block end (CSSTokenizer @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A
+// string token's extent is stringTokenEnd's: to its quote or, as a bad
+// string, to a newline.
 func lastCloseBrace(s string) int {
 	last := -1
 	for i := 0; i < len(s); i++ {
+		if n, _ := nameTokenLen(s, i); n > 0 {
+			i += n - 1
+			continue
+		}
 		switch c := s[i]; {
 		case c == '"' || c == '\'':
 			i, _ = stringTokenEnd(s, i)
-		case c == '\\':
-			i++
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
 			end := strings.Index(s[i+2:], "*/")
 			if end < 0 {
@@ -3118,8 +3122,8 @@ func lastCloseBrace(s string) int {
 }
 
 // blockBounds is where rule's block lies: openPos is its `{`, the first
-// outside a string and a block (indexTopLevel), and closePos its `}`,
-// the last outside a string and a comment (lastCloseBrace), or len(rule)
+// outside a token and a block (indexTopLevel), and closePos its `}`,
+// the last outside a token and a comment (lastCloseBrace), or len(rule)
 // when end of input closes the block, as Blink consumes a qualified rule's
 // or an at-rule's block (CSSParserImpl::ConsumeQualifiedRule,
 // ConsumeAtRuleContents @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). ok is
@@ -3137,7 +3141,8 @@ func blockBounds(rule string) (openPos, closePos int, ok bool) {
 }
 
 // indexTopLevel returns the byte index of the first target byte in s that
-// lies outside every (), [] and {} block, string and escape, or -1 if none.
+// lies outside every (), [] and {} block, string, url token and name, or -1
+// if none. target is no name code point.
 // Blocks stack as Blink's tokenizer stacks them (CSSTokenizer::BlockStart /
 // BlockEnd, core/css/parser/css_tokenizer.cc:66-87 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, and splitRulesAt): a closer
@@ -3159,9 +3164,8 @@ func indexTopLevel(s string, target byte) int {
 
 // walkTopLevel calls f with the index of each top-level byte of s, outside
 // every (), [] and {} block (an opener or a stray closer included), until f
-// returns false. A string or escape at the top level is reported at its
-// first byte (its quote or backslash) only; f sees none of the bytes inside
-// it.
+// returns false. A string, url token or name at the top level is reported
+// at its first byte only; f sees none of the bytes inside it.
 func walkTopLevel(s string, f func(i int) bool) {
 	walkBlocks(s, func(i int, b blockState) bool {
 		return b.depth > 0 || f(i)
@@ -3181,12 +3185,12 @@ type blockState struct {
 	closesLast bool // a closer that closes the last open block
 }
 
-// walkBlocks calls f with the index of each byte of s outside strings and
-// escapes, and the blocks open at it (an opener reported before its block
-// opens, a closer before it closes), until f returns false; it returns the
-// state after the last byte. A string or escape is reported at its first
-// byte only. Blocks stack as Blink's tokenizer stacks them
-// (CSSTokenizer::BlockStart / BlockEnd, core/css/parser/css_tokenizer.cc:
+// walkBlocks calls f with the index of each byte of s outside strings, url
+// tokens and names, and the blocks open at it (an opener reported before
+// its block opens, a closer before it closes), until f returns false; it
+// returns the state after the last byte. A string, url token or name
+// (nameTokenLen) is reported at its first byte only. Blocks stack as Blink's tokenizer stacks
+// them (CSSTokenizer::BlockStart / BlockEnd, core/css/parser/css_tokenizer.cc:
 // 66-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); a `(` is a function
 // only after `:name` and outside every `[` (an attribute selector holds no
 // function).
@@ -3208,11 +3212,11 @@ func walkBlocks(s string, f func(i int, b blockState) bool) blockState {
 		if !f(i, b) {
 			return b
 		}
+		if n, _ := nameTokenLen(s, i); n > 0 {
+			i += n - 1
+			continue
+		}
 		switch c {
-		case '\\':
-			if n := escapeLen(s, i); n > 0 {
-				i += n - 1
-			}
 		case '"', '\'':
 			i, _ = stringTokenEnd(s, i)
 		case '(', '[', '{':
@@ -3884,6 +3888,10 @@ func consumeBalancedParens(s string) (body, rest string, ok bool) {
 	}
 	depth := 0
 	for i := 0; i < len(s); i++ {
+		if n, _ := nameTokenLen(s, i); n > 0 {
+			i += n - 1
+			continue
+		}
 		c := s[i]
 		switch c {
 		case '"', '\'':
@@ -4756,7 +4764,7 @@ func RuleMediaApplies(rule *Rule, viewportWidth, viewportHeight float64) bool {
 }
 
 // splitDeclarationParts splits a declaration block by semicolons,
-// respecting string literals so semicolons inside strings are not split on.
+// leaving those inside a token (nameTokenLen, stringTokenEnd) or a block.
 func splitDeclarationParts(declStr string) []string {
 	var parts []string
 	start := 0
@@ -4765,13 +4773,13 @@ func splitDeclarationParts(declStr string) []string {
 	braceDepth := 0
 
 	for i := 0; i < len(declStr); i++ {
+		if n, _ := nameTokenLen(declStr, i); n > 0 {
+			i += n - 1
+			continue
+		}
 		ch := declStr[i]
 		if ch == '"' || ch == '\'' {
 			i, _ = stringTokenEnd(declStr, i)
-			continue
-		}
-		if ch == '\\' {
-			i++ // an escaped `{` or `;` is part of an ident
 			continue
 		}
 		// CSS Syntax §5.4.6: a `<declaration-value>` may contain any
@@ -4783,9 +4791,6 @@ func splitDeclarationParts(declStr string) []string {
 		// variable-reference-18 / variable-reference-19 and the various
 		// `;` in fallback / simple-block tests.
 		switch ch {
-		case 'u', 'U':
-			i += max(1, urlTokenLen(declStr, i)) - 1
-			continue
 		case '(':
 			parenDepth++
 			continue
@@ -5162,12 +5167,20 @@ func (d *DeclarationResult) Remove(property string) {
 // block, so the value has to be valid with an arbitrary substitution
 // function in it (consumeUnparsedDeclaration). value is untrimmed, as
 // whitespace beside the block makes it invalid.
+//
+// A value whose `{` opens no top-level block only has to be a
+// <declaration-value>, which one with a bad url, `url(a b{)`, is not. A bad
+// url with no `{` is not checked for: `background-image:url(a b)` is kept.
 func hasInvalidBlock(value string) bool {
 	if !strings.Contains(value, "{") {
 		return false
 	}
 	stream := NewCSSParserTokenStream(closeUnmatchedTokens(value))
-	return hasTopLevelBlock(stream) && !(consumeUnparsedDeclaration(stream) && stream.AtEnd())
+	if hasTopLevelBlock(stream) {
+		return !(consumeUnparsedDeclaration(stream) && stream.AtEnd())
+	}
+	_, ok := consumeUnparsedValue(stream, false, EOFToken)
+	return !ok
 }
 
 // parseDeclarations parses CSS declarations into a map.
@@ -6257,7 +6270,8 @@ func isValidCustomPropertyValue(value string) bool {
 }
 
 // isValidDeclarationValueTokens checks the custom-property declaration-value
-// rules on s: matched brackets, no top-level `;` and no top-level bare `!`.
+// rules on s: matched brackets, no top-level `;`, no top-level bare `!` and
+// no bad string or url.
 // hasInvalidSubstitution checks the arguments of var().
 func isValidDeclarationValueTokens(s string) bool {
 	parenDepth := 0
@@ -6265,6 +6279,13 @@ func isValidDeclarationValueTokens(s string) bool {
 	braceDepth := 0
 	i := 0
 	for i < len(s) {
+		if n, tokenType := nameTokenLen(s, i); n > 0 {
+			if tokenType == BadUrlToken {
+				return false
+			}
+			i += n
+			continue
+		}
 		ch := s[i]
 		switch ch {
 		case '"', '\'':
@@ -6274,10 +6295,6 @@ func isValidDeclarationValueTokens(s string) bool {
 				return false
 			}
 			i = end + 1
-		case '\\':
-			i += 2 // an escaped bracket, quote, `;` or `!` is part of an ident
-		case 'u', 'U':
-			i += max(1, urlTokenLen(s, i))
 		case '(':
 			parenDepth++
 			i++
@@ -6365,25 +6382,50 @@ func isVarFunctionAt(s string, openIdx int) bool {
 	return true
 }
 
-// urlTokenLen returns the length of the <url-token> that starts at s[i], or
-// 0 if none does: url( with a string in it is a function, and a
-// <bad-url-token> is none either (CSSTokenizer::ConsumeIdentLikeToken,
-// core/css/parser/css_tokenizer.cc:374-389 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func urlTokenLen(s string, i int) int {
-	const prefix = "url("
-	if len(s)-i < len(prefix) || !strings.EqualFold(s[i:i+len(prefix)], prefix) || i > 0 && isNameCodePoint(s[i-1]) {
-		return 0
+// nameTokenLen returns the length of the token at s[i] that is a name, or
+// starts with one, and its type: UrlToken or BadUrlToken for an unquoted
+// url(), whose brackets and quotes are part of the token, and IdentToken
+// for any other name, up to its `(` if it has one (CSSTokenizer::
+// ConsumeIdentLikeToken, core/css/parser/css_tokenizer.cc:374-389 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It is 0 if s[i] starts no name.
+//
+// A scanner that looks for brackets and other delimiters steps over each
+// name whole. It then never takes an escape's character, or the `url` at
+// the end of a longer name, for a token of its own. For that the name of a
+// hash, an at-keyword or a dimension counts as an ident too.
+func nameTokenLen(s string, i int) (int, CSSParserTokenType) {
+	nameStart := i
+	isPrefixed := s[i] == '#' || s[i] == '@'
+	if isPrefixed {
+		nameStart++
+	} else if strings.HasPrefix(s[i:], "-->") {
+		return 0, IdentToken // a <CDC-token>
 	}
-	start := i + len(prefix)
-	for start < len(s) && isCSSWhitespace(s[start]) {
-		start++
+	// Most names have no escape and are no `url`: they need no tokenizer.
+	end := nameStart
+	for end < len(s) && isNameCodePoint(s[end]) {
+		end++
 	}
-	_, n, ok := consumeURLToken(s[start:]) // not ok at a quote
-	if !ok {
-		return 0
+	if end == len(s) || s[end] != '\\' && (s[end] != '(' || end-nameStart != len("url")) {
+		if end == nameStart {
+			return 0, IdentToken
+		}
+		return end - i, IdentToken
 	}
-	return start + n - i
+
+	t := CSSTokenizer{input: s, offset: nameStart}
+	name := t.consumeName()
+	if t.offset == nameStart {
+		return 0, IdentToken
+	}
+	end = t.offset
+	if !isPrefixed && strings.EqualFold(name, "url") {
+		t.offset = nameStart
+		if tokenType := t.consumeIdentLikeToken().GetType(); tokenType == UrlToken || tokenType == BadUrlToken {
+			return t.offset - i, tokenType
+		}
+	}
+	return end - i, IdentToken
 }
 
 // closeUnmatchedTokens appends synthesized closing tokens for any unmatched
@@ -6399,9 +6441,8 @@ func urlTokenLen(s string, i int) int {
 // would mask that invalidity (variable-reference-032 — fallback `var(--a,
 // "` MUST stay invalid so the earlier `color: green` survives).
 //
-// End of input also closes a <url-token>, whose brackets are not syntax. A
-// <bad-url-token>'s are read as ordinary ones; it stays bad when closed
-// (variable-reference-034).
+// End of input also closes a <url-token>, whose brackets are not syntax, and
+// a <bad-url-token>, which stays bad (variable-reference-034).
 //
 // Tracks open delimiters on a stack so nested structures are closed
 // inside-out — `var(--a, [` is recovered as `var(--a, [])` not
@@ -6411,18 +6452,16 @@ func closeUnmatchedTokens(s string) string {
 	openQuote := byte(0) // the quote of a string end of input closes
 	sawBadString := false
 	for i := 0; i < len(s); i++ {
+		if n, tokenType := nameTokenLen(s, i); n > 0 {
+			i += n - 1
+			if tokenType != IdentToken && i == len(s)-1 && (s[i] != ')' || escapeEndsAt(s, len(s))) {
+				// End of input closed it.
+				stack = append(stack, ')')
+			}
+			continue
+		}
 		ch := s[i]
 		switch ch {
-		case '\\':
-			i++ // an escaped bracket or quote is part of an ident
-		case 'u', 'U':
-			if n := urlTokenLen(s, i); n > 0 {
-				i += n - 1
-				if i == len(s)-1 && (s[i] != ')' || escapeEndsAt(s, i+1)) {
-					// End of input closed it.
-					stack = append(stack, ')')
-				}
-			}
 		case '"', '\'':
 			// CSS Syntax §4.3.5: a raw newline inside a string ends the
 			// string-token as a `<bad-string-token>`, a parse error.

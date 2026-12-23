@@ -270,7 +270,7 @@ func TestURLTokensInRules(t *testing.T) {
 	} {
 		check("p{color:red;foo:"+name+"({);top:1px}", "p{color:red}")
 		check("p{color:red;foo:"+name+"(});top:1px} --> q{top:0}", "p{color:red;top:1px} q{top:0}")
-		check("p{--x:1;--x:"+name+"({", "p{--x:"+name+"({})}")
+		check("p{--x:1;--x:"+name+"({", "p{--x:"+unescapeCSS(name)+"({})}") // stored with its escapes resolved
 		check("p "+name+"(}) {top:0} q{color:red}", "q{color:red}")
 	}
 
