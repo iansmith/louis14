@@ -469,3 +469,68 @@ func TestOOFBlockLevelAfterInlineBoxTags(t *testing.T) {
 		})
 	}
 }
+
+const chrome158 = "Chrome 158 getBoundingClientRect"
+
+// An absolutely positioned box with both insets set fills the
+// inset-modified containing block only under `normal` or `stretch` self
+// alignment in that axis; any other position sizes it to fit its content
+// (the auto_size_behavior lambda, out_of_flow_layout_part.cc:2458 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2588 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). `normal` keeps a table's or
+// replaced element's own size and yields to an aspect ratio; a form control
+// is not replaced for this and still fills. `a` has inset:0 in a 200x100
+// containing block; where it needs content, it holds a 30x20 block.
+func TestOOFAutoSizeFollowsSelfAlignment(t *testing.T) {
+	const content = `<i style="display:block;width:30px;height:20px"></i>`
+	div := func(style, inner string) string {
+		return `<div id=a style="position:absolute;inset:0;` + style + `">` + inner + `</div>`
+	}
+	box := func(style string) string { return div(style, content) }
+	empty := func(style string) string { return div(style, "") }
+	canvas := func(style string) string {
+		return `<canvas id=a width=40 height=10 style="position:absolute;inset:0;` + style + `"></canvas>`
+	}
+	for _, tc := range []struct {
+		name, child string
+		want        fragRect
+	}{
+		{"normal", box(""), fragRect{0, 0, 200, 100}},
+		{"align-self stretch", box("align-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"justify-self stretch", box("justify-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"align-self start", box("align-self:start"), fragRect{0, 0, 200, 20}},
+		{"align-self self-start", box("align-self:self-start"), fragRect{0, 0, 200, 20}},
+		{"align-self center", box("align-self:center"), fragRect{0, 40, 200, 20}},
+		{"align-self end", box("align-self:end"), fragRect{0, 80, 200, 20}},
+		{"align-self baseline", box("align-self:baseline"), fragRect{0, 0, 200, 20}},
+		{"justify-self start", box("justify-self:start"), fragRect{0, 0, 30, 100}},
+		{"justify-self center", box("justify-self:center"), fragRect{85, 0, 30, 100}},
+		{"justify-self end", box("justify-self:end"), fragRect{170, 0, 30, 100}},
+		{"justify-self left", box("justify-self:left"), fragRect{0, 0, 30, 100}},
+		{"place-self center", box("place-self:center"), fragRect{85, 40, 30, 20}},
+		{"justify-self start, auto margins", box("justify-self:start;margin:auto"), fragRect{85, 0, 30, 100}},
+		{"vertical child, align-self start", box("writing-mode:vertical-rl;align-self:start"), fragRect{0, 0, 200, 20}},
+		{"vertical child, justify-self start", box("writing-mode:vertical-rl;justify-self:start"), fragRect{0, 0, 30, 100}},
+		{"table normal", box("display:table"), fragRect{0, 0, 30, 20}},
+		{"table stretch", box("display:table;place-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"replaced normal", canvas(""), fragRect{0, 0, 40, 10}},
+		{"replaced align-self stretch", canvas("align-self:stretch"), fragRect{0, 0, 400, 100}},
+		{"replaced justify-self stretch", canvas("justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"replaced stretch, max-width", canvas("place-self:stretch;max-width:100px"), fragRect{0, 0, 100, 100}},
+		{"replaced stretch, margins", canvas("place-self:stretch;margin:5px"), fragRect{5, 5, 190, 90}},
+		{"ratio normal", empty("aspect-ratio:4/1"), fragRect{0, 0, 200, 50}},
+		{"ratio align-self stretch", empty("aspect-ratio:4/1;align-self:stretch"), fragRect{0, 0, 400, 100}},
+		{"ratio justify-self stretch", empty("aspect-ratio:4/1;justify-self:stretch"), fragRect{0, 0, 200, 50}},
+		{"ratio both stretch", empty("aspect-ratio:4/1;place-self:stretch"), fragRect{0, 0, 200, 100}},
+		{"ratio with height", empty("aspect-ratio:4/1;height:40px"), fragRect{0, 0, 160, 40}},
+		{"ratio with width", empty("aspect-ratio:4/1;width:40px"), fragRect{0, 0, 40, 10}},
+		{"ratio with width, align-self stretch", empty("aspect-ratio:4/1;width:40px;align-self:stretch"), fragRect{0, 0, 40, 100}},
+		{"form control normal", `<button id=a style="position:absolute;inset:0;border:0;padding:0"></button>`, fragRect{0, 0, 200, 100}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0">`+
+				`<div style="position:relative;width:200px;height:100px">`+tc.child+`</div>`)
+			checkRectsFrom(t, got, map[string][]fragRect{"a": {tc.want}}, chrome158)
+		})
+	}
+}
