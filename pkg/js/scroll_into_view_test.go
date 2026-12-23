@@ -34,6 +34,17 @@ function refocus() {
 	id("target").blur(); reset(); // the selection focused it
 	id("target").focus(); return window.scrollY;
 }
+// reveal scrolls to a place, and returns the window's offsets then. A place is
+// a caret's [node, offset], a selection's [node, offset, node, offset], or an
+// element: one that has a tabindex is focused, any other centered.
+function reveal(place) {
+	if (place.length == 2) { focusAt(place[0], place[1]); return offsets(); }
+	if (place.length == 4) { focusWith(place[0], place[1], place[2], place[3]); return offsets(); }
+	reset();
+	if (place.hasAttribute("tabindex")) place.focus();
+	else place.scrollIntoView({block: "center", inline: "center"});
+	return offsets();
+}
 function near(got, want, what, within) {
 	within = within || 1;
 	if (Math.abs(got - want) > within) throw new Error(what + ": got " + got + ", want " + want + " within " + within);
@@ -64,6 +75,24 @@ func viewTarget(attributes, style string) string {
 func betweenFillers(element string) string {
 	const filler = `<div style="height: 2000px"></div>`
 	return filler + element + filler
+}
+
+// revealCase has the content of an editable #target, t in the scripts, 250px
+// wide at (1000, 2000), and the places to reveal in it. x is the element with
+// that id, f and l the first and last child of t. want is where the window is
+// scrolled to for each place.
+type revealCase struct{ name, style, html, places, want string }
+
+func runRevealCases(t *testing.T, tests []revealCase) {
+	t.Helper()
+	var cases []scrollIntoViewCase
+	for _, tc := range tests {
+		cases = append(cases, scrollIntoViewCase{tc.name, betweenFillers(`<style>body { width: 3000px }</style>
+<div id="target" contenteditable style="margin-left: 1000px; width: 250px; font: 20px/40px Ahem; ` + tc.style + `">` + tc.html + `</div>`), `
+			var t = id("target"), x = id("x"), f = t.firstChild, l = t.lastChild;
+			check([` + tc.places + `].map(reveal).join(" "), "` + tc.want + `", "offsets");`})
+	}
+	runScrollIntoViewCases(t, cases)
 }
 
 // Element.scrollIntoView and scrollIntoViewIfNeeded in the view alone, 800x600:
@@ -465,11 +494,10 @@ func TestFocusRevealsCaretPlace(t *testing.T) {
 }
 
 // The caret in content that has no text of its own, whose text the parser or
-// a pseudo-element changes, or that a position cannot be in. want is where the
-// window is scrolled to for each place, all Chrome 159's values.
+// a pseudo-element changes, that a position cannot be in, or whose text is in
+// table boxes or in both directions. All values are Chrome 159's.
 func TestFocusRevealsCaretInSpecialContent(t *testing.T) {
-	var cases []scrollIntoViewCase
-	for _, tc := range []struct{ name, style, html, places, want string }{
+	runRevealCases(t, []revealCase{
 		// An empty editable block has a line all the same.
 		{"empty block", "", ``, `[t, 0]`, "601,1720"},
 		// At the top of its line: layout gives the empty block no line, so on the
@@ -477,27 +505,102 @@ func TestFocusRevealsCaretInSpecialContent(t *testing.T) {
 		{"empty inline-block", "display: inline-block; width: 50px; vertical-align: top", ``, `[t, 0]`, "601,1720"},
 		{"only a comment", "white-space: pre-wrap", `<!---->`, `[t, 0]`, "601,1720"},
 		// The white space of the page's source, which the style preserves.
-		{"line break before a text", "white-space: pre-wrap", "\na", `[t, 0], [t.firstChild, 0], [t.firstChild, 2]`, "601,1720 601,1720 621,1760"},
-		{"line break before a text, pre-line", "white-space: pre-line", "\na", `[t, 0], [t.firstChild, 2]`, "601,1720 621,1760"},
+		{"line break before a text", "white-space: pre-wrap", "\na", `[t, 0], [f, 0], [f, 2]`, "601,1720 601,1720 621,1760"},
+		{"line break before a text, pre-line", "white-space: pre-line", "\na", `[t, 0], [f, 2]`, "601,1720 621,1760"},
 		{"only a line break", "white-space: pre-wrap", "\n", `[t, 0]`, "601,1720"},
 		{"tab before a text", "white-space: pre-wrap", "\ta", `[t, 0]`, "601,1720"},
 		// The content of a pseudo-element has no place for the caret.
 		{"only a pseudo-element", "height: 50px", `</div><style>#target:empty::before { content: "Type" }</style><div>`, `[t, 0]`, "601,1720"},
 		{"paragraph with only a pseudo-element", "", `<style>p { margin: 0 } .g::before { content: "xx" }</style><p>x</p><p class="g"></p>`,
-			`[t, 2], [t.lastChild, 0]`, "601,1760 601,1760"},
+			`[t, 2], [l, 0]`, "601,1760 601,1760"},
 		{"paragraph with only a block pseudo-element", "", `<style>p { margin: 0 } .g::before { content: "xx"; display: block }</style><p>x</p><p class="g"></p>`,
-			`[t, 2], [t.lastChild, 0]`, "601,1760 601,1760"},
+			`[t, 2], [l, 0]`, "601,1760 601,1760"},
 		// A caret is only before or after a text control that is not focused.
 		{"after a textarea", "", `ab<textarea style="width: 50px; height: 50px"></textarea>cd`, `[t, 2]`, "696,1735"},
 		{"beside a textarea", "", `<textarea style="width: 50px; height: 50px">x</textarea>`, `[t, 0], [t, 1]`, "601,1735 656,1735"},
-		{"ruby base", "", `<ruby>ab<rt>c</rt></ruby>`, `[t, 0], [t.firstChild.firstChild, 1], [t.firstChild.firstChild, 2]`, "601,1720 621,1720 641,1720"},
-		{"letter-spacing", "letter-spacing: 60px; width: 900px", `abcdefgh`, `[t.firstChild, 0], [t.firstChild, 1], [t.firstChild, 7]`, "601,1720 681,1720 1161,1720"},
-		{"word-spacing", "word-spacing: 100px; width: 600px", `a b c d`, `[t.firstChild, 1], [t.firstChild, 2], [t.firstChild, 6]`, "621,1720 741,1720 1021,1720"},
-	} {
-		cases = append(cases, scrollIntoViewCase{tc.name, betweenFillers(`<style>body { width: 3000px }</style>
-<div id="target" contenteditable style="margin-left: 1000px; width: 250px; font: 20px/40px Ahem; ` + tc.style + `">` + tc.html + `</div>`), `
-			var t = id("target");
-			check([` + tc.places + `].map(function(place) { focusAt(place[0], place[1]); return offsets(); }).join(" "), "` + tc.want + `", "offsets");`})
-	}
-	runScrollIntoViewCases(t, cases)
+		{"ruby base", "", `<ruby>ab<rt>c</rt></ruby>`, `[t, 0], [f.firstChild, 1], [f.firstChild, 2]`, "601,1720 621,1720 641,1720"},
+		{"letter-spacing", "letter-spacing: 60px; width: 900px", `abcdefgh`, `[f, 0], [f, 1], [f, 7]`, "601,1720 681,1720 1161,1720"},
+		{"word-spacing", "word-spacing: 100px; width: 600px", `a b c d`, `[f, 1], [f, 2], [f, 6]`, "621,1720 741,1720 1021,1720"},
+		{"first letter", "", `<style>#target::first-letter { color: red }</style>abc`, `[t, 0], [l, 0], [l, 1], [l, 3]`, "601,1720 601,1720 621,1720 661,1720"},
+		{"first letter after white space", "white-space: pre-wrap", `<style>#x::first-letter { font-size: 40px }</style><div id="x">  "abc</div>`, `[x.firstChild, 0], [x.firstChild, 2], [x.firstChild, 3], [x.firstChild, 4], [x.firstChild, 5], [x.firstChild, 6]`, "601,1720 681,1720 721,1720 761,1726 781,1726 801,1726"},
+		{"first letter of an inline", "", `<style>#x::first-letter { color: red }</style><div id="x"><b>a</b>bc</div>`, `[x, 0], [x.firstChild.firstChild, 1], [x.lastChild, 1]`, "601,1720 621,1720 641,1720"},
+		{"text in both directions", "direction: rtl", `ab!! cd!`, `[f, 0], [f, 1], [f, 2], [f, 3], [f, 5], [f, 6], [f, 8]`, "850,1720 731,1720 751,1720 771,1720 811,1720 831,1720 691,1720"},
+		{"table", "display: table; width: auto", `ab`, `[t, 0], [f, 1], [t, 1]`, "601,1720 621,1720 640,1720"},
+		{"inline-table", "", `ab<b style="display: inline-table">cd</b>ef`, `[t, 1], [t.childNodes[1].firstChild, 1], [t, 2]`, "641,1720 661,1720 680,1720"},
+		{"text and a cell in a table", "", `<div style="display: table"><span>ab</span><b style="display: table-cell">cd</b>ef</div>`, `[f.firstChild.firstChild, 1], [f.childNodes[1].firstChild, 1], [f.lastChild, 1]`, "621,1720 661,1720 701,1720"},
+		{"text in table rows", "", `<div style="display: table-row">ab</div><div style="display: table-row">cd</div>`, `[t, 0], [f.firstChild, 1], [l.firstChild, 1]`, "601,1720 621,1720 621,1760"},
+		{"right-to-left text with word-spacing", "", `<bdo dir="rtl" style="word-spacing: 60px">a bc</bdo>`, `[f.firstChild, 0], [f.firstChild, 1], [f.firstChild, 2], [f.firstChild, 3]`, "601,1720 721,1720 641,1720 621,1720"},
+		{"directional formatting characters", "", `ab &#x202E;cd&#x202C; ef`, `[f, 0], [f, 3], [f, 5], [f, 6], [f, 8], [f, 10]`, "601,1720 661,1720 681,1720 701,1720 721,1720 761,1720"},
+	})
+}
+
+// Which part of a selection is revealed: the box around the selected text,
+// line breaks and images (LayoutSelection::AbsoluteSelectionBounds,
+// core/editing/layout_selection.cc:1002 @ feb46ee808abee961e9321277b70b55697d3f8ad),
+// with a space's width for each line that ends in it. All values are Chrome
+// 159's.
+func TestFocusRevealsSelection(t *testing.T) {
+	runRevealCases(t, []revealCase{
+		{"line break", "", `ab<br>cd`, `[f, 0, f, 2], [t, 0, t, 2], [t, 1, t, 2], [t, 1, t, 3], [t, 0, t, 3], [f, 1, l, 1]`, "620,1720 630,1720 650,1720 630,1740 630,1740 630,1740"},
+		{"last line break", "", `ab<br>`, `[t, 0, t, 2], [t, 1, t, 2]`, "630,1720 641,1720"},
+		{"line break in its own font", "", `a<br style="font-size: 60px">d`, `[t, 0, t, 2], [t, 1, t, 2]`, "640,1720 650,1720"},
+		{"empty line", "", `ab<br><br>cd`, `[t, 1, t, 2], [t, 2, t, 3], [t, 1, t, 3]`, "650,1720 610,1760 630,1740"},
+		{"empty block", "", `<div>ab</div><div><br></div><div>cd</div>`, `[t, 0, t, 1], [t, 1, t, 2], [t, 0, t, 2], [t, 0, t, 3], [f.firstChild, 1, l.firstChild, 1]`, "620,1720 610,1760 630,1740 630,1760 630,1760"},
+		{"preserved line breaks", "white-space: pre-wrap", "<span id='x'>a\nb\n\nc</span>", `[x.firstChild, 1, x.firstChild, 2], [x.firstChild, 3, x.firstChild, 4], [x.firstChild, 4, x.firstChild, 5], [x.firstChild, 0, x.firstChild, 6]`, "630,1720 630,1760 610,1800 620,1780"},
+		{"wrapped lines", "width: 80px", `<div>ab cd ef</div><div>gh</div>`, `[f.firstChild, 0, f.firstChild, 2], [f.firstChild, 0, f.firstChild, 3], [f.firstChild, 3, f.firstChild, 8], [t, 0, t, 1], [f.firstChild, 6, l.firstChild, 1]`, "620,1720 630,1720 630,1780 630,1760 630,1820"},
+		{"right-to-left block", "direction: rtl", `ab<br>cd`, `[t, 0, t, 2], [t, 1, t, 2]`, "820,1720 800,1720"},
+		{"centered lines", "text-align: center", `ab<br>cd`, `[t, 0, t, 2], [t, 1, t, 2]`, "735,1720 755,1720"},
+		{"vertical-rl", "writing-mode: vertical-rl; height: 300px", `<div>ab</div><div>cd</div>`, `[t, 0, t, 1], [t, 0, t, 2]`, "830,1720 810,1730"},
+		{"sideways-lr", "writing-mode: sideways-lr; height: 300px", `<div>ab</div><div>cd</div>`, `[t, 0, t, 1], [t, 0, t, 2]`, "620,1980 640,1970"},
+		{"lines of an inline-block", "", `ab<span id="x" style="display: inline-block; width: 160px; height: 100px">x<br>yy</span>cd`, `[t, 1, t, 2], [x, 0, x, 2]`, "660,1740 660,1720"},
+		{"two columns", "columns: 2; column-gap: 0; column-fill: auto; height: 40px; width: 300px", `ab<br>cd`, `[t, 0, t, 1], [t, 0, t, 3], [t, 2, t, 3]`, "620,1720 630,1720 620,1720"},
+		{"text overflow", "overflow: hidden; text-overflow: ellipsis; white-space: nowrap; width: 100px", `abcdefghi`, `[f, 0, f, 9], [f, 3, f, 9]`, "640,1720 670,1720"},
+		{"partly hidden lines", "overflow: hidden; height: 60px", `ab<br>cd<br>ef<br>gh`, `[t, 0, t, 7], [t, 4, t, 7]`, "630,1730 0,0"},
+		{"cells of a table", "", `<table cellpadding="0" cellspacing="0"><tr><td>ab<td>cd<tr><td>e<td>f</table>`, `[t, 0, t, 1]`, "650,1740"},
+		{"text and a cell in a table", "", `<div style="display: table"><span>ab</span><b style="display: table-cell">cd</b>ef</div>`, `[f, 0, f, 3]`, "660,1720"},
+		{"absolutely positioned block", "", `<div id="x" style="position: absolute; top: 900px; left: 40px">xy</div>ab`, `[x.firstChild, 0, x.firstChild, 2], [t, 0, t, 1], [t, 1, t, 2], [t, 0, t, 2]`, "0,620 0,620 620,1720 40,1170"},
+		{"hidden block", "", `<div style="position: absolute; top: 900px; visibility: hidden">xy</div>ab`, `[t, 0, t, 2]`, "620,1720"},
+		{"out of the editable", "", `ab<br>cd</div><p id="x" style="margin: 0 0 0 1500px; font: 20px/40px Ahem">xyz</p><div>`, `[f, 0, x.firstChild, 2], [f, 1, x.firstChild, 0]`, "870,1760 630,1740"},
+		{"shadow tree", "", `<div id="x"></div>ab`, `(x.attachShadow({mode: "open"}).innerHTML = '<p style="margin: 0 0 0 60px">xyz</p>', [t, 0, t, 2])`, "670,1740"},
+		{"image", "", `ab<img src="` + onePixelImage + `" style="width: 60px; height: 10px; vertical-align: top">cd`, `[t, 0, t, 2], [t, 1, t, 2]`, "650,1720 670,1720"},
+		{"image that is a block", "", `ab<img src="` + onePixelImage + `" style="display: block; width: 60px; height: 100px">cd`, `[t, 1, t, 2], [t, 0, t, 3]`, "630,1790 630,1790"},
+		{"hidden image", "", `ab<img src="` + onePixelImage + `" style="visibility: hidden; width: 60px; height: 100px">cd`, `[t, 0, t, 2], [t, 0, t, 3]`, "620,1757 670,1757"},
+		{"canvas", "", `ab<canvas style="width: 60px; height: 100px"></canvas>cd`, `[t, 1, t, 2], [t, 0, t, 3]`, "0,0 670,1757"},
+		{"pseudo-element", "", `<style>#x::before { content: "qq" }</style><span id="x">ab</span>cd`, `[t, 1, t, 2], [x.firstChild, 0, x.firstChild, 1], [t, 1, t, 3]`, "660,1720 650,1720 680,1720"},
+		{"first letter", "", `<style>#target::first-letter { color: red }</style>abc`, `[l, 0, l, 1], [l, 0, l, 3], [l, 1, l, 2], [t, 1, t, 2]`, "610,1720 630,1720 630,1720 630,1720"},
+		{"part of a text in both directions", "direction: rtl", `ab!! cd!`, `[f, 0, f, 1], [f, 2, f, 4], [f, 1, f, 6]`, "720,1720 770,1720 780,1720"},
+		{"part of a right-to-left text", "", `<bdo dir="rtl" style="word-spacing: 60px">a bc</bdo>`, `[f.firstChild, 0, f.firstChild, 1], [f.firstChild, 1, f.firstChild, 3]`, "730,1720 670,1720"},
+	})
+}
+
+// Where an inline element without content is: its place in the line, in the
+// height of its own font (LayoutInline::AbsoluteBoundingBoxRectHandlingEmptyInline
+// and AnchorPhysicalLocation, core/layout/layout_inline.cc:544 and :521 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). All values are Chrome 159's.
+func TestScrollIntoViewEmptyInline(t *testing.T) {
+	runRevealCases(t, []revealCase{
+		{"at the end", "", `ab<span id="x"></span>`, `x`, "641,1711"},
+		{"at the end, focused", "", `ab<span id="x" tabindex="1"></span>`, `x`, "641,1711"},
+		{"between texts, focused", "", `ab<span id="x" tabindex="1"></span>cd`, `x`, "641,1711"},
+		{"with padding", "", `ab<span id="x" style="padding: 3px"></span>cd`, `x`, "643,1720"},
+		{"with padding, at the end", "", `ab<span id="x" style="padding: 3px"></span>`, `x`, "643,1720"},
+		{"with padding, alone", "", `<span id="x" style="padding: 3px"></span>`, `x`, "603,1720"},
+		{"alone", "", `<span id="x"></span>`, `x`, "601,1711"},
+		{"around one with padding", "", `ab<span id="x"><b style="padding: 3px"></b></span>cd`, `x`, "643,1720"},
+		{"with a border", "", `ab<span id="x" style="border: 3px solid"></span>cd`, `x`, "643,1720"},
+		{"with margins", "", `ab<span id="x" style="margin: 9px"></span>cd`, `x`, "650,1711"},
+		{"with a background", "", `ab<span id="x" style="background: red"></span>cd`, `x`, "641,1711"},
+		{"relatively positioned", "", `ab<b style="position: relative; left: 9px"><span id="x"></span></b>cd`, `x`, "650,1711"},
+		{"in another font", "", `ab<span id="x" style="font-size: 10px"></span>cd`, `x`, "641,1719"},
+		{"before a line break", "", `ab<span id="x"></span><br>cd`, `x`, "641,1711"},
+		{"after a line break", "", `ab<br><span id="x"></span>`, `x`, "601,1751"},
+		{"before a wrapped word", "width: 50px", `ab <span id="x"></span>cd`, `x`, "641,1711"},
+		{"before an image", "", `ab<span id="x"></span><img src="` + onePixelImage + `" style="width: 60px; height: 100px">`, `x`, "641,1785"},
+		{"after an image", "", `<img src="` + onePixelImage + `" style="width: 60px; height: 100px"><span id="x"></span>`, `x`, "661,1785"},
+		{"before a float", "", `ab<span id="x"></span><i style="float: right">x</i>cd`, `x`, "641,1711"},
+		{"before an absolutely positioned box", "", `ab<span id="x"></span><i style="position: absolute; top: 0">x</i>cd`, `x`, "641,1711"},
+		{"before a block", "", `ab<span id="x"></span><div>cd</div>`, `x`, "641,1711"},
+		{"right-to-left text", "direction: rtl", `ab<span id="x"></span>`, `x`, "811,1711"},
+		{"vertical-rl", "writing-mode: vertical-rl; height: 300px", `ab<span id="x"></span>`, `x`, "821,1741"},
+	})
 }
