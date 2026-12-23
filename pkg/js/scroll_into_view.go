@@ -249,11 +249,15 @@ func scrollIntoView(boxes map[*html.Node]*layout.Box, scroller *layout.Box, rect
 	}
 	left, top := max(rect.X(), scrollport.X()), max(rect.Y(), scrollport.Y())
 	right, bottom := min(rect.Right(), scrollport.Right()), min(rect.Bottom(), scrollport.Bottom())
-	if (right <= left || bottom <= top) && !scrollport.IsEmpty() {
+	if right <= left || bottom <= top {
+		if scrollport.IsEmpty() {
+			// PhysicalRect::Intersect (core/layout/geometry/physical_rect.cc:116).
+			return geometry.NewRectF(scroller.X, scroller.Y, 0, 0)
+		}
 		// Clipped away entirely: the outer scrollers show where it is.
 		return rect
 	}
-	return geometry.NewRectF(left, top, max(right-left, 0), max(bottom-top, 0))
+	return geometry.NewRectF(left, top, right-left, bottom-top)
 }
 
 // scrollportOf returns the rect scroller's contents are visible in, its
@@ -373,9 +377,18 @@ func scrollTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTa
 		target.rect = borderBoxRect(container)
 		return target, true
 	}
-	target.rect = outlineRect(fragments, node)
-	if target.rect.IsEmpty() {
-		target.rect.Origin.X, target.rect.Origin.Y = anchorPhysicalLocation(boxes, fragments, object)
+	l := newCaretLocator(boxes, node)
+	switch {
+	case isBreak(node):
+		target.rect = l.lineBreakRect(node)
+	case isInlineObject(object):
+		target.rect = l.inlineBoundingBox(fragments, node)
+	default:
+		target.rect = l.outlineRect(fragments, node)
+	}
+	if target.rect == (geometry.RectF{}) {
+		dx, dy := layout.ScrolledContentOffset(container.ScrollOffset)
+		target.rect.Origin.X, target.rect.Origin.Y = container.X-dx, container.Y-dy
 	}
 	return target, true
 }
@@ -420,11 +433,11 @@ func findLayoutObject(parent *layout.LayoutInputNode, node *html.Node) *layout.L
 // outlineRect is the union of the rects node, a descendant of the node of
 // containers with no box of its own, has in them: its fragments, and the text
 // and boxes in it. Mirrors the union of LayoutInline's
-// OutlineRects(kIncludeBlockInkOverflow)
-// (LayoutInline::AbsoluteBoundingBoxRectHandlingEmptyInline,
-// core/layout/layout_inline.cc:544-555), which leaves out-of-flow boxes, and
-// what a box that clips its overflow holds, out.
-func outlineRect(containers []*layout.Box, node *html.Node) geometry.RectF {
+// OutlineRects(kIncludeBlockInkOverflow), which leaves out-of-flow boxes, and
+// what a box that clips its overflow holds, out. That of an inline without
+// content is not in it: louis14 only makes a box for one with edges
+// (emptyInlineRect).
+func (l *caretLocator) outlineRect(containers []*layout.Box, node *html.Node) geometry.RectF {
 	var rect geometry.RectF
 	var walk func(parent *layout.Box, inside bool)
 	walk = func(parent *layout.Box, inside bool) {
@@ -433,10 +446,7 @@ func outlineRect(containers []*layout.Box, node *html.Node) geometry.RectF {
 				continue
 			}
 			childInside := inside || isLayoutDescendant(child.Node, node)
-			if childInside && !inside && child.LayoutNode != nil && child.Style.IsFloating() {
-				continue // a float is not among the inline's items
-			}
-			if childInside && child.Node != nil {
+			if childInside && child.Node != nil && !l.isEmptyInlineBox(child) {
 				rect = rect.Union(borderBoxRect(child))
 			}
 			if !childInside || !child.HasNonVisibleOverflow() {
@@ -461,32 +471,38 @@ func isLayoutDescendant(n, ancestor *html.Node) bool {
 	return false
 }
 
-// anchorPhysicalLocation is where object, an inline with no rects, is, in
-// page coordinates: where the layout object after it is; with none after it,
-// where the inline it ends is, else at the start of the block it is in.
-// Mirrors LayoutInline::AnchorPhysicalLocation
-// (core/layout/layout_inline.cc:521-542). A <br> has no box in louis14, so an
-// inline before one is taken to be at the start of the block.
-func anchorPhysicalLocation(boxes map[*html.Node]*layout.Box, containers []*layout.Box, object *layout.LayoutInputNode) (x, y float64) {
-	if texts := textBoxesOf(containers, object.DOMNode); len(texts) > 0 {
-		return texts[0].X, texts[0].Y
+// inlineBoundingBox is the rect of node, an inline whose container has the
+// fragments containers, or a point for one with nothing to see: that of its
+// first item. Mirrors LayoutInline::AbsoluteBoundingBoxRectHandlingEmptyInline
+// and AnchorPhysicalLocation (core/layout/layout_inline.cc:544-555, :521-542).
+func (l *caretLocator) inlineBoundingBox(containers []*layout.Box, node *html.Node) geometry.RectF {
+	rect := l.outlineRect(containers, node)
+	inline := l.inline(node)
+	context := inline.context
+	if context == nil {
+		return rect
 	}
-	parent := object.Parent()
-	if next := nextLayoutObject(object); next != nil {
-		switch box := boxes[next.DOMNode]; {
-		case next.IsText():
-			if texts := textBoxesOf(containers, next.DOMNode); len(texts) > 0 {
-				return texts[0].X, texts[0].Y
-			}
-		case isInlineObject(next):
-			return anchorPhysicalLocation(boxes, containers, next)
-		case box != nil:
-			return box.X, box.Y
+	for i := inline.openTag; i < inline.closeTag; i++ {
+		if tag := context.tags[i]; tag.isOpen && l.inline(tag.object.DOMNode).isEmptyInline() {
+			rect = rect.Union(l.emptyInlineRect(context, tag.object.DOMNode))
 		}
-	} else if isInlineObject(parent) {
-		return anchorPhysicalLocation(boxes, containers, parent)
 	}
-	return containingBlockOrigin(containers[0], parent)
+	if !rect.IsEmpty() {
+		return rect
+	}
+	if inline.isEmptyInline() {
+		rect = l.emptyInlineRect(context, node)
+	} else if leaf := context.leaves[context.tags[inline.openTag].leaf]; leaf.box != nil {
+		rect = borderBoxRect(leaf.box)
+	} else if leaf.kind == inlineBreak && leaf.line != nil {
+		rect = l.breakRect(context, leaf)
+	}
+	return geometry.NewRectF(rect.X(), rect.Y(), 0, 0)
+}
+
+// isEmptyInlineBox reports whether box is that of an inline without content.
+func (l *caretLocator) isEmptyInlineBox(box *layout.Box) bool {
+	return len(l.inlineBoxes[box.Node]) > 0 && l.inline(box.Node).isEmptyInline()
 }
 
 // isInlineObject reports whether object is a LayoutInline.
@@ -494,49 +510,21 @@ func isInlineObject(object *layout.LayoutInputNode) bool {
 	return object != nil && !object.IsAnonymous() && !object.IsText() && layout.IsLayoutInline(object.Style(), object.DOMNode)
 }
 
-// nextLayoutObject is the layout object after object, text included
-// (LayoutObject::NextSibling), or nil.
-func nextLayoutObject(object *layout.LayoutInputNode) *layout.LayoutInputNode {
+// hasNextSibling reports whether a layout object, text included, follows object
+// in its parent (LayoutObject::NextSibling).
+func (l *caretLocator) hasNextSibling(object *layout.LayoutInputNode) bool {
 	if object.Parent() == nil {
-		return nil
+		return false
 	}
-	siblings := object.Parent().Children()
-	if i := slices.Index(siblings, object) + 1; i < len(siblings) {
-		return siblings[i]
-	}
-	return nil
-}
-
-// containingBlockOrigin is the scrolled origin of the block container that
-// object, or the nearest block around it, makes: container's box, or that of
-// an anonymous block in it. An anonymous block's box does not name its layout
-// object, so it is found by its place among container's.
-func containingBlockOrigin(container *layout.Box, object *layout.LayoutInputNode) (x, y float64) {
-	for isInlineObject(object) {
-		object = object.Parent()
-	}
-	if object != nil && object.IsAnonymous() && object.Parent() == container.LayoutNode {
-		index := 0
-		for _, sibling := range container.LayoutNode.Children() {
-			if sibling == object {
-				break
-			}
-			if sibling.IsAnonymous() {
-				index++
-			}
+	for _, sibling := range slices.Backward(object.Parent().Children()) {
+		if sibling == object {
+			return false
 		}
-		for _, child := range container.Children {
-			if child.Node != nil || child.LayoutNode != nil || child.IsLineBox {
-				continue
-			}
-			if index == 0 {
-				return child.X, child.Y
-			}
-			index--
+		if !sibling.IsText() || l.objects[sibling.DOMNode] != nil {
+			return true
 		}
 	}
-	dx, dy := layout.ScrolledContentOffset(container.ScrollOffset)
-	return container.X - dx, container.Y - dy
+	return false
 }
 
 // scrollIntoView is Element.scrollIntoView (Element::scrollIntoViewWithOptions
@@ -607,7 +595,7 @@ func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
 	}
 	// FrameSelection::RevealSelection with its default alignment
 	// (core/editing/frame_selection.cc:1441-1478, frame_selection.h:317-319).
-	if box, rect, ok := selectionRectToScroll(boxes, target, element, ctx.doc.Selection); ok {
+	if box, rect, ok := ctx.selectionRectToScroll(boxes, target, element); ok {
 		scrollRectToVisible(boxes, box, rect, params)
 	}
 }
@@ -627,21 +615,21 @@ func (ctx *domContext) isLayoutEmbeddedContent(element *html.Node) bool {
 	return element.HasHTMLTagName("iframe") || element.HasHTMLTagName("embed")
 }
 
-// selectionRectToScroll is the rect to reveal of selection in element, editable
+// selectionRectToScroll is the rect to reveal of the selection in element, editable
 // content or a text control whose scroll target is target, and the box to
 // scroll from; false when nothing shows of it. A caret is the one at the
-// selection's start or, when the selection is outside element, at element's.
+// selection's place or, when the selection is outside element, at element's.
 // Mirrors FrameSelection::ComputeRectToScroll and RevealSelection
 // (core/editing/frame_selection.cc:1426-1478).
 //
 // The caret pkg/render paints has a simpler stand-in, canonicalCaretPosition.
-func selectionRectToScroll(boxes map[*html.Node]*layout.Box, target scrollTarget, element *html.Node, selection *html.Range) (*layout.Box, geometry.RectF, bool) {
+func (ctx *domContext) selectionRectToScroll(boxes map[*html.Node]*layout.Box, target scrollTarget, element *html.Node) (*layout.Box, geometry.RectF, bool) {
 	if element.TagName == "input" {
 		l := &caretLocator{view: boxes[documentElement(element.NodeDocument())].LayoutNode.LayoutView()}
 		return target.box, enclosingRect(l.innerEditorCaretRect(target.box)), true
 	}
 	l := newCaretLocator(boxes, element)
-	start, end := l.visibleSelection(selection)
+	start, end := l.visibleSelection(ctx.doc.Selection)
 	if start.isNull() || l.rootEditableElementOf(start) != element {
 		// Stands in for the selection that Element::UpdateSelectionOnFocus sets
 		// (core/dom/element.cc:9020-9034); louis14's focus() leaves it as it is.
@@ -652,10 +640,10 @@ func selectionRectToScroll(boxes map[*html.Node]*layout.Box, target scrollTarget
 		return nil, geometry.RectF{}, false
 	}
 	var rect geometry.RectF
-	if l.isEquivalent(l.mostBackwardCaretPosition(start, false), l.mostBackwardCaretPosition(end, false)) {
+	if l.isEquivalent(start, end) {
 		rect = enclosingRect(l.localCaretRectOfPosition(start)) // AbsoluteCaretBounds
 	} else {
-		rect = selectionBounds(target.fragments, selection)
+		rect = l.absoluteSelectionBounds(ctx.doc.Selection, ctx.isLayoutEmbeddedContent)
 	}
 	return enclosingBox(boxes, start.anchor), rect, !rect.IsEmpty()
 }
@@ -667,11 +655,12 @@ func enclosingRect(rect geometry.RectF) geometry.RectF {
 }
 
 // visibleSelection returns the canonical positions at the ends of selection,
-// null when nothing shows of it or it is in another tree. Mirrors
+// null when nothing shows of it or it is in another tree, and the same one for
+// a caret. Mirrors
 // ComputeVisibleSelection (core/editing/visible_selection.cc:67) and
 // SelectionAdjuster::AdjustSelectionType (core/editing/selection_adjuster.cc:
-// 849). That a selection does not go out of editable content is in
-// selectionBounds, which only looks in the element.
+// 849), but for not taking a selection that goes out of editable content back
+// into it: absoluteSelectionBounds has the document's selection in any case.
 func (l *caretLocator) visibleSelection(selection *html.Range) (start, end position) {
 	if selection == nil || selection.TextControl != l.control {
 		return position{}, position{}
@@ -687,7 +676,23 @@ func (l *caretLocator) visibleSelection(selection *html.Range) (start, end posit
 	if end.isNull() {
 		end = start
 	}
-	return start, end
+	if start.isNull() {
+		return start, start
+	}
+	backwardEnd := l.mostBackwardCaretPosition(end, false)
+	if l.isEquivalent(l.mostBackwardCaretPosition(start, false), backwardEnd) {
+		return start, start
+	}
+	// The smallest range with the same content, but for an end that goes into
+	// or out of editable content.
+	forwardStart := l.mostForwardCaretPosition(start, false)
+	if l.isEditable(backwardEnd.anchor) && l.canonicalPosition(forwardStart).isNull() {
+		forwardStart = start
+	}
+	if l.isEditable(forwardStart.anchor) && l.canonicalPosition(backwardEnd).isNull() {
+		backwardEnd = end
+	}
+	return forwardStart, backwardEnd
 }
 
 // boundaryPosition is the position at an end of a html.Range.
@@ -721,6 +726,9 @@ type caretLocator struct {
 	// core/html/forms/text_control_element.cc:1045).
 	placeholder     *html.Node
 	controlChildren []*html.Node // and placeholder
+	// firstLetterTexts has the text node that a text of the layout tree is a
+	// part of, for the parts that a ::first-letter splits one into.
+	firstLetterTexts map[*html.Node]*html.Node
 
 	objects     map[*html.Node]*layout.LayoutInputNode
 	fragments   map[*layout.LayoutInputNode][]*layout.Box
@@ -747,6 +755,8 @@ func newCaretLocator(boxes map[*html.Node]*layout.Box, element *html.Node) *care
 		contexts:    map[*layout.LayoutInputNode][]*inlineContext{},
 		indexes:     map[*html.Node]int{},
 		rendered:    map[*html.Node]bool{},
+
+		firstLetterTexts: map[*html.Node]*html.Node{},
 	}
 	rootBox := boxes[l.root]
 	l.view = rootBox.LayoutNode.LayoutView()
@@ -781,12 +791,15 @@ func newCaretLocator(boxes map[*html.Node]*layout.Box, element *html.Node) *care
 // addObjects adds the layout objects in parent to l.objects. previous is the
 // one in flow before them; the one before what follows parent's is returned.
 func (l *caretLocator) addObjects(parent, previous *layout.LayoutInputNode) *layout.LayoutInputNode {
-	for _, object := range parent.Children() {
+	for i, object := range parent.Children() {
 		if object.IsAnonymous() {
 			previous = l.addObjects(object, previous)
 			continue
 		}
 		node := object.DOMNode
+		if isFirstLetter(node) {
+			l.addFirstLetter(parent.Children(), i)
+		}
 		if node != nil && node.Type == html.TextNode && !textLayoutObjectIsNeeded(object, previous) {
 			continue
 		}
@@ -800,6 +813,45 @@ func (l *caretLocator) addObjects(parent, previous *layout.LayoutInputNode) *lay
 	}
 	return previous
 }
+
+// addFirstLetter adds the text node that the ::first-letter with an index in
+// siblings is of. Layout splits it into up to three text nodes that are not in
+// the document: the white space before the letter, the letter, and the rest
+// (wrapFirstLetterInChildren). Blink has text fragments with their place in the
+// node there (LayoutTextFragment, core/layout/layout_text_fragment.h:40).
+func (l *caretLocator) addFirstLetter(siblings []*layout.LayoutInputNode, i int) {
+	parent := siblings[i].DOMNode.Parent
+	parts := slices.Clone(siblings[i].Children())
+	isPart := func(object *layout.LayoutInputNode) bool {
+		return object.IsText() && object.DOMNode != nil && object.DOMNode.Parent == parent && !slices.Contains(parent.Children, object.DOMNode)
+	}
+	if i > 0 && isPart(siblings[i-1]) {
+		parts = slices.Insert(parts, 0, siblings[i-1])
+	}
+	if i+1 < len(siblings) && isPart(siblings[i+1]) {
+		parts = append(parts, siblings[i+1])
+	}
+	var text, rawText string
+	for _, part := range parts {
+		text += part.DOMNode.Text
+		rawText += part.DOMNode.RawText
+	}
+	whole := slices.IndexFunc(parent.Children, func(n *html.Node) bool {
+		return n.Type == html.TextNode && (n.Text == text || rawText != "" && n.RawText == rawText)
+	})
+	if whole < 0 {
+		return
+	}
+	node := parent.Children[whole]
+	for _, part := range parts {
+		l.firstLetterTexts[part.DOMNode] = node
+		l.objects[node] = part
+		l.texts[node] = append(l.texts[node], l.texts[part.DOMNode]...)
+	}
+}
+
+// isFirstLetter reports whether n, which may be nil, is a ::first-letter.
+func isFirstLetter(n *html.Node) bool { return n != nil && n.TagName == "::first-letter" }
 
 // textLayoutObjectIsNeeded reports whether Blink makes a layout object for the
 // text that object is for, after previous; louis14 also makes one for white
@@ -915,11 +967,11 @@ func (l *caretLocator) isUserSelectContain(n *html.Node) bool {
 	return n != l.control && (html.IsTextControl(n) || n.HasHTMLTagName("select"))
 }
 
-// isDisplayInsideTable mirrors IsDisplayInsideTable
+// isDisplayInsideTable reports whether n is a <table> that has a layout object,
+// whatever its display is. Mirrors IsDisplayInsideTable
 // (core/editing/editing_utilities.cc:1260).
 func (l *caretLocator) isDisplayInsideTable(n *html.Node) bool {
-	object := l.objects[n]
-	return object != nil && n.Type == html.ElementNode && !isBreak(n) && object.IsTable()
+	return l.objects[n] != nil && n.HasHTMLTagName("table")
 }
 
 // isAtomicInline reports whether n's layout object is an atomic inline: one
@@ -927,6 +979,11 @@ func (l *caretLocator) isDisplayInsideTable(n *html.Node) bool {
 func (l *caretLocator) isAtomicInline(n *html.Node) bool {
 	object := l.objects[n]
 	return object != nil && n != l.control && !isText(n) && isAtomicInlineObject(object) && len(l.fragments[object]) > 0
+}
+
+// isFloating reports whether object, not a text's, is a float.
+func isFloating(object *layout.LayoutInputNode) bool {
+	return object.Style().IsFloating() && !object.Style().HasOutOfFlowPosition()
 }
 
 // isAtomicInlineObject reports whether object, not a text's, is an atomic
@@ -1343,6 +1400,9 @@ func (l *caretLocator) hasRenderedDescendants(n *html.Node) bool {
 		if isPseudoElement(node) {
 			return false
 		}
+		if whole := l.firstLetterTexts[node]; whole != nil && l.objects[whole] == object {
+			node = whole // object is what follows the letter
+		}
 		if node != nil && !object.IsAnonymous() {
 			switch {
 			case isText(node):
@@ -1579,13 +1639,13 @@ func (l *caretLocator) isCandidate(p position) bool {
 	case node == nil || !l.isVisible(node):
 		return false
 	case isBreak(node):
-		return p.anchorType != afterAnchor && l.computeEditingOffset(p) == 0
+		return p.anchorType != afterAnchor && l.computeEditingOffset(p) == 0 && l.objects[l.parent(node)] != nil
 	case node.Type == html.TextNode:
 		return l.containsCaretOffset(node, p.offset)
 	case node.IsSVGElement():
 		return false
 	case l.isDisplayInsideTable(node) || l.ignoresContent(node):
-		return l.atFirstEditingPosition(p) || l.atLastEditingPosition(p)
+		return (l.atFirstEditingPosition(p) || l.atLastEditingPosition(p)) && l.objects[l.parent(node)] != nil
 	case node == l.root || node.Type != html.ElementNode:
 		return false
 	case !l.isLayoutBlock(node):
@@ -1735,10 +1795,24 @@ type inlineItem struct {
 	kind       inlineItemKind
 	start, end int           // in the text content
 	text       mappedTextBox // of an inlineText, its offsets in the text content
-	box        *layout.Box   // nil for an inlineBreak
+	box        *layout.Box   // nil for an inlineBreak or an inlineBoundary
 	line       *layout.Box
+	object     *layout.LayoutInputNode
+	generated  bool // in a pseudo-element, which has no position
 	// level is its bidi level, and paragraphLevel that of its line.
 	level, paragraphLevel int
+}
+
+// inlineLine is a line of an inlineContext.
+type inlineLine struct {
+	leaves []int // the indexes of those in it
+	// last is that of the last of them, or -1 if a float or an inline without
+	// content is there.
+	last int
+	// isTruncated is whether text-overflow hides the end of the line, and so the
+	// line break there. Mirrors LineTruncator::EllipsizeChild
+	// (core/layout/inline/line_truncator.cc:526).
+	isTruncated bool
 }
 
 func (i inlineItem) isLTR() bool {
@@ -1753,17 +1827,37 @@ func (i inlineItem) isLineLTR() bool {
 // anonymous blocks in it, in order. Stands in for InlineItemsData and
 // OffsetMapping (core/layout/inline/offset_mapping.h:118).
 type inlineContext struct {
-	style *css.Style // of the container
+	view      *layout.LayoutView
+	container *layout.LayoutInputNode
+	style     *css.Style // of the container
 	// content is the text content: collapsed white space left out, "\n" for a
 	// line break, and U+FFFC for a box.
 	content []byte
-	items   []inlineItem
+	// leaves has all the items, and items those that are not generated.
+	leaves, items []inlineItem
+	tags          []inlineTag
+	// bidi is content with the text of the generated items and the control
+	// characters for the direction of the inlines: what the levels are of.
+	// bidiIndexes has the place in it of each byte of content.
+	bidi                       []rune
+	bidiIndexes                []int
+	bidiLevels, paragraphLevel []int // of each character of bidi
 	// visual has the indexes of items, those of each line in visual order.
 	visual               []int
 	hasFloatsOrOutOfFlow bool
+	lines                map[*layout.Box]*inlineLine // what lineOf returns, nil before
 	// isWholeBlock is whether the container has no blocks in it
 	// (LayoutObject::ChildrenInline).
 	isWholeBlock bool
+}
+
+// inlineTag is the start or the end of an inline in an inlineContext, or a
+// float. Stands in for the InlineItems kOpenTag, kCloseTag and kFloating.
+type inlineTag struct {
+	object *layout.LayoutInputNode
+	isOpen bool
+	leaf   int // the first of the leaves after it
+	bidi   int // where in inlineContext.bidi
 }
 
 // inlineNode is a node in an inlineContext. offsets has the place in the text
@@ -1773,6 +1867,15 @@ type inlineContext struct {
 type inlineNode struct {
 	context *inlineContext
 	offsets []int
+	// first and end are where its leaves are in context.leaves, and openTag and
+	// closeTag where an inline's start and end are in context.tags.
+	first, end        int
+	openTag, closeTag int
+}
+
+// isEmptyInline reports whether n is an inline without an item in it.
+func (n inlineNode) isEmptyInline() bool {
+	return n.openTag < n.closeTag && n.context.tags[n.openTag].leaf == n.context.tags[n.closeTag].leaf
 }
 
 // inline returns n in the inline content it is in. Its context is nil when it
@@ -1800,7 +1903,7 @@ func (l *caretLocator) contextsOf(container *layout.LayoutInputNode) []*inlineCo
 	if contexts, ok := l.contexts[container]; ok {
 		return contexts
 	}
-	builder := inlineContextBuilder{l: l, style: container.Style(), inlines: map[*html.Node]int{}}
+	builder := inlineContextBuilder{l: l, container: container, inlines: map[*html.Node]bool{}}
 	var findLines func(parent *layout.Box)
 	findLines = func(parent *layout.Box) {
 		for _, child := range parent.Children {
@@ -1817,25 +1920,27 @@ func (l *caretLocator) contextsOf(container *layout.LayoutInputNode) []*inlineCo
 	}
 
 	hasBlocks := false
-	for _, child := range container.Children() {
-		switch node := child.DOMNode; {
-		case child.IsAnonymous() && !child.IsBlockInInline():
-			hasBlocks = true
-			builder.finish()
-			for _, grandchild := range child.Children() {
-				builder.collect(grandchild, false)
+	var collectChildren func(parent *layout.LayoutInputNode)
+	collectChildren = func(parent *layout.LayoutInputNode) {
+		for _, child := range parent.Children() {
+			switch node := child.DOMNode; {
+			case child.IsAnonymous() && !child.IsBlockInInline(): // a block, or a part of a table
+				hasBlocks = true
+				builder.finish()
+				collectChildren(child)
+				builder.finish()
+			case node == nil || isText(node) || isInlineObject(child) || child.IsBlockInInline() ||
+				child.IsFloatingOrOutOfFlowPositioned() || l.isAtomicInline(node):
+				builder.collect(child, false)
+			default: // a block
+				hasBlocks = true
+				builder.finish()
 			}
-			builder.finish()
-		case node == nil || isText(node) || isInlineObject(child) || child.IsBlockInInline() ||
-			child.IsFloatingOrOutOfFlowPositioned() || l.isAtomicInline(node):
-			builder.collect(child, false)
-		default: // a block
-			hasBlocks = true
-			builder.finish()
 		}
 	}
+	collectChildren(container)
 	if l.placeholder != nil && container == l.objects[l.control] {
-		builder.leaves = append(builder.leaves, inlineLeaf{node: l.placeholder, kind: inlineBreak})
+		builder.leaves = append(builder.leaves, inlineLeaf{node: l.placeholder, object: container, kind: inlineBreak})
 	}
 	builder.finish()
 	for _, context := range builder.contexts {
@@ -1848,11 +1953,11 @@ func (l *caretLocator) contextsOf(container *layout.LayoutInputNode) []*inlineCo
 // inlineLeaf is a node of a block container's inline content, before it is
 // known what of it shows.
 type inlineLeaf struct {
-	node *html.Node
-	kind inlineItemKind
+	node   *html.Node
+	object *layout.LayoutInputNode
+	kind   inlineItemKind
 	// generated is whether it is in a pseudo-element, which has no position.
 	generated bool
-	style     *css.Style
 	// text and offsets are what laidOutText returns for a text node. collapsed
 	// says of each byte of text whether it is collapsed.
 	text      string
@@ -1863,23 +1968,41 @@ type inlineLeaf struct {
 // inlineContextBuilder makes the inlineContexts of a block container from its
 // layout objects and its line boxes, both of which it takes in order.
 type inlineContextBuilder struct {
-	l        *caretLocator
-	style    *css.Style
-	lines    []*layout.Box
-	leaves   []inlineLeaf
-	outOf    []*html.Node       // the floats and out-of-flow boxes among them
-	inlines  map[*html.Node]int // the inlines around and among them, with how many of leaves are before each
-	contexts []*inlineContext
+	l         *caretLocator
+	container *layout.LayoutInputNode
+	lines     []*layout.Box
+	leaves    []inlineLeaf
+	outOf     []*html.Node        // the floats and out-of-flow boxes among them
+	inlines   map[*html.Node]bool // those among them
+	tags      []inlineTag         // the inlines' starts and ends, as yet only with the leaf after each
+	// bidiContexts are the control characters at the start and the end of the
+	// inlines that the leaf reached is in, and of the block
+	// (InlineItemsBuilder::bidi_context_).
+	bidiContexts []bidiContext
+	contexts     []*inlineContext
 
 	line     int  // the line reached
 	lineUsed bool // whether something is known to be in it
 }
 
+// bidiContext is what InlineBidiControls returns.
+type bidiContext struct{ enter, exit []rune }
+
 // collect adds object and what is in it to the leaves.
 func (b *inlineContextBuilder) collect(object *layout.LayoutInputNode, generated bool) {
 	node := object.DOMNode
+	if isFirstLetter(node) && len(object.Children()) > 0 && b.l.firstLetterTexts[object.Children()[0].DOMNode] != nil {
+		b.collect(object.Children()[0], generated)
+		return
+	}
+	if whole := b.l.firstLetterTexts[node]; whole != nil {
+		if n := len(b.leaves); n > 0 && b.leaves[n-1].node == whole {
+			return // its boxes are among those of the part before
+		}
+		node = whole
+	}
 	generated = generated || isPseudoElement(node)
-	leaf := inlineLeaf{node: node, generated: generated, style: object.Style()}
+	leaf := inlineLeaf{node: node, object: object, generated: generated}
 	switch {
 	case object.IsMarkerNode() || object.IsText() && !generated && b.l.objects[node] == nil:
 		return
@@ -1887,7 +2010,7 @@ func (b *inlineContextBuilder) collect(object *layout.LayoutInputNode, generated
 		leaf.kind = inlineBoundary
 	case object.IsText():
 		leaf.kind = inlineText
-		leaf.text, leaf.offsets = laidOutText(node, leaf.style)
+		leaf.text, leaf.offsets = laidOutText(node, leaf.object.Style())
 		leaf.collapsed = make([]bool, len(leaf.text))
 	case node == nil:
 		return
@@ -1895,12 +2018,17 @@ func (b *inlineContextBuilder) collect(object *layout.LayoutInputNode, generated
 		leaf.kind = inlineBreak
 	case object.IsFloatingOrOutOfFlowPositioned():
 		b.outOf = append(b.outOf, node)
+		if isFloating(object) {
+			b.tags = append(b.tags, inlineTag{object: object, leaf: len(b.leaves)})
+		}
 		return
 	case isInlineObject(object):
-		b.inlines[node] = len(b.leaves)
+		b.inlines[node] = true
+		b.tags = append(b.tags, inlineTag{object: object, isOpen: true, leaf: len(b.leaves)})
 		for _, child := range object.Children() {
 			b.collect(child, generated)
 		}
+		b.tags = append(b.tags, inlineTag{object: object, leaf: len(b.leaves)})
 		return
 	default:
 		leaf.kind = inlineAtomic
@@ -1910,17 +2038,18 @@ func (b *inlineContextBuilder) collect(object *layout.LayoutInputNode, generated
 
 // finish makes an inlineContext of the leaves collected.
 func (b *inlineContextBuilder) finish() {
-	if len(b.leaves)+len(b.outOf)+len(b.inlines) == 0 {
+	if len(b.leaves)+len(b.outOf)+len(b.tags) == 0 {
 		return
 	}
 	b.collapseWhiteSpace()
-	context := &inlineContext{style: b.style, hasFloatsOrOutOfFlow: len(b.outOf) > 0}
-	starts := make([]int, 0, len(b.leaves)+1) // of each leaf in the text content
-	for _, leaf := range b.leaves {
-		starts = append(starts, len(context.content))
+	context := &inlineContext{view: b.l.view, container: b.container, style: b.container.Style(), hasFloatsOrOutOfFlow: len(b.outOf) > 0}
+	b.enter(context, b.container.Style(), true)
+	for i, leaf := range b.leaves {
+		b.addTags(context, i)
 		b.add(context, leaf)
+		b.addBidi(context, leaf)
 	}
-	starts = append(starts, len(context.content))
+	b.addTags(context, len(b.leaves))
 	if b.lineUsed {
 		b.endLine()
 	}
@@ -1928,12 +2057,72 @@ func (b *inlineContextBuilder) finish() {
 	for _, node := range b.outOf {
 		b.l.inlineNodes[node] = inlineNode{context: context}
 	}
-	for node, leaf := range b.inlines {
-		b.l.inlineNodes[node] = inlineNode{context, []int{starts[leaf]}}
-	}
 	b.contexts = append(b.contexts, context)
-	b.leaves, b.outOf = nil, nil
+	b.leaves, b.outOf, b.tags, b.bidiContexts = nil, nil, nil, nil
 	clear(b.inlines)
+}
+
+// addTags adds the starts and ends of inlines before the leaf with an index to
+// context.
+func (b *inlineContextBuilder) addTags(context *inlineContext, leaf int) {
+	for ; len(b.tags) > 0 && b.tags[0].leaf == leaf; b.tags = b.tags[1:] {
+		tag := b.tags[0]
+		tag.leaf, tag.bidi = len(context.leaves), len(context.bidi)
+		context.tags = append(context.tags, tag)
+		if isFloating(tag.object) {
+			context.bidi = append(context.bidi, '\uFFFC')
+			continue
+		}
+		if tag.isOpen {
+			b.l.inlineNodes[tag.object.DOMNode] = inlineNode{context: context, offsets: []int{len(context.content)}, openTag: len(context.tags) - 1}
+			b.enter(context, tag.object.Style(), false)
+			continue
+		}
+		inline := b.l.inlineNodes[tag.object.DOMNode]
+		inline.closeTag = len(context.tags) - 1
+		b.l.inlineNodes[tag.object.DOMNode] = inline
+		last := len(b.bidiContexts) - 1
+		context.bidi = append(context.bidi, b.bidiContexts[last].exit...)
+		b.bidiContexts = b.bidiContexts[:last]
+	}
+}
+
+// enter adds the control characters at the start of an inline with style, or
+// of the block, to context.
+func (b *inlineContextBuilder) enter(context *inlineContext, style *css.Style, isBlock bool) {
+	enter, exit := layout.InlineBidiControls(style, isBlock)
+	context.bidi = append(context.bidi, enter...)
+	b.bidiContexts = append(b.bidiContexts, bidiContext{enter, exit})
+}
+
+// addBidi adds the content that add has added to context.bidi: that of leaf.
+// At a line break all the inlines end and start again
+// (InlineItemsBuilder::AppendForcedBreak,
+// core/layout/inline/inline_items_builder.cc:1185).
+func (b *inlineContextBuilder) addBidi(context *inlineContext, leaf inlineLeaf) {
+	if leaf.generated && leaf.kind == inlineText {
+		for len(context.bidiIndexes) < len(context.content) {
+			context.bidiIndexes = append(context.bidiIndexes, len(context.bidi))
+		}
+		context.bidi = append(context.bidi, []rune(leaf.text)...)
+		return
+	}
+	for _, char := range string(context.content[len(context.bidiIndexes):]) {
+		if char == '\n' {
+			for _, open := range slices.Backward(b.bidiContexts) {
+				context.bidi = append(context.bidi, open.exit...)
+			}
+		}
+		for range utf8.RuneLen(char) {
+			context.bidiIndexes = append(context.bidiIndexes, len(context.bidi))
+		}
+		context.bidi = append(context.bidi, char)
+		if char == '\n' {
+			for _, open := range b.bidiContexts {
+				context.bidi = append(context.bidi, open.enter...)
+			}
+		}
+	}
 }
 
 // collapseWhiteSpace marks the white space that collapses: at the start and
@@ -1958,9 +2147,9 @@ func (b *inlineContextBuilder) collapseWhiteSpace() {
 			for i := range leaf.collapsed {
 				char := leaf.text[i]
 				switch {
-				case char == '\n' && preservesBreaks(leaf.style):
+				case char == '\n' && preservesBreaks(leaf.object.Style()):
 					endLine()
-				case !isCollapsibleSpace(char, leaf.style):
+				case !isCollapsibleSpace(char, leaf.object.Style()):
 					last, afterSpace = nil, false
 				case afterSpace:
 					leaf.collapsed[i] = true
@@ -1988,13 +2177,12 @@ func isCollapsibleSpace(char byte, style *css.Style) bool {
 	return false
 }
 
-// reach takes the line that box is in to be the one reached, and returns it.
+// reach takes the line that box is in to be the one reached, unless that is
+// after it, and returns it.
 func (b *inlineContextBuilder) reach(box *layout.Box) *layout.Box {
 	line := lineBoxOf(box)
-	if b.line < len(b.lines) && b.lines[b.line] == line {
-		b.lineUsed = true
-	} else if i := slices.Index(b.lines, line); i >= 0 {
-		b.line, b.lineUsed = i, true
+	if i := slices.Index(b.lines[min(b.line, len(b.lines)):], line); i >= 0 {
+		b.line, b.lineUsed = b.line+i, true
 	}
 	return line
 }
@@ -2015,7 +2203,7 @@ func (b *inlineContextBuilder) add(context *inlineContext, leaf inlineLeaf) {
 	start := len(context.content)
 	if leaf.node != nil {
 		for parent := leaf.node.Parent; parent != nil && !b.lineUsed; parent = parent.Parent {
-			if _, ok := b.inlines[parent]; !ok {
+			if !b.inlines[parent] {
 				break
 			}
 			// An inline with edges has a box in the line that it starts.
@@ -2024,13 +2212,13 @@ func (b *inlineContextBuilder) add(context *inlineContext, leaf inlineLeaf) {
 			}
 		}
 	}
-	item := inlineItem{node: leaf.node, kind: leaf.kind, start: start}
+	item := inlineItem{node: leaf.node, object: leaf.object, kind: leaf.kind, start: start, generated: leaf.generated}
 	switch {
 	case leaf.kind == inlineBreak:
 		context.content = append(context.content, '\n')
 		item.line = b.endLine()
 		if item.line == nil && leaf.node == b.l.placeholder && len(b.lines) > 0 {
-			item.line = b.l.lineAfter(b.lines[len(b.lines)-1], b.style)
+			item.line = b.l.lineAfter(b.lines[len(b.lines)-1], b.container.Style())
 		}
 	case leaf.kind == inlineText && !leaf.generated:
 		b.addText(context, leaf)
@@ -2040,22 +2228,25 @@ func (b *inlineContextBuilder) add(context *inlineContext, leaf inlineLeaf) {
 		if leaf.kind == inlineBoundary {
 			break
 		}
-		boxes := b.l.texts[leaf.node]
-		if leaf.kind == inlineAtomic {
-			boxes = b.l.fragments[b.l.objects[leaf.node]]
+		if leaf.kind == inlineText {
+			for _, text := range logicalTextBoxes(b.l.texts[leaf.node]) {
+				item.box, item.line = text.box, b.reach(text.box)
+				context.leaves = append(context.leaves, item)
+			}
+			return
 		}
-		for _, box := range boxes {
+		for _, box := range b.l.fragments[leaf.object] {
 			item.box, item.line = box, b.reach(box)
 		}
-		if item.line == nil || leaf.generated {
+		if item.line == nil {
 			return
 		}
 	}
 	item.end = len(context.content)
 	if leaf.node != nil && !leaf.generated {
-		b.l.inlineNodes[leaf.node] = inlineNode{context, []int{item.start, item.end}}
+		b.l.inlineNodes[leaf.node] = inlineNode{context: context, offsets: []int{item.start, item.end}, first: len(context.leaves), end: len(context.leaves) + 1}
 	}
-	context.items = append(context.items, item)
+	context.leaves = append(context.leaves, item)
 }
 
 // addText adds the characters of leaf that are not collapsed, and an item for
@@ -2069,26 +2260,24 @@ func (b *inlineContextBuilder) addText(context *inlineContext, leaf inlineLeaf) 
 		switch {
 		case leaf.collapsed[i]:
 			continue
-		case text[i] == '\n' && preservesBreaks(leaf.style):
+		case text[i] == '\n' && preservesBreaks(leaf.object.Style()):
 			breaks = append(breaks, i)
 			context.content = append(context.content, '\n')
-		case isCollapsibleSpace(text[i], leaf.style):
+		case isCollapsibleSpace(text[i], leaf.object.Style()):
 			context.content = append(context.content, ' ')
 		default:
 			context.content = append(context.content, text[i])
 		}
 	}
 	offsets = append(offsets, len(context.content))
-	node := inlineNode{context, make([]int, 0, len(leaf.offsets))}
+	node := inlineNode{context: context, offsets: make([]int, 0, len(leaf.offsets)), first: len(context.leaves)}
 	for _, offset := range leaf.offsets {
 		node.offsets = append(node.offsets, offsets[offset])
 	}
-	b.l.inlineNodes[leaf.node] = node
-
 	addBreaks := func(end int) { // those before end
 		for len(breaks) > 0 && breaks[0] < end {
 			at := offsets[breaks[0]]
-			context.items = append(context.items, inlineItem{node: leaf.node, kind: inlineBreak, start: at, end: at + 1, line: b.endLine()})
+			context.leaves = append(context.leaves, inlineItem{node: leaf.node, object: leaf.object, kind: inlineBreak, start: at, end: at + 1, line: b.endLine()})
 			breaks = breaks[1:]
 		}
 	}
@@ -2097,61 +2286,194 @@ func (b *inlineContextBuilder) addText(context *inlineContext, leaf inlineLeaf) 
 		for i, offset := range mapped.offsets {
 			mapped.offsets[i] = offsets[offset]
 		}
-		context.items = append(context.items, inlineItem{
-			node: leaf.node, kind: inlineText, start: mapped.start(), end: mapped.end(),
+		object := leaf.object
+		if part := b.l.objects[mapped.box.TextNode]; part != nil {
+			object = part // of a first letter
+		}
+		context.leaves = append(context.leaves, inlineItem{
+			node: leaf.node, object: object, kind: inlineText, start: mapped.start(), end: mapped.end(),
 			text: mapped, box: mapped.box, line: b.reach(mapped.box),
 		})
 	}
 	addBreaks(len(text))
+	node.end = len(context.leaves)
+	b.l.inlineNodes[leaf.node] = node
 }
 
-// reorder sets the levels of the items and their visual order. Stands in for
-// InlineNode::SegmentBidiRuns and LogicalLineBuilder::BidiReorder
-// (core/layout/inline/inline_node.cc:1323, logical_line_builder.cc:693). Layout keeps
-// the level of a text only, so that of a box comes from the text content, which
-// has no place for the direction of an inline the box is in.
+// reorder sets the levels of the leaves, and the items and their visual order.
+// Stands in for InlineNode::SegmentBidiRuns and
+// LogicalLineBuilder::BidiReorder (core/layout/inline/inline_node.cc:1323,
+// logical_line_builder.cc:693).
 func (c *inlineContext) reorder() {
-	data := layout.InlineItemsData{TextContent: string(c.content)}
-	for _, item := range c.items {
-		data.Items = append(data.Items, &layout.InlineItem{Type: layout.InlineItemText, StartOffset: item.start, EndOffset: item.end})
-	}
+	data := layout.InlineItemsData{TextContent: string(c.bidi)}
 	if bidi, _ := c.style.Get("unicode-bidi"); bidi == "plaintext" {
 		layout.ResolveBidiLevelsPlaintext(&data)
 	} else {
 		layout.ResolveBidiLevels(&data, layout.NewWritingDirectionMode(c.style).Dir)
 	}
-
-	var results []layout.InlineItemResult // of a line
-	for i := range c.items {
-		item, resolved := &c.items[i], data.Items[i]
-		switch item.kind {
+	c.bidiLevels, c.paragraphLevel = data.RuneLevels, data.ParagraphLevels
+	// Blink has no levels for content that is all left to right (:1345), where
+	// an isolate or an embedding raises them.
+	isBidiEnabled := slices.Contains(c.paragraphLevel, 1) || layout.HasRightToLeft(c.bidi)
+	if !isBidiEnabled {
+		clear(c.bidiLevels)
+	}
+	for i := range c.leaves {
+		leaf := &c.leaves[i]
+		at := c.bidiIndexes[leaf.start]
+		leaf.level, leaf.paragraphLevel = c.bidiLevels[at], c.paragraphLevel[at]
+		switch leaf.kind {
 		case inlineText:
-			resolved.BidiLevel = item.box.BidiLevel
+			if isBidiEnabled {
+				leaf.level = leaf.box.BidiLevel
+			}
 		case inlineBreak, inlineBoundary:
-			resolved.BidiLevel = resolved.ParagraphLevel
+			leaf.level = leaf.paragraphLevel
 		}
-		item.level, item.paragraphLevel = resolved.BidiLevel, resolved.ParagraphLevel
-		results = append(results, layout.InlineItemResult{Item: resolved, ItemIndex: i})
-		if i+1 < len(c.items) && c.items[i+1].line == item.line {
+		if !leaf.generated {
+			c.items = append(c.items, *leaf)
+		}
+	}
+	for first := 0; first < len(c.items); {
+		end := first + 1
+		for end < len(c.items) && c.items[end].line == c.items[first].line {
+			end++
+		}
+		for _, i := range visualOrder(c.items[first:end], c.items[first].paragraphLevel) {
+			c.visual = append(c.visual, first+i)
+		}
+		first = end
+	}
+}
+
+// lineOf returns the inlineLine of box, a line that has one of the leaves. Its
+// last mirrors InlineCursor::MoveToLastLogicalLeaf
+// (core/layout/inline/inline_cursor.cc:1107): the last in visual order, or the
+// first in a right-to-left line.
+func (c *inlineContext) lineOf(box *layout.Box) *inlineLine {
+	if c.lines != nil {
+		return c.lines[box]
+	}
+	type lineItems struct {
+		items  []inlineItem
+		leaves []int // the index of each, or -1
+	}
+	lines := map[*layout.Box]*lineItems{}
+	add := func(line *layout.Box, item inlineItem, leaf int) {
+		if lines[line] == nil {
+			lines[line] = &lineItems{}
+		}
+		lines[line].items = append(lines[line].items, item)
+		lines[line].leaves = append(lines[line].leaves, leaf)
+	}
+	c.lines = map[*layout.Box]*inlineLine{}
+	for i := 0; i <= len(c.leaves); i++ {
+		first, wrapped, end := c.tagsBefore(i)
+		for tag := first; tag < end; tag++ {
+			object := c.tags[tag].object
+			isEmptyInline := c.tags[tag].isOpen && tag+1 < end && c.tags[tag+1].object == object
+			if line := c.lineBeside(i, tag >= wrapped); line != nil && (isEmptyInline || isFloating(object)) {
+				add(line, inlineItem{level: c.levelAt(c.tags[tag].bidi)}, -1)
+			}
+		}
+		if i == len(c.leaves) || c.leaves[i].line == nil {
 			continue
 		}
-		layout.ReorderLineVisual(results, item.paragraphLevel)
-		for _, result := range results {
-			c.visual = append(c.visual, result.ItemIndex)
+		leaf := c.leaves[i]
+		add(leaf.line, leaf, i)
+		line := c.lines[leaf.line]
+		if line == nil {
+			line = &inlineLine{}
+			c.lines[leaf.line] = line
 		}
-		results = nil
+		line.leaves = append(line.leaves, i)
+		line.isTruncated = line.isTruncated || leaf.box != nil && leaf.box.IsHiddenForPaint
 	}
+	for box, line := range c.lines {
+		in, paragraphLevel := lines[box], c.leaves[line.leaves[0]].paragraphLevel
+		order := visualOrder(in.items, paragraphLevel)
+		last := order[len(order)-1]
+		if layout.DirectionFromLevel(paragraphLevel) == layout.DirectionRTL {
+			last = order[0]
+		}
+		line.last = in.leaves[last]
+	}
+	return c.lines[box]
+}
+
+// tagsBefore returns the indexes of the first of the tags between the leaf with
+// an index and the one before, of the first of them that goes into the next line
+// if that starts with the leaf, and of the one after the last. That is an inline
+// that the leaf is in, unless a space follows, or the one before did not fit.
+// Mirrors LineBreaker::RewindOverflow (core/layout/inline/line_breaker.cc:4393),
+// which LineBreakState::kTrailing does not get to.
+func (c *inlineContext) tagsBefore(leaf int) (first, wrapped, end int) {
+	first, _ = slices.BinarySearchFunc(c.tags, leaf, func(tag inlineTag, leaf int) int { return tag.leaf - leaf })
+	var open []int
+	for end = first; end < len(c.tags) && c.tags[end].leaf == leaf; end++ {
+		switch tag := c.tags[end]; {
+		case tag.isOpen:
+			open = append(open, end)
+		case !isFloating(tag.object) && len(open) > 0:
+			open = open[:len(open)-1]
+		}
+	}
+	if len(open) == 0 || leaf == len(c.leaves) || leaf > 0 && c.hasOverflowingSpace(c.leaves[leaf-1]) || slices.Contains(c.bidi[c.tags[open[0]].bidi:c.bidiIndexes[c.leaves[leaf].start]], ' ') {
+		return first, end, end
+	}
+	return first, open[0], end
+}
+
+// hasOverflowingSpace reports whether the space after item, the last in its
+// line, is not within its block.
+func (c *inlineContext) hasOverflowingSpace(item inlineItem) bool {
+	if item.kind != inlineText || item.end >= len(c.content) || c.content[item.end] != ' ' {
+		return false
+	}
+	mode, outer := writingModeOf(c.style), contentBoxRect(item.line.Parent)
+	width := lineRelativeRect(outer, mode, borderBoxRect(item.line)).Width() + c.view.SpaceWidth(item.box.Style)
+	return width > lineRelativeBounds(outer, mode).Width()
+}
+
+// lineBeside is the line of a tag that is before the leaf with an index: that of
+// the leaf before the tag, if it is not wrapped. Nil if there are no leaves in
+// the line.
+func (c *inlineContext) lineBeside(leaf int, isWrapped bool) *layout.Box {
+	hasPrevious := leaf > 0 && c.leaves[leaf-1].kind != inlineBreak && c.leaves[leaf-1].kind != inlineBoundary
+	hasNext := leaf < len(c.leaves) && c.leaves[leaf].kind != inlineBoundary
+	switch {
+	case hasNext && (!hasPrevious || isWrapped):
+		return c.leaves[leaf].line
+	case hasPrevious:
+		return c.leaves[leaf-1].line
+	}
+	return nil
+}
+
+// visualOrder returns the indexes of items, those of a line, from left to
+// right.
+func visualOrder(items []inlineItem, paragraphLevel int) []int {
+	results := make([]layout.InlineItemResult, 0, len(items))
+	for i, item := range items {
+		results = append(results, layout.InlineItemResult{Item: &layout.InlineItem{BidiLevel: item.level}, ItemIndex: i})
+	}
+	layout.ReorderLineVisual(results, paragraphLevel)
+	order := make([]int, 0, len(results))
+	for _, result := range results {
+		order = append(order, result.ItemIndex)
+	}
+	return order
 }
 
 // lineAfter is the line after last, the last line box of a block with style,
 // for what Blink makes one for and louis14 does not: the placeholder, or an
 // empty inline.
 func (l *caretLocator) lineAfter(last *layout.Box, style *css.Style) *layout.Box {
-	mode, outer := writingModeOf(style), contentBoxRect(last.Parent)
+	mode, outer := writingModeOf(style), scrolledContentRect(last.Parent)
 	start := lineRelativeRect(outer, mode, l.caretRectForEmptyElement(outer, style, 0))
 	before := lineRelativeRect(outer, mode, borderBoxRect(last))
 	rect := physicalRect(outer, mode, geometry.NewRectF(start.X(), before.Bottom(), 0, before.Height()))
-	return &layout.Box{X: rect.X(), Y: rect.Y(), Width: rect.Width(), Height: rect.Height(), Style: last.Style, IsLineBox: true, Parent: last.Parent}
+	return newLineBox(rect, last.Style, last.Parent)
 }
 
 // The functions below mirror those of LayoutText with the same names
@@ -2374,17 +2696,22 @@ func (c *inlineContext) caretAtSide(item inlineItem, atStart bool) inlineCaretPo
 // ComputeInlineCaretPosition (core/layout/inline/inline_caret_position.cc:
 // 384).
 func (c *inlineContext) caretPositionAt(offset int, upstream bool, text *html.Node) (candidate inlineCaretPosition, found bool) {
-	first := 0
-	if text != nil {
-		first = max(slices.IndexFunc(c.visual, func(i int) bool { return c.items[i].node == text }), 0)
+	// The part of text with the offset: what follows a ::first-letter at its
+	// end (AssociatedLayoutObjectOf, core/layout/layout_object.cc:5773).
+	var part *layout.LayoutInputNode
+	for _, item := range c.items {
+		if text != nil && item.node == text && (part == nil || item.start <= offset) {
+			part = item.object
+		}
 	}
+	first := max(slices.IndexFunc(c.visual, func(i int) bool { return part != nil && c.items[i].object == part }), 0)
 	for _, i := range c.visual[first:] {
 		caret, resolved, ok := c.resolve(i, offset, upstream)
 		switch {
 		case !ok:
 		case resolved:
 			candidate, found = caret, true
-			if text == nil || caret.item.node == text {
+			if part == nil || caret.item.object == part {
 				return candidate.adjustForBidi(), true
 			}
 		case !found || candidate.item.kind == inlineBreak && candidate.textOffset == candidate.item.end:
@@ -2424,6 +2751,11 @@ func (p inlineCaretPosition) adjustForBidi() inlineCaretPosition {
 			at = len(leaves)
 		}
 		leaves = append(leaves, item)
+		if item.text.truncated != nil { // what text-overflow leaves of it is a leaf after it
+			item.text, _ = item.text.shown(item.isLineLTR())
+			item.start, item.end = item.text.start(), item.text.end()
+			leaves = append(leaves, item)
+		}
 	}
 	// next is the leaf after or before one, -1 without one.
 	next := func(i, step int, ignoreBreaks bool) int {
@@ -2567,15 +2899,18 @@ func lineRelativeBounds(outer geometry.RectF, mode layout.WritingMode) geometry.
 	return lineRelativeRect(outer, mode, outer)
 }
 
-// lineRelativeEdges returns the edges of a box at the left and the right side
-// of its lines and before the first of them.
-func lineRelativeEdges(mode layout.WritingMode, edges ...css.BoxEdge) (left, right, blockStart float64) {
+// lineRelativeEdges returns the sum of edges, those of a box, with InlineStart at
+// the left side of its lines and BlockStart before the first of them.
+func lineRelativeEdges(mode layout.WritingMode, edges ...css.BoxEdge) (sum layout.LogicalEdges) {
 	for _, e := range edges {
 		logical := layout.ToLogicalEdges(layout.PhysicalEdges{Top: e.Top, Right: e.Right, Bottom: e.Bottom, Left: e.Left},
 			layout.WritingDirectionMode{WM: mode, Dir: layout.DirectionLTR})
-		left, right, blockStart = left+logical.InlineStart, right+logical.InlineEnd, blockStart+logical.BlockStart
+		sum.InlineStart += logical.InlineStart
+		sum.InlineEnd += logical.InlineEnd
+		sum.BlockStart += logical.BlockStart
+		sum.BlockEnd += logical.BlockEnd
 	}
-	return left, right, blockStart
+	return sum
 }
 
 // localCaretRectOfPosition is the rect of the caret at p, in page coordinates
@@ -2624,16 +2959,10 @@ func (l *caretLocator) caretRectAtTextOffset(caret inlineCaretPosition) geometry
 	mode := writingModeOf(style)
 	var rect geometry.RectF
 	if caret.item.kind == inlineBreak {
-		// At the end of the line, where the line break is.
-		rect = lineRelativeBounds(line, mode)
-		if caret.item.isLTR() {
-			rect.Origin.X = rect.Right()
-		}
-		height := l.view.PrimaryFontHeight(l.objects[caret.item.node].Style())
-		rect.Origin.Y += (rect.Height() - height) / 2
-		rect.Size.Width, rect.Size.Height = caretWidth, height
+		rect = lineRelativeRect(line, mode, l.breakRect(caret.context, caret.item))
+		rect.Size.Width = caretWidth
 	} else {
-		before := caret.item.text.before(caret.textOffset)
+		before := caret.item.text.before(l.view, caret.textOffset)
 		rect = lineRelativeRect(line, mode, caret.item.text.part(before, before))
 		rect.Origin.X -= caretWidth / 2.0
 		rect.Size.Width = caretWidth
@@ -2656,6 +2985,36 @@ func (l *caretLocator) caretRectAtTextOffset(caret inlineCaretPosition) geometry
 	}
 	rect.Origin.X = origin + clampAndRound(rect.X()-origin, left, right-caretWidth)
 	return rect
+}
+
+// breakRect is the rect of item, a line break: at the end of its line, without
+// a width, as tall as its font, and moved with the inlines that it is in.
+func (l *caretLocator) breakRect(context *inlineContext, item inlineItem) geometry.RectF {
+	line, mode := borderBoxRect(item.line), writingModeOf(context.style)
+	content := lineRelativeBounds(contentBoxRect(item.line.Parent), mode).Size
+	offset := relativeOffset(context.style, layout.LogicalSize{InlineSize: content.Width, BlockSize: content.Height}, inlineAncestors(item.object))
+	rect := lineRelativeBounds(line, mode)
+	if item.isLTR() {
+		rect.Origin.X = rect.Right()
+	}
+	height := l.view.PrimaryFontHeight(item.object.Style())
+	rect.Origin.X += offset.InlineOffset
+	rect.Origin.Y += (rect.Height()-height)/2 + offset.BlockOffset
+	rect.Size.Width, rect.Size.Height = 0, height
+	return physicalRect(line, mode, rect)
+}
+
+// lineBreakRect is the rect of node, a <br>, or an empty one without a line.
+func (l *caretLocator) lineBreakRect(node *html.Node) geometry.RectF {
+	context := l.inline(node).context
+	if context != nil {
+		for _, leaf := range context.leaves {
+			if leaf.node == node && leaf.line != nil {
+				return l.breakRect(context, leaf)
+			}
+		}
+	}
+	return geometry.RectF{}
 }
 
 // shouldAlignCaretRight reports whether the text of a line in a block with
@@ -2709,15 +3068,15 @@ func (l *caretLocator) layoutObjectCaretRect(p position) geometry.RectF {
 	first := slices.IndexFunc(object.Children(), func(child *layout.LayoutInputNode) bool {
 		return !child.IsText() || l.objects[child.DOMNode] != nil
 	})
-	isEmpty := first < 0 || isPseudoElement(object.Children()[first].DOMNode)
+	isEmpty := first < 0 || object.MarkerNode() != nil || isPseudoElement(object.Children()[first].DOMNode) ||
+		l.firstLetterTexts[object.Children()[first].DOMNode] != nil // the white space before a ::first-letter
 	if isInlineObject(object) {
-		switch boxes := l.inlineBoxes[node]; {
-		case !isEmpty:
+		context := l.inline(node).context
+		if !isEmpty || !l.inline(node).isEmptyInline() {
 			return geometry.RectF{}
-		case len(boxes) > 0:
-			return l.caretRectForEmptyElement(borderBoxRect(boxes[0]), style, 0, boxes[0].Border, boxes[0].Padding)
 		}
-		return l.emptyInlineCaretRect(node)
+		width := lineRelativeBounds(contentBoxRect(enclosingBox(l.boxes, node)), writingModeOf(context.style)).Width()
+		return l.caretRectForEmptyElement(l.emptyInlineRect(context, node), style, 0, style.GetBorderWidth(), style.GetPaddingForWidth(width))
 	}
 	if len(l.fragments[object]) == 0 {
 		return geometry.RectF{}
@@ -2728,39 +3087,417 @@ func (l *caretLocator) layoutObjectCaretRect(p position) geometry.RectF {
 	}
 
 	mode, outer := writingModeOf(style), borderBoxRect(box)
-	var left, right, top float64
+	var edges layout.LogicalEdges
 	if !l.ignoresContent(node) && !l.isDisplayInsideTable(node) {
-		left, right, top = lineRelativeEdges(mode, box.Border, box.Padding)
+		edges = lineRelativeEdges(mode, box.Border, box.Padding)
 	}
 	atRight := l.computeEditingOffset(p) > 0
 	if style.GetDirection() == css.DirectionRTL {
 		atRight = !atRight
 	}
+	left := edges.InlineStart
 	if atRight {
-		left = lineRelativeBounds(outer, mode).Width() - right - caretWidth
+		left = lineRelativeBounds(outer, mode).Width() - edges.InlineEnd - caretWidth
 	}
-	return physicalRect(outer, mode, geometry.NewRectF(left, top, caretWidth, l.view.PrimaryFontHeight(style)))
+	return physicalRect(outer, mode, geometry.NewRectF(left, edges.BlockStart, caretWidth, l.view.PrimaryFontHeight(style)))
 }
 
-// emptyInlineCaretRect is the caret in node, an inline without content or box
-// of its own. Blink has an item for it in its line, with a place; here that is
-// the place of the caret between what is before and after it.
-func (l *caretLocator) emptyInlineCaretRect(node *html.Node) geometry.RectF {
+// emptyInlineRect is the border box of node, an inline without content in
+// context. louis14 has no box, or one in the wrong place, for what in Blink is an
+// item of the line like any other: this puts it into the line.
+func (l *caretLocator) emptyInlineRect(context *inlineContext, node *html.Node) geometry.RectF {
 	inline := l.inline(node)
-	if inline.context == nil {
+	open, end := inline.openTag, inline.closeTag
+	object, leaf := context.tags[open].object, context.tags[open].leaf
+	line, inLine := l.lineOfEmptyInline(context, open)
+	if line == nil {
 		return geometry.RectF{}
 	}
-	caret, ok := inline.context.caretPositionAt(inline.offsets[0], false, nil)
-	switch {
-	case !ok || caret.item.line == nil: // nothing beside it
-		x, y := containingBlockOrigin(enclosingBox(l.boxes, node), l.objects[node])
-		return l.caretRectForEmptyElement(geometry.NewRectF(x, y, 0, 0), l.objects[node].Style(), 0)
-	case caret.item.kind == inlineBreak && caret.textOffset == caret.item.end:
-		style := inline.context.style
-		line := l.lineAfter(caret.item.line, style)
-		return l.caretRectForEmptyElement(borderBoxRect(line), style, 0)
+	mode, outer := writingModeOf(context.style), borderBoxRect(line)
+	content := lineRelativeRect(outer, mode, scrolledContentRect(line.Parent))
+	size := layout.LogicalSize{InlineSize: content.Width(), BlockSize: content.Height()}
+
+	// Along the line. The tags beside it are between the leaf before and the
+	// one after.
+	isLTR := context.style.GetDirection() == css.DirectionLTR
+	firstTag, _, lastTag := context.tagsBefore(leaf)
+	edges := func(from, to int) (sum float64) { // of tags
+		for _, tag := range context.tags[from:to] {
+			if isFloating(tag.object) {
+				continue
+			}
+			style := tag.object.Style()
+			inset := lineRelativeEdges(mode, style.GetAllMarginsForWidth(size.InlineSize), style.GetBorderWidth(), style.GetPaddingForWidth(size.InlineSize))
+			if tag.isOpen == isLTR {
+				sum += inset.InlineStart
+			} else {
+				sum += inset.InlineEnd
+			}
+		}
+		return sum
 	}
-	return l.caretRectAt(caret)
+	before, width, after := edges(firstTag, open), edges(open, end+1), edges(end+1, lastTag)
+	beside := func(item inlineItem) (left, right float64) { // its margin box
+		var rect geometry.RectF
+		if item.kind == inlineBreak {
+			rect = lineRelativeRect(outer, mode, l.breakRect(context, item))
+		} else {
+			rect = lineRelativeRect(outer, mode, borderBoxRect(item.box))
+		}
+		path := inlineAncestors(item.object)
+		if item.kind == inlineAtomic {
+			path = append(path, item.object)
+			margin := lineRelativeEdges(mode, item.box.Margin)
+			rect.Origin.X -= margin.InlineStart
+			rect.Size.Width += margin.InlineStart + margin.InlineEnd
+		}
+		offset := relativeOffset(context.style, size, path)
+		return rect.X() - offset.InlineOffset, rect.Right() - offset.InlineOffset
+	}
+	at := slices.IndexFunc(inLine, func(i int) bool { return i >= leaf })
+	if at < 0 {
+		at = len(inLine)
+	}
+	items := make([]inlineItem, 0, len(inLine)+1)
+	for _, i := range inLine {
+		items = append(items, context.leaves[i])
+	}
+	paragraphLevel := 0
+	if len(items) > 0 {
+		paragraphLevel = items[0].paragraphLevel
+	}
+	items = slices.Insert(items, at, inlineItem{level: context.levelAt(context.tags[open].bidi)})
+	order := visualOrder(items, paragraphLevel)
+	place := slices.Index(order, at)
+	left, right := -1, -1 // the items beside it
+	if place > 0 {
+		left = order[place-1]
+	}
+	if place+1 < len(order) {
+		right = order[place+1]
+	}
+	var x float64
+	switch {
+	case left >= 0 && left == at-1:
+		_, x = beside(items[left])
+		x += before
+	case right >= 0 && right == at-1:
+		x, _ = beside(items[right])
+		x -= before + width
+	case right == at+1:
+		x, _ = beside(items[right])
+		x -= after + width
+	case left >= 0:
+		_, x = beside(items[left])
+		if left == at+1 {
+			x += after
+		}
+	case right >= 0:
+		x, _ = beside(items[right])
+		x -= width
+	default: // alone in its line
+		box, start := content, 0.0
+		if own := lineRelativeBounds(outer, mode); own.Width() == before+width+after && !own.IsEmpty() { // layout's
+			box = own
+		} else {
+			start = startOfAloneInLine(context.style, size.InlineSize, before+width+after, leaf == 0)
+		}
+		if x = box.X() + start + before; !isLTR {
+			x = box.Right() - start - before - width
+		}
+	}
+	style := object.Style()
+	margin := lineRelativeEdges(mode, style.GetAllMarginsForWidth(size.InlineSize))
+	inset := lineRelativeEdges(mode, style.GetBorderWidth(), style.GetPaddingForWidth(size.InlineSize))
+	x += margin.InlineStart
+	width -= margin.InlineStart + margin.InlineEnd
+
+	path := append(inlineAncestors(object), object)
+	offset := relativeOffset(context.style, size, path)
+	metrics := l.view.FontHeight(style, layout.NewWritingDirectionMode(context.style), false)
+	if isEmptyLine(line, mode) {
+		metrics.Ascent, metrics.Descent = 0, 0
+	}
+	y := l.baselineOf(context, path, line, inLine, size) - metrics.Ascent - inset.BlockStart
+	rect := geometry.NewRectF(x+offset.InlineOffset, y+offset.BlockOffset, width, metrics.Ascent+metrics.Descent+inset.BlockStart+inset.BlockEnd)
+	return physicalRect(outer, mode, rect)
+}
+
+// startOfAloneInLine is where text-indent and text-align put what is alone in a
+// line, from the start of the block with style and the content width.
+func startOfAloneInLine(style *css.Style, available, width float64, isFirstLine bool) (start float64) {
+	if isFirstLine {
+		start = style.ResolveTextIndent(available)
+	}
+	free := available - start - width
+	switch {
+	case isCenterAligned(style):
+		start += free / 2
+	case shouldAlignCaretRight(style, true) == (style.GetDirection() == css.DirectionLTR):
+		start += free
+	}
+	return start
+}
+
+// isCenterAligned reports whether text-align centers the lines of style.
+func isCenterAligned(style *css.Style) bool {
+	align, _ := style.Get("text-align")
+	return align == "center" || align == "-webkit-center" || align == "-internal-center"
+}
+
+// levelAt is the bidi level of an inline without content whose start is at an
+// index in bidi: that of what follows, but for the control characters that end
+// an inline there or start one.
+func (c *inlineContext) levelAt(index int) int {
+	isExit := func(char rune) bool { return char == '\u202C' || char == '\u2069' }
+	isEnter := func(char rune) bool { return isBidiControl(char) && !isExit(char) }
+	paragraphLevel := 0
+	switch {
+	case index > 0:
+		paragraphLevel = c.paragraphLevel[index-1]
+	case c.style.GetDirection() == css.DirectionRTL:
+		paragraphLevel = 1
+	}
+	switch {
+	case index == len(c.bidi):
+		return paragraphLevel
+	case isEnter(c.bidi[index]):
+		for i := index - 1; i >= 0 && c.bidi[i] != '\n'; i-- {
+			if !isEnter(c.bidi[i]) && !isExit(c.bidi[i]) {
+				return c.bidiLevels[i]
+			}
+		}
+		return c.paragraphLevel[index]
+	case isExit(c.bidi[index]):
+		for i := index; i < len(c.bidi); i++ {
+			if !isExit(c.bidi[i]) {
+				return c.bidiLevels[i]
+			}
+		}
+		return paragraphLevel
+	}
+	return c.bidiLevels[index]
+}
+
+// lineOfEmptyInline returns the line of the inline without content whose start
+// is the tag with an index, and the indexes of the leaves in it.
+func (l *caretLocator) lineOfEmptyInline(context *inlineContext, tag int) (line *layout.Box, inLine []int) {
+	at := context.tags[tag].leaf
+	_, wrapped, _ := context.tagsBefore(at)
+	if line = context.lineBeside(at, tag >= wrapped); line == nil {
+		if at > 0 && context.leaves[at-1].kind == inlineBreak && context.leaves[at-1].line != nil {
+			return l.lineAfter(context.leaves[at-1].line, context.style), nil
+		}
+		return l.lineWithoutLeaves(context, tag), nil
+	}
+	return line, context.lineOf(line).leaves
+}
+
+// isEmptyLine reports whether line has only inlines without content or edges:
+// Blink gives those no height (LineInfo::IsEmptyLine,
+// InlineLayoutStateStack::AddBoxFragmentPlaceholder,
+// core/layout/inline/inline_box_state.cc:494).
+func isEmptyLine(line *layout.Box, mode layout.WritingMode) bool {
+	return lineRelativeBounds(borderBoxRect(line), mode).Height() == 0
+}
+
+// lineWithoutLeaves is the line of the tag with an index, which has only inlines
+// without content: layout's if they have edges, or else one that it does not
+// make, without a height unless its block is editable
+// (InlineLayoutAlgorithm::CreateLine, HasLineIfEmpty).
+func (l *caretLocator) lineWithoutLeaves(context *inlineContext, tag int) *layout.Box {
+	for _, other := range context.tags {
+		if other.leaf == context.tags[tag].leaf {
+			if boxes := l.inlineBoxes[other.object.DOMNode]; len(boxes) > 0 && lineBoxOf(boxes[0]) != nil {
+				return lineBoxOf(boxes[0])
+			}
+		}
+	}
+	// The block it is in, an anonymous one if that has a box, and the box in
+	// flow before it there.
+	mode := writingModeOf(context.style)
+	child, block := context.tags[tag].object, context.tags[tag].object.Parent()
+	var previous *layout.Box
+	for {
+		siblings := block.Children()
+		for i := slices.Index(siblings, child) - 1; i >= 0 && previous == nil; i-- {
+			if boxes := l.fragments[siblings[i]]; len(boxes) > 0 && !siblings[i].IsFloatingOrOutOfFlowPositioned() {
+				previous = boxes[len(boxes)-1]
+			}
+		}
+		if len(l.fragments[block]) > 0 {
+			break
+		}
+		if child, block = block, block.Parent(); block == nil {
+			return nil
+		}
+	}
+	box := l.fragments[block][0]
+	if line := emptyLineAfter(box, previous); line != nil {
+		return line
+	}
+	outer := scrolledContentRect(box)
+	line := lineRelativeBounds(outer, mode)
+	line.Size.Height = 0
+	if previous != nil {
+		line.Origin.Y = marginBoxBottom(previous, outer, mode)
+	}
+	node := context.container.DOMNode
+	isEditableRoot := l.rootEditableElement(node) == node && context.isWholeBlock
+	hasOutsideMarker := previous == nil && slices.ContainsFunc(box.Children, isOutsideMarkerBox) // InlineItem::kListMarker
+	if isEditableRoot || hasOutsideMarker {
+		line.Size.Height = context.style.GetLineHeight()
+	}
+	return newLineBox(physicalRect(outer, mode, line), context.style, box)
+}
+
+// emptyLineAfter is the line without anything in it that layout made in block
+// after its child previous, or at its start when that is nil: one of inlines
+// that only have edges. Nil if there is none before the next block.
+func emptyLineAfter(block, previous *layout.Box) *layout.Box {
+	children := block.Children
+	if previous != nil {
+		children = children[slices.Index(children, previous)+1:]
+	}
+	for _, child := range children {
+		if child.Node == nil && !child.IsLineBox && len(child.Children) > 0 { // an anonymous block
+			child = child.Children[0]
+		}
+		switch {
+		case child.IsLineBox && len(child.Children) == 0:
+			return child
+		case child.IsLineBox || child.LayoutNode != nil && !child.LayoutNode.IsFloatingOrOutOfFlowPositioned() && !isPseudoElement(child.Node):
+			return nil
+		}
+	}
+	return nil
+}
+
+// isOutsideMarkerBox reports whether box is that of a list marker outside its
+// list item: the one of a marker inside is in a line.
+func isOutsideMarkerBox(box *layout.Box) bool {
+	return box.Node != nil && box.Node.TagName == "::marker" && !box.IsLineBox
+}
+
+// newLineBox is a line that layout does not make.
+func newLineBox(rect geometry.RectF, style *css.Style, parent *layout.Box) *layout.Box {
+	return &layout.Box{X: rect.X(), Y: rect.Y(), Width: rect.Width(), Height: rect.Height(), Style: style, IsLineBox: true, Parent: parent}
+}
+
+// scrolledContentRect is the content box of box, where its scroll offset puts
+// what is in it.
+func scrolledContentRect(box *layout.Box) geometry.RectF {
+	rect := contentBoxRect(box)
+	dx, dy := layout.ScrolledContentOffset(box.ScrollOffset)
+	rect.Origin.X -= dx
+	rect.Origin.Y -= dy
+	return rect
+}
+
+// inlineAncestors returns the inlines that object is in, the outermost first.
+func inlineAncestors(object *layout.LayoutInputNode) (inlines []*layout.LayoutInputNode) {
+	for parent := object.Parent(); parent != nil && isInlineObject(parent); parent = parent.Parent() {
+		inlines = append(inlines, parent)
+	}
+	slices.Reverse(inlines)
+	return inlines
+}
+
+// relativeOffset is how far position: relative moves something in the inlines
+// path, in the lines of a block with style and the content size size.
+func relativeOffset(style *css.Style, size layout.LogicalSize, path []*layout.LayoutInputNode) (sum layout.LogicalOffset) {
+	mode := layout.NewWritingDirectionMode(style)
+	for _, object := range path {
+		sum = sum.Add(layout.ComputeRelativeOffsetForInline(mode, size, object.Style()))
+	}
+	return sum
+}
+
+// baselineOf is where line has the baseline of the last of path, an inline and
+// those it is in: that of an item of the line, among inLine, with the
+// vertical-align of the inlines that only one of the two is in; or else that of
+// the block (InlineLayoutStateStack::ApplyBaselineShift).
+func (l *caretLocator) baselineOf(context *inlineContext, path []*layout.LayoutInputNode, line *layout.Box, inLine []int, size layout.LogicalSize) float64 {
+	wdm, mode, outer := layout.NewWritingDirectionMode(context.style), writingModeOf(context.style), borderBoxRect(line)
+	shifts := func(path []*layout.LayoutInputNode) (sum float64, isInLine bool) { // isInLine: from the line's, not a baseline
+		for _, object := range path {
+			if align := object.Style().GetVerticalAlign(); align == css.VerticalAlignTop || align == css.VerticalAlignBottom {
+				return 0, true
+			}
+			sum += l.view.BaselineShift(object.Style(), object.Parent().Style(), wdm)
+		}
+		return sum, false
+	}
+
+	bounds := lineRelativeBounds(outer, mode)
+	baseline, shared := bounds.Y(), -1
+	if !isEmptyLine(line, mode) {
+		baseline += l.view.FontHeight(context.style, wdm, true).Ascent
+	}
+	for _, i := range inLine {
+		leaf := context.leaves[i]
+		ancestors := inlineAncestors(leaf.object)
+		common := 0
+		for common < min(len(path), len(ancestors)) && path[common] == ancestors[common] {
+			common++
+		}
+		if leaf.kind == inlineBreak || common <= shared {
+			continue
+		}
+		var ownBaseline float64
+		if leaf.kind == inlineAtomic {
+			ancestors = append(ancestors, leaf.object)
+			ownBaseline = l.atomicBaseline(leaf.box, outer, wdm)
+		} else {
+			ownBaseline = l.textBaseline(leaf.box, outer, wdm)
+		}
+		shift, isInLine := shifts(ancestors[common:])
+		if isInLine {
+			continue
+		}
+		baseline, shared = ownBaseline-relativeOffset(context.style, size, ancestors).BlockOffset-shift, common
+	}
+
+	for _, object := range path[max(shared, 0):] {
+		style := object.Style()
+		switch metrics := l.view.FontHeight(style, wdm, true); style.GetVerticalAlign() {
+		case css.VerticalAlignTop:
+			baseline = bounds.Y() + metrics.Ascent
+		case css.VerticalAlignBottom:
+			baseline = bounds.Bottom() - metrics.Descent
+		default:
+			baseline += l.view.BaselineShift(style, object.Parent().Style(), wdm)
+		}
+	}
+	return baseline
+}
+
+// textBaseline is the baseline of box, a text box in a line with the rect outer
+// and the writing direction wdm.
+func (l *caretLocator) textBaseline(box *layout.Box, outer geometry.RectF, wdm layout.WritingDirectionMode) float64 {
+	return lineRelativeRect(outer, wdm.WM, borderBoxRect(box)).Y() + l.view.FontHeight(box.Style, wdm, false).Ascent
+}
+
+// atomicBaseline is the baseline of box, an atomic inline in a line with the
+// rect outer: that of the last text in it, or else the end of its margin box.
+func (l *caretLocator) atomicBaseline(box *layout.Box, outer geometry.RectF, wdm layout.WritingDirectionMode) float64 {
+	var last *layout.Box
+	if box.OverflowClipAxes == layout.NoOverflowClip {
+		forEachBox(box.Children, func(child *layout.Box) {
+			if child.Text != "" {
+				last = child
+			}
+		})
+	}
+	if last != nil {
+		return l.textBaseline(last, outer, wdm)
+	}
+	return marginBoxBottom(box, outer, wdm.WM)
+}
+
+// marginBoxBottom is the block-end of the margin box of box, relative to outer.
+func marginBoxBottom(box *layout.Box, outer geometry.RectF, mode layout.WritingMode) float64 {
+	return lineRelativeRect(outer, mode, borderBoxRect(box)).Bottom() + lineRelativeEdges(mode, box.Margin).BlockEnd
 }
 
 // textIndentOffset mirrors LayoutBlock::TextIndentOffset
@@ -2776,15 +3513,14 @@ func textIndentOffset(box *layout.Box) float64 {
 // (core/layout/layout_box_model_object.cc:849-965).
 func (l *caretLocator) caretRectForEmptyElement(outer geometry.RectF, style *css.Style, textIndent float64, edges ...css.BoxEdge) geometry.RectF {
 	mode := writingModeOf(style)
-	x, right, top := lineRelativeEdges(mode, edges...)
-	maxX := lineRelativeBounds(outer, mode).Width() - right
+	inset := lineRelativeEdges(mode, edges...)
+	x, maxX := inset.InlineStart, lineRelativeBounds(outer, mode).Width()-inset.InlineEnd
 	isLTR := style.GetDirection() == css.DirectionLTR
 	if !isLTR {
 		textIndent = -textIndent
 	}
-	align, _ := style.Get("text-align")
 	switch {
-	case align == "center" || align == "-webkit-center" || align == "-internal-center":
+	case isCenterAligned(style):
 		x = (x + maxX + textIndent) / 2
 	case shouldAlignCaretRight(style, false):
 		x = maxX - caretWidth
@@ -2796,7 +3532,7 @@ func (l *caretLocator) caretRectForEmptyElement(outer geometry.RectF, style *css
 	}
 	x = min(x, max(maxX-caretWidth, 0))
 	height := l.view.PrimaryFontHeight(style)
-	return physicalRect(outer, mode, geometry.NewRectF(x, top+(style.GetLineHeight()-height)/2, caretWidth, height))
+	return physicalRect(outer, mode, geometry.NewRectF(x, inset.BlockStart+(style.GetLineHeight()-height)/2, caretWidth, height))
 }
 
 // innerEditorCaretRect is the caret at the start of the inner editor of an
@@ -2823,57 +3559,258 @@ func preservesBreaks(style *css.Style) bool {
 	return style.GetWhiteSpaceCollapse() != css.WhiteSpaceCollapseCollapse
 }
 
-// selectionBounds is the rect around the part of selection that containers
-// show: its characters, as tall as their lines, and its replaced elements.
-// Empty when it has none of either, as when it is a caret. Mirrors
-// LayoutSelection::AbsoluteSelectionBounds
+// absoluteSelectionBounds is the rect around what selection selects in the whole
+// document: characters and line breaks, as tall as their lines, and images and
+// embedded content. Empty when it has none of them, as when it is a caret.
+// Mirrors LayoutSelection::AbsoluteSelectionBounds
 // (core/editing/layout_selection.cc:1002-1021).
-func selectionBounds(containers []*layout.Box, selection *html.Range) geometry.RectF {
+func (l *caretLocator) absoluteSelectionBounds(selection *html.Range, isEmbeddedContent func(*html.Node) bool) geometry.RectF {
 	var bounds geometry.RectF
 	if selection == nil || (&rangeAccessor{r: selection}).collapsed() || !inOrder(selection) {
 		return bounds
 	}
-	root, start := boundaryPath(selection.StartContainer, selection.StartOffset)
-	_, end := boundaryPath(selection.EndContainer, selection.EndOffset)
-	selected := func(node *html.Node) bool { // in part at least
-		nodeRoot, path := boundaryPath(node, 0)
-		return nodeRoot == root && slices.Compare(path, end) < 0 && (node == selection.StartContainer || slices.Compare(start, path) <= 0)
+	selected := l.selectionLeaves(selection, isEmbeddedContent)
+	for i, node := range selected {
+		bounds = bounds.Union(l.selectionVisualRect(node, selection, i == 0, i == len(selected)-1))
+	}
+	left, top := math.Floor(bounds.X()+0.5), math.Floor(bounds.Y()+0.5) // ToPixelSnappedRect
+	return geometry.NewRectF(left, top, math.Floor(bounds.Right()+0.5)-left, math.Floor(bounds.Bottom()+0.5)-top)
+}
+
+// selectionLeaves returns the nodes in selection that show as selected, in the
+// order of the flat tree. Mirrors CalcSelectionRangeAndSetSelectionState
+// (core/editing/layout_selection.cc:882) and LayoutObject::CanBeSelectionLeaf
+// (core/layout/layout_object.cc:5799).
+func (l *caretLocator) selectionLeaves(selection *html.Range, isEmbeddedContent func(*html.Node) bool) (leaves []*html.Node) {
+	var nodes []*html.Node // the document's, in order
+	first, end := map[*html.Node]int{}, map[*html.Node]int{}
+	var visit func(node *html.Node)
+	visit = func(node *html.Node) {
+		first[node] = len(nodes)
+		nodes = append(nodes, node)
+		if !node.HasHTMLTagName("select") {
+			for _, child := range html.FlatTreeTraversalChildrenOf(node) {
+				visit(child)
+			}
+		}
+		end[node] = len(nodes)
+	}
+	visit(l.root)
+
+	// indexOf is the index of the first node after a boundary, or of the text
+	// that it is in.
+	indexOf := func(container *html.Node, offset int) int {
+		before, isAtChild := container, false
+		if container.Type != html.TextNode && offset < len(container.Children) {
+			before, isAtChild = container.Children[offset], true
+		}
+		for node := before; node != nil; node = node.Parent {
+			index, ok := first[node]
+			switch {
+			case !ok: // not in the flat tree: at the node around it
+			case node == container && !isAtChild && container.Type != html.TextNode:
+				return end[node]
+			default:
+				return index
+			}
+		}
+		return 0
+	}
+	from, to := indexOf(selection.StartContainer, selection.StartOffset), indexOf(selection.EndContainer, selection.EndOffset)
+	if selection.EndContainer.Type == html.TextNode {
+		to++
+	}
+	for i := from; i < min(to, len(nodes)); i++ {
+		node := nodes[i]
+		// LayoutMedia is a LayoutImage.
+		isImage := html.CreatesLayoutImage(node) || node.HasHTMLTagName("video") || node.HasHTMLTagName("audio")
+		if l.isVisible(node) && (isText(node) || isImage || isEmbeddedContent(node)) {
+			leaves = append(leaves, node)
+		}
+	}
+	return leaves
+}
+
+// selectionVisualRect is the rect of what selection selects of node, one of its
+// leaves, the first or the last of them or neither. Mirrors
+// SelectionRectForLayoutObject, LayoutText::LocalSelectionVisualRect,
+// LayoutReplaced::LocalSelectionVisualRect and
+// LayoutSelection::ComputeSelectionStatus (core/editing/layout_selection.cc:983,
+// core/layout/layout_text.cc:1081, core/layout/layout_replaced.cc:545,
+// core/editing/layout_selection.cc:699).
+func (l *caretLocator) selectionVisualRect(node *html.Node, selection *html.Range, isFirst, isLast bool) geometry.RectF {
+	inline := l.inline(node)
+	if len(inline.offsets) == 0 {
+		if boxes := l.fragments[l.objects[node]]; !isText(node) && len(boxes) > 0 {
+			return visibleSelectionRect(boxes[0], borderBoxRect(boxes[0]))
+		}
+		return geometry.RectF{}
+	}
+	context := inline.context
+	leaves := context.leaves[inline.first:inline.end]
+	from, to := inline.offsets[0], inline.offsets[len(inline.offsets)-1]
+	// A floating ::first-letter is in a block of its own. Blink compares the
+	// offset of an end of the selection in its block with the offsets in the
+	// block of each item, whichever that is (LayoutSelection::
+	// ComputeSelectionStatus, core/editing/layout_selection.cc:699).
+	letterEnd := floatingLetterEnd(leaves)
+	inBlock := func(offsetInNode int) int {
+		offset := inline.offsets[html.UTF16OffsetToByteOffset(node.Text, offsetInNode)]
+		if offset >= letterEnd {
+			return offset - letterEnd
+		}
+		return offset
+	}
+	if isText(node) && isFirst && node == selection.StartContainer {
+		from = inBlock(selection.StartOffset)
+	}
+	if isText(node) && isLast && node == selection.EndContainer {
+		to = inBlock(selection.EndOffset)
 	}
 
-	var nodes []*html.Node // the text nodes of texts, in order
-	texts := map[*html.Node][]*layout.Box{}
-	forEachBox(containers, func(box *layout.Box) {
-		switch node := textNodeOf(box); {
-		case node != nil:
-			if texts[node] == nil {
-				nodes = append(nodes, node)
-			}
-			texts[node] = append(texts[node], box)
-		case box.Node != nil && html.IsReplacedElement(box.Node) && selected(box.Node):
-			bounds = bounds.Union(visibleSelectionRect(box, borderBoxRect(box)))
-		}
-	})
-	for _, node := range nodes {
-		if !selected(node) {
+	first := context.firstLine()
+	var bounds, partRect geometry.RectF
+	var part *layout.LayoutInputNode // that partRect is of: a ::first-letter is a text of its own
+	for i, item := range leaves {
+		if item.line == nil {
 			continue
 		}
-		from, to := 0, len(node.Text)
-		if node == selection.StartContainer {
-			from = html.UTF16OffsetToByteOffset(node.Text, selection.StartOffset)
+		from, to := from, to
+		if item.start >= letterEnd {
+			from, to = from+letterEnd, to+letterEnd
 		}
-		if node == selection.EndContainer {
-			to = html.UTF16OffsetToByteOffset(node.Text, selection.EndOffset)
+		isLineBreakSelected := context.isBeforeSoftLineBreak(inline.first+i) && (!isLast || item.end < to)
+		rect, ok := l.selectionRectOfItem(context, item, max(from, item.start), min(to, item.end), isLineBreakSelected)
+		if !ok {
+			continue
 		}
-		text, offsets := laidOutText(node, texts[node][0].Style)
-		for _, mapped := range mapTextBoxes(texts[node], text) {
-			bounds = bounds.Union(visibleSelectionRect(mapped.box, mapped.selectionRect(offsets[from], offsets[to])))
+		// Blink takes the rects of all the lines from the first fragment of
+		// their block.
+		dx, dy := first.Parent.X-item.line.Parent.X, first.Parent.Y-item.line.Parent.Y
+		rect = geometry.NewRectF(rect.X()+dx, rect.Y()+dy, rect.Width(), rect.Height())
+		if item.object != part {
+			if part != nil {
+				bounds = bounds.Union(visibleSelectionRect(first, partRect))
+			}
+			part, partRect = item.object, geometry.RectF{}
 		}
+		partRect = partRect.Union(rect)
+	}
+	if part != nil {
+		bounds = bounds.Union(visibleSelectionRect(first, partRect))
 	}
 	return bounds
 }
 
+// selectionRectOfItem is the rect of what is selected of item, from start to
+// end in the text content, and of the soft line break after it if that is. Not
+// ok if none of it shows. Mirrors InlineCursor::CurrentLocalSelectionRectForText
+// and CurrentLocalSelectionRectForReplaced
+// (core/layout/inline/inline_cursor.cc:520, :549).
+func (l *caretLocator) selectionRectOfItem(context *inlineContext, item inlineItem, start, end int, isLineBreakSelected bool) (rect geometry.RectF, ok bool) {
+	if start >= end {
+		return geometry.RectF{}, false // nor its line break, which shows only after selected text
+	}
+	switch item.kind {
+	case inlineText:
+		shown, ok := item.text.shown(item.isLineLTR())
+		if !ok {
+			return geometry.RectF{}, false
+		}
+		start, end = min(max(start, shown.start()), shown.end()), min(max(end, shown.start()), shown.end())
+		var space float64
+		if isLineBreakSelected && !context.container.ShouldTruncateOverflowingText() {
+			space = l.view.SpaceWidth(item.box.Style) // ExpandedSelectionRectForSoftLineBreakIfNeeded
+		}
+		return shown.selectionRect(l.view, start, end, space, item.isLineLTR()), true
+	case inlineBreak:
+		if context.lineOf(item.line).isTruncated {
+			return geometry.RectF{}, false
+		}
+		var space float64
+		if !l.isLastBreakInPage(item) {
+			space = l.view.SpaceWidth(item.object.Style())
+		}
+		return context.besideLine(item, l.breakRect(context, item), space), true
+	}
+	return context.besideLine(item, borderBoxRect(item.box), 0), true
+}
+
+// floatingLetterEnd is where the ::first-letter of a text with leaves ends if it
+// floats and more of the text follows, and 0 if not.
+func floatingLetterEnd(leaves []inlineItem) int {
+	end := 0
+	for _, leaf := range leaves {
+		switch {
+		case leaf.line == nil:
+		case isFirstLetter(leaf.line.Parent.Node):
+			end = leaf.end
+		default:
+			return end
+		}
+	}
+	return 0
+}
+
+// firstLine is the first line that has one of the leaves.
+func (c *inlineContext) firstLine() *layout.Box {
+	for _, leaf := range c.leaves {
+		if leaf.line != nil {
+			return leaf.line
+		}
+	}
+	return nil
+}
+
+// besideLine is rect, that of item, as tall as the line and with extra at its
+// end.
+func (c *inlineContext) besideLine(item inlineItem, rect geometry.RectF, extra float64) geometry.RectF {
+	line, mode := borderBoxRect(item.line), writingModeOf(c.style)
+	return expandToLine(line, mode, lineRelativeRect(line, mode, rect), extra, item.isLineLTR())
+}
+
+// expandToLine is rect, which is relative to line, as tall as line and with
+// extra at its end. Mirrors ExpandSelectionRectToLineHeight
+// (core/layout/inline/inline_cursor.cc:58).
+func expandToLine(line geometry.RectF, mode layout.WritingMode, rect geometry.RectF, extra float64, isLineLTR bool) geometry.RectF {
+	if !isLineLTR {
+		rect.Origin.X -= extra
+	}
+	bounds := lineRelativeBounds(line, mode)
+	top, bottom := min(rect.Y(), bounds.Y()), max(rect.Bottom(), bounds.Bottom())
+	return physicalRect(line, mode, geometry.NewRectF(rect.X(), top, rect.Width()+extra, bottom-top))
+}
+
+// isBeforeSoftLineBreak reports whether the leaf with an index is the last of
+// its line, which ends without a line break: also the last line of a block, but
+// for an inline-block. Mirrors InlineCursor::IsBeforeSoftLineBreak and
+// IsLastLineInInlineBlock (core/layout/inline/inline_cursor.cc:368, :352).
+func (c *inlineContext) isBeforeSoftLineBreak(index int) bool {
+	item := c.leaves[index]
+	if item.kind == inlineBreak || item.kind == inlineBoundary || item.isLTR() != item.isLineLTR() || c.lineOf(item.line).last != index {
+		return false
+	}
+	isLastLine := !slices.ContainsFunc(c.leaves[index+1:], func(leaf inlineItem) bool { return leaf.line != nil })
+	isInlineBlock := isAtomicInlineObject(c.container) && !isFlexOrGrid(c.container) // whose text is in an anonymous block
+	return !isLastLine || !c.isWholeBlock || !isInlineBlock
+}
+
+// isLastBreakInPage reports whether nothing in the document is after item, a
+// line break. Mirrors IsLastBRInPage (core/layout/inline/inline_cursor.cc:82).
+func (l *caretLocator) isLastBreakInPage(item inlineItem) bool {
+	if !isBreak(item.node) {
+		return false
+	}
+	for object := item.object; object != nil; object = object.Parent() {
+		if l.hasNextSibling(object) {
+			return false
+		}
+	}
+	return true
+}
+
 // visibleSelectionRect is what the boxes around box that clip their overflow
-// leave of rect, at whole pixels. Mirrors SelectionRectForLayoutObject
+// leave of rect. Mirrors SelectionRectForLayoutObject
 // (core/editing/layout_selection.cc:983-1000).
 func visibleSelectionRect(box *layout.Box, rect geometry.RectF) geometry.RectF {
 	left, top, right, bottom := rect.X(), rect.Y(), rect.Right(), rect.Bottom()
@@ -2889,11 +3826,7 @@ func visibleSelectionRect(box *layout.Box, rect geometry.RectF) geometry.RectF {
 			top, bottom = max(top, clip.Y()), min(bottom, clip.Bottom())
 		}
 	}
-	if left >= right || top >= bottom {
-		return geometry.RectF{}
-	}
-	left, top = math.Floor(left+0.5), math.Floor(top+0.5)
-	return geometry.NewRectF(left, top, math.Floor(right+0.5)-left, math.Floor(bottom+0.5)-top)
+	return geometry.NewRectF(left, top, max(right-left, 0), max(bottom-top, 0))
 }
 
 // textNodeOf is the text node that box shows, or nil when it is no text box or
@@ -2921,23 +3854,12 @@ func textNodeOf(box *layout.Box) *html.Node {
 	return nil
 }
 
-// textBoxesOf returns the text boxes in containers, in order, that show text
-// of node, a text node or an element.
-func textBoxesOf(containers []*layout.Box, node *html.Node) (texts []*layout.Box) {
-	forEachBox(containers, func(box *layout.Box) {
-		if textNode := textNodeOf(box); textNode != nil && isLayoutDescendant(textNode, node) {
-			texts = append(texts, box)
-		}
-	})
-	return texts
-}
-
 // mappedTextBox is a text box with the place of its characters in the text of
 // its node: offsets has the byte offset there of each byte of the box's text
 // in logical order, a character's first for all of its bytes, and last that of
 // the end of the box.
 type mappedTextBox struct {
-	box     *layout.Box
+	textBox
 	offsets []int
 }
 
@@ -2945,27 +3867,35 @@ func (t mappedTextBox) start() int { return t.offsets[0] }
 func (t mappedTextBox) end() int   { return t.offsets[len(t.offsets)-1] }
 
 // before is how much of the box is before offset in its node's text, 0 to 1.
-func (t mappedTextBox) before(offset int) float64 {
+func (t mappedTextBox) before(view *layout.LayoutView, offset int) float64 {
 	i, _ := slices.BinarySearch(t.offsets, offset)
-	return advanceBefore(t.box, i)
+	return advanceBefore(view, t.box, i)
 }
 
-// selectionRect is the rect of the characters from one offset in the node's
-// text to another, as tall as the line: empty without any. Mirrors
-// InlineCursor::CurrentLocalSelectionRectForText.
-func (t mappedTextBox) selectionRect(from, to int) geometry.RectF {
-	if from >= t.end() || to <= t.start() {
-		return geometry.RectF{}
+// shown is the part of the box that shows: all of it, what text-overflow
+// leaves of it, or false for nothing.
+func (t mappedTextBox) shown(isLineLTR bool) (mappedTextBox, bool) {
+	switch {
+	case !t.box.IsHiddenForPaint:
+		return t, true
+	case t.truncated == nil:
+		return t, false
 	}
-	rect := t.part(t.before(from), t.before(to))
-	line := lineBoxOf(t.box)
-	if rect.IsEmpty() || line == nil {
-		return rect
+	size, offsets := len(t.truncated.Text), t.offsets[:len(t.truncated.Text)+1]
+	if isLineLTR != (layout.DirectionFromLevel(t.box.BidiLevel) == layout.DirectionLTR) {
+		offsets = t.offsets[len(t.offsets)-1-size:]
 	}
-	mode, outer := t.writingMode(), borderBoxRect(line)
-	across := lineRelativeRect(outer, mode, rect)
-	across.Origin.Y, across.Size.Height = 0, lineRelativeBounds(outer, mode).Height()
-	return rect.Union(physicalRect(outer, mode, across))
+	return mappedTextBox{textBox{box: t.truncated}, offsets}, true
+}
+
+// selectionRect is the rect of the characters from one offset to another, with
+// extra after them, as tall as the line. Mirrors
+// InlineCursor::CurrentLocalSelectionRectForText
+// (core/layout/inline/inline_cursor.cc:520).
+func (t mappedTextBox) selectionRect(view *layout.LayoutView, from, to int, extra float64, isLineLTR bool) geometry.RectF {
+	mode, line := t.writingMode(), borderBoxRect(lineBoxOf(t.box))
+	rect := lineRelativeRect(line, mode, t.part(t.before(view, from), t.before(view, to)))
+	return expandToLine(line, mode, rect, extra, isLineLTR)
 }
 
 // part is the part of the box between two places along its line, each the
@@ -3012,18 +3942,55 @@ func laidOutText(node *html.Node, style *css.Style) (text string, offsets []int)
 	return text, append(offsets, len(text))
 }
 
+// textBox is a text box, and what text-overflow leaves of it if that is another.
+type textBox struct {
+	box       *layout.Box
+	truncated *layout.Box // nil without one
+}
+
+// logicalTextBoxes returns boxes, those that show a text node, in the order of
+// its text: layout has those of a line from left to right.
+func logicalTextBoxes(boxes []*layout.Box) []textBox {
+	texts := make([]textBox, 0, len(boxes))
+	for first := 0; first < len(boxes); {
+		line, start, maxLevel := lineBoxOf(boxes[first]), len(texts), 0
+		end := first
+		for ; end < len(boxes) && lineBoxOf(boxes[end]) == line && boxes[end].TextNode == boxes[first].TextNode; end++ {
+			box := boxes[end]
+			if n := len(texts); n > start && texts[n-1].truncated == nil && texts[n-1].box.IsHiddenForPaint && !box.IsHiddenForPaint {
+				// LineTruncator puts it after the one it is of.
+				texts[n-1].truncated = box
+				continue
+			}
+			texts = append(texts, textBox{box: box})
+			maxLevel = max(maxLevel, box.BidiLevel)
+		}
+		// The inverse of rule L2 of the bidi algorithm.
+		inLine := texts[start:]
+		for level := 1; level <= maxLevel; level++ {
+			for i := 0; i < len(inLine); i++ {
+				from := i
+				for i < len(inLine) && inLine[i].box.BidiLevel >= level {
+					i++
+				}
+				slices.Reverse(inLine[from:i])
+			}
+		}
+		first = end
+	}
+	return texts
+}
+
 // mapTextBoxes returns boxes, those that show a text node, with the place of
 // each in its text, as laidOutText returns it. Stands in for Blink's
 // OffsetMapping (core/layout/inline/offset_mapping.h:118), which louis14 lacks, by
 // following the text along the boxes: layout leaves out of them collapsed
-// white space, line breaks and soft hyphens, and adds hyphens.
+// white space, line breaks, soft hyphens and bidi controls, and adds hyphens.
 func mapTextBoxes(boxes []*layout.Box, nodeText string) []mappedTextBox {
 	texts := make([]mappedTextBox, 0, len(boxes))
 	offset := 0
-	for _, box := range boxes {
-		if len(texts) > 0 && offset == len(nodeText) {
-			break // the part of a truncated text that is left, a second time
-		}
+	for _, shown := range logicalTextBoxes(boxes) {
+		box := shown.box
 		text := box.Text
 		if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
 			text = layout.ReverseAndMirrorRunes(text)
@@ -3037,9 +4004,15 @@ func mapTextBoxes(boxes []*layout.Box, nodeText string) []mappedTextBox {
 				offsets = append(offsets, start)
 			}
 		}
-		texts = append(texts, mappedTextBox{box, append(offsets, offset)})
+		texts = append(texts, mappedTextBox{shown, append(offsets, offset)})
 	}
 	return texts
+}
+
+// isBidiControl reports whether char starts or ends an embedding, an override or
+// an isolate.
+func isBidiControl(char rune) bool {
+	return char >= '\u202A' && char <= '\u202E' || char >= '\u2066' && char <= '\u2069'
 }
 
 // findCharacter returns where char, the next character of a text box, starts
@@ -3054,7 +4027,7 @@ func findCharacter(text string, offset int, char rune, preservesBreaks bool) (st
 		switch {
 		case next == char, char == ' ' && isSpace && !(preservesBreaks && next == '\n'), isHyphen && next == softHyphen:
 			return offset, offset + size
-		case isSpace, next == softHyphen: // left out
+		case isSpace, next == softHyphen, isBidiControl(next): // left out
 			offset += size
 		case char == ' ', isHyphen: // added
 			return offset, offset
@@ -3067,10 +4040,17 @@ func findCharacter(text string, offset int, char rune, preservesBreaks bool) (st
 // advanceBefore is how much of the advance of text, a text box, is before the
 // byte offset, 0 to 1: that of the clusters before it, each with the spacing
 // after it, which the box has none of at its end. A right-to-left box has no
-// glyphs (Box.TextShapeResult), so there all characters count as equally wide.
-func advanceBefore(text *layout.Box, offset int) float64 {
+// glyphs (Box.TextShapeResult), so there it is that of the text before.
+func advanceBefore(view *layout.LayoutView, text *layout.Box, offset int) float64 {
+	if offset == 0 {
+		return 0
+	}
 	var before, total float64
-	if text.TextShapeResult != nil {
+	if layout.DirectionFromLevel(text.BidiLevel) == layout.DirectionRTL {
+		logical := layout.ReverseAndMirrorRunes(text.Text)
+		total = view.TextWidth(logical, text.Style)
+		before = view.TextWidth(logical[:offset], text.Style) + text.Style.GetLetterSpacing()
+	} else if text.TextShapeResult != nil {
 		letterSpacing, wordSpacing := text.Style.GetLetterSpacing(), text.Style.GetWordSpacing()
 		for _, cluster := range text.TextShapeResult.Clusters() {
 			total += cluster.Advance + letterSpacing
