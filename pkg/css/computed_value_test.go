@@ -343,6 +343,25 @@ func TestRevertLayerOfImportantDeclaration(t *testing.T) {
 	})
 }
 
+// A style attribute is applied between the normal and the !important
+// declarations of the sheets, and leaves the layers of those as they were.
+func TestRevertLayerOfImportantDeclarationBesideStyleAttribute(t *testing.T) {
+	const layer = `@layer a{#t{opacity:0.25;--x:2px}} `
+	for _, tc := range []struct{ css, attribute, property, want string }{
+		{layer + `#t{opacity:revert-layer!important}`, `fill:red`, "opacity", "0.25"},
+		{layer + `#t{opacity:var(--y, revert-layer)!important}`, `fill:red`, "opacity", "0.25"},
+		{layer + `#t{--x:revert-layer!important}`, `fill:red`, "--x", "2px"},
+		{layer + `@layer b{#t{opacity:0.5;opacity:revert-layer!important}}`, `fill:red`, "opacity", "0.25"},
+		{layer + `#t{opacity:revert-layer!important}`, `opacity:0.5`, "opacity", "0.25"},
+		{layer + `#t{opacity:revert-layer!important}`, `opacity:revert-layer!important`, "opacity", "0.25"},
+	} {
+		styles := cascadeHTML(t, `<!DOCTYPE html><style>`+tc.css+`</style><svg><rect id="t" style="`+tc.attribute+`"/></svg>`, nil)
+		if got := computedValue(styleByID(t, styles, "t"), tc.property); got != tc.want {
+			t.Errorf("%s style=%q: %s = %q, want %q", tc.css, tc.attribute, tc.property, got, tc.want)
+		}
+	}
+}
+
 // A presentation attribute is below every layer: a revert-layer that its
 // var() yields has nothing to go back to, however many went back to the
 // attribute. Values are Chrome 158's, a colour as it was declared.
