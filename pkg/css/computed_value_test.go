@@ -5,6 +5,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/html"
 )
@@ -325,7 +326,75 @@ func TestRollbackAcrossLogicalAndPhysical(t *testing.T) {
 		{`@layer a{ul{padding-inline-start:4px}} @layer b{ul{padding-left:revert}}`, "u padding-left", "40px"},
 		{`ul{animation:k 4s -2s linear paused} @keyframes k{from,to{padding-left:revert}}`, "u padding-left", "40px"},
 		{`div{direction:rtl} ul{padding-right:revert}`, "u padding-right", "40px"},
+		// Of the two in a layer, the later one is gone back to.
+		{`@layer a{#t{margin-left:3px;margin-inline-start:5px}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`@layer a{#t{margin-inline-start:5px;margin-left:3px}} @layer b{#t{margin-inline-start:revert-layer}}`, "t margin-left", "3px"},
 	})
+}
+
+// A presentation attribute is below every layer: a revert-layer that its
+// var() yields has nothing to go back to, however many went back to the
+// attribute. Values are Chrome 158's, a colour as it was declared.
+func TestRevertLayerOfPresentationAttribute(t *testing.T) {
+	const (
+		attribute = `<rect id="t" fill="var(--x, revert-layer)"/>`
+		lime      = `<rect id="t" fill="var(--x, lime)"/>`
+		styled    = `<rect id="t" style="--c:var(--n, revert-layer)"/>`
+		fill      = `rect{fill:var(--y, revert-layer)} `
+		layers    = `@layer a{` + fill + `} @layer b{` + fill + `} `
+		fonts     = `@layer a{text{font:var(--y, revert-layer)}} @layer b{text{font:var(--y, revert-layer)}}`
+		animated  = `rect{animation:k 4s -2s paused} `
+	)
+	for _, tc := range []struct{ css, element, property, want string }{
+		{``, attribute, "fill", "red"},
+		{``, `<rect id="t" fill="var(--x, revert)"/>`, "fill", "red"},
+		{fill, attribute, "fill", "red"},
+		{fill, lime, "fill", "lime"},
+		{layers, attribute, "fill", "red"},
+		{layers, lime, "fill", "lime"},
+		{layers, `<rect id="t" fill="var(--y, revert-layer)"/>`, "fill", "red"},
+		{`rect{fill:revert-layer}`, attribute, "fill", "red"},
+		{`@layer a{rect{fill:revert-layer}} ` + fill, attribute, "fill", "red"},
+		{`rect{fill:var(--y, revert-layer)!important}`, attribute, "fill", "red"},
+		{``, `<rect id="t" fill="var(--x, revert-layer)" style="fill:var(--y, revert-layer)"/>`, "fill", "red"},
+		{`rect{fill:var(--y, revert-layer)!important}`, `<rect id="t" fill="var(--x, revert-layer)" style="fill:var(--y, revert-layer)!important"/>`, "fill", "red"},
+		{`rect{fill:var(--a, revert-layer);--a:var(--b);--b:var(--a)}`, `<rect id="t" fill="var(--a, revert-layer)"/>`, "fill", "red"},
+		{`rect{visibility:var(--y, revert-layer)}`, `<rect id="t" visibility="var(--x, revert-layer)"/>`, "visibility", "hidden"},
+		{`rect{direction:var(--y, revert-layer)}`, `<rect id="t" direction="var(--x, revert-layer)"/>`, "direction", "rtl"},
+		// `revert` goes below the attributes.
+		{`rect{fill:revert}`, lime, "fill", "red"},
+		{`rect{fill:var(--y, revert)}`, lime, "fill", "red"},
+		// Through a shorthand.
+		{`rect{all:var(--y, revert-layer)}`, attribute, "fill", "red"},
+		{`rect{all:var(--y, revert-layer)}`, lime, "fill", "lime"},
+		{fonts, `<text id="t" font-size="var(--x, revert-layer)"/>`, "font-size", "33px"},
+		{fonts, `<text id="t" font-size="var(--x, 12px)"/>`, "font-size", "12px"},
+		// Animated, and substituted again for an animated custom property.
+		{animated + `@keyframes k{from,to{fill:var(--y, revert-layer)}} ` + fill, attribute, "fill", "red"},
+		{animated + `@keyframes k{from,to{fill:var(--y, revert-layer)}}`, lime, "fill", "lime"},
+		{animated + `@keyframes k{from,to{fill:var(--y, revert)}}`, lime, "fill", "red"},
+		{animated + `@keyframes k{from,to{--z:1px}} ` + fill, attribute, "fill", "red"},
+		{animated + `@keyframes k{from,to{--x:blue}} ` + fill, attribute, "fill", "blue"},
+		// A custom property.
+		{`g{--c:red} @layer a{rect{--c:var(--n, revert-layer)}} @layer b{rect{--c:var(--n, revert-layer)}} rect{fill:var(--c)}`, styled, "fill", "red"},
+		{`g{--c:red} @layer a{rect{--c:blue}} @layer b{rect{--c:var(--n, revert-layer)}} rect{fill:var(--c)} @keyframes k{from,to{--c:var(--n, revert-layer)}} ` + animated, styled, "fill", "blue"},
+	} {
+		doc, err := html.Parse(`<!DOCTYPE html><style>` + tc.css + `</style><svg><g fill="red" visibility="hidden" direction="rtl" font-size="33">` + tc.element + `</g></svg>`)
+		if err != nil {
+			t.Fatalf("html.Parse: %v", err)
+		}
+		computed := make(chan map[*html.Node]*Style, 1)
+		go func() { computed <- ApplyStylesToDocument(doc, 800, 600) }()
+		select {
+		case styles := <-computed:
+			if got := computedValue(styleByID(t, styles, "t"), tc.property); got != tc.want {
+				t.Errorf("%s %s: %s = %q, want %q", tc.css, tc.element, tc.property, got, tc.want)
+			}
+		case <-time.After(10 * time.Second):
+			// Nothing can stop the goroutine, so no more rows.
+			t.Fatalf("%s %s: %s never computed", tc.css, tc.element, tc.property)
+		}
+	}
 }
 
 // A border-radius and its corners win or lose against each other corner by
