@@ -612,7 +612,7 @@ func collectInlinesRecursive(
 		if childStyle.IsInlineRuby() {
 			closeOrStripRubyColumn(
 				data, text,
-				childRubyState.currentColumnCheckpoint,
+				data.movedCheckpoint(childRubyState.currentColumnCheckpoint),
 				childStyle, child.DOMNode,
 			)
 		}
@@ -644,7 +644,7 @@ func collectInlinesRecursive(
 		if rubyState != nil && rubyState.hasColumn && childStyle.IsInlineRubyText() {
 			closeOrStripRubyColumn(
 				data, text,
-				rubyState.currentColumnCheckpoint,
+				data.movedCheckpoint(rubyState.currentColumnCheckpoint),
 				rubyState.rubyStyle, rubyState.rubyNode,
 			)
 			rubyState.currentColumnCheckpoint = openRubyColumn(
@@ -697,6 +697,14 @@ const zeroWidthSpace = '\u200B'
 func (data *InlineItemsData) appendOpaque(text *strings.Builder, r rune) {
 	data.opaqueToCollapsing = append(data.opaqueToCollapsing, text.Len())
 	text.WriteRune(r)
+}
+
+// movedCheckpoint returns cp with the column's text where it is now: taking
+// back a collapsible space before the column moves the isolate that opens
+// it, which ends where the column's open item starts.
+func (data *InlineItemsData) movedCheckpoint(cp rubyColumnCheckpoint) rubyColumnCheckpoint {
+	cp.textLen = data.Items[cp.itemsLen].StartOffset - utf8.RuneLen(leftToRightIsolate)
+	return cp
 }
 
 // lastNonEmptyItem returns the last item with text content that is not opaque
