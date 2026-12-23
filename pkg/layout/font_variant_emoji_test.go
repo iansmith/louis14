@@ -3,6 +3,7 @@ package layout
 import (
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/text"
 )
 
@@ -24,5 +25,14 @@ func TestResolveFontFontVariantEmoji(t *testing.T) {
 	}
 	if got := path("font-variant-emoji", "text"); got != normal {
 		t.Errorf("font-variant-emoji: text shapes 1 with %s, want %s", got, normal)
+	}
+}
+
+// font-variant-emoji applies to ::first-line (valid_for_first_line, core/css/
+// css_properties.json5:1901-1916 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func TestMergeFirstLineStyle_FontVariantEmoji(t *testing.T) {
+	merged := mergeFirstLineStyle(makeStyle(), makeStyle("font-variant-emoji", "emoji"), text.DefaultFontConfig())
+	if got := merged.GetFontVariantEmoji(); got != css.FontVariantEmojiEmoji {
+		t.Errorf("font-variant-emoji of the first line = %v, want %v", got, css.FontVariantEmojiEmoji)
 	}
 }

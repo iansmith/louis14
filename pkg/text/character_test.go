@@ -90,6 +90,8 @@ func TestIsVariationSequence(t *testing.T) {
 		{0x1D49C, 0xFE00, 0},
 		{0x8279, 0xE0100, ideographic},
 		{0x3402, 0xE01EF, ideographic},
+		{0x2EBF0, 0xE0100, ideographic}, // Unicode 15.1
+		{0x323B0, 0xE0100, ideographic}, // Unicode 17.0
 		{0x4E00, 0xE01F0, 0},
 		{'A', 0xE0100, 0},
 		{0xF900, 0xE0100, 0}, // canonically decomposable
