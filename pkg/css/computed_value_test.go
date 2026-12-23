@@ -284,6 +284,7 @@ func TestNestedLightDark(t *testing.T) {
 		{open + `color:alpha(from light-dark(red, currentcolor) / .5)}`, "t color", "rgba(0,100,50,0.5)"},
 		{open + `color:color-mix(light-dark(red, blue), currentcolor)}`, "t color", "rgba(0,89,157,1)"},
 		{`#t{background-color:alpha(from light-dark(red, blue) / .5)}`, "t background-color", "rgba(255,0,0,0.5)"},
+		{open + `background-color:lime;background-color:alpha(from light-dark(red, foo) / .5)}`, "t background-color", "rgba(0,255,0,1)"},
 		{`:root{color:alpha(from currentcolor / .5)}`, "t color", "rgba(0,0,0,0.5)"},
 		{`:root{color:color-mix(red, currentcolor)}`, "t color", "rgba(99,0,0,1)"},
 		{open + `} #t::before{content:"";color:alpha(from currentcolor / .5)}`, "b color", "rgba(0,100,50,0.5)"},
@@ -316,6 +317,8 @@ func TestNestedColorsAreNotExponential(t *testing.T) {
 		{"color-mix(in srgb, ", ", red)"},
 		{"rgb(from alpha(from ", " / .5) r g b)"},
 		{"color-mix(in srgb, color-mix(", ", foo), red)"},
+		{"alpha(from light-dark(red, ", ") / .5)"},
+		{"rgb(from light-dark(", ", red) r g b)"},
 	} {
 		for _, inner := range []string{"blue", "foo"} {
 			value := strings.Repeat(level.open, depth) + inner + strings.Repeat(level.close, depth)

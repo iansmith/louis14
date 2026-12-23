@@ -4882,14 +4882,20 @@ func ParseColorWithCurrentColor(colorStr string, currentColor Color) (Color, boo
 	}
 	// light-dark() may contain "currentcolor" as an operand; resolve the selected
 	// operand through ParseColorWithCurrentColor so currentcolor resolves correctly.
+	// Both operands must be colours (css_parsing_utils::ConsumeLightDark,
+	// core/css/properties/css_parsing_utils.cc:890-918 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// Default to light (dark=false) since we have no element context here; the
 	// element's own used color-scheme is applied later in resolveInheritValues.
 	if strings.HasPrefix(lower, "light-dark(") && strings.HasSuffix(lower, ")") {
-		operand, ok := resolveLightDark(colorStr, false)
-		if !ok {
+		operands := SplitTopLevelCommas(colorStr[len("light-dark(") : len(colorStr)-1])
+		if len(operands) != 2 {
 			return Color{}, false
 		}
-		return ParseColorWithCurrentColor(operand, currentColor)
+		if _, ok := ParseColorWithCurrentColor(operands[1], currentColor); !ok {
+			return Color{}, false
+		}
+		return ParseColorWithCurrentColor(operands[0], currentColor)
 	}
 	return parseNonRelativeColor(colorStr)
 }
@@ -4954,21 +4960,36 @@ func resolveNestedColorFunctions(value string, currentColor Color) string {
 	if strings.Count(value, "(") == 1 {
 		return value // nothing is nested
 	}
+	return replaceFunctions(value, func(stream *CSSParserTokenStream) (string, bool) {
+		if peekUnresolvedColorFunction(stream) == nil {
+			return "", false
+		}
+		c, _ := consumeColor(stream, currentColor)
+		return formatColorAsRGBA(c), true
+	})
+}
+
+// replaceFunctions replaces functions in value, at any depth. replace is called
+// at each one: it consumes the function and returns what takes its place, or
+// returns false to keep it.
+func replaceFunctions(value string, replace func(*CSSParserTokenStream) (string, bool)) string {
 	stream := NewCSSParserTokenStream(value)
-	var resolved strings.Builder
+	var replaced strings.Builder
 	copied := 0
 	for !stream.Peek().IsEOF() {
-		if peekUnresolvedColorFunction(stream) == nil {
-			stream.index++
-			continue
+		start, state := stream.LookAheadOffset(), stream.Save()
+		if stream.Peek().GetType() == FunctionToken {
+			if replacement, ok := replace(stream); ok {
+				replaced.WriteString(stream.StringRangeAt(copied, start-copied) + " " + replacement + " ")
+				copied = stream.Offset()
+				continue
+			}
+			stream.Restore(state)
 		}
-		resolved.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
-		c, _ := consumeColor(stream, currentColor)
-		resolved.WriteString(" " + formatColorAsRGBA(c) + " ")
-		copied = stream.Offset()
+		stream.index++
 	}
-	resolved.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
-	return resolved.String()
+	replaced.WriteString(stream.StringRangeAt(copied, stream.LookAheadOffset()-copied))
+	return replaced.String()
 }
 
 // consumeColor consumes the token or the function at the head of the stream

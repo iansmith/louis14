@@ -3036,11 +3036,25 @@ func formatColorAsRGBA(c Color) string {
 // where map iteration happens to visit background-color first (CodeRabbit,
 // LOU-356 PR #153).
 //
+// The same holds for a currentcolor inside a colour function in `color`
+// (CSS Color 5 §3, Color 4 §4.4): it is replaced here, so that descendants
+// inherit a concrete colour.
+//
 // Shared by resolveInheritValues (normal cascade, parent from the node tree)
 // and ComputePseudoElementStyle (highlight pseudo-elements, parent is the
 // originating element's own style).
 func resolveLightDarkValues(style *Style, parentColorStyle *Style) {
 	resolveLightDarkProperty(style, "color", parentColorStyle)
+	if value, ok := style.Get("color"); ok && containsCurrentColorToken(value) &&
+		!strings.EqualFold(strings.TrimSpace(value), "currentcolor") {
+		inherited := Color{A: 1} // the initial color
+		if parentColorStyle != nil {
+			inherited = parentColorStyle.GetColor()
+		}
+		if resolved, ok := ParseColorWithCurrentColor(value, inherited); ok {
+			style.Set("color", formatColorAsRGBA(resolved))
+		}
+	}
 	for property := range style.Properties {
 		if property != "color" {
 			resolveLightDarkProperty(style, property, parentColorStyle)
@@ -3049,17 +3063,23 @@ func resolveLightDarkValues(style *Style, parentColorStyle *Style) {
 }
 
 // resolveLightDarkProperty resolves a single property's light-dark() value,
-// if present, per resolveLightDarkValues' doc comment. A no-op if property
-// is unset or its value isn't a light-dark() form.
+// if present, per resolveLightDarkValues' doc comment, and each light-dark()
+// inside a colour. A no-op if property is unset or its value is neither.
 func resolveLightDarkProperty(style *Style, property string, parentColorStyle *Style) {
 	value, ok := style.Get(property)
-	if !ok || !strings.Contains(strings.ToLower(value), "light-dark(") {
+	if !ok || !containsFoldASCII(value, "light-dark(") {
 		return
 	}
-	operand, ok := resolveLightDark(value, style.UsedColorSchemeDark())
-	if !ok {
-		return
+	dark := style.UsedColorSchemeDark()
+	if _, isLightDark := resolveLightDark(value, dark); !isLightDark {
+		if isCustomProperty(property) {
+			return
+		}
+		if _, isColor := ParseColor(value); !isColor {
+			return
+		}
 	}
+	operand := resolveNestedLightDark(value, dark)
 	if strings.EqualFold(strings.TrimSpace(operand), "currentcolor") {
 		if property == "color" {
 			if parentColorStyle != nil {
@@ -3070,6 +3090,21 @@ func resolveLightDarkProperty(style *Style, property string, parentColorStyle *S
 		}
 	}
 	style.Set(property, operand)
+}
+
+// resolveNestedLightDark replaces each light-dark() in value by its operand for
+// the color-scheme, as resolveLightDark does a whole value.
+func resolveNestedLightDark(value string, dark bool) string {
+	if !containsFoldASCII(value, "light-dark(") {
+		return value
+	}
+	return strings.TrimSpace(replaceFunctions(value, func(stream *CSSParserTokenStream) (string, bool) {
+		if asciiToLower(stream.Peek().Value()) != "light-dark" {
+			return "", false
+		}
+		operand, ok := resolveLightDark(consumeComponentText(stream), dark)
+		return resolveNestedLightDark(operand, dark), ok
+	}))
 }
 
 // resolveInheritValues resolves any "inherit" keyword values by copying from the parent's computed style.
@@ -3083,7 +3118,8 @@ func resolveInheritValues(node *html.Node, style *Style, styles map[*html.Node]*
 
 	// Second pass: resolve light-dark() in all properties using the element's own
 	// color-scheme. Light-dark values become concrete before inheritance, and
-	// currentColor operands resolve to the element's own (now-computed) color.
+	// currentColor operands resolve to the element's own (now-computed) color. It
+	// also resolves a currentcolor inside a colour function in "color".
 	resolveLightDarkValues(style, styles[styleParent(node)])
 
 	// Third pass: resolve inherit keyword in all other properties.
@@ -3134,8 +3170,9 @@ func resolveInheritKeywords(node *html.Node, style *Style, styles map[*html.Node
 	}
 }
 
-// resolveColorProperty resolves a color property value, handling currentColor and
-// color-mix/contrast-color that reference currentColor.
+// resolveColorProperty resolves the currentcolor and inherit keywords as a color
+// property value. resolveLightDarkValues resolves a currentcolor inside a
+// colour function.
 func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*Style, property, value string) {
 	// CSS Color 4 §4.4: "If the currentcolor keyword is the specified
 	// value of the color property itself, it is treated as
@@ -3147,24 +3184,6 @@ func resolveColorProperty(node *html.Node, style *Style, styles map[*html.Node]*
 	if property == "color" && strings.EqualFold(strings.TrimSpace(value), "currentcolor") {
 		value = "inherit"
 		style.Set(property, value)
-	}
-	// CSS Color 5 §3 + Color 4 §4.4: when the `color` property's value
-	// contains a color-mix() / relative-color form referencing
-	// currentcolor, the currentcolor reference resolves to the
-	// *inherited* color (the parent's computed color), not to this
-	// element's own (not-yet-final) color. Substitute now so the value
-	// stored on this element is a concrete color and downstream
-	// inheritors see the same color.
-	if property == "color" && containsCurrentColorToken(value) &&
-		!strings.EqualFold(strings.TrimSpace(value), "currentcolor") {
-		if parentStyle, ok := styles[styleParent(node)]; ok {
-			parentCC := parentStyle.GetColor()
-			if resolved, ok := ParseColorWithCurrentColor(value, parentCC); ok {
-				value = formatColorAsRGBA(resolved)
-				style.Set(property, value)
-			}
-		}
-		return // Exit early; the value is now concrete
 	}
 	// Handle inherit keyword
 	if isInheritKeyword(value) {
