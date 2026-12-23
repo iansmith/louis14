@@ -187,7 +187,7 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 		// The logical block-size CSS property is "height" in HTB and "width" in vertical modes.
 		blockSizeProp := logicalBlockSizeProperty(wdm)
 		needsRelayout := false
-		if _, ok := item.style.GetPercentage(blockSizeProp); ok {
+		if propertyHasPercent(item.style, blockSizeProp) {
 			needsRelayout = true
 		}
 		// An item whose block size stretches: its rows auto behaviour
