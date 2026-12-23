@@ -13,6 +13,9 @@ type emptyLineCase struct {
 // relAbs is an inline that contains the absolutely positioned box in it.
 const relAbs = `<span id="s" class="rel"><a id="a" style="top:0;left:0"></a></span>`
 
+// coverAbs is an absolutely positioned box that covers its containing block.
+const coverAbs = `<a id="a" style="inset:0;width:auto;height:auto"></a>`
+
 func checkEmptyLineCases(t *testing.T, cases []emptyLineCase) {
 	t.Helper()
 	for _, tc := range cases {
@@ -54,7 +57,7 @@ func TestEmptyLineInlineBoxFragments(t *testing.T) {
 		{"ruby without ruby-text", `<div class="h30"></div><ruby id="s" class="rel"><a id="a" style="top:0;left:0"></a></ruby>`,
 			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
 		{"insets resolve against the empty box",
-			`<div class="h30"></div><div style="padding:5px;border:1px solid"><span id="s" class="rel"><a id="a" style="inset:0;width:auto;height:auto"></a></span></div>`,
+			`<div class="h30"></div><div style="padding:5px;border:1px solid"><span id="s" class="rel">` + coverAbs + `</span></div>`,
 			map[string][]fragRect{"s": {{6, 36, 0, 0}}, "a": {{6, 36, 0, 0}}}},
 		{"filter contains fixed", `<div class="h30"></div><span id="s" style="filter:blur(1px)"><a id="a" style="position:fixed;top:0;left:0"></a></span>`,
 			map[string][]fragRect{"s": {{0, 30, 0, 0}}, "a": {{0, 30, 20, 10}}}},
@@ -106,15 +109,6 @@ func TestEmptyLineInlineBoxFragments(t *testing.T) {
 		{"in a baseline-aligned table cell",
 			`<div style="display:table-cell" class="ahem">` + relAbs + `</div><div style="display:table-cell;font:30px/30px Ahem">X</div>`,
 			map[string][]fragRect{"s": {{0, 24, 0, 0}}, "a": {{0, 24, 20, 10}}}},
-
-		// An empty line starts the containing block of an inline that goes
-		// on, but does not end the one of an inline with content before it
-		// (GatherInlineContainerFragmentsFromItems, inline/
-		// inline_containing_block_utils.cc:105 @ a9f50e52, :124 @ feb46ee8).
-		{"empty first line", `<div class="ahem" style="width:100px"><span class="rel"><a id="a" style="inset:0;width:auto;height:auto"></a><div style="height:40px"></div>XX</span></div>`,
-			map[string][]fragRect{"a": {{0, 0, 40, 60}}}},
-		{"empty last line", `<div class="ahem" style="width:100px"><span class="rel">XX<div style="height:40px"></div><a id="a" style="inset:0;width:auto;height:auto"></a></span></div>`,
-			map[string][]fragRect{"a": {{0, 0, 40, 20}}}},
 	})
 }
 
@@ -146,4 +140,45 @@ func TestEmptyLineBoxTakesNoSpace(t *testing.T) {
 		{"inline padding is content", `<div class="ahem"><span id="s" class="rel" style="padding-left:5px"><a id="a" style="top:0;left:0"></a></span></div><div id="d" class="h30"></div>`,
 			map[string][]fragRect{"s": {{0, 0, 5, 20}}, "a": {{0, 0, 20, 10}}, "d": {{0, 20, 800, 30}}}},
 	})
+}
+
+// The containing block an inline makes goes from its box on its first line to
+// the one on its last non-empty line (GatherInlineContainerFragmentsFromItems,
+// core/layout/inline/inline_containing_block_utils.cc:105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :124 @
+// feb46ee808abee961e9321277b70b55697d3f8ad): an empty line can start it but
+// not extend it. The line of a block-in-inline does neither. The inline's box
+// fragment there is opaque, and Chrome 159 skips it (:65-67 @ feb46ee8; at
+// a9f50e52 it still counts).
+func TestInlineContainingBlockAroundBlockInInline(t *testing.T) {
+	block := func(height, inside string) string {
+		return `<div style="height:` + height + `">` + inside + `</div>`
+	}
+	h40, h10 := block("40px", ""), block("10px", "")
+	in := func(before, inside, after string) string {
+		return `<div class="ahem" style="width:100px">` + before + `<span class="rel">` + inside + `</span>` + after + `</div>`
+	}
+	var cases []emptyLineCase
+	for _, tc := range []struct {
+		name, body string
+		a          fragRect
+	}{
+		{"child, block, text", in("", coverAbs+h40+"XX", ""), fragRect{0, 0, 40, 60}},
+		{"text, block, child", in("", "XX"+h40+coverAbs, ""), fragRect{0, 0, 40, 20}},
+		{"text, block around the child", in("", "XX"+block("40px", coverAbs), ""), fragRect{0, 0, 40, 20}},
+		{"text, child, block", in("", "XX"+coverAbs+h40, ""), fragRect{0, 0, 40, 20}},
+		{"text, block, child, text after the inline", in("", "XX"+h40+coverAbs, "X"), fragRect{0, 0, 0, 80}},
+		{"text, block, text, child", in("", "XX"+h40+"X"+coverAbs, ""), fragRect{0, 0, 20, 80}},
+		{"block, child", in("", h40+coverAbs, ""), fragRect{0, 0, 0, 0}},
+		{"child, block", in("", coverAbs+h40, ""), fragRect{0, 0, 0, 0}},
+		{"block around the child", in("", block("40px", coverAbs), ""), fragRect{0, 0, 0, 0}},
+		{"text before the inline, block around the child", in("X", block("40px", coverAbs), ""), fragRect{20, 0, 0, 20}},
+		{"two blocks, child", in("", h40+h10+coverAbs, ""), fragRect{0, 0, 0, 0}},
+		{"child in the second block", in("", h40+" "+block("10px", coverAbs), ""), fragRect{0, 0, 0, 0}},
+		{"text, child in the second block", in("", "XX"+h40+block("10px", coverAbs), ""), fragRect{0, 0, 40, 20}},
+		{"child after the inline", in("", "XX"+h40+" ", coverAbs), fragRect{0, 0, 800, 600}},
+	} {
+		cases = append(cases, emptyLineCase{tc.name, tc.body, map[string][]fragRect{"a": {tc.a}}})
+	}
+	checkEmptyLineCases(t, cases)
 }
