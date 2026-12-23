@@ -226,6 +226,8 @@ func TestEscapesAndURLsInValues(t *testing.T) {
 		`--x:1;--x:\{`:                                          `--x:\{`,
 		`--x:1;--x:a\"b`:                                        `--x:a\"b`,
 		`--x:1;--x:\!`:                                          `--x:\!`,
+		`color:red;color:\;var(--a)`:                            "color:red",
+		`width:1px;width:calc({"var(--a)"})`:                    "width:1px",
 		`content:"\!" '{'`:                                      `content:"!" "{"`,
 		`--x:url(a\)`:                                           `--x:url(a\))`,
 	} {
@@ -304,7 +306,7 @@ func TestCommentAfterColon(t *testing.T) {
 		"a:/* x *//**/not(b){top:0}":     "a:not(b){top:0}",
 		`a:/**/\hover{top:0}`:            `a:\hover{top:0}`,
 		"a:hover,b:/* x */focus{top:0}":  "a:hover{top:0} b:focus{top:0}",
-		":/**/:/**/before{top:0}":        "::before{top:0}",
+		"a:/**/:/**/before{top:0}":       "a{top:0}", // as a::before: Raw omits it
 		"@media all{a:/**/hover{top:0}}": "a:hover{top:0}",
 		"p{a:/**/hover{top:0}}":          ":is(p) a:hover{top:0}",
 		"a:/**/ hover{top:0} q{top:0}":   "q{top:0}",
@@ -334,12 +336,12 @@ func TestInvalidStandardValues(t *testing.T) {
 			}
 		}
 		for _, value := range []string{
-			"calc({1px})", "expression(function(){return 1}())", "foo([{}])", `calc({"var(--a)"})`,
-			`\!`, `a\!b`, `\21 `, `1\!`, `\!(1px)`, `\!var(--a)`, `\21 var(--a)`, `foo(1) \!`, `\;var(--a)`,
+			"calc({1px})", "expression(function(){return 1}())", "foo([{}])", "foo(])", "foo(]!)",
+			`\!`, `a\!b`, `\21 `, `1\!`, `\!(1px)`, `\!var(--a)`, `\21 var(--a)`, `foo(1) \!`,
 		} {
 			check(value, false)
 		}
-		for _, value := range []string{"calc({var(--a)})", "foo({1px}) attr(a)", `\! var(--a)`, `foo(\!) env(a)`} {
+		for _, value := range []string{"calc({var(--a)})", "calc({1px}) attr(a)", `\! var(--a)`, `calc(\!) var(--a)`} {
 			check(value, true)
 		}
 		// The `}` is in the unclosed block, so the rule runs on.

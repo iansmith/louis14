@@ -361,7 +361,8 @@ type Stylesheet struct {
 // a string or an unquoted url() starts none.
 //
 // A run of comments is replaced with a single space, or with nothing
-// beside a brace, so that adjacent tokens don't fuse together — e.g.
+// beside a brace or after a colon, so that adjacent tokens don't fuse
+// together — e.g.
 // `rgb(10/* x */175)` becomes `rgb(10 175)`, matching CSS Syntax §4 where
 // comments act as token-stream whitespace.
 //
@@ -381,21 +382,23 @@ func StripComments(css string) string {
 	}
 	var b strings.Builder
 	b.Grow(len(css))
+	prev := byte(0) // the byte before css[i], 0 if it is part of a name or a string
 	i := 0
 	for i < len(css) {
 		if n, _ := nameTokenLen(css, i); n > 0 {
 			b.WriteString(css[i : i+n])
 			i += n
+			prev = 0
 			continue
 		}
 		if css[i] == '"' || css[i] == '\'' {
 			end, _ := stringTokenEnd(css, i)
 			b.WriteString(css[i : end+1])
 			i = end + 1
+			prev = 0
 			continue
 		}
 		if strings.HasPrefix(css[i:], "/*") {
-			start := i
 			for strings.HasPrefix(css[i:], "/*") {
 				if n := strings.Index(css[i+2:], "*/"); n >= 0 {
 					i += n + 4
@@ -404,27 +407,20 @@ func StripComments(css string) string {
 				}
 			}
 			// A space in place of the comments keeps the tokens around
-			// them apart (CSS Syntax §4). Beside a brace nothing can merge,
-			// and a space would count as a token of the value: it makes the
-			// block in `color: {var(--a)}/**/;` no longer the whole value
-			// (consumeUnparsedValue).
-			if !besideBrace(css, start, i) {
+			// them apart (CSS Syntax §4). Beside a brace and after a colon
+			// nothing can merge, and a space would count as a token: it
+			// makes the block in `color: {var(--a)}/**/;` no longer the
+			// whole value (consumeUnparsedValue), and voids `a:/**/hover`.
+			if prev != '}' && prev != ':' && (i == len(css) || css[i] != '{') {
 				b.WriteByte(' ')
 			}
 		} else {
-			b.WriteByte(css[i])
+			prev = css[i]
+			b.WriteByte(prev)
 			i++
 		}
 	}
 	return b.String()
-}
-
-// besideBrace reports whether the comments css[start:end] follow a `}` token
-// or are followed by a `{` token. A `}` after a backslash could be part of
-// an escape.
-func besideBrace(css string, start, end int) bool {
-	return start > 0 && css[start-1] == '}' && (start == 1 || css[start-2] != '\\') ||
-		end < len(css) && css[end] == '{'
 }
 
 // stripTopLevelCDOTokens replaces CDO `<!--` and CDC `-->` tokens with a
@@ -442,8 +438,13 @@ func stripTopLevelCDOTokens(css string) string {
 	parenDepth := 0
 	bracketDepth := 0
 	for i < len(css) {
-		if n, _ := nameTokenLen(css, i); n > 0 {
-			b.WriteString(css[i : i+n])
+		if n, tokenType := nameTokenLen(css, i); n > 0 {
+			topLevel := braceDepth == 0 && parenDepth == 0 && bracketDepth == 0
+			if topLevel && (tokenType == CDOToken || tokenType == CDCToken) {
+				b.WriteByte(' ')
+			} else {
+				b.WriteString(css[i : i+n])
+			}
 			i += n
 			continue
 		}
@@ -472,17 +473,6 @@ func stripTopLevelCDOTokens(css string) string {
 			if bracketDepth > 0 {
 				bracketDepth--
 			}
-		}
-		topLevel := braceDepth == 0 && parenDepth == 0 && bracketDepth == 0
-		if topLevel && ch == '<' && i+3 < len(css) && css[i+1] == '!' && css[i+2] == '-' && css[i+3] == '-' {
-			b.WriteByte(' ')
-			i += 4
-			continue
-		}
-		if topLevel && ch == '-' && i+2 < len(css) && css[i+1] == '-' && css[i+2] == '>' {
-			b.WriteByte(' ')
-			i += 3
-			continue
 		}
 		b.WriteByte(ch)
 		i++
@@ -3290,7 +3280,7 @@ func walkBlocks(s string, f func(i int, b blockState) bool) blockState {
 // CSSParserImpl::ConsumeDeclaration at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 //
 // inner is untrimmed: whitespace beside a top-level `{}` block makes the
-// value invalid (hasInvalidBlock).
+// value invalid (isInvalidForAnyProperty).
 func consumeSupportsDecl(inner string) (result bool, ok bool) {
 	colon := strings.Index(inner, ":")
 	if colon <= 0 {
@@ -3355,9 +3345,9 @@ func consumeSupportsDecl(inner string) (result bool, ok bool) {
 		return false, false
 	}
 	// The checks below do not know the rules of a top-level `{}` block.
-	// hasInvalidBlock does, and also finds a `;` after it.
+	// isInvalidForAnyProperty does, and also finds a `;` after it.
 	if untrimmed := inner[colon+1:]; hasTopLevelBlock(NewCSSParserTokenStream(untrimmed)) {
-		return isSupportedCSSProperty(property) && !hasInvalidBlock(untrimmed), true
+		return isSupportedCSSProperty(property) && !isInvalidForAnyProperty(untrimmed), true
 	}
 
 	// Strip optional `!important` priority flag from the value tail before the
@@ -3541,7 +3531,7 @@ func SplitPriority(value string) (string, bool, bool) {
 // <declaration-value> — a sequence of component-values with no top-level
 // <colon-token> or <semicolon-token>, and with every `(`, `[`, and `{`
 // matched (consumeSupportsDecl leaves a value with a top-level `{` to
-// hasInvalidBlock). Mirrors Blink's
+// isInvalidForAnyProperty). Mirrors Blink's
 // CSSParserTokenStream::ConsumeDeclarationValue acceptance criteria at
 // SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 func isValidDeclarationValue(s string) bool {
@@ -4769,64 +4759,19 @@ func RuleMediaApplies(rule *Rule, viewportWidth, viewportHeight float64) bool {
 	return true
 }
 
-// splitDeclarationParts splits a declaration block by semicolons,
-// leaving those inside a token (nameTokenLen, stringTokenEnd) or a block.
+// splitDeclarationParts splits a declaration block by its top-level
+// semicolons (walkTopLevel): one in a token or a block, as in
+// `color: { ; }` or `var(--a, ;)`, is part of the value.
 func splitDeclarationParts(declStr string) []string {
 	var parts []string
 	start := 0
-	parenDepth := 0
-	bracketDepth := 0
-	braceDepth := 0
-
-	for i := 0; i < len(declStr); i++ {
-		if n, _ := nameTokenLen(declStr, i); n > 0 {
-			i += n - 1
-			continue
-		}
-		ch := declStr[i]
-		if ch == '"' || ch == '\'' {
-			i, _ = stringTokenEnd(declStr, i)
-			continue
-		}
-		// CSS Syntax §5.4.6: a `<declaration-value>` may contain any
-		// `<simple-block>` (parens, brackets, OR braces) and a `<function>`
-		// (which is parens-delimited). A top-level `;` inside any of those
-		// is a component-value token, not a declaration terminator. Tracking
-		// all three depths lets `color: [;]`, `color: { ; }`, and
-		// `var(--a, ;)` survive declaration splitting intact — required by
-		// variable-reference-18 / variable-reference-19 and the various
-		// `;` in fallback / simple-block tests.
-		switch ch {
-		case '(':
-			parenDepth++
-			continue
-		case ')':
-			if parenDepth > 0 {
-				parenDepth--
-			}
-			continue
-		case '[':
-			bracketDepth++
-			continue
-		case ']':
-			if bracketDepth > 0 {
-				bracketDepth--
-			}
-			continue
-		case '{':
-			braceDepth++
-			continue
-		case '}':
-			if braceDepth > 0 {
-				braceDepth--
-			}
-			continue
-		}
-		if ch == ';' && parenDepth == 0 && bracketDepth == 0 && braceDepth == 0 {
+	walkTopLevel(declStr, func(i int) bool {
+		if declStr[i] == ';' {
 			parts = append(parts, declStr[start:i])
 			start = i + 1
 		}
-	}
+		return true
+	})
 	// Last segment (after final semicolon or if no semicolon)
 	if start < len(declStr) {
 		parts = append(parts, declStr[start:])
@@ -5168,25 +5113,54 @@ func (d *DeclarationResult) Remove(property string) {
 	d.Order = slices.DeleteFunc(d.Order, func(p string) bool { return p == property })
 }
 
-// hasInvalidBlock reports whether value, a standard property's, has a
-// top-level `{}` block where it is not valid. No property's grammar has a
-// block, so the value has to be valid with an arbitrary substitution
-// function in it (consumeUnparsedDeclaration). value is untrimmed, as
-// whitespace beside the block makes it invalid.
+// isInvalidForAnyProperty reports whether value, a standard property's, is
+// invalid whatever the property's grammar:
+//   - it has a closer of no open block, or
+//   - it has a top-level `{}` block that is not the whole value, or
+//   - it has a `{}` block or a name with an escaped `!`
+//     (hasBlockOrEscapedBang), and no arbitrary substitution function.
 //
-// A value whose `{` opens no top-level block only has to be a
-// <declaration-value>, which one with a bad url, `url(a b{)`, is not. A bad
-// url with no `{` is not checked for: `background-image:url(a b)` is kept.
-func hasInvalidBlock(value string) bool {
-	if !strings.Contains(value, "{") {
+// value is untrimmed, as whitespace beside a top-level block makes it
+// invalid. One with no brace, `]` or escape is not checked, so
+// `background-image:url(a b)`, with its bad url, is kept.
+func isInvalidForAnyProperty(value string) bool {
+	if !strings.ContainsAny(value, `{}]\`) {
 		return false
 	}
 	stream := NewCSSParserTokenStream(closeUnmatchedTokens(value))
 	if hasTopLevelBlock(stream) {
 		return !(consumeUnparsedDeclaration(stream) && stream.AtEnd())
 	}
-	_, ok := consumeUnparsedValue(stream, false, EOFToken)
-	return !ok
+	hasReferences, ok := consumeUnparsedValue(stream, false, EOFToken)
+	return !ok || !hasReferences && hasBlockOrEscapedBang(stream.tokens)
+}
+
+// hasBlockOrEscapedBang reports whether tokens have a `{` at any depth, which
+// no property's grammar takes, or a top-level name with a `!` in it, which
+// only an escape can put there.
+//
+// Such a name is no keyword, function or unit. It is a valid <custom-ident>,
+// but the few properties that take one, as in `font-family:\!`, lose it
+// too: a known difference from Blink.
+func hasBlockOrEscapedBang(tokens []CSSParserToken) bool {
+	depth := 0
+	for _, tok := range tokens {
+		switch tok.GetType() {
+		case LeftBraceToken:
+			return true
+		case IdentToken, FunctionToken, HashToken, AtKeywordToken, DimensionToken:
+			if depth == 0 && strings.Contains(tok.Value(), "!") {
+				return true
+			}
+		}
+		switch tok.GetBlockType() {
+		case BlockStart:
+			depth++
+		case BlockEnd:
+			depth--
+		}
+	}
+	return false
 }
 
 // parseDeclarations parses CSS declarations into a map.
@@ -5242,7 +5216,7 @@ func parseDeclarations(declStr string, dropImportant ...bool) *DeclarationResult
 		property := unescapeName(rawProperty)
 		if !strings.HasPrefix(property, "--") {
 			property = ResolveCSSPropertyID(asciiToLower(property))
-			if strings.Contains(rawProperty, "{") || hasInvalidBlock(part[colonPos+1:]) {
+			if strings.Contains(rawProperty, "{") || isInvalidForAnyProperty(part[colonPos+1:]) {
 				continue
 			}
 		}
@@ -6240,7 +6214,8 @@ func isValidCustomPropertyName(name string) bool {
 // hasInvalidSubstitution reports whether value, without its priority, holds
 // a var() and is not a valid <declaration-value>, the arguments of all its
 // arbitrary substitution functions included. That voids the declaration when
-// it is parsed. hasInvalidBlock checks a standard property's `{}` blocks.
+// it is parsed. isInvalidForAnyProperty checks a standard property's `{}`
+// blocks.
 func hasInvalidSubstitution(value string) bool {
 	return containsVarFunction(value) && !consumeDeclarationValueToEnd(NewCSSParserTokenStream(value))
 }
@@ -6338,23 +6313,6 @@ func isValidDeclarationValueTokens(s string) bool {
 				return false
 			}
 			i++
-		case '<':
-			// CDO token `<!--` is a single token per CSS Syntax §4.3.4 and is
-			// permitted in a custom-property value (its `!` is part of the
-			// CDO, not a standalone delim-token, so the top-level `!` ban
-			// doesn't apply). Skip past it as a unit.
-			if i+3 < len(s) && s[i+1] == '!' && s[i+2] == '-' && s[i+3] == '-' {
-				i += 4
-				continue
-			}
-			i++
-		case '-':
-			// CDC token `-->` is a single token. Skip as a unit.
-			if i+2 < len(s) && s[i+1] == '-' && s[i+2] == '>' {
-				i += 3
-				continue
-			}
-			i++
 		default:
 			i++
 		}
@@ -6398,14 +6356,20 @@ func isVarFunctionAt(s string, openIdx int) bool {
 // A scanner that looks for brackets and other delimiters steps over each
 // name whole. It then never takes an escape's character, or the `url` at
 // the end of a longer name, for a token of its own. For that the name of a
-// hash, an at-keyword or a dimension counts as an ident too.
+// hash, an at-keyword or a dimension counts as an ident too, and `<!--` and
+// `-->` as names of type CDOToken and CDCToken: their dashes start no name,
+// and the `!` is no delimiter.
 func nameTokenLen(s string, i int) (int, CSSParserTokenType) {
+	if strings.HasPrefix(s[i:], "<!--") {
+		return len("<!--"), CDOToken
+	}
+	if strings.HasPrefix(s[i:], "-->") {
+		return len("-->"), CDCToken
+	}
 	nameStart := i
 	isPrefixed := s[i] == '#' || s[i] == '@'
 	if isPrefixed {
 		nameStart++
-	} else if strings.HasPrefix(s[i:], "-->") {
-		return 0, IdentToken // a <CDC-token>
 	}
 	// Most names have no escape and are no `url`: they need no tokenizer.
 	end := nameStart
@@ -6460,7 +6424,8 @@ func closeUnmatchedTokens(s string) string {
 	for i := 0; i < len(s); i++ {
 		if n, tokenType := nameTokenLen(s, i); n > 0 {
 			i += n - 1
-			if tokenType != IdentToken && i == len(s)-1 && (s[i] != ')' || escapeEndsAt(s, len(s))) {
+			isURL := tokenType == UrlToken || tokenType == BadUrlToken
+			if isURL && i == len(s)-1 && (s[i] != ')' || escapeEndsAt(s, len(s))) {
 				// End of input closed it.
 				stack = append(stack, ')')
 			}
@@ -6525,6 +6490,12 @@ func closeUnmatchedTokens(s string) string {
 	if len(stack) == 0 {
 		return s
 	}
+	// A `\` at the end of input escapes U+FFFD (ConsumeEscape, core/css/
+	// parser/css_parser_idioms.cc:52-54 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not the closer added here.
+	if backslashes := len(s) - len(strings.TrimRight(s, `\`)); backslashes%2 == 1 {
+		s = s[:len(s)-1] + "\uFFFD"
+	}
 	var b strings.Builder
 	b.Grow(len(s) + len(stack))
 	b.WriteString(s)
@@ -6556,10 +6527,10 @@ func containsAttrFunction(s string) bool {
 // indexVarFunction returns the byte index of the first `v`/`V` of a `var(`
 // function-token in s (so callers can read the open-paren at index+3), or
 // -1 if none. Companion to containsVarFunction; also case-insensitive per
-// CSS Syntax §4.3.10.
+// CSS Syntax §4.3.10. A `var(` right after an escape ends a longer name.
 func indexVarFunction(s string) int {
 	for i := 3; i < len(s); i++ {
-		if s[i] == '(' && isVarFunctionAt(s, i) {
+		if s[i] == '(' && isVarFunctionAt(s, i) && !escapeEndsAt(s, i-3) {
 			return i - 3
 		}
 	}
