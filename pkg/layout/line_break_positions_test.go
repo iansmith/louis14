@@ -306,7 +306,8 @@ func TestOverflowBeforeRubyColumn(t *testing.T) {
 }
 
 // TestOverflowAfterEmptyRubyColumn checks that text that does not wrap stays on
-// the line of the empty ruby column before it, and that text that wraps takes
+// the line of the empty ruby column before it, also where the line starts at the
+// column, and that text that wraps takes
 // the column to its line (CanBreakAfterRubyColumn, core/layout/inline/
 // line_breaker.cc:3640-3665 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
 // :3697-3722 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
@@ -317,6 +318,9 @@ func TestOverflowAfterEmptyRubyColumn(t *testing.T) {
 		{"45px", nowrap, `<br><ruby><rt></rt></ruby><b>YYYYY</b>`, "45x20 |10:@0YYYYY"},
 		{"30px", "", `AA <ruby><rt></rt></ruby>XXXX`, "30x20 |0:@0AA |10:@0XXXX"},
 		{"30px", "", `<ruby>A<rt></rt></ruby> <ruby><rt></rt></ruby>XXXX`, "30x20 |0:@0A |10:@0XXXX"},
+		{"30px", "", `<ruby><rt></rt></ruby>XXXX`, "30x10 |0:@0XXXX"},
+		{"30px", "", `AA<br><ruby><rt></rt></ruby><b>XXXX</b> Y`, "30x30 |0:@0AA |10:@0XXXX |20:@0Y"},
+		{"45px", "direction:rtl", `<ruby><rt></rt></ruby>&nbsp;YYYYY ZZ`, "45x20 |0:@-15YYYYY |10:@25ZZ"},
 	})
 }
 
