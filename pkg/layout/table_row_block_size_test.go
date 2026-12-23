@@ -1,10 +1,6 @@
 package layout
 
-import (
-	"testing"
-
-	"louis14/pkg/geometry/layoutunit"
-)
+import "testing"
 
 // A table cell's min-height and max-height do not size its row. The cell
 // is measured at its intrinsic block size, as ComputeBlockSizeForFragment
@@ -38,9 +34,13 @@ func TestTableCellMinMaxBlockSizeIgnoredByRow(t *testing.T) {
 	}
 }
 
-// A cell's fixed block size snaps to a LayoutUnit before it sizes the row,
-// as every other resolved length does, so rows of a fractional height
+// A cell's fixed block size truncates to a LayoutUnit before it sizes the
+// row, as every other resolved length does, so rows of a fractional height
 // stack without drift (css-color/t422-rgba-values-meaning-b: 1.2em cells).
+// 1.2em at 16px is 19.2px, 1228.8/64, which LayoutUnit(float) cuts to
+// 1228/64 = 19.1875 (LayoutUnit size(cell_specified_block_length.Pixels()),
+// table/table_layout_utils.cc:275 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so three rows are 57.5625.
 func TestTableCellFractionalFixedBlockSize(t *testing.T) {
 	row := `<tr><td style="padding:0;height:1.2em">&nbsp;</td></tr>`
 	root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0;font-size:16px"><table style="border-spacing:0">`+
@@ -49,7 +49,7 @@ func TestTableCellFractionalFixedBlockSize(t *testing.T) {
 	if last == nil {
 		t.Fatal("missing #r")
 	}
-	if want := 3 * layoutunit.FromFloat64Round(19.2).Float64(); last.Y != want {
+	if want := 3 * 1228.0 / 64; last.Y != want {
 		t.Errorf("fourth row y = %v, want %v", last.Y, want)
 	}
 }

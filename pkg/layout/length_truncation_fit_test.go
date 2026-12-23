@@ -15,7 +15,12 @@ import (
 // grid/grid_track_sizing_algorithm.cc CalculateGutterSize (:156);
 // column-width, ResolveUsedColumnCount (:1290-1321); grid tracks,
 // grid/grid_track_collection.cc:1216-1243; auto repeat,
-// grid/grid_layout_utils.cc CalculateAutomaticRepetitions (:185).
+// grid/grid_layout_utils.cc CalculateAutomaticRepetitions (:185); table cell,
+// column and row lengths, table/table_layout_utils.cc:275, :314 and
+// table/table_layout_algorithm_types.cc:39-53; border-spacing,
+// ComputedStyle::TableBorderSpacing (core/style/computed_style.h:2105-2111);
+// insets, ResolveInset (relative_utils.cc:29-37) and ComputeOutOfFlowInsets
+// (absolute_utils.cc:469-473).
 
 // itemBoxes lays src out in an 800x600 viewport with no body margin and
 // returns the boxes #a0, #a1, ... that items made.
@@ -32,13 +37,19 @@ func itemBoxes(t *testing.T, src string) []*Box {
 	return boxes
 }
 
-// items repeats a div with the given style n times, with ids a0, a1, ...
-func items(n int, style string, content ...string) string {
+// elements repeats a tag element with the given style n times, with ids a0,
+// a1, ... as itemBoxes reads them.
+func elements(tag string, n int, style string, content ...string) string {
 	var b strings.Builder
 	for i := range n {
-		b.WriteString(`<div id="a` + strconv.Itoa(i) + `" style="` + style + `">` + strings.Join(content, "") + `</div>`)
+		b.WriteString(`<` + tag + ` id="a` + strconv.Itoa(i) + `" style="` + style + `">` + strings.Join(content, "") + `</` + tag + `>`)
 	}
 	return b.String()
+}
+
+// items is elements of divs.
+func items(n int, style string, content ...string) string {
+	return elements("div", n, style, content...)
 }
 
 func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
@@ -46,6 +57,10 @@ func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
 	words := "<div>" + strings.Repeat(`<span style="display:inline-block;width:8px;height:1px"></span> `, 20) + "</div>"
 	const row = `display:flex;flex-wrap:wrap;width:100.2px;`
 	const column = `display:flex;flex-direction:column;flex-wrap:wrap;width:100px;height:100.2px;`
+	tables := func(n int, style, rows string) string {
+		return elements("table", n, "border-spacing:0;"+style, rows)
+	}
+	const tableColumn = `<div style="` + column + `height:30.42px">`
 	cases := []struct {
 		name string
 		// sameX: the items share a line when they share an x (a column, or a
@@ -72,6 +87,15 @@ func TestLengthsSummedAgainstTruncatedSizesStillFit(t *testing.T) {
 		{"contain-intrinsic-width", false, `<div style="` + row + `">` + items(3, "flex:none;contain:size;contain-intrinsic-width:33.4px;height:10px") + `</div>`},
 		{"vertical-rl flex-basis", true, `<div style="writing-mode:vertical-rl;display:flex;flex-wrap:wrap;width:100px;height:100.2px">` + items(3, "flex:0 0 33.4px;width:10px") + `</div>`},
 		{"vertical-rl column-gap", true, `<div style="writing-mode:vertical-rl;display:flex;flex-wrap:wrap;width:100px;height:100.2px;column-gap:0.2px">` + items(2, "flex:none;width:10px;height:50px") + `</div>`},
+		{"table border-spacing", false, `<div style="width:80.28px">` + tables(2, "float:left;border-spacing:10.07px", `<tr><td style="padding:0"><div style="width:20px;height:10px"></div></td></tr>`) + `</div>`},
+		{"table cell widths", false, `<div style="width:40.28px">` + tables(2, "float:left", `<tr><td style="padding:0;width:10.07px;height:10px"></td><td style="padding:0;width:10.07px"></td></tr>`) + `</div>`},
+		{"table column widths", false, `<div style="width:40.28px">` + tables(2, "float:left", `<col style="width:10.07px"><col style="width:10.07px"><tr><td style="padding:0;height:10px"></td><td style="padding:0"></td></tr>`) + `</div>`},
+		{"table cell heights", true, tableColumn + tables(3, "flex:none", `<tr><td style="padding:0;width:10px;height:10.14px"></td></tr>`) + `</div>`},
+		{"table row heights", true, tableColumn + tables(3, "flex:none", `<tr style="height:10.14px"><td style="padding:0;width:10px"></td></tr>`) + `</div>`},
+		{"inline insets", false, `<div style="position:relative;width:87.64px;height:50px"><div style="position:absolute;left:10.49px;right:10.49px">` + items(2, "float:left;width:33.33px;height:10px") + `</div></div>`},
+		{"block insets", true, `<div style="position:relative;width:100px;height:121.39px"><div style="position:absolute;top:10.7px;bottom:10.7px;display:flex;flex-direction:column;flex-wrap:wrap">` + items(3, "flex:none;width:10px;height:33.33px") + `</div></div>`},
+		// Not a wrap: the offset has to cancel the float's width.
+		{"relative inset", true, `<div id="a0" style="float:left;width:10.14px;height:10px"></div><div id="a1" style="float:left;width:10px;height:10px;position:relative;left:-10.14px"></div>`},
 	}
 	for _, c := range cases {
 		boxes := itemBoxes(t, c.src)
@@ -144,5 +168,16 @@ func TestCheckboxWithFractionalPaddingStays13px(t *testing.T) {
 	root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0"><input id="c" type="checkbox" style="margin:0;padding:0.2px">`)
 	if b := findBoxByID(root, "c"); b.Width != 13 || b.Height != 13 {
 		t.Errorf("checkbox = %v x %v, want 13 x 13", b.Width, b.Height)
+	}
+}
+
+// A relative table cell's percentage inset resolves against its row's
+// specified block size, itself a LayoutUnit: 300% of 10.14px is three times
+// 648/64.
+func TestTableRowPercentBasisTruncates(t *testing.T) {
+	root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0"><table style="border-spacing:0">`+
+		`<tr style="height:10.14px"><td id="c" style="padding:0;position:relative;top:300%"></td></tr></table>`)
+	if got, want := findBoxByID(root, "c").Y, 3*648.0/64; got != want {
+		t.Errorf("cell y = %v, want %v", got, want)
 	}
 }
