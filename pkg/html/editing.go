@@ -77,14 +77,18 @@ func (d *Document) FocusElement(element *Node, suppressFocusVisible, updateSelec
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and its overrides:
 // HTMLFormControlElement's (html/forms/html_form_control_element.cc:344-347),
 // HTMLAnchorElementBase's (html/html_anchor_element.cc:100-106),
-// HTMLSummaryElement's (html/html_summary_element.cc:169-182) and
-// HTMLMediaElement's (html/media/html_media_element.cc:765-778). Not ported:
+// HTMLSummaryElement's (html/html_summary_element.cc:169-182),
+// HTMLMediaElement's (html/media/html_media_element.cc:765-778) and
+// SVGAElement's (svg/svg_a_element.cc:250-265). Not ported:
 // a scroll container without focusable content, which the keyboard can focus.
 func SupportsFocus(element *Node) bool {
+	if element.HasSVGTagName("a") && hasHref(element) && !IsEditable(element) {
+		return true
+	}
 	if element.NamespaceURI() == XHTMLNamespaceURI {
 		switch element.TagName {
 		case "button", "input", "select", "textarea":
-			return isFocusableFormControl(element)
+			return isFocusableFormControl(element) && !hasDisabledFieldsetAncestor(element)
 		case "a", "area":
 			if _, isLink := element.GetAttribute("href"); isLink && !IsEditable(element) {
 				return true
@@ -106,20 +110,49 @@ func SupportsFocus(element *Node) bool {
 	return startsWithHTMLInteger(tabIndex) || IsRootEditableElement(element)
 }
 
+// hasHref reports whether an SVG element has a reference, an empty one
+// included (HrefString().IsNull(), core/svg/svg_a_element.cc:97 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasHref(element *Node) bool {
+	_, href := element.GetAttribute("href")
+	_, xlinkHref := element.GetAttribute("xlink:href")
+	return href || xlinkHref
+}
+
+// hasDisabledFieldsetAncestor reports whether a disabled <fieldset> disables
+// control, which one does not to the controls in its legend, its first
+// <legend> child. Mirrors ListedElement::UpdateAncestorDisabledState
+// (core/html/forms/listed_element.cc:692-720 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasDisabledFieldsetAncestor(control *Node) bool {
+	for child, ancestor := control, control.Parent; ancestor != nil; child, ancestor = ancestor, ancestor.Parent {
+		if !ancestor.HasHTMLTagName("fieldset") {
+			continue
+		}
+		if _, disabled := ancestor.GetAttribute("disabled"); disabled && child != firstHTMLChild(ancestor, "legend") {
+			return true
+		}
+	}
+	return false
+}
+
+// firstHTMLChild returns parent's first child that is the HTML element named
+// tag, or nil (Traversal<HTMLElement type>::FirstChild).
+func firstHTMLChild(parent *Node, tag string) *Node {
+	for _, child := range parent.Children {
+		if child.HasHTMLTagName(tag) {
+			return child
+		}
+	}
+	return nil
+}
+
 // isMainSummary reports whether summary is the first <summary> child of a
 // <details> (HTMLSummaryElement::IsMainSummary, core/html/html_summary_element.cc:
 // 169-174 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isMainSummary(summary *Node) bool {
 	details := summary.Parent
-	if details == nil || details.TagName != "details" {
-		return false
-	}
-	for _, child := range details.Children {
-		if child.Type == ElementNode && child.TagName == "summary" {
-			return child == summary
-		}
-	}
-	return false
+	return details.HasHTMLTagName("details") && firstHTMLChild(details, "summary") == summary
 }
 
 // startsWithHTMLInteger reports whether HTML's rules for parsing integers

@@ -1,6 +1,7 @@
 package js
 
 import (
+	"math"
 	"slices"
 
 	"louis14/pkg/css"
@@ -260,15 +261,15 @@ func scrollportOf(boxes map[*html.Node]*layout.Box, scroller *layout.Box) geomet
 		view, _ := boxes[documentElement(scroller.Node)].ViewScrollport()
 		return geometry.NewRectF(view.Offset.X, view.Offset.Y, view.Size.Width, view.Size.Height)
 	}
-	return contentRect(scroller, scroller.Border, scroller.Scrollbar)
+	return insetBorderBoxRect(scroller, scroller.Border, scroller.Scrollbar)
 }
 
 func borderBoxRect(box *layout.Box) geometry.RectF {
 	return geometry.NewRectF(box.X, box.Y, box.Width, box.Height)
 }
 
-// contentRect is box's border box less the edges.
-func contentRect(box *layout.Box, edges ...css.BoxEdge) geometry.RectF {
+// insetBorderBoxRect is box's border box less the edges.
+func insetBorderBoxRect(box *layout.Box, edges ...css.BoxEdge) geometry.RectF {
 	rect := borderBoxRect(box)
 	for _, edge := range edges {
 		rect.Origin.X += edge.Left
@@ -278,6 +279,18 @@ func contentRect(box *layout.Box, edges ...css.BoxEdge) geometry.RectF {
 	}
 	rect.Size.Width, rect.Size.Height = max(rect.Size.Width, 0), max(rect.Size.Height, 0)
 	return rect
+}
+
+// contentBoxRect is box's content box.
+func contentBoxRect(box *layout.Box) geometry.RectF {
+	return insetBorderBoxRect(box, box.Border, box.Padding, box.Scrollbar)
+}
+
+// isBlockLevel reports whether box is an element's box that is not in a line
+// with what is beside it, one blockified included.
+func isBlockLevel(box *layout.Box) bool {
+	return box != nil && box.Style != nil && box.Style.GetDisplay() != css.DisplayInline &&
+		!box.Style.IsAtomicInlineDisplay() && !layout.IsLayoutInline(box.Style, box.Node)
 }
 
 // isViewBox reports whether box is a LayoutView's box, whose node is the
@@ -316,9 +329,10 @@ func scrollParent(boxes map[*html.Node]*layout.Box, box *layout.Box) *layout.Box
 
 // scrollTarget is what of an element is scrolled into view.
 type scrollTarget struct {
-	box   *layout.Box // Blink's EnclosingBox: where the scroll starts
-	rect  geometry.RectF
-	style *css.Style
+	box       *layout.Box   // Blink's EnclosingBox: where the scroll starts
+	fragments []*layout.Box // of box's element, box first
+	rect      geometry.RectF
+	style     *css.Style
 	// isBox is whether the element's own layout object is box.
 	isBox bool
 }
@@ -336,8 +350,14 @@ func scrollTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTa
 	if container == nil {
 		return scrollTarget{}, false
 	}
+	fragments := fragmentsOf(container)
 	if container.Node == node {
-		return scrollTarget{box: container, rect: boundingBox(container), style: container.Style, isBox: true}, true
+		// The union of the border boxes.
+		rect := borderBoxRect(container)
+		for _, fragment := range fragments[1:] {
+			rect = rect.UnionEvenIfEmpty(borderBoxRect(fragment))
+		}
+		return scrollTarget{box: container, fragments: fragments, rect: rect, style: container.Style, isBox: true}, true
 	}
 
 	// An inline, or a box louis14 makes no box for (a table section, an SVG
@@ -346,23 +366,23 @@ func scrollTargetOf(boxes map[*html.Node]*layout.Box, node *html.Node) (scrollTa
 	if object == nil {
 		return scrollTarget{}, false
 	}
-	target := scrollTarget{box: container, style: object.Style()}
+	target := scrollTarget{box: container, fragments: fragments, style: object.Style()}
 	if node.NamespaceURI() == html.SVGNamespaceURI {
 		// Not the child's own bounding box: the whole <svg>.
 		target.rect = borderBoxRect(container)
 		return target, true
 	}
-	target.rect = outlineRect(container, node)
+	target.rect = outlineRect(fragments, node)
 	if target.rect.IsEmpty() {
-		target.rect.Origin.X, target.rect.Origin.Y = anchorPhysicalLocation(boxes, container, object)
+		target.rect.Origin.X, target.rect.Origin.Y = anchorPhysicalLocation(boxes, fragments, object)
 	}
 	return target, true
 }
 
-// boundingBox is the union of box's border box with those of its element's
-// other fragments, when it breaks across columns.
-func boundingBox(box *layout.Box) geometry.RectF {
-	rect := borderBoxRect(box)
+// fragmentsOf returns box, the first fragment of its element, and the
+// element's other fragments, when it breaks across columns.
+func fragmentsOf(box *layout.Box) []*layout.Box {
+	fragments := []*layout.Box{box}
 	root := box
 	for root.Parent != nil {
 		root = root.Parent
@@ -370,14 +390,14 @@ func boundingBox(box *layout.Box) geometry.RectF {
 	var walk func(*layout.Box)
 	walk = func(b *layout.Box) {
 		for _, child := range b.Children {
-			if child.LayoutNode == box.LayoutNode {
-				rect = rect.UnionEvenIfEmpty(borderBoxRect(child))
+			if child != box && child.LayoutNode == box.LayoutNode {
+				fragments = append(fragments, child)
 			}
 			walk(child)
 		}
 	}
 	walk(root)
-	return rect
+	return fragments
 }
 
 // findLayoutObject returns the layout object of node below parent, or nil.
@@ -393,14 +413,14 @@ func findLayoutObject(parent *layout.LayoutInputNode, node *html.Node) *layout.L
 	return nil
 }
 
-// outlineRect is the union of the rects node, a descendant of container's
-// node with no box of its own, has in container: its fragments, and the text
+// outlineRect is the union of the rects node, a descendant of the node of
+// containers with no box of its own, has in them: its fragments, and the text
 // and boxes in it. Mirrors the union of LayoutInline's
 // OutlineRects(kIncludeBlockInkOverflow)
 // (LayoutInline::AbsoluteBoundingBoxRectHandlingEmptyInline,
 // core/layout/layout_inline.cc:544-555), which leaves out-of-flow boxes, and
 // what a box that clips its overflow holds, out.
-func outlineRect(container *layout.Box, node *html.Node) geometry.RectF {
+func outlineRect(containers []*layout.Box, node *html.Node) geometry.RectF {
 	var rect geometry.RectF
 	var walk func(parent *layout.Box, inside bool)
 	walk = func(parent *layout.Box, inside bool) {
@@ -420,7 +440,9 @@ func outlineRect(container *layout.Box, node *html.Node) geometry.RectF {
 			}
 		}
 	}
-	walk(container, false)
+	for _, container := range containers {
+		walk(container, false)
+	}
 	return rect
 }
 
@@ -441,26 +463,26 @@ func isLayoutDescendant(n, ancestor *html.Node) bool {
 // Mirrors LayoutInline::AnchorPhysicalLocation
 // (core/layout/layout_inline.cc:521-542). A <br> has no box in louis14, so an
 // inline before one is taken to be at the start of the block.
-func anchorPhysicalLocation(boxes map[*html.Node]*layout.Box, container *layout.Box, object *layout.LayoutInputNode) (x, y float64) {
-	if first := firstTextBox(container, object.DOMNode); first != nil {
+func anchorPhysicalLocation(boxes map[*html.Node]*layout.Box, containers []*layout.Box, object *layout.LayoutInputNode) (x, y float64) {
+	if first, _ := textBoxAt(containers, object.DOMNode, 0); first != nil {
 		return first.X, first.Y
 	}
 	parent := object.Parent()
 	if next := nextLayoutObject(object); next != nil {
 		switch box := boxes[next.DOMNode]; {
 		case next.IsText():
-			if first := firstTextBox(container, next.DOMNode); first != nil {
+			if first, _ := textBoxAt(containers, next.DOMNode, 0); first != nil {
 				return first.X, first.Y
 			}
 		case isInlineObject(next):
-			return anchorPhysicalLocation(boxes, container, next)
+			return anchorPhysicalLocation(boxes, containers, next)
 		case box != nil:
 			return box.X, box.Y
 		}
 	} else if isInlineObject(parent) {
-		return anchorPhysicalLocation(boxes, container, parent)
+		return anchorPhysicalLocation(boxes, containers, parent)
 	}
-	return containingBlockOrigin(container, parent)
+	return containingBlockOrigin(containers[0], parent)
 }
 
 // isInlineObject reports whether object is a LayoutInline.
@@ -477,20 +499,6 @@ func nextLayoutObject(object *layout.LayoutInputNode) *layout.LayoutInputNode {
 	siblings := object.Parent().Children()
 	if i := slices.Index(siblings, object) + 1; i < len(siblings) {
 		return siblings[i]
-	}
-	return nil
-}
-
-// firstTextBox returns the first text box in b that shows text of node, a
-// text node or an element, or nil.
-func firstTextBox(b *layout.Box, node *html.Node) *layout.Box {
-	for _, child := range b.Children {
-		if child.TextNode != nil && isLayoutDescendant(child.TextNode, node) {
-			return child
-		}
-		if found := firstTextBox(child, node); found != nil {
-			return found
-		}
 	}
 	return nil
 }
@@ -599,77 +607,134 @@ func (ctx *domContext) scrollFocusedElementIntoView(element *html.Node) {
 	}
 	// FrameSelection::RevealSelection with its default alignment
 	// (core/editing/frame_selection.cc:1441-1478, frame_selection.h:317-319).
-	box, rect := caretRect(target, element, ctx.doc.Selection)
+	box, rect := caretRect(boxes, target, element, ctx.doc.Selection)
 	scrollRectToVisible(boxes, box, rect, params)
 }
 
 // caretRect is the rect of the caret at the start of selection, or at the
 // start of element, whose scroll target is target, when the selection is
 // outside it, and the box the caret is in. Stands in for
-// FrameSelection::AbsoluteCaretBounds. The caret is as tall as the text beside
-// it.
-func caretRect(target scrollTarget, element *html.Node, selection *html.Range) (*layout.Box, geometry.RectF) {
-	const caretWidth = 1
-	var text *layout.Box
-	before := 0.0 // how much of text is before the caret, 0 to 1
+// FrameSelection::AbsoluteCaretBounds and, for a place in an element, the
+// canonicalization of a VisiblePosition: the caret is beside the text or box
+// next to it. The caret pkg/render paints has a simpler stand-in,
+// canonicalCaretPosition, which looks at text only and goes to the end of the
+// block before where this goes to the start of the one after.
+func caretRect(boxes map[*html.Node]*layout.Box, target scrollTarget, element *html.Node, selection *html.Range) (*layout.Box, geometry.RectF) {
+	node, offset := element, 0
 	if selection != nil && isLayoutDescendant(selection.StartContainer, element) {
-		if start := selection.StartContainer; start.Type == html.TextNode {
-			text, before = textBoxAt(target.box, start, html.UTF16OffsetToByteOffset(start.Text, selection.StartOffset))
-		} else if selection.StartOffset < len(start.Children) {
-			text = firstTextBox(target.box, start.Children[selection.StartOffset])
-		}
+		node, offset = selection.StartContainer, selection.StartOffset
 	}
-	if text == nil {
-		text = firstTextBox(target.box, element)
+	if node.Type == html.TextNode {
+		if text, before := textBoxAt(target.fragments, node, html.UTF16OffsetToByteOffset(node.Text, offset)); text != nil {
+			return text.Parent, caretBeside(text, before)
+		}
+		node, offset = node.Parent, node.IndexInParent() // collapsed white space
 	}
-	if text != nil {
-		if layout.DirectionFromLevel(text.BidiLevel) == layout.DirectionRTL {
-			before = 1 - before
+	for ; node != nil; node, offset = node.Parent, node.IndexInParent() {
+		offset = min(offset, len(node.Children))
+		// The end of what is before on the same line, else the start of what
+		// is after, else the end of what is before.
+		if offset > 0 && !isBlockLevel(boxes[node.Children[offset-1]]) {
+			if box, rect := caretAtEdge(boxes, target.fragments, node.Children[offset-1], true); box != nil {
+				return box, rect
+			}
 		}
-		if text.IsVerticalText {
-			return text.Parent, geometry.NewRectF(text.X, text.Y+before*text.Height, text.Width, caretWidth)
+		for _, child := range node.Children[offset:] {
+			if box, rect := caretAtEdge(boxes, target.fragments, child, false); box != nil {
+				return box, rect
+			}
 		}
-		return text.Parent, geometry.NewRectF(text.X+before*text.Width, text.Y, caretWidth, text.Height)
+		for _, child := range slices.Backward(node.Children[:offset]) {
+			if box, rect := caretAtEdge(boxes, target.fragments, child, true); box != nil {
+				return box, rect
+			}
+		}
+		if node == element {
+			break
+		}
+		if box := boxes[node]; isBlockLevel(box) {
+			return box, caretInEmptyBlock(contentBoxRect(box), box.Style)
+		}
 	}
 
-	// No text: the start of the element's first line.
 	line := target.rect
 	if target.isBox {
-		line = contentRect(target.box, target.box.Border, target.box.Padding, target.box.Scrollbar)
+		line = contentBoxRect(target.box)
 	}
-	lineHeight := target.style.GetLineHeight()
-	if css.IsVerticalWritingMode(target.style) {
-		return target.box, geometry.NewRectF(line.X(), line.Y(), lineHeight, caretWidth)
+	if element.TagName == "input" && !css.IsVerticalWritingMode(target.style) {
+		line.Origin.Y += (line.Height() - target.style.GetLineHeight()) / 2 // the inner editor is centered
 	}
-	y := line.Y()
-	if element.TagName == "input" {
-		y += (line.Height() - lineHeight) / 2 // the inner editor is centered
-	}
-	return target.box, geometry.NewRectF(line.X(), y, caretWidth, lineHeight)
+	return target.box, caretInEmptyBlock(line, target.style)
 }
 
-// textBoxAt returns the text box in b that shows node's text at the byte
-// offset, and how far into the box that is, 0 to 1; nil when node has none.
-// White space layout collapsed shifts the place (see caretAtTextOffset in
-// pkg/render).
-func textBoxAt(b *layout.Box, node *html.Node, offset int) (text *layout.Box, before float64) {
-	var visit func(*layout.Box) bool
-	visit = func(b *layout.Box) bool {
-		for _, child := range b.Children {
-			if child.TextNode == node && child.Text != "" {
-				text, before = child, advanceBefore(child, offset)
-				if offset <= len(child.Text) {
+// caretWidth is the caret's size along the line.
+const caretWidth = 1
+
+// caretAtEdge is the caret at the start, or the end, of node, in one of
+// containers, and the box it is in: beside node's text or, without any, its
+// box; nil when it has neither.
+func caretAtEdge(boxes map[*html.Node]*layout.Box, containers []*layout.Box, node *html.Node, end bool) (*layout.Box, geometry.RectF) {
+	offset, edge := 0, 0.0
+	if end {
+		offset, edge = math.MaxInt, 1
+	}
+	if text, before := textBoxAt(containers, node, offset); text != nil {
+		return text.Parent, caretBeside(text, before)
+	}
+	box := boxes[node]
+	switch {
+	case box == nil || box.Parent == nil || layout.IsLayoutInline(box.Style, node):
+		return nil, geometry.RectF{}
+	case isBlockLevel(box) && len(box.Children) == 0 && !html.IsReplacedElement(node):
+		return box, caretInEmptyBlock(contentBoxRect(box), box.Style)
+	}
+	return box.Parent, caretBeside(box, edge)
+}
+
+// caretBeside is the caret in box, a text box or an atomic one, with the
+// fraction before of it before the caret. It is as tall as the box.
+func caretBeside(box *layout.Box, before float64) geometry.RectF {
+	if layout.DirectionFromLevel(box.BidiLevel) == layout.DirectionRTL {
+		before = 1 - before
+	}
+	if box.IsVerticalText {
+		return geometry.NewRectF(box.X, box.Y+before*box.Height, box.Width, caretWidth)
+	}
+	return geometry.NewRectF(box.X+before*box.Width, box.Y, caretWidth, box.Height)
+}
+
+// caretInEmptyBlock is the caret at the start of the first line of a block
+// with the given content rect and style (LocalCaretRectForEmptyElement).
+func caretInEmptyBlock(content geometry.RectF, style *css.Style) geometry.RectF {
+	if css.IsVerticalWritingMode(style) {
+		return geometry.NewRectF(content.X(), content.Y(), style.GetLineHeight(), caretWidth)
+	}
+	return geometry.NewRectF(content.X(), content.Y(), caretWidth, style.GetLineHeight())
+}
+
+// textBoxAt returns the text box in containers that shows the text of node, a
+// text node or an element, at the byte offset, the last one past the end, and
+// how far into the box that is, 0 to 1; nil when node has none. White space
+// layout collapsed shifts the place (see caretAtTextOffset in pkg/render).
+func textBoxAt(containers []*layout.Box, node *html.Node, offset int) (text *layout.Box, before float64) {
+	var visit func([]*layout.Box) bool
+	visit = func(boxes []*layout.Box) bool {
+		for _, box := range boxes {
+			if box.Text != "" && box.TextNode != nil && isLayoutDescendant(box.TextNode, node) {
+				text, before = box, 1
+				if offset <= len(box.Text) {
+					before = advanceBefore(box, offset)
 					return true
 				}
-				offset -= len(child.Text)
+				offset -= len(box.Text)
 			}
-			if visit(child) {
+			if visit(box.Children) {
 				return true
 			}
 		}
 		return false
 	}
-	visit(b)
+	visit(containers)
 	return text, before
 }
 

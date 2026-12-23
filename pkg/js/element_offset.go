@@ -94,8 +94,9 @@ func (e *elementAccessor) offsetPoint(boxes map[*html.Node]*layout.Box, box *lay
 	}
 	switch {
 	case pbox == nil:
-		// Relative to the canvas, which the view scrolls.
-		if view := boxes[e.ctx.doc.Root]; view != nil {
+		// Relative to the canvas, which the view scrolls; a box fixed to the
+		// view does not move with it.
+		if view := boxes[e.ctx.doc.Root]; view != nil && !isFixedToFrame(box) {
 			dx, dy := layout.ScrolledContentOffset(view.ScrollOffset)
 			x, y = x+dx, y+dy
 		}

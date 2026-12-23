@@ -17,7 +17,17 @@ function offsets() {
 }
 function rect(e) { return e.getClientRects()[0]; }
 function reset() { window.scrollTo(0, 0); }
-function near(got, want, what) { if (Math.abs(got - want) > 1) throw new Error(what + ": got " + got + ", want " + want + " within 1"); }
+// focusAt focuses the editable #target with the caret at offset in node, and
+// returns where the window is then.
+function focusAt(node, offset) {
+	getSelection().collapse(node, offset);
+	id("target").blur(); reset(); // the selection focused it
+	id("target").focus(); return window.scrollY;
+}
+function near(got, want, what, within) {
+	within = within || 1;
+	if (Math.abs(got - want) > within) throw new Error(what + ": got " + got + ", want " + want + " within " + within);
+}
 `
 
 // scrollIntoViewCase is a page, laid out at 800x600 with no scrollbars and
@@ -188,6 +198,10 @@ func TestScrollIntoViewTargets(t *testing.T) {
 			id("target").scrollIntoView(); check(offsets(), "0,2000", "offsets");`},
 		{"an empty inline is where its next sibling is", betweenFillers(`<div><a id="target"></a><img style="width: 10px; height: 100px; vertical-align: top"></div>`), `
 			id("target").scrollIntoView(); check(offsets(), "0,2000", "offsets");`},
+		{"an inline in a later column", betweenFillers(`<div style="columns: 2; column-fill: auto; height: 1000px; font: 20px/500px sans-serif">
+<p style="margin: 0">a<br>b<br>c<br><a id="target">d</a><a id="empty"></a>e</p></div>`), `
+			id("target").scrollIntoView(); near(window.scrollY, 2500 + 250 - 12, "target", 6);
+			reset(); id("empty").scrollIntoView(); near(window.scrollY, 2500 + 250 - 12, "empty", 6);`},
 		{"in a shadow tree", betweenFillers(`<div id="host"></div>`), `
 			var root = id("host").attachShadow({mode: "open"});
 			root.innerHTML = '<div style="height: 100px"></div><p style="margin: 0; height: 10px"></p>';
@@ -254,6 +268,10 @@ func TestFocusScrollsIntoView(t *testing.T) {
 			id("target").focus(); check(offsets("inner"), "0,0 0,460", "offsets");`},
 		{"button", betweenFillers(`<button id="target">x</button>`), centered},
 		{"disabled button", betweenFillers(`<button id="target" disabled>x</button>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"button in a disabled fieldset", betweenFillers(`<fieldset disabled><button id="target">x</button></fieldset>`), `
+			id("target").focus(); check(offsets(), "0,0", "offset");`},
+		{"SVG link", betweenFillers(`<svg style="display: block" width="100" height="100"><a id="target" href="#"><rect width="100" height="100"/></a></svg>`), `
+			id("target").focus(); check(offsets(), "0,1750", "offset");`},
 		{"link", betweenFillers(`<a id="target" href="#">x</a>`), centered},
 		{"anchor without href", betweenFillers(`<a id="target">x</a>`), `id("target").focus(); check(offsets(), "0,0", "offset");`},
 		{"text field", betweenFillers(`<input id="target">`), centered},
@@ -270,9 +288,26 @@ func TestFocusScrollsIntoView(t *testing.T) {
 		{"caret within a text", `<style>div { font-size: 20px; white-space: nowrap }</style>
 <div id="target" contenteditable style="width: 100px; height: 30px; overflow: hidden">` + strings.Repeat("i", 60) + strings.Repeat("W", 60) + `</div>
 <div id="narrow" style="position: absolute">` + strings.Repeat("i", 60) + `</div>`, `
-			getSelection().collapse(id("target").firstChild, 60);
-			id("target").blur(); // the selection focused it
-			id("target").focus(); near(id("target").scrollLeft, id("narrow").offsetWidth - 50, "offset");`},
+			focusAt(id("target").firstChild, 60); near(id("target").scrollLeft, id("narrow").offsetWidth - 50, "offset");`},
+		// The caret at a place in an element, where the selection was left.
+		{"caret between an element's children", betweenFillers(`<style>p { margin: 0; height: 1000px; line-height: 20px }</style>
+<div id="target" contenteditable><p>a</p><p>b</p><p></p><p style="height: 100px"><img style="display: block; width: 10px; height: 100px"></p></div>`), `
+			var t = id("target");
+			near(focusAt(t, 0), 1710, "before the first text");
+			near(focusAt(t, 1), 2710, "before the second text");
+			near(focusAt(t, 2), 3710, "before an empty block");
+			near(focusAt(t.children[2], 0), 3710, "in an empty block");
+			near(focusAt(t.children[3], 1), 4750, "after an image");
+			t.lastChild.remove(); t.lastChild.remove();
+			near(focusAt(t, 2), 2710, "at the end");`},
+		{"caret before a line break", betweenFillers(`<div id="target" contenteditable style="line-height: 1000px">a<br>b</div>`), `
+			near(focusAt(id("target"), 1), 2200, "offset");`},
+		{"caret between flex items", betweenFillers(`<style>span { height: 1000px; line-height: 20px }</style>
+<div id="target" contenteditable style="display: flex; flex-direction: column"><span>a</span><span>b</span></div>`), `
+			near(focusAt(id("target"), 1), 2710, "offset");`},
+		{"caret in a later column", betweenFillers(`<div style="columns: 2; column-fill: auto; height: 2000px; line-height: 1000px">
+<p id="target" contenteditable style="margin: 0">a<br>b<br>c<br>d</p></div>`), `
+			near(focusAt(id("target").lastChild, 1), 3200, "offset");`},
 		{"editable element, preventScroll", betweenFillers(`<div id="target" contenteditable style="height: 30px"></div>`), `
 			id("target").focus({preventScroll: true}); check(offsets(), "0,0", "offset");`},
 	})
