@@ -555,3 +555,21 @@ div { margin-left: 4px; letter-spacing: 4px; opacity: 0.25; animation: k 100s li
 		}
 	}
 }
+
+// A script's keyframes keep a border-radius of several values whole: what
+// Element.animate() writes back is a declaration of border-radius.
+func TestScriptKeyframesKeepBorderRadius(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		progress float64
+		want     string
+	}{
+		{"10px 20px", "10px 20px", 0, "10px 20px"},
+		{"10px / 20px", "10px / 20px", 0.5, "10px / 20px"},
+		{"0px", "10px", 0.5, "5px"},
+	} {
+		if got := sampleKeyframes(t, "border-radius", tc.from, tc.to, tc.progress, nil); got != tc.want {
+			t.Errorf("from %q to %q at %g: %q, want %q", tc.from, tc.to, tc.progress, got, tc.want)
+		}
+	}
+}

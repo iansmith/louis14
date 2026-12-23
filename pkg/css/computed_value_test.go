@@ -10,7 +10,7 @@ import (
 )
 
 // computedValueCase is a style sheet for computedValueBody, an element of it
-// (#g, #p, #t, #c, #a, or "b" for #t::before) with a property, and the value
+// (#g, #p, #t, #c, #a, the list #u, or "b" for #t::before) with a property, and the value
 // that Chrome 158 computes for it.
 type computedValueCase struct {
 	css, target, want string
@@ -18,7 +18,7 @@ type computedValueCase struct {
 
 // #t goes from class t to class "t on" when the sheet has a rule for .on.
 const computedValueBody = `<style>* {border-style: solid; outline-style: solid} #t::before {content: "x"}</style>
-	<div id="g"><div id="p"><div id="t" class="t" data-l="6" data-n="2">a<div id="c">b</div><a id="a" href="http://unvisited.invalid/">l</a></div></div></div>`
+	<div id="g"><div id="p"><div id="t" class="t" data-l="6" data-n="2">a<div id="c">b</div><a id="a" href="http://unvisited.invalid/">l</a></div></div><ul id="u"></ul></div>`
 
 func checkComputedValues(t *testing.T, cases []computedValueCase) {
 	t.Helper()
@@ -55,6 +55,8 @@ func computedValue(style *Style, property string) string {
 		return fmt.Sprintf("%gpx", style.GetBorderWidth().Top)
 	case "border-left-width":
 		return fmt.Sprintf("%gpx", style.GetBorderWidth().Left)
+	case "border-right-width":
+		return fmt.Sprintf("%gpx", style.GetBorderWidth().Right)
 	case "flex-grow":
 		return fmt.Sprint(style.GetFlexGrow())
 	case "flex-shrink":
@@ -72,9 +74,10 @@ func computedValue(style *Style, property string) string {
 			return fmt.Sprintf("rgba(%d,%d,%d,%g)", c.R, c.G, c.B, c.A)
 		}
 		return value
+	case !ok && (strings.HasPrefix(property, "margin-") || strings.HasPrefix(property, "padding-")):
+		return "0px"
 	case !ok:
 		return map[string]string{
-			"margin-left": "0px", "margin-top": "0px", "padding-left": "0px", "padding-top": "0px", "padding-bottom": "0px",
 			"left": "auto", "top": "auto", "z-index": "auto", "text-underline-offset": "auto", "column-gap": "normal", "line-height": "normal",
 			"font-size": "16px", "outline-width": "3px", "overflow-x": "visible", "overflow-y": "visible",
 			"border-top-style": "none", "border-left-style": "none",
@@ -243,6 +246,85 @@ func TestKeyframesAndCustomProperties(t *testing.T) {
 		{`#p{--l1:P} #t{--l1:T} @keyframes k{to{--l1:var(--l2);--l2:var(--l1)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
 		{`#p{--l1:P} #t{--l1:T} #t{--l2:var(--l1)} @keyframes k{to{--l1:var(--l2)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
 		{`#p{--l1:P} #t{--l1:T} #t{--l2:var(--l1)} @keyframes k{from,to{--l1:var(--l2)}} #t{animation:k 4s -3s linear paused}`, "t --l1", "P"},
+	})
+}
+
+// A keyframe's logical longhand is on the side that the element's computed
+// direction and writing-mode give it, inherited or declared.
+func TestLogicalKeyframesInheritDirection(t *testing.T) {
+	const animated = `{animation:k 4s -2s linear paused}`
+	const start = `@keyframes k{from,to{margin-inline-start:6px}} `
+	checkComputedValues(t, []computedValueCase{
+		{`#p{direction:rtl} ` + start + `#t` + animated, "t margin-right", "6px"},
+		{`#p{direction:rtl} ` + start + `#t` + animated, "t margin-left", "0px"},
+		{`#p{direction:rtl} ` + start + `#c` + animated, "c margin-right", "6px"},
+		{`#p{writing-mode:vertical-rl} ` + start + `#t` + animated, "t margin-top", "6px"},
+		{`#p{direction:rtl} #t{direction:inherit} ` + start + `#t` + animated, "t margin-right", "6px"},
+		{`#p{direction:rtl} #t{direction:unset} ` + start + `#t` + animated, "t margin-right", "6px"},
+		{`#p{direction:rtl} #t{direction:initial} ` + start + `#t` + animated, "t margin-left", "6px"},
+		{`#p{--d:rtl} #t{direction:var(--d)} ` + start + `#t` + animated, "t margin-right", "6px"},
+		{`#p{direction:rtl} ` + start + `#t::before` + animated, "b margin-right", "6px"},
+		{`#p{direction:rtl;--x:8px 2px} @keyframes k{from,to{margin-inline:var(--x)}} #t` + animated, "t margin-right", "8px"},
+		{`#p{direction:rtl;--x:8px 2px} @keyframes k{from,to{margin-inline:var(--x)}} #t` + animated, "t margin-left", "2px"},
+		{`#p{direction:rtl} @keyframes k{from,to{border-inline-start-width:6px}} #t` + animated, "t border-right-width", "6px"},
+		// Halfway from the underlying value.
+		{`#p{direction:rtl} #t{padding-inline-start:4px} @keyframes k{to{padding-inline-start:10px}} #t` + animated, "t padding-right", "7px"},
+		{`#p{direction:rtl} #t{padding-inline-start:4px} @keyframes k{to{padding-right:10px}} #t` + animated, "t padding-right", "7px"},
+		// Under an important declaration of the same side.
+		{`#p{direction:rtl} #t{margin-inline-start:4px !important} @keyframes k{to{margin:0 10px}} #t` + animated, "t margin-right", "4px"},
+		{`#p{direction:rtl} #t{margin-inline-start:4px !important} @keyframes k{to{margin:0 10px}} #t` + animated, "t margin-left", "5px"},
+	})
+}
+
+// A logical longhand and the physical one it maps onto are one property: a
+// declaration of either that goes back to a layer or origin below takes what
+// the other has there, and one with nothing to go back to is unset.
+func TestRollbackAcrossLogicalAndPhysical(t *testing.T) {
+	const five = `@layer a{#t{margin-inline-start:5px}} `
+	checkComputedValues(t, []computedValueCase{
+		{five + `@layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-left:var(--no,revert-layer)}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-left:revert-layer!important}} @layer c{#t{margin-inline-start:7px}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-inline-start:9px;margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-inline-start:9px;margin-left:revert-layer}} @layer c{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-inline-start:revert-layer}} @layer c{#t{margin-inline-start:revert-layer}} @layer d{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-inline-start:var(--no,revert-layer)}} @layer c{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{five + `@layer b{#t{margin-left:revert-layer}} @layer c{#t{margin-inline-start:8px}}`, "t margin-left", "8px"},
+		{five + `@layer b{#t{margin-left:revert}}`, "t margin-left", "0px"},
+		{`@layer a{#t{padding-inline:3px}} @layer b{#t{padding:revert-layer}}`, "t padding-right", "3px"},
+		{`@layer a{#t{padding-inline-start:5px}} @layer b{#t{padding-inline-start:9px}} @layer c{#t{all:revert-layer;padding-left:revert-layer}}`, "t padding-left", "9px"},
+		{`@layer a{#t{min-inline-size:50px}} @layer b{#t{min-width:revert-layer}}`, "t min-width", "50px"},
+		{`@layer a{#t::before{margin-inline-start:5px}} @layer b{#t::before{margin-left:revert-layer}}`, "b margin-left", "5px"},
+		// The direction and writing-mode are the computed ones.
+		{`#t{direction:rtl} @layer a{#t{margin-inline-end:5px}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#p{direction:rtl} @layer a{#t{margin-inline-end:5px}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#p{direction:rtl} ` + five + `@layer b{#t{margin-left:revert-layer}}`, "t margin-left", "0px"},
+		{`#t{--d:rtl;direction:var(--d)} @layer a{#t{margin-inline-end:5px}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#p{direction:rtl} @layer a{#t{margin-inline-end:5px}} @layer b{#t{direction:revert;margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#p{direction:rtl} ` + five + `@layer b{#t{direction:initial;margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#t{writing-mode:vertical-rl} ` + five + `@layer b{#t{margin-top:revert-layer}}`, "t margin-top", "5px"},
+		// What it goes back to is computed.
+		{`#t{--x:5px} @layer a{#t{margin-inline-start:var(--x)}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#t{--x:5px} @layer a{#t{margin-inline:var(--x) 1px}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "5px"},
+		{`#t{--x:5px} @layer a{#t{margin-inline:var(--x) 1px}} @layer b{#t{margin-left:var(--no,revert-layer)}}`, "t margin-left", "5px"},
+		{`#t{--x:5px;animation:k 4s -2s linear paused} @layer a{#t{margin-inline-start:var(--x)}} @layer b{#t{margin-left:revert-layer}} @keyframes k{from,to{--x:9px}}`, "t margin-left", "9px"},
+		{`#t{--x:1px;animation:k 4s -2s linear paused} @layer a{#t{margin-inline:var(--x) 2px}} @layer b{#t{margin-left:var(--no,revert-layer)}} @keyframes k{from,to{--x:9px}}`, "t margin-left", "9px"},
+		{`#p{margin-left:4px} @layer a{#t{margin-inline-start:inherit}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "4px"},
+		{`@layer a{#t{margin-inline-start:unset}} @layer b{#t{margin-left:revert-layer}}`, "t margin-left", "0px"},
+		// The logical one goes back.
+		{`@layer a{#t{margin-left:3px}} @layer b{#t{margin-left:7px;margin-inline-start:revert-layer}}`, "t margin-left", "3px"},
+		{`#t{--x:5px} @layer a{#t{margin:var(--x)}} @layer b{#t{margin-left:7px;margin-inline-start:revert-layer}}`, "t margin-left", "5px"},
+		{`#t{margin-left:7px;margin-inline-start:revert-layer}`, "t margin-left", "0px"},
+		{`#t{margin-left:7px;margin-inline-start:revert}`, "t margin-left", "0px"},
+		// The user agent's padding of a list is logical.
+		{`ul{padding-left:revert}`, "u padding-left", "40px"},
+		{`ul{padding-left:revert-layer}`, "u padding-left", "40px"},
+		{`ul{padding-left:var(--no,revert)}`, "u padding-left", "40px"},
+		{`ul{padding-left:unset}`, "u padding-left", "0px"},
+		{`ul{padding-left:9px;padding-inline-start:revert}`, "u padding-left", "40px"},
+		{`@layer a{ul{padding-inline-start:4px}} @layer b{ul{padding-left:revert}}`, "u padding-left", "40px"},
+		{`ul{animation:k 4s -2s linear paused} @keyframes k{from,to{padding-left:revert}}`, "u padding-left", "40px"},
+		{`div{direction:rtl} ul{padding-right:revert}`, "u padding-right", "40px"},
 	})
 }
 
