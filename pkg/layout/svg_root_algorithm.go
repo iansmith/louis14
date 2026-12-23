@@ -214,7 +214,11 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 			st = treeScopeState{inSVG: true, svgRoot: r, hasLayoutObject: true, takesChildren: true}
 		case st.inSVG && !svg.DisplayContents(elt, w.resolve):
 			// A display:contents element hands its parent's state on.
-			// An element of another namespace gets no SVG layout object.
+			// An element of another namespace gets no SVG layout object
+			// (SVGContentContainer::IsChildAllowed,
+			// core/layout/svg/svg_content_container.cc:136 @
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :137 @
+			// feb46ee808abee961e9321277b70b55697d3f8ad).
 			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && n.IsSVGElement() && svg.CreatesLayoutObject(elt, w.resolve)
 			st.takesChildren = svg.TakesSVGChildren(n.TagName)
 		}

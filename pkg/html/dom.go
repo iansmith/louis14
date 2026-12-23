@@ -11,12 +11,14 @@ import (
 type Node struct {
 	Type NodeType
 	// TagName is the element's type identity, which every check for a
-	// built-in element compares, as Blink's Node::HasTagName compares a
-	// qualified name. For an element of the XHTML, SVG or MathML namespace
-	// it is the local name. For one of any other namespace, the null one
-	// included, it is "{namespace}local", which no built-in name equals.
-	// SetNamespaceURI, the one writer of the namespace, keeps this form; read
-	// the name itself with LocalName.
+	// built-in element compares, as Blink's Element::HasTagName compares a
+	// qualified name (core/dom/element.h:689 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :729 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). For an element of the XHTML,
+	// SVG or MathML namespace it is the local name. For one of any other
+	// namespace, the null one included, it is "{namespace}local", which no
+	// built-in name equals. SetNamespaceURI, the one writer of the namespace,
+	// keeps this form; read the name itself with LocalName.
 	TagName    string
 	Attributes map[string]string
 	Text       string
@@ -258,8 +260,10 @@ func (n *Node) tagNameNamespace() string {
 	}
 }
 
-// LocalName is the element's name without its prefix or namespace
-// (Element::localName): TagName less the namespace it may carry.
+// LocalName is the element's name without its prefix or namespace: TagName
+// less the namespace it may carry (Element::localName, core/dom/element.h:711
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :751 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *Node) LocalName() string {
 	return strings.TrimPrefix(n.TagName, n.tagNameNamespace())
 }
@@ -1298,7 +1302,7 @@ func (n *Node) HasHTMLTagName(tag string) bool {
 }
 
 // HasSVGTagName reports whether n is the SVG element named tag
-// (Node::HasTagName with an SVG qualified name).
+// (Element::HasTagName with an SVG qualified name; see Node.TagName).
 func (n *Node) HasSVGTagName(tag string) bool {
 	return n.IsSVGElement() && n.TagName == tag
 }
