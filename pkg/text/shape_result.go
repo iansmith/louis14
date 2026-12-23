@@ -443,7 +443,7 @@ func (r *ShapeResultRun) nextSafeToBreakOffset(offset int) int {
 // shaping/shape_result.cc:168 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, and find_safe_break of
 // ShapeResultView::RunInfoPart::PreviousSafeToBreakOffset,
-// shaping/shape_result_view.cc:43 @
+// shaping/shape_result_view.cc:55 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func previousSafeToBreakOffset(glyphs []ShapeResultGlyph, rtl bool, offset int) (index int, ok bool) {
 	for i := range glyphs {
@@ -583,10 +583,11 @@ func (r *ShapeResult) CopyRanges(ranges []ShapeRange) {
 //
 // Blink adds the runs of a right-to-left result from the last character on,
 // to put them before those of target (ReorderRtlRuns); here both are in
-// logical order whatever the direction. Only the first run of the range may
-// be merged, with the last of target's. In a right-to-left result Blink tries
-// the last run of the range instead, so it can keep a run more of the same
-// glyphs.
+// logical order whatever the direction. Blink merges only the run it adds
+// first, and only with the last of target's in visual order. Left to right
+// they are the first run of the range and the last of target. Right to left
+// they are the last run of the range and the first of target, which touch
+// only if the range is in one run and target has one.
 func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResult) int {
 	start, end = textRange(r, start, end)
 	indexDiff := 0
@@ -607,10 +608,13 @@ func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResul
 		if run.EndIndex() <= start {
 			continue
 		}
+		if r.isRTL() && runIndex+1 < len(r.Runs) && r.Runs[runIndex+1].StartIndex < end {
+			shouldMerge = false
+		}
 		if sub, ok := run.createSubRun(max(start, run.StartIndex), min(end, run.EndIndex()), indexDiff); ok {
 			target.hasVerticalOffsets = target.hasVerticalOffsets || r.hasVerticalOffsets
 			target.Width += sub.Width
-			if !shouldMerge || !target.Runs[len(target.Runs)-1].mergeIfPossible(&sub) {
+			if !shouldMerge || !target.visualRun(len(target.Runs)-1).mergeIfPossible(&sub) {
 				target.Runs = append(target.Runs, sub)
 			}
 		}
