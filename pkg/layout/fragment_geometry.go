@@ -659,9 +659,12 @@ func ResolveBlockSize(style *css.Style, wdm WritingDirectionMode, space Constrai
 	// CSS Values 4 §10: math functions (calc/min/max/clamp) with a %
 	// term: resolve against the containing block's block-size. GetLength
 	// alone resolves percentages with base=0, so calc(100% - 16px) or
-	// max(100%, 50px) would lose the percentage term. The %-against-
-	// indefinite-CB gate matches the bare-percentage branch below.
-	if css.IsMathFunctionWithPercent(val) && !space.IsBlockSizeIndefinite() {
+	// max(100%, 50px) would lose the percentage term. Against an indefinite
+	// CB they are auto, like a bare percentage below.
+	if css.IsMathFunctionWithPercent(val) {
+		if space.IsBlockSizeIndefinite() {
+			return layoutunit.LayoutUnit{}, false
+		}
 		if result, calcOK := style.EvalMathWithBase(val,
 			space.PercentageResolutionSize.BlockSize.Float64(),
 		); calcOK {
