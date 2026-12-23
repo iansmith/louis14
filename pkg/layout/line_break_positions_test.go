@@ -69,7 +69,7 @@ func linePositions(m *Box) string {
 	var chars []char
 	for _, b := range collectTextBoxes(m, nil) {
 		for i, r := range []rune(strings.ReplaceAll(b.Text, rightToLeftMark, "")) {
-			if !strings.ContainsRune(" \n\u00A0\u3000", r) {
+			if !strings.ContainsRune(" \t\n\u00A0\u3000", r) {
 				chars = append(chars, char{math.Round(b.X + float64(i)*10), math.Round(b.Y), r})
 			}
 		}
@@ -321,6 +321,87 @@ func TestOverflowAfterEmptyRubyColumn(t *testing.T) {
 		{"30px", "", `<ruby><rt></rt></ruby>XXXX`, "30x10 |0:@0XXXX"},
 		{"30px", "", `AA<br><ruby><rt></rt></ruby><b>XXXX</b> Y`, "30x30 |0:@0AA |10:@0XXXX |20:@0Y"},
 		{"45px", "direction:rtl", `<ruby><rt></rt></ruby>&nbsp;YYYYY ZZ`, "45x20 |0:@-15YYYYY |10:@25ZZ"},
+	})
+}
+
+// TestRubyColumnBeforeCloseTag checks that a line ends after a ruby column whose
+// inline box's end edge does not fit, and that a column whose start edge begins
+// the line stays with it: the end of the column is a result between it and the
+// close tag, so its opportunity stays with it (HandleCloseTag and BreakLine,
+// core/layout/inline/line_breaker.cc:4039-4045 and :1092-1097 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4108-4114 and :1107-1112 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestRubyColumnBeforeCloseTag(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "", `XX <span style="padding-right:26px"><ruby>P<rt></rt></ruby></>`, "40x10 |0:@0XX@30P"},
+		{"40px", "", `<ib 20></><E><ruby>PP<rt></rt></ruby></>`, "40x12 |2:@20PP"},
+		{"40px", "overflow-wrap:anywhere", `XX<E><ruby>PP<rt></rt></ruby></> Z`, "40x20 |0:@0XXPP |10:@0Z"},
+		{"20px", "", `<S><ruby>PP<rt></rt></ruby></>`, "20x10 |0:@6PP"},
+		{"min-content", "", `<S><ruby>PP<rt></rt></ruby></>`, "26x10 |0:@6PP"},
+		{"min-content", "", `XX <S><ruby>PP<rt></rt></ruby></>`, "26x20 |0:@0XX |10:@6PP"},
+		{"40px", "", `<FL><S><ruby>PP<rt></rt></ruby><ruby><rt></rt></ruby></> Z`, "40x30 |10:@6PP |20:@0Z"},
+		{"40px", "", `<ib 20></><n><ruby>PP<rt></rt></ruby></><S></>`, "40x12 |2:@20PP"},
+	})
+}
+
+// TestPaddingAfterEmptyRubyColumn checks that a line does not break after a ruby
+// column with an empty base, which has no character to break after, unless the
+// text ends there (CanBreakAfterRubyColumn, core/layout/inline/
+// line_breaker.cc:3640-3665 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+// :3697-3722 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestPaddingAfterEmptyRubyColumn(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"50px", "", `XX XX<ruby><rt></rt></ruby><S></>`, "50x10 |0:@0XX@30XX"},
+		{"20px", "", `<ib 20></><ruby><rt></rt></ruby><S></>`, "20x12"},
+	})
+}
+
+// TestCloseTagTurnsWrappingOn checks that a line can break at the close tag that
+// ends text that does not wrap, but not after a space or where the line's text
+// starts (HandleCloseTag, core/layout/inline/line_breaker.cc:4061-4062 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4130-4131 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestCloseTagTurnsWrappingOn(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"30px", "", `<n><FL>X<S></></>`, "30x20 |10:@0X"},
+		{"30px", "", `<n><FL>X<S></></> Y`, "30x30 |10:@0X |20:@0Y"},
+		{"40px", "", `XXX-<S><n><FL></>XX YY</>`, "40x30 |0:@0XXX- |10:@26XX |20:@0YY"},
+		{"40px", "", `<FL><S><n><FL></>XXX</>`, "40x20 |10:@26XXX"},
+		{"50px", "", `XXX <S><n><FL></>XXX</>`, "50x20 |0:@0XXX |10:@26XXX"},
+	})
+}
+
+// TestOverflowAtSoftHyphen checks that text with a soft hyphen moves below the
+// floats it does not fit beside, is broken at any character where overflow-wrap
+// allows it, and ends at its soft hyphen where its inline box's end edge does
+// not fit (HandleOverflow, core/layout/inline/line_breaker.cc:4069-4295 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4138-4364 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestOverflowAtSoftHyphen(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "", `<FL>YY&shy;YYY`, "40x30 |10:@0YY- |20:@0YYY"},
+		{"50px", "", `<FL>YYY&shy;YYYY YY`, "50x40 |10:@0YYY- |20:@0YYYY |30:@0YY"},
+		{"50px", "", `<FL><E>YYY&shy;YY</>`, "50x30 |10:@0YYY- |20:@0YY"},
+		{"50px", "", `<E>YYY&shy;YY</> Z`, "50x20 |0:@0YYY- |10:@0YY@36Z"},
+		{"40px", "", `<S>XXY&shy;YY</>`, "40x20 |0:@6XXY- |10:@0YY"},
+		{"40px", "overflow-wrap:anywhere", `XX<span>YYYY&shy;YY</>`, "40x20 |0:@0XXYY |10:@0YYYY"},
+		{"20px", "", `<ruby><rt></rt></ruby>XXXX&shy;YY`, "20x20 |0:@0XXXX- |10:@0YY"},
+	})
+}
+
+// TestTabStopsAfterText checks that the stops of a tab are measured from the
+// start of the line, not of the text it is in, when a line is broken
+// (HandleControlItem, core/layout/inline/line_breaker.cc:2966-2972 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3000-3007 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestTabStopsAfterText(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"60px", "white-space:pre-wrap", `X &#9; Y`, "60x20 |0:@0X |10:@0Y"},
+		{"60px", "white-space:break-spaces", `&#9;X`, "60x20 |10:@0X"},
+		{"60px", "white-space:break-spaces", `XX&#9;<b>XX</b>`, "60x20 |0:@0XX |10:@0XX"},
+		{"60px", "white-space:break-spaces", `XX&#9;<ruby>XX<rt></rt></ruby>`, "60x20 |0:@0XX |10:@0XX"},
+		{"60px", "white-space:pre-wrap;word-break:break-all", `X&#9;Y&#9;Z`, "60x30 |0:@0X |10:@0Y |20:@0Z"},
+		{"60px", "white-space:break-spaces;overflow-wrap:anywhere", `X&#9;Y&#9;Z`, "60x50 |0:@0X |20:@0Y |40:@0Z"},
 	})
 }
 
@@ -589,6 +670,7 @@ func TestRubyColumnAtJustifiedLineEnd(t *testing.T) {
 		{"100px", preWrap + "right", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@50X@70Y@90XX |10:@40ZZZZZZ"},
 		{"100px", preWrap + "center", `X Y <ruby>XX<rt></rt></ruby> ZZZZZZ`, "100x20 |0:@25X@45Y@65XX |10:@20ZZZZZZ"},
 		{"100px", "text-align:right", `X Y <ruby>XXI<rt></rt></ruby>ZZZZZZ`, "100x20 |0:@40X@60Y@80XX |10:@40ZZZZZZ"},
+		{"100px", "white-space:pre-wrap;text-align-last:justify", `<ruby>P Q<rt></rt></ruby><ruby>P <rt></rt></ruby><ruby><rt></rt></ruby>`, "100x10 |0:@0P@20QP"},
 	})
 }
 
