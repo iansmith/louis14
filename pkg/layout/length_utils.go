@@ -773,16 +773,14 @@ func ComputeMinAndMaxContentContributionForReplaced(ctx *LayoutContext, node *La
 	r := newReplacedLengthResolver(style, space)
 	size := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeNormal).InlineSize
 	result := MinMaxSizes{MinContent: size, MaxContent: size}
-	// A native checkbox or radio button keeps its size under a percentage.
-	// Blink lays neither out as LayoutReplaced (LayoutInputNode::IsReplaced,
+	// A form control keeps its size under a percentage max inline-size.
+	// Blink lays none out as LayoutReplaced (LayoutInputNode::IsReplaced,
 	// layout_input_node.h:77), so theirs is the contribution of any other box
 	// (ComputeMinAndMaxContentContribution, length_utils.cc:458-480 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :460-480 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad), where a percentage that
-	// does not resolve compresses nothing. Without the native appearance
-	// Blink gives the control no intrinsic size, which louis14's natural
-	// size does not model: the compression answers 0 there, as Chrome does.
-	if !hasToggleThemePart(node.DOMNode, style) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
+	// does not resolve compresses nothing.
+	if compressesAsReplaced(node.DOMNode, style) && (propertyHasPercent(style, r.inlineProperty("")) || propertyHasPercent(style, r.inlineProperty("max-"))) {
 		result.MinContent = r.resolveInline(r.inlineProperty("min-"), replacedLengthTypeMin, replacedLengthAuto,
 			func() float64 { return r.bp.InlineSum() })
 		if result.MinContent == Indefinite {

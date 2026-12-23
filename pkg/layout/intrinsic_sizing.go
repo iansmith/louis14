@@ -126,6 +126,19 @@ func hasToggleThemePart(node *html.Node, style *css.Style) bool {
 	return true
 }
 
+// compressesAsReplaced reports whether a percentage inline-size or max
+// inline-size compresses node's min-content contribution as it does a
+// replaced box's. It does for what Blink lays out as LayoutReplaced, which
+// louis14's form controls are not (an image button is), and for a checkbox
+// or radio button without its theme part, which has no size to keep: Blink
+// gives that one no intrinsic size, which louis14's natural size does not
+// model.
+func compressesAsReplaced(node *html.Node, style *css.Style) bool {
+	return !html.IsSemiReplacedElementTag(node.TagName) ||
+		node.TagName == "input" && html.InputTypeName(node) == "image" ||
+		isCheckboxOrRadio(node) && !hasToggleThemePart(node, style)
+}
+
 // getCanvasIntrinsicInfo returns a <canvas>'s natural dimensions: its bitmap
 // size (LayoutHTMLCanvas natural size = HTMLCanvasElement::Size, from the
 // width / height attributes, html.Node.CanvasSize).

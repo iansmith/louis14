@@ -3,6 +3,7 @@ package layout
 import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry/layoutunit"
+	"louis14/pkg/html"
 	"math"
 	"slices"
 	"strings"
@@ -46,8 +47,11 @@ func computeMinMaxSizesOfGeometry(ctx *LayoutContext, node *LayoutInputNode, spa
 	// A replaced box contributes its replaced size, which accounts for its
 	// lengths, aspect ratio and size containment itself
 	// (ComputeMinAndMaxContentContribution, length_utils.cc:468-469 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if node.IsReplaced() {
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A form control, which
+	// Blink does not lay out as LayoutReplaced, takes the other boxes' path
+	// under a percentage inline-size: its content sizes answer for that
+	// (contentMinimumInlineSize).
+	if node.IsReplaced() && (compressesAsReplaced(node.DOMNode, style) || !hasPercentLogicalWidth(style, wdm)) {
 		return ComputeMinAndMaxContentContributionForReplaced(ctx, node, space)
 	}
 
@@ -749,6 +753,31 @@ func floatsMaxSizeForLine(floats []inlineFloat, cbDirection css.Direction, lineI
 	return math.Max(maxInlineSize, lineInlineSize+floatsInlineSize)
 }
 
+// contentMinimumInlineSize is the content-box min-content size a percentage
+// inline-size gives a text control, <select>, file input or range input in
+// place of its content's: the percentage resolved against zero, which a
+// calc() can leave above zero. A percentage max inline-size gives none.
+// Mirrors Blink's ContentMinimumInlineSize (block_node.cc:269-315, applied
+// at :1079 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :271-317 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Its ApplyControlFixedSize
+// always holds here, louis14 having no field-sizing, and its horizontal
+// <marquee> arm has no louis14 layout to serve.
+func contentMinimumInlineSize(node *LayoutInputNode, wdm WritingDirectionMode, geom FragmentGeometry) (float64, bool) {
+	style, domNode := node.Style(), node.DOMNode
+	if domNode == nil || !hasPercentLogicalWidth(style, wdm) {
+		return 0, false
+	}
+	inputType := ""
+	if domNode.TagName == "input" {
+		inputType = html.InputTypeName(domNode)
+	}
+	if !html.IsTextControl(domNode) && domNode.TagName != "select" && inputType != "file" && inputType != "range" {
+		return 0, false
+	}
+	size, _ := style.ResolveLengthPercentage(logicalInlineSizeProperty(wdm), 0)
+	return applyBoxSizingInline(style, geom, max(0, size)), true
+}
+
 // computeContentMinMaxSizes is like ComputeMinMaxSizes but does NOT
 // short-circuit on an explicit inline-size. Used by flex §4.5 to compute
 // the content-based minimum size independent of the CSS width property.
@@ -766,9 +795,13 @@ func computeContentMinMaxSizes(ctx *LayoutContext, node *LayoutInputNode, space 
 		// block_node.cc:1020-1027; CalculateInitialFragmentGeometry with
 		// is_intrinsic, length_utils.cc:1702-1706 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		bp := replacedFragmentGeometry(style, wdm, space).BorderBoxPadding()
-		inlineSize := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths).InlineSize - bp.InlineSum()
-		return MinMaxSizes{MinContent: inlineSize, MaxContent: inlineSize}
+		replacedGeom := replacedFragmentGeometry(style, wdm, space)
+		inlineSize := ComputeReplacedSize(ctx, node, space, ReplacedSizeModeIgnoreInlineLengths).InlineSize - replacedGeom.BorderBoxPadding().InlineSum()
+		sizes := MinMaxSizes{MinContent: inlineSize, MaxContent: inlineSize}
+		if minSize, ok := contentMinimumInlineSize(node, wdm, replacedGeom); ok {
+			sizes.MinContent = minSize
+		}
+		return sizes
 	}
 
 	// CSS Contain 1 §4.2: size containment treats the element as if it had
