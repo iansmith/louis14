@@ -15,11 +15,19 @@ var minContentContainers = []struct{ name, style string }{
 }
 
 // controlContainerWidth is the width of a container of the given style around
-// one control. The control has no margin and 8px of inline border and padding.
+// one control.
 func controlContainerWidth(t *testing.T, container, control, style string) float64 {
 	t.Helper()
-	got := oofPageRects(t, ahemPage+`<div id=w style="`+container+`">`+fmt.Sprintf(control,
-		"margin:0;border:2px solid;padding:1px 2px;"+style)+`</div>`)
+	return wrappedControlWidth(t, `<div id=w style="`+container+`">`, `</div>`, control, style)
+}
+
+// wrappedControlWidth is the width of the box with id w in the markup open and
+// end put around one control. The control has no margin and 8px of inline
+// border and padding.
+func wrappedControlWidth(t *testing.T, open, end, control, style string) float64 {
+	t.Helper()
+	got := oofPageRects(t, ahemPage+open+fmt.Sprintf(control,
+		"margin:0;border:2px solid;padding:1px 2px;"+style)+end)
 	if len(got["w"]) != 1 {
 		t.Fatalf("w fragments = %v, want one", got["w"])
 	}
@@ -104,6 +112,52 @@ func TestPercentageWidthKeepsOtherControlSizes(t *testing.T) {
 						}
 					})
 				}
+			}
+		}
+	}
+}
+
+// A percentage min or max inline-size does not resolve in an intrinsic
+// contribution (MinMaxConstraintSpaceBuilder leaves the percentage
+// resolution inline-size indefinite), so beside a percentage width it changes
+// nothing in a shrink-to-fit parent (LOU-1335). Chrome 158 gives a text input
+// with width:100% and max-width:100% its natural width in a float.
+func TestPercentageMinMaxDoesNotResolveForControlContribution(t *testing.T) {
+	controls := []struct{ name, html string }{
+		{"text", `<input style="%s">`},
+		{"textarea", `<textarea style="%s"></textarea>`},
+		{"select", `<select style="%s"></select>`},
+		{"range", `<input type=range style="%s">`},
+		{"checkbox", `<input type=checkbox style="%s">`},
+	}
+	// Each parent takes its width from the control's contribution.
+	parents := []struct{ name, open, close string }{
+		{"float", `<div id=w style="float:left">`, `</div>`},
+		{"inline-block", `<div id=w style="display:inline-block">`, `</div>`},
+		{"max-content", `<div id=w style="width:max-content">`, `</div>`},
+		{"flex-wrapper", `<div id=w style="display:flex;width:max-content"><div>`, `</div></div>`},
+		{"table", `<table id=w style="border-spacing:0"><tr><td style="padding:0">`, `</td></tr></table>`},
+		// A containing block of definite height reaches the contribution with
+		// a definite percentage resolution inline-size; one of auto height
+		// does not. Both must give the same answer.
+		{"abspos-wrapper", `<div style="position:relative;width:400px"><div id=w style="position:absolute"><div>`, `</div></div></div>`},
+		{"abspos-wrapper-definite-height", `<div style="position:relative;width:400px;height:40px"><div id=w style="position:absolute"><div>`, `</div></div></div>`},
+	}
+	styles := []struct{ style, without string }{
+		{"width:100%;max-width:100%", "width:100%"},
+		{"width:100%;max-width:50%", "width:100%"},
+		{"width:calc(50% + 20px);max-width:100%", "width:calc(50% + 20px)"},
+		{"width:100%;min-width:50%", "width:100%"},
+	}
+	for _, control := range controls {
+		for _, parent := range parents {
+			for _, tc := range styles {
+				t.Run(control.name+"/"+parent.name+"/"+tc.style, func(t *testing.T) {
+					want := wrappedControlWidth(t, parent.open, parent.close, control.html, tc.without)
+					if got := wrappedControlWidth(t, parent.open, parent.close, control.html, tc.style); got != want {
+						t.Errorf("width = %v, want %v, as with %s", got, want, tc.without)
+					}
+				})
 			}
 		}
 	}
