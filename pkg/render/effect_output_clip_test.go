@@ -445,6 +445,11 @@ func atomic80(style string) string {
 	return box80("display:inline-block;vertical-align:top;"+style, "")
 }
 
+// annotation80 is a ruby whose annotation is a glyph as large as box80.
+func annotation80(style string) string {
+	return `<ruby>` + atomic80("") + `<rt style="font:80px/80px Ahem;` + style + `">x</rt></ruby>`
+}
+
 // spanWith returns a builder of spans that all have the declaration property.
 func spanWith(property string) func(style, content string) string {
 	return func(style, content string) string {
@@ -679,12 +684,34 @@ func TestInlineOpacityOnTransparentFirstLineAppliesAlone(t *testing.T) {
 		{"inline", spanWith("opacity:.5")(text, "x"), halfBlue},
 		// The border gives the item a box fragment, which its layer needs.
 		{"inline list item", spanWith(inlineListItem+"opacity:.5")(text+";border-right:1px solid", "x"), halfBlue},
-		// The last x puts something in the paint group of ::first-line.
-		{"ruby annotation", spanWith("opacity:.5")("", `<ruby>`+atomic80("")+`<rt style="`+text+`">x</rt></ruby>`) + "x", gutterTestBlue},
+		// The last x of these two puts something in the group of ::first-line.
+		{"ruby annotation", spanWith("opacity:.5")("", annotation80("color:blue")) + "x", gutterTestBlue},
+		{"::first-letter", `<style>.first-line::first-letter{` + text + `;opacity:.5}</style>xx`, halfBlue},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			page := firstLinesPage(".5", firstLine("", tc.html))
 			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, tc.want, "the text"}})
+		})
+	}
+}
+
+// TestRubyAnnotationInInlineListItem — a ruby annotation is not in the layers of
+// the inlines around it, an inline list item included, but its own layer is.
+func TestRubyAnnotationInInlineListItem(t *testing.T) {
+	// The border gives the item a box fragment, which its layer needs.
+	item := spanWith(inlineListItem + "border-right:1px solid")
+	for _, tc := range []struct {
+		name, item, annotation string
+		want                   color.RGBA
+	}{
+		{"text", "opacity:.5", "color:blue", gutterTestBlue},
+		{"background", "opacity:.5", "background:blue;color:transparent", gutterTestBlue},
+		{"filter", "filter:invert(1)", "color:blue", gutterTestBlue},
+		{"layer of its own", "opacity:.5", "color:blue;position:relative", halfBlue},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			page := firstLinesPage("1", item(tc.item, annotation80(tc.annotation)))
+			checkSamples(t, render.RenderPage(t, page, 200, 200), []colorSample{{40, 40, tc.want, "the annotation"}})
 		})
 	}
 }
