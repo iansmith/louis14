@@ -269,3 +269,27 @@ func TestOverflowBeforeRubyColumn(t *testing.T) {
 		{"30px", "word-break:break-all", `<span style="padding-right:10px">XX</><span style="padding-left:10px"> </><ruby>YYY<rt style="font-size:10px">ZZZ</rt></ruby>`, "30x40 |0:@0X |10:@0X |20:@0ZZZ |30:@0YYY"},
 	})
 }
+
+// TestAnnotationsBesideFloats checks that a line with annotations goes on to
+// the next layout opportunity when it is taller with them than the one beside
+// the floats, so that they do not reach into a float (InlineLayoutAlgorithm::
+// Layout, inline/inline_layout_algorithm.cc:1412-1433 and :1470-1477 @
+// feb46ee8).
+func TestAnnotationsBesideFloats(t *testing.T) {
+	const floats = `<div style="float:left;width:50px;height:%dpx"></div><div style="float:left;clear:left;width:100px;height:50px"></div>`
+	for _, c := range []struct {
+		floatHeight          int
+		style, content, want string // want is where the base is
+	}{
+		{12, "", `<ruby>XX<rt>x</rt></ruby>`, "|5:@100XX"},
+		{12, "", `<ruby style="ruby-position:under">XX<rt>x</rt></ruby>`, "|0:@100XX"},
+		{15, "", `<ruby>XX<rt>x</rt></ruby>`, "|5:@50XX"},
+		{22, "line-height:2", `<ruby>XX<rt>x</rt></ruby>`, "|5:@50XX"},
+		{12, "", `<span style="text-emphasis:filled dot">XX</span> XX`, "|5:@100XX@130XX"},
+	} {
+		page := ahemBlockPage("width:200px;"+c.style, fmt.Sprintf(floats, c.floatHeight)+c.content)
+		if got := describeLayout(t, page, linePositions); !strings.Contains(got, c.want) {
+			t.Errorf("%s %s after a float %d high:\n got %s\nwant %s", c.content, c.style, c.floatHeight, got, c.want)
+		}
+	}
+}
