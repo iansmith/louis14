@@ -86,6 +86,8 @@ func TestIsVariationSequence(t *testing.T) {
 		{0x1820, 0x180B, standardized},
 		{0x4FAE, 0xFE00, standardized},
 		{0x8279, 0xFE01, standardized},
+		// In StandardizedVariants.txt, but not as Blink reads its list.
+		{0x1D49C, 0xFE00, 0},
 		{0x8279, 0xE0100, ideographic},
 		{0x3402, 0xE01EF, ideographic},
 		{0x4E00, 0xE01F0, 0},

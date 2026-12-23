@@ -107,7 +107,8 @@ func isEmojiVariationSequence(c, vs rune) bool {
 }
 
 // isStandardizedVariationSequence reports whether c with the selector vs is
-// in StandardizedVariants.txt. Mirrors
+// in StandardizedVariants.txt and c is not above U+FFFF, whose sequences
+// Blink's list misses (gen_variation_sequences.go). Mirrors
 // blink::Character::IsStandardizedVariationSequence (platform/text/
 // character_variation_sequences.cc:447-461 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).

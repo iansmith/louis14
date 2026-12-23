@@ -153,13 +153,14 @@ type harfBuzzFontData struct {
 	hasColorTable bool
 }
 
-// harfBuzzFontDataByPath holds harfBuzzFontDataForPath's answers. The path of
-// an @font-face font names its bytes (registeredFontFamily).
+// harfBuzzFontDataByPath holds harfBuzzFontDataForPath's answers, nil for a
+// font without a readable character map. The path of an @font-face font names
+// its bytes (registeredFontFamily).
 var harfBuzzFontDataByPath sync.Map
 
 // harfBuzzFontDataForPath returns the data of the font at fontPath, nil when
-// it cannot be read. registry holds the @font-face fonts. A failure is not
-// kept: another registry may have the font.
+// it cannot be read. registry holds the @font-face fonts. That there is no
+// such font is not kept: another registry may have it.
 func harfBuzzFontDataForPath(registry *FontRegistry, fontPath string) *harfBuzzFontData {
 	if data, ok := harfBuzzFontDataByPath.Load(fontPath); ok {
 		return data.(*harfBuzzFontData)
@@ -179,9 +180,7 @@ func harfBuzzFontDataForPath(registry *FontRegistry, fontPath string) *harfBuzzF
 		file = f
 	}
 	data := newHarfBuzzFontData(file)
-	if data != nil {
-		harfBuzzFontDataByPath.Store(fontPath, data)
-	}
+	harfBuzzFontDataByPath.Store(fontPath, data)
 	return data
 }
 

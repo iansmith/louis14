@@ -9,8 +9,14 @@
 // The version is not that of the other tables, 17.0.0: Blink writes the
 // sequences out by hand (kStandardizedVariationSequences, third_party/blink/
 // renderer/platform/text/character_variation_sequences.cc:14-445 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and its list is that of 15.1.0.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; the same list at :16-447 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and its list is that of 15.1.0.
 // Take the version whose sequences are Blink's.
+//
+// The sequences of characters above U+FFFF are left out, as Chrome does not
+// have them: Blink writes such a character with nine digits (\U00001D49C), of
+// which ICU's \U takes eight, so the set has U+1D49, C and the selector
+// instead. Put them in when Blink's list is corrected.
 //
 // StandardizedVariants.txt is under the Unicode License,
 // https://www.unicode.org/license.txt.
@@ -54,8 +60,10 @@ func main() {
 		if len(codes) != 2 {
 			log.Fatalf("StandardizedVariants.txt: unexpected entry %q", line)
 		}
-		selector := codePoint(codes[1])
-		chars[selector] = append(chars[selector], codePoint(codes[0]))
+		if c := codePoint(codes[0]); c <= 0xFFFF {
+			selector := codePoint(codes[1])
+			chars[selector] = append(chars[selector], c)
+		}
 	}
 	if len(chars) == 0 {
 		log.Fatal("StandardizedVariants.txt has no sequences")
@@ -71,7 +79,7 @@ package text
 import "unicode"
 
 // standardizedVariationSequences holds, by variation selector, the characters
-// that make a standardized variation sequence with it.
+// up to U+FFFF that make a standardized variation sequence with it.
 var standardizedVariationSequences = map[rune]*unicode.RangeTable{
 `, version)
 	for _, selector := range slices.Sorted(maps.Keys(chars)) {

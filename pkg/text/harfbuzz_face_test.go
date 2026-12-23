@@ -2,6 +2,7 @@ package text
 
 import (
 	"louis14/pkg/css"
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -172,5 +173,26 @@ func TestHarfBuzzGetGlyphOfTextWithFontVariantEmoji(t *testing.T) {
 		if got := glyphKindOf(data, '1', 0, mode); got != want {
 			t.Errorf("mode %d: glyph of 1 %s, want %s", mode, got, want)
 		}
+	}
+}
+
+// A file that is no font is read once; one that is not there may be another
+// registry's font, so that is not remembered.
+func TestHarfBuzzFontDataForPathRemembersUnreadableFont(t *testing.T) {
+	broken := filepath.Join(t.TempDir(), "Broken-Regular.ttf")
+	if harfBuzzFontDataForPath(nil, broken) != nil {
+		t.Error("a missing file has data")
+	}
+	if _, ok := harfBuzzFontDataByPath.Load(broken); ok {
+		t.Error("a missing file is remembered")
+	}
+	if err := os.WriteFile(broken, []byte("no font"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if harfBuzzFontDataForPath(nil, broken) != nil {
+		t.Error("a file that is no font has data")
+	}
+	if _, ok := harfBuzzFontDataByPath.Load(broken); !ok {
+		t.Error("a file that is no font is not remembered")
 	}
 }
