@@ -28,8 +28,8 @@ func checkFlexItemAndFollower(t *testing.T, cases []flexFollowerCase) {
 }
 
 // followedRatioItem is the item #i with a 2/1 aspect ratio.
-func followedRatioItem(style string) string {
-	return `<div id=i style="aspect-ratio:2/1;` + style + `">XX</div>`
+func followedRatioItem(style, text string) string {
+	return `<div id=i style="aspect-ratio:2/1;` + style + `">` + text + `</div>`
 }
 
 // A keyword width is the flex base size of an item with flex-basis auto
@@ -61,7 +61,7 @@ func TestFlexBaseSizeResolvesKeywordWidth(t *testing.T) {
 func TestFlexLayoutOfStretchedRatioItemKeepsItsMainSize(t *testing.T) {
 	sized := func(name, container, style string, w, h float64) flexFollowerCase {
 		r := fragRect{0, 0, w, h}
-		return flexFollowerCase{name, container, followedRatioItem(style), r, r, fragRect{w, 0, 10, 10}}
+		return flexFollowerCase{name, container, followedRatioItem(style, "XX"), r, r, fragRect{w, 0, 10, 10}}
 	}
 	checkFlexItemAndFollower(t, []flexFollowerCase{
 		sized("wrapping", "height:100px;flex-wrap:wrap;", "", 20, 100),
@@ -77,7 +77,7 @@ func TestFlexLayoutOfStretchedRatioItemKeepsItsMainSize(t *testing.T) {
 // minimum (LOU-1335). Rects from Chrome 158 headless.
 func TestFlexLayoutOfRatioItemWithAutoCrossMargin(t *testing.T) {
 	at := func(name, container, style string, h, y float64) flexFollowerCase {
-		return flexFollowerCase{name, container, followedRatioItem(style),
+		return flexFollowerCase{name, container, followedRatioItem(style, "XX"),
 			fragRect{0, 0, 20, h}, fragRect{0, y, 20, 10}, fragRect{20, 0, 10, 10}}
 	}
 	checkFlexItemAndFollower(t, []flexFollowerCase{
@@ -85,5 +85,58 @@ func TestFlexLayoutOfRatioItemWithAutoCrossMargin(t *testing.T) {
 		at("top", "height:100px;", "margin-top:auto", 100, 90),
 		at("both, short line", "height:40px;", "margin:auto 0", 40, 15),
 		at("both, wrapping", "height:100px;flex-wrap:wrap;", "margin:auto 0", 100, 45),
+	})
+}
+
+// emptyRatioCase is a flexFollowerCase around an empty item with a 2/1 aspect
+// ratio, whose container is w by h and whose item is at item.
+func emptyRatioCase(name, container, style string, w, h float64, item fragRect) flexFollowerCase {
+	return flexFollowerCase{name, container, followedRatioItem(style, ""),
+		fragRect{0, 0, w, h}, item, fragRect{w, 0, 10, 10}}
+}
+
+// The ratio an item's main size is transferred through is width over height
+// whatever its writing mode, so it is turned into the item's logical axes
+// (ComputedStyle::LogicalAspectRatio) (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexLayoutOfRatioItemTransfersItsLogicalRatio(t *testing.T) {
+	const ortho = "writing-mode:vertical-rl"
+	const vertical = "writing-mode:vertical-rl;"
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		emptyRatioCase("orthogonal item", "height:100px;", ortho, 200, 100, fragRect{0, 0, 200, 100}),
+		emptyRatioCase("orthogonal item, wide container", "height:100px;width:300px;", ortho, 300, 100, fragRect{0, 0, 200, 100}),
+		emptyRatioCase("orthogonal item, narrow container", "height:100px;width:50px;", ortho, 50, 100, fragRect{0, 0, 200, 100}),
+		emptyRatioCase("orthogonal item, short column", "flex-direction:column;width:100px;height:10px;", ortho, 100, 10, fragRect{0, 0, 100, 50}),
+		emptyRatioCase("vertical row", vertical+"width:100px;", "", 100, 50, fragRect{0, 0, 100, 50}),
+		emptyRatioCase("vertical row, short", vertical+"width:100px;height:10px;", "", 100, 10, fragRect{0, 0, 100, 50}),
+		emptyRatioCase("vertical column", vertical+"flex-direction:column;height:100px;width:300px;", "", 300, 100, fragRect{100, 0, 200, 100}),
+		emptyRatioCase("horizontal item in a vertical row", vertical+"width:100px;", "writing-mode:horizontal-tb", 100, 50, fragRect{0, 0, 100, 50}),
+	})
+}
+
+// A ratio with box-sizing: border-box relates the border boxes, in layout as in
+// the contribution (ComputedStyle::BoxSizingForAspectRatio) (LOU-1335). Rects
+// from Chrome 158 headless.
+func TestFlexLayoutOfRatioItemTransfersThroughItsBoxSizing(t *testing.T) {
+	const borderBox = "box-sizing:border-box;padding:10px"
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		emptyRatioCase("stretched", "height:100px;width:300px;", borderBox, 300, 100, fragRect{0, 0, 200, 100}),
+		emptyRatioCase("automatic minimum", "height:100px;width:50px;", borderBox, 50, 100, fragRect{0, 0, 200, 100}),
+		emptyRatioCase("orthogonal item", "height:100px;", "writing-mode:vertical-rl;"+borderBox, 200, 100, fragRect{0, 0, 200, 100}),
+		emptyRatioCase("column", "flex-direction:column;width:100px;height:300px;",
+			"box-sizing:border-box;border:10px solid", 100, 300, fragRect{0, 0, 100, 50}),
+		emptyRatioCase("content-box in a vertical row", "writing-mode:vertical-rl;width:100px;height:300px;",
+			"padding:10px", 100, 300, fragRect{0, 0, 100, 60}),
+	})
+}
+
+// A calc() cross size is not auto, so the item does not stretch, and its
+// percentage has nothing to resolve against while the container takes its cross
+// size from the item (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexLayoutOfCalcCrossSizeInAnAutoCrossContainer(t *testing.T) {
+	checkbox := `<input type=checkbox id=i style="margin:0;border:0;padding:0;width:calc(50% + 2px)">`
+	r := fragRect{0, 0, 13, 13}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		{"checkbox, fixed main size", "writing-mode:vertical-rl;height:13px;", checkbox, r, r, fragRect{13, 0, 10, 10}},
 	})
 }
