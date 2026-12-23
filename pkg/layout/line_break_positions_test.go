@@ -284,6 +284,9 @@ func TestBreakAfterCloseTagBeforeSpace(t *testing.T) {
 		{"30px", "", `<m>X YYX</>` + q + `<br>`, "30x20 |0:@5X |10:@0YYX |20:@0q"},
 		{"35px", "", `<b style="padding:0 4px">` + q + `</b> XY`, "35x10 |0:@0q@18XY"},
 		{"40px", "overflow-wrap:anywhere", `<b><b>XX</b></b><b style="margin:0 9px">` + q + ` XXX</b>`, "40x20 |0:@0qXX |10:@0XXX"},
+		// The control at the end of an embedding comes before the space.
+		{"50px", "", `<span style="direction:rtl;unicode-bidi:embed">XX<b>-X</b></><n> </>X`, "50x20 |0:@0XX- |10:@0X@20X"},
+		{"50px", "", `<span style="direction:rtl;unicode-bidi:embed">XX<b>-X</b></> X`, "50x20 |0:@0XX-X |10:@0X"},
 	})
 }
 
@@ -580,6 +583,72 @@ func TestTrailingSpacesBesideBidiControls(t *testing.T) {
 		{"50px", "", `XXX<span style="border-left:30px solid"><span style="unicode-bidi:isolate"><span style="unicode-bidi:isolate"> Y</></></>`, "50x20 |0:@0XXX |10:@0Y"},
 		{"50px", "", `XXX<span style="border-left:30px solid"><span style="unicode-bidi:isolate"><span style="border-left:5px solid"> Y</></></>`, "50x20 |0:@0XXX |10:@5Y"},
 		{"50px", "", `XXX<span style="border-left:30px solid"><span style="border-left:5px solid"><span style="unicode-bidi:isolate"> Y</></></>`, "50x20 |0:@0XXX |10:@0Y"},
+	})
+}
+
+// TestLineAfterFirstColumn checks that only the first line of the block has the
+// text indent, not the first line of each column: the break token says that the
+// first formatted line is past (LineBreaker::is_first_formatted_line_, core/
+// layout/inline/line_breaker.cc:478-482 and :820-850 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :484-488 and :824-862 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestLineAfterFirstColumn(t *testing.T) {
+	const float = `<i style="float:right;clear:right;width:30px;height:30px"></i>`
+	checkLinePositions(t, []linePositionCase{
+		{"85px", "columns:2;text-indent:15px", `-XX` + float + ` Y`, "85x30 |0:@15- |10:@0XX |20:@48Y"},
+		{"85px", "columns:2;text-indent:15px", `XX XX XX XX`, "85x20 |0:@15XX@48XX |10:@0XX@48XX"},
+		{"85px", "columns:2;text-indent:15px", `XX XX XX XX XX XX`, "85x30 |0:@15XX@48XX |10:@0XX@48XX |20:@0XX@48XX"},
+		{"85px", "columns:2;text-indent:15px;direction:rtl", `XX XX XX XX`, "85x20 |0:@18XX@50XX |10:@18XX@65XX"},
+		{"85px", "columns:2;text-indent:15px", `<br>XX XX XX XX`, "85x30 |0:@48XX |10:@0XX@48XX |20:@0XX"},
+	})
+}
+
+// TestBreakAfterOutOfFlowAfterCollapsedSpace checks that an out-of-flow box
+// after a space that collapsed away has the opportunity of its place in the
+// text, not that of the result before it (LineBreaker::
+// HandleOutOfFlowPositioned, core/layout/inline/line_breaker.cc:3909-3922 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3978-3991 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159).
+func TestBreakAfterOutOfFlowAfterCollapsedSpace(t *testing.T) {
+	const (
+		oof  = `<i style="position:absolute"></i>`
+		back = `<span style="margin-left:-6px">`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"40px", "", `XXXX ` + back + ` ` + oof + `</>Z`, "40x20 |0:@0XXXX |10:@0Z"},
+		{"40px", "", `XXXX <span style="margin-left:6px"> ` + oof + `</>Z`, "40x20 |0:@0XXXX |10:@0Z"},
+		{"40px", "", `XXXX ` + back + ` ` + oof + `Z</>`, "40x20 |0:@0XXXX |10:@0Z"},
+		{"40px", "", `XXXX ` + back + oof + `</>Z`, "40x20 |0:@0XXXX |10:@-6Z"},
+		{"40px", "", `XXXX ` + back + oof + `Z</>`, "40x20 |0:@0XXXX |10:@-6Z"},
+		{"40px", "", `XXXX ` + back + ` Z</>`, "40x20 |0:@0XXXX |10:@-6Z"},
+		{"40px", "", `XXXX ` + back + ` </>Z`, "40x20 |0:@0XXXX |10:@0Z"},
+	})
+}
+
+// TestBidiLevelOfBoundaryNeutrals checks that characters of the bidi class BN,
+// which <wbr> and the controls of an embedding are, take no part in resolving
+// the levels, and get the level of the character after them (resolveExplicitLevels
+// and adjustWSLevels, third_party/icu/source/common/ubidi.cpp:1299-1303 and
+// :2288-2330 @ d3c612f4414600bd06a68db89944df130b5bc248, the ICU of Chrome 159).
+func TestBidiLevelOfBoundaryNeutrals(t *testing.T) {
+	const (
+		wbr   = `<span class=q style="border:solid;border-width:0 4px"><wbr></span>`
+		embed = `<span class=q style="unicode-bidi:embed;direction:%s;border:solid;border-width:0 4px"></span>`
+	)
+	checkLinePositions(t, []linePositionCase{
+		{"800px", "direction:rtl", wbr + `X`, "800x10 |0:@790X [782,0,8,10]"},
+		{"800px", "direction:rtl", wbr + `-`, "800x10 |0:@782- [792,0,8,10]"},
+		{"800px", "direction:rtl", `X` + wbr, "800x10 |0:@790X [782,0,8,10]"},
+		{"800px", "direction:rtl", `X` + wbr + `X`, "800x10 |0:@772X@790X [782,0,8,10]"},
+		{"800px", "direction:rtl", `-` + wbr + `X`, "800x10 |0:@780X- [772,0,8,10]"},
+		{"800px", "direction:rtl", `- ` + wbr + `X`, "800x10 |0:@770X@790- [762,0,8,10]"},
+		{"800px", "direction:rtl", `1` + wbr + `X`, "800x10 |0:@7721@790X [782,0,8,10]"},
+		{"800px", "direction:rtl", `1<wbr>X`, "800x10 |0:@7801X"},
+		{"800px", "direction:rtl", `1,<wbr>1`, "800x10 |0:@7701,1"},
+		{"800px", "direction:rtl", `1&shy;X`, "800x10 |0:@7801X"},
+		{"800px", "", `1` + fmt.Sprintf(embed, "rtl") + `,1`, "800x10 |0:@01@18,1 [10,0,8,10]"},
+		{"800px", "direction:rtl", `1` + fmt.Sprintf(embed, "rtl") + `,1`, "800x10 |0:@7621@780,1 [772,0,8,10]"},
+		{"800px", "direction:rtl", `1<bdo dir=ltr>-</bdo>X`, "800x10 |0:@770X-1"},
 	})
 }
 
