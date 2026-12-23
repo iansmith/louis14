@@ -246,7 +246,7 @@ func segmentationTexts() []string {
 // A run of the segmenter ends where a run of one of its iterators does, and
 // has the properties of the runs it is in. Only mixed vertical text has runs
 // by orientation (RunSegmenter::RunSegmenter,
-// platform/fonts/shaping/run_segmenter.cc:17-32 @
+// platform/fonts/shaping/run_segmenter.cc:17-26 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestRunSegmenterCombinesIterators(t *testing.T) {
 	for _, text := range segmentationTexts() {

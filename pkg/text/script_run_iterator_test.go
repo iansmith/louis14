@@ -611,7 +611,7 @@ func TestIcuScriptDataPairedBrackets(t *testing.T) {
 }
 
 // The order GetScripts gives the scripts of a character
-// (platform/fonts/script_run_iterator.cc:140-239 @
+// (platform/fonts/script_run_iterator.cc:120-217 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestIcuScriptDataOrder(t *testing.T) {
 	for _, tc := range []struct {
@@ -650,7 +650,7 @@ func (*slowScriptData) getSafeToExtendExistingRun(language.Script) runExtensionL
 }
 
 // The fast path of Consume over the characters that cannot end a run
-// (platform/fonts/script_run_iterator.cc:350-428 @
+// (platform/fonts/script_run_iterator.cc:369-417 @
 // feb46ee808abee961e9321277b70b55697d3f8ad) changes no run, in text of
 // characters of every width and in invalid UTF-8.
 func TestScriptRunIteratorFastPath(t *testing.T) {
