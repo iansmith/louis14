@@ -28,9 +28,9 @@ func TestParseDocument(t *testing.T) {
 		{"XML paragraphs and list items", `<html><body><p><div>a</div>b</p><li><li>c</li>d</li></body></html>`, "text/xml",
 			`document(html(body(p(div("a") "b") li(li("c") "d"))))`},
 		{"XML void element names", `<html><body><br>x</br>y<br/>z</body></html>`, "text/xml", `document(html(body(br("x") "y" br "z")))`},
-		{"XML empty script and style", `<html><head><script src="a.js"/><style/></head><body>b</body></html>`, "text/xml", `document(html(head(style) body("b")))`},
+		{"XML empty script and style", `<html xmlns="http://www.w3.org/1999/xhtml"><head><script src="a.js"/><style/></head><body>b</body></html>`, "text/xml", `document(html(head(style) body("b")))`},
 		{"XML CDATA section", `<html><body><p>a<![CDATA[ <b> > &amp; ]]>c</p></body></html>`, "text/xml", `document(html(body(p("a" "<b> > &amp;" "c"))))`},
-		{"XML end tags in literal text", `<html><head><style>/*<![CDATA[*/ </style> /*]]>*/ <!-- </style> --></style></head><body>b</body></html>`, "text/xml",
+		{"XML end tags in literal text", `<html xmlns="http://www.w3.org/1999/xhtml"><head><style>/*<![CDATA[*/ </style> /*]]>*/ <!-- </style> --></style></head><body>b</body></html>`, "text/xml",
 			`document(html(head(style("/**/ </style> /**/")) body("b")))`},
 		{"XML nested body", "<html><body><div><body>a</body>b</div></body>c</html>\n", "text/xml",
 			`document(html(body(div(body("a") "b")) "c"))`},
@@ -67,7 +67,7 @@ func TestParseDocumentXMLStyle(t *testing.T) {
 		{`/*<![CDATA[*/ p {} /*]]>*/`, "text/xml", `/**/ p {} /**/`},
 		{`<!-- p {} -->`, "text/html", `<!-- p {} -->`},
 	} {
-		doc, err := ParseDocument(`<html><head><style id="s">`+tc.src+`</style></head><body></body></html>`, tc.mimeType, nil, nil)
+		doc, err := ParseDocument(`<html xmlns="http://www.w3.org/1999/xhtml"><head><style id="s">`+tc.src+`</style></head><body></body></html>`, tc.mimeType, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

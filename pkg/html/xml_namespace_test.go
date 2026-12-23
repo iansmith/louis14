@@ -106,6 +106,7 @@ func TestXMLScriptAndStyleByNamespace(t *testing.T) {
 <link xmlns="urn:x" rel="stylesheet" href="a.css"/>
 <h:script>prefixed()</h:script>
 <script xmlns="urn:x">foreign()</script>
+<script xmlns="">unnamespaced()</script>
 <svg xmlns="http://www.w3.org/2000/svg"><script>svg()</script><style>rect { fill: red }</style></svg>
 </head>
 <body/>

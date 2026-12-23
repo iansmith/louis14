@@ -276,25 +276,31 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	// createElementNS(namespaceURI, qualifiedName): the element takes the
 	// namespace (Document::createElementNS, core/dom/document.cc @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a script-built SVG
-	// element is styled as a parsed one is. Its local name is the qualified
-	// name after any prefix; element identity in the renderer is by
-	// lowercase tag name (matching the tokenizer).
+	// element is styled as a parsed one is. A qualified name "p:l" gives the
+	// prefix p and local name l, a prefix needing a namespace
+	// (Document::CreateQualifiedName, same file). Names are lowercased,
+	// element identity in the renderer being by lowercase tag name
+	// (matching the tokenizer).
 	docObj.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) < 2 {
 			panic(vm.NewTypeError("Failed to execute 'createElementNS' on 'Document': 2 arguments required"))
 		}
-		qname := call.Arguments[1].String()
-		if i := strings.IndexByte(qname, ':'); i >= 0 {
-			qname = qname[i+1:]
+		ns := nullableString(call.Arguments[0])
+		qname := strings.ToLower(call.Arguments[1].String())
+		prefix, local := html.SplitQualifiedName(qname)
+		if prefix != "" && ns == "" {
+			ctx.throwNamedError("NamespaceError", "Failed to execute 'createElementNS' on 'Document': The namespace URI provided ('') is not valid for the qualified name provided ('"+qname+"').")
 		}
-		ns := call.Arguments[0]
-		if ns.String() == html.XHTMLNamespaceURI {
-			return newElement(qname)
+		if ns == html.XHTMLNamespaceURI {
+			element := newElement(local)
+			if prefix != "" {
+				ctx.unwrapNode(element).SetPrefix(prefix)
+			}
+			return element
 		}
-		el := newElementNode(strings.ToLower(qname))
-		if !goja.IsNull(ns) && !goja.IsUndefined(ns) {
-			el.SetNamespaceURI(ns.String())
-		}
+		el := newElementNode(local)
+		el.SetNamespaceURI(ns)
+		el.SetPrefix(prefix)
 		return nodeProxy(el)
 	})
 	docObj.Set("createTextNode", func(call goja.FunctionCall) goja.Value {
@@ -357,10 +363,10 @@ func registerNamedElements(ctx *domContext, root *html.Node) {
 	walk(root)
 }
 
-// getElementsByTagName collects all element nodes with the given tag name.
+// getElementsByTagName collects all element nodes with the given qualified name.
 func getElementsByTagName(node *html.Node, tag string) []*html.Node {
 	var result []*html.Node
-	if node.Type == html.ElementNode && node.TagName == tag {
+	if node.Type == html.ElementNode && node.QualifiedName() == tag {
 		result = append(result, node)
 	}
 	for _, child := range node.Children {
@@ -555,7 +561,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		case html.DocumentFragmentNode, html.ShadowRootNode:
 			return vm.ToValue("#document-fragment")
 		}
-		return vm.ToValue(strings.ToUpper(e.node.TagName))
+		return vm.ToValue(strings.ToUpper(e.node.QualifiedName()))
 	case "nodeValue":
 		if e.node.Type == html.TextNode {
 			return vm.ToValue(e.node.Text)
@@ -565,7 +571,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.node.Type != html.ElementNode {
 			return goja.Undefined()
 		}
-		return vm.ToValue(strings.ToUpper(e.node.TagName))
+		return vm.ToValue(strings.ToUpper(e.node.QualifiedName()))
 	case "id":
 		id, _ := e.node.GetAttribute("id")
 		return vm.ToValue(id)

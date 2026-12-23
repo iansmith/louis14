@@ -118,11 +118,21 @@ type Node struct {
 	// namespaceURI is the element's namespace, read through NamespaceURI().
 	// Unset means the XHTML namespace: the HTML parser's InsertHTMLElement
 	// path, JS createElement and the synthetic html/head/body all create
-	// HTML elements, so only the foreign-content path (<svg>, <math> and
-	// their descendants) and JS createElementNS (SetNamespaceURI) set it. Mirrors Blink Element::tag_name_'s
-	// namespace (Element::namespaceURI, core/dom/element.h:701 @
-	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+	// HTML elements, so only the HTML parser's foreign-content path (<svg>,
+	// <math> and their descendants), the XML parser and JS createElementNS
+	// (SetNamespaceURI) set it, the null namespace as nullNamespace. Mirrors
+	// Blink Element::tag_name_'s namespace (Element::namespaceURI,
+	// core/dom/element.h:701 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 	namespaceURI string
+
+	// prefix is the element's namespace prefix, "" when it has none; TagName
+	// is the local name. Mirrors Blink Element::tag_name_'s prefix.
+	prefix string
+
+	// xmlnsDeclarations is true on an element the XML parser made, whose
+	// xmlns and xmlns:* attributes are namespace declarations. An HTML
+	// element's are attributes in no namespace.
+	xmlnsDeclarations bool
 
 	// ElementAnimations is the element's running CSS animations, maintained
 	// by style resolution in pkg/css; nil when the element has none. Mirrors
@@ -209,25 +219,64 @@ const (
 	MathMLNamespaceURI = "http://www.w3.org/1998/Math/MathML"
 )
 
-// SetNamespaceURI sets the namespace an element is created in, as
-// Document::createElementNS builds the element's QualifiedName from its
+// nullNamespace is what Node.namespaceURI holds for the null namespace,
+// which unset, meaning XHTML, cannot stand for. No namespace name holds NUL.
+const nullNamespace = "\x00"
+
+// SetNamespaceURI sets the namespace an element is created in, "" for none,
+// as Document::createElementNS builds the element's QualifiedName from its
 // namespace argument (core/dom/document.cc @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (n *Node) SetNamespaceURI(ns string) {
-	if ns == XHTMLNamespaceURI {
+	switch ns {
+	case XHTMLNamespaceURI:
 		ns = ""
+	case "":
+		ns = nullNamespace
 	}
 	n.namespaceURI = ns
 }
 
 // NamespaceURI returns the element's namespace URI; XHTMLNamespaceURI when
-// none was set. Mirrors Blink Element::namespaceURI (core/dom/element.h:701
-// @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
+// none was set and "" for the null namespace. Mirrors Blink
+// Element::namespaceURI (core/dom/element.h:701 @
+// d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func (n *Node) NamespaceURI() string {
-	if n.namespaceURI == "" {
+	switch n.namespaceURI {
+	case "":
 		return XHTMLNamespaceURI
+	case nullNamespace:
+		return ""
 	}
 	return n.namespaceURI
+}
+
+// SetPrefix sets the namespace prefix of an element being created.
+func (n *Node) SetPrefix(prefix string) {
+	n.prefix = prefix
+}
+
+// QualifiedName is the element's local name after its prefix and a colon,
+// if it has one (QualifiedName::ToString; what Element::tagName builds on).
+func (n *Node) QualifiedName() string {
+	return joinQualifiedName(n.prefix, n.TagName)
+}
+
+func joinQualifiedName(prefix, local string) string {
+	if prefix == "" {
+		return local
+	}
+	return prefix + ":" + local
+}
+
+// SplitQualifiedName splits "p:l" into the prefix p and the local name l. A
+// name with no colon, or with nothing on one side of it, has no prefix.
+func SplitQualifiedName(name string) (prefix, local string) {
+	prefix, local, ok := strings.Cut(name, ":")
+	if !ok || prefix == "" || local == "" {
+		return "", name
+	}
+	return prefix, local
 }
 
 // ScrollOffset is a scroll offset in CSSOM View coordinates: how far the
@@ -960,12 +1009,14 @@ func (n *Node) CloneNode(deep bool) *Node {
 		return nil
 	}
 	clone := &Node{
-		Type:         n.Type,
-		TagName:      n.TagName,
-		Text:         n.Text,
-		RawText:      n.RawText,
-		namespaceURI: n.namespaceURI,
-		LinkStyle:    n.LinkStyle,
+		Type:              n.Type,
+		TagName:           n.TagName,
+		Text:              n.Text,
+		RawText:           n.RawText,
+		namespaceURI:      n.namespaceURI,
+		prefix:            n.prefix,
+		xmlnsDeclarations: n.xmlnsDeclarations,
+		LinkStyle:         n.LinkStyle,
 	}
 	if n.Attributes != nil {
 		clone.Attributes = make(map[string]string, len(n.Attributes))
@@ -1077,8 +1128,12 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		return
 	}
 
+	// MarkupFormatter::AppendStartTagOpen writes the prefix and local name
+	// (core/editing/serializers/markup_formatter.cc:347-356 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	name := n.QualifiedName()
 	sb.WriteByte('<')
-	sb.WriteString(n.TagName)
+	sb.WriteString(name)
 
 	for _, k := range sortedAttributeNames(n) {
 		sb.WriteByte(' ')
@@ -1088,7 +1143,8 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		sb.WriteByte('"')
 	}
 
-	if isVoidElement(n.TagName) {
+	// Only an HTML element can have no end tag (ElementCannotHaveEndTag).
+	if n.NamespaceURI() == XHTMLNamespaceURI && isVoidElement(n.TagName) {
 		sb.WriteString(">")
 		return
 	}
@@ -1098,7 +1154,7 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		serializeNode(sb, child)
 	}
 	sb.WriteString("</")
-	sb.WriteString(n.TagName)
+	sb.WriteString(name)
 	sb.WriteByte('>')
 }
 

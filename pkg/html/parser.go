@@ -78,10 +78,21 @@ func (p *Parser) Parse() (*Document, error) {
 
 		switch token.Type {
 		case TokenStartTag:
+			// The element the start tag makes.
+			node := &Node{
+				Type:       ElementNode,
+				TagName:    token.TagName,
+				Attributes: token.Attributes,
+				Children:   make([]*Node, 0),
+			}
+			if p.isXML {
+				p.startElementNs(node)
+			}
+
 			// Special handling for <script> tags in normal mode: extract
 			// raw content. In fragment mode, treat them as DOM nodes.
 			if !p.fragmentMode {
-				if token.TagName == "script" {
+				if p.isElementNamed(node, "script", true) {
 					content := p.readRawText(token)
 					// HTML §4.12.1: only `type=""`, `type="text/javascript"`,
 					// or a JavaScript MIME-type subset cause the script to
@@ -131,12 +142,6 @@ func (p *Parser) Parse() (*Document, error) {
 					// Non-JS `<script>`, or one that does not run — preserve as a DOM element with
 					// its content as a text-node child so the JS engine can
 					// read `.textContent`.
-					node := &Node{
-						Type:       ElementNode,
-						TagName:    "script",
-						Attributes: token.Attributes,
-						Children:   make([]*Node, 0),
-					}
 					if content != "" {
 						node.Children = append(node.Children, &Node{
 							Type:    TextNode,
@@ -171,14 +176,6 @@ func (p *Parser) Parse() (*Document, error) {
 			// before them (Blink HTMLTreeBuilder).
 			p.processStartTagForRuby(token.TagName)
 
-			// Create new element node
-			node := &Node{
-				Type:       ElementNode,
-				TagName:    token.TagName,
-				Attributes: token.Attributes,
-				Children:   make([]*Node, 0),
-			}
-
 			// The element's parent: the current node, once html, head and
 			// body are in place for it. nil for a start tag that makes no
 			// element (a repeated html, head or body).
@@ -209,7 +206,7 @@ func (p *Parser) Parse() (*Document, error) {
 				continue
 			}
 
-			if token.TagName == "style" {
+			if p.isElementNamed(node, "style", true) {
 				// <style> is a raw-text element (HTML §13.2.6.4.4 "in
 				// head": generic raw text element parsing algorithm): its
 				// content is one Text child, never tokenized as markup,
@@ -236,7 +233,7 @@ func (p *Parser) Parse() (*Document, error) {
 			// (HTMLMetaElement::ProcessContent,
 			// core/html/html_meta_element.cc:673-675 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if token.TagName == "meta" && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
+			if p.isElementNamed(node, "meta", false) && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
 				if name, ok := token.Attributes["name"]; ok && strings.EqualFold(name, "viewport") {
 					if content, ok := token.Attributes["content"]; ok {
 						p.doc.ViewportWidth = parseViewportWidth(content)
@@ -245,7 +242,7 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 
 			// Handle <link rel="stylesheet">.
-			if token.TagName == "link" {
+			if p.isElementNamed(node, "link", false) {
 				if rel, ok := token.Attributes["rel"]; ok {
 					if strings.Contains(rel, "stylesheet") {
 						if href, ok := token.Attributes["href"]; ok {
@@ -684,7 +681,7 @@ func (p *Parser) closeTag(tagName string) {
 	// An XML end tag closes the element it matches, whichever that is.
 	if p.isXML {
 		for i := len(p.stack) - 1; i >= 1; i-- {
-			if p.stack[i].TagName == tagName {
+			if p.stack[i].QualifiedName() == tagName {
 				p.popUntilPopped(i)
 				return
 			}
@@ -1401,8 +1398,9 @@ func stripCDATA(s string) string {
 	return s
 }
 
-// insertElement appends the element node to parent, giving it the namespace
-// namespaceForInsertedElement picks. Both start-tag insertion paths (the
+// insertElement appends the element node to parent, giving an HTML
+// document's element the namespace namespaceForInsertedElement picks (an
+// XML one is already named, see startElementNs). Both start-tag insertion paths (the
 // data-block <script> and the generic element path) use it, as Blink routes
 // each start-tag element through HTMLConstructionSite::InsertHTMLElement or
 // InsertForeignElement (core/html/parser/html_construction_site.cc:1059,
@@ -1410,8 +1408,8 @@ func stripCDATA(s string) string {
 // html/head/body nodes (insertImpliedElement) bypass it and keep the unset
 // (XHTML) namespace.
 func (p *Parser) insertElement(node, parent *Node) {
-	if ns := namespaceForInsertedElement(node.TagName, parent); ns != XHTMLNamespaceURI {
-		node.namespaceURI = ns
+	if !p.isXML {
+		node.SetNamespaceURI(namespaceForInsertedElement(node.TagName, parent))
 	}
 	p.insertionTarget(parent).AddChild(node)
 }
