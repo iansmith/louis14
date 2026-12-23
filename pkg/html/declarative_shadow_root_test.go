@@ -5,9 +5,9 @@ import (
 	"testing"
 )
 
-// treeText writes the tree under n: elements as tag#id(children), a shadow
-// root as [children] and a template's contents as {children} before the
-// children, text trimmed.
+// treeText writes the tree under n: elements as tag#id(children), "s:" before
+// an SVG element's tag, a shadow root as [children] and a template's contents
+// as {children} before the children, text trimmed.
 func treeText(n *Node) string {
 	var parts []string
 	if root := n.GetShadowRoot(); root != nil {
@@ -20,6 +20,9 @@ func treeText(n *Node) string {
 		parts = append(parts, s)
 	}
 	name := n.TagName
+	if n.IsSVGElement() {
+		name = "s:" + name
+	}
 	if id := n.Attributes["id"]; id != "" {
 		name += "#" + id
 	}

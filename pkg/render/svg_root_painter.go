@@ -124,7 +124,7 @@ func isInlineSVGLayer(layer *PaintLayer) bool {
 	if layer == nil || layer.Box == nil || layer.Box.Node == nil {
 		return false
 	}
-	if layer.Box.Node.TagName != "svg" {
+	if !layer.Box.Node.HasSVGTagName("svg") {
 		return false
 	}
 	if layer.Box.LayoutNode == nil {
@@ -139,7 +139,8 @@ func isInlineSVGLayer(layer *PaintLayer) bool {
 // <feImage>, …). The <svg> root itself returns false — it is an HTML
 // replaced element and participates in normal CSS layer dispatch.
 //
-// Walks Box.Parent → Box.Parent.Parent → … looking for a `<svg>` ancestor.
+// Walks Box.Parent → Box.Parent.Parent → … looking for an SVG `<svg>`
+// ancestor; one of another namespace is an ordinary element.
 // Cheap (SVG nesting is typically shallow) and avoids reaching into the
 // layout tree's SVGRoot model. Used by paint_layer.go to suppress
 // CSS-layer-side filter / mask / mix-blend dispatch on SVG content,
@@ -155,11 +156,11 @@ func isSVGContentBox(box *layout.Box) bool {
 	// The <svg> root itself is not "SVG content" — its paint dispatch
 	// uses the standard CSS-replaced-element path until paintSelfForeground
 	// hands off to paintSVGRoot.
-	if box.Node.TagName == "svg" {
+	if box.Node.HasSVGTagName("svg") {
 		return false
 	}
 	for p := box.Parent; p != nil; p = p.Parent {
-		if p.Node != nil && p.Node.TagName == "svg" {
+		if p.Node != nil && p.Node.HasSVGTagName("svg") {
 			return true
 		}
 	}

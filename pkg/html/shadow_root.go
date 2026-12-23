@@ -278,22 +278,22 @@ func IsValidShadowHostName(localName string) bool {
 }
 
 // CanAttachShadowRoot mirrors Element::CanAttachShadowRoot (core/dom/
-// element.cc:7505-7518 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The
-// namespace is not checked for a valid shadow host name: Blink's
-// ShadowRootNamespaceCheck is off at that SHA. Blink's IsCustomElement() is
+// element.cc:7505-7518 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A valid
+// shadow host name is matched by local name, whatever the namespace: Blink's
+// ShadowRootNamespaceCheck is off at that SHA and at
+// feb46ee808abee961e9321277b70b55697d3f8ad. Blink's IsCustomElement() is
 // true for an element created with a valid custom element name in the HTML
 // namespace, whatever is defined (CustomElement::ShouldCreateCustomElement,
-// core/html/custom/custom_element.cc:91-94 @ the same SHA), which is all
-// louis14 can tell without a custom element registry. An element made by
-// createElementNS(null, ...) counts as HTML here, because html.Node stores
-// the null namespace as it stores XHTML (Node.namespaceURI); Blink refuses
-// it. A node that is not an element cannot host a shadow root.
+// core/html/custom/custom_element.cc:91-94 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is all louis14 can tell
+// without a custom element registry. A node that is not an element cannot
+// host a shadow root.
 func (n *Node) CanAttachShadowRoot() bool {
 	if n.Type != ElementNode {
 		return false
 	}
 	isCustomElement := n.namespaceURI == "" && CustomElementIsValidName(n.TagName)
-	return isCustomElement || IsValidShadowHostName(n.TagName)
+	return isCustomElement || IsValidShadowHostName(n.LocalName())
 }
 
 // ErrorMessageForAttachShadow validates attaching a shadow root of the given

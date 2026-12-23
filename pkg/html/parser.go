@@ -2,7 +2,6 @@ package html
 
 import (
 	"fmt"
-	gohtml "html"
 	"louis14/pkg/network/mime"
 	"net/url"
 	"slices"
@@ -29,6 +28,7 @@ type Parser struct {
 	cssFetcher       CSSFetcher    // Optional fetcher for external stylesheets
 	scriptFetcher    ScriptFetcher // Optional fetcher for external <script src> content
 	fragmentMode     bool          // When true, <script> becomes a DOM node
+	fragmentContext  *Node         // The element a fragment goes into, if known
 	commentSeenInPre bool          // True when a comment has been seen inside a <pre> element
 	// isXML is true for a document built as Blink's XMLDocumentParser builds
 	// one: its elements are exactly the parsed ones, each where it is
@@ -47,6 +47,22 @@ type Parser struct {
 	// core/html/html_template_element.cc:112-115 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	overrideInsertionTargets map[*Node]*Node
+
+	// xmlFragment is set for a fragment of an XML document, where a start
+	// tag's xmlns attribute gives its namespace.
+	xmlFragment bool
+	// htmlStartTagsBreakOut is set for a fragment the HTML tree builder
+	// parses in a context outside the XHTML namespace, where an HTML start
+	// tag leaves the foreign content (see isForeignContentBreakoutStartTag).
+	// A fragment in an HTML context does not model that for the foreign
+	// elements it opens itself, as a whole document does not (LOU-437
+	// decision L7).
+	htmlStartTagsBreakOut bool
+	// startTagIsHTML is set while such a fragment's start tag is an HTML one:
+	// a breakout tag, or a tag that arrives while another element is open.
+	// The adjusted current node is the one the tag arrives at, so it stays
+	// HTML when its implied end tags close that element.
+	startTagIsHTML bool
 }
 
 func NewParser(html string) *Parser {
@@ -60,7 +76,7 @@ func NewParser(html string) *Parser {
 
 // setXML makes the parser one of XML or of HTML.
 func (p *Parser) setXML(isXML bool) {
-	p.isXML, p.tokenizer.xml = isXML, isXML
+	p.isXML, p.tokenizer.xml, p.doc.IsXML = isXML, isXML, isXML
 }
 
 func (p *Parser) Parse() (*Document, error) {
@@ -78,10 +94,21 @@ func (p *Parser) Parse() (*Document, error) {
 
 		switch token.Type {
 		case TokenStartTag:
+			// The element the start tag makes.
+			node := &Node{
+				Type:       ElementNode,
+				TagName:    token.TagName,
+				Attributes: token.Attributes,
+				Children:   make([]*Node, 0),
+			}
+			if p.isXML {
+				p.startElementNs(node)
+			}
+
 			// Special handling for <script> tags in normal mode: extract
 			// raw content. In fragment mode, treat them as DOM nodes.
 			if !p.fragmentMode {
-				if token.TagName == "script" {
+				if p.isElementNamed(node, "script", true) {
 					content := p.readRawText(token)
 					// HTML §4.12.1: only `type=""`, `type="text/javascript"`,
 					// or a JavaScript MIME-type subset cause the script to
@@ -131,12 +158,6 @@ func (p *Parser) Parse() (*Document, error) {
 					// Non-JS `<script>`, or one that does not run — preserve as a DOM element with
 					// its content as a text-node child so the JS engine can
 					// read `.textContent`.
-					node := &Node{
-						Type:       ElementNode,
-						TagName:    "script",
-						Attributes: token.Attributes,
-						Children:   make([]*Node, 0),
-					}
 					if content != "" {
 						node.Children = append(node.Children, &Node{
 							Type:    TextNode,
@@ -150,6 +171,14 @@ func (p *Parser) Parse() (*Document, error) {
 					}
 					continue
 				}
+			}
+
+			// An HTML start tag in a fragment's foreign content pops out of it
+			// before the HTML rules take it.
+			breakout := p.htmlStartTagsBreakOut && isForeignContentBreakoutStartTag(node)
+			p.startTagIsHTML = breakout || p.htmlStartTagsBreakOut && p.currentParent() != p.doc.Root
+			if breakout {
+				p.popUntil(isForeignContentScopeMarker)
 			}
 
 			// Auto-close <p> when a block-level element is encountered inside it
@@ -170,14 +199,6 @@ func (p *Parser) Parse() (*Document, error) {
 			// Ruby: <rb>/<rtc>/<rt>/<rp> close the open ruby elements
 			// before them (Blink HTMLTreeBuilder).
 			p.processStartTagForRuby(token.TagName)
-
-			// Create new element node
-			node := &Node{
-				Type:       ElementNode,
-				TagName:    token.TagName,
-				Attributes: token.Attributes,
-				Children:   make([]*Node, 0),
-			}
 
 			// The element's parent: the current node, once html, head and
 			// body are in place for it. nil for a start tag that makes no
@@ -203,13 +224,13 @@ func (p *Parser) Parse() (*Document, error) {
 				// character references; raw text does not.
 				content := p.tokenizer.ReadRawUntil(token.TagName)
 				if token.TagName == "title" {
-					content = gohtml.UnescapeString(content)
+					content = p.tokenizer.decodeReferences(content)
 				}
 				node.AppendTextWithRaw(content, content)
 				continue
 			}
 
-			if token.TagName == "style" {
+			if p.isElementNamed(node, "style", true) {
 				// <style> is a raw-text element (HTML §13.2.6.4.4 "in
 				// head": generic raw text element parsing algorithm): its
 				// content is one Text child, never tokenized as markup,
@@ -236,7 +257,7 @@ func (p *Parser) Parse() (*Document, error) {
 			// (HTMLMetaElement::ProcessContent,
 			// core/html/html_meta_element.cc:673-675 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-			if token.TagName == "meta" && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
+			if p.isElementNamed(node, "meta", false) && !slices.ContainsFunc(p.stack, (*Node).IsHTMLTemplateElement) {
 				if name, ok := token.Attributes["name"]; ok && strings.EqualFold(name, "viewport") {
 					if content, ok := token.Attributes["content"]; ok {
 						p.doc.ViewportWidth = parseViewportWidth(content)
@@ -245,7 +266,7 @@ func (p *Parser) Parse() (*Document, error) {
 			}
 
 			// Handle <link rel="stylesheet">.
-			if token.TagName == "link" {
+			if p.isElementNamed(node, "link", false) {
 				if rel, ok := token.Attributes["rel"]; ok {
 					if strings.Contains(rel, "stylesheet") {
 						if href, ok := token.Attributes["href"]; ok {
@@ -356,8 +377,9 @@ func (p *Parser) Parse() (*Document, error) {
 // :1949-2005 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), where html, head
 // and body tags make no element (InsertHTMLHtmlStartTagInBody,
 // html_construction_site.cc:624-632; the body and head cases of
-// ProcessStartTagForInBody, :795-805, :1177-1185). ParseFragment is given
-// no context element: every fragment is parsed as "in body".
+// ProcessStartTagForInBody, :795-805, :1177-1185). louis14 parses every
+// fragment as "in body": a context element decides only the namespace of its
+// elements (insertElement).
 func (p *Parser) parentForStartTag(node *Node) *Node {
 	switch {
 	case p.isXML:
@@ -684,12 +706,24 @@ func (p *Parser) closeTag(tagName string) {
 	// An XML end tag closes the element it matches, whichever that is.
 	if p.isXML {
 		for i := len(p.stack) - 1; i >= 1; i-- {
-			if p.stack[i].TagName == tagName {
+			if p.stack[i].QualifiedName() == tagName {
 				p.popUntilPopped(i)
 				return
 			}
 		}
 		return
+	}
+	// In foreign content an end tag closes the nearest element of its local
+	// name, up to the first HTML element, from where the HTML rules take it
+	// (HTMLTreeBuilder::ProcessTokenInForeignContent, html_tree_builder.cc:
+	// 3025 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :3136 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). The </br> and </p> that
+	// break out of foreign content are not modelled.
+	for i := len(p.stack) - 1; i >= 1 && p.stack[i].NamespaceURI() != XHTMLNamespaceURI; i-- {
+		if p.stack[i].LocalName() == tagName {
+			p.popUntilPopped(i)
+			return
+		}
 	}
 	// Per HTML5 §12.2.6: </html> and </body> end tags should not actually
 	// remove the element from the stack in most contexts. Ignoring them
@@ -1293,9 +1327,44 @@ func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFe
 // HTML fragments"): its nodes are the direct children of the parse root,
 // leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
+	return ParseFragmentInContext(htmlContent, nil, false)
+}
+
+// ParseFragmentInContext is ParseFragment for the fragment that goes into
+// context, as innerHTML's does: a start tag not inside another element of
+// the fragment takes its namespace from context
+// (HTMLTreeBuilder::AdjustedCurrentStackItem,
+// core/html/parser/html_tree_builder.cc:1295 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A shadow root's context is its
+// host (ParseHTMLFragment, core/html/parser/fragment_parser.cc:213 @
+// a9f50e52, :242 @ feb46ee8). xmlDocument says context is in an XML
+// document, where no start tag breaks out of foreign content and the
+// namespace is the default one in scope: an xmlns attribute's in the
+// fragment, or else context's (xmlFragmentContext).
+//
+// Blink parses such a fragment with the XML parser
+// (XMLDocumentParser::ParseDocumentFragment,
+// core/xml/parser/xml_document_parser.cc:541 @ a9f50e52, :562 @ feb46ee8).
+// louis14 has no XML fragment parser and keeps the HTML tree builder's
+// integration points: in a <foreignObject>, <desc>, <title> or MathML text
+// element it makes HTML elements, where Blink's stay in the default
+// namespace. Nor does it read a prefix written in the fragment, and an <svg>
+// or <math> there without an xmlns takes that namespace by its name.
+func ParseFragmentInContext(htmlContent string, context *Node, xmlDocument bool) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.setXML(false) // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
+	parser.xmlFragment = xmlDocument
+	if context != nil && context.Type == ShadowRootNode {
+		context = context.ParentOrShadowHostNode()
+	}
+	if xmlDocument {
+		context = xmlFragmentContext(context)
+	}
+	parser.fragmentContext = context
+	parser.htmlStartTagsBreakOut = !xmlDocument && context != nil &&
+		context.NamespaceURI() != XHTMLNamespaceURI
 	doc, err := parser.Parse()
 	if err != nil {
 		return nil, err
@@ -1309,6 +1378,34 @@ func ParseFragment(htmlContent string) ([]*Node, error) {
 	}
 	doc.Root.Children = nil
 	return children, nil
+}
+
+// xmlFragmentContext returns the element whose namespace is the default one
+// in scope at context, in an XML document: the nearest of context and its
+// ancestors to set it, by its own name, written without a prefix, or else by
+// an xmlns attribute; an element in no namespace when none does. Mirrors
+// XMLDocumentParser's fragment constructor
+// (core/xml/parser/xml_document_parser.cc:896-943 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :918-965 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func xmlFragmentContext(context *Node) *Node {
+	for e := context.asElement(); e != nil; e = e.Parent.asElement() {
+		if e.prefix == "" && e.NamespaceURI() != "" {
+			return e
+		}
+		if uri, ok := e.Attributes[xmlnsAttribute]; ok {
+			return elementInNamespace(uri)
+		}
+	}
+	return elementInNamespace("")
+}
+
+// elementInNamespace returns a nameless element that stands for the
+// namespace ns as a fragment's context.
+func elementInNamespace(ns string) *Node {
+	n := &Node{Type: ElementNode}
+	n.SetNamespaceURI(ns)
+	return n
 }
 
 // parseViewportWidth extracts the width value from a viewport meta content string.
@@ -1354,26 +1451,26 @@ func (p *Parser) readRawText(token Token) string {
 	if token.SelfClosing {
 		return ""
 	}
-	return xmlCharacterData(p.tokenizer.ReadRawUntil(token.TagName))
+	return p.tokenizer.xmlCharacterData(p.tokenizer.ReadRawUntil(token.TagName))
 }
 
 // xmlCharacterData returns the character data of the XML content s, which
 // holds no elements: comments are dropped, CDATA sections are literal text
 // (XML 1.0 §2.4, §2.5, §2.7) and references are decoded everywhere else. A
 // comment or CDATA section that is not closed takes the rest of s.
-func xmlCharacterData(s string) string {
+func (t *Tokenizer) xmlCharacterData(s string) string {
 	var b strings.Builder
 	for {
 		i, j := strings.Index(s, xmlCommentStart), strings.Index(s, xmlCDATAStart)
 		switch {
 		case i < 0 && j < 0:
-			b.WriteString(gohtml.UnescapeString(s))
+			b.WriteString(t.decodeReferences(s))
 			return b.String()
 		case j < 0 || (i >= 0 && i < j):
-			b.WriteString(gohtml.UnescapeString(s[:i]))
+			b.WriteString(t.decodeReferences(s[:i]))
 			_, s, _ = strings.Cut(s[i+len(xmlCommentStart):], xmlCommentEnd)
 		default:
-			b.WriteString(gohtml.UnescapeString(s[:j]))
+			b.WriteString(t.decodeReferences(s[:j]))
 			var literal string
 			literal, s, _ = strings.Cut(s[j+len(xmlCDATAStart):], xmlCDATAEnd)
 			b.WriteString(literal)
@@ -1401,8 +1498,9 @@ func stripCDATA(s string) string {
 	return s
 }
 
-// insertElement appends the element node to parent, giving it the namespace
-// namespaceForInsertedElement picks. Both start-tag insertion paths (the
+// insertElement appends the element node to parent, giving an HTML
+// document's element the namespace namespaceForInsertedElement picks (an
+// XML one is already named, see startElementNs). Both start-tag insertion paths (the
 // data-block <script> and the generic element path) use it, as Blink routes
 // each start-tag element through HTMLConstructionSite::InsertHTMLElement or
 // InsertForeignElement (core/html/parser/html_construction_site.cc:1059,
@@ -1410,8 +1508,19 @@ func stripCDATA(s string) string {
 // html/head/body nodes (insertImpliedElement) bypass it and keep the unset
 // (XHTML) namespace.
 func (p *Parser) insertElement(node, parent *Node) {
-	if ns := namespaceForInsertedElement(node.TagName, parent); ns != XHTMLNamespaceURI {
-		node.namespaceURI = ns
+	if !p.isXML {
+		// The adjusted current node: a fragment's context element stands in
+		// for the parse root, except for an HTML start tag in its foreign
+		// content.
+		current := parent
+		if p.fragmentContext != nil && parent == p.doc.Root && !p.startTagIsHTML {
+			current = p.fragmentContext
+		}
+		namespace := namespaceForInsertedElement(node.TagName, current)
+		if uri, ok := node.Attributes[xmlnsAttribute]; ok && p.xmlFragment {
+			namespace = uri
+		}
+		node.SetNamespaceURI(namespace)
 	}
 	p.insertionTarget(parent).AddChild(node)
 }
@@ -1479,9 +1588,9 @@ func (p *Parser) attachDeclarativeShadowRoot(node, parent *Node) bool {
 // HTML (HTMLConstructionSite::InsertHTMLElement,
 // html_construction_site.cc:1059).
 //
-// Not modelled (LOU-437 decision L7): the "breakout" that pops foreign
-// content for HTML start tags such as <div> or <p> directly inside <svg>,
-// and fragment (innerHTML) parsing context. Tag names arrive lowercased
+// The "breakout" that pops foreign content for HTML start tags such as <div>
+// or <p> is modelled only for a fragment in a foreign context (see
+// htmlStartTagsBreakOut; LOU-437 decision L7). Tag names arrive lowercased
 // from the tokenizer, so SVG's foreignObject is "foreignobject".
 func namespaceForInsertedElement(tag string, parent *Node) string {
 	if parent != nil && parent.Type == ElementNode && parent.NamespaceURI() != XHTMLNamespaceURI &&
@@ -1495,6 +1604,40 @@ func namespaceForInsertedElement(tag string, parent *Node) string {
 		return SVGNamespaceURI
 	}
 	return XHTMLNamespaceURI
+}
+
+// isForeignContentBreakoutStartTag reports whether node, named and
+// attributed as its start tag wrote it, is one of the HTML elements that leave
+// foreign content: HTMLTreeBuilder::IsForeignContentBreakoutStartTag
+// (core/html/parser/html_tree_builder.h:83-139 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), the first start-tag cases of
+// ProcessTokenInForeignContent (html_tree_builder.cc:3049-3098 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func isForeignContentBreakoutStartTag(node *Node) bool {
+	switch node.TagName {
+	case "b", "big", "blockquote", "body", "br", "center", "code", "dd", "div",
+		"dl", "dt", "em", "embed", "h1", "h2", "h3", "h4", "h5", "h6", "head",
+		"hr", "i", "img", "li", "listing", "menu", "meta", "nobr", "ol", "p",
+		"pre", "ruby", "s", "small", "span", "strong", "strike", "sub", "sup",
+		"table", "tt", "u", "ul", "var":
+		return true
+	case "font":
+		for _, name := range []string{"color", "face", "size"} {
+			if _, ok := node.Attributes[name]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// isForeignContentScopeMarker reports whether a breakout stops at n: the
+// HTMLElementStack::PopUntilForeignContentScopeMarker test
+// (IsForeignContentScopeMarker, core/html/parser/html_element_stack.cc:138 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :139 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isForeignContentScopeMarker(n *Node) bool {
+	return n.NamespaceURI() == XHTMLNamespaceURI || isHTMLIntegrationPoint(n) || isMathMLTextIntegrationPoint(n)
 }
 
 // shouldProcessTokenInForeignContent reports whether a start tag under the

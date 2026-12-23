@@ -280,8 +280,17 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 		return
 	}
 
-	// Parse as fragment
-	children, err := html.ParseFragment(htmlStr)
+	// Parse as fragment, in this element's context, by the XML or HTML rules
+	// of its node document, not the running script's
+	// (ParseHTMLFragmentInternal, core/html/parser/fragment_parser.cc:72-81 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :68-76 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	document := e.node.GetDocument()
+	if document == nil {
+		// A constructor made the node, in the script's document.
+		document = e.ctx.doc
+	}
+	children, err := html.ParseFragmentInContext(htmlStr, e.node, document.IsXML)
 	if err != nil {
 		return
 	}

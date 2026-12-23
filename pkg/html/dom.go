@@ -9,7 +9,16 @@ import (
 )
 
 type Node struct {
-	Type       NodeType
+	Type NodeType
+	// TagName is the element's type identity, which every check for a
+	// built-in element compares, as Blink's Element::HasTagName compares a
+	// qualified name (core/dom/element.h:689 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :729 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad). For an element of the XHTML,
+	// SVG or MathML namespace it is the local name. For one of any other
+	// namespace, the null one included, it is "{namespace}local", which no
+	// built-in name equals. SetNamespaceURI, the one writer of the namespace,
+	// keeps this form; read the name itself with LocalName.
 	TagName    string
 	Attributes map[string]string
 	Text       string
@@ -118,11 +127,22 @@ type Node struct {
 	// namespaceURI is the element's namespace, read through NamespaceURI().
 	// Unset means the XHTML namespace: the HTML parser's InsertHTMLElement
 	// path, JS createElement and the synthetic html/head/body all create
-	// HTML elements, so only the foreign-content path (<svg>, <math> and
-	// their descendants) and JS createElementNS (SetNamespaceURI) set it. Mirrors Blink Element::tag_name_'s
-	// namespace (Element::namespaceURI, core/dom/element.h:701 @
-	// d4ecdfed88f962439247c2ad36b8fe47805b1520).
+	// HTML elements, so only the HTML parser's foreign-content path (<svg>,
+	// <math> and their descendants), the XML parser and JS createElementNS
+	// (SetNamespaceURI) set it, the null namespace as nullNamespace. Mirrors
+	// Blink Element::tag_name_'s namespace (Element::namespaceURI,
+	// core/dom/element.h:701 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 	namespaceURI string
+
+	// prefix is the element's namespace prefix, "" when it has none; see
+	// LocalName. Mirrors the prefix of Blink's Element::tag_name_
+	// (core/dom/element.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	prefix string
+
+	// xmlnsDeclarations is true on an element the XML parser made, whose
+	// xmlns and xmlns:* attributes are namespace declarations. An HTML
+	// element's are attributes in no namespace.
+	xmlnsDeclarations bool
 
 	// ElementAnimations is the element's running CSS animations, maintained
 	// by style resolution in pkg/css; nil when the element has none. Mirrors
@@ -209,25 +229,122 @@ const (
 	MathMLNamespaceURI = "http://www.w3.org/1998/Math/MathML"
 )
 
-// SetNamespaceURI sets the namespace an element is created in, as
-// Document::createElementNS builds the element's QualifiedName from its
+// nullNamespace is what Node.namespaceURI holds for the null namespace,
+// which unset, meaning XHTML, cannot stand for. No namespace name holds NUL.
+const nullNamespace = "\x00"
+
+// SetNamespaceURI sets the namespace an element is created in, "" for none,
+// as Document::createElementNS builds the element's QualifiedName from its
 // namespace argument (core/dom/document.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and gives TagName the form that
+// goes with it.
 func (n *Node) SetNamespaceURI(ns string) {
-	if ns == XHTMLNamespaceURI {
+	local := n.LocalName()
+	switch ns {
+	case XHTMLNamespaceURI:
 		ns = ""
+	case "":
+		ns = nullNamespace
 	}
 	n.namespaceURI = ns
+	n.TagName = n.tagNameNamespace() + local
+}
+
+// tagNameNamespace is what TagName writes before the local name.
+func (n *Node) tagNameNamespace() string {
+	switch ns := n.NamespaceURI(); ns {
+	case XHTMLNamespaceURI, SVGNamespaceURI, MathMLNamespaceURI:
+		return ""
+	default:
+		return "{" + ns + "}"
+	}
+}
+
+// LocalName is the element's name without its prefix or namespace: TagName
+// less the namespace it may carry (Element::localName, core/dom/element.h:711
+// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :751 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (n *Node) LocalName() string {
+	return strings.TrimPrefix(n.TagName, n.tagNameNamespace())
+}
+
+// AdjustedLocalName is n's local name as the parser created it, which XML
+// serialization writes and a script reads: an SVG element's name has the case
+// of the "adjust SVG tag name" table.
+func (n *Node) AdjustedLocalName() string {
+	if n.namespaceURI == SVGNamespaceURI {
+		if name, ok := svgTagNameCase[n.TagName]; ok {
+			return name
+		}
+	}
+	return n.LocalName()
 }
 
 // NamespaceURI returns the element's namespace URI; XHTMLNamespaceURI when
-// none was set. Mirrors Blink Element::namespaceURI (core/dom/element.h:701
-// @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
+// none was set and "" for the null namespace. Mirrors Blink
+// Element::namespaceURI (core/dom/element.h:701 @
+// d4ecdfed88f962439247c2ad36b8fe47805b1520).
 func (n *Node) NamespaceURI() string {
-	if n.namespaceURI == "" {
+	switch n.namespaceURI {
+	case "":
 		return XHTMLNamespaceURI
+	case nullNamespace:
+		return ""
 	}
 	return n.namespaceURI
+}
+
+// SetPrefix sets the namespace prefix of an element being created.
+func (n *Node) SetPrefix(prefix string) {
+	n.prefix = prefix
+}
+
+// QualifiedName is the element's local name after its prefix and a colon,
+// if it has one (Element::nodeName, core/dom/element.cc:4191 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4275 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (n *Node) QualifiedName() string {
+	return joinQualifiedName(n.prefix, n.LocalName())
+}
+
+// AdjustedQualifiedName is QualifiedName with AdjustedLocalName.
+func (n *Node) AdjustedQualifiedName() string {
+	return joinQualifiedName(n.prefix, n.AdjustedLocalName())
+}
+
+func joinQualifiedName(prefix, local string) string {
+	if prefix == "" {
+		return local
+	}
+	return prefix + ":" + local
+}
+
+// SplitQualifiedName splits "p:l" into the prefix p and the local name l. A
+// name with no colon, or with nothing on one side of it, has no prefix.
+func SplitQualifiedName(name string) (prefix, local string) {
+	prefix, local, ok := strings.Cut(name, ":")
+	if !ok || prefix == "" || local == "" {
+		return "", name
+	}
+	return prefix, local
+}
+
+// HasValidNamespaceForElements reports whether createElementNS may make an
+// element with this prefix and local name in namespace, "" for none: a prefix
+// needs a namespace, and the reserved prefixes xml and xmlns and the XMLNS
+// namespace go only with each other (Document::HasValidNamespaceForElements,
+// core/dom/document.cc:1778 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1885
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func HasValidNamespaceForElements(prefix, local, namespace string) bool {
+	switch {
+	case prefix != "" && namespace == "":
+		return false
+	case prefix == "xml" && namespace != xmlNamespaceURI:
+		return false
+	case prefix == xmlnsAttribute || prefix == "" && local == xmlnsAttribute:
+		return namespace == xmlnsNamespaceURI
+	}
+	return namespace != xmlnsNamespaceURI
 }
 
 // ScrollOffset is a scroll offset in CSSOM View coordinates: how far the
@@ -321,6 +438,11 @@ type Document struct {
 	Scripts       []string           // JavaScript from <script> tags
 	ViewportWidth int                // From <meta name="viewport" content="width=...">
 	MIMEType      string             // The type the document was parsed as, in lower case; "" = not known
+	// IsXML says the XML rules built the document, by its MIME type or,
+	// without one, its <?xml prolog (Document::IsXMLDocument,
+	// core/dom/document.h:628 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b,
+	// :656 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	IsXML bool
 
 	// BaseDir is the document's base directory for resolving relative
 	// `url()` references inside CSS values, mirroring Blink's
@@ -716,6 +838,26 @@ func (d *Document) forEachLiveRange(fn func(*Range)) {
 	}
 }
 
+// GetDocument returns the document n belongs to, whether or not n is in it.
+// NodeDocument gives its root node, which for a <template>'s contents is the
+// content itself; here they take their <template>'s for the inert template
+// document, which is an HTMLDocument only if that one is
+// (Document::EnsureTemplateDocument, core/dom/document.cc:9059-9083 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :9260-9284 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). nil when NodeDocument is.
+// Mirrors Node::GetDocument (core/dom/node.h:796 @ a9f50e52, :784 @
+// feb46ee8).
+func (n *Node) GetDocument() *Document {
+	root := n.NodeDocument()
+	for root != nil && root.templateHost != nil {
+		root = root.templateHost.NodeDocument()
+	}
+	if root == nil {
+		return nil
+	}
+	return root.treeScope.document
+}
+
 // RemoveChildren removes all of node's children. Mirrors
 // ContainerNode::RemoveChildren (core/dom/container_node.cc:1105-1125 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whose
@@ -960,12 +1102,14 @@ func (n *Node) CloneNode(deep bool) *Node {
 		return nil
 	}
 	clone := &Node{
-		Type:         n.Type,
-		TagName:      n.TagName,
-		Text:         n.Text,
-		RawText:      n.RawText,
-		namespaceURI: n.namespaceURI,
-		LinkStyle:    n.LinkStyle,
+		Type:              n.Type,
+		TagName:           n.TagName,
+		Text:              n.Text,
+		RawText:           n.RawText,
+		namespaceURI:      n.namespaceURI,
+		prefix:            n.prefix,
+		xmlnsDeclarations: n.xmlnsDeclarations,
+		LinkStyle:         n.LinkStyle,
 	}
 	if n.Attributes != nil {
 		clone.Attributes = make(map[string]string, len(n.Attributes))
@@ -1077,8 +1221,12 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		return
 	}
 
+	// MarkupFormatter::AppendStartTagOpen writes the prefix and local name
+	// (core/editing/serializers/markup_formatter.cc:347-356 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	name := n.QualifiedName()
 	sb.WriteByte('<')
-	sb.WriteString(n.TagName)
+	sb.WriteString(name)
 
 	for _, k := range sortedAttributeNames(n) {
 		sb.WriteByte(' ')
@@ -1088,7 +1236,11 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		sb.WriteByte('"')
 	}
 
-	if isVoidElement(n.TagName) {
+	// Only an HTML element can have no end tag (ElementCannotHaveEndTag,
+	// core/editing/editing_utilities.cc:1520 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1543 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if n.NamespaceURI() == XHTMLNamespaceURI && isVoidElement(n.TagName) {
 		sb.WriteString(">")
 		return
 	}
@@ -1098,7 +1250,7 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		serializeNode(sb, child)
 	}
 	sb.WriteString("</")
-	sb.WriteString(n.TagName)
+	sb.WriteString(name)
 	sb.WriteByte('>')
 }
 
@@ -1174,10 +1326,14 @@ func IsReplacedElementTag(tag string) bool {
 // html_image_element.cc:517-543 @ d4ecdfed88f962439247c2ad36b8fe47805b1520),
 // so it is an ordinary block container holding its alt text.
 //
-// An HTML <audio> is replaced too (a LayoutMedia); it is matched by node so
-// an <audio> in another namespace is not.
+// An HTML <audio> is replaced too (a LayoutMedia). Outside HTML only the SVG
+// <svg> is replaced (LayoutSVGRoot): an SVG or MathML element named img is no
+// HTMLImageElement, and an svg of another namespace is no SVGSVGElement.
 func IsReplacedElement(n *Node) bool {
-	return (IsReplacedElementTag(n.TagName) || n.HasHTMLTagName("audio")) &&
+	if n.NamespaceURI() != XHTMLNamespaceURI || n.TagName == "svg" {
+		return n.HasSVGTagName("svg")
+	}
+	return (IsReplacedElementTag(n.TagName) || n.TagName == "audio") &&
 		!(n.TagName == "img" && n.LayoutDisposition == LayoutDispositionFallbackContent)
 }
 
@@ -1185,6 +1341,14 @@ func IsReplacedElement(n *Node) bool {
 // HTML namespace (Node::HasTagName with an HTML qualified name).
 func (n *Node) HasHTMLTagName(tag string) bool {
 	return n != nil && n.Type == ElementNode && n.TagName == tag && n.NamespaceURI() == XHTMLNamespaceURI
+}
+
+// HasSVGTagName reports whether n is the SVG element named tag
+// (Element::HasTagName with an SVG qualified name, core/dom/element.h:698 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :738 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; see Node.TagName).
+func (n *Node) HasSVGTagName(tag string) bool {
+	return n.IsSVGElement() && n.TagName == tag
 }
 
 // ImageSourceURL returns the URL an element's ImageLoader loads: <img> the

@@ -320,7 +320,7 @@ func matchesSelectorPart(node *html.Node, part SelectorPart, ctx matchContext) b
 	// fallback for non-HTML elements in HTML documents (:152-162) is implicit
 	// here: the HTML tokenizer and parseSelectorPart both lowercase names.
 	if part.Element != "" && part.Element != "*" {
-		if node.TagName != part.Element {
+		if node.LocalName() != part.Element {
 			return false
 		}
 	}
@@ -1613,14 +1613,24 @@ func hasMatchingDescendant(node *html.Node, selector Selector, depthLimit int, c
 	return false
 }
 
-// nthOfTypeIndex returns the 1-based index among siblings with the same tag name
+// isSameElementType reports whether c is an element with node's local name
+// and namespace, which the of-type pseudo-classes count by
+// (NthIndexData::NthOfTypeIndex, core/dom/nth_index_cache.cc:316 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :317 @
+// feb46ee808abee961e9321277b70b55697d3f8ad: HasTagName(element.TagQName()),
+// which ignores the prefix).
+func isSameElementType(c, node *html.Node) bool {
+	return c.Type == html.ElementNode && c.TagName == node.TagName && c.NamespaceURI() == node.NamespaceURI()
+}
+
+// nthOfTypeIndex returns the 1-based index among siblings of the same type
 func nthOfTypeIndex(node *html.Node) int {
 	if node.Parent == nil {
 		return 1
 	}
 	count := 0
 	for _, c := range node.Parent.Children {
-		if c.Type == html.ElementNode && c.TagName == node.TagName {
+		if isSameElementType(c, node) {
 			count++
 			if c == node {
 				return count
@@ -1630,14 +1640,14 @@ func nthOfTypeIndex(node *html.Node) int {
 	return 0
 }
 
-// countOfType returns total siblings with same tag name
+// countOfType returns total siblings of the same type
 func countOfType(node *html.Node) int {
 	if node.Parent == nil {
 		return 1
 	}
 	count := 0
 	for _, c := range node.Parent.Children {
-		if c.Type == html.ElementNode && c.TagName == node.TagName {
+		if isSameElementType(c, node) {
 			count++
 		}
 	}

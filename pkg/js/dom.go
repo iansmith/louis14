@@ -240,8 +240,7 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if len(call.Arguments) == 0 {
 			return ctx.elementArray(nil)
 		}
-		tag := strings.ToLower(call.Arguments[0].String())
-		nodes := getElementsByTagName(doc.Root, tag)
+		nodes := getElementsByTagName(doc.Root, call.Arguments[0].String())
 		return ctx.elementArray(nodes)
 	})
 	docObj.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
@@ -276,25 +275,34 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	// createElementNS(namespaceURI, qualifiedName): the element takes the
 	// namespace (Document::createElementNS, core/dom/document.cc @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so a script-built SVG
-	// element is styled as a parsed one is. Its local name is the qualified
-	// name after any prefix; element identity in the renderer is by
-	// lowercase tag name (matching the tokenizer).
+	// element is styled as a parsed one is. A qualified name "p:l" gives the
+	// prefix p and local name l, and the namespace must suit them
+	// (Document::CreateQualifiedName, document.cc:1462 @ a9f50e52, :1556 @
+	// feb46ee8). The local name is
+	// lowercased, element identity in the renderer being by lowercase tag
+	// name (matching the tokenizer); the prefix keeps its case, which the
+	// reserved prefixes are told apart by.
 	docObj.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) < 2 {
 			panic(vm.NewTypeError("Failed to execute 'createElementNS' on 'Document': 2 arguments required"))
 		}
+		ns := nullableString(call.Arguments[0])
 		qname := call.Arguments[1].String()
-		if i := strings.IndexByte(qname, ':'); i >= 0 {
-			qname = qname[i+1:]
+		prefix, local := html.SplitQualifiedName(qname)
+		if !html.HasValidNamespaceForElements(prefix, local, ns) {
+			ctx.throwNamedError("NamespaceError", "Failed to execute 'createElementNS' on 'Document': The namespace URI provided ('"+ns+"') is not valid for the qualified name provided ('"+qname+"').")
 		}
-		ns := call.Arguments[0]
-		if ns.String() == html.XHTMLNamespaceURI {
-			return newElement(qname)
+		local = strings.ToLower(local)
+		if ns == html.XHTMLNamespaceURI {
+			element := newElement(local)
+			if prefix != "" {
+				ctx.unwrapNode(element).SetPrefix(prefix)
+			}
+			return element
 		}
-		el := newElementNode(strings.ToLower(qname))
-		if !goja.IsNull(ns) && !goja.IsUndefined(ns) {
-			el.SetNamespaceURI(ns.String())
-		}
+		el := newElementNode(local)
+		el.SetNamespaceURI(ns)
+		el.SetPrefix(prefix)
 		return nodeProxy(el)
 	})
 	docObj.Set("createTextNode", func(call goja.FunctionCall) goja.Value {
@@ -357,10 +365,11 @@ func registerNamedElements(ctx *domContext, root *html.Node) {
 	walk(root)
 }
 
-// getElementsByTagName collects all element nodes with the given tag name.
+// getElementsByTagName collects all element nodes with the given qualified
+// name, in any case.
 func getElementsByTagName(node *html.Node, tag string) []*html.Node {
 	var result []*html.Node
-	if node.Type == html.ElementNode && node.TagName == tag {
+	if node.Type == html.ElementNode && strings.EqualFold(node.QualifiedName(), tag) {
 		result = append(result, node)
 	}
 	for _, child := range node.Children {
@@ -555,7 +564,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		case html.DocumentFragmentNode, html.ShadowRootNode:
 			return vm.ToValue("#document-fragment")
 		}
-		return vm.ToValue(strings.ToUpper(e.node.TagName))
+		return vm.ToValue(elementNodeName(e.node))
 	case "nodeValue":
 		if e.node.Type == html.TextNode {
 			return vm.ToValue(e.node.Text)
@@ -565,7 +574,12 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.node.Type != html.ElementNode {
 			return goja.Undefined()
 		}
-		return vm.ToValue(strings.ToUpper(e.node.TagName))
+		return vm.ToValue(elementNodeName(e.node))
+	case "localName":
+		if e.node.Type != html.ElementNode {
+			return goja.Undefined()
+		}
+		return vm.ToValue(e.node.AdjustedLocalName())
 	case "id":
 		id, _ := e.node.GetAttribute("id")
 		return vm.ToValue(id)
@@ -846,7 +860,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				return e.ctx.elementArray(nil)
 			}
-			tag := strings.ToLower(call.Arguments[0].String())
+			tag := call.Arguments[0].String()
 			// Search within this element's children (not including self)
 			var result []*html.Node
 			for _, child := range e.node.Children {
@@ -1341,7 +1355,7 @@ func (e *elementAccessor) Has(key string) bool {
 		return has
 	}
 	switch key {
-	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
+	case "tagName", "localName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
 		"children", "childNodes", "parentElement", "parentNode", "style",
@@ -1504,6 +1518,19 @@ func (e *elementAccessor) attributeChanged(name string) {
 	}
 }
 
+// elementNodeName is nodeName and tagName: the qualified name
+// (Element::nodeName), upper-cased for an HTML element alone
+// (HTMLElement::nodeName, core/html/html_element.cc:254 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :270 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Blink leaves an XML document's
+// as written, which louis14 does not tell apart here.
+func elementNodeName(n *html.Node) string {
+	if n.NamespaceURI() == html.XHTMLNamespaceURI {
+		return strings.ToUpper(n.QualifiedName())
+	}
+	return n.AdjustedQualifiedName()
+}
+
 // newElementNode returns a detached element not created by the parser, as
 // Document::CreateElementForBinding and the named constructors make.
 func newElementNode(tag string) *html.Node {
@@ -1528,7 +1555,7 @@ func (e *elementAccessor) Keys() []string {
 		return slices.Concat(shadowRootMembers, documentFragmentMembers)
 	}
 	keys := []string{
-		"tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
+		"tagName", "localName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
 		"children", "childNodes", "parentElement", "parentNode", "style",
