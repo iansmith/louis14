@@ -322,6 +322,29 @@ func TestAnnotationsBesideFloats(t *testing.T) {
 	}
 }
 
+// TestLayoutOpportunitiesBetweenFloats checks which floats close off a layout
+// opportunity a line can be broken in: ones that narrow it, and take up inline
+// space at all (ExclusionSpaceInternal::DerivedGeometry::Add, exclusions/
+// exclusion_space.cc:348-600 @ feb46ee808abee961e9321277b70b55697d3f8ad, Chrome
+// 159; :330-582 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestLayoutOpportunitiesBetweenFloats(t *testing.T) {
+	float := func(style string) string { return `<i style="float:` + style + `"></i>` }
+	const back = "right;clear:both;margin-top:-5px;width:30px;height:"
+	wide := float("left;width:60px;height:15px")
+	checkLinePositions(t, []linePositionCase{
+		{"50px", "", wide + float(back+"0") + `Y X`, "50x25 |15:@0Y@20X"},
+		{"50px", "", wide + float(back+"0") + `<br>Y X`, "50x35 |25:@0Y@20X"},
+		{"50px", "", wide + float(back+"2px") + `<br>Y X`, "50x35 |25:@0Y@20X"},
+		{"50px", "", wide + float(back+"9px") + `<br>Y X`, "50x35 |25:@0Y@20X"},
+		{"50px", "", wide + float("left;clear:both;margin-top:-5px;width:30px;height:0") + `<br>Y X`, "50x25 |15:@0Y@20X"},
+		{"100px", "", float("left;width:60px;height:10px") + float("left;width:0;height:20px") + `XXXXXX`, "100x20 |10:@0XXXXXX"},
+		// The second float leaves less room than the first at every offset.
+		{"100px", "", float("left;width:50px;height:20px") + float("left;clear:left;width:60px;height:20px") + `XXXXXX`, "100x50 |40:@0XXXXXX"},
+		// The first opportunity has no block or inline size.
+		{"0px", "", float("left;width:20px;height:10px") + `XX XX`, "0x20 |0:@20XX |10:@0XX"},
+	})
+}
+
 // TestFirstLineHeightBesideFloats checks that a line goes on to the next
 // layout opportunity by its height in the first-line style (the box states of
 // InlineLayoutAlgorithm::CreateLine have the line's style, inline/
@@ -611,9 +634,17 @@ func TestLineBreakingWorkGrowsLinearly(t *testing.T) {
 		{"empty spans after an overflowing word", "width:40px", repeat("XXXXXXXX", "<b></b>", "")},
 		{"nested spans around an overflowing word", "width:40px", repeat("XX ", "<b>X", "</b>")},
 		{"floats narrower and narrower beside a long word", "width:1000px", steppedFloats},
+		{"floats wider and wider beside a long word", "width:3000px", func(n int) string {
+			var b strings.Builder
+			for i := range n {
+				fmt.Fprintf(&b, `<div style="float:left;clear:left;width:%dpx;height:3px"></div>`, 500+i)
+			}
+			return b.String() + strings.Repeat("X", 290)
+		}},
 		{"floats before the text", "width:1000px", func(n int) string {
 			return strings.Repeat(`<span style="float:left;width:3px;height:3px"></span>`, n) + "X"
 		}},
+		{"ruby and text that do not wrap", "width:100px;white-space:nowrap", repeat("", "<ruby>XX<rt>ZZZZZZ</rt></ruby>X", "")},
 		{"floats after a word that overflows", "width:40px", repeat("XXXXXXXX", `<span style="float:left;width:3px;height:3px"></span>`, "")},
 	} {
 		work := func(n int) (steps int) {
