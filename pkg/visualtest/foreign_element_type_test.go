@@ -48,6 +48,7 @@ func sameRender(t *testing.T, a, b string) bool {
 // for SVG elements alone.
 func TestForeignElementsAreNotBuiltInOnes(t *testing.T) {
 	const circle = ` cx="50" cy="50" r="40" fill="red"/>`
+	const xhtmlSVGBox = `<svg style="display:block"><div style="width:50px;height:50px;background:`
 	emptySVG := svgStart + `</svg>`
 	for _, tc := range []struct{ name, body, want string }{
 		{"prefixed foreign circle in svg", svgStart + `<ex:circle xmlns:ex="urn:ex"` + circle + `</svg>`, emptySVG},
@@ -57,6 +58,8 @@ func TestForeignElementsAreNotBuiltInOnes(t *testing.T) {
 		{"createElement path in svg", appendedToSVG(`document.createElement("path")`), emptySVG},
 		{"XHTML tspan in svg text", svgStart + `<text x="10" y="40"><h:tspan>AB</h:tspan></text></svg>`, svgStart + `<text x="10" y="40"></text></svg>`},
 		{"svg in no SVG namespace", `<h:svg width="100" height="100"><rect width="50" height="50" fill="red"/></h:svg>`, `<span></span>`},
+		// What an XHTML <svg> holds is painted as CSS boxes, filters included.
+		{"filter in an XHTML svg", xhtmlSVGBox + `red;filter:invert(1)"></div></svg>`, `<x:other style="display:block"><div style="width:50px;height:50px;background:cyan"></div></x:other>`},
 		{"foreign br", `<i></i><x:br/><i></i>`, `<i></i><x:other/><i></i>`},
 		{"foreign img", `<x:img src="` + redPNG + `" width="50" height="50"/>`, `<x:other/>`},
 		{"SVG img outside svg", `<s:img src="` + redPNG + `" width="50" height="50"/>`, `<x:other/>`},

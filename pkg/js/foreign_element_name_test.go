@@ -1,6 +1,10 @@
 package js
 
-import "testing"
+import (
+	"testing"
+
+	"louis14/pkg/html"
+)
 
 // The names a script reads of an element in no HTML, SVG or MathML namespace
 // are its own: localName is the local name, tagName and nodeName the
@@ -36,5 +40,29 @@ func TestForeignElementNames(t *testing.T) {
 		`3;true;true;2;1;`
 	if got != want {
 		t.Errorf("log = %q, want %q", got, want)
+	}
+}
+
+// An XML document's innerHTML is parsed by the XML parser
+// (XMLDocumentParser::ParseDocumentFragment,
+// core/xml/parser/xml_document_parser.cc:541 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :562 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so an HTML name does not break
+// out of the context's namespace: the <span> stays an SVG element, whose
+// tagName is not upper-cased.
+func TestInnerHTMLInXMLDocumentKeepsContextNamespace(t *testing.T) {
+	doc, err := html.ParseDocument(`<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<div id="log"></div><svg xmlns="http://www.w3.org/2000/svg" id="s"></svg></body></html>`, "application/xhtml+xml", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	doc.Scripts = append(doc.Scripts, `var s = document.getElementById("s");
+s.innerHTML = "<span></span>";
+document.getElementById("log").textContent = s.firstChild.tagName;`)
+	if err := New().Execute(doc); err != nil {
+		t.Fatal(err)
+	}
+	if got := getTextContent(doc.Root.ElementByID("log")); got != "span" {
+		t.Errorf("tagName %q, want %q", got, "span")
 	}
 }
