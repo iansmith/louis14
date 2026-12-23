@@ -2,7 +2,6 @@ package html
 
 import (
 	"fmt"
-	gohtml "html"
 	"strings"
 )
 
@@ -30,6 +29,10 @@ type Tokenizer struct {
 	pos   int
 	// xml: the input is XML, where a CDATA section is literal text.
 	xml bool
+	// entities are the general entities an XML document type declares, name
+	// to replacement text, and expanded counts what they have expanded to.
+	entities map[string]string
+	expanded int
 }
 
 // The delimiters of XML comments and CDATA sections (XML 1.0 §2.5, §2.7).
@@ -106,6 +109,12 @@ func (t *Tokenizer) readTag() (Token, error) {
 			t.pos++
 		}
 		t.pos = len(t.input)
+		return t.NextToken()
+	}
+
+	// An XML document type can declare entities.
+	if t.xml && strings.HasPrefix(t.input[t.pos:], "!DOCTYPE") {
+		t.readDoctype()
 		return t.NextToken()
 	}
 
@@ -240,28 +249,16 @@ func (t *Tokenizer) readAttributeValue() (string, error) {
 	if t.pos >= len(t.input) {
 		return "", fmt.Errorf("expected attribute value at position %d", t.pos)
 	}
-	quote := t.input[t.pos]
-	if quote == '"' || quote == '\'' {
-		t.pos++
-		start := t.pos
-		for t.pos < len(t.input) && t.input[t.pos] != quote {
-			t.pos++
-		}
-		if t.pos >= len(t.input) {
-			// HTML5 §13.2.5.38/.39 "Attribute value (double-/single-quoted)
-			// state": EOF in tag is a parse error. Recover by emitting the
-			// attribute value built so far; the enclosing readTag loop will
-			// then hit its own EOF branch and emit the partial start tag.
-			return gohtml.UnescapeString(t.input[start:t.pos]), nil
-		}
-		// HTML5 §13.2.5.38/.39: character references in quoted attribute
-		// values are consumed and replaced with their character. Without
-		// this, &quot; inside style="filter: url(&quot;data:...&quot;);"
-		// would survive into the CSS parser, breaking data-URL filter
-		// references on inline elements (blur-text reftest).
-		value := gohtml.UnescapeString(t.input[start:t.pos])
-		t.pos++
-		return value, nil
+	if quote := t.input[t.pos]; quote == '"' || quote == '\'' {
+		// HTML5 §13.2.5.38/.39 "Attribute value (double-/single-quoted)
+		// state": character references are consumed and replaced with their
+		// character. Without this, &quot; inside
+		// style="filter: url(&quot;data:...&quot;);" would survive into the
+		// CSS parser, breaking data-URL filter references on inline elements
+		// (blur-text reftest). EOF in the value is a parse error: the value
+		// built so far is emitted, and the enclosing readTag loop then emits
+		// the partial start tag from its own EOF branch.
+		return t.decodeReferences(t.readLiteral()), nil
 	}
 	// An unquoted value runs to HTML whitespace or '>'
 	// (kAttributeValueUnquotedState,
@@ -271,7 +268,7 @@ func (t *Tokenizer) readAttributeValue() (string, error) {
 	for t.pos < len(t.input) && !isHTMLSpace(t.input[t.pos]) && t.input[t.pos] != '>' {
 		t.pos++
 	}
-	return gohtml.UnescapeString(t.input[start:t.pos]), nil
+	return t.decodeReferences(t.input[start:t.pos]), nil
 }
 
 func (t *Tokenizer) readText() (Token, error) {
@@ -286,8 +283,8 @@ func (t *Tokenizer) readText() (Token, error) {
 	// based on context (e.g., <pre> elements need raw whitespace preserved).
 	return Token{
 		Type:    TokenText,
-		Text:    gohtml.UnescapeString(normalizeWhitespace(raw)),
-		RawText: gohtml.UnescapeString(raw),
+		Text:    t.decodeReferences(normalizeWhitespace(raw)),
+		RawText: t.decodeReferences(raw),
 	}, nil
 }
 

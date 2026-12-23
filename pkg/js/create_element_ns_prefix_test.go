@@ -50,3 +50,24 @@ func TestCreateElementNSReservedPrefixes(t *testing.T) {
 		t.Errorf("log = %q, want %q", got, want)
 	}
 }
+
+// createElementNS keeps the case of the prefix, which the reserved prefixes
+// are told apart by, and getElementsByTagName finds the element in any case
+// (louis14 matches tag names without it).
+func TestCreateElementNSPrefixKeepsCase(t *testing.T) {
+	got := runMarkupScript(t, New(), "", `
+		var a = document.createElementNS("urn:x", "XML:a");
+		var h = document.createElementNS("http://www.w3.org/1999/xhtml", "H:span");
+		document.body.appendChild(a);
+		document.body.appendChild(h);
+		var s = new XMLSerializer();
+		log(s.serializeToString(a));
+		log(h.outerHTML);
+		log(document.getElementsByTagName("XML:a").length);
+		log(document.getElementsByTagName("h:span").length);
+		log(document.body.getElementsByTagName("H:span").length);`)
+	want := `<XML:a xmlns:XML="urn:x"/>;<H:span></H:span>;1;1;1;`
+	if got != want {
+		t.Errorf("log = %q, want %q", got, want)
+	}
+}

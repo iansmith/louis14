@@ -2,7 +2,6 @@ package html
 
 import (
 	"fmt"
-	gohtml "html"
 	"louis14/pkg/network/mime"
 	"net/url"
 	"slices"
@@ -200,7 +199,7 @@ func (p *Parser) Parse() (*Document, error) {
 				// character references; raw text does not.
 				content := p.tokenizer.ReadRawUntil(token.TagName)
 				if token.TagName == "title" {
-					content = gohtml.UnescapeString(content)
+					content = p.tokenizer.decodeReferences(content)
 				}
 				node.AppendTextWithRaw(content, content)
 				continue
@@ -1351,26 +1350,26 @@ func (p *Parser) readRawText(token Token) string {
 	if token.SelfClosing {
 		return ""
 	}
-	return xmlCharacterData(p.tokenizer.ReadRawUntil(token.TagName))
+	return p.tokenizer.xmlCharacterData(p.tokenizer.ReadRawUntil(token.TagName))
 }
 
 // xmlCharacterData returns the character data of the XML content s, which
 // holds no elements: comments are dropped, CDATA sections are literal text
 // (XML 1.0 §2.4, §2.5, §2.7) and references are decoded everywhere else. A
 // comment or CDATA section that is not closed takes the rest of s.
-func xmlCharacterData(s string) string {
+func (t *Tokenizer) xmlCharacterData(s string) string {
 	var b strings.Builder
 	for {
 		i, j := strings.Index(s, xmlCommentStart), strings.Index(s, xmlCDATAStart)
 		switch {
 		case i < 0 && j < 0:
-			b.WriteString(gohtml.UnescapeString(s))
+			b.WriteString(t.decodeReferences(s))
 			return b.String()
 		case j < 0 || (i >= 0 && i < j):
-			b.WriteString(gohtml.UnescapeString(s[:i]))
+			b.WriteString(t.decodeReferences(s[:i]))
 			_, s, _ = strings.Cut(s[i+len(xmlCommentStart):], xmlCommentEnd)
 		default:
-			b.WriteString(gohtml.UnescapeString(s[:j]))
+			b.WriteString(t.decodeReferences(s[:j]))
 			var literal string
 			literal, s, _ = strings.Cut(s[j+len(xmlCDATAStart):], xmlCDATAEnd)
 			b.WriteString(literal)

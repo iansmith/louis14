@@ -1164,7 +1164,10 @@ func serializeNode(sb *strings.Builder, n *Node) {
 		sb.WriteByte('"')
 	}
 
-	// Only an HTML element can have no end tag (ElementCannotHaveEndTag).
+	// Only an HTML element can have no end tag (ElementCannotHaveEndTag,
+	// core/editing/editing_utilities.cc:1520 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1543 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	if n.NamespaceURI() == XHTMLNamespaceURI && isVoidElement(n.TagName) {
 		sb.WriteString(">")
 		return

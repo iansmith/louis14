@@ -1,6 +1,7 @@
 package html
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 )
@@ -166,5 +167,75 @@ func TestSerializeXMLPrefixedElements(t *testing.T) {
 		if got := tc.node.SerializeXML(); got != tc.want {
 			t.Errorf("%s:\ngot  %s\nwant %s", tc.name, got, tc.want)
 		}
+	}
+}
+
+// A reference in an XML document to an entity its internal subset declares is
+// replaced by the entity's text, so a namespace declared through one, as
+// Adobe Illustrator writes them, is the namespace (Blink's XML parser
+// substitutes entities: XML_PARSE_NOENT,
+// core/xml/parser/xml_document_parser.cc:835 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :856 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The first declaration of a name
+// binds (XML 1.0 §4.2).
+func TestXMLInternalSubsetEntities(t *testing.T) {
+	doc, err := ParseSVGDocument(`<?xml version="1.0"?>
+<!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd" [
+	<!-- a comment's "quote and ]> end nothing -->
+	<!ENTITY % parameter "ignored">
+	<!ENTITY ns_svg "http://www.w3.org/2000/svg">
+	<!ENTITY ns_svg "urn:second">
+	<!ENTITY greater "a > b">
+	<!ENTITY twice "&greater;&#38;amp; &greater;">
+	<!ENTITY self "x&self;">
+	<!ENTITY external SYSTEM "file:///etc/hostname">
+]>
+<svg xmlns="&ns_svg;" id="root"><desc id="text" title="&twice; &self; &external; &amp;lt;">&twice;</desc><style id="style">&greater;<![CDATA[&greater;]]></style></svg>`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := elementByID(t, doc.Root, "root")
+	if got := root.NamespaceURI(); got != SVGNamespaceURI {
+		t.Errorf("root namespace = %q, want SVG", got)
+	}
+	if len(doc.Root.Children) != 1 {
+		t.Errorf("document has %d children, want the root element alone", len(doc.Root.Children))
+	}
+	desc := elementByID(t, doc.Root, "text")
+	title, _ := desc.GetAttribute("title")
+	if want := "a > b& a > b x&self; &external; &lt;"; title != want {
+		t.Errorf("attribute = %q, want %q", title, want)
+	}
+	if got, want := desc.Children[0].Text, "a > b& a > b"; got != want {
+		t.Errorf("text = %q, want %q", got, want)
+	}
+	if got, want := doc.Stylesheets, "a > b&greater;"; len(got) != 1 || got[0].Text != want {
+		t.Errorf("stylesheets = %+v, want one of %q", got, want)
+	}
+}
+
+// Entities that expand into one another without bound stop expanding.
+func TestXMLEntityExpansionIsBounded(t *testing.T) {
+	var subset strings.Builder
+	subset.WriteString(`<!ENTITY e0 "">`)
+	for i := 1; i <= 9; i++ {
+		fmt.Fprintf(&subset, `<!ENTITY e%d "%s">`, i, strings.Repeat(fmt.Sprintf("&e%d;", i-1), 10))
+	}
+	subset.WriteString(`<!ENTITY big "` + strings.Repeat("x", 1<<10) + `">`)
+	doc := parseXHTML(t, `<!DOCTYPE html [`+subset.String()+`]><html xmlns="http://www.w3.org/1999/xhtml"><body id="b" title="&e9;">`+strings.Repeat("&big;", 1<<15)+`</body></html>`)
+	body := elementByID(t, doc.Root, "b")
+	if got := len(body.Children[0].Text); got >= 1<<25 {
+		t.Errorf("text is %d bytes, want expansion stopped short of %d", got, 1<<25)
+	}
+}
+
+// An HTML document's internal subset declares nothing.
+func TestHTMLDoctypeDeclaresNoEntities(t *testing.T) {
+	doc, err := ParseDocument(`<!DOCTYPE html [<!ENTITY e "x">]><body id="b" title="&e;">`, "text/html", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := elementByID(t, doc.Root, "b").GetAttribute("title"); got != "&e;" {
+		t.Errorf("attribute = %q, want &e;", got)
 	}
 }

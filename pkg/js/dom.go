@@ -240,8 +240,7 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if len(call.Arguments) == 0 {
 			return ctx.elementArray(nil)
 		}
-		tag := strings.ToLower(call.Arguments[0].String())
-		nodes := getElementsByTagName(doc.Root, tag)
+		nodes := getElementsByTagName(doc.Root, call.Arguments[0].String())
 		return ctx.elementArray(nodes)
 	})
 	docObj.Set("getElementsByClassName", func(call goja.FunctionCall) goja.Value {
@@ -279,9 +278,10 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 	// element is styled as a parsed one is. A qualified name "p:l" gives the
 	// prefix p and local name l, and the namespace must suit them
 	// (Document::CreateQualifiedName, document.cc:1462 @ a9f50e52, :1556 @
-	// feb46ee8). Names are lowercased,
-	// element identity in the renderer being by lowercase tag name
-	// (matching the tokenizer).
+	// feb46ee8). The local name is
+	// lowercased, element identity in the renderer being by lowercase tag
+	// name (matching the tokenizer); the prefix keeps its case, which the
+	// reserved prefixes are told apart by.
 	docObj.Set("createElementNS", func(call goja.FunctionCall) goja.Value {
 		if len(call.Arguments) < 2 {
 			panic(vm.NewTypeError("Failed to execute 'createElementNS' on 'Document': 2 arguments required"))
@@ -292,7 +292,7 @@ func registerDocumentNodeMethods(ctx *domContext, docObj *goja.Object, doc *html
 		if !html.HasValidNamespaceForElements(prefix, local, ns) {
 			ctx.throwNamedError("NamespaceError", "Failed to execute 'createElementNS' on 'Document': The namespace URI provided ('"+ns+"') is not valid for the qualified name provided ('"+qname+"').")
 		}
-		prefix, local = strings.ToLower(prefix), strings.ToLower(local)
+		local = strings.ToLower(local)
 		if ns == html.XHTMLNamespaceURI {
 			element := newElement(local)
 			if prefix != "" {
@@ -365,10 +365,11 @@ func registerNamedElements(ctx *domContext, root *html.Node) {
 	walk(root)
 }
 
-// getElementsByTagName collects all element nodes with the given qualified name.
+// getElementsByTagName collects all element nodes with the given qualified
+// name, in any case.
 func getElementsByTagName(node *html.Node, tag string) []*html.Node {
 	var result []*html.Node
-	if node.Type == html.ElementNode && node.QualifiedName() == tag {
+	if node.Type == html.ElementNode && strings.EqualFold(node.QualifiedName(), tag) {
 		result = append(result, node)
 	}
 	for _, child := range node.Children {
@@ -854,7 +855,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			if len(call.Arguments) == 0 {
 				return e.ctx.elementArray(nil)
 			}
-			tag := strings.ToLower(call.Arguments[0].String())
+			tag := call.Arguments[0].String()
 			// Search within this element's children (not including self)
 			var result []*html.Node
 			for _, child := range e.node.Children {
