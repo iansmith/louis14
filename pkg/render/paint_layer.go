@@ -1833,7 +1833,10 @@ type inlinePaintGroups struct {
 }
 
 // groupOf returns the paint group box is a member of, nil if there is none.
-// firstLine is the firstLineGroup of the line box that box is a child of.
+// firstLine is the firstLineGroup of the line box that box is a child of. Every
+// child of the line is in that group, with two exceptions: the box fragments of
+// an inline with a layer, which are in that layer only, and anything in an
+// inline with an opacity, as in layout's flPaintGroup.
 func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGroup) *layout.InlineItem {
 	if isInlineListItem(box) && g.listItems[box.Node] == nil && needsGroupingLayer(box.Style) {
 		g.addListItem(box)
@@ -1850,10 +1853,16 @@ func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGr
 		group = firstLine.inlineAround(n)
 	}
 	group = g.innermost(n, group, box.Parent)
-	if firstLine != nil && firstLine.has(box, group) {
-		return firstLine.in(group)
+	if firstLine == nil || group != nil && box.Text == "" && box.Node == group.Node {
+		return group
 	}
-	return group
+	// Not from group: that of a ruby annotation is not the inline's around it.
+	for around := g.innermost(n, firstLine.inlineAround(n), box.Parent); around != nil; around = g.enclosing(around, box.Parent) {
+		if around.Style.GetOpacity() < 1 {
+			return group
+		}
+	}
+	return firstLine.in(group)
 }
 
 // firstLinePaintGroup is the synthetic paint group of a line with an opacity on
@@ -1898,26 +1907,6 @@ func firstLineGroup(box *layout.Box) *firstLinePaintGroup {
 		}
 	}
 	return f
-}
-
-// has reports whether box, a child of the line in the paint group inline, is a
-// member of the group: one layout put there, a box fragment of an inline whose
-// content is there, or content of a ruby. The box fragments of inline itself
-// are not. Neither is anything in an inline with an opacity, as in
-// flPaintGroup.
-func (f *firstLinePaintGroup) has(box *layout.Box, inline *layout.InlineItem) bool {
-	if box.PaintGroup == f.item {
-		return true
-	}
-	if inline != nil && box.Text == "" && box.Node == inline.Node {
-		return false
-	}
-	for g := box.PaintGroup; g != nil; g = g.EnclosingPaintGroup {
-		if g.Style.GetOpacity() < 1 {
-			return false
-		}
-	}
-	return true
 }
 
 // inlineAround returns the paint group of the innermost inline on the line that
@@ -2235,11 +2224,9 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			}
 		}
 		// Text fragments (LayoutNode==nil with Text set) carry their parent
-		// element's Style so the renderer can resolve font/color. The
-		// parent style's `float:left` does NOT apply to text content —
-		// a text run is inline-level and paints during the parent's
-		// foreground phase, not as an independent float at step 4.
-		if child.LayoutNode == nil && child.Text != "" {
+		// element's Style so the renderer can resolve font/color. A text run
+		// is inline-level: it paints during the parent's foreground phase.
+		if isTextFragment(child) {
 			childLayer := newPaintLayer(child)
 			parent.FlowChildren = append(parent.FlowChildren, childLayer)
 			continue
@@ -2342,9 +2329,9 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 }
 
 // isFloat reports whether the box floats, for any float value but none,
-// logical ones included.
+// logical ones included. Text does not, though it has the style of its parent.
 func isFloat(box *layout.Box) bool {
-	return box.Style != nil && box.Style.IsFloating()
+	return !isTextFragment(box) && box.Style != nil && box.Style.IsFloating()
 }
 
 // fontVariantAlternatesFeatures maps a CSS font-variant-alternates value to
