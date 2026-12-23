@@ -396,7 +396,11 @@ func parseSubstitutedValue(property, value string) map[string]string {
 			return nil
 		}
 	}
-	spreadBorderRadius(parsed.Declarations)
+	if radius, whole := parsed.Declarations["border-radius"]; whole {
+		for _, corner := range borderRadiusLonghands {
+			parsed.Declarations[corner] = radius
+		}
+	}
 	return parsed.Declarations
 }
 

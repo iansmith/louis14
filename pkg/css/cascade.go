@@ -868,6 +868,7 @@ func (r *revertLayerResolver) resolveSubstitutedKeywords(parent *Style, lastLaye
 func (r *revertLayerResolver) substitute() {
 	s := r.style
 	r.cascade.applyCustomProperties(s)
+	wholeRadius := s.holdsPendingBorderRadius()
 	// The body writes prop and its treeOrderKey only, which has nothing to
 	// substitute.
 	for prop, value := range s.Properties {
@@ -897,6 +898,9 @@ func (r *revertLayerResolver) substitute() {
 				revertLayerProperty(s, name.treeOrderKey, r.origin, start)
 			}
 		}
+	}
+	if wholeRadius {
+		s.dropRepeatedCorners()
 	}
 }
 
@@ -2408,7 +2412,6 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	if resolveDirectionAwareProperties(finalStyle) {
 		resolvePseudoInheritKeyword(finalStyle, inheritParents)
 	}
-	finalStyle.gatherBorderRadius()
 	// text-align computes against the inheritance parent too. A pseudo-element
 	// is never the document element, even the root's: Blink resolves it with the
 	// PseudoElement as the element (PseudoElement::CustomStyleForLayoutObject,
@@ -3507,6 +3510,9 @@ func pendingSubstitutionKeys(property string) []string {
 	if shorthandLonghands[property] == nil && storedWholeShorthandLonghands[property] == nil {
 		return nil
 	}
+	if property == "border-radius" { // held whole when it is one value
+		return append(declarationKeys(property), property)
+	}
 	return declarationKeys(property)
 }
 
@@ -3733,7 +3739,6 @@ func applyStylesToNode(node *html.Node, stylesheets []*Stylesheet, styles map[*h
 		resolveInheritValues(node, style, styles)
 		ApplyInheritedProperties(node, style, styles)
 		resolveComputedTimeDeclarations(node, style, styles)
-		style.gatherBorderRadius()
 		// The element's font properties are final here (@container rules
 		// included, cascaded with the rest), so build its font
 		// (UpdateFont), then compute line-height against it, then record the lh
@@ -3900,12 +3905,8 @@ func applyDeclarationPass(style *Style, block *DeclarationResult, important bool
 			continue
 		}
 		apply(p, decls[p])
-		spreadBorderRadius(style.Properties)
 		if important {
 			importantProps[p] = true
-			for _, longhand := range shorthandLonghands[p] { // of one stored whole
-				importantProps[longhand] = true
-			}
 		}
 	}
 }

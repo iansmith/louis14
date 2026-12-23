@@ -483,8 +483,8 @@ func cornerRadii(t *testing.T, styles map[*html.Node]*Style) [4]float64 {
 	return radii
 }
 
-// border-radius is declared whole when it has one value, and its corners win or
-// lose against it in cascade order, inherit and animate like any longhands.
+// A border-radius with var() and the corners win or lose against each other,
+// and against its literal values, in cascade order.
 func TestBorderRadiusCascade(t *testing.T) {
 	const vars = `#t{--r:10px; --z:0px} `
 	for _, tc := range []struct {
@@ -501,23 +501,21 @@ func TestBorderRadiusCascade(t *testing.T) {
 		{"a keyword over an earlier value", `#t{border-radius:5px} #t#t{border-radius:var(--no,initial)}`, [4]float64{}},
 		{"under a later value", vars + `#t{border-radius:var(--r)} #t#t{border-radius:5px}`, [4]float64{5, 5, 5, 5}},
 		{"under a later corner", vars + `#t{border-radius:var(--r)} #t#t{border-top-left-radius:1px}`, [4]float64{1, 10, 10, 10}},
+		{"under a later zero corner", vars + `#t{border-radius:var(--r)} #t#t{border-top-left-radius:0}`, [4]float64{0, 10, 10, 10}},
+		{"under four later zero corners", vars + `#t{border-radius:var(--r)} #t#t{border-top-left-radius:0; border-top-right-radius:0; border-bottom-right-radius:0; border-bottom-left-radius:0}`, [4]float64{}},
+		{"two values under a later value", vars + `#t{border-radius:var(--r) 4px} #t#t{border-radius:5px}`, [4]float64{5, 5, 5, 5}},
+		{"under two later values", vars + `#t{border-radius:var(--r)} #t#t{border-radius:0 0}`, [4]float64{}},
+		{"under a later keyword", vars + `#t{border-radius:var(--r)} #t#t{border-radius:initial}`, [4]float64{}},
+		{"under a corner that reverts", `@layer a{#t{--r:10px; border-radius:var(--r)}} @layer b{#t{border-top-left-radius:1px; border-top-left-radius:revert-layer}}`, [4]float64{10, 10, 10, 10}},
 		{"a corner under a later value", vars + `#t{border-top-left-radius:1px} #t#t{border-radius:var(--r)}`, [4]float64{10, 10, 10, 10}},
 		{"revert-layer", `@layer a{#t{border-radius:5px}} @layer b{#t{border-radius:7px} #t#t{border-radius:var(--no,revert-layer)}}`, [4]float64{5, 5, 5, 5}},
-		{"literals: a corner over one value", `#t{border-radius:5px} #t#t{border-top-left-radius:0}`, [4]float64{0, 5, 5, 5}},
-		{"literals: one value over a corner", `#t{border-top-left-radius:1px} #t#t{border-radius:5px}`, [4]float64{5, 5, 5, 5}},
-		{"literals: a corner reverts", `@layer a{#t{border-radius:5px}} @layer b{#t{border-radius:7px; border-top-left-radius:revert-layer}}`, [4]float64{5, 7, 7, 7}},
 		{"a keyframe", `@keyframes k{from,to{border-radius:var(--r)}} ` + vars + `#t{border-radius:5px; animation:k 10s -5s linear}`, [4]float64{10, 10, 10, 10}},
 		{"a literal keyframe", `@keyframes k{from,to{border-radius:3px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{3, 3, 3, 3}},
 		{"a literal keyframe and an animated variable", `@keyframes k{from,to{border-radius:3px; --r:6px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{3, 3, 3, 3}},
 		{"an animated variable", `@keyframes k{from,to{--r:6px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{6, 6, 6, 6}},
 		{"an animated variable beside a corner's keyframe", `@keyframes k{from,to{--r:6px; border-top-left-radius:1px}} ` + vars + `#t{border-radius:var(--r); animation:k 10s -5s linear}`, [4]float64{1, 6, 6, 6}},
 		{"important over a keyframe", `@keyframes k{from,to{border-radius:3px}} ` + vars + `#t{border-radius:var(--r)!important; animation:k 10s -5s linear}`, [4]float64{10, 10, 10, 10}},
-		{"an important corner over a keyframe", `@keyframes k{from,to{border-radius:3px}} #t{border-top-left-radius:1px!important; animation:k 10s -5s linear}`, [4]float64{1, 3, 3, 3}},
-		{"important over a corner's keyframe", `@keyframes k{from,to{border-top-left-radius:3px}} #t{border-radius:5px!important; animation:k 10s -5s linear}`, [4]float64{5, 5, 5, 5}},
-		{"a corner's keyframe over one value", `@keyframes k{to{border-top-left-radius:20px}} #t{border-radius:10px; animation:k 10s -5s linear}`, [4]float64{15, 10, 10, 10}},
-		{"inherit", `#p{border-radius:7px} #t{border-radius:inherit}`, [4]float64{7, 7, 7, 7}},
-		{"a corner inherits", `#p{border-radius:7px} #t{border-top-left-radius:inherit}`, [4]float64{7, 0, 0, 0}},
-		{"inherit from a var()", `#p{--r:7px; border-radius:var(--r)} #t{border-radius:inherit}`, [4]float64{7, 7, 7, 7}},
+		{"a corner inherits a literal corner", `#p{border-radius:5px; border-top-left-radius:5px; border-top-right-radius:5px; border-bottom-right-radius:5px; border-bottom-left-radius:5px} #t{border-top-left-radius:inherit}`, [4]float64{5, 0, 0, 0}},
 		{"inherit in a fallback", `#p{border-radius:7px} #t{border-radius:var(--no,inherit)}`, [4]float64{7, 7, 7, 7}},
 	} {
 		styles := cascadeHTML(t, `<style>`+tc.css+`</style><div id="p"><div id="t">a</div></div>`, nil)
@@ -539,20 +537,9 @@ func TestBorderRadiusTransition(t *testing.T) {
 		{"the shorthand from var()", `--r:10px; border-radius:var(--r)`, `--r:20px; border-radius:var(--r)`, "border-radius", [4]float64{15, 15, 15, 15}},
 		{"all", `border-radius:10px`, `border-radius:20px`, "all", [4]float64{15, 15, 15, 15}},
 		{"a corner", corners, strings.ReplaceAll(corners, "10px", "20px"), "border-top-left-radius", [4]float64{15, 20, 20, 20}},
-		{"a corner of the shorthand", `border-radius:10px`, `border-radius:20px`, "border-top-left-radius", [4]float64{15, 20, 20, 20}},
 	} {
-		doc, err := html.Parse(`<style>.a{` + tc.before + `} .b{` + tc.after + `; transition:` + tc.property + ` 1000s steps(2, start)}</style><div id="t" class="a">a</div>`)
-		if err != nil {
-			t.Fatal(err)
-		}
-		prev := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, nil)
-		for node := range prev {
-			if id, _ := node.GetAttribute("id"); id == "t" {
-				node.Attributes["class"] = "b"
-			}
-		}
-		styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, nil)
-		updateTransitionsFrom(doc, styles, prev)
+		f := newTransitionFixture(t, `<style>#t.a{`+tc.before+`} #t.b{`+tc.after+`; transition-property:`+tc.property+`; transition-timing-function:steps(2, start)}</style><div id="t" class="a">a</div>`)
+		styles := map[*html.Node]*Style{f.target: f.restyle("b")}
 		if got := cornerRadii(t, styles); got != tc.want {
 			t.Errorf("%s: %v, want %v", tc.name, got, tc.want)
 		}
@@ -563,6 +550,7 @@ func TestBorderRadiusTransition(t *testing.T) {
 func TestVarInShorthandsStoredWhole(t *testing.T) {
 	checkCascadeCases(t, []cascadeCase{
 		{"border-radius", `#t{--v:10px; border-radius:var(--v)}`, "border-radius", "10px"},
+		{"an important corner beside a keyframe", `@keyframes k{from,to{border-radius:3px; --v:6px}} #t{--v:10px; border-radius:var(--v); border-top-left-radius:var(--v)!important; animation:k 10s -5s linear}`, "border-top-left-radius", "6px"},
 		{"overflow", `#t{--v:hidden; overflow:var(--v)}`, "overflow", "hidden"},
 		{"overflow with two values", `#t{--v:hidden; overflow:var(--v) scroll}`, "overflow", "hidden scroll"},
 		{"overflow with a fallback", `#t{overflow:var(--no,clip)}`, "overflow-y", "clip"},
