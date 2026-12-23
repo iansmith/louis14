@@ -85,7 +85,7 @@ func TestKeyframeMathLength_SizeReaders(t *testing.T) {
 	for _, prop := range []string{"width", "height"} {
 		for _, c := range cases {
 			s := viewportBase()
-			s.Set(prop, sampleKeyframes(t, prop, c.from, c.to, c.progress, s))
+			s.Set(prop, interpolateValue(prop, c.from, c.to, c.progress, s))
 			label := fmt.Sprintf("%s -> %s @%v = %q", c.from, c.to, c.progress, s.Properties[prop])
 			if got, ok := s.ResolveLengthPercentage(prop, 200); !ok || !approxEq(got, c.used) {
 				t.Errorf("%s %s: used %v (%v), want %v", prop, label, got, ok, c.used)
