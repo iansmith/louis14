@@ -245,3 +245,21 @@ func checkFlexContributions(t *testing.T, cases []flexContributionCase) {
 		})
 	}
 }
+
+// A percentage block margin of an item that cannot flex counts as zero while
+// the container's inline-size is indefinite, in the automatic minimum size
+// its ratio transfers from the line's cross size too (LOU-1335). Sizes from
+// Chrome 158 headless.
+func TestFlexIntrinsicContributionWithPercentageBlockMargins(t *testing.T) {
+	checkFlexContributions(t, []flexContributionCase{
+		{"canvas", "height:30px;", styledCanvas("flex:0 0 0;margin:100% 0"), 120, 30, 40},
+		{"canvas, calc", "height:30px;", styledCanvas("flex:0 0 0;margin:calc(5px + 100%) 0"), 80, 30, 40},
+		{"ratio box", "height:30px;", styledDiv("flex:0 0 0;margin:100% 0;aspect-ratio:1/1", "X"), 30, 30, 10},
+	})
+
+	// The block margins of a vertical writing mode are the left and right.
+	got := oofPageRects(t, ahemPage+
+		`<div id=w style="display:flex;writing-mode:vertical-rl;width:30px;height:max-content">`+
+		`<canvas width=10 height=40 style="flex:0 0 0;margin:0 100%"></canvas></div>`)
+	checkRectsFrom(t, got, map[string][]fragRect{"w": {{0, 0, 30, 120}}}, "Chrome 158, vertical")
+}
