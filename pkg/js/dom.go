@@ -564,7 +564,7 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		case html.DocumentFragmentNode, html.ShadowRootNode:
 			return vm.ToValue("#document-fragment")
 		}
-		return vm.ToValue(strings.ToUpper(e.node.QualifiedName()))
+		return vm.ToValue(elementNodeName(e.node))
 	case "nodeValue":
 		if e.node.Type == html.TextNode {
 			return vm.ToValue(e.node.Text)
@@ -574,7 +574,12 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if e.node.Type != html.ElementNode {
 			return goja.Undefined()
 		}
-		return vm.ToValue(strings.ToUpper(e.node.QualifiedName()))
+		return vm.ToValue(elementNodeName(e.node))
+	case "localName":
+		if e.node.Type != html.ElementNode {
+			return goja.Undefined()
+		}
+		return vm.ToValue(e.node.LocalName())
 	case "id":
 		id, _ := e.node.GetAttribute("id")
 		return vm.ToValue(id)
@@ -1350,7 +1355,7 @@ func (e *elementAccessor) Has(key string) bool {
 		return has
 	}
 	switch key {
-	case "tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
+	case "tagName", "localName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
 		"children", "childNodes", "parentElement", "parentNode", "style",
@@ -1513,6 +1518,19 @@ func (e *elementAccessor) attributeChanged(name string) {
 	}
 }
 
+// elementNodeName is nodeName and tagName: the qualified name
+// (Element::nodeName), upper-cased for an HTML element alone
+// (HTMLElement::nodeName, core/html/html_element.cc:254 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :270 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Blink leaves an XML document's
+// as written, which louis14 does not tell apart here.
+func elementNodeName(n *html.Node) string {
+	if n.NamespaceURI() == html.XHTMLNamespaceURI {
+		return strings.ToUpper(n.QualifiedName())
+	}
+	return n.QualifiedName()
+}
+
 // newElementNode returns a detached element not created by the parser, as
 // Document::CreateElementForBinding and the named constructors make.
 func newElementNode(tag string) *html.Node {
@@ -1537,7 +1555,7 @@ func (e *elementAccessor) Keys() []string {
 		return slices.Concat(shadowRootMembers, documentFragmentMembers)
 	}
 	keys := []string{
-		"tagName", "nodeName", "nodeType", "nodeValue", "id", "className",
+		"tagName", "localName", "nodeName", "nodeType", "nodeValue", "id", "className",
 		"textContent", "innerText", "innerHTML", "outerHTML", "dir",
 		"getAttribute", "setAttribute", "hasAttribute", "removeAttribute",
 		"children", "childNodes", "parentElement", "parentNode", "style",

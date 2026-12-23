@@ -105,14 +105,14 @@ func (sra *SVGRootAlgorithm) Layout() *LayoutResult {
 // the root <svg> as a CSS box; nested <svg>'s LayoutObject is a
 // LayoutSVGViewportContainer.
 func IsInlineSVG(node *LayoutInputNode) bool {
-	if node == nil || node.DOMNode == nil || node.DOMNode.TagName != "svg" {
+	if node == nil || node.DOMNode == nil || !node.DOMNode.HasSVGTagName("svg") {
 		return false
 	}
 	// Walk up the DOM looking for an SVG ancestor. If we find one,
 	// this <svg> is nested and is handled by the outer SVG's
 	// SVGViewportContainer path.
 	for p := node.DOMNode.Parent; p != nil; p = p.Parent {
-		if p.TagName == "svg" {
+		if p.HasSVGTagName("svg") {
 			return false
 		}
 	}
@@ -181,10 +181,9 @@ func treeScopeSVGResources(root *html.Node, styles map[*html.Node]*css.Style, ro
 	return registryOf(root)
 }
 
-// treeScopeState is an element's place in the document for its id map: in an
-// <svg> (an SVG element by its <svg> ancestor and tag, as the SVG build
-// decides; louis14's createElementNS records no namespace), the laid-out
-// <svg> it is in, and whether it has a layout object there.
+// treeScopeState is an element's place in the document for its id map:
+// whether it is inside an <svg>, the laid-out <svg> it is in, and whether it
+// has a layout object there.
 type treeScopeState struct {
 	inSVG           bool
 	svgRoot         *svg.SVGRoot
@@ -207,7 +206,7 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 	st := parent
 	if n.Type == html.ElementNode {
 		elt := svgElementAdapter{node: n}
-		if n.TagName == "svg" {
+		if n.HasSVGTagName("svg") {
 			st.inSVG = true
 		}
 		switch r := w.roots[n]; {
@@ -215,7 +214,8 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 			st = treeScopeState{inSVG: true, svgRoot: r, hasLayoutObject: true, takesChildren: true}
 		case st.inSVG && !svg.DisplayContents(elt, w.resolve):
 			// A display:contents element hands its parent's state on.
-			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && svg.CreatesLayoutObject(elt, w.resolve)
+			// An element of another namespace gets no SVG layout object.
+			st.hasLayoutObject = parent.hasLayoutObject && parent.takesChildren && n.IsSVGElement() && svg.CreatesLayoutObject(elt, w.resolve)
 			st.takesChildren = svg.TakesSVGChildren(n.TagName)
 		}
 		// The first element with its id only (RegisterElement is
@@ -236,7 +236,7 @@ func (w *treeScopeWalker) walk(n *html.Node, parent treeScopeState) {
 
 // hasSVGElement reports whether there is an <svg> element under n.
 func hasSVGElement(n *html.Node) bool {
-	if n.Type == html.ElementNode && n.TagName == "svg" {
+	if n.HasSVGTagName("svg") {
 		return true
 	}
 	for _, c := range n.Children {
@@ -250,7 +250,7 @@ func hasSVGElement(n *html.Node) bool {
 // registerResource registers the resource elt, the first element with its
 // id, provides (treeScopeSVGResources).
 func (w *treeScopeWalker) registerResource(elt svgElementAdapter, st treeScopeState) {
-	if elt.node.TagName == "filter" {
+	if elt.node.HasSVGTagName("filter") {
 		if f := svg.NewSVGResourceFilter(elt, svg.SVGLengthContext{}, w.resolve); f != nil {
 			f.NoLayoutObject = !st.hasLayoutObject
 			w.reg.Register(f)
@@ -286,7 +286,7 @@ func (a svgElementAdapter) SVGChildren() []svg.ElementAdapter {
 	}
 	var out []svg.ElementAdapter
 	for _, c := range html.FlatTreeTraversalChildrenOf(a.node) {
-		if c == nil || c.Type != html.ElementNode {
+		if !c.IsSVGElement() {
 			continue
 		}
 		out = append(out, svgElementAdapter{node: c})
@@ -299,8 +299,9 @@ func (a svgElementAdapter) IsAtShadowBoundary() bool {
 	return a.node.Parent != nil && a.node.Parent.IsShadowRoot()
 }
 
-// ChildNodes implements svg.ElementAdapter: the element and text node
-// children in DOM order. Comments and other nodes are left out.
+// ChildNodes implements svg.ElementAdapter: the SVG element and text node
+// children in DOM order. Comments, elements of other namespaces and other
+// nodes are left out.
 func (a svgElementAdapter) ChildNodes() []svg.SVGChildNode {
 	if a.node == nil {
 		return nil
@@ -313,7 +314,9 @@ func (a svgElementAdapter) ChildNodes() []svg.SVGChildNode {
 		}
 		switch c.Type {
 		case html.ElementNode:
-			out = append(out, svg.SVGChildNode{Element: svgElementAdapter{node: c}})
+			if c.IsSVGElement() {
+				out = append(out, svg.SVGChildNode{Element: svgElementAdapter{node: c}})
+			}
 		case html.TextNode:
 			out = append(out, svg.SVGChildNode{Text: c.Text, RawText: c.RawText, DOMNode: c})
 		}

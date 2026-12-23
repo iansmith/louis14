@@ -280,8 +280,8 @@ func (e *elementAccessor) setInnerHTML(htmlStr string) {
 		return
 	}
 
-	// Parse as fragment
-	children, err := html.ParseFragment(htmlStr)
+	// Parse as fragment, in this element's context
+	children, err := html.ParseFragmentInContext(htmlStr, e.node)
 	if err != nil {
 		return
 	}

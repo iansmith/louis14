@@ -320,7 +320,7 @@ func matchesSelectorPart(node *html.Node, part SelectorPart, ctx matchContext) b
 	// fallback for non-HTML elements in HTML documents (:152-162) is implicit
 	// here: the HTML tokenizer and parseSelectorPart both lowercase names.
 	if part.Element != "" && part.Element != "*" {
-		if node.TagName != part.Element {
+		if node.LocalName() != part.Element {
 			return false
 		}
 	}

@@ -349,7 +349,7 @@ func xmlLocalName(element *Node) string {
 			return name
 		}
 	}
-	return element.TagName
+	return element.LocalName()
 }
 
 // xmlAttributeLocalName is the name of element's attribute attr as the

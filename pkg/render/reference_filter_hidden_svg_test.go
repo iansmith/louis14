@@ -141,15 +141,15 @@ func findTag(n *html.Node, tag string) *html.Node {
 	return nil
 }
 
-// A script-built resource element resolves as a parsed one does. louis14's
-// createElementNS records no namespace (its node reports XHTML), so an
-// element inside an <svg> is SVG by its <svg> ancestor and its tag, as the
-// SVG build decides.
+// A script-built resource element resolves as a parsed one does: the nodes
+// are SVG elements, as createElementNS makes them.
 func TestReferenceResolve_ScriptBuiltGradient(t *testing.T) {
 	doc := render.ParsePage(t, `<!DOCTYPE html><style>body{margin:0}</style>
 <svg width="100" height="100"><rect width="100" height="100" fill="url(#g)"/></svg>`)
 	newElt := func(tag string, attrs map[string]string) *html.Node {
-		return &html.Node{Type: html.ElementNode, TagName: tag, Attributes: attrs}
+		n := &html.Node{Type: html.ElementNode, TagName: tag, Attributes: attrs}
+		n.SetNamespaceURI(html.SVGNamespaceURI)
+		return n
 	}
 	grad := newElt("lineargradient", map[string]string{"id": "g"})
 	grad.AddChild(newElt("stop", map[string]string{"stop-color": "blue"}))

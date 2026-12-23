@@ -9,7 +9,14 @@ import (
 )
 
 type Node struct {
-	Type       NodeType
+	Type NodeType
+	// TagName is the element's type identity, which every check for a
+	// built-in element compares, as Blink's Node::HasTagName compares a
+	// qualified name. For an element of the XHTML, SVG or MathML namespace
+	// it is the local name. For one of any other namespace, the null one
+	// included, it is "{namespace}local", which no built-in name equals.
+	// SetNamespaceURI, the one writer of the namespace, keeps this form; read
+	// the name itself with LocalName.
 	TagName    string
 	Attributes map[string]string
 	Text       string
@@ -125,8 +132,8 @@ type Node struct {
 	// core/dom/element.h:701 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 	namespaceURI string
 
-	// prefix is the element's namespace prefix, "" when it has none; TagName
-	// is the local name. Mirrors the prefix of Blink's Element::tag_name_
+	// prefix is the element's namespace prefix, "" when it has none; see
+	// LocalName. Mirrors the prefix of Blink's Element::tag_name_
 	// (core/dom/element.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	prefix string
 
@@ -227,8 +234,10 @@ const nullNamespace = "\x00"
 // SetNamespaceURI sets the namespace an element is created in, "" for none,
 // as Document::createElementNS builds the element's QualifiedName from its
 // namespace argument (core/dom/document.cc @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and gives TagName the form that
+// goes with it.
 func (n *Node) SetNamespaceURI(ns string) {
+	local := n.LocalName()
 	switch ns {
 	case XHTMLNamespaceURI:
 		ns = ""
@@ -236,6 +245,23 @@ func (n *Node) SetNamespaceURI(ns string) {
 		ns = nullNamespace
 	}
 	n.namespaceURI = ns
+	n.TagName = n.tagNameNamespace() + local
+}
+
+// tagNameNamespace is what TagName writes before the local name.
+func (n *Node) tagNameNamespace() string {
+	switch ns := n.NamespaceURI(); ns {
+	case XHTMLNamespaceURI, SVGNamespaceURI, MathMLNamespaceURI:
+		return ""
+	default:
+		return "{" + ns + "}"
+	}
+}
+
+// LocalName is the element's name without its prefix or namespace
+// (Element::localName): TagName less the namespace it may carry.
+func (n *Node) LocalName() string {
+	return strings.TrimPrefix(n.TagName, n.tagNameNamespace())
 }
 
 // NamespaceURI returns the element's namespace URI; XHTMLNamespaceURI when
@@ -262,7 +288,7 @@ func (n *Node) SetPrefix(prefix string) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :4275 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func (n *Node) QualifiedName() string {
-	return joinQualifiedName(n.prefix, n.TagName)
+	return joinQualifiedName(n.prefix, n.LocalName())
 }
 
 func joinQualifiedName(prefix, local string) string {
@@ -1254,10 +1280,14 @@ func IsReplacedElementTag(tag string) bool {
 // html_image_element.cc:517-543 @ d4ecdfed88f962439247c2ad36b8fe47805b1520),
 // so it is an ordinary block container holding its alt text.
 //
-// An HTML <audio> is replaced too (a LayoutMedia); it is matched by node so
-// an <audio> in another namespace is not.
+// An HTML <audio> is replaced too (a LayoutMedia). Outside HTML only the SVG
+// <svg> is replaced (LayoutSVGRoot): an SVG or MathML element named img is no
+// HTMLImageElement, and an svg of another namespace is no SVGSVGElement.
 func IsReplacedElement(n *Node) bool {
-	return (IsReplacedElementTag(n.TagName) || n.HasHTMLTagName("audio")) &&
+	if n.NamespaceURI() != XHTMLNamespaceURI || n.TagName == "svg" {
+		return n.HasSVGTagName("svg")
+	}
+	return (IsReplacedElementTag(n.TagName) || n.TagName == "audio") &&
 		!(n.TagName == "img" && n.LayoutDisposition == LayoutDispositionFallbackContent)
 }
 
@@ -1265,6 +1295,12 @@ func IsReplacedElement(n *Node) bool {
 // HTML namespace (Node::HasTagName with an HTML qualified name).
 func (n *Node) HasHTMLTagName(tag string) bool {
 	return n != nil && n.Type == ElementNode && n.TagName == tag && n.NamespaceURI() == XHTMLNamespaceURI
+}
+
+// HasSVGTagName reports whether n is the SVG element named tag
+// (Node::HasTagName with an SVG qualified name).
+func (n *Node) HasSVGTagName(tag string) bool {
+	return n.IsSVGElement() && n.TagName == tag
 }
 
 // ImageSourceURL returns the URL an element's ImageLoader loads: <img> the

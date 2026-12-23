@@ -28,6 +28,7 @@ type Parser struct {
 	cssFetcher       CSSFetcher    // Optional fetcher for external stylesheets
 	scriptFetcher    ScriptFetcher // Optional fetcher for external <script src> content
 	fragmentMode     bool          // When true, <script> becomes a DOM node
+	fragmentContext  *Node         // The element a fragment goes into, if known
 	commentSeenInPre bool          // True when a comment has been seen inside a <pre> element
 	// isXML is true for a document built as Blink's XMLDocumentParser builds
 	// one: its elements are exactly the parsed ones, each where it is
@@ -1289,9 +1290,24 @@ func ParseDocument(htmlContent, mimeType string, cssFetcher CSSFetcher, scriptFe
 // HTML fragments"): its nodes are the direct children of the parse root,
 // leading whitespace included. See parentForStartTag.
 func ParseFragment(htmlContent string) ([]*Node, error) {
+	return ParseFragmentInContext(htmlContent, nil)
+}
+
+// ParseFragmentInContext is ParseFragment for the fragment that goes into
+// context, as innerHTML's does: a start tag not inside another element of
+// the fragment takes its namespace from context
+// (HTMLTreeBuilder::AdjustedCurrentStackItem,
+// core/html/parser/html_tree_builder.cc:1295 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1326 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). Blink gives an XML document's
+// fragment the namespaces in scope at context instead
+// (XMLDocumentParser::ParseDocumentFragment), which is the same for an
+// element whose default namespace is its own.
+func ParseFragmentInContext(htmlContent string, context *Node) ([]*Node, error) {
 	parser := NewParser(htmlContent)
 	parser.setXML(false) // the fragment is HTML, even with an <?xml prolog
 	parser.fragmentMode = true
+	parser.fragmentContext = context
 	doc, err := parser.Parse()
 	if err != nil {
 		return nil, err
@@ -1408,7 +1424,13 @@ func stripCDATA(s string) string {
 // (XHTML) namespace.
 func (p *Parser) insertElement(node, parent *Node) {
 	if !p.isXML {
-		node.SetNamespaceURI(namespaceForInsertedElement(node.TagName, parent))
+		// The adjusted current node: a fragment's context element stands in
+		// for the parse root.
+		current := parent
+		if p.fragmentContext != nil && parent == p.doc.Root {
+			current = p.fragmentContext
+		}
+		node.SetNamespaceURI(namespaceForInsertedElement(node.TagName, current))
 	}
 	p.insertionTarget(parent).AddChild(node)
 }
@@ -1477,8 +1499,8 @@ func (p *Parser) attachDeclarativeShadowRoot(node, parent *Node) bool {
 // html_construction_site.cc:1059).
 //
 // Not modelled (LOU-437 decision L7): the "breakout" that pops foreign
-// content for HTML start tags such as <div> or <p> directly inside <svg>,
-// and fragment (innerHTML) parsing context. Tag names arrive lowercased
+// content for HTML start tags such as <div> or <p> directly inside <svg>.
+// Tag names arrive lowercased
 // from the tokenizer, so SVG's foreignObject is "foreignobject".
 func namespaceForInsertedElement(tag string, parent *Node) string {
 	if parent != nil && parent.Type == ElementNode && parent.NamespaceURI() != XHTMLNamespaceURI &&

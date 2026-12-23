@@ -86,7 +86,7 @@ func TestTypeSelectorsMatchForeignElements(t *testing.T) {
 	want := xhtmlDoc(`<div style="width:50px;height:50px;background:green"></div>`)
 	for _, name := range []string{"circle", "br", "img", "style"} {
 		t.Run(name, func(t *testing.T) {
-			if !sameRender(t, xhtmlDoc(`<h:style>`+name+box+`</h:style><x:`+name+`/>`), want) {
+			if !sameRender(t, xhtmlDoc(`<h:style style="display:none">`+name+box+`</h:style><x:`+name+`/>`), want) {
 				t.Errorf("the rule %s does not style <x:%s>", name, name)
 			}
 		})

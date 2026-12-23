@@ -393,7 +393,7 @@ func treeShape(n *Node) string {
 			}
 			return
 		}
-		b.WriteString(n.TagName)
+		b.WriteString(n.LocalName())
 		if id := n.Attributes["id"]; id != "" {
 			b.WriteString("#" + id)
 		}
