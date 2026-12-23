@@ -411,3 +411,45 @@ func TestFlexKeywordBlockLimitsOfRatioItem(t *testing.T) {
 			fragRect{0, 0, 300, 5}, fragRect{0, 0, 20, 20}, fragRect{300, 0, 10, 10}},
 	})
 }
+
+// A sizing value that is no size is auto: the cascade keeps `AUTO` and an
+// invalid value as written, which Blink's parser reads as auto or drops, so
+// the item stretches and keeps its automatic minimum
+// (DoesItemComputedCrossSizeHaveAuto) (LOU-1335). Rects from Chrome 158
+// headless.
+func TestFlexSizeThatIsNoSizeIsAuto(t *testing.T) {
+	const row, column = "height:100px;", "flex-direction:column;width:300px;"
+	stretchedColumn := fragRect{0, 0, 300, 10}
+	var cases []flexFollowerCase
+	for _, v := range []string{"AUTO", "foo", "content", "fit-content(20px)"} {
+		cases = append(cases,
+			shrinkWrappedCase("row height "+v, row, followedDiv("height:"+v, "XX"), 20, 100),
+			flexFollowerCase{"column width " + v, column, followedDiv("width:"+v, "XX"),
+				stretchedColumn, stretchedColumn, fragRect{300, 0, 10, 10}})
+	}
+	checkFlexItemAndFollower(t, append(cases,
+		shrinkWrappedCase("ratio item, height foo", "height:50px;", followedRatioItem("height:foo", "XX"), 100, 50),
+		shrinkWrappedCase("ratio item, min-width foo", "",
+			followedDiv("aspect-ratio:1/1;height:20px;min-width:foo", "XXXXXXXXXX"), 100, 20),
+	))
+}
+
+// The keyword min and max widths of a stretched replaced item resolve against
+// the size it takes from its stretched height (MinMaxSizesFunc in the item's
+// layout space) (LOU-1335). Rects from Chrome 158 headless.
+func TestFlexKeywordLimitsOfStretchedReplacedItem(t *testing.T) {
+	sized := func(name, item string, w, h float64) flexFollowerCase {
+		return flexFollowerCase{name, "height:50px;width:300px;", item,
+			fragRect{0, 0, 300, 50}, fragRect{0, 0, w, h}, fragRect{300, 0, 10, 10}}
+	}
+	canvas := func(style string) string {
+		return `<canvas id=i width=40 height=20 style="` + style + `"></canvas>`
+	}
+	checkFlexItemAndFollower(t, []flexFollowerCase{
+		sized("max-width max-content", canvas("max-width:max-content;flex:1"), 100, 50),
+		sized("max-width min-content", canvas("max-width:min-content"), 100, 50),
+		sized("max-width and max-height", canvas("max-width:max-content;max-height:30px;flex:1"), 60, 30),
+		sized("min-width min-content", canvas("min-width:min-content;flex:0 0 0"), 100, 50),
+		sized("svg with a viewBox", `<svg id=i viewBox="0 0 2 1" style="max-width:fit-content;flex:1"></svg>`, 100, 50),
+	})
+}
