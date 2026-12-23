@@ -296,7 +296,8 @@ func defaultFontsDir() string {
 	return filepath.Join(filepath.Dir(thisFile), "..", "..", "fonts")
 }
 
-// DefaultFontConfig returns a FontConfig using the bundled Atkinson Hyperlegible fonts.
+// DefaultFontConfig returns a FontConfig using the bundled Atkinson Hyperlegible
+// fonts, and Liberation Mono for monospace (resolveBuiltinFamily).
 func DefaultFontConfig() FontConfig {
 	dir := defaultFontsDir()
 	return FontConfig{
@@ -304,8 +305,8 @@ func DefaultFontConfig() FontConfig {
 		Bold:       filepath.Join(dir, "AtkinsonHyperlegible-Bold.ttf"),
 		Italic:     filepath.Join(dir, "AtkinsonHyperlegible-Italic.ttf"),
 		BoldItalic: filepath.Join(dir, "AtkinsonHyperlegible-BoldItalic.ttf"),
-		Monospace:  filepath.Join(dir, "AtkinsonHyperlegibleMono-Regular.otf"),
-		MonoBold:   filepath.Join(dir, "AtkinsonHyperlegibleMono-Bold.otf"),
+		Monospace:  liberationPath(dir, "Mono", false, false),
+		MonoBold:   liberationPath(dir, "Mono", true, false),
 		Ahem:       filepath.Join(dir, "Ahem.ttf"),
 	}
 }
@@ -502,7 +503,21 @@ func (fc FontConfig) resolveBuiltinFamily(family string, bold, italic bool) stri
 	case "noto sans tai le":
 		return notoPath(dir, "SansTaiLe", ".ttf", false) // it has no bold face
 	case "courier", "courier new", "liberation mono", "monospace":
-		return atkinsonMonoPath(dir, bold, italic)
+		// Chrome's Linux fixed font is the family "Monospace"
+		// (IDS_FIXED_FONT_FAMILY, chrome/app/resources/
+		// locale_settings_linux.grd:159-161; kWebKitFixedFontFamily,
+		// chrome/browser/ui/prefs/prefs_tab_helper.cc:149;
+		// FontSelector::FamilyNameFromSettings, platform/fonts/
+		// font_selector.cc:84-85; all @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		//
+		// no Blink analog: which face that is, is fontconfig's answer. Chrome
+		// 159 on the wpt.fyi runners draws it in DejaVu Sans Mono, which is
+		// not bundled; Liberation Mono stands in for it, 0.6em wide for
+		// DejaVu's 0.602em, with other line metrics. Courier New is Liberation
+		// Mono to fontconfig (30-metric-aliases.conf), and Courier has no
+		// face of its own here.
+		return liberationPath(dir, "Mono", bold, italic)
 	}
 	// CSSTest vendored faces (pkg/text/csstest). Each registered family is
 	// matched case-insensitively per CSS Fonts 3 §3.1 ("Font family names are
@@ -549,7 +564,8 @@ func latinModernRomanPath(dir string, bold, italic bool) string {
 	}
 }
 
-// liberationPath names a Liberation face file; style is "Sans" or "Serif".
+// liberationPath names a Liberation face file; style is "Sans", "Serif" or
+// "Mono".
 func liberationPath(dir, style string, bold, italic bool) string {
 	variant := "Regular"
 	switch {
@@ -561,19 +577,6 @@ func liberationPath(dir, style string, bold, italic bool) string {
 		variant = "Italic"
 	}
 	return filepath.Join(dir, "Liberation"+style+"-"+variant+".ttf")
-}
-
-func atkinsonMonoPath(dir string, bold, italic bool) string {
-	switch {
-	case bold && italic:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-BoldItalic.otf")
-	case bold:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-Bold.otf")
-	case italic:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-RegularItalic.otf")
-	default:
-		return filepath.Join(dir, "AtkinsonHyperlegibleMono-Regular.otf")
-	}
 }
 
 // measureWidth returns the advance width of text for a given font path+size,

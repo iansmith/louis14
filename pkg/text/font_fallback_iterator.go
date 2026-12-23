@@ -267,11 +267,10 @@ func (l *FontFallbackList) getLastResortFallbackFont() string {
 // scriptFontFamilies is a row of fallbackFonts: the scripts it is the row
 // of and their fonts, Blink's GenericFontFamilySettings::Standard and
 // ::Fixed for a script. standard is a family name resolveBuiltinFamily
-// knows; fixed is a bundled file by weight and slope, a font
-// resolveBuiltinFamily has no family name for, or nil when a monospace
-// font has the standard one too. languages are the content languages
-// fontconfig knows the row's font as a font of, as language subtags in
-// lower case: see fallbackFontsForLocale.
+// knows; fixed is a bundled file by weight and slope, or nil when a
+// monospace font has the standard one too. languages are the content
+// languages fontconfig knows the row's font as a font of, as language
+// subtags in lower case: see fallbackFontsForLocale.
 type scriptFontFamilies struct {
 	scripts   []string
 	languages []string
@@ -288,11 +287,9 @@ type scriptFontFamilies struct {
 var fallbackFonts = []scriptFontFamilies{
 	// The standard font is Chrome's default, Times New Roman, which the
 	// bundled Liberation Serif stands for. The fixed font is Liberation
-	// Mono: the "monospace" family is Atkinson Hyperlegible Mono here, the
-	// font a monospace text is in already, which has Latin alone;
-	// Liberation Mono is the monospace font fontconfig gives Chrome on the
-	// wpt.fyi runners for a Greek, Cyrillic or Hebrew character, at the
-	// same advance.
+	// Mono, the font of the "monospace" family here (resolveBuiltinFamily):
+	// a monospace text whose own font lacks a Greek, Cyrillic or Hebrew
+	// character has it from there, at the advance of monospace.
 	{
 		scripts:  []string{kScriptCommon},
 		standard: css.StandardFontFamily,
