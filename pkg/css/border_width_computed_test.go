@@ -72,3 +72,29 @@ func TestBorderWidth_InheritsComputed(t *testing.T) {
 		}
 	}
 }
+
+// An interpolated border width is converted as a declared one is:
+// CSSLengthInterpolationType::ApplyStandardPropertyValue applies it through
+// StyleBuilder::ApplyProperty, the border widths having no Length setter
+// (core/animation/css_length_interpolation_type.cc:240-292,
+// length_property_functions.cc:522-688 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Each animation is paused half way
+// through.
+func TestBorderWidth_AnimatedComputedIsWholePixels(t *testing.T) {
+	for _, tc := range []struct {
+		from, to string
+		want     float64
+	}{
+		{"1px", "4px", 2},
+		{"0px", "1px", 1},
+		{"0.1em", "0.4em", 2},
+	} {
+		doc := cascadeHTML(t, `<style>
+@keyframes w { from { border-top-width: `+tc.from+`; } to { border-top-width: `+tc.to+`; } }
+#a { font-size: 10px; border-style: solid; animation: w 10s linear -5s paused; }
+</style><div id="a"></div>`, nil)
+		if got := lengthOf(t, styleByID(t, doc, "a"), "border-top-width"); got != tc.want {
+			t.Errorf("%s to %s: border-top-width = %v, want %v", tc.from, tc.to, got, tc.want)
+		}
+	}
+}
