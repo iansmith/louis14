@@ -690,6 +690,20 @@ func (env *cssInterpolationEnvironment) resolveKeyframeStyle(eff *KeyframeEffect
 	return out
 }
 
+// propertySpecificKeyframe is a keyframe's value of one property. Mirrors
+// Keyframe::PropertySpecificKeyframe (core/animation/keyframe.h:213 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+type propertySpecificKeyframe struct {
+	offset float64
+	// declared is the text value was computed from: the keyframe's or, for the
+	// underlying value of a custom property, the element's own declaration.
+	declared, value string
+	easing          TimingFunction
+	// underlying is true for the underlying value. known is false when base
+	// holds none and its text is not known here: the property is left as it is.
+	underlying, known bool
+}
+
 // interpolate returns the value of prop in eff at simpleProgress, and whether
 // it is the underlying value (of a neutral keyframe or `revert-layer`); ok is
 // false when no keyframe yields a value, or that underlying value is not known.
@@ -699,17 +713,8 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 	simpleProgress = math.Max(0, math.Min(simpleProgress, 1))
 
 	// Build the per-property keyframe list: offset -> value.
-	type pkf struct {
-		offset float64
-		value  string
-		easing TimingFunction
-		// underlying is true for the underlying value. known is false when
-		// base holds none and its text is not known here: the property is
-		// left as it is.
-		underlying, known bool
-	}
-	pick := func(kf pkf) (string, bool, bool) { return kf.value, kf.underlying, kf.known }
-	var list []pkf
+	pick := func(kf propertySpecificKeyframe) (string, bool, bool) { return kf.value, kf.underlying, kf.known }
+	var list []propertySpecificKeyframe
 	for _, kf := range eff.Keyframes {
 		v, known := kf.Declarations[prop]
 		underlying := !known
@@ -727,6 +732,7 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			}
 			v, known = env.underlyingValue(prop)
 		}
+		declared := v
 		v = env.resolve(prop, v)
 		// `revert-layer` removes the animation origin: it is the value from
 		// before the animations. Every other CSS-wide keyword stays, for the
@@ -735,7 +741,10 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 			underlying = true
 			v, known = env.underlyingValue(prop)
 		}
-		list = append(list, pkf{offset: kf.offsetOrSelf(), value: v, easing: kf.Easing, underlying: underlying, known: known})
+		if underlying && isCustomProperty(prop) && env.cascade != nil {
+			declared = env.cascade.declared[prop]
+		}
+		list = append(list, propertySpecificKeyframe{offset: kf.offsetOrSelf(), declared: declared, value: v, easing: kf.Easing, underlying: underlying, known: known})
 	}
 	if len(list) == 0 {
 		return "", false, false
@@ -777,10 +786,9 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		eased := easing.Evaluate(localFraction, limitRight)
 		from, to := env.keywordValue(prop, lo.value), env.keywordValue(prop, hi.value)
 		var v string
-		if isCustomProperty(prop) {
-			// An unregistered one (louis14 registers none) has no
-			// interpolation type but the discrete default
-			// (InterpolationTypesMap::Get,
+		if isCustomProperty(prop) && !env.interpolatesCustomProperty(prop, lo, hi) {
+			// An unregistered one has no interpolation type but the discrete
+			// default (InterpolationTypesMap::Get,
 			// core/animation/interpolation_types_map.cc:110-114, :503-504 @
 			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 			v = flipAtMidpoint(from, to, eased)
@@ -798,6 +806,51 @@ func (env *cssInterpolationEnvironment) interpolate(eff *KeyframeEffect, prop st
 		return v, false, true
 	}
 	return "", false, false
+}
+
+// interpolatesCustomProperty reports whether the custom property name, of which
+// from and to are two keyframe values, is interpolated. Blink does so only for
+// one registered with @property, which louis14 does not read. So it guesses:
+// the property is interpolated, as a registered one, unless a value comes from
+// an attr() or from the property itself, or is a CSS-wide keyword beside the
+// underlying value. Those flip, as for one that is not registered.
+func (env *cssInterpolationEnvironment) interpolatesCustomProperty(name string, from, to propertySpecificKeyframe) bool {
+	_, fromWide := cssWideKeyword(from.value)
+	_, toWide := cssWideKeyword(to.value)
+	if fromWide && to.underlying || toWide && from.underlying {
+		return false
+	}
+	seen := make(map[string]bool)
+	return !env.dependsOnAttrOr(name, from.declared, seen) && !env.dependsOnAttrOr(name, to.declared, seen)
+}
+
+// dependsOnAttrOr reports whether value holds an attr() or names the custom
+// property name, itself or in a custom property of the element that it names.
+// seen are those looked at.
+func (env *cssInterpolationEnvironment) dependsOnAttrOr(name, value string, seen map[string]bool) bool {
+	references := scanSubstitutionFunctions(value)
+	if references.attr || !references.varOrEnv {
+		return references.attr
+	}
+	for tokenizer := NewCSSTokenizer(value); ; {
+		token := tokenizer.TokenizeSingle()
+		if token.IsEOF() {
+			return false
+		}
+		if token.GetType() != IdentToken {
+			continue
+		}
+		reference := token.Value()
+		if reference == name {
+			return true
+		}
+		if env.cascade != nil && !seen[reference] {
+			seen[reference] = true
+			if env.dependsOnAttrOr(name, env.cascade.declared[reference], seen) {
+				return true
+			}
+		}
+	}
 }
 
 // underlyingValue returns the underlying value of prop, which a neutral
@@ -955,7 +1008,9 @@ func interpolateValue(prop, from, to string, t float64, base *Style) string {
 		}
 	}
 	from, to = spacingPixels(prop, from), spacingPixels(prop, to)
-	from, to = numberText(from, base), numberText(to, base)
+	if !isCustomProperty(prop) { // its calc() stays as written
+		from, to = numberText(from, base), numberText(to, base)
+	}
 	// <length-percentage> interpolation as a (pixels, percent) pair.
 	// Mirrors Blink InterpolableLength::MaybeConvertCSSValue /
 	// Interpolate (core/animation/interpolable_length.cc:58, :651) at
@@ -1390,6 +1445,7 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	// animation-timing-function is the default per-keyframe easing), so a
 	// sample is the effect at rt.SimpleProgress.
 	var samples []keyframeSample
+	animatesCorner := false
 	for i, a := range anims {
 		var localTime float64
 		if localTimes != nil {
@@ -1410,6 +1466,11 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 		// whichever animation animates it.
 		env.addInterpolations(a.Effect, rt.SimpleProgress, importantProps)
 		samples = append(samples, keyframeSample{effect: a.Effect, progress: rt.SimpleProgress})
+		animatesCorner = animatesCorner ||
+			slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return a.Effect.Properties[corner] })
+	}
+	if animatesCorner {
+		style.spreadBorderRadius() // Style.Set does not, for a corner that is zero.
 	}
 	for _, sample := range samples {
 		values := env.resolveKeyframeStyle(sample.effect, sample.progress)
@@ -1449,9 +1510,10 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 			// (resolveAnimatedSubstitutions).
 			style.setActiveInterpolation(prop, importantProps)
 		}
-		if values[borderRadiusLonghands[0]] != "" && style.holdBorderRadiusWhole() {
-			style.setActiveInterpolation("border-radius", importantProps)
-		}
+	}
+	if animatesCorner && style.holdBorderRadiusWhole() &&
+		!slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool { return !style.activeInterpolationsForAnimations[corner] }) {
+		style.setActiveInterpolation("border-radius", importantProps)
 	}
 }
 

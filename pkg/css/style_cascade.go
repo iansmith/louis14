@@ -113,6 +113,13 @@ func containsSubstitutionFunction(value string) bool {
 	}
 }
 
+// isLiteralValue reports whether value is no CSS-wide keyword and has nothing
+// to substitute.
+func isLiteralValue(value string) bool {
+	_, wide := cssWideKeyword(value)
+	return !wide && !containsSubstitutionFunction(value)
+}
+
 // mayHoldVarOrEnv reports whether value has the text of a var() or env(): a
 // cheap test before scanSubstitutionFunctions.
 func mayHoldVarOrEnv(value string) bool {
@@ -225,7 +232,7 @@ func (c *styleCascade) setInterpolations(interpolate func(name string) (string, 
 func (c *styleCascade) applyCustomProperties(style *Style) {
 	names := make([]string, 0, len(c.declared))
 	for name, value := range c.declared {
-		if _, wide := cssWideKeyword(value); c.interpolate == nil && !wide && !containsSubstitutionFunction(value) {
+		if c.interpolate == nil && isLiteralValue(value) {
 			// A value on its own computes to itself.
 			style.setExplicitInheritance(name, false)
 			style.Properties[name] = value
@@ -463,11 +470,7 @@ func parseSubstitutedValue(property, value string) map[string]string {
 			return nil
 		}
 	}
-	if radius, whole := parsed.Declarations["border-radius"]; whole {
-		for _, corner := range borderRadiusLonghands {
-			parsed.Declarations[corner] = radius
-		}
-	}
+	copyBorderRadiusToCorners(parsed.Declarations)
 	return parsed.Declarations
 }
 

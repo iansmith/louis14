@@ -200,12 +200,25 @@ func TestKeyframeValues(t *testing.T) {
 }
 
 // A custom property that an animation sets is read by the declarations below
-// the animation, not by the ones it replaces, flips at the midpoint, and in a
-// cycle is as unset.
+// the animation, not by the ones it replaces, and in a cycle is as unset. A
+// registered one interpolates; an unregistered one flips at the midpoint, which
+// louis14 does for the values here (interpolatesCustomProperty).
 func TestKeyframesAndCustomProperties(t *testing.T) {
+	const registered = `@property --l1{syntax:"<length>";inherits:true;initial-value:0px} `
 	checkComputedValues(t, []computedValueCase{
-		{`#t{--l1:3px} #t::before{--l2:var(--l1, unset)} @keyframes k{from{--l1:1px}} #t{animation:k 4s -2s linear paused}`, "b --l2", "3px"},
-		{`#t{--l2:1px;border-radius:var(--l2)} @keyframes k{to{border-top-right-radius:1px;--l2:5px}} #t{animation:k 4s -3s linear paused}`, "t border-top-left-radius", "5px"},
+		{`#t{--l1:3px} #t::before{--l2:var(--l1, unset)} @keyframes k{from,to{--l1:1px}} #t{animation:k 4s -2s linear paused}`, "b --l2", "1px"},
+		{registered + `#t{--l1:2px} @keyframes k{from{--l1:10px} to{--l1:revert-layer}} #t{animation:k 4s -1s linear paused}`, "t --l1", "8px"},
+		{registered + `#p{--l1:2px} @keyframes k{to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "4px"},
+		{registered + `#t{--l1:var(--no,2px)} @keyframes k{to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "4px"},
+		{registered + `#p{--l2:2px} @keyframes k{from{--l1:var(--l2)} to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "4px"},
+		{registered + `#p{--l1:2px} @keyframes k{from{--l1:var(--no)} to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "4px"},
+		{`#t{--l1:10px} @keyframes k{from{--l1:attr(data-no px,2px)}} #t{animation:k 4s -1s linear paused}`, "t --l1", "2px"},
+		{`#t{--l2:attr(data-no px,2px)} @keyframes k{from{--l1:var(--l2)} to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "2px"},
+		{`#t{--l1:attr(data-no px,2px)} @keyframes k{to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "2px"},
+		{`#p{--l1:2px} @keyframes k{from{--l1:var(--l1)} to{--l1:10px}} #t{animation:k 4s -1s linear paused}`, "t --l1", "2px"},
+		{`#p{--l1:2px} #t{--l1:10px} @keyframes k{from{--l1:unset}} #t{animation:k 4s -1s linear paused}`, "t --l1", "2px"},
+		{`#t{--l2:1px;border-radius:var(--l2)} @keyframes k{from,to{border-top-right-radius:1px;--l2:5px}} #t{animation:k 4s -3s linear paused}`, "t border-top-left-radius", "5px"},
+		{`#t{--l2:1px;border-radius:var(--l2)} @keyframes k{from,to{border-top-left-radius:1px;--l2:5px}} #t{animation:k 4s -3s linear paused}`, "t border-top-right-radius", "5px"},
 		{`#t{--l1:3px} #t::before{--l2:var(--l1, unset)} @keyframes k{from{--l1:var(--l2)}} #t::before{animation:k 4s -2s linear paused}`, "b --l1", "3px"},
 		{`#t{--l1:3px} #t::before{--l2:var(--l1, 7px)} @keyframes k{from{--l1:var(--l2)}} #t::before{animation:k 4s -2s linear paused}`, "b --l1", "3px"},
 		{`#t{--l1:3px;animation:k 4s -2s linear paused} #t::before{--l2:var(--l1, unset)} #t::before{animation:inherit} @keyframes k{from{--l1:var(--l2)}}`, "b --l1", "3px"},
@@ -249,8 +262,15 @@ func TestBorderRadiusAndItsCorners(t *testing.T) {
 		{`#t{--l2:2px} div{border-radius:var(--l2)} #c{all:inherit}`, "c border-top-left-radius", "2px"},
 		{`#t{border-radius:2px} #c{all:inherit}`, "c border-top-left-radius", "2px"},
 		{`#t{border-radius:2px} #c{border-radius:4px 5px;all:inherit}`, "c border-top-left-radius", "2px"},
-		{`#t{border-radius:1em; border-bottom-right-radius:attr(data-l px, 4px)}`, "t border-top-left-radius", "16px"},
 		{`#t{border-radius:1em; border-bottom-right-radius:4px}`, "t border-top-left-radius", "16px"},
+		{`#t{border-radius:5px;border-top-left-radius:2px}`, "t border-top-right-radius", "5px"},
+		{`#t{border-top-left-radius:2px !important;} div#t{border-radius:5px}`, "t border-top-right-radius", "5px"},
+		{`#t{border-radius:5px;border-top-left-radius:calc(1% - 2px)}`, "t border-top-right-radius", "5px"},
+		{`@layer a{#t{border-radius:0;border-top-left-radius:5px}} @layer b{#t{border-top-left-radius:revert-layer}}`, "t border-top-left-radius", "5px"},
+		{`@layer a{#t{border-radius:0;border-top-left-radius:5px}} @layer b{#t{border-radius:revert-layer}}`, "t border-top-left-radius", "5px"},
+		{`@layer a{#t{border-radius:0;border-top-left-radius:5px}} @layer b{#t{all:revert-layer}}`, "t border-top-left-radius", "5px"},
+		{`@layer a{#t{border-radius:0;border-top-left-radius:5px}} @layer b{#t{border-top-left-radius:revert-layer}}`, "t border-top-right-radius", "0px"},
+		{`#t{border-radius:1em; border-bottom-right-radius:attr(data-l px, 4px)}`, "t border-top-left-radius", "16px"},
 		{`#t{--a:4px;border-radius:1em; border-bottom-right-radius:var(--a)}`, "t border-top-left-radius", "16px"},
 		{`#t{border-radius:1em; border-bottom-right-radius:var(--no)}`, "t border-bottom-right-radius", "0px"},
 		{`#t{border-radius:2px} #c{border-radius:inherit}`, "c border-top-left-radius", "2px"},
@@ -261,8 +281,6 @@ func TestBorderRadiusAndItsCorners(t *testing.T) {
 		{`#p{border-radius:8px;} #p{all:unset}`, "p border-top-left-radius", "0px"},
 		{`*{all:inherit;} #p{ border-radius:8px;}`, "t border-top-left-radius", "8px"},
 		{`#p{ border-radius:8px;} #p{all:unset !important} #t{border-radius:inherit}`, "p border-top-left-radius", "0px"},
-		{`#t{border-radius:5px;border-top-left-radius:0}`, "t border-top-left-radius", "0px"},
-		{`#t{border-radius:5px;border-top-left-radius:2px}`, "t border-top-right-radius", "5px"},
 		{`#t{border-radius:5px;border-top-left-radius:2px;border-radius:6px}`, "t border-top-left-radius", "6px"},
 		{`#t{border-top-left-radius:2px;border-radius:6px}`, "t border-top-left-radius", "6px"},
 		{`#t{border-radius:5px} #t{border-radius:inherit}`, "t border-top-left-radius", "0px"},
@@ -270,7 +288,6 @@ func TestBorderRadiusAndItsCorners(t *testing.T) {
 		{`#p{border-radius:5px} #t{border-radius:inherit;border-top-left-radius:1px}`, "t border-top-right-radius", "5px"},
 		{`@layer a{#t{border-radius:5px}} @layer b{#t{border-top-left-radius:1px;}} @layer c{#t{border-radius:revert-layer}}`, "t border-top-right-radius", "5px"},
 		{`#t{border-radius:5px} #t{all:unset}`, "t border-top-left-radius", "0px"},
-		{`#t{border-top-left-radius:2px !important;} div#t{border-radius:5px}`, "t border-top-right-radius", "5px"},
 		{`#t{border-radius:5px;border-top-left-radius:var(--no)}`, "t border-top-left-radius", "0px"},
 		{`#p{--l:3px} #t{border-radius:5px;border-top-left-radius:var(--l)}`, "t border-top-right-radius", "5px"},
 		{`@layer a{#t{border-radius:5px}} @layer b{#t{border-top-left-radius:1px;border-radius:var(--no,revert-layer)}}`, "t border-top-left-radius", "5px"},

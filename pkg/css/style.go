@@ -638,10 +638,19 @@ func (s *Style) Set(property, value string) {
 		expandShorthand(s, property, value)
 		return
 	}
-	if strings.HasSuffix(property, "-radius") && slices.Contains(borderRadiusLonghands, property) {
-		s.spreadBorderRadius()
-	}
 	s.Properties[property] = value
+	// Known divergence: a corner written out as zero does not spread a
+	// border-radius held whole, which GetBorderRadiiResolved still reads for
+	// it when no corner is above zero. The fragments of a split box all draw
+	// the element's four corners, so spreading it needs the fragments' corners
+	// (pkg/render/paint_layer.go) too; border-radius is then always expanded,
+	// and nothing here is needed.
+	if strings.HasSuffix(property, "-radius") && slices.Contains(borderRadiusLonghands, property) {
+		if _, whole := s.Properties["border-radius"]; whole &&
+			!(isLiteralValue(value) && !IsMathFunction(value) && s.parseBorderRadiusEllipticalResolved(property, 1, 1).IsZero()) {
+			s.spreadBorderRadius()
+		}
+	}
 }
 
 // borderRadiusLonghands are the corners, top left first and clockwise.
@@ -650,14 +659,20 @@ var borderRadiusLonghands = shorthandLonghands["border-radius"]
 // spreadBorderRadius moves a border-radius held whole onto the corners, for one
 // of them to take a value of its own.
 func (s *Style) spreadBorderRadius() {
-	radius, whole := s.Properties["border-radius"]
+	copyBorderRadiusToCorners(s.Properties)
+	delete(s.Properties, "border-radius")
+}
+
+// copyBorderRadiusToCorners gives each corner that values does not hold the
+// border-radius that it holds whole.
+func copyBorderRadiusToCorners(values map[string]string) {
+	radius, whole := values["border-radius"]
 	if !whole {
 		return
 	}
-	delete(s.Properties, "border-radius")
 	for _, corner := range borderRadiusLonghands {
-		if _, set := s.Properties[corner]; !set {
-			s.Properties[corner] = radius
+		if _, set := values[corner]; !set {
+			values[corner] = radius
 		}
 	}
 }
@@ -3240,12 +3255,7 @@ func snapshotForAllRevert(s *Style) allShorthandRevertSnapshot {
 	for k, v := range s.Properties {
 		snap[k] = v
 	}
-	if radius, whole := snap["border-radius"]; whole {
-		// Each corner reverts on its own.
-		for _, corner := range borderRadiusLonghands {
-			snap[corner] = radius
-		}
-	}
+	copyBorderRadiusToCorners(snap) // Each corner reverts on its own.
 	return snap
 }
 
