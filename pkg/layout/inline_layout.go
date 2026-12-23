@@ -304,6 +304,7 @@ func inlineOOFCandidate(item *InlineItem, lineWDM WritingDirectionMode, inlineOf
 		inlineEdge = InlineStaticPositionEdge(style, nil, oofWDM, containerWDM)
 		// Blink's edge is of the line, line-left to line-right: an RTL
 		// container's start is the line's end (should_swap_inline_axis,
+		// core/layout/block_layout_algorithm_utils.cc:254-265 @ a9f50e52,
 		// which leaves self-start and self-end as they are). Here it is
 		// the block's.
 		position, _ := resolvedSelfAlignment(true, nil, style)
@@ -762,7 +763,8 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		return lineOpportunity{block, block, start, end}
 	}
 	// opportunity is the layout opportunity of the line being broken (Blink's
-	// LineBreaker::line_opportunity_).
+	// LineBreaker::line_opportunity_, core/layout/inline/line_breaker.h:358 @
+	// a9f50e52, :369 @ feb46ee8).
 	var opportunity lineOpportunity
 	// retryOpportunity is the opportunity of the next pass, when the same
 	// line is broken again in another one.
@@ -1051,7 +1053,9 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 		// via lb.useFirstLineStyle (WI-1), so the break position and the paint
 		// metrics agree on the first-line font. The line's height, which can
 		// send it below floats, is the first line's too: Blink's line has
-		// these styles from the start.
+		// these styles from the start (LineBreaker::use_first_line_style_,
+		// core/layout/inline/line_breaker.cc:481-485 @ a9f50e52, :487-491 @
+		// feb46ee8).
 		isFirstLineForBox := isFirstLine && bla.node.FirstLineStyle != nil
 		if isFirstLineForBox {
 			applyFirstLineStyles(&line, bla.node.FirstLineStyle, bla.style, openInlineStack, fonts)
@@ -1860,7 +1864,9 @@ func (bla *BlockLayoutAlgorithm) collectInlineItems(wdm WritingDirectionMode) (*
 	}
 	if isPlaintext {
 		ResolveBidiLevelsPlaintext(itemsData)
-		// The direction of the first paragraph (InlineNode::BaseDirection).
+		// The direction of the first paragraph (InlineNode::BaseDirection,
+		// set in SegmentBidiRuns, core/layout/inline/inline_node.cc:1353 @
+		// a9f50e52, :1343 @ feb46ee8).
 		baseDir = DirectionLTR
 		if levels := itemsData.ParagraphLevels; len(levels) > 0 {
 			baseDir = DirectionFromLevel(levels[0])
@@ -3080,14 +3086,16 @@ func createLineBoxEx(
 			}
 
 			// Blink widens the glyphs' advances within the line's one shape
-			// result (JustifyResults); louis14 draws each text fragment as it
-			// is shaped, so a justified item is a fragment for each piece.
+			// result (JustifyResults, core/layout/inline/
+			// justification_utils.cc:115-178 @ a9f50e52, :116-179 @
+			// feb46ee8); louis14 draws each text fragment as it is shaped,
+			// so a justified item is a fragment for each piece.
 			for _, piece := range r.textPieces(func(content string) []float64 {
 				return textPositions(resolveFont(rStyle, fonts), content, fontSize, text.GetFontFeatures(rStyle), measurementOrientation(rStyle, wdm))
 			}, itemsData.TextContent) {
 				// CSS Text 3 §5.2: a soft hyphen (U+00AD) shows only where
 				// the line breaks at it, as a "-".
-				content := strings.ReplaceAll(itemsData.TextContent[piece.start:piece.end], "\u00AD", "")
+				content := strings.ReplaceAll(itemsData.TextContent[piece.start:piece.end], string(text.SoftHyphen), "")
 				if r.HasHyphen && piece.end == r.TextEnd {
 					content += "-"
 				}
@@ -3833,7 +3841,8 @@ type textExpansion struct {
 //
 // The opportunities are those of text-justify: auto; an atomic inline is not
 // one. A ruby column counts as an atomic inline here, where Blink justifies its
-// base line with the rest (LOU-1291, as are the other values of text-justify).
+// base line with the rest (JustifyResults, :149-160 @ a9f50e52, :150-161 @
+// feb46ee8; LOU-1291, as are the other values of text-justify).
 func (line *LineInfo) justify(availableInline float64, textContent string) {
 	space := availableInline - line.widthForAlignment()
 	if space <= 0 {
@@ -3928,8 +3937,9 @@ type justificationContext struct {
 }
 
 // countOpportunities is how many opportunities c adds
-// (JustificationContext::CheckOpportunity): one after a space, and one after
-// and, unless it follows another, one before an ideograph or CJK symbol.
+// (JustificationContext::CheckOpportunity, platform/text/
+// justification_opportunity.cc:39-133 @ a9f50e52): one after a space, and one
+// after and, unless it follows another, one before an ideograph or CJK symbol.
 // U+3000 is the only one of these known here (IsCjkIdeographOrSymbol:
 // LOU-1291).
 func (context *justificationContext) countOpportunities(c rune) int {
@@ -3973,7 +3983,7 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 	style := r.EffectiveStyle()
 	letterSpacing, wordSpacing := style.GetLetterSpacing(), style.GetWordSpacing()
 	content := textContent[r.TextStart:r.TextEnd]
-	shaped := strings.NewReplacer("\u00AD", "", "\t", "").Replace(content)
+	shaped := strings.NewReplacer(string(text.SoftHyphen), "", "\t", "").Replace(content)
 	countLineWork(len(shaped))
 	shapedPositions := positions(shaped)
 	// A tab is as wide as its place on the line made it, which positions
@@ -3991,21 +4001,23 @@ func (r *InlineItemResult) textPieces(positions func(text string) []float64, tex
 		if offset == r.TextEnd {
 			return unexpanded
 		}
-		for _, c := range textContent[next:offset] {
+		for next < offset {
 			countLineWork(1)
+			// An invalid byte is read as U+FFFD, which is longer.
+			c, size := utf8.DecodeRuneInString(textContent[next:offset])
+			next += size
 			switch c {
 			case '\t':
 				spacing += tabSize
 				continue
-			case '\u00AD':
+			case text.SoftHyphen:
 				continue
 			case ' ':
 				spacing += wordSpacing
 			}
 			spacing += letterSpacing
-			shapedOffset += utf8.RuneLen(c)
+			shapedOffset += size
 		}
-		next = offset
 		return min(shapedPositions[shapedOffset]+spacing, unexpanded)
 	}
 	var pieces []textPiece

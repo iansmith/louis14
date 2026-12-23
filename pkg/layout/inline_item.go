@@ -133,8 +133,8 @@ type InlineItem struct {
 	// bidiControlAfter is set when the builder wrote a bidi control right
 	// after the item (appendOpaque), and bidiControlLevel is the level of the
 	// first such control. In Blink the control is an item of its own
-	// (InlineItem::kBidiControl); StripBidiControls, which removes it here,
-	// sets both.
+	// (InlineItem::kBidiControl, core/layout/inline/inline_item.h:43 @
+	// a9f50e52); StripBidiControls, which removes it here, sets both.
 	bidiControlAfter bool
 	bidiControlLevel int
 
@@ -145,7 +145,8 @@ type InlineItem struct {
 
 	// collapsedTextAfter is set when a text whose characters all collapsed
 	// away comes right after the item. In Blink it is an item of its own,
-	// without characters.
+	// without characters (HandleEmptyText, core/layout/inline/
+	// line_breaker.cc:2034 @ a9f50e52, :2075 @ feb46ee8).
 	collapsedTextAfter bool
 }
 
@@ -999,8 +1000,9 @@ func collectTextNode(
 const (
 	// objectReplacementCharacter stands for an atomic inline in the text.
 	objectReplacementCharacter = '\uFFFC'
-	// firstStrongIsolate and popDirectionalIsolate are the bidi controls FSI
-	// and PDI.
+	// The bidi controls LRI, RLI, FSI and PDI.
+	leftToRightIsolate    = '\u2066'
+	rightToLeftIsolate    = '\u2067'
 	firstStrongIsolate    = '\u2068'
 	popDirectionalIsolate = '\u2069'
 )
@@ -1029,9 +1031,9 @@ func bidiControls(style *css.Style) []bidiContext {
 		}
 		return ltr
 	}
-	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'}             // LRO/RLO … PDF
-	isolate := bidiContext{enter: pick('\u2066', '\u2067'), exit: popDirectionalIsolate} // LRI/RLI … PDI
-	firstStrong := bidiContext{enter: firstStrongIsolate, exit: popDirectionalIsolate}   // FSI … PDI
+	override := bidiContext{enter: pick('\u202D', '\u202E'), exit: '\u202C'}                                 // LRO/RLO … PDF
+	isolate := bidiContext{enter: pick(leftToRightIsolate, rightToLeftIsolate), exit: popDirectionalIsolate} // LRI/RLI … PDI
+	firstStrong := bidiContext{enter: firstStrongIsolate, exit: popDirectionalIsolate}                       // FSI … PDI
 	switch v {
 	case "plaintext":
 		return []bidiContext{firstStrong}

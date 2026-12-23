@@ -159,7 +159,8 @@ var breakAllLineBreakClassTable = [lineBreakClassCount][lineBreakClassCount/8 + 
 }
 
 const (
-	softHyphen = '\u00AD'
+	// SoftHyphen is invisible but where a line breaks after it.
+	SoftHyphen = '\u00AD'
 	hyphen     = '\u2010'
 	enDash     = '\u2013'
 )
@@ -312,7 +313,7 @@ func (c *lineBreakContext) shouldBreakFast(disableSoftHyphen bool) fastBreakResu
 		if fastLineBreakTable[lastCh-fastLineBreakMinChar][ch2/8]&(1<<(ch2%8)) == 0 {
 			return fastNoBreak
 		}
-		if disableSoftHyphen && lastCh == softHyphen {
+		if disableSoftHyphen && lastCh == SoftHyphen {
 			return fastNoBreak
 		}
 		return fastCanBreak
@@ -555,7 +556,7 @@ func (it *LazyLineBreakIterator) followingLineBreak(i int) int {
 		if !it.lineBreaks[i-it.startOffset] {
 			continue
 		}
-		if it.disableSoftHyphen && strings.HasSuffix(it.text[:i], string(softHyphen)) {
+		if it.disableSoftHyphen && strings.HasSuffix(it.text[:i], string(SoftHyphen)) {
 			continue
 		}
 		break

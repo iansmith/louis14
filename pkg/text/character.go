@@ -46,7 +46,7 @@ func TreatAsSpace(c rune) bool {
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func IsDefaultIgnorable(c rune) bool {
 	if c < 0x100 {
-		return c == '\u00AD'
+		return c == SoftHyphen
 	}
 	switch {
 	case c >= 0xFFF9 && c <= 0xFFFB, c >= 0x13430 && c <= 0x13440:

@@ -700,14 +700,14 @@ func computeEmbeddingLevels(runes []rune, baseLevel int, classes []xbidi.Class) 
 				stack = stack[:len(stack)-1]
 			}
 
-		case '\u2066': // LRI — next even level, isolate
+		case leftToRightIsolate: // LRI — next even level, isolate
 			levels[i] = cur.level
 			newLevel := (cur.level | 1) + 1
 			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
 				stack = append(stack, dirEntry{level: newLevel, isolate: true})
 			}
 
-		case '\u2067': // RLI — next odd level, isolate
+		case rightToLeftIsolate: // RLI — next odd level, isolate
 			levels[i] = cur.level
 			newLevel := (cur.level + 1) | 1
 			if newLevel <= maxDepth && len(stack) < maxDepth+2 {
@@ -756,7 +756,7 @@ func determineFSIDirection(runes []rune) int {
 	isolateDepth := 0
 	for _, r := range runes {
 		switch r {
-		case '\u2066', '\u2067', firstStrongIsolate:
+		case leftToRightIsolate, rightToLeftIsolate, firstStrongIsolate:
 			isolateDepth++
 		case popDirectionalIsolate:
 			if isolateDepth > 0 {
@@ -783,7 +783,7 @@ func determineFSIDirection(runes []rune) int {
 // isBidiControlChar returns true for Unicode bidi formatting characters.
 func isBidiControlChar(r rune) bool {
 	return (r >= '\u202A' && r <= '\u202E') || // LRE, RLE, PDF, LRO, RLO
-		(r >= '\u2066' && r <= popDirectionalIsolate) // LRI, RLI, FSI, PDI
+		(r >= leftToRightIsolate && r <= popDirectionalIsolate) // LRI, RLI, FSI, PDI
 }
 
 // StripBidiControls removes bidi control characters from TextContent,
@@ -870,7 +870,9 @@ func setBidiControlNext(itemsData *InlineItemsData) {
 		item := items[i]
 		if item.EndOffset < next {
 			// The control before a ruby column, and the one after it, are part
-			// of the column's own items in Blink.
+			// of the column's own items in Blink (kOpenRubyColumn and
+			// kCloseRubyColumn, core/layout/inline/inline_items_builder.cc:1624
+			// and :1669 @ a9f50e52, :1620 and :1665 @ feb46ee8).
 			start, end := item.EndOffset, next
 			if item.Type == InlineItemCloseRubyColumn {
 				_, size := utf8.DecodeRuneInString(itemsData.TextContent[start:])
