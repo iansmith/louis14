@@ -1215,8 +1215,9 @@ func interpolateLengthPair(from, to string, t float64, base *Style) (string, boo
 // no containing block to take its percentages of, so its estimate of an
 // extrapolated expression would not be its estimate of that endpoint. It
 // reports false to leave that, and whatever else it does not blend, to
-// interpolateValue's common path; a calc() of px + % goes there too, as
-// parseLengthPair does not convert it.
+// interpolateValue's common path. parseLengthPair converts neither a calc() of
+// px + % nor a comparison with such a sum inside (min(100% - 20px, 500px)), so
+// both go there too.
 func interpolateSize(from, to string, t float64, base *Style) (string, bool) {
 	expression := IsMathFunctionWithPercent(from) || IsMathFunctionWithPercent(to)
 	extrapolated := t < 0 || t > 1

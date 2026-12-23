@@ -224,8 +224,8 @@ func TestKeyframeMathLength_ReadersWithoutMathFunctions(t *testing.T) {
 }
 
 // A container query reads an animated width as it read the pixels 3f282ce9
-// made of it, and estimates a static one as GetLength does. Blink queries the
-// container's laid-out size.
+// made of it, and estimates a static one as GetLength does
+// (evaluateContainerQueryLevel says how Blink differs).
 func TestContainerQueryMathWidth(t *testing.T) {
 	const blend = `@keyframes g { from { width: min(50%, 300px) } to { width: 100px } }
 		#c { container-type: inline-size; animation: g 1s linear -0.5s paused }`
@@ -294,8 +294,8 @@ func TestKeyframeMathLength_LargeLengths(t *testing.T) {
 	}
 }
 
-// A relative unit inside an endpoint is the element's, as in Blink's computed
-// value: it is resolved against base when the endpoint is converted.
+// A relative unit inside an endpoint is the element's: it is resolved against
+// base when the endpoint is converted.
 func TestKeyframeMathLength_RelativeUnitResolvesAgainstElement(t *testing.T) {
 	base := viewportBase()
 	base.Set("font-size", "20px")
