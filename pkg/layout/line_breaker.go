@@ -1631,7 +1631,7 @@ func (lb *LineBreaker) handleText(item *InlineItem, line *LineInfo) bool {
 		settings := lb.lineBreakSettingsFor(item.Style)
 		hangs := startsWithSpace && settings.breakSpace != text.BreakAfterEverySpace
 		trails := hangs && text.IsBreakableSpace(first)
-		if trails && trailingSpacesEnd(lb.itemsData.TextContent[:textEnd], textStart, item.Style) == textEnd {
+		if lb.restIsTrailingSpaces(lb.currentItemIndex, textStart) {
 			if !cssPreservesWhitespace(item.Style) {
 				// The one space is skipped, and its item left empty
 				// (HandleTrailingSpaces, :2447-2470 and :2525-2532 @ a9f50e52,
