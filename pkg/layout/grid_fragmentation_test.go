@@ -521,7 +521,8 @@ func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_ChildWritingMode(
 
 // checkDescendantDependsOnPercentageBlockSize asks
 // gridItemHasDescendantThatDependsOnPercentageBlockSize about an item of the
-// given tag and style with one block child of style child.
+// given tag and style with one child of style child, a block unless child
+// gives it another display.
 func checkDescendantDependsOnPercentageBlockSize(t *testing.T, tag string, item, child []string, want bool) {
 	t.Helper()
 	childNode := makeNode("div")
@@ -620,11 +621,28 @@ func TestGridFragmentation_PercentageBlockSizeTheItemDoesNotDependOn(t *testing.
 // (FieldsetLayoutAlgorithm::Layout, forms/fieldset_layout_algorithm.cc:
 // 150-157 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a grid resets it
 // (see TestGridFragmentation_PercentageBlockSizeTheItemDoesNotDependOn).
+//
+// A relatively positioned inline box with a percentage inset in the block
+// axis counts as a block with one does: it has a box fragment, and its line
+// propagates from that as a block does from a child.
+//   - LayoutInline::ComputeInitialShouldCreateBoxFragment, layout_inline.cc:
+//     220-227 @ feb46ee808abee961e9321277b70b55697d3f8ad; :211-218 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//   - LineBoxFragmentBuilder::PropagateChildrenDataFromLineItems,
+//     inline/line_box_fragment_builder.cc:63-77 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//   - FragmentBuilder::PropagateFromLayoutResultAndFragment,
+//     fragment_builder.cc:421-433 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+//
 // The other rows are controls. Asked of the function, not of a layout: this
 // file does not rely on how louis14 fragments a flex container or a
 // fieldset.
 func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_ByItemLayout(t *testing.T) {
 	column := []string{"display", "flex", "flex-direction", "column"}
+	block := []string{"display", "block"}
+	relativeInline := func(inset, value string) []string {
+		return []string{"display", "inline", "position", "relative", inset, value}
+	}
 	for _, tc := range []struct {
 		name        string
 		tag         string
@@ -634,11 +652,17 @@ func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_ByItemLayout(t *t
 		{"column flex, percentage flex-basis", "div", column, []string{"flex-basis", "50%"}, true},
 		{"column flex, length flex-basis", "div", column, []string{"flex-basis", "50px"}, false},
 		{"row flex, percentage flex-basis", "div", []string{"display", "flex"}, []string{"flex-basis", "50%"}, false},
-		{"block, percentage flex-basis", "div", []string{"display", "block"}, []string{"flex-basis", "50%"}, false},
+		{"block, percentage flex-basis", "div", block, []string{"flex-basis", "50%"}, false},
 		{"grid, percentage height", "div", []string{"display", "grid"}, []string{"height", "50%"}, false},
 		{"fieldset, percentage min-height", "fieldset", []string{"display", "block", "min-height", "50%"}, nil, true},
-		{"fieldset, auto height", "fieldset", []string{"display", "block"}, nil, false},
+		{"fieldset, auto height", "fieldset", block, nil, false},
 		{"block, percentage min-height", "div", []string{"display", "block", "min-height", "50%"}, nil, false},
+		{"block, relative inline box, percentage top", "div", block, relativeInline("top", "50%"), true},
+		{"block, relative inline box, percentage bottom", "div", block, relativeInline("bottom", "50%"), true},
+		{"block, relative inline box, length top", "div", block, relativeInline("top", "50px"), false},
+		{"block, relative inline box, percentage left", "div", block, relativeInline("left", "50%"), false},
+		{"vertical block, relative inline box, percentage left", "div", []string{"display", "block", "writing-mode", "vertical-rl"}, relativeInline("left", "50%"), true},
+		{"block, static inline box, percentage top", "div", block, []string{"display", "inline", "top", "50%"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checkDescendantDependsOnPercentageBlockSize(t, tc.tag, tc.item, tc.child, tc.want)
