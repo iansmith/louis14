@@ -1186,6 +1186,17 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// per-row colour banding off the element's own paint geometry.
 		maskR.drawLinearGradient(maskVal,
 			box.X-float64(bx), box.Y-float64(by), box.Width, box.Height, box.Style)
+	} else if isURL && afterURL == "" && strings.HasPrefix(src, "#") {
+		// A reference to no <mask>, or to a cyclic one, is a transparent mask
+		// (SVGMaskPainter::PaintSVGMaskLayer,
+		// core/paint/svg_mask_painter.cc:282-286 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :281-285 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the element does not
+		// show. But the id may be one of a shadow tree, which
+		// lookupSVGResources, of the document's ids only, does not find.
+		if !shadowTreeMayStyle(layer.Box.Node) {
+			return
+		}
 	} else if isURL && afterURL == "" {
 		// Image mask: load the image and use its alpha channel.
 		// A mask image is always an anonymous CORS request
@@ -1232,17 +1243,11 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 					}
 				}
 			}
-		case strings.HasPrefix(src, "#") && layer.Box.Node != nil && layer.Box.Node.IsInShadowTree():
-			// The id may be one of the element's own tree, which
-			// lookupSVGResources, of the document's ids only, does not find.
 		case images.ImageLoadIsAttempted(src, fetcher):
 			// A failed image paints nothing (`image->CanRender()`,
 			// core/paint/box_painter_base.cc:675, :1350 @
 			// feb46ee808abee961e9321277b70b55697d3f8ad, :681, :1366 @
-			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), nor does a
-			// reference to no <mask> or to a cyclic one
-			// (SVGMaskPainter::PaintSVGMaskLayer,
-			// core/paint/svg_mask_painter.cc:282-286, :281-285): the mask is
+			// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the mask is
 			// transparent, and the element does not show.
 			return
 		}
@@ -1292,6 +1297,14 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 
 	// Step 4: Composite the masked buffer onto the canvas.
 	r.dc.DrawImage(buf, bx, by)
+}
+
+// shadowTreeMayStyle reports whether a shadow tree's style sheet may apply to
+// n: n is in a shadow tree, or is the host of an author's one (:host) or a
+// child of that host (::slotted()).
+func shadowTreeMayStyle(n *html.Node) bool {
+	return n != nil && (n.IsInShadowTree() || n.AuthorShadowRoot() != nil ||
+		n.Parent != nil && n.Parent.AuthorShadowRoot() != nil)
 }
 
 // layerFilter is a filtered layer's filter graph, its region set to the

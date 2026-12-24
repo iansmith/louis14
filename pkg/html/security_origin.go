@@ -8,8 +8,10 @@ import (
 )
 
 // SecurityOrigin returns the document's origin
-// (ExecutionContext::GetSecurityOrigin), the zero value when it is not
-// known, as for a top-level document: louis14 is not told its URL.
+// (ExecutionContext::GetSecurityOrigin, core/execution_context/
+// execution_context.cc:392 @ feb46ee808abee961e9321277b70b55697d3f8ad, :391 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the zero value when it is not known,
+// as for a top-level document: louis14 is not told its URL.
 func (d *Document) SecurityOrigin() weborigin.SecurityOrigin {
 	if d == nil {
 		return weborigin.SecurityOrigin{}
@@ -42,7 +44,9 @@ func (d *Document) CommitSecurityOrigin(container weborigin.SecurityOrigin) {
 }
 
 // isAboutBlankURL reports whether url is about:blank, with or without a
-// query and a fragment (KURL::IsAboutBlankUrl).
+// query and a fragment (KURL::IsAboutBlankUrl, platform/weborigin/kurl.cc:210
+// @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func isAboutBlankURL(url string) bool {
 	if end := strings.IndexAny(url, "?#"); end >= 0 {
 		url = url[:end]

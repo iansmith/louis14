@@ -1,5 +1,9 @@
 package images
 
+// Lines of Chromium are cited here at Chrome 159,
+// feb46ee808abee961e9321277b70b55697d3f8ad (feb46ee8), and at the pin
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b (a9f50e52).
+
 import (
 	"louis14/pkg/html"
 	"louis14/pkg/network/cors"
@@ -7,19 +11,23 @@ import (
 )
 
 // ImageRequest is a request for an image, of which louis14 keeps what decides
-// whether the document may read the response (network::ResourceRequest).
-// Equal requests have one response: it is the caches' key.
+// whether the document may read the response (network::ResourceRequest,
+// services/network/public/cpp/resource_request.h:74 @ feb46ee8, :75 @
+// a9f50e52). Equal requests have one response: it is the caches' key.
 type ImageRequest struct {
 	URL string
 	// RequestorOrigin is the origin of the document that asks for the image
-	// (ResourceRequest::RequestorOrigin), the zero value when not known.
+	// (ResourceRequestHead::RequestorOrigin, platform/loader/fetch/
+	// resource_request.h:158 @ feb46ee8, :164 @ a9f50e52), the zero value
+	// when not known.
 	RequestorOrigin weborigin.SecurityOrigin
 	Mode            cors.RequestMode
 	Credentials     cors.CredentialsMode
 }
 
 // ImageResponse is the answer to an ImageRequest: an image's bytes and the
-// type of the response (ResourceResponse::GetType).
+// type of the response (ResourceResponse::GetType, platform/loader/fetch/
+// resource_response.h:267 @ feb46ee8, :255 @ a9f50e52).
 type ImageResponse struct {
 	Data []byte
 	Type cors.FetchResponseType
@@ -29,7 +37,9 @@ type ImageResponse struct {
 // without a dependency on the resource package.
 type ImageFetcher interface {
 	// CreateRequest returns the request the fetcher makes for the image at
-	// url (ResourceFetcher::PrepareRequest).
+	// url, from the document's origin (ResourceFetcher::RequestResource,
+	// platform/loader/fetch/resource_fetcher.cc:1422 @ feb46ee8, :1411 @
+	// a9f50e52).
 	CreateRequest(url string) ImageRequest
 	// Fetch returns the response to request; a failed CORS check is an error.
 	Fetch(request ImageRequest) (ImageResponse, error)
@@ -84,10 +94,9 @@ func (f documentFetcher) CreateRequest(url string) ImageRequest {
 // of a crossorigin attribute: anonymous makes a CORS request with
 // credentials for the document's own origin only, use-credentials one with
 // credentials. Mirrors FetchParameters::SetCrossOriginAccessControl
-// (platform/loader/fetch/fetch_parameters.cc:55 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :54 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which ConfigureRequest calls
-// for an element with the attribute (core/loader/image_loader.cc:338, :337).
+// (platform/loader/fetch/fetch_parameters.cc:55 @ feb46ee8, :54 @ a9f50e52),
+// which ConfigureRequest calls for an element with the attribute
+// (core/loader/image_loader.cc:338 @ feb46ee8, :337 @ a9f50e52).
 func FetcherWithCrossOrigin(fetcher ImageFetcher, crossOrigin html.CrossOriginAttributeValue) ImageFetcher {
 	if fetcher == nil || crossOrigin == html.CrossOriginAttributeNotSet {
 		return fetcher

@@ -14,8 +14,8 @@ import (
 )
 
 // RequestMode is a request's mode (network::mojom::RequestMode,
-// services/network/public/mojom/fetch_api.mojom), of which louis14's image
-// requests use two.
+// services/network/public/mojom/fetch_api.mojom:12 @ feb46ee8 and @ a9f50e52),
+// of which louis14's image requests use two.
 type RequestMode int
 
 const (
@@ -26,7 +26,8 @@ const (
 )
 
 // CredentialsMode says when a request carries credentials
-// (network::mojom::CredentialsMode, fetch_api.mojom).
+// (network::mojom::CredentialsMode, fetch_api.mojom:94 @ feb46ee8 and @
+// a9f50e52).
 type CredentialsMode int
 
 const (
@@ -37,9 +38,9 @@ const (
 )
 
 // FetchResponseType is a response's type (network::mojom::FetchResponseType,
-// fetch_api.mojom). A failed fetch is an error here, not kError, and
-// louis14's fetchers follow no redirect by hand, so there is no
-// kOpaqueRedirect.
+// fetch_api.mojom:117 @ feb46ee8 and @ a9f50e52). A failed fetch is an error
+// here, not kError, and louis14's fetchers follow no redirect by hand, so
+// there is no kOpaqueRedirect.
 type FetchResponseType int
 
 const (
