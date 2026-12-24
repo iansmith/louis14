@@ -1,0 +1,430 @@
+package render_test
+
+import (
+	"fmt"
+	"image"
+	"image/color"
+	"math"
+	"testing"
+
+	"louis14/pkg/html"
+	"louis14/pkg/layout"
+	"louis14/pkg/render"
+)
+
+// Where a highlight over a DOM range of a text fragment is painted
+// (LOU-853). A highlight part is a range of logical offsets
+// (HighlightOverlay::HighlightPart, core/paint/highlight_overlay.h @
+// feb46ee808abee961e9321277b70b55697d3f8ad); the distance of its two ends
+// from the fragment's line-left edge is
+// FragmentItem::LineLeftAndRightForOffsets (core/layout/inline/
+// fragment_item.cc:1169-1236 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :1132-1199 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which swaps the
+// two in a right-to-left fragment, and FragmentItem::LocalRect (:1238-1272;
+// :1201-1235) puts that stretch on the physical inline axis, from the
+// bottom in sideways-lr.
+
+// highlightKinds are the three highlight pseudo-elements a DOM range paints
+// through; all three go through the same parts.
+var highlightKinds = []string{"selection", "target-text", "highlight(h)"}
+
+// highlightRange puts the range [start, end) of node's text, in UTF-16 code
+// units, under the highlight pseudo-element kind.
+func highlightRange(doc *html.Document, kind string, node *html.Node, start, end int) {
+	rng := &html.Range{StartContainer: node, StartOffset: start, EndContainer: node, EndOffset: end}
+	switch kind {
+	case "selection":
+		doc.Selection = rng
+	case "target-text":
+		doc.TargetTextRanges = []*html.Range{rng}
+	default:
+		doc.CustomHighlights = map[string][]*html.Range{"h": {rng}}
+		doc.CustomHighlightOrder = []string{"h"}
+	}
+}
+
+// rangeRectCellSize is the font size and line height of rangeRectCase's
+// page: each character of Ahem is one square cell of the line, its baseline
+// rangeRectAscent from the cell's line-over edge.
+const (
+	rangeRectCellSize = 20
+	rangeRectAscent   = rangeRectCellSize * 4 / 5
+)
+
+// rangeRectCharacters are three cells that differ in where their ink is:
+// Ahem's "p" is ink below the baseline only, "X" is the whole cell and "É"
+// (two bytes of UTF-8) is ink above the baseline only.
+var rangeRectCharacters = []rune("pXÉ")
+
+// rangeRectCase is one character of rangeRectCharacters, the one at index
+// start, under a highlight pseudo-element, in a fragment of the given
+// writing mode and direction.
+type rangeRectCase struct {
+	kind, writingMode, direction string
+	start                        int
+}
+
+// page renders rangeRectCharacters as one fragment at the page's origin
+// with the case's character under its highlight, which paints lime behind
+// blue text; spanRules and highlightRules are added to the span's and to
+// the highlight's declarations. unicode-bidi: bidi-override makes the
+// fragment's direction the element's whatever its characters.
+func (c rangeRectCase) page(t *testing.T, spanRules, highlightRules string) *image.RGBA {
+	t.Helper()
+	doc := render.ParsePage(t, fmt.Sprintf(`<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { font: %[1]dpx/%[1]dpx Ahem; color: black; writing-mode: %[3]s; direction: %[4]s; inline-size: %[2]dpx }
+	span { unicode-bidi: bidi-override; %[6]s }
+	span::%[5]s { background-color: lime; color: blue; %[7]s }
+	span, span::%[5]s { text-decoration-thickness: 2px; text-decoration-skip-ink: none }
+</style><div><span id="d">%[8]s</span></div>`,
+		rangeRectCellSize, rangeRectCellSize*len(rangeRectCharacters), c.writingMode, c.direction,
+		c.kind, spanRules, highlightRules, string(rangeRectCharacters)))
+	highlightRange(doc, c.kind, doc.Root.ElementByID("d").Children[0], c.start, c.start+1)
+	side := rangeRectCellSize * (len(rangeRectCharacters) + 2)
+	img, _ := render.RenderDocument(t, doc, side, side, render.WithEditingState())
+	return img
+}
+
+// cell is the physical cell, counted from the left or the top of the
+// fragment, of the character at index i in logical order: the line-left
+// edge is the left of a horizontal line, the top of a vertical one and the
+// bottom of a sideways-lr one
+// (LineRelativeRect::ComputeRelativeToPhysicalTransform,
+// core/paint/line_relative_rect.cc:19-75 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a right-to-left fragment's
+// first character is at its line-right end.
+func (c rangeRectCase) cell(i int) int {
+	last := len(rangeRectCharacters) - 1
+	fromLineLeft := i
+	if c.direction == "rtl" {
+		fromLineLeft = last - i
+	}
+	if c.writingMode == "sideways-lr" {
+		return last - fromLineLeft
+	}
+	return fromLineLeft
+}
+
+// cellRect is the physical rectangle of cell.
+func (c rangeRectCase) cellRect(cell int) image.Rectangle {
+	r := image.Rect(cell*rangeRectCellSize, 0, (cell+1)*rangeRectCellSize, rangeRectCellSize)
+	if c.writingMode != "horizontal-tb" {
+		r = image.Rect(r.Min.Y, r.Min.X, r.Max.Y, r.Max.X)
+	}
+	return r
+}
+
+// point is the pixel halfway along cell, fromOver from its line-over edge:
+// the top of a horizontal line, the right of a vertical one, whose glyphs
+// are turned clockwise, and the left of a sideways-lr one, whose glyphs are
+// turned the other way.
+func (c rangeRectCase) point(cell, fromOver int) image.Point {
+	along := cell*rangeRectCellSize + rangeRectCellSize/2
+	switch c.writingMode {
+	case "horizontal-tb":
+		return image.Pt(along, fromOver)
+	case "sideways-lr":
+		return image.Pt(fromOver, along)
+	default:
+		return image.Pt(rangeRectCellSize-1-fromOver, along)
+	}
+}
+
+// holdsColor reports whether the line across cell, halfway along it, holds
+// want anywhere in [fromOver, toOver) from its line-over edge.
+func (c rangeRectCase) holdsColor(img *image.RGBA, cell, fromOver, toOver int, want color.RGBA) bool {
+	for at := fromOver; at < toOver; at++ {
+		if p := c.point(cell, at); img.RGBAAt(p.X, p.Y) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// wantCells checks every cell of the page's fragment: each character's ink
+// where the direction and the writing mode put it, blue on lime for the
+// case's character and black on white for the others, and the highlight's
+// two colors nowhere but in that character's cell.
+func (c rangeRectCase) wantCells(t *testing.T, img *image.RGBA) {
+	t.Helper()
+	aboveBaseline, belowBaseline := rangeRectAscent/2, (rangeRectAscent+rangeRectCellSize)/2
+	for i, ch := range rangeRectCharacters {
+		ink, background := black, canvasWhite
+		if i == c.start {
+			ink, background = gutterTestBlue, inlineLayerLime
+		}
+		wantAbove, wantBelow := ink, ink
+		switch ch {
+		case 'p':
+			wantAbove = background
+		case 'É':
+			wantBelow = background
+		}
+		cell := c.cell(i)
+		above, below := c.point(cell, aboveBaseline), c.point(cell, belowBaseline)
+		what := fmt.Sprintf("%q (character %d, cell %d)", ch, i, cell)
+		wantPixel(t, img, above.X, above.Y, wantAbove, what+" above the baseline")
+		wantPixel(t, img, below.X, below.Y, wantBelow, what+" below the baseline")
+	}
+	highlighted := pixelBounds(img, func(p color.RGBA) bool { return p == inlineLayerLime || p == gutterTestBlue })
+	if want := c.cellRect(c.cell(c.start)); highlighted != want {
+		t.Errorf("the highlight's colors are within %v, want the cell of character %d, %v", highlighted, c.start, want)
+	}
+}
+
+// bothDirections are the values of the direction property.
+var bothDirections = []string{"ltr", "rtl"}
+
+// forEachRangeRectCase runs f for each highlight pseudo-element, writing
+// mode, direction of directions and character of rangeRectCharacters: the
+// first, a middle and the last character of the fragment.
+func forEachRangeRectCase(t *testing.T, directions []string, f func(t *testing.T, c rangeRectCase)) {
+	for _, kind := range highlightKinds {
+		for _, writingMode := range []string{"horizontal-tb", "vertical-rl", "vertical-lr", "sideways-rl", "sideways-lr"} {
+			for _, direction := range directions {
+				for start, name := range []string{"first", "middle", "last"} {
+					t.Run(fmt.Sprintf("%s/%s/%s/%s", kind, writingMode, direction, name), func(t *testing.T) {
+						f(t, rangeRectCase{kind, writingMode, direction, start})
+					})
+				}
+			}
+		}
+	}
+}
+
+// A range over the first, a middle and the last character of a fragment is
+// painted over that character, in every writing mode and in both
+// directions, by each of the three highlight pseudo-elements.
+func TestHighlightRangeRect_IsOverItsCharacters(t *testing.T) {
+	forEachRangeRectCase(t, bothDirections, func(t *testing.T, c rangeRectCase) {
+		c.wantCells(t, c.page(t, "", ""))
+	})
+}
+
+// A left-to-right fragment keeps its left-to-right places in a
+// right-to-left block: the fragment's direction is its own bidi level's
+// (FragmentItem::ResolvedDirection, read by ShapeResult::PositionForOffset,
+// platform/fonts/shaping/shape_result.cc:815-853 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), not the block's.
+func TestHighlightRangeRect_LTRFragmentInRTLBlock(t *testing.T) {
+	forEachRangeRectCase(t, []string{"rtl"}, func(t *testing.T, c rangeRectCase) {
+		img := c.page(t, "unicode-bidi: normal", "")
+		c.direction = "ltr" // the fragment's own
+		c.wantCells(t, img)
+	})
+}
+
+// wantDecoratedCells checks, for each character, whether the line across
+// its cell holds the decoration color: want is given whether the character
+// is the case's highlighted one.
+func (c rangeRectCase) wantDecoratedCells(t *testing.T, img *image.RGBA, what string, want func(highlighted bool) bool) {
+	t.Helper()
+	for i := range rangeRectCharacters {
+		cell := c.cell(i)
+		if got, want := c.holdsColor(img, cell, 0, rangeRectCellSize, highlightFuchsia), want(i == c.start); got != want {
+			t.Errorf("%s across the cell of character %d (cell %d) = %v, want %v", what, i, cell, got, want)
+		}
+	}
+}
+
+// A highlight's own decoration is painted over the part's rectangle
+// (HighlightPainter::PaintHighlightOverlays paints each part's decorations
+// clipped to LineRelativeWorldRect(part.range),
+// core/paint/highlight_painter.cc:864-1012 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :847-996 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it crosses the highlighted
+// character's cell and no other. line-through is painted over the text.
+func TestHighlightRangeRect_LayerDecorationCrossesItsCharacters(t *testing.T) {
+	forEachRangeRectCase(t, bothDirections, func(t *testing.T, c rangeRectCase) {
+		img := c.page(t, "", "text-decoration: line-through fuchsia")
+		c.wantDecoratedCells(t, img, "the highlight's line-through", func(highlighted bool) bool { return highlighted })
+	})
+}
+
+// An originating decoration is painted in the part's current color where a
+// highlight covers it (HighlightPainter::PaintDecorationsOnlyLineThrough,
+// core/paint/highlight_painter.cc:1200-1255 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the originating
+// line-through keeps its own color across every cell but the highlighted
+// character's. There it is the highlight's blue: across the "p", which has
+// no ink above the baseline, only the line-through puts blue there.
+func TestHighlightRangeRect_OriginatingDecorationTakesPartColorOverItsCharacters(t *testing.T) {
+	forEachRangeRectCase(t, bothDirections, func(t *testing.T, c rangeRectCase) {
+		img := c.page(t, "text-decoration: line-through fuchsia", "")
+		c.wantDecoratedCells(t, img, "the originating line-through in its own color", func(highlighted bool) bool { return !highlighted })
+		if rangeRectCharacters[c.start] == 'p' && !c.holdsColor(img, c.cell(c.start), 0, rangeRectAscent, gutterTestBlue) {
+			t.Errorf("no line-through in the highlight's color above the baseline of the highlighted %q (cell %d)", 'p', c.cell(c.start))
+		}
+	})
+}
+
+// highlightTextPage renders text in a div at the page's origin, in the
+// font family, with [start, end) of it under the highlight kind, which
+// paints a lime background and the given text color. It returns the image
+// and the laid-out root boxes.
+func highlightTextPage(t *testing.T, kind, family, highlightColor, text string, start, end int) (*image.RGBA, []*layout.Box) {
+	t.Helper()
+	doc := render.ParsePage(t, `<!DOCTYPE html><style>
+	body { margin: 0 }
+	div { font: 20px/30px `+family+`; color: black }
+	div::`+kind+` { background-color: lime; color: `+highlightColor+` }
+</style><div id="d">`+text+`</div>`)
+	highlightRange(doc, kind, doc.Root.ElementByID("d").Children[0], start, end)
+	return render.RenderDocument(t, doc, 200, 40, render.WithEditingState())
+}
+
+// rowRuns are the [start, end) stretches of row y of img that hold c.
+func rowRuns(img *image.RGBA, y int, c color.RGBA) [][2]int {
+	var runs [][2]int
+	width := img.Bounds().Max.X
+	for x := 0; x < width; x++ {
+		if img.RGBAAt(x, y) != c {
+			continue
+		}
+		start := x
+		for x < width && img.RGBAAt(x, y) == c {
+			x++
+		}
+		runs = append(runs, [2]int{start, x})
+	}
+	return runs
+}
+
+// firstTextBox is the first text box, in tree order, that keep accepts.
+func firstTextBox(boxes []*layout.Box, keep func(*layout.Box) bool) *layout.Box {
+	for _, b := range boxes {
+		if b.Text != "" && keep(b) {
+			return b
+		}
+		if found := firstTextBox(b.Children, keep); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+// wantWithinOne reports an edge of a painted rectangle that is more than a
+// pixel from want: a rectangle's edge is snapped to a pixel, the position
+// it is snapped from is not.
+func wantWithinOne(t *testing.T, got int, want float64, what string) {
+	t.Helper()
+	if math.Abs(float64(got)-want) > 1 {
+		t.Errorf("%s at %d, want %.2f", what, got, want)
+	}
+}
+
+// A range that crosses a direction change is two rectangles: its
+// left-to-right characters end at the right of their fragment, and its
+// right-to-left ones, the first of their fragment, start at the right of
+// theirs (ShapeResult::PositionForOffset, platform/fonts/shaping/
+// shape_result.cc:815-853 @ feb46ee808abee961e9321277b70b55697d3f8ad:
+// offset 0 of a right-to-left result is at its width), leaving the
+// fragment's last character, at its left, between the two. The range over
+// that last character alone is the rectangle between them.
+func TestHighlightRangeRect_AcrossDirectionChangeIsTwoRectangles(t *testing.T) {
+	const (
+		line = "abc אבג def"
+		// The middle of the line, where a rectangle is unbroken: the
+		// highlighted text is lime like its background.
+		row = 15
+	)
+	for _, kind := range highlightKinds {
+		t.Run(kind, func(t *testing.T) {
+			// "c " and the first two Hebrew letters.
+			img, boxes := highlightTextPage(t, kind, `"Liberation Sans"`, "lime", line, 2, 6)
+			hebrew := firstTextBox(boxes, func(b *layout.Box) bool {
+				return layout.DirectionFromLevel(b.BidiLevel) == layout.DirectionRTL
+			})
+			if hebrew == nil {
+				t.Fatal("no right-to-left fragment")
+			}
+			runs := rowRuns(img, row, inlineLayerLime)
+			if len(runs) != 2 {
+				t.Fatalf("lime stretches = %v, want two", runs)
+			}
+			wantWithinOne(t, runs[0][1], hebrew.X, "the left-to-right rectangle ends")
+			wantWithinOne(t, runs[1][1], hebrew.X+hebrew.Width, "the right-to-left rectangle ends")
+
+			// The third Hebrew letter.
+			lastLetterImg, _ := highlightTextPage(t, kind, `"Liberation Sans"`, "lime", line, 6, 7)
+			lastLetter := rowRuns(lastLetterImg, row, inlineLayerLime)
+			if len(lastLetter) != 1 {
+				t.Fatalf("lime stretches of the fragment's last letter = %v, want one", lastLetter)
+			}
+			wantWithinOne(t, lastLetter[0][0], hebrew.X, "the last letter's rectangle starts")
+			wantWithinOne(t, runs[1][0], float64(lastLetter[0][1]), "the right-to-left rectangle starts, where the last letter's ends,")
+		})
+	}
+}
+
+// imageDifference is the bounds of the pixels at which a and b, images of
+// one size, differ.
+func imageDifference(a, b *image.RGBA) image.Rectangle {
+	var diff image.Rectangle
+	bounds := a.Bounds()
+	for y := bounds.Min.Y; y < bounds.Max.Y; y++ {
+		for x := bounds.Min.X; x < bounds.Max.X; x++ {
+			if a.RGBAAt(x, y) != b.RGBAAt(x, y) {
+				diff = diff.Union(image.Rect(x, y, x+1, y+1))
+			}
+		}
+	}
+	return diff
+}
+
+// A range's edge inside a grapheme cluster is painted at an edge of the
+// cluster, so the range paints as one that ends there does.
+//
+// Its end is painted at the cluster's end, whatever paints it: a part's
+// edges are ShapeResult::CaretPositionForOffset with
+// AdjustMidCluster::kToEnd (the HighlightPainter constructor's edges_info_,
+// core/paint/highlight_painter.cc:516-548 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :505-534 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a selection painted alone
+// has FragmentItem::LocalRect, whose LineLeftAndRightForOffsets
+// (core/layout/inline/fragment_item.cc:1169-1236 @ feb46ee8; :1132-1199 @
+// a9f50e52) moves the end the same way.
+//
+// Its start is painted at the cluster's end too where parts are painted
+// (edges_info_ again), but at the cluster's start in a selection painted
+// alone: LineLeftAndRightForOffsets moves the start with
+// AdjustMidCluster::kToStart, and the selected glyphs are the range's
+// widened to whole glyphs, clipped to that rectangle
+// (TextPainter::PaintSelectedText, core/paint/text_painter.cc:432-507 @
+// feb46ee8; :433-508 @ a9f50e52).
+func TestHighlightRangeRect_EdgeInsideAClusterIsAtTheClusterEdge(t *testing.T) {
+	texts := []struct{ name, family, text string }{
+		// e + combining acute accent, X.
+		{"combining mark", `"Liberation Sans"`, "e\u0301X"},
+		// ka + vowel sign i (set before the ka), X.
+		{"reordered vowel sign", `"Noto Sans Devanagari"`, "\u0915\u093fX"},
+	}
+	for _, kind := range highlightKinds {
+		startAtClusterEdge := [2]int{2, 3}
+		if kind == "selection" {
+			startAtClusterEdge = [2]int{0, 3}
+		}
+		ranges := []struct {
+			name                  string
+			inside, atClusterEdge [2]int
+		}{
+			{"end", [2]int{0, 1}, [2]int{0, 2}},
+			{"start", [2]int{1, 3}, startAtClusterEdge},
+		}
+		for _, text := range texts {
+			for _, r := range ranges {
+				t.Run(fmt.Sprintf("%s/%s/%s", kind, text.name, r.name), func(t *testing.T) {
+					got, _ := highlightTextPage(t, kind, text.family, "blue", text.text, r.inside[0], r.inside[1])
+					want, _ := highlightTextPage(t, kind, text.family, "blue", text.text, r.atClusterEdge[0], r.atClusterEdge[1])
+					if pixelBounds(want, func(p color.RGBA) bool { return p == inlineLayerLime }).Empty() {
+						t.Fatalf("range %v paints no highlight", r.atClusterEdge)
+					}
+					if diff := imageDifference(got, want); !diff.Empty() {
+						t.Errorf("range %v is not painted as range %v: the images differ within %v", r.inside, r.atClusterEdge, diff)
+					}
+				})
+			}
+		}
+	}
+}
