@@ -415,3 +415,63 @@ func TestFontSizeThatCannotBeSetIsInherited(t *testing.T) {
 			"negative-relative": 13,
 		})
 }
+
+// The root element has no parent, so its style is resolved below the initial
+// style (StyleResolver::ApplyBaseStyleNoCache,
+// core/css/resolver/style_resolver.cc:2017-2023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1785-1791 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and that is the parent whose
+// font CSSFontSizeInterpolationType reads for an animated size
+// (core/animation/css_font_size_interpolation_type.cc:58-82 and :109-128, the
+// same lines at both). It is so too in a document without <html>, whose root
+// the cascade runs below the synthetic doc.Root style that holds the root's
+// own computed font (fontParentStyle). The parent of the root's ::before is
+// the root, in either document.
+func TestAnimatedFontSizeOfTheRootElement(t *testing.T) {
+	const animation = `animation: k 1s linear paused;`
+	documents := []struct {
+		name  string
+		parse func(style string) (*html.Document, error)
+	}{
+		{"svg", func(style string) (*html.Document, error) {
+			return html.ParseSVGDocument(`<svg xmlns="http://www.w3.org/2000/svg" id="root">` + style + `<text id="text">a</text></svg>`)
+		}},
+		{"html", func(style string) (*html.Document, error) {
+			return html.Parse(`<!DOCTYPE html><html id="root"><head>` + style + `</head><body><p id="text">a</p></body></html>`)
+		}},
+	}
+	for _, tt := range []struct {
+		name, keyframe, root, before string
+		wantRoot, wantBefore         float64
+	}{
+		{"em", "2em", animation, "", 32, 32},
+		{"percent", "200%", animation, "", 32, 32},
+		{"larger below a declared size", "larger", "font-size: 2em; " + animation, "", 19.2, 19.2},
+		{"inherit", "inherit", "font-size: 2em; " + animation, "", 16, 16},
+		{"revert", "revert", "font-size: 2em; " + animation, "", 16, 16},
+		{"pseudo-element", "2em", "font-size: 2em;", animation, 32, 64},
+		{"root and pseudo-element", "2em", animation, animation, 32, 64},
+	} {
+		for _, document := range documents {
+			t.Run(tt.name+"/"+document.name, func(t *testing.T) {
+				doc, err := document.parse(`<style>
+					@keyframes k { from, to { font-size: ` + tt.keyframe + ` } }
+					#root { ` + tt.root + ` }
+					#root::before { content: "b"; ` + tt.before + ` }
+					</style>`)
+				if err != nil {
+					t.Fatalf("parse: %v", err)
+				}
+				styles := ApplyStylesToDocument(doc, 800, 600)
+				root := doc.Root.ElementByID("root")
+				if root == nil {
+					t.Fatal("no #root")
+				}
+				wantFontSize(t, "#root", styles[root], tt.wantRoot)
+				wantFontSize(t, "#text", styleByID(t, styles, "text"), tt.wantRoot)
+				before := ComputePseudoElementStyle(root, "before", ParseDocumentStylesheets(doc), 800, 600, styles[root])
+				wantFontSize(t, "#root::before", before, tt.wantBefore)
+			})
+		}
+	}
+}
