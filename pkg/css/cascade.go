@@ -1221,7 +1221,8 @@ type styleResolver struct {
 
 // styleResolverStats counts what a styleResolver did. Mirrors
 // StyleResolverStats (core/css/resolver/style_resolver_stats.h:42-63 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of which it has two counters.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of which it has the first two
+// counters.
 type styleResolverStats struct {
 	// elementsStyled is the elements resolveStyle resolved, each as often as
 	// it was (IncrementResolvedStyleCounters, style_resolver.cc:1340-1351 @
@@ -1231,6 +1232,10 @@ type styleResolverStats struct {
 	// second time, for the values of their transitions (style_resolver.cc:
 	// 1405-1407 @ the same).
 	stylesAnimated int
+	// ancestorsEnsured is how often an ancestor's style was resolved for the
+	// after-change style of an element below it (ensureAfterChangeStyle). No
+	// Blink analog: Blink does not count them.
+	ancestorsEnsured int
 }
 
 // styleViewport is the two viewport sizes style resolution reads. Blink

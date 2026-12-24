@@ -66,6 +66,32 @@ func TestTransitionCost_ElementsStyledOnce(t *testing.T) {
 	}
 }
 
+// inheritingTransitionsCSS gives every element a transition for the color it
+// inherits from the transitioning root: each needs an after-change style of
+// its own (CSSAnimations::EnsureAfterChangeStyleIfNecessary,
+// core/animation/css/css_animations.cc:3235-3290 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+const inheritingTransitionsCSS = `* { transition: all 100s linear; } #t { color: rgb(0, 0, 0); } #t.on { color: rgb(200, 0, 0); }`
+
+// An ancestor's after-change style is resolved once in a recalc, however many
+// elements below it need it. In Blink it is once for each of them. The
+// elements that need one are the displayed ones.
+func TestTransitionCost_AncestorsEnsuredOnce(t *testing.T) {
+	for _, group := range []string{transitionCostGroup, strings.Repeat("<div>", 20) + strings.Repeat("</div>", 20)} {
+		f := transitionCostFixture(t, inheritingTransitionsCSS, group, 3)
+		styles := f.recalc()
+		parents := map[*html.Node]bool{}
+		for node := range styles {
+			if parent := inheritanceParent(node); parent != nil && node.HasDisplayedStyle {
+				parents[parent] = true
+			}
+		}
+		if got := styles[f.target].resolver.stats.ancestorsEnsured; got != len(parents) {
+			t.Errorf("%d elements: %d ancestors resolved, want %d", len(styles), got, len(parents))
+		}
+	}
+}
+
 // benchmarkTransitionRecalc measures the style recalc of about 1,800 elements,
 // copies of group, while the transitions of sheet run.
 func benchmarkTransitionRecalc(b *testing.B, sheet, group string) {
@@ -84,12 +110,11 @@ func BenchmarkTransitionRecalc(b *testing.B) {
 }
 
 // The worst case of the after-change style: every element has a transition for
-// the property it inherits from the transitioning root, depth elements up.
+// the color it inherits, in groups that are depth elements deep.
 func BenchmarkTransitionRecalc_InheritingTransitions(b *testing.B) {
-	const sheet = `* { transition: all 100s linear; } #t { color: rgb(0, 0, 0); } #t.on { color: rgb(200, 0, 0); }`
 	for _, depth := range []int{4, 20, 100} {
 		b.Run(fmt.Sprintf("depth %d", depth), func(b *testing.B) {
-			benchmarkTransitionRecalc(b, sheet, strings.Repeat("<div>", depth)+strings.Repeat("</div>", depth))
+			benchmarkTransitionRecalc(b, inheritingTransitionsCSS, strings.Repeat("<div>", depth)+strings.Repeat("</div>", depth))
 		})
 	}
 }

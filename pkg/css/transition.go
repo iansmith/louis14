@@ -815,6 +815,7 @@ func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Sty
 	for _, n := range slices.Backward(ancestors) {
 		element := styledElement(n)
 		finished := r.styles[element]
+		r.stats.ancestorsEnsured++
 		afterChangeStyle := r.resolveBaseStyle(element, finished.scopeFrame, styles)
 		// Root font units read the root element's finished style, not its
 		// after-change one (ElementResolveContext's root_element_style_,
