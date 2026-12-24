@@ -2,6 +2,7 @@ package svg
 
 import (
 	"math"
+	"strconv"
 	"strings"
 
 	"louis14/pkg/css"
@@ -134,8 +135,8 @@ func parseSVGLength(text string, style *css.Style) (SVGGradientLength, bool) {
 // one with a font-relative or viewport unit or a mix with a percentage,
 // comes from css.Style.EvalMathWithBase, not from the parsed function, for
 // want of an exported way to compute a css.CSSPrimitiveValue against a
-// style. That evaluator knows six functions and a narrower grammar:
-// calc(+2em), calc(1em/0), calc(pi*1em) and an unclosed calc(2em are not
+// style. That evaluator reads the text canonicalMathText makes, and knows
+// six functions and no keyword: calc(1em/0) and calc(pi*1em) are not
 // lengths here, where their px forms are.
 func parseSVGMathFunction(stream *css.CSSParserTokenStream, style *css.Style) (SVGGradientLength, bool) {
 	function := css.ConsumeLengthOrPercent(stream, css.ValueRangeAll)
@@ -154,9 +155,7 @@ func parseSVGMathFunction(stream *css.CSSParserTokenStream, style *css.Style) (S
 		}}, true
 	}
 	if !known {
-		// Function and unit names match in any case; the evaluator wants
-		// them in lower case.
-		text := strings.ToLower(function.CssText())
+		text := canonicalMathText(function.CssText())
 		evaluate := func(percentBase float64) (float64, bool) {
 			// The evaluator reads a percentage only against a basis above 0.
 			return style.EvalMathWithBase(text, max(percentBase, math.SmallestNonzeroFloat64))
@@ -172,6 +171,48 @@ func parseSVGMathFunction(stream *css.CSSParserTokenStream, style *css.Style) (S
 		}
 	}
 	return SVGGradientLength{HasValue: true, Value: clampLengthToFloat(value)}, true
+}
+
+// canonicalMathText rewrites the math function text from its CSS tokens,
+// in the only spelling css.Style.EvalMathWithBase reads: names in lower
+// case, numbers with no exponent and no `+` sign, no comments, and every
+// function closed, as the end of a value closes it (CSS Syntax 3, "consume
+// a function").
+//
+// no Blink analog: Blink computes the parsed expression tree.
+func canonicalMathText(text string) string {
+	var out strings.Builder
+	open := 0
+	for stream := css.NewCSSParserTokenStream(text); !stream.AtEnd(); {
+		token := stream.Consume()
+		switch token.GetType() {
+		case css.NumberToken, css.PercentageToken, css.DimensionToken:
+			out.WriteString(strconv.FormatFloat(token.NumericValue(), 'f', -1, 64))
+			if token.GetType() == css.PercentageToken {
+				out.WriteByte('%')
+			}
+			out.WriteString(token.Unit())
+		case css.FunctionToken:
+			out.WriteString(strings.ToLower(token.Value()))
+			fallthrough
+		case css.LeftParenthesisToken:
+			out.WriteByte('(')
+			open++
+		case css.RightParenthesisToken:
+			out.WriteByte(')')
+			open--
+		case css.CommaToken:
+			out.WriteByte(',')
+		case css.DelimiterToken:
+			out.WriteByte(token.Delimiter())
+		case css.IdentToken:
+			out.WriteString(strings.ToLower(token.Value()))
+		default:
+			out.WriteByte(' ')
+		}
+	}
+	out.WriteString(strings.Repeat(")", max(open, 0)))
+	return out.String()
 }
 
 // svgLengthValue resolves token, one SVG <length>, to user units: a

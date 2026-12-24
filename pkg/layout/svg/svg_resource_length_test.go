@@ -166,6 +166,17 @@ func TestResourceLengths(t *testing.T) {
 		// The end of the value closes an open function (CSS Syntax 3,
 		// "consume a function").
 		{"calc(1px", fixed(1)},
+		// CSS number syntax, an exponent or a `+` sign, and a function left
+		// open at the end, where the value is mixed with a percentage or a
+		// font-relative unit.
+		{"calc(25% + 1e1px)", percentPlus(25, 10)},
+		{"calc(+25% + 1px)", percentPlus(25, 1)},
+		{"calc(1e1px + 1em)", fixed(30)},
+		{"calc(1em * 1e1)", fixed(200)},
+		{"calc(+2em)", fixed(40)},
+		{"calc(2em", fixed(40)},
+		{"calc(10% + 1em", percentPlus(10, 20)},
+		{"calc(1em /* one */ + 2PX)", fixed(22)},
 		{"min(50%, 20px)", func(b float64) float64 { return math.Min(b/2, 20) }},
 		{"max(10%, 2em)", func(b float64) float64 { return math.Max(b/10, 40) }},
 		{"clamp(10px, 50%, 40px)", func(b float64) float64 { return math.Min(math.Max(b/2, 10), 40) }},
@@ -235,12 +246,18 @@ func TestResourceLengths_ZeroPercentageBasis(t *testing.T) {
 }
 
 // A filter of a tree with no style resolver, such as one in an external
-// document, still reads its own font-size attribute.
-func TestResourceLengths_FilterFontSizeAttributeWithoutStyles(t *testing.T) {
-	f := NewSVGResourceFilter(svgElement("filter", map[string]string{"font-size": "10px", "width": "2em"}),
+// document, still reads its own font-size attribute, and has no viewport for
+// a viewport unit.
+func TestResourceLengths_FilterWithoutStyles(t *testing.T) {
+	f := NewSVGResourceFilter(svgElement("filter",
+		map[string]string{"font-size": "10px", "width": "2em", "height": "50vh"}),
 		SVGLengthContext{}, nil)
 	got := f.Width.ResolveAgainst(SVGUnitUserSpaceOnUse, LengthModeWidth, testLengthContext, missingLength)
 	if got != 20 {
 		t.Errorf("width=2em at font-size=10px = %v, want 20", got)
+	}
+	got = f.Height.ResolveAgainst(SVGUnitUserSpaceOnUse, LengthModeHeight, testLengthContext, missingLength)
+	if got != 0 {
+		t.Errorf("height=50vh with no viewport = %v, want 0", got)
 	}
 }

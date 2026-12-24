@@ -216,7 +216,11 @@ func (f *SVGResourceFilter) ResourceBoundingBox(target geometry.RectF, userSpace
 // filterLengthStyle is the style the region lengths of a `<filter>` read
 // their units from: computed, or for a tree built with no style resolver (a
 // filter of an external document) the initial style with the element's
-// font-size presentation attribute.
+// font-size presentation attribute. That style has no viewport, so viewport
+// units are 0, as in Blink, whose external resource document has a view that
+// is never given a size (SVGResourceDocumentContent and
+// IsolatedSVGDocumentHost, core/svg/ @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func filterLengthStyle(elt ElementAdapter, computed *css.Style) *css.Style {
 	if computed != nil {
 		return computed
