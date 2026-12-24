@@ -480,3 +480,63 @@ func TestAnimatedFontSizeOfTheRootElement(t *testing.T) {
 		}
 	}
 }
+
+// The underlying value of an animated font-size is the specified size of the
+// element's base style (MaybeConvertStandardPropertyUnderlyingValue,
+// core/animation/css_font_size_interpolation_type.cc:130-134, the same lines
+// @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). In that style sibling-index()
+// and sibling-count() are the numbers of the element the style is resolved
+// for (CSSMathExpressionSiblingFunction::ComputeDouble,
+// core/css/css_math_expression_node.cc:5585-5611 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :5580-5606 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a pseudo-element is
+// its originating one (StyleResolverState's css_to_length_conversion_data_,
+// core/css/resolver/style_resolver_state.cc:109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :106 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So a size declared with one is
+// what a neutral keyframe and the em of another property's keyframe read.
+func TestAnimatedFontSizeUnderlyingValueWithTreeCountingFunction(t *testing.T) {
+	const src = `<!DOCTYPE html><style>
+		@keyframes to-60 { to { font-size: 60px } }
+		@keyframes margin { from, to { margin-left: 2em } }
+		p { font-size: calc(10px * sibling-index()) }
+		#host::before { content: "b"; font-size: calc(5px * sibling-count()); animation: to-60 1s linear -0.5s paused }
+		</style><body><div style="font-size: 20px">
+		<p>a</p><p>a</p>
+		<p id="start" style="animation: to-60 1s linear paused">a</p>
+		<p id="halfway" style="animation: to-60 1s linear -0.5s paused">a</p>
+		<p id="margin" style="animation: margin 1s linear paused">a</p>
+		<p id="host">a</p>
+		</div></body>`
+	styles := cascadeHTML(t, src, nil)
+	// The third child, at its own 30px.
+	wantFontSize(t, "#start", styleByID(t, styles, "start"), 30)
+	// The fourth child, halfway from its own 40px to 60px.
+	wantFontSize(t, "#halfway", styleByID(t, styles, "halfway"), 50)
+	// The fifth child: 2em of its own 50px.
+	wantFontSize(t, "#margin", styleByID(t, styles, "margin"), 50)
+	wantLength(t, "#margin", styleByID(t, styles, "margin"), "margin-left", 100)
+	// The sixth of six children; its ::before is halfway from 30px to 60px.
+	wantFontSize(t, "#host", styleByID(t, styles, "host"), 60)
+	wantBeforeFontSizes(t, src, map[string]float64{"host": 45})
+}
+
+// A keyframe's font-size that is none is a declaration Blink's parser drops
+// (ConsumeFontSize, core/css/properties/css_parsing_utils.cc:6179-6194 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :6217-6232 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so an effect with no other
+// font-size does not animate font-size, wherever it is sampled: also at the
+// end, where the keyframe declares none. The element's own declaration then
+// reads the animated custom property.
+func TestKeyframesWithNoValidFontSizeDoNotAnimateIt(t *testing.T) {
+	wantFontSizes(t, `<!DOCTYPE html><style>
+		@keyframes k { from { font-size: -5px; --x: 40px } to { --x: 40px } }
+		p { --x: 10px; font-size: var(--x) }
+		</style><body><div style="font-size: 20px">
+		<p id="start" style="animation: k 1s linear paused">a</p>
+		<p id="halfway" style="animation: k 1s linear -0.5s paused">a</p>
+		<p id="end" style="animation: k 1s linear -1s forwards paused">a</p>
+		</div></body>`,
+		map[string]float64{"start": 40, "halfway": 40, "end": 40})
+}
