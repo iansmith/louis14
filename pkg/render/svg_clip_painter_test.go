@@ -26,6 +26,12 @@ func TestClipPathReference_CSSBox(t *testing.T) {
 			reference: "url(#g)", near: canvasRed, far: canvasRed},
 		{name: "empty clipPath", resources: `<clipPath id="c"></clipPath>`,
 			reference: "url(#c)", near: canvasWhite, far: canvasWhite},
+		// A cycle is rejected before the content is read
+		// (SVGResource::ResourceContainer, core/svg/svg_resource.cc:180-207 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad; :138-156 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		{name: "empty clipPath that references itself", resources: `<clipPath id="c" clip-path="url(#c)"></clipPath>`,
+			reference: "url(#c)", near: canvasRed, far: canvasRed},
 		{name: "clipPath", resources: `<clipPath id="c"><rect width="50" height="50"/></clipPath>`,
 			reference: "url(#c)", near: canvasRed, far: canvasWhite},
 		// Nothing resolves shapes.svg against an about:blank base, so the
