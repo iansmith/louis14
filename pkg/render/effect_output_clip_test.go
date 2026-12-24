@@ -825,14 +825,27 @@ func TestEmptyBlockCountsInInlineListItemLines(t *testing.T) {
 
 // TestInlineInkOverflowIsAtItsLines — an inline's outline and shadow reach out
 // from its line boxes (LayoutInline::LinesVisualOverflowBoundingBox,
-// core/layout/layout_inline.cc:675-692 @
+// core/layout/layout_inline.cc:735-752 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :675-692 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not from the origin of the page.
-// The empty block makes the backdrop filter keep to that overflow.
+// The empty block makes the backdrop filter keep to that overflow, so the
+// backdrop is inverted from the item's first box to its last and nowhere else.
 func TestInlineInkOverflowIsAtItsLines(t *testing.T) {
-	for _, ink := range []string{"outline:1px solid", "box-shadow:0 0 0 1px"} {
-		t.Run(ink, func(t *testing.T) {
-			item := spanWith(inlineListItem+"backdrop-filter:invert(1);"+ink)("padding:80px 0 80px 80px", "<div></div>")
-			checkBlueOnTop(t, box80("width:160px;height:160px;background:blue", atomic80("")+item))
+	const rtl = "direction:rtl;"
+	for _, tc := range []struct {
+		name, container, item, text string
+	}{
+		{"outline", "background:blue", "outline:1px solid;padding:80px 0 80px 80px", ""},
+		// From the right: an 80px box, then the item's 20px.
+		{"box-shadow, right to left", rtl + "background:blue", "box-shadow:0 0 0 1px;padding:80px 20px 80px 0", ""},
+		// The item's first box has no width, and is 80px from the text after
+		// the block.
+		{"outline of a box without a width", "background:yellow", "outline:1px solid;padding:40px 0", "x"},
+		{"outline of a box without a width, right to left", rtl + "background:blue", "outline:1px solid;padding:40px 0", "x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			item := spanWith(inlineListItem+"backdrop-filter:invert(1)")(tc.item, "<div></div>"+tc.text)
+			checkBlueOnTop(t, box80("width:160px;height:160px;font:20px/20px Ahem;"+tc.container, atomic80("height:20px")+item))
 		})
 	}
 }
