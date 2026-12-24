@@ -170,8 +170,8 @@ func TestImageOrigin_ForcesOrientation(t *testing.T) {
 		})
 	})
 	t.Run("svg image", func(t *testing.T) {
-		checkImageOrigin(t, imageOriginRequests(t), func(url, _, orientation string) string {
-			return `<svg width="200" height="200" style="display:block"><image href="` + url + `" style="image-orientation:` + orientation + `"/></svg>`
+		checkImageOrigin(t, append(imageOriginRequests(t), crossOriginAttributeRequests()...), func(url, crossorigin, orientation string) string {
+			return `<svg width="200" height="200" style="display:block"><image href="` + url + `"` + crossorigin + ` style="image-orientation:` + orientation + `"/></svg>`
 		})
 	})
 }
@@ -319,9 +319,33 @@ func TestImageOrigin_MaskImageIsACORSRequest(t *testing.T) {
 	}
 }
 
-// An <feImage> is loaded for its bytes, without a response type. A later
-// <img> with the same URL still gets its own response.
-func TestImageOrigin_FilterImageDoesNotAnswerImageRequest(t *testing.T) {
+// An <feImage> makes a no-cors request of its document, whatever its
+// crossorigin attribute (SVGFEImageElement::FetchImageResource,
+// core/svg/svg_fe_image_element.cc:76 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a cross-origin image is
+// drawn under its own orientation (FEImage::CreateImageFilter,
+// core/svg/graphics/filters/svg_fe_image.cc:278 @ both), in a CSS filter and
+// in an SVG element's.
+func TestImageOrigin_FilterImageIsOriented(t *testing.T) {
+	want := imageOriginPage(t, `<img src="`+exifImage+`" style="display:block">`)
+	for _, filtered := range []string{
+		`<div style="width:50px;height:100px;filter:url(#f)"></div>`,
+		`<svg width="50" height="100" style="display:block"><rect width="50" height="100" filter="url(#f)"/></svg>`,
+	} {
+		for _, crossorigin := range []string{"", ` crossorigin="anonymous"`} {
+			got := imageOriginPage(t, `<svg width="0" height="0" style="position:absolute">`+
+				`<filter id="f" x="0" y="0" width="1" height="1" color-interpolation-filters="sRGB"><feImage href="`+otherPortImage+`?feimage"`+crossorigin+`/></filter></svg>`+filtered)
+			if !samePixels(got, want) {
+				t.Errorf("%s: a cross-origin <feImage%s> is not drawn oriented", filtered, crossorigin)
+			}
+		}
+	}
+}
+
+// The image of an <feImage> and an <img> with one URL are one request: the
+// <img> is still drawn as a cross-origin one after it.
+func TestImageOrigin_ImageAfterFilterImageIsOriented(t *testing.T) {
 	const url = otherPortImage + "?after-feimage"
 	page := func(src string) *image.RGBA {
 		return imageOriginPage(t, `<img src="`+src+`" style="image-orientation:none">`)

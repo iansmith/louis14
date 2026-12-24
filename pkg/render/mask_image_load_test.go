@@ -31,6 +31,12 @@ func renderMasked(t *testing.T, body string) *image.RGBA {
 
 const maskPageStyle = `<!DOCTYPE html><style>body{margin:0} .m{width:50px;height:50px;background:green}</style>`
 
+// leftHalfMask is a <mask> with the given id that shows the left half of a
+// box.
+func leftHalfMask(id string) string {
+	return `<svg width="0" height="0" style="position:absolute"><mask id="` + id + `" maskContentUnits="objectBoundingBox"><rect width=".5" height="1" fill="white"/></mask></svg>`
+}
+
 // A mask image that does not load, whatever the reason, is a transparent one,
 // so a box does not show: a failed image paints nothing (`image->CanRender()`,
 // core/paint/box_painter_base.cc:675, :1350 @
@@ -87,12 +93,52 @@ func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 		{"shorthand with a repeat", `<div class="m" style="mask:url(mask.png) no-repeat"></div>`},
 		{"a <mask> in the element's shadow tree", `<div><template shadowrootmode="open">` +
 			`<style>.m{width:50px;height:50px;background:green;mask-image:url(#half)}</style>` +
-			`<svg width="0" height="0" style="position:absolute"><mask id="half" maskContentUnits="objectBoundingBox"><rect width=".5" height="1" fill="white"/></mask></svg>` +
+			leftHalfMask("half") +
 			`<div class="m"></div></template></div>`},
 	} {
 		img := renderMasked(t, tc.body)
 		for _, x := range []int{10, 40} {
 			wantPixel(t, img, x, 25, canvasGreen, tc.name+": masked, by a value louis14 does not support")
 		}
+	}
+}
+
+// An SVG mask image is drawn as an SVG document, as a background is, so one
+// that only the engine's own SVG painting reads is not a failed image.
+func TestMaskImage_SVGImage(t *testing.T) {
+	for _, attrs := range []string{
+		`fill='black'`,
+		`fill='currentColor'`,
+		`fill='rgba(0,0,0,1)'`,
+		`fill='black' opacity='100%'`,
+		`fill='black' transform='rotate(0deg)'`,
+	} {
+		mask := `url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 50 50'><path ` + attrs + ` d='M0 0h25v50H0z'/></svg>")`
+		img := render.RenderPage(t, maskPageStyle+`<style>.m{mask-image:`+mask+`}</style><div class="m"></div>`, 60, 60)
+		wantPixel(t, img, 10, 25, canvasGreen, attrs+": masked in")
+		wantPixel(t, img, 40, 25, white, attrs+": masked out")
+	}
+}
+
+// A <mask> reference is any spelling of a url() with a fragment, which is
+// percent-decoded (CSSImageValue::NormalizedFragmentIdentifier,
+// core/css/css_image_value.cc:269 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :189 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestMaskImage_MaskReferenceSpellings(t *testing.T) {
+	for _, tc := range []struct{ id, mask string }{
+		{"m", `url(#m)`},
+		{"m", `URL(#m)`},
+		{"m", `url( '#m' )`},
+		{"m", `url(#m), url(#n)`},
+		{"a.b", `url(#a\.b)`},
+		{"a,b", `url('#a,b')`},
+		{"a b", `url(#a%20b)`},
+		{"a)b", `url('#a)b')`},
+		{"100%", `url('#100%')`},
+	} {
+		img := renderMasked(t, leftHalfMask(tc.id)+
+			`<style>.m{mask-image:`+tc.mask+`}</style><div class="m"></div>`)
+		wantPixel(t, img, 10, 25, canvasGreen, tc.mask+": masked in")
+		wantPixel(t, img, 40, 25, white, tc.mask+": masked out")
 	}
 }

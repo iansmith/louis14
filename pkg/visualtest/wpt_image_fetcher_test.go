@@ -37,6 +37,8 @@ func TestWPTPipeHeaders(t *testing.T) {
 		{"semicolon", "/x.png?pipe=header(A,b;c=d)|header(C,d)", http.Header{"A": {"b;c=d"}, "C": {"d"}}},
 		{"plus", "/x.png?pipe=header(A,b+c%2Bd)", http.Header{"A": {"b c+d"}}},
 		{"empty pipe does not count", "/x.png?pipe=header(A,b)&pipe=", http.Header{"A": {"b"}}},
+		// The header reaches the browser without the space around its value.
+		{"space around the value", "/x.png?pipe=header(A,%20b%20)", http.Header{"A": {"b"}}},
 	} {
 		if got := wptPipeHeaders(tc.url); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: headers %v, want %v", tc.name, got, tc.want)
