@@ -225,3 +225,32 @@ func TestZeroHeightLineWithContentIsNotEmpty(t *testing.T) {
 			map[string][]fragRect{"b": {{100, -10, 20, 20}}, "d": {{100, 10, 100, 30}}}},
 	})
 }
+
+// An empty line keeps its line box also when no inline box on it has a box
+// fragment (InlineLayoutAlgorithm::Layout, core/layout/inline/
+// inline_layout_algorithm.cc:1500-1505 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1487-1492 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestEveryEmptyLineHasItsLineBox(t *testing.T) {
+	for _, tc := range []struct{ name, body string }{
+		{"inline without a box fragment", `<div id="p"><span></span></div>`},
+		{"out-of-flow box in such an inline", `<div id="p"><span><a></a></span></div>`},
+		{"inline with a box fragment", `<div id="p"><span class="rel"></span></div>`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			boxes := oofPageBoxes(t, `<!DOCTYPE html><style>a { position: absolute } .rel { position: relative }</style><body style="margin:0">`+tc.body)
+			if len(boxes["p"]) != 1 {
+				t.Fatalf("#p has %d boxes, want 1", len(boxes["p"]))
+			}
+			var lines []*Box
+			for _, c := range boxes["p"][0].Children {
+				if c.IsLineBox {
+					lines = append(lines, c)
+				}
+			}
+			if len(lines) != 1 || lines[0].Height != 0 {
+				t.Errorf("#p has %d line boxes, want one of no height", len(lines))
+			}
+		})
+	}
+}
