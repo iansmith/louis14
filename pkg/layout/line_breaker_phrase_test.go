@@ -1,0 +1,107 @@
+package layout
+
+import (
+	"cmp"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+	"testing"
+)
+
+// lineTexts returns the width of m and the text of each of its lines, with a
+// slash between two lines.
+func lineTexts(m *Box) string {
+	boxes := collectTextBoxes(m, nil)
+	slices.SortStableFunc(boxes, func(a, b *Box) int {
+		return cmp.Or(cmp.Compare(a.Y, b.Y), cmp.Compare(a.X, b.X))
+	})
+	var s strings.Builder
+	fmt.Fprintf(&s, "%g: ", math.Round(m.Width))
+	for i, b := range boxes {
+		if i > 0 && b.Y != boxes[i-1].Y {
+			s.WriteByte('/')
+		}
+		s.WriteString(b.Text)
+	}
+	return s.String()
+}
+
+// phraseCase is content in a block of the given language and style, and
+// what lineTexts says of it. Kana and ideographs are 1em wide, 10px.
+type phraseCase struct {
+	lang, style, content, want string
+}
+
+func checkPhraseLines(t *testing.T, cases []phraseCase) {
+	t.Helper()
+	for _, c := range cases {
+		if got := describeLayout(t, ahemBlockPageInLang(c.lang, c.style, c.content), lineTexts); got != c.want {
+			t.Errorf("%q, lang %s, %s:\n got %s\nwant %s", c.content, c.lang, c.style, got, c.want)
+		}
+	}
+}
+
+// word-break: auto-phrase breaks the lines between the phrases of Japanese
+// (LineBreakType::kPhrase, LineBreaker::SetCurrentStyleForce,
+// core/layout/inline/line_breaker.cc:4654-4663 @ feb46ee8), in the intrinsic
+// sizes too. It is word-break: normal in a language without phrases.
+func TestPhraseLines(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "word-break:auto-phrase;width:70px", "楽しいドライブ。", "70: 楽しい/ドライブ。"},
+		{"ja", "width:70px", "楽しいドライブ。", "70: 楽しいドライ/ブ。"},
+		{"en", "word-break:auto-phrase;width:70px", "楽しいドライブ。", "70: 楽しいドライ/ブ。"},
+		{"ja", "word-break:auto-phrase;width:min-content", "楽しいドライブ。", "50: 楽しい/ドライブ。"},
+		{"ja", "word-break:auto-phrase;width:max-content", "楽しいドライブ。", "80: 楽しいドライブ。"},
+		{"ja", "word-break:auto-phrase;width:100px", "楽しいドライブ、楽しいドライブ。", "100: 楽しい/ドライブ、楽しい/ドライブ。"},
+		{"ja", "word-break:auto-phrase;width:100px", `楽しい<span style="white-space:nowrap">ドライブ、楽しい</span>ドライブ。`, "100: 楽しい/ドライブ、楽しい/ドライブ。"},
+		{"ja", "word-break:auto-phrase;width:30px", "ドラ<wbr>イブ", "30: ドラ/イブ"},
+		{"ja", "word-break:auto-phrase;width:30px", "ドラ&ZeroWidthSpace;イブ", "30: ドラ\u200B/イブ"},
+	})
+}
+
+// A line of phrases that overflows is broken again with word-break: normal,
+// and the next line has phrases again: disable_phrase_ in
+// LineBreaker::HandleOverflow, PrepareNextLine and SetCurrentStyleForce
+// (core/layout/inline/line_breaker.cc:4310-4316, :868-869 and :4654-4663 @
+// feb46ee8). Only when that overflows too does overflow-wrap break the line
+// at any character (override_break_anywhere_, :4318-4324), and min-content
+// has no second pass (mode_ == LineBreakerMode::kContent).
+func TestPhraseLinesRetryAfterOverflow(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "word-break:auto-phrase;width:40px", "楽しいドライブ。", "40: 楽しい/ドライ/ブ。"},
+		{"ja", "word-break:auto-phrase;width:10px", "楽しいドライブ。", "10: 楽/し/い/ド/ラ/イ/ブ。"},
+		{"ja", "word-break:auto-phrase;width:10px;overflow-wrap:anywhere", "楽しいドライブ。", "10: 楽/し/い/ド/ラ/イ/ブ/。"},
+		{"ja", "word-break:auto-phrase;width:10px;overflow-wrap:break-word", "楽しいドライブ。", "10: 楽/し/い/ド/ラ/イ/ブ/。"},
+		{"ja", "word-break:auto-phrase;width:40px;overflow-wrap:anywhere", "楽しいドライブ。", "40: 楽しい/ドライ/ブ。"},
+		{"ja", "word-break:auto-phrase;width:30px", "ドライブ", "30: ドライ/ブ"},
+		{"ja", "word-break:auto-phrase;width:30px", "今日はよい天気です。", "30: 今日は/よい/天気で/す。"},
+		{"ja", "word-break:auto-phrase;width:30px", `今日は<b>よい天</b>気です。`, "30: 今日は/よい/天気で/す。"},
+		{"ja", "word-break:auto-phrase;width:min-content;overflow-wrap:anywhere", "楽しいドライブ。", "10: 楽/し/い/ド/ラ/イ/ブ/。"},
+		{"ja", "word-break:auto-phrase;width:min-content;overflow-wrap:break-word", "楽しいドライブ。", "50: 楽しい/ドライブ。"},
+	})
+}
+
+// word-break: auto-phrase turns the soft hyphens off (hyphens =
+// Hyphens::kNone, core/layout/inline/line_breaker.cc:4659 @ feb46ee8), and
+// the second pass has them again: the word breaks as it does under
+// word-break: normal.
+func TestPhraseLinesSoftHyphenAfterOverflow(t *testing.T) {
+	const word = "con&shy;sid&shy;era&shy;tion"
+	lines := func(style string) string {
+		return describeLayout(t, ahemBlockPage(style, word), lineTexts)
+	}
+	normal := lines("width:0")
+	if strings.Count(normal, "/") != 3 {
+		t.Fatalf("word-break: normal: lines %s, want four", normal)
+	}
+	if got := lines("width:0;word-break:auto-phrase"); got != normal {
+		t.Errorf("word-break: auto-phrase: lines %s, want %s as normal", got, normal)
+	}
+	// Where the word fits there is no second pass, and no hyphen.
+	for _, width := range []string{"130px", "min-content"} {
+		if got := lines("width:" + width + ";word-break:auto-phrase"); got != "130: consideration" {
+			t.Errorf("word-break: auto-phrase, %s: lines %s, want one of 130px", width, got)
+		}
+	}
+}

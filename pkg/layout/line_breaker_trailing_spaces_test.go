@@ -599,7 +599,12 @@ var spaceBreakNotation = strings.NewReplacer("I", "\u3000",
 
 // ahemBlockPage returns a page with one block, #m, of 10px Ahem.
 func ahemBlockPage(style, content string) string {
-	return `<!DOCTYPE html><html lang="en"><body style="margin:0;font:10px/1 Ahem">` +
+	return ahemBlockPageInLang("en", style, content)
+}
+
+// ahemBlockPageInLang is ahemBlockPage in the given language.
+func ahemBlockPageInLang(lang, style, content string) string {
+	return `<!DOCTYPE html><html lang="` + lang + `"><body style="margin:0;font:10px/1 Ahem">` +
 		`<div id="m" style="` + style + `">` + content + `</div>`
 }
 
