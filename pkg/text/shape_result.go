@@ -87,6 +87,7 @@ type ShapeResult struct {
 	numCharacters      int                // num_characters_
 	direction          geometry.Direction // direction_
 	hasVerticalOffsets bool               // has_vertical_offsets_
+	isAppliedSpacing   bool               // is_applied_spacing_
 	// characterPosition is what EnsurePositionData computed, an entry for
 	// each character in visual order (character_position_).
 	characterPosition []shapeResultCharacterData
@@ -137,6 +138,49 @@ func (r *ShapeResult) insertRun(run ShapeResultRun) {
 	i := sort.Search(len(r.Runs), func(i int) bool { return r.Runs[i].StartIndex > run.StartIndex })
 	r.Runs = slices.Insert(r.Runs, i, run)
 	r.Width += run.Width
+}
+
+// isCursiveScript reports whether letter-spacing does not part the letters of
+// text of script (IsCursiveScript, shaping/shape_result.cc:1100 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func isCursiveScript(script language.Script) bool {
+	switch script {
+	case language.Arabic, language.Hanifi_Rohingya, language.Mandaic, language.Mongolian,
+		language.Nko, language.Phags_Pa, language.Syriac:
+		return true
+	}
+	return false
+}
+
+// ApplySpacing adds spacing to the advance of the last glyph of each cluster,
+// in visual order, and adds up the widths again. The spacing's text has a
+// glyph's character at its CharacterIndex plus textStartOffset. A result,
+// and a sub-range of it, is spaced only once; as in Blink, the result of a
+// view (ShapeResultView.CreateShapeResult) does not keep that mark
+// (ShapeResult::ApplySpacing and ApplySpacingOrExpansion, shaping/
+// shape_result.cc:1171 and :1116 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset int) {
+	if r.isAppliedSpacing {
+		panic("text: spacing applied twice to a shape result")
+	}
+	r.isAppliedSpacing = true
+	total := 0.0
+	for i := range r.Runs {
+		run := &r.Runs[i]
+		cursive := isCursiveScript(run.script)
+		for j := range run.Glyphs {
+			g := &run.Glyphs[j]
+			if j+1 < len(run.Glyphs) && run.Glyphs[j+1].CharacterIndex == g.CharacterIndex {
+				continue
+			}
+			g.Advance += spacing.ComputeSpacing(g.CharacterIndex+textStartOffset, cursive)
+		}
+		run.Width = sumAdvances(run.Glyphs)
+		total += run.Width
+	}
+	r.Width = total
+	r.characterPosition = nil
 }
 
 // SnappedWidth is the result's width as layout uses it
@@ -598,6 +642,7 @@ func (r *ShapeResult) copyRangeFrom(runIndex, start, end int, target *ShapeResul
 	}
 	target.numCharacters += end - start
 	target.characterPosition = nil
+	target.isAppliedSpacing = target.isAppliedSpacing || r.isAppliedSpacing
 
 	shouldMerge := len(target.Runs) != 0
 	for ; runIndex < len(r.Runs); runIndex++ {
@@ -796,8 +841,3 @@ func (r *ShapeResult) CachedPreviousSafeToBreakOffset(offset int) int {
 	}
 	return r.startIndex
 }
-
-func isCursiveScript(script language.Script) bool { return false }
-
-// ApplySpacing is not implemented yet.
-func (r *ShapeResult) ApplySpacing(spacing *ShapeResultSpacing, textStartOffset int) {}
