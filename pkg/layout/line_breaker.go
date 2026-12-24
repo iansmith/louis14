@@ -3259,7 +3259,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	if hasSoftHyphen && settings.softHyphen {
 		// After a soft hyphen the line can break before the text.
 		glueForcible = glueForcible && !strings.HasSuffix(lb.itemsData.TextContent[:textStart], string(text.SoftHyphen))
-		return lb.breakTextAtSoftHyphen(item, content, words, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, breakAnywhere, isContinuation, glueForcible)
+		return lb.breakTextAtSoftHyphen(item, content, words, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, settings, isContinuation, glueForcible)
 	}
 
 	for i, word := range words {
@@ -3303,8 +3303,15 @@ func (lb *LineBreaker) breakTextAtWord(
 			// reach this loop — handleText dispatches them to
 			// breakTextAtCharacter earlier.) Spaces that hang fit, whatever
 			// their width.
-			if breakAnywhereIfOverflow && usedWidth+measureWord(settings.withoutHangingSpaces(word)) > remaining {
-				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+			if usedWidth+measureWord(settings.withoutHangingSpaces(word)) > remaining {
+				if breakAnywhereIfOverflow {
+					return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+				}
+				// Or text before it on the line does: the run may end
+				// there.
+				if lb.breakAnywhereAfterTextOverflow(line) {
+					return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, settings)
+				}
 			}
 			usedWidth += wordWidth
 			fitted++
@@ -3402,7 +3409,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	remaining float64,
 	hyphenWidth float64,
 	letterSpacing, wordSpacing float64,
-	breakAnywhere lineBreakSettings,
+	settings lineBreakSettings,
 	isContinuation, glueForcible bool,
 ) bool {
 	orientation := lb.measurementOrientation(item.Style)
@@ -3414,13 +3421,13 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	offset := 0
 	for i, word := range words {
 		offset += len(word)
-		isSoftHyph := breakAnywhere.endsInSoftHyphen(word)
+		isSoftHyph := settings.endsInSoftHyphen(word)
 		// The end of the text is a break point only for the hyphen it
 		// shows there: whether the line may break after other text is the
 		// next item's question.
 		if i < len(words)-1 || isSoftHyph {
 			// The hyphen of a soft hyphen that spaces follow is before them.
-			isSoftHyph = isSoftHyph || breakAnywhere.endsInSoftHyphen(breakAnywhere.withoutBreakableSpaces(word))
+			isSoftHyph = isSoftHyph || settings.endsInSoftHyphen(settings.withoutBreakableSpaces(word))
 			breaks = append(breaks, breakPoint{byteOffset: offset, isSoftHyph: isSoftHyph})
 		}
 	}
@@ -3437,7 +3444,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		// The spaces that end the line hang: the text before them is what
 		// has to fit.
 		totalWidth := segWidth
-		if trimmed := breakAnywhere.withoutHangingSpaces(segment); len(trimmed) < len(segment) {
+		if trimmed := settings.withoutHangingSpaces(segment); len(trimmed) < len(segment) {
 			totalWidth = measureTextContent(trimmed, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 		}
 		if bp.isSoftHyph {
@@ -3460,8 +3467,12 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 			if lb.breakAfterLeadingFloats(line) {
 				return true
 			}
-			if breakAnywhere.breakAnywhereIfOverflow {
-				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+			if settings.breakAnywhereIfOverflow {
+				settings.breakType = text.LineBreakBreakCharacter
+				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, settings)
+			}
+			if glueForcible && lb.breakAnywhereAfterTextOverflow(line) {
+				return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, settings)
 			}
 			// Force content onto the line — use the first break point.
 			if len(breaks) > 0 {
@@ -3738,15 +3749,37 @@ func findAutoHyphenPoints(word string) []int {
 // textStart, which breaks with settings and does not fit after that
 // content. Breaking at every character, or with an opportunity before the
 // text, the line ends before it; else it ends at its last opportunity, as
-// in breakTextAtWord. It reports false, changing nothing, when the text
-// continues a glued run that starts the line: that overflows on it.
+// in breakTextAtWord. It reports false, leaving the line as it is, when the
+// text continues a glued run that starts the line and no text of the run
+// breaks anywhere then (breakAnywhereAfterTextOverflow): that overflows on it.
 func (lb *LineBreaker) endLineBeforeText(line *LineInfo, textStart int, settings lineBreakSettings) bool {
 	isContinuation := settings.breakType != text.LineBreakBreakCharacter && !lb.startsAfterBreakOpportunity(textStart)
 	if isContinuation && lb.gluedRunStartsLine(line, textStart) {
+		if lb.breakAnywhereAfterTextOverflow(line) {
+			return lb.endLineBeforeText(line, textStart, settings)
+		}
 		return false
 	}
 	lb.endLineBeforeItem(line, isContinuation)
 	return true
+}
+
+// breakAnywhereAfterTextOverflow is breakAnywhereAfterOverflow for text that
+// does not fit and continues a glued run that starts the line: the run has no
+// opportunity that leaves what fits, but a result of the line may break
+// anywhere then, which HandleOverflow collects from the results it walks back
+// over, to break the line again (core/layout/inline/line_breaker.cc:4093 and
+// :4249-4255 @ a9f50e52, :4162 and :4318-4324 @ feb46ee8). Where it reports
+// true the caller breaks the text again: the run may no longer be glued.
+//
+// Only while the line looks for items that fit: for text that does not break
+// anywhere itself, Blink calls HandleOverflow in that state alone, and adds
+// the text up to its first opportunity once the line has overflowed
+// (HandleText, :1459-1472 @ a9f50e52, :1495-1508 @ feb46ee8). In min-content
+// there is nothing to break again: the text breaks anywhere from the start
+// (SetCurrentStyle, :4610-4613 @ a9f50e52, :4679-4682 @ feb46ee8).
+func (lb *LineBreaker) breakAnywhereAfterTextOverflow(line *LineInfo) bool {
+	return lb.mode == LineBreakerContent && lb.lineBreakState(line) == lineBreakContinue && lb.breakAnywhereAfterOverflow(line)
 }
 
 // breakTextAtCharacter fills the line with text broken at the opportunities

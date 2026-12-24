@@ -239,11 +239,16 @@ func TestBreakAnywhereIfOverflowOfResult(t *testing.T) {
 		{"30px", "", anywhere + `XX</>Y&shy;YYY`, "30x30 |0:@0XX |10:@0Y- |20:@0YYY"},
 		// These lines end where they did: the text that overflows is the one
 		// that breaks anywhere; no text of the line breaks anywhere; the text
-		// that does, does not wrap; nothing overflows.
+		// that does, does not wrap; nothing overflows; the line had overflowed
+		// before the text that breaks anywhere, which a negative margin makes
+		// fit (HandleText adds text up to its first opportunity in that state,
+		// core/layout/inline/line_breaker.cc:1459-1463 @ a9f50e52, :1495-1499 @
+		// feb46ee8).
 		{"20px", "", `X` + anywhere + `XX</>X`, "20x20 |0:@0XX |10:@0XX"},
 		{"20px", "", `XX` + anywhere + `</>XX`, "20x10 |0:@0XXXX"},
 		{"20px", "white-space:nowrap", `X` + anywhere + `XX</>XX`, "20x10 |0:@0XXXXX"},
 		{"20px", "", `X<span style="overflow-wrap:anywhere;white-space:nowrap">XX</>XX`, "20x10 |0:@0XXXXX"},
 		{"max-content", "", `X` + anywhere + `XX</>XX`, "50x10 |0:@0XXXXX"},
+		{"20px", "", `XXX<span style="margin-left:-20px;overflow-wrap:anywhere">X</>YY ZZ`, "20x20 |0:@0XX@10XX@20YY |10:@0ZZ"},
 	})
 }
