@@ -116,7 +116,7 @@ func drawWholeResult(r *Renderer, layer *PaintLayer, x, y float64) {
 
 // The bloberizer makes a run of each font's glyphs, the second starting
 // where the first ends (ShapeResultBloberizer::Add starting a run when the
-// font data changes, shape_result_bloberizer.h:112-133 @
+// font data changes, shape_result_bloberizer.h:135-165 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestFillGlyphs_OneRunPerFont(t *testing.T) {
 	r, _, _ := recordingRenderer(t)
@@ -289,6 +289,9 @@ func TestDrawShapeResult_PaintsThePixelsOfTheString(t *testing.T) {
 	}{
 		{"plain", serif20, "Hamburgefonstiv", nil},
 		{"two fonts", serif20, twoFonts, nil},
+		// A text with features, which the string path shapes with them
+		// (DrawTextWithFeatures): Liberation Serif kerns these pairs.
+		{"without kerning", map[string]string{"font-family": "serif", "font-size": "20px", "font-kerning": "none"}, "AVATo Ty", nil},
 		{"scaled", serif20, "Hamburgefonstiv", func(dc textshape.DrawContext) { dc.Scale(1.5, 1.5) }},
 		{"rotated", serif20, "Hamburgefonstiv", func(dc textshape.DrawContext) { dc.RotateAbout(0.3, 40, 40) }},
 		{"synthetic italic", italicAhem, "XpX", nil},
@@ -374,6 +377,9 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 		{"a face with feature settings", map[string]string{"font-family": featuresFace}, "abcd", nil},
 		{"a fallback face with feature settings", map[string]string{"font-family": "serif, " + featuresFace}, twoFonts, nil},
 		{"font-language-override", map[string]string{"font-language-override": `"DEU"`}, "abcd", nil},
+		{"a run whose face cannot be opened", nil, twoFonts, func(_ *Renderer, layer *PaintLayer) {
+			layer.Box.TextShapeResult.Runs[1].FontPath = "LOU1438-NoSuchFace.ttf"
+		}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
