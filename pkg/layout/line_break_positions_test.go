@@ -163,6 +163,26 @@ func TestTrailingSpacesEndLinePositions(t *testing.T) {
 	})
 }
 
+// TestSpaceAfterIndentThatOverflowsPositions starts a line with an indent that
+// is wider than the line, and a space: the line has overflowed before its
+// first result, where handleText asks for the opportunity before the text.
+// The wants are louis14's own: they have not been measured in Chrome. See
+// TestTextIndentWiderThanTheRoom for such an indent beside a float.
+func TestSpaceAfterIndentThatOverflowsPositions(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"100px", "text-indent:200px", `IXX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:120px", `IXX YY`, "100x20 |10:@0XX@30YY"},
+		{"100px", "text-indent:101px", `IIXX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px;overflow-wrap:anywhere", `IXX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px;white-space:break-spaces", ` XX`, "100x20 |10:@0XX"},
+		// The space hangs, is in a span, is collapsed, or the indent fits.
+		{"100px", "text-indent:200px;white-space:pre-wrap", ` XX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px", `<span>IXX</>`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px", ` XX`, "100x10 |0:@200XX"},
+		{"100px", "text-indent:100px", `IXX`, "100x20 |10:@0XX"},
+	})
+}
+
 // TestWbrPositions checks that a line ends at a <wbr> as at any opportunity,
 // in text that does not wrap too: it is a control item of its own
 // (HandleControlItem's kZeroWidthSpace, core/layout/inline/

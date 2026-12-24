@@ -96,20 +96,58 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{200, "", `<ruby>XX<rt>y</rt></ruby> ZZ`, `<> R </>| " ZZ"|`},
 	// A bidi control between the text and the close tag (HandleBidiControlItem).
 	{200, "", `XX <bdo dir="rtl">YY</bdo> ZZ`, `"XX "| <> "YY" </> " ZZ"|`},
+	// A close tag or an out-of-flow box keeps the opportunity it carried when
+	// the line was broken, after the line has lost the space that gave it:
+	// HandleCloseTag moves can_break_after to the tag, and
+	// RemoveTrailingCollapsibleSpace sets none (core/layout/inline/
+	// line_breaker.cc:4036-4043 and :2564-2613 @ a9f50e52, :4105-4112 and
+	// :2600-2649 @ feb46ee8). The text that lost the space answers for what is
+	// left of it, as above: that is louis14's, Blink's text keeps the flag it
+	// had.
+	{40, "", `XX <b>YY </b>ZZ`, `"XX" / <> "YY" </>| / "ZZ"|`},
+	{10, "", `XX <b>YY </b>ZZ`, `"XX" / <> "YY" </>| / "ZZ"|`},
+	{30, "", `<b><i>XX </i></b>ZZ`, `<> <> "XX" </>| </>| / "ZZ"|`},
+	{30, "", `XX <s style="position:absolute"></s>YY`, `"XX" A| / "YY"|`},
+	{50, "", `XX<b> </b>ZZZZ`, `"XX" <> "" </>| / "ZZZZ"|`},
+	{50, "", `<ruby>XX <rt>y</rt></ruby><b> </b>ZZZZ`, `<> R| </> <> "" </>| / "ZZZZ"|`},
+	{50, "", `<i>XX </i><b> </b>ZZZZ`, `<> "XX" </>| <> </> / "ZZZZ"|`},
+	// The same where the open tag that ended the line has moved to the next
+	// one (RewindTrailingOpenTags).
+	{50, "", `XX<b> </b><u>ZZZZ</u>`, `"XX" <> "" </>| / <> "ZZZZ"| </>|`},
+	{20, "", `XX<b> </b><u>ZZZZ</u>`, `"XX" <> "" </>| / <> "ZZZZ"| </>|`},
+	{40, "", "\u3000<b> </b><u><ruby>XX <rt>y</rt></ruby></u>", "\"\u3000\" <> \"\" </>| / <> <> R| </> </>"},
+}
+
+// canBreakAfterBidiCases are lines whose trailing spaces are split off the
+// text before them, which is not of the paragraph's direction: the spaces end
+// where the text did, and have its opportunity. That is louis14's, where a
+// text answers for its own end: Blink's spaces have no can_break_after, the
+// close tag after them has taken it before the split
+// (SplitTrailingBidiPreservedSpace, core/layout/inline/
+// line_breaker.cc:2837-2842 @ a9f50e52, :2873-2878 @ feb46ee8).
+var canBreakAfterBidiCases = []canBreakAfterCase{
+	{30, "white-space:pre-wrap", `XX <span dir="rtl">אב </span>YY`, `"XX "| / <> "אב" " "| </>| / "YY"|`},
+	{40, "white-space:pre-wrap", `XX <bdo dir="rtl">YY  </bdo>ZZ`, `"XX "| / <> "YY" "  "| </>| / "ZZ"|`},
+	{50, "white-space:pre-wrap", `XX <span dir="rtl"><i>אב  </i></span>YY`, `"XX "| <> <> "אב" "  "| </>| </>| / "YY"|`},
 }
 
 // breakIntoLines breaks the markup of c into lines and calls each with every
-// line, just broken.
-func (c canBreakAfterCase) breakIntoLines(t *testing.T, each func(lb *LineBreaker, line *LineInfo)) {
+// line, just broken. With bidi, the items have their bidi levels, as layout
+// gives them.
+func (c canBreakAfterCase) breakIntoLines(t *testing.T, bidi bool, each func(lb *LineBreaker, line *LineInfo)) {
 	t.Helper()
 	doc, err := html.Parse(ahemBlockPage(c.style, c.markup))
 	if err != nil {
 		t.Fatalf("parse %q: %v", c.markup, err)
 	}
-	data := collectForNodes(t, doc.Root.ElementByID("m"), css.ApplyStylesToDocument(doc, 800, 600))
+	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
+	tree := buildTestTree(doc.Root.ElementByID("m"), css.ApplyStylesToDocument(doc, 800, 600))
+	data := CollectInlines(tree)
+	if bidi {
+		data, _ = (&BlockLayoutAlgorithm{node: tree, style: tree.Style()}).collectInlineItems(wdm)
+	}
 	ctx := testContext()
 	ctx.FontConfig = text.DefaultFontConfig()
-	wdm := WritingDirectionMode{WritingModeHorizontalTB, DirectionLTR}
 	space := NewConstraintSpaceBuilder(wdm, wdm, false).
 		SetAvailableSize(LogicalSize{InlineSize: c.width, BlockSize: Indefinite}).
 		SetPercentageResolutionInlineSize(c.width).Build()
@@ -165,19 +203,24 @@ func describeResults(lb *LineBreaker, line *LineInfo, canBreakAfter func(lb *Lin
 	return b.String()
 }
 
-// checkCanBreakAfter compares the lines of each of canBreakAfterCases, marked
-// by canBreakAfter, with the case's.
+// checkCanBreakAfter compares the lines of each of canBreakAfterCases and of
+// canBreakAfterBidiCases, marked by canBreakAfter, with the case's.
 func checkCanBreakAfter(t *testing.T, canBreakAfter func(lb *LineBreaker, line *LineInfo, i int) bool) {
 	t.Helper()
-	for _, c := range canBreakAfterCases {
-		var lines []string
-		c.breakIntoLines(t, func(lb *LineBreaker, line *LineInfo) {
-			lines = append(lines, describeResults(lb, line, canBreakAfter))
-		})
-		if got := strings.Join(lines, " / "); got != c.want {
-			t.Errorf("%q, %s, width %v:\n got %s\nwant %s", c.markup, c.style, c.width, got, c.want)
+	check := func(cases []canBreakAfterCase, bidi bool) {
+		t.Helper()
+		for _, c := range cases {
+			var lines []string
+			c.breakIntoLines(t, bidi, func(lb *LineBreaker, line *LineInfo) {
+				lines = append(lines, describeResults(lb, line, canBreakAfter))
+			})
+			if got := strings.Join(lines, " / "); got != c.want {
+				t.Errorf("%q, %s, width %v:\n got %s\nwant %s", c.markup, c.style, c.width, got, c.want)
+			}
 		}
 	}
+	check(canBreakAfterCases, false)
+	check(canBreakAfterBidiCases, true)
 }
 
 // The break opportunity after each result of a line, as the line breaker
@@ -189,8 +232,13 @@ func TestResultCanBreakAfter(t *testing.T) {
 // The answer is a flag of the result, Blink's can_break_after
 // (core/layout/inline/inline_item_result.h:165 @ feb46ee8 and @ a9f50e52):
 // once the breaker has answered for result n of a line, CanBreakAfter of each
-// of the results up to n holds its answer.
+// of the results up to n holds its answer, and every result of a line that
+// NextLine returns has it.
 func TestInlineItemResultCanBreakAfter(t *testing.T) {
+	// Not asked: the line as NextLine returns it.
+	checkCanBreakAfter(t, func(_ *LineBreaker, line *LineInfo, i int) bool {
+		return line.Results[i].CanBreakAfter
+	})
 	// Asked for each result in turn.
 	checkCanBreakAfter(t, func(lb *LineBreaker, line *LineInfo, i int) bool {
 		lb.resultCanBreakAfter(line, i)
