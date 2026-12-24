@@ -28,6 +28,7 @@ func TestCompleteURL(t *testing.T) {
 
 		// Filesystem-relative base + relative ref (today's WPT semantics).
 		{"rel-base-rel-ref", "foo.svg", "support", "support/foo.svg"},
+		{"fixture-base-trailing-slash", "x.png", "support/", "support/x.png"},
 		{"rel-base-parent-ref", "../foo.svg", "support/sub", "support/foo.svg"},
 		{"rel-base-deep-ref", "a/b.svg", "support", "support/a/b.svg"},
 
@@ -54,6 +55,8 @@ func TestCompleteURL(t *testing.T) {
 		{"directory-with-query", "dir/?q", "sub", "sub/dir/?q"},
 		{"query-only", "?q", "sub", "sub/?q"},
 		{"empty-base-dot", ".", "", "./"},
+		{"empty-base-query-only", "?q", "", "./?q"},
+		{"empty-base-query", "x.png?v", "", "x.png?v"},
 		{"empty-base-dot-dot", "..", "", "../"},
 		{"empty-base-inner-dots", "./x/../y.png", "", "y.png"},
 
@@ -116,6 +119,89 @@ func TestCompleteURL(t *testing.T) {
 			"https://example.com/styles/",
 			"//cdn.example.com/x.svg",
 		},
+
+		// A base with a scheme: the path is cut at its last slash, and the
+		// path and the fragment are percent-encoded.
+		{"scheme-base-file", "x.png", "https://h/a/i.css", "https://h/a/x.png"},
+		{"scheme-base-parent", "../x.png", "https://h/a/b/i.css", "https://h/a/x.png"},
+		{"scheme-base-above-the-root", "../../../x.png", "https://h/a/b/i.css", "https://h/x.png"},
+		{"scheme-base-query", "x.png?v=1", "https://h/a/i.css", "https://h/a/x.png?v=1"},
+		{"scheme-base-fragment", "x.svg#f", "https://h/a/i.css", "https://h/a/x.svg#f"},
+		{"scheme-base-query-only", "?q", "https://h/a/i.css?old#f", "https://h/a/i.css?q"},
+		{"scheme-base-space", "a b.png", "https://h/a/i.css", "https://h/a/a%20b.png"},
+		{"scheme-base-non-ascii", "é.png", "https://h/a/i.css", "https://h/a/%C3%A9.png"},
+		{"scheme-base-space-in-fragment", "x.svg#a b", "https://h/a/i.css", "https://h/a/x.svg#a%20b"},
+		{"scheme-base-non-ascii-in-fragment", "x.svg#é", "https://h/a/i.css", "https://h/a/x.svg#%C3%A9"},
+		{"scheme-base-no-path", "x.png", "http://h", "http://h/x.png"},
+		{"scheme-base-no-path-query-in-base", "x.png", "http://h?q", "http://h/x.png"},
+		{"scheme-base-userinfo-port", "x.png", "http://u:p@h:81/a/i.css", "http://u:p@h:81/a/x.png"},
+		{"scheme-base-uppercase-scheme-lowered", "x.png", "HTTP://H/A/i.css", "http://H/A/x.png"},
+		{"file-base", "x.png", "file:///x/a.css", "file:///x/x.png"},
+		{"file-base-parent", "../x.png", "file:///x/y/a.css", "file:///x/x.png"},
+
+		// A root-relative base resolves the same way, without a scheme and
+		// a host to put in front.
+		{"root-base-file", "x.png", "/a/i.css", "/a/x.png"},
+		{"root-base-parent", "../x.png", "/a/b/i.css", "/a/x.png"},
+		{"root-base-above-the-root", "../../../x.png", "/a/b/i.css", "/x.png"},
+		{"root-base-query", "x.png?v=1", "/a/i.css", "/a/x.png?v=1"},
+		{"root-base-fragment", "x.svg#f", "/a/i.css", "/a/x.svg#f"},
+		{"root-base-query-only", "?q", "/a/i.css?old#f", "/a/i.css?q"},
+		{"root-base-space", "a b.png", "/a/i.css", "/a/a%20b.png"},
+		{"root-base-non-ascii", "é.png", "/a/i.css", "/a/%C3%A9.png"},
+		{"root-base-space-in-fragment", "x.svg#a b", "/a/i.css", "/a/x.svg#a%20b"},
+		{"root-base-non-ascii-in-fragment", "x.svg#é", "/a/i.css", "/a/x.svg#%C3%A9"},
+		{"root-base-invalid-escape-in-fragment", "x.svg#a%zz", "/a/i.css", "/a/x.svg#a%zz"},
+
+		// In a path an escape that is already there, brackets and
+		// sub-delimiters are kept; braces, "|", "^", "`", a double quote and
+		// angle brackets are percent-encoded.
+		{"root-base-escape-kept", "a%20b.png", "/a/i.css", "/a/a%20b.png"},
+		{"root-base-escaped-slash-kept", "a%2fb.png", "/a/i.css", "/a/a%2fb.png"},
+		{"root-base-escaped-dot-in-a-name", "x%2ey.png", "/a/i.css", "/a/x%2ey.png"},
+		{"root-base-sub-delims", "a'b(c)!*.png", "/a/i.css", "/a/a'b(c)!*.png"},
+		{"root-base-brackets", "a[b].png", "/a/i.css", "/a/a[b].png"},
+		{"root-base-other-kept-punctuation", "a;b,c=d&e+f$g@h~.png", "/a/i.css", "/a/a;b,c=d&e+f$g@h~.png"},
+		{"root-base-braces", "a{b}.png", "/a/i.css", "/a/a%7Bb%7D.png"},
+		{"root-base-pipe-caret-backtick", "a|b^c`.png", "/a/i.css", "/a/a%7Cb%5Ec%60.png"},
+		{"root-base-quote-angle", "a\"<>.png", "/a/i.css", "/a/a%22%3C%3E.png"},
+
+		// The base's own path is percent-encoded too; its query and fragment
+		// are dropped.
+		{"root-base-space-in-base", "x.png", "/a b/i.css", "/a%20b/x.png"},
+		{"root-base-non-ascii-in-base", "x.png", "/a/é/i.css", "/a/%C3%A9/x.png"},
+		{"root-base-escape-in-base", "x.png", "/a/%20b/i.css", "/a/%20b/x.png"},
+		{"root-base-slash-in-base-query", "x.png", "/a/i.css?v=1/2", "/a/x.png"},
+		{"root-base-fragment-in-base", "x.png", "/a/i.css#frag", "/a/x.png"},
+
+		// Directories and dot segments.
+		{"root-base-root", "x.png", "/", "/x.png"},
+		{"root-base-directory", "x.png", "/a/", "/a/x.png"},
+		{"root-base-directory-ref", "dir/", "/a/i.css", "/a/dir/"},
+		{"root-base-dot", ".", "/a/b/i.css", "/a/b/"},
+		{"root-base-dot-dot", "..", "/a/b/i.css", "/a/"},
+		{"root-base-leading-dot", "./x.png", "/a/i.css", "/a/x.png"},
+		{"root-base-empty-segment", "x//y.png", "/a/i.css", "/a/x//y.png"},
+
+		// A scheme-relative base keeps its host.
+		{"host-base", "x.png", "//h/a/i.css", "//h/a/x.png"},
+
+		// A reference that begins with a slash, against a base without a
+		// scheme, is returned as written.
+		{"root-base-root-ref", "/r.png", "/a/i.css", "/r.png"},
+		{"root-base-host-ref", "//h/x.png", "/a/i.css", "//h/x.png"},
+		{"root-base-stray-percent-root-ref", "/r.png", "/a/50%/i.css", "/r.png"},
+		{"root-base-stray-percent-host-ref", "//h/x.png", "/a/50%/i.css", "//h/x.png"},
+		{"fixture-base-host-ref", "//h/x.png", "support", "//h/x.png"},
+
+		// A fixture directory is a file path: nothing is percent-encoded.
+		{"fixture-base-space", "a b.png", "support", "support/a b.png"},
+		{"fixture-base-non-ascii", "é.png", "support", "support/é.png"},
+		{"fixture-base-space-in-query", "x.png?a b", "support", "support/x.png?a b"},
+		{"fixture-base-space-in-fragment", "x.svg#a b", "support", "support/x.svg#a b"},
+		{"fixture-base-non-ascii-in-fragment", "x.svg#é", "support", "support/x.svg#é"},
+		{"fixture-base-escape-kept", "a%20b.png", "support", "support/a%20b.png"},
+		{"fixture-base-space-in-base", "x.png", "a b", "a b/x.png"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
