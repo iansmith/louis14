@@ -66,10 +66,10 @@ type SVGResourceMasker struct {
 	// (reversed from MaskUnits).
 	MaskContentUnits SVGUnitType
 
-	// X, Y, Width, Height are the mask region's bounding box. Stored
-	// unresolved because their resolution depends on MaskUnits and
-	// (for objectBoundingBox) the referencing element's bbox at paint
-	// time. Defaults per SVG 1.1 §14.4 are -10%, -10%, 120%, 120%
+	// X, Y, Width, Height are the mask region's bounding box. Their
+	// percentages wait for paint time, because the basis depends on
+	// MaskUnits and (for objectBoundingBox) the referencing element's
+	// bbox. Defaults per SVG 1.1 §14.4 are -10%, -10%, 120%, 120%
 	// (objectBoundingBox); userSpaceOnUse has no spec default for
 	// X/Y/W/H — the spec leaves them unspecified, which Blink treats
 	// as "use the spec default values resolved as objectBoundingBox
@@ -203,18 +203,11 @@ func NewSVGResourceMasker(elt ElementAdapter, parentCtx SVGLengthContext, styleR
 	if id, ok := elt.Attribute("id"); ok {
 		m.ResourceID = strings.TrimSpace(id)
 	}
-	if v, ok := elt.Attribute("x"); ok {
-		m.X = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("y"); ok {
-		m.Y = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("width"); ok {
-		m.Width = parseGradientLength(v)
-	}
-	if v, ok := elt.Attribute("height"); ok {
-		m.Height = parseGradientLength(v)
-	}
+	m.elementStyle = resourceStyle(elt, styleResolver)
+	m.X = lengthAttribute(elt, "x", m.elementStyle)
+	m.Y = lengthAttribute(elt, "y", m.elementStyle)
+	m.Width = lengthAttribute(elt, "width", m.elementStyle)
+	m.Height = lengthAttribute(elt, "height", m.elementStyle)
 	if v, ok := elt.Attribute("maskUnits"); ok {
 		m.MaskUnits = ParseGradientUnits(v, SVGUnitObjectBoundingBox)
 	} else if v, ok := elt.Attribute("maskunits"); ok {
@@ -232,12 +225,9 @@ func NewSVGResourceMasker(elt ElementAdapter, parentCtx SVGLengthContext, styleR
 	if v, ok := elt.Attribute("mask-type"); ok {
 		m.MaskType = parseMaskType(v, m.MaskType)
 	}
-	if styleResolver != nil {
-		m.elementStyle = styleResolver(elt)
-		if m.elementStyle != nil {
-			if v, ok := m.elementStyle.Get("mask-type"); ok {
-				m.MaskType = parseMaskType(v, m.MaskType)
-			}
+	if m.elementStyle != nil {
+		if v, ok := m.elementStyle.Get("mask-type"); ok {
+			m.MaskType = parseMaskType(v, m.MaskType)
 		}
 	}
 	for _, child := range elt.SVGChildren() {

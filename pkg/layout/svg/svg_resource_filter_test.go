@@ -134,10 +134,10 @@ func TestResourceBoundingBox_UserSpaceOnUseMissingXYBackwardsCompat(t *testing.T
 func TestResourceBoundingBox_CalcWidth_ObjectBoundingBox(t *testing.T) {
 	f := &SVGResourceFilter{
 		FilterUnits: SVGUnitObjectBoundingBox,
-		X:           parseGradientLengthWithFontSize("0", 16),
-		Y:           parseGradientLengthWithFontSize("0", 16),
-		Width:       parseGradientLengthWithFontSize("calc(25% + 0.25px)", 16),
-		Height:      parseGradientLengthWithFontSize("1", 16),
+		X:           parsedLength(t, "0"),
+		Y:           parsedLength(t, "0"),
+		Width:       parsedLength(t, "calc(25% + 0.25px)"),
+		Height:      parsedLength(t, "1"),
 	}
 	target := geometry.NewRectF(0, 0, 200, 100)
 	userOrigin := geometry.PointF{X: 0, Y: 0}
@@ -149,6 +149,16 @@ func TestResourceBoundingBox_CalcWidth_ObjectBoundingBox(t *testing.T) {
 		absDiff(got.Height(), 100) > eps {
 		t.Errorf("ResourceBoundingBox = %v, want (0, 0, 100, 100)", got)
 	}
+}
+
+// parsedLength is value as an attribute of an element with the initial style.
+func parsedLength(t *testing.T, value string) SVGGradientLength {
+	t.Helper()
+	length, ok := parseSVGLength(value, nil)
+	if !ok {
+		t.Fatalf("%q is not a length", value)
+	}
+	return length
 }
 
 func absDiff(a, b float64) float64 {
@@ -217,10 +227,10 @@ func TestResourceBoundingBox_PercentDefaults_UserSpaceOnUse(t *testing.T) {
 func TestResourceBoundingBox_ExplicitOverridesDefault(t *testing.T) {
 	f := &SVGResourceFilter{
 		FilterUnits: SVGUnitObjectBoundingBox,
-		X:           SVGGradientLength{Value: -0.05, IsPercent: true, HasValue: true, Raw: "-5%"},
-		Y:           SVGGradientLength{Value: -0.05, IsPercent: true, HasValue: true, Raw: "-5%"},
-		Width:       SVGGradientLength{Value: 1.10, IsPercent: true, HasValue: true, Raw: "110%"},
-		Height:      SVGGradientLength{Value: 1.10, IsPercent: true, HasValue: true, Raw: "110%"},
+		X:           SVGGradientLength{Value: -5, IsPercent: true, HasValue: true},
+		Y:           SVGGradientLength{Value: -5, IsPercent: true, HasValue: true},
+		Width:       SVGGradientLength{Value: 110, IsPercent: true, HasValue: true},
+		Height:      SVGGradientLength{Value: 110, IsPercent: true, HasValue: true},
 	}
 	target := geometry.NewRectF(0, 0, 100, 100)
 	userOrigin := geometry.PointF{X: 0, Y: 0}
