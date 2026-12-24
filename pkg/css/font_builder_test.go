@@ -425,7 +425,7 @@ func TestFontSizeThatCannotBeSetIsInherited(t *testing.T) {
 // (core/animation/css_font_size_interpolation_type.cc:58-82 and :109-128, the
 // same lines at both). It is so too in a document without <html>, whose root
 // the cascade runs below the synthetic doc.Root style that holds the root's
-// own computed font (fontParentStyle). The parent of the root's ::before is
+// own computed font (inheritanceParent). The parent of the root's ::before is
 // the root, in either document.
 func TestAnimatedFontSizeOfTheRootElement(t *testing.T) {
 	const (

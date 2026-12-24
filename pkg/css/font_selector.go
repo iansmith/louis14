@@ -117,10 +117,10 @@ func (s *Style) UpdateLineHeight() {
 // Mirrors StyleCascade::Apply's ApplyHighPriority (font-size among the
 // high-priority properties) → UpdateFont → line-height → UpdateLineHeight
 // sequence (core/css/resolver/style_cascade.cc:309-315 @
-// 5992657f556bcd9d207a4aca187488462f027cab). applyStylesToNode runs it once,
-// after @container rules; pseudo-elements, the synthetic root and first-frame
-// transitions run it too. Every step is idempotent: a font-size or
-// line-height already computed to px is not re-derived.
+// 5992657f556bcd9d207a4aca187488462f027cab). finishStyle runs it once per
+// cascade of an element, computePseudoElementStyle for a pseudo-element. A
+// font-size already computed to px is not re-derived: ApplyInheritedProperties
+// has run convertFontSize before.
 func applyFontAndLineHeight(s, parent *Style) {
 	convertFontSize(s, parent)
 	s.UpdateFont(nil)

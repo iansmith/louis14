@@ -5111,8 +5111,6 @@ func fontSizeFromHTMLSize(size string) string {
 // :95/117/139/169 @ 5992657f556bcd9d207a4aca187488462f027cab; unmeasured
 // metrics take the unit fallbacks). It leaves alone the values that compute
 // to themselves: `normal`, a bare number (or a unitless calc()) and plain px.
-// Idempotent, so it can re-run after a late line-height write (var()
-// shorthand re-expansion, first-frame transitions).
 func absolutizeLineHeight(s *Style, parent *Style) {
 	val, ok := s.Get("line-height")
 	if !ok {
