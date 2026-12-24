@@ -195,9 +195,9 @@ type LineBreaker struct {
 	// between phrases: nothing holds overflow-wrap back on it.
 	breakAnywhereWaits bool
 	phraseChecked      bool
-	// breakableAfterRubyColumn holds the answers of
-	// startsAfterBreakOpportunity at the offsets where a ruby column
-	// closes, each of which takes an iterator of its own.
+	// breakableAfterRubyColumn holds what startsAfterBreakOpportunity
+	// answered after a ruby column, each answer taking an iterator of its
+	// own, under the key rubyColumnBreakKey describes.
 	breakableAfterRubyColumn map[rubyColumnBreakKey]bool
 
 	// floatContext positions the floats of the line being broken; nil when

@@ -427,10 +427,10 @@ func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
 	})
 }
 
-// TestMinContentLineEndsAfterRubyColumn has text follow a ruby column with
-// ruby-text on a line that sizes its block to min-content. The line may break
-// after the column where its base text may break before the text after it,
-// which is asked past the control that ends the column
+// TestMinContentLineEndsAfterRubyColumn has text or a box follow a ruby column
+// with ruby-text on a line that sizes its block to min-content. The line may
+// break after the column where its base text may break before the text after
+// it, which is asked past the control that ends the column
 // (CanBreakAfterRubyColumn, core/layout/inline/line_breaker.cc:3640-3667 @
 // a9f50e52, :3697-3724 @ feb46ee8); that is the first opportunity of the line,
 // which ends there (BreakLine, :1045-1050 @ a9f50e52, :1060-1065 @ feb46ee8).
@@ -450,6 +450,17 @@ func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 		// that is not read out of Blink.
 		{0, "", column + "<ruby><bdi>漢</bdi><rt>Y</rt></ruby>", "<> R </> <> R </> =20"},
 		{0, "", "<ruby>XX<rt>Y</rt></ruby><bdi>あ</bdi>", "<> R </> =20 / <> \"あ\" </> =10"},
+		// The line that may end after its column takes only trailing spaces
+		// (HandleText, :1331-1335 @ a9f50e52, :1367-1371 @ feb46ee8), and is
+		// done at text that does not wrap (HandleTrailingSpaces, :2441-2444
+		// @ a9f50e52, :2476-2479 @ feb46ee8); the open tag before that text
+		// goes to the next line with it (RewindTrailingOpenTags, :2536-2560
+		// @ a9f50e52, :2571-2596 @ feb46ee8).
+		{0, "", `<ruby>XX<rt>Y</rt></ruby><span style="white-space:nowrap">あ字</span>`, `<> R </> =20 / <> "あ字" </> =20`},
+		// It ends before an out-of-flow box, which is not trailable
+		// (BreakLine, :1099-1105 and :1134-1135 @ a9f50e52, :1114-1120 and
+		// :1149-1150 @ feb46ee8): the box has a line of its own.
+		{0, "", column + `<s style="position:absolute"></s>`, "<> R </> =10 / A =0"},
 	})
 	// The column holds the answer as its flag. The text has none: a line that
 	// sizes its block is not asked about its end.
