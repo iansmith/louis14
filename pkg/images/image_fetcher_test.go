@@ -3,7 +3,6 @@ package images
 import (
 	"bytes"
 	"encoding/binary"
-	"errors"
 	"image"
 	"image/jpeg"
 	"testing"
@@ -53,32 +52,6 @@ func TestBytesFetcher_NilFetchIsNoFetcher(t *testing.T) {
 		if _, err := LoadImageWithFetcher(src, f); err == nil {
 			t.Errorf("%s: an image that is not on disk loads", name)
 		}
-	}
-}
-
-// The other direction: no fetcher is no fetch function.
-func TestFetchBytes_NilFetcherIsNoFetch(t *testing.T) {
-	if FetchBytes(nil) != nil {
-		t.Error("FetchBytes(nil) is not nil")
-	}
-	if FetchBytes(BytesFetcher(nil)) != nil {
-		t.Error("FetchBytes(BytesFetcher(nil)) is not nil")
-	}
-}
-
-func TestFetchBytes(t *testing.T) {
-	failure := errors.New("404")
-	fetch := FetchBytes(BytesFetcher(func(uri string) ([]byte, error) {
-		if uri != "a" {
-			return nil, failure
-		}
-		return []byte("body"), nil
-	}))
-	if data, err := fetch("a"); err != nil || string(data) != "body" {
-		t.Errorf("fetch(a) = %q, %v", data, err)
-	}
-	if _, err := fetch("b"); err != failure {
-		t.Errorf("fetch(b): error %v, want %v", err, failure)
 	}
 }
 

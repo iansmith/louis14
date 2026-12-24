@@ -7,7 +7,6 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics/filters"
-	"louis14/pkg/images"
 	"louis14/pkg/layout/svg"
 )
 
@@ -107,7 +106,7 @@ func newSVGFilterEffectBuilder(pctx *svgPaintContext, referenceBox geometry.Rect
 	}
 	if r := pctx.Renderer; r != nil {
 		b.ExternalSVG = r.externalSVGs()
-		b.ImageFetcher = images.FetchBytes(r.imageFetcher)
+		b.ImageFetcher = r.layerImageFetcher(r.paintingLayer)
 	}
 	return b
 }

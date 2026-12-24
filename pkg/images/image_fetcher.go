@@ -59,18 +59,6 @@ func (f bytesFetcher) Fetch(request ImageRequest) (ImageResponse, error) {
 	return ImageResponse{Data: data}, err
 }
 
-// FetchBytes is BytesFetcher's inverse, for a caller that reads only an
-// image's bytes: nil for a nil fetcher.
-func FetchBytes(fetcher ImageFetcher) func(uri string) ([]byte, error) {
-	if fetcher == nil {
-		return nil
-	}
-	return func(uri string) ([]byte, error) {
-		response, err := fetcher.Fetch(fetcher.CreateRequest(uri))
-		return response.Data, err
-	}
-}
-
 // FetcherForDocument returns fetcher making its requests for doc: from doc's
 // origin, or as they are when that is not known.
 func FetcherForDocument(fetcher ImageFetcher, doc *html.Document) ImageFetcher {

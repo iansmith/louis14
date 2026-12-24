@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"louis14/pkg/css"
+	"louis14/pkg/graphics"
 	"louis14/pkg/graphics/filters"
 	"louis14/pkg/images"
 	"louis14/pkg/layout/svg"
@@ -110,20 +111,14 @@ func (p *svgFilterPrimitiveAdapter) resolveImageHref(href string, target image.R
 	}
 
 	// 3. Any other URI — treat as a raster image (PNG, JPG, GIF, BMP).
-	//    Data URIs for raster images route through this path: the
-	//    fetcher serves them (stdnet.RequestResource), or with no fetcher
-	//    LoadImageWithFetcher decodes them via LoadImage.
-	if p.imageFetcher == nil {
-		// Try loader for absolute paths / data: URIs even without a
-		// fetcher (LoadImageWithFetcher's nil-fetcher path handles
-		// these directly).
-		img, err := images.LoadImageWithFetcher(href, nil)
-		if err != nil {
-			return nil
-		}
-		return filters.PremultiplyImage(img)
-	}
-	img, err := images.LoadImageWithFetcher(href, images.BytesFetcher(p.imageFetcher))
+	//    The request takes no crossorigin attribute (SVGFEImageElement::
+	//    FetchImageResource, core/svg/svg_fe_image_element.cc:76 @
+	//    feb46ee808abee961e9321277b70b55697d3f8ad and
+	//    a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Blink draws every image
+	//    under its orientation (FEImage::CreateImageFilter, core/svg/
+	//    graphics/filters/svg_fe_image.cc:278 @ both); louis14 only a
+	//    cross-origin one, whose orientation is forced.
+	img, err := images.LoadImageForOrientation(href, p.imageFetcher, graphics.DoNotRespectImageOrientation)
 	if err != nil {
 		return nil
 	}

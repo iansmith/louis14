@@ -14,9 +14,10 @@ import (
 // (platform/loader/fetch/resource_fetcher.cc:1061-1063 @
 // 5992657f556bcd9d207a4aca187488462f027cab).
 func TestNewFilesystemFetcher_DataURL(t *testing.T) {
-	body, err := FetchBytes(NewFilesystemFetcher("/nonexistent/doc.html"))("data:text/plain,abc")
-	if err != nil || string(body) != "abc" {
-		t.Errorf("fetch(data:) = %q, %v; want abc", body, err)
+	fetcher := NewFilesystemFetcher("/nonexistent/doc.html")
+	response, err := fetcher.Fetch(fetcher.CreateRequest("data:text/plain,abc"))
+	if err != nil || string(response.Data) != "abc" {
+		t.Errorf("fetch(data:) = %q, %v; want abc", response.Data, err)
 	}
 }
 
@@ -31,10 +32,12 @@ func TestLoadImageWithFetcher_DataURLGoesThroughFetcher(t *testing.T) {
 		t.Fatal(err)
 	}
 	uri := "data:image/png;base64," + base64.StdEncoding.EncodeToString(buf.Bytes())
+	filesystem := NewFilesystemFetcher("")
 	var requested []string
 	fetcher := func(u string) ([]byte, error) {
 		requested = append(requested, u)
-		return FetchBytes(NewFilesystemFetcher(""))(u)
+		response, err := filesystem.Fetch(filesystem.CreateRequest(u))
+		return response.Data, err
 	}
 	img, err := LoadImageWithFetcher(uri, BytesFetcher(fetcher))
 	if err != nil {

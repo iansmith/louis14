@@ -8,6 +8,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics/filters"
+	"louis14/pkg/images"
 	"louis14/pkg/layout/svg"
 )
 
@@ -63,10 +64,8 @@ type svgFilterElementAdapter struct {
 	// internal hrefs.
 	resources *svg.SVGResourceRegistry
 
-	// imageFetcher loads external images referenced by `<feImage
-	// href="path.png">` or data: URLs. May be nil — feImage then
-	// falls back to transparent output for external hrefs.
-	imageFetcher func(string) ([]byte, error)
+	// imageFetcher is FilterEffectBuilder.ImageFetcher.
+	imageFetcher images.ImageFetcher
 }
 
 // FilterRegion implements filters.SVGFilterElement.
@@ -175,7 +174,7 @@ type svgFilterPrimitiveAdapter struct {
 	// without a back-reference to the host renderer. See the parent
 	// struct's fields for the full doc.
 	resources    *svg.SVGResourceRegistry
-	imageFetcher func(string) ([]byte, error)
+	imageFetcher images.ImageFetcher
 }
 
 // TagName implements filters.SVGFilterPrimitive.

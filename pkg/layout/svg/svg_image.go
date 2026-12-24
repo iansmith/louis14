@@ -172,7 +172,7 @@ func (s *SVGImage) LocalTransform() geometry.AffineTransform { return s.transfor
 // layout_svg_image.cc:153-172 @ a9f50e52).
 func (s *SVGImage) UpdateSVGLayout(info SVGLayoutInfo) SVGLayoutResult {
 	if s.ImageResource == nil && s.HasImage() && info.ImageResources != nil {
-		s.ImageResource = info.ImageResources(s.Href, s.Style)
+		s.ImageResource = info.ImageResources(s)
 	}
 	return SVGLayoutResult{BoundsChanged: s.UpdateBoundingBox()}
 }

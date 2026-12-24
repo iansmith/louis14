@@ -7,6 +7,7 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics/filters"
+	"louis14/pkg/images"
 	"louis14/pkg/layout/svg"
 )
 
@@ -65,12 +66,11 @@ type FilterEffectBuilder struct {
 	// means external references produce no filter (Filter Effects 1 §3.1
 	// null filter).
 	ExternalSVG *externalSVGCache
-	// ImageFetcher resolves `<feImage href="path.png">` external image
-	// references. May be nil — feImage falls back to LoadImage which
-	// handles data: URIs and absolute filesystem paths without a
-	// fetcher. Same fetcher the renderer's `<img>`/background-image
-	// path uses; see Renderer.imageFetcher.
-	ImageFetcher func(uri string) ([]byte, error)
+	// ImageFetcher loads the external image of an `<feImage
+	// href="path.png">`, for the document of the filtered element
+	// (Renderer.layerImageFetcher). May be nil: data: URLs and absolute
+	// filesystem paths load without a fetcher.
+	ImageFetcher images.ImageFetcher
 	// Mapping maps parameter space (the boxes above, blur deviations, shadow
 	// offsets, an SVG <filter>'s primitives) into the layer the graph is
 	// evaluated in, as Skia's filters map theirs through skif::Mapping. The

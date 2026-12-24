@@ -6,6 +6,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
+	neturl "net/url"
 	"os"
 	"slices"
 	"strings"
@@ -1122,7 +1123,17 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	// applied through PushGroup/PopGroupWithAlpha, so this branch repaints
 	// the layer without it, masks that, then applies opacity in the
 	// composite.
-	if id, ok := css.ParseURLReference(maskVal); ok {
+	//
+	// The reference is the URL's fragment, percent-decoded
+	// (CSSImageValue::NormalizedFragmentIdentifier, core/css/
+	// css_image_value.cc:269 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+	// :189 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); of a list of
+	// layers, the first one's.
+	src, afterURL, isURL := css.ConsumeURL(maskVal)
+	if _, id := splitURLFragment(src); id != "" && (afterURL == "" || afterURL[0] == ',') {
+		if decoded, err := neturl.PathUnescape(id); err == nil {
+			id = decoded
+		}
 		if registry := r.lookupSVGResources(); registry != nil {
 			if masker, ok := registry.LookupMasker(id); ok && masker != nil && masker.CycleState() != svg.SVGCycleHasCycle {
 				// Repaint the layer WITHOUT opacity, into a fresh
@@ -1167,7 +1178,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// per-row colour banding off the element's own paint geometry.
 		maskR.drawLinearGradient(maskVal,
 			box.X-float64(bx), box.Y-float64(by), box.Width, box.Height, box.Style)
-	} else if src, rest, ok := css.ConsumeURL(maskVal); ok && rest == "" {
+	} else if isURL && afterURL == "" {
 		// Image mask: load the image and use its alpha channel.
 		// A mask image is always an anonymous CORS request
 		// (ElementStyleResources::LoadMaskSource and LoadPendingImages,
@@ -1176,7 +1187,16 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), html.CrossOriginAttributeAnonymous)
 		loadedImg, err := images.LoadImageWithFetcher(src, fetcher)
+		if err != nil {
+			// An SVG image the raster decoder does not read is drawn as an
+			// SVG document, at its concrete object size.
+			if svgImage := images.LoadSVGImageWithFetcher(src, fetcher); svgImage != nil {
+				size := layout.ConcreteObjectSizeF(naturalSizingInfoForSVG(svgImage.Sizing), geometry.SizeF{Width: box.Width, Height: box.Height})
+				maskImg, _ = r.svgImageForContainer(svgImage, size, bw, bh).(*image.RGBA)
+			}
+		}
 		switch {
+		case maskImg != nil:
 		case err == nil:
 			// Scale/stretch mask image to element bounds (default mask-size: auto → cover).
 			maskImg = image.NewRGBA(image.Rect(0, 0, bw, bh))
@@ -1575,7 +1595,7 @@ func (r *Renderer) newFilterEffectBuilder(layer *PaintLayer) *FilterEffectBuilde
 		CurrentColor: layer.CurrentColor,
 		Resources:    r.lookupSVGResources(),
 		ExternalSVG:  r.externalSVGs(),
-		ImageFetcher: images.FetchBytes(r.imageFetcher),
+		ImageFetcher: r.layerImageFetcher(layer),
 	}
 }
 
@@ -3558,9 +3578,9 @@ func imageOccludesNextLayers(bg *css.FillLayer, img fillLayerImage) bool {
 
 // layerImageFetcher returns the image fetcher making its requests for the
 // document of layer's element: that document's origin decides which images
-// are cross-origin.
+// are cross-origin. A nil layer is of no known document.
 func (r *Renderer) layerImageFetcher(layer *PaintLayer) images.ImageFetcher {
-	if layer.Box.Node == nil {
+	if layer == nil || layer.Box == nil || layer.Box.Node == nil {
 		return r.imageFetcher
 	}
 	return images.FetcherForDocument(r.imageFetcher, layer.Box.Node.GetDocument())

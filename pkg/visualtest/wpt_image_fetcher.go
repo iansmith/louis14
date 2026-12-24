@@ -74,7 +74,8 @@ func wptPipeHeaders(url string) http.Header {
 		if function.name != "header" || len(function.args) < 2 {
 			continue
 		}
-		name, value := function.args[0], function.args[1]
+		// The space around a header's value is not part of it once sent.
+		name, value := function.args[0], strings.TrimSpace(function.args[1])
 		if len(function.args) > 2 && (strings.EqualFold(function.args[2], "true") || function.args[2] == "1") {
 			headers.Add(name, value)
 		} else {
