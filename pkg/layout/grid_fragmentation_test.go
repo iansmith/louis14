@@ -489,3 +489,40 @@ func TestGridFragmentation_BaselineAlignedRow(t *testing.T) {
 			})
 	})
 }
+
+// Whether a child of a grid item depends on the percentage block size is
+// read from the child's block size in the child's own writing mode
+// (PhysicalFragment::DependsOnPercentageBlockSize reads
+// ComputedStyle::LogicalHeight, physical_fragment.cc:768-770 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the width of a vertical child
+// in a horizontal item. The percentage insets of a relatively positioned
+// child stay in the item's block axis (FragmentBuilder::
+// PropagateFromLayoutResultAndFragment reads the builder's writing mode,
+// fragment_builder.cc:421-433 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestGridItemHasDescendantThatDependsOnPercentageBlockSize_ChildWritingMode(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		child []string
+		want  bool
+	}{
+		{"horizontal child, percentage height", []string{"height", "50%"}, true},
+		{"horizontal child, percentage width", []string{"width", "50%"}, false},
+		{"vertical child, percentage width", []string{"writing-mode", "vertical-rl", "width", "50%"}, true},
+		{"vertical child, percentage height", []string{"writing-mode", "vertical-rl", "height", "50%"}, false},
+		{"vertical relative child, percentage top", []string{"writing-mode", "vertical-rl", "position", "relative", "top", "50%"}, true},
+		{"vertical relative child, percentage left", []string{"writing-mode", "vertical-rl", "position", "relative", "left", "50%"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			child := makeNode("div")
+			item := makeNode("div", child)
+			itemStyle := makeStyle("display", "block")
+			tree := buildTestTree(item, map[*html.Node]*css.Style{
+				item:  itemStyle,
+				child: makeStyle(append([]string{"display", "block"}, tc.child...)...),
+			})
+			if got := gridItemHasDescendantThatDependsOnPercentageBlockSize(tree, NewWritingDirectionMode(itemStyle)); got != tc.want {
+				t.Errorf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
