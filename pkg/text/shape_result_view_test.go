@@ -228,3 +228,179 @@ func TestShapeResultViewOfView(t *testing.T) {
 		checkView(t, view3, result.SubRange(7, 20), 7)
 	}
 }
+
+// advancesResult is a result of one run of the font at fontPath, from the
+// character start on: one glyph for each character, with the advances given,
+// which are in the order of the characters.
+func advancesResult(direction geometry.Direction, fontPath string, start int, advances ...float64) *ShapeResult {
+	result := newShapeResult(start, len(advances), direction)
+	run := ShapeResultRun{FontPath: fontPath, StartIndex: start, NumCharacters: len(advances), RTL: direction == geometry.DirectionRTL}
+	for i, advance := range advances {
+		run.Glyphs = append(run.Glyphs, ShapeResultGlyph{Glyph: uint32(100 + start + i), CharacterIndex: start + i, Advance: advance})
+		run.Width += advance
+	}
+	if run.RTL {
+		slices.Reverse(run.Glyphs)
+	}
+	result.Runs = append(result.Runs, run)
+	result.Width = run.Width
+	return result
+}
+
+// seenGlyph is what a GlyphCallback is given for a glyph.
+type seenGlyph struct {
+	characterIndex int
+	glyph          uint32
+	totalAdvance   float64
+	fontPath       string
+}
+
+// glyphRecorder returns a callback that appends its glyphs to seen.
+func glyphRecorder(t *testing.T, seen *[]seenGlyph) GlyphCallback {
+	return func(characterIndex int, glyph uint32, offsetX, offsetY, totalAdvance float64, isHorizontal bool, run *ShapeResultRun) {
+		if offsetX != 0 || offsetY != 0 || !isHorizontal {
+			t.Errorf("glyph of character %d: offset (%v, %v), horizontal %v, want none and true", characterIndex, offsetX, offsetY, isHorizontal)
+		}
+		*seen = append(*seen, seenGlyph{characterIndex, glyph, totalAdvance, run.FontPath})
+	}
+}
+
+// glyphWalk is a call of ForEachGlyph or of ForEachGlyphInRange that lacks
+// its callback.
+type glyphWalk func(GlyphCallback) float64
+
+// everyGlyph is view's ForEachGlyph from initialAdvance.
+func everyGlyph(view *ShapeResultView, initialAdvance float64) glyphWalk {
+	return func(callback GlyphCallback) float64 { return view.ForEachGlyph(initialAdvance, callback) }
+}
+
+// glyphsInRange is view's ForEachGlyphInRange for [from, to) from initialAdvance.
+func glyphsInRange(view *ShapeResultView, initialAdvance float64, from, to int) glyphWalk {
+	return func(callback GlyphCallback) float64 {
+		return view.ForEachGlyphInRange(initialAdvance, from, to, callback)
+	}
+}
+
+// checkForEachGlyph reports glyphs or an advance of walk that are not as
+// wanted.
+func checkForEachGlyph(t *testing.T, name string, walk glyphWalk, want []seenGlyph, wantAdvance float64) {
+	t.Helper()
+	var seen []seenGlyph
+	advance := walk(glyphRecorder(t, &seen))
+	if !slices.Equal(seen, want) {
+		t.Errorf("%s: glyphs %+v, want %+v", name, seen, want)
+	}
+	if advance != wantAdvance {
+		t.Errorf("%s: advance %v, want %v", name, advance, wantAdvance)
+	}
+}
+
+// ForEachGlyph gives every glyph from left to right with the advances before
+// it; with a range, the glyphs of the range where they stand in the whole
+// view, and the advance up to where it stopped: at the first glyph past the
+// range in the reading order of the run (ShapeResultView::ForEachGlyph and
+// ForEachGlyphImpl, shape_result_view.cc:433-536 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). No Blink case.
+func TestShapeResultViewForEachGlyph(t *testing.T) {
+	ltr := advancesResult(geometry.DirectionLTR, "font", 0, 10, 20, 30, 40).View()
+	all := []seenGlyph{{0, 100, 0, "font"}, {1, 101, 10, "font"}, {2, 102, 30, "font"}, {3, 103, 60, "font"}}
+	checkForEachGlyph(t, "ltr", everyGlyph(ltr, 0), all, 100)
+	checkForEachGlyph(t, "ltr [0,4)", glyphsInRange(ltr, 0, 0, 4), all, 100)
+	checkForEachGlyph(t, "ltr [1,3)", glyphsInRange(ltr, 0, 1, 3), all[1:3], 60)
+	checkForEachGlyph(t, "ltr [2,2)", glyphsInRange(ltr, 0, 2, 2), nil, 30)
+	checkForEachGlyph(t, "ltr from 5", everyGlyph(ltr, 5),
+		[]seenGlyph{{0, 100, 5, "font"}, {1, 101, 15, "font"}, {2, 102, 35, "font"}, {3, 103, 65, "font"}}, 105)
+	checkForEachGlyph(t, "ltr [1,3) from 5", glyphsInRange(ltr, 5, 1, 3), []seenGlyph{{1, 101, 15, "font"}, {2, 102, 35, "font"}}, 65)
+
+	// The glyphs of a right-to-left run are from its last character to its
+	// first.
+	rtl := advancesResult(geometry.DirectionRTL, "font", 0, 10, 20, 30, 40).View()
+	allRTL := []seenGlyph{{3, 103, 0, "font"}, {2, 102, 40, "font"}, {1, 101, 70, "font"}, {0, 100, 90, "font"}}
+	checkForEachGlyph(t, "rtl", everyGlyph(rtl, 0), allRTL, 100)
+	checkForEachGlyph(t, "rtl [0,4)", glyphsInRange(rtl, 0, 0, 4), allRTL, 100)
+	checkForEachGlyph(t, "rtl [1,3)", glyphsInRange(rtl, 0, 1, 3), allRTL[1:3], 90)
+	checkForEachGlyph(t, "rtl [2,4)", glyphsInRange(rtl, 0, 2, 4), allRTL[:2], 70)
+}
+
+// A view that starts inside its result has its first glyph at the initial
+// advance, and its characters keep the offsets they have in the text
+// (ShapeResultView::CharacterIndexOffsetForGlyphData,
+// shape_result_view.cc:83-86 @ feb46ee808abee961e9321277b70b55697d3f8ad). No
+// Blink case.
+func TestShapeResultViewForEachGlyphInsideResult(t *testing.T) {
+	for _, direction := range bothDirections {
+		result := advancesResult(direction, "font", 0, 10, 20, 30, 40)
+		view := NewShapeResultView(ShapeResultViewSegment{result, 2, 4})
+		if view.StartIndex() != 2 || view.EndIndex() != 4 {
+			t.Fatalf("%v: view %d-%d, want 2-4", direction, view.StartIndex(), view.EndIndex())
+		}
+		// Left to right the last character's glyph is after the other's
+		// advance; right to left it is the first glyph, and the walk stops
+		// at the next.
+		name := "ltr"
+		want := []seenGlyph{{2, 102, 0, "font"}, {3, 103, 30, "font"}}
+		last, lastAdvance := want[1:], 70.0
+		if direction == geometry.DirectionRTL {
+			name = "rtl"
+			want = []seenGlyph{{3, 103, 0, "font"}, {2, 102, 40, "font"}}
+			last, lastAdvance = want[:1], 40
+		}
+		checkForEachGlyph(t, name, everyGlyph(view, 0), want, 70)
+		checkForEachGlyph(t, name+" [2,4)", glyphsInRange(view, 0, 2, 4), want, 70)
+		checkForEachGlyph(t, name+" [3,4)", glyphsInRange(view, 0, 3, 4), last, lastAdvance)
+	}
+}
+
+// The characters of a view of two segments are numbered on from the first
+// segment's, whatever their offsets in the segments' own results, and the
+// advances run on from one part to the next, each part's glyphs in its own
+// run's font. No Blink case.
+func TestShapeResultViewForEachGlyphComposite(t *testing.T) {
+	first := advancesResult(geometry.DirectionLTR, "first", 0, 10, 20, 30, 40)
+	second := advancesResult(geometry.DirectionLTR, "second", 10, 1, 2, 4, 8)
+	view := NewShapeResultView(ShapeResultViewSegment{first, 1, 3}, ShapeResultViewSegment{second, 11, 14})
+	if view.StartIndex() != 1 || view.EndIndex() != 6 {
+		t.Fatalf("view %d-%d, want 1-6", view.StartIndex(), view.EndIndex())
+	}
+	all := []seenGlyph{{1, 101, 0, "first"}, {2, 102, 20, "first"}, {3, 111, 50, "second"}, {4, 112, 52, "second"}, {5, 113, 56, "second"}}
+	checkForEachGlyph(t, "all", everyGlyph(view, 0), all, 64)
+	checkForEachGlyph(t, "[2,5)", glyphsInRange(view, 0, 2, 5), all[1:4], 56)
+	checkForEachGlyph(t, "[4,6)", glyphsInRange(view, 0, 4, 6), all[3:], 64)
+}
+
+// A glyph's own offset and its run reach the callback, and an initial
+// advance is rounded as an InlineLayoutUnit is, to a 65536th
+// (ForEachGlyphImpl's InlineLayoutUnit::FromFloatRound,
+// shape_result_view.cc:439 @ feb46ee808abee961e9321277b70b55697d3f8ad). No
+// Blink case.
+func TestShapeResultViewForEachGlyphOffsets(t *testing.T) {
+	result := advancesResult(geometry.DirectionLTR, "font", 0, 10, 20)
+	result.Runs[0].Glyphs[1].OffsetX, result.Runs[0].Glyphs[1].OffsetY = 1.5, -3
+	type offsetGlyph struct {
+		characterIndex   int
+		offsetX, offsetY float64
+		totalAdvance     float64
+		isHorizontal     bool
+		run              *ShapeResultRun
+	}
+	run := &result.Runs[0]
+	want := []offsetGlyph{{0, 0, 0, 0.25, true, run}, {1, 1.5, -3, 10.25, true, run}}
+	// A third of a 65536th more than a quarter.
+	const initialAdvance = 0.25 + 1.0/65536/3
+	view := result.View()
+	for name, walk := range map[string]glyphWalk{
+		"ForEachGlyph":        everyGlyph(view, initialAdvance),
+		"ForEachGlyphInRange": glyphsInRange(view, initialAdvance, 0, 2),
+	} {
+		var seen []offsetGlyph
+		advance := walk(func(characterIndex int, glyph uint32, offsetX, offsetY, totalAdvance float64, isHorizontal bool, run *ShapeResultRun) {
+			seen = append(seen, offsetGlyph{characterIndex, offsetX, offsetY, totalAdvance, isHorizontal, run})
+		})
+		if !slices.Equal(seen, want) {
+			t.Errorf("%s: glyphs %+v, want %+v", name, seen, want)
+		}
+		if advance != 30.25 {
+			t.Errorf("%s: advance %v, want 30.25", name, advance)
+		}
+	}
+}

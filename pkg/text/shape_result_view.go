@@ -261,3 +261,22 @@ func (v *ShapeResultView) CreateShapeResult() *ShapeResult {
 	}
 	return result
 }
+
+// GlyphCallback is called by ForEachGlyph for a glyph: the offset of its
+// character in the view's text, the glyph and its own offset, the sum of
+// the advances before it, whether its run is horizontal, and its run
+// (GlyphCallback, shape_result.h:119-126). The run stands for the canvas
+// rotation and the font data of Blink's callback.
+type GlyphCallback func(characterIndex int, glyph uint32, offsetX, offsetY, totalAdvance float64, isHorizontal bool, run *ShapeResultRun)
+
+// ForEachGlyph calls callback for every glyph of the view from left to
+// right, and returns initialAdvance plus their advances.
+func (v *ShapeResultView) ForEachGlyph(initialAdvance float64, callback GlyphCallback) float64 {
+	return initialAdvance
+}
+
+// ForEachGlyphInRange calls callback for the glyphs of the view whose
+// characters are in [from, to), offsets of the view's text.
+func (v *ShapeResultView) ForEachGlyphInRange(initialAdvance float64, from, to int, callback GlyphCallback) float64 {
+	return initialAdvance
+}
