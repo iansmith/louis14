@@ -1064,7 +1064,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	// paint_property_tree_builder.cc:1992-2005 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). mask-clip: no-clip and
 	// mask-border outsets, which widen the box, are not ported.
-	box := layer.linesOrBorderBox()
+	box := layer.maskBox()
 	maskClip := geometry.ToEnclosingRect(boxRectF(box))
 	bx, by, bw, bh := maskClip.Min.X, maskClip.Min.Y, maskClip.Dx(), maskClip.Dy()
 	if maskClip.Empty() {
@@ -1666,6 +1666,16 @@ func (r *Renderer) applyBackdropFilter(layer *PaintLayer, ops []css.FilterFuncti
 	// box's background.
 	sx, sy, sw, sh := pixelSnap(box.X, box.Y, box.Width, box.Height)
 	localBox := image.Rect(int(sx), int(sy), int(sx+sw), int(sy+sh))
+	// The filtered backdrop shows only as far as the layer paints, the bounds
+	// of its cc layers (measured in Chrome 159; see boxPaintBounds). They can
+	// be smaller than localBox only for an inline that something empty widens.
+	shown := localBox
+	if layer.paintedLinesBoundingBox != layer.linesBoundingBox {
+		shown = localBox.Intersect(snapRectF(r.boxPaintBounds(layer, false)))
+		if shown.Empty() {
+			return
+		}
+	}
 
 	builder := r.newFilterEffectBuilder(layer)
 	var layerBox image.Rectangle
@@ -1733,6 +1743,9 @@ func (r *Renderer) applyBackdropFilter(layer *PaintLayer, ops []css.FilterFuncti
 	// 4186-4212 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); viz clips the
 	// filtered backdrop to it anti-aliased (viz-side, not in Blink's tree).
 	clipPath(r.dc, graphics.AntiAliased, textshape.ClipOpIntersect)
+	if shown != localBox {
+		r.clipContouredRect(FloatRoundedRect{Rect: rectFFromRect(shown)}, textshape.ClipOpIntersect, graphics.AntiAliased)
+	}
 	if !mapping.ParamToLayer.IsIdentity() {
 		multiplyDCHomography(r.dc, projectiveHomography(mapping.ParamToLayer.InverseOrIdentity()))
 	}

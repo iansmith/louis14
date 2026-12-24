@@ -93,6 +93,11 @@ type PaintLayer struct {
 	// finalizeInlineLayer adds once the paint tree is built, and for an
 	// inline list item of the blocks in it, which addBlockInInline adds.
 	linesBoundingBox geometry.PhysicalRect
+	// paintedLinesBoundingBox is the same union but skips every empty rect,
+	// in which nothing is painted, as LayoutInline::
+	// LinesVisualOverflowBoundingBox does (layout_inline.cc:675-692 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	paintedLinesBoundingBox geometry.PhysicalRect
 	// linesBox is a copy of a LayoutInline layer's box with
 	// linesBoundingBox as its border box and the inline's border and
 	// padding; see linesOrBorderBox. Set by finalizeInlineLayer.
@@ -1828,7 +1833,7 @@ func needsGroupingLayer(s *css.Style) bool {
 // LayoutInlineListItem, one has a group like any other inline, and this
 // function, needsGroupingLayer, inlineBoxNode and all of inlinePaintGroups but
 // layers and the ::first-line part of groupOf can go. addBlockInInline is then
-// to cover every inline with a layer.
+// to cover every inline with a layer, and maskBox needs no case for list items.
 func isInlineListItem(box *layout.Box) bool {
 	return box.LayoutNode == nil && !box.IsLineBox && box.Text == "" && box.Node != nil && box.Style.IsInlineBoxListItem()
 }
@@ -1990,20 +1995,11 @@ func anonymousBoxParent(box *layout.Box) *html.Node {
 // layout does not make, is as large (InlineLayoutStateStack::OnBlockInInline,
 // core/layout/inline/inline_box_state.cc:472-489 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :481-498 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). An empty box is left out: Blink
-// counts its width in LayoutInline::PhysicalLinesBoundingBox, but paints
-// nothing for it, neither the mask, which it paints per box fragment
-// (InlineBoxFragmentPainter::PaintMask, core/paint/
-// inline_box_fragment_painter.cc:96-151 @
-// feb46ee808abee961e9321277b70b55697d3f8ad; :96-150 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), nor a backdrop filter, whose
-// effect shows only as far as the item's content is painted. Here the mask and
-// the backdrop filter cover the whole linesBoundingBox.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (g *inlinePaintGroups) addBlockInInline(item *layout.InlineItem, box *layout.Box) {
 	for ; item != nil; item = g.enclosing(item, box.Parent) {
 		if item == g.listItems[item.Node] {
-			layer := g.layers[item]
-			layer.linesBoundingBox = layer.linesBoundingBox.Unite(fragmentRect(box))
+			g.layers[item].addLineRect(fragmentRect(box))
 		}
 	}
 }
@@ -2111,11 +2107,9 @@ func (layer *PaintLayer) clipPathReferenceBox() geometry.RectF {
 // linesOrBorderBox returns the layer's box, or for a LayoutInline's layer a
 // copy whose border box is the inline's PhysicalLinesBoundingBox. That is the
 // rect Blink uses for an inline wherever it would use a box's border box:
-// PaintLayer::BackdropFilterReferenceBox (paint_layer.cc:2065-2070),
-// ComputeFilterViewport (:164-168) and CSSMaskPainter::MaskBoundingBox
-// (css_mask_painter.cc:80-92), all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-// The box carries the inline's border and padding, so insets taken from it
-// (mask-clip, the content box) are the inline's.
+// PaintLayer::BackdropFilterReferenceBox (paint_layer.cc:2065-2070) and
+// ComputeFilterViewport (:164-168), both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. For a mask, see maskBox.
 func (layer *PaintLayer) linesOrBorderBox() *layout.Box {
 	if layer.linesBox != nil {
 		return layer.linesBox
@@ -2123,9 +2117,43 @@ func (layer *PaintLayer) linesOrBorderBox() *layout.Box {
 	return layer.Box
 }
 
-// finalizeInlineLayer adds a LayoutInline layer's box fragments to its
-// linesBoundingBox, then resolves its border radii against it, the rect its
-// contoured backdrop-filter bounds are built from
+// addLineRect adds the rect of an inline's fragment on a line to both of its
+// layer's lines bounding boxes.
+func (layer *PaintLayer) addLineRect(rect geometry.PhysicalRect) {
+	layer.linesBoundingBox = layer.linesBoundingBox.UniteIfNonZero(rect)
+	layer.paintedLinesBoundingBox = layer.paintedLinesBoundingBox.Unite(rect)
+}
+
+// maskBox returns the box the layer's mask is painted over: linesOrBorderBox
+// (CSSMaskPainter::MaskBoundingBox, css_mask_painter.cc:80-92 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but of an inline list item only
+// its paintedLinesBoundingBox. Blink paints an inline's mask per box fragment
+// (InlineBoxFragmentPainter::PaintMask, core/paint/
+// inline_box_fragment_painter.cc:96-151 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :96-150 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so none for an empty one; here it
+// is painted once, over all of them. Any other inline lacks the fragments
+// around the blocks in it (see addBlockInInline), so its empty fragments may be
+// all that makes the box reach over the blocks. The box carries the inline's
+// border and padding, so the insets of mask-clip are the inline's.
+func (layer *PaintLayer) maskBox() *layout.Box {
+	if !layer.isLayoutInline() || !layer.Box.Style.IsInlineBoxListItem() {
+		return layer.linesOrBorderBox()
+	}
+	box := *layer.linesBox
+	setBorderBox(&box, layer.paintedLinesBoundingBox)
+	return &box
+}
+
+// setBorderBox makes rect the border box of box.
+func setBorderBox(box *layout.Box, rect geometry.PhysicalRect) {
+	r := rect.ToRectF()
+	box.X, box.Y, box.Width, box.Height = r.X(), r.Y(), r.Width(), r.Height()
+}
+
+// finalizeInlineLayer adds a LayoutInline layer's box fragments to its lines
+// bounding boxes, then resolves its border radii against linesBoundingBox, the
+// rect its contoured backdrop-filter bounds are built from
 // (PaintLayer::BackdropFilterBounds, paint_layer.cc:2072-2078 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). newPaintLayer resolved them
 // against the synthesized box, which has no size.
@@ -2151,17 +2179,16 @@ func (layer *PaintLayer) finalizeInlineLayer() {
 	})
 	lines := *layer.Box
 	for _, f := range layer.inlineBoxFragments {
-		layer.linesBoundingBox = layer.linesBoundingBox.UniteIfNonZero(fragmentRect(f))
+		layer.addLineRect(fragmentRect(f))
 		// A fragment drops the inline-start or -end edges it does not
 		// carry on its line; together the fragments carry all four.
 		lines.Border = maxBoxEdges(lines.Border, f.Border)
 		lines.Padding = maxBoxEdges(lines.Padding, f.Padding)
 	}
-	r := layer.linesBoundingBox.ToRectF()
-	lines.X, lines.Y, lines.Width, lines.Height = r.X(), r.Y(), r.Width(), r.Height()
+	setBorderBox(&lines, layer.linesBoundingBox)
 	layer.linesBox = &lines
-	layer.BorderRadius = layer.Box.Style.GetBorderRadiiResolved(r.Width(), r.Height()).
-		ConstrainRadii(r.Width(), r.Height())
+	layer.BorderRadius = layer.Box.Style.GetBorderRadiiResolved(lines.Width, lines.Height).
+		ConstrainRadii(lines.Width, lines.Height)
 }
 
 // maxBoxEdges is the per-side maximum of two box edges.
@@ -2871,7 +2898,7 @@ func (layer *PaintLayer) localBoundingBox(scope overflowScope) geometry.Physical
 	if !layer.isLayoutInline() {
 		return visualOverflowRect(layer.Box, scope).Unite(layer.selfInkOverflowRect())
 	}
-	rect := layer.linesBoundingBox
+	rect := layer.paintedLinesBoundingBox
 	layer.forEachChild(func(c *PaintLayer, childSelfPainting bool) {
 		if !childSelfPainting && c.Box != nil {
 			rect = rect.Unite(visualOverflowRect(c.Box, scope))
