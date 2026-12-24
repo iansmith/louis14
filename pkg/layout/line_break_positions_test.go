@@ -1390,6 +1390,98 @@ func TestOverflowBesideFloats(t *testing.T) {
 	})
 }
 
+// TestBreakAfterSoftHyphenAtItemEnd ends a line after a soft hyphen that ends its
+// text: the break iterator answers for the end of an item as for any other offset
+// (LineBreaker::CanBreakAfter, core/layout/inline/line_breaker.cc:1225-1291 @
+// feb46ee8, ComputeCanBreakAfter, :271-276), and the hyphen is part of the
+// size that has to fit (BreakText, :1639-1800). The numbers here and in the
+// tests below are those of Chrome 159.
+func TestBreakAfterSoftHyphenAtItemEnd(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"min-content", "", `<span>XXX&shy;</><span>YYY</>`, "40x20 |0:@0XXX- |10:@0YYY"},
+		{"min-content", "", `<b>XXX&shy;</b>YYYYY ZZ`, "50x30 |0:@0XXX- |10:@0YYYYY |20:@0ZZ"},
+		{"min-content", "", `XXX&shy;<b>YYYYY</b>`, "50x20 |0:@0XXX- |10:@0YYYYY"},
+		{"min-content", "", `XXXX&shy;<b>YYYYY</b>ZZ`, "70x20 |0:@0XXXX- |10:@0YYYYYZZ"},
+		{"50px", "", `<span>XXX&shy;</><span>YYY</>`, "50x20 |0:@0XXX- |10:@0YYY"},
+		{"100px", "", `XXXX XXX&shy;<b>XXX</b> XX`, "100x20 |0:@0XXXX@50XXX- |10:@0XXX@40XX"},
+		{"60px", "text-align:right", `XX XX&shy;<span>YY</>`, "60x20 |0:@0XX@30XX- |10:@40YY"},
+		{"30px", "text-align:right", `XXX&shy;<b>YYY</b>`, "30x20 |0:@0XXX- |10:@0YYY"},
+	})
+}
+
+// TestSoftHyphenBeforeWbr has the opportunity of a soft hyphen and that of a <wbr> at
+// one place. The line ends after both, with the hyphen.
+func TestSoftHyphenBeforeWbr(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"20px", "", `XXX&shy;<wbr>`, "20x10 |0:@0XXX-"},
+		{"100px", "text-align:right", `XXX&shy;<wbr>YYYYYYYYY`, "100x20 |0:@60XXX- |10:@10YYYYYYYYY"},
+		{"30px", "text-align:right", `X<wbr>XXX&shy;<wbr>Y`, "30x30 |0:@20X |10:@0XXX- |20:@20Y"},
+	})
+}
+
+// TestTabInTextBrokenAgain breaks text with a tab in it a second time, because of what
+// follows it: the tab keeps the width it has up to its stop.
+func TestTabInTextBrokenAgain(t *testing.T) {
+	const style = "white-space:pre-wrap;tab-size:8"
+	checkLinePositions(t, []linePositionCase{
+		{"95px", style, "X\tY&shy;Z", "95x20 |0:@0X |10:@0YZ"},
+		{"130px", style, "X\tY ZZZ<span>XXX</>", "130x20 |0:@0X@80Y |10:@0ZZZXXX"},
+		{"130px", style + ";text-align:right", "X\tY ZZZ<span>XXX</>", "130x20 |0:@40X@120Y |10:@70ZZZXXX"},
+		{"130px", style + ";text-align:center", "X\tY ZZZ<span>XXX</>", "130x20 |0:@20X@100Y |10:@35ZZZXXX"},
+	})
+}
+
+// TestHyphenOfTextBrokenAgainBeforeSpace breaks text again at a soft hyphen before a
+// space, because of what follows it. The hyphen is there as at the first break
+// (HandleOverflow breaks it with BreakText, core/layout/inline/
+// line_breaker.cc:4212-4215 @ feb46ee8).
+func TestHyphenOfTextBrokenAgainBeforeSpace(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"80px", "text-align:right", `XXX&shy; YYY<span>ZZ</>`, "80x20 |0:@40XXX- |10:@30YYYZZ"},
+		{"80px", "text-align:right", `XXX&shy; YYYZZ`, "80x20 |0:@40XXX- |10:@30YYYZZ"},
+	})
+}
+
+// TestBreakAnywhereAfterEmptyRubyColumn starts a line with a ruby column without a
+// base. The text after it is on its line, since a line that only has empty
+// results has no opportunity to go back to.
+func TestBreakAnywhereAfterEmptyRubyColumn(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"0px", "line-break:anywhere", `<ruby><rt></rt></ruby>XY`, "0x20 |0:@0X |10:@0Y"},
+		{"0px", "line-break:anywhere", `<ruby><rt>x</rt></ruby>XY`, "0x25 |0:@0x |5:@5X |15:@0Y"},
+	})
+}
+
+// TestBreakAnywhereOfBreakAll overflows in text with word-break: break-all that may
+// also break anywhere: the text is broken again, between any two characters
+// (override_break_anywhere_, HandleOverflow, core/layout/inline/
+// line_breaker.cc:4318-4324 @ feb46ee8).
+func TestBreakAnywhereOfBreakAll(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"10px", "word-break:break-all;overflow-wrap:anywhere", `。、a`, "10x30 |0:@0。 |10:@0、 |20:@0a"},
+		{"10px", "word-break:break-all", `。、a`, "10x20 |0:@0。、 |10:@0a"},
+	})
+}
+
+// TestManySoftHyphens lays out text with thousands of soft hyphens within the time
+// describeLayout gives a page: one that cannot be broken at, or each on a line of
+// its own, in text that is measured for its min-content size and then broken.
+func TestManySoftHyphens(t *testing.T) {
+	for _, c := range []struct {
+		name, width, content, want string
+	}{
+		{"before what overflows", "50px", "aaaaa" + strings.Repeat("&shy;", 40000) + "<span>cc</span>", "50x20"},
+		{"in one word", "min-content", strings.Repeat("aa&shy;", 5000) + "aa", "30x50010"},
+		{"in words", "min-content", strings.Repeat("aaa&shy;aaa ", 3000), "40x60000"},
+	} {
+		if got := describeLayout(t, ahemBlockPage("width:"+c.width, c.content), func(m *Box) string {
+			return fmt.Sprintf("%gx%g", m.Width, m.Height)
+		}); got != c.want {
+			t.Errorf("%s: %s, want %s", c.name, got, c.want)
+		}
+	}
+}
+
 // TestLineBreakingWorkGrowsLinearly breaks a line of n items and one of 2n:
 // each item, or each layout opportunity, may be looked at a few times, not once
 // for every other one. A line that overflows keeps its items on it, so each

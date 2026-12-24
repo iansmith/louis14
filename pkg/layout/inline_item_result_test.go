@@ -22,9 +22,11 @@ type canBreakAfterCase struct {
 	want          string
 }
 
-// floatBox and inlineBlockBox are a float and an atomic inline of 10px.
+// floatBox and inlineBlockBox are a float and an atomic inline of 10px, and
+// outOfFlow is an empty out-of-flow box.
 const (
 	floatBox       = `<s style="float:left;width:10px;height:10px"></s>`
+	outOfFlow      = `<s style="position:absolute"></s>`
 	inlineBlockBox = `<s style="display:inline-block;width:10px;height:10px"></s>`
 )
 
@@ -65,9 +67,9 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{200, "white-space:nowrap", floatBox + `XX`, `F "XX"`},
 	// An out-of-flow box carries the opportunity of the result before it
 	// (HandleOutOfFlowPositioned).
-	{200, "", `XX <s style="position:absolute"></s>YY`, `"XX "| A| "YY"|`},
-	{200, "", `XX<s style="position:absolute"></s> YY`, `"XX" A " YY"|`},
-	{200, "", `<s style="position:absolute"></s>XX`, `A "XX"|`},
+	{200, "", `XX ` + outOfFlow + `YY`, `"XX "| A| "YY"|`},
+	{200, "", `XX` + outOfFlow + ` YY`, `"XX" A " YY"|`},
+	{200, "", outOfFlow + `XX`, `A "XX"|`},
 	// An atomic inline: the iterator's answer at the end of its object
 	// replacement character (CanBreakAfterAtomicInline).
 	{200, "", `XX` + inlineBlockBox + `YY`, `"XX"| []| "YY"|`},
@@ -107,7 +109,7 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{40, "", `XX <b>YY </b>ZZ`, `"XX" / <> "YY" </>| / "ZZ"|`},
 	{10, "", `XX <b>YY </b>ZZ`, `"XX" / <> "YY" </>| / "ZZ"|`},
 	{30, "", `<b><i>XX </i></b>ZZ`, `<> <> "XX" </>| </>| / "ZZ"|`},
-	{30, "", `XX <s style="position:absolute"></s>YY`, `"XX" A| / "YY"|`},
+	{30, "", `XX ` + outOfFlow + `YY`, `"XX" A| / "YY"|`},
 	{50, "", `XX<b> </b>ZZZZ`, `"XX" <> "" </>| / "ZZZZ"|`},
 	{50, "", `<ruby>XX <rt>y</rt></ruby><b> </b>ZZZZ`, `<> R| </> <> "" </>| / "ZZZZ"|`},
 	{50, "", `<i>XX </i><b> </b>ZZZZ`, `<> "XX" </>| <> </> / "ZZZZ"|`},

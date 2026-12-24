@@ -438,7 +438,6 @@ func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
 // and have not been measured in Chrome.
 func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 	const column = `<ruby>漢<rt>Y</rt></ruby>`
-	const outOfFlow = `<s style="position:absolute"></s>`
 	checkLinesWithSizes(t, LineBreakerMinContent, []canBreakAfterCase{
 		{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", "<> R </> =20 / \"あ\" =10"},
 		{0, "", column + "字字字", "<> R </> =10 / \"字字字\" =10"},
@@ -468,7 +467,8 @@ func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 		// :1353-1359 @ feb46ee8), so the column is asked about the text after
 		// the box; with no text after the box, the end of the text is an
 		// opportunity (IsBreakable, platform/text/text_break_iterator.h:185-194
-		// @ a9f50e52, :174-183 @ feb46ee8).
+		// @ a9f50e52, :174-183 @ feb46ee8). Without an opportunity after the
+		// column, as between XX and YY, the box goes on its line.
 		{0, "", column + outOfFlow, "<> R </> =10 / A =0"},
 		{0, "", column + outOfFlow + "字", `<> R </> =10 / A "字" =10`},
 		{0, "", "<ruby>XX<rt>Y</rt></ruby>" + outOfFlow + "YY", `<> R </> A "YY" =40`},
