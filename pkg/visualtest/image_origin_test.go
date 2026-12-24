@@ -177,7 +177,10 @@ func TestImageOrigin_ForcesOrientation(t *testing.T) {
 }
 
 // An SVG image has no orientation to force: only a bitmap is
-// (ImageResourceContent::ForceOrientationIfNecessary asks IsBitmapImage).
+// (ImageResourceContent::ForceOrientationIfNecessary asks IsBitmapImage,
+// core/loader/resource/image_resource_content.cc:350 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :349 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestImageOrigin_SVGImageIsNotForced(t *testing.T) {
 	const svg = "support/svg-with-image-rotated.svg"
 	page := func(url string) *image.RGBA {

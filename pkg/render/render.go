@@ -8,6 +8,7 @@ import (
 	"math"
 	neturl "net/url"
 	"os"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1051,6 +1052,9 @@ func (r *Renderer) exitLayerTransform(layer *PaintLayer) {
 	}
 }
 
+// percentEscape matches one valid percent-escape of a URL.
+var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+
 // paintLayerWithMask renders the entire layer subtree into an offscreen buffer,
 // generates or loads the mask image, and applies per-pixel alpha masking.
 //
@@ -1132,16 +1136,17 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	// the layer without it, masks that, then applies opacity in the
 	// composite.
 	//
-	// The reference is the URL's fragment, percent-decoded
+	// The reference is the URL's fragment (of a list of layers, the first
+	// one's), percent-decoded; a "%" that starts no escape stays
 	// (CSSImageValue::NormalizedFragmentIdentifier, core/css/
 	// css_image_value.cc:269 @ feb46ee808abee961e9321277b70b55697d3f8ad,
-	// :189 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); of a list of
-	// layers, the first one's.
+	// :189 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	src, afterURL, isURL := css.ConsumeURL(maskVal)
 	if _, id := splitURLFragment(src); id != "" && (afterURL == "" || afterURL[0] == ',') {
-		if decoded, err := neturl.PathUnescape(id); err == nil {
-			id = decoded
-		}
+		id = percentEscape.ReplaceAllStringFunc(id, func(escape string) string {
+			decoded, _ := neturl.PathUnescape(escape)
+			return decoded
+		})
 		if registry := r.lookupSVGResources(); registry != nil {
 			if masker, ok := registry.LookupMasker(id); ok && masker != nil && masker.CycleState() != svg.SVGCycleHasCycle {
 				// Repaint the layer WITHOUT opacity, into a fresh
@@ -1192,9 +1197,10 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// core/paint/svg_mask_painter.cc:282-286 @
 		// feb46ee808abee961e9321277b70b55697d3f8ad, :281-285 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the element does not
-		// show. But the id may be one of a shadow tree, which
-		// lookupSVGResources, of the document's ids only, does not find.
-		if !shadowTreeMayStyle(layer.Box.Node) {
+		// show. But lookupSVGResources has only the document's ids, so an
+		// element in a shadow tree, whose ids are its own tree's, stays
+		// unmasked.
+		if layer.Box.Node == nil || !layer.Box.Node.IsInShadowTree() {
 			return
 		}
 	} else if isURL && afterURL == "" {
@@ -1297,14 +1303,6 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 
 	// Step 4: Composite the masked buffer onto the canvas.
 	r.dc.DrawImage(buf, bx, by)
-}
-
-// shadowTreeMayStyle reports whether a shadow tree's style sheet may apply to
-// n: n is in a shadow tree, or is the host of an author's one (:host) or a
-// child of that host (::slotted()).
-func shadowTreeMayStyle(n *html.Node) bool {
-	return n != nil && (n.IsInShadowTree() || n.AuthorShadowRoot() != nil ||
-		n.Parent != nil && n.Parent.AuthorShadowRoot() != nil)
 }
 
 // layerFilter is a filtered layer's filter graph, its region set to the
