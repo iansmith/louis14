@@ -229,7 +229,7 @@ func TestActiveDocumentStylesheets(t *testing.T) {
 // core/frame/local_frame_view.cc:962-976 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
 // LocalFrameView::PropagateFrameRects keeps at the frame's Size()
-// (local_frame_view.cc:3995-3998). So the 17px a root scrollbar takes from
+// (local_frame_view.cc:3995-3998). So the width a root scrollbar takes from
 // an 800px frame does not stop (min-width: 800px) matching, and whether a
 // sheet is active does not depend on what that sheet does to the root's
 // overflow.

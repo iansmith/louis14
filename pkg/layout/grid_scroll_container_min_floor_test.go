@@ -13,8 +13,8 @@ import "testing"
 //     ComputePadding (grid/grid_layout_algorithm.cc:776-799).
 //
 // @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b. Each item has a 2px border, 3px
-// padding and a 17px scrollbar along the track, so its minimum is 10px.
-// Chrome (17px classic scrollbars) makes every track 10px.
+// padding and a scrollbar along the track, so its minimum is 10px. Chrome
+// makes every track 10px.
 func TestGridScrollContainerMinimumExcludesScrollbars(t *testing.T) {
 	const rows = "grid-template-rows:minmax(auto,0px);grid-template-columns:100px"
 	const columns = "grid-template-columns:minmax(auto,0px);width:max-content"

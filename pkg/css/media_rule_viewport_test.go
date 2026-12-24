@@ -16,17 +16,19 @@ import (
 // against the viewport less the root's unconditional scrollbars
 // (LayoutView::SmallViewportSizeForViewportUnits →
 // SubtractUnconditionalScrollbarsFromViewportUnits,
-// core/layout/layout_view.cc:937-956). 800x600 frame, 17px scrollbars.
+// core/layout/layout_view.cc:937-956). 800x600 frame, 15px scrollbars
+// (NativeThemeBase::GetVerticalScrollbarButtonSize, ui/native_theme/
+// native_theme_base.cc:269-271 @ feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestMediaRuleSeesFrameSize(t *testing.T) {
-	// The root scrollbar leaves 783px, which (min-width: 800px) would not
+	// The root scrollbar leaves 785px, which (min-width: 800px) would not
 	// match; viewport units still resolve against it.
 	styles := cascadeHTML(t, `<style>html { overflow: scroll }
 		@media (min-width: 800px) { #t { color: green } }</style><p id="t">x</p>`, nil)
 	if got := colorOf(t, styles, "t"); got != "green" {
 		t.Errorf("root scrollbar, @media (min-width: 800px) in an 800px frame: color %q, want green", got)
 	}
-	if s := styleByID(t, styles, "t"); s.ViewportWidth != 783 || s.ViewportHeight != 583 {
-		t.Errorf("viewport for units %vx%v, want 783x583", s.ViewportWidth, s.ViewportHeight)
+	if s := styleByID(t, styles, "t"); s.ViewportWidth != 785 || s.ViewportHeight != 585 {
+		t.Errorf("viewport for units %vx%v, want 785x585", s.ViewportWidth, s.ViewportHeight)
 	}
 
 	// The first rule matches the frame and turns the root scrollbar on; the

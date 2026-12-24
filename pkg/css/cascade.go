@@ -1871,20 +1871,8 @@ func effectiveViewportForUnits(doc *html.Document, stylesheets []*Stylesheet, vi
 		return viewportWidth, viewportHeight
 	}
 
-	// Classic scrollbar width per CSS Scrollbars Styling Module Level 1.
-	// Louis14's classicScrollbarWidth (pkg/layout/fragment_geometry.go)
-	// returns 17 px for `auto`, 10 px for `thin`, and 0 for `none`. Mirror
-	// that exact policy here so the vw/vh reduction is consistent with the
-	// layout-time scrollbar reservation.
-	var scrollbarWidth float64
-	switch rootStyle.GetScrollbarWidth() {
-	case "thin":
-		scrollbarWidth = 10
-	case "none":
-		scrollbarWidth = 0
-	default:
-		scrollbarWidth = 17
-	}
+	// The thickness layout reserves for the root's scrollbars.
+	scrollbarWidth := ScrollbarThickness(rootStyle.GetScrollbarWidth())
 
 	reduceX, reduceY := scrollbarReservationForRoot(rootStyle, viewportWidth, viewportHeight)
 	effW := viewportWidth
