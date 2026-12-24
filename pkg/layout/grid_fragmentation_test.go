@@ -25,12 +25,23 @@ func inColumns(n int, inner string) string {
 		n, n*100, inner)
 }
 
-// expectFragments lays src out in a body without margins and compares the
-// page rects of every fragment of each id in want.
+// gridPage is a page with src in a body without margins or font size.
+func gridPage(src string) string {
+	return `<!DOCTYPE html><body style="margin:0; font-size:0">` + src + `</body>`
+}
+
+// expectFragments lays src out in a gridPage and compares the page rects of
+// every fragment of each id in want.
 func expectFragments(t *testing.T, src string, want map[string][]fragRect) {
 	t.Helper()
-	got := oofPageRects(t, `<!DOCTYPE html><body style="margin:0; font-size:0">`+src+`</body>`)
-	checkRectsFrom(t, got, want, "worked by hand from Blink")
+	expectFragmentsFrom(t, src, want, "worked by hand from Blink")
+}
+
+// expectFragmentsFrom is expectFragments with the source of the expected
+// values named in the failure message.
+func expectFragmentsFrom(t *testing.T, src string, want map[string][]fragRect, source string) {
+	t.Helper()
+	checkRectsFrom(t, oofPageRects(t, gridPage(src)), want, source)
 }
 
 // Rows that all fit in the first column: one fragment, the unfragmented
