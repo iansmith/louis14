@@ -2891,11 +2891,12 @@ func (layer *PaintLayer) overflowScope() overflowScope {
 // A LayoutInline's VisualOverflowRect is LinesVisualOverflowBoundingBox
 // (layout_inline.cc:675-708 @ a9f50e52): the inline's fragments and their
 // contents. In louis14 those hang under the inline's layer as its
-// non-self-painting children.
+// non-self-painting children, each with its own ink overflow
+// (selfInkOverflowRect).
 func (layer *PaintLayer) localBoundingBox(scope overflowScope) geometry.PhysicalRect {
-	// scope holds the layer's descendants only, so its own ink overflow
-	// is added here.
 	if !layer.isLayoutInline() {
+		// scope holds the layer's descendants only, so its own ink
+		// overflow is added here.
 		return visualOverflowRect(layer.Box, scope).Unite(layer.selfInkOverflowRect())
 	}
 	rect := layer.paintedLinesBoundingBox
@@ -2904,7 +2905,7 @@ func (layer *PaintLayer) localBoundingBox(scope overflowScope) geometry.Physical
 			rect = rect.Unite(visualOverflowRect(c.Box, scope))
 		}
 	})
-	return rect.Unite(layer.selfInkOverflowRect())
+	return rect
 }
 
 // selfInkOverflowRect mirrors PhysicalBoxFragment::ComputeSelfInkOverflow
