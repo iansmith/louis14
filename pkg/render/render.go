@@ -2374,7 +2374,12 @@ func (r *Renderer) layoutParentBox(box *layout.Box) *layout.Box {
 // may not be the layout parent: layoutParentBox looks it up.
 func (r *Renderer) parentPerspectiveContext(box *layout.Box) (d, opx, opy float64, ok bool) {
 	p := r.layoutParentBox(box)
-	if p == nil || p.Style == nil {
+	// A non-atomic inline has no perspective (NeedsPerspective needs
+	// object.IsBox(), core/paint/paint_property_tree_builder.cc:3471-3473 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :3149-3151 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). p is its box fragment or,
+	// if it has none, its first text fragment, which has its style and node.
+	if p == nil || p.Style == nil || layout.IsLayoutInline(p.Style, p.Node) {
 		return 0, 0, 0, false
 	}
 	pd, has := p.Style.GetPerspective()

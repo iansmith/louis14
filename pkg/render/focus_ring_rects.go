@@ -1,6 +1,8 @@
 package render
 
 import (
+	"slices"
+
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/html"
@@ -209,6 +211,12 @@ func (c *focusRingRectCollector) add(r geometry.RectF) {
 // isOutOfFlow reports whether b is absolutely or fixed positioned.
 func isOutOfFlow(b *layout.Box) bool {
 	return b.Position == css.PositionAbsolute || b.Position == css.PositionFixed
+}
+
+// hasInFlowContent reports whether b has a child other than the line box of
+// an empty line or an absolutely or fixed positioned box (a float counts).
+func hasInFlowContent(b *layout.Box) bool {
+	return slices.ContainsFunc(b.Children, func(c *layout.Box) bool { return !c.IsEmptyLineBox && !isOutOfFlow(c) })
 }
 
 // isTextFragment reports whether b is a text fragment's box: no layout node
