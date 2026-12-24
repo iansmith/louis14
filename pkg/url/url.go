@@ -49,8 +49,9 @@ import (
 // (DoResolveRelative, url/url_util.cc:327-332 @ feb46ee8; DoIsRelativeUrl,
 // url/url_canon_relative.cc:113), then:
 //
-//   - an empty reference stays empty: callers read "" as no URL (KURL gives
-//     the base);
+//   - an empty reference stays empty: callers read "" as no URL. KURL gives
+//     the base, which pkg/css's RewriteURLs writes for a url() of only white
+//     space;
 //   - a fragment-only one ("#id") is returned as it is, naming the document
 //     itself. Unlike KURL: this is CSS url()'s rule (CSSUrlData's is_local_,
 //     core/css/css_url_data.cc:92 @ feb46ee8), kept here because every
@@ -62,7 +63,7 @@ import (
 // and not a URL: that directory has no path of its own to put in front, so
 // the result stays relative to it, and the renderer's fetcher resolves it.
 func CompleteURL(raw, base string) string {
-	relative := trimURL(doRemoveURLWhitespace(raw))
+	relative := trimReference(raw)
 	if relative == "" || relative[0] == '#' {
 		return relative
 	}
@@ -190,6 +191,12 @@ func doRemoveURLWhitespace(input string) string {
 // ShouldTrimFromUrl (:29-31).
 func trimURL(s string) string {
 	return strings.TrimFunc(s, func(r rune) bool { return r <= ' ' })
+}
+
+// trimReference returns a URL reference as it is read: without its tabs and
+// new lines (doRemoveURLWhitespace) and the spaces around it (trimURL).
+func trimReference(s string) string {
+	return trimURL(doRemoveURLWhitespace(s))
 }
 
 // isSlashOrBackslash mirrors IsSlashOrBackslash
@@ -574,7 +581,8 @@ func appendEscapedChar(out []byte, c byte) []byte {
 // a fixture path gives its directory as ResolveBaseDir does (no trailing
 // slash, "." for the top directory); an absolute URL retains the trailing
 // slash. Nothing is relative to a URL with an opaque path, so nothing is to
-// its directory, and it is returned whole.
+// its directory, and it is returned whole. uri is read as CompleteURL reads a
+// reference (trimReference).
 //
 //	URLDir("support/main.css")                = "support"
 //	URLDir("main.css")                        = "."
@@ -584,6 +592,7 @@ func appendEscapedChar(out []byte, c byte) []byte {
 //	URLDir("data:text/css,x")                 = "data:text/css,x"
 //	URLDir("")                                = ""
 func URLDir(uri string) string {
+	uri = trimReference(uri)
 	if uri == "" {
 		return ""
 	}
@@ -634,7 +643,7 @@ func schemeLength(s string) int {
 // no part of it. An href without a path, or one that nothing resolves,
 // leaves base as it is.
 func ResolveBaseDir(href, base string) string {
-	href = trimURL(doRemoveURLWhitespace(href))
+	href = trimReference(href)
 	if !IsAbsoluteURL(href) {
 		href, _, _ = parsePath(href)
 	}

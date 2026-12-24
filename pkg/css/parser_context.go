@@ -1,6 +1,7 @@
 package css
 
 import (
+	"cmp"
 	"regexp"
 	"strings"
 
@@ -124,7 +125,17 @@ var cssURLs = []struct {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Left as written, the reference
 // would be loaded from the top fixture directory, since consumers fetch the
 // rewritten text as it is. Divergence: Blink also keeps the reference for
-// serialization (CSSUrlData::CssText, :236-238), which this text cannot.
+// serialization (CSSUrlData::CssText, core/css/css_url_data.cc:236-238, the
+// same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which this text cannot.
+//
+// A url() of only white space is not url(""): it is completed like any other
+// (CSSParserContext::CompleteNonEmptyURL,
+// core/css/parser/css_parser_context.cc:214-219 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :212-217 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the URL parser trims it to
+// an empty reference, which names the base. louis14 keeps a base as its
+// directory, so it writes that.
 //
 // Empty / "." BaseDir is a no-op — top-level documents leave URLs relative
 // for the renderer's fetcher. Already-absolute refs (scheme-prefixed, data:,
@@ -145,7 +156,9 @@ func (c *ParserContext) RewriteURLs(cssText string) string {
 		case uri:
 			return match
 		case "":
-			resolved = invalidURL
+			// An empty reference, or one nothing resolves: "." names the
+			// directory of a base that is a hierarchy, "" of any other.
+			resolved = cmp.Or(ResolveURL(".", baseDir), invalidURL)
 		}
 		return "url(" + quote + resolved + quote + ")"
 	})
