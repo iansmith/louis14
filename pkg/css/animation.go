@@ -1524,6 +1524,13 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style, cascade)
+	// Blink's base style already holds the element's numbers for
+	// sibling-index() and sibling-count(). base's font-size is computed
+	// next, before computeStyle resolves them in style, so resolve them in
+	// base (resolveTreeCountingFunctions). ApplyAnimations has no element.
+	if node := cascade.revert.node; node != nil {
+		resolveTreeCountingFunctions(node, base)
+	}
 	fontSize := newCSSFontSizeInterpolationType(base, fontParent)
 	env := newCSSInterpolationEnvironment(base, cascade)
 	// CSS Animations selects keyframes by the SIMPLE iteration progress and
@@ -1563,7 +1570,10 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 		if _, ok := values["font-size"]; ok {
 			// A font-size's lengths read the parent's font, not base's.
 			if converted := fontSize.convertKeyframes(env, sample.effect); converted == nil {
+				// The effect does not animate font-size: it neither writes
+				// a value nor marks font-size as held at the underlying one.
 				delete(values, "font-size")
+				delete(env.underlying, "font-size")
 			} else if value, _, ok := env.interpolate(converted, "font-size", sample.progress); ok {
 				values["font-size"] = value
 			}
