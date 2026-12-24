@@ -2,11 +2,14 @@ package text
 
 import (
 	_ "embed"
+	"slices"
 	"sort"
 	"sync"
 	"unicode"
+	"unicode/utf8"
 
 	"github.com/go-text/typesetting/language"
+	"golang.org/x/text/unicode/norm"
 )
 
 // ICU sources named in this file are chromium/deps/icu @
@@ -246,24 +249,163 @@ func dictionaryBreakEngineFor(c rune) *dictionaryBreakEngine {
 	return dictionaryBreakEngines[language.LookupScript(c)]
 }
 
+// firstKanaKanji is the first character of isKanaKanji, U+2E80 CJK RADICAL
+// REPEAT. Comparing with it first spares most text the search for the script.
+const firstKanaKanji = '\u2E80'
+
+// isKanaKanji says whether c is in $KanaKanji of the phrase rules,
+// [[:Han:][:Hiragana:][:Katakana:]\u30fc] (data/brkitr/rules/
+// line_phrase_cj.txt:98): the characters of $dictionary that ICU's
+// CjkBreakEngine of Chinese and Japanese handles, so those a range of it
+// starts at.
+//
+// ICU has that engine handle U+30FC, whose script is Common, once a text has
+// made it for a character of one of the three scripts
+// (ICULanguageBreakFactory::getEngineFor, common/brkeng.cpp:135-161); here it
+// always does.
+func isKanaKanji(c rune) bool {
+	if c < firstKanaKanji {
+		return false
+	}
+	if c == '\u30FC' {
+		return true
+	}
+	switch language.LookupScript(c) {
+	case language.Han, language.Hiragana, language.Katakana:
+		return true
+	}
+	return false
+}
+
+// isCJCharacter says whether c is one of the characters of the engine, cjSet:
+// those of isKanaKanji and the halfwidth sound marks (:1078).
+func isCJCharacter(c rune) bool {
+	return isKanaKanji(c) || c == '\uFF70' || c == '\uFF9E' || c == '\uFF9F'
+}
+
 // addDictionaryLineBreaks sets breakBefore at the boundaries of the words the
 // dictionaries find in text, beside the breaks of the rules it has:
 // RuleBasedBreakIterator::DictionaryCache::populateDictionary
 // (common/rbbi_cache.cpp:120-201), which looks for them between two breaks of
-// the rules.
-func addDictionaryLineBreaks(text []rune, breakBefore []bool) {
+// the rules. With isPhraseBreaking (RuleBasedBreakIterator::fIsPhraseBreaking)
+// the rules name Japanese among the text of a dictionary too, and the
+// boundaries of that are those of its phrases.
+func addDictionaryLineBreaks(text []rune, breakBefore []bool, isPhraseBreaking bool) {
 	for start := 0; start < len(text); {
-		engine := dictionaryBreakEngineFor(text[start])
 		end := start + 1
-		if engine != nil {
-			// DictionaryBreakEngine::findBreaks (:49-79).
+		// DictionaryBreakEngine::findBreaks (:49-79).
+		if engine := dictionaryBreakEngineFor(text[start]); engine != nil {
 			for end < len(text) && !breakBefore[end] && dictionaryBreakEngineFor(text[end]) == engine {
 				end++
 			}
 			engine.divideUpDictionaryRange(text[:end], start, breakBefore)
+		} else if isPhraseBreaking && isKanaKanji(text[start]) {
+			for end < len(text) && !breakBefore[end] && isCJCharacter(text[end]) {
+				end++
+			}
+			divideUpPhraseRange(text, start, end, breakBefore)
 		}
 		start = end
 	}
+}
+
+// divideUpPhraseRange sets breakBefore at the boundaries between the phrases
+// of text from rangeStart to rangeEnd, all characters of isCJCharacter:
+// CjkBreakEngine::divideUpDictionaryRange when it breaks phrases
+// (:1134-1272), which has MlBreakEngine find them in the text in
+// normalization form KC.
+func divideUpPhraseRange(text []rune, rangeStart, rangeEnd int, breakBefore []bool) {
+	inString := text[rangeStart:rangeEnd]
+	var inputMap []int
+	if !norm.NFKC.IsNormalString(string(inString)) {
+		// Each part that is normalized by itself, and every position in what
+		// it becomes is that of its start (:1189-1235).
+		normalizedInput := make([]rune, 0, len(inString))
+		inputMap = make([]int, 0, len(inString)+1)
+		var fragment []byte
+		for src := 0; src < len(inString); {
+			fragmentStart := src
+			for src++; src < len(inString) && !norm.NFKC.PropertiesString(string(inString[src])).BoundaryBefore(); src++ {
+			}
+			fragment = norm.NFKC.AppendString(fragment[:0], string(inString[fragmentStart:src]))
+			for _, c := range string(fragment) {
+				normalizedInput = append(normalizedInput, c)
+				inputMap = append(inputMap, rangeStart+fragmentStart)
+			}
+		}
+		inputMap = append(inputMap, rangeEnd)
+		inString = normalizedInput
+	}
+	theMLBreakEngine().divideUpRange(text, rangeStart, rangeEnd, breakBefore, inString, inputMap)
+}
+
+// phraseBreaksFromStart returns the offsets in text, after start, where an
+// iterator that starts at start may not have the phrase boundaries of one
+// over all of text, and whether it has a boundary before each: ICU then
+// gives the model the text of the range from start
+// (RuleBasedBreakIterator::DictionaryCache::populateDictionary,
+// common/rbbi_cache.cpp:120-201), so the boundaries with fewer than
+// phraseBoundaryContext characters between start and them have others to
+// read. ruleBreaks are the breaks of the rules, by offset, which end a range.
+//
+// The model reads the text in normalization form KC, where a character is at
+// least one of the parts divideUpPhraseRange normalizes: the boundaries
+// asked about are those up to the start of the fourth part, and three more
+// parts are what the last of them reads. Whether the text needs normalizing
+// is found in those parts, not in the whole range as ICU does.
+func phraseBreaksFromStart(text string, start int, ruleBreaks []bool) (offsets []int, breakBefore []bool) {
+	// The characters addDictionaryLineBreaks passes over before a range are
+	// in none from start: the breaks after them are those of the rules.
+	for start < len(text) {
+		c, size := utf8.DecodeRuneInString(text[start:])
+		if isKanaKanji(c) || !isCJCharacter(c) {
+			break
+		}
+		start += size
+		offsets = append(offsets, start)
+		breakBefore = append(breakBefore, ruleBreaks[start])
+	}
+	// Where a range starts at start anyway, there is nothing before it to
+	// read.
+	if start == 0 || start == len(text) || ruleBreaks[start] {
+		return offsets, breakBefore
+	}
+	if previous, _ := utf8.DecodeLastRuneInString(text[:start]); !isCJCharacter(previous) {
+		return offsets, breakBefore
+	}
+	first, size := utf8.DecodeRuneInString(text[start:])
+	if !isKanaKanji(first) {
+		return offsets, breakBefore
+	}
+	inRange := make([]rune, 1, 2*phraseBoundaryContext+2)
+	inRange[0] = first
+	offsets = slices.Grow(offsets, cap(inRange))
+	parts, last := 0, 0
+	for offset := start + size; offset < len(text) && !ruleBreaks[offset]; offset += size {
+		var c rune
+		c, size = utf8.DecodeRuneInString(text[offset:])
+		if !isCJCharacter(c) {
+			break
+		}
+		if norm.NFKC.PropertiesString(text[offset:]).BoundaryBefore() {
+			parts++
+			if parts == phraseBoundaryContext {
+				last = len(inRange)
+			}
+			if parts == 2*phraseBoundaryContext {
+				break
+			}
+		}
+		inRange = append(inRange, c)
+		offsets = append(offsets, offset)
+	}
+	if last == 0 {
+		last = len(inRange) - 1
+	}
+	inRangeBreaks := make([]bool, len(inRange)+1)
+	divideUpPhraseRange(inRange, 0, len(inRange), inRangeBreaks)
+	breakBefore = append(breakBefore, inRangeBreaks[1:last+1]...)
+	return offsets[:len(breakBefore)], breakBefore
 }
 
 // divideUpDictionaryRange sets breakBefore at the boundaries between the

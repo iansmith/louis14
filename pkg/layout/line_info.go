@@ -54,6 +54,10 @@ type LineInfo struct {
 	// opportunity to break lets it (LineInfo::HasOverflow, core/layout/inline/
 	// line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8). Set by finishLine.
 	HasOverflow bool
+	// overflowBreakTypeItem is the index of the item to look back from for the
+	// type break_iterator_ had where HandleOverflow found no opportunity
+	// (breakTypeAfterItem); meaningful only if HasOverflow.
+	overflowBreakTypeItem int
 	// continuesAtStart is true when a negative start edge took a min-content
 	// line that was over back to its start, so that text goes on there
 	// (HandleOpenTag, core/layout/inline/line_breaker.cc:3955-3964 @ a9f50e52,
