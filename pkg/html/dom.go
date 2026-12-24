@@ -48,7 +48,7 @@ type Node struct {
 
 	// styleSheetBase is the base URL a <style>'s sheet was made with, kept
 	// once the document's has changed. See base_element.go.
-	styleSheetBase *pinnedBaseURL
+	styleSheetBase *string
 
 	// IsFocused is true when this element is the document's currently focused
 	// element. Mirrors Blink's per-Element focus bit, maintained by the focus
@@ -1037,7 +1037,7 @@ func (n *Node) AddChild(child *Node) {
 	}
 	child.Parent = n
 	n.Children = append(n.Children, child)
-	baseElementsMoved(n, child)
+	childrenAdded(n, child)
 }
 
 // AppendText creates a text node and adds it as a child
@@ -1051,6 +1051,7 @@ func (n *Node) AppendText(text string) {
 		Parent: n,
 	}
 	n.Children = append(n.Children, textNode)
+	childrenAdded(n, textNode)
 }
 
 // AppendTextWithRaw creates a text node with both normalized and raw text preserved.
@@ -1066,6 +1067,7 @@ func (n *Node) AppendTextWithRaw(text, rawText string) {
 		Parent:  n,
 	}
 	n.Children = append(n.Children, textNode)
+	childrenAdded(n, textNode)
 }
 
 // RemoveChild removes the given child from this node's children list,
@@ -1117,7 +1119,7 @@ func (n *Node) InsertBefore(newChild, refChild *Node) *Node {
 			copy(n.Children[i+1:], n.Children[i:])
 			n.Children[i] = newChild
 			newChild.Parent = n
-			baseElementsMoved(n, newChild)
+			childrenAdded(n, newChild)
 			return newChild
 		}
 	}

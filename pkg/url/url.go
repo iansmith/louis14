@@ -25,7 +25,7 @@ import (
 // CompleteURL resolves a relative URL reference against a base URL.
 // Mirrors Blink's KURL(BaseURL(), url) resolution at kurl.cc::Init.
 //
-//   - Absolute ref (scheme:, //, /, data:): returned unchanged.
+//   - Absolute ref (scheme:, //, /): returned unchanged.
 //   - Fragment-only ref ("#id"): returned unchanged, naming the document
 //     itself. Unlike KURL: this is CSS url()'s rule (CSSUrlData's is_local_,
 //     core/css/css_url_data.cc:92 @
@@ -89,15 +89,24 @@ func URLDir(uri string) string {
 }
 
 // IsAbsoluteURL reports whether s is an absolute URL form that must not
-// be base-joined. Includes scheme-relative ("//foo"), root-relative
-// ("/foo"), and the four scheme prefixes louis14 encounters in practice.
+// be base-joined: one with a scheme, a scheme-relative one ("//foo") or a
+// root-relative one ("/foo").
 func IsAbsoluteURL(s string) bool {
-	return strings.HasPrefix(s, "//") ||
-		strings.HasPrefix(s, "/") ||
-		strings.HasPrefix(s, "data:") ||
-		strings.HasPrefix(s, "http://") ||
-		strings.HasPrefix(s, "https://") ||
-		strings.HasPrefix(s, "file://")
+	return strings.HasPrefix(s, "/") || hasScheme(s)
+}
+
+// hasScheme reports whether s starts with a URL scheme and its ":"
+// (RFC 3986 §3.1: a letter, then letters, digits, "+", "-" or ".").
+func hasScheme(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch c := s[i]; {
+		case 'a' <= c && c <= 'z', 'A' <= c && c <= 'Z':
+		case i > 0 && ('0' <= c && c <= '9' || c == '+' || c == '-' || c == '.'):
+		default:
+			return c == ':' && i > 0
+		}
+	}
+	return false
 }
 
 // ResolveBaseDir returns the base that the resource at href gives the URLs

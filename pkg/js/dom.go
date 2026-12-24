@@ -11,7 +11,6 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/html"
 	"louis14/pkg/layout"
-	urlpkg "louis14/pkg/url"
 
 	"github.com/dop251/goja"
 )
@@ -795,13 +794,8 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 		if key == "content" && e.isHTMLElement("template") {
 			return e.ctx.elementProxy(e.node.TemplateContent())
 		}
-		// base.href completes the attribute against the fallback base URL,
-		// not against the base URL it sets itself (HTMLBaseElement::href,
-		// core/html/html_base_element.cc @
-		// feb46ee808abee961e9321277b70b55697d3f8ad).
 		if key == "href" && e.isHTMLElement("base") {
-			href := strings.TrimSpace(e.node.Attributes[key])
-			return vm.ToValue(urlpkg.CompleteURL(href, e.node.GetDocument().FallbackBaseURL()))
+			return vm.ToValue(e.node.BaseHref())
 		}
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember).
@@ -1630,7 +1624,8 @@ func (e *elementAccessor) setContentEditable(enabled string) {
 // (HTMLSourceElement::ParseAttribute, html_source_element.cc:180 →
 // HTMLPictureElement::SourceChanged, html_picture_element.cc:22); a <base>'s
 // href changes the document base URL (HTMLBaseElement::ParseAttribute,
-// core/html/html_base_element.cc).
+// core/html/html_base_element.cc:36-46 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func (e *elementAccessor) attributeChanged(name string, added bool) {
 	e.ctx.parseEventHandlerAttribute(e.node, name)
 	switch e.node.TagName {
@@ -1772,6 +1767,7 @@ func nullableString(v goja.Value) string {
 func setTextData(n *html.Node, s string) {
 	n.Text = s
 	n.RawText = s
+	n.DidModifyData()
 }
 
 // getTextContent returns the concatenated text content of a node and its descendants.

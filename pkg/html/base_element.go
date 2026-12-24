@@ -85,7 +85,8 @@ func firstBaseHref(n *Node) (string, bool) {
 // baseElementsMoved reprocesses the <base> elements when one of moved, which
 // parent has just taken or lost, holds one and parent is in a document tree
 // (HTMLBaseElement::InsertedInto and RemovedFrom,
-// core/html/html_base_element.cc @ feb46ee808abee961e9321277b70b55697d3f8ad).
+// core/html/html_base_element.cc:48-60 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 func baseElementsMoved(parent *Node, moved ...*Node) {
 	if !slices.ContainsFunc(moved, holdsBaseHref) {
 		return
@@ -95,35 +96,66 @@ func baseElementsMoved(parent *Node, moved ...*Node) {
 	}
 }
 
-// childrenRemoved is baseElementsMoved for children taken out of parent: a
-// removed <style>'s sheet is gone, so a reinserted one is made with the base
-// in force then (HTMLStyleElement::RemovedFrom, core/html/
-// html_style_element.cc).
+// childrenAdded is told of the children parent has taken: a <style> makes its
+// sheet anew when its children change (HTMLStyleElement::ChildrenChanged,
+// core/html/html_style_element.cc:89-95 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func childrenAdded(parent *Node, added ...*Node) {
+	parent.styleSheetBase = nil
+	baseElementsMoved(parent, added...)
+}
+
+// childrenRemoved is childrenAdded for children taken out of parent. A removed
+// <style>'s sheet is gone too, so a reinserted one is made with the base in
+// force then (HTMLStyleElement::RemovedFrom, core/html/
+// html_style_element.cc:84-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func childrenRemoved(parent *Node, removed ...*Node) {
+	parent.styleSheetBase = nil
 	for _, n := range removed {
 		forgetStyleSheetBases(n)
 	}
 	baseElementsMoved(parent, removed...)
 }
 
+// forgetStyleSheetBases does that for n's subtree, shadow trees included.
 func forgetStyleSheetBases(n *Node) {
 	n.styleSheetBase = nil
-	for _, c := range n.Children {
-		forgetStyleSheetBases(c)
+	n.ForEachShadowIncludingChild(forgetStyleSheetBases)
+}
+
+// ChildrenChanged is childrenAdded for children appended to n without
+// AddChild (ContainerNode::ChildrenChanged, core/dom/container_node.cc:1454 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) ChildrenChanged() { childrenAdded(n, n.Children...) }
+
+// DidModifyData tells n's parent that the data of n, a text node, changed
+// (CharacterData::DidModifyData, core/dom/character_data.cc:225-242 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) DidModifyData() {
+	if n.Parent != nil {
+		n.Parent.styleSheetBase = nil
 	}
 }
 
-// ChildrenChanged tells the document about children appended to n without
-// AddChild (ContainerNode::ChildrenChanged).
-func (n *Node) ChildrenChanged() { baseElementsMoved(n, n.Children...) }
+// BaseHref is a <base>'s href IDL attribute: the attribute completed against
+// the fallback base URL, not against the base URL it sets itself
+// (HTMLBaseElement::href, core/html/html_base_element.cc:67-92 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). With no href Blink gives the
+// document's URL, and it resolves a fragment against one with a file name;
+// louis14 has only the fallback base URL.
+func (n *Node) BaseHref() string {
+	fallback := n.GetDocument().FallbackBaseURL()
+	href := stripLeadingAndTrailingHTMLSpaces(n.Attributes["href"])
+	if href == "" || href[0] == '#' {
+		return fallback + href
+	}
+	return urlpkg.CompleteURL(href, fallback)
+}
 
 func holdsBaseHref(n *Node) bool {
 	_, ok := firstBaseHref(n)
 	return ok
 }
-
-// pinnedBaseURL is the base URL a <style>'s sheet of text was made with.
-type pinnedBaseURL struct{ text, url string }
 
 // pinStyleSheetBaseURLs records, before the document base URL changes, the
 // one each <style>'s sheet was made with: a sheet keeps the base URL it was
@@ -131,6 +163,7 @@ type pinnedBaseURL struct{ text, url string }
 // css_style_sheet.cc:152 @ feb46ee808abee961e9321277b70b55697d3f8ad), and
 // louis14 parses a sheet only when the cascade reads it.
 func (d *Document) pinStyleSheetBaseURLs() {
+	base := d.BaseDir
 	roots := []*Node{d.Root}
 	for _, shadow := range d.ShadowRoots() {
 		roots = append(roots, shadow.RootNode())
@@ -139,7 +172,7 @@ func (d *Document) pinStyleSheetBaseURLs() {
 		for _, sheet := range styleSheetCandidates(root, 0) {
 			// A <link>'s sheet carries its own from the start.
 			if _, ok := sheet.CreationBaseURL(); !ok {
-				sheet.Owner.styleSheetBase = &pinnedBaseURL{sheet.Text, d.BaseDir}
+				sheet.Owner.styleSheetBase = &base
 			}
 		}
 	}
@@ -151,10 +184,8 @@ func (s StylesheetSource) CreationBaseURL() (string, bool) {
 	if s.BaseURL != nil {
 		return *s.BaseURL, true
 	}
-	if s.Owner != nil {
-		if pinned := s.Owner.styleSheetBase; pinned != nil && pinned.text == s.Text {
-			return pinned.url, true
-		}
+	if s.Owner != nil && s.Owner.styleSheetBase != nil {
+		return *s.Owner.styleSheetBase, true
 	}
 	return "", false
 }

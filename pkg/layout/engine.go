@@ -370,9 +370,7 @@ func openFrameOwnerURL(ctx *LayoutContext, owner *html.Node) *html.Document {
 		if htmlContent, mimeType, err = ctx.DocumentFetcher(src.URL); err != nil {
 			return nil
 		}
-		if baseDir = urlpkg.URLDir(src.URL); baseDir == "." {
-			baseDir = ""
-		}
+		baseDir = urlpkg.ResolveBaseDir(src.URL, "")
 	}
 	// The document's external scripts are fetched as the document was (the
 	// parser completes them against its base): the document fetcher stands
