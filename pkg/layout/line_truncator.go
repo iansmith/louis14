@@ -294,6 +294,7 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 		// of the block, not a box of the atomic inline's element.
 		node = flatTreeParentNode(node)
 	}
+	style := unspacedStyle(t.lineStyle)
 	runOffset := offset
 	for _, run := range t.ellipsisShapeResults {
 		lineBox.AddChild(LogicalLineItem{
@@ -306,7 +307,7 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 				TextContent:      run.text,
 				TextShapeResult:  run.shapeResult,
 				Node:             node,
-				Style:            t.lineStyle,
+				Style:            style,
 				WritingDirection: p.WritingDirection,
 				PaintGroup:       p.PaintGroup,
 				IsEllipsis:       true,
@@ -319,6 +320,19 @@ func (t *LineTruncator) PlaceEllipsisNextTo(lineBox *LogicalLineItems, ellipsize
 		runOffset += run.width
 	}
 	return offset
+}
+
+// unspacedStyle returns style without letter-spacing and word-spacing, the
+// style of the ellipsis boxes: SetupEllipsis shapes the ellipsis with no
+// ShapeResultSpacing, and paint spaces a box's text as its style says.
+func unspacedStyle(style *css.Style) *css.Style {
+	if style.GetLetterSpacing() == 0 && style.GetWordSpacing() == 0 {
+		return style
+	}
+	unspaced := style.Clone()
+	unspaced.Set("letter-spacing", "normal")
+	unspaced.Set("word-spacing", "normal")
+	return unspaced
 }
 
 // HideChild hides child from paint, keeping its geometry. Mirrors
