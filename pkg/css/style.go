@@ -7494,33 +7494,6 @@ func (s *Style) lengthForFont(property, val string) string {
 	return val
 }
 
-// TextTransform represents the text-transform property value
-type TextTransform string
-
-const (
-	TextTransformNone       TextTransform = "none"
-	TextTransformUppercase  TextTransform = "uppercase"
-	TextTransformLowercase  TextTransform = "lowercase"
-	TextTransformCapitalize TextTransform = "capitalize"
-)
-
-// GetTextTransform returns the text-transform value (default: none)
-func (s *Style) GetTextTransform() TextTransform {
-	if transform, ok := s.Get("text-transform"); ok {
-		switch transform {
-		case "uppercase":
-			return TextTransformUppercase
-		case "lowercase":
-			return TextTransformLowercase
-		case "capitalize":
-			return TextTransformCapitalize
-		case "none":
-			return TextTransformNone
-		}
-	}
-	return TextTransformNone
-}
-
 // WhiteSpace represents the white-space property value
 type WhiteSpace string
 
@@ -8346,20 +8319,6 @@ func EquivalentBlockDisplay(d DisplayType) DisplayType {
 func (s *Style) IsListItemDisplay() bool {
 	d := s.GetDisplay()
 	return d == DisplayListItem || d == DisplayInlineListItem
-}
-
-// ApplyMeasurableTextTransform applies the text-transform values whose
-// effect on glyph advances must be visible to measurement (uppercase /
-// lowercase). capitalize is paint-layer-only: its word-boundary logic lives
-// in the renderer and its width effect is accepted as approximation.
-func ApplyMeasurableTextTransform(s string, t TextTransform) string {
-	switch t {
-	case TextTransformUppercase:
-		return strings.ToUpper(s)
-	case TextTransformLowercase:
-		return strings.ToLower(s)
-	}
-	return s
 }
 
 // copyStyleResolutionContext copies the non-property resolution context —
