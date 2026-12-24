@@ -68,8 +68,6 @@ import (
 		property(dir, "emoji-data.txt", "Emoji_Presentation"))
 	writeRangeTable(&out, "emojiModifierBase", "holds the characters with the property Emoji_Modifier_Base",
 		property(dir, "emoji-data.txt", "Emoji_Modifier_Base"))
-	writeRangeTable(&out, "extendedPictographic", "holds the characters with the property Extended_Pictographic",
-		property(dir, "emoji-data.txt", "Extended_Pictographic"))
 	writeRangeTable(&out, "eastAsianWide", "holds the characters whose East_Asian_Width is W, F or H",
 		property(dir, "EastAsianWidth.txt", "W", "F", "H"))
 	// The combining classes other than 0, which are the numbers up to 254.

@@ -115,7 +115,7 @@ func wordBreakBetween(segment wordSegment, text []rune, classes []wordBreakClass
 	case isNewline(previous) || isNewline(class):
 		return true
 	// $ZWJ $Extended_Pict;
-	case previous == wbZWJ && inRanges(extendedPictographicRanges, text[i]):
+	case previous == wbZWJ && IsExtendedPictographic(text[i]):
 		return false
 	// $WSegSpace $WSegSpace;
 	case previous == wbWSegSpace && class == wbWSegSpace:

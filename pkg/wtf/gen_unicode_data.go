@@ -19,8 +19,9 @@
 //
 // With -untailored the Word_Break classes are those of UAX #29 without
 // the changes of ICU's root word rules, and the program writes only that
-// table, to the file named after the flag. The conformance test of the
-// word-break rules against WordBreakTest.txt uses it.
+// table, to the file named after the flag. It is for a check by hand of
+// the word-break rules against WordBreakTest.txt, whose expectations are
+// those of the untailored classes: no test of the repository reads it.
 //
 // With -greek, which names ICU's source/common/ustrcase.cpp, the program
 // writes only greek_upper_data.go, from the tables of that file:

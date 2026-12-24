@@ -86,6 +86,15 @@ func inRanges(ranges []codePointRange, c rune) bool {
 	return found
 }
 
+// IsExtendedPictographic reports whether c has the property
+// Extended_Pictographic: ICU's u_hasBinaryProperty(c,
+// UCHAR_EXTENDED_PICTOGRAPHIC), which the word break rules and Blink's
+// Character::IsExtendedPictographic ask (platform/text/character.cc:243-245
+// @ feb46ee808abee961e9321277b70b55697d3f8ad).
+func IsExtendedPictographic(c rune) bool {
+	return inRanges(extendedPictographicRanges, c)
+}
+
 // classOf returns the class of c, the zero class if no range holds it.
 func classOf[C any](ranges []classRange[C], c rune) C {
 	i, found := slices.BinarySearchFunc(ranges, c, func(r classRange[C], c rune) int {
