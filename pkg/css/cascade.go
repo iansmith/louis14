@@ -4004,8 +4004,10 @@ func (r *styleResolver) applyStylesToNode(node *html.Node, styles map[*html.Node
 			}
 			// Also propagate CSS custom properties (--*) which inherit by default
 			inheritCustomProperties(syntheticRootStyle, rootChildStyle)
-			// rem resolves against :root's computed font-size below doc.Root.
+			// rem resolves against :root's computed font-size below doc.Root,
+			// and rex / rch / ric / rcap against its font.
 			syntheticRootStyle.remFontSize = rootChildStyle.remFontSize
+			syntheticRootStyle.rootFont = rootChildStyle.rootFont
 			if len(syntheticRootStyle.Properties) > 0 {
 				// The synthetic root is a style like any other: build its font
 				// so its own metrics (and lh size) are set too.
@@ -5007,9 +5009,8 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14's parser keeps it, so,
 // unlike Blink, a declaration it beat in the cascade is lost: the parent's
 // size stays. A font-size louis14 cannot compute yet (such as one with a
-// unit of unportedLengthUnits, a function of unportedMathFunctions or an
-// if()) is the parent's size too, which is louis14's gap, not Blink's
-// behaviour.
+// function of unportedMathFunctions or an if()) is the parent's size too,
+// which is louis14's gap, not Blink's behaviour.
 //
 // It runs again at the font step (applyFontAndLineHeight), where a late
 // font-size or font-family write takes effect, so it keeps the size it
@@ -5046,7 +5047,9 @@ func convertFontSize(s, parent *Style) {
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {
-		s.remFontSize = parent.remFontSize
+		// The root's font goes down with its size: an animation reads
+		// rex / rch / ric / rcap before the font step.
+		s.remFontSize, s.rootFont = parent.remFontSize, parent.rootFont
 	}
 }
 

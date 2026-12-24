@@ -110,6 +110,16 @@ func (s *Style) UpdateLineHeight() {
 func applyFontAndLineHeight(s, parent *Style) {
 	convertFontSize(s, parent)
 	s.UpdateFont(nil)
+	// Record the root element's font, for rex / rch / ric / rcap, now that it
+	// is built. The root's own font-size, converted above, read the initial
+	// style's (Blink has no root_element_style_ for documentElement,
+	// core/css/resolver/element_resolve_context.cc:109-113 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+	// feb46ee808abee961e9321277b70b55697d3f8ad).
+	if parent == nil {
+		own := s.fontMetrics()
+		s.rootFont = &own
+	}
 	absolutizeLineHeight(s, parent)
 	s.UpdateLineHeight()
 }
