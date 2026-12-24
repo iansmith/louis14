@@ -67,8 +67,8 @@ func TestStyleSheetBaseURL_BeforeAndAfterBaseElement(t *testing.T) {
 }
 
 // A <style> taken out and put back makes a new sheet, with the base in force
-// then (HTMLStyleElement::RemovedFrom and InsertedInto, core/html/
-// html_style_element.cc).
+// then (HTMLStyleElement::RemovedFrom, core/html/html_style_element.cc:84-87 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestStyleSheetBaseURL_ReinsertedStyleElement(t *testing.T) {
 	doc, _ := parseWithBase(t, `<style>:root { background-image: url(x.png) }</style>`, "", nil)
 	style := doc.Stylesheets[0].Owner
@@ -118,4 +118,17 @@ func TestStyleSheetBaseURL_Import(t *testing.T) {
 	if want := []string{"dir/s.css", "dir/i.css"}; !slices.Equal(*fetched, want) {
 		t.Errorf("fetched %q, want %q", *fetched, want)
 	}
+}
+
+// A change to a <style>'s children makes a new sheet, with the base in force
+// then, the text being what it was or not (HTMLStyleElement::ChildrenChanged,
+// core/html/html_style_element.cc:89-95 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestStyleSheetBaseURL_SameTextSetAgain(t *testing.T) {
+	doc, _ := parseWithBase(t, `<style>:root { background-image: url(x.png) }</style>`, "", nil)
+	style := doc.Stylesheets[0].Owner
+	doc.Root.AddChild(&html.Node{Type: html.ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}})
+	doc.SetTextContent(style, style.TextFromChildren())
+	doc.UpdateActiveStyleSheets()
+	wantBackgrounds(t, doc, "sub/x.png")
 }

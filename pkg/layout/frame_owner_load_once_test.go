@@ -233,3 +233,28 @@ func TestFrameOwner_BaseChangeKeepsContentDocument(t *testing.T) {
 		t.Errorf("fetched %v and NestedDocument replaced = %v, want one load of child.html", fetched, owner.NestedDocument != nested)
 	}
 }
+
+// A frame's base URL comes from the path of its src: a slash in the query or
+// the fragment is no part of it.
+func TestFrameOwner_BaseURLIgnoresQueryAndFragment(t *testing.T) {
+	for src, want := range map[string]string{
+		"sub/child.html?u=a/b": "sub",
+		"sub/child.html#a/b":   "sub",
+		"child.html?u=a/b":     "",
+	} {
+		doc, err := html.Parse(`<!doctype html><body><iframe id="victim" src="` + src + `"></iframe></body>`)
+		if err != nil {
+			t.Fatalf("parse: %v", err)
+		}
+		e := NewLayoutEngine(400, 400)
+		e.SetDocumentFetcher(func(string) (string, string, error) { return `<!doctype html><p>child</p>`, "", nil })
+		e.Layout(doc)
+		nested := elementByID(doc.Root, "victim").NestedDocument
+		if nested == nil {
+			t.Fatalf("%s: no nested document", src)
+		}
+		if nested.BaseDir != want {
+			t.Errorf("%s: base = %q, want %q", src, nested.BaseDir, want)
+		}
+	}
+}

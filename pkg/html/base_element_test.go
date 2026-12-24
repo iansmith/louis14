@@ -115,3 +115,27 @@ func TestBaseElement_TreeMutation(t *testing.T) {
 	doc.RemoveChildren(body)
 	want("the children removed", "a")
 }
+
+// Removing a shadow host forgets the base URLs its shadow tree's sheets were
+// made with: reinserting it makes them anew.
+func TestBaseElement_ReinsertedShadowStyle(t *testing.T) {
+	doc, err := ParseDocumentWithBaseURL(
+		`<div id="host"><template shadowrootmode="open"><style>p{}</style></template></div>`,
+		"text/html", "", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	style := doc.ShadowRoots()[0].RootNode().Children[0]
+	pinned := func() bool { return style.styleSheetBase != nil }
+	doc.Root.AddChild(&Node{Type: ElementNode, TagName: "base", Attributes: map[string]string{"href": "sub/"}})
+	if !pinned() {
+		t.Fatal("the base change did not keep the shadow sheet's base URL")
+	}
+	host := doc.Root.ElementByID("host")
+	parent := host.Parent
+	parent.RemoveChild(host)
+	parent.AddChild(host)
+	if pinned() {
+		t.Error("the reinserted shadow <style> kept the base URL of the removed sheet")
+	}
+}

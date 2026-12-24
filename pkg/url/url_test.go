@@ -19,6 +19,13 @@ func TestCompleteURL(t *testing.T) {
 		{"empty-base", "foo.svg", "", "foo.svg"},
 		{"dot-base", "foo.svg", ".", "foo.svg"},
 
+		// A reference with a scheme, in any case, is absolute.
+		{"uppercase-scheme", "HTTP://example.com/a.png", "support", "HTTP://example.com/a.png"},
+		{"about", "about:blank", "support", "about:blank"},
+		{"blob", "blob:abc", "support", "blob:abc"},
+		{"colon-after-slash", "a/b:c.png", "support", "support/a/b:c.png"},
+		{"colon-first", ":a.png", "support", "support/:a.png"},
+
 		// Filesystem-relative base + relative ref (today's WPT semantics).
 		{"rel-base-rel-ref", "foo.svg", "support", "support/foo.svg"},
 		{"rel-base-parent-ref", "../foo.svg", "support/sub", "support/foo.svg"},
@@ -183,6 +190,7 @@ func TestResolveBaseDir(t *testing.T) {
 		{"root relative", "/images/", "a", "/images/"},
 		{"root relative file", "/images/p.html", "", "/images/p.html"},
 		{"absolute", "http://x/y/z", "a", "http://x/y/z"},
+		{"uppercase scheme", "HTTP://x/y/", "a", "HTTP://x/y/"},
 		{"relative against absolute", "z/", "http://x/y/", "http://x/y/z/"},
 		{"parent against root relative", "../", "/a/b/", "/a/"},
 	} {
