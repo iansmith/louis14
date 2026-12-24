@@ -3,6 +3,7 @@ package layout
 import (
 	"testing"
 
+	"louis14/pkg/css"
 	"louis14/pkg/html"
 )
 
@@ -14,7 +15,7 @@ import (
 // Chrome 157 (800x600): a `viewBox="0 0 100 100"` root is 800x600 with no
 // scrollbar; `width="1000" height="1000"` scrolls both ways.
 func TestSVGDocumentRootFillsTheView(t *testing.T) {
-	sb := 17.0
+	sb := classicScrollbarWidth(&css.Style{})
 	tests := []struct {
 		name, attrs           string
 		wantWidth, wantHeight float64

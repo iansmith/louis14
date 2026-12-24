@@ -19,8 +19,7 @@ import (
 // scrollbar-color thumb/track mapping per CSS Scrollbars 1.
 //
 // Sample points are chosen to be valid regardless of the exact classic
-// scrollbar width (the gutter spans x∈[33,50] at the engine's 17px
-// reservation; x=44 sits inside it).
+// scrollbar width (x=44 sits inside the gutter).
 func TestScrollbar_CustomColorTrackAndThumb(t *testing.T) {
 	const htmlContent = `<!DOCTYPE html><html><head><style>` +
 		`body{margin:0;padding:0}` +

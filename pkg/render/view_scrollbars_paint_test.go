@@ -26,7 +26,10 @@ var (
 // (193,193,193) at the right.
 //
 // The widget is louis14's own (track 200, thumb 160, half the track long),
-// the one a box's scrollbars use; the page is 200x100 with 17px scrollbars.
+// the one a box's scrollbars use; the page is 200x100 with 15px scrollbars
+// (NativeThemeBase::GetVerticalScrollbarButtonSize,
+// ui/native_theme/native_theme_base.cc:269-271 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
 // The vertical bar spans the view's height and owns the corner.
 func TestViewportScrollbars_Painted(t *testing.T) {
 	red, lime := color.RGBA{255, 0, 0, 255}, color.RGBA{0, 255, 0, 255}
@@ -35,14 +38,14 @@ func TestViewportScrollbars_Painted(t *testing.T) {
 			`<div style="height:40px;background:lime"></div></body></html>`, 200, 100)
 		assertPixel(t, img, 100, 20, lime, "the content")
 		assertPixel(t, img, 100, 60, red, "the canvas")
-		assertPixel(t, img, 182, 60, red, "the canvas ends at the vertical scrollbar")
-		assertPixel(t, img, 183, 20, scrollbarThumb, "the vertical scrollbar's thumb, at the top")
-		assertPixel(t, img, 199, 20, scrollbarThumb, "the vertical scrollbar is 17px wide")
+		assertPixel(t, img, 184, 60, red, "the canvas ends at the vertical scrollbar")
+		assertPixel(t, img, 185, 20, scrollbarThumb, "the vertical scrollbar's thumb, at the top")
+		assertPixel(t, img, 199, 20, scrollbarThumb, "the vertical scrollbar is 15px wide")
 		assertPixel(t, img, 190, 70, scrollbarTrack, "the vertical scrollbar's track")
 		assertPixel(t, img, 190, 95, scrollbarTrack, "the vertical scrollbar owns the corner")
-		assertPixel(t, img, 100, 82, red, "the canvas ends at the horizontal scrollbar")
-		assertPixel(t, img, 40, 83, scrollbarThumb, "the horizontal scrollbar's thumb, at the left")
-		assertPixel(t, img, 40, 99, scrollbarThumb, "the horizontal scrollbar is 17px tall")
+		assertPixel(t, img, 100, 84, red, "the canvas ends at the horizontal scrollbar")
+		assertPixel(t, img, 40, 85, scrollbarThumb, "the horizontal scrollbar's thumb, at the left")
+		assertPixel(t, img, 40, 99, scrollbarThumb, "the horizontal scrollbar is 15px tall")
 		assertPixel(t, img, 150, 90, scrollbarTrack, "the horizontal scrollbar's track")
 	})
 	t.Run("overflow-y scroll", func(t *testing.T) {
@@ -102,7 +105,7 @@ func TestViewportScrollbars_ScrollbarColor(t *testing.T) {
 // strip is the same track and thumb as the reference's.
 func TestViewportScrollbars_NotInTheRootsEffects(t *testing.T) {
 	img := render.RenderPage(t, `<!doctype html><html style="margin:0;overflow:scroll;filter:invert(1);background:#000"><body style="margin:0">`+
-		`<div style="height:83px"></div></body></html>`, 200, 100)
+		`<div style="height:85px"></div></body></html>`, 200, 100)
 	assertPixel(t, img, 100, 40, white, "the inverted canvas")
 	assertPixel(t, img, 190, 20, scrollbarThumb, "the vertical scrollbar's thumb")
 	assertPixel(t, img, 190, 70, scrollbarTrack, "the vertical scrollbar's track")
