@@ -10,18 +10,20 @@ import (
 )
 
 // transitionCostCases are the style sheets of documents whose root element #t
-// gets the class "on". A transition that this starts lasts 100s.
+// gets the class "on". A transition that this starts lasts 100s. animated is
+// how many elements have a running transition then.
 var transitionCostCases = []struct {
 	name, sheet string
+	animated    int
 }{
-	{"nothing declared", `#t { font-size: 10px; } #t.on { font-size: 20px; }`},
-	{"all on every element, idle", `* { transition: all 1s; } #t { font-size: 10px; }`},
-	{"font-size on the root", `#t { font-size: 10px; transition: font-size 100s linear; } #t.on { font-size: 20px; }`},
-	{"color on the root", `#t { color: rgb(0, 0, 0); transition: color 100s linear; } #t.on { color: rgb(200, 0, 0); }`},
+	{"nothing declared", `#t { font-size: 10px; } #t.on { font-size: 20px; }`, 0},
+	{"all on every element, idle", `* { transition: all 1s; } #t { font-size: 10px; }`, 0},
+	{"font-size on the root", `#t { font-size: 10px; transition: font-size 100s linear; } #t.on { font-size: 20px; }`, 1},
+	{"color on the root", `#t { color: rgb(0, 0, 0); transition: color 100s linear; } #t.on { color: rgb(200, 0, 0); }`, 1},
 	{"five inherited properties on the root",
 		`#t { color: rgb(0, 0, 0); font-size: 10px; text-indent: 1px; letter-spacing: 1px; word-spacing: 1px; transition: all 100s linear; }
-		#t.on { color: rgb(200, 0, 0); font-size: 20px; text-indent: 9px; letter-spacing: 9px; word-spacing: 9px; }`},
-	{"custom property on the root", `#t { --x: 10px; transition: --x 100s linear; } #t.on { --x: 20px; }`},
+		#t.on { color: rgb(200, 0, 0); font-size: 20px; text-indent: 9px; letter-spacing: 9px; word-spacing: 9px; }`, 1},
+	{"custom property on the root", `#t { --x: 10px; transition: --x 100s linear; } #t.on { --x: 20px; }`, 1},
 }
 
 // transitionCostGroup is nine elements, four deep.
@@ -53,8 +55,12 @@ func TestTransitionCost_ElementsStyledOnce(t *testing.T) {
 					elements++
 				}
 			}
-			if got := styles[f.target].resolver.stats.elementsStyled; got != elements {
-				t.Errorf("%d elements styled, want %d", got, elements)
+			stats := styles[f.target].resolver.stats
+			if stats.elementsStyled != elements {
+				t.Errorf("%d elements styled, want %d", stats.elementsStyled, elements)
+			}
+			if stats.stylesAnimated != tc.animated {
+				t.Errorf("%d styles animated, want %d", stats.stylesAnimated, tc.animated)
 			}
 		})
 	}

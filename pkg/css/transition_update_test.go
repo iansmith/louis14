@@ -82,9 +82,7 @@ func newTransitionFixture(t *testing.T, body string) *transitionFixture {
 // recalc runs a document style recalc with its transitions and returns the
 // styles.
 func (f *transitionFixture) recalc() map[*html.Node]*Style {
-	styles := ApplyStylesToDocumentWithFontSelector(f.doc, 800, 600, f.fonts)
-	UpdateTransitions(f.doc, styles)
-	return styles
+	return ApplyStylesAndTransitionsToDocument(f.doc, 800, 600, f.fonts)
 }
 
 // recalcBefore runs the style recalc of n's ::before with its transitions, as
@@ -98,12 +96,7 @@ func (f *transitionFixture) recalcBefore(n *html.Node) *Style {
 		n.ClearPseudoElement("before")
 		return style
 	}
-	afterChangeStyle := style
-	if parentAfterChangeStyle := parent.AfterChangeStyle(); parentAfterChangeStyle != nil {
-		afterChangeStyle = ComputePseudoElementStyle(n, "before", sheets, 800, 600, parentAfterChangeStyle)
-	}
-	UpdatePseudoElementTransitions(f.doc, n, "before", style, afterChangeStyle, parent)
-	return style
+	return ApplyPseudoElementTransitions(n, "before", style, parent)
 }
 
 // frames runs n animation frames as the script engine does: the current frame

@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -16,28 +17,23 @@ import (
 // (html.CSSTransition) whose effect is a TransitionEffect. Each style recalc
 // compares an element's old style with its new one and starts, keeps, cancels
 // or finishes the element's transitions (calculateTransitionUpdate, a port of
-// CSSAnimations::CalculateTransitionUpdate), then writes each running
-// transition's value at its current time over the new style.
+// CSSAnimations::CalculateTransitionUpdate); each running transition's value
+// at its current time is in the new style.
 //
-// Where the port sits. Blink runs CalculateTransitionUpdate inside the
-// element's style resolution, so a child's cascade inherits the transitioned
-// value. louis14's computed values are final only once the document cascade
-// has run (inheritance, fonts and computed lengths follow the animation
-// step), so the update is a pass over the finished styles, UpdateTransitions,
-// in two walks: the first calculates every element's update against styles no
-// transition has touched (the after-change styles, which Blink builds for an
-// element with an animating ancestor in
-// CSSAnimations::EnsureAfterChangeStyleIfNecessary,
-// core/animation/css/css_animations.cc:3235-3290); the second applies the
-// values, carrying each one down to the descendants that inherit it.
+// Where the port sits. As in Blink, the update is part of the element's style
+// resolution: styleResolver.resolveStyle resolves the element's base style,
+// calculates and applies the update, and then applies the element's
+// declarations again with the transitions' values above all others, before
+// its font is built (StyleResolver::ResolveStyle and ApplyAnimatedStyle,
+// core/css/resolver/style_resolver.cc:1367-1494 and :2565-2671). A var()
+// reads a transitioned custom property, and a font-relative length, a child
+// and a pseudo-element see the transitioned value, like any other. An
+// after-change style must not inherit the value an ancestor's transition or
+// animation has reached; it is resolved separately when it would
+// (transitionUpdateState.calculateAfterChangeStyle).
 //
-// A var() can read a custom property from any declaration of the element and
-// its descendants, so the value of a custom property's transition is not
-// written over the style: the element's style is resolved again with the
-// value in its cascade, and then its descendants' are, from the parent's down
-// (transitionedStyle). Blink too cascades an element's declarations again
-// with the interpolations added (StyleResolver::ApplyAnimatedStyle,
-// core/css/resolver/style_resolver.cc:2565-2671).
+// A pseudo-element's transitions are updated when the layout tree is built,
+// where its style is computed (ApplyPseudoElementTransitions).
 //
 // Differences from Blink, all recorded in the PR that introduced this file:
 //
@@ -65,13 +61,14 @@ import (
 //   - The base computed style is the style before transitions, which has the
 //     element's CSS animations applied. Blink's has neither; the properties
 //     the animations set never transition, so only the values read for them
-//     differ.
+//     differ. A separately resolved after-change style has neither, as in
+//     Blink.
 //   - A transition that finished leaves the element's transitions and no
 //     longer applies, as in Blink, but script that seeks it back does not
 //     bring its value back: only the element's transitions are sampled, not
 //     an effect stack.
-//   - Only the top-level document runs transitions: a nested document's
-//     styles are computed without this pass.
+//   - Only the top-level document runs transitions
+//     (ApplyStylesAndTransitionsToDocument), not a nested one.
 
 // resolvedTransition is one entry of a style's transition list: a property
 // name (a longhand, `all` or `none`) with its timing. Mirrors one index of
@@ -503,18 +500,20 @@ func sortedKeys[V any](m map[string]V) []string {
 type transitionUpdateState struct {
 	update           *transitionUpdate
 	animatingElement *html.Node
+	// resolver is the one of the style recalc that the update is part of.
+	resolver *styleResolver
 	// oldStyle is the element's computed style before this recalc.
 	oldStyle *Style
 	// baseStyle is the element's new style with none of its own transitions
 	// applied.
 	baseStyle *Style
-	// afterChangeStyle is the element's after-change style: baseStyle
-	// itself for an element, whose update is calculated before any
-	// transition value is written (see the file comment), and for a
-	// pseudo-element the style computed from its originating element's
-	// after-change style (CSSAnimations::CalculateAfterChangeStyle,
-	// core/animation/css/css_animations.cc:3292-3309).
-	afterChangeStyle *Style
+	// hasAnimatingAncestor is whether an element that animatingElement
+	// inherits from has animations or transitions
+	// (StyleRecalcContext::has_animating_ancestor).
+	hasAnimatingAncestor bool
+	// ensuredAfterChangeStyle is the after-change style once it had to be
+	// resolved separately (Blink's after_change_style), nil until then.
+	ensuredAfterChangeStyle *Style
 	// activeTransitions is the element's CSSAnimations::transitions_.
 	activeTransitions map[string]*html.RunningTransition
 	// listedProperties collects the properties transition-property lists,
@@ -525,22 +524,25 @@ type transitionUpdateState struct {
 	transitionData []resolvedTransition
 }
 
-// calculateTransitionUpdate decides which transitions of animatingElement
-// start, are cancelled and are finished by the change from oldStyle to style,
-// the element's new style before any of its transitions is applied;
-// afterChangeStyle is its after-change style (transitionUpdateState). Mirrors
+// calculateTransitionUpdate decides which transitions of an element start, are
+// cancelled and are finished by the change from its stored style to style, its
+// new one before any of its transitions is applied. Mirrors
 // CSSAnimations::CalculateTransitionUpdate
 // (core/animation/css/css_animations.cc:2954-3064). louis14 has no
 // animation-only style recalc, so animation_style_recalc is always false; an
 // element styled for the first time, or not displayed by its previous recalc,
 // has no old style and starts nothing.
-func calculateTransitionUpdate(animatingElement *html.Node, style, afterChangeStyle, oldStyle *Style) *transitionUpdate {
+func (r *styleResolver) calculateTransitionUpdate(animatingElement *html.Node, style *Style) *transitionUpdate {
 	update := &transitionUpdate{}
+	oldStyle, _ := animatingElement.ComputedStyle.(*Style)
 	var activeTransitions map[string]*html.RunningTransition
 	if animatingElement.ElementAnimations != nil {
 		activeTransitions = animatingElement.ElementAnimations.Transitions
 	}
 	transitionData := resolveTransitions(style)
+	if transitionData == nil && len(activeTransitions) == 0 {
+		return update
+	}
 
 	listedProperties := map[string]bool{}
 	anyTransitionHadTransitionAll := false
@@ -549,12 +551,15 @@ func calculateTransitionUpdate(animatingElement *html.Node, style, afterChangeSt
 		state := &transitionUpdateState{
 			update:            update,
 			animatingElement:  animatingElement,
+			resolver:          r,
 			oldStyle:          oldStyle,
 			baseStyle:         style,
-			afterChangeStyle:  afterChangeStyle,
 			activeTransitions: activeTransitions,
 			listedProperties:  listedProperties,
 			transitionData:    transitionData,
+		}
+		for n := inheritanceParent(animatingElement); n != nil && !state.hasAnimatingAncestor; n = inheritanceParent(n) {
+			state.hasAnimatingAncestor = hasRunningAnimations(styledElement(n))
 		}
 		if transitionData != nil {
 			for transitionIndex, transition := range transitionData {
@@ -594,8 +599,8 @@ func calculateTransitionUpdateForProperty(state *transitionUpdateState, property
 	case "none":
 		return
 	case "all":
-		seen := make(map[string]bool, len(state.afterChangeStyle.Properties))
-		for prop := range state.afterChangeStyle.Properties {
+		seen := make(map[string]bool, len(state.baseStyle.Properties))
+		for prop := range state.baseStyle.Properties {
 			seen[prop] = true
 		}
 		for prop := range state.oldStyle.baseComputedStyleOrThis().Properties {
@@ -651,7 +656,8 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		return
 	}
 
-	afterChangeValue := transitionValue(state.afterChangeStyle, property)
+	afterChangeStyle := state.calculateAfterChangeStyle(property)
+	afterChangeValue := transitionValue(afterChangeStyle, property)
 
 	runningTransition := state.activeTransitions[property]
 	if runningTransition != nil {
@@ -680,7 +686,7 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 
 	// If no smooth interpolation exists between the old and new values, then
 	// don't start a transition.
-	if !transitionValuesInterpolable(property, beforeChangeValue, afterChangeValue, state.afterChangeStyle) {
+	if !transitionValuesInterpolable(property, beforeChangeValue, afterChangeValue, afterChangeStyle) {
 		state.update.unstartTransition(property)
 		return
 	}
@@ -721,6 +727,151 @@ func calculateTransitionUpdateForPropertyHandle(state *transitionUpdateState, pr
 		reversingShorteningFactor:   reversingShorteningFactor,
 		timing:                      timing,
 	})
+}
+
+// calculateAfterChangeStyle returns the after-change style to read property
+// from: baseStyle, unless the value it has for property is one that an
+// animation or a transition of an ancestor gave. Mirrors
+// CSSAnimations::CalculateAfterChangeStyle
+// (core/animation/css/css_animations.cc:3293-3309).
+func (state *transitionUpdateState) calculateAfterChangeStyle(property string) *Style {
+	if !state.hasAnimatingAncestor {
+		return state.baseStyle
+	}
+	if state.ensuredAfterChangeStyle == nil {
+		state.ensuredAfterChangeStyle = state.ensureAfterChangeStyleIfNecessary(property)
+	}
+	if state.ensuredAfterChangeStyle != nil {
+		return state.ensuredAfterChangeStyle
+	}
+	return state.baseStyle
+}
+
+// ensureAfterChangeStyleIfNecessary returns the element's after-change style,
+// resolved separately, when an ancestor's animation or transition gives
+// property the value that reached baseStyle, and nil otherwise. Mirrors
+// CSSAnimations::EnsureAfterChangeStyleIfNecessary
+// (core/animation/css/css_animations.cc:3235-3290).
+func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property string) *Style {
+	inherited := inheritableProperties[property] || isCustomProperty(property)
+	if !inherited && len(state.baseStyle.explicitInheritance) == 0 {
+		// The property value cannot possibly have been inherited.
+		return nil
+	}
+	// The outermost ancestor with animations.
+	var root *html.Node
+	needsAfterChangeStyle := false
+	value := transitionValue(state.baseStyle, property)
+	for ancestor := inheritanceParent(state.animatingElement); ancestor != nil; ancestor = inheritanceParent(ancestor) {
+		ancestorStyle := state.resolver.styles[ancestor]
+		if ancestorStyle == nil {
+			break
+		}
+		if !needsAfterChangeStyle && transitionValue(ancestorStyle, property) != value {
+			// The property was overridden in the child, no need to look
+			// further.
+			break
+		}
+		if element := styledElement(ancestor); hasRunningAnimations(element) {
+			root = ancestor
+			if hasActiveInterpolation(element, state.resolver.styles[element], property) {
+				needsAfterChangeStyle = true
+			}
+		}
+		if !needsAfterChangeStyle && !inherited && len(ancestorStyle.explicitInheritance) == 0 {
+			// The property value cannot possibly have been inherited as an
+			// animated value.
+			break
+		}
+	}
+	if !needsAfterChangeStyle {
+		return nil
+	}
+	return state.ensureAfterChangeStyle(root)
+}
+
+// ensureAfterChangeStyle resolves the element's style with no animation or
+// transition on it or on its ancestors up to root, the outermost one that has
+// any. Mirrors CSSAnimations::EnsureAfterChangeStyle and
+// CollectAncestorsToEnsure
+// (core/animation/css/css_animations.cc:3174-3233).
+func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Style {
+	r := state.resolver
+	var ancestors []*html.Node
+	for n := inheritanceParent(state.animatingElement); ; n = inheritanceParent(n) {
+		ancestors = append(ancestors, n)
+		if n == root {
+			break
+		}
+	}
+	// styles is what the ancestors inherit from: the finished styles above
+	// root, the after-change ones from there down.
+	styles := make(map[*html.Node]*Style)
+	for n := inheritanceParent(root); n != nil; n = inheritanceParent(n) {
+		if style := r.styles[n]; style != nil {
+			styles[n] = style
+		}
+	}
+	for _, n := range slices.Backward(ancestors) {
+		element := styledElement(n)
+		finished := r.styles[element]
+		afterChangeStyle := r.resolveBaseStyle(element, finished.scopeFrame, styles)
+		// Root font units read the root element's finished style, not its
+		// after-change one (ElementResolveContext's root_element_style_,
+		// core/css/resolver/element_resolve_context.cc:111-115).
+		afterChangeStyle.remFontSize, afterChangeStyle.rootFont = finished.remFontSize, finished.rootFont
+		if element != n {
+			afterChangeStyle = r.syntheticRootStyle(afterChangeStyle)
+		}
+		if afterChangeStyle != nil {
+			styles[n] = afterChangeStyle
+		}
+	}
+	if state.animatingElement.IsPseudoElement() {
+		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent])
+	}
+	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, styles)
+}
+
+// pseudoElementStyle computes the style of the pseudo-element node pseudo as
+// base, its style without transitions, was, but with the values of transitions
+// and against parentStyle, a style of its originating element.
+func (r *styleResolver) pseudoElementStyle(pseudo *html.Node, base *Style, transitions map[string]string, parentStyle *Style) *Style {
+	return computePseudoElementStyle(pseudo.Parent, strings.TrimPrefix(pseudo.TagName, "::"), r.stylesheets,
+		base.ViewportWidth, base.ViewportHeight, transitions, nil, parentStyle)
+}
+
+// styledElement returns the element whose style resolution gave n its style: n
+// itself, or the root element for the document node of a fragment parse
+// (syntheticRootStyle). No Blink analog, as there.
+func styledElement(n *html.Node) *html.Node {
+	if n.TagName == "document" && n.Parent == nil {
+		return firstElementChild(n)
+	}
+	return n
+}
+
+// hasRunningAnimations reports whether element has CSS animations or
+// transitions.
+func hasRunningAnimations(element *html.Node) bool {
+	animations := element.ElementAnimations
+	return animations != nil && len(animations.CSSAnimations)+len(animations.Transitions) > 0
+}
+
+// hasActiveInterpolation reports whether an animation or a transition of
+// element, whose style is style, gives property its value now
+// (CSSAnimationUpdate::HasActiveInterpolationsForProperty,
+// core/animation/css/css_animation_update.h:332-336).
+func hasActiveInterpolation(element *html.Node, style *Style, property string) bool {
+	if style.activeInterpolationsForAnimations[property] {
+		return true
+	}
+	effect, ok := runningTransitionEffect(element.ElementAnimations.Transitions[property])
+	if !ok {
+		return false
+	}
+	_, ok = effect.progress()
+	return ok
 }
 
 // calculateBeforeChangeValue returns property's value in the element's
@@ -820,76 +971,75 @@ func maybeApplyPendingTransitionUpdate(animatingElement *html.Node, update *tran
 	}
 }
 
-// updateElementTransitions runs one element's transition update for a style
-// recalc: calculate it from the element's stored old style, then apply it.
-// style is the element's new style and afterChangeStyle its after-change
-// style (transitionUpdateState). Blink does the two in StyleResolver
-// (CalculateTransitionUpdate) and Element::RecalcOwnStyle
-// (MaybeApplyPendingUpdate); nothing in between reads the transitions.
-func updateElementTransitions(animatingElement *html.Node, style, afterChangeStyle *Style, document *html.Document) {
-	oldStyle, _ := animatingElement.ComputedStyle.(*Style)
-	update := calculateTransitionUpdate(animatingElement, style, afterChangeStyle, oldStyle)
-	maybeApplyPendingTransitionUpdate(animatingElement, update, document)
-}
-
-// applyTransitionInterpolations writes the value of each of
-// animatingElement's running transitions, at its current time, over style,
-// and returns the properties it changed with the values they had (nil for
-// none). The style keeps a copy of itself from before, its base computed
-// style, for the next recalc's before-change style. Mirrors
-// CSSAnimations::CalculateTransitionActiveInterpolations
-// (core/animation/css/css_animations.cc:3436-3473) and the application of those
-// interpolations in StyleCascade::ApplyInterpolations, which sit above every
-// other declaration (CSS Cascade 5 §6.1: transitions override everything).
-//
-// A custom property's value is not written here: style has been resolved with
-// it in its cascade (resolveWithTransitions).
-//
-// parentStyle is the style the element's font computes against: for a
-// pseudo-element the one it inherits from, else fontParentStyle's, nil for the
-// root element, as Blink's documentElement has no parent element
-// (core/css/resolver/element_resolve_context.cc:106-113 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
-// feb46ee808abee961e9321277b70b55697d3f8ad). The returned properties include
-// the lengths recomputed for a transitioned font.
-func applyTransitionInterpolations(animatingElement *html.Node, style, parentStyle *Style) map[string]string {
-	elementAnimations := animatingElement.ElementAnimations
-	if elementAnimations == nil || len(elementAnimations.Transitions) == 0 {
+// updateTransitions runs the transition update of animatingElement's style
+// recalc and returns the values its running transitions have then, by
+// property, nil for none. style is its new style with none of its
+// transitions applied. Blink applies the update in Element::RecalcOwnStyle
+// (MaybeApplyPendingUpdate), after the style resolution that calculated it
+// and took the values from it
+// (CSSAnimations::CalculateTransitionActiveInterpolations,
+// core/animation/css/css_animations.cc:3436-3473); here it is applied first,
+// and the values are read from the running transitions.
+func (r *styleResolver) updateTransitions(animatingElement *html.Node, style *Style) map[string]string {
+	update := r.calculateTransitionUpdate(animatingElement, style)
+	maybeApplyPendingTransitionUpdate(animatingElement, update, r.timeline.GetDocument())
+	if animatingElement.ElementAnimations == nil {
 		return nil
 	}
-	var changed map[string]string
-	for _, property := range elementAnimations.TransitionProperties() {
+	var values map[string]string
+	for property, running := range animatingElement.ElementAnimations.Transitions {
+		if value, ok := activeTransitionValue(running, property, style); ok {
+			if values == nil {
+				values = make(map[string]string)
+			}
+			values[property] = value
+		}
+	}
+	return values
+}
+
+// applyTransitionValues gives s the values its element's running transitions
+// have now, over every other declaration, !important ones included (CSS
+// Cascade 5 §6.1). The custom properties among them are in the cascade
+// already (styleCascade.resolveCustomProperty).
+func (s *Style) applyTransitionValues(values map[string]string) {
+	for _, property := range sortedKeys(values) {
 		if isCustomProperty(property) {
 			continue
 		}
-		value, ok := activeTransitionValue(elementAnimations.Transitions[property], property, style)
-		if !ok {
-			continue
+		value := values[property]
+		if property == "font-size" {
+			cssFontSizeInterpolationType{}.applyStandardPropertyValue(s, value)
+		} else {
+			s.Properties[property] = value
 		}
-		previous := style.Properties[property]
-		if value == strings.TrimSpace(previous) {
-			continue
-		}
-		if changed == nil {
-			changed = make(map[string]string)
-			if style.baseComputedStyle == nil {
-				style.baseComputedStyle = style.Clone()
-			}
-			if style.afterChangeStyle == nil {
-				// No ancestor's transition reached this style either.
-				style.afterChangeStyle = style.baseComputedStyle
-			}
-		}
-		changed[property] = previous
-		style.Properties[property] = value
+		s.setCascadePosition(property, cascadeRankTransition)
 	}
-	if changed != nil {
-		// Done once for the element: the step is idempotent and the selector
-		// caches fonts. A line-height already computed to px from the
-		// after-change font stays as computed (LOU-418).
-		maps.Copy(changed, rebuildTransitionedStyle(animatingElement, style, parentStyle))
+}
+
+// keepBaseComputedStyle makes s, the style of an element with the values of
+// its transitions, keep base, its style without them: the next recalc's
+// before-change style starts from base, and what the element declares is what
+// base says, as a transition declares nothing.
+func (s *Style) keepBaseComputedStyle(base *Style) {
+	s.baseComputedStyle = base
+	s.CascadedProps, s.explicitInheritance = base.CascadedProps, base.explicitInheritance
+}
+
+// clearUndisplayedStyle ends what an element keeps between recalcs that is not
+// displayed after this one. Its transitions end
+// unless an animation of its own set the display: none, which must not cancel
+// anything: Element::RecalcOwnStyle cancels only when the base style is
+// display: none (core/dom/element.cc:5614-5626; recordDisplayedStyle has done
+// that), and an element under an undisplayed ancestor is detached
+// (Element::DetachLayoutTree, :4757-4761). The CSS animations of both cases
+// were decided by calculateAnimationUpdate.
+func clearUndisplayedStyle(node *html.Node) {
+	if !parentHasDisplayedStyle(node) && node.ElementAnimations != nil {
+		node.ElementAnimations.CancelTransitions()
 	}
-	return changed
+	node.ClearPseudoElements()
+	node.ComputedStyle = nil
 }
 
 // activeTransitionValue returns the value running, a transition of property,
@@ -906,139 +1056,6 @@ func activeTransitionValue(running *html.RunningTransition, property string, sty
 	return effect.sample(style)
 }
 
-// customPropertyTransitions returns the values that animatingElement's running
-// transitions of custom properties have now, nil for none. style is the
-// element's.
-func customPropertyTransitions(animatingElement *html.Node, style *Style) map[string]string {
-	if animatingElement.ElementAnimations == nil {
-		return nil
-	}
-	var values map[string]string
-	for property, running := range animatingElement.ElementAnimations.Transitions {
-		if !isCustomProperty(property) {
-			continue
-		}
-		if value, ok := activeTransitionValue(running, property, style); ok {
-			if values == nil {
-				values = make(map[string]string)
-			}
-			values[property] = value
-		}
-	}
-	return values
-}
-
-// resolveWithTransitions returns the style that resolve gives animatingElement
-// when its cascade has the values of the element's running transitions of
-// custom properties. style is the element's without them, the new one's base
-// computed style, and is returned when there are none.
-func resolveWithTransitions(animatingElement *html.Node, style *Style, resolve func(transitions map[string]string) *Style) *Style {
-	transitions := customPropertyTransitions(animatingElement, style)
-	if transitions == nil {
-		return style
-	}
-	transitioned := resolve(transitions)
-	transitioned.baseComputedStyle = style
-	return transitioned
-}
-
-// transitionedStyle returns the style of n with the running transitions of
-// custom properties in its cascade, or style, n's, when there are none that
-// can change it. The style is resolved again when the parent's was
-// (parentResolvedAgain), for what n inherits, and when n is displayed and has
-// such a transition of its own.
-func transitionedStyle(n *html.Node, style *Style, styles map[*html.Node]*Style, parentResolvedAgain, displayed bool) *Style {
-	if style.resolver == nil {
-		return style
-	}
-	resolve := func(transitions map[string]string) *Style {
-		resolved := style.resolver.resolveStyle(n, styles, style.scopeFrame, transitions)
-		resolved.BaseDir = style.BaseDir
-		if style.UAShadowHostData != nil {
-			AdjustHostStyle(n, resolved)
-		}
-		return resolved
-	}
-	transitioned := style
-	if parentResolvedAgain {
-		transitioned = resolve(nil)
-	}
-	if displayed {
-		transitioned = resolveWithTransitions(n, transitioned, resolve)
-	}
-	if transitioned != style {
-		transitioned.afterChangeStyle = style.afterChangeStyle
-		if transitioned.afterChangeStyle == nil {
-			transitioned.afterChangeStyle = style
-		}
-	}
-	return transitioned
-}
-
-// rebuildTransitionedStyle re-builds what the cascade computed from the
-// properties of node's style: louis14 writes transition values after the
-// cascade, so a transitioned font or transform needs it. It returns the
-// lengths recomputeLengths changed.
-func rebuildTransitionedStyle(node *html.Node, style, parentStyle *Style) map[string]string {
-	applyFontAndLineHeight(style, parentStyle)
-	style.applyTransformConversions()
-	return recomputeLengths(node, style)
-}
-
-// recomputeLengths computes again, against style's font as it now stands, the
-// lengths that absolutizeComputedLengths computed from node's own values, and
-// returns the properties it changed with the values they had (nil for none).
-// A property that node's transitions set keeps that value. An animation's
-// value is node's own here, as the cascade applies it before computing the
-// lengths, so it is computed again with the rest.
-//
-// Blink needs no such step: a transition of a font property is applied with
-// the other high priority properties, before the font is built, so every
-// length applied after it computes against it (StyleCascade::Apply and
-// LookupAndApplyValue, core/css/resolver/style_cascade.cc:297-323 and :959-969
-// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :294-320 and :993-1003 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func recomputeLengths(node *html.Node, style *Style) map[string]string {
-	if len(style.declaredLengths) == 0 {
-		return nil
-	}
-	var changed map[string]string
-	for _, p := range computedLengthProperties {
-		length, ok := style.declaredLengths[p.property]
-		previous := style.Properties[p.property]
-		// A value written since absolutizeComputedLengths is not computed
-		// from the declared one.
-		if !ok || previous != length.computed || hasTransitionValue(node, p.property) {
-			continue
-		}
-		computed, _ := computeLengthComponents(style, length.declared, p.round)
-		if computed == previous {
-			continue
-		}
-		if changed == nil {
-			changed = make(map[string]string)
-		}
-		changed[p.property] = previous
-		style.Properties[p.property] = computed
-		style.keepDeclaredLength(p.property, declaredLength{length.declared, computed})
-	}
-	return changed
-}
-
-// hasTransitionValue reports whether a running transition of node gives
-// property a value at its current time.
-func hasTransitionValue(node *html.Node, property string) bool {
-	if node.ElementAnimations == nil {
-		return false
-	}
-	effect, ok := runningTransitionEffect(node.ElementAnimations.Transitions[property])
-	if !ok {
-		return false
-	}
-	_, ok = effect.progress()
-	return ok
-}
-
 // runningTransitionEffect returns the effect of running, and false when there
 // is no running transition.
 func runningTransitionEffect(running *html.RunningTransition) (*TransitionEffect, bool) {
@@ -1049,123 +1066,26 @@ func runningTransitionEffect(running *html.RunningTransition) (*TransitionEffect
 	return effect, ok
 }
 
-// UpdateTransitions runs the CSS transitions of a document style recalc over
-// styles, the styles the cascade just computed for doc: every displayed
-// element's transitions are updated from its previous computed style, the
-// running transitions' current values are written over the new styles, and
-// each element's style is stored as the old style of the next recalc. It
-// reports whether it changed any style. See the file comment for why this is
-// a pass after the cascade, in two walks.
-func UpdateTransitions(doc *html.Document, styles map[*html.Node]*Style) bool {
-	if doc == nil || doc.Root == nil {
-		return false
-	}
-	// First walk: each element's update, against styles no transition has
-	// touched yet.
-	forEachStyledElement(doc.Root, styles, true, func(n *html.Node, style *Style, displayed, parentDisplayed bool) {
-		if !displayed {
-			// An element that stores no style. Its transitions end unless
-			// an animation of its own set the display: none, which must not
-			// cancel anything: Element::RecalcOwnStyle cancels only when
-			// the base style is display: none (core/dom/element.cc:5614-5626;
-			// recordDisplayedStyle has done that during the cascade), and
-			// an element under an undisplayed ancestor is detached
-			// (Element::DetachLayoutTree, :4757-4761). The CSS animations
-			// of both cases were decided by calculateAnimationUpdate.
-			animationSetDisplayNone := parentDisplayed && style.activeInterpolationsForAnimations["display"]
-			if !animationSetDisplayNone && n.ElementAnimations != nil {
-				n.ElementAnimations.CancelTransitions()
-			}
-			n.ClearPseudoElements()
-			return
-		}
-		updateElementTransitions(n, style, style, doc)
-	})
-	// Second walk, top-down: the transitions' values, inherited downwards,
-	// and the stored style. resolvedAgain is the elements that
-	// transitionedStyle gave another style.
-	changedAny := false
-	var resolvedAgain map[*html.Node]bool
-	forEachStyledElement(doc.Root, styles, true, func(n *html.Node, style *Style, displayed, _ bool) {
-		parentResolvedAgain := resolvedAgain != nil && resolvedAgain[styleParent(n)]
-		if transitioned := transitionedStyle(n, style, styles, parentResolvedAgain, displayed); transitioned != style {
-			style = transitioned
-			styles[n] = style
-			if resolvedAgain == nil {
-				resolvedAgain = make(map[*html.Node]bool)
-			}
-			resolvedAgain[n] = true
-			changedAny = true
-		}
-		if !displayed {
-			n.ComputedStyle = nil
-			return
-		}
-		if changed := applyTransitionInterpolations(n, style, fontParentStyle(n, styles)); changed != nil {
-			changedAny = true
-			if !resolvedAgain[n] { // or the descendants' styles are resolved from this one
-				propagateTransitionedValues(n, style, changed, styles)
-			}
-		}
-		n.ComputedStyle = style
-	})
-	return changedAny
-}
-
-// forEachStyledElement calls visit for n and its flat tree descendants that
-// have a style, parents first. displayed is false for an element whose display is
-// none or that has such an ancestor: Blink keeps no computed style for it
-// (Element::ShouldStoreComputedStyle). parentDisplayed is displayed as of the
-// element's parent.
-func forEachStyledElement(n *html.Node, styles map[*html.Node]*Style, displayed bool, visit func(n *html.Node, style *Style, displayed, parentDisplayed bool)) {
-	if n == nil {
-		return
-	}
-	if style := styles[n]; style != nil && n.Type == html.ElementNode && n.TagName != "document" {
-		parentDisplayed := displayed
-		displayed = displayed && style.GetDisplay() != DisplayNone
-		visit(n, style, displayed, parentDisplayed)
-	}
-	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
-		forEachStyledElement(c, styles, displayed, visit)
-	}
-}
-
-// UpdatePseudoElementTransitions runs the CSS transitions of originating's
+// ApplyPseudoElementTransitions runs the CSS transitions of originating's
 // pseudo-element pseudoID ("before", "after") for a style recalc that
-// computed style for it, a generated box's style; parentStyle is the
-// originating element's style. The pseudo-element's node carries its
-// transitions and its old style across recalcs (html.Node.GetPseudoElement).
-// Mirrors the same CalculateTransitionUpdate / MaybeApplyPendingUpdate path
-// as an element's: Blink's animating element is the PseudoElement.
-//
-// A pseudo-element's style is computed after the originating element's
-// transitions were written over parentStyle, so style inherits the values
-// those transitions have reached. Its after-change style must not: when
-// parentStyle has an after-change style of its own (Style.AfterChangeStyle),
-// afterChangeStyle is the pseudo-element's style computed from that one, as
-// CSSAnimations::EnsureAfterChangeStyleIfNecessary cascades an after-change
-// style for an element with an animating ancestor
-// (core/animation/css/css_animations.cc:3235-3290). Otherwise it is style.
-func UpdatePseudoElementTransitions(doc *html.Document, originating *html.Node, pseudoID string, style, afterChangeStyle, parentStyle *Style) {
-	pseudo := originating.EnsurePseudoElement(pseudoID)
-	updateElementTransitions(pseudo, style, afterChangeStyle, doc)
-	if resolver := parentStyle.resolver; resolver != nil {
-		transitioned := resolveWithTransitions(pseudo, style, func(transitions map[string]string) *Style {
-			return computePseudoElementStyle(originating, pseudoID, resolver.stylesheets, style.ViewportWidth, style.ViewportHeight, transitions, nil, parentStyle)
-		})
-		if transitioned != style {
-			// style is the caller's, so the new one takes its place.
-			base := *style
-			if afterChangeStyle == style {
-				afterChangeStyle = &base
-			}
-			*style = *transitioned
-			style.baseComputedStyle, style.afterChangeStyle = &base, afterChangeStyle
-		}
+// computed style for it, a generated box's style, and returns the style with
+// the values they have now. parentStyle is the originating element's style.
+// The pseudo-element's node carries its transitions and its old style across
+// recalcs (html.Node.GetPseudoElement). Returns style when the document runs
+// no transitions. It is resolveStyle's path for a pseudo-element: Blink's
+// animating element is the PseudoElement.
+func ApplyPseudoElementTransitions(originating *html.Node, pseudoID string, style, parentStyle *Style) *Style {
+	r := parentStyle.resolver
+	if r == nil || !r.runsTransitions {
+		return style
 	}
-	applyTransitionInterpolations(pseudo, style, parentStyle)
+	pseudo, base := originating.EnsurePseudoElement(pseudoID), style
+	if transitions := r.updateTransitions(pseudo, base); transitions != nil {
+		style = r.pseudoElementStyle(pseudo, base, transitions, parentStyle)
+		style.keepBaseComputedStyle(base)
+	}
 	pseudo.ComputedStyle = style
+	return style
 }
 
 // setExplicitInheritance records whether prop's cascaded value on the
@@ -1185,68 +1105,4 @@ func (s *Style) setExplicitInheritance(prop string, inherit bool) {
 		delete(explicitInheritance, prop)
 	}
 	s.explicitInheritance = explicitInheritance
-}
-
-// propagateInheritedTransitionValue rewrites a property's inherited
-// after-change value with the transitioned value on the descendants that
-// inherit it and still carry the inherited after-change value. A descendant
-// inherits prop when its cascaded value is an explicit `inherit`
-// (Style.explicitInheritance) or, for a property that inherits by default,
-// when it has no cascaded declaration for it (Style.CascadedProps). Any other
-// descendant ends the walk for its subtree, exactly like real inheritance: a
-// property that does not inherit by default goes no further than the chain
-// of explicit `inherit`s, however equal a descendant's own value happens to
-// be (CSSAnimations::EnsureAfterChangeStyleIfNecessary stops at the same
-// place: `!is_inherited && !HasExplicitInheritance()`,
-// core/animation/css/css_animations.cc:3240-3245, :3275-3280).
-//
-// An `inherit` given through a logical longhand counts for the physical
-// longhand it maps to (resolveDirectionAwareProperties).
-//
-// A descendant whose font the value changes has its own lengths recomputed,
-// and those are handed down in turn.
-//
-// No Blink analog for the walk: Blink's children inherit from the parent's
-// animated style in their own cascade.
-func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, styles map[*html.Node]*Style) {
-	if n == nil {
-		return
-	}
-	if s := styles[n]; s != nil {
-		if !s.explicitInheritance[prop] {
-			if !inheritableProperties[prop] {
-				return
-			}
-			// nil CascadedProps means the declaration record was not
-			// captured (style built outside ComputeStyle, e.g. the synthetic
-			// root style) — treated here as "declares nothing", so it
-			// neither keeps the after-change value nor truncates the walk
-			// below it.
-			if s.CascadedProps != nil && s.CascadedProps[prop] {
-				return
-			}
-		}
-		if strings.TrimSpace(s.Properties[prop]) != newVal {
-			return
-		}
-		if s.afterChangeStyle == nil {
-			s.afterChangeStyle = s.Clone()
-		}
-		s.Properties[prop] = val
-		propagateTransitionedValues(n, s, rebuildTransitionedStyle(n, s, fontParentStyle(n, styles)), styles)
-	}
-	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
-		propagateInheritedTransitionValue(c, prop, newVal, val, styles)
-	}
-}
-
-// propagateTransitionedValues hands the values of changed, the properties of
-// n's style that transitions changed with the values they had, to the
-// descendants of n that inherit them.
-func propagateTransitionedValues(n *html.Node, style *Style, changed map[string]string, styles map[*html.Node]*Style) {
-	for property, previous := range changed {
-		for _, c := range html.FlatTreeTraversalChildrenOf(n) {
-			propagateInheritedTransitionValue(c, property, strings.TrimSpace(previous), style.Properties[property], styles)
-		}
-	}
 }

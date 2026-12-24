@@ -1526,7 +1526,7 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	base := underlyingAnimationStyle(style, cascade)
 	// Resolve sibling-index() and sibling-count() in base now: an animated
 	// font-size reads its underlying value from base's font-size, computed
-	// next, before computeStyle resolves the two functions in style. Blink's
+	// next, before takeStyle resolves the two functions in style. Blink's
 	// base style already holds the element's numbers. ApplyAnimations has no
 	// element.
 	// (CSSMathExpressionSiblingFunction::ComputeDouble,
@@ -1824,8 +1824,7 @@ func underlyingAnimationStyle(style *Style, cascade *styleCascade) *Style {
 // CSSAnimations::MaybeApplyPendingUpdate that applies its result (:2322-2420),
 // all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; Blink applies the update
 // after the element's style is resolved, and nothing in between reads the
-// animations, so louis14 does both here. An element whose style is resolved
-// again for a transition (transitionedStyle) is updated again with it.
+// animations, so louis14 does both here.
 //
 // Each name in the animation-name list is matched against the running
 // animations by name and name_index (:1877-1883, :1907-1919):

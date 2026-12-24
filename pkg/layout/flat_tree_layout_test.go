@@ -69,7 +69,6 @@ func shadowPageLayoutRoot(t *testing.T, page string, shadows ...[2]string) *Layo
 		styles:        css.ApplyStylesToDocument(doc, 800, 600),
 		stylesheets:   css.ActiveDocumentStylesheets(doc, 800, 600),
 		viewportWidth: 800, viewportHeight: 600,
-		document: doc,
 	}
 	return builder.BuildLayoutTree(findDOMElement(doc.Root, byTag("body")))
 }
