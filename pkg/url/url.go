@@ -5,12 +5,12 @@
 // and `pkg/css` can call into it for parse-time URL resolution.
 //
 // Two flavors of base URL coexist in louis14: filesystem-relative WPT
-// fixtures (`"support"`, `"wpt-css3/filter-effects"`) and fully-qualified
-// URLs (`"https://example.com/styles/"`). path.Join handles the first
-// correctly but mangles the second by collapsing `https://` to `https:/`.
-// net/url handles the second correctly but treats the first as opaque-
-// path URLs whose ResolveReference semantics don't match path.Join. We
-// dispatch on `IsAbsoluteURL(base)` to use the right primitive for each.
+// fixtures (`"support"`, `"wpt-css3/filter-effects"`), which are directories
+// kept without their trailing slash, and fully-qualified URLs
+// (`"https://example.com/styles/"`). resolveRelativePath joins the first in
+// URL space; net/url resolves the second, and treats the first as opaque-
+// path URLs. We dispatch on `IsAbsoluteURL(base)` to use the right primitive
+// for each.
 //
 // Import alias suggestion at use sites: `urlpkg "louis14/pkg/url"` to
 // avoid colliding with the standard `net/url` import.
@@ -31,11 +31,10 @@ import (
 //     core/css/css_url_data.cc:92 @
 //     feb46ee808abee961e9321277b70b55697d3f8ad), kept here because every
 //     caller looks such a reference up in the document.
-//   - Empty / "." base with relative ref: ref returned unchanged
-//     (top-level filesystem documents leave URLs relative; the renderer's
-//     fetcher resolves them).
 //   - Absolute base + relative ref: net/url.ResolveReference (RFC 3986).
-//   - Relative base + relative ref: path.Join (filesystem-WPT fixtures).
+//   - Relative base + relative ref: resolveRelativePath. An empty or "."
+//     base is the top directory, so the result stays relative to it (the
+//     renderer's fetcher resolves it).
 func CompleteURL(raw, base string) string {
 	if raw == "" || raw[0] == '#' {
 		return raw
@@ -43,18 +42,84 @@ func CompleteURL(raw, base string) string {
 	if IsAbsoluteURL(raw) {
 		return raw
 	}
-	if base == "" || base == "." {
-		return raw
+	if IsAbsoluteURL(base) {
+		baseURL, errB := url.Parse(base)
+		refURL, errR := url.Parse(raw)
+		if errB == nil && errR == nil {
+			return baseURL.ResolveReference(refURL).String()
+		}
 	}
-	if !IsAbsoluteURL(base) {
-		return path.Join(base, raw)
+	return resolveRelativePath(base, raw)
+}
+
+// resolveRelativePath resolves the relative reference ref against the
+// relative directory dir, "" or "." for the top, by the URL Standard's path
+// state (https://url.spec.whatwg.org/#path-state), as KURL canonicalizes a
+// path (DoPartialPathInternal, url/url_canon_path.cc:181, dots at :211-245,
+// the same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
+//
+//   - the path ends at the first "?" or "#", which the rest follows as it is;
+//   - a single-dot segment is skipped, a double-dot one takes the segment
+//     before it away, and "%2e" is a dot in either;
+//   - a last segment that is one of those, or empty, names a directory, so
+//     the result ends in "/";
+//   - no other empty segment is dropped.
+//
+// A double-dot segment with none before it stays, since a relative directory
+// has directories above it; and the top directory is spelled "./".
+func resolveRelativePath(dir, ref string) string {
+	rest := ""
+	if i := strings.IndexAny(ref, "?#"); i >= 0 {
+		ref, rest = ref[:i], ref[i:]
 	}
-	baseURL, errB := url.Parse(base)
-	refURL, errR := url.Parse(raw)
-	if errB != nil || errR != nil {
-		return path.Join(base, raw)
+	segments := strings.Split(ref, "/")
+	if dir != "" {
+		segments = append(strings.Split(strings.TrimSuffix(dir, "/"), "/"), segments...)
 	}
-	return baseURL.ResolveReference(refURL).String()
+	// The last segment names a directory when it is empty or dots.
+	last := segments[len(segments)-1]
+	directory := last == "" || dotPathSegment(last) != ""
+	if last == "" {
+		segments = segments[:len(segments)-1]
+	}
+	resolved := segments[:0]
+	for _, segment := range segments {
+		switch dotPathSegment(segment) {
+		case ".":
+		case "..":
+			if len(resolved) > 0 && resolved[len(resolved)-1] != ".." {
+				resolved = resolved[:len(resolved)-1]
+			} else {
+				resolved = append(resolved, "..")
+			}
+		default:
+			resolved = append(resolved, segment)
+		}
+	}
+	if len(resolved) == 0 {
+		resolved = append(resolved, ".")
+	}
+	joined := strings.Join(resolved, "/")
+	if directory {
+		joined += "/"
+	}
+	return joined + rest
+}
+
+// dotPathSegment returns "." for a single-dot path segment, ".." for a
+// double-dot one and "" for any other, "%2e" in any case being a dot
+// (https://url.spec.whatwg.org/#single-dot-path-segment; ClassifyAfterDot,
+// url/url_canon_path.cc:105, the same line at both SHAs above).
+func dotPathSegment(segment string) string {
+	if len(segment) > len("%2e%2e") {
+		return ""
+	}
+	switch dots := strings.ReplaceAll(strings.ToLower(segment), "%2e", "."); dots {
+	case ".", "..":
+		return dots
+	}
+	return ""
 }
 
 // URLDir returns the directory portion of a URL. Mirrors taking `path.Dir`
@@ -112,9 +177,9 @@ func hasScheme(s string) bool {
 // ResolveBaseDir returns the base that the resource at href gives the URLs
 // in it, href being relative to base: what CompleteURL takes for those. An
 // absolute or root-relative result is the whole URL, whose directory RFC 3986
-// resolution reads. A relative one is the directory, "" for the top, which
-// path.Join needs: it is taken before the join drops the trailing slash, and
-// href's query and fragment are no part of it.
+// resolution reads. A relative one is the directory of the resolved path, ""
+// for the top, without its slash; href's query and fragment are no part of
+// it.
 func ResolveBaseDir(href, base string) string {
 	if !IsAbsoluteURL(href) {
 		if i := strings.IndexAny(href, "?#"); i >= 0 {
@@ -127,12 +192,10 @@ func ResolveBaseDir(href, base string) string {
 	if IsAbsoluteURL(href) || IsAbsoluteURL(base) {
 		return CompleteURL(href, base)
 	}
-	dir := path.Join(base, href)
-	// An href ending in a file name names its directory; one ending in "/",
-	// "." or ".." is a directory itself.
-	if last := href[strings.LastIndex(href, "/")+1:]; last != "" && last != "." && last != ".." {
-		dir = path.Dir(dir)
-	}
+	// A path ending in a file name names its directory; one ending in "/"
+	// is a directory itself.
+	resolved := resolveRelativePath(base, href)
+	dir := resolved[:max(strings.LastIndex(resolved, "/"), 0)]
 	if dir == "." {
 		return ""
 	}

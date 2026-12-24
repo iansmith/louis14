@@ -167,9 +167,13 @@ func TestBaseElement_StyleInsertedWithBase(t *testing.T) {
 		{"a later sibling node",
 			`<p><base href="sub/"></p><style id="after"></style><div><style id="nested"></style></div>`,
 			[]string{"after", "nested"}},
-		{"a shadow tree",
-			`<div><base href="sub/"><span><template shadowrootmode="open"><style id="shadow"></style></template></span></div>`,
+		// The element with the id "host" hosts <style id="shadow">.
+		{"a shadow tree after the base",
+			`<div><base href="sub/"><span id="host"></span></div>`,
 			[]string{"shadow"}},
+		{"a shadow tree before the base",
+			`<div><span id="host"><style id="slotted"></style></span><base href="sub/"><style id="after"></style></div>`,
+			[]string{"after"}},
 	} {
 		doc, err := ParseDocumentWithBaseURL(`<head><style id="existing"></style></head><body></body>`, "text/html", "a", nil, nil)
 		if err != nil {
@@ -182,6 +186,9 @@ func TestBaseElement_StyleInsertedWithBase(t *testing.T) {
 		}
 		for _, child := range children {
 			child.Parent = body
+			if host := child.ElementByID("host"); host != nil {
+				appendElement(attachOpenShadow(t, doc, host).RootNode(), "style", "shadow")
+			}
 		}
 		body.Children = children
 		body.ChildrenChanged()

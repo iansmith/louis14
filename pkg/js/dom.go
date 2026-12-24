@@ -795,7 +795,17 @@ func (e *elementAccessor) builtInMember(key string) goja.Value {
 			return e.ctx.elementProxy(e.node.TemplateContent())
 		}
 		if key == "href" && e.isHTMLElement("base") {
-			return vm.ToValue(e.node.BaseHref())
+			document := e.node.GetDocument()
+			if document == nil {
+				// A custom element's constructor made the tree the <base>
+				// is in, in the script's document
+				// (V8HTMLConstructor::HtmlConstructor, bindings/core/v8/
+				// v8_html_constructor.cc:129 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad, :134 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+				document = e.ctx.doc
+			}
+			return vm.ToValue(e.node.BaseHref(document))
 		}
 		// Reflected attributes of the interfaces that have them
 		// (interfaceMember).
@@ -1647,15 +1657,11 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 		e.canvasAttributeChanged(name)
 	case "base":
 		if name == "href" {
-			// Only a connected <base> is one of the document's.
-			e.node.GetDocument().ProcessBaseElement()
+			e.node.BaseHrefChanged()
 		}
 	case "iframe", "object":
-		// Setting the source again navigates to what it completes to now
-		// (HTMLFrameElementBase::SetLocation), so the next layout compares
-		// the URL with the loaded one.
-		if doc := e.node.NestedDocument; doc != nil && (name == "src" || name == "data") {
-			doc.Source.Container = nil
+		if name == "src" || name == "data" {
+			layout.FrameOwnerLocationSet(e.node)
 		}
 	case "input":
 		switch name {

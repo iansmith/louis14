@@ -186,8 +186,8 @@ func TestStyleSheetBaseURL_ImportedSheetURLWithQueryOrFragment(t *testing.T) {
 	} {
 		doc, fetched := parseWithBase(t, `<base href="sub/"><style>@import "`+c.href+`";</style>`, "",
 			map[string]string{"sub/" + c.href: `:root { background-image: url(c.png) }`})
-		wantFetched(t, fetched, "sub/"+c.href)
 		wantBackgrounds(t, doc, c.want)
+		wantFetched(t, fetched, "sub/"+c.href)
 	}
 }
 

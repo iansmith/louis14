@@ -82,42 +82,88 @@ func firstBaseHref(n *Node) (string, bool) {
 	return "", false
 }
 
-// baseElementsMoved reprocesses the <base> elements when one of moved, which
-// parent has just taken or lost, holds one and parent is in a document tree
-// (HTMLBaseElement::InsertedInto and RemovedFrom,
-// core/html/html_base_element.cc:48-60 @
-// feb46ee808abee961e9321277b70b55697d3f8ad).
-func baseElementsMoved(parent *Node, moved ...*Node) {
-	if !slices.ContainsFunc(moved, holdsBaseHref) {
-		return
+// documentInTree returns the document whose tree n is in: nil for a node in
+// a shadow tree or in no document (Node::IsInDocumentTree, core/dom/node.h:804
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :816 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (n *Node) documentInTree() *Document {
+	if root := n.treeRoot(); root.isDocumentNode() {
+		return root.treeScope.document
 	}
-	if root := parent.treeRoot(); root.isDocumentNode() {
-		root.treeScope.document.ProcessBaseElement()
+	return nil
+}
+
+// BaseHrefChanged is told that the href of n, a <base>, was set or removed:
+// its document processes its <base> elements again when n is in its tree
+// (HTMLBaseElement::ParseAttribute, core/html/html_base_element.cc:36-46 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; at
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :36-43, the document does so for
+// any <base> and finds only those in its tree).
+func (n *Node) BaseHrefChanged() {
+	if document := n.documentInTree(); document != nil {
+		document.ProcessBaseElement()
 	}
 }
 
-// childrenAdded is told of the children parent has taken: a <style> makes its
-// sheet anew when its children change (HTMLStyleElement::ChildrenChanged,
-// core/html/html_style_element.cc:89-95 @
+// childrenAdded is told of the children parent has taken, in their order. A
+// <style> makes its sheet anew when its children change
+// (HTMLStyleElement::ChildrenChanged, core/html/html_style_element.cc:89-95),
+// and when it is inserted, whatever tree it was in before (InsertedInto,
+// :71-82; the same lines @ feb46ee808abee961e9321277b70b55697d3f8ad and @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Blink inserts the children one at a time and tells each one's nodes of the
+// insertion in tree order, a shadow tree after its host
+// (ContainerNode::InsertNodeVector, core/dom/container_node.cc:398, and
+// NotifyNodeInsertedInternal, :1402-1433, @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :388 and :1375-1406 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and a <base> told of it, with
+// or without an href, has a document it is connected to process its <base>
+// elements again (HTMLBaseElement::InsertedInto, core/html/
+// html_base_element.cc:48-54 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :45-51 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The children are all
+// in the tree here, so the first <base> of the first child that holds a
+// <base href> changes the base URL: the <style>s told before it make their
+// sheets with the old base URL, which pinStyleSheetBaseURLs records then,
+// and those told after it with the new.
 func childrenAdded(parent *Node, added ...*Node) {
 	parent.styleSheetBase = nil
-	baseElementsMoved(parent, added...)
+	document := parent.documentInTree()
+	process := false
+	var tell func(n *Node)
+	tell = func(n *Node) {
+		n.styleSheetBase = nil
+		if process && n.HasHTMLTagName("base") {
+			document.ProcessBaseElement()
+		}
+		n.ForEachShadowIncludingChild(tell)
+	}
+	for _, n := range added {
+		process = process || document != nil && holdsBaseHref(n)
+		tell(n)
+	}
 }
 
 // childrenRemoved is childrenAdded for children taken out of parent. A removed
 // <style>'s sheet is gone too, so a reinserted one is made with the base in
 // force then (HTMLStyleElement::RemovedFrom, core/html/
-// html_style_element.cc:84-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// html_style_element.cc:84-87 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and
+// a document that lost a <base> processes those it has left
+// (HTMLBaseElement::RemovedFrom, core/html/html_base_element.cc:56-60 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :53-57 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func childrenRemoved(parent *Node, removed ...*Node) {
 	parent.styleSheetBase = nil
 	for _, n := range removed {
 		forgetStyleSheetBases(n)
 	}
-	baseElementsMoved(parent, removed...)
+	if document := parent.documentInTree(); document != nil && slices.ContainsFunc(removed, holdsBaseHref) {
+		document.ProcessBaseElement()
+	}
 }
 
-// forgetStyleSheetBases does that for n's subtree, shadow trees included.
+// forgetStyleSheetBases forgets the base URL of every sheet in n's subtree,
+// shadow trees included, so that each is made with the base in force then.
 func forgetStyleSheetBases(n *Node) {
 	n.styleSheetBase = nil
 	n.ForEachShadowIncludingChild(forgetStyleSheetBases)
@@ -137,14 +183,15 @@ func (n *Node) DidModifyData() {
 	}
 }
 
-// BaseHref is a <base>'s href IDL attribute: the attribute completed against
-// the fallback base URL, not against the base URL it sets itself
-// (HTMLBaseElement::href, core/html/html_base_element.cc:67-92 @
-// feb46ee808abee961e9321277b70b55697d3f8ad). With no href Blink gives the
+// BaseHref is the href IDL attribute of n, a <base> of document: the
+// attribute completed against the fallback base URL, not against the base URL
+// it sets itself (HTMLBaseElement::href, core/html/html_base_element.cc:67-92
+// @ feb46ee808abee961e9321277b70b55697d3f8ad, :64-89 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). With no href Blink gives the
 // document's URL, and it resolves a fragment against one with a file name;
 // louis14 has only the fallback base URL.
-func (n *Node) BaseHref() string {
-	fallback := n.GetDocument().FallbackBaseURL()
+func (n *Node) BaseHref(document *Document) string {
+	fallback := document.FallbackBaseURL()
 	// A relative fallback base URL is a directory, kept without its slash.
 	if fallback != "" && !urlpkg.IsAbsoluteURL(fallback) {
 		fallback += "/"
@@ -153,12 +200,7 @@ func (n *Node) BaseHref() string {
 	if href == "" || href[0] == '#' {
 		return fallback + href
 	}
-	completed := urlpkg.CompleteURL(href, fallback)
-	// path.Join drops a directory's slash.
-	if strings.HasSuffix(href, "/") && !strings.HasSuffix(completed, "/") {
-		completed += "/"
-	}
-	return completed
+	return urlpkg.CompleteURL(href, fallback)
 }
 
 func holdsBaseHref(n *Node) bool {

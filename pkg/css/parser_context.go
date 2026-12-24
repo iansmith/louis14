@@ -71,8 +71,8 @@ func (c *ParserContext) baseDir() string {
 // CompleteURL mirrors `CSSParserContext::CompleteURL` at
 // core/css/parser/css_parser_context.cc:202 @ d4ecdfed8. Resolution
 // dispatches on the base form: filesystem-relative bases (WPT fixtures)
-// use path.Join; absolute bases (`https://...`, `/...`) use
-// net/url.ResolveReference per RFC 3986 § 5.2. See `pkg/css/url.go`.
+// are joined in URL space; absolute bases (`https://...`, `/...`) use
+// net/url.ResolveReference per RFC 3986 § 5.2. See `pkg/url`.
 func (c *ParserContext) CompleteURL(raw string) string {
 	return CompleteURL(raw, c.baseDir())
 }
@@ -86,14 +86,17 @@ func (c *ParserContext) CollectUrlData(raw string) URLData {
 	return URLData{Relative: raw, Absolute: c.CompleteURL(raw)}
 }
 
-// cssURLDoubleQuote matches url("...") with double quotes.
-var cssURLDoubleQuote = regexp.MustCompile(`(?i)url\(\s*"([^"]+)"\s*\)`)
-
-// cssURLSingleQuote matches url('...') with single quotes.
-var cssURLSingleQuote = regexp.MustCompile(`(?i)url\(\s*'([^']+)'\s*\)`)
-
-// cssURLNoQuote matches url(...) without quotes (no parens/quotes inside).
-var cssURLNoQuote = regexp.MustCompile(`(?i)url\(\s*([^)"'\s][^)]*?)\s*\)`)
+// cssURLs match a url(...) in each quoting variant: the URL is the second
+// group, and the first is an @import before it.
+var cssURLs = []struct {
+	re    *regexp.Regexp
+	quote string
+}{
+	{regexp.MustCompile(`(?i)(@import\s*)?url\(\s*"([^"]+)"\s*\)`), `"`},
+	{regexp.MustCompile(`(?i)(@import\s*)?url\(\s*'([^']+)'\s*\)`), `'`},
+	// No quotes, so no parentheses or quotes inside.
+	{regexp.MustCompile(`(?i)(@import\s*)?url\(\s*([^)"'\s][^)]*?)\s*\)`), ``},
+}
 
 // RewriteURLs rewrites every relative `url(...)` token in cssText to its
 // CompleteURL form against this context's BaseDir. Mirrors Blink's parse-time
@@ -104,6 +107,9 @@ var cssURLNoQuote = regexp.MustCompile(`(?i)url\(\s*([^)"'\s][^)]*?)\s*\)`)
 // every consumer of Stylesheet.Rules / Style.Properties sees absolute URLs;
 // the per-property typed-wrapper migration (Phase 7) moves the chokepoint
 // down to per-token CollectUrlData calls.
+//
+// An @import's url() is left as written: resolveAtImport completes it, as it
+// does the string form, so that it is completed once.
 //
 // Empty / "." BaseDir is a no-op — top-level documents leave URLs relative
 // for the renderer's fetcher. Already-absolute refs (scheme-prefixed, data:,
@@ -128,29 +134,17 @@ func (c *ParserContext) RewriteURLs(cssText string) string {
 }
 
 // rewriteCSSURLs walks each url(...) reference in cssText across the three
-// quoting variants (double, single, none) and replaces each with the result
-// of fn(match, uri, quote).
+// quoting variants (double, single, none), an @import's aside, and replaces
+// each with the result of fn(match, uri, quote).
 func rewriteCSSURLs(cssText string, fn func(match, uri, quote string) string) string {
-	cssText = cssURLDoubleQuote.ReplaceAllStringFunc(cssText, func(match string) string {
-		groups := cssURLDoubleQuote.FindStringSubmatch(match)
-		if groups == nil {
-			return match
-		}
-		return fn(match, groups[1], `"`)
-	})
-	cssText = cssURLSingleQuote.ReplaceAllStringFunc(cssText, func(match string) string {
-		groups := cssURLSingleQuote.FindStringSubmatch(match)
-		if groups == nil {
-			return match
-		}
-		return fn(match, groups[1], `'`)
-	})
-	cssText = cssURLNoQuote.ReplaceAllStringFunc(cssText, func(match string) string {
-		groups := cssURLNoQuote.FindStringSubmatch(match)
-		if groups == nil {
-			return match
-		}
-		return fn(match, groups[1], ``)
-	})
+	for _, variant := range cssURLs {
+		cssText = variant.re.ReplaceAllStringFunc(cssText, func(match string) string {
+			groups := variant.re.FindStringSubmatch(match)
+			if groups == nil || groups[1] != "" {
+				return match
+			}
+			return fn(match, groups[2], variant.quote)
+		})
+	}
 	return cssText
 }
