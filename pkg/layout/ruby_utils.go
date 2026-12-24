@@ -80,7 +80,7 @@ func baseEmHeightFromSubLine(
 			}
 			continue
 		}
-		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
+		if r.Item == nil || !r.Item.hasTextFragment() || r.Item.Style == nil {
 			continue
 		}
 		style := r.EffectiveStyle()
@@ -199,7 +199,7 @@ func annotationEmHeightFromSubLine(
 			}
 			continue
 		}
-		if r.Item == nil || r.Item.Type != InlineItemText || r.Item.Style == nil {
+		if r.Item == nil || !r.Item.hasTextFragment() || r.Item.Style == nil {
 			continue
 		}
 		style := r.EffectiveStyle()
@@ -457,7 +457,7 @@ func emphasisMarkOutsetsFromLine(
 				}
 				continue
 			}
-			if r.Item == nil || r.Item.Type != InlineItemText {
+			if r.Item == nil || !r.Item.hasTextFragment() {
 				continue
 			}
 			style := r.EffectiveStyle()
@@ -1938,10 +1938,10 @@ func (lb *LineBreaker) canApplyStartOverhang(line *LineInfo, rubyIndex int, ruby
 // overhung, by at most half its width; under `spaces` the white space after
 // the column is, as far as the pending overhang reaches. The overhang taken
 // narrows the column's result (InlineItemResultRubyColumn.
-// baseInlineEndMargin). Blink also calls this for control items (:520,
-// :541, :574-576), which louis14's line breaker handles apart from text and
-// ends the line with; those cases are not ported. As in getOverhang, the
-// Han-kerning allowance of `spaces` (:599-609) is not ported.
+// baseInlineEndMargin). A control item, a tab here, is not overhung under
+// `auto` (:541) and is white space under `spaces` (:574-576). As in
+// getOverhang, the Han-kerning allowance of `spaces` (:599-609) is not
+// ported.
 func (lb *LineBreaker) commitPendingEndOverhang(item *InlineItem, content string, itemInlineSize float64, line *LineInfo) float64 {
 	results := line.Results
 	i := len(results) - 1
@@ -1967,7 +1967,7 @@ func (lb *LineBreaker) commitPendingEndOverhang(item *InlineItem, content string
 	}
 	columnBaseLineStyle := column.BaseLine.LineStyle
 	spaces := columnBaseLineStyle.IsRubyOverhangSpaces()
-	if !spaces && hasPreviousTextOrControl {
+	if !spaces && (hasPreviousTextOrControl || item.Type == InlineItemControl) {
 		return 0
 	}
 	if item.Style == nil || columnBaseLineStyle.GetFontSize() < lb.measuringStyle(item).GetFontSize() {
@@ -1983,7 +1983,7 @@ func (lb *LineBreaker) commitPendingEndOverhang(item *InlineItem, content string
 		columnResult.PendingEndOverhang = 0
 	} else {
 		leadingSpaces := content[:len(content)-len(strings.TrimLeftFunc(content, isSpaceForRubyOverhang))]
-		if len(leadingSpaces) == len(content) {
+		if item.Type == InlineItemControl || len(leadingSpaces) == len(content) {
 			endOverhang = min(columnResult.PendingEndOverhang, itemInlineSize)
 			columnResult.PendingEndOverhang -= endOverhang
 		} else {

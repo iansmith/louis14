@@ -134,7 +134,7 @@ func (line *LineInfo) GetTextAlign() string {
 
 // textStart returns the offset the line's first result starts at.
 func (line *LineInfo) textStart() int {
-	if first := &line.Results[0]; first.Item.Type == InlineItemText {
+	if first := &line.Results[0]; first.Item.hasTextFragment() {
 		return first.TextStart
 	}
 	return line.Results[0].Item.StartOffset

@@ -107,15 +107,15 @@ func TestGeneratedBreakOpportunityPositions(t *testing.T) {
 		{"30px", "", `<n>XX </><n> </> XX`, "30x20 |0:@0XX |10:@0XX"},
 		{"30px", "white-space:nowrap", `XX <span style="white-space:normal"> XX</>`, "30x20 |0:@0XX |10:@0XX"},
 		{"30px", "", `<n>XX XX </> XX`, "30x20 |0:@0XX@30XX |10:@0XX"},
-		{"30px", "", `<n>XX </><span style="position:absolute">X</> XX`, "30x20 |0:@0XXX |10:@0XX"},
+		{"30px", "", `<n>XX </><span style="position:absolute"></> XX`, "30x20 |0:@0XX |10:@0XX"},
 		{"40px", "white-space:pre-line", "<n>XX\n</> XX XX", "40x30 |0:@0XX |10:@0XX |20:@0XX"},
 		// Paragraphs in which the text after the opportunity breaks anywhere.
 		{"30px", "hyphens:none", `<span style="line-break:anywhere">XX</>  <n>あ。い <span style="margin-left:-8px">&shy;XX XX&shy;XXX</> </>  <span style="line-break:anywhere">X&nbsp;<span style="white-space:break-spaces">XX<wbr>XX   </></>XX　XX　XX-XX X`,
-			"30x100 |0:@0XX |10:@0あ。い@32XX@62XXXXX |20:@0X@20X |30:@0XXX |50:@0XX |60:@0XX |70:@0XX |80:@0XX |90:@0X"},
+			"30x100 |0:@0XX |10:@0あ。い@32XX@62XXXXX |20:@0X@20X |30:@0XXX |50:@0XX |60:@0XX |70:@0XX- |80:@0XX |90:@0X"},
 		{"75px", "word-break:break-word", `(XX) <E>X&nbsp; </>  <n>あい <S> XX-XX　「あ」 <b>XXX&shy; XXX&shy;</b> </> </> あ。い <span style="line-break:anywhere">XXX,　X</>`,
-			"75x40 |0:@0(XX)@50X |10:@0あい@36XX@66XX@96「あ」@136XXX@176XXX |20:@0あ。い@40XXX |30:@0,@20X"},
-		{"min-content", "line-break:anywhere", `あいうXX あ。いあいうXX <span style="padding:0 6px;box-decoration-break:clone">&shy;XX <n>XX&shy;XXX<S> XXX</> </></> <span style="padding:0 6px">あいうXX　X</>`,
-			"102x40 |0:@0あいうXX@60あ。いあ |10:@0いうXX@56XX |20:@6XXXXX@72XXX |30:@6あいうXX@66X"},
+			"75x40 |0:@0(XX)@50X |10:@0あい@36XX-XX@96「あ」@136XXX@176XXX |20:@0あ。い@40XXX |30:@0,@20X"},
+		{"min-content", "line-break:anywhere", `あいうXX あ。いあいうXX <span style="padding:0 6px">&shy;XX <n>XX&shy;XXX<S> XXX</> </></> <span style="padding:0 6px">あいうXX　X</>`,
+			"102x40 |0:@0あいうXX@60あ。いあ |10:@0いうXX@56XX |20:@0XXXXX@66XXX |30:@6あいうXX@66X"},
 		{"55px", "overflow-wrap:anywhere", `「あ」あいうXX <n>XX&shy;XXX あいうXX </> <b>XXX <PW>XXX　XX </><div>X</div></b>`,
 			"55x70 |0:@0「あ」あい |10:@0うXX |20:@0XXXXX@60あいうXX |30:@0XXX |40:@0XXX |50:@0XX |60:@0X"},
 
@@ -147,6 +147,27 @@ func TestTabItemPositions(t *testing.T) {
 		{"200px", "white-space:pre-wrap;text-align:justify;text-align-last:justify", `XX&#9; XX XX&#9;&#9;X`, "200x20 |0:@0XX@130XX@180XX |10:@0X"},
 		{"100px", "white-space:pre-wrap;overflow-wrap:anywhere", `XX&#9;XXXXX`, "100x20 |0:@0XX |10:@0XXXXX"},
 		{"100px", "white-space:pre-wrap;line-break:anywhere", `XX&#9;XXXXX`, "100x20 |0:@0XX@80XX |10:@0XXX"},
+
+		// Tab stops are measured from the edge of the block, not from where
+		// floats and text-indent let the line start.
+		{"200px", "white-space:pre", `<span style="float:left;width:20px;height:10px"></>XX&#9;XX`, "200x10 |0:@20XX@80XX"},
+		{"200px", "white-space:pre", `<span style="float:left;width:20px;height:10px"></>XX&#9;<b>XX</b>`, "200x10 |0:@20XX@80XX"},
+		{"200px", "white-space:pre;direction:rtl", `<span style="float:right;width:20px;height:10px"></>XX&#9;XX`, "200x10 |0:@100XX@160XX"},
+		{"200px", "white-space:pre-wrap;text-indent:15px", `<span style="float:left;width:20px;height:10px"></>XX&#9;XX`, "200x10 |0:@35XX@80XX"},
+		{"200px", "white-space:pre-wrap", `XX <span style="float:left;width:20px;height:10px"></>XX&#9;XX`, "200x10 |0:@20XX@50XX@80XX"},
+		{"150px", "white-space:pre-wrap;text-indent:-8px", `&#9;XX&#9;XX`, "150x10 |0:@0XX@80XX"},
+		{"150px", "white-space:pre-wrap;text-indent:-8px", `&#9;&#9;XX`, "150x10 |0:@80XX"},
+
+		// The first tab is at least half a space wide, else it goes to the
+		// stop after the next.
+		{"200px", "white-space:pre-wrap;tab-size:33px", `XXX&#9;X`, "200x10 |0:@0XXX@66X"},
+		{"200px", "white-space:pre-wrap;tab-size:35px", `XXX&#9;X`, "200x10 |0:@0XXX@35X"},
+		{"200px", "white-space:pre-wrap;tab-size:33px", `XXX&#9;&#9;X`, "200x10 |0:@0XXX@99X"},
+		{"200px", "white-space:pre-wrap;tab-size:4px", `X&#9;&#9;X`, "200x10 |0:@0X@20X"},
+		{"200px", "white-space:pre-wrap;tab-size:33px;direction:rtl", `XXX&#9;X`, "200x10 |0:@124X@170XXX"},
+		{"200px", "white-space:pre-wrap;text-indent:-2px", `&#9;X`, "200x10 |0:@80X"},
+		{"min-content", "white-space:break-spaces;tab-size:33px", `XXX&#9;X`, "66x20 |0:@0XXX |10:@0X"},
+		{"max-content", "white-space:pre-wrap;tab-size:33px", `XXX&#9;X`, "76x10 |0:@0XXX@66X"},
 	})
 }
 
@@ -222,6 +243,48 @@ func TestDecorationOverTab(t *testing.T) {
 			if td != want {
 				t.Errorf("%q, fragment %d %q:\n got %+v\nwant %+v", content, i, b.Text, td, want)
 			}
+		}
+	}
+}
+
+// TestHasTextFragment checks which inline items the line has a text fragment
+// with glyphs of: text and, of the controls, a tab alone (see
+// InlineItem.hasTextFragment).
+func TestHasTextFragment(t *testing.T) {
+	const lastItemType = InlineItemBlockInInline
+	for itemType := InlineItemText; itemType <= lastItemType; itemType++ {
+		if itemType == InlineItemControl {
+			continue
+		}
+		item := &InlineItem{Type: itemType}
+		if got, want := item.hasTextFragment(), itemType == InlineItemText; got != want {
+			t.Errorf("item type %d: hasTextFragment() = %v, want %v", itemType, got, want)
+		}
+		if got := item.fragmentItemType(); got != itemType {
+			t.Errorf("item type %d: fragmentItemType() = %d, want its own", itemType, got)
+		}
+	}
+	for _, c := range []struct {
+		name string
+		item InlineItem
+		want bool
+	}{
+		{"tab", InlineItem{TextType: TextItemFlowControl, controlCharacter: '\t'}, true},
+		{"<wbr>", InlineItem{TextType: TextItemFlowControl, controlCharacter: zeroWidthSpace}, false},
+		{"generated break opportunity", InlineItem{TextType: TextItemFlowControl, controlCharacter: zeroWidthSpace, isGeneratedForLineBreak: true}, false},
+		{"another flow control", InlineItem{TextType: TextItemFlowControl, controlCharacter: '\f'}, false},
+		{"forced line break", InlineItem{TextType: TextItemForcedLineBreak}, false},
+	} {
+		c.item.Type = InlineItemControl
+		wantType := InlineItemControl
+		if c.want {
+			wantType = InlineItemText
+		}
+		if got := c.item.hasTextFragment(); got != c.want {
+			t.Errorf("%s: hasTextFragment() = %v, want %v", c.name, got, c.want)
+		}
+		if got := c.item.fragmentItemType(); got != wantType {
+			t.Errorf("%s: fragmentItemType() = %d, want %d", c.name, got, wantType)
 		}
 	}
 }

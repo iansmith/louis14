@@ -1169,7 +1169,7 @@ func ReorderLineVisual(results []InlineItemResult, paragraphLevel int) {
 			level = paragraphLevel
 		}
 		items = append(items, reorderedItem{i, level})
-		if r.Item.bidiControlOnLine && (r.Item.Type != InlineItemText || r.TextEnd == r.Item.EndOffset) {
+		if r.Item.bidiControlOnLine && (!r.Item.hasTextFragment() || r.TextEnd == r.Item.EndOffset) {
 			items = append(items, reorderedItem{control, r.Item.bidiControlLevel})
 		}
 	}

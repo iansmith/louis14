@@ -82,9 +82,13 @@ var canBreakAfterCases = []canBreakAfterCase{
 	// generated break opportunity is after them (InlineItemsBuilder::
 	// InsertBreakOpportunityAfterLeadingPreservedSpaces, core/layout/inline/
 	// inline_items_builder.cc:1033-1051 @ a9f50e52, :1038-1056 @ feb46ee8).
-	{200, "white-space:pre-wrap", `  XX  `, `"  " ~| "XX  "|`},
-	{200, "white-space:break-spaces", `  XX  `, `"  " ~| "XX  "|`},
-	{30, "white-space:pre-wrap", `  XX`, `"  " ~| / "XX"|`},
+	// The line may break after a run of spaces whatever follows it, the
+	// opportunity included (LazyLineBreakIterator::NextBreakablePosition,
+	// platform/text/text_break_iterator.cc:270-291 @ a9f50e52, :289-309 @
+	// feb46ee8).
+	{200, "white-space:pre-wrap", `  XX  `, `"  "| ~| "XX  "|`},
+	{200, "white-space:break-spaces", `  XX  `, `"  "| ~| "XX  "|`},
+	{30, "white-space:pre-wrap", `  XX`, `"  "| ~| / "XX"|`},
 	// A forced break has none, the opportunity of a <wbr> is one
 	// (HandleControlItem).
 	{200, "", `XX<br>YY`, `"XX" \n / "YY"|`},

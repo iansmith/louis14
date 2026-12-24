@@ -535,8 +535,8 @@ func (it *LazyLineBreakIterator) PreviousBreakOpportunity(offset, min int) int {
 // nextBreakablePosition returns the first position from pos where a line
 // may break, looking at the first length bytes of the text only, and
 // length when there is none. It is LazyLineBreakIterator::
-// NextBreakablePosition (text_break_iterator.cc:267-387, :432-447 @
-// a9f50e52).
+// NextBreakablePosition (text_break_iterator.cc:270-387, :390-447 @
+// a9f50e52, :289-406, :409-467 @ feb46ee8).
 func (it *LazyLineBreakIterator) nextBreakablePosition(pos, length int) int {
 	if it.breakType == LineBreakBreakCharacter {
 		return it.nextBreakablePositionBreakCharacter(pos)

@@ -355,10 +355,10 @@ func (e subLineEmitter) emitSubLineTextFragments(subLine *LineInfo, inlineOrigin
 	firstItemRelativeOffset, hasFirstItem := e.relativeOffset, false
 	for i := range subLine.Results {
 		r := subLine.Results[i]
-		if t := r.Item.Type; !hasFirstItem && (t == InlineItemText || t == InlineItemAtomicInline) {
+		if t := r.Item.fragmentItemType(); !hasFirstItem && (t == InlineItemText || t == InlineItemAtomicInline) {
 			firstItemRelativeOffset, hasFirstItem = e.relativeOffset, true
 		}
-		switch r.Item.Type {
+		switch r.Item.fragmentItemType() {
 		case InlineItemText:
 			start := len(*e.lineBox)
 			inlinePos = e.emitTextItem(r, inlinePos)

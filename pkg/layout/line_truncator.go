@@ -401,7 +401,7 @@ func (t *LineTruncator) TruncateChild(spaceForChild float64, isFirstChild bool, 
 	}
 
 	// Only text fragments can be truncated.
-	if child.InlineItem.Type != InlineItemText {
+	if !child.InlineItem.hasTextFragment() {
 		return isFirstChild, nil
 	}
 
@@ -411,7 +411,7 @@ func (t *LineTruncator) TruncateChild(spaceForChild float64, isFirstChild bool, 
 	case offsetToFit == 0 && !isFirstChild:
 		return false, nil
 	case offsetToFit == 0:
-		offsetToFit = 1
+		offsetToFit = min(1, len(clusters))
 	case offsetToFit == len(clusters) && isFirstChild:
 		offsetToFit--
 	}
@@ -432,6 +432,9 @@ func (t *LineTruncator) keepsLogicalStart(child *LogicalLineItem) bool {
 // keptText is the text truncating child to n grapheme clusters keeps.
 func (t *LineTruncator) keptText(child *LogicalLineItem, clusters []int, n int) string {
 	s := child.Fragment.TextContent
+	if n == 0 {
+		return ""
+	}
 	if t.keepsLogicalStart(child) {
 		return s[:clusters[n-1]]
 	}
@@ -439,6 +442,28 @@ func (t *LineTruncator) keptText(child *LogicalLineItem, clusters []int, n int) 
 		return s
 	}
 	return s[clusters[len(clusters)-n-1]:]
+}
+
+// keptInlineSize is the inline size of the text truncating child to n grapheme
+// clusters keeps. Tabs keep the widths their place on the line gave them: only
+// the leftmost of them, in either direction of the text, can have another width
+// than the tab stops are apart (ShapeResult::CreateForTabulationCharacters),
+// and a left-to-right line keeps the left end of child.
+func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) float64 {
+	style := child.Fragment.Style
+	switch {
+	case !child.InlineItem.isTab():
+		return t.measure(style, t.keptText(child, clusters, n), wdm, true)
+	case n == len(clusters):
+		return child.InlineSize
+	}
+	fontSize, _, _, _, _ := fontPropsFromStyle(style)
+	stops := tabStopsOf(style, fontSize, resolveFont(style, t.fonts), text.GetFontFeatures(style), measurementOrientation(style, wdm))
+	start := 0.0
+	if t.lineDirection == DirectionLTR {
+		start = float64(len(clusters))*stops.interval - child.InlineSize
+	}
+	return stops.tabsWidth(start, n)
 }
 
 // OffsetToFit returns how many grapheme clusters of child, counted from the
@@ -449,7 +474,7 @@ func (t *LineTruncator) keptText(child *LogicalLineItem, clusters []int, n int) 
 func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, width float64, wdm WritingDirectionMode) int {
 	// The kept width grows with the cluster count: binary-search it.
 	return sort.Search(len(clusters), func(n int) bool {
-		return t.measure(child.Fragment.Style, t.keptText(child, clusters, n+1), wdm, true) > width+offsetToFitEpsilon
+		return t.keptInlineSize(child, clusters, n+1, wdm) > width+offsetToFitEpsilon
 	})
 }
 
@@ -458,7 +483,7 @@ func (t *LineTruncator) OffsetToFit(child *LogicalLineItem, clusters []int, widt
 // (line_truncator.cc:572-586).
 func (t *LineTruncator) TruncateText(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) LogicalLineItem {
 	kept := t.keptText(child, clusters, n)
-	inlineSize := t.measure(child.Fragment.Style, kept, wdm, true)
+	inlineSize := t.keptInlineSize(child, clusters, n, wdm)
 	frag := *child.Fragment
 	frag.TextContent = kept
 	frag.TextShapeResult = textShapeResult(kept, frag.Style, frag.BidiLevel, t.fonts)

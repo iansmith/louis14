@@ -317,6 +317,11 @@ func TestLineTruncator_Tabs(t *testing.T) {
 		{"width:120px;direction:rtl;text-indent:15px", "X\t\tXXXX", `"…"@5+10 ellipsis "\t"@15+80 "X"@95+10`},
 		{"width:120px", `X<bdo dir="rtl">` + "\t\t</bdo>XXXX", `"X"@0+10 "\t"@10+70 "…"@80+10 ellipsis`},
 
+		// The first of them is wider than that where the next stop is less than
+		// half a space away.
+		{"width:100px;tab-size:33px", "XXX\t\tXXXX", `"XXX"@0+30 "\t"@30+36 "…"@66+10 ellipsis`},
+		{"width:100px;tab-size:33px;direction:rtl", "XXX\t\tXXXX", `"…"@27+10 ellipsis "\t"@37+33 "XXX"@70+30`},
+
 		// A tab that starts the line stays, and the ellipsis after it is
 		// clipped.
 		{"width:60px", "\tXXXX", `"\t"@0+80 "…"@80+10 ellipsis`},
