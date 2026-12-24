@@ -234,6 +234,38 @@ func TestGridSizingGeometry(t *testing.T) {
 			},
 		},
 		{
+			// In this case and the next, each row is as tall as a multicol
+			// column and the gutter (10/3px, then 110/3px) is not exact in
+			// floating point, whose last bits decide which gaps are dropped
+			// at a column's end (placeMainGaps). These pin louis14's
+			// geometry, not Chrome's: Chrome 159 starts the rows in columns
+			// 1, 2, 3 and 4 in both.
+			name: "multicol with an inexact distributed gutter",
+			src: inColumns(7, `<div id=g style="display:grid; height:490px; align-content:space-between;
+				grid-template-rows:repeat(4,120px)">
+				<div id=a></div><div id=b></div><div id=c></div><div id=d></div></div>`),
+			want: map[string][]fragRect{
+				"a": {{0, 0, 100, 120}},
+				"b": {{200, 0, 100, 120}},
+				"c": {{400, 0, 100, 120}},
+				"d": {{500, 0, 100, 120}},
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 120}, {200, 0, 100, 120}, {300, 0, 100, 120}, {400, 0, 100, 10}, {500, 0, 100, 0}},
+			},
+		},
+		{
+			name: "multicol with a larger inexact distributed gutter",
+			src: inColumns(7, `<div id=g style="display:grid; height:590px; align-content:space-between;
+				grid-template-rows:repeat(4,120px)">
+				<div id=a></div><div id=b></div><div id=c></div><div id=d></div></div>`),
+			want: map[string][]fragRect{
+				"a": {{0, 0, 100, 120}},
+				"b": {{200, 0, 100, 120}},
+				"c": {{300, 36.671875, 100, 83.328125}, {400, 0, 100, 36.671875}},
+				"d": {{500, 0, 100, 120}},
+				"g": {{0, 0, 100, 120}, {100, 0, 100, 120}, {200, 0, 100, 120}, {300, 0, 100, 120}, {400, 0, 100, 110}, {500, 0, 100, 0}},
+			},
+		},
+		{
 			name: "out-of-flow children placed by grid lines",
 			src: `<div id=g style="display:grid; position:relative; width:300px; height:150px; gap:10px;
 				padding:3px 5px; grid-template-columns:50px 1fr [end] 40px; grid-template-rows:30px 40px;
