@@ -447,8 +447,8 @@ func (t *LineTruncator) keptText(child *LogicalLineItem, clusters []int, n int) 
 // keptInlineSize is the inline size of the text truncating child to n grapheme
 // clusters keeps. Tabs keep the widths their place on the line gave them: only
 // the leftmost of them, in either direction of the text, can have another width
-// than the tab stops are apart (ShapeResult::CreateForTabulationCharacters),
-// and a left-to-right line keeps the left end of child.
+// than the tab stops are apart (see measureItemTextAt), and a left-to-right
+// line keeps the left end of child.
 func (t *LineTruncator) keptInlineSize(child *LogicalLineItem, clusters []int, n int, wdm WritingDirectionMode) float64 {
 	style := child.Fragment.Style
 	switch {

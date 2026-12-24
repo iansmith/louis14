@@ -715,8 +715,9 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	// the first line. For intrinsic sizing, percentage components resolve to
 	// zero (CSS Values §10.2 / Blink InlineNode::ComputeMinMaxSizes treats
 	// HasPercent() text-indent as 0). Length and calc() length portions
-	// contribute their resolved value. The breakers need it for the first
-	// line's tabs, whose stops are measured from the edge of the block.
+	// contribute their resolved value. The first line's width starts with it
+	// (LineInfo::ComputeWidth, inline/line_info.cc:418-425 @ a9f50e52,
+	// :418-425 @ feb46ee8), and so do the positions of its tabs.
 	indent := node.Style().ResolveTextIndentIntrinsic()
 	minSpace := lineSpace(0)
 	minLB := NewLineBreaker(itemsData, ctx, minSpace, fonts, LineBreakerMinContent)
@@ -726,8 +727,11 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	// The max-content of each block-in-inline, measured with its min.
 	blockInInlineMax := map[*InlineItem]float64{}
 	minLB.appliedTextIndent = indent
+	minLB.availableWidth -= indent
 	for minLB.NextLine(&line) {
+		lineIndent := minLB.appliedTextIndent
 		minLB.appliedTextIndent = 0
+		minLB.availableWidth += lineIndent
 		if line.IsBlockInInline {
 			// A block-in-inline line contributes the block's own
 			// min-content (LineBreaker::HandleBlockInInline →
@@ -735,12 +739,10 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 			// line_breaker.cc:3293-3296 @ a9f50e522efa).
 			min, max := childInlineContribution(ctx, line.Results[0].Item.LayoutNode, space, availBlock, blockForPct, false)
 			blockInInlineMax[line.Results[0].Item] = max
-			minContent = math.Max(minContent, min)
+			minContent = math.Max(minContent, min+lineIndent)
 			continue
 		}
-		if line.Width > minContent {
-			minContent = line.Width
-		}
+		minContent = math.Max(minContent, line.Width+lineIndent)
 		// A float's min-content contribution is a lower bound
 		// (inline_node.cc:2273-2276 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 		for _, f := range lineFloats(ctx, &line, space, availBlock, blockForPct) {
@@ -758,18 +760,14 @@ func measureInlineMinMax(node *LayoutInputNode, ctx *LayoutContext, space Constr
 	cbDirection := node.Style().GetDirection()
 	maxLB.appliedTextIndent = indent
 	for maxLB.NextLine(&line) {
+		lineIndent := maxLB.appliedTextIndent
 		maxLB.appliedTextIndent = 0
 		if line.IsBlockInInline {
-			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item])
+			maxContent = math.Max(maxContent, blockInInlineMax[line.Results[0].Item]+lineIndent)
 			continue
 		}
-		maxContent = floatsMaxSizeForLine(lineFloats(ctx, &line, space, availBlock, blockForPct), cbDirection, line.Width, maxContent)
+		maxContent = floatsMaxSizeForLine(lineFloats(ctx, &line, space, availBlock, blockForPct), cbDirection, line.Width+lineIndent, maxContent)
 	}
-
-	// Apply the indent to both min and max content, since text-indent is always
-	// applied to the first formatted line.
-	minContent += indent
-	maxContent += indent
 
 	// A negative inline-end margin or text-indent can make min > max: the
 	// max-content encompasses the min-content. Mirrors

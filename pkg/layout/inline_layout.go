@@ -773,6 +773,7 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	opportunities := lineOpportunities{inlineStart: bfcInlineOrigin, inlineEnd: bfcInlineOrigin + contentInlineSize}
 	// retryAfterFloats is lb.afterLeadingFloats of the next pass.
 	retryAfterFloats := false
+	var line LineInfo
 	lb.floatContext = &inlineFloatContext{
 		shouldPush: func(item *InlineItem, position float64) bool {
 			pf, ok := pendingFloats[item]
@@ -821,8 +822,10 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 			return opportunity.inlineSize() - lb.appliedTextIndent
 		},
 		floatOffset: func() float64 {
-			// ComputeFloatOffset takes it from the side baseDir starts on;
-			// the opportunity here is in inline-start offsets already.
+			// The opportunity is in offsets from the block's inline-start.
+			if line.BaseDirection != wdm.Dir {
+				return bfcInlineOrigin + contentInlineSize - opportunity.inlineEnd
+			}
 			return opportunity.inlineStart - bfcInlineOrigin
 		},
 	}
@@ -836,7 +839,6 @@ func (bla *BlockLayoutAlgorithm) layoutInlineChildren(
 	if isFirstLine {
 		blockOffset += initialLetterAdjust
 	}
-	var line LineInfo
 	firstLineAscent := -1.0 // the first line's ascent, for the list marker; -1 means not yet set
 	// Whether an in-flow child placed so far left a breakpoint before the
 	// next line, giving it container separation (Blink
@@ -4321,7 +4323,9 @@ func lineHasOnlyOutOfFlow(line *LineInfo, itemsData *InlineItemsData, wdm Writin
 			return false
 		case InlineItemControl:
 			// The break opportunity the builder generated makes no line
-			// box, a <wbr> does (LineBreaker::HandleControlItem).
+			// box, a <wbr> does (LineBreaker::HandleControlItem,
+			// inline/line_breaker.cc:2982-2983 @ a9f50e52, :3016-3017 @
+			// feb46ee8).
 			return r.Item.isGeneratedForLineBreak
 		case InlineItemText:
 			if r.TextEnd > r.TextStart && r.TextEnd <= len(itemsData.TextContent) {
