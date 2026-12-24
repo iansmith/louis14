@@ -74,6 +74,19 @@ func TestBorderWidth_InheritsComputed(t *testing.T) {
 	}
 }
 
+// Layout gives a style the ::first-line font without running the cascade again
+// (pkg/layout's mergeFirstLineStyle): the element's own em width is of the
+// font the style then has, as a whole number of pixels.
+func TestBorderWidth_FollowsAReplacedFont(t *testing.T) {
+	styles := cascadeHTML(t, `<style>#d { font-size: 10px; border: 0.25em solid }</style><div id="d"></div>`, nil)
+	merged := styleByID(t, styles, "d").Clone()
+	merged.Properties["font-size"] = "30px"
+	merged.UpdateFont(nil)
+	if got := merged.GetBorderWidth().Top; got != 7 {
+		t.Errorf("0.25em in a replaced 30px font = %v, want 7", got)
+	}
+}
+
 // An interpolated border width is converted as a declared one is:
 // CSSLengthInterpolationType::ApplyStandardPropertyValue applies it through
 // StyleBuilder::ApplyProperty, the border widths having no Length setter
