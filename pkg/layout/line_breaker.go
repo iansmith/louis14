@@ -54,260 +54,6 @@ const (
 	LineBreakerMaxContent
 )
 
-// InlineItemResult is the measured output of line breaking for one item
-// within a line. Transient — produced by LineBreaker, consumed by
-// InlineLayoutAlgorithm.
-//
-// Ported from Blink's InlineItemResult (inline_item_result.h).
-type InlineItemResult struct {
-	// Item is the source InlineItem.
-	Item *InlineItem
-	// ItemIndex is the index into InlineItemsData.Items.
-	ItemIndex int
-	// logicalIndex is the result's place in its line before ReorderLineVisual
-	// put the line in visual order; zero on a line that was not reordered.
-	// See logicalOrder.
-	logicalIndex int
-	// hasOnlyBidiTrailingSpaces is set on the spaces that end a line, which
-	// are at the paragraph's level (InlineItemResult::
-	// has_only_bidi_trailing_spaces, core/layout/inline/inline_item_result.h:177
-	// @ feb46ee8).
-	hasOnlyBidiTrailingSpaces bool
-	// expansions is where justification widened the text, in the order it was
-	// given out (LineInfo.justify); InlineSize includes it.
-	expansions []textExpansion
-	// TextStart and TextEnd are the portion of text used (may be a
-	// sub-range of the InlineItem if broken mid-item).
-	TextStart int
-	TextEnd   int
-	// InlineSize is the measured inline size of this result.
-	InlineSize float64
-	// LayoutResult is set for atomic inlines (inline-block, replaced).
-	LayoutResult *LayoutResult
-	// Margins holds the margins for open/close tags.
-	Margins LogicalEdges
-	// CanBreakAfter indicates a valid break opportunity after this item.
-	CanBreakAfter bool
-	// HasHyphen indicates the text was broken at a soft hyphen (U+00AD) or
-	// auto-hyphenation point and a visible "-" should be appended at the end.
-	HasHyphen bool
-	// hyphenInlineSize is the inline size of that "-", which InlineSize
-	// includes and the text does not (InlineItemResult::hyphen,
-	// core/layout/inline/inline_item_result.h:135 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and feb46ee8).
-	hyphenInlineSize float64
-	// carriesBreak is whether the line may break after this close tag,
-	// out-of-flow box or ruby column with an empty base, which carries the
-	// opportunity of the result before it, once resultCanBreakAfter has looked.
-	carriesBreak carriedBreak
-	// RubyColumn is non-nil when this result is a ruby column produced
-	// by LineBreaker.handleRuby. Mirrors Blink's
-	// InlineItemResult::RubyColumn
-	// (`core/layout/inline/inline_item_result_ruby_column.h`).
-	RubyColumn *InlineItemResultRubyColumn
-	// PendingEndOverhang is, on a ruby column's result, the end overhang
-	// the next text on the line may still take: InlineItemResult::
-	// pending_end_overhang (LineBreaker::AddRubyColumnResult,
-	// inline/line_breaker.cc:3617-3620; CommitPendingEndOverhang,
-	// inline/ruby_utils.cc:504-627 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	PendingEndOverhang float64
-	// PositionedFloat is set on a float the line breaker positioned on this
-	// line, and ExclusionSpaceBeforePositionFloat is the exclusion space
-	// before it, restored when the line rewinds past it. HasUnpositionedFloats
-	// is set on a float pushed after the line, positioned at its block-end.
-	// Mirror InlineItemResult::positioned_float,
-	// exclusion_space_before_position_float and has_unpositioned_floats
-	// (inline/inline_item_result.h @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	PositionedFloat                   bool
-	ExclusionSpaceBeforePositionFloat *ExclusionSpace
-	HasUnpositionedFloats             bool
-	// availableWidthBeforePositionFloat is the line's available width before
-	// PositionedFloat narrowed it: the room that the results before it had.
-	availableWidthBeforePositionFloat float64
-	// Style is a per-line style override. When non-nil, it replaces
-	// Item.Style for THIS line only (the underlying InlineItem is shared
-	// across lines and must not be mutated). Set by applyFirstLineStyles
-	// for items that land on the first formatted line, so that the same
-	// InlineItem appearing on a later line still uses its original style.
-	// Mirrors Blink's FirstLineStyleIterator
-	// (`core/css/first_line_style_iterator.cc`) which yields a per-fragment
-	// style without mutating the source LayoutObject style.
-	Style *css.Style
-}
-
-// EffectiveStyle returns the style that applies to this result. The per-line
-// Style override (set by ::first-line application) wins over Item.Style; this
-// preserves the shared InlineItem's original style for use on other lines.
-func (r *InlineItemResult) EffectiveStyle() *css.Style {
-	if r.Style != nil {
-		return r.Style
-	}
-	if r.Item != nil {
-		return r.Item.Style
-	}
-	return nil
-}
-
-// LineInfo represents a complete line produced by the LineBreaker.
-// Ported from Blink's LineInfo (line_info.h).
-type LineInfo struct {
-	// Results are the item results making up this line.
-	Results []InlineItemResult
-	// Width is the actual used width of the line content.
-	Width float64
-	// AvailableWidth is the space available for this line.
-	AvailableWidth float64
-	// TextAlign is the computed text-align for this line.
-	TextAlign string
-	// BaseDirection is the base direction of the line's bidi paragraph
-	// (LineBreaker.computeBaseDirection).
-	BaseDirection Direction
-	// IsLastLine is true if this is the final line.
-	IsLastLine bool
-	// HasForcedBreak is true if the line ends with a forced break (BR, newline).
-	HasForcedBreak bool
-	// HasContent is true when at least one visible item (text or atomic inline)
-	// has been committed to this line. Maintained incrementally by handleText,
-	// breakTextAtWord, and handleAtomicInline so breakTextAtWord can test for
-	// prior visible content in O(1) instead of scanning Results.
-	// Mirrors Blink's LineInfo::HasContent().
-	HasContent bool
-	// trailingSpacesStart is the number of results before the line's trailing
-	// spaces while it is sized to min-content, and 0 when it is not in them.
-	trailingSpacesStart int
-	// canBreakInTrailingSpaces is whether the line can break at
-	// trailingSpacesStart, whatever the result before it is: Blink sets
-	// can_break_after on the last result, "even if it was nowrap"
-	// (HandleTrailingSpaces, core/layout/inline/line_breaker.cc:2467-2470,
-	// :2512-2513 @ a9f50e52, :2502-2505, :2547-2548 @ feb46ee8).
-	canBreakInTrailingSpaces bool
-	// spacesBeforeFloat is the number of results up to a float that took the
-	// room of the spaces before it, 0 without one. A break before that float
-	// no longer fits, so HandleOverflow looks for an earlier one first
-	// (width_to_rewind > 0, core/layout/inline/line_breaker.cc:4096-4102 @
-	// a9f50e52, :4165-4171 @ feb46ee8).
-	spacesBeforeFloat int
-	// rewoundTo is the number of results the line was last rewound to, 0 if it
-	// was not. What spaces those end in is found out again (Rewind leaves
-	// trailing_whitespace_ at kUnknown, core/layout/inline/line_breaker.cc:4442
-	// @ a9f50e52, :4511 @ feb46ee8).
-	rewoundTo int
-	// spacesOverflow is true when the spaces that end the line do not hang but
-	// overflow it, with no opportunity to go back to
-	// (nonOverflowingHangWidth).
-	spacesOverflow bool
-	// HasOverflow is true when the content does not fit the line, and no
-	// opportunity to break lets it (LineInfo::HasOverflow, core/layout/inline/
-	// line_info.h:182-183 @ a9f50e52, :176-177 @ feb46ee8). Set by finishLine.
-	HasOverflow bool
-	// continuesAtStart is true when a negative start edge took a min-content
-	// line that was over back to its start, so that text goes on there
-	// (HandleOpenTag, core/layout/inline/line_breaker.cc:3955-3964 @ a9f50e52,
-	// :4024-4033 @ feb46ee8).
-	continuesAtStart bool
-	// HangWidth is the inline size of the white space hanging at the end
-	// of the line: blink::LineInfo::HangWidth (inline/line_info.h:162 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), set by finishLine
-	// (computeTrailingSpaceWidth). The line box is narrower by it
-	// (createLineBoxEx).
-	HangWidth float64
-
-	// endOffsetForJustify is where in the text the part of the line that
-	// justification expands ends: before the spaces that hang
-	// (LineInfo::EndOffsetForJustify, core/layout/inline/line_info.h:221 @
-	// a9f50e52, :215 @ feb46ee8).
-	endOffsetForJustify int
-
-	// LineStyle is the style a ruby base or ruby text line is aligned with:
-	// blink::LineInfo::line_style_ as LineBreaker::AddRubyColumnResult
-	// overrides it (third_party/blink/renderer/core/layout/inline/
-	// line_breaker.cc:3583, :3596 @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), the ruby's style for a base
-	// line and the ruby-text box's own for an annotation line. Set by
-	// handleRuby; nil on any other line, whose alignment comes from the
-	// block's style in inline layout.
-	LineStyle *css.Style
-	// IsRubyBase is true if this LineInfo is the sub-line of a ruby
-	// column's base. Set by LineBreaker.CreateSubLineInfo when building
-	// the column payload in handleRuby. Mirrors Blink's
-	// LineInfo::SetIsRubyBase (line_info.h).
-	IsRubyBase bool
-	// IsRubyText is true if this LineInfo is the sub-line of a ruby
-	// column's annotation (`<rt>`). Set by LineBreaker.CreateSubLineInfo.
-	// Mirrors Blink's LineInfo::SetIsRubyText.
-	IsRubyText bool
-	// IsBlockInInline is true for the line that holds a block-in-inline
-	// item, alone. Mirrors Blink's LineInfo::IsBlockInInline
-	// (inline/line_info.h @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	IsBlockInInline bool
-
-	// RubyColumns is the set of ruby columns on this (top-level) line —
-	// the InlineItemResultRubyColumn payloads emitted by handleRuby for
-	// this line, in order. Consumed by UpdateRubyColumnInlinePositions
-	// + RubyBlockPositionCalculator during inline layout.
-	RubyColumns []*InlineItemResultRubyColumn
-}
-
-// widthForAlignment is the line's inline size without the spaces that hang at
-// its end (LineInfo::WidthForAlignment, core/layout/inline/line_info.h:157-158
-// @ a9f50e52 and feb46ee8).
-func (line *LineInfo) widthForAlignment() float64 {
-	return line.Width - line.HangWidth
-}
-
-// nonOverflowingHangWidth returns the part of the line's width that does not
-// make it overflow its opportunity: the spaces that hang, except where
-// HandleOverflow found no opportunity before them (LineInfo::SetHasOverflow,
-// core/layout/inline/line_breaker.cc:4258 @ a9f50e52, :4327 @ feb46ee8).
-func (line *LineInfo) nonOverflowingHangWidth() float64 {
-	if line.spacesOverflow {
-		return 0
-	}
-	return line.HangWidth
-}
-
-// GetTextAlign is blink::LineInfo::GetTextAlign for a ruby line
-// (third_party/blink/renderer/core/layout/inline/line_info.cc:109-125 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a ruby base is justified, and
-// so is ruby text whose ruby-align is space-between, or space-around with a
-// text-align of start (the initial value) or justify; otherwise the line
-// style's text-align applies. A ruby line is one whole line, so that is the
-// last-line value (ComputedStyle::GetTextAlign(is_last_line),
-// core/style/computed_style.cc:1824-1855): text-align-last, or for `auto`
-// text-align with justify falling back to start. handleRuby stores the
-// result in TextAlign, as LineInfo::UpdateTextAlign does (line_info.cc:
-// 275-276). Lines that are not ruby lines get TextAlign from the block's
-// style in inline layout and do not call this.
-func (line *LineInfo) GetTextAlign() string {
-	if line.IsRubyBase {
-		return "justify"
-	}
-	textAlign, textAlignLast := "start", "auto"
-	rubyAlign := css.RubyAlignSpaceAround
-	if line.LineStyle != nil {
-		if ta, ok := line.LineStyle.Get("text-align"); ok {
-			textAlign = ta
-		}
-		textAlignLast = line.LineStyle.GetTextAlignLast()
-		rubyAlign = line.LineStyle.GetRubyAlign()
-	}
-	if line.IsRubyText {
-		if (rubyAlign == css.RubyAlignSpaceAround && (textAlign == "start" || textAlign == "justify")) ||
-			rubyAlign == css.RubyAlignSpaceBetween {
-			return "justify"
-		}
-	}
-	switch {
-	case textAlignLast != "auto":
-		return textAlignLast
-	case textAlign == "justify":
-		return "start"
-	}
-	return textAlign
-}
-
 // LineBreaker consumes an InlineItemsData and produces lines one at a time.
 // Each call to NextLine() fills a LineInfo with the items for one line.
 //
@@ -1262,7 +1008,8 @@ func (lb *LineBreaker) rubyColumnClosingAt(offset int) (column RubyItemIndexes, 
 // line, so that a line that keeps its items when they overflow does not look at
 // all of them again for each one that follows. Blink keeps the state in state_
 // and can_break_after on the results (core/layout/inline/line_breaker.h @
-// a9f50e52); here both are read off the results when they are first asked for.
+// a9f50e52); here the state is read off the results when it is first asked
+// for, and can_break_after is set on them then (breaksEnd).
 type knownResults struct {
 	// states are the states of the line before its first result and after each
 	// of the first ones (lineBreakState).
@@ -1282,6 +1029,9 @@ type knownResults struct {
 	gluedResults int
 	// indentOnly is what indentOverflows found.
 	indentOnly indentOnlyResults
+	// breaksEnd is the number of first results whose CanBreakAfter is set
+	// (resultCanBreakAfter).
+	breaksEnd int
 }
 
 // indentOnlyResults says that the first end results on the line are nothing but
@@ -1316,6 +1066,7 @@ func (k *knownResults) cut(n int) {
 	k.states = k.states[:min(len(k.states), n+1)]
 	k.emptyEnd = min(k.emptyEnd, n)
 	k.unbreakableEnd = min(k.unbreakableEnd, n)
+	k.breaksEnd = min(k.breaksEnd, n)
 	k.noBreak.end = min(k.noBreak.end, n)
 	if n < k.gluedResults {
 		k.gluedEnd, k.gluedResults = 0, 0
@@ -1327,25 +1078,12 @@ func (k *knownResults) cut(n int) {
 	}
 }
 
-// carriedBreak is an InlineItemResult's carriesBreak.
-type carriedBreak uint8
-
-const (
-	carriedBreakUnknown carriedBreak = iota
-	carriedBreakNo
-	carriedBreakYes
-)
-
 // setTrailingSpacesStart starts the line's trailing spaces at its end. The line
 // can break there if canBreak.
 func (lb *LineBreaker) setTrailingSpacesStart(line *LineInfo, canBreak bool) {
 	// The opportunity at the old start, which the results after it carry on,
 	// is gone.
-	from := max(line.trailingSpacesStart-1, 0)
-	lb.known.cut(from)
-	for i := from; i < len(line.Results); i++ {
-		line.Results[i].carriesBreak = carriedBreakUnknown
-	}
+	lb.known.cut(max(line.trailingSpacesStart-1, 0))
 	line.trailingSpacesStart, line.canBreakInTrailingSpaces = len(line.Results), canBreak
 }
 
@@ -2958,9 +2696,6 @@ func (lb *LineBreaker) breakAnywhereAfterOverflow(line *LineInfo) bool {
 	}
 	lb.overrideBreakAnywhere = true
 	lb.known.reset()
-	for i := range line.Results {
-		line.Results[i].carriesBreak = carriedBreakUnknown
-	}
 	return true
 }
 
@@ -3216,21 +2951,57 @@ func (lb *LineBreaker) truncateTextResult(r *InlineItemResult, end int) {
 	lb.currentTextOffset = end
 }
 
-// resultCanBreakAfter reports whether the line may break after result i:
-// after its trailing spaces, after text whose next character starts a fresh
-// word, after an atomic inline, after a ruby column with ruby-text where its
-// base text allows it (CanBreakAfterRubyColumn,
-// core/layout/inline/line_breaker.cc:3640-3665 @ a9f50e52, :3697-3722 @
-// feb46ee8), and after a close tag or an out-of-flow box when the line could
-// break before it (both carry the opportunity of the result they follow:
-// HandleOutOfFlowPositioned, :3909-3922 @ a9f50e52, :3978-3991 @ feb46ee8);
-// never after an open tag, whose opportunity belongs to the result before it.
-// Mirrors
-// can_break_after as ComputeCanBreakAfter, HandleCloseTag and
-// HandleOpenTag set it (inline/line_breaker.cc:270-274, :3947-4060 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// resultCanBreakAfter reports whether the line may break after result i, and
+// sets CanBreakAfter of the results up to it, in order. Blink sets
+// can_break_after (core/layout/inline/inline_item_result.h:165 @ feb46ee8 and
+// @ a9f50e52) in the handler that appends each result. Here the results are
+// still changed in place after they are appended (their ends, the start of the
+// trailing spaces), so the flag of a result is set when it is first asked for,
+// and while the line is being broken lb.known forgets it when that result or
+// one before it changes (cut). finishLine asks for the last result of a line
+// that is laid out, so each of its results has its flag.
 func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 	countLineWork(1)
+	if i < 0 {
+		// No result is before the first (handleText asks on a line that its
+		// indent has filled): the answer is that of trailing spaces that start
+		// there, canBreakAfterOf's first.
+		return line.trailingSpacesStart == 0 && line.canBreakInTrailingSpaces
+	}
+	for ; lb.known.breaksEnd <= i; lb.known.breaksEnd++ {
+		countLineWork(1)
+		line.Results[lb.known.breaksEnd].CanBreakAfter = lb.canBreakAfterOf(line, lb.known.breaksEnd)
+	}
+	return line.Results[i].CanBreakAfter
+}
+
+// canBreakAfterOf is the CanBreakAfter of result i of the line, once those of
+// the results before it are set (resultCanBreakAfter). It answers as the
+// handler that appends the result in Blink sets can_break_after
+// (core/layout/inline/line_breaker.cc, lines @ a9f50e52 / @ feb46ee8):
+//   - text: the break iterator's answer at its end, where the line wraps
+//     (ComputeCanBreakAfter, :270-275 / :271-276), and the opportunity of
+//     the line's trailing spaces at their end (HandleTrailingSpaces);
+//   - an atomic inline: CanBreakAfterAtomicInline (:3158 / :3197);
+//   - a float: where the line wraps and nothing before the float makes a
+//     line box (HandleFloat, :3745-3749 / :3802-3806);
+//   - the opportunity of a <wbr>: always (HandleControlItem, :2984 / :3018);
+//   - a ruby column with ruby-text: where its base text allows it
+//     (CanBreakAfterRubyColumn, :3640-3665 / :3697-3722, set at :3609-3610 /
+//     :3666-3667);
+//   - an out-of-flow box: the opportunity of the result before it
+//     (HandleOutOfFlowPositioned, :3910-3921 / :3979-3990);
+//   - a close tag: the opportunity of the result before it, or its own
+//     before a space or where it turns wrapping on (HandleCloseTag,
+//     :4036-4043, :4051-4056 and :4061-4062 / :4105-4112, :4120-4125 and
+//     :4130-4131);
+//   - an open tag: never, its opportunity belongs to the result before it
+//     (HandleOpenTag, :3947-3998 / :4016-4067).
+//
+// louis14 stand-in: a close tag leaves the flag of the result before it set,
+// where HandleCloseTag clears it (last->can_break_after = false, :4043 /
+// :4112); closeTagTakesBreak answers that.
+func (lb *LineBreaker) canBreakAfterOf(line *LineInfo, i int) bool {
 	if i+1 == line.trailingSpacesStart {
 		return line.canBreakInTrailingSpaces
 	}
@@ -3272,7 +3043,11 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 			item := lb.itemsData.Items[r.ItemIndex-1]
 			return lb.autoWrapAfterItem(r.ItemIndex-1) && lb.breakIterator(lb.lineBreakSettingsFor(item.Style)).IsBreakable(r.TextEnd)
 		}
-		return lb.carriesBreakBefore(line, i)
+		// Both carry the opportunity of the result before them, which is set
+		// by now. A ruby column keeps its own (closeTagTakesBreak), and a
+		// close tag can have one itself.
+		return line.Results[i-1].RubyColumn == nil && line.Results[i-1].CanBreakAfter ||
+			r.Item.Type == InlineItemCloseTag && (lb.closeTagBreaksBeforeSpace(r.ItemIndex) || lb.closeTagTurnsWrappingOn(line, i))
 	case InlineItemFloat:
 		// "Allow to break after leading floats" (HandleFloat,
 		// inline/line_breaker.cc:3802-3806 @ feb46ee8).
@@ -3297,23 +3072,6 @@ func (lb *LineBreaker) resultCanBreakAfter(line *LineInfo, i int) bool {
 		return lb.startsAfterBreakOpportunity(lb.itemsData.Items[column.ColumnEnd].EndOffset)
 	}
 	return false
-}
-
-// carriesBreakBefore reports whether the line can break after result i, which
-// has no character of its own to break after, because it can break after the
-// result before it. A ruby column keeps its opportunity (closeTagTakesBreak),
-// and a close tag can have one itself (closeTagBreaksBeforeSpace,
-// closeTagTurnsWrappingOn).
-func (lb *LineBreaker) carriesBreakBefore(line *LineInfo, i int) bool {
-	r := &line.Results[i]
-	if r.carriesBreak == carriedBreakUnknown {
-		r.carriesBreak = carriedBreakNo
-		if line.Results[i-1].RubyColumn == nil && lb.resultCanBreakAfter(line, i-1) ||
-			r.Item.Type == InlineItemCloseTag && (lb.closeTagBreaksBeforeSpace(r.ItemIndex) || lb.closeTagTurnsWrappingOn(line, i)) {
-			r.carriesBreak = carriedBreakYes
-		}
-	}
-	return r.carriesBreak == carriedBreakYes
 }
 
 // closeTagTakesBreak reports whether the opportunity after result i of the line
@@ -3502,7 +3260,7 @@ func (lb *LineBreaker) breakTextAtWord(
 	if hasSoftHyphen && settings.softHyphen {
 		// After a soft hyphen the line can break before the text.
 		glueForcible = glueForcible && !strings.HasSuffix(lb.itemsData.TextContent[:textStart], string(text.SoftHyphen))
-		return lb.breakTextAtSoftHyphen(item, content, words, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, breakAnywhere, isContinuation, glueForcible)
+		return lb.breakTextAtSoftHyphen(item, content, words, textStart, textEnd, fontSize, font, features, line, remaining, hyphenWidth, letterSpacing, wordSpacing, settings, isContinuation, glueForcible)
 	}
 
 	for i, word := range words {
@@ -3546,8 +3304,15 @@ func (lb *LineBreaker) breakTextAtWord(
 			// reach this loop — handleText dispatches them to
 			// breakTextAtCharacter earlier.) Spaces that hang fit, whatever
 			// their width.
-			if breakAnywhereIfOverflow && usedWidth+measureWord(settings.withoutHangingSpaces(word)) > remaining {
-				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+			if usedWidth+measureWord(settings.withoutHangingSpaces(word)) > remaining {
+				if breakAnywhereIfOverflow {
+					return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+				}
+				// Or text before it on the line does: the run may end
+				// there.
+				if lb.breakAnywhereAfterTextOverflow(line) {
+					return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, settings)
+				}
 			}
 			usedWidth += wordWidth
 			fitted++
@@ -3645,7 +3410,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	remaining float64,
 	hyphenWidth float64,
 	letterSpacing, wordSpacing float64,
-	breakAnywhere lineBreakSettings,
+	settings lineBreakSettings,
 	isContinuation, glueForcible bool,
 ) bool {
 	orientation := lb.measurementOrientation(item.Style)
@@ -3657,13 +3422,13 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 	offset := 0
 	for i, word := range words {
 		offset += len(word)
-		isSoftHyph := breakAnywhere.endsInSoftHyphen(word)
+		isSoftHyph := settings.endsInSoftHyphen(word)
 		// The end of the text is a break point only for the hyphen it
 		// shows there: whether the line may break after other text is the
 		// next item's question.
 		if i < len(words)-1 || isSoftHyph {
 			// The hyphen of a soft hyphen that spaces follow is before them.
-			isSoftHyph = isSoftHyph || breakAnywhere.endsInSoftHyphen(breakAnywhere.withoutBreakableSpaces(word))
+			isSoftHyph = isSoftHyph || settings.endsInSoftHyphen(settings.withoutBreakableSpaces(word))
 			breaks = append(breaks, breakPoint{byteOffset: offset, isSoftHyph: isSoftHyph})
 		}
 	}
@@ -3680,7 +3445,7 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 		// The spaces that end the line hang: the text before them is what
 		// has to fit.
 		totalWidth := segWidth
-		if trimmed := breakAnywhere.withoutHangingSpaces(segment); len(trimmed) < len(segment) {
+		if trimmed := settings.withoutHangingSpaces(segment); len(trimmed) < len(segment) {
 			totalWidth = measureTextContent(trimmed, fontSize, font, features, letterSpacing, wordSpacing, orientation)
 		}
 		if bp.isSoftHyph {
@@ -3703,8 +3468,12 @@ func (lb *LineBreaker) breakTextAtSoftHyphen(
 			if lb.breakAfterLeadingFloats(line) {
 				return true
 			}
-			if breakAnywhere.breakAnywhereIfOverflow {
-				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, breakAnywhere)
+			if settings.breakAnywhereIfOverflow {
+				settings.breakType = text.LineBreakBreakCharacter
+				return lb.breakTextAtCharacter(item, textStart, textEnd, fontSize, font, features, line, remaining, settings)
+			}
+			if glueForcible && lb.breakAnywhereAfterTextOverflow(line) {
+				return lb.breakTextAtWord(item, content, textStart, textEnd, fontSize, font, features, line, remaining, settings)
 			}
 			// Force content onto the line — use the first break point.
 			if len(breaks) > 0 {
@@ -3981,15 +3750,47 @@ func findAutoHyphenPoints(word string) []int {
 // textStart, which breaks with settings and does not fit after that
 // content. Breaking at every character, or with an opportunity before the
 // text, the line ends before it; else it ends at its last opportunity, as
-// in breakTextAtWord. It reports false, changing nothing, when the text
-// continues a glued run that starts the line: that overflows on it.
+// in breakTextAtWord. It reports false, leaving the line as it is, when the
+// text continues a glued run that starts the line and no text of the run
+// breaks anywhere then (breakAnywhereAfterTextOverflow): that overflows on it.
 func (lb *LineBreaker) endLineBeforeText(line *LineInfo, textStart int, settings lineBreakSettings) bool {
 	isContinuation := settings.breakType != text.LineBreakBreakCharacter && !lb.startsAfterBreakOpportunity(textStart)
 	if isContinuation && lb.gluedRunStartsLine(line, textStart) {
+		if lb.breakAnywhereAfterTextOverflow(line) {
+			return lb.endLineBeforeText(line, textStart, settings)
+		}
 		return false
 	}
 	lb.endLineBeforeItem(line, isContinuation)
 	return true
+}
+
+// breakAnywhereAfterTextOverflow is breakAnywhereAfterOverflow for text that
+// does not fit and continues a glued run that starts the line: the run has no
+// opportunity that leaves what fits, but text of the line may break anywhere
+// then, for which HandleOverflow breaks the line again (core/layout/inline/
+// line_breaker.cc:4249-4255 @ a9f50e52, :4318-4324 @ feb46ee8). Where it
+// reports true the caller breaks the text again: the run may no longer be
+// glued.
+//
+// louis14 stand-in: Blink keeps break_anywhere_if_overflow on every result, of
+// the style current where the result was added (AddItem, :591 @ a9f50e52, :595
+// @ feb46ee8), and HandleOverflow takes it from the current style and from
+// each result it walks back over (:4088 and :4093 @ a9f50e52, :4157 and :4162
+// @ feb46ee8). breakAnywhereAfterOverflow asks the styles of the text results
+// of the line that wrap instead. A line where only a tag or a box has the flag
+// is broken again by Blink alone, which should give the same line: only text
+// of such a style breaks at any character then (SetCurrentStyle, :4607-4614 @
+// a9f50e52, :4676-4683 @ feb46ee8).
+//
+// Only while the line looks for items that fit: for text that does not break
+// anywhere itself, Blink calls HandleOverflow in that state alone, and adds
+// the text up to its first opportunity once the line has overflowed
+// (HandleText, :1459-1472 @ a9f50e52, :1495-1508 @ feb46ee8). In min-content
+// there is nothing to break again: the text breaks anywhere from the start
+// (SetCurrentStyle, :4610-4613 @ a9f50e52, :4679-4682 @ feb46ee8).
+func (lb *LineBreaker) breakAnywhereAfterTextOverflow(line *LineInfo) bool {
+	return lb.mode == LineBreakerContent && lb.lineBreakState(line) == lineBreakContinue && lb.breakAnywhereAfterOverflow(line)
 }
 
 // breakTextAtCharacter fills the line with text broken at the opportunities
@@ -4715,7 +4516,7 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 			trimmed := strings.TrimRightFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
-				lb.trimResultText(line, r, r.TextStart, r.TextStart+len(trimmed))
+				lb.trimResultText(line, i, r.TextStart, r.TextStart+len(trimmed))
 				if len(trimmed) == 0 {
 					continue // trimmed to empty — keep scanning for more trailing space
 				}
@@ -4729,16 +4530,36 @@ func (lb *LineBreaker) removeTrailingCollapsibleSpace(line *LineInfo) bool {
 	return false
 }
 
-// trimResultText narrows text result r of line to the text from start to end,
+// trimResultText narrows text result i of line to the text from start to end,
 // measured in the font handleText measured the result in.
-func (lb *LineBreaker) trimResultText(line *LineInfo, r *InlineItemResult, start, end int) {
+func (lb *LineBreaker) trimResultText(line *LineInfo, i, start, end int) {
+	r := &line.Results[i]
 	size := lb.measureResultText(r, lb.itemsData.TextContent[start:end]) + r.hyphenInlineSize
 	line.Width -= r.InlineSize - size
 	r.TextStart, r.TextEnd, r.InlineSize = start, end, size
+	// The text ends elsewhere, and its flag is of the text that is left. A
+	// close tag or an out-of-flow box after it keeps the opportunity it carried
+	// when the line was broken: Blink moves can_break_after to it there
+	// (HandleCloseTag, core/layout/inline/line_breaker.cc:4036-4043 @ a9f50e52,
+	// :4105-4112 @ feb46ee8), and sets no can_break_after where it removes the
+	// trailing space (RemoveTrailingCollapsibleSpace, :2564-2613 @ a9f50e52,
+	// :2600-2649 @ feb46ee8). A ruby base line's results are its own
+	// breaker's, whose items they index: lb sets no flag of theirs.
+	if !line.IsRubyBase && i < lb.known.breaksEnd {
+		r.CanBreakAfter = lb.canBreakAfterOf(line, i)
+	}
 }
 
 // finishLine applies trailing whitespace trimming and sets final line properties.
 func (lb *LineBreaker) finishLine(line *LineInfo) {
+	// Every result of a line that is laid out has its CanBreakAfter from here
+	// on, of the line as it was broken: removing the spaces at its ends
+	// changes that of their text only (trimResultText). Nothing reads it on a
+	// line that only sizes its block, or a ruby column.
+	if lb.mode == LineBreakerContent {
+		lb.resultCanBreakAfter(line, len(line.Results)-1)
+	}
+
 	// CSS 2.1 §16.6.1: strip leading collapsible whitespace at the start of the line.
 	// Skip past floats, CloseTags, OpenTags, and OOF items to find the first actual
 	// text — a line that begins with a float still strips leading whitespace from
@@ -4753,7 +4574,7 @@ func (lb *LineBreaker) finishLine(line *LineInfo) {
 			content := lb.itemsData.TextContent[r.TextStart:r.TextEnd]
 			trimmed := strings.TrimLeftFunc(content, text.IsCollapsibleSpace)
 			if len(trimmed) < len(content) && r.Item.Style != nil {
-				lb.trimResultText(line, r, r.TextEnd-len(trimmed), r.TextEnd)
+				lb.trimResultText(line, i, r.TextEnd-len(trimmed), r.TextEnd)
 			}
 			break
 		}
@@ -4933,17 +4754,6 @@ func (lb *LineBreaker) availableWidthToFitAt(line *LineInfo, i int) float64 {
 	return lb.availableWidthToFit()
 }
 
-// advance is how far the result moves the position: its inline size and, of an
-// atomic inline, the margins too, which InlineSize leaves out (Blink's
-// inline_size has them, HandleAtomicInline, core/layout/inline/
-// line_breaker.cc:3150 @ a9f50e52, :3189 @ feb46ee8).
-func (r *InlineItemResult) advance() float64 {
-	if r.Item.Type != InlineItemAtomicInline {
-		return r.InlineSize
-	}
-	return r.InlineSize + r.Margins.InlineStart + r.Margins.InlineEnd
-}
-
 // endsInPreservedRun reports whether text result i, with more of its item to
 // come, ends in spaces that the line takes whole although they collapse: those
 // from a U+3000 on. The text before them, one character at least, is broken off
@@ -5073,7 +4883,14 @@ func (lb *LineBreaker) splitTrailingBidiPreservedSpace(line *LineInfo) {
 		spaces.TextStart = end
 		spaces.InlineSize -= r.InlineSize
 		spaces.hasOnlyBidiTrailingSpaces = true
-		r.CanBreakAfter = false
+		// The spaces end where the text did, and keep its opportunity: a
+		// text answers for its own end here. Blink's spaces have no
+		// can_break_after (core/layout/inline/line_breaker.cc:2837-2842 @
+		// a9f50e52, :2873-2878 @ feb46ee8).
+		if i < lb.known.breaksEnd {
+			r.CanBreakAfter = lb.canBreakAfterOf(line, i)
+			lb.known.breaksEnd++
+		}
 		line.Results = slices.Insert(line.Results, i+1, spaces)
 		return
 	}
@@ -5222,7 +5039,10 @@ func (lb *LineBreaker) rewindTrailingOpenTags(line *LineInfo) {
 	if end == 0 || end == len(line.Results) {
 		return
 	}
+	// The results that stay did not change.
+	breaksEnd := min(lb.known.breaksEnd, end)
 	line.Width -= lb.rewind(line, end)
+	lb.known.breaksEnd = breaksEnd
 }
 
 // rewindableOpenTagsStart returns the number of results before the open tags
@@ -5242,14 +5062,6 @@ func (lb *LineBreaker) rewindableOpenTagsStart(line *LineInfo) int {
 		}
 	}
 	return start
-}
-
-// textStart returns the offset the line's first result starts at.
-func (line *LineInfo) textStart() int {
-	if first := &line.Results[0]; first.Item.Type == InlineItemText {
-		return first.TextStart
-	}
-	return line.Results[0].Item.StartOffset
 }
 
 // followsCollapsedText reports whether the item before result i of the line,

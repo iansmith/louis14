@@ -10,7 +10,8 @@ import (
 )
 
 // linePositionCase is a block of the given width and style, and where its
-// size and characters are in Chrome 159.0.8154.59: "40x20 |0:@0XX |10:@0YX" is
+// size and characters are in Chrome 159.0.8154.59, unless the test says that
+// its wants were not measured there: "40x20 |0:@0XX |10:@0YX" is
 // a block 40 wide and 20 high, with XX at the start of the line at y 0 and YX
 // at the start of the one at y 10. A run of characters side by side has one
 // "@x"; the spaces are left out. The content stands for: I U+3000; <n> a nowrap
@@ -159,6 +160,26 @@ func TestTrailingSpacesEndLinePositions(t *testing.T) {
 		{"73px", "", `<E><PW> &nbsp; XXXXX</> I</>`, "73x20 |10:@0XXXXX"},
 		{"max-content", "white-space:break-spaces", `<M-8><span> </> </>`, "12x10"},
 		{"30px", "white-space:pre-wrap", `<E>YY<wbr> </> X`, "30x20 |0:@0YY |10:@0X"},
+	})
+}
+
+// TestSpaceAfterIndentThatOverflowsPositions starts a line with an indent that
+// is wider than the line, and a space: the line has overflowed before its
+// first result, where handleText asks for the opportunity before the text.
+// The wants are louis14's own: they have not been measured in Chrome. See
+// TestTextIndentWiderThanTheRoom for such an indent beside a float.
+func TestSpaceAfterIndentThatOverflowsPositions(t *testing.T) {
+	checkLinePositions(t, []linePositionCase{
+		{"100px", "text-indent:200px", `IXX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:120px", `IXX YY`, "100x20 |10:@0XX@30YY"},
+		{"100px", "text-indent:101px", `IIXX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px;overflow-wrap:anywhere", `IXX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px;white-space:break-spaces", ` XX`, "100x20 |10:@0XX"},
+		// The space hangs, is in a span, is collapsed, or the indent fits.
+		{"100px", "text-indent:200px;white-space:pre-wrap", ` XX`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px", `<span>IXX</>`, "100x20 |10:@0XX"},
+		{"100px", "text-indent:200px", ` XX`, "100x10 |0:@200XX"},
+		{"100px", "text-indent:100px", `IXX`, "100x20 |10:@0XX"},
 	})
 }
 
