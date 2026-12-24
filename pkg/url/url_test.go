@@ -57,6 +57,18 @@ func TestCompleteURL(t *testing.T) {
 		{"empty-base-dot-dot", "..", "", "../"},
 		{"empty-base-inner-dots", "./x/../y.png", "", "y.png"},
 
+		// A reference net/url rejects is a path all the same, relative to
+		// the directory of an absolute base, and stays below its root.
+		{"stray-percent-root-relative-base", "100%.png", "/a/i.css", "/a/100%.png"},
+		{"stray-percent-https-base", "100%.png", "https://example.com/a/i.css?v=1/2#f", "https://example.com/a/100%.png"},
+		{"stray-percent-host-only-base", "100%.png", "https://example.com", "https://example.com/100%.png"},
+		{"stray-percent-directory", "x%/", "/a/i.css", "/a/x%/"},
+		{"stray-percent-above-the-root", "../../../100%.png", "/a/i.css", "/100%.png"},
+		{"stray-percent-with-query", "100%.png?v=%", "/a/i.css", "/a/100%.png?v=%"},
+		{"colon-in-first-segment", "1:2.png", "/a/i.css", "/a/1:2.png"},
+		{"stray-percent-empty-segment-in-base", "100%.png", "/a//i.css", "/a//100%.png"},
+		{"stray-percent-in-fragment-of-query-only", "?q#50%", "/a/i.css?old", "/a/i.css?q#50%"},
+
 		// Absolute http base + relative ref (the case that broke under path.Join).
 		{
 			"https-base-rel-ref",

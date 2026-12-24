@@ -126,6 +126,8 @@ func TestBaseElement_FrameSrcSetAgainAndBaseChange(t *testing.T) {
 		{"src set again, base added", []string{setSrc + addBase}, true},
 		{"src set again, layout, base added", []string{setSrc, addBase}, true},
 		{"src set again twice, layout, base added", []string{setSrc + setSrc, addBase}, true},
+		// An <iframe>'s data attribute is no location of its.
+		{"base added, layout, data set", []string{addBase, `document.querySelector("iframe").setAttribute("data", "x");`}, true},
 	} {
 		doc := parseHTML(t, `<head></head><body><iframe src="child.html"></iframe></body>`)
 		var fetched []string
@@ -162,8 +164,10 @@ func TestBaseElement_FrameSrcSetAgainAndBaseChange(t *testing.T) {
 // A <base> in a tree that is in no document is none of any document's: its
 // href attribute changes no base URL (HTMLBaseElement::ParseAttribute asks
 // IsInDocumentTree, core/html/html_base_element.cc:36-46 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :36-41 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and its href is completed
+// feb46ee808abee961e9321277b70b55697d3f8ad; at
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :36-43, the document processes
+// its <base> elements for any and finds only those in its tree), and its
+// href is completed
 // against the fallback base URL of its node document, the script's for an
 // element a custom element constructor made
 // (V8HTMLConstructor::HtmlConstructor, bindings/core/v8/

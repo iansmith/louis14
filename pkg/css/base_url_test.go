@@ -191,6 +191,15 @@ func TestStyleSheetBaseURL_ImportedSheetURLWithQueryOrFragment(t *testing.T) {
 	}
 }
 
+// A url() that net/url rejects, here for a "%" that escapes nothing, is
+// completed against the imported sheet's URL like any other.
+func TestStyleSheetBaseURL_ImportedSheetURLFunctionNetURLRejects(t *testing.T) {
+	doc, fetched := parseWithBase(t, `<style>@import "/a/i.css";</style>`, "",
+		map[string]string{"/a/i.css": `:root { background-image: url(100%.png) }`})
+	wantBackgrounds(t, doc, "/a/100%.png")
+	wantFetched(t, fetched, "/a/i.css")
+}
+
 // A <style> inserted in one subtree with a <base> before it makes its sheet
 // after the base URL changed, and the sheets made before keep theirs
 // (ContainerNode::NotifyNodeInsertedInternal tells the nodes in tree order,
