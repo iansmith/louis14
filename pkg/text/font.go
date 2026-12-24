@@ -44,9 +44,10 @@ type Font struct {
 }
 
 // NewFont returns the Font of a font-family value and the style's font
-// selection properties, the arguments of FontPathForFamilyWithSynthesis.
-func (fc FontConfig) NewFont(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) *Font {
-	return &Font{fontFallbackList: fc.newFontFallbackList(family, request, mono, ahem, synthBold, synthStyle)}
+// selection properties, the arguments of FontPathForFamilyWithSynthesis: the
+// bool before ahem is not read, as there (FontPathForFamily).
+func (fc FontConfig) NewFont(family string, request fontselection.FontSelectionRequest, _, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) *Font {
+	return &Font{fontFallbackList: fc.newFontFallbackList(family, request, ahem, synthBold, synthStyle)}
 }
 
 // NewFontForPath returns the Font whose list is the one font at fontPath,
@@ -127,7 +128,7 @@ func (f *Font) cacheKeyID() uint32 {
 	// system fallback reads only the language's row. The language selects
 	// glyphs of a font too.
 	bold, italic := l.lastFontFace()
-	fmt.Fprintf(&b, "%t%t%t%d", bold, italic, l.mono, f.variantEmoji)
+	fmt.Fprintf(&b, "%t%t%d|%d", bold, italic, l.genericFamily, f.variantEmoji)
 	b.WriteString(f.locale())
 	key := b.String()
 	id, ok := fontListKeyIDs.Load(key)

@@ -292,6 +292,11 @@ type Style struct {
 	// 5992657f556bcd9d207a4aca187488462f027cab).
 	remFontSize optionalFloat
 
+	// fontSize is the size the font-size property was last computed from
+	// (convertFontSize) or inherited with (inheritComputedValue): Blink's
+	// FontDescription KeywordSize and IsAbsoluteSize, read through getSize.
+	fontSize computedFontSize
+
 	// isInBlockifyingDisplay is ComputedStyle::IsInBlockifyingDisplay: set
 	// by AdjustStyleForDisplay when this style's layout parent blockifies
 	// its children (style_adjuster.cc:765-766 @
@@ -477,6 +482,7 @@ func (s *Style) Clone() *Style {
 	dst.CascadedProps = s.CascadedProps // shared by reference; never mutated post-cascade
 	dst.explicitInheritance = s.explicitInheritance
 	dst.declaredLengths = s.declaredLengths
+	dst.fontSize = s.fontSize
 	dst.UAShadowHostData = s.UAShadowHostData // shared by reference; never mutated after AdjustHostStyle
 	dst.isInBlockifyingDisplay = s.isInBlockifyingDisplay
 	dst.isInInlinifyingDisplay = s.isInInlinifyingDisplay
@@ -654,6 +660,11 @@ func (s *Style) Set(property, value string) {
 		return
 	}
 	s.Properties[property] = value
+	if property == "font-size" {
+		// A font-size written anew is not the size last computed, also when
+		// it is written the same (computedFontSize).
+		s.fontSize = computedFontSize{}
+	}
 	// Known divergence: a corner written out as zero does not spread a
 	// border-radius held whole, which GetBorderRadiiResolved still reads for
 	// it when no corner is above zero. The fragments of a split box all draw
@@ -6618,10 +6629,10 @@ var focusRingColor = Color{R: 0x10, G: 0x10, B: 0x10, A: 1}
 // third_party/blink/renderer/platform/fonts/font_description.h @
 // 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 //
-// The cascade stores font-size as px (convertFontSize); a value it left
-// unresolved — a keyword such as `medium`, or a font-size set outside the
-// cascade — is read context-free (em = rem = 16px, no viewport), and an
-// unparseable one is initialFontSize. The result is clamped to
+// The cascade stores font-size as px (convertFontSize), keywords included;
+// a font-size set outside the cascade is read context-free (em = rem =
+// 16px, no viewport), and an unparseable one, a keyword there too, is
+// initialFontSize. The result is clamped to
 // maximumAllowedFontSize, as Blink's FontBuilder::SetSize clamps the specified
 // size (core/css/resolver/font_builder.cc:284 @
 // 5992657f556bcd9d207a4aca187488462f027cab).
@@ -6637,9 +6648,13 @@ func (s *Style) GetFontSize() float64 {
 }
 
 const (
-	// initialFontSize is font-size's initial value, medium. Mirrors
-	// FontSizeFunctions::InitialKeywordSize (core/css/font_size_functions.h:75
-	// @ 5992657f556bcd9d207a4aca187488462f027cab) at the default 16px medium.
+	// initialFontSize is font-size's initial value, medium
+	// (FontSizeFunctions::InitialKeywordSize, core/css/font_size_functions.h:75
+	// @ 5992657f556bcd9d207a4aca187488462f027cab), for every family but the
+	// generic monospace, whose medium is defaultFixedFontSize: Blink's
+	// default_font_size (public/common/web_preferences/web_preferences.h:59
+	// @ feb46ee808abee961e9321277b70b55697d3f8ad and
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	initialFontSize = 16.0
 	// maximumAllowedFontSize caps the computed font-size. Mirrors
 	// kMaximumAllowedFontSize (core/style/computed_style_constants.h:487 @
@@ -7294,17 +7309,19 @@ func (s *Style) Locale() string {
 	return CSSStringValue(locale)
 }
 
-// IsMonospaceFamily returns true if the computed font-family is a monospace font.
+// IsMonospaceFamily reports whether the computed font-family is the one
+// generic family monospace: Blink's FontDescription::IsMonospace
+// (platform/fonts/font_description.h:257-260 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :256-259 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). The value is stored as
+// declared, so a quoted "monospace", which names a family, is not it, nor is
+// a longer list. Which face a family name loads is a separate question,
+// answered by name (text.FontConfig.resolveBuiltinFamily).
 func (s *Style) IsMonospaceFamily() bool {
-	if family, ok := s.Get("font-family"); ok {
-		lower := strings.ToLower(family)
-		for _, mono := range []string{"monospace", "mono", "courier", "consolas", "menlo", "monaco"} {
-			if strings.Contains(lower, mono) {
-				return true
-			}
-		}
-	}
-	return false
+	family, _ := s.Get("font-family")
+	family = trimCSSSpace(family)
+	// The length rules out a non-ASCII letter that folds to an ASCII one.
+	return len(family) == len("monospace") && strings.EqualFold(family, "monospace")
 }
 
 // IsAhemFamily returns true if the computed font-family is the Ahem test font.
@@ -10529,6 +10546,11 @@ func inheritComputedValue(style, parentStyle *Style, property string) {
 	case "animation-name":
 		style.animationNameTreeScope = parentStyle.animationNameTreeScope
 		style.animationNameInherited = true
+	case "font-size":
+		// The keyword and whether the size is absolute are inherited with
+		// it: StyleBuilder's ApplyInherit sets the parent's
+		// FontDescription::GetSize().
+		style.fontSize = computedFontSize{size: parentStyle.getSize(), source: style.Properties[property]}
 	case "transform":
 		style.transform = &computedTransform{ops: parentStyle.Transform(), source: style.Properties[property], inherited: true}
 	case "transform-origin":

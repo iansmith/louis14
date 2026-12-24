@@ -1005,13 +1005,19 @@ func (r *revertLayerResolver) recordVarDeclarations() {
 // adds the interpolations and applies the cascade again,
 // core/css/resolver/style_resolver.cc:2611-2636 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). parent is
-// resolveSubstitutedKeywords's.
-func (r *revertLayerResolver) applyInterpolations(anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, parent *Style) bool {
+// resolveSubstitutedKeywords's. fontParent is the style an animated
+// font-size computes against, StyleResolverState's ParentStyle: nil, the
+// initial style, for the root element (fontParentStyle), whatever parent is
+// (StyleResolver::ApplyBaseStyleNoCache,
+// core/css/resolver/style_resolver.cc:2017-2023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1785-1791 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *revertLayerResolver) applyInterpolations(anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, parent, fontParent *Style) bool {
 	if len(anims) == 0 && r.transitions == nil {
 		return false
 	}
 	r.cascade.setTransitions(r.transitions)
-	applyCSSAnimations(r.style, r.cascade, anims, importantProps, localTimes)
+	applyCSSAnimations(r.style, r.cascade, anims, importantProps, localTimes, fontParent)
 	r.resolveAnimatedSubstitutions(parent)
 	return true
 }
@@ -1431,7 +1437,7 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	if timeline != nil {
 		anims, localTimes = calculateAnimationUpdate(node, anims, timeline, baseDisplayNone)
 	}
-	if layers.applyInterpolations(anims, importantProps, localTimes, parent) {
+	if layers.applyInterpolations(anims, importantProps, localTimes, parent, fontParentStyle(node, styles)) {
 		collector.takeCounterStyleNameScopes(finalStyle)
 	}
 	if timeline != nil {
@@ -2501,7 +2507,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
 	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
-	if layers.applyInterpolations(anims, importantProps, nil, pendingParent) {
+	if layers.applyInterpolations(anims, importantProps, nil, pendingParent, originating) {
 		collector.takeCounterStyleNameScopes(finalStyle)
 	}
 
@@ -3321,6 +3327,22 @@ func firstElementChild(n *html.Node) *html.Node {
 	return nil
 }
 
+// inheritFontFamily gives style its parent's font-family when it declares
+// none, or an `inherit` that is not resolved yet (the animations' underlying
+// style). The family is inherited before the size is computed: the size
+// depends on whether the family is the generic monospace (convertFontSize).
+func inheritFontFamily(style, parent *Style) {
+	if parent == nil {
+		return
+	}
+	if own, hasOwn := style.Get("font-family"); hasOwn && !isInheritKeyword(own) {
+		return
+	}
+	if family, ok := parent.Get("font-family"); ok {
+		style.Set("font-family", family)
+	}
+}
+
 // ApplyInheritedProperties computes style's font-size against its parent
 // (convertFontSize), then copies inheritable properties from the parent that
 // style does not set.
@@ -3331,6 +3353,8 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 	}
 	parentStyle := styles[parent]
 	applyTextAlignValue(style, parentStyle, isRootElement(node))
+
+	inheritFontFamily(style, parentStyle)
 
 	// font-size computes against fontParentStyle (CSS Fonts 4 §2.5) — the
 	// initial style for the root — so this runs before the nil-parent
@@ -4961,28 +4985,64 @@ func fontSizeConversionData(s, parent *Style) calcContext {
 	return ctx
 }
 
-// convertFontSize computes s's declared font-size to px against parent
-// (fontSizeConversionData) and records the root font-size s's own rem lengths
-// use: its own size for the root (parent nil), else the parent's. A math
-// function is clamped to font-size's non-negative range; a px literal is
-// already computed; a keyword stays as declared (GetFontSize reads it).
-// Idempotent, so it re-runs at the font step (applyFontAndLineHeight) after a
-// late font-size write. Mirrors StyleBuilderConverter::ConvertFontSize
-// (core/css/resolver/style_builder_converter.cc:974-991, which computes
-// through StyleBuilderConverterBase::ConvertFontSize :926-972 @
-// 5992657f556bcd9d207a4aca187488462f027cab).
+// convertFontSize computes s's font-size to px, the specified size of
+// Blink's FontDescription, against parent (nil for the root element: the
+// initial style), and records the root font-size s's own rem lengths use: its
+// own size for the root, else the parent's. s's font-family must be final,
+// inherited or declared: the size follows whether it is the generic monospace.
+//
+// The size is the declared value's (convertFontSizeValue), or the parent's
+// with its keyword when s declares none, and then
+// FontBuilder::UpdateSpecifiedSize's of it (updateSpecifiedSize), as
+// FontBuilder::CreateFont runs it once the family is known
+// (core/css/resolver/font_builder.cc:657-685 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :656-684 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A declared value that
+// convertFontSizeValue gives no size for sets none, so the parent's stays:
+// FontBuilder::SetSize returns before it writes a negative size (:273-290,
+// :272-289), and a value that is no font-size never reaches the builder,
+// because Blink's parser drops the declaration (ConsumeFontSize,
+// core/css/properties/css_parsing_utils.cc:6179-6194 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :6217-6232 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). louis14's parser keeps it, so,
+// unlike Blink, a declaration it beat in the cascade is lost: the parent's
+// size stays. A font-size louis14 cannot compute yet (such as one with a
+// unit of unportedLengthUnits, a function of unportedMathFunctions or an
+// if()) is the parent's size too, which is louis14's gap, not Blink's
+// behaviour.
+//
+// It runs again at the font step (applyFontAndLineHeight), where a late
+// font-size or font-family write takes effect, so it keeps the size it
+// converted beside the text it wrote (Style.fontSize) and computes from that
+// until font-size is written again: the result is the same however often it
+// runs.
 func convertFontSize(s, parent *Style) {
-	if val, ok := s.Get("font-size"); ok {
-		if !isPxLiteral(val) {
-			v := strings.TrimSpace(val)
-			if px, ok := computeLengthOrPercentage(v, fontSizeConversionData(s, parent)); ok {
-				if IsMathFunction(v) {
-					px = math.Max(px, 0)
-				}
-				s.Set("font-size", fmt.Sprintf("%.6gpx", px))
-			}
-		}
+	parentSize, parentIsMonospace, parentText := initialFontDescriptionSize, false, ""
+	if parent != nil {
+		parentSize, parentIsMonospace = parent.getSize(), parent.IsMonospaceFamily()
+		parentText, _ = parent.Get("font-size")
 	}
+	var size fontDescriptionSize
+	isSet := false
+	text, declared := s.Get("font-size")
+	switch {
+	// An `inherit` that is not resolved yet (the animations' underlying
+	// style) is the parent's size too.
+	case !declared || isInheritKeyword(text):
+	case text == s.fontSize.source:
+		size, isSet = s.fontSize.size, true
+	default:
+		size, isSet = convertFontSizeValue(s, parent, text, parentSize)
+	}
+	if !isSet {
+		size, text = parentSize, parentText
+	}
+	specified := updateSpecifiedSize(size, s.IsMonospaceFamily(), parentIsMonospace)
+	// A px literal that is the specified size already stays as written.
+	if px, ok := ParseLength(text); !ok || !isPxLiteral(text) || px != specified {
+		text = fmt.Sprintf("%.6gpx", specified)
+	}
+	s.setComputedFontSize(size, text)
 	if parent == nil {
 		s.remFontSize = optionalFloat{value: s.GetFontSize(), ok: true}
 	} else {

@@ -10,6 +10,7 @@ import (
 
 	"louis14/pkg/css"
 	"louis14/pkg/text/fontselection"
+	"mazarin/textshape"
 )
 
 // Blink sources named in this file are
@@ -151,15 +152,16 @@ func TestChooseHintIndex(t *testing.T) {
 }
 
 // standardAndFixedLists returns a serif list of normal weight and a bold
-// monospace one: the two columns of genericFontFamilySettings.
+// monospace one: system fallback has the same fonts for both, each in its
+// own face.
 func standardAndFixedLists() (standard, fixed *FontFallbackList) {
 	return standardAndFixedListsOf(DefaultFontConfig())
 }
 
 // standardAndFixedListsOf returns standardAndFixedLists' lists for fc.
 func standardAndFixedListsOf(fc FontConfig) (standard, fixed *FontFallbackList) {
-	return fc.newFontFallbackList("serif", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto),
-		fc.newFontFallbackList("monospace", weightOf(700), true, false, true, css.FontSynthesisStyleAuto)
+	return fontOfFamily(fc, "serif", fontselection.NormalRequest).fontFallbackList,
+		fontOfFamily(fc, "monospace", weightOf(700)).fontFallbackList
 }
 
 // checkFallbackFonts checks the fallback font for each character of text in
@@ -182,18 +184,17 @@ func checkFallbackFonts(t *testing.T, locale, text, standard, fixed string) {
 const noFontCharacter = '\u0995'
 
 // A character the font of the Common row has a glyph for falls back to it,
-// the fixed one, Liberation Mono, for a monospace font: the row of the
-// character's script comes first, a script without a row has the row of
-// Common (FontSelector::FamilyNameFromSettings, font_selector.cc:72-87 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// for a monospace font too: the row of the character's script comes first,
+// a script without a row has the row of Common
+// (TestSystemFallbackHasNoGenericFamily).
 func TestFallbackFontForCharacter(t *testing.T) {
 	standard, fixed := standardAndFixedLists()
 	for _, c := range []rune{'a', '\u03B1', '\u2192'} {
 		if got := standard.fallbackFontForCharacter(c, FontFallbackPriorityText); got != bundled("LiberationSerif-Regular.ttf") {
 			t.Errorf("fallback for %U = %q, want Liberation Serif", c, got)
 		}
-		if got := fixed.fallbackFontForCharacter(c, FontFallbackPriorityText); got != bundled("LiberationMono-Bold.ttf") {
-			t.Errorf("monospace bold fallback for %U = %q, want bold Liberation Mono", c, got)
+		if got := fixed.fallbackFontForCharacter(c, FontFallbackPriorityText); got != bundled("LiberationSerif-Bold.ttf") {
+			t.Errorf("monospace bold fallback for %U = %q, want bold Liberation Serif", c, got)
 		}
 	}
 }
@@ -304,22 +305,32 @@ func TestFontShapeCJKPunctuationFallsBackByCoverage(t *testing.T) {
 // the first font again (Next, :136-157), and the reference mark is .notdef
 // too, though the CJK font has it. That is Blink's behaviour where no Bengali
 // font is installed, and louis14's before the fallback font was chosen by
-// coverage: this test keeps it so.
+// coverage: this test keeps it so. The last resort font is the font of the
+// list's generic family (TestLastResortFallbackFontFollowsTheGenericFamily):
+// for serif that is the list's own font, which is not handed out twice.
 //
 // An ideograph is a segment of its own, with its own iterator (ShapeSegment,
 // shaping/harfbuzz_shaper.cc:893 @ feb46ee808abee961e9321277b70b55697d3f8ad),
 // so the Bengali character does not keep it from its font.
 func TestFontShapeNoFallbackFontForHintEndsSystemFallback(t *testing.T) {
-	f := newTestFont(DefaultFontConfig(), "serif")
 	serif := bundled("LiberationSerif-Regular.ttf")
-	want := []string{
-		serif,
-		bundled("LiberationSans-Regular.ttf"), // the last resort font
-		serif,                                 // first candidate, for .notdef
+	for _, tc := range []struct {
+		family string
+		want   []string
+	}{
+		{"Times New Roman", []string{
+			serif,
+			bundled("LiberationSans-Regular.ttf"), // the last resort font
+			serif,                                 // first candidate, for .notdef
+		}},
+		{"serif", []string{serif, serif}},
+	} {
+		it := newTestFont(DefaultFontConfig(), tc.family).CreateFontFallbackIterator(FontFallbackPriorityText)
+		if got := nextPaths(it, string(noFontCharacter)); !slices.Equal(got, tc.want) {
+			t.Errorf("font-family: %s: fonts = %v\nwant    %v", tc.family, got, tc.want)
+		}
 	}
-	if got := nextPaths(f.CreateFontFallbackIterator(FontFallbackPriorityText), string(noFontCharacter)); !slices.Equal(got, want) {
-		t.Errorf("fonts = %v\nwant    %v", got, want)
-	}
+	f := newTestFont(DefaultFontConfig(), "serif")
 	const referenceMark = '\u203B'
 	cjk := bundled("NotoSansCJKsc-Regular.otf")
 	if GlyphForCharacter(cjk, 20, referenceMark) == 0 {
@@ -367,7 +378,7 @@ func TestFallbackFontForCharacterHanKanaHangul(t *testing.T) {
 // (FontFallbackList::FontDataAt, font_fallback_list.cc:197-224 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFontFallbackListIsLazy(t *testing.T) {
-	l := DefaultFontConfig().newFontFallbackList("sans-serif, no such family, monospace", fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	l := newTestFont(DefaultFontConfig(), "sans-serif, no such family, monospace").fontFallbackList
 	if d := l.FontDataAt(0); d == nil || d.faces[0].fontPath != bundled("LiberationSans-Regular.ttf") {
 		t.Fatalf("FontDataAt(0) = %+v, want Liberation Sans", d)
 	}
@@ -419,7 +430,7 @@ func TestFontFallbackListFontFaceFamilyHidesBundledFamilyOfItsName(t *testing.T)
 // has no family, so a monospace text has the same font.
 func TestFallbackFontForCharacterByLocale(t *testing.T) {
 	cjk, cjkBold := bundled("NotoSansCJKsc-Regular.otf"), bundled("NotoSansCJKsc-Bold.otf")
-	liberation, liberationMono := bundled("LiberationSerif-Regular.ttf"), bundled("LiberationMono-Bold.ttf")
+	liberation, liberationBold := bundled("LiberationSerif-Regular.ttf"), bundled("LiberationSerif-Bold.ttf")
 	for _, tc := range []struct {
 		locale string
 		cjk    bool
@@ -432,7 +443,7 @@ func TestFallbackFontForCharacterByLocale(t *testing.T) {
 		// LocaleToScriptCodeForFontSelection.
 		{"ja_JP", false},
 	} {
-		want, wantFixed := liberation, liberationMono
+		want, wantFixed := liberation, liberationBold
 		if tc.cjk {
 			want, wantFixed = cjk, cjkBold
 		}
@@ -448,23 +459,42 @@ func TestFallbackFontForCharacterByLocale(t *testing.T) {
 // The row of the content language is ahead of the others only for what its
 // font is known to have. A font that does not open is of unknown coverage
 // and has its turn in the old order: in Japanese text it does not take a
-// Latin letter from Liberation Mono, the font known to have it, and it is
+// Latin letter from Liberation Serif, the font known to have it, and it is
 // still handed out for an ideograph, the row of whose script it is.
+//
+// The font that does not open is the bold face of the CJK row, for the
+// time of the test: the cache of opened fonts says so, and what is known
+// of its coverage is forgotten.
 func TestFallbackFontForCharacterLocaleFontOfUnknownCoverage(t *testing.T) {
-	missing := bundled("NoSuchFont-Regular.ttf")
-	cjkRow := genericFontFamilySettings["Han"]
-	if cjkRow != fallbackFontsForLocale("ja") {
+	if genericFontFamilySettings["Han"] != fallbackFontsForLocale("ja") {
 		t.Fatal("test premise: the row of Han is the row of ja")
 	}
-	fixedWas := cjkRow.fixed
-	cjkRow.fixed = func(bold, italic bool) string { return missing }
-	defer func() { cjkRow.fixed = fixedWas }()
+	missing := bundled("NotoSansCJKsc-Bold.otf")
+	key := fontIDKey{path: missing, size: kFallbackCoverageFontSize}
+	fontIDCacheMu.Lock()
+	was, opened := fontIDCache[key]
+	fontIDCache[key] = textshape.FontMetrics{FontID: -1}
+	fontIDCacheMu.Unlock()
+	defer func() {
+		fontIDCacheMu.Lock()
+		defer fontIDCacheMu.Unlock()
+		delete(fontIDCache, key)
+		if opened {
+			fontIDCache[key] = was
+		}
+	}()
+	for _, c := range []rune{'a', '\u4EBA'} {
+		fontCoverageCache.Delete(fontCoverageKey{missing, c})
+	}
+	if _, known := fontCoverage(missing, 'a'); known {
+		t.Fatal("test premise: the coverage of the font is not known")
+	}
 
-	_, fixed := standardAndFixedListsOf(DefaultFontConfig().WithLocale("ja"))
-	if got, want := fixed.fallbackFontForCharacter('a', FontFallbackPriorityText), bundled("LiberationMono-Bold.ttf"); got != want {
+	_, bold := standardAndFixedListsOf(DefaultFontConfig().WithLocale("ja"))
+	if got, want := bold.fallbackFontForCharacter('a', FontFallbackPriorityText), bundled("LiberationSerif-Bold.ttf"); got != want {
 		t.Errorf("fallback for a = %q, want %q: the font known to have it", got, want)
 	}
-	if got := fixed.fallbackFontForCharacter('\u4EBA', FontFallbackPriorityText); got != missing {
+	if got := bold.fallbackFontForCharacter('\u4EBA', FontFallbackPriorityText); got != missing {
 		t.Errorf("fallback for U+4EBA = %q, want the font that does not open: taken to have it", got)
 	}
 }
@@ -488,8 +518,10 @@ func TestFontShapeFallsBackByLocale(t *testing.T) {
 // After the list, a segment in emoji presentation has the colour emoji font
 // before the ordinary fallback fonts (kFallbackPriorityFonts, :124-134,
 // :171-179; PlatformFallbackFontForCharacter, linux/font_cache_linux.cc:71-97).
+// The list is one of a family name, whose last resort font is another font
+// than its own (TestLastResortFallbackFontFollowsTheGenericFamily).
 func TestFontFallbackIteratorPriorityFonts(t *testing.T) {
-	f := newTestFont(DefaultFontConfig(), "serif")
+	f := newTestFont(DefaultFontConfig(), "Times New Roman")
 	serif, sans := bundled("LiberationSerif-Regular.ttf"), bundled("LiberationSans-Regular.ttf")
 	colorEmoji := bundled("NotoColorEmoji-Regular.ttf")
 	for _, tc := range []struct {
@@ -533,7 +565,7 @@ func TestFallbackFontForCharacterColorEmojiFontIsLast(t *testing.T) {
 
 // newTestFont is a Font of a font-family list, regular and upright.
 func newTestFont(fc FontConfig, family string) *Font {
-	return fc.NewFont(family, fontselection.NormalRequest, false, false, true, css.FontSynthesisStyleAuto)
+	return fontOfFamily(fc, family, fontselection.NormalRequest)
 }
 
 // The colour emoji font is not in the repository: a checkout without it says

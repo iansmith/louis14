@@ -1,5 +1,7 @@
 package css
 
+import "slices"
+
 // CSSPrimitiveValue is blink::CSSPrimitiveValue
 // (third_party/blink/renderer/core/css/css_primitive_value.h,
 // css_primitive_value.cc @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): a
@@ -76,12 +78,25 @@ const (
 	cssPixelsPerCentimeter = cssPixelsPerInch / 2.54
 )
 
+// fontRelativeLengthUnits are the font-relative length units louis14
+// resolves, of those CSSNumericLiteralValue::IsFontRelativeLength lists
+// (core/css/css_numeric_literal_value.h:30-49 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+var fontRelativeLengthUnits = []string{"em", "rem", "ex", "ch", "ic", "lh", "rlh", "cap"}
+
+// isFontRelativeLength is CSSNumericLiteralValue::IsFontRelativeLength for a
+// lower-cased unit name.
+func isFontRelativeLength(unit string) bool {
+	return slices.Contains(fontRelativeLengthUnits, unit)
+}
+
 // relativeLengthUnits are the length units whose px value needs a length
 // resolver: the font-relative units and the viewport units. They are the
 // units parseLengthFullWithCh resolves from its calcContext.
 var relativeLengthUnits = func() map[string]bool {
 	units := map[string]bool{}
-	for _, name := range []string{"em", "rem", "ex", "ch", "ic", "lh", "rlh", "cap"} {
+	for _, name := range fontRelativeLengthUnits {
 		units[name] = true
 	}
 	for _, u := range viewportLengthUnits {

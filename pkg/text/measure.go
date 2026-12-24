@@ -248,10 +248,13 @@ type FontConfig struct {
 	Bold       string
 	Italic     string
 	BoldItalic string
-	Monospace  string
-	MonoBold   string
-	Ahem       string        // Special test font where all glyphs are 1em x 1em squares
-	Registry   *FontRegistry // Optional web font registry for @font-face fonts
+	// Monospace and MonoBold are what FontPath returns for mono. The font
+	// list of a font-family value does not read them: its fixed font is the
+	// one resolveBuiltinFamily has for monospace.
+	Monospace string
+	MonoBold  string
+	Ahem      string        // Special test font where all glyphs are 1em x 1em squares
+	Registry  *FontRegistry // Optional web font registry for @font-face fonts
 	// hasSizeAdjust: see WithFontSizeAdjust.
 	hasSizeAdjust bool
 	// locale: see WithLocale.
@@ -377,17 +380,20 @@ func (fc FontConfig) FontPath(bold, italic, mono, ahem bool) string {
 // final fallback dispatches to the platform default ("Times New Roman"/serif)
 // rather than to an arbitrary registered face.
 //
-// Exceptions:
-//   - When the declared family is the Ahem test font (caller signals via
-//     ahem=true, set by [css.Style.IsAhemFamily]), the WPT test suite expects
-//     Ahem itself — route to fc.Ahem via fc.FontPath.
-//   - Same for the "monospace" generic (mono=true via
-//     [css.Style.IsMonospaceFamily]) — route to fc.Monospace.
+// Exception: when the declared family is the Ahem test font (caller signals
+// via ahem=true, set by [css.Style.IsAhemFamily]), the WPT test suite
+// expects Ahem itself — route to fc.Ahem via fc.FontPath.
+//
+// The bool before ahem, [css.Style.IsMonospaceFamily] of the style, is not
+// read, here and in the other functions that take a font-family value: the
+// fonts of a list are those of its names, and the standard font follows
+// them in a monospace list as in any other (FontFallbackList.getFontData).
+// The parameter stays until its callers can change with the signatures.
 //
 // fc.FontPath is also the final safety net for non-CSS callers (bare
 // text.MeasureText with no FontConfig serif binding).
-func (fc FontConfig) FontPathForFamily(family string, request fontselection.FontSelectionRequest, mono, ahem bool) string {
-	return fc.FontPathForFamilyWithSynthesis(family, request, mono, ahem, true, css.FontSynthesisStyleAuto)
+func (fc FontConfig) FontPathForFamily(family string, request fontselection.FontSelectionRequest, _, ahem bool) string {
+	return fc.FontPathForFamilyWithSynthesis(family, request, false, ahem, true, css.FontSynthesisStyleAuto)
 }
 
 // FontPathForFamilyWithSynthesis is FontPathForFamily plus per-aspect
@@ -416,8 +422,8 @@ func (fc FontConfig) FontPathForFamily(family string, request fontselection.Font
 // declaration that lacked the requested variant.
 //
 // Spec: https://drafts.csswg.org/css-fonts-4/#font-synthesis-weight
-func (fc FontConfig) FontPathForFamilyWithSynthesis(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
-	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, 0)
+func (fc FontConfig) FontPathForFamilyWithSynthesis(family string, request fontselection.FontSelectionRequest, _, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
+	return fc.determinePrimarySimpleFontData(family, request, ahem, synthBold, synthStyle, 0)
 }
 
 // FontPathForStrut returns the font path for the "first available font" per
@@ -428,8 +434,8 @@ func (fc FontConfig) FontPathForFamilyWithSynthesis(family string, request fonts
 // (platform/fonts/font_fallback_list.h:73 @
 // 5992657f556bcd9d207a4aca187488462f027cab); see
 // determinePrimarySimpleFontData.
-func (fc FontConfig) FontPathForStrut(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
-	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, ' ')
+func (fc FontConfig) FontPathForStrut(family string, request fontselection.FontSelectionRequest, _, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue) string {
+	return fc.determinePrimarySimpleFontData(family, request, ahem, synthBold, synthStyle, ' ')
 }
 
 // FontPathForCovering returns the font path for the first family in the list
@@ -437,16 +443,16 @@ func (fc FontConfig) FontPathForStrut(family string, request fontselection.FontS
 // for per-run font selection in line-metric computation (InlineItemText) and
 // for the per-probe primary fonts of the font-relative units (CreateFont).
 // See determinePrimarySimpleFontData.
-func (fc FontConfig) FontPathForCovering(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, cp rune) string {
-	return fc.determinePrimarySimpleFontData(family, request, mono, ahem, synthBold, synthStyle, cp)
+func (fc FontConfig) FontPathForCovering(family string, request fontselection.FontSelectionRequest, _, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, cp rune) string {
+	return fc.determinePrimarySimpleFontData(family, request, ahem, synthBold, synthStyle, cp)
 }
 
 // determinePrimarySimpleFontData returns the path of the first font of the
 // font-family list that can serve lookupChar: see
 // FontFallbackList.determinePrimarySimpleFontData. The returned path stands
 // in for Blink's SimpleFontData.
-func (fc FontConfig) determinePrimarySimpleFontData(family string, request fontselection.FontSelectionRequest, mono, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, lookupChar rune) string {
-	return fc.newFontFallbackList(family, request, mono, ahem, synthBold, synthStyle).determinePrimarySimpleFontData(lookupChar)
+func (fc FontConfig) determinePrimarySimpleFontData(family string, request fontselection.FontSelectionRequest, ahem, synthBold bool, synthStyle css.FontSynthesisStyleValue, lookupChar rune) string {
+	return fc.newFontFallbackList(family, request, ahem, synthBold, synthStyle).determinePrimarySimpleFontData(lookupChar)
 }
 
 // ParseFontFamilyList splits a CSS `font-family` value into individual
@@ -454,9 +460,15 @@ func (fc FontConfig) determinePrimarySimpleFontData(family string, request fonts
 // quoted family as its string's unescaped value (css.CSSStringValue). Empty
 // entries are dropped.
 func ParseFontFamilyList(raw string) []string {
+	return fontFamiliesOf(css.SplitTopLevelCommas(raw))
+}
+
+// fontFamiliesOf is ParseFontFamilyList for a value that is already split
+// into its entries.
+func fontFamiliesOf(entries []string) []string {
 	var families []string
-	for _, part := range css.SplitTopLevelCommas(raw) {
-		fam := css.CSSStringValue(part)
+	for _, entry := range entries {
+		fam := css.CSSStringValue(entry)
 		if fam != "" {
 			families = append(families, fam)
 		}
