@@ -9,10 +9,13 @@ import (
 	"louis14/pkg/html"
 )
 
+// controlText writes the text of a control item: ~ for U+200B, and a line feed
+// and a tab as their escapes.
+var controlText = strings.NewReplacer("\u200B", "~", "\n", `\n`, "\t", `\t`)
+
 // describeInlineItems writes the items CollectInlines makes of a block with
-// style and content: a text item as its quoted text, a control item as its
-// text without quotes (~ for U+200B), and < and > for the tags of an inline
-// box.
+// style and content: a text item as its quoted text, a control item as
+// controlText does, and < and > for the tags of an inline box.
 func describeInlineItems(t *testing.T, style, content string) string {
 	t.Helper()
 	doc, err := html.Parse(ahemBlockPage(style, content))
@@ -27,7 +30,7 @@ func describeInlineItems(t *testing.T, style, content string) string {
 		case InlineItemText:
 			items = append(items, fmt.Sprintf("%q", text))
 		case InlineItemControl:
-			items = append(items, strings.NewReplacer("\u200B", "~", "\n", `\n`, "\t", `\t`).Replace(text))
+			items = append(items, controlText.Replace(text))
 		case InlineItemOpenTag:
 			items = append(items, "<")
 		case InlineItemCloseTag:

@@ -7,6 +7,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"louis14/pkg/css"
+	"louis14/pkg/text"
 )
 
 // paintedTextBoxes returns the text boxes under b that paint, in physical x
@@ -322,6 +325,37 @@ func TestLineTruncator_Tabs(t *testing.T) {
 	} {
 		if got := describeLayout(t, ahemBlockPage(block+c.style, c.content), paintedTextRuns); got != c.want {
 			t.Errorf("%q, %s:\n got %s\nwant %s", c.content, c.style, got, c.want)
+		}
+	}
+}
+
+// TestTruncateChild_FirstChildOfOneCluster checks that the first child of a
+// line, which is ellipsized one cluster before its end where all of it is found
+// to fit (LineTruncator::TruncateChild, core/layout/inline/
+// line_truncator.cc:603-608 @ feb46ee808abee961e9321277b70b55697d3f8ad), keeps
+// nothing where it is of one cluster, and no text at all where it has none. No
+// page without a tab was found that gets here: other text is as wide in the
+// truncator as in the line.
+func TestTruncateChild_FirstChildOfOneCluster(t *testing.T) {
+	style := css.NewStyle()
+	style.Set("font-size", "10px")
+	style.Set("font-family", "Ahem")
+	for _, dir := range []Direction{DirectionLTR, DirectionRTL} {
+		for _, content := range []string{"X", ""} {
+			truncator := NewLineTruncator(style, 20, dir, text.FontConfig{})
+			child := LogicalLineItem{
+				Fragment:   &PhysicalFragment{Style: style, TextContent: content, Size: oldSizeToGeom(PhysicalSize{Width: 30, Height: 10})},
+				InlineItem: &InlineItem{Type: InlineItemText, Style: style},
+				InlineSize: 30,
+			}
+			ok, truncated := truncator.TruncateChild(20, true, &child, LineBoxPlacement{})
+			if !ok || truncated == nil {
+				t.Errorf("%q, %v: not truncated", content, dir)
+				continue
+			}
+			if got := truncated.Fragment.TextContent; got != "" || truncated.InlineSize != 0 {
+				t.Errorf("%q, %v: keeps %q, %v wide; want nothing", content, dir, got, truncated.InlineSize)
+			}
 		}
 	}
 }
