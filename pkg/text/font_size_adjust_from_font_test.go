@@ -31,7 +31,12 @@ func sizeAdjustFamilies(t *testing.T) *FontRegistry {
 // styleWithBuiltFont returns a style with the font properties, its font
 // built as the cascade builds it.
 func styleWithBuiltFont(fc FontConfig, family, adjust string) *css.Style {
-	s := styleWith("font-size", "50px", "font-family", family, "font-size-adjust", adjust)
+	return styleWithBuiltFontAt(fc, "50px", family, adjust)
+}
+
+// styleWithBuiltFontAt is styleWithBuiltFont at the font size size.
+func styleWithBuiltFontAt(fc FontConfig, size, family, adjust string) *css.Style {
+	s := styleWith("font-size", size, "font-family", family, "font-size-adjust", adjust)
 	s.UpdateFont(NewCSSFontSelector(fc))
 	return s
 }
@@ -77,6 +82,31 @@ func TestFontSizeAdjustFromFontComputedValue(t *testing.T) {
 					tc.family, tc.adjust, build, got, s.GetUsedFontSize(), tc.want)
 			}
 			s.UpdateFont(nil)
+		}
+	}
+}
+
+// TestFontSizeAdjustAspectValueDoesNotDependOnTheSize: the aspect value is a
+// ratio of the font's metric to the size the metric is measured at (AspectValue,
+// core/css/font_size_functions.cc:126-169 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// feb46ee808abee961e9321277b70b55697d3f8ad), so from-font computes to one value
+// at a fractional computed size as at any other.
+func TestFontSizeAdjustAspectValueDoesNotDependOnTheSize(t *testing.T) {
+	fc := configWithRegistry(sizeAdjustFamilies(t))
+	for _, tc := range []struct {
+		family, adjust string
+		want           float64
+	}{
+		{ex500, "from-font", 0.5},
+		{"Ahem", "cap-height from-font", 0.8},
+	} {
+		for _, size := range []string{"12.6px", "13.333px"} {
+			s := styleWithBuiltFontAt(fc, size, tc.family, tc.adjust)
+			if got := s.GetFontSizeAdjust(); got.FromFont || math.Abs(got.Value-tc.want) > 0.003 {
+				value, _ := s.Get("font-size-adjust")
+				t.Errorf("%s / %s at %s computes to %q, want %v", tc.family, tc.adjust, size, value, tc.want)
+			}
 		}
 	}
 }
