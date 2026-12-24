@@ -420,7 +420,7 @@ func imageDifference(a, b *image.RGBA) image.Rectangle {
 // LineLeftAndRightForOffsets moves the start with AdjustMidCluster::kToStart
 // (HighlightPainter::ComputeBackgroundRect and
 // ComputeBackgroundRectForSelection, highlight_painter.cc:850-861 @
-// feb46ee8; :829-840 @ a9f50e52). The text in the highlight's style starts
+// feb46ee8; :829-845 @ a9f50e52). The text in the highlight's style starts
 // at the cluster's end: a glyph is painted with the range that holds the
 // start of its cluster (ShapeResult::ForEachGlyphImpl,
 // platform/fonts/shaping/shape_result.cc:930-973 @ feb46ee8; :808-851 @
