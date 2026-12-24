@@ -5,7 +5,6 @@ import (
 	"image/color"
 	"testing"
 
-	"louis14/pkg/html"
 	"louis14/pkg/render"
 )
 
@@ -21,13 +20,10 @@ func highlightOverlayPage(t *testing.T, rules, text string, selStart, selEnd, cu
 </style><div id="d">`+text+`</div>`)
 	node := doc.Root.ElementByID("d").Children[0]
 	if selEnd > selStart {
-		doc.Selection = &html.Range{StartContainer: node, StartOffset: selStart, EndContainer: node, EndOffset: selEnd}
+		highlightRange(doc, "selection", node, selStart, selEnd)
 	}
 	if customEnd > 0 {
-		doc.CustomHighlights = map[string][]*html.Range{
-			"h": {{StartContainer: node, StartOffset: 0, EndContainer: node, EndOffset: customEnd}},
-		}
-		doc.CustomHighlightOrder = []string{"h"}
+		highlightRange(doc, "highlight(h)", node, 0, customEnd)
 	}
 	img, _ := render.RenderDocument(t, doc, 100, 40, render.WithEditingState())
 	return img
