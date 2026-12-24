@@ -4,6 +4,7 @@ import (
 	"math"
 	"strings"
 	"testing"
+	"time"
 
 	"louis14/pkg/html"
 )
@@ -57,6 +58,12 @@ type transitionFixture struct {
 	t      *testing.T
 	doc    *html.Document
 	target *html.Node
+	fonts  FontSelector // nil = no fonts
+}
+
+// transitionFixtureOf returns the fixture of doc, before its first style recalc.
+func transitionFixtureOf(t *testing.T, doc *html.Document, fonts FontSelector) *transitionFixture {
+	return &transitionFixture{t: t, doc: doc, target: doc.Root.ElementByID("t"), fonts: fonts}
 }
 
 // newTransitionFixture parses transitionUpdateCSS followed by body and runs
@@ -67,7 +74,7 @@ func newTransitionFixture(t *testing.T, body string) *transitionFixture {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	f := &transitionFixture{t: t, doc: doc, target: nodeWithID(doc.Root, "t")}
+	f := transitionFixtureOf(t, doc, nil)
 	f.recalc()
 	return f
 }
@@ -88,7 +95,7 @@ func nodeWithID(n *html.Node, id string) *html.Node {
 // recalc runs a document style recalc with its transitions and returns the
 // styles.
 func (f *transitionFixture) recalc() map[*html.Node]*Style {
-	styles := ApplyStylesToDocument(f.doc, 800, 600)
+	styles := ApplyStylesToDocumentWithFontSelector(f.doc, 800, 600, f.fonts)
 	UpdateTransitions(f.doc, styles)
 	return styles
 }
@@ -117,16 +124,26 @@ func (f *transitionFixture) recalcBefore(n *html.Node, parent *Style) *Style {
 func (f *transitionFixture) frames(n int) {
 	for range n {
 		f.recalc()
-		f.doc.Timeline().GetPendingAnimations().Update()
-		f.doc.AnimationClock.UpdateTime(f.doc.AnimationClock.CurrentTime() + html.ApproximateFrameTime)
-		f.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
+		f.nextFrame(html.ApproximateFrameTime)
 	}
+}
+
+// nextFrame ends the current frame and services the animations d later.
+func (f *transitionFixture) nextFrame(d time.Duration) {
+	f.doc.Timeline().GetPendingAnimations().Update()
+	f.doc.AnimationClock.UpdateTime(f.doc.AnimationClock.CurrentTime() + d)
+	f.doc.Timeline().ServiceAnimations(html.TimingUpdateForAnimationFrame)
 }
 
 // restyle sets #t's class and runs a style recalc, returning #t's new style.
 func (f *transitionFixture) restyle(class string) *Style {
+	return f.recalcWithClass(class)[f.target]
+}
+
+// recalcWithClass is restyle, returning every element's new style.
+func (f *transitionFixture) recalcWithClass(class string) map[*html.Node]*Style {
 	f.target.Attributes["class"] = class
-	return f.recalc()[f.target]
+	return f.recalc()
 }
 
 // running returns n's running transition of property, or nil.

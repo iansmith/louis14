@@ -152,12 +152,8 @@ func TestLineHeight_ContainerRuleFontOnlyReresolvesLineHeight(t *testing.T) {
 // :root's ex line-height is computed against :root's font before it is copied
 // onto the synthetic doc.Root style, which gets its own font metrics too.
 func TestLineHeight_SyntheticRootFontMetricUnits(t *testing.T) {
-	doc := html.NewDocument()
-	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-		Text: ":root { font-size: 10px; line-height: calc(1em + 1ex); } p { font-size: 40px; }"})
-	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-	doc.Root.Children = append(doc.Root.Children, first, p)
+	first, p := newElement("div", nil), newElement("p", nil)
+	doc := fragmentDocument(":root { font-size: 10px; line-height: calc(1em + 1ex); } p { font-size: 40px; }", first, p)
 
 	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, fakeFontSelector{})
 	if got := styles[p].GetLineHeight(); got != 14 {

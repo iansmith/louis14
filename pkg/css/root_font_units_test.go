@@ -161,15 +161,11 @@ func TestRootFontUnits_MonospaceRoot(t *testing.T) {
 // TestRootFontUnits_SyntheticRoot: in a fragment DOM the root's metrics reach
 // its siblings, and theirs, through the synthetic doc.Root style.
 func TestRootFontUnits_SyntheticRoot(t *testing.T) {
-	doc := html.NewDocument()
-	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-		Text: `:root { font-family: rootface; font-size: 20px; }
-		p, span { font-family: childface; font-size: 10px; width: 10rex; }`})
-	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-	span := &html.Node{Type: html.ElementNode, TagName: "span", Parent: p}
-	p.Children = []*html.Node{span}
-	doc.Root.Children = []*html.Node{first, p}
+	first, p := newElement("div", nil), newElement("p", nil)
+	span := newElement("span", nil)
+	p.AddChild(span)
+	doc := fragmentDocument(`:root { font-family: rootface; font-size: 20px; }
+		p, span { font-family: childface; font-size: 10px; width: 10rex; }`, first, p)
 
 	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
 	wantLength(t, "root's sibling", styles[p], "width", 90)
@@ -232,12 +228,9 @@ func TestRootFontUnits_TransitionedSyntheticRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment := html.NewDocument()
-	fragment.Stylesheets = append(fragment.Stylesheets, html.StylesheetSource{
-		Text: `:root {` + rootDecls + `} p {` + childDecls + `}`})
-	div := &html.Node{Type: html.ElementNode, TagName: "div"}
-	fragment.Root.AddChild(div)
-	div.AddChild(&html.Node{Type: html.ElementNode, TagName: "p"})
+	div := newElement("div", nil)
+	div.AddChild(newElement("p", nil))
+	fragment := fragmentDocument(`:root {`+rootDecls+`} p {`+childDecls+`}`, div)
 
 	for _, tc := range []struct {
 		doc         *html.Document

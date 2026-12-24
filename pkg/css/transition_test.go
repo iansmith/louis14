@@ -14,6 +14,17 @@ func documentOf(root *html.Node) *html.Document {
 	return doc
 }
 
+// fragmentDocument returns a document with no <html>, of sheet and the children
+// of its synthetic doc.Root.
+func fragmentDocument(sheet string, children ...*html.Node) *html.Document {
+	doc := html.NewDocument()
+	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{Text: sheet})
+	for _, child := range children {
+		doc.Root.AddChild(child)
+	}
+	return doc
+}
+
 // updateTransitionsFrom runs the transitions of a style recalc of doc that
 // computed styles, with prev as the styles the previous recalc stored on the
 // elements (html.Node.ComputedStyle): the old styles the transitions start
