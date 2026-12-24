@@ -823,6 +823,20 @@ func TestEmptyBlockCountsInInlineListItemLines(t *testing.T) {
 	})
 }
 
+// TestInlineInkOverflowIsAtItsLines — an inline's outline and shadow reach out
+// from its line boxes (LayoutInline::LinesVisualOverflowBoundingBox,
+// core/layout/layout_inline.cc:675-692 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), not from the origin of the page.
+// The empty block makes the backdrop filter keep to that overflow.
+func TestInlineInkOverflowIsAtItsLines(t *testing.T) {
+	for _, ink := range []string{"outline:1px solid", "box-shadow:0 0 0 1px"} {
+		t.Run(ink, func(t *testing.T) {
+			item := spanWith(inlineListItem+"backdrop-filter:invert(1);"+ink)("padding:80px 0 80px 80px", "<div></div>")
+			checkBlueOnTop(t, box80("width:160px;height:160px;background:blue", atomic80("")+item))
+		})
+	}
+}
+
 // TestInlineMaskCoversBlockBetweenEmptyFragments — Blink paints an inline's mask
 // for its box fragment around a block in it too. Layout does not make that one
 // here, so the box that the empty fragments before and after the block span is
