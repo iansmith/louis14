@@ -100,6 +100,40 @@ func TestPhraseLinesRetryWhereOverflowIsFound(t *testing.T) {
 	})
 }
 
+// The iterator has the type its last style that wraps gave it, and where
+// HandleOverflow is called in text that does not wrap, that is the style of
+// the text it last tried to break to make room: the walk back sets the style
+// of each such text and returns to the style it had, which sets nothing if it
+// does not wrap (LineBreaker::HandleOverflow, core/layout/inline/
+// line_breaker.cc:4128-4144, :4189 @ a9f50e52, :4197-4213, :4258 @ feb46ee8;
+// SetCurrentStyleForce, :4553-4554 @ a9f50e52, :4622-4623 @ feb46ee8). So a
+// phrase before full stops that do not wrap is broken again where the
+// overflow is found at text after them (HandleText, :1357-1370 @ a9f50e52,
+// :1393-1406 @ feb46ee8), at a forced break (HandleForcedLineBreak, :2859 @
+// a9f50e52, :2895 @ feb46ee8) or at the end of the content (BreakLine, :1032
+// @ a9f50e52, :1047 @ feb46ee8), in the last case though a full stop that
+// wraps as word-break: normal is between them.
+func TestPhraseLinesRetryWhereOverflowIsFoundWithoutWrap(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。<b>。。</b></span>`, "60: 楽し/い。。。。。。"},
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。<br></span>`, "60: 楽し/い。。。。"},
+		{"ja", "white-space:nowrap;width:60px", `<span style="white-space:normal;word-break:auto-phrase">楽しい</span><span style="white-space:normal">。</span>。。。。`, "60: 楽し/い。。。。。"},
+	})
+}
+
+// HandleOverflow is called where the text after the overflow starts, once the
+// open tags before it have set their style (HandleText, core/layout/inline/
+// line_breaker.cc:1357-1370 @ a9f50e52, :1393-1406 @ feb46ee8; HandleOpenTag,
+// :3988 @ a9f50e52, :4057 @ feb46ee8), though that text goes to the next
+// line: the line is broken again if that style is word-break: auto-phrase,
+// and not if it is word-break: normal in a block of auto-phrase.
+func TestPhraseLinesRetryWhereOverflowIsFoundAfterOpenTags(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。</span><span style="word-break:auto-phrase">楽しい</span>`, "60: 楽し/い。。。。/楽しい"},
+		{"ja", "word-break:auto-phrase;width:60px", `<span style="word-break:auto-phrase">楽しい</span><span style="white-space:nowrap">。。。。</span><span style="word-break:normal">楽しい</span>`, "60: 楽しい。。。。/楽しい"},
+	})
+}
+
 // The phrases of a line are those of the text from its start: Blink's
 // iterator starts with the line (break_iterator_.SetStartOffset in the
 // constructor of LineBreaker, core/layout/inline/line_breaker.cc:550 @
