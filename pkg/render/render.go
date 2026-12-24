@@ -5695,8 +5695,12 @@ func (r *Renderer) drawTextSegment(layer *PaintLayer, mode textShadowMode) {
 	box := layer.Box
 
 	// The text is as layout transformed it (text-transform); paint draws
-	// it as it is.
+	// it as it is, but for the stopgap of hasFirstLineTextTransform, which
+	// transforms each fragment as if it followed a space.
 	text := box.Text
+	if layer.HasFirstLineTextTransform {
+		text = box.Style.ApplyTextTransform(text, ' ', nil)
+	}
 
 	fontPath := r.fontPathForLayer(layer)
 	fontID := r.openFont(fontPath, layer.FontSize)
