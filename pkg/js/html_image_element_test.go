@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"image"
 	"image/png"
+	"louis14/pkg/images"
 	"testing"
 )
 
@@ -78,7 +79,7 @@ func TestImageLoadEventIsAsync(t *testing.T) {
 // src fires error too (ImageLoader::DoUpdateFromElement).
 func TestImageErrorEvent(t *testing.T) {
 	engine := New()
-	engine.SetImageFetcher(func(uri string) ([]byte, error) { return nil, fmt.Errorf("404: %s", uri) })
+	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) { return nil, fmt.Errorf("404: %s", uri) }))
 	got := runImageScript(t, engine, `
 		var a = new Image();
 		a.onload = function() { log("a load"); };
@@ -99,13 +100,13 @@ func TestImageErrorEvent(t *testing.T) {
 func TestImageLoadUsesEngineFetcher(t *testing.T) {
 	data := pngDataURL(t, 4, 4)
 	engine := New()
-	engine.SetImageFetcher(func(uri string) ([]byte, error) {
+	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) {
 		if uri == "ok.png" {
 			b, _ := base64.StdEncoding.DecodeString(data[len("data:image/png;base64,"):])
 			return b, nil
 		}
 		return nil, fmt.Errorf("404: %s", uri)
-	})
+	}))
 	got := runImageScript(t, engine, `
 		var img = new Image();
 		img.onload = function() { log("load " + img.getAttribute("src")); };
@@ -179,7 +180,7 @@ func TestImageConstructorToUint32(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) (#355 review).
 func TestImageRemoveSrc(t *testing.T) {
 	engine := New()
-	engine.SetImageFetcher(func(uri string) ([]byte, error) { return nil, fmt.Errorf("404: %s", uri) })
+	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) { return nil, fmt.Errorf("404: %s", uri) }))
 	got := runImageScript(t, engine, fmt.Sprintf(`
 		var ok = new Image();
 		ok.onload = function() { log("ok load"); };

@@ -2,6 +2,7 @@ package js
 
 import (
 	"fmt"
+	"louis14/pkg/images"
 	"testing"
 
 	"louis14/std/net"
@@ -20,7 +21,7 @@ func TestImageSourceSelectionFromScript(t *testing.T) {
 		t.Fatal(err)
 	}
 	engine := New()
-	engine.SetImageFetcher(func(uri string) ([]byte, error) {
+	engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) {
 		if uri == b {
 			return data, nil
 		}
@@ -29,7 +30,7 @@ func TestImageSourceSelectionFromScript(t *testing.T) {
 			return body, err
 		}
 		return nil, fmt.Errorf("404: %s", uri)
-	})
+	}))
 	got := runMarkupScript(t, engine, `<picture><source id="s" srcset="`+a+`"><img id="p"></picture>`, `
 var a = "`+a+`", b = "`+b+`";
 function name(u) { return u === a ? "a" : u === b ? "b" : JSON.stringify(u); }

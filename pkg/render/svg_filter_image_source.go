@@ -123,7 +123,7 @@ func (p *svgFilterPrimitiveAdapter) resolveImageHref(href string, target image.R
 		}
 		return filters.PremultiplyImage(img)
 	}
-	img, err := images.LoadImageWithFetcher(href, p.imageFetcher)
+	img, err := images.LoadImageWithFetcher(href, images.BytesFetcher(p.imageFetcher))
 	if err != nil {
 		return nil
 	}

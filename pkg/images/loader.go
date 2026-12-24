@@ -23,46 +23,116 @@ import (
 	"louis14/pkg/css"
 	"louis14/pkg/geometry"
 	"louis14/pkg/graphics"
+	"louis14/pkg/network/cors"
 	stdnet "louis14/std/net"
 )
 
 // cachedImage is a decoded image with the orientation its decoder reported
-// (ImageDecoder::Orientation) and, once asked for, the oriented bitmap.
+// (ImageDecoder::Orientation), the type of the response it came in and, once
+// asked for, the oriented bitmap.
 type cachedImage struct {
-	img         image.Image
-	orientation graphics.ImageOrientation
-	oriented    image.Image
+	img          image.Image
+	orientation  graphics.ImageOrientation
+	responseType cors.FetchResponseType
+	oriented     image.Image
 }
 
-// ImageCache caches decoded images by URL.
+// forceOrientationIfNecessary returns the orientation behavior the image is
+// used with where the style asks for defaultOrientation: an image its
+// document may not read is always oriented, or image-orientation would tell
+// the page about its metadata. Mirrors ImageResourceContent::
+// ForceOrientationIfNecessary (core/loader/resource/
+// image_resource_content.cc:348 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :347 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+// StyleImage::ForceOrientationIfNecessary (core/style/style_image.cc:11 @
+// both) repeats for a CSS image. Blink forces a bitmap only; here an SVG
+// image has the default orientation, so there is nothing to force.
+func (e *cachedImage) forceOrientationIfNecessary(defaultOrientation graphics.RespectImageOrientationEnum) graphics.RespectImageOrientationEnum {
+	if !cors.IsCorsSameOriginResponseType(e.responseType) {
+		return graphics.RespectImageOrientation
+	}
+	return defaultOrientation
+}
+
+// ImageCache caches decoded images by the request they answered: a request
+// for the same URL from another origin or in another mode does not share the
+// response (Resource::CanReuse, platform/loader/fetch/resource.cc:891 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :829 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 type ImageCache struct {
-	cache map[string]*cachedImage
+	cache map[ImageRequest]*cachedImage
 	mu    sync.RWMutex
 }
 
 // Global image cache
 var globalCache = &ImageCache{
-	cache: make(map[string]*cachedImage),
+	cache: make(map[ImageRequest]*cachedImage),
 }
 
-// cached returns the cache entry for path, or nil.
-func (c *ImageCache) cached(path string) *cachedImage {
+// cached returns the cache entry for request, or nil.
+func (c *ImageCache) cached(request ImageRequest) *cachedImage {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.cache[path]
+	return c.cache[request]
 }
 
-// decodeAndCache decodes data, caches the image under path together with its
-// EXIF orientation (readExifOrientation), and returns the image.
-func decodeAndCache(path string, data []byte) (image.Image, error) {
-	img, err := DecodeImageBytes(data)
+// decodeAndCache decodes response, the answer to request, and caches the
+// image with its EXIF orientation (readExifOrientation).
+func decodeAndCache(request ImageRequest, response ImageResponse) (*cachedImage, error) {
+	img, err := DecodeImageBytes(response.Data)
 	if err != nil {
 		return nil, err
 	}
+	e := &cachedImage{img: img, orientation: readExifOrientation(response.Data), responseType: response.Type}
 	globalCache.mu.Lock()
-	globalCache.cache[path] = &cachedImage{img: img, orientation: readExifOrientation(data)}
+	globalCache.cache[request] = e
 	globalCache.mu.Unlock()
-	return img, nil
+	return e, nil
+}
+
+// load returns the image at path: from the cache, from disk for an absolute
+// path that is there, else through fetcher, which serves every URI, data:
+// URLs included (stdnet.RequestResource). Without a fetcher every path is on
+// disk and a data: URL decodes inline.
+func load(path string, fetcher ImageFetcher) (*cachedImage, error) {
+	if fetcher == nil {
+		fetcher = BytesFetcher(stdnet.RequestResource(os.ReadFile))
+	}
+	request := fetcher.CreateRequest(path)
+	if e := globalCache.cached(request); e != nil {
+		return e, nil
+	}
+	if filepath.IsAbs(path) {
+		if data, err := os.ReadFile(path); err == nil {
+			if e, err := decodeAndCache(request, ImageResponse{Data: data}); err == nil {
+				return e, nil
+			}
+		}
+	}
+	response, err := fetcher.Fetch(request)
+	if err != nil {
+		return nil, fmt.Errorf("fetching image %s: %w", stdnet.DataURLForDisplay(path), err)
+	}
+	return decodeAndCache(request, response)
+}
+
+// orientedImage returns the image as drawn under its orientation: the bitmap
+// BitmapImage::Draw produces with kRespectImageOrientation by concatenating
+// ImageOrientation::TransformFromDefault (platform/graphics/
+// bitmap_image.cc:343-363 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// louis14 paints through image.Image rather than a transformable canvas, so
+// the oriented frame is resampled once — an exact pixel permutation — and
+// cached with the image.
+func (e *cachedImage) orientedImage() image.Image {
+	if e.orientation.Orientation() == graphics.ImageOrientationDefault {
+		return e.img
+	}
+	globalCache.mu.Lock()
+	defer globalCache.mu.Unlock()
+	if e.oriented == nil {
+		e.oriented = orientImage(e.img, e.orientation)
+	}
+	return e.oriented
 }
 
 // ImageOrientationWithFetcher returns the orientation of the image at path,
@@ -71,48 +141,54 @@ func decodeAndCache(path string, data []byte) (image.Image, error) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which reports the decoder's
 // orientation; an image that fails to load has the default orientation.
 func ImageOrientationWithFetcher(path string, fetcher ImageFetcher) graphics.ImageOrientation {
-	if _, err := LoadImageWithFetcher(path, fetcher); err != nil {
+	e, err := load(path, fetcher)
+	if err != nil {
 		return graphics.ImageOrientation{}
 	}
-	if e := globalCache.cached(path); e != nil {
-		return e.orientation
-	}
-	return graphics.ImageOrientation{}
+	return e.orientation
 }
 
 // OrientedImageWithFetcher returns the image at path as drawn under its
-// orientation: the bitmap BitmapImage::Draw produces with
-// kRespectImageOrientation by concatenating
-// ImageOrientation::TransformFromDefault (platform/graphics/
-// bitmap_image.cc:343-363 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-// louis14 paints through image.Image rather than a transformable canvas, so
-// the oriented frame is resampled once — an exact pixel permutation — and
-// cached with the image.
+// orientation (orientedImage).
 func OrientedImageWithFetcher(path string, fetcher ImageFetcher) (image.Image, error) {
-	img, err := LoadImageWithFetcher(path, fetcher)
+	e, err := load(path, fetcher)
 	if err != nil {
 		return nil, err
 	}
-	e := globalCache.cached(path)
-	if e == nil || e.orientation.Orientation() == graphics.ImageOrientationDefault {
-		return img, nil
-	}
-	globalCache.mu.Lock()
-	defer globalCache.mu.Unlock()
-	if e.oriented == nil {
-		e.oriented = orientImage(e.img, e.orientation)
-	}
-	return e.oriented, nil
+	return e.orientedImage(), nil
 }
 
 // LoadImageForOrientation loads the image at path as respectOrientation
-// draws it: oriented (OrientedImageWithFetcher) when the orientation is
-// respected, else as stored.
+// draws it: oriented when the orientation is respected or forced
+// (forceOrientationIfNecessary), else as stored.
 func LoadImageForOrientation(path string, fetcher ImageFetcher, respectOrientation graphics.RespectImageOrientationEnum) (image.Image, error) {
-	if respectOrientation == graphics.RespectImageOrientation {
-		return OrientedImageWithFetcher(path, fetcher)
+	e, err := load(path, fetcher)
+	if err != nil {
+		return nil, err
 	}
-	return LoadImageWithFetcher(path, fetcher)
+	if e.forceOrientationIfNecessary(respectOrientation) == graphics.RespectImageOrientation {
+		return e.orientedImage(), nil
+	}
+	return e.img, nil
+}
+
+// IntrinsicSizeWithFetcher returns the size of the image at path as
+// respectOrientation draws it (LoadImageForOrientation). Mirrors
+// ImageResourceContent::IntrinsicSize (core/loader/resource/
+// image_resource_content.cc:339 @ feb46ee808abee961e9321277b70b55697d3f8ad,
+// :338 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b); BitmapImage::
+// SizeWithConfig transposes for orientations 5-8 (platform/graphics/
+// bitmap_image.cc:193-201 @ a9f50e52).
+func IntrinsicSizeWithFetcher(path string, fetcher ImageFetcher, respectOrientation graphics.RespectImageOrientationEnum) (width, height int, err error) {
+	e, err := load(path, fetcher)
+	if err != nil {
+		return 0, 0, err
+	}
+	bounds := e.img.Bounds()
+	if e.forceOrientationIfNecessary(respectOrientation) == graphics.RespectImageOrientation && e.orientation.UsesWidthAsHeight() {
+		return bounds.Dy(), bounds.Dx(), nil
+	}
+	return bounds.Dx(), bounds.Dy(), nil
 }
 
 // orientImage resamples img under orientation o: each pixel of the oriented
@@ -149,48 +225,13 @@ func LoadImageFromDataURI(uri string) (image.Image, error) {
 
 // LoadImage loads an image from the filesystem or a data URI.
 func LoadImage(path string) (image.Image, error) {
-	// Handle data URIs
-	if stdnet.IsDataURL(path) {
-		// Check cache first
-		if e := globalCache.cached(path); e != nil {
-			return e.img, nil
-		}
-
-		data, _, err := stdnet.DecodeDataURL(path)
-		if err != nil {
-			return nil, err
-		}
-		return decodeAndCache(path, data)
-	}
-
-	// Check cache first
-	if e := globalCache.cached(path); e != nil {
-		return e.img, nil
-	}
-
-	// Load image from file
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, err
-	}
-	return decodeAndCache(path, data)
+	return LoadImageWithFetcher(path, nil)
 }
 
 // GetImageDimensions returns the width and height of an image
 func GetImageDimensions(path string) (width, height int, err error) {
-	img, err := LoadImage(path)
-	if err != nil {
-		return 0, 0, err
-	}
-
-	bounds := img.Bounds()
-	return bounds.Dx(), bounds.Dy(), nil
+	return GetImageDimensionsWithFetcher(path, nil)
 }
-
-// ImageFetcher is a function type that fetches raw bytes for an image URI.
-// It is used to support network-based image loading without creating a
-// dependency on the resource package.
-type ImageFetcher func(uri string) ([]byte, error)
 
 // DecodeImageBytes decodes an image from raw bytes. A PNG or JPEG with an
 // embedded color profile is converted to sRGB (convertEmbeddedColorProfile).
@@ -532,10 +573,11 @@ func (s *SVGImage) Data() []byte { return s.data }
 
 // svgImageCache caches SVGImage loads. byContent holds one SVGImage per
 // distinct resource body (keyed by its SHA-256), so every load of the same
-// bytes shares one *SVGImage and one natural-size parse. byURL short-cuts
-// the fetch for URLs that name the same resource whatever document loads
-// them — data:, file:, absolute path and network URLs; a nil entry records
-// a resource that is not SVG or failed to fetch.
+// bytes shares one *SVGImage and one natural-size parse. byRequest short-cuts
+// the fetch of a request made before (as in ImageCache) for a URL that names
+// the same resource whatever document loads it — data:, file:, absolute path
+// and network URLs; a nil entry records a resource that is not SVG or failed
+// to fetch.
 //
 // A relative URL reaches here uncompleted (a top-level document has no base
 // URL; its fetcher resolves the string), so the same string can name
@@ -545,8 +587,8 @@ func (s *SVGImage) Data() []byte { return s.data }
 var svgImageCache = struct {
 	sync.RWMutex
 	byContent map[[sha256.Size]byte]*SVGImage
-	byURL     map[string]*SVGImage
-}{byContent: make(map[[sha256.Size]byte]*SVGImage), byURL: make(map[string]*SVGImage)}
+	byRequest map[ImageRequest]*SVGImage
+}{byContent: make(map[[sha256.Size]byte]*SVGImage), byRequest: make(map[ImageRequest]*SVGImage)}
 
 // LoadSVGImageWithFetcher returns the SVG document at path, or nil when the
 // resource cannot be fetched or is not SVG. A nil fetcher still serves
@@ -554,23 +596,24 @@ var svgImageCache = struct {
 // cache (unless already there), so a following LoadImageWithFetcher does
 // not fetch it again.
 func LoadSVGImageWithFetcher(path string, fetcher ImageFetcher) *SVGImage {
+	if fetcher == nil {
+		fetcher = BytesFetcher(stdnet.RequestResource(nil))
+	}
+	request := fetcher.CreateRequest(path)
 	unambiguous := stdnet.IsDataURL(path) || filepath.IsAbs(path) || isNetworkURI(path) || strings.HasPrefix(path, "file:")
 	if unambiguous {
 		svgImageCache.RLock()
-		img, ok := svgImageCache.byURL[path]
+		img, ok := svgImageCache.byRequest[request]
 		svgImageCache.RUnlock()
 		if ok {
 			return img
 		}
 	}
-	fetch := fetcher
-	if fetch == nil {
-		fetch = stdnet.RequestResource(nil)
-	}
-	data, err := fetch(path)
+	response, err := fetcher.Fetch(request)
+	data := response.Data
 	isSVG := err == nil && isSVGData(data)
-	if err == nil && !isSVG && globalCache.cached(path) == nil {
-		_, _ = decodeAndCache(path, data)
+	if err == nil && !isSVG && globalCache.cached(request) == nil {
+		_, _ = decodeAndCache(request, response)
 	}
 	var img *SVGImage
 	svgImageCache.Lock()
@@ -583,39 +626,19 @@ func LoadSVGImageWithFetcher(path string, fetcher ImageFetcher) *SVGImage {
 		}
 	}
 	if unambiguous {
-		svgImageCache.byURL[path] = img
+		svgImageCache.byRequest[request] = img
 	}
 	return img
 }
 
-// LoadImageWithFetcher loads an image using the provided fetcher.
-// The fetcher serves every URI, data: URLs included (stdnet.RequestResource).
-// Falls back to LoadImage when no fetcher is provided.
+// LoadImageWithFetcher loads the image at path as it is stored, through the
+// provided fetcher or, without one, from disk or a data: URL (load).
 func LoadImageWithFetcher(path string, fetcher ImageFetcher) (image.Image, error) {
-	// If no fetcher, use regular loading (absolute paths and data: URLs)
-	if fetcher == nil {
-		return LoadImage(path)
-	}
-
-	// For absolute paths that exist on disk, try loading directly first
-	if filepath.IsAbs(path) {
-		if img, err := LoadImage(path); err == nil {
-			return img, nil
-		}
-	}
-
-	// Check cache first
-	if e := globalCache.cached(path); e != nil {
-		return e.img, nil
-	}
-
-	// Fetch via network
-	data, err := fetcher(path)
+	e, err := load(path, fetcher)
 	if err != nil {
-		return nil, fmt.Errorf("fetching image %s: %w", stdnet.DataURLForDisplay(path), err)
+		return nil, err
 	}
-
-	return decodeAndCache(path, data)
+	return e.img, nil
 }
 
 // SVGSizingInfo holds the parsed intrinsic sizing metadata from an SVG file.
@@ -741,7 +764,7 @@ func isNetworkURI(s string) bool {
 // against a base URL (typically the document's file path); data: URLs are
 // served through stdnet.RequestResource.
 func NewFilesystemFetcher(baseURL string) ImageFetcher {
-	return stdnet.RequestResource(func(uri string) ([]byte, error) {
+	return BytesFetcher(stdnet.RequestResource(func(uri string) ([]byte, error) {
 		// Don't resolve absolute network URLs
 		if isNetworkURI(uri) {
 			return nil, fmt.Errorf("filesystem fetcher only handles file paths")
@@ -761,5 +784,5 @@ func NewFilesystemFetcher(baseURL string) ImageFetcher {
 		}
 
 		return data, nil
-	})
+	}))
 }

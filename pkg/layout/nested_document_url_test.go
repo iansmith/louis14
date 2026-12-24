@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"louis14/pkg/html"
+	"louis14/pkg/images"
 )
 
 // TestLayoutNestedDocument_RelativeURLsCompleteAgainstOwnerDocument pins
@@ -119,13 +120,13 @@ func TestLayoutNestedDocument_RelativeURLsCompleteAgainstOwnerDocument(t *testin
 				}
 				return "", "", fmt.Errorf("no document %q", uri)
 			})
-			engine.SetImageFetcher(func(uri string) ([]byte, error) {
+			engine.SetImageFetcher(images.BytesFetcher(func(uri string) ([]byte, error) {
 				fetchedImgs = append(fetchedImgs, uri)
 				if size, ok := tc.imgs[uri]; ok {
 					return fakeImagePNG(size[0], size[1]), nil
 				}
 				return nil, fmt.Errorf("no image %q", uri)
-			})
+			}))
 
 			doc, err := html.Parse(`<!doctype html><body>` + tc.outer + `</body>`)
 			if err != nil {

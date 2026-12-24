@@ -84,7 +84,7 @@ func RenderHTMLToFileWithSettings(htmlContent string, outputPath string, width, 
 	// Set up image fetcher if base path is provided
 	var fetcher images.ImageFetcher
 	if basePath != "" {
-		fetcher = resolver.fetch
+		fetcher = wptImageFetcher{resolver}
 		engine.SetImageFetcher(fetcher)
 		engine.SetDocumentFetcher(createFileDocumentFetcher(resolver))
 	}

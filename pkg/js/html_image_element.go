@@ -66,6 +66,14 @@ func selectImageSource(ctx *domContext, node *html.Node) {
 	css.SelectSourceURL(ctx.doc, node, width, height)
 }
 
+// elementImageFetcher returns the image fetcher making its requests for the
+// <img> node of ctx's document (ImageLoader's ConfigureRequest,
+// image_loader.cc:338 @ feb46ee808abee961e9321277b70b55697d3f8ad, :337 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (e *Engine) elementImageFetcher(ctx *domContext, node *html.Node) images.ImageFetcher {
+	return images.FetcherWithCrossOrigin(images.FetcherForDocument(e.imageFetcher, ctx.doc), node.CrossOriginAttribute())
+}
+
 // currentSrc is HTMLImageElement::currentSrc (html_image_element.cc @
 // feb46ee808abee961e9321277b70b55697d3f8ad): the selected image's completed
 // URL once it has loaded, the URL as selected once it has failed, else "".
@@ -76,10 +84,11 @@ func (e *Engine) currentSrc(ctx *domContext, node *html.Node) string {
 		return ""
 	}
 	completed := urlpkg.CompleteURL(url, ctx.doc.BaseDir)
+	fetcher := e.elementImageFetcher(ctx, node)
 	switch {
-	case !images.ImageLoadIsAttempted(completed, e.imageFetcher):
+	case !images.ImageLoadIsAttempted(completed, fetcher):
 		return ""
-	case !images.ImageIsPotentiallyAvailable(completed, e.imageFetcher):
+	case !images.ImageIsPotentiallyAvailable(completed, fetcher):
 		return url
 	}
 	return completed
@@ -121,9 +130,10 @@ func (e *Engine) updateImageFromElement(ctx *domContext, node *html.Node) {
 	}
 	cancelPostedTask(&loader.pendingErrorEvent)
 	src = urlpkg.CompleteURL(src, e.doc.BaseDir)
+	fetcher := e.elementImageFetcher(ctx, node)
 	switch {
-	case !images.ImageLoadIsAttempted(src, e.imageFetcher):
-	case images.ImageIsPotentiallyAvailable(src, e.imageFetcher):
+	case !images.ImageLoadIsAttempted(src, fetcher):
+	case images.ImageIsPotentiallyAvailable(src, fetcher):
 		e.queuePendingImageEvent(ctx, node, &loader.pendingLoadEvent, eventTypeLoad)
 	default:
 		e.queuePendingImageEvent(ctx, node, &loader.pendingErrorEvent, eventTypeError)

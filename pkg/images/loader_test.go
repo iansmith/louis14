@@ -105,7 +105,7 @@ func TestImageIsPotentiallyAvailable(t *testing.T) {
   <rect width="100%" height="100%" fill="grey"/>
   <rect x="0" y="0" width="25px" height="50px" style="fill: blue"/>
 </svg>`
-	fetcher := func(uri string) ([]byte, error) {
+	fetcher := BytesFetcher(func(uri string) ([]byte, error) {
 		switch uri {
 		case "ok.png":
 			return pngData, nil
@@ -117,7 +117,7 @@ func TestImageIsPotentiallyAvailable(t *testing.T) {
 			return []byte(noSizeSVG), nil
 		}
 		return nil, fmt.Errorf("404: %s", uri)
-	}
+	})
 	validDataURI := "data:image/png;base64," + base64.StdEncoding.EncodeToString(pngData)
 	cases := []struct {
 		name    string
@@ -149,18 +149,18 @@ func TestImageIsPotentiallyAvailable(t *testing.T) {
 // from another document's load of that string (#354 review).
 func TestLoadSVGImageWithFetcher_RelativeURLPerFetcher(t *testing.T) {
 	const path = "support/lou626-per-fetcher.svg"
-	wide := func(string) ([]byte, error) {
+	wide := BytesFetcher(func(string) ([]byte, error) {
 		return []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="40" height="10"></svg>`), nil
-	}
-	tall := func(string) ([]byte, error) {
+	})
+	tall := BytesFetcher(func(string) ([]byte, error) {
 		return []byte(`<svg xmlns="http://www.w3.org/2000/svg" width="10" height="40"></svg>`), nil
-	}
+	})
 	var pngBuf bytes.Buffer
 	if err := png.Encode(&pngBuf, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
 		t.Fatal(err)
 	}
-	bitmap := func(string) ([]byte, error) { return pngBuf.Bytes(), nil }
-	missing := func(string) ([]byte, error) { return nil, fmt.Errorf("404") }
+	bitmap := BytesFetcher(func(string) ([]byte, error) { return pngBuf.Bytes(), nil })
+	missing := BytesFetcher(func(string) ([]byte, error) { return nil, fmt.Errorf("404") })
 
 	if got := LoadSVGImageWithFetcher(path, missing); got != nil {
 		t.Fatalf("missing resource: got %v, want nil", got)

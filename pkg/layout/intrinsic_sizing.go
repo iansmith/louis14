@@ -272,7 +272,8 @@ func getImgIntrinsicInfo(ctx *LayoutContext, node *LayoutInputNode) NaturalSizin
 	if s := node.Style(); s != nil {
 		src = urlpkg.CompleteURL(src, s.BaseDir)
 	}
-	info, _ := imageNaturalSizingInfo(src, ctx.ImageFetcher, styleImageOrientation(node.Style()))
+	fetcher := images.FetcherWithCrossOrigin(ctx.ImageFetcher, node.DOMNode.CrossOriginAttribute())
+	info, _ := imageNaturalSizingInfo(src, fetcher, styleImageOrientation(node.Style()))
 	if ratio := node.DOMNode.ImageDevicePixelRatio(); ratio != 1 {
 		// A 0x candidate's ratio is infinite: a size saturates as a
 		// LayoutUnit does, and a dimension the image lacks stays 0 (in Blink
@@ -314,7 +315,12 @@ func imageNaturalSizingInfo(src string, fetcher images.ImageFetcher, respectOrie
 		return svgIntrinsicInfo(svg.Sizing), false
 	}
 
-	natW, natH, err := images.GetImageDimensionsWithFetcher(src, fetcher)
+	// A bitmap's natural size is its oriented size when the style respects
+	// the image orientation or the loader forces it (LayoutImageResource::
+	// GetNaturalDimensions, image.Size(ImageOrientation()),
+	// core/layout/layout_image_resource.cc:145-170 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	natW, natH, err := images.IntrinsicSizeWithFetcher(src, fetcher, respectOrientation)
 	if err != nil || natW <= 0 || natH <= 0 {
 		// No natural size. A broken <img> normally never gets here: the
 		// layout disposition pass gives it fallback content, which is not
@@ -323,16 +329,6 @@ func imageNaturalSizingInfo(src string, fetcher images.ImageFetcher, respectOrie
 		// the alt-text container (html_image_fallback_helper.cc:50-62,
 		// :103-116 @ d4ecdfed88f962439247c2ad36b8fe47805b1520).
 		return NaturalSizingInfoNone(), true
-	}
-	// A bitmap's natural size is its oriented size when the style respects
-	// the image orientation (LayoutImageResource::GetNaturalDimensions,
-	// image.Size(ImageOrientation()), core/layout/layout_image_resource.cc:
-	// 145-170; BitmapImage::SizeWithConfig transposes for orientations 5-8,
-	// platform/graphics/bitmap_image.cc:193-201, both @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	if respectOrientation == graphics.RespectImageOrientation &&
-		images.ImageOrientationWithFetcher(src, fetcher).UsesWidthAsHeight() {
-		natW, natH = natH, natW
 	}
 	return MakeFixedNaturalSizingInfo(geometry.SizeF{Width: float64(natW), Height: float64(natH)}), false
 }

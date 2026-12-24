@@ -309,3 +309,16 @@ func TestImageOrigin_MaskImageIsACORSRequest(t *testing.T) {
 		t.Error("a mask image its server does not allow is used")
 	}
 }
+
+// An <feImage> is loaded for its bytes, without a response type. A later
+// <img> with the same URL still gets its own response.
+func TestImageOrigin_FilterImageDoesNotAnswerImageRequest(t *testing.T) {
+	const url = otherPortImage + "?after-feimage"
+	page := func(src string) *image.RGBA {
+		return imageOriginPage(t, `<img src="`+src+`" style="image-orientation:none">`)
+	}
+	imageOriginPage(t, `<svg width="100" height="100"><filter id="f"><feImage href="`+url+`"/></filter><rect width="100" height="100" filter="url(#f)"/></svg>`)
+	if !samePixels(page(url), page(otherPortImage)) {
+		t.Error("the image of an <img> is not oriented after an <feImage> with its URL")
+	}
+}

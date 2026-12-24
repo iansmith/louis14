@@ -61,6 +61,7 @@ func TestCalculateResponseTainting(t *testing.T) {
 		{"no-cors, other origin", otherURL, RequestModeNoCors, page, false, FetchResponseTypeOpaque},
 		{"no-cors, data", "data:,a", RequestModeNoCors, page, false, FetchResponseTypeBasic},
 		{"no-cors, no known origin", otherURL, RequestModeNoCors, weborigin.SecurityOrigin{}, false, FetchResponseTypeBasic},
+		{"cors, no known origin", otherURL, RequestModeCors, weborigin.SecurityOrigin{}, false, FetchResponseTypeBasic},
 		{"no-cors, opaque origin", sameURL, RequestModeNoCors, weborigin.Create("data:,"), false, FetchResponseTypeOpaque},
 		{"cors, same origin", sameURL, RequestModeCors, page, false, FetchResponseTypeBasic},
 		{"cors, other origin", otherURL, RequestModeCors, page, true, FetchResponseTypeCors},

@@ -1173,7 +1173,13 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		src = strings.TrimPrefix(src, "url(")
 		src = strings.TrimSuffix(src, ")")
 		src = strings.Trim(src, `"'`)
-		if loadedImg, err := images.LoadImageWithFetcher(src, r.imageFetcher); err == nil {
+		// A mask image is always an anonymous CORS request
+		// (ElementStyleResources::LoadMaskSource and LoadPendingImages,
+		// core/css/resolver/element_style_resources.cc:436, :541 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad; :387, :498 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), html.CrossOriginAttributeAnonymous)
+		if loadedImg, err := images.LoadImageWithFetcher(src, fetcher); err == nil {
 			// Scale/stretch mask image to element bounds (default mask-size: auto → cover).
 			maskImg = image.NewRGBA(image.Rect(0, 0, bw, bh))
 			imgBounds := loadedImg.Bounds()
@@ -1556,7 +1562,7 @@ func (r *Renderer) newFilterEffectBuilder(layer *PaintLayer) *FilterEffectBuilde
 		CurrentColor: layer.CurrentColor,
 		Resources:    r.lookupSVGResources(),
 		ExternalSVG:  r.externalSVGs(),
-		ImageFetcher: r.imageFetcher,
+		ImageFetcher: images.FetchBytes(r.imageFetcher),
 	}
 }
 
@@ -3475,7 +3481,7 @@ func (r *Renderer) paintFillLayers(layer *PaintLayer, rect layout.PhysicalRect, 
 		// FillLayerInfo takes the respect-orientation from the painted box's
 		// style (box_painter_base.cc:633 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-		img := r.loadFillLayerImage(bg, layer.ImageOrientation)
+		img := r.loadFillLayerImage(layer, bg)
 		// Background-color only on the bottom layer, and not under an
 		// image that occludes it (FillLayerInfo::should_paint_color,
 		// box_painter_base.cc:696-699).
@@ -3537,34 +3543,34 @@ func imageOccludesNextLayers(bg *css.FillLayer, img fillLayerImage) bool {
 	return ok && o.Opaque()
 }
 
-// loadImageForPaint loads the bitmap at url as it is drawn with
-// respectOrientation: oriented under kRespectImageOrientation
-// (BitmapImage::Draw, bitmap_image.cc:343-363 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), as stored otherwise. Its size
-// is then Image::SizeAsFloat(respect_orientation), so the natural sizing
-// info every painter derives from it is the oriented one
-// (StyleFetchedImage::GetNaturalSizingInfo, style_fetched_image.cc:163-176).
-// louis14 has no origin model, so StyleImage::ForceOrientationIfNecessary
-// (style_image.cc:11-19) — forcing orientation for a cross-origin image —
-// is not applied.
-func (r *Renderer) loadImageForPaint(url string, respectOrientation graphics.RespectImageOrientationEnum) (image.Image, error) {
-	return images.LoadImageForOrientation(url, r.imageFetcher, respectOrientation)
+// layerImageFetcher returns the image fetcher making its requests for the
+// document of layer's element: that document's origin decides which images
+// are cross-origin.
+func (r *Renderer) layerImageFetcher(layer *PaintLayer) images.ImageFetcher {
+	if layer.Box.Node == nil {
+		return r.imageFetcher
+	}
+	return images.FetcherForDocument(r.imageFetcher, layer.Box.Node.GetDocument())
 }
 
-// loadFillLayerImage fetches a fill layer's url() image, keeping an SVG
-// document as an SVGImage (StyleFetchedImage over an SVGImage) so it is
-// sized by its natural sizing info and drawn for its container. None when
-// the layer has no url() image or there is no fetcher (data: URIs decode
-// inline and need none).
-func (r *Renderer) loadFillLayerImage(bg *css.FillLayer, respectOrientation graphics.RespectImageOrientationEnum) fillLayerImage {
+// loadFillLayerImage fetches the url() image of a fill layer of layer's box,
+// keeping an SVG document as an SVGImage (StyleFetchedImage over an SVGImage)
+// so it is sized by its natural sizing info and drawn for its container. A
+// bitmap is loaded as it is drawn under the box's image-orientation: its size
+// is then Image::SizeAsFloat(respect_orientation), so the natural sizing info
+// every painter derives from it is the oriented one (StyleFetchedImage::
+// GetNaturalSizingInfo, style_fetched_image.cc:163-176 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). None when the layer has no url()
+// image or there is no fetcher (data: URIs decode inline and need none).
+func (r *Renderer) loadFillLayerImage(layer *PaintLayer, bg *css.FillLayer) fillLayerImage {
 	if bg.Image == nil || (r.imageFetcher == nil && !stdnet.IsDataURL(bg.Image.Data.Absolute)) {
 		return fillLayerImage{}
 	}
-	url := bg.Image.Data.Absolute
-	if svg := images.LoadSVGImageWithFetcher(url, r.imageFetcher); svg != nil {
+	url, fetcher := bg.Image.Data.Absolute, r.layerImageFetcher(layer)
+	if svg := images.LoadSVGImageWithFetcher(url, fetcher); svg != nil {
 		return fillLayerImage{svg: svg}
 	}
-	img, _ := r.loadImageForPaint(url, respectOrientation)
+	img, _ := images.LoadImageForOrientation(url, fetcher, layer.ImageOrientation)
 	return fillLayerImage{raster: img}
 }
 
@@ -3882,13 +3888,15 @@ func (r *Renderer) drawImage(layer *PaintLayer) {
 		return
 	}
 
+	fetcher := images.FetcherWithCrossOrigin(r.layerImageFetcher(layer), layer.Box.Node.CrossOriginAttribute())
+
 	// An SVG image is fitted by its SVG natural dimensions
 	// (LayoutImageResource::GetNaturalDimensions → SVGImageForContainer::
 	// GetNaturalDimensions, layout_image_resource.cc:153-158 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and drawn laid out at the
 	// destination size: PaintIntoRect paints image_resource.GetImage(
 	// dest_rect.size), an SVGImageForContainer (image_painter.cc:214-217).
-	if svg := images.LoadSVGImageWithFetcher(layer.ImageSrc, r.imageFetcher); svg != nil {
+	if svg := images.LoadSVGImageWithFetcher(layer.ImageSrc, fetcher); svg != nil {
 		paintRect := layout.ComputeReplacedContentRect(layer.ObjectFit, layer.ObjectPosition, layer.ObjectViewBox, contentRect,
 			layout.PhysicalNaturalSizingInfoFromSizingInfo(naturalSizingInfoForSVG(svg.Sizing)))
 		dest := geometry.ToPixelSnappedRect(paintRect)
@@ -3906,7 +3914,7 @@ func (r *Renderer) drawImage(layer *PaintLayer) {
 	// ImagePainter::PaintIntoRect draws with the style's respect-orientation
 	// (image_painter.cc:224-247), and the natural size the replaced content
 	// rect is fitted to is the oriented size.
-	img, err := r.loadImageForPaint(layer.ImageSrc, layer.ImageOrientation)
+	img, err := images.LoadImageForOrientation(layer.ImageSrc, fetcher, layer.ImageOrientation)
 	if err != nil {
 		return
 	}
