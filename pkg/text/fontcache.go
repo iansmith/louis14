@@ -254,6 +254,11 @@ func splitSizedFontPath(fontPath string) (path string, size, adjustedSize float6
 	return path, size, adjustedSize, sizeErr == nil && adjustedErr == nil
 }
 
+// IsSizedFontPath reports whether fontPath is a sized path (sizedFontPath).
+func IsSizedFontPath(fontPath string) bool {
+	return strings.Contains(fontPath, sizedPathSeparator)
+}
+
 // unsizedFontPath is the path of the font a sized path stands for.
 func unsizedFontPath(fontPath string) string {
 	path, _, _ := strings.Cut(fontPath, sizedPathSeparator)

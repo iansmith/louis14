@@ -66,7 +66,7 @@ type Renderer struct {
 	fontCache   map[fontCacheKey]int32
 	fontCacheMu sync.Mutex
 	// fontKeys is fontCache read the other way: a path and size openFont
-	// opened a font ID for, preferably one that asked for the ID's own size.
+	// opened a font ID for, a sized path only where no unsized one got the ID.
 	fontKeys map[int32]fontCacheKey
 	// faceFeatureSettings holds, per font ID openFont returned for a
 	// registered @font-face, that face's font-feature-settings descriptor —
@@ -391,10 +391,10 @@ func (r *Renderer) SetCounterStyles(rules []css.CounterStyleRule) {
 // uniform regardless of which pool actually services the request.
 //
 // The provider gives one fontID to every path of a face at one size, among
-// them paths drawn at a size they did not ask for (text.EffectiveFontSize).
-// Those do not replace the fontKeys entry of a path that asked for the
-// fontID's own size: fontRuns reads the entry for text set in the font, which
-// may not be opened again.
+// them the sized paths of font-size-adjust (text.IsSizedFontPath), which are
+// drawn at a size other than the one asked for. A sized path does not replace
+// an unsized path's fontKeys entry: fontRuns reads the entry for text set in
+// the font, which may not be opened again.
 func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	// The face is drawn at the size layout measured it at: fontSize with
 	// the face's @font-face size-adjust applied (text.EffectiveFontSize).
@@ -414,7 +414,7 @@ func (r *Renderer) openFont(fontPath string, fontSize float64) int32 {
 	if r.fontKeys == nil {
 		r.fontKeys = make(map[int32]fontCacheKey)
 	}
-	if held, ok := r.fontKeys[metrics.FontID]; !ok || key.size == key.openedSize || held.size != held.openedSize {
+	if held, ok := r.fontKeys[metrics.FontID]; !ok || !text.IsSizedFontPath(key.path) || text.IsSizedFontPath(held.path) {
 		r.fontKeys[metrics.FontID] = key
 	}
 	r.tempFontIDs = append(r.tempFontIDs, metrics.FontID)
