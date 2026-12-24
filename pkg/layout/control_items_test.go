@@ -168,6 +168,25 @@ func TestTabItemPositions(t *testing.T) {
 		{"200px", "white-space:pre-wrap;text-indent:-2px", `&#9;X`, "200x10 |0:@80X"},
 		{"min-content", "white-space:break-spaces;tab-size:33px", `XXX&#9;X`, "66x20 |0:@0XXX |10:@0X"},
 		{"max-content", "white-space:pre-wrap;tab-size:33px", `XXX&#9;X`, "76x10 |0:@0XXX@66X"},
+
+		// Stops counted in spaces are apart by the spacing of a space too.
+		{"200px", "white-space:pre-wrap;tab-size:4;letter-spacing:3px", `X&#9;X`, "200x10 |0:@0X@52X"},
+		{"max-content", "white-space:pre-wrap;tab-size:4;word-spacing:5px", `XX&#9;X`, "70x10 |0:@0XX@60X"},
+		{"200px", "white-space:pre-wrap;tab-size:33px;letter-spacing:3px", `X&#9;X`, "200x10 |0:@0X@33X"},
+		// Where tab-size is 0 the stops are the letter spacing apart.
+		{"max-content", "white-space:pre-wrap;tab-size:0", `XX&#9;XX`, "40x10 |0:@0XXXX"},
+		{"max-content", "white-space:pre-wrap;tab-size:0px", `XX&#9;&#9;XX`, "40x10 |0:@0XXXX"},
+		{"200px", "white-space:pre-wrap;tab-size:0;letter-spacing:3px", `&#9;&#9;X`, "200x10 |0:@9X"},
+		// Tabs of no width make a line box too.
+		{"200px", "white-space:pre-wrap;tab-size:0", `&#9;`, "200x10"},
+		{"200px", "white-space:break-spaces;tab-size:0", `X<br><b>&#9;</b>`, "200x20 |0:@0X"},
+
+		// The intrinsic sizes measure the tabs of the first line from the same
+		// edge as the line does.
+		{"max-content", "white-space:pre-wrap;text-indent:15px", `XXXXXXX&#9;XX`, "180x10 |0:@15XXXXXXX@160XX"},
+		{"max-content", "white-space:pre-wrap;text-indent:15px", `XX&#9;XX`, "100x10 |0:@15XX@80XX"},
+		{"max-content", "white-space:pre-wrap;text-indent:-15px", `XX&#9;XX`, "100x10 |0:@-15XX@80XX"},
+		{"min-content", "white-space:pre;text-indent:15px", `XX&#9;XX`, "100x10 |0:@15XX@80XX"},
 	})
 }
 
