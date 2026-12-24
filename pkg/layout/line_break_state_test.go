@@ -427,6 +427,38 @@ func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
 	})
 }
 
+// TestMinContentLineEndsAfterRubyColumn has text follow a ruby column with
+// ruby-text on a line that sizes its block to min-content. The line may break
+// after the column where its base text may break before the text after it,
+// which is asked past the control that ends the column
+// (CanBreakAfterRubyColumn, core/layout/inline/line_breaker.cc:3640-3667 @
+// a9f50e52, :3697-3724 @ feb46ee8); that is the first opportunity of the line,
+// which ends there (BreakLine, :1045-1050 @ a9f50e52, :1060-1065 @ feb46ee8).
+func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
+	const column = `<ruby>漢<rt>Y</rt></ruby>`
+	checkLinesWithSizes(t, LineBreakerMinContent, []canBreakAfterCase{
+		{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", "<> R </> =20 / \"あ\" =10"},
+		{0, "", column + "字字字", "<> R </> =10 / \"字字字\" =10"},
+		{0, "", column + column + column, "<> R </> =10 / <> R </> =10 / <> R </> =10"},
+		// No opportunity between the letters of the base and those after it.
+		{0, "", "<ruby>XX<rt>Y</rt></ruby>YY", `<> R </> "YY" =40`},
+		// The text after a column starts past the controls of ruby columns,
+		// not past that of another element (IgnorableBidiControlLength,
+		// :1303-1320 @ a9f50e52, :1339-1356 @ feb46ee8): none before the
+		// control of a base that isolates. Text in an element that isolates
+		// is asked about at its own start, and has the line break before it;
+		// that is not read out of Blink.
+		{0, "", column + "<ruby><bdi>漢</bdi><rt>Y</rt></ruby>", "<> R </> <> R </> =20"},
+		{0, "", "<ruby>XX<rt>Y</rt></ruby><bdi>あ</bdi>", "<> R </> =20 / <> \"あ\" </> =10"},
+	})
+	// The column holds the answer as its flag. The text has none: a line that
+	// sizes its block is not asked about its end.
+	flagged := canBreakAfterCase{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", `<> R| </> / "あ"`}
+	if got := flagged.describeLines(t, LineBreakerMinContent, false, flagOfResult); got != flagged.want {
+		t.Errorf("%q:\n got %s\nwant %s", flagged.markup, got, flagged.want)
+	}
+}
+
 // TestNoBreakBeforeFirstResult breaks three lines sized to min-content with
 // one LineInfo: the first can break in its trailing spaces, and the second, a
 // box, has none. None has an opportunity before its first result: Blink has
