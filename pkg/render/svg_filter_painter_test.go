@@ -156,7 +156,7 @@ func checkPlacement(t *testing.T, target *image.RGBA, want image.Rectangle, insi
 // TestComposite_OriginsOffsetsAndClipping — compositeBufferWithOpacityOnto
 // places a buffer whose bounds need not start at (0,0) onto a target whose
 // bounds need not either: it adds (dx,dy) to the buffer's coordinates,
-// because paintLayerIsolated passes a buffer already addressed in target space.
+// because paintLayerWithEffect passes a buffer already addressed in target space.
 func TestComposite_OriginsOffsetsAndClipping(t *testing.T) {
 	target8 := image.Rect(0, 0, 8, 8)
 	targetFar := image.Rect(100, 100, 108, 108)

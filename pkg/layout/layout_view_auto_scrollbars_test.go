@@ -231,7 +231,7 @@ func TestLayoutViewAutoScrollbars_AutoHeightViewHasNoVerticalOne(t *testing.T) {
 // with): a tall document and html { overflow: scroll } keep the 800x600
 // viewport; html { scrollbar-gutter: stable } leaves 800 less the gutter.
 func TestLayoutViewHideScrollbars(t *testing.T) {
-	const sb = 17.0
+	sb := classicScrollbarWidth(&css.Style{})
 	tests := []struct {
 		name, css, content string
 		wantRight          float64
@@ -263,7 +263,7 @@ func TestLayoutViewHideScrollbars(t *testing.T) {
 // with --hide-scrollbars: a 100px overflow: scroll box has a 100px client
 // width, and one with a stable gutter 100 less the gutter.
 func TestHideScrollbars_ScrollContainers(t *testing.T) {
-	const sb = 17.0
+	sb := classicScrollbarWidth(&css.Style{})
 	tests := []struct {
 		name, style string
 		want        float64

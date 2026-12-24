@@ -3,6 +3,7 @@ package css
 import (
 	"maps"
 	"math"
+	"regexp"
 	"slices"
 	"sort"
 	"strconv"
@@ -927,8 +928,10 @@ func (env *cssInterpolationEnvironment) keywordValue(prop, value string) string 
 // readable; Keyframe.Offset is the field).
 func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 
-// interpolateValue interpolates between two CSS values at fraction t in [0,1].
-// The value types supported are those the in-scope reftests exercise:
+// interpolateValue interpolates between two CSS values at fraction t. An easing
+// can take t outside [0,1]: a px or % width or height then extrapolates
+// (interpolateSize), and other values stop at an endpoint. The value types
+// supported are those the in-scope reftests exercise:
 //   - <color> (animation-important-002): interpolated in sRGB;
 //   - <filter-value-list> for the filter / backdrop-filter properties
 //     (css-filters-animation-* / css-backdrop-filters-animation-*):
@@ -953,6 +956,11 @@ func (k Keyframe) offsetOrSelf() float64 { return k.Offset }
 func interpolateValue(prop, from, to string, t float64, base *Style) string {
 	if from == to {
 		return from
+	}
+	if prop == "width" || prop == "height" {
+		if v, ok := interpolateSize(from, to, t, base); ok {
+			return v
+		}
 	}
 	if t <= 0 {
 		return from
@@ -1189,6 +1197,77 @@ func interpolateLengthPair(from, to string, t float64, base *Style) (string, boo
 	default:
 		return "calc(" + formatPx(r.px) + " + " + formatNum(r.pct) + "%)", true
 	}
+}
+
+// interpolateSize blends a width or height, the two properties whose readers
+// are shown to read the math function it writes. With an endpoint that is a
+// math function with a percentage, such as min(), max() or clamp(), it keeps
+// the endpoints' expressions, so their percentages are taken of the containing
+// block at layout, as Blink keeps them (InterpolableLength::Interpolate,
+// core/animation/interpolable_length.cc:651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Otherwise it extrapolates px or %
+// past an endpoint. Either way the value stays non-negative
+// (LengthPropertyFunctions::GetValueRange,
+// core/animation/length_property_functions.cc:12-51 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Blink also extrapolates an expression; this holds the endpoint. GetLength has
+// no containing block to take its percentages of, so its estimate of an
+// extrapolated expression would not be its estimate of that endpoint. It
+// reports false to leave that, and whatever else it does not blend, to
+// interpolateValue's common path. parseLengthPair converts neither a calc() of
+// px + % nor a comparison with such a sum inside (min(100% - 20px, 500px)), so
+// both go there too.
+func interpolateSize(from, to string, t float64, base *Style) (string, bool) {
+	expression := IsMathFunctionWithPercent(from) || IsMathFunctionWithPercent(to)
+	extrapolated := t < 0 || t > 1
+	// Left to the common path: the endpoints themselves, an expression past
+	// them, and px or % between them.
+	if t == 0 || t == 1 || expression == extrapolated {
+		return "", false
+	}
+	from, to = numberText(from, base), numberText(to, base)
+	a, aok := parseLengthPair(from, base)
+	b, bok := parseLengthPair(to, base)
+	if !aok || !bok {
+		return "", false
+	}
+	if expression {
+		// max() is the non-negative range, and its name keeps a table cell
+		// from taking an expression with no pixels for a percentage
+		// (layout.calcPercentWithZeroPixels).
+		expr := "max(0px, calc(" + sizeTerm(from, a, base) + " * " + formatNum(1-t) +
+			" + " + sizeTerm(to, b, base) + " * " + formatNum(t) + "))"
+		// No expression where the text evaluator cannot read it.
+		if _, ok := computeLengthOrPercentage(expr, base.cssToLengthConversionDataWithPercentBase(0, true)); !ok {
+			return "", false
+		}
+		return expr, true
+	}
+	switch {
+	case a.pct == 0 && b.pct == 0:
+		return formatPx(max(blendNumber(a.px, b.px, t), 0)), true
+	case a.px == 0 && b.px == 0:
+		return formatNum(max(blendNumber(a.pct, b.pct, t), 0)) + "%", true
+	}
+	return "", false
+}
+
+// exponentNumber matches a number written with an exponent, unit excluded.
+var exponentNumber = regexp.MustCompile(`(?:\d*\.)?\d+[eE][+-]?\d+`)
+
+// sizeTerm writes the endpoint s, converted to p, as a term of
+// interpolateSize's expression. A comparison keeps its percentages and has its
+// lengths resolved against base, as in the computed value; an exponent is
+// written out, which the text evaluator does not read inside a calc().
+func sizeTerm(s string, p lengthPair, base *Style) string {
+	if !IsMathFunctionWithPercent(s) {
+		return lengthCSSText(Length{Fixed: p.px, Percent: p.pct})
+	}
+	return computeMathLengthTerms(base, exponentNumber.ReplaceAllStringFunc(s, func(number string) string {
+		v, _ := strconv.ParseFloat(number, 64) // out of range is ±Inf or 0
+		return formatNum(v)
+	}))
 }
 
 // interpolateTransformList blends two <transform-list> values, mirroring

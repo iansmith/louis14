@@ -247,8 +247,14 @@ type LogicalInsets struct {
 
 // PhysicalInsetsToLogical converts physical CSS insets (top/right/bottom/left)
 // to logical insets based on the containing block's writing direction mode.
-// The mapping follows Blink's PhysicalToLogical converter.
+// The mapping follows Blink's PhysicalToLogical converter. The insets come out
+// as LayoutUnits: css.Style resolves them as floats, and every inset that is
+// laid out, relative or out-of-flow, passes through here (MinimumValueForLength
+// in ResolveInset, relative_utils.cc:29-37, and in ComputeOutOfFlowInsets,
+// absolute_utils.cc:469-473 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func PhysicalInsetsToLogical(offset css.PositionOffset, wdm WritingDirectionMode) LogicalInsets {
+	offset.Top, offset.Right = truncateLength(offset.Top), truncateLength(offset.Right)
+	offset.Bottom, offset.Left = truncateLength(offset.Bottom), truncateLength(offset.Left)
 	var result LogicalInsets
 
 	switch wdm.WM {

@@ -19,8 +19,7 @@ import (
 // scrollbar-color thumb/track mapping per CSS Scrollbars 1.
 //
 // Sample points are chosen to be valid regardless of the exact classic
-// scrollbar width (the gutter spans x∈[33,50] at the engine's 17px
-// reservation; x=44 sits inside it).
+// scrollbar width (x=44 sits inside the gutter).
 func TestScrollbar_CustomColorTrackAndThumb(t *testing.T) {
 	const htmlContent = `<!DOCTYPE html><html><head><style>` +
 		`body{margin:0;padding:0}` +
@@ -48,7 +47,7 @@ func TestScrollbar_CustomColorTrackAndThumb(t *testing.T) {
 		t.Errorf("vertical track at (44,40): got (%d,%d,%d), want white", r>>8, g>>8, b>>8)
 	}
 
-	// Horizontal bar (bottom gutter, y∈[33,50]): thumb (blue) leading half,
+	// Horizontal bar (bottom gutter): thumb (blue) leading half,
 	// track (white) trailing portion.
 	if !isBlue(3, 44) {
 		r, g, b, _ := img.At(3, 44).RGBA()

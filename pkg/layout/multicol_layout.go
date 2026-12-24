@@ -275,6 +275,9 @@ func resolveColumnCount(availableInline float64, colCount int, colWidth float64,
 	if N < 1 {
 		N = 1
 	}
+	// Blink truncates W to LayoutUnit here (ResolveUsedColumnInlineSize,
+	// length_utils.cc:1323-1331 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b);
+	// LOU-1371 ports that once LOU-1274 stops the glyph pen flooring.
 	W := math.Max(0, (availableInline+gap)/float64(N)-gap)
 	return N, W
 }
@@ -538,11 +541,13 @@ func (mla *MulticolLayoutAlgorithm) hasRowHeight() bool {
 }
 
 // rowHeight mirrors Blink's RowHeight() (column_layout_algorithm.h:267). When
-// column-height is non-auto it returns the CSS value; otherwise the remaining
-// content block-size (which the caller guarantees is positive via hasRowHeight).
+// column-height is non-auto it returns the CSS value, a LayoutUnit
+// (column_layout_algorithm.h:241 and :246 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); otherwise the remaining content
+// block-size (which the caller guarantees is positive via hasRowHeight).
 func (mla *MulticolLayoutAlgorithm) rowHeight() float64 {
 	if !mla.hasAutoColumnHeight() {
-		return mla.style.GetColumnHeight()
+		return truncateLength(mla.style.GetColumnHeight())
 	}
 	return mla.remainingContentBlockSize
 }
@@ -646,8 +651,8 @@ func (mla *MulticolLayoutAlgorithm) Layout() *LayoutResult {
 
 	// Resolve column parameters.
 	colCount := mla.style.GetColumnCount()
-	colWidth := mla.style.GetColumnWidth()
-	mla.columnGapSize = mla.style.GetColumnGapMulticolWithBase(mla.contentInlineSize)
+	colWidth := columnWidth(mla.style)
+	mla.columnGapSize = columnGapForMulticol(mla.style, mla.contentInlineSize)
 	mla.usedColumnCount, mla.usedColWidth = resolveColumnCount(mla.contentInlineSize, colCount, colWidth, mla.columnGapSize)
 
 	// Percentage-resolution base for percentage-height children: the multicol
@@ -690,7 +695,7 @@ func (mla *MulticolLayoutAlgorithm) Layout() *LayoutResult {
 	// (ResolveRowGapForMulticol(Style(), ChildAvailableSize().block_size),
 	// column_layout_algorithm.cc:268-269 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); `normal` computes to 1em.
-	mla.rowGapSize = mla.style.GetRowGapMulticolWithBase(mla.containerPercentResolutionBlockSize)
+	mla.rowGapSize = rowGapForMulticol(mla.style, mla.containerPercentResolutionBlockSize)
 
 	// Blink cla.cc:289-294 @ a9f50e522efa: accumulate gap geometry only when
 	// the style has a gap rule (HasGapRule; louis14 has no row-rule

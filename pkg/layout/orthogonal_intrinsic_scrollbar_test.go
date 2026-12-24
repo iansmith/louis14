@@ -11,11 +11,14 @@ import "testing"
 // layout_box.cc:1577-1630 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // #c is 90px tall; the absolutely positioned #s overflows it
-// horizontally, so it gets a 17px horizontal scrollbar and a 73px content
-// block size. "aa bb cc dd ee" in 10px Ahem then sets two words per 73px
+// horizontally, so it gets a 15px horizontal scrollbar
+// (NativeThemeBase::GetVerticalScrollbarButtonSize,
+// ui/native_theme/native_theme_base.cc:269-271 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) and a 75px content
+// block size. "aa bb cc dd ee" in 10px Ahem then sets two words per 75px
 // column (three would need 80px): three columns, 30px wide — not the two
-// 20px columns a 90px content block size gives. Chrome (17px classic
-// scrollbars) gives #f and #c 30px, #o 30x73.
+// 20px columns a 90px content block size gives: #f and #c are 30px, #o
+// 30x75.
 func TestOrthogonalIntrinsicSizeExcludesAutoScrollbar(t *testing.T) {
 	root := layoutRootTestHTML(t, `<!DOCTYPE html>
 <style>
@@ -31,7 +34,7 @@ body { margin: 0; font: 10px/10px Ahem; }
 		t.Fatal("no #c or #o box")
 	}
 	if o.Width != 30 {
-		t.Errorf("#o width = %v, want 30 (three 73px columns)", o.Width)
+		t.Errorf("#o width = %v, want 30 (three 75px columns)", o.Width)
 	}
 	if c.Width != 30 {
 		t.Errorf("#c width = %v, want 30 (#o's three columns)", c.Width)

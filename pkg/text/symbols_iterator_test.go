@@ -410,3 +410,27 @@ func TestSymbolsIterator(t *testing.T) {
 		})
 	}
 }
+
+// font_fallback_priority.h:33-53 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
+func TestFontFallbackPriorityPredicates(t *testing.T) {
+	for _, tc := range []struct {
+		priority                          FontFallbackPriority
+		nonText, hasVs, emojiPresentation bool
+	}{
+		{FontFallbackPriorityText, false, false, false},
+		{FontFallbackPriorityEmojiText, true, false, false},
+		{FontFallbackPriorityEmojiTextWithVs, true, true, false},
+		{FontFallbackPriorityEmojiEmoji, true, false, true},
+		{FontFallbackPriorityEmojiEmojiWithVs, true, true, true},
+	} {
+		if got := isNonTextFallbackPriority(tc.priority); got != tc.nonText {
+			t.Errorf("isNonTextFallbackPriority(%d) = %v", tc.priority, got)
+		}
+		if got := hasVsFallbackPriority(tc.priority); got != tc.hasVs {
+			t.Errorf("hasVsFallbackPriority(%d) = %v", tc.priority, got)
+		}
+		if got := isEmojiPresentationEmoji(tc.priority); got != tc.emojiPresentation {
+			t.Errorf("isEmojiPresentationEmoji(%d) = %v", tc.priority, got)
+		}
+	}
+}

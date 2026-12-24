@@ -1,8 +1,10 @@
 package render
 
 import (
+	"cmp"
 	"louis14/pkg/graphics/filters"
 	"math"
+	"slices"
 	"sort"
 	"strings"
 
@@ -87,21 +89,27 @@ type PaintLayer struct {
 	inlineBoxFragments []*layout.Box
 	// linesBoundingBox is LayoutInline::PhysicalLinesBoundingBox
 	// (layout_inline.cc:658-673 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b):
-	// the union of inlineBoxFragments, skipping zero-size ones. Set by
-	// finalizeInlineLayer once the paint tree is built.
+	// the union of inlineBoxFragments, skipping zero-size ones, which
+	// finalizeInlineLayer adds once the paint tree is built, and for an
+	// inline list item of the blocks in it, which addBlockInInline adds.
 	linesBoundingBox geometry.PhysicalRect
+	// paintedLinesBoundingBox is the same union but skips every empty rect,
+	// in which nothing is painted, as LayoutInline::
+	// LinesVisualOverflowBoundingBox does (layout_inline.cc:675-692 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	paintedLinesBoundingBox geometry.PhysicalRect
 	// linesBox is a copy of a LayoutInline layer's box with
 	// linesBoundingBox as its border box and the inline's border and
 	// padding; see linesOrBorderBox. Set by finalizeInlineLayer.
 	linesBox *layout.Box
 	// inlineMembersSC is the stacking context that collects the positioned
-	// and stacking descendants of a LayoutInline's layer: the layer itself
-	// when it is one, otherwise (a relatively or sticky positioned inline
-	// with z-index auto) the stacking context that encloses it.
+	// and stacking descendants of an inline paint group: a LayoutInline's
+	// layer itself when it is one, otherwise (a relatively or sticky
+	// positioned inline with z-index auto, a synthetic ::first-line group)
+	// the one around it.
 	inlineMembersSC *PaintLayer
-	// inlineMembersBackdropRoot is the backdrop root in effect for the
-	// members of a LayoutInline's layer: the layer itself when it is one,
-	// else the one enclosing it.
+	// inlineMembersBackdropRoot is the backdrop root in effect for those
+	// descendants: the layer itself when it is one, else the one around it.
 	inlineMembersBackdropRoot *PaintLayer
 
 	// Overflow clip (pre-computed from Style):
@@ -454,9 +462,13 @@ func BuildPaintTree(root *layout.Box) *PaintLayer {
 		return nil
 	}
 	rootLayer := newPaintLayer(root)
-	groups := map[*layout.InlineItem]*PaintLayer{}
+	groups := &inlinePaintGroups{
+		layers:    map[*layout.InlineItem]*PaintLayer{},
+		listItems: map[*html.Node]*layout.InlineItem{},
+		rubyTexts: map[*html.Node]bool{},
+	}
 	buildPaintSubtree(root, rootLayer, rootLayer, nil, groups)
-	for _, g := range groups {
+	for _, g := range groups.layers {
 		g.finalizeInlineLayer()
 	}
 	// Re-home z-ordered layers to their nearest stacking-context-creating
@@ -499,18 +511,26 @@ func (l *PaintLayer) outlineRects() []geometry.RectF {
 	return rects
 }
 
-// buildLayerIndex builds a map from html.Node to PaintLayer for lookup
-// during post-passes. Only the first layer per node is stored.
-func buildLayerIndex(root *PaintLayer) map[*html.Node]*PaintLayer {
-	idx := make(map[*html.Node]*PaintLayer)
+// layerIndex maps a node to its layers in paint tree order: one per box
+// fragment, or the one layer of a self-painting inline (inlinePaintGroup).
+type layerIndex map[*html.Node][]*PaintLayer
+
+// buildLayerIndex indexes the layers under root for lookup during
+// post-passes.
+func buildLayerIndex(root *PaintLayer) layerIndex {
+	idx := make(layerIndex)
 	var collect func(*PaintLayer)
 	collect = func(l *PaintLayer) {
 		if l == nil || l.Box == nil {
 			return
 		}
-		if l.Box.Node != nil {
-			if _, ok := idx[l.Box.Node]; !ok {
-				idx[l.Box.Node] = l
+		// A fragment of an inline is no layer of its node. The text of an inline
+		// that has one may come before that layer, in the synthetic ::first-line
+		// group.
+		if l.Box.Node != nil && !l.isInlineFragment() {
+			fragments := idx[l.Box.Node]
+			if len(fragments) == 0 || l.Box.LayoutNode != nil && fragments[0].inlinePaintGroup == nil {
+				idx[l.Box.Node] = append(fragments, l)
 			}
 		}
 		for _, c := range l.NegativeZ {
@@ -536,8 +556,9 @@ func buildLayerIndex(root *PaintLayer) map[*html.Node]*PaintLayer {
 // reparentZOrderByAncestorSC re-homes z-ordered layers to their nearest
 // stacking-context-creating flat tree ancestor. This corrects out-of-flow
 // children hoisted past that ancestor SC by the layout containing-block rule.
-// Mirrors Blink's PaintLayerStackingNode::AncestorStackingContext semantics
-// (paint_layer_stacking_node.cc at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f).
+// Mirrors PaintLayer::AncestorStackingContext (paint_layer.cc:663 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :651 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //
 // Example: a static-position parent `#wc` establishes no containing block,
 // so its absolutely-positioned child hoists to the ICB/root. buildPaintSubtree
@@ -548,6 +569,7 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 		return
 	}
 	idx := buildLayerIndex(root)
+	ancestorSCs := make(ancestorSCCache)
 
 	// For each z-ordered layer, compute its correct z-order parent
 	// (nearest ancestor in the flat tree whose layer creates a stacking context)
@@ -559,9 +581,9 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 		}
 
 		// Process and potentially reparent z-list children.
-		parent.NegativeZ = reparentZList(parent.NegativeZ, parent, idx)
-		parent.AutoZero = reparentZList(parent.AutoZero, parent, idx)
-		parent.PositiveZ = reparentZList(parent.PositiveZ, parent, idx)
+		parent.NegativeZ = reparentZList(parent.NegativeZ, parent, idx, ancestorSCs)
+		parent.AutoZero = reparentZList(parent.AutoZero, parent, idx, ancestorSCs)
+		parent.PositiveZ = reparentZList(parent.PositiveZ, parent, idx, ancestorSCs)
 
 		// Recurse into all children.
 		for _, c := range parent.NegativeZ {
@@ -587,12 +609,13 @@ func reparentZOrderByAncestorSC(root *PaintLayer) {
 // context parent if they were hoisted past it. Returns the filtered list
 // for the current parent (entries that belong elsewhere are removed).
 //
-// Only absolutely-positioned children are reparented. Fixed-positioned
-// children stay where buildPaintSubtree routed them, because fixed-CB
-// semantics place them at the ICB or a fixed-CB ancestor, and the paint
-// layer must respect that layout decision (even if the flat tree parent
-// creates a stacking context).
-func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*PaintLayer) []*PaintLayer {
+// Only an absolute or fixed layer, and the z-ordered layers inside it, move:
+// layout puts an out-of-flow box under its containing block, but its stacking
+// context is the nearest one up the flat tree, whatever contains it. Its clips
+// still come from the containing block (enterLocalBorderBoxClip). A layer
+// already under a fragment of its stacking context, or whose box is inside one,
+// stays there.
+func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx layerIndex, ancestorSCs ancestorSCCache) []*PaintLayer {
 	if len(zlist) == 0 {
 		return zlist
 	}
@@ -603,43 +626,76 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*
 			filtered = append(filtered, child)
 			continue
 		}
-
-		// Only reparent absolutely-positioned children. Fixed children's
-		// layout CB (which may be an ancestor's fixed-CB or the ICB) takes
-		// precedence over DOM ancestry for paint tree routing. Every other
-		// z-ordered layer is in flow, so buildPaintSubtree already met it
-		// under its own fragment's stacking context; the node index holds
-		// only an element's first fragment and would merge a fragmented
-		// stacking context's later fragments into its first.
-		if child.Box.Position != css.PositionAbsolute {
+		ancestor := ancestorStackingContext(child.Box.Node, idx, ancestorSCs)
+		hoisted := isOutOfFlow(child.Box) || ancestor.throughOutOfFlow
+		if !hoisted || len(ancestor.fragments) == 0 || ancestor.fragments[0].Box.Node == parent.Box.Node ||
+			slices.ContainsFunc(ancestor.fragments, func(f *PaintLayer) bool { return containingBlockWithin(child.Box, f.Box) }) {
 			filtered = append(filtered, child)
 			continue
 		}
-
-		// Find the correct z-order parent by walking the flat tree
-		// ancestor chain (the layout tree's: a slotted node's parent is
-		// its slot, LayoutTreeBuilderTraversal::Parent, core/dom/
-		// layout_tree_builder_traversal.cc:53-63 @ a9f50e52) until we
-		// find a layer that creates a stacking context.
-		correctParent := parent
-		for n := html.LayoutTreeBuilderTraversalParent(child.Box.Node); n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
-			if ancestorLayer, ok := idx[n]; ok && ancestorLayer.Box.CreatesStackingContext() {
-				correctParent = ancestorLayer
-				break
-			}
-		}
-
-		// If the child belongs in a different parent, move it there.
-		if correctParent != parent {
-			correctParent.addToZOrderList(child)
-			noteReparentedCompositing(child, correctParent, idx)
-			// Do NOT add to filtered — this entry is moved elsewhere.
-		} else {
-			// Child stays in current parent.
-			filtered = append(filtered, child)
-		}
+		sc := fragmentInColumnOf(child.Box, ancestor.fragments)
+		sc.addToZOrderList(child)
+		noteReparentedCompositing(child, sc, idx)
 	}
 	return filtered
+}
+
+// ancestorSC is what ancestorStackingContext finds: the layers of the stacking
+// context, none for the root one, and whether an absolute or fixed box lies
+// between it and the node.
+type ancestorSC struct {
+	fragments        []*PaintLayer
+	throughOutOfFlow bool
+}
+
+// ancestorSCCache maps a node to the ancestorSC of its children.
+type ancestorSCCache map[*html.Node]ancestorSC
+
+// ancestorStackingContext returns node's nearest flat tree ancestor that
+// creates a stacking context. The ancestor chain is the layout tree's: a
+// slotted node's parent is its slot (LayoutTreeBuilderTraversal::Parent,
+// core/dom/layout_tree_builder_traversal.cc:53-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func ancestorStackingContext(node *html.Node, idx layerIndex, ancestorSCs ancestorSCCache) ancestorSC {
+	parent := html.LayoutTreeBuilderTraversalParent(node)
+	if parent == nil {
+		return ancestorSC{}
+	}
+	found, ok := ancestorSCs[parent]
+	if ok {
+		return found
+	}
+	if layers := idx[parent]; len(layers) > 0 && layers[0].Box.CreatesStackingContext() {
+		found.fragments = layers
+	} else {
+		found = ancestorStackingContext(parent, idx, ancestorSCs)
+		if len(layers) > 0 && isOutOfFlow(layers[0].Box) {
+			found.throughOutOfFlow = true
+		}
+	}
+	ancestorSCs[parent] = found
+	return found
+}
+
+// fragmentInColumnOf returns the one of an element's fragments that is in the
+// innermost multicol column around box that holds any, else the first. No Blink
+// analog: there an element has one PaintLayer, and its object a FragmentData
+// per fragment (core/layout/layout_object.h:2934 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func fragmentInColumnOf(box *layout.Box, fragments []*PaintLayer) *PaintLayer {
+	if len(fragments) > 1 {
+		for column := box.Parent; column != nil; column = column.Parent {
+			if !column.IsColumnBox {
+				continue
+			}
+			for _, f := range fragments {
+				if containingBlockWithin(f.Box, column) {
+					return f
+				}
+			}
+		}
+	}
+	return fragments[0]
 }
 
 // noteReparentedCompositing redoes, for a layer reparentZList moved under sc,
@@ -650,7 +706,7 @@ func reparentZList(zlist []*PaintLayer, parent *PaintLayer, idx map[*html.Node]*
 // parented there from the start, so its effect node's ancestry already says
 // this. The flags set on the old parent stay (an extra isolation, no change
 // in output).
-func noteReparentedCompositing(child, sc *PaintLayer, idx map[*html.Node]*PaintLayer) {
+func noteReparentedCompositing(child, sc *PaintLayer, idx layerIndex) {
 	root := enclosingBackdropRoot(sc, idx)
 	noteCompositingDescendants(child, sc, root)
 	if root != nil && !child.IsBackdropRoot && hasUnrootedBackdropFilter(child) {
@@ -661,13 +717,13 @@ func noteReparentedCompositing(child, sc *PaintLayer, idx map[*html.Node]*PaintL
 // enclosingBackdropRoot returns sc when it is a backdrop root, else the
 // layer of sc's nearest flat tree ancestor that is one; nil for the root's
 // implicit backdrop root.
-func enclosingBackdropRoot(sc *PaintLayer, idx map[*html.Node]*PaintLayer) *PaintLayer {
+func enclosingBackdropRoot(sc *PaintLayer, idx layerIndex) *PaintLayer {
 	if sc.IsBackdropRoot {
 		return sc
 	}
 	for n := sc.Box.Node; n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
-		if l, ok := idx[n]; ok && l != sc && l.IsBackdropRoot {
-			return l
+		if fragments := idx[n]; len(fragments) > 0 && fragments[0].IsBackdropRoot {
+			return fragments[0]
 		}
 	}
 	return nil
@@ -791,7 +847,13 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	if layer.Position == "" {
 		layer.Position = css.PositionStatic
 	}
-	layer.ZIndex = box.ZIndex
+	// z-index applies only to a positioned box or a flex or grid item
+	// (StyleAdjuster::AdjustComputedStyle, core/css/resolver/
+	// style_adjuster.cc:1264-1271 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+	// :1246-1255 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+	if layer.Position != css.PositionStatic || (box.Parent != nil && isFlexOrGridContainer(box.Parent.Style)) {
+		layer.ZIndex = box.ZIndex
+	}
 
 	// Overflow clip (or paint containment clip at padding box).
 	// Per CSS Overflow Level 3, overflow-x and overflow-y are independent:
@@ -1301,7 +1363,12 @@ func newPaintLayer(box *layout.Box) *PaintLayer {
 	// consumed the transform. Mirrors Blink's LayoutText which has no
 	// TransformPropertyTreeNode. Same suppression pattern as background-color
 	// above (line 594: `if box.Text == ""`).
-	if layout.IsTransformableBox(s, box.Node) && box.Text == "" {
+	//
+	// IsTransformableBox is true for an inline list item, which is a
+	// LayoutInline and so has no transform either; see isInlineListItem.
+	// layout.IsLayoutInline does not do here: it is also true for a replaced
+	// element or form control with that display, which is a box.
+	if layout.IsTransformableBox(s, box.Node) && box.Text == "" && !isInlineListItem(box) {
 		// ComputedStyle::ApplyTransform without the origin: the translate,
 		// rotate and scale properties, then the transform list, with
 		// percentages against the border box.
@@ -1572,6 +1639,20 @@ func isFlexContainer(box *layout.Box) bool {
 	return d == css.DisplayFlex || d == css.DisplayInlineFlex
 }
 
+// isFlexOrGridContainer reports whether style's children are flex or grid
+// items: the displays of pkg/layout's
+// Box.layoutParentStyleForcesZIndexToCreateStackingContext.
+func isFlexOrGridContainer(style *css.Style) bool {
+	if style == nil {
+		return false
+	}
+	switch style.GetDisplay() {
+	case css.DisplayFlex, css.DisplayInlineFlex, css.DisplayGrid, css.DisplayInlineGrid:
+		return true
+	}
+	return false
+}
+
 // paintOrderChildren returns the children of box in the order they should
 // be painted. For flex containers, box.Children is already in order-modified
 // document order (sorted by the CSS order property during flex layout).
@@ -1639,14 +1720,22 @@ func moveOutsideMarkerToFront(children []*layout.Box) []*layout.Box {
 // once around all of them. Keyed by the OpenTag InlineItem, not the style
 // pointer — inline layout clones styles (e.g. the position reset on
 // background fragments), but every fragment of one inline references the
-// same item. The layer joins the z-order list of the stacking context that
-// collects it — the enclosing group's when that one is a stacking context —
-// by its z-index (addToZOrderList), and sorts there by the inline's DOM
-// index. The group's box hangs off container, the box whose walk met the
+// same item. The group's box hangs off container, the box whose walk met the
 // first member, so the group paints under the clips of the inline's
 // containing block (an inline box itself never clips overflow).
-func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, currentSC, currentBackdropRoot *PaintLayer, groups map[*layout.InlineItem]*PaintLayer) *PaintLayer {
-	if g, ok := groups[item]; ok {
+//
+// A LayoutInline's layer joins the z-order list of the stacking context that
+// collects it — the enclosing group's when that one is a stacking context —
+// by its z-index (addToZOrderList), and sorts there by the inline's DOM
+// index. A synthetic ::first-line group has no layer in Blink, where
+// ::first-line is only a style of its block's first line
+// (LayoutObject::FirstLineStyleWithoutFallback, core/layout/layout_object.cc:
+// 4856-4880 @ feb46ee808abee961e9321277b70b55697d3f8ad; :4320-4345 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): it paints with the content of
+// the layer it is in, that of the inline it is nested in or else parentLayer,
+// and the layers in it join the z-order lists they would without it.
+func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) *PaintLayer {
+	if g, ok := groups.layers[item]; ok {
 		return g
 	}
 	s := item.Style
@@ -1665,33 +1754,37 @@ func ensureInlinePaintGroup(item *layout.InlineItem, container *layout.Box, curr
 	}
 	g := newPaintLayer(box)
 	g.inlinePaintGroup = item
-	groups[item] = g
+	groups.layers[item] = g
 	sc, backdropRoot := currentSC, currentBackdropRoot
-	if item.EnclosingPaintGroup != nil {
-		outer := ensureInlinePaintGroup(item.EnclosingPaintGroup, container, currentSC, currentBackdropRoot, groups)
-		sc, backdropRoot = outer.inlineMembersSC, outer.inlineMembersBackdropRoot
+	if enclosing := groups.enclosing(item, container); enclosing != nil {
+		outer := ensureInlinePaintGroup(enclosing, container, parentLayer, currentSC, currentBackdropRoot, groups)
+		parentLayer, sc, backdropRoot = outer, outer.inlineMembersSC, outer.inlineMembersBackdropRoot
 	}
-	g.inlineMembersSC = sc
-	if g.Box.CreatesStackingContext() {
-		g.inlineMembersSC = g
+	if g.isLayoutInline() {
+		sc.addToZOrderList(g)
+		backdropRoot = noteCompositingDescendants(g, sc, backdropRoot)
+		if g.Box.CreatesStackingContext() {
+			sc = g
+		}
+	} else {
+		// The group is there for the opacity alone: no other effect applies
+		// to ::first-line.
+		g.clearGroupEffects()
+		g.Opacity = s.GetOpacity()
+		parentLayer.FlowChildren = append(parentLayer.FlowChildren, g)
 	}
-	g.inlineMembersBackdropRoot = noteCompositingDescendants(g, sc, backdropRoot)
-	sc.addToZOrderList(g)
+	g.inlineMembersSC, g.inlineMembersBackdropRoot = sc, backdropRoot
 	return g
 }
 
 // addToZOrderList files a stacking-context or positioned child into the
-// z-order list its z-index selects. A child that is not a stacking context
-// is z-index auto and paints at step 6 in tree order.
+// z-order list its z-index selects. One with z-index auto or 0 paints at step
+// 6 in tree order.
 func (sc *PaintLayer) addToZOrderList(child *PaintLayer) {
-	z := 0
-	if child.Box.CreatesStackingContext() {
-		z = child.ZIndex
-	}
 	switch {
-	case z < 0:
+	case child.ZIndex < 0:
 		sc.NegativeZ = append(sc.NegativeZ, child)
-	case z > 0:
+	case child.ZIndex > 0:
 		sc.PositiveZ = append(sc.PositiveZ, child)
 	default:
 		sc.AutoZero = append(sc.AutoZero, child)
@@ -1706,6 +1799,287 @@ func (g *PaintLayer) addInlineBoxFragment(frag *layout.Box) {
 // fragmentRect is a box's border box as an enclosing PhysicalRect.
 func fragmentRect(b *layout.Box) geometry.PhysicalRect {
 	return geometry.PhysicalRectEnclosingRect(boxRectF(b))
+}
+
+// isInlineFragment reports whether box is a box fragment or text of a
+// non-atomic inline. It paints as content of the layer it is in, whatever its
+// style, which on a first line has the properties of ::first-line too.
+func isInlineFragment(box *layout.Box) bool {
+	return box.LayoutNode == nil && layout.IsLayoutInline(box.Style, box.Node)
+}
+
+// isInlineFragment reports whether the layer is that of a fragment of an
+// inline. The layer of an inline that has one is that of its paint group.
+func (layer *PaintLayer) isInlineFragment() bool {
+	return layer.inlinePaintGroup == nil && isInlineFragment(layer.Box)
+}
+
+// needsGroupingLayer reports whether an inline with style s has a paint layer
+// whatever its position: the CreatesGroup and animation terms of
+// LayoutInline::LayerTypeRequired (core/layout/layout_inline.cc:847-854 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :760-767 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func needsGroupingLayer(s *css.Style) bool {
+	return s.HasGroupingProperty(s.HasBoxReflect()) || s.ShouldCompositeForCurrentAnimations()
+}
+
+// isInlineListItem reports whether box is a box fragment of an inline list
+// item (LayoutInlineListItem, a LayoutInline: core/layout/list/
+// layout_inline_list_item.h:14 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// layout.IsTransformableBox is true for every list item, which makes
+// layout.IsInlinePaintGroup false, so inline layout makes no paint group of
+// one; inlinePaintGroups does. With IsTransformableBox false for a
+// LayoutInlineListItem, one has a group like any other inline, and this
+// function, needsGroupingLayer, inlineBoxNode and all of inlinePaintGroups but
+// layers and the ::first-line part of groupOf can go. addBlockInInline is then
+// to cover every inline with a layer, and maskBox needs no case for list items.
+func isInlineListItem(box *layout.Box) bool {
+	return box.LayoutNode == nil && !box.IsLineBox && box.Text == "" && box.Node != nil && box.Style.IsInlineBoxListItem()
+}
+
+// inlinePaintGroups are the inline paint groups of a paint tree being built.
+type inlinePaintGroups struct {
+	layers map[*layout.InlineItem]*PaintLayer
+	// listItems are the groups of the inline list items met so far, which
+	// layout does not make; see isInlineListItem.
+	listItems map[*html.Node]*layout.InlineItem
+	// rubyTexts are the ruby-text boxes in listItems.
+	rubyTexts map[*html.Node]bool
+}
+
+// groupOf returns the paint group box is a member of, nil if there is none.
+// firstLine is the firstLineGroup of the line box that box is a child of. Every
+// child of the line is in that group, with two exceptions: the box fragments of
+// an inline with a layer, which are in that layer only, and anything in an
+// inline with an opacity, as in layout's flPaintGroup.
+func (g *inlinePaintGroups) groupOf(box *layout.Box, firstLine *firstLinePaintGroup) *layout.InlineItem {
+	if isInlineListItem(box) && g.listItems[box.Node] == nil && needsGroupingLayer(box.Style) {
+		g.addListItem(box)
+	}
+	group := box.PaintGroup
+	if firstLine == nil && len(g.listItems) == 0 {
+		return group
+	}
+	n := box.Node
+	if isAnonymousBoxInInline(box) {
+		n = anonymousBoxParent(box)
+	} else if group != nil && group.Node != nil && group.Node.Parent == n {
+		// The letter of ::first-letter: its Node is the element it is in.
+		n = group.Node
+	}
+	if firstLine != nil && group == firstLine.item {
+		group = firstLine.inlineAround(n)
+	}
+	if inner := g.innermost(n, group, box.Parent); inner != group && !g.isInRubyText(box, n, inner.Node) {
+		group = inner
+	}
+	if firstLine == nil || group != nil && box.Text == "" && box.Node == group.Node {
+		return group
+	}
+	// Not from group: that of a ruby annotation is not the inline's around it.
+	for around := g.innermost(n, firstLine.inlineAround(n), box.Parent); around != nil; around = g.enclosing(around, box.Parent) {
+		if around.Style.GetOpacity() < 1 {
+			return group
+		}
+	}
+	return firstLine.in(group)
+}
+
+// isInRubyText reports whether box, a fragment of the node n in the inline list
+// item, is in a ruby-text box in the item and is text, a box fragment of an
+// inline, or an atomic inline or float that is neither positioned nor a stacking
+// context. Such a fragment is in no layer around the ruby-text box:
+// LayoutObject::PaintingLayer goes from there to the containing block, not to
+// the parent (core/layout/layout_object.cc:1340-1344 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1218-1222 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Unlike in Blink, the layers inside
+// such a box are not in the item's layer either.
+func (g *inlinePaintGroups) isInRubyText(box *layout.Box, n, item *html.Node) bool {
+	for ; n != nil && n != item; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if g.rubyTexts[n] {
+			isPositioned := box.Position != css.PositionStatic && box.Position != ""
+			return box.LayoutNode == nil || !isPositioned && !box.CreatesStackingContext()
+		}
+	}
+	return false
+}
+
+// firstLinePaintGroup is the synthetic paint group of a line with an opacity on
+// ::first-line. Layout puts text and atomic inlines straight in item, whatever
+// inlines they are in. Here the members in an inline with a layer make a group
+// of their own in that layer, which they paint in (LayoutObject::PaintingLayer,
+// core/layout/layout_object.cc:1333 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :1211 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//
+// Once flPaintGroup in layout's createLineBoxEx nests the groups and gets every
+// member, or there is no such group, this type and firstLineGroup can go.
+type firstLinePaintGroup struct {
+	item *layout.InlineItem
+	// inlines are the paint groups of the inlines on the line, by node.
+	inlines map[*html.Node]*layout.InlineItem
+	// parts are the parts of the group by the paint group they are in: item for
+	// nil, else one nested in one of inlines or in an inline list item's group.
+	parts map[*layout.InlineItem]*layout.InlineItem
+}
+
+// firstLineGroup returns the synthetic ::first-line paint group of box, nil if
+// box is no line box or has none.
+func firstLineGroup(box *layout.Box) *firstLinePaintGroup {
+	if !box.IsLineBox {
+		return nil
+	}
+	i := slices.IndexFunc(box.Children, func(c *layout.Box) bool {
+		return c.PaintGroup != nil && c.PaintGroup.Node == nil
+	})
+	if i < 0 {
+		return nil
+	}
+	item := box.Children[i].PaintGroup
+	f := &firstLinePaintGroup{
+		item:    item,
+		inlines: map[*html.Node]*layout.InlineItem{},
+		parts:   map[*layout.InlineItem]*layout.InlineItem{nil: item},
+	}
+	for _, c := range box.Children {
+		for g := c.PaintGroup; g != nil && g.Node != nil && f.inlines[g.Node] == nil; g = g.EnclosingPaintGroup {
+			f.inlines[g.Node] = g
+		}
+	}
+	return f
+}
+
+// inlineAround returns the paint group of the innermost inline on the line that
+// has one and is n or around it, nil if there is none.
+func (f *firstLinePaintGroup) inlineAround(n *html.Node) *layout.InlineItem {
+	if len(f.inlines) == 0 {
+		return nil
+	}
+	for ; n != nil; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if group := f.inlines[n]; group != nil {
+			return group
+		}
+	}
+	return nil
+}
+
+// in returns the part of the group that is in the paint group inline.
+func (f *firstLinePaintGroup) in(inline *layout.InlineItem) *layout.InlineItem {
+	if f.parts[inline] == nil {
+		f.parts[inline] = &layout.InlineItem{Style: f.item.Style, EnclosingPaintGroup: inline}
+	}
+	return f.parts[inline]
+}
+
+// isAnonymousBoxInInline reports whether box is an anonymous box that is
+// itself content of an inline: that of blocks in it, or an inline-level one,
+// such as the table around a table cell.
+func isAnonymousBoxInInline(box *layout.Box) bool {
+	return box.IsBlockInInline || box.Node == nil && box.Text == "" && box.Parent != nil && box.Parent.IsLineBox
+}
+
+// anonymousBoxParent returns the DOM node an anonymous box is in, nil if it is
+// not known. The box may not have its layout node, but its content does.
+func anonymousBoxParent(box *layout.Box) *html.Node {
+	for box.LayoutNode == nil {
+		if len(box.Children) == 0 {
+			return nil
+		}
+		box = box.Children[0]
+	}
+	return nearestDOMNode(box.LayoutNode.Parent())
+}
+
+// addBlockInInline records box, the one of blocks in item's inline, for every
+// inline list item around it: the item's box fragment on their line, which
+// layout does not make, is as large (InlineLayoutStateStack::OnBlockInInline,
+// core/layout/inline/inline_box_state.cc:472-489 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :481-498 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (g *inlinePaintGroups) addBlockInInline(item *layout.InlineItem, box *layout.Box) {
+	for ; item != nil; item = g.enclosing(item, box.Parent) {
+		if item == g.listItems[item.Node] {
+			g.layers[item].addLineRect(fragmentRect(box))
+		}
+	}
+}
+
+// addListItem makes the paint group of the inline list item that box is the
+// first box fragment of, if the item needs one: box may only have the opacity
+// of ::first-line.
+func (g *inlinePaintGroups) addListItem(box *layout.Box) {
+	block := containingLayoutNode(box)
+	if block == nil {
+		return
+	}
+	n := inlineBoxNode(block, box.Node)
+	if n == nil || !needsGroupingLayer(n.Style()) {
+		return
+	}
+	g.listItems[box.Node] = &layout.InlineItem{
+		Type: layout.InlineItemOpenTag, Node: box.Node, Style: n.Style(), DOMIndex: n.DOMIndex,
+		EnclosingPaintGroup: box.PaintGroup,
+	}
+	g.addRubyTexts(n)
+}
+
+// addRubyTexts records the ruby-text boxes below n.
+func (g *inlinePaintGroups) addRubyTexts(n *layout.LayoutInputNode) {
+	for _, child := range n.Children() {
+		if style := child.Style(); style != nil && style.IsInlineRubyText() {
+			g.rubyTexts[child.DOMNode] = true
+		}
+		g.addRubyTexts(child)
+	}
+}
+
+// enclosing returns the paint group around item, an inline in container.
+func (g *inlinePaintGroups) enclosing(item *layout.InlineItem, container *layout.Box) *layout.InlineItem {
+	if item.Node == nil || len(g.listItems) == 0 {
+		return item.EnclosingPaintGroup
+	}
+	return g.innermost(html.LayoutTreeBuilderTraversalParent(item.Node), item.EnclosingPaintGroup, container)
+}
+
+// innermost returns the paint group of n, a node in container's inline
+// formatting context: group, which layout found, or that of an inline list
+// item inside group.
+func (g *inlinePaintGroups) innermost(n *html.Node, group *layout.InlineItem, container *layout.Box) *layout.InlineItem {
+	for container != nil && container.LayoutNode == nil {
+		if isAnonymousBoxInInline(container) {
+			// That box is in the inline's layer, and n with it.
+			return group
+		}
+		container = container.Parent
+	}
+	var stop *html.Node
+	if container != nil {
+		stop = nearestDOMNode(container.LayoutNode)
+	}
+	for ; n != nil && n != stop; n = html.LayoutTreeBuilderTraversalParent(n) {
+		if group != nil && n == group.Node {
+			return group
+		}
+		if item := g.listItems[n]; item != nil {
+			return item
+		}
+	}
+	return group
+}
+
+// paintsAsLayer reports whether the flow child c paints through paintLayer,
+// not in the phases of the layer it is in.
+func paintsAsLayer(c *PaintLayer) bool {
+	return isSelfPaintingFlowChild(c) && !c.isInlineFragment()
+}
+
+// hasStackingContextLayer reports whether box is a stacking context of the
+// paint tree: only one with a layer collects layers
+// (PaintLayer::AncestorStackingContext, core/paint/paint_layer.cc:663-670 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :651-658 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func hasStackingContextLayer(box *layout.Box) bool {
+	return !isInlineFragment(box) && box.CreatesStackingContext()
 }
 
 // isLayoutInline reports whether the layer is a non-atomic inline's
@@ -1733,11 +2107,9 @@ func (layer *PaintLayer) clipPathReferenceBox() geometry.RectF {
 // linesOrBorderBox returns the layer's box, or for a LayoutInline's layer a
 // copy whose border box is the inline's PhysicalLinesBoundingBox. That is the
 // rect Blink uses for an inline wherever it would use a box's border box:
-// PaintLayer::BackdropFilterReferenceBox (paint_layer.cc:2065-2070),
-// ComputeFilterViewport (:164-168) and CSSMaskPainter::MaskBoundingBox
-// (css_mask_painter.cc:80-92), all @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b.
-// The box carries the inline's border and padding, so insets taken from it
-// (mask-clip, the content box) are the inline's.
+// PaintLayer::BackdropFilterReferenceBox (paint_layer.cc:2065-2070) and
+// ComputeFilterViewport (:164-168), both @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b. For a mask, see maskBox.
 func (layer *PaintLayer) linesOrBorderBox() *layout.Box {
 	if layer.linesBox != nil {
 		return layer.linesBox
@@ -1745,9 +2117,43 @@ func (layer *PaintLayer) linesOrBorderBox() *layout.Box {
 	return layer.Box
 }
 
-// finalizeInlineLayer sets a LayoutInline layer's linesBoundingBox from its
-// box fragments, then resolves its border radii against it, the rect its
-// contoured backdrop-filter bounds are built from
+// addLineRect adds the rect of an inline's fragment on a line to both of its
+// layer's lines bounding boxes.
+func (layer *PaintLayer) addLineRect(rect geometry.PhysicalRect) {
+	layer.linesBoundingBox = layer.linesBoundingBox.UniteIfNonZero(rect)
+	layer.paintedLinesBoundingBox = layer.paintedLinesBoundingBox.Unite(rect)
+}
+
+// maskBox returns the box the layer's mask is painted over: linesOrBorderBox
+// (CSSMaskPainter::MaskBoundingBox, css_mask_painter.cc:80-92 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), but of an inline list item only
+// its paintedLinesBoundingBox. Blink paints an inline's mask per box fragment
+// (InlineBoxFragmentPainter::PaintMask, core/paint/
+// inline_box_fragment_painter.cc:96-151 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :96-150 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so none for an empty one; here it
+// is painted once, over all of them. Any other inline lacks the fragments
+// around the blocks in it (see addBlockInInline), so its empty fragments may be
+// all that makes the box reach over the blocks. The box carries the inline's
+// border and padding, so the insets of mask-clip are the inline's.
+func (layer *PaintLayer) maskBox() *layout.Box {
+	if !layer.isLayoutInline() || !layer.Box.Style.IsInlineBoxListItem() {
+		return layer.linesOrBorderBox()
+	}
+	box := *layer.linesBox
+	setBorderBox(&box, layer.paintedLinesBoundingBox)
+	return &box
+}
+
+// setBorderBox makes rect the border box of box.
+func setBorderBox(box *layout.Box, rect geometry.PhysicalRect) {
+	r := rect.ToRectF()
+	box.X, box.Y, box.Width, box.Height = r.X(), r.Y(), r.Width(), r.Height()
+}
+
+// finalizeInlineLayer adds a LayoutInline layer's box fragments to its lines
+// bounding boxes, then resolves its border radii against linesBoundingBox, the
+// rect its contoured backdrop-filter bounds are built from
 // (PaintLayer::BackdropFilterBounds, paint_layer.cc:2072-2078 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). newPaintLayer resolved them
 // against the synthesized box, which has no size.
@@ -1773,17 +2179,16 @@ func (layer *PaintLayer) finalizeInlineLayer() {
 	})
 	lines := *layer.Box
 	for _, f := range layer.inlineBoxFragments {
-		layer.linesBoundingBox = layer.linesBoundingBox.UniteIfNonZero(fragmentRect(f))
+		layer.addLineRect(fragmentRect(f))
 		// A fragment drops the inline-start or -end edges it does not
 		// carry on its line; together the fragments carry all four.
 		lines.Border = maxBoxEdges(lines.Border, f.Border)
 		lines.Padding = maxBoxEdges(lines.Padding, f.Padding)
 	}
-	r := layer.linesBoundingBox.ToRectF()
-	lines.X, lines.Y, lines.Width, lines.Height = r.X(), r.Y(), r.Width(), r.Height()
+	setBorderBox(&lines, layer.linesBoundingBox)
 	layer.linesBox = &lines
-	layer.BorderRadius = layer.Box.Style.GetBorderRadiiResolved(r.Width(), r.Height()).
-		ConstrainRadii(r.Width(), r.Height())
+	layer.BorderRadius = layer.Box.Style.GetBorderRadiiResolved(lines.Width, lines.Height).
+		ConstrainRadii(lines.Width, lines.Height)
 }
 
 // maxBoxEdges is the per-side maximum of two box edges.
@@ -1827,7 +2232,8 @@ func noteCompositingDescendants(childLayer, enclosingSC, currentBackdropRoot *Pa
 	return currentBackdropRoot
 }
 
-func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups map[*layout.InlineItem]*PaintLayer) {
+func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropRoot *PaintLayer, groups *inlinePaintGroups) {
+	firstLine := firstLineGroup(box)
 	for _, child := range paintOrderChildren(box) {
 		if child.Style == nil {
 			// Unstyled box (line box, text run) — no PaintLayer.
@@ -1844,32 +2250,25 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		// resolving every fragment and inline-contained float of the
 		// LayoutInline to the same self-painting PaintLayer.
 		parent, sc, backdropRoot := parentLayer, currentSC, currentBackdropRoot
-		if child.PaintGroup != nil {
-			groupLayer := ensureInlinePaintGroup(child.PaintGroup, box, currentSC, currentBackdropRoot, groups)
+		if group := groups.groupOf(child, firstLine); group != nil {
+			groupLayer := ensureInlinePaintGroup(group, box, parentLayer, currentSC, currentBackdropRoot, groups)
 			groupSC := groupLayer.inlineMembersSC
 			// The inline's own fragments (its per-line box fragments and text,
 			// which carry its style) paint inside its layer and must not
 			// re-apply the layer's effects: the layer applies them once to the
 			// whole inline. A synthetic ::first-line group (LOU-305) has no DOM
-			// node and owns the alpha of ALL its direct members — the band and
-			// the first-line text/atomic fragments each carry the merged
-			// ::first-line opacity, so every one must drop to 1.0 and let the
-			// group composite it once.
-			firstLine := child.PaintGroup.Node == nil
-			ownFragment := firstLine || child.IsOwnPaintGroupFragment()
+			// node; its own fragments are the band, text and inlines' box
+			// fragments, whose style has the merged ::first-line opacity, and
+			// anonymous boxes, which have no effects.
+			inFirstLine := group.Node == nil
+			ownFragment := child.Node == group.Node
+			if inFirstLine {
+				ownFragment = child.LayoutNode == nil
+			}
 			if ownFragment {
 				childLayer := newPaintLayer(child)
-				memberSC := groupSC
-				if firstLine {
-					// The ::first-line group takes over only the merged
-					// ::first-line opacity. A member that is a stacking
-					// context of its own (an atomic inline with z-index,
-					// opacity, a filter, ...) keeps its own effects and
-					// collects its own stacking descendants.
+				if inFirstLine {
 					childLayer.Opacity = 1.0
-					if child.CreatesStackingContext() {
-						memberSC = childLayer
-					}
 				} else {
 					childLayer.clearGroupEffects()
 					if child.Text == "" {
@@ -1882,7 +2281,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 				} else {
 					groupLayer.FlowChildren = append(groupLayer.FlowChildren, childLayer)
 				}
-				buildPaintSubtree(child, childLayer, memberSC, childBackdropRoot, groups)
+				buildPaintSubtree(child, childLayer, groupSC, childBackdropRoot, groups)
 				continue
 			}
 			// Any other member (text, atomic inlines, floats, positioned
@@ -1894,13 +2293,14 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 			// resolving every fragment and inline-contained float of the
 			// LayoutInline to the inline's self-painting PaintLayer.
 			parent, sc, backdropRoot = groupLayer, groupSC, groupLayer.inlineMembersBackdropRoot
+			if child.IsBlockInInline {
+				groups.addBlockInInline(group, child)
+			}
 		}
 		// Text fragments (LayoutNode==nil with Text set) carry their parent
-		// element's Style so the renderer can resolve font/color. The
-		// parent style's `float:left` does NOT apply to text content —
-		// a text run is inline-level and paints during the parent's
-		// foreground phase, not as an independent float at step 4.
-		if child.LayoutNode == nil && child.Text != "" {
+		// element's Style so the renderer can resolve font/color. A text run
+		// is inline-level: it paints during the parent's foreground phase.
+		if isTextFragment(child) {
 			childLayer := newPaintLayer(child)
 			parent.FlowChildren = append(parent.FlowChildren, childLayer)
 			continue
@@ -1915,6 +2315,19 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		// backdrop there, so no extra isolation is needed.
 		childBackdropRoot := noteCompositingDescendants(childLayer, sc, backdropRoot)
 
+		// A frame's document paints with its owner's content. The owner's layer
+		// is a kForcedPaintLayer (LayoutEmbeddedContent::LayerTypeRequired,
+		// core/layout/layout_embedded_content.cc:105-111 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad; :162-168 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so not a self-painting
+		// one (PaintLayer::ShouldBeSelfPaintingLayer, core/paint/
+		// paint_layer.cc:2308-2310 @ feb46ee8; :2274-2276 @ a9f50e52).
+		if isFrameDocumentRoot(child) {
+			parent.FlowChildren = append(parent.FlowChildren, childLayer)
+			buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
+			continue
+		}
+
 		// CSS Flexbox §4.3: Flex items with explicit z-index create stacking
 		// contexts even if position is static. They participate in the nearest
 		// ancestor stacking context's z-lists, just like positioned elements
@@ -1927,10 +2340,11 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 		}
 
 		if !isPositioned {
-			if child.CreatesStackingContext() {
+			if hasStackingContextLayer(child) {
 				// Non-positioned elements that create stacking contexts (due to
 				// transform, opacity, will-change, contain:layout/paint, etc.)
-				// paint at CSS 2.1 Appendix E step 6 in DOM order, alongside
+				// paint at CSS 2.1 Appendix E step 6 in DOM order, or by
+				// z-index where that applies (a grid item), alongside
 				// positioned z-index:auto descendants. The CSS Stacking spec
 				// (and all browser implementations) treat all z-index:auto
 				// stacking contexts uniformly at step 6 — "flow order" (step 3/5)
@@ -1949,7 +2363,7 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 					parent.FlowChildren = append(parent.FlowChildren, childLayer)
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				} else {
-					sc.AutoZero = append(sc.AutoZero, childLayer)
+					sc.addToZOrderList(childLayer)
 					buildPaintSubtree(child, childLayer, childLayer, childBackdropRoot, groups)
 				}
 			} else if isFloat(child) {
@@ -1989,9 +2403,9 @@ func buildPaintSubtree(box *layout.Box, parentLayer, currentSC, currentBackdropR
 }
 
 // isFloat reports whether the box floats, for any float value but none,
-// logical ones included.
+// logical ones included. Text does not, though it has the style of its parent.
 func isFloat(box *layout.Box) bool {
-	return box.Style != nil && box.Style.IsFloating()
+	return !isTextFragment(box) && box.Style != nil && box.Style.IsFloating()
 }
 
 // fontVariantAlternatesFeatures maps a CSS font-variant-alternates value to
@@ -2195,34 +2609,189 @@ func (layer *PaintLayer) blockUnderDirection() blockUnderDir {
 	return blockUnderRight
 }
 
-// sortZLists sorts NegativeZ and PositiveZ by z-index (ascending). AutoZero
-// is DOMIndex-sorted only when no entry is a flex item: for CSS 2.1 Appendix
-// E step 6 we want tree order on z-index:auto positioned descendants, but
-// flex items paint in order-modified document order per CSS Flexbox §4.3 and
-// their insertion order already reflects that — don't clobber it.
+// childOfFlexboxOrGridParentOrGrandparent returns n if its parent is a flex
+// or grid container, or else its parent if its grandparent is one. Mirrors
+// ChildOfFlexboxOrGridOrGridLanesParentOrGrandparent (core/paint/
+// paint_layer_stacking_node.cc:187-205 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func childOfFlexboxOrGridParentOrGrandparent(n *layout.LayoutInputNode) *layout.LayoutInputNode {
+	for range 2 {
+		parent := n.Parent()
+		if parent == nil {
+			return nil
+		}
+		if isFlexOrGridContainer(parent.Style()) {
+			return n
+		}
+		n = parent
+	}
+	return nil
+}
+
+// compareOrder compares the sibling layers first and second by the `order`
+// property; 0 leaves them in tree order. Mirrors OrderLessThan (core/paint/
+// paint_layer_stacking_node.cc:207-237 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func compareOrder(first, second *layout.LayoutInputNode) int {
+	firstItem := childOfFlexboxOrGridParentOrGrandparent(first)
+	secondItem := childOfFlexboxOrGridParentOrGrandparent(second)
+	if firstItem == nil || secondItem == nil || firstItem.Parent() != secondItem.Parent() {
+		return 0
+	}
+	order := func(item, layer *layout.LayoutInputNode) int {
+		// An out-of-flow child of the container paints as if its order was 0.
+		if item == layer && item.Style().HasOutOfFlowPosition() {
+			return 0
+		}
+		return item.Style().GetOrder()
+	}
+	return cmp.Compare(order(firstItem, first), order(secondItem, second))
+}
+
+// layerNode returns the node of layer's box, nil if it has none.
+func layerNode(layer *PaintLayer) *layout.LayoutInputNode {
+	if !layer.isLayoutInline() {
+		return layer.Box.LayoutNode
+	}
+	// A LayoutInline layer's box is synthesized without its node: look that up
+	// from the inline's containing block.
+	if block := containingLayoutNode(layer.Box); block != nil {
+		return nodeWithDOMIndex(block, layer.Box.DOMIndex)
+	}
+	return nil
+}
+
+// nearestDOMNode returns the DOM node of n or of its nearest ancestor that has
+// one; anonymous nodes have none.
+func nearestDOMNode(n *layout.LayoutInputNode) *html.Node {
+	for ; n != nil; n = n.Parent() {
+		if n.DOMNode != nil {
+			return n.DOMNode
+		}
+	}
+	return nil
+}
+
+// containingLayoutNode returns the node of box's nearest ancestor that has one.
+func containingLayoutNode(box *layout.Box) *layout.LayoutInputNode {
+	for box = box.Parent; box != nil; box = box.Parent {
+		if box.LayoutNode != nil {
+			return box.LayoutNode
+		}
+	}
+	return nil
+}
+
+// inlineBoxNode returns the node below n of the inline dom, nil if there is
+// none.
+func inlineBoxNode(n *layout.LayoutInputNode, dom *html.Node) *layout.LayoutInputNode {
+	for _, child := range n.Children() {
+		if child.DOMNode == dom {
+			return child
+		}
+		if found := inlineBoxNode(child, dom); found != nil {
+			return found
+		}
+	}
+	return nil
+}
+
+// nodeWithDOMIndex returns the node with the given DOM index in n's tree.
+func nodeWithDOMIndex(n *layout.LayoutInputNode, index int) *layout.LayoutInputNode {
+	for n.Parent() != nil {
+		n = n.Parent()
+	}
+	for n.DOMIndex != index {
+		// The indices are pre-order: the last child not after index holds it.
+		children := n.Children()
+		i := sort.Search(len(children), func(i int) bool { return children[i].DOMIndex > index })
+		if i == 0 {
+			return nil
+		}
+		n = children[i-1]
+	}
+	return n
+}
+
+// enclosingLayerNodes returns the nodes from the root down to node that have
+// a paint layer: a layer's ancestors in Blink's PaintLayer tree, and itself.
+// There an object has a layer if its LayerTypeRequired says so
+// (LayoutBoxModelObject::StyleDidChange, core/layout/
+// layout_box_model_object.cc:203-215 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :194-206 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// tableBoxHasLayer's answer holds for any box here: only a replaced box's
+// differs, and that has no layers inside.
+func enclosingLayerNodes(node *layout.LayoutInputNode) []*layout.LayoutInputNode {
+	var nodes []*layout.LayoutInputNode
+	for n := node; n != nil; n = n.Parent() {
+		if n == node || tableBoxHasLayer(n.Box) || layout.IsInlinePaintGroup(n.Style(), n.DOMNode) {
+			nodes = append(nodes, n)
+		}
+	}
+	slices.Reverse(nodes)
+	return nodes
+}
+
+// sortByTreeOrder puts a z-order list in the order a walk of Blink's
+// PaintLayer tree meets the layers: by DOM index, as the box tree the list is
+// built from has an out-of-flow box among the children of its containing
+// block, with sibling layers in order-modified document order
+// (ForAllChildrenSortedByOrder, core/paint/paint_layer_stacking_node.cc:
+// 259-281 @ feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func sortByTreeOrder(list []*PaintLayer) {
+	if len(list) < 2 {
+		return
+	}
+	slices.SortStableFunc(list, func(a, b *PaintLayer) int { return cmp.Compare(a.Box.DOMIndex, b.Box.DOMIndex) })
+	if !slices.ContainsFunc(list, func(l *PaintLayer) bool { return hasOrderedAncestor(layerNode(l)) }) {
+		return
+	}
+	enclosing := make(map[*PaintLayer][]*layout.LayoutInputNode, len(list))
+	for _, l := range list {
+		enclosing[l] = enclosingLayerNodes(layerNode(l))
+	}
+	slices.SortStableFunc(list, func(a, b *PaintLayer) int {
+		as, bs := enclosing[a], enclosing[b]
+		for i := range min(len(as), len(bs)) {
+			if as[i] != bs[i] {
+				// The sibling layers that a and b are, or are in.
+				return compareOrder(as[i], bs[i])
+			}
+		}
+		return 0
+	})
+}
+
+// hasOrderedAncestor reports whether n or an ancestor has an `order`, the only
+// case in which compareOrder can tell two layers apart.
+func hasOrderedAncestor(n *layout.LayoutInputNode) bool {
+	for ; n != nil; n = n.Parent() {
+		if style := n.Style(); style != nil && style.GetOrder() != 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// sortZLists puts each z-order list in tree order, then sorts NegativeZ and
+// PositiveZ by z-index (ascending), so layers of equal z-index stay in tree
+// order (PaintLayerStackingNode::RebuildZOrderLists, core/paint/
+// paint_layer_stacking_node.cc:283-301 @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (layer *PaintLayer) sortZLists() {
+	sortByTreeOrder(layer.NegativeZ)
+	sortByTreeOrder(layer.AutoZero)
+	sortByTreeOrder(layer.PositiveZ)
 	sort.SliceStable(layer.NegativeZ, func(i, j int) bool {
 		return layer.NegativeZ[i].ZIndex < layer.NegativeZ[j].ZIndex
 	})
 	sort.SliceStable(layer.PositiveZ, func(i, j int) bool {
 		return layer.PositiveZ[i].ZIndex < layer.PositiveZ[j].ZIndex
 	})
-	hasFlexItem := false
-	for _, entry := range layer.AutoZero {
-		if entry.Box != nil && entry.Box.IsFlexItem() {
-			hasFlexItem = true
-			break
-		}
-	}
-	if !hasFlexItem {
-		sort.SliceStable(layer.AutoZero, func(i, j int) bool {
-			bi, bj := layer.AutoZero[i].Box, layer.AutoZero[j].Box
-			if bi == nil || bj == nil {
-				return false
-			}
-			return bi.DOMIndex < bj.DOMIndex
-		})
-	}
 	for _, child := range layer.NegativeZ {
 		child.sortZLists()
 	}
@@ -2266,13 +2835,13 @@ func (layer *PaintLayer) hasFilterThatMovesPixels() bool {
 // whether it is a self-painting layer: PaintLayerPaintOrderIterator(this,
 // kAllChildren) and IsSelfPaintingLayer (paint_layer.cc:2201-2206 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). A flow child is self-painting when
-// paintDescendantPhase paints it through paintLayer (isSelfPaintingFlowChild).
+// paintDescendantPhase paints it through paintLayer (paintsAsLayer).
 func (layer *PaintLayer) forEachChild(f func(c *PaintLayer, selfPainting bool)) {
 	for _, c := range layer.NegativeZ {
 		f(c, true)
 	}
 	for _, c := range layer.FlowChildren {
-		f(c, isSelfPaintingFlowChild(c))
+		f(c, paintsAsLayer(c))
 	}
 	for _, list := range [][]*PaintLayer{layer.FloatChildren, layer.AutoZero, layer.PositiveZ} {
 		for _, c := range list {
@@ -2319,23 +2888,27 @@ func (layer *PaintLayer) overflowScope() overflowScope {
 // overflow rect. louis14 works in absolute coordinates, without the layer's own
 // transform.
 //
-// A LayoutInline's VisualOverflowRect is LinesVisualOverflowBoundingBox
-// (layout_inline.cc:675-708 @ a9f50e52): the inline's fragments and their
-// contents. In louis14 those hang under the inline's layer as its
-// non-self-painting children.
+// A LayoutInline's VisualOverflowRect starts from
+// LinesVisualOverflowBoundingBox (core/layout/layout_inline.cc:735-752 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :675-692 @ a9f50e52): the inline's
+// fragments and their contents. In louis14 those hang under the inline's layer
+// as its non-self-painting children, each with its own ink overflow
+// (selfInkOverflowRect). The outline rects of its children that
+// VisualOverflowRect adds for an inline with an outline (:754-784 @ feb46ee8;
+// :694-724 @ a9f50e52) are not ported.
 func (layer *PaintLayer) localBoundingBox(scope overflowScope) geometry.PhysicalRect {
-	// scope holds the layer's descendants only, so its own ink overflow
-	// is added here.
 	if !layer.isLayoutInline() {
+		// scope holds the layer's descendants only, so its own ink
+		// overflow is added here.
 		return visualOverflowRect(layer.Box, scope).Unite(layer.selfInkOverflowRect())
 	}
-	rect := layer.linesBoundingBox
+	rect := layer.paintedLinesBoundingBox
 	layer.forEachChild(func(c *PaintLayer, childSelfPainting bool) {
 		if !childSelfPainting && c.Box != nil {
 			rect = rect.Unite(visualOverflowRect(c.Box, scope))
 		}
 	})
-	return rect.Unite(layer.selfInkOverflowRect())
+	return rect
 }
 
 // selfInkOverflowRect mirrors PhysicalBoxFragment::ComputeSelfInkOverflow
@@ -2396,17 +2969,38 @@ func (layer *PaintLayer) boxDecorationOutsets() geometry.PhysicalBoxStrut {
 // outlineInkOverflowRect is the ink overflow the layer's own outline adds to
 // its visual overflow: its outline rect inflated by OutlineOutsetExtent, as
 // PhysicalBoxFragment::ComputeSelfInkOverflow unites it
-// (core/layout/physical_box_fragment.cc:1161-1174 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), its outline rects being the
-// united AddSelfOutlineRects (outlineRects). Empty when the layer has no
+// (core/layout/physical_box_fragment.cc:1102-1115 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :1162-1175 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Empty when the layer has no
 // outline.
+//
+// The outline rect is that of a UnionOutlineRectCollector over
+// AddSelfOutlineRects (outlineFragments): the first rect as it is and the
+// others united even if empty (UnionOutlineRectCollector::AddRect,
+// core/layout/outline_rect_collector.cc:15-21 at both), so a box without a
+// width or a height keeps its outline where it is. Only an inline's box
+// fragment of no size at all adds no rect (AddOutlineRectsForInlineBox,
+// physical_box_fragment.cc:1282-1288 @ feb46ee8; :1343-1349 @ a9f50e52), and
+// with none the rect is an empty one at the fragment itself
+// (UnionOutlineRectCollector::Rect, outline_rect_collector.h:55 at both).
+// Uniting the fragments that have a size into an empty rect at the layer's box
+// does all of that: a box that is no inline's has one outline rect, its own.
+//
+// Not ported: for outline-style: auto Blink also collects the rects of the
+// box's contents (OutlineRectsShouldIncludeBlockInkOverflow,
+// physical_box_fragment.cc:1106-1108 @ feb46ee8; :1166-1168 @ a9f50e52), as
+// Renderer.focusRingOutlineRects does to paint the ring.
 func (layer *PaintLayer) outlineInkOverflowRect() geometry.PhysicalRect {
 	if !layer.hasOutline() {
 		return geometry.PhysicalRect{}
 	}
-	var united geometry.PhysicalRect
-	for _, r := range layer.outlineRects() {
-		united = united.Unite(geometry.PhysicalRectEnclosingRect(r))
+	united := geometry.PhysicalRect{Offset: fragmentRect(layer.Box).Offset}
+	for _, f := range layer.outlineFragments() {
+		// The fragment's own size: off the LayoutUnit grid the rect that
+		// encloses a fragment of no size has one.
+		if f.Width != 0 || f.Height != 0 {
+			united = united.UniteIfNonZero(fragmentRect(f))
+		}
 	}
 	e := layoutunit.New(outlineOutsetExtent(layer))
 	return united.ExpandEdges(e, e, e, e)
@@ -2538,13 +3132,13 @@ func outOfFlowDescendantsContainedBy(l *PaintLayer, clipper *layout.Box) bool {
 	return contained
 }
 
-// containingBlockWithin reports whether the out-of-flow box's containing
-// block is clipper or a box inside it. Layout parents an out-of-flow box under
-// its containing block, so that is oof.Parent. Blink tracks the same thing
-// with flags up its layer tree.
-func containingBlockWithin(oof, clipper *layout.Box) bool {
-	for a := oof.Parent; a != nil; a = a.Parent {
-		if a == clipper {
+// containingBlockWithin reports whether box's containing block is container or
+// a box inside it. Layout parents a box, an out-of-flow one too, under its
+// containing block, so that is box.Parent. Blink tracks the same thing with
+// flags up its layer tree.
+func containingBlockWithin(box, container *layout.Box) bool {
+	for a := box.Parent; a != nil; a = a.Parent {
+		if a == container {
 			return true
 		}
 	}

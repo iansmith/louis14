@@ -1871,20 +1871,8 @@ func effectiveViewportForUnits(doc *html.Document, stylesheets []*Stylesheet, vi
 		return viewportWidth, viewportHeight
 	}
 
-	// Classic scrollbar width per CSS Scrollbars Styling Module Level 1.
-	// Louis14's classicScrollbarWidth (pkg/layout/fragment_geometry.go)
-	// returns 17 px for `auto`, 10 px for `thin`, and 0 for `none`. Mirror
-	// that exact policy here so the vw/vh reduction is consistent with the
-	// layout-time scrollbar reservation.
-	var scrollbarWidth float64
-	switch rootStyle.GetScrollbarWidth() {
-	case "thin":
-		scrollbarWidth = 10
-	case "none":
-		scrollbarWidth = 0
-	default:
-		scrollbarWidth = 17
-	}
+	// The thickness layout reserves for the root's scrollbars.
+	scrollbarWidth := ScrollbarThickness(rootStyle.GetScrollbarWidth())
 
 	reduceX, reduceY := scrollbarReservationForRoot(rootStyle, viewportWidth, viewportHeight)
 	effW := viewportWidth
@@ -3731,13 +3719,19 @@ func substitutionLookup(style, parent *Style) *Style {
 // border-spacing's -webkit-border-{horizontal,vertical}-spacing longhands
 // through ConvertComputedLength (style_builder_converter.h:478-482;
 // converters named in core/css/css_properties.json5), all @
-// 5992657f556bcd9d207a4aca187488462f027cab.
+// 5992657f556bcd9d207a4aca187488462f027cab. The four border-*-width longhands
+// name outline-width's ConvertBorderWidth too (css_properties.json5:2476,
+// :2643, :2719, :2846 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 var computedLengthProperties = []struct {
 	property string
 	round    func(float64) float64
 }{
 	{"outline-offset", convertOutlineOffset},
 	{"outline-width", ClampLineWidth},
+	{"border-top-width", ClampLineWidth},
+	{"border-right-width", ClampLineWidth},
+	{"border-bottom-width", ClampLineWidth},
+	{"border-left-width", ClampLineWidth},
 	{"tab-size", func(px float64) float64 { return math.Max(px, 0) }},
 	{"text-indent", nil},
 	{"text-underline-offset", nil},
@@ -3797,8 +3791,13 @@ func (s *Style) keepDeclaredLength(property string, length declaredLength) {
 // val to px against style, rounded by round (nil = unrounded), reporting
 // whether any component changed.
 func computeLengthComponents(style *Style, val string, round func(float64) float64) (string, bool) {
-	if round == nil && isPxLiteral(val) { // the common, inherited case
-		return val, false
+	if isPxLiteral(val) { // the common case: inherited, or written as computed
+		if round == nil {
+			return val, false
+		}
+		if px, err := strconv.ParseFloat(strings.TrimSuffix(val, "px"), 64); err == nil && formatPx(round(px)) == val {
+			return val, false
+		}
 	}
 	parts := splitShorthandParts(val)
 	changed := false
@@ -3823,7 +3822,7 @@ func computeLengthComponents(style *Style, val string, round func(float64) float
 		if round != nil {
 			px = round(px)
 		}
-		if s := fmt.Sprintf("%gpx", px); s != part {
+		if s := formatPx(px); s != part {
 			parts[i], changed = s, true
 		}
 	}
@@ -3894,11 +3893,8 @@ func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Sty
 	// CSSToLengthConversionData's LineHeightSize still holds the parent's, so lh
 	// here resolves against the parent's line-height.
 	applyFontAndLineHeight(style, fontParentStyle(node, styles))
-	// CSS UI 4 §4.3 (outline-offset, outline-width), CSS Text 3 §4.2 / §8.1
-	// (tab-size, text-indent), CSS Text Decor 4 (text-underline-offset) and
-	// CSS 2.1 §17.6.1 (border-spacing) compute lengths to absolute values,
-	// so compute them now that the font is final (@container rules
-	// included); an inheriting child then copies the px value.
+	// The font is final here (@container rules included), so compute the
+	// computedLengthProperties' lengths against it.
 	absolutizeComputedLengths(style)
 	// transform and transform-origin compute their lengths to absolute
 	// values at the same point (StyleBuilderConverter).
@@ -4116,7 +4112,17 @@ func evaluateContainerQueryLevel(node *html.Node, cq *ContainerQuery, styles map
 
 		// Found a matching container — evaluate conditions against its width
 		widthStr, _ := ancestorStyle.Get("width")
-		containerWidth, _ := ParseLength(widthStr)
+		containerWidth, ok := ParseLength(widthStr)
+		// Blink queries the container's laid-out size
+		// (ContainerQueryEvaluator::SizeContainerChanged,
+		// core/css/container_query_evaluator.cc:362-377, called from layout,
+		// core/layout/block_node.cc:501-505 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the style stands
+		// in for it, and a math function with a percentage, which a blended
+		// width can be, is estimated as GetLength estimates it.
+		if !ok && IsMathFunctionWithPercent(widthStr) {
+			containerWidth, _ = ancestorStyle.GetLengthForVal(widthStr)
+		}
 
 		for _, cond := range cq.Conditions {
 			condValue, _ := ParseLength(cond.Value)
@@ -5008,7 +5014,7 @@ func computeMathLengthTerms(style *Style, v string) string {
 		rest = rest[at+len(tok):]
 		if units := dimensionUnits(tok); len(units) == 1 && units[0] != "%" {
 			if px, ok := style.GetLengthForVal(tok); ok {
-				tok = fmt.Sprintf("%gpx", px)
+				tok = formatPx(px)
 			}
 		}
 		b.WriteString(tok)

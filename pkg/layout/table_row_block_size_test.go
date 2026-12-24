@@ -1,10 +1,6 @@
 package layout
 
-import (
-	"testing"
-
-	"louis14/pkg/geometry/layoutunit"
-)
+import "testing"
 
 // A table cell's min-height and max-height do not size its row. The cell
 // is measured at its intrinsic block size, as ComputeBlockSizeForFragment
@@ -38,9 +34,13 @@ func TestTableCellMinMaxBlockSizeIgnoredByRow(t *testing.T) {
 	}
 }
 
-// A cell's fixed block size snaps to a LayoutUnit before it sizes the row,
-// as every other resolved length does, so rows of a fractional height
+// A cell's fixed block size truncates to a LayoutUnit before it sizes the
+// row, as every other resolved length does, so rows of a fractional height
 // stack without drift (css-color/t422-rgba-values-meaning-b: 1.2em cells).
+// 1.2em at 16px is 19.2px, 1228.8/64, which LayoutUnit(float) cuts to
+// 1228/64 = 19.1875 (LayoutUnit size(cell_specified_block_length.Pixels()),
+// table/table_layout_utils.cc:275 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so three rows are 57.5625.
 func TestTableCellFractionalFixedBlockSize(t *testing.T) {
 	row := `<tr><td style="padding:0;height:1.2em">&nbsp;</td></tr>`
 	root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0;font-size:16px"><table style="border-spacing:0">`+
@@ -49,7 +49,7 @@ func TestTableCellFractionalFixedBlockSize(t *testing.T) {
 	if last == nil {
 		t.Fatal("missing #r")
 	}
-	if want := 3 * layoutunit.FromFloat64Round(19.2).Float64(); last.Y != want {
+	if want := 3 * 1228.0 / 64; last.Y != want {
 		t.Errorf("fourth row y = %v, want %v", last.Y, want)
 	}
 }
@@ -69,5 +69,36 @@ func TestTableOrthogonalCellBlockSize(t *testing.T) {
 	}
 	if row.Height != 110 || cell.Width != 110 || cell.Height != 110 {
 		t.Errorf("row height, cell width x height = %v, %v x %v; want 110, 110 x 110", row.Height, cell.Width, cell.Height)
+	}
+}
+
+// A row height that calc() takes below zero is a fixed height of zero, so
+// the row is constrained and the table's spare height goes to the other row
+// (ComputeMinimumRowBlockSize's IsFixed() branch, table/
+// table_layout_utils.cc:311-315 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). -1px is also Indefinite's value.
+func TestTableRowNegativeCalcHeightConstrainsRow(t *testing.T) {
+	cases := []struct {
+		rowHeight, contentHeight string
+		want                     float64 // the first row's height
+	}{
+		{"0px", "10px", 10},
+		{"calc(-1px)", "10px", 10},
+		{"calc(-1.01px)", "10px", 10},
+		{"calc(-1px)", "10.14px", 648.0 / 64},
+	}
+	for _, c := range cases {
+		t.Run(c.rowHeight+" "+c.contentHeight, func(t *testing.T) {
+			root := layoutRootTestHTML(t, `<!DOCTYPE html><body style="margin:0"><table style="border-spacing:0;height:100px">`+
+				`<tr id="a" style="height:`+c.rowHeight+`"><td style="padding:0"><div style="height:`+c.contentHeight+`"></div></td></tr>`+
+				`<tr id="b"><td style="padding:0"><div style="height:10px"></div></td></tr></table>`)
+			a, b := findBoxByID(root, "a"), findBoxByID(root, "b")
+			if a == nil || b == nil {
+				t.Fatal("missing #a/#b")
+			}
+			if a.Height != c.want || b.Height != 100-c.want {
+				t.Errorf("row heights = %v, %v; want %v, %v", a.Height, b.Height, c.want, 100-c.want)
+			}
+		})
 	}
 }

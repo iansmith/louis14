@@ -3718,6 +3718,7 @@ var supportedCSSProperties = map[string]struct{}{
 	"font-variant-east-asian": {},
 	"font-variant-alternates": {},
 	"font-variant-position":   {},
+	"font-variant-emoji":      {},
 	"font-kerning":            {}, "font-feature-settings": {},
 	"font-synthesis":            {},
 	"font-synthesis-weight":     {},

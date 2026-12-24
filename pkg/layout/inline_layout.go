@@ -2116,6 +2116,7 @@ var firstLineAllowedProperties = []string{
 	"font-family", "font-size", "font-style", "font-weight",
 	"font-variant", "font-stretch", "font",
 	"font-variant-caps", "font-variant-ligatures", "font-variant-numeric",
+	"font-variant-emoji",
 	"font-feature-settings", "font-optical-sizing", "font-size-adjust",
 	"font-synthesis-weight", "font-synthesis-style",
 	"font-synthesis-small-caps", "font-synthesis-position",

@@ -1,6 +1,7 @@
 package layout
 
 import (
+	"math"
 	"strings"
 
 	"louis14/pkg/css"
@@ -160,7 +161,7 @@ func ComputePadding(node *LayoutInputNode, style *css.Style, wdm WritingDirectio
 	} else {
 		p = style.GetPadding()
 	}
-	return ToLogicalEdges(physicalEdges(p), wdm)
+	return ToLogicalEdges(lengthEdges(p), wdm)
 }
 
 // computeScrollbarsForNode is node's scrollbars and scrollbar gutters
@@ -178,20 +179,11 @@ func computeScrollbarsForNode(node *LayoutInputNode, style *css.Style, wdm Writi
 	return ToLogicalEdges(computeScrollbarsInternal(node, style, wdm, IncludeScrollbarGutter), wdm)
 }
 
-// classicScrollbarWidth returns the per-edge width of the classic scrollbar.
-// Per CSS Scrollbars Styling Module Level 1, scrollbar-width: auto uses the
-// platform-default classic scrollbar width (17 px). thin uses 10 px; none
-// uses 0. This is an intentional shift from overlay (0 px) to classic scrollbar
-// sizing for the "auto" case.
+// classicScrollbarWidth returns the per-edge width of the classic scrollbar
+// a box with style has: css.ScrollbarThickness of its scrollbar-width.
+// Louis14 has classic scrollbars only, never overlay ones.
 func classicScrollbarWidth(style *css.Style) float64 {
-	switch style.GetScrollbarWidth() {
-	case "thin":
-		return 10
-	case "none":
-		return 0
-	default: // "auto" and any unknown value
-		return 17
-	}
+	return css.ScrollbarThickness(style.GetScrollbarWidth())
 }
 
 // placeVerticalScrollbarOnLeft mirrors Blink's
@@ -382,7 +374,7 @@ func ResolveMargins(style *css.Style, wdm WritingDirectionMode, containingBlockI
 	// (ComputePhysicalMargins, length_utils.h:465-481 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; :466-482 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
-	return ToLogicalEdges(physicalEdges(style.GetAllMarginsForWidth(max(0, containingBlockInlineSize))), wdm)
+	return ToLogicalEdges(lengthEdges(style.GetAllMarginsForWidth(max(0, containingBlockInlineSize))), wdm)
 }
 
 // resolveInlineAutoMargins resolves a laid-out box's `auto` inline margins
@@ -410,12 +402,49 @@ func resolveInlineAutoMargins(style *css.Style, wdm WritingDirectionMode, availa
 	return margins
 }
 
+// truncateLength is a resolved fixed, percentage or calc() length cut to
+// LayoutUnit precision, as every such length is before layout uses it:
+// Blink's Length holds a float, and LayoutUnit(float) truncates it toward
+// zero, saturates, and makes NaN 0. The float32 step also absorbs float64
+// noise (8.2em at 50px is 409.99999999999994 here and 410 in float).
+// Mirrors MinimumValueForLength (platform/geometry/length_functions.h:52-60,
+// length_functions.cc:60-86) and FixedPoint(float)
+// (platform/geometry/layout_unit.h:127-128, :98-100) @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad.
+func truncateLength(v float64) float64 {
+	f := float64(float32(v))
+	if math.IsNaN(f) {
+		return 0
+	}
+	f = max(layoutunit.MinValue.Float64(), min(f, layoutunit.MaxValue.Float64()))
+	return layoutunit.FromFloat64Trunc(f).Float64()
+}
+
+// lengthEdges is physicalEdges of margin or padding lengths, each cut by
+// truncateLength (ComputePhysicalMargins and ComputePadding,
+// length_utils.cc:1443-1457, :1514-1541 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func lengthEdges(e css.BoxEdge) PhysicalEdges {
+	return PhysicalEdges{
+		Top:    truncateLength(e.Top),
+		Right:  truncateLength(e.Right),
+		Bottom: truncateLength(e.Bottom),
+		Left:   truncateLength(e.Left),
+	}
+}
+
 // applyBoxSizingInline converts a user-declared inline size into a content-box
 // inline size, honoring box-sizing and scrollbar reservation. Per CSS Overflow
 // §3.3 the classic scrollbar reduces the content area without enlarging the
 // border-box, so for content-box sizing the scrollbar reservation steals from
-// the declared content (matching Blink).
+// the declared content (matching Blink). declared is cut to LayoutUnit
+// precision first: box-sizing works on the length's LayoutUnit
+// (ResolveInlineLengthInternal and ResolveBlockLengthInternal,
+// length_utils.cc:79-107, :221-246 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func applyBoxSizingInline(style *css.Style, geom FragmentGeometry, declared float64) float64 {
+	declared = truncateLength(declared)
 	if style.GetBoxSizing() == "border-box" {
 		declared -= geom.InlineBorderPadding()
 	} else {
@@ -429,6 +458,7 @@ func applyBoxSizingInline(style *css.Style, geom FragmentGeometry, declared floa
 
 // applyBoxSizingBlock is the block-direction counterpart of applyBoxSizingInline.
 func applyBoxSizingBlock(style *css.Style, geom FragmentGeometry, declared float64) float64 {
+	declared = truncateLength(declared)
 	if style.GetBoxSizing() == "border-box" {
 		declared -= geom.BlockBorderPadding()
 	} else {
@@ -466,16 +496,10 @@ func isIndefinitePercentageInlineLength(val string, space ConstraintSpace) bool 
 // Returns the content inline-size and whether it was explicitly set.
 // If not explicit (auto), the caller should use the available inline-size.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′). Internal arithmetic
-// stays float64 — `applyBoxSizingInline` consumes float64 from the CSS
-// length / calc / percentage paths. The boundary uses `FromFloat64Round`
-// (round-half-away-from-zero) rather than Blink's truncating
-// `LayoutUnit(value)` ctor: louis14 stores `Length.value` as float64
-// (Blink uses float32), so em-times-fontSize products like `8.2 * 50` land
-// at `409.999999999...` in IEEE 754 — Trunc would amplify the rounding
-// error to 409.984 (off by 1/64 raw), Round snaps to 410.0 exact. Already
-// 1/64-clean values (the dominant case: percentages from `ResolvePercent`,
-// integer pixel values from CSS) round-trip identically under either mode.
+// Returns LayoutUnit at the boundary (Phase 13e′). applyBoxSizingInline has
+// cut the length to LayoutUnit precision (truncateLength), so the
+// FromFloat64Round here only converts the type; it rounds only what a
+// border width off the 1/64 grid leaves.
 func ResolveInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -527,8 +551,7 @@ func ResolveInlineSize(style *css.Style, wdm WritingDirectionMode, space Constra
 // ResolveMinInlineSize resolves min-width/min-height as min-inline-size.
 // Returns 0 if not set (CSS 2.1 §10.4: min-width defaults to 0).
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.2) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.2); see ResolveInlineSize.
 func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) layoutunit.LayoutUnit {
 	if style == nil {
 		return layoutunit.LayoutUnit{}
@@ -563,8 +586,7 @@ func ResolveMinInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 // ResolveMaxInlineSize resolves max-width/max-height as max-inline-size.
 // Returns (value, true) if set; (0, false) if "none" or not specified.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.2) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.2); see ResolveInlineSize.
 func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -611,8 +633,7 @@ func ResolveMaxInlineSize(style *css.Style, wdm WritingDirectionMode, space Cons
 
 // ResolveMinBlockSize resolves min-height/min-width as min-block-size.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.3) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.3); see ResolveInlineSize.
 func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) layoutunit.LayoutUnit {
 	if style == nil {
 		return layoutunit.LayoutUnit{}
@@ -645,8 +666,7 @@ func ResolveMinBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 // ResolveMaxBlockSize resolves max-height/max-width as max-block-size.
 // Returns (value, true) if set; (0, false) if "none" or not specified.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′.3) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′.3); see ResolveInlineSize.
 func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -685,8 +705,7 @@ func ResolveMaxBlockSize(style *css.Style, wdm WritingDirectionMode, space Const
 // ResolveBlockSize resolves the element's block-size from CSS.
 // Returns the content block-size and whether it was explicitly set.
 //
-// Returns LayoutUnit at the boundary (Phase 13e′) — see ResolveInlineSize
-// for the FromFloat64Round rounding-mode rationale.
+// Returns LayoutUnit at the boundary (Phase 13e′); see ResolveInlineSize.
 func ResolveBlockSize(style *css.Style, wdm WritingDirectionMode, space ConstraintSpace, geom FragmentGeometry) (layoutunit.LayoutUnit, bool) {
 	if style == nil {
 		return layoutunit.LayoutUnit{}, false
@@ -1076,13 +1095,13 @@ func resolveFitContentArgInline(argStr string, style *css.Style, cbInlineSize fl
 	// A math function (calc / min / max / clamp) with percentage terms
 	if css.IsMathFunctionWithPercent(argStr) {
 		if result, ok := style.EvalMathWithBase(argStr, cbInlineSize); ok {
-			return result, true
+			return truncateLength(result), true
 		}
 		return 0, false
 	}
 	// Plain length (px, em, rem, vw, etc.)
 	if v, ok := style.GetLengthForVal(argStr); ok {
-		return v, true
+		return truncateLength(v), true
 	}
 	// Percentage
 	if pct, ok := css.ParsePercentage(argStr); ok {
@@ -1090,7 +1109,7 @@ func resolveFitContentArgInline(argStr string, style *css.Style, cbInlineSize fl
 			// Indefinite CB: percentage is unresolvable → treat as max-content.
 			return 0, false
 		}
-		return pct / 100.0 * cbInlineSize, true
+		return truncateLength(pct / 100.0 * cbInlineSize), true
 	}
 	return 0, false
 }
