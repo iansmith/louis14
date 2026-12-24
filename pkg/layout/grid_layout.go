@@ -66,6 +66,14 @@ type gridItem struct {
 	columns, rows gridItemAxisData
 	// itemWDM is the item's own writing direction (wdm is the grid's).
 	itemWDM WritingDirectionMode
+	// subgrid is the item's own grid when it is a subgrid, else nil.
+	subgrid *gridSizingNode
+	// ownItem is set for an item of a subgrid that takes part in sizing the
+	// tracks of a grid above it (GridItemData::is_subgridded_to_parent_grid):
+	// the item as its own grid, parent, holds it. The lines and axis data here
+	// are in the tracks and axes of the grid being sized.
+	ownItem *gridItem
+	parent  *gridSizingNode
 }
 
 // Layout performs CSS Grid layout: it sizes and places the grid, or resumes
@@ -336,11 +344,7 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 // commits), so that PlaceGridItems only positions them.
 func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, contentInlineSize float64, hasExplicitBlock bool, explicitBlockSize float64) *GridBreakTokenData {
 	wdm := gla.space.WritingDirection
-	gla.gridAvailableSize = LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}
-	if hasExplicitBlock {
-		gla.gridAvailableSize.BlockSize = explicitBlockSize
-	}
-	gla.gridMinAvailableBlockSize = max(0, ResolveMinBlockSize(gla.style, wdm, gla.space, geom).Float64())
+	gla.setGridAvailableSize(geom, contentInlineSize)
 
 	tree := gla.buildGridSizingTree(false)
 	root := tree.at(0)
@@ -351,7 +355,6 @@ func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, conte
 		root.colTracks = gla.extendTracks(root.colTracks, 1, gla.autoColumnTrack())
 	}
 	layoutData := root.layoutData
-	layoutData.explicitBlockSize = gla.gridAvailableSize.BlockSize
 	columns, rows := &layoutData.columns, &layoutData.rows
 
 	// Size containment sizes only the container as if empty: its columns
@@ -451,6 +454,17 @@ func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, conte
 		IntrinsicBlockSize: rowsIntrinsicBlockSize,
 		OofChildren:        root.oofChildren,
 	}
+}
+
+// setGridAvailableSize sets the size the grid's tracks are sized in: the
+// content-box inline size, and the block size of geom, Indefinite when it has
+// none.
+func (gla *GridLayoutAlgorithm) setGridAvailableSize(geom FragmentGeometry, contentInlineSize float64) {
+	gla.gridAvailableSize = LogicalSize{InlineSize: contentInlineSize, BlockSize: Indefinite}
+	if blockSize, ok := explicitContentBlockSize(geom.BorderBoxSize.BlockSize, geom.BlockBorderPadding()); ok {
+		gla.gridAvailableSize.BlockSize = blockSize
+	}
+	gla.gridMinAvailableBlockSize = max(0, ResolveMinBlockSize(gla.style, gla.space.WritingDirection, gla.space, geom).Float64())
 }
 
 // computeIntrinsicBlockSizeIgnoringChildren is the grid's intrinsic block
@@ -1154,11 +1168,17 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 func (gla *GridLayoutAlgorithm) resolveItemPlacement(item *gridItem, r gridLineResolver) {
 	if col := r.resolve(item.style, true); col.definite {
 		item.colStart, item.colEnd = col.start, col.end
+		if r.isSubgridded(true) {
+			item.colStart, item.colEnd = clampToSubgrid(col.start, col.end, r.explicitCols)
+		}
 	} else {
 		item.colSpan = col.size
 	}
 	if row := r.resolve(item.style, false); row.definite {
 		item.rowStart, item.rowEnd = row.start, row.end
+		if r.isSubgridded(false) {
+			item.rowStart, item.rowEnd = clampToSubgrid(row.start, row.end, r.explicitRows)
+		}
 	} else {
 		item.rowSpan = row.size
 	}
@@ -1623,6 +1643,15 @@ func (gla *GridLayoutAlgorithm) shouldStretchInline(item *gridItem, wdm WritingD
 	return item.columns.stretches() && isAutoOrUnsetInline(item.style, wdm)
 }
 
+// shouldStretchBlock is shouldStretchInline for the grid's block axis: the
+// item's rows auto behaviour stretches and its size there is auto (stretch
+// applies only to auto sizes).
+func (gla *GridLayoutAlgorithm) shouldStretchBlock(item *gridItem) bool {
+	blockSize, _ := item.style.Get(logicalBlockSizeProperty(gla.space.WritingDirection))
+	return item.rows.stretches() && (blockSize == "" || blockSize == "auto") &&
+		!gla.implicitStretchYieldsToAspectRatio(item, false)
+}
+
 // replacedHasNaturalSize reports whether the grid item node is a replaced
 // element with a positive natural size in the requested axis (inlineAxis=true
 // for the grid's inline axis, false for the block axis). Used to suppress the
@@ -1793,8 +1822,8 @@ func (gla *GridLayoutAlgorithm) PlaceOutOfFlowItems(builder *BoxFragmentBuilder,
 		}
 		staticPosition := LogicalStaticPosition{Offset: area.offset}
 		childWDM := NewWritingDirectionMode(style)
-		inlineEdge, _, _ := axisEdgeFromItemPosition(true, false, true, gla.style, wdm, style, childWDM)
-		blockEdge, _, _ := axisEdgeFromItemPosition(false, false, true, gla.style, wdm, style, childWDM)
+		inlineEdge, _, _ := axisEdgeFromItemPosition(true, false, true, gla.style, wdm, style, childWDM, wdm)
+		blockEdge, _, _ := axisEdgeFromItemPosition(false, false, true, gla.style, wdm, style, childWDM, wdm)
 		AlignmentOffsetForOutOfFlow(inlineEdge, blockEdge, area.size, &staticPosition)
 		// A static position past this fragmentainer belongs to a later
 		// fragment.
@@ -1944,15 +1973,9 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 	wdm := gla.space.WritingDirection
 	itemBlock := layoutData.rows.calculateSetSpanSize(item.rowStart, item.rowEnd)
 	// The item needs its full block size when that is a percentage or it
-	// stretches: its rows auto behaviour stretches and its size in the
-	// grid's block axis is auto (stretch applies only to auto sizes). The
-	// logical block-size CSS property is "height" in HTB and "width" in
-	// vertical modes.
-	blockSizeProp := logicalBlockSizeProperty(wdm)
-	blockSize, _ := item.style.Get(blockSizeProp)
-	stretchBlock := item.rows.stretches() && (blockSize == "" || blockSize == "auto") &&
-		!gla.implicitStretchYieldsToAspectRatio(item, false)
-	if !(stretchBlock || propertyHasPercent(item.style, blockSizeProp)) || itemBlock <= 0 {
+	// stretches.
+	stretchBlock := gla.shouldStretchBlock(item)
+	if !(stretchBlock || propertyHasPercent(item.style, logicalBlockSizeProperty(wdm))) || itemBlock <= 0 {
 		return nil
 	}
 	itemInline := layoutData.columns.calculateSetSpanSize(item.colStart, item.colEnd)

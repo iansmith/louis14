@@ -71,6 +71,9 @@ type gridBaselineFragment struct {
 	// margins are the item's margins in the grid's writing direction, for
 	// its baseline margin (GetExtraMarginForBaseline).
 	margins LogicalEdges
+	// subgridExtraMargin is what the item's own grid, a subgrid, adds to
+	// that margin on the item's baseline side (subgridExtraMargins).
+	subgridExtraMargin float64
 }
 
 // baselineFragment is the item's layout (item.result) read in its baseline
@@ -178,14 +181,13 @@ func (f gridBaselineFragment) synthesizedLogicalBaseline(blockSize float64, cent
 // its baseline writing direction: its block-start margin, or block-end for
 // a last baseline. Mirrors GetExtraMarginForBaseline
 // (grid_layout_algorithm.cc:540-559 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 has no subgrid extra
-// margins.
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (f gridBaselineFragment) extraMarginForBaseline(forColumns bool) float64 {
 	margins := LogicalToLogical(f.margins, f.item.wdm, f.wd)
 	if f.item.axis(forColumns).alignment == AxisEdgeLastBaseline {
-		return margins.BlockEnd
+		return f.subgridExtraMargin + margins.BlockEnd
 	}
-	return margins.BlockStart
+	return f.subgridExtraMargin + margins.BlockStart
 }
 
 // baselineShim is how far a baseline-aligned item with baseline itemBaseline sits
@@ -202,6 +204,17 @@ func (b *gridTrackBaselines) baselineShim(f gridBaselineFragment, forColumns boo
 		return 0
 	}
 	return trackBaseline - itemBaseline - f.extraMarginForBaseline(forColumns)
+}
+
+// synthesizedBaselineShims are the shims in the min-content and max-content
+// contributions of a baseline-aligned item, whose border box is minSize and
+// maxSize there: those of its synthesized baselines (MinOrMaxContentSize,
+// grid_layout_algorithm.cc:651-661 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (b *gridTrackBaselines) synthesizedBaselineShims(f gridBaselineFragment, forColumns bool, minSize, maxSize float64) (minShim, maxShim float64) {
+	isLast := f.item.axis(forColumns).alignment == AxisEdgeLastBaseline
+	return b.baselineShim(f, forColumns, f.synthesizedLogicalBaseline(minSize, b.central(), isLast)),
+		b.baselineShim(f, forColumns, f.synthesizedLogicalBaseline(maxSize, b.central(), isLast))
 }
 
 // central reports whether synthesized baselines use the central font

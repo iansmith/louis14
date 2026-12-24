@@ -242,6 +242,10 @@ type gridSizingItem struct {
 	// clamp floor (min_clamp_size, grid_layout_algorithm.cc:776-799 @
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	minShim, maxShim float64
+	// extraMargin is the part of the contributions and of minimumSize that an
+	// item of a subgrid adds for the extra margins of its own grid
+	// (subgridExtraMargins).
+	extraMargin float64
 }
 
 func (it *gridSizingItem) span() int { return it.end - it.start }
@@ -278,6 +282,20 @@ func (a *gridTrackSizingAlgorithm) spansFlexible(it *gridSizingItem) bool {
 	return a.spansAny(it, gridTrackSize.hasFlexMax)
 }
 
+// setMinimumContribution records what the item's minimum contribution is taken
+// from in one axis of a grid of writing direction wdm, once minContent and
+// maxContent are known: edges is its border, padding and margins there.
+func (it *gridSizingItem) setMinimumContribution(wdm WritingDirectionMode, forColumns bool, edges float64) {
+	style, prop := it.item.style, logicalBlockSizeProperty(wdm)
+	if forColumns {
+		prop = logicalInlineSizeProperty(wdm)
+	}
+	it.isTrackScrollContainer = isOverflowValueScrollableAlong(style, wdm.IsHorizontal() == forColumns)
+	if it.mainIsAuto = gridItemIsAutoLike(style, prop); it.mainIsAuto {
+		it.minimumSize, it.minIsAuto = gridItemMinimum(it, style, wdm, prop, edges)
+	}
+}
+
 // contribution mirrors GridLayoutAlgorithm::ContributionSizeForGridItem
 // (grid_layout_algorithm.cc:577-815). An intrinsic minimum, for an
 // auto-like size, is the item's resolved min size plus margins when its min
@@ -303,7 +321,7 @@ func (a *gridTrackSizingAlgorithm) contribution(t gridContributionType, it *grid
 			return it.minimumSize
 		}
 		if spanned, ok := a.spannedDefiniteMaxSize(it); ok {
-			return clampIntrinsicMinSize(it.minContent, it.minimumSize+it.minShim, spanned)
+			return clampIntrinsicMinSize(it.minContent, it.minimumSize+it.minShim, spanned-it.extraMargin)
 		}
 		return it.minContent
 	}
@@ -813,11 +831,7 @@ func (gla *GridLayoutAlgorithm) columnSizingItems(sets []gridSet, items []*gridI
 		it.minShim, it.maxShim = gla.columnBaselineShims(item, baselines, measured, it.minContent, it.maxContent)
 		it.minContent += it.minShim
 		it.maxContent += it.maxShim
-		it.isTrackScrollContainer = isOverflowValueScrollableAlong(item.style, wdm.IsHorizontal())
-		inlineProp := logicalInlineSizeProperty(wdm)
-		if it.mainIsAuto = gridItemIsAutoLike(item.style, inlineProp); it.mainIsAuto {
-			it.minimumSize, it.minIsAuto = gridItemMinimum(it, item.style, wdm, inlineProp, edges)
-		}
+		it.setMinimumContribution(wdm, true, edges)
 		sizing = append(sizing, it)
 	}
 	return sizing
@@ -955,7 +969,6 @@ func (gla *GridLayoutAlgorithm) computeRowSizes(tracks []css.GridTrack, gap floa
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem, parallelBlock rowContributionFunc) []*gridSizingItem {
 	wdm := gla.space.WritingDirection
-	blockProp := logicalBlockSizeProperty(wdm)
 	// The rows' shared baselines from the items' layout at their columns
 	// (ComputeBaselineAlignment before the rows' track sizing,
 	// grid_layout_algorithm.cc:1263-1281 @
@@ -984,39 +997,24 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 			continue
 		}
 		it := &gridSizingItem{item: item, start: item.rowStart, end: min(item.rowEnd, len(sets))}
-		// edges (border, padding and margins, the automatic minimum) count no
-		// scrollbar; the contributions do (see gridItemInlineContribution).
 		// The contributions count a baseline-aligned item's shim; the
 		// clamp floor is minimumSize + minShim.
 		var edges float64
 		aligned, isLast := item.rows.isBaselineAligned(), item.rows.alignment == AxisEdgeLastBaseline
-		childWDM := NewWritingDirectionMode(item.style)
-		if wdm.IsOrthogonalTo(childWDM) {
-			geom := NodeFragmentGeometry(item.node, item.style, childWDM)
-			margins := ResolveMargins(item.style, childWDM, 0)
-			edges = geom.Border.InlineSum() + geom.Padding.InlineSum() + margins.InlineSum()
-			contribEdges := geom.InlineBorderPadding() + margins.InlineSum()
-			space := NewConstraintSpaceBuilder(wdm, childWDM, true).
-				SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
-				SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(childWDM, gla.ctx)).
-				SetOrthogonalFallbackBlockSize(gla.space.OrthogonalFallbackBlockSize).
-				Build()
-			mm := ComputeMinMaxSizes(gla.ctx, item.node, space)
+		if wdm.IsOrthogonalTo(NewWritingDirectionMode(item.style)) {
+			c := gla.ownInlineContribution(item, nil)
+			edges = c.edges
 			// MinOrMaxContentSize: the shim of the border box's
 			// synthesized baseline (grid_layout_algorithm.cc:651-661).
-			var minShim, maxShim float64
 			if aligned {
-				f, bp := item.baselineFragment(false), geom.InlineBorderPadding()
-				minShim = baselines.baselineShim(f, false, f.synthesizedLogicalBaseline(mm.MinContent+bp, baselines.central(), isLast))
-				maxShim = baselines.baselineShim(f, false, f.synthesizedLogicalBaseline(mm.MaxContent+bp, baselines.central(), isLast))
+				it.minShim, it.maxShim = baselines.synthesizedBaselineShims(item.baselineFragment(false), false,
+					c.content.MinContent+c.borderPadding, c.content.MaxContent+c.borderPadding)
 			}
-			it.minContent, it.maxContent = mm.MinContent+contribEdges+minShim, mm.MaxContent+contribEdges+maxShim
-			it.minShim, it.maxShim = minShim, maxShim
+			it.minContent, it.maxContent = c.minContent()+it.minShim, c.maxContent()+it.maxShim
 		} else {
 			c := parallel[item]
 			blockSize, margins := c.blockSize, c.margins
-			edges = ComputeBorders(item.node, item.style, wdm).BlockSum() + ComputePadding(item.node, item.style, wdm).BlockSum() +
-				margins.BlockStart + margins.BlockEnd
+			edges = rowContributionEdges(item, wdm, margins)
 			// BlockContributionSize: the shim of the item's laid-out
 			// baseline (:705-714).
 			var shim float64
@@ -1028,13 +1026,57 @@ func (gla *GridLayoutAlgorithm) rowSizingItems(sets []gridSet, items []*gridItem
 			it.minContent, it.maxContent = block, block
 			it.minShim, it.maxShim = shim, shim
 		}
-		it.isTrackScrollContainer = isOverflowValueScrollableAlong(item.style, !wdm.IsHorizontal())
-		if it.mainIsAuto = gridItemIsAutoLike(item.style, blockProp); it.mainIsAuto {
-			it.minimumSize, it.minIsAuto = gridItemMinimum(it, item.style, wdm, blockProp, edges)
-		}
+		it.setMinimumContribution(wdm, false, edges)
 		sizing = append(sizing, it)
 	}
 	return sizing
+}
+
+// rowContributionEdges is the border, padding and margins (margins, in the
+// grid's writing direction wdm) of an item in the rows' axis: the floor of its
+// automatic minimum, which counts no scrollbar as the contributions do (see
+// gridItemInlineContribution).
+func rowContributionEdges(item *gridItem, wdm WritingDirectionMode, margins LogicalEdges) float64 {
+	return ComputeBorders(item.node, item.style, wdm).BlockSum() + ComputePadding(item.node, item.style, wdm).BlockSum() +
+		margins.BlockStart + margins.BlockEnd
+}
+
+// gridInlineContribution is an item's contribution in its own inline axis:
+// its content-box min-content and max-content sizes, the border, padding and
+// scrollbar and the margins around them, and edges, which counts no scrollbar
+// (gridItemMinimum).
+type gridInlineContribution struct {
+	content                       MinMaxSizes
+	borderPadding, margins, edges float64
+}
+
+func (c gridInlineContribution) minContent() float64 {
+	return c.content.MinContent + (c.borderPadding + c.margins)
+}
+
+func (c gridInlineContribution) maxContent() float64 {
+	return c.content.MaxContent + (c.borderPadding + c.margins)
+}
+
+// ownInlineContribution measures the item in its own inline axis, whichever
+// of the grid's axes that is; subtree is given to an item that is a subgrid
+// (MinMaxSizesFunc of ContributionSizeForGridItem,
+// grid_layout_algorithm.cc:628-635 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (gla *GridLayoutAlgorithm) ownInlineContribution(item *gridItem, subtree *gridLayoutSubtree) gridInlineContribution {
+	geom := NodeFragmentGeometry(item.node, item.style, item.itemWDM)
+	margins := ResolveMargins(item.style, item.itemWDM, 0).InlineSum()
+	space := NewConstraintSpaceBuilder(gla.space.WritingDirection, item.itemWDM, true).
+		SetInlineAutoBehavior(AutoSizeBehaviorStretchImplicit).
+		SetOrthogonalFallbackInlineSize(orthogonalFallbackSize(item.itemWDM, gla.ctx)).
+		SetOrthogonalFallbackBlockSize(gla.space.OrthogonalFallbackBlockSize).
+		SetGridLayoutSubtree(subtree).
+		Build()
+	return gridInlineContribution{
+		content:       ComputeMinMaxSizes(gla.ctx, item.node, space),
+		borderPadding: geom.InlineBorderPadding(), margins: margins,
+		edges: geom.Border.InlineSum() + geom.Padding.InlineSum() + margins,
+	}
 }
 
 // gridItemIsAutoLike reports whether an item's size property prop (the
@@ -1252,7 +1294,6 @@ func (gla *GridLayoutAlgorithm) columnBaselineShims(item *gridItem, baselines *g
 		return 0, 0
 	}
 	margins := ResolveMargins(item.style, gla.space.WritingDirection, 0)
-	f, m := item.baselineFragmentOf(true, nil, margins), margins.InlineSum()
-	return baselines.baselineShim(f, true, f.synthesizedLogicalBaseline(minContent-m, central, isLast)),
-		baselines.baselineShim(f, true, f.synthesizedLogicalBaseline(maxContent-m, central, isLast))
+	m := margins.InlineSum()
+	return baselines.synthesizedBaselineShims(item.baselineFragmentOf(true, nil, margins), true, minContent-m, maxContent-m)
 }
