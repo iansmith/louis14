@@ -1,0 +1,311 @@
+package visualtest
+
+import (
+	"bytes"
+	"encoding/base64"
+	stdhtml "html"
+	"image"
+	"image/draw"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// The tests in this file render pages of the corpus directory
+// imageOriginBase, whose URL is on the top origin http://web-platform.test:8000.
+const (
+	imageOriginBase = "testdata/wpt-css3/css-images/image-orientation"
+	imageOriginPath = "/css/css-images/image-orientation/"
+	// exifImage is stored 100x50 and drawn 50x100 under its EXIF orientation.
+	exifImage = "support/exif-orientation-6-ru.jpg"
+	exifPath  = imageOriginPath + exifImage
+
+	topOrigin       = "http://web-platform.test:8000"
+	otherPortOrigin = "http://web-platform.test:8001"
+	otherPortImage  = otherPortOrigin + exifPath
+)
+
+// allowOrigin is the query that makes wptserve answer with an
+// Access-Control-Allow-Origin header.
+func allowOrigin(value string) string {
+	return "?pipe=header(Access-Control-Allow-Origin," + value + ")"
+}
+
+const allowCredentials = "|header(Access-Control-Allow-Credentials,true)"
+
+// imageOriginOutcome is how an image whose element has
+// image-orientation: none is drawn.
+type imageOriginOutcome int
+
+const (
+	drawnAsStored imageOriginOutcome = iota // CORS-same-origin: the property holds
+	drawnOriented                           // cross-origin: the orientation is forced
+	drawnBroken                             // the CORS check failed
+)
+
+// imageOriginRequests are image URLs a page on topOrigin asks for without a
+// crossorigin attribute. The outcomes they are compared with are drawn from
+// the relative URL.
+func imageOriginRequests(t *testing.T) []imageOriginRequest {
+	data, err := os.ReadFile(filepath.Join(imageOriginBase, exifImage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return []imageOriginRequest{
+		{"same host and port", topOrigin + exifPath, "", drawnAsStored},
+		{"data URL", "data:image/jpeg;base64," + base64.StdEncoding.EncodeToString(data), "", drawnAsStored},
+		{"other port", otherPortImage, "", drawnOriented},
+		{"default port", "http://web-platform.test" + exifPath, "", drawnOriented},
+		{"other scheme", "https://web-platform.test:8443" + exifPath, "", drawnOriented},
+		{"subdomain", "http://www.web-platform.test:8000" + exifPath, "", drawnOriented},
+		{"other host", "http://not-web-platform.test:8000" + exifPath, "", drawnOriented},
+		{"scheme-relative other host", "//not-web-platform.test:8000" + exifPath, "", drawnOriented},
+		// The header does not matter to a request that is not a CORS one.
+		{"other port that allows any origin", otherPortImage + allowOrigin("*"), "", drawnOriented},
+	}
+}
+
+type imageOriginRequest struct {
+	name, url string
+	// crossorigin is the attribute as written in the tag, with a leading space.
+	crossorigin string
+	want        imageOriginOutcome
+}
+
+// crossOriginAttributeRequests are the CORS requests a crossorigin attribute
+// makes.
+func crossOriginAttributeRequests() []imageOriginRequest {
+	const (
+		anonymous      = ` crossorigin="anonymous"`
+		useCredentials = ` crossorigin="use-credentials"`
+	)
+	return []imageOriginRequest{
+		{"anonymous, same origin", exifImage, anonymous, drawnAsStored},
+		{"use-credentials, same origin", exifImage, useCredentials, drawnAsStored},
+		{"anonymous, no header", otherPortImage, anonymous, drawnBroken},
+		{"anonymous, any origin", otherPortImage + allowOrigin("*"), anonymous, drawnAsStored},
+		{"anonymous, exact origin", otherPortImage + allowOrigin(topOrigin), anonymous, drawnAsStored},
+		{"anonymous, another origin", otherPortImage + allowOrigin(otherPortOrigin), anonymous, drawnBroken},
+		{"no value, any origin", otherPortImage + allowOrigin("*"), ` crossorigin`, drawnAsStored},
+		{"unknown value, any origin", otherPortImage + allowOrigin("*"), ` crossorigin="x"`, drawnAsStored},
+		{"use-credentials, any origin", otherPortImage + allowOrigin("*"), useCredentials, drawnBroken},
+		{"use-credentials, any origin and credentials", otherPortImage + allowOrigin("*") + allowCredentials, useCredentials, drawnBroken},
+		{"use-credentials, exact origin", otherPortImage + allowOrigin(topOrigin), useCredentials, drawnBroken},
+		{"use-credentials, exact origin and credentials", otherPortImage + allowOrigin(topOrigin) + allowCredentials, useCredentials, drawnAsStored},
+		{"use-credentials in capitals, any origin", otherPortImage + allowOrigin("*"), ` crossorigin="USE-CREDENTIALS"`, drawnBroken},
+	}
+}
+
+// imageOriginPage renders the body of a page in imageOriginBase.
+func imageOriginPage(t *testing.T, body string) *image.RGBA {
+	t.Helper()
+	return renderRGBASize(t, `<!doctype html><style>body{margin:0}</style>`+body, imageOriginBase, 260, 260)
+}
+
+// samePixels reports whether two pictures of one size are the same.
+func samePixels(a, b *image.RGBA) bool { return bytes.Equal(a.Pix, b.Pix) }
+
+// checkImageOrigin renders markup (URL, crossorigin attribute, orientation)
+// for each request, with image-orientation none and from-image, and compares
+// it with the same markup over the same-origin image. The size the element
+// takes is part of the comparison: the markup gives each image a border or
+// a neighbour that shows it.
+func checkImageOrigin(t *testing.T, requests []imageOriginRequest, markup func(url, crossorigin, orientation string) string) {
+	t.Helper()
+	page := func(url, crossorigin, orientation string) *image.RGBA {
+		return imageOriginPage(t, markup(url, crossorigin, orientation))
+	}
+	outcomes := []struct {
+		name string
+		img  *image.RGBA
+	}{
+		drawnAsStored: {"the stored image", page(exifImage, "", "none")},
+		drawnOriented: {"the oriented image", page(exifImage, "", "from-image")},
+		drawnBroken:   {"a broken image", page("support/no-such-image.jpg", "", "none")},
+	}
+	for i := range outcomes {
+		for j := range i {
+			if samePixels(outcomes[i].img, outcomes[j].img) {
+				t.Fatalf("the markup does not tell %s from %s", outcomes[i].name, outcomes[j].name)
+			}
+		}
+	}
+	for _, r := range requests {
+		if !samePixels(page(r.url, r.crossorigin, "none"), outcomes[r.want].img) {
+			t.Errorf("%s, image-orientation: none: not drawn as %s", r.name, outcomes[r.want].name)
+		}
+		fromImage := r.want
+		if fromImage == drawnAsStored {
+			fromImage = drawnOriented
+		}
+		if !samePixels(page(r.url, r.crossorigin, "from-image"), outcomes[fromImage].img) {
+			t.Errorf("%s, image-orientation: from-image: not drawn as %s", r.name, outcomes[fromImage].name)
+		}
+	}
+}
+
+// A cross-origin image is drawn, and takes its natural size, under its own
+// orientation whatever image-orientation says, so that the property tells a
+// page nothing about the image's metadata: ImageResourceContent::
+// ForceOrientationIfNecessary (core/loader/resource/
+// image_resource_content.cc:348 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :347 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for an <img> and
+// StyleImage::ForceOrientationIfNecessary (core/style/style_image.cc:11 @
+// both) for a CSS image.
+func TestImageOrigin_ForcesOrientation(t *testing.T) {
+	t.Run("img", func(t *testing.T) {
+		checkImageOrigin(t, append(imageOriginRequests(t), crossOriginAttributeRequests()...), func(url, crossorigin, orientation string) string {
+			return `<img src="` + url + `"` + crossorigin + ` style="image-orientation:` + orientation + `; border:3px solid blue">`
+		})
+	})
+	t.Run("background-image", func(t *testing.T) {
+		checkImageOrigin(t, imageOriginRequests(t), func(url, _, orientation string) string {
+			return `<div style="width:200px;height:200px;background:url('` + url + `') no-repeat;image-orientation:` + orientation + `"></div>`
+		})
+	})
+	t.Run("border-image", func(t *testing.T) {
+		checkImageOrigin(t, imageOriginRequests(t), func(url, _, orientation string) string {
+			return `<div style="width:160px;height:160px;border:20px solid blue;border-image:url('` + url + `') 20 fill repeat;image-orientation:` + orientation + `"></div>`
+		})
+	})
+	t.Run("svg image", func(t *testing.T) {
+		checkImageOrigin(t, imageOriginRequests(t), func(url, _, orientation string) string {
+			return `<svg width="200" height="200" style="display:block"><image href="` + url + `" style="image-orientation:` + orientation + `"/></svg>`
+		})
+	})
+}
+
+// An SVG image has no orientation to force: only a bitmap is
+// (ImageResourceContent::ForceOrientationIfNecessary asks IsBitmapImage).
+func TestImageOrigin_SVGImageIsNotForced(t *testing.T) {
+	const svg = "support/svg-with-image-rotated.svg"
+	page := func(url string) *image.RGBA {
+		return imageOriginPage(t, `<img src="`+url+`" style="image-orientation:none;border:3px solid blue">`)
+	}
+	if !samePixels(page(svg), page(otherPortOrigin+imageOriginPath+svg)) {
+		t.Error("a cross-origin SVG image is not drawn as the same-origin one")
+	}
+}
+
+// Requests for one URL that differ in mode do not share a resource
+// (Resource::CanReuse, platform/loader/fetch/resource.cc:891 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :829 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), whichever comes first.
+func TestImageOrigin_RequestsOfOneURLAreSeparate(t *testing.T) {
+	page := func(url, firstAttrs, secondAttrs string) *image.RGBA {
+		img := func(attrs string) string {
+			return `<img src="` + url + `"` + attrs + ` style="display:block;border:3px solid blue">`
+		}
+		return imageOriginPage(t, `<style>img{image-orientation:none}.o{image-orientation:from-image}</style>`+img(firstAttrs)+img(secondAttrs))
+	}
+	const (
+		anonymous = ` crossorigin="anonymous"`
+		oriented  = ` class="o"`
+	)
+	// The unused parameter keeps the two orders' URLs apart.
+	url := otherPortImage + allowOrigin("*") + "&order="
+	if !samePixels(page(url+"cors-first", anonymous, ""), page(exifImage, "", oriented)) {
+		t.Error("CORS request first: want the CORS image as stored and the other oriented")
+	}
+	if !samePixels(page(url+"cors-last", "", anonymous), page(exifImage, oriented, "")) {
+		t.Error("CORS request last: want the CORS image as stored and the other oriented")
+	}
+}
+
+// An image's request is made by its own document: in a frame, the frame's
+// origin decides which images are cross-origin. A srcdoc document has its
+// container's origin.
+func TestImageOrigin_FrameDocument(t *testing.T) {
+	corpus := filepath.Join(t.TempDir(), "wpt-css3")
+	base := filepath.Join(corpus, "css-x")
+	jpg, err := os.ReadFile(filepath.Join(imageOriginBase, exifImage))
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeTestFile(t, filepath.Join(base, "x.jpg"), string(jpg))
+
+	const (
+		style = `<!doctype html><style>body{margin:0}img{display:block;image-orientation:none}.o{image-orientation:from-image}iframe{display:block;border:0;width:200px;height:220px}</style>`
+		path  = "/css/css-x/"
+	)
+	// Each frame shows its own relative image, then the image of an origin.
+	contentTop := style + `<img src="x.jpg"><img src="` + topOrigin + path + `x.jpg">`
+	contentOther := style + `<img src="x.jpg"><img src="` + otherPortOrigin + path + `x.jpg">`
+	writeTestFile(t, filepath.Join(base, "top.html"), contentTop)
+	writeTestFile(t, filepath.Join(base, "other.html"), contentOther)
+
+	render := func(body string) *image.RGBA { return renderRGBASize(t, style+body, base, 200, 220) }
+	stored := render(`<img src="x.jpg"><img src="x.jpg">`)
+	secondOriented := render(`<img src="x.jpg"><img src="x.jpg" class="o">`)
+	for _, tc := range []struct {
+		name, frame string
+		want        *image.RGBA
+	}{
+		{"cross-origin frame, image of its container's origin", `src="` + otherPortOrigin + path + `top.html"`, secondOriented},
+		{"cross-origin frame, image of its own origin", `src="` + otherPortOrigin + path + `other.html"`, stored},
+		{"same-origin frame, same-origin image", `src="top.html"`, stored},
+		{"same-origin frame, cross-origin image", `src="other.html"`, secondOriented},
+		{"srcdoc frame, same-origin image", `srcdoc="` + stdhtml.EscapeString(contentTop) + `"`, stored},
+		{"srcdoc frame, cross-origin image", `srcdoc="` + stdhtml.EscapeString(contentOther) + `"`, secondOriented},
+	} {
+		if !samePixels(render(`<iframe `+tc.frame+`></iframe>`), tc.want) {
+			t.Errorf("%s: wrong orientation", tc.name)
+		}
+	}
+}
+
+// A failed CORS check is a failed load: the element gets an error event, and
+// a load event when the check passes.
+func TestImageOrigin_CORSFailureIsAnErrorEvent(t *testing.T) {
+	page := func(script string) *image.RGBA {
+		return imageOriginPage(t, `<div id="d" style="width:50px;height:50px"></div><script>
+const colors = {load: 'green', error: 'red'};
+function show(type) { document.getElementById('d').style.backgroundColor = colors[type]; }
+`+script+`</script>`)
+	}
+	for _, tc := range []struct{ name, url, want string }{
+		{"no header", otherPortImage, "error"},
+		{"any origin", otherPortImage + allowOrigin("*"), "load"},
+	} {
+		got := page(`const img = document.createElement('img');
+img.onload = () => show('load');
+img.onerror = () => show('error');
+img.setAttribute('crossorigin', 'anonymous');
+img.setAttribute('src', '` + tc.url + `');`)
+		if !samePixels(got, page(`show('`+tc.want+`');`)) {
+			t.Errorf("%s: want its %s event", tc.name, tc.want)
+		}
+	}
+}
+
+// A mask image is always an anonymous CORS request
+// (ElementStyleResources::LoadMaskSource and LoadPendingImages,
+// core/css/resolver/element_style_resources.cc:436, :541 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :387, :498 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so one that no header allows
+// does not load.
+func TestImageOrigin_MaskImageIsACORSRequest(t *testing.T) {
+	base := filepath.Join(t.TempDir(), "wpt-css3", "css-x")
+	// The left half is opaque, the right half transparent.
+	mask := image.NewNRGBA(image.Rect(0, 0, 40, 40))
+	draw.Draw(mask, image.Rect(0, 0, 20, 40), image.Black, image.Point{}, draw.Src)
+	if err := os.MkdirAll(base, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	saveTestImage(t, mask, filepath.Join(base, "mask.png"))
+
+	page := func(url string) *image.RGBA {
+		return renderRGBASize(t, `<!doctype html><style>body{margin:0}</style><div style="width:100px;height:100px;background:green;mask-image:url('`+url+`')"></div>`, base, 100, 100)
+	}
+	sameOrigin, missing := page("mask.png"), page("no-such-image.png")
+	if samePixels(sameOrigin, missing) {
+		t.Fatal("the mask image does not show")
+	}
+	const other = otherPortOrigin + "/css/css-x/mask.png"
+	if !samePixels(page(other+allowOrigin("*")), sameOrigin) {
+		t.Error("a mask image its server allows is not used")
+	}
+	if !samePixels(page(other), missing) {
+		t.Error("a mask image its server does not allow is used")
+	}
+}
