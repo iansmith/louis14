@@ -1934,20 +1934,20 @@ func (g gridTrackGeometry) ComputeOutOfFlowItemContainingRect(style *css.Style, 
 // PlaceOutOfFlowItems adds the grid's out-of-flow children as candidates.
 // When the grid is their containing block the static position is in their
 // grid area (the padding box when not placed); otherwise it is in the
-// content box (contentSize). It is aligned there by the child's
-// justify-self / align-self (auto: the grid's justify-items / align-items).
-// paddingBox and contentSize are those of the stitched grid. A fragment
-// that breaks (shouldProcessBlockEnd false) leaves a child whose static
-// position is past the fragmentainer in data.OofChildren, for a later
-// fragment; data.OofChildren holds the children still to place. Mirrors
-// GridLayoutAlgorithm::PlaceOutOfFlowItems (grid_layout_algorithm.cc:
-// 2353-2429 @ feb46ee808abee961e9321277b70b55697d3f8ad; :2602-2680 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), including the pin's use of
-// IsAbsoluteContainer for fixed-position children too (:2621 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+// content box (contentSize) as this fragment has it. It is aligned there by
+// the child's justify-self / align-self (auto: the grid's justify-items /
+// align-items). paddingBox and contentSize are those of the stitched grid.
+// A fragment that breaks (shouldProcessBlockEnd false) leaves a child whose
+// static position is past the fragmentainer in data.OofChildren, for a
+// later fragment; data.OofChildren holds the children still to place.
+// Mirrors GridLayoutAlgorithm::PlaceOutOfFlowItems (grid_layout_algorithm.
+// cc:2353-2429 @ feb46ee808abee961e9321277b70b55697d3f8ad; :2602-2680 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Chrome 159 asks
+// IsFixedContainer for a fixed-position child (:2370); the pin asks
+// IsAbsoluteContainer for it too (:2621).
 func (gla *GridLayoutAlgorithm) PlaceOutOfFlowItems(builder *BoxFragmentBuilder, geom FragmentGeometry, data *GridBreakTokenData, paddingBox gridArea, contentSize LogicalSize, shouldProcessBlockEnd bool) {
 	isAbsoluteContainer := gla.node.IsAbsoluteContainer()
-	isFixedContainer := gla.node.IsAbsoluteContainer()
+	isFixedContainer := gla.node.IsFixedContainer()
 	wdm := gla.space.WritingDirection
 	tracks := data.GridLayoutSubtree
 	oofChildren := data.OofChildren
@@ -1958,21 +1958,32 @@ func (gla *GridLayoutAlgorithm) PlaceOutOfFlowItems(builder *BoxFragmentBuilder,
 	// to this fragment's content box, as the builder takes it. For a grid
 	// that does not fragment borderBoxShift is its block-start border,
 	// scrollbar and padding, and contentBoxShift is 0.
-	borderBoxShift := geom.BorderBoxPadding().BlockStart - previouslyConsumedBlockSize(gla.space.BreakToken)
-	contentBoxShift := borderBoxShift - builder.BorderScrollbarPadding().BlockStart
+	//
+	// clearedBlockStart is the block-start border, scrollbar and padding
+	// this fragment does not have: all of it in a resumed fragment that
+	// does not clone its decorations, else 0.
+	consumed := previouslyConsumedBlockSize(gla.space.BreakToken)
+	clearedBlockStart := geom.BorderBoxPadding().BlockStart - builder.BorderScrollbarPadding().BlockStart
+	borderBoxShift := geom.BorderBoxPadding().BlockStart - consumed
+	contentBoxShift := clearedBlockStart - consumed
+	// Where a child the grid does not contain has its static position: the
+	// stitched border box shrunk by this fragment's border, scrollbar and
+	// padding, so it takes in the block-start edge the fragment cleared
+	// (:2376-2377, :2402-2404 @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	defaultArea := gridArea{offset: LogicalOffset{BlockOffset: -clearedBlockStart}, size: contentSize}
+	defaultArea.size.BlockSize += clearedBlockStart
 	for _, child := range oofChildren {
 		style := child.Style()
 		isFixed := style.GetPosition() == css.PositionFixed
-		var staticPosition LogicalStaticPosition
-		containingSize := contentSize
+		area := defaultArea
 		if (isAbsoluteContainer && !isFixed) || (isFixedContainer && isFixed) {
-			area := tracks.ComputeOutOfFlowItemContainingRect(style, paddingBox)
-			staticPosition.Offset, containingSize = area.offset, area.size
+			area = tracks.ComputeOutOfFlowItemContainingRect(style, paddingBox)
 		}
+		staticPosition := LogicalStaticPosition{Offset: area.offset}
 		childWDM := NewWritingDirectionMode(style)
 		inlineEdge, _, _ := axisEdgeFromItemPosition(true, false, true, gla.style, wdm, style, childWDM)
 		blockEdge, _, _ := axisEdgeFromItemPosition(false, false, true, gla.style, wdm, style, childWDM)
-		AlignmentOffsetForOutOfFlow(inlineEdge, blockEdge, containingSize, &staticPosition)
+		AlignmentOffsetForOutOfFlow(inlineEdge, blockEdge, area.size, &staticPosition)
 		// A static position past this fragmentainer belongs to a later
 		// fragment.
 		if !shouldProcessBlockEnd && staticPosition.Offset.BlockOffset+borderBoxShift > FragmentainerCapacity(builder, true) {
