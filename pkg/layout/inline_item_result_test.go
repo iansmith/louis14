@@ -204,3 +204,46 @@ func TestInlineItemResultCanBreakAfter(t *testing.T) {
 		return line.Results[i].CanBreakAfter
 	})
 }
+
+// TestBreakAnywhereIfOverflowOfResult overflows a line with text that has no
+// opportunity of its own, after a result that breaks anywhere if the line
+// overflows: the line is broken again at any character of that result, and
+// after it. It is Blink's break_anywhere_if_overflow of the result (core/
+// layout/inline/inline_item_result.h:182 @ a9f50e52 and @ feb46ee8), which
+// HandleOverflow collects from the results it walks back over (core/layout/
+// inline/line_breaker.cc:4093 and :4249-4255 @ a9f50e52, :4162 and :4318-4324
+// @ feb46ee8). TestRetryWithOverflowWrap has the same retry where the block
+// itself breaks anywhere.
+//
+// The first case is WPT css-text/overflow-wrap/
+// overflow-wrap-anywhere-inline-004.tentative, which Chrome passes. The wants
+// of the others follow from that walk: they have not been measured in Chrome.
+func TestBreakAnywhereIfOverflowOfResult(t *testing.T) {
+	const anywhere = `<span style="overflow-wrap:anywhere">`
+	checkLinePositions(t, []linePositionCase{
+		{"20px", "", `X` + anywhere + `XX</>XX`, "20x30 |0:@0XX |10:@0X |20:@0XX"},
+		{"20px", "", `X<span style="overflow-wrap:break-word">XX</>XX`, "20x30 |0:@0XX |10:@0X |20:@0XX"},
+		// The text that overflows is glued to the one that breaks anywhere,
+		// which starts the line.
+		{"20px", "", anywhere + `XX</>XX`, "20x20 |0:@0XX |10:@0XX"},
+		{"20px", "", anywhere + `X</>XX`, "20x20 |0:@0X |10:@0XX"},
+		{"20px", "", anywhere + `X</>XXX`, "20x20 |0:@0X |10:@0XXX"},
+		{"40px", "", anywhere + `XXX</>XX`, "40x20 |0:@0XXX |10:@0XX"},
+		{"30px", "", `XX` + anywhere + `X</>YY ZZ`, "30x30 |0:@0XXX |10:@0YY |20:@0ZZ"},
+		{"30px", "", `X ` + anywhere + `XX</>YY`, "30x30 |0:@0X |10:@0XX |20:@0YY"},
+		// The text that overflows is glued to it through another text.
+		{"40px", "", anywhere + `XX</>Y<b>YY</b>`, "40x20 |0:@0XX |10:@0YYY"},
+		// The text that overflows breaks at every character, or has a soft
+		// hyphen.
+		{"20px", "", `X` + anywhere + `X</><span style="word-break:break-all">XX</>`, "20x20 |0:@0XX |10:@0XX"},
+		{"30px", "", anywhere + `XX</>Y&shy;YYY`, "30x30 |0:@0XX |10:@0Y- |20:@0YYY"},
+		// These lines end where they did: the text that overflows is the one
+		// that breaks anywhere; no text of the line breaks anywhere; the text
+		// that does, does not wrap; nothing overflows.
+		{"20px", "", `X` + anywhere + `XX</>X`, "20x20 |0:@0XX |10:@0XX"},
+		{"20px", "", `XX` + anywhere + `</>XX`, "20x10 |0:@0XXXX"},
+		{"20px", "white-space:nowrap", `X` + anywhere + `XX</>XX`, "20x10 |0:@0XXXXX"},
+		{"20px", "", `X<span style="overflow-wrap:anywhere;white-space:nowrap">XX</>XX`, "20x10 |0:@0XXXXX"},
+		{"max-content", "", `X` + anywhere + `XX</>XX`, "50x10 |0:@0XXXXX"},
+	})
+}

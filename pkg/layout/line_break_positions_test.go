@@ -10,7 +10,8 @@ import (
 )
 
 // linePositionCase is a block of the given width and style, and where its
-// size and characters are in Chrome 159.0.8154.59: "40x20 |0:@0XX |10:@0YX" is
+// size and characters are in Chrome 159.0.8154.59, unless the test says that
+// its wants were not measured there: "40x20 |0:@0XX |10:@0YX" is
 // a block 40 wide and 20 high, with XX at the start of the line at y 0 and YX
 // at the start of the one at y 10. A run of characters side by side has one
 // "@x"; the spaces are left out. The content stands for: I U+3000; <n> a nowrap
