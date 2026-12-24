@@ -769,6 +769,15 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 			spaceBuilder := gla.itemSpaceBuilderForLayout(item, layoutData, unavailableBlockSize)
 			if gla.space.HasBlockFragmentation && !item.isMonolithic() {
 				SetupSpaceBuilderForFragmentationFromBuilder(builder, fragmentainerBlockOffset, fragmentainerBlockSize, spaceBuilder)
+				// A grid item is a formatting context of its own, so no
+				// column-span:all box inside it spans the columns. Blink
+				// never sets IsInColumnBfc on an item's space
+				// (BlockLayoutAlgorithm sets it only for a child that does
+				// not establish a formatting context,
+				// block_layout_algorithm.cc:3635-3640 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14's
+				// space carries the opposite flag.
+				spaceBuilder.SetColumnSpannerDescendantsBlocked(true)
 			}
 			space := spaceBuilder.SetBreakToken(breakToken).Build()
 
