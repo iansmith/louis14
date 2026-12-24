@@ -114,7 +114,9 @@ func TestCompleteURL(t *testing.T) {
 		},
 
 		// Scheme-relative ref + absolute base inherits scheme
-		// (DoResolveRelativeHost, url/url_canon_relative.cc:478-521).
+		// (DoResolveRelativeHost, url/url_canon_relative.cc:478-521 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, the same lines @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 		{
 			"scheme-relative-ref",
 			"//cdn.example.com/x.svg",

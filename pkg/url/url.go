@@ -17,9 +17,11 @@
 //     "" or "." for the top): no scheme and no leading slash, kept without
 //     its trailing slash. It is a file path: the result stays relative,
 //     keeps a ".." that leads above the top, and nothing in it is
-//     percent-encoded;
+//     percent-encoded. A result that would read as a URL has "./" in front
+//     (doResolveRelativePath);
 //   - any other base, a whole URL (`"https://example.com/styles/a.css"`,
-//     `"/styles/a.css"`), whose path is cut at its last slash.
+//     `"/styles/a.css"`), whose path splitBase makes canonical, and which
+//     is then cut at its last slash.
 //
 // Also louis14's: a fragment-only reference and an empty one are returned
 // as they are (CompleteURL); a reference that begins with "/" keeps its
@@ -54,7 +56,8 @@ import (
 //     itself. Unlike KURL: this is CSS url()'s rule (CSSUrlData's is_local_,
 //     core/css/css_url_data.cc:92 @ feb46ee8), kept here because every
 //     caller looks such a reference up in the document;
-//   - any other is resolved by doResolveRelative.
+//   - any other is resolved by doResolveRelative, which gives "" too for
+//     one that nothing resolves.
 //
 // Under an empty or "." base, the top fixture directory, "./x" becomes "x"
 // and not a URL: that directory has no path of its own to put in front, so
@@ -76,8 +79,9 @@ type baseURL struct {
 	prefix string
 	// hasHost says prefix holds an authority, be it empty (file:///).
 	hasHost bool
-	// path begins with a slash. A fixture directory's is under a root that
-	// stands for the top directory, and ends with a slash.
+	// path begins with a slash. A URL's is canonical. A fixture directory's
+	// is as written, under a root that stands for the top directory, and
+	// ends with a slash.
 	path string
 	// query is the query with its "?", "" for none.
 	query string
@@ -94,6 +98,13 @@ type baseURL struct {
 // one slash begins a path, and a scheme that is not special with no slash
 // has an opaque path (DoResolveRelative, url/url_util.cc:334-345 @
 // feb46ee8).
+//
+// Chromium's base is canonical (url/url_canon_relative.cc:34, :228-229 @
+// feb46ee8), so a URL's path is made so here: its dot segments are gone
+// before CopyToLastSlash cuts it, and one that ends in ".." names the
+// directory above, not a file in this one. A fixture directory ends with a
+// slash, which no cut moves, and its dots are resolved with the
+// reference's, where the ones that lead above the top are counted.
 func splitBase(base string) baseURL {
 	if !IsAbsoluteURL(base) {
 		dir := "/" + base
@@ -121,30 +132,33 @@ func splitBase(base string) baseURL {
 	default:
 		return baseURL{scheme: b.scheme}
 	}
-	b.path, b.query, _ = parsePath(fullPath)
-	if b.path == "" || !isSlashOrBackslash(b.path[0]) {
-		b.path = "/" + b.path
-	}
+	var path string
+	path, b.query, _ = parsePath(fullPath)
+	b.path = string(doPath(nil, path))
 	return b
 }
 
 // doResolveRelative resolves relative, a reference that is not empty,
 // against base. Mirrors DoResolveRelative (url/url_util.cc:320-389 @
-// feb46ee8), which canonicalizes a reference that is an absolute URL
-// (:386-388) and fails for one nothing can resolve (:349-354): louis14
-// returns both as written.
+// feb46ee8), which fails for a reference nothing can resolve (:349-354):
+// that one has no URL, "". Returned as written it would be read as a path
+// in the top fixture directory. Chromium canonicalizes a reference that is
+// an absolute URL (:386-388); louis14 returns it as written.
 //
-// So is a reference that begins with "/" under a base that has no scheme
-// and no host to give it: the loaders open such a URL as a path in the
-// corpus, and do not decode a percent-encoded one. (A path relative to a
-// root-relative base is percent-encoded all the same, as Chromium's is: so
-// it was before this resolver, and so the loaders find its files.)
+// So it does a reference that begins with "/" under a base that has no
+// scheme and no host to give it: the loaders open such a URL as a path in
+// the corpus, and do not decode a percent-encoded one. (A path relative to
+// a root-relative base is percent-encoded all the same, as Chromium's is:
+// so it was before this resolver, and so the loaders find its files.)
 func doResolveRelative(base baseURL, relative string) string {
 	if base.scheme == "" && !base.hasHost && relative[0] == '/' {
 		return relative
 	}
-	component, isRelative := doIsRelativeURL(base, relative)
-	if !isRelative {
+	component, isRelative, ok := doIsRelativeURL(base, relative)
+	switch {
+	case !ok:
+		return ""
+	case !isRelative:
 		return relative
 	}
 	return doResolveRelativeURL(base, component)
@@ -256,21 +270,21 @@ func parsePath(s string) (path, query, ref string) {
 // part of it to resolve: all of it, or what follows the scheme when that is
 // base's own, a standard one, with no slash or one after it. Mirrors
 // DoIsRelativeUrl (url/url_canon_relative.cc:104-222 @ feb46ee8). A url
-// with a scheme is an absolute URL otherwise (:186-190, :221), and nothing
-// is relative to a base that is no hierarchy (:153-156, :169-172, where
-// Chromium fails).
-func doIsRelativeURL(base baseURL, url string) (component string, isRelative bool) {
+// with a scheme is an absolute URL otherwise (:186-190, :221). ok is false
+// where Chromium fails: nothing is relative to a base that is no hierarchy
+// (:153-156, and :169-172 for what is before a ":" but is no scheme).
+func doIsRelativeURL(base baseURL, url string) (component string, isRelative, ok bool) {
 	n := schemeLength(url)
 	if n == 0 {
-		return url, base.hierarchical
+		return url, base.hierarchical, base.hierarchical
 	}
 	if !isStandardScheme(base.scheme) || !strings.EqualFold(url[:n], base.scheme) {
-		return "", false
+		return "", false, true
 	}
 	if countConsecutiveSlashesOrBackslashes(url[n:]) >= 2 {
-		return "", false
+		return "", false, true
 	}
-	return url[n:], true
+	return url[n:], true, true
 }
 
 // doResolveRelativeURL resolves relative, which doIsRelativeURL found
@@ -324,15 +338,19 @@ func canonicalizeAfterAuthority(prefix, fullPath string) string {
 //   - without a path base's stays, and without a query too base's query
 //     (:444-466).
 //
-// Unlike Chromium's, base's path is not canonical, so it is canonicalized
-// here along with relative's.
+// A fixture directory's path is not canonical as a URL's is (splitBase), so
+// it is canonicalized here along with relative's.
 //
 // A fixture directory (see the package comment) is a path under a root that
 // stands for the top directory: the result is the path below that root,
-// "../" before it for each ".." that led above, "./" for the top itself,
-// and the query and fragment as written. A path that begins with a
-// backslash leaves the fixture directory, and is a URL (one that begins with
-// a slash is doResolveRelative's).
+// "../" before it for each ".." that led above, and the query and fragment
+// as written. "./" goes before a result that would not read as a path in
+// the directory: the empty one, the top itself; one whose first segment is
+// empty, which begins with a slash; and one whose first segment looks like
+// a scheme. Chromium keeps both segments (http://h/dir//x.png,
+// http://h/dir/a:b.png). A path that begins with a backslash leaves the
+// fixture directory, and is a URL (one that begins with a slash is
+// doResolveRelative's).
 func doResolveRelativePath(base baseURL, relative string) string {
 	path, query, ref := parsePath(relative)
 	fixture := base.fixture
@@ -352,8 +370,8 @@ func doResolveRelativePath(base baseURL, relative string) string {
 	out, above := doPartialPathInternal(out, pathBegin, path, fixture)
 	if fixture {
 		dir := strings.Repeat("../", above) + string(out[pathBegin+1:])
-		if dir == "" {
-			dir = "./"
+		if dir == "" || IsAbsoluteURL(dir) {
+			dir = "./" + dir
 		}
 		return dir + query + ref
 	}
@@ -604,25 +622,31 @@ func schemeLength(s string) int {
 // in it, href being relative to base: what CompleteURL takes for those. An
 // absolute or root-relative result is the whole URL, whose path CompleteURL
 // cuts at its last slash. A relative one is the directory of the resolved
-// path, "" for the top, without its slash; href's query and fragment are no
-// part of it.
+// path, "" for the top, without its slash (a directory whose last segment
+// is empty keeps a slash for that segment); href's query and fragment are
+// no part of it. An href without a path, or one that nothing resolves,
+// leaves base as it is.
 func ResolveBaseDir(href, base string) string {
 	href = trimURL(doRemoveURLWhitespace(href))
 	if !IsAbsoluteURL(href) {
 		href, _, _ = parsePath(href)
-		if href == "" {
-			return base
-		}
 	}
 	resolved := CompleteURL(href, base)
-	if IsAbsoluteURL(resolved) {
+	switch {
+	case resolved == "":
+		// No path in href, or nothing resolves it.
+		return base
+	case IsAbsoluteURL(resolved):
 		return resolved
 	}
 	// A path ending in a file name names its directory; one ending in "/"
 	// is a directory itself.
 	dir := resolved[:max(strings.LastIndex(resolved, "/"), 0)]
-	if dir == "." {
+	switch {
+	case dir == ".":
 		return ""
+	case strings.HasSuffix(dir, "/"):
+		return dir + "/"
 	}
 	return dir
 }

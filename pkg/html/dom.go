@@ -438,8 +438,9 @@ type StylesheetSource struct {
 }
 
 // FrameSource identifies the document a frame owner loads: its src / data
-// URL, as written (Location) and completed (URL), or (both empty) its
-// srcdoc text. Blink keeps the location as HTMLFrameElementBase::url_
+// URL, as the element keeps it, without the HTML spaces around it (Location:
+// FrameURL, PlugInURL), and completed (URL), or (both empty) its srcdoc
+// text. Blink keeps the location as HTMLFrameElementBase::url_
 // (SetLocation, core/html/html_frame_element_base.cc:220-224 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b) and navigates when src or
