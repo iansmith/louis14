@@ -373,6 +373,7 @@ func TestDrawTextSegment_StringPath(t *testing.T) {
 		}},
 		{"a face with feature settings", map[string]string{"font-family": featuresFace}, "abcd", nil},
 		{"a fallback face with feature settings", map[string]string{"font-family": "serif, " + featuresFace}, twoFonts, nil},
+		{"font-language-override", map[string]string{"font-language-override": `"DEU"`}, "abcd", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
