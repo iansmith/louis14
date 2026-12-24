@@ -258,3 +258,28 @@ func TestFrameOwner_BaseURLIgnoresQueryAndFragment(t *testing.T) {
 		}
 	}
 }
+
+// A frame moved into a document with another base URL loads what its src
+// completes to there.
+func TestFrameOwner_MovedToAnotherBaseReloads(t *testing.T) {
+	doc, err := html.Parse(`<!doctype html><body><iframe id="victim" src="child.html"></iframe></body>`)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	other, err := html.ParseDocumentWithBaseURL(`<!doctype html><body></body>`, "text/html", "sub", nil, nil)
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	owner := elementByID(doc.Root, "victim")
+	e := NewLayoutEngine(400, 400)
+	e.SetDocumentFetcher(func(string) (string, string, error) { return `<!doctype html><p>child</p>`, "", nil })
+	e.Layout(doc)
+	if CurrentContentDocument(owner, doc.BaseDir) == nil {
+		t.Fatal("the frame did not load")
+	}
+	owner.Parent.RemoveChild(owner)
+	other.Root.AddChild(owner)
+	if CurrentContentDocument(owner, other.BaseDir) != nil {
+		t.Error("the moved frame kept the document it loaded against the old base URL")
+	}
+}
