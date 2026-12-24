@@ -92,6 +92,94 @@ func TestTransitionCost_AncestorsEnsuredOnce(t *testing.T) {
 	}
 }
 
+// recalcResults runs a style recalc of f, keeping the ancestors' after-change
+// styles for it or not, and returns what it computed for each displayed
+// element, ::before included, in flat tree order: the values with and without
+// its transitions, the font size and the transitions running then. ensured is
+// how often it resolved an ancestor again.
+func recalcResults(f *transitionFixture, keepsAfterChangeStyles bool) (results []string, ensured int) {
+	r := newDocumentStyleResolver(f.doc, 800, 600, f.fonts, true)
+	if !keepsAfterChangeStyles {
+		r.afterChangeStyles = nil
+	}
+	r.applyStylesToNode(f.doc.Root, nil)
+	add := func(name string, node *html.Node, style *Style) {
+		transitions := map[string]string{}
+		if node.ElementAnimations != nil {
+			for property, running := range node.ElementAnimations.Transitions {
+				transitions[property] = fmt.Sprintf("%s to %s", running.From, running.To)
+			}
+		}
+		results = append(results, fmt.Sprint(name, style.Properties, style.baseComputedStyleOrThis().Properties,
+			style.GetFontSize(), style.remFontSize, transitions))
+	}
+	var walk func(node *html.Node)
+	walk = func(node *html.Node) {
+		if style := r.styles[node]; style != nil && node.HasDisplayedStyle {
+			name := node.TagName + "#" + node.Attributes["id"]
+			add(name, node, style)
+			before := f.recalcBefore(node)
+			if pseudo := node.GetPseudoElement("before"); pseudo != nil {
+				add(name+"::before", pseudo, before)
+			}
+		}
+		for _, child := range html.FlatTreeTraversalChildrenOf(node) {
+			walk(child)
+		}
+	}
+	walk(f.doc.Root)
+	return results, r.stats.ancestorsEnsured
+}
+
+// Keeping the ancestors' after-change styles for the length of a recalc
+// changes no value and no transition.
+func TestTransitionCost_AfterChangeStylesKept(t *testing.T) {
+	const sheet = `
+* { transition: all 1s linear; }
+#t { font-size: 10px; color: rgb(0, 0, 0); --x: 10px; margin-left: 10px; }
+#t.on { font-size: 20px; color: rgb(200, 0, 0); --x: 30px; margin-left: 50px; }
+#inner { text-indent: 1em; letter-spacing: 1px; margin-left: inherit; }
+.on #inner { text-indent: 3em; letter-spacing: 9px; }
+#other { transition: word-spacing 1s linear; word-spacing: 1px; animation: k 1s linear; }
+.on #other { word-spacing: 7px; }
+@keyframes k { from { line-height: 10px; } to { line-height: 30px; } }
+.deep { margin-left: inherit; width: 2rem; height: 1em; text-indent: inherit; outline: var(--x) solid; }
+.deep::before { content: "x"; font-size: 2em; width: 1rem; margin-left: inherit; padding-left: var(--x); }`
+	const body = `<div id="inner"><p class="deep" id="a"><b class="deep" id="b"></b></p></div>
+<div id="other"><p class="deep" id="c"><i class="deep" id="d"></i></p></div><div id="host"><u class="deep" id="slotted"></u></div>`
+	const shadow = `<style>p { margin-left: inherit; text-indent: inherit; width: 1rem; } p::before { content: "y"; width: 2em; }</style>
+<p id="shadow"><s><slot></slot></s></p>`
+	for _, document := range []string{`<html id="t"><body>` + body + `</body></html>`, `<div id="t">` + body + `</div><div class="deep" id="sibling">` + body + `</div>`} {
+		run := func(keepsAfterChangeStyles bool) (results []string, ensured int) {
+			page := styleShadowPage(t, "<style>"+sheet+"</style>"+document, [2]string{"host", shadow})
+			f := transitionFixtureOf(t, page.doc, rootUnitsFontSelector{})
+			for step, class := range []string{"", "on", "on", "on", "", "", "on"} {
+				f.target.Attributes["class"] = class
+				stepResults, n := recalcResults(f, keepsAfterChangeStyles)
+				for _, result := range stepResults {
+					results = append(results, fmt.Sprintf("step %d: %s", step, result))
+				}
+				ensured += n
+				f.nextFrame(300 * time.Millisecond)
+			}
+			return results, ensured
+		}
+		got, ensuredKept := run(true)
+		want, ensuredAgain := run(false)
+		if len(got) != len(want) {
+			t.Fatalf("%d results, want %d", len(got), len(want))
+		}
+		for i := range got {
+			if got[i] != want[i] {
+				t.Errorf("got %s\nwant %s", got[i], want[i])
+			}
+		}
+		if ensuredKept == 0 || ensuredKept >= ensuredAgain {
+			t.Errorf("%d ancestors resolved with the styles kept, %d without", ensuredKept, ensuredAgain)
+		}
+	}
+}
+
 // benchmarkTransitionRecalc measures the style recalc of about 1,800 elements,
 // copies of group, while the transitions of sheet run.
 func benchmarkTransitionRecalc(b *testing.B, sheet, group string) {

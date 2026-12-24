@@ -797,19 +797,39 @@ func (state *transitionUpdateState) ensureAfterChangeStyleIfNecessary(property s
 // (core/animation/css/css_animations.cc:3174-3233).
 func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Style {
 	r := state.resolver
+	styles := r.ensureAncestorStyles(inheritanceParent(state.animatingElement), root)
+	if state.animatingElement.IsPseudoElement() {
+		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent])
+	}
+	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, styles)
+}
+
+// ensureAncestorStyles returns the styles that the after-change style of an
+// element inherits from. parent is the element's inheritance parent, and root
+// its outermost ancestor with an animation or a transition: the ancestors above
+// root have their finished styles, those from root down to parent their
+// after-change ones. These depend only on finished styles and on declarations,
+// so they hold as long as the resolver, the transitions of pseudo-elements
+// included. They must not be changed.
+func (r *styleResolver) ensureAncestorStyles(parent, root *html.Node) map[*html.Node]*Style {
+	styles := r.afterChangeStyles[root]
+	if styles == nil {
+		styles = make(map[*html.Node]*Style)
+		for n := inheritanceParent(root); n != nil; n = inheritanceParent(n) {
+			if style := r.styles[n]; style != nil {
+				styles[n] = style
+			}
+		}
+		if r.afterChangeStyles != nil {
+			r.afterChangeStyles[root] = styles
+		}
+	}
 	var ancestors []*html.Node
-	for n := inheritanceParent(state.animatingElement); ; n = inheritanceParent(n) {
+	// A fragment's document node may have no style: ask for its root element's.
+	for n := parent; styles[styledElement(n)] == nil; n = inheritanceParent(n) {
 		ancestors = append(ancestors, n)
 		if n == root {
 			break
-		}
-	}
-	// styles is what the ancestors inherit from: the finished styles above
-	// root, the after-change ones from there down.
-	styles := make(map[*html.Node]*Style)
-	for n := inheritanceParent(root); n != nil; n = inheritanceParent(n) {
-		if style := r.styles[n]; style != nil {
-			styles[n] = style
 		}
 	}
 	for _, n := range slices.Backward(ancestors) {
@@ -821,17 +841,14 @@ func (state *transitionUpdateState) ensureAfterChangeStyle(root *html.Node) *Sty
 		// after-change one (ElementResolveContext's root_element_style_,
 		// core/css/resolver/element_resolve_context.cc:111-115).
 		afterChangeStyle.remFontSize, afterChangeStyle.rootFont = finished.remFontSize, finished.rootFont
+		styles[element] = afterChangeStyle
 		if element != n {
-			afterChangeStyle = r.syntheticRootStyle(afterChangeStyle)
-		}
-		if afterChangeStyle != nil {
-			styles[n] = afterChangeStyle
+			if style := r.syntheticRootStyle(afterChangeStyle); style != nil {
+				styles[n] = style
+			}
 		}
 	}
-	if state.animatingElement.IsPseudoElement() {
-		return r.pseudoElementStyle(state.animatingElement, state.baseStyle, nil, styles[state.animatingElement.Parent])
-	}
-	return r.resolveBaseStyle(state.animatingElement, state.baseStyle.scopeFrame, styles)
+	return styles
 }
 
 // pseudoElementStyle computes the style of the pseudo-element node pseudo as

@@ -1216,7 +1216,14 @@ type styleResolver struct {
 	// animations and transitions: Node::GetComputedStyle during a style
 	// recalc. nil for a probe.
 	styles map[*html.Node]*Style
-	stats  styleResolverStats
+	// afterChangeStyles keeps, by root, what ensureAncestorStyles returned,
+	// so that the elements below an animating ancestor do not each resolve
+	// the ancestors between again. nil keeps nothing. No Blink analog:
+	// performance only (CSSAnimations::EnsureAfterChangeStyle,
+	// core/animation/css/css_animations.cc:3187-3233 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, resolves them each time).
+	afterChangeStyles map[*html.Node]map[*html.Node]*Style
+	stats             styleResolverStats
 }
 
 // styleResolverStats counts what a styleResolver did. Mirrors
@@ -1233,7 +1240,7 @@ type styleResolverStats struct {
 	// 1405-1407 @ the same).
 	stylesAnimated int
 	// ancestorsEnsured is how often an ancestor's style was resolved for the
-	// after-change style of an element below it (ensureAfterChangeStyle). No
+	// after-change style of an element below it (ensureAncestorStyles). No
 	// Blink analog: Blink does not count them.
 	ancestorsEnsured int
 }
@@ -1905,6 +1912,14 @@ func ApplyStylesAndTransitionsToDocument(doc *html.Document, viewportWidth, view
 }
 
 func applyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector, runsTransitions bool) map[*html.Node]*Style {
+	resolver := newDocumentStyleResolver(doc, viewportWidth, viewportHeight, fs, runsTransitions)
+	resolver.applyStylesToNode(doc.Root, nil)
+	return resolver.styles
+}
+
+// newDocumentStyleResolver assigns the slots of doc's shadow trees and returns
+// the resolver for one style recalc of doc.
+func newDocumentStyleResolver(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector, runsTransitions bool) *styleResolver {
 	doc.RecalcSlotAssignments()
 
 	// The active sheets: every sheet whose media attribute matches the
@@ -1939,8 +1954,7 @@ func applyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight flo
 	viewport := frameViewport(viewportWidth, viewportHeight)
 	viewport.unitsWidth, viewport.unitsHeight = effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
 
-	// Recursively apply styles to all nodes
-	resolver := &styleResolver{
+	return &styleResolver{
 		stylesheets:     stylesheets,
 		viewport:        viewport,
 		ctx:             ctx,
@@ -1949,9 +1963,9 @@ func applyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight flo
 		runsTransitions: runsTransitions,
 		baseDir:         doc.BaseDir,
 		styles:          make(map[*html.Node]*Style),
+
+		afterChangeStyles: make(map[*html.Node]map[*html.Node]*Style),
 	}
-	resolver.applyStylesToNode(doc.Root, nil)
-	return resolver.styles
 }
 
 // effectiveViewportForUnits returns the viewport (width, height) to use for
