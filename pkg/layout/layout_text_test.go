@@ -756,6 +756,42 @@ func TestApplyTextTransform_EndsInWhitespaceWhateverIsBefore(t *testing.T) {
 	}
 }
 
+// Combined text and a ruby column do not break at a preserved newline: it is
+// set as a space. Blink appends that space after the transform, to the text
+// the transform left the newline in (InlineItemsBuilder::
+// AppendPreserveWhitespace, core/layout/inline/inline_items_builder.cc:
+// 1086-1110 @ feb46ee808abee961e9321277b70b55697d3f8ad; :1081-1105 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so full-width, which makes
+// U+3000 of a preserved space, leaves it U+0020.
+func TestCollectInlines_SpaceOfAPreservedNewlineIsNotTransformed(t *testing.T) {
+	const source, want = "a b\nc", "\uff41\u3000\uff42 \uff43"
+	preFullWidth := []string{"white-space", "pre", "text-transform", "full-width"}
+
+	t.Run("combined text", func(t *testing.T) {
+		span := combinedTextTree([]string{"writing-mode", "vertical-rl"},
+			append([]string{"text-combine-upright", "all"}, preFullWidth...), makeTextNode(source))
+		if got := CollectInlines(span.Children()[0]).TextContent; got != want {
+			t.Errorf("text content = %+q, want %+q", got, want)
+		}
+	})
+
+	t.Run("ruby column", func(t *testing.T) {
+		ruby := makeNode("ruby", makeTextNode(source))
+		div := makeNode("div", ruby)
+		styles := styleMap{
+			div:  makeStyle("display", "block"),
+			ruby: makeStyle(append([]string{"display", "ruby"}, preFullWidth...)...),
+		}
+		data := collectForNodes(t, div, styles)
+		if got := strings.Join(textItemContents(data), ""); got != want {
+			t.Errorf("text items = %+q, want %+q", got, want)
+		}
+		if got := countControlItems(data); got != 0 {
+			t.Errorf("%d control items, want none: the newline is no forced break", got)
+		}
+	})
+}
+
 // Layout measures the transformed text: a capitalized line is as wide as
 // the same line written with capitals.
 func TestLineBreaker_MeasuresCapitalizedText(t *testing.T) {
