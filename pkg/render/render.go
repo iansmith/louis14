@@ -6,9 +6,7 @@ import (
 	"image/draw"
 	"image/png"
 	"math"
-	neturl "net/url"
 	"os"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -1052,9 +1050,6 @@ func (r *Renderer) exitLayerTransform(layer *PaintLayer) {
 	}
 }
 
-// percentEscape matches one valid percent-escape of a URL.
-var percentEscape = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
-
 // paintLayerWithMask renders the entire layer subtree into an offscreen buffer,
 // generates or loads the mask image, and applies per-pixel alpha masking.
 //
@@ -1143,10 +1138,7 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 	// :189 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	src, afterURL, isURL := css.ConsumeURL(maskVal)
 	if _, id := splitURLFragment(src); id != "" && (afterURL == "" || afterURL[0] == ',') {
-		id = percentEscape.ReplaceAllStringFunc(id, func(escape string) string {
-			decoded, _ := neturl.PathUnescape(escape)
-			return decoded
-		})
+		id = stdnet.LenientPercentDecode(id)
 		if registry := r.lookupSVGResources(); registry != nil {
 			if masker, ok := registry.LookupMasker(id); ok && masker != nil && masker.CycleState() != svg.SVGCycleHasCycle {
 				// Repaint the layer WITHOUT opacity, into a fresh
@@ -1198,9 +1190,12 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 		// feb46ee808abee961e9321277b70b55697d3f8ad, :281-285 @
 		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b): the element does not
 		// show. But lookupSVGResources has only the document's ids, so an
-		// element in a shadow tree, whose ids are its own tree's, stays
-		// unmasked.
-		if layer.Box.Node == nil || !layer.Box.Node.IsInShadowTree() {
+		// element in a shadow tree, whose ids are its own tree's
+		// (ElementStyleResources::LoadMaskSource, core/css/resolver/
+		// element_style_resources.cc:430 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad, :381 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), stays unmasked.
+		if !styledInShadowTree(layer.Box.Node) {
 			return
 		}
 	} else if isURL && afterURL == "" {
@@ -1303,6 +1298,22 @@ func (r *Renderer) paintLayerWithMask(layer *PaintLayer) {
 
 	// Step 4: Composite the masked buffer onto the canvas.
 	r.dc.DrawImage(buf, bx, by)
+}
+
+// styledInShadowTree reports whether the element n, or the originating element
+// of the pseudo-element n, is in a shadow tree. The parent of a
+// ::scroll-button()'s or ::scroll-marker-group's node is its box's: a shadow
+// host when the scroller is at the top of the host's shadow tree.
+func styledInShadowTree(n *html.Node) bool {
+	if n == nil {
+		return false
+	}
+	if n.IsInShadowTree() {
+		return true
+	}
+	pseudo, isPseudo := strings.CutPrefix(n.TagName, "::")
+	return isPseudo && (css.IsScrollButtonPseudoElement(pseudo) || pseudo == css.PseudoElementScrollMarkerGroup) &&
+		n.Parent != nil && n.Parent.GetShadowRoot() != nil
 }
 
 // layerFilter is a filtered layer's filter graph, its region set to the
