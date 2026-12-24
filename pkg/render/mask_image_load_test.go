@@ -65,6 +65,29 @@ func TestMaskImage_FailedLoad(t *testing.T) {
 	wantPixel(t, img, 25, 25, white, "missing, in a shadow tree")
 }
 
+// The id of a <mask> is one of the masked element's own tree, whichever tree
+// the style sheet with the reference is in: a shadow tree's rule for its host
+// or for a slotted child does not find the shadow tree's <mask> (measured in
+// Chrome 159).
+func TestMaskImage_ReferenceFromShadowTreeRule(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		left       color.RGBA
+	}{
+		{":host, <mask> in the shadow tree", `<div class="m"><template shadowrootmode="open">` +
+			`<style>:host{mask-image:url(#half)}</style>` + leftHalfMask("half") + `</template></div>`, white},
+		{"::slotted(), <mask> in the shadow tree", `<div><template shadowrootmode="open">` +
+			`<style>::slotted(.m){mask-image:url(#half)}</style>` + leftHalfMask("half") +
+			`<slot></slot></template><div class="m"></div></div>`, white},
+		{":host, <mask> in the document", leftHalfMask("half") + `<div class="m"><template shadowrootmode="open">` +
+			`<style>:host{mask-image:url(#half)}</style></template></div>`, canvasGreen},
+	} {
+		img := renderMasked(t, tc.body)
+		wantPixel(t, img, 10, 25, tc.left, tc.name)
+		wantPixel(t, img, 40, 25, white, tc.name)
+	}
+}
+
 // Without an image fetcher a mask image is not requested, so it has not
 // failed, and louis14 paints the box unmasked. Blink has no such state: a
 // mask image that is still loading hides the box. A data: URL needs no
@@ -86,8 +109,7 @@ func TestMaskImage_NoImageFetcher(t *testing.T) {
 // Masks louis14 does not support leave the box as it is; they must not hide
 // it like one that failed to load. Blink masks the box in every row, so a row
 // is to be replaced when its support lands: lists and the longer shorthand
-// (LOU-798), and an id in a shadow tree, whose style sheets style the elements
-// in it, its host and the host's children.
+// (LOU-798), and an id in the element's own shadow tree.
 func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 	for _, tc := range []struct{ name, body string }{
 		{"two layers", `<div class="m" style="mask-image:url(mask.png),url(mask.png)"></div>`},
@@ -97,11 +119,6 @@ func TestMaskImage_UnsupportedValuesDoNotMask(t *testing.T) {
 			`<style>.m{width:50px;height:50px;background:green;mask-image:url(#half)}</style>` +
 			leftHalfMask("half") +
 			`<div class="m"></div></template></div>`},
-		{"a <mask> in the host's shadow tree", `<div class="m"><template shadowrootmode="open">` +
-			`<style>:host{mask-image:url(#half)}</style>` + leftHalfMask("half") + `</template></div>`},
-		{"a <mask> in the slot's shadow tree", `<div><template shadowrootmode="open">` +
-			`<style>::slotted(.m){mask-image:url(#half)}</style>` + leftHalfMask("half") +
-			`<slot></slot></template><div class="m"></div></div>`},
 	} {
 		img := renderMasked(t, tc.body)
 		for _, x := range []int{10, 40} {
@@ -142,6 +159,7 @@ func TestMaskImage_MaskReferenceSpellings(t *testing.T) {
 		{"a b", `url(#a%20b)`},
 		{"a)b", `url('#a)b')`},
 		{"100%", `url('#100%')`},
+		{"a b%", `url('#a%20b%')`},
 	} {
 		img := renderMasked(t, leftHalfMask(tc.id)+
 			`<style>.m{mask-image:`+tc.mask+`}</style><div class="m"></div>`)
