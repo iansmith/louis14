@@ -135,7 +135,8 @@ func TestViewportScrollbars_NestedDocument(t *testing.T) {
 		`<iframe style="border:0;display:block;width:100px;height:80px" srcdoc="<!doctype html><html style='margin:0;overflow-y:scroll;background:lime'><body style='margin:0'></body></html>"></iframe>`+
 		`</body></html>`, 200, 100)
 	assertPixel(t, img, 40, 40, lime, "the frame's canvas")
-	assertPixel(t, img, 82, 40, lime, "the frame's canvas ends at its scrollbar")
+	assertPixel(t, img, 84, 40, lime, "the frame's canvas ends at its scrollbar")
+	assertPixel(t, img, 85, 40, scrollbarTrack, "the frame's scrollbar starts where its canvas ends")
 	assertPixel(t, img, 90, 10, scrollbarThumb, "the frame's vertical scrollbar's thumb")
 	assertPixel(t, img, 90, 70, scrollbarTrack, "the frame's vertical scrollbar's track")
 	assertPixel(t, img, 110, 40, white, "outside the frame")

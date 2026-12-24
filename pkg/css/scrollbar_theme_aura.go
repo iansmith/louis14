@@ -3,6 +3,8 @@ package css
 // The classic scrollbar thickness of Blink's ScrollbarThemeAura. The lines
 // cited here are the same at a9f50e522efa9005e6ec765a9a785c74f5c2c86b and
 // feb46ee808abee961e9321277b70b55697d3f8ad (Chrome 159).
+// ScrollbarThemeAura::Proportion moved between them, so ScrollbarThickness
+// cites it per SHA.
 const (
 	// autoScrollbarThickness is the scrollbar-width:auto thickness: the width
 	// of NativeThemeBase::GetVerticalScrollbarButtonSize
@@ -17,10 +19,10 @@ const (
 )
 
 // ScrollbarThickness returns the thickness of a classic scrollbar under the
-// computed scrollbar-width value: ScrollbarThemeAura::ScrollbarThickness and
-// Proportion (scrollbar_theme_aura.cc:133-150; Proportion is at :448-454 at
-// a9f50e52 and :431-437 at feb46ee8). Blink returns it as an int, so
-// thin is 10. Not ported: the scale_from_dip factor, which is 1 here.
+// computed scrollbar-width value: ScrollbarThemeAura::ScrollbarThickness
+// (scrollbar_theme_aura.cc:133-150) and Proportion (:448-454 at a9f50e52,
+// :431-437 at feb46ee8). Blink returns it as an int, so thin is 10. Not
+// ported: the scale_from_dip factor, which is 1 here.
 func ScrollbarThickness(scrollbarWidth string) float64 {
 	proportion := float32(1)
 	switch scrollbarWidth {

@@ -47,7 +47,7 @@ func TestScrollbar_CustomColorTrackAndThumb(t *testing.T) {
 		t.Errorf("vertical track at (44,40): got (%d,%d,%d), want white", r>>8, g>>8, b>>8)
 	}
 
-	// Horizontal bar (bottom gutter, y∈[33,50]): thumb (blue) leading half,
+	// Horizontal bar (bottom gutter): thumb (blue) leading half,
 	// track (white) trailing portion.
 	if !isBlue(3, 44) {
 		r, g, b, _ := img.At(3, 44).RGBA()
