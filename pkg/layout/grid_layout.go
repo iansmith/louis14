@@ -148,7 +148,9 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), with the inputs
 	// BlockLayoutAlgorithm passes. The intrinsic block size it reads is,
 	// with a known fragmentainer block size, what this fragment took of the
-	// stitched grid plus its block-end edges (:189-197; :187-195).
+	// stitched grid plus its block-end edges (:189-197 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad; :187-195 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	fragmentBlockSize := finalBlockSize + fragmentsBorderPadding
 	fragmentContentBlockSize := finalBlockSize
 	var finish FinishFragmentationResult
@@ -250,7 +252,8 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 	// (box_fragment_builder.cc:660-671, called at the end of
 	// GridLayoutAlgorithm::Layout @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b),
 	// with a candidate placed within a grid area contained by that area
-	// (GetContainingBlockInfo, out_of_flow_layout_part.cc:798-834, :902-906).
+	// (GetContainingBlockInfo, out_of_flow_layout_part.cc:798-834, :902-906
+	// @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 	// The part works on this fragment's padding box. In a fragmentation
 	// context it hands the candidates on to the fragmentainer, where the
 	// grid area is not read: such a box is contained by the padding box.
@@ -319,8 +322,8 @@ func (gla *GridLayoutAlgorithm) Layout() *LayoutResult {
 // GridLayoutAlgorithm::ComputeGridGeometry (grid_layout_algorithm.cc:358-530
 // @ feb46ee808abee961e9321277b70b55697d3f8ad; :350-506 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b); louis14 also lays the items out
-// here, which Blink's PlaceGridItems does (:1610; :1849), so that
-// PlaceGridItems only positions them.
+// here, which Blink's PlaceGridItems does (:1610 and :1849 at those
+// commits), so that PlaceGridItems only positions them.
 func (gla *GridLayoutAlgorithm) computeGridGeometry(geom FragmentGeometry, contentInlineSize float64, hasExplicitBlock bool, explicitBlockSize float64) *GridBreakTokenData {
 	wdm := gla.space.WritingDirection
 	sizeContained := gla.style != nil && gla.style.ShouldApplySizeContainment()
@@ -650,16 +653,17 @@ type gridItemFragment struct {
 // (grid_layout_algorithm.cc:1728-2351 @
 // feb46ee808abee961e9321277b70b55697d3f8ad; :1967-2600 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), its lambdas kept as closures
-// under their names. Offsets are, as there, from the grid's border-box
+// under their names. A pair of line ranges in this function's comments,
+// (:a; :b), is in that file at those two commits, in that order. Offsets
+// are, as there, from the grid's border-box
 // block-start edge, in the stitched grid or (less
 // data.OffsetInStitchedContainer) in this fragment. Not ported: subgrids;
 // gap decorations beyond the row gap suppressed at a break (PlaceGaps keeps
 // only PlaceMainGaps); the out-of-flow children resumed from a break token
 // (:1787-1801; :2074-2077), which out_of_flow_layout.go does not take; and
-// the item's min block size encompassing its intrinsic size
-// (SetMinBlockSizeShouldEncompassIntrinsicSize, :1446-1449), which
-// louis14's constraint space does not carry: only the row expansion that
-// follows from it is.
+// SetMinBlockSizeShouldEncompassIntrinsicSize on the item's space
+// (:1446-1449; :1399-1403), which louis14's constraint space does not carry:
+// itemIntrinsicBlockSizeExceedsAvailable stands in for it.
 func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragmentBuilder, geom FragmentGeometry, data *GridBreakTokenData) {
 	wdm := gla.space.WritingDirection
 	layoutData := data.GridLayoutSubtree
@@ -805,9 +809,25 @@ func (gla *GridLayoutAlgorithm) PlaceGridItemsForFragmentation(builder *BoxFragm
 				hasSubsequentChildren = true
 				continue
 			} else if gridAreaBlockOffset < 0 && breakToken == nil && isResumed {
-				// isResumed as in Chrome 159 (:1920-1921); the pin skips the
-				// item in any fragment (:2186).
+				// isResumed as in Chrome 159 (:1920-1921 @
+				// feb46ee808abee961e9321277b70b55697d3f8ad); the pin skips
+				// the item in any fragment (:2186 @
+				// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 				continue
+			}
+
+			// An item whose min block size encompasses its intrinsic size
+			// is as tall as its fragmented content when that is past its
+			// stretched size. Only where its grid area ends in this
+			// fragmentainer, whether or not its row can still expand:
+			// before that fragmentainer the item fills what is left of
+			// this one either way.
+			if minBlockSizeShouldEncompassIntrinsicSize && space.IsFixedBlockSize &&
+				fragmentainerSpace != Indefinite && gridAreaBlockEndOffset <= fragmentainerSpace {
+				autoSpace := spaceBuilder.SetIsFixedBlockSize(false).Build()
+				if gla.itemIntrinsicBlockSizeExceedsAvailable(item, autoSpace) {
+					space = autoSpace
+				}
 			}
 
 			result := layoutElement(gla.ctx, item.node, space)
@@ -2160,6 +2180,39 @@ func (gla *GridLayoutAlgorithm) itemAreaSpaceBuilder(item *gridItem, layoutData 
 		LogicalSize{InlineSize: itemInline, BlockSize: reLayoutBlock},
 		LogicalSize{InlineSize: itemInline, BlockSize: availBlock}).
 		SetIsFixedBlockSize(stretchBlock)
+}
+
+// itemIntrinsicBlockSizeExceedsAvailable reports whether the item, laid out
+// in autoSpace, the space of its stretched layout without the fixed block
+// size, is taller in all its fragments than the block size it stretches to.
+//
+// Stands in for ConstraintSpace::MinBlockSizeShouldEncompassIntrinsicSize,
+// which louis14's constraint space does not carry. With it Blink sizes the
+// stretched item in one layout, to the larger of its stretched and its
+// intrinsic size, the consumed block size counted in the intrinsic one
+// (ComputeBlockSizeForFragmentInternal's min_max.Encompass,
+// length_utils.cc:892-895 @ feb46ee808abee961e9321277b70b55697d3f8ad;
+// :890-893 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b; BlockLayoutAlgorithm::
+// FinishLayout, block_layout_algorithm.cc:1395-1403 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Here the layout in autoSpace
+// gives the larger when this is true, and the stretched layout when not.
+// That is one more layout of the item on each pass that places it, twice
+// the work for each fragmented grid nested in another.
+//
+// An item that breaks inside is past the size it stretches to, its area
+// ending in this fragmentainer: its content consumes the rest of the
+// fragmentainer (ConsumeRemainingFragmentainerSpace, :3084-3095 of the
+// same file and commit). Not covered: an item of a definite block size
+// that clones its decorations, which is not stretched.
+func (gla *GridLayoutAlgorithm) itemIntrinsicBlockSizeExceedsAvailable(item *gridItem, autoSpace ConstraintSpace) bool {
+	enableSideEffects := gla.ctx.DisableLayoutSideEffects()
+	result := layoutElement(gla.ctx, item.node, autoSpace)
+	enableSideEffects()
+	if token := result.BreakToken; token.IsBreakInside() && !token.IsAtBlockEnd {
+		return true
+	}
+	blockSize := NewLogicalFragment(gla.space.WritingDirection, result.Fragment).BlockSize()
+	return previouslyConsumedBlockSize(autoSpace.BreakToken)+blockSize > autoSpace.AvailableSize.BlockSize.Float64()
 }
 
 // itemSpaceBuilderForLayout starts the constraint space an item's final

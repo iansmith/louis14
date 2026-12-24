@@ -2,6 +2,7 @@ package layout
 
 import (
 	"math"
+	"strings"
 
 	"louis14/pkg/css"
 )
@@ -417,21 +418,46 @@ func staticEdgeAlong(edge AxisEdge, size float64, offset *float64) StaticPositio
 // gridItemHasDescendantThatDependsOnPercentageBlockSize reports whether a
 // child of node's lays out against node's percentage resolution block size.
 // Stands in for LayoutResult::HasDescendantThatDependsOnPercentageBlockSize,
-// which louis14's layout results do not carry: Blink sets it as children are
-// added to the item's fragment (FragmentBuilder::PropagateFromLayoutResult-
-// AndFragment, fragment_builder.cc:411-434 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), for an in-flow or floating
-// child whose block size, or its min or max, is a percentage
-// (PhysicalFragment::DependsOnPercentageBlockSize, physical_fragment.cc:
-// 742-775), and for a relatively positioned child with a percentage inset
-// in the block axis. An inline box passes the question on to its own
-// children (:744-746), and so does an anonymous block (:762-765, through
-// BlockNode::UseParentPercentageResolutionBlockSizeForChildren,
-// block_node.cc:1253-1274). The child's block size is its own writing
-// mode's (ComputedStyle::LogicalHeight, :768-770); the insets are those of
-// node's block axis (fragment_builder.cc:421-433). Not read: the quirks-mode
-// pass-through of a box that is not anonymous (block_node.cc:1276-1280).
+// which louis14's layout results do not carry. Every citation below is @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b unless it names another commit.
+//
+// Blink sets the flag as children are added to the item's fragment
+// (FragmentBuilder::PropagateFromLayoutResultAndFragment,
+// fragment_builder.cc:411-434), for an in-flow or floating child whose
+// block size, or its min or max, is a percentage (PhysicalFragment::
+// DependsOnPercentageBlockSize, physical_fragment.cc:742-775), and for a
+// relatively positioned child with a percentage inset in the block axis. An
+// inline box passes the question on to its own children (:744-746), and so
+// does an anonymous block (:762-765,
+// useParentPercentageResolutionBlockSizeForChildren). The child's block size
+// is its own writing mode's (ComputedStyle::LogicalHeight, :768-770); the
+// insets are those of node's block axis (fragment_builder.cc:421-433).
+//
+// The item's own layout has a say too: a grid resets the flag
+// (GridLayoutAlgorithm::Layout, grid_layout_algorithm.cc:187 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :185), a column flex container
+// sets it for an item's percentage flex-basis (FlexLayoutAlgorithm,
+// flex_layout_algorithm.cc:947-950, :1339-1340), and a fieldset for its own
+// percentage block size, which its anonymous content box takes
+// (FieldsetLayoutAlgorithm::Layout, forms/fieldset_layout_algorithm.cc:
+// 150-157).
 func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode, wdm WritingDirectionMode) bool {
+	nodeStyle := node.Style()
+	isColumnFlex := false
+	if node.IsFieldsetContainer() {
+		// A fieldset is laid out as one whatever its display, which its
+		// content box carries.
+		if gridItemHasPercentageSize(nodeStyle, logicalBlockSizeProperty(NewWritingDirectionMode(nodeStyle))) {
+			return true
+		}
+	} else {
+		switch nodeStyle.GetDisplay() {
+		case css.DisplayGrid, css.DisplayInlineGrid:
+			return false
+		case css.DisplayFlex, css.DisplayInlineFlex:
+			isColumnFlex = resolvedIsColumnFlexDirection(nodeStyle)
+		}
+	}
 	insetStart, insetEnd := "top", "bottom"
 	if wdm.IsVertical() {
 		insetStart, insetEnd = "left", "right"
@@ -441,7 +467,7 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 		if child.IsText() || style == nil || style.HasOutOfFlowPosition() {
 			continue
 		}
-		if isInlineBox(child) || child.IsAnonymous() {
+		if isInlineBox(child) || useParentPercentageResolutionBlockSizeForChildren(child) {
 			if gridItemHasDescendantThatDependsOnPercentageBlockSize(child, wdm) {
 				return true
 			}
@@ -454,6 +480,38 @@ func gridItemHasDescendantThatDependsOnPercentageBlockSize(node *LayoutInputNode
 			(propertyHasPercent(style, insetStart) || propertyHasPercent(style, insetEnd)) {
 			return true
 		}
+		if isColumnFlex && propertyHasPercent(style, "flex-basis") {
+			return true
+		}
+	}
+	return false
+}
+
+// resolvedIsColumnFlexDirection reports whether a flex container of this
+// style lays its items out in a column. Mirrors ComputedStyle::
+// ResolvedIsColumnFlexDirection (core/style/computed_style.h:1102-1108 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) with the flex algorithm's own
+// reading of the direction, which needs nothing but the style.
+func resolvedIsColumnFlexDirection(style *css.Style) bool {
+	return strings.HasPrefix((&FlexLayoutAlgorithm{style: style}).getFlexDirection(), "column")
+}
+
+// useParentPercentageResolutionBlockSizeForChildren reports whether node's
+// children resolve their percentage block sizes against what node's parent
+// gives it: an anonymous block, inline-block or flow-root that is not a
+// fieldset's content box. An anonymous box of another display, as a table
+// part, is like a box that is not anonymous. Mirrors the standards-mode
+// part of BlockNode::UseParentPercentageResolutionBlockSizeForChildren
+// (block_node.cc:1253-1274 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Not
+// ported: the quirks-mode pass-through of an auto-height box that is not
+// anonymous (:1276-1301).
+func useParentPercentageResolutionBlockSizeForChildren(node *LayoutInputNode) bool {
+	if !node.IsAnonymous() || node.IsAnonymousFieldsetContentBox() {
+		return false
+	}
+	switch node.Style().GetDisplay() {
+	case css.DisplayBlock, css.DisplayInlineBlock, css.DisplayFlowRoot:
+		return true
 	}
 	return false
 }

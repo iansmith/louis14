@@ -7,7 +7,8 @@ import "testing"
 // grid_layout_algorithm.cc:2353-2429 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, Chrome 159). The expected
 // geometry is worked by hand from that function. It was not read off a
-// running Chrome.
+// running Chrome. Lines cited below without a file are that file's at that
+// commit.
 
 // A fixed-position child takes its static position from its grid area only
 // when the grid is a containing block for fixed-position boxes (:2370,
