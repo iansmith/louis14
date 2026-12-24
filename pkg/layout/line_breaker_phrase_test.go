@@ -180,6 +180,30 @@ func TestPhraseLinesFromLineStart(t *testing.T) {
 	})
 }
 
+// Where HandleOverflow finds no opportunity it asks first whether the iterator
+// breaks between phrases, and only then whether a result on the line may
+// break anywhere (LineBreaker::HandleOverflow, core/layout/inline/
+// line_breaker.cc:4241-4247 before :4249-4255 @ a9f50e52, :4310-4316 before
+// :4318-4324 @ feb46ee8; has_break_anywhere_if_overflow, :4088 and :4093 @
+// a9f50e52, :4157 and :4162 @ feb46ee8). In the first three cases a phrase
+// does not fit after brackets of overflow-wrap: anywhere, and HandleOverflow
+// is called in the style of the phrase: the brackets do not break, and the
+// line is broken again as word-break: normal breaks it, which fits. In the
+// last, a phrase of overflow-wrap: anywhere has the flag on its result
+// though it breaks between phrases (AddItem, :591 @ a9f50e52, :595 @
+// feb46ee8): where the overflow is found at a full stop of word-break:
+// normal after it, the line is broken again with the phrase breaking at any
+// character, its end included (SetCurrentStyleForce, :4607-4614 @ a9f50e52,
+// :4676-4683 @ feb46ee8).
+func TestPhraseLinesRetryBeforeBreakAnywhere(t *testing.T) {
+	checkPhraseLines(t, []phraseCase{
+		{"ja", "word-break:auto-phrase;width:30px", `<span style="overflow-wrap:anywhere;word-break:normal">「「</span>楽しい`, "30: 「「楽/しい"},
+		{"ja", "word-break:auto-phrase;width:50px", `<span style="overflow-wrap:anywhere;word-break:normal">「「「「</span>楽しい`, "50: 「「「「楽/しい"},
+		{"ja", "overflow-wrap:anywhere;width:30px", `「「<span style="word-break:auto-phrase">楽しい</span>`, "30: 「「楽/しい"},
+		{"ja", "width:30px", `<span style="word-break:auto-phrase;overflow-wrap:anywhere">楽しい</span>。`, "30: 楽しい/。"},
+	})
+}
+
 // word-break: auto-phrase turns the soft hyphens off (hyphens =
 // Hyphens::kNone, core/layout/inline/line_breaker.cc:4659 @ feb46ee8), and
 // the second pass has them again: the word breaks as it does under
