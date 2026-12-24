@@ -4881,6 +4881,15 @@ func (r *Renderer) shapeResultToDraw(layer *PaintLayer) *text.ShapeResultView {
 			// (shapeFeatures). The feature half of PR 1.
 			return nil
 		}
+		if r.openFont(run.FontPath, layer.FontSize) < 0 {
+			// The rasterizer has no face for the run's glyphs, which no
+			// other face can draw; the string is drawn in the text's
+			// first font instead (fontRuns). No Blink analog: a run's
+			// SimpleFontData is the font Skia draws with. This stays
+			// while paint opens a run's face by its path; PR 4, which
+			// ends the string path, decides what is drawn then.
+			return nil
+		}
 	}
 	return result.View()
 }

@@ -22,7 +22,7 @@ type blobRun struct {
 }
 
 // shapeResultBloberizer turns the glyphs of a shape result into blobRuns
-// (ShapeResultBloberizer, shaping/shape_result_bloberizer.h:32).
+// (ShapeResultBloberizer, shaping/shape_result_bloberizer.h:33).
 //
 // Blink keeps the run it is adding to apart (pending_glyphs_ and
 // pending_offsets_) until the font changes, since Skia needs the size of a
@@ -38,12 +38,12 @@ type shapeResultBloberizer struct {
 
 // add appends a glyph at position to the pending run, and starts a new run
 // when the glyph's font or direction of advance is not the pending run's
-// (ShapeResultBloberizer::Add, shaping/shape_result_bloberizer.h:136-165).
+// (ShapeResultBloberizer::Add, shaping/shape_result_bloberizer.h:135-165).
 //
 // A run of pkg/text names its font by path alone, so that is what is
 // compared; S9 gives the run a size, which joins the comparison. Blink also
 // moves an upright glyph to the central baseline here
-// (pending_vertical_baseline_x_offset_, :147-152); no fragment drawn from its
+// (pending_vertical_baseline_x_offset_, :148-153); no fragment drawn from its
 // shape result is upright before PR 3 of S3.
 func (b *shapeResultBloberizer) add(glyph uint32, run *text.ShapeResultRun, isHorizontal bool, position textshape.Point) {
 	if n := len(b.runs); n == 0 || b.runs[n-1].fontPath != run.FontPath || b.pendingHorizontal != isHorizontal {
@@ -98,6 +98,7 @@ func (r *Renderer) drawShapeResult(dc textshape.DrawContext, view *text.ShapeRes
 	for _, run := range fillGlyphs(view, from, to).blobs() {
 		fontID := r.openFont(run.fontPath, layer.FontSize)
 		if fontID < 0 {
+			// shapeResultToDraw gives no view with such a run.
 			continue
 		}
 		for i := range run.positions {
