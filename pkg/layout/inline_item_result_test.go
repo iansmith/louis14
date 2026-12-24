@@ -22,9 +22,11 @@ type canBreakAfterCase struct {
 	want          string
 }
 
-// floatBox and inlineBlockBox are a float and an atomic inline of 10px.
+// floatBox and inlineBlockBox are a float and an atomic inline of 10px, and
+// outOfFlow is an empty out-of-flow box.
 const (
 	floatBox       = `<s style="float:left;width:10px;height:10px"></s>`
+	outOfFlow      = `<s style="position:absolute"></s>`
 	inlineBlockBox = `<s style="display:inline-block;width:10px;height:10px"></s>`
 )
 
@@ -34,11 +36,13 @@ const (
 // opportunity.
 var canBreakAfterCases = []canBreakAfterCase{
 	// Text: the iterator's answer at the end of the result
-	// (ComputeCanBreakAfter). A line's last text ends before the space it
-	// lost, where there is none.
+	// (ComputeCanBreakAfter). Text the breaker ends inside its item ends at
+	// an opportunity, and keeps it when it loses its space (BreakText,
+	// core/layout/inline/line_breaker.cc:1737-1738 @ a9f50e52, :1778-1779 @
+	// feb46ee8).
 	{200, "", `XX YY`, `"XX YY"|`},
-	{50, "", `XX YY ZZ`, `"XX YY" / "ZZ"|`},
-	{40, "", `XX&#x200B;YY ZZ`, "\"XX\u200bYY\" / \"ZZ\"|"},
+	{50, "", `XX YY ZZ`, `"XX YY"| / "ZZ"|`},
+	{40, "", `XX&#x200B;YY ZZ`, "\"XX\u200bYY\"| / \"ZZ\"|"},
 	{200, "", `XX <b>YY</b> ZZ`, `"XX "| <> "YY" </>| " ZZ"|`},
 	{200, "", `XX<b>YY</b>ZZ`, `"XX" <> "YY" </> "ZZ"|`},
 	{200, "", `XX<b> YY</b>ZZ`, `"XX" <> " YY" </> "ZZ"|`},
@@ -47,12 +51,13 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{200, "", `XX <b>YY </b>ZZ`, `"XX "| <> "YY "| </>| "ZZ"|`},
 	{200, "", `XX<b>YY</b> ZZ`, `"XX" <> "YY" </>| " ZZ"|`},
 	{200, "", `<b><i>XX </i></b>ZZ`, `<> <> "XX "| </>| </>| "ZZ"|`},
-	// Text that does not wrap has none at a space, and keeps the one after
-	// an ideographic comma; the close tag that ends it carries that one and
-	// has none of its own (HandleCloseTag).
+	// Text that does not wrap has none (HandleText, :1500 @ a9f50e52, :1536 @
+	// feb46ee8). The close tag that ends it has the one after an ideographic
+	// comma, and none after a space (HandleCloseTag, :4061-4062 @ a9f50e52,
+	// :4130-4131 @ feb46ee8).
 	{200, "", `<b style="white-space:nowrap">XX YY</b>ZZ WW`, `<> "XX YY" </> "ZZ WW"|`},
 	{200, "", `<b style="white-space:nowrap">XX </b>ZZ`, `<> "XX " </> "ZZ"|`},
-	{200, "", `<b style="white-space:nowrap">XX、</b>ZZ`, "<> \"XX\u3001\"| </>| \"ZZ\"|"},
+	{200, "", `<b style="white-space:nowrap">XX、</b>ZZ`, "<> \"XX\u3001\" </>| \"ZZ\"|"},
 	// Text that wraps in a block that does not: the close tag has the one
 	// before the space after it.
 	{200, "white-space:nowrap", `XX <b style="white-space:normal">YY ZZ</b> WW`, `"XX " <> "YY ZZ" </>| " WW"`},
@@ -65,31 +70,40 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{200, "white-space:nowrap", floatBox + `XX`, `F "XX"`},
 	// An out-of-flow box carries the opportunity of the result before it
 	// (HandleOutOfFlowPositioned).
-	{200, "", `XX <s style="position:absolute"></s>YY`, `"XX "| A| "YY"|`},
-	{200, "", `XX<s style="position:absolute"></s> YY`, `"XX" A " YY"|`},
-	{200, "", `<s style="position:absolute"></s>XX`, `A "XX"|`},
+	{200, "", `XX ` + outOfFlow + `YY`, `"XX "| A| "YY"|`},
+	{200, "", `XX` + outOfFlow + ` YY`, `"XX" A " YY"|`},
+	{200, "", outOfFlow + `XX`, `A "XX"|`},
 	// An atomic inline: the iterator's answer at the end of its object
 	// replacement character (CanBreakAfterAtomicInline).
 	{200, "", `XX` + inlineBlockBox + `YY`, `"XX"| []| "YY"|`},
 	{200, "", `XX` + inlineBlockBox + `&nbsp;YY`, "\"XX\"| []| \"\u00a0YY\"|"},
 	{200, "white-space:nowrap", `XX` + inlineBlockBox + `YY`, `"XX" [] "YY"`},
+	// The spaces that begin a preserved line stay with the text after them if
+	// that is on the same line, although the line may break there (Blink ends
+	// the item there: InsertBreakOpportunityAfterLeadingPreservedSpaces, core/
+	// layout/inline/inline_items_builder.cc:1038-1056 @ feb46ee8). The
+	// underline is painted for each piece of text, spaces at its ends left out.
+	{200, "white-space:pre-wrap", `  XX  `, `"  XX  "|`},
+	{200, "white-space:break-spaces", `  XX  `, `"  XX  "|`},
+	{30, "white-space:pre-wrap", `  XX`, `"  "| / "XX"|`},
 	// A forced break has none, the opportunity of a <wbr> is one
 	// (HandleControlItem).
 	{200, "", `XX<br>YY`, `"XX" \n / "YY"|`},
 	{200, "", `XX<wbr>YY`, `"XX" ~| "YY"|`},
-	// Trailing spaces that hang, and those that do not
-	// (HandleTrailingSpaces).
-	{20, "white-space:pre-wrap", `XX  YY`, `"XX  "| / "YY"|`},
+	// Trailing spaces that hang, which are a result of their own
+	// (HandleTrailingSpaces, :2494-2514 @ a9f50e52, :2529-2549 @ feb46ee8),
+	// and those that do not.
+	{20, "white-space:pre-wrap", `XX  YY`, `"XX"| "  "| / "YY"|`},
 	{20, "white-space:break-spaces", `XX  YY`, `"XX "| / " "| / "YY"|`},
-	{20, "", `XX <b> </b>YY`, `"XX" <> </> / "YY"|`},
+	{20, "", `XX <b> </b>YY`, `"XX"| <> </> / "YY"|`},
 	// Text that overflows, and the same with a break at any character once
 	// it does (HandleOverflow).
-	{20, "", `XXXX YY`, `"XXXX" / "YY"|`},
-	{20, "overflow-wrap:anywhere", `XXXX`, `"XX" / "XX"|`},
+	{20, "", `XXXX YY`, `"XXXX"| / "YY"|`},
+	{20, "overflow-wrap:anywhere", `XXXX`, `"XX"| / "XX"|`},
 	// A break inside a word that word-break allows, and one at a soft hyphen
 	// (BreakText).
 	{20, "word-break:break-all", `XXXX`, `"XX"| / "XX"|`},
-	{30, "", `XX&shy;YY`, "\"XX\u00ad\" / \"YY\"|"},
+	{30, "", `XX&shy;YY`, "\"XX\u00ad\"| / \"YY\"|"},
 	// A ruby column with ruby-text (CanBreakAfterRubyColumn); the close tag
 	// of its <ruby> does not carry the column's.
 	{200, "", `<ruby>XX<rt>y</rt></ruby>ZZ`, `<> R </> "ZZ"|`},
@@ -107,7 +121,7 @@ var canBreakAfterCases = []canBreakAfterCase{
 	{40, "", `XX <b>YY </b>ZZ`, `"XX" / <> "YY" </>| / "ZZ"|`},
 	{10, "", `XX <b>YY </b>ZZ`, `"XX" / <> "YY" </>| / "ZZ"|`},
 	{30, "", `<b><i>XX </i></b>ZZ`, `<> <> "XX" </>| </>| / "ZZ"|`},
-	{30, "", `XX <s style="position:absolute"></s>YY`, `"XX" A| / "YY"|`},
+	{30, "", `XX ` + outOfFlow + `YY`, `"XX" A| / "YY"|`},
 	{50, "", `XX<b> </b>ZZZZ`, `"XX" <> "" </>| / "ZZZZ"|`},
 	{50, "", `<ruby>XX <rt>y</rt></ruby><b> </b>ZZZZ`, `<> R| </> <> "" </>| / "ZZZZ"|`},
 	{50, "", `<i>XX </i><b> </b>ZZZZ`, `<> "XX" </>| <> </> / "ZZZZ"|`},
@@ -123,7 +137,7 @@ var canBreakAfterCases = []canBreakAfterCase{
 	// first text. That is after a space that hangs, after one that does not,
 	// and after a hyphen; in the last case the second text has an opportunity
 	// of its own, which is too far.
-	{60, "white-space:pre-wrap", `XX YY<!-- -->XXX`, `"XX "| / "YY" "XXX"|`},
+	{60, "white-space:pre-wrap", `XX YY<!-- -->XXX`, `"XX"| " "| / "YY" "XXX"|`},
 	{60, "white-space:break-spaces", `XX YY<!-- -->XXX`, `"XX "| / "YY" "XXX"|`},
 	{40, "", `-XX<!-- -->XX`, `"-"| / "XX" "XX"|`},
 	{60, "", "\u3000-XX<!-- -->XX-YY", "\"\u3000-\"| / \"XX\" \"XX-\"| / \"YY\"|"},
@@ -139,7 +153,7 @@ var canBreakAfterCases = []canBreakAfterCase{
 var canBreakAfterBidiCases = []canBreakAfterCase{
 	{30, "white-space:pre-wrap", `XX <span dir="rtl">אב </span>YY`, `"XX "| / <> "אב" " "| </>| / "YY"|`},
 	{40, "white-space:pre-wrap", `XX <bdo dir="rtl">YY  </bdo>ZZ`, `"XX "| / <> "YY" "  "| </>| / "ZZ"|`},
-	{50, "white-space:pre-wrap", `XX <span dir="rtl"><i>אב  </i></span>YY`, `"XX "| <> <> "אב" "  "| </>| </>| / "YY"|`},
+	{50, "white-space:pre-wrap", `XX <span dir="rtl"><i>אב  </i></span>YY`, `"XX "| <> <> "אב"| "  "| </>| </>| / "YY"|`},
 }
 
 // lineBreaker returns a breaker of mode for the markup of c, before its first
@@ -324,7 +338,7 @@ func TestResultCanBreakAfterOfSizingLine(t *testing.T) {
 // HandleOverflow collects from the results it walks back over (core/layout/
 // inline/line_breaker.cc:4093 and :4249-4255 @ a9f50e52, :4162 and :4318-4324
 // @ feb46ee8). Here the text results of the line answer for it
-// (breakAnywhereAfterTextOverflow). TestRetryWithOverflowWrap has the same
+// (breaksAnywhereIfOverflowAt). TestRetryWithOverflowWrap has the same
 // retry where the block itself breaks anywhere.
 //
 // The first case is WPT css-text/overflow-wrap/

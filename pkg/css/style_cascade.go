@@ -189,9 +189,6 @@ type styleCascade struct {
 	// interpolate returns the value an animation gives a custom property, ok
 	// false when none does; nil while no animation is applied.
 	interpolate func(name string) (value string, ok bool)
-	// transitions is the values that running transitions give custom
-	// properties, nil while none is applied.
-	transitions map[string]string
 
 	resolver cascadeResolver
 	// property is the one a value is being resolved of
@@ -253,25 +250,19 @@ func (c *styleCascade) setInterpolations(interpolate func(name string) (string, 
 	c.interpolate, c.applied, c.shorthands = interpolate, nil, nil
 }
 
-// setTransitions is setInterpolations for the values running transitions have
-// now.
-func (c *styleCascade) setTransitions(values map[string]string) {
-	c.transitions, c.applied, c.shorthands = values, nil, nil
-}
-
 // applyCustomProperties leaves in style the computed value of each custom
 // property the element declares or transitions: what its descendants inherit.
 // Which of the attr() and var() in a cycle through an attribute are invalid
 // depends on the order, in Blink that of a hash map.
 func (c *styleCascade) applyCustomProperties(style *Style) {
 	names := make([]string, 0, len(c.declared))
-	for name := range c.transitions {
-		if _, declared := c.declared[name]; !declared {
+	for name := range c.revert.transitions {
+		if _, declared := c.declared[name]; !declared && isCustomProperty(name) {
 			names = append(names, name)
 		}
 	}
 	for name, value := range c.declared {
-		if c.interpolate == nil && c.transitions == nil && isLiteralValue(value) {
+		if c.interpolate == nil && c.revert.transitions == nil && isLiteralValue(value) {
 			// A value on its own computes to itself.
 			style.setExplicitInheritance(name, false)
 			style.Properties[name] = value
@@ -339,7 +330,7 @@ func (c *styleCascade) resolveCustomProperty(name string) customPropertyValue {
 	value, set := c.declared[name]
 	declaration := c.revert.deferred[name].find(value)
 	animated := false
-	if transitioned, ok := c.transitions[name]; ok {
+	if transitioned, ok := c.revert.transitions[name]; ok {
 		value, set, declaration, animated = transitioned, true, nil, true
 	}
 	// A property that is being animated does not transition.

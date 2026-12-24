@@ -123,11 +123,13 @@ func TestLineBreakStateAtLineEnd(t *testing.T) {
 // overflowed, as beside a text-indent wider than its room, does not end: it
 // looks for its first opportunity (HandleOverflow, core/layout/inline/
 // line_breaker.cc:4289-4294 @ a9f50e52, :4358-4363 @ feb46ee8).
+// HandleOverflowIfNeeded answers that it handled an overflow (:619-625 @
+// a9f50e52, :623-629 @ feb46ee8).
 func TestOverflowOfEmptyLine(t *testing.T) {
 	lb := canBreakAfterCase{width: 50, markup: `XX`}.lineBreaker(t, LineBreakerContent, false)
 	lb.state, lb.position = lineBreakContinue, 60
-	if lb.handleOverflowIfNeeded(&LineInfo{}) || lb.state != lineBreakOverflow {
-		t.Errorf("the empty line ends, or is in the state %s, want %s", stateNames[lb.state], stateNames[lineBreakOverflow])
+	if !lb.handleOverflowIfNeeded(&LineInfo{}) || lb.state != lineBreakOverflow {
+		t.Errorf("the empty line does not overflow, or is in the state %s, want %s", stateNames[lb.state], stateNames[lineBreakOverflow])
 	}
 }
 
@@ -209,7 +211,7 @@ func TestHandleTrailingSpaces(t *testing.T) {
 		item := lb.itemsData.Items[lb.currentItemIndex]
 		var line LineInfo
 		if c.before {
-			lb.addWholeText(item, &line, item.StartOffset, c.offset, lb.measureItemText(item, lb.itemsData.TextContent[item.StartOffset:c.offset]))
+			lb.addText(item, &line, item.StartOffset, c.offset, lb.measureItemText(item, lb.itemsData.TextContent[item.StartOffset:c.offset]))
 		}
 		lb.currentTextOffset = c.offset
 		lb.state = lineBreakTrailing
@@ -280,27 +282,29 @@ func checkLinesWithSizes(t *testing.T, mode LineBreakerMode, cases []canBreakAft
 // because a space is before it (:2449-2455 @ a9f50e52, :2484-2490 @ feb46ee8):
 // the space is removed, and the result takes the size of what is left, to
 // min-content too (RemoveTrailingCollapsibleSpace, :2580-2586 @ a9f50e52,
-// :2616-2622 @ feb46ee8). The wants follow from reading these: they have not
-// been measured in Chrome.
+// :2616-2622 @ feb46ee8). An open tag that ends the line and moves to the
+// next one has the line look for a space to remove afresh (Rewind, :4442 @
+// a9f50e52, :4511 @ feb46ee8), and it is removed there too. The sizes of the
+// first line are those of Chrome 159.
 func TestCollapsibleSpaceAfterHangingSpaces(t *testing.T) {
 	for _, c := range []struct {
 		markup                   string
 		wantContent, wantMinimum string
 	}{
 		{"XX <b>\u3000 YY</b>",
-			"\"XX \" <> \"\u3000 \" =50 / \"YY\" </> =20",
+			"\"XX\" <> \"\u3000 \" =40 / \"YY\" </> =20",
 			"\"XX\" <> \"\u3000 \" =20 / \"YY\" </> =20"},
 		{"XX <b>\u3000 </b>" + inlineBlockBox,
-			"\"XX \" <> \"\u3000 \" </> =50 / [] =10",
+			"\"XX\" <> \"\u3000 \" </> =40 / [] =10",
 			"\"XX\" <> \"\u3000 \" </> =20 / [] =10"},
 		{"XX <b>\u3000 </b><i style=\"white-space:nowrap\">YY</i>",
-			"\"XX \" <> \"\u3000 \" </> =50 / <> \"YY\" </> =20",
-			"\"XX\" <> \"\u3000 \" </> =20 / <> \"YY\" </> =20"},
+			"\"XX\" <> \"\u3000\" </> =30 / <> \"YY\" </> =20",
+			"\"XX\" <> \"\u3000\" </> =30 / <> \"YY\" </> =20"},
 		{"XX <b>\u3000 </b>YY",
-			"\"XX \" <> \"\u3000\" </> =40 / \"YY\" =20",
+			"\"XX\" <> \"\u3000\" </> =30 / \"YY\" =20",
 			"\"XX\" <> \"\u3000\" </> =30 / \"YY\" =20"},
 		{"XX <b>\u3000 </b><i>YY</i>",
-			"\"XX \" <> \"\u3000\" </> =40 / <> \"YY\" </> =20",
+			"\"XX\" <> \"\u3000\" </> =30 / <> \"YY\" </> =20",
 			"\"XX\" <> \"\u3000\" </> =30 / <> \"YY\" </> =20"},
 	} {
 		lines := canBreakAfterCase{width: 20, markup: c.markup}
@@ -334,7 +338,8 @@ func TestMinContentLineEndsBeforeOutOfFlowBox(t *testing.T) {
 // TestSpacesAfterOverflow has a line overflow before spaces, or with nowhere
 // to end before U+3000, and checks where it ends. The wants follow from
 // reading Blink (core/layout/inline/line_breaker.cc; the lines are in the
-// cases, at a9f50e52 and at feb46ee8): they have not been measured in Chrome.
+// cases, at a9f50e52 and at feb46ee8); the lines of the cases of text before
+// U+3000 are those of Chrome 159.
 func TestSpacesAfterOverflow(t *testing.T) {
 	const wideBox = `<s style="display:inline-block;width:70px;height:10px"></s>`
 	checkLinesWithSizes(t, LineBreakerContent, []canBreakAfterCase{
@@ -350,16 +355,10 @@ func TestSpacesAfterOverflow(t *testing.T) {
 		{50, "", "XX " + wideBox + " \u3000", "\"XX\" =20 / [] \"\u3000\" =80"},
 		{50, "", wideBox + " \u3000YY", "[] \"\u3000\" =80 / \"YY\" =20"},
 		// Text overflows with no opportunity, and U+3000 follows it in an
-		// item of its own. Only a break at a breakable space leaves a result
-		// of trailing spaces alone (ShapeLine, platform/fonts/shaping/
-		// shaping_line_breaker.cc:433-439 @ a9f50e52, :453-459 @ feb46ee8),
-		// which is what puts the line in its trailing items (HandleText,
-		// :1445-1447 @ a9f50e52, :1481-1483 @ feb46ee8). U+3000 is none: the
-		// line goes on to its first opportunity (:1459-1464 @ a9f50e52,
-		// :1495-1500 @ feb46ee8), and there is none before "!", though
-		// there is one before a letter. word-break: break-all changes none of this.
-		{50, "", "XXXXXXXX<b>\u3000</b>!", "\"XXXXXXXX\" <> \"\u3000\" </> \"!\" =100"},
-		{50, "", "XXXXXXXX<b style=\"word-break:break-all\">\u3000</b>!", "\"XXXXXXXX\" <> \"\u3000\" </> \"!\" =100"},
+		// item of its own. The line ends after it, before "!" as before a
+		// letter. word-break: break-all changes none of this.
+		{50, "", "XXXXXXXX<b>\u3000</b>!", "\"XXXXXXXX\" <> \"\u3000\" </> =90 / \"!\" =10"},
+		{50, "", "XXXXXXXX<b style=\"word-break:break-all\">\u3000</b>!", "\"XXXXXXXX\" <> \"\u3000\" </> =90 / \"!\" =10"},
 		{50, "", "XXXXXXXX<b>\u3000</b>Y", "\"XXXXXXXX\" <> \"\u3000\" </> =90 / \"Y\" =10"},
 		{50, "", "XXXXXXXX<b style=\"word-break:break-all\">\u3000</b>Y", "\"XXXXXXXX\" <> \"\u3000\" </> =90 / \"Y\" =10"},
 		// A preserved space is a breakable space: the line ends after it.
@@ -368,10 +367,9 @@ func TestSpacesAfterOverflow(t *testing.T) {
 		// space follows it. The space is skipped before anything is rewound,
 		// and the line is done (HandleText, :1363-1371 @ a9f50e52,
 		// :1399-1407 @ feb46ee8): the open tag, with nothing after it, starts
-		// the next line. overflow-wrap: anywhere, which breaks "X" from the
-		// U+3000 in Blink, leaves the two lines what they are.
-		{30, "", "X\u3000<b style=\"margin-left:60px\"> Y</b>", "\"X\u3000\" =20 / <> \"Y\" </> =70"},
-		{30, "overflow-wrap:anywhere", "X\u3000<b style=\"margin-left:60px\"> Y</b>", "\"X\u3000\" =20 / <> \"Y\" </> =70"},
+		// the next line. The U+3000 hangs in a result of its own.
+		{30, "", "X\u3000<b style=\"margin-left:60px\"> Y</b>", "\"X\" \"\u3000\" =20 / <> \"Y\" </> =70"},
+		{30, "overflow-wrap:anywhere", "X\u3000<b style=\"margin-left:60px\"> Y</b>", "\"X\" \"\u3000\" =20 / <> \"Y\" </> =70"},
 		// A line that has overflowed takes its first opportunity, here after
 		// a <wbr> or a close tag before a space, and is in its trailing items
 		// from there (BreakLine, :1045-1050 @ a9f50e52, :1060-1065 @
@@ -413,7 +411,10 @@ func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
 		// the text after it starts the next line, and a collapsible space
 		// before that text is skipped.
 		{0, "white-space:nowrap", `<b style="margin-left:60px"><wbr>YY</b>`, `<> ~ =60 / "YY" </> =20`},
-		{0, "", "<b style=\"margin-left:60px\"><wbr> \u00ad</b>", "<> ~ =60 / \"\u00ad\" </> =0"},
+		// A soft hyphen where the line may break has the size of its hyphen,
+		// at the end of the block too (HandleTextForFastMinContent, :1968 @
+		// a9f50e52, :2009 @ feb46ee8; 10px in Chrome 159).
+		{0, "", "<b style=\"margin-left:60px\"><wbr> \u00ad</b>", "<> ~ =60 / \"\u00ad\" </> =10"},
 		// U+3000 after a <wbr> hangs at no size, with the spaces after it,
 		// and the line is done at other text.
 		{0, "", "<wbr>\u3000-", "~ \"\u3000\" =0 / \"-\" =10"},
@@ -438,7 +439,6 @@ func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
 // and have not been measured in Chrome.
 func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 	const column = `<ruby>漢<rt>Y</rt></ruby>`
-	const outOfFlow = `<s style="position:absolute"></s>`
 	checkLinesWithSizes(t, LineBreakerMinContent, []canBreakAfterCase{
 		{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", "<> R </> =20 / \"あ\" =10"},
 		{0, "", column + "字字字", "<> R </> =10 / \"字字字\" =10"},
@@ -468,14 +468,16 @@ func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 		// :1353-1359 @ feb46ee8), so the column is asked about the text after
 		// the box; with no text after the box, the end of the text is an
 		// opportunity (IsBreakable, platform/text/text_break_iterator.h:185-194
-		// @ a9f50e52, :174-183 @ feb46ee8).
+		// @ a9f50e52, :174-183 @ feb46ee8). Without an opportunity after the
+		// column, as between XX and YY, the box goes on its line.
 		{0, "", column + outOfFlow, "<> R </> =10 / A =0"},
 		{0, "", column + outOfFlow + "字", `<> R </> =10 / A "字" =10`},
 		{0, "", "<ruby>XX<rt>Y</rt></ruby>" + outOfFlow + "YY", `<> R </> A "YY" =40`},
 	})
-	// The column holds the answer as its flag. The text has none: a line that
-	// sizes its block is not asked about its end.
-	flagged := canBreakAfterCase{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", `<> R| </> / "あ"`}
+	// The column holds the answer as its flag, and so does the text, at the end
+	// of the block (HandleTextForFastMinContent, :2014 @ a9f50e52, :2055 @
+	// feb46ee8).
+	flagged := canBreakAfterCase{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", `<> R| </> / "あ"|`}
 	if got := flagged.describeLines(t, LineBreakerMinContent, false, flagOfResult); got != flagged.want {
 		t.Errorf("%q:\n got %s\nwant %s", flagged.markup, got, flagged.want)
 	}

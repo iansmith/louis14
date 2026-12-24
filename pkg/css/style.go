@@ -138,13 +138,11 @@ type Style struct {
 	// `inherit` keyword is excluded: it re-inherits and must not count as
 	// "specified on the element". Nil for styles built outside the cascade
 	// (anonymous boxes, pseudo-element styles, hand-assembled test styles) —
-	// nil means "not recorded", and each consumer picks the conservative
-	// fallback for its own semantics: transition inheritance propagation
-	// treats nil as declares-nothing (propagateInheritedTransitionValue),
-	// while ::first-line application falls back to the LOU-179
-	// value-comparison heuristic (firstLineDeclaredProps) because
-	// pseudo-element styles DO declare properties that must keep outranking
-	// ::first-line (e.g. a ::first-letter color, CSS Pseudo-4 §7.3.3).
+	// nil means "not recorded", and ::first-line application then falls back
+	// to the LOU-179 value-comparison heuristic (firstLineDeclaredProps),
+	// because pseudo-element styles DO declare properties that must keep
+	// outranking ::first-line (e.g. a ::first-letter color, CSS Pseudo-4
+	// §7.3.3).
 	//
 	// Consumed by pkg/layout's ::first-line application: Blink re-resolves
 	// each first-line inline with the parent's first-line style as the
@@ -165,15 +163,6 @@ type Style struct {
 	// transitions only, whose before-change style is built from it.
 	baseComputedStyle *Style
 
-	// afterChangeStyle is the style as it was before a style recalc wrote any
-	// transition's value over it, the element's own or one inherited from an
-	// ancestor; nil when it wrote none. It is the style a pseudo-element's
-	// after-change style inherits from (AfterChangeStyle). Mirrors
-	// TransitionUpdateState::after_change_style
-	// (core/animation/css/css_animations.h @
-	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-	afterChangeStyle *Style
-
 	// explicitInheritance is the set of properties whose cascaded value on
 	// this element is the `inherit` keyword: the complement of CascadedProps
 	// among the element's declarations, recorded with it. The per-property
@@ -189,9 +178,8 @@ type Style struct {
 
 	// declaredLengths holds the element's own values that
 	// absolutizeComputedLengths rewrote, by property; an inherited value has
-	// none. No Blink analog: Blink runs the cascade again when a transitioned
-	// or ::first-line font changes what a length computes to
-	// (recomputeLengths, lengthForFont). Shared by
+	// none. No Blink analog: Blink runs the cascade again when a ::first-line
+	// font changes what a length computes to (lengthForFont). Shared by
 	// reference across Clone() and never mutated: a change replaces the map
 	// (keepDeclaredLength).
 	declaredLengths map[string]declaredLength
@@ -261,8 +249,9 @@ type Style struct {
 	fontSelector FontSelector
 
 	// resolver is what the document's cascade resolved this element's style
-	// with, for UpdateTransitions to resolve it again; nil for a style built
-	// outside that cascade.
+	// with, for the transitions of its pseudo-elements
+	// (ApplyPseudoElementTransitions); nil for a style built outside that
+	// cascade.
 	resolver *styleResolver
 
 	// animationTainted holds the custom properties whose computed value an
@@ -446,11 +435,6 @@ func (s *Style) baseComputedStyleOrThis() *Style {
 	}
 	return s
 }
-
-// AfterChangeStyle returns the style as it was before this style recalc
-// wrote transition values over it, or nil when it wrote none and the style
-// is its own after-change style. See the afterChangeStyle field.
-func (s *Style) AfterChangeStyle() *Style { return s.afterChangeStyle }
 
 // HasCurrentOpacityAnimation reports a current or in-effect animation of
 // opacity (ComputedStyle::HasCurrentOpacityAnimation).
@@ -7266,10 +7250,11 @@ const (
 // [ from-font | <number> ]`.
 //
 //   - None=true: property is `none` or unset; no adjustment applied.
-//   - FromFont=true: the value comes from the first font's actual aspect ratio
-//     at runtime (no-op adjustment, but tracked for serialization).
-//   - Otherwise the used font-size becomes
-//     specified_size * (Value / first_font.actual_aspect_ratio(Metric)).
+//   - FromFont=true: the number is the primary font's aspect value, not yet
+//     known. Building the style's font replaces the property with that number
+//     (Style.UpdateFont), so it stays only where no font was measured.
+//   - Otherwise a font is used at
+//     computed_size * (Value / its aspect value for Metric).
 type FontSizeAdjust struct {
 	None     bool
 	FromFont bool
@@ -7277,11 +7262,32 @@ type FontSizeAdjust struct {
 	Value    float64
 }
 
-// IsActive reports whether the adjust value should scale the used font-size.
-// `none` and `from-font` are non-scaling (from-font matches the first font's
-// own aspect, yielding a no-op factor).
+// IsActive reports whether there is a number to size fonts with: not for
+// `none`, nor for a `from-font` that no font has resolved.
 func (a FontSizeAdjust) IsActive() bool {
 	return !a.None && !a.FromFont
+}
+
+// fontSizeAdjustMetricNames are the keywords of the metrics.
+var fontSizeAdjustMetricNames = [...]string{
+	FontSizeAdjustExHeight:  "ex-height",
+	FontSizeAdjustCapHeight: "cap-height",
+	FontSizeAdjustChWidth:   "ch-width",
+	FontSizeAdjustIcWidth:   "ic-width",
+	FontSizeAdjustIcHeight:  "ic-height",
+}
+
+// computedValue serializes an adjust with a number: the number, after the
+// metric's keyword unless that is the default, ex-height
+// (ComputedStyleUtils::ValueForFontSizeAdjust,
+// core/css/properties/computed_style_utils.cc:1067 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :1109 @
+// feb46ee808abee961e9321277b70b55697d3f8ad).
+func (a FontSizeAdjust) computedValue() string {
+	if a.Metric == FontSizeAdjustExHeight {
+		return formatCSSNumber(a.Value)
+	}
+	return fontSizeAdjustMetricNames[a.Metric] + " " + formatCSSNumber(a.Value)
 }
 
 // GetFontSizeAdjust parses the computed `font-size-adjust` value into the
@@ -7298,20 +7304,11 @@ func (s *Style) GetFontSizeAdjust() FontSizeAdjust {
 	}
 	metric := FontSizeAdjustExHeight
 	rest := v
-	for _, name := range []struct {
-		token  string
-		metric FontSizeAdjustMetric
-	}{
-		{"ex-height", FontSizeAdjustExHeight},
-		{"cap-height", FontSizeAdjustCapHeight},
-		{"ch-width", FontSizeAdjustChWidth},
-		{"ic-width", FontSizeAdjustIcWidth},
-		{"ic-height", FontSizeAdjustIcHeight},
-	} {
-		if strings.HasPrefix(rest, name.token) {
-			after := strings.TrimSpace(rest[len(name.token):])
+	for named, token := range fontSizeAdjustMetricNames {
+		if strings.HasPrefix(rest, token) {
+			after := strings.TrimSpace(rest[len(token):])
 			if after != rest {
-				metric = name.metric
+				metric = FontSizeAdjustMetric(named)
 				rest = after
 				break
 			}
@@ -14171,12 +14168,7 @@ type AppliedTextDecoration struct {
 	UnderlinePosition TextUnderlinePosition
 	Inset             TextDecorationInset
 	// SourceStyle points to the Style of the element that contributed this
-	// decoration entry. Used by recomputeTextDecorationInsets (engine.go) to
-	// re-resolve text-decoration-inset after first-frame transitions rewrite
-	// the source's font or inset post-cascade, for ALL copies of this entry —
-	// both on the originating element and on descendant styles that inherited
-	// the vector — and by pkg/render. The pointer is stable; the transition
-	// step rewrites the same object. Shallow-copied when
+	// decoration entry. Used by pkg/render. Shallow-copied when
 	// AppliedTextDecorations vectors are cloned, so every copy points back to
 	// the same source style. A highlight layer's entry, built at paint time
 	// (render.highlightPartDecorations), carries the text fragment's style
@@ -14516,10 +14508,7 @@ func (s *Style) OwnTextDecorationContribution() (AppliedTextDecoration, bool) {
 		IsFirstFragment: true,
 		IsLastFragment:  true,
 		IsClone:         s.GetBoxDecorationBreak() == BoxDecorationBreakClone,
-		// SourceStyle allows recomputeTextDecorationInsets (engine.go) to
-		// re-resolve the inset after first-frame transitions, including in all
-		// descendant styles that inherited a copy of this entry.
-		SourceStyle: s,
+		SourceStyle:     s,
 	}
 	if c, ok := s.GetTextDecorationColor(); ok {
 		td.Color = c

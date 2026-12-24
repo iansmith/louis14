@@ -161,15 +161,11 @@ func TestRootFontUnits_MonospaceRoot(t *testing.T) {
 // TestRootFontUnits_SyntheticRoot: in a fragment DOM the root's metrics reach
 // its siblings, and theirs, through the synthetic doc.Root style.
 func TestRootFontUnits_SyntheticRoot(t *testing.T) {
-	doc := html.NewDocument()
-	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-		Text: `:root { font-family: rootface; font-size: 20px; }
-		p, span { font-family: childface; font-size: 10px; width: 10rex; }`})
-	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-	span := &html.Node{Type: html.ElementNode, TagName: "span", Parent: p}
-	p.Children = []*html.Node{span}
-	doc.Root.Children = []*html.Node{first, p}
+	first, p := newElement("div", nil), newElement("p", nil)
+	span := newElement("span", nil)
+	p.AddChild(span)
+	doc := fragmentDocument(`:root { font-family: rootface; font-size: 20px; }
+		p, span { font-family: childface; font-size: 10px; width: 10rex; }`, first, p)
 
 	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
 	wantLength(t, "root's sibling", styles[p], "width", 90)
@@ -198,26 +194,17 @@ func TestRootFontUnits_TransitionedRootFont(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	styles := transitionedFrom10px(doc, "html")
+	styles := transitionedFrom10px(t, doc, "html")
 	// The transition starts from 10px, where rootface's x-height is 4.5px.
 	wantLength(t, "transitioned root", styleByTag(t, styles, "html"), "width", 45)
 	wantLength(t, "descendant", styleByTag(t, styles, "div"), "width", 45)
 }
 
-// transitionedFrom10px cascades doc and then runs the frame in which the
-// font-size of its root element, a rootTag, starts a change from 10px.
-func transitionedFrom10px(doc *html.Document, rootTag string) map[*html.Node]*Style {
-	styles := ApplyStylesToDocumentWithFontSelector(doc, 800, 600, rootUnitsFontSelector{})
-	prev := make(map[*html.Node]*Style, len(styles))
-	for node, style := range styles {
-		c := style.Clone()
-		if node.TagName == rootTag {
-			c.Properties["font-size"] = "10px"
-		}
-		prev[node] = c
-	}
-	updateTransitionsFrom(doc, styles, prev)
-	return styles
+// transitionedFrom10px runs the frame in which the font-size of doc's root
+// element, a rootTag, starts a change from 10px.
+func transitionedFrom10px(t *testing.T, doc *html.Document, rootTag string) map[*html.Node]*Style {
+	t.Helper()
+	return changeStyleAttribute(t, doc, elementsByTag(doc, rootTag)[0], "font-size: 10px", "", rootUnitsFontSelector{})
 }
 
 // TestRootFontUnits_TransitionedSyntheticRoot: the same where the root element
@@ -232,12 +219,9 @@ func TestRootFontUnits_TransitionedSyntheticRoot(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fragment := html.NewDocument()
-	fragment.Stylesheets = append(fragment.Stylesheets, html.StylesheetSource{
-		Text: `:root {` + rootDecls + `} p {` + childDecls + `}`})
-	div := &html.Node{Type: html.ElementNode, TagName: "div"}
-	fragment.Root.AddChild(div)
-	div.AddChild(&html.Node{Type: html.ElementNode, TagName: "p"})
+	div := newElement("div", nil)
+	div.AddChild(newElement("p", nil))
+	fragment := fragmentDocument(`:root {`+rootDecls+`} p {`+childDecls+`}`, div)
 
 	for _, tc := range []struct {
 		doc         *html.Document
@@ -246,7 +230,7 @@ func TestRootFontUnits_TransitionedSyntheticRoot(t *testing.T) {
 		{svg, "svg", "rect"},
 		{fragment, "div", "p"},
 	} {
-		styles := transitionedFrom10px(tc.doc, tc.root)
+		styles := transitionedFrom10px(t, tc.doc, tc.root)
 		for _, tag := range []string{tc.root, tc.child} {
 			s := styleByTag(t, styles, tag)
 			wantLength(t, "transitioned "+tag, s, "width", 45)

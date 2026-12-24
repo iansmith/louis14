@@ -82,15 +82,15 @@ func TestCustomPropertyTransitionReachesUsers(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newTransitionFixture(t, "<style>"+lengthTransition+tc.css+"</style>"+body)
-			source := nodeWithID(f.doc.Root, "s")
-			f.recalcBefore(source, source.ComputedStyle.(*Style))
+			source := f.doc.Root.ElementByID("s")
+			f.recalcBefore(source)
 			source.Attributes["class"] = "on"
 			styles := f.recalc()
-			before := f.recalcBefore(source, styles[source])
+			before := f.recalcBefore(source)
 			for _, w := range tc.want {
 				style := before
 				if w.id != inserted {
-					style = styles[nodeWithID(f.doc.Root, w.id)]
+					style = styles[f.doc.Root.ElementByID(w.id)]
 				}
 				if got := computedValue(style, w.property); got != w.value {
 					t.Errorf("#%s %s = %q, want %q", w.id, w.property, got, w.value)

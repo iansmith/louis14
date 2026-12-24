@@ -112,16 +112,8 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 		fontConfig = text.DefaultFontConfig()
 	}
 	imageFetcher := images.FetcherForDocument(le.imageFetcher, doc)
-	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, imageFetcher, text.NewCSSFontSelector(fontConfig))
-	// CSS Transitions: each element's transitions are updated from the
-	// style its previous recalc stored on it, and the running transitions'
-	// values are written over the new styles (css.UpdateTransitions). The
-	// update re-builds the font of every style it rewrites; the
-	// text-decoration insets the cascade already recorded are then
-	// re-resolved against the transitioned values.
-	if css.UpdateTransitions(doc, computedStyles) {
-		recomputeTextDecorationInsets(computedStyles)
-	}
+	// This is the document's style recalc: it runs its CSS transitions.
+	computedStyles := computeDocumentStyles(doc, le.viewport.width, le.viewport.height, imageFetcher, text.NewCSSFontSelector(fontConfig), css.ApplyStylesAndTransitionsToDocument)
 
 	// Phase 2: Build layout context.
 	ctx := &LayoutContext{
@@ -155,7 +147,6 @@ func (le *LayoutEngine) Layout(doc *html.Document) []*Box {
 		viewportWidth:  le.viewport.width,
 		viewportHeight: le.viewport.height,
 		fontConfig:     fontConfig,
-		document:       doc,
 	}
 	layoutRoot := treeBuilder.BuildLayoutTree(rootElement)
 
@@ -476,7 +467,7 @@ func isSelfReferentialURL(uri string, ancestorURLs []string) bool {
 func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Document, vpWidth, vpHeight float64) *NestedDocumentResult {
 	// The document's images are requested from its own origin.
 	imageFetcher := images.FetcherForDocument(ctx.ImageFetcher, doc)
-	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, imageFetcher, text.NewCSSFontSelector(ctx.FontConfig))
+	computedStyles := computeDocumentStyles(doc, vpWidth, vpHeight, imageFetcher, text.NewCSSFontSelector(ctx.FontConfig), css.ApplyStylesToDocumentWithFontSelector)
 
 	rootElement := findRootElement(doc.Root)
 	if rootElement == nil {
@@ -551,11 +542,15 @@ func layoutNestedDocument(ctx *LayoutContext, owner *html.Node, doc *html.Docume
 // d4ecdfed88f962439247c2ad36b8fe47805b1520). The host callback runs after
 // logical-property resolution so it sees the final width/height, as
 // Blink's AdjustHostStyle does.
-func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetcher images.ImageFetcher, fontSelector css.FontSelector) map[*html.Node]*css.Style {
+//
+// applyStyles is the cascade: css.ApplyStylesAndTransitionsToDocument for a
+// document that runs CSS transitions, else
+// css.ApplyStylesToDocumentWithFontSelector.
+func computeDocumentStyles(doc *html.Document, vpWidth, vpHeight float64, fetcher images.ImageFetcher, fontSelector css.FontSelector, applyStyles func(doc *html.Document, vpWidth, vpHeight float64, fs css.FontSelector) map[*html.Node]*css.Style) map[*html.Node]*css.Style {
 	doc.ProcessScheduledShadowTreeCreationsNow()
 	doc.UpdateUseShadowTreesIfNeeded()
 	resetImageLayoutDispositions(doc, doc.Root, vpWidth, vpHeight, fetcher)
-	styles := css.ApplyStylesToDocumentWithFontSelector(doc, vpWidth, vpHeight, fontSelector)
+	styles := applyStyles(doc, vpWidth, vpHeight, fontSelector)
 	css.AdjustImageFallbackHostStylesInTree(doc.Root, styles)
 	return styles
 }
@@ -1083,41 +1078,4 @@ func bidiMirror(r rune) rune {
 		return '\u27E8' // ⟨
 	}
 	return r
-}
-
-// recomputeTextDecorationInsets re-resolves the text-decoration-inset of every
-// AppliedTextDecoration after css.UpdateTransitions has rewritten
-// properties post-cascade: the cascade recorded each inset
-// (ResolveAppliedTextDecorations) from the after-change font and inset, and a
-// transitioned font-size or text-decoration-inset changes it. Iterates the
-// styles map directly rather than walking the DOM. No Blink analog: Blink
-// applies interpolations inside the cascade, before the decoration is built.
-//
-// Each AppliedTextDecoration entry carries a SourceStyle pointer (set in
-// OwnTextDecorationContribution) so we can re-resolve even on
-// descendant styles that only hold an inherited copy of the vector — without
-// needing to walk the DOM tree or track originating nodes separately.
-func recomputeTextDecorationInsets(styles map[*html.Node]*css.Style) {
-	// Cache resolved insets by SourceStyle pointer: many descendant styles may
-	// share the same originating SourceStyle (e.g. an ancestor <a> element), so
-	// computing GetTextDecorationInset() once per unique source avoids O(depth)
-	// redundant string parses.
-	seen := make(map[*css.Style]css.TextDecorationInset)
-	for _, style := range styles {
-		if style == nil || len(style.AppliedTextDecorations) == 0 {
-			continue
-		}
-		for i := range style.AppliedTextDecorations {
-			src := style.AppliedTextDecorations[i].SourceStyle
-			if src == nil {
-				continue
-			}
-			inset, ok := seen[src]
-			if !ok {
-				inset = src.GetTextDecorationInset()
-				seen[src] = inset
-			}
-			style.AppliedTextDecorations[i].Inset = inset
-		}
-	}
 }

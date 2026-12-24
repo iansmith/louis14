@@ -171,12 +171,8 @@ func TestRem_ZeroRootIsPresentZero(t *testing.T) {
 // against :root's font-size through the synthetic doc.Root style. No Blink
 // analog: Blink always has a documentElement.
 func TestRem_SyntheticRoot(t *testing.T) {
-	doc := html.NewDocument()
-	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-		Text: ":root { font-size: 10px; } p { width: 3rem; }"})
-	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-	doc.Root.Children = append(doc.Root.Children, first, p)
+	first, p := newElement("div", nil), newElement("p", nil)
+	doc := fragmentDocument(":root { font-size: 10px; } p { width: 3rem; }", first, p)
 
 	if got := lengthOf(t, ApplyStylesToDocument(doc, 800, 600)[p], "width"); got != 30 {
 		t.Errorf("p width 3rem under a 10px :root = %v, want 30", got)
@@ -283,12 +279,8 @@ func TestMediaQueryRem_IgnoresRootFontSize(t *testing.T) {
 // 5992657f556bcd9d207a4aca187488462f027cab).
 func TestRem_SyntheticRootOwnFontSizeUsesInitialRem(t *testing.T) {
 	for _, decl := range []string{"2rem", "2em", "200%"} {
-		doc := html.NewDocument()
-		doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-			Text: ":root { font-size: " + decl + "; } p { width: 1rem; }"})
-		first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-		p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-		doc.Root.Children = append(doc.Root.Children, first, p)
+		first, p := newElement("div", nil), newElement("p", nil)
+		doc := fragmentDocument(":root { font-size: "+decl+"; } p { width: 1rem; }", first, p)
 
 		styles := ApplyStylesToDocument(doc, 800, 600)
 		if got := styles[first].GetFontSize(); got != 32 {
@@ -405,12 +397,8 @@ func TestPseudoElement_ComputedLengths(t *testing.T) {
 // TextIndent::ApplyValue's (core/css/properties/longhands/longhands_custom.cc
 // :10267-10292 @ 5992657f556bcd9d207a4aca187488462f027cab).
 func TestComputedLengths_SyntheticRootInheritsComputed(t *testing.T) {
-	doc := html.NewDocument()
-	doc.Stylesheets = append(doc.Stylesheets, html.StylesheetSource{
-		Text: ":root { font-size: 20px; text-indent: 2em; } p { font-size: 10px; }"})
-	first := &html.Node{Type: html.ElementNode, TagName: "div", Parent: doc.Root}
-	p := &html.Node{Type: html.ElementNode, TagName: "p", Parent: doc.Root}
-	doc.Root.Children = append(doc.Root.Children, first, p)
+	first, p := newElement("div", nil), newElement("p", nil)
+	doc := fragmentDocument(":root { font-size: 20px; text-indent: 2em; } p { font-size: 10px; }", first, p)
 
 	if got, pct := ApplyStylesToDocument(doc, 800, 600)[p].GetTextIndent(); got != 40 || pct {
 		t.Errorf("sibling text-indent from :root 2em at 20px = %v (pct=%v), want 40px", got, pct)

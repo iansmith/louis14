@@ -752,8 +752,8 @@ type revertLayerResolver struct {
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :2470 @
 	// feb46ee808abee961e9321277b70b55697d3f8ad).
 	node *html.Node
-	// transitions is the values the element's running transitions of custom
-	// properties have now, nil for none.
+	// transitions is the values the element's running transitions have now, by
+	// property, nil for none.
 	transitions map[string]string
 	// substituted holds, for each property that is not a custom one and that
 	// a declaration with a value to substitute won, that declaration as it
@@ -976,12 +976,12 @@ func (r *revertLayerResolver) substitute() {
 // recordVarDeclarations notes each declared value of resolvesAfterCascade,
 // which substitute or a later pass may replace, for
 // resolveAnimatedSubstitutions to put back. Nothing is noted for a style that
-// no animation or transition can give a value, nor for the animation and
-// transition properties, which are not applied again (the kNotAnimation
-// filter of StyleResolver::ApplyAnimatedStyle, core/css/resolver/
+// no animation can give a value, nor for the animation and transition
+// properties, which are not applied again (the kNotAnimation filter of
+// StyleResolver::ApplyAnimatedStyle, core/css/resolver/
 // style_resolver.cc:2634 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func (r *revertLayerResolver) recordVarDeclarations() {
-	if _, animates := r.style.Properties["animation-name"]; !animates && r.transitions == nil {
+	if _, animates := r.style.Properties["animation-name"]; !animates {
 		return
 	}
 	r.substituted = make(map[string]substitutedVar)
@@ -1000,14 +1000,14 @@ func (r *revertLayerResolver) recordVarDeclarations() {
 }
 
 // applyInterpolations gives the style the values anims have at localTimes
-// and those of the running transitions of custom properties, and reports
-// whether there are any (the part of StyleResolver::ApplyAnimatedStyle that
-// adds the interpolations and applies the cascade again,
+// and those of the running transitions, and reports whether there are any
+// (the part of StyleResolver::ApplyAnimatedStyle that adds the
+// interpolations and applies the cascade again,
 // core/css/resolver/style_resolver.cc:2611-2636 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). parent is
 // resolveSubstitutedKeywords's. fontParent is the style an animated
 // font-size computes against, StyleResolverState's ParentStyle: nil, the
-// initial style, for the root element (fontParentStyle), whatever parent is
+// initial style, for the root element (inheritanceParent), whatever parent is
 // (StyleResolver::ApplyBaseStyleNoCache,
 // core/css/resolver/style_resolver.cc:2017-2023 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :1785-1791 @
@@ -1016,28 +1016,28 @@ func (r *revertLayerResolver) applyInterpolations(anims []ResolvedAnimation, imp
 	if len(anims) == 0 && r.transitions == nil {
 		return false
 	}
-	r.cascade.setTransitions(r.transitions)
 	applyCSSAnimations(r.style, r.cascade, anims, importantProps, localTimes, fontParent)
 	r.resolveAnimatedSubstitutions(parent)
+	r.style.applyTransitionValues(r.transitions)
 	return true
 }
 
 // resolveAnimatedSubstitutions runs once the animations are applied. Blink
-// has the interpolations of custom properties, those of the animations and
-// those of the transitions, in the cascade before it substitutes, the
-// pending-substitution values still on their longhands
-// (StyleCascade::ApplyInterpolationMap and ResolvePendingSubstitution,
-// core/css/resolver/style_cascade.cc:859-892 and :1444 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892-925 and :1487 @
-// feb46ee808abee961e9321277b70b55697d3f8ad), and louis14 applies both after
-// the cascade. So when an animation or a transition gives a custom property
-// a value, each declaration that won with a value to substitute is put back,
-// and the substitution runs again with the new values (setInterpolations,
-// setTransitions). parent is resolveSubstitutedKeywords's.
+// has the animations' interpolations of custom properties in the cascade
+// before it substitutes, the pending-substitution values still on their
+// longhands (StyleCascade::ApplyInterpolationMap and
+// ResolvePendingSubstitution, core/css/resolver/style_cascade.cc:859-892 and
+// :1444 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :892-925 and :1487 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and louis14 applies them after
+// the cascade. So when an animation gives a custom property a value, each
+// declaration that won with a value to substitute is put back, and the
+// substitution runs again with the new values (setInterpolations). The
+// transitions' values are in the cascade from the start (resolveCustomProperty).
+// parent is resolveSubstitutedKeywords's.
 func (r *revertLayerResolver) resolveAnimatedSubstitutions(parent *Style) {
 	s := r.style
 	animated := s.activeInterpolationsForAnimations
-	if r.transitions != nil || namesCustomProperty(animated) {
+	if namesCustomProperty(animated) {
 		substitutesRadius := slices.ContainsFunc(borderRadiusLonghands, func(corner string) bool {
 			_, substituted := r.substituted[corner]
 			return substituted
@@ -1075,12 +1075,6 @@ func namesCustomProperty(properties map[string]bool) bool {
 		}
 	}
 	return false
-}
-
-// forgetSubstitution leaves property out of resolveAnimatedSubstitutions:
-// a declaration above the author's has set it since.
-func (r *revertLayerResolver) forgetSubstitution(property string) {
-	delete(r.substituted, property)
 }
 
 func newRevertLayerResolver(node *html.Node, style *Style, origin allShorthandRevertSnapshot) *revertLayerResolver {
@@ -1191,12 +1185,15 @@ func cascadeOrderLess(a, b *Rule) bool {
 // the document cascade has.
 func ComputeStyle(node *html.Node, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, ctx *ParserContext) *Style {
 	resolver := &styleResolver{stylesheets: stylesheets, viewport: frameViewport(viewportWidth, viewportHeight), ctx: ctx}
-	return resolver.computeStyle(node, nil, nil, nil, nil)
+	declarations := resolver.collectDeclarations(node, nil)
+	declarations.apply(nil, nil)
+	declarations.applyInterpolations(declarations.resolveAnimations(), nil, nil)
+	return declarations.takeStyle()
 }
 
 // styleResolver is what one cascade of a document resolves each element's
-// style with. The styles keep it (Style.resolver), so that a transition can
-// have one resolved again. Mirrors StyleResolver
+// style with. The styles keep it (Style.resolver), for their pseudo-elements'
+// transitions (ApplyPseudoElementTransitions). Mirrors StyleResolver
 // (core/css/resolver/style_resolver.h @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which the document owns.
 type styleResolver struct {
@@ -1210,6 +1207,42 @@ type styleResolver struct {
 	// timeline is the document's; nil for a probe, which is not the
 	// element's style recalc.
 	timeline *html.DocumentTimeline
+	// runsTransitions is whether this is a style recalc of a document that
+	// runs CSS transitions (ApplyStylesAndTransitionsToDocument).
+	runsTransitions bool
+	// baseDir is the document's (Style.BaseDir).
+	baseDir string
+	// styles is the styles resolved so far, complete with the values of the
+	// animations and transitions: Node::GetComputedStyle during a style
+	// recalc. nil for a probe.
+	styles map[*html.Node]*Style
+	// afterChangeStyles keeps, by root, what ensureAncestorStyles returned,
+	// so that the elements below an animating ancestor do not each resolve
+	// the ancestors between again. nil keeps nothing. No Blink analog:
+	// performance only (CSSAnimations::EnsureAfterChangeStyle,
+	// core/animation/css/css_animations.cc:3187-3233 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, resolves them each time).
+	afterChangeStyles map[*html.Node]map[*html.Node]*Style
+	stats             styleResolverStats
+}
+
+// styleResolverStats counts what a styleResolver did. Mirrors
+// StyleResolverStats (core/css/resolver/style_resolver_stats.h:42-63 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), of which it has the first two
+// counters.
+type styleResolverStats struct {
+	// elementsStyled is the elements resolveStyle resolved, each as often as
+	// it was (IncrementResolvedStyleCounters, style_resolver.cc:1340-1351 @
+	// the same).
+	elementsStyled int
+	// stylesAnimated is how many of them had their declarations applied a
+	// second time, for the values of their transitions (style_resolver.cc:
+	// 1405-1407 @ the same).
+	stylesAnimated int
+	// ancestorsEnsured is how often an ancestor's style was resolved for the
+	// after-change style of an element below it (ensureAncestorStyles). No
+	// Blink analog: Blink does not count them.
+	ancestorsEnsured int
 }
 
 // styleViewport is the two viewport sizes style resolution reads. Blink
@@ -1239,21 +1272,31 @@ func frameViewport(width, height float64) styleViewport {
 	return styleViewport{width: width, height: height, unitsWidth: width, unitsHeight: height}
 }
 
-// computeStyle is ComputeStyle with the document's timeline and the
-// parent element's computed style (nil for the root or a probe), whose custom
-// properties pending substitutions resolve against. A non-nil timeline makes
-// this a style recalc of node: its running CSS animations are
-// updated (calculateAnimationUpdate) and sampled at their timeline local
-// times. A nil timeline samples every animation at local time 0 and leaves the
-// records alone, for probes that are not the element's style recalc.
+// collectedDeclarations is an element's cascade with every declaration in
+// place and none computed: what StyleCascade holds between
+// CollectDeclarationsIfNeeded and the rest of Apply
+// (core/css/resolver/style_cascade.cc:297-298 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, :294-295 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). What follows computes the
+// values in place, in layers.style: apply, then applyInterpolations, then
+// takeStyle, each once. A copy made before apply can go through them again.
+type collectedDeclarations struct {
+	resolver  *styleResolver
+	layers    *revertLayerResolver
+	collector elementRuleCollector
+	// importantProps are the properties an !important declaration won, which
+	// no animation overrides.
+	importantProps map[string]bool
+}
+
+// collectDeclarations matches the rules of node and cascades their
+// declarations and those of its style attribute over the user agent's style,
+// and the user agent's !important ones over them.
 //
-// frame is node's styleScopeFrame during the document's cascade pass (the
-// style keeps it as scopeFrame), nil for a probe. styles holds the
-// ancestors' computed styles, against which @container rules are matched;
-// nil for a probe, which then matches none. transitions is
-// revertLayerResolver's.
-func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styleScopeFrame, styles map[*html.Node]*Style, transitions map[string]string) *Style {
-	stylesheets, viewport, timeline := r.stylesheets, r.viewport, r.timeline
+// frame is node's styleScopeFrame during the document's cascade pass, nil for
+// a probe. @container rules are matched against r.styles; a probe, which has
+// none, matches none.
+func (r *styleResolver) collectDeclarations(node *html.Node, frame *styleScopeFrame) collectedDeclarations {
 	finalStyle := NewStyle()
 
 	// Phase 17: Apply user agent (default browser) styles first
@@ -1278,10 +1321,10 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	collector := elementRuleCollector{
 		element:        node,
 		frame:          frame,
-		styles:         styles,
-		viewportWidth:  viewport.width,
-		viewportHeight: viewport.height,
-		documentSheets: stylesheets,
+		styles:         r.styles,
+		viewportWidth:  r.viewport.width,
+		viewportHeight: r.viewport.height,
+		documentSheets: r.stylesheets,
 	}
 	matchAuthorRules(&collector)
 	allRules := collector.result
@@ -1303,7 +1346,6 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// privacy. Mirrors Blink's StyleResolverState IsVisitedDependentProperty
 	// gating at SHA 4883d11fef4a8713e32cd582ecef6dc5457c8c3f.
 	layers := newRevertLayerResolver(node, finalStyle, revertSnap)
-	layers.transitions = transitions
 	applyRules := func(rules []Rule, important bool, rank int8) {
 		layers.applyRules(rules, important, importantProps, nil, func(rule *Rule, property string) {
 			finalStyle.setCascadePosition(property, rank)
@@ -1385,8 +1427,68 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	}
 	applyRules(importantRules[inner:], true, cascadeRankInlineImportant)
 
+	// User-agent !important declarations also outrank the animation origin,
+	// so they join the author !important properties applyCSSAnimations
+	// skips.
+	for _, p := range applyUserAgentImportantStyles(node, finalStyle) {
+		importantProps[p] = true
+	}
+
+	return collectedDeclarations{
+		resolver:       r,
+		layers:         layers,
+		collector:      collector,
+		importantProps: importantProps,
+	}
+}
+
+// mayTransition reports whether node, whose declarations these are, can have
+// a transition to start, to end or in effect: it has a running one, or it had
+// a style before this recalc and declares what makes a transition list
+// (transitionLonghands) (StyleResolver's HasAnimationsOrTransitions, core/css/resolver/
+// style_resolver.cc:260-265 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (d *collectedDeclarations) mayTransition() bool {
+	node := d.layers.node
+	if node.ElementAnimations != nil && len(node.ElementAnimations.Transitions) > 0 {
+		return true
+	}
+	if node.ComputedStyle == nil {
+		return false
+	}
+	_, declaresShorthand := d.layers.style.Properties["transition"]
+	_, declaresProperty := d.layers.style.Properties["transition-property"]
+	return declaresShorthand || declaresProperty
+}
+
+// copy returns the declarations for a second application, as
+// StyleResolver::ApplyAnimatedStyle applies the cascade that the base style
+// was applied from (core/css/resolver/style_resolver.cc:2623-2636 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It must be made before the
+// first one, which computes the values in place. What only the collection
+// writes is shared.
+func (d *collectedDeclarations) copy() collectedDeclarations {
+	declared, layers := d.layers.style, *d.layers
+	layers.style = declared.Clone()
+	layers.style.cascadePositions = maps.Clone(declared.cascadePositions)
+	layers.style.cascadeSeq = declared.cascadeSeq
+	return collectedDeclarations{
+		resolver:       d.resolver,
+		layers:         &layers,
+		collector:      d.collector,
+		importantProps: maps.Clone(d.importantProps),
+	}
+}
+
+// apply computes the collected declarations. parent is the parent element's
+// computed style (nil for the root or a probe), whose custom properties
+// pending substitutions resolve against. transitions is
+// revertLayerResolver's.
+func (d *collectedDeclarations) apply(parent *Style, transitions map[string]string) {
+	layers, finalStyle := d.layers, d.layers.style
+
 	// Every declaration is cascaded: compute the custom properties, and
 	// substitute them before the CSS-wide keywords they may yield.
+	layers.transitions = transitions
 	layers.resolveSubstitutedKeywords(parent)
 
 	// CSS Cascade 4 §6.1.2 / §6.1.3 / Cascade 5 §6.1.3: resolve the CSS-wide
@@ -1404,45 +1506,41 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// the exception of properties in nonDefaultInitialValues: every
 	// inherited property, and those whose getter default differs from spec.
 	resolveCSSWideKeywords(finalStyle, layers)
-	collector.takeCounterStyleNameScopes(finalStyle)
+	d.collector.takeCounterStyleNameScopes(finalStyle)
 	computeLegacyKeywords(finalStyle, parent)
-
-	// User-agent !important declarations also outrank the animation origin,
-	// so they join the author !important properties applyCSSAnimations
-	// skips.
-	for _, p := range applyUserAgentImportantStyles(node, finalStyle) {
-		importantProps[p] = true
-		layers.forgetSubstitution(p)
-	}
 
 	// Store viewport dimensions for viewport unit resolution (vw, vh, vmin,
 	// vmax). Must precede ApplyAnimations: keyframe interpolation resolves
 	// viewport-relative length endpoints against this style (Blink's
 	// StyleResolverState::CssToLengthConversionData carries the viewport
 	// size throughout style resolution, animation sampling included).
-	finalStyle.ViewportWidth = viewport.unitsWidth
-	finalStyle.ViewportHeight = viewport.unitsHeight
+	finalStyle.ViewportWidth = d.resolver.viewport.unitsWidth
+	finalStyle.ViewportHeight = d.resolver.viewport.unitsHeight
 
-	// CSS Animations §4: apply in-effect @keyframes values. The animation
-	// cascade origin sits below author and user-agent !important (CSS
-	// Cascade §6.3), so applyCSSAnimations skips any property in
-	// importantProps. animation-name
-	// and the other animation-* longhands have already been resolved (via rule
-	// declarations / inline style) into finalStyle by this point. With a
-	// timeline, calculateAnimationUpdate supplies each animation's local
-	// time; without one every animation samples at 0, as ApplyAnimations does.
-	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
-	var localTimes []float64
-	baseDisplayNone := finalStyle.GetDisplay() == DisplayNone
-	if timeline != nil {
-		anims, localTimes = calculateAnimationUpdate(node, anims, timeline, baseDisplayNone)
+	d.collector.takeAnimationNameScope(finalStyle)
+}
+
+// resolveAnimations returns the CSS animations that the applied declarations
+// name: animation-name and the other animation-* longhands have their values.
+func (d *collectedDeclarations) resolveAnimations() []ResolvedAnimation {
+	return resolveAnimations(d.layers.cascade, d.collector.findKeyframesMaps(d.layers.style.animationNameTreeScope))
+}
+
+// applyInterpolations applies the values of anims at localTimes, nil for 0,
+// and of the transitions apply was given. The animation cascade origin sits
+// below author and user-agent !important (CSS Cascade §6.3), so
+// applyCSSAnimations skips any property in importantProps. parent is the style
+// that the element inherits from, its font too.
+func (d *collectedDeclarations) applyInterpolations(anims []ResolvedAnimation, localTimes []float64, parent *Style) {
+	if d.layers.applyInterpolations(anims, d.importantProps, localTimes, parent, parent) {
+		d.collector.takeCounterStyleNameScopes(d.layers.style)
 	}
-	if layers.applyInterpolations(anims, importantProps, localTimes, parent, fontParentStyle(node, styles)) {
-		collector.takeCounterStyleNameScopes(finalStyle)
-	}
-	if timeline != nil {
-		recordDisplayedStyle(node, baseDisplayNone, finalStyle.GetDisplay() == DisplayNone)
-	}
+}
+
+// takeStyle returns the style with the declarations applied, before anything
+// is inherited.
+func (d *collectedDeclarations) takeStyle() *Style {
+	node, finalStyle := d.layers.node, d.layers.style
 
 	resolveAttrReferences(node, finalStyle)
 	// sibling-index() / sibling-count() resolve for this element, also
@@ -1452,12 +1550,12 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	// CSS Fonts 4 §11.4: collect all @font-feature-values rules from every
 	// active stylesheet so font-variant-alternates' named values can resolve
 	// at paint time. Shared by reference; never mutated post-cascade.
-	finalStyle.FontFeatureValues = collectFontFeatureValues(stylesheets)
+	finalStyle.FontFeatureValues = collectFontFeatureValues(d.resolver.stylesheets)
 
 	// Snapshot the element's own cascaded longhands (Style.CascadedProps).
 	// At this point Properties holds ONLY values the element's own cascade
 	// set — inheritance runs later (resolveInheritValues /
-	// ApplyInheritedProperties in applyStylesToNode) — so the key set IS the
+	// ApplyInheritedProperties in finishStyle) — so the key set IS the
 	// declared set. Literal `inherit` values re-inherit and are excluded.
 	recordCascadedProps(finalStyle)
 
@@ -1801,8 +1899,28 @@ func ApplyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight flo
 // The slots of doc's shadow trees are filled first
 // (Document.RecalcSlotAssignments): the pass goes over the flat tree.
 func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector) map[*html.Node]*Style {
+	return applyStylesToDocument(doc, viewportWidth, viewportHeight, fs, false)
+}
+
+// ApplyStylesAndTransitionsToDocument is ApplyStylesToDocumentWithFontSelector
+// for a document that runs CSS transitions: each element's transitions are
+// updated from the style its previous recalc stored on it
+// (html.Node.ComputedStyle), their values are in the styles, and each
+// displayed element's new style is stored for the next recalc.
+func ApplyStylesAndTransitionsToDocument(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector) map[*html.Node]*Style {
+	return applyStylesToDocument(doc, viewportWidth, viewportHeight, fs, true)
+}
+
+func applyStylesToDocument(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector, runsTransitions bool) map[*html.Node]*Style {
+	resolver := newDocumentStyleResolver(doc, viewportWidth, viewportHeight, fs, runsTransitions)
+	resolver.applyStylesToNode(doc.Root, nil)
+	return resolver.styles
+}
+
+// newDocumentStyleResolver assigns the slots of doc's shadow trees and returns
+// the resolver for one style recalc of doc.
+func newDocumentStyleResolver(doc *html.Document, viewportWidth, viewportHeight float64, fs FontSelector, runsTransitions bool) *styleResolver {
 	doc.RecalcSlotAssignments()
-	styles := make(map[*html.Node]*Style)
 
 	// The active sheets: every sheet whose media attribute matches the
 	// frame's size, root scrollbars included, whatever viewport the units
@@ -1836,19 +1954,18 @@ func ApplyStylesToDocumentWithFontSelector(doc *html.Document, viewportWidth, vi
 	viewport := frameViewport(viewportWidth, viewportHeight)
 	viewport.unitsWidth, viewport.unitsHeight = effectiveViewportForUnits(doc, stylesheets, viewportWidth, viewportHeight, ctx)
 
-	// Recursively apply styles to all nodes
-	resolver := &styleResolver{stylesheets: stylesheets, viewport: viewport, ctx: ctx, fontSelector: fs, timeline: doc.Timeline()}
-	resolver.applyStylesToNode(doc.Root, styles, nil)
+	return &styleResolver{
+		stylesheets:     stylesheets,
+		viewport:        viewport,
+		ctx:             ctx,
+		fontSelector:    fs,
+		timeline:        doc.Timeline(),
+		runsTransitions: runsTransitions,
+		baseDir:         doc.BaseDir,
+		styles:          make(map[*html.Node]*Style),
 
-	// Propagate the owning document's BaseDir onto every Style — see
-	// the Style.BaseDir doc for the parse-time URL resolution it feeds.
-	if doc.BaseDir != "" {
-		for _, style := range styles {
-			style.BaseDir = doc.BaseDir
-		}
+		afterChangeStyles: make(map[*html.Node]map[*html.Node]*Style),
 	}
-
-	return styles
 }
 
 // effectiveViewportForUnits returns the viewport (width, height) to use for
@@ -2198,8 +2315,8 @@ func ComputeHighlightPseudoElementStyle(node *html.Node, pseudoElement string, s
 }
 
 // computePseudoElementStyle is ComputePseudoElementStyle, with
-// ComputeHighlightPseudoElementStyle's highlightParent and
-// revertLayerResolver's transitions, both nil for none.
+// revertLayerResolver's transitions and ComputeHighlightPseudoElementStyle's
+// highlightParent, both nil for none.
 func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheets []*Stylesheet, viewportWidth, viewportHeight float64, transitions map[string]string, highlightParent *Style, parentStyles ...*Style) *Style {
 	finalStyle := NewStyle()
 	// Match within the originating element's frame (Style.scopeFrame).
@@ -3284,30 +3401,25 @@ func isKnownHTMLElement(tag string) bool {
 // parent_element_ (core/css/resolver/element_resolve_context.cc:58-108 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which is
 // LayoutTreeBuilderTraversal::ParentElement; the document node counts here
-// for the style a fragment's root rules give it (applyStylesToNode).
+// for the style a fragment's root rules give it (syntheticRootStyle).
 func styleParent(node *html.Node) *html.Node {
 	return html.LayoutTreeBuilderTraversalParent(node)
 }
 
-// fontParentStyle returns the style node's font-size (and lh in its
-// line-height) computes against: nil — the initial style — for the document
-// element, else the parent's style. In a fragment parse (no <html>) the
-// document element is the document node's first element child, which the
-// cascade re-runs under the synthetic doc.Root style that already carries its
-// own computed font; resolving against that would apply :root's em / % / rem
-// twice. Blink resolves documentElement's font against the initial style and
-// leaves its root_element_style_ null
+// inheritanceParent returns the node whose style node inherits from and
+// computes its font-size (and lh in its line-height) against, nil, for the
+// initial style, for the root element. In a fragment parse (no <html>) it can
+// be the document node, whose style stands for the root element's
+// (syntheticRootStyle) to every element but that one, to which it would apply
+// the em / % / rem of :root twice. Blink resolves documentElement against the
+// initial style and leaves its root_element_style_ null
 // (core/css/resolver/element_resolve_context.cc:109-113 @
 // 5992657f556bcd9d207a4aca187488462f027cab).
-func fontParentStyle(node *html.Node, styles map[*html.Node]*Style) *Style {
-	parent := styleParent(node)
-	if parent == nil {
-		return nil
-	}
+func inheritanceParent(node *html.Node) *html.Node {
 	if isRootElement(node) {
 		return nil
 	}
-	return styles[parent]
+	return styleParent(node)
 }
 
 // isRootElement reports whether n is the document's root element, the
@@ -3356,10 +3468,10 @@ func ApplyInheritedProperties(node *html.Node, style *Style, styles map[*html.No
 
 	inheritFontFamily(style, parentStyle)
 
-	// font-size computes against fontParentStyle (CSS Fonts 4 §2.5) — the
+	// font-size computes against inheritanceParent's style (CSS Fonts 4 §2.5) — the
 	// initial style for the root — so this runs before the nil-parent
 	// early return below.
-	convertFontSize(style, fontParentStyle(node, styles))
+	convertFontSize(style, styles[inheritanceParent(node)])
 
 	// No parent style → nothing more to inherit. The root <html> case (parent is
 	// the non-element document) reaches here after resolving its own font-relative
@@ -3484,11 +3596,11 @@ func (s *Style) InheritAppliedTextDecorationsFrom(parent *Style) {
 	}
 }
 
-// Cascade ranks of the author-level origins, in increasing priority (CSS
-// Cascade 5 §6.4: author normal < style attribute normal < animations <
-// author important < style attribute important; CascadePriority with
-// is_inline_style, and CascadeOrigin's kAuthor < kAnimation < kAuthor
-// important, cascade_origin.h:15-27 @
+// Cascade ranks of the author-level origins and transitions, in increasing
+// priority (CSS Cascade 5 §6.4: author normal < style attribute normal <
+// animations < author important < style attribute important < transitions;
+// CascadePriority with is_inline_style, and CascadeOrigin's kAuthor <
+// kAnimation < kAuthor important < kTransition, cascade_origin.h:15-27 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). 0 is below them all (the UA
 // and presentational attributes).
 const (
@@ -3497,6 +3609,7 @@ const (
 	cascadeRankAnimation
 	cascadeRankAuthorImportant
 	cascadeRankInlineImportant
+	cascadeRankTransition
 )
 
 // cascadePosition orders two declarations of the cascade: by rank, then by
@@ -3779,8 +3892,8 @@ var computedLengthProperties = []struct {
 // stay as declared: a percentage resolves at use time (text-indent against the
 // containing block, text-underline-offset against the element's own 1em). The
 // computed white-space and text-wrap are written beside their longhands here
-// too. Each value rewritten is kept beside its computed one, for a transition
-// of the font to compute again (recomputeLengths). Idempotent.
+// too. Each value rewritten is kept beside its computed one, for a style with
+// another font to compute again (lengthForFont). Idempotent.
 func absolutizeComputedLengths(style *Style) {
 	// First, so that a <number> math function is not taken for a length.
 	computeLonghandValues(style)
@@ -3888,17 +4001,114 @@ func isPxLiteral(val string) bool {
 }
 
 // resolveStyle computes the style of the element node from the computed styles
-// of its ancestors in styles, complete with what it inherits, its font and its
-// computed lengths. frame is node's own, and transitions is
-// revertLayerResolver's. Mirrors StyleResolver::ResolveStyle
-// (core/css/resolver/style_resolver.cc:1367 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Style, frame *styleScopeFrame, transitions map[string]string) *Style {
+// of its ancestors, complete with what it inherits, its font, its computed
+// lengths and the values of its animations and transitions. frame is node's
+// own. This is node's style recalc: its running animations and transitions
+// are updated. Mirrors StyleResolver::ResolveStyle
+// (core/css/resolver/style_resolver.cc:1367-1494 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *styleResolver) resolveStyle(node *html.Node, frame *styleScopeFrame) *Style {
+	r.stats.elementsStyled++
+	parentStyle := r.styles[inheritanceParent(node)]
+	declarations := r.collectDeclarations(node, frame)
+	mayTransition := r.runsTransitions && declarations.mayTransition()
+	var again collectedDeclarations
+	if mayTransition {
+		again = declarations.copy()
+	}
+
+	declarations.apply(parentStyle, nil)
+	baseDisplayNone := r.displayComputesToNone(node, declarations.layers.style)
+	anims, localTimes := calculateAnimationUpdate(node, declarations.resolveAnimations(), r.timeline, baseDisplayNone)
+	declarations.applyInterpolations(anims, localTimes, parentStyle)
+	style := r.finishStyle(&declarations, r.styles)
+	recordDisplayedStyle(node, baseDisplayNone, style.GetDisplay() == DisplayNone)
+	if !r.runsTransitions {
+		return style
+	}
+	if !node.HasDisplayedStyle {
+		clearUndisplayedStyle(node)
+		return style
+	}
+
+	base := style
+	if node.TagName == "img" && node.LayoutDisposition == html.LayoutDispositionFallbackContent {
+		// The caller adjusts this style once every style is resolved
+		// (AdjustImageFallbackHostStylesInTree), and what the next recalc
+		// compares with must be adjusted like the one it compares. Blink
+		// adjusts in the element's style resolution (Element::AdjustStyle,
+		// core/dom/element.cc:4970 @
+		// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+		adjusted := *style
+		adjusted.Properties = maps.Clone(style.Properties)
+		base = &adjusted
+		AdjustHostStyle(node, base)
+	}
+	if mayTransition {
+		if transitions := r.updateTransitions(node, base, anims, localTimes); transitions != nil {
+			r.stats.stylesAnimated++
+			again.apply(parentStyle, transitions)
+			again.applyInterpolations(anims, localTimes, parentStyle)
+			style = r.finishStyle(&again, r.styles)
+		}
+	}
+	if style != base {
+		style.keepBaseComputedStyle(base)
+	}
+	node.ComputedStyle = style
+	return style
+}
+
+// displayComputesToNone reports whether node's style, not yet finished, has
+// display: none once it is: display can inherit it, and contents computes to
+// none on some elements (AdjustComputedStyle, which needs only the display for
+// that, and no layout parent). Blink ends the animations of an element whose
+// base style has display: none (core/dom/element.cc:5542-5544), and reads it
+// from the finished base style (StyleResolver::ApplyBaseStyleNoCache,
+// core/css/resolver/style_resolver.cc:1835-1854 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *styleResolver) displayComputesToNone(node *html.Node, style *Style) bool {
+	if value, _ := style.Get("display"); isInheritKeyword(value) {
+		if style = r.styles[styleParent(node)]; style == nil {
+			return false
+		}
+	}
+	display := style.GetDisplay()
+	if display == DisplayContents {
+		adjusted := NewStyle()
+		setDisplay(adjusted, display)
+		AdjustComputedStyle(node, adjusted, nil)
+		display = adjusted.GetDisplay()
+	}
+	return display == DisplayNone
+}
+
+// resolveBaseStyle computes the style of the element node without its
+// transitions and with the values of anims, its CSS animations, at localTimes
+// (nil for none), inheriting from parentStyles, and leaves node as it is.
+// @container rules and node's scope read the finished styles. It is for a node
+// whose style this recalc has resolved. Mirrors
+// StyleResolver::ResolveBaseStyle (core/css/resolver/style_resolver.cc:
+// 1496-1511 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which
+// CSSAnimations::EnsureAfterChangeStyle calls.
+func (r *styleResolver) resolveBaseStyle(node *html.Node, frame *styleScopeFrame, anims []ResolvedAnimation, localTimes []float64, parentStyles map[*html.Node]*Style) *Style {
+	parentStyle := parentStyles[inheritanceParent(node)]
+	declarations := r.collectDeclarations(node, frame)
+	declarations.apply(parentStyle, nil)
+	declarations.applyInterpolations(anims, localTimes, parentStyle)
+	return r.finishStyle(&declarations, parentStyles)
+}
+
+// finishStyle returns the style with the declarations applied, complete with
+// what it inherits from styles, the ancestors' computed ones, its font and
+// its computed lengths.
+func (r *styleResolver) finishStyle(declarations *collectedDeclarations, styles map[*html.Node]*Style) *Style {
+	node, style := declarations.layers.node, declarations.takeStyle()
 	parent := styleParent(node)
-	parentStyle := styles[parent]
-	style := r.computeStyle(node, parentStyle, frame, styles, transitions)
 	style.fontSelector = r.fontSelector
 	style.resolver = r
-	style.scopeFrame = frame
+	style.scopeFrame = declarations.collector.frame
+	style.BaseDir = r.baseDir
 	resolveInheritValues(node, style, styles)
 	ApplyInheritedProperties(node, style, styles)
 	resolveComputedTimeDeclarations(node, style, styles)
@@ -3916,7 +4126,7 @@ func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Sty
 	// and only a number is kept as a multiplier. Blink applies line-height while
 	// CSSToLengthConversionData's LineHeightSize still holds the parent's, so lh
 	// here resolves against the parent's line-height.
-	applyFontAndLineHeight(style, fontParentStyle(node, styles))
+	applyFontAndLineHeight(style, styles[inheritanceParent(node)])
 	// The font is final here (@container rules included), so compute the
 	// computedLengthProperties' lengths against it.
 	absolutizeComputedLengths(style)
@@ -3935,7 +4145,7 @@ func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Sty
 	// final text-decoration-line/style/color/thickness values. Mirrors
 	// Blink's StyleBuilder append-to-inherited-vector at SHA
 	// 4883d11fef4a8713e32cd582ecef6dc5457c8c3f (applied_text_decoration.h:18-50).
-	style.ResolveAppliedTextDecorations(parentStyle, node)
+	style.ResolveAppliedTextDecorations(styles[parent], node)
 	return style
 }
 
@@ -3944,78 +4154,10 @@ func (r *styleResolver) resolveStyle(node *html.Node, styles map[*html.Node]*Sty
 // frame is the parent element's styleScopeFrame (nil at the root); node's
 // own frame chains to it (Blink creates a StyleScopeFrame per element in
 // style recalc).
-func (r *styleResolver) applyStylesToNode(node *html.Node, styles map[*html.Node]*Style, frame *styleScopeFrame) {
+func (r *styleResolver) applyStylesToNode(node *html.Node, frame *styleScopeFrame) {
 	if node.Type == html.ElementNode && node.TagName != "document" {
 		frame = newStyleScopeFrame(node, frame)
-		styles[node] = r.resolveStyle(node, styles, frame, nil)
-	}
-
-	// When the HTML parser doesn't create implicit <html>/<body> elements (common for
-	// fragment-style HTML and WPT test files), elements appear as direct children of
-	// doc.Root. In this case, CSS inheritance from :root rules cannot propagate because
-	// doc.Root has no style entry. Fix: synthesize a root style from the :root-matching
-	// element (the first element child of doc.Root) and store it as styles[doc.Root].
-	// This allows ApplyInheritedProperties to correctly propagate font-size, font-family,
-	// etc. to all children of doc.Root, so em units resolve against the correct font-size.
-	//
-	// Only the fragment case: when the parser DID create a real <html> element it is
-	// the :root and inheritance propagates from it normally — synthesizing a doc.Root
-	// style there is unnecessary and would wrongly add a styles[document] entry for the
-	// non-element document root (regression guard: TestApplyStylesToDocument).
-	//
-	// Blink stores a ComputedStyle on Element only — a non-element Document never gets
-	// one (Node::GetComputedStyle guards IsElementNode, node.cc:3771; the document's
-	// sole style is the viewport style on the LayoutView object, document.cc:3233, not
-	// the Document node), and style recalc roots at documentElement/<html>. This
-	// synthetic doc.Root style is a louis14-only accommodation for the no-<html>
-	// fragment parse, which has no Blink analog (Blink always synthesizes <html>;
-	// fragments target a DocumentFragment). Verified @ Chromium main
-	// 9ef004e13d28eed9671f6275685da42b8b08a610.
-	if node.TagName == "document" && styles[node] == nil {
-		firstElem := firstElementChild(node)
-		if firstElem != nil && firstElem.TagName != "html" {
-			syntheticRootStyle := NewStyle()
-			syntheticRootStyle.ViewportWidth = r.viewport.unitsWidth
-			syntheticRootStyle.ViewportHeight = r.viewport.unitsHeight
-			// First element child matches :root — compute its style to capture
-			// :root rules, then extract inheritable properties for doc.Root.
-			probe := *r
-			probe.timeline = nil
-			rootChildStyle := probe.computeStyle(firstElem, nil, nil, nil, nil)
-			rootChildStyle.fontSelector = r.fontSelector
-			// Copy computed, not declared, values: resolve font-size against the
-			// initial 16px (doc.Root has no style yet) and line-height to a
-			// length against :root's own font, as for the :root element itself,
-			// so doc.Root's children inherit lengths rather than re-resolving
-			// em / % / ex / ch / ic / cap.
-			ApplyInheritedProperties(firstElem, rootChildStyle, styles)
-			applyFontAndLineHeight(rootChildStyle, nil)
-			absolutizeComputedLengths(rootChildStyle)
-			for prop := range inheritableProperties {
-				// CSS Writing Modes §7.1: writing-mode's initial value is horizontal-tb.
-				// Don't propagate from :root to synthetic doc root — otherwise every
-				// descendant inherits it and the parentIsVertical guard blocks transforms.
-				if prop == "writing-mode" {
-					continue
-				}
-				if val, ok := rootChildStyle.Get(prop); ok {
-					syntheticRootStyle.Set(prop, val)
-				}
-			}
-			// Also propagate CSS custom properties (--*) which inherit by default
-			inheritCustomProperties(syntheticRootStyle, rootChildStyle)
-			// rem resolves against :root's computed font-size below doc.Root,
-			// and rex / rch / ric / rcap against its font.
-			syntheticRootStyle.remFontSize = rootChildStyle.remFontSize
-			syntheticRootStyle.rootFont = rootChildStyle.rootFont
-			if len(syntheticRootStyle.Properties) > 0 {
-				// The synthetic root is a style like any other: build its font
-				// so its own metrics (and lh size) are set too.
-				syntheticRootStyle.UpdateFont(r.fontSelector)
-				syntheticRootStyle.UpdateLineHeight()
-				styles[node] = syntheticRootStyle
-			}
-		}
+		r.styles[node] = r.resolveStyle(node, frame)
 	}
 
 	// Always traverse the flat tree children (parent is already computed, so
@@ -4025,8 +4167,71 @@ func (r *styleResolver) applyStylesToNode(node *html.Node, styles map[*html.Node
 	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, goes on to the shadow root of
 	// a host and the assigned nodes of a slot).
 	for _, child := range html.FlatTreeTraversalChildrenOf(node) {
-		r.applyStylesToNode(child, styles, frame)
+		r.applyStylesToNode(child, frame)
+		if child.TagName != "html" && isRootElement(child) {
+			if style := r.syntheticRootStyle(r.styles[child]); style != nil {
+				r.styles[node] = style
+			}
+		}
 	}
+}
+
+// syntheticRootStyle returns the style of the document node in a fragment
+// parse, from that of the root element; nil when it would hold nothing.
+//
+// When the HTML parser doesn't create implicit <html>/<body> elements (common
+// for fragment-style HTML and WPT test files), elements appear as direct
+// children of doc.Root. The first of them matches :root, and what the :root
+// rules give it (font-size, font-family, etc.) has to reach the others, its
+// siblings, as it would reach the children of an <html>. So doc.Root gets a
+// style with the inheritable properties of the first one's, and the siblings
+// inherit from it (ApplyInheritedProperties). The first one's style is
+// finished by then, animations and transitions included: its siblings
+// inherit the values those have reached.
+//
+// Only the fragment case: when the parser DID create a real <html> element it is
+// the :root and inheritance propagates from it normally — synthesizing a doc.Root
+// style there is unnecessary and would wrongly add a styles[document] entry for the
+// non-element document root (regression guard: TestApplyStylesToDocument).
+//
+// Blink stores a ComputedStyle on Element only — a non-element Document never gets
+// one (Node::GetComputedStyle guards IsElementNode, node.cc:3771; the document's
+// sole style is the viewport style on the LayoutView object, document.cc:3233, not
+// the Document node), and style recalc roots at documentElement/<html>. This
+// synthetic doc.Root style is a louis14-only accommodation for the no-<html>
+// fragment parse, which has no Blink analog (Blink always synthesizes <html>;
+// fragments target a DocumentFragment). Verified @ Chromium main
+// 9ef004e13d28eed9671f6275685da42b8b08a610.
+func (r *styleResolver) syntheticRootStyle(rootElementStyle *Style) *Style {
+	style := NewStyle()
+	for prop := range inheritableProperties {
+		// CSS Writing Modes §7.1: writing-mode's initial value is horizontal-tb.
+		// Don't propagate from :root to synthetic doc root — otherwise every
+		// descendant inherits it and the parentIsVertical guard blocks transforms.
+		if prop == "writing-mode" {
+			continue
+		}
+		if val, ok := rootElementStyle.Get(prop); ok {
+			style.Set(prop, val)
+		}
+	}
+	// Also propagate CSS custom properties (--*) which inherit by default
+	inheritCustomProperties(style, rootElementStyle)
+	if len(style.Properties) == 0 {
+		return nil
+	}
+	style.ViewportWidth = r.viewport.unitsWidth
+	style.ViewportHeight = r.viewport.unitsHeight
+	style.BaseDir = r.baseDir
+	// rem resolves against :root's computed font-size below doc.Root,
+	// and rex / rch / ric / rcap against its font.
+	style.remFontSize = rootElementStyle.remFontSize
+	style.rootFont = rootElementStyle.rootFont
+	// The synthetic root is a style like any other: build its font
+	// so its own metrics (and lh size) are set too.
+	style.UpdateFont(r.fontSelector)
+	style.UpdateLineHeight()
+	return style
 }
 
 // applyDeclarationPass applies the declarations of one importance from a
@@ -4906,8 +5111,6 @@ func fontSizeFromHTMLSize(size string) string {
 // :95/117/139/169 @ 5992657f556bcd9d207a4aca187488462f027cab; unmeasured
 // metrics take the unit fallbacks). It leaves alone the values that compute
 // to themselves: `normal`, a bare number (or a unitless calc()) and plain px.
-// Idempotent, so it can re-run after a late line-height write (var()
-// shorthand re-expansion, first-frame transitions).
 func absolutizeLineHeight(s *Style, parent *Style) {
 	val, ok := s.Get("line-height")
 	if !ok {
