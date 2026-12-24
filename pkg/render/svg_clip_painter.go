@@ -25,20 +25,21 @@ import (
 //     clip nor a mask (core/paint/paint_property_tree_builder.cc:2918,
 //     2963-2964 @ feb46ee808abee961e9321277b70b55697d3f8ad; :2637, 2681-2682
 //     @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+//   - Nor does one to a <clipPath> in a reference cycle, which resolves to
+//     none, whatever its content (SVGResource::ResourceContainer,
+//     core/svg/svg_resource.cc:180-207 @
+//     feb46ee808abee961e9321277b70b55697d3f8ad; :138-156 @
+//     a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 //   - A <clipPath> with no content clips everything away: that clip is
 //     installed on dc here.
-//   - A <clipPath> in a reference cycle clips nothing.
 func resolveClipPathClipper(dc textshape.DrawContext, registry *svg.SVGResourceRegistry, clipPathReferenceID string) *svg.SVGResourceClipper {
 	clipper, _ := registry.LookupClipper(clipPathReferenceID)
-	if clipper == nil {
+	if clipper == nil || clipper.CycleState() == svg.SVGCycleHasCycle {
 		return nil
 	}
 	if !clipper.HasContent() {
 		dc.DrawRectangle(0, 0, 0, 0)
 		dc.Clip()
-		return nil
-	}
-	if clipper.CycleState() == svg.SVGCycleHasCycle {
 		return nil
 	}
 	return clipper
