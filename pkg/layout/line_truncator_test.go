@@ -189,6 +189,7 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 		name      string
 		direction string
 		value     string // the text-overflow <string>, as CSS
+		style     string // more declarations of the block
 		want      []run  // the ellipsis boxes, left to right
 	}{
 		{name: "ltr: Hebrew and a number", direction: "ltr", value: "שלום 1234",
@@ -224,11 +225,15 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 		// SuppressLineBreaks: a sequence of forced breaks is one space.
 		{name: "ltr: line breaks become a space", direction: "ltr", value: `a\A\A b`,
 			want: []run{{"a b", 0}}},
+		// SetupEllipsis shapes the ellipsis with no ShapeResultSpacing.
+		{name: "ltr: the ellipsis has no letter or word spacing", direction: "ltr", value: "A ום",
+			style: "letter-spacing:10px;word-spacing:10px",
+			want:  []run{{"A ", 0}, {"ום", 1}}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			src := fmt.Sprintf(`<!doctype html><style>body{margin:0}#t{font:20px/1 monospace;width:%gpx;white-space:pre;overflow:hidden;direction:%s;text-overflow:"%s"}</style><div id=t>%s</div>`,
-				width, tc.direction, tc.value, strings.Repeat("p", 60))
+			src := fmt.Sprintf(`<!doctype html><style>body{margin:0}#t{font:20px/1 monospace;width:%gpx;white-space:pre;overflow:hidden;direction:%s;text-overflow:"%s";%s}</style><div id=t>%s</div>`,
+				width, tc.direction, tc.value, tc.style, strings.Repeat("p", 60))
 			div := findBoxByID(layoutRootTestHTML(t, src), "t")
 			if div == nil {
 				t.Fatal("no box for #t")
@@ -243,6 +248,10 @@ func TestLineTruncator_EllipsisBidiRuns(t *testing.T) {
 				logical := b.Text
 				if DirectionFromLevel(b.BidiLevel) == DirectionRTL {
 					logical = ReverseAndMirrorRunes(logical)
+				}
+				// Paint spaces a box's text as its style says.
+				if ls, ws := b.Style.GetLetterSpacing(), b.Style.GetWordSpacing(); ls != 0 || ws != 0 {
+					t.Errorf("ellipsis box %q is painted with letter-spacing %g and word-spacing %g", b.Text, ls, ws)
 				}
 				ellipsis = append(ellipsis, b)
 				got = append(got, run{logical, b.BidiLevel})
