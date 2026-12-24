@@ -356,3 +356,55 @@ func TestTransitionInCascade_PseudoElement(t *testing.T) {
 		})
 	}
 }
+
+// An animation of the element's own is in both styles that a transition is
+// decided from, also when an ancestor's transition has the after-change style
+// resolved separately: a length in units of the font it animates starts
+// nothing. In Blink it is in neither (CSSAnimations::CalculateBeforeChangeStyle
+// and EnsureAfterChangeStyle, core/animation/css/css_animations.cc:3057-3145 and
+// :3187-3233 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestTransitionInCascade_OwnAnimationBelowTransition(t *testing.T) {
+	f := newChildDocument(t, `
+#t { color: rgb(0, 0, 0); transition: color 1s linear; }
+#t.on { color: rgb(200, 0, 0); }
+#c { font-size: 10px; letter-spacing: 1em; transition: all 1s linear; animation: k 1s linear paused; }
+@keyframes k { from, to { font-size: 20px; } }`)
+	c := f.doc.Root.ElementByID("c")
+	f.restyle("on")
+	for range 3 {
+		f.nextFrame(100 * time.Millisecond)
+		wantLength(t, "below the transition", styleByID(t, f.recalc(), "c"), "letter-spacing", 20)
+		if running(c, "letter-spacing") != nil {
+			t.Error("letter-spacing has a transition")
+		}
+	}
+}
+
+// display: contents computes to none on an element that draws itself or is
+// replaced. That is its base display (Element::RecalcOwnStyle reads it from the
+// adjusted base style, core/dom/element.cc:5542-5544 and :5614-5626 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so it ends the element's
+// transitions and CSS animations as display: none does, inherited from a
+// parent with display: contents or not.
+func TestTransitionInCascade_ContentsComputesToNone(t *testing.T) {
+	for _, body := range []string{
+		`<div style="display: contents"><input id="t"></div>`,
+		`<svg><g style="display: contents"><rect id="t"/></g></svg>`,
+		`<div style="display: contents"><math id="t"></math></div>`,
+	} {
+		for _, display := range []string{"none", "contents", "inherit"} {
+			f := newSheetFixture(t, `
+#t { opacity: 1; transition: opacity 1s linear; animation: k 1s linear; }
+#t.on { opacity: 0; }
+#t.off { opacity: 0; display: `+display+`; }
+@keyframes k { from { width: 1px; } to { width: 2px; } }`, body)
+			f.restyle("on")
+			f.wantRunning("opacity")
+			f.nextFrame(100 * time.Millisecond)
+			f.restyle("off")
+			if animations := f.target.ElementAnimations; animations != nil {
+				t.Errorf("%s, display: %s: %d transitions and %d animations run", body, display, len(animations.Transitions), len(animations.CSSAnimations))
+			}
+		}
+	}
+}
