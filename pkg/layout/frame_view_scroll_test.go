@@ -16,19 +16,18 @@ const frameViewScrollChild = `<!DOCTYPE html>
 <div id="fixed" style="position: fixed; left: 0; top: 0; width: 5px; height: 5px"></div>
 <div style="width: 1000px; height: 1000px"></div>`
 
-// layoutFrameViewScrollPage lays out a page whose 50px-square iframe at
-// (20, 30) embeds frameViewScrollChild, asking the frame's view for the
-// scroll offset requested (a first pass loads the frame's document).
-func layoutFrameViewScrollPage(t *testing.T, requested html.ScrollOffset) (owner *html.Node, boxes map[*html.Node]*Box) {
+// loadFramePage lays out page, whose #frame iframe embeds child, once, which
+// loads the frame's document. pass lays the page out again and returns its
+// boxes.
+func loadFramePage(t *testing.T, page, child string) (owner *html.Node, pass func() map[*html.Node]*Box) {
 	t.Helper()
-	doc, err := html.Parse(`<!DOCTYPE html><body style="margin: 0">
-<iframe id="frame" src="child.html" style="position: absolute; left: 20px; top: 30px; border: 0; width: 50px; height: 50px"></iframe>`)
+	doc, err := html.Parse(page)
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	pass := func() map[*html.Node]*Box {
+	pass = func() map[*html.Node]*Box {
 		le := NewLayoutEngine(800, 600)
-		le.SetDocumentFetcher(func(string) (string, string, error) { return frameViewScrollChild, "", nil })
+		le.SetDocumentFetcher(func(string) (string, string, error) { return child, "", nil })
 		le.Layout(doc)
 		return le.NodeBoxes()
 	}
@@ -36,6 +35,16 @@ func layoutFrameViewScrollPage(t *testing.T, requested html.ScrollOffset) (owner
 	if owner = elementByID(doc.Root, "frame"); owner == nil || owner.NestedDocument == nil {
 		t.Fatal("the first layout pass did not load the frame's document")
 	}
+	return owner, pass
+}
+
+// layoutFrameViewScrollPage lays out a page whose 50px-square iframe at
+// (20, 30) embeds frameViewScrollChild, asking the frame's view for the
+// scroll offset requested.
+func layoutFrameViewScrollPage(t *testing.T, requested html.ScrollOffset) (owner *html.Node, boxes map[*html.Node]*Box) {
+	t.Helper()
+	owner, pass := loadFramePage(t, `<!DOCTYPE html><body style="margin: 0">
+<iframe id="frame" src="child.html" style="position: absolute; left: 20px; top: 30px; border: 0; width: 50px; height: 50px"></iframe>`, frameViewScrollChild)
 	owner.NestedDocument.Root.ScrollOffset = requested
 	return owner, pass()
 }
