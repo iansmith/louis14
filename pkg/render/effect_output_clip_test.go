@@ -798,6 +798,40 @@ func TestEmptyBlockDoesNotWidenInlineListItem(t *testing.T) {
 	}
 }
 
+// TestEmptyBlockCountsInInlineListItemLines — the empty block paints nothing,
+// but its width counts in LayoutInline::PhysicalLinesBoundingBox
+// (core/layout/layout_inline.cc:718-733 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :658-673 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). That rect sizes a userSpaceOnUse
+// filter region and the rounded corners of a backdrop filter, and bounds the
+// backdrop filter where the item's content paints.
+func TestEmptyBlockCountsInInlineListItemLines(t *testing.T) {
+	t.Run("filter region", func(t *testing.T) {
+		checkBlueOnTop(t, `<svg width="0" height="0" style="position:absolute"><filter id="f" filterUnits="userSpaceOnUse" x="0" y="0" width="100%" height="100%"><feFlood flood-color="blue"/></filter></svg>`+
+			box80("background:red", spanWith(inlineListItem+"filter:url(#f)")("padding:80px 1px", "<div></div>")))
+	})
+	t.Run("backdrop filter under positioned content", func(t *testing.T) {
+		checkBlueOnTop(t, box80("position:relative;background:yellow", spanWith(inlineListItem+"backdrop-filter:invert(1)")("padding:80px 1px",
+			`<div></div><div style="position:absolute;top:79px;left:79px;width:1px;height:1px;background:red"></div>`)))
+	})
+	t.Run("rounded backdrop filter", func(t *testing.T) {
+		// The corners are 40px wide, so (38, 70) is near the middle of the
+		// 80px wide ellipse. On the 40px of padding alone they would be 20px.
+		item := spanWith(inlineListItem+"backdrop-filter:invert(1);border-radius:50%")("padding:80px 0 80px 40px", "<div></div>")
+		img := render.RenderPage(t, firstLinesPage(".999", box80("height:160px;background:yellow", item)), 200, 200)
+		checkSamples(t, img, []colorSample{{38, 70, gutterTestBlue, "the backdrop in the ellipse, inverted"}})
+	})
+}
+
+// TestInlineMaskCoversBlockBetweenEmptyFragments — Blink paints an inline's mask
+// for its box fragment around a block in it too. Layout does not make that one
+// here, so the box that the empty fragments before and after the block span is
+// what the mask is painted over.
+func TestInlineMaskCoversBlockBetweenEmptyFragments(t *testing.T) {
+	masked := spanWith("mask-image:linear-gradient(black,black)")("", `<div style="height:70px;background:blue"></div><br>`)
+	checkBlueOnTop(t, box80("background:red;font:10px/10px Ahem", `<div style="display:inline-block;width:60px"></div>`+masked))
+}
+
 // TestReplacedInlineListItemIsTransformed — a replaced element or form control
 // is a box whatever its display, so a transform applies to it.
 func TestReplacedInlineListItemIsTransformed(t *testing.T) {
