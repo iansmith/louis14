@@ -71,6 +71,8 @@ func TestFontRegistry_EmptyFamilyName(t *testing.T) {
 		return configWithRegistry(fr).FontPathForFamily(family, fontselection.NormalRequest, false, false)
 	}
 	serif := primary(NewFontRegistry(), "serif")
+	// Not the standard font, unlike serif.
+	mono := primary(NewFontRegistry(), "monospace")
 
 	for _, tc := range []struct {
 		registry     *FontRegistry
@@ -79,6 +81,7 @@ func TestFontRegistry_EmptyFamilyName(t *testing.T) {
 		{declared, `''`, ahem},
 		{declared, `"", serif`, ahem},
 		{NewFontRegistry(), `'', serif`, serif},
+		{NewFontRegistry(), `'', monospace`, mono},
 	} {
 		if got := primary(tc.registry, tc.family); got != tc.want {
 			t.Errorf("%s: primary font = %q, want %q", tc.family, got, tc.want)

@@ -6584,6 +6584,7 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 	block := ruleStr[start+1 : end]
 
 	ff := &FontFaceRule{Weight: "normal", Style: "normal"}
+	family := "" // the font-family descriptor as written
 
 	// The block is an ordinary declaration list (Blink's ConsumeFontFaceRule
 	// runs ConsumeBlockContents, core/css/parser/css_parser_impl.cc:1548 @
@@ -6603,8 +6604,11 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 
 		switch prop {
 		case "font-family":
-			// A quoted family is its string's value (ConsumeFamilyName).
-			ff.Family = CSSStringValue(val)
+			// A descriptor without a value is invalid and declares
+			// nothing.
+			if val != "" {
+				family = val
+			}
 		case "src":
 			// Parse url(...) format(...). The url() inner has already
 			// been resolved by ctx.RewriteURLs at the top of
@@ -6646,9 +6650,15 @@ func parseFontFaceRule(ruleStr string) *FontFaceRule {
 		}
 	}
 
-	if ff.Family == "" || len(ff.Src) == 0 {
+	// A rule needs both descriptors (FontFace::Create,
+	// core/css/font_face.cc:195-211 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b
+	// and @ feb46ee808abee961e9321277b70b55697d3f8ad).
+	if family == "" || len(ff.Src) == 0 {
 		return nil
 	}
+	// A quoted family is its string's value (ConsumeFamilyName), the empty
+	// string included.
+	ff.Family = CSSStringValue(family)
 	return ff
 }
 

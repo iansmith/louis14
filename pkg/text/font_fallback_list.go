@@ -133,6 +133,12 @@ func (l *FontFallbackList) FontDataAt(realizedFontIndex int) *fontData {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), so the list never ends without
 // it.
 //
+// An empty family name has faces like any other but no system font
+// (:156-171 @ feb46ee808abee961e9321277b70b55697d3f8ad, :158-173 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). It must not reach
+// familyNameFromSettings, for which "" is css.InitialFontFamily, the
+// standard font.
+//
 // no Blink analog: when a family named by @font-face was passed over, the
 // last entry is not synthesized bold or italic if font-synthesis forbids it
 // (CSS Fonts 4 §6.6): louis14 has no synthetic bold, and a synthetic italic
@@ -151,6 +157,9 @@ func (l *FontFallbackList) getFontData() *fontData {
 			if l.fc.Registry.IsDeclared(fam) {
 				l.declaredFamily = true
 			}
+		}
+		if fam == "" {
+			continue // no system font for an empty name
 		}
 		if path := l.fc.resolveBuiltinFamily(l.fc.familyNameFromSettings(fam), bold, italic); path != "" {
 			return simpleFontDataOf(path)
