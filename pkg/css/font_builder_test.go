@@ -7,15 +7,25 @@ import (
 	"louis14/pkg/html"
 )
 
-// wantFontSizes cascades src and compares the computed font-size of each
-// element named in want, by id.
+// mono is the declaration that makes an element's family the generic
+// monospace.
+const mono = `font-family: monospace; `
+
+// wantFontSize checks the computed font-size of style, which what names.
+func wantFontSize(t *testing.T, what string, style *Style, px float64) {
+	t.Helper()
+	if got := style.GetFontSize(); math.Abs(got-px) > 1e-4 {
+		t.Errorf("%s: font-size = %gpx, want %gpx", what, got, px)
+	}
+}
+
+// wantFontSizes checks the computed font-size of each element of src that
+// want names by id.
 func wantFontSizes(t *testing.T, src string, want map[string]float64) {
 	t.Helper()
 	styles := cascadeHTML(t, src, nil)
 	for id, px := range want {
-		if got := styleByID(t, styles, id).GetFontSize(); math.Abs(got-px) > 1e-4 {
-			t.Errorf("#%s: font-size = %gpx, want %gpx", id, got, px)
-		}
+		wantFontSize(t, "#"+id, styleByID(t, styles, id), px)
 	}
 }
 
@@ -96,10 +106,10 @@ func TestDefaultPreIs13px(t *testing.T) {
 // core/css/resolver/style_builder_converter.cc:926-972 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :924-970 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; FontDescription::LargerSize and
-// SmallerSize, platform/fonts/font_description.cc:185-191 @ feb46ee8,
-// :193-199 @ a9f50e52).
+// SmallerSize, platform/fonts/font_description.cc:185-191 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :193-199 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
 func TestFontSizeScalesWhenTheGenericFamilyChanges(t *testing.T) {
-	const mono = `font-family: monospace; `
 	wantFontSizes(t, `<!DOCTYPE html><body>
 		<div id="em" style="`+mono+`font-size: 1.5em">a
 			<span id="em-inherits">b</span>
@@ -139,7 +149,6 @@ func TestFontSizeScalesWhenTheGenericFamilyChanges(t *testing.T) {
 // (StyleBuilderConverterBase::ConvertFontSize's is_absolute, as above;
 // FontBuilder::CheckForGenericFamilyChange returns at IsAbsoluteSize).
 func TestAbsoluteFontSizeIsNotScaled(t *testing.T) {
-	const mono = `font-family: monospace; `
 	wantFontSizes(t, `<!DOCTYPE html><body>
 		<div id="px" style="`+mono+`font-size: 20px">a<span id="px-back" style="font-family: serif">b</span></div>
 		<div id="pt" style="`+mono+`font-size: 12pt">a</div>
@@ -198,24 +207,78 @@ func TestFontShorthandWithMonospace(t *testing.T) {
 		map[string]float64{"em": 13, "medium": 13, "large": 16, "px": 20, "percent": 26, "pre": 16})
 }
 
-// A pseudo-element's parent is its originating element.
-func TestFontSizeOfMonospacePseudoElement(t *testing.T) {
-	doc, err := html.Parse(`<!DOCTYPE html><style>
-		#p::before { content: "a"; font-family: monospace }
-		#q::before { content: "a"; font-family: monospace; font-size: 2em }
-		#pre::before { content: "a" }
-		#r::before { content: "a"; font-family: serif }
-		</style><p id="p">b</p><p id="q">b</p><pre id="pre">b</pre><pre id="r">b</pre>`)
+// wantBeforeFontSizes checks the font-size of the ::before of each element of
+// src that want names by id.
+func wantBeforeFontSizes(t *testing.T, src string, want map[string]float64) {
+	t.Helper()
+	doc, err := html.Parse(src)
 	if err != nil {
 		t.Fatalf("html.Parse: %v", err)
 	}
 	styles := ApplyStylesToDocument(doc, 800, 600)
 	sheets := ParseDocumentStylesheets(doc)
-	for id, want := range map[string]float64{"p": 13, "q": 26, "pre": 13, "r": 16} {
-		node := nodeByID(doc.Root, id)
-		before := ComputePseudoElementStyle(node, "before", sheets, 800, 600, styles[node])
-		if got := before.GetFontSize(); math.Abs(got-want) > 1e-4 {
-			t.Errorf("#%s::before: font-size = %gpx, want %gpx", id, got, want)
-		}
+	for id, px := range want {
+		node := doc.Root.ElementByID(id)
+		wantFontSize(t, "#"+id+"::before", ComputePseudoElementStyle(node, "before", sheets, 800, 600, styles[node]), px)
 	}
+}
+
+// A pseudo-element's parent is its originating element.
+func TestFontSizeOfMonospacePseudoElement(t *testing.T) {
+	wantBeforeFontSizes(t, `<!DOCTYPE html><style>
+		#p::before { content: "a"; font-family: monospace }
+		#q::before { content: "a"; font-family: monospace; font-size: 2em }
+		#pre::before { content: "a" }
+		#r::before { content: "a"; font-family: serif }
+		</style><p id="p">b</p><p id="q">b</p><pre id="pre">b</pre><pre id="r">b</pre>`,
+		map[string]float64{"p": 13, "q": 26, "pre": 13, "r": 16})
+}
+
+// A size the pseudo-element declares is that declaration's, also when it is
+// written as the originating element's computed size is: a px size is
+// absolute, where the size it would have inherited is a keyword's or a
+// font-relative one and follows the family.
+func TestFontSizeDeclaredByPseudoElementIsNotTheInheritedSize(t *testing.T) {
+	wantBeforeFontSizes(t, `<!DOCTYPE html><style>
+		#p::before { content: "a"; font: 16px monospace }
+		#pre::before { content: "a"; font-family: serif; font-size: 13px }
+		#q::before { content: "a"; font: 20px monospace }
+		</style><p id="p">b</p><pre id="pre">b</pre><p id="q" style="font-size: 1.25em">b</p>`,
+		map[string]float64{"p": 16, "pre": 13, "q": 20})
+}
+
+// A math function that is a percentage is a percentage: as absolute as the
+// parent's size, where every other math function is absolute
+// (CSSPrimitiveValue::IsPercentage, core/css/css_primitive_value.cc:195-200 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :194-199 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b, is CSSMathFunctionValue's
+// category kCalcPercent; StyleBuilderConverterBase::ConvertFontSize takes
+// that branch first, core/css/resolver/style_builder_converter.cc:952-958 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :950-956 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func TestFontSizeOfPercentageMathFunction(t *testing.T) {
+	wantFontSizes(t, `<!DOCTYPE html><body>
+		<div id="calc" style="`+mono+`font-size: calc(100%)">a</div>
+		<div id="min" style="`+mono+`font-size: min(150%, 200%)">a</div>
+		<div id="parent" style="font-size: calc(125%)"><code id="code">a</code></div>
+		<div id="mixed" style="`+mono+`font-size: calc(100% + 0px)">a</div>
+		<div style="font-size: 20px"><span id="below-absolute" style="`+mono+`font-size: calc(150%)">a</span></div>
+		</body>`,
+		map[string]float64{"calc": 13, "min": 19.5, "parent": 20, "code": 16.25, "mixed": 16, "below-absolute": 30})
+}
+
+// `font-size: math` is the parent's size, as absolute as it is, scaled by
+// MathScriptScaleFactor, which is 1 between equal math-depths; louis14 has no
+// math-depth (StyleBuilderConverter::ConvertFontSize,
+// core/css/resolver/style_builder_converter.cc:983-988 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :981-986 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b; MathScriptScaleFactor :857-862,
+// :855-860).
+func TestFontSizeMath(t *testing.T) {
+	wantFontSizes(t, `<!DOCTYPE html><body>
+		<div style="font-size: 40px"><span id="absolute" style="`+mono+`font-size: math">a</span></div>
+		<div style="font-size: 2em"><span id="relative" style="`+mono+`font-size: math">a</span>
+			<span id="standard" style="font-size: math">a</span></div>
+		</body>`,
+		map[string]float64{"absolute": 40, "relative": 26, "standard": 32})
 }

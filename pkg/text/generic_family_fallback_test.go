@@ -76,9 +76,10 @@ func TestSystemFallbackHasNoGenericFamily(t *testing.T) {
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b; GetFallbackFontFamily,
 // platform/fonts/alternate_font_family.h:107-124 at both;
 // FontCache::GetLastResortFallbackFont,
-// platform/fonts/skia/font_cache_skia.cc:148-174 @ feb46ee8, :146-172 @
-// a9f50e52). Without one, and for a generic family no bundled font stands
-// for, it is "Sans".
+// platform/fonts/skia/font_cache_skia.cc:148-174 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :146-172 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). Without one, and for a generic
+// family no bundled font stands for, it is "Sans".
 func TestLastResortFallbackFontFollowsTheGenericFamily(t *testing.T) {
 	for _, tc := range []struct{ family, want string }{
 		{`monospace`, "LiberationMono-Regular.ttf"},

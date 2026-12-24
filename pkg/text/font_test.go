@@ -16,6 +16,19 @@ func runFonts(r *ShapeResult) []string {
 	return fonts
 }
 
+// wantShapedFonts checks the fonts of the runs, and the used fonts, of "1"
+// and c shaped in f, the font of family.
+func wantShapedFonts(t *testing.T, f *Font, family string, c rune, want ...string) {
+	t.Helper()
+	r := f.Shape("1"+string(c), nil, 20, nil)
+	if got := runFonts(r); !slices.Equal(got, want) {
+		t.Errorf("font-family: %s, %U: run fonts = %v, want %v", family, c, got, want)
+	}
+	if got := r.UsedFonts(); !slices.Equal(got, want) {
+		t.Errorf("font-family: %s, %U: UsedFonts = %v, want %v", family, c, got, want)
+	}
+}
+
 // Text the primary font has every glyph for is one run, as wide as
 // MeasureText has it.
 func TestFontShapeSingleRunMatchesMeasureText(t *testing.T) {
@@ -171,13 +184,26 @@ func TestFontShapeMonospaceFallsBackToTheStandardFont(t *testing.T) {
 			if GlyphForCharacter(mono, 20, c) != 0 || GlyphForCharacter(serif, 20, c) == 0 {
 				t.Fatalf("test premise: %U is in Liberation Serif and not in Liberation Mono", c)
 			}
-			r := f.Shape("1"+string(c), nil, 20, nil)
-			if got, want := runFonts(r), []string{mono, serif}; !slices.Equal(got, want) {
-				t.Errorf("font-family: %s, %U: run fonts = %v, want %v", family, c, got, want)
+			wantShapedFonts(t, f, family, c, mono, serif)
+		}
+	}
+}
+
+// FontConfig.Monospace is not a font of a font-family list: with a
+// Latin-only face there, a family that is not installed still takes the
+// standard font, and the generic monospace the fixed font, which has these
+// characters.
+func TestFontConfigMonospaceIsNotInTheFontList(t *testing.T) {
+	fc := DefaultFontConfig()
+	fc.Monospace = bundled("AtkinsonHyperlegibleMono-Regular.otf")
+	mono, serif := bundled("LiberationMono-Regular.ttf"), bundled("LiberationSerif-Regular.ttf")
+	for family, want := range map[string]string{`consolas`: serif, `monospace`: mono, `consolas, monospace`: mono} {
+		f := fontOfFamily(fc, family, fontselection.NormalRequest)
+		for _, c := range []rune{'\u05E9', '\u03B1', '\u0436'} { // Hebrew shin, Greek alpha, Cyrillic zhe
+			if GlyphForCharacter(fc.Monospace, 20, c) != 0 || GlyphForCharacter(mono, 20, c) == 0 || GlyphForCharacter(serif, 20, c) == 0 {
+				t.Fatalf("test premise: %U is in Liberation Mono and Serif and not in FontConfig.Monospace", c)
 			}
-			if got, want := r.UsedFonts(), []string{mono, serif}; !slices.Equal(got, want) {
-				t.Errorf("font-family: %s, %U: UsedFonts = %v, want %v", family, c, got, want)
-			}
+			wantShapedFonts(t, f, family, c, want)
 		}
 	}
 }
