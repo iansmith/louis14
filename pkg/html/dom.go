@@ -453,7 +453,7 @@ type FrameSource struct {
 	// Container is the owner's document while Location completes there to
 	// what was loaded, or did when it was last set: a <base> that changes
 	// what it completes to loads nothing. It is nil once the attribute is
-	// set to what completes to another URL (layout.FrameOwnerLocationSet).
+	// set to what completes to another URL (layout.FrameOwnerAttributeSet).
 	Container *Document
 }
 

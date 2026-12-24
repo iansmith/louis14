@@ -128,20 +128,28 @@ func (n *Node) BaseHrefChanged() {
 // and those told after it with the new.
 func childrenAdded(parent *Node, added ...*Node) {
 	parent.styleSheetBase = nil
-	document := parent.documentInTree()
-	process := false
-	var tell func(n *Node)
-	tell = func(n *Node) {
-		n.styleSheetBase = nil
-		if process && n.HasHTMLTagName("base") {
-			document.ProcessBaseElement()
-		}
-		n.ForEachShadowIncludingChild(tell)
-	}
+	var document *Document // parent's, once an added child holds a <base href>
 	for _, n := range added {
-		process = process || document != nil && holdsBaseHref(n)
-		tell(n)
+		if document == nil && holdsBaseHref(n) {
+			document = parent.documentInTree()
+		}
+		if document != nil {
+			insertedWithBase(n, document)
+		} else {
+			forgetStyleSheetBases(n)
+		}
 	}
+}
+
+// insertedWithBase tells n's subtree, shadow trees included, of its insertion
+// into document's tree, in tree order, once a <base href> is among the nodes
+// inserted: see childrenAdded.
+func insertedWithBase(n *Node, document *Document) {
+	n.styleSheetBase = nil
+	if n.HasHTMLTagName("base") {
+		document.ProcessBaseElement()
+	}
+	n.ForEachShadowIncludingChild(func(child *Node) { insertedWithBase(child, document) })
 }
 
 // childrenRemoved is childrenAdded for children taken out of parent. A removed

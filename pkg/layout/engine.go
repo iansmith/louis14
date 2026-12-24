@@ -336,15 +336,22 @@ func loadedContentDocument(owner *html.Node, src html.FrameSource) *html.Documen
 	return nil
 }
 
-// FrameOwnerLocationSet is told that owner's src or data attribute was set.
-// Blink navigates the frame to what the location completes to then
-// (HTMLFrameElementBase::SetLocation, core/html/html_frame_element_base.cc:
-// 220-224 @ feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
+// FrameOwnerAttributeSet is told that owner's attribute name was set, and
+// acts when that is its location (frameOwnerSource): an <iframe>'s src, an
+// <object>'s data. Blink navigates the frame to what the location completes
+// to then (HTMLFrameElementBase::SetLocation,
+// core/html/html_frame_element_base.cc:220-224 @ feb46ee808abee961e9321277b70b55697d3f8ad, :205-209 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), even to the URL it shows.
 // louis14 loads a source once: the loaded document stays owner's while the
 // location names it still, whatever a later <base> makes of it, and else the
 // next layout loads the other URL.
-func FrameOwnerLocationSet(owner *html.Node) {
+func FrameOwnerAttributeSet(owner *html.Node, name string) {
+	switch {
+	case owner.TagName == "iframe" && name == "src":
+	case owner.TagName == "object" && name == "data":
+	default:
+		return
+	}
 	doc := owner.NestedDocument
 	if doc == nil {
 		return

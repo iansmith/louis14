@@ -1660,9 +1660,7 @@ func (e *elementAccessor) attributeChanged(name string, added bool) {
 			e.node.BaseHrefChanged()
 		}
 	case "iframe", "object":
-		if name == "src" || name == "data" {
-			layout.FrameOwnerLocationSet(e.node)
-		}
+		layout.FrameOwnerAttributeSet(e.node, name)
 	case "input":
 		switch name {
 		case "checked":

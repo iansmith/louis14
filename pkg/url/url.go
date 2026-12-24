@@ -10,7 +10,8 @@
 // (`"https://example.com/styles/"`). resolveRelativePath joins the first in
 // URL space; net/url resolves the second, and treats the first as opaque-
 // path URLs. We dispatch on `IsAbsoluteURL(base)` to use the right primitive
-// for each.
+// for each; a reference net/url rejects is joined to the second in URL space
+// too (completeUnparsedReference).
 //
 // Import alias suggestion at use sites: `urlpkg "louis14/pkg/url"` to
 // avoid colliding with the standard `net/url` import.
@@ -31,7 +32,8 @@ import (
 //     core/css/css_url_data.cc:92 @
 //     feb46ee808abee961e9321277b70b55697d3f8ad), kept here because every
 //     caller looks such a reference up in the document.
-//   - Absolute base + relative ref: net/url.ResolveReference (RFC 3986).
+//   - Absolute base + relative ref: net/url.ResolveReference (RFC 3986),
+//     or completeUnparsedReference for a ref net/url rejects.
 //   - Relative base + relative ref: resolveRelativePath. An empty or "."
 //     base is the top directory, so the result stays relative to it (the
 //     renderer's fetcher resolves it).
@@ -43,13 +45,36 @@ func CompleteURL(raw, base string) string {
 		return raw
 	}
 	if IsAbsoluteURL(base) {
-		baseURL, errB := url.Parse(base)
-		refURL, errR := url.Parse(raw)
-		if errB == nil && errR == nil {
-			return baseURL.ResolveReference(refURL).String()
+		if baseURL, err := url.Parse(base); err == nil {
+			if refURL, err := url.Parse(raw); err == nil {
+				return baseURL.ResolveReference(refURL).String()
+			}
+			return completeUnparsedReference(baseURL, raw)
 		}
 	}
 	return resolveRelativePath(base, raw)
+}
+
+// completeUnparsedReference completes ref, a relative reference that net/url
+// rejects, against the absolute base: its path is joined to the directory of
+// base's, and stays below the root. Such is a "%" that escapes nothing, which
+// KURL passes through as it is (DoPartialPathInternal, url/
+// url_canon_path.cc:281-288, the same lines @
+// feb46ee808abee961e9321277b70b55697d3f8ad and @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), or a first segment with a colon
+// that ends no scheme (hasScheme).
+func completeUnparsedReference(base *url.URL, ref string) string {
+	origin := url.URL{Scheme: base.Scheme, User: base.User, Host: base.Host}
+	if ref[0] == '?' {
+		// No path: base's own stays whole.
+		return origin.String() + base.EscapedPath() + ref
+	}
+	dir, _ := path.Split(base.EscapedPath())
+	resolved := resolveRelativePath(strings.TrimPrefix(dir, "/"), ref)
+	for strings.HasPrefix(resolved, "../") {
+		resolved = resolved[len("../"):]
+	}
+	return origin.String() + "/" + strings.TrimPrefix(resolved, "./")
 }
 
 // resolveRelativePath resolves the relative reference ref against the
