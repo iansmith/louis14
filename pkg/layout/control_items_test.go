@@ -181,12 +181,28 @@ func TestTabItemPositions(t *testing.T) {
 		{"200px", "white-space:pre-wrap;tab-size:0", `&#9;`, "200x10"},
 		{"200px", "white-space:break-spaces;tab-size:0", `X<br><b>&#9;</b>`, "200x20 |0:@0X"},
 
+		// A float counts on the side the line's own base direction starts on.
+		{"200px", "white-space:pre;unicode-bidi:plaintext", `<i style="float:left;width:20px;height:20px"></i>&#x200F;X&#9;X`, "200x10 |0:@110X@190X"},
+		{"200px", "white-space:pre;unicode-bidi:plaintext", `<i style="float:right;width:20px;height:20px"></i>&#x200F;X&#9;X`, "200x10 |0:@110X@170X"},
+		{"200px", "white-space:pre;unicode-bidi:plaintext;direction:rtl", `<i style="float:left;width:20px;height:20px"></i>X&#9;X`, "200x10 |0:@20X@80X"},
+		{"200px", "white-space:pre;unicode-bidi:plaintext;direction:rtl", `<i style="float:right;width:20px;height:20px"></i>X&#9;X`, "200x10 |0:@0X@80X"},
+		// Of a run of tabs only the leftmost is narrower than the stops are
+		// apart, also where a line or a word starts inside the run.
+		{"100px", "white-space:break-spaces", `<i style="float:left;width:20px;height:20px"></i>&#9;&#9;X`, "100x30 |20:@0X"},
+		{"100px", "white-space:break-spaces;direction:rtl", `<i style="float:right;width:20px;height:20px"></i>&#9;&#9;X`, "100x20 |10:@10X"},
+		{"min-content", "white-space:break-spaces;tab-size:3;direction:rtl", `XX&#9;&#9;X`, "50x20 |0:@30XX |10:@10X"},
+
 		// The intrinsic sizes measure the tabs of the first line from the same
 		// edge as the line does.
 		{"max-content", "white-space:pre-wrap;text-indent:15px", `XXXXXXX&#9;XX`, "180x10 |0:@15XXXXXXX@160XX"},
 		{"max-content", "white-space:pre-wrap;text-indent:15px", `XX&#9;XX`, "100x10 |0:@15XX@80XX"},
 		{"max-content", "white-space:pre-wrap;text-indent:-15px", `XX&#9;XX`, "100x10 |0:@-15XX@80XX"},
 		{"min-content", "white-space:pre;text-indent:15px", `XX&#9;XX`, "100x10 |0:@15XX@80XX"},
+		// The indent is in the width of the first line only.
+		{"min-content", "white-space:break-spaces;text-indent:-15px", `&#9;&#9;X`, "80x20 |10:@0X"},
+		{"max-content", "white-space:pre;text-indent:-15px", `&#9;<br>XXXXXXXXX`, "90x20 |10:@0XXXXXXXXX"},
+		{"min-content", "text-indent:15px", `X XXX X`, "30x30 |0:@15X |10:@0XXX |20:@0X"},
+		{"max-content", "text-indent:15px", `X<br>XXX`, "30x20 |0:@15X |10:@0XXX"},
 	})
 }
 
