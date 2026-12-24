@@ -259,6 +259,27 @@ func TestParserContext_RewriteURLsWithNoURL(t *testing.T) {
 	}
 }
 
+// A url() of only white space is not url(""): CollectUrlData completes it
+// (CSSParserContext::CompleteNonEmptyURL,
+// core/css/parser/css_parser_context.cc:214-219 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :212-217 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b), and the URL parser trims it to
+// an empty reference, which names the base; nothing names one that is no
+// hierarchy (DoIsRelativeUrl, url/url_canon_relative.cc:115-124 @
+// feb46ee8). louis14 keeps a base as its directory.
+func TestParserContext_RewriteURLsOfWhiteSpace(t *testing.T) {
+	const in = "url(\"  \") url('\t') url(\"\")"
+	for _, c := range []struct{ base, want string }{
+		{"support", `url("support/") url('support/') url("")`},
+		{"https://h/x/", `url("https://h/x/") url('https://h/x/') url("")`},
+		{"data:text/css,x", `url("about:invalid") url('about:invalid') url("")`},
+	} {
+		if got := NewParserContext(c.base).RewriteURLs(in); got != c.want {
+			t.Errorf("RewriteURLs(%q) under %q:\n got  %q\n want %q", in, c.base, got, c.want)
+		}
+	}
+}
+
 // A <style> inserted in one subtree with a <base> before it makes its sheet
 // after the base URL changed, and the sheets made before keep theirs
 // (ContainerNode::NotifyNodeInsertedInternal tells the nodes in tree order,

@@ -403,6 +403,10 @@ func TestURLDir(t *testing.T) {
 		// to its directory: it is no fixture directory ("").
 		{"data:text/css,x", "data:text/css,x"},
 		{"about:blank", "about:blank"},
+		// The spaces around a URL are not part of it (CompleteURL).
+		{"  https://example.com/styles/main.css", "https://example.com/styles/"},
+		{"\n/styles/main.css ", "/styles/"},
+		{"  ", ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.uri, func(t *testing.T) {
