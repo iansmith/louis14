@@ -434,8 +434,11 @@ func TestMinContentLineEndsAtFirstOpportunity(t *testing.T) {
 // (CanBreakAfterRubyColumn, core/layout/inline/line_breaker.cc:3640-3667 @
 // a9f50e52, :3697-3724 @ feb46ee8); that is the first opportunity of the line,
 // which ends there (BreakLine, :1045-1050 @ a9f50e52, :1060-1065 @ feb46ee8).
+// The wants follow from reading Blink, but for the row that says otherwise,
+// and have not been measured in Chrome.
 func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 	const column = `<ruby>漢<rt>Y</rt></ruby>`
+	const outOfFlow = `<s style="position:absolute"></s>`
 	checkLinesWithSizes(t, LineBreakerMinContent, []canBreakAfterCase{
 		{0, "", "<ruby>XX<rt>Y</rt></ruby>あ", "<> R </> =20 / \"あ\" =10"},
 		{0, "", column + "字字字", "<> R </> =10 / \"字字字\" =10"},
@@ -450,17 +453,25 @@ func TestMinContentLineEndsAfterRubyColumn(t *testing.T) {
 		// that is not read out of Blink.
 		{0, "", column + "<ruby><bdi>漢</bdi><rt>Y</rt></ruby>", "<> R </> <> R </> =20"},
 		{0, "", "<ruby>XX<rt>Y</rt></ruby><bdi>あ</bdi>", "<> R </> =20 / <> \"あ\" </> =10"},
-		// The line that may end after its column takes only trailing spaces
-		// (HandleText, :1331-1335 @ a9f50e52, :1367-1371 @ feb46ee8), and is
-		// done at text that does not wrap (HandleTrailingSpaces, :2441-2444
+		// On the line that may end after its column, text goes to
+		// HandleTrailingSpaces (HandleText, :1331-1335 @ a9f50e52, :1367-1371
+		// @ feb46ee8), which is done at text that does not wrap (:2441-2444
 		// @ a9f50e52, :2476-2479 @ feb46ee8); the open tag before that text
 		// goes to the next line with it (RewindTrailingOpenTags, :2536-2560
 		// @ a9f50e52, :2571-2596 @ feb46ee8).
 		{0, "", `<ruby>XX<rt>Y</rt></ruby><span style="white-space:nowrap">あ字</span>`, `<> R </> =20 / <> "あ字" </> =20`},
 		// It ends before an out-of-flow box, which is not trailable
 		// (BreakLine, :1099-1105 and :1134-1135 @ a9f50e52, :1114-1120 and
-		// :1149-1150 @ feb46ee8): the box has a line of its own.
-		{0, "", column + `<s style="position:absolute"></s>`, "<> R </> =10 / A =0"},
+		// :1149-1150 @ feb46ee8): the box starts the next line. The box has
+		// no character in the text (AppendOutOfFlowPositioned,
+		// core/layout/inline/inline_items_builder.cc:1347-1353 @ a9f50e52,
+		// :1353-1359 @ feb46ee8), so the column is asked about the text after
+		// the box; with no text after the box, the end of the text is an
+		// opportunity (IsBreakable, platform/text/text_break_iterator.h:185-194
+		// @ a9f50e52, :174-183 @ feb46ee8).
+		{0, "", column + outOfFlow, "<> R </> =10 / A =0"},
+		{0, "", column + outOfFlow + "字", `<> R </> =10 / A "字" =10`},
+		{0, "", "<ruby>XX<rt>Y</rt></ruby>" + outOfFlow + "YY", `<> R </> A "YY" =40`},
 	})
 	// The column holds the answer as its flag. The text has none: a line that
 	// sizes its block is not asked about its end.
