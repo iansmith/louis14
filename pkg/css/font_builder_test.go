@@ -491,32 +491,33 @@ func TestAnimatedFontSizeOfTheRootElement(t *testing.T) {
 // core/css/css_math_expression_node.cc:5585-5611 @
 // feb46ee808abee961e9321277b70b55697d3f8ad, :5580-5606 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b), which for a pseudo-element is
-// its originating one (StyleResolverState's css_to_length_conversion_data_,
-// core/css/resolver/style_resolver_state.cc:109 @
-// feb46ee808abee961e9321277b70b55697d3f8ad, :106 @
-// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So a size declared with one is
-// what a neutral keyframe and the em of another property's keyframe read.
+// its originating one (NthIndexCache::NthChildIndex and NthLastChildIndex,
+// core/dom/nth_index_cache.cc:157-160 and :192-195 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :156-159 and :191-194 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b). So a neutral keyframe reads a
+// size declared with one, and so does an em in another property's
+// interpolating keyframe.
 func TestAnimatedFontSizeUnderlyingValueWithTreeCountingFunction(t *testing.T) {
 	const src = `<!DOCTYPE html><style>
 		@keyframes to-60 { to { font-size: 60px } }
-		@keyframes margin { from, to { margin-left: 2em } }
+		@keyframes margin { to { margin-left: 2em } }
 		p { font-size: calc(10px * sibling-index()) }
 		#host::before { content: "b"; font-size: calc(5px * sibling-count()); animation: to-60 1s linear -0.5s paused }
 		</style><body><div style="font-size: 20px">
 		<p>a</p><p>a</p>
 		<p id="start" style="animation: to-60 1s linear paused">a</p>
+		<p id="margin" style="animation: margin 1s linear -0.5s paused">a</p>
 		<p id="halfway" style="animation: to-60 1s linear -0.5s paused">a</p>
-		<p id="margin" style="animation: margin 1s linear paused">a</p>
 		<p id="host">a</p>
 		</div></body>`
 	styles := cascadeHTML(t, src, nil)
 	// The third child, at its own 30px.
 	wantFontSize(t, "#start", styleByID(t, styles, "start"), 30)
-	// The fourth child, halfway from its own 40px to 60px.
-	wantFontSize(t, "#halfway", styleByID(t, styles, "halfway"), 50)
-	// The fifth child: 2em of its own 50px.
-	wantFontSize(t, "#margin", styleByID(t, styles, "margin"), 50)
-	wantLength(t, "#margin", styleByID(t, styles, "margin"), "margin-left", 100)
+	// The fourth child, at its own 40px; margin-left is halfway from 0 to 2em.
+	wantFontSize(t, "#margin", styleByID(t, styles, "margin"), 40)
+	wantLength(t, "#margin", styleByID(t, styles, "margin"), "margin-left", 40)
+	// The fifth child, halfway from its own 50px to 60px.
+	wantFontSize(t, "#halfway", styleByID(t, styles, "halfway"), 55)
 	// The sixth of six children; its ::before is halfway from 30px to 60px.
 	wantFontSize(t, "#host", styleByID(t, styles, "host"), 60)
 	wantBeforeFontSizes(t, src, map[string]float64{"host": 45})

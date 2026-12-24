@@ -1524,10 +1524,17 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style, cascade)
-	// Blink's base style already holds the element's numbers for
-	// sibling-index() and sibling-count(). base's font-size is computed
-	// next, before computeStyle resolves them in style, so resolve them in
-	// base (resolveTreeCountingFunctions). ApplyAnimations has no element.
+	// Resolve sibling-index() and sibling-count() in base now: an animated
+	// font-size reads its underlying value from base's font-size, computed
+	// next, before computeStyle resolves the two functions in style. Blink's
+	// base style already holds the element's numbers. ApplyAnimations has no
+	// element.
+	// (CSSMathExpressionSiblingFunction::ComputeDouble,
+	// core/css/css_math_expression_node.cc:5585-5611 @
+	// feb46ee808abee961e9321277b70b55697d3f8ad, :5580-5606 @
+	// a9f50e522efa9005e6ec765a9a785c74f5c2c86b;
+	// MaybeConvertStandardPropertyUnderlyingValue,
+	// core/animation/css_font_size_interpolation_type.cc:130-134 @ both.)
 	if node := cascade.revert.node; node != nil {
 		resolveTreeCountingFunctions(node, base)
 	}
