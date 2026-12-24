@@ -845,8 +845,13 @@ func updateElementTransitions(animatingElement *html.Node, style, afterChangeSty
 // A custom property's value is not written here: style has been resolved with
 // it in its cascade (resolveWithTransitions).
 //
-// parentStyle is the style the element's font inherits from. The returned
-// properties include the lengths recomputed for a transitioned font.
+// parentStyle is the style the element's font computes against: for a
+// pseudo-element the one it inherits from, else fontParentStyle's, nil for the
+// root element, as Blink's documentElement has no parent element
+// (core/css/resolver/element_resolve_context.cc:106-113 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b and @
+// feb46ee808abee961e9321277b70b55697d3f8ad). The returned properties include
+// the lengths recomputed for a transitioned font.
 func applyTransitionInterpolations(animatingElement *html.Node, style, parentStyle *Style) map[string]string {
 	elementAnimations := animatingElement.ElementAnimations
 	if elementAnimations == nil || len(elementAnimations.Transitions) == 0 {
@@ -1096,7 +1101,7 @@ func UpdateTransitions(doc *html.Document, styles map[*html.Node]*Style) bool {
 			n.ComputedStyle = nil
 			return
 		}
-		if changed := applyTransitionInterpolations(n, style, styles[styleParent(n)]); changed != nil {
+		if changed := applyTransitionInterpolations(n, style, fontParentStyle(n, styles)); changed != nil {
 			changedAny = true
 			if !resolvedAgain[n] { // or the descendants' styles are resolved from this one
 				propagateTransitionedValues(n, style, changed, styles)
@@ -1228,7 +1233,7 @@ func propagateInheritedTransitionValue(n *html.Node, prop, newVal, val string, s
 			s.afterChangeStyle = s.Clone()
 		}
 		s.Properties[prop] = val
-		propagateTransitionedValues(n, s, rebuildTransitionedStyle(n, s, styles[styleParent(n)]), styles)
+		propagateTransitionedValues(n, s, rebuildTransitionedStyle(n, s, fontParentStyle(n, styles)), styles)
 	}
 	for _, c := range html.FlatTreeTraversalChildrenOf(n) {
 		propagateInheritedTransitionValue(c, prop, newVal, val, styles)

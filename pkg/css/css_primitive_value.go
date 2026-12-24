@@ -83,7 +83,7 @@ const (
 // (core/css/css_numeric_literal_value.h:30-49 @
 // feb46ee808abee961e9321277b70b55697d3f8ad and @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
-var fontRelativeLengthUnits = []string{"em", "rem", "ex", "ch", "ic", "lh", "rlh", "cap"}
+var fontRelativeLengthUnits = []string{"em", "rem", "ex", "rex", "ch", "rch", "ic", "ric", "lh", "rlh", "cap", "rcap"}
 
 // isFontRelativeLength is CSSNumericLiteralValue::IsFontRelativeLength for a
 // lower-cased unit name.
@@ -123,9 +123,8 @@ func absoluteLengthUnitPx(unit string) (float64, bool) {
 // name: CSSPrimitiveValue::IsLength(UnitType) and IsResolution(UnitType)
 // (css_primitive_value.h) as one switch. A length unit is one louis14 can
 // resolve, absolute or relative; the units Blink knows and louis14 does not
-// (rex, rch, ric, rcap, the angle, time and frequency units) are
-// UnitCategoryOther. Blink's own UnitTypeToUnitCategory differs: a relative
-// length is kUOther there.
+// (the angle, time and frequency units) are UnitCategoryOther. Blink's own
+// UnitTypeToUnitCategory differs: a relative length is kUOther there.
 func unitTypeToUnitCategory(unit string) CSSPrimitiveValueUnitCategory {
 	if _, ok := resolutionUnits[unit]; ok {
 		return UnitCategoryResolution
