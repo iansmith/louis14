@@ -1497,14 +1497,15 @@ func ApplyAnimations(style *Style, keyframesMaps []map[string][]KeyframeRule, im
 		scoped[i].keyframes = m
 	}
 	cascade := newStyleCascade(style, nil, nil)
-	applyCSSAnimations(style, cascade, resolveAnimations(cascade, scoped), importantProps, nil)
+	applyCSSAnimations(style, cascade, resolveAnimations(cascade, scoped), importantProps, nil, nil)
 }
 
 // applyCSSAnimations writes the in-effect keyframe values of anims into style.
 // localTimes[i] is anims[i]'s local time in seconds; nil means 0 for every
 // animation. cascade computes the element's custom properties, which a
-// keyframe value's var() reads.
-func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64) {
+// keyframe value's var() reads. fontParent is applyInterpolations's: the
+// style an animated font-size computes against, nil for the initial style.
+func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, fontParent *Style) {
 	if len(anims) == 0 {
 		return
 	}
@@ -1523,7 +1524,7 @@ func applyCSSAnimations(style *Style, cascade *styleCascade, anims []ResolvedAni
 	// Capture the underlying (un-animated) style so synthesized neutral
 	// keyframes can read base values. style is mutated below, so clone first.
 	base := underlyingAnimationStyle(style, cascade)
-	fontSize := newCSSFontSizeInterpolationType(base, cascade.parent)
+	fontSize := newCSSFontSizeInterpolationType(base, fontParent)
 	env := newCSSInterpolationEnvironment(base, cascade)
 	// CSS Animations selects keyframes by the SIMPLE iteration progress and
 	// applies each keyframe segment's own easing within the segment (the
@@ -1714,7 +1715,7 @@ func (t cssFontSizeInterpolationType) convertKeyframes(env *cssInterpolationEnvi
 			value = env.resolve("font-size", value)
 			keyword, wide := cssWideKeyword(value)
 			if keyword == "revert" {
-				value = env.keywordValue("font-size", value)
+				value = t.revertValue(env)
 			}
 			if wide || isValidLonghandValue("font-size", value) {
 				keyframe.Declarations = map[string]string{"font-size": t.maybeConvertValue(value)}
@@ -1727,6 +1728,20 @@ func (t cssFontSizeInterpolationType) convertKeyframes(env *cssInterpolationEnvi
 		return nil
 	}
 	return converted
+}
+
+// revertValue is what a `revert` of font-size rolls back to: the value of
+// the origin below, or `unset` when none declares one, which
+// maybeConvertValue reads as the parent's size. env.keywordValue would read
+// that size from the cascade's parent, which is not the font's parent for
+// the root element (applyInterpolations).
+func (t cssFontSizeInterpolationType) revertValue(env *cssInterpolationEnvironment) string {
+	if env.cascade != nil {
+		if origin, ok := env.cascade.revert.originValue("font-size"); ok {
+			return origin
+		}
+	}
+	return "unset"
 }
 
 // applyStandardPropertyValue is ApplyStandardPropertyValue (:136-153): it

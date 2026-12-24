@@ -1005,13 +1005,19 @@ func (r *revertLayerResolver) recordVarDeclarations() {
 // adds the interpolations and applies the cascade again,
 // core/css/resolver/style_resolver.cc:2611-2636 @
 // a9f50e522efa9005e6ec765a9a785c74f5c2c86b). parent is
-// resolveSubstitutedKeywords's.
-func (r *revertLayerResolver) applyInterpolations(anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, parent *Style) bool {
+// resolveSubstitutedKeywords's. fontParent is the style an animated
+// font-size computes against, StyleResolverState's ParentStyle: nil, the
+// initial style, for the root element (fontParentStyle), whatever parent is
+// (StyleResolver::ApplyBaseStyleNoCache,
+// core/css/resolver/style_resolver.cc:2017-2023 @
+// feb46ee808abee961e9321277b70b55697d3f8ad, :1785-1791 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b).
+func (r *revertLayerResolver) applyInterpolations(anims []ResolvedAnimation, importantProps map[string]bool, localTimes []float64, parent, fontParent *Style) bool {
 	if len(anims) == 0 && r.transitions == nil {
 		return false
 	}
 	r.cascade.setTransitions(r.transitions)
-	applyCSSAnimations(r.style, r.cascade, anims, importantProps, localTimes)
+	applyCSSAnimations(r.style, r.cascade, anims, importantProps, localTimes, fontParent)
 	r.resolveAnimatedSubstitutions(parent)
 	return true
 }
@@ -1431,7 +1437,7 @@ func (r *styleResolver) computeStyle(node *html.Node, parent *Style, frame *styl
 	if timeline != nil {
 		anims, localTimes = calculateAnimationUpdate(node, anims, timeline, baseDisplayNone)
 	}
-	if layers.applyInterpolations(anims, importantProps, localTimes, parent) {
+	if layers.applyInterpolations(anims, importantProps, localTimes, parent, fontParentStyle(node, styles)) {
 		collector.takeCounterStyleNameScopes(finalStyle)
 	}
 	if timeline != nil {
@@ -2501,7 +2507,7 @@ func computePseudoElementStyle(node *html.Node, pseudoElement string, stylesheet
 	// CSS Animations §4: apply in-effect @keyframes values to the
 	// pseudo-element's computed style (same cascade position as for elements).
 	anims := resolveAnimations(layers.cascade, collector.findKeyframesMaps(collector.takeAnimationNameScope(finalStyle)))
-	if layers.applyInterpolations(anims, importantProps, nil, pendingParent) {
+	if layers.applyInterpolations(anims, importantProps, nil, pendingParent, originating) {
 		collector.takeCounterStyleNameScopes(finalStyle)
 	}
 
