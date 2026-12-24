@@ -1938,7 +1938,12 @@ func (g *inlinePaintGroups) isInRubyText(box *layout.Box, n, item *html.Node) bo
 //     offsets are not those the selection and the caret map to;
 //   - the text's own transform is not undone, so ::first-line's none, or
 //     another keyword, leaves an element's uppercase in place;
-//   - capitalize takes the start of each fragment for the start of a word.
+//   - capitalize takes the start of each fragment for the start of a word;
+//   - a transform ::first-line declares that is also the one the block
+//     inherits is not told from the inherited one, so a descendant with
+//     another transform of its own keeps it on the first line (div
+//     {uppercase}, div::first-line {uppercase} and a <p> of none inside
+//     paint the <p>'s text as it is, where Blink paints it uppercase).
 func hasFirstLineTextTransform(box *layout.Box) bool {
 	if box.Text == "" || box.TextNode == nil {
 		return false

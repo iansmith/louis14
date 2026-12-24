@@ -69,10 +69,10 @@ func (m CaseMap) ToUpper(source string, offsetMap *TextOffsetMap) string {
 	return w.result()
 }
 
-// shouldUseLetterSentinel is ShouldUseLetterSentinel (case_map.cc:88-99 @
+// ShouldUseLetterSentinel is ShouldUseLetterSentinel (case_map.cc:88-99 @
 // feb46ee8): whether a text that follows previousCharacter goes on with the
-// word that character is in.
-func shouldUseLetterSentinel(previousCharacter rune) bool {
+// word that character is in. It is all that ToTitle asks of the character.
+func ShouldUseLetterSentinel(previousCharacter rune) bool {
 	if previousCharacter <= 0xffff {
 		return isAlpha(previousCharacter)
 	}
@@ -93,7 +93,7 @@ func (m CaseMap) ToTitle(source string, offsetMap *TextOffsetMap, previousCharac
 	// result or in the map (DecreaseFirstEditLength, case_map.cc:46-66 @
 	// feb46ee8).
 	sentinel := ""
-	if shouldUseLetterSentinel(previousCharacter) {
+	if ShouldUseLetterSentinel(previousCharacter) {
 		sentinel = letterSentinel
 	}
 	w := newCaseMapWriter(sentinel+source, offsetMap)

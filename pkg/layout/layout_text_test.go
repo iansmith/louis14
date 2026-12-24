@@ -70,6 +70,16 @@ func styledBox(styles map[*html.Node]*css.Style, display string, style *css.Styl
 func capitalizeAbspos() *css.Style { return capitalizeStyle("position", "absolute") }
 func capitalizeFloat() *css.Style  { return capitalizeStyle("float", "left") }
 
+// capitalizeAbsposBox and capitalizeFloatBox are a block-level out-of-flow positioned box and a
+// float with text-transform: capitalize.
+func capitalizeAbsposBox(styles map[*html.Node]*css.Style, children ...*html.Node) *html.Node {
+	return styledBox(styles, "block", capitalizeAbspos(), children...)
+}
+
+func capitalizeFloatBox(styles map[*html.Node]*css.Style, children ...*html.Node) *html.Node {
+	return styledBox(styles, "block", capitalizeFloat(), children...)
+}
+
 // capitalize titles a text with the character before it in mind: the last
 // character of the transformed text before it in pre-order, which is the
 // last text in the box before it, whatever that box is. The walk goes on
@@ -101,19 +111,19 @@ func TestCollectInlines_CapitalizeLooksAtThePreviousCharacter(t *testing.T) {
 			return []*html.Node{makeTextNode("a"), styledBox(s, "inline", capitalizeStyle()), makeTextNode("b")}
 		}, "A|b"},
 		{"an empty out-of-flow positioned box between", func(s map[*html.Node]*css.Style) []*html.Node {
-			return []*html.Node{makeTextNode("p"), styledBox(s, "block", capitalizeAbspos()), makeTextNode("ass")}
+			return []*html.Node{makeTextNode("p"), capitalizeAbsposBox(s), makeTextNode("ass")}
 		}, "P|ass"},
 		// The walk enters a box from its end, so the text of an
 		// out-of-flow positioned box, a float or an atomic inline is the
 		// text before what follows the box.
 		{"an out-of-flow positioned box with a letter between", func(s map[*html.Node]*css.Style) []*html.Node {
-			return []*html.Node{makeTextNode("1"), styledBox(s, "block", capitalizeAbspos(), makeTextNode("x")), makeTextNode("a")}
+			return []*html.Node{makeTextNode("1"), capitalizeAbsposBox(s, makeTextNode("x")), makeTextNode("a")}
 		}, "1|a"},
 		{"an empty float between", func(s map[*html.Node]*css.Style) []*html.Node {
-			return []*html.Node{makeTextNode("a"), styledBox(s, "block", capitalizeFloat()), makeTextNode("b")}
+			return []*html.Node{makeTextNode("a"), capitalizeFloatBox(s), makeTextNode("b")}
 		}, "A|B"},
 		{"a float with a letter between", func(s map[*html.Node]*css.Style) []*html.Node {
-			return []*html.Node{makeTextNode("1"), styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), makeTextNode("b")}
+			return []*html.Node{makeTextNode("1"), capitalizeFloatBox(s, makeTextNode("x")), makeTextNode("b")}
 		}, "1|b"},
 		{"an empty atomic inline between", func(s map[*html.Node]*css.Style) []*html.Node {
 			return []*html.Node{makeTextNode("a"), styledBox(s, "inline-block", capitalizeStyle("width", "10px", "height", "10px")), makeTextNode("b")}
@@ -215,15 +225,14 @@ func runCapitalizeCases(t *testing.T, cases []capitalizeCase) {
 // core/layout/layout_block.cc:121-172 @
 // feb46ee808abee961e9321277b70b55697d3f8ad).
 func TestCollectInlines_CapitalizeStartsAtAnAnonymousBlock(t *testing.T) {
-	block := abcBlock
 	runCapitalizeCases(t, []capitalizeCase{
 		{"a text after a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{block(s), def}, def
+			return []*html.Node{abcBlock(s), def}, def
 		}, "Def"},
 		{"an inline box after a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{block(s), styledBox(s, "inline", capitalizeStyle(), def)}, def
+			return []*html.Node{abcBlock(s), styledBox(s, "inline", capitalizeStyle(), def)}, def
 		}, "Def"},
 		{"a block after a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
@@ -231,39 +240,39 @@ func TestCollectInlines_CapitalizeStartsAtAnAnonymousBlock(t *testing.T) {
 		}, "Def"},
 		{"an out-of-flow positioned box between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeAbspos()), def}, def
+			return []*html.Node{abcBlock(s), capitalizeAbsposBox(s), def}, def
 		}, "Def"},
 		// The float just before the run is in the anonymous block, so its
 		// text is the text before the run's.
 		{"a float with a letter between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), def}, def
+			return []*html.Node{abcBlock(s), capitalizeFloatBox(s, makeTextNode("x")), def}, def
 		}, "def"},
 		// Only the one box just before the run is: the float before it
 		// stays outside the anonymous block.
 		{"a float with a letter, then an out-of-flow positioned box, between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), styledBox(s, "block", capitalizeAbspos()), def}, def
+			return []*html.Node{abcBlock(s), capitalizeFloatBox(s, makeTextNode("x")), capitalizeAbsposBox(s), def}, def
 		}, "Def"},
 		{"the text of an out-of-flow positioned box after a float with a letter, before a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			y := makeTextNode("y")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), styledBox(s, "block", capitalizeAbspos(), y), makeTextNode("def")}, y
+			return []*html.Node{abcBlock(s), capitalizeFloatBox(s, makeTextNode("x")), capitalizeAbsposBox(s, y), makeTextNode("def")}, y
 		}, "Y"},
 		{"the text of an out-of-flow positioned box between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeAbspos(), x), makeTextNode("def")}, x
+			return []*html.Node{abcBlock(s), capitalizeAbsposBox(s, x), makeTextNode("def")}, x
 		}, "X"},
 		// No run follows the box, so no anonymous block holds it: the walk
 		// passes it and finds the text of the block before.
 		{"the text of an out-of-flow positioned box between two blocks", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeAbspos(), x), block(s)}, x
+			return []*html.Node{abcBlock(s), capitalizeAbsposBox(s, x), abcBlock(s)}, x
 		}, "x"},
 		// At the start of the parent every box before the run is in the
 		// anonymous block.
 		{"a float with a letter, then an out-of-flow positioned box, before a text and a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), styledBox(s, "block", capitalizeAbspos()), def, block(s)}, def
+			return []*html.Node{capitalizeFloatBox(s, makeTextNode("x")), capitalizeAbsposBox(s), def, abcBlock(s)}, def
 		}, "def"},
 		{"a text after an item of a flex container", "flex", func(s styleMap) ([]*html.Node, *html.Node) {
 			bar := makeTextNode("bar")
@@ -283,17 +292,17 @@ func TestCollectInlines_CapitalizeStartsAtAnAnonymousBlock(t *testing.T) {
 		}, "Fo|o"},
 		{"an out-of-flow positioned box between two texts of a flex container", "flex", func(s styleMap) ([]*html.Node, *html.Node) {
 			o := makeTextNode("o")
-			return []*html.Node{makeTextNode("fo"), styledBox(s, "block", capitalizeAbspos()), o}, o
+			return []*html.Node{makeTextNode("fo"), capitalizeAbsposBox(s), o}, o
 		}, "O"},
 		// A text has the style of the box it is in, and is no float or
 		// out-of-flow positioned box for that.
 		{"a text after an item of an out-of-flow positioned flex container", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			bar := makeTextNode("bar")
-			return []*html.Node{styledBox(s, "flex", capitalizeAbspos(), block(s), bar)}, bar
+			return []*html.Node{styledBox(s, "flex", capitalizeAbspos(), abcBlock(s), bar)}, bar
 		}, "Bar"},
 		{"a text after an item of a floated grid container", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			bar := makeTextNode("bar")
-			return []*html.Node{styledBox(s, "grid", capitalizeFloat(), block(s), bar)}, bar
+			return []*html.Node{styledBox(s, "grid", capitalizeFloat(), abcBlock(s), bar)}, bar
 		}, "Bar"},
 	})
 }
@@ -309,41 +318,50 @@ func TestCollectInlines_CapitalizeStartsAtAnAnonymousBlock(t *testing.T) {
 // were not there: what a text is capitalized to does not depend on the white
 // space of the source between two boxes.
 func TestCollectInlines_CapitalizePassesWhiteSpaceWithoutALayoutText(t *testing.T) {
-	block := abcBlock
 	// A block, white space and an out-of-flow positioned box with a text.
 	blockSpaceAbspos := func(s styleMap) ([]*html.Node, *html.Node) {
 		x := makeTextNode("x")
-		return []*html.Node{block(s), makeTextNode("\n"), styledBox(s, "block", capitalizeAbspos(), x)}, x
+		return []*html.Node{abcBlock(s), makeTextNode("\n"), capitalizeAbsposBox(s, x)}, x
 	}
 	runCapitalizeCases(t, []capitalizeCase{
 		{"white space between a block and an out-of-flow positioned box", "block", blockSpaceAbspos, "x"},
 		{"white space between an item and an out-of-flow positioned box of a flex container", "flex", blockSpaceAbspos, "x"},
 		{"white space between two out-of-flow positioned boxes", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			return []*html.Node{styledBox(s, "block", capitalizeAbspos(), makeTextNode("abc")), makeTextNode("\n"), styledBox(s, "block", capitalizeAbspos(), x)}, x
+			return []*html.Node{capitalizeAbsposBox(s, makeTextNode("abc")), makeTextNode("\n"), capitalizeAbsposBox(s, x)}, x
 		}, "x"},
 		// The white space is the first text of the run (it is an item
 		// here, which collapses away later), and the float before the run
 		// is in the run's anonymous block.
 		{"white space after a float with a letter between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			def := makeTextNode("def")
-			return []*html.Node{block(s), styledBox(s, "block", capitalizeFloat(), makeTextNode("x")), makeTextNode("\n"), def}, def
+			return []*html.Node{abcBlock(s), capitalizeFloatBox(s, makeTextNode("x")), makeTextNode("\n"), def}, def
 		}, " |def"},
 		// The white space has no LayoutText, so the text after it is the
 		// first of its anonymous block.
 		{"white space between an item and a text of a grid container", "grid", func(s styleMap) ([]*html.Node, *html.Node) {
 			bar := makeTextNode("bar")
-			return []*html.Node{block(s), makeTextNode("\n"), bar}, bar
+			return []*html.Node{abcBlock(s), makeTextNode("\n"), bar}, bar
 		}, " |Bar"},
 		// White space after an inline-level box has a LayoutText: the
 		// character before the text is its space.
 		{"white space between an inline box and an out-of-flow positioned box", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			return []*html.Node{styledBox(s, "inline", capitalizeStyle(), makeTextNode("abc")), makeTextNode(" "), styledBox(s, "block", capitalizeAbspos(), x)}, x
+			return []*html.Node{styledBox(s, "inline", capitalizeStyle(), makeTextNode("abc")), makeTextNode(" "), capitalizeAbsposBox(s, x)}, x
 		}, "X"},
 		{"white space between a text and an out-of-flow positioned box of a flex container", "flex", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			return []*html.Node{makeTextNode("abc"), styledBox(s, "block", capitalizeAbspos()), makeTextNode(" "), styledBox(s, "block", capitalizeAbspos(), x)}, x
+			return []*html.Node{makeTextNode("abc"), capitalizeAbsposBox(s), makeTextNode(" "), capitalizeAbsposBox(s, x)}, x
+		}, "X"},
+		// So has white space that starts an inline box, a ruby too, which is
+		// a LayoutInline.
+		{"white space that starts a ruby, before an out-of-flow positioned box", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{makeTextNode("abc"), styledBox(s, "ruby", capitalizeStyle(), makeTextNode(" "), capitalizeAbsposBox(s, x))}, x
+		}, "X"},
+		{"white space that starts an inline box, before an out-of-flow positioned box", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{makeTextNode("abc"), styledBox(s, "inline", capitalizeStyle(), makeTextNode(" "), capitalizeAbsposBox(s, x))}, x
 		}, "X"},
 		// So has white space that is not collapsible.
 		{"preserved white space between a block and an out-of-flow positioned box", "block", func(s styleMap) ([]*html.Node, *html.Node) {
@@ -356,20 +374,91 @@ func TestCollectInlines_CapitalizePassesWhiteSpaceWithoutALayoutText(t *testing.
 		// the text before.
 		{"white space after a text ending in white space and a float with a letter", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			return []*html.Node{makeTextNode("abc "), styledBox(s, "block", capitalizeFloat(), makeTextNode("q")), makeTextNode(" "), styledBox(s, "block", capitalizeAbspos(), x)}, x
+			return []*html.Node{makeTextNode("abc "), capitalizeFloatBox(s, makeTextNode("q")), makeTextNode(" "), capitalizeAbsposBox(s, x)}, x
 		}, "x"},
 		// The transformed text is asked, and for ASCII white space
 		// (EndsWithWhitespace, core/dom/text.cc:295-297 @
-		// feb46ee808abee961e9321277b70b55697d3f8ad): full-width makes the
-		// first space U+3000, so the second has a LayoutText.
-		{"white space after white space made full-width and a float with a letter", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+		// feb46ee808abee961e9321277b70b55697d3f8ad): full-width makes a
+		// preserved space U+3000 (ApplyFullwidthTransform,
+		// core/style/computed_style.cc:1890-1916 @ feb46ee8), so the
+		// collapsible white space after "abc " has a LayoutText, though
+		// the text of the DOM before it ends in a space.
+		{"white space after a preserved space made full-width and a float with a letter", "block", func(s styleMap) ([]*html.Node, *html.Node) {
 			x := makeTextNode("x")
-			fullWidth := func() *css.Style { return makeStyle("text-transform", "full-width capitalize") }
-			wide := styledBox(s, "block", fullWidth(),
-				styledBox(s, "inline", fullWidth(), makeTextNode("abc")), makeTextNode(" "),
-				styledBox(s, "block", capitalizeFloat(), makeTextNode("q")), makeTextNode(" "),
-				styledBox(s, "block", capitalizeAbspos(), x))
+			fullWidth := func(whiteSpace string) *css.Style {
+				return makeStyle("text-transform", "full-width capitalize", "white-space", whiteSpace)
+			}
+			wide := styledBox(s, "block", fullWidth("pre"),
+				makeTextNode("abc "), capitalizeFloatBox(s, makeTextNode("q")),
+				styledBox(s, "contents", fullWidth("normal"), makeTextNode(" ")),
+				capitalizeAbsposBox(s, x))
 			return []*html.Node{wide}, x
+		}, "X"},
+		// White space without a LayoutText begins the block here of a run,
+		// and the out-of-flow positioned boxes after it are in that block;
+		// in Blink's tree the white space is not there, and of those boxes
+		// the anonymous block of the run has, after a block, the last one
+		// only, and all of them where they start the parent (GetInlineRun
+		// and LayoutBlockFlow::AddChild, core/layout/
+		// layout_block_flow.cc:446-494, :117-125 and :254-276 @
+		// feb46ee808abee961e9321277b70b55697d3f8ad). The walk from the text
+		// of such a box passes the box and ends where the box starts the
+		// anonymous block.
+		{"an out-of-flow positioned box after white space, between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{abcBlock(s), makeTextNode(" "), capitalizeAbsposBox(s, x), makeTextNode("def")}, x
+		}, "X"},
+		{"the first of two out-of-flow positioned boxes after white space, between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{abcBlock(s), makeTextNode(" "), capitalizeAbsposBox(s, x), capitalizeAbsposBox(s, makeTextNode("q")), makeTextNode("def")}, x
+		}, "x"},
+		{"the second of two out-of-flow positioned boxes after white space, between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{abcBlock(s), makeTextNode(" "), capitalizeAbsposBox(s, makeTextNode("q")), capitalizeAbsposBox(s, x), makeTextNode("def")}, x
+		}, "X"},
+		{"the first of two out-of-flow positioned boxes after white space, before a text and a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{makeTextNode(" "), capitalizeAbsposBox(s, x), capitalizeAbsposBox(s, makeTextNode("q")), makeTextNode("def"), abcBlock(s)}, x
+		}, "X"},
+		{"the second of two out-of-flow positioned boxes after white space, before a text and a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{makeTextNode(" "), capitalizeAbsposBox(s, makeTextNode("q")), capitalizeAbsposBox(s, x), makeTextNode("def"), abcBlock(s)}, x
+		}, "x"},
+		{"an out-of-flow positioned box after a float with a letter and white space, before a text and a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{capitalizeFloatBox(s, makeTextNode("q")), makeTextNode(" "), capitalizeAbsposBox(s, x), makeTextNode("def"), abcBlock(s)}, x
+		}, "x"},
+		{"an out-of-flow positioned box after a float with a letter, a block and white space, before a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{capitalizeFloatBox(s, makeTextNode("q")), abcBlock(s), makeTextNode(" "), capitalizeAbsposBox(s, x), makeTextNode("def")}, x
+		}, "X"},
+		{"a text after white space and a float with a letter, before a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			def := makeTextNode("def")
+			return []*html.Node{makeTextNode(" "), capitalizeFloatBox(s, makeTextNode("q")), def, abcBlock(s)}, def
+		}, " |def"},
+		{"a text after white space, after an out-of-flow positioned box with a letter and a block", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			def := makeTextNode("def")
+			return []*html.Node{capitalizeAbsposBox(s, makeTextNode("q")), abcBlock(s), makeTextNode(" "), def}, def
+		}, " |Def"},
+		// The white space is between the box and the run: the box just
+		// before the run is the one after the white space.
+		{"an out-of-flow positioned box before white space and another, between a block and a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			return []*html.Node{abcBlock(s), capitalizeAbsposBox(s, x), makeTextNode(" "), capitalizeAbsposBox(s, makeTextNode("q")), makeTextNode("def")}, x
+		}, "x"},
+		// The walk passes an out-of-flow positioned box it is in, so the
+		// anonymous block of a run that starts such a box is what ends it.
+		{"the first box of a run that starts an out-of-flow positioned box after a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			inner := capitalizeAbsposBox(s,
+				capitalizeAbsposBox(s, x), capitalizeAbsposBox(s, makeTextNode("q")), makeTextNode("def"), abcBlock(s))
+			return []*html.Node{makeTextNode("abc"), inner}, x
+		}, "X"},
+		{"the first box after white space of a run that starts an out-of-flow positioned box after a text", "block", func(s styleMap) ([]*html.Node, *html.Node) {
+			x := makeTextNode("x")
+			inner := capitalizeAbsposBox(s, makeTextNode(" "),
+				capitalizeAbsposBox(s, x), capitalizeAbsposBox(s, makeTextNode("q")), makeTextNode("def"), abcBlock(s))
+			return []*html.Node{makeTextNode("abc"), inner}, x
 		}, "X"},
 	})
 }
@@ -386,7 +475,7 @@ func TestCollectInlines_CapitalizeStopsAtWhiteSpaceBeforeAFirstLetter(t *testing
 		t.Fatalf("ParseStylesheet: %v", err)
 	}
 	styles := styleMap{}
-	div := makeNode("div", styledBox(styles, "block", capitalizeAbspos(), makeTextNode("abc")), makeTextNode(" x"))
+	div := makeNode("div", capitalizeAbsposBox(styles, makeTextNode("abc")), makeTextNode(" x"))
 	styles[div] = capitalizeStyle("display", "block")
 	builder := &LayoutTreeBuilder{styles: styles, stylesheets: []*css.Stylesheet{sheet}, viewportWidth: 800, viewportHeight: 600}
 	if got := strings.Join(textItemContents(CollectInlines(builder.BuildLayoutTree(div))), "|"); got != " |X" {
@@ -405,7 +494,7 @@ func TestPreviousCharacter_DoesNotAskBeforeTheTextBeforeWithoutNeed(t *testing.T
 	var last *html.Node
 	for range 6 {
 		last = makeTextNode("a")
-		boxes = append(boxes, styledBox(styles, "block", capitalizeAbspos(), last))
+		boxes = append(boxes, capitalizeAbsposBox(styles, last))
 	}
 	div := makeNode("div", boxes...)
 	styles[div] = capitalizeStyle("display", "block")
@@ -416,6 +505,31 @@ func TestPreviousCharacter_DoesNotAskBeforeTheTextBeforeWithoutNeed(t *testing.T
 	}
 	if got := len(data.lastTransformedCharacters); got > 1 {
 		t.Errorf("%d texts were transformed, want no more than the text before", got)
+	}
+}
+
+// A text of white space is the same after any character, so it does not ask
+// for the one before it. The tree here has such texts where Blink's has
+// none (Text::TextLayoutObjectIsNeeded, core/dom/text.cc:319-362 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), and each would walk over the
+// others before it.
+func TestTransformAndSecureText_WhiteSpaceDoesNotAskForThePreviousCharacter(t *testing.T) {
+	styles := styleMap{}
+	children := []*html.Node{abcBlock(styles)}
+	var last *html.Node
+	for range 6 {
+		last = makeTextNode(" ")
+		children = append(children, last, capitalizeAbsposBox(styles))
+	}
+	div := makeNode("div", append(children, makeTextNode("def"))...)
+	styles[div] = capitalizeStyle("display", "block")
+	text := buildTestTree(div, styles).layoutObjectFor(last)
+	data := new(InlineItemsData)
+	if got := data.transformAndSecureText(text, text.textStyle(), " ", nil); got != " " {
+		t.Errorf("transformed text = %q, want a space", got)
+	}
+	if got := len(data.lastTransformedCharacters); got != 0 {
+		t.Errorf("%d texts were transformed for the character before white space, want none", got)
 	}
 }
 
@@ -430,9 +544,9 @@ func TestCollectInlines_CapitalizeAfterATextOfOneLetter(t *testing.T) {
 			styles := map[*html.Node]*css.Style{}
 			x := makeTextNode("x")
 			div := makeNode("div",
-				styledBox(styles, "block", capitalizeAbspos(), makeTextNode(tc.first)),
-				styledBox(styles, "block", capitalizeAbspos(), makeTextNode("\u01f0")),
-				styledBox(styles, "block", capitalizeAbspos(), x))
+				capitalizeAbsposBox(styles, makeTextNode(tc.first)),
+				capitalizeAbsposBox(styles, makeTextNode("\u01f0")),
+				capitalizeAbsposBox(styles, x))
 			styles[div] = capitalizeStyle("display", "block")
 			if got := textItemsOfBlockOf(t, div, styles, x); got != tc.want {
 				t.Errorf("text items = %q, want %q", got, tc.want)

@@ -1,10 +1,13 @@
 package layout
 
 import (
+	"slices"
+	"strings"
 	"unicode/utf8"
 
 	"louis14/pkg/css"
 	"louis14/pkg/html"
+	textpkg "louis14/pkg/text"
 	"louis14/pkg/wtf"
 )
 
@@ -100,11 +103,236 @@ func (n *LayoutInputNode) isAnonymousBlockOfInlineRun() bool {
 		isBlockContainerStyle(n.parent.Style()) && n.Style().GetDisplay() == css.DisplayBlock
 }
 
-// anonymousBlockStart is the index, among the children of its parent, of
-// the first child that the anonymous block n of a run of inline-level
-// children has in Blink's tree; n's own index when that is its first child
-// here. Blink's block takes in the floats and out-of-flow positioned boxes
-// just before the run, which maybeWrapAnonymousBlocks leaves outside: every
+// isWhiteSpaceOfDOMText reports whether n is a text of the DOM that holds
+// white space and nothing else: a text Blink may have no LayoutText for
+// (textLayoutObjectIsNeeded). Generated content, whose DOM parent is the
+// node of a pseudo-element, and the parts of a text that the tree builder
+// split for a ::first-letter (the white space before the letter, the text
+// after it) are no such texts: Blink has a LayoutTextFragment for them
+// whatever they hold (FirstLetterPseudoElement::
+// AttachFirstLetterTextLayoutObjects, core/dom/
+// first_letter_pseudo_element.cc:518-600 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A part of a split text is
+// beside the ::first-letter and is not among the children of its DOM
+// parent, which is searched for that only.
+func (n *LayoutInputNode) isWhiteSpaceOfDOMText() bool {
+	if !n.IsText() {
+		return false
+	}
+	original := originalText(n.DOMNode)
+	if original == "" || !containsOnlyWhitespaceOrEmpty(original) {
+		return false
+	}
+	if domParent := n.DOMNode.Parent; domParent == nil || strings.HasPrefix(domParent.TagName, "::") {
+		return false
+	}
+	return !n.isBesideFirstLetterPseudoElement() || n.DOMNode.IndexInParent() >= 0
+}
+
+// isBesideFirstLetterPseudoElement reports whether a sibling next to n is
+// the box of a ::first-letter.
+func (n *LayoutInputNode) isBesideFirstLetterPseudoElement() bool {
+	if n.parent == nil {
+		return false
+	}
+	siblings := n.parent.children
+	for _, i := range [...]int{n.siblingIndex - 1, n.siblingIndex + 1} {
+		if i >= 0 && i < len(siblings) && siblings[i].isFirstLetterPseudoElement() {
+			return true
+		}
+	}
+	return false
+}
+
+// isFirstLetterPseudoElement reports whether n is the box of a
+// ::first-letter, which wrapFirstLetterInChildren puts between the parts of
+// the text it split.
+func (n *LayoutInputNode) isFirstLetterPseudoElement() bool {
+	return n.DOMNode != nil && n.DOMNode.Type == html.ElementNode && n.DOMNode.TagName == "::first-letter"
+}
+
+// previousInFlow is the candidate for AttachContext::previous_in_flow of n:
+// the node before it among the children that the layout object of its DOM
+// parent has when Blink attaches them, which are the children here with the
+// anonymous boxes taken away. Floats and out-of-flow positioned boxes do not
+// count (LayoutObject::AffectsWhitespaceSiblings, core/layout/
+// layout_object.h:2635-2638 @ feb46ee808abee961e9321277b70b55697d3f8ad),
+// nor do texts without characters, which have no LayoutText. A text is split
+// for a ::first-letter after its siblings are attached, so the letter stands
+// for the text it was taken from. The text returned may be white space that
+// has no LayoutText either: textLayoutObjectIsNeeded decides.
+func (n *LayoutInputNode) previousInFlow() *LayoutInputNode {
+	for {
+		for n.siblingIndex == 0 {
+			if n.parent == nil || !n.parent.isAnonymous {
+				return nil
+			}
+			n = n.parent
+		}
+		if n.parent == nil || n.siblingIndex >= len(n.parent.children) {
+			return nil
+		}
+		n = n.parent.children[n.siblingIndex-1]
+		for (n.isAnonymous || n.isFirstLetterPseudoElement()) && len(n.children) > 0 {
+			n = n.children[len(n.children)-1]
+		}
+		if n.isAnonymous || isOutOfFlowOrFloat(n) || n.IsText() && originalText(n.DOMNode) == "" {
+			continue
+		}
+		return n
+	}
+}
+
+// dropsWhitespaceChildren reports whether white space between the children
+// of a box of this style has no LayoutText: the boxes that
+// CanHaveWhitespaceChildren names (core/dom/text.cc:299-317 @
+// feb46ee808abee961e9321277b70b55697d3f8ad), a table, its rows and row
+// groups, a flex container and a grid container. SVG, frame sets and table
+// columns have no text that is laid out here.
+func dropsWhitespaceChildren(style *css.Style) bool {
+	if style == nil {
+		return false
+	}
+	switch display := style.GetDisplay(); display {
+	case css.DisplayFlex, css.DisplayInlineFlex, css.DisplayGrid, css.DisplayInlineGrid:
+		return true
+	default:
+		return isTableDisplay(display) || isTableRowOrSection(style)
+	}
+}
+
+// textLayoutObjectIsNeeded is Text::TextLayoutObjectIsNeeded with
+// CanHaveWhitespaceChildren (core/dom/text.cc:299-362 @
+// feb46ee808abee961e9321277b70b55697d3f8ad; :279-323 @
+// a9f50e522efa9005e6ec765a9a785c74f5c2c86b) for the tree of a document as it
+// is parsed: whether Blink has a LayoutText for text. It has none for a text
+// without characters, and none for a text of collapsible white space that
+// has no inline-level box before it among the in-flow children of its
+// parent, that follows a text ending in white space, or that is a child of
+// a table, a flex container or a grid container and does not follow a text.
+// The tree here keeps those texts; the walk of previousCharacter leaves them
+// out.
+//
+// Blink asks the previous_in_flow of the attach context, which is the node
+// before text that has a layout object (Text::AttachLayoutTree, :379-394,
+// sets it only for a text that got one). The node before it here
+// (previousInFlow) may be white space without one. When text is collapsible
+// and that white space ends in white space once transformed, text has none
+// either way: after it, or for the reason it has none. When it does not end
+// in white space (full-width makes a preserved space U+3000, and a text of
+// a display:contents element after it may be collapsible), text has one
+// exactly when it has, so it is asked instead. Preserved white space asks
+// only, in a table, flex or grid container, whether a text is before it,
+// which is so exactly when a text is before all the white space before it:
+// that goes back over the white space at every text of it that is asked, so
+// a row of n such texts between out-of-flow positioned boxes of a flex or
+// grid container that preserves white space is n*n/2 steps.
+func (data *InlineItemsData) textLayoutObjectIsNeeded(layoutText *LayoutInputNode) bool {
+	for {
+		if !layoutText.isWhiteSpaceOfDOMText() {
+			return originalText(layoutText.DOMNode) != ""
+		}
+		parent := layoutText.parent
+		for parent != nil && parent.isAnonymous {
+			parent = parent.parent
+		}
+		needsTextBefore := parent != nil && dropsWhitespaceChildren(parent.Style())
+		style := layoutText.textStyle()
+		preservesBreaks := style != nil && whiteSpacePreservesBreaks(style.GetWhiteSpace())
+		if preservesBreaks && !needsTextBefore {
+			return true
+		}
+		previous := layoutText.previousInFlow()
+		switch {
+		case previous == nil:
+			return !needsTextBefore && parent != nil && isLayoutInline(parent)
+		case !previous.isLayoutText():
+			// IsInline: a box that is not a text and not anonymous is
+			// inline-level where it is not block-level. The white space
+			// between the parts of a table is gone from the tree here.
+			return !needsTextBefore && !isBlockLevel(previous)
+		case !previous.isWhiteSpaceOfDOMText():
+			return preservesBreaks || !data.endsWithWhitespace(previous)
+		case preservesBreaks:
+			for previous != nil && previous.isWhiteSpaceOfDOMText() {
+				previous = previous.previousInFlow()
+			}
+			return previous != nil && previous.isLayoutText()
+		case data.endsWithWhitespace(previous):
+			return false
+		}
+		layoutText = previous
+	}
+}
+
+// endsWithWhitespace is EndsWithWhitespace (core/dom/text.cc:295-297 @
+// feb46ee808abee961e9321277b70b55697d3f8ad) of the transformed text of a
+// LayoutText: that of a <br> is a newline and that of a <wbr> a ZERO WIDTH
+// SPACE.
+func (data *InlineItemsData) endsWithWhitespace(layoutText *LayoutInputNode) bool {
+	if !layoutText.IsText() {
+		return layoutText.DOMNode.TagName == "br"
+	}
+	return textpkg.IsASCIISpace(data.lastTransformedCharacter(layoutText))
+}
+
+// hasLayoutObject reports whether n is in Blink's tree: every node is but a
+// text without a LayoutText.
+func (data *InlineItemsData) hasLayoutObject(n *LayoutInputNode) bool {
+	return !n.IsText() || data.textLayoutObjectIsNeeded(n)
+}
+
+// startsWithInlineLevelChild reports whether the first of children that
+// Blink's tree has (hasLayoutObject) is inline-level: neither a float nor an
+// out-of-flow positioned box.
+func (data *InlineItemsData) startsWithInlineLevelChild(children []*LayoutInputNode) bool {
+	for _, child := range children {
+		if data.hasLayoutObject(child) {
+			return !isOutOfFlowOrFloat(child)
+		}
+	}
+	return false
+}
+
+// lastInBlinkTree is the last of children that Blink's tree has, or nil.
+func (data *InlineItemsData) lastInBlinkTree(children []*LayoutInputNode) *LayoutInputNode {
+	for _, child := range slices.Backward(children) {
+		if data.hasLayoutObject(child) {
+			return child
+		}
+	}
+	return nil
+}
+
+// hasInlineLevelChild reports whether one of children is inline-level in
+// Blink's tree: neither a float, nor an out-of-flow positioned box, nor a
+// text without a LayoutText. It looks from the end, where a run of
+// inline-level children has one.
+func (data *InlineItemsData) hasInlineLevelChild(children []*LayoutInputNode) bool {
+	for _, child := range slices.Backward(children) {
+		if !isOutOfFlowOrFloat(child) && data.hasLayoutObject(child) {
+			return true
+		}
+	}
+	return false
+}
+
+// hasInFlowSiblingBefore reports whether a child that is neither a float
+// nor an out-of-flow positioned box is before siblings[index]: whether the
+// run that such boxes before siblings[index] begin does not start the
+// parent.
+func hasInFlowSiblingBefore(siblings []*LayoutInputNode, index int) bool {
+	for index > 0 && isOutOfFlowOrFloat(siblings[index-1]) {
+		index--
+	}
+	return index > 0
+}
+
+// startsAnonymousBlockOfInlineRun reports whether n, a child of the
+// anonymous block here of a run of inline-level children
+// (isAnonymousBlockOfInlineRun), is the first child that Blink's anonymous
+// block of the run has. Blink's block takes in the floats and out-of-flow
+// positioned boxes before the first inline-level child of the run: every
 // one of them when they start the parent (MakeChildrenNonInline wraps the
 // run GetInlineRun finds, core/layout/layout_block_flow.cc:446-524 @
 // feb46ee808abee961e9321277b70b55697d3f8ad), and after a block only the last
@@ -114,21 +342,42 @@ func (n *LayoutInputNode) isAnonymousBlockOfInlineRun() bool {
 // loop goes on from the next sibling, the new block, and so ends after one
 // box: :117-125 and :254-276). This is the tree of a document as it is
 // parsed; Blink's depends on the order in which the children came.
-func (n *LayoutInputNode) anonymousBlockStart() int {
-	siblings, start := n.parent.children, n.siblingIndex
-	for start > 0 && isOutOfFlowOrFloat(siblings[start-1]) {
-		start--
+//
+// The block here, which maybeWrapAnonymousBlocks made, begins at the first
+// child that is no such box, white space without a LayoutText included: so
+// those boxes are before it, among the children of its parent
+// (startsAnonymousBlock), or after white space in it.
+//
+// Each case asks the children next to n first, so that a walk through a
+// row of such boxes does not look over the row at every box.
+func (data *InlineItemsData) startsAnonymousBlockOfInlineRun(n *LayoutInputNode) bool {
+	block := n.parent
+	siblings, index := block.parent.children, block.siblingIndex
+	before, after := block.children[:n.siblingIndex], block.children[n.siblingIndex+1:]
+	if !isOutOfFlowOrFloat(n) {
+		// The first inline-level child, where no box is taken in.
+		return data.hasLayoutObject(n) && data.lastInBlinkTree(before) == nil &&
+			(index == 0 || !isOutOfFlowOrFloat(siblings[index-1]))
 	}
-	if start > 0 && start < n.siblingIndex {
-		return n.siblingIndex - 1
+	if index == 0 {
+		// The run starts the parent: the first of the boxes.
+		return data.lastInBlinkTree(before) == nil && data.hasInlineLevelChild(after)
 	}
-	return start
+	// After a block: the last box before the first inline-level child.
+	// Where the boxes before the block here start the parent, the first of
+	// them starts Blink's.
+	return data.startsWithInlineLevelChild(after) && !data.hasInlineLevelChild(before) &&
+		hasInFlowSiblingBefore(siblings, index)
 }
 
 // startsAnonymousBlock reports whether n is the first child of an anonymous
-// block in Blink's tree where it is not one here:
-//   - a float or an out-of-flow positioned box that the anonymous block of
-//     the run after it takes in (anonymousBlockStart);
+// block in Blink's tree:
+//   - the first child of the anonymous block of a run of inline-level
+//     children: a child of the block here (startsAnonymousBlockOfInlineRun),
+//     or a float or an out-of-flow positioned box before it, which is the
+//     first child of the parent when such boxes start it, and after a block
+//     the box just before the block here when that has no such box before
+//     its first inline-level child;
 //   - a text of a flex or grid container after a child that is no text. The
 //     anonymous block of a run of texts there (LayoutBlock::AddChild puts an
 //     inline child in the anonymous block before it or a new one, and every
@@ -138,54 +387,79 @@ func (n *LayoutInputNode) anonymousBlockStart() int {
 //     made at layout here (buildFlexChildren, buildGridChildren) and is not
 //     in the tree.
 //
+// White space without a LayoutText (textLayoutObjectIsNeeded) is not in
+// Blink's tree: it starts no block, and the text after it does where the
+// child before the white space is no text.
+//
 // A text has the style of the box it is in, so what asks whether a child is
 // a float or out-of-flow positioned is isOutOfFlowOrFloat, which a text
 // never is.
-func (n *LayoutInputNode) startsAnonymousBlock() bool {
+func (data *InlineItemsData) startsAnonymousBlock(n *LayoutInputNode) bool {
 	parent := n.parent
 	if parent == nil || parent.Style() == nil {
 		return false
 	}
+	if parent.isAnonymousBlockOfInlineRun() {
+		return data.startsAnonymousBlockOfInlineRun(n)
+	}
 	siblings := parent.children
 	if isOutOfFlowOrFloat(n) {
-		// The block begins with the box just before it, or with the
-		// first child of the parent.
 		next := n.siblingIndex + 1
 		if n.siblingIndex == 0 {
 			for next < len(siblings) && isOutOfFlowOrFloat(siblings[next]) {
 				next++
 			}
 		}
-		return next < len(siblings) && siblings[next].isAnonymousBlockOfInlineRun() &&
-			siblings[next].anonymousBlockStart() == n.siblingIndex
+		if next >= len(siblings) || !siblings[next].isAnonymousBlockOfInlineRun() {
+			return false
+		}
+		run := siblings[next].children
+		if n.siblingIndex == 0 {
+			return data.hasInlineLevelChild(run)
+		}
+		return data.startsWithInlineLevelChild(run) && hasInFlowSiblingBefore(siblings, n.siblingIndex)
 	}
-	if !n.isInTextRun() || n.siblingIndex > 0 && siblings[n.siblingIndex-1].isInTextRun() {
+	if !parent.Style().BlockifiesChildren() || !data.isInTextRun(n) {
 		return false
 	}
-	return parent.Style().BlockifiesChildren()
+	previous := data.lastInBlinkTree(siblings[:n.siblingIndex])
+	return previous == nil || !data.isInTextRun(previous)
 }
 
 // isInTextRun reports whether n, a child of a flex or grid container, goes
-// into the anonymous item of a run of texts.
-func (n *LayoutInputNode) isInTextRun() bool {
-	return n.IsText() || joinsTextRun(n)
+// into the anonymous item of a run of texts in Blink's tree.
+func (data *InlineItemsData) isInTextRun(n *LayoutInputNode) bool {
+	if n.IsText() {
+		return data.textLayoutObjectIsNeeded(n)
+	}
+	return joinsTextRun(n)
 }
 
 // previousLayoutObject is LayoutObject::PreviousInPreOrder over Blink's
 // tree, for the walk of previousCharacter: previousInPreOrder, but for the
 // anonymous blocks that Blink's tree has otherwise than the tree here. It is
-// nil where the object before n in Blink's tree is such a block, which is
-// not in this tree and at which that walk ends (startsAnonymousBlock); for
-// the first child of an anonymous block here that Blink's begins before, it
-// is the end of the box before that block.
-func (n *LayoutInputNode) previousLayoutObject() *LayoutInputNode {
-	if n.startsAnonymousBlock() {
+// nil where the object before n in Blink's tree is such a block, at which
+// that walk ends (startsAnonymousBlock). The first child of an anonymous
+// block here that does not start Blink's is white space without a
+// LayoutText, or Blink's block begins before it: either way what is before
+// it is the end of the box before the block here.
+//
+// White space without a LayoutText is not in Blink's tree: it is passed,
+// and it starts no anonymous block, so that is not asked of it.
+func (data *InlineItemsData) previousLayoutObject(n *LayoutInputNode) *LayoutInputNode {
+	if data.startsAnonymousBlock(n) {
 		return nil
 	}
-	if parent := n.parent; parent != nil && n.siblingIndex == 0 && parent.isAnonymousBlockOfInlineRun() && parent.anonymousBlockStart() != parent.siblingIndex {
-		return parent.previousInPreOrder()
+	for {
+		if parent := n.parent; parent != nil && n.siblingIndex == 0 && parent.isAnonymousBlockOfInlineRun() {
+			n = parent.previousInPreOrder()
+		} else {
+			n = n.previousInPreOrder()
+		}
+		if n == nil || data.hasLayoutObject(n) {
+			return n
+		}
 	}
-	return n.previousInPreOrder()
 }
 
 // isLayoutText reports whether n is a LayoutText in Blink: a text, or a
@@ -196,13 +470,20 @@ func (n *LayoutInputNode) isLayoutText() bool {
 
 // isInlineFlowOrEmptyText is IsInlineFlowOrEmptyText (core/layout/
 // layout_text.cc:812-818 @ feb46ee808abee961e9321277b70b55697d3f8ad): an
-// inline box (LayoutInline) or a text without characters. A floated or
-// orthogonal inline is no LayoutInline: Blink's style adjuster makes its
-// display block or inline-block.
+// inline box (LayoutInline, isLayoutInline) or a text without characters.
 func isInlineFlowOrEmptyText(o *LayoutInputNode) bool {
 	if o.isLayoutText() {
 		return o.IsText() && o.TextContent() == ""
 	}
+	return isLayoutInline(o)
+}
+
+// isLayoutInline reports whether o, which is no LayoutText, is a
+// LayoutInline in Blink: an inline box, a ruby and a ruby text included
+// (LayoutObject::CreateObject, core/layout/layout_object.cc:504-509 @
+// feb46ee808abee961e9321277b70b55697d3f8ad). A floated or orthogonal inline
+// is none: Blink's style adjuster makes its display block or inline-block.
+func isLayoutInline(o *LayoutInputNode) bool {
 	style := o.Style()
 	if !IsLayoutInline(style, o.DOMNode) || style.IsFloating() {
 		return false
@@ -253,11 +534,12 @@ func originalText(node *html.Node) string {
 // before it is no text. The walk passes inline boxes, texts without
 // characters and out-of-flow positioned boxes; it enters every box from its
 // end, so the text of a float or an atomic inline before text counts. It
-// goes over Blink's tree (previousLayoutObject), in which the text that
-// starts an anonymous block has a space before it.
+// goes over Blink's tree: a text that starts an anonymous block there has a
+// space before it, and white space that has no LayoutText there is not in
+// the way (previousLayoutObject).
 func (data *InlineItemsData) previousCharacter(text *LayoutInputNode) rune {
-	previousText := text.previousLayoutObject()
-	for ; previousText != nil; previousText = previousText.previousLayoutObject() {
+	previousText := data.previousLayoutObject(text)
+	for ; previousText != nil; previousText = data.previousLayoutObject(previousText) {
 		if !previousText.isLayoutText() && previousText.Style() != nil && previousText.Style().HasOutOfFlowPosition() {
 			continue
 		}
@@ -274,20 +556,56 @@ func (data *InlineItemsData) previousCharacter(text *LayoutInputNode) rune {
 }
 
 // lastTransformedCharacter is the last character of text's
-// LayoutText::TransformedText. The texts collected so far are in
+// LayoutText::TransformedText, as far as it is asked: whether a text after
+// it goes on with its word (wtf.ShouldUseLetterSentinel) and whether it is
+// white space (endsWithWhitespace). The texts collected so far are in
 // data.lastTransformedCharacters; the text of another inline formatting
-// context (that of a float or an atomic inline) is transformed here.
+// context (that of a float, an out-of-flow positioned box or an atomic
+// inline) is transformed here.
+//
+// What capitalize makes of such a text depends on the character before it
+// in turn, and only on whether that one is a letter. Where both answers
+// leave a last character that is asked the same, the character before is
+// not looked for, so that a row of such boxes is not walked once for every
+// box in it. The character kept is then one of the two.
+//
+// Where the two differ (a text that capitalize ends in a mark, as U+01F0,
+// which it titles to J and U+030C), the character before is looked for,
+// and a row of n boxes with such texts is n*n/2 transforms: the characters
+// kept are those of one inline formatting context, and each box is another.
 func (data *InlineItemsData) lastTransformedCharacter(text *LayoutInputNode) rune {
 	if last, ok := data.lastTransformedCharacters[text]; ok {
 		return last
 	}
-	return data.recordTransformedText(text, data.transformAndSecureText(text, text.textStyle(), originalText(text.DOMNode), nil))
+	style, original := text.textStyle(), originalText(text.DOMNode)
+	if style == nil {
+		return data.recordTransformedText(text, original)
+	}
+	afterSpace := style.ApplyTextTransform(original, ' ', nil)
+	if previousCharacterMatters(style, original) {
+		afterLetter := style.ApplyTextTransform(original, 'a', nil)
+		if !isAskedTheSame(lastCharacter(afterSpace), lastCharacter(afterLetter)) && wtf.ShouldUseLetterSentinel(data.previousCharacter(text)) {
+			return data.recordTransformedText(text, afterLetter)
+		}
+	}
+	return data.recordTransformedText(text, afterSpace)
+}
+
+// isAskedTheSame reports whether a and b, each the last character of a
+// transformed text, answer alike to what lastTransformedCharacter is asked.
+func isAskedTheSame(a, b rune) bool {
+	return wtf.ShouldUseLetterSentinel(a) == wtf.ShouldUseLetterSentinel(b) && textpkg.IsASCIISpace(a) == textpkg.IsASCIISpace(b)
+}
+
+func lastCharacter(s string) rune {
+	last, _ := utf8.DecodeLastRuneInString(s)
+	return last
 }
 
 // recordTransformedText keeps the last character of transformed, the
 // transformed text of text, for previousCharacter, and returns it.
 func (data *InlineItemsData) recordTransformedText(text *LayoutInputNode, transformed string) rune {
-	last, _ := utf8.DecodeLastRuneInString(transformed)
+	last := lastCharacter(transformed)
 	if data.lastTransformedCharacters == nil {
 		data.lastTransformedCharacters = map[*LayoutInputNode]rune{}
 	}
@@ -300,17 +618,27 @@ func (data *InlineItemsData) recordTransformedText(text *LayoutInputNode, transf
 // :888 @ a9f50e522efa9005e6ec765a9a785c74f5c2c86b): original, the text of
 // the layout text, as the text-transform of style makes it, with the
 // changes of length in offsetMap, which may be nil. -webkit-text-security
-// is not ported. The character before the text matters to capitalize only,
-// so the walk for it is left out for the other transforms.
+// is not ported. The walk for the character before the text is left out
+// where that character does not matter (previousCharacterMatters): for the
+// transforms other than capitalize, and for a text of white space, of which
+// the tree here has many that Blink's has not (textLayoutObjectIsNeeded)
+// and which would each walk over the others.
 func (data *InlineItemsData) transformAndSecureText(text *LayoutInputNode, style *css.Style, original string, offsetMap *wtf.TextOffsetMap) string {
 	if style == nil {
 		return original
 	}
 	previous := ' '
-	if style.GetTextTransform()&css.TextTransformCapitalize != 0 {
+	if previousCharacterMatters(style, original) {
 		previous = data.previousCharacter(text)
 	}
 	return style.ApplyTextTransform(original, previous, offsetMap)
+}
+
+// previousCharacterMatters reports whether what the text-transform of style
+// makes of original depends on the character before it: capitalize does,
+// but for a text of white space, which no character before it changes.
+func previousCharacterMatters(style *css.Style, original string) bool {
+	return style.GetTextTransform()&css.TextTransformCapitalize != 0 && !containsOnlyWhitespaceOrEmpty(original)
 }
 
 // transformLayoutText is what LayoutText::TextDidChangeWithoutInvalidation

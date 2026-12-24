@@ -285,7 +285,10 @@ type InlineItemsData struct {
 
 	// lastTransformedCharacters holds the last character of the transformed
 	// text of each text seen so far, for LayoutText::PreviousCharacter
-	// (previousCharacter, layout_text.go). Valid only during collection.
+	// (previousCharacter, layout_text.go). For a text of another inline
+	// formatting context it may be another character that answers alike to
+	// what is asked of it (lastTransformedCharacter). Valid only during
+	// collection.
 	lastTransformedCharacters map[*LayoutInputNode]rune
 }
 
